@@ -196,7 +196,8 @@ class PipelineState(TypedDict):
     # geometry_confirmation.confirmed_simplify_faces). {} when none were marked: the check then uses its
     # standard test load and says so. `noted` [{id, sig}] and `noted_diag_m`: the faces picked with the user's own
     # notes (NOTE-17, application/pipeline_run._with_noted_faces) and the diagonal they were read against - never a
-    # load, only kept: no feature on or next to one is removed.
+    # load, only kept: no feature on or next to one is removed. `noted_lost` True: a face picked in the notes could
+    # not be placed, and the simplification refuses (cad/simplify/simplify.simplify_step_file).
     simplify_faces: dict
 
     domain:     str

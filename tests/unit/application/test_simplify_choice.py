@@ -141,7 +141,24 @@ def face_map(monkeypatch):
 
 
 def _body(**kw):
+    # each mark made on the fixture's map ("t1", as face_at's answer names it) unless the test says another
+    for role in ("simplify_held", "simplify_loaded"):
+        if role in kw:
+            kw[role] = [{"map": "t1", **f} for f in kw[role]]
     return route.ConfirmIn(input_kind="solid-body", flow="external", simplify=True, **kw)
+
+
+def test_a_mark_made_on_another_map_refuses_the_confirmation(face_map):
+    # the check ran again while the form was open and numbered the faces anew: Face_1 is on the new map too, but may
+    # be ANOTHER face - kept, the check would protect and load the wrong one. Refused, to be marked again
+    import asyncio
+
+    from fastapi import HTTPException
+    for stale in ("t0", ""):                         # another map's token, or none (a mark that never carried one)
+        with pytest.raises(HTTPException) as err:
+            asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}],
+                                                       simplify_loaded=[{"id": "Face_2", "map": stale}])))
+        assert err.value.status_code == 409 and err.value.detail == route.MARKS_GONE
 
 
 def test_marked_supports_and_loads_are_reread_against_the_face_map(face_map, monkeypatch):
@@ -302,8 +319,12 @@ def test_the_offer_shows_the_confirmed_marks_with_the_confirmed_tick(monkeypatch
         "held": [{"id": "Face_2", "label": "Face 2", "sig": {"area_m2": 1e-4}}], "loaded": [{"id": "Face_7"}],
         "diag_m": 0.2}}
     offer = route.simplify_offer(fea_check.STAGE_FEA, confirmed)
-    assert offer["simplify_marks"] == {"held": [{"id": "Face_2", "label": "Face 2"}],
-                                       "loaded": [{"id": "Face_7", "label": "Face_7"}]}
+    # each with the token of the map it was stored against, sent back with it (none stored here: "")
+    assert offer["simplify_marks"] == {"held": [{"id": "Face_2", "label": "Face 2", "map": ""}],
+                                       "loaded": [{"id": "Face_7", "label": "Face_7", "map": ""}]}
+    with_map = {**confirmed, "simplify_faces": {**confirmed["simplify_faces"], "map": "t1"}}
+    assert {f["map"] for r in route.simplify_offer(fea_check.STAGE_FEA, with_map)["simplify_marks"].values()
+            for f in r} == {"t1"}
     assert route.simplify_offer(fea_check.STAGE_FEA, {**confirmed, "simplify": False})["simplify_marks"] == {
         "held": [], "loaded": []}
     assert route.simplify_offer(fea_check.STAGE_FEA, {})["simplify_marks"] == {"held": [], "loaded": []}

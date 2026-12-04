@@ -198,18 +198,23 @@ export async function pickAt(hit) {
     return { full: true };
   }
   const label = String(f.label || f.id).slice(0, 80);
-  const key = chips.add(box, { kind: "face", label, title: label, value: { id: f.id, label }, onRemove: (it) => unlight(it.key) });
+  // A MARK carries the token of the face map it was read on: the confirmation refuses it on any other map (a check run
+  // again may number the faces anew, so the same id there can be another face). Chat and notes chips stay {id, label}
+  const value = MARK_BOXES.includes(box) ? { id: f.id, label, map: String(f.map || "") } : { id: f.id, label };
+  const key = chips.add(box, { kind: "face", label, title: label, value, onRemove: (it) => unlight(it.key) });
   light(key, box, f);
   return { picked: f.id };
 }
 
-/** A mark confirmed before, back in its role's row when the form is drawn again (`mark`: {id, label}): a chip as a
- *  click makes, its x dropping the light, and the face lit once the server names its triangles. */
+/** A mark confirmed before, back in its role's row when the form is drawn again (`mark`: {id, label, map}): a chip as
+ *  a click makes, its x dropping the light, and the face lit once the server names its triangles. It keeps the map
+ *  token it was stored with, so a confirmation on a map checked since refuses it rather than move it to another face. */
 export function restoreMark(box, mark, sessionId) {
   // already in THIS row (bound again) - its own row only: marking is off now, so chipOf would look in the chat's
   if (!mark || !mark.id || chipIn(box, mark.id)) return;
   const label = String(mark.label || mark.id).slice(0, 80);
-  const key = chips.add(box, { kind: "face", label, title: label, value: { id: mark.id, label }, onRemove: (it) => unlight(it.key) });
+  const value = { id: mark.id, label, map: String(mark.map || "") };
+  const key = chips.add(box, { kind: "face", label, title: label, value, onRemove: (it) => unlight(it.key) });
   light(key, box, { id: mark.id });
   if (!sessionId) return;                                  // no part to ask: the chip alone
   if (stage && stage.sessionId === sessionId) { lightById(key, sessionId, mark.id); return; }

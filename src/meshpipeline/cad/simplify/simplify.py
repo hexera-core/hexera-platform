@@ -570,6 +570,12 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         # customer's CAD by any path through this module.
         raise SimplifyUnavailable(
             "CAD simplification is switched off in this deployment (CAD_SIMPLIFY_ENABLED)")
+    if picks and picks.get("noted_lost"):
+        # A FACE PICKED IN THE NOTES COULD NOT BE PLACED (application/pipeline_run._with_noted_faces): its features
+        # cannot be kept by a box nobody can draw, and a face asked to be meshed finely is never removed first - so
+        # nothing is, before any kernel call
+        raise SimplifyRefused("a face picked in the notes could not be placed on the part",
+                              measurements={"refusal": "noted_lost"})
     # THE ONE ABSOLUTE DEADLINE, taken at entry: the attempt node's wait_for started its clock
     # before this call, and every solve below spends a slice of this.
     # (a quarter of a short clock at most: a deployment that sets one still gets a removal and a check)

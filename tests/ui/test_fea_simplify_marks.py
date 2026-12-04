@@ -44,7 +44,7 @@ def _open(live, sid: str, *, offered: bool = True, **proposal) -> None:
         {anchorEl: document.getElementById('stage'), fallback: () => {}});
     })()""".replace("__SKIN__", json.dumps(_skin(_tube(R_OUT, R_IN))))
                   .replace("__CHECK__", json.dumps(_check(simplify_available=offered, **proposal)))
-                  .replace("__FACE__", json.dumps(_face())).replace("__S__", sid), timeout=60)
+                  .replace("__FACE__", json.dumps({**_face(), "map": "m1"})).replace("__S__", sid), timeout=60)
     live.wait_for(f"window._vdbg && window._vdbg['gstage:{sid}']", timeout=90, what="the stage to initialise")
 
 
@@ -95,8 +95,9 @@ def test_the_held_and_loaded_faces_are_marked_on_the_part_and_confirmed(live):
     assert m["held"] == ["Face_12"] and m["loaded"] == ["Face_2"] and m["chat"] == [] and m["pressed"] == ["loaded"]
     body = _confirm(live, sid)
     assert body["simplify"] is True
-    assert body["simplify_held"] == [{"id": "Face_12", "label": "Face 12 · round Ø15 mm"}]
-    assert body["simplify_loaded"] == [{"id": "Face_2", "label": "Face 2"}]
+    # each with the token of the map the face was read on: the server refuses it on any other map
+    assert body["simplify_held"] == [{"id": "Face_12", "label": "Face 12 · round Ø15 mm", "map": "m1"}]
+    assert body["simplify_loaded"] == [{"id": "Face_2", "label": "Face 2", "map": "m1"}]
     assert_clean(live, "marking supports and loads for simplification")
 
 
@@ -181,8 +182,11 @@ def test_a_confirmed_mark_drawn_again_is_lit_on_the_part_and_dropped_with_its_ch
     # the stage drawn again after a confirmation with a held face: the face comes back as a chip AND lit on the part
     # (asked for by its id), and its chip's x takes the light with it, as for a face clicked
     sid = "simpmarksback"
-    _open(live, sid, simplify=True, simplify_marks={"held": [{"id": "Face_12", "label": "Face 12"}], "loaded": []})
+    _open(live, sid, simplify=True,
+          simplify_marks={"held": [{"id": "Face_12", "label": "Face 12", "map": "t9"}], "loaded": []})
     live.wait_for("window.__chips.items('simp-held').length === 1", timeout=10, what="the confirmed mark to come back")
+    # it keeps the map it was stored against: confirmed on a map checked since, the server refuses it
+    assert live.evaluate("window.__chips.items('simp-held')[0].value.map") == "t9"
     live.wait_for("window._vdbg.facepick.lit() >= 1", timeout=10, what="the confirmed mark to be lit")
     assert live.evaluate("window.__byid") == ["Face_12"]
     assert _marks(live, sid)["held"] == ["Face_12"]

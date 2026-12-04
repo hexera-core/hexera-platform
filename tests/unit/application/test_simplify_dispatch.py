@@ -122,25 +122,33 @@ def test_faces_picked_with_a_note_ride_the_marks_with_their_own_diagonal(monkeyp
     import meshpipeline.application.pipeline_run as pr
     from meshpipeline.application import face_pick
     notes = [{"text": "0.2 mm elements here", "faces": [NOTE_FACE]}]
-    monkeypatch.setattr(face_pick, "noted_faces", lambda sid, n: ([NOTE_FACE], 0.3) if sid == "s" and n == notes else 0)
+    monkeypatch.setattr(face_pick, "noted_faces", lambda sid, n: ([NOTE_FACE], 0.3, 0) if sid == "s" and n == notes else 0)
     got = pr._with_noted_faces(dict(MARKS), notes, "s")
     # the marks' own diagonal untouched: each set is scaled by the one it was measured with
     assert got == {**MARKS, "noted": [NOTE_FACE], "noted_diag_m": 0.3}
     assert pr._with_noted_faces({}, notes, "s") == {"noted": [NOTE_FACE], "noted_diag_m": 0.3}
 
 
-def test_noted_faces_that_cannot_be_placed_leave_the_marks_as_they_were(monkeypatch, caplog):
+def test_a_noted_face_that_cannot_be_placed_refuses_the_simplification(monkeypatch, caplog):
+    # a face asked to be meshed finely is never removed first: one that cannot be placed would leave its features
+    # unprotected, so the attempt is told to refuse (`noted_lost`, read by simplify_step_file) - never run without it
     import meshpipeline.application.pipeline_run as pr
     from meshpipeline.application import face_pick
     notes = [{"text": "fine here", "faces": [NOTE_FACE]}]
-    monkeypatch.setattr(face_pick, "noted_faces", lambda sid, n: ([], 0.0))           # none still on the part
-    assert pr._with_noted_faces(dict(MARKS), notes, "s") == MARKS
+    monkeypatch.setattr(face_pick, "noted_faces", lambda sid, n: ([], 0.0, 1))           # no longer on the part
+    assert pr._with_noted_faces(dict(MARKS), notes, "s") == {**MARKS, "noted_lost": True}
+    # one placed and one lost: the placed one rides along, and the attempt still refuses
+    monkeypatch.setattr(face_pick, "noted_faces", lambda sid, n: ([NOTE_FACE], 0.3, 1))
+    assert pr._with_noted_faces({}, notes, "s") == {"noted": [NOTE_FACE], "noted_diag_m": 0.3, "noted_lost": True}
+    # none picked: the marks as they were
+    monkeypatch.setattr(face_pick, "noted_faces", lambda sid, n: ([], 0.0, 0))
+    assert pr._with_noted_faces(dict(MARKS), [{"text": "fine"}], "s") == MARKS
 
     def boom(sid, n):
         raise OSError("store")
     monkeypatch.setattr(face_pick, "noted_faces", boom)
     with caplog.at_level(logging.WARNING):
-        assert pr._with_noted_faces(dict(MARKS), notes, "s") == MARKS
+        assert pr._with_noted_faces(dict(MARKS), notes, "s") == {**MARKS, "noted_lost": True}
     assert "could not be placed" in caplog.text
 
 

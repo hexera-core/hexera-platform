@@ -668,6 +668,16 @@ def test_a_face_picked_with_a_note_keeps_its_feature_and_leaves_the_load_alone(t
     assert seen, "the other features were still checked"
 
 
+def test_a_noted_face_that_could_not_be_placed_refuses_before_anything_is_read(tmp_path):
+    # application/pipeline_run._with_noted_faces could not place a face picked in the notes: its features cannot be
+    # kept, so none is removed - refused before the file is even read, never simplified around an unknown face
+    seen: list = []
+    with pytest.raises(SimplifyRefused, match="picked in the notes") as caught:
+        simplify_step_file(tmp_path / "missing.step", tmp_path / "out.step", verifier=_verifier(set(), seen),
+                           picks={"noted_lost": True})
+    assert caught.value.measurements == {"refusal": "noted_lost"} and not seen
+
+
 def test_every_noted_face_is_kept_past_the_marks_cap_each_by_its_own_diagonal(tmp_path):
     # a note's faces have no cap of their own (the notes bound them); the marks keep theirs. Each set is scaled by
     # the diagonal it was measured with: noted faces read in inches beside marks read in metres land where picked

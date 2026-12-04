@@ -66,6 +66,11 @@ REFUSAL_WORDS = {
     "volume": ("Removing the features would change the part's volume by more than simplification allows, so the part "
                "was meshed as uploaded."),
     "write": "The simplified part could not be written, so the part was meshed as uploaded.",
+    # a face picked in the notes could not be found on the part as checked now (application/pipeline_run
+    # ._with_noted_faces): its features could not be kept, so none was removed
+    "noted_lost": ("A face you picked in your notes could not be found on the part as checked now, so nothing was "
+                   "removed (a face you ask to be meshed finely keeps its features) and the part was meshed as "
+                   "uploaded."),
 }
 
 

@@ -2331,3 +2331,22 @@ Kept, with reasons:
   as the refusal's words say ("or confirm without marks").
 - The screen margin (0.5 shipped, 0.8 approved): the owner's call, recorded.
 - The branch's size (the split, above).
+
+The forty-fourth review's suite had one failure, `test_fea_driver::test_the_same_plan_gives_the_same_mesh` (a gmsh
+determinism test this branch does not touch), and 252f59784 was pushed before it was looked at. It is a load flake:
+it passed three times alone and its file (56 tests) twice, and the next full run was green. From here a commit waits
+for a suite with no failures.
+
+## 2026-12-05 - a forty-fifth review: two defects fixed, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a mark was checked by its face id alone against the map in force at Confirm: a check that ran again while the form was open (or a store that failed when marks were shown again) could number the faces anew, and the same id then named another face - protected and loaded instead of the one clicked, with nothing said | every face read (`face_at`, `face_by_id`) names the map it was read on (`map`, its token); a mark carries it (`MarkRef`), marks shown again carry the token they were stored against, and a mark on any other map refuses the confirmation (409, mark again) |
+| 2 | a face picked in the notes that could not be placed at run start (the map unreadable or gone, or the face no longer found) was left out and the simplification ran on, free to remove a feature on a face asked to be meshed finely | `noted_faces` counts what it could not place; any such face sets `noted_lost`, and the attempt refuses before the file is read (`noted_lost`, said on the card) |
+
+Kept, with reasons:
+- The staging reserve covers one rung of the staging ladder, not three: the ladder and its floor are repair's
+  (`repair_promote.stages_for`), and simplification mirrors repair; reserving the whole ladder would take a quarter of
+  the clock from every part for a slow first-rung failure. Recorded before as the engine-ladder staging.
+- A timed-out simplification's thread runs on (the twenty-ninth review): recorded there.
+- The branch's size (the split, above).

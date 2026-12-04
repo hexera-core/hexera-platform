@@ -135,8 +135,9 @@ def test_faces_picked_with_notes_are_read_now_in_the_unit_in_force(store, monkey
     top = face_pick.face_at(SID, [0.010, 0.010, 0.004], [0, 0, 1])
     notes = [{"text": "0.2 mm here", "faces": [{"id": bore["id"], "label": "x", "sig": bore["sig"]}]},
              {"text": "and here", "faces": [{"id": bore["id"], "sig": bore["sig"]}, {"id": "Face_999", "sig": {}}]}]
-    faces, diag_m = face_pick.noted_faces(SID, notes)
-    assert faces == [{"id": bore["id"], "sig": bore["sig"]}]               # once; the gone one left out
+    faces, diag_m, lost = face_pick.noted_faces(SID, notes)
+    assert faces == [{"id": bore["id"], "sig": bore["sig"]}]               # once; the gone one left out...
+    assert lost == 1                                                       # ...and counted: the run refuses over it
     assert diag_m == pytest.approx(face_pick.part_diag_m(SID))
     # the check ran again and numbered the faces anew: the face the note picked is found by what it is, never the
     # face that now has its number
@@ -146,14 +147,29 @@ def test_faces_picked_with_notes_are_read_now_in_the_unit_in_force(store, monkey
     both = renumbered + [{"text": "here too", "faces": [{"id": bore["id"], "sig": bore["sig"]}]}]
     assert face_pick.noted_faces(SID, both)[0] == [{"id": bore["id"], "sig": bore["sig"]}]
     stale = [{"text": "fine", "faces": [{"id": bore["id"], "sig": {"area_m2": 1.0, "centroid_m": [9, 9, 9]}}]}]
-    assert face_pick.noted_faces(SID, stale)[0] == []                      # no face is that one: none guessed
+    assert face_pick.noted_faces(SID, stale)[::2] == ([], 1)               # no face is that one: none guessed
     facts["scale_to_m"] = 0.0254                                           # inches confirmed after the note
     store.objects[gc.check_object_key(SID, "scout.json")] = json.dumps({"status": "ready", "facts": facts}).encode()
-    inch_faces, inch_diag = face_pick.noted_faces(SID, notes)
+    inch_faces, inch_diag, _ = face_pick.noted_faces(SID, notes)
     assert [f["id"] for f in inch_faces] == [bore["id"]]                   # matched under the unit it was signed in
     assert inch_diag == pytest.approx(diag_m * 25.4)
     assert inch_faces[0]["sig"]["centroid_m"][0] == pytest.approx(faces[0]["sig"]["centroid_m"][0] * 25.4)
-    assert face_pick.noted_faces(SID, [{"text": "fine mesh"}]) == ([], 0.0)
+    assert face_pick.noted_faces(SID, [{"text": "fine mesh"}]) == ([], 0.0, 0)
+
+
+def test_a_face_read_names_the_map_it_was_read_on(store, monkeypatch, tmp_path):
+    # a mark sent back carries it: the confirmation refuses it on any other map (geometry._marked_faces)
+    _checked(store, monkeypatch, _plate_step(tmp_path))
+    token = face_pick.current_token(SID)
+    hit = face_pick.face_at(SID, [0.010, 0.010, 0.004], [0, 0, 1])
+    assert token and hit["map"] == token
+    assert face_pick.face_by_id(SID, hit["id"])["map"] == token
+
+
+def test_noted_faces_with_no_map_are_all_lost(store, monkeypatch):
+    monkeypatch.setattr(face_pick, "current", lambda sid: (None, 1.0))
+    notes = [{"text": "fine", "faces": [{"id": "Face_1", "sig": {}}, {"id": "Face_2", "sig": {}}]}]
+    assert face_pick.noted_faces(SID, notes) == ([], 0.0, 2)
 
 
 def test_the_token_names_the_map_in_force_only_while_it_loads(store, monkeypatch, tmp_path):

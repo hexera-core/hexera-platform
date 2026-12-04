@@ -590,17 +590,21 @@ def _with_noted_faces(faces: dict, notes, session_id: str) -> dict:
     """The simplification's marks with the faces picked in the user's own notes added (`noted`) and the diagonal they
     were measured against (`noted_diag_m`, read with them: application/face_pick.noted_faces), so a face asked to be
     meshed finely is kept, never removed first (cad/simplify/simplify.py). The marks unchanged when no note picked a
-    face still on the part; when the face map cannot be read the noted faces are left out, said in the log."""
+    face. A picked face that cannot be placed - the face map unreadable, gone, or the face no longer found on it - sets
+    `noted_lost`, and the simplification refuses (simplify_step_file): run anyway, it could remove a feature on a face
+    the customer asked to have meshed finely, with nothing on the card to say so."""
     from meshpipeline.application import face_pick
 
     try:
-        noted, diag_m = face_pick.noted_faces(session_id, notes)
-    except Exception as exc:  # noqa: BLE001 - the marks still travel; only the notes' faces go unplaced
-        logger.warning("simplify: the faces picked in notes could not be placed (%s)", type(exc).__name__)
-        return faces
-    if not noted or diag_m <= 0:
-        return faces
-    return {**faces, "noted": noted, "noted_diag_m": diag_m}
+        noted, diag_m, lost = face_pick.noted_faces(session_id, notes)
+    except Exception as exc:  # noqa: BLE001 - said, and the simplification refuses rather than run unprotected
+        logger.warning("simplify: the faces picked in notes could not be placed (%s) - not simplified",
+                       type(exc).__name__)
+        return {**faces, "noted_lost": True}
+    out = {**faces, "noted": noted, "noted_diag_m": diag_m} if noted and diag_m > 0 else dict(faces)
+    if lost:
+        out["noted_lost"] = True
+    return out
 
 
 def _notes_remarks(final_state) -> list:

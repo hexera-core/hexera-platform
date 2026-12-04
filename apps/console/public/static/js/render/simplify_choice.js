@@ -166,7 +166,7 @@ export function bindSimplifyChoice(root, { sessionId = "" } = {}) {
 }
 
 /** What the form says: `{simplify}` where the box is shown, with the marked faces (`simplify_held`,
- *  `simplify_loaded`, as {id, label}) when it is ticked and any were marked; {} where it is not shown. */
+ *  `simplify_loaded`, as {id, label, map}) when it is ticked and any were marked; {} where it is not shown. */
 export function readSimplifyChoice(root) {
   const box = root && root.querySelector ? root.querySelector('input[name="fea-simplify"]') : null;
   if (!box) return {};

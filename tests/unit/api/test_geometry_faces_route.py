@@ -118,9 +118,10 @@ def test_face_by_id_reads_the_sessions_map(monkeypatch):
 
     from meshpipeline.cad import face_map as FM
     fm = FM.from_cad(fx.plate_with_hole(), mm_per_unit=1.0, scale_to_m=0.001)
-    monkeypatch.setattr(face_pick, "current", lambda sid: (fm, 1.0))
+    monkeypatch.setattr(face_pick, "snapshot", lambda sid: (fm, 1.0, "t1"))
     got = face_pick.face_by_id("s", fm.names[0])
     assert got["id"] == fm.names[0] and got["highlight"]["points_b64"] and "box_m" in got["sig"]
+    assert got["map"] == "t1"                       # the map it was read on, carried back with a mark
     assert face_pick.face_by_id("s", "Face_9999") == {"id": None}
-    monkeypatch.setattr(face_pick, "current", lambda sid: (None, 1.0))
+    monkeypatch.setattr(face_pick, "snapshot", lambda sid: (None, 1.0, ""))
     assert face_pick.face_by_id("s", fm.names[0]) is None

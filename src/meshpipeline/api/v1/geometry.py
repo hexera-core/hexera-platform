@@ -124,11 +124,23 @@ async def _marked_faces(session_id: str, body) -> dict:
         logger.warning("geometry confirm: the marked faces could not be checked (%s) - refused, to be confirmed again",
                        type(exc).__name__)
         raise HTTPException(503, MARKS_UNCHECKED) from exc
+    if any(f.map != token for f in [*body.simplify_held, *body.simplify_loaded]):
+        # MADE ON ANOTHER MAP (the check ran again while the form was open, or the marks shown again were stored
+        # against an older map): the faces may be numbered anew, so the same id can be ANOTHER face - kept, the check
+        # would protect and load the wrong one. Refused, to be marked again on the part as it is checked now
+        raise HTTPException(409, MARKS_GONE)
     if dropped or dropped_l:
         # A MARK IS A PROMISE its features are kept: one dropped would leave them unprotected (and a role lost would
         # change the load case), so the confirmation is refused, to be marked again - never stored without it
         raise HTTPException(409, MARKS_GONE)
     return {"held": held, "loaded": loaded, "diag_m": diag_m, "map": token}
+
+
+class MarkRef(FaceRef):
+    """A face marked held or loaded on the stage: a picked face, with the token of the face map it was read on (the
+    `map` of face_at's and face_by_id's answers, or of the marks shown again). A mark on another map than the
+    session's is refused (_marked_faces): a check run again may number the faces anew."""
+    map: str = Field(default="", max_length=64)
 
 
 class ConfirmIn(BaseModel):
@@ -269,8 +281,8 @@ class ConfirmIn(BaseModel):
     simplify: bool = False
     #: WHERE THE PART IS HELD AND LOADED, marked on the stage for simplification only (NOTE-17 picks): the check
     #: solves under them and never removes a feature on them. Both or neither; re-read against the face map.
-    simplify_held: list[FaceRef] = Field(default_factory=list, max_length=MAX_FACES)
-    simplify_loaded: list[FaceRef] = Field(default_factory=list, max_length=MAX_FACES)
+    simplify_held: list[MarkRef] = Field(default_factory=list, max_length=MAX_FACES)
+    simplify_loaded: list[MarkRef] = Field(default_factory=list, max_length=MAX_FACES)
 
     @field_validator("extents")
     @classmethod
@@ -640,15 +652,18 @@ def simplify_offer(route, confirmed: dict, *, has_faces: bool = True) -> dict:
 
 
 def _confirmed_marks(confirmed: dict) -> dict:
-    """The faces a confirmation stored as held and loaded, as the stage's chips carry them ({id, label})."""
+    """The faces a confirmation stored as held and loaded, as the stage's chips carry them ({id, label, map}: `map`,
+    the token of the face map they were checked against, sent back with them so a confirmation on another map refuses
+    them - _marked_faces)."""
     faces = (confirmed or {}).get("simplify_faces")
     faces = faces if isinstance(faces, dict) else {}
+    made_on = str(faces.get("map") or "")[:64]
 
     def refs(role: str) -> list[dict]:
         out = []
         for f in faces.get(role) or []:
             if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"]:
-                out.append({"id": f["id"], "label": str(f.get("label") or f["id"])[:80]})
+                out.append({"id": f["id"], "label": str(f.get("label") or f["id"])[:80], "map": made_on})
         return out[:MAX_FACES]
     return {"held": refs("held"), "loaded": refs("loaded")}
 
