@@ -461,8 +461,27 @@ def _section(state: Mapping, *, choice: str) -> dict:
         # 2026-12-02 section 4), shown only when it passes the plain-words guard
         "summary": _summary(result.get("summary")),
         "changes_significant": "changes_significant" in (result.get("flags") or ()),
+        # CHANGE AND REPORT (owner, 2026-12-04): what the delivered part changed, one plain line each, and the
+        # final same-part check with the reasons a customer may read - every line through the plain-words guard
+        "changes": _plain_lines(result.get("changes")),
+        "check": _plain_lines([result.get("check")])[0] if _plain_lines([result.get("check")]) else "",
+        "check_reasons": _plain_lines(result.get("check_reasons")),
     })
     return out
+
+
+#: the most plain change lines a customer reads
+MAX_CHANGE_LINES = 12
+
+
+def _plain_lines(values: Any) -> list[str]:
+    """Each value as one tidy line, kept only when it passes the guard (and is no longer than a paragraph)."""
+    out: list[str] = []
+    for v in values or ():
+        line = " ".join(str(v or "").split())
+        if line and len(line) <= SUMMARY_MAX_CHARS and not leaks(line):
+            out.append(line)
+    return out[:MAX_CHANGE_LINES]
 
 
 #: the most characters of the verifier's paragraph a customer reads

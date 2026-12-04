@@ -97,6 +97,17 @@ def repair_report_html(section: Mapping, *, job_id: str = "") -> str:
     summary = section.get("summary")
     if isinstance(summary, str) and summary.strip() and not leaks(summary):
         parts.append(f"<h2>What changed</h2><p>{_e(' '.join(summary.split()))}</p>")
+    changes = [c for c in section.get("changes") or () if isinstance(c, str) and c.strip() and not leaks(c)]
+    if changes:
+        # CHANGE AND REPORT (owner, 2026-12-04): every change the delivered part carries, in plain words
+        parts.append("<h2>Changes made to your part</h2><ul>"
+                     + "".join(f"<li>{_e(c)}</li>" for c in changes) + "</ul>")
+    check = section.get("check")
+    if isinstance(check, str) and check.strip() and not leaks(check):
+        reasons = [r for r in section.get("check_reasons") or () if isinstance(r, str) and r.strip()
+                   and not leaks(r)]
+        parts.append(f"<h2>Final check</h2><p>{_e(check)}</p>"
+                     + ("<ul>" + "".join(f"<li>{_e(r)}</li>" for r in reasons) + "</ul>" if reasons else ""))
     if trace:
         parts.append("<h2>What we found and what we did</h2><table><tr><th>Problem</th>"
                      "<th>What we did</th><th>Result</th><th>Change</th></tr>"

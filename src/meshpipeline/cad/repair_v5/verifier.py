@@ -672,10 +672,14 @@ def combine(*, metric_verdict: str, mesh_valid: bool, verdict: VerifierVerdict |
                                                                                                     str | None]:
     """(same_part, repaired, decided_by, override). The verifier's verdict wins when there is one; without it the
     metrics decide, and only an outright pass is the same part. A mesh-invalid output is never repaired and is never
-    called rescued, whatever the verifier says."""
+    called rescued, whatever the verifier says.
+
+    AN UNRELIABLE METRIC VERDICT IS THE VERIFIER'S TO SETTLE (owner, 2026-12-04): it is no longer provisional. The
+    verifier's "same part" on a metric verdict that did not pass (fail OR unreliable) is a RESCUE (repaired); its "not
+    the same part" on one that did not fail (pass OR unreliable) is a VETO (not repaired)."""
     if verdict is not None:
         same, by = verdict.same_part, BY_VERIFIER
-        override = (RESCUE if same and metric_verdict == "fail" else VETO if not same and metric_verdict == "pass"
+        override = (RESCUE if same and metric_verdict != "pass" else VETO if not same and metric_verdict != "fail"
                     else None)
     else:
         same, by, override = metric_verdict == "pass", BY_METRICS, None

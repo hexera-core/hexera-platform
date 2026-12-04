@@ -379,7 +379,8 @@ def test_when_the_verifier_decides_the_metric_flags_give_way() -> None:
                        delivered=True, history=(), matches=(), seconds=1.0, spend_usd=0.5, same_part=failed, **kw)
 
     alone = run()
-    assert SAME_PART_FAIL in alone.flags and PART_DESTROYED in alone.flags and alone.needs_review
+    # the metric flags are reported, and (owner 2026-12-04) no longer hold the part back by themselves
+    assert SAME_PART_FAIL in alone.flags and PART_DESTROYED in alone.flags and not alone.needs_review
     rescued = run(verifier_decided=True)
     assert not ({SAME_PART_FAIL, PART_DESTROYED} & set(rescued.flags)) and not rescued.needs_review
     vetoed = run(verifier_decided=True, changes_significant=True)

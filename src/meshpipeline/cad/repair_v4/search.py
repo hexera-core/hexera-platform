@@ -2586,7 +2586,10 @@ def search(
                 best_rank = delivery_rank(best.verdict, best.score)
                 if child_rank >= best_rank or best_bad:
                     loss = _loss_of(pool, child, losses)
-                    if loss.destroyed and (not best_bad or child_rank <= best_rank):
+                    # CHANGE AND REPORT (owner, 2026-12-04): a CLEAN destroyed state is never held back by an
+                    # UNCLEAN intact best - clean comes first (`delivery_rank`); the signal is reported, not a veto
+                    clean_over_unclean = bool(child_rank[0]) and not bool(best_rank[0])
+                    if loss.destroyed and not clean_over_unclean and (not best_bad or child_rank <= best_rank):
                         # demoted, not refused: an intact best stays, and a destroyed best is displaced by a destroyed
                         # child only on a strictly better score (the counter keeps its old name for the rows)
                         refused_catastrophic += 1

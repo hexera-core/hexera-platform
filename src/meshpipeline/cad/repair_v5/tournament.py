@@ -1230,8 +1230,10 @@ class Tournament:
         m = run.match
         sicn = -(getattr(run, "sicn", None) or 0.0) if getattr(run, "partial", False) else 0.0
         # CRS rule 3: a destroyed part (`Guarded.destroyed`) is a strong fail signal - it wins a heat only when no
-        # intact candidate is left (it used to be refused outright)
+        # intact candidate that ALSO repairs the defect is left (it used to be refused outright). CHANGE AND REPORT
+        # (owner, 2026-12-04): a repair that removes the defect beats one that does not, destroyed or not; the
+        # signal is reported on the delivered part, never a reason to keep the defect
         destroyed = getattr(m, "destroyed", None) is not None
-        return (destroyed, not run.gone, run.new_hard, sicn, -same_part_rank(getattr(run, "same_part", None)),
+        return (not run.gone, destroyed, run.new_hard, sicn, -same_part_rank(getattr(run, "same_part", None)),
                 round((m.deviation_mm or 0.0) / DEVIATION_TIE_MM),
                 round((m.volume_change or 0.0) / VOLUME_TIE), not run.entrant.seed, len(run.entrant.repair), index)
