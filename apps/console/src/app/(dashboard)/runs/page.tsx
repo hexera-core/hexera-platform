@@ -3,6 +3,7 @@ import { NavLink } from "@/app/_components/nav-link";
 import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
+import { SIGN_IN_GATE } from "@/app/_components/sign-in-gate";
 import { DashboardNotice } from "@/app/_components/dashboard-notice";
 import { formatDuration, runTitle, statusClass, statusLabel } from "@/app/_components/run-status";
 import { When } from "@/app/_components/when-time";
@@ -30,7 +31,7 @@ export default async function RunsPage({
 }) {
   const ownerId = ownerIdFromSession(await auth());
   if (!ownerId) {
-    redirect("/sign-in");
+    redirect(SIGN_IN_GATE);
   }
   const params = await searchParams;
   const cursor = Array.isArray(params?.cursor) ? params.cursor[0] : params?.cursor;

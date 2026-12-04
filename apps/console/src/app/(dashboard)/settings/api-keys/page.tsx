@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
+import { SIGN_IN_GATE } from "@/app/_components/sign-in-gate";
 import { ApiKeysPanel } from "@/app/_components/api-keys-panel";
 import { DashboardNotice } from "@/app/_components/dashboard-notice";
 import { ownerIdFromSession } from "@/lib/auth/session";
@@ -25,7 +26,7 @@ export default async function ApiKeysPage({
 }) {
   const ownerId = ownerIdFromSession(await auth());
   if (!ownerId) {
-    redirect("/sign-in");
+    redirect(SIGN_IN_GATE);
   }
   const params = await searchParams;
   const cursor = Array.isArray(params?.cursor) ? params.cursor[0] : params?.cursor;

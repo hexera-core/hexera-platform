@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
+import { SIGN_IN_GATE } from "@/app/_components/sign-in-gate";
 import { AccountForm } from "@/app/_components/account-form";
 import { PrivacyPanel } from "@/app/_components/privacy-panel";
 import { ownerIdFromSession } from "@/lib/auth/session";
@@ -9,7 +10,7 @@ export default async function AccountPage() {
   const session = await auth();
   const ownerId = ownerIdFromSession(session);
   if (!ownerId) {
-    redirect("/sign-in");
+    redirect(SIGN_IN_GATE);
   }
 
   return (
