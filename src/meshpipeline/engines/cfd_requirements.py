@@ -791,6 +791,7 @@ WALL_FUNCTIONS_BAND = (30.0, 100.0)
 #: where the error is still that of y+ 30 in practice. A hard edge at 30 turned a 32 mm water
 #: bore at 1 m/s - its thickest first cell at y+ 29, 3% under - into a resolved wall (lab, 4 Dec). Past 10% under it
 #: is the buffer layer, as before.
+RULE_WALL_FUNCTION_EDGE = "ENG-tmp8"
 WALL_FUNCTIONS_TOLERANCE = 0.10
 WALL_FUNCTIONS_FLOOR = WALL_FUNCTIONS_BAND[0] * (1.0 - WALL_FUNCTIONS_TOLERANCE)
 #: the resolved wall's y+ at the first cell centre
