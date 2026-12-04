@@ -441,11 +441,18 @@ th,td{border-color:var(--border)}
 .e-shots-n:empty{display:none}
 .e-shots-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;
   max-height:356px;overflow-y:auto;padding-right:2px}
-.e-shot{display:block;aspect-ratio:4/3;padding:0;overflow:hidden;cursor:zoom-in;
+.e-shot{display:flex;flex-direction:column;padding:0;overflow:hidden;cursor:zoom-in;text-align:left;
   border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface-2);
   transition:border-color .15s;animation:shot-in .35s cubic-bezier(.22,.61,.36,1)}
 .e-shot:hover{border-color:var(--border-strong)}
-.e-shot img{display:block;width:100%;height:100%;object-fit:cover;object-position:center}
+.e-shot img{display:block;width:100%;aspect-ratio:4/3;height:auto;object-fit:cover;object-position:center}
+/* what the picture shows, in a few words, under it */
+.e-shot-cap{display:block;padding:3px 6px 4px;font:var(--fs-xs)/1.35 var(--sans);color:var(--text-muted);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* the review row's small lead-ins ("Fell short:", "The reviewer noted:") and its one verdict line */
+.rr-line.rr-sub{color:var(--text-faint);margin-top:4px}
+.rr-line.rr-verdict{color:var(--text);margin-top:4px}
+.rr-said .e-shots{margin:6px 0 4px}
 @keyframes shot-in{from{opacity:0;transform:scale(.94)}to{opacity:1;transform:none}}
 
 .tl-att{margin:14px 0 6px;padding-top:12px;border-top:1px solid var(--divider);

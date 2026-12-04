@@ -159,7 +159,7 @@ def test_warnings_errors_and_failed_checks_mark_their_row(live):
       return read();""")
     assert marks(out)[0] == (ROWS[0], "bad") and marks(out)[3] == (ROWS[3], "bad"), marks(out)
     assert "Input rejected" in out["lanes"][0]["said"], "an error is said on its row, in view"
-    assert "The check failed: Your geometry can be meshed by this engine" in out["lanes"][3]["said"]
+    assert "The check did not pass:Your geometry can be meshed by this engine" in out["lanes"][3]["said"]
     assert out["count"] == "", "a run with no attempt events invented a count"
 
 
@@ -234,7 +234,8 @@ def test_a_delivered_mesh_whose_checks_all_passed_never_wears_a_cross_on_its_rev
       const orb = document.querySelector('.proc .proc-orb');
       return {{...read(), orb: orb.innerHTML}};""")
     assert marks(out) == [(ROWS[0], "done"), (ROWS[1], "skip"), (ROWS[2], "done"), (ROWS[3], "done")], marks(out)
-    assert "It passed every check, so it was delivered as it is." in out["lanes"][3]["said"]
+    # the row ends on the run's own verdict, said once (render/review_row.reviewEnd)
+    assert out["lanes"][3]["said"].endswith("Delivered."), out["lanes"][3]["said"]
     assert out["title"] == "Mesh ready" and "r-pass" in out["head"]
     # a finished run wears a finished mark - the tick - never the turning ring standing still
     assert "end-ring" in out["orb"] and "sp-arm" not in out["orb"], out["orb"]

@@ -27,8 +27,8 @@ export function laneLabel(agent) {
  *  renderer below uses it. */
 function verdictText(verdict) {
   return verdict === "PASS"
-    ? "Verdict: the mesh meets your brief"
-    : "Verdict: the reviewer left points open (see the outcome)";
+    ? "The reviewer found the mesh meets your brief."
+    : "The reviewer asked for changes.";
 }
 
 /** What a failed verdict turns out to have been once a rebuild follows it: a request for changes,
@@ -67,12 +67,14 @@ function resolveStage(ev, cursor) {
 const HANDLERS = {
   attempt:     (ev, r) => r.attempt(ev.n),
   stage:       (ev, r, st) => r.node(ev.stage || st),
-  check:       (ev, r, st) => r.check(st, ev.statement, ev.ok),
+  // `detail`, when sent: what a check that did not pass measured, in the user's words with its number
+  check:       (ev, r, st) => r.check(st, ev.statement, ev.ok, ev.detail || ""),
   // the tone travels too: an error marks its lane failed, a warning marks it warned
   note:        (ev, r, st) => r.info(st, ev.text, ev.tone !== "info", ev.tone),
   action:      (ev, r, st) => (ev.actions || []).forEach((a) => r.tool(st, a)),
   search:      (ev, r, st) => r.mcp(st, ev.query),
-  screenshot:  (ev, r) => { if (ev.image) r.screenshot(ev.image); },   // replayed: no bytes
+  // a picture the reviewer looked at, with what it shows in a few words; an old run's replay has no bytes
+  screenshot:  (ev, r) => { if (ev.image) r.screenshot(ev.image, ev.caption || ""); },
   file:        (ev, r, st) => r.file(st, ev.display_path, fmtBytes(ev.byte_count), ev.operation),
   reasoning:   (ev, r, st) => r.reasoning(st, ev),
   tool_call:   (ev, r, st) => r.toolCall(st, ev),
@@ -94,7 +96,8 @@ const HANDLERS = {
   // {label, value, why?}, already deterministic text. The UI opens it; it never summarises it.
   receipt:     (ev, r, st) => r.receipt(st, ev),
   // the verdict is kept on its lane, so the lane's mark can never contradict it
-  verdict:     (ev, r, st) => r.verdict(st, ev.verdict === "PASS", verdictText(ev.verdict)),
+  // `rebuild`: the review asked for one more pass - whether one ran, the attempts that follow say
+  verdict:     (ev, r, st) => r.verdict(st, ev.verdict === "PASS", verdictText(ev.verdict), !!ev.rebuild),
   closing:     () => {},          // the stream holds it for the result card
   // THE CAD REPAIR'S PROGRESS, typed (step, problem n of N, its plain type): the repair lane says it in
   // plain words (core/repair_words.js), never the event's internals
