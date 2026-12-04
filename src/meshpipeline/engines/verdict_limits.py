@@ -497,13 +497,17 @@ def inputs_for(*, engine: str, topology: str, manifest: Mapping | None, valid: b
                            f"meshed, side by side, one cell region per volume ({side} regions)")
         limits.append(row)
     told = quality.get("openings_not_meshed")
-    if isinstance(told, (list, tuple)) and told:
+    # INT-tmp9: openings the problems-to-fix record carries are said there, not here (still told for VER-24 below)
+    carried = set(quality.get("openings_as_problems") or ())
+    if isinstance(told, (list, tuple)) and [n for n in told if n not in carried]:
         # VER-13: the openings the staging left unmeshed (INS-40: a cavity no inlet opens into) are told on the
         # verdict, never silently met - a concern in the words the user was told before meshing
         said = " ".join(str(w)[0].upper() + str(w)[1:] + "." for w in quality.get("openings_not_meshed_words") or ()
-                        if str(w))
-        limits.append({"key": "openings_not_meshed", "op": "empty", "limit": [], "measured": _plain(list(told)),
-                       "label": "Openings in a cavity no inlet opens into, not meshed",
+                        if str(w) and not any(f"'{n}' you placed" in str(w) for n in carried))
+        limits.append({"key": "openings_not_meshed", "op": "empty", "limit": [],
+                       "measured": _plain([n for n in told if n not in carried]),
+                       # INT-tmp9: also an opening that matches no opening of the part, left as wall
+                       "label": "Openings you placed that were not meshed (each told why)",
                        "source": "docs/RULES.md INS-40 (cad/fluid_passages.plan_passages)",
                        "rule": SIDE_BY_SIDE_RULE,
                        **({"said": said} if said else {})})

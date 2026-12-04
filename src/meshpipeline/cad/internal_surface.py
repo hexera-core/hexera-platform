@@ -265,7 +265,8 @@ def inside_wrap_instead(out_dir, intake_patches, input_kind: str, exc: BaseExcep
     wrap's own InternalSurfaceError when it refused for a reason the user has to settle."""
     from meshpipeline.cad.alpha_wrap.inside_stage import _why_words, stage_by_inside_wrap
     out_dir = Path(out_dir)
-    return stage_by_inside_wrap(out_dir.parent, out_dir, intake_patches=intake_patches or [],
+    # INT-tmp9: the wrap binds the openings the staging bound, never one it left as wall
+    return stage_by_inside_wrap(out_dir.parent, out_dir, intake_patches=bound_patches(out_dir.parent, intake_patches),
                                 input_kind=input_kind, why=_why_words(exc))
 
 
@@ -403,8 +404,14 @@ def _stage_triangles(tris, *, intake_patches: list | None, input_kind: str, surf
     mouths = [] if (imap is None or fluid_body) else _map_mouths(mesh, imap, {o.key() for o in [*rims, *bores]})
     decisions: list[dict] = []
     ports_decl, wall = _declared(intake_patches, surface_path, rims, [*bores, *[m for m in mouths if m.passage]], mesh)
+    left_as_wall: dict[str, str] = {}
     matched = _match(ports_decl, rims, [*bores, *mouths], mesh, inner_pool=[*rims, *outlines],
-                     input_kind=input_kind, step_pool=outlines)
+                     input_kind=input_kind, step_pool=outlines, left_as_wall=left_as_wall)
+    if left_as_wall:
+        logger.warning("internal staging (%s): %s", RULE_LEFT_AS_WALL, "; ".join(left_as_wall.values()))
+    if leak_check and surface_path is not None:
+        # kept at once: a later stop of this staging hands over to the inside wrap, which binds the same openings
+        write_left_as_wall(Path(surface_path).parent, left_as_wall)
     port_loops = [o for o in matched.values() if o.loop is not None]
     caps = [o for o in matched.values() if o.kind == "cap"]
     # every open end that is not a declared opening is sealed into the wall: the fluid may leave
@@ -580,6 +587,11 @@ def _stage_triangles(tris, *, intake_patches: list | None, input_kind: str, surf
             "run again. If no opening is there, the surface has a gap: "
             + (f"leaks up to {float(close_leaks) * 1000:.3g} mm were closed and this one is wider - raise the leak "
                "size on the picture, or this needs CAD repair." if close_leaks else "this needs CAD repair."))
+    if left_as_wall:
+        facts["left_as_wall"] = dict(left_as_wall)
+        decisions.append({"stage": "openings", "decided": "an opening that matches nothing", "value": "left as wall",
+                          "rule": RULE_LEFT_AS_WALL, "inputs": {"openings": sorted(left_as_wall)},
+                          "words": "; ".join(left_as_wall.values())})
     facts["decisions"] = decisions
     return StagedInternal(verts=V, faces=F, labels=L.tolist(), ports=matched, wall=wall, seed=seed,
                           facts=facts)
@@ -763,6 +775,8 @@ def write_staged(staged: StagedInternal, out_dir: Path) -> dict:
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    # INT-tmp9: the openings left as wall, beside the run, for the wrap, the passage reading and the verdict
+    write_left_as_wall(out_dir.parent, dict(staged.facts.get("left_as_wall") or {}))
     V, F = staged.verts, staged.faces
     L = np.asarray(staged.labels, dtype=object)
     names = [staged.wall, *staged.ports]
@@ -1070,7 +1084,7 @@ def _inside_loop(mesh, outer: _Opening, inner: _Opening) -> bool:
 
 
 def _match(ports: list[_Port], rims, bores, mesh, inner_pool=(), input_kind: str = "",
-           step_pool=()) -> dict[str, _Opening]:
+           step_pool=(), left_as_wall: dict[str, str] | None = None) -> dict[str, _Opening]:
     """Each declared opening as a loop of the surface (an open end or a bore's mouth, or the ring
     between such a loop and a centre body's edge inside it) or, on a closed fluid surface, as the
     face region that caps it. A location decides; the size has to agree within MATCH_RATIO with
@@ -1080,9 +1094,13 @@ def _match(ports: list[_Port], rims, bores, mesh, inner_pool=(), input_kind: str
     user may place the opening at a step just inside it - the narrower bore behind a counterbore,
     where the CAD path reads the inner wire of the step's planar face. On a part's wall, every
     loop of `step_pool` the wall widens from (STEP_SHARE) is such a mouth too. Not on a body
-    declared to be the fluid itself: its openings are its faces."""
+    declared to be the fluid itself: its openings are its faces.
+
+    INT-tmp9: an opening that matches nothing is left as wall and told in `left_as_wall` ({name: sentence}) while at
+    least one inlet and one outlet are bound; otherwise the BindError stands."""
     from meshpipeline.engines.port_binding import BindError
 
+    unmatched: list[_Port] = []
     if len(ports) < 1:
         raise BindError("no opening was declared or found on the surface - an internal flow needs "
                         "at least an inlet and an outlet")
@@ -1140,11 +1158,9 @@ def _match(ports: list[_Port], rims, bores, mesh, inner_pool=(), input_kind: str
                 d = float(np.linalg.norm(cap.centroid - p.near))
                 cands.append((round(err / 0.05), 1, round(d / max(cap.size, 1e-30) / 0.05), -cap.area, -1))
         if not cands:
-            raise BindError(
-                f"opening '{p.name}' at ({p.near[0] * 1000:.0f}, {p.near[1] * 1000:.0f}, "
-                f"{p.near[2] * 1000:.0f}) mm matches no open end, bore mouth or capped face of the "
-                f"surface. Measured openings:\n{_listing(rims, bores)}\n"
-                "Move the opening onto one of them on the picture, or add it there.")
+            # INT-tmp9: one opening that matches nothing is left as wall and told, the rest bound (below)
+            unmatched.append(p)
+            continue
         best = min(cands)[-1]
         if best < 0:
             assert cap is not None
@@ -1161,7 +1177,90 @@ def _match(ports: list[_Port], rims, bores, mesh, inner_pool=(), input_kind: str
         out[p.name] = _Opening(kind=o.kind, centroid=o.centroid, normal=o.normal, area=area,
                                loop=o.loop, edges=o.edges, planarity=o.planarity, name=p.name,
                                role=p.role, inner=inner)
+    if unmatched:
+        roles = {str(o.role) for o in out.values()}
+        if not ({"inlet", "outlet"} <= roles):
+            # no inlet or no outlet would be left: nothing to mesh as declared - the stop stands, as before
+            p = unmatched[0]
+            assert p.near is not None
+            raise BindError(
+                f"opening '{p.name}' at ({p.near[0] * 1000:.0f}, {p.near[1] * 1000:.0f}, "
+                f"{p.near[2] * 1000:.0f}) mm matches no open end, bore mouth or capped face of the "
+                f"surface. Measured openings:\n{_listing(rims, bores)}\n"
+                "Move the opening onto one of them on the picture, or add it there.")
+        if left_as_wall is not None:
+            left_as_wall.update({p.name: left_as_wall_words(p.name, p.near) for p in unmatched})
     return out
+
+
+#: INT-tmp9: the rule one declared opening that matches no opening of the part is left as wall under
+RULE_LEFT_AS_WALL = "INT-tmp9"
+#: INT-tmp9: the workspace file the openings left as wall are kept in ({name: the sentence told})
+LEFT_AS_WALL_FILE = "openings_left_as_wall.json"
+
+
+def left_as_wall_words(name: str, near) -> str:
+    """INT-tmp9: the sentence for an opening that matches no opening of the part (`near` in metres)."""
+    at = ", ".join(f"{float(v) * 1000:.0f}" for v in (near if near is not None else (0, 0, 0)))
+    return (f"opening '{name}' you placed at ({at}) mm matches no opening of the part; it was left as wall. "
+            "Move it onto an opening on the picture to use it")
+
+
+def write_left_as_wall(ws, told: dict[str, str]) -> None:
+    """INT-tmp9: keep the openings left as wall beside the run (none: the file is removed)."""
+    import json
+    f = Path(ws) / LEFT_AS_WALL_FILE
+    as_problem = bool(told) and _as_problems_to_fix(ws, told)
+    try:
+        if told:
+            f.write_text(json.dumps({"rule": RULE_LEFT_AS_WALL, "openings": told, "as_problem": as_problem}))
+        else:
+            f.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("internal staging: the openings left as wall were not recorded", exc_info=True)
+
+
+def _as_problems_to_fix(ws, told: dict[str, str]) -> bool:
+    """INT-tmp9: each opening left as wall as a problem to fix on the delivered mesh ("Delivered with 1 problem to fix:
+    an opening was left as wall"), when the result's problems-to-fix record exists; False without it, and the opening
+    is told on the verdict as an opening not meshed instead. (contracts/problems_to_fix comes with the local-fix
+    branch; the bundle merge supplies it - until then the verdict's row is the way it is said.)"""
+    try:
+        from meshpipeline.contracts import problems_to_fix  # type: ignore[attr-defined]
+    except ImportError:
+        return False
+    for name, said in told.items():
+        problems_to_fix.add(ws, said[:1].upper() + said[1:] + ".", label="an opening was left as wall", where=name)
+    return True
+
+
+def openings_as_problems(ws) -> list[str]:
+    """INT-tmp9: the openings left as wall that the problems-to-fix record carries (the verdict does not say them
+    twice); [] when none or without that record."""
+    import json
+    try:
+        rec = json.loads((Path(ws) / LEFT_AS_WALL_FILE).read_text())
+    except (OSError, TypeError, ValueError):
+        return []
+    return sorted(rec.get("openings") or {}) if isinstance(rec, dict) and rec.get("as_problem") else []
+
+
+def openings_left_as_wall(ws) -> dict[str, str]:
+    """INT-tmp9: {opening: the sentence told} for the declared openings the staging left as wall; {} when none."""
+    import json
+    try:
+        rec = json.loads((Path(ws) / LEFT_AS_WALL_FILE).read_text())
+    except (OSError, TypeError, ValueError):
+        return {}
+    got = rec.get("openings") if isinstance(rec, dict) else None
+    return {str(k): str(v) for k, v in got.items()} if isinstance(got, dict) else {}
+
+
+def bound_patches(ws, intake_patches) -> list:
+    """INT-tmp9: the declared openings less those the staging left as wall - the one binding the inside wrap (INS-54)
+    and every later reading of the openings take, so all agree with the staging."""
+    gone = set(openings_left_as_wall(ws))
+    return [p for p in (intake_patches or []) if not (isinstance(p, dict) and str(p.get("name") or "") in gone)]
 
 
 def _cap_at(mesh, p: _Port, used) -> _Opening | None:

@@ -674,7 +674,9 @@ def _inside_wrap_staging(ws: Path, state, why: str) -> dict | None:
     hex core reads it (finish_staging); None when it does not apply or failed for reasons of ours. Raises the wrap's
     InternalSurfaceError when it refused for a reason the user has to settle."""
     from meshpipeline.cad.alpha_wrap.inside_stage import stage_by_inside_wrap
-    patches = [p for p in (state.get("intake_patches") or []) if isinstance(p, dict)]
+    from meshpipeline.cad.internal_surface import bound_patches
+    # INT-tmp9: the openings the staging bound, never one it left as wall
+    patches = bound_patches(ws, [p for p in (state.get("intake_patches") or []) if isinstance(p, dict)])
     t = stage_by_inside_wrap(ws, ws / STAGED_DIR, intake_patches=patches,
                              input_kind=str(state.get("input_kind") or "").strip(), why=why)
     return None if t is None else finish_staging(ws, state, t)
@@ -730,7 +732,8 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         from meshpipeline.engines.bodyfit import triangle_wall as TW
         if rec_.get("source") != "inside_wrap" and not fluid_.get("triangle_wall"):
             return rec_, fluid_, ""
-        got_ = await asyncio.to_thread(TW.split_passages, ws, rec_, patches_)
+        from meshpipeline.cad.internal_surface import bound_patches
+        got_ = await asyncio.to_thread(TW.split_passages, ws, rec_, bound_patches(ws, patches_))
         for line in got_.get("told") or []:
             await _tell(publish, str(line)[:1].upper() + str(line)[1:] + ".", "bodyfit:passages")
         if got_.get("spaces"):
@@ -748,6 +751,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             return await stop(STAGING_REFUSED)
         logger.warning("bodyfit internal: staging failed (%s: %s) - job_id=%s", type(exc).__name__, exc, job_id)
         return await aside("staging_failed", FS.aside_words("occ_failed"), {"error": f"{type(exc).__name__}: {exc}"[:300]})
+    from meshpipeline.cad.internal_surface import openings_left_as_wall
+    for said in openings_left_as_wall(ws).values():
+        # INT-tmp9: an opening that matches nothing was left as wall; the rest of the part is meshed
+        await _tell(publish, said[:1].upper() + said[1:] + ".", "bodyfit:opening-left-as-wall")
     if sum(1 for r in (rec.get("roles") or {}).values() if r in ("inlet", "outlet")) < 2:
         why = FS.why_words("too_few_ports")
         return await aside("too_few_ports", FS.aside_words("too_few_ports"),
