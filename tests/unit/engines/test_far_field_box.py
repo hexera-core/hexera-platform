@@ -102,3 +102,34 @@ def test_the_gate_reads_the_box_on_the_same_axes(up, floor):
                                reference_length_m=0.5, up_axis=up)
     v = evaluate_domain_extents(requested, 0.5, _manifest(dmin, dmax), flow_axis=flow, grounded=False, floor=floor)
     assert v.status == "pass", v.detail
+
+
+@pytest.mark.parametrize("stored, got", [({"reference_length_typed": True}, True),
+                                         ({"reference_length_typed": False}, None), ({}, None), (None, None)])
+def test_a_length_typed_on_the_stage_reaches_the_far_field_request(tmp_path, monkeypatch, stored, got):
+    """LAD-cfd-913: the stage's 'typed' flag rides the run's state into far_field_request.json, where the hex core
+    says the far field in the user's length; nothing typed leaves the flag out (the engine compares with the body)."""
+    from types import SimpleNamespace
+
+    from meshpipeline.agents.builder.workspace import _write_workspace_context_files
+    from meshpipeline.application import geometry_confirmation as GC
+    from meshpipeline.contracts import object_storage as OS
+    from meshpipeline.engines.bodyfit.driver import reference_length_words
+
+    def get_bytes(*, object_key):
+        if stored is None:
+            raise FileNotFoundError(object_key)
+        return json.dumps(stored).encode()
+    monkeypatch.setattr(OS, "get_object_store", lambda: SimpleNamespace(get_bytes=get_bytes))
+    assert GC.confirmed_reference_length_typed("s1") is got
+    assert GC.confirmed_reference_length_typed("") is None
+    _write_workspace_context_files(workspace=tmp_path, source_path="", request_txt="", review_brief_txt="",
+                                   intake_patches=[], dimensionality="", engine_params={}, flow_topology="external",
+                                   purpose="external_cfd", far_field={"reference_length_m": 0.5,
+                                                                      "reference_length_typed": got},
+                                   input_kind="")
+    ff = json.loads((tmp_path / "far_field_request.json").read_text())
+    assert ff.get("reference_length_typed") is got
+    # the body is 0.5 m along the flow, the length 0.5 m: only the flag can call it the user's
+    words = reference_length_words(ff, [0, 0, 0], [0.5, 1, 1], 0)
+    assert words == ("your reference length" if got else "the body's length along the flow (our default)")
