@@ -203,6 +203,9 @@ def test_a_failed_simplified_run_is_not_told_it_lacks_the_simplified_file():
     gaps = evidence_gaps(manifest)
     assert not any("simplified geometry the customer cannot download" in g for g in gaps)
     assert any("not all ready" in g for g in gaps)
+    # ...and whatever the record says of the mesh, a run that did not succeed is handed none back: no gap
+    failed = build(job_id="j1", artifacts=[_Row(ArtifactType.mesh_bundle)], final_result={**fr, "status": "failed"})
+    assert not any("simplified geometry the customer cannot download" in g for g in evidence_gaps(failed))
 
 
 def test_a_simplified_part_a_handback_repaired_is_still_simplified_geometry_and_names_the_upload():

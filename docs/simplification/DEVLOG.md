@@ -2709,3 +2709,18 @@ Kept, with reasons:
   payload, which a worker on an older image refuses.
 - A resumed run hands back the upload as its repaired CAD: the owner's item (pre-existing, shared with repair).
 - The branch's size (the split, above).
+
+Live, 060fde391 (passes 62-64): marks confirm on the map in force and come back (held Face_1, loaded Face_2), stale
+and gone refuse 409; unticked meshed as uploaded; ticked simplified 24 fillets, 0.003%, built from simplified, no
+gaps; own load (held Face_4, loaded Face_34, marked through the stage) simplified 24 fillets "Under the supports and
+loads you marked, a local simulation estimates the stiffness changes by less than 0.001% (limit 0.10%)" - the
+wording of the fifty-ninth, live.
+
+## 2026-12-06 - a sixty-seventh review: one gap tied to the handback's own condition, one kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the "simplified geometry the customer cannot download" gap was guarded by "a mesh was delivered" where the handback is guarded by "the run succeeded": the same on every path today (mesh artifacts upload only on a succeeded run - the sixty-third's reasoning) but two conditions that must agree | the gap also asks for a succeeded run: the very condition the worker hands the STEP back on. Test: a run recorded failed beside a mesh gets no gap |
+
+Kept, with reasons:
+- The deploy guard (`cad_simplify` with `app` needs `fleet`): the owner's item.

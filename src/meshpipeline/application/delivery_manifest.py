@@ -130,10 +130,11 @@ def evidence_gaps(parcel: Mapping) -> list[str]:
     if parcel.get("built_from_simplified_geometry"):
         # handed back as the repaired CAD when a handback repaired it (the repaired-file gap above covers that), and
         # with the job that simplified it when this run delivered that job's mesh again
-        # ...and only beside a delivered mesh: the STEP is offered as the part a mesh was built from, so a run that
-        # delivered none hands none back (the not-ready gap above says what is missing)
+        # ...and only beside a delivered mesh on a run that succeeded - the very condition the worker hands it back on
+        # (pipeline_run: `final_status == succeeded`): the STEP is offered as the part a mesh was built from, so a run
+        # that delivered none hands none back (the not-ready gap above says what is missing)
         if ("simplified_cad" not in classes and not _simp.get("repaired_after") and not _simp.get("inherited_from")
-                and parcel.get("required_ready")):
+                and parcel.get("required_ready") and parcel.get("status") == "succeeded"):
             gaps.append("this mesh was built from simplified geometry the customer cannot download")
         if not parcel.get("source_identity"):
             gaps.append("the simplified delivery does not identify the geometry it replaced")
