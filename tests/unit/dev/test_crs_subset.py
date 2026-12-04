@@ -60,7 +60,7 @@ def test_the_subset_sizes_are_the_why_analysis_buckets():
     assert sizes == {"crossing_sliver": 11, "low_quality": 32, "close_faces_thin_wall": 9, "close_faces_air_gap": 13,
                      "overlap_multibody": 22, "surface_crossing": 8, "timed_out": 14, "clean_control_10": 10,
                      "smoke": 15, "unrepaired_74": 74, "blockers_109": 109, "standing": 19,
-                     "lane_b_cluster": 12, "edge_through_face": 22}
+                     "small_edge_11": 11, "lane_b_cluster": 12, "edge_through_face": 22}
 
 
 def test_close_faces_splits_into_thin_walls_and_air_gaps_with_no_file_in_both():
