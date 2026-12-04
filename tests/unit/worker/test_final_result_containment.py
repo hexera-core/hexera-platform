@@ -211,7 +211,7 @@ async def test_only_the_executed_engine_is_named(monkeypatch):
     assert fr["engine"] == "cfmesh"
     # the message names the engine as the user reads it ("Engine: cfMesh") and no other engine, by its
     # name or its id
-    assert "Engine: cfMesh" in closing
+    assert "Engine: Cube mesh (cfMesh)" in closing
     assert _engines_named(closing) == {"cfmesh"}
     # ...and the check bites: a second engine in the message is caught, by name or by id
     assert _engines_named(closing + " Engine: snappyHexMesh") == {"cfmesh", "snappy"}

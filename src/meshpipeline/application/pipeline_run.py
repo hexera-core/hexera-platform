@@ -857,7 +857,8 @@ async def _run_async(req: JobRequest) -> dict:
             with _own(ownership, session_factory=AsyncSessionLocal):
                 _e = execution_publisher(job_id, "engine_select")
                 await _e.astage(op_id="pinned")
-                from meshpipeline.engines.registry import engine_label as _label
+                # WORD-tmp5: what the engine builds, as the engine row says it on every run
+                from meshpipeline.contracts.display_names import engine_builds as _label
                 try:
                     _shown = _label(name)
                 except Exception:  # noqa: BLE001 - the engine's own name still says which

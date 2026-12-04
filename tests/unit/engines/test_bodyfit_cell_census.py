@@ -79,12 +79,12 @@ def _result(engine: str, quality: dict | None):
 
 def test_the_engine_line_says_when_a_hex_core_mesh_has_no_cubes():
     fr, r = _result("bodyfit", WINDSOR_GROUNDED)
-    assert fr._engine_line(r) == "Engine: hex core (this mesh has no cubes: wall-layer prisms and tetrahedra)"
+    assert fr._engine_line(r) == "Engine: CAD-fitted mesh (wall layers + tetrahedra; no cubes)"
     fr, r = _result("bodyfit", CAR)
     assert "few cubes" in fr._engine_line(r)
     fr, r = _result("bodyfit", SAENOTCH)
-    assert fr._engine_line(r) == "Engine: hex core"
+    assert fr._engine_line(r) == "Engine: CAD-fitted mesh (wall layers + cube core)"
     fr, r = _result("snappy", WINDSOR_GROUNDED)
-    assert fr._engine_line(r) == "Engine: snappyHexMesh"
+    assert fr._engine_line(r) == "Engine: Cube mesh (snappyHexMesh)"
     fr, r = _result("bodyfit", None)
-    assert fr._engine_line(r) == "Engine: hex core"
+    assert fr._engine_line(r) == "Engine: CAD-fitted mesh (wall layers + cube core)"

@@ -763,17 +763,18 @@ def _mesh_size_line(fr: FinalResult) -> str:
 
 
 def _engine_line(fr: FinalResult) -> str:
-    """The engine the user reads ("hex core", "snappyHexMesh"), never the key. CFDREQ-908: the hex core's name says
-    cubes; a delivery with none (or too few to name, cell_census.CUBES_SHARE_MIN) says what it is instead."""
-    from meshpipeline.contracts.display_names import display_name
-    name = display_name("mesh_engine", fr.engine)
+    """The engine as what it builds ("CAD-fitted mesh (wall layers + cube core)", "Cube mesh (snappyHexMesh)" -
+    WORD-tmp5, contracts/display_names.engine_builds), never the key. CFDREQ-908: the hex core's name says cubes; a
+    delivery with none (or too few to name, cell_census.CUBES_SHARE_MIN) says what it is instead."""
+    from meshpipeline.contracts.display_names import engine_builds
+    name = engine_builds(fr.engine)
     size = fr.mesh_size or {}
     cen = size.get("cell_census")
     if size.get("cell_census_layered") is True and isinstance(cen, Mapping) and cen:
         from meshpipeline.engines import cell_census as CC
         if not CC.has_cubes(cen):
-            return f"Engine: {name} (this mesh has {'no' if CC.pct(cen, 'hexahedra') <= 0 else 'few'} cubes: " \
-                   "wall-layer prisms and tetrahedra)"
+            return (f"Engine: CAD-fitted mesh (wall layers + tetrahedra; "
+                    f"{'no' if CC.pct(cen, 'hexahedra') <= 0 else 'few'} cubes)")
     return f"Engine: {name}"
 
 

@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 from meshpipeline.engines.purposes import flow_topology
 from meshpipeline.engines.registry import (
     default_engine,
-    engine_label,
     engines_producing_topology,
     get_spec,
 )
@@ -61,7 +60,9 @@ def engine_choice_words(engine: str, source: str) -> str:
     """The engine and why, in one line: "Mesh engine: cfMesh - it did best in our lab on shapes
     like this one"."""
     try:
-        name = engine_label(engine)
+        # WORD-tmp5: what the engine builds, in the words the result's "Engine:" line uses
+        from meshpipeline.contracts.display_names import engine_builds
+        name = engine_builds(engine)
     except Exception:  # noqa: BLE001 - a label we cannot read is the engine's own name
         name = engine
     why = _WHY.get(source, "")

@@ -551,7 +551,7 @@ THIN_FIRST_WAY_OUT = "say 'resolved wall' to have y+ about 1 instead"
 
 
 def plan_words(plan: dict) -> str:
-    s = (f"Hex core plan (inside): about {plan['cells_across']:g} cells across every passage, wall cells "
+    s = (f"Mesh plan for the flow inside: about {plan['cells_across']:g} cells across every passage, wall cells "
          f"{plan['h_narrow_m'] * 1e3:.3g}-{plan['h_max_m'] * 1e3:.3g} mm; {plan.get('layer_words')}; about "
          f"{int(plan['estimated_cells']):,} cells")
     if plan.get("size_notes"):

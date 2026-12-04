@@ -53,7 +53,7 @@ def test_the_founders_sentence_makes_the_5_mm_minimum_flexible_and_nothing_else(
     assert rows["min_edge"]["strictness"] == "flexible" and rows["min_edge"]["strictness_quote"] == FOUNDER
     assert "strictness" not in rows["max_edge"]
     assert MR.strictness(rows["min_edge"]) == "flexible" and MR.strictness(rows["max_edge"]) == "flexible"   # default
-    assert "From your notes: shortest element edge over 5 mm - flexible - a target" in " ".join(
+    assert "From your notes: shortest element edge over 5 mm - a loose limit: the mesh may go past it" in " ".join(
         MR.words(MR.section("used", requirements=req)))
 
 
@@ -135,9 +135,9 @@ def test_a_flexible_limit_outside_in_places_is_told_never_not_met():
     rep = MR.finish_report([_limit_row(strictness="flexible")], 1000, "")
     row = rep["rows"][0]
     assert row["met"] is None and row["flexible"] is True and row["excess"] == 0 and rep["missed"] == 0
-    assert MR.line(row) == "Warpage under 15°: flexible - 1.2% of elements (12) are past it, the worst 22°."
+    assert MR.line(row) == "Warpage under 15°: 1.2% of elements (12) are past it, the worst 22°. You said this limit is loose."
     assert MR.summary(rep) == "Of the 1 thing you asked for: 0 met; 1 flexible limit."
-    assert MR.asks_said(rep) == "Warpage under 15°: flexible - 1.2% of elements (12) are past it, the worst 22°."
+    assert MR.asks_said(rep) == "Warpage under 15°: 1.2% of elements (12) are past it, the worst 22°. You said this limit is loose."
     # no limit of the verdict (neither met nor missed); the result's table tells it, "Flexible" with its share
     assert MR.asked_rows({"requirements": rep}) == []
     asked = MR.asked_rows({"requirements": rep}, told=True)
@@ -156,9 +156,9 @@ def test_a_hard_edge_length_is_judged_and_an_unstated_one_is_the_target_it_was()
     rep = MR.finish_report([copy.deepcopy(edge)], 1000, "")
     assert rep["rows"][0] == {**before, "excess": 0}                     # unstated: byte for byte as before
     rep = MR.finish_report([{**copy.deepcopy(edge), "strictness": "hard"}], 1000, "")
-    assert rep["rows"][0]["met"] is False and rep["rows"][0]["delivered"].startswith("hard - 3.3% of elements")
+    assert rep["rows"][0]["met"] is False and rep["rows"][0]["delivered"].startswith("3.3% of elements") and rep["rows"][0]["delivered"].endswith(". You said this limit is hard")
     rep = MR.finish_report([{**copy.deepcopy(edge), "strictness": "flexible"}], 1000, "")
-    assert rep["rows"][0]["met"] is None and rep["rows"][0]["delivered"].startswith("flexible - 3.3%")
+    assert rep["rows"][0]["met"] is None and rep["rows"][0]["delivered"].startswith("3.3%") and rep["rows"][0]["delivered"].endswith(". You said this limit is loose")
 
 
 def test_nothing_said_about_strictness_reads_and_reports_as_before():
@@ -180,7 +180,7 @@ def test_the_notes_strictness_is_on_the_saved_standards_limit_too():
     merged = MS.merge(MR.section("used", requirements=std), MR.section("used", requirements=notes))
     row = next(r for r in merged["requirements"]["rows"] if r["field"] == "min_edge")
     assert row["from"] == "settings" and row["strictness"] == "flexible"
-    assert "From your notes: shortest element edge over 5 mm - flexible - a target" in " ".join(merged["lines"])
+    assert "From your notes: shortest element edge over 5 mm - a loose limit: the mesh may go past it" in " ".join(merged["lines"])
 
 
 def test_a_flexible_shortest_edge_lets_the_accuracy_zones_keep_their_size_on_a_solid():

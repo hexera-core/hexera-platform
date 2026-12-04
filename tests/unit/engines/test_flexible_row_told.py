@@ -63,8 +63,8 @@ def test_f1_a_flexible_shortest_edge_almost_all_outside_is_told_flexible_never_m
     assert "Flexible" in cfd[0][3] and "Flexible: told" not in cfd[0][3]
     # the tally: a flexible limit (counts only); the ask itself, with the share outside it, said after it
     assert MR.summary(rep) == "Of the 1 thing you asked for: 0 met; 1 flexible limit."
-    assert MR.asks_said(rep) == ("Shortest element edge over 3 mm: flexible - 100% of elements (1,000) have an edge "
-                                 "shorter than 3 mm (the shortest is 0.118 mm).")
+    assert MR.asks_said(rep) == ("Shortest element edge over 3 mm: 100% of elements (1,000) have an edge "
+                                 "shorter than 3 mm (the shortest is 0.118 mm). You said this limit is loose.")
 
 
 def test_a_flexible_quality_limit_outside_is_told_flexible_with_its_share():
@@ -73,7 +73,7 @@ def test_a_flexible_quality_limit_outside_is_told_flexible_with_its_share():
     told = MR.asked_rows(q, told=True)
     assert [(r["told"], r["status"], r["shown"]) for r in told] == [("target", "Flexible", "1.2% of elements outside")]
     assert MR.summary(q["requirements"]) == "Of the 1 thing you asked for: 0 met; 1 flexible limit."
-    assert MR.asks_said(q["requirements"]) == "Aspect ratio under 3: flexible - 1.2% of elements (12) are over 3; the worst is 5.2."
+    assert MR.asks_said(q["requirements"]) == "Aspect ratio under 3: 1.2% of elements (12) are over 3; the worst is 5.2. You said this limit is loose."
 
 
 def test_said_flexible_and_inside_is_simply_met():

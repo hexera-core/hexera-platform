@@ -2294,6 +2294,11 @@ def strictness(row: Mapping) -> str:
     return "hard" if f.startswith(("limit:", "cells:")) else ""
 
 
+#: WORD-tmp5: how strict a limit is, said after the row's figures ("..., the worst 22°. You said this limit is loose.")
+LOOSE_TAIL = ". You said this limit is loose"
+HARD_TAIL = ". You said this limit is hard"
+
+
 def _strict_report(r: dict) -> None:
     """NOTE-14 on a measured row, from the strictness the user SAID (row "strictness"): a flexible limit outside is a
     target told with how many and by how much - never "not met"; a hard edge length is judged (met only with no
@@ -2311,13 +2316,14 @@ def _strict_report(r: dict) -> None:
             if r.get("met") is False:
                 r.update(met=None, target=True)
             return
+    # WORD-tmp5: how strict, said after the figures in plain words - never a bare "flexible - " / "hard - " in front
     if said == "flexible" and r.get("met") is False:
-        r.update(met=None, target=True, flexible=True, delivered=f"flexible - {r.get('delivered')}")
+        r.update(met=None, target=True, flexible=True, delivered=f"{r.get('delivered')}{LOOSE_TAIL}")
     elif said == "flexible" and r.get("target") and r.get("met") is None:
-        r.update(flexible=True, delivered=f"flexible - {r.get('delivered')}")
+        r.update(flexible=True, delivered=f"{r.get('delivered')}{LOOSE_TAIL}")
     elif said == "hard" and r.get("met") is None and r.get("target") and r.get("outside") is not None:
         r.update(met=int(r.get("outside") or 0) == 0, target=False, hard=True,
-                 delivered=f"hard - {r.get('delivered')}")
+                 delivered=f"{r.get('delivered')}{HARD_TAIL}")
 
 
 def strictness_words(req: Mapping | None) -> list[str]:
@@ -2334,8 +2340,8 @@ def strictness_words(req: Mapping | None) -> list[str]:
         if mine and not named:
             continue
         if named:
-            how = ("flexible - a target: the mesh may go past it in places, and the result says how many"
-                   if e["strictness"] == "flexible" else "hard - held before anything else")
+            how = ("a loose limit: the mesh may go past it in places, and the result says how many"
+                   if e["strictness"] == "flexible" else "a hard limit: held before anything else")
             out.append(f"{lead}: {', '.join(named)} - {how}.")
         elif e.get("from") != "settings" and NO_LIMIT_WORDS not in out:
             # (a strictness is no ask, so it is never told "not applied": said once, plainly)
@@ -2674,7 +2680,9 @@ def ask_said(r: Mapping) -> str:
     head = said[:len(said) - len(built) - 3]        # line(): "<asked><from>: <delivered>."
     status = told_status(r)[1].lower()
     built = built.replace("a target - ", "", 1)     # the status says so
-    return f"{head}: {built}." if built.lower().startswith(status) else f"{head}: {status} - {built}."
+    # (a limit said loose or hard says so after its figures, WORD-tmp5: no "flexible - " in front of them)
+    told = built.lower().startswith(status) or built.endswith((LOOSE_TAIL, HARD_TAIL))
+    return f"{head}: {built}." if told else f"{head}: {status} - {built}."
 
 
 def asks_said(rep: Mapping | None) -> str:
