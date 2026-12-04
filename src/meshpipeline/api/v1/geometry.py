@@ -94,6 +94,10 @@ class ConfirmIn(BaseModel):
     reference_length_typed: bool = False
     extents: dict[str, float] | None = None
     grounded: bool = False
+    #: SET BY THE SERVER from the stored check, never taken from the form: which of the set-up the
+    #: user's own words stated (the ground, the flow direction, a yaw angle) and the user kept on the
+    #: form - said in the declaration as theirs (SETUP-1, geometry_confirmation.setup_said).
+    setup_said: str = ""
     #: WHICH WAY IS UP: the axis of the part that points to the sky, as the stage proposed it or
     #: the user turned it. It turns the views of the part and of its mesh, never the file; left
     #: out, the part is shown as drawn (+z).
@@ -1005,6 +1009,9 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     _leaks = (_stored_check.get("facts") or {}).get("leaks") if body.flow == "internal" and not body.check_mode else None
     _size, _said = leak_closing_answer(_leaks, body.close_leaks_mm)
     body = body.model_copy(update={"close_leaks_mm": _size, "leaks_summary": _said})
+    # WHAT THE USER'S OWN WORDS SET (SETUP-1): the ground, the direction, a yaw - said as theirs
+    from meshpipeline.application.geometry_confirmation import setup_said
+    body = body.model_copy(update={"setup_said": setup_said(body, _stored_check.get("proposal"))})
     if body.input_kind == "solid-assembly" and not body.regions:
         # an assembly's regions are the file's, as the check read them: named in the declaration
         facts = (_read_json(check_object_key(str(session_id), "scout.json")) or {}).get("facts") or {}

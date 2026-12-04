@@ -3258,29 +3258,19 @@ def _facts_text(facts: dict, shots, purpose_text: str) -> str:
 
 _AXES = ("+x", "-x", "+y", "-y", "+z", "-z")
 
-#: A signed axis written out: "+y", "-X", "x+", "positive z", "minus y". Not one followed by "up"
-#: ("+z up" says which way is up, not where the fluid goes).
-_SIGNED_AXIS = re.compile(
-    r"(?<![a-z0-9_])([+\-−])\s?([xyz])(?![a-z0-9_])(?!\s*(?:is\s+)?up\b)"
-    r"|(?<![a-z0-9_])([xyz])([+\-−])(?![a-z0-9_])(?!\s*(?:is\s+)?up\b)"
-    r"|\b(positive|plus|negative|minus)\s+([xyz])\b(?!\s*(?:is\s+)?up\b)")
-#: An axis named without a sign, as a direction: "along x", "in the y direction", "z-direction".
-_PLAIN_AXIS = re.compile(r"\balong\s+(?:the\s+)?([xyz])\b|\b([xyz])[\s\-]?direction\b")
-
 
 def user_stated_flow_axes(purpose_text: str) -> set[str]:
-    """The flow directions the user's own words state, read by rule: every signed axis written
-    out, and "+a" for an axis named as a direction without a sign. What the model says the user
-    said is only the user's words when it is one of these."""
-    text = str(purpose_text or "").lower()
-    found: set[str] = set()
-    for m in _SIGNED_AXIS.finditer(text):
-        sign, axis = (m.group(1), m.group(2)) if m.group(2) else (m.group(4), m.group(3)) if m.group(3) \
-            else ("+" if m.group(5) in ("positive", "plus") else "-", m.group(6))
-        found.add(("+" if sign == "+" else "-") + axis)
-    for m in _PLAIN_AXIS.finditer(text):
-        found.add("+" + (m.group(1) or m.group(2)))
-    return found
+    """The flow directions the user's own words state, read by rule (application/setup_words,
+    SETUP-1): a signed axis written out ("+z up" is the up axis, not a direction), a nose or a
+    "from" turned round ("nose towards -x" is flow along +x), and "+a" for an axis named as a
+    direction without a sign. What the model says the user said is only the user's words when it
+    is one of these."""
+    from meshpipeline.application.setup_words import read_setup_words
+
+    said = read_setup_words(purpose_text)
+    if said.flow_axis:
+        return {said.flow_axis}
+    return {"+" + said.flow_line} if said.flow_line else set()
 
 
 def _flow_from_nose(answer: dict, shots=(), purpose_text: str = "") -> dict:
@@ -3300,8 +3290,17 @@ def _flow_from_nose(answer: dict, shots=(), purpose_text: str = "") -> dict:
     if shot is not None and side in ("left", "right", "top", "bottom") and getattr(shot, "up", None):
         right, up = screen_axes(shot.direction, shot.up)
         v = {"right": right, "left": tuple(-c for c in right), "top": up, "bottom": tuple(-c for c in up)}[side]
-        answer["nose_axis"] = signed_axis(v)
-        answer["nose_from"] = f"{side} of the {view} picture"
+        mapped, own = signed_axis(v), str(answer.get("nose_axis") or "").lower()
+        if own in _AXES and own != mapped:
+            # SETUP-3: THE PICTURES' TWO READINGS OF THE NOSE DISAGREE - the side it named in one picture
+            # and the axis it read off the marker (the Windsor run: "nose at -X" in its notes, the left of
+            # the "side" picture, which looks along x, gave -y). Neither is used: the shape decides.
+            answer["nose_axis"] = "unknown"
+            answer["nose_from"] = (f"not used: the {side} of the {view} picture is {mapped}, but the pictures' "
+                                   f"own reading said {own}")
+        else:
+            answer["nose_axis"] = mapped
+            answer["nose_from"] = f"{side} of the {view} picture"
     nose = str(answer.get("nose_axis") or "").lower()
     said = str(answer.get("flow_axis") or "").lower()
     if said in _AXES and said in user_stated_flow_axes(purpose_text):
@@ -3756,10 +3755,10 @@ def _proposal(facts: dict, vision: dict | None, words: str = "") -> dict:
     if isinstance(facts.get("leaks"), dict) and facts["leaks"].get("found"):
         proposal["leaks"] = dict(facts["leaks"])
     if vision is None:
-        return _upright(proposal, facts, None, None)
+        return _upright(proposal, facts, None, None, words)
     if "error" in vision:
         proposal["notes"].append("the picture-naming step was unavailable; names are the measuring step's own")
-        return _upright(proposal, facts, None, None)
+        return _upright(proposal, facts, None, None, words)
     # WHAT THE FILE ITSELF DECLARES IS NOT THE PICTURES' TO OVERRULE. A thermal model (ECXML) names
     # its parts and says which one is the air, and which sides of its domain are open, fans or
     # vents: the scout read that as an assembly of regions with its openings. The model, shown a
@@ -3779,21 +3778,30 @@ def _proposal(facts: dict, vision: dict | None, words: str = "") -> dict:
         if isinstance(facts.get("inside"), dict):
             from meshpipeline.application.geometry_confirmation import flow_question
             proposal["flow_question"] = flow_question(facts["inside"], proposal["openings"], facts.get("surface"))
-        return _upright(proposal, facts, vision, vision.get("flow_axis"))
+        return _upright(proposal, facts, vision, vision.get("flow_axis"), words)
     except Exception as exc:  # noqa: BLE001 - the model's answer never fails the check: the rules stand
         logger.warning("geometry check: the naming answer was set aside (%s: %s)", type(exc).__name__, str(exc)[:200])
         return _proposal(facts, {"error": MALFORMED}, words=words)
 
 
-def _upright(proposal: dict, facts: dict, vision: dict | None, flow_axis) -> dict:
+def _upright(proposal: dict, facts: dict, vision: dict | None, flow_axis, words: str = "") -> dict:
     """The proposal with which way is up decided (decide_up), and the external-flow facts read
     across it: the flow's direction - the user's words, else the shape's own reading or the nose
     the pictures show (weigh_flow_axis), else the longest horizontal side - and the ground only
     where the measuring step looked for it. A part drawn another way up says so in the notes, and
-    a body in a flow says where its direction came from and how sure that is."""
+    a body in a flow says where its direction came from and how sure that is.
+
+    THE USER'S WORDS COME FIRST (SETUP-1, application/setup_words): what they typed before the
+    check - "on the ground", "in free air", "flow along +x", "nose towards -x", "z up" - is applied
+    as said and shown as theirs; the measured rules fill only what they left open (SETUP-2..5,
+    application/external_setup)."""
+    from meshpipeline.application.setup_words import read_setup_words
     from meshpipeline.contracts.geometry_fields import DEFAULT_UP, external_defaults
 
+    said = read_setup_words(words)
     up = decide_up(proposal["flow"], facts.get("up_evidence"), vision)
+    if said.up_axis and proposal["flow"] == "external":
+        up = {"up_axis": said.up_axis, "up_axis_confidence": 1.0, "up_axis_from": f"you said \"{said.up_said}\""}
     proposal.update(up)
     flow_axis, overruled = weigh_flow_axis(facts, vision, flow_axis, up["up_axis"])
     proposal.update(external_defaults(facts, flow_axis, up["up_axis"]))
@@ -3808,7 +3816,11 @@ def _upright(proposal: dict, facts: dict, vision: dict | None, flow_axis) -> dic
         proposal["flow_axis_guessed"] = True
     if up["up_axis"] != DEFAULT_UP:
         proposal["notes"].append(f"Up is {up['up_axis'].upper()}: {up['up_axis_from']}.")
-    if proposal["flow"] == "external" and (proposal.get("flow_axis_guessed") or from_nose):
+    from meshpipeline.application.external_setup import settle
+
+    proposal.update(settle(proposal, facts, said))
+    if proposal["flow"] == "external" and proposal.get("flow_axis_by") != "words" \
+            and (proposal.get("flow_axis_guessed") or from_nose):
         proposal["notes"].append(direction_note(proposal, overruled))
     if facts.get("unit_assumed"):
         # A FILE THAT STATES NO UNIT gets a proposed one, read from what the part is (its shape

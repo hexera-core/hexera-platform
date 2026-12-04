@@ -146,6 +146,32 @@ def reference_length_along_the_flow(body, stored_size_mm=None, proposed_mm=None)
     return body.model_copy(update={"reference_length_mm": along}), note
 
 
+def setup_said(body, proposal: dict | None) -> str:
+    """THE SET-UP THE USER'S OWN WORDS STATED (SETUP-1), as the declaration says it: the ground or
+    free air, the flow direction, a yaw angle - each only when the check took it from their words
+    (application/external_setup) and the form still holds it. '' when nothing came from their words,
+    or the flow is not around the part."""
+    if getattr(body, "flow", None) != "external" or not isinstance(proposal, dict):
+        return ""
+    parts = []
+    grounded = bool(getattr(body, "grounded", False))
+    if proposal.get("grounded_by") == "words" and grounded == bool(proposal.get("grounded")):
+        quote = str(proposal.get("grounded_said") or "").strip()
+        parts.append(("on the ground" if grounded else "in free air, with no ground")
+                     + (f" (\"{quote}\")" if quote else ""))
+    axis = getattr(body, "flow_axis", None)
+    if proposal.get("flow_axis_by") == "words" and axis and axis == proposal.get("flow_axis"):
+        quote = str(proposal.get("flow_axis_said") or "").strip()
+        parts.append(f"the flow along {axis}" + (f" (\"{quote}\")" if quote else ""))
+    out = ("The user's own words set this: " + "; ".join(parts) + ".") if parts else ""
+    yaw = proposal.get("yaw_deg")
+    if isinstance(yaw, (int, float)) and not isinstance(yaw, bool) and axis:
+        out = (out + " " if out else "") + (
+            f"The user asked for {float(yaw):g} degrees of yaw: the far field is laid along {axis} and wide enough "
+            "for it; the inflow angle itself is set in the solver.")
+    return out
+
+
 def stored_lengths(stored_check: dict | None, scale_to_m: float) -> tuple[list[float] | None, tuple[float, ...]]:
     """The part's size and every reference length the check proposed, from the stored check (read
     under the scout's own scale), re-read in `scale_to_m` - what a confirmation is compared with.
