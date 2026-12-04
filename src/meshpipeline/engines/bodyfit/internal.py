@@ -40,6 +40,45 @@ PAYLOAD = ("bodyfit_spec.json", "bodyfit_cad.json", "bodyfit_fluid.json", "bodyf
            "patches_contract.txt", "engine_params.json", "flow_topology", "input_kind", "purpose", "input.stl",
            # INS-54 / CFDREQ-57: an inside-wrapped wall's part faces and its report
            "passage_wall.stl", "inside_wrap_report.json")
+#: INT-tmp7: an internal step-aside's reason is the run's reason, not the empty case's "polyMesh is incomplete"
+RULE_ASIDE_RECORD = "INT-tmp7"
+
+
+def aside_said(words: str, state) -> str:
+    """INT-tmp7: the step-aside sentence, closed for who runs next: when the engine may not be switched on its own
+    (the user named the hex core) nothing else meshes, so it never says the standard mesher builds the mesh instead."""
+    from meshpipeline.engines.bodyfit import fluid_solid as FS
+    try:
+        from meshpipeline.pipeline.engine_fallback import may_switch_on_its_own
+        named = not may_switch_on_its_own(state or {})
+    except Exception:  # noqa: BLE001 - who picked the engine unknown: the sentence as it was written
+        named = False
+    if named and words.endswith(FS.ASIDE_TAIL):
+        return words[: -len(FS.ASIDE_TAIL)] + FS.PINNED_TAIL
+    return words
+
+
+def write_aside_record(ws: Path, code: str, words: str) -> None:
+    """INT-tmp7: the step-aside written as the run's refusal (the external step-aside's record, driver.py), so the
+    executor reads the hex core's own words instead of judging an empty case. Cause NOT_BUILT, deterministic: the
+    ladder moves on exactly as before, and running it again is never offered as the fix."""
+    from meshpipeline.engines.bodyfit import fluid_solid as FS
+    reason = words
+    if reason.startswith(FS.ASIDE_LEAD):
+        reason = reason[len(FS.ASIDE_LEAD):]
+    for tail in (FS.ASIDE_TAIL, FS.PINNED_TAIL):
+        if reason.endswith(tail):
+            reason = reason[: -len(tail)].strip()
+    try:
+        from meshpipeline.contracts.failure_cause import FailureCause
+        from meshpipeline.engines.preflight import PreflightRefusal
+        PreflightRefusal(gate="finalize", cause=FailureCause.NOT_BUILT.value,
+                         builder_text=f"[BODYFIT_STEPPED_ASIDE] {words}",
+                         facts={"engine": "hex core", "stepped_aside": True, "code": code,
+                                "reason": reason.rstrip(". ")[:600], "deterministic": True, "meshers_started": 0,
+                                "rule": RULE_ASIDE_RECORD}).write(ws)
+    except Exception:  # noqa: BLE001 - the record is a courtesy to the reader; the ladder moves on without it
+        logger.debug("bodyfit internal: step-aside record not written", exc_info=True)
 
 
 def _prepared(state, ws: Path):
@@ -659,6 +698,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
 
     async def aside(code: str, words: str, facts: dict | None = None):
         # INS-51: said once, plainly; no staging refusal is recorded, so the next engine runs (SW-2)
+        words = aside_said(words, state)
         logger.warning("bodyfit internal: stepped aside (%s) - job_id=%s: %s", code, job_id, words)
         if (facts or {}).get("problem"):
             # INS-53: the problem the stage shows, on the run's log too (the record of why, kept with every run)
@@ -672,6 +712,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                     rule=FS.RULE_ASIDE, inputs=facts or {}, alternatives=["the standard meshers"], words=words)
         except Exception:  # noqa: BLE001 - a record never changes the build
             logger.debug("bodyfit internal: decision record not kept", exc_info=True)
+        write_aside_record(ws, code, words)
         run.note_native_run(produced_usable_mesh=False)
         return await stop(STEPPED_ASIDE)
 

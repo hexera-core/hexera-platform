@@ -120,9 +120,16 @@ def why_words(code: str, **kw) -> str:
     return why
 
 
+#: INS-51: the step-aside's lead and its close when the standard meshers run next
+ASIDE_LEAD = "Hex core stepped aside: "
+ASIDE_TAIL = "The standard mesher builds this mesh instead."
+#: INT-tmp7: ...and its close when the user named the hex core (nothing else runs)
+PINNED_TAIL = "Settle what it says, then run again, or pick another mesher."
+
+
 def aside_words(code: str, **kw) -> str:
     """INS-51: the step-aside sentence the user reads (the standard meshers run instead)."""
-    return f"Hex core stepped aside: {why_words(code, **kw)}. The standard mesher builds this mesh instead."
+    return f"{ASIDE_LEAD}{why_words(code, **kw)}. {ASIDE_TAIL}"
 
 
 # ------------------------------------------------------------------------------------------- pure helpers ----
