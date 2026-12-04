@@ -102,6 +102,11 @@ def wanted(spec: dict, surface_rc: int | None) -> tuple[bool, str]:
         return True, ""
     if surface_rc in (BM.NOT_CLOSED, BM.FOLDED):
         return True, ""
+    if surface_rc is not None and surface_rc not in (0, BM.WRAP_REFUSED):
+        # LAD-cfd-tmp6: the wall stage stopped on the file as drawn (gmsh raised, or the process died) - the file is
+        # wrapped from its tessellation instead of the engine stopping with no mesh (a 30-solid hull: "it stopped
+        # before it finished the mesh", 43 s in)
+        return True, ""
     return False, "the file's own surface is sound"
 
 
@@ -220,6 +225,12 @@ def reason_of(spec: dict, surface_rc: int | None, surf: dict) -> str:
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
     if (spec.get("wrap") or {}).get("reason") == REASON_STL:
         return REASON_STL
+    if surface_rc == BM.NOT_CLOSED and surf.get("wrap_reason") in (BM.WRAP_JOIN, BM.WRAP_FACES):
+        # LAD-cfd-tmp6: the solids would not join into one body, or faces would not mesh, as drawn
+        return str(surf["wrap_reason"])
+    if surface_rc not in (BM.NOT_CLOSED, BM.FOLDED):
+        # the wall stage stopped on the file as drawn (wanted: LAD-cfd-tmp6)
+        return BM.WRAP_FACES
     if surface_rc == BM.FOLDED:
         return "crossing" if int(surf.get("crossing_triangles") or 0) else REASON_FOLDED
     return REASON_NOT_CLOSED

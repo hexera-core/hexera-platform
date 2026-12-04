@@ -42,6 +42,9 @@ def why_wrapped(reason: str) -> str:
         "stl": "it is a triangle file whose surface is not one closed skin",
         "folded": "faces of it lie flat on each other or pieces of it touch along a line",
         "crossing": "faces of it cross each other",
+        # LAD-cfd-tmp6 (engines/bodyfit/bodyfit_mesh.join_solids, _mesh_wall_or_mend)
+        "join": "its separate solids could not be joined into one body as drawn",
+        "faces": "some of its faces could not be meshed as drawn (their edges do not close)",
     }.get(str(reason or ""), "it is not one clean closed solid")
 
 

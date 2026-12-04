@@ -415,29 +415,179 @@ def _start(gmsh, threads: int | None = None) -> None:
     gmsh.option.setNumber("Mesh.RandomSeed", int(det.GMSH_RANDOM_SEED))
 
 
+#: LAD-cfd-tmp6, THE JOIN KEEPS THE PART: the CAD kernel's join of a file's solids into one body is kept only when the
+#: body it gives spans the solids' own box (to FUSE_BOX_SHARE of the part's size) and holds at least the largest
+#: solid's volume (FUSE_KEEP_SHARE of it). A join that lost the part is made again with the kernel's fuzzy tolerance
+#: (FUSE_FUZZ, shares of the part's size), each kept by the same test; with none kept the file is wrapped (the
+#: tessellation of every face, LAD-cfd-30), never meshed as what is left. Lab, a 30-solid hull with 368 defective
+#: faces: the plain join kept one 6 mm screw head (63 mm3 of the hull's 1.14e6, 18 of its 1,301 faces) and the wall
+#: stage stopped on that screw's faces ("the 1D mesh seems not to be forming a closed loop"); with a fuzzy tolerance of
+#: about 1e-5 of its size the join kept the hull (one solid, 1,201 faces, 99.98% of the volume); 1e-4 lost it again
+RULE_JOIN = "LAD-cfd-tmp6"
+FUSE_BOX_SHARE = 1e-3
+FUSE_KEEP_SHARE = 0.999
+FUSE_FUZZ = (1e-5, 1e-6)
+#: the wrap's reasons the surface stage gives (wrapped_run.reason_of; cad/alpha_wrap/words.why_wrapped)
+WRAP_JOIN = "join"
+WRAP_FACES = "faces"
+
+
+def solids_extent(gmsh, vols: list[int]) -> dict:
+    """The solids' box (lo, hi), their largest and summed volumes and their faces (the model synchronized)."""
+    occ = gmsh.model.occ
+    bbs = np.array([gmsh.model.getBoundingBox(3, int(v)) for v in vols], float).reshape(-1, 6)
+    mass = [float(occ.getMass(3, int(v))) for v in vols]
+    return {"lo": bbs[:, :3].min(axis=0).tolist() if len(bbs) else [0.0] * 3,
+            "hi": bbs[:, 3:].max(axis=0).tolist() if len(bbs) else [0.0] * 3,
+            "largest": max(mass) if mass else 0.0, "volume": float(sum(mass)), "solids": len(vols),
+            "faces": len(gmsh.model.getEntities(2))}
+
+
+def join_lost(ref: dict, got: dict) -> str:
+    """'' when the joined body `got` keeps the part `ref` (both solids_extent), else what it lost, in plain words."""
+    lo, hi = np.asarray(ref["lo"], float), np.asarray(ref["hi"], float)
+    span = float((hi - lo).max()) or 1.0
+    off = max(float(np.abs(np.asarray(got["lo"], float) - lo).max()),
+              float(np.abs(np.asarray(got["hi"], float) - hi).max()))
+    if off > FUSE_BOX_SHARE * span:
+        return (f"the joined body no longer spans the part (its box is off by {off:.3g} mm on a part "
+                f"{span:.4g} mm across)")
+    if float(got["volume"]) < FUSE_KEEP_SHARE * float(ref["largest"]):
+        return (f"the joined body holds {float(got['volume']):.4g} mm3, less than the part's largest solid alone "
+                f"({float(ref['largest']):.4g} mm3)")
+    return ""
+
+
+def _import_cad(gmsh, ws: Path, cad: dict) -> None:
+    from meshpipeline.cad.iges_read import gmsh_import_path
+    gmsh.option.setNumber("Geometry.OCCScaling", float(cad["to_metres"]) * MM)
+    with gmsh_import_path(ws / cad["file"]) as imported:
+        gmsh.model.occ.importShapes(str(imported))
+    gmsh.option.setNumber("Geometry.OCCScaling", 1.0)
+    gmsh.model.occ.synchronize()
+
+
+def join_solids(gmsh, ws: Path, cad: dict, rec: dict) -> bool:
+    """LAD-cfd-tmp6: the file's solids joined into one body that keeps the part (join_lost), the plain join first,
+    then each fuzzy tolerance of FUSE_FUZZ on the file imported again. False: no join kept the part (the record says
+    why; the caller wraps the file)."""
+    occ = gmsh.model.occ
+    vols = [v for _, v in gmsh.model.getEntities(3)]
+    ref = solids_extent(gmsh, vols)
+    span = float(np.max(np.subtract(ref["hi"], ref["lo"]))) or 1.0
+    out: dict = {"rule": RULE_JOIN, "solids": len(vols), "volume_mm3": round(ref["volume"], 6),
+                 "largest_mm3": round(ref["largest"], 6), "tries": []}
+    rec["join"] = out
+    for k, fuzz in enumerate((0.0, *FUSE_FUZZ)):
+        t = time.monotonic()
+        if k:
+            gmsh.clear()
+            gmsh.model.add("surf")
+            _import_cad(gmsh, ws, cad)
+            vols = [v for _, v in gmsh.model.getEntities(3)]
+        gmsh.option.setNumber("Geometry.ToleranceBoolean", fuzz * span)
+        try:
+            occ.fuse([(3, vols[0])], [(3, v) for v in vols[1:]])
+            occ.removeAllDuplicates()
+            occ.synchronize()
+            got = solids_extent(gmsh, [v for _, v in gmsh.model.getEntities(3)])
+            lost = join_lost(ref, got)
+        except Exception as exc:  # noqa: BLE001 - a join the kernel refuses is a join not kept
+            got, lost = {}, f"the join stopped ({str(exc)[:120]})"
+        finally:
+            gmsh.option.setNumber("Geometry.ToleranceBoolean", 0.0)
+        out["tries"].append({"fuzz_mm": round(fuzz * span, 9), "solids": got.get("solids"), "faces": got.get("faces"),
+                             "volume_mm3": round(float(got.get("volume") or 0.0), 6), "lost": lost,
+                             "seconds": round(time.monotonic() - t, 1)})
+        if not lost:
+            out["kept"] = k
+            return True
+    out["why"] = lost
+    return False
+
+
+def brep_shared_curves(gmsh) -> list[int]:
+    """LAD-cfd-tmp6: the CAD curves bordered by more than two faces (pieces of the body touching along a line or a
+    face, left as separate solids by the join). Every wall meshed on them has triangle edges shared by more than two
+    triangles, so the wall is no tetrahedral mesh's boundary whatever its sizes: the file is wrapped before the wall is
+    meshed (a 17-piece vehicle, 301 such triangle edges, meshed three times in 38 minutes first)."""
+    out = []
+    for _d, c in gmsh.model.getEntities(1):
+        up = {abs(int(s)) for s in gmsh.model.getAdjacencies(1, c)[0]}
+        if len(up) > 2:
+            out.append(int(c))
+    return out
+
+
+def unmeshed_faces(gmsh) -> list[int]:
+    """The surfaces of the model with no triangle (a face gmsh's 2D mesh stopped on)."""
+    return [int(s) for _, s in gmsh.model.getEntities(2) if not len(gmsh.model.mesh.getElementsByType(2, s)[0])]
+
+
+#: LAD-cfd-tmp6: a face the wall mesh stopped on is meshed again once by gmsh's MeshAdapt (another 2D algorithm, which
+#: takes faces the Delaunay one leaves); still bare, the file is wrapped
+MEND_FACE_ALGORITHM = 1
+
+
+def _mesh_wall_or_mend(gmsh, spec: dict, rec: dict) -> bool:
+    """The wall's 2D mesh (_mesh_wall). When gmsh stops on faces it cannot mesh as drawn (their curves' cells do not
+    close a loop, a face with no room), those faces are meshed again by MEND_FACE_ALGORITHM; True when every face has
+    its triangles, False with the record saying which faces stayed bare and where (the caller wraps the file). Any
+    other stop is raised as before."""
+    try:
+        _mesh_wall(gmsh, spec, rec, None)
+        return True
+    except Exception as exc:  # noqa: BLE001 - judged by what is left bare
+        bare = unmeshed_faces(gmsh)
+        if not bare:
+            raise
+        first = str(exc)[:160]
+    out: dict = {"rule": RULE_JOIN, "faces": bare[:20], "count": len(bare), "why": first,
+                 "at_mm": [[round(x, 3) for x in gmsh.model.getBoundingBox(2, s)] for s in bare[:5]]}
+    rec["bare_faces"] = out
+    for s in bare:
+        gmsh.model.mesh.setAlgorithm(2, s, MEND_FACE_ALGORITHM)
+    gmsh.model.mesh.clear()
+    try:
+        _mesh_wall(gmsh, spec, rec, None)
+    except Exception as exc:  # noqa: BLE001
+        out["again"] = str(exc)[:160]
+    left = unmeshed_faces(gmsh)
+    out["left"] = len(left)
+    if not left:
+        out["mended"] = True
+        return True
+    rec["why"] = (f"{len(left)} of the part's faces could not be meshed as drawn (their edges do not close a loop, or "
+                  "there is no room inside them)")
+    return False
+
+
 def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
     import gmsh
 
-    from meshpipeline.cad.iges_read import gmsh_import_path
     # the wall's stage on one thread (_wall_threads)
     _start(gmsh, _wall_threads())
     try:
         gmsh.model.add("surf")
-        gmsh.option.setNumber("Geometry.OCCScaling", float(cad["to_metres"]) * MM)
-        with gmsh_import_path(ws / cad["file"]) as imported:
-            gmsh.model.occ.importShapes(str(imported))
-        gmsh.option.setNumber("Geometry.OCCScaling", 1.0)
-        gmsh.model.occ.synchronize()
+        _import_cad(gmsh, ws, cad)
         vols = gmsh.model.getEntities(3)
         loose = [s for _, s in gmsh.model.getEntities(2) if not len(gmsh.model.getAdjacencies(2, s)[0])]
         rec.update(volumes=len(vols), loose_faces=len(loose))
         if not vols or loose:
             rec.update(closed=False, open_edges=0, why="no closed solid" if not vols else "loose faces")
             return NOT_CLOSED
-        if len(vols) > 1:
-            gmsh.model.occ.fuse([vols[0]], vols[1:])
-            gmsh.model.occ.removeAllDuplicates()
-            gmsh.model.occ.synchronize()
+        if len(vols) > 1 and not join_solids(gmsh, ws, cad, rec):
+            # LAD-cfd-tmp6: no join kept the part - it is wrapped from the tessellation of all its faces
+            rec.update(closed=False, open_edges=0, wrap_reason=WRAP_JOIN,
+                       why=f"the part's {len(vols)} solids could not be joined into one body as drawn "
+                           f"({rec['join'].get('why')})")
+            return NOT_CLOSED
+        shared = brep_shared_curves(gmsh)
+        if shared and not spec.get("ground"):
+            # LAD-cfd-tmp6: pieces touching along a line - no wall on them can be filled; wrapped before any meshing
+            rec.update(closed=True, open_edges=0, brep_shared_curves=len(shared), non_manifold_edges=len(shared),
+                       why=_shared_edges_words(len(shared)))
+            return FOLDED
         if spec.get("ground"):
             return _surface_grounded(gmsh, ws, spec, rec)
         h, hmin = spec["wall_m"] * MM, spec["min_m"] * MM
@@ -481,7 +631,10 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
                     # PLAN-cfd-901: every face's cells grow from its curves' cells at the edge rate, never a jump
                     e_ids.append(ES.grade_field(gmsh, h=h, floor=hmin))
             ES.set_background(gmsh, e_ids)
-            _mesh_wall(gmsh, spec, rec, None)
+            if not _mesh_wall_or_mend(gmsh, spec, rec):
+                # LAD-cfd-tmp6: faces the wall mesh cannot cover as drawn - the file is wrapped, the record says which
+                rec.update(closed=False, open_edges=0, wrap_reason=WRAP_FACES)
+                return NOT_CLOSED
             rec["edges"].update(ES.edge_cells_on(gmsh, rows))
             per = {}
             for _, s in gmsh.model.getEntities(2):
