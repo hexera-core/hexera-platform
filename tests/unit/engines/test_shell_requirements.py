@@ -178,10 +178,12 @@ def _rows():
 def test_a_global_size_sets_every_faces_size():
     rows = _rows()
     sizing = SR.size_plan(rows, criteria(), [20000.0, 5000.0], planned_max=1.5e6)
-    assert [r["size_mm"] for r in rows] == [10.0, 10.0]                # the user's size, coarser or finer than ours
+    # the user's size, coarser or finer than ours - handed over SET_OVER_TYPED times so it builds at 10 (FEAREQ-new2)
+    g = 10.0 * SR.SET_OVER_TYPED
+    assert [r["size_mm"] for r in rows] == [pytest.approx(g), pytest.approx(g)]
     assert all(r["rule"].endswith("+SHMESH-24") for r in rows)
     assert (sizing["global_mm"], sizing["low_mm"], sizing["high_mm"]) == (10.0, 5.0, 15.0)
-    assert sizing["planned"] == 250 and sizing["rules_planned"] == round(20000 / 14 ** 2 + 5000 / 9)
+    assert sizing["planned"] == round(25000 / g ** 2) and sizing["rules_planned"] == round(20000 / 14 ** 2 + 5000 / 9)
     assert sizing["coarser"] is True and sizing["held"] is False
     # a curve is refined no finer than the shortest edge allows (with its margin)
     assert rows[1]["curve_mm"] == pytest.approx(SR.MIN_MARGIN * 5.0)
@@ -215,7 +217,9 @@ def test_a_size_that_cannot_be_built_steps_to_the_nearest_that_can_and_says_so()
     rows = _rows()
     sizing = SR.size_plan(rows, tiny, [20000.0, 5000.0], planned_max=1.5e6)
     assert sizing["held"] is True and sizing["planned"] <= 1.5e6
-    assert rows[0]["size_mm"] == pytest.approx(0.01 * sizing["scale"], rel=1e-5) and rows[0]["size_mm"] > 0.01
+    # (FEAREQ-new2: the typed size is handed over SET_OVER_TYPED times, then stepped)
+    assert rows[0]["size_mm"] == pytest.approx(0.01 * SR.SET_OVER_TYPED * sizing["scale"], rel=1e-5)
+    assert rows[0]["size_mm"] > 0.01
     mesh = _one_quad()
     rep = SR.report(mesh, tiny, sizing)
     first = rep["rows"][0]

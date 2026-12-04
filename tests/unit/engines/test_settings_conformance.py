@@ -681,7 +681,27 @@ def test_shell_typed_max_caps_the_face_sizes():
     assert rows[0]["size_mm"] == pytest.approx(4.4 / SR.MAX_MARGIN, rel=1e-3)
     rows = [{"size_mm": 5.0, "wall_mm": 2.0, "rule": "SHMESH-1"}]
     SR.size_plan(rows, {"sizes": {"global_mm": 4.0}, "rows": [], "limits": []}, [1000.0], planned_max=10**9)
-    assert rows[0]["size_mm"] == pytest.approx(4.0)                            # no longest edge typed: as before
+    # no longest edge typed: the size typed, handed over SET_OVER_TYPED times so the flats build at it (FEAREQ-new2)
+    assert rows[0]["size_mm"] == pytest.approx(4.0 * SR.SET_OVER_TYPED)
+
+
+def test_shell_size_on_narrow_flats_is_told_finer_than_asked_with_the_width():
+    """FEAREQ-new2 (shell): flats narrower than FLAT_NARROW times the size take a whole number of elements across:
+    built finer than the band for the part's own reason - told with the width, never "not met"; wide flats missed
+    stay not met."""
+    from meshpipeline.engines import shell_requirements as SR
+
+    req = {"sizes": {"global_mm": 4.0}, "rows": [], "limits": []}
+    # a strip 120 x 12 mm in 3 mm squares, asked 4 mm: the flat is only 2 A / P = 10.9 mm across
+    strip = _grid_shell(nx=40, ny=4, h=3.0)
+    assert SR.flat_width(strip) == pytest.approx(2 * 120 * 12 / (2 * 120 + 2 * 12), rel=1e-6)
+    got = SR._size_row({"field": "global"}, "global", strip, {}, req)
+    assert got["met"] is None and got["finer_than_asked"], got
+    assert got["delivered"] == ("elements are about 3 mm, finer than the 4 mm asked: the flat areas are only about "
+                                "10.9 mm across, and a whole number of elements has to fit across each")
+    # the same squares on a plate 120 mm across: the flats are wide, so 3 mm for 4 mm is a miss of ours - not met
+    wide = SR._size_row({"field": "global"}, "global", _grid_shell(nx=40, ny=40, h=3.0), {}, req)
+    assert wide["met"] is False and not wide.get("finer_than_asked")
 
 
 def test_size_is_measured_away_from_the_refined_zones():
