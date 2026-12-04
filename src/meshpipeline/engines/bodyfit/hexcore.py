@@ -39,6 +39,11 @@ LAD-cfd-24  THE CUBES ARE CHOSEN BY RULE AND NEVER MAKE A PART WORSE THAN THE TE
             cubes. The core is built once per run and every route fills with it; a core that cannot
             be built gives tetrahedra for the whole run. The record says which filler was delivered
             and why.
+INT-tmp22   (behind INTERNAL_CUBES) THE SAME CUBES INSIDE AN INTERNAL FLOW: in a box round the fluid's
+            closed wall (the caps closing the openings), kept from the point inside it, every group of
+            MIN_ISLAND_CUBES kept; route iP's band fills between the layer top and the join.
+INT-tmp23   ONLY WHERE THE PASSAGE HAS ROOM: the stack and the band on both walls and ROOM_CUBES cubes
+            across (room_needed); the narrower passages keep the tetrahedra, and their widths are said.
 """
 from __future__ import annotations
 
@@ -319,6 +324,98 @@ def choose(spec: Mapping, patch_kinds: Sequence[str] = ()) -> tuple[bool, str]:
     return True, ""
 
 
+#: INT-tmp22 (placeholder id): CUBES INSIDE THE WIDE PASSAGES OF AN INTERNAL FLOW. The internal routes iP / iP1 fill
+#: with the same core of cubes as external flow, cut short of the whole closed fluid wall (the wall and every
+#: opening's cap, so the castellation cannot leak out of an opening), in a box round the fluid (its bounds + one
+#: coarsest cube) from the point inside the fluid; the band of tetrahedra is the volume between the layer top (and the
+#: caps) and the cubes' join, the join loops its holes. Behind this switch until the lab has measured it on real parts
+#: (the plan's "internal_cubes" turns it on for one run)
+RULE_INSIDE = "INT-tmp22"
+INTERNAL_CUBES = False
+#: the core's own box patch inside (it must end empty: a face left on it means the castellation leaked out)
+BOX_PATCH = "hexcore_box"
+#: INT-tmp22: kept groups of cubes cut off from each other (one per wide chamber) are all kept when they have at least
+#: this many cubes; smaller ones go with the band (external flow keeps only the largest)
+MIN_ISLAND_CUBES = 64
+#: INT-tmp23 (placeholder id), THE PASSAGE HAS ROOM: cubes stand only where the passage is wide enough for the layer
+#: stack on both walls, the band on both (BAND_FIRST_CELLS wall cells) and at least ROOM_CUBES cubes across
+RULE_ROOM = "INT-tmp23"
+ROOM_CUBES = 4
+
+
+def internal_cubes_on(spec: Mapping) -> bool:
+    """INT-tmp22: whether this internal run builds cubes (the switch, or the plan's own "internal_cubes")."""
+    v = spec.get("internal_cubes")
+    return bool(INTERNAL_CUBES if v is None else v)
+
+
+def room_needed(stack_m: float, wall_m: float, n: int = ROOM_CUBES) -> float:
+    """INT-tmp23: the narrowest passage (metres) that holds cubes: the stack and the band on both walls and n cubes of
+    the wall cell across."""
+    w = float(wall_m)
+    return 2.0 * (float(stack_m) + BAND_FIRST_CELLS * w) + int(n) * w
+
+
+def passage_room(width_m: float, stack_m: float, wall_m: float, n: int = ROOM_CUBES) -> bool:
+    """INT-tmp23: whether a passage `width_m` across has room for cubes (room_needed)."""
+    return float(width_m) >= room_needed(stack_m, wall_m, n) * (1.0 - 1e-9)
+
+
+def room_seed_distance(stack_m: float, wall_m: float, n: int = ROOM_CUBES) -> float:
+    """INT-tmp23: a cube whose centre is at least this far from the wall stands in a passage with room: the middle
+    cubes of a passage just room_needed wide sit half a cube off its middle."""
+    return 0.5 * room_needed(stack_m, wall_m, n) - 0.5 * float(wall_m)
+
+
+def narrow_words(widths_mm: Sequence[float], need_mm: float, *, none_wide: bool = False) -> str:
+    """INT-tmp23: the plain words for the passages too narrow for cubes, from their widths (mm; the narrowest and the
+    widest of them are said) - "" when there are none. `none_wide`: no passage has room (the widest is said)."""
+    w = sorted(float(x) for x in widths_mm if x is not None and float(x) > 0)
+    need = f"cubes need {need_mm:.3g} mm: the wall layers on both sides and {ROOM_CUBES} cubes across"
+    if none_wide:
+        widest = f"the widest passage is {w[-1]:.3g} mm" if w else "no passage is wide enough"
+        return f"No cubes in this mesh: {widest}, too narrow ({need}); tetrahedra fill it"
+    if not w:
+        return ""
+    if w[-1] <= 1.05 * w[0]:
+        return f"No cubes here: passage {w[-1]:.3g} mm is too narrow ({need}); tetrahedra fill it"
+    return f"No cubes in the passages {w[0]:.3g}-{w[-1]:.3g} mm across: too narrow ({need}); tetrahedra fill them"
+
+
+def choose_inside(spec: Mapping, widest_m: float | None) -> tuple[bool, str]:
+    """INT-tmp22 + 23: (cubes or not, why in plain words when not) for an internal flow: never with no layer stack
+    planned, never when even the widest passage (`widest_m`, the plan's passage reading; None: not read) has no room."""
+    from meshpipeline.engines.bodyfit import plan as P
+    wall = float(spec.get("wall_m") or 0.0)
+    if wall <= 0 or int(spec.get("layers") or 0) <= 0:
+        return False, "no wall layers are planned here, so tetrahedra fill the passages"
+    if widest_m is not None and float(widest_m) > 0:
+        stack = P.stack_height(float(spec["first_m"]), float(spec.get("layer_growth") or 1.2), int(spec["layers"]))
+        if not passage_room(float(widest_m), stack, wall):
+            return False, narrow_words([float(widest_m) * 1e3], room_needed(stack, wall) * 1e3, none_wide=True)
+    return True, ""
+
+
+def inside_box(lo: Sequence[float], hi: Sequence[float], cube_m: float) -> tuple[list[float], list[float], list[int]]:
+    """INT-tmp22: the core's box round the fluid's bounds: one coarsest cube of margin on every side, each side a whole
+    number of coarsest cubes (lo, hi, counts)."""
+    c = float(cube_m)
+    lo2 = [float(a) - c for a in lo]
+    n = [max(1, int(math.ceil((float(b) - float(a)) / c + 2.0 - 1e-9))) for a, b in zip(lo, hi, strict=True)]
+    return lo2, [a + k * c for a, k in zip(lo2, n, strict=True)], n
+
+
+def inside_point(p: Sequence[float], lo: Sequence[float], finest_m: float) -> list[float]:
+    """INT-tmp22: the point inside the fluid as snappyHexMesh takes it - off every face of the finest cubes (a point on a
+    face is refused): an axis within a thousandth of a finest cube of a face plane is moved a hundredth of one."""
+    out = []
+    f = float(finest_m)
+    for a, b in zip(p, lo, strict=True):
+        t = (float(a) - float(b)) / f
+        out.append(float(a) + (0.01 * f if abs(t - round(t)) < 1e-3 else 0.0))
+    return out
+
+
 def near_tie(cubes: Mapping, tets: Mapping) -> bool:
     """LAD-cfd-24: whether the tetrahedra's mesh is no more than a near tie with the cubes' (the cubes are kept).
     Each record: {fatal, failed_checks, severe_non_ortho_faces, layer_area_full_pct}."""
@@ -393,6 +490,8 @@ def filler_words(filler: Mapping | None) -> str:
     if not filler:
         return ""
     why = str(filler.get("why") or "")
+    if filler.get("inside"):
+        return _inside_words(filler, why)
     if why == WHY_CUBES:
         from meshpipeline.engines import cell_census as CC
         share = _hex_share(filler)
@@ -418,12 +517,42 @@ def filler_words(filler: Mapping | None) -> str:
     return ""
 
 
+def _inside_words(filler: Mapping, why: str) -> str:
+    """INT-tmp22 + 23: the fill sentence of an internal flow - the cubes in the wide passages, where the passages were
+    too narrow for them (with their widths), or why tetrahedra fill every passage."""
+    said = str(filler.get("words") or "").strip().rstrip(".")
+    room = str(filler.get("room_words") or "").strip().rstrip(".")
+    cells = f" ({_cells(filler['cells'])} cells)" if filler.get("cells") else ""
+    if why == WHY_CUBES:
+        # the cubes by count (the join's seven-face cubes with them) and by volume, when the run measured them
+        share = filler.get("cube_count_pct")
+        share = _hex_share(filler) if share is None else float(share)
+        vol = filler.get("cube_volume_pct")
+        bits = ([f"{share:.0f}% of the cells"] if share is not None else []) + (
+            [f"{float(vol):.0f}% of the volume"] if vol is not None else [])
+        lead = ("Cubes fill the middle of the wide passages" + (f" ({', '.join(bits)})" if bits else "")
+                + ", with a thin band of tetrahedra over the wall layers" + cells + ".")
+        return lead + (f" {room}." if room else "")
+    if why == WHY_STOP:
+        return (f"The cube fill could not be built this time ({said or 'the cube fill could not be built'}), so "
+                "tetrahedra fill the passages: this mesh has no cubes.")
+    if why == WHY_WORSE:
+        return ("Tetrahedra fill the passages: the mesh with cubes missed a check, and the same mesh with tetrahedra "
+                "came out clearly better.")
+    if why == WHY_RULE:
+        return (said[0].upper() + said[1:] + ".") if said else "Tetrahedra fill the passages."
+    return ""
+
+
 def _cells(n) -> str:
     n = float(n)
     return f"{n / 1e6:.2g} million" if n >= 1e6 else f"{int(round(n / 1000.0))} thousand"
 
 
-__all__ = ["BAND_FIRST_CELLS", "BAND_HEIGHT_FLOOR", "BAND_MEDIAL_RATIO", "BAND_SLIP_ANGLE", "FILL_FROM_STACK", "FINER_LEVELS_MAX", "FIRST_CELL_PER_SIZE", "JOIN_REACH", "L3_FLOOR", "CORE_DIR", "CUBES", "JOIN_BAND", "JOIN_CORE", "JOIN_FILE", "OQ_FLOOR", "PIN_SHARE",
+__all__ = ["BOX_PATCH", "INTERNAL_CUBES", "MIN_ISLAND_CUBES", "ROOM_CUBES", "RULE_INSIDE", "RULE_ROOM",
+           "choose_inside", "inside_box", "inside_point", "internal_cubes_on", "narrow_words", "passage_room",
+           "room_needed", "room_seed_distance",
+           "BAND_FIRST_CELLS", "BAND_HEIGHT_FLOOR", "BAND_MEDIAL_RATIO", "BAND_SLIP_ANGLE", "FILL_FROM_STACK", "FINER_LEVELS_MAX", "FIRST_CELL_PER_SIZE", "JOIN_REACH", "L3_FLOOR", "CORE_DIR", "CUBES", "JOIN_BAND", "JOIN_CORE", "JOIN_FILE", "OQ_FLOOR", "PIN_SHARE",
            "RULE_BAND", "RULE_BUILD", "RULE_CHOICE", "RULE_SURFACE", "SPEC_KEY", "TETS", "TOP_MIN_SHARE", "BAND_GRADE_CELLS",
            "band_grade_mm", "block_counts", "choose", "class_levels", "cut_cells", "cut_distance", "distance_levels",
            "join_level", "join_size", "size_class",
