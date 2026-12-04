@@ -110,7 +110,11 @@ def _review_events(*, twice: bool, rebuild: bool) -> str:
 FINAL = ("{pass:true, attempts:1, text:'', reviewOutcome:'passed_with_notes', verdict:'FAIL',"
          " concerns:['Worst face non-orthogonality: measured 77.1, limit at most 70 (97 faces past it)'],"
          " findings:['Cells degrade at sharp edges or where the layers meet the fill',"
-         " 'The near-wall cells needed to resolve flow at the surface are missing']}")
+         " 'The near-wall cells needed to resolve flow at the surface are missing'],"
+         " notes:['Reviewer note: The near-wall cells needed to resolve flow at the surface are missing: The wall"
+         " layers stand on 93.32% of the wall, a partial shortfall rather than total absence [evidence: v-003]. The"
+         " layer_stack row says so too.', 'Reviewer note: Cells degrade at sharp edges or where the layers meet the"
+         " fill']}")
 
 
 def test_the_review_row_tells_one_story_that_agrees_with_the_runs_verdict(live):
@@ -126,7 +130,11 @@ def test_the_review_row_tells_one_story_that_agrees_with_the_runs_verdict(live):
     assert said[0] == "2 of 3 checks passed.", said
     assert "The 10-layer boundary-layer stack stands on 26% of the wall" in out["items"], out["items"]
     assert "Worst face non-orthogonality: measured 77.1, limit at most 70 (97 faces past it)" in out["items"]
-    assert "Cells degrade at sharp edges or where the layers meet the fill" in out["items"]
+    # the reviewer's own finding, never the canned failure title it contradicts (dev-areen tee, 3 Dec)
+    assert "The wall layers stand on 93.32% of the wall, a partial shortfall rather than total absence" \
+        in out["items"], out["items"]
+    assert "Cells degrade at sharp edges or where the layers meet the fill" in out["items"], "a note with no finding"
+    assert "are missing" not in out["all"] and "evidence" not in out["all"] and "v-003" not in out["all"]
     assert "It asked for one more pass; none was run, so this mesh was delivered." in said
     assert said[-1] == "Delivered with notes.", said
     assert out["mark"] == "warn", out["mark"]
@@ -146,6 +154,42 @@ def test_a_review_that_asked_for_no_rebuild_says_no_rebuild_line(live):
     }})()""", timeout=60)
     assert not any("one more pass" in s for s in out["said"]), out["said"]
     assert out["said"][-1] == "Delivered with notes." and out["mark"] == "warn", out
+
+
+def test_a_relaunched_run_counts_its_checks_once(live):
+    # dev-areen tee, 3 Dec: "All 11 checks passed." became "All 22 checks passed." after the run was relaunched
+    out = live.evaluate("(async () => {" + SETUP + READ_ROW + """
+      Stage.ensureProc();
+      for (let launch = 0; launch < 2; launch++) {
+        ev({type:'stage', stage:'executor'});
+        for (let i = 0; i < 11; i++) ev({type:'check', stage:'executor', statement:'Check ' + i, ok:true});
+      }
+      const running = readRow();
+      ev({type:'check', stage:'executor', statement:'A late check', ok:true});
+      ev({type:'stage', stage:'reviewer'});
+      ev({type:'verdict', stage:'reviewer', verdict:'PASS', summary:''});
+      return {running, reviewed: readRow(), turning: row().querySelector('.tl-dot').classList.contains('active'),
+              live: (row().querySelector('.rr-now') || {}).textContent || ''};
+    })()""", timeout=60)
+    # while checks may still come they are counted so far, never "All"
+    assert out["running"]["said"][0] == "11 checks passed so far.", out["running"]["said"]
+    # s06, 3 Dec: "... and it passes." under a row still turning and saying "Reviewing the mesh…"
+    assert out["reviewed"]["said"][0] == "All 12 checks passed.", out["reviewed"]["said"]
+    assert not out["turning"] and not out["live"], out
+
+
+def test_a_word_after_the_verdict_does_not_open_the_review_again(live):
+    out = live.evaluate("(async () => {" + SETUP + READ_ROW + """
+      Stage.ensureProc();
+      ev({type:'stage', stage:'executor'});
+      ev({type:'check', stage:'executor', statement:'Sound', ok:true});
+      ev({type:'stage', stage:'reviewer'});
+      ev({type:'verdict', stage:'reviewer', verdict:'PASS', summary:''});
+      ev({type:'stage', stage:'outcome'});
+      ev({type:'note', stage:'outcome', text:'Packaged your mesh - 5 file(s) ready to download', tone:'info'});
+      return {turning: row().querySelector('.tl-dot').classList.contains('active'), mark: readRow().mark};
+    })()""", timeout=60)
+    assert out == {"turning": False, "mark": "done"}, out
 
 
 def test_a_replayed_picture_with_no_bytes_draws_nothing(live):

@@ -881,8 +881,7 @@ export const Stage = {
     const row=this.rows[key],i=ROW_KEYS.indexOf(key);
     // A LATE WORD FOR A FINISHED ROW (the design's receipt said again once the mesh is built) joins
     // that row without opening it again: the run does not step backwards
-    if(row.state==='done'&&ROW_KEYS.slice(i+1).some(k=>this.rows[k].state!=='todo'&&!this.rows[k].skipped))return row;
-    ROW_KEYS.forEach((k,j)=>{const r=this.rows[k];if(k===key)return;
+    if(row.state==='done'&&ROW_KEYS.slice(i+1).some(k=>this.rows[k].state!=='todo'&&!this.rows[k].skipped))return row;    ROW_KEYS.forEach((k,j)=>{const r=this.rows[k];if(k===key)return;
       if(r.state==='active')this._close(r);
       // a row the run went past without a word (a pinned engine, an engine that designs nothing)
       // still shows, as done with nothing to do; its own words come from ROWS[].none at the end
@@ -1057,7 +1056,9 @@ export const Stage = {
         r.liveEl.hidden=!r.now;r.liveEl.innerHTML=r.now?`<span class="rr-now" role="status">${esc(r.now)}…</span>`:'';}
       return;}
     let key=null;
-    if(!ended&&v.live)key=this._activeKey&&this.rows[this._activeKey].state==='active'?this._activeKey
+    // a review whose verdict is in is not "Reviewing the mesh…" any more (verdict below)
+    if(!ended&&v.live)key=this._activeKey&&this.rows[this._activeKey].state==='active'
+      &&!this.rows[this._activeKey].reviewed?this._activeKey
       :(v.state==='queued'?(ROW_KEYS.find(k=>this.rows[k].state==='todo')||null):null);
     ROW_KEYS.forEach(k=>{const r=this.rows[k],el=r.liveEl;
       if(k!==key){if(!el.hidden){el.hidden=true;el.innerHTML='';el.dataset.sig='';}return;}
@@ -1152,7 +1153,8 @@ export const Stage = {
      from the words of a note. */
   markOf(n){
     if(n.mark)return n.mark;
-    if(n.verdict)return n.verdict==='PASS'?'done':'bad';
+    // a FAIL while the run is open is no cross yet: the run may deliver this mesh or build again (each says so)
+    if(n.verdict)return n.verdict==='PASS'?'done':this._ended?'bad':'warn';
     if(n.worst>=2)return 'bad';
     if(n.worst===1)return 'warn';
     if(n.agent==='build'&&!n.built)return 'nomesh';
@@ -1161,7 +1163,7 @@ export const Stage = {
     return 'done';},
   paint(n){if(!n)return;
     if(n.state==='todo'){n.dot.className='tl-dot'+(n.mark?' '+n.mark:'');if(n.mark){n.dot.title=MARKS[n.mark];}return;}
-    if(n.state==='active'){n.dot.className='tl-dot active';return;}
+    if(n.state==='active'&&!n.reviewed){n.dot.className='tl-dot active';return;}
     const m=this.markOf(n);
     n.dot.className='tl-dot '+m;n.dot.title=MARKS[m];
     n.dot.setAttribute('role','img');n.dot.setAttribute('aria-label',MARKS[m]);},
@@ -1181,7 +1183,7 @@ export const Stage = {
       // THE ROW THAT SENT THE RUN BACK - the review, or the build when the run never got that far
       const last=rv.state!=='todo'&&rv.seq>b.seq?rv:b;
       ['design','build','review'].forEach(k=>{const r=this.rows[k];this._close(r);
-        Object.assign(r,{state:'todo',worst:0,verdict:null,mark:null,lastStep:null});
+        Object.assign(r,{state:'todo',worst:0,verdict:null,reviewed:false,mark:null,lastStep:null});
         // the review of the next mesh starts clean: its checks, its words and its pictures are that mesh's
         if(k==='review'){r.checks={n:0,bad:[]};r.lines.clear();r.reviewSaid=false;r.rsay=null;r.rebuild=false;
           if(r.gallery){r.gallery.el.remove();r.gallery=null;r.shots=null;}}
@@ -1200,7 +1202,12 @@ export const Stage = {
   verdict(agent,ok,text,rebuild){const n=this.node(agent);
     if(!n.reviewSaid)this._line(n,'verdict',text);
     n.verdict=ok?'PASS':'FAIL';n.rebuild=!ok&&!!rebuild;this.paint(n);
-    Run.verdict(ok,this.now());this.drawLive();},
+    Run.verdict(ok,this.now());
+    // THE REVIEW IS OVER WHEN ITS VERDICT IS IN: the row stops turning and says "Reviewing the mesh…" no more
+    // (s06, 3 Dec: "... and it passes." under a row still reviewing). Its time still runs to the run's end - the
+    // packaging is this row's too - so the row stays open underneath, wearing its mark.
+    if(n.key==='review'){n.reviewed=true;this.paint(n);this._drawSaid(n);}
+    this.drawLive();},
 
   // a passed/failed CHECK - the evidence the user is owed. The STATEMENT comes from the engine; the row
   // says how many passed, and what did not - in the check's `detail` (its number) when the run sent one.

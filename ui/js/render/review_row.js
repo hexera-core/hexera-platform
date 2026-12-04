@@ -35,13 +35,37 @@ export function pictureSrc(b64) {
   return `data:image/${s.startsWith("/9j/") ? "jpeg" : "png"};base64,${s}`;
 }
 
+/** The title a note carries when the reviewer's point has no criterion (application/final_result). */
+const UNNAMED = "The reviewer raised a point it could not name here";
+
+/** WHAT THE REVIEWER FOUND, in its own first sentence. A note reads "Reviewer note: <title>: <finding>", and the
+ *  title is the criterion's canned FAILURE title - "The near-wall cells ... are missing" over a finding of 93% layer
+ *  coverage (dev-areen tee, 3 Dec) - so the title is dropped and the finding kept; an evidence tag or a snake_case
+ *  key left in it is not words. A note with no finding keeps what it has. */
+export function findingWords(note, titles) {
+  let t = String(note == null ? "" : note).replace(/\s+/g, " ").trim().replace(/^Reviewer note:\s*/i, "");
+  for (const title of [...(titles || []), UNNAMED]) {
+    const s = String(title || "").trim();
+    if (s && t.startsWith(s + ":") && t.length > s.length + 2) { t = t.slice(s.length + 1).trim(); break; }
+  }
+  t = t.replace(/\[(?:evidence|cites?)[^\]]*\]/gi, "").replace(/\(\s*[a-z]-\d{3}(?:\s*,\s*[a-z]-\d{3})*\s*\)/g, "")
+    .replace(/\b([a-z]+(?:_[a-z0-9]+)+)\b/g, (m) => m.replace(/_/g, " ")).replace(/\s+([.,;:])/g, "$1")
+    .replace(/\s+/g, " ").trim();
+  const m = t.match(/^.+?[.!?](?=\s+[A-Z(]|$)/);
+  return shortWords(m ? m[0] : t);
+}
+
 /** HOW THE ROW ENDS, from the run's own result (stream.js terminalResult) and what the row saw. Only a delivered mesh
  *  gets the story: a run that failed keeps what its review said. */
 export function reviewEnd(data, row) {
   const d = data || {}, pass = !!d.pass, outcome = String(d.reviewOutcome || "");
   if (!pass) return null;
   const limits = (Array.isArray(d.concerns) ? d.concerns : []).map(shortWords).filter(Boolean);
-  const noted = (Array.isArray(d.findings) ? d.findings : []).map((t) => shortWords(t)).filter(Boolean);
+  const titles = Array.isArray(d.findings) ? d.findings : [];
+  const notes = Array.isArray(d.notes) ? d.notes : [];
+  // the reviewer's own findings when the result carries them; only their titles when it does not (an older result)
+  const noted = [...new Set((notes.length ? notes.map((t) => findingWords(t, titles)) : titles.map((t) => shortWords(t)))
+    .filter(Boolean))];
   const verdict = outcome === "delivered_with_concerns" ? "Delivered with concerns."
     : outcome === "passed_with_notes" ? "Delivered with notes."
       : row && row.verdict === "PASS" && !noted.length ? "The mesh meets your brief." : "Delivered.";
@@ -68,11 +92,16 @@ export function reviewHtml(row) {
   const p = (t, cls = "") => `<p class="rr-line${cls}">${esc(t)}</p>`;
   const out = [];
   let more = false;
-  const one = c.n === 1 && c.bad.length === 1;     // "The check did not pass:" and what it was, said once
+  // ALL IN only once the review is over: checks still arriving are counted "so far" - "All 10 checks passed" read,
+  // then became 11 five seconds later (s10, 3 Dec)
+  const settled = !!(row.verdict || end || row.state === "done");
+  const one = settled && c.n === 1 && c.bad.length === 1;     // "The check did not pass:" and what it was, said once
   if (c.n) {
     const ok = c.n - c.bad.length;
-    out.push(!c.bad.length ? p(c.n === 1 ? "The check passed." : `All ${c.n} checks passed.`)
-      : one ? p("The check did not pass:", " rr-sub") : p(`${ok} of ${c.n} checks passed.`));
+    out.push(!settled ? p(c.bad.length ? `${ok} of ${c.n} checks passed so far.`
+      : `${c.n} check${c.n === 1 ? "" : "s"} passed so far.`)
+      : !c.bad.length ? p(c.n === 1 ? "The check passed." : `All ${c.n} checks passed.`)
+        : one ? p("The check did not pass:", " rr-sub") : p(`${ok} of ${c.n} checks passed.`));
   }
   // a check that did not pass, and - once the run ended - a measured figure past its limit, are told apart: "All 7
   // checks passed" above "Past a limit: smallest corner angle 41.28" is true; under "Fell short" it read as a clash
