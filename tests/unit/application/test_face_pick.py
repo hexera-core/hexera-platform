@@ -225,15 +225,15 @@ def test_a_polled_token_is_answered_without_reading_the_map_again(store, monkeyp
 
 
 def test_a_token_found_replaced_is_no_longer_answered_from_memory(store, monkeypatch, tmp_path):
-    # token_of remembered A's map as loaded; two re-checks since put B then C under the objects (A is in neither). Once
-    # a read finds that (the confirmation's), the poll no longer says A's map loads - never marks shown again that
-    # every confirmation refuses
+    # token_of remembered A's map as loaded; since, a re-check recorded B and another stored C (A is in neither object).
+    # Once a read finds that (the confirmation's), the poll no longer says A's map loads - never marks shown again
+    # that every confirmation refuses
     facts = _checked(store, monkeypatch, _plate_step(tmp_path))
     old = facts[face_pick.FACT_KEY]["token"]
     assert face_pick.token_of(SID, facts) == old
     fm = face_pick._load(SID, old)
-    face_pick.keep(SID, fm)
-    face_pick.keep(SID, fm)                                                 # two new maps, neither token recorded
+    _checked(store, monkeypatch, _plate_step(tmp_path))                     # B, recorded
+    face_pick.keep(SID, fm)                                                 # C, not yet
     face_pick._cache.clear()                                                # the map cache moved on (it holds 4)
     assert face_pick.token_of(SID, facts) == old                            # still remembered
     assert face_pick._load(SID, old) is None                                # the confirmation's read finds C, B
@@ -248,8 +248,8 @@ def test_a_remembered_token_is_read_afresh_once_its_while_is_over(store, monkeyp
     assert face_pick.token_of(SID, facts) == old
     cached = dict(face_pick._cache)
     fm = face_pick._load(SID, old)
-    face_pick.keep(SID, fm)
-    face_pick.keep(SID, fm)                                                 # two newer maps, kept elsewhere
+    _checked(store, monkeypatch, _plate_step(tmp_path))                     # B, recorded elsewhere
+    face_pick.keep(SID, fm)                                                 # C, kept elsewhere
     face_pick._cache.update(cached)                                         # this process still holds the old map
     assert face_pick.token_of(SID, facts) == old                            # within its while: from memory
     face_pick._seen[(SID, old)] = 0.0                                       # its while over
@@ -262,21 +262,26 @@ def test_a_remembered_token_is_read_afresh_once_its_while_is_over(store, monkeyp
 
 
 def test_a_token_loads_only_its_own_map(store, monkeypatch, tmp_path):
-    # two checks kept new maps but have not recorded their tokens: read under the old token - in neither the map in
-    # force nor the one before - it is no map at all, never another numbering under the old token; a recorded token
-    # loads its own
+    # a token reads its own map or none - never another numbering under it: A recorded, then B recorded (A moved to
+    # the map before), then C stored and not yet recorded. A is in neither object: no map at all, and the client is
+    # told so; B (recorded) loads from the map before; C loads once recorded
     import json
     facts = _checked(store, monkeypatch, _plate_step(tmp_path))
     old = facts[face_pick.FACT_KEY]["token"]
-    face_pick._cache.clear()
-    record = store.objects[gc.check_object_key(SID, "scout.json")]
     fm = face_pick._load(SID, old)
-    face_pick.keep(SID, fm)
-    newer = face_pick.keep(SID, fm)                                         # two new maps, no token recorded
+    second = _checked(store, monkeypatch, _plate_step(tmp_path))[face_pick.FACT_KEY]["token"]
+    record = store.objects[gc.check_object_key(SID, "scout.json")]
+    newer = face_pick.keep(SID, fm)
     face_pick._cache.clear()
-    assert face_pick.snapshot(SID) == (None, 1.0, "")                       # the record still names the old token
-    assert face_pick.face_by_id(SID, "Face_1") is None                     # no map: the client is told so (404)
+    face_pick._seen.clear()
+    assert face_pick._load(SID, old) is None
+    assert face_pick.snapshot(SID)[2] == second                             # the record names B: it still loads
     stored = json.loads(record)
+    stored["facts"][face_pick.FACT_KEY] = {**newer}
+    stored["facts"][face_pick.FACT_KEY]["token"] = old                      # a record naming a map stored nowhere
+    store.objects[gc.check_object_key(SID, "scout.json")] = json.dumps(stored).encode()
+    assert face_pick.snapshot(SID) == (None, 1.0, "")
+    assert face_pick.face_by_id(SID, "Face_1") is None                     # no map: the client is told so (404)
     stored["facts"][face_pick.FACT_KEY] = newer
     store.objects[gc.check_object_key(SID, "scout.json")] = json.dumps(stored).encode()
     assert face_pick.snapshot(SID)[2] == newer["token"] != old
@@ -298,6 +303,20 @@ def test_a_re_check_that_kept_its_map_but_never_recorded_it_leaves_the_map_befor
     assert gc.check_object_key(SID, face_pick.PREVIOUS_NAME) in store.objects
     # and the newer map loads under its own token, once recorded
     assert face_pick._load(SID, newer["token"]) is not None
+
+
+def test_two_re_checks_that_never_recorded_still_leave_the_recorded_map(store, monkeypatch, tmp_path):
+    # the map before is moved only when it is the recorded one: a second failed re-check never pushes the map the
+    # record names out for the orphan the first one left
+    facts = _checked(store, monkeypatch, _plate_step(tmp_path))
+    old = facts[face_pick.FACT_KEY]["token"]
+    fm = face_pick._load(SID, old)
+    face_pick.keep(SID, fm)
+    face_pick.keep(SID, fm)                                                 # two orphans
+    face_pick._cache.clear()
+    face_pick._seen.clear()
+    got, _, token = face_pick.snapshot(SID)
+    assert got is not None and token == old
 
 
 def test_a_map_kept_before_the_seal_still_loads_and_a_reader_before_it_reads_a_sealed_map(store, monkeypatch,

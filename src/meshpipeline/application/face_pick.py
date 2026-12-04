@@ -73,11 +73,21 @@ def keep(session_id: str, fm) -> dict | None:
 
 
 def _keep_previous(store, session_id: str, path: Path) -> None:
-    """The map in force, moved to PREVIOUS_NAME before a new one replaces it. Best effort: without it a failed re-check
-    leaves the faces unpickable until the next check, as before there was one."""
+    """The map in force, moved to PREVIOUS_NAME before a new one replaces it - only when it IS the map in force (the
+    record's token): a map a failed re-check stored and never recorded is an orphan, and moving it would push out the
+    very map the record still names. Best effort: without it a failed re-check leaves the faces unpickable until the
+    next check, as before there was one."""
+    from meshpipeline.application.geometry_check import read_check
     from meshpipeline.contracts.object_storage import ObjectNotFound
     try:
-        path.write_bytes(store.get_bytes(object_key=object_key(session_id)))
+        data = store.get_bytes(object_key=object_key(session_id))
+        sealed = _seal_of(data)
+        kept = ((read_check(str(session_id)) or {}).get("facts") or {}).get(FACT_KEY)
+        recorded = str(kept.get("token") or "") if isinstance(kept, dict) else ""
+        if sealed is not None and recorded and sealed != recorded:
+            logger.info("face pick: the stored map is not the recorded one - the map before stays")
+            return
+        path.write_bytes(data)
         store.upload_file(local_path=path, object_key=object_key(session_id, PREVIOUS_NAME))
     except ObjectNotFound:
         return

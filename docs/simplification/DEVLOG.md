@@ -2769,3 +2769,15 @@ Kept, with reasons:
 Kept, with reasons:
 - A resumed run hands back the upload as its repaired CAD: the owner's item (pre-existing, shared with repair).
 - The branch's size (the split, above).
+
+## 2026-12-06 - a seventy-second review: one hole in the seventy-first and one ladder that did not fit fixed, one kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the seventy-first moved whatever map was stored to `faces.prev.npz`: a second failed re-check moved the first one's orphan there, pushing out the map the record still names - the stuck session again, two failures deep | the map is moved only when it is the recorded one (its seal is the record's token, or it has none); an orphan is overwritten and the map before stays. Tests: two re-checks that never recorded still leave the recorded map; a recorded re-check then an orphan leaves the old token nothing |
+| 2 | (raised by the seventieth, kept then) the staging proof gets what is left of the clock (~95 s at worst) and `stages_for` gave each of its three rungs at least the repair's 60 s: the third rung was never reached | `stages_for` takes the floor (`min_attempt_s`, the repair's 60 s by default - CRS unchanged), and the simplification's proof passes `STAGE_RUNG_MIN_S` = 10 s, so its ladder fits what it is given. Tests: the proof passes its floor; 95 s divides to three rungs inside 95 s; the repair still gets 60 s |
+
+Kept, with reasons:
+- Marks confirmed before a re-check stay in the stored confirmation while the stage says they are lost: a re-check
+  after a confirmation comes only through a restage, which deletes the confirmation (`geometry_hold.reopen_stage`),
+  so the run reads the new one - made on the form that no longer shows them.

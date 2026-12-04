@@ -27,13 +27,18 @@ def _simplified(tmp_path, original, *, marker="simplified", unit=None, scale=Non
                                 local_path=tmp_path / "part-simplified.step")
 
 
+floors: list = []
+
+
 @pytest.fixture
 def staging(monkeypatch):
     seen: list = []
     answer = {"ok": True}
+    floors.clear()
 
-    def _stages(geometry, *, engine="", budget_s=None):
+    def _stages(geometry, *, engine="", budget_s=None, min_attempt_s=None):
         seen.append((geometry.ref.sha256, engine, budget_s))
+        floors.append(min_attempt_s)
         return (True, "") if answer["ok"] else (False, "RuntimeError: empty shape")
 
     monkeypatch.setattr("meshpipeline.pipeline.simplify_promote.stages_for", _stages)
@@ -293,3 +298,24 @@ def test_a_section_that_could_not_be_built_never_says_simplified_of_a_run_resume
     assert section(state)["said"] == sr.FALLBACK_SAID                     # meshed simplified: as before
     state["geometry"] = upload.to_state()                                 # the resume's refresh
     assert section(state) == {"asked": True, "ran": False, "outcome": "resumed", "said": sr.RESUMED_WORDS}
+
+
+def test_the_proof_gives_each_staging_rung_its_own_floor_not_the_repairs(tmp_path, staging):
+    # the proof gets what is left of the attempt's clock (~95 s at worst): the repair's 60 s a rung would spend it on
+    # two rungs and never reach the third
+    from meshpipeline.pipeline import simplify_promote
+    state, original = _original(tmp_path)
+    simplify_promote.promote(state, simplified=_simplified(tmp_path, original), budget_s=95.0)
+    assert floors == [simplify_promote.STAGE_RUNG_MIN_S] and simplify_promote.STAGE_RUNG_MIN_S * 3 < 95.0
+
+
+def test_the_staging_ladder_fits_the_budget_it_is_given_above_its_floor(monkeypatch, tmp_path):
+    from meshpipeline.engines.gmsh.gmsh_runner import STAGE_MODES
+    from meshpipeline.pipeline import repair_promote
+    told: list = []
+    monkeypatch.setattr("meshpipeline.cad.staging.prepare_surface",
+                        lambda geometry, out, *, engine, stage_timeout_s=None: told.append(stage_timeout_s))
+    repair_promote.stages_for(object(), engine="gmsh", budget_s=95.0, min_attempt_s=10.0)
+    assert told[-1] * len(STAGE_MODES) <= 95.0
+    repair_promote.stages_for(object(), engine="gmsh", budget_s=95.0)          # the repair's own floor, unchanged
+    assert told[-1] == 60.0

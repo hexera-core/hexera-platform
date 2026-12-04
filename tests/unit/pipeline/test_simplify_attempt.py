@@ -77,7 +77,7 @@ def simplifies(monkeypatch):
 
     monkeypatch.setattr("meshpipeline.cad.simplify.simplify.simplify_step_file", _simplify)
     monkeypatch.setattr("meshpipeline.pipeline.simplify_promote.stages_for",
-                        lambda geometry, engine="", budget_s=None: (True, ""))
+                        lambda geometry, engine="", budget_s=None, min_attempt_s=None: (True, ""))
     return calls
 
 
@@ -235,7 +235,7 @@ def test_our_own_failure_is_inconclusive_never_a_verdict(tmp_path, monkeypatch, 
 
 def test_geometry_that_does_not_stage_is_not_promoted(tmp_path, monkeypatch, simplifies):
     monkeypatch.setattr("meshpipeline.pipeline.simplify_promote.stages_for",
-                        lambda geometry, engine="", budget_s=None: (False, "RuntimeError: empty"))
+                        lambda geometry, engine="", budget_s=None, min_attempt_s=None: (False, "RuntimeError: empty"))
     out = _run(_state(tmp_path))
     assert out["simplify_attempt"]["outcome"] == "not_promoted"
     assert "geometry" not in out and "simplify_lineage" not in out
@@ -259,7 +259,7 @@ def test_the_staging_proof_shares_the_simplifications_clock(tmp_path, simplifies
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_TIMEOUT_S", 1.6)
     monkeypatch.setattr(S, "simplify_step_file", lambda *a, **k: (time.sleep(0.6), real(*a, **k))[1])
 
-    def _slow_stage(geometry, engine="", budget_s=None):
+    def _slow_stage(geometry, engine="", budget_s=None, min_attempt_s=None):
         time.sleep(1.2)
         return True, ""
     monkeypatch.setattr("meshpipeline.pipeline.simplify_promote.stages_for", _slow_stage)
@@ -279,7 +279,7 @@ def test_the_staging_proof_is_told_the_time_left_not_the_whole_clock(tmp_path, s
     monkeypatch.setattr(S, "simplify_step_file", lambda *a, **k: (time.sleep(1.0), real(*a, **k))[1])
     told = []
 
-    def _stage(geometry, engine="", budget_s=None):
+    def _stage(geometry, engine="", budget_s=None, min_attempt_s=None):
         told.append(budget_s)
         return True, ""
     monkeypatch.setattr("meshpipeline.pipeline.simplify_promote.stages_for", _stage)

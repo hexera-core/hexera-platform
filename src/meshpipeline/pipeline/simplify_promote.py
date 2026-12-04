@@ -16,6 +16,9 @@ logger = logging.getLogger(__name__)
 
 __all__ = ["PromotionRefused", "derived_interpretation", "promote", "stages_for"]
 
+#: the least a staging rung is given in the simplification's proof (repair_promote.stages_for divides what is left)
+STAGE_RUNG_MIN_S = 10.0
+
 
 def promote(state, *, simplified, engine: str = "", attempt: int = 0,
             features: tuple[str, ...] = (), estimated_change: float | None = None,
@@ -56,8 +59,11 @@ def promote(state, *, simplified, engine: str = "", attempt: int = 0,
             f"the simplified geometry claims {simplified.interpretation.unit!r} where the approved "
             f"unit is {original.interpretation.unit!r}; simplification does not reinterpret scale")
 
+    # each rung at least STAGE_RUNG_MIN_S, not the repair's 60 s: the proof gets what is left of the attempt's clock -
+    # the ~95 s reserve at worst - and a 60 s floor would spend it on two rungs and never reach the third
     staged, why = stages_for(simplified, engine=engine, budget_s=(scfg.CAD_SIMPLIFY_TIMEOUT_S if budget_s is None
-                                                                         else budget_s))
+                                                                         else budget_s),
+                             min_attempt_s=STAGE_RUNG_MIN_S)
     if not staged:
         raise PromotionRefused(
             f"the simplified geometry does not stage for {engine or 'the chosen engine'}: {why}")
