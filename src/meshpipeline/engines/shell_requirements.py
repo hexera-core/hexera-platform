@@ -47,6 +47,11 @@ BAND = (0.5, 1.5)
 #: a corpus yet
 MIN_MARGIN = 1.3
 MAX_MARGIN = 1.3
+#: FEAREQ-new2 (shell): gmsh divides each curve into a whole number of elements and rounds that number up, so a
+#: face's elements build a little under the size it is given. A size typed for the whole shell is handed to the
+#: mesher this many times over so the flat areas build at the size typed; the size said and judged stays the one
+#: typed, and a longest edge typed still caps it (measured 4 Dec on 5 parts at 4-20 mm: RULES FEAREQ-new2)
+SET_OVER_TYPED = 1.09
 #: SHMESH-24: under the user's own sizes a curve keeps its shape, no more: a full turn (a hole's rim, a tube) gets at
 #: least this many elements, whatever the shortest edge asked for - a hole is never closed to a slit; a face that
 #: turns through no more than SHAPE_ONE_ACROSS radians (100 degrees: a bend) may have one element across it.
@@ -212,7 +217,8 @@ def size_plan(rows: list[dict], req: Mapping | None, areas_mm2: list[float], *, 
         planned, coarser, finer = 0.0, False, False
         for k, (a, r) in enumerate(zip(areas_mm2, rows, strict=True)):
             rule = float(r["_rule_size"])
-            size = G if G is not None else rule
+            # FEAREQ-new2 (shell): a size typed is handed over SET_OVER_TYPED times, so the flats build at it
+            size = G * SET_OVER_TYPED if G is not None else rule
             if G is None and hi is not None:
                 size = min(size, hi / MAX_MARGIN)
             if hi_cap is not None:
@@ -235,7 +241,7 @@ def size_plan(rows: list[dict], req: Mapping | None, areas_mm2: list[float], *, 
                 if c < size:
                     r["curve_mm"] = _r(c)
             r["floored"] = False
-            coarser = coarser or size > rule * (1 + 1e-6)
+            coarser = coarser or size / (SET_OVER_TYPED if G is not None else 1.0) > rule * (1 + 1e-6)
             finer = finer or min(size, r.get("curve_mm", size)) < 0.5 * r["wall_mm"] * (1 - 1e-6)
             planned += a / size ** 2
         return planned, coarser, finer
@@ -318,6 +324,69 @@ def flat_elements(mesh) -> np.ndarray:
     return keep
 
 
+def flat_width(mesh) -> float:
+    """FEAREQ-new2 (shell): how wide the part's flat areas are (mm) - each flat patch (elements joined across edges
+    that turn under FLAT_DEG) is 2 x its area over its outline, and the patches' widths are read at the median of the
+    area. 0.0 with no element."""
+    els = [*np.asarray(mesh.quads, dtype=np.int64).reshape(-1, 4).tolist(),
+           *np.asarray(mesh.trias, dtype=np.int64).reshape(-1, 3).tolist()]
+    if not els:
+        return 0.0
+    xyz = np.asarray(mesh.xyz, dtype=float)
+    area = np.zeros(len(els))
+    nrm = np.zeros((len(els), 3))
+    users: dict[tuple[int, int], list[int]] = {}
+    for i, e in enumerate(els):
+        p = xyz[e]
+        v = np.cross(p[2] - p[0], p[3] - p[1]) if len(e) == 4 else np.cross(p[1] - p[0], p[2] - p[0])
+        ln = float(np.linalg.norm(v))
+        area[i] = 0.5 * ln
+        nrm[i] = v / ln if ln > 0 else v
+        for j in range(len(e)):
+            a, b = e[j], e[(j + 1) % len(e)]
+            users.setdefault((min(a, b), max(a, b)), []).append(i)
+    parent = list(range(len(els)))
+
+    def root(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    turn = math.cos(math.radians(FLAT_DEG))
+    for u in users.values():
+        if len(u) == 2 and abs(float(nrm[u[0]] @ nrm[u[1]])) >= turn:
+            ra, rb = root(u[0]), root(u[1])
+            if ra != rb:
+                parent[rb] = ra
+    patch_area: dict[int, float] = {}
+    patch_rim: dict[int, float] = {}
+    for i in range(len(els)):
+        r = root(i)
+        patch_area[r] = patch_area.get(r, 0.0) + float(area[i])
+    for (a, b), u in users.items():
+        if len(u) == 2 and root(u[0]) == root(u[1]):
+            continue                                   # an edge inside one patch
+        ln = float(np.linalg.norm(xyz[a] - xyz[b]))
+        for r in {root(i) for i in u}:
+            patch_rim[r] = patch_rim.get(r, 0.0) + ln
+    widths = sorted((2.0 * patch_area[r] / patch_rim[r], patch_area[r]) for r in patch_area if patch_rim.get(r))
+    if not widths:
+        return 0.0
+    half, acc = 0.5 * sum(a for _w, a in widths), 0.0
+    for w, a in widths:
+        acc += a
+        if acc >= half:
+            return float(w)
+    return float(widths[-1][0])
+
+
+#: FEAREQ-new2 (shell): flat areas narrower than this many times the size typed take a whole number of elements
+#: across them, and that number rounds up: their elements come out finer than asked for a reason of the part's own
+#: (told "finer than asked" with the width), never "not met"
+FLAT_NARROW = 4.0
+
+
 def flat_size(mesh, lo: np.ndarray | None = None, hi: np.ndarray | None = None) -> tuple[float, float, bool]:
     """NOTE-new4: the mesh's element size where the size is the size - (median on the flat areas, median in the bends
     and round the holes, whether the flats were the measure). Under FLAT_MIN_SHARE on flats: every element, (m, 0, False).
@@ -389,6 +458,8 @@ def _size_row(row: Mapping, field: str, mesh, sizing: Mapping | None, req: Mappi
             # NOTE-14: built far finer than asked - the same true thing the plan says, with why (finer_global)
             ext = float(np.max(np.ptp(np.asarray(mesh.xyz, dtype=float), axis=0)))
             got = MR.finer_global(row, float(s["global_mm"]), typical, ext)
+            if got is None and out["met"] is False and 0.0 < typical < float(s["global_mm"]):
+                got = _narrow_flats(row, float(s["global_mm"]), typical, mesh, on_flats)
             if got is not None:
                 out.update(got)
     elif field in ("min_edge", "max_edge"):
@@ -425,6 +496,26 @@ def _size_row(row: Mapping, field: str, mesh, sizing: Mapping | None, req: Mappi
                    delivered=f"not applied - {_NEVER_HERE['thickness']} ({shown})" if shown
                    else f"not applied - {_NEVER_HERE['thickness']}")
     return out
+
+
+def _narrow_flats(row: Mapping, asked_mm: float, typical_mm: float, mesh, on_flats: bool = True) -> dict | None:
+    """FEAREQ-new2 (shell): a size built finer than the band for a reason of the part's own - its flat areas are
+    narrow (under FLAT_NARROW times the size, measured: flat_width), or so few elements sit on flats that every
+    element was the measure (NOTE-new4: bends, holes and edges are finer by design) - told finer than asked with the
+    reason, never "not met" (said hard, not met with the same why). None otherwise: the miss is ours."""
+    w = flat_width(mesh)
+    if 0.0 < w < FLAT_NARROW * asked_mm:
+        why = (f"the flat areas are only about {_g(round(w, 1))} mm across, and a whole number of elements has to fit "
+               "across each")
+    elif not on_flats and w > 0.0:
+        why = ("most elements sit next to a bend, a hole or an edge, where they are finer by design, and too few sit "
+               "on flat areas to build the size on")
+    else:
+        return None
+    said = f"elements are about {_g(typical_mm)} mm, finer than the {_g(asked_mm)} mm asked: {why}"
+    if MR.strictness(row) == "hard":
+        return {"met": False, "delivered": said, "flat_width_mm": _r(w)}
+    return {"met": None, "finer_than_asked": True, "delivered": said, "flat_width_mm": _r(w)}
 
 
 #: NOTE-new1: the asks a shell mesh never takes, and why - the one reason, said before meshing and with the result

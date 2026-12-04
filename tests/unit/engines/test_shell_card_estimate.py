@@ -49,7 +49,9 @@ def test_the_check_keeps_the_shell_plans_inputs_and_counts_them(checked):
     # a size typed for the whole part: the plate's area over the size squared, as the shell plan counts it
     typed = planned_elements(inputs, requirements={"sizes": {"global_mm": 3.0}})
     assert typed["size_mm"] == 3.0 and typed["user_size"]
-    assert typed["elements"] == pytest.approx(area / 9.0, rel=0.02)
+    # (FEAREQ-new2: the size is handed to the mesher SET_OVER_TYPED times over so it builds at 3 mm)
+    from meshpipeline.engines.shell_requirements import SET_OVER_TYPED
+    assert typed["elements"] == pytest.approx(area / (3.0 * SET_OVER_TYPED) ** 2, rel=0.02)
     # a count asked: the plan is aimed at it
     assert planned_elements(inputs, target={"elements": 5000, "mode": "about"})["elements"] == pytest.approx(5000, rel=0.02)
     # inputs from other code are never counted
