@@ -75,7 +75,7 @@ def test_a_shell_run_says_its_steps_under_creating_the_mesh(live):
       step('shell_faces', 'refine', 'Meshing the faces', {n:140, of:227, unit:'faces'});
       const faces = view();
       step('shell_first', 'fill', 'First mesh done: 9,412 elements, 96% quads');
-      step('shell_more', 'check', 'Using the time left for more quality passes (stops by 40 min)');
+      step('shell_more', 'check', 'Using the time left for more quality passes (until about 40 min into creating the mesh)');
       step('shell_quality', 'check', 'Quality pass 1: worst warpage 18.2°, 99.6% of elements within 15°');
       step('shell_quality', 'check', 'Quality pass 4: worst warpage 14.1°, 99.8% of elements within 15°');
       const long = view();
@@ -89,15 +89,15 @@ def test_a_shell_run_says_its_steps_under_creating_the_mesh(live):
     assert f["now"] == "140 of 227 faces", f
     assert f["shown"][-1] == "Meshing the faces"
     long = out["long"]
-    # a long run shows its newest four steps and how many are folded above them
-    assert long["all"] == 8
-    assert long["shown"] == ["4 earlier steps", "First mesh done: 9,412 elements, 96% quads",
-                             "Using the time left for more quality passes (stops by 40 min)",
-                             "Quality pass 1: worst warpage 18.2°, 99.6% of elements within 15°",
+    # a long run shows its newest four steps and how many are folded above them; WORD-tmp3: the quality passes are ONE
+    # line, moved on in place (pass 4 replaces pass 1), never a line per pass
+    assert long["all"] == 7
+    assert long["shown"] == ["3 earlier steps", "Meshing the faces", "First mesh done: 9,412 elements, 96% quads",
+                             "Using the time left for more quality passes (until about 40 min into creating the mesh)",
                              "Quality pass 4: worst warpage 14.1°, 99.8% of elements within 15°"], long
     # opened, every step is there in order, and the fold line is not
     o = out["opened"]["shown"]
-    assert o[0] == "Meshing on this machine (8 cores)" and len(o) == 8 and "4 earlier steps" not in o, o
+    assert o[0] == "Meshing on this machine (8 cores)" and len(o) == 7 and "3 earlier steps" not in o, o
     assert_clean(live, "a shell run's steps")
 
 
@@ -125,3 +125,22 @@ def test_a_shell_frame_draws_as_a_mesh_being_built(live):
     assert out["panel"] and out["downloads"] == 0, out
     assert out["caption"] == "Mesh being built · not the finished mesh", out
     assert_clean(live, "a shell run's frame")
+
+
+def test_a_line_another_row_says_is_not_said_again_under_creating(live):
+    # WORD-tmp3 (S09-15): the design's y+ line came again under "Creating the mesh"
+    out = live.evaluate(_script("""
+      const said = 'From your flow conditions: y+ of about 50 on the walls.';
+      ev({type:'stage', stage:'builder'});
+      ev({type:'narrate', stage:'builder', kind:'say', text:said});      // said while designing
+      ev({type:'meshing', stage:'builder', engine:'snappy', budget_s:1800});
+      ev({type:'narrate', stage:'builder', kind:'say', text:said});
+      const lines = (k) => [...document.querySelectorAll(`[data-row=${k}] .rr-said li, [data-row=${k}] .rr-said .rr-line`)]
+        .map(e => e.textContent.trim());
+      return {design: lines('design'), build: lines('build'),
+              all: [...document.querySelectorAll('.proc')].map(p => p.textContent.split(said).length - 1)[0]};
+    """), timeout=60)
+    assert out["design"].count("From your flow conditions: y+ of about 50 on the walls.") == 1, out
+    assert "From your flow conditions: y+ of about 50 on the walls." not in out["build"], out
+    assert out["all"] == 1, out
+    assert_clean(live, "a line said on two rows")

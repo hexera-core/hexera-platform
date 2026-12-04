@@ -77,6 +77,13 @@ const DESIGN_SHOWN = 4;
 /* how many of the mesher's steps the build row shows folded: the NEWEST, the older ones open with the row (a shell
    run says a line per quality pass, and a long run says many) */
 const BUILD_SHOWN = 4;
+/* WORD-tmp3: what a numbered step is a step OF: "Quality pass 4: worst warpage ..." -> "Quality pass #", "Mesh 3 is the
+   best so far: ..." -> "Mesh # is the best so far"; null for a step with no number before its colon ("First mesh done:
+   9,412 elements") */
+export const stepKind = (t) => {
+  const m = String(t || "").match(/^([A-Za-z][^:]{0,60}?):/);
+  return m && /\d/.test(m[1]) ? m[1].replace(/\d[\d,.]*/g, "#") : null;
+};
 
 const MARKS = {
   done: "finished", bad: "did not pass", back: "sent back for a rebuild",
@@ -1128,6 +1135,10 @@ export const Stage = {
     const row=this.node(agent),t=String(ev.text).trim();
     if(ev.unit)this._unit=String(ev.unit);
     if(ev.kind==='say'){
+      // WORD-tmp3: a line another row already shows is not said again under this one (S09-15: the design's "From
+      // your flow conditions: y+ of about 50..." repeated under Creating)
+      if(this.rows&&ROW_KEYS.some(k=>this.rows[k]!==row&&[...this.rows[k].lines.values()].includes(t))){
+        Run.narrate(ev,this.now());this.drawLive();return;}
       // the build keeps its latest word (why a pass runs again); the design and the review keep each one
       this._line(row,row.key==='build'?'say':'say:'+t,t);
       // the review's own lines give way to the run's verdict once it ends (render/review_row)
@@ -1144,6 +1155,11 @@ export const Stage = {
   _buildStep(row,text){
     const s=row.steps||(row.steps=[]),last=s[s.length-1];
     if(last&&last.text===text&&last.t1==null)return;
+    // WORD-tmp3: ONE LINE PER STEP, UPDATED IN PLACE (S05-02: "Quality pass 5 ... 13" stacked nine lines): a numbered
+    // step of the same kind as the one before it ("Quality pass 4:" after "Quality pass 1:") moves that line on, its
+    // time counted from the first
+    const kind=stepKind(text);
+    if(last&&kind&&stepKind(last.text)===kind){last.text=text;last.t1=null;this._drawSaid(row);return;}
     const now=this.now();
     if(last&&last.t1==null)last.t1=now;
     s.push({text,t0:now,t1:null});
