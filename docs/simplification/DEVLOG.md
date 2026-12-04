@@ -2521,3 +2521,18 @@ Rescreen rs39 (47 parts): outcomes identical to rs24.
 Kept, with reasons:
 - The screen margin default: the owner's call.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a fifty-fifth review: three defects and one wrong comment fixed
+
+Its reviewer read the branch against `origin/main` (the local `main` is stale).
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the new-corner guard passed any inside corner within 2.5 radii of an old one: a long new corner running beside an old corner was taken for the old one | a second rule: more than 4.5 radii of inside corner off every old one is new, however near. Measured on the parts: the straight pieces squaring a round puts where its curved end edge was total 2.99-3.46 r (nist_ctc_05 blend53, blend55: still kept) and lie up to 1.80 r out - they are not on the old edge's line (0.4-1.7 r off it), so a collinearity test cannot tell them apart; Nema-17's new corners total 4.93-6.00 r and lie 3.61-4.24 r out (still refused) |
+| 2 | the guard sampled every inside-corner edge of the whole part, original and simplified, every round, with no clock: minutes on a large part with a tiny round | only the edges whose box meets a removed feature's padded box are sampled (the original's padded further by the 2.5 r reach): 0.02-0.17 s a check on the corpus parts |
+| 3 | `noted_lost`'s sentence (and the fifty-fourth's `marks_unplaced`) ended "and the part was meshed as uploaded", which neither the promoted-repair rewrite nor the no-mesh rewrite reads: a refused run on a repaired part told the customer the upload was meshed | both end ", so the part was meshed as uploaded."; a test holds every refusal sentence to the endings the rewrites read |
+| 4 | the sample cap's comment said a sparser long edge "can only refuse, never pass" - false for the simplified side, where a short new corner on a long joined edge could fall between samples | every point of an edge sampled more sparsely than the step counts as new, so the comment is now true; a test covers it |
+
+Rescreen rs40 (47 parts): identical to rs24 but for nist_ctc_05, which kept 4 beside the test suite - its features'
+solves ran out of the check's clock unjudged (`not_verified`, no other reason), its widest load swing yet (rs38: 10,
+rs39: 13). Run alone on the same code it kept the same 14 as before the change, blend53 and blend55 among them.

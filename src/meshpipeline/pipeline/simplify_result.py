@@ -69,13 +69,12 @@ REFUSAL_WORDS = {
     "write": "The simplified part could not be written, so the part was meshed as uploaded.",
     # a face picked in the notes could not be found on the part as checked now (application/pipeline_run
     # ._with_noted_faces): its features could not be kept, so none was removed
-    "noted_lost": ("A face you picked in your notes could not be found on the part as checked now, so nothing was "
-                   "removed (a face you ask to be meshed finely keeps its features) and the part was meshed as "
-                   "uploaded."),
+    "noted_lost": ("A face you picked in your notes could not be found on the part as checked now, and a face you ask "
+                   "to be meshed finely keeps its features, so the part was meshed as uploaded."),
     # a face marked on the stage or picked in the notes came without what places it - the part's size or the face
     # itself (cad/simplify/simplify.pick_boxes): its features could not be kept, so none was removed
-    "marks_unplaced": ("A face you marked or picked could not be placed on the part as checked now, so nothing was "
-                       "removed (a face you mark keeps its features) and the part was meshed as uploaded."),
+    "marks_unplaced": ("A face you marked or picked could not be placed on the part as checked now, and a face you "
+                       "mark keeps its features, so the part was meshed as uploaded."),
 }
 
 

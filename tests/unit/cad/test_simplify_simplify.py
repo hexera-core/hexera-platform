@@ -377,6 +377,18 @@ def _line(x0, x1, y=0.0, n=21):
     return np.c_[np.linspace(x0, x1, n), np.full(n, y), np.zeros(n)]
 
 
+def _edges(*lines):
+    """Sampled inside-corner edges as concave_edge_samples gives them: (points, each point's edge spacing). A line is
+    (x0, x1, y) sampled every half radius (the step for radius 1), or (x0, x1, y, spacing)."""
+    pts, gaps = [], []
+    for x0, x1, y, *gap in lines:
+        g = gap[0] if gap else 0.5
+        n = max(2, round((x1 - x0) / g) + 1)
+        pts.append(_line(x0, x1, y=y, n=n))
+        gaps.append(np.full(n, (x1 - x0) / (n - 1)))
+    return (np.concatenate(pts), np.concatenate(gaps)) if pts else (np.zeros((0, 3)), np.zeros(0))
+
+
 def test_a_new_inside_corner_is_found_by_where_it_is_not_by_a_count(monkeypatch):
     # a hole (radius 1 at x = 5) on an old inside-corner edge along x: the edge's two pieces join again when it is
     # filled - an old corner carried across, not a new one - and the kernel may cut an old edge in two. Neither is a
@@ -385,19 +397,48 @@ def test_a_new_inside_corner_is_found_by_where_it_is_not_by_a_count(monkeypatch)
 
     import meshpipeline.cad.simplify.simplify as S
     hole = SimpleNamespace(id="hole0", radius=1.0, bbox=(4.0, -1.0, -1.0, 6.0, 1.0, 1.0))
-    pieces = np.r_[_line(0, 4), _line(6, 10)]
-    shapes = {"pieces": pieces, "joined": _line(0, 10), "split": np.r_[_line(0, 5), _line(5, 10)],
-              "joined+new": np.r_[_line(0, 10), _line(4.5, 5.5, y=3.0, n=5)],
-              # an outside round squared off carries the corner beside it across its width (nist_ctc_05: 1.8 r)
-              "carried": np.r_[_line(0, 4), _line(6, 10), np.c_[np.full(3, 4.0), np.linspace(0, 1.8, 3), np.zeros(3)]]}
-    monkeypatch.setattr(S, "concave_edge_samples", lambda shape, step: shapes[shape])
+    shapes = {"pieces": _edges((0, 4, 0), (6, 10, 0)), "joined": _edges((0, 10, 0)),
+              "split": _edges((0, 5, 0), (5, 10, 0)),
+              "joined+new": _edges((0, 10, 0), (4.5, 5.5, 3.0)),
+              # squaring an outside round puts straight pieces where its curved end edge was (nist_ctc_05: 1.8 r)
+              "reshaped": _edges((0, 4, 0), (6, 10, 0), (4, 5.8, 0.0)),
+              # a long new corner beside the old one - near it everywhere, but 5.5 r of it: new
+              "beside": _edges((0, 10, 0), (3.5, 9.0, 2.0)),
+              "short beside": _edges((0, 10, 0), (4.5, 6.0, 2.0)),
+              # an edge too long to sample every half radius: too sparse to tell, so new - the cap only refuses
+              "coarse": _edges((0, 10, 0, 2.5)),
+              "none": _edges()}
+    seen_boxes: list = []
+
+    def samples(shape, step, boxes=()):
+        seen_boxes.append(list(boxes))
+        return shapes[shape]
+    monkeypatch.setattr(S, "concave_edge_samples", samples)
     assert S.corner_making("pieces", "joined", [hole]) == []
     assert S.corner_making("joined", "split", [hole]) == []
     assert S.corner_making("pieces", "joined+new", [hole]) == ["hole0"]
-    assert S.corner_making("pieces", "carried", [hole]) == []
+    assert S.corner_making("pieces", "reshaped", [hole]) == []
+    assert S.corner_making("joined", "beside", [hole]) == ["hole0"]
+    assert S.corner_making("joined", "short beside", [hole]) == []
+    assert S.corner_making("joined", "coarse", [hole]) == ["hole0"]
     # no corner before at all: any inside corner after is new
-    shapes["none"] = np.zeros((0, 3))
     assert S.corner_making("none", "joined", [hole]) == ["hole0"] and S.corner_making("pieces", "none", [hole]) == []
+    # only round the feature: the after-side box padded by CORNER_PAD_RADII, the before side by CORNER_NEW_RADII more
+    after_box, before_box = seen_boxes[-3][0], seen_boxes[-2][0]       # ("none", "joined"): after, then before
+    assert after_box == pytest.approx([2.0, -3.0, -3.0, 8.0, 3.0, 3.0])
+    assert before_box == pytest.approx([-0.5, -5.5, -5.5, 10.5, 5.5, 5.5])
+
+
+def test_the_corner_sampler_reads_only_the_edges_round_the_features():
+    # a real part: a box filters which inside-corner edges are sampled, and each point carries its edge's spacing
+    from meshpipeline.cad.simplify.simplify import concave_edge_samples
+    part = _ribbed(False, False)                                       # two sharp inside corners along the rib
+    pts, gaps = concave_edge_samples(part, 1.0)
+    assert len(pts) == len(gaps) > 2 and np.all(gaps <= 1.0 + 1e-9)
+    far = [1e6, 1e6, 1e6, 2e6, 2e6, 2e6]
+    assert len(concave_edge_samples(part, 1.0, [far])[0]) == 0
+    lo, hi = pts.min(axis=0), pts.max(axis=0)
+    assert len(concave_edge_samples(part, 1.0, [[*lo, *hi]])[0]) == len(pts)
 
 
 # THE CHECK'S OWN CLOCK (CAD_SIMPLIFY_CHECK_S)

@@ -349,6 +349,17 @@ def test_a_repaired_part_is_said_to_be_meshed_without_simplification_not_as_uplo
     assert "as uploaded" in section({**state, "repair_lineage": None})["said"]
 
 
+def test_every_refusal_sentence_ends_as_the_repaired_and_unmeshed_rewrites_read_it():
+    # _as_meshed (a promoted repair) and _unmeshed (no mesh delivered) rewrite only these endings: a sentence ending
+    # any other way would tell the customer the upload was meshed when the repair was, or when nothing was
+    from meshpipeline.pipeline import simplify_result as R
+    endings = ("so the part was meshed as uploaded.", "so it was meshed as uploaded.", "The part was meshed as uploaded.")
+    for kind, said in R.REFUSAL_WORDS.items():
+        assert said.endswith(endings), kind
+        assert "as uploaded" not in R._as_meshed(said, {"repair_lineage": {"original": {}}}), kind
+        assert "as uploaded" not in R._unmeshed(said), kind
+
+
 def test_a_refusal_made_before_anything_was_measured_says_why_and_claims_no_estimate():
     from meshpipeline.pipeline.simplify_result import REFUSAL_WORDS
     for kind in REFUSAL_WORDS:
