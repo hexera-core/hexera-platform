@@ -164,21 +164,24 @@ class Wrapped:
 
 
 #: LAD-cfd-tmp21, THE FIRST WRAP IS SIZED BY A PROBE: before the first wrap, one wrap WRAP_PROBE_STEPS rungs up the
-#: doubling ladder (about 1/16 of the faces); its time, grown with the faces (x4 a rung down), says how fine the first
-#: wrap can start within WRAP_FIRST_MAX_S. The wrap's time is not its faces alone: a 438 mm rocket with missing faces
+#: doubling ladder (about 1/16 of the faces); its time, grown WRAP_RUNG_TIME_X a rung down, says how fine the first
+#: wrap can start within WRAP_FIRST_MAX_S. Measured a rung down: a rotor x1.7 then x2.4 (25.5 s, 42.9 s, about 104 s),
+#: a rocket x3.8 then x3.3 a rung (35 s, 134 s, 1,437 s two rungs on) - x4 (the faces' growth) raised the rotor a rung
+#: it did not need. The wrap's time is not its faces alone: a 438 mm rocket with missing faces
 #: took 134 s for 48 k faces (a vehicle: 192 s for 480 k), its first wrap at the usual size ran past 16 minutes and the
 #: job past 45. When the probe's own rung is chosen its skin is the first wrap. The clock picks only the starting rung
 #: (on the same machine the same rung); the escalation above it is by sizes, as before
 RULE_FIRST = "LAD-cfd-tmp21"
 WRAP_PROBE_STEPS = 2
 WRAP_FIRST_MAX_S = 300.0
+WRAP_RUNG_TIME_X = 2.5
 
 
 def _first_rung(probe_s: float, max_s: float) -> int:
     """LAD-cfd-tmp21: how many rungs above the usual size the first wrap starts: the finest whose time, predicted from
-    the probe's (x4 per rung down), is within `max_s`; the probe's own rung at most."""
+    the probe's (WRAP_RUNG_TIME_X per rung down), is within `max_s`; the probe's own rung at most."""
     k = 0
-    while k < WRAP_PROBE_STEPS and float(probe_s) * 4.0 ** (WRAP_PROBE_STEPS - k) > float(max_s):
+    while k < WRAP_PROBE_STEPS and float(probe_s) * WRAP_RUNG_TIME_X ** (WRAP_PROBE_STEPS - k) > float(max_s):
         k += 1
     return k
 
@@ -204,7 +207,7 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
         first = {"rule": RULE_FIRST, "alpha_mm": round(alpha, 6), "probe_alpha_mm": round(ap, 6),
                  "probe_seconds": pr.get("seconds"), "probe_faces": pr.get("faces")}
         k = _first_rung(float(pr.get("seconds") or 0.0), first_max_s) if pr["ok"] else WRAP_PROBE_STEPS
-        first["predicted_s"] = round(float(pr.get("seconds") or 0.0) * 4.0 ** (WRAP_PROBE_STEPS - k), 1)
+        first["predicted_s"] = round(float(pr.get("seconds") or 0.0) * WRAP_RUNG_TIME_X ** (WRAP_PROBE_STEPS - k), 1)
         if not pr["ok"]:
             first["probe_failed"] = str(pr.get("why") or "")
         if k:

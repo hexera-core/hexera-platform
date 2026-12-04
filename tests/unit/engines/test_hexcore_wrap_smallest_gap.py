@@ -186,9 +186,10 @@ def test_the_delivered_words_tell_the_gap_used():
 # #
 
 def test_the_first_rung_is_the_finest_a_probe_s_time_allows():
-    assert WR._first_rung(10.0, 300.0) == 0                  # 10 s x 16 = 160 s: the usual size
-    assert WR._first_rung(30.0, 300.0) == 1                  # 480 s at the usual size, 120 s a rung up
-    assert WR._first_rung(134.0, 300.0) == 2                 # the rocket: 2,144 s / 536 s - the probe's own rung
+    x = WR.WRAP_RUNG_TIME_X
+    assert WR._first_rung(25.5, 300.0) == 0                  # the rotor: 25.5 s x 2.5 x 2.5 = 159 s - the usual size
+    assert WR._first_rung(300.0 / x / x * 1.1, 300.0) == 1   # just past the limit at the usual size: a rung up
+    assert WR._first_rung(145.0, 300.0) == 2                 # the rocket: 906 s / 363 s - the probe's own rung
 
 
 def _program_timed(calls: list, probe_s: float, *, hollow_below: float | None = None):
@@ -206,7 +207,8 @@ def test_a_quick_probe_keeps_the_usual_size_and_a_slow_one_starts_up_the_ladder(
     diag = 1000.0                                            # the usual size 1 mm, the probe at 4 mm
     monkeypatch.setattr(WR, "run_alphawrap", _program_timed(calls, probe_s=10.0))
     out = WR.wrap_outside(tmp_path / "soup.stl", tmp_path, diag, timeout=600, first_max_s=300.0)
-    assert calls == [4.0, 1.0] and out.alpha == 1.0 and out.record["first"]["predicted_s"] == pytest.approx(160.0)
+    assert calls == [4.0, 1.0] and out.alpha == 1.0
+    assert out.record["first"]["predicted_s"] == pytest.approx(10.0 * WR.WRAP_RUNG_TIME_X ** 2)
     calls.clear()
     monkeypatch.setattr(WR, "run_alphawrap", _program_timed(calls, probe_s=134.0))
     out = WR.wrap_outside(tmp_path / "soup.stl", tmp_path, diag, timeout=600, first_max_s=300.0)
