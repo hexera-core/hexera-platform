@@ -2724,3 +2724,12 @@ wording of the fifty-ninth, live.
 
 Kept, with reasons:
 - The deploy guard (`cad_simplify` with `app` needs `fleet`): the owner's item.
+
+## 2026-12-06 - a sixty-eighth review: nothing to fix, two kept
+
+Kept, with reasons:
+- Between a re-check keeping its new map and recording its token, a confirmation with marks is refused as "no map"
+  (409, reload and mark again) where it might be asked to retry: a retry would not pass - the marks were made on the
+  old map, and once the new token is recorded they are refused as made on another map (409, MARKS_GONE). Marking
+  again is the right instruction either way; face picks in that window answer "no map" for the same seconds.
+- The branch's size (the split, above).
