@@ -615,7 +615,8 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
             repair_auto_accept=bool(mine.get("repair_auto_accept")) and allowed,
             repair_auto_accept_allowed=allowed)
         payload["proposal"].update(simplify_offer(payload.get("route"), mine,
-                                                  has_faces=await _has_face_map(str(session_id), mine, facts_now)))
+                                                  has_faces=await _has_face_map(str(session_id), mine,
+                                                                               (stored or {}).get("facts"))))
     return payload
 
 

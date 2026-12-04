@@ -2430,3 +2430,23 @@ Kept, with reasons:
   as repair's `built_from_repaired_geometry`, which a failed run keeps too - it says which bytes the attempts were
   built from; `status` and `required_ready` say no mesh arrived. Simplification mirrors repair.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a fiftieth review: one small defect (the forty-ninth's) fixed, four kept
+
+Live (the numerical-core review, cbb53989b, deploy 47292984263): unticked run 9764d42a nothing removed; ticked run
+e5da334f removed 24 fillets, built from the simplified part, no gaps (check 22.8 s). Its marks step asked for the
+face map's token before the check had kept the map (`map: false`) and was refused 422 as a mark with no token is -
+the step now waits for the map before marking.
+
+| # | defect | fix |
+|---|---|---|
+| 1 | small, the forty-ninth review's: GET /check read the marks' map token from the served payload, which a time-boxed view (a failed or retry check) serves without facts - the confirmed marks were then hidden as lost while their map was fine | read from the stored record |
+
+Kept, with reasons:
+- The staging reserve (one rung, not three): the engine-ladder staging, recorded in the forty-fifth review.
+- A refused confirmation may already have started the shell check: whether the part settles as a shell decides
+  whether its marks are checked at all (a shell drops the tick and its marks, and a contradiction in them is then not
+  the customer's problem), and that is known only from the shell check; its start is once per session, so a
+  confirmation pressed again starts nothing more.
+- A timed-out simplification's thread runs on: the twenty-ninth review.
+- The branch's size (the split, above).

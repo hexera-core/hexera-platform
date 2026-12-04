@@ -370,7 +370,10 @@ def test_the_check_shows_marks_again_only_on_the_map_they_were_made_on(monkeypat
     monkeypatch.setattr(face_pick, "token_of", lambda sid, facts: (_ for _ in ()).throw(AssertionError("read")))
     assert asyncio.run(route._has_face_map(SID, {"simplify": True})) is True
     assert asyncio.run(route._has_face_map(SID, {**confirmed, "simplify": False})) is True
-    assert "has_faces=await _has_face_map(str(session_id), mine, facts_now)" in inspect.getsource(route)
+    # from the stored record, never the time-boxed payload (a failed or retry view carries no facts: the marks would be
+    # hidden as lost while their map is fine)
+    assert '_has_face_map(str(session_id), mine,\n' in inspect.getsource(route)
+    assert '(stored or {}).get("facts"))' in inspect.getsource(route)
 
 
 def test_the_map_s_token_is_read_from_the_facts_already_read(monkeypatch):
