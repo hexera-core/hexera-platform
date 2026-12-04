@@ -581,8 +581,8 @@ TOLD_KEY = "told"
 
 def _with_told(ws: Path, q: dict, plan_cells: int | None) -> dict:
     """The quality record with the lines the user reads beside the mesh: its cells against the plan's outside the band
-    (PLAN-cfd-11, both numbers), a sharp-edge step that did not run (LAD-cfd-33) and a step stopped by its budget whose
-    valid mesh was kept (TIME-28). Never silent, never a tool's name."""
+    (PLAN-cfd-11, both numbers), a sharp-edge step that did not run (LAD-cfd-33), cfMesh's own warnings (LAD-cfd-34)
+    and a step stopped by its budget whose valid mesh was kept (TIME-28). Never silent, never a tool's name."""
     from meshpipeline.engines.cfmesh import budgets as B
     from meshpipeline.engines.cfmesh import count_drive as CD
     from meshpipeline.engines.cfmesh import features as F
@@ -598,6 +598,12 @@ def _with_told(ws: Path, q: dict, plan_cells: int | None) -> dict:
     f = F.told(ws)
     if f:
         lines.append(f)
+    # LAD-cfd-34: cfMesh's own warnings while it built, counted and told
+    from meshpipeline.engines.cfmesh import log_warnings as W
+    counts = W.read(ws)
+    if counts:
+        q = {**q, W.WARNINGS_KEY: {**counts, "rule": W.WARNINGS_RULE}}
+        lines.extend(W.told(counts))
     r = q.get("rescue") if isinstance(q.get("rescue"), dict) else {}
     bt = r.get("budget_tripped") if isinstance(r.get("budget_tripped"), dict) else None
     if bt and r.get("guard_kept") and bt.get("words"):
