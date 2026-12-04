@@ -398,6 +398,17 @@ def _trip_pass(workspace: Path, work, attempt: int) -> None:
                         if k in ("amount", "rate", "planned_s", "guard_s")})
 
 
+def _approach_words(strategy: dict) -> str:
+    """ENG-tmp6: the plan's own one-line approach as the user may read it (contracts/narration.model_note) - a
+    planner's words named the mesher and its settings on screen on 4 Dec - else plain words for it."""
+    from meshpipeline.contracts.narration import model_note
+    said = model_note(str((strategy or {}).get("approach") or "")).replace("\n", " ")
+    if len(said.split()) < 3:
+        # a planner's label ("pass 2", "rules plan") says nothing to the user
+        return "the plan for your part"
+    return said if len(said) <= 80 else said[:80].rsplit(" ", 1)[0] + " ..."
+
+
 def _release_size_brake(workspace: Path, oversize: dict, *, attempt: int, job_id: str) -> bool:
     """RUN-8: the pass after a size-brake stop authored the very case the brake stopped, so the brake
     could only stop it again and end the run with no mesh. Release it for this case (its plan record
@@ -1638,7 +1649,7 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
                                      "times its cell budget")}.get(str((_timeout_ref or {}).get("_why") or ""),
                                                                   "made no progress")
         await publish.anote(f"Meshing pass {attempt} of {max_attempts} - "
-                        f"{str(strategy.get('approach', 'default strategy'))[:80]}"
+                        f"{_approach_words(strategy)}"
                         + (f" - made coarser because the last pass {_why_coarser}: "
                            f"{_coarsened}" if _coarsened else ""),
                 op_id=f"snappy:pass-open:{attempt}")
@@ -3119,7 +3130,7 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                         attempt, _gap.words(), job_id)
 
         await publish.anote(f"Meshing pass {attempt} of {max_attempts} - "
-                     f"{str(strategy.get('approach', 'default strategy'))[:80]}"
+                     f"{_approach_words(strategy)}"
                      + (f" - made finer because the last mesh had too few cells across its "
                         f"narrowest passage: {_refined}" if _refined and not _coarsened else "")
                      + (f" - made coarser because the last pass ran out of time: {_coarsened}"

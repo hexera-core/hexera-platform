@@ -115,6 +115,42 @@ def plain(text: str, *, quoted: Iterable[str] = ()) -> str | None:
     return line
 
 
+#: ENG-tmp6: A MODEL'S OWN WORDS TO THE USER pass the same guard. On 4 Dec the builder's notes put "submit_mesh()",
+#: "run_mesh()", "max_cell_factor", "mesh.msh", "octree guard" and the meshers' names on screen. Its notes are said a
+#: sentence at a time: a sentence that names a mesher, code, a file, a setting or our own checks' machinery is left
+#: out (the leak guard above, and the few a model's prose adds). A note with nothing left is not said.
+RULE_MODEL_WORDS = "ENG-tmp6"
+_MODEL_EXTRA_LEAKS = [
+    re.compile(r"\b[a-z]+[A-Z]\w*\b"),                     # a camelCase name: cfMesh, maxCellSize, meshDict
+    re.compile(r"\b\w+\(\)"),                              # a function call
+    re.compile(r"\bguard\w*\b|\bbrakes?\b|\bvmtk\b|\bhex ?core\b", re.I),   # our run checks' machinery, engines
+]
+_SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(])")
+MODEL_NOTE_MAX_CHARS = 1200
+
+
+def model_note(text: str) -> str:
+    """A model's note as the user may read it (RULE_MODEL_WORDS): its sentences that pass the guard; '' when none
+    does."""
+    kept: list[str] = []
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        bullet = line[:2] if line[:2] in ("- ", "* ") else ""
+        out = []
+        for s in _SENTENCE.split(line[len(bullet):]):
+            s = s.strip()
+            if s and not leaks(s) and not any(rx.search(s) for rx in _MODEL_EXTRA_LEAKS):
+                out.append(s[0].upper() + s[1:])
+        if out:
+            kept.append(bullet + " ".join(out))
+    note = "\n".join(kept).strip()
+    if len(note) > MODEL_NOTE_MAX_CHARS:
+        note = note[:MODEL_NOTE_MAX_CHARS].rsplit(" ", 1)[0] + " ..."
+    return note if any(c.isalpha() for c in note) else ""
+
+
 def stage_words(key: str) -> tuple[str, str]:
     """(kind, words) for a mesher stage key, never the mesher's own label."""
     return STAGES.get(str(key or "").strip().lower(), UNKNOWN_STAGE)

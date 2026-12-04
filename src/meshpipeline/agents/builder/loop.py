@@ -83,11 +83,14 @@ async def _run_tool_loop(
         _round_no = next(_round_seq)
         context.note_provider_tokens(result.input_tokens)
         executor.capture_reasoning(result.reasoning_text)
-        if publish and result.assistant_text:
+        # ENG-tmp6: the model's own words pass the same guard as every line the user reads (contracts/narration)
+        from meshpipeline.contracts.narration import model_note
+        _said = model_note(result.assistant_text) if result.assistant_text else ""
+        if publish and _said:
             # the model's account TO THE USER. Its chain-of-thought is captured above and
             # never published: that is the agent talking to itself.
             try:
-                await publish.anote(result.assistant_text,
+                await publish.anote(_said,
                                     op_id=f"round:{mode}:{_round_no}")
             except StaleExecutionPublish:
                 raise
