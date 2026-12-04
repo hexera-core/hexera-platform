@@ -169,6 +169,8 @@ def _crossing_stage(tmp_path, monkeypatch, crossing_walls: int):
 
 def test_a_wall_that_crosses_itself_with_the_recovered_edges_is_made_again_with_them_left_off_there(tmp_path,
                                                                                                     monkeypatch):
+    from meshpipeline.cad.alpha_wrap import stage as ST
+    monkeypatch.setattr(ST, "FEATURE_RETRIES", 2)
     out, remeshed, pinned = _crossing_stage(tmp_path, monkeypatch, crossing_walls=1)
     assert len(remeshed) == 2 and "refused" not in out and out["gate"]["checks"]["passes"]
     held = pinned[1]
@@ -178,9 +180,16 @@ def test_a_wall_that_crosses_itself_with_the_recovered_edges_is_made_again_with_
 
 def test_a_wall_that_still_crosses_itself_is_made_without_the_recovered_edges_and_said(tmp_path, monkeypatch):
     from meshpipeline.cad.alpha_wrap import stage as ST
+    monkeypatch.setattr(ST, "FEATURE_RETRIES", 2)
     out, remeshed, pins = _crossing_stage(tmp_path, monkeypatch, crossing_walls=1 + ST.FEATURE_RETRIES)
     assert len(remeshed) == 2 + ST.FEATURE_RETRIES and "refused" not in out and out["gate"]["checks"]["passes"]
     assert len(out["features"]["held_round_crossings"]) == ST.FEATURE_RETRIES
     assert (pins[-1] >= pins[1]).all()                                       # every round's spots stay held
     assert "12 crossing triangles" in out["features"]["dropped"]
     assert (tmp_path / "wrap" / "wall.stl").is_file() or any((tmp_path / "wrap").glob("*.stl"))
+
+
+def test_by_default_a_wall_that_crosses_itself_with_the_edges_is_made_once_more_without_them(tmp_path, monkeypatch):
+    out, remeshed, _pins = _crossing_stage(tmp_path, monkeypatch, crossing_walls=1)
+    assert len(remeshed) == 2 and "12 crossing triangles" in out["features"]["dropped"]
+    assert "held_round_crossings" not in out["features"]

@@ -227,8 +227,9 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
 
 #: LAD-cfd-tmp18: a wall that crosses itself with the recovered edges is made again this many times with the edges left
 #: off round the crossings (points within FEATURE_HOLD_REACHES x the edges' reach of one, every round's spots kept), then
-#: without any edges (the external batch's vehicle: 111 crossing triangles, then 18 with the edges left off round them)
-FEATURE_RETRIES = 2
+#: without any edges. Off by default: on the external batch's vehicle the crossings moved rather than went (111 crossing
+#: triangles, then 18, then 21 elsewhere), each round a re-mesh and a gate (about 300 s) for nothing
+FEATURE_RETRIES = 0
 FEATURE_HOLD_REACHES = 2.0
 
 
