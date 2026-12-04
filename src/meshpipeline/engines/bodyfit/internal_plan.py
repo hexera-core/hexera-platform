@@ -62,6 +62,15 @@ SIZE_POINTS_MAX = 40_000
 #: h^3 of volume, a wall triangle covers TRI_AREA_PER_H2 h^2 and carries one prism per layer
 TETS_PER_H3 = 0.4 / 0.118
 TRI_AREA_PER_H2 = 0.433
+#: CFDREQ-915 (placeholder id), THE STACK IS PLANNED TO FIT UNDER THE BUILDER'S FLAT-TOP RULE. Route iP lowers every
+#: column whose top layer is over FLAT_TOP (0.45) of its wall face's width (the square root of its area: 0.66 of the
+#: triangle's edge), so the top layer can be at most about 0.30 of the wall cell; the plan let the first layer be 0.45 of
+#: it (TET_FIRST_CAP_REL) and the stack end at 0.4 (CFDREQ-13's STACK_TOP_REL). Every column was lowered and the first
+#: cell came out at 0.61-0.71 of the plan on all four wall-function parts of the lab (4 Dec: rect bend, reducer, bend
+#: reducer, exhaust; the exhaust's y+ 35 planned was about 23 built, in the buffer layer). The first layer's cap and the
+#: stack's top are now this share of the wall cell (with the local plan's 0.9 margin), so the y+ said is the y+ built.
+RULE_TOP_FIT = "CFDREQ-915"
+TOP_FIT_REL = 0.9 * 0.45 * math.sqrt(TRI_AREA_PER_H2)
 #: CFDREQ-61: away from the wall each cell is at most this much bigger than the one before it (the stack's own
 #: growth, CFDREQ-55): the fill grows from the wall's size to the region's. Before it the fill took the wall's size
 #: everywhere (gmsh extending the boundary's sizes): 123852's 145 mm wide chamber was filled at about 1.8 mm like
@@ -153,12 +162,56 @@ def volume_cells(volume_m3: float, areas, sizes, radius, h_max: float, growth: f
     return int(FILL_MADE_PER_LAW * TETS_PER_H3 * float(volume_m3) * float((w / h ** 3).sum() / w.sum()))
 
 
+#: PLAN-cfd-907 (placeholder id), THE INTERNAL ESTIMATE COUNTS THE WALL THE ROUTE MESHES. The plan priced the staged
+#: points kept on the fluid solid - 0.38-0.42 of the wetted wall on the lab's tee, reducer and exhaust (4,789 against
+#: 11,339 mm2 on the 32 mm tee) - at the law's sizes alone, while the wall is meshed with the sharp edges' finer bands
+#: too (PLAN-cfd-10: an edge cell of a quarter of the law's, never under the plan's floor, growing back at the law's
+#: rate): the tee planned 84,560 cells and built 261,598 (3.1x), the reducer 82,580 and 154,216 (lab, 3 Dec). Now the
+#: wall's area is the fluid solid's (internal.solid_wall_area), and each sharp edge of the staged wall adds its bands'
+#: triangles, each with its prisms and FILL_PER_FINE_TRIANGLE tetrahedra over it (the external plan's count).
+RULE_ESTIMATE = "PLAN-cfd-907"
+FILL_PER_FINE_TRIANGLE = 4.0
+
+
+def sharp_edges(points, faces) -> tuple[np.ndarray, np.ndarray]:
+    """PLAN-cfd-907: the staged wall's sharp edges (its two triangles' normals turned past edge_sizing.SHARP_DEG):
+    (midpoints (k, 3), lengths (k,)), in the points' unit."""
+    from meshpipeline.engines.bodyfit import edge_sizing as ES
+    P, F = np.asarray(points, float), np.asarray(faces, np.int64)
+    if not len(F):
+        return np.zeros((0, 3)), np.zeros(0)
+    E, _pairs, ang = ES._consistent_normals(P, F)
+    k = ang > ES.SHARP_DEG
+    a, b = P[E[k, 0]], P[E[k, 1]]
+    return 0.5 * (a + b), np.linalg.norm(b - a, axis=1)
+
+
+def edge_band_triangles(sharp, nbr_points, sizes, floor: float, growth: float = SIZE_GROWTH) -> float:
+    """PLAN-cfd-907: the wall triangles the sharp edges' bands add over the law's own: per edge, both sides' cells
+    graded from the edge cell (edge_sizing.edge_size of the law's size there) back to that size at (growth - 1) per
+    unit distance, against the same bands at that size."""
+    if sharp is None or not len(sharp[1]):
+        return 0.0
+    from scipy.spatial import cKDTree
+
+    from meshpipeline.engines.bodyfit import edge_sizing as ES
+    mid, length = np.asarray(sharp[0], float), np.asarray(sharp[1], float)
+    h = np.asarray(sizes, float)[cKDTree(np.asarray(nbr_points, float)).query(mid)[1]]
+    rate = max(float(growth) - 1.0, 0.05)
+    he = np.array([ES.edge_size(float(x), None, float(floor)) for x in h])
+    live = (he < h) & (length > 0)
+    return float((2.0 * length[live] * (h[live] - he[live]) ** 2
+                  / (TRI_AREA_PER_H2 * rate * h[live] ** 2 * he[live])).sum())
+
+
 def estimate_sized(volume_m3: float, areas, sizes, layers: int, radius=None, h_max: float | None = None,
-                   nbr=None) -> int:
+                   nbr=None, edge_tris: float = 0.0) -> int:
     """CFDREQ-61's estimate on the sizes as planned point by point: the prisms on every wall triangle (a narrow
     passage's small triangles counted as they are, not at the median size: 131564 came out at 6.6 M cells) - the
     triangles the law gives at the wall points (`nbr`) as gmsh makes them (TRI_MADE_PER_LAW) - and the tetrahedra of
-    the volume, under the growth law when the passage radius is given (volume_cells), else at the area-median size."""
+    the volume, under the growth law when the passage radius is given (volume_cells), else at the area-median size.
+    PLAN-cfd-907: `edge_tris` the sharp edges' bands' triangles (edge_band_triangles), each with its prisms and
+    FILL_PER_FINE_TRIANGLE tetrahedra."""
     hw = sizes
     if nbr is not None and radius is not None and h_max is not None:
         hw = law_at_wall(nbr, sizes, radius, h_max)
@@ -167,7 +220,8 @@ def estimate_sized(volume_m3: float, areas, sizes, layers: int, radius=None, h_m
         tets = volume_cells(volume_m3, areas, sizes, radius, h_max, nbr=nbr)
     else:
         tets = int(TETS_PER_H3 * float(volume_m3) / max(area_percentile(sizes, areas, 50.0), 1e-12) ** 3)
-    return int(tets + (max(0, int(layers)) + 1) * tris)
+    fine = TRI_MADE_PER_LAW * max(0.0, float(edge_tris))
+    return int(tets + (max(0, int(layers)) + 1) * tris + (max(0, int(layers)) + FILL_PER_FINE_TRIANGLE) * fine)
 
 
 class SizeLaw:
@@ -202,10 +256,12 @@ class SizeLaw:
 
 def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3: float, wall_area_m2: float,
                layers: int, cell_limit: int, soft_budget: int | None = None, wall_m: float | None = None,
-               min_m: float | None = None, max_m: float | None = None, cells_across: float = CELLS_ACROSS) -> dict:
+               min_m: float | None = None, max_m: float | None = None, cells_across: float = CELLS_ACROSS,
+               sharp=None, extra=None) -> dict:
     """CFDREQ-61 on the measured field: {sizes (per point), cells_across, ceiling_m, floor_m, h_typ_m, h_narrow_m,
     estimated_cells, notes}. `cells_across`: the plan's aim (CFDREQ-18 may lower it so a wall-function first layer fits
-    under the wall cells).
+    under the wall cells). `extra`: (points, radius) of wall the plan's points do not reach (CFDREQ-911) - sized by the
+    same rule at the end ("extra_sizes"), never counted in the estimate (the wall area already is).
 
     THE BUDGET IS HELD (as the external plan holds it): over the budget (`soft_budget`, the product's 4 M or the
     user's count; never past `cell_limit`) the smallest wall cells are made coarser first - the floor raised, at most
@@ -216,6 +272,9 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
     pts = np.asarray(points, float)
     r = np.asarray(radius, float)
     areas = point_areas(pts, faces)
+    # PLAN-cfd-907: the points' share of the wetted wall is the wall's area (they cover only part of it)
+    if float(wall_area_m2 or 0.0) > float(areas.sum()) > 0.0:
+        areas = areas * (float(wall_area_m2) / float(areas.sum()))
     d_max = max(port_diameters) if port_diameters else 2.0 * float(np.max(r))
     d_min = min(port_diameters) if port_diameters else 2.0 * float(np.min(r))
     ceiling = d_max / CEILING_DIVISIONS
@@ -242,7 +301,8 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
     nbr = wall_neighbours(pts)
 
     def est_of(hh: np.ndarray, sc: float = 1.0) -> int:
-        return estimate_sized(volume_m3, areas, hh, layers, radius=r, h_max=ceiling * sc, nbr=nbr)
+        return estimate_sized(volume_m3, areas, hh, layers, radius=r, h_max=ceiling * sc, nbr=nbr,
+                              edge_tris=edge_band_triangles(sharp, pts, hh, floor))
 
     h = sizes(across)
     est = est_of(h)
@@ -298,10 +358,17 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
             notes.append(f"it is still about {est:,} cells: the passages are too narrow for the budget at any "
                          "coarser size we allow")
     h_typ = area_percentile(h, areas, 50.0)
-    return {"sizes": h, "cells_across": round(across / scale, 2), "ceiling_m": ceiling * scale, "floor_m": floor * scale,
+    extra_sizes = None
+    if extra is not None and len(extra[0]):
+        # CFDREQ-911: the wall the plan's points miss, sized by the same rule from its own passage reading
+        re_ = np.asarray(extra[1], float)
+        extra_sizes = (np.full(len(re_), float(wall_m)) if wall_m is not None
+                       else np.clip(2.0 * re_ / across, floor, ceiling) * scale)
+    return {"sizes": h, "extra_sizes": extra_sizes, "cells_across": round(across / scale, 2), "ceiling_m": ceiling * scale, "floor_m": floor * scale,
             "h_typ_m": h_typ, "h_narrow_m": area_percentile(h, areas, 5.0), "h_min_m": float(np.min(h)),
             "h_max_m": float(np.max(h)), "estimated_cells": int(est), "budget": int(soft),
-            "wall_triangles": int(TRI_MADE_PER_LAW * wall_triangles(areas, law_at_wall(nbr, h, r, ceiling * scale))),
+            "wall_triangles": int(TRI_MADE_PER_LAW * (wall_triangles(areas, law_at_wall(nbr, h, r, ceiling * scale))
+                                                      + edge_band_triangles(sharp, pts, h, floor))),
             "notes": notes, "volume_cells": volume_cells(volume_m3, areas, h, r, ceiling * scale, nbr=nbr),
             "size_growth": SIZE_GROWTH}
 
@@ -340,12 +407,86 @@ def hydraulic_diameter(area_m2: float) -> float:
     return 2.0 * math.sqrt(max(float(area_m2), 0.0) / math.pi)
 
 
+#: CFDREQ-911 (placeholder id): a fluid-solid wall point farther than this many times the plan points' own spacing (the
+#: median distance to the next one) from every plan point is wall the plan did not sample
+UNCOVERED_SPACINGS = 3.0
+
+
+def uncovered(points, solid_points) -> np.ndarray:
+    """CFDREQ-911, THE PLAN SIZES THE WHOLE WALL. The staged wall's points kept on the fluid can miss whole stretches of
+    it (lab, 3 Dec: the 1 m straight pipe's plan points stopped 150 mm short of both ends): there the size law grew
+    to its ceiling, the resolution gate read 8 cells across and refined patches by its own points - the fine patches
+    the user saw on a straight pipe. The indices of the fluid solid's passage-field points (they cover its whole wall,
+    the caps left out) the plan's points do not reach (UNCOVERED_SPACINGS)."""
+    from scipy.spatial import cKDTree
+    P = np.asarray(points, float)
+    S = np.asarray(solid_points, float)
+    if not len(S):
+        return np.zeros(0, dtype=np.int64)
+    if len(P) < 2:
+        return np.arange(len(S))
+    tree = cKDTree(P)
+    spacing = float(np.median(tree.query(P, k=2)[0][:, 1]))
+    d = tree.query(S)[0]
+    return np.flatnonzero(d > UNCOVERED_SPACINGS * max(spacing, 1e-12))
+
+
+#: CFDREQ-909 (placeholder id): a wall-function wall the passage has no room for is resolved, and said so
+RULE_SWITCH = "CFDREQ-909"
+
+
+def wall_switch_words(ask, lay: dict) -> str:
+    """CFDREQ-909, THE SWITCH TO A RESOLVED WALL IS SAID. Wall functions accepted (the proposal, not typed: a typed ask
+    keeps its own row), and the plan resolved the wall because a y+ 30 first cell does not fit under the wall cells
+    the passage needs (CFDREQ-13 wall_fit; the cells across already came down as far as the bore allows, CFDREQ-18):
+    the plain sentence for the plan, the run box and the result - the y+ quoted is the built first layer's (at its
+    top), so the treatment, the y+ and the layer agree. "" when there was no such switch (lab, 3 Dec: the 32 mm tee's
+    plan said "y+ about 50, wall functions" over a first layer of 0.018 mm)."""
+    if ask is None or getattr(ask, "treatment", None) != "functions" or str(lay.get("treatment")) != "resolved":
+        return ""
+    if getattr(ask, "fallback", None) is not None:
+        return ""                        # resolved for the flow's own reason (laminar, CFDREQ-17): said on its row
+    from meshpipeline.engines import cfd_requirements as CR
+    if CR.wall_functions_typed(ask):
+        return ""
+    first = float(lay.get("first_m") or 0.0)
+    visc = float((getattr(ask, "how", None) or {}).get("visc_m") or 0.0)
+    top = first / visc if visc > 0 and first > 0 else 0.0
+    yp = f", y+ about {round(top):g}" if top >= 0.75 else (f", y+ about {top:.1f}" if top > 0 else "")
+    return ("The passage is too narrow for wall-function cells; the wall is resolved instead (first layer "
+            f"{first * 1e3:.3g} mm high{yp}): use a low-Re wall treatment in your solver.")
+
+
+def thin_first_words(ask, lay: dict, wall_m: float) -> str:
+    """CFDREQ-915's one exception, SAID: accepted wall functions whose first layer the builder's flat-top rule will
+    lower (the plan keeps them rather than resolve the wall, which cost the exhaust 2.8 times the cells and worse cells):
+    the first cell it builds and its y+ (at the cell's centre, as the plan quotes it). "" when nothing is lowered."""
+    if ask is None or str(lay.get("treatment")) != "functions":
+        return ""
+    first, n, g = float(lay.get("first_m") or 0.0), int(lay.get("layers") or 1), float(lay.get("growth") or 1.2)
+    top = first * g ** (n - 1)
+    bound = TOP_FIT_REL / 0.9 * float(wall_m)                # the builder's own bound, without the plan's margin
+    if first <= 0 or top <= bound:
+        return ""
+    built = first * bound / top
+    visc = float((getattr(ask, "how", None) or {}).get("visc_m") or 0.0)
+    y = built / (2.0 * visc) if visc > 0 else 0.0
+    under = " - under 30, where wall functions do not model the wall" if 0 < y < 30 else ""
+    yp = f" (y+ about {round(y):g}{under})" if y > 0 else ""
+    return (f"the {wall_m * 1e3:.3g} mm wall cells hold a first layer of only about {built * 1e3:.3g} mm, so that is "
+            f"the first cell built{yp}; say 'resolved wall' to have y+ about 1 instead")
+
+
 def plan_words(plan: dict) -> str:
     s = (f"Hex core plan (inside): about {plan['cells_across']:g} cells across every passage, wall cells "
          f"{plan['h_narrow_m'] * 1e3:.3g}-{plan['h_max_m'] * 1e3:.3g} mm; {plan.get('layer_words')}; about "
          f"{int(plan['estimated_cells']):,} cells")
     if plan.get("size_notes"):
         s += "; " + "; ".join(plan["size_notes"])
+    if plan.get("wall_switch_words"):
+        s += ". " + str(plan["wall_switch_words"])
+    if plan.get("thin_first_words"):
+        s += "; " + str(plan["thin_first_words"])
     return s
 
 

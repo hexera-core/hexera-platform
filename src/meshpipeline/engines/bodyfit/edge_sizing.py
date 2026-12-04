@@ -140,7 +140,6 @@ def curve_sizes(tris: np.ndarray, *, points: float = 48.0, deg: float = SHARP_DE
     if not len(F):
         return {"area": area, "size": np.full(len(area), np.inf), "tris": np.zeros((0, 3, 3))}
     E, pairs, ang = _consistent_normals(V, F)
-    c = V[F].mean(axis=1)
     # the turn's run: half of each triangle's width across the shared edge (2 x area / edge), summed - a facet strip's
     # own width on a cylinder or a fillet, whose long facets' centres stand anywhere along it
     el = np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1)

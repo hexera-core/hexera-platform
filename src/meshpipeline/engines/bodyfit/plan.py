@@ -227,9 +227,20 @@ def stack_height(first_m: float, growth: float, n: int) -> float:
     return float(first_m) * n if g <= 1.0001 else float(first_m) * (g ** n - 1.0) / (g - 1.0)
 
 
-def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: float | None = None) -> dict:
+def fit_top(first_m: float, wall_m: float, n: int, growth: float, top_rel: float) -> int:
+    """CFDREQ-915: the layers, fewest first taken off the top, so the last layer is at most `top_rel` of the wall cell
+    (never under one layer) - a stack the builder would lower whole keeps its first layer instead."""
+    n = int(n)
+    while n > 1 and float(first_m) * float(growth) ** (n - 1) > float(top_rel) * float(wall_m) * (1 + 1e-9):
+        n -= 1
+    return n
+
+
+def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: float | None = None,
+               top_rel: float | None = None) -> dict:
     """CFDREQ-55: {layers, first_m, growth, treatment, words} for this wall cell. `ask` is the
-    attempt's cfd_requirements.Ask, or None (nothing asked: the default stack)."""
+    attempt's cfd_requirements.Ask, or None (nothing asked: the default stack). `top_rel`: the tallest last layer the
+    caller's builder keeps, as a share of the wall cell (CFDREQ-915; internal route iP)."""
     if ask is None:
         n, first, g = default_stack(wall_m)
         return {"layers": n, "first_m": first, "growth": g, "treatment": "ours",
@@ -248,6 +259,7 @@ def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: 
     first = ask.first_layer(length_m=float(ruler_m), length_from=ruler_from)
     n_ask = int(ask.n_layers) if ask.n_layers is not None else None
     treatment = "ours"
+    fit = None
     if first is None:
         n, first, g0 = default_stack(wall_m)
         n = n_ask or n
@@ -263,15 +275,19 @@ def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: 
         first = float(fit["first_m"])
         treatment = str(fit["treatment"])
         n = n_ask or CR.stack_count(first, float(wall_m), g)
-        rid = ask.rid("layers:y_plus")
-        if rid:
-            words = CR.wall_words(ask, fit, n, g)
-            moved = fit["treatment"] != ask.treatment or bool(fit.get("why"))
-            (ask.nearest if moved and not (fit.get("fallback") and not fit.get("said")) else ask.done)(
-                rid, words, first_m=float(f"{first:.4g}"), layers=int(n), treatment=treatment)
     n = max(1, min(MAX_LAYERS, int(n)))
     if treatment != "none" and n_ask is None:
         n, g = reach_core(float(first), float(wall_m), n, g, growth_fixed=ask.layer_growth is not None)
+        if top_rel:
+            n = fit_top(float(first), float(wall_m), n, g, float(top_rel))
+    rid =ask.rid("layers:y_plus") if fit is not None else None
+    if fit is not None and rid:
+        # the y+ row says the stack as built: its count and growth after reach_core (said before it, the tee's row read
+        # 10 layers growing 1.2 over the 15 growing 1.22 built)
+        words = CR.wall_words(ask, fit, n, g)
+        moved = fit["treatment"] != ask.treatment or bool(fit.get("why"))
+        (ask.nearest if moved and not (fit.get("fallback") and not fit.get("said")) else ask.done)(
+            rid, words, first_m=float(f"{first:.4g}"), layers=int(n), treatment=treatment)
     if n_ask is not None:
         ask.done("layers:count", f"{n} prism layers on the body")
     if ask.first_m is not None:
