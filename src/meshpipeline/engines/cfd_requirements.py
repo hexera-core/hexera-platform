@@ -383,7 +383,10 @@ def with_conditions(sec: dict, state) -> dict:
     # wall alike (the CFD board, 20 Nov: torus pipe 3.2, blood-pump chassis 4.6, cyclone 14). Now the accepted wall
     # functions are a y+ target like a chosen one, and every engine fits the first layer to its wall cells
     # (wall_fit): where a wall-function first cell does not fit the cells across the passage, the wall is resolved.
-    accepted = not c.get("wall_said", True) and c["wall"] == "functions"
+    # ... but a proposal the user said nothing about is OUR DEFAULT, never "the proposal you accepted": no OK was pressed
+    # on it (s07 car, s09 tee, 3 Dec). The row carries `proposed` so the result says "as planned", not "as asked".
+    proposed = not c.get("wall_said", True)
+    left = FC.accepted(str(s.get("request_txt") or ""))
     before = MR.words(sec)
     used = sec.get("status") == "used"
     req = copy.deepcopy(dict(sec.get("requirements") or MR.empty())) if used else MR.empty()
@@ -401,7 +404,10 @@ def with_conditions(sec: dict, state) -> dict:
         if d_in:
             ph["hydraulic_diameter_m"] = max(d_in) / 1000.0
     treatment = "a resolved wall" if c["wall"] == "resolved" else "wall functions, y+ 30-300"
-    lead = "From your flow conditions:"
+    # whose conditions they are: the user's, ours (they gave none - s10's "From your flow conditions" over water at 1 m/s
+    # nobody typed), or both
+    lead = ("From the flow conditions we assumed:" if FC.LEFT_ALL <= left
+            else "From the flow conditions:" if left else "From your flow conditions:")
     if lay.get("count") == 0:
         line = f"{lead} no boundary layers are built, as asked, so the wall treatment sizes none."
     elif lay.get("first_mm") is not None:
@@ -426,11 +432,11 @@ def with_conditions(sec: dict, state) -> dict:
         if ph.get("fluid") is None and c["fluid"] in FC.NU:
             ph["fluid"] = c["fluid"]
         asked = (f"y+ of about {MR._g(c['y_plus'])} at the walls ({treatment}"
-                 + (", the proposal you accepted" if accepted else "") + f"), for {c['fluid_words']} at {c['speed_words']}")
+                 + (f", {FC.DEFAULT_WORDS}" if proposed else "") + f"), for {c['fluid_words']} at {c['speed_words']}")
         req.setdefault("rows", []).append({"id": "c1", "field": "layers:y_plus", "asked": asked,
                                            "quote": f"Fluid: {c['fluid_words']} at {c['speed_words']}; "
                                                     f"{FC.WALL_WORDS[c['wall']]}",
-                                           "from": CONDITIONS_FROM})
+                                           "from": CONDITIONS_FROM, "proposed": proposed})
         line = f"{lead} {asked}" + (f" - the first layer keeps our sizing, because {c['why']}." if c["why"] else ".")
     out = dict(sec) if used else MR.section("used", note=str(sec.get("note") or ""), source=str(sec.get("source") or ""))
     out["status"] = "used"

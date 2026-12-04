@@ -344,7 +344,8 @@ export function assemblyHtml(a) {
    panel says so; then, when the full-rules mesh needs a bigger machine than the standard one, the two
    meshes - full rules, and a quicker one sized to the standard machine - each with its size, machine
    and time, the one the evidence recommends picked, and why. `pl` is the server's `fea.plan`. */
-const planSig = (pl) => (pl ? `${pl.state}/${(pl.options || []).length}/${pl.recommended || ""}` : "none");
+// (the words too: a shell's count moves when a size is typed, SHSTAGE-n (card size))
+const planSig = (pl) => (pl ? `${pl.state}/${(pl.options || []).length}/${pl.recommended || ""}/${pl.words || ""}` : "none");
 
 export function planHtml(pl) {
   if (!pl) return "";
@@ -387,7 +388,7 @@ export function followPlan(root, pl) {
 function spotWords(h, p) {
   const u = `<span class="gc-u">${esc(lenUnit(p))}</span>`;
   if (h.type === "sharp_corner") return `${esc(String(Math.round(h.angle_deg)))}° corner`;
-  const name = { hole: "hole", fillet: "fillet", notch: "notch", groove: "groove" }[h.shape] || "spot";
+  const name = { hole: "hole", fillet: "fillet", notch: "notch", groove: "groove", slot: "slot", "flanged hole": "flanged hole" }[h.shape] || "spot";
   return `${esc(name)} · r ${esc(len(h.radius_mm, p))} ${u}`;
 }
 
@@ -401,10 +402,21 @@ export function groupSummary(type, rows, p) {
     return `${n} · ${lo === hi ? `${lo}°` : `${lo}° to ${hi}°`}, refinement capped`;
   }
   const r = rows.map((h) => Number(h.radius_mm)).filter((v) => !isNaN(v));
-  if (!r.length) return `${n}`;
+  // A HOLE IS ANY LOOP THROUGH THE WALL: holes of more than one shape say how many of each ("2 round, 3 slots")
+  const kinds = type === "hole" ? holeKinds(rows) : "";
+  if (!r.length) return kinds ? `${n} · ${kinds}` : `${n}`;
   const lo = Math.min(...r), hi = Math.max(...r);
   const u = lenUnit(p);
-  return `${n} · radius ${lo === hi ? len(lo, p) : `${len(lo, p)} to ${len(hi, p)}`} ${u}`;
+  return `${n} · ${kinds ? `${kinds} · ` : ""}radius ${lo === hi ? len(lo, p) : `${len(lo, p)} to ${len(hi, p)}`} ${u}`;
+}
+
+const HOLE_KINDS = [["hole", "round", "round"], ["slot", "slot", "slots"], ["flanged hole", "flanged", "flanged"]];
+/** "2 round, 3 slots" - only when the holes are not all round. */
+function holeKinds(rows) {
+  const n = (s) => rows.filter((h) => (h.shape || "hole") === s).length;
+  if (n("hole") === rows.length) return "";
+  return HOLE_KINDS.map(([s, one, many]) => [n(s), one, many]).filter(([k]) => k)
+    .map(([k, one, many]) => `${k} ${k === 1 ? one : many}`).join(", ");
 }
 
 const measureState = (m) => (!m ? "none" : m.measured ? "measured" : "unmeasured");
@@ -458,7 +470,8 @@ function measureBody(m, p) {
   const unsent = m.more ? `<div class="fea-line fea-muted fea-spot-unsent">${m.more} more found than the measurement keeps</div>` : "";
   const capped = spots.some((h) => h.capped)
     ? `<div class="fea-line fea-muted">Sharp corners: refinement stops at a set level (their stress never settles).</div>` : "";
-  const head = `<span class="fea-sec-t">Hot spots</span><span class="fea-sec-n">${spots.length + (m.more || 0)}</span><span class="fea-sec-sum">refined automatically</span>`;
+  // what the chosen mesh does at them, in the server's words (a shell: its holes and bends, or the size the user typed)
+  const head = `<span class="fea-sec-t">Hot spots</span><span class="fea-sec-n">${spots.length + (m.more || 0)}</span><span class="fea-sec-sum">${esc(m.refine_words || "refined automatically")}</span>`;
   return `${wallRow}${secHtml(head, `<ul class="fea-spots" aria-label="Hot spots the mesh will be refined at">${list}</ul>${unsent}${capped}${contacts}`, { cls: "fea-sec-spots" })}`;
 }
 

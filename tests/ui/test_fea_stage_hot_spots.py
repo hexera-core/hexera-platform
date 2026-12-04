@@ -128,6 +128,25 @@ def test_a_part_with_a_few_hot_spots_says_what_a_mark_is_only_when_pointed_at(li
     assert_clean(live, "an FEA stage with 5 hot spots")
 
 
+def test_holes_of_every_shape_are_one_line_and_a_shell_says_what_it_refines(live):
+    """s06 (3 Dec): an L bracket's 2 round holes and 3 slots read "Notches and grooves 6" and "Holes 2", and the
+    header said "refined automatically" on a shell made at the user's 3 mm everywhere. A hole is any loop
+    through the wall: one "Holes" line counting each shape; the header says what the shell route does."""
+    sid = "feaslots"
+    spots = _spots((("hole", "hole", 2), ("hole", "slot", 3), ("fillet", "fillet", 1)))
+    check = _fea_check(spots)
+    check["fea"]["measure"]["refine_words"] = "your 3 mm size is used everywhere"
+    _open(live, sid, _skin(_tube(R_OUT, R_IN)), check)
+    s = _state(live, sid)
+    assert s["groups"] == [["hole", 5], ["fillet", 1]]
+    assert s["sums"] == ["2 round, 3 slots · radius 2 mm", "radius 2 mm"]
+    assert s["head"] == ["Hot spots", "6", "your 3 mm size is used everywhere"]
+    live.evaluate(f"""document.querySelector('#gstage-{sid} .fea-spot-group[data-type="hole"] .fea-grp-btn').click()""")
+    line = live.evaluate(f"""document.querySelector('#gstage-{sid} .fea-spot-row[data-spot="H3"]').textContent""")
+    assert " ".join(line.split()) == "H3slot · r 2 mm"
+    assert_clean(live, "an FEA stage with slots")
+
+
 def _marks(live, sid: str) -> dict:
     return live.evaluate(f"window._vdbg['gstage:{sid}'].marks()")
 

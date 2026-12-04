@@ -132,9 +132,17 @@ def sizing_words(c: Mapping) -> str:
 PROPOSED_WORDS = ("the first layer is sized for wall functions (its cell centre at y⁺ about 50) at that speed; where "
                   "the cells a passage needs at the wall are too fine for that, the wall is resolved instead (y⁺ about "
                   "1), and the result says which")
-#: how the plan says what the user left to the proposal (agents/intake/flow), read back by `accepted`
-ACCEPTED_LEAD = "Left to the application's proposal, which the user accepted:"
-_ACCEPTED = re.compile(re.escape(ACCEPTED_LEAD) + r"([^.]*)\.")
+#: how the plan says what the user left to the proposal (agents/intake/flow), read back by `accepted`. Saying nothing
+#: is no yes: the user pressed no OK on it (s09, 3 Dec: "the proposal you accepted" on a tee nobody accepted anything on)
+ACCEPTED_LEAD = "Not chosen by the user, so the application's default:"
+#: the words older plans carry, still read back
+_OLD_ACCEPTED_LEAD = "Left to the application's proposal, which the user accepted:"
+_ACCEPTED = re.compile("(?:" + re.escape(ACCEPTED_LEAD) + "|" + re.escape(_OLD_ACCEPTED_LEAD) + r")([^.]*)\.")
+#: what a value the user did not choose is called wherever it is shown ("wall functions, y+ 30-300, our default"); the
+#: result's plan rows say "as planned" for it (contracts/user_notes.PLAN_LEAD), never "as asked"
+DEFAULT_WORDS = "our default"
+#: everything the conditions step can leave to the proposal, in `accepted`'s words
+LEFT_ALL = frozenset({"the fluid", "its speed", "the wall treatment"})
 
 
 def sentence(fluid_words: str, speed_words: str, wall: str, *, internal: bool,
@@ -186,6 +194,6 @@ def read(request_txt: str, patches: Iterable[Mapping] | None = None) -> dict | N
     return out
 
 
-__all__ = ["ACCEPTED_LEAD", "FLOWS", "FLUIDS", "MASS_FLOWS", "NU", "PROPOSED_WORDS", "RHO", "RULE", "SPEED", "SPEEDS",
+__all__ = ["ACCEPTED_LEAD", "DEFAULT_WORDS", "LEFT_ALL", "FLOWS", "FLUIDS", "MASS_FLOWS", "NU", "PROPOSED_WORDS", "RHO", "RULE", "SPEED", "SPEEDS",
            "WALL_FUNCTIONS", "WALL_RESOLVED", "WALL_WORDS", "WALL_Y_PLUS", "accepted", "conditions", "fluid_key", "read",
            "sentence", "sizing_words", "speed_ms", "without"]

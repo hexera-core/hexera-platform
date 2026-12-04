@@ -852,6 +852,15 @@ th,td{border-color:var(--border)}
 .gc-unit-pick{margin-left:8px}
 .gc-pick{height:28px;font-size:var(--fs-sm)}
 .gc-guess{margin-left:8px;color:var(--warn);font-size:var(--fs-sm)}
+/* the set-up in two plain lines, each with where it came from, and one question when unsure */
+.gc-setup{margin:2px 0 10px;font-size:var(--fs-md);line-height:1.5}
+.gc-setup-line{color:var(--text)}
+.gc-from{margin-left:6px;color:var(--text-faint);font-size:var(--fs-sm)}
+.gc-from.gc-check{color:var(--warn)}
+.gc-ask{margin-top:6px;color:var(--warn);font-size:var(--fs-sm);line-height:1.5}
+.gc-ask[hidden]{display:none}
+.gc-picks{display:inline-flex;flex-wrap:wrap;gap:6px;margin-left:4px;vertical-align:middle}
+.gc-pick-axis{height:26px;font-size:var(--fs-sm)}
 .gc-extents{gap:6px 12px}
 .gc-extents label{gap:6px;color:var(--text-faint);font-size:var(--fs-sm)}
 .gc-ground{accent-color:var(--stone)}

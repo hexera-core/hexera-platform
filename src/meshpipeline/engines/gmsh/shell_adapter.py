@@ -6016,6 +6016,158 @@ def _face_figures(xyz: np.ndarray, Q: np.ndarray, T: np.ndarray, q_face, t_face,
     return {"elements": int((qk == k).sum() + (tk == k).sum()), "triangles": int((tk == k).sum()), "short": n_short}
 
 
+def _plan_rows(brep: Path, record: dict, owners: list[str], mm: float) -> tuple[list[dict], list[dict]]:
+    """The sewn faces' facts (_faces_and_facts) and the rules' own plan, one row per face (SHMESH-1..7, SHMESH-37's
+    sheet widths): what every count of the shell plan starts from."""
+    facts = _faces_and_facts(Path(brep), mm)
+    if len(owners) != len(facts):
+        raise ValueError(f"the mid-surface has {len(facts)} faces but the record names {len(owners)}")
+    rows = []
+    widths = [min(f["width"], f["box_width"]) if f["box_width"] > 0 else f["width"] for f in facts]
+    sheet = None
+    if SHEET_REGIONS_ALL or (SHEET_REGIONS and record.get("source") == "surface"):
+        # SHMESH-37: a sheet drawn as many patches is sized by the sheet
+        sheet = _sheet_widths(Path(brep), facts, owners, record, mm)
+        widths = [max(w, s) for w, s in zip(widths, sheet["widths"], strict=True)]
+    for k, f in enumerate(facts):
+        rows.append({"face": k + 1, **plan_rules.face_plan(record, owners[k], width=widths[k], radii=f["radii"],
+                                                         bend=f["bend"])})
+        if sheet is not None and sheet["size"][k] > 1:
+            rows[-1]["sheet_mm"] = float(f"{sheet['widths'][k]:.6g}")
+    return facts, rows
+
+
+def _bent(facts: list[dict], rows: list[dict]) -> list[bool]:
+    """Per face: is it a tight bend (a fillet), curved tighter than PANEL_WALLS walls (SHMESH-35)."""
+    return [f["bend"] is not None and 0 < f["bend"] < plan_rules.PANEL_WALLS * r["wall_mm"]
+            for f, r in zip(facts, rows, strict=True)]
+
+
+def _plan_sizes(rows: list[dict], facts: list[dict], mm: float, *, record: dict, owners: list[str],
+                target: dict | None, correction: float, requirements: dict | None, own_spots: tuple,
+                interior_of) -> dict:
+    """THE SHELL PLAN'S SIZES AND ITS COUNT, from the rules' own rows (_plan_rows): the user's element count
+    (SHMESH-23), their sizes (SHMESH-24), their sizes in named places (SHMESH-52) and the narrow faces under their
+    sizes (SHMESH-27/35), each applied to `rows` in place. `interior_of(bent)`: the faces held along their sides
+    (_interior_faces), asked only when a narrow face needs it. The one count of a shell plan: the mesh plans with it
+    (_mesh_once_core) and the part check's estimate counts with it (planned_elements), so the two never disagree.
+    Returns {"planned", "counted", "sz", "rule_size", "sizing", "places", "narrow", "along_skip"}."""
+    # SHMESH-20: a plan far past what a shell mesh is made in within the time allowed stops before gmsh starts, and
+    # says so (a ship's 3 m slotted hull, sh0048: about 3 million planned, over an hour of gmsh)
+    planned = sum(f["area"] * mm * mm / r["size_mm"] ** 2 for f, r in zip(facts, rows, strict=True))
+    # SHMESH-23: THE USER'S ELEMENT COUNT scales every size by one factor (their count beats our minimums: said, never
+    # refused), aimed on the built-over-planned a first mesh measured
+    counted, sz = _count_plan(rows, planned, target, correction)
+    if counted is not None:
+        planned = counted["planned"]
+    rule_size = {b[0]: min(rows[b[0]]["size_mm"], rows[b[0]].get("curve_mm", rows[b[0]]["size_mm"])) for b in own_spots}
+    # SHMESH-24: THE USER'S SIZES replace the plan's (their size beats our minimums: said, never refused; only a plan
+    # too big to build is stepped to the nearest that builds). None: nothing here changes a number
+    sizing = SR.size_plan(rows, requirements, [f["area"] * mm * mm for f in facts], planned_max=PLANNED_MAX,
+                          curved=[(f["bend"], min(f["width"], f["box_width"]) if f["box_width"] > 0 else f["width"])
+                                  for f in facts])
+    if sizing is not None:
+        planned = sizing["planned"]
+    # SHMESH-52: A SIZE IN ONE NAMED PLACE (a part, an area inside one) on the faces the parts reading ties it to,
+    # through the registry's shell lane (NOTE-13). Nothing asked in one place: nothing here runs
+    places = None
+    if requirements and requirements.get("places"):
+        places = _place_sizes(rows, owners, record, requirements, facts, mm)
+    if places is not None and places.get("applied"):
+        planned = places["planned"]
+        if (sizing is not None and sizing.get("low_mm") is not None and places.get("finest_mm")
+                and ((requirements or {}).get("sizes") or {}).get("min_edge_mm") is None):
+            # SHMESH-52: the low end of a global size's band (half of it) is no shortest edge the user typed: a place
+            # asked finer is meshed at what was asked, never held at the band's low end (a picked face asked 2 mm
+            # under a global 8 mm came out 4.08 mm, NOTE-17)
+            sizing["low_mm"] = min(float(sizing["low_mm"]), 0.5 * float(places["finest_mm"]))
+    # SHMESH-27 (the user's sizes only): a face narrower than their size is sized to its own width
+    # (SHMESH-51o65: the faces whose stretched size went back keep today's sizing)
+    along_skip = frozenset(k for k, o in enumerate(owners) if o in NARROW_SKIP)
+    narrow = (_narrow_faces(rows, facts, mm, planned, interior_of(_bent(facts, rows)) if FLANKS else None,
+                            slivers={b[0] for b in own_spots},
+                            low_mm=(sizing or {}).get("low_mm") if FLANK_LOW else None,
+                            along=_along(sizing, record), along_skip=along_skip)
+              if sizing is not None and FEATURE_SIZES else None)
+    if narrow is not None:
+        planned = narrow["planned"]
+    return {"planned": planned, "counted": counted, "sz": sz, "rule_size": rule_size, "sizing": sizing,
+            "places": places, "narrow": narrow, "along_skip": along_skip}
+
+
+@contextlib.contextmanager
+def _as_meshed(record: dict):
+    """The switches one mesh of `record` runs under (_mesh_once: the stamped-sheet steps off on a mid-surface
+    extracted from a solid), for a count made outside a mesh."""
+    if not STAMPED_ALL and (record or {}).get("source") != "surface" and not _STAMPED_OFF_NOW[0]:
+        with _stamped_off():
+            yield
+    else:
+        yield
+
+
+#: SHSTAGE-n (card size): what the part check keeps of a mid-surface to count its shell plan with (plan_inputs), its version
+PLAN_INPUTS_VERSION = 1
+#: (the facts of a face the count reads: _plan_sizes and the steps it calls)
+_PLAN_FACT_KEYS = ("area", "width", "box_width", "bend", "radii")
+
+
+def plan_inputs(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0) -> dict:
+    """SHSTAGE-n (card size): WHAT THE SHELL PLAN COUNTS FROM, measured once on the part check's mid-surface (`brep`, `record`:
+    cad/midsurface's) as the mesh measures it - its closed faces cut at their seams as the mesh cuts them
+    (SHMESH-11), each face's facts, the rules' own rows and the faces held along their sides - kept as plain numbers,
+    so planned_elements counts the plan again for any typed size or count without the CAD. Raises what reading the
+    surface raises."""
+    import tempfile
+
+    mm = float(mm_per_unit)
+    with tempfile.TemporaryDirectory(prefix="shell_plan_inputs_") as tmp:
+        owners = list(record["surface_faces"])
+        if SPLIT_CLOSED:
+            cut = Path(tmp) / "cut.brep"
+            try:
+                owners = split_closed(Path(brep), owners, cut)
+                brep = cut
+            except ValueError:
+                pass                     # (SHMESH-11d: meshed as sewn, as the mesh does)
+        with _as_meshed(record):
+            facts, rows = _plan_rows(Path(brep), record, owners, mm)
+            interior = sorted(int(k) for k in _interior_faces(Path(brep), _bent(facts, rows))) if FLANKS else None
+    return {"version": PLAN_INPUTS_VERSION, "mm": 1.0, "source": record.get("source"), "owners": owners,
+            # (areas in mm2, so the count reads them at mm = 1)
+            "faces": [{"area": float(f["area"]) * mm * mm, "width": float(f["width"]),
+                       "box_width": float(f["box_width"]), "bend": None if f["bend"] is None else float(f["bend"]),
+                       "radii": [float(r) for r in f["radii"]]} for f in facts],
+            "rows": rows, "interior": interior}
+
+
+def planned_elements(inputs: dict, *, requirements: dict | None = None, target: dict | None = None) -> dict | None:
+    """SHSTAGE-n (card size): THE SHELL PLAN'S COUNT for the part check's card, counted by the mesh's own function (_plan_sizes)
+    on the kept inputs (plan_inputs): with nothing typed, the rules' own plan; with the user's sizes
+    (`requirements`, engines/mesh_requirements.requirements_of) or count (`target`, fea_driver.element_target's), the
+    plan they make. A size in one named place is not counted here (the run reads which faces the place is). Returns
+    {"elements", "rules_elements", "size_mm" (the typed size for the whole part, else None), "user_size"}; None for
+    inputs from other code."""
+    import copy
+
+    if not isinstance(inputs, dict) or inputs.get("version") != PLAN_INPUTS_VERSION:
+        return None
+    rows = copy.deepcopy(inputs["rows"])
+    facts = [dict(f) for f in inputs["faces"]]
+    record = {"source": inputs.get("source")}
+    interior = set(inputs.get("interior") or ())
+    req = {k: v for k, v in (requirements or {}).items() if k != "places"} if requirements else None
+    rules = sum(f["area"] / r["size_mm"] ** 2 for f, r in zip(facts, rows, strict=True))
+    with _as_meshed(record):
+        got = _plan_sizes(rows, facts, float(inputs.get("mm") or 1.0), record=record,
+                          owners=list(inputs.get("owners") or []), target=target, correction=1.0, requirements=req,
+                          own_spots=(), interior_of=lambda _bent_: interior)
+    g = ((got["sizing"] or {}).get("global_mm"))
+    return {"elements": int(round(got["planned"])), "rules_elements": int(round(rules)),
+            "size_mm": float(g) if g is not None else None,
+            "user_size": got["sizing"] is not None or got["counted"] is not None}
+
+
 def _mesh_once(*args, **kwargs) -> tuple[ShellMesh, dict]:
     """One mesh (_mesh_once_core, every argument passed on as given). SHMESH-60..69: the stamped-sheet steps are on
     for surface files (a stamped sheet comes as its skin); on a mid-surface extracted from a solid they are off - the
@@ -6056,34 +6208,11 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
 
     spots_trimmed = 0
 
-    facts = _faces_and_facts(Path(brep), mm)
-    if len(owners) != len(facts):
-        raise ValueError(f"the mid-surface has {len(facts)} faces but the record names {len(owners)}")
-    rows = []
-    widths = [min(f["width"], f["box_width"]) if f["box_width"] > 0 else f["width"] for f in facts]
-    sheet = None
-    if SHEET_REGIONS_ALL or (SHEET_REGIONS and record.get("source") == "surface"):
-        # SHMESH-37: a sheet drawn as many patches is sized by the sheet
-        sheet = _sheet_widths(Path(brep), facts, owners, record, mm)
-        widths = [max(w, s) for w, s in zip(widths, sheet["widths"], strict=True)]
-    for k, f in enumerate(facts):
-        rows.append({"face": k + 1, **plan_rules.face_plan(record, owners[k], width=widths[k], radii=f["radii"],
-                                                         bend=f["bend"])})
-        if sheet is not None and sheet["size"][k] > 1:
-            rows[-1]["sheet_mm"] = float(f"{sheet['widths'][k]:.6g}")
+    facts, rows = _plan_rows(Path(brep), record, owners, mm)
     walls = [r["wall_mm"] for r in rows]
-    # SHMESH-20: a plan far past what a shell mesh is made in within the time allowed stops before gmsh starts, and
-    # says so (a ship's 3 m slotted hull, sh0048: about 3 million planned, over an hour of gmsh)
-    planned = sum(f["area"] * mm * mm / r["size_mm"] ** 2 for f, r in zip(facts, rows, strict=True))
-    # SHMESH-23: THE USER'S ELEMENT COUNT scales every size by one factor (their count beats our minimums: said, never
-    # refused), aimed on the built-over-planned a first mesh measured
-    counted, sz = _count_plan(rows, planned, target, correction)
-    if counted is not None:
-        planned = counted["planned"]
-    # SHMESH-24..26: THE USER'S REQUIREMENTS from their notes (engines/shell_requirements). Their sizes replace the
-    # plan's (their size beats our minimums: said, never refused; only a plan too big to build is stepped to the
-    # nearest that builds), their limits join the limits in force, their element kind is made. None: nothing here
-    # changes a number - `lim` is shell_quality.IN_FORCE, `sizing` and `kind` are None
+    # SHMESH-24..26: THE USER'S REQUIREMENTS from their notes (engines/shell_requirements). Their limits join the
+    # limits in force, their element kind is made (their sizes: _plan_sizes). None: nothing here changes a number -
+    # `lim` is shell_quality.IN_FORCE, `kind` is None
     lim = SR.limits_in_force(requirements)
     _AIMS_NOW[0] = tuple(lim.aims or ())
     kind = SR.kind_of(requirements)
@@ -6091,37 +6220,13 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     structure = _structure(requirements)
     whole_clean = _whole_clean(requirements)     # (SHMESH-116: "free" above is ours, not the user's)
     holes_counted = 0                            # (SHMESH-119: round holes with no ring, counted to the hole rule)
-    rule_size = {b[0]: min(rows[b[0]]["size_mm"], rows[b[0]].get("curve_mm", rows[b[0]]["size_mm"])) for b in own_spots}
-    sizing = SR.size_plan(rows, requirements, [f["area"] * mm * mm for f in facts], planned_max=PLANNED_MAX,
-                          curved=[(f["bend"], min(f["width"], f["box_width"]) if f["box_width"] > 0 else f["width"])
-                                  for f in facts])
-    if sizing is not None:
-        planned = sizing["planned"]
-    # SHMESH-52: A SIZE IN ONE NAMED PLACE (a part, an area inside one) on the faces the parts reading ties it to,
-    # through the registry's shell lane (NOTE-13). Nothing asked in one place: nothing here runs
-    places = None
-    if requirements and requirements.get("places"):
-        places = _place_sizes(rows, owners, record, requirements, facts, mm)
-    if places is not None and places.get("applied"):
-        planned = places["planned"]
-        if (sizing is not None and sizing.get("low_mm") is not None and places.get("finest_mm")
-                and ((requirements or {}).get("sizes") or {}).get("min_edge_mm") is None):
-            # SHMESH-52: the low end of a global size's band (half of it) is no shortest edge the user typed: a place
-            # asked finer is meshed at what was asked, never held at the band's low end (a picked face asked 2 mm
-            # under a global 8 mm came out 4.08 mm, NOTE-17)
-            sizing["low_mm"] = min(float(sizing["low_mm"]), 0.5 * float(places["finest_mm"]))
-    # SHMESH-27 (the user's sizes only): a face narrower than their size is sized to its own width
-    # (SHMESH-51o65: the faces whose stretched size went back keep today's sizing)
-    along_skip = frozenset(k for k, o in enumerate(owners) if o in NARROW_SKIP)
-    bent = [f["bend"] is not None and 0 < f["bend"] < plan_rules.PANEL_WALLS * r["wall_mm"]
-            for f, r in zip(facts, rows, strict=True)]
-    narrow = (_narrow_faces(rows, facts, mm, planned, _interior_faces(Path(brep), bent) if FLANKS else None,
-                            slivers={b[0] for b in own_spots},
-                            low_mm=(sizing or {}).get("low_mm") if FLANK_LOW else None,
-                            along=_along(sizing, record), along_skip=along_skip)
-              if sizing is not None and FEATURE_SIZES else None)
-    if narrow is not None:
-        planned = narrow["planned"]
+    # THE PLAN'S SIZES AND ITS COUNT (_plan_sizes: the one function the part check's estimate counts with too)
+    sized_plan = _plan_sizes(rows, facts, mm, record=record, owners=owners, target=target, correction=correction,
+                             requirements=requirements, own_spots=own_spots,
+                             interior_of=lambda bent_: _interior_faces(Path(brep), bent_))
+    planned, counted, sz = sized_plan["planned"], sized_plan["counted"], sized_plan["sz"]
+    rule_size, sizing, places = sized_plan["rule_size"], sized_plan["sizing"], sized_plan["places"]
+    narrow, along_skip = sized_plan["narrow"], sized_plan["along_skip"]
     for k_l, f_l in enumerate(facts):
         rung = _fate_rung(f_l)
         if rung in LADDER_SIZE:
@@ -11328,4 +11433,4 @@ def element_turn_deg(radius_mm: float, size_mm: float) -> float:
     return math.degrees(size_mm / radius_mm) if radius_mm > 0 else 0.0
 
 
-__all__ = ["MESH_RATE", "PRICE_FACTOR", "FACE_HELD_FLOOR_S", "SHELL_CAP_ENV", "CLOCK_FILE", "mesh_price_s", "run_env", "outer_end", "run_following", "run_stopped_words", "past_limit_words", "ALGORITHM", "PER_TURN", "mesh_run", "mesh_shell"]
+__all__ = ["MESH_RATE", "PRICE_FACTOR", "FACE_HELD_FLOOR_S", "SHELL_CAP_ENV", "CLOCK_FILE", "mesh_price_s", "run_env", "outer_end", "run_following", "run_stopped_words", "past_limit_words", "ALGORITHM", "PER_TURN", "mesh_run", "mesh_shell", "PLAN_INPUTS_VERSION", "plan_inputs", "planned_elements"]

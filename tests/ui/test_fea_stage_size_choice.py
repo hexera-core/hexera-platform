@@ -46,6 +46,12 @@ def _plan(live, sid: str) -> dict:
     }})()""")
 
 
+def _line(p: dict) -> str:
+    """The size line under the panel's "Mesh size" label, all of it."""
+    assert p["text"].startswith("Mesh size"), p["text"]
+    return p["text"].removeprefix("Mesh size").strip()
+
+
 def test_the_quicker_mesh_is_offered_recommended_and_the_pick_is_confirmed(live):
     sid = "feasize"
     _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check({
@@ -87,5 +93,30 @@ def test_nothing_to_choose_shows_the_size_only(live):
         "full": {"elements": 180_000, "standard": True, "minutes": 6, "usual_minutes": 3}}))
     p = _plan(live, sid)
     assert p["box"] and p["radios"] == []
-    assert "about 180,000 elements" in p["text"] and "the standard machine" in p["text"]
+    # ONE PLAIN LINE (s06, 3 Dec): the count and the time - no machine named when it is the standard one, no note
+    # under it, no "A retry can take longer." said twice
+    assert _line(p) == "About 180,000 elements, usually about 3 minutes, up to 6 minutes.", p["text"]
     assert_clean(live, "an FEA part with nothing to choose")
+
+
+def test_a_shells_size_is_the_shell_plans_count_and_follows_a_typed_size(live):
+    """SHSTAGE-n (card size): a part meshed as a shell shows the shell plan's count, never the solid's, and the count at the
+    user's size once a size is typed (the server counts again)."""
+    from meshpipeline.application import shell_check
+
+    sid = "feashellsize"
+    check = _check({"sized": True, "choice": False, "recommended": "full", "why": "",
+                    "full": {"elements": 132_103, "standard": True, "minutes": 2}})
+    shell_view = {"mesh_as": "shell", "state": shell_check.READY, "said": "shell", "plan": {"elements": 548}}
+    check["fea"] = shell_check.with_shell_card(check["fea"], shell_view, requirements={})
+    _open(live, sid, _skin(_tube(R_OUT, R_IN)), check)
+    p = _plan(live, sid)
+    assert _line(p) == "About 548 elements.", p["text"]
+    # the user typed 3 mm: the server counts again and the line says the new count at their size
+    typed = _check({"sized": True, "choice": False, "recommended": "full", "why": "",
+                    "full": {"elements": 132_103, "standard": True, "minutes": 2}})
+    typed["fea"] = dict(typed["fea"], plan=shell_check.card_plan(
+        shell_view, {"elements": 2114, "size_mm": 3.0, "user_size": True}))
+    _open(live, sid + "3", _skin(_tube(R_OUT, R_IN)), typed)
+    assert _line(_plan(live, sid + "3")) == "About 2,114 elements, at your 3 mm size."
+    assert_clean(live, "a shell part's size")

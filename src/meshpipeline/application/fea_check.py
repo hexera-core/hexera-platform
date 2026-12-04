@@ -572,17 +572,18 @@ def plan_view(facts: dict | None) -> dict | None:
     if got.get("choice") and isinstance(got.get("quicker"), dict):
         options.append(_option(got["quicker"], PLAN_QUICKER, rec))
     why = str(got.get("why") or "")
-    if len(options) == 1 and why:
-        # the sentence follows the machine the shown count names (the count for "go now" may be the stand's)
-        from meshpipeline.engines.fea_plan_options import nothing_to_choose
-        why = nothing_to_choose(full)
     out: dict = {"state": "sized", "choice": len(options) > 1, "recommended": rec,
                  "why": " ".join(w for w in (why, RETRY_WORDS) if w),
                  "question": PLAN_QUESTION, "options": options}
     if len(options) == 1:
-        out["words"] = (f"{_elements_words(int(full.get('elements') or 0), bool(full.get('at_least')))} on "
-                        f"{_machine_words(full)}, {_time_words(full.get('minutes'), full.get('usual_minutes'))}. "
-                        f"{RETRY_WORDS}")
+        # NOTHING TO CHOOSE: ONE PLAIN LINE (s06, 3 Dec: the count's line and a "full-rules mesh ... nothing to choose"
+        # note under it each said "A retry can take longer.") - the count and the time, and the machine only when it
+        # is not the standard one (RUN-10: a faster machine to finish sooner)
+        count = _elements_words(int(full.get("elements") or 0), bool(full.get("at_least")))
+        where = "" if full.get("standard", True) else f" on {_machine_words(full)}"
+        when = _time_words(full.get("minutes"), full.get("usual_minutes"))
+        out["words"] = f"{count[:1].upper()}{count[1:]}{where}{f', {when}' if when else ''}."
+        out["why"] = ""
     return out
 
 
