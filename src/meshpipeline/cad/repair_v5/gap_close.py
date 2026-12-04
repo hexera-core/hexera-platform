@@ -2,8 +2,8 @@
 #                 CLOSE AIR GAPS 2026-11-30): which close pairs are air gaps to close and which are material walls to
 #                 leave to the check's thin-wall sizing, the cause kind that picks the class's row, the rows themselves,
 #                 and how far a closure may move. Pure: no OCCT.
-# Owns: `kind_of`, `ROWS`, `CLOSING_OPS`, `JOINING_OPS`, `OPENING_OPS`, `move_limit_mm`, `glue_limit_mm`,
-#       `glue_params`, `clearance_mm`, `open_params`, `sag_bridges`, `closed_any`, `opened_any`.
+# Owns: `kind_of`, `ROWS`, `CLOSING_OPS`, `JOINING_OPS`, `OPENING_OPS`, `THICKENING_OPS`, `thicken_params`, `move_limit_mm`, `glue_limit_mm`,
+#       `glue_params`, `clearance_mm`, `open_params`, `sag_bridges`, `closed_any`, `opened_any`, `thickened_any`.
 # Boundaries: NOT AN OP (ONE ENGINE, owner 2026-11-30): the ops are the registry's - `fill_gap` and its other
 #             direction `open_gap` (`repair_v4/ops/gap_close.py`, one kernel fn), `conformalise` (fragment, fuzzy: the
 #             glue), `tweak` and `fuse` (the last resort of a two-body contact, after the fill);
@@ -51,6 +51,9 @@ CLOSING_OPS = frozenset({"fill_gap"})
 #: the op that OPENS a contact to a set clearance (contact repair option b, 2026-11-30): its delivered part is flagged
 #: for review too (`result.GAP_OPENED`), whatever layer 3 measures
 OPENING_OPS = frozenset({"open_gap"})
+#: the op that THICKENS a material wall too thin to facet (owner 2026-12-04): its delivered part is flagged for review
+#: (`result.WALL_THICKENED`); past the same-part limits the verifier decides
+THICKENING_OPS = frozenset({"thicken_wall"})
 #: the ops after which a close pair TOUCHES (a fill, or a shared face): the close_faces predictor does not judge them
 JOINING_OPS = CLOSING_OPS | {"conformalise", "fuse"}
 #: the glue's fuzzy value is this x the measured gap (= conformal.FUZZY_MARGIN), capped at the slip size
@@ -120,6 +123,18 @@ def open_params(cause: dict, h_mm: float | None) -> dict | None:
     return {"clearance_mm": clearance, "max_mm": move_limit_mm(clearance - float(cause["gap_mm"]))}
 
 
+def thicken_params(cause: dict, h_mm: float | None) -> dict:
+    """`thicken_wall`'s parameters for a wall pair: the thickness its facets cannot cross - the clearance an opening
+    would need (`clearance_mm`), and at least `limits.THICKEN_WALL_MIN_GAPS` x the measured wall (a flat or
+    free-form wall has no circle sag to size it) - and the most the boundary may move (the thickening, with the
+    closure's margin). Raises ValueError without a measured wall."""
+    gap = cause.get("gap_mm")
+    if gap is None or float(gap) <= CONTACT_MM:
+        raise ValueError("no measured wall thickness")
+    thickness = max(clearance_mm(cause, h_mm) or 0.0, limits.THICKEN_WALL_MIN_GAPS * float(gap))
+    return {"thickness_mm": thickness, "max_mm": move_limit_mm(thickness - float(gap))}
+
+
 def _radii(p: dict) -> list[float]:
     return [float(r) for r in (p.get("radius_a_mm"), p.get("radius_b_mm"), p.get("radius_mm")) if r]
 
@@ -167,9 +182,11 @@ def kind_of(p: dict, *, h_mm: float, diagonal_mm: float | None, coaxial: bool) -
 def _row(kind: str) -> tuple[tuple[str, ...], ...]:
     if kind.startswith(WALL):
         # valid geometry: the check sizes it; the splits and defeature stay (never tweak - one body - nor a closure)
+        # ... and, owner 2026-12-04, the wall grown to a thickness its facets cannot cross (reviewed; the splits
+        # move nothing, so they lead and the least change still wins)
         if kind.endswith("_coaxial"):
-            return (("split_aligned",), ("split_by_proximity",), ("split_angle",), ("defeature",))
-        return (("split_by_proximity",), ("split_angle",), ("split_aligned",), ("defeature",))
+            return (("split_aligned",), ("split_by_proximity",), ("split_angle",), ("thicken_wall",), ("defeature",))
+        return (("split_by_proximity",), ("split_angle",), ("split_aligned",), ("thicken_wall",), ("defeature",))
     if kind.startswith(UNSURE):
         # air or material: the fill (it declines a wall itself), then the wall's row
         return (("fill_gap",), *_row(WALL + kind.removeprefix(UNSURE)))
@@ -228,3 +245,8 @@ def closed_any(history: Any) -> bool:
 def opened_any(history: Any) -> bool:
     """Did a contact opening (`OPENING_OPS`) make the state this history leads to?"""
     return bool(_ops(history) & OPENING_OPS)
+
+
+def thickened_any(history: Any) -> bool:
+    """Did a wall thickening (`THICKENING_OPS`) make the state this history leads to?"""
+    return bool(_ops(history) & THICKENING_OPS)
