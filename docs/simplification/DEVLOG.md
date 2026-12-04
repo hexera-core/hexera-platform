@@ -2631,3 +2631,17 @@ Kept, with reasons:
 Kept, with reasons:
 - A resumed run hands back the upload as its repaired CAD: the owner's item (pre-existing, shared with repair).
 - The branch's size (the split, above).
+
+## 2026-12-06 - a sixty-second review: one silent drop fixed, one poll made cheap, four kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a ticked choice was silently dropped when the store failed twice: approval's read failing carries no choice, and the run-start read was the lenient one, so a store error there read as "not asked" - the run meshed the upload as is and the card said nothing about the tick | the run-start read is strict and tried again (0.5, 1, 2 s, `_read_simplify_choice`); still unread, the attempt is not made and the faces say `choice_unread` - the card says "Whether you asked to simplify this part could not be read when the run started, so the part was meshed as uploaded." (`OUTCOME_WORDS`, the card's `shown`, the stream's gate). Tests: a store that fails twice then reads; one that never reads; the card for it (browser) |
+| 2 | (nit) GET /check is polled every few seconds and `token_of` answered it by loading the map: the map cache holds 4, so with more stages open each poll fetched and unpacked a map again | the `(session, token)` pairs whose map has loaded are kept (512) and answered without the map; a token not seen still loads. Test: a second poll does not read the map, a cleared set does |
+
+Kept, with reasons:
+- A multi-part `Part_k_Face_j` pick is placed by searching the faces of every part for its signature: correct, and
+  the parts are a handful.
+- `bounded_child`'s test waits on wall time: its bounds are seconds wide and it has not flaked.
+- A resumed run hands back the upload as its repaired CAD: the owner's item (pre-existing, shared with repair).
+- The branch's size (the split, above).

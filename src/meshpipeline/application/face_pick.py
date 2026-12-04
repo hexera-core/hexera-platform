@@ -27,6 +27,10 @@ MAX_PICKS = 20
 MAP_ID_ARRAY = "map_id"
 _CACHE_SIZE = 4
 _cache: OrderedDict = OrderedDict()
+#: (session, token) pairs whose map has loaded: what token_of (GET /check, polled every few seconds) asks, answered
+#: without the map - the map cache holds 4, so with more stages open every poll would fetch and unpack a map again
+_SEEN_SIZE = 512
+_seen: OrderedDict = OrderedDict()
 _lock = threading.Lock()
 
 
@@ -77,6 +81,9 @@ def _load(session_id: str, token: str):
         _cache[key] = fm
         while len(_cache) > _CACHE_SIZE:
             _cache.popitem(last=False)
+        _seen[key] = True
+        while len(_seen) > _SEEN_SIZE:
+            _seen.popitem(last=False)
     return fm
 
 
@@ -130,7 +137,12 @@ def token_of(session_id: str, facts) -> str:
     kept = (facts or {}).get(FACT_KEY) if isinstance(facts, dict) else None
     if not isinstance(kept, dict) or not kept.get("token"):
         return ""
-    return str(kept["token"]) if _load(str(session_id), str(kept["token"])) is not None else ""
+    key = (str(session_id), str(kept["token"]))
+    with _lock:
+        if key in _seen:
+            _seen.move_to_end(key)
+            return key[1]
+    return key[1] if _load(*key) is not None else ""
 
 
 def current(session_id: str):

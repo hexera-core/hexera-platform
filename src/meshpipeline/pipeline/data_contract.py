@@ -533,7 +533,9 @@ STATE_FIELDS: dict[str, str] = {
                              "(face-map picks and the part's diagonal in metres); the check solves under "
                              "them, else under its standard test load; with `noted` (and `noted_diag_m`), "
                              "the faces picked with a note, whose features are kept; `noted_lost` "
-                             "when one could not be placed, and the simplification refuses",
+                             "when one could not be placed, and the simplification refuses; "
+                             "`choice_unread` when the stored choice could not be read at all (not "
+                             "simplified, and said)",
     "domain":                "descriptive task label (see contract)",
     "engine_params":         "engine-native declared parameters (see contract)",
     "openfoam_workspace":    "the attempt workspace directory the builder/executor share",

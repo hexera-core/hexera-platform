@@ -20,10 +20,15 @@ function downloadHtml(job, f) {
       rel="noopener"><b>Simplified STEP</b><span>${fmtBytes(f.size)}</span></a>`;
 }
 
-/** The job's `simplification` section when the run asked for simplification, else null (nothing to show). */
+/** The job's `simplification` section when the run asked for simplification - or could not read whether it did
+ *  (`choice_unread`, said either way) - else null (nothing to show). */
 export function simplificationOf(job) {
   const s = job && job.simplification;
-  return s && typeof s === "object" && s.asked === true ? s : null;
+  return s && typeof s === "object" && shown(s) ? s : null;
+}
+
+function shown(s) {
+  return s.asked === true || s.outcome === "choice_unread";
 }
 
 function pct(x, digits) {
@@ -39,7 +44,7 @@ function rowsHtml(list) {
 
 /** The card as HTML, or "" when there is nothing to say. `file` is the simplified STEP to offer, when delivered. */
 export function simplificationHtml(s, { job = "", file = null } = {}) {
-  if (!s || s.asked !== true) return "";
+  if (!s || !shown(s)) return "";
   if (!s.ran) {
     if (typeof s.said === "string" && !s.said) return "";   // nothing to say of this run (a dispute's re-review)
     const checked = rowsHtml(s.checked);

@@ -199,6 +199,8 @@ class PipelineState(TypedDict):
     # load, only kept: no feature on or next to one is removed. `noted_lost` True: a face picked in the notes could
     # not be placed, and the simplification refuses (cad/simplify/simplify.simplify_step_file); so it does over any
     # mark or noted face stored without what places it (its size or its face: refusal `marks_unplaced`).
+    # `{"choice_unread": True}` with simplify_requested False: the stored choice could not be read at approval nor at
+    # run start - not simplified, and the card says the choice could not be read (pipeline/simplify_result).
     simplify_faces: dict
 
     domain:     str

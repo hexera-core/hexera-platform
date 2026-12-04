@@ -43,6 +43,7 @@ def store(monkeypatch):
     s = _Store()
     monkeypatch.setattr(object_storage, "get_object_store", lambda: s)
     face_pick._cache.clear()
+    face_pick._seen.clear()
     return s
 
 
@@ -198,6 +199,20 @@ def test_the_token_names_the_map_in_force_only_while_it_loads(store, monkeypatch
     face_pick._cache.clear()
     del store.objects[gc.check_object_key(SID, "faces.npz")]                # its object gone
     assert face_pick.snapshot(SID)[2] == ""
+
+
+def test_a_polled_token_is_answered_without_reading_the_map_again(store, monkeypatch, tmp_path):
+    # GET /check is polled every few seconds and the map cache holds 4: a token whose map has loaded is answered
+    # from the tokens seen, never by fetching and unpacking the map again
+    facts = _checked(store, monkeypatch, _plate_step(tmp_path))
+    face_pick._cache.clear()
+    assert face_pick.token_of(SID, facts) == facts[face_pick.FACT_KEY]["token"]
+    face_pick._cache.clear()
+    monkeypatch.setattr(face_pick, "_load", lambda sid, token: (_ for _ in ()).throw(AssertionError("read again")))
+    assert face_pick.token_of(SID, facts) == facts[face_pick.FACT_KEY]["token"]
+    face_pick._seen.clear()                                                  # one not seen still has to load
+    with pytest.raises(AssertionError, match="read again"):
+        face_pick.token_of(SID, facts)
 
 
 def test_a_token_loads_only_its_own_map(store, monkeypatch, tmp_path):

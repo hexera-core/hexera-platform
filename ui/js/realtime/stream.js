@@ -246,7 +246,9 @@ export function terminalResult(job, outcomeText) {
     // THE CAD REPAIR, typed (contract RepairResultV5): shown whenever a repair ran, beside the mesh or as the result
     repair: repairOf(job),
     // CAD SIMPLIFICATION (pipeline/simplify_result.section): shown only when the run asked for it
-    simplification: (job && job.simplification && job.simplification.asked === true) ? job.simplification : null,
+    // shown for a run that asked, and for one whose choice could not be read (said either way: render/simplify_result)
+    simplification: (job && job.simplification && (job.simplification.asked === true
+      || job.simplification.outcome === "choice_unread")) ? job.simplification : null,
     // the conversation the run came from: its checked part is what the repair view draws when it has nothing newer
     sessionId: job.session_id || "",
   };

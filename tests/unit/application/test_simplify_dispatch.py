@@ -87,11 +87,11 @@ def test_the_run_takes_the_dispatched_choice_not_the_sessions_current_one():
     body = inspect.getsource(pr)
     at = body.index("if req.simplify is not None:")
     assert body.index('initial_state["simplify_requested"] = bool(req.simplify["requested"])') > at
-    assert body.index("confirmed_simplify_choice", at) > body.index("else:", at)
+    assert body.index("_read_simplify_choice", at) > body.index("else:", at)
     # ...and not at all on a flow or thermal run. A worker with simplification off DOES read it: its tick declines as
     # `off` and the card says so, as a dispatch carrying the tick does - never a ticked run with a silent card
     off = body.index("elif not fea_review.is_fea(req.purpose):", at)
-    assert off < body.index("confirmed_simplify_choice", at)
+    assert off < body.index("_read_simplify_choice", at)
     assert 'initial_state["simplify_requested"], initial_state["simplify_faces"] = False, {}' in body[off:off + 700]
     assert "elif not _simplify_on()" not in body
 
@@ -110,7 +110,7 @@ def test_only_a_structural_run_takes_the_tick():
     body = inspect.getsource(pr)
     at = body.index("if req.simplify is not None:")
     gate = body.index('if initial_state["simplify_requested"] and not fea_review.is_fea(req.purpose):', at)
-    assert gate > body.index("confirmed_simplify_choice", at)          # after every way the choice was seeded
+    assert gate > body.index("_read_simplify_choice", at)          # after every way the choice was seeded
     assert 'initial_state["simplify_requested"], initial_state["simplify_faces"] = False, {}' in body[gate:gate + 200]
     from meshpipeline.engines import fea_review
     assert fea_review.is_fea("structural") and not fea_review.is_fea("internal_cfd") and not fea_review.is_fea("")
@@ -180,3 +180,26 @@ def test_the_section_is_told_whether_the_run_delivered():
     body = inspect.getsource(pr)
     at = body.index("simplification=_simplification_section(final_state,")
     assert "delivered=final_status == JobStatus.succeeded)" in body[at:at + 200]
+
+
+def test_the_run_start_read_is_strict_tried_again_and_said_when_it_never_reads(monkeypatch):
+    # a store error at run start never reads as "not asked": read again, and still unread, the faces say so
+    import asyncio
+
+    import meshpipeline.application.geometry_confirmation as conf
+    import meshpipeline.application.pipeline_run as pr
+    monkeypatch.setattr(pr, "SIMPLIFY_CHOICE_RETRY_S", (0.0, 0.0, 0.0))
+    calls: list = []
+
+    def flaky(sid, *, strict=False):
+        calls.append(strict)
+        if len(calls) < 3:
+            raise OSError("store down")
+        return True, {"held": [1]}
+    monkeypatch.setattr(conf, "confirmed_simplify_choice", flaky)
+    assert asyncio.run(pr._read_simplify_choice("s")) == (True, {"held": [1]}) and calls == [True, True, True]
+
+    def down(sid, *, strict=False):
+        raise OSError("store down")
+    monkeypatch.setattr(conf, "confirmed_simplify_choice", down)
+    assert asyncio.run(pr._read_simplify_choice("s")) == (False, {"choice_unread": True})

@@ -990,10 +990,8 @@ async def _run_async(req: JobRequest) -> dict:
             # carried the tick does - never a ticked run whose card is silent
             initial_state["simplify_requested"], initial_state["simplify_faces"] = False, {}
         else:
-            from meshpipeline.application.geometry_confirmation import confirmed_simplify_choice
             (initial_state["simplify_requested"],
-             initial_state["simplify_faces"]) = await asyncio.to_thread(confirmed_simplify_choice,
-                                                                        str(session_id or ""))
+             initial_state["simplify_faces"]) = await _read_simplify_choice(str(session_id or ""))
         # ...and only on a structural run: the check is a stiffness check, and the tick is the session's FEA form's -
         # a flow or thermal run of the same session (or an older dispatch read from its confirmation) never fills a
         # hole of the fluid's geometry on the strength of it
@@ -1833,6 +1831,27 @@ async def _run_async(req: JobRequest) -> dict:
         await _dispose_global()
 
     return {"job_id": job_id, "status": final_status.value, "verdict": verdict}
+
+
+#: the waits between reads of a confirmation the store could not give (approval already failed to read it once)
+SIMPLIFY_CHOICE_RETRY_S = (0.5, 1.0, 2.0)
+
+
+async def _read_simplify_choice(session_id: str) -> tuple[bool, dict]:
+    """The stored simplification choice, read STRICTLY (a store error raises, never reads as "not asked") and again
+    after each of SIMPLIFY_CHOICE_RETRY_S. Still unread, the run goes on unsimplified with `{"choice_unread": True}` as
+    its faces, so the card says the choice could not be read - never a ticked run whose card is silent."""
+    from meshpipeline.application.geometry_confirmation import confirmed_simplify_choice
+
+    for wait in (*SIMPLIFY_CHOICE_RETRY_S, None):
+        try:
+            return await asyncio.to_thread(confirmed_simplify_choice, session_id, strict=True)
+        except Exception as exc:  # noqa: BLE001 - read again, then said
+            logger.warning("simplify: the confirmation could not be read at run start (%s)%s", type(exc).__name__,
+                           f" - reading again in {wait}s" if wait is not None else " - not simplified, said")
+            if wait is not None:
+                await asyncio.sleep(wait)
+    return False, {"choice_unread": True}
 
 
 def _simplify_on() -> bool:

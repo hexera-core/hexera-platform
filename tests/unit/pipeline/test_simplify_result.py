@@ -521,3 +521,14 @@ def test_a_simplified_run_that_delivered_no_mesh_claims_no_faster_solve():
     assert "solve faster" in section(state)["said"]
     failed = section(state, delivered=False)["said"]
     assert "solve faster" not in failed and "before meshing, but the run ended without a signed-off mesh." in failed
+
+
+def test_a_choice_that_could_not_be_read_is_said_never_silent():
+    # the stored choice could not be read at approval nor at run start (application/pipeline_run._read_simplify_choice)
+    state = {"simplify_requested": False, "simplify_faces": {"choice_unread": True}}
+    s = section(state)
+    assert s["outcome"] == "choice_unread" and s["asked"] is False
+    assert s["said"].startswith("Whether you asked to simplify this part could not be read")
+    assert "as uploaded" not in section({**state, "repair_lineage": {"original": {}}})["said"]   # the repaired part
+    assert "as uploaded" not in section(state, delivered=False)["said"]                          # nothing meshed
+    assert "outcome" not in section({"simplify_requested": False, "simplify_faces": {}})        # not asked: nothing

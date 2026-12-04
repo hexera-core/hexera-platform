@@ -18,6 +18,10 @@ KIND_WORDS = {"hole": "hole", "blend": "fillet", "slot_end": "slot end"}
 #: the part was meshed as uploaded
 OUTCOME_WORDS = {
     "off": "Simplification is not available here yet, so the part was meshed as uploaded.",
+    # the stored choice could not be read at approval nor at run start (application/pipeline_run): whether the box was
+    # ticked is not known, so it is said either way - never a ticked run whose card is silent
+    "choice_unread": ("Whether you asked to simplify this part could not be read when the run started, so the part "
+                      "was meshed as uploaded."),
     "not_requested": "",
     "no_report": "The part was meshed as uploaded.",
     # inspection fell over, ran out of time, or the file was no solid it could read: nothing is said of the part
@@ -274,6 +278,10 @@ def _section(state: Mapping) -> dict:
     attempt = state.get("simplify_attempt")
     attempt = attempt if isinstance(attempt, Mapping) else {}
     out: dict[str, Any] = {"asked": asked, "ran": False}
+    faces = state.get("simplify_faces")
+    if not asked and isinstance(faces, Mapping) and faces.get("choice_unread") is True:
+        out.update(outcome="choice_unread", said=OUTCOME_WORDS["choice_unread"])
+        return out
     if not asked:
         return out
     outcome = str(attempt.get("outcome") or "")

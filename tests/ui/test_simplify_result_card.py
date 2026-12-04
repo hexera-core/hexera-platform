@@ -70,6 +70,15 @@ def test_a_simplified_run_shows_what_was_removed_and_the_estimate_against_the_li
     assert_clean(live, "a simplified run's card")
 
 
+def test_a_choice_that_could_not_be_read_gets_its_card(live):
+    # not "asked" - whether the box was ticked is not known - but said, never a ticked run with no card
+    unread = section({"simplify_requested": False, "simplify_faces": {"choice_unread": True}})
+    out = _draw(live, {"junread": unread})["junread"]
+    assert out["n"] == 1 and out["mapped"] and "could not be read" in out["text"]
+    assert _draw(live, {"jnot": NOT_ASKED})["jnot"]["n"] == 0
+    assert_clean(live, "an unread choice's card")
+
+
 def test_a_run_that_asked_and_was_not_simplified_says_why_in_plain_words(live):
     out = _draw(live, {"jdecl": DECLINED})["jdecl"]
     assert out["n"] == 1 and "change the result too much" in out["text"]
