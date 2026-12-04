@@ -459,6 +459,17 @@ def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
     else:
         _d, j = cKDTree(W[WF].mean(axis=1)).query(W2[WF2].mean(axis=1))
         L2 = np.asarray(WL)[j]
+    if ck["slivers"]:
+        # INT-tmp5: the slivers the gate leaves at the openings' rims, taken out with every rim kept exactly
+        from meshpipeline.engines.bodyfit import rim_clean as RC
+        W3, WF3, L3, crec = RC.clean(W2, WF2, L2, np.clip(law.many(W2), hmin, hmax), qbad=G.QBAD)
+        ck3 = G.checks(W3, WF3) if crec["moves"]["collapse"] or crec["moves"]["flip"] else ck
+        crec["kept"] = bool(ck3 is not ck and ck3["passes"] and ck3["slivers"] < ck["slivers"]
+                            and ck3["q_min"] >= ck["q_min"])
+        if crec["kept"]:
+            W2, WF2, L2, ck = float32_round(W3), WF3, L3, ck3
+            rec["gate"]["checks"] = ck
+        rec["rim_clean"] = crec
     rec["surfaces"] = {n: int((L2 == k).sum()) for k, n in enumerate(names)}
     lost = [n for k, n in enumerate(names) if k and not (L2 == k).any()]
     if lost:

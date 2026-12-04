@@ -141,6 +141,41 @@ def test_an_opening_into_a_pocket_still_stops_a_wall_with_no_flow_left(tmp_path)
     assert not openings_not_meshed(tmp_path)
 
 
+def test_a_mouth_sealed_into_a_thin_pocket_inside_the_passage_is_told(tmp_path):
+    # INT-tmp4: outlet_2 lies on a thin closed slab nested in the passage, wound as fluid (the wrap sealed that mouth
+    # off): the slab and outlet_2 are left out and told, the passage with inlet and outlet_1 is meshed
+    rec = _staged(tmp_path, _box([0, 0, 0], 1, {"-x": "inlet", "+x": "outlet_1"}),
+                  _box([0.2, 0.2, 0.2], [0.5, 0.5, 0.005], {"+z": "outlet_2"}))
+    got = TW.split_passages(tmp_path, rec, _decl("inlet", "outlet_1", "outlet_2"))
+    assert not got.get("refusal") and not got.get("spaces")
+    out = got["rec"]
+    assert set(out["openings"]) == {"inlet", "outlet_1"} and out["passages"]["not_meshed"] == ["outlet_2"]
+    assert out["passages"]["sealed_mouths"]["rule"] == TW.RULE_SEALED
+    told = [t for t in got["told"] if t.startswith("outlet_2")]
+    assert len(told) == 1 and "closed off" in told[0] and TW.POCKET_WAY_OUT in told[0]
+    solids = read_stl_solids(tmp_path / "fluid_boundary.stl")
+    assert set(solids) == {"wall", "inlet", "outlet_1"} and len(solids["wall"]) == 8
+    assert set(openings_not_meshed(tmp_path)) == {"outlet_2"}
+
+
+def test_a_solid_island_inside_the_passage_is_kept(tmp_path):
+    # a closed piece wound the other way is a solid inside the fluid (a baffle), not a pocket: nothing is left out
+    island = {"wall": [t[::-1] for t in _box([0.2, 0.2, 0.2], [0.5, 0.5, 0.005], {})["wall"]]}
+    rec = _staged(tmp_path, _box([0, 0, 0], 1, {"-x": "inlet", "+x": "outlet_1"}), island)
+    got = TW.split_passages(tmp_path, rec, _decl("inlet", "outlet_1"))
+    assert got["rec"] is rec and not got.get("refusal")
+
+
+def test_a_pocket_is_kept_when_leaving_it_out_would_leave_no_flow(tmp_path):
+    # the inlet itself sits on the slab: leaving it out would leave no flow, so the passage stays as it was
+    group = {**_box([0, 0, 0], 1, {"+x": "outlet_1"})}
+    slab = _box([0.2, 0.2, 0.2], [0.5, 0.5, 0.005], {"+z": "inlet"})
+    for k, v in slab.items():
+        group.setdefault(k, []).extend(v)
+    kept, told = TW.nested_pockets(group, "wall", {"inlet": "inlet", "outlet_1": "outlet"})
+    assert told == {} and kept is group
+
+
 def test_a_point_inside_a_thin_tube():
     T = _tube(0.001, 0.2)
     p = TW.point_inside(T)

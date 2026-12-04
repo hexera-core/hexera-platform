@@ -41,6 +41,8 @@ RULE_TRIANGLE_FILE = "INT-tmp1"
 RULE_PASSAGES = "INT-tmp2"
 #: INT-tmp3: an opening into a closed pocket of a triangle wall is told and left out while the flow is meshed
 RULE_POCKETS = "INT-tmp3"
+#: INT-tmp4: a mouth the inside wrap sealed off into a thin pocket nested in the passage is told and left out with it
+RULE_SEALED = "INT-tmp4"
 #: INT-tmp3: what the user can do about an opening told for opening into a pocket
 POCKET_WAY_OUT = "mark it as not an opening on the picture, or move it onto the passage, then run again"
 #: the angle past which the re-mesh keeps an edge of a drawn surface as an edge (PLAN-cfd-10, as LAD-cfd-tmp15)
@@ -152,6 +154,46 @@ def _record_told(ws: Path, told: dict[str, str]) -> None:
         logger.warning("hex core internal (%s): the passage record was not updated", RULE_POCKETS, exc_info=True)
 
 
+def nested_pockets(group: dict[str, list], wall: str, kinds: dict[str, str]) -> tuple[dict[str, list], dict[str, str]]:
+    """INT-tmp4: (the passage without its nested pockets, {opening: the sentence told}). A pocket is a closed piece of
+    the passage's wall, wound the same way as the passage (a second fluid, not a solid island), under POCKET_SHARE of
+    its volume: the inside wrap sealed a mouth off from the passage and kept the thin slab behind the lid as a skin of
+    its own (a 1.3 m housing: a 120 mm outlet behind a 0.6 mm slab). The pocket and the openings wholly on it are left
+    out and told, while the passage left still holds an inlet and an outlet; otherwise the passage is returned as it
+    was ({} told) and the wall gate says what is wrong."""
+    from meshpipeline.cad.fluid_passages import POCKET_SHARE, _piece_labels, _signed_volume
+    names = [n for n in group if len(group[n])]
+    if not names:
+        return group, {}
+    T = np.concatenate([np.asarray(group[n], float).reshape(-1, 3, 3) for n in names])
+    patch = np.concatenate([np.full(len(np.asarray(group[n]).reshape(-1, 9)), k) for k, n in enumerate(names)])
+    _u, inv = np.unique(T.reshape(-1, 3).astype(np.float32), axis=0, return_inverse=True)
+    piece = _piece_labels(np.asarray(inv).reshape(-1, 3), len(_u))
+    if not len(piece) or int(piece.max()) == 0:
+        return group, {}
+    vol = np.array([_signed_volume(T[piece == k]) for k in range(int(piece.max()) + 1)])
+    main = int(np.argmax(np.abs(vol)))
+    pockets = [k for k in range(len(vol)) if k != main and vol[k] * vol[main] > 0
+               and abs(vol[k]) < POCKET_SHARE * abs(vol[main])]
+    if not pockets:
+        return group, {}
+    drop = np.isin(piece, pockets)
+    told: dict[str, str] = {}
+    for k, n in enumerate(names):
+        on = patch == k
+        if n != wall and on.any() and drop[on].all():
+            share = 100.0 * sum(abs(vol[p]) for p in set(piece[on].tolist())) / abs(vol[main])
+            told[n] = (f"{n}: its mouth is closed off from the passage behind it (it opens into a thin closed pocket "
+                       f"{share:.2g}% the size of the passage), so it was not meshed: {POCKET_WAY_OUT}")
+    left = {kinds.get(n, "") for k, n in enumerate(names) if n != wall and n not in told and (~drop[patch == k]).any()}
+    if not {"inlet", "outlet"} <= left:
+        return group, {}
+    out = {n: [t for t, d in zip(np.asarray(group[n], float).reshape(-1, 3, 3).tolist(), drop[patch == k],
+                                 strict=True) if not d]
+           for k, n in enumerate(names) if n not in told}
+    return out, told
+
+
 def split_passages(ws: Path, rec: dict, intake_patches: list) -> dict:
     """INT-tmp2: the triangle wall's passages (cad/fluid_passages.plan_staged, which records PASSAGES_READ_FILE for the
     gates). Returns {"rec": the record the plan reads (openings only of the passages meshed), "spaces": [one dict per
@@ -174,12 +216,20 @@ def split_passages(ws: Path, rec: dict, intake_patches: list) -> dict:
     if words and not stranded:
         return {"rec": rec, "refusal": words}
     told = [str(n) for n in plan.notes()] + list(stranded.values())
+    groups = passage_surfaces(plan)
+    # INT-tmp4: a mouth the wrap sealed off into a thin pocket of its own is told and left out with its pocket
+    kinds = {str(p.get("name")): str(p.get("type") or "") for p in intake_patches or [] if isinstance(p, dict)}
+    pocketed: dict[str, str] = {}
+    for k, g in enumerate(groups):
+        groups[k], got = nested_pockets(g, wall, kinds)
+        pocketed.update(got)
+    stranded = {**stranded, **pocketed}
+    told += list(pocketed.values())
     if stranded:
         _record_told(ws, stranded)
     if len(plan.meshed) == 1 and not plan.no_inlet and not plan.left_out and not stranded:
         return {"rec": rec, "told": told}
-    groups = passage_surfaces(plan)
-    kept = {n for p in plan.meshed for n in p.ports}
+    kept = {n for p in plan.meshed for n in p.ports} - set(pocketed)
     # the CAD check holds the mesh to the passages meshed (engines/cad_fidelity reads _passages/p0 when one is told)
     chk = ws / CHECKED_PASSAGES_DIR
     shutil.rmtree(chk, ignore_errors=True)
@@ -195,10 +245,13 @@ def split_passages(ws: Path, rec: dict, intake_patches: list) -> dict:
     out = {**rec, "openings": {k: v for k, v in (rec.get("openings") or {}).items() if k in kept},
            "roles": {k: v for k, v in (rec.get("roles") or {}).items() if k in kept},
            "stls": {k: Path(v).relative_to(ws).as_posix() for k, v in files.items()},
-           "passages": {"rule": RULE_PASSAGES, "meshed": [list(p.ports) for p in plan.meshed],
+           "passages": {"rule": RULE_PASSAGES,
+                        "meshed": [[n for n in p.ports if n not in pocketed] for p in plan.meshed],
                         "not_meshed": sorted({*plan.not_meshed(), *stranded}), "left_out": len(plan.left_out),
                         **({"pockets_told": {"rule": RULE_POCKETS, "openings": sorted(stranded)}}
-                           if stranded else {})}}
+                           if stranded else {}),
+                        **({"sealed_mouths": {"rule": RULE_SEALED, "openings": sorted(pocketed)}}
+                           if pocketed else {})}}
     vol = float(sum(p.volume for p in plan.meshed))
     if len(plan.meshed) == 1:
         # one passage meshed, the others told: the case's own wall is that passage's
@@ -210,12 +263,13 @@ def split_passages(ws: Path, rec: dict, intake_patches: list) -> dict:
         rel = f"{SPACE_WALLS_DIR}/s{k}/fluid_boundary.stl"
         _write_boundary(ws / rel, g, wall)
         T = np.concatenate([np.asarray(v, float).reshape(-1, 3, 3) for v in g.values() if len(v)])
-        spaces.append({"stl": rel, "openings": list(p.ports), "point": point_inside(T),
+        spaces.append({"stl": rel, "openings": [n for n in p.ports if n not in pocketed], "point": point_inside(T),
                        "volume_m3": float(p.volume), "rule": RULE_PASSAGES})
     logger.info("hex core internal (%s): %d separate passages meshed one by one: %s", RULE_PASSAGES, len(spaces),
                 json.dumps([s["openings"] for s in spaces]))
     return {"rec": out, "spaces": spaces, "told": told, "volume_m3": vol}
 
 
-__all__ = ["CHECKED_PASSAGES_DIR", "POCKET_WAY_OUT", "RIDGE_DEG", "RULE_PASSAGES", "RULE_POCKETS", "RULE_TRIANGLE_FILE",
-           "SPACE_WALLS_DIR", "point_inside", "split_passages", "stranded_told", "staged_fluid"]
+__all__ = ["CHECKED_PASSAGES_DIR", "POCKET_WAY_OUT", "RIDGE_DEG", "RULE_PASSAGES", "RULE_POCKETS", "RULE_SEALED",
+           "RULE_TRIANGLE_FILE", "SPACE_WALLS_DIR", "nested_pockets", "point_inside", "split_passages", "stranded_told",
+           "staged_fluid"]
