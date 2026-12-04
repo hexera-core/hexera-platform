@@ -64,6 +64,8 @@ ELEMENT_LIMIT = 8_000_000
 #: The plan aims this far under its limit: the estimate is an estimate (step 8: built/planned
 #: median 0.93, 90th percentile 1.12 on 178 meshes).
 LIMIT_AIM = 0.85
+#: NOTE-new3: the element limit is named in the plan's line only when the plan is within this factor of it
+LIMIT_NAMED_WITHIN = 2.0
 #: PLAN-fea-14: the base size is the part's diagonal over this - the coarsest the part allows (a
 #: part is never one element); every rule refines below it where it asks to.
 MIN_DIVISIONS = 10
@@ -859,6 +861,12 @@ def micro_rounds(record: Mapping) -> list[dict]:
     return out
 
 
+def limit_named(estimate: int, limit: int, coarsened: bool = False) -> bool:
+    """NOTE-new3: whether the plan's lines name the element limit - only when it shaped the plan (coarsened to fit)
+    or the plan is within LIMIT_NAMED_WITHIN of it."""
+    return bool(coarsened) or int(estimate) * LIMIT_NAMED_WITHIN >= int(limit)
+
+
 def words(record: Mapping, plan: Mapping) -> list[str]:
     """The plan in plain words (design 3.8: what was refined and why, where corners were capped)."""
     zs = plan["zones"]
@@ -989,7 +997,8 @@ def words(record: Mapping, plan: Mapping) -> list[str]:
         if coarse.get("over_memory"):
             out.append("That least valid mesh may be more than the mesh job's memory holds; it is meshed anyway, "
                        "and if the memory runs out the result says so.")
-    out.append(f"Estimated before meshing: about {est:,} elements (the limit is {limit:,}).")
+    out.append(f"Estimated before meshing: about {est:,} elements"
+               + (f" (the limit is {limit:,})." if limit_named(est, limit, bool(coarse)) else "."))
     slow = plan.get("slow") or {}
     if slow:
         out.append(f"Slow to mesh: element sizes here run from {slow['base_mm']:.3g} mm down to {slow['finest_mm']:.3g} mm "
@@ -1454,7 +1463,11 @@ def decisions(record: Mapping, plan: Mapping) -> list[dict]:
                            "at_minimums": coarse.get("at_minimums"),
                            **({"floors_m": coarse["floors_m"], "kept": coarse.get("kept")}
                               if coarse.get("floors_m") else {})},
-                "words": (f"About {plan['estimate']['elements']:,} elements against the {limit:,} limit: "
+                # NOTE-new3: the limit is named only when it matters - the plan was coarsened for it, or is within
+                # LIMIT_NAMED_WITHIN of it ("About 21,619 elements against the 145,582,663 limit" said nothing)
+                "words": (f"About {plan['estimate']['elements']:,} elements."
+                          if not limit_named(plan["estimate"]["elements"], limit, bool(coarse)) else
+                          f"About {plan['estimate']['elements']:,} elements against the {limit:,} limit: "
                           + (("the low-stress zones coarsened first to fit, short where named"
                               + (f"; {', '.join(KIND_WORDS.get(k, k) for k in coarse.get('kept') or [])} kept"
                                  if coarse.get("kept") else "") + ".") if coarse.get("floors_m") else

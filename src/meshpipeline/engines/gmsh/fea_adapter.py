@@ -2361,6 +2361,8 @@ def _mesh(workspace) -> int:
             # THE PLAN'S RULES AS MET (engines/fea_checks.py): the gate reads the through-wall
             # count in place of the flow floor (engines/gmsh/gates.py)
             "fea": {"plan": True, "limit": (plan.get("limit") or {}).get("elements"),
+                    # NOTE-new5: the element size the result shows, the same number the global-size row is judged on
+                    **({"typical_size_mm": float(f"{_typical:.4g}")} if (_typical := _typical_mm(solid)) else {}),
                     "estimate": (plan.get("estimate") or {}).get("elements"),
                     # PLAN-fea-8: what a plan coarsened to fit leaves short
                     **({"coarsened": plan["coarsened"],
@@ -2387,3 +2389,15 @@ def _mesh(workspace) -> int:
 
 __all__ = ["DEFAULT_ALGORITHM_3D", "HXT_RULE", "BAD_FACES", "face_names_of", "ALGORITHMS_3D", "BAD_SURFACES", "MESH_ADAPT", "bad_surfaces", "mesh", "size_fields", "surface_mesh",
            "surfaces_named"]
+
+
+def _typical_mm(solid) -> float:
+    """NOTE-new5: engines/fea_requirements.typical_size on the delivered solid mesh; 0.0 when it cannot be read."""
+    if solid is None:
+        return 0.0
+    try:
+        from meshpipeline.engines.fea_requirements import typical_size
+
+        return typical_size(solid)
+    except Exception:  # noqa: BLE001 - a figure for the result line, never a reason to fail
+        return 0.0

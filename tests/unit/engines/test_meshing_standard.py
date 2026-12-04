@@ -112,7 +112,9 @@ def test_the_reading_kept_at_save_time_is_used_with_no_model_call(router):
     assert {row["from"] for row in req["rows"]} == {"settings"}
     words = MR.words(sec)
     assert words[0] == "From your settings: global element size 10 mm."
-    assert words[3] == "From your settings: warpage under 15° (up to 1% of elements between 15° and 30°)."
+    # NOTE-new1: an FEA run with no shell asked is a solid: warpage is no measure of its tetrahedra, said so now
+    assert words[3] == ("Not for this mesh (your settings): warpage under 15° (up to 1% of elements between 15° and "
+                        "30°) - warpage of this kind is not a measure of tetrahedra.")
     assert len(words) == 10
 
 
@@ -281,7 +283,9 @@ def test_what_the_standard_says_of_one_part_or_no_setting_is_told_never_dropped(
                                    {"quote": "Use 3 elements through the thickness", "kind": "mesh"}]),
                 "", None, router)
     words = MR.words(sec)
-    assert words[0] == "From your settings: warpage under 15°."
+    # NOTE-new1: on a solid run warpage is said as not for this mesh, never as applied
+    assert words[0] == ("Not for this mesh (your settings): warpage under 15° - warpage of this kind is not a measure "
+                        "of tetrahedra.")
     # STD-6: a line no setting matches is handed to the AI steps as guidance, and told so - never "not applied"
     assert f'{MS.GUIDANCE_LEAD}: "Use 3 elements through the thickness".' in words
     assert (f'Not applied (your settings): "3 mm on the bracket" - {MS.ELSEWHERE_WORDS}.') in words
@@ -438,7 +442,12 @@ def test_the_driver_with_a_standard_alone_says_it_and_with_nothing_writes_nothin
     sec = asyncio.run(FD.read_requirements(tmp_path / "a", {MS.STATE_KEY: _std(CRITERIA, criteria_answer())},
                                            job_id="j1", run=_Run(), publish=publish))
     assert r.asked == [] and len(publish.said) == 10 and (tmp_path / "a" / MR.FILE).exists()
-    assert all(line.startswith("From your settings: ") for _k, line, _o in publish.said)
+    # NOTE-new1: a solid run says the shell-only lines (warpage, quad and tria angles) as not for this mesh, with the
+    # result's own reason - never as applied
+    said = [line for _k, line, _o in publish.said]
+    off = [ln for ln in said if ln.startswith(f"{MR.NOT_HERE_LEAD} (your settings): ")]
+    assert len(off) == 5 and all("not a measure of tetrahedra" in ln for ln in off), off
+    assert all(ln.startswith("From your settings: ") for ln in said if ln not in off)
     assert MS.remark(sec, "all 10 things you asked for are met.").startswith("From your settings: ")
     (tmp_path / "b").mkdir()
     publish = _Publish()

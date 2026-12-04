@@ -218,7 +218,7 @@ def _solver_files(quote: str) -> list[tuple[str, str]]:
 _KEEP_LISTS = ("other", "strictness")
 
 
-def _for_route(arguments: str, route: str) -> tuple[str, list[str]]:
+def _for_route(arguments: str, route: str, here: str = "") -> tuple[str, list[str]]:
     """STD-5 BEFORE THE READER'S RULES: the entries of the answer whose own line is tagged for other kinds of mesh than
     this run's ("CFD: base cell 10 mm" on a solid run) are set aside first, so the reader's "the later one wins" never
     lets a flow line replace a structural one of the same field (H02: "FEA: global size 4 mm ... / CFD: base cell 10
@@ -251,7 +251,7 @@ def _for_route(arguments: str, route: str) -> tuple[str, list[str]]:
         for e in v:
             q = str(e.get("quote") or "") if isinstance(e, Mapping) else ""
             kinds = line_kinds(q) if q else None
-            if kinds is not None and not _fits(kinds, route):
+            if kinds is not None and not _fits(kinds, route, here):
                 if q not in gone:
                     gone.append(q)
                 continue
@@ -260,11 +260,11 @@ def _for_route(arguments: str, route: str) -> tuple[str, list[str]]:
     return (json.dumps(raw), gone) if gone else (arguments, [])
 
 
-def checked(arguments: str, text: str, *, route: str = "", key: str = "", source: str = "") -> dict:
+def checked(arguments: str, text: str, *, route: str = "", key: str = "", source: str = "", here: str = "") -> dict:
     """The standard's section from one answer of the model, checked by the reader's rules: the notes' section shape
     ("used", its requirements, what was dropped and not applied) and the unit it names, its words for elsewhere, and
     the solver files it names that every FEA run delivers."""
-    arguments, other_kinds = _for_route(arguments, route)
+    arguments, other_kinds = _for_route(arguments, route, here)
     req, dropped, not_applied = _check(arguments, text, route)
     unit = _stated_unit(arguments, text)
     if unit:
@@ -315,7 +315,7 @@ GUIDANCE_WORDS = MR.GUIDANCE_WORDS
 GUIDANCE_LEAD = MR.GUIDANCE_LEAD
 
 
-def guidance_split(sec: Mapping | None, route: str) -> tuple[list[dict], list[str]]:
+def guidance_split(sec: Mapping | None, route: str, here: str = "") -> tuple[list[dict], list[str]]:
     """STD-6: the standard's lines that are no setting - what the reader filed as no mesh setting of ours ("we care
     about fatigue at the fillets") and as not a mesh setting at all ("this goes into a crash model") - split by STD-5
     into those for this run's kind of mesh ([{"quote", "instead"}], `instead` '' or the reader's hint) and the quotes
@@ -334,7 +334,7 @@ def guidance_split(sec: Mapping | None, route: str) -> tuple[list[dict], list[st
     for g in got:
         if any(k["quote"] == g["quote"] for k in kept) or g["quote"] in off:
             continue
-        (kept.append(g) if _fits(_kinds_of({"quote": g["quote"]}, req or {}), route) else off.append(g["quote"]))
+        (kept.append(g) if _fits(_kinds_of({"quote": g["quote"]}, req or {}), route, here) else off.append(g["quote"]))
     return kept, off
 
 
@@ -351,6 +351,15 @@ def route_of(state: Mapping | None) -> str:
     from meshpipeline.engines.fea_review import is_fea
 
     return "fea" if is_fea((state or {}).get("purpose")) else FLOW
+
+
+def here_of(state: Mapping | None, route: str) -> str:
+    """STD-5: the kind of mesh this run builds on its route - "solid", "shell" or "mixed" (both) on the FEA route
+    (engines/fea_driver.mesh_as_of: a shell only when the user's words asked for one), "" elsewhere."""
+    if route != "fea":
+        return ""
+    from meshpipeline.engines.fea_driver import mesh_as_of
+    return mesh_as_of(state)
 
 
 def _section_for_guidance(std: Mapping, route: str, state: Mapping) -> dict | None:
@@ -381,7 +390,7 @@ def guidance(state: Mapping | None, route: str | None = None) -> list[dict]:
         return []
     r = route_of(state) if route is None else route
     sec = _section_for_guidance(std, r, state or {})
-    return guidance_split(sec, r)[0] if sec else []
+    return guidance_split(sec, r, here_of(state, r))[0] if sec else []
 
 
 def guidance_notes(state: Mapping | None, route: str | None = None) -> list:
@@ -441,7 +450,7 @@ def kept_reading(std: Mapping | None, text: str | None = None) -> str | None:
 
 
 async def read(std: Mapping, *, route: str = "", job_id: str = "", run=None, enabled: bool = True,
-               wait_s: float = MR.TIMEOUT_S, user_id: str = "") -> dict:
+               wait_s: float = MR.TIMEOUT_S, user_id: str = "", here: str = "") -> dict:
     """The standard's section for this run: from the reading kept at save time (no model asked), else asked as the
     notes are (the builder route; the decision cache replays it), else its saved round, else nothing of it applied
     ("failed" / "invalid" / "no_time" / "off"), said. Never raises (but a fenced worker's stale publish)."""
@@ -450,11 +459,11 @@ async def read(std: Mapping, *, route: str = "", job_id: str = "", run=None, ena
     key = MR._key(msgs, tool)
     kept = kept_reading(std, text)
     if kept is not None:
-        return checked(kept, text, route=route, key=key, source="kept")
+        return checked(kept, text, route=route, key=key, source="kept", here=here)
 
     def answered(rr, source: str) -> dict | None:
         args = MR._args_of(rr) if rr is not None else None
-        return None if args is None else checked(args, text, route=route, key=key, source=source)
+        return None if args is None else checked(args, text, route=route, key=key, source=source, here=here)
 
     def without(status: str, why: str) -> dict:
         from meshpipeline.contracts.decision_cache import recorded_answer
@@ -511,9 +520,10 @@ async def decide_and_base(state: Mapping, *, route: str = "", job_id: str = "", 
         return got, MR.section("none")
     started = time.monotonic()
     user_id = str((state or {}).get("user_id") or "")
+    here = here_of(state, route)
     try:
         settings = (await read(std, route=route, job_id=job_id, run=run, enabled=enabled, wait_s=wait_s,
-                               user_id=user_id)) if str(std.get("text") or "").strip() else MR.section("none")
+                               user_id=user_id, here=here)) if str(std.get("text") or "").strip() else MR.section("none")
     except StaleExecutionPublish:
         raise
     except Exception as exc:  # noqa: BLE001 - the standard never fails a run
@@ -526,7 +536,8 @@ async def decide_and_base(state: Mapping, *, route: str = "", job_id: str = "", 
         settings = switched(settings, chosen)
     left = max(0.0, float(wait_s) - (time.monotonic() - started))
     notes = await MR.decide(state, route=route, job_id=job_id, run=run, enabled=enabled, wait_s=left)
-    return merge(settings, notes, route=route), merge(settings, MR.section("none"), route=route)
+    return (merge(settings, notes, route=route, here=here),
+            merge(settings, MR.section("none"), route=route, here=here))
 
 
 # #
@@ -677,12 +688,16 @@ def _kinds_of(row: Mapping, req: Mapping) -> list[str]:
     return list(tag.get("whole") or ["any"])
 
 
-def _fits(kinds: list[str], route: str) -> bool:
-    """STD-5: whether words for `kinds` of mesh apply to this run's (the flow route: cfd; the FEA route: shell or
-    solid; a route not named: every line, as before)."""
+def _fits(kinds: list[str], route: str, here: str = "") -> bool:
+    """STD-5: whether words for `kinds` of mesh apply to this run's (the flow route: cfd; the FEA route: the kind it
+    builds - `here`, "solid" or "shell"; a mixed run or one not said takes both; a route not named: every line, as
+    before). A shell team standard never sizes a solid run, nor a solid one a shell run."""
     if "any" in kinds or route not in (FLOW, "fea"):
         return True
-    return "cfd" in kinds if route == FLOW else bool({"shell", "solid"} & set(kinds))
+    if route == FLOW:
+        return "cfd" in kinds
+    built = {here} if here in ("shell", "solid") else {"shell", "solid"}
+    return bool(built & set(kinds))
 
 
 def _once(rows: list[dict]) -> list[dict]:
@@ -701,7 +716,7 @@ def _once(rows: list[dict]) -> list[dict]:
     return out
 
 
-def _not_here_words(req: Mapping, not_here: list[dict], route: str, *, everything: bool) -> str:
+def _not_here_words(req: Mapping, not_here: list[dict], route: str, *, everything: bool, here: str = "") -> str:
     """STD-5 in plain words, said once: the standard (or its lines) written for other kinds of mesh, not applied."""
     if not not_here:
         return ""
@@ -709,24 +724,25 @@ def _not_here_words(req: Mapping, not_here: list[dict], route: str, *, everythin
     tag: Mapping = raw_tag if isinstance(raw_tag, Mapping) else {}
     # the kinds of the lines LEFT OUT, never every kind the list mentions ("5 lines ... are written for flow (CFD)
     # meshes", not "for solid and flow (CFD)" on a solid run); none of this run's kind (a line that fits is not here)
-    left = sorted({k for r in not_here for k in _kinds_of(r, req) if k in _KIND_WORDS and not _fits([k], route)},
+    left = sorted({k for r in not_here for k in _kinds_of(r, req) if k in _KIND_WORDS and not _fits([k], route, here)},
                   key=list(_KIND_WORDS).index)
-    kinds = left or [k for k in (tag.get("whole") or []) if k in _KIND_WORDS and not _fits([k], route)]
+    kinds = left or [k for k in (tag.get("whole") or []) if k in _KIND_WORDS and not _fits([k], route, here)]
     names = " and ".join(_KIND_WORDS[k] for k in kinds) or "other"
-    here = "this flow mesh" if route == FLOW else "this solid or shell mesh"
+    this = ("this flow mesh" if route == FLOW else
+            f"this {here} mesh" if here in ("solid", "shell") else "this solid or shell mesh")
     if everything:
-        return f"Your saved meshing standard is written for {names} meshes; it was not applied to {here}."
+        return f"Your saved meshing standard is written for {names} meshes; it was not applied to {this}."
     asked = "; ".join(str(r.get("asked")) for r in not_here[:6]) + ("; and more" if len(not_here) > 6 else "")
     return (f"{len(not_here)} line{'s' if len(not_here) != 1 else ''} of your saved meshing standard "
             f"{'are' if len(not_here) != 1 else 'is'} written for {names} meshes and {'were' if len(not_here) != 1 else 'was'} "
-            f"not applied to {here}: {asked}.")
+            f"not applied to {this}: {asked}.")
 
 
 def _gone(line: str, rows: list[dict]) -> bool:
     return any(str(r.get("asked") or "") and str(r.get("asked")) in line for r in rows)
 
 
-def merge(settings: Mapping | None, notes: Mapping, *, route: str = "") -> dict:
+def merge(settings: Mapping | None, notes: Mapping, *, route: str = "", here: str = "") -> dict:
     """THE MERGED SECTION a route applies (STD-2): the notes' section shape, every row marked with where it came
     from ("settings" / "notes"), the lines said before meshing worked out once here (mesh_requirements.words reads
     them), and the merge itself kept for the why record. No standard: the notes' section, the same object (STD-3)."""
@@ -742,7 +758,7 @@ def merge(settings: Mapping | None, notes: Mapping, *, route: str = "") -> dict:
     _reid(S, "s")
     # STD-6: the standard's words that are no setting are guidance for this run's AI steps (guidance_notes), told as
     # kept as guidance - those written for another kind of mesh are STD-5's, told with its line
-    g_kept, g_off = guidance_split(settings, route)
+    g_kept, g_off = guidance_split(settings, route, here)
     # NOTE-12 is the run's notes': the standard's words that are no mesh setting stay with STD-1's own lines
     S.pop("not_mesh", None)
     for r in [*(S.get("rows") or []), *(S.get("strictness") or [])]:
@@ -752,7 +768,7 @@ def merge(settings: Mapping | None, notes: Mapping, *, route: str = "") -> dict:
 
     # STD-5: the standard's lines for another kind of mesh are not this run's (a structural quality list's global size
     # is no CFD cell size); told once, here and with the result
-    not_here = [r for r in S.get("rows") or [] if not _fits(_kinds_of(r, S), route)]
+    not_here = [r for r in S.get("rows") or [] if not _fits(_kinds_of(r, S), route, here)]
     for r in not_here:
         _drop_row(S, r)
     not_here += [{"asked": f'"{MR._short(q)}"', "quote": q} for q in g_off]
@@ -760,7 +776,7 @@ def merge(settings: Mapping | None, notes: Mapping, *, route: str = "") -> dict:
         not_here += [{"asked": f'"{MR._short(q)}"', "quote": q} for q in settings.get("other_kinds") or []]
     not_here = _once(not_here)
     std_off = bool(not_here) and not S.get("rows") and not g_kept
-    said_not_here = _not_here_words(S, not_here, route, everything=std_off)
+    said_not_here = _not_here_words(S, not_here, route, everything=std_off, here=here)
     S.pop("applies_to", None)
     if said_not_here and not S.get("rows") and not g_kept and not n_used:
         # nothing of it is for this mesh and the notes ask nothing: the run is the run with no standard, and told
@@ -863,7 +879,7 @@ def merge(settings: Mapping | None, notes: Mapping, *, route: str = "") -> dict:
     if g_kept:
         sec["standard"]["guidance"] = [g["quote"] for g in g_kept]
     sec["lines"] = lines(MR.section("none") if std_off else settings, notes, out, told_s=told_s, told_n=told_n,
-                         guidance=g_kept, route=route)
+                         guidance=g_kept, route=route, here=here)
     if said_not_here:
         sec["standard"]["not_applied_here"] = said_not_here
         sec["standard_not_applied"] = said_not_here
@@ -908,7 +924,7 @@ def _flow_across(out: dict, source, not_the_notes) -> None:
 
 
 def lines(settings: Mapping, notes: Mapping, merged: Mapping, *, told_s=(), told_n=(),
-          guidance: list[dict] | None = None, route: str = "") -> list[str]:
+          guidance: list[dict] | None = None, route: str = "", here: str = "") -> list[str]:
     """Before meshing, in plain words: one line per value in force, said by where it came from, then what was not
     applied - the notes' lines exactly as the reader says them, the standard's marked as the standard's. `guidance`:
     the standard's lines kept as guidance for this run (STD-6; None: every such line, as the settings page says)."""
@@ -922,7 +938,7 @@ def lines(settings: Mapping, notes: Mapping, merged: Mapping, *, told_s=(), told
     unit = settings.get("stated_unit") if s_used else None
     def said(r: Mapping, whose: str) -> str:
         # a row this route cannot take at all is never said as applied: the result's own reason, said now (STD-4)
-        why = MR.not_on_route(str(r.get("field") or ""), route)
+        why = MR.not_on_route(str(r.get("field") or ""), route, here, r, merged)
         if why:
             return f"{MR.NOT_HERE_LEAD} ({'your ' + whose}): {r['asked']} - {why}."
         return f"From your {whose}: {r['asked']}."

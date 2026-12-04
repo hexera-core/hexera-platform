@@ -2102,9 +2102,19 @@ def words(sec: Mapping | None) -> list[str]:
     acted = [str(e["line"]) for e in sec.get("acted") or [] if isinstance(e, Mapping) and e.get("line")]
     if sec.get("status") != "used":
         return [str(sec.get("note") or UNREAD_WORDS), *acted]
-    # (NOTE-xx: a row nobody typed - `proposed` - is ours, never "from your notes")
-    out = [f"Our default: {r['asked']}." if r.get("proposed") is True else f"From your notes: {r['asked']}."
-           for r in (sec.get("requirements") or {}).get("rows") or []]
+    req = sec.get("requirements") or {}
+    here = str(sec.get(HERE_KEY) or "")
+    out = []
+    for r in req.get("rows") or []:
+        # NOTE-new1: a row this kind of mesh never takes is never said as applied - the result's own reason, now
+        why = not_on_route(str(r.get("field") or ""), "fea", here, r, req) if here else ""
+        if why:
+            out.append(f"{NOT_HERE_LEAD}: {r['asked']} - {why}.")
+        elif r.get("proposed") is True:
+            # NOTE-xx: a row nobody typed is ours, never "from your notes"
+            out.append(f"Our default: {r['asked']}.")
+        else:
+            out.append(f"From your notes: {r['asked']}.")
     out += strictness_words(sec.get("requirements"))
     if sec.get("source") == "saved" and sec.get("note"):
         out.append(str(sec["note"]))
@@ -2325,12 +2335,23 @@ def strictness_words(req: Mapping | None) -> list[str]:
     return out
 
 
+#: NOTE-new2: a size for the whole mesh is met when the typical element is within 1.5 times of it either way
+#: (asked / 1.5 to asked x 1.5); finer than that it is told finer, with why (finer_global)
+GLOBAL_MET_BAND = 1.5
+
+
+def global_met(asked_mm: float, typical_mm: float) -> bool:
+    """NOTE-new2: whether the whole mesh's typical element meets the size asked for it."""
+    return asked_mm > 0 and asked_mm / GLOBAL_MET_BAND <= typical_mm <= GLOBAL_MET_BAND * asked_mm
+
+
 def finer_global(row: Mapping, asked_mm: float, typical_mm: float, extent_mm: float) -> dict | None:
     """NOTE-14 on a size for the whole mesh that came out far finer than asked (under half of it): the row says the
     same true thing the plan does - what was asked, what was built, and why it is finer (the part is smaller than the
     size, or its walls, holes and curves need smaller elements to keep their shape). Flexible (the default for a size)
-    it is information, never "not met"; hard it is told not met, with the same why. None when it is not that far finer."""
-    if not (asked_mm > 0 and 0 < typical_mm < 0.5 * asked_mm):
+    it is information, never "not met"; hard it is told not met, with the same why. None when it is not that far finer
+    (NOTE-new2: under the size over GLOBAL_MET_BAND; it was under half of it, so 2.2 mm for 4 mm was told "met")."""
+    if not (asked_mm > 0 and 0 < typical_mm < asked_mm / GLOBAL_MET_BAND):
         return None
     across = (f"your part is {_g(extent_mm)} mm across, so " if 0 < extent_mm < 3.0 * asked_mm else "")
     said = (f"elements are about {_g(typical_mm)} mm, finer than the {_g(asked_mm)} mm asked: {across}its walls, holes "
@@ -2378,16 +2399,29 @@ FLOW_FIELDS = ("near_wall", "local", "cells:target", "cells:ceiling", "cells:flo
 
 #: STD-4: how a row this route cannot take is said before meshing (never "From your ...: ...", as if applied)
 NOT_HERE_LEAD = "Not for this mesh"
+#: NOTE-new1: the kind of FEA mesh the run builds ("solid", "shell", "mixed"), kept on the reading it says
+HERE_KEY = "mesh_as"
 _NO_LAYERS_HERE = "a solid or shell mesh has no boundary layers or wall cells; they are a CFD setting"
 
 
-def not_on_route(field: str, route: str) -> str:
+def not_on_route(field: str, route: str, here: str = "", row: Mapping | None = None, req: Mapping | None = None) -> str:
     """Why a row of `field` cannot be applied on this route at all - the same reason the result's row gives - else
     "": on a solid or shell (route "fea") boundary layers and a size at the walls; on any route a control every one of
-    the route's lanes declares NotHere (contracts/mesh_controls: files in millimetres)."""
+    the route's lanes declares NotHere (contracts/mesh_controls: files in millimetres). NOTE-new1: with the kind of
+    FEA mesh the run builds (`here`, "solid" or "shell") and the row, what that kind never takes (linear elements or
+    a skew limit on a solid's tetrahedra, a thickness on either: engines/fea_requirements and shell_requirements
+    never_here)."""
     f = str(field or "")
     if route == "fea" and (f == "near_wall" or f.startswith("layers:")):
         return _NO_LAYERS_HERE
+    if route == "fea" and here in ("solid", "shell") and row is not None:
+        if here == "solid":
+            from meshpipeline.engines.fea_requirements import never_here
+        else:
+            from meshpipeline.engines.shell_requirements import never_here
+        why = never_here(row, req)
+        if why:
+            return why
     if f.startswith("control:") and route in ("fea", "flow"):
         c = _MC.CONTROLS.get(f.split(":", 1)[1])
         lanes = [ln for ln, (_e, r) in _MC.LANES.items() if r == route]

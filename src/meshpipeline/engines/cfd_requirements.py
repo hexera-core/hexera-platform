@@ -1063,6 +1063,31 @@ def wall_fit(ask: Ask, first_m: float, wall_cell_m: float, *, cap_rel: float = F
     return out
 
 
+def asked_treatment(ask: Ask) -> str | None:
+    """CFDREQ-new1: the wall treatment the ask names - said, or implied by the y+ typed (5 or under: a resolved
+    wall; 30 or over: wall functions; between: neither, the buffer layer). None when it names none."""
+    if ask.treatment:
+        return str(ask.treatment)
+    if ask.y_plus is None:
+        return None
+    yp = float(ask.y_plus)
+    return "resolved" if yp <= 5.0 else "functions" if yp >= WALL_FUNCTIONS_BAND[0] else None
+
+
+def wall_moved(ask: Ask, fit: Mapping) -> bool:
+    """CFDREQ-new1: whether the wall built is other than asked - another treatment than the one the ask names, or a
+    first layer moved (fit "why") to a y+ outside the asked band. A y+ typed alone was compared with no treatment
+    (None), so "y+ about 30" built as wall functions at y+ 30 was told "not possible as asked"."""
+    want = asked_treatment(ask)
+    if want is not None and fit["treatment"] != want:
+        return True
+    if fit.get("why"):
+        yp = ask.y_plus
+        return not (fit["treatment"] == "functions" and yp is not None and float(yp) >= WALL_FUNCTIONS_BAND[0]
+                    and y_plus_met(float(yp), float(fit["y_plus"])))
+    return False
+
+
 def wall_words(ask: Ask, fit: Mapping, n: int, g: float, *, engine_words: str = "") -> str:
     """The plain line for the y+ row: which wall treatment was built, its first layer, layers, and the y+ it expects
     for the fluid and speed assumed."""
@@ -3605,8 +3630,7 @@ def _say_wall(ask: Ask, fit: Mapping, n: int, g: float, *, engine_words: str = "
     words = fit.get("words") or wall_words(ask, fit, n, g, engine_words=engine_words)
     # CFDREQ-17: a resolved wall for a body wall functions do not suit is what the accepted proposal itself promised
     # ("where ... too fine for that, the wall is resolved instead, and the result says which"): applied, said
-    moved = ((fit["treatment"] != ask.treatment or bool(fit.get("why")))
-             and not (fit.get("fallback") and not fit.get("said")))
+    moved = wall_moved(ask, fit) and not (fit.get("fallback") and not fit.get("said"))
     prev = ask.rows.get(rid, {})
     extra = prev.get("built", "") if "layers" in prev and "stack fills" in prev.get("built", "") else ""
     row = {"first_m": float(f"{float(fit['first_m']):.4g}"), "layers": int(n), "treatment": fit["treatment"],

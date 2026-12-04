@@ -102,6 +102,8 @@ MAX_STACK_REL = 1.5
 #: the layer fault the engine record already counts against a mesher (engines/fitness.FAULT_LAYERS_PCT)
 STACK_KEPT_PCT = 50.0
 MAX_GROWTH = 1.3
+#: CFDREQ-new2: a stack thickness asked is met within this share of it
+TOTAL_MET_SHARE = 0.05
 
 #: the cell estimate: a wall triangle of size h covers TRI_AREA_PER_H2 h^2 and carries its prisms; a regular
 #: tetrahedron of edge s fills TET_VOLUME_PER_S3 s^3, and gmsh's fill makes about TETS_PER_VOLUME times as many
@@ -233,6 +235,10 @@ def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: 
         n = n_ask or n
         if ask.layer_growth is None:
             g = g0
+        if ask.total_m is not None and float(ask.total_m) > 0:
+            # CFDREQ-new2: a stack thickness asked with no first layer: the first layer that gives it, with the count
+            # and growth asked (else ours) - it was never planned, always "nearest" at 4-30 times the ask
+            first = float(ask.total_m) / stack_height(1.0, g, n)
     elif ask.fallback and ask.fallback.get("bl_delta_m"):
         n, first, _across = CR.laminar_stack(float(ask.fallback["bl_delta_m"]), float(wall_m), g, n_fixed=n_ask)
         treatment = "resolved"
@@ -246,19 +252,22 @@ def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: 
         rid = ask.rid("layers:y_plus")
         if rid:
             words = CR.wall_words(ask, fit, n, g)
-            moved = fit["treatment"] != ask.treatment or bool(fit.get("why"))
+            moved = CR.wall_moved(ask, fit)
             (ask.nearest if moved and not (fit.get("fallback") and not fit.get("said")) else ask.done)(
                 rid, words, first_m=float(f"{first:.4g}"), layers=int(n), treatment=treatment)
     n = max(1, min(MAX_LAYERS, int(n)))
-    if treatment != "none" and n_ask is None:
+    if treatment != "none" and n_ask is None and ask.total_m is None:
+        # (a stack thickness asked holds the stack: never grown on to reach the core)
         n, g = reach_core(float(first), float(wall_m), n, g, growth_fixed=ask.layer_growth is not None)
     if n_ask is not None:
         ask.done("layers:count", f"{n} prism layers on the body")
     if ask.first_m is not None:
         ask.done("layers:first_height", f"a first layer {_mm(first)} high")
     if ask.total_m is not None:
-        ask.nearest("layers:total_thickness", f"the stack is {_mm(stack_height(first, g, n))} thick, from the "
-                                              "first layer, count and growth")
+        tot = stack_height(first, g, n)
+        (ask.done if abs(tot - float(ask.total_m)) <= TOTAL_MET_SHARE * float(ask.total_m) else ask.nearest)(
+            "layers:total_thickness", f"the stack is {_mm(tot)} thick: {n} layers growing {g:g}, the first "
+                                      f"{_mm(first)} high")
     return {"layers": n, "first_m": float(first), "growth": g, "treatment": treatment,
             "words": f"{n} layers growing {g:g}, the first {_mm(first)} high"}
 

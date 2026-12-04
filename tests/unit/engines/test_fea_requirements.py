@@ -91,6 +91,7 @@ def test_the_whole_mesh_is_held_like_a_sized_part_and_said_once():
     assert zs["W3"]["size_m"] == pytest.approx(0.005) and zs["H2"]["size_m"] == pytest.approx(0.005)
     assert P.user_base(sizes) == pytest.approx(0.010)
     said = P.user_words({"user_sizes": sizes, "zones": list(zs.values())})
+    # NOTE-new2: the size quoted as asked, never the range held round it ("5-15 mm")
     assert said[0].startswith("You asked for 10 mm elements on the whole mesh: its elements are meshed at 10 mm")
     # two parts, one line
     two = FR.whole_sizes({}, _sizes(**{"global": 10}), ["Part_1", "Part_2"], base_m=0.02)
@@ -330,21 +331,25 @@ def test_a_solid_run_applies_the_global_size_and_tells_asked_against_delivered(t
     assert router.calls == 1
     # before meshing: what was read, one short line each
     assert [line for _k, line, _o in said if line.startswith("From your notes")] == [
-        "From your notes: global element size 7 mm.", "From your notes: aspect ratio under 3.",
-        "From your notes: warpage under 15°."]
+        "From your notes: global element size 7 mm.", "From your notes: aspect ratio under 3."]
+    # NOTE-new1: warpage is no measure of a solid's tetrahedra - said so before meshing, never as applied
+    assert any(line.startswith("Not for this mesh: warpage under 15°") for _k, line, _o in said)
     plan = json.loads((ws / "fea_plan.json").read_text())
     assert plan["base_size_m"] == pytest.approx(0.007)
     assert any("You asked for 7 mm elements on the whole mesh" in w for w in plan["words"])
     assert "From your notes: global element size 7 mm." in plan["words"]
     # after: asked against delivered, measured on the built mesh
     rows = {r["field"]: r for r in json.loads((ws / "quality.json").read_text())["requirements"]["rows"]}
-    assert rows["global"]["met"] is True and 3.5 <= rows["global"]["measured"] <= 10.5
+    # NOTE-new2: met within 1.5 times either way; far finer is told finer than asked, with why - never "met"
+    g = rows["global"]
+    assert (g["met"] is True and 7 / 1.5 <= g["measured"] <= 10.5) or (g["met"] is None and g["finer_than_asked"])
     assert rows["limit:aspect_ratio"]["met"] in (True, False) and rows["limit:aspect_ratio"]["worst"] >= 1.0
     assert rows["limit:warpage"]["met"] is None                       # no such figure on a tetrahedron: said
     block = results(ws)
     asked = [r for r in block["check"]["rows"] if r["key"].startswith("asked_")]
     # (m485w round 15: every typed ask has its row - the warpage, no figure on a tetrahedron, is told, not judged)
-    assert [r["key"] for r in asked] == ["asked_r1", "asked_r2", "asked_r3"] and not any(r["gating"] for r in asked)
+    assert sorted(r["key"] for r in asked) == ["asked_r1", "asked_r2", "asked_r3"]
+    assert not any(r["gating"] for r in asked)
     assert [r.get("told") for r in asked] == [None, None, "not_applied"] and asked[2]["ok"] is None
     assert block["check"]["outcome"] != "fail"
     assert any(w.startswith("Global element size 7 mm: met") for w in block["plan_words"])

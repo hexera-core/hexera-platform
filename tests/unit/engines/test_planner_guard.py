@@ -220,7 +220,9 @@ def test_plan_with_accounting_returns_the_guarded_plan(monkeypatch, tmp_path):
     out = asyncio.run(planner.plan_with_accounting(
         workspace=tmp_path, job_id="j", request_txt="mesh it", flow_regime="internal",
         surface=prepared_surface(tmp_path / "input.stl")))
-    assert out.plan == {"surface_level": 3, "last_layer_rel": 0.3}
+    # the guard still clamps what the model wrote (its notes say so); PLAN-cfd-new1 then drops the sizes on a first
+    # internal plan - the rules set them
+    assert out.plan == {}
     assert out.guard_notes and not out.failure_marker
 
 

@@ -183,14 +183,30 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     from meshpipeline.engines.bodyfit.edge_sizing import sharp_length
     edge_m = sharp_length(tris)
 
+    # CFDREQ-new3: a cell growth asked is the fill's growth (cells grow by rate x distance: neighbours g = 1 + rate);
+    # a size asked in the wake is the near wake's cell
+    rate = P.GROWTH_RATE
+    if ask is not None and ask.growth is not None and float(ask.growth) > 1.0:
+        rate = float(ask.growth) - 1.0
+    wake_ask = next(((e, float(e["mm"]) * 1e-3) for e in (ask.local if ask is not None else [])
+                     if "wake" in str(e.get("where") or "").lower() and e.get("mm")), None)
+
+    def wake_of(hh: float) -> float:
+        return wake_ask[1] if wake_ask else P.wake_size(ruler, hh)
+
     def estimate(hh: float, n: int = n_guess) -> int:
         return P.estimate_cells(wall_area_m2=facts["area"], wall_m=hh, layers=n, far_m=P.far_size(ruler, hh, span),
                                 domain_min=dmin, domain_max=dmax, wake_min=wmin, wake_max=wmax,
-                                wake_m=P.wake_size(ruler, hh), edge_m=edge_m)
+                                wake_m=wake_of(hh), growth_rate=rate, edge_m=edge_m)
     coarse_words = ""
     if ask is None or ask.wall_m is None:
         h, _est, coarse_words = P.fit_budget(wall_m=h, budget=budget, estimate=estimate, typed=typed)
     lay = P.layer_plan(ask, h, ruler, ruler_from)
+    if ask is not None and rate != P.GROWTH_RATE:
+        ask.done("growth", f"cells grow by {1.0 + rate:g} from one to the next, from the walls out")
+    wake = wake_of(h)
+    if wake_ask:
+        ask.done(wake_ask[0]["id"], f"cells of {P._mm(wake)} in the wake behind the body")
     far = P.far_size(ruler, h, span)
     if ask is not None and ask.max_m is not None:
         far = max(h, min(far, float(ask.max_m)))
@@ -206,9 +222,9 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
             **names, "flow_axis": ax, "flow_sign": sign, "ruler_m": ruler, "margins": margins,
             "domain_min": list(dmin), "domain_max": list(dmax), "body_min": bmin, "body_max": bmax,
             "extent_m": facts["extent"], "wall_area_m2": facts["area"], "width_p5_m": width,
-            "wall_m": h, "wall_why": why, "min_m": min(h_min, h), "far_m": far, "growth_rate": P.GROWTH_RATE,
+            "wall_m": h, "wall_why": why, "min_m": min(h_min, h), "far_m": far, "growth_rate": rate,
             "curvature_points": P.CURVATURE_POINTS, "wake_min": wmin, "wake_max": wmax,
-            "wake_m": P.wake_size(ruler, h), "layers": int(lay["layers"]), "first_m": float(lay["first_m"]),
+            "wake_m": wake, "layers": int(lay["layers"]), "first_m": float(lay["first_m"]),
             "layer_growth": float(lay["growth"]), "layer_treatment": lay["treatment"], "layer_words": lay["words"],
             "estimated_cells": (est_cells := estimate(h, int(lay["layers"]))),
             # PLAN-cfd-9: roughly how long the plan meshes, and the line said before a long one
@@ -233,6 +249,8 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     if ask is not None:
         from meshpipeline.engines import cfd_requirements as CR
         for e in ask.local:
+            if wake_ask and e["id"] == wake_ask[0]["id"]:
+                continue
             ask.not_here(e["id"], "this mesher sizes the whole body from its size and its thin parts; it has no "
                                   "setting for one named place")
         ask.write(ws)

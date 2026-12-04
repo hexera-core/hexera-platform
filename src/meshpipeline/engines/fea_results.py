@@ -310,6 +310,12 @@ def results(workspace) -> dict | None:
     spent = TIMES.load(ws)
     if spent:
         extra["times"] = {**spent, "rows": TIMES.table_rows(spent)}
+    # NOTE-new5: what the mesh is made of and its size, in one plain line on the result panel - the size the same
+    # number the global-size row is judged on (fea_requirements.typical_size, measured on the delivered mesh)
+    order = int(q.get("element_order") or 2)
+    extra["element_words"] = "4-node tets" if order == 1 else "10-node tets"
+    if float(fea.get("typical_size_mm") or 0) > 0:
+        extra["typical_size_mm"] = float(fea["typical_size_mm"])
     return {**extra,
         "title": "FEA mesh",
         "summary": (f"{cells:,} quadratic tetrahedra (10-node), a solid mesh"

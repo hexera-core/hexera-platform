@@ -687,7 +687,8 @@ async def read_requirements(ws: Path, state, *, job_id: str, run=None, publish=N
         from meshpipeline.contracts.user_notes import record_remark
         record_remark(ws, MR.NO_LIMIT_WORDS, by=MR.STRICTNESS_REMARK)
     if read.get("status") == "none" and read.get("standard_not_applied"):
-        # STD-5: a saved standard written for flow meshes, applied in nothing here: told, the run as with no standard
+        # STD-5: a saved standard written for other meshes (flow; shell on a solid run, solid on a shell run),
+        # applied in nothing here: told, the run as with no standard
         MS.told_not_applied(ws, str(read["standard_not_applied"]))
         if say and publish is not None:
             from meshpipeline.contracts import narration as _N
@@ -741,7 +742,9 @@ def requirements_section(read: dict, state) -> dict:
     # mesh, the unit) is never told or counted as not applied
     sec = NA.apply(sec, MR.notes_text(state or {}), NA.facts_of(state))
     # NOTE-xx: the count the chat said is the one the result judges (and the one element_target plans with)
-    return MR.with_typed_count(sec, state, cells=False) or sec
+    sec = MR.with_typed_count(sec, state, cells=False) or sec
+    # NOTE-new1: the kind of mesh built, so an ask it never takes is said "Not for this mesh", never as applied
+    return {**sec, MR.HERE_KEY: mesh_as_of(state)} if sec.get("status") not in (None, "none") else sec
 
 
 async def say_requirements(sec: dict, publish, *, told: tuple[str, ...] = ()) -> None:
@@ -3338,6 +3341,11 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             # solid-mesh controls", round 4, L1)
             from meshpipeline.contracts.user_notes import drop_remark as _drop_ai
             _drop_ai(ws, by="fea_ai")
+            # SHMESH-new1: the shell's design as built (made in the shell's own process, so cited here), for the
+            # design receipt: its size, elements across a face, rings round holes, the element, the wall
+            _cite(job_id, [{"stage": "fea_plan", "decided": str(d.get("decided")), "value": d.get("value"),
+                            "rule": str(d.get("rule") or "SHMESH-new1"), "words": str(d.get("words") or "")}
+                           for d in shelled.get("design") or [] if isinstance(d, dict) and d.get("words")])
             counted = count_words(shelled.get("target"))
             if counted:
                 from meshpipeline.contracts.user_notes import record_remark
