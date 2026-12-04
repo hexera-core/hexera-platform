@@ -318,6 +318,36 @@ def test_stage_picks_resolve_to_the_parts_faces_by_number_or_by_what_they_are(tm
     assert held == [] and loaded == [end1] and note == "1 face matched both a held and a loaded mark and was used as neither"
 
 
+def test_a_pick_on_a_part_of_several_solids_is_its_own_face_by_name_when_another_fits_too():
+    # a part of several solids names its faces Part_k_Face_j (cad/fea_assembly): the pick's own face is tried by that
+    # name first, as a Face_N one is - so the two faces of a thin plate, which both fit the signature, never drop it
+    pytest.importorskip("OCP")
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+    from OCP.TopoDS import TopoDS_Compound
+
+    from meshpipeline.cad.fea_assembly import global_face_names
+    from meshpipeline.cad.simplify.simplify import resolve_picks
+    comp, b = TopoDS_Compound(), BRep_Builder()
+    b.MakeCompound(comp)
+    b.Add(comp, BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 100.0, 100.0, 0.2).Shape())
+    b.Add(comp, BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 50), 100.0, 100.0, 0.2).Shape())
+    names = global_face_names(comp)
+    sigs = [sig for sig, _ in V.face_sigs(comp)]
+    # the two big faces of the second plate: same area, centroids 0.2 mm apart - both fit the one signature
+    big = [k for k, t in enumerate(sigs, 1) if abs(t.area - 1e4) < 1 and t.centroid[2] > 25]
+    assert len(big) == 2 and all(names[k - 1].startswith("Part_2_Face_") for k in big)
+    s = 1e-3
+    import math
+    bb = V.bbox_of(comp)
+    picks = {"diag_m": s * math.dist(bb[:3], bb[3:]), "loaded": [], "held": [
+        {"id": names[k - 1], "sig": {"area_m2": sigs[k - 1].area * s * s,
+                                     "centroid_m": [v * s for v in sigs[k - 1].centroid]}} for k in big]}
+    held, loaded, note = resolve_picks(comp, picks)
+    assert held == big and note == ""
+
+
 def test_stage_picks_put_the_check_under_the_customers_load(tmp_path):
     src = _write_plate(tmp_path / "part.step")
     boxes = _faces_of(src)

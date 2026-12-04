@@ -2879,6 +2879,11 @@ map, gone 409. Ticked under the standard load: 24 fillets, 0.003%, the check 35.
 Kept, with reasons:
 - The branch's size (the split, above).
 
+Live, 42071587a (a missing choice is not asked): own load simplified - 24 fillets, "less than 0.001%", the check
+151.5 s; marks: stale 409, ok 200, back with their map, gone 409; unticked: succeeded, no simplification section;
+ticked under the standard load: 24 fillets, 0.003%, the check 36.4 s. Every ticked and unticked dispatch now carries
+the choice, so the not-asked path is the API-off one alone.
+
 ## 2026-12-06 - a seventy-eighth review: one shared output name fixed, one lost restore fixed, three kept
 
 | # | defect | fix |
@@ -2894,3 +2899,19 @@ Kept, with reasons:
 - That picking while marking does not wait for the stage to settle: dismissed before (marking exists only before the
   stage settles).
 - The branch's size (the split, above).
+
+## 2026-12-06 - a seventy-ninth review: one mark dropped on parts of several solids fixed, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | resolve_picks tried a mark's own face first only for `Face_N` ids: a part of several solids names its faces `Part_k_Face_j` (cad/fea_assembly), so its marks always went to the whole-part search, which drops a mark two faces fit (the two sides of a thin plate) - the customer's load replaced by the standard one | a `Part_k_Face_j` id is its face by the face map's own naming (global_face_names, in the MapShapes order both sides number by), tried first as `Face_N` is. Test: two thin plates in one compound, a mark on each big face of the second, both fitting one signature - each resolves to its own face (fails on the old code). Only marked runs reach it, so no rescreen (the corpus runs the standard load) |
+
+Kept, with reasons:
+- Picking while marking does not wait for the stage to settle: dismissed before (marking exists only before the
+  stage settles; a pick is a hit on the skin drawn, resolved against the bound session's face map).
+- A timed-out attempt's scratch file stays in the job's workspace, and a promotion refused leaves
+  `<stem>-simplified.step`: the worker's own disk sweep removes a finished job's workspace
+  (application/maintenance/worker_disk.py), and an abandoned thread may still be writing the file.
+- A repair choice changed in chat after the tick is not read at approval: the run's graph routes past
+  simplification on that goal and the card says it was not used; the cost is the run-start reads (a few seconds
+  only on a failing store).

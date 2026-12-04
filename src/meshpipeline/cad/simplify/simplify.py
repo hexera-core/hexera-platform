@@ -279,15 +279,33 @@ def resolve_picks(shape, picks: Mapping) -> tuple[list[int], list[int], str]:
         return (abs(area - s * s * t.area) <= PICK_AREA_TOL * area
                 and math.dist(c, tuple(s * v for v in t.centroid)) <= PICK_CENTROID_TOL * diag_m)
 
+    names: dict[str, int] | None = None
+
+    def named() -> dict[str, int]:
+        # Part_k_Face_j -> its 1-based face, read once and only when a pick is named so ({} when it cannot be read)
+        nonlocal names
+        if names is None:
+            try:
+                from meshpipeline.cad.fea_assembly import global_face_names
+                got = global_face_names(shape)
+                names = {n: k for k, n in enumerate(got, start=1)} if len(got) == len(sigs) else {}
+            except Exception:  # noqa: BLE001 - the whole-part search still finds a face that is the only fit
+                names = {}
+        return names
+
     def one(p) -> int | None:
         try:
             sig = p["sig"]
             area, c = float(sig["area_m2"]), tuple(float(v) for v in sig["centroid_m"])
         except (KeyError, TypeError, ValueError):
             return None
-        m = re.fullmatch(r"Face_(\d+)", str(p.get("id") or ""))
-        if m and 1 <= int(m.group(1)) <= len(sigs) and fits(int(m.group(1)) - 1, area, c):
-            return int(m.group(1))
+        pid = str(p.get("id") or "")
+        m = re.fullmatch(r"Face_(\d+)", pid)
+        # its own face first: Face_N, or a part of several solids' Part_k_Face_j (the face map's name for it, in the
+        # one face order both sides number by - TopExp.MapShapes)
+        own = int(m.group(1)) if m else named().get(pid, 0)
+        if 1 <= own <= len(sigs) and fits(own - 1, area, c):
+            return own
         hits = [k + 1 for k in range(len(sigs)) if fits(k, area, c)]
         return hits[0] if len(hits) == 1 else None
 
