@@ -317,6 +317,22 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
         rec.setdefault("clock_cuts", []).append("the wall's clean-up")
     t = step("gate", t)
     ck = grec["checks"]
+    if (not ck["passes"] and int(ck.get("crossing_triangles") or 0) and not ck["open_edges"] and not ck["shared_edges"]
+            and not ck.get("inward_pieces") and not ck.get("nested_pieces")):
+        # WALL-tmp5: the wall crosses itself at a few places - mended there (held on the skin it was remeshed from),
+        # the rest untouched, said
+        from meshpipeline.cad.alpha_wrap import mend as MD
+        keep_now = np.unique(WF[WL == FC.CAP]) if fl is not None and WL is not None else None
+        Wm, mrec = MD.hold_crossings(W, WF, Vp, WsF, keep=keep_now)
+        Wm = float32_round(Wm)
+        ckm = G.checks(Wm, WF, several=True)
+        mrec["passes"] = bool(ckm["passes"])
+        rec["mend"] = mrec
+        if ckm["passes"]:
+            W, ck = Wm, ckm
+            grec["checks"] = ckm
+            rec["mend"]["words"] = MD.words(mrec)
+        t = step("mend", t)
     if not ck["passes"]:
         feats = rec.get("features") or {}
         if int(ck.get("crossing_triangles") or 0) and int(feats.get("edge_points") or 0) and "dropped" not in feats:

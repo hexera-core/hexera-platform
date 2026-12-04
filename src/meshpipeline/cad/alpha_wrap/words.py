@@ -75,6 +75,10 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
         said = gap_words(rec.get("gap") or {})
         if said:
             parts.append(said)
+    mend = rec.get("mend")
+    if isinstance(mend, Mapping) and mend.get("words"):
+        # WALL-tmp5: where the wall would have crossed itself, mended there only
+        parts.append(str(mend["words"]))
     behind = float((rec.get("wetted") or {}).get("behind_sealed_share") or 0.0)
     if behind >= 0.001:
         parts.append(f"{100.0 * behind:.2g}% of your file's outside surface lies behind such sealed openings and is "

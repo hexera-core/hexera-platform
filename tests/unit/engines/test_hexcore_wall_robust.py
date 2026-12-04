@@ -404,3 +404,71 @@ def test_the_finer_gap_wrap_is_not_started_past_its_plan_or_on_a_spent_share(tmp
     monkeypatch.setattr(WR, "run_alphawrap", lambda *a, **k: {"ok": False, "why": "x"})
     out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, held, seconds=100.0, timeout=600.0, soup=(V, F))
     assert out.record["gap"]["stopped"] == "failed"
+
+
+# ------------------------------------------------- WALL-tmp4: route P fits the machine by its fill, then fewer layers ----
+def _p_case(monkeypatch, tmp_path, *, tris: int, room_gb: float, hexcore: bool):
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    monkeypatch.setattr(BM, "_wall_triangles", lambda ws: tris)
+    monkeypatch.setattr(BM, "_memory_room", lambda: room_gb * 1e9)
+    monkeypatch.setattr(BM, "HEXCORE", [hexcore])
+    return BM
+
+
+def test_route_p_with_the_cube_fill_is_priced_by_its_band_not_the_plan(tmp_path, monkeypatch):
+    # lab sweep b001_002: a 955,968-triangle wrapped wall, 1 layer, a plan of 15.9 M cells, 18.4 GB to spare
+    BM = _p_case(monkeypatch, tmp_path, tris=955_968, room_gb=18.38, hexcore=True)
+    spec = {"layers": 1, "estimated_cells": 15_916_867}
+    rec: dict = {}
+    assert BM._p_fits(tmp_path, spec, rec) and "memory_fit" not in rec and spec["layers"] == 1
+    assert rec["p_fill_cells_estimate"] == int(3.0 * 955_968) and rec["p_memory_estimate_gb"] < 6.0
+    # the same wall filled with tetrahedra everywhere keeps the plan's count: refused, in plain words, as before
+    BM = _p_case(monkeypatch, tmp_path, tris=955_968, room_gb=18.38, hexcore=False)
+    rec = {}
+    assert not BM._p_fits(tmp_path, {"layers": 1, "estimated_cells": 15_916_867}, rec)
+    assert "20.8 GB" in rec["why"] and "18.4 GB to spare" in rec["why"]
+
+
+def test_route_p_builds_the_most_layers_that_fit_and_says_so(tmp_path, monkeypatch):
+    # 1 M wall triangles, 10 layers asked, 8 GB to spare: 0.6 GB + 1.2 KB x (1 M x n + 3 M) fits n = 3
+    BM = _p_case(monkeypatch, tmp_path, tris=1_000_000, room_gb=8.0, hexcore=True)
+    spec = {"layers": 10, "estimated_cells": 30_000_000}
+    rec: dict = {}
+    assert BM._p_fits(tmp_path, spec, rec)
+    fit = rec["memory_fit"]
+    assert fit["rule"] == "WALL-tmp4" and fit["layers_asked"] == 10 and fit["layers_used"] == 3 and spec["layers"] == 3
+    assert fit["need_gb_used"] <= fit["room_gb"] < fit["need_gb"]
+    assert BM.memory_words(fit) == ("10 wall layers were planned; this machine's memory holds 3 on this wall, so 3 "
+                                    "were built.")
+    # not even one layer fits: the route is given up, said (the run goes on to the next route)
+    BM = _p_case(monkeypatch, tmp_path, tris=10_000_000, room_gb=8.0, hexcore=True)
+    rec = {}
+    assert not BM._p_fits(tmp_path, {"layers": 3, "estimated_cells": 0}, rec) and "skipped here" in rec["why"]
+
+
+# ------------------------------------------------- WALL-tmp5: a wall that crosses itself is mended where it crosses ----
+def _plate_folded(*points):
+    """A thin plate 10 x 10 x 0.4 mm (the skin) and a copy (the wall) with top points pushed through the bottom."""
+    Vs, Fs = _box(n=8, size=10.0)
+    Vs[:, 2] *= 0.04
+    W = Vs.copy()
+    for (x, y), p in points:
+        i = np.flatnonzero((np.abs(Vs[:, 2] - 0.4) < 1e-9) & (np.abs(Vs[:, 0] - x) < 1e-9) & (np.abs(Vs[:, 1] - y) < 1e-9))
+        W[i[0]] = p
+    return Vs, Fs, W
+
+
+def test_a_wall_crossing_itself_at_two_places_is_mended_there_only_and_said():
+    from meshpipeline.cad.alpha_wrap import mend as MD
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
+    Vs, Fs, W = _plate_folded(((7.5, 7.5), [7.81, 7.33, -0.2]), ((2.5, 2.5), [2.71, 2.36, -0.2]))
+    assert len(wall_crossings(W, Fs)) > 0
+    Wm, rec = MD.hold_crossings(W, Fs, Vs, Fs)
+    assert rec["rule"] == "WALL-tmp5" and rec["crossing_after"] == 0 and len(wall_crossings(Wm, Fs)) == 0
+    assert rec["places"] == 2 and rec["moved_points"] >= 2
+    far = np.linalg.norm(Vs[:, :2] - [1.25, 8.75], axis=1) < 1.0     # a corner far from both folds: not touched
+    assert np.array_equal(Wm[far], W[far])
+    assert MD.words(rec).startswith("At 2 small places the wall would have crossed itself")
+    # a wall that does not cross is left as it is
+    Wn, rn = MD.hold_crossings(Vs, Fs, Vs, Fs)
+    assert rn["crossing_after"] == 0 and np.array_equal(Wn, Vs) and MD.words(rn) == ""

@@ -1182,22 +1182,62 @@ def _memory_room() -> float | None:
     return MEMORY_GUARD_SHARE * got[1] - got[0]
 
 
+#: WALL-tmp4, ROUTE P FITS THE MACHINE BY THE FILL IT MAKES, THEN BY FEWER LAYERS: with the cube fill route P writes
+#: the layers and the band of tetrahedra round them (the cubes are joined after it), and the band measured 1.9-2.5
+#: cells per wall triangle on five wrapped walls (lab sweep, 4 Dec: 0.52-0.98 M triangles, 1.15-2.49 M band cells) -
+#: while the plan counts a fill of tetrahedra everywhere (4.1-10.1 M planned against 1.5-3.5 M built). So the fill is
+#: taken as the smaller of the plan and P_BAND_PER_TRIANGLE x the wall; and when even that does not fit, the stack is
+#: built with fewer layers - the most that fit - and said, never the whole route given up while one layer fits
+#: (lab sweep: three parts refused at 20.8-29.1 GB on an 18.4 GB slot, a 1.0 M-triangle wall)
+RULE_MEM = "WALL-tmp4"
+P_BAND_PER_TRIANGLE = 3.0
+
+
+def p_fill_cells(spec: dict, tris: int) -> float:
+    """WALL-tmp4: the cells route P's fill is expected to write besides the layers: the plan's, or with the cube fill
+    the band round the layers (P_BAND_PER_TRIANGLE a wall triangle) when that is fewer."""
+    plan = max(float(spec.get("estimated_cells") or 0.0), 0.0)
+    if HEXCORE[0]:
+        band = P_BAND_PER_TRIANGLE * float(tris)
+        return min(plan, band) if plan > 0 else band
+    return plan
+
+
+def memory_words(fit: dict) -> str:
+    """WALL-tmp4: the layers built for the machine's memory, in plain words."""
+    if not isinstance(fit, dict) or not fit.get("layers_used"):
+        return ""
+    return (f"{int(fit['layers_asked'])} wall layers were planned; this machine's memory holds "
+            f"{int(fit['layers_used'])} on this wall, so {int(fit['layers_used'])} were built.")
+
+
 def _p_fits(ws: Path, spec: dict, rec: dict) -> bool:
-    """Whether route P's memory (p_memory_estimate) fits what this machine has to spare. Where it does not, the route
-    is skipped with the reason in plain words."""
+    """Whether route P's memory (p_memory_estimate on p_fill_cells) fits what this machine has to spare; when it does
+    not, the most layers that fit (WALL-tmp4: spec["layers"] lowered for this route, recorded as rec["memory_fit"] and
+    said with the delivered mesh). False - the reason in plain words - only when not even one layer fits."""
     try:
         tris = _wall_triangles(ws)
     except OSError:
         return True
     layers = int(spec.get("layers") or 0)
-    need, cells = p_memory_estimate(tris, layers, float(spec.get("estimated_cells") or 0))
+    fill = p_fill_cells(spec, tris)
+    need, cells = p_memory_estimate(tris, layers, fill)
     rec["p_memory_estimate_gb"] = round(need / 1e9, 2)
+    rec["p_fill_cells_estimate"] = int(fill)
     room = _memory_room()
     if room is None:
         return True
     rec["p_memory_room_gb"] = round(room / 1e9, 2)
     if need <= room:
         return True
+    for n in range(layers - 1, 0, -1):
+        need_n, _cells_n = p_memory_estimate(tris, n, fill)
+        if need_n <= room:
+            fit = {"rule": RULE_MEM, "layers_asked": layers, "layers_used": n, "need_gb": round(need / 1e9, 2),
+                   "need_gb_used": round(need_n / 1e9, 2), "room_gb": round(room / 1e9, 2), "wall_triangles": tris}
+            spec["layers"] = n
+            rec["memory_fit"] = fit
+            return True
     rec["why"] = (f"our own prism layers (route P) would need about {need / 1e9:.1f} GB on this wall ({tris:,} wall "
                   f"triangles, {layers} layers, about {cells / 1e6:.1f} million cells) and this machine has "
                   f"{max(room, 0.0) / 1e9:.1f} GB to spare, so route P is skipped here")

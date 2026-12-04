@@ -377,7 +377,7 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
                                           "wall_slot_thinned_share", "wall_slot_bare_share", "slot_scale_min",
                                           "slot_first_layer_min_mm", "slot_gap_max_mm", "first_cells",
                                           "nodes_bare_asked", "plan_scale_min", "plan_scale_p50",
-                                          "filler_hxt_retries", "filler_crossings_not_the_stack")
+                                          "filler_hxt_retries", "filler_crossings_not_the_stack", "memory_fit")
                   if rec.get(k) is not None})
     pm = ws / "constant" / "polyMesh"
     if route in ("P", "P1"):
@@ -885,7 +885,14 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
             from meshpipeline.engines.bodyfit.box_patches import split_far_patch
             record["box"] = split_far_patch(ws / "constant" / "polyMesh", spec)
         t = time.monotonic()
-        q.update(_census(ws, [spec["wall_name"]], int(spec.get("layers") or 0), spec.get("first_m")))
+        # WALL-tmp4: route P built fewer layers for the machine's memory - counted against what was built, and said
+        got = chosen.get("memory_fit") if isinstance(chosen, dict) else None
+        mfit: dict | None = got if isinstance(got, dict) else None
+        n_built = int(mfit["layers_used"]) if mfit is not None else int(spec.get("layers") or 0)
+        if mfit is not None:
+            from meshpipeline.engines.bodyfit.bodyfit_mesh import memory_words
+            record["pick"]["memory_words"] = memory_words(mfit)
+        q.update(_census(ws, [spec["wall_name"]], n_built, spec.get("first_m")))
         # CFDREQ-908: what the mesh is made of, by cell kind
         from meshpipeline.engines import cell_census as CC
         q["cell_census"] = CC.census(q)

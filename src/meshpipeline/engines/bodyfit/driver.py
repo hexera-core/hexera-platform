@@ -520,6 +520,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         if pick.get("y_plus_words"):
             # LAD-cfd-tmp11: where the wall-function layer's y+ lands, by wall area, with the advice
             lines.append(str(pick["y_plus_words"]))
+        if pick.get("memory_words"):
+            # WALL-tmp4: fewer wall layers were built so the machine's memory holds them
+            lines.append(str(pick["memory_words"]))
         refit =(rec.get("surface") or {}).get("wall_refit_words")
         if refit:
             lines.append(str(refit)[0].upper() + str(refit)[1:] + ".")
