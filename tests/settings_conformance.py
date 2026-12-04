@@ -142,10 +142,24 @@ SOLID: tuple[Case, ...] = (
     _c("solid.through", "solid", "elements through the thickness", "3 elements through the thickness",
        reading(controls=[control("wall_elements", "3 elements through the thickness", value=3)]),
        records=(("controls.wall_elements.value", 3),), measure="through_wall"),
-    # owned elsewhere: measured, reported, never fixed here
+    # three asks at once (a real run, 3 Dec): each held to its own number and each number said
+    _c("solid.combo", "solid", "size, linear tets and a longest edge together",
+       "2 mm elements, linear tets, nothing bigger than 3 mm",
+       reading(sizes=[size("global", 2, "mm", "2 mm elements"), size("max_edge", 3, "mm", "nothing bigger than 3 mm")],
+               element_kind=[kind("linear", "linear tets")]),
+       records=(("sizes.global_mm", 2.0), ("sizes.max_edge_mm", 3.0), ("kind.order", "linear")), measure="combo",
+       saved=False),
+    # owned elsewhere: measured, reported, never fixed here. A count is met inside COUNT_BAND of it (the shell
+    # plan's own COUNT_SHARE, 25%); outside it the row must say not met, with the reason
     _c("solid.count", "solid", "element count target", "Around 300k elements",
        reading(counts=[{"what": "target", "value": 300000, "quote": "Around 300k elements"}]),
-       records=(("cells.target", 300000.0),), owned="elsewhere", measure="count", tol=0.5, saved=False),
+       records=(("cells.target", 300000.0),), owned="elsewhere", measure="count", tol=0.25, saved=False),
+    _c("solid.count_holes", "solid", "a count with finer holes and edges",
+       "I want the mesh fine around all the holes and edges, about 200k elements",
+       reading(counts=[{"what": "target", "value": 200000, "quote": "about 200k elements"}],
+               local=[local("all the holes and edges", "finer", 0, "none",
+                            "I want the mesh fine around all the holes and edges")]),
+       records=(("cells.target", 200000.0),), owned="elsewhere", measure="count", tol=0.25, saved=False),
     _c("solid.finer_holes", "solid", "finer at the holes (words)", "Finer at the holes",
        reading(local=[local("the holes", "finer", 0, "none", "Finer at the holes")]),
        records=(("local.0.what", "finer"),), owned="elsewhere", measure="told_only", saved=False),
@@ -210,9 +224,13 @@ SHELL: tuple[Case, ...] = (
     _c("shell.coarser", "shell", "coarser (whole mesh, no number)", "Make the whole mesh coarser",
        reading(other=[other("Make the whole mesh coarser")]),
        supported=False, measure="coarser_vs_base"),
+    # a size and quads together (a real run, 3 Dec): the size judged on the flats, the triangles counted in words
+    _c("shell.quads5", "shell", "a size and quads together", "5 mm quads",
+       reading(sizes=[size("global", 5, "mm", "5 mm quads")], element_kind=[kind("quads_only", "5 mm quads")]),
+       records=(("sizes.global_mm", 5.0), ("kind.shell", "quads")), measure="median_flat", tol=0.35, saved=False),
     _c("shell.count", "shell", "element count target", "About 5000 elements",
        reading(counts=[{"what": "target", "value": 5000, "quote": "About 5000 elements"}]),
-       records=(("cells.target", 5000.0),), owned="elsewhere", measure="count", tol=0.5, saved=False),
+       records=(("cells.target", 5000.0),), owned="elsewhere", measure="count", tol=0.25, saved=False),
 )
 
 # #
