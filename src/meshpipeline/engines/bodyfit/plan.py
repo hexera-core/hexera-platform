@@ -660,7 +660,10 @@ def not_closed_words(loose_faces: int, open_edges: int, *, user_named: bool) -> 
 
 
 def plan_words(plan: Mapping) -> str:
-    return (f"Hex core plan: wall cells {_mm(plan['wall_m'])} ({plan.get('wall_why')}), growing into the air "
+    # LAD-cfd-tmp3: "Hex core plan" only when the cubes are chosen for this plan (hexcore.choose); else what it builds
+    from meshpipeline.engines import cell_census as CC
+    from meshpipeline.engines.bodyfit import hexcore as HX
+    return (f"{CC.plan_lead(HX.choose(plan)[0])}: wall cells {_mm(plan['wall_m'])} ({plan.get('wall_why')}), growing into the air "
             f"to {_mm(plan['far_m'])}; {plan.get('layer_words')}; about {_cells(plan['estimated_cells'])} cells")
 
 

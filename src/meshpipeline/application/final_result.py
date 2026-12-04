@@ -770,10 +770,9 @@ def _engine_line(fr: FinalResult) -> str:
     size = fr.mesh_size or {}
     cen = size.get("cell_census")
     if size.get("cell_census_layered") is True and isinstance(cen, Mapping) and cen:
+        # LAD-cfd-tmp3: the name only when the mesh has a cube core; otherwise what it is (cell_census.engine_words)
         from meshpipeline.engines import cell_census as CC
-        if not CC.has_cubes(cen):
-            return f"Engine: {name} (this mesh has {'no' if CC.pct(cen, 'hexahedra') <= 0 else 'few'} cubes: " \
-                   "wall-layer prisms and tetrahedra)"
+        return f"Engine: {CC.engine_words(name, cen, layered=True)}"
     return f"Engine: {name}"
 
 

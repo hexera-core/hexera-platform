@@ -78,13 +78,52 @@ def _result(engine: str, quality: dict | None):
 
 
 def test_the_engine_line_says_when_a_hex_core_mesh_has_no_cubes():
+    # LAD-cfd-tmp3: a layered mesh is called a hex core only when it has a cube core; otherwise by what it is
     fr, r = _result("bodyfit", WINDSOR_GROUNDED)
-    assert fr._engine_line(r) == "Engine: hex core (this mesh has no cubes: wall-layer prisms and tetrahedra)"
+    assert fr._engine_line(r) == "Engine: wall-layer prisms and tetrahedra (no cube core in this mesh)"
     fr, r = _result("bodyfit", CAR)
-    assert "few cubes" in fr._engine_line(r)
+    assert fr._engine_line(r) == "Engine: wall-layer prisms and tetrahedra (no cube core in this mesh)"
     fr, r = _result("bodyfit", SAENOTCH)
     assert fr._engine_line(r) == "Engine: hex core"
     fr, r = _result("snappy", WINDSOR_GROUNDED)
     assert fr._engine_line(r) == "Engine: snappyHexMesh"
     fr, r = _result("bodyfit", None)
     assert fr._engine_line(r) == "Engine: hex core"
+
+
+def test_the_cube_core_is_judged_on_the_cells_outside_the_layers():
+    # LAD-cfd-tmp3: prisms are the wall's triangles times the layers, so the core is the cubes' share of the rest
+    assert CC.FILL_CUBES_MIN == 25.0
+    assert CC.fill_cubes_pct(CC.census(SAENOTCH)) == pytest.approx(25.2, abs=0.1)
+    assert CC.fill_cubes_pct(CC.census(CAR)) == pytest.approx(20.1, abs=0.1)
+    assert CC.has_cube_core(CC.census(SAENOTCH)) and not CC.has_cube_core(CC.census(CAR))
+    assert not CC.has_cube_core(CC.census(WINDSOR_GROUNDED)) and CC.fill_cubes_pct({}) is None
+    # a mesh that is all prisms has no fill and so no core
+    assert not CC.has_cube_core(CC.census({"prisms": 10}))
+
+
+def test_the_engine_words_are_the_one_place_for_the_name():
+    assert CC.engine_words("hex core", CC.census(SAENOTCH), layered=True) == "hex core"
+    assert CC.engine_words("hex core", {}, layered=True) == "hex core"
+    assert CC.engine_words("snappy", CC.census(WINDSOR_GROUNDED), layered=False) == "snappy"
+    words = CC.engine_words("hex core", CC.census(WINDSOR_GROUNDED), layered=True)
+    assert "hex core" not in words and words.startswith(CC.NO_CORE_WORDS)
+
+
+def test_the_plan_card_says_hex_core_only_when_cubes_are_planned():
+    assert CC.plan_lead(True) == "Hex core plan"
+    assert CC.plan_lead(False) == "Plan, wall-layer prisms and tetrahedra"
+    assert CC.plan_lead(False, inside=True) == "Plan (inside), wall-layer prisms and tetrahedra"
+    # the external plan card follows the cube choice (LAD-cfd-24): cells that barely grow get no cubes
+    grows = {"wall_m": 0.001, "far_m": 0.064}
+    flat = {"wall_m": 0.001, "far_m": 0.001}
+    assert CC.plan_lead(HX.choose(grows)[0]) == "Hex core plan"
+    assert CC.plan_lead(HX.choose(flat)[0]).startswith("Plan, ")
+
+
+def test_the_internal_plan_card_is_never_called_a_hex_core():
+    from meshpipeline.engines.bodyfit import internal_plan as IP
+    words = IP.plan_words({"cells_across": 13, "h_narrow_m": 0.001, "h_max_m": 0.004, "layer_words": "5 layers",
+                           "estimated_cells": 100_000})
+    assert words.startswith("Plan (inside), wall-layer prisms and tetrahedra: about 13 cells across")
+    assert "Hex core" not in words
