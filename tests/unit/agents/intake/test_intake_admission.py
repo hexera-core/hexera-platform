@@ -292,7 +292,7 @@ def test_after_a_refusal_the_model_may_not_switch_engines_for_the_user():
                       "aircraft as that single wall patch and keep the farfield?"),
     ])
     assert ncalls == 2
-    assert "Not allowed" in _SEEN[-1]["content"] and "cfMesh" in _SEEN[-1]["content"]
+    assert "Not allowed" in _SEEN[-1]["content"] and "second cube mesh" in _SEEN[-1]["content"]
     gate = out["intake_gate"]
     assert gate["selection"]["engine"] == "snappy" and gate["selection"]["state"] == es.CONFIRMED
     reply = out["messages"][-1]["content"]

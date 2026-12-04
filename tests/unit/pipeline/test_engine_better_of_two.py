@@ -61,13 +61,13 @@ def test_a_concerns_mesh_missing_by_less_is_kept_over_the_other_engines(tmp_path
     assert best["engine"] == "snappy"
     choice = RP.engine_choice(state)
     assert choice["best"]["engine"] == "snappy" and choice["rule"] == RP.ENGINE_BETTER_OF_TWO
-    assert "cfMesh mesh of attempt 2 was not chosen" in choice["line"] and "75.1 against 70" in choice["line"]
+    assert "mesh of attempt 2 (second cube mesh) was not chosen" in choice["line"] and "75.1 against 70" in choice["line"]
 
 
 def test_a_passing_mesh_beats_a_concerns_one_whichever_engine(tmp_path):
     state = _state(tmp_path, cfmesh_q={"layer_coverage_pct": 99.9, "max_non_ortho": 60.0})
     assert RP.deliverable_sound(state)["engine"] == "cfmesh"
-    assert "snappyHexMesh mesh of attempt 1 was not chosen" in RP.engine_choice(state)["line"]
+    assert "mesh of attempt 1 (cube mesh) was not chosen" in RP.engine_choice(state)["line"]
 
 
 def test_fewer_missed_rows_wins_and_a_tie_keeps_the_first_mesh(tmp_path):
@@ -108,7 +108,7 @@ def test_one_engine_the_earlier_mesh_is_delivered_when_it_measures_better(tmp_pa
     assert RP.better_earlier_sound(state)["attempt"] == 1
     choice = RP.attempt_choice(state)
     assert choice["rule"] == RP.SAME_ENGINE_BY_VERDICT == "LAD-cfd-3"
-    assert "mesh of attempt 2 was not chosen" in choice["line"] and "10 against 80" in choice["line"]
+    assert "mesh of attempt 2 (cube mesh) was not chosen" in choice["line"] and "10 against 80" in choice["line"]
     assert G.route_after_executor(state) == "node_deliver_sound"
 
 

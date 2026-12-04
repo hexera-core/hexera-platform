@@ -208,7 +208,7 @@ def test_the_refusal_states_the_engines_own_limit_in_plain_words():
         engine="gmsh", purpose=_PURPOSE_OF["structural"], geometry_form="surface"))
         if x.code == "geometry_form_unsupported"][0]
     assert r.phase == "declared" and r.field == "geometry"
-    assert r.message == ("Gmsh cannot mesh a structural (FEA) part from a surface mesh (STL or a "
+    assert r.message == ("Tetrahedral or shell mesh cannot mesh a structural (FEA) part from a surface mesh (STL or a "
                          "similar triangle file): for a structural (FEA) part it needs a CAD solid "
                          "(STEP or IGES).")
     assert "crash" not in r.message.lower()
@@ -363,7 +363,7 @@ def test_the_intake_preview_refuses_exactly_what_the_engine_cannot_take(engine, 
         return
     assert r["verdict"] == "impossible"
     assert "geometry_form_unsupported" in r["blocking_rule_codes"]
-    assert r["capability_reason"].startswith(f"{engine_label(engine)} cannot mesh")
+    assert r["capability_reason"].startswith(f"{engine_label(engine, start=True)} cannot mesh")
     if not cap.engines_for(flow, form):
         # NO engine can: the way on is the file, said without naming any other engine
         assert "STEP or IGES" in r["safe_user_message"]
@@ -383,14 +383,14 @@ def test_a_comparison_lists_the_engines_that_cannot_take_the_file_as_needing_ano
     surf = recommend_compatible_engines("internal_cfd", "fluid-domain", "3D",
                                         patches=list(_PATCHES["internal"]), authorized=True,
                                         geometry_form="surface")
-    assert {"cfMesh", "snappyHexMesh"} <= set(surf["compatible_engines"])
+    assert {"second cube mesh", "cube mesh"} <= set(surf["compatible_engines"])
     assert not set(surf.get("needs_other_input") or []) & set(_SURFACE_TAKERS)
     cad_recs = recommend_compatible_engines("internal_cfd", "fluid-domain", "3D",
                                             patches=list(_PATCHES["internal"]), authorized=True,
                                             geometry_form="cad")
     verdicts = {c["engine"]: c["verdict"] for c in cad_recs["candidates"]}
     # from a CAD solid they can (VMTK's own wall-layer question is still to ask: incomplete)
-    assert verdicts["snappyHexMesh"] == "supported" and verdicts["VMTK"] != "impossible"
+    assert verdicts["cube mesh"] == "supported" and verdicts["tube mesh"] != "impossible"
 
 
 def _intake(form: str, declared=("internal_cfd", "fluid-domain")):
@@ -491,7 +491,7 @@ def test_a_refused_by_design_run_says_why_builds_nothing_and_gives_the_way_on(
         run_nodes, tmp_path, engine, flow, form):
     ga, ex = run_nodes
     st, text, rec = _refused_run(ga, ex, tmp_path, engine, flow, form)
-    label = engine_label(engine)
+    label = engine_label(engine, start=True)
     assert st["executor_failed_gate"] == "geometry"
     assert st["executor_failure_cause"] == "geometry_rejected"
     assert f"{label} cannot mesh {cap.flow_words(flow)} from a surface mesh" in text

@@ -109,7 +109,7 @@ def test_a_flow_named_after_the_fea_stage_leaves_the_fea_path_and_a_load_does_no
 ])
 def test_a_new_analysis_chooses_the_engine_again(stored):
     # snappyHexMesh was chosen by the application for the flow; the user asks for a stress analysis and names no
-    # engine. Before: "Not changed: snappyHexMesh is the selected engine", and the user was stuck
+    # engine. Before: "Not changed: cube mesh is the selected engine", and the user was stuck
     out, seen = _run_with_gate([CFD_STAGE, {"role": "user", "content": STRESS}], _auto("snappy", **stored), [
         _resp([_tool_call("propose_engine_selection", json.dumps({"engine": "gmsh"}))]),
         _resp(content="Gmsh will mesh the part for the stress analysis."),
@@ -141,7 +141,7 @@ def test_the_models_second_thoughts_on_the_same_case_change_nothing():
         _resp([_tool_call("propose_engine_selection", json.dumps({"engine": "cfmesh"}))]),
         _resp(content="Five layers it is."),
     ])
-    assert "Not changed: snappyHexMesh is the selected engine" in seen[-1]["content"], seen[-1]["content"]
+    assert "Not changed: cube mesh is the selected engine" in seen[-1]["content"], seen[-1]["content"]
     assert out["intake_gate"]["selection"]["engine"] == "snappy"
 
 
@@ -165,8 +165,8 @@ def test_an_engine_the_user_typed_that_cannot_do_the_new_analysis_is_said_plainl
         _resp(content="cfMesh cannot mesh the part for a stress analysis, so Gmsh is used."),
     ])
     said = seen[-1]["content"]
-    assert "cfMesh, the engine the user chose earlier, cannot mesh this part for" in said, said
-    assert "Gmsh is used. Tell the user that in one plain sentence." in said, said
+    assert "second cube mesh, the engine the user chose earlier, cannot mesh this part for" in said, said
+    assert "tetrahedral or shell mesh is used. Tell the user that in one plain sentence." in said, said
     assert out["intake_gate"]["selection"]["engine"] == "gmsh"
     # ...and when the model proposes the user's own engine again, the one that can is used all the same
     out, seen = _run_with_gate(convo, _auto("cfmesh", via=es.VIA_CONVERSATION), [

@@ -285,6 +285,12 @@ def _why_not_last(state: Mapping) -> str:
     return f"attempt {last} measured worse"
 
 
+def _engine_words(engine: str) -> str:
+    # WORD-tmp7: the engine as the user reads it, never its key ("attempt 2 (cfmesh)")
+    from meshpipeline.engines.registry import engine_label
+    return engine_label(str(engine or ""))
+
+
 def _account(state: Mapping, best: Candidate, pool: list[Candidate]) -> dict:
     """Which attempt is delivered, by which engine, why it beat the others, and what it is short
     of - the ladder record's `delivered_from` (engine_fallback.delivered_note says it)."""
@@ -292,7 +298,7 @@ def _account(state: Mapping, best: Candidate, pool: list[Candidate]) -> dict:
     others = [c for c in pool if c is not best]
     if others:
         runner = min(others, key=rank_key)
-        why = (f"it was chosen over attempt {runner.attempt} ({runner.engine}) because "
+        why = (f"it was chosen over attempt {runner.attempt} ({_engine_words(runner.engine)}) because "
                f"{why_chosen(best, runner)}")
         rule = rule_chosen(best, runner)
     else:

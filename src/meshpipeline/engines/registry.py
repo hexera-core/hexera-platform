@@ -75,7 +75,7 @@ def spec_or_default(name: str) -> EngineSpec:
 
 def engine_label(name: str, *, start: bool = False) -> str:
     """`start`: the name opens a sentence. A name in plain lower-case words ("hex core") takes a capital there
-    ("Hex core"); a product's own spelling ("snappyHexMesh", "cfMesh") is never changed."""
+    ("Hex core"); a name with capitals of its own is never changed."""
     from meshpipeline.contracts.display_names import display_name
     label = display_name("mesh_engine", name)
     first = label.split(" ", 1)[0]

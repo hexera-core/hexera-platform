@@ -181,7 +181,9 @@ def _rest(quote: str, spellings: list[str], covered: list[str]) -> list[str]:
 
 
 def _engine_spellings(engine: str) -> list[str]:
-    return [engine, _label(engine), _label(engine).replace(" ", "")]
+    # WORD-tmp7: the tool's own names too (aliases) - a note says "use snappyHexMesh", the label says "cube mesh"
+    from meshpipeline.agents.intake.vocabulary import engine_spellings
+    return list(dict.fromkeys([engine, _label(engine), _label(engine).replace(" ", ""), *engine_spellings(engine)]))
 
 
 def _only_engine(quote: str, asked: str, covered: list[str]) -> bool:

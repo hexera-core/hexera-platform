@@ -2658,7 +2658,7 @@ async def _separate_fluid(R, workspace: Path, state, source_path: str, *, job_id
 
 
 def _meshes_them(n: int) -> str:
-    """'Mesh it with <the engines declared to mesh n separate passages in one job>, which mesh
+    """'Mesh it with <the engines declared to mesh n separate passages in one job>, which take
     separate passages side by side, or ' - read from their declarations; 'Or ' when none does."""
     from meshpipeline.engines.capability import engine_words, engines_covering, ladder_order
     takers = engines_covering(ladder_order("internal"), "internal", n)
@@ -2666,7 +2666,7 @@ def _meshes_them(n: int) -> str:
         return "Or "
     names = [engine_words(e) for e in takers]
     joined = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
-    return (f"Mesh it with {joined}, which {'meshes' if len(names) == 1 else 'mesh'} separate "
+    return (f"Mesh it with {joined}, which {'takes' if len(names) == 1 else 'take'} separate "
             "passages side by side, or ")
 
 

@@ -209,9 +209,9 @@ async def test_only_the_executed_engine_is_named(monkeypatch):
     assert result["status"] == "succeeded"
     fr = rec.repo.final_result
     assert fr["engine"] == "cfmesh"
-    # the message names the engine as the user reads it ("Engine: cfMesh") and no other engine, by its
+    # the message names the engine as the user reads it ("Engine: Cube mesh (second method)") and no other engine, by its
     # name or its id
-    assert "Engine: Cube mesh (cfMesh)" in closing
+    assert "Engine: Cube mesh (second method)" in closing
     assert _engines_named(closing) == {"cfmesh"}
     # ...and the check bites: a second engine in the message is caught, by name or by id
     assert _engines_named(closing + " Engine: snappyHexMesh") == {"cfmesh", "snappy"}
@@ -222,13 +222,20 @@ def _engines_named(text: str) -> set[str]:
     """Every registered engine the text names, by its display name or its id (case ignored, whole words)."""
     import re
 
-    from meshpipeline.contracts.display_names import display_name
+    from meshpipeline.contracts.display_names import MESH_ENGINE_ALIASES, display_name, engine_builds
     from meshpipeline.engines.registry import engine_names
-
     low = text.lower()
-    return {key for key in engine_names()
-            if any(re.search(rf"(?<![\w-]){re.escape(s.lower())}(?![\w-])", low)
-                   for s in (key, display_name("mesh_engine", key)))}
+    # longest first, each used up: "cube mesh" inside "Cube mesh (second method)" is not another engine
+    spells = sorted(((s.lower(), key) for key in engine_names()
+                     for s in (key, display_name("mesh_engine", key), engine_builds(key),
+                               *MESH_ENGINE_ALIASES.get(key, ()))), key=lambda sk: -len(sk[0]))
+    found = set()
+    for s, key in spells:
+        pat = rf"(?<![\w-]){re.escape(s)}(?![\w-])"
+        if re.search(pat, low):
+            found.add(key)
+            low = re.sub(pat, " ", low)
+    return found
 
 
 # 6. a pre-composed message can NEVER override executor_success/verdict

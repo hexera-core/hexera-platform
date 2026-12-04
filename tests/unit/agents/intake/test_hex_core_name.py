@@ -41,15 +41,15 @@ def test_a_choice_in_any_of_its_names_is_a_choice_of_it():
 def test_the_name_the_user_reads():
     assert engine_label("bodyfit") == "hex core"
     assert engine_label("bodyfit", start=True) == "Hex core"
-    # a product's own spelling is never changed at a sentence start
-    assert engine_label("snappy", start=True) == "snappyHexMesh"
-    assert engine_label("cfmesh", start=True) == "cfMesh"
+    # WORD-tmp7: every engine reads as what it builds, never a tool's name
+    assert engine_label("snappy", start=True) == "Cube mesh"
+    assert engine_label("cfmesh", start=True) == "Second cube mesh"
     assert V.humanize("bodyfit stepped aside") == "hex core stepped aside"
 
 
 # WORD-tmp5: the result's and the run box's "Engine:" say what the engine builds (contracts/display_names.engine_builds)
 @pytest.mark.parametrize("engine, shown", [("bodyfit", "CAD-fitted mesh (wall layers + cube core)"),
-                                           ("snappy", "Cube mesh (snappyHexMesh)"), ("cfmesh", "Cube mesh (cfMesh)")])
+                                           ("snappy", "Cube mesh (snapped to the surface)"), ("cfmesh", "Cube mesh (second method)")])
 def test_the_delivered_message_names_the_engine_as_the_user_reads_it(engine, shown):
     from meshpipeline.application import final_result as fr
     base = fr.build_final_result(
@@ -64,7 +64,7 @@ def test_the_delivered_message_names_the_engine_as_the_user_reads_it(engine, sho
 def test_the_live_meshing_row_names_it_too():
     from meshpipeline import events
     assert events.meshing("builder", "bodyfit", 600).data["engine"] == "CAD-fitted mesh (wall layers + cube core)"
-    assert events.meshing("builder", "snappy", 600).data["engine"] == "Cube mesh (snappyHexMesh)"
+    assert events.meshing("builder", "snappy", 600).data["engine"] == "Cube mesh (snapped to the surface)"
 
 
 def test_every_engine_says_what_it_builds():

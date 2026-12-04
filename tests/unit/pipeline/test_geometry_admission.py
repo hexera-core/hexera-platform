@@ -139,7 +139,7 @@ def test_a_file_no_engine_takes_is_refused_by_design_before_anything_is_built(
     assert (facts["flow"], facts["form"], facts["engine"]) == ("structural", "surface", "gmsh")
     assert facts["able"] == [], "an engine that cannot take an STL was named as able to"
     assert out["geometry_unsuitable_reason"].startswith(
-        "Gmsh cannot mesh a structural (FEA) part from a surface mesh")
+        "Tetrahedral or shell mesh cannot mesh a structural (FEA) part from a surface mesh")
     assert "crash" not in out["geometry_unsuitable_reason"].lower()
 
 

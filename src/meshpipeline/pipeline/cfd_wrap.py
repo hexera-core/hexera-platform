@@ -236,7 +236,7 @@ def opening_note(state: Mapping, engine: str) -> str:
     """What the user reads as the rung starts."""
     from meshpipeline.pipeline import engine_fallback as lad
     names = [lad.engine_label(e) for e in _failed_engines(state)]
-    who = (f"{names[0]} could not" if len(names) == 1 else
+    who = (f"{names[0][:1].upper()}{names[0][1:]} could not" if len(names) == 1 else
            f"Neither {names[0]} nor {names[1]} could" if len(names) == 2 else
            f"None of {', '.join(names[:-1])} and {names[-1]} could") if names else "No engine could"
     failure = lad.classify(state)
@@ -405,10 +405,10 @@ def step_note(frm: str, to: str, reason: str) -> str:
     from meshpipeline.pipeline import engine_fallback as lad
     why = f" ({reason})" if reason else ""
     if to == DEGRADED_ENGINE:
-        return (f"{lad.engine_label(frm)} could not mesh the wrapped surface either{why}. Last step: "
-                f"{lad.engine_label(to)} fills the same wrapped surface with tetrahedra, without wall "
+        return (f"{lad.engine_label(frm, start=True)} could not mesh the wrapped surface either{why}. Last step: "
+                f"the {lad.engine_label(to)} fills the same wrapped surface with tetrahedra, without wall "
                 "layers - a degraded mesh, said as one beside it.")
-    return (f"{lad.engine_label(frm)} could not mesh the wrapped surface{why}. Trying "
+    return (f"{lad.engine_label(frm, start=True)} could not mesh the wrapped surface{why}. Trying "
             f"{lad.engine_label(to)} on the same wrapped surface.")
 
 

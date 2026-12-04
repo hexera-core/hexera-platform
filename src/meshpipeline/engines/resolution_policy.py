@@ -693,7 +693,7 @@ def choice_line(best: Mapping, sb: Mapping | None, other: Mapping, so: Mapping |
     """The one plain line on the result: the mesh not chosen, and why (CFDREQ-28)."""
     from meshpipeline.engines.registry import engine_label
     tie = sb is not None and so is not None and standing_order(sb, so) == 0
-    return (f"the {engine_label(str(other.get('engine') or ''))} mesh of attempt {other.get('attempt')} was not "
+    return (f"the mesh of attempt {other.get('attempt')} ({engine_label(str(other.get('engine') or ''))}) was not "
             f"chosen: {_missed_words(so)}, and this one "
             + ("measures the same and was built first" if tie else
                _missed_words(sb).replace("it ", "", 1)))

@@ -357,7 +357,7 @@ def test_a_confirm_call_with_an_invented_quote_after_a_plain_yes_is_accepted_as_
         _resp([_tc("confirm_engine_selection",
                    json.dumps({"user_agreed_verbatim": "Yes, select Gmsh."}))]),
         _resp(content="Gmsh it is. What is the flow through the duct?")])
-    assert "Confirmed: the user selected Gmsh" in _SEEN[-1]["content"]
+    assert "Confirmed: the user selected tetrahedral or shell mesh" in _SEEN[-1]["content"]
     assert "Not confirmed" not in _SEEN[-1]["content"]
     assert out["intake_gate"]["selection"]["state"] == es.CONFIRMED
     assert out["messages"][-1]["content"].startswith("Gmsh it is")

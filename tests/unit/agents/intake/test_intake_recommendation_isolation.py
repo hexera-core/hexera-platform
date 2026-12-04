@@ -112,9 +112,9 @@ def test_the_intent_gate_recognises_explicit_requests_and_fails_closed():
 
 def test_the_fixture_shapes_are_what_the_catalog_says():
     from meshpipeline.agents.intake.recommendation import recommend_compatible_engines as R
-    assert R(**_MANY, authorized=True)["compatible_engines"] == ["hex core", "cfMesh", "snappyHexMesh"]   # names, not keys
+    assert R(**_MANY, authorized=True)["compatible_engines"] == ["hex core", "second cube mesh", "cube mesh"]   # names, not keys
     one = R(**_EXACTLY_ONE, authorized=True)
-    assert one["compatible_engines"] == ["cfMesh"]
+    assert one["compatible_engines"] == ["second cube mesh"]
     # A rejected row survives only when the engine COULD do this purpose from other geometry.
     # An engine the catalog calls incapable of the purpose is not offered at all.
     assert sum(c["verdict"] == "impossible" for c in one["candidates"]) == 3
@@ -211,7 +211,7 @@ def test_same_turn_escalation_after_a_recommendation_is_refused():
 def test_a_sole_compatible_engine_is_still_not_selected():
     from meshpipeline.agents.intake.recommendation import recommend_compatible_engines as R
     one = R(**_EXACTLY_ONE, authorized=True)
-    assert one["compatible_engines"] == ["cfMesh"]
+    assert one["compatible_engines"] == ["second cube mesh"]
     assert one["authorizes_selection"] is False, "a sole candidate must not authorize selection"
     assert one["authorizes_submission"] is False
     state = _state()

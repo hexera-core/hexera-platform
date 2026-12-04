@@ -15,6 +15,12 @@ from meshpipeline.engines import notes_acted as NA
 ENGINES = [("snappy", "snappyHexMesh"), ("cfmesh", "cfMesh"), ("vmtk", "VMTK")]
 #: the three ways the reading can put the engine's sentence aside
 READINGS = ["not_applied", "not_mesh", "dropped"]
+
+
+def _n(engine: str, *, start: bool = False) -> str:
+    """WORD-tmp7: the engine as the user reads it - typed by its tool's name, said by what it builds."""
+    from meshpipeline.engines.registry import engine_label
+    return engine_label(engine, start=start)
 LEVEL = {"id": "r1", "field": "control:surface_level", "quote": "surface refinement level 3",
          "asked": "refinement level 3 at the walls"}
 
@@ -49,13 +55,13 @@ def test_the_engine_the_notes_name_and_the_run_used_is_an_ask_met_whatever_the_r
     sec = NA.apply(_section(reading, quote), f"{quote}. surface refinement level 3",
                    NA.facts_of({"purpose": "internal_cfd"}, engine))
     lines = MR.words(sec)
-    assert f"From your notes: meshed with {word}, as you asked." in lines
-    assert lines.count(f"From your notes: meshed with {word}, as you asked.") == 1
+    assert f"From your notes: meshed with {_n(engine)}, as you asked." in lines
+    assert lines.count(f"From your notes: meshed with {_n(engine)}, as you asked.") == 1
     assert _told_not_applied(lines) == []
     assert MR.not_applied_words(sec) == [] and not sec.get("dropped")
     row = NA.report_row(sec, engine)
     assert row is not None and row["met"] is True and row["excess"] == 0
-    assert MR.line(row) == f"Meshed with {word}: met."
+    assert MR.line(row) == f"Meshed with {_n(engine)}: met."
     met = {"id": "r1", "field": "control:surface_level", "asked": "refinement level 3 at the walls", "met": True}
     tally = _tally(sec, engine, [met])
     assert tally == "Of the 2 things you asked for: 2 met."
@@ -66,7 +72,7 @@ def test_the_engine_the_notes_name_and_the_run_used_is_an_ask_met_whatever_the_r
 def test_the_engine_ask_stands_when_the_reading_said_nothing_of_it(engine, word):
     sec = NA.apply(_section("none", ""), f"Please mesh it with {word}. surface refinement level 3",
                    {"engine": engine, "topology": "internal"})
-    assert f"From your notes: meshed with {word}, as you asked." in MR.words(sec)
+    assert f"From your notes: meshed with {_n(engine)}, as you asked." in MR.words(sec)
     assert NA.report_row(sec, engine)["met"] is True
 
 
@@ -79,28 +85,28 @@ def test_an_engine_that_did_not_make_the_mesh_says_why_and_what_did(asked, word,
     facts = {"engine": used, "topology": "internal", "attempts": [{"engine": asked, "kind": "failed"}]}
     sec = NA.apply(_section(reading, quote), f"{quote}. surface refinement level 3", facts)
     lines = MR.words(sec)
-    said = [w for w in lines if word in w]
-    assert said == [f"From your notes: you asked for {word}; {word} did not make a usable mesh, so this mesh was "
-                    f"made with {used_word}."]
+    said = [w for w in lines if _n(asked) in w]
+    assert said == [f"From your notes: you asked for {_n(asked)}; {_n(asked)} did not make a usable mesh, so this "
+                    f"mesh was made with {_n(used)}."]
     assert _told_not_applied(lines) == []
     row = NA.report_row(sec, used)
     assert row["met"] is False and row["excess"] == 1
-    assert MR.line(row) == (f"Meshed with {word}: not fully met - {word} did not make a usable mesh, so it was made "
-                            f"with {used_word}.")
+    assert MR.line(row) == (f"Meshed with {_n(asked)}: not fully met - {_n(asked)} did not make a usable mesh, so "
+                            f"it was made with {_n(used)}.")
     assert "could not be applied" not in _tally(sec, used)
 
 
 def test_an_engine_that_cannot_make_this_kind_of_mesh_says_so():
     facts = {"engine": "snappy", "topology": "external"}
     sec = NA.apply(_section("not_applied", "use VMTK"), "use VMTK", facts)
-    assert "From your notes: you asked for VMTK; VMTK cannot make an external flow mesh, so this mesh was made with " \
-           "snappyHexMesh." in MR.words(sec)
+    assert "From your notes: you asked for tube mesh; tube mesh cannot make an external flow mesh, so this mesh was " \
+           "made with cube mesh." in MR.words(sec)
 
 
 def test_the_report_row_is_judged_on_the_engine_that_built_this_mesh():
     """The reading is made per attempt; the report is made on the mesh delivered - the engine that built it decides."""
     sec = NA.apply(_section("not_applied", "use cfMesh"), "use cfMesh", {"engine": ""})
-    assert "From your notes: meshed with cfMesh, as you asked." in MR.words(sec)
+    assert "From your notes: meshed with second cube mesh, as you asked." in MR.words(sec)
     assert NA.report_row(sec, "cfmesh")["met"] is True
     assert NA.report_row(sec, "snappy")["met"] is False
 
@@ -117,7 +123,7 @@ def test_words_that_tell_of_an_engine_or_refuse_it_choose_none(notes):
 def test_a_sentence_that_asks_more_than_the_engine_stays_not_applied():
     quote = "use snappyHexMesh with a smooth transition into the outlet"
     sec = NA.apply(_section("not_applied", quote), quote, {"engine": "snappy", "topology": "internal"})
-    assert "From your notes: meshed with snappyHexMesh, as you asked." in MR.words(sec)
+    assert "From your notes: meshed with cube mesh, as you asked." in MR.words(sec)
     assert sec["not_applied"] == [quote]
 
 
@@ -136,7 +142,7 @@ def test_the_lines_of_a_reading_merged_with_the_meshing_standard_are_corrected_t
     sec["not_applied"] = ["use cfMesh", "a smooth outlet"]
     sec = NA.apply(sec, "use cfMesh. a smooth outlet", {"engine": "cfmesh", "topology": "internal"})
     assert MR.words(sec) == ["From your notes: refinement level 3 at the walls.",
-                             "From your notes: meshed with cfMesh, as you asked.",
+                             "From your notes: meshed with second cube mesh, as you asked.",
                              'Not applied: "a smooth outlet" - no mesh setting of ours matches it yet.']
     assert len(MR.not_applied_words(sec)) == 1
 
@@ -173,7 +179,7 @@ def test_the_closing_line_counts_the_engine_as_met_and_says_the_tally_once(tmp_p
     quality = CR.attach(tmp_path, {"cells": 1000}, "snappy")
     assert [r["field"] for r in quality["requirements"]["rows"]] == ["engine"]
     remarks = read_remarks(tmp_path)
-    assert remarks == ["Of the 1 thing you asked for: 1 met. Meshed with snappyHexMesh: met."]
+    assert remarks == ["Of the 1 thing you asked for: 1 met. Meshed with cube mesh: met."]
     base = fr.build_final_result(
         job_id="j", owner_id="u", status=fr.TerminalStatus.succeeded, engine="snappy",
         purpose="internal_cfd", dimensionality="3D", approved_snapshot_id="", executor_success=True,

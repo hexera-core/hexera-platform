@@ -280,7 +280,7 @@ GATE_LEVERS: dict[str, dict[str, str]] = {
     # broken cells move to another engine at once (classify); folds are repaired where they were
     # found, a broken pass is coarsened, and widespread skew turns the plan strict
     "quality_floor": {"snappy": "the layer folds repaired where they were found, or a stricter plan",
-                      "cfmesh": "cfMesh's own rescue and optimiser"},
+                      "cfmesh": "the mesher's own rescue and optimiser"},
     # the opening that came out the wrong size is refined one level finer at the opening, read from
     # the gate's facts (GATE_FACTS_FILE) on the next attempt
     "port_areas": {"snappy": "the missed opening refined one level finer",
@@ -336,7 +336,7 @@ LAD_PAST_HARD = "LAD-cfd-11"
 #: shape, so the run moves to the next engine at once (LAD-cfd-11).
 HARD_NON_ORTHO_LEVERS: dict[str, str] = {
     "snappy": "the layer folds repaired where they were found, or a stricter plan",
-    "cfmesh": "cfMesh's own rescue and optimiser"}
+    "cfmesh": "the mesher's own rescue and optimiser"}
 
 
 def past_hard_non_ortho(facts: Mapping | None) -> float | None:
@@ -1562,13 +1562,14 @@ def _and(items: list[str]) -> str:
 
 
 def _per_job(st: Mapping, held: list[str], n: int) -> str:
-    """'meshes only one passage per job' (or 'mesh', for several engines; 'fewer than n passages'
+    """'takes only one passage per job' (or 'take', for several engines; 'fewer than n passages'
     when one of them declares more than one) - what the held-back engines' declarations say."""
     from meshpipeline.engines.capability import flow_of
     from meshpipeline.engines.registry import get_spec
     flow = flow_of(st.get("purpose", ""))
     one = all((get_spec(e).max_passages_for(flow) or 1) <= 1 for e in held)
-    verb = "meshes" if len(held) == 1 else "mesh"
+    # WORD-tmp7: "takes" - an engine read as what it builds ("tube mesh") cannot "mesh" ("tube mesh meshes")
+    verb = "takes" if len(held) == 1 else "take"
     return f"{verb} only one passage per job" if one else f"{verb} fewer than {n} passages per job"
 
 
@@ -1617,14 +1618,14 @@ def offer(state: Mapping, record: Mapping) -> dict | None:
     ran = [e for e in order if any(isinstance(a, Mapping) and a.get("engine") == e
                                    for a in (record.get("attempts") or []))] or [engine]
     names = [engine_label(e) for e in ran]
-    who = (f"{names[0]} could not" if len(names) == 1 else
+    who = (f"{names[0][:1].upper()}{names[0][1:]} could not" if len(names) == 1 else
            f"Neither {names[0]} nor {names[1]} could" if len(names) == 2 else
            f"None of {', '.join(names[:-1])} and {names[-1]} could")
     head = f"{who} mesh this shape: {failure.reason}."
     if failure.cause == "review" and len(names) == 1:
         # the mesh exists and passed every gate - "could not mesh this shape" says it does not. A
         # review fails a run only when the mesh is the wrong problem (review_policy.WRONG_PROBLEM).
-        head = (f"{names[0]} built a mesh that passed every automatic check, but the review found "
+        head = (f"{names[0][:1].upper()}{names[0][1:]} built a mesh that passed every automatic check, but the review found "
                 "it represents a different problem than you asked for.")
     by_design = refused_by_design(state)
     if by_design:
@@ -1639,7 +1640,7 @@ def offer(state: Mapping, record: Mapping) -> dict | None:
                "There was no attempt or time left to try it in this run.")
         return {"kind": "engine", "engine": to, "same_contract": True, "changes": [],
                 "reply": f"use {engine_label(to)}",
-                "text": (f"{head} {engine_label(to)} can build the same mesh - same boundaries, "
+                "text": (f"{head} {engine_label(to, start=True)} can build the same mesh - same boundaries, "
                          f"same units, same settings. {why} Reply \"use {engine_label(to)}\" "
                          "and I will set that run up.").strip()}
     fewer = _fewer_layers(state, engine, failure)
@@ -1657,7 +1658,7 @@ def offer(state: Mapping, record: Mapping) -> dict | None:
         diff = "; ".join(rungs[0].changes)
         return {"kind": "engine", "engine": to, "same_contract": False,
                 "changes": list(rungs[0].changes), "reply": f"use {engine_label(to)}",
-                "text": (f"{head} {engine_label(to)} can mesh it, but not exactly as you "
+                "text": (f"{head} {engine_label(to, start=True)} can mesh it, but not exactly as you "
                          f"approved: {diff}. I did not switch without asking. Reply "
                          f"\"use {engine_label(to)}\" if that works for you.").strip()}
     split = _passages_offer(st, engine, head, tried=tried)

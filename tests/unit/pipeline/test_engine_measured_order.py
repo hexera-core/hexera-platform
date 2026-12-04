@@ -137,7 +137,7 @@ def test_the_closing_offer_names_the_best_measured_engine_not_the_first_declared
     measured = lad.final_record(st, succeeded=False, system_failure=False)["offer"]
     assert plain["engine"] == "gmsh", plain
     assert measured["engine"] == "gmsh", measured
-    assert 'Reply "use Gmsh"' in measured["text"]
+    assert 'Reply "use tetrahedral or shell mesh"' in measured["text"]
 
 
 def test_an_order_already_on_the_record_is_not_measured_again(tmp_path, gmsh_best):

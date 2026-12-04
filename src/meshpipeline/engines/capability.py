@@ -293,7 +293,8 @@ def refusal(spec, flow: str, form: str) -> str:
     """What one engine says when it cannot take this form for this flow - its own limit only."""
     forms = spec.forms_for(flow) or ()
     needs = _join([form_words(f) for f in forms], "or")
-    return (f"{engine_words(spec.name)} cannot mesh {flow_words(flow)} from "
+    who = engine_words(spec.name)
+    return (f"{who[:1].upper()}{who[1:]} cannot mesh {flow_words(flow)} from "
             f"{form_words(form)}: for {flow_words(flow)} it needs {needs}.")
 
 

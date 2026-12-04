@@ -263,7 +263,7 @@ def test_the_closing_message_of_an_attempt_that_never_meshed(quiet_executor, tmp
         optional_warnings=[], failure_cause=out["executor_failure_cause"],
         failure_facts=out["executor_failure_facts"])
     text = fr.render_message(result)
-    assert "No mesh was built: snappyHexMesh stopped while preparing the mesh" in text
+    assert "No mesh was built: cube mesh stopped while preparing the mesh" in text
     assert "We did not try again" in text
     for lie in ("stopped before it finished writing", "usually on our side", "crash"):
         assert lie not in text, text

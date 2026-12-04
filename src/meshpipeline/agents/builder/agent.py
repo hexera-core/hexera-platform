@@ -338,7 +338,8 @@ async def node_builder(state: PipelineState) -> dict:
 
 def _staging_note(attempt, refusal) -> str:
     facts = refusal.facts or {}
-    return (f"{facts.get('engine') or attempt.engine} could not prepare its input from your file: "
+    who = str(facts.get('engine') or attempt.engine)
+    return (f"{who[:1].upper()}{who[1:]} could not prepare its input from your file: "
             f"{facts.get('reason') or 'staging failed'}. No mesher was started.")
 
 

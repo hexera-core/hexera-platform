@@ -557,9 +557,9 @@ def measure_openings(wall, ports: list[dict], lids: list | None = None) -> str:
         return "annular"
     desc = ", ".join(f"{p['name']}: {c} rim{'s' if c != 1 else ''}" for p, c in zip(ports, counts))
     raise OpeningShapeError(
-        "VMTK closes every opening of a run the same way - each as a flat disk, or each as a ring "
-        f"round a centre body - and this part mixes them ({desc}). Mesh it with snappyHexMesh or "
-        "cfMesh, which take any mix of openings, or declare the openings so they are all rings or "
+        "The tube mesh closes every opening of a run the same way - each as a flat disk, or each as a ring "
+        f"round a centre body - and this part mixes them ({desc}). Mesh it with a cube mesh, "
+        "which takes any mix of openings, or declare the openings so they are all rings or "
         "all disks.")
 
 

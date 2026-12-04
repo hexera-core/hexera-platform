@@ -91,7 +91,7 @@ def test_every_internal_engine_declares_how_many_passages_one_job_meshes():
 
 def test_the_snappy_refusal_names_the_engines_the_declarations_name():
     from meshpipeline.engines.snappy.drivers import _meshes_them
-    assert _meshes_them(2) == ("Mesh it with cfMesh, hex core or Netgen, which mesh separate passages side by "
+    assert _meshes_them(2) == ("Mesh it with second cube mesh, hex core or tetrahedral mesh with wall layers, which take separate passages side by "
                                "side, or ")
     assert _meshes_them(MAX_PASSAGES + 1) == "Or "        # past every engine: one file per passage
 
@@ -193,7 +193,7 @@ def test_netgen_is_the_rung_for_a_case_of_two_when_cfmesh_broke():
     d = lad.decide(st, record=lad.with_attempt(st, lad.classify(st)), now=0.0)
     assert not d.switch
     o = lad.final_record({**st, "retry_count": 3}, succeeded=False, system_failure=False)["offer"]
-    assert o["kind"] == "engine" and o["engine"] == "netgen" and o["reply"] == "use Netgen"
+    assert o["kind"] == "engine" and o["engine"] == "netgen" and o["reply"] == "use tetrahedral mesh with wall layers"
     assert "tetrahedral cells instead of hex-dominant ones" in o["text"]
 
 
@@ -257,14 +257,14 @@ def test_the_offer_says_why_no_engine_was_switched_to_and_gives_both_outs():
     st = _cfmesh_broke(passages=2, retry_count=3, tried=("netgen",))
     rec = lad.final_record(st, succeeded=False, system_failure=False)
     o = rec["offer"]
-    assert o["kind"] == "passages" and o["engine"] == "cfmesh" and o["reply"] == "use cfMesh"
+    assert o["kind"] == "passages" and o["engine"] == "cfmesh" and o["reply"] == "use second cube mesh"
     assert o["held_back"] == ["snappy", "vmtk", "gmsh"] and o["passages"] == 2
     text = o["text"]
-    assert text.startswith("Neither cfMesh nor Netgen could mesh this shape: its mesh came out broken")
+    assert text.startswith("Neither second cube mesh nor tetrahedral mesh with wall layers could mesh this shape: its mesh came out broken")
     assert "2 separate passages that do not connect" in text
-    assert ("snappyHexMesh, VMTK and Gmsh mesh only one passage per job, so I did not switch to "
+    assert ("cube mesh, tube mesh and tetrahedral or shell mesh take only one passage per job, so I did not switch to "
             "them") in text
-    assert "one file per passage" in text and 'reply "use cfMesh"' in text
+    assert "one file per passage" in text and 'reply "use second cube mesh"' in text
 
 
 def test_past_every_engines_limit_the_out_is_one_file_per_passage():
@@ -273,7 +273,7 @@ def test_past_every_engines_limit_the_out_is_one_file_per_passage():
                          system_failure=False)["offer"]
     assert o["kind"] == "passages" and o["engine"] == "" and o["reply"] == ""
     assert f"lie on {n} separate passages" in o["text"] and "The way on:" in o["text"]
-    assert "use cfMesh" not in o["text"] and "one file per passage" in o["text"]
+    assert "use second cube mesh" not in o["text"] and "one file per passage" in o["text"]
 
 
 def test_a_case_of_one_passage_keeps_the_offer_it_had():
@@ -308,7 +308,7 @@ def test_a_fewer_layers_offer_says_why_no_other_engine_was_tried():
     o = lad.final_record(st, succeeded=False, system_failure=False)["offer"]
     assert o["kind"] == "fewer_layers"
     assert o["text"].endswith("(No other engine was tried: the openings lie on 2 separate "
-                             "passages, and snappyHexMesh, VMTK and Gmsh mesh only one passage "
+                             "passages, and cube mesh, tube mesh and tetrahedral or shell mesh take only one passage "
                              "per job.)")
 
 
@@ -357,9 +357,9 @@ def test_the_round3_cases_never_move_to_an_engine_that_refuses_them(case, kind, 
     assert not d.switch and "separate passages" in d.why, d.why
     o = lad.final_record({**st, "retry_count": 9}, succeeded=False, system_failure=False)["offer"]
     assert o["kind"] in ("passages", "fewer_layers", "engine")
-    assert o.get("engine") in ("cfmesh", "netgen", "") and "use snappyHexMesh" not in o["text"]
+    assert o.get("engine") in ("cfmesh", "netgen", "") and "use cube mesh" not in o["text"]
     if o["kind"] == "engine":
-        assert o["engine"] == "netgen" and o["reply"] == "use Netgen"
+        assert o["engine"] == "netgen" and o["reply"] == "use tetrahedral mesh with wall layers"
     elif o["kind"] == "passages":
         assert "separate passages" in o["text"]
     else:
