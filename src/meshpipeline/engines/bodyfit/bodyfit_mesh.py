@@ -1377,6 +1377,8 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
                             early=_early_check(info),
                             # LAD-cfd-tmp14: a body on the ground - the wall cut at the floor, open along the contact
                             floor=floor_mm(spec),
+                            # LAD-cfd-tmp15: a triangle file that is one clean closed surface is re-meshed, not wrapped
+                            direct=str(info.get("reason") or "") == "stl",
                             log=lambda line: print(line, flush=True))
     except WrapRefused as exc:
         rec.update(wrap=exc.record, why=exc.words)

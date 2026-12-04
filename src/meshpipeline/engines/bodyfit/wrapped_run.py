@@ -509,6 +509,19 @@ def delivered(record: dict) -> dict:
     if isinstance(w.get("layers"), dict):
         out["layers"] = w["layers"]
     words = delivered_words(w, bare_spots=w.get("bare_spots"), bare_share=w.get("bare_area_share"))
+    di: dict = w["direct"] if isinstance(w.get("direct"), dict) else {}
+    if di.get("used"):
+        # LAD-cfd-tmp15: a clean closed triangle file was re-meshed from its own triangles - no wrap to tell of
+        from meshpipeline.cad.alpha_wrap.direct import delivered_words as direct_words
+        out.update(wrapped=False, direct=True, sealed_gap_mm=None)
+        words = direct_words(w, bare_spots=w.get("bare_spots"), bare_share=w.get("bare_area_share"))
+    elif di.get("fell_back"):
+        # ...a clean one whose own re-mesh did not finish was wrapped: said, and why
+        words = str(di.get("words") or "") + " " + delivered_words(
+            {**w, "reason": "stl_direct"}, bare_spots=w.get("bare_spots"), bare_share=w.get("bare_area_share"))
+    elif di.get("words"):
+        # ...and a triangle file that was wrapped says what was found on it first
+        words = str(di["words"]) + " " + words
     fc_words = str((w.get("floor_cut") or {}).get("words") or "")
     if fc_words:
         # LAD-cfd-tmp14: a body on the ground - where its wrapped wall meets the floor, said
@@ -560,7 +573,10 @@ def first_cell_words(fc, layers=None) -> str:
 def refused_output(record: dict) -> str:
     from meshpipeline.cad.alpha_wrap.words import refused_words
     w = record.get("wrap") or {}
-    return str(w.get("words") or refused_words(str(w.get("refused") or "the wrap stage stopped")))
+    said = str(w.get("words") or refused_words(str(w.get("refused") or "the wrap stage stopped")))
+    di: dict = w["direct"] if isinstance(w.get("direct"), dict) else {}
+    # LAD-cfd-tmp15: a triangle file says first what was found on it (or why its own re-mesh did not finish)
+    return (str(di["words"]) + " " + said) if di.get("words") and not di.get("used") else said
 
 
 __all__ = ["BARE_RING", "BARE_ROUNDS", "REASON_FOLDED", "REASON_NOT_CLOSED", "REASON_STL", "RULE", "bare_points",

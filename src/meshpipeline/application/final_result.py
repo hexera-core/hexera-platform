@@ -708,9 +708,11 @@ def mesh_size_record(outcome: RunOutcome, workspace) -> dict:
         out.update(needs_cells=int(need["need"]), built_to_cells=need.get("limit"), held=bool(need.get("held")),
                    planned_cells=need.get("planned"))
     wrap = q.get("wrap") if isinstance(q.get("wrap"), Mapping) else None
-    if wrap and wrap.get("wrapped"):
-        # WRAP-6: a mesh built on a wrapped wall says so in the record, with its own numbers (engines/bodyfit/wrapped_run)
-        out["wrap"] = {k: wrap.get(k) for k in ("rule", "reason", "alpha_mm", "sealed_gap_mm", "wall_to_file_p95_mm",
+    if wrap and (wrap.get("wrapped") or wrap.get("direct")):
+        # WRAP-6: a mesh built on a wrapped wall says so in the record, with its own numbers (engines/bodyfit/wrapped_run);
+        # LAD-cfd-tmp15: so does one whose wall was re-meshed from a clean triangle file (direct, never called wrapped)
+        out["wrap"] = {k: wrap.get(k) for k in ("rule", "direct", "reason", "alpha_mm", "sealed_gap_mm",
+                                                "wall_to_file_p95_mm",
                                                 "wall_to_file_max_mm", "file_to_wall_p95_mm", "file_to_wall_max_mm",
                                                 "sharp_edges_p95_mm", "sharp_edges_max_mm", "bare_spots",
                                                 "bare_area_share", "first_cells", "words", "first_cell_words")

@@ -33,12 +33,15 @@ RECORD_FILE = "wrap_record.json"
 
 def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: float, timeout_s: float,
                   reason: str = "", budget: int | None = None, lift_target: bool = False, early=None,
-                  floor: tuple[int, float, int] | None = None, log=print) -> dict:
+                  floor: tuple[int, float, int] | None = None, direct: bool = False, log=print) -> dict:
     """The wall for a file that is not one clean closed solid. Returns the record (also written as wrap_record.json);
     raises WrapRefused (record attached) when no clean wall can be made. `floor` (axis, place mm, +1 when the air is on
     its + side): the body stands on the ground - the wall is cut at the floor and written open along the contact
-    (LAD-cfd-tmp14, cad/alpha_wrap/floor_cut)."""
+    (LAD-cfd-tmp14, cad/alpha_wrap/floor_cut). `direct` (a triangle file): when the file is already one clean closed
+    surface its own triangles are re-meshed into the wall, with no caps, wrap or projection (LAD-cfd-tmp15,
+    cad/alpha_wrap/direct); otherwise, or when that re-mesh cannot finish, it is wrapped - said either way."""
     from meshpipeline.cad.alpha_wrap import caps as C
+    from meshpipeline.cad.alpha_wrap import direct as DI
     from meshpipeline.cad.alpha_wrap import measure as M
     from meshpipeline.cad.alpha_wrap import wrap as WR
     from meshpipeline.cad.alpha_wrap.mesh_ops import read_stl, weld, write_stl
@@ -75,6 +78,29 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     t = time.monotonic()
     sizes_ = {"hmax": hmax_mm, "hmin": hmin_mm, "budget": int(budget) if budget else None, "lift_target": lift_target,
               "early": early, "timeout_s": timeout_s}
+    if direct:
+        # LAD-cfd-tmp15: a clean closed triangle file is its own wall
+        Fo, drec = DI.read_closed(V, F)
+        rec["direct"] = drec
+        t = step("direct read", t)
+        if Fo is not None:
+            try:
+                _wall(rec, workdir, V, Fo, V, Fo, np.ones(len(Fo), bool), floor=floor, diag=diag, thin_floor=0.0,
+                      offset=offset, project=False, ridge_deg=DI.RIDGE_DEG, step=step, refuse=refuse, t=t, **sizes_)
+                rec["direct"]["used"] = True
+                rec["direct"]["words"] = DI.words(rec["direct"])
+                rec["seconds"] = round(time.monotonic() - t0, 1)
+                (workdir / RECORD_FILE).write_text(json.dumps(rec, indent=1, default=float))
+                return rec
+            except WrapRefused as exc:
+                # the clean file's own re-mesh could not finish: it is wrapped instead, and said
+                for k in ("refused", "by_clock", "words"):
+                    rec.pop(k, None)
+                drec = rec["direct"]
+                drec["fell_back"] = exc.words
+                rec = {k: rec[k] for k in ("reason", "steps_s", "file_triangles", "diag_mm", "alpha_mm", "offset_mm")}
+                rec["direct"] = drec
+        rec["direct"]["words"] = DI.words(rec["direct"])
     cap_mm = CAP_ALPHAS * alpha
     Vc, Fc, caps = C.cap_and_bridge(V, F, cap_mm)
     rec["caps"] = {k: v for k, v in caps.items() if k != "openings"}
@@ -97,7 +123,7 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     wet, srec = M.behind_sealed(Tc, wet, wrapped.V, wrapped.F, alpha)
     rec["wetted"] = {**wrec, **srec}
     _wall(rec, workdir, wrapped.V, wrapped.F, Vc, Fc, wet, floor=floor, diag=diag,
-          thin_floor=THIN_FLOOR_OFFSETS * offset, offset=offset, project=True, step=step,
+          thin_floor=THIN_FLOOR_OFFSETS * offset, offset=offset, project=True, ridge_deg=None, step=step,
           refuse=refuse, t=t, **sizes_)
     rec["seconds"] = round(time.monotonic() - t0, 1)
     (workdir / RECORD_FILE).write_text(json.dumps(rec, indent=1, default=float))
@@ -105,11 +131,11 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
 
 
 def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndarray, Fc: np.ndarray, wet: np.ndarray, *,
-          floor, diag: float, thin_floor: float, offset: float, project: bool, step, refuse,
+          floor, diag: float, thin_floor: float, offset: float, project: bool, ridge_deg: float | None, step, refuse,
           t: float, hmax: float, hmin: float, budget: int | None, lift_target: bool, early, timeout_s: float) -> None:
-    """From the wrap's skin (Ws, WsF) to the wall written in `workdir`: the floor cut (a body
-    on the ground), the projection back onto the file's wetted faces (`project`: the wrap's skin), the sized remesh,
-    the gate, the measures. Fills `rec`; `refuse` raises."""
+    """From the skin (Ws, WsF: the wrap's, or a clean file's own) to the wall written in `workdir`: the floor cut (a body
+    on the ground), the projection back onto the file's wetted faces (`project`: the wrap's skin), the sized remesh
+    (`ridge_deg`: the edges mmgs keeps, None its default), the gate, the measures. Fills `rec`; `refuse` raises."""
     from meshpipeline.cad.alpha_wrap import floor_cut as FC
     from meshpipeline.cad.alpha_wrap import gate as G
     from meshpipeline.cad.alpha_wrap import measure as M
@@ -156,7 +182,8 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
     try:
         W, WF, rrec = RM.remesh(Vp, WsF, workdir / "remesh", hmax=hmax_mm, hmin=hmin_mm, thin_floor=thin_floor,
                                 timeout=REMESH_SHARE * float(timeout_s), budget=budget_n,
-                                target=None if lift_target else RM.WALL_TARGET, early=early, patch=lab, sizes=sizes)
+                                target=None if lift_target else RM.WALL_TARGET, early=early, patch=lab, sizes=sizes,
+                                ridge_deg=ridge_deg)
     except RM.WallTooBig as exc:
         refuse(exc.words, {"remesh": exc.record})
     except RM.StepAside as exc:

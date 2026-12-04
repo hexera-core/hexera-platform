@@ -352,14 +352,14 @@ def too_big_words(n: int, rec: dict, *, after: bool) -> str:
 
 
 def _mmgs(exe: str, workdir: Path, V, F, ref, sv, bounds, *, hmin: float, hmax: float,
-          timeout: float) -> tuple[np.ndarray, np.ndarray]:
+          timeout: float, ridge: float = RIDGE_DEG) -> tuple[np.ndarray, np.ndarray]:
     """One mmgs run on (V, F) with the size field `sv` (per point) and the Hausdorff bound per reference."""
-    W, G, _ref = _mmgs_refs(exe, workdir, V, F, ref, sv, bounds, hmin=hmin, hmax=hmax, timeout=timeout)
+    W, G, _ref = _mmgs_refs(exe, workdir, V, F, ref, sv, bounds, hmin=hmin, hmax=hmax, timeout=timeout, ridge=ridge)
     return W, G
 
 
 def _mmgs_refs(exe: str, workdir: Path, V, F, ref, sv, bounds, *, hmin: float, hmax: float,
-               timeout: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+               timeout: float, ridge: float = RIDGE_DEG) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """One mmgs run on (V, F) with the size field `sv` (per point) and the Hausdorff bound per reference (a reference
     carries its patch in the hundreds, PATCH_REF, its Hausdorff group in the units). Returns (points, triangles, each
     output triangle's reference)."""
@@ -375,7 +375,7 @@ def _mmgs_refs(exe: str, workdir: Path, V, F, ref, sv, bounds, *, hmin: float, h
     for name in ("wall_in.mmgs", "DEFAULT.mmgs"):
         (workdir / name).write_text(params)
     cmd = [exe, "-in", src.name, "-sol", "wall_in.sol", "-out", dst.name, "-hmax", f"{hmax:.9g}", "-hmin", f"{hmin:.9g}",
-           "-hausd", f"{bounds[0]:.9g}", "-ar", f"{RIDGE_DEG:g}", "-hgrad", f"{HGRAD:g}", "-v", "1"]
+           "-hausd", f"{bounds[0]:.9g}", "-ar", f"{ridge:g}", "-hgrad", f"{HGRAD:g}", "-v", "1"]
     try:
         r = subprocess.run(cmd, cwd=str(workdir), capture_output=True, text=True, timeout=max(60.0, float(timeout)),
                            check=False)
@@ -394,14 +394,15 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
            timeout: float, budget: int = TRI_BUDGET, exe: str | None = None,
            early: Callable[[int, int], str] | None = None,
            target: int | None = None, patch: np.ndarray | None = None,
-           sizes: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
+           sizes: np.ndarray | None = None, ridge_deg: float | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
     """THE SIZED REMESH: (V, F, record) of the wall, outward, crossings smoothed. Raises WallTooBig (with words) over
     TRI_HARD_CAP triangles before or after mmgs, RuntimeError when mmgs fails. Over `target` triangles (the stage passes
     WALL_TARGET; None when the user asked for the detail) the wall is remeshed once more, coarser
     (record["budget_limited"]). `patch` (a small integer per face, 0 the wall): kept through the remesh (PATCH_REF)
     and handed back as record["patch_labels"], one per output face. `sizes` (mm, one per point): the size wanted at
     each point instead of the measured field (a plan's own sizes, WRAP-7's wall on the hex core's internal routes),
-    clamped to [hmin, hmax]."""
+    clamped to [hmin, hmax]. `ridge_deg`: the angle past which mmgs keeps an edge as an edge (RIDGE_DEG when None; a
+    clean file's own surface keeps PLAN-cfd-10's 30 degrees, LAD-cfd-tmp15)."""
     from meshpipeline.cad.alpha_wrap.mesh_ops import keep_main_outward, open_and_shared, quality
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
@@ -421,11 +422,16 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
     pin = np.zeros(len(F), np.int64) if patch is None else np.asarray(patch, np.int64)
     ref = ref + PATCH_REF * pin
 
+    ridge = RIDGE_DEG if ridge_deg is None else float(ridge_deg)
+    rec["ridge_deg"] = ridge
+    # the ridge angle is handed on only when it is not mmgs's usual one here (the wrap's)
+    kw = {} if ridge == RIDGE_DEG else {"ridge": ridge}
+
     def run(sv_, bounds_, hmax_):
         # with patches, the output triangles' references come back too (record["patch_labels"])
         if patch is None:
-            return (*_mmgs(exe, workdir, V, F, ref, sv_, bounds_, hmin=hmin, hmax=hmax_, timeout=timeout), None)
-        return _mmgs_refs(exe, workdir, V, F, ref, sv_, bounds_, hmin=hmin, hmax=hmax_, timeout=timeout)
+            return (*_mmgs(exe, workdir, V, F, ref, sv_, bounds_, hmin=hmin, hmax=hmax_, timeout=timeout, **kw), None)
+        return _mmgs_refs(exe, workdir, V, F, ref, sv_, bounds_, hmin=hmin, hmax=hmax_, timeout=timeout, **kw)
     W, G, gref = run(sv, bounds, hmax)
     rec["mmgs_seconds"] = round(time.monotonic() - t0, 1)
     if target and len(G) > int(target):

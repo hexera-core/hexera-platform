@@ -40,6 +40,8 @@ def why_wrapped(reason: str) -> str:
     return {
         "not_closed": "it is not one closed solid (it has loose faces or open edges)",
         "stl": "it is a triangle file whose surface is not one closed skin",
+        # LAD-cfd-tmp15 (cad/alpha_wrap/direct): a clean triangle file whose own re-mesh did not finish
+        "stl_direct": "its own triangles could not be re-meshed into a clean wall",
         "folded": "faces of it lie flat on each other or pieces of it touch along a line",
         "crossing": "faces of it cross each other",
         # LAD-cfd-tmp6 (engines/bodyfit/bodyfit_mesh.join_solids, _mesh_wall_or_mend)
