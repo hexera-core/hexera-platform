@@ -23,7 +23,8 @@ LABELS = {
     "jacobian_ratio": "Worst element shape (Jacobian ratio, 1 is perfect)",
     "aspect": "Longest side over shortest side",
     "warp_deg": "Warp out of plane (degrees)",
-    "skew_deg": "Skew (degrees)",
+    # the skew ANGLE (90 for a square): higher is better, so "at least 45" reads the right way round (3 Dec, S05-14)
+    "skew_deg": "Skew angle (degrees, 90 is a square)",
     "taper": "Taper",
     "min_angle_quad": "Smallest corner angle, quads (degrees)",
     "max_angle_quad": "Largest corner angle, quads (degrees)",
