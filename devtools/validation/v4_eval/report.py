@@ -205,6 +205,9 @@ class ArmRow:
     #: the fallback measured nothing (no candidate verdict, or cut at its hard phase end): reported, never a reason to
     #: drop the row - the delivered state carries its own full verdict
     fallback_unmeasured: bool | None = None
+    #: lane F: the fallback search's own `infrastructure_failed` - triage only; it no longer makes the file
+    #: `checker_failed` (that is the input or the final output not judged)
+    fallback_infrastructure_failed: bool | None = None
     #: CRS v5 step 4 ("every file finishes"): the part's size as the workspace indexed it (no extra kernel pass), the
     #: size-scaled budget factor applied to the file wall, search wall and per-mesher timeout
     #: (`repair_v4.limits.budget_scale`), the file wall that factor produced, and HOW the file ended: `finished`,
