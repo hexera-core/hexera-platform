@@ -2162,3 +2162,17 @@ Kept: the branch's size (the split, above).
 
 Rescreened (the thirty-fourth review, rs29): 46 of 47 identical to rs24; nist_ctc_05 kept 10 with the suite loading
 the other cores, and 14 rerun alone. The rescreen carries no picks, so nothing this review changed is on its path.
+
+## 2026-12-05 - a thirty-fifth review: one defect fixed, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a ticked confirmation with marks went through when the session's face map was gone (the check re-ran, or its map object was missing): every mark was dropped, the run used the standard load with nothing protected, and a feature on a face the customer marked could be removed - the promise the store-failure refusal (503) keeps | refused (409, `MARKS_NO_MAP`), nothing stored: the part is reloaded, and the stage offers marking only where there is a map. A mark missing from a map that is still there is dropped and said, as before |
+
+Kept, with reasons:
+- With the API's switch off and the workers' on (an app-only redeploy that unticked `cad_simplify`), approval carries
+  no choice and the worker reads the stored confirmation. Sending `{requested: false}` instead would reach workers of
+  a fleet not yet carrying the key; the deploy guard's cost was settled in the sixteenth review. A personal-environment
+  configuration, not a product path.
+- Assembly pick ids (`Part_k_Face_n`, `Region_n`) are matched by area and centroid, not by number: the per-part number
+  is not the part's TopExp order, and two faces only collide when both their areas and their centres agree.

@@ -128,6 +128,7 @@ def face_map(monkeypatch):
     from meshpipeline.application import face_pick
     monkeypatch.setattr(face_pick, "verify", _verify_from_map)
     monkeypatch.setattr(face_pick, "part_diag_m", lambda sid: 0.2)
+    monkeypatch.setattr(face_pick, "current", lambda sid: (object(), 1.0))       # the session kept a map
 
 
 def _body(**kw):
@@ -172,12 +173,34 @@ def test_a_face_not_on_the_model_is_dropped_and_said_never_blocking_the_confirma
     assert [f["id"] for f in out["held"]] == ["Face_1"] and out["loaded"] == [] and out["dropped"] == ["Face 9"]
     said = conf.choice_sentences({"simplify": True, "simplify_faces": out})
     assert "1 held face" in said and "1 marked face could not be found" in said
-    # every mark gone (no face map at all): nothing marked, the standard load, and said
+    # every mark gone from a map that is still there: nothing marked, the standard load, and said
     from meshpipeline.application import face_pick
     monkeypatch.setattr(face_pick, "verify", lambda sid, faces: ([], [str(f.get("label") or f["id"]) for f in faces]))
     none = asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1", "label": "Face 1"}])))
     assert none == {"dropped": ["Face 1"]}
     assert "uses the standard test load" in conf.choice_sentences({"simplify": True, "simplify_faces": none})
+
+
+def test_marks_with_no_face_map_at_all_refuse_the_confirmation(face_map, monkeypatch):
+    # the check re-ran or its map is gone: every mark would be dropped and nothing on the marked faces protected - the
+    # confirmation is refused (nothing stored) and the part reloaded, where marking is offered only on a map
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from meshpipeline.application import face_pick
+    monkeypatch.setattr(face_pick, "current", lambda sid: (None, 1.0))
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}], simplify_loaded=[{"id": "Face_2"}])))
+    assert err.value.status_code == 409 and err.value.detail == route.MARKS_NO_MAP
+    assert asyncio.run(route._marked_faces(SID, _body())) == {}                   # no marks: nothing to check, fine
+
+    def _down(sid):
+        raise OSError("store timeout")
+    monkeypatch.setattr(face_pick, "current", _down)
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}])))
+    assert err.value.status_code == 503 and err.value.detail == route.MARKS_UNCHECKED
 
 
 def test_a_face_map_that_cannot_be_read_refuses_the_confirmation_to_be_pressed_again(face_map, monkeypatch):
