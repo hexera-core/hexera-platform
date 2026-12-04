@@ -391,11 +391,27 @@ def _trip_pass(workspace: Path, work, attempt: int) -> None:
     from meshpipeline.contracts.work_limits import TIME_KEEP_VALID, TIME_TRIP
     from meshpipeline.engines.determinism import note_guard_trip
     kept = _sound_kept(workspace)
+    if not kept:
+        # TIME-tmp1: stopped at its share of the run's one clock - the run moves to the next engine with the reason
+        # said, never the replay of the same work (fb5 lab, 4 Dec: the hull's pass was replayed into a spent clock)
+        from meshpipeline.contracts import run_clock
+        try:
+            if run_clock.past_share(workspace):
+                run_clock.write_step_aside(workspace)
+                return
+        except Exception:  # noqa: BLE001 - a clock question leaves the guard trip as it was
+            logger.debug("snappy: run clock not read", exc_info=True)
     note_guard_trip("snappy", workspace=workspace, step=f"pass {attempt}",
                     rule=(TIME_KEEP_VALID if kept else TIME_TRIP),
                     kept=("an earlier sound pass" if kept else None), **{
                         k: v for k, v in work.as_dict().items()
                         if k in ("amount", "rate", "planned_s", "guard_s")})
+
+
+def _by_clock(workspace) -> bool:
+    """TIME-tmp1: this attempt's pass was stopped at its share of the run's clock (run_clock.write_step_aside)."""
+    from meshpipeline.contracts import run_clock
+    return run_clock.stepped_aside_here(workspace)
 
 
 def _approach_words(strategy: dict) -> str:
@@ -908,7 +924,7 @@ def _mm(metres: float) -> str:
 
 
 def _shortfall(shape: str, reason: str, *, timed_out: bool, minutes: float,
-               repeat: bool, last: bool = False, kept_sound: bool = False) -> str:
+               repeat: bool, last: bool = False, kept_sound: bool = False, by_clock: bool = False) -> str:
     """The rest of "Pass N ..." for a pass that did not produce a production-grade mesh, in
     plain words. A run its guard clock stopped says so - it is not "no cells, 0 faces", and it
     is not a reason to plan a coarser mesh (TIME-3). With an earlier pass's sound mesh in hand,
@@ -916,6 +932,9 @@ def _shortfall(shape: str, reason: str, *, timed_out: bool, minutes: float,
     if timed_out and kept_sound:
         return (f"stopped by its guard clock after {minutes:.0f} min - an infrastructure stop, "
                 "not a result about the shape; the earlier pass's valid mesh is kept")
+    if timed_out and by_clock:
+        return (f"stopped after {minutes:.0f} min, at its share of this run's time, without a finished mesh; "
+                "the next engine takes over")
     if timed_out:
         return (f"stopped by its guard clock after {minutes:.0f} min - an infrastructure stop, "
                 "not a result about the shape; this attempt is run again as it was")
@@ -2016,7 +2035,8 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
                        _shortfall(_shape, reason, timed_out=_timed_out_now,
                                   kept_sound=_sound_kept(workspace),
                                   minutes=_mesh_minutes, repeat=_repeat_stop,
-                                  last=attempt == max_attempts)),
+                                  last=attempt == max_attempts,
+                                  by_clock=_by_clock(workspace))),
                     op_id=f"snappy:pass-outcome:{attempt}")
         if production:
             _drop_sound_mesh(workspace)
@@ -3285,7 +3305,8 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                                 + _shortfall(_shape, reason, timed_out=_timed_out_now,
                                              kept_sound=_sound_kept(workspace),
                                              minutes=_mesh_minutes, repeat=_repeat_stop,
-                                             last=attempt == max_attempts),
+                                             last=attempt == max_attempts,
+                                             by_clock=_by_clock(workspace)),
                     op_id=f"internal:pass-outcome:{attempt}")
         if production:
             _drop_sound_mesh(workspace)

@@ -11,9 +11,9 @@ Each clock before this was an engine's own: the hex core's routes took 35% of wh
 on a run with no pipeline deadline that cap was the machine's wall (13,800 s), so the hex core spent 4,830 s on the
 hull of 4 Dec before it stepped aside, and the whole run took 61 minutes (the vehicle 131). Now the run has one bound,
 said before the mesher starts ("up to about N min"), set from what the plan predicts - its cells at the measured rough
-rate, on the machine it runs on - and never past a stated ceiling. Each attempt gets a share of what is left (half,
-or all of it when what would remain could not carry another engine), and a run past its share is cut over to the
-next engine while that engine still has time to build.
+rate, on the machine it runs on - and never past a stated ceiling. Each attempt gets a share of what is left (the
+first 35%, a later one 75%, or all of it when what would remain could not carry another engine), and a run past its
+share is cut over to the next engine while that engine still has time to build.
 """
 from __future__ import annotations
 
@@ -31,8 +31,13 @@ SHARE_FILE = "run_share.json"
 RUN_FACTOR = 2.0
 #: the least bound, whatever the plan predicts: a small part still has time for the ladder (two short attempts)
 RUN_FLOOR_S = 1200
-#: an attempt's share of the time left when it starts
-RUNG_SHARE = 0.5
+#: the FIRST attempt's share of the time left when it starts: the engine picked first is quick when it works (the hex
+#: core built 95% of the 123-part board in 1-20 min; LAD-cfd-21 gave its routes 35%), and the rest is the ladder's
+FIRST_SHARE = 0.35
+#: a later attempt's share: most of what is left - the engine the run moved to is the one expected to deliver - with
+#: the rest kept for one more rung (the hull of 4 Dec, at half and half: the hex core failed after 21 min and the
+#: snapped cube mesh, planned at 44 min, was stopped at its 17)
+RUNG_SHARE = 0.75
 #: the least an engine is started with; an attempt whose leftover would be less keeps all of it (it is the last), and
 #: a clock with less than this left starts no other engine (spent)
 NEXT_RUNG_MIN_S = 600
@@ -70,13 +75,14 @@ def bound_s(cells: float | None, machine: dict | None = None) -> int:
     return int(min(top, max(RUN_FLOOR_S, RUN_FACTOR * planned_seconds(float(cells), machine))))
 
 
-def share_s(left_s: float) -> float:
-    """An attempt's share of `left_s`: RUNG_SHARE of it, at least NEXT_RUNG_MIN_S - or all of it when what would
-    remain could not carry another engine."""
+def share_s(left_s: float, *, first: bool = False) -> float:
+    """An attempt's share of `left_s`: FIRST_SHARE of it for the run's first attempt, RUNG_SHARE for a later one, at
+    least NEXT_RUNG_MIN_S - or all of it when what would remain could not carry another engine."""
     left = max(0.0, float(left_s))
-    if left * (1.0 - RUNG_SHARE) < NEXT_RUNG_MIN_S:
+    share = FIRST_SHARE if first else RUNG_SHARE
+    if left * (1.0 - share) < NEXT_RUNG_MIN_S:
         return left
-    return max(float(NEXT_RUNG_MIN_S), RUNG_SHARE * left)
+    return max(float(NEXT_RUNG_MIN_S), share * left)
 
 
 def job_root(workspace) -> Path:
@@ -120,9 +126,11 @@ def open_attempt(workspace, *, engine: str, now: float | None = None) -> dict:
     root = job_root(workspace)
     rec = clock(root)
     if not rec.get("start"):
-        rec = {"start": t, "bound_s": ceiling_s(), "planned": False, "said": False, "rule": RULE}
-        _write(root / CLOCK_FILE, rec)
-    _write(Path(workspace) / SHARE_FILE, {"start": t, "engine": str(engine or ""), "rule": RULE})
+        rec = {"start": t, "bound_s": ceiling_s(), "planned": False, "said": False, "rule": RULE, "attempts": 0}
+    rec["attempts"] = int(rec.get("attempts") or 0) + 1
+    _write(root / CLOCK_FILE, rec)
+    _write(Path(workspace) / SHARE_FILE, {"start": t, "engine": str(engine or ""), "rule": RULE,
+                                          "first": rec["attempts"] == 1})
     return rec
 
 
@@ -189,10 +197,11 @@ def share_by(workspace) -> float | None:
     end = ends_at(root)
     if end is None:
         return None
-    a0 = _read(Path(workspace) / SHARE_FILE).get("start")
+    mine = _read(Path(workspace) / SHARE_FILE)
+    a0 = mine.get("start")
     if not isinstance(a0, (int, float)) or isinstance(a0, bool):
         return None
-    return float(a0) + share_s(end - float(a0))
+    return float(a0) + share_s(end - float(a0), first=bool(mine.get("first")))
 
 
 def share_cap(workspace, *, now: float | None = None) -> int | None:
@@ -250,6 +259,30 @@ def share_words(workspace) -> str:
     return f"it ran past its share of this run's time ({minutes(by - float(a0))} min) without a finished mesh"
 
 
+def write_step_aside(workspace) -> str:
+    """A run its share stopped: the attempt's refusal, a told step aside (pipeline/engine_fallback.classify), so the
+    ladder moves on - never the guard-trip replay of the same work. It stands over whatever the stopped mesher left on
+    disk (pipeline/executor.refusal_stands_over_mesh). Returns its words."""
+    from meshpipeline.contracts.failure_cause import FailureCause
+    from meshpipeline.engines.preflight import PreflightRefusal
+    words = share_words(workspace)
+    PreflightRefusal(
+        gate="finalize", cause=FailureCause.ENGINE_CRASHED.value, builder_text=f"[RUN_CLOCK_SHARE] {words}",
+        facts={"stepped_aside": True, "reason": words, "deterministic": True, "rule": RULE,
+               "run_clock_share": True, "meshers_started": 1}).write(workspace)
+    return words
+
+
+def stepped_aside_here(workspace) -> bool:
+    """Whether this attempt's run was stopped at its share (write_step_aside)."""
+    try:
+        from meshpipeline.engines.preflight import read_refusal
+        r = read_refusal(workspace)
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(r is not None and (r.facts or {}).get("run_clock_share"))
+
+
 async def asay_plan(publish, workspace) -> bool:
     """Say the run's bound once, before the mesher starts (TIME-tmp1). Never raises but a lost claim."""
     from meshpipeline.contracts.event_stream import EventStreamError
@@ -271,7 +304,7 @@ async def asay_plan(publish, workspace) -> bool:
         return False
 
 
-__all__ = ["ATTEMPT_GRACE_S", "attempt_guard", "CLOCK_FILE", "MACHINE_SPEEDUP", "MIN_RUN_S", "NEXT_RUNG_MIN_S", "RULE", "RUN_FACTOR", "RUN_FLOOR_S",
+__all__ = ["ATTEMPT_GRACE_S", "attempt_guard", "CLOCK_FILE", "FIRST_SHARE", "stepped_aside_here", "write_step_aside", "MACHINE_SPEEDUP", "MIN_RUN_S", "NEXT_RUNG_MIN_S", "RULE", "RUN_FACTOR", "RUN_FLOOR_S",
            "RUNG_SHARE", "SHARE_FILE", "asay_plan", "bound_s", "ceiling_s", "clock", "ends_at", "job_root", "left_s",
            "minutes", "open_attempt", "past_share", "plan", "plan_words", "planned_seconds", "root_of_job",
            "share_by", "share_cap", "share_s", "share_words", "spent", "within_share"]

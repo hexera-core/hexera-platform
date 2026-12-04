@@ -546,16 +546,10 @@ def _past_its_share(workspace, res: dict) -> dict | None:
     try:
         if not run_clock.past_share(workspace):
             return None
-        words = run_clock.share_words(workspace)
+        words = run_clock.write_step_aside(workspace)
     except Exception:  # noqa: BLE001 - a clock question leaves the guard trip as it was
         return None
-    from meshpipeline.contracts.failure_cause import FailureCause
-    from meshpipeline.engines.preflight import PreflightRefusal
     logger.warning("run_mesh: [RUN_CLOCK_SHARE] %s (%s)", words, run_clock.RULE)
-    PreflightRefusal(
-        gate="finalize", cause=FailureCause.ENGINE_CRASHED.value, builder_text=f"[RUN_CLOCK_SHARE] {words}",
-        facts={"stepped_aside": True, "reason": words, "deterministic": True, "rule": run_clock.RULE,
-               "run_clock_share": True, "meshers_started": 1}).write(workspace)
     return {"success": False, "run_clock_share": True, HANDS_OFF: True,
             "guidance": (f"Not meshed: {words}. Do NOT run_mesh again and do NOT reconfigure - end your turn now; "
                          "the run moves on to the next engine."),

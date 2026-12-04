@@ -196,6 +196,9 @@ def refusal_stands_over_mesh(refusal) -> bool:
     the CAD check's refusal of a mesh as built that missed more of the CAD than a rescue could bring back (it was not
     rescued, so its cells were never meant to be judged)."""
     facts = getattr(refusal, "facts", None) or {}
+    if facts.get("run_clock_share"):
+        # TIME-tmp1: the mesher was stopped at its share of the run's clock - what it left on disk is no mesh
+        return True
     if facts.get("launch_failed"):
         # the mesher never started (engines/snappy/drivers._stop_on_launch_failure): whatever is on disk is no mesh
         return True

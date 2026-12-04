@@ -44,9 +44,9 @@ def test_the_ceiling_is_a_setting(monkeypatch):
 
 
 def test_each_attempt_gets_a_share_and_the_last_keeps_what_is_left():
-    assert RC.share_s(3600) == 1800
-    assert RC.share_s(1300) == 650
-    assert RC.share_s(1100) == 1100                                   # 550 would be left: too little for another
+    assert RC.share_s(3600, first=True) == pytest.approx(0.35 * 3600)  # the first engine: a third or so
+    assert RC.share_s(3000) == pytest.approx(0.75 * 3000)             # the engine moved to: most of the rest
+    assert RC.share_s(2000) == 2000                                   # 500 would be left: too little for another
     assert RC.share_s(0) == 0
 
 
@@ -57,7 +57,7 @@ def test_the_hex_core_can_never_spend_4830_s_before_it_steps_aside(job):
     RC.open_attempt(ws, engine="bodyfit")
     RC.plan(ws, cells=4_000_000)
     cap = wall_for(ws)
-    assert cap <= RC.ceiling_s() * RC.RUNG_SHARE + 1 < CLOUD_RUN_WALL_S
+    assert cap <= RC.ceiling_s() * RC.FIRST_SHARE + 1 < CLOUD_RUN_WALL_S
     assert held_short_of_the_wall(ws)                                 # stopped there, never re-run on a VM
     # the hex core's routes take 35% of the time the job has left (engines/bodyfit LAD-cfd-21): now the clock's
     left = remaining_seconds({"job_id": "job-1"}, now=time.time())
@@ -69,13 +69,13 @@ def test_a_run_past_its_share_is_cut_over_while_the_next_engine_has_time(job):
     from meshpipeline.pipeline.engine_fallback import run_clock_spent
     t0 = time.time()
     ws1 = job(1)
-    RC.open_attempt(ws1, engine="bodyfit", now=t0 - 1900)            # started 1,900 s ago
+    RC.open_attempt(ws1, engine="bodyfit", now=t0 - 1300)            # started 1,300 s ago
     RC.plan(ws1, cells=4_000_000)
-    assert RC.past_share(ws1)                                         # its 1,800 s share is over
-    assert not run_clock_spent({"job_id": "job-1"})                   # 1,700 s left: the next engine starts
+    assert RC.past_share(ws1)                                         # its 1,260 s share is over
+    assert not run_clock_spent({"job_id": "job-1"})                   # 2,300 s left: the next engine starts
     ws2 = job(2)
     RC.open_attempt(ws2, engine="snappy")
-    assert RC.share_by(ws2) - t0 == pytest.approx(RC.share_s(1700), abs=2)          # its share of what is left
+    assert RC.share_by(ws2) - t0 == pytest.approx(RC.share_s(2300), abs=2)          # most of what is left
     assert "share of this run's time" in RC.share_words(ws1)
     # ...and with less than one engine's least time left, nothing else starts
     rec = json.loads((RC.job_root(ws2) / RC.CLOCK_FILE).read_text())
@@ -123,7 +123,7 @@ def test_an_attempt_guard_is_its_share_and_a_little_more(job):
     RC.open_attempt(ws, engine="snappy")
     RC.plan(ws, cells=4_000_000)
     g, cut = RC.attempt_guard(ws, 7200)
-    assert cut and g <= RC.ceiling_s() * RC.RUNG_SHARE + RC.ATTEMPT_GRACE_S + 1
+    assert cut and g <= RC.ceiling_s() * RC.FIRST_SHARE + RC.ATTEMPT_GRACE_S + 1
     assert RC.attempt_guard(ws, 600) == (600, False)
 
 
@@ -137,3 +137,22 @@ def test_a_run_its_share_stopped_steps_aside_with_its_reason(job):
     ws2 = job(1, name="job-2")
     RC.open_attempt(ws2, engine="snappy")
     assert M._past_its_share(ws2, {"timed_out": True}) is None        # not the share: the guard trip as before
+
+
+def test_a_snapped_pass_its_share_stopped_hands_over_and_says_so(job):
+    """fb5 lab, 4 Dec: the hull's snapped cube mesh was stopped at its share and recorded as a guard trip - "this
+    attempt is run again as it was" - into a spent clock; the run ended with no mesh."""
+    from meshpipeline.contracts.work_limits import guard_for
+    from meshpipeline.engines.determinism import guard_trips
+    from meshpipeline.engines.preflight import read_refusal
+    from meshpipeline.engines.snappy import drivers as D
+    from meshpipeline.pipeline.executor import refusal_stands_over_mesh
+    ws = job(1)
+    RC.open_attempt(ws, engine="snappy", now=time.time() - 4000)
+    RC.plan(ws, cells=4_000_000)
+    D._trip_pass(ws, guard_for("snappy", cells=4_000_000), 1)
+    assert guard_trips(ws) == []                                      # no replay
+    r = read_refusal(ws)
+    assert r is not None and r.facts["stepped_aside"] and refusal_stands_over_mesh(r)
+    words = D._shortfall("x", "", timed_out=True, minutes=17, repeat=False, by_clock=D._by_clock(ws))
+    assert "share of this run's time" in words and "run again" not in words
