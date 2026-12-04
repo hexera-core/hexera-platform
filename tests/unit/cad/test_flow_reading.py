@@ -379,6 +379,26 @@ def test_a_part_square_to_its_axes_has_no_turned_mirror():
     assert "turned" not in sym.as_dict()
 
 
+def _on_pins(pins_xy, size=(1.05, 0.43, 0.34), clear=0.05, pin=0.02) -> np.ndarray:
+    """A box body held `clear` above the floor on square pins at `pins_xy` (the WindsorML body on its four stilts)."""
+    from meshpipeline.cad.stl_io import _box_triangles
+    body = _box_triangles((0.0, 0.0, clear), (size[0], size[1], clear + size[2]))
+    legs = [_box_triangles((x - pin / 2, y - pin / 2, 0.0), (x + pin / 2, y + pin / 2, clear)) for x, y in pins_xy]
+    return np.concatenate([np.asarray(body, dtype=float).reshape(-1, 3, 3)]
+                          + [np.asarray(leg, dtype=float).reshape(-1, 3, 3) for leg in legs])
+
+
+def test_a_body_on_four_inset_stilts_stands_on_the_ground():
+    # SETUP-4: the WindsorML body's four pins are inset under it - their polygon covers 0.218 of the footprint, under
+    # the old 0.25, so it read "free in the flow". On the public external corpus (21 parts with supports) bodies on
+    # the ground spread 0.218 to 0.85, aircraft gear and drone legs 0.033 to 0.081, a floating platform 0.163.
+    w = fr.on_wheels(fr.read_skin(_on_pins([(0.27, 0.12), (0.79, 0.12), (0.27, 0.31), (0.79, 0.31)])))
+    assert w is not None and w["supports"] == 4 and 0.2 <= w["spread"] < 0.25, w
+    # an aircraft's gear: a nose wheel and two mains close in under a long body - no ground
+    gear = _on_pins([(0.25, 0.215), (0.6, 0.17), (0.6, 0.26)])
+    assert fr.on_wheels(fr.read_skin(gear)) is None
+
+
 def test_a_body_on_one_flat_underside_or_floating_is_no_vehicle():
     floating = _car()
     floating[..., 2] += 0.5

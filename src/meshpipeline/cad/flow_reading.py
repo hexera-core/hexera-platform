@@ -93,7 +93,10 @@ AXES = "xyz"
 #: underside is the scout's own ground rule). The Camaro on shared dev (2 Nov): its tyres touch the
 #: floor, its underside is clear of it, and the scout - which knew only a flat bottom or a scene of
 #: many pieces - read it "not on the ground", for the user to correct by hand.
-SUPPORT_BAND, SUPPORT_CELL, SUPPORTS, SUPPORT_SPREAD, SUPPORT_TOUCH = 0.01, 0.05, 3, 0.25, 0.3
+#: SETUP-4: SUPPORT_SPREAD was 0.25 until the WindsorML body (3 Dec), whose four inset stilts cover 0.218: on the
+#: public external corpus bodies on the ground spread 0.218-0.85, aircraft gear and drone legs 0.033-0.081, a floating
+#: platform's columns 0.163 - 0.2 sits between them.
+SUPPORT_BAND, SUPPORT_CELL, SUPPORTS, SUPPORT_SPREAD, SUPPORT_TOUCH = 0.01, 0.05, 3, 0.2, 0.3
 #: THE NOSE OF A VEHICLE ON ITS WHEELS: of the two ends of its length (END_SHARE of it each), the one
 #: whose top is lower by NOSE_DROP of the height at least - a bonnet against a boot or a tail, a
 #: cab against a box body, a nose cone against a rear wing. Ends alike (a bus, a box) say nothing.
