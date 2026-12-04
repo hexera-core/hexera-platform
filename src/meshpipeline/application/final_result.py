@@ -2248,7 +2248,11 @@ def _plan_said(text: str) -> str:
     """RESULT-3: a row the flow conditions set is the plan the user accepted, not something they asked: its words say
     'as planned', never 'as asked' (the car of 3 Dec typed no notes)."""
     t = str(text)
-    if "(from your flow conditions)" not in t and "the proposal you accepted" not in t:
+    # a row nobody chose says "our default" (contracts/flow_conditions.DEFAULT_WORDS); older records said
+    # "the proposal you accepted"
+    from meshpipeline.contracts.flow_conditions import DEFAULT_WORDS
+    if ("(from your flow conditions)" not in t and "the proposal you accepted" not in t
+            and f", {DEFAULT_WORDS})" not in t):
         return t
     t = t.replace(", as asked", ", as planned").replace("than asked", "than planned")
     # an older record's notes line led its plan rows with "From your notes:" - the plan's own lead, as new runs say it
