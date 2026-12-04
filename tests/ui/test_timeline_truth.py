@@ -273,6 +273,39 @@ def test_creating_the_mesh_lists_the_meshers_steps_each_with_its_own_time(live):
     assert out["built"][-1] == ["done", "Filling the core with cubes", "2:30"], out["built"]
 
 
+def test_every_line_of_the_box_is_shown_once_when_its_rows_are_opened(live):
+    # dev-areen job 735f7acb (4 Dec, a shell run): opened, "Creating the mesh" listed its steps a second time (dimmed)
+    # with the builder's "Mesh built" under "Mesh built: 1,344 cells.", and "Designing the mesh" its own name
+    out = run(live, f"""
+      play([{START}{{type:'attempt', stage:'builder', n:1, of:3}},
+            {{type:'stage', stage:'builder'}},
+            {{type:'note', stage:'builder', text:'Designing the mesh', tone:'info'}},
+            {{type:'narrate', stage:'builder', kind:'measure', text:'Measuring your part'}},
+            {{type:'narrate', stage:'builder', kind:'say', text:'From your notes: global element size 4 mm.'}},
+            {{type:'narrate', stage:'builder', kind:'machine', text:'Meshing on the standard machine'}},
+            {{type:'meshing', stage:'builder', engine:'gmsh', budget_s:2400}},
+            {{type:'narrate', stage:'builder', kind:'machine', text:'Getting the mesher ready'}},
+            {{type:'narrate', stage:'builder', kind:'measure', text:'Making the mid-surface'}},
+            {{type:'narrate', stage:'builder', kind:'refine', text:'Meshing the faces', n:0, of:5, unit:'faces'}},
+            {{type:'note', stage:'builder', text:'Mesh built', tone:'info'}},
+            {{type:'stage', stage:'executor'}},
+            {{type:'meshed', stage:'executor', cells:1344, unit:'shell elements'}}]);
+      document.querySelectorAll('#tl .tl-name').forEach(n => n.click());
+      const row = (k) => document.querySelector(`#tl .tl-node[data-row=${{k}}]`);
+      const lines = (k) => [...row(k).querySelectorAll('.rr-said li, .rr-said p, .rr-said .rs-t, .tl-inner .e-info')]
+        .filter(e => getComputedStyle(e).display !== 'none' && !e.querySelector('.rs-t'))
+        .map(e => e.textContent.trim()).filter(Boolean);
+      return {{build: lines('build'), design: lines('design'),
+               folded: [...row('build').querySelectorAll('.tl-inner .e-info')].map(e => e.textContent)}};""")
+    build = out["build"]
+    assert len(build) == len(set(build)), build
+    assert "Making the mid-surface" in build and "Meshing the faces" in build
+    assert build[-1] == "Mesh built: 1,344 shell elements.", build
+    assert out["folded"] == [], out["folded"]
+    design = out["design"]
+    assert "Designing the mesh" not in design and design.count("Measuring your part") == 1, design
+
+
 def test_a_meshed_count_never_takes_a_steps_noun(live):
     # a step counted faces; the mesh is not "1,344 faces" - with no word on the event it is cells
     out = run(live, f"""
