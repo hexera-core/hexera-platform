@@ -630,7 +630,7 @@ def test_a_face_picked_with_a_note_keeps_its_feature_and_leaves_the_load_alone(t
     src = _write_plate(tmp_path / "part.step")
     found = recognise(_read_shape(src))[0]
     hole = next(c for c in found if round(c.radius, 3) == 4.0)
-    picks = {"noted": [_pick(src, hole.faces[0])], "diag_m": _diag_m(src)}
+    picks = {"noted": [_pick(src, hole.faces[0])], "noted_diag_m": _diag_m(src)}
     seen: list = []
     with pytest.raises(SimplifyRefused) as caught:
         simplify_step_file(src, tmp_path / "out.step", verifier=_verifier(set(), seen), picks=picks)
@@ -640,6 +640,24 @@ def test_a_face_picked_with_a_note_keeps_its_feature_and_leaves_the_load_alone(t
     assert kept == [hole.id], m["operations"]
     assert not any(hole.id in call["features"] for call in seen)
     assert seen, "the other features were still checked"
+
+
+def test_every_noted_face_is_kept_past_the_marks_cap_each_by_its_own_diagonal(tmp_path):
+    # a note's faces have no cap of their own (the notes bound them); the marks keep theirs. Each set is scaled by
+    # the diagonal it was measured with: noted faces read in inches beside marks read in metres land where picked
+    from meshpipeline.cad.repair.brep import _read_shape
+    from meshpipeline.cad.simplify.simplify import MAX_MARKS, pick_boxes
+    src = _write_plate(tmp_path / "part.step")
+    shape = _read_shape(src)
+    face = _pick(src, 1)
+    one = pick_boxes(shape, {"held": [face], "diag_m": _diag_m(src)})
+    assert len(pick_boxes(shape, {"held": [face] * (MAX_MARKS + 5), "diag_m": _diag_m(src)})) == MAX_MARKS
+    assert len(pick_boxes(shape, {"noted": [face] * (MAX_MARKS + 5), "noted_diag_m": _diag_m(src)})) == MAX_MARKS + 5
+    inch = {**face, "sig": {k: ([v * 25.4 for v in val] if isinstance(val, list) else val * 25.4 ** 2
+                                if k == "area_m2" else val) for k, val in face["sig"].items()}}
+    both = pick_boxes(shape, {"held": [face], "diag_m": _diag_m(src),
+                              "noted": [inch], "noted_diag_m": _diag_m(src) * 25.4})
+    assert both[0] == pytest.approx(one[0]) and both[1] == pytest.approx(one[0], abs=1e-6)
 
 
 def _lost_pick():

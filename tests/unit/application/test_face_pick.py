@@ -127,6 +127,24 @@ def test_picked_faces_are_reread_against_the_map(store, monkeypatch, tmp_path):
     assert kept[0]["sig"] == hit["sig"] and dropped == ["Face 999 · gone"]
 
 
+def test_faces_picked_with_notes_are_read_now_in_the_unit_in_force(store, monkeypatch, tmp_path):
+    # NOTE-17 picks for the simplification to keep: re-read from the map with the diagonal they are measured against,
+    # so a unit confirmed after the note was sent moves both together (the note's own stored signature is not used)
+    facts = _checked(store, monkeypatch, _plate_step(tmp_path))
+    hit = face_pick.face_at(SID, [0.0675, 0.030, 0.002], [1, 0, 0])
+    notes = [{"text": "0.2 mm here", "faces": [{"id": hit["id"], "label": "x", "sig": {"stale": True}}]},
+             {"text": "and here", "faces": [{"id": hit["id"]}, {"id": "Face_999"}]}]
+    faces, diag_m = face_pick.noted_faces(SID, notes)
+    assert faces == [{"id": hit["id"], "sig": hit["sig"]}]                 # once, the map's own, the gone one left out
+    assert diag_m == pytest.approx(face_pick.part_diag_m(SID))
+    facts["scale_to_m"] = 0.0254                                           # inches confirmed after the note
+    store.objects[gc.check_object_key(SID, "scout.json")] = json.dumps({"status": "ready", "facts": facts}).encode()
+    inch_faces, inch_diag = face_pick.noted_faces(SID, notes)
+    assert inch_diag == pytest.approx(diag_m * 25.4)
+    assert inch_faces[0]["sig"]["centroid_m"][0] == pytest.approx(faces[0]["sig"]["centroid_m"][0] * 25.4)
+    assert face_pick.noted_faces(SID, [{"text": "fine mesh"}]) == ([], 0.0)
+
+
 def test_a_part_that_cannot_be_read_keeps_no_map_and_never_fails(store, monkeypatch, tmp_path):
     bad = tmp_path / "bad.step"
     bad.write_text("not a step file")

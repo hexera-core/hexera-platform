@@ -327,16 +327,29 @@ def _lost_marks_are_the_cause(picks: Mapping, load_source: str, note_kind: str) 
 
 
 def pick_boxes(shape, picks: Mapping) -> list[tuple[float, ...]]:
-    """Every pick's box on `shape` - the supports and loads marked and the faces picked with a note (`noted`, a size
-    asked there: application/pipeline_run._with_noted_faces) - from what was stored of it: the face's own box where it carries one
-    (face_map.signature), else - a mark stored before - a square of its area round its centroid. Kept whether or not
-    resolve_picks found its face, so a mark that could not be matched still protects the features where it was made."""
-    s, _ = _pick_scale(shape, picks)
+    """Every pick's box on `shape` - the supports and loads marked (scaled by `diag_m`) and every face picked with a
+    note (`noted`, a size asked there, scaled by the `noted_diag_m` it was read with: application/pipeline_run
+    ._with_noted_faces) - from what was stored of it: the face's own box where it carries one (face_map.signature),
+    else - a mark stored before - a square of its area round its centroid. Kept whether or not resolve_picks found its
+    face, so a mark that could not be matched still protects the features where it was made."""
+    out = _boxes(shape, picks, ("held", "loaded"), picks.get("diag_m"), cap=MAX_MARKS)
+    if picks.get("noted"):
+        # no cap: every face a note asked a size for (the notes bound how many there are)
+        out += _boxes(shape, picks, ("noted",), picks.get("noted_diag_m"), cap=None)
+    return out
+
+
+#: the marks a role is read to (the stage sends at most this many: application/face_pick.MAX_PICKS)
+MAX_MARKS = 20
+
+
+def _boxes(shape, picks: Mapping, roles: Sequence[str], diag_m, *, cap: int | None) -> list[tuple[float, ...]]:
+    s, _ = _pick_scale(shape, {"diag_m": diag_m})
     if s <= 0:
         return []
     out = []
-    for role in ("held", "loaded", "noted"):
-        for p in list(picks.get(role) or [])[:20]:
+    for role in roles:
+        for p in list(picks.get(role) or [])[:cap]:
             try:
                 sig = p["sig"]
                 box = sig.get("box_m")
@@ -577,7 +590,7 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         wanted = set(feature_ids)
         candidates = [c for c in candidates if c.id in wanted]
     pick_note = ""
-    if picks and not (held_faces or loaded_faces):
+    if picks and (picks.get("held") or picks.get("loaded")) and not (held_faces or loaded_faces):
         held_faces, loaded_faces, pick_note = resolve_picks(shape, picks)
     lc, load_source, load_note, note_kind = _load_case(shape, held_faces, loaded_faces)
     marks_lost = bool(pick_note)

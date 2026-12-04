@@ -154,21 +154,31 @@ def part_diag_m(session_id: str) -> float:
     return float(np.linalg.norm(fm.xyz.max(axis=0) - fm.xyz.min(axis=0))) * float(scale)
 
 
-def noted_faces(notes) -> list[dict]:
+def noted_faces(session_id: str, notes) -> tuple[list[dict], float]:
     """The faces picked on the model with the user's own notes (NOTE-17: a size or refinement for THOSE faces), as
-    {id, sig} - the simplification keeps every feature on or next to them (cad/simplify/simplify.pick_boxes), so a
-    face asked to be meshed finely is never removed first. Each once, in the order picked; none without a signature."""
+    {id, sig}, and the part's diagonal in metres they are measured against - both read now from the session's face
+    map in the unit in force, so a unit changed after the note cannot move them. The simplification keeps every
+    feature on or next to them (cad/simplify/simplify.pick_boxes): a face asked to be meshed finely is never removed
+    first. Each once, in the order picked; a face no longer on the map is left out. ([], 0.0) with none or no map."""
+    import numpy as np
+
+    from meshpipeline.cad import face_map as FM
     from meshpipeline.contracts.user_notes import own_notes
 
-    out: list[dict] = []
-    seen: set[str] = set()
+    ids: list[str] = []
     for n in own_notes(notes):
         for f in n.get("faces") or ():
-            fid = str((f or {}).get("id") or "") if isinstance(f, dict) else ""
-            if fid and fid not in seen and isinstance(f.get("sig"), dict):
-                seen.add(fid)
-                out.append({"id": fid, "sig": dict(f["sig"])})
-    return out
+            fid = str(f.get("id") or "") if isinstance(f, dict) else ""
+            if fid and fid not in ids:
+                ids.append(fid)
+    if not ids:
+        return [], 0.0
+    fm, scale = current(session_id)
+    if fm is None or not len(fm.xyz):
+        return [], 0.0
+    faces = [{"id": fid, "sig": FM.signature(fm, fm.names.index(fid), scale=scale)} for fid in ids if fid in fm.names]
+    diag_m = float(np.linalg.norm(fm.xyz.max(axis=0) - fm.xyz.min(axis=0))) * float(scale)
+    return faces, diag_m
 
 
 def refused(dropped: list[str]) -> str:

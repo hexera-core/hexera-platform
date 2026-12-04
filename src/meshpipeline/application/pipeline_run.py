@@ -587,26 +587,20 @@ from meshpipeline.application.dispatch_types import register_run_entry  # noqa: 
 
 
 def _with_noted_faces(faces: dict, notes, session_id: str) -> dict:
-    """The simplification's marks with the faces picked in the user's own notes added (`noted`), and the part's
-    diagonal they are scaled by when no mark carried it: a face asked to be meshed finely is kept, never removed
-    first (cad/simplify/simplify.py). The marks unchanged when no note picked a face; without a diagonal (no face map,
-    or the store failed) the noted faces cannot be placed on the part and are left out, said in the log."""
+    """The simplification's marks with the faces picked in the user's own notes added (`noted`) and the diagonal they
+    were measured against (`noted_diag_m`, read with them: application/face_pick.noted_faces), so a face asked to be
+    meshed finely is kept, never removed first (cad/simplify/simplify.py). The marks unchanged when no note picked a
+    face still on the part; when the face map cannot be read the noted faces are left out, said in the log."""
     from meshpipeline.application import face_pick
 
-    noted = face_pick.noted_faces(notes)
-    if not noted:
+    try:
+        noted, diag_m = face_pick.noted_faces(session_id, notes)
+    except Exception as exc:  # noqa: BLE001 - the marks still travel; only the notes' faces go unplaced
+        logger.warning("simplify: the faces picked in notes could not be placed (%s)", type(exc).__name__)
         return faces
-    diag_m = float(faces.get("diag_m") or 0.0)
-    if diag_m <= 0:
-        try:
-            diag_m = face_pick.part_diag_m(session_id)
-        except Exception as exc:  # noqa: BLE001 - the marks still travel; only the notes' faces go unplaced
-            logger.warning("simplify: the faces picked in notes could not be placed (%s)", type(exc).__name__)
-            diag_m = 0.0
-    if diag_m <= 0:
-        logger.warning("simplify: %d face(s) picked in notes left out - no part diagonal to place them by", len(noted))
+    if not noted or diag_m <= 0:
         return faces
-    return {**faces, "noted": noted, "diag_m": diag_m}
+    return {**faces, "noted": noted, "noted_diag_m": diag_m}
 
 
 def _notes_remarks(final_state) -> list:

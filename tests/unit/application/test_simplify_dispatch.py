@@ -114,38 +114,34 @@ def test_only_a_structural_run_takes_the_tick():
     assert fea_review.is_fea("structural") and not fea_review.is_fea("internal_cfd") and not fea_review.is_fea("")
 
 
-NOTE_FACE = {"id": "Face_7", "label": "round", "sig": {"area_m2": 2e-5, "centroid_m": [0.08, 0.03, 0.005]}}
+NOTE_FACE = {"id": "Face_7", "sig": {"area_m2": 2e-5, "centroid_m": [0.08, 0.03, 0.005]}}
 
 
-def test_faces_picked_with_a_note_ride_the_marks_so_their_features_are_kept(monkeypatch):
+def test_faces_picked_with_a_note_ride_the_marks_with_their_own_diagonal(monkeypatch):
     # NOTE-17: "0.2 mm elements here" with a face picked - the simplification must not remove that face first
     import meshpipeline.application.pipeline_run as pr
     from meshpipeline.application import face_pick
-    notes = [{"text": "0.2 mm elements here", "faces": [NOTE_FACE, NOTE_FACE]},
-             {"text": "keep it fine", "faces": [{"id": "Face_8"}]}]                # no signature: cannot be placed
+    notes = [{"text": "0.2 mm elements here", "faces": [NOTE_FACE]}]
+    monkeypatch.setattr(face_pick, "noted_faces", lambda sid, n: ([NOTE_FACE], 0.3) if sid == "s" and n == notes else 0)
     got = pr._with_noted_faces(dict(MARKS), notes, "s")
-    assert got["noted"] == [{"id": "Face_7", "sig": NOTE_FACE["sig"]}]             # once, without its label
-    assert got["held"] == MARKS["held"] and got["diag_m"] == 0.2                   # the marks' own diagonal kept
-    # no marks: the session's diagonal places them
-    monkeypatch.setattr(face_pick, "part_diag_m", lambda sid: 0.3)
-    assert pr._with_noted_faces({}, notes, "s") == {"noted": got["noted"], "diag_m": 0.3}
-    # no note picked a face: the marks unchanged, and nothing read
-    monkeypatch.setattr(face_pick, "part_diag_m", lambda sid: (_ for _ in ()).throw(AssertionError("read")))
-    assert pr._with_noted_faces(dict(MARKS), [{"text": "fine mesh"}], "s") == MARKS
+    # the marks' own diagonal untouched: each set is scaled by the one it was measured with
+    assert got == {**MARKS, "noted": [NOTE_FACE], "noted_diag_m": 0.3}
+    assert pr._with_noted_faces({}, notes, "s") == {"noted": [NOTE_FACE], "noted_diag_m": 0.3}
 
 
-def test_noted_faces_with_no_diagonal_to_place_them_leave_the_marks_as_they_were(monkeypatch, caplog):
+def test_noted_faces_that_cannot_be_placed_leave_the_marks_as_they_were(monkeypatch, caplog):
     import meshpipeline.application.pipeline_run as pr
     from meshpipeline.application import face_pick
     notes = [{"text": "fine here", "faces": [NOTE_FACE]}]
-    monkeypatch.setattr(face_pick, "part_diag_m", lambda sid: 0.0)
-    with caplog.at_level(logging.WARNING):
-        assert pr._with_noted_faces({}, notes, "s") == {}
-    def boom(sid):
+    monkeypatch.setattr(face_pick, "noted_faces", lambda sid, n: ([], 0.0))           # none still on the part
+    assert pr._with_noted_faces(dict(MARKS), notes, "s") == MARKS
+
+    def boom(sid, n):
         raise OSError("store")
-    monkeypatch.setattr(face_pick, "part_diag_m", boom)
-    assert pr._with_noted_faces({}, notes, "s") == {}
-    assert "left out" in caplog.text
+    monkeypatch.setattr(face_pick, "noted_faces", boom)
+    with caplog.at_level(logging.WARNING):
+        assert pr._with_noted_faces(dict(MARKS), notes, "s") == MARKS
+    assert "could not be placed" in caplog.text
 
 
 def test_the_noted_faces_are_added_after_every_gate_and_only_to_a_tick():

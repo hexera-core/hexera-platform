@@ -194,8 +194,9 @@ class PipelineState(TypedDict):
     # THE SUPPORTS AND LOADS the customer marked for simplification on the FEA form: {"held": [pick],
     # "loaded": [pick], "diag_m": float}, each pick the face map's {id, label, sig} (application/
     # geometry_confirmation.confirmed_simplify_faces). {} when none were marked: the check then uses its
-    # standard test load and says so. `noted` [{id, sig}]: the faces picked with the user's own notes (NOTE-17,
-    # application/pipeline_run._with_noted_faces) - never a load, only kept: no feature on or next to one is removed.
+    # standard test load and says so. `noted` [{id, sig}] and `noted_diag_m`: the faces picked with the user's own
+    # notes (NOTE-17, application/pipeline_run._with_noted_faces) and the diagonal they were read against - never a
+    # load, only kept: no feature on or next to one is removed.
     simplify_faces: dict
 
     domain:     str

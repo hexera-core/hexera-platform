@@ -2146,3 +2146,19 @@ Kept: a resumed run hands back the upload as the repaired CAD (the thirty-second
 twenty-ninth's gap): the owner's.
 
 Rescreened (the thirty-third review, rs28): 47 of 47 identical to rs24, nist_ctc_05 included (it kept its 13).
+
+## 2026-12-05 - a thirty-fourth review: two defects in the thirty-third's fix, one kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the faces picked with notes were read to the marks' cap of 20: a customer who picked 30 across two notes had the last 10 unprotected | no cap for noted faces (the notes bound how many there are); the marks keep theirs (`simplify.MAX_MARKS`) |
+| 2 | the noted faces carried the signature stored when the note was sent, scaled by the diagonal read at confirmation or at the run's start: a unit confirmed in between (inches, then millimetres) put their boxes 25 times away from the faces | read again at dispatch from the session's face map in the unit in force, with the diagonal they are measured against (`face_pick.noted_faces` -> `noted_diag_m`); `pick_boxes` scales each set by its own diagonal. A face no longer on the map is left out |
+
+Found while testing the fix: with noted faces and no marks, the picks were resolved for a load case they do not
+have and said "the marked faces came without the part's size"; picks are resolved now only where supports or loads
+were marked.
+
+Kept: the branch's size (the split, above).
+
+Rescreened (the thirty-fourth review, rs29): 46 of 47 identical to rs24; nist_ctc_05 kept 10 with the suite loading
+the other cores, and 14 rerun alone. The rescreen carries no picks, so nothing this review changed is on its path.
