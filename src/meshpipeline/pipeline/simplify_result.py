@@ -167,10 +167,13 @@ def section(state: Mapping, *, delivered: bool = True) -> dict:
         return out
     except Exception:  # noqa: BLE001 - the section is a view; a broken one is a smaller one
         logger.warning("simplify result: the section could not be built", exc_info=True)
-        # never "meshed as uploaded" of a run that meshed simplified geometry: whether it did is the lineage's
+        # never "meshed as uploaded" of a run that meshed simplified geometry: whether it did is the lineage's - and
+        # never "simplified" of a run resumed elsewhere, which meshed the upload (as the main path says it)
+        asked = state.get("simplify_requested") is True
         ran = _ran_by_lineage(state)
-        return {"asked": state.get("simplify_requested") is True, "ran": ran,
-                "said": FALLBACK_SAID if ran else ""}
+        if ran and delivered and _meshed_other_safe(state):
+            return {"asked": asked, "ran": False, "outcome": "resumed", "said": RESUMED_WORDS}
+        return {"asked": asked, "ran": ran, "said": FALLBACK_SAID if ran else ""}
 
 
 #: how a simplified run that then failed ends its sentence
@@ -204,6 +207,13 @@ REBUILD_UNDELIVERED = ("Not simplified: the mesh was to be rebuilt from your par
 
 #: the card's words when a simplified run's section could not be built (an unsimplified one then says nothing)
 FALLBACK_SAID = "The part was simplified before meshing; the details could not be shown just now."
+
+
+def _meshed_other_safe(state: Mapping) -> bool:
+    try:
+        return _meshed_other(state)
+    except Exception:  # noqa: BLE001 - the fallback never raises; unknown keeps the lineage's word
+        return False
 
 
 def _ran_by_lineage(state: Mapping) -> bool:

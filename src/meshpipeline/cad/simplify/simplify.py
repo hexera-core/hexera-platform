@@ -652,11 +652,16 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         if late:
             measurements["remove_out_of_time"] = late
             measurements["remove_s"] = float(scfg.CAD_SIMPLIFY_REMOVE_S)
-        why = ("every removal would leave a sharp inside corner" if failed and set(failed.values()) == {corner}
+        # THE CORNERS ARE THE CAUSE when every failure is one, or a corner and the rest late: the late ones came off
+        # in the first removal and were only put back for the redo the corners forced, which started past the clock
+        whys = set(failed.values())
+        corners = bool(failed) and corner in whys and whys <= {corner, REMOVE_LATE_WHY}
+        why = ("every removal would leave a sharp inside corner" if corners and whys == {corner}
+               else "removing some would leave a sharp inside corner, and the rest could not be removed again within "
+                    f"the {scfg.CAD_SIMPLIFY_REMOVE_S:.0f} s removal limit" if corners
                else f"the features could not be removed within the {scfg.CAD_SIMPLIFY_REMOVE_S:.0f} s removal limit"
                if late else "the kernel removed none of the chosen features")
-        measurements["refusal"] = ("inside_corner" if failed and set(failed.values()) == {corner}
-                                   else "late" if late else "removal_failed")
+        measurements["refusal"] = "inside_corner" if corners else "late" if late else "removal_failed"
         raise SimplifyRefused(why, measurements=measurements)
     try:
         measurements["t0"] = t0_checks(shape, simplified)

@@ -466,6 +466,32 @@ def test_without_a_deadline_each_feature_is_removed_alone_after_the_combined_cal
     assert len(calls) == 1 + len(feats) and sorted(removed) == sorted(f for f, _ in feats) and failed == {}
 
 
+@pytest.mark.parametrize(("whys", "refusal"), [
+    ({"a": "corner", "b": "late"}, "inside_corner"),   # the redo the corners forced ran past the clock
+    ({"a": "corner", "b": "corner"}, "inside_corner"),
+    ({"a": "late", "b": "late"}, "late"),
+    ({"a": "corner", "b": "kernel"}, "removal_failed"),  # a kernel failure is no corner's doing
+])
+def test_the_refusal_names_the_corners_when_the_late_ones_were_their_redo(tmp_path, monkeypatch, whys, refusal):
+    from meshpipeline.cad.repair.brep import _read_shape
+    from meshpipeline.cad.simplify import simplify as S
+    from meshpipeline.cad.simplify.recognise import recognise
+    words = {"corner": S.CORNER_WHY, "late": S.REMOVE_LATE_WHY, "kernel": "the kernel failed"}
+    src = _write_plate(tmp_path / "part.step")
+    holes = [c.id for c in recognise(_read_shape(src))[0] if c.kind is FeatureKind.hole][:2]
+    by = dict(zip(("a", "b"), holes))
+
+    def removed_then_put_back(shape, simplified, removed, by_cid, sigs, tol, failed, deadline=None):
+        failed.update({by[k]: words[v] for k, v in whys.items()})
+        return shape, []
+    monkeypatch.setattr(S, "_without_new_corners", removed_then_put_back)
+    with pytest.raises(SimplifyRefused) as caught:
+        simplify_step_file(src, tmp_path / "out.step", feature_ids=holes, verifier=_verifier({4.0, 2.0}))
+    assert caught.value.measurements["refusal"] == refusal
+    if whys == {"a": "corner", "b": "late"}:
+        assert "inside corner" in str(caught.value) and "removed again" in str(caught.value)
+
+
 def test_a_part_whose_removal_clock_ran_out_keeps_those_features_and_says_why(tmp_path, monkeypatch):
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_REMOVE_S", 0.0)
     _combined_call_fails(monkeypatch)

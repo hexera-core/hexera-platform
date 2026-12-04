@@ -420,6 +420,7 @@ def test_a_section_that_could_not_be_built_never_says_a_simplified_run_was_meshe
     assert section({"simplify_requested": True, "simplify_lineage": "garbled"})["ran"] is False
 
 
+
 def test_a_tick_the_customer_overrode_with_repair_cad_only_says_so():
     # the box was ticked on the form, then "Repair CAD only" chosen in the chat: nothing is meshed, and that was their
     # choice - never "the run stopped before simplification"

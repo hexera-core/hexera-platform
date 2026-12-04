@@ -277,3 +277,19 @@ def test_after_a_resume_and_a_mesher_repair_the_repair_meshed_is_handed_back(tmp
     state["repair_attempt"] = {"native_copy": {"path": str(tmp_path / "part.igs")}}
     assert repaired_cad_state(state)["ref"]["sha256"] == rep.ref.sha256
     assert native_copy_path(state) == ""
+
+
+def test_a_section_that_could_not_be_built_never_says_simplified_of_a_run_resumed_elsewhere(monkeypatch, tmp_path):
+    # the resume fetched the upload again: the fallback says what the main path says, never "simplified"
+    from meshpipeline.pipeline import simplify_result as sr
+    from meshpipeline.pipeline.simplify_result import section
+
+    def broken(_state):
+        raise ValueError("a malformed record")
+    monkeypatch.setattr(sr, "_section", broken)
+    upload, simplified = (_geo(tmp_path, n) for n in ("upload", "simplified"))
+    state, *_ = _lineages(upload, None, simplified)
+    state["simplify_requested"] = True
+    assert section(state)["said"] == sr.FALLBACK_SAID                     # meshed simplified: as before
+    state["geometry"] = upload.to_state()                                 # the resume's refresh
+    assert section(state) == {"asked": True, "ran": False, "outcome": "resumed", "said": sr.RESUMED_WORDS}

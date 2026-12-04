@@ -2195,3 +2195,24 @@ Kept, with reasons:
 - An attempt past its clock is abandoned in its thread, as the repair's is (the twenty-ninth review's answer).
 - A resumed run hands back the upload as the repaired CAD: the owner's item (the twenty-ninth review).
 - The branch's size (the split, above).
+
+## 2026-12-05 - a thirty-seventh review: nothing important; two small ones fixed, five kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | small: when the section could not be built, its fallback said "the part was simplified" from the lineage alone - also of a run resumed elsewhere, which meshed the upload | the fallback says what the main path says there (`resumed`) |
+| 2 | small: a removal that worked but was put back for inside corners, whose redo then started past the removal clock, was refused as "could not be removed within the removal limit" | the corners are named as the cause when every failure is a corner, or a corner and the rest late (`inside_corner`) |
+
+Kept, with reasons:
+- The resumed run's repaired CAD (the owner's item, twenty-ninth review).
+- The API's switch read for the offer while the workers' decides (a fleet-only redeploy that drops it): the same
+  personal-environment configuration as the thirty-sixth review's first kept item.
+- A store failure while approval reads the choice leaves the dispatch without it, and the worker reads the
+  confirmation at the start: a later re-confirmation reaches the run only with that failure and a re-confirmation
+  while it is queued. Refusing the approval instead would fail the customer's approval on a transient store error.
+- The original's whole-part solve beside the driver is waited for when the driver fails: the failure path only, and
+  the solve is bounded by the check's clock.
+- The branch's size (the split, above).
+
+Rescreened (the thirty-seventh review, rs30): 46 of 47 identical to rs24; nist_ctc_05 kept 12 with the suite loading
+the other cores, and 14 rerun alone.
