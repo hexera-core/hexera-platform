@@ -2740,3 +2740,22 @@ Kept, with reasons:
 |---|---|---|
 | 1 | (nit) a token pushed out of the 512 remembered while its map was still among the 4 cached was answered from the map cache for as long as it held it - the sixty-sixth's fresh read never came | any token not remembered now is read from the store afresh, its cached map dropped. Test: pushed out with its map cached, the newer map is found (fails on the old code) |
 | 2 | (nit) `verify.py` called the 0.5 screen margin "approved for slice 2": slice 2 approved 0.8, and 0.5 is what ships | the docstring says so, and that which stands is the owner's (`CAD_SIMPLIFY_SCREEN_MARGIN`). Docstring only: no rescreen |
+
+Live, bdd5e503b (passes 66-67): marks confirm and come back, stale and gone 409; unticked as uploaded; ticked 24
+fillets, 0.003%, built from simplified, no gaps; own load (Face_4 held, Face_34 loaded) 24 fillets, "less than
+0.001%" under the marked supports and loads.
+
+## 2026-12-06 - a seventieth review: one false card on a dispute (the sixty-second's) fixed, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a dispute run reads the choice at start too: a store error there waited through the retries and set `choice_unread`, which the card says before its dispute branches - "meshed as uploaded" of a mesh the dispute redelivers or rebuilds; and a ticked dispute read the face map for noted faces no attempt would use | a dispute reads once, an error reading as not asked (no wait, no card), and the card never says `choice_unread` on a dispute; the noted faces are placed only where an attempt can follow. Tests: one read, nothing said; the card on a dispute's state |
+
+Kept, with reasons:
+- The staging proof's ladder gives each rung at least 60 s (`repair_promote.stages_for`, the repair's own floor -
+  CRS rule 1, generous per-call bounds), so with only the ~95 s reserve left the last rung may not run: it needs a
+  check that ended just short of its clock AND a part whose first staging rung hangs, and the outcome is safe - the
+  attempt declines `not_proved` and says so, the part meshed as uploaded. The shared floor is not changed for
+  simplification.
+- The deploy guard: the owner's item.
+- The branch's size (the split, above).

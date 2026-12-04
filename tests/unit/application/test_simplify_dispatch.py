@@ -163,7 +163,7 @@ def test_the_noted_faces_are_added_after_every_gate_and_only_to_a_tick():
     gate = body.index('if initial_state["simplify_requested"] and not fea_review.is_fea(req.purpose):')
     added = body.index("_with_noted_faces, dict(initial_state", gate)
     # ...and only where the worker can simplify: one with the switch off declines the attempt as `off`
-    assert 'if initial_state["simplify_requested"] and _simplify_on():' in body[gate + 100:added]
+    assert 'if initial_state["simplify_requested"] and _simplify_on() and not req.user_dispute:' in body[gate + 100:added]
 
 
 def test_the_terminal_record_says_whether_the_run_delivered():
@@ -221,3 +221,25 @@ def test_a_worker_with_simplification_off_reads_once_and_says_nothing_of_a_store
     assert asyncio.run(pr._read_simplify_choice("s")) == (False, {}) and calls == [True]
     monkeypatch.setattr(conf, "confirmed_simplify_choice", lambda sid, *, strict=False: (True, {"held": [1]}))
     assert asyncio.run(pr._read_simplify_choice("s")) == (True, {"held": [1]})
+
+
+def test_a_dispute_reads_the_choice_once_and_says_nothing_of_a_store_error(monkeypatch):
+    # a dispute never passes the simplify nodes: no retries held against its start, and no "could not be read" card -
+    # "meshed as uploaded" would be false of a mesh it redelivers or rebuilds
+    import meshpipeline.application.geometry_confirmation as conf
+    import meshpipeline.application.pipeline_run as pr
+    from meshpipeline.pipeline.simplify_result import section
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
+    calls: list = []
+
+    def down(sid, *, strict=False):
+        calls.append(strict)
+        raise OSError("store down")
+    monkeypatch.setattr(conf, "confirmed_simplify_choice", down)
+    assert asyncio.run(pr._read_simplify_choice("s", dispute=True)) == (False, {}) and calls == [True]
+    body = inspect.getsource(pr)
+    assert "dispute=bool(req.user_dispute))" in body
+    # and the card, should a dispute's state carry the flag, says nothing of it
+    disputed = section({"simplify_requested": False, "simplify_faces": {"choice_unread": True},
+                        "user_dispute": {"flags": [1]}})
+    assert not disputed or disputed.get("outcome") != "choice_unread"

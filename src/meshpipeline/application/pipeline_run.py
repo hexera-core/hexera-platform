@@ -990,15 +990,16 @@ async def _run_async(req: JobRequest) -> dict:
             # carried the tick does - never a ticked run whose card is silent
             initial_state["simplify_requested"], initial_state["simplify_faces"] = False, {}
         else:
-            (initial_state["simplify_requested"],
-             initial_state["simplify_faces"]) = await _read_simplify_choice(str(session_id or ""))
+            (initial_state["simplify_requested"], initial_state["simplify_faces"]) = await _read_simplify_choice(
+                str(session_id or ""), dispute=bool(req.user_dispute))
         # ...and only on a structural run: the check is a stiffness check, and the tick is the session's FEA form's -
         # a flow or thermal run of the same session (or an older dispatch read from its confirmation) never fills a
         # hole of the fluid's geometry on the strength of it
         if initial_state["simplify_requested"] and not fea_review.is_fea(req.purpose):
             initial_state["simplify_requested"], initial_state["simplify_faces"] = False, {}
-        if initial_state["simplify_requested"] and _simplify_on():
-            # (a worker with the switch off declines the attempt as `off`: nothing to place the noted faces for)
+        if initial_state["simplify_requested"] and _simplify_on() and not req.user_dispute:
+            # (a worker with the switch off declines the attempt as `off`, and a dispute never makes one: nothing to
+            # place the noted faces for)
             initial_state["simplify_faces"] = await asyncio.to_thread(
                 _with_noted_faces, dict(initial_state["simplify_faces"] or {}), req.user_notes, str(session_id or ""))
 
@@ -1837,22 +1838,24 @@ async def _run_async(req: JobRequest) -> dict:
 SIMPLIFY_CHOICE_RETRY_S = (0.5, 1.0, 2.0)
 
 
-async def _read_simplify_choice(session_id: str) -> tuple[bool, dict]:
+async def _read_simplify_choice(session_id: str, *, dispute: bool = False) -> tuple[bool, dict]:
     """The stored simplification choice, read STRICTLY (a store error raises, never reads as "not asked") and again
     after each of SIMPLIFY_CHOICE_RETRY_S. Still unread, the run goes on unsimplified with `{"choice_unread": True}` as
     its faces, so the card says the choice could not be read - never a ticked run whose card is silent.
 
     On a worker with simplification OFF, read once and an error reads as not asked: a tick there declines as `off`
     whatever it says, and where the feature is off everywhere (production) a store error must not show a card for an
-    option the customer was never offered - nor hold up the start of every run."""
+    option the customer was never offered - nor hold up the start of every run. A DISPUTE run reads it the same way:
+    it never passes the simplify nodes (it re-reviews or rebuilds a delivered mesh), and the choice only words its
+    card - "meshed as uploaded, the choice unread" would be false of a mesh it redelivers."""
     from meshpipeline.application.geometry_confirmation import confirmed_simplify_choice
 
-    if not _simplify_on():
+    if dispute or not _simplify_on():
         try:
             return await asyncio.to_thread(confirmed_simplify_choice, session_id, strict=True)
-        except Exception as exc:  # noqa: BLE001 - simplification is off here: nothing to say
-            logger.info("simplify: the confirmation could not be read at run start (%s); simplification is off here",
-                        type(exc).__name__)
+        except Exception as exc:  # noqa: BLE001 - nothing this run would do with it: nothing to say
+            logger.info("simplify: the confirmation could not be read at run start (%s); %s", type(exc).__name__,
+                        "a dispute run" if dispute else "simplification is off here")
             return False, {}
     for wait in (*SIMPLIFY_CHOICE_RETRY_S, None):
         try:

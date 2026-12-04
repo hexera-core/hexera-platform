@@ -279,7 +279,9 @@ def _section(state: Mapping) -> dict:
     attempt = attempt if isinstance(attempt, Mapping) else {}
     out: dict[str, Any] = {"asked": asked, "ran": False}
     faces = state.get("simplify_faces")
-    if not asked and isinstance(faces, Mapping) and faces.get("choice_unread") is True:
+    # ...never on a dispute: it redelivers or rebuilds a mesh, and "meshed as uploaded" would be false of it
+    if (not asked and isinstance(faces, Mapping) and faces.get("choice_unread") is True
+            and not state.get("user_dispute")):
         out.update(outcome="choice_unread", said=OUTCOME_WORDS["choice_unread"])
         return out
     if not asked:
