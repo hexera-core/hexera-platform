@@ -2195,15 +2195,17 @@ def _first_sizes(gmsh, faces: list[int], ceiling: float | None, floor: float | N
     if not rows:
         return None
     out = np.vstack(rows)
-    return _thin_view(out, IN_MODEL_VIEW_MAX) if IN_MODEL_VIEW_MAX and len(out) > IN_MODEL_VIEW_MAX else out
+    return _thin_view(out, IN_MODEL_VIEW_TO) if IN_MODEL_VIEW_MAX and len(out) > IN_MODEL_VIEW_MAX else out
 
 
 #: SHMESH-148: the sizes view the quad mesher reads (by each point's closest triangle: gmsh's search goes through them
-#: all, for every point it sizes) is thinned to about IN_MODEL_VIEW_MAX triangles - in each cell of a grid sized to
-#: give that many over the part's area, the triangle with the smallest size. Why: a pan's 64k-triangle view held the
+#: all, for every point it sizes - its cost grows as the square of the part) of more than IN_MODEL_VIEW_MAX triangles
+#: is thinned to about IN_MODEL_VIEW_TO - in each cell of a grid sized to give that many over the part's area, the
+#: triangle with the smallest size; a smaller view is read whole, as before. Why: a pan's 64k-triangle view held the
 #: mesher in its first step for minutes; on a 11k view, 345 samples gave the same count (44.6k against 43.7k quads)
-#: in 64 s against 95 s
-IN_MODEL_VIEW_MAX = 3000
+#: in 64 s against 95 s. Thinned to 3,000, a 3,600-triangle bent sheet put a triangle in its bend's rows
+IN_MODEL_VIEW_MAX = 12000
+IN_MODEL_VIEW_TO = 6000
 
 
 def _thin_view(V: np.ndarray, n: int) -> np.ndarray:
