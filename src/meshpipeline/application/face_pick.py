@@ -154,6 +154,23 @@ def part_diag_m(session_id: str) -> float:
     return float(np.linalg.norm(fm.xyz.max(axis=0) - fm.xyz.min(axis=0))) * float(scale)
 
 
+def noted_faces(notes) -> list[dict]:
+    """The faces picked on the model with the user's own notes (NOTE-17: a size or refinement for THOSE faces), as
+    {id, sig} - the simplification keeps every feature on or next to them (cad/simplify/simplify.pick_boxes), so a
+    face asked to be meshed finely is never removed first. Each once, in the order picked; none without a signature."""
+    from meshpipeline.contracts.user_notes import own_notes
+
+    out: list[dict] = []
+    seen: set[str] = set()
+    for n in own_notes(notes):
+        for f in n.get("faces") or ():
+            fid = str((f or {}).get("id") or "") if isinstance(f, dict) else ""
+            if fid and fid not in seen and isinstance(f.get("sig"), dict):
+                seen.add(fid)
+                out.append({"id": fid, "sig": dict(f["sig"])})
+    return out
+
+
 def refused(dropped: list[str]) -> str:
     """The one plain line a message or note is refused with when a face picked with it is not on the model."""
     names = [str(d) for d in dropped if str(d)] or ["A picked face"]

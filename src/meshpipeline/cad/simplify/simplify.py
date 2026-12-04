@@ -327,14 +327,15 @@ def _lost_marks_are_the_cause(picks: Mapping, load_source: str, note_kind: str) 
 
 
 def pick_boxes(shape, picks: Mapping) -> list[tuple[float, ...]]:
-    """Every pick's box on `shape`, from what the stage stored of it: the face's own box where the mark carries one
+    """Every pick's box on `shape` - the supports and loads marked and the faces picked with a note (`noted`, a size
+    asked there: application/pipeline_run._with_noted_faces) - from what was stored of it: the face's own box where it carries one
     (face_map.signature), else - a mark stored before - a square of its area round its centroid. Kept whether or not
     resolve_picks found its face, so a mark that could not be matched still protects the features where it was made."""
     s, _ = _pick_scale(shape, picks)
     if s <= 0:
         return []
     out = []
-    for role in ("held", "loaded"):
+    for role in ("held", "loaded", "noted"):
         for p in list(picks.get(role) or [])[:20]:
             try:
                 sig = p["sig"]

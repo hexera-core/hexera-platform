@@ -56,7 +56,7 @@ ABSTAINED_WORDS = ("The part is too large for the simplification check to measur
 #: was made, so none is claimed
 REFUSAL_WORDS = {
     "no_candidates": ("None of the small holes or rounded edges found may be removed (each is an inside fillet, sits "
-                      "where the check holds or loads the part, or is on a face you marked), so the part was meshed as "
+                      "where the check holds or loads the part, or is on a face you marked or picked), so the part was meshed as "
                       "uploaded."),
     "too_large": ABSTAINED_WORDS,
     "inside_corner": ("Removing the features would leave sharp inside corners, which spoil stress results, so the part "
@@ -463,7 +463,7 @@ def _refused_said(c: dict) -> str:
     marked = int(c.get("marked_count") or 0)
     if marked:
         said += (f" {marked} other feature{'s' if marked != 1 else ''} {'sit' if marked != 1 else 'sits'} on or next to "
-                 f"a face you marked, so {'they were' if marked != 1 else 'it was'} left alone.")
+                 f"a face you marked or picked, so {'they were' if marked != 1 else 'it was'} left alone.")
     return said + " The part was meshed as uploaded."
 
 

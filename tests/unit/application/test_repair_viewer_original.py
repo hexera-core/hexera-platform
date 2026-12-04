@@ -29,3 +29,20 @@ def test_a_repair_that_was_promoted_is_not_drawn_from_the_geometry(tmp_path):
     simplified = geometry_state(tmp_path / "s", filename="part-simplified.step")
     original, _ = paths_of(_declined(geometry=simplified, repair_lineage={"x": 1}))
     assert original is None
+
+
+def test_resumed_on_another_worker_the_original_is_the_upload_fetched_again(tmp_path):
+    # the resume fetched the upload again (application/fenced_checkpointer); the replaced file's path is the first
+    # worker's, not on this disk: the view draws the run's own geometry, as it did before a simplification existed
+    from meshpipeline.contracts.geometry_source import MaterializedGeometry
+    upload = geometry_state(tmp_path / "b", filename="part.step")
+    simplified = geometry_state(tmp_path / "s", filename="part-simplified.step", marker="simplified")
+    gone = {**upload, "local_path": str(tmp_path / "worker-a" / "part.step")}
+    lineage = {"replaced_geometry": gone, "simplified_geometry": simplified,
+               "simplified": MaterializedGeometry.from_state(simplified).ref.identity()}
+    original, _ = paths_of(_declined(geometry=upload, simplify_lineage=lineage))
+    assert str(original) == upload["local_path"]
+    # ...and while the run still meshes the simplified part, the original is still the part it replaced
+    here = geometry_state(tmp_path / "a", filename="part.step")
+    original, _ = paths_of(_declined(geometry=simplified, simplify_lineage={**lineage, "replaced_geometry": here}))
+    assert str(original) == here["local_path"]

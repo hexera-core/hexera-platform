@@ -622,6 +622,26 @@ def test_a_mark_that_could_not_be_found_still_keeps_the_features_beside_it(tmp_p
     assert not any(fid in call["features"] for call in seen for fid in kept)  # and never offered to the check
 
 
+def test_a_face_picked_with_a_note_keeps_its_feature_and_leaves_the_load_alone(tmp_path):
+    # NOTE-17: a size asked for the 4 mm hole's face in a note (application/pipeline_run._with_noted_faces). It is
+    # kept under the standard load - a noted face is neither a support nor a load, and says nothing about the load
+    from meshpipeline.cad.repair.brep import _read_shape
+    from meshpipeline.cad.simplify.recognise import recognise
+    src = _write_plate(tmp_path / "part.step")
+    found = recognise(_read_shape(src))[0]
+    hole = next(c for c in found if round(c.radius, 3) == 4.0)
+    picks = {"noted": [_pick(src, hole.faces[0])], "diag_m": _diag_m(src)}
+    seen: list = []
+    with pytest.raises(SimplifyRefused) as caught:
+        simplify_step_file(src, tmp_path / "out.step", verifier=_verifier(set(), seen), picks=picks)
+    m = caught.value.measurements
+    assert m["load_source"] == "standard" and "load_note" not in m and "marks_lost" not in m
+    kept = [r["feature"] for r in m["operations"] if r.get("reason") == "on_marked_face"]
+    assert kept == [hole.id], m["operations"]
+    assert not any(hole.id in call["features"] for call in seen)
+    assert seen, "the other features were still checked"
+
+
 def _lost_pick():
     return {"id": "Face_999", "sig": {"area_m2": 2e-5, "centroid_m": [0.080, 0.030, 0.005]}}
 

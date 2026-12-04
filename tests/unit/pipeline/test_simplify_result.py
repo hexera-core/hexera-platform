@@ -303,7 +303,7 @@ def test_features_kept_beside_marked_faces_are_counted_in_a_refusal():
     s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
                                                                     "detail": {"measurements": m}}})
     assert s["marked_count"] == 2
-    assert "2 other features sit on or next to a face you marked, so they were left alone." in s["said"]
+    assert "2 other features sit on or next to a face you marked or picked, so they were left alone." in s["said"]
 
 
 def test_a_repaired_part_is_said_to_be_meshed_without_simplification_not_as_uploaded():

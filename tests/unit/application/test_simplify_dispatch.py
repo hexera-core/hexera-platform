@@ -114,6 +114,48 @@ def test_only_a_structural_run_takes_the_tick():
     assert fea_review.is_fea("structural") and not fea_review.is_fea("internal_cfd") and not fea_review.is_fea("")
 
 
+NOTE_FACE = {"id": "Face_7", "label": "round", "sig": {"area_m2": 2e-5, "centroid_m": [0.08, 0.03, 0.005]}}
+
+
+def test_faces_picked_with_a_note_ride_the_marks_so_their_features_are_kept(monkeypatch):
+    # NOTE-17: "0.2 mm elements here" with a face picked - the simplification must not remove that face first
+    import meshpipeline.application.pipeline_run as pr
+    from meshpipeline.application import face_pick
+    notes = [{"text": "0.2 mm elements here", "faces": [NOTE_FACE, NOTE_FACE]},
+             {"text": "keep it fine", "faces": [{"id": "Face_8"}]}]                # no signature: cannot be placed
+    got = pr._with_noted_faces(dict(MARKS), notes, "s")
+    assert got["noted"] == [{"id": "Face_7", "sig": NOTE_FACE["sig"]}]             # once, without its label
+    assert got["held"] == MARKS["held"] and got["diag_m"] == 0.2                   # the marks' own diagonal kept
+    # no marks: the session's diagonal places them
+    monkeypatch.setattr(face_pick, "part_diag_m", lambda sid: 0.3)
+    assert pr._with_noted_faces({}, notes, "s") == {"noted": got["noted"], "diag_m": 0.3}
+    # no note picked a face: the marks unchanged, and nothing read
+    monkeypatch.setattr(face_pick, "part_diag_m", lambda sid: (_ for _ in ()).throw(AssertionError("read")))
+    assert pr._with_noted_faces(dict(MARKS), [{"text": "fine mesh"}], "s") == MARKS
+
+
+def test_noted_faces_with_no_diagonal_to_place_them_leave_the_marks_as_they_were(monkeypatch, caplog):
+    import meshpipeline.application.pipeline_run as pr
+    from meshpipeline.application import face_pick
+    notes = [{"text": "fine here", "faces": [NOTE_FACE]}]
+    monkeypatch.setattr(face_pick, "part_diag_m", lambda sid: 0.0)
+    with caplog.at_level(logging.WARNING):
+        assert pr._with_noted_faces({}, notes, "s") == {}
+    def boom(sid):
+        raise OSError("store")
+    monkeypatch.setattr(face_pick, "part_diag_m", boom)
+    assert pr._with_noted_faces({}, notes, "s") == {}
+    assert "left out" in caplog.text
+
+
+def test_the_noted_faces_are_added_after_every_gate_and_only_to_a_tick():
+    import meshpipeline.application.pipeline_run as pr
+    body = inspect.getsource(pr)
+    gate = body.index('if initial_state["simplify_requested"] and not fea_review.is_fea(req.purpose):')
+    added = body.index("_with_noted_faces, dict(initial_state", gate)
+    assert 'if initial_state["simplify_requested"]:' in body[gate + 100:added]
+
+
 def test_the_terminal_record_says_whether_the_run_delivered():
     # a dispute run inherits its parent's record only when it delivered (simplify_promote.simplify_lineage_record)
     import meshpipeline.application.pipeline_run as pr

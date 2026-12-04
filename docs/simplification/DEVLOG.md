@@ -2133,3 +2133,16 @@ check, no gaps.
 Rescreened (the thirty-second review, rs27): 46 of 47 identical to rs24. nist_ctc_05 again ran out of the check's
 clock with the test suite loading the other cores (a cluster timed out); rerun alone it keeps 14, as before. Its one
 hole over the new limit (hole6, 0.14 of the diagonal) was never kept.
+
+## 2026-12-05 - a thirty-third review: two defects and one small one fixed, one kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a feature the customer had asked to mesh finely could be removed first: faces picked on the model with a note ("0.2 mm elements here", NOTE-17) were never kept, so the fillet went, and the plan then said the picked face "is no longer on the model" and applied nothing | at dispatch, when simplification is ticked, the faces picked with the user's own notes ride the marks as `noted` (with the part's diagonal when no mark carried it: `pipeline_run._with_noted_faces`); `pick_boxes` keeps every feature on or next to them, under the standard load - a noted face is neither a support nor a load. The card's words say "a face you marked or picked" |
+| 2 | after a resume, a declined repair's view drew nothing: it took the original from the file the simplification replaced, whose path is the first worker's | that file only while the run still meshes the simplified part (`simplified_part_in_use`); otherwise the run's own geometry - the upload fetched again, as before simplification existed |
+| 3 | small: the confirmation promised "the simplified STEP is delivered with the mesh", which a handback repair or a resume does not do | "when the part meshed is a simplified one, its STEP is delivered with the mesh" |
+
+Kept: a resumed run hands back the upload as the repaired CAD (the thirty-second review's kept item, and the
+twenty-ninth's gap): the owner's.
+
+Rescreened (the thirty-third review, rs28): 47 of 47 identical to rs24, nist_ctc_05 included (it kept its 13).
