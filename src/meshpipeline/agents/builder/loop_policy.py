@@ -39,6 +39,9 @@ BUILDER_NO_PROGRESS_THRESHOLD = 4
 #: whatever it calls - before its loop ends and the rules plan builds the attempt (AIG-1). A lab run went 60 such
 #: rounds (fb3, 4 Dec): the same-call stall above never saw one call repeated.
 BUILDER_MAX_IDLE_ROUNDS = 6
+#: LOOP-tmp1 amended: rounds in a row without a run_mesh (or a submit), counted from the loop's start - reading the
+#: geometry, writing the spec and running it takes a handful; past this the AI's turn ends and the rules plan builds
+BUILDER_MAX_ROUNDS_WITHOUT_RUN = 12
 BUILDER_STUCK_WARNING_AT = BUILDER_NO_PROGRESS_THRESHOLD - 1
 # The existing redirect point for a repeated configure_mesh, which is idempotent: repeating it
 # never helps, and the generic "change strategy" hint misfires there.
@@ -142,6 +145,8 @@ class BuilderLoopPolicy:
     checkpoint_recovery_tokens: tuple[int, ...] = ()
     forced_tools: list[str] = field(default_factory=list)
     runmesh_ok_without_submit: int = 0
+    #: LOOP-tmp1: the valid-mesh count the close-out's auto-submit was last tried at (one try per valid mesh)
+    auto_submit_tried_at: int = -1
     malformed_calls: int = 0
     last_signature: str = ""
     last_tool: str = ""
@@ -287,6 +292,10 @@ class BuilderLoopPolicy:
             return None                                   # at most one submission, ever
         if self.runmesh_ok_without_submit < bcfg.BUILDER_AUTO_SUBMIT_AFTER:
             return None
+        # LOOP-tmp1: one try per valid mesh - a submit the same mesh refused is not tried again unchanged every round
+        if self.auto_submit_tried_at == self.runmesh_ok_without_submit:
+            return None
+        self.auto_submit_tried_at = self.runmesh_ok_without_submit
         # THE fenced dispatch site. A lost lease raises out of here, before any side effect,
         # any published event and any terminal value.
         result = await self.executor.run("submit_mesh", {},
@@ -346,12 +355,17 @@ class BuilderLoopPolicy:
         self.last_tool = head.tool
         signature = action_signature(head.tool, None if head.malformed else head.args)
         advanced = any(self._is_advance(e) for e in executions)
+        # LOOP-tmp1 amended: only running the mesher (or submitting) counts as running the build - a spec rewritten
+        # round after round without a run_mesh is progress for the same-call stall, never for the run bound
+        ran = any(not e.malformed and (e.tool == "run_mesh" or (e.tool == "submit_mesh" and e.result.get("success")))
+                  for e in executions)
         if advanced:
             self.repeat_count = 0
             self.last_signature = signature
             return ProgressObservation(made_progress=True, signature=signature,
-                                       detail="the build advanced")
-        return self._no_progress(signature, "no material change to the build")
+                                       detail="the build advanced", ran=ran)
+        obs = self._no_progress(signature, "no material change to the build")
+        return ProgressObservation(made_progress=False, signature=obs.signature, detail=obs.detail, ran=ran)
 
     def _is_advance(self, e: _RoundExecution) -> bool:
         if e.malformed:

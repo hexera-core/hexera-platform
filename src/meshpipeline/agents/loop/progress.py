@@ -21,10 +21,13 @@ def stalled(consecutive_no_progress: int, limits: LoopLimits) -> bool:
     return consecutive_no_progress >= limits.no_progress_threshold
 
 
-def idle(rounds_since_progress: int, limits: LoopLimits) -> bool:
-    """LOOP-tmp1: the loop has gone `max_rounds_without_progress` rounds without moving its work, whatever it called."""
+def idle(rounds_since_progress: int, limits: LoopLimits, rounds_since_run: int = 0) -> bool:
+    """LOOP-tmp1: the loop has gone `max_rounds_without_progress` rounds without moving its work, whatever it called
+    (plain-text rounds count), or `max_rounds_without_run` rounds without running it at all."""
     cap = limits.max_rounds_without_progress
-    return cap is not None and rounds_since_progress >= cap
+    run_cap = limits.max_rounds_without_run
+    return ((cap is not None and rounds_since_progress >= cap)
+            or (run_cap is not None and rounds_since_run >= run_cap))
 
 
 __all__ = ["advance", "idle", "stalled"]

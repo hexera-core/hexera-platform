@@ -11,6 +11,7 @@ from meshpipeline.agents.builder.context_prep import BuilderContextPreparer
 from meshpipeline.agents.builder.executor import BuilderToolExecutor
 from meshpipeline.agents.builder.loop_policy import (
     BUILDER_MAX_IDLE_ROUNDS,
+    BUILDER_MAX_ROUNDS_WITHOUT_RUN,
     BUILDER_NO_PROGRESS_THRESHOLD,
     BuilderLoopPolicy,
 )
@@ -77,7 +78,8 @@ async def _run_tool_loop(
         engine=engine, mode=mode, executor=executor, context=context, max_rounds=max_rounds,
         limits_=LoopLimits(max_rounds=max_rounds, total_timeout_s=float(effective_timeout),
                            no_progress_threshold=BUILDER_NO_PROGRESS_THRESHOLD,
-                           max_rounds_without_progress=BUILDER_MAX_IDLE_ROUNDS))
+                           max_rounds_without_progress=BUILDER_MAX_IDLE_ROUNDS,
+                           max_rounds_without_run=BUILDER_MAX_ROUNDS_WITHOUT_RUN))
 
     _round_seq = itertools.count(1)
 
