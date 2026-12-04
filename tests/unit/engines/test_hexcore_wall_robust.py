@@ -187,7 +187,7 @@ def test_a_first_pass_too_fine_for_the_time_is_remeshed_coarser_not_refused(tmp_
     assert made[1] == pytest.approx(2.0 * np.sqrt(4800 / 1000))  # every size coarser by the overshoot's root
     from meshpipeline.cad.alpha_wrap.words import delivered_words
     said = delivered_words({"remesh": rec, "reason": "not_closed"})
-    assert "finish in the time this run has" in said and "1,200 wall triangles instead of 4,800" in said
+    assert "fit the time and memory this run has" in said and "1,200 wall triangles instead of 4,800" in said
 
 
 def test_a_wall_that_fits_the_usual_target_is_not_made_coarser_by_the_time(tmp_path, monkeypatch):
@@ -227,6 +227,15 @@ def test_the_wrap_stage_hands_the_attempts_fit_to_the_remesh():
     assert BM._fit_triangles({"attempt_min": 60.0}) == WRP.fit_triangles(60.0)
     # the user asked for the detail: the wall is not held to the time
     assert BM._fit_triangles({"attempt_min": 60.0, "budget_lifted": True}) is None
+    # ...and route P's memory: 5 layers on a 19 GB room with 2 M planned cells hold (19 - 0.6 - 2.4) GB / 6 KB =
+    # 2.67 M triangles (time binds); with 12 M planned cells, 667 k (memory binds) - the lab sweep's 956 k walls failed
+    spec = {"layers": 5, "estimated_cells": 2_000_000}
+    assert BM._fit_triangles({"attempt_min": 60.0}, spec, room=19e9) == WRP.fit_triangles(60.0)
+    spec12 = {"layers": 5, "estimated_cells": 12_000_000}
+    assert BM._fit_triangles({"attempt_min": 60.0}, spec12, room=19e9) == 666_666
+    assert BM._fit_triangles({}, spec12, room=19e9) == 666_666
+    # a plan that alone fills the machine: the wall is not squeezed for it (route P says so itself)
+    assert BM._fit_triangles({}, {"layers": 5, "estimated_cells": 16_000_000}, room=19e9) is None
 
 
 # ---------------------------------------------------------- WALL-tmp3: the wrap's first size fits its time ----

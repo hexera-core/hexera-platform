@@ -1393,7 +1393,7 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
                             # LAD-cfd-30: after mmgs's first pass, a wall the attempt cannot finish steps aside there
                             early=_early_check(info),
                             # WALL-tmp2: ...and the wall is aimed no larger than the attempt can layer and fill
-                            fit=_fit_triangles(info),
+                            fit=_fit_triangles(info, spec),
                             # LAD-cfd-tmp14: a body on the ground - the wall cut at the floor, open along the contact
                             floor=floor_mm(spec),
                             # LAD-cfd-tmp15: a triangle file that is one clean closed surface is re-meshed, not wrapped
@@ -1422,13 +1422,32 @@ def _early_check(info: dict):
     return early_check(info) if info.get("attempt_min") else None
 
 
-def _fit_triangles(info: dict) -> int | None:
-    """WALL-tmp2: the largest wrapped wall the attempt's minutes can layer and fill (None: the attempt has no minutes
-    set, or the user lifted its cap - the wall is then not held to the time)."""
+#: WALL-tmp2: a memory bound under this many wall triangles is not applied (the plan's own cells already pass the
+#: machine; a coarser wall cannot help route P, which says so itself)
+MEM_FIT_MIN_TRIANGLES = 100_000
+
+
+def _fit_triangles(info: dict, spec: dict | None = None, room: float | None = None) -> int | None:
+    """WALL-tmp2: the largest wrapped wall the attempt's minutes can layer and fill, and whose layers route P can hold
+    in this machine's memory (p_memory_estimate against `room`, _memory_room() when None). None: no bound (the attempt
+    has no minutes set and the memory is unknown, or the user lifted the cap - the wall is then not held to them).
+    Lab sweep batch 001: two wrapped walls of 956,000 triangles made in time were refused by route P's memory check
+    (about 21 GB on a 20 GB slot)."""
     from meshpipeline.engines.bodyfit.wrapped_run import fit_triangles
-    if not info.get("attempt_min") or info.get("budget_lifted"):
+    if info.get("budget_lifted"):
         return None
-    return fit_triangles(float(info["attempt_min"]))
+    fits: list[int] = []
+    if info.get("attempt_min"):
+        fits.append(fit_triangles(float(info["attempt_min"])))
+    layers = int((spec or {}).get("layers") or 0)
+    if spec is not None and layers > 0:
+        room = _memory_room() if room is None else room
+        if room is not None:
+            plan = max(float(spec.get("estimated_cells") or 0.0), 0.0)
+            n = int((float(room) - P_MEM_FLOOR - P_MEM_PER_CELL * plan) / (P_MEM_PER_CELL * layers))
+            if n >= MEM_FIT_MIN_TRIANGLES:
+                fits.append(n)
+    return min(fits) if fits else None
 
 
 def floor_mm(spec: dict) -> tuple[int, float, int] | None:

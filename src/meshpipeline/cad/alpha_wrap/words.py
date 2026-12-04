@@ -84,7 +84,7 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
         # WALL-tmp2: limited by the time this run has left for its layers and fill, not only by the usual wall target
         tf = lim.get("time_fit")
         fit: Mapping = tf if isinstance(tf, Mapping) else {}
-        why = ("so its wall layers and fill finish in the time this run has" if fit else
+        why = ("so its wall layers and fill fit the time and memory this run has" if fit else
                "to keep the run to a sensible time")
         much = (" This is much coarser than planned: small details of the part are smoothed over."
                 if fit.get("far_coarser") else "")
