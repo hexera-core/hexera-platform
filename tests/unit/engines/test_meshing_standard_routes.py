@@ -23,6 +23,7 @@ from meshpipeline.contracts.model_inference import ModelRoundResult, ToolCallReq
 from meshpipeline.contracts.user_notes import read_remarks  # noqa: E402
 from meshpipeline.engines import mesh_requirements as MR  # noqa: E402
 from meshpipeline.engines import meshing_standard as MS  # noqa: E402
+from meshpipeline.engines.fea_requirements import SET_PER_BUILT  # noqa: E402
 
 SOLID = "Global mesh size = 7 mm\nAspect ratio < 3"
 
@@ -67,7 +68,8 @@ def test_a_solid_run_applies_the_standard_alone_and_says_it_came_from_settings(t
     assert [line for _k, line, _o in said if line.startswith("From your")] == [
         "From your settings: global element size 7 mm.", "From your settings: aspect ratio under 3."]
     plan = json.loads((ws / "fea_plan.json").read_text())
-    assert plan["base_size_m"] == pytest.approx(0.007)
+    # FEAREQ-new2: a typed size is handed to the mesher times SET_PER_BUILT so its elements build at the size typed
+    assert plan["base_size_m"] == pytest.approx(0.007 * SET_PER_BUILT)
     rows = json.loads((ws / "quality.json").read_text())["requirements"]["rows"]
     assert [(r["field"], r["from"]) for r in rows] == [("global", "settings"), ("limit:aspect_ratio", "settings")]
     asked = [r for r in results(ws)["check"]["rows"] if r["key"].startswith("asked_")]
@@ -89,7 +91,8 @@ def test_a_solid_run_with_both_takes_the_notes_size_and_keeps_the_standards_limi
     assert router.calls == 1                                   # the notes only
     assert [line for _k, line, _o in said if line.startswith("From your")] == [
         "From your settings: aspect ratio under 3.", "From your notes: global element size 9 mm."]
-    assert json.loads((ws / "fea_plan.json").read_text())["base_size_m"] == pytest.approx(0.009)
+    # FEAREQ-new2: the notes' 9 mm, handed to the mesher times SET_PER_BUILT so it builds at 9 mm
+    assert json.loads((ws / "fea_plan.json").read_text())["base_size_m"] == pytest.approx(0.009 * SET_PER_BUILT)
     rows = json.loads((ws / "quality.json").read_text())["requirements"]["rows"]
     assert [(r["field"], r["from"]) for r in rows] == [("limit:aspect_ratio", "settings"), ("global", "notes")]
     remark = [r["text"] for r in read_remarks(ws, raw=True) if r["by"] == "mesh_requirements"]
@@ -202,7 +205,11 @@ def test_a_mixed_run_applies_the_merged_set_to_its_shell_and_its_solid(tmp_path,
     from meshpipeline.engines import mixed_run
 
     plan = json.loads((ws / mixed_run.FOLDER / "solid" / "fea_plan.json").read_text())
-    assert plan["base_size_m"] == pytest.approx(0.006)
+    # FEAREQ-new1/new2: the notes' 6 mm is the size asked; the mesher is set finer (SET_PER_BUILT), and the
+    # standard's longest edge caps it further
+    whole = next(v for v in plan["user_sizes"].values() if v.get("whole"))
+    assert (whole["min_m"] + whole["max_m"]) / 2 == pytest.approx(0.006)
+    assert plan["base_size_m"] <= 0.006 * SET_PER_BUILT * (1 + 1e-6)
 
 
 # ------------------------------------------------------------------ a surface file ------------------------------

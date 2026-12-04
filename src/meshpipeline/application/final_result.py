@@ -1091,8 +1091,9 @@ def _render_outcome(fr: FinalResult) -> str:
             # the measured limits decided; the review, whatever it said, is the notes above. The verdict is the run's
             # one story (review_outcome_of), in words - its rule stays in the record, never in the line
             verdict = _VERDICT_WORDS.get(str(review_outcome_of(fr.to_dict()) or ""), "passed")
-            if measured is not None and measured.get("outcome") == "concerns":
-                # VER-new3: a limit missed is never "passed": the verdict says how many were not met
+            if measured is not None and measured.get("outcome") == "concerns" and GATE_CONCERN not in all_kinds:
+                # VER-new3: a limit missed is never "passed": the verdict says how many were not met (a check that
+                # did not pass keeps the run's own "delivered with concerns": the check leads, RESULT-1)
                 n_missed = sum(1 for r in measured.get("missed") or [] if isinstance(r, Mapping))
                 verdict = (f"delivered with {n_missed} limit{'' if n_missed == 1 else 's'} not met" if n_missed
                            else "delivered with limits not met")
