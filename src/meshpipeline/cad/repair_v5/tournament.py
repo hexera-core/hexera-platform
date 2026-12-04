@@ -59,6 +59,7 @@ from meshpipeline.cad.repair_v4.verdict.assemble import PanelWallExhausted, same
 from meshpipeline.cad.repair_v4.workspace import Workspace
 from meshpipeline.cad.repair_v5 import edit_check as EC
 from meshpipeline.cad.repair_v5 import events as EV
+from meshpipeline.cad.repair_v5 import mirror as MR
 
 Repair = Q.Repair
 Pair = tuple[StableId, StableId]
@@ -754,6 +755,8 @@ class Tournament:
     sibling_finder: Callable[[Any, Workspace, Defect], Defect | None] = find_siblings
     #: (pool, state, defect) -> the defect with collapse_edge aimed at its body's tiny edges, or None
     tiny_edge_finder: Callable[[Any, Workspace, Defect], Defect | None] = find_tiny_edges
+    #: (pool, state, defect) -> the defect with split_mirror aimed at its bodies' mirror pairs, or None (`mirror`)
+    mirror_finder: Callable[[Any, Workspace, Defect], Defect | None] = MR.find_mirror
     #: the CHEAP SAME-PART CHECK each heat runs from the op record (lenient-rules plan section 5); None: not run
     same_part: EC.CheapSamePart | None = EC.cheap_check
 
@@ -808,6 +811,16 @@ class Tournament:
                 step(f"{Q.defect_line(defect)} -> collapse_edge aimed at the body's tiny edges: "
                      f"{aimed.cause['tiny_edges']}")
                 defect = aimed
+        if MR.wants_mirror(defect) and self._loop_left() > MIN_SLICE_S:
+            try:
+                mirrored = self.mirror_finder(search, ws, defect)
+            except Exception as failed:  # noqa: BLE001 - a measurement that failed leaves the defect as diagnosed
+                step(f"{Q.defect_line(defect)} -> mirror pairs not measured: {type(failed).__name__}: {failed}")
+                mirrored = None
+            if mirrored is not None:
+                step(f"{Q.defect_line(defect)} -> split_mirror aimed at {len(mirrored.cause['mirror_faces'])} "
+                     f"mirror pair(s) of its bodies: {mirrored.cause['mirror_faces']}")
+                defect = mirrored
         wide = None
         if wants_siblings(defect) and self._loop_left() > MIN_SLICE_S:
             try:
@@ -902,7 +915,7 @@ class Tournament:
         """(the winner's state, "") or (None, why nothing won). Every candidate is logged. `last_cleared` says
         whether a MOVED winner moved because its crossing is gone (`crossing_cleared`)."""
         self.last_cleared = False
-        brief = Brief(defect, tuple(sibling_menu(defect, self.menu_of(defect))), ws, pair)
+        brief = Brief(defect, MR.mirror_menu(defect, sibling_menu(defect, self.menu_of(defect))), ws, pair)
         head = Q.defect_line(defect, pair=pair)
         unrepairable = (defect.cause or {}).get("unrepairable")
         if unrepairable:

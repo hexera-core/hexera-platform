@@ -1,0 +1,114 @@
+"""CRS v5 lane G: the mirror break (`repair_v5.mirror`, `mirror_kernel`, `local_facets.SplitMirror`).
+
+The shaft-in-bore part (e63710eae340 + six ABC copies) failed gmsh_alt only on FLAT tets between mirror-image faces of
+one body (a serration tooth's two flanks, a sheave's two webs/fillets); split_mirror cuts one face of each pair."""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+
+
+def _lq_defect(**cause):
+    from meshpipeline.cad.repair_v4.local_verify import Defect
+
+    base = {"kind": "sliver", "aim": ["F417", "F418"], "fault": {"e_mm": 2.186}}
+    return Defect("S@F298@alone:B7", "mesher", "low_quality", ("F298",), member="gmsh_alt", cls="low_quality",
+                  cause={**base, **cause}, rule="r",
+                  measurement={"alone": {"what": "body", "bodies": ["B7"], "h_mm": 21.86}})
+
+
+def test_mirror_pairs_are_wanted_once_for_a_low_quality_mesher_defect():
+    import dataclasses
+
+    from meshpipeline.cad.repair_v5 import mirror as MR
+
+    assert MR.wants_mirror(_lq_defect())
+    assert not MR.wants_mirror(_lq_defect(mirror_faces=[]))
+    assert not MR.wants_mirror(dataclasses.replace(_lq_defect(), cls="brep_invalid"))
+
+
+def test_aim_mirror_puts_split_mirror_first_when_the_failure_sits_on_a_pair():
+    from meshpipeline.cad.repair_v4.seq import aim_reason, params_for
+    from meshpipeline.cad.repair_v5 import mirror as MR
+    from meshpipeline.cad.repair_v5 import quality as QL
+
+    pairs = [["F417", "F430", 1.31], ["F500", "F501", 4.76]]
+    aimed = MR.aim_mirror(_lq_defect(), pairs, {"F417", "F418"})
+    assert aimed.cause["mirror_faces"] == ["F417", "F500"] and aimed.cause["mirror_located"]
+    menu = MR.mirror_menu(aimed, QL.SLIVER_LADDER)
+    assert menu[0] == ("split_mirror",) and menu[1:] == tuple(QL.SLIVER_LADDER)
+    assert MR.mirror_menu(aimed, menu) == menu                       # never twice
+    assert aim_reason("split_mirror", aimed) is None
+    targets, params = params_for("split_mirror", aimed)
+    assert targets == ["F417", "F500"] and params == {"at": MR.AT}
+    # only the live ones
+    assert params_for("split_mirror", aimed, live={"F500"})[0] == ["F500"]
+
+
+def test_a_pair_off_the_located_faces_goes_last_and_no_pair_changes_nothing():
+    from meshpipeline.cad.repair_v4.seq import NoParameters, params_for
+    from meshpipeline.cad.repair_v5 import mirror as MR
+    from meshpipeline.cad.repair_v5 import quality as QL
+
+    aimed = MR.aim_mirror(_lq_defect(), [["F600", "F601", 7.9]], {"F417"})
+    assert not aimed.cause["mirror_located"]
+    assert MR.mirror_menu(aimed, QL.SLIVER_LADDER)[-1] == ("split_mirror",)
+    plain = _lq_defect()
+    assert MR.mirror_menu(plain, QL.SLIVER_LADDER) == tuple(QL.SLIVER_LADDER)
+    with pytest.raises(NoParameters):
+        params_for("split_mirror", plain)
+
+
+def test_reflect_and_mirror_plane_are_exact():
+    from meshpipeline.cad.repair_v5.mirror_kernel import mirror_plane, reflect
+
+    origin, normal, d = mirror_plane({"centroid": (0.0, -1.0, 2.0)}, {"centroid": (0.0, 3.0, 2.0)})
+    assert d == 4.0 and origin == (0.0, 1.0, 2.0) and normal == (0.0, 1.0, 0.0)
+    assert reflect((5.0, -0.5, 7.0), origin, normal) == (5.0, 2.5, 7.0)
+    assert mirror_plane({"centroid": (1, 1, 1)}, {"centroid": (1, 1, 1)}) is None
+    q = reflect((1.0, 2.0, 3.0), (0.0, 0.0, 0.0), (1 / math.sqrt(2), 1 / math.sqrt(2), 0.0))
+    assert q == pytest.approx((-2.0, -1.0, 3.0))
+
+
+def _plate_with_tooth(path):
+    """A 40 x 40 x 4 plate with a 1.3 mm thick, 6 mm tall, 30 mm long rib on top: the rib's two side faces are a
+    mirror pair (1.3 mm apart, material between); the plate's top and bottom are not (different areas)."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.BRepTools import BRepTools
+    from OCP.gp import gp_Pnt
+
+    plate = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 40, 40, 4).Shape()
+    rib = BRepPrimAPI_MakeBox(gp_Pnt(5, 19.35, 4), 30, 1.3, 6).Shape()
+    fused = BRepAlgoAPI_Fuse(plate, rib)
+    fused.Build()
+    BRepTools.Write_s(fused.Shape(), str(path))
+
+
+def test_the_kernel_finds_the_rib_flanks_and_the_op_cuts_one(tmp_path):
+    pytest.importorskip("OCP")
+    from meshpipeline.cad.repair_v4 import ws_kernel
+    from meshpipeline.cad.repair_v4.ops.local_facets import _split_mirror
+    from meshpipeline.cad.repair_v5.mirror_kernel import v5_mirror_pairs
+
+    brep = tmp_path / "rib.brep"
+    _plate_with_tooth(brep)
+    got = v5_mirror_pairs({"brep_path": str(brep), "faces": [], "max_gap_mm": 2.0, "tol_mm": 1e-4})
+    assert len(got["pairs"]) == 1 and not got["truncated"]
+    a, b, gap = got["pairs"][0]
+    assert gap == pytest.approx(1.3)
+    # wider than the gap allows: nothing
+    assert v5_mirror_pairs({"brep_path": str(brep), "faces": [], "max_gap_mm": 1.0, "tol_mm": 1e-4})["pairs"] == []
+
+    out = tmp_path / "cut.brep"
+    before = ws_kernel._maps(ws_kernel.read_brep(str(brep)))["face"].Extent()
+    rec = _split_mirror({"brep_path": str(brep), "faces": [a], "target_ids": [f"F{a}"], "params": {"at": 0.37},
+                         "out_path": str(out), "quantum": 1e-6})
+    assert "declined" not in rec, rec
+    assert rec["params"]["measured"]["old_to_new"] == 0.0
+    after = ws_kernel._maps(ws_kernel.read_brep(str(out)))["face"].Extent()
+    assert after == before + 1
+    # the cut flank no longer mirrors its partner
+    assert v5_mirror_pairs({"brep_path": str(out), "faces": [], "max_gap_mm": 2.0, "tol_mm": 1e-4})["pairs"] == []

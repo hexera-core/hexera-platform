@@ -542,6 +542,14 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
         if group:
             return group, {**DEFAULT_PARAMS[op], **_aligned_segments(defect), "scope": "targets"}
         return [], {**DEFAULT_PARAMS[op], **_aligned_segments(defect)}
+    if op == "split_mirror":
+        # CRS v5 lane G (`repair_v5.mirror`): one face of each mirror pair in the defect's bodies, cut off its middle
+        cause = defect.cause or {}
+        mirror = [f for f in cause.get("mirror_faces") or [] if live is None or f in live]
+        if not mirror:
+            raise NoParameters("split_mirror cuts the measured mirror pairs of the defect's bodies, and it has none "
+                               "live")
+        return mirror, {"at": float(cause.get("mirror_at") or 0.37)}
     if op == "sew":
         # the rungs are the staged healer's and the det sweep's own (`scaled_sew_ladder`), sized from the measured
         # diagonal; the op keeps the TIGHTEST rung that closes the shell, so the ladder is not a sweep of attempts
@@ -885,6 +893,7 @@ _AIMS_AT: dict[str, frozenset[str]] = {
     "drop_sheet": frozenset(),
     # round 2 fix G (ops/local_facets.py): the curved faces of the local crossing pairs; the knife pair
     "split_turn": frozenset({"F"}),
+    "split_mirror": frozenset({"F"}),
     "cut_knife": frozenset({"F"}),
     # GAP CLOSING / CLOSE AIR GAPS (ops/gap_close.py): the diagnosed close pair's two faces
     "fill_gap": frozenset({"F"}),
