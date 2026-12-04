@@ -278,6 +278,46 @@ def test_a_wrap_too_big_for_its_time_starts_coarser_from_a_probe(tmp_path, monke
     assert "finishes in the time this run has" in said
 
 
+def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the_clock(tmp_path, monkeypatch):
+    from meshpipeline.cad.alpha_wrap import mesh_ops as MO
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    calls: list = []
+    clock = [1000.0]
+    monkeypatch.setattr(WR.time, "monotonic", lambda: clock[0])
+
+    def fake(soup, out, alpha, offset, *, timeout, exe=None):
+        calls.append((alpha, offset, timeout))
+        if len(calls) == 1:
+            clock[0] += timeout                      # the first size used all it was given
+            return {"ok": False, "why": "slow", "by_clock": True, "seconds": timeout}
+        clock[0] += 10.0
+        return {"ok": True, "faces": 100, "seconds": 10.0}
+    monkeypatch.setattr(WR, "run_alphawrap", fake)
+    V, F = _box(n=4, size=100.0)
+    monkeypatch.setattr(MO, "read_wall", lambda p: (V, F))
+    monkeypatch.setattr(WR, "hollow_share", lambda V_, F_, off: {"hollow": False, "share_under_limit": 0.0})
+    w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
+    # the first size got 60% of the time, so a coarser one had the rest; its offset is a tenth of its size
+    assert calls[0][2] == pytest.approx(360.0) and calls[1][0] == pytest.approx(2.0)
+    assert calls[1][1] == pytest.approx(0.2) and calls[1][2] == pytest.approx(240.0 * 0.6)
+    assert w.record["coarser_for_time"] and w.record["steps"][0]["too_slow"]
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    assert "made coarser" in delivered_words({"wrap": w.record, "sealed_gap_mm": 4.0, "reason": "not_closed"})
+
+    # with the clock spent after a slow wrap, no other wrap is started
+    clock[0] = 0.0
+    calls.clear()
+
+    def spend(soup, out, alpha, offset, *, timeout, exe=None):
+        calls.append(alpha)
+        clock[0] += 1e6
+        return {"ok": False, "why": f"the wrap did not finish within {WR.time_words(timeout)}", "by_clock": True}
+    monkeypatch.setattr(WR, "run_alphawrap", spend)
+    with pytest.raises(WR.WrapRefused) as exc:
+        WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
+    assert len(calls) == 1 and exc.value.record["by_clock"] and "6 minutes" in exc.value.words
+
+
 def test_a_finer_gap_the_time_cannot_price_is_not_tried(tmp_path, monkeypatch):
     from meshpipeline.cad.alpha_wrap import wrap as WR
 

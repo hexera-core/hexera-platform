@@ -120,6 +120,8 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     if rec["first_size"].get("probe"):
         t = step("wrap size", t)
     coarser = float(rec["first_size"].get("coarser") or 1.0) > 1.0
+    # WALL-tmp3: the wrap and the smallest-gap tries share one WRAP_SHARE of the stage's time
+    wrap_by = time.monotonic() + WRAP_SHARE * float(timeout_s)
     try:
         if coarser:
             wrapped = WR.wrap_outside(soup, workdir, diag, timeout=WRAP_SHARE * float(timeout_s), alpha=a_first)
@@ -131,7 +133,8 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     # LAD-cfd-tmp16: the smallest gap that still closes the body - features wider than its real leaks are kept; gaps
     # narrower than the smallest wall cell are sealed whatever
     wrapped = WR.smallest_gap(soup, workdir, wrapped, floor_alpha=0.5 * float(hmin_mm),
-                              timeout=WRAP_SHARE * float(timeout_s), seconds=GAP_PLAN_SHARE * float(timeout_s))
+                              timeout=max(0.0, wrap_by - time.monotonic()),
+                              seconds=GAP_PLAN_SHARE * float(timeout_s))
     rec["gap"] = wrapped.record.get("gap")
     rec["wrap"] = wrapped.record
     alpha = wrapped.alpha

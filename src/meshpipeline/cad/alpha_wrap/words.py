@@ -93,7 +93,12 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
                      f"{int(lim.get('first_triangles') or 0):,}).{much} Ask for a finer mesh, or type a wall size, "
                      "to get more.")
     first = rec.get("first_size")
-    if isinstance(first, Mapping) and float(first.get("coarser") or 1.0) > 1.0:
+    wr = rec.get("wrap")
+    if isinstance(wr, Mapping) and wr.get("coarser_for_time"):
+        # WALL-tmp3: the wrap was too slow at its first size on this machine and went coarser on the clock
+        parts.append(f"The wrap was made coarser, closing gaps up to about {_mm(rec.get('sealed_gap_mm'))}, so it "
+                     "finished in the time this run has.")
+    elif isinstance(first, Mapping) and float(first.get("coarser") or 1.0) > 1.0:
         # WALL-tmp3: the wrap itself started coarser so it finishes in its time
         parts.append(f"The wrap closed gaps up to about {_mm(2.0 * float(first.get('alpha_mm') or 0.0))} instead of "
                      f"{_mm(2.0 * float(first.get('alpha_first_mm') or 0.0))}, so it finishes in the time this run has.")
