@@ -169,7 +169,9 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
         t = step("floor cut", t)
     Vp = np.asarray(Ws, float)
     if project:
+        from meshpipeline.cad.alpha_wrap import features as FE
         Vp, prec = PJ.project_back(Ws, WsF, Tc, wet, offset)
+        pin = None
         if lab is not None and fl is not None:
             # the cap and the contact stay where they are; no point by the contact is pulled through the floor
             pin = np.zeros(len(Ws), bool)
@@ -181,6 +183,12 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
             prec["held_over_floor"] = int(low.sum())
         rec["projection"] = prec
         t = step("projection", t)
+        # LAD-cfd-tmp18: the file's sharp edges and the lines where its parts meet, back on the skin as rows of edges
+        alpha = float(rec.get("alpha_mm") or offset / 0.1)
+        Vp, WsF, parent, rec["features"] = FE.recover(Vp, WsF, Tc, wet, reach=FE.REACH_ALPHAS * alpha, pinned=pin)
+        if lab is not None:
+            lab = lab[parent]
+        t = step("sharp edges", t)
     sizes = None
     if lab is not None and fl is not None:
         sizes, rec["floor_cut"]["sizes"] = FC.wall_sizes(Vp, WsF, lab, fl, hmax=hmax_mm, hmin=hmin_mm,
