@@ -261,9 +261,23 @@ def test_a_small_wrap_keeps_its_usual_size_and_runs_no_probe(tmp_path, monkeypat
     def never(*a, **k):
         raise AssertionError("no probe for a wrap that fits")
     monkeypatch.setattr(WR, "run_alphawrap", never)
-    # a 1 m part, 1 m^2 of surface: alpha 1.7 mm, at most 4 x 1e6 / 3 = 1.3 M faces - fits 20 minutes
-    a, rec = WR.first_size(tmp_path / "s.stl", tmp_path, 1732.0, 1e6, seconds=1200.0)
+    # a 1 m part, 1 m^2 of surface: alpha 1.7 mm, at most 4 x 1e6 / 3 = 1.3 M faces, priced near 11 minutes - a
+    # tenth of two hours, so even a file ten times slower per face fits
+    a, rec = WR.first_size(tmp_path / "s.stl", tmp_path, 1732.0, 1e6, seconds=7200.0)
     assert a == pytest.approx(WR.sizes(1732.0)[0]) and "probe" not in rec and rec["rule"] == "WALL-tmp3"
+
+
+def test_a_wrap_priced_inside_its_time_is_still_probed_when_a_slow_file_would_not_fit(tmp_path, monkeypatch):
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    probes: list = []
+
+    def probe(soup, out, alpha, offset, *, timeout, exe=None):
+        probes.append(alpha)
+        return {"ok": True, "faces": int(1.4 * 1e6 / alpha ** 2), "seconds": 40.0}    # slow for its faces
+    monkeypatch.setattr(WR, "run_alphawrap", probe)
+    # the same part with 20 minutes: priced inside them, but not ten times over - the probe reads this file's own time
+    a, rec = WR.first_size(tmp_path / "s.stl", tmp_path, 1732.0, 1e6, seconds=1200.0)
+    assert len(probes) == 1 and rec["by_time"] and a > WR.sizes(1732.0)[0]
 
 
 def test_a_wrap_too_big_for_its_time_starts_coarser_from_a_probe(tmp_path, monkeypatch):

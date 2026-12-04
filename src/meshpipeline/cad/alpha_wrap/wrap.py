@@ -184,6 +184,10 @@ PROBE_ALPHAS = 8.0
 PROBE_TIME_SHARE = 0.25
 FACES_MARGIN = 1.25
 FACES_K_MAX = 4.0
+#: the probe is skipped only when the first wrap, priced at FACES_K_MAX, would use at most this share of its time: a
+#: file far slower per face than the price still fits (lab sweep, batch 001: a 0.44 mm wrap priced near 5 minutes did
+#: not finish in 18; a thin open tube measured about 10 times its price)
+PROBE_SKIP_SHARE = 0.1
 WRAP_S_PER_MFACE = 450.0
 WRAP_S_EXP = 1.3
 
@@ -206,7 +210,8 @@ def first_size(soup_stl: Path, workdir: Path, diag_mm: float, area_mm2: float, *
     allowed = faces_for_seconds(seconds)
     rec: dict = {"rule": RULE_TIME, "seconds": round(float(seconds), 1), "faces_allowed": int(allowed),
                  "alpha_first_mm": round(alpha, 6)}
-    if alpha <= 0 or area_mm2 <= 0 or FACES_K_MAX * area_mm2 / alpha ** 2 <= allowed:
+    if alpha <= 0 or area_mm2 <= 0 or (wrap_seconds(FACES_K_MAX * area_mm2 / alpha ** 2)
+                                       <= PROBE_SKIP_SHARE * float(seconds)):
         return alpha, rec
     ap = PROBE_ALPHAS * alpha
     probe_stl = Path(workdir) / "wrap_probe.stl"
