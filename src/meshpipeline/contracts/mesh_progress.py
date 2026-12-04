@@ -97,8 +97,20 @@ def publishing_sink(publish: ExecutionEventPublisher, loop, *, op_prefix: str,
     async def _publish_partial(phase: str, object_key: str, op_id: str) -> None:
         await publish.amesh_partial(phase, object_key, op_id=op_id)
 
+    pending: list = []
+
     def _quiet(fut) -> None:
         fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
+        pending[:] = [f for f in pending if not f.done()] + [fut]
+
+    def _settle(timeout_s: float) -> None:
+        # (from the thread that reports, never the loop's own: it waits on work that loop does)
+        deadline = time.monotonic() + float(timeout_s)
+        for fut in list(pending):
+            try:
+                fut.result(timeout=max(0.0, deadline - time.monotonic()))
+            except Exception:  # noqa: BLE001 - a line not said in time is a line not said
+                pass
 
     def _int(v):
         try:
@@ -154,7 +166,29 @@ def publishing_sink(publish: ExecutionEventPublisher, loop, *, op_prefix: str,
             _narrate(kind, words, f"{op}:say", n=n, of=_of,
                      unit=str(stage.get("unit") or (unit if n is not None else ""))), loop))
 
+    _sink.settle = _settle      # type: ignore[attr-defined]
     return _sink
+
+
+def settle(timeout_s: float = 5.0) -> None:
+    """Wait (at most `timeout_s`) until every line the installed sink has handed to its loop is said - so the
+    mesher's last steps are on the stream BEFORE the mesh is said built, never after it. Called from the thread
+    that reports; on an event loop's own thread, or with no sink, it returns at once. Never raises."""
+    import asyncio
+
+    sink = _SINK.get()
+    wait = getattr(sink, "settle", None)
+    if wait is None:
+        return
+    try:
+        asyncio.get_running_loop()
+        return              # the loop's own thread: waiting here would wait on itself
+    except RuntimeError:
+        pass
+    try:
+        wait(timeout_s)
+    except Exception as exc:  # noqa: BLE001 - the live line is a courtesy
+        logger.debug("mesh progress: not settled (%s)", type(exc).__name__)
 
 
 @contextmanager
@@ -185,4 +219,4 @@ def stage_op_prefix(workspace, n: int) -> str:
     return "mesh_stage:" + "/".join(parts) + f":{int(n)}"
 
 
-__all__ = ["StageSink", "beat", "publishing_sink", "relayed", "relaying", "report", "stage_op_prefix"]
+__all__ = ["StageSink", "beat", "publishing_sink", "relayed", "relaying", "report", "settle", "stage_op_prefix"]

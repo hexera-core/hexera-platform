@@ -387,6 +387,8 @@ async def watched(workspace, publish, *, job_id: str, budget_s: float, engine: s
             return
         inner(stage)
 
+    # the run's last steps are said before its mesh is (contracts/mesh_progress.settle)
+    sink.settle = inner.settle      # type: ignore[attr-defined]
     try:
         with mesh_progress.relaying(sink):
             yield
