@@ -64,6 +64,11 @@
    "clean": "smoke_clean_5.json",
    "dev": "small_edge_11.json",
    "files": 11
+  },
+  "lane_b_cluster": {
+   "clean": "smoke_clean_5.json",
+   "dev": "lane_b_cluster.json",
+   "files": 12
   }
  },
  "wave": "snap-nrm-202611290944"

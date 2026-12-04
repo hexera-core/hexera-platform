@@ -59,7 +59,8 @@ def test_the_subset_sizes_are_the_why_analysis_buckets():
     sizes = {k: v["files"] for k, v in _index().items()}
     assert sizes == {"crossing_sliver": 11, "low_quality": 32, "close_faces_thin_wall": 9, "close_faces_air_gap": 13,
                      "overlap_multibody": 22, "surface_crossing": 8, "timed_out": 14, "clean_control_10": 10,
-                     "smoke": 15, "unrepaired_74": 74, "blockers_109": 109, "standing": 19}
+                     "smoke": 15, "unrepaired_74": 74, "blockers_109": 109, "standing": 19,
+                     "lane_b_cluster": 12}
 
 
 def test_close_faces_splits_into_thin_walls_and_air_gaps_with_no_file_in_both():
@@ -74,7 +75,7 @@ def test_smoke_takes_its_files_from_the_buckets_and_its_controls_from_the_ten():
     buckets = set()
     for name, v in _index().items():
         # the measurement sets (unrepaired_74, blockers_109, standing) are not why-analysis buckets
-        if v["dev"] and name not in ("smoke", "unrepaired_74", "blockers_109", "standing"):
+        if v["dev"] and name not in ("smoke", "unrepaired_74", "blockers_109", "standing", "lane_b_cluster"):
             buckets |= {f["sha256"] for f in json.loads((SUBSETS / v["dev"]).read_text())["files"]}
     smoke = json.loads((SUBSETS / "smoke.json").read_text())
     outside = [s for s in smoke["notes"] if s not in buckets]
