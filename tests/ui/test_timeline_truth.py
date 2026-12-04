@@ -271,3 +271,13 @@ def test_creating_the_mesh_lists_the_meshers_steps_each_with_its_own_time(live):
     # the line under them says only what they do not: the count
     assert "1.2M of about 3.9M cells" in out["line"] and "Filling" not in out["line"], out["line"]
     assert out["built"][-1] == ["done", "Filling the core with cubes", "2:30"], out["built"]
+
+
+def test_a_meshed_count_never_takes_a_steps_noun(live):
+    # a step counted faces; the mesh is not "1,344 faces" - with no word on the event it is cells
+    out = run(live, f"""
+      play([{START}{{type:'meshing', stage:'builder', engine:'gmsh', budget_s:2400}},
+            {{type:'narrate', stage:'builder', kind:'refine', text:'Meshing the faces', n:3, of:5, unit:'faces'}},
+            {{type:'meshed', stage:'builder', cells:1344}}]);
+      return read();""")
+    assert out["lanes"][2]["said"].endswith("Mesh built: 1,344 cells."), out["lanes"][2]["said"]

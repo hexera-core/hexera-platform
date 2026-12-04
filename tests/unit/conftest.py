@@ -445,7 +445,7 @@ class FakePublisher:
     # same silent gap as a missing method. They are not recorded, so the event shape is unchanged.
     def meshing(self, engine, budget_s, history=None, op_id="") -> None:
         self._rec("meshing", engine=engine, budget_s=budget_s)
-    def meshed(self, cells=None, op_id="") -> None: self._rec("meshed", cells=cells)
+    def meshed(self, cells=None, op_id="", unit="") -> None: self._rec("meshed", cells=cells)
     def plan(self, cells=None, layers=None, refinements=None, op_id="") -> None:
         self._rec("plan", cells=cells, layers=layers, refinements=refinements, op_id=op_id)
     def mesh_stage(self, key, label, op_id="") -> None:

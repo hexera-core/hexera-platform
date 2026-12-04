@@ -290,6 +290,16 @@ def _num(v) -> float | None:
         return None
 
 
+def count_noun(q: dict | None) -> str:
+    """What a mesh's measured count counts, in the user's word, from the executor's record (as quality_line reads
+    it): "shell elements" for a shell mesh, "elements" for any other FEA mesh, "cells" for a flow mesh."""
+    q = q if isinstance(q, dict) else {}
+    fea = q["fea"] if isinstance(q.get("fea"), dict) else {}
+    if _num(q.get("min_sicn")) is None and not fea:
+        return "cells"
+    return "shell elements" if fea.get("shell") else "elements"
+
+
 def quality_line(q: dict | None, past_limits: list[str] | None = None) -> str | None:
     """What the mesh's MEASURED quality says, in one plain line: the executor's own record
     (quality.json / the manifest's quality), never anything the reviewer wrote. None when there is
@@ -375,7 +385,8 @@ def pass_words(n: int, most: int) -> str:
     return f"Pass {int(n)} of up to {int(most)}"
 
 
-__all__ = ["KINDS", "MAX_CHARS", "STAGES", "UNKNOWN_STAGE", "again_words", "asay", "astep", "leaks", "machine_words",
+__all__ = ["KINDS", "MAX_CHARS", "STAGES", "UNKNOWN_STAGE", "again_words", "asay", "astep", "count_noun", "leaks",
+           "machine_words",
            "pass_words", "plain", "plan_lines", "quality_line", "retry_line", "review_line", "cfd_plan_lines",
            "grid_plan_lines", "length_words", "soften",
            "stage_words", "still_words"]

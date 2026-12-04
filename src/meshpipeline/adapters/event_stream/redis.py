@@ -223,8 +223,8 @@ class JobPublisher:
                 op_id: str = "") -> None:
         self._emit_keyed(E.meshing(self.agent, engine, budget_s, history), op_id)
 
-    def meshed(self, cells: int | None = None, op_id: str = "") -> None:
-        self._emit_keyed(E.meshed(self.agent, cells), op_id)
+    def meshed(self, cells: int | None = None, op_id: str = "", unit: str = "") -> None:
+        self._emit_keyed(E.meshed(self.agent, cells, unit), op_id)
 
     def plan(self, cells: int | None = None, layers: int | None = None,
              refinements: list[str] | None = None, op_id: str = "") -> None:

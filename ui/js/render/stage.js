@@ -1122,9 +1122,12 @@ export const Stage = {
   plan(agent,summary){const row=this.node(agent);
     if(summary)this._line(row,'plan','Plan: '+summary);
     Run.plan(summary,this.now());this.drawLive();},
-  endMesh(cells){this.ensureProc();
+  endMesh(cells,unit){this.ensureProc();
     const n=Number(cells);
-    const words=Number.isFinite(n)&&n>0?`${countWords(n)} ${this._unit||'cells'}`:'';
+    // the count in the route's own word for one (a shell mesh: "shell elements"); a step's count ("0 of 5 faces")
+    // never names what the mesh is made of
+    const noun=unit||(/^(cells|elements)$/.test(this._unit||'')?this._unit:'cells');
+    const words=Number.isFinite(n)&&n>0?`${countWords(n)} ${noun}`:'';
     this._endBuildSteps(this.rows.build);
     if(words)this._line(this.rows.build,'built',`Mesh built: ${words}.`);
     this.meshBar=null;

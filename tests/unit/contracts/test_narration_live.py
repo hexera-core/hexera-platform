@@ -118,3 +118,15 @@ def test_with_no_estimate_the_count_keeps_its_noun_and_claims_nothing():
         await asyncio.sleep(0.05)
     asyncio.run(go())
     assert [(s["n"], s["of"], s["unit"]) for s in rec.said] == [(185_067, None, "elements")]
+
+
+def test_the_built_count_is_said_in_the_routes_own_word():
+    # dev-areen job 735f7acb (4 Dec): a shell mesh was said "Mesh built: 1,344 cells." while its review said shell
+    # elements - the count now travels with its word
+    from meshpipeline.events import meshed
+    assert N.count_noun({"cells": 1344, "min_sicn": 0.4, "fea": {"shell": True}}) == "shell elements"
+    assert N.count_noun({"cells": 90000, "min_sicn": 0.3, "fea": {}}) == "elements"
+    assert N.count_noun({"cells": 2_100_000, "max_non_ortho": 61.0}) == "cells"
+    assert N.count_noun(None) == "cells"
+    assert meshed("executor", 1344, "shell elements").data == {"cells": 1344, "unit": "shell elements"}
+    assert meshed("builder", 3488033).data == {"cells": 3488033}

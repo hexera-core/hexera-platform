@@ -212,8 +212,13 @@ def meshing(stage_: str, engine: str, budget_s: int, history: dict | None = None
     return UiEvent(MESHING, stage_, data)
 
 
-def meshed(stage_: str, cells: int | None = None) -> UiEvent:
-    return UiEvent(MESHED, stage_, {"cells": int(cells) if cells else None})
+def meshed(stage_: str, cells: int | None = None, unit: str = "") -> UiEvent:
+    # `unit`: what the count counts, in the user's word ("cells", "elements", "shell elements" -
+    # contracts/narration.count_noun); absent, the browser says cells
+    data: dict = {"cells": int(cells) if cells else None}
+    if unit:
+        data["unit"] = str(unit)
+    return UiEvent(MESHED, stage_, data)
 
 
 def cells_words(cells: int | float | None) -> str:

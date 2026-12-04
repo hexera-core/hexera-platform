@@ -176,10 +176,10 @@ class OwnershipCheckedPublisher:
             self._inner.meshing(engine, budget_s, history, op_id=op_id)
 
     @_healing
-    async def ameshed(self, cells: int | None = None, op_id: str = "") -> None:
+    async def ameshed(self, cells: int | None = None, op_id: str = "", unit: str = "") -> None:
         _own = await self._authorized("meshed")
         with self._fenced(_own):
-            self._inner.meshed(cells, op_id=op_id)
+            self._inner.meshed(cells, op_id=op_id, unit=unit)
 
     @_healing
     async def aplan(self, cells: int | None = None, layers: int | None = None,
