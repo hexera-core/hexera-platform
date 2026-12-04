@@ -538,8 +538,12 @@ async def _outcome_from(result, policy: ReviewLoopPolicy, messages: list[dict], 
         # The application's own account of the verdict, from the accepted findings -
         # not from anything the model said about them.
         if publish is not None:
+            # SAID IN THE USER'S WORDS: each criterion by its concern ("Cells degrade at sharp edges ..."), never by its
+            # key ("tet_cell_quality") - the run box shows these lines as they are
+            _concern = {getattr(ax, "name", ""): getattr(ax, "concern", "")
+                        for ax in getattr(policy.plan, "axes", ())}
             await _rationale.areviewer_verdict(
-                publish, passed=verdict is ReviewVerdict.passed,
+                publish, passed=verdict is ReviewVerdict.passed, words=_concern,
             # AxisFinding is the canonical typed record; a failed axis is one whose
             # own `passed` is false. The rationale names them rather than saying
             # "it failed", because a list of criteria is what the user can act on.

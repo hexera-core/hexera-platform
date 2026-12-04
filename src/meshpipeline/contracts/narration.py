@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from meshpipeline.contracts.event_stream import EventStreamError
+from meshpipeline.contracts.mesh_limits import NON_ORTHO_LIMIT
 
 #: The kinds of work a step row can be. Each has its own status icon in the UI; "say" is a commentary line.
 KINDS = ("read", "measure", "plan", "refine", "layer", "fill", "check", "export", "machine", "say")
@@ -274,12 +275,13 @@ def grid_plan_lines(plan: dict | None) -> list[str]:
 
 
 def _criteria(keys) -> str:
+    # each is a criterion's concern in the user's words, which may hold a comma of its own: "; " keeps them apart
     words = [str(k).replace("_", " ").strip() for k in keys if str(k).strip()]
-    return ", ".join(words[:4]) + (f" and {len(words) - 4} more" if len(words) > 4 else "")
+    return "; ".join(words[:4]) + (f" and {len(words) - 4} more" if len(words) > 4 else "")
 
 
-#: OpenFOAM's own checkMesh limits: past these the solver needs care (more correctors, a smaller step).
-NON_ORTHO_LIMIT = 70.0
+#: OpenFOAM's own checkMesh limits: past these the solver needs care (more correctors, a smaller step). The
+#: non-orthogonality one is VER-2's one bar (contracts/mesh_limits.NON_ORTHO_LIMIT, imported above).
 SKEWNESS_LIMIT = 4.0
 
 
@@ -373,11 +375,20 @@ def review_line(*, passed: bool, failed_axes=(), rebuild_axes=(), blocking_axes=
         return "The review checked the mesh against your brief, and it passes."
     if blocking_axes:
         return f"The review found this mesh answers a different problem, on: {_criteria(blocking_axes)}."
+    # COUNTED, NOT TITLED (dev-areen tee, 3 Dec): a criterion's concern is the title of its FAILURE ("The near-wall
+    # cells ... are missing") and read over a finding of 93% layer coverage; its key ("near wall layers generated") is
+    # no words at all. The points themselves are the reviewer's, told with the result. Nor is a pass promised here:
+    # whether one runs is decided after the review, and the run box says which happened.
     if rebuild_axes:
-        return f"The review asked for one more pass, to fix: {_criteria(rebuild_axes)}."
+        return f"The review found {_points(rebuild_axes)} to fix."
     if failed_axes:
-        return f"The review noted points the delivery will list: {_criteria(failed_axes)}."
+        return f"The review noted {_points(failed_axes)}; the result lists them."
     return "The review noted points the delivery will list."
+
+
+def _points(keys) -> str:
+    n = len([k for k in keys if str(k).strip()])
+    return "one point" if n == 1 else f"{n} points"
 
 
 def pass_words(n: int, most: int) -> str:

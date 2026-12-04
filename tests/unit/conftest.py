@@ -432,7 +432,8 @@ class FakePublisher:
                                                               op_id=op_id)
     def error(self, text, op_id="") -> None:        self._rec("note", text=text, tone="error",
                                                               op_id=op_id)
-    def check(self, statement, *, ok) -> None:      self._rec("check", statement=statement, ok=ok)
+    def check(self, statement, *, ok, detail="") -> None:
+        self._rec("check", statement=statement, ok=ok)
     def action(self, actions) -> None:              self._rec("action", actions=actions)
     # the production spelling (`arationale`/`areasoning` in application/execution_publisher.py),
     # not a convenient shorthand: a double whose signature differs raises a TypeError that the
@@ -453,7 +454,7 @@ class FakePublisher:
         self._rec("tool_result", id=rid, call_id=call_id, tool_name=tool_name, status=status,
                   duration_ms=duration_ms, op_id=op_id)
     def search(self, query) -> None:                self._rec("search", query=query)
-    def screenshot(self, image_b64, op_id="") -> None:
+    def screenshot(self, image_b64, op_id="", caption="") -> None:
         self._rec("screenshot", op_id=op_id)
     # `history` and `op_id` are accepted because `ameshing`/`ameshed` pass them: a double that
     # refuses an argument the protocol sends raises a TypeError the callers swallow, which is the
@@ -467,7 +468,7 @@ class FakePublisher:
         self._rec("mesh_stage", key=key, label=label, op_id=op_id)
     def narrate(self, kind, text, *, n=None, of=None, unit="", op_id="") -> None:
         self._rec("narrate", kind=kind, text=text, n=n, of=of, unit=unit, op_id=op_id)
-    def verdict(self, verdict, summary="") -> None: self._rec("verdict", verdict=verdict)
+    def verdict(self, verdict, summary="", rebuild=False) -> None: self._rec("verdict", verdict=verdict)
     def closing(self, text, event_id="") -> None:
         # production passes the terminal identity so an early close and a later
         # outbox delivery are one event; the double must accept it

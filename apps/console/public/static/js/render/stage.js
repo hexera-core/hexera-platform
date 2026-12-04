@@ -37,6 +37,8 @@ const WAITING_LINE="Some fixes change your part more than is applied without you
 import { barWidth } from "./check_progress.js";
 // the closing message of a finished run, as a summary rather than a wall of lines
 import { outcomeHtml } from "./outcome.js";
+// the "Reviewing the mesh" row's words in view, as one story with the run's verdict
+import { pictureSrc, reviewEnd, reviewHtml, reviewMark } from "./review_row.js";
 // the empty stage seats the upload button in its drop zone, and hands it back when it fills
 import { returnUploadButton, seatUploadButton } from "./dropzone.js";
 // the plan card's mesh rows in plain words, and the checks a user can act on
@@ -898,8 +900,7 @@ export const Stage = {
     const row=this.rows[key],i=ROW_KEYS.indexOf(key);
     // A LATE WORD FOR A FINISHED ROW (the design's receipt said again once the mesh is built) joins
     // that row without opening it again: the run does not step backwards
-    if(row.state==='done'&&ROW_KEYS.slice(i+1).some(k=>this.rows[k].state!=='todo'&&!this.rows[k].skipped))return row;
-    ROW_KEYS.forEach((k,j)=>{const r=this.rows[k];if(k===key)return;
+    if(row.state==='done'&&ROW_KEYS.slice(i+1).some(k=>this.rows[k].state!=='todo'&&!this.rows[k].skipped))return row;    ROW_KEYS.forEach((k,j)=>{const r=this.rows[k];if(k===key)return;
       if(r.state==='active')this._close(r);
       // a row the run went past without a word (a pinned engine, an engine that designs nothing)
       // still shows, as done with nothing to do; its own words come from ROWS[].none at the end
@@ -1015,12 +1016,11 @@ export const Stage = {
      same thing replaces the older one instead of piling up. */
   _line(row,key,text){const t=String(text||'').trim();if(!t)return;row.lines.set(key,t);this._drawSaid(row);},
   _drawSaid(row){
+    // THE REVIEW ROW is its own story (render/review_row): the checks and what fell short, the pictures, what the
+    // reviewer noted and the verdict - the grid of pictures is moved into its slot, never redrawn
+    if(row.key==='review')return this._drawReview(row);
     const lines=[...row.lines.values()];
     let html='';
-    if(row.key==='review'&&row.checks.n){const b=row.checks.bad.length;
-      const n=row.checks.n,first=row.checks.bad[0];
-      html+=`<p class="rr-line${b?' bad':''}">${esc(n===1?(b?`The check failed: ${first}`:'The check passed.')
-        :b?`${b} of ${n} checks failed: ${first}`:`All ${n} checks passed.`)}</p>`;}
     if(row.key==='design'){
       // THE DESIGN'S DECISIONS: what the run said about its design as it decided, then the rows of its
       // design receipt (contracts/mesh_design) it did not already say. The one-line plan is shown only
@@ -1059,6 +1059,12 @@ export const Stage = {
     const title=row.key==='repair'?'':rowDef(row.key).title;
     if(t===title||[...row.lines.values()].includes(t)||(row.key==='build'&&/^Mesh built\b/.test(t)))return;
     this._step(row,`<div class="e-info${cls}">${esc(t)}</div>`);},
+  _drawReview(row){
+    const r=reviewHtml(row);
+    row.saidEl.innerHTML=r.html;
+    if(r.more){row.hasMore=true;row.chev.hidden=false;}
+    const slot=row.saidEl.querySelector('.rr-pics-slot');
+    if(slot){if(row.gallery)slot.replaceWith(row.gallery.el);else slot.remove();}},
   // a step under the row, folded away: the row's name opens them
   _step(row,html){this.bump(row);const r=document.createElement('div');r.className='row';r.innerHTML=html;
     row.body.appendChild(r);this.scroll(row);return r;},
@@ -1078,7 +1084,9 @@ export const Stage = {
         r.liveEl.hidden=!r.now;r.liveEl.innerHTML=r.now?`<span class="rr-now" role="status">${esc(r.now)}…</span>`:'';}
       return;}
     let key=null;
-    if(!ended&&v.live)key=this._activeKey&&this.rows[this._activeKey].state==='active'?this._activeKey
+    // a review whose verdict is in is not "Reviewing the mesh…" any more (verdict below)
+    if(!ended&&v.live)key=this._activeKey&&this.rows[this._activeKey].state==='active'
+      &&!this.rows[this._activeKey].reviewed?this._activeKey
       :(v.state==='queued'?(ROW_KEYS.find(k=>this.rows[k].state==='todo')||null):null);
     ROW_KEYS.forEach(k=>{const r=this.rows[k],el=r.liveEl;
       if(k!==key){if(!el.hidden){el.hidden=true;el.innerHTML='';el.dataset.sig='';}return;}
@@ -1114,7 +1122,8 @@ export const Stage = {
     if(ev.kind==='say'){
       // the build keeps its latest word (why a pass runs again); the design and the review keep each one
       this._line(row,row.key==='build'?'say':'say:'+t,t);
-      if(agent==='reviewer')row.reviewSaid=true;}
+      // the review's own lines give way to the run's verdict once it ends (render/review_row)
+      if(agent==='reviewer'){row.reviewSaid=true;(row.rsay||(row.rsay=new Set())).add('say:'+t);}}
     else if(!/^Still /.test(t)&&row.lastStep!==t){row.lastStep=t;
       // the build row lists the mesher's steps in view (_buildStep): folded as well, each would show twice
       if(row.key==='build')this._buildStep(row,t);
@@ -1176,7 +1185,8 @@ export const Stage = {
      from the words of a note. */
   markOf(n){
     if(n.mark)return n.mark;
-    if(n.verdict)return n.verdict==='PASS'?'done':'bad';
+    // a FAIL while the run is open is no cross yet: the run may deliver this mesh or build again (each says so)
+    if(n.verdict)return n.verdict==='PASS'?'done':this._ended?'bad':'warn';
     if(n.worst>=2)return 'bad';
     if(n.worst===1)return 'warn';
     if(n.agent==='build'&&!n.built)return 'nomesh';
@@ -1185,7 +1195,7 @@ export const Stage = {
     return 'done';},
   paint(n){if(!n)return;
     if(n.state==='todo'){n.dot.className='tl-dot'+(n.mark?' '+n.mark:'');if(n.mark){n.dot.title=MARKS[n.mark];}return;}
-    if(n.state==='active'){n.dot.className='tl-dot active';return;}
+    if(n.state==='active'&&!n.reviewed){n.dot.className='tl-dot active';return;}
     const m=this.markOf(n);
     n.dot.className='tl-dot '+m;n.dot.title=MARKS[m];
     n.dot.setAttribute('role','img');n.dot.setAttribute('aria-label',MARKS[m]);},
@@ -1205,8 +1215,10 @@ export const Stage = {
       // THE ROW THAT SENT THE RUN BACK - the review, or the build when the run never got that far
       const last=rv.state!=='todo'&&rv.seq>b.seq?rv:b;
       ['design','build','review'].forEach(k=>{const r=this.rows[k];this._close(r);
-        Object.assign(r,{state:'todo',worst:0,verdict:null,mark:null,lastStep:null});
-        if(k==='review'){r.checks={n:0,bad:[]};r.lines.clear();r.reviewSaid=false;}
+        Object.assign(r,{state:'todo',worst:0,verdict:null,reviewed:false,mark:null,lastStep:null});
+        // the review of the next mesh starts clean: its checks, its words and its pictures are that mesh's
+        if(k==='review'){r.checks={n:0,bad:[]};r.lines.clear();r.reviewSaid=false;r.rsay=null;r.rebuild=false;
+          if(r.gallery){r.gallery.el.remove();r.gallery=null;r.shots=null;}}
         if(k==='build'){r.lines.delete('built');r.lines.delete('say');r.built=false;r.steps=[];}
         const sep=document.createElement('div');sep.className='tl-att';sep.textContent=`Attempt ${n}`;
         r.body.appendChild(sep);});
@@ -1215,19 +1227,32 @@ export const Stage = {
       ['design','build','review'].forEach(k=>{this.paint(this.rows[k]);this._drawSaid(this.rows[k]);});}
     this._att=n;this._building=false;
     Run.attempt(n,this.now());this.drawLive();},
-  // THE REVIEW'S VERDICT, kept on its row: it decides the row's mark (a FAIL is never a tick). Its words
-  // are the review's own line when the run said one, else the verdict's.
-  verdict(agent,ok,text){const n=this.node(agent);
-    this._step(n,`<div class="e-info${ok?'':' warn'}">${esc(text)}</div>`);
+  // THE REVIEW'S VERDICT, kept on its row: it decides the row's mark while the run is open (a FAIL is never a
+  // tick); once a delivered run ends, the run's verdict does (render/review_row.reviewMark). Its words are the
+  // review's own line when the run said one, else the verdict's - said once, in view, never again in the fold.
+  // `rebuild`: the review asked for one more pass; the row says so at the end only if none was run.
+  verdict(agent,ok,text,rebuild){const n=this.node(agent);
     if(!n.reviewSaid)this._line(n,'verdict',text);
-    n.verdict=ok?'PASS':'FAIL';this.paint(n);
-    Run.verdict(ok,this.now());this.drawLive();},
+    n.verdict=ok?'PASS':'FAIL';n.rebuild=!ok&&!!rebuild;this.paint(n);
+    Run.verdict(ok,this.now());
+    // THE REVIEW IS OVER WHEN ITS VERDICT IS IN: the row stops turning and says "Reviewing the mesh…" no more
+    // (s06, 3 Dec: "... and it passes." under a row still reviewing). Its time still runs to the run's end - the
+    // packaging is this row's too - so the row stays open underneath, wearing its mark.
+    if(n.key==='review'){n.reviewed=true;this.paint(n);this._drawSaid(n);}
+    this.drawLive();},
 
   // a passed/failed CHECK - the evidence the user is owed. The STATEMENT comes from the engine; the row
-  // says how many passed, and the first that did not
-  check(agent,text,ok){const n=this.node(agent);
-    n.checks.n++;if(!ok){n.worst=2;n.checks.bad.push(String(text||''));}
-    this._step(n,`<div class="e-check${ok?'':' bad'}"><span class="ic">${ok?'✓':'✕'}</span><span class="ct">${esc(text)}</span></div>`);
+  // says how many passed, and what did not - in the check's `detail` (its number) when the run sent one.
+  // The same check said twice is one check (an older executor said a refusal twice: "2 of 10 checks failed"
+  // for 1 of 9, dev-areen windsor, 3 Dec).
+  check(agent,text,ok,detail){const n=this.node(agent);
+    const st=String(text||''),said=String(detail||'').trim()||st,seen=n.checks.seen||(n.checks.seen=new Map());
+    const was=seen.get(st);
+    if(was&&was.ok===!!ok)return;
+    if(was){n.checks.bad=n.checks.bad.filter(t=>t!==was.said);}else n.checks.n++;
+    seen.set(st,{ok:!!ok,said});
+    if(!ok){n.worst=2;n.checks.bad.push(said);}
+    if(!was)this._step(n,`<div class="e-check${ok?'':' bad'}"><span class="ic">${ok?'✓':'✕'}</span><span class="ct">${esc(st)}</span></div>`);
     this._drawSaid(n);this.paint(n);},
   // `tone` is the note's own (info | warn | error): an error marks its row failed, a warning marks it
   // warned, and either is said on the row. The engine's sentence and the repair check's line are the
@@ -1270,6 +1295,9 @@ export const Stage = {
   // the event does not appear, because an invented "8.4s" is worse than silence.
   reasoning(agent,ev){
     const n=this.node(agent);n.worked=true;
+    // THE REVIEW ROW SHOWS WHAT THE REVIEW DECIDED, never the model's own monologue ("I guess I should focus on ...
+    // per the rubric", dev-areen windsor, 3 Dec): its reasoning stays in the run's log, off the page
+    if(n.key==='review')return;
     n.think=n.think||{};
     const id=ev.id||('anon-'+n.count);
     let card=n.think[id];
@@ -1303,7 +1331,11 @@ export const Stage = {
   // arguments, results and JSON drafts). A call shows its name in words; its arguments and its
   // result stay out of the page; a reasoning text that is a JSON draft shows only its header.
   toolCall(agent,ev){
-    const n=this.node(agent);this.bump(n);n.worked=true;
+    const n=this.node(agent);
+    // the review row never shows a tool card ("tool call · Finalized review findings"): its pictures and its
+    // findings say what the review did
+    if(n.key==='review')return;
+    this.bump(n);n.worked=true;
     n.tools=n.tools||{};
     if(ev.id&&n.tools[ev.id])return;                 // replay: one card per call
     const r=document.createElement('div');r.className='row';
@@ -1315,6 +1347,7 @@ export const Stage = {
     this.scroll(n);},
   toolResult(agent,ev){
     const n=this.node(agent);
+    if(n.key==='review')return;
     n.tools=n.tools||{};
     const t=ev.tool_call_id&&n.tools[ev.tool_call_id];
     const bits=[];
@@ -1337,6 +1370,8 @@ export const Stage = {
   // the reader, in both modes, and it is never a paraphrase of hidden reasoning.
   rationale(agent,ev){
     const n=this.node(agent);
+    // the review's conclusion is already its row's line (narration's review line): said once, not again here
+    if(n.key==='review')return;
     // at-least-once delivery: the same conclusion replayed is the same conclusion
     const key=(ev.conclusion||'')+'|'+(ev.because||'');
     n.rats=n.rats||new Set();
@@ -1350,27 +1385,33 @@ export const Stage = {
   // THE REVIEWER'S PICTURES: one small grid in the review row, three to a row, filled as the
   // pictures arrive. It sits IN VIEW, under the row's own lines and above its steps: the steps are
   // folded by default (.tl-body is hidden until the row is opened), and a grid put in there was
-  // drawn but never seen. Past a few rows the grid scrolls on its own.
-  screenshot(b64){const n=this.node('reviewer');
-    // a live event can arrive twice; the same render must not stack up. A PNG's last bytes hold
-    // its final data checksum, so two different renders of the same size are still told apart.
+  // drawn but never seen. Past a few rows the grid scrolls on its own. Each picture says in a few words what it
+  // shows ("Wall, front", "Middle slice, x"); the run's replay log keeps them (adapters/event_stream/redis), so a
+  // finished run opened again shows them too. The grid sits in the row's lines (render/review_row.PICS_SLOT).
+  screenshot(b64,caption){const n=this.node('reviewer');
+    // a live event can arrive twice; the same render must not stack up. A picture's last bytes hold
+    // its checksum, so two different renders of the same size are still told apart.
     const s=String(b64),k=s.length+':'+s.slice(-64);
     n.shots=n.shots||new Set();
     if(n.shots.has(k))return;
     n.shots.add(k);
     if(!n.gallery){const g=document.createElement('div');g.className='e-shots';
       g.innerHTML='<div class="e-shots-h">Pictures<span class="e-shots-n"></span></div><div class="e-shots-grid"></div>';
-      n.el.insertBefore(g,n.el.querySelector('.tl-body'));
-      n.gallery={count:g.querySelector('.e-shots-n'),grid:g.querySelector('.e-shots-grid')};}
+      n.gallery={el:g,count:g.querySelector('.e-shots-n'),grid:g.querySelector('.e-shots-grid')};}
     const {grid,count}=n.gallery;
     // follow the newest picture only when the reader is not looking further up the grid
     const follow=grid.scrollHeight-grid.scrollTop-grid.clientHeight<8;
+    const cap=String(caption||'').trim();
     const b=document.createElement('button');b.type='button';b.className='e-shot';
-    b.setAttribute('aria-label',`Enlarge picture ${n.shots.size}`);
-    const im=document.createElement('img');im.alt='';im.src='data:image/png;base64,'+s;
+    b.setAttribute('aria-label',cap?`Enlarge: ${cap}`:`Enlarge picture ${n.shots.size}`);
+    if(cap)b.title=cap;
+    const im=document.createElement('img');im.alt=cap;im.src=pictureSrc(s);
     b.onclick=()=>openLightbox(im.src);
-    b.appendChild(im);grid.appendChild(b);
+    b.appendChild(im);
+    if(cap){const c=document.createElement('span');c.className='e-shot-cap';c.textContent=cap;b.appendChild(c);}
+    grid.appendChild(b);
     count.textContent=String(n.shots.size);
+    if(!n.gallery.el.isConnected)this._drawSaid(n);
     if(follow)grid.scrollTop=grid.scrollHeight;
     this.scrollBottom();},
   final(data){
@@ -1401,10 +1442,11 @@ export const Stage = {
     // A DELIVERED MESH'S REVIEW NEVER WEARS A CROSS when every check on it passed: a request for one more pass that was
     // not acted on is a quiet note under a tick (owner, 2026-12-01: an X over "All 11 checks passed"); with concerns,
     // the warning it always was
+    // ONE STORY ON A DELIVERED MESH'S REVIEW ROW (owner, 3 Dec: a red cross, "asked for one more pass" and "left points
+    // open" over a run that passed with notes): its words and its mark are the run's verdict (render/review_row) - an
+    // amber mark when anything fell short or the result carries notes, else a tick; never a cross on a delivered mesh
     const rv=this.rows&&this.rows.review;
-    if(concerns&&rv&&rv.verdict==='FAIL')rv.mark='warn';
-    else if(rv&&data.pass&&rv.verdict==='FAIL'&&!rv.checks.bad.length){rv.mark='done';
-      if(rv.checks.n)this._line(rv,'kept','It passed every check, so it was delivered as it is.');}
+    if(rv&&rv.state!=='todo'&&(rv.end=reviewEnd(data,rv)))rv.mark=reviewMark(rv.end,rv);
     // a mesh still running when the run ended stops where it is
     this.meshBar=null;
     // the open rows close when the job ended, and the run's clock stops there
