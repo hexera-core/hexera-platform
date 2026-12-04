@@ -23,14 +23,21 @@ const ICON = {
   chev: '<svg class="rp-chev" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.5 2l3 3-3 3"/></svg>',
 };
 
-/** The one-line verdict: {cls: pass|notes|fail, head, sub}. Read from what the run said, never guessed. */
+/** The one-line verdict: {cls: pass|notes|warn|fail, head, sub}. Read from what the run said, never guessed: the
+ *  run's own outcome (`opts.outcome`, the API's review_outcome) is the same word the chat and the run box say. */
 export function verdictOf(opts = {}, fea = null) {
   const outcome = fea && fea.check ? fea.check.outcome : "";
   if (opts.unreviewed) return { cls: "fail", head: "Not signed off.", sub: "The mesh is valid, but the review did not pass it." };
   if (outcome === "fail" || (opts.metrics && opts.metrics.pass === false))
     return { cls: "fail", head: "Failed.", sub: "This mesh did not pass its checks." };
-  const notes = (opts.concerns || []).length || (opts.withNotes || []).length
-    || outcome === "concerns" || outcome === "unmeasured";
+  // A MESH DELIVERED WITH CONCERNS is not a pass (the car of 3 Dec read "Passed with notes" here, "with concerns"
+  // in the chat): the same words as the chat and the review row
+  // the concerns and the figures past a limit are listed once, in the chat's closing message: the verdict points there
+  if ((opts.concerns || []).length || opts.outcome === "delivered_with_concerns")
+    return { cls: "warn", head: "Delivered with concerns.", sub: "Your mesh is ready. Read the concerns in the chat before you rely on it." };
+  // ...and a figure only this page measured (`pageNotes`), or the reviewer's notes, are listed under Notes here
+  const notes = (opts.withNotes || []).length || opts.outcome === "passed_with_notes"
+    || outcome === "concerns" || outcome === "unmeasured" || Number(opts.pageNotes) > 0;
   if (notes) return { cls: "notes", head: "Passed with notes.", sub: "Your mesh is ready." };
   return { cls: "pass", head: "Passed.", sub: "Your mesh is ready." };
 }
@@ -53,9 +60,41 @@ export function tookWords(from, to) {
 
 const compact = (n) => !Number.isFinite(n) ? "" : n >= 1e6 ? `${Number((n / 1e6).toPrecision(3))}M`
   : n >= 1e4 ? `${Number((n / 1e3).toPrecision(3))}k` : n.toLocaleString();
-const three = (v) => Number(Number(v).toPrecision(3)).toString();
+/* THREE FIGURES, AS THE CHAT SAYS THEM (S05-04: the panel read 0.582, the chat 0.583 for one value): the server
+   writes a measure to four figures (verdict_limits.words, ":.4g") and the chat rounds that to three, so the panel
+   rounds the same way - through four figures - and both say 0.583 */
+const three = (v) => Number(Number(Number(v).toPrecision(4)).toPrecision(3)).toString();
 
-/** The key numbers: [{k, v, sub}] - the size, the worst quality against its floor, the walls, the time. */
+/** What the mesh is made of, in the route's own word (the run box's, contracts/narration.count_noun): a shell's
+ *  "shell elements", an FEA mesh's "elements", a flow mesh's "cells". */
+export function countNoun(surf = {}) {
+  const fea = surf && surf.fea;
+  return !fea ? "cells" : fea.shell ? "shell elements" : "elements";
+}
+
+/** The viewer's count line: "685 shell elements", "1,553,935 cells"; the boundary faces drawn when the mesh's own
+ *  count is unknown, named as such. */
+export function countLabel(surf = {}, faces = 0) {
+  const fea = (surf && surf.fea) || null;
+  const n = Number((fea && fea.elements) || (surf && surf.cell_count) || 0);
+  return n > 0 ? `${n.toLocaleString()} ${countNoun(surf)}` : `${Number(faces || 0).toLocaleString()} boundary faces`;
+}
+
+/** A length in the part's unit, as an engineer says it: a metre mesh's 0.049 is "49 mm", never "0.049 m" beside
+ *  every other size in mm (live walk 3 Dec); a length of a metre or more stays in metres. */
+export function lengthWords(v, units = "m") {
+  const two = (x) => Number(Number(x).toPrecision(2)).toString();
+  if (!Number.isFinite(Number(v))) return "";
+  if (units === "m" && Math.abs(v) < 1) return `${two(v * 1000)} mm`;
+  return `${two(v)} ${units}`;
+}
+
+/* WHICH MEASURE THE WORST-ELEMENT FIGURE IS, by name (live walk 3 Dec: "Worst quality 0.148 needs 0.01+" named no
+   measure and read as a lax bar): a solid's scaled Jacobian, a delivered shell's Jacobian (engines/shell_delivery) */
+const WORST_ELEMENT = { fea_min_scaled_jacobian: "Worst scaled Jacobian", shell_jacobian_ratio: "Worst Jacobian" };
+
+/** The key numbers: [{k, v, sub}] - the size, the worst element by its measure's name against its limit, the
+ *  thinnest wall, the time. */
 export function keyNumbers(surf = {}, opts = {}) {
   const out = [];
   const fea = surf.fea || null, q = surf.quality || {};
@@ -63,13 +102,16 @@ export function keyNumbers(surf = {}, opts = {}) {
   if (cells > 0) out.push({ k: fea ? "Elements" : "Cells", v: compact(cells), title: cells.toLocaleString() });
   if (fea) {
     const rows = (fea.check && fea.check.rows) || [];
-    // a solid's scaled Jacobian, or a delivered shell's Jacobian ratio (engines/shell_delivery)
-    const sj = rows.find((r) => r.key === "fea_min_scaled_jacobian" || r.key === "shell_jacobian_ratio");
+    const sj = rows.find((r) => WORST_ELEMENT[r.key]);
+    // what the number means, in a few words: 1 is a perfect element, and the limit the check holds it to
     if (sj && typeof sj.measured === "number")
-      out.push({ k: "Worst quality", v: three(sj.measured), sub: `needs ${three(sj.limit)}+`, bad: sj.ok === false });
+      out.push({ k: WORST_ELEMENT[sj.key], v: three(sj.measured),
+                 sub: `1 is perfect · limit ${three(sj.limit)}`, bad: sj.ok === false });
     const tw = fea.through_wall || {};
-    if (tw.ok) out.push({ k: "Walls OK", v: "All", sub: tw.min != null ? `${three(tw.min)}+ across` : "" });
-    else if ((tw.short || []).length) out.push({ k: "Walls OK", v: `${tw.short.length} thin`, sub: "under 2 across", bad: true });
+    // the thinnest wall in elements across it, one decimal ("2.6 elements across", never "All 2.56+ across")
+    if (tw.ok) out.push({ k: "Thinnest wall", v: tw.min != null ? `${Number(Number(tw.min).toFixed(1))}` : "OK",
+                          sub: tw.min != null ? "elements across" : "2 or more elements across" });
+    else if ((tw.short || []).length) out.push({ k: "Thin walls", v: `${tw.short.length}`, sub: "under 2 elements across", bad: true });
   } else if (typeof q.max_non_ortho === "number") {
     const lim = surf.quality_fields && surf.quality_fields.metrics && surf.quality_fields.metrics.non_ortho
       && surf.quality_fields.metrics.non_ortho.limit;
@@ -77,19 +119,71 @@ export function keyNumbers(surf = {}, opts = {}) {
     // just over its limit reads as over: "65.01°", never "65°" beside "limit 65°"
     const v = over && three(q.max_non_ortho) === three(lim) ? Number(q.max_non_ortho.toFixed(2)) : three(q.max_non_ortho);
     out.push({ k: "Worst non-ortho", v: `${v}°`, sub: typeof lim === "number" ? `limit ${three(lim)}°` : "", bad: over });
-    if (typeof q.max_skewness === "number") out.push({ k: "Worst skewness", v: three(q.max_skewness) });
+    const sk = skewOf(surf);
+    if (sk) out.push({ k: "Worst skewness", v: three(sk.max), sub: sk.limitWords, bad: sk.over > 0 });
   }
   const took = tookWords(opts.createdAt, opts.endedAt);
-  if (took) out.push({ k: "Time", v: took });
+  // a run started again after its machine was lost took longer than its mesh: the time says why
+  const r = Number(opts.restarts) || 0;
+  if (took) out.push({ k: "Time", v: took, sub: r ? (r === 1 ? "restarted once" : `restarted ${r} times`) : "" });
   return out.slice(0, 4);
 }
 
-/** A CFD mesh's figures past their limit, as notes in the server's shape ("title - why: measured x, limit y"). */
-export function cfdPastLimit(surf = {}) {
+/* THE SKEWNESS AND ITS LIMIT (face_quality.attach_quality_fields: {limit, boundary_limit, max, n_over}): the limit
+   is said beside the figure, inside and at the walls when they differ */
+function skewOf(surf = {}) {
   const q = (surf && surf.quality) || {}, m = surf && surf.quality_fields && surf.quality_fields.metrics;
+  const s = (m && m.skewness) || {};
+  const max = typeof s.max === "number" ? s.max : q.max_skewness;
+  if (typeof max !== "number") return null;
+  const lim = typeof s.limit === "number" ? s.limit : null, wall = typeof s.boundary_limit === "number" ? s.boundary_limit : null;
+  const limitWords = lim == null ? "" : wall != null && wall !== lim ? `limit ${three(lim)} · ${three(wall)} at walls` : `limit ${three(lim)}`;
+  return { max, lim, wall, over: Number(s.n_over) || 0, limitWords };
+}
+
+/** A CFD mesh's figures past their limit, as notes in the server's shape ("title - why: measured x, limit y").
+ *  `said`: the notes the run already gave - a measure one of them names is not said again (the car of 3 Dec listed
+ *  its non-orthogonality twice, "77.4" and "77.42"). */
+export function cfdPastLimit(surf = {}, said = []) {
+  const q = (surf && surf.quality) || {}, m = surf && surf.quality_fields && surf.quality_fields.metrics;
+  const named = (re) => (said || []).some((t) => re.test(String(t || "")));
+  const out = [];
   const lim = m && m.non_ortho && m.non_ortho.limit;
-  if (typeof q.max_non_ortho !== "number" || typeof lim !== "number" || !(q.max_non_ortho > lim)) return [];
-  return [`Worst non-orthogonality (degrees) - the solver needs care with these cells: measured ${Number(q.max_non_ortho.toFixed(2))}, limit at most ${three(lim)}`];
+  if (typeof q.max_non_ortho === "number" && typeof lim === "number" && q.max_non_ortho > lim && !named(/non-?orthogonal/i))
+    out.push(`Worst non-orthogonality (degrees) - the solver needs care with these cells: measured ${Number(q.max_non_ortho.toFixed(2))}, limit at most ${three(lim)}`);
+  const sk = skewOf(surf);
+  if (sk && sk.over > 0 && sk.lim != null && !named(/skew/i))
+    out.push(`Worst skewness - ${sk.over.toLocaleString()} cell${sk.over === 1 ? "" : "s"} past the limit: measured ${Number(sk.max.toFixed(2))}, limit at most ${three(sk.lim)}${sk.wall != null && sk.wall !== sk.lim ? ` (${three(sk.wall)} at walls)` : ""}`);
+  return out;
+}
+
+/** WHAT THE MESH IS MADE OF, in one plain line under the key numbers (S03-12 / S05-18 / S05-06: the element type,
+ *  the size and a shell's thickness were only in folds): "10-node tets · about 2.5 mm", "4-node quads, 99% quads ·
+ *  1.5 mm thick". Read from the FEA block (engines/fea_results, engines/shell_delivery): `element_words` and
+ *  `typical_size_mm` when the server sends them, else a solid's element from its summary ("(10-node)") and a
+ *  shell's from its quad and triangle counts; a shell's thickness from `shell.walls_mm`. "" for a flow mesh. */
+export function meshLine(surf = {}) {
+  const fea = (surf && surf.fea) || null;
+  if (!fea) return "";
+  const out = [], sh = fea.shell || null;
+  if (fea.element_words) out.push(String(fea.element_words));
+  else if (sh) {
+    const q = Number(sh.quads) || 0, t = Number(sh.trias) || 0, n = q + t;
+    // a mesh with any triangle is never "100% quads"
+    if (n) out.push(!t ? "4-node quads" : !q ? "3-node triangles" : `4-node quads, ${Math.min(99, Math.round((100 * q) / n))}% quads`);
+  } else {
+    const m = String(fea.summary || "").match(/tetrahedra \((\d+)-node\)/);
+    if (m) out.push(`${m[1]}-node tets`);
+  }
+  if (Number(fea.typical_size_mm) > 0) out.push(`about ${three(fea.typical_size_mm)} mm`);
+  if (sh) {
+    const w = (sh.walls_mm || []).map(Number).filter((x) => x > 0);
+    if (w.length) {
+      const lo = Math.min(...w), hi = Math.max(...w);
+      out.push(lo === hi ? `${three(lo)} mm thick` : `${three(lo)} to ${three(hi)} mm thick`);
+    }
+  }
+  return out.join(" · ");
 }
 
 export function keyNumbersHtml(list) {
@@ -151,11 +245,14 @@ export function bindDownloadMenu(root) {
   root.addEventListener("keydown", (e) => { if (e.key === "Escape" && !menu.hidden) { set(false); trig.focus(); } });
 }
 
-/* A NOTE as a title and a short why. The server's words carry a list of places ("measured (1, 2, 3) mm,
-   ...") and long reasons after a dash; the places go to the report, the reason is cut to its first part. */
+/* A NOTE as a title and a short why. The server's words carry a list of places ("... . At (1, 2, 3) mm; (4, 5, 6) mm"
+   - verdict_limits.words, or the older "measured (1, 2, 3) mm, ...") and long reasons after a dash; the places go
+   to the report, the reason is cut to its first part. */
 export function noteParts(text) {
   let t = String(text || "").trim().replace(/^important\s*[:-]\s*/i, "").replace(/^reviewer note:\s*/i, "");
   let places = false;
+  const at = t.match(/^(.*?)\.\s+At\s+\(\s*-?\d.*$/);
+  if (at) { t = at[1]; places = true; }
   const m = t.match(/^(.*?):\s*measured\s+(.*?)(?:,\s*limit\s+(.*))?$/i);
   let measured = "";
   if (m) {
@@ -182,7 +279,10 @@ export function notesHtml(groups, extra = "") {
       return `<div class="rp-kind"><b>${esc(p.title)}</b>${p.measured ? `<span class="rp-c">${esc(p.measured)}</span>` : ""}`
         + (p.why ? `<span class="rp-why">${esc(p.why)}</span>` : "") + `</div>`;
     }).join("") + `</div>`).join("");
-  const hint = live.some((g) => g.serious) ? "worth a look" : "nothing to fix";
+  // THE TAG FOLLOWS WHAT IS LISTED: how many are past a limit when any is, else "worth a look" - never "nothing to
+  // fix" over a note that says "round it off in CAD" (live walk 3 Dec, R-06 / A18)
+  const past = live.filter((g) => g.past).reduce((a, g) => a + g.items.length, 0);
+  const hint = past ? `${past} past a limit` : "worth a look";
   return `<details class="rp-drop rp-notes"><summary>${ICON.chev}Notes <span class="rp-n">${n}</span>`
     + `<span class="rp-hint">${hint}</span></summary><div class="rp-body">${body}${extra}</div></details>`;
 }

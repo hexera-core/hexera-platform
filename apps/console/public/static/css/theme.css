@@ -1351,6 +1351,10 @@ th,td{border-color:var(--border)}
 .rp-keys dd{margin:0;font:500 var(--fs-xl)/1.2 var(--sans);color:var(--text-bright,var(--text));font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .rp-keys dd small{margin-left:4px;font:400 var(--fs-sm)/1 var(--sans);color:var(--text-faint)}
 .rp-keys .bad dd{color:var(--warn)}
+/* what the mesh is made of, one quiet line under the numbers ("10-node tets · about 2.5 mm") */
+.rp-made{margin:10px 0 0;font-size:var(--fs-sm);color:var(--text-muted)}
+/* a lists section with nothing in it takes no room (R-07: an empty band between Download and Notes) */
+.rp-lists:not(:has(details)){display:none}
 .rp-head .v-row{margin-top:-4px}
 .rp-head .v-status{margin-top:0;font-size:var(--fs-xs)}
 /* a delivered mesh's own line is the verdict's tooltip; the line shows only for news (an error) */
@@ -1476,6 +1480,11 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .tl-node.open .rr-dec .rr-count{display:none}
 .rr-dec .rr-count{color:var(--text-faint)}
 .rr-dec .rr-count::before{display:none}
+/* "and N more" opens the row: a quiet text button */
+.rr-open{padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.rr-open:hover{color:var(--text)}
+/* the way back to the runs list under "I could not open that run" */
+.back-link{display:inline-block;margin-top:6px;color:var(--text);text-underline-offset:2px}
 
 /* ------------------------------------------------------------ CAD repair ---- */
 /* THE CHOICE in the geometry check (render/repair_choice.js): the form's own rows and hint type, three options */

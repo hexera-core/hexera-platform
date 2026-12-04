@@ -31,7 +31,7 @@ import { bindThermalResults, sliceColour, thermalDownloads, thermalResultsHtml }
 // a delivered FEA mesh (a structural solid) is read face by face, with its quality against each
 // solver limit, its plan and its hot spots (FEA build step 5)
 import { bindFeaResults, feaResultsHtml } from "./fea_results.js";
-import { bindDownloadMenu, bindResultPanel, cfdPastLimit, downloadsHtml, hotSpotsHtml, keyNumbers, keyNumbersHtml, notesHtml, verdictHtml, verdictOf } from "./result_panel.js";
+import { bindDownloadMenu, bindResultPanel, cfdPastLimit, countLabel, downloadsHtml, hotSpotsHtml, keyNumbers, keyNumbersHtml, lengthWords, meshLine, notesHtml, verdictHtml, verdictOf } from "./result_panel.js";
 
 /* geometry fills: a mid-tone grey, each patch a step of tint so the parts read apart without
    shouting; the CRIMSON selection and the edges stand out on every one of them. The values come
@@ -126,12 +126,14 @@ export async function openViewer(job,anchorEl,opts){
     const fromRun=(opts.withNotes||[]).length||(opts.concerns||[]).length;
     // a mesh opened without the run's own notes still lists the figures past a limit, in the server's words
     const feaRows=!fromRun&&fea&&fea.check?(fea.check.rows||[]).filter(r=>r.ok===false).map(r=>r.words||r.label):[];
+    // SAID ONCE (S05-16): the run's concerns and its figures past a limit are the chat's closing message, listed there
+    // in full - the panel lists only what the chat does not say (a figure this page measured, or the check's own rows
+    // on a mesh opened without its run's notes). The reviewer's notes are the panel's: the chat points here (C-15).
     return notesHtml([
       {kind:'Why it was not signed off',items:opts.unreviewed?(opts.findings||[]):[],serious:true},
-      {kind:'Points to weigh',items:opts.concerns||[],serious:true},
-      {kind:'Past a limit',items:(opts.withNotes||[]).concat(feaRows,extra)},
+      {kind:'Past a limit',items:feaRows.concat(extra),past:true},
       {kind:'Reviewer notes',items:opts.notes||[]}],
-      opts.concerns||opts.unreviewed?reasonDetails(opts.reasoning):'');};
+      opts.unreviewed?reasonDetails(opts.reasoning):'');};
   const _up=upStore(job);
   const upAxis=savedUp(_up.scope,_up.id)||'+z';
   box.innerHTML=`<div class="v-bar">
@@ -155,7 +157,7 @@ export async function openViewer(job,anchorEl,opts){
         <div class="v-row">
           <button class="v-btn" id="v-selbtn-${job}">Mark region</button>
           <button class="v-btn v-quiet" id="v-clearbtn-${job}" disabled>Clear marks</button>
-          <span class="v-brush" title="region size - scales with your zoom">Size
+          <span class="v-brush" title="the size of a marked region - scales with your zoom">Brush size
             <input type="range" id="v-brush-${job}" min="2" max="30" value="8" aria-label="region size">
             <span id="v-brushlbl-${job}"></span></span>
         </div>
@@ -182,15 +184,16 @@ export async function openViewer(job,anchorEl,opts){
   // once the mesh is read: its key numbers, and for an FEA mesh its notes and its hot spots by kind
   const fillResult=(surf)=>{
     const keys=document.getElementById('v-keys-'+job);
-    if(keys)keys.innerHTML=keyNumbersHtml(keyNumbers(surf||{},opts));
+    const made=meshLine(surf||{});
+    if(keys)keys.innerHTML=keyNumbersHtml(keyNumbers(surf||{},opts))+(made?`<p class="rp-made">${esc(made)}</p>`:'');
     const fea=surf&&surf.fea;
     if(!fea){
       // a CFD figure past its limit is a note, as the Mesh report says (dev-areen 2026-10-30: the
       // screen said "Passed." with the non-orthogonality in orange, the report "Passed with notes")
-      const past=cfdPastLimit(surf);if(!past.length)return;
+      const past=cfdPastLimit(surf,(opts.withNotes||[]).concat(opts.concerns||[]));if(!past.length)return;
       const notes=document.getElementById('v-notes-'+job);if(notes)notes.innerHTML=notesFor(null,past);
       const head=box.querySelector('.rp-verdict');
-      if(head)head.outerHTML=verdictHtml(verdictOf({...opts,withNotes:(opts.withNotes||[]).concat(past)}));
+      if(head)head.outerHTML=verdictHtml(verdictOf({...opts,pageNotes:past.length}));
       return;}
     const notes=document.getElementById('v-notes-'+job);if(notes)notes.innerHTML=notesFor(fea);
     const head=box.querySelector('.rp-verdict');
@@ -369,9 +372,9 @@ function initViewer(job,surf,uiCfg){
   // The viewer renders the BOUNDARY surface, so `totalFaces` is boundary faces - not
   // cells. Say the real cell count when the backend knows it, and name what we counted
   // when it does not. (This badge used to call 8,260 boundary faces "8,260 cells".)
-  document.getElementById('v-count-'+job).textContent=
-    surf.cell_count?surf.cell_count.toLocaleString()+' cells'
-                   :totalFaces.toLocaleString()+' boundary faces';
+  // The count in the route's own word for one, as the run box says it (narration.count_noun): a shell mesh's
+  // "shell elements", an FEA mesh's "elements", a flow mesh's "cells" (live walk 3 Dec: "685 cells" on a shell)
+  document.getElementById('v-count-'+job).textContent=countLabel(surf,totalFaces);
 
   function fit(){frameCam();clampCam();ren.resetCameraClippingRange();rw.render();}
   document.getElementById('v-fitbtn-'+job).onclick=fit;
@@ -695,7 +698,7 @@ function initViewer(job,surf,uiCfg){
 
   function hex2rgb(h){return [parseInt(h.slice(1,3),16),parseInt(h.slice(3,5),16),parseInt(h.slice(5,7),16)];}
 
-  function fmtR(r){const v=r.toPrecision(2);return `${v} ${units}`;}
+  function fmtR(r){return lengthWords(r,units);}
   // region size scales with the CURRENT view - a fraction of the visible
   // height - so a mark placed zoomed-in is small, one placed zoomed-out is big
   function worldR(){
@@ -1153,6 +1156,19 @@ function initViewer(job,surf,uiCfg){
       vis.forEach(en=>{for(let c=0;c<en.nCells;c+=step)s.push(faceSize(en,c));});
       s.sort((a,b)=>a-b);
       return (s.length&&s[s.length>>1])||(stats&&stats.typ)||diag*0.005;}
+    /* SIZE (S03-11 / S05-11: no way to check the sizes asked for): each drawn face's mean edge length, measured
+       here from the polygons already on screen, in mm. It has no limit - the colours span the mesh's own range,
+       smallest to largest - so it names no problem areas and greys nothing out. */
+    (function sizeField(){
+      const k=units==='m'?1000:1;let lo=Infinity,hi=0,got=false;
+      entries.forEach(en=>{if(!en.nCells||!en.polys)return;const a=new Float32Array(en.nCells),off=cellOffsets(en),P=en.pts;
+        for(let c=0;c<en.nCells;c++){const o=off[c],n=en.polys[o];let s=0;
+          for(let j=1;j<=n;j++){const p=en.polys[o+j]*3,q=en.polys[o+(j%n)+1]*3;s+=Math.hypot(P[p]-P[q],P[p+1]-P[q+1],P[p+2]-P[q+2]);}
+          const v=n?k*s/n:0;a[c]=v;if(v>0){lo=Math.min(lo,v);hi=Math.max(hi,v);}}
+        en.q.size=a;got=true;});
+      if(!got||!(hi>lo))return;
+      M.size={label:'size',unit:' mm',sizeOnly:true,limit:Infinity,floor:lo,scale_to:hi,max:hi};
+      avail.push('size');})();
     const roleOf=en=>(((surf.patches||[]).find(p=>p.name===en.patch)||{}).type||'')+' '+en.patch;
     const isIn=en=>/inlet|inflow/i.test(roleOf(en)),isOut=en=>/outlet|outflow|exit/i.test(roleOf(en));
 
@@ -1427,6 +1443,7 @@ function initViewer(job,surf,uiCfg){
       const dv=Math.abs(v-md.limit),dp=u==='°'?(dv<0.01?3:dv<0.1?2:1):(dv<0.001?4:dv<0.01?3:2);
       return x.toFixed(dp)+u;}
     function areasHtml(m){
+      if(M[m].sizeOnly)return '';
       const S=areaSet;
       if(!S.list.length)return `<div class="v-areas"><p class="ar-none">`
         +(S.offScreen?'No problem areas on the parts shown'
