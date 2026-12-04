@@ -485,6 +485,8 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     inlet = next((n for n, r in roles.items() if r == "inlet"), None)
     d_in = IP.hydraulic_diameter(float(area_of.get(inlet) or 0.0)) if inlet else 0.0
     ruler = d_in if d_in > 0.0 else (max(diam) if diam else 2.0 * float(np.median(radius)))
+    # CFDREQ-new4: the user's "about N" cells is aimed at both ways (finer than our rules too), on this route's estimate
+    aim = ask.count_aim() if ask is not None else None
 
     def plan_for(cap: float) -> tuple[float, dict, dict]:
         """(cells across, sizes, stack) with the thickest first layer `cap` of the wall cell."""
@@ -500,7 +502,7 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
             return IP.make_sizes(points=pts, faces=faces, radius=radius, port_diameters=diam, volume_m3=vol,
                                  wall_area_m2=wall_area, layers=layers, cell_limit=int(polcfg.CELL_HARD_LIMIT),
                                  soft_budget=budget, wall_m=wall_m, min_m=min_m, max_m=max_m, cells_across=across,
-                                 sharp=edges, extra=extra)
+                                 sharp=edges, extra=extra, target=aim)
         s = sized(n_guess)
         lay = P.layer_plan(ask, float(s["h_typ_m"]), ruler, "the inlet's hydraulic diameter",
                            cap_rel=cap, top_rel=IP.TOP_FIT_REL)
@@ -544,6 +546,8 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     else:
         n_files = IP.write_sizes(ws / IP.SIZE_FILE, pts, s["sizes"], radius)
     est = int(s["estimated_cells"])
+    if ask is not None:
+        ask.count_planned(est, str(s.get("count_why") or ""))
     logger.info("bodyfit internal plan numbers: %s", json.dumps({
         "estimated_cells": est, "volume_cells": int(s.get("volume_cells") or 0),
         "wall_triangles": int(s.get("wall_triangles") or 0), "layers": int(lay["layers"]),
@@ -751,9 +755,12 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     if meshing is not None:
         await meshing("bodyfit", 0, None, op_id="meshing:bodyfit:1")
     engine = get_engine("bodyfit")
-    result = await asyncio.to_thread(
-        run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
-        engine="bodyfit", job_id=job_id)
+    from meshpipeline.contracts import mesh_progress
+    # ITS STEPS, LIVE (contracts/mesh_progress.relayed): the wall, the layers, the fill, as the mesher notes them
+    with mesh_progress.relayed(publish, ws, 1, of=int(plan.get("estimated_cells") or 0) or None, unit="cells"):
+        result = await asyncio.to_thread(
+            run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
+            engine="bodyfit", job_id=job_id)
     await run.fence("accept native mesh output")
     ok = result.get("rc") == 0
     surf = (result.get("bodyfit") or {}).get("surface") or {}
@@ -777,9 +784,11 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             note_native_payload(ws, [m for m in PAYLOAD if (ws / m).exists()])
             await _tell(publish, "The fluid's own faces could not be meshed, so the hex core meshes the wall built by "
                                  "wrapping your part's inside instead.", "bodyfit:inside-wrap")
-            result = await asyncio.to_thread(
-                run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
-                engine="bodyfit", job_id=job_id)
+            with mesh_progress.relayed(publish, ws, 2, of=int(plan2.get("estimated_cells") or 0) or None,
+                                       unit="cells"):
+                result = await asyncio.to_thread(
+                    run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
+                    engine="bodyfit", job_id=job_id)
             await run.fence("accept native mesh output")
             ok = result.get("rc") == 0
             logger.info("bodyfit internal: the inside wrap's wall (after the CAD faces failed): %s",

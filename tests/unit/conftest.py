@@ -361,6 +361,21 @@ def _repair_engine_is_v3_unless_a_test_says():
 
 
 @_pytest.fixture(autouse=True)
+def _review_renders_in_this_process():
+    """The review's renderer runs in a child process in the product (sandbox/render_child); the unit
+    tier's render fakes are patched into THIS process and would never reach a child. Its own tests
+    turn it on (tests/unit/sandbox/test_render_child.py). Set and put back by hand, as above."""
+    from meshpipeline.sandbox import render_child
+
+    before = render_child.ENABLED
+    render_child.ENABLED = False
+    try:
+        yield
+    finally:
+        render_child.ENABLED = before
+
+
+@_pytest.fixture(autouse=True)
 def _model_clock_starts_at_zero():
     """progress_clock's native-run seconds are process-wide; a test that ran a mesher must not shift
     model_time() for whichever test the shard runs next."""
@@ -417,7 +432,8 @@ class FakePublisher:
                                                               op_id=op_id)
     def error(self, text, op_id="") -> None:        self._rec("note", text=text, tone="error",
                                                               op_id=op_id)
-    def check(self, statement, *, ok) -> None:      self._rec("check", statement=statement, ok=ok)
+    def check(self, statement, *, ok, detail="") -> None:
+        self._rec("check", statement=statement, ok=ok)
     def action(self, actions) -> None:              self._rec("action", actions=actions)
     # the production spelling (`arationale`/`areasoning` in application/execution_publisher.py),
     # not a convenient shorthand: a double whose signature differs raises a TypeError that the
@@ -438,21 +454,21 @@ class FakePublisher:
         self._rec("tool_result", id=rid, call_id=call_id, tool_name=tool_name, status=status,
                   duration_ms=duration_ms, op_id=op_id)
     def search(self, query) -> None:                self._rec("search", query=query)
-    def screenshot(self, image_b64, op_id="") -> None:
+    def screenshot(self, image_b64, op_id="", caption="") -> None:
         self._rec("screenshot", op_id=op_id)
     # `history` and `op_id` are accepted because `ameshing`/`ameshed` pass them: a double that
     # refuses an argument the protocol sends raises a TypeError the callers swallow, which is the
     # same silent gap as a missing method. They are not recorded, so the event shape is unchanged.
     def meshing(self, engine, budget_s, history=None, op_id="") -> None:
         self._rec("meshing", engine=engine, budget_s=budget_s)
-    def meshed(self, cells=None, op_id="") -> None: self._rec("meshed", cells=cells)
+    def meshed(self, cells=None, op_id="", unit="") -> None: self._rec("meshed", cells=cells)
     def plan(self, cells=None, layers=None, refinements=None, op_id="") -> None:
         self._rec("plan", cells=cells, layers=layers, refinements=refinements, op_id=op_id)
     def mesh_stage(self, key, label, op_id="") -> None:
         self._rec("mesh_stage", key=key, label=label, op_id=op_id)
     def narrate(self, kind, text, *, n=None, of=None, unit="", op_id="") -> None:
         self._rec("narrate", kind=kind, text=text, n=n, of=of, unit=unit, op_id=op_id)
-    def verdict(self, verdict, summary="") -> None: self._rec("verdict", verdict=verdict)
+    def verdict(self, verdict, summary="", rebuild=False) -> None: self._rec("verdict", verdict=verdict)
     def closing(self, text, event_id="") -> None:
         # production passes the terminal identity so an early close and a later
         # outbox delivery are one event; the double must accept it

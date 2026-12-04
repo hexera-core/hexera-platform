@@ -254,14 +254,65 @@ class SizeLaw:
         return float(min(float(np.min(self.h[i] + self.s * np.maximum(d - self.hold[i], 0.0))), self.h_max))
 
 
+#: CFDREQ-new4: the finest a typed count may make every size (a count read a thousand times too big must not ask for
+#: a billion cells: the cell limit holds the count before it gets here), and the aim's steps
+MIN_SCALE = 0.05
+AIM_STEPS = 12
+
+
+def _band() -> float:
+    from meshpipeline.engines.mesh_requirements import COUNT_BAND
+    return float(COUNT_BAND)
+
+
+def aim_finer(est_at, target: int, est1: int, *, lo: float = MIN_SCALE) -> tuple[float, int]:
+    """CFDREQ-new4: (scale, estimate) - the one factor on every size (at most 1, at least `lo`) whose estimate
+    `est_at(scale)` is the `target`, `est1` the estimate at 1: secant steps on log count against log scale, kept
+    inside the bracket, until within a fortieth of the band of it. Never coarser than 1."""
+    if est1 >= target:
+        return 1.0, int(est1)
+    a, ea = 1.0, float(max(est1, 1))
+    b = max(float(lo), min(1.0, (ea / float(target)) ** (1.0 / 3.0)))
+    eb = float(est_at(b))
+    while eb < target:
+        # the first step was short: further, until the estimate passes the target - or the finest allowed is short
+        if b <= float(lo) * (1.0 + 1e-9):
+            return b, int(eb)
+        a, ea = b, eb
+        b = max(float(lo), b * (eb / float(target)) ** (1.0 / 2.0))
+        eb = float(est_at(b))
+    best = (b, eb)
+    for _ in range(AIM_STEPS):
+        if abs(best[1] / target - 1.0) <= _band() / 4.0:
+            break
+        la, lb = math.log(a), math.log(b)
+        slope = (math.log(eb) - math.log(ea)) / (lb - la) if lb != la else -3.0
+        x = math.exp(la + (math.log(target) - math.log(ea)) / slope) if slope < -1e-6 else math.sqrt(a * b)
+        if not (min(a, b) < x < max(a, b)):
+            x = math.sqrt(a * b)
+        ex = float(est_at(x))
+        if ex < target:
+            a, ea = x, ex
+        else:
+            b, eb = x, ex
+        if abs(ex / target - 1.0) < abs(best[1] / target - 1.0):
+            best = (x, ex)
+    return float(best[0]), int(best[1])
+
+
 def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3: float, wall_area_m2: float,
                layers: int, cell_limit: int, soft_budget: int | None = None, wall_m: float | None = None,
                min_m: float | None = None, max_m: float | None = None, cells_across: float = CELLS_ACROSS,
-               sharp=None, extra=None) -> dict:
+               sharp=None, extra=None, target: int | None = None) -> dict:
     """CFDREQ-61 on the measured field: {sizes (per point), cells_across, ceiling_m, floor_m, h_typ_m, h_narrow_m,
     estimated_cells, notes}. `cells_across`: the plan's aim (CFDREQ-18 may lower it so a wall-function first layer fits
     under the wall cells). `extra`: (points, radius) of wall the plan's points do not reach (CFDREQ-911) - sized by the
     same rule at the end ("extra_sizes"), never counted in the estimate (the wall area already is).
+
+    CFDREQ-new4: `target` - the user's "about N" cells (cfd_requirements.Ask.count_aim) - is aimed at both ways: a plan
+    of fewer cells is made finer, every size by one factor, until its estimate is N (aim_finer); one of more is held to
+    N by the budget hold below (`soft_budget` is their count). The plan's `count_why` says why it stops short when it
+    must (the passages' 12 cells across, a size the user typed).
 
     THE BUDGET IS HELD (as the external plan holds it): over the budget (`soft_budget`, the product's 4 M or the
     user's count; never past `cell_limit`) the smallest wall cells are made coarser first - the floor raised, at most
@@ -357,6 +408,23 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
         elif est > hard:
             notes.append(f"it is still about {est:,} cells: the passages are too narrow for the budget at any "
                          "coarser size we allow")
+    count_why = ""
+    if target and wall_m is None and est < int(target) and scale == 1.0:
+        # CFDREQ-new4: the user's count over the rules' plan - every size finer by one factor, to their count
+        lo_scale = MIN_SCALE if min_m is None else min(1.0, float(min_m) / max(float(np.min(h)), 1e-12))
+        scale, est = aim_finer(lambda sc: est_of(sizes(across, sc, lo=floor), sc), int(target), est, lo=lo_scale)
+        h = sizes(across, scale, lo=floor)
+        if scale < 0.9999:
+            notes.append(f"every cell {1.0 / scale:.2g} times finer than our rules, for the {int(target):,} cells you "
+                         f"asked for (about {across / scale:.3g} cells across each passage)")
+        if est < (1.0 - _band()) * int(target):
+            count_why = (f"your smallest cell ({min_m * 1e3:.3g} mm) stops the cells at about {est:,}"
+                         if min_m is not None else f"the finest cells we allow stop the mesh at about {est:,}")
+    elif target and wall_m is not None and abs(est / max(int(target), 1) - 1.0) > _band():
+        count_why = f"your wall cell size ({wall_m * 1e3:.3g} mm) makes about {est:,} cells, so it was kept"
+    elif target and est > (1.0 + _band()) * int(target):
+        count_why = (f"fewer cells would leave under 12 across the narrowest passages (about {est:,} keep "
+                     f"{across / scale:.3g})")
     h_typ = area_percentile(h, areas, 50.0)
     extra_sizes = None
     if extra is not None and len(extra[0]):
@@ -370,7 +438,7 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
             "wall_triangles": int(TRI_MADE_PER_LAW * (wall_triangles(areas, law_at_wall(nbr, h, r, ceiling * scale))
                                                       + edge_band_triangles(sharp, pts, h, floor))),
             "notes": notes, "volume_cells": volume_cells(volume_m3, areas, h, r, ceiling * scale, nbr=nbr),
-            "size_growth": SIZE_GROWTH}
+            "size_growth": SIZE_GROWTH, **({"count_why": count_why} if count_why else {})}
 
 
 def write_sizes(path, points, sizes, radius=None, *, cap: bool = True) -> int:

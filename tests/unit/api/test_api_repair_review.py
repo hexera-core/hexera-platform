@@ -153,6 +153,14 @@ async def test_a_stale_open_park_under_a_moved_on_job_is_served_closed():
     assert body["status"] == "closed"
 
 
+async def test_a_delivered_run_with_nothing_to_review_answers_none_not_a_409():
+    # the console asks on every delivered run; "nothing" is an answer, not an error on the page
+    r = await World([], job="succeeded").call("GET", "/review")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "none" and body["groups"] == [] and body["open"] == 0
+
+
 async def test_decisions_on_a_foreign_or_unparked_job_record_nothing():
     foreign = World([_item(1)], job=None)
     r = await foreign.call("POST", "/review/decision",

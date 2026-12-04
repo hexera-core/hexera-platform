@@ -166,8 +166,11 @@ def test_a_passing_review_cannot_hide_a_missed_limit(limits):
     assert fr.review_concerns_of(record) == [
         "Worst face non-orthogonality: measured 74.2, limit at most 70"]
     msg = fr.render_message(_final(state))
-    assert msg.startswith("Passed, with notes - these measured figures are past a limit:")
-    assert "Verdict: passed, with notes (rule VER-2)" in msg
+    # the console's headline says how it ended; the message names its rows, and no rule id (RESULT-2)
+    assert msg.startswith("Past a limit:\n  - Worst face non-orthogonality: measured 74.2, limit at most 70")
+    # VER-new3: never "passed" over a limit missed - the verdict says how many were not met
+    assert "Verdict: delivered with 1 limit not met" in msg and "VER-" not in msg
+    assert "Passed" not in msg and "passed, with notes" not in msg and "clear this engine's quality bars" not in msg
 
 
 def test_the_reviewers_points_are_shown_as_labelled_notes(limits):
@@ -178,8 +181,10 @@ def test_the_reviewers_points_are_shown_as_labelled_notes(limits):
     assert any("The cells fill the solid." in n for n in notes)
     assert not any("Layers cover only part" in n for n in notes)
     msg = fr.render_message(_final(_state()))
-    assert "Reviewer notes (an AI reviewer looked at the mesh" in msg
-    assert "Verdict: passed every measured limit (rule VER-3)" in msg
+    # shown once, in the panel (review_notes above): the chat points there (RESULT-1)
+    assert "The AI reviewer left a note for you to weigh; it is in the panel beside the mesh." in msg
+    assert "The cells fill the solid." not in msg
+    assert msg.rstrip().endswith("Verdict: passed") and "VER-" not in msg
     assert "Review: delivered with concerns" not in msg
 
 
@@ -309,14 +314,15 @@ def test_an_fea_mesh_with_notes_reads_passed_with_notes_on_the_job_too(shadow):
     record = _final(state).to_dict()
     assert fr.review_outcome_of(record) == "passed_with_notes"
     msg = fr.render_message(_final(state))
-    assert "Verdict: passed, with notes" in msg and "Review: passed" not in msg
+    # VER-new3: never "passed" over a missed limit; RESULT-2: no rule id in the line
+    assert "Verdict: delivered with 1 limit not met" in msg and "VER-" not in msg and "Review: passed" not in msg
     assert any("aspect" in c.lower() for c in fr.review_concerns_of(record))
 
 
 def test_an_fea_mesh_without_notes_is_a_plain_pass_in_shadow_too(shadow):
     record = _final(_fea_state()).to_dict()
     assert fr.review_outcome_of(record) == "passed"
-    assert "Verdict: passed every measured limit" in fr.render_message(_final(_fea_state()))
+    assert fr.render_message(_final(_fea_state())).rstrip().endswith("Verdict: passed")
 
 
 def test_the_result_screen_and_the_verdict_read_the_same_rows():
@@ -368,6 +374,50 @@ def test_once_the_limits_decide_the_recorded_review_verdict_is_the_measured_one(
     assert fr.recorded_review_verdict(outcome) == "PASS"
     notes = fr.reviewer_notes_caveat(outcome)
     assert notes["model_verdict"] == "FAIL" and notes["verdict_rule"] == "VER-6"
+
+
+#: a check refused this sound mesh and no retry could change that, so it was delivered with the concern (LAD-cfd-8)
+GATE_CONCERN = {"kind": "gate_concern", "gate": "cad_fidelity",
+                "words": "About 3.0% of the mesh's wall lies more than a cell off your CAD surface",
+                "way_on": "ask for finer cells at the walls in your notes"}
+
+
+def _recorded_final(state: dict) -> fr.FinalResult:
+    """The terminal record as pipeline_run builds it: the recorded review verdict, the run's caveats."""
+    outcome = fr.RunOutcome.from_graph_state(state)
+    caveats = list(state.get("requirement_caveats") or []) + [
+        c for c in (fr.review_concerns_caveat(outcome), fr.review_inconclusive_caveat(outcome),
+                    fr.measured_verdict_caveat(outcome), fr.reviewer_notes_caveat(outcome)) if c]
+    return fr.build_final_result(
+        job_id="j", owner_id="o", status=fr.TerminalStatus.succeeded, engine=state["engine"],
+        purpose=state["purpose"], dimensionality="3D", approved_snapshot_id="",
+        executor_success=True, reviewer_verdict=fr.recorded_review_verdict(outcome),
+        failed_gate="", api_failure="", attempts=state["retry_count"], attempts_max=3,
+        required_ready=True, delivered_types=["mesh_bundle"], optional_warnings=[],
+        requirement_caveats=caveats, review_blocking=fr.review_blocking(outcome))
+
+
+def test_a_run_delivered_with_a_checks_concern_records_the_reviews_fail(limits):
+    # Live walk 3 Dec (car, external): the run said "Delivered with concerns - one of our checks did not pass", the
+    # review row said the review did not pass, and the job record's reviewer_verdict read PASS - VER-6 turned the
+    # model's FAIL into the measured PASS although the run itself is not a pass. One story: the record, the API's
+    # served verdict and the headline all say the review left concerns.
+    from meshpipeline.api.v1.simulation import served_review
+    state = _state(requirement_caveats=[dict(GATE_CONCERN)])
+    record = _recorded_final(state).to_dict()
+    assert fr.review_outcome_of(record) == "delivered_with_concerns"
+    assert record["reviewer_verdict"] == "failed", record["reviewer_verdict"]
+    assert served_review(record, {"verdict": "FAIL"})["verdict"] == "FAIL"
+    assert "verdict: delivered with concerns" in fr.render_message(fr.FinalResult.from_dict(record)).lower()
+
+
+def test_a_run_the_limits_pass_still_records_the_measured_pass(limits):
+    # VER-6 holds where the run itself passes: the model's FAIL is a note, the record and the headline say passed
+    from meshpipeline.api.v1.simulation import served_review
+    record = _recorded_final(_state()).to_dict()
+    assert fr.review_outcome_of(record) in ("passed", "passed_with_notes")
+    assert record["reviewer_verdict"] == "passed"
+    assert served_review(record, {"verdict": "FAIL"})["verdict"] == "PASS"
 
 
 def test_in_shadow_the_recorded_review_verdict_is_the_reviews_own(shadow):

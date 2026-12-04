@@ -32,6 +32,15 @@ CONTAINS = (
     ("fea_plan.json", "the mesh plan: every size and the rule it came from"),
     ("geometry.step", "the CAD the mesh was built from, in metres"),
 )
+#: FEAW-new1: the solver files' lines for a mesh of 4-node (linear) tetrahedra, the user's ask
+CONTAINS_LINEAR = (
+    ("mesh.inp", "CalculiX / Abaqus input deck: 4-node tetrahedra (C3D4), every CAD face a *SURFACE "
+                 "and a *NSET named Face_k"),
+    ("mesh.bdf", "Nastran bulk data to INCLUDE in your run deck: 4-node CTETRA, every CAD face a SET3 of "
+                 "its grids and a BSURFS of its element faces, numbered k"),
+    ("mesh.cdb", "Ansys MAPDL archive: SOLID285 (4-node), every CAD face a node component FACE_k"),
+    *CONTAINS[3:],
+)
 SAME_NUMBERS = ("Every file has the same node and element numbers and the same Face_k, and its lengths in "
                 "metres. Each solver file is also its own download above: pick the one for your solver.")
 
@@ -214,7 +223,10 @@ def results(workspace) -> dict | None:
     if any(r["ok"] is False and r["gating"] for r in rows) or q.get("fatal"):
         outcome, said = "fail", "The mesh fails a check no solver can work around."
     elif any(r["ok"] is False for r in rows):
-        outcome, said = "concerns", "Passed, with notes: the mesh is valid; some figures are past a limit (listed)."
+        # VER-new3: the headline names what was missed - never "Passed" over it
+        from meshpipeline.engines.verdict_limits import missed_headline
+        outcome = "concerns"
+        said = f"{missed_headline([r for r in rows if r['ok'] is False])}. The mesh is valid; each is listed below."
     elif any(r["ok"] is None and not r.get("told") for r in rows):
         # NOT MEASURED IS NOT MET: a figure missing (an older runner, a measurement that failed) is
         # never said to pass
@@ -310,9 +322,17 @@ def results(workspace) -> dict | None:
     spent = TIMES.load(ws)
     if spent:
         extra["times"] = {**spent, "rows": TIMES.table_rows(spent)}
+    # NOTE-new5: what the mesh is made of and its size, in one plain line on the result panel - the size the same
+    # number the global-size row is judged on (fea_requirements.typical_size, measured on the delivered mesh)
+    order = int(q.get("element_order") or 2)
+    extra["element_words"] = "4-node tets" if order == 1 else "10-node tets"
+    if float(fea.get("typical_size_mm") or 0) > 0:
+        extra["typical_size_mm"] = float(fea["typical_size_mm"])
+    # FEAW-new1: 4-node tetrahedra when the user asked for linear elements - said as built, in every line
+    tets = "4-node tetrahedra (linear)" if order == 1 else "quadratic tetrahedra (10-node)"
     return {**extra,
         "title": "FEA mesh",
-        "summary": (f"{cells:,} quadratic tetrahedra (10-node), a solid mesh"
+        "summary": (f"{cells:,} {tets}, a solid mesh"
                     + (f" of {len(asm['parts'])} parts" if asm else "")
                     + (f", {level} level" if level else "") + f"; {len(faces)} named faces."),
         "level": level,
@@ -327,7 +347,8 @@ def results(workspace) -> dict | None:
         "hot_spots": spots,
         "faces": faces,
         "download": {"words": "The full download holds:",
-                     "contains": [{"file": f, "words": w} for f, w in CONTAINS if _present(ws, f)],
+                     "contains": [{"file": f, "words": w} for f, w in (CONTAINS_LINEAR if order == 1 else CONTAINS)
+                                  if _present(ws, f)],
                      "later": SAME_NUMBERS},
         # PASS / WARNINGS / FAIL PER SOLVER, by each solver's own published checks
         # (engines/fea_solvers.py), with its file and whether that solver has really run it
@@ -335,5 +356,5 @@ def results(workspace) -> dict | None:
     }
 
 
-__all__ = ["CONTAINS", "JOINT_WORDS", "SAME_NUMBERS", "assembly_block", "results", "safety_net_block",
+__all__ = ["CONTAINS", "CONTAINS_LINEAR", "JOINT_WORDS", "SAME_NUMBERS", "assembly_block", "results", "safety_net_block",
            "viewer_face_names"]

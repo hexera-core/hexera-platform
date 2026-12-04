@@ -199,6 +199,12 @@ def external_declaration(body) -> list[str]:
     ext = getattr(body, "extents", None) or {}
     if ref:
         lines.append(f"Reference length: {float(ref):.0f} mm along the flow.")
+        size = getattr(body, "size_mm", None)
+        if getattr(body, "reference_length_typed", False):
+            lines.append("The user typed that reference length.")
+        elif size and len(size) == 3 and same_length(float(ref), length_along(size, axis)):
+            # SETUP-2: never called the user's when they gave none (the Windsor run's "your reference length")
+            lines.append("That is the part's length along the flow: our default, not a length the user gave.")
     if ext:
         lines.append("Far-field margins in reference lengths: "
                      f"{float(ext.get('upstream', 0)):g} upstream, {float(ext.get('downstream', 0)):g} downstream, "
@@ -212,6 +218,9 @@ def external_declaration(body) -> list[str]:
                      f"far-field box, under the part's lowest point along {up}, is a wall patch "
                      "named ground, which the domain builds - it is not a region of the geometry. "
                      f"The flow runs along the ground, so never along the {up[-1]} axis.")
+    said = str(getattr(body, "setup_said", "") or "").strip()
+    if said:
+        lines.append(said)
     return lines
 
 

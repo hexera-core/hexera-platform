@@ -81,6 +81,8 @@ def words(rec: dict) -> str:
 
     if cover_short(rec.get("coverage")):
         said = f"{cover_words(rec.get('coverage'))} {said}"      # MESH-1c: a shell short of the part, said first
+    if rec.get("size_mm"):
+        said += f", elements about {float(rec['size_mm']):.3g} mm"      # SHMESH-new1: the size it was made at
     walls = rec.get("walls_mm") or []
     if walls:
         said += f", walls {min(walls):.3g} to {max(walls):.3g} mm" if len(walls) > 1 else f", wall {walls[0]:.3g} mm"
@@ -949,7 +951,11 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
 
             # SHSTAGE-9: every deck's header says what this mesh has no elements for (nothing when nothing is)
             PROG.step("writing")
-            exports = sw.write_all(ws, mesh, units="m", source=source, notes=left_out_lines(rec.get("left_out")))
+            from meshpipeline.engines import shell_delivery as SD
+
+            # SHWRITE-new1: 3-node triangles typed are written as 3-node triangles in every file (S3 in CalculiX)
+            exports = sw.write_all(ws, mesh, units="m", source=source, notes=left_out_lines(rec.get("left_out")),
+                                   s6=SD.calculix_s6(requirements))
             # THE SHELL IS THE RESULT (engines/shell_delivery): the viewer's picture of it, one group per mid-face
             faces = write_msh(ws / MSH, mesh)
             xyz_m = mesh.xyz / 1000.0
@@ -964,13 +970,19 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
                                                                             if isinstance(v, dict)})
             # MESH-1c: how much of the part the shell covers (its mid-surface: half the solid's face area, less the
             # regions told as left out), against the upload when the driver staged less of it
-            from meshpipeline.engines import shell_delivery as SD
-
-            cov = SD.coverage(mesh, part_mm2=sum(float(b.get("area_mm2") or 0.0) for b in record.get("bodies") or []),
+            cov =SD.coverage(mesh, part_mm2=sum(float(b.get("area_mm2") or 0.0) for b in record.get("bodies") or []),
                               mid=True, kept=SD.kept_share(ws, source),
                               told_share=float((rec.get("left_out") or {}).get("area_share") or 0.0))
             if cov:
                 rec["coverage"] = cov
+            # SHMESH-new1: the design as built - size on the flats, elements across a face, rings round holes, the
+            # element each file carries, the wall thickness - for the design receipt and the result
+            rec["design"] = SD.design(mesh, applied if isinstance(applied, dict) else {}, requirements,
+                                      tria=str(((exports.get("calculix") or {}) if isinstance(exports, dict)
+                                                else {}).get("triangle") or ""))
+            rec["size_mm"] = next((d["value"] for d in rec["design"] if d["decided"] == "element size"), None)
+            rec["calculix_triangle"] = str(((exports.get("calculix") or {}) if isinstance(exports, dict) else {})
+                                           .get("triangle") or "") or None
             if isinstance(applied, dict) and isinstance(applied.get("target"), dict):
                 rec["target"] = applied["target"]
             if isinstance(applied, dict) and requirements:

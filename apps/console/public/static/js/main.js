@@ -26,7 +26,7 @@ import { Stage, closeLightbox, openLightbox, setCancelHandler, setMeshPartialHan
 import { configure as configureStream, lastSeq, replay, start as startStream, terminalResult }
   from "./realtime/stream.js";
 import { confirmCancel } from "./shell/cancel.js";
-import { configureComposer, disableInput, enableInput, holdForRun, mountComposer,
+import { configureComposer, continueSession, disableInput, enableInput, holdForRun, mountComposer,
   REPAIR_GOING, REVIEW_WAITING, RUN_GOING, offerNewRun, promptForRun, resumeSession, say, setPlaceholder, showRunFile }
   from "./shell/composer.js";
 import { intakeOrder, runOrder } from "./core/conversation.js";
@@ -98,21 +98,19 @@ configureStream({
     if (!session || session !== getState.runSessionId()) {
       if (!session) {
         disableInput();
-        setPlaceholder("Upload a geometry file to start a new session…");
+        setPlaceholder(NEW_SESSION_PROMPT);
       }
       return;
     }
     // THE RUN IS OVER, THE CONVERSATION IS NOT: the same session takes the next run on this
     // geometry - the same requirements again, or a change - and the composer says so.
-    enableInput();
-    setPlaceholder("Run it again, or tell me what to change…");
-    offerNewRun();
+    openForNext();
   },
   // WHILE THE JOB WAITS FOR A WORKER the header says so, with the backend's estimate; once a
   // worker has it the line empties and the live line and the timeline take over.
   // The run's clock follows the server's: it counts from when the job was created.
   onStatus: (job) => {
-    Stage.waiting(waitingCopy(job) || (streamDown ? STREAM_DOWN_SUB : ""));
+    Stage.waiting(waitingCopy(job), streamDown ? STREAM_DOWN_SUB : "");
     Stage.clock(job.created_at);
     // "Repair CAD only": the box is the repair's lane alone, from the first status on
     const repairOnly = (job.repair_goal || (job.repair || {}).choice) === "standalone";
@@ -136,6 +134,16 @@ configureStream({
     Notice.release("stream");
   },
 });
+
+/* A FINISHED RUN'S CONVERSATION TAKES THE NEXT WORD: a question about the mesh, a change, or the same run again. One
+   wording, live and reopened alike (R-01: a finished run opened by link read "Upload a geometry file to begin…"). */
+const NEXT_PROMPT = "Run it again, or tell me what to change…";
+const NEW_SESSION_PROMPT = "Upload a geometry file to start a new session…";
+function openForNext() {
+  enableInput();
+  setPlaceholder(NEXT_PROMPT);
+  offerNewRun();
+}
 
 /* THE CLOSED CHAT BOX SPEAKS FOR A RUN only when it is that run's box, still closed for it (composer.promptForRun): a
    box a later upload opened for another part belongs to that conversation and is never overwritten. */
@@ -175,6 +183,9 @@ function parkedRun(job) {
 setMeshPartialHandler((phase, key) => {
   // A REVISION KEEPS THE MESH IT REVISES ON SCREEN until its own is delivered
   if (revisionOf(getState.jobId())) return;
+  // A FINISHED RUN REPLAYED (a reload, a link) has its delivered mesh coming: a frame of the mesh-so-far is long
+  // tidied away, and asking for it was a 404 on every result page (S03-20)
+  if (isTerminalStatus(getState.jobStatus())) return;
   showMeshPartial(getState.jobId(), phase, key,
     { anchorEl: Stage.col(), sessionId: getState.sessionId() });
 });
@@ -203,7 +214,7 @@ setResultHandler((data, anchor) => {
     // flag -> re-review controls attached to the thing they describe.
     openViewer(job, anchor,
       { metrics: { attempts: data.attempts, pass: true }, files: data.files || [],
-        createdAt: data.createdAt, endedAt: data.endedAt,
+        createdAt: data.createdAt, endedAt: data.endedAt, restarts: data.restarts || 0, outcome: data.reviewOutcome || "",
         concerns: data.reviewOutcome === "delivered_with_concerns" ? (data.concerns || []) : null,
         reasoning: data.reviewOutcome === "delivered_with_concerns" ? (data.reasoning || "") : "",
         // passed by the measured limits, with figures past a limit: listed as notes, as on the result screen
@@ -417,27 +428,40 @@ async function openRun(runId) {
     job = await getJob(runId, { throwOnError: false });
   } catch { /* already reported by the HTTP boundary */ }
   if (!job) {
-    Stage.chat("assistant", "I could not open that run. The link may be wrong, or the run may belong to another "
-      + "account.");
+    // ...with the way back to the runs list (P-37), where the console has one
+    const said = Stage.chat("assistant", "I could not open that run. The link may be wrong, or the run may belong to "
+      + "another account.");
+    const txt = globalThis.__HEXERA_ROUTED__ && said && said.querySelector(".txt");
+    if (txt) {
+      const back = document.createElement("a");
+      back.href = "/runs"; back.className = "back-link"; back.textContent = "Back to your runs";
+      txt.appendChild(back);
+    }
     return;
   }
   // THE QUESTIONS THE RUN ANSWERED. Intake ran against the session BEFORE the job existed, so the job's own event
   // log cannot replay it - it is served beside the job and read back here. A run that began without intake (or
   // whose session cannot be read) draws its box alone.
   const history = job.session_id ? await getChatHistory(job.session_id) : null;
+  // THE CONVERSATION IS THIS PAGE'S AGAIN when the run is its latest: a finished run takes the next word as it did
+  // live (R-01); an earlier run of it, or a run with no conversation, says a new upload is the way on
+  const latest = !!(job.session_id && history && String(history.job_id || "") === String(runId));
   for (const item of runOrder(history?.messages, runId)) {
-    if (item.current) await showRun(runId, job);
+    if (item.current) await showRun(runId, job, latest ? job.session_id : null);
     else if (item.run) await showPastRun(item.run);
     else Stage.chat(item.role, item.text, undefined, withSid(item, job.session_id));
   }
   // THE PLAN CARD THIS RUN WAS APPROVED WITH stays in the conversation, under its plan line, as it was live
   Stage.approvedCard(history?.brief, runId);
+  if (!isTerminalStatus(job.status) || getState.jobId() !== runId) return;
+  if (latest) { continueSession(job.session_id); openForNext(); }
+  else { disableInput(); setPlaceholder(NEW_SESSION_PROMPT); }
 }
 
 /* THIS RUN, read back from the server rather than this page's memory: the file it meshes, how long it has been
    running - or ran, once it has ended - and its steps. */
-async function showRun(runId, job) {
-  openBox(runId);
+async function showRun(runId, job, sessionId = null) {
+  openBox(runId, { sessionId });
   setState.jobStatus(job.status);
   showRunFile(job.geometry_filename);
   Stage.clock(job.created_at, isTerminalStatus(job.status) ? job.ended_at : null);

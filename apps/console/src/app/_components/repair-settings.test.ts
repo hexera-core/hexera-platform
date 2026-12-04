@@ -34,9 +34,22 @@ test("a member who is not an admin sees the setting but cannot change it", () =>
   assert.ok(html.includes("Only an organisation admin can change this."));
 });
 
-test("the line under the switch follows the setting", () => {
-  assert.match(scopeLine({ auto_accept_repairs: true }), /may choose to skip the review/);
-  assert.match(scopeLine({ auto_accept_repairs: false }), /shows larger repairs for review/);
+test("the card says each thing once: the intro and the switch, and who may change it only when that matters", () => {
+  assert.equal(scopeLine({ auto_accept_repairs: true, can_change: true }), null);
+  assert.equal(scopeLine({ auto_accept_repairs: false }), null);
+  assert.equal(scopeLine({ auto_accept_repairs: false, can_change: false }), "Only an organisation admin can change this.");
+  const html = renderToStaticMarkup(
+    createElement(RepairSettingsView, {
+      busy: false,
+      error: null,
+      on: false,
+      saved: { auto_accept_repairs: false, can_change: true },
+    }),
+  );
+  assert.equal(AUTO_LABEL, "Let runs keep larger repairs without asking");
+  assert.doesNotMatch(html, /skip review|for review before they are kept|records its choice/);
+  // the intro's words appear once
+  assert.equal((html.match(/shown to you before they are kept/g) ?? []).length, 1);
 });
 
 test("a failed save is said in plain words", () => {

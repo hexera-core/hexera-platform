@@ -465,12 +465,15 @@ def test_the_record_tells_a_sharp_triangle_its_angles_and_why_its_nodes_stay():
 
 def test_each_edge_length_is_hard_only_where_the_user_said_so():
     """SHMESH-51o35: the user's word on each edge length, read in one place - "min 5 mm but flexible; max 15 mm is
-    hard" sets each on its own; nothing said is flexible; the older whole-mesh switch makes both hard."""
+    hard" sets each on its own; the older whole-mesh switch makes both hard. FEAREQ-new1 / SHELL-new1: a longest
+    edge typed is a cap - hard unless said flexible (the result tells it as an aim when missed); a shortest edge
+    with nothing said stays flexible."""
     from meshpipeline.engines.gmsh import shell_adapter as SA
 
     rows = [{"field": "min_edge", "strictness": "flexible"}, {"field": "max_edge", "strictness": "hard"}]
     assert SA._edge_hard({"rows": rows}) == (False, True)
-    assert SA._edge_hard({"rows": [{"field": "min_edge"}, {"field": "max_edge"}]}) == (False, False)
+    assert SA._edge_hard({"rows": [{"field": "min_edge"}, {"field": "max_edge"}]}) == (False, True)
+    assert SA._edge_hard({"rows": [{"field": "max_edge", "strictness": "flexible"}]}) == (False, False)
     assert SA._edge_hard({"edge_hard": True}) == (True, True)
     assert SA._edge_hard(None) == (False, False)
 

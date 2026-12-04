@@ -23,9 +23,9 @@ def test_the_run_clock_is_the_servers_and_stops_when_the_job_ended(live):
       Stage.final({pass:true, attempts:1, text:'', createdAt: ago(600), endedAt: ago(10)});
       await new Promise(r => setTimeout(r, 1200));
       return {running, ended, final: read().clock};""")
-    assert out["running"] in ("5:00", "5:01"), f"a reloaded run's clock read {out['running']}"
-    assert out["ended"] == "2:05", f"a finished run's clock read {out['ended']}"
-    assert out["final"] == "9:50", f"the clock did not stop at the job's end: {out['final']}"
+    assert out["running"] in ("5 min", "5 min 1 s"), f"a reloaded run's clock read {out['running']}"
+    assert out["ended"] == "2 min 5 s", f"a finished run's clock read {out['ended']}"
+    assert out["final"] == "9 min 50 s", f"the clock did not stop at the job's end: {out['final']}"
 
 
 def test_a_replayed_runs_stages_last_as_long_as_they_did(live):
@@ -40,8 +40,8 @@ def test_a_replayed_runs_stages_last_as_long_as_they_did(live):
       return read();""")
     durs = {lane["name"]: lane["dur"] for lane in out["lanes"]}
     # the checks and the review are one row: one time, from the checks starting to the run ending
-    assert durs["Designing the mesh"] == "1:30" and durs["Reviewing the mesh"] == "1:50", durs
-    assert out["clock"] == "3:25"
+    assert durs["Designing the mesh"] == "1 min 30 s" and durs["Reviewing the mesh"] == "1 min 50 s", durs
+    assert out["clock"] == "3 min 25 s"
 
 
 def test_a_reloaded_run_names_its_file_from_the_server(live):
@@ -97,4 +97,4 @@ def test_a_step_is_never_longer_than_its_run_when_the_servers_clock_is_ahead(liv
         return {total: document.getElementById('proc-clock').textContent, design: design.querySelector('.dur').textContent};
       } finally { Date.now = realNow; }
     })()""")
-    assert out == {"total": "1:40", "design": "1:30"}, out
+    assert out == {"total": "1 min 40 s", "design": "1 min 30 s"}, out

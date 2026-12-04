@@ -31,6 +31,7 @@ import { circleThrough, clickIndex, firstHit, snapAt } from "./open_ends.js";
 import { attachView, bindStage, hitOn, isClick, pickAt, ready as facePickReady } from "./face_pick.js";
 import { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
 import { mountCanvas } from "./scene/canvas.js";
+import { aspectOf, fitBounds } from "./scene/fit.js";
 import { makeOverlay } from "./scene/overlay.js";
 import { makeMarks } from "./scene/marks.js";
 // the intake keeps ONE viewer: the stage takes the workbench through it and stays, settled, once answered
@@ -464,6 +465,14 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
   return { release, settle: () => settleIntake(box), update, preset, isNaming: () => naming };
 }
 
+/** A sticker's words: its number and name, with the role when the name does not already say it. */
+export function pinText(id, name, role) {
+  const n = String(name || "").trim(), r = String(role || "");
+  const said = r === "not_an_opening" ? "not an opening" : r;
+  if (!n) return said ? `${id} ${said}` : String(id);
+  return said && !n.toLowerCase().includes(said) ? `${id} ${n} (${said})` : `${id} ${n}`;
+}
+
 /** The names of a thermal model's placed parts beside their colours, in the stage's corner. */
 function partsLegend(patches) {
   const el = document.createElement("div"); el.className = "gc-legend";
@@ -539,12 +548,10 @@ function initScene(sessionId, box, surf, p) {
   // THE FRAMING FOLLOWS THE CANVAS. The workbench grid gives the canvas its size a tick after
   // the stage is appended, so the first fit is made against a placeholder box; every size change
   // until the user has moved the camera re-fits, and after that only "Fit" does.
+  // The whole part on screen with a margin, for the canvas's real shape (scene/fit.js).
   function fit() {
-    ren.resetCamera(partBounds);
-    // resetCamera fits the part to the view's HEIGHT; a canvas taller than it is wide (the
-    // drawer open on a small window) would crop the sides, so back off by the aspect
-    const [w, h] = apiRW.getSize(), a = w / Math.max(h, 1);
-    if (a < 1) { cam.dolly(a); ren.resetCameraClippingRange(); }
+    if (!fitBounds(cam, partBounds, aspectOf(apiRW))) ren.resetCamera(partBounds);
+    ren.resetCameraClippingRange();
     rw.render(); }
   /* THE OPENING VIEW: the drawing-office three-quarter view, framed on the part, with the axis the
      user says is up pointing up - the one they set for this check, else the one the check
@@ -609,7 +616,7 @@ function initScene(sessionId, box, surf, p) {
   }
   function addPin(o) {
     const c = centreOf(o), n = o.normal || [0, 0, 1];
-    const el = document.createElement("div"); el.className = "gc-pin vm-chip"; el.textContent = String(o.id);
+    const el = document.createElement("div"); el.className = "gc-pin vm-chip"; el.textContent = pinText(o.id, o.name, o.role);
     el.title = "opening " + o.id + " - click to select";
     el.onclick = (ev) => { ev.stopPropagation(); select(o.id); };
     const pn = { id: o.id, o: { id: o.id, c, n }, el };
@@ -624,6 +631,16 @@ function initScene(sessionId, box, surf, p) {
     rw.render();
   }
   function rows() { return [...form.querySelectorAll(".gc-table tbody tr")]; }
+  /* WHICH IS WHICH ON THE PICTURE (CHECK-2): every sticker says its opening's name and, when the name does not
+     say it, its role - "2 outlet_1", "3 feed (inlet)" - and follows the table as the user renames or flips it */
+  function labelPins() {
+    rows().forEach((tr) => {
+      const pn = pins.find((x) => x.id === Number(tr.dataset.id)); if (!pn) return;
+      const name = tr.querySelector(".gc-name"), role = tr.querySelector(".gc-role");
+      pn.el.textContent = pinText(pn.id, name ? name.value : "", role ? role.value : "");
+    });
+  }
+  form.addEventListener("input", labelPins); form.addEventListener("change", labelPins);
   function select(id) {
     sel = sel === id ? null : id;
     pins.forEach((pn) => pn.el.classList.toggle("sel", pn.id === sel));
@@ -1548,9 +1565,8 @@ function initThermalScene(sessionId, box, surf, t, panel) {
 
   /* THE CAMERA - the three-quarter view framed on the parts, re-fitted as the canvas settles */
   function fit() {
-    ren.resetCamera(partBounds);
-    const [w, h] = apiRW.getSize(), a = w / Math.max(h, 1);
-    if (a < 1) { cam.dolly(a); ren.resetCameraClippingRange(); }
+    if (!fitBounds(cam, partBounds, aspectOf(apiRW))) ren.resetCamera(partBounds);
+    ren.resetCameraClippingRange();
     rw.render(); }
   const upSel = box.querySelector("#gs-up-" + sessionId);
   let upAxis = (upSel && upSel.value) || "+z";

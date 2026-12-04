@@ -198,8 +198,11 @@ class ReviewerRenderRuntime:
 
         from meshpipeline.agents.reviewer.cad_views import build
         save = Path(ctx.save_dir or ctx.workspace) / "cad_compare"
+        job = partial(build, ctx.workspace, ctx.manifest, save)
+        # where the renderer runs (its child process: sandbox/render_child), never in the worker
+        native = getattr(self._session, "run_native", None)
         try:
-            return tuple(await self._lane.run(partial(build, ctx.workspace, ctx.manifest, save)))
+            return tuple(await (self._lane.run(native, job) if native is not None else self._lane.run(job)))
         except Exception:  # noqa: BLE001
             logger.warning("reviewer: the CAD comparison views were not drawn", exc_info=True)
             return ()

@@ -15,9 +15,7 @@ export default async function ForgotPasswordPage() {
   return (
     <div className="auth__panel">
       <h1 className="auth__title">Reset your password</h1>
-      <p className="auth__sub">
-        Enter the address on your account and Identity Platform sends a reset link.
-      </p>
+      <p className="auth__sub">Enter the email on your account. We&apos;ll email you a reset link.</p>
       {configured ? (
         <>
           <ForgotPasswordForm />

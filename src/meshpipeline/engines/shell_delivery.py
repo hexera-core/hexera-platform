@@ -20,18 +20,27 @@ from typing import Any
 MARKER_SOURCE = "shell.inp"
 #: (figure key in shell_quality.LIMITS, the row's plain label)
 LABELS = {
-    "jacobian_ratio": "Worst element shape (Jacobian ratio, 1 is perfect)",
+    "jacobian": "Worst element, Jacobian (smallest over largest, at the 2 x 2 points; 1 is perfect)",
     "aspect": "Longest side over shortest side",
     "warp_deg": "Warp out of plane (degrees)",
-    "skew_deg": "Skew (degrees)",
+    # the skew ANGLE (90 for a square): higher is better, so "at least 45" reads the right way round (3 Dec, S05-14)
+    "skew_deg": "Skew angle (degrees, 90 is a square)",
     "taper": "Taper",
     "min_angle_quad": "Smallest corner angle, quads (degrees)",
     "max_angle_quad": "Largest corner angle, quads (degrees)",
     "min_angle_tria": "Smallest corner angle, triangles (degrees)",
     "max_angle_tria": "Largest corner angle, triangles (degrees)",
 }
-#: the key the result screen reads as "Worst quality"
+#: the key the result screen reads as "Worst quality": the Jacobian row's (shell_quality.JACOBIAN; the console's
+#: result panel looks this key up, so it keeps its name)
 WORST_KEY = "shell_jacobian_ratio"
+
+
+def row_key(figure: str) -> str:
+    """The verdict row's key of a shell_quality.LIMITS figure."""
+    from meshpipeline.engines.shell_quality import JACOBIAN
+
+    return WORST_KEY if figure == JACOBIAN else f"shell_{figure}"
 #: the one plain line every shell result says
 SUMMARY = ("A mid-surface shell: {n:,} plate elements ({q:,} quads, {t:,} triangles); each element carries its wall "
            "thickness in the file.")
@@ -184,7 +193,7 @@ def limits(quality: Mapping) -> list[dict]:
         measured = _worst(sq, key)
         if measured is None:
             continue
-        rows.append({"key": f"shell_{key}", "label": LABELS.get(key, key), "op": op, "limit": limit,
+        rows.append({"key": row_key(key), "label": LABELS.get(key, key), "op": op, "limit": limit,
                      "measured": measured, "source": f"engines/shell_quality.py ({source})"})
     past = _map(sq.get("nastran_past"))
     rows.append({"key": "shell_nastran_past", "label": "Elements past Nastran's own GEOMCHECK limits", "op": "==",
@@ -207,7 +216,8 @@ def also_measured(quality: Mapping) -> str:
         v = _worst(sq, key)
         if v is None or (v >= limit if op == ">=" else v <= limit):
             continue
-        said.append(f"{LABELS.get(key, key).split(' (')[0].lower()} {v:.4g} (our target {'at least' if op == '>=' else 'at most'} "
+        lab = LABELS.get(key, key).split(' (')[0]
+        said.append(f"{lab[:1].lower() + lab[1:]} {v:.4g} (our target {'at least' if op == '>=' else 'at most'} "
                     f"{limit:g})")
     return ("Also measured against our usual shell targets, not judged while your own limits are in force: "
             + "; ".join(said) + ".") if said else ""
@@ -360,13 +370,102 @@ def deliver(workspace, rec: Mapping, *, target: Mapping | None = None) -> bool:
     return True
 
 
-def _element_words(element: str, tria: bool) -> str:
+def _element_words(element: str, tria: bool, calculix_tria: str = "") -> str:
     """A solver's shell element as the result names it: "CQUAD4 / CTRIA3", or for an all-triangle shell its triangle
-    only ("CTRIA3", "S3", "SHELL181 triangle"; CalculiX's S6, SHWRITE-2)."""
+    only ("CTRIA3", "S3", "SHELL181 triangle"; CalculiX's S6, SHWRITE-2, or the S3 the deck carries, SHWRITE-new1)."""
     if not tria:
         return element
-    return {"S4 / S3": "S6", "S4R / S3": "S3", "CQUAD4 / CTRIA3": "CTRIA3", "SHELL181": "SHELL181 triangle"}.get(
-        element, element)
+    return {"S4 / S3": calculix_tria or "S6", "S4R / S3": "S3", "CQUAD4 / CTRIA3": "CTRIA3",
+            "SHELL181": "SHELL181 triangle"}.get(element, element)
+
+
+#: SHWRITE-new1: said when an all-triangle CalculiX deck carries S3 because the user typed 3-node (or linear) elements
+TRIA_S3_WARNING = ("CalculiX turns a 3-node triangle (S3) into wedges that are too stiff in bending: on test plates "
+                   "they bent about half as far as they should. Ask for quadratic triangles to get 6-node S6.")
+
+
+def calculix_s6(requirements: Mapping | None) -> bool | None:
+    """SHWRITE-new1: whether an all-triangle CalculiX deck is S6 - False when the user typed triangles or linear
+    elements (3-node, as typed), True when they typed quadratic, None (SHWRITE-2's default) when they said neither."""
+    k = _map(_map(requirements).get("kind"))
+    if k.get("order") == "quadratic":
+        return True
+    if k.get("order") == "linear" or k.get("shell") == "triangles":
+        return False
+    return None
+
+
+def element_words(quads: int, trias: int) -> str:
+    """NOTE-new5: a shell's elements in plain words: "4-node quads", "4-node quads, 98% quads", "3-node triangles" (a
+    mesh with any triangle is never "100% quads"); "" for none."""
+    n = int(quads) + int(trias)
+    if not n:
+        return ""
+    if not trias:
+        return "4-node quads"
+    if not quads:
+        return "3-node triangles"
+    return f"4-node quads, {min(99, round(100 * int(quads) / n))}% quads"
+
+
+def _g(v: float) -> str:
+    return f"{float(v):.3g}"
+
+
+def design(mesh, applied: Mapping, requirements: Mapping | None, *, tria: str = "") -> list[dict]:
+    """SHMESH-new1: THE SHELL'S DESIGN AS BUILT, for the design receipt and the result: the element size on the flat
+    areas (and in the bends and round the holes), elements across a face, the rings round holes, the element each file
+    carries, and the wall thickness - each {"decided", "value", "words", "rule"}. Measured on the mesh made."""
+    import numpy as np
+
+    from meshpipeline.engines import shell_plan as SPL
+    from meshpipeline.engines import shell_requirements as SR
+
+    req = _map(requirements)
+    out: list[dict] = []
+    n = int(getattr(mesh, "n_elements", 0) or 0)
+    if not n:
+        return out
+    flat, rest, on_flats = SR.flat_size(mesh)
+    asked = _map(req.get("sizes")).get("global_mm")
+    words = f"Elements about {_g(flat)} mm" + (" on the flat areas" if on_flats else "")
+    if on_flats and 0.0 < rest < flat / 1.2:
+        words += f", finer in the bends and round the holes (about {_g(rest)} mm)"
+    words += f", for the {_g(asked)} mm you asked." if asked else (
+        f": a tenth of each sheet, at least {SPL.MIN_ACROSS} across every face and {SPL.PANEL_ACROSS} across a wide "
+        "panel.")
+    out.append({"decided": "element size", "value": float(f"{flat:.4g}"), "words": words, "rule": "SHMESH-1"})
+    st = _map(_map(_map(applied).get("quality")).get("structure"))
+    holes, rings = int(st.get("holes") or 0), int(st.get("washers") or 0)
+    if SR.structure_of(req) in ("free", "no_washers"):
+        out.append({"decided": "holes", "value": 0, "rule": "SHMESH-43",
+                    "words": "No rings round the holes, as you asked."})
+    elif holes:
+        around = sorted(int(k) for k in _map(st.get("around")))
+        many = (f"{around[0]} elements round each" if len(around) == 1 else
+                f"{around[0]} to {around[-1]} elements round each") if around else ""
+        said = (f"Rings round {rings} of the {holes} holes" if rings < holes else
+                f"Rings round {'the hole' if holes == 1 else f'all {holes} holes'}")
+        out.append({"decided": "holes", "value": rings, "rule": "SHMESH-45",
+                    "words": f"{said}{': ' + many if many else ''}."})
+    q, t = int(len(mesh.quads)), int(len(mesh.trias))
+    if q and t:
+        kind = f"{q:,} 4-node quads and {t:,} 3-node triangles (S4 and S3, CQUAD4 and CTRIA3, SHELL181)"
+    elif q:
+        kind = f"{q:,} 4-node quads (S4, CQUAD4, SHELL181)"
+    elif tria == "S6":
+        kind = (f"{t:,} triangles: 3-node (CTRIA3, SHELL181) in Nastran and Ansys; 6-node S6 in the CalculiX file, "
+                "because its 3-node S3 is too stiff in bending")
+    else:
+        kind = f"{t:,} 3-node triangles (S3, CTRIA3, SHELL181). {TRIA_S3_WARNING}"
+    out.append({"decided": "elements", "value": n, "words": f"{kind[:1].upper()}{kind[1:]}"
+                + ("" if kind.endswith(".") else "."), "rule": "SHWRITE-new1"})
+    walls = sorted({round(float(w), 3) for w in np.asarray(getattr(mesh, "wall", ()), dtype=float).reshape(-1)})
+    if walls:
+        w = f"{_g(walls[0])} mm" if len(walls) == 1 else f"{_g(walls[0])} to {_g(walls[-1])} mm"
+        out.append({"decided": "wall thickness", "value": walls[0], "rule": "SHMESH-2",
+                    "words": f"Wall thickness {w}, carried by each element."})
+    return out
 
 
 def results(workspace, q: Mapping, plan: Mapping) -> dict:
@@ -411,20 +510,22 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
     if any(r["ok"] is False and r["gating"] for r in rows) or q.get("fatal"):
         outcome, said = "fail", "The mesh fails a check no solver can work around."
     elif any(r["ok"] is False for r in rows):
-        outcome, said = "concerns", "Passed, with notes: the shell is valid; some figures are past a limit (listed)."
-        if missed:
-            # SHMESH-26: delivered, and told plainly - never a failure, never "used"
-            judged = sum(1 for r in asked if r.get("met") in (True, False))
-            said = (f"Delivered, with notes: the shell is valid; {missed} of the {judged} limits your notes set "
-                    "could not be fully met (each is listed with how far off it is).")
+        # VER-new3: the headline names what was missed - never "Passed" over it; delivered and told plainly, never a
+        # failure (SHMESH-26)
+        from meshpipeline.engines.verdict_limits import missed_headline
+        outcome = "concerns"
+        said = f"{missed_headline([r for r in rows if r['ok'] is False])}. The shell is valid; each is listed below."
         crit_c = str(_map(q.get("requirements")).get("criteria") or "")
         if crit_c:
             said = f"{crit_c} {said}"
     else:
         outcome, said = "pass", "Every element meets the shell limits and Nastran's own checks."
+        # SHELL-new1: an ask of the elements missed is an aim not reached - told here, never the verdict's "concerns"
+        short = [r for r in asked if r.get("aim_not_reached")]
         if mine:
             # judged by the user's own limits alone: said so, and the edge-length targets with their share
-            said = "Passed: every limit your notes set is met, and every element is inside Nastran's own checks."
+            said = ("Every element is valid and inside Nastran's own checks." if short else
+                    "Passed: every limit your notes set is met, and every element is inside Nastran's own checks.")
             crit = str(_map(q.get("requirements")).get("criteria") or "")
             if crit:
                 # NOTE-14 (amended): the user's quality limits are aims - how the mesh stands against them, first
@@ -432,11 +533,15 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
             shares = [f"{r.get('outside_pct'):g}% of elements have an edge "
                       f"{'shorter' if r.get('field') == 'min_edge' else 'longer'} than you asked"
                       for r in asked if r.get("target") and r.get("met") is None and r.get("outside")
-                      and r.get("field") in ("min_edge", "max_edge")]
+                      and r.get("field") in ("min_edge", "max_edge") and not r.get("aim_not_reached")]
             if shares:
                 said += " Edge-length targets: " + "; ".join(shares) + "."
         elif asked and all(r.get("met") is True for r in asked):
             said += " Everything your notes asked for is met."
+        edges_short = [r for r in short if "excess_aim" not in r]     # (a quality aim is in the criteria line)
+        if edges_short:
+            from meshpipeline.engines.mesh_requirements import ask_said
+            said += " " + " ".join(ask_said(r) for r in edges_short)
     if gone:
         from meshpipeline.engines.gmsh import shell_adapter as _sa
 
@@ -478,12 +583,14 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
         solvers.append({"solver": key, "label": label, "file": file, "element": element, "tested": bool(tested),
                         "tested_words": "solved in CalculiX in our tests" if tested else "not yet tested in the real solver",
                         "outcome": "pass" if ok else "warnings",
-                        "words": f"{label}: {_element_words(element, tria)} plates"
+                        "words": f"{label}: {_element_words(element, tria, str(rec.get('calculix_triangle') or ''))} plates"
                                  + ("" if ok else " (some elements past its own checks)") + ".",
                         "rows": [], "file_ready": present(ws, file)})
     walls = list((q.get("fea") or {}).get("walls_mm") or [])
     elements = _map(plan.get("elements"))
-    plan_words = ([w for w in [rec.get("words"), elements.get("words")] if w] + [user_line(r) for r in asked]
+    # SHWRITE-new1: an all-triangle CalculiX deck carrying S3 (typed) says what that costs
+    s3_said = [TRIA_S3_WARNING] if tria and rec.get("calculix_triangle") == "S3" else []
+    plan_words = ([w for w in [rec.get("words"), elements.get("words")] if w] + s3_said + [user_line(r) for r in asked]
                   + [str(w) for w in plan.get("not_applied") or []] + [w for w in [also_measured(q)] if w]
                   + [w for w in [cover_words(cov)] if w])
     summary = (TRIA_SUMMARY if tria else SUMMARY).format(n=cells, q=q_n, t=t_n)
@@ -506,6 +613,11 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
         summary = f"{summary} {left_out_short(lo)}"
         extra = {**extra, "left_out": {"words": left_out_words(lo), "regions": len(lo["regions"]),
                                        "volume_share": lo.get("volume_share"), "area_share": lo.get("area_share")}}
+    # NOTE-new5: what the shell is made of and its size, for the result panel's one line (the panel adds the thickness
+    # from shell.walls_mm); the size is the one the global-size row is judged on (shell_requirements.flat_size)
+    extra["element_words"] = element_words(q_n, t_n)
+    if float(rec.get("size_mm") or 0) > 0:
+        extra["typical_size_mm"] = float(rec["size_mm"])
     return {**extra,
             "title": "FEA shell mesh",
             "shell": {"walls_mm": walls, "quads": q_n, "trias": t_n,
@@ -528,7 +640,7 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
             "solvers": solvers}
 
 
-__all__ = ["CONTAINS", "COVER_SHARE", "KEPT_FILE", "LABELS", "MARKER_SOURCE", "SUMMARY", "SURFACE_SUMMARY", "WORST_KEY",
+__all__ = ["TRIA_S3_WARNING", "calculix_s6", "design", "element_words", "CONTAINS", "COVER_SHARE", "KEPT_FILE", "LABELS", "MARKER_SOURCE", "SUMMARY", "SURFACE_SUMMARY", "WORST_KEY",
            "also_measured", "asked_rows", "cover_short", "cover_words", "coverage", "header_row", "kept_share",
            "mesh_area_mm2", "user_limits", "deliver", "is_shell", "part_names", "part_tags", "write_kept",
            "is_shell_workspace",

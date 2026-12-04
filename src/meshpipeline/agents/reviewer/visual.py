@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -166,6 +167,9 @@ async def node_reviewer(state: PipelineState) -> dict:
                          "same mesh again (nothing is rebuilt)",
                          op_id=f"inspect:{_scope}")
     if _reused is not None:
+        # THE PICTURES THAT REVIEW LOOKED AT, shown again with it: the same evidence key is the same mesh, so they are
+        # this mesh's pictures and no other's. None kept (another worker took the run over): nothing is shown.
+        await _show_kept_pictures(_publish, _scope, _evidence)
         return _reuse_review(_reused, retry_count=retry_count, workspace=workspace,
                              history=_history, evidence_key=_evidence,
                              requirement_caveats=state.get("requirement_caveats") or [],
@@ -289,8 +293,11 @@ async def node_reviewer(state: PipelineState) -> dict:
             # image was produced (as tool activity), not handed the image - so the bytes never
             # enter the public backlog at all. Raw mode publishes them, sanitized, through the
             # same event.
-            pictures = _LivePictures(_publish, _scope)
-            await pictures.opening(opening.initial_screenshot_b64)
+            pictures = _LivePictures(_publish, _scope, evidence_key=_evidence)
+            from meshpipeline.agents.reviewer.picture_words import opening_caption
+            await pictures.opening(opening.initial_screenshot_b64,
+                                   opening_caption(bool(getattr(opening, "cad_opening", False))))
+            await pictures.cad(getattr(opening, "cad_views", ()))
 
             # EXPECTED-TARGET-MISSING pre-check: an engine-RESOLVED obligation that discovery cannot
             # satisfy - whole-kind absence OR partial loss (3 groups expected, 1 discovered) - is
@@ -349,6 +356,9 @@ async def node_reviewer(state: PipelineState) -> dict:
     except ReviewRenderError as exc:
         return await _render_failure_result(inputs, exc)
 
+    if pictures.looked == 0 and not outcome.api_failure:
+        # A REVIEW THAT LOOKED AT NO PICTURE says so, in the row where its pictures would be
+        await _publish.anote(NUMBERS_ONLY, op_id=f"numbers-only:{_scope}")
     return await _translate_outcome(inputs, outcome, plan, ledger)
 
 
@@ -575,7 +585,12 @@ async def _translate_outcome(inputs: VisualReviewInteractionInputs,
         inputs.manifest, tool_call_count=outcome.tool_calls,
         retry_count=inputs.retry_count, job_id=inputs.job_id)
 
-    await inputs.publish.averdict(verdict)
+    # A REVIEW THAT ASKED FOR ONE MORE PASS says so on its verdict, so the page can say plainly when none was run
+    # (the run delivered this mesh instead): asked = a finding the application judged a buildable change
+    if verdict == "FAIL" and any(f.get("improve") is True for f in findings):
+        await inputs.publish.averdict(verdict, rebuild=True)
+    else:
+        await inputs.publish.averdict(verdict)
     logger.info("Reviewer: verdict=%s tool_calls=%d - job_id=%s",
                 verdict, outcome.tool_calls, inputs.job_id)
     return _reviewer_return(
@@ -603,8 +618,9 @@ def _nonverdict_note(marker: str) -> str:
     # started again on the same mesh (pipeline/graph.node_review_retry), and the terminal message
     # owns the next step if it is not.
     if marker in ("reviewer_render_unavailable",):
-        return ("Visual verification could not be completed because the mesh rendering step was "
-                "unavailable. This is a problem on our side.")
+        # a crash, a hang or a renderer that would not start (sandbox/render_child): said as what it is
+        return ("The picture review could not run because the step that draws the mesh stopped. "
+                "This is a problem on our side, not your mesh's.")
     if marker == MARKER_STALLED:
         return ("The review stopped making progress before it reached a verdict. This is a "
                 "problem on our side, not your mesh's.")
@@ -698,7 +714,7 @@ async def _render_failure_result(inputs: VisualReviewInteractionInputs,
 
 
 async def _publish_inspection_image(publish: ExecutionEventPublisher | None,
-                                    image_b64: str, op_id: str = "") -> None:
+                                    image_b64: str, op_id: str = "", caption: str = "") -> None:
     if publish is None or not image_b64:
         return
     try:
@@ -706,17 +722,53 @@ async def _publish_inspection_image(publish: ExecutionEventPublisher | None,
         if current_mode() != RAW:
             # the activity is still reported - by the tool trace, in words
             return
-        await publish.ascreenshot(image_b64, op_id=op_id)
+        if caption:
+            await publish.ascreenshot(compact_picture(image_b64), op_id=op_id, caption=caption)
+        else:
+            await publish.ascreenshot(compact_picture(image_b64), op_id=op_id)
     except StaleExecutionPublish:
         raise
     except Exception:      # observability never fails a review
         pass
 
 
-# The most pictures one review puts on the live page AFTER its opening one. Each is 100-350 KB of
-# base64 on the live stream, so the cap keeps a runaway review from pushing hundreds of them; a
-# typical review takes about twenty views and repeats several. The model still sees every view.
+# The most pictures one review puts on the live page AFTER its opening one. Each is about 30 KB of
+# base64 once compacted (compact_picture), so the cap keeps a runaway review from pushing hundreds of
+# them into the replay log; a typical review takes about twenty views and repeats several. The model
+# still sees every view.
 LIVE_PICTURES_MAX = 24
+#: THE PAGE'S COPY OF A PICTURE: at most this wide (the renders are 1280 x 960), as a JPEG of this quality. A
+#: wireframe render of 100-350 KB as PNG is 10-100 KB like this (25 real reviewer renders: 733 KB in all), small
+#: enough for the run's replay log to keep (adapters/event_stream/redis.DURABLE_PICTURE_MAX), so the pictures are
+#: still there when the finished run is opened again. The model is always shown the full-size original.
+PAGE_PICTURE_PX = 960
+PAGE_PICTURE_QUALITY = 72
+#: a copy still bigger than this is made smaller once more, so it fits the replay log
+PAGE_PICTURE_MAX_B64 = 150_000
+
+
+def compact_picture(image_b64: str) -> str:
+    """The page's copy of a render: a JPEG at most PAGE_PICTURE_PX wide, as base64. Anything that does not decode
+    as an image is returned unchanged - a picture for the page is never worth failing over."""
+    import base64
+    import io
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(base64.b64decode(image_b64, validate=True)))
+        im.load()
+        im = im.convert("RGB")
+        out = ""
+        for px, q in ((PAGE_PICTURE_PX, PAGE_PICTURE_QUALITY), (720, 55)):
+            small = im.copy()
+            small.thumbnail((px, px))
+            buf = io.BytesIO()
+            small.save(buf, "JPEG", quality=q, optimize=True)
+            out = base64.b64encode(buf.getvalue()).decode()
+            if len(out) <= PAGE_PICTURE_MAX_B64:
+                break
+        return out if out and len(out) < len(image_b64) else image_b64
+    except Exception:  # noqa: BLE001 - not an image we can read: sent as it came
+        return image_b64
 
 
 class _LivePictures:
@@ -729,23 +781,43 @@ class _LivePictures:
     sent again and does not count toward the cap: the page would show the same picture twice."""
 
     def __init__(self, publish: ExecutionEventPublisher | None, scope: str,
-                 limit: int = LIVE_PICTURES_MAX) -> None:
+                 limit: int = LIVE_PICTURES_MAX, evidence_key: str = "") -> None:
         self._publish = publish
         self._scope = scope
         self._limit = limit
         self._seen: set[bytes] = set()
         self.sent = 0
+        #: every picture the review looked at, shown on the page or not (a cap, a mode) - "none" is said only at 0
+        self.looked = 0
+        # the pictures kept for a later review of this same evidence (_show_kept_pictures); a new review replaces them
+        self._kept: list[tuple[str, str]] | None = None
+        if evidence_key:
+            self._kept = []
+            _KEPT_PICTURES[evidence_key] = self._kept
+            _KEPT_PICTURES.move_to_end(evidence_key)
+            while len(_KEPT_PICTURES) > KEPT_REVIEWS_MAX:
+                _KEPT_PICTURES.popitem(last=False)
 
-    async def opening(self, image_b64: str | None) -> None:
-        await self._send(image_b64 or "", f"opening-render:{self._scope}")
+    async def opening(self, image_b64: str | None, caption: str = "") -> None:
+        await self._send(image_b64 or "", f"opening-render:{self._scope}", caption)
 
-    async def __call__(self, content: Any) -> None:
-        await self._send(_image_b64(content), "")
+    async def cad(self, views: Any) -> None:
+        """VER-21's CAD-beside-the-mesh close-ups: the reviewer is shown them with its opening view, so the page is
+        too. Each under its own id; they do not count toward the cap."""
+        from meshpipeline.agents.reviewer.picture_words import cad_caption
+        for v in tuple(views or ()):
+            await self._send(str(getattr(v, "image_b64", "") or ""),
+                             f"cad-render:{self._scope}:{getattr(v, 'view_id', '')}",
+                             cad_caption(getattr(v, "view_id", "")))
 
-    async def _send(self, image_b64: str, op_id: str) -> None:
+    async def __call__(self, content: Any, caption: str = "") -> None:
+        await self._send(_image_b64(content), "", caption)
+
+    async def _send(self, image_b64: str, op_id: str, caption: str = "") -> None:
         try:
             if not image_b64:
                 return
+            self.looked += 1
             key = hashlib.sha256(image_b64.encode()).digest()
             if key in self._seen:
                 return
@@ -755,11 +827,32 @@ class _LivePictures:
                 self.sent += 1
                 op_id = f"review-render:{self._scope}:{self.sent}"
             self._seen.add(key)
-            await _publish_inspection_image(self._publish, image_b64, op_id=op_id)
+            if self._kept is not None:
+                self._kept.append((compact_picture(image_b64), caption))
+            await _publish_inspection_image(self._publish, image_b64, op_id=op_id, caption=caption)
         except StaleExecutionPublish:
             raise
         except Exception:  # noqa: BLE001 - a picture for the page never costs the review
             logger.debug("Reviewer: live picture not published", exc_info=True)
+
+
+#: THE PICTURES A REVIEW LOOKED AT, by its evidence key, for a later review of the same evidence in this run - the same
+#: mesh shown the same evidence, which is reused, never judged again (_reuse_review). The page's compact copies; the
+#: last few reviews only (about 0.8 MB each at the cap).
+KEPT_REVIEWS_MAX = 4
+_KEPT_PICTURES: OrderedDict[str, list[tuple[str, str]]] = OrderedDict()
+#: said in the review row when the review looked at no picture at all
+NUMBERS_ONLY = "This check was made from the numbers only, with no pictures."
+
+
+async def _show_kept_pictures(publish: ExecutionEventPublisher | None, scope: str, evidence_key: str) -> int:
+    """A reused review's pictures: the ones the earlier review of this same evidence looked at, put on the page again
+    under this review's ids and the same rules (_LivePictures). How many were sent; 0 when none were kept here."""
+    kept = list(_KEPT_PICTURES.get(evidence_key) or ()) if evidence_key else []
+    again = _LivePictures(publish, f"{scope}:again")
+    for image_b64, caption in kept:
+        await again._send(image_b64, "", caption)
+    return again.sent
 
 
 def _image_b64(content: Any) -> str:

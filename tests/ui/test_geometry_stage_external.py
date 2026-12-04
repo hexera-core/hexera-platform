@@ -208,3 +208,106 @@ def test_the_reference_length_follows_the_axis_on_the_card_and_through_its_redra
     live.wait_for("window.__confirmed !== null", timeout=30, what="the card's confirmation")
     body = live.evaluate("window.__confirmed")
     assert body["flow_axis"] == "-x" and body["reference_length_mm"] == 4200 and body["reference_length_typed"] is False
+
+
+def _unsure_check() -> dict:
+    """The Windsor body with nothing typed (SETUP-5): the length is proposed, not asserted - one
+    question with two picks, the far field said with its numbers."""
+    check = _check()
+    check["proposal"].update(
+        flow_axis="+x", flow_axis_check=True, grounded=False, reference_length_mm=4200.0,
+        setup_question="Which way does the air flow: along the 4.2 m length (x) or across it, along the 1.8 m width (y)?",
+        flow_axis_choices=["+x", "+y"],
+        setup_lines=[
+            {"key": "flow_axis", "text": "Air flows along the 4.2 m length (+x)", "source": "a guess - please check", "check": True},
+            {"key": "grounded", "text": "In free air", "source": "measured: nothing under it", "check": False},
+            {"key": "extents", "text": "Far field: 5 lengths ahead, 10 behind, 5 to each side, 5 above and below",
+             "source": "our default: room for the wake behind", "check": False}])
+    return check
+
+
+def test_the_setup_is_said_in_plain_lines_and_one_pick_answers_the_question(live):
+    _open_stage(live, _unsure_check())
+    state = live.evaluate(f"""(() => {{
+      const root = document.getElementById('gstage-{SESSION}');
+      const lines = [...root.querySelectorAll('.gc-setup-line')].map(l => l.textContent.trim());
+      const ask = root.querySelector('.gc-ask');
+      const picks = [...root.querySelectorAll('.gc-pick-axis')].map(b => b.textContent.trim());
+      const shown = {{lines, ask: ask.textContent.trim(), askHidden: ask.hidden, picks}};
+      root.querySelector('.gc-pick-axis[data-axis="+y"]').click();
+      return {{shown, axis: root.querySelector('.gc-axis').value, ref: root.querySelector('.gc-ref').value,
+               askHidden: ask.hidden, line: root.querySelector('.gc-setup-line[data-k="flow_axis"]').textContent.trim(),
+               box: window._vdbg['gstage:{SESSION}'].external().box}};
+    }})()""")
+    shown = state["shown"]
+    assert shown["lines"] == ["Air flows along the 4.2 m length (+x) please check", "In free air measured",
+                              "Far field: 5 lengths ahead, 10 behind, 5 to each side, 5 above and below our default"], shown
+    assert shown["ask"].startswith("Which way does the air flow") and shown["askHidden"] is False
+    assert shown["picks"] == ["along the length (+x)", "across it (+y)"]
+    # the pick turns the select: the reference length follows it, the question goes, the line is the user's
+    assert state["axis"] == "+y" and state["ref"] == "1800" and state["askHidden"] is True, state
+    assert state["line"] == "Air flows along +y your choice" and state["box"] is True
+    body = _proceed(live)
+    assert body["flow_axis"] == "+y" and body["reference_length_mm"] == 1800 and body["reference_length_typed"] is False
+    assert_clean(live, "the external set-up lines")
+
+
+def test_the_plan_card_says_each_boundary_once_in_plain_words(live):
+    # the Windsor plan card read "wall wall / farfield farfield": one row now, a patch named after its role said once
+    rows = live.evaluate("""(async () => {
+      const { Stage } = await import('/static/js/render/stage.js');
+      Stage.mount();
+      Stage.brief({purpose: 'cfd', engine: 'bodyfit', boundary_assignments: [
+        {name: 'wall', role: 'wall'}, {name: 'ground', role: 'wall'}, {name: 'farfield', role: 'farfield'}]}, async () => {});
+      return [...document.querySelectorAll('.rc-row')].map(r => [r.querySelector('.rc-k').textContent, r.querySelector('.rc-v').textContent]);
+    })()""", timeout=60)
+    bounds = [v for k, v in rows if k == "Boundaries"]
+    assert bounds == ["wall, ground (wall), far field"], rows
+    assert not any(k in ("wall", "farfield", "ground") for k, _ in rows), rows
+
+
+DOUBT = ("You called it a reducer, but both ends are 96 mm across, so this file has no change of size. It will be "
+         "meshed as it is; upload the reducer if that is the part you meant.")
+FITTING = ("The flow region includes the sockets at each end and no straight pipe before or after; add pipe lengths "
+           "in CAD if you want the fitting's own loss.")
+
+
+def test_the_internal_card_says_its_doubt_its_question_and_what_the_region_leaves_out(live):
+    """s09 tee and s10 "reducer" (3 Dec): the check's doubt, the way the fluid goes when it is a guess, and the
+    fitting's missing pipe are each one line on the card; setting a role answers the question."""
+    check = _check(); check["skin"] = False
+    check["proposal"].update(flow="internal", input_kind="fluid-domain", part_doubt=DOUBT, fitting_note=FITTING,
+                             roles_question="Which way does the fluid go? We guessed in at inlet, out at outlet. "
+                                            "Change the roles below if it runs another way.",
+                             openings=[{"id": 1, "name": "inlet", "role": "inlet", "shape": "circle", "diameter_mm": 96,
+                                        "centroid_mm": [0, 0, 0], "confidence": 0.85,
+                                        "role_reason": {"guess": True, "reason": "a guess"}},
+                                       {"id": 2, "name": "outlet", "role": "outlet", "shape": "circle", "diameter_mm": 96,
+                                        "centroid_mm": [1000, 0, 0], "confidence": 0.85}])
+    live.evaluate("""(async () => {
+      const { Stage } = await import('/static/js/render/stage.js');
+      Stage.geometryCheck(__CHECK__, async () => ({message: 'ok'}));
+    })()""".replace("__CHECK__", json.dumps(check)), timeout=60)
+    live.wait_for("!!document.querySelector('.gc-card')", timeout=30, what="the card to render")
+    state = live.evaluate("""(() => {
+      const card = document.querySelector('.gc-card');
+      const t = (s) => (card.querySelector(s) || {}).textContent || '';
+      const shown = {doubt: t('.gc-doubt'), ask: t('.gc-roles-ask'), fitting: t('.gc-fitting')};
+      const role = card.querySelector('tr[data-id="2"] .gc-role');
+      role.value = 'inlet'; role.dispatchEvent(new Event('change', {bubbles: true}));
+      return {shown, askHidden: card.querySelector('.gc-roles-ask').hidden};
+    })()""")
+    assert state["shown"]["doubt"] == DOUBT and state["shown"]["fitting"] == FITTING, state
+    assert state["shown"]["ask"].startswith("Which way does the fluid go?") and state["askHidden"] is True, state
+
+
+def test_the_plan_card_carries_what_the_check_told(live):
+    rows = live.evaluate("""(async () => {
+      const { Stage } = await import('/static/js/render/stage.js');
+      Stage.mount();
+      Stage.brief({purpose: 'internal_cfd', engine: 'snappy', check_said: [__DOUBT__],
+                   boundary_assignments: [{name: 'inlet', role: 'inlet'}, {name: 'outlet_1', role: 'outlet'}]}, async () => {});
+      return [...document.querySelectorAll('.rc-row')].map(r => [r.querySelector('.rc-k').textContent, r.querySelector('.rc-v').textContent]);
+    })()""".replace("__DOUBT__", json.dumps(DOUBT)), timeout=60)
+    assert ["From the check", DOUBT] in rows, rows
+    assert ["Boundaries", "inlet, outlet_1 (outlet)"] in rows, rows

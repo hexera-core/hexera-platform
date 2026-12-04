@@ -27,6 +27,7 @@ import { deviationColour } from "../viewer/repair_view.js";
 import { getRepairSurfaces } from "../api/endpoints.js";
 import { b64f32, b64u32, loadVtk } from "../viewer/geometry_stage.js";
 import { mountCanvas } from "../viewer/scene/canvas.js";
+import { aspectOf, fitBounds } from "../viewer/scene/fit.js";
 import { shield } from "../viewer/view_controls.js";
 import { makeOverlay } from "../viewer/scene/overlay.js";
 
@@ -264,7 +265,10 @@ async function mountView(host, sessionId, jobId) {
   const toSkin = (mm) => (mm / 1000) * (Number(surf.rescaled_by) || 1);
   let at = null;                       // the defect's point, in the skin's units (metres)
   let mateAt = null;                   // its paired partner's, when it has one on screen
-  const fit = () => { ren.resetCamera(bounds); rw.render(); };
+  // the whole part on screen with a margin, for the pane's real shape (viewer/scene/fit.js)
+  const fit = () => {
+    if (!fitBounds(cam, bounds, aspectOf(canvas.apiRW))) ren.resetCamera(bounds);
+    ren.resetCameraClippingRange(); rw.render(); };
   // THE RESIZE POLICY IS THE SHARED ONE NOW. This view used "has a defect been pinned yet" as its
   // proxy for "has the camera been placed deliberately" - which was right about `show()` and
   // blind to the user: an orbit, then a resize, and the view snapped back to the whole part.

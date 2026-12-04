@@ -180,13 +180,16 @@ def facts(workspace) -> dict:
     inp_faces = len(deck.get("face_sets") or {}) or None
     # MESH-8 / MESH-9: the faces left out for a measured reason count as accounted for, never as missing
     acc = _m(q.get("fea_faces")) or face_accounting(q, plan)
+    # FEAW-new1: the element each file carries, by the delivered order (4-node when the user asked for linear)
+    from meshpipeline.engines.fea_writers import solvers
+    el = {k: e for k, _l, _f, e, _t in solvers(1 if q.get("element_order") == 1 else 2)}
     per_file = [
-        {"solver": "CalculiX / Abaqus", "file": "mesh.inp", "element": "C3D10",
+        {"solver": "CalculiX / Abaqus", "file": "mesh.inp", "element": el["calculix"],
          "present": present(ws, "mesh.inp"), "elements": cells or None, "named_faces": inp_faces},
-        {"solver": "Nastran", "file": "mesh.bdf", "element": "CTETRA (10-node)",
+        {"solver": "Nastran", "file": "mesh.bdf", "element": el["nastran"],
          "present": present(ws, "mesh.bdf"), "elements": nastran.get("elements"),
          "named_faces": nastran.get("faces")},
-        {"solver": "Ansys MAPDL", "file": "mesh.cdb", "element": "SOLID187",
+        {"solver": "Ansys MAPDL", "file": "mesh.cdb", "element": el["ansys"],
          "present": present(ws, "mesh.cdb"), "elements": ansys.get("elements"),
          "named_faces": ansys.get("faces")},
     ]
@@ -310,7 +313,10 @@ def facts_text(workspace) -> str:
              + ("VALID - no inverted element, nothing fatal." if f["valid"] is True else
                 "NOT VALID - " + ("; ".join(f["fatal"]) or f"{_n(f['inverted'])} inverted") if f["valid"] is False
                 else "not measured."),
-             f"- Elements: {_n(f['elements'])} quadratic tetrahedra (element order {_n(f['element_order'])}), "
+             f"- Elements: {_n(f['elements'])} "
+             f"{'linear 4-node' if f['element_order'] == 1 else 'quadratic'} tetrahedra "
+             f"(element order {_n(f['element_order'])}"
+             f"{', as the user asked' if f['element_order'] == 1 else ''}), "
              f"{_n(f['nodes'])} nodes.",
              f"- CAD faces in the part: {_n(f['cad_faces'])}."]
     said = faces_words(f.get("faces") or {})

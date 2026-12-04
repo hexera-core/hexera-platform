@@ -447,6 +447,8 @@ QUAD_TYPE = {"calculix": "S4", "abaqus": "S4R"}
 #: other file uses). A quad-dominant shell's few triangles stay S3 (its file exactly as before). Abaqus's S3 is a true
 #: shell element and stays S3.
 S6_ALL_TRIANGLES = True
+#: SHWRITE-new1: ... unless the user typed 3-node triangles or linear elements: then S3, as typed, with a warning that
+#: CalculiX's S3 is stiff in bending (engines/shell_delivery.TRIA_S3_WARNING); "quadratic" keeps S6
 
 
 def _mid_nodes(m) -> tuple[np.ndarray, np.ndarray, list[tuple[int, int]]]:
@@ -469,16 +471,18 @@ def _mid_nodes(m) -> tuple[np.ndarray, np.ndarray, list[tuple[int, int]]]:
 
 
 def write_inp(path: Path | str, prep: ShellPrepared, *, units: str = "m", source: str = "", solver: str = "calculix",
-              materials: dict[int, list[str]] | None = None, notes=()) -> dict:
+              materials: dict[int, list[str]] | None = None, notes=(), s6: bool | None = None) -> dict:
     """The CalculiX (S4) or Abaqus (S4R) deck: *NODE, *ELEMENT quads and S3, an ELSET per property (P_k), per group and the
     whole mesh (EALL), an NSET per junction, a *SHELL SECTION per property naming MAT_m (*NODAL THICKNESS where
-    the wall varies). `materials` (tests only): material lines to write in place of the 'add' note."""
+    the wall varies). `materials` (tests only): material lines to write in place of the 'add' note. `s6`: whether an
+    all-triangle CalculiX deck is S6 (SHWRITE-2's default when None; SHWRITE-new1: False when the user typed 3-node
+    triangles or linear elements, True when they typed quadratic)."""
     m, s = prep.mesh, prep.scale
     q = len(m.quads)
     quad = QUAD_TYPE[solver]
     sets = inp_part_sets(prep)
     # SHWRITE-2: an all-triangle shell's CalculiX deck is S6, its mid-side nodes after the corner nodes
-    s6 = S6_ALL_TRIANGLES and solver == "calculix" and not q and len(m.trias) > 0
+    s6 = (S6_ALL_TRIANGLES if s6 is None else bool(s6)) and solver == "calculix" and not q and len(m.trias) > 0
     mids, mid_xyz, mid_ends = _mid_nodes(m) if s6 else (np.zeros((0, 3), dtype=np.int64), np.zeros((0, 3)), [])
     tria = "S6" if s6 else "S3"
     lines = [
@@ -553,7 +557,8 @@ def write_inp(path: Path | str, prep: ShellPrepared, *, units: str = "m", source
         lines.append(f"*MATERIAL, NAME=MAT_{mid}")
         lines += body
     Path(path).write_text(ascii_text("\n".join(lines) + "\n"), encoding="ascii", newline="\n")
-    return {"file": Path(path).name, "elements": m.n_elements, "properties": len(prep.props)}
+    return {"file": Path(path).name, "elements": m.n_elements, "properties": len(prep.props),
+            **({"triangle": tria} if len(m.trias) else {})}
 
 
 def _inp_name(raw: str) -> str:
@@ -811,13 +816,14 @@ def parts_record(mesh: ShellMesh) -> list[dict]:
     return out
 
 
-def write_all(workspace: Path | str, mesh: ShellMesh, *, units: str = "m", source: str = "", notes=()) -> dict:
+def write_all(workspace: Path | str, mesh: ShellMesh, *, units: str = "m", source: str = "", notes=(),
+              s6: bool | None = None) -> dict:
     """Write shell.bdf, shell.inp (CalculiX), shell_abaqus.inp and shell.cdb into `workspace`, one numbering.
-    `notes`: extra header lines for every file (engines/surface_run.deck_notes)."""
+    `notes`: extra header lines for every file (engines/surface_run.deck_notes). `s6`: write_inp's."""
     ws = Path(workspace)
     prep = prepare(mesh, units=units)
     return {"nastran": write_bdf(ws / "shell.bdf", prep, units=units, source=source, notes=notes),
-            "calculix": write_inp(ws / "shell.inp", prep, units=units, source=source, notes=notes),
+            "calculix": write_inp(ws / "shell.inp", prep, units=units, source=source, notes=notes, s6=s6),
             "abaqus": write_inp(ws / "shell_abaqus.inp", prep, units=units, source=source, solver="abaqus",
                                 notes=notes),
             "ansys": write_cdb(ws / "shell.cdb", prep, units=units, source=source, notes=notes)}

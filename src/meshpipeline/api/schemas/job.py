@@ -81,6 +81,10 @@ class JobStatus_(BaseModel):
     # can say "waiting for a worker to start (about N minutes)" instead of a silent spinner;
     # None once a worker has started (or when the estimate is disabled).
     worker_wake_minutes: int | None = None
+    # HOW MANY TIMES THE RUN WAS STARTED AGAIN because the worker running it stopped (0 normally) -
+    # the console says "restarted once" beside the run time. Read off the reaper's durable re-run mark
+    # (application/maintenance/cleanup.restarts_of), so it reads the same after the run ends.
+    restarts: int = 0
     # WHAT THE USER CALLED THE FILE this run meshes - display only, never a path. The console
     # showed it from the upload it made itself, so a reload (or a run opened from a link) lost it;
     # it is read from the run's geometry source so every view of the run can name its file.

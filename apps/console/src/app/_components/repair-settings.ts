@@ -20,19 +20,14 @@ export const REPAIR_TITLE = "CAD repair";
 export const REPAIR_INTRO =
   "When we repair your CAD, small fixes are kept automatically. Larger changes, like closing a gap, are shown to you before they are kept.";
 
-export const AUTO_LABEL = "Let runs accept repairs without asking (skip review)";
+/** The switch's label. The intro above it says what a repair review is; the label only says what turning it on
+ *  allows, so the card says each thing once. */
+export const AUTO_LABEL = "Let runs keep larger repairs without asking";
 
-export const AUTO_HELP =
-  "When this is on, each run's geometry check offers to keep larger repairs without showing them first. Each run records its choice.";
-
-/** The one line under the switch: who may change it and what a run can do. */
-export function scopeLine(settings: RepairSettings): string {
-  if (settings.can_change === false) {
-    return "Only an organisation admin can change this.";
-  }
-  return settings.auto_accept_repairs
-    ? "Runs may choose to skip the review of larger repairs."
-    : "Every run shows larger repairs for review before they are kept.";
+/** The one line under the switch, only when there is something the intro and label do not already say: that only
+ *  an organisation admin can change it. null for an admin. */
+export function scopeLine(settings: RepairSettings): string | null {
+  return settings.can_change === false ? "Only an organisation admin can change this." : null;
 }
 
 /** A failed save, in plain words. 403: not an admin (or acting on an API key); 404: no organisation. */

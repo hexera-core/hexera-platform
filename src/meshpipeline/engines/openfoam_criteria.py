@@ -2,6 +2,7 @@
 # Boundaries: shared constants only - the two OpenFOAM-family engines read them so a solver limit is stated once.
 from __future__ import annotations
 
+from meshpipeline.contracts import quality_limits as _QL
 from meshpipeline.engines.review_types import Criterion
 
 #: Verified citations, curated by hand.
@@ -18,14 +19,17 @@ FATAL_TOPOLOGY = Criterion(
     evidence_url=OF_MESH_VALIDITY,
 )
 
+#: VER-new2: the verdict's own bar (contracts/quality_limits), so the heatmap, the report table, the reviewer's rubric
+#: and the candidate ranking tell the user the limit the verdict judges by. It read 65 (snappyHexMesh's maxNonOrtho
+#: default) while the verdict held 70: a mesh at 65.9 was "past a limit" on the panel and a pass in the verdict.
 MAX_NON_ORTHO = Criterion(
     key="max_non_ortho", label="Max face non-orthogonality within solver tolerance",
-    op="<=", threshold=65.0, gating=False,
+    op="<=", threshold=_QL.NON_ORTHO_LIMIT, gating=False,
     rationale=(
-        "65° is the standard meshQualityControls bar (maxNonOrtho 65): above it, "
-        "gradient/laplacian discretisation degrades and needs non-orthogonal "
-        "correctors. Advisory - the FV solvability gate is the hard check."),
-    evidence_url=OF_SNAPPY_GUIDE,
+        f"{_QL.NON_ORTHO_LIMIT:.0f}° is checkMesh's own bar (it counts faces past it as severely "
+        "non-orthogonal): above it, gradient/laplacian discretisation degrades and needs "
+        "non-orthogonal correctors. Advisory - the FV solvability gate is the hard check."),
+    evidence_url=OF_MESH_VALIDITY,
 )
 
 __all__ = ["FATAL_TOPOLOGY", "MAX_NON_ORTHO", "OF_MESH_VALIDITY", "OF_SNAPPY_GUIDE"]

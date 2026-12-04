@@ -1,7 +1,8 @@
 import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
-import { AccountForm } from "@/app/_components/account-form";
+import { SIGN_IN_GATE } from "@/app/_components/sign-in-gate";
+import { AccountForm, PasswordForm } from "@/app/_components/account-form";
 import { PrivacyPanel } from "@/app/_components/privacy-panel";
 import { ownerIdFromSession } from "@/lib/auth/session";
 
@@ -9,14 +10,13 @@ export default async function AccountPage() {
   const session = await auth();
   const ownerId = ownerIdFromSession(session);
   if (!ownerId) {
-    redirect("/sign-in");
+    redirect(SIGN_IN_GATE);
   }
 
   return (
     <div className="page">
       <div className="page__head">
         <div>
-          <p className="page__eyebrow">Operator identity</p>
           <h1 className="page__title">Account</h1>
         </div>
       </div>
@@ -35,12 +35,22 @@ export default async function AccountPage() {
       <section className="panel">
         <div className="panel__head">
           <div>
-            <p className="label">Profile</p>
-            <p className="page__sub">Display name and password controls.</p>
+            <p className="label">Name</p>
           </div>
         </div>
         <div className="panel__body">
           <AccountForm name={session?.user?.name ?? ""} />
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel__head">
+          <div>
+            <p className="label">Change password</p>
+          </div>
+        </div>
+        <div className="panel__body">
+          <PasswordForm />
         </div>
       </section>
 

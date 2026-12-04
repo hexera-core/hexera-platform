@@ -86,9 +86,9 @@ def test_the_split_goes_with_the_viewer(live):
     assert out == {"box": False, "wb": False, "intake": False, "divider": False}, out
 
 
-def test_the_run_box_says_its_time_limit_in_plain_words(live):
-    # the run box (four rows, #423) has no mesh bar: the line #417 put under the bar is the live note of the
-    # row that is creating the mesh
+def test_the_run_box_says_nothing_of_a_time_limit_far_from_it(live):
+    # A17 (live walk 3 Dec): "No similar runs yet · Time limit 69 min" meant nothing to a user; the limit is said
+    # only when the run nears it ("If it's still going at ..., it stops by itself")
     sub = live.evaluate("""(async () => {
       const { Stage } = await import('/static/js/render/stage.js');
       Stage.mount(); Stage.ensureProc();
@@ -96,5 +96,4 @@ def test_the_run_box_says_its_time_limit_in_plain_words(live):
       const n = document.querySelector('.rr-live:not([hidden]) .rr-note');
       return n ? n.textContent : null;
     })()""")
-    assert sub == "No similar runs yet · Time limit 60 min", sub
-    assert "stops by itself" not in sub
+    assert not sub, sub

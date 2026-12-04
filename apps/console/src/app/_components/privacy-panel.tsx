@@ -93,13 +93,15 @@ export function PrivacyPanel({ email }: { email: string }) {
           and your profile are removed, and uploaded files and results are deleted within a day.
           Billing records are kept as the law requires. This cannot be undone.
         </p>
+        {/* the label style is capitals, so the address is shown in the box in its real case */}
         <label className="auth__field">
-          <span className="label">Type {email} to confirm</span>
+          <span className="label">Type your email to confirm</span>
           <input
             autoComplete="off"
             className="auth__input"
             name="confirm_email"
             onChange={(event) => setTyped(event.target.value)}
+            placeholder={email}
             type="email"
             value={typed}
           />

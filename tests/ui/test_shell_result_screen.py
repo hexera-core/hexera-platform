@@ -76,7 +76,8 @@ def test_the_result_screen_of_a_shell_run_is_the_shell(live, shell_payload):
     drawn = live.evaluate(f"""(() => ({{shown: window._vdbg['{job}:tools'].visible().slice().sort(),
       cells: document.querySelector('#viewer-{job} .v-count').textContent}}))()""")
     assert drawn["shown"] == sorted(names), drawn
-    assert f"{rec['elements']:,} cells" in drawn["cells"], drawn
+    # in the route's own word for one (A5 / S04-8: "685 cells" on a shell)
+    assert f"{rec['elements']:,} shell elements" in drawn["cells"], drawn
     got = live.evaluate(f"""(() => {{
       const bar = document.querySelector('#viewer-{job} .v-bar');
       return {{keys: [...bar.querySelectorAll('.rp-keys dt')].map(d => d.textContent),
@@ -84,7 +85,7 @@ def test_the_result_screen_of_a_shell_run_is_the_shell(live, shell_payload):
                status: document.getElementById('v-status-{job}').textContent,
                verdict: bar.querySelector('.rp-verdict').innerText.trim(),
                text: document.getElementById('viewer-{job}').innerText}}; }})()""")
-    assert got["keys"] == ["Elements", "Worst quality", "Time"], got
+    assert got["keys"] == ["Elements", "Worst Jacobian", "Time"], got
     assert got["status"].startswith("your delivered FEA mesh · A mid-surface shell: ")
     assert "each element carries its wall thickness in the file" in got["status"]
     assert f"{rec['elements']:,} plate elements" in got["status"]

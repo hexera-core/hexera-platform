@@ -57,7 +57,9 @@ ANGULAR_DEFLECTION = 0.15
 MAX_RAY_TRIANGLES = 600_000
 #: The words a hot spot's shape is said in.
 SHAPE_WORDS = {"hole": "hole", "fillet": "fillet", "notch": "notch", "groove": "groove",
-               ff.SHARP_CORNER: "inside corner"}
+               ff.SHARP_CORNER: "inside corner",
+               # a hole of another shape than round (ff.SLOT_*, ff.COLLAR_*)
+               "slot": "slot", "flanged": "flanged hole"}
 _TYPE_ORDER = {ff.SHARP_CORNER: 0, ff.NOTCH: 1, ff.FILLET: 2, ff.HOLE: 3}
 #: At most this many contacts are listed (the longest); `contact_count` says how many there are.
 MAX_CONTACTS = 200
@@ -865,7 +867,28 @@ def _record(s: ff.Surface, arcs: list[ff.Arc], *, bodies: int, basis: str, kinds
     spots: list[dict] = []
     bores: list[dict] = []
     merged = ff.merge_coaxial(arcs)
+    # A SLOT IS ONE HOLE (ff.SLOT_*): its two half-round ends are one hot spot, a hole of the ends' radius, at the
+    # slot's middle - the same faces refined as the two notches were, so the plan's zones are those of before
+    slot_of: dict[int, tuple[ff.Arc, ff.Arc]] = {}
+    for a, b in ff.slot_pairs([x for x in merged if not (x.labels and x.labels <= in_relief)
+                               and x.radius >= floor_mm]):
+        slot_of[id(a)] = slot_of[id(b)] = (a, b)
+    slots_said: set[int] = set()
     for arc in merged:
+        pair = slot_of.get(id(arc))
+        if pair is not None:
+            if id(pair[0]) in slots_said:
+                continue
+            slots_said.add(id(pair[0]))
+            a, b = pair
+            labels = a.labels | b.labels
+            gap = float(np.linalg.norm((b.centre - a.centre) - ((b.centre - a.centre) @ a.axis) * a.axis))
+            spots.append({"type": ff.HOLE, "shape": SHAPE_WORDS["slot"], "radius_mm": _r(min(a.radius, b.radius)),
+                          "span_deg": 360.0, "faces": [s.names[k] for k in sorted(labels)], "axis": _pt(a.axis),
+                          "basis": "fit" if "fit" in (a.basis, b.basis) else a.basis, "capped": False,
+                          "at_mm": _pt(0.5 * (a.centre + b.centre)), "depth_mm": _r(max(a.length, b.length)),
+                          "length_mm": _r(gap + a.radius + b.radius), "local_thickness_mm": wall(labels)})
+            continue
         kind = ff.kind_of(arc, s.diag)
         if kind is None:
             continue
@@ -880,6 +903,10 @@ def _record(s: ff.Surface, arcs: list[ff.Arc], *, bodies: int, basis: str, kinds
             sub_floor.append({"kind": t, "size_mm": _r(arc.radius), "faces": [s.names[k] for k in sorted(arc.labels)]})
             continue
         outer = ff.is_bore(arc, merged) if t == ff.HOLE else None
+        collar = outer is not None and ff.is_collar(arc, outer, body_of(arc.labels, arc.axis)[1])
+        if collar:
+            # A COLLAR IS A HOLE, NOT A BORE (ff.COLLAR_*): a flanged hole through a wider wall
+            outer, shape = None, "flanged"
         if outer is not None:
             # PLAN-fea-4: A BORE IS THE PART'S MAIN WALL, NOT A HOLE (ff.BORE_*): no hot spot - the wall rule
             # sizes it - and it is named

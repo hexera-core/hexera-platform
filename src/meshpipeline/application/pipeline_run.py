@@ -556,7 +556,8 @@ def _remarks_of_notes(final_state) -> list:
         return []
     try:
         from meshpipeline.contracts.user_notes import given_remark, read_remarks
-        said = read_remarks(final_state.get("openfoam_workspace") or "")
+        said = _plan_led(final_state.get("openfoam_workspace") or "",
+                         read_remarks(final_state.get("openfoam_workspace") or "", raw=True))
         if said or not final_state.get("user_notes"):
             # a run with the team's meshing standard and no notes: only what a step said of it
             return said
@@ -569,6 +570,39 @@ def _remarks_of_notes(final_state) -> list:
         return [given_remark([engine_label(e) for e in (tried or [str(final_state.get("engine") or "")]) if e])]
     except Exception:  # noqa: BLE001 - best effort (NOTE-3)
         return []
+
+
+#: the steps whose remark says what was asked against what was built (engines/mesh_requirements, cfd_requirements)
+_ASKS_REMARKS = ("mesh_requirements", "cfd_requirements_plan")
+
+
+def _plan_led(workspace, rows: list) -> list:
+    """RESULT-3: the remarks' lines, the asks-against-built ones led by where the asks came from when that was not the
+    notes. Every ask the flow conditions set (the proposal the user accepted, nothing typed): "From the plan you
+    accepted: ...", and "in the plan" for "you asked for" - the car of 3 Dec typed no notes and read "From your notes:
+    ... set, as asked". Any ask from the notes or the settings keeps the line as it was."""
+    lines = [str(r.get("text") or "") for r in rows if isinstance(r, dict)]
+    try:
+        from meshpipeline.contracts.user_notes import PLAN_LEAD
+        from meshpipeline.engines import mesh_requirements as MR
+        from meshpipeline.engines.cfd_requirements import CONDITIONS_FROM
+        sec = MR.read(workspace) if workspace else {}
+        req = sec.get("requirements") if isinstance(sec, dict) else None
+        asks = [r for r in ((req or {}).get("rows") or []) if isinstance(r, dict)]
+        if not asks or {str(r.get("from") or "notes") for r in asks} != {CONDITIONS_FROM}:
+            return lines
+        out = []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            text = str(r.get("text") or "")
+            if r.get("by") in _ASKS_REMARKS and not text.startswith("From "):
+                text = (PLAN_LEAD + " " + text.replace("you asked for", "in the plan")
+                        .replace(", as asked", ", as planned").replace("than asked", "than planned"))
+            out.append(text)
+        return out
+    except Exception:  # noqa: BLE001 - best effort (NOTE-3): the lines as they were
+        return lines
 
 
 def _engine_for_asks(session_id: str, req, request_txt: str, engine: str) -> tuple[str, str]:
@@ -863,6 +897,9 @@ async def _run_async(req: JobRequest) -> dict:
         # is closed for the mesh by each route's staging; read off the stored confirmation
         from meshpipeline.application.geometry_confirmation import confirmed_leak_closing
         initial_state["leak_closing"] = await asyncio.to_thread(confirmed_leak_closing, str(session_id or ""))
+        # WHAT THE CHECK TOLD THE USER about the part and they went on with (CHECK-1, CHECK-3): said on the result
+        from meshpipeline.application.geometry_confirmation import confirmed_check_said
+        initial_state["check_said"] = await asyncio.to_thread(confirmed_check_said, str(session_id or ""))
         # THE HOLES THE USER MARKED NOT AN OPENING (INS-54): the inside wrap closes the ones that open into the fluid
         from meshpipeline.application.geometry_confirmation import confirmed_closed_holes
         initial_state["closed_holes"] = await asyncio.to_thread(confirmed_closed_holes, str(session_id or ""))
@@ -1196,14 +1233,18 @@ async def _run_async(req: JobRequest) -> dict:
         try:
             # the why record says when the recorded review verdict is the measured one (VER-6) and
             # which reviewer points a measurement settled (VER-7)
+            from meshpipeline.application.final_result import recorded_review_rule
             from meshpipeline.contracts import decision_record as _dr
             _recorded = recorded_review_verdict(_run_outcome)
-            if _recorded != str(_run_outcome.reviewer_verdict or ""):
+            _record_rule = recorded_review_rule(_run_outcome)
+            if _record_rule:
                 _dr.cite(job_id, stage="review_record", decided="recorded review verdict",
-                         value=_recorded, rule="VER-6",
+                         value=_recorded, rule=_record_rule,
                          inputs={"model_verdict": str(_run_outcome.reviewer_verdict or "")},
                          alternatives=[str(_run_outcome.reviewer_verdict or "")],
-                         words="the measured limits decided this run; the review's own call is a note")
+                         words=("the measured limits decided this run; the review's own call is a note"
+                                if _record_rule == "VER-6" else
+                                "a check's concern rides with this mesh, so the review's FAIL is recorded"))
             for _s in (_notes_caveat or {}).get("settled") or []:
                 _dr.cite(job_id, stage="review_record", decided=f"reviewer point {_s.get('axis_key')}",
                          value="settled", rule="VER-7", inputs={"by": _s.get("settled_by")},
@@ -1564,6 +1605,7 @@ async def _run_async(req: JobRequest) -> dict:
                 review_left=_review_left,
                 # what the steps that read the user's notes said they did with them
                 notes_remarks=_notes_remarks(final_state),
+                check_said=[str(x) for x in final_state.get("check_said") or [] if str(x).strip()],
                 pre_composed_message=str(final_state.get("outcome_message") or "").strip()),
             ownership=ownership, lease_repo=lease_repo, job_repo=job_repo, jlog=jlog)
         if _publication.fenced:

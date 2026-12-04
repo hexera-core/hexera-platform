@@ -499,24 +499,38 @@ def deliverable_refusal(gate: str, quality: Mapping | None, facts: Mapping | Non
         jump = _num_of(f.get("under_jump_pct"))
         if jump is None:
             return None
+        # (the engine is chosen for the user: the way on never asks them to name one - RESULT-2)
         return {"kind": GATE_CONCERN, "gate": gate,
                 "words": (f"The wall-function first layer sits under a cell more than twice thinner on {jump:.0f}% "
                           "of the wall, so the y+ there is not the wall function's"),
                 "way_on": "ask for a resolved wall (y+ about 1) in your notes"}
     if gate == "layer_stack":
-        # CFDREQ-28: the sound mesh kept when no other engine kept more of the stack - its share said
+        # CFDREQ-28: the sound mesh kept when no other engine kept more of the stack - its share said. RESULT-3: ONE
+        # coverage figure leads, the one the check judges, said as what it measures; the two looser shares the census
+        # also keeps (every layer at any height, at least one layer) follow it, each named - the car of 3 Dec read
+        # "26%", "74.83%" and "90.42%" of the same wall with nothing to tell them apart
         cover = _num_of(f.get("coverage_pct"))
         if cover is None:
             return None
         n = _num_of(f.get("layers"))
-        # CFDREQ-905: the figure is the wall area with the whole stack at the planned first layer; the shortfall is the
-        # mesher's to say, not a change for the user to make (the Windsor body's run told the user to ask for fewer
-        # layers or another engine for a stack the mesher had cut itself, dev 2 Dec)
+        # CFDREQ-905: the shortfall is the mesher's to say - why it built fewer layers there, never another engine to
+        # name (the Windsor body's run told the user to ask for another engine for a stack the mesher had cut itself,
+        # dev 2 Dec); the layer view shows where
+        stack = f"full {int(n)}-layer stack" if n else "full layer stack"
+        at = " at the planned height" if str(q.get("layer_coverage_basis") or "") == "height" else ""
+        from meshpipeline.engines.cfd_requirements import STACK_KEPT_PCT
+        full, some = _num_of(q.get("layer_area_full_pct")), _num_of(q.get("layer_area_any_pct"))
+        more = ""
+        if full is not None and some is not None and at:
+            more = (f"Counted at any height, all {int(n) if n else 'the'} layers stand on {full:.0f}% of the wall, and "
+                    f"at least one layer on {some:.0f}%")
         return {"kind": GATE_CONCERN, "gate": gate,
-                "words": (f"The whole {int(n) if n else ''}{'-layer ' if n else ''}boundary-layer stack stands on "
-                          f"{cover:.0f}% of the wall's area; on the rest the mesher built fewer or thinner layers "
-                          "where the wall's cells or the room above them were too small for the whole stack"),
-                "way_on": "the layer view shows where the stack is thinner"}
+                "words": (f"The {stack}{at} stands on {cover:.0f}% of the wall; the check needs {STACK_KEPT_PCT:.0f}%. "
+                          "Elsewhere the wall has fewer or thinner layers than planned, where the wall's cells or the "
+                          "room above them were too small for the whole stack"),
+                **({"more": more} if more else {}),
+                "way_on": "the layer view shows where the stack is thinner; fewer layers or a thicker first layer "
+                          "usually stand on more of the wall - say so in your notes for a new run"}
     return None
 
 
@@ -1692,6 +1706,42 @@ def attempts_account(record: Mapping) -> list[str]:
     return out
 
 
+#: RESULT-2: each delivery check by what it checks, as the user reads it (never its key: "the layer_stack check")
+CHECK_WORDS = {
+    "layer_stack": "the boundary-layer check",
+    "wall_function_layer": "the wall-layer check",
+    "quality_floor": "the cell-shape check",
+    "solvability": "the trial solve",
+    "cad_fidelity": "the check against your CAD",
+    "port_areas": "the openings check",
+    "measured_limits": "the quality limits",
+}
+
+
+def check_words(gate: str) -> str:
+    """A delivery check in the user's words: 'the boundary-layer check' for layer_stack."""
+    g = str(gate or "")
+    return CHECK_WORDS.get(g, f"the {g.replace('_', ' ')} check" if g else "one of our checks")
+
+
+def _plain_why(why: str) -> str:
+    """An older record's why in plain words: 'the layer_stack check refused attempt 1's sound mesh, and no retry or
+    other engine could change that (LAD-cfd-8)' reads 'the boundary-layer check did not pass on it, and another try
+    with the same settings would not have changed that'."""
+    m = re.match(r"the (\w+) check refused attempt \d+'s sound mesh, and no retry or other engine could change that"
+                 r"(?: \([\w-]+\))?(.*)$", why)
+    if m:
+        why = (f"{check_words(m.group(1))} did not pass on it, and another try with the same settings would not have "
+               f"changed that{m.group(2)}")
+    return re.sub(r"\s*\((?:rule )?[A-Z]{2,}[\w-]*-\d+[a-z]?\)", "", why)
+
+
+def _meshes_built(record: Mapping) -> int:
+    """How many attempts of the run built a mesh (the ladder's record)."""
+    return sum(1 for a in (record.get("attempts") or []) if isinstance(a, Mapping)
+               and int(a.get("attempt", 0) or 0) > 0 and a.get("built") is not False)
+
+
 def delivered_note(record: Mapping) -> str:
     """The success message's line about WHICH attempt and engine built the delivered mesh, or ''
     when it is simply the last attempt on the approved engine."""
@@ -1703,17 +1753,20 @@ def delivered_note(record: Mapping) -> str:
     picked = picked if isinstance(picked, Mapping) else {}
     if picked:
         # THE BEST VALID MESH (application/review_delivery): the run built more than one, or a
-        # later attempt did worse - say which attempt is delivered, by which engine, why it was
-        # chosen, and what it is short of, measured
-        why = str(picked.get("why") or "it measured best of this run's meshes")
-        short = [str(s) for s in (picked.get("short_of") or []) if str(s).strip()]
-        text = (f"This is the mesh from attempt {picked.get('attempt')}, built with "
-                f"{engine_label(by)}: {why}.")
-        if short:
-            text += " It is short of: " + "; ".join(short) + "."
+        # later attempt did worse - say which attempt is delivered, by which engine and why it was
+        # chosen. What it is short of is the caveats' own lines above it, never their kinds' keys here
+        # ("It is short of: gate_concern", dev-areen windsor, 3 Dec)
+        why = _plain_why(str(picked.get("why") or "it measured best of this run's meshes"))
         # SW-16: a mesh from an engine the run moved to across mesh kinds says what kind it is
         kind = [str(c) for s in switches if str(s.get("to") or "") == by
                 for c in (s.get("changes") or []) if str(c).strip()]
+        refused = bool(picked.get("refused")) or " check refused attempt " in str(picked.get("why") or "")
+        if refused and not kind and _meshes_built(record) <= 1:
+            # RESULT-1: THE ONE MESH THE RUN BUILT, a check refused and no retry could change: the check's own line and
+            # the closing above say all of it - "this is the mesh from attempt 1" adds nothing but a contradiction
+            return ""
+        text = (f"This is the mesh from attempt {picked.get('attempt')}, built with "
+                f"{engine_label(by)}: {why}.")
         if kind:
             text += (" It is another kind of mesh than the one approved: "
                      + "; ".join(c.replace("you would get ", "you get ", 1) for c in kind) + ".")

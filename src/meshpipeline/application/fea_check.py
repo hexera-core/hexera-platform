@@ -572,17 +572,18 @@ def plan_view(facts: dict | None) -> dict | None:
     if got.get("choice") and isinstance(got.get("quicker"), dict):
         options.append(_option(got["quicker"], PLAN_QUICKER, rec))
     why = str(got.get("why") or "")
-    if len(options) == 1 and why:
-        # the sentence follows the machine the shown count names (the count for "go now" may be the stand's)
-        from meshpipeline.engines.fea_plan_options import nothing_to_choose
-        why = nothing_to_choose(full)
     out: dict = {"state": "sized", "choice": len(options) > 1, "recommended": rec,
                  "why": " ".join(w for w in (why, RETRY_WORDS) if w),
                  "question": PLAN_QUESTION, "options": options}
     if len(options) == 1:
-        out["words"] = (f"{_elements_words(int(full.get('elements') or 0), bool(full.get('at_least')))} on "
-                        f"{_machine_words(full)}, {_time_words(full.get('minutes'), full.get('usual_minutes'))}. "
-                        f"{RETRY_WORDS}")
+        # NOTHING TO CHOOSE: ONE PLAIN LINE (s06, 3 Dec: the count's line and a "full-rules mesh ... nothing to choose"
+        # note under it each said "A retry can take longer.") - the count and the time, and the machine only when it
+        # is not the standard one (RUN-10: a faster machine to finish sooner)
+        count = _elements_words(int(full.get("elements") or 0), bool(full.get("at_least")))
+        where = "" if full.get("standard", True) else f" on {_machine_words(full)}"
+        when = _time_words(full.get("minutes"), full.get("usual_minutes"))
+        out["words"] = f"{count[:1].upper()}{count[1:]}{where}{f', {when}' if when else ''}."
+        out["why"] = ""
     return out
 
 
@@ -664,7 +665,8 @@ def planned_sizes(session_id: str, facts: dict | None = None) -> dict:
     """NOTE-20: THE NUMBERS THE PRODUCT ALREADY HOLDS about the mesh before it runs, for the plan step's answer to a
     question about it: from the check's own sizing (PLAN-fea-22, made before the user's requirements) the plan's base
     size (`coarsest_mm`), an assembly's part sizes (`parts_mm`, PLAN-fea-17), the finest zone and what it is
-    (`finest_mm`, `finest_where`), the element estimate and the time in the stage's own words (`elements`, `time`);
+    (`finest_mm`, `finest_where`), the element estimate and the time in the stage's own words (`elements`, `time`),
+    the estimate as a number and the plan's element order (`planned`, `element_order`: the plan card's, NOTE-xx);
     `step`: the one step "finer" / "coarser" with no number takes (PLAN-fea-36). Nothing estimated here. When none is
     held, `known` is False and `why` says in one sentence what is not known yet and when it will be. Never raises."""
     from meshpipeline.engines.fea_part_sizes import SCALES
@@ -691,6 +693,10 @@ def planned_sizes(session_id: str, facts: dict | None = None) -> dict:
         n = int(row.get("elements") or 0)
         if n:
             out["elements"] = _elements_words(n, bool(row.get("at_least")))
+            out["planned"] = n                 # NOTE-xx: the number itself, for the plan card (intake_brief.mesh_plan_of)
+        order = (plan.get("element") or {}).get("order") if isinstance(plan.get("element"), dict) else None
+        if order:
+            out["element_order"] = int(order)
         t = _time_words(row.get("minutes"), row.get("usual_minutes"))
         if t:
             out["time"] = t

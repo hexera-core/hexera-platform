@@ -79,6 +79,13 @@
   border-bottom:0;border-left:1px solid var(--border);padding-bottom:18px}
 #workbench .viewer .v-flags{grid-column:2;grid-row:2;max-height:38vh;overflow-y:auto;
   border-left:1px solid var(--border)}
+/* "Send change" held in sight (F-14): with Notes and Hot spots open the panel runs far past a short window, and
+   the Changes box at its end went out of sight. It is pinned to the panel's foot while the lists scroll above it
+   (as the FEA stage's foot is), on a window tall enough to give it the room */
+@media(min-width:901px) and (min-height:560px){
+  #workbench .viewer .v-bar{padding-bottom:0}
+  #workbench .viewer .v-bar>.v-review{position:sticky;bottom:0;z-index:2;background:var(--background)}
+}
 #workbench .viewer .v-bnd-cols{grid-template-columns:1fr}
 #workbench .viewer .v-bnd-list{border-right:0;max-height:220px}
 

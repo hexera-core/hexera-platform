@@ -22,6 +22,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from meshpipeline.contracts import quality_limits as _QL
 from meshpipeline.engines.size_smoothness import WALL_FRONT_LIMIT as _SIZE_FRONT_LIMIT
 
 #: the OpenFOAM-family engines that report checkMesh's non-orthogonality and skew on a hex mesh
@@ -35,11 +36,12 @@ _ALL = ("snappy", "cfmesh", "snappy_multiregion", "snapgrid", "gmsh", "vmtk", "n
 _CFD = ("external", "internal")
 
 _CHECKMESH = "https://doc.cfd.direct/openfoam/user-guide-v12/mesh-description (checkMesh warns above 70 degrees)"
-#: VER-2's one non-orthogonality bar for every flow mesh (degrees) and its row's label
-NON_ORTHO_LIMIT = 70.0
+#: VER-2's one non-orthogonality bar for every flow mesh (degrees; VER-new2: one number, contracts/quality_limits) and
+#: its row's label
+NON_ORTHO_LIMIT = _QL.NON_ORTHO_LIMIT
 NON_ORTHO_LABEL = "Worst face non-orthogonality"
 #: past this a solver's non-orthogonal correction no longer holds the solution (the row's words say so)
-NON_ORTHO_SOLVER_CEILING = 85.0
+NON_ORTHO_SOLVER_CEILING = _QL.NON_ORTHO_SOLVER_CEILING
 #: every flow engine whose mesh is a finite-volume mesh judged by checkMesh's measure, gmsh aside (it also builds FEA
 #: meshes, so its row names the flows)
 _FLOW_FV = ("snappy", "cfmesh", "snappy_multiregion", "netgen", "vmtk", "bodyfit", "snapgrid")
@@ -583,8 +585,9 @@ def fea_limits(quality: Mapping) -> list[dict]:
         # PLAN-fea-10: the elements set aside at a cusp are delivered with a CONCERN that names each
         # place (Areen's decision, 21 Oct): never silently, never as a pass
         places = [f"({', '.join(f'{float(v):g}' for v in p)}) mm" for p in aside.get("places_mm") or []]
+        n_cusp = int(aside.get('cusp_elements') or aside['elements'])
         rows.append({"key": "fea_cusps", "op": "empty", "limit": [], "measured": places,
-                     "label": (f"{int(aside.get('cusp_elements') or aside['elements'])} element(s) at a cusp in the CAD, set aside from the quality "
+                     "label": (f"{n_cusp} element{'' if n_cusp == 1 else 's'} at a sharp point in the CAD, set aside from the quality "
                                "floor - the material runs to nothing here, so stress at this point is not meaningful; "
                                "round it off in CAD for a clean mesh"),
                      "source": "docs/RULES.md PLAN-fea-10 (cad/fea_measure.cad_cusps)"})
@@ -663,13 +666,44 @@ def _plain(v: Any) -> Any:
     return v
 
 
+def miss_name(row: Mapping) -> str:
+    """A missed limit's short name for a headline: the user's own ask for a row of theirs ("longest element edge under
+    3 mm", the "You asked: " lead dropped), else the row's label."""
+    label = str(row.get("label") or row.get("key") or "").strip()
+    head, sep, tail = label.partition(": ")
+    if sep and (head == "You asked" or head.startswith("Your ") or head == "Chosen on the stage"):
+        return tail.strip()
+    return label
+
+
+def missed_headline(rows: Sequence[Mapping]) -> str:
+    """VER-new3: THE HEADLINE OF A VALID MESH WITH A LIMIT MISSED NAMES THE MISS - "Delivered with 1 limit not met
+    (longest element edge under 3 mm)" - never "Passed" over a list the user has to read to find it. "" with none."""
+    names = [n for n in (miss_name(r) for r in rows) if n]
+    if not names:
+        return ""
+    k = len(names)
+    shown = "; ".join(names[:2]) + (f"; and {k - 2} more" if k > 2 else "")
+    return f"Delivered with {k} limit{'' if k == 1 else 's'} not met ({shown})"
+
+
 def words(row: Mapping) -> str:
     """One missed limit in plain words: 'Worst face non-orthogonality: 74.2, limit at most 70'. A row that
     carries its own line (`said`: a requirement from the user's notes, asked against delivered) says that."""
     if row.get("said"):
         return str(row["said"])
-    op = {"<=": "at most", ">=": "at least", "<": "under", ">": "over", "==": "exactly",
-          "empty": "none"}.get(str(row.get("op") or ""), str(row.get("op") or ""))
+    if row.get("op") == "empty":
+        # RESULT-1: a list row names what was found - a place is said as a place, never as a 'measured' value
+        # against 'limit none' (the FEA cusp of 3 Dec read "measured (99.12, 15, -75) mm, limit none")
+        raw = row.get("measured")
+        found = [str(x) for x in raw[:6]] if isinstance(raw, (list, tuple)) else ([str(raw)] if raw else [])
+        if not found:
+            return str(row.get("label") or "")
+        if all(x.startswith("(") and " mm" in x for x in found):
+            return f"{row.get('label')}. At {'; '.join(found)}"
+        return f"{row.get('label')}: {', '.join(found)}"
+    op = {"<=": "at most", ">=": "at least", "<": "under", ">": "over", "==": "exactly"}.get(
+        str(row.get("op") or ""), str(row.get("op") or ""))
     measured = row.get("measured")
     if isinstance(measured, float):
         measured = f"{measured:.4g}"
@@ -683,5 +717,5 @@ def words(row: Mapping) -> str:
 
 __all__ = ["CAD_FLUID_ENGINES", "FEA_RULES_ROW", "OPENINGS_MESHED_RULE", "PRODUCTION_LIMITS", "STAGED_FLUID_BAND",
            "WALL_MATCHES_PART_RULE", "Limit", "coverage_words", "fea_limits", "gating_rows", "inputs_for",
-           "limits_for", "openings_not_reached", "production_limit", "staged_fluid_off", "wall_matches_row",
-           "wall_treatment", "words"]
+           "limits_for", "miss_name", "missed_headline", "openings_not_reached", "production_limit",
+           "staged_fluid_off", "wall_matches_row", "wall_treatment", "words"]

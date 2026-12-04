@@ -26,6 +26,7 @@ import math
 import os
 import shutil
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -686,7 +687,8 @@ async def read_requirements(ws: Path, state, *, job_id: str, run=None, publish=N
         from meshpipeline.contracts.user_notes import record_remark
         record_remark(ws, MR.NO_LIMIT_WORDS, by=MR.STRICTNESS_REMARK)
     if read.get("status") == "none" and read.get("standard_not_applied"):
-        # STD-5: a saved standard written for flow meshes, applied in nothing here: told, the run as with no standard
+        # STD-5: a saved standard written for other meshes (flow; shell on a solid run, solid on a shell run),
+        # applied in nothing here: told, the run as with no standard
         MS.told_not_applied(ws, str(read["standard_not_applied"]))
         if say and publish is not None:
             from meshpipeline.contracts import narration as _N
@@ -738,7 +740,11 @@ def requirements_section(read: dict, state) -> dict:
     sec = MS.stage(read, (state or {}).get(MS.STAGE_KEY)) if mesh_as_of(state) != "solid" else read
     # NOTE-15: what the notes say that the product acted on outside the reading (the engine they name, the kind of
     # mesh, the unit) is never told or counted as not applied
-    return NA.apply(sec, MR.notes_text(state or {}), NA.facts_of(state))
+    sec = NA.apply(sec, MR.notes_text(state or {}), NA.facts_of(state))
+    # NOTE-xx: the count the chat said is the one the result judges (and the one element_target plans with)
+    sec = MR.with_typed_count(sec, state, cells=False) or sec
+    # NOTE-new1: the kind of mesh built, so an ask it never takes is said "Not for this mesh", never as applied
+    return {**sec, MR.HERE_KEY: mesh_as_of(state)} if sec.get("status") not in (None, "none") else sec
 
 
 async def say_requirements(sec: dict, publish, *, told: tuple[str, ...] = ()) -> None:
@@ -1014,8 +1020,28 @@ def requirement_inputs(record: dict, asked: dict | None, part_sizes: dict | None
         rec[CA.RECORD_KEY] = controls
     if finer:
         rec[FA.SETTLED_KEY] = PS.settled(scaled)
+    edges = edges_asked(part_sizes, surface)
+    if edges:
+        rec[P.EDGES_KEY] = edges
     return {"part_sizes": part_sizes, "sizes": sizes, "scaled": scaled, "controls": controls, "finer": finer,
-            "record": rec}
+            "record": rec, "edges": edges}
+
+
+def edges_asked(part_sizes: Mapping | None, surface) -> dict | None:
+    """NOTE-xx: "finer at the edges" as the planner takes it - {"pairs": the faces meeting at each sharp edge of the
+    parts named, "scale", "quote", "edges": how many} - or None (no such ask, or no sharp edge)."""
+    asks = PS.edge_asks(part_sizes)
+    if not asks:
+        return None
+    a = asks[-1]                                    # the latest ask wins, as every ask of the notes
+    parts = {str(p) for p in a["parts"]}
+    names = [str(n) for n in getattr(surface, "names", None) or []]
+    # (an assembly's faces are Part_k_Face_j: only the parts named; a single part's are all its own)
+    mine = {n for n in names if n.rpartition("_Face_")[0] in parts} if any("_Face_" in n for n in names) else None
+    pairs = P.sharp_edges(surface, mine)
+    if not pairs:
+        return None
+    return {"pairs": pairs, "scale": float(a["scale"]), "quote": a["quote"], "edges": len(pairs)}
 
 
 def size_choice(state, record: dict, surface, diag_m: float, *, levers, ceiling_s, ai, kept: dict | None,
@@ -1295,7 +1321,7 @@ def make_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | None
               through: float | None = None, ai: dict | None = None,
               zone_floors: dict[str, float] | None = None, recount: bool = True,
               scale: float | None = None, beyond: float | None = None, sizes: dict | None = None,
-              fits_only: bool = False) -> dict:
+              fits_only: bool = False, eased: float | None = None) -> dict:
     """The plan for this part, with the ladder's levers applied: the zones the rules ask for, the
     coarsest base the part allows, the estimate against `limit`. `zone_floor_m`: PLAN-fea-8's
     coarsening (the finest zones floored, never past their validity minimums); `hist`: the zones'
@@ -1323,8 +1349,15 @@ def make_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | None
     knobs: dict = {"zones": zone_list, "growth": growth, "gentle": growth < P.GROWTH}
     controls = CA.apply("fea_solid", record.get(CA.RECORD_KEY), knobs)
     zone_list, growth = knobs["zones"], float(knobs["growth"])
+    # NOTE-xx: "finer at the edges" - a zone along every sharp edge, at the one step of the part's own size (the
+    # user's base when their sizes set one); relative, so under a count it moves with the count
+    edges = P.edge_zones(record.get(P.EDGES_KEY), P.user_base(sizes or {}) or P.base_size(diag_m), zone_list)
+    if edges:
+        zone_list = [*zone_list, *edges]
     if s != 1.0 or u != 1.0:
         zone_list = P.scaled(zone_list, s, u)
+    if eased and eased != 1.0:
+        zone_list = P.eased(zone_list, float(eased))
     base_m = P.base_size(diag_m, s, u)
     ub = P.user_base(sizes or {})
     if ub:
@@ -1333,6 +1366,11 @@ def make_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | None
         zone_list = P.floored(zone_list, float(f), through or P.KEEP_THROUGH, kinds=(kind,))
     if zone_floor_m:
         zone_list = P.floored(zone_list, float(zone_floor_m), through or P.KEEP_THROUGH)
+    if sizes:
+        # FEAREQ-new1: a longest edge typed is a hard cap - no size of the plan over what keeps every edge under it,
+        # whatever the count or a coarsening asks
+        from meshpipeline.engines import fea_requirements as FR
+        zone_list, base_m = FR.capped(zone_list, base_m, FR.plan_cap_m(sizes))
     if hist is None:
         hist = _histogram(surface, zone_list, levers, diag_m, limit=limit, recount=recount, scale=s,
                           walls=walls_of(record), base_m=base_m, fits_only=fits_only)
@@ -1340,6 +1378,8 @@ def make_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | None
                     scale=s, beyond=u, base_m=base_m)
     if controls:
         plan["controls"] = controls
+    if eased and eased != 1.0:
+        plan["eased"] = round(float(eased), 4)           # NOTE-xx: the user's no-number places, eased for the count
     if sizes:
         plan["user_sizes"] = {k: dict(v) for k, v in sorted(sizes.items())}
     if zone_floors:
@@ -1567,6 +1607,19 @@ def settings_count(asked: dict | None) -> dict | None:
     return None
 
 
+def typed_count(state: Mapping | None) -> dict | None:
+    """NOTE-xx: the element count the user's own words state for the whole mesh, read in code (agents/intake/plan_talk
+    .count_asks, the same reading the plan step's checklist row and reply carry): the newest of their notes that
+    states one, as element_target's record ({"elements", "mode", "quote", "source": "notes"}); None with none."""
+    from meshpipeline.agents.intake import plan_talk as PT
+    from meshpipeline.contracts.user_notes import own_notes
+    for n in reversed(own_notes((state or {}).get("user_notes") or [])):
+        for c in PT.count_asks(str(n.get("text") or "")):
+            return {"elements": int(c["value"]), "mode": {"ceiling": "at_most", "floor": "at_least"}.get(
+                str(c["what"]), "about"), "quote": str(n.get("text") or "")[:200], "source": "notes"}
+    return None
+
+
 def element_target(state: dict | None, ai: dict | None, asked: dict | None = None) -> dict | None:
     """AI-fea-4 / PLAN-fea-27: the element count the user named, as the AI read it from their words and the
     rules checked it (engines/fea_ai._target): {"elements", "mode", "low"/"high" for a range, "source": "ai"};
@@ -1574,6 +1627,12 @@ def element_target(state: dict | None, ai: dict | None, asked: dict | None = Non
     AI-fea-6). When the AI gave no answer and the user left notes, {"unread": True}: the plan is the rules'
     own and the words say a count in the notes was not applied this run. STD-1: with no count from the notes,
     the team's saved count (settings_count of the merged set `asked`) - the notes' count always wins."""
+    typed = typed_count(state)
+    if typed:
+        # NOTE-xx: THE COUNT THE CHAT SAID IS THE COUNT THE RUN PLANS - read in code from the user's own words (NOTE-24,
+        # the checklist's row and the reply's number); the AI's reading only where the code reads none ("half a
+        # million" is read in code too; a range is the AI's). A typed count never waits on, or is lost to, a model
+        return typed
     d = _used(ai)
     team = settings_count(asked)
     if d is None:
@@ -1659,6 +1718,11 @@ def beyond_full(zone_list: list[dict], base_m: float, diag_m: float) -> float:
 TARGET_FULL = P.MIN_DIVISIONS / P.TARGET_MIN_DIVISIONS
 
 
+#: NOTE-xx: the most the places asked finer with no number are eased for a count (their one step is a half: at 1.9
+#: times that they are still a little finer than the mesh beside them)
+EASE_MAX = 1.9
+
+
 def target_plan(record: dict, surface, diag_m: float, *, levers: list[dict], ai: dict | None, target: dict,
                 limit: int, rules: dict, sizes: dict | None = None, correction: float | None = None) -> dict:
     """PLAN-fea-27/30: the plan sized to the user's element count. `rules` is the rules' own plan (its estimate
@@ -1700,7 +1764,11 @@ def target_plan(record: dict, surface, diag_m: float, *, levers: list[dict], ai:
     rec = {"asked": asked, "mode": mode, "source": target.get("source"), "quote": target.get("quote") or "",
            "aim": aim, "machine": aim < asked or (mode == "range" and int(target["low"]) > cap),
            "rules_elements": int(n0), "rules_base_m": rules["base_size_m"],
-           **({"sizes_first": True} if sizes else {}), **({"correction": round(k, 4)} if k != 1.0 else {}),
+           # (a place asked finer with no number moves with the count: only a size the user typed comes first)
+           **({"sizes_first": True} if any(not P.relative(v) for v in (sizes or {}).values()) else {}),
+           **({"from_settings": True} if any(v.get("whole") and v.get("from") == "settings"
+                                              for v in (sizes or {}).values()) else {}),
+           **({"correction": round(k, 4)} if k != 1.0 else {}),
            **{k: target[k] for k in ("low", "high") if target.get(k)}}
     if ((mode == "at_most" and n0 * k <= asked) or (mode == "at_least" and n0 * k >= asked)
             or (mode == "range" and int(target["low"]) <= n0 * k <= int(target["high"]) and rules["fits"])):
@@ -1713,7 +1781,27 @@ def target_plan(record: dict, surface, diag_m: float, *, levers: list[dict], ai:
     tried: list[tuple[float, float, float, dict]] = [(1.0, 1.0, n0, rules)]       # (s, u, count, plan)
     lowest = False
     aim = aim / k                                   # the estimate that builds the count (PLAN-fea-31's re-aim)
-    if not hit(n0) and n0 < aim:
+    eased_ok = False
+    if not hit(n0) and n0 > aim and any(z.get("relative") for z in rules.get("zones") or []):
+        # NOTE-xx: 0. OVER THE COUNT ONLY BECAUSE OF THE PLACES ASKED FINER WITH NO NUMBER (the edges, an area): those
+        # places give first, the automatic refinement and the base keep the sizes they have with nothing typed - a
+        # typed ask never makes the part's own refinement coarser unless the count is under what that alone needs
+        # (3 Dec: "fine around the edges, about 500k" on a part whose plan with nothing typed was about 213k took
+        # every hot spot 17% coarser to pay for the edges)
+        def at_eased(f: float) -> dict:
+            return make_plan(record, surface, diag_m, levers=levers, limit=limit, ai=ai, sizes=sizes, eased=f)
+
+        p_e = at_eased(EASE_MAX)
+        n_e = float(p_e["estimate"]["elements"])
+        tried.append((1.0, 1.0, n_e, p_e))
+        if hit(n_e) or n_e <= aim:
+            eased_ok = True
+            if not hit(n_e):
+                tried += [(1.0, 1.0, n, p) for _x, n, p in _solve(at_eased, 1.0, EASE_MAX, n0, n_e, aim, hit,
+                                                                   P.TARGET_STEPS)]
+    if eased_ok:
+        pass
+    elif not hit(n0) and n0 < aim:
         # FINER: s under 1, down to SCALE_MIN
         p_min = at(P.SCALE_MIN)
         n_min = float(p_min["estimate"]["elements"])
@@ -1756,6 +1844,7 @@ def target_plan(record: dict, surface, diag_m: float, *, levers: list[dict], ai:
     best["target"] = {**rec, "scale": round(float(s), 4), "beyond": round(float(u), 4), "steps": len(tried) - 1,
                       "hit": hit(n), "lowest": bool(lowest and not hit(n)),
                       "held_by_minimums": False,
+                      **({"eased": best["eased"]} if best.get("eased") else {}),
                       "crossed": sorted({str(z["crossed"]) for z in zs if z.get("crossed") and not z.get("user")}),
                       "base_capped": bool(s > 1.0 and u <= 1.0 and P.base_size(diag_m, s) < P.base_size(diag_m) * s * (1 - 1e-9)),
                       "tried": [[round(x[0], 4), round(x[1], 4), int(x[2])] for x in tried]}
@@ -1790,6 +1879,13 @@ def _choose_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | N
         # coarsened first (COARSEN_ORDER)
         limit, why = int(cap), (f"the quicker mesh you picked: what the standard machine holds "
                                 f"({MESH_JOB_MEMORY_GIB:g} GiB)")
+    set_aside: list[str] = []
+    if target and not target.get("unread"):
+        # NOTE-xx: a whole part asked finer or coarser with no number is the count's to size - the count says how fine
+        # the whole part is ("make it fine, about 300k" is one ask): its band would hold every zone and the count
+        # could move none of them (3 Dec: 500k asked, about 30k planned)
+        kept_sizes, set_aside = P.relative_whole(sizes)
+        sizes = kept_sizes or None
     plan = make_plan(record, surface, diag_m, levers=levers, limit=limit, ai=ai, sizes=sizes)
     missed: dict | None = None
     # AI-fea-4: the AI gave no answer and the user left notes - a count in them is not applied, and said
@@ -1799,6 +1895,8 @@ def _choose_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | N
     if target:
         scaled_plan = target_plan(record, surface, diag_m, levers=levers, ai=ai, target=target, limit=limit,
                                   rules=plan, sizes=sizes, correction=correction)
+        if set_aside:
+            scaled_plan["target"]["count_sets_how_fine"] = set_aside
         if scaled_plan["fits"]:
             scaled_plan["limit"].update(why=why, memory=limit_facts())
             return _restate(record, scaled_plan)
@@ -1885,7 +1983,9 @@ def _choose_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | N
     return _restate(record, best)
 
 
-#: PLAN-fea-31: a built count further than this share from the count asked is re-aimed once
+#: PLAN-fea-31: a built count further than this share from the "about" count asked is re-aimed once - inside the
+#: band it is judged by (mesh_requirements.COUNT_BAND, NOTE-new6), so a pass near the band's edge gets a second go;
+#: "at most" / "at least" are re-aimed whenever they are missed at all
 REAIM_SHARE = 0.10
 #: PLAN-fea-31: the share of the measured built-over-planned (in log) the rebuild corrects by
 REAIM_DAMP = 0.6
@@ -1917,9 +2017,9 @@ def reaim_factor(plan: dict, facts: dict) -> float | None:
     if mode == "range":
         off = not (float(t["low"]) <= cells <= float(t["high"]))
     elif mode == "at_most":
-        off = cells > asked * (1 + REAIM_SHARE)
+        off = cells > asked          # NOTE-new6: a cap is met only at or under it
     elif mode == "at_least":
-        off = cells < asked / (1 + REAIM_SHARE)
+        off = cells < asked
     else:
         off = abs(cells / asked - 1.0) > REAIM_SHARE
     if not off or (t.get("machine") and cells < asked):
@@ -1937,6 +2037,10 @@ def _requirements_of(plan: dict) -> dict | None:
 
 def _restate(record: dict, plan: dict) -> dict:
     """The plan's words and decisions again, now that it says what was coarsened."""
+    if plan.get("requirements"):
+        # FEAW-new1: linear elements typed or saved - the solid is built of 4-node tetrahedra (every pass restates)
+        from meshpipeline.engines import mesh_requirements as MR
+        plan = P.with_order(plan, MR.requirements_of(plan["requirements"]))
     plan["words"] = P.words(record, plan)
     note = suspect_note(record)
     if note:
@@ -1992,6 +2096,18 @@ def built_remark(ws: Path, record: dict | None = None) -> None:
                 or PS.told(plan.get("part_sizes"), _requirements_of(plan))[:1])
         if plan.get("by_choice_failed") == "sizes":
             said = [BY_CHOICE_WORDS["sizes"]]
+        elif said and any(v.get("whole") and v.get("set_m") for v in (plan.get("user_sizes") or {}).values()):
+            # FEAREQ-new3: after meshing, the size typed for the whole mesh is said with the size measured - the
+            # number its row is judged on (fea_requirements.typical_size)
+            try:
+                fea_q = json.loads((ws / "quality.json").read_text()).get("fea") or {}
+                got = float(fea_q.get("typical_size_mm") or 0.0)
+            except (OSError, ValueError, TypeError, AttributeError):
+                fea_q, got = {}, 0.0
+            if got > 0:
+                from meshpipeline.engines.fea_requirements import REFINED_WORDS
+                where = f" away from {REFINED_WORDS}" if fea_q.get("typical_size_away") else ""
+                said = [f"{said[0]} Built: about {got:.3g} mm{where}."]
         if said:
             # STD-2: a size for the whole mesh the team's standard set is said as the standard's
             from meshpipeline.engines.meshing_standard import size_remark
@@ -2007,7 +2123,7 @@ def built_remark(ws: Path, record: dict | None = None) -> None:
         from meshpipeline.engines.fea_requirements import summary as asked_summary
         from meshpipeline.engines.meshing_standard import remark as led
         record_remark(ws, MR.closing(led(plan.get("requirements"),
-                                         asked_summary(delivered, len(MR.not_applied_words(plan.get("requirements"))))),
+                                         asked_summary(delivered, list(MR.not_applied_words(plan.get("requirements"))))),
                                      delivered),
                       by="mesh_requirements", whole=True)
 
@@ -2959,7 +3075,7 @@ async def _deliver_surface(ws: Path, rec: dict, *, job_id: str, run, target: dic
             from meshpipeline.engines import mesh_requirements as MR
             from meshpipeline.engines.meshing_standard import remark as led
             from meshpipeline.engines.shell_requirements import summary as asked_summary
-            said = MR.closing(led(asked, asked_summary(rec.get("requirements"), len(MR.not_applied_words(asked)))),
+            said = MR.closing(led(asked, asked_summary(rec.get("requirements"), list(MR.not_applied_words(asked)))),
                               rec.get("requirements"))
             if said:
                 record_remark(ws, said, by="mesh_requirements", whole=True)
@@ -3248,6 +3364,11 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             # solid-mesh controls", round 4, L1)
             from meshpipeline.contracts.user_notes import drop_remark as _drop_ai
             _drop_ai(ws, by="fea_ai")
+            # SHMESH-new1: the shell's design as built (made in the shell's own process, so cited here), for the
+            # design receipt: its size, elements across a face, rings round holes, the element, the wall
+            _cite(job_id, [{"stage": "fea_plan", "decided": str(d.get("decided")), "value": d.get("value"),
+                            "rule": str(d.get("rule") or "SHMESH-new1"), "words": str(d.get("words") or "")}
+                           for d in shelled.get("design") or [] if isinstance(d, dict) and d.get("words")])
             counted = count_words(shelled.get("target"))
             if counted:
                 from meshpipeline.contracts.user_notes import record_remark
@@ -3260,7 +3381,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 from meshpipeline.engines.meshing_standard import remark as led
                 from meshpipeline.engines.shell_requirements import summary as asked_summary
                 notes_line = MR.closing(led(asked, asked_summary(shelled.get("requirements"),
-                                                                 len(MR.not_applied_words(asked)))),
+                                                                 list(MR.not_applied_words(asked)))),
                                         shelled.get("requirements"))
                 if notes_line:
                     # the AI's own remark (above) says what it did with the notes for the SOLID plan, which is not
@@ -3290,6 +3411,14 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         # NOTE-13: the controls the notes set ride with the record into every plan of the run (make_plan's one seam)
         from meshpipeline.engines import control_appliers as CA
         record[CA.RECORD_KEY] = given["record"][CA.RECORD_KEY]
+    if given.get("edges"):
+        # NOTE-xx: the sharp edges asked finer ride with the record into every plan of the run (make_plan)
+        record[P.EDGES_KEY] = given["edges"]
+        _cite(job_id, [{"stage": "fea_plan", "decided": "edges asked finer", "value": given["edges"]["edges"],
+                        "rule": "NOTE-xx", "inputs": {"scale": given["edges"]["scale"],
+                                                      "quote": given["edges"]["quote"]},
+                        "words": "The edges the notes ask finer: a size along every sharp edge, half the part's own "
+                                 "size; under an element count it moves with the count."}])
     finer = given["finer"]
     if scaled:
         _cite(job_id, [{"stage": "fea_plan", "decided": "parts asked finer or coarser", "value": len(scaled),
@@ -3316,6 +3445,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # is solved again once with the measured built-over-planned and built again
     correction: float | None = None
     reaim = False
+    cap_refit = False            # FEAREQ-new1: a pass over the longest edge typed is rebuilt once
     levers: list[dict] = []
     passes: list[dict] = []
     crossing_found: dict | None = None
@@ -3609,6 +3739,21 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                                 "words": (f"Pass {n} built {passes[-1]['cells']:,} elements where about "
                                           f"{plan['estimate']['elements']:,} were planned, off the count you asked for; "
                                           "the plan is solved again with that measured and built again.")}])
+                break
+            from meshpipeline.engines.fea_requirements import refit_cap
+            refit = (refit_cap(chosen.get("sizes"), passes[-1].get("longest_mm"))
+                     if passes[-1].get("valid") and passes[-1].get("over_cap") and not cap_refit else None)
+            if refit is not None:
+                # FEAREQ-new1: THE LONGEST EDGE TYPED IS A HARD CAP, checked on the BUILT mesh - a valid pass with an
+                # edge over it is built once more with its sizes cut by the measured overshoot
+                cap_refit, sizes, reaim = True, refit, True
+                _cite(job_id, [{"stage": "fea_plan", "decided": "rebuilt under the longest edge asked",
+                                "value": max(float(v.get("refit") or 0.0) for v in refit.values()), "rule": "FEAREQ-new1",
+                                "inputs": {"pass": n, "over": passes[-1]["over_cap"],
+                                           "longest_mm": passes[-1]["longest_mm"]},
+                                "words": (f"Pass {n} built {passes[-1]['over_cap']:,} elements with an edge over the "
+                                          f"longest you asked for (the longest {float(passes[-1]['longest_mm']):.3g} mm), "
+                                          "so it is built again with smaller elements.")}])
                 break
             found = crossing_located(record, state) if not passes[-1].get("built") else None
             if found and not passes[-1].get("out_of_memory") and L.lever_options(passes[-1], levers, plan):

@@ -13,7 +13,7 @@ CONCERNS = """Delivered with the reviewer's concerns:
   - IMPORTANT - Cells degrade where the mesh steps from coarse to fine
     Reviewer: The wall patch shows connected cut-cell fields. Nevertheless, maximum face non-orthogonality is 71.0953 degrees, above the 65 degree advisory tolerance; this is a material CFD mesh-quality concern.
     (the review asked for a rebuild for this; the rebuild could not satisfy it)
-Every automatic check on the mesh passed - it is sound, its cells clear this engine's quality bars and every boundary you named is there with the right type - so it is delivered. The reviewer's points above are listed for you to weigh; look at those areas before you rely on the results, or tell me what to change for a new run.
+Every validity check on the mesh passed - it is sound and every boundary you named is there with the right type - so it is delivered. The reviewer's points above are listed for you to weigh; look at those areas before you rely on the results, or tell me what to change for a new run.
 Mesh generation completed successfully.
 Engine: cfmesh
 Mesh detail preference: Standard (user requested)
@@ -73,7 +73,7 @@ def test_no_word_of_the_message_is_lost(live, text, concerns):
 
 def test_a_delivered_mesh_with_concerns_reads_as_a_headline_rows_and_facts(live):
     out = _render(live, CONCERNS, concerns=True)
-    assert out["head"] == ["Your mesh is ready, with points to weigh."]
+    assert out["head"] == ["Your mesh is ready, with concerns."]
     assert out["rows"] == ["Cells degrade where the mesh steps from coarse to fine"]
     assert out["tags"] == ["Important"]
     assert out["facts"] == ["Engine", "Detail level", "Download", "Review"]
@@ -81,6 +81,11 @@ def test_a_delivered_mesh_with_concerns_reads_as_a_headline_rows_and_facts(live)
     assert "Nevertheless" not in out["shown"] and "Nevertheless" in out["all"]
     assert "71.1" not in out["shown"] and "71.0953" in out["all"]
     assert "  - " not in out["all"] and "IMPORTANT -" not in out["all"]
+    # a paragraph cut to its lead says the rest under Details, never the lead again (C-13: every long paragraph
+    # was printed twice)
+    lead = "Every automatic check on the mesh passed - it is sound"
+    assert out["all"].count(lead) == 1 and lead in out["shown"], out["all"]
+    assert "The reviewer's points above are listed for you to weigh" in out["all"]
 
 
 def test_a_passed_mesh_lists_its_notes_with_numbers_an_engineer_would_print(live):

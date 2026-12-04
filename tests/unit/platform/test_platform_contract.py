@@ -59,8 +59,12 @@ def test_no_stamp_or_the_same_stamp_runs_another_stamp_waits():
     assert pc.mismatch("0123456789ab")
 
 
-def test_holding_tells_the_user_waits_and_requeues_once(monkeypatch):
-    notes, slept, requeued = [], [], []
+def _waiting(_job_id):
+    return pc.WAITING
+
+
+def test_holding_tells_the_user_and_requeues_with_a_countdown_never_a_sleep(monkeypatch):
+    notes, requeued = [], []
 
     class _Pub:
         def note(self, text, op_id=""):
@@ -68,12 +72,35 @@ def test_holding_tells_the_user_waits_and_requeues_once(monkeypatch):
 
     import meshpipeline.contracts.event_stream as es
     monkeypatch.setattr(es, "publisher", lambda job_id, agent=None: _Pub())
-    out = pc.hold_for_update("job-1", seen="0123456789ab", requeue=lambda: requeued.append(1),
-                             sleep=slept.append)
+    import time as _time
+    monkeypatch.setattr(_time, "sleep", lambda s: pytest.fail("the hold must not sleep in the task"))
+    out = pc.hold_for_update("job-1", seen="0123456789ab", standing=_waiting, now=lambda: 1000.0,
+                             requeue=lambda countdown, headers: requeued.append((countdown, headers)))
     assert out["status"] == "waiting_for_platform_update"
     assert notes and "platform is updating" in notes[0][0].lower()
     assert notes[0][1] == f"platform_updating:0123456789ab:{pc.run_contract()}"  # repeats dedupe
-    assert slept == [pc.HOLD_S] and requeued == [1]
+    # the wait is the broker's countdown; the stamp and the first hold's time travel with it
+    assert requeued == [(pc.HOLD_S, {pc.HEADER: "0123456789ab", pc.HELD_SINCE_HEADER: "1000"})]
+
+
+@pytest.fixture
+def _quiet(monkeypatch):
+    import meshpipeline.contracts.event_stream as es
+    monkeypatch.setattr(es, "publisher", lambda job_id, agent=None: None)
+
+
+def test_a_later_hold_keeps_the_first_hold_time(_quiet):
+    requeued = []
+    pc.hold_for_update("job-1", seen="x" * 12, standing=_waiting, first_held=500.0, now=lambda: 900.0,
+                       requeue=lambda countdown, headers: requeued.append(headers))
+    assert requeued[0][pc.HELD_SINCE_HEADER] == "500"
+
+
+def test_the_first_hold_time_is_read_back_from_the_message():
+    assert pc.held_since(_Req(hexera_contract_held_since="1234")) == 1234.0
+    assert pc.held_since(_Req(headers={"hexera_contract_held_since": "99"})) == 99.0
+    assert pc.held_since(_Req()) is None
+    assert pc.held_since(_Req(hexera_contract_held_since="garbage")) is None
 
 
 def test_a_note_that_cannot_be_sent_still_requeues(monkeypatch):
@@ -83,8 +110,80 @@ def test_a_note_that_cannot_be_sent_still_requeues(monkeypatch):
         raise RuntimeError("no stream")
     monkeypatch.setattr(es, "publisher", boom)
     requeued = []
-    pc.hold_for_update("job-1", seen="x" * 12, requeue=lambda: requeued.append(1), sleep=lambda s: None)
+    pc.hold_for_update("job-1", seen="x" * 12, standing=_waiting,
+                       requeue=lambda countdown, headers: requeued.append(1))
     assert requeued == [1]
+
+
+# --- a message for a job that is not waiting ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("standing", [pc.TERMINAL, pc.MISSING, pc.OWNED])
+def test_a_message_for_a_job_that_is_not_waiting_is_dropped_never_requeued(monkeypatch, caplog, standing):
+    # 3 Dec, shared dev: a job that succeeded on 11 Nov came round every 30 s on two workers
+    notes, requeued, failed = [], [], []
+    import meshpipeline.contracts.event_stream as es
+    monkeypatch.setattr(es, "publisher", lambda job_id, agent=None: notes.append(job_id))
+    with caplog.at_level("WARNING", logger=pc.logger.name):
+        out = pc.hold_for_update("job-1", seen="0123456789ab", standing=lambda _j: standing,
+                                 fail=failed.append,
+                                 requeue=lambda countdown, headers: requeued.append(1))
+    assert out["status"] == "dropped_stale_message" and out["job"] == standing
+    assert requeued == [] and notes == [] and failed == []         # not held, nobody told, nothing written
+    assert len([r for r in caplog.records if "dropped" in r.getMessage()]) == 1
+
+
+def test_an_unreadable_job_is_held_as_before(monkeypatch):
+    monkeypatch.setattr(pc, "_job_standing", lambda job_id: (_ for _ in ()).throw(OSError("db down")))
+    assert pc.job_standing("job-1") == pc.UNKNOWN
+    requeued = []
+    import meshpipeline.contracts.event_stream as es
+    monkeypatch.setattr(es, "publisher", lambda job_id, agent=None: None)
+    out = pc.hold_for_update("job-1", seen="x" * 12, standing=lambda _j: pc.UNKNOWN,
+                             requeue=lambda countdown, headers: requeued.append(1))
+    assert out["status"] == "waiting_for_platform_update" and requeued == [1]
+
+
+# --- the hold limit -----------------------------------------------------------------------------------
+
+
+def test_a_job_held_past_the_limit_is_failed_as_never_started_not_requeued(monkeypatch):
+    requeued, failed = [], []
+    limit = pc.hold_limit_s()
+    out = pc.hold_for_update("job-1", seen="x" * 12, standing=_waiting, first_held=100.0,
+                             now=lambda: 100.0 + limit, fail=lambda j: failed.append(j) or True,
+                             requeue=lambda countdown, headers: requeued.append(1))
+    assert out["status"] == "failed" and out["reason"] == "platform_update_wait_limit"
+    assert failed == ["job-1"] and requeued == []
+
+
+def test_a_job_that_moved_on_at_the_limit_is_left_alone_and_the_message_dropped():
+    out = pc.hold_for_update("job-1", seen="x" * 12, standing=_waiting, first_held=0.0,
+                             now=lambda: pc.hold_limit_s() + 1, fail=lambda j: False,
+                             requeue=lambda countdown, headers: pytest.fail("not requeued"))
+    assert out["status"] == "dropped_stale_message"
+
+
+def test_just_under_the_limit_it_still_waits(_quiet):
+    requeued = []
+    pc.hold_for_update("job-1", seen="x" * 12, standing=_waiting, first_held=0.0,
+                       now=lambda: pc.hold_limit_s() - 1, fail=lambda j: pytest.fail("not yet"),
+                       requeue=lambda countdown, headers: requeued.append(1))
+    assert requeued == [1]
+
+
+def test_the_limit_is_the_reapers_never_started_ceiling(monkeypatch):
+    import meshpipeline.settings.policy as polcfg
+    monkeypatch.setattr(polcfg, "STALLED_JOB_TIMEOUT_HOURS", 3)
+    assert pc.hold_limit_s() == 3 * 3600.0
+
+
+def test_the_never_started_failure_is_a_compare_and_set_on_an_unheld_waiting_job():
+    import inspect
+    src = inspect.getsource(pc._fail_never_started)
+    assert "status.in_([JobStatus.pending, JobStatus.queued])" in src
+    assert "active_worker_token.is_(None)" in src
+    assert "never_started_result" in src
 
 
 # --- the Celery seam ------------------------------------------------------------------------------
@@ -119,10 +218,10 @@ def _call_task(monkeypatch, *, stamp):
     monkeypatch.setattr(cel, "run_pipeline", lambda **k: ran.append(k) or {"status": "completed"})
     task = _Task()
 
-    def fake_hold(job_id, *, seen, requeue, sleep=None):
+    def fake_hold(job_id, *, seen, requeue, first_held=None):
         held.append((job_id, seen))
         monkeypatch.setattr(cel, "run_simulation", task)   # the re-publish goes through the task
-        requeue()
+        requeue(pc.HOLD_S, {pc.HEADER: seen, pc.HELD_SINCE_HEADER: "1"})
         return {"status": "waiting_for_platform_update"}
     monkeypatch.setattr(pc, "hold_for_update", fake_hold)
     request = _Req(id="j1", **({pc.HEADER: stamp} if stamp is not None else {}))
@@ -146,7 +245,8 @@ def test_a_job_stamped_with_another_contract_is_held_and_put_back(monkeypatch):
     assert ran == []                                       # never run into code that cannot read it
     assert held == [("j1", "0123456789ab")]
     assert requeued == [{"kwargs": {"job_id": "j1", "owner_id": "o"}, "task_id": "j1",
-                         "headers": {pc.HEADER: "0123456789ab"}}]
+                         "headers": {pc.HEADER: "0123456789ab", pc.HELD_SINCE_HEADER: "1"},
+                         "countdown": pc.HOLD_S}]
     assert out["status"] == "waiting_for_platform_update"
 
 

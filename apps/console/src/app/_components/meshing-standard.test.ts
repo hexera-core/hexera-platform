@@ -6,8 +6,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import {
   APPLIES,
+  EMPTY_HINT,
   MAX_CHARS,
-  PLACEHOLDER,
   SCOPE,
   SHELL_LABEL,
   SHELL_OPTIONS,
@@ -17,7 +17,9 @@ import {
   rowsFor,
   saveFailureMessage,
   savedBy,
+  shellChoiceLine,
   shellElementsOf,
+  shellElementsSet,
   statusLine,
 } from "./meshing-standard";
 import { MeshingStandardView } from "./meshing-standard-view";
@@ -43,7 +45,7 @@ const EMPTY: MeshingStandard = { text: "", lines: [], status: "empty", updated_b
 
 function render(
   saved: MeshingStandard,
-  over: { draft?: string; busy?: boolean; error?: string | null; kind?: ShellElements } = {},
+  over: { draft?: string; busy?: boolean; error?: string | null; kind?: ShellElements; kindSet?: boolean } = {},
 ) {
   return renderToStaticMarkup(
     createElement(MeshingStandardView, {
@@ -51,17 +53,23 @@ function render(
       draft: over.draft ?? saved.text,
       error: over.error ?? null,
       kind: over.kind,
+      kindSet: over.kindSet,
       saved,
     }),
   );
 }
 
 // ------------------------------------------------------------------ the words ------------------------------------
-test("the page says whose standard it is and where it applies, in one line each", () => {
+test("the page says whose standard it is and which runs it is used on, in one line each", () => {
   assert.equal(SCOPE, "One standard for your whole team, shared by everyone in this organisation.");
-  assert.equal(APPLIES, "Applied to every run. What you write in a run's notes wins for that run.");
-  assert.match(PLACEHOLDER, /^Global Mesh Size = 10 mm\n/);
-  assert.ok(PLACEHOLDER.split("\n").length <= 4, "the example stays short");
+  // the routes that read it: the FEA route (solid and shell) and the flow route, each line for its own kind
+  assert.equal(
+    APPLIES,
+    "Used on solid, shell and CFD runs. A line written for one kind of mesh, like a shell size, counts only for " +
+      "that kind. What you write in a run's notes wins for that run.",
+  );
+  assert.match(EMPTY_HINT, /^No standard saved yet\. /);
+  assert.match(EMPTY_HINT, /for example "Global mesh size 10 mm"/);
 });
 
 test("an unread standard is saved and said so; a read one lets its lines speak", () => {
@@ -107,7 +115,10 @@ test("a read standard shows the box, the line, Save and Clear, and every line ex
   assert.match(html, /<span class="label">Your meshing standard<\/span>/);
   assert.match(html, /<textarea[^>]*name="text"[^>]*>Global Mesh Size = 10 mm/);
   assert.match(html, /maxLength="8000"/);
-  assert.match(html, /Applied to every run\. What you write in a run&#x27;s notes wins for that run\./);
+  assert.match(html, /Used on solid, shell and CFD runs\./);
+  assert.match(html, /What you write in a run&#x27;s notes wins for that run\./);
+  assert.doesNotMatch(html, /placeholder=/, "no example text inside the box");
+  assert.doesNotMatch(html, /No standard saved yet/, "a saved standard is not called empty");
   assert.match(html, />What we understood</);
   assert.match(html, /<li>Global element size 10 mm\.<\/li>/);
   assert.match(html, /<li>Aspect ratio under 4 \(up to 1% of elements between 4 and 6\)\.<\/li>/);
@@ -131,10 +142,16 @@ test("Save waits for a change, and says it is saving while the reader reads", ()
   assert.match(busy, /<textarea[^>]*disabled=""/);
 });
 
-test("an empty standard is just the box with its example", () => {
+test("with nothing saved the box is empty and one line outside it says so", () => {
   const html = render(EMPTY);
-  assert.match(html, /placeholder="Global Mesh Size = 10 mm\nAspect Ratio &lt; 4\.0/);
+  // nothing grey inside the box that could pass for a saved standard
+  assert.doesNotMatch(html, /placeholder=/);
+  assert.match(html, /<textarea[^>]*><\/textarea>/);
+  assert.match(html, /<\/label><p class="page__sub">No standard saved yet\./);
   assert.doesNotMatch(html, /What we understood/);
+  // and the switch picks nothing: no choice is in force from it
+  assert.doesNotMatch(html, /aria-checked="true"/);
+  assert.match(html, /Not set\. Shell runs use quads unless your rules or notes say otherwise\./);
   assert.match(html, />Clear<\/button>/);
   assert.match(html, /<button class="btn" disabled="" type="button">Clear<\/button>/);
 });
@@ -152,22 +169,40 @@ test("a failed save is shown where the user is looking", () => {
 });
 
 // ------------------------------------------------------------------ the one switch: Shell elements ---------------
-test("the switch says Shell elements: Quads | Triangles, Quads unless saved otherwise", () => {
+test("the switch says Shell elements: Quads | Triangles, and whether a choice is saved", () => {
   assert.equal(SHELL_LABEL, "Shell elements");
   assert.deepEqual(SHELL_OPTIONS.map((o) => o.label), ["Quads", "Triangles"]);
   assert.equal(shellElementsOf(standard()), "quads");
   assert.equal(shellElementsOf(standard({ shell_elements: "triangles" })), "triangles");
-  const html = render(standard());
-  assert.match(html, /<span class="label">Shell elements<\/span>/);
-  assert.match(html, /role="radiogroup"/);
-  assert.match(html, /aria-checked="true"[^>]*data-kind="quads"/);
-  assert.match(html, /aria-checked="false"[^>]*data-kind="triangles"/);
+  assert.equal(shellElementsSet(standard()), false);
+  assert.equal(shellElementsSet(standard({ shell_elements_set: true })), true);
+  assert.equal(shellElementsSet(standard({ shell_elements: "triangles" })), true);
+  // never set: no choice shown as picked, and the line says what runs do instead
+  const unset = render(standard());
+  assert.match(unset, /<span class="label">Shell elements<\/span>/);
+  assert.match(unset, /role="radiogroup"/);
+  assert.doesNotMatch(unset, /aria-checked="true"/);
+  assert.match(unset, /Not set\. Shell runs use quads/);
+  // set: the saved choice is picked and said to be saved
+  const quads = render(standard({ shell_elements: "quads", shell_elements_set: true }));
+  assert.match(quads, /aria-checked="true"[^>]*data-kind="quads"/);
+  assert.match(quads, /aria-checked="false"[^>]*data-kind="triangles"/);
+  assert.match(quads, /Saved\. Used on shell runs\./);
   const tri = render(standard({ shell_elements: "triangles" }));
   assert.match(tri, /aria-checked="true"[^>]*data-kind="triangles"/);
+  assert.equal(shellChoiceLine(true, true), "Not saved yet.");
 });
 
-test("a flipped switch is a change to save, like an edited box", () => {
-  assert.match(render(standard(), { kind: "triangles" }), /<button class="btn btn--gold" type="submit">Save<\/button>/);
-  assert.match(render(standard(), { kind: "quads" }), /<button class="btn btn--gold" disabled="" type="submit">Save<\/button>/);
-  assert.match(render(EMPTY, { kind: "triangles" }), /<button class="btn btn--gold" type="submit">Save<\/button>/);
+test("a picked or flipped switch is a change to save, like an edited box", () => {
+  const SAVE_ON = /<button class="btn btn--gold" type="submit">Save<\/button>/;
+  const SAVE_OFF = /<button class="btn btn--gold" disabled="" type="submit">Save<\/button>/;
+  assert.match(render(standard(), { kind: "triangles", kindSet: true }), SAVE_ON);
+  // picking Quads on a never-set switch is a choice too: it is saved as set
+  assert.match(render(standard(), { kind: "quads", kindSet: true }), SAVE_ON);
+  assert.match(render(standard(), { kind: "quads", kindSet: true }), /Not saved yet\./);
+  assert.match(render(standard(), { kind: "quads" }), SAVE_OFF);
+  const savedQuads = standard({ shell_elements: "quads", shell_elements_set: true });
+  assert.match(render(savedQuads, { kind: "quads", kindSet: true }), SAVE_OFF);
+  assert.match(render(savedQuads, { kind: "triangles", kindSet: true }), SAVE_ON);
+  assert.match(render(EMPTY, { kind: "triangles", kindSet: true }), SAVE_ON);
 });

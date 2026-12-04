@@ -150,6 +150,27 @@ _MIN_PLAN_BUDGET = 200_000
 _TEXT_LIMIT = 1000
 
 
+#: PLAN-cfd-new1: THE INTERNAL MESH'S NUMBERS ARE THE RULES', NOT THE MODEL'S. On an internal flow's first plan the
+#: sizes - cells across the bore, the wall's and the edges' levels, the boundary layers, the last layer's share of the
+#: wall cell, the cell budget - and the quality mode come from the drivers' rules on the measured bore, the same every
+#: time for the same part (the model picked them inside its ranges on every run: 24 or 32 across, 3 or 5 layers, for
+#: one part). The model's approach, focus and risks are kept: it explains, it does not size. A revision after a
+#: failed pass (the critique measured) may still move them, inside the brief's ranges, and the rules' own
+#: correctors (finer after an under-resolved mesh, smaller after a clock, the budget after an overshoot) apply on top.
+RULE_INTERNAL_NUMBERS = "PLAN-cfd-new1"
+INTERNAL_RULE_KNOBS = ("cells_across_diameter", "surface_level", "feature_level", "n_layers", "last_layer_rel",
+                       "max_cells", "quality")
+
+
+def rules_decide(plan: dict | None, *, flow_regime: str, revision: bool) -> tuple[dict | None, list[str]]:
+    """PLAN-cfd-new1: (the plan with the numbers the rules decide taken out, the knobs set aside). Unchanged on an
+    external flow, on a revision, or with no plan."""
+    if flow_regime != "internal" or revision or not isinstance(plan, dict):
+        return plan, []
+    aside = [k for k in INTERNAL_RULE_KNOBS if k in plan]
+    return {k: v for k, v in plan.items() if k not in INTERNAL_RULE_KNOBS}, aside
+
+
 def _finite_number(v: object) -> float | None:
     """A finite float from a number or a clean numeric string, else None. A bool is not one."""
     import math as _math
@@ -662,6 +683,11 @@ async def plan_with_accounting(*, workspace, job_id: str, request_txt: str,
                 "extent_m": metrics["extent_m"], "diag_m": metrics["diag_m"]})
             if _guard:
                 logger.warning("Planner: answer guarded for %s - %s", job_id, "; ".join(_guard))
+            # PLAN-cfd-new1: an internal flow's first plan is sized by the rules; the model explains
+            plan, _ruled = rules_decide(plan, flow_regime=flow_regime, revision=bool(prior_feedback or previous_plan))
+            if _ruled:
+                logger.info("Planner: %s - the rules size this plan (%s set aside) - job_id=%s",
+                            RULE_INTERNAL_NUMBERS, ", ".join(_ruled), job_id)
         _had_usage = bool(round_result.input_tokens or round_result.output_tokens)
         _log_plan_event(job_id, {
             "status": "ok" if _raw_plan else "unparseable",

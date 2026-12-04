@@ -65,7 +65,7 @@ def test_the_wall_and_caps_are_drawn_with_their_quality_fields(tmp_path):
         for field in ("non_ortho_b64", "skewness_b64", "aspect_ratio_b64"):
             assert len(_f32(qf["patches"][name][field])) == n
     assert 0.0 < qf["metrics"]["non_ortho"]["max"] < 90.0           # tets are never orthogonal
-    assert qf["metrics"]["non_ortho"]["limit"] == 65.0
+    assert qf["metrics"]["non_ortho"]["limit"] == 70.0         # (the verdict's own bar, VER-new2)
     # the drawn surface is the same set of triangles surface_patches always returned
     assert {n: len(t) for n, t in surface_patches(tmp_path).items()} == drawn
 

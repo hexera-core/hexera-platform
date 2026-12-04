@@ -151,6 +151,22 @@ def may_wrap(state) -> bool:
     return bool(polcfg.CFD_WRAP_ENABLED) and flow in ("", "external")
 
 
+def count_short(ask, est: int, wall_m: float, why_finer: str = "") -> str:
+    """CFDREQ-new4: why the hex core's plan stops short of the user's "about N" cells, in plain words ('' when its
+    estimate is inside the count band): their own wall size, the finest or coarsest wall cell this route allows."""
+    from meshpipeline.engines import mesh_requirements as MR
+    from meshpipeline.engines.bodyfit import plan as P
+    aim = ask.count_aim()
+    if not aim or MR.count_met(est, aim):
+        return ""
+    if ask.wall_m is not None or ask.global_m is not None:
+        return f"your cell size ({P._mm(wall_m)}) makes about {P._cells(est)} cells, so it was kept"
+    if est < aim:
+        return why_finer or f"the finest wall cells we allow stop the mesh at about {P._cells(est)}"
+    return (f"even with the wall cells {P.MAX_COARSEN:g} times coarser than this part's shape asks for, it needs "
+            f"about {P._cells(est)}")
+
+
 def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     """Measure the staged body and write the plan; None when there is no body to plan. `wrap_reason`: the file will be
     wrapped (LAD-cfd-30) - its narrowest width is not measured on the file's own triangles (overlapping shells read
@@ -233,14 +249,46 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
             curve_memo[hh] = curve_extra_triangles(c_sizes, hh, min(h_min, hh))
         return curve_memo[hh]
 
+    # CFDREQ-new3: a cell growth asked is the fill's growth (cells grow by rate x distance: neighbours g = 1 + rate);
+    # a size asked in the wake is the near wake's cell
+    rate = P.GROWTH_RATE
+    if ask is not None and ask.growth is not None and float(ask.growth) > 1.0:
+        rate = float(ask.growth) - 1.0
+    wake_ask = next(((e, float(e["mm"]) * 1e-3) for e in (ask.local if ask is not None else [])
+                     if "wake" in str(e.get("where") or "").lower() and e.get("mm")), None)
+
+    def wake_of(hh: float) -> float:
+        return wake_ask[1] if wake_ask else P.wake_size(ruler, hh)
+
     def estimate(hh: float, n: int = n_guess) -> int:
         return P.estimate_cells(wall_area_m2=facts["area"], wall_m=hh, layers=n, far_m=P.far_size(ruler, hh, span),
                                 domain_min=dmin, domain_max=dmax, wake_min=wmin, wake_max=wmax,
-                                wake_m=P.wake_size(ruler, hh), edge_m=edge_m, curve_triangles=curve_tris(hh))
+                                wake_m=wake_of(hh), growth_rate=rate, edge_m=edge_m, curve_triangles=curve_tris(hh))
     coarse_words = ""
+    # CFDREQ-new4: the user's "about N" cells is aimed at both ways - fit_budget holds a plan over it, aim_wall makes
+    # one under it finer - on the estimate with the layers the stack really has
+    aim = ask.count_aim() if ask is not None and ask.global_m is None else None
+    h_rule, why_short = h, ""
     if ask is None or ask.wall_m is None:
         h, _est, coarse_words = P.fit_budget(wall_m=h, budget=budget, estimate=estimate, typed=typed)
+        if aim:
+            h, _est, _w, why_short = P.aim_wall(wall_m=h, target=aim, estimate=estimate, h_min=h_min)
     lay = P.layer_plan(ask, h, ruler, ruler_from)
+    if aim and ask.wall_m is None and int(lay["layers"]) != n_guess:
+        def estimate_n(hh: float) -> int:
+            return estimate(hh, int(lay["layers"]))
+        h, _est, coarse_words = P.fit_budget(wall_m=h_rule, budget=budget, estimate=estimate_n, typed=typed)
+        h, _est, _w, why_short = P.aim_wall(wall_m=h, target=aim, estimate=estimate_n, h_min=h_min)
+        lay = P.layer_plan(ask, h, ruler, ruler_from)
+    if aim and ask.wall_m is None and abs(h / h_rule - 1.0) > 1e-4:
+        coarse_words = (f"the wall cells were made {max(h, h_rule) / min(h, h_rule):.2g} times "
+                        f"{'finer' if h < h_rule else 'coarser'} ({P._mm(h_rule)} to {P._mm(h)}) for the "
+                        f"{aim:,} cells you asked for")
+    if ask is not None and rate != P.GROWTH_RATE:
+        ask.done("growth", f"cells grow by {1.0 + rate:g} from one to the next, from the walls out")
+    wake = wake_of(h)
+    if wake_ask:
+        ask.done(wake_ask[0]["id"], f"cells of {P._mm(wake)} in the wake behind the body")
     far = P.far_size(ruler, h, span)
     if ask is not None and ask.max_m is not None:
         far = max(h, min(far, float(ask.max_m)))
@@ -256,9 +304,9 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
             **names, "flow_axis": ax, "flow_sign": sign, "ruler_m": ruler, "margins": margins,
             "domain_min": list(dmin), "domain_max": list(dmax), "body_min": bmin, "body_max": bmax,
             "extent_m": facts["extent"], "wall_area_m2": facts["area"], "width_p5_m": width,
-            "wall_m": h, "wall_why": why, "min_m": min(h_min, h), "far_m": far, "growth_rate": P.GROWTH_RATE,
+            "wall_m": h, "wall_why": why, "min_m": min(h_min, h), "far_m": far, "growth_rate": rate,
             "curvature_points": P.CURVATURE_POINTS, "wake_min": wmin, "wake_max": wmax,
-            "wake_m": P.wake_size(ruler, h), "layers": int(lay["layers"]), "first_m": float(lay["first_m"]),
+            "wake_m": wake, "layers": int(lay["layers"]), "first_m": float(lay["first_m"]),
             "layer_growth": float(lay["growth"]), "layer_treatment": lay["treatment"], "layer_words": lay["words"],
             "estimated_cells": (est_cells := estimate(h, int(lay["layers"]))),
             # PLAN-cfd-9: roughly how long the plan meshes, and the line said before a long one
@@ -286,7 +334,10 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     _review_stl(ws, tris, names["wall_name"], names["far_name"], dmin, dmax, ground)
     if ask is not None:
         from meshpipeline.engines import cfd_requirements as CR
+        ask.count_planned(est_cells, count_short(ask, est_cells, h, why_short))
         for e in ask.local:
+            if wake_ask and e["id"] == wake_ask[0]["id"]:
+                continue
             ask.not_here(e["id"], "this mesher sizes the whole body from its size and its thin parts; it has no "
                                   "setting for one named place")
         ask.write(ws)
@@ -403,9 +454,12 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     if meshing is not None:
         await meshing("bodyfit", 0, None, op_id="meshing:bodyfit:1")
     engine = get_engine("bodyfit")
-    result = await asyncio.to_thread(
-        run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
-        engine="bodyfit", job_id=job_id)
+    from meshpipeline.contracts import mesh_progress
+    # ITS STEPS, LIVE: the wall, the cubes, the layers, the checks, as the mesher notes them
+    with mesh_progress.relayed(publish, ws, 1, of=int(plan.get("estimated_cells") or 0) or None, unit="cells"):
+        result = await asyncio.to_thread(
+            run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
+            engine="bodyfit", job_id=job_id)
     await run.fence("accept native mesh output")
     rec = result.get("bodyfit") or {}
     wrap: dict = rec["wrap"] if isinstance(rec.get("wrap"), dict) else {}

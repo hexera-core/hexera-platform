@@ -172,9 +172,9 @@ def test_a_pending_job_says_it_is_waiting_for_a_worker(live):
         waitingCopy(null),
       ];
     })()""")
-    assert out[0] == "waiting for a worker to start (about 8 minutes)"
-    assert out[1] == "waiting for a worker to start (about 1 minute)"
-    assert out[2] == "waiting for a worker to start", "no estimate on the wire: no invented number"
+    assert out[0] == "Waiting for a mesh machine to start (this can take up to 8 minutes)."
+    assert out[1] == "Waiting for a mesh machine to start (this can take up to 1 minute)."
+    assert out[2] == "Waiting for a mesh machine to start.", "no estimate on the wire: no invented number"
     assert out[3] == "" and out[4] == "" and out[5] == "", "a worker has it: the line steps aside"
 
 
@@ -193,13 +193,14 @@ def test_the_review_lane_never_shows_raw_json(live):
       Stage.reasoning('reviewer', {id:'r2', phase:'completed', duration_ms:2600,
                                    content:'**Resubmitting corrected material** I need to cite the iso view.'});
       const lane = document.getElementById('stage').innerText;
-      const bodies = [...document.querySelectorAll('.e-think .body')].map(b => b.style.display === 'none' ? '' : b.textContent);
-      return {lane, call: document.querySelector('.e-tool .call').textContent, bodies};
+      return {lane, tools: document.querySelectorAll('.e-tool').length,
+              thoughts: document.querySelectorAll('.e-think').length};
     })()""")
-    assert out["call"] == "Zoom to region", out
-    for raw in ('"screen_x"', "magnification", '"axis_key"', "{", "Render crop", "**"):
+    # owner, 3 Dec: the review row shows what the run decided - never a tool card or the model's own reasoning
+    assert out["tools"] == 0 and out["thoughts"] == 0, out
+    for raw in ('"screen_x"', "magnification", '"axis_key"', "{", "Render crop", "**", "Zoom to region",
+                "I need to"):
         assert raw not in out["lane"], (raw, out["lane"])
-    assert out["bodies"] == ["", "Resubmitting corrected material I need to cite the iso view."], out
 
 
 def test_every_stage_the_backend_publishes_is_in_the_one_row_table(live, event_vocabulary):

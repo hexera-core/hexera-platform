@@ -542,6 +542,9 @@ STATE_FIELDS: dict[str, str] = {
                              "wrap closes the ones that open into the fluid with a wall lid; [] = none",
     "leak_closing":          "the leak size the user confirmed on the stage (INS-8): every leak of the "
                              "surface up to it is closed for the mesh by each route's staging; None = as drawn",
+    "check_said":            "what the check told the user about the part and they went on with (CHECK-1, "
+                             "CHECK-3), from the stored confirmation; said on the result as 'Checked before "
+                             "meshing: ...'; [] = nothing",
     "cfd_wrap":              "the CFD wrap rung (LAD-cfd-5, pipeline/cfd_wrap): whether the run meshes a "
                              "wrapped copy of the surface after every engine failed on it as drawn, on "
                              "which engine, from which attempt; {} = never on it",

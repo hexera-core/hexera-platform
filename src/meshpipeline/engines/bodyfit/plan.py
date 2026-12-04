@@ -102,6 +102,8 @@ MAX_STACK_REL = 1.5
 #: the layer fault the engine record already counts against a mesher (engines/fitness.FAULT_LAYERS_PCT)
 STACK_KEPT_PCT = 50.0
 MAX_GROWTH = 1.3
+#: CFDREQ-new2: a stack thickness asked is met within this share of it
+TOTAL_MET_SHARE = 0.05
 
 #: the cell estimate: a wall triangle of size h covers TRI_AREA_PER_H2 h^2 and carries its prisms; a regular
 #: tetrahedron of edge s fills TET_VOLUME_PER_S3 s^3, and gmsh's fill makes about TETS_PER_VOLUME times as many
@@ -265,6 +267,10 @@ def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: 
         n = n_ask or n
         if ask.layer_growth is None:
             g = g0
+        if ask.total_m is not None and float(ask.total_m) > 0:
+            # CFDREQ-new2: a stack thickness asked with no first layer: the first layer that gives it, with the count
+            # and growth asked (else ours) - it was never planned, always "nearest" at 4-30 times the ask
+            first = float(ask.total_m) / stack_height(1.0, g, n)
     elif ask.fallback and ask.fallback.get("bl_delta_m"):
         n, first, _across = CR.laminar_stack(float(ask.fallback["bl_delta_m"]), float(wall_m), g, n_fixed=n_ask)
         treatment = "resolved"
@@ -276,16 +282,17 @@ def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: 
         treatment = str(fit["treatment"])
         n = n_ask or CR.stack_count(first, float(wall_m), g)
     n = max(1, min(MAX_LAYERS, int(n)))
-    if treatment != "none" and n_ask is None:
+    if treatment != "none" and n_ask is None and ask.total_m is None:
+        # (a stack thickness asked holds the stack: never grown on to reach the core)
         n, g = reach_core(float(first), float(wall_m), n, g, growth_fixed=ask.layer_growth is not None)
         if top_rel:
             n = fit_top(float(first), float(wall_m), n, g, float(top_rel))
-    rid =ask.rid("layers:y_plus") if fit is not None else None
+    rid = ask.rid("layers:y_plus") if fit is not None else None
     if fit is not None and rid:
         # the y+ row says the stack as built: its count and growth after reach_core (said before it, the tee's row read
         # 10 layers growing 1.2 over the 15 growing 1.22 built)
         words = CR.wall_words(ask, fit, n, g)
-        moved = fit["treatment"] != ask.treatment or bool(fit.get("why"))
+        moved = CR.wall_moved(ask, fit)
         (ask.nearest if moved and not (fit.get("fallback") and not fit.get("said")) else ask.done)(
             rid, words, first_m=float(f"{first:.4g}"), layers=int(n), treatment=treatment)
     if n_ask is not None:
@@ -293,8 +300,10 @@ def layer_plan(ask, wall_m: float, ruler_m: float, ruler_from: str, *, cap_rel: 
     if ask.first_m is not None:
         ask.done("layers:first_height", f"a first layer {_mm(first)} high")
     if ask.total_m is not None:
-        ask.nearest("layers:total_thickness", f"the stack is {_mm(stack_height(first, g, n))} thick, from the "
-                                              "first layer, count and growth")
+        tot = stack_height(first, g, n)
+        (ask.done if abs(tot - float(ask.total_m)) <= TOTAL_MET_SHARE * float(ask.total_m) else ask.nearest)(
+            "layers:total_thickness", f"the stack is {_mm(tot)} thick: {n} layers growing {g:g}, the first "
+                                      f"{_mm(first)} high")
     return {"layers": n, "first_m": float(first), "growth": g, "treatment": treatment,
             "words": f"{n} layers growing {g:g}, the first {_mm(first)} high"}
 
@@ -351,6 +360,35 @@ def fit_budget(*, wall_m: float, budget: int, estimate, typed: bool = False) -> 
                      f"this part needs about {_cells(need)} cells, more than the {_cells(budget)} built without "
                      "asking; type a cell count or a wall size to have it finer")
     return h, est, words
+
+
+#: CFDREQ-new4: the finest a typed count may make the wall cell against the rules' (the plan's other floors hold too)
+MAX_REFINE = 20.0
+
+
+def aim_wall(*, wall_m: float, target: int, estimate, h_min: float = 0.0) -> tuple[float, int, str, str]:
+    """CFDREQ-new4: (wall cell, estimate, words, why) - the user's "about N" cells over the plan's: the wall cell (and
+    with it the far and wake cells that follow it) made finer, by secant steps on log count against log size, until
+    the estimate is N - never under `h_min` nor MAX_REFINE times finer. `why`: the plain reason when it stops short
+    ('' when it reaches N). With a plan already at or over N it is returned as it is (fit_budget holds it)."""
+    from meshpipeline.engines.bodyfit.internal_plan import aim_finer
+    from meshpipeline.engines.mesh_requirements import COUNT_BAND
+    h0 = float(wall_m)
+    e0 = int(estimate(h0))
+    if e0 >= int(target):
+        return h0, e0, "", ""
+    lo = max(1.0 / MAX_REFINE, float(h_min) / h0 if h_min > 0 else 0.0)
+    if lo >= 1.0:
+        return h0, e0, "", f"the smallest cell allowed ({_mm(h_min)}) stops the mesh at about {_cells(e0)}"
+    s, est = aim_finer(lambda sc: int(estimate(h0 * sc)), int(target), e0, lo=lo)
+    h = h0 * s
+    words = (f"the wall cells were made {1.0 / s:.2g} times finer ({_mm(h0)} to {_mm(h)}) for the "
+             f"{_cells(target)} cells you asked for")
+    why = ""
+    if est < (1.0 - COUNT_BAND) * int(target):
+        why = (f"the smallest cell allowed ({_mm(h_min)}) stops the mesh at about {_cells(est)}" if h_min > 0
+               and h <= h_min * 1.0001 else f"the finest wall cells we allow stop the mesh at about {_cells(est)}")
+    return h, int(est), words, why
 
 
 #: the minutes a plan's cells take to mesh on this route, roughly (cells per second end to end, every route and the
@@ -614,6 +652,6 @@ def _cells(n: float) -> str:
 
 
 __all__ = ["NOT_A_MISS", "checks_pass", "missed_checks", "LONG_PLAN_MIN", "RULE_A2", "RULE_CLOCK", "RULE_LAYERS", "RULE_ROUTES", "better", "RULE_SIZE", "SPEC_FILE",
-           "cell_aim", "cell_ceiling", "over_ceiling", "estimate_cells", "far_size", "fit_budget", "long_plan_words", "plan_minutes",
+           "cell_aim", "cell_ceiling", "over_ceiling", "estimate_cells", "far_size", "fit_budget", "aim_wall", "long_plan_words", "plan_minutes",
            "layer_plan", "not_closed_words", "pick", "plan_words", "read_spec", "wake_box", "wake_size",
            "wall_size", "write_spec"]

@@ -4,15 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { mintFailureMessage, revokeOutcomeMessage } from "@/app/_components/api-key-messages";
-
-type Key = {
-  id: string;
-  name: string;
-  key_prefix: string;
-  created_at: string | null;
-  last_used_at: string | null;
-  revoked_at: string | null;
-};
+import { type Key, KeyTable, SHOWN_ONCE } from "@/app/_components/api-key-table";
 
 export function ApiKeysPanel({ keys }: { keys: Key[] }) {
   const router = useRouter();
@@ -71,11 +63,12 @@ export function ApiKeysPanel({ keys }: { keys: Key[] }) {
       <form action={create} className="card" style={{ display: "grid", gap: ".7rem" }}>
         <label className="auth__field">
           <span className="label">Key name</span>
-          <input className="auth__input" name="name" placeholder="ci" type="text" />
+          <input className="auth__input" name="name" placeholder="For example: build server" type="text" />
         </label>
         <button className="btn btn--gold" disabled={busy} type="submit">
-          Mint a key
+          Create key
         </button>
+        <p className="page__sub">{SHOWN_ONCE}</p>
       </form>
 
       {minted ? (
@@ -91,49 +84,7 @@ export function ApiKeysPanel({ keys }: { keys: Key[] }) {
         </div>
       ) : null}
 
-      {keys.length === 0 ? (
-        <p className="empty">No keys yet. A key lets a script submit runs as you.</p>
-      ) : (
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Prefix</th>
-              <th>Created</th>
-              <th>Last used</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {keys.map((key) => (
-              <tr key={key.id}>
-                <td>{key.name || "—"}</td>
-                <td>
-                  <code>{key.key_prefix}</code>
-                </td>
-                <td>{key.created_at ? new Date(key.created_at).toLocaleDateString() : "—"}</td>
-                <td>
-                  {key.last_used_at ? new Date(key.last_used_at).toLocaleDateString() : "never"}
-                </td>
-                <td>
-                  {key.revoked_at ? (
-                    <span className="status status--fail">Revoked</span>
-                  ) : (
-                    <button
-                      className="btn"
-                      disabled={busy}
-                      onClick={() => revoke(key.id)}
-                      type="button"
-                    >
-                      Revoke
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      <KeyTable busy={busy} keys={keys} onRevoke={revoke} />
     </>
   );
 }

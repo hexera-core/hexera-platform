@@ -350,8 +350,8 @@ export function streamUrl(jobId, ticket, since) {
   return `${proto}://${urlBase.host}/api/v1/ws/${jobId}/stream?${qs}`;
 }
 
-/** A parked repair run's unsure defects, grouped and sampled: {status: open|offered|closed,
- *  geometry_session_id, groups, decided, open}. Throws on failure (409: nothing to review). */
+/** A parked repair run's unsure defects, grouped and sampled: {status: open|offered|closed|none,
+ *  geometry_session_id, groups, decided, open}; status none: nothing to review. Throws on failure. */
 export async function getReview(jobId) {
   const r = await apiFetch(`/api/v1/simulation/${jobId}/review`, { headers: headers() });
   if (!r.ok) throw await readError(r);

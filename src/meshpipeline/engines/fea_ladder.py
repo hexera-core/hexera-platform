@@ -182,7 +182,11 @@ def pass_facts(n: int, rc, q: Mapping, plan: Mapping, log: str = "", killed: boo
     limit = int((plan.get("limit") or {}).get("elements") or 0)
     # VALID: built, nothing fatal (no degenerate or inverted element) - the held worst element above 0
     valid = built and not q.get("fatal") and sicn is not None and float(sicn) > 0.0
-    return {"pass": n, "rc": rc, "built": built, "valid": bool(valid), "min_sicn": sicn, "cells": cells,
+    # FEAREQ-new1: the elements over a longest edge the user typed as a hard cap, and the longest built
+    over_cap = next((r for r in ((q.get("requirements") or {}).get("rows") or []) if built
+                     and r.get("field") == "max_edge" and r.get("met") is False), None)
+    extra = {"over_cap": int(over_cap.get("outside") or 0), "longest_mm": over_cap.get("worst")} if over_cap else {}
+    return {**extra,"pass": n, "rc": rc, "built": built, "valid": bool(valid), "min_sicn": sicn, "cells": cells,
             "estimate": (plan.get("estimate") or {}).get("elements"), "limit": limit,
             "under_floor": int(q.get("elements_under_floor") or 0) if built else None,
             "over": bool(built and limit and cells > limit),
@@ -326,11 +330,12 @@ def refined_better(new: Mapping, old: Mapping) -> bool:
 
 def _rank(f: Mapping) -> tuple:
     # PLAN-fea-31: a pass whose count was off what the user asked (and so was re-aimed) after any that is not
-    return (not f["valid"], bool(f.get("off_count")), bool(f["short"]), f["over"], -float(f["min_sicn"] or 0.0),
-            f["pass"])
+    # FEAREQ-new1: then the fewer elements over a longest edge the user typed as a hard cap
+    return (not f["valid"], bool(f.get("off_count")), int(f.get("over_cap") or 0), bool(f["short"]), f["over"],
+            -float(f["min_sicn"] or 0.0), f["pass"])
 
 
-_DECIDING = ("a valid mesh", "the count asked for", "every rule met", "within the limit", "the better worst element", "the earlier pass")
+_DECIDING = ("a valid mesh", "the count asked for", "no edge over the longest asked", "every rule met", "within the limit", "the better worst element", "the earlier pass")
 
 
 def best_pass(passes: list[dict]) -> tuple[int | None, str]:

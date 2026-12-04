@@ -83,8 +83,8 @@ def test_the_jacobian_is_the_gauss_point_ratio_in_the_mean_plane():
     trap = SQ.quad_measures(np.array([[0, 0, 0], [2, 0, 0], [1.5, 1, 0], [0.5, 1, 0]], dtype=float),
                             np.array([[0, 1, 2, 3]]), extra=True)
     assert trap["jacobian"][0] == pytest.approx((1.5 - 0.5 * g) / (1.5 + 0.5 * g), rel=1e-12)
-    # the corner-sine ratio the shell limits already report reads 1 for the same trapezoid: a different figure
-    assert trap["jacobian_ratio"][0] == pytest.approx(1.0)
+    # the corner-sine ratio (the quality passes' own guard, never told) reads 1 for the same trapezoid: another figure
+    assert trap["corner_sine_ratio"][0] == pytest.approx(1.0)
     # a triangle has one Jacobian
     assert SQ.tria_measures(np.array([[0, 0, 0], [3, 0, 0], [0, 1, 0]], dtype=float), np.array([[0, 1, 2]]),
                             extra=True)["jacobian"][0] == 1.0
@@ -288,32 +288,27 @@ def test_every_requirement_is_told_asked_against_delivered():
     assert aspect["outside_pct"] == 1.5 and aspect["worst"] == 8.0 and aspect["aim_status"] == "Nearly all"
     assert MR.line(aspect) == ("Aspect ratio under 4 (up to 1% of elements between 4 and 6): nearly all - 98.5% under "
                                "4, 1% between 4 and 6 (1% allowed), 0.5% (1) over 6, the worst 8.")
-    # an edge length is a target: reported with the percent outside, never a missed limit
+    # SHELL-new1: on a shell the longest edge missed is an aim not reached - told with how many and the longest
     longest = rows[2]
-    assert (longest["outside"], longest["met"], longest["worst"]) == (3, None, 80.0)
-    assert MR.line(longest) == ("Longest element edge under 15 mm (1.5 x the global size): a target - 1.5% of "
-                                "elements (3) have an edge longer than 15 mm (the longest is 80 mm).")
+    assert (longest["outside"], longest["met"], longest["worst"], longest["aim_not_reached"]) == (3, None, 80.0, True)
+    assert MR.line(longest) == ("Longest element edge under 15 mm (1.5 x the global size): aim not reached - 3 of 200 "
+                                "elements have an edge over 15 mm; the longest is 80 mm.")
     assert rows[0]["met"] is True and MR.line(rows[0]) == "Global element size 10 mm: met - elements are about 10 mm."
     assert MR.line(rows[3]) == "Warpage under 15° (up to 1% of elements between 15° and 30°): met."
     assert (rep["met"], rep["missed"]) == (8, 0) and rep["definitions"] == SR.DEFINITIONS
-    # the one line on the criteria, then the counts: never "not fully met" for an aim
-    assert rep["criteria"] == ("Meets your criteria on nearly all elements. Past what you allowed: Aspect ratio under "
-                               "4: 1 element, in 1 place.")
     said = SR.summary(rep)
-    assert said == (rep["criteria"] + " Of the 10 things you asked for: 8 met; 1 edge-length target; 1 met on nearly "
-                    "all elements.")
-    # every ask follows the counts, each with its outcome, never cut
+    assert said.endswith("Of the 10 things you asked for: 8 met; 2 aims not reached."), said
+    # every ask follows the counts, each with its outcome, never cut; an aim is never "not fully met"
     whole = MR.closing(said, rep)
     assert whole.startswith(said + " ") and all(MR.line(r) in whole for r in rows if r.get("met") is not None)
-    assert MR.line(aspect) in whole and "not fully met" not in whole
-    assert ("Longest element edge under 15 mm (1.5 x the global size): target, not met - 1.5% of elements (3) have "
-            "an edge longer than 15 mm (the longest is 80 mm).") in whole
-    # the verdict's rows: an aim is never a verdict's limit (it is told, with its status)
+    assert MR.line(aspect) in whole and MR.line(aspect).count("not fully met") == 0
+    # the verdict's rows: an aim is never a verdict's limit (it is told, with its status) - the longest edge neither
     asked = MR.asked_rows({"requirements": rep})
     assert [r["key"] for r in asked] == [f"asked_r{k}" for k in (1, 2, 4, 6, 7, 8, 9, 10)]
     assert all(r["measured"] == 0 and r["op"] == "==" and r["limit"] == 0 and r["said"] for r in asked)
     told = {r["key"]: r for r in MR.asked_rows({"requirements": rep}, told=True)}
     assert (told["asked_r5"]["status"], told["asked_r5"]["shown"]) == ("Nearly all", "0.5% past what you allowed")
+    assert (told["asked_r3"]["status"], told["asked_r3"]["shown"]) == ("Aim not reached", "1.5% of elements over")
 
 
 def test_two_elements_in_the_band_are_inside_the_one_percent_the_user_allows():
@@ -342,7 +337,7 @@ def test_what_a_shell_cannot_take_is_told_as_not_applied_never_as_met():
         "limit:non_orthogonality"]["delivered"]
     # SHMESH-87c: "no triangles" is the Quads preference - applied, told with the triangles it kept, never missed
     assert rows["quads_only"]["met"] is None and rows["quads_only"]["outside"] == 1
-    assert rows["quads_only"]["delivered"] == "mostly quads - 1 triangle (10%) where a quad would have been badly shaped"
+    assert rows["quads_only"]["delivered"] == "quads, with 1 triangle (10%) where it fits better"
     assert not any("met" == MR.line(r).split(": ")[-1].rstrip(".") for r in rows.values() if r["met"] is not True)
     # said strictly, it is judged as before
     strict = MR.check(json.dumps({"stated_unit": "none", "other": [], "sizes": [], "limits": [], "element_kind": [
@@ -352,17 +347,45 @@ def test_what_a_shell_cannot_take_is_told_as_not_applied_never_as_met():
 
 
 # ------------------------------------------------------------------ NOTE-14 (amended): a criteria list is an aim --
-def test_a_limit_said_hard_is_still_judged():
+def test_a_limit_said_hard_on_a_shell_is_still_an_aim():
+    """SHELL-new1 (3 Dec, product owner): on a shell the criteria are aims, never pass/fail - how strict the user said
+    a limit is does not make it a missed limit; it is told as an aim not reached."""
     req = criteria()
     req["strictness"] = [{"target": "aspect_ratio", "strictness": "hard", "quote": "the aspect ratio is a hard limit"}]
     MR.apply_strictness(req)
     mesh = _mesh([_rect(10, 10)] * 197 + [_rect(50, 10)] * 2 + [_rect(80, 10)])
     rep = SR.report(mesh, req)
     aspect = rep["rows"][4]
-    assert aspect["met"] is False and aspect["excess"] == 1 and not aspect["aim"]
-    assert MR.line(aspect).startswith("Aspect ratio under 4 (up to 1% of elements between 4 and 6): not fully met - ")
-    assert rep["missed"] == 1 and rep["criteria"] == ("Meets your criteria on nearly all elements. Past what you "
+    assert aspect["met"] is None and aspect["excess"] == 0 and aspect["aim"] and aspect["aim_not_reached"]
+    assert MR.line(aspect).startswith("Aspect ratio under 4 (up to 1% of elements between 4 and 6): nearly all - ")
+    # the 50 and 80 mm elements are also over the 15 mm longest edge: the cap was applied, the aim told
+    assert rep["missed"] == 0 and rep["rows"][2]["met"] is None and rep["rows"][2]["aim_not_reached"]
+    assert rep["criteria"] == ("Meets your criteria on nearly all elements. Past what you "
                                                       "allowed: Aspect ratio under 4: 1 element, in 1 place.")
+
+
+def test_a_shell_with_aims_not_reached_is_delivered_and_told_a_solid_is_judged(tmp_path, monkeypatch):
+    """SHELL-new1 both sides: the shell missing its longest edge and an aspect aim is a pass, told; the same misses
+    on a solid's report stay missed limits of its verdict; with the switch off the shell is judged as before."""
+    mesh = _mesh([_rect(10, 10)] * 197 + [_rect(50, 10)] * 2 + [_rect(80, 10)])
+    q = SD.quality_of({"elements": 200, "nodes": 220, "walls_mm": [2.0], "faces": [],
+                       "quality": {"quads": 200, "trias": 0, "invalid": 0, "within_nastran": True, "nastran_past": {},
+                                   "figures": {}}})
+    q["requirements"] = SR.report(mesh, criteria())
+    check = SD.results(tmp_path, q, {})["check"]
+    assert check["outcome"] == "pass" and not any(r["ok"] is False for r in check["rows"]), check
+    assert check["words"].startswith("Meets your criteria on nearly all elements."), check["words"]
+    assert ("Longest element edge under 15 mm (1.5 x the global size): aim not reached - 3 of 200 elements have an "
+            "edge over 15 mm; the longest is 80 mm.") in check["words"]
+    # a solid's report keeps the hard rule: the longest edge missed is a missed limit of the verdict
+    solid = MR.finish_report([{"id": "r3", "field": "max_edge", "asked": "longest edge under 15 mm", "met": False,
+                               "outside": 3, "delivered": "3 of 200 elements have an edge over 15 mm"}], 200, "")
+    assert solid["missed"] == 1 and [r["measured"] for r in MR.asked_rows({"requirements": solid})] == [3]
+    # the one switch: off, the shell's misses are judged again
+    monkeypatch.setattr(SR, "ASKS_ARE_AIMS", False)
+    q["requirements"] = SR.report(mesh, criteria())
+    assert q["requirements"]["missed"] == 1
+    assert SD.results(tmp_path, q, {})["check"]["outcome"] == "concerns"
 
 
 def test_a_line_missed_on_many_elements_is_told_as_most_or_aimed_at_never_failed():
@@ -502,7 +525,9 @@ def test_the_global_size_sets_the_shells_size_field(tmp_path, plate):
     assert coarse["elements"] < rules["elements"] < fine["elements"]
     for rec, size in ((fine, 4.0), (coarse, 20.0)):
         row = rec["requirements"]["rows"][0]
-        assert row["field"] == "global" and row["met"] is True and 0.7 * size <= row["measured"] <= 1.3 * size
+        # FEAREQ-new2: met only within the band (10%) on the flats - the 20 mm plate builds about 16.8 mm, told so
+        assert row["field"] == "global" and 0.7 * size <= row["measured"] <= 1.3 * size
+        assert row["met"] is MR.global_met(size, row["measured"])
         assert rec["sizing"]["global_mm"] == size
     # coarser than our accuracy rules: delivered, and said (never refused)
     assert "coarser than our accuracy rules" in coarse["requirements"]["rows"][0]["delivered"]
@@ -617,12 +642,16 @@ def test_a_mixed_run_applies_the_notes_to_its_shell_and_its_solid(tmp_path, monk
     for f in mixed_run.FILES:
         assert (ws / f).stat().st_size > 0, f
     rows = rec["requirements"]["rows"]
-    assert len(rows) == 10 and rows[0]["field"] == "global" and rows[0]["met"] is True
-    assert 0.7 * 6.0 <= rows[0]["measured"] <= 1.3 * 6.0
+    assert len(rows) == 10 and rows[0]["field"] == "global"
+    # FEAREQ-new2: met only within the band (10%) on the flats; the boss plate's flats build about 0.9 times the size
+    assert 0.7 * 6.0 <= rows[0]["measured"] <= 1.3 * 6.0 and rows[0]["met"] is MR.global_met(6.0, rows[0]["measured"])
     assert rec["counts"]["links"] > 0 and rec["counts"]["shell_elements"] != base["counts"]["shell_elements"]
-    # the solid region was planned at the size asked for, too
+    # the solid region was planned at the size asked for, too - held under the longest edge asked (1.5 x 6 = 9 mm,
+    # FEAREQ-new1), which wins over the 6 mm and is said
+    from meshpipeline.engines import fea_requirements as FR
     plan = json.loads((ws / mixed_run.FOLDER / "solid" / "fea_plan.json").read_text())
-    assert plan["base_size_m"] == pytest.approx(0.006) and plan["user_sizes"]["Part_1"]["whole"] is True
+    assert plan["base_size_m"] == pytest.approx(min(0.006 * FR.SET_PER_BUILT, 0.009 / FR.CAP_RATIO), rel=1e-5)
+    assert plan["user_sizes"]["Part_1"]["whole"] is True
 
 
 def test_a_mesh_past_a_limit_is_set_against_435s_steps_and_the_record_tells_both(tmp_path, plate, monkeypatch):

@@ -2281,7 +2281,7 @@ def _mesh(workspace) -> int:
                     through_wall=(rules.get("through_wall") or {}).get("min") if rules else None,
                     places=plan.get("part_sizes") if isinstance(plan.get("part_sizes"), dict) else None,
                     face_tags=face_tags if asm else None,
-                    finer=plan.get("finer") if isinstance(plan.get("finer"), list) else None)
+                    finer=plan.get("finer") if isinstance(plan.get("finer"), list) else None, plan=plan)
                 if mmg.get("targets"):
                     from meshpipeline.engines import fea_mmg as _mmg_told
                     asked_report = _mmg_told.tell(asked_report, mmg)
@@ -2361,6 +2361,8 @@ def _mesh(workspace) -> int:
             # THE PLAN'S RULES AS MET (engines/fea_checks.py): the gate reads the through-wall
             # count in place of the flow floor (engines/gmsh/gates.py)
             "fea": {"plan": True, "limit": (plan.get("limit") or {}).get("elements"),
+                    # NOTE-new5: the element size the result shows, the same number the global-size row is judged on
+                    **_typical_record(solid, plan, face_tags if asm else None),
                     "estimate": (plan.get("estimate") or {}).get("elements"),
                     # PLAN-fea-8: what a plan coarsened to fit leaves short
                     **({"coarsened": plan["coarsened"],
@@ -2387,3 +2389,18 @@ def _mesh(workspace) -> int:
 
 __all__ = ["DEFAULT_ALGORITHM_3D", "HXT_RULE", "BAD_FACES", "face_names_of", "ALGORITHMS_3D", "BAD_SURFACES", "MESH_ADAPT", "bad_surfaces", "mesh", "size_fields", "surface_mesh",
            "surfaces_named"]
+
+
+def _typical_record(solid, plan: dict | None = None, face_tags: dict | None = None) -> dict:
+    """NOTE-new5: engines/fea_requirements.typical_size on the delivered solid mesh, away from the plan's refined zones
+    as the global-size row reads it (FEAREQ-new2): {"typical_size_mm", "typical_size_away"}; {} when it cannot be
+    read."""
+    if solid is None:
+        return {}
+    try:
+        from meshpipeline.engines.fea_requirements import _measures, _typical
+
+        got, away = _typical(solid, _measures(solid), plan, face_tags, 1000.0)
+    except Exception:  # noqa: BLE001 - a figure for the result line, never a reason to fail
+        return {}
+    return {"typical_size_mm": float(f"{got:.4g}"), "typical_size_away": bool(away)} if got else {}

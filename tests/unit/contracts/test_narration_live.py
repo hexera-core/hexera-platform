@@ -66,13 +66,15 @@ def test_a_cfd_plan_says_what_it_decided_in_plain_words():
     assert not any(N.leaks(line) for line in ext + inner)
 
 
-def test_the_review_line_names_the_criteria_never_the_reviewers_prose():
+def test_the_review_line_counts_the_points_never_a_key_a_failure_title_or_a_promised_pass():
+    # dev-areen tee, 3 Dec: "The review asked for one more pass, to fix: near wall layers generated." - a key as words,
+    # and a pass that never ran; the criterion's concern is its failure title, which a milder finding contradicts
     assert N.review_line(passed=True) == "The review checked the mesh against your brief, and it passes."
     line = N.review_line(passed=False, failed_axes=("boundary_layers", "wall_resolution"),
                          rebuild_axes=("boundary_layers",))
-    assert line == "The review asked for one more pass, to fix: boundary layers."
+    assert line == "The review found one point to fix."
     many = N.review_line(passed=False, failed_axes=("a_b", "c_d", "e_f", "g_h", "i_j"))
-    assert many.endswith("and 1 more.") and not N.leaks(many)
+    assert many == "The review noted 5 points; the result lists them." and not N.leaks(many)
     assert N.pass_words(2, 6) == "Pass 2 of up to 6"
 
 
@@ -118,3 +120,15 @@ def test_with_no_estimate_the_count_keeps_its_noun_and_claims_nothing():
         await asyncio.sleep(0.05)
     asyncio.run(go())
     assert [(s["n"], s["of"], s["unit"]) for s in rec.said] == [(185_067, None, "elements")]
+
+
+def test_the_built_count_is_said_in_the_routes_own_word():
+    # dev-areen job 735f7acb (4 Dec): a shell mesh was said "Mesh built: 1,344 cells." while its review said shell
+    # elements - the count now travels with its word
+    from meshpipeline.events import meshed
+    assert N.count_noun({"cells": 1344, "min_sicn": 0.4, "fea": {"shell": True}}) == "shell elements"
+    assert N.count_noun({"cells": 90000, "min_sicn": 0.3, "fea": {}}) == "elements"
+    assert N.count_noun({"cells": 2_100_000, "max_non_ortho": 61.0}) == "cells"
+    assert N.count_noun(None) == "cells"
+    assert meshed("executor", 1344, "shell elements").data == {"cells": 1344, "unit": "shell elements"}
+    assert meshed("builder", 3488033).data == {"cells": 3488033}
