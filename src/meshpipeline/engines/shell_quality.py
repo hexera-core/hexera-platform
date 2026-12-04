@@ -10,7 +10,13 @@
 
 * corner Jacobian: at each corner, the cross product of its two edges, along the element's mean normal,
   over the two edge lengths (1 for a right angle, 0 for a straight one, negative when folded). VALID: every
-  corner positive. The Jacobian RATIO is the smallest corner value over the largest (1 for a parallelogram).
+  corner positive.
+* Jacobian (THE one the user is told, its limit and their own limit alike: JACOBIAN): the smallest over the
+  largest determinant of the Jacobian at the 2 x 2 Gauss points, in the element's mean plane (1 for a
+  parallelogram; a 3-node triangle has one Jacobian, so 1). HyperMesh's Jacobian, evaluated at the Gauss points.
+* corner sine ratio (CORNER_GUARD, never told): the smallest corner Jacobian over the largest (1 for a
+  parallelogram, a symmetric trapezoid too). Only the extra quality passes read it, as the line they steer by
+  while the user set no limit, so their meshes stay as they were.
 * aspect ratio: longest edge over shortest.
 * warp (degrees): the larger of the angles between the normals of the two triangles each diagonal cuts the
   quad into (0 for a flat quad).
@@ -53,8 +59,17 @@ LIMITS = (
     ("max_angle_quad", "<=", 135.0, "industry target (GEOMCHECK Q4_IAMAX 150)"),
     ("min_angle_tria", ">=", 20.0, "industry target"),
     ("max_angle_tria", "<=", 120.0, "industry target (GEOMCHECK T3_IAMAX 160)"),
-    ("jacobian_ratio", ">=", 0.6, "industry target"),
+    ("jacobian", ">=", 0.6, "industry target (HyperMesh's Jacobian, at the 2 x 2 Gauss points)"),
 )
+#: THE ONE SHELL JACOBIAN (VER-new1): the figure LIMITS holds, the verdict row, the result panel and the user's own
+#: Jacobian limit all read - the smallest over the largest determinant at the 2 x 2 Gauss points. Before, the verdict
+#: and the panel read the corner sine ratio while a typed limit read this one: on 92 lab shells (442,795 quads) the
+#: two put 9,841 quads on opposite sides of 0.6 (1,305 under it by the sine ratio, 9,946 by the Gauss points)
+JACOBIAN = "jacobian"
+#: THE EXTRA QUALITY PASSES' OWN GUARD (engines/gmsh/shell_quality_passes, never told): while the user set no limit,
+#: the passes steer by the corner sine ratio held at 0.6, as they always did (steered by the Gauss Jacobian they would
+#: work on other elements and change meshes nobody asked to change). (figure of quad_measures, op, limit)
+CORNER_GUARD = ("corner_sine_ratio", ">=", 0.6)
 #: the triangle share a quad-dominant mesh should keep under (a note past it)
 TRIA_SHARE = 0.05
 def lay_on(project, nodes: np.ndarray, pts: np.ndarray, here: np.ndarray) -> np.ndarray:
@@ -2640,10 +2655,24 @@ def _angles(p: np.ndarray) -> np.ndarray:
 _GAUSS = 1.0 / math.sqrt(3.0)
 
 
+def gauss_jacobian(p: np.ndarray, n: np.ndarray) -> np.ndarray:
+    """(m,) THE shell Jacobian (JACOBIAN) of quads p (m, 4, 3) with mean normals n (m, 3): the smallest over the
+    largest determinant of the Jacobian at the 2 x 2 Gauss points, in the element's mean plane."""
+    dets = []
+    for xi in (-_GAUSS, _GAUSS):
+        for eta in (-_GAUSS, _GAUSS):
+            d_xi = 0.25 * ((1 - eta) * (p[:, 1] - p[:, 0]) + (1 + eta) * (p[:, 2] - p[:, 3]))
+            d_eta = 0.25 * ((1 - xi) * (p[:, 3] - p[:, 0]) + (1 + xi) * (p[:, 2] - p[:, 1]))
+            dets.append(np.einsum("mi,mi->m", _cross(d_xi, d_eta), n))
+    det = np.stack(dets, axis=1)
+    dmax = det.max(axis=1)
+    return det.min(axis=1) / np.where(dmax > 0, dmax, 1.0)
+
+
 def quad_measures(xyz: np.ndarray, quads: np.ndarray, *, extra: bool = False) -> dict[str, np.ndarray]:
-    """The quads' figures. `extra` adds the figures only a user's limits read (engines/shell_requirements):
-    "jacobian" (the smallest over the largest determinant of the Jacobian at the 2 x 2 Gauss points, in the
-    element's mean plane), "min_edge" and "max_edge" (mm), and "skew_pre" (90 minus skew_deg: 0 is ideal)."""
+    """The quads' figures. `extra` adds "jacobian" (THE shell Jacobian, gauss_jacobian: the verdict's and the user's
+    limits read it), "min_edge" and "max_edge" (mm), and "skew_pre" (90 minus skew_deg: 0 is ideal).
+    "corner_sine_ratio" is the passes' guard alone (CORNER_GUARD)."""
     p = xyz[quads]                                         # (m, 4, 3)
     n = _unit(_cross(p[:, 2] - p[:, 0], p[:, 3] - p[:, 1]))
     e_next = p[:, [1, 2, 3, 0]] - p
@@ -2671,21 +2700,13 @@ def quad_measures(xyz: np.ndarray, quads: np.ndarray, *, extra: bool = False) ->
     taper = np.max(np.abs(corner - mean[:, None]), axis=1) / np.maximum(mean, 1e-300)
     angles = _angles(p)
     jmax = jac.max(axis=1)
-    out = {"min_jacobian": jac.min(axis=1), "jacobian_ratio": jac.min(axis=1) / np.where(jmax > 0, jmax, 1.0),
+    out = {"min_jacobian": jac.min(axis=1), "corner_sine_ratio": jac.min(axis=1) / np.where(jmax > 0, jmax, 1.0),
            "aspect": lengths.max(axis=1) / np.maximum(lengths.min(axis=1), 1e-300), "warp_deg": warp,
            "warp_coef": warp_coef,
            "skew_deg": ang, "taper": taper, "min_angle_quad": angles.min(axis=1),
            "max_angle_quad": angles.max(axis=1)}
     if extra:
-        dets = []
-        for xi in (-_GAUSS, _GAUSS):
-            for eta in (-_GAUSS, _GAUSS):
-                d_xi = 0.25 * ((1 - eta) * (p[:, 1] - p[:, 0]) + (1 + eta) * (p[:, 2] - p[:, 3]))
-                d_eta = 0.25 * ((1 - xi) * (p[:, 3] - p[:, 0]) + (1 + xi) * (p[:, 2] - p[:, 1]))
-                dets.append(np.einsum("mi,mi->m", _cross(d_xi, d_eta), n))
-        det = np.stack(dets, axis=1)
-        dmax = det.max(axis=1)
-        out.update(jacobian=det.min(axis=1) / np.where(dmax > 0, dmax, 1.0), min_edge=lengths.min(axis=1),
+        out.update(jacobian=gauss_jacobian(p, n), min_edge=lengths.min(axis=1),
                    max_edge=lengths.max(axis=1), skew_pre=90.0 - ang)
     return out
 
@@ -2723,8 +2744,9 @@ def _stat(v: np.ndarray, worst: str) -> dict:
 
 def measure(mesh: ShellMesh, *, aims: bool = False) -> dict:
     """The figures, their worst and median, how many elements are past each limit, validity and the notes. `aims`: the
-    user gave quality aims (SHMESH-87c) - the share of triangles is whatever meets them best, so no note on it."""
-    q = quad_measures(mesh.xyz, mesh.quads) if len(mesh.quads) else {}
+    user gave quality aims (SHMESH-87c) - the share of triangles is whatever meets them best, so no note on it.
+    The Jacobian (JACOBIAN) is the quads' (a 3-node triangle's is always 1), as the result panel maps it."""
+    q = quad_measures(mesh.xyz, mesh.quads, extra=True) if len(mesh.quads) else {}
     t = tria_measures(mesh.xyz, mesh.trias) if len(mesh.trias) else {}
     n = mesh.n_elements
     folded = np.concatenate([q.get("min_jacobian", np.ones(0)) <= 0, t.get("min_jacobian", np.ones(0)) <= 0])
@@ -2773,6 +2795,17 @@ def measure(mesh: ShellMesh, *, aims: bool = False) -> dict:
                                        ("with no area", out["zero_area"])) if v]
         out["notes"].insert(0, f"{bad} elements are not valid ({'; '.join(why)}): the mesh is not valid.")
     return out
+
+
+def guard_figures(mesh: ShellMesh) -> dict:
+    """CORNER_GUARD on the mesh's quads, in measure's own form ({figure: {"worst", "median", "past"}}; {} with no
+    quad): what the extra quality passes steer by. Never part of the record or of anything told."""
+    key, op, limit = CORNER_GUARD
+    if not len(mesh.quads):
+        return {}
+    v = quad_measures(mesh.xyz, mesh.quads)[key]
+    worst = "min" if op == ">=" else "max"
+    return {key: {**_stat(v, worst), "past": int((v < limit).sum() if op == ">=" else (v > limit).sum())}}
 
 
 #: SHMESH-81: the validity counts elements written twice and elements with no area (as the deck reader does)
@@ -2887,7 +2920,7 @@ def per_face(mesh: ShellMesh, low_mm: float | None = None, high_mm: float | None
              aims: tuple = ()) -> dict[str, dict[str, int]]:
     """SHMESH-51o12: per mid-face, its triangles and its elements past each limit (LIMITS) - only the faces with any,
     so a run's record says where its triangles and past elements sit."""
-    q = quad_measures(mesh.xyz, mesh.quads) if len(mesh.quads) else {}
+    q = quad_measures(mesh.xyz, mesh.quads, extra=True) if len(mesh.quads) else {}
     t = tria_measures(mesh.xyz, mesh.trias) if len(mesh.trias) else {}
     nq = len(mesh.quads)
     mids = np.asarray([str(m) for m in mesh.mid], dtype=object)

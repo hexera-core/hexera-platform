@@ -255,7 +255,8 @@ _SHELL: tuple[tuple[Any, ...], ...] = (
      "min_angle", ">="),
     ("max_angle", "largest corner angle", "°", "max_angle_quad", "max_angle_tria", "max_angle", False, None, None,
      "max_angle", "<="),
-    ("jacobian", "Jacobian", "", "jacobian_ratio", None, "jacobian_ratio", True, 1.0, None, "jacobian", ">="),
+    # (the one shell Jacobian, shell_quality.JACOBIAN: the verdict's figure and the user's own limit's alike)
+    ("jacobian", "Jacobian", "", "jacobian", None, "jacobian", True, 1.0, None, "jacobian", ">="),
     ("taper", "taper", "", "taper", None, "taper", False, None, 0.0, "taper", "<="),
 )
 
@@ -283,7 +284,7 @@ def shell_fields(points, patches: Sequence[tuple[str, Sequence]], quality: Mappi
     trias = np.asarray([p for p in polys if len(p) == 3], dtype=np.int64).reshape(-1, 3)
     asks = {spec[0]: user_limit(q, spec[9], spec[10]) for spec in _SHELL}
     extra = any(asks.values())
-    qm = quad_measures(P, quads, extra=extra) if len(quads) else {}
+    qm = quad_measures(P, quads, extra=True) if len(quads) else {}     # (the Jacobian is an extra figure)
     tm = tria_measures(P, trias, extra=extra) if len(trias) else {}
     n = len(polys)
     metrics: dict[str, dict] = {}

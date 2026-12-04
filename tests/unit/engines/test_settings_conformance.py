@@ -440,6 +440,18 @@ def test_result_says_the_element_and_the_size_the_verdict_uses(tmp_path):
     assert row["measured"] == flat, (row, flat)
 
 
+# ---------------------------------------------------------------- a typed Jacobian is the verdict's Jacobian (VER-new1) ----
+def test_a_typed_jacobian_is_judged_by_the_verdicts_own_figure():
+    from meshpipeline.engines import shell_quality as SQ
+    from meshpipeline.engines import shell_requirements as SR
+
+    case = T.BY_ID["shell.jacobian"]
+    req, _dropped, _na = MR.check(case.arguments(), _notes(case.words), T.READER_ROUTE[case.route])
+    lim = next(x for x in req["limits"] if x["measure"] == "jacobian")
+    assert SR.figures_of(lim) == {"quad": SQ.JACOBIAN}
+    assert SQ.JACOBIAN in {k for k, *_ in SQ.LIMITS}
+
+
 def SR_report_global(mesh, asked_mm: float) -> dict:  # noqa: N802 - reads as the shell report's global row
     from meshpipeline.engines import shell_requirements as SR
 

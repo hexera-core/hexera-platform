@@ -17,6 +17,11 @@ from meshpipeline.engines.gmsh import shell_quality_passes as QP
 from meshpipeline.engines.shell_mesh import ShellMesh
 
 
+def _guard(m: ShellMesh) -> float:
+    """The worst of the passes' own guard (shell_quality.CORNER_GUARD) on mesh m."""
+    return SQ.guard_figures(m)["corner_sine_ratio"]["worst"]
+
+
 def _grid(n: int = 4, h: float = 10.0, push: tuple[float, float] = (0.0, 0.0)) -> ShellMesh:
     """An n x n plate of h mm quads on z = 0, its node (1, 1) pushed by `push` mm."""
     xs = np.arange(n + 1) * h
@@ -60,11 +65,11 @@ def test_the_rule_is_cited_by_its_id():
 
 def test_a_jacobian_past_our_target_is_improved_by_moving_free_nodes_only():
     mesh = _grid(push=(4.0, 3.0))
-    before = SQ.measure(mesh)["figures"]["jacobian_ratio"]["worst"]
+    before = _guard(mesh)
     assert before < 0.6
     got, applied, rec = QP.run(mesh, _applied(mesh), None, deadline=None)
     assert rec is not None and rec["kept"] >= 1
-    after = SQ.measure(got)["figures"]["jacobian_ratio"]["worst"]
+    after = _guard(got)
     assert after > before
     # every node on the plate's edge stays on it, its corners where they stood; the elements are the same elements
     edge_x = np.flatnonzero(mesh.xyz[:, 0] % 40 == 0)
@@ -76,10 +81,18 @@ def test_a_jacobian_past_our_target_is_improved_by_moving_free_nodes_only():
     assert np.array_equal(got.quads, mesh.quads) and len(got.trias) == 0
     assert np.allclose(got.xyz[:, 2], 0.0)
     # the record and the one line say it, and the plan carries the mesh's own figures
-    line = next(x for x in rec["lines"] if x["id"] == "jacobian_ratio")
-    assert line["improved"] and line["before"] == pytest.approx(before) and line["after"] == pytest.approx(after)
+    # (VER-new1: the passes steer by their guard, the corner sine ratio; the line is told by the one Jacobian the
+    # verdict reports, before and after)
+    told_before = SQ.measure(mesh)["figures"]["jacobian"]["worst"]
+    told_after = SQ.measure(got)["figures"]["jacobian"]["worst"]
+    assert told_after > told_before
+    line = next(x for x in rec["lines"] if x["id"] == "jacobian")
+    assert line["improved"] and line["before"] == pytest.approx(told_before)
+    assert line["after"] == pytest.approx(told_after)
     assert rec["words"].startswith("Improved ") and "the worst element shape (Jacobian) from " in rec["words"]
-    assert applied["quality"]["figures"]["jacobian_ratio"]["worst"] == pytest.approx(after)
+    assert f"from {told_before:.3g}" in rec["words"] or f"from {told_before:.4g}" in rec["words"]
+    assert applied["quality"]["figures"]["jacobian"]["worst"] == pytest.approx(told_after)
+    assert "corner_sine_ratio" not in applied["quality"]["figures"]
     assert SQ.measure(got)["valid"]
 
 
@@ -436,12 +449,12 @@ def test_one_bad_patch_is_set_aside_and_the_good_patches_of_its_pass_kept(monkey
         return st
 
     monkeypatch.setattr(QP, "_measure", measure)
-    before = SQ.measure(mesh)["figures"]["jacobian_ratio"]["worst"]
+    before = _guard(mesh)
     got, _a, rec = QP.run(mesh, _applied(mesh), None, deadline=None)
     assert rec["kept"] >= 1 and rec["set_aside"] >= 1
     assert np.array_equal(got.xyz[bad], xyz0[bad])
     assert not np.array_equal(got.xyz[good], xyz0[good])
-    assert SQ.measure(got)["figures"]["jacobian_ratio"]["worst"] > before
+    assert _guard(got) > before
     assert np.array_equal(got.quads, mesh.quads) and SQ.measure(got)["valid"]
 
 
@@ -538,10 +551,10 @@ def test_a_node_no_usual_step_helps_is_tried_at_finer_steps(monkeypatch):
     monkeypatch.setattr(QP, "STEPS", (5.0,))           # (every usual step folds an element round it)
     monkeypatch.setattr(QP, "PASS_MAX", 20)
     mesh = _edge_pushed()
-    before = SQ.measure(mesh)["figures"]["jacobian_ratio"]["worst"]
+    before = _guard(mesh)
     got, _applied2, rec = QP.run(mesh, _applied(mesh), None, deadline=None)
     assert rec is not None and rec["kept"] >= 1
-    assert SQ.measure(got)["figures"]["jacobian_ratio"]["worst"] > before
+    assert _guard(got) > before
     held = np.flatnonzero(mesh.held)
     assert np.array_equal(got.xyz[held], mesh.xyz[held])
     assert np.array_equal(got.xyz[[0, 4, 20, 24]], mesh.xyz[[0, 4, 20, 24]])
@@ -553,10 +566,10 @@ def test_two_neighbouring_nodes_move_together_where_no_single_node_can(monkeypat
     monkeypatch.setattr(QP, "FINE_STEPS", (5.0,), raising=False)
     monkeypatch.setattr(QP, "PASS_MAX", 20)
     mesh = _edge_pushed()
-    before = SQ.measure(mesh)["figures"]["jacobian_ratio"]["worst"]
+    before = _guard(mesh)
     got, _applied2, rec = QP.run(mesh, _applied(mesh), None, deadline=None)
     assert rec is not None and rec["kept"] >= 1 and rec["paired"] >= 1
-    assert SQ.measure(got)["figures"]["jacobian_ratio"]["worst"] > before
+    assert _guard(got) > before
     held = np.flatnonzero(mesh.held)
     assert np.array_equal(got.xyz[held], mesh.xyz[held])
     assert np.array_equal(got.xyz[[0, 4, 20, 24]], mesh.xyz[[0, 4, 20, 24]])

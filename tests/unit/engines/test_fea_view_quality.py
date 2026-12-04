@@ -99,7 +99,7 @@ TRIA = [[4, 6, 5]]
 def test_a_shell_element_carries_its_own_figures_and_the_warped_quad_is_the_reddest():
     sq = {"past_limits": {"warp_deg": 1, "aspect": 0}}
     f = FV.shell_fields(SHELL_P, [("Face_1", QUADS), ("Face_2", TRIA)], {"shell_quality": sq})
-    qm = quad_measures(SHELL_P, np.array(QUADS))
+    qm = quad_measures(SHELL_P, np.array(QUADS), extra=True)
     tm = tria_measures(SHELL_P, np.array(TRIA))
     warp = _f32(f["patches"]["Face_1"]["warp_b64"])
     np.testing.assert_allclose(warp, qm["warp_deg"], rtol=1e-5, atol=1e-6)
@@ -107,7 +107,8 @@ def test_a_shell_element_carries_its_own_figures_and_the_warped_quad_is_the_redd
     # a triangle has no warp: no figure, left calm
     assert np.isnan(_f32(f["patches"]["Face_2"]["warp_b64"])).all()
     np.testing.assert_allclose(_f32(f["patches"]["Face_2"]["aspect_ratio_b64"]), tm["aspect"], rtol=1e-5)
-    np.testing.assert_allclose(_f32(f["patches"]["Face_1"]["jacobian_b64"]), qm["jacobian_ratio"], rtol=1e-5)
+    # the map's Jacobian is the verdict's one (shell_quality.JACOBIAN: the 2 x 2 Gauss points)
+    np.testing.assert_allclose(_f32(f["patches"]["Face_1"]["jacobian_b64"]), qm["jacobian"], rtol=1e-5)
     md = f["metrics"]
     assert set(md) == {"aspect_ratio", "warp", "skew", "min_angle", "max_angle", "jacobian", "taper"}
     assert md["warp"]["n_over"] == 1 and md["aspect_ratio"]["n_over"] == 0
