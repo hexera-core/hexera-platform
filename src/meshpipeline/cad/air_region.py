@@ -57,6 +57,11 @@ HULL_TOL = 2e-3
 TOUCH_TOL = 2e-4
 #: a touch spans at least this share of the body's own width along both directions of the plane
 TOUCH_SPAN = 0.2
+#: the room between the body and the enclosure on its nearest open side, over the body's size: under CLEAR_MIN the
+#: outer faces are walls round the part (a duct, a casing), not a far field; at CLEAR_SURE or more (with RATIO_SURE)
+#: the reading is sure, between it is asked (far fields are several body lengths each way)
+CLEAR_MIN = 0.25
+CLEAR_SURE = 1.0
 #: the confidence of a sure reading and of one that is asked
 SURE = 0.9
 ASK = 0.6
@@ -87,6 +92,8 @@ class AirRegion:
     question: str = ""                 # set when the reading is asked, not proposed
     ratio: float = 0.0
     fill: float | None = None
+    #: the room round the body on its nearest open side, over its size (None: not measured)
+    clearance: float | None = None
     body_faces: list[int] = field(default_factory=list)
     sheets: list[Sheet] = field(default_factory=list)
     body_min: tuple[float, float, float] = (0.0, 0.0, 0.0)
@@ -111,6 +118,7 @@ class AirRegion:
         return {"rule": RULE, "found": self.found, "confidence": round(self.confidence, 2), "kind": self.kind,
                 "reason": self.reason, "question": self.question, "ratio": round(self.ratio, 2),
                 "fill": None if self.fill is None else round(self.fill, 4),
+                "clearance": None if self.clearance is None else round(self.clearance, 3),
                 "body_faces": len(self.body_faces), "body_min_mm": mm(self.body_min), "body_max_mm": mm(self.body_max),
                 "body_size_mm": mm(self.body_size), "enclosure_size_mm": mm(self.enclosure_size),
                 "sheets": [{"face": s.face, "kind": s.kind, "role": s.role,
@@ -346,8 +354,14 @@ def _read(shape, *, up_axis: int) -> AirRegion:
             for s in out.sheets:
                 if s.role == "far":
                     s.role = "reference"
+    clear = _clearance(out, bdiag)
+    out.clearance = clear
+    if clear is not None and clear < CLEAR_MIN:
+        out.reason = (f"the part comes within {clear:.0%} of its own size of the outer faces on one side: they are "
+                      "walls round it (a duct, a casing), not a far field")
+        return out
     out.found = True
-    out.confidence = SURE if out.ratio >= RATIO_SURE else ASK
+    out.confidence = SURE if out.ratio >= RATIO_SURE and (clear is None or clear >= CLEAR_SURE) else ASK
     big = max(out.enclosure_size)
     small = max(out.body_size)
     if out.kind.startswith("solid"):
@@ -363,6 +377,29 @@ def _read(shape, *, up_axis: int) -> AirRegion:
         out.confidence = min(out.confidence, ASK)
         out.question = ("This file looks like the air around a part, not the part itself: is that right?")
     return out
+
+
+def _clearance(out: AirRegion, bdiag: float) -> float | None:
+    """AIR-tmp1: the smallest room between the body's box and the enclosure's, over the body's own size, on every side
+    but those a symmetry plane or the ground lies on (the body sits there). None for sheets that close nothing (they
+    are no far field) or when every side is such a plane."""
+    if out.kind == "sheets_open" or bdiag <= 0:
+        return None
+    lo, hi = np.asarray(out.all_min), np.asarray(out.all_max)
+    blo, bhi = np.asarray(out.body_min), np.asarray(out.body_max)
+    laid = []
+    for s in out.roles("symmetry") + out.roles("ground"):
+        if s.normal is None:
+            continue
+        ax = int(np.argmax(np.abs(s.normal)))
+        # the normal points at the body: + along the axis is the plane on the low side
+        laid.append((ax, 0 if s.normal[ax] > 0 else 1))
+    gaps = []
+    for ax in range(3):
+        for side, gap in ((0, blo[ax] - lo[ax]), (1, hi[ax] - bhi[ax])):
+            if (ax, side) not in laid:
+                gaps.append(float(gap) / bdiag)
+    return min(gaps) if gaps else None
 
 
 def _shape_word(out: AirRegion) -> str:

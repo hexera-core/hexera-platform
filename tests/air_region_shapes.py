@@ -208,6 +208,9 @@ def _negatives(s=1.0) -> dict:
             plate = _cut(plate, _cyl(((25 + 50 * i) * s, (25 + 50 * j) * s, -1 * s), (0, 0, 1), 10 * s, 12 * s))
     out["perforated_block"] = plate
     out["plain_sphere"] = _sphere((0, 0, 0), 100 * s)
+    # the fluid in a square duct round a ball that nearly fills it: the duct is a wall, not a far field
+    out["duct_round_a_ball"] = _cut(_box(-1000 * s, -150 * s, -150 * s, 1000 * s, 150 * s, 150 * s),
+                                    _sphere((0, 0, 0), 120 * s))
     out["solid_block_small_void"] = _cut(_box(0, 0, 0, 100 * s, 100 * s, 100 * s), _sphere((50 * s, 50 * s, 50 * s),
                                                                                              10 * s))
     return out
