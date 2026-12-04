@@ -200,6 +200,36 @@ def test_the_token_names_the_map_in_force_only_while_it_loads(store, monkeypatch
     assert face_pick.snapshot(SID)[2] == ""
 
 
+def test_a_token_loads_only_its_own_map(store, monkeypatch, tmp_path):
+    # the check kept a new map (the object is one per session) but has not recorded its token: read under the old
+    # token, it is no map at all - never the new numbering under the old token - and the new token loads it
+    import json
+    facts = _checked(store, monkeypatch, _plate_step(tmp_path))
+    old = facts[face_pick.FACT_KEY]["token"]
+    face_pick._cache.clear()
+    record = store.objects[gc.check_object_key(SID, "scout.json")]
+    newer = face_pick.keep(SID, face_pick._load(SID, old))                 # a new map, its token not yet recorded
+    face_pick._cache.clear()
+    assert face_pick.snapshot(SID) == (None, 1.0, "")                       # the record still names the old token
+    assert face_pick.face_by_id(SID, "Face_1") is None                     # no map: the client is told so (404)
+    stored = json.loads(record)
+    stored["facts"][face_pick.FACT_KEY] = newer
+    store.objects[gc.check_object_key(SID, "scout.json")] = json.dumps(stored).encode()
+    assert face_pick.snapshot(SID)[2] == newer["token"] != old
+
+
+def test_a_map_kept_before_the_seal_still_loads(store, monkeypatch, tmp_path):
+    from meshpipeline.cad import face_map as FM
+    facts = _checked(store, monkeypatch, _plate_step(tmp_path))
+    key = gc.check_object_key(SID, "faces.npz")
+    token = facts[face_pick.FACT_KEY]["token"]
+    store.objects[key] = store.objects[key][len(face_pick._SEALED) + 32:]   # as written before: the map alone
+    face_pick._cache.clear()
+    fm = face_pick._load(SID, token)
+    assert fm is not None and len(fm.names) == facts[face_pick.FACT_KEY]["faces"]
+    assert FM.to_bytes(fm)
+
+
 def test_a_part_that_cannot_be_read_keeps_no_map_and_never_fails(store, monkeypatch, tmp_path):
     bad = tmp_path / "bad.step"
     bad.write_text("not a step file")

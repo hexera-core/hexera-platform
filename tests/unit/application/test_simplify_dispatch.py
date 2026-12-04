@@ -88,10 +88,12 @@ def test_the_run_takes_the_dispatched_choice_not_the_sessions_current_one():
     at = body.index("if req.simplify is not None:")
     assert body.index('initial_state["simplify_requested"] = bool(req.simplify["requested"])') > at
     assert body.index("confirmed_simplify_choice", at) > body.index("else:", at)
-    # ...and not at all on a worker with simplification off: that run simplifies nothing whatever was ticked
-    off = body.index("elif not _simplify_on() or not fea_review.is_fea(req.purpose):", at)   # nor a flow run's
+    # ...and not at all on a flow or thermal run. A worker with simplification off DOES read it: its tick declines as
+    # `off` and the card says so, as a dispatch carrying the tick does - never a ticked run with a silent card
+    off = body.index("elif not fea_review.is_fea(req.purpose):", at)
     assert off < body.index("confirmed_simplify_choice", at)
-    assert 'initial_state["simplify_requested"], initial_state["simplify_faces"] = False, {}' in body[off:off + 600]
+    assert 'initial_state["simplify_requested"], initial_state["simplify_faces"] = False, {}' in body[off:off + 700]
+    assert "elif not _simplify_on()" not in body
 
 
 def test_the_worker_switch_is_read_when_the_run_starts(monkeypatch):

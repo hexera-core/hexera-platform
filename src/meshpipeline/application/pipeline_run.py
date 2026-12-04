@@ -983,10 +983,11 @@ async def _run_async(req: JobRequest) -> dict:
         if req.simplify is not None:
             initial_state["simplify_requested"] = bool(req.simplify["requested"])
             initial_state["simplify_faces"] = dict(req.simplify["faces"])
-        elif not _simplify_on() or not fea_review.is_fea(req.purpose):
-            # a worker with simplification off simplifies nothing whatever was ticked (pipeline/simplify_attempt.py),
-            # and a flow or thermal run never does (below): no read at the start of a run for a choice that cannot
-            # change it
+        elif not fea_review.is_fea(req.purpose):
+            # a flow or thermal run never simplifies (below): no read at the start of a run for a choice that cannot
+            # change it. A worker with simplification OFF still reads it: a tick it cannot honour declines as `off`
+            # (pipeline/simplify_attempt.py) and the card says simplification is not available - as a dispatch that
+            # carried the tick does - never a ticked run whose card is silent
             initial_state["simplify_requested"], initial_state["simplify_faces"] = False, {}
         else:
             from meshpipeline.application.geometry_confirmation import confirmed_simplify_choice

@@ -215,7 +215,8 @@ def simplification_note(state) -> str:
         est = None
     return ("CAD simplification (the customer asked for it): before meshing, the run removed "
             f"{_removed_words(features)} on purpose, each checked by a local simulation"
-            + (f", together estimated to change the part's stiffness by {est:.3f}%" if est is not None else "")
+            + (f", together estimated to change the part's stiffness by "
+               f"{'less than 0.001%' if est < 0.0005 else f'{est:.3f}%'}" if est is not None else "")
             + ". Their absence from the mesh is by design and is not a finding. Every feature that "
               "remains must still be kept as the brief says.")
 
@@ -223,7 +224,7 @@ def simplification_note(state) -> str:
 def _removed_words(features: list[str]) -> str:
     """"3 small fillets and 1 small hole" from the recogniser's ids ("blend3", "hole0"), which mean nothing on a
     picture; an id of no known kind counts as a feature."""
-    words = {"hole": "hole", "blend": "fillet"}
+    words = {"hole": "hole", "blend": "fillet", "slot_end": "slot end"}       # the card's words (simplify_result)
     kinds = Counter(words.get(m.group(1) if (m := re.fullmatch(r"([a-z_]+?)\d+", f)) else "", "feature")
                     for f in features)
     if not kinds:

@@ -59,3 +59,10 @@ def test_a_rebuild_in_a_dispute_is_not_told_the_disputed_jobs_removals():
 def test_an_estimate_nobody_measured_is_never_told_as_zero():
     note = simplification_note({"simplify_lineage": {"features": ["hole0"], "estimated_change": None}})
     assert "1 small hole" in note and "stiffness by" not in note and "0.000%" not in note
+
+
+def test_a_tiny_change_and_a_slot_end_are_said_as_the_card_says_them():
+    # measured, but rounding to nothing: "less than 0.001%", never "0.000%"; a slot end is named, never "a feature"
+    note = simplification_note({"simplify_lineage": {"features": ["hole0", "slot_end2"], "estimated_change": 2e-6}})
+    assert "stiffness by less than 0.001%" in note and "0.000%" not in note
+    assert "1 small slot end" in note and "feature and" not in note

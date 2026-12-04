@@ -2608,3 +2608,15 @@ Kept, with reasons:
 - The attempt reads and scans the STEP the inspection just scanned: the graph's state is checkpointed between nodes
   and cannot carry a kernel shape, and the read and scan cost seconds (the heat sink's removal stage, read included,
   is 5.5-6.9 s) against the attempt's minutes.
+
+## 2026-12-06 - a sixtieth review: one pre-existing window closed, three small ones fixed, one kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (pre-existing) the face map is one object per session, cached by `(session, token)`: a check that kept a new map but had not yet recorded its token let another API process load the NEW map under the OLD token - marks clicked there carried the old token with the new numbering, and a confirmation landing on a process holding the old map checked those ids against it | the stored map starts with its own token (`keep` seals it); `_load` reads it under no other token - a mismatch is no map at all (not cached), so a token only ever names its own faces. A map kept before the seal still loads. Account erasure still finds the one fixed-named object. Tests: the old token reads no map while the new one is unrecorded, the new token reads it once recorded (both fail on the old code) |
+| 2 | a dispatch without `simplify` (approval's read failed) on a worker with the switch off set `simplify_requested` False: a ticked run's card said nothing, where a dispatch carrying the tick says "not available here" | the worker reads the confirmation whatever its switch: a tick it cannot honour declines as `off` and the card says so |
+| 3 | the reviewer's brief said a change that rounds to nothing as "0.000%" | "less than 0.001%", as the card says it |
+| 4 | the reviewer's brief counted a removed slot end as "a feature" | named "slot end", the card's word |
+
+Kept, with reasons:
+- The branch's size (the split, above).

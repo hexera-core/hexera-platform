@@ -20,6 +20,9 @@ FACT_KEY = "face_map"
 OBJECT_NAME = "faces.npz"
 #: Picks allowed on one message or note.
 MAX_PICKS = 20
+#: the stored map starts with this and its token, so a token loads only its own map (_load): the object is one per
+#: session, and a check that kept a new map but had not yet recorded its token would otherwise pair the two
+_SEALED = b"FPTK1"
 _CACHE_SIZE = 4
 _cache: OrderedDict = OrderedDict()
 _lock = threading.Lock()
@@ -36,12 +39,12 @@ def keep(session_id: str, fm) -> dict | None:
         from meshpipeline.cad import face_map as FM
         from meshpipeline.contracts.object_storage import get_object_store
 
+        token = uuid.uuid4().hex
         with tempfile.TemporaryDirectory(prefix="face_map_") as tmp:
             path = Path(tmp) / OBJECT_NAME
-            path.write_bytes(FM.to_bytes(fm))
+            path.write_bytes(_SEALED + token.encode("ascii") + FM.to_bytes(fm))
             get_object_store().upload_file(local_path=path, object_key=object_key(session_id))
-        return {"token": uuid.uuid4().hex, "faces": len(fm.names), "triangles": int(len(fm.tris)),
-                "basis": fm.basis}
+        return {"token": token, "faces": len(fm.names), "triangles": int(len(fm.tris)), "basis": fm.basis}
     except Exception as exc:  # noqa: BLE001 - no face pick, never a failed check
         logger.warning("face pick: the face map was not kept (%s: %s)", type(exc).__name__, str(exc)[:200])
         return None
@@ -57,9 +60,19 @@ def _load(session_id: str, token: str):
             _cache.move_to_end(key)
             return _cache[key]
     try:
-        fm = FM.from_bytes(get_object_store().get_bytes(object_key=object_key(session_id)))
+        data = get_object_store().get_bytes(object_key=object_key(session_id))
     except ObjectNotFound:
         return None
+    if data.startswith(_SEALED):
+        sealed = data[len(_SEALED):len(_SEALED) + 32].decode("ascii", errors="replace")
+        if sealed != token:
+            # A NEWER MAP stands where this token's was (the check kept it and has not recorded its token yet, or
+            # recorded it since): never read under a token that is not its own - the marks it would check name
+            # faces of another numbering. Not cached: the token in force will load it
+            return None
+        data = data[len(_SEALED) + 32:]
+    # a map kept before the seal: read as the session's one map, as it always was
+    fm = FM.from_bytes(data)
     with _lock:
         _cache[key] = fm
         while len(_cache) > _CACHE_SIZE:
@@ -70,10 +83,9 @@ def _load(session_id: str, token: str):
 def snapshot(session_id: str):
     """(the session's face map, the skin's unit over the map's, the map's token) from ONE read of the check record, or
     (None, 1.0, "") when the check kept none or its map will not load. The token is new for every map the check keeps
-    (keep), so marks checked against this map and stored with its token name its faces. One window is left: keep()
-    stores the new map's object (one per session) before the check records its token, so a read between the two pairs
-    the new map with the old token - marks so stored are then hidden on the next draw (the token is not the one in
-    force), never shown on a map they were not checked against."""
+    (keep), so marks checked against this map and stored with its token name its faces. The object is one per session
+    but carries its own token (_load): read under any other token - the check kept a new map and has not recorded its
+    token yet - it is no map at all, never the new map under the old token."""
     from meshpipeline.application.geometry_check import read_check
 
     stored = read_check(str(session_id)) or {}
