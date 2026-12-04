@@ -454,11 +454,13 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
     if rounds_allowed is None:
         # WALL-tmp8: past the attempt's planned share, the wall made is never thrown away while the run's own time holds
         # round 0 - as asked, or with fewer layers - said
-        fit = layers_for_time(tris, int(spec.get("layers") or 0), (deadline - time.monotonic()) / 60.0)
+        # (the run's own end, never past the setting's cap on the wrapped attempt when one binds)
+        limit_end = deadline if cap_min is None else min(deadline, t0 + 60.0 * float(cap_min))
+        fit = layers_for_time(tris, int(spec.get("layers") or 0), (limit_end - time.monotonic()) / 60.0)
         record["wrap"]["clock"]["over_share"] = fit
         if fit["go"]:
             rounds_allowed = 0
-            attempt_end = max(attempt_end, deadline - 60.0 * TIME_SAFETY_MIN)
+            attempt_end = max(attempt_end, limit_end - 60.0 * TIME_SAFETY_MIN)
             if int(fit["layers_used"]) < int(fit["layers_asked"]):
                 spec["layers"] = int(fit["layers_used"])
                 record["wrap"]["layers"] = {**(record["wrap"].get("layers") or {"asked": fit["layers_asked"]}),

@@ -442,16 +442,31 @@ def test_words_asking_to_wait_lift_the_cap():
     assert WRP.says_to_wait("External flow at 40 m/s, standard mesh.") == ""
 
 
-def test_a_capped_step_aside_says_the_numbers_and_how_to_get_it_anyway(tmp_path):
+def test_a_capped_step_aside_says_the_numbers_and_how_to_get_it_anyway(tmp_path, monkeypatch):
     spec = {"wrap": {"allowed": True, "attempt_max_s": 3600}, "layers": 3, "first_m": 1e-4, "layer_growth": 1.2,
             "time_budget_s": 6 * 3600}
     (tmp_path / "bodyfit_spec.json").write_text(json.dumps(spec))
     from meshpipeline.cad.alpha_wrap.mesh_ops import write_stl
     V, F = _box()
     write_stl(tmp_path / BM.SURFACE_STL, V, F)
-    record: dict = {"routes": []}
     import time
+    # WALL-tmp8: with the wall made inside the cap, round 0 still runs in the cap's minutes left - not thrown away
+    record: dict = {"routes": []}
+    ran: list = []
     best = WRP.run(tmp_path, spec, record,
+                   stage=lambda ws, name, **kw: (0, {"wrap": {"wall_triangles": 1_600_000, "alpha_mm": 5.0}}),
+                   route=lambda ws, name, spec_, **k: ran.append(name) or {"route": name, "mesh_ok": True, "fatal": [],
+                                                                           "failed_checks": 0, "cells": 9_000_000},
+                   keep=lambda *a: None, restore=lambda *a: None, prepare=lambda: None, bashrc="",
+                   deadline=time.monotonic() + 6 * 3600, share_by=time.monotonic() + 3600, threads=1, log_lines=[])
+    assert best is not None and ran == ["P"]
+    osh = record["wrap"]["clock"]["over_share"]
+    assert osh["go"] and osh["minutes_left"] <= 60.0 and record["wrap"]["clock"]["cap_min"] == 60.0
+    # ...and with the cap's minutes gone (the wrap stage took them all), the step aside says the numbers and the way out
+    monkeypatch.setattr(WRP, "layers_for_time", lambda *a: {"rule": "WALL-tmp8", "go": False, "layers_used": 0,
+                                                            "layers_asked": 3, "minutes_left": 0.0})
+    record = {"routes": []}
+    best = WRP.run(tmp_path, {**spec, "wrap": {"allowed": True, "attempt_max_s": 3600}}, record,
                    stage=lambda ws, name, **kw: (0, {"wrap": {"wall_triangles": 1_600_000, "alpha_mm": 5.0}}),
                    route=lambda *a, **k: pytest.fail("no layers without a plan that fits"), keep=lambda *a: None,
                    restore=lambda *a: None, prepare=lambda: pytest.fail("no hex core without a plan that fits"),
@@ -597,18 +612,25 @@ def test_the_refit_rates_price_every_measured_row_with_room():
 
 
 def test_no_sound_round_after_a_clock_cut_is_a_told_step_aside(tmp_path):
-    best, rec = _run_after_core(tmp_path, wall=50_000, hexcore={"ok": True},
-                                routes=[{"why": "stopped at its time limit (1239 s)", "stopped": "time"}])
+    # (WALL-tmp9: made once more a wrap size coarser first - that stopped by the clock too)
+    stop = {"why": "stopped at its time limit (1239 s)", "stopped": "time"}
+    best, rec = _run_after_core(tmp_path, wall=50_000, hexcore={"ok": True}, routes=[stop, dict(stop)])
     assert best is None and rec["wrap"]["by_clock"]
+    assert rec["wrap"]["retry_coarser"]["tried"] and not rec["wrap"]["retry_coarser"]["delivered"]
     assert "stopped by the time limit at route P round 0" in rec["wrap"]["refused"]
     assert "a re-run on a faster or quieter machine may get further" in WRP.refused_output(rec)
 
 
 def test_a_round_zero_past_the_ceiling_is_not_delivered(tmp_path):
-    best, rec = _run_after_core(tmp_path, wall=50_000, hexcore={"ok": True},
-                                routes=[{"mesh_ok": True, "fatal": [], "failed_checks": 0, "cells": 46_000_000}])
+    over = {"mesh_ok": True, "fatal": [], "failed_checks": 0, "cells": 46_000_000}
+    best, rec = _run_after_core(tmp_path, wall=50_000, hexcore={"ok": True}, routes=[over, dict(over)])
     assert best is None
     assert "its mesh came out at 46,000,000 cells, past the 20,000,000 built without asking" in rec["wrap"]["refused"]
+    # WALL-tmp9: the wall a wrap size coarser fits the ceiling - that mesh is delivered, said
+    best, rec = _run_after_core(tmp_path / "b", wall=50_000, hexcore={"ok": True},
+                                routes=[over, {"mesh_ok": True, "fatal": [], "failed_checks": 0, "cells": 12_000_000}])
+    assert best is not None and best["cells"] == 12_000_000 and rec["wrap"]["retry_coarser"]["delivered"]
+    assert "the wrap was made one size coarser" in WRP.delivered(rec)["words"]
 
 
 def test_route_b_is_not_started_past_twice_a_sound_mesh():
