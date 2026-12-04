@@ -560,6 +560,14 @@ export function resumeSession(sessionId, history, { watch = true } = {}) {
   if (watch) watchGeometryCheck(sessionId);
 }
 
+/** A FINISHED RUN'S CONVERSATION, REOPENED BY LINK (R-01): the session is this page's again, so a question or a change
+ *  goes to it. Its upload is done: no second upload into it. The caller opens the box for the next word. */
+export function continueSession(sessionId) {
+  setState.sessionId(sessionId);
+  const btn = $("upload-btn"); if (btn) btn.remove();
+  const inp = $("step-file-input"); if (inp) inp.disabled = true;
+}
+
 /** Say something in the chat for the user, as if typed (a note that chooses the engine). */
 export function say(text) { return sendText(String(text || "").trim()); }
 
