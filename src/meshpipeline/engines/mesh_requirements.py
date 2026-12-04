@@ -2551,6 +2551,35 @@ def line(row: Mapping) -> str:
     return f"{asked}: {row.get('delivered')}."
 
 
+def asks_tally(rep: Mapping | None) -> dict:
+    """WORD-tmp1: THE ONE COUNT OF THE TYPED ASKS a finished run reads - the headline, the review line and the closing
+    message all count from here: {"total": the things someone typed (a row we proposed ourselves, `proposed`, is no ask
+    of theirs), "missed": those the built mesh did not meet - measured and not met, or not applied at all}. A shell's
+    aim not reached (SHELL-new1: met None) and a limit the user said is flexible are not misses: they are told as what
+    they are. {"total": 0, "missed": 0} with nothing typed."""
+    rows = [r for r in ((rep or {}).get("rows") or [] if isinstance(rep, Mapping) else [])
+            if isinstance(r, Mapping) and r.get("proposed") is not True]
+    missed = [r for r in rows if not r.get("aim_not_reached") and (
+              r.get("met") is False
+              or (r.get("met") is None and r.get("applied") is False and not r.get("already_finer")))]
+    return {"total": len(rows), "missed": len(missed)}
+
+
+def asks_missed_words(missed: int, total: int = 0) -> str:
+    """WORD-tmp1: the typed asks the built mesh missed, in the words the headline, the review line and the closing
+    message share: "1 of the 3 things you asked for was not met" ("2 things you asked for were not met" when the
+    total is not known). "" with none missed."""
+    n, of = int(missed or 0), int(total or 0)
+    if n <= 0:
+        return ""
+    verb = "was" if n == 1 else "were"
+    if of == 1 and n == 1:
+        return "the one thing you asked for was not met"
+    if of >= n:
+        return f"{n} of the {of} thing{'' if of == 1 else 's'} you asked for {verb} not met"
+    return f"{n} thing{'' if n == 1 else 's'} you asked for {verb} not met"
+
+
 def report_words(rep: Mapping | None) -> list[str]:
     """A report in plain words, one line per requirement ([] with none)."""
     return [line(r) for r in (rep or {}).get("rows") or []]

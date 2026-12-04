@@ -1147,8 +1147,15 @@ def _render_outcome(fr: FinalResult) -> str:
             # (a check that did not pass is the run's verdict too: never "Review: passed" under "Did not pass:")
             # the measured limits decided; the review, whatever it said, is the notes above. The verdict is the run's
             # one story (review_outcome_of), in words - its rule stays in the record, never in the line
-            verdict = _VERDICT_WORDS.get(str(review_outcome_of(fr.to_dict()) or ""), "passed")
-            if measured is not None and measured.get("outcome") == "concerns" and GATE_CONCERN not in all_kinds:
+            record = fr.to_dict()
+            said_outcome = str(review_outcome_of(record) or "")
+            verdict = _VERDICT_WORDS.get(said_outcome, "passed")
+            asks = asks_of(record) if said_outcome == "asks_not_met" else None
+            if asks:
+                # WORD-tmp1: the headline's own words, the count from the one tally
+                from meshpipeline.engines.mesh_requirements import asks_missed_words
+                verdict = f"delivered, but {asks_missed_words(asks['missed'], asks['total'])}"
+            elif measured is not None and measured.get("outcome") == "concerns" and GATE_CONCERN not in all_kinds:
                 # VER-new3: a limit missed is never "passed": the verdict says how many were not met (a check that
                 # did not pass keeps the run's own "delivered with concerns": the check leads, RESULT-1)
                 n_missed = sum(1 for r in measured.get("missed") or [] if isinstance(r, Mapping))
@@ -1714,10 +1721,41 @@ def measured_verdict_caveat(outcome: RunOutcome) -> dict | None:
     v = measured_verdict(outcome)
     if v is None or v["outcome"] not in ("pass", "concerns"):
         return None
-    return {"kind": MEASURED_VERDICT, "outcome": v["outcome"], "rule": v["rule"],
-            "rules_version": v["rules_version"],
-            "missed": [{k: r.get(k) for k in ("key", "label", "measured", "op", "limit", "words")}
-                       for r in v["missed"]]}
+    out = {"kind": MEASURED_VERDICT, "outcome": v["outcome"], "rule": v["rule"],
+           "rules_version": v["rules_version"],
+           "missed": [{k: r.get(k) for k in ("key", "label", "measured", "op", "limit", "words")}
+                      for r in v["missed"]]}
+    # WORD-tmp1: THE TYPED ASKS, COUNTED ONCE (engines/mesh_requirements.asks_tally) - the headline, the verdict line and
+    # the API's review_asks read this, so the result screen, the run box and the chat say the same count
+    tally = _asks_of_manifest(outcome.manifest)
+    if tally["total"]:
+        out["asks"] = tally
+    return out
+
+
+def _asks_of_manifest(manifest: Mapping | None) -> dict:
+    from meshpipeline.engines.mesh_requirements import asks_tally
+    q = (manifest or {}).get("quality") if isinstance(manifest, Mapping) else None
+    rep = q.get("requirements") if isinstance(q, Mapping) else None
+    return asks_tally(rep if isinstance(rep, Mapping) else None)
+
+
+def asks_of(fr: Mapping | None) -> dict | None:
+    """WORD-tmp1: {"missed", "total"} of the typed asks a delivered run's record carries, or None with none typed. A
+    record from before the tally counts its missed rows the user typed (a row labelled "Our default" is ours), total
+    unknown (0)."""
+    if not isinstance(fr, Mapping):
+        return None
+    measured = next((c for c in fr.get("requirement_caveats") or []
+                     if isinstance(c, Mapping) and c.get("kind") == MEASURED_VERDICT), None)
+    if measured is None:
+        return None
+    got = measured.get("asks")
+    if isinstance(got, Mapping) and int(got.get("total") or 0) > 0:
+        return {"missed": int(got.get("missed") or 0), "total": int(got.get("total") or 0)}
+    typed = [r for r in measured.get("missed") or [] if isinstance(r, Mapping)
+             and str(r.get("key") or "").startswith("asked_") and not str(r.get("label") or "").startswith("Our default")]
+    return {"missed": len(typed), "total": 0} if typed else None
 
 
 #: VER-7: the review axes a measured number settles, and the measured rows (verdict_limits keys, or
@@ -2240,6 +2278,7 @@ PAST_A_LIMIT_HEADING = "Past a limit:"
 
 #: The run's verdict, in the words of its one outcome (review_outcome_of).
 _VERDICT_WORDS = {"passed": "passed", "passed_with_notes": "passed, with notes",
+                  "asks_not_met": "delivered, but not everything you asked for was met",
                   "delivered_with_concerns": "delivered with concerns"}
 
 
@@ -2298,7 +2337,14 @@ def _valid_words(fr: FinalResult) -> str:
 
 
 def measured_concerns_closing(fr: FinalResult) -> str:
-    """What a delivery the measured limits passed with figures past a limit closes with."""
+    """What a delivery the measured limits passed with figures past a limit closes with. WORD-tmp1: with a typed ask
+    missed it says that first, in the headline's words - never only "the limits we aim for" over the user's own."""
+    asks = asks_of(fr.to_dict())
+    if asks and asks["missed"]:
+        from meshpipeline.engines.mesh_requirements import asks_missed_words
+        w = asks_missed_words(asks["missed"], asks["total"])
+        return (f"{_valid_words(fr)}, but {w}: each is listed above. Weigh them before you rely on the results, or "
+                "tell me what to change for a new run.")
     return (f"{_valid_words(fr)}. The figures above are past the limits we aim for: weigh them before you rely on the "
             "results, or tell me what to change for a new run.")
 
@@ -2546,7 +2592,9 @@ def derive_terminal_status(outcome: RunOutcome, *, job_id: str, jlog) -> StatusD
 #: mesh whose review left points open is never "passed".
 #: "passed_with_notes": the measured limits decided and the mesh is valid with some figures past a
 #: limit - said "Passed, with notes" on the job and on the result screen alike
-REVIEW_OUTCOMES = ("passed", "passed_with_notes", "delivered_with_concerns", "review_inconclusive",
+#: "asks_not_met" (WORD-tmp1): a valid mesh delivered with something the user typed not met - never a pass; the
+#: count is the job's `review_asks` (asks_of)
+REVIEW_OUTCOMES = ("passed", "passed_with_notes", "asks_not_met", "delivered_with_concerns", "review_inconclusive",
                    "wrong_problem")
 
 
@@ -2567,6 +2615,11 @@ def review_outcome_of(fr: Mapping | None) -> str | None:
         # check did not pass, so it is never "passed", with notes or without (dev-areen windsor, 3 Dec)
         return "delivered_with_concerns"
     if measured is not None and status == TerminalStatus.succeeded.value:
+        # WORD-tmp1: A TYPED ASK MISSED IS NEVER A PASS (3 Dec: "Passed with notes." over a 3 mm cap broken on 55% of the
+        # elements) - "with notes" stays only for our own limits, a shell's aims and our proposals
+        asks = asks_of(fr)
+        if asks and asks["missed"]:
+            return "asks_not_met"
         return "passed_with_notes" if measured.get("outcome") == "concerns" else "passed"
     if status == TerminalStatus.succeeded.value:
         if REVIEW_INCONCLUSIVE in kinds:

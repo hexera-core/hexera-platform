@@ -36,7 +36,7 @@ import { foundWords, headlineOf, meshersLine, progressLine, statusOf } from "../
 const WAITING_LINE="Some fixes change your part more than is applied without your approval: they are waiting for your review";
 import { barWidth } from "./check_progress.js";
 // the closing message of a finished run, as a summary rather than a wall of lines
-import { outcomeHtml } from "./outcome.js";
+import { asksWords, outcomeHtml } from "./outcome.js";
 // the "Reviewing the mesh" row's words in view, as one story with the run's verdict
 import { NUMBERS_ONLY, pictureSrc, reviewEnd, reviewHtml, reviewMark } from "./review_row.js";
 // the empty stage seats the upload button in its drop zone, and hands it back when it fills
@@ -1435,8 +1435,11 @@ export const Stage = {
     // a valid mesh the measured limits passed with some figures past a limit: "Passed, with notes",
     // the same words its result screen uses
     const notes=data.pass&&data.reviewOutcome==='passed_with_notes';
+    // WORD-tmp1: a typed ask the mesh did not meet - never a pass with notes: the warning mark and the count in words
+    const asks=data.pass&&data.reviewOutcome==='asks_not_met'?(data.asks||{missed:1,total:0}):null;
+    const missed=asks?(asksWords(asks)||'something you asked for was not met'):'';
     const failed=!data.pass&&!cancelled;
-    const outcome=concerns?'concerns':notes?'notes':data.pass?'pass':cancelled?'cancelled':'fail';
+    const outcome=concerns||asks?'concerns':notes?'notes':data.pass?'pass':cancelled?'cancelled':'fail';
     // THE MARKS FOLLOW HOW THE RUN ENDED (see markOf). A cancelled run's open row stopped; a failed
     // run shows its failure where it stopped, unless a row already shows it; a delivered mesh whose
     // review left points open is a warning on that review, not a failure.
@@ -1464,7 +1467,7 @@ export const Stage = {
     this.at(data.endedAt);
     if(this.rows)this._endBuildSteps(this.rows.build);
     {const t0=Date.parse(data.createdAt||''),t1=Date.parse(data.endedAt||'');
-     Run.final({...data,concerns,notes,totalMs:t0>0&&t1>0?t1-t0:(this.t0?this.now()-this.t0:null)},this.now());}
+     Run.final({...data,concerns,notes,asks,totalMs:t0>0&&t1>0?t1-t0:(this.t0?this.now()-this.t0:null)},this.now());}
     open.forEach(n=>this._close(n));
     this._repairClose();
     this.clock(data.createdAt,data.endedAt);
@@ -1495,7 +1498,7 @@ export const Stage = {
       if(orb)orb.innerHTML='<circle class="end-ring" cx="12" cy="12" r="10"/>'+(END_GLYPH[end]||END_GLYPH.pass);
       // ONE STATEMENT OF THE ENDING: the title says it; the clock beside it is the run's one total time
       this.proc.querySelector('.proc-title').textContent=this._repairOnly?(data.pass?repairTitle:cancelled?'Run cancelled':'Repair failed')
-        :concerns?'Mesh ready, with concerns':notes?'Mesh ready, with notes':data.pass?'Mesh ready':cancelled?'Run cancelled':'Run failed';
+        :concerns?'Mesh ready, with concerns':asks?`Mesh ready, but ${missed}`:notes?'Mesh ready, with notes':data.pass?'Mesh ready':cancelled?'Run cancelled':'Run failed';
       this.proc.querySelector('#proc-sub').textContent=cancelled&&data.cancelReason?`reason: ${data.cancelReason}`:'';
       this.proc.dataset.attempts=att;
       const cb=this.proc.querySelector('#proc-cancel');if(cb)cb.hidden=true;}
@@ -1508,7 +1511,7 @@ export const Stage = {
     // it, and no second persona announces it.
     // A message of several lines is the backend's structured account (final_result.render_message):
     // drawn as a summary with its detail folded away. A one-line ending stays a plain chat line.
-    if(data.text&&String(data.text).includes('\n'))this.outcome(data.text,{concerns,notes});
+    if(data.text&&String(data.text).includes('\n'))this.outcome(data.text,{concerns,notes,asks});
     else if(data.text)this.chat('assistant',data.text);
 
     const anchor=document.createElement('div');this.col().appendChild(anchor);

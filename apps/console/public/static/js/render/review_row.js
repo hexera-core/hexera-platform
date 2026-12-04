@@ -3,6 +3,7 @@
 // noted, whether a pass it asked for was run, and the one verdict line - and the source of a picture's bytes.
 // Boundaries: pure - the row's model in, HTML out; render/stage.js draws it and owns the DOM, the pictures and the mark.
 import { esc } from "../core/format.js";
+import { asksWords } from "./outcome.js";
 
 /* THE REVIEW ROW (owner, 3 Dec: "reviewer doesn't even give me pictures, useless"). In view, top to bottom:
  *   what was checked - "8 of 9 checks passed." - what did not pass, and the figures past a limit, each with its
@@ -74,7 +75,10 @@ export function reviewEnd(data, row) {
   // the reviewer's own findings when the result carries them; only their titles when it does not (an older result)
   const noted = [...new Set((notes.length ? notes.map((t) => findingWords(t, titles)) : titles.map((t) => shortWords(t)))
     .filter(Boolean))];
+  // WORD-tmp1: a typed ask the mesh missed is said as that, with its count - never "with notes" over it
+  const missed = outcome === "asks_not_met" ? (asksWords(d.asks) || "something you asked for was not met") : "";
   const verdict = outcome === "delivered_with_concerns" ? "Delivered with concerns."
+    : missed ? `Delivered, but ${missed}.`
     : outcome === "passed_with_notes" ? "Delivered with notes."
       : row && row.verdict === "PASS" && !noted.length ? "The mesh meets your brief." : "Delivered.";
   return { outcome, limits, noted, verdict, rebuildSkipped: !!(row && row.rebuild) };
@@ -85,7 +89,8 @@ export function reviewEnd(data, row) {
 export function reviewMark(end, row) {
   if (!end) return null;
   const short = (row.checks && row.checks.bad.length) || end.limits.length;
-  return short || end.outcome === "passed_with_notes" || end.outcome === "delivered_with_concerns" ? "warn" : "done";
+  return short || end.outcome === "passed_with_notes" || end.outcome === "delivered_with_concerns"
+    || end.outcome === "asks_not_met" ? "warn" : "done";
 }
 
 function list(items) {

@@ -121,12 +121,27 @@ function detailsHtml(parts, label = "Details") {
 
 const HEADLINE = { done: "Your mesh is ready.", failed: "No mesh this time." };
 
-/** The closing message as HTML. `opts.concerns` marks a delivered mesh with points to weigh. */
+/** WORD-tmp1: THE TYPED ASKS A DELIVERED MESH MISSED, in the server's own words (engines/mesh_requirements
+ *  .asks_missed_words): "1 of the 3 things you asked for was not met". `asks` is the job's `review_asks`
+ *  ({missed, total}); "" when nothing typed was missed. One function for the result screen, the run box and the chat. */
+export function asksWords(asks) {
+  const n = Math.round(Number(asks && asks.missed) || 0), of = Math.round(Number(asks && asks.total) || 0);
+  if (n <= 0) return "";
+  const verb = n === 1 ? "was" : "were";
+  if (of === 1 && n === 1) return "the one thing you asked for was not met";
+  return of >= n ? `${n} of the ${of} thing${of === 1 ? "" : "s"} you asked for ${verb} not met`
+    : `${n} thing${n === 1 ? "" : "s"} you asked for ${verb} not met`;
+}
+
+/** The closing message as HTML. `opts.concerns` marks a delivered mesh with points to weigh; `opts.asks` one with a
+ *  typed ask not met (never "with notes" over it). */
 export function outcomeHtml(text, opts = {}) {
   const o = parseOutcome(text);
   const later = [];          // what every paragraph the summary cut short says past its lead - said once
   let html = "";
-  const head = o.kind === "done" && opts.concerns ? "Your mesh is ready, with concerns."
+  const missed = asksWords(opts.asks);
+  const head = o.kind === "done" && missed ? `Your mesh is ready, but ${missed}.`
+    : o.kind === "done" && opts.concerns ? "Your mesh is ready, with concerns."
     : o.kind === "done" && opts.notes ? "Your mesh is ready, with notes."
     : HEADLINE[o.kind] || "";
   if (head) html += `<p class="oc-head">${esc(head)}</p>`;

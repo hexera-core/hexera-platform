@@ -376,9 +376,10 @@ def review_line(*, passed: bool, failed_axes=(), rebuild_axes=(), blocking_axes=
     `asks_missed` of the `asks_total` things the user typed were not met on the built mesh - then the line never says
     the brief passes."""
     if passed and asks_missed:
+        # WORD-tmp1: the same words as the result's headline (engines/mesh_requirements.asks_missed_words)
+        from meshpipeline.engines.mesh_requirements import asks_missed_words
         n, of = int(asks_missed), int(asks_total or asks_missed)
-        return (f"The review found the mesh sound, but {n} of the {of} thing{'' if of == 1 else 's'} you asked for "
-                f"{'was' if n == 1 else 'were'} not met; the result says which.")
+        return f"The review found the mesh sound, but {asks_missed_words(n, of)}; the result says which."
     if passed:
         return "The review checked the mesh against your brief, and it passes."
     if blocking_axes:

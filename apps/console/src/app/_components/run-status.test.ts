@@ -105,6 +105,9 @@ test("a run delivered with notes or concerns never wears a plain pass's mark", (
   assert.equal(statusClass("succeeded", "passed_with_notes"), "status status--warn");
   assert.equal(statusClass("succeeded", "delivered_with_concerns"), "status status--warn");
   assert.equal(statusClass("succeeded", "review_inconclusive"), "status status--warn");
+  // WORD-tmp1: a typed ask the mesh did not meet is never a plain pass
+  assert.equal(statusClass("succeeded", "asks_not_met"), "status status--warn");
+  assert.equal(verdictWords("succeeded", "asks_not_met"), "Delivered, but not everything you asked for was met");
   assert.equal(statusClass("failed", "wrong_problem"), "status status--fail");
   assert.equal(verdictWords("succeeded", "passed"), "Passed");
   assert.equal(verdictWords("succeeded", null), "Passed");

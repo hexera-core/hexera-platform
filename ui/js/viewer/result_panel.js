@@ -3,7 +3,7 @@
 // Collaborates with: viewer/viewer.js (mounts it), viewer/fea_results.js (the FEA block's short lines), api/v1/simulation.py (GET /report.html), render/download.js (fresh links).
 import { esc, fmtBytes } from "../core/format.js";
 import { downloadAttrs } from "../render/download.js";
-import { roundNumbers } from "../render/outcome.js";
+import { roundNumbers, asksWords } from "../render/outcome.js";
 
 /* an attribute value: esc() leaves quotes alone */
 const attr = (s) => esc(s).replace(/"/g, "&quot;");
@@ -35,6 +35,11 @@ export function verdictOf(opts = {}, fea = null) {
   // the concerns and the figures past a limit are listed once, in the chat's closing message: the verdict points there
   if ((opts.concerns || []).length || opts.outcome === "delivered_with_concerns")
     return { cls: "warn", head: "Delivered with concerns.", sub: "Your mesh is ready. Read the concerns in the chat before you rely on it." };
+  // WORD-tmp1: A TYPED ASK THE MESH MISSED is never a pass: the count in the words the chat and the run box say
+  if (opts.outcome === "asks_not_met" || asksWords(opts.asks)) {
+    const missed = asksWords(opts.asks) || "something you asked for was not met";
+    return { cls: "warn", head: `Delivered, but ${missed}.`, sub: "Your mesh is ready. Each one is listed in the chat." };
+  }
   // ...and a figure only this page measured (`pageNotes`), or the reviewer's notes, are listed under Notes here
   const notes = (opts.withNotes || []).length || opts.outcome === "passed_with_notes"
     || outcome === "concerns" || outcome === "unmeasured" || Number(opts.pageNotes) > 0;

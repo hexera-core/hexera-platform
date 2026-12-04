@@ -70,6 +70,9 @@ class JobStatus_(BaseModel):
     # the run ends, or when no review outcome applies. `review_concerns` lists the open points.
     review_outcome: str | None = None
     review_concerns: list[str] = []
+    # WORD-tmp1: the things the user typed, counted once (application/final_result.asks_of): {"missed", "total"} -
+    # "asks_not_met" names this count on the result screen; None with nothing typed (total 0: not known on an older run)
+    review_asks: dict | None = None
     # the AI reviewer's notes on a run the measured limits decided, each labelled
     # "Reviewer note: ..." - shown to the customer, deciding nothing (docs/RULES.md VER)
     review_notes: list[str] = []

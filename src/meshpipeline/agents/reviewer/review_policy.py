@@ -318,11 +318,12 @@ def measurements_from(manifest: Mapping | None, state: Mapping | None) -> dict:
     # NOTE-xx: THE TYPED ASKS' OUTCOMES (the route's asked-against-built report in quality.json), so the review's
     # line never says the brief passes over asks that were not met (3 Dec: "it passes" beside "0 met")
     # - only what someone typed: a row we proposed ourselves (`proposed`) is no ask of theirs
-    rows = [r for r in (_mapping(q.get("requirements")).get("rows") or [])
-            if isinstance(r, Mapping) and r.get("proposed") is not True]
-    if rows:
-        out["asks_total"] = len(rows)
-        out["asks_missed"] = sum(1 for r in rows if r.get("met") is False)
+    # WORD-tmp1: counted by the one tally the headline and the closing message read (mesh_requirements.asks_tally)
+    from meshpipeline.engines.mesh_requirements import asks_tally
+    tally = asks_tally(_mapping(q.get("requirements")))
+    if tally["total"]:
+        out["asks_total"] = tally["total"]
+        out["asks_missed"] = tally["missed"]
     # VER-21: the CAD check's verdict on following the body (VER-20), the measure a shape claim is held to
     fid = _mapping(_mapping(q.get("cad_fidelity")).get("verdicts")).get("follows_body")
     if fid:
