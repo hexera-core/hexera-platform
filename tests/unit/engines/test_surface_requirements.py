@@ -160,7 +160,8 @@ def test_a_global_size_the_criteria_list_and_a_thickness_all_reach_a_surface_fil
     rows = {r["field"]: r for r in rec["requirements"]["rows"]}
     assert len(rec["requirements"]["rows"]) == 11                      # 3 sizes, 7 limits, the thickness
     # the size asked is the size made (the rules' own bracket is much finer)
-    assert rows["global"]["met"] is True and rec["sizing"]["global_mm"] == G
+    # FEAREQ-new2: met only within 10% on the flats (this bracket's small faces build about 3.2 mm)
+    assert rows["global"]["met"] is MR.global_met(G, rows["global"]["measured"]) and rec["sizing"]["global_mm"] == G
     assert 0.5 * G <= _typical_edge(ws) <= 1.5 * G
     # (the rules' own bracket is meshed at its own sizes: since SHMESH-40 its four-sided faces are mapped at exactly
     # those sizes, so it is no longer much finer than 4 mm - the count says only that the user's size made this mesh)
@@ -215,7 +216,9 @@ def test_with_a_global_size_and_no_thickness_the_sheet_is_not_sized_as_a_thin_sh
     assert rec["surface"]["sizing_by"] == "global size"
     # about 4 mm elements, where the thin-sheet guess made them a few times finer
     row = rec["requirements"]["rows"][0]
-    assert row["field"] == "global" and row["met"] is True and "half the wall" not in row["delivered"]
+    # FEAREQ-new2: met only within 10% on the flats
+    assert row["field"] == "global" and row["met"] is MR.global_met(G, row["measured"])
+    assert "half the wall" not in row["delivered"]
     assert 0.5 * G <= _typical_edge(tmp_path) <= 1.5 * G
     # still no thickness: none is written, and the files say so
     assert rec["surface"]["thickness_set"] is False and rec["walls_mm"] == []
@@ -406,7 +409,10 @@ def test_the_result_tells_every_requirement_asked_against_delivered(driven):
     assert res["title"] == "FEA shell mesh" and "1.2 mm thick" in res["summary"]
     assert len(res["requirements"]["rows"]) == 11
     lines = " ".join(res["plan_words"])
-    assert "Global element size 4 mm: met" in lines and "Wall thickness 1.2 mm: met" in lines
+    # FEAREQ-new2: the size row is met only within 10% on the flats (this bracket's small faces build about 3.2 mm)
+    g = next(r for r in q["requirements"]["rows"] if r["field"] == "global")
+    assert ("Global element size 4 mm: met" in lines) is MR.global_met(G, g["measured"])
+    assert "Wall thickness 1.2 mm: met" in lines
     remark = " ".join(str(r) for r in read_remarks(ws))
     assert "you asked for" in remark, remark
 

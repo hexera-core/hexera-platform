@@ -276,10 +276,11 @@ def test_design_row_says_whose_once(tmp_path):
 
 
 # #
-# A SIZE FOR THE WHOLE MESH: met within 1.5 times either way; quoted as asked; the limit named only near it
+# A SIZE FOR THE WHOLE MESH: met within 10% either way (FEAREQ-new2); quoted as asked; the limit named only near it
 # #
 
-@pytest.mark.parametrize("typical,met", [(4.0, True), (2.7, True), (2.19, False), (6.0, True), (6.2, False)])
+@pytest.mark.parametrize("typical,met", [(4.0, True), (3.6, True), (4.4, True), (3.5, False), (4.5, False),
+                                         (2.7, False), (2.19, False), (6.0, False)])
 def test_global_size_met_band(typical, met):
     assert MR.global_met(4.0, typical) is met
 
@@ -446,3 +447,226 @@ def SR_report_global(mesh, asked_mm: float) -> dict:  # noqa: N802 - reads as th
     req = {"rows": [{"id": "r1", "field": "global", "asked": f"{asked_mm:g} mm elements"}],
            "sizes": {"global_mm": asked_mm}, "limits": []}
     return SR._size_row(req["rows"][0], "global", mesh, {}, req)
+
+
+# ---------------------------------------------------------------- a typed longest edge is a hard cap (FEAREQ-new1..3) ----
+def _combo_req() -> dict:
+    """The solid.combo row ("2 mm elements, linear tets, nothing bigger than 3 mm") as the run reads it."""
+    case = T.BY_ID["solid.combo"]
+    req, _dropped, _na = MR.check(case.arguments(), _notes(case.words), T.READER_ROUTE[case.route])
+    return req
+
+
+def test_typed_max_is_handed_to_the_mesher_as_a_cap():
+    from meshpipeline.engines import fea_plan as FP
+    from meshpipeline.engines import fea_requirements as FR
+
+    case = T.BY_ID["solid.combo"]
+    cap_mm = case.extra["max_edge_mm"]
+    sizes = FR.whole_sizes({}, _combo_req(), ["Part_1"], base_m=0.018)
+    e = sizes["Part_1"]
+    assert e["cap_m"] == pytest.approx(cap_mm * 1e-3 / FR.CAP_RATIO, rel=1e-5)
+    # the size typed is set to build at 2 mm, but never over what keeps every edge under 3 mm
+    assert e["set_m"] == pytest.approx(min(2e-3 * FR.SET_PER_BUILT, e["cap_m"]), rel=1e-5)
+    assert FP.user_base(sizes) == pytest.approx(e["set_m"])
+    # every size of the plan - the base gmsh reads as Mesh.MeshSizeMax, and each zone - at or under the cap
+    zones = [{"id": "W1", "kind": "wall", "faces": ["Face_1"], "size_m": 0.004}, {"id": "H1", "kind": "hole",
+                                                                                 "faces": ["Face_2"], "size_m": 0.001}]
+    got, base = FR.capped(zones, 0.002, FR.plan_cap_m(sizes))
+    assert base == pytest.approx(e["cap_m"]) and max(z["size_m"] for z in got) <= e["cap_m"] * (1 + 1e-9)
+    assert got[1]["size_m"] == 0.001                                            # finer zones keep their size
+    # nothing typed: nothing capped, the same plan
+    assert FR.capped(zones, 0.002, FR.plan_cap_m({})) == (zones, 0.002)
+    assert FR.cap_set_m(None) is None and FR.cap_set_m({"sizes": {"global_mm": 2.0}}) is None
+
+
+def test_a_pass_over_the_cap_is_rebuilt_once_finer_and_ranked_after():
+    from meshpipeline.engines import fea_ladder as L
+    from meshpipeline.engines import fea_requirements as FR
+
+    sizes = FR.whole_sizes({}, _combo_req(), ["Part_1"], base_m=0.018)
+    e = sizes["Part_1"]
+    assert e["cap_mm"] == 3.0
+    # the cast bracket's real pass: the longest edge 3.23 mm over a 3 mm cap - every cap size cut by the overshoot
+    got = FR.refit_cap(sizes, 3.233)["Part_1"]
+    k = 3.0 / 3.233 * FR.CAP_REFIT_MARGIN
+    assert got["cap_m"] == pytest.approx(e["cap_m"] * k, rel=1e-5) and got["set_m"] <= got["cap_m"]
+    assert got["cap_mm"] == 3.0                                     # the words keep the number typed
+    assert FR.refit_cap(sizes, 2.9) is None and FR.refit_cap({}, 3.5) is None and FR.refit_cap(sizes, None) is None
+    # the ladder reads the miss off the built mesh's own row ...
+    q = {"min_sicn": 0.3, "cells": 100, "requirements": {"rows": [
+        {"field": "max_edge", "met": False, "outside": 35, "worst": 3.233}]}}
+    f = L.pass_facts(1, 0, q, {"limit": {"elements": 1000}})
+    assert (f["over_cap"], f["longest_mm"]) == (35, 3.233)
+    ok = L.pass_facts(2, 0, {**q, "requirements": {"rows": [{"field": "max_edge", "met": True, "worst": 2.9}]}},
+                      {"limit": {"elements": 1000}})
+    assert "over_cap" not in ok
+    # ... and delivers the pass with no edge over the cap first, whatever its order
+    assert L.best_pass([f, ok]) == (2, "no edge over the longest asked")
+    # nothing typed: no new facts, the ranking as before
+    plain = L.pass_facts(1, 0, {"min_sicn": 0.3, "cells": 100}, {"limit": {"elements": 1000}})
+    assert "over_cap" not in plain and "longest_mm" not in plain
+
+
+def test_typed_max_said_flexible_is_a_target_not_a_cap():
+    from meshpipeline.engines import fea_requirements as FR
+
+    req = {"sizes": {"global_mm": 2.0, "max_edge_mm": 3.0},
+           "rows": [{"id": "r2", "field": "max_edge", "strictness": "flexible"}]}
+    assert FR.cap_set_m(req) is None
+
+
+def test_the_real_plan_holds_every_size_under_the_cap(tmp_path):
+    pytest.importorskip("OCP.BRepPrimAPI")
+    pytest.importorskip("gmsh")
+    from tests import fea_fixtures as fx
+    from tests.unit.engines.test_fea_driver import _stage
+
+    from meshpipeline.engines import fea_driver as FD
+    from meshpipeline.engines import fea_plan as FP
+    from meshpipeline.engines import fea_requirements as FR
+
+    ws = _stage(fx.plate_with_hole(), tmp_path / "plate")
+    record, surface, diag = FD.measure_staged(ws)
+    sizes = FR.whole_sizes({}, _combo_req(), FR.part_ids(FP.zones(record)), base_m=FP.base_size(diag))
+    plan = FD.choose_plan(record, surface, diag, sizes=sizes)
+    cap = 3e-3 / FR.CAP_RATIO
+    assert plan["base_size_m"] <= cap * (1 + 1e-6)
+    assert all(float(z["size_m"]) <= cap * (1 + 1e-6) for z in plan["zones"])
+    said = " ".join(plan["words"])
+    assert "You asked for 2 mm elements and no edge over 3 mm on the whole mesh" in said, said
+    assert "so no edge is over 3 mm" in said and "1-3 mm" not in said, said
+
+
+REG = [(0, 0, 0), (10, 0, 0), (5, 8.660254, 0), (5, 2.886751, 8.164966)]       # every edge 10 mm
+LONG = [(0, 0, 0), (60, 0, 0), (5, 8.660254, 0), (5, 2.886751, 8.164966)]      # one edge 60 mm
+
+
+def _tets(shapes, faces=None):
+    from meshpipeline.engines.gmsh.abaqus_deck import SolidMesh
+
+    pts, els = [], []
+    for s in shapes:
+        els.append([len(pts) + k + 1 for k in range(4)])
+        pts += list(s)
+    return SolidMesh(node_ids=np.arange(1, len(pts) + 1), xyz=np.array(pts, dtype=float) * 1e-3,
+                     elements=np.array(els, dtype=np.int64), element_volume=np.ones(len(els), dtype=np.int64),
+                     faces=faces or {})
+
+
+def _max_req(limit: float, **extra) -> dict:
+    return {"sizes": {"max_edge_mm": limit}, "limits": [],
+            "rows": [{"id": "r2", "field": "max_edge", "asked": f"nothing bigger than {limit:g} mm", **extra}]}
+
+
+def test_typed_max_met_only_with_no_element_over_it():
+    from meshpipeline.engines import fea_requirements as FR
+    from meshpipeline.engines.verdict_limits import fea_limits
+
+    over = FR.report(_tets([REG] * 9 + [LONG]), _max_req(15.0), order=1)["rows"][0]
+    assert (over["met"], over["outside"]) == (False, 1) and not over.get("target")
+    assert MR.line(over) == ("Nothing bigger than 15 mm: not fully met - 1 of 10 elements have an edge over 15 mm; "
+                             "the longest is 60 mm.")
+    under = FR.report(_tets([REG] * 3), _max_req(15.0), order=1)["rows"][0]
+    assert under["met"] is True and MR.line(under) == "Nothing bigger than 15 mm: met - the longest edge is 10 mm."
+    # a miss is a verdict's limit (the outcome is concerns, never "pass")
+    rows = fea_limits({"fea": {"plan": True}, "element_order": 1,
+                       "requirements": FR.report(_tets([REG] * 9 + [LONG]), _max_req(15.0), order=1)})
+    mine = [r for r in rows if r["key"] == "asked_r2"]
+    assert mine and mine[0]["measured"] == 1 and mine[0]["limit"] == 0
+    # said flexible, it is a target again (NOTE-14)
+    flex = FR.report(_tets([REG] * 9 + [LONG]), _max_req(15.0, strictness="flexible"), order=1)["rows"][0]
+    assert flex["met"] is None and flex.get("flexible")
+
+
+def test_shell_typed_max_met_only_with_no_element_over_it():
+    from meshpipeline.engines import shell_requirements as SR
+
+    shell = _grid_shell(h=5.0)
+    over = SR._size_row({"field": "max_edge"}, "max_edge", shell, {}, _max_req(4.0))
+    assert over["met"] is False and over["outside"] == 100 and "100 of 100 elements have an edge over 4 mm" in \
+        over["delivered"]
+    assert SR._size_row({"field": "max_edge"}, "max_edge", shell, {}, _max_req(6.0))["met"] is True
+    # a shortest edge stays a target: CAD edges shorter than it are the part's own
+    lo = SR._size_row({"field": "min_edge"}, "min_edge", shell, {},
+                      {"sizes": {"min_edge_mm": 6.0}, "rows": [], "limits": []})
+    assert lo["met"] is None and lo["target"] is True
+
+
+def test_shell_typed_max_caps_the_face_sizes():
+    from meshpipeline.engines import shell_requirements as SR
+
+    rows = [{"size_mm": 5.0, "wall_mm": 2.0, "rule": "SHMESH-1"}]
+    req = {"sizes": {"global_mm": 4.0, "max_edge_mm": 4.4}, "rows": [], "limits": []}
+    SR.size_plan(rows, req, [1000.0], planned_max=10**9)
+    assert rows[0]["size_mm"] == pytest.approx(4.4 / SR.MAX_MARGIN, rel=1e-3)
+    rows = [{"size_mm": 5.0, "wall_mm": 2.0, "rule": "SHMESH-1"}]
+    SR.size_plan(rows, {"sizes": {"global_mm": 4.0}, "rows": [], "limits": []}, [1000.0], planned_max=10**9)
+    assert rows[0]["size_mm"] == pytest.approx(4.0)                            # no longest edge typed: as before
+
+
+def test_size_is_measured_away_from_the_refined_zones():
+    """A hole refined at 5 mm beside 10 mm elements far from it: the size is the 10 mm, read away from the hole."""
+    from meshpipeline.engines import fea_requirements as FR
+
+    near = [[(x + 5 * i, y, z) for x, y, z in [(0, 0, 0), (5, 0, 0), (2.5, 4.33, 0), (2.5, 1.44, 4.08)]]
+            for i in range(4)]
+    far = [[(1000 + x + 10 * i, y, z) for x, y, z in REG] for i in range(3)]
+    mesh = _tets(near + far, faces={1: np.array([[1, 2, 3]])})
+    plan = {"base_size_m": 0.010, "growth": 1.3,
+            "zones": [{"id": "H1", "kind": "hole", "faces": ["Face_1"], "size_m": 0.005, "reach_m": 0.001}]}
+    assert FR.typical_size(mesh, plan=plan) == pytest.approx(10.0, rel=1e-6)
+    assert FR.typical_size(mesh) == pytest.approx(5.0, rel=1e-3)               # over every element: the hole's
+    away = FR.away_from_refined(mesh, plan)
+    assert away.tolist() == [False] * 4 + [True] * 3
+    # under a quarter away (a thin-walled part, every wall refined): every element, as before
+    assert FR.typical_size(_tets(near + far[:1], faces={1: np.array([[1, 2, 3]])}), plan=plan) == pytest.approx(5.0, rel=1e-3)
+
+
+def test_cap_beats_the_size_and_is_said_with_both_numbers():
+    from meshpipeline.engines import fea_requirements as FR
+
+    req = {"sizes": {"global_mm": 10.0, "max_edge_mm": 15.0}, "limits": [],
+           "rows": [{"id": "r1", "field": "global", "asked": "10 mm elements"},
+                    {"id": "r2", "field": "max_edge", "asked": "nothing bigger than 15 mm"}]}
+    rows = {r["field"]: r for r in FR.report(_tets([[(x * 0.65, y * 0.65, z * 0.65) for x, y, z in REG]] * 3), req,
+                                             order=1)["rows"]}
+    g = rows["global"]
+    assert g["met"] is None and g.get("nearest"), g
+    assert "finer than the 10 mm asked so that no edge is over 15 mm" in g["delivered"], g
+
+
+def test_plan_words_quote_the_ask_never_the_band():
+    from meshpipeline.engines import fea_plan as FP
+
+    said = FP.user_words({"user_sizes": {"Part_1": {"min_m": 0.001, "max_m": 0.003, "quote": "2 mm elements"}},
+                          "zones": []})
+    assert said[0].startswith('You asked for "2 mm elements" on Part_1'), said
+    assert "1-3 mm" not in said[0]
+
+
+def test_verdict_headline_names_the_miss():
+    from meshpipeline.engines.verdict_limits import missed_headline
+
+    rows = [{"key": "asked_r2", "label": "You asked: nothing bigger than 3 mm"}]
+    assert missed_headline(rows) == "Delivered with 1 limit not met (nothing bigger than 3 mm)"
+    more = rows + [{"key": "x", "label": "Elements under the quality note floor (SICN 0.1)"},
+                   {"key": "asked_r5", "label": "Your settings ask: aspect ratio under 4"}]
+    assert missed_headline(more) == ("Delivered with 3 limits not met (nothing bigger than 3 mm; Elements under the "
+                                     "quality note floor (SICN 0.1); and 1 more)")
+    assert missed_headline([]) == ""
+
+
+def test_result_block_never_says_passed_over_a_missed_cap(tmp_path):
+    from meshpipeline.engines import fea_requirements as FR
+    from meshpipeline.engines import fea_results as FRS
+
+    rep = FR.report(_tets([REG] * 9 + [LONG]), _max_req(15.0), order=1)
+    (tmp_path / "fea_plan.json").write_text(json.dumps({"zones": []}))
+    (tmp_path / "quality.json").write_text(json.dumps({
+        "cells": 10, "element_order": 1, "fea_inverted": 0, "elements_under_floor": 0,
+        "fea": {"plan": True, "through_wall_min": 3.0}, "requirements": rep}))
+    check = FRS.results(tmp_path)["check"]
+    assert check["outcome"] == "concerns"
+    assert check["words"].startswith("Delivered with 1 limit not met (nothing bigger than 15 mm)"), check["words"]
+    assert "Passed" not in check["words"]

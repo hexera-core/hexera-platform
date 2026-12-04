@@ -33,6 +33,24 @@ DEFINITIONS = ("Aspect ratio: longest edge over shortest edge. Jacobian: the sma
 FIGURES = {("aspect_ratio", "<="): "edge_ratio", ("jacobian", ">="): "jacobian",
            ("min_angle", ">="): "min_face_angle", ("max_angle", "<="): "max_face_angle"}
 _CHUNK = 200_000
+#: FEAREQ-new2: gmsh's size is a TARGET for the edges, not the size its tetrahedra come out at: away from the refined
+#: zones the median element (the mean of its six edges) built 1.22-1.26 times the size set (cast bracket 1.25, plate
+#: with holes 1.26, heavy weldment 1.22; measured 3 Dec on public parts). A size typed for the whole mesh is handed to
+#: the mesher times this, so it builds at the size typed.
+SET_PER_BUILT = 0.8
+#: FEAREQ-new1: A TYPED LONGEST EDGE IS A HARD CAP. The longest tetrahedron edge gmsh builds is up to 2.59 times the
+#: size set (the same parts and a beam, 3 Dec: 1.84-2.59, the longest in thin plates; one element in a thousand over
+#: 2.28), so the size handed to the mesher is the cap over this, with a margin; a pass still over it is rebuilt.
+CAP_RATIO = 2.7
+#: FEAREQ-new1: a valid pass that still built an edge over the cap (the cast bracket at 3 mm with the cap over 2.4: 35
+#: of 291,039 elements, the longest 3.23 mm) is built ONCE more with the cap's sizes times the cap over the longest
+#: built, times this
+CAP_REFIT_MARGIN = 0.95
+#: NOTE-new4's rule for the solid: under this share of the elements away from the refined zones (a thin-walled part
+#: whose every wall is refined), the median is over every element
+AWAY_MIN_SHARE = 0.25
+#: where the plan makes elements finer than the size for the whole mesh, in the user's words
+REFINED_WORDS = "holes, fillets, corners and thin walls"
 
 
 def whole_sizes(sizes: Mapping[str, Mapping] | None, req: Mapping | None, part_ids: Iterable[str], *,
@@ -46,21 +64,32 @@ def whole_sizes(sizes: Mapping[str, Mapping] | None, req: Mapping | None, part_i
     G, lo, hi = (s.get(k) for k in ("global_mm", "min_edge_mm", "max_edge_mm"))
     if G is None and lo is None and hi is None:
         return out
+    # FEAREQ-new1: the size the mesher may set at most, so no edge comes out over the longest edge typed
+    cap = cap_set_m(req)
     if G is not None:
         mid = float(G) * 1e-3
         low = (float(lo) if lo is not None else BAND_LOW * float(G)) * 1e-3
     else:
         low = float(lo) * 1e-3 if lo is not None else 0.0
         mid = max(float(base_m), low)
-        if hi is not None:
-            mid = max(min(mid, float(hi) * 1e-3), low)
+        if cap is not None:
+            mid = max(min(mid, cap), low)
         if lo is None and mid >= float(base_m):
             return out                      # a longest edge the rules' own sizes are already under: nothing to hold
     low = min(low, mid)
     entry = {"min_m": float(f"{low:.6g}"), "max_m": float(f"{2.0 * mid - low:.6g}"), "name": WHOLE, "whole": True}
     if G is not None:
+        # FEAREQ-new2: what the mesher is set to so the elements build at the size typed (SET_PER_BUILT)
+        entry["set_m"] = float(f"{mid * SET_PER_BUILT:.6g}")
+    if cap is not None:
+        # FEAREQ-new1: every size of the plan is held at or under it (engines/fea_driver.make_plan)
+        entry["cap_m"] = float(f"{cap:.6g}")
+        entry["cap_mm"] = float(hi)
+        if "set_m" in entry and entry["set_m"] > entry["cap_m"]:
+            entry["set_m"] = entry["cap_m"]
+    if G is not None:
         # NOTE-new2: the plan quotes the size asked, never the range it holds ("You asked for 2-6 mm elements" for 4 mm)
-        entry["asked"] = f"{float(G):g} mm elements"
+        entry["asked"] = f"{float(G):g} mm elements" + (f" and no edge over {float(hi):g} mm" if hi is not None else "")
     else:
         # sized by edge lengths alone, the range is the rules' size held by them - not an ask: the plan says what
         # was asked (engines/fea_plan.user_words)
@@ -77,6 +106,54 @@ def whole_sizes(sizes: Mapping[str, Mapping] | None, req: Mapping | None, part_i
     for pid in part_ids:
         out.setdefault(str(pid), dict(entry))
     return out
+
+
+def cap_set_m(req: Mapping | None) -> float | None:
+    """FEAREQ-new1: the largest size the mesher may be set to (m) so no edge is built over the longest edge typed -
+    that edge over CAP_RATIO; None when no longest edge was typed. A longest edge the user said is flexible is a
+    target: never capped."""
+    hi = ((req or {}).get("sizes") or {}).get("max_edge_mm")
+    if hi is None or float(hi) <= 0:
+        return None
+    if any(r.get("field") == "max_edge" and r.get("strictness") == "flexible" for r in (req or {}).get("rows") or []):
+        return None
+    return float(hi) * 1e-3 / CAP_RATIO
+
+
+def plan_cap_m(sizes: Mapping[str, Mapping] | None) -> float | None:
+    """FEAREQ-new1: the cap the whole mesh's sizes carry (whole_sizes' "cap_m"); None with none."""
+    caps = [float(v["cap_m"]) for v in (sizes or {}).values() if v.get("whole") and v.get("cap_m")]
+    return min(caps) if caps else None
+
+
+def refit_cap(sizes: Mapping[str, Mapping] | None, longest_mm: float | None) -> dict[str, dict] | None:
+    """FEAREQ-new1: the sizes for the one rebuild after a pass built an edge over the cap - every whole-mesh entry's
+    cap and set size times (cap / longest built) times CAP_REFIT_MARGIN; None with no cap, or nothing over it."""
+    if not sizes or not longest_mm:
+        return None
+    out: dict[str, dict] = {}
+    moved = False
+    for k, v in sizes.items():
+        v = dict(v)
+        cap_mm = float(v.get("cap_mm") or 0.0)
+        if v.get("whole") and v.get("cap_m") and cap_mm and float(longest_mm) > cap_mm:
+            k_fit = cap_mm / float(longest_mm) * CAP_REFIT_MARGIN
+            v["cap_m"] = float(f"{float(v['cap_m']) * k_fit:.6g}")
+            if v.get("set_m"):
+                v["set_m"] = min(float(v["set_m"]), v["cap_m"])
+            v["refit"] = float(f"{k_fit:.4g}")
+            moved = True
+        out[k] = v
+    return out if moved else None
+
+
+def capped(zone_list: list[dict], base_m: float, cap_m: float | None) -> tuple[list[dict], float]:
+    """FEAREQ-new1: every size of the plan - its base and each zone - at or under the cap (unchanged with none)."""
+    if cap_m is None:
+        return zone_list, base_m
+    out = [z if float(z.get("size_m") or 0.0) <= cap_m else {**z, "size_m": float(f"{cap_m:.6g}"), "capped_by": "max_edge"}
+           for z in zone_list]
+    return out, min(float(base_m), cap_m)
 
 
 def part_ids(zone_list: Iterable[Mapping]) -> list[str]:
@@ -111,7 +188,7 @@ def _measures(mesh) -> dict[str, np.ndarray]:
         edges = np.stack([np.linalg.norm(X[:, b] - X[:, a], axis=1) for a, b in pairs])
         for k, v in (("edge_ratio", m["edge_ratio"]), ("jacobian", jac), ("min_face_angle", m["min_face_angle"]),
                      ("max_face_angle", m["max_face_angle"]), ("min_edge", edges.min(axis=0)),
-                     ("max_edge", edges.max(axis=0))):
+                     ("max_edge", edges.max(axis=0)), ("mean_edge", edges.mean(axis=0))):
             parts.setdefault(k, []).append(np.asarray(v, dtype=float))
     return {k: np.concatenate(v) if v else np.zeros(0) for k, v in parts.items()}
 
@@ -243,25 +320,108 @@ def _finer_row(row: Mapping, req: Mapping, finer: list, mesh, *, face_tags, mm_p
             **({"measured": float(f"{built:.4g}")} if built else {}), "area": hit.get("id")}
 
 
-def typical_size(mesh, *, mm_per_unit: float = 1000.0, measures: Mapping | None = None) -> float:
+def typical_size(mesh, *, mm_per_unit: float = 1000.0, measures: Mapping | None = None,
+                 plan: Mapping | None = None, face_tags: Mapping[str, Iterable[int]] | None = None) -> float:
     """NOTE-new5: THE SOLID MESH'S ELEMENT SIZE (mm) - the one number the global-size row is judged on and the result
-    shows ("about 2.5 mm"), so the two never disagree: the median over elements of the mean of each element's shortest
-    and longest edge. 0.0 for an empty mesh. `measures`: _measures(mesh), when already read."""
-    m = measures if measures is not None else _measures(mesh)
+    shows ("about 2.5 mm"), so the two never disagree: the median over elements of each element's mean edge.
+    FEAREQ-new2: with the plan, only the elements AWAY FROM ITS REFINED ZONES count (`away_from_refined`): holes,
+    fillets, corners and thin walls are finer by design, and they are many small elements - over every element a 2 mm
+    ask read 1.6 mm with 2 mm flats. 0.0 for an empty mesh. `measures`: _measures(mesh), when already read."""
+    return _typical(mesh, measures if measures is not None else _measures(mesh), plan, face_tags, mm_per_unit)[0]
+
+
+def _typical(mesh, m: Mapping, plan: Mapping | None, face_tags, mm_per_unit: float) -> tuple[float, bool]:
+    """(typical_size, whether it was read away from the refined zones)."""
+    size = _element_size(m)
+    if not len(size):
+        return 0.0, False
+    away = away_from_refined(mesh, plan, face_tags=face_tags) if plan else None
+    used = bool(away is not None and len(away) == len(size) and int(away.sum()) >= AWAY_MIN_SHARE * len(size)
+                and int(away.sum()) < len(size))
+    if used:
+        size = size[away]
+    return float(np.median(size)) * float(mm_per_unit), used
+
+
+def _element_size(m: Mapping) -> np.ndarray:
+    """Each element's size: the mean of its six edges (the mean of its shortest and longest where only those were
+    read)."""
+    if m.get("mean_edge") is not None:
+        return np.asarray(m["mean_edge"], dtype=float)
     lo, hi = np.asarray(m["min_edge"], dtype=float), np.asarray(m["max_edge"], dtype=float)
-    return float(np.median(0.5 * (lo + hi))) * float(mm_per_unit) if len(lo) else 0.0
+    return 0.5 * (lo + hi)
+
+
+def away_from_refined(mesh, plan: Mapping | None, *, face_tags: Mapping[str, Iterable[int]] | None = None):
+    """FEAREQ-new2: per element, whether it sits where the plan asks for its base size - its centre farther from every
+    zone the plan made finer than the base than that zone's size field reaches (the zone's reach, then grown back to
+    the base at the plan's growth: engines/gmsh/fea_adapter.size_fields' DistMax). None when the plan or the mesh's
+    faces cannot say."""
+    if not plan or getattr(mesh, "faces", None) is None:
+        return None
+    try:
+        base = float(plan["base_size_m"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    g1 = max(float(plan.get("growth") or 1.3) - 1.0, 1e-6)
+    ids = np.asarray(mesh.node_ids)
+    index = np.full(int(ids.max()) + 1, -1, dtype=np.int64)
+    index[ids] = np.arange(len(ids))
+    xyz = np.asarray(mesh.xyz, dtype=float)
+    els = index[np.asarray(mesh.elements)[:, :4]]
+    centre = xyz[els].mean(axis=1)
+    faces = mesh.faces or {}
+
+    def tags_of(name: str) -> list[int]:
+        if face_tags and name in face_tags:
+            return [int(t) for t in face_tags[name]]
+        return [int(name[5:])] if name.startswith("Face_") and name[5:].isdigit() else []
+
+    def nodes_of(name: str) -> set[int]:
+        return {int(n) for t in tags_of(name) if t in faces for n in np.asarray(faces[t])[:, :3].ravel()}
+
+    # one search per reach, the reaches rounded up to steps of 1.25 (a coarser step only sets more elements aside)
+    by_reach: dict[float, list[np.ndarray]] = {}
+    for z in plan.get("zones") or []:
+        size = float(z.get("size_m") or 0.0)
+        if z.get("kind") == "part" or not 0.0 < size < base * (1.0 - 1e-6):
+            continue
+        grow = (base - size) / g1
+        if z.get("kind") == "wall_spot" and z.get("at_m") is not None:
+            # a wall thin only in places: refined inside its ball (size_fields' Ball), round its centre
+            pts, reach = np.asarray([z["at_m"]], dtype=float), float(z.get("radius_m") or 0.0) + grow
+        else:
+            names = [str(f) for f in z.get("faces") or []]
+            # a capped corner is held along the edge its two faces share (fea_size_field.group_zones' "edges")
+            got = (nodes_of(names[0]) & nodes_of(names[1]) if z.get("kind") == "corner" and len(names) >= 2
+                   else set().union(*(nodes_of(n) for n in names)) if names else set())
+            if not got:
+                continue
+            pts, reach = xyz[index[np.fromiter(got, dtype=np.int64)]], float(z.get("reach_m") or 0.0) + grow
+        step = 1.25 ** np.ceil(np.log(max(reach, 1e-12) / base) / np.log(1.25)) * base
+        by_reach.setdefault(float(step), []).append(pts)
+    away = np.ones(len(centre), dtype=bool)
+    if not by_reach:
+        return away
+    from scipy.spatial import cKDTree
+
+    for reach, pts in by_reach.items():
+        d, _i = cKDTree(np.concatenate(pts)).query(centre, k=1, distance_upper_bound=reach)
+        away &= ~np.isfinite(d)
+    return away
 
 
 def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int = 2,
            applied: Mapping | None = None, through_wall: float | None = None,
            places: Mapping | None = None, face_tags: Mapping[str, Iterable[int]] | None = None,
-           finer: Iterable[Mapping] | None = None) -> dict | None:
+           finer: Iterable[Mapping] | None = None, plan: Mapping | None = None) -> dict | None:
     """PLAN-fea-34: for every requirement read from the notes, what was asked and what the built solid mesh
     delivers (the shape of engines/shell_requirements.report). None with no requirement. `mm_per_unit`: the
     mesh's coordinates in millimetres each (the solid is meshed in metres). `applied`: what the plan's seam did with
     each control (the plan's "controls", NOTE-13), when the caller has the plan. `through_wall`: the fewest
     elements measured through a wall of the plan (engines/fea_checks), which the count through the walls is held to.
-    `finer`: the plan's places asked "finer" with no number (PLAN-fea-36, fea_part_sizes.finer_outcomes)."""
+    `finer`: the plan's places asked "finer" with no number (PLAN-fea-36, fea_part_sizes.finer_outcomes). `plan`: the
+    plan meshed, whose refined zones the size for the whole mesh is measured away from (typical_size)."""
     finer = list(finer or [])
     if not req or not req.get("rows"):
         return None
@@ -300,17 +460,48 @@ def report(mesh, req: Mapping | None, *, mm_per_unit: float = 1000.0, order: int
         elif field.startswith("limit:"):
             got = _limit_row(limits[row["id"]], m, n)
         elif field == "global":
-            typical = typical_size(mesh, mm_per_unit=mm_per_unit, measures=m)
+            typical, away = _typical(mesh, m, plan, face_tags, mm_per_unit)
+            G = float(s["global_mm"])
             got = {"applied": True, "measured": float(f"{typical:.6g}"),
-                   "met": bool(n) and MR.global_met(float(s["global_mm"]), typical),
-                   "delivered": f"elements are about {MR._g(typical)} mm"}
-            xyz = np.asarray(getattr(mesh, "xyz", ()), dtype=float).reshape(-1, 3)
-            # NOTE-14: built far finer than asked - the same true thing the plan says, with why (finer_global)
-            fin = MR.finer_global(row, float(s["global_mm"]), typical,
-                                  float(np.max(np.ptp(xyz, axis=0))) * mm_per_unit if len(xyz) else 0.0)
-            if fin is not None:
-                got.update(fin)
-        elif field in ("min_edge", "max_edge"):
+                   "met": bool(n) and MR.global_met(G, typical),
+                   "delivered": f"elements are about {MR._g(round(typical, 2))} mm"
+                                + (f" away from {REFINED_WORDS}" if away else ""),
+                   **({"measured_on": "away from the refined zones"} if away else {})}
+            # the cap the plan was built with (a rebuild after an edge over it sets it lower), else the one typed
+            cap = (plan_cap_m((plan or {}).get("user_sizes")) if cap_set_m(req) is not None else None) or cap_set_m(req)
+            if cap is not None and G * 1e-3 * SET_PER_BUILT > cap * (1 + 1e-9) and not got["met"] and typical < G:
+                # FEAREQ-new1: the longest edge typed wins over the size typed - the next best, told with both numbers
+                got.update(met=None, nearest=True,
+                           delivered=f"{got['delivered']}, finer than the {MR._g(G)} mm asked so that no edge is over "
+                                     f"{MR._g(float(s['max_edge_mm']))} mm")
+            else:
+                xyz = np.asarray(getattr(mesh, "xyz", ()), dtype=float).reshape(-1, 3)
+                # NOTE-14: built far finer than asked - the same true thing the plan says, with why (finer_global)
+                fin = MR.finer_global(row, G, typical,
+                                      float(np.max(np.ptp(xyz, axis=0))) * mm_per_unit if len(xyz) else 0.0)
+                if fin is None and plan and not away and not got["met"] and typical < G:
+                    # FEAREQ-new2: hardly an element is away from the plan's refined zones (a thin-walled part: every
+                    # wall gets 2 elements through it) - finer than asked, and why
+                    fin = {"met": None if MR.strictness(row) != "hard" else False, "finer_than_asked": True,
+                           "delivered": f"elements are about {MR._g(round(typical, 2))} mm, finer than the {MR._g(G)} "
+                                        "mm asked: nearly every element is at a hole, fillet, corner or thin wall, "
+                                        "which need smaller elements"}
+                    if fin["met"] is False:
+                        fin.pop("finer_than_asked")
+                if fin is not None:
+                    got.update(fin)
+        elif field == "max_edge":
+            # FEAREQ-new1: a typed longest edge is a hard cap: met only with no element over it, else not met - how
+            # many and the longest, never a target
+            limit = float(s["max_edge_mm"])
+            over = int((hi > limit * (1 + 1e-9)).sum())
+            worst = float(hi.max()) if n else 0.0
+            got = {"applied": True, "outside": over, "outside_pct": MR.pct(over, n), "worst": float(f"{worst:.6g}"),
+                   "met": bool(n) and over == 0,
+                   "delivered": (f"the longest edge is {MR._g(round(worst, 2))} mm" if not over else
+                                 f"{over:,} of {n:,} elements have an edge over {MR._g(limit)} mm; the longest is "
+                                 f"{MR._g(round(worst, 2))} mm")}
+        elif field == "min_edge":
             limit = float(s[f"{field}_mm"])
             v = lo if field == "min_edge" else hi
             outside = int((v < limit).sum() if field == "min_edge" else (v > limit).sum())
@@ -378,5 +569,6 @@ def summary(rep: Mapping | None, not_applied: int = 0) -> str:
     return MR.summary(rep, kind="solid", not_applied=not_applied)
 
 
-__all__ = ["typical_size", "BAND_LOW", "DEFINITIONS", "FIGURES", "RULE_REPORT", "RULE_SIZES", "WHOLE", "never_here", "part_ids",
-           "report", "summary", "whole_sizes"]
+__all__ = ["typical_size", "AWAY_MIN_SHARE", "BAND_LOW", "CAP_RATIO", "CAP_REFIT_MARGIN","DEFINITIONS", "FIGURES", "REFINED_WORDS",
+           "RULE_REPORT", "RULE_SIZES", "SET_PER_BUILT", "WHOLE", "away_from_refined", "cap_set_m", "capped",
+           "never_here", "part_ids", "plan_cap_m", "refit_cap", "report", "summary", "whole_sizes"]

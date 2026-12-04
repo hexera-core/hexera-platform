@@ -2282,14 +2282,17 @@ def strictness_words(req: Mapping | None) -> list[str]:
     return out
 
 
-#: NOTE-new2: a size for the whole mesh is met when the typical element is within 1.5 times of it either way
-#: (asked / 1.5 to asked x 1.5); finer than that it is told finer, with why (finer_global)
-GLOBAL_MET_BAND = 1.5
+#: FEAREQ-new2 (amends NOTE-new2): a size for the whole mesh is met when the typical element - measured where the
+#: size is the size (the solid away from its refined zones, the shell on its flats) - is within this share of it
+#: either way (it was 1.5 times either way: 2.5 mm built for 2 mm was told "met")
+GLOBAL_MET_BAND = 0.10
+#: NOTE-14: built this many times finer than the size asked, the size is told finer than asked, with why (finer_global)
+FAR_FINER = 1.5
 
 
 def global_met(asked_mm: float, typical_mm: float) -> bool:
-    """NOTE-new2: whether the whole mesh's typical element meets the size asked for it."""
-    return asked_mm > 0 and asked_mm / GLOBAL_MET_BAND <= typical_mm <= GLOBAL_MET_BAND * asked_mm
+    """FEAREQ-new2: whether the whole mesh's typical element meets the size asked for it (within GLOBAL_MET_BAND)."""
+    return asked_mm > 0 and abs(typical_mm - asked_mm) <= GLOBAL_MET_BAND * asked_mm * (1 + 1e-9)
 
 
 def finer_global(row: Mapping, asked_mm: float, typical_mm: float, extent_mm: float) -> dict | None:
@@ -2297,8 +2300,8 @@ def finer_global(row: Mapping, asked_mm: float, typical_mm: float, extent_mm: fl
     same true thing the plan does - what was asked, what was built, and why it is finer (the part is smaller than the
     size, or its walls, holes and curves need smaller elements to keep their shape). Flexible (the default for a size)
     it is information, never "not met"; hard it is told not met, with the same why. None when it is not that far finer
-    (NOTE-new2: under the size over GLOBAL_MET_BAND; it was under half of it, so 2.2 mm for 4 mm was told "met")."""
-    if not (asked_mm > 0 and 0 < typical_mm < asked_mm / GLOBAL_MET_BAND):
+    (NOTE-new2: under the size over FAR_FINER; it was under half of it, so 2.2 mm for 4 mm was told "met")."""
+    if not (asked_mm > 0 and 0 < typical_mm < asked_mm / FAR_FINER):
         return None
     across = (f"your part is {_g(extent_mm)} mm across, so " if 0 < extent_mm < 3.0 * asked_mm else "")
     said = (f"elements are about {_g(typical_mm)} mm, finer than the {_g(asked_mm)} mm asked: {across}its walls, holes "

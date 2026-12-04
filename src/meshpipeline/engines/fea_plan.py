@@ -614,7 +614,8 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
         size = float(z["size_m"])
         row = {**z, "user": key, "user_min_m": lo, "user_max_m": hi, "rule_size_m": size}
         if z.get("kind") == "part":
-            new = mid
+            # FEAREQ-new2: the part's own size is what the mesher is set to for the size typed
+            new = float(want.get("set_m") or mid)
         elif want.get("min_flexible") and size < lo:
             # NOTE-14: under a flexible shortest edge a zone the rules make finer keeps its own size (the user said it
             # may go below it in places); only past the middle of the range is it brought down
@@ -663,8 +664,11 @@ AREA_REACH = 3.0
 
 def user_base(sizes: Mapping[str, Mapping]) -> float | None:
     """PLAN-fea-29: the base the user's sizes ask for - the middle of the coarsest range (the base is the
-    ceiling; each part's own base holds inside it). An area inside a part (NOTE-6) sets no base."""
-    mids = [0.5 * (float(v["min_m"]) + float(v["max_m"])) for v in (sizes or {}).values() if not v.get("faces")]
+    ceiling; each part's own base holds inside it). An area inside a part (NOTE-6) sets no base. FEAREQ-new2: a size
+    typed for the whole mesh is the size the mesher is set to for it ("set_m": gmsh builds a little over the size
+    set), so it builds at the size typed."""
+    mids = [float(v["set_m"]) if v.get("set_m") else 0.5 * (float(v["min_m"]) + float(v["max_m"]))
+            for v in (sizes or {}).values() if not v.get("faces")]
     return max(mids) if mids else None
 
 
@@ -1070,15 +1074,28 @@ def user_words(plan: Mapping) -> list[str]:
         rng = f"{lo * 1e3:.3g} mm" if abs(hi - lo) < 1e-12 else f"{lo * 1e3:.3g}-{hi * 1e3:.3g} mm"
         said = [str(sizes[i].get("name") or i) for i in ids[:8]]
         asked = ""
+        # FEAREQ-new3: a size the parts reader read is said in the user's own words, never as the range held round it
+        # ("You asked for 1-3 mm elements" for "2 mm elements")
+        quote = str(sizes[ids[0]].get("quote") or "").strip() if len(ids) == 1 else ""
+        meshed, held = 0.5 * (lo + hi), ""
         if all(sizes[i].get("whole") for i in ids):
             # PLAN-fea-33: a size asked for the whole mesh (engines/fea_requirements) is said once, not per part; sized
             # by edge lengths alone, it is said as asked - the range is the rules' size, not theirs
             ids, said = ids[:1], [str(sizes[ids[0]].get("name") or "the whole mesh")]
             asked = str(sizes[ids[0]].get("asked") or "")
+            v0 = sizes[ids[0]]
+            from meshpipeline.engines.fea_requirements import CAP_RATIO, SET_PER_BUILT
+            if v0.get("cap_m") and v0.get("set_m") and float(v0["set_m"]) < meshed * SET_PER_BUILT * (1 - 1e-6):
+                # FEAREQ-new1: the longest edge typed wins over the size typed - said with both numbers
+                meshed = float(v0["set_m"]) / SET_PER_BUILT
+                cap_mm = float(v0.get("cap_mm") or float(v0["cap_m"]) * CAP_RATIO * 1e3)
+                held = f" (finer than {0.5 * (lo + hi) * 1e3:.3g} mm, so no edge is over {cap_mm:.3g} mm)"
+        elif quote:
+            asked = f'"{quote}"'
         line = (f"You asked for {asked or f'{rng} elements'} on {', '.join(said)}"
                 f"{' and more' if len(ids) > 8 else ''}: {'its elements are' if asked else 'they are'} meshed at "
-                f"{0.5 * (lo + hi) * 1e3:.3g} mm, and nothing in them finer than "
-                f"{max(built, 0.0) * 1e3:.3g} mm"
+                f"{meshed * 1e3:.3g} mm{held}, and nothing in them finer than "
+                f"{max(min(built, meshed), 0.0) * 1e3:.3g} mm"
                 + (f" (at {finer_area}, where you asked for finer)" if finer_area else ""))
         across = max([float(z.get("diag_m") or 0.0) for z in own if z.get("kind") == "part"] or [0.0])
         if 0.0 < across < 3.0 * 0.5 * (lo + hi):
