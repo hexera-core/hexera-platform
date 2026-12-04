@@ -127,6 +127,15 @@ def machine_words(machine: dict | None) -> str:
     return f"Meshing on {phrase(machine)}"
 
 
+def again_words(words: str) -> str:
+    """A step that comes round again in one mesher run, said as work moving on: "Filling the core with cubes again".
+    A line that already says so, or one that goes on past a comma, is said as it is."""
+    line = str(words or "").strip()
+    if not line or "again" in line.lower() or "," in line:
+        return line
+    return f"{line} again"
+
+
 def still_words(words: str, elapsed_s: float) -> str:
     """The heartbeat on a stage that has not moved: "Still filling the volume · 34 min"."""
     minutes = max(1, int(round(float(elapsed_s or 0) / 60)))
@@ -366,7 +375,7 @@ def pass_words(n: int, most: int) -> str:
     return f"Pass {int(n)} of up to {int(most)}"
 
 
-__all__ = ["KINDS", "MAX_CHARS", "STAGES", "UNKNOWN_STAGE", "asay", "astep", "leaks", "machine_words",
+__all__ = ["KINDS", "MAX_CHARS", "STAGES", "UNKNOWN_STAGE", "again_words", "asay", "astep", "leaks", "machine_words",
            "pass_words", "plain", "plan_lines", "quality_line", "retry_line", "review_line", "cfd_plan_lines",
            "grid_plan_lines", "length_words", "soften",
            "stage_words", "still_words"]

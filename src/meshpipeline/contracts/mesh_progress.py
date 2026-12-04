@@ -83,8 +83,11 @@ def publishing_sink(publish: ExecutionEventPublisher, loop, *, op_prefix: str,
 
     # "key" is what was said last - the stage key and, for a step that carries its own line (`words`), that line -
     # and "stage" the stage key alone, which a heartbeat words
-    said: dict = {"key": None, "stage": None, "since": 0.0, "n": None, "partial": None}
+    said: dict = {"key": None, "stage": None, "since": 0.0, "n": None, "partial": None, "again": False}
     count = [0]
+    # every step said in this mesher run: one that comes round again (the hex core's cubes, checks, cubes) is said
+    # as work moving on ("Filling the core with cubes again"), never as the same line twice
+    before: set[str] = set()
 
     async def _publish_stage(key: str, label: str, op_id: str) -> None:
         # awaited on the run's own loop, through the ownership-checked publisher like every
@@ -155,10 +158,12 @@ def publishing_sink(publish: ExecutionEventPublisher, loop, *, op_prefix: str,
         op = f"{op_prefix}:{count[0]}"
         if not moved:
             said["key"], said["stage"], said["since"] = ident, key, time.monotonic()
+            said["again"] = not own and ident in before
+            before.add(ident)
             _quiet(asyncio.run_coroutine_threadsafe(_publish_stage(key, str(stage.get("label") or ""), op), loop))
         said["n"] = n
         kind, words = N.stage_words(key)
-        words = own or words
+        words = own or (N.again_words(words) if said["again"] else words)
         _of = _int(stage.get("of")) or (of if n is not None else None)
         if _of is not None and n is not None and n > _of:
             _of = None      # past its estimate: the count stands alone (see the docstring)

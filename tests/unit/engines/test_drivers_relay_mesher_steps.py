@@ -96,6 +96,33 @@ def test_a_relayed_run_says_the_hex_cores_steps_in_plain_words(tmp_path):
     assert all(op.startswith("mesh_stage:generation_1/attempt_1:1:") for _, _, op in rec.said)
 
 
+def test_a_step_that_comes_round_again_reads_as_work_moving_on(tmp_path):
+    # the hex core's beacon on dev-areen (job 48956607, 4 Dec): it tries its routes in turn, so the fill and the
+    # checks come round again - each is a new line, never the route's own code ("A", "P", "A2")
+    rec = _Rec()
+    beacon = [("wall", "surface"), ("wall_mend", "mending the wall"), ("cubes", "A"), ("checking", "checking"),
+              ("layers", "adding wall layers"), ("cubes", "P"), ("checking", "checking"), ("cubes", "A2")]
+
+    async def go():
+        with mesh_progress.relayed(rec, tmp_path, 1):
+            await asyncio.to_thread(lambda: [mesh_progress.report({"key": k, "label": lb}) for k, lb in beacon])
+        await asyncio.sleep(0.05)
+
+    asyncio.run(go())
+    assert [t for _, t, _ in rec.said] == [
+        "Meshing the wall", "Mending the wall", "Filling the core with cubes", "Checking the cells",
+        "Building boundary layers", "Filling the core with cubes again", "Checking the cells again",
+        "Filling the core with cubes again"]
+
+
+def test_again_is_said_only_where_it_reads_plainly():
+    from meshpipeline.contracts import narration as N
+    assert N.again_words("Meshing the wall") == "Meshing the wall again"
+    assert N.again_words("Filling again, with the layers eased where they stopped") == \
+        "Filling again, with the layers eased where they stopped"
+    assert N.again_words("Improving the elements, round by round") == "Improving the elements, round by round"
+
+
 def test_no_publisher_relays_nowhere(tmp_path):
     async def go():
         with mesh_progress.relayed(None, tmp_path, 1):
