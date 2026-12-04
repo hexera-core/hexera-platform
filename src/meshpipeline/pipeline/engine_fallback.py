@@ -428,7 +428,10 @@ def deliverable_refusal(gate: str, quality: Mapping | None, facts: Mapping | Non
     if gate not in DELIVERABLE_GATES or q.get("fatal") or f.get("fatal"):
         return None
     if gate == "cad_fidelity":
-        rec = _map(q.get("cad_fidelity"))
+        # the record as the gate measured it: in the manifest's quality, or - when the check ran after another check
+        # had refused the mesh, on a quality read before it (ENG-tmp4's later checks) - in the refusal's own facts.
+        # Reading only the quality dropped the vehicle's valid 5.1 M-cell mesh as unmeasured (fb6, 4 Dec)
+        rec = _map(q.get("cad_fidelity")) or _map(f.get("fidelity"))
         surf = _map(rec.get("surface"))
         c2m, m2c = _map(surf.get("cad_to_mesh")), _map(surf.get("mesh_to_cad"))
         vol = _map(rec.get("volume"))
@@ -580,7 +583,7 @@ def gate_distance(gate: str, quality: Mapping | None, facts: Mapping | None) -> 
             worst = d if worst is None else max(worst, d)
         return worst
     if gate == "cad_fidelity":
-        rec = _map(q.get("cad_fidelity"))
+        rec = _map(q.get("cad_fidelity")) or _map(f.get("fidelity"))
         surf = _map(rec.get("surface"))
         vals = [_num_of(_map(surf.get("cad_to_mesh")).get("cad_missed_share")),
                 _num_of(_map(surf.get("mesh_to_cad")).get("wall_off_share")),

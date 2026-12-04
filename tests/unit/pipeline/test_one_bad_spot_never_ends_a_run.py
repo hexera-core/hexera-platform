@@ -45,6 +45,23 @@ def test_every_shared_check_is_a_note_on_a_valid_mesh(engine, gate, quality, fac
     assert lad.deliverable_refusal(gate, {"fatal": ["wrong orientation"], **quality}, facts) is None
 
 
+def test_a_cad_check_after_another_refusal_reads_its_own_record():
+    """fb6, 4 Dec (vehicle in water): the layer check refused a valid 5.1 M-cell mesh first, then the CAD check
+    refused it too - read against a quality taken before the CAD check ran, its numbers were missing, so the mesh was
+    called not deliverable and the run ended with nothing. The refusal carries its record; it is read from there."""
+    from meshpipeline.contracts.failure_cause import FailureCause
+    from meshpipeline.engines.gates import facts_of, refuse
+    rec = {"verdicts": {"cad_to_mesh": "rebuild", "mesh_to_cad": "pass"},
+           "surface": {"cad_to_mesh": {"cad_missed_share": 0.4936, "cad_hidden_share": 0.53},
+                       "mesh_to_cad": {"wall_off_share": 0.0}},
+           "volume": {"what": "body"}}
+    why = refuse("[FIDELITY] the mesh does not follow your CAD", FailureCause.PATCH_NOT_CAPTURED,
+                 detail="x", fidelity=rec)
+    c = lad.deliverable_refusal("cad_fidelity", {"fatal": [], "cells": 5_102_870}, facts_of(why))
+    assert c is not None and "49.4%" in c["words"] and not c.get("last_resort")
+    assert lad.gate_distance("cad_fidelity", {}, facts_of(why)) == pytest.approx(0.4936)
+
+
 # (the resolution floor: tests/unit/engines/test_resolution_policy.py::TestTheNote::
 #  test_every_flow_engine_declares_the_note_gates_non_blocking)
 
