@@ -121,6 +121,32 @@ def typed_size(workspace) -> bool:
         return True
 
 
+def typed_count(workspace) -> int | None:
+    """The cell count the user typed as a target ("about 2 million cells": the reading's cells.target), else None.
+    A typed count is the number to build: the run plan's own estimate is only a pricing figure (on the lab's wing of
+    4 Dec 2026 the plan said "the cell budget is set to 2 million" and priced 4.77 M)."""
+    import json
+
+    from meshpipeline.engines.mesh_requirements import FILE as REQUIREMENTS
+    path = Path(workspace) / REQUIREMENTS
+    try:
+        req = (json.loads(path.read_text(encoding="utf-8")) or {}).get("requirements") or {}
+        target = (req.get("cells") or {}).get("target")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if isinstance(target, bool) or not isinstance(target, (int, float)) or target <= 0:
+        return None
+    return int(target)
+
+
+def goal(workspace, plan_cells: float | None) -> tuple[int | None, bool]:
+    """(the count to drive to and tell against, whether the user typed it): the typed target, else the plan's cells."""
+    typed = typed_count(workspace)
+    if typed:
+        return typed, True
+    return (int(plan_cells) if plan_cells else None), False
+
+
 class CountWatch:
     """PLAN-cfd-11 as a run watch: once the mesher's log gives the finished count and it lands outside the band around
     the plan, it says stop (once) and holds the prediction and the scale to run again with."""
@@ -151,16 +177,18 @@ class CountWatch:
         return self.tripped["why"]
 
 
-def told_line(built: float, plan: float) -> str:
-    """'This mesh has 2.2 million cells; the plan was 4.1 million (46% fewer).' - '' inside the band."""
+def told_line(built: float, plan: float, typed: bool = False) -> str:
+    """'This mesh has 2.2 million cells; the plan was 4.1 million (46% fewer).' ('you asked for about 2 million' when
+    the user typed the count) - '' inside the band."""
     if not outside(built, plan):
         return ""
     from meshpipeline.engines.cfmesh.budgets import cells_words
     share = abs(float(built) / float(plan) - 1.0) * 100.0
     more = "more" if built > plan else "fewer"
-    return (f"This mesh has {cells_words(built).removeprefix('about ')}; the plan was "
-            f"{cells_words(plan).removeprefix('about ').removesuffix(' cells')} ({share:.0f}% {more}).")
+    asked = "you asked for about" if typed else "the plan was"
+    want = cells_words(plan).removeprefix("about ").removesuffix(" cells").replace(".0 million", " million")
+    return (f"This mesh has {cells_words(built).removeprefix('about ')}; {asked} {want} ({share:.0f}% {more}).")
 
 
 __all__ = ["CFMESH_MIN_LAYERS", "COUNT_RULE", "CountWatch", "FACTOR_MAX", "FACTOR_MIN", "SIZE_EXPONENT", "band",
-           "drivable", "factor", "layers_built", "outside", "predict", "told_line"]
+           "drivable", "factor", "goal", "layers_built", "outside", "predict", "told_line", "typed_count"]

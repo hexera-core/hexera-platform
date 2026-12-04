@@ -102,6 +102,37 @@ def test_the_mesher_is_stopped_on_its_first_count_and_runs_once_more_scaled(tmp_
     assert drive["rule"] == "PLAN-cfd-11" and drive["planned"] == 4_085_112
 
 
+def _typed(ws, target):
+    (ws / "mesh_requirements.json").write_text(json.dumps({"requirements": {
+        "sizes": {"global_mm": None}, "local": [], "cells": {"target": target, "floor": None, "ceiling": None}}}))
+    return ws
+
+
+def test_a_count_the_user_typed_is_the_count_driven_to_and_told_against(tmp_path, monkeypatch):
+    # the lab's wing of 4 Dec 2026: "about 2 million cells" typed, the plan priced 4.77 M, the mesher first read 0.78 M
+    ws = _typed(_case(tmp_path / "case", plan=4_774_098), 2_000_000)
+    assert CD.goal(ws, 4_774_098) == (2_000_000, True) and CD.drivable(ws)   # a typed count is not a typed size
+    assert CD.goal(_case(tmp_path / "plain"), 4_085_112) == (4_085_112, False)
+    monkeypatch.setattr(B, "memory_stop", lambda *_a, **_k: None)
+
+    def fake(args, *, stdout=None, watch=None, **_kw):
+        stdout.write(_log(596_054, 185_778))
+        stdout.flush()
+        why = watch() if watch else None
+        if why:
+            raise StoppedByWatch(args, why)
+        return subprocess.CompletedProcess(args, 1)
+
+    monkeypatch.setattr(N, "run_guarded", fake)
+    N._run_cartesian_mesh_local(ws, bashrc="/nowhere/bashrc", timeout=3600)
+    drive = B.read_record(ws)["count_drive"]
+    assert drive["planned"] == 2_000_000 and drive["factor"] == pytest.approx((781_832 / 2_000_000) ** 0.5, abs=1e-4)
+    q = N._with_told(ws, {"cells": 3_813_513}, 4_774_098)
+    assert q["told"] == ["This mesh has 3.8 million cells; you asked for about 2 million (91% more)."]
+    assert q["count_vs_plan"]["planned"] == 2_000_000 and q["count_vs_plan"]["typed"] is True
+    assert "told" not in N._with_told(ws, {"cells": 2_100_000}, 4_774_098)   # near the typed count: nothing said
+
+
 def test_an_internal_flow_is_never_driven_only_told(tmp_path, monkeypatch):
     ws = _case(tmp_path / "case", flow="internal", plan=376_068)
     runs: list = []

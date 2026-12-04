@@ -588,11 +588,12 @@ def _with_told(ws: Path, q: dict, plan_cells: int | None) -> dict:
     from meshpipeline.engines.cfmesh import features as F
     lines = [str(x) for x in (q.get(TOLD_KEY) or []) if str(x).strip()]
     cells = q.get("cells")
-    if plan_cells and isinstance(cells, (int, float)) and not isinstance(cells, bool) and cells > 0:
-        rec = {"built": int(cells), "planned": int(plan_cells), "band": CD.band(), "rule": CD.COUNT_RULE,
+    want, typed = CD.goal(ws, plan_cells)
+    if want and isinstance(cells, (int, float)) and not isinstance(cells, bool) and cells > 0:
+        rec = {"built": int(cells), "planned": int(want), "typed": typed, "band": CD.band(), "rule": CD.COUNT_RULE,
                "driven": B.read_record(ws).get("count_drive") or None}
         q = {**q, "count_vs_plan": rec}
-        line = CD.told_line(cells, plan_cells)
+        line = CD.told_line(cells, want, typed)
         if line:
             lines.append(line)
     f = F.told(ws)
@@ -685,9 +686,11 @@ def _run_cartesian_mesh_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
     if features_on_the_mesher(ws, bashrc=bashrc) is not None:
         timing["surfaceFeatureEdges_s"] = round(time.monotonic() - t_f, 1)
     # PLAN-cfd-11: the mesher's own first count says what it will build; outside the band around the plan it is
-    # stopped there and runs once more with every cell size scaled to the plan (an external flow with no typed size)
+    # stopped there and runs once more with every cell size scaled to the plan (an external flow with no typed size);
+    # a count the user typed is the count driven to, the plan's estimate otherwise
     from meshpipeline.engines.cfmesh import count_drive as CD
-    drive = CD.CountWatch(log, ws / "system" / "meshDict", plan_cells) if CD.drivable(ws) else None
+    want, _typed = CD.goal(ws, plan_cells)
+    drive = CD.CountWatch(log, ws / "system" / "meshDict", want) if CD.drivable(ws) else None
     t_m = time.monotonic()
     for run_no in (1, 2):
         brake = _cfmesh_brake(ws, log)
