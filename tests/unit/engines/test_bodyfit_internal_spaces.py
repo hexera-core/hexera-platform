@@ -146,10 +146,28 @@ def test_separate_spaces_each_with_an_inlet_and_an_outlet_are_kept_as_spaces(tmp
     assert rec["volume_m3"] == pytest.approx(2 * bore, rel=0.02)
 
 
-def test_a_separate_space_without_an_inlet_still_steps_aside(tmp_path):
+def test_a_separate_space_without_an_inlet_is_told_and_the_fed_space_meshed(tmp_path):
+    # INT-tmp16 (was: the whole run stepped aside on two_fluids)
     from meshpipeline.engines.bodyfit import fluid_solid as FS
     cad = _block_with_two_bores(tmp_path)
     ports = [_port("inlet", "inlet", (-0.007, 0, 0), (0, 0, -1)), _port("outlet", "outlet", (-0.007, 0, L), (0, 0, 1)),
+             _port("outlet_1", "outlet", (0.007, 0, 0), (0, 0, -1)),
+             _port("outlet_2", "outlet", (0.007, 0, L), (0, 0, 1))]
+    rec = FS.build({"cad": str(cad), "scale": 1.0, "ports": ports, "parallel": False}, tmp_path)
+    assert rec["ok"], rec.get("words")
+    assert "spaces" not in rec and sorted(c["name"] for c in rec["caps"]) == ["inlet", "outlet"]
+    bore = math.pi * R_IN ** 2 * L
+    assert rec["volume_m3"] == pytest.approx(bore, rel=0.02)
+    (left,) = rec["spaces_left_out"]
+    assert left["openings"] == ["outlet_1", "outlet_2"] and left["rule"] == "INT-tmp16"
+    assert abs(left["at_mm"][0] - 7.0) < 1.0 and "holds only outlet_1 and outlet_2" in left["words"]
+    assert abs(rec["interior_point"][0] + 0.007) < R_IN          # a point in the space meshed
+
+
+def test_separate_spaces_none_with_an_inlet_and_an_outlet_still_step_aside(tmp_path):
+    from meshpipeline.engines.bodyfit import fluid_solid as FS
+    cad = _block_with_two_bores(tmp_path)
+    ports = [_port("inlet", "inlet", (-0.007, 0, 0), (0, 0, -1)), _port("inlet_2", "inlet", (-0.007, 0, L), (0, 0, 1)),
              _port("outlet_1", "outlet", (0.007, 0, 0), (0, 0, -1)),
              _port("outlet_2", "outlet", (0.007, 0, L), (0, 0, 1))]
     rec = FS.build({"cad": str(cad), "scale": 1.0, "ports": ports, "parallel": False}, tmp_path)

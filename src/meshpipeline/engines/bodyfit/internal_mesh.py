@@ -387,6 +387,42 @@ def _fluid(ws: Path) -> dict:
 WRAPPED_REMESH_SHARE = 0.5
 
 
+#: INT-tmp17: a closed piece of a triangle wall under this share of the main piece's volume, with no opening on it,
+#: is dropped (cad/fluid_passages.POCKET_SHARE: not a passage anyone meant to mesh)
+RULE_SMALL_PIECES = "INT-tmp17"
+
+
+def drop_small_pieces(V: np.ndarray, F: np.ndarray, L: np.ndarray) -> tuple | None:
+    """INT-tmp17: the wall (V, F, patch labels L: 0 the wall) without its small closed pieces - each wound like the
+    main piece (another bit of fluid, not a solid island in it), under POCKET_SHARE of its volume, and with no face of
+    an opening. (V, F, L, {"pieces", "share_pct", "words"}) or None when there is none to drop."""
+    from meshpipeline.cad.alpha_wrap.mesh_ops import pieces, volumes
+    from meshpipeline.cad.fluid_passages import POCKET_SHARE
+    F = np.asarray(F, np.int64)
+    L = np.asarray(L, np.int64)
+    lab = pieces(F, len(V))
+    vol = np.asarray(volumes(V, F, lab), float)
+    if len(vol) < 2:
+        return None
+    main = int(np.argmax(np.abs(vol)))
+    drop = [k for k in range(len(vol)) if k != main and vol[k] * vol[main] > 0
+            and abs(vol[k]) < POCKET_SHARE * abs(vol[main]) and not (L[lab == k] > 0).any()]
+    if not drop:
+        return None
+    keep = ~np.isin(lab, drop)
+    F2 = F[keep]
+    used = np.unique(F2)
+    remap = -np.ones(len(V), np.int64)
+    remap[used] = np.arange(len(used))
+    share = 100.0 * float(sum(abs(vol[k]) for k in drop)) / abs(float(vol[main]))
+    n = len(drop)
+    words = (f"{n} small closed piece{'s' if n != 1 else ''} of the fluid's wall with no opening on "
+             f"{'them' if n != 1 else 'it'} ({share:.2g}% of the fluid's size) {'were' if n != 1 else 'was'} left "
+             "out of the mesh; the rest of the fluid was meshed in full")
+    return (np.asarray(V)[used], remap[F2], L[keep],
+            {"rule": RULE_SMALL_PIECES, "pieces": n, "share_pct": round(share, 6), "words": words})
+
+
 def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
     """The named surface (SURFACE_MSH, mm) of a fluid wall the inside wrap built (no CAD fluid solid): the staged
     patches read back, remeshed to the plan's size law with each patch its own reference (cad/alpha_wrap/remesh), the
@@ -453,14 +489,25 @@ def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
     W2 = float32_round(W2)
     ck = G.checks(W2, WF2)
     rec["gate"] = {"checks": ck, "seconds": grec.get("seconds")}
-    if not ck["passes"]:
-        rec["why"] = "the wrapped wall could not be made clean at the plan's sizes"
-        return FAILED
     if len(WF2) == len(WF) and np.array_equal(WF2, WF):
         L2 = WL
     else:
         _d, j = cKDTree(W[WF].mean(axis=1)).query(W2[WF2].mean(axis=1))
         L2 = np.asarray(WL)[j]
+    if not ck["passes"] and ck["pieces"] > 1:
+        # INT-tmp17: small closed pieces with no opening on them (a speck the remesh cut off, a pocket) are dropped
+        # and told; the gate holds the rest as before
+        got = drop_small_pieces(W2, WF2, L2)
+        if got is not None:
+            W3, WF3, L3, dropped = got
+            ck3 = G.checks(W3, WF3)
+            if ck3["passes"]:
+                W2, WF2, L2, ck = W3, WF3, L3, ck3
+                rec["gate"]["checks"] = ck
+                rec["pieces_dropped"] = dropped
+    if not ck["passes"]:
+        rec["why"] = "the wrapped wall could not be made clean at the plan's sizes"
+        return FAILED
     if ck["slivers"]:
         # INT-tmp5: the slivers the gate leaves at the openings' rims, taken out with every rim kept exactly
         from meshpipeline.engines.bodyfit import rim_clean as RC

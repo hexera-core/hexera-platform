@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from pathlib import Path
 
 import numpy as np
@@ -37,6 +38,25 @@ STAGE_SECONDS = 1800.0
 #: what the wrap writes beside the run, and the folder it works in
 REPORT_FILE = "inside_wrap_report.json"
 WORK_DIR = "_inside_wrap"
+#: INT-tmp19: openings the wrap cannot get into are left as wall and the rest wrapped once more
+RULE_LEFT_OUT = "INT-tmp19"
+#: INT-tmp21: THE STAGING'S DEADLINE - a run that was given a deadline (the hex core's internal attempt writes it
+#: beside the run) plans the wrap to it: the wrap's whole time is what is left until then, never under CLOCK_MIN_S
+CLOCK_FILE = "staging_deadline.json"
+RULE_CLOCK = "INT-tmp21"
+CLOCK_MIN_S = 120.0
+
+
+def clocked(workspace, timeout_s: float) -> float:
+    """INT-tmp21: the wrap's time - `timeout_s`, cut to what is left until the deadline written beside the run
+    (CLOCK_FILE: {"until_epoch"}), never under CLOCK_MIN_S; `timeout_s` itself when no deadline was written."""
+    try:
+        until = float(json.loads((Path(workspace) / CLOCK_FILE).read_text()).get("until_epoch") or 0.0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return float(timeout_s)
+    if until <= 0.0:
+        return float(timeout_s)
+    return float(min(float(timeout_s), max(CLOCK_MIN_S, until - time.time())))
 
 
 def _report_path(ws: Path) -> Path:
@@ -76,6 +96,9 @@ def delivered_quality(workspace) -> dict:
            "wall_to_file_p95_mm": d.get("wall_to_file_p95_mm"), "wall_to_file_max_mm": d.get("wall_to_file_max_mm"),
            "file_to_wall_p95_mm": d.get("file_to_wall_p95_mm"), "file_to_wall_max_mm": d.get("file_to_wall_max_mm"),
            "sharp_edges_p95_mm": d.get("sharp_edges_p95_mm"), "sharp_edges_max_mm": d.get("sharp_edges_max_mm"),
+           # INT-tmp18 / INT-tmp20 / INT-tmp19: the concerns it was handed on with
+           "far": rep.get("far"), "coarsened": rep.get("coarsened"),
+           "openings_left_as_wall": sorted(rep.get("left_out") or {}) or None,
            "words": rep.get("words")}
     return {"wrap": {k: v for k, v in out.items() if v is not None}}
 
@@ -128,9 +151,31 @@ def stage_by_inside_wrap(workspace, out_dir, *, intake_patches, input_kind: str 
     leak_mm = 1000.0 * float(read_leak_closing(ws) or 0.0)
     logger.info("internal staging (%s): building the fluid by wrapping the part's inside from %d confirmed openings "
                 "(%s)", RULE, len(ops), why[:200])
+    timeout_s = clocked(ws, timeout_s)          # INT-tmp21: the deadline the run was given
+    t_start = time.monotonic()
+    left_out: dict[str, str] = {}
     try:
-        wall = IW.wrap_inside(T, ops, ws / WORK_DIR, timeout_s=timeout_s, log=lambda s: logger.info("%s", s),
-                              seal_mm=leak_mm or None, closed=closed)
+        try:
+            wall = IW.wrap_inside(T, ops, ws / WORK_DIR, timeout_s=timeout_s, log=lambda s: logger.info("%s", s),
+                                  seal_mm=leak_mm or None, closed=closed)
+        except IW.InsideRefused as first:
+            # INT-tmp19: openings the wrap could not get into from just inside are left as wall (closed like a hole
+            # marked not an opening) and told, and the rest wrapped ONCE more while an inlet and an outlet remain
+            names = list((first.record.get("refusal") or {}).get("names") or [])
+            rest = [o for o in ops if o.name not in names]
+            if first.code != "not_reached" or not names or not {"inlet", "outlet"} <= {o.role for o in rest}:
+                raise
+            from meshpipeline.cad.alpha_wrap.words import not_reached_left_words
+            left_out = {n: not_reached_left_words(n) for n in names}
+            logger.warning("internal staging (%s): %s left as wall; wrapping the rest", RULE_LEFT_OUT,
+                           ", ".join(names))
+            shut = IW.closed_of([p for p in intake_patches or [] if isinstance(p, dict)
+                                 and str(p.get("name") or "") in names])
+            wall = IW.wrap_inside(T, IW.openings_of([p for p in intake_patches or [] if isinstance(p, dict)
+                                                     and str(p.get("name") or "") not in names]),
+                                  ws / WORK_DIR, timeout_s=max(60.0, timeout_s - (time.monotonic() - t_start)),
+                                  log=lambda s: logger.info("%s", s), seal_mm=leak_mm or None,
+                                  closed=[*closed, *shut])
     except IW.InsideRefused as exc:
         rep = {"rule": RULE, "built": False, "refused": exc.code, "users": bool(exc.users), "words": exc.words,
                "why": why, "record": {k: exc.record.get(k) for k in ("openings", "attempts", "alpha_mm", "spaces",
@@ -146,6 +191,11 @@ def stage_by_inside_wrap(workspace, out_dir, *, intake_patches, input_kind: str 
         _report_path(ws).write_text(json.dumps({"rule": RULE, "built": False, "refused": "error", "users": False,
                                                 "words": f"{type(exc).__name__}: {exc}"[:300], "why": why}))
         return None
+    if left_out:
+        from meshpipeline.cad.internal_surface import leave_as_wall
+        leave_as_wall(ws, left_out)
+        wall.record["left_out"] = dict(left_out)
+        wall.record["left_out_rule"] = RULE_LEFT_OUT
     rec = write_record(wall, out_dir, why=why)
     if rec.get("passage_wall"):
         # CFDREQ-57: beside the case too, where the passage measure of the delivered mesh reads it
@@ -156,7 +206,7 @@ def stage_by_inside_wrap(workspace, out_dir, *, intake_patches, input_kind: str 
     rep = {"rule": RULE, "built": True, "why": why, "record_path": str(out_dir / "internal_surface.json"),
            "words": inside_delivered_words(r, why),
            **{k: r.get(k) for k in ("alpha_mm", "offset_mm", "sealed_gap_mm", "distances", "closed_off", "patches",
-                                    "sealed_holes", "spaces_apart",
+                                    "sealed_holes", "spaces_apart", "far", "coarsened", "left_out",
                                     "wall_triangles", "volume_mm3", "seconds", "attempts", "openings", "steps_s",
                                     "alpha_from")}}
     _report_path(ws).write_text(json.dumps(rep, indent=1, default=str))
@@ -172,6 +222,8 @@ def bind_or_wrap(t: dict, intake_patches: list, *, bore: bool = True) -> tuple[d
     not apply or fails for a reason of ours, the binding's refusal stands; the wrap's own refusal (the user's to
     settle) is raised in its words."""
     from meshpipeline.engines.port_binding import BindError, bind_intake
+    if intake_patches:
+        t = with_normals(t)                     # INT-tmp14: each opening's plane, for a hint between two
     try:
         return bind_intake(t, intake_patches, bore=bore)
     except BindError as exc:
@@ -206,6 +258,32 @@ def bind_or_wrap(t: dict, intake_patches: list, *, bore: bool = True) -> tuple[d
             return bind_intake(wrapped, intake_patches, bore=bore)
         except BindError as exc2:
             return bind_by_name(wrapped, intake_patches, exc2)
+
+
+def with_normals(t: dict) -> dict:
+    """INT-tmp14: the staging record with a "plane_normal" on each opening that has no "normal" (the B-rep path
+    records none): the unit normal of its staged lid's best-fit plane, its sign unknown (never read as "out of the
+    fluid"). The binder tells two near-alike openings apart by it; unchanged when a lid cannot be read."""
+    ops = t.get("openings") or {}
+    stls = t.get("stls") or {}
+    if not ops or all((o or {}).get("normal") or (o or {}).get("plane_normal") for o in ops.values()):
+        return t
+    from meshpipeline.cad.stl_io import read_stl_triangles
+    out = dict(ops)
+    for name, o in ops.items():
+        if (o or {}).get("normal") or name not in stls:
+            continue
+        try:
+            P = np.asarray(read_stl_triangles(Path(stls[name])), float).reshape(-1, 3)
+        except (OSError, ValueError):
+            continue
+        if len(P) < 3:
+            continue
+        _u, s, vt = np.linalg.svd(P - P.mean(axis=0), full_matrices=False)
+        if len(s) < 3 or s[1] <= 0.0 or s[2] > 0.05 * s[1]:
+            continue                            # not one flat lid: no plane to tell by
+        out[name] = {**o, "plane_normal": [round(float(v), 6) for v in vt[2] / (np.linalg.norm(vt[2]) or 1.0)]}
+    return t if out == ops else {**t, "openings": out}
 
 
 def bind_by_name(t: dict, intake_patches: list, exc: BaseException | None = None) -> tuple[dict, str, str]:
