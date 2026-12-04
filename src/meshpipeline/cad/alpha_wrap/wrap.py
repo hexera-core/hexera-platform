@@ -209,9 +209,23 @@ def first_size(soup_stl: Path, workdir: Path, diag_mm: float, area_mm2: float, *
     if alpha <= 0 or area_mm2 <= 0 or FACES_K_MAX * area_mm2 / alpha ** 2 <= allowed:
         return alpha, rec
     ap = PROBE_ALPHAS * alpha
-    r = run_alphawrap(soup_stl, Path(workdir) / "wrap_probe.stl", ap, ap * OFFSET_SHARE,
+    probe_stl = Path(workdir) / "wrap_probe.stl"
+    r = run_alphawrap(soup_stl, probe_stl, ap, ap * OFFSET_SHARE,
                       timeout=max(WRAP_MIN_SECONDS, PROBE_TIME_SHARE * float(seconds)), exe=exe)
-    (Path(workdir) / "wrap_probe.stl").unlink(missing_ok=True)
+    hollow = False
+    if r.get("ok") and probe_stl.exists():
+        # a skin that went inside the body at the probe's size goes inside at every finer size too: the wrap's own
+        # escalation starts at the probe's size instead of climbing to it (a thin open tube: four slow wraps saved)
+        from meshpipeline.cad.alpha_wrap.mesh_ops import keep_main_outward, read_wall
+        Vp, Fp = read_wall(probe_stl)
+        Vp, Fp, _kept = keep_main_outward(Vp, Fp)
+        hollow = bool(len(Fp)) and bool(hollow_share(Vp, Fp, ap * OFFSET_SHARE)["hollow"])
+    probe_stl.unlink(missing_ok=True)
+    if hollow:
+        rec["probe"] = {"alpha_mm": round(ap, 6), "faces": r.get("faces"), "hollow": True}
+        a = min(ap, ALPHA_MAX_SHARE * float(diag_mm))
+        rec.update(alpha_mm=round(a, 6), coarser=round(a / alpha, 3))
+        return a, rec
     if not (r.get("ok") and r.get("faces")):
         rec["probe"] = {"alpha_mm": round(ap, 6), "failed": str(r.get("why") or "no faces")}
         if r.get("by_clock"):
@@ -224,8 +238,21 @@ def first_size(soup_stl: Path, workdir: Path, diag_mm: float, area_mm2: float, *
     k = float(r["faces"]) * ap ** 2 / area_mm2
     rec["probe"] = {"alpha_mm": round(ap, 6), "faces": r.get("faces"), "faces_per_area": round(k, 4)}
     predicted = FACES_MARGIN * k * area_mm2 / alpha ** 2
-    a = min(alpha * max(1.0, float(np.sqrt(predicted / max(allowed, 1.0)))), ALPHA_MAX_SHARE * float(diag_mm))
-    rec.update(faces_predicted=int(predicted), alpha_mm=round(a, 6), coarser=round(a / alpha, 3))
+    by_faces = max(1.0, float(np.sqrt(predicted / max(allowed, 1.0))))
+    # ...and by the probe's own time: some files wrap far slower per face (a thin open tube: 14,714 faces in 25 s at
+    # 3.5 mm, and 0.47 mm unfinished after 365 s). The time it measured, scaled as faces^WRAP_S_EXP ~ alpha^-2.6, must
+    # fit too; this reading is the machine's, so it is taken on a ladder of sizes (steps of sqrt 2) - small swings in
+    # the clock give the same size
+    ps = float(r.get("seconds") or 0.0)
+    by_time = 1.0
+    if ps > 0:
+        need = PROBE_ALPHAS * (ps / max(float(seconds), 1.0)) ** (1.0 / (2.0 * WRAP_S_EXP))
+        if need > 1.0:
+            by_time = float(np.sqrt(2.0) ** np.ceil(np.log(need) / np.log(np.sqrt(2.0)) - 1e-9))
+    rec["probe"]["seconds"] = round(ps, 1)
+    a = min(alpha * max(by_faces, by_time), ALPHA_MAX_SHARE * float(diag_mm))
+    rec.update(faces_predicted=int(predicted), alpha_mm=round(a, 6), coarser=round(a / alpha, 3),
+               by_time=bool(by_time > by_faces))
     return a, rec
 
 
@@ -354,6 +381,13 @@ def smallest_gap(soup_stl: Path, workdir: Path, held: Wrapped, *, floor_alpha: f
                  "leak_volume_mm3": round(LEAK_LAYER_ALPHAS * a0 * area0, 3), "tries": tries}
     stop = ""
     priced = 0.0
+    # WALL-tmp3: the held wrap's own time against its priced time - a file that wrapped slower per face than the price
+    # (a thin open tube: 92,214 faces in 205 s, priced 20 s) prices its finer tries that much slower, on the sqrt-2
+    # ladder so small swings in the clock price the same
+    held_s = float((steps[-1] if steps else {}).get("seconds") or 0.0)
+    slow = held_s / max(wrap_seconds(faces0), 1e-9) if held_s > 0 else 1.0
+    slow = float(np.sqrt(2.0) ** np.floor(np.log(slow) / np.log(np.sqrt(2.0)))) if slow > 1.0 else 1.0
+    gap["slower_than_priced"] = round(slow, 3)
     deadline = time.monotonic() + float(timeout)
     while len(tries) < GAP_EXTRA_WRAPS:
         if leaked is None:
@@ -371,8 +405,8 @@ def smallest_gap(soup_stl: Path, workdir: Path, held: Wrapped, *, floor_alpha: f
             stop = "faces"
             gap["faces_predicted"] = predicted
             break
-        if seconds is not None and priced + wrap_seconds(predicted) > float(seconds):
-            # WALL-tmp3: a finer wrap the stage's time cannot price in is not started (sizes only, never the clock)
+        if seconds is not None and priced + slow * wrap_seconds(predicted) > float(seconds):
+            # WALL-tmp3: a finer wrap the stage's time cannot price in is not started
             stop = "time"
             gap.update(faces_predicted=predicted, seconds_priced=round(priced, 1), seconds=round(float(seconds), 1))
             break
@@ -380,7 +414,7 @@ def smallest_gap(soup_stl: Path, workdir: Path, held: Wrapped, *, floor_alpha: f
             # WALL-tmp3: no finer try is started after the clock has run out
             stop = "time"
             break
-        priced += wrap_seconds(predicted)
+        priced += slow * wrap_seconds(predicted)
         out_stl = workdir / "wrap_skin_try.stl"
         r = run_alphawrap(soup_stl, out_stl, alpha, offset, timeout=max(30.0, deadline - time.monotonic()), exe=exe)
         t = {"alpha_mm": round(alpha, 6), "seconds": r.get("seconds"), "faces": r.get("faces")}

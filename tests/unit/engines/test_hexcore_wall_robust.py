@@ -1,7 +1,10 @@
 # Responsibility: Verify the hex core's wall stage and wrap keep to their time and never stop on a defective file
-# (WALL-tmp1..): the wrapped wall fitted to the attempt's minutes (WALL-tmp2).
+# (WALL-tmp1..3): the CAD wall's share and second way (WALL-tmp1), the wrapped wall fitted to the attempt's minutes
+# (WALL-tmp2), the wrap's first size and clock (WALL-tmp3).
 # Boundaries: pure parts with mmgs and the stages handed in as fakes; no mesher, no native program.
 from __future__ import annotations
+
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -261,10 +264,11 @@ def test_a_wrap_too_big_for_its_time_starts_coarser_from_a_probe(tmp_path, monke
 
     def probe(soup, out, alpha, offset, *, timeout, exe=None):
         probes.append((alpha, offset))
-        return {"ok": True, "faces": int(2.8 * area / alpha ** 2), "seconds": 19.0}
+        return {"ok": True, "faces": int(2.8 * area / alpha ** 2), "seconds": 1.0}    # quick: the faces decide
     monkeypatch.setattr(WR, "run_alphawrap", probe)
     a0 = WR.sizes(diag)[0]
     a, rec = WR.first_size(tmp_path / "s.stl", tmp_path, diag, area, seconds=480.0)
+    assert not rec["by_time"]
     assert len(probes) == 1 and probes[0][0] == pytest.approx(8 * a0) and probes[0][1] == pytest.approx(0.8 * a0)
     assert rec["probe"]["faces_per_area"] == pytest.approx(2.8, rel=1e-3)
     # the first wrap's predicted faces at the coarser size are priced within its time
@@ -276,6 +280,41 @@ def test_a_wrap_too_big_for_its_time_starts_coarser_from_a_probe(tmp_path, monke
     from meshpipeline.cad.alpha_wrap.words import delivered_words
     said = delivered_words({"first_size": rec, "reason": "not_closed"})
     assert "finishes in the time this run has" in said
+
+
+def test_a_probe_slow_for_its_faces_makes_the_wrap_coarser_on_a_ladder_of_sizes(tmp_path, monkeypatch):
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    taken = [25.0]
+
+    def probe(soup, out, alpha, offset, *, timeout, exe=None):
+        return {"ok": True, "faces": 14_714, "seconds": taken[0]}
+    monkeypatch.setattr(WR, "run_alphawrap", probe)
+    # a thin open tube (451 mm, 1.5e5 mm^2): few faces, but 25 s for them at 8 x the size
+    a0 = WR.sizes(451.0)[0]
+    a, rec = WR.first_size(tmp_path / "s.stl", tmp_path, 451.0, 1.5e5, seconds=486.0)
+    assert rec["by_time"] and rec["probe"]["seconds"] == 25.0
+    # 8 x (25 / 486)^(1/2.6) = 2.55 times the size, taken up the sqrt-2 ladder: 2.83
+    assert a / a0 == pytest.approx(2.0 ** 1.5)
+    # a slightly different clock gives the same size
+    taken[0] = 27.0
+    assert WR.first_size(tmp_path / "s.stl", tmp_path, 451.0, 1.5e5, seconds=486.0)[0] == pytest.approx(a)
+
+
+def test_a_probe_that_goes_inside_the_body_starts_the_wrap_at_its_size(tmp_path, monkeypatch):
+    from meshpipeline.cad.alpha_wrap import mesh_ops as MO
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+
+    def probe(soup, out, alpha, offset, *, timeout, exe=None):
+        Path(out).write_text("skin")
+        return {"ok": True, "faces": 14_714, "seconds": 25.0}
+    monkeypatch.setattr(WR, "run_alphawrap", probe)
+    V, F = _box(n=4, size=100.0)
+    monkeypatch.setattr(MO, "read_wall", lambda p: (V, F))
+    monkeypatch.setattr(WR, "hollow_share", lambda V_, F_, off: {"hollow": True, "share_under_limit": 0.25})
+    # a thin open tube 451 mm long: at 3.6 mm the skin already went inside it, so every finer size would too
+    a, rec = WR.first_size(tmp_path / "s.stl", tmp_path, 451.0, 1.5e5, seconds=480.0)
+    assert a == pytest.approx(8 * WR.sizes(451.0)[0]) and rec["probe"]["hollow"] and rec["coarser"] == 8.0
+    assert not (tmp_path / "wrap_probe.stl").exists()
 
 
 def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the_clock(tmp_path, monkeypatch):
@@ -329,3 +368,11 @@ def test_a_finer_gap_the_time_cannot_price_is_not_tried(tmp_path, monkeypatch):
     out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, held, seconds=WR.wrap_seconds(76_800) * 0.9)
     assert out is held and out.record["gap"]["stopped"] == "time"
     assert "too large to mesh in a sensible time" in WR.gap_words(out.record["gap"])
+    # a file that wrapped ten times slower than its price prices its finer tries so too (8 x on the sqrt-2 ladder)
+    seconds = WR.wrap_seconds(76_800) * 3.0
+    quick = WR.Wrapped(V, F, 2.0, 0.2, {"steps": [{"alpha_mm": 2.0, "seconds": 0.0}]})
+    slow = WR.Wrapped(V, F, 2.0, 0.2, {"steps": [{"alpha_mm": 2.0, "seconds": 10.0 * WR.wrap_seconds(len(F))}]})
+    out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, slow, seconds=seconds)
+    assert out.record["gap"]["stopped"] == "time" and out.record["gap"]["slower_than_priced"] == pytest.approx(8.0)
+    monkeypatch.setattr(WR, "run_alphawrap", lambda *a, **k: {"ok": False, "why": "x"})
+    assert WR.smallest_gap(tmp_path / "s.stl", tmp_path, quick, seconds=seconds).record["gap"]["stopped"] == "failed"
