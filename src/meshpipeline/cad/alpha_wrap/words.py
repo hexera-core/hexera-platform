@@ -66,6 +66,11 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
     seal = rec.get("sealed_gap_mm")
     if seal:
         parts.append(f"Gaps and openings narrower than about {_mm(seal)} were sealed over.")
+        # LAD-cfd-tmp16: the smallest gap that closes the part, or why it was not tried smaller
+        from meshpipeline.cad.alpha_wrap.wrap import gap_words
+        said = gap_words(rec.get("gap") or {})
+        if said:
+            parts.append(said)
     behind = float((rec.get("wetted") or {}).get("behind_sealed_share") or 0.0)
     if behind >= 0.001:
         parts.append(f"{100.0 * behind:.2g}% of your file's outside surface lies behind such sealed openings and is "

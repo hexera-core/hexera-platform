@@ -112,11 +112,17 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
         wrapped = WR.wrap_outside(soup, workdir, diag, timeout=WRAP_SHARE * float(timeout_s))
     except WrapRefused as exc:
         refuse(exc.words, {"wrap": exc.record}, by_clock=bool(exc.record.get("by_clock")))
+    t = step("wrap", t)
+    # LAD-cfd-tmp16: the smallest gap that still closes the body - features wider than its real leaks are kept; gaps
+    # narrower than the smallest wall cell are sealed whatever
+    wrapped = WR.smallest_gap(soup, workdir, wrapped, floor_alpha=0.5 * float(hmin_mm),
+                              timeout=WRAP_SHARE * float(timeout_s))
+    rec["gap"] = wrapped.record.get("gap")
     rec["wrap"] = wrapped.record
     alpha = wrapped.alpha
     rec["alpha_mm"] = alpha
     rec["sealed_gap_mm"] = round(2.0 * alpha, 4)
-    t = step("wrap", t)
+    t = step("smallest gap", t)
     Tc = Vc[Fc]
     wet, wrec = M.wetted_faces(Tc, alpha)
     # ...and of those, the ones the wrap's air reaches (not behind an opening it sealed)
