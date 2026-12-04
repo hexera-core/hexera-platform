@@ -140,6 +140,10 @@ def test_send_change_keeps_the_old_mesh_while_the_run_works_and_shows_the_new_on
       t.open('measure'); const m = t.current(); t.close(); t.open('section'); const s = t.current(); t.close();
       return [m, s]; }})()""")
     assert tools == ["measure", "section"], tools
+    # the user has looked around (a turn of the wheel takes the camera): an untouched view re-frames on any
+    # change of the pane's size (the page's own "live steps" notice shrinks it here), and the run opens on that
+    live.evaluate(f"""document.querySelector('#v-canvas-{OLD} canvas').dispatchEvent(
+      new WheelEvent('wheel', {{deltaY: 120, bubbles: true, cancelable: true}}))""")
     cam = live.evaluate(f"window._vdbg['{OLD}:tools'].camera()")
     oldKeys = p["keys"]
 
