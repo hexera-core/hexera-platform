@@ -7,10 +7,9 @@ import os
 
 import numpy as np
 import pytest
-
-from meshpipeline.engines.bodyfit import internal_plan as IP
 from tests.unit.engines.test_bodyfit_internal import _field, _internal_case, _ok
 
+from meshpipeline.engines.bodyfit import internal_plan as IP
 
 # ---------------------------------------------------------------- INT-tmp10: the probe's mesh stands for iB's fill
 
