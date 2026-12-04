@@ -106,8 +106,10 @@ def _adjacency(V: np.ndarray, F: np.ndarray) -> tuple[np.ndarray, np.ndarray, np
 
 
 def size_field(V: np.ndarray, F: np.ndarray, *, hmax: float, hmin: float, thin_floor: float,
-               budget: int = TRI_BUDGET) -> tuple[np.ndarray, np.ndarray, dict]:
-    """(size per vertex, thin limit per face (thickness or gap, inf where none), record) - mm."""
+               budget: int = TRI_BUDGET, edge_scale: float = 1.0) -> tuple[np.ndarray, np.ndarray, dict]:
+    """(size per vertex, thin limit per face (thickness or gap, inf where none), record) - mm. `edge_scale` (ENG-tmp2,
+    the user's "finer at the edges"): the sharp-edge and curvature sizes and the edge floor made that factor of
+    PLAN-cfd-10's."""
     from meshpipeline.cad.alpha_wrap.mesh_ops import areas
     from meshpipeline.cad.thin_features import measure_from_triangles
     V = np.asarray(V, np.float64)
@@ -132,10 +134,13 @@ def size_field(V: np.ndarray, F: np.ndarray, *, hmax: float, hmin: float, thin_f
     from meshpipeline.engines.bodyfit.edge_sizing import EDGE_DIV, EDGE_FLOOR_DIV
     sharp = ang > np.radians(SHARP_DEG)
     t_ad = np.minimum(lim[adj[:, 0]], lim[adj[:, 1]])
-    s_edge = np.clip(np.minimum(hmax / EDGE_DIV, 0.5 * t_ad), max(hmin, hmax / EDGE_FLOOR_DIV), hmax)
+    k = float(edge_scale) if 0.0 < float(edge_scale) < 1.0 else 1.0
+    s_edge = np.clip(np.minimum(k * hmax / EDGE_DIV, 0.5 * t_ad), max(hmin, k * hmax / EDGE_FLOOR_DIV), hmax)
     # between 30 and 40 degrees a skin edge kept its curvature size before (finer than the edge size there): the edge
     # size only caps it (a1 replaced it, and the lab aircraft and kp505 walls lost 10-15% of their fine triangles)
-    s_curv = 2.0 * np.sin(np.pi / CURV_N) * rad
+    s_curv = k * 2.0 * np.sin(np.pi / CURV_N) * rad
+    if k < 1.0:
+        rec["edge_scale"] = k
     s_ad = np.where(ang > np.radians(CRISP_DEG), s_edge, np.where(sharp, np.minimum(s_edge, s_curv), s_curv))
     sf_thin = sf.copy()
     np.minimum.at(sf, adj[:, 0], s_ad)
@@ -337,7 +342,7 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
            timeout: float, budget: int = TRI_BUDGET, exe: str | None = None,
            early: Callable[[int, int], str] | None = None,
            target: int | None = None, patch: np.ndarray | None = None,
-           sizes: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
+           sizes: np.ndarray | None = None, edge_scale: float = 1.0) -> tuple[np.ndarray, np.ndarray, dict]:
     """THE SIZED REMESH: (V, F, record) of the wall, outward, crossings smoothed. Raises WallTooBig (with words) over
     TRI_HARD_CAP triangles before or after mmgs, RuntimeError when mmgs fails. Over `target` triangles (the stage passes
     WALL_TARGET; None when the user asked for the detail) the wall is remeshed once more, coarser
@@ -349,7 +354,7 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
-    sv, lim, rec = size_field(V, F, hmax=hmax, hmin=hmin, thin_floor=thin_floor, budget=budget)
+    sv, lim, rec = size_field(V, F, hmax=hmax, hmin=hmin, thin_floor=thin_floor, budget=budget, edge_scale=edge_scale)
     if sizes is not None:
         sv = np.clip(np.asarray(sizes, float), hmin, hmax)
         rec["sizes_given"] = True

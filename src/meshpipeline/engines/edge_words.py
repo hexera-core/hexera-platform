@@ -137,6 +137,89 @@ def resolve(where: str, tris, *, flow_axis: int = 0, flow_sign: int = 1) -> dict
     return out
 
 
+#: an edge ask is met when the built wall's cells there are no coarser than this times the cell asked (a mesher's
+#: sizes are aims: gmsh lands within about a fifth of them)
+MET_WITHIN = 1.25
+
+
+def built(where: str, tris, asked_m: float, *, flow_axis: int = 0, flow_sign: int = 1,
+          scale: float = EDGE_ASK_SCALE, floor_m: float = 0.0) -> dict:
+    """ENG-tmp2 measured on the BUILT wall's triangles (k, 3, 3), metres: per edge named, the median size (mean edge
+    length) of the wall triangles there - "leading": the tight strip facing the flow; "trailing": the triangles on the
+    sharp edges facing downstream (else the tight strip facing downstream); "edges"/"tips": on every sharp edge and
+    tight strip - against the panels' (every other triangle). Each is held to its own aim: a sharp edge's to `asked_m`
+    (the edge cell set), a tight strip's to its curvature cell times `scale` (the turn's cells raised by 1 / scale),
+    never under `floor_m`. {"kinds": {kind: metres}, "aims": {kind: metres}, "panel_m", "met", "words"}; "met" is None
+    when nothing named was found on the built wall."""
+    kinds = edge_kinds(where)
+    out: dict = {"rule": RULE, "kinds": {}, "aims": {}, "panel_m": None, "asked_m": float(asked_m), "met": None,
+                 "words": ""}
+    t = np.asarray(tris, float).reshape(-1, 3, 3)
+    if not kinds or not len(t):
+        return out
+    from meshpipeline.cad.alpha_wrap.mesh_ops import weld
+    from meshpipeline.engines.bodyfit.edge_sizing import SHARP_DEG, _consistent_normals, curve_sizes
+    diag = float(np.linalg.norm(np.ptp(t.reshape(-1, 3), axis=0)))
+    V, F = weld(t, tol=1e-9 * max(diag, 1e-300))
+    if not len(F):
+        return out
+    flow = np.zeros(3)
+    flow[int(flow_axis)] = 1.0 if int(flow_sign) >= 0 else -1.0
+    P = V[F]
+    n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+    n = n / np.maximum(np.linalg.norm(n, axis=1), 1e-300)[:, None]
+    away = np.einsum("ij,ij->i", P.mean(axis=1) - P.reshape(-1, 3).mean(axis=0), n)
+    n = np.where(away[:, None] < 0, -n, n)
+    E, pairs, ang = _consistent_normals(V, F)
+    sharp = ang > SHARP_DEG
+    nsum = n[pairs[:, 0]] + n[pairs[:, 1]]
+    edir = (nsum / np.maximum(np.linalg.norm(nsum, axis=1), 1e-300)[:, None]) @ flow
+    size = np.linalg.norm(P - np.roll(P, 1, axis=1), axis=2).mean(axis=1)
+    cs = curve_sizes(t)
+    tight = cs["size"] < TIGHT_SHARE * diag if len(cs["size"]) == len(F) else np.zeros(len(F), bool)
+    face = n @ flow
+
+    def on(edges: np.ndarray) -> np.ndarray:
+        m = np.zeros(len(F), bool)
+        m[pairs[edges, 0]] = True
+        m[pairs[edges, 1]] = True
+        return m
+    every_sharp = on(sharp)
+    curve_aim = np.maximum(np.where(np.isfinite(cs["size"]), cs["size"], np.inf) * float(scale), float(floor_m)) \
+        if len(cs["size"]) == len(F) else np.full(len(F), np.inf)
+    sets: dict[str, tuple[np.ndarray, float]] = {}
+    if "leading" in kinds:
+        m = tight & (face < -FACING)
+        sets["leading"] = (m, float(np.median(curve_aim[m])) if m.any() else float(asked_m))
+    if "trailing" in kinds:
+        tr = on(sharp & (edir > FACING))
+        if tr.any():
+            sets["trailing"] = (tr, float(asked_m))
+        else:
+            m = tight & (face > FACING)
+            sets["trailing"] = (m, float(np.median(curve_aim[m])) if m.any() else float(asked_m))
+    for k in ("edges", "tips"):
+        if k in kinds:
+            sets[k] = (every_sharp | tight, float(asked_m))
+    panel = ~(every_sharp | tight)
+    if panel.any():
+        out["panel_m"] = round(float(np.median(size[panel])), 7)
+    for k, (m, aim) in sets.items():
+        if m.any():
+            out["kinds"][k] = round(float(np.median(size[m])), 7)
+            out["aims"][k] = round(max(aim, float(floor_m)), 7)
+    if not out["kinds"]:
+        return out
+    out["met"] = all(v <= MET_WITHIN * out["aims"][k] for k, v in out["kinds"].items())
+    names = {"leading": "the leading edge", "trailing": "the trailing edge", "edges": "the edges", "tips": "the tips"}
+    got = "; ".join(f"{names[k]} {v * 1e3:.3g} mm against {out['aims'][k] * 1e3:.3g} mm aimed"
+                    for k, v in out["kinds"].items())
+    pan = f" (the rest of the wall {out['panel_m'] * 1e3:.3g} mm)" if out["panel_m"] else ""
+    out["words"] = (f"Finer at {where.strip()}: {'met' if out['met'] else 'not met'} - wall cells there as built: "
+                    f"{got}{pan}.")
+    return out
+
+
 def edge_cell_scale(typed_m: float | None, auto_edge_m: float) -> float:
     """The factor on the automatic edge cell: the size typed over the automatic one (held to (0, 1]), else
     EDGE_ASK_SCALE."""
@@ -145,4 +228,5 @@ def edge_cell_scale(typed_m: float | None, auto_edge_m: float) -> float:
     return EDGE_ASK_SCALE
 
 
-__all__ = ["EDGE_ASK_SCALE", "RULE", "edge_cell_scale", "edge_kinds", "is_edge_place", "resolve"]
+__all__ = ["EDGE_ASK_SCALE", "MET_WITHIN", "RULE", "built", "edge_cell_scale", "edge_kinds", "is_edge_place",
+           "resolve"]

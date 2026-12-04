@@ -390,6 +390,34 @@ def _edge_ask(e: dict, tris, ax: int, sign: int, h: float, plan: dict) -> dict |
     return {"resolved": True, "said": said, "edge_m": k * auto}
 
 
+#: ENG-tmp2: the record of the edge ask measured on the built wall
+EDGE_ASK_FILE = "edge_ask_built.json"
+
+
+def edge_ask_built(ws: Path, plan: dict) -> str:
+    """ENG-tmp2: the plan's edge ask measured on the wall as built (bodyfit_surface.stl, mm) - written to EDGE_ASK_FILE
+    and said in one line ("met" / "not met", the sizes there and on the rest of the wall). '' when no edge ask was
+    applied or the wall cannot be read."""
+    edge = plan.get("edge_ask") if isinstance(plan.get("edge_ask"), dict) else None
+    if not edge:
+        return ""
+    try:
+        from meshpipeline.cad.alpha_wrap.mesh_ops import read_stl
+        from meshpipeline.engines import edge_words as EW
+        from meshpipeline.engines.bodyfit import edge_sizing as ES
+        from meshpipeline.engines.bodyfit.bodyfit_mesh import SURFACE_STL
+        tris = read_stl(ws / SURFACE_STL) * 1e-3
+        scale = float(edge.get("scale") or EW.EDGE_ASK_SCALE)
+        got = EW.built(str(edge.get("where") or ""), tris, float(edge.get("edge_m") or 0.0),
+                       flow_axis=int(plan.get("flow_axis") or 0), flow_sign=int(plan.get("flow_sign") or 1),
+                       scale=scale, floor_m=ES.curve_floor(float(plan["wall_m"]), float(plan["min_m"]), scale))
+    except Exception:  # noqa: BLE001 - a measure never costs the mesh
+        logger.warning("bodyfit: the edge ask was not measured on the built wall", exc_info=True)
+        return ""
+    (ws / EDGE_ASK_FILE).write_text(json.dumps(got, default=float))
+    return str(got.get("words") or "")
+
+
 def _time_budget(state) -> float | None:
     """LAD-cfd-21: the seconds the job has left (the pipeline's own clock), or None when it has none."""
     import math
@@ -576,6 +604,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         if said:
             # LAD-cfd-24: how the air was filled, in one line (cubes, or plain tetrahedra and why)
             await _tell(publish, said, "bodyfit:filler")
+        # ENG-tmp2: the edges the user named, measured on the wall as built - met or not, with the numbers
+        edge_said = await asyncio.to_thread(edge_ask_built, ws, plan)
+        if edge_said:
+            await _tell(publish, edge_said, "bodyfit:edge-ask")
         from meshpipeline.engines.bodyfit.internal import say_core_jump
         await say_core_jump(ws, result, publish)
         wq = (result.get("quality") or {}).get("wrap") if isinstance(result.get("quality"), dict) else None

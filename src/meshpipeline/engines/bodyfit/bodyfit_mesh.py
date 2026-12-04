@@ -1200,7 +1200,9 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
                             lift_target=bool(info.get("budget_lifted")),
                             # LAD-cfd-30: after mmgs's first pass, a wall the attempt cannot finish steps aside there
                             early=_early_check(info),
-                            log=lambda line: print(line, flush=True))
+                            log=lambda line: print(line, flush=True),
+                            # ENG-tmp2: the user's "finer at the edges" on the wrapped wall too
+                            edge_scale=float(spec.get("edge_scale") or 1.0))
     except WrapRefused as exc:
         rec.update(wrap=exc.record, why=exc.words)
         return WRAP_REFUSED

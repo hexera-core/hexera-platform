@@ -33,7 +33,7 @@ RECORD_FILE = "wrap_record.json"
 
 def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: float, timeout_s: float,
                   reason: str = "", budget: int | None = None, lift_target: bool = False, early=None,
-                  log=print) -> dict:
+                  log=print, edge_scale: float = 1.0) -> dict:
     """The wall for a file that is not one clean closed solid. Returns the record (also written as wrap_record.json);
     raises WrapRefused (record attached) when no clean wall can be made."""
     from meshpipeline.cad.alpha_wrap import caps as C
@@ -103,7 +103,8 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
                                 thin_floor=THIN_FLOOR_OFFSETS * offset,
                                 timeout=REMESH_SHARE * float(timeout_s),
                                 budget=int(budget) if budget else RM.TRI_BUDGET,
-                                target=None if lift_target else RM.WALL_TARGET, early=early)
+                                target=None if lift_target else RM.WALL_TARGET, early=early,
+                                edge_scale=edge_scale)
     except RM.WallTooBig as exc:
         refuse(exc.words, {"remesh": exc.record})
     except RM.StepAside as exc:
@@ -115,7 +116,7 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     rec["remesh"] = rrec
     t = step("remesh", t)
     target, _lim, _r = RM.size_field(W, WF, hmax=hmax_mm, hmin=hmin_mm, thin_floor=THIN_FLOOR_OFFSETS * offset,
-                                     budget=int(budget) if budget else RM.TRI_BUDGET)
+                                     budget=int(budget) if budget else RM.TRI_BUDGET, edge_scale=edge_scale)
     tol = GATE_TOL_SHARE * float((rrec.get("hausdorff_mm") or [hmax_mm / 20.0])[0])
     # WRAP-5 in external flow: separate parts of the body (loose blades, wheels) may be separate closed skins
     W, WF, grec = G.gate(W, WF, tol=tol, target=target,

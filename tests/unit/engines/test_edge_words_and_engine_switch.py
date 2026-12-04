@@ -122,6 +122,37 @@ def test_the_hex_core_plan_applies_a_found_edge_ask_and_tells_a_missing_one():
     assert D._edge_ask({"id": "l3", "where": "the inlet", "what": "finer"}, _wing_tris(), 0, 1, 0.02, {}) is None
 
 
+def test_the_edge_ask_is_measured_on_the_built_wall_met_or_not():
+    pytest.importorskip("OCP")
+    tris = _wing_tris()
+    big = EW.built("the leading and trailing edges", tris, 1e3, flow_axis=0, flow_sign=1, scale=1e3)
+    assert set(big["kinds"]) == {"leading", "trailing"} and big["met"] is True and big["panel_m"] > 0
+    assert "Finer at the leading and trailing edges: met" in big["words"]
+    small = EW.built("the leading and trailing edges", tris, 1e-6, flow_axis=0, flow_sign=1, scale=1e-6)
+    assert small["met"] is False and "not met" in small["words"]
+    assert EW.built("the inlet", tris, 1.0)["met"] is None
+
+
+def test_the_wrapped_wall_takes_the_edge_setting_too():
+    from meshpipeline.cad.alpha_wrap import remesh as RM
+    from meshpipeline.cad.alpha_wrap.mesh_ops import weld
+    # a 100 mm cube of 5 mm triangles: twelve sharp edges
+    g = np.linspace(0.0, 100.0, 21)
+    tris = []
+    for ax in range(3):
+        for side in (0.0, 100.0):
+            for i in range(20):
+                for j in range(20):
+                    q = [(g[i], g[j]), (g[i + 1], g[j]), (g[i + 1], g[j + 1]), (g[i], g[j + 1])]
+                    p = [np.insert(np.array(uv), ax, side) for uv in q]
+                    tris += [[p[0], p[1], p[2]], [p[0], p[2], p[3]]]
+    V, F = weld(np.asarray(tris), tol=1e-6)
+    a, _l, ra = RM.size_field(V, F, hmax=40.0, hmin=0.5, thin_floor=0.5)
+    b, _l, rb = RM.size_field(V, F, hmax=40.0, hmin=0.5, thin_floor=0.5, edge_scale=0.5)
+    assert rb.get("edge_scale") == 0.5 and "edge_scale" not in ra
+    assert float(np.mean(b)) < float(np.mean(a)) and (b <= a + 1e-9).all()
+
+
 def test_the_edge_setting_halves_the_edge_cell_and_its_stops():
     from meshpipeline.engines.bodyfit import edge_sizing as ES
     h = 0.016
