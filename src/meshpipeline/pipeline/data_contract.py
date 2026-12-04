@@ -292,7 +292,9 @@ CONTRACT: tuple[ContractVar, ...] = (
         purpose="the customer's CAD simplification tick and the faces they marked as held and loaded, "
                 "{requested: bool, faces: {held, loaded, diag_m}}, read once at approval from the stage's "
                 "confirmation and carried in the dispatch, so a queued, redelivered or resumed run keeps the "
-                "choice it was submitted with. Absent on a deployment with simplification off",
+                "choice it was submitted with. Absent on a deployment with simplification off (not asked: the "
+                "run never reads the stored tick behind that switch); `unread` True when the approval could not "
+                "read it (the run reads it at start)",
         dispatch_kwarg="simplify", state_field="simplify_requested",
         alias_reason="one choice in the dispatch; the state splits it into simplify_requested (the tick, read "
                      "by every simplify node) and simplify_faces (the marks, read by the attempt)",

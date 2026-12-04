@@ -183,16 +183,30 @@ def test_a_confirmed_mark_drawn_again_is_lit_on_the_part_and_dropped_with_its_ch
     # (asked for by its id), and its chip's x takes the light with it, as for a face clicked
     sid = "simpmarksback"
     _open(live, sid, simplify=True,
-          simplify_marks={"held": [{"id": "Face_12", "label": "Face 12", "map": "t9"}], "loaded": []})
+          simplify_marks={"held": [{"id": "Face_12", "label": "Face 12", "map": "m1"}], "loaded": []})
     live.wait_for("window.__chips.items('simp-held').length === 1", timeout=10, what="the confirmed mark to come back")
     # it keeps the map it was stored against: confirmed on a map checked since, the server refuses it
-    assert live.evaluate("window.__chips.items('simp-held')[0].value.map") == "t9"
+    assert live.evaluate("window.__chips.items('simp-held')[0].value.map") == "m1"
     live.wait_for("window._vdbg.facepick.lit() >= 1", timeout=10, what="the confirmed mark to be lit")
     assert live.evaluate("window.__byid") == ["Face_12"]
     assert _marks(live, sid)["held"] == ["Face_12"]
     live.evaluate("window.__chips.remove('simp-held', window.__chips.items('simp-held')[0].key)")
     live.wait_for("window._vdbg.facepick.lit() === 0", timeout=10, what="the light to go with the chip")
     assert_clean(live, "a confirmed mark lit again")
+
+
+def test_a_confirmed_mark_from_another_map_is_never_lit_on_this_one(live):
+    # a check run since may number the faces anew: the server's Face_12 on its map now (m1) can be another face, so a
+    # mark made on t9 keeps its chip (the confirmation refuses it, in its own words) but is never lit on the part
+    sid = "simpmarksold"
+    _open(live, sid, simplify=True,
+          simplify_marks={"held": [{"id": "Face_12", "label": "Face 12", "map": "t9"}], "loaded": []})
+    live.wait_for("window.__chips.items('simp-held').length === 1", timeout=10, what="the confirmed mark to come back")
+    live.wait_for("(window.__byid || []).includes('Face_12')", timeout=10, what="the mark's face to be asked for")
+    live.evaluate("new Promise((r) => setTimeout(r, 500))")
+    assert live.evaluate("window._vdbg.facepick.lit()") == 0
+    assert live.evaluate("window.__chips.items('simp-held')[0].value.map") == "t9"
+    assert_clean(live, "a mark from another map")
 
 
 

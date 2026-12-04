@@ -2863,3 +2863,18 @@ verify_package and needs its own bench.
 | # | defect | fix |
 |---|---|---|
 | 1 | a brief error reading the face map at run start (any exception from face_pick.noted_faces) set `noted_lost` at once: the simplification was cancelled, and the card said a picked face "could not be found on the part" when the store simply had not answered | `_with_noted_faces` reads again on SIMPLIFY_CHOICE_RETRY_S (0.5/1/2 s, as the stored choice is). Still unread: `noted_unread` with `noted_lost`, refusal `noted_unread`, and the card says "The faces you picked in your notes could not be read when the run started, ..." - never "not found". Tests: a store failing once still places the picks; a store that stays down is read four times, refused as unread; simplify_step_file refuses `noted_unread` under its own refusal |
+
+Live, 133fb1a4d (the marked clock): own load (held Face_4, loaded Face_34) simplified - 24 fillets, "less than
+0.001%", the check 141.2 s, past the old 120 s clock and inside the new 240 s. A first own-load attempt made no run:
+the script's picks came back empty (the harness, not the product). Marks: stale 409, ok 200, the marks back with their
+map, gone 409. Ticked under the standard load: 24 fillets, 0.003%, the check 35.3 s.
+
+## 2026-12-06 - a seventy-seventh review: one switch the workers did not obey fixed, one wrong light fixed, one kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | the API's simplification switch did not reach the run: with it off, approval carries no choice, and the worker then read the stored tick itself - a fleet still on after the API was turned off (app and fleet are deployed apart) would defeature a part the deployment no longer offers to simplify | a dispatch without `simplify` is not asked: the worker never reads the stored tick behind the API's switch. Approval now carries a store it could not read as `{"requested": false, "faces": {}, "unread": true}` (checked by the dispatch contract), and only that is read at run start (with its retries; a worker switched off still declines a read tick as `off`). Production, off everywhere, no longer reads the confirmation at the start of every FEA run. Tests: unread carried and kept by the request; a malformed `unread` refused; none carried seeds not-asked |
+| 2 | (nit) a restored mark was lit on whatever face the server's face map names by its id now: after a check run again renumbered the faces, the light could sit on another face while the confirmation would refuse the mark | the by-id answer's `map` must be the mark's own map, or the face is not lit (the chip stays, and the confirmation refuses it in its own words). UI test: a mark from another map is asked for and never lit |
+
+Kept, with reasons:
+- The branch's size (the split, above).

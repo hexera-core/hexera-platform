@@ -109,13 +109,14 @@ def _check_repair_goal(payload: dict, where: str) -> None:
 
 
 def _check_simplify(payload: dict, where: str) -> None:
-    """The customer's simplification choice, {"requested": bool, "faces": dict}: a malformed one is refused by the
-    producer, never read by the run as some other choice."""
+    """The customer's simplification choice, {"requested": bool, "faces": dict} (with `unread`: True when the
+    approval could not read it): a malformed one is refused by the producer, never read by the run as some other
+    choice."""
     raw = payload.get("simplify")
     if raw is None:
-        return                                          # none carried: the run reads the confirmation
+        return                                          # none carried: an API with simplification off - not asked
     if (not isinstance(raw, dict) or not isinstance(raw.get("requested"), bool)
-            or not isinstance(raw.get("faces", {}), dict)):
+            or not isinstance(raw.get("faces", {}), dict) or not isinstance(raw.get("unread", False), bool)):
         raise DispatchContractError(f"{where}: simplify must be {{requested: bool, faces: dict}}, got {raw!r}")
 
 

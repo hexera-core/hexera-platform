@@ -31,15 +31,20 @@ def test_the_request_keeps_the_choice_it_was_dispatched_with():
     assert JobRequest(job_id="j", simplify={"requested": False, "faces": MARKS}).simplify == {
         "requested": False, "faces": {}}
     assert JobRequest(job_id="j", simplify={"requested": "yes"}).simplify == {"requested": False, "faces": {}}
+    # a choice the approval could not read stays marked so: the run reads it at start
+    assert JobRequest(job_id="j", simplify={"requested": False, "faces": {}, "unread": True}).simplify == {
+        "requested": False, "faces": {}, "unread": True}
 
 
-@pytest.mark.parametrize("bad", [True, {"requested": "yes"}, {"requested": True, "faces": []}, {}])
+@pytest.mark.parametrize("bad", [True, {"requested": "yes"}, {"requested": True, "faces": []}, {},
+                                 {"requested": False, "faces": {}, "unread": "yes"}])
 def test_a_malformed_choice_is_refused_by_the_producer(bad):
     with pytest.raises(dispatch_contract.DispatchContractError, match="simplify"):
         dispatch_contract._check_simplify({"simplify": bad}, "test")
     dispatch_contract._check_simplify({}, "test")                                   # none: fine
     dispatch_contract._check_simplify({"simplify": None}, "test")                   # a requeue's rebuilt payload
     dispatch_contract._check_simplify({"simplify": {"requested": False, "faces": {}}}, "test")
+    dispatch_contract._check_simplify({"simplify": {"requested": False, "faces": {}, "unread": True}}, "test")
 
 
 def test_approval_reads_the_choice_once_and_only_where_simplification_is_on(monkeypatch):
@@ -56,11 +61,12 @@ def test_approval_reads_the_choice_once_and_only_where_simplification_is_on(monk
                         lambda sid, strict=False: (False, {}))
     assert asyncio.run(approval._simplify_choice("s", logger=log)) == {"requested": False, "faces": {}}
 
-    # a store that failed is not "not asked": nothing is carried, and the run reads the confirmation at start
+    # a store that failed is not "not asked": carried as unread, and the run reads the confirmation at start (None
+    # would now mean the API's switch is off - not asked, for good)
     def _broken(sid, strict=False):
         raise RuntimeError("store down")
     monkeypatch.setattr("meshpipeline.application.geometry_confirmation.confirmed_simplify_choice", _broken)
-    assert asyncio.run(approval._simplify_choice("s", logger=log)) is None
+    assert asyncio.run(approval._simplify_choice("s", logger=log)) == {"requested": False, "faces": {}, "unread": True}
 
 
 def test_a_strict_read_tells_no_confirmation_from_a_store_that_failed(monkeypatch):
@@ -82,12 +88,15 @@ def test_a_strict_read_tells_no_confirmation_from_a_store_that_failed(monkeypatc
 
 
 def test_the_run_takes_the_dispatched_choice_not_the_sessions_current_one():
-    # the source: the state is seeded from req.simplify, with the session read only when none was carried
+    # the source: the state is seeded from req.simplify; none carried is not asked (the approving API had the switch
+    # off - never the stored tick read behind it), and the session is read only when the approval could not read it
     import meshpipeline.application.pipeline_run as pr
     body = inspect.getsource(pr)
-    at = body.index("if req.simplify is not None:")
-    assert body.index('initial_state["simplify_requested"] = bool(req.simplify["requested"])') > at
-    assert body.index("_read_simplify_choice", at) > body.index("else:", at)
+    at = body.index("if req.simplify is None:")
+    assert body[at:at + 200].count('initial_state["simplify_requested"], initial_state["simplify_faces"] = False, {}') == 1
+    unread = body.index('elif not req.simplify.get("unread"):', at)
+    assert body.index('initial_state["simplify_requested"] = bool(req.simplify["requested"])') > unread
+    assert body.index("_read_simplify_choice", at) > body.index("else:", unread)
     # ...and not at all on a flow or thermal run. A worker with simplification off DOES read it: its tick declines as
     # `off` and the card says so, as a dispatch carrying the tick does - never a ticked run with a silent card
     off = body.index("elif not fea_review.is_fea(req.purpose):", at)
@@ -108,7 +117,7 @@ def test_only_a_structural_run_takes_the_tick():
     # the session's FEA form ticked it; a CFD or thermal run of that session, dispatched or read, never simplifies
     import meshpipeline.application.pipeline_run as pr
     body = inspect.getsource(pr)
-    at = body.index("if req.simplify is not None:")
+    at = body.index("if req.simplify is None:")
     gate = body.index('if initial_state["simplify_requested"] and not fea_review.is_fea(req.purpose):', at)
     assert gate > body.index("_read_simplify_choice", at)          # after every way the choice was seeded
     assert 'initial_state["simplify_requested"], initial_state["simplify_faces"] = False, {}' in body[gate:gate + 200]

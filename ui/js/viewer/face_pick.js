@@ -36,7 +36,7 @@ let marking = null;
 export const MARK_BOXES = ["simp-held", "simp-loaded"];
 
 /* MARKS BROUGHT BACK (restoreMark) before their stage's scene is up - the FEA form is bound first: {sid, keys: chip key
- * -> face id}, lit once bindStage names that session, and never cleared by it as another part's. */
+ * -> {id, map}}, lit once bindStage names that session, and never cleared by it as another part's. */
 let restored = null;
 let markNote = null;   // where marking speaks (the box's hint): a line, or null for its own words again
 /** What a click on a face already marked for the OTHER role says: it is never moved there, nor dropped from there. */
@@ -70,7 +70,7 @@ export function bindStage(sessionId, box, skin) {
   }
   stage = { sessionId, box, skin: skin || null };
   restored = null;
-  if (mine) for (const [key, id] of mine) if (lit.has(key)) lightById(key, sessionId, id);
+  if (mine) for (const [key, m] of mine) if (lit.has(key)) lightById(key, sessionId, m.id, m.map);
 }
 
 /* ONE FRAME FOR EVERY VIEW. The stage draws the skin in metres, and the server names a face by a point in them. The
@@ -217,15 +217,19 @@ export function restoreMark(box, mark, sessionId) {
   const key = chips.add(box, { kind: "face", label, title: label, value, onRemove: (it) => unlight(it.key) });
   light(key, box, { id: mark.id });
   if (!sessionId) return;                                  // no part to ask: the chip alone
-  if (stage && stage.sessionId === sessionId) { lightById(key, sessionId, mark.id); return; }
+  if (stage && stage.sessionId === sessionId) { lightById(key, sessionId, mark.id, value.map); return; }
   if (!restored || restored.sid !== sessionId) restored = { sid: sessionId, keys: new Map() };
-  restored.keys.set(key, mark.id);
+  restored.keys.set(key, { id: mark.id, map: value.map });
 }
 
-function lightById(key, sessionId, id) {
+/** Light a restored mark's face as the server names it now - only on the map the mark was made on (`map`, its token):
+ *  a check run since may number the faces anew, and the same id there can be another face. Unlit then, the chip stays
+ *  and the confirmation refuses it with its own words (MARKS_GONE), never a plausible light on the wrong face. */
+function lightById(key, sessionId, id, map) {
   faceById(sessionId, id).then((f) => {
     const e = lit.get(key), h = (f && f.highlight) || {};
     if (!e || !f || f.id !== id || !h.points_b64 || !h.tris_b64) return;   // dropped meanwhile, or nothing to light
+    if (map && String(f.map || "") !== map) return;                          // another map: maybe another face
     e.hl = { pts: b64f32(h.points_b64), tris: b64u32(h.tris_b64) };
     for (const v of views) { drawIn(e, v); v.rw.render(); }
   }).catch((err) => console.warn("face pick: a confirmed mark could not be lit", err && err.message));

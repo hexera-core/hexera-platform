@@ -316,7 +316,8 @@ class JobRequest:
         self.repair_goal = self._goal_request(repair_goal)
         # CAD SIMPLIFICATION'S CHOICE as it was approved ({"requested", "faces"}), carried like the repair goal so a
         # queued, redelivered or resumed run keeps its own - never a later re-confirmation of the same session. None
-        # when the dispatch carries none (one queued before it did): the run reads the confirmation, as it used to.
+        # when the dispatch carries none (the approving API had simplification off): not asked. `unread` when the
+        # approval could not read it: the run reads the confirmation itself at start.
         self.simplify = self._simplify_request(simplify)
         # THE USER'S OWN NOTES, word for word (contracts/user_notes): read by every route's AI
         # steps and answered per requirement on the result. Empty for a run with none.
@@ -366,6 +367,8 @@ class JobRequest:
         the dispatch carried none. Marks only ride a tick: an unticked choice carries no faces."""
         if value is None:
             return None
+        if isinstance(value, dict) and value.get("unread") is True:
+            return {"requested": False, "faces": {}, "unread": True}
         requested = isinstance(value, dict) and value.get("requested") is True
         faces = value.get("faces") if requested else None
         return {"requested": requested, "faces": dict(faces) if isinstance(faces, dict) else {}}
@@ -985,10 +988,15 @@ async def _run_async(req: JobRequest) -> dict:
         # state carrying a goal on a deployment that has not turned the row on is today's run.
         initial_state["repair_goal"] = dict(req.repair_goal)
         # CAD SIMPLIFICATION'S PER-RUN CHOICE, AS APPROVED: the dispatch carries it (JobRequest.simplify), so a later
-        # re-confirmation of the session never reaches a run already submitted. A dispatch without one reads the stored
-        # confirmation (application/geometry_confirmation), as it used to - ONE read for the tick and its marks.
+        # re-confirmation of the session never reaches a run already submitted. A dispatch WITHOUT one was approved by
+        # an API with simplification off (agents/intake/approval._simplify_choice carries it whenever its switch is
+        # on): not asked - never the stored tick read behind that switch, or a worker still on after the API was
+        # turned off would defeature a part the deployment no longer offers to simplify. One marked `unread` (the
+        # approval could not read the store) reads the stored confirmation here - ONE read for the tick and its marks.
         from meshpipeline.engines import fea_review
-        if req.simplify is not None:
+        if req.simplify is None:
+            initial_state["simplify_requested"], initial_state["simplify_faces"] = False, {}
+        elif not req.simplify.get("unread"):
             initial_state["simplify_requested"] = bool(req.simplify["requested"])
             initial_state["simplify_faces"] = dict(req.simplify["faces"])
         elif not fea_review.is_fea(req.purpose):
