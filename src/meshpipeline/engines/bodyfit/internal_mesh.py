@@ -1229,7 +1229,7 @@ def _stack_and_caps(X, allT, grp, n_ports, V, T, remap, h1, g, n, rec):
             idx0 = remap.copy()
             idx0[inner0] = len(V) + np.arange(len(inner0))
             closing = (X[inner0], np.vstack([idx0[allT[grp == i + 1]] for i in bare_ports]))
-        stack = PL.build(V, T, first=h1, growth=g, n=n, rec=rec, bare_nodes=bare, closing=closing,
+        stack = PL.build(V, T, first=h1, growth=g, n=n, rec=rec, bare_nodes=bare, closing=closing, keep_first=False,
                          meets=meets or None)
         Pp, F = stack.filler_surface()
         kept = [m["port"] for m in meets if any(np.array_equal(m["nodes"], k["nodes"]) for k in stack.meets or [])]

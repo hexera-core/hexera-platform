@@ -118,6 +118,12 @@ class LayerStack:
     #: THE STACK MEETS A PLANE (build's `meets`): per meet {"nodes", "normal", "origin", "loops" (wall-node loops
     #: along the wall's open rim on that plane)}; None = no meet
     meets: list | None = None
+    #: CFDREQ-904: the kept-first level heights per scale (profile_table); None = every height scaled by s
+    table: np.ndarray | None = None
+
+    def heights(self, nodes) -> np.ndarray:
+        """(len(nodes), n + 1) the level heights of these nodes' columns (mm)."""
+        return scaled_heights(self.H, self.s[np.asarray(nodes, dtype=np.int64)], self.table)
 
     def meet_rings(self) -> list[list[np.ndarray]]:
         """Per meet, its rim loops as the TOP points' ids (`points()`): the ring the stack's top leaves in the plane - a
@@ -165,8 +171,9 @@ class LayerStack:
         P = np.zeros((int(ids.max()) + 1, 3))
         P[: len(self.V)] = self.V
         nodes = self.live_nodes() if self.n else np.zeros(0, dtype=np.int64)
+        Hn = self.heights(nodes)
         for lev in range(1, self.n + 1):
-            P[ids[nodes, lev]] = self.V[nodes] + self.D[nodes] * (self.s[nodes] * self.H[lev])[:, None]
+            P[ids[nodes, lev]] = self.V[nodes] + self.D[nodes] * Hn[:, lev][:, None]
         return P
 
     def border_edges(self) -> np.ndarray:
@@ -315,6 +322,76 @@ def _three_distinct(f: np.ndarray) -> np.ndarray:
 
 def stack_heights(first: float, growth: float, n: int) -> np.ndarray:
     return np.concatenate([[0.0], np.cumsum(float(first) * float(growth) ** np.arange(int(n)))])
+
+
+#: CFDREQ-904 (placeholder id), THE FIRST LAYER IS KEPT WHERE THE STACK IS LOWERED. A node whose stack must stand lower
+#: than the plan (a concave corner, a gap, a top layer too tall for its wall face) keeps the planned first layer and
+#: every layer: the growth comes down until the stack fits, and only a stack lower than the layer count times the first
+#: layer is thinned evenly. Scaling the whole column instead thinned the first cell with it: the Windsor body's first
+#: cell came out at 0.57 of the one asked (0.52 for 0.90 mm, dev 2 Dec) because its top layer (4.95 mm) was a shade
+#: over FLAT_TOP of its 16.5 mm wall cells - so every node was lowered, the first layer most of all.
+KEEP_FIRST = True
+#: Internal walls (engines/bodyfit/internal_mesh) build with keep_first=False for now: on the lab's 32 mm tee the
+#: kept-first route iP missed a check and the run took route iA (full stack 92.6 -> 93.7% but worst non-orthogonality
+#: 65.9 -> 66.9), and a rectangular bend's full stack read 97.7 -> 84.2% (lab, 3 Dec) - measured, not yet mended
+#: the scale grid the kept-first heights are tabled on (interpolated between)
+_PROFILE_STEPS = 2048
+
+
+def profile_table(H: np.ndarray, keep_first: bool | None = None) -> np.ndarray | None:
+    """CFDREQ-904: (steps + 1, n + 1) level heights per stack scale s on np.linspace(0, 1, steps + 1) - the stack s x
+    the planned height tall, its first layer the planned one and its growth lowered to fit; a stack under n first
+    layers is n even layers. None: the old rule (every height scaled by s), or a stack with no growth to give."""
+    H = np.asarray(H, dtype=float)
+    n = len(H) - 1
+    if not (KEEP_FIRST if keep_first is None else keep_first) or n < 2:
+        return None
+    first, total = float(H[1]), float(H[-1])
+    if total <= n * first * (1.0 + 1e-9):
+        return None
+    S = np.linspace(0.0, 1.0, _PROFILE_STEPS + 1)
+    tab = np.zeros((len(S), n + 1))
+    lev = np.arange(n + 1, dtype=float)
+    g_hi = float((H[2] - H[1]) / max(first, 1e-300))
+    for i, sv in enumerate(S):
+        want = sv * total
+        if want <= n * first:
+            tab[i] = lev * (want / n)
+            continue
+        lo, hi = 1.0, max(g_hi, 1.0 + 1e-12)
+        for _ in range(60):                       # the growth whose n layers from `first` make `want`
+            g = 0.5 * (lo + hi)
+            tot = first * n if g - 1.0 < 1e-12 else first * (g ** n - 1.0) / (g - 1.0)
+            lo, hi = (g, hi) if tot < want else (lo, g)
+        g = 0.5 * (lo + hi)
+        tab[i] = np.concatenate([[0.0], np.cumsum(first * g ** np.arange(n))])
+        tab[i] *= want / max(tab[i][-1], 1e-300)  # exact total (the bisection's last digits)
+    tab[-1] = H
+    return tab
+
+
+def scaled_heights(H: np.ndarray, s, table: np.ndarray | None = None) -> np.ndarray:
+    """(len(s), n + 1) the level heights of columns at scales `s` (0..1): CFDREQ-904's kept-first table when given,
+    else every planned height times s."""
+    s = np.clip(np.atleast_1d(np.asarray(s, dtype=float)), 0.0, 1.0)
+    H = np.asarray(H, dtype=float)
+    if table is None:
+        return s[:, None] * H[None, :]
+    x = s * (len(table) - 1)
+    i = np.minimum(np.floor(x).astype(np.int64), len(table) - 2)
+    w = (x - i)[:, None]
+    return table[i] * (1.0 - w) + table[i + 1] * w
+
+
+def scale_for_top(H: np.ndarray, top, table: np.ndarray | None = None) -> np.ndarray:
+    """The largest stack scale (0..1) per entry whose top layer is at most `top` (mm): FLAT_TOP's bound."""
+    top = np.atleast_1d(np.asarray(top, dtype=float))
+    H = np.asarray(H, dtype=float)
+    if table is None:
+        return np.minimum(1.0, top / max(float(H[-1] - H[-2]), 1e-300))
+    tops = table[:, -1] - table[:, -2]            # rises with the scale
+    S = np.linspace(0.0, 1.0, len(table))
+    return np.minimum(1.0, np.interp(top, tops, S, left=0.0, right=1.0))
 
 
 def _face_normals(V, T):
@@ -883,17 +960,17 @@ def _min_angle(P0, P1, P2) -> np.ndarray:
     return out
 
 
-def _shape_heights(V, T, D, s, H, E, rec, ds=None) -> np.ndarray:
+def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None) -> np.ndarray:
     """The two shape rules (FLAT_TOP, TOP_SHAPE_*): the stack lowered where its top cell would not be flat or its top
-    triangle would be stretched, crowded or turned."""
+    triangle would be stretched, crowded or turned. `table`: CFDREQ-904's kept-first heights (the top layer of a
+    lowered column is then its own, not the planned one scaled)."""
     n = len(H) - 1
     if n == 0:
         return s
     _, area = _face_normals(V, T)
     root = np.full(len(V), np.inf)
     np.minimum.at(root, T.ravel(), np.repeat(np.sqrt(area), 3))
-    top_layer = float(H[-1] - H[-2])
-    flat = np.minimum(1.0, FLAT_TOP * root / max(top_layer, 1e-300))
+    flat = scale_for_top(H, FLAT_TOP * np.where(np.isfinite(root), root, 1e300), table)
     rec["nodes_lowered_flat_top"] = int((flat < s - 1e-12).sum())
     s = _ratio_limit(np.minimum(s, flat), E, ds)
     s[s < MIN_SCALE] = 0.0
@@ -1170,7 +1247,9 @@ def first_cells(stack: LayerStack, first: float) -> dict:
     (`first`), and the share of the wall at the asked height (within 1%) and at half of it or more."""
     V, T = stack.V, stack.T
     _nrm, area = _face_normals(V, T)
-    tri_s = stack.s[T].mean(axis=1) if len(T) else np.zeros(0)
+    # CFDREQ-904: each node's own first layer (kept at the plan on a lowered column), over the one asked
+    f_node = stack.heights(np.arange(len(V)))[:, 1] if stack.n else np.zeros(len(V))
+    tri_s = (f_node[T].mean(axis=1) / max(float(stack.H[1]), 1e-300)) if len(T) and stack.n else np.zeros(len(T))
     h = tri_s * float(first)
     tot = max(float(area.sum()), 1e-300)
     lay = tri_s > 0
@@ -1188,7 +1267,7 @@ def first_cells(stack: LayerStack, first: float) -> dict:
 
 def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
           gap_wall=None, floor: tuple[int, float, int] | None = None, bare_nodes=None,
-          plan_scale=None, closing=None, meets=None) -> LayerStack:
+          plan_scale=None, closing=None, meets=None, keep_first: bool | None = None) -> LayerStack:
     """The stack on a closed wall (V, T facing into the fluid; millimetres). `gap_wall` (V, T): the surface the gap rays
     meet, when it is not the wall itself. `floor` (axis, place, +1 or -1 as the fluid is on the floor's + or - side):
     a body on the ground, its wall open where it meets the floor - the nodes on the floor get no layers (the stack
@@ -1210,6 +1289,9 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     T = np.asarray(T, dtype=np.int64)
     H = stack_heights(first, growth, n)
     total = float(H[-1])
+    # CFDREQ-904: a lowered column keeps its first layer (`keep_first`: None = KEEP_FIRST)
+    table = profile_table(H, keep_first)
+    rec["keep_first"] = table is not None
     D, visible = directions(V, T, rec)
     E = _edges(T)
     kept_meets: list[dict] = []
@@ -1302,12 +1384,13 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     ds =(SLOPE_MAX * np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1) / total) if total > 0 and SLOPE_MAX else None
     s = _ratio_limit(s, E, ds)
     s[s < MIN_SCALE] = 0.0
-    s = _shape_heights(V, T, D, s, H, E, rec, ds)
+    s = _shape_heights(V, T, D, s, H, E, rec, ds, table)
     forced = np.zeros(len(T), bool)                  # triangles made bare: a stair-step is left there
 
     def carries(s_):
         return (s_[T] > 0).any(axis=1) & ~forced
-    stack = LayerStack(V=V, T=T, D=D, s=s, H=H, layered=carries(s), record=rec, meets=kept_meets or None)
+    stack = LayerStack(V=V, T=T, D=D, s=s, H=H, layered=carries(s), record=rec, meets=kept_meets or None,
+                       table=table)
     # every prism checked as it is built; a failing prism's column is lowered (PRISM_CUT), and on the last pass a
     # triangle with a failing prism is bare
     for it in range(MAX_REPAIRS):
@@ -1432,7 +1515,13 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     rec["wall_slot_thinned_share"] = float(area[in_slot & stack.layered & (smin < 0.999)].sum() / tot)
     rec["wall_slot_bare_share"] = float(area[in_slot & (smax == 0)].sum() / tot)
     rec["slot_scale_min"] = float(stack.s[live].min()) if live.any() else None
-    rec["slot_first_layer_min_mm"] = float(stack.s[live].min() * H[1]) if live.any() and n else None
+    rec["slot_first_layer_min_mm"] = (float(stack.heights(np.flatnonzero(live))[:, 1].min())
+                                      if live.any() and n else None)
+    if n:
+        # CFDREQ-904: the wall whose first layer is the planned one (within 1%), every layer there
+        f_node = stack.heights(np.arange(len(V)))[:, 1]
+        kept = stack.layered & (f_node[T].min(axis=1) >= 0.99 * float(H[1]))
+        rec["wall_first_kept_share"] = float(area[kept].sum() / tot)
     rec["slot_gap_max_mm"] = float(slot_gap[slot_cut].max()) if slot_cut.any() else None
     return stack
 
