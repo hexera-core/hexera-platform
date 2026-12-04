@@ -575,15 +575,51 @@ def test_a_big_part_starts_without_the_cavity_remeshing(gm, monkeypatch):
     assert out["kept"] == len(faces) and out.get("topology_light")
 
 
-def test_the_sizes_view_is_thinned_keeping_the_smallest_size_in_each_place():
-    # SHMESH-148: a 100 x 100 plate in 1 mm triangles, sizes 5 except a 2 x 2 patch of 0.5 - thinned to about 100
+def test_the_sizes_view_is_thinned_to_the_middle_size_keeping_the_fine_places():
+    # SHMESH-148: a 100 x 100 plate in 1 mm triangles, sizes 4 to 6 (as a first mesh's are) except a 2 x 2 patch of
+    # 0.5 - thinned to about 100
+    rng = np.random.default_rng(5)
     rows = []
     for i in range(100):
         for j in range(100):
-            s = 0.5 if (40 <= i < 42 and 40 <= j < 42) else 5.0
             for tri in (((i, j), (i + 1, j), (i + 1, j + 1)), ((i, j), (i + 1, j + 1), (i, j + 1))):
+                s = 0.5 if (40 <= i < 42 and 40 <= j < 42) else float(rng.uniform(4.0, 6.0))
                 rows.append([c for p in tri for c in (*p, 0.0)] + [s, s, s])
     V = np.array(rows, dtype=float)
     out = SQQ._thin_view(V, 100)
-    assert 80 <= len(out) <= 150
+    assert 80 <= len(out) <= 400                               # (the cell with the patch keeps its 200 rows)
     assert out[:, 9].min() == 0.5                              # (the fine patch keeps its size)
+    plain = out[out[:, 9] > 1.0, 9]
+    assert 4.7 <= float(np.median(plain)) <= 5.3               # (the middle size, not the smallest)
+
+
+def test_the_smoother_judges_nodes_that_share_no_quad_together(gm):
+    """SHMESH-148: the settle step moves the nodes of a group sharing no quad all at once - each still only where none
+    of its quads gets worse - and evens a shaken grid."""
+    gmsh = gm
+    gmsh.model.occ.addRectangle(0, 0, 0, 10, 10)
+    gmsh.model.occ.synchronize()
+    t = int(gmsh.model.getEntities(2)[0][1])
+    n = 11
+    ij = [(i, j) for i in range(n) for j in range(n)]
+    edge = [p for p in ij if 0 in p or n - 1 in p]
+    order = edge + [p for p in ij if p not in edge]
+    at = {p: k for k, p in enumerate(order)}
+    rng = np.random.default_rng(3)
+    X = np.array([[i, j, 0.0] for i, j in order], dtype=float)
+    nb_ = len(edge)
+    X[nb_:, :2] += rng.uniform(-0.3, 0.3, (len(X) - nb_, 2))
+    lq = [(at[(i, j)], at[(i + 1, j)], at[(i + 1, j + 1)], at[(i, j + 1)]) for i in range(n - 1) for j in range(n - 1)]
+    Q = np.asarray(lq)
+    N = np.tile([0.0, 0.0, 1.0], (len(lq), 1))
+    grid = np.array([[i, j, 0.0] for i, j in order], dtype=float)
+    worst0, off0 = SQQ._jacs(X[Q], N).min(), np.abs(X[nb_:] - grid[nb_:]).mean()
+    SQQ._smooth(gmsh, t, X, lq, nb_, 6)
+    assert SQQ._jacs(X[Q], N).min() >= worst0
+    assert np.abs(X[nb_:] - grid[nb_:]).mean() < 0.5 * off0
+    assert np.allclose(X[:nb_], grid[:nb_])                    # (the edge nodes stay)
+    ins = np.arange(nb_, len(X))
+    groups = SQQ._apart(ins, [[k for k, q in enumerate(lq) if i in q] for i in ins], len(lq))
+    assert sorted(int(j) for g, _kk, _at in groups for j in g) == list(range(len(ins)))
+    for g, kk, _at in groups:
+        assert len(set(kk.tolist())) == len(kk)                # (no quad twice in a group)

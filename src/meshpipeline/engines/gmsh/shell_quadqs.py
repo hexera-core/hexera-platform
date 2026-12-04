@@ -332,34 +332,67 @@ def _smooth(gmsh, t: int, X: np.ndarray, lq: list, nb_: int, rounds: int, hold: 
         for i in range(4):
             nbr[q[i]].update((q[(i + 1) % 4], q[(i - 1) % 4]))
             quads_of[q[i]].append(k)
-    ins = np.asarray([i for i in range(nb_, len(X)) if i not in (hold or set())], dtype=np.int64)
+    # (a node on no quad has nothing to judge a move by: it stays)
+    ins = np.asarray([i for i in range(nb_, len(X)) if i not in (hold or set()) and quads_of.get(i)], dtype=np.int64)
     if not len(ins):
         return
+    # (the neighbours as one flat list and where each node's begins: every node's mean in one step)
     lists = [np.asarray(sorted(nbr[i]), dtype=np.int64) for i in ins]
-    ks = [np.asarray(quads_of[i], dtype=np.int64) for i in ins]
+    flat = np.concatenate(lists)
+    starts = np.concatenate([[0], np.cumsum([len(ls) for ls in lists])[:-1]]).astype(np.int64)
+    counts = np.asarray([len(ls) for ls in lists], dtype=float)[:, None]
+    groups = _apart(ins, [quads_of[int(i)] for i in ins], len(lq))
     for _r in range(rounds):
         if until is not None and time.monotonic() > until:
             break
-        Y = np.array([X[ls].mean(axis=0) for ls in lists])
+        Y = np.add.reduceat(X[flat], starts, axis=0) / counts
         if uv is not None:
             Y, Uy = _project_near(gmsh, t, uv[ins - nb_], Y)
         else:
             on, _uv = gmsh.model.getClosestPoint(2, t, Y.ravel().tolist())
             Y = np.asarray(on, dtype=float).reshape(-1, 3)
         moved = 0
-        for j, i in enumerate(ins):
-            kk = ks[j]
-            before = float(_jacs(X[Q[kk]], N[kk]).min())
-            old = X[i].copy()
-            X[i] = Y[j]
-            if float(_jacs(X[Q[kk]], N[kk]).min()) < before:
-                X[i] = old
-            else:
-                moved += 1
-                if uv is not None:
-                    uv[i - nb_] = Uy[j]
+        for g, kk, at in groups:
+            # (SHMESH-148: the nodes of a group share no quad, so each is judged on its own quads exactly as one at a
+            # time - all at once; it was a Python step per node, a minute of a 28,000-element pan)
+            nodes = ins[g]
+            before = np.minimum.reduceat(_jacs(X[Q[kk]], N[kk]), at)
+            old = X[nodes].copy()
+            X[nodes] = Y[g]
+            worse = np.minimum.reduceat(_jacs(X[Q[kk]], N[kk]), at) < before
+            X[nodes[worse]] = old[worse]
+            moved += int((~worse).sum())
+            if uv is not None:
+                ok = g[~worse]
+                uv[ins[ok] - nb_] = Uy[ok]
         if not moved:
             break
+
+
+def _apart(ins: np.ndarray, quads_of: list, n_quads: int) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """SHMESH-148: the nodes `ins` (each on the quads quads_of[j]) in groups no two of which share a quad, in order (a
+    node joins the first group none of whose quads it is on): per group (its places in ins, its nodes' quads one after
+    another, where each node's begin)."""
+    used: list[np.ndarray] = []
+    members: list[list[int]] = []
+    for j in range(len(ins)):
+        kk = np.asarray(quads_of[j], dtype=np.int64)
+        for c, u in enumerate(used):
+            if not u[kk].any():
+                u[kk] = True
+                members[c].append(j)
+                break
+        else:
+            u = np.zeros(n_quads, dtype=bool)
+            u[kk] = True
+            used.append(u)
+            members.append([j])
+    out = []
+    for m in members:
+        per = [np.asarray(quads_of[j], dtype=np.int64) for j in m]
+        at = np.concatenate([[0], np.cumsum([len(k) for k in per])[:-1]]).astype(np.int64)
+        out.append((np.asarray(m, dtype=np.int64), np.concatenate(per), at))
+    return out
 
 
 def _face_measures(gmsh, t: int, xyz: np.ndarray, quads: list, trias: list, boundary: set
@@ -2201,16 +2234,19 @@ def _first_sizes(gmsh, faces: list[int], ceiling: float | None, floor: float | N
 #: SHMESH-148: the sizes view the quad mesher reads (by each point's closest triangle: gmsh's search goes through them
 #: all, for every point it sizes - its cost grows as the square of the part) of more than IN_MODEL_VIEW_MAX triangles
 #: is thinned to about IN_MODEL_VIEW_TO - in each cell of a grid sized to give that many over the part's area, the
-#: triangle with the smallest size; a smaller view is read whole, as before. Why: a pan's 64k-triangle view held the
+#: triangle of the middle size, and every triangle of a cell with a fine place (_thin_view); a smaller view is read
+#: whole, as before. Why: a pan's 64k-triangle view held the
 #: mesher in its first step for minutes; on a 11k view, 345 samples gave the same count (44.6k against 43.7k quads)
 #: in 64 s against 95 s. Thinned to 3,000, a 3,600-triangle bent sheet put a triangle in its bend's rows
 IN_MODEL_VIEW_MAX = 12000
+IN_MODEL_VIEW_FINE = 0.6
 IN_MODEL_VIEW_TO = 6000
 
 
 def _thin_view(V: np.ndarray, n: int) -> np.ndarray:
     """SHMESH-148: about n rows of the "ST" view V - per grid cell (sized to give n cells over its area) the row of
-    the smallest size."""
+    the middle size (the smallest made a flat pan's floor 0.7x its size, with bands of 1 mm elements at 3.7 mm); a
+    cell holding a size under IN_MODEL_VIEW_FINE of its middle one (a fine place) keeps every row."""
     P = V[:, :9].reshape(-1, 3, 3)
     area = float(0.5 * np.linalg.norm(np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]), axis=1).sum())
     if area <= 0:
@@ -2221,7 +2257,16 @@ def _thin_view(V: np.ndarray, n: int) -> np.ndarray:
     k_sorted = key[order]
     first = np.ones(len(order), dtype=bool)
     first[1:] = (k_sorted[1:] != k_sorted[:-1]).any(axis=1)
-    return V[order[first]]
+    starts = np.flatnonzero(first)
+    counts = np.diff(np.append(starts, len(order)))
+    mid = starts + (counts - 1) // 2
+    s = V[order, 9]
+    fine = s[starts] < IN_MODEL_VIEW_FINE * s[mid]
+    keep = np.zeros(len(order), dtype=bool)
+    keep[mid] = True
+    cell_of = np.repeat(np.arange(len(starts)), counts)
+    keep |= fine[cell_of]
+    return V[np.sort(order[keep])]
 
 
 def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float, log: str,
@@ -2371,7 +2416,66 @@ def _mesh_ents(gmsh, skip_discrete: bool = False) -> tuple[dict, dict[int, int]]
                                    [np.asarray(x, dtype=np.int64) for x in enodes])
             if dim == 2:
                 count[int(t)] = int(sum(len(x) for x in etags))
-    return ents, count
+    return (_canonical(ents) if IN_MODEL_CANONICAL else ents), count
+
+
+#: SHMESH-140: the forked mesh's nodes and elements put in an order of their own places, not of how they were made -
+#: the same mesh then reads the same twice. Why: a strip's grid (SHMESH-141) laid from another corner on one run in
+#: three gave a bent bracket the same nodes numbered otherwise (175 of 552), and the settle step then evened them
+#: otherwise (0.3 mm)
+IN_MODEL_CANONICAL = True
+
+
+def _canonical(ents: dict) -> dict:
+    """SHMESH-140: `ents` (_mesh_ents) with each face's nodes in the order of their places (rounded to a millionth of
+    the model's size) and each curve's along it - each entity's own tags kept, given out in that order -, and each
+    face's elements started at their least node (their turn kept) and in the order of their nodes."""
+    allx = [e[1].reshape(-1, 3) for e in ents.values() if len(e[1])]
+    if not allx:
+        return ents
+    X_all = np.vstack(allx)
+    q_mm = max(float(np.ptp(X_all, axis=0).max()), 1e-300) * 1e-6
+    top = int(max(int(e[0].max()) for e in ents.values() if len(e[0])))
+    new_of = np.arange(top + 1, dtype=np.int64)
+    out: dict = {}
+    for key, (nt, nx, npar, types, etags, enodes) in ents.items():
+        if len(nt) > 1:
+            X = nx.reshape(-1, 3)
+            q = np.round(X / q_mm)
+            if key[0] == 1 and len(npar) == len(nt):
+                order = np.argsort(npar, kind="stable")      # (a curve's nodes along it)
+            else:
+                order = np.lexsort((q[:, 2], q[:, 1], q[:, 0]))
+            tags = np.sort(nt)
+            new_of[nt[order]] = tags
+            k = len(npar) // len(nt) if len(npar) % len(nt) == 0 else 0
+            npar_ = npar.reshape(len(nt), k)[order].ravel() if k else npar
+            out[key] = (tags, X[order].ravel(), npar_, types, etags, enodes)
+        else:
+            out[key] = (nt, nx, npar, types, etags, enodes)
+    for key, (nt, nx, npar, types, etags, enodes) in out.items():
+        e2, n2 = [], []
+        for ty, et, en in zip(types, etags, enodes, strict=True):
+            k = len(en) // len(et) if len(et) else 0
+            if not k:
+                e2.append(et)
+                n2.append(en)
+                continue
+            E = new_of[en.reshape(-1, k)]
+            if key[0] < 2:
+                # (a curve's elements stay in their order along it)
+                e2.append(et)
+                n2.append(E.ravel())
+                continue
+            if k > 2:
+                # (each element from its least node, the same way round)
+                r = E.argmin(axis=1)
+                E = np.take_along_axis(E, (r[:, None] + np.arange(k)[None, :]) % k, axis=1)
+            idx = np.lexsort(np.sort(E, axis=1).T[::-1])
+            e2.append(np.sort(et))
+            n2.append(E[idx].ravel())
+        out[key] = (nt, nx, npar, types, e2, n2)
+    return out
 
 
 def _put_ents(gmsh, ents: dict) -> None:
@@ -2730,6 +2834,12 @@ def _seamed(gmsh, t: int) -> bool:
     it alone ("Impossible to mesh periodic surface")."""
     cs = [abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, int(t))], combined=False, oriented=True)]
     return len(cs) != len(set(cs))
+
+
+#: SHMESH-148: the local repair gives up after this many refusals in a round (each a whole quad mesh again; None: up to
+#: IN_MODEL_CRASH_MAX). Why: on a pan gmsh refused six faces in turn ("Impossible to mesh periodic surface"), 36 s
+#: and no repair made
+IN_MODEL_REPAIR_REFUSALS: int | None = 2
 
 
 def _holes_in(gmsh, t: int) -> int:
@@ -3823,6 +3933,11 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                     bad.pop(f_)
                     if not bad:
                         repaired.append({"faces": 0, "why": str(exc)[:200] or type(exc).__name__})
+                        break
+                    if IN_MODEL_REPAIR_REFUSALS is not None and _k + 1 >= IN_MODEL_REPAIR_REFUSALS:
+                        # SHMESH-148: each refusal costs a whole quad mesh again (a pan: six, one face each, 36 s, and
+                        # no repair made) - after IN_MODEL_REPAIR_REFUSALS the quad mesher's mesh stands
+                        repaired.append({"faces": len(bad), "why": f"refused {_k + 1} times: {str(exc)[:160]}"})
                         break
             if res2 is None:
                 break
