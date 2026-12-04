@@ -345,7 +345,13 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
     sound mesh with it)."""
     t0 = time.monotonic()
     try:
-        return _route_once(ws, route, spec, bashrc=bashrc, deadline=deadline, threads=threads, filler=filler)
+        entry = _route_once(ws, route, spec, bashrc=bashrc, deadline=deadline, threads=threads, filler=filler)
+        if (route in ("P", "P1") and "mesh_ok" not in entry and isinstance(entry.get("p_stitch_cells"), dict)
+                and (filler or not spec.get(HX.SPEC_KEY))):
+            # WALL-tmp10: the joined mesh would not fit the machine - the stack built again with the layers that fit
+            entry = _route_fewer_layers(ws, route, spec, entry, bashrc=bashrc, deadline=deadline, threads=threads,
+                                        filler=filler)
+        return entry
     except subprocess.TimeoutExpired as exc:
         entry = {"route": route, "why": _stopped_words(exc), "seconds": round(time.monotonic() - t0, 1),
                  "stopped": "memory" if getattr(exc, "out_of_memory", False) else
@@ -354,6 +360,52 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
             entry["used_gib"] = float(getattr(exc, "used_gib", 0.0))
         logger.warning("bodyfit: route %s %s", route, entry["why"])
         return entry
+
+
+#: WALL-tmp10: route P's joined mesh (the stitch, its memory peak) past what the machine has to spare - known only once
+#: the fill is made - is built once more with the most layers whose stitch fits (STITCH_SAFETY of the room), the fill
+#: the same; given up only when not even one layer fits. Said with the mesh (bodyfit_mesh.memory_words).
+RULE_STITCH = "WALL-tmp10"
+STITCH_SAFETY = 0.9
+
+
+def stitch_layers(cells: dict) -> int:
+    """WALL-tmp10: the most layers whose stitch fits the room recorded by the stage (0: not even one)."""
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import P_STITCH_FLOOR, P_STITCH_PER_CELL
+    room = STITCH_SAFETY * float(cells.get("room_bytes") or 0.0)
+    per = float(cells.get("per_layer") or 0)
+    if per <= 0:
+        return 0
+    n = int((room - P_STITCH_FLOOR - P_STITCH_PER_CELL * float(cells.get("tets") or 0)) / (P_STITCH_PER_CELL * per))
+    return max(0, min(n, int(cells.get("layers") or 0) - 1))
+
+
+def _route_fewer_layers(ws: Path, route: str, spec: dict, entry: dict, *, bashrc: str, deadline: float, threads: int,
+                        filler: str) -> dict:
+    """WALL-tmp10: the route once more with the layers whose stitch fits; the plan's file put back after it."""
+    cells = dict(entry["p_stitch_cells"])
+    n_new = stitch_layers(cells)
+    got = entry.get("memory_fit")
+    first: dict = got if isinstance(got, dict) else {}
+    asked = int(first.get("layers_asked") or spec.get("layers") or 0)
+    if n_new < 1 or deadline - time.monotonic() < B_MIN_SECONDS:
+        entry["stitch_fit"] = {"rule": RULE_STITCH, "layers_fit": n_new, "tried": False}
+        return entry
+    from meshpipeline.engines.bodyfit import plan as P
+    on_file = P.read_spec(ws) if (ws / P.SPEC_FILE).exists() else dict(spec)
+    P.write_spec(ws, {**on_file, "layers": n_new})
+    try:
+        again = _route_once(ws, route, spec, bashrc=bashrc, deadline=deadline, threads=threads, filler=filler)
+    finally:
+        P.write_spec(ws, on_file)
+    fit = {"rule": RULE_STITCH, "layers_asked": asked, "layers_used": n_new, "tried": True,
+           "need_gb": entry.get("p_stitch_estimate_gb"), "room_gb": entry.get("p_stitch_room_gb"),
+           "first_why": entry.get("why")}
+    if "mesh_ok" in again:
+        again["memory_fit"] = fit
+        return again
+    entry["stitch_fit"] = {**fit, "why": again.get("why")}
+    return entry
 
 
 def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, threads: int,
@@ -377,7 +429,8 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
                                           "wall_slot_thinned_share", "wall_slot_bare_share", "slot_scale_min",
                                           "slot_first_layer_min_mm", "slot_gap_max_mm", "first_cells",
                                           "nodes_bare_asked", "plan_scale_min", "plan_scale_p50",
-                                          "filler_hxt_retries", "filler_crossings_not_the_stack", "memory_fit")
+                                          "filler_hxt_retries", "filler_crossings_not_the_stack", "memory_fit",
+                                          "p_stitch_estimate_gb", "p_stitch_room_gb", "p_stitch_cells")
                   if rec.get(k) is not None})
     pm = ws / "constant" / "polyMesh"
     if route in ("P", "P1"):

@@ -613,3 +613,37 @@ def test_a_wrapped_wall_not_meshed_is_made_once_more_one_size_coarser(tmp_path, 
     record = {}
     assert WRP.run(tmp_path, {"wrap": {"allowed": True}}, record, deadline=_t.monotonic() + 60.0, **kw) is None
     assert len(calls) == 1 and record["wrap"]["retry_coarser"]["tried"] is False
+
+
+# ------------------------------------------------- WALL-tmp10: the stitch past the machine, fewer layers ----
+def test_a_stitch_past_the_machine_is_built_again_with_the_layers_that_fit(tmp_path, monkeypatch):
+    from meshpipeline.engines.bodyfit import plan as PL
+    from meshpipeline.engines.bodyfit import runner as R
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import P_STITCH_FLOOR, P_STITCH_PER_CELL, memory_words
+    # 2 M tetrahedra, 1 M wall triangles a layer, 10 layers: 4.7 GB to join; 3.0 GB spare holds 0.9 x 3.0 GB
+    room = 3.0e9
+    cells = {"tets": 2_000_000, "per_layer": 1_000_000, "layers": 10, "room_bytes": room}
+    n = R.stitch_layers(cells)
+    assert n == int((0.9 * room - P_STITCH_FLOOR - P_STITCH_PER_CELL * 2e6) / (P_STITCH_PER_CELL * 1e6)) == 4
+    assert R.stitch_layers({**cells, "room_bytes": 1.0e9}) == 0
+    spec = {"layers": 10, "wall_name": "body"}
+    PL.write_spec(tmp_path, spec)
+    seen: list[int] = []
+
+    def once(ws, route, spec_, **kw):
+        seen.append(int(PL.read_spec(ws)["layers"]))
+        if len(seen) == 1:
+            return {"route": route, "why": "joining them would need about 4.7 GB", "p_stitch_estimate_gb": 4.7,
+                    "p_stitch_room_gb": 3.0, "p_stitch_cells": cells}
+        return {"route": route, "mesh_ok": True, "cells": 6_000_000}
+    monkeypatch.setattr(R, "_route_once", once)
+    got = R._route(tmp_path, "P", spec, bashrc="", deadline=__import__("time").monotonic() + 3600, threads=1)
+    assert seen == [10, 4] and got["mesh_ok"] and PL.read_spec(tmp_path)["layers"] == 10
+    assert got["memory_fit"]["rule"] == "WALL-tmp10" and got["memory_fit"]["layers_used"] == 4
+    assert memory_words(got["memory_fit"]) == ("10 wall layers were planned; this machine's memory holds 4 on this "
+                                               "wall, so 4 were built.")
+    # not even one layer fits: the route's own reason stands, recorded
+    seen.clear()
+    cells["room_bytes"] = 1.0e9
+    got = R._route(tmp_path, "P", spec, bashrc="", deadline=__import__("time").monotonic() + 3600, threads=1)
+    assert seen == [10] and "mesh_ok" not in got and got["stitch_fit"]["tried"] is False

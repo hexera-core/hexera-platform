@@ -1244,15 +1244,21 @@ def _p_fits(ws: Path, spec: dict, rec: dict) -> bool:
     return False
 
 
-def _stitch_fits(cells: int, rec: dict) -> bool:
+def _stitch_fits(cells: int, rec: dict, *, tets: int | None = None, layer_cells: int | None = None,
+                 layers: int | None = None) -> bool:
     """Whether the stitch of `cells` cells (P_STITCH_*) fits what the machine has to spare once the fill is made.
-    Where it does not, the route stops here with the reason in plain words (before the machine runs out)."""
+    Where it does not, the route stops here with the reason in plain words (before the machine runs out), and the
+    fill's and the layers' cells are recorded (WALL-tmp10: the caller builds the stack again with the layers that
+    fit, runner.stitch_layers)."""
     need = P_STITCH_FLOOR + P_STITCH_PER_CELL * float(cells)
     rec["p_stitch_estimate_gb"] = round(need / 1e9, 2)
     room = _memory_room()
     if room is None or need <= room:
         return True
     rec["p_stitch_room_gb"] = round(room / 1e9, 2)
+    if tets is not None and layer_cells is not None and layers is not None:
+        rec["p_stitch_cells"] = {"tets": int(tets), "per_layer": int(layer_cells), "layers": int(layers),
+                                 "room_bytes": float(room)}
     rec["why"] = (f"our own prism layers (route P) made {cells / 1e6:.1f} million cells, more than the plan expected; "
                   f"joining them into one mesh would need about {need / 1e9:.1f} GB and this machine has "
                   f"{max(room, 0.0) / 1e9:.1f} GB to spare, so route P stops here")
@@ -1631,7 +1637,8 @@ def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict
     # held 1.7 GB through the stitch, the stage's peak)
     gmsh.clear()
     _give_back_memory()
-    if not _stitch_fits(len(tets) + int(stack.layered.sum()) * stack.n, rec):
+    if not _stitch_fits(len(tets) + int(stack.layered.sum()) * stack.n, rec, tets=len(tets),
+                        layer_cells=int(stack.layered.sum()), layers=int(stack.n)):
         return False
     nv = len(stack.V)
     lo = np.asarray(spec["domain_min"], float) * MM
