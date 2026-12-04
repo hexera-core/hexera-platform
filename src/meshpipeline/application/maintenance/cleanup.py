@@ -220,14 +220,26 @@ def stalled_jobs_clause(now: datetime) -> ColumnElement[bool]:
 #: memory by the mesh), and a third machine would go the same way.
 RERUN_MARK = "rerun_worker_lost"
 
+def restarts_of(job) -> int:
+    """How many times the run was started again because its worker was lost: 0 or 1, read off
+    RERUN_MARK. Exact without a counter of its own: the reaper re-runs a job ONCE (a second loss
+    fails it), the mark is written in the same compare-and-set as the re-run - by the scheduled
+    sweep and by the immediate one a dead worker's lease keeper runs (runtime/lost_worker) alike -
+    and nothing overwrites it afterwards (the launch record's write is guarded on a first launch).
+    A hand-back of a worker shutting down on purpose is a move, not a restart, and is not counted."""
+    return 1 if (getattr(job, "pipeline_dispatch_state", None) or "") == RERUN_MARK else 0
+
+
 #: A re-run with less than this left before the pipeline deadline would be stopped by the deadline
 #: before it meshed anything. Failing now tells the user sooner and truthfully.
 RERUN_MIN_REMAINING_SECONDS = 1800
 
 #: Said to the user when the reaper re-runs their job. Plain words: what happened, that it is
 #: handled, and that nothing is needed from them.
-RERUN_NOTE = ("The machine running this job stopped before the job finished. We are running it "
-              "again on another machine - nothing is needed from you.")
+#: Not "on another machine": a worker process that dies is now picked up within seconds
+#: (runtime/lost_worker), and the next worker may well be on the same machine.
+RERUN_NOTE = ("The worker running your job stopped before it finished, so we started your job "
+              "again. Nothing is needed from you.")
 
 
 def rerun_eligible(job, now: datetime) -> bool:

@@ -154,7 +154,7 @@ async def test_the_reaper_re_runs_a_lost_job_once_and_tells_the_user(monkeypatch
     assert released_at in confirm.whereclause.compile().params.values()
     assert launcher.launched == [("job-lost", _lost().dispatch_payload)]
     notes = [e for e in events if e[0] == "note"]
-    assert notes and "again on another machine" in notes[0][2]
+    assert notes and "started your job again" in notes[0][2]
     assert "run it again" not in notes[0][2], "the user was still asked to retry by hand"
     assert not [e for e in events if e[0] == "closing"], "a re-run job was closed as failed"
 
@@ -244,6 +244,28 @@ def test_a_release_never_confirmed_queued_is_selected_a_lease_later(monkeypatch)
     assert ("started_at IS NOT NULL AND simulation_jobs.active_worker_token IS NULL "
             "AND simulation_jobs.lease_expires_at IS NOT NULL "
             "AND simulation_jobs.lease_expires_at <") in sql, sql
+
+
+def test_the_job_says_how_many_times_it_was_restarted():
+    # the console's "restarted once" (api/v1/simulation: JobStatus_.restarts), off the re-run mark
+    from meshpipeline.api.schemas.job import JobStatus_
+    from meshpipeline.api.v1.simulation import restarts_of
+    assert cleanup.restarts_of(_lost()) == 0
+    assert cleanup.restarts_of(_lost(pipeline_dispatch_state=cleanup.RERUN_MARK)) == 1
+    assert cleanup.restarts_of(_lost(pipeline_dispatch_state=None)) == 0
+    # a job moved by a worker shutting down on purpose was not restarted
+    assert cleanup.restarts_of(_lost(status=JobStatus.pending, active_worker_token=None)) == 0
+    assert restarts_of(_lost(pipeline_dispatch_state=cleanup.RERUN_MARK)) == 1
+    assert restarts_of(object()) == 0                       # an odd row never breaks the read
+    assert JobStatus_.model_fields["restarts"].default == 0
+
+
+async def test_the_restart_count_is_written_with_the_re_run_itself(monkeypatch):
+    # the same compare-and-set that re-runs the job is what makes `restarts` read 1 afterwards
+    _result, updates, _events = await _reap(monkeypatch, [_lost()], _Launcher())
+    release = updates[0]
+    row = _lost(pipeline_dispatch_state=_values(release)["pipeline_dispatch_state"])
+    assert cleanup.restarts_of(row) == 1
 
 
 def test_a_handed_back_job_is_bounded_by_its_pipeline_deadline(monkeypatch):
