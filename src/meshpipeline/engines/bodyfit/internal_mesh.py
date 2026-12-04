@@ -2,7 +2,7 @@
 # Owns: the internal gmsh stages and their record (bodyfit_<stage>.json); which face is wall and which is which opening.
 # Boundaries: one stage per process (a gmsh crash costs only its stage); it reads the plan (bodyfit_spec.json), the size file and the fluid record and decides nothing they did not. Millimetres inside gmsh, metres in every file it writes.
 # Collaborates with: engines/bodyfit/internal_run.py (runs it, converts and checks), engines/bodyfit/fluid_solid.py (the solid and its caps), engines/bodyfit/internal_plan.py (the sizes), engines/bodyfit/bodyfit_mesh.py (the outward test of a closed surface).
-"""usage: python -m meshpipeline.engines.bodyfit.internal_mesh <workspace> <isurface|iP|iP1|iA|iB|iBprobe> [threads]
+"""usage: python -m meshpipeline.engines.bodyfit.internal_mesh <workspace> <isurface|iP|iP1|iA|iB|iBprobe|icore> [threads] [hexcore]
 
 isurface  import the fluid solid, name its faces (each opening's cap by the fluid record, the rest wall), size each
           CAD face from the plan's passage field (CFDREQ-61), mesh it -> bodyfit_isurface.msh (mm, named groups)
@@ -10,7 +10,9 @@ iA        the wall (triangles turned into the fluid) + prism layers (gmsh extrus
           would meet) + caps rebuilt on the layer top's rim + tetrahedra -> bodyfit_iA.msh (metres)
 iB        the whole surface + tetrahedra, no layers -> bodyfit_iB.msh (metres)
 iP, iP1   route P's own prism layers (none on an opening's rim) + tetrahedra (HXT; iP1 Delaunay), stitched
-          -> constant/polyMesh (metres)
+          -> constant/polyMesh (metres); with "hexcore" after the threads (INT-tmp22) the tetrahedra fill only the
+          band between the layer top and the hex core's join (hexcore_join.npz), which is its own patch
+icore     INT-tmp22: the closed fluid wall (wall + caps) -> bodyfit_surface.stl (mm), for the hex core inside
 LAD-cfd-25: each route's tetrahedra are tried with HXT, then gmsh's Delaunay, then the frontal method.
 """
 from __future__ import annotations
@@ -1357,7 +1359,79 @@ class _CapCrossed(Exception):
 
 
 
-def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
+def core_surface(ws: Path, spec: dict, rec: dict) -> int:
+    """INT-tmp22: the fluid's closed wall - the wall and every opening's cap as staged - as the binary triangle file
+    the hex core's castellation and cut read (bodyfit_mesh.SURFACE_STL, mm): capped, so the cubes cannot leak out of an
+    opening, and cut short of the caps as of the wall."""
+    import gmsh
+
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    _start(gmsh)
+    try:
+        gmsh.model.add("read")
+        X, patches = _load_patches(gmsh, ws, spec)
+    finally:
+        gmsh.finalize()
+    T = np.vstack([v for v in patches.values() if len(v)])
+    BM._write_stl(ws / BM.SURFACE_STL, X[T])
+    rec.update(triangles=int(len(T)), rule=RULE_CUBES_INSIDE)
+    return 0
+
+
+#: INT-tmp22: route iP closes its fill on the hex core's join inside the fluid (internal_run wraps it, hexcore_block)
+RULE_CUBES_INSIDE = "INT-tmp22"
+
+
+def join_components(tris: np.ndarray) -> list[np.ndarray]:
+    """INT-tmp22: the join's triangles (rows of point ids) grouped into the separate surfaces they make - one per group
+    of cubes (a wide chamber each) - by shared points. Each is one hole of the band's volume."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    T = np.asarray(tris, np.int64).reshape(-1, 3)
+    if not len(T):
+        return []
+    n = int(T.max()) + 1
+    a = np.concatenate([T[:, 0], T[:, 1]])
+    b = np.concatenate([T[:, 1], T[:, 2]])
+    _k, lab = connected_components(coo_matrix((np.ones(len(a)), (a, b)), shape=(n, n)), directed=False)
+    tl = lab[T[:, 0]]
+    return [T[tl == g] for g in np.unique(tl)]
+
+
+def join_size_law(base, join_xyz: np.ndarray, cube: float, rate: float, h_max: float):
+    """INT-tmp22: the size callback `base` held near the cubes' join to the cube's edge `cube` growing at the plan's
+    rate (`rate` per unit distance) - the band grades from the layer top (LAD-cfd-tmp9) and from the cubes alike."""
+    from scipy.spatial import cKDTree
+    tree = cKDTree(np.asarray(join_xyz, float))
+    reach = max(float(h_max) - float(cube), 0.0) / max(float(rate), 1e-12)
+
+    def cb(dim, tag, x, y, z, lc):
+        h = base(dim, tag, x, y, z, lc)
+        d, k = tree.query((x, y, z), distance_upper_bound=reach)
+        if not np.isfinite(d):
+            return h
+        return min(h, float(cube) + float(rate) * float(d))
+    return cb
+
+
+def _add_join(gmsh, ws: Path, first_tag: int, rec: dict) -> tuple[list[int], np.ndarray, float]:
+    """INT-tmp22: the cubes' join (HX.JOIN_FILE, mm) as discrete surfaces, one per separate surface, its nodes numbered
+    from `first_tag`. (surface tags, join points, the finest cube's edge)."""
+    from meshpipeline.engines.bodyfit import hexcore as HX
+    j = np.load(ws / HX.JOIN_FILE)
+    xyz, tris = np.asarray(j["points"], float), np.asarray(j["tris"], np.int64)
+    tags = []
+    for comp in join_components(tris):
+        used = np.unique(comp)
+        s = gmsh.model.addDiscreteEntity(2)
+        gmsh.model.mesh.addNodes(2, s, (used + first_tag).tolist(), xyz[used].ravel().tolist())
+        gmsh.model.mesh.addElementsByType(s, 2, [], (comp + first_tag).ravel().tolist())
+        tags.append(s)
+    rec.update(join_triangles=int(len(tris)), join_surfaces=len(tags), filler="cubes", rule_cubes=RULE_CUBES_INSIDE)
+    return tags, xyz, float(j["band_max_mm"]) if "band_max_mm" in j.files else float(j["cube_min_mm"])
+
+
+def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False, cubes: bool = False) -> int:
     """Route iP (LAD-cfd-25, the external route P's layers on an internal wall): the stack grown by
     engines/bodyfit/prism_layers on the wall's own triangles, NO layers at the nodes on an opening's rim (the stack
     tapers to them, bare_nodes), the filler surface (layer top, step sides, bare wall) closed by the openings' own
@@ -1401,9 +1475,19 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
         gmsh.model.mesh.addNodes(2, tag, (used + 1).tolist(), Pall0[used].ravel().tolist())
         gmsh.model.mesh.addElementsByType(tag, 2, [], (Fall + 1).ravel().tolist())
         geo = gmsh.model.geo
-        geo.addVolume([geo.addSurfaceLoop([tag])])
+        join_tags: list[int] = []
+        join_xyz = np.zeros((0, 3))
+        if cubes:
+            # INT-tmp22: the fill is the band between the layer top (and the caps) and the cubes' join - the join's
+            # surfaces are the volume's holes (external flow's band is the other way round: the join outside, the layer
+            # top the hole, hexcore_band.close_on_join)
+            join_tags, join_xyz, cube_mm = _add_join(gmsh, ws, len(Pall0) + 1, rec)
+            geo.addVolume([geo.addSurfaceLoop([tag]), *[geo.addSurfaceLoop([s]) for s in join_tags]])
+        else:
+            geo.addVolume([geo.addSurfaceLoop([tag])])
         geo.synchronize()
         _volume_options(gmsh, spec, ws)
+        law = size_law(ws, spec)
         live = stack.live_nodes()
         if TOP_BAND and len(live):
             # LAD-cfd-tmp9: the fill grows from the layer top as the hex core's band does
@@ -1413,8 +1497,13 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
             el = np.linalg.norm(V[E[:, 0]] - V[E[:, 1]], axis=1)
             tot = np.bincount(E.ravel(), np.repeat(el, 2), minlength=len(V))
             cnt = np.bincount(E.ravel(), minlength=len(V))
-            gmsh.model.mesh.setSizeCallback(top_band_law(
-                size_law(ws, spec), Pall0[ids[live, n]], (tot / np.maximum(cnt, 1))[live], Hl[:, n] - Hl[:, n - 1], rec))
+            law = top_band_law(law, Pall0[ids[live, n]], (tot / np.maximum(cnt, 1))[live], Hl[:, n] - Hl[:, n - 1], rec)
+        if cubes:
+            # INT-tmp22: the band grades from the cubes' edge at the join as from the layer top
+            law = join_size_law(law, join_xyz, cube_mm, float(spec.get("size_growth") or _IP.SIZE_GROWTH) - 1.0,
+                                float(spec["max_m"]) * MM)
+        if (TOP_BAND and len(live)) or cubes:
+            gmsh.model.mesh.setSizeCallback(law)
         gmsh.option.setNumber("Mesh.Algorithm3D", 1 if delaunay else 10)
         t0 = time.monotonic()
         _generate(gmsh, 3)
@@ -1455,6 +1544,25 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
     nv = len(stack.V)
     names = [wall_name, *ports]
     types = ["wall"] + ["patch"] * len(ports)
+    on_join = np.zeros(len(Pall), bool)
+    if cubes:
+        # INT-tmp22: the band's side of the join is its own patch, stitched to the cubes after (hexcore_block.join_core)
+        from meshpipeline.engines.bodyfit import hexcore as HX
+        from meshpipeline.engines.bodyfit import hexcore_band as HBand
+        flat = HBand.flat_tets(Pall, tets, float(spec["wall_m"]) * MM)
+        rec["band_flat_tets"] = flat
+        rec["band_cells"] = int(len(tets))
+        if flat:
+            # LAD-cfd-23's guard on the band: a tetrahedron with no height is a broken cell; the route is built with
+            # plain tetrahedra instead (hexcore_block.filled)
+            rec["why"] = f"{flat} band tetrahedra have no height"
+            return FAILED
+        jd, jn = cKDTree(Pall).query(join_xyz, k=1)
+        on_join[jn[jd <= 1e-9 * span]] = True
+        rec["join_points_matched"] = int(on_join.sum())
+        names.append(HX.JOIN_BAND)
+        types.append("patch")
+    j_patch = len(names) - 1
 
     def patch_of(rows):
         rows = np.asarray(rows)
@@ -1462,7 +1570,9 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
         for j, r in enumerate(rows):
             v = r[r >= 0]
             key = tuple(sorted(int(x) for x in v))
-            if key in cap_keys:
+            if cubes and on_join[v].all():
+                out[j] = j_patch
+            elif key in cap_keys:
                 out[j] = cap_keys[key]
             elif (v < nv).all():
                 out[j] = 0
@@ -1529,7 +1639,10 @@ def main(argv: list[str]) -> int:
             # the fill probe (internal_run.fill_probe): whether the bare wall fills at all
             rc = route_b(ws, {**spec, "core_optimisers": ()}, rec)
         elif stage in ("iP", "iP1"):
-            rc = route_p(ws, spec, rec, delaunay=stage == "iP1")
+            # INT-tmp22: "hexcore" after the threads - the fill closes on the hex core's join (internal_run)
+            rc = route_p(ws, spec, rec, delaunay=stage == "iP1", cubes="hexcore" in argv[3:])
+        elif stage == "icore":
+            rc = core_surface(ws, spec, rec)
         else:
             rec["why"] = f"no stage {stage}"
     except Exception as exc:  # noqa: BLE001 - the stage's failure is its record; the runner decides
