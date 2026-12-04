@@ -187,7 +187,7 @@ async def areviewer_verdict(publish: ExecutionEventPublisher, *, passed: bool,
     # as its key spelled out, as before.
     said = dict(words or {})
 
-    def _say(keys) -> tuple[str, ...]:
+    def _plain(keys) -> tuple[str, ...]:
         out = []
         for k in keys or ():
             w = str(said.get(k) or "").strip() or str(k).replace("_", " ")
@@ -195,15 +195,15 @@ async def areviewer_verdict(publish: ExecutionEventPublisher, *, passed: bool,
         return tuple(out)
     # the same finding on the run's live line, in plain words (contracts/narration)
     from meshpipeline.contracts import narration as N
-    await N.asay(publish, N.review_line(passed=passed, failed_axes=_say(failed_axes),
-                                        rebuild_axes=_say(rebuild_axes), blocking_axes=_say(blocking_axes)),
+    await N.asay(publish, N.review_line(passed=passed, failed_axes=_plain(failed_axes),
+                                        rebuild_axes=_plain(rebuild_axes), blocking_axes=_plain(blocking_axes)),
                  op_id=f"review:{'pass' if passed else 'fail'}:{len(failed_axes)}")
     if passed:
         await _asay(publish, "The mesh meets your brief.",
                     "every acceptance criterion the brief set was checked and met")
         return
     def _words(keys) -> str:
-        return "; ".join(_say(k for k in keys if k))
+        return "; ".join(_plain(k for k in keys if k))
     if rebuild_axes is None:
         # a caller that has not judged its findings (agents/reviewer/review_policy) says it as before
         axes = _words(failed_axes)
