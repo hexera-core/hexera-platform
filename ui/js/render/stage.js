@@ -29,7 +29,7 @@ import { bindThermalPanel, thermalPanelHtml } from "./thermal_form.js";
 // an FEA part has its own panel too: its size, unit, bodies and clean check, and no flow form
 import { bindFeaPanel, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan } from "./fea_form.js";
 // the run box's live line: what the running row is doing now, in plain words
-import { countWords, createRunProgress } from "./run_progress.js";
+import { createRunProgress } from "./run_progress.js";
 // the repair lane's words: every line it shows is built there, from the typed event
 import { foundWords, headlineOf, meshersLine, progressLine, statusOf } from "../core/repair_words.js";
 // the lane's last line for a repair parked for a person: the API's own words (pipeline/repair_attempt._WAITING_LINE)
@@ -1189,7 +1189,8 @@ export const Stage = {
     // the count in the route's own word for one (a shell mesh: "shell elements"); a step's count ("0 of 5 faces")
     // never names what the mesh is made of
     const noun=unit||(/^(cells|elements)$/.test(this._unit||'')?this._unit:'cells');
-    const words=Number.isFinite(n)&&n>0?`${countWords(n)} ${noun}`:'';
+    // WORD-tmp7: the built count in full digits ("32,418", never "32k"): a measured number, not an estimate
+    const words=Number.isFinite(n)&&n>0?`${Math.round(n).toLocaleString('en-US')} ${noun}`:'';
     this._endBuildSteps(this.rows.build);
     if(words)this._line(this.rows.build,'built',`Mesh built: ${words}.`);
     this.meshBar=null;

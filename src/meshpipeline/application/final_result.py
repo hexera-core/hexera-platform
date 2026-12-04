@@ -740,10 +740,10 @@ def _mesh_size_line(fr: FinalResult) -> str:
     if isinstance(cells, bool) or not isinstance(cells, (int, float)) or cells <= 0:
         return ""
     from meshpipeline.engines.cell_need import need_words
-    # RESULT-3: the count in the route's own word, as a person reads a count ("1,344 shell elements", "28,180 elements",
-    # "1.55 million cells" - never "0.0013 million cells"), and the machine it was built on (RUN-19)
+    # RESULT-3: the count in the route's own word, and the machine it was built on (RUN-19). WORD-tmp7: a BUILT count
+    # is said in full digits ("1,553,935 cells", never "1.55 million" or "190k"): it is a measured number, not an estimate
     machine = str(s.get("machine") or "")
-    line = f"Size: {count_words(cells)} {count_noun_of(fr)}" + (f", built on {machine}" if machine else "") + "."
+    line = f"Size: {int(round(float(cells))):,} {count_noun_of(fr)}" + (f", built on {machine}" if machine else "") + "."
     need = s.get("needs_cells")
     if isinstance(need, (int, float)) and not isinstance(need, bool) and need > 0 and not s.get("held"):
         w = need_words(need)

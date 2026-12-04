@@ -63,8 +63,6 @@ export function tookWords(from, to) {
   return `${m} min${s % 60 ? ` ${s % 60} s` : ""}`;
 }
 
-const compact = (n) => !Number.isFinite(n) ? "" : n >= 1e6 ? `${Number((n / 1e6).toPrecision(3))}M`
-  : n >= 1e4 ? `${Number((n / 1e3).toPrecision(3))}k` : n.toLocaleString();
 /* THREE FIGURES, AS THE CHAT SAYS THEM (S05-04: the panel read 0.582, the chat 0.583 for one value): the server
    writes a measure to four figures (verdict_limits.words, ":.4g") and the chat rounds that to three, so the panel
    rounds the same way - through four figures - and both say 0.583 */
@@ -104,7 +102,8 @@ export function keyNumbers(surf = {}, opts = {}) {
   const out = [];
   const fea = surf.fea || null, q = surf.quality || {};
   const cells = Number((fea && fea.elements) || surf.cell_count || q.cells || 0);
-  if (cells > 0) out.push({ k: fea ? "Elements" : "Cells", v: compact(cells), title: cells.toLocaleString() });
+  // WORD-tmp7: a built count in full digits ("1,553,935", never "1.55M"), as the chat and the run box say it
+  if (cells > 0) out.push({ k: fea ? "Elements" : "Cells", v: cells.toLocaleString("en-US"), title: cells.toLocaleString("en-US") });
   if (fea) {
     const rows = (fea.check && fea.check.rows) || [];
     const sj = rows.find((r) => WORST_ELEMENT[r.key]);

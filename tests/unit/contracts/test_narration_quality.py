@@ -17,7 +17,8 @@ def test_a_clean_fea_mesh_reads_as_good_with_its_numbers():
 
 def test_an_fea_mesh_with_notes_says_so_and_never_good():
     line = N.quality_line({**FEA_CLEAN, "min_sicn": 0.000601, "elements_under_floor": 1})
-    assert line.startswith("The mesh is valid; some figures are past a limit")
+    # WORD-tmp7: the figures past a limit are a sentence of their own after the measures
+    assert line.startswith("The mesh is valid: 4,197 elements") and line.endswith(N.SOME_PAST)
     assert "worst element 0.000601" in line
     thin = N.quality_line({**FEA_CLEAN, "fea": {"through_wall_min": 1.4}})
     assert "the thinnest wall 1.4 elements thick" in thin and not thin.startswith("Quality looks good")
@@ -30,12 +31,12 @@ def test_inverted_elements_are_said_first():
 
 def test_a_cfd_mesh_with_steep_cells_says_the_solver_needs_care():
     line = N.quality_line(CFD_STEEP)
-    assert line == ("The mesh is built, with a few steep cells the solver needs care with: 2.7M cells, "
-                    "worst non-orthogonality 68°, worst skewness 19.")
+    assert line == ("The mesh is built: 2,679,296 cells, worst non-orthogonality 68°, worst skewness 19. A few cells "
+                    "are steep, so the solver needs care with them.")
     # VER-26: good only when the verdict's whole table is met (past_limits empty), never from angle and skew alone
     q = {"cells": 2081224, "max_non_ortho": 44.5, "max_skewness": 1.9}
-    assert N.quality_line(q, past_limits=[]) ==         "Quality looks good: 2.1M cells, worst non-orthogonality 44°, worst skewness 1.9."
-    assert N.quality_line(q) == "The mesh is built: 2.1M cells, worst non-orthogonality 44°, worst skewness 1.9."
+    assert N.quality_line(q, past_limits=[]) ==         "Quality looks good: 2,081,224 cells, worst non-orthogonality 44°, worst skewness 1.9."
+    assert N.quality_line(q) == "The mesh is built: 2,081,224 cells, worst non-orthogonality 44°, worst skewness 1.9."
 
 
 def test_nothing_measured_says_nothing():
@@ -56,7 +57,7 @@ def test_the_worst_element_is_the_scaled_jacobian_the_result_screen_shows():
     q = {"cells": 409108, "min_sicn": 0.3301, "fea_min_scaled_jacobian": 0.198, "fea_inverted": 0,
          "elements_under_floor": 0, "fea_rules_short": 0, "fea": {"through_wall_min": 2.0}}
     assert N.quality_line(q) == \
-        "Quality looks good: 409k elements, worst element 0.198 (1 is perfect), every wall at least 2 elements thick."
+        "Quality looks good: 409,108 elements, worst element 0.198 (1 is perfect), every wall at least 2 elements thick."
 
 
 def test_the_live_line_reads_the_verdicts_limits_not_its_own():
@@ -65,7 +66,8 @@ def test_the_live_line_reads_the_verdicts_limits_not_its_own():
     knuckle = {"cells": 1017710, "min_sicn": 0.12, "fea_min_scaled_jacobian": 0.002861, "fea_inverted": 0,
                "elements_under_floor": 0, "fea_rules_short": 0, "fea": {"through_wall_min": 2.03}}
     said = N.quality_line(knuckle, past_limits=["Worst scaled Jacobian (1 is a perfect element)"])
-    assert said.startswith("The mesh is valid; some figures are past a limit") and "0.00286" in said
+    assert said.startswith("The mesh is valid: 1,017,710 elements") and "0.00286" in said
+    assert said.endswith("1 figure is past a limit; the result lists it.")
     assert N.quality_line(knuckle, past_limits=[]).startswith("Quality looks good")
 
 
@@ -85,3 +87,14 @@ def test_the_executor_hands_the_line_the_rows_the_verdict_misses():
     assert N.quality_line(clean, past_limits=_fea_past_limits(clean)).startswith("Quality looks good")
     # a CFD record is not an FEA plan's: the line keeps its own reading
     assert _fea_past_limits({"cells": 10, "max_non_ortho": 40.0}) is None
+
+
+def test_a_shell_mesh_with_figures_past_a_limit_is_one_plain_sentence_in_full_digits():
+    # WORD-tmp7 (S05-09): "The mesh is valid; some figures are past a limit and listed in the report: 32k shell
+    # elements." ended on a count that was no list, in "k"
+    q = {"cells": 32418, "min_sicn": 0.4, "fea_min_scaled_jacobian": 0.31, "fea_inverted": 0,
+         "fea": {"shell": True}}
+    said = N.quality_line(q, past_limits=["a", "b", "c", "d", "e", "f"])
+    assert said == ("The mesh is valid: 32,418 shell elements, worst element 0.31 (1 is perfect). 6 figures are past "
+                    "a limit; the result lists them.")
+    assert "32k" not in said and "listed in the report" not in said
