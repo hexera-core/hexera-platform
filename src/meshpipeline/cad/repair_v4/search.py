@@ -628,6 +628,10 @@ DET_UNREACHABLE_OPS: dict[str, str] = {
         "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
         "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
         "they were baselined on"),
+    "split_mirror": (
+        "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
+        "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
+        "they were baselined on"),
     "cut_knife": (
         "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
         "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
@@ -1528,6 +1532,8 @@ _OP_FAMILY: dict[str, str] = {
     "drop_sheet": "remove",
     # round 2 fix G (v5_class_only, the facet_crossing_local class's)
     "split_turn": "face_split", "cut_knife": "remove",
+    # lane G, the mirror break (v5_class_only, low_quality)
+    "split_mirror": "face_split",
     # GAP CLOSING / CLOSE AIR GAPS (v5_class_only, the close_faces class's)
     "fill_gap": "body", "open_gap": "body", "thicken_wall": "body",
     # v5 class-menu ops (never swept here) and rescale (in no menu): filed so the family map stays total
