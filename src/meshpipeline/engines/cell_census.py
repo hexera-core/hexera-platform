@@ -111,12 +111,16 @@ def _pc(v: float) -> str:
     return f"{v:.0f}%" if v >= 1.0 else ("under 1%" if v > 0 else "0%")
 
 
-def line(c: Mapping | None, *, layered: bool = False) -> str:
+def line(c: Mapping | None, *, layered: bool = False, volume: Mapping | None = None) -> str:
     """The one plain line. `layered`: a mesher whose prisms are its wall layers and whose other cells fill the rest (the
     hex core): "Wall layers: 49% of cells are prisms. Fill: 50% tetrahedra, no cubes." Otherwise the shares by kind:
-    "Cells: 93% hexahedra, 6% polyhedra." "" when there is no census."""
+    "Cells: 93% hexahedra, 6% polyhedra." "" when there is no census. `volume` ({kind: % of the mesh's volume}): on a
+    layered mesh with cubes, the cubes' share of the volume is said first (LAD-cfd-tmp23)."""
     if not c:
         return ""
+    if layered and isinstance(volume, Mapping) and float(volume.get("hexahedra") or 0.0) > 0 and pct(c, "hexahedra") > 0:
+        return (f"Cubes fill {_pc(float(volume['hexahedra']))} of the mesh's volume ({_pc(pct(c, 'hexahedra'))} of its "
+                "cells). " + line(c, layered=True))
     if layered:
         # the fill's kinds under 1% (the stitch's few polyhedra) are left out of the one line: the census holds them
         fill = [f"{_pc(pct(c, k))} {WORDS[k]}" for k in ("tetrahedra", "pyramids", "polyhedra") if pct(c, k) >= 1.0]
@@ -129,6 +133,20 @@ def line(c: Mapping | None, *, layered: bool = False) -> str:
     return "Cells: " + ", ".join(parts) + "." if parts else ""
 
 
-__all__ = ["CUBES_SHARE_MIN", "FILL_CUBES_MIN", "KINDS", "NO_CORE_WORDS", "RULE", "RULE_NAMING", "census", "engine_words",
+RULE_NO_CORE = "LAD-cfd-tmp23"
+
+
+def no_core_reason(filler: Mapping) -> str:
+    """LAD-cfd-tmp23: why a hex core run ended with no cubes, in plain words (the filler record's own words, else what
+    its reason says)."""
+    said = str(filler.get("words") or "").strip().removesuffix(", so plain tetrahedra fill the air").rstrip(".")
+    if said:
+        return said
+    if str(filler.get("why") or "") == "tets_better_than_cubes":
+        return "the mesh with cubes missed a check and the same mesh with tetrahedra came out clearly better"
+    return "the cube fill could not be built for this part"
+
+
+__all__ = ["RULE_NO_CORE", "no_core_reason", "CUBES_SHARE_MIN", "FILL_CUBES_MIN", "KINDS", "NO_CORE_WORDS", "RULE", "RULE_NAMING", "census", "engine_words",
            "fill_cubes_pct", "has_cube_core", "has_cubes", "line", "pct", "plan_lead", "planned_engine_words",
            "NO_CORE_PURPOSES"]

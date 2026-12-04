@@ -133,3 +133,30 @@ def test_the_internal_plan_card_is_never_called_a_hex_core():
                            "estimated_cells": 100_000})
     assert words.startswith("Plan (inside), wall-layer prisms and tetrahedra: about 13 cells across")
     assert "Hex core" not in words
+
+
+def test_the_cubes_share_of_the_volume_is_said_first():
+    # LAD-cfd-tmp23: by count the band's many small cells hide the core; by volume the cubes fill most of the air
+    line = CC.line(CC.census(SAENOTCH), layered=True, volume={"hexahedra": 78.4, "prisms": 2.0, "tetrahedra": 19.6})
+    assert line.startswith("Cubes fill 78% of the mesh's volume (17% of its cells). Wall layers: ")
+    assert CC.line(CC.census(WINDSOR_GROUNDED), layered=True, volume={"prisms": 3.0, "tetrahedra": 97.0}) == (
+        "Wall layers: 49% of cells are prisms. Fill: 50% tetrahedra, no cubes.")
+
+
+def test_a_hex_core_run_with_no_cubes_says_so_in_the_result_with_why(tmp_path):
+    # LAD-cfd-tmp23: never a silent pass - the record and the size line carry "No cube core: <why>"
+    from meshpipeline.application.final_result import RunOutcome, mesh_size_record
+    q = {**WINDSOR_GROUNDED, "cell_census_layered": True, "cell_census_volume_pct": {"prisms": 3.0, "tetrahedra": 97.0},
+         "bodyfit": {"filler": {"filler": HX.TETS, "why": HX.WHY_STOP,
+                                "words": "the part is in pieces too far apart for one band of tetrahedra round them"}}}
+    rec = mesh_size_record(RunOutcome(executor_success=True, quality=q), str(tmp_path))
+    assert rec["no_cube_core"] == "the part is in pieces too far apart for one band of tetrahedra round them"
+    assert rec["cell_census_volume_pct"]["tetrahedra"] == 97.0
+    fr, r = _result("bodyfit", WINDSOR_GROUNDED)
+    import dataclasses
+    r = dataclasses.replace(r, mesh_size={**r.mesh_size, "no_cube_core": rec["no_cube_core"]})
+    assert "\nNo cube core: the part is in pieces too far apart" in fr._mesh_size_line(r)
+    # a run whose cubes were built says nothing of the kind
+    q2 = {**SAENOTCH, "cell_census_layered": True, "bodyfit": {"filler": {"filler": HX.CUBES, "why": HX.WHY_CUBES}}}
+    assert "no_cube_core" not in mesh_size_record(RunOutcome(executor_success=True, quality=q2), str(tmp_path))
+    assert CC.no_core_reason({"why": HX.WHY_WORSE}).startswith("the mesh with cubes missed a check")
