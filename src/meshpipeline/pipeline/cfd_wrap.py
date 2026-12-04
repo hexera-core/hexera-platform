@@ -130,9 +130,8 @@ def why_not(state: Mapping, *, now: float | None = None) -> str:
     if not rung_steps(state):
         return "no flow engine that meshes a wrapped surface takes this request"
     # the rung brings its own time (CFD_WRAP_TIME_S), so a run whose earlier attempts ran out of their time still
-    # reaches it (LAD-cfd-5) - inside the run's one clock (TIME-tmp1): with that spent, no rung starts
-    if lad.run_clock_spent(state):
-        return "the run's time is spent"
+    # reaches it (LAD-cfd-5) - and the run's one clock (TIME-tmp1) keeps its reserve out of the ladder's shares and
+    # never holds it back: a clock never ends a run without a mesh
     return ""
 
 
@@ -217,13 +216,32 @@ def next_step(state: Mapping) -> bool:
     step = int(rec.get("step", 0)) + 1
     if step >= len(steps):
         return False
-    if lad.run_clock_spent(state):
-        # TIME-tmp1: the run's one clock is spent - the rung's next engine is not started
-        return False
+    # TIME-tmp1: the run's clock never stops the rung - past the bound, node_cfd_wrap goes straight to its last step
+    step = _step_due(steps, step, state)
     if steps[step] == DEGRADED_ENGINE and _holds_sound(state):
         # ENG-tmp3: the degraded step (tetrahedra, no wall layers) never beats a sound mesh the run already holds
         return False
     return True
+
+
+def _past_bound(state: Mapping) -> bool:
+    """TIME-tmp1: the run's whole bound is used up (a dispute rebuild has no clock of the run it disputes)."""
+    if state.get("user_dispute"):
+        return False
+    try:
+        from meshpipeline.contracts import run_clock
+        return run_clock.past_bound(run_clock.root_of_job(str(state.get("job_id") or "")))
+    except Exception:  # noqa: BLE001 - a clock not read changes no step
+        return False
+
+
+def _step_due(steps: list, step: int, state: Mapping) -> int:
+    """The rung's step to run next: `step`, or - past the run's bound, with a middle engine due - the last step (the
+    degraded one that cannot realistically fail on a clean skin), so the run still ends with a mesh, as soon as it
+    can (TIME-tmp1)."""
+    if 0 < step < len(steps) - 1 and DEGRADED_ENGINE in steps[step:] and _past_bound(state):
+        return steps.index(DEGRADED_ENGINE, step)
+    return step
 
 
 def _holds_sound(state: Mapping) -> bool:
@@ -268,6 +286,7 @@ async def node_cfd_wrap(state) -> dict:
     step = int(prev.get("step", -1)) + 1 if prev.get("tried") else 0
     if step >= len(steps):                             # the route asked first
         return {}
+    step = _step_due(steps, step, state)               # TIME-tmp1: past the bound, the last step next
     engine = steps[step]
     failure = lad.classify(state)
     ladder = lad.with_attempt(state, failure)
@@ -312,6 +331,15 @@ async def node_cfd_wrap(state) -> dict:
             step_note(str(prev.get("engine") or ""), engine, failed.get("reason") or ""))
     if step == 0 and cap_until:
         note += f" This last try has up to {CAP_AFTER_NAMED_S // 60} minutes."
+    if not state.get("user_dispute"):
+        # TIME-tmp1: a last try that starts past the run's bound says the run takes longer than it said
+        try:
+            from meshpipeline.contracts import run_clock
+            over = run_clock.over_words(run_clock.root_of_job(job_id))
+        except Exception:  # noqa: BLE001 - a line about the clock never stops the rung
+            over = ""
+        if over:
+            note += " " + over
     await _publish(job_id, note, f"cfd-wrap:{attempt}")
     # THE RUNG'S OWN TIME (LAD-cfd-5): every step starts with at least CFD_WRAP_TIME_S ahead of it,
     # whatever the earlier attempts spent - a run that timed out still gets its last rung

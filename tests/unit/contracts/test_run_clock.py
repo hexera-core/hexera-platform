@@ -31,7 +31,7 @@ def test_the_bound_comes_from_the_plan_under_a_stated_ceiling():
     assert RC.bound_s(None) == top                                    # no plan yet: the ceiling
     assert RC.bound_s(100_000) == RC.RUN_FLOOR_S                      # a small plan: the floor
     assert RC.bound_s(50_000_000) == top                              # never past the ceiling
-    mid = 900_000
+    mid = 1_800_000
     assert RC.bound_s(mid) == int(RC.RUN_FACTOR * RC.planned_seconds(mid))
     fast = {"where": "gce", "machine": "c2d-standard-32", "why": "speed"}
     assert RC.planned_seconds(mid, fast) < RC.planned_seconds(mid)    # the machine counts
@@ -46,7 +46,7 @@ def test_the_ceiling_is_a_setting(monkeypatch):
 
 
 def test_each_attempt_gets_a_share_and_the_last_keeps_what_is_left():
-    assert RC.share_s(3600, first=True) == pytest.approx(0.35 * 3600)  # the first engine: a third or so
+    assert RC.share_s(3600, first=True) == pytest.approx(RC.FIRST_SHARE * 3600)  # the first engine: 40%
     assert RC.share_s(3000) == pytest.approx(0.75 * 3000)             # the engine moved to: most of the rest
     assert RC.share_s(2000) == 2000                                   # 500 would be left: too little for another
     assert RC.share_s(0) == 0
@@ -61,20 +61,20 @@ def test_the_hex_core_can_never_spend_4830_s_before_it_steps_aside(job):
     cap = wall_for(ws)
     assert cap <= RC.ceiling_s() * RC.FIRST_SHARE + 1 < CLOUD_RUN_WALL_S
     assert held_short_of_the_wall(ws)                                 # stopped there, never re-run on a VM
-    # the hex core's routes take 35% of the time the job has left (engines/bodyfit LAD-cfd-21): now the clock's
+    # the hex core's deadline is its share's end (TIME-tmp1 amended: told before it plans)
     left = remaining_seconds({"job_id": "job-1"}, now=time.time())
-    assert left <= RC.ceiling_s() + 1
-    assert 0.35 * left < 4830 and cap < 4830
+    assert left <= RC.ceiling_s() * RC.FIRST_SHARE + 1
+    assert left < 4830 and cap < 4830
 
 
 def test_a_run_past_its_share_is_cut_over_while_the_next_engine_has_time(job):
     from meshpipeline.pipeline.engine_fallback import run_clock_spent
     t0 = time.time()
     ws1 = job(1)
-    RC.open_attempt(ws1, engine="bodyfit", now=t0 - 1300)            # started 1,300 s ago
+    RC.open_attempt(ws1, engine="bodyfit", now=t0 - 1700)            # started 1,700 s ago
     RC.plan(ws1, cells=4_000_000)
-    assert RC.past_share(ws1)                                         # its 1,260 s share is over
-    assert not run_clock_spent({"job_id": "job-1"})                   # 2,300 s left: the next engine starts
+    assert RC.past_share(ws1)                                         # its 1,600 s share of the ladder is over
+    assert not run_clock_spent({"job_id": "job-1"})                   # 2,300 s of the ladder left: the next starts
     ws2 = job(2)
     RC.open_attempt(ws2, engine="snappy")
     assert RC.share_by(ws2) - t0 == pytest.approx(RC.share_s(2300), abs=2)          # most of what is left
@@ -109,8 +109,8 @@ def test_the_user_hears_the_bound_once_before_the_mesher_starts(job):
     assert asyncio.run(RC.asay_plan(Pub(), ws)) is True
     assert asyncio.run(RC.asay_plan(Pub(), ws)) is False
     n = RC.minutes(RC.clock(RC.job_root(ws))["bound_s"])
-    assert said == [f"This run takes up to about {n} min. Each engine it tries gets a share of that time, and one "
-                    "that runs past its share hands over to the next."]
+    assert said == [f"This run takes up to about {n} min. Each engine it tries gets a share of that time and plans "
+                    "its mesh to fit it. A last try always runs, even if that takes longer."]
 
 
 def test_no_clock_outside_a_flow_run(job):

@@ -803,6 +803,12 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
     # (a budget under the standard machine's - a pass cut coarser, a caller's own - stays the limit it set)
     import meshpipeline.settings.policy as _pol_n
     from meshpipeline.engines import cell_need as _CN
+    # TIME-tmp1: the base plan fits what is left of the attempt's share of the run's time (engines/cell_need.time_fit)
+    _fit = _CN.time_fit()
+    if _fit is not None and int(cell_budget or _pol_n.CELL_HARD_LIMIT) > _fit:
+        logger.info("cfMesh: budget %s -> %d cells to fit this attempt's share of the run's time (%s)",
+                    cell_budget, _fit, _CN.RULE_FIT)
+        cell_budget = int(_fit)
     _theirs = _ask is not None and (_ask.user_budget() or _ask.floor is not None)
     _grow_lim = (int(cell_budget) if cell_budget and (_theirs or int(cell_budget) < int(_pol_n.CELL_HARD_LIMIT))
                  else int(_CN.job_limit(_ask)))

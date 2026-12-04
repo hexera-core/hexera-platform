@@ -666,7 +666,7 @@ INVENTORY: list[Group] = [
         EnvVar("CFD_WRAP_TIME_S", "7200", kind="int",
                help="the wrap rung's own time: each of its steps starts with at least this many "
                     "seconds ahead of it, whatever the earlier attempts spent (LAD-cfd-5)"),
-        EnvVar("CFD_RUN_TIME_CEILING_S", "3600", kind="int", exposure="internal",
+        EnvVar("CFD_RUN_TIME_CEILING_S", "5400", kind="int", exposure="internal",
                help="the most a whole flow run is held to, every engine and the wrap rung included (TIME-tmp1): the "
                     "run's bound is set from its plan's cells and machine, never past this; each attempt gets a share"),
         EnvVar("BODYFIT_WRAPPED_ATTEMPT_MAX_S", "3600", kind="int",

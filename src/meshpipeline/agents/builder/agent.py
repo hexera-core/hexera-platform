@@ -94,6 +94,14 @@ def open_run_clock(workspace, state, engine: str) -> bool:
         from meshpipeline.contracts import run_clock
         from meshpipeline.engines.live_estimate import planned_live_count
         run_clock.set_planned_reader(planned_live_count)
+        if cfd_wrap.tried(state):
+            # THE GUARANTEE: a step of the last rung always runs - with its reserve, or past the bound when the ladder
+            # used it up - and its last step gets all the time it is given
+            rec = cfd_wrap.record(state)
+            steps = list(rec.get("steps") or [])
+            final = engine == cfd_wrap.DEGRADED_ENGINE or int(rec.get("step", 0)) >= len(steps) - 1
+            run_clock.open_attempt(workspace, engine=engine, last=True, final=final)
+            return False
         if run_clock.spent(run_clock.job_root(workspace)):
             return True
         run_clock.open_attempt(workspace, engine=engine)
@@ -285,7 +293,10 @@ async def node_builder(state: PipelineState) -> dict:
         _rule = _clock.RULE if _by_clock else _rule
         _driver_s, _ = _clock.attempt_guard(attempt.workspace,
                                             within_handback(attempt.workspace, budget.driver_remaining_s))
-        with _det.recording() as _attempt_rec:
+        # TIME-tmp1: every plan this attempt makes (a driver's, the AI loop's, the rules plan's) is held to what fits
+        # its share of the run's time - its deadline, told before it plans (engines/cell_need.fit_to_share)
+        from meshpipeline.engines.cell_need import fit_to_share as _fit_to_share
+        with _det.recording() as _attempt_rec, _fit_to_share(attempt.workspace):
             outcome, _stopped_held = await _held_to_handback(
                 invoke.run_attempt(attempt, state, job_id=job_id, publish=_publish, timeout_s=_guard_s,
                                    driver_timeout_s=_driver_s),
