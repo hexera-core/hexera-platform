@@ -1738,6 +1738,25 @@ def _plc_points(text: str) -> list[list[float]]:
     return out
 
 
+def _error_nodes(gmsh, most: int = 64) -> list[list[float]]:
+    """LAD-cfd-tmp22: where gmsh's last stop was, from the nodes it recorded with it (getLastNodeError: "Invalid
+    boundary mesh (overlapping facets)" names no point in its words), each once, at most `most`."""
+    try:
+        tags = list(gmsh.model.mesh.getLastNodeError())[:most]
+    except Exception:  # noqa: BLE001 - an older gmsh, or nothing recorded
+        return []
+    out: list[list[float]] = []
+    for t in tags:
+        try:
+            xyz = gmsh.model.mesh.getNode(int(t))[0]
+        except Exception:  # noqa: BLE001 - a node gmsh dropped since; the others still say where
+            xyz = []
+        p = [float(x) for x in xyz[:3]]
+        if len(p) == 3 and p not in out:
+            out.append(p)
+    return out
+
+
 def _generate_or_lower(gmsh, stack, rec: dict, tries: int) -> bool:
     """gmsh's 3-D mesh of route P's filler. True: made. False: gmsh stopped on a crossing of the filler surface at
     points it named and the columns there were lowered (the caller fills again). gmsh's own words still reach the
@@ -1758,7 +1777,7 @@ def _generate_or_lower(gmsh, stack, rec: dict, tries: int) -> bool:
             os.dup2(saved[0], 1)
             os.dup2(saved[1], 2)
             cap.seek(0)
-            pts = _plc_points(cap.read().decode(errors="replace"))
+            pts = _plc_points(cap.read().decode(errors="replace")) or _error_nodes(gmsh)
             if tries >= HXT_RETRIES or not pts:
                 raise
             n = PL.lower_at(stack, pts, rec)

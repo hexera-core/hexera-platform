@@ -218,6 +218,8 @@ def test_the_edge_cells_come_in_a_few_steps_so_the_fields_stay_few(model):
     assert ES.size_step(0.3, 0.0) == pytest.approx(2.0 ** -1.75)            # 0.297: down to the step under it
     assert 0.3 / ES.size_step(0.3, 0.0) < 2.0 ** (1.0 / ES.EDGE_BINS_PER_OCTAVE) + 1e-9
     assert ES.size_step(0.07, 0.0625) == pytest.approx(0.0625)              # never under the floor
+    assert ES.size_step(0.999, 0.0) == pytest.approx(1.0)                   # LAD-cfd-tmp19: rounding is not a step
+    assert ES.size_step(0.95, 0.0) == pytest.approx(2.0 ** -0.25)           # a real 5% under is
     for k in range(40):
         model.model.occ.addBox(3.0 * k, 0, 0, 1.0, 1.0, 0.05 + 0.004 * k)   # 40 plates, 40 thicknesses
     model.model.occ.synchronize()
@@ -225,10 +227,10 @@ def test_the_edge_cells_come_in_a_few_steps_so_the_fields_stay_few(model):
     ids, rec = ES.edge_fields(model, rows, h=1.0, floor=0.0, rate=0.15)
     sizes = {g["edge_cell"] for g in rec["groups"]}
     assert len(ids) == len(sizes) <= 9 < len({round(r["width"], 6) for r in rows})
-    for r in rows:                                                          # each curve's step at most its own size
+    for r in rows:                                     # each curve's step at most its own size (to STEP_SLACK)
         he = ES.edge_size(1.0, r.get("width"), 0.0)
         if he < 0.999:
-            assert any(s <= he + 1e-12 and he / s < 2.0 ** 0.25 + 1e-9 for s in sizes)
+            assert any(s <= he * (1.0 + ES.STEP_SLACK) + 1e-12 and he / s < 2.0 ** 0.25 + 1e-9 for s in sizes)
 
 
 def test_a_box_wall_is_finer_along_its_edges(model):

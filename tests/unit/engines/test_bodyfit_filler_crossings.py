@@ -109,3 +109,25 @@ def test_a_stop_at_a_named_point_lowers_the_columns_there_and_asks_for_another_f
     with pytest.raises(Exception, match="HXT"):
         BM._generate_or_lower(_FakeGmsh("Error   : HXT 3D mesh failed\n"), st, {}, 0)
     assert BM._generate_or_lower(_FakeGmsh(None), st, {}, 0) is True
+
+
+class _FakeMeshNodes(_FakeMesh):
+    def getLastNodeError(self):
+        return [3, 3, 7]
+
+    def getNode(self, tag):
+        return {3: ([5.0, 5.0, 0.3], [], 2, 1), 7: ([20.0, 20.0, 0.3], [], 2, 1)}[tag]
+
+
+def test_a_stop_that_names_no_point_lowers_the_columns_at_the_nodes_gmsh_recorded(capfd):
+    """'Invalid boundary mesh (overlapping facets)' names no point in its words: the nodes gmsh recorded with the stop
+    say where it was, and the columns there are lowered as for a named point."""
+    st = _plate_stack()
+    s0 = st.s.copy()
+    g = _FakeGmsh("Error   : Invalid boundary mesh (overlapping facets) on surface 1 surface 1\n")
+    g.model.mesh = _FakeMeshNodes(g.model.mesh.fail_with)
+    rec: dict = {}
+    assert BM._generate_or_lower(g, st, rec, 0) is False
+    assert rec["filler_hxt_retries"][0]["points_mm"] == [[5.0, 5.0, 0.3], [20.0, 20.0, 0.3]]
+    assert (st.s < s0).any()
+    assert BM._error_nodes(_FakeGmsh(None)) == []                            # nothing recorded: nothing read

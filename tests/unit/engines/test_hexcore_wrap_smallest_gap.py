@@ -1,7 +1,7 @@
-"""LAD-cfd-tmp16: the wrap's closing gap is the smallest that still closes the body. The wrap that stays outside is
-stepped down (halved, then once between the last leak and the last hold) while the body stays closed: a finer wrap
-LEAKS when its enclosed volume falls short of the held one's by more than a layer one wrap size deep over the skin (air
-got inside the body) or the hollow guard reads a double wall. Bounded by counts, a floor and a face limit; told."""
+"""LAD-cfd-tmp16 / tmp20: the wrap's closing gap is the smallest that still closes the body. Smaller sizes are judged
+by floods of the drawn file on a voxel grid (cheap tests, not wraps): a size LEAKS when the body it closes falls short
+of the first size's by more than a layer one wrap size deep over the skin (air got inside the body). Then ONE finer
+wrap at the smallest size that held, bounded by its predicted time and faces, checked as before; told."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -22,90 +22,154 @@ def _box(lo, size) -> tuple[np.ndarray, np.ndarray]:
     return lo + c * s, _CUBE_F.copy()
 
 
-# a 100 mm body: wrap size 1 (held), leak when air gets inside a hollow under `leak_below` (the skin then encloses only
-# the walls), a groove that a finer wrap follows (`groove` mm^3 carved per halving)
-SIZE = 100.0
-AREA = 6 * SIZE ** 2
+def _soup(boxes) -> tuple[np.ndarray, np.ndarray]:
+    Vs, Fs, n = [], [], 0
+    for lo, hi in boxes:
+        V, F = _box(lo, np.asarray(hi, float) - np.asarray(lo, float))
+        Vs.append(V)
+        Fs.append(F + n)
+        n += len(V)
+    return np.vstack(Vs), np.vstack(Fs)
 
 
-def _program(leak_below: float | None, *, groove: float = 0.0, calls: list | None = None):
+# a 400 mm box (the held wrap's skin), its first wrap size 16 mm
+SIZE = 400.0
+
+
+def _hollow_with_a_slit(slit: float):
+    """A hollow box 400 across of 20 mm slabs, its lid raised `slit` over the walls: the inside is reached only
+    through that slit all round."""
+    t, top = 20.0, SIZE - 20.0 + slit
+    return _soup([((0, 0, 0), (SIZE, SIZE, t)), ((0, 0, t), (t, SIZE, SIZE - t)),
+                  ((SIZE - t, 0, t), (SIZE, SIZE, SIZE - t)), ((t, 0, t), (SIZE - t, t, SIZE - t)),
+                  ((t, SIZE - t, t), (SIZE - t, SIZE, SIZE - t)), ((0, 0, top), (SIZE, SIZE, top + t))])
+
+
+def _program(calls: list, *, leak_below: float | None = None, ok: bool = True):
     def run(soup, out_stl, alpha, offset, *, timeout, exe=None):
-        if calls is not None:
-            calls.append(round(alpha, 6))
-        if leak_below is not None and alpha < leak_below:
-            V, F = _box([0, 0, 0], [SIZE, SIZE, 0.3 * SIZE])          # the hollow lined: most of the volume gone
-        else:
-            carved = groove * np.log2(1.0 / alpha) if alpha < 1.0 else 0.0
-            h = SIZE - carved / SIZE ** 2
-            V, F = _box([0, 0, 0], [SIZE, SIZE, h])
+        calls.append((round(alpha, 6), timeout))
+        if not ok:
+            return {"ok": False, "why": "stopped", "seconds": 1.0}
+        h = 0.3 * SIZE if leak_below is not None and alpha < leak_below else SIZE
+        V, F = _box([0, 0, 0], [SIZE, SIZE, h])
         write_stl(Path(out_stl), V, F)
         return {"ok": True, "seconds": 0.1, "faces": 12}
     return run
 
 
-def _held(alpha: float = 1.0, steps: list | None = None) -> WR.Wrapped:
+def _held(alpha: float = 16.0, *, seconds: float = 1.0, faces: int = 12, steps: list | None = None) -> WR.Wrapped:
     V, F = _box([0, 0, 0], SIZE)
-    return WR.Wrapped(V, F, alpha, 0.1, {"rule": WR.RULE, "steps": steps or [{"alpha_mm": alpha, "hollow_share": 0.0}]})
+    F = np.tile(F, (max(1, faces // 12), 1))
+    return WR.Wrapped(V, F, alpha, 1.6, {"rule": WR.RULE, "steps": steps or [
+        {"alpha_mm": alpha, "hollow_share": 0.0, "seconds": seconds}]})
 
 
-def test_a_body_with_no_leak_steps_down_to_the_floor_and_says_so(tmp_path, monkeypatch):
+def test_the_floods_see_a_slit_close_at_the_size_that_bridges_it():
+    V, F = _hollow_with_a_slit(14.0)
+    fl = WR.flood_closed(V, F, [16.0, 8.0, 5.66])
+    by = {r["alpha_mm"]: r for r in fl["sizes"]}
+    assert all(r["judged"] for r in fl["sizes"]) and fl["rule"] == WR.RULE_FLOOD
+    closed = SIZE ** 2 * (SIZE + 14.0)
+    assert by[16.0]["enclosed_mm3"] == pytest.approx(closed, rel=0.05)      # 2 x 16 bridges the 14 mm slit
+    assert by[8.0]["enclosed_mm3"] == pytest.approx(closed, rel=0.05)       # ...and so does 2 x 8
+    assert by[5.66]["enclosed_mm3"] < 0.5 * closed                           # 2 x 5.66 does not: the air is inside
+
+
+def test_a_size_finer_than_the_grid_can_tell_is_not_judged():
+    V, F = _soup([((0, 0, 0), (SIZE, SIZE, SIZE))])
+    fl = WR.flood_closed(V, F, [16.0, 0.5], voxels=3_000_000)
+    assert [r["judged"] for r in fl["sizes"]] == [True, False] and "enclosed_mm3" not in fl["sizes"][1]
+
+
+def test_a_body_with_no_leak_gets_one_finer_wrap_at_the_floor(tmp_path, monkeypatch):
     calls: list = []
-    monkeypatch.setattr(WR, "run_alphawrap", _program(None, calls=calls))
-    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, _held(), timeout=60)
+    monkeypatch.setattr(WR, "GAP_FACES_GROWTH_MAX", 100.0)
+    monkeypatch.setattr(WR, "run_alphawrap", _program(calls))
+    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, _held(), floor_alpha=8.0, timeout=600,
+                          soup=_soup([((0, 0, 0), (SIZE, SIZE, SIZE))]))
     g = out.record["gap"]
-    assert calls == [0.5, 0.25, 0.125] and out.alpha == pytest.approx(0.125)
-    assert g["stopped"] == "floor" and g["sealed_gap_mm"] == pytest.approx(0.25) and g["leaked_at_mm"] is None
-    assert (tmp_path / "wrap_skin.stl").is_file()
+    assert [c[0] for c in calls] == [pytest.approx(8.0)] and out.alpha == pytest.approx(8.0)   # the floor, one wrap
+    assert g["stopped"] == "floor" and g["sealed_gap_mm"] == pytest.approx(16.0) and g["leaked_at_mm"] is None
+    assert (tmp_path / "wrap_skin.stl").is_file() and len(g["flood"]["sizes"]) == 3
     assert WR.gap_words(g) == "Your part stays closed at that size; it was not tried smaller."
 
 
-def test_the_gap_stops_at_the_smallest_that_keeps_the_body_closed(tmp_path, monkeypatch):
+def test_the_gap_stops_at_the_smallest_size_the_floods_held(tmp_path, monkeypatch):
     calls: list = []
-    monkeypatch.setattr(WR, "run_alphawrap", _program(0.4, calls=calls))
-    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, _held(), timeout=60)
+    monkeypatch.setattr(WR, "GAP_FACES_GROWTH_MAX", 100.0)
+    monkeypatch.setattr(WR, "run_alphawrap", _program(calls))
+    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, _held(), floor_alpha=5.5, timeout=600,
+                          soup=_hollow_with_a_slit(14.0))
     g = out.record["gap"]
-    # 0.5 held, 0.25 leaked, then once between them (0.354 leaked too): the gap used is 2 x 0.5
-    assert calls == [0.5, 0.25, pytest.approx(0.353553, abs=1e-6)]
-    assert out.alpha == pytest.approx(0.5) and g["stopped"] == "leak"
-    assert [t.get("leaked", False) for t in g["tries"]] == [False, True, True]
-    assert g["leaked_at_mm"] == pytest.approx(2 * 0.353553, abs=1e-5)
-    said = WR.gap_words(g)
-    assert said == "That is the smallest gap that keeps your part closed: at 0.71 mm air got inside it."
+    assert [c[0] for c in calls] == [pytest.approx(8.0)] and out.alpha == pytest.approx(8.0)
+    assert g["stopped"] == "leak" and g["leaked_at_mm"] == pytest.approx(2 * 5.656854, abs=1e-3)
+    assert WR.gap_words(g) == "That is the smallest gap that keeps your part closed: at 11.3 mm air got inside it."
 
 
-def test_finer_concave_detail_is_not_read_as_a_leak(tmp_path, monkeypatch):
-    # a finer wrap following grooves the held one bridged: well under a layer one wrap size deep over the skin
-    monkeypatch.setattr(WR, "run_alphawrap", _program(None, groove=0.2 * AREA))
-    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, _held(), timeout=60)
-    assert not any(t.get("leaked") for t in out.record["gap"]["tries"]) and out.alpha == pytest.approx(0.125)
-
-
-def test_a_wrap_that_escalated_is_refined_once_between_its_leak_and_its_hold(tmp_path, monkeypatch):
+def test_the_finer_wrap_is_bounded_by_its_predicted_time_and_faces(tmp_path, monkeypatch):
     calls: list = []
-    monkeypatch.setattr(WR, "run_alphawrap", _program(1.2, calls=calls))
-    steps = [{"alpha_mm": 1.0, "hollow_share": 0.6}, {"alpha_mm": 2.0, "hollow_share": 0.01}]
-    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, _held(2.0, steps), timeout=60)
-    assert calls == [pytest.approx(np.sqrt(2.0), abs=1e-6)] and out.alpha == pytest.approx(np.sqrt(2.0))
-    assert out.record["gap"]["stopped"] == "leak" and out.record["gap"]["leaked_at_mm"] == pytest.approx(2.0)
-
-
-def test_the_face_limit_and_the_wall_cell_floor_bound_the_stepping(tmp_path, monkeypatch):
-    calls: list = []
-    monkeypatch.setattr(WR, "run_alphawrap", _program(None, calls=calls))
-    big = _held()
-    big.F = np.tile(big.F, (WR.SKIN_FACES_MAX // 12, 1))               # a skin already at the limit: a halving would quadruple it
-    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, big, timeout=60)
-    assert calls == [] and out.alpha == 1.0 and out.record["gap"]["stopped"] == "faces"
+    monkeypatch.setattr(WR, "run_alphawrap", _program(calls))
+    solid = _soup([((0, 0, 0), (SIZE, SIZE, SIZE))])
+    # a first wrap of 200 s: a finer one in 300 s is at most sqrt(200/300) = 0.82 x finer - not worth a wrap
+    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, _held(seconds=200.0), floor_alpha=8.0, timeout=600,
+                          soup=solid)
+    assert calls == [] and out.alpha == 16.0 and out.record["gap"]["stopped"] == "time"
     assert "too large to mesh in a sensible time" in WR.gap_words(out.record["gap"])
-    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, _held(), floor_alpha=0.3, timeout=60)
-    assert out.alpha == pytest.approx(0.5) and out.record["gap"]["stopped"] == "floor"
+    # its skin at most GAP_FACES_GROWTH_MAX x the first's: 16 / sqrt(2), however quick the first wrap
+    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, _held(seconds=1.0), floor_alpha=8.0, timeout=600,
+                          soup=solid)
+    assert calls[-1][0] == pytest.approx(16.0 / np.sqrt(2.0)) and out.record["gap"]["stopped"] == "faces"
+    # a first wrap of 120 s: the finer wrap is no finer than 16 x sqrt(120 / 300), its limit twice its prediction
+    monkeypatch.setattr(WR, "GAP_FACES_GROWTH_MAX", 100.0)
+    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, _held(seconds=120.0), floor_alpha=8.0, timeout=600,
+                          soup=solid)
+    a = 16.0 * np.sqrt(120.0 / WR.GAP_WRAP_MAX_S)
+    assert calls[-1][0] == pytest.approx(a, abs=1e-5) and calls[-1][1] == pytest.approx(2 * WR.GAP_WRAP_MAX_S)
+    assert out.alpha == pytest.approx(a, abs=1e-5) and out.record["gap"]["stopped"] == "time"
+    # a skin already near the face limit
+    big = _held(faces=WR.SKIN_FACES_MAX - 12)
+    n = len(calls)
+    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, big, floor_alpha=8.0, timeout=600, soup=solid)
+    assert len(calls) == n and out.alpha == 16.0 and out.record["gap"]["stopped"] == "faces"
 
 
-def test_a_finer_wrap_that_fails_keeps_the_held_one_and_says_so(tmp_path, monkeypatch):
-    monkeypatch.setattr(WR, "run_alphawrap", lambda *a, **k: {"ok": False, "why": "stopped", "seconds": 1})
+def test_the_wall_cell_floor_and_a_coarse_grid_bound_the_sizes(tmp_path, monkeypatch):
+    calls: list = []
+    monkeypatch.setattr(WR, "GAP_FACES_GROWTH_MAX", 100.0)
+    monkeypatch.setattr(WR, "run_alphawrap", _program(calls))
+    solid = _soup([((0, 0, 0), (SIZE, SIZE, SIZE))])
+    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, _held(), floor_alpha=7.0, timeout=600, soup=solid)
+    assert out.alpha == pytest.approx(7.0) and out.record["gap"]["stopped"] == "floor"
+    # a grid of 200,000 voxels on a 400 mm part tells gaps of about 2 x 15 mm only: nothing finer is judged or wrapped
+    monkeypatch.setattr(WR, "GAP_FLOOD_VOXELS", 200_000)
+    n = len(calls)
+    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, _held(), timeout=600, soup=solid)
+    g = out.record["gap"]
+    assert len(calls) == n and out.alpha == 16.0 and g["stopped"] == "coarse"
+    assert WR.gap_words(g) == "Smaller gaps were not checked: the part is too large to check them quickly."
+
+
+def test_a_finer_wrap_that_fails_or_leaks_keeps_the_held_one_and_says_so(tmp_path, monkeypatch):
+    solid = _soup([((0, 0, 0), (SIZE, SIZE, SIZE))])
+    calls: list = []
+    monkeypatch.setattr(WR, "run_alphawrap", _program(calls, ok=False))
     held = _held()
-    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, held, timeout=60)
-    assert out.alpha == 1.0 and out.V is held.V and out.record["gap"]["stopped"] == "failed"
+    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, held, floor_alpha=8.0, timeout=600, soup=solid)
+    assert len(calls) == 1 and out.alpha == 16.0 and out.V is held.V and out.record["gap"]["stopped"] == "failed"
+    monkeypatch.setattr(WR, "run_alphawrap", _program(calls, leak_below=100.0))
+    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, _held(), floor_alpha=8.0, timeout=600, soup=solid)
+    assert out.alpha == 16.0 and out.record["gap"]["stopped"] == "leak" and out.record["gap"]["tries"][0]["leaked"]
+
+
+def test_a_wrap_that_escalated_is_not_stepped_past_the_size_that_leaked(tmp_path, monkeypatch):
+    calls: list = []
+    monkeypatch.setattr(WR, "GAP_FACES_GROWTH_MAX", 100.0)
+    monkeypatch.setattr(WR, "run_alphawrap", _program(calls))
+    steps = [{"alpha_mm": 8.0, "hollow_share": 0.6}, {"alpha_mm": 16.0, "hollow_share": 0.01, "seconds": 1.0}]
+    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, _held(16.0, steps=steps), timeout=600,
+                          soup=_soup([((0, 0, 0), (SIZE, SIZE, SIZE))]))
+    assert [c[0] for c in calls] == [pytest.approx(16.0 / np.sqrt(2.0))] and out.alpha < 16.0
+    assert out.record["gap"]["leaked_at_mm"] == pytest.approx(16.0)
 
 
 def test_the_delivered_words_tell_the_gap_used():
@@ -115,3 +179,7 @@ def test_the_delivered_words_tell_the_gap_used():
     said = delivered_words(rec)
     assert ("narrower than about 1.7 mm were sealed over. That is the smallest gap that keeps your part closed: at 1.2 mm "
             "air got inside it.") in said
+
+
+# LAD-cfd-tmp21's fixed first-wrap limit was replaced by WALL-tmp3 in the merge (the probe sizes the first wrap; the
+# clock is the backstop): tests/unit/engines/test_hexcore_wall_robust.py

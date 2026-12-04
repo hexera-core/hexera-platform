@@ -851,6 +851,11 @@ def _volume_options(gmsh, spec: dict, ws: Path) -> None:
 #: cell straight off the layer top: the cells over a thin stack stood 13-43 times its last layer
 TOP_BAND = True
 RULE_TOP_BAND = "LAD-cfd-tmp9"
+#: ...on a wall of at most this many triangles: the band costs cells (lab: tee +62%, exhaust +24%) and gmsh's size
+#: callback is asked per point; on a large wall that time is past what the part took before (the external batch: an
+#: internal part of 395 k wall triangles went from 508 s and 4.55 M cells in route iP to about 1,050 s and 6.0 M, and the
+#: job past its 45 minutes). A larger wall keeps the fill's own law (the jump is measured and said as before)
+TOP_BAND_MAX_WALL_TRIANGLES = 150_000
 
 
 def top_band_law(base, tops: np.ndarray, wall: np.ndarray, last: np.ndarray, rec: dict | None = None):
@@ -1389,7 +1394,11 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False) -> int:
         geo.synchronize()
         _volume_options(gmsh, spec, ws)
         live = stack.live_nodes()
-        if TOP_BAND and len(live):
+        rec["top_band_wall_triangles"] = int(len(T))
+        if TOP_BAND and len(live) and len(T) > TOP_BAND_MAX_WALL_TRIANGLES:
+            rec["top_band_skipped"] = (f"wall of {len(T):,} triangles, over {TOP_BAND_MAX_WALL_TRIANGLES:,}: the fill "
+                                       "keeps its own law (time)")
+        elif TOP_BAND and len(live):
             # LAD-cfd-tmp9: the fill grows from the layer top as the hex core's band does
             ids = stack.column_ids()
             Hl = stack.heights(live)

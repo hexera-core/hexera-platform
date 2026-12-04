@@ -276,7 +276,8 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
     """THE WRAP THAT STAYS OUTSIDE: alpha from the diagonal (or `alpha`, WALL-tmp3's first size for the time, with the
     offset its OFFSET_SHARE - a wrap far coarser than its offset runs many times longer); when the hollow guard reads
     the skin as a double wall, alpha doubles (offset kept) up to ALPHA_MAX_SHARE of the diagonal. Raises WrapRefused
-    (open surfaces, or the program failing) with plain words."""
+    (open surfaces, or the program failing) with plain words. (LAD-cfd-tmp21's fixed 5-minute first wrap is replaced by
+    WALL-tmp3: the probe sizes the first wrap, the clock is the backstop.)"""
     from meshpipeline.cad.alpha_wrap.mesh_ops import keep_main_outward, read_wall
     workdir = Path(workdir)
     a0, offset = sizes(diag_mm)
@@ -335,20 +336,35 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
         alpha *= ALPHA_STEP
 
 
-#: LAD-cfd-tmp16: THE SMALLEST GAP THAT CLOSES THE BODY. After the wrap that stays outside, the wrap size steps down
-#: (halved, then once between the last that leaked and the last that held) while the body stays closed; at most this
-#: many extra wraps, never below GAP_FLOOR_STEPS halvings of the first size, never past SKIN_FACES_MAX predicted faces
+#: LAD-cfd-tmp16: THE SMALLEST GAP THAT CLOSES THE BODY. After the wrap that stays outside, smaller gaps are judged by
+#: flooding the drawn file on a voxel grid (LAD-cfd-tmp20: cheap tests, not wraps); at most ONE finer wrap is made, at
+#: the smallest size the floods held, never below GAP_FLOOR_STEPS halvings of the first size
 GAP_RULE = "LAD-cfd-tmp16"
-GAP_EXTRA_WRAPS = 4
 GAP_FLOOR_STEPS = 3
-#: a skin's faces grow as 1 / alpha^2; a finer wrap predicted past this many faces is not tried (said)
-SKIN_FACES_MAX = 4_000_000
+#: a skin's faces grow as 1 / alpha^2; a finer wrap predicted past this many faces is not made (said): every stage after
+#: the wrap (projection, re-mesh, gate, layers) costs in proportion (lab hull: a 3.7 M-face wrap did not finish in 30 min)
+SKIN_FACES_MAX = 2_500_000
 #: a smaller wrap LEAKED when its enclosed volume falls short of the held wrap's by more than this many held wrap sizes
 #: times the held skin's area: carving finer concave detail removes at most a layer about one wrap size deep over the
 #: skin; air let inside the body through a gap removes the body's hollow
 LEAK_LAYER_ALPHAS = 1.0
-#: ...and the geometric midpoint is tried only when the last leak and the last hold differ by more than this factor
-GAP_REFINE_RATIO = 1.5
+#: LAD-cfd-tmp20, THE GAPS ARE JUDGED BY FLOODS: the file drawn on a voxel grid of at most GAP_FLOOD_VOXELS (a voxel at
+#: most a wrap size / GAP_JUDGE_VOXELS); per size, the walls grown that far, the air flooded from the border and grown
+#: back - the body closed at that size. A size the grid cannot resolve (under GAP_JUDGE_VOXELS voxels) is not judged
+RULE_FLOOD = "LAD-cfd-tmp20"
+GAP_FLOOD_VOXELS = 32_000_000
+GAP_JUDGE_VOXELS = 4.0
+#: the sizes judged: half-octave steps down from the first
+GAP_FLOOD_STEP = float(np.sqrt(2.0))
+#: ...and the one finer wrap is made only when it is predicted (the first wrap's seconds x the faces' growth) under this,
+#: and when it is at least this much finer than the first (else the first stands)
+GAP_WRAP_MAX_S = 300.0
+GAP_MIN_GAIN = 0.8
+#: ...and its skin at most this many times the first's faces: every stage after the wrap costs in proportion (the
+#: external batch: a rotor delivered in 31 minutes ran past 45 with the gap stepped down by repeated wraps)
+GAP_FACES_GROWTH_MAX = 2.0
+#: the finer wrap's own limit: this many times its prediction (never under 60 s)
+GAP_WRAP_LIMIT_X = 2.0
 
 
 def _skin_reading(V: np.ndarray, F: np.ndarray) -> tuple[float, float]:
@@ -359,17 +375,84 @@ def _skin_reading(V: np.ndarray, F: np.ndarray) -> tuple[float, float]:
     return float(np.abs(volumes(V, F)).sum()), a
 
 
+def flood_closed(V: np.ndarray, F: np.ndarray, alphas: list[float], *, voxels: int | None = None) -> dict:
+    """LAD-cfd-tmp20: per wrap size in `alphas` (mm), the volume the file encloses once every gap narrower than about
+    2 x that size is closed - the file drawn on a voxel grid, its walls grown by the size, the air flooded from the
+    grid's border and grown back by it. {"voxel_mm", "seconds", "sizes": [{"alpha_mm", "judged", "enclosed_mm3"}]};
+    a size under GAP_JUDGE_VOXELS voxels is not judged. Bounded by the grid's voxels, never the clock."""
+    from scipy import ndimage
+
+    from meshpipeline.engines import cad_fidelity as CF
+    t0 = time.monotonic()
+    V = np.asarray(V, float)
+    F = np.asarray(F, np.int64)
+    out: dict = {"rule": RULE_FLOOD, "sizes": []}
+    if not len(F) or not alphas:
+        return out
+    c = V[F]
+    lo, hi = V.min(axis=0), V.max(axis=0)
+    span = np.maximum(hi - lo, 1e-12)
+    voxels = int(voxels or GAP_FLOOD_VOXELS)
+    h = min(alphas) / GAP_JUDGE_VOXELS
+    plan = None
+    for _ in range(40):
+        pad = int(np.ceil(max(alphas) / h)) + 3
+        dims = np.ceil(span / h).astype(np.int64) + 2 * pad + 1
+        if float(np.prod(dims.astype(float))) <= voxels:
+            plan = CF._raster_rows(c, h)
+            if plan[-1] <= 4 * CF.SKIN_MAX_RASTER_POINTS:
+                break
+            plan = None
+        h *= 1.25
+    if plan is None:
+        out["why"] = "the part does not fit the flood's grid"
+        return out
+    origin = lo - pad * h
+    solid = np.zeros(tuple(int(d) for d in dims), dtype=bool)
+    A, along, across, foot, n_al, n_ac, _total = plan
+    cum = np.cumsum((n_ac + 1) * (n_al + 2) // 2 + n_al // 2 + n_ac + 1)
+    start = 0
+    while start < len(A):
+        before = int(cum[start - 1]) if start else 0
+        end = max(start + 1, int(np.searchsorted(cum, before + 2_000_000, side="right")))
+        sl = slice(start, end)
+        p = CF._raster_points(A[sl], along[sl], across[sl], foot[sl], n_al[sl], n_ac[sl])
+        idx = np.clip(np.floor((p - origin) / h).astype(np.int64), 0, dims - 1)
+        solid[idx[:, 0], idx[:, 1], idx[:, 2]] = True
+        start = end
+    d_wall = ndimage.distance_transform_edt(~solid).astype(np.float32)
+    del solid
+    for a in alphas:
+        r = float(a) / h
+        row: dict = {"alpha_mm": round(float(a), 6), "judged": bool(r >= GAP_JUDGE_VOXELS * 0.999)}
+        if row["judged"]:
+            grown = d_wall <= r
+            lab, _n = ndimage.label(~grown)
+            air = lab == lab[0, 0, 0]
+            del lab, grown
+            back = ndimage.distance_transform_edt(~air) <= r
+            del air
+            row["enclosed_mm3"] = round(float((~back).sum()) * h ** 3, 3)
+        out["sizes"].append(row)
+    out.update(voxel_mm=round(float(h), 6), grid=[int(d) for d in dims], seconds=round(time.monotonic() - t0, 1))
+    return out
+
+
 def smallest_gap(soup_stl: Path, workdir: Path, held: Wrapped, *, floor_alpha: float = 0.0,
-                 exe: str | None = None, timeout: float = 600.0, seconds: float | None = None) -> Wrapped:
-    """LAD-cfd-tmp16: THE SMALLEST GAP THAT CLOSES THE BODY. The wrap that stayed outside (`held`) seals every gap under
-    2 alpha, whatever the body's real leaks are; features wider than the true leaks but under that (a joint groove)
-    are rounded off. The wrap size steps down while the body stays closed: a finer wrap holds when it passes the hollow
-    guard and its enclosed volume falls short of the held one's by no more than LEAK_LAYER_ALPHAS x the held wrap size
-    x its area; it LEAKED otherwise (air got inside the body). Halved until a leak, the floor (GAP_FLOOR_STEPS halvings,
-    and `floor_alpha`) or the face limit; then once between the last leak and the last hold. Bounded by sizes and
-    counts, never by the clock (REPEATABLE). Returns the finest wrap that held (`held` itself when none did), its record
-    carrying "gap": every try, the gap used and why the stepping stopped. `seconds` (WALL-tmp3): the priced time the
-    tries may take together (wrap_seconds of each try's predicted faces); a try past what is left of it is not made."""
+                 exe: str | None = None, timeout: float = 600.0, soup: tuple | None = None,
+                 seconds: float | None = None) -> Wrapped:
+    """LAD-cfd-tmp16 / tmp20: THE SMALLEST GAP THAT CLOSES THE BODY. The wrap that stayed outside (`held`) seals every
+    gap under 2 alpha, whatever the body's real leaks are; features wider than the true leaks but under that (a joint
+    groove) are rounded off. Smaller sizes (half-octave steps down to GAP_FLOOR_STEPS halvings, and `floor_alpha`) are
+    judged by floods of the drawn file (`soup` = (points, triangles), else read from `soup_stl`): a size holds when the
+    body it closes falls short of the first size's by no more than LEAK_LAYER_ALPHAS x the held wrap size x the held
+    skin's area; the stepping stops at the first leak. Then ONE finer wrap at the smallest size that held, made only
+    when it is predicted under GAP_WRAP_MAX_S, SKIN_FACES_MAX faces and GAP_FACES_GROWTH_MAX x the first's faces, and
+    is at least GAP_MIN_GAIN finer; it is checked
+    as before (the hollow guard and the volume). Returns the finer wrap when it held (`held` itself otherwise), its
+    record carrying "gap": the floods, the wrap, the gap used and why it was not smaller. WALL-tmp3: the finer wrap is
+    not started when its predicted time is past `seconds` (the stage's plan for it) or when under WRAP_MIN_SECONDS of
+    `timeout` (what is left of the wrap's share) remain; its own limit never runs past that share."""
     from meshpipeline.cad.alpha_wrap.mesh_ops import keep_main_outward, read_wall
     workdir = Path(workdir)
     a0, offset = held.alpha, held.offset
@@ -377,74 +460,92 @@ def smallest_gap(soup_stl: Path, workdir: Path, held: Wrapped, *, floor_alpha: f
     faces0 = max(int(len(held.F)), 1)
     lowest = max(a0 / ALPHA_STEP ** GAP_FLOOR_STEPS, float(floor_alpha))
     steps = list(held.record.get("steps") or [])
+    t_first = float((steps[-1] if steps else {}).get("seconds") or 0.0)
+    leak_mm3 = LEAK_LAYER_ALPHAS * a0 * area0
+    gap: dict = {"rule": GAP_RULE, "first_alpha_mm": round(a0, 6), "volume_mm3": round(vol0, 3),
+                 "leak_volume_mm3": round(leak_mm3, 3), "tries": []}
     # a wrap size that already leaked on the way up (the hollow guard) bounds the stepping from below
     leaked = max((float(s["alpha_mm"]) for s in steps[:-1] if s.get("hollow_share") is not None
                   and float(s["hollow_share"]) > HOLLOW_SHARE), default=None)
-    best = held
-    tries: list[dict] = []
-    gap: dict = {"rule": GAP_RULE, "first_alpha_mm": round(a0, 6), "volume_mm3": round(vol0, 3),
-                 "leak_volume_mm3": round(LEAK_LAYER_ALPHAS * a0 * area0, 3), "tries": tries}
+    # the one finer wrap's bounds first - its time, its faces, the floor: no flood is spent on a size never wrapped
+    by_time = a0 * float(np.sqrt(t_first / GAP_WRAP_MAX_S)) if t_first > 0 else 0.0
+    by_faces = max(a0 * float(np.sqrt(faces0 / SKIN_FACES_MAX)), a0 / float(np.sqrt(GAP_FACES_GROWTH_MAX)))
+    bound = max(by_time, by_faces, lowest)
+    bound_why = "time" if bound == by_time else ("faces" if bound == by_faces else "floor")
     stop = ""
-    priced = 0.0
-    # WALL-tmp3: the held wrap's own time against its priced time - a file that wrapped slower per face than the price
-    # (a thin open tube: 92,214 faces in 205 s, priced 20 s) prices its finer tries that much slower, on the sqrt-2
-    # ladder so small swings in the clock price the same
-    held_s = float((steps[-1] if steps else {}).get("seconds") or 0.0)
-    slow = held_s / max(wrap_seconds(faces0), 1e-9) if held_s > 0 else 1.0
-    slow = float(np.sqrt(2.0) ** np.floor(np.log(slow) / np.log(np.sqrt(2.0)))) if slow > 1.0 else 1.0
-    gap["slower_than_priced"] = round(slow, 3)
-    deadline = time.monotonic() + float(timeout)
-    while len(tries) < GAP_EXTRA_WRAPS:
-        if leaked is None:
-            alpha = best.alpha / ALPHA_STEP
-        elif best.alpha / leaked > GAP_REFINE_RATIO:
-            alpha = float(np.sqrt(best.alpha * leaked))
+    alpha = a0
+    sizes_ = [a0]
+    if bound >= a0 * GAP_MIN_GAIN:
+        stop = bound_why
+        if bound_why != "floor":
+            gap["faces_predicted"] = int(faces0 * (a0 / bound) ** 2)
+    else:
+        while sizes_[-1] / GAP_FLOOD_STEP > bound * 1.0001 and (leaked is None or sizes_[-1] / GAP_FLOOD_STEP > leaked):
+            sizes_.append(sizes_[-1] / GAP_FLOOD_STEP)
+        if (leaked is None or bound > leaked) and sizes_[-1] / bound > 1.05:
+            sizes_.append(bound)
+    if len(sizes_) < 2:
+        stop = stop or ("leak" if leaked is not None else "floor")
+    else:
+        if soup is None:
+            Vs, Fs = read_wall(Path(soup_stl))
         else:
-            stop = stop or "leak"
-            break
-        if alpha < lowest * 0.9999:
-            stop = "floor"
-            break
-        predicted = int(faces0 * (a0 / alpha) ** 2)
-        if predicted > SKIN_FACES_MAX:
-            stop = "faces"
-            gap["faces_predicted"] = predicted
-            break
-        if seconds is not None and priced + slow * wrap_seconds(predicted) > float(seconds):
-            # WALL-tmp3: a finer wrap the stage's time cannot price in is not started
-            stop = "time"
-            gap.update(faces_predicted=predicted, seconds_priced=round(priced, 1), seconds=round(float(seconds), 1))
-            break
-        if deadline - time.monotonic() < WRAP_MIN_SECONDS:
-            # WALL-tmp3: no finer try is started after the clock has run out
-            stop = "time"
-            break
-        priced += slow * wrap_seconds(predicted)
+            Vs, Fs = soup
+        fl = flood_closed(Vs, Fs, sizes_)
+        gap["flood"] = fl
+        rows = fl.get("sizes") or []
+        ref = rows[0].get("enclosed_mm3") if rows and rows[0].get("judged") else None
+        if ref is None:
+            stop = "coarse"
+        for row in rows[1:]:
+            if ref is None:
+                break
+            if not row.get("judged"):
+                stop = "coarse"
+                break
+            if float(ref) - float(row["enclosed_mm3"]) > leak_mm3:
+                leaked = float(row["alpha_mm"])
+                stop = "leak"
+                break
+            alpha = float(row["alpha_mm"])
+        else:
+            stop = stop or ("leak" if leaked is not None and alpha > bound * 1.0001 else bound_why)
+        if alpha < a0 and stop in ("time", "faces"):
+            gap["faces_predicted"] = int(faces0 * (a0 / alpha) ** 2)
+    best = held
+    predicted_s = t_first * (a0 / alpha) ** 2
+    if alpha < a0 * GAP_MIN_GAIN and ((seconds is not None and predicted_s > float(seconds))
+                                      or float(timeout) < WRAP_MIN_SECONDS):
+        # WALL-tmp3: the finer wrap is not started past the stage's plan for it or on a spent share - said as "time"
+        stop = "time"
+        gap.update(faces_predicted=int(faces0 * (a0 / alpha) ** 2), predicted_s=round(predicted_s, 1))
+        alpha = a0
+    if alpha < a0 * GAP_MIN_GAIN:
+        limit = min(max(60.0, GAP_WRAP_LIMIT_X * predicted_s), max(WRAP_MIN_SECONDS, float(timeout)))
         out_stl = workdir / "wrap_skin_try.stl"
-        r = run_alphawrap(soup_stl, out_stl, alpha, offset, timeout=max(30.0, deadline - time.monotonic()), exe=exe)
-        t = {"alpha_mm": round(alpha, 6), "seconds": r.get("seconds"), "faces": r.get("faces")}
-        tries.append(t)
+        r = run_alphawrap(soup_stl, out_stl, alpha, offset, timeout=limit, exe=exe)
+        t = {"alpha_mm": round(alpha, 6), "seconds": r.get("seconds"), "faces": r.get("faces"),
+             "predicted_s": round(predicted_s, 1)}
+        gap["tries"].append(t)
         if not r["ok"]:
             # the program failing (or its own clock) at a finer size is no leak: the held wrap stands, and is said
             t["failed"] = str(r.get("why") or "")
             stop = "failed"
-            break
-        V, F = read_wall(out_stl)
-        V, F, _kept = keep_main_outward(V, F)
-        vol, _area = _skin_reading(V, F)
-        guard = hollow_share(V, F, offset)
-        t.update(volume_mm3=round(vol, 3), hollow_share=guard["share_under_limit"])
-        if guard["hollow"] or vol0 - vol > LEAK_LAYER_ALPHAS * a0 * area0:
-            t["leaked"] = True
-            leaked = alpha
-            stop = "leak"
-            continue
-        out_stl.replace(workdir / "wrap_skin.stl")
-        best = Wrapped(V, F, alpha, offset, {**held.record, "alpha_mm": alpha, "guard": guard,
-                                             "skin_triangles": int(len(F))})
-    if not stop:
-        stop = "tries"
-    gap.update(alpha_mm=round(best.alpha, 6), sealed_gap_mm=round(2.0 * best.alpha, 4), stopped=stop,
+        else:
+            V, F = read_wall(out_stl)
+            V, F, _kept = keep_main_outward(V, F)
+            vol, _area = _skin_reading(V, F)
+            guard = hollow_share(V, F, offset)
+            t.update(volume_mm3=round(vol, 3), hollow_share=guard["share_under_limit"])
+            if guard["hollow"] or vol0 - vol > leak_mm3:
+                t["leaked"] = True
+                leaked = alpha
+                stop = "leak"
+            else:
+                out_stl.replace(workdir / "wrap_skin.stl")
+                best = Wrapped(V, F, alpha, offset, {**held.record, "alpha_mm": alpha, "guard": guard,
+                                                     "skin_triangles": int(len(F))})
+    gap.update(alpha_mm=round(best.alpha, 6), sealed_gap_mm=round(2.0 * best.alpha, 4), stopped=stop or "floor",
                leaked_at_mm=round(2.0 * leaked, 4) if leaked is not None else None)
     best.record = {**best.record, "gap": gap}
     return best
@@ -461,11 +562,13 @@ def gap_words(gap: dict) -> str:
         return f"That is the smallest gap that keeps your part closed: at {_mm(gap['leaked_at_mm'])} air got inside it."
     if stop in ("faces", "time"):
         return "A smaller gap was not tried: the wrapped surface would have been too large to mesh in a sensible time."
+    if stop == "coarse":
+        return "Smaller gaps were not checked: the part is too large to check them quickly."
     if stop == "failed":
         return "A smaller gap could not be tried: the finer wrap did not finish."
     return "Your part stays closed at that size; it was not tried smaller."
 
 
 __all__ = ["ALPHA_MAX_SHARE", "ALPHA_SHARE", "BINARY", "GAP_RULE", "HOLLOW_SHARE", "HOLLOW_THICK", "OFFSET_SHARE",
-           "RULE", "WrapRefused", "Wrapped", "binary", "gap_words", "hollow_share", "run_alphawrap", "sizes",
-           "smallest_gap", "wrap_outside"]
+           "RULE", "RULE_FLOOD", "WrapRefused", "Wrapped", "binary", "flood_closed",
+           "gap_words", "hollow_share", "run_alphawrap", "sizes", "smallest_gap", "wrap_outside"]

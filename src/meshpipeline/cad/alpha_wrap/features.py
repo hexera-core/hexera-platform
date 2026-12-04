@@ -1,0 +1,303 @@
+# Responsibility: LAD-cfd-tmp18 - put the file's sharp edges back into a wrapped skin after the projection: thin edges
+# (a fin's trailing edge) and the lines where two parts meet (a fin on a hull) as rows of skin edges lying on them.
+# Owns: the file's smooth patches (split at sharp edges and between separate parts), which patch each skin point lies
+# on, the edge points where two patches meet, the split triangles, the points pulled onto their own patch next to an
+# edge, and the put-backs that keep the skin from folding or crossing.
+# Boundaries: millimetres; the skin stays closed (triangles are only split); moves undone where they fold or cross.
+# Collaborates with: cad/alpha_wrap/project.py (runs before it), cad/alpha_wrap/stage.py (calls it), cad/alpha_wrap/
+# remesh.py (mmgs keeps the edges found here as ridges: they turn far more than its ridge angle).
+"""LAD-cfd-tmp18: THE FILE'S SHARP EDGES BACK ON A WRAPPED WALL.
+
+The wrap rounds every edge by about its size, and the projection back (WRAP-3) pulls each skin point onto the nearest
+face of the file: on a smooth face that is exact, but a thin edge stays rounded (its skin points face neither side,
+so they are not moved) and the line where a fin meets a hull comes out ragged (each point goes to whichever face is
+nearer). Seen on a 1.7 m underwater vehicle (lab, 4 Dec): the fins' and the sail's trailing edges blunt by up to about
+a millimetre and saw-toothed, the fin roots notched.
+
+Here the file is split into smooth patches (at edges turning more than SHARP_DEG, and between separate parts), every
+skin point is given the patch it lies on, and every skin edge whose ends lie on two patches that meet at an angle
+gets a point ON the line where they meet (the two faces' planes intersected, nearest the edge, a few rounds); its
+triangles are split there, so the skin carries a row of edges along every sharp edge and every junction. The skin
+points next to those rows are pulled onto their own patch (the rounded edge flattened back onto its faces). Every
+move that would fold a triangle (turn it more than FLIP_DEG from the skin before) or make the skin cross itself is
+undone. mmgs then keeps the rows as ridges (they turn far more than its ridge angle)."""
+from __future__ import annotations
+
+import time
+
+import numpy as np
+
+RULE = "LAD-cfd-tmp18"
+#: two neighbouring file triangles whose faces turn more than this belong to separate patches (a tessellated round
+#: face turns far less from facet to facet; a fin's edge, a groove's corner, a junction far more)
+SHARP_DEG = 50.0
+#: the meeting line is found in this many rounds (projections onto the two patches, their planes intersected)
+ROUNDS = 5
+#: an edge point counts as on the meeting line when both patches lie within this share of the skin edge's length
+CONVERGED_SHARE = 0.05
+#: ...and it may lie at most this many skin-edge lengths (or `reach`) from the edge's middle
+REACH_EDGES = 2.0
+#: two patches whose planes are nearer parallel than this (1 - cos^2) do not meet at an edge (a flush seam, faces
+#: lying on each other)
+PARALLEL = 1e-3
+#: a move that turns a triangle more than this from the skin before is undone (as WRAP-3)
+FLIP_DEG = 75.0
+CROSS_ROUNDS = 6
+#: the stage hands `reach` as this many wrap sizes: a skin point that far from the file is still read on a patch (a thin
+#: edge's rounded cap stands about one wrap size off the edge)
+REACH_ALPHAS = 2.0
+
+
+def cad_patches(T: np.ndarray, sharp_deg: float = SHARP_DEG) -> np.ndarray:
+    """The patch of every file triangle (n, 3, 3): neighbours sharing an edge stay in one patch unless their faces turn
+    more than `sharp_deg` (orientation read across the edge, so a file wound either way per part reads the same); an
+    edge shared by one or by three or more triangles separates; separate parts are separate patches."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    T = np.asarray(T, np.float64).reshape(-1, 3, 3)
+    n = len(T)
+    if not n:
+        return np.zeros(0, np.int64)
+    P = T.reshape(-1, 3)
+    span = float(np.ptp(P, axis=0).max()) or 1.0
+    _u, vid = np.unique(np.round(P / (1e-7 * span)).astype(np.int64), axis=0, return_inverse=True)
+    vid = vid.reshape(-1, 3)
+    nv = int(vid.max()) + 1
+    a, b = vid.ravel(), vid[:, [1, 2, 0]].ravel()
+    f = np.repeat(np.arange(n), 3)
+    key = np.minimum(a, b).astype(np.int64) * nv + np.maximum(a, b)
+    order = np.argsort(key, kind="stable")
+    ks = key[order]
+    start = np.flatnonzero(np.r_[True, ks[1:] != ks[:-1]])
+    count = np.diff(np.r_[start, len(ks)])
+    two = start[count == 2]
+    o1, o2 = order[two], order[two + 1]
+    f1, f2 = f[o1], f[o2]
+    N = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    L = np.linalg.norm(N, axis=1)
+    N = N / np.maximum(L, 1e-300)[:, None]
+    # two triangles wound alike run their shared edge in opposite directions; the same direction: one is turned over
+    same_way = (a[o1] < b[o1]) == (a[o2] < b[o2])
+    cos = np.einsum("ij,ij->i", N[f1], N[f2]) * np.where(same_way, -1.0, 1.0)
+    flat = (L[f1] <= 1e-12 * span * span) | (L[f2] <= 1e-12 * span * span)
+    smooth = flat | (cos >= np.cos(np.radians(sharp_deg)))
+    g = coo_matrix((np.ones(int(smooth.sum())), (f1[smooth], f2[smooth])), shape=(n, n))
+    _k, lab = connected_components(g, directed=False)
+    return lab.astype(np.int64)
+
+
+class _Patches:
+    """The closest point on one patch of the file, with that face's normal; one distance structure per patch, built
+    when first asked."""
+
+    def __init__(self, T: np.ndarray, lab: np.ndarray, spacing: float) -> None:
+        self.T, self.lab, self.spacing = T, lab, float(spacing)
+        order = np.argsort(lab, kind="stable")
+        ls = lab[order]
+        cut = np.flatnonzero(np.r_[True, ls[1:] != ls[:-1], True])
+        self.members = {int(ls[cut[i]]): order[cut[i]:cut[i + 1]] for i in range(len(cut) - 1)}
+        self.sd: dict = {}
+        N = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+        self.N = N / np.maximum(np.linalg.norm(N, axis=1), 1e-300)[:, None]
+
+    def closest(self, X: np.ndarray, L: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(closest points, unit normals) of each X[i] on patch L[i]."""
+        from meshpipeline.cad.inside_space import _closest_on_triangles
+        from meshpipeline.cad.surface_wrap import SurfaceDistance
+        Q, Nq = np.empty_like(X), np.empty_like(X)
+        for p in np.unique(L):
+            i = np.flatnonzero(L == p)
+            mem = self.members[int(p)]
+            if int(p) not in self.sd:
+                self.sd[int(p)] = SurfaceDistance(self.T[mem], self.spacing)
+            _d, j = self.sd[int(p)].query(X[i])
+            t = mem[j]
+            Q[i] = _closest_on_triangles(X[i], self.T[t])
+            Nq[i] = self.N[t]
+        return Q, Nq
+
+
+def _edges(F: np.ndarray) -> np.ndarray:
+    e = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+    return np.unique(np.sort(e, axis=1), axis=0)
+
+
+def _meeting_points(pa: _Patches, X: np.ndarray, A: np.ndarray, B: np.ndarray, tol: np.ndarray,
+                    sharp_deg: float) -> tuple[np.ndarray, np.ndarray]:
+    """(points, found): for each X[i], the point nearest it on the line where patches A[i] and B[i] meet - their
+    closest faces' planes intersected, ROUNDS times; found where both patches then lie within tol[i] of it and their
+    faces turn more than sharp_deg there."""
+    x = X.copy()
+    ok = np.ones(len(X), bool)
+    for _ in range(ROUNDS):
+        a, na = pa.closest(x, A)
+        b, nb = pa.closest(x, B)
+        c = np.einsum("ij,ij->i", na, nb)
+        det = 1.0 - c * c
+        ok &= det > PARALLEL
+        r1 = np.einsum("ij,ij->i", na, a - x)
+        r2 = np.einsum("ij,ij->i", nb, b - x)
+        d = np.where(ok, det, 1.0)
+        l1 = (r1 - c * r2) / d
+        l2 = (r2 - c * r1) / d
+        x = np.where(ok[:, None], x + l1[:, None] * na + l2[:, None] * nb, x)
+    a, na = pa.closest(x, A)
+    b, nb = pa.closest(x, B)
+    turn = np.degrees(np.arccos(np.clip(np.einsum("ij,ij->i", na, nb), -1.0, 1.0)))
+    found = (ok & (np.linalg.norm(a - x, axis=1) <= tol) & (np.linalg.norm(b - x, axis=1) <= tol)
+             & (turn > sharp_deg))
+    return x, found
+
+
+def recover(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, *, reach: float,
+            pinned: np.ndarray | None = None, sharp_deg: float = SHARP_DEG
+            ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
+    """LAD-cfd-tmp18: (points, triangles, parent of each triangle in F, record) - the projected skin (V, F) with the
+    file's sharp edges and junctions put back as rows of edges (see the module notes). `T_in[wet]`: the file's wetted
+    triangles (mm); `reach`: how far a point may move (the wrap's rounding); `pinned`: points never moved or split
+    next to (a floor's cap)."""
+    from meshpipeline.cad.surface_wrap import SurfaceDistance
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
+    t0 = time.monotonic()
+    V = np.asarray(V, np.float64)
+    F = np.asarray(F, np.int64)
+    T_in = np.asarray(T_in, np.float64).reshape(-1, 3, 3)
+    Tw = T_in[np.asarray(wet, bool)]
+    rec: dict = {"rule": RULE, "sharp_deg": sharp_deg, "reach_mm": round(float(reach), 4)}
+    parent = np.arange(len(F))
+    if not len(Tw) or not len(F):
+        rec["why"] = "no wetted faces"
+        return V, F, parent, rec
+    lab = cad_patches(Tw, sharp_deg)
+    rec["patches"] = int(lab.max()) + 1
+    spacing = max(float(reach), float(np.ptp(Tw.reshape(-1, 3), axis=0).max()) / 300.0)
+    d, j = SurfaceDistance(Tw, spacing).query(V)
+    vlab = np.where(d <= reach, lab[j], -1)
+    pin = np.zeros(len(V), bool) if pinned is None else np.asarray(pinned, bool)
+    vlab[pin] = -1
+    E = _edges(F)
+    # a lone point on another patch than all its neighbours (a stray nearest face) takes theirs
+    for _ in range(2):
+        u, v = np.concatenate([E[:, 0], E[:, 1]]), np.concatenate([E[:, 1], E[:, 0]])
+        same = np.bincount(u, weights=(vlab[u] == vlab[v]) & (vlab[u] >= 0), minlength=len(V))
+        lone = np.flatnonzero((same == 0) & (vlab >= 0))
+        if not len(lone):
+            break
+        m = np.isin(u, lone) & (vlab[v] >= 0)
+        uu, ll = u[m], vlab[v[m]]
+        if not len(uu):
+            break
+        kk, cnt = np.unique(np.column_stack([uu, ll]), axis=0, return_counts=True)
+        best = np.lexsort((-cnt, kk[:, 0]))
+        kk = kk[best]
+        first = np.r_[True, kk[1:, 0] != kk[:-1, 0]]
+        vlab[kk[first, 0]] = kk[first, 1]
+    cross = E[(vlab[E[:, 0]] >= 0) & (vlab[E[:, 1]] >= 0) & (vlab[E[:, 0]] != vlab[E[:, 1]])]
+    rec["crossing_edges"] = int(len(cross))
+    if not len(cross):
+        rec["seconds"] = round(time.monotonic() - t0, 1)
+        return V, F, parent, rec
+    pa = _Patches(Tw, lab, spacing)
+    elen = np.linalg.norm(V[cross[:, 1]] - V[cross[:, 0]], axis=1)
+    mid = 0.5 * (V[cross[:, 0]] + V[cross[:, 1]])
+    X, found = _meeting_points(pa, mid, vlab[cross[:, 0]], vlab[cross[:, 1]], CONVERGED_SHARE * elen, sharp_deg)
+    found &= np.linalg.norm(X - mid, axis=1) <= np.maximum(REACH_EDGES * elen, float(reach))
+    rec["edge_points"] = int(found.sum())
+    cross, X = cross[found], X[found]
+    if not len(cross):
+        rec["seconds"] = round(time.monotonic() - t0, 1)
+        return V, F, parent, rec
+    # the point's place on its own edge (where it goes back to if a move must be undone)
+    uvec = V[cross[:, 1]] - V[cross[:, 0]]
+    s = np.clip(np.einsum("ij,ij->i", X - V[cross[:, 0]], uvec) / np.maximum(np.einsum("ij,ij->i", uvec, uvec),
+                                                                             1e-300), 0.05, 0.95)
+    on_edge = V[cross[:, 0]] + s[:, None] * uvec
+    nV = len(V)
+    new_id = {(int(a), int(b)): nV + k for k, (a, b) in enumerate(cross.tolist())}
+    V1 = np.vstack([V, X])
+    V0 = np.vstack([V, on_edge])                                  # every point's place before any move
+    tris: list[list[int]] = []
+    par: list[int] = []
+    corners: list[np.ndarray] = []
+    triples = 0
+    ends = np.zeros(len(V), bool)
+    ends[cross.ravel()] = True
+    cand = np.flatnonzero(ends[F].sum(axis=1) >= 2)
+    for fi, (p, q, r) in zip(cand.tolist(), F[cand].tolist()):
+        m = [new_id.get((min(p, q), max(p, q))), new_id.get((min(q, r), max(q, r))),
+             new_id.get((min(r, p), max(r, p)))]
+        k = sum(x is not None for x in m)
+        if k == 0:
+            continue
+        par_n = len(tris)
+        c = (p, q, r)
+        if k == 1:
+            i = [x is not None for x in m].index(True)
+            a_, b_, o_ = c[i], c[(i + 1) % 3], c[(i + 2) % 3]
+            tris += [[a_, m[i], o_], [m[i], b_, o_]]
+        elif k == 2:
+            i = [x is None for x in m].index(True)               # the edge not split: c[i] -> c[i+1]
+            a_, b_, o_ = c[i], c[(i + 1) % 3], c[(i + 2) % 3]   # o_ is the corner between the two split edges
+            m_bo, m_oa = m[(i + 1) % 3], m[(i + 2) % 3]
+            tris += [[o_, m_oa, m_bo], [a_, b_, m_bo], [a_, m_bo, m_oa]]
+        else:
+            triples += 1
+            ctr = len(V1) + len(corners)
+            corners.append(np.mean(V1[[m[0], m[1], m[2]]], axis=0))
+            tris += [[p, m[0], ctr], [m[0], q, ctr], [q, m[1], ctr], [m[1], r, ctr], [r, m[2], ctr], [m[2], p, ctr]]
+        par += [fi] * (len(tris) - par_n)
+    if corners:
+        C = np.asarray(corners)
+        V1 = np.vstack([V1, C])
+        V0 = np.vstack([V0, C])
+    split = np.zeros(len(F), bool)
+    split[np.unique(par)] = True
+    F1 = np.vstack([F[~split], np.asarray(tris, np.int64).reshape(-1, 3)])
+    parent = np.concatenate([np.flatnonzero(~split), np.asarray(par, np.int64)])
+    rec.update(split_triangles=int(split.sum()), corner_points=triples)
+    # the points next to the new rows onto their own patch: the rounded edge laid back onto its two faces
+    near = np.zeros(len(V1), bool)
+    touch = np.isin(F1, np.arange(nV, len(V1))).any(axis=1)
+    near[F1[touch].ravel()] = True
+    near[nV:] = False
+    idx = np.flatnonzero(near[:nV] & (vlab >= 0) & ~pin)
+    if len(idx):
+        Q, _n = pa.closest(V1[idx], vlab[idx])
+        ok = np.linalg.norm(Q - V1[idx], axis=1) <= float(reach)
+        V1[idx[ok]] = Q[ok]
+        rec["laid_back"] = int(ok.sum())
+    moved = np.linalg.norm(V1 - V0, axis=1) > 0
+    # undo what folds: a triangle turned more than FLIP_DEG from its parent before any move
+    n0 = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])[parent]
+    put = 0
+    for _ in range(20):
+        n1 = np.cross(V1[F1[:, 1]] - V1[F1[:, 0]], V1[F1[:, 2]] - V1[F1[:, 0]])
+        cosv = np.einsum("ij,ij->i", n0, n1) / np.maximum(np.linalg.norm(n0, axis=1) * np.linalg.norm(n1, axis=1),
+                                                         1e-300)
+        bad = cosv < np.cos(np.radians(FLIP_DEG))
+        back = np.unique(F1[bad].ravel())
+        back = back[moved[back]]
+        if not len(back):
+            break
+        V1[back] = V0[back]
+        moved[back] = False
+        put += int(len(back))
+    crossing_rounds: list[int] = []
+    for _ in range(CROSS_ROUNDS):
+        cr = wall_crossings(V1, F1)
+        crossing_rounds.append(int(len(cr)))
+        if not len(cr):
+            break
+        back = np.unique(F1[cr].ravel())
+        back = back[moved[back]]
+        if not len(back):
+            break
+        V1[back] = V0[back]
+        moved[back] = False
+        put += int(len(back))
+    rec.update(put_back=put, crossing_rounds=crossing_rounds, on_edges=int(moved[nV:].sum()),
+               triangles=int(len(F1)), seconds=round(time.monotonic() - t0, 1))
+    return V1, F1, parent, rec
+
+
+__all__ = ["REACH_ALPHAS", "RULE", "SHARP_DEG", "cad_patches", "recover"]

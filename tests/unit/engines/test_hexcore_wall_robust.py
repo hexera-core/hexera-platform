@@ -380,22 +380,27 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     assert len(calls) == 1 and exc.value.record["by_clock"] and "6 minutes" in exc.value.words
 
 
-def test_a_finer_gap_the_time_cannot_price_is_not_tried(tmp_path, monkeypatch):
+def test_the_finer_gap_wrap_is_not_started_past_its_plan_or_on_a_spent_share(tmp_path, monkeypatch):
     from meshpipeline.cad.alpha_wrap import wrap as WR
 
     def never(*a, **k):
         raise AssertionError("no finer wrap past the time")
     monkeypatch.setattr(WR, "run_alphawrap", never)
-    V, F = _box(n=40, size=100.0)          # 19,200 faces: halving the size predicts 76,800
-    held = WR.Wrapped(V, F, 2.0, 0.2, {"steps": [{"alpha_mm": 2.0}]})
-    out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, held, seconds=WR.wrap_seconds(76_800) * 0.9)
+    # every size the floods judge holds (the same enclosed volume)
+    monkeypatch.setattr(WR, "flood_closed", lambda V_, F_, alphas, **k: {
+        "sizes": [{"alpha_mm": a, "judged": True, "enclosed_mm3": 1e6} for a in alphas]})
+    V, F = _box(n=40, size=100.0)
+    # the held 2 mm wrap took 10 s: the finer one (sqrt 2 finer, bounded by its faces, LAD-cfd-tmp20) is predicted
+    # at 20 s
+    held = WR.Wrapped(V, F, 2.0, 0.2, {"steps": [{"alpha_mm": 2.0, "seconds": 10.0}]})
+    out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, held, seconds=15.0, soup=(V, F))
     assert out is held and out.record["gap"]["stopped"] == "time"
+    assert out.record["gap"]["predicted_s"] == pytest.approx(20.0, rel=1e-3)
     assert "too large to mesh in a sensible time" in WR.gap_words(out.record["gap"])
-    # a file that wrapped ten times slower than its price prices its finer tries so too (8 x on the sqrt-2 ladder)
-    seconds = WR.wrap_seconds(76_800) * 3.0
-    quick = WR.Wrapped(V, F, 2.0, 0.2, {"steps": [{"alpha_mm": 2.0, "seconds": 0.0}]})
-    slow = WR.Wrapped(V, F, 2.0, 0.2, {"steps": [{"alpha_mm": 2.0, "seconds": 10.0 * WR.wrap_seconds(len(F))}]})
-    out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, slow, seconds=seconds)
-    assert out.record["gap"]["stopped"] == "time" and out.record["gap"]["slower_than_priced"] == pytest.approx(8.0)
+    # within its plan but with the wrap's share spent: not started either
+    out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, held, seconds=100.0, timeout=10.0, soup=(V, F))
+    assert out.record["gap"]["stopped"] == "time"
+    # within both: made (here the program fails - the held wrap stands, said)
     monkeypatch.setattr(WR, "run_alphawrap", lambda *a, **k: {"ok": False, "why": "x"})
-    assert WR.smallest_gap(tmp_path / "s.stl", tmp_path, quick, seconds=seconds).record["gap"]["stopped"] == "failed"
+    out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, held, seconds=100.0, timeout=600.0, soup=(V, F))
+    assert out.record["gap"]["stopped"] == "failed"

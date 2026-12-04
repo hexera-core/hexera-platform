@@ -426,11 +426,56 @@ SKIN_BAND_VOXELS = 2
 HIDDEN_VOLUME_LIMIT = 0.01
 
 
+#: LAD-cfd-tmp17 (placeholder id): A LONG THIN CAD TRIANGLE IS DRAWN BY ITS LENGTH AND ITS HEIGHT, NOT ITS LENGTH
+#: SQUARED. Each triangle is drawn in rows parallel to its longest edge, at most h/2 apart along the edge and across
+#: it: points about (length / h/2) x (height / h/2), where the old even split of all three sides cost (length / h/2)^2 / 2.
+#: A CAD tessellation's slivers (a hull's 475 mm long panels a few mm high) drove the old count past its budget, and
+#: the grid was coarsened to fit - 8.4 mm voxels on a 1.7 m vehicle whose hull skin is 3 to 7 mm thick: the far field
+#: then "reached" the skin's inside face and the inner parts behind it, and 27.1% of the CAD read as missed by a mesh
+#: that follows its outside to a fraction of a cell (lab, 4 Dec)
+RULE_RASTER = "LAD-cfd-tmp17"
+
+
+def _raster_rows(c: np.ndarray, h: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray,
+                                                     np.ndarray, int]:
+    """LAD-cfd-tmp17: each triangle's drawing plan at points h/2 apart - (A, along, across, foot, n_along, n_across,
+    total points): A and A + along are its longest edge, A + foot x along + across its third corner (across square
+    to the edge), drawn in n_across + 1 rows of up to n_along + 1 points."""
+    s = 0.5 * float(h)
+    e = np.linalg.norm(np.roll(c, -1, axis=1) - c, axis=2)              # edge i: corner i -> corner i + 1
+    li = np.argmax(e, axis=1)
+    r = np.arange(len(c))
+    A, B, C = c[r, li], c[r, (li + 1) % 3], c[r, (li + 2) % 3]
+    along = B - A
+    L2 = np.maximum(np.einsum("ij,ij->i", along, along), 1e-300)
+    foot = np.clip(np.einsum("ij,ij->i", C - A, along) / L2, 0.0, 1.0)
+    across = C - (A + foot[:, None] * along)
+    n_al = np.maximum(1, np.ceil(np.sqrt(L2) / s)).astype(np.int64)
+    n_ac = np.maximum(1, np.ceil(np.linalg.norm(across, axis=1) / s)).astype(np.int64)
+    # rows i = 0..n_ac at t = i / n_ac, each ceil((1 - t) n_al) + 1 points (an upper bound summed in closed form)
+    total = int(((n_ac + 1) * (n_al + 2) // 2 + n_al // 2 + n_ac + 1).sum())
+    return A, along, across, foot, n_al, n_ac, total
+
+
+def _raster_points(A, along, across, foot, n_al, n_ac) -> np.ndarray:
+    """LAD-cfd-tmp17: the points of _raster_rows's plan for a few triangles, (n, 3)."""
+    rows = n_ac + 1
+    tri = np.repeat(np.arange(len(A)), rows)
+    i = np.arange(int(rows.sum())) - np.repeat(np.cumsum(rows) - rows, rows)
+    t = i / n_ac[tri]
+    m = np.maximum(0, np.ceil((1.0 - t) * n_al[tri] - 1e-9)).astype(np.int64)     # intervals in the row
+    cnt = m + 1
+    row = np.repeat(np.arange(len(tri)), cnt)
+    j = np.arange(int(cnt.sum())) - np.repeat(np.cumsum(cnt) - cnt, cnt)
+    tr, tt, mm = tri[row], t[row], m[row]
+    s = foot[tr] * tt + (1.0 - tt) * np.where(mm > 0, j / np.maximum(mm, 1), 0.0)
+    return A[tr] + s[:, None] * along[tr] + tt[:, None] * across[tr]
+
+
 def _raster_count(c: np.ndarray, h: float) -> tuple[np.ndarray, int]:
-    """Per triangle the subdivisions that put its points at most h/2 apart, and the point total."""
-    edge = np.max(np.linalg.norm(c - np.roll(c, 1, axis=1), axis=2), axis=1)
-    k = np.maximum(1, np.ceil(edge / (0.5 * h))).astype(np.int64)
-    return k, int(((k + 1) * (k + 2) // 2).sum())
+    """Per triangle the points that put its drawing at most h/2 apart (LAD-cfd-tmp17), and the point total."""
+    _A, _al, _ac, _f, n_al, n_ac, total = _raster_rows(c, h)
+    return (n_ac + 1) * (n_al + 2) // 2 + n_al // 2 + n_ac + 1, total
 
 
 def wetted_skin(cad: Surface, cell: float):
@@ -827,26 +872,27 @@ def _drawn(cad: Surface, cell: float, reach: float = 0.0):
     for _ in range(12):
         pad = SKIN_BAND_VOXELS + 2 + int(np.ceil(float(reach) / h))
         dims = np.ceil(span / h).astype(np.int64) + 2 * pad + 1
-        k, total = _raster_count(c, h)
-        if float(np.prod(dims.astype(float))) <= SKIN_MAX_VOXELS and total <= SKIN_MAX_RASTER_POINTS:
-            break
+        if float(np.prod(dims.astype(float))) <= SKIN_MAX_VOXELS:
+            plan = _raster_rows(c, h)
+            if plan[-1] <= SKIN_MAX_RASTER_POINTS:
+                break
         h *= 1.5
     else:
         return None
     origin = lo - pad * h
     solid = np.zeros(tuple(int(d) for d in dims), dtype=bool)
-    for kk in np.unique(k):
-        i, j = np.meshgrid(np.arange(kk + 1), np.arange(kk + 1), indexing="ij")
-        keep = (i + j) <= kk
-        u, v = (i[keep] / kk)[None, :, None], (j[keep] / kk)[None, :, None]
-        tris = np.flatnonzero(k == kk)
-        step = max(1, 2_000_000 // int(keep.sum()))
-        for s in range(0, len(tris), step):
-            t = c[tris[s:s + step]]
-            p = (t[:, 0, None, :] + u * (t[:, 1] - t[:, 0])[:, None, :]
-                 + v * (t[:, 2] - t[:, 0])[:, None, :]).reshape(-1, 3)
-            idx = np.clip(np.floor((p - origin) / h).astype(np.int64), 0, dims - 1)
-            solid[idx[:, 0], idx[:, 1], idx[:, 2]] = True
+    A, along, across, foot, n_al, n_ac, _total = plan
+    # LAD-cfd-tmp17: drawn by rows along each triangle's longest edge, a few hundred thousand points at a time
+    cum = np.cumsum((n_ac + 1) * (n_al + 2) // 2 + n_al // 2 + n_ac + 1)
+    start = 0
+    while start < len(A):
+        before = int(cum[start - 1]) if start else 0
+        end = max(start + 1, int(np.searchsorted(cum, before + 2_000_000, side="right")))
+        sl = slice(start, end)
+        p = _raster_points(A[sl], along[sl], across[sl], foot[sl], n_al[sl], n_ac[sl])
+        idx = np.clip(np.floor((p - origin) / h).astype(np.int64), 0, dims - 1)
+        solid[idx[:, 0], idx[:, 1], idx[:, 2]] = True
+        start = end
     return solid, origin, h, dims
 
 

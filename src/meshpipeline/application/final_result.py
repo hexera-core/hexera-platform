@@ -696,6 +696,15 @@ def mesh_size_record(outcome: RunOutcome, workspace) -> dict:
         if q.get("cell_census_layered") is True:
             # the engine says its prisms are wall layers and its cubes the fill (the hex core)
             out["cell_census_layered"] = True
+            vol = q.get("cell_census_volume_pct")
+            if isinstance(vol, Mapping) and vol:
+                # LAD-cfd-tmp11: the kinds by volume, said first (the band's many small cells make a count mislead)
+                out["cell_census_volume_pct"] = dict(vol)
+            # LAD-cfd-tmp23: a hex core run that ends with no cubes says so, with why - never a silent pass
+            bf = q.get("bodyfit") if isinstance(q.get("bodyfit"), Mapping) else {}
+            fil = bf.get("filler") if isinstance(bf.get("filler"), Mapping) else None
+            if fil and str(fil.get("filler") or "") == "tets" and not CC.pct(cen, "hexahedra"):
+                out["no_cube_core"] = CC.no_core_reason(fil)
     try:
         from meshpipeline.contracts import mesh_machine as MM
         d = MM.read(workspace) if workspace else None
@@ -758,9 +767,13 @@ def _mesh_size_line(fr: FinalResult) -> str:
     if cen:
         # CFDREQ-908: what the mesh is made of, in one line (the hex core's prisms are its wall layers)
         from meshpipeline.engines import cell_census as CC
-        said = CC.line(cen, layered=s.get("cell_census_layered") is True)
+        vol = s.get("cell_census_volume_pct") if isinstance(s.get("cell_census_volume_pct"), Mapping) else None
+        said = CC.line(cen, layered=s.get("cell_census_layered") is True, volume=vol)
         if said:
             line += "\n" + said
+    if s.get("no_cube_core"):
+        # LAD-cfd-tmp23: a hex core run that ended with no cubes says so, with why
+        line += f"\nNo cube core: {s['no_cube_core']}."
     return line
 
 
