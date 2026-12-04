@@ -422,6 +422,10 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
             if _shell.get("mesh_as") == "shell":
                 _std = await _meshing_standard_of(organization_id)
                 _shell = {**_shell, "elements": shell_elements.view(_shell, _msgs, standard=_std)}
+                # SHSTAGE-n (card size): a shell's card tells the shell plan's count (never the solid's) and what the shell
+                # does at the hot spots - counted again with a size the user typed
+                payload["fea"] = await asyncio.to_thread(shell_check.with_shell_card, payload["fea"], _shell,
+                                                         str(session_id))
             payload["fea"]["shell"] = _shell
         # ...and NO OPENINGS: a solid part for structural analysis has no inlet or outlet, so the
         # scout's flow openings (read before the purpose was known) are not served on its check

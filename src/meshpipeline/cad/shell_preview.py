@@ -28,6 +28,8 @@ logger = logging.getLogger(__name__)
 
 VERSION = 1
 OVERLAY_FILE = "overlay.json"
+#: SHSTAGE-n (card size): what the shell plan counts from (engines/gmsh/shell_adapter.plan_inputs), for the card's estimate
+PLAN_FILE = "plan_inputs.json"
 #: The drawing's chord, as a share of the part's diagonal: a picture's tessellation, not a mesh.
 CHORD_SHARE = 2e-3
 ANGLE_RAD = 0.35
@@ -194,6 +196,16 @@ def run(path: Path | str, out_dir: Path | str, *, mm_per_unit: float) -> dict:
         drawn["solid_at_mm"] = {}
     drawn["seconds"] = round(time.time() - started, 2)
     (out / OVERLAY_FILE).write_text(json.dumps(drawn))
+    if record.get("surface_faces"):
+        # SHSTAGE-n (card size): the shell plan's inputs, measured as the mesh measures them, so the card's element estimate is
+        # the shell plan's own count (never the solid's) - with nothing typed and again for a size typed later
+        try:
+            from meshpipeline.engines.gmsh.shell_adapter import plan_inputs
+
+            (out / PLAN_FILE).write_text(json.dumps(plan_inputs(out / ms.SURFACE_FILE, record,
+                                                                mm_per_unit=mm_per_unit), default=float))
+        except Exception as exc:  # noqa: BLE001 - no estimate: the card says the shell is sized when it runs
+            logger.warning("shell check: the shell plan was not counted (%s: %s)", type(exc).__name__, str(exc)[:200])
     return record
 
 
@@ -212,4 +224,4 @@ if __name__ == "__main__":
     raise SystemExit(main())
 
 
-__all__ = ["MAX_TRIANGLES", "OVERLAY_FILE", "VERSION", "face_names", "main", "overlay", "run", "solid_places"]
+__all__ = ["MAX_TRIANGLES", "OVERLAY_FILE", "PLAN_FILE", "VERSION", "face_names", "main", "overlay", "run", "solid_places"]

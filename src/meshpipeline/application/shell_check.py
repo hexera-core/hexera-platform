@@ -33,6 +33,10 @@ STATUS_FILE = "shell/status.json"
 RECORD_FILE = "shell/shell.json"
 SURFACE_FILE = "shell/midsurface.brep"
 OVERLAY_FILE = "shell/overlay.json"
+#: SHSTAGE-n (card size): what the shell plan counts from (cad/shell_preview.PLAN_FILE, written by the child), kept for a size
+#: typed later
+PLAN_FILE = "shell/plan_inputs.json"
+PLAN_INPUTS = "plan_inputs.json"
 #: Its states.
 MEASURING, READY, UNAVAILABLE = "measuring", "ready", "unavailable"
 #: SHSTAGE-2: the shell check's own time limit, seconds. The extraction takes up to about ten minutes on the
@@ -136,10 +140,15 @@ def run_shell_check(*, session_id: str, owner_id: str = "", interpretation: dict
             store.upload_file(local_path=out / "shell.json", object_key=key(session_id, RECORD_FILE))
             store.upload_file(local_path=out / "midsurface.brep", object_key=key(session_id, SURFACE_FILE))
             store.upload_file(local_path=out / "overlay.json", object_key=key(session_id, OVERLAY_FILE))
+            # SHSTAGE-n (card size): the shell plan's inputs, kept for a size typed later; its count with nothing typed in the
+            # summary the stage reads
+            inputs = _read_json_file(out / PLAN_INPUTS)
+            if inputs is not None:
+                store.upload_file(local_path=out / PLAN_INPUTS, object_key=key(session_id, PLAN_FILE))
         status = {"status": READY, "written_at": time.time(), "seconds": round(time.time() - started, 1),
                   # the unit it was read in (the naming's): a unit corrected later re-reads its lengths
                   "scale_to_m": float(mm_per_unit) / 1000.0, "mm_per_unit": float(mm_per_unit),
-                  "summary": summarise(record, drawn)}
+                  "summary": {**summarise(record, drawn), "plan": plan_count(inputs)}}
     except subprocess.TimeoutExpired:
         status = {"status": UNAVAILABLE, "reason": "it took longer than the time allowed",
                   "written_at": time.time(), "seconds": round(time.time() - started, 1)}
@@ -150,6 +159,40 @@ def run_shell_check(*, session_id: str, owner_id: str = "", interpretation: dict
     _store_json(key(session_id, STATUS_FILE), status)
     logger.info("shell check %s - session=%s in %.1fs", status["status"], session_id, time.time() - started)
     return {"status": status["status"]}
+
+
+def _read_json_file(path: Path) -> dict | None:
+    try:
+        got = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def plan_count(inputs: dict | None, requirements: dict | None = None, target: dict | None = None) -> dict | None:
+    """SHSTAGE-n (card size): the shell plan's element count on the kept inputs - the shell mesh's own planning function
+    (engines/gmsh/shell_adapter.planned_elements, the one the run's "about N elements planned" comes from); None when
+    there are none. Never raises."""
+    if not isinstance(inputs, dict):
+        return None
+    try:
+        from meshpipeline.engines.gmsh.shell_adapter import planned_elements
+
+        return planned_elements(inputs, requirements=requirements, target=target)
+    except Exception as exc:  # noqa: BLE001 - no estimate: the card says the shell is sized when it runs
+        logger.warning("shell check: the shell plan was not counted (%s: %s)", type(exc).__name__, str(exc)[:200])
+        return None
+
+
+def plan_inputs_of(session_id: str) -> dict | None:
+    """The shell plan's kept inputs (PLAN_FILE), or None. Never raises."""
+    from meshpipeline.contracts.object_storage import get_object_store
+
+    try:
+        got = json.loads(get_object_store().get_bytes(object_key=key(session_id, PLAN_FILE)))
+    except Exception:  # noqa: BLE001 - none kept
+        return None
+    return got if isinstance(got, dict) else None
 
 
 def _cad_of(stored: dict, interpretation: dict | None, work: Path) -> tuple[Path, float]:
@@ -427,12 +470,99 @@ def shell_view(status: dict | None, facts: dict | None, said: dict | None = None
     if settle_why:
         out["settle_why"] = settle_why
     if isinstance(summary, dict) and mesh_as == pm.MESH_SHELL:
+        out.update(plan=summary.get("plan"))
         out.update(share=summary.get("share"), t_min_mm=summary.get("t_min_mm"), t_max_mm=summary.get("t_max_mm"),
                    bodies=summary.get("bodies"), not_shelled=not_shelled(summary),
                    open_edges=int(summary.get("open_edges") or 0),
                    open_at_mm=list(summary.get("open_at_mm") or []), overlay=bool(summary.get("overlay")),
                    legend_mm=[summary.get("t_min_drawn_mm"), summary.get("t_max_drawn_mm")],
                    scale=_k((status or {}).get("scale_to_m"), (facts or {}).get("scale_to_m")))
+    return out
+
+
+# ------------------------------------------------------------------------------------- the card's mesh size (SHSTAGE-n (card size))
+
+#: SHSTAGE-n (card size): THE CARD'S "Mesh size" FOR A SHELL is the shell plan's own count (plan_count), never the solid mesh's
+#: (s06, 3 Dec: an L bracket asked as a shell read "about 132,103 elements" - the solid's - where the shell plan was
+#: 2,114 and the build 2,358). One plain line; while the mid-surface is still being made, that it is being counted.
+COUNTING_WORDS = "Counting the shell elements. You can go on."
+NOT_COUNTED_WORDS = "The shell is sized when it runs."
+#: ... and the hot spots' line says what the shell plan does with them: our rules refine round every hole edge and
+#: bend (SHMESH-3/4); a size the user typed is used everywhere instead (SHMESH-24: their size beats our minimums)
+SHELL_REFINE_WORDS = "holes and bends refined"
+TYPED_SIZE_WORDS = "your {size} size is used everywhere"
+TYPED_COUNT_WORDS = "sized to your element count"
+
+
+def typed_requirements(session_id: str) -> dict | None:
+    """The requirements the user has typed so far, as the run will read them: the latest kept reading of their notes
+    (application/part_matches - the notes read with the team's standard, NOTE-26's `fea_inputs`) through
+    engines/mesh_requirements.requirements_of. None when nothing is kept or nothing asked. Read only; never raises."""
+    try:
+        from meshpipeline.application import part_matches as PMX
+        from meshpipeline.engines import mesh_requirements as MR
+
+        got = PMX._read(session_id, PMX.MATCHES) or {}
+        if got.get("status") != "done":
+            got = got.get("previous") if isinstance(got.get("previous"), dict) else {}
+        asked = (got.get("fea_inputs") or {}).get("asked") if isinstance(got.get("fea_inputs"), dict) else None
+        return MR.requirements_of(asked) if isinstance(asked, dict) else None
+    except Exception as exc:  # noqa: BLE001 - nothing typed is read: the card shows the rules' count
+        logger.warning("shell check: the typed requirements were not read (%s)", type(exc).__name__)
+        return None
+
+
+def _sizes_typed(req: dict | None) -> bool:
+    s = (req or {}).get("sizes") or {}
+    return any(s.get(k) is not None for k in ("global_mm", "min_edge_mm", "max_edge_mm"))
+
+
+def card_plan(view: dict | None, typed: dict | None = None) -> dict | None:
+    """SHSTAGE-n (card size): the card's "Mesh size" for a part meshed as a shell (`view`: shell_view's), as the stage's plan
+    row reads it: the shell plan's count with nothing typed (the view's `plan`), or `typed` - plan_count with what the
+    user typed. None for a part not meshed as a shell. Pure."""
+    if not isinstance(view, dict) or view.get("mesh_as") != pm.MESH_SHELL:
+        return None
+    if view.get("state") == MEASURING:
+        return {"state": "sizing", "words": COUNTING_WORDS, "shell": True}
+    got = typed if isinstance(typed, dict) and typed.get("elements") else view.get("plan")
+    n = int((got or {}).get("elements") or 0)
+    if n <= 0:
+        return {"state": "not_sized", "words": NOT_COUNTED_WORDS, "shell": True}
+    words = f"About {n:,} elements"
+    if (got or {}).get("size_mm"):
+        words += f", at your {_mm(got['size_mm'])} size"
+    return {"state": "sized", "choice": False, "words": words + ".", "why": "", "options": [], "shell": True,
+            "elements": n}
+
+
+def refine_words(typed: dict | None) -> str:
+    """SHSTAGE-n (card size): what a shell mesh does at the hot spots, in a few words (see SHELL_REFINE_WORDS). Pure."""
+    if isinstance(typed, dict) and typed.get("size_mm"):
+        return TYPED_SIZE_WORDS.format(size=_mm(typed["size_mm"]))
+    if isinstance(typed, dict) and typed.get("user_size"):
+        return TYPED_COUNT_WORDS
+    return SHELL_REFINE_WORDS
+
+
+def with_shell_card(fea: dict | None, view: dict | None, session_id: str = "", *,
+                    requirements: dict | None = None) -> dict | None:
+    """SHSTAGE-n (card size): the FEA view of a part meshed as a shell, its card telling the shell's numbers: "Mesh size" the
+    shell plan's count (card_plan) - counted again with what the user typed (`requirements`, else the session's
+    typed_requirements) - and the hot spots' line what the shell does with them (refine_words). Anything else (a
+    solid, no view): `fea` as it is."""
+    if not isinstance(fea, dict) or not isinstance(view, dict) or view.get("mesh_as") != pm.MESH_SHELL:
+        return fea
+    req = requirements if requirements is not None else (typed_requirements(session_id) if session_id else None)
+    typed = None
+    if _sizes_typed(req) and view.get("state") == READY:
+        typed = plan_count(plan_inputs_of(session_id), requirements=req) if session_id else None
+    out = dict(fea)
+    plan = card_plan(view, typed)
+    if plan is not None:
+        out["plan"] = plan
+    if isinstance(out.get("measure"), dict):
+        out["measure"] = {**out["measure"], "refine_words": refine_words(typed)}
     return out
 
 
