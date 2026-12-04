@@ -2313,3 +2313,21 @@ Kept, with reasons:
 - Marks confirmed before marks carried their map's token are not shown again: such records exist only in this
   branch's personal environment (the branch never shipped).
 - The branch's size (the split, above).
+
+## 2026-12-05 - a forty-fourth review: two small ones fixed, four kept
+
+Live (the forty-second review, d0f5a5c1e, deploy 47267422938), heat-sink-19x19x5mm: the marks' contract as before
+(200, back with the tick; a face not on the model refused 409; the earlier marks kept); unticked run c0dd22a3 not
+asked, nothing removed; ticked run 48173d6c removed 24 fillets, built from the simplified part, no gaps.
+
+| # | defect | fix |
+|---|---|---|
+| 1 | small: confirmed marks whose map is no longer the one in force were hidden without a word - the box came back ticked, and Proceed then stored a tick that protects nothing | the offer says so (`simplify_marks_lost`) and the form shows a line: the faces marked before are not on the part as checked now, mark them again or the standard load is used |
+| 2 | small: a worker with the switch off still read the face map to place the noted faces, for an attempt that declines as `off` | placed only where the worker can simplify |
+
+Kept, with reasons:
+- The deploy guard (cad_simplify with app needs fleet): the owner's answer in the sixteenth review.
+- A chat card (no part to click) shows restored marks it cannot redo: removing them is the way to confirm without them,
+  as the refusal's words say ("or confirm without marks").
+- The screen margin (0.5 shipped, 0.8 approved): the owner's call, recorded.
+- The branch's size (the split, above).

@@ -73,13 +73,16 @@ def test_with_both_roles_marked_the_declaration_never_names_the_standard_load():
 def test_the_box_is_offered_only_on_the_fea_stage_with_the_deployment_switch_on(monkeypatch):
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
     assert route.simplify_offer(fea_check.STAGE_FEA, {}) == {"simplify_available": True, "simplify": False,
-                                                             "simplify_budget_pct": 0.1, "simplify_marks": {"held": [], "loaded": []}}
+                                                             "simplify_budget_pct": 0.1, "simplify_marks": {"held": [], "loaded": []},
+                                                "simplify_marks_lost": False}
     assert route.simplify_offer(fea_check.STAGE_FEA, {"simplify": True}) == {"simplify_available": True,
                                                                              "simplify": True,
-                                                                             "simplify_budget_pct": 0.1, "simplify_marks": {"held": [], "loaded": []}}
+                                                                             "simplify_budget_pct": 0.1, "simplify_marks": {"held": [], "loaded": []},
+                                                "simplify_marks_lost": False}
     assert route.simplify_offer("cfd", {})["simplify_available"] is False
     assert route.simplify_offer(None, None) == {"simplify_available": False, "simplify": False,
-                                                "simplify_budget_pct": 0.1, "simplify_marks": {"held": [], "loaded": []}}
+                                                "simplify_budget_pct": 0.1, "simplify_marks": {"held": [], "loaded": []},
+                                                "simplify_marks_lost": False}
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", False)
     assert route.simplify_offer(fea_check.STAGE_FEA, {"simplify": True})["simplify_available"] is False
 
@@ -309,6 +312,10 @@ def test_the_offer_shows_the_confirmed_marks_with_the_confirmed_tick(monkeypatch
     assert route.simplify_offer(fea_check.STAGE_FEA, confirmed, has_faces=False)["simplify_marks"] == {
         "held": [], "loaded": []}
     assert route.simplify_offer(fea_check.STAGE_FEA, confirmed, has_faces=False)["simplify"] is True
+    # ...and the form is told, so the tick is never left protecting nothing without a word
+    assert route.simplify_offer(fea_check.STAGE_FEA, confirmed, has_faces=False)["simplify_marks_lost"] is True
+    assert route.simplify_offer(fea_check.STAGE_FEA, confirmed)["simplify_marks_lost"] is False
+    assert route.simplify_offer(fea_check.STAGE_FEA, {"simplify": True}, has_faces=False)["simplify_marks_lost"] is False
 
 
 def test_the_check_shows_marks_again_only_on_the_map_they_were_made_on(monkeypatch):

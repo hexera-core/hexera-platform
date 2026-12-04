@@ -38,6 +38,9 @@ export const MARK_WORDS = {
   loaded: "Mark where it's loaded",
   marking: "Click faces on the part. Click a face again to unmark it.",
   done: "Done marking",
+  // the confirmed marks are not shown again: the part was checked again since, and its faces may be numbered anew
+  lost: "The faces you marked before are not on the part as checked now. Mark them again, or the check uses the "
+    + "standard load and keeps nothing in particular.",
 };
 const ROLE_BOX = { held: "simp-held", loaded: "simp-loaded" };
 
@@ -66,6 +69,7 @@ export function simplifyChoiceHtml(p) {
           <button type="button" class="v-btn v-quiet sc-mark" data-role="${r}" aria-pressed="false">${esc(MARK_WORDS[r])}</button>
           <div class="sc-row" data-role="${r}"></div></div>`).join("")}
         <p class="rc-opt-h sc-hint" aria-live="polite"></p>
+        ${(p || {}).simplify_marks_lost ? `<p class="rc-opt-h sc-lost">${esc(MARK_WORDS.lost)}</p>` : ""}
       </div>
       <p class="rc-opt-h sc-asis" hidden>${esc(SIMPLIFY_WORDS.asUploaded)}</p>
     </fieldset>`;

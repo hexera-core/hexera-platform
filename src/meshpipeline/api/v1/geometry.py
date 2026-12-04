@@ -633,7 +633,10 @@ def simplify_offer(route, confirmed: dict, *, has_faces: bool = True) -> dict:
             "simplify_budget_pct": simplify_budget_pct(),
             # THE MARKS CONFIRMED with the tick, shown again with it: a form drawn again (a reload, a change of unit)
             # and confirmed again would otherwise store none, and the run fall back to the standard load
-            "simplify_marks": _confirmed_marks(confirmed) if on and has_faces else {"held": [], "loaded": []}}
+            "simplify_marks": _confirmed_marks(confirmed) if on and has_faces else {"held": [], "loaded": []},
+            # ...and when marks were confirmed but are not shown (their map is no longer the one in force), the form
+            # says so: the tick alone would otherwise protect nothing, without a word
+            "simplify_marks_lost": bool(on and not has_faces and any(_confirmed_marks(confirmed).values()))}
 
 
 def _confirmed_marks(confirmed: dict) -> dict:

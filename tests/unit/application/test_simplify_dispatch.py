@@ -149,7 +149,8 @@ def test_the_noted_faces_are_added_after_every_gate_and_only_to_a_tick():
     body = inspect.getsource(pr)
     gate = body.index('if initial_state["simplify_requested"] and not fea_review.is_fea(req.purpose):')
     added = body.index("_with_noted_faces, dict(initial_state", gate)
-    assert 'if initial_state["simplify_requested"]:' in body[gate + 100:added]
+    # ...and only where the worker can simplify: one with the switch off declines the attempt as `off`
+    assert 'if initial_state["simplify_requested"] and _simplify_on():' in body[gate + 100:added]
 
 
 def test_the_terminal_record_says_whether_the_run_delivered():

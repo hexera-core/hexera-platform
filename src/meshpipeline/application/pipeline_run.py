@@ -993,7 +993,8 @@ async def _run_async(req: JobRequest) -> dict:
         # hole of the fluid's geometry on the strength of it
         if initial_state["simplify_requested"] and not fea_review.is_fea(req.purpose):
             initial_state["simplify_requested"], initial_state["simplify_faces"] = False, {}
-        if initial_state["simplify_requested"]:
+        if initial_state["simplify_requested"] and _simplify_on():
+            # (a worker with the switch off declines the attempt as `off`: nothing to place the noted faces for)
             initial_state["simplify_faces"] = await asyncio.to_thread(
                 _with_noted_faces, dict(initial_state["simplify_faces"] or {}), req.user_notes, str(session_id or ""))
 

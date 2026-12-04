@@ -58,7 +58,7 @@ _REPAIR_CHOICE_DEFAULT = {"repair_goal": "meshing", "repair_goal_source": "defau
                           "repair_auto_accept": False, "repair_auto_accept_allowed": False,
                           # ...and CAD simplification's box: not offered off the FEA stage
                           "simplify_available": False, "simplify": False, "simplify_budget_pct": 0.1,
-                          "simplify_marks": {"held": [], "loaded": []}}
+                          "simplify_marks": {"held": [], "loaded": []}, "simplify_marks_lost": False}
 
 def _key(name: str) -> str:
     return f"sessions/{SID}/geometry_check/{name}"
