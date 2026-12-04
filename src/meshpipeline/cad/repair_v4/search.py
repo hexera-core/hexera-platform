@@ -620,6 +620,9 @@ DET_UNREACHABLE_OPS: dict[str, str] = {
         "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
         "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
         "they were baselined on"),
+    "resurface_region": (
+        "it is a CRS v5 class-menu op (PROTOTYPE 2026-11-30, in no menu yet): the v5 tournament aims it with "
+        "parameters computed from a measured defect cause, and v4's deterministic sweep never proposes it"),
     "drop_sheet": (
         "it is a CRS v5 class-menu op: the v5 tournament aims it with parameters computed from a measured "
         "defect cause, and v4's deterministic sweep never proposes it, so the v4 search arms keep the surface "
@@ -1513,6 +1516,7 @@ _OP_FAMILY: dict[str, str] = {
     "split_by_proximity": "near_faces", "split_aligned": "near_faces", "split_angle": "face_split", "split_closed": "face_split",
     "split_continuity": "face_split", "rebuild_face": "face_rebuild", "fix_poles": "face_rebuild",
     "reapproximate": "surface_refit", "to_canonical": "surface_refit", "refit_cluster": "surface_refit",
+    "resurface_region": "surface_refit",  # PROTOTYPE 2026-11-30, in no menu yet
     "rebuild_edge_as_intersection": "edge", "remove_small": "small", "unify_same_domain": "small",
     "defeature": "remove", "remove_duplicate_faces": "remove", "imprint_crossing": "edge",
     "sew": "shell", "make_volume": "shell", "orient_and_close": "shell", "fill_loop": "shell",
