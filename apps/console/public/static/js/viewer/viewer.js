@@ -353,6 +353,13 @@ function initViewer(job,surf,uiCfg){
       const rest=vis.filter(o=>o!==e);
       return rest.length>0&&Math.hypot(...x)>=3*span(union(rest));});
     const keep=vis.filter(e=>!flatBig.includes(e));
+    /* AIR-tmp6: A FLOW AROUND A BODY opens on the body. Its walls are framed when the other shown patches (an inlet,
+       an outlet, the sides of the box) reach three times past them; "Fit all" still takes in the box. Read from the
+       patches' declared types, never their names. */
+    const typeOf={};(surf.patches||[]).forEach(p=>{typeOf[p.name]=String(p.type||'').toLowerCase();});
+    const walls=keep.filter(e=>typeOf[e.patch]==='wall');
+    const around=vis.filter(e=>typeOf[e.patch]&&typeOf[e.patch]!=='wall');
+    if(walls.length&&around.length&&span(union(vis))>=3*span(union(walls)))return union(walls);
     return flatBig.length&&keep.length?union(keep):null;}
   const fitAllBtn=document.getElementById('v-fitall-'+job);
   // the distance the last fit stood at (the zoom-out stop never holds the camera inside it), and

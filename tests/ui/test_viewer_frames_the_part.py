@@ -117,6 +117,32 @@ def test_the_whole_part_is_on_screen_in_a_tall_canvas(live):
     assert_clean(live, "a part framed in a tall canvas")
 
 
+def _boxed() -> dict:
+    """AIR-tmp6: the body's walls inside a far-field box whose six faces are inlet, outlet and side patches (not walls),
+    the box 40 times the body across - the dpw wing run opened on the box."""
+    p = _payload(ground=False)
+    lo, hi = -40.0, 40.0
+    faces = {"inlet": [(lo, lo, lo), (lo, hi, lo), (lo, hi, hi), (lo, lo, hi)],
+             "outlet": [(hi, lo, lo), (hi, hi, lo), (hi, hi, hi), (hi, lo, hi)],
+             "sides": [(lo, lo, lo), (hi, lo, lo), (hi, lo, hi), (lo, lo, hi)],
+             "top": [(lo, lo, hi), (hi, lo, hi), (hi, hi, hi), (lo, hi, hi)]}
+    for name, pts in faces.items():
+        q = _patch(name, pts, [(0, 1, 2, 3)])
+        q["type"] = "patch"
+        p["patches"].append(q)
+    return p
+
+
+def test_a_body_in_a_far_field_box_opens_on_the_body_and_fit_all_takes_in_the_box(live):
+    _open(live, _boxed())
+    cam = _camera(live)
+    assert 0 <= cam["focal"][0] <= 3 and 0 <= cam["focal"][1] <= 1, cam
+    assert cam["fitAll"] and _on_screen(cam), cam
+    live.evaluate(f"document.getElementById('v-fitall-{JOB}').click()")
+    assert _camera(live)["dist"] > 5 * cam["dist"]
+    assert_clean(live, "a body in a far-field box")
+
+
 def test_a_mesh_with_no_ground_has_no_fit_all(live):
     _open(live, _payload(ground=False))
     assert not _camera(live)["fitAll"]
