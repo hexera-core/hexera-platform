@@ -2878,3 +2878,19 @@ map, gone 409. Ticked under the standard load: 24 fillets, 0.003%, the check 35.
 
 Kept, with reasons:
 - The branch's size (the split, above).
+
+## 2026-12-06 - a seventy-eighth review: one shared output name fixed, one lost restore fixed, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a timed-out simplification's thread is abandoned, not stopped, and it kept writing `<stem>-simplified.step`: a later attempt in the same workspace (a redelivery, a retry) writes, hashes and promotes that same name, so the old thread finishing could change the bytes under the promoted identity | each attempt writes a name of its own (`<stem>-simplified.<12 hex>.step`) and moves it to `<stem>-simplified.step` only once it is awaited back - an abandoned thread never reaches the shared name; a refused or failed attempt deletes its own (a timed-out one cannot: its thread may still be writing). Tests: written under its own name and moved whole; two attempts never share one; a refusal leaves none behind |
+| 2 | (nit) bindStage spent the restored marks whichever part's stage it bound: another part's stage bound first dropped them, and the form's marks were never lit (or were cleared when their own stage bound) | only this session's restored marks are spent; another part's stay waiting for their own scene. UI test: marks restored before any stage, another part's stage bound first, then their own - kept and asked for by id (fails on the old line) |
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item (pre-existing, shared with repair).
+- That a store failure reading the notes' faces refuses even when no note picked a face: it cannot - noted_faces
+  returns before any read when none was picked, so no retry and no refusal. A resumed run keeps its checkpoint's
+  faces, the decision made when the run first started, by design.
+- That picking while marking does not wait for the stage to settle: dismissed before (marking exists only before the
+  stage settles).
+- The branch's size (the split, above).

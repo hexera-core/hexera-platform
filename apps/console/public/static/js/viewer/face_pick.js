@@ -69,7 +69,9 @@ export function bindStage(sessionId, box, skin) {
     }
   }
   stage = { sessionId, box, skin: skin || null };
-  restored = null;
+  // only this session's restored marks are spent here: another part's stage bound first leaves them waiting for
+  // their own part's scene, never dropped unlit
+  if (mine) restored = null;
   if (mine) for (const [key, m] of mine) if (lit.has(key)) lightById(key, sessionId, m.id, m.map);
 }
 

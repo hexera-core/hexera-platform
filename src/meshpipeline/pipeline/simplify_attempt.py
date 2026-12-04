@@ -149,8 +149,14 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     candidates = (report.get("report") or {}).get("candidates") or []
     feature_ids = [str(c.get("id")) for c in candidates if isinstance(c, dict) and c.get("removable")]
     engine = str(state.get("engine", "") or "")
-    # beside the geometry it replaces, in the job's own workspace, so it survives for the builder
+    # beside the geometry it replaces, in the job's own workspace, so it survives for the builder. WRITTEN UNDER A NAME
+    # OF THIS ATTEMPT'S OWN and moved into place only once it is awaited back: a timed-out attempt's thread is
+    # abandoned, not stopped, and one still writing the shared name could change the bytes a later attempt in this
+    # workspace (a redelivery, a retry) has hashed and promoted
+    import uuid
+
     destination = source.with_name(f"{source.stem}-simplified{source.suffix}")
+    scratch = source.with_name(f"{source.stem}-simplified.{uuid.uuid4().hex[:12]}{source.suffix}")
 
     import time
 
@@ -167,9 +173,10 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         # solves are seconds to minutes with no await points. The thread is abandoned on expiry
         # (the kernel has no interruption point); the solver children carry the same deadline.
         simplified_report = await asyncio.wait_for(
-            asyncio.to_thread(simplify_step_file, source, destination, feature_ids=feature_ids,
+            asyncio.to_thread(simplify_step_file, source, scratch, feature_ids=feature_ids,
                               picks=dict(state.get("simplify_faces") or {}) or None),
             timeout=scfg.CAD_SIMPLIFY_TIMEOUT_S)
+        scratch.replace(destination)                     # this attempt's own bytes, whole, under the shared name
     except TimeoutError:
         logger.warning("node_simplify_attempt: the simplification exceeded %.1fs - continuing on "
                        "the geometry it had - job_id=%s", scfg.CAD_SIMPLIFY_TIMEOUT_S, job_id)
@@ -181,10 +188,12 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         return _declined(f"the simplification exceeded {scfg.CAD_SIMPLIFY_TIMEOUT_S:.0f}s",
                          outcome="timeout", status="inconclusive")
     except SimplifyUnavailable as exc:
+        scratch.unlink(missing_ok=True)       # (not on a timeout: the abandoned thread may still be writing it)
         # OUR limitation, never a verdict on the file.
         return _declined(f"the simplification could not run here: {exc}", outcome="unavailable",
                          status="inconclusive")
     except SimplifyRefused as exc:
+        scratch.unlink(missing_ok=True)
         logger.info("node_simplify_attempt: simplification refused (%s) - continuing on the "
                     "geometry it had - job_id=%s", exc, job_id)
         # A DECLINE IS STILL A TRAINING ROW: every feature's estimate and verdict travels in it.
@@ -195,6 +204,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         return _declined(f"the simplification was refused: {exc}", outcome="refused",
                          status="refused", detail={"measurements": exc.measurements})
     except Exception as exc:  # noqa: BLE001 - a simplification that breaks is never the file's fault
+        scratch.unlink(missing_ok=True)
         logger.warning("node_simplify_attempt: the simplification failed (%s) - continuing on the "
                        "geometry it had - job_id=%s", type(exc).__name__, job_id)
         return _declined(f"the simplification failed: {type(exc).__name__}", outcome="failed",

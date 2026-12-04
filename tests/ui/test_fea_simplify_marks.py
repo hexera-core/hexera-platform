@@ -195,6 +195,25 @@ def test_a_confirmed_mark_drawn_again_is_lit_on_the_part_and_dropped_with_its_ch
     assert_clean(live, "a confirmed mark lit again")
 
 
+def test_restored_marks_wait_for_their_own_part_when_another_parts_stage_binds_first(live):
+    # the form brought this part's confirmed marks back before any stage was up; another part's stage bound first must
+    # leave them waiting - not spend them, so that this part's own stage then cleared them as another part's
+    sid = "simpmarkswait"
+    _open(live, sid, simplify=True)
+    asked = live.evaluate("""(async () => {
+      const fp = await import('/static/js/viewer/face_pick.js');
+      fp.resetFacePick();
+      window.__byid = [];
+      fp.restoreMark('simp-held', {id: 'Face_12', label: 'Face 12', map: 'm1'}, '__S__');
+      const box = document.getElementById('stage');
+      fp.bindStage('anotherpart', box, null);
+      fp.bindStage('__S__', box, null);
+      await new Promise((r) => setTimeout(r, 300));
+      return {chips: window.__chips.items('simp-held').map((i) => i.value.id), byid: window.__byid};
+    })()""".replace("__S__", sid))
+    assert asked == {"chips": ["Face_12"], "byid": ["Face_12"]}
+
+
 def test_a_confirmed_mark_from_another_map_is_never_lit_on_this_one(live):
     # a check run since may number the faces anew: the server's Face_12 on its map now (m1) can be another face, so a
     # mark made on t9 keeps its chip (the confirmation refuses it, in its own words) but is never lit on the part
