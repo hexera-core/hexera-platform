@@ -246,7 +246,6 @@ def _plan_lines(cid: str, mesh_as: str, mode: str = "typed") -> list[str]:
 
 @pytest.mark.parametrize("mode", ["typed", "saved"])
 @pytest.mark.parametrize("cid,mesh_as,why", [
-    ("solid.linear", "solid", "linear ones are not offered yet"),
     ("solid.skew", "solid", "not a measure of tetrahedra"),
     ("shell.thickness", "shell", "measured from your CAD"),
 ])
@@ -262,6 +261,73 @@ def test_never_built_here_is_said_before_meshing(cid, mesh_as, why, mode):
 def test_built_here_is_said_as_applied(cid, mesh_as):
     lines = _plan_lines(cid, mesh_as)
     assert lines and all(ln.startswith("From your notes: ") for ln in lines), lines
+
+
+def _asked(cid: str, mode: str, mesh_as: str = "solid") -> dict | None:
+    """The requirement set a run applies for one row, typed in the notes or saved as the team's setting."""
+    case = T.BY_ID[cid]
+    if mode == "typed":
+        req, _d, _n = MR.check(case.arguments(), _notes(case.words), T.READER_ROUTE.get(case.route, "fea"))
+        return MR.requirements_of(MR.section("used", requirements=req))
+    s = MS.checked(case.arguments(), case.words, route="fea", key="k", source="model")
+    return MR.requirements_of(MS.merge(s, MR.section("none"), route="fea", here=mesh_as))
+
+
+@pytest.mark.parametrize("mode", ["typed", "saved"])
+@pytest.mark.parametrize("cid", ["solid.linear", "solid.combo"])
+def test_linear_tets_are_built_and_said_as_applied(cid, mode):
+    """FEAW-new1: linear typed or saved on a solid sets the plan's order to 1, and is said as applied."""
+    from meshpipeline.engines import fea_plan as P
+    if mode == "saved" and not T.BY_ID[cid].saved:
+        pytest.skip("a typed-only row")
+    plan = P.with_order({"element": {"family": "tetrahedra", "order": 2, "solid_only": True}}, _asked(cid, mode))
+    assert plan["element"]["order"] == 1, plan
+    lines = _plan_lines(cid, "solid", mode)
+    assert lines and not any(ln.startswith(MR.NOT_HERE_LEAD) for ln in lines), lines
+
+
+@pytest.mark.parametrize("mode", ["typed", "saved"])
+def test_the_run_restates_its_plan_with_the_order_asked(mode):
+    """The driver's one seam every pass goes through (fea_driver._restate) sets the order from the run's reading."""
+    from meshpipeline.engines import fea_driver as FD
+    case = T.BY_ID["solid.linear"]
+    if mode == "typed":
+        req, dropped, na = MR.check(case.arguments(), _notes(case.words), "fea")
+        read = MR.section("used", requirements=req, dropped=dropped, not_applied=na)
+    else:
+        s = MS.checked(case.arguments(), case.words, route="fea", key="k", source="model")
+        read = MS.merge(s, MR.section("none"), route="fea", here="solid")
+
+    def plan(**extra) -> dict:
+        return {"zones": [], "estimate": {"elements": 1000}, "base_size_m": 0.01, "limit": {"elements": 10 ** 7},
+                "growth": 1.3,
+                "element": {"family": "tetrahedra", "order": 2, "solid_only": True}, **extra}
+    got = FD._restate({}, plan(requirements=read))
+    assert got["element"]["order"] == 1 and any(w.startswith("4-node tetrahedra (linear)") for w in got["words"])
+    assert FD._restate({}, plan())["element"]["order"] == 2
+
+
+@pytest.mark.parametrize("cid", ["solid.quadratic", "solid.global", "std.solid"])
+def test_no_linear_ask_keeps_the_plan_quadratic(cid):
+    from meshpipeline.engines import fea_plan as P
+    plan = {"element": {"family": "tetrahedra", "order": 2, "solid_only": True}}
+    before = json.dumps(plan, sort_keys=True)
+    for mode in ("typed", "saved"):
+        assert json.dumps(P.with_order(plan, _asked(cid, mode)), sort_keys=True) == before
+    assert P.with_order(plan, None) is plan
+
+
+def test_linear_row_on_the_delivered_mesh():
+    """FEAW-new1: met only when every delivered element has 4 nodes; named, and warned once."""
+    from meshpipeline.engines import fea_requirements as FR
+    from meshpipeline.engines.gmsh.abaqus_deck import SolidMesh
+    req = _asked("solid.linear", "typed")
+    xyz = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=float) * 1e-3
+    mesh = SolidMesh(np.arange(1, 5), xyz, np.array([[1, 2, 3, 4]]), np.ones(1))
+    row = FR.report(mesh, req, order=1)["rows"][0]
+    assert row["met"] is True and "4-node tets (C3D4, CTETRA, SOLID285)" in row["delivered"]
+    assert row["delivered"].endswith(FR.LINEAR_WARNING)
+    assert MR.line(row).startswith("Linear elements: met - 4-node tets (C3D4"), MR.line(row)
 
 
 def test_design_row_says_whose_once(tmp_path):

@@ -1940,6 +1940,10 @@ def _requirements_of(plan: dict) -> dict | None:
 
 def _restate(record: dict, plan: dict) -> dict:
     """The plan's words and decisions again, now that it says what was coarsened."""
+    if plan.get("requirements"):
+        # FEAW-new1: linear elements typed or saved - the solid is built of 4-node tetrahedra (every pass restates)
+        from meshpipeline.engines import mesh_requirements as MR
+        plan = P.with_order(plan, MR.requirements_of(plan["requirements"]))
     plan["words"] = P.words(record, plan)
     note = suspect_note(record)
     if note:

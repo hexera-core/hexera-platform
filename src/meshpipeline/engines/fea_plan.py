@@ -769,6 +769,26 @@ def micro_rounds(record: Mapping) -> list[dict]:
     return out
 
 
+def linear(plan: Mapping) -> bool:
+    """FEAW-new1: whether this plan builds 4-node (linear) tetrahedra - only when the user asked for them."""
+    return int((plan.get("element") or {}).get("order") or 2) == 1
+
+
+def asked_order(req: Mapping | None) -> int | None:
+    """FEAW-new1: the element order the user's requirements (typed or saved, engines/mesh_requirements) ask of a
+    solid: 1 for linear elements, None otherwise (quadratic asked, or nothing: the plan's own order 2 stands)."""
+    return 1 if ((req or {}).get("kind") or {}).get("order") == "linear" else None
+
+
+def with_order(plan: dict, req: Mapping | None) -> dict:
+    """FEAW-new1: the plan set to the element order the user asked (`asked_order`); unchanged, the very same dict,
+    when they asked none - so a plan with nothing asked stays byte-identical."""
+    order = asked_order(req)
+    if order is not None:
+        plan["element"] = {**(plan.get("element") or {}), "order": order}
+    return plan
+
+
 def limit_named(estimate: int, limit: int, coarsened: bool = False) -> bool:
     """NOTE-new3: whether the plan's lines name the element limit - only when it shaped the plan (coarsened to fit)
     or the plan is within LIMIT_NAMED_WITHIN of it."""
@@ -791,7 +811,8 @@ def words(record: Mapping, plan: Mapping) -> list[str]:
     else:
         first = (f"The mesh the rules recommend: the base element size is {plan['base_size_m'] * 1e3:.3g} mm (a tenth "
                  "of the part), and every rule below makes it finer where it asks to.")
-    out = [first, "Quadratic tetrahedra (10-node), a solid mesh; every CAD face is a named group."]
+    out = [first, ("4-node tetrahedra (linear), as you asked, a solid mesh; every CAD face is a named group."
+                   if linear(plan) else "Quadratic tetrahedra (10-node), a solid mesh; every CAD face is a named group.")]
     out.extend(target_words(plan))
     out.extend(user_words(plan))
     out.extend(assembly_words(plan.get("assembly") or {}))
@@ -1263,6 +1284,10 @@ def decisions(record: Mapping, plan: Mapping) -> list[dict]:
     zs = plan["zones"]
     limit = int((plan.get("limit") or {}).get("elements") or ELEMENT_LIMIT)
     out = [
+        # FEAW-new1: 4-node tetrahedra when the user asked for linear elements
+        {"stage": "fea_plan", "decided": "element", "value": "linear tetrahedra, solid", "rule": "FEAW-new1",
+         "inputs": {"solid_only": True, "order": 1}, "words": "4-node tetrahedra, as you asked."}
+        if linear(plan) else
         {"stage": "fea_plan", "decided": "element", "value": "quadratic tetrahedra, solid", "rule": "PLAN-fea-1",
          "inputs": {"solid_only": True}, "words": "Version 1 meshes the solid with 10-node tetrahedra."},
         {"stage": "fea_plan", "decided": "base size", "value": plan["base_size_m"], "rule": "PLAN-fea-14",
@@ -1321,8 +1346,10 @@ def decisions(record: Mapping, plan: Mapping) -> list[dict]:
         out.append({"stage": "fea_plan", "decided": "slow to mesh", "value": slow["ratio"], "rule": "PLAN-fea-26",
                     "inputs": {**slow, "warn_ratio": SLOW_RATIO},
                     "words": f"Sizes {slow['ratio']:,.0f} to 1 apart: the run may be slow."})
-    out.append({"stage": "fea_plan", "decided": "curving", "value": "never worse than straight", "rule": "PLAN-fea-11",
-                "inputs": {}, "words": "An element curving would leave worse than straight keeps straight sides."})
+    if not linear(plan):                    # FEAW-new1: 4-node elements are never curved
+        out.append({"stage": "fea_plan", "decided": "curving", "value": "never worse than straight",
+                    "rule": "PLAN-fea-11", "inputs": {},
+                    "words": "An element curving would leave worse than straight keeps straight sides."})
     out.append({"stage": "fea_plan", "decided": "growth", "value": plan["growth"], "rule": "PLAN-fea-6", "inputs": {},
                 "words": f"Element sizes grow by at most {plan.get('growth', GROWTH)} away from every zone."})
     coarse = plan.get("coarsened") or {}
