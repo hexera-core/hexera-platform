@@ -315,6 +315,12 @@ def measurements_from(manifest: Mapping | None, state: Mapping | None) -> dict:
         if acc:
             out["fea_faces_complete"] = acc.get("complete") is True
             out["fea_faces_words"] = fea_review.faces_words(acc)
+    # NOTE-xx: THE TYPED ASKS' OUTCOMES (the route's asked-against-built report in quality.json), so the review's
+    # line never says the brief passes over asks that were not met (3 Dec: "it passes" beside "0 met")
+    rows = [r for r in (_mapping(q.get("requirements")).get("rows") or []) if isinstance(r, Mapping)]
+    if rows:
+        out["asks_total"] = len(rows)
+        out["asks_missed"] = sum(1 for r in rows if r.get("met") is False)
     # VER-21: the CAD check's verdict on following the body (VER-20), the measure a shape claim is held to
     fid = _mapping(_mapping(q.get("cad_fidelity")).get("verdicts")).get("follows_body")
     if fid:

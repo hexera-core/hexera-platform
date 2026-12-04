@@ -1,0 +1,88 @@
+# Responsibility: Verify NOTE-xx's words from the 3 Dec console walks: every typed ask is told as it stands - the plan
+#       step says the plan as it would be handed to the mesher (element, sizes, the size at the edges) and, before
+#       Proceed, what it cannot hold; the result names what was not applied, says "nothing changed" (one size) where a
+#       place was already finer, quotes the user's own sizes, gives the base size's real reason, and the review line
+#       never says the brief passes over asks that were not met.
+# Boundaries: pure over data (plans, readings and reports as dicts); no model, no mesher.
+from __future__ import annotations
+
+from meshpipeline.agents.intake import plan_talk as PT
+from meshpipeline.agents.reviewer.review_policy import measurements_from
+from meshpipeline.application import plan_cost as PC
+from meshpipeline.contracts import narration as N
+from meshpipeline.engines import fea_plan as P
+from meshpipeline.engines import fea_requirements as FR
+from meshpipeline.engines import mesh_requirements as MR
+
+
+def _plan(**kw):
+    zones = [{"id": "W1", "kind": "wall", "size_m": 0.00125, "faces": ["Face_1"]},
+             {"id": "E1", "kind": "edge", "size_m": 0.0004, "faces": ["Face_1", "Face_2"], "relative": True}]
+    return {"zones": zones, "base_size_m": 0.018, "element": {"order": 2}, "estimate": {"elements": 213_000}, **kw}
+
+
+def test_the_plan_step_says_the_plan_as_handed_to_the_mesher():
+    f = PC.plan_facts(_plan())
+    assert f["element"] == "10-node (quadratic) tetrahedra" and f["base_mm"] == 18.0 and f["finest_mm"] == 1.25
+    assert f["edges_mm"] == [0.4, 0.4] and f["from_you"] == ["edges"] and f["elements"] == 213_000
+    line = PT.plan_facts_line(f)
+    assert line.startswith("That is 10-node (quadratic) tetrahedra, about 18 mm across the part")
+    assert "down to 1.25 mm at the walls" in line and "0.4 mm at the edges" in line
+
+
+def test_what_the_plan_cannot_hold_is_said_before_proceed_never_kept_in_mind():
+    """A shell run, 3 Dec: "5 mm quads, two rows of elements around every hole" was answered "I'll keep ... two rows
+    around every hole in mind", then "Not applied: ... no mesh setting of ours matches it yet" in the run box."""
+    asked = MR.section("used", requirements=MR.empty(), not_applied=["two rows of elements around every hole"])
+    f = PC.plan_facts(_plan(), asked)
+    line = PT.plan_facts_line(f)
+    assert "I can't set “two rows of elements around every hole” yet: no mesh setting of ours matches it." in line
+    cost = {"before": {"elements": 213_000}, "after": {"elements": 213_000, "plan": f}}
+    # said even when the checklist took no row from the message
+    assert PT.cost_mine({"cost": cost}, []) == cost
+    assert "in mind" not in PT.cost_line(cost)
+
+
+def test_another_element_than_asked_is_said_not_applied():
+    """3 Dec: "2 mm elements, linear tets" was "kept in mind", then built quadratic and told "linear elements" as from
+    the notes."""
+    req = {**MR.empty(), "rows": [{"id": "k1", "field": "linear", "asked": "linear elements", "from": "notes"}]}
+    f = PC.plan_facts(_plan(), MR.section("used", requirements=req))
+    assert f["element_asked"] == "linear" and "element" not in f["from_you"]
+    assert ("You asked for linear elements; the plan has 10-node (quadratic) tetrahedra, so that is not applied."
+            in PT.plan_facts_line(f))
+    assert "element" in PC.plan_facts(_plan(element={"order": 1}), MR.section("used", requirements=req))["from_you"]
+
+
+def test_the_result_names_what_was_not_applied():
+    said = MR.summary(None, kind="shell", not_applied=[
+        'Not applied: "two rows of elements around every hole" - no mesh setting of ours matches it yet.'])
+    assert said == ('1 thing your notes say about the mesh could not be applied: "two rows of elements around every '
+                    'hole" - no mesh setting of ours matches it yet.')
+    assert "listed with the result" not in said
+
+
+def test_the_users_own_sizes_are_quoted_never_the_band():
+    """3 Dec: "2 mm elements, nothing bigger than 3 mm" was told back as "You asked for 1-3 mm elements"."""
+    req = {"sizes": {"global_mm": 2.0, "max_edge_mm": 3.0}, "rows": []}
+    got = FR.whole_sizes(None, req, ["Part_1"], base_m=0.018)["Part_1"]
+    assert got["asked"] == "2 mm elements and a longest edge of 3 mm"
+
+
+def test_the_base_size_row_gives_its_real_reason():
+    """3 Dec: "Base size 7.62 mm: a tenth of the part" where the user's "finer" had halved it."""
+    assert P._base_why(_plan()) == "a tenth of the part"
+    assert P._base_why(_plan(target={"asked": 500_000}, scale=0.45)) == "sized to the element count you asked for"
+    assert P._base_why(_plan(user_sizes={"Part_1": {"min_m": 0.001, "max_m": 0.003}})) == "from the sizes you asked for"
+
+
+def test_the_review_never_says_the_brief_passes_over_missed_asks():
+    """3 Dec: "The review checked the mesh against your brief, and it passes." beside "Of the 2 things you asked for:
+    0 met"."""
+    q = {"requirements": {"rows": [{"id": "r1", "met": False}, {"id": "r2", "met": None}, {"id": "r3", "met": True}]}}
+    m = measurements_from({"quality": q}, {})
+    assert m["asks_total"] == 3 and m["asks_missed"] == 1
+    line = N.review_line(passed=True, asks_missed=m["asks_missed"], asks_total=m["asks_total"])
+    assert line == "The review found the mesh sound, but 1 of the 3 things you asked for was not met; the result says which."
+    assert "passes" not in line
+    assert N.review_line(passed=True) == "The review checked the mesh against your brief, and it passes."
