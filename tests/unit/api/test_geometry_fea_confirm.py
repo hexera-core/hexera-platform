@@ -435,3 +435,19 @@ async def test_a_tick_dropped_for_the_repair_choice_is_said(stage, monkeypatch, 
     record = json.loads(store.objects[f"sessions/{SID}/geometry_check/confirmed.json"])
     assert record["simplify"] is False and record["simplify_declined"] == why
     assert SIMPLIFY_DECLINED[why] in out["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_tick_the_deployment_no_longer_offers_is_said(stage, monkeypatch):
+    # the form showed the box and it was ticked; the switch went off before Proceed: dropped, and said why
+    import meshpipeline.settings.cad_simplify as scfg
+    from meshpipeline.application.geometry_confirmation import SIMPLIFY_DECLINED
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
+    session, store = stage(["stress testing"])
+    _cad(store)
+    await route.get_check(SID, "alice", "org-1")
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", False)
+    out = await route.confirm_check(SID, route.ConfirmIn(unit="mm", simplify=True), "alice", "org-1")
+    record = json.loads(store.objects[f"sessions/{SID}/geometry_check/confirmed.json"])
+    assert record["simplify"] is False and record["simplify_declined"] == "unavailable"
+    assert SIMPLIFY_DECLINED["unavailable"] in out["message"] and "Simplify: on" not in out["message"]

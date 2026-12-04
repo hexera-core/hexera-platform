@@ -67,6 +67,17 @@ def _load(session_id: str, token: str):
     return fm
 
 
+def current_token(session_id: str) -> str:
+    """The token of the session's face map when it can be loaded, else "". A new one for every map the check keeps
+    (keep), so marks stored with one are known to name faces of THAT map - a check run again may number them anew."""
+    from meshpipeline.application.geometry_check import read_check
+
+    kept = ((read_check(str(session_id)) or {}).get("facts") or {}).get(FACT_KEY)
+    if not isinstance(kept, dict) or not kept.get("token"):
+        return ""
+    return str(kept["token"]) if _load(str(session_id), str(kept["token"])) is not None else ""
+
+
 def current(session_id: str):
     """(the session's face map, the skin's unit over the map's) or (None, 1.0) when the check kept none."""
     from meshpipeline.application.geometry_check import read_check

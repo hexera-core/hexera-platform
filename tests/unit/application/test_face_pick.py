@@ -145,6 +145,17 @@ def test_faces_picked_with_notes_are_read_now_in_the_unit_in_force(store, monkey
     assert face_pick.noted_faces(SID, [{"text": "fine mesh"}]) == ([], 0.0)
 
 
+def test_the_token_names_the_map_in_force_only_while_it_loads(store, monkeypatch, tmp_path):
+    facts = _checked(store, monkeypatch, _plate_step(tmp_path))
+    first = face_pick.current_token(SID)
+    assert first == facts[face_pick.FACT_KEY]["token"]
+    _checked(store, monkeypatch, _plate_step(tmp_path))                    # the check kept a new map
+    assert face_pick.current_token(SID) not in ("", first)
+    face_pick._cache.clear()
+    del store.objects[gc.check_object_key(SID, "faces.npz")]                # its object gone
+    assert face_pick.current_token(SID) == ""
+
+
 def test_a_part_that_cannot_be_read_keeps_no_map_and_never_fails(store, monkeypatch, tmp_path):
     bad = tmp_path / "bad.step"
     bad.write_text("not a step file")

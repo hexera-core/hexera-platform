@@ -122,11 +122,13 @@ async def _marked_faces(session_id: str, body) -> dict:
         if not (held or loaded):
             return {"dropped": lost} if lost else {}
         diag_m = await asyncio.to_thread(face_pick.part_diag_m, session_id)
+        # the map they were checked against: shown again only while it is the one in force (_has_face_map)
+        token = await asyncio.to_thread(face_pick.current_token, session_id)
     except Exception as exc:  # noqa: BLE001 - said, and nothing is stored: the customer confirms again
         logger.warning("geometry confirm: the marked faces could not be checked (%s) - refused, to be confirmed again",
                        type(exc).__name__)
         raise HTTPException(503, MARKS_UNCHECKED) from exc
-    return {"held": held, "loaded": loaded, "diag_m": diag_m, **({"dropped": lost} if lost else {})}
+    return {"held": held, "loaded": loaded, "diag_m": diag_m, "map": token, **({"dropped": lost} if lost else {})}
 
 
 class ConfirmIn(BaseModel):
@@ -599,18 +601,21 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
 
 
 async def _has_face_map(session_id: str, confirmed: dict) -> bool:
-    """Whether the confirmed marks can be shown again: the session's face map can be LOADED, judged as the
-    confirmation judges it (`_marked_faces`: face_pick.current) - a token whose map object is gone is no map. Read only
-    where marks were confirmed with the tick; a store that fails to read is taken as a map (the confirmation then
-    answers 503, to be pressed again - never a loop)."""
+    """Whether the confirmed marks can be shown again: the face map they were checked against (`map`, its token) is
+    still the one in force and loads - judged as the confirmation judges a map (face_pick.current). A check run again
+    keeps a new map, which may number the faces anew: marks shown again on it would name other faces, and a map that
+    will not load would refuse every confirmation carrying them (MARKS_NO_MAP). Read only where marks were confirmed
+    with the tick; a store that fails to read shows them (the confirmation then answers 503 - never a loop)."""
     marks = _confirmed_marks(confirmed)
     if not ((confirmed or {}).get("simplify") is True and (marks["held"] or marks["loaded"])):
         return True
+    made_on = str(((confirmed or {}).get("simplify_faces") or {}).get("map") or "")
     from meshpipeline.application import face_pick
     try:
-        return await asyncio.to_thread(lambda: face_pick.current(session_id)[0] is not None)
+        now = await asyncio.to_thread(face_pick.current_token, session_id)
     except Exception:  # noqa: BLE001 - unknown is shown as before; the confirmation's own read decides
         return True
+    return bool(now) and now == made_on
 
 
 def simplify_offer(route, confirmed: dict, *, has_faces: bool = True) -> dict:
@@ -1048,6 +1053,9 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     _simplify_declined = ""
     if body.simplify and not simplify_offer(fea_check.STAGE_FEA if _fea else "", {})["simplify_available"]:
         body = body.model_copy(update={"simplify": False, "simplify_held": [], "simplify_loaded": []})
+        if _fea:
+            # an FEA form showed the box and it was ticked, but the deployment no longer offers it: said, never silent
+            _simplify_declined = "unavailable"
     # ...and never on a file meshed exactly as uploaded (repair_goal "off": the run routes past simplification,
     # pipeline/graph.py route_after_engine_select) or a repair of the CAD only ("standalone": it ends with the repair
     # and meshes nothing, route_after_repair_attempt) - the declaration must not promise it, as the console does

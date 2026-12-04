@@ -547,6 +547,7 @@ SIMPLIFY_DECLINED = {
     "shell": SIMPLIFY_DECLINED_SHELL,
     "as_uploaded": "Simplification was not used: your file is meshed exactly as uploaded.",
     "repair_only": "Simplification was not used: only the CAD is repaired, so nothing is meshed.",
+    "unavailable": "Simplification was not used: it is not available here just now, so the part is meshed as uploaded.",
 }
 
 

@@ -2232,3 +2232,16 @@ Kept, with reasons:
 - The staging proof's reserve (90 s) covers one rung, not the three: a file whose first rung fails can end
   `not_proved` and be meshed as uploaded - the safe outcome, said on the card.
 - The deploy guard's cost (the sixteenth review's answer) and the branch's size (the split, above).
+
+## 2026-12-05 - a thirty-ninth review: one defect and one small one fixed, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | confirmed marks were shown again on any face map that loads: a check run again keeps a new map, which may number the faces anew, and the restored "Face_12" was then re-checked against - and tied to - whatever face that map numbers 12, protecting the wrong face and solving under the wrong support | the marks are stored with the token of the map they were checked against (`simplify_faces.map`; a new token for every map the check keeps), and shown again only while that map is in force and loads (`face_pick.current_token`). On a new map they are not shown: the customer marks again |
+| 2 | small: a ticked box was dropped without a word when the deployment stopped offering simplification between drawing the form and Proceed | said, as the other drops are (`unavailable`) |
+
+Kept, with reasons:
+- A worker with the switch off and a dispatch without the choice (an API switched off too) reads the tick as not
+  asked: both halves of the deployment are off. A tick confirmed before they went off is then not said on the card -
+  a deployment switched off under a confirmed session, in a personal environment until this merges.
+- An attempt past its clock is abandoned in its thread (the twenty-ninth review's answer).
