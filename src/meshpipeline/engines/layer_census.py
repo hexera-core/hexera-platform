@@ -663,6 +663,8 @@ def layer_figures(per: dict) -> dict:
 #: so past 5 the stack stops short of what the plan itself aims at (lab, 3 Dec: 5 layers from 0.05 mm typed on the
 #: straight pipe end near 0.1 mm under 3.3 mm cells, about 30 times)
 CORE_JUMP_WARN = 5.0
+#: LAD-cfd-tmp5: one measure for the jump (core_jump's middle value), foreseen by the plan, judged by the verdict
+RULE_CORE_JUMP = "LAD-cfd-tmp5"
 
 
 def core_jump(per: dict) -> dict:
@@ -682,9 +684,12 @@ def core_jump(per: dict) -> dict:
     out = {"median": round(med, 1), "p95": round(p95, 1), "worst": round(worst, 1),
            "area_pct": round(100.0 * float(w.sum()) / area, 1), "warn_above": CORE_JUMP_WARN, "rule": "CFDREQ-910"}
     if med > CORE_JUMP_WARN:
-        out["words"] = (f"The cells just above the wall layers are about {med:.0f} times taller than the last layer "
-                        f"(worst {worst:.0f} times). A jump over {CORE_JUMP_WARN:g} times can spoil the flow near the "
-                        "wall: use more layers or a larger growth so the last layer ends closer to the cell size.")
+        # LAD-cfd-tmp5: ONE FIGURE, SAID AS WHAT IT IS - the cell just above the last layer, its height over the last
+        # layer's, the middle value over the wall (the worst is kept in the record, never said beside it)
+        out["words"] = (f"The cells just above the wall layers are about {med:.0f} times the last layer's height "
+                        f"(the middle value over the wall). A jump over {CORE_JUMP_WARN:g} times can spoil the flow "
+                        "near the wall: use more layers or a larger growth so the last layer ends closer to the cell "
+                        "size.")
     return out
 
 

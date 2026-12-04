@@ -25,6 +25,10 @@ from typing import Any
 from meshpipeline.contracts import quality_limits as _QL
 from meshpipeline.engines.size_smoothness import WALL_FRONT_LIMIT as _SIZE_FRONT_LIMIT
 
+#: LAD-cfd-tmp5: layer_census.CORE_JUMP_WARN, stated here as a number so this table imports nothing heavy (a test
+#: holds the two equal)
+_CORE_JUMP_WARN = 5.0
+
 #: the OpenFOAM-family engines that report checkMesh's non-orthogonality and skew on a hex mesh
 _OPENFOAM_HEX = ("snappy", "cfmesh", "snappy_multiregion")
 #: the engines that build one connected fluid region (a second region is a disconnected one)
@@ -117,6 +121,13 @@ PRODUCTION_LIMITS: tuple[Limit, ...] = (
     Limit("size_smoothness", "Wall where the cell size jumps in patches, with no feature of the part to call for it (share of its area)", "<=",
           _SIZE_FRONT_LIMIT, ("gmsh",), topologies=_CFD,
           source="docs/RULES.md VER-26 (engines/size_smoothness.py); gmsh on a flow"),
+    # LAD-cfd-tmp5: THE JUMP FROM THE WALL LAYERS TO THE CELLS OVER THEM, held to the product's own warning (layer_census
+    # .CORE_JUMP_WARN): the reducer pipe with 5 layers from 0.05 mm typed read "Passed" and "Quality looks good" beside
+    # its own "a jump over 5 times can spoil the flow" at 13 times (user walk, 4 Dec, s10)
+    Limit("layer_to_core_jump", "Cells just above the wall layers, times the last layer's height (middle value)", "<=",
+          _CORE_JUMP_WARN, ("bodyfit",), needs_layers=True,
+          source="engines/layer_census.core_jump (the cell over each whole stack's last layer, by its height; the "
+                 "CFD board's last-layer-to-core band starts at 0.3 by volume, about 5 by height)"),
     Limit("cad_fidelity_concerns", "Follows the CAD it was built from (measures missed)", "<=", 0,
           ("snappy", "cfmesh", "gmsh"), topologies=_CFD,
           source="engines/cad_fidelity.py (wall within a cell of the CAD, the CAD reached, the "
@@ -374,6 +385,9 @@ def _measured(key: str, quality: Mapping, facts: Mapping) -> Any:
     if key == "size_smoothness":
         from meshpipeline.engines.size_smoothness import front_share
         return front_share(quality)
+    if key == "layer_to_core_jump":
+        rec = quality.get(key)
+        return _num(rec.get("median")) if isinstance(rec, Mapping) else None
     return quality.get(key)
 
 

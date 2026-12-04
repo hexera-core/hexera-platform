@@ -248,8 +248,13 @@ def jump_words(first_m: float, growth: float, n: int, wall_m: float) -> str:
     top = TOP_MIN_REL * h
     if first_m <= 0 or h <= 0 or last >= top:
         return ""
-    out = (f"the last layer is about {_mm(last)} against cells of about {_mm(h)} next to it, a jump of about "
-           f"{h / last:.0f} times")
+    # LAD-cfd-tmp5: the jump the result measures (layer_census.core_jump: the cell just above the last layer over the
+    # last layer's height), foreseen: a cell over a wall triangle of the wall cell stands about FIRST_CELL_PER_SIZE of
+    # it tall, whatever fills the air (the triangle's own size sets it, so only the stack can close the jump)
+    from meshpipeline.engines.bodyfit.hexcore import FIRST_CELL_PER_SIZE
+    over = FIRST_CELL_PER_SIZE * h
+    out = (f"the last layer is about {_mm(last)} high and the cells just above it about {_mm(over)}, a jump of "
+           f"about {over / last:.0f} times its height")
     k = 1 + math.ceil(math.log(top / float(first_m)) / math.log(g)) if g > 1.0001 else None
     if k is not None and k <= MAX_LAYERS:
         return out + f"; about {k} layers growing {g:.3g} would close it"

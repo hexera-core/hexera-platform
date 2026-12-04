@@ -29,8 +29,23 @@ def test_a_large_jump_is_warned_with_its_fix(tmp_path):
     out = core_jump(census(pm, 5, ["wall"])[0])
     assert out["median"] == round(0.9 / 0.10368, 1) and out["worst"] >= out["median"]
     assert out["median"] > CORE_JUMP_WARN == 5.0
-    assert "about 9 times taller than the last layer" in out["words"]
+    # LAD-cfd-tmp5: one figure, said as what it is (the worst stays in the record, never said beside it)
+    assert "about 9 times the last layer's height (the middle value over the wall)" in out["words"]
+    assert "worst" not in out["words"]
     assert "more layers or a larger growth" in out["words"]
+
+
+def test_the_jump_past_the_warning_is_a_missed_limit_in_the_verdict():
+    from meshpipeline.engines import verdict_limits as VL
+    assert VL._CORE_JUMP_WARN == CORE_JUMP_WARN
+    q = {"layer_to_core_jump": {"median": 13.0, "worst": 25.0}}
+    rows = VL.inputs_for(engine="bodyfit", topology="internal", manifest={"quality": q}, valid=True,
+                         layers_planned=True)["limits"]
+    row = next(r for r in rows if r["key"] == "layer_to_core_jump")
+    assert row["measured"] == 13.0 and row["limit"] == CORE_JUMP_WARN and row["op"] == "<="
+    rows = VL.inputs_for(engine="bodyfit", topology="internal", manifest={"quality": q}, valid=True,
+                         layers_planned=False)["limits"]
+    assert not any(r["key"] == "layer_to_core_jump" for r in rows)     # no layers planned: no jump to judge
 
 
 def test_a_graded_stack_is_not_warned(tmp_path):
