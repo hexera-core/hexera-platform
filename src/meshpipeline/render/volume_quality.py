@@ -10,6 +10,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from meshpipeline.contracts.mesh_limits import NON_ORTHO_LIMIT
 from meshpipeline.render.face_quality import (
     ASPECT_RATIO_LIMIT,
     INTERNAL_SKEW_LIMIT,
@@ -22,10 +23,10 @@ from meshpipeline.render.face_quality import (
 
 logger = logging.getLogger(__name__)
 
-#: THE BAR THE HEATMAP PAINTS RED for an engine with no non-orthogonality gate of its own. It is
-#: the OpenFOAM family's solver-tolerance bar (engines/openfoam_criteria MAX_NON_ORTHO), the
-#: number a finite-volume solver cares about; restated here so render/ imports no engine.
-NON_ORTHO_LIMIT = 65.0
+#: THE BAR THE HEATMAP PAINTS RED for an engine with no non-orthogonality gate of its own: VER-2's one bar, the
+#: number the verdict holds the mesh to (contracts/mesh_limits). It was 65 here while the verdict said 70, so one
+#: panel read "65.9° limit 65° / Past a limit" beside "Quality looks good" (dev-areen, 3 Dec). NON_ORTHO_LIMIT is
+#: imported above and read here under that name.
 
 # The local faces of each cell kind, by corner count, in the corner order VTK and gmsh share
 # (tetrahedron, pyramid with its base first, wedge with its two triangles first, hexahedron).

@@ -66,13 +66,15 @@ def test_a_cfd_plan_says_what_it_decided_in_plain_words():
     assert not any(N.leaks(line) for line in ext + inner)
 
 
-def test_the_review_line_names_the_criteria_never_the_reviewers_prose():
+def test_the_review_line_counts_the_points_never_a_key_a_failure_title_or_a_promised_pass():
+    # dev-areen tee, 3 Dec: "The review asked for one more pass, to fix: near wall layers generated." - a key as words,
+    # and a pass that never ran; the criterion's concern is its failure title, which a milder finding contradicts
     assert N.review_line(passed=True) == "The review checked the mesh against your brief, and it passes."
     line = N.review_line(passed=False, failed_axes=("boundary_layers", "wall_resolution"),
                          rebuild_axes=("boundary_layers",))
-    assert line == "The review asked for one more pass, to fix: boundary layers."
+    assert line == "The review found one point to fix."
     many = N.review_line(passed=False, failed_axes=("a_b", "c_d", "e_f", "g_h", "i_j"))
-    assert many.endswith("and 1 more.") and not N.leaks(many)
+    assert many == "The review noted 5 points; the result lists them." and not N.leaks(many)
     assert N.pass_words(2, 6) == "Pass 2 of up to 6"
 
 
