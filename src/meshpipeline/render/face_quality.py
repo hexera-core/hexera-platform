@@ -11,6 +11,8 @@ from pathlib import Path
 
 import numpy as np
 
+from meshpipeline.contracts import quality_limits as _QL
+
 logger = logging.getLogger(__name__)
 
 #: A mesh above this many faces is not measured for the viewer. Every pass over the mesh runs a
@@ -29,8 +31,9 @@ MAX_HOTSPOTS_PER_METRIC = 60
 
 #: checkMesh's own skewness bars (maxInternalSkewness / maxBoundarySkewness, the standard
 #: meshQualityControls values the engine criteria cite). A boundary face is a half-cell measurement
-#: and checkMesh allows it five times more before it counts. The numbers are OpenFOAM's, not ours.
-INTERNAL_SKEW_LIMIT = 4.0
+#: and checkMesh allows it five times more before it counts. The numbers are OpenFOAM's, not ours; the
+#: internal one is the narrated line's own (VER-new2, contracts/quality_limits).
+INTERNAL_SKEW_LIMIT = _QL.SKEWNESS_LIMIT
 BOUNDARY_SKEW_LIMIT = 20.0
 
 #: checkMesh's aspect-ratio bar (primitiveMesh::aspectThreshold_): a cell past 1000 is reported as

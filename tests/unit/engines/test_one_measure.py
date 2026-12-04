@@ -65,3 +65,61 @@ def test_the_passes_guard_is_never_told():
     lines = QP.lines_in_force({}, None)
     guard = [ln for ln in lines if ln.get("told")]
     assert [(ln["id"], ln["told"]) for ln in guard] == [(SQ.CORNER_GUARD[0], SQ.JACOBIAN)]
+
+
+# #
+# the flow mesh's non-orthogonality and skewness (VER-new2)
+# #
+
+def test_every_place_the_user_reads_non_orthogonality_holds_one_limit():
+    from meshpipeline.contracts import narration
+    from meshpipeline.contracts import quality_limits as QL
+    from meshpipeline.engines import fitness, openfoam_criteria, verdict_limits
+    from meshpipeline.render import volume_quality
+
+    assert QL.NON_ORTHO_LIMIT == 70.0
+    places = {"verdict": verdict_limits.NON_ORTHO_LIMIT, "narrated line": narration.NON_ORTHO_LIMIT,
+              "engines' advisory row / heatmap bar": openfoam_criteria.MAX_NON_ORTHO.threshold,
+              "volume heatmap": volume_quality.NON_ORTHO_LIMIT, "engine fitness": fitness.NON_ORTHO_LIMIT}
+    assert set(places.values()) == {QL.NON_ORTHO_LIMIT}, places
+    rows = [r for r in verdict_limits.PRODUCTION_LIMITS if r.key == "max_non_ortho"]
+    assert rows and {r.limit for r in rows} == {QL.NON_ORTHO_LIMIT}
+    # every OpenFOAM-family engine's advisory row is the shared one
+    from meshpipeline.engines.quality_criteria import criteria_for
+    for engine in ("snappy", "cfmesh", "snappy_multiregion", "netgen", "bodyfit", "snapgrid"):
+        got = [c.threshold for c in criteria_for(engine) if c.key == "max_non_ortho"]
+        assert got == [QL.NON_ORTHO_LIMIT], (engine, got)
+
+
+def test_a_mesh_at_66_degrees_is_told_one_thing_everywhere():
+    # the real run: "Quality looks good ... worst non-orthogonality 66" beside a panel saying "65.9, limit 65, past"
+    from meshpipeline.contracts.narration import quality_line
+    from meshpipeline.engines.openfoam_criteria import MAX_NON_ORTHO
+    q = {"cells": 100_000, "max_non_ortho": 65.9, "max_skewness": 2.0}
+    assert quality_line(q, past_limits=[]).startswith("Quality looks good")
+    assert MAX_NON_ORTHO.evaluate({"max_non_ortho": 65.9}) is True        # (the report table, the ranking)
+
+
+def test_the_skewness_bar_is_one_number():
+    from meshpipeline.contracts import narration
+    from meshpipeline.contracts import quality_limits as QL
+    from meshpipeline.render import face_quality as FQ
+    assert narration.SKEWNESS_LIMIT == FQ.INTERNAL_SKEW_LIMIT == QL.SKEWNESS_LIMIT == 4.0
+
+
+def test_restated_bars_have_not_drifted():
+    # (these run inside the mesh image, or are mesher controls: they restate the number; this holds them to it)
+    from meshpipeline.contracts import quality_limits as QL
+    from meshpipeline.engines.cfmesh import rescue
+    from meshpipeline.engines.gmsh import driver as gmsh_driver
+    from meshpipeline.engines.gmsh import face_quality as gmsh_fq
+    from meshpipeline.engines.vmtk import criteria as vmtk_criteria
+    from meshpipeline.pipeline import engine_fallback
+    assert gmsh_fq.SEVERE_NON_ORTHO_DEG == QL.NON_ORTHO_LIMIT
+    assert gmsh_fq.HIGH_SKEW == QL.SKEWNESS_LIMIT
+    ceiling = {"gmsh driver": gmsh_driver.CFD_MAX_NON_ORTHO, "vmtk": vmtk_criteria.HARD_NON_ORTHO,
+               "cfMesh rescue": rescue.HARD_NON_ORTHO, "engine fallback": engine_fallback.SOLVER_HARD_NON_ORTHO}
+    assert set(ceiling.values()) == {QL.NON_ORTHO_SOLVER_CEILING}, ceiling
+    from meshpipeline.engines.quality_criteria import criteria_for
+    gating = [c.threshold for c in criteria_for("gmsh") if c.key == "max_non_ortho" and c.gating]
+    assert gating == [QL.NON_ORTHO_SOLVER_CEILING], gating

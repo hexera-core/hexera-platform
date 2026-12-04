@@ -103,6 +103,7 @@ from pathlib import Path
 from typing import Any
 
 from meshpipeline.cad.shape_traits import TRAITS_VERSION, ShapeTraits
+from meshpipeline.contracts import quality_limits as _QL
 
 logger = logging.getLogger(__name__)
 
@@ -152,8 +153,8 @@ DETAILED_EDGES = 12.0
 #: accurate, and the review flags the mesh. A tie reads the SHARE of an engine's delivered meshes
 #: on shapes like this that went past it, in steps of QUALITY_STEP: a few meshes over the line in a
 #: long record (cfMesh: 3 of 37 tubes) is no step, a third of them (cfMesh: 10 of 33 smooth bodies
-#: from CAD, where snappyHexMesh had none) is.
-NON_ORTHO_LIMIT = 70.0
+#: from CAD, where snappyHexMesh had none) is. The verdict's own number (VER-new2, contracts/quality_limits).
+NON_ORTHO_LIMIT = _QL.NON_ORTHO_LIMIT
 QUALITY_STEP = 0.2
 #: A QUALITY FAULT (see quality_fault): more than this share of an engine's delivered meshes past
 #: NON_ORTHO_LIMIT, or of its tries broken, on shapes like this - read only once MIN_SHAPES meshes

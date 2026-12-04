@@ -11,6 +11,7 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
+from meshpipeline.contracts import quality_limits as _QL
 from meshpipeline.contracts.event_stream import EventStreamError
 
 #: The kinds of work a step row can be. Each has its own status icon in the UI; "say" is a commentary line.
@@ -269,9 +270,10 @@ def _criteria(keys) -> str:
     return ", ".join(words[:4]) + (f" and {len(words) - 4} more" if len(words) > 4 else "")
 
 
-#: OpenFOAM's own checkMesh limits: past these the solver needs care (more correctors, a smaller step).
-NON_ORTHO_LIMIT = 70.0
-SKEWNESS_LIMIT = 4.0
+#: OpenFOAM's own checkMesh limits: past these the solver needs care (more correctors, a smaller step). The verdict's
+#: own numbers (VER-new2: contracts/quality_limits), never restated here.
+NON_ORTHO_LIMIT = _QL.NON_ORTHO_LIMIT
+SKEWNESS_LIMIT = _QL.SKEWNESS_LIMIT
 
 
 def _num(v) -> float | None:
