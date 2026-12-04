@@ -27,19 +27,26 @@ GATE_TOL_SHARE = 0.5
 #: shares of the stage's time: the wrap (with its escalation), the remesh - shares of the STAGE'S time, fixed when it
 #: starts (never of what is left after an earlier step: that made a backstop's edge move with the machine's speed)
 WRAP_SHARE, REMESH_SHARE = 0.5, 0.25
+#: WALL-tmp3 (cad/alpha_wrap/wrap.first_size): the PRICED time of the first wrap (its probe included) and of the
+#: smallest-gap tries together, as shares of the stage's time - plans from sizes, under the backstops above
+WRAP_PLAN_SHARE, GAP_PLAN_SHARE = 0.4, 0.2
 WALL_FILE = "wall.stl"
 RECORD_FILE = "wrap_record.json"
 
 
 def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: float, timeout_s: float,
                   reason: str = "", budget: int | None = None, lift_target: bool = False, early=None,
-                  floor: tuple[int, float, int] | None = None, direct: bool = False, log=print) -> dict:
+                  floor: tuple[int, float, int] | None = None, direct: bool = False, log=print,
+                  fit: int | None = None, alpha_min_mm: float | None = None) -> dict:
     """The wall for a file that is not one clean closed solid. Returns the record (also written as wrap_record.json);
     raises WrapRefused (record attached) when no clean wall can be made. `floor` (axis, place mm, +1 when the air is on
     its + side): the body stands on the ground - the wall is cut at the floor and written open along the contact
     (LAD-cfd-tmp14, cad/alpha_wrap/floor_cut). `direct` (a triangle file): when the file is already one clean closed
     surface its own triangles are re-meshed into the wall, with no caps, wrap or projection (LAD-cfd-tmp15,
-    cad/alpha_wrap/direct); otherwise, or when that re-mesh cannot finish, it is wrapped - said either way."""
+    cad/alpha_wrap/direct); otherwise, or when that re-mesh cannot finish, it is wrapped - said either way. `fit`: the
+    largest wall the caller's time can layer and fill (WALL-tmp2, remesh.remesh(fit=)), None when not held to it.
+    `alpha_min_mm` (WALL-tmp9): the wrap is made no finer than this (the caller's retry one size coarser after a wall
+    that could not be meshed); the file's own surface is then not tried directly."""
     from meshpipeline.cad.alpha_wrap import caps as C
     from meshpipeline.cad.alpha_wrap import direct as DI
     from meshpipeline.cad.alpha_wrap import measure as M
@@ -78,8 +85,8 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     rec.update(file_triangles=int(len(T)), diag_mm=round(diag, 6), alpha_mm=alpha, offset_mm=offset)
     t = time.monotonic()
     sizes_ = {"hmax": hmax_mm, "hmin": hmin_mm, "budget": int(budget) if budget else None, "lift_target": lift_target,
-              "early": early, "timeout_s": timeout_s}
-    if direct:
+              "early": early, "timeout_s": timeout_s, "fit": fit}
+    if direct and not alpha_min_mm:
         # LAD-cfd-tmp15: a clean closed triangle file is its own wall
         Fo, drec = DI.read_closed(V, F)
         rec["direct"] = drec
@@ -109,21 +116,39 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     soup = workdir / "soup.stl"
     write_stl(soup, Vc, Fc)
     t = step("caps", t)
+    # WALL-tmp3: the first wrap size, coarser than the diagonal's when the wrap would not finish in its time
+    Ts = Vc[Fc]
+    area = 0.5 * float(np.linalg.norm(np.cross(Ts[:, 1] - Ts[:, 0], Ts[:, 2] - Ts[:, 0]), axis=1).sum())
+    a_first, rec["first_size"] = WR.first_size(soup, workdir, diag, area, seconds=WRAP_PLAN_SHARE * float(timeout_s))
+    if rec["first_size"].get("probe"):
+        t = step("wrap size", t)
+    coarser = float(rec["first_size"].get("coarser") or 1.0) > 1.0
+    if alpha_min_mm and float(alpha_min_mm) > a_first:
+        # WALL-tmp9: the retry one size coarser
+        a_first, coarser = float(alpha_min_mm), True
+        rec["first_size"]["alpha_min_mm"] = round(float(alpha_min_mm), 6)
+    # WALL-tmp3: the wrap and the smallest-gap tries share one WRAP_SHARE of the stage's time
+    wrap_by = time.monotonic() + WRAP_SHARE * float(timeout_s)
     try:
-        # LAD-cfd-tmp21: the first wrap at the usual size has a time limit (else made coarser, said)
-        wrapped = WR.wrap_outside(soup, workdir, diag, timeout=WRAP_SHARE * float(timeout_s),
-                                  first_max_s=WR.WRAP_FIRST_MAX_S)
+        if coarser:
+            wrapped = WR.wrap_outside(soup, workdir, diag, timeout=WRAP_SHARE * float(timeout_s), alpha=a_first)
+        else:
+            wrapped = WR.wrap_outside(soup, workdir, diag, timeout=WRAP_SHARE * float(timeout_s))
     except WrapRefused as exc:
         refuse(exc.words, {"wrap": exc.record}, by_clock=bool(exc.record.get("by_clock")))
     t = step("wrap", t)
     # LAD-cfd-tmp16: the smallest gap that still closes the body - features wider than its real leaks are kept; gaps
     # narrower than the smallest wall cell are sealed whatever
-    wrapped = WR.smallest_gap(soup, workdir, wrapped, floor_alpha=0.5 * float(hmin_mm),
-                              timeout=WRAP_SHARE * float(timeout_s), soup=(Vc, Fc))
+    wrapped = WR.smallest_gap(soup, workdir, wrapped,
+                              floor_alpha=max(0.5 * float(hmin_mm), float(alpha_min_mm or 0.0)),
+                              timeout=max(0.0, wrap_by - time.monotonic()),
+                              seconds=GAP_PLAN_SHARE * float(timeout_s), soup=(Vc, Fc))
     rec["gap"] = wrapped.record.get("gap")
     rec["wrap"] = wrapped.record
     alpha = wrapped.alpha
-    rec["alpha_mm"] = alpha
+    # WALL-tmp3: a wrap started coarser for its time sits its own offset off the file
+    offset = wrapped.offset
+    rec["alpha_mm"], rec["offset_mm"] = alpha, offset
     rec["sealed_gap_mm"] = round(2.0 * alpha, 4)
     t = step("smallest gap", t)
     Tc = Vc[Fc]
@@ -141,7 +166,8 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
 
 def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndarray, Fc: np.ndarray, wet: np.ndarray, *,
           floor, diag: float, thin_floor: float, offset: float, project: bool, ridge_deg: float | None, step, refuse,
-          t: float, hmax: float, hmin: float, budget: int | None, lift_target: bool, early, timeout_s: float) -> None:
+          t: float, hmax: float, hmin: float, budget: int | None, lift_target: bool, early, timeout_s: float,
+          fit: int | None = None) -> None:
     """From the skin (Ws, WsF: the wrap's, or a clean file's own) to the wall written in `workdir`: the floor cut (a body
     on the ground), the projection back onto the file's wetted faces (`project`: the wrap's skin), the sized remesh
     (`ridge_deg`: the edges mmgs keeps, None its default), the gate, the measures. Fills `rec`; `refuse` raises."""
@@ -166,6 +192,8 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
         rec["floor_cut"] = {"rule": FC.RULE, "floor": [fl.axis, fl.at, fl.up], "pockets": pockets, **crec}
         t = step("floor cut", t)
     Vp = np.asarray(Ws, float)
+    # WALL-tmp11: the wrapped skin before it is laid onto the file - it never crosses itself (the mend's last hold)
+    skin = (np.asarray(Ws, float).copy(), np.asarray(WsF, np.int64).copy()) if project else None
     if project:
         from meshpipeline.cad.alpha_wrap import features as FE
         Vp, prec = PJ.project_back(Ws, WsF, Tc, wet, offset)
@@ -194,22 +222,27 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
                 t = _clean_wall(rec, workdir, Vf, Ff, None if lab is None else lab[parent], Tc, wet, fl=fl,
                                 offset=offset, thin_floor=thin_floor, ridge_deg=ridge_deg, step=step, refuse=refuse, t=t,
                                 hmax=hmax, hmin=hmin, budget=budget, lift_target=lift_target, early=early,
-                                timeout_s=timeout_s)
+                                timeout_s=timeout_s, fit=fit, last=False, skin=skin)
                 return
             except WrapRefused as exc:
-                spots = rec.pop("crossed_with_features", None)
                 failed = rec.pop("remesh_failed", None)
-                if spots is None and failed is None:
+                if failed is not None:
+                    # WALL-tmp6: the re-meshing failed with the recovered edges - the wall is made without them, said
+                    for k in ("refused", "by_clock", "words", "remesh"):
+                        rec.pop(k, None)
+                    rec["features"] = {**rec["features"], "dropped": failed, "dropped_for": "remesh"}
+                    t = time.monotonic()
+                    break
+                spots = rec.pop("crossed_with_features", None)
+                if spots is None:
                     raise
                 for k in ("refused", "by_clock", "words"):
                     rec.pop(k, None)
                 t = time.monotonic()                 # (the failed wall's re-mesh and gate are in their own steps)
                 tries += 1
                 feats = rec["features"]
-                if failed is not None or tries > FEATURE_RETRIES or not len(spots):
-                    # LAD-cfd-tmp18: a skin with the edges that the re-mesh would not take (a triangle of no area
-                    # where an edge was laid: the external batch's pipe part, mmgs "too bad quality") is made without
-                    # them, as is a wall that still crosses itself with them - and said
+                if tries > FEATURE_RETRIES or not len(spots):
+                    # ...a wall that still crosses itself with them is made without them, and said
                     rec["features"] = {**feats, "dropped": exc.words}
                     break
                 # LAD-cfd-tmp18: where the wall crossed itself, the edges are left off (the skin there held as
@@ -223,9 +256,11 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
                                                            {"spots": int(len(spots)), "points_held": int(held.sum())}]
                 t = step("sharp edges", t)
         Vp, WsF, lab = plain if int(rec["features"].get("edge_points") or 0) == 0 or "dropped" in rec["features"]             else (Vf, Ff, None if lab is None else lab[parent])
+    # (WALL-tmp6's last rung is the wrapped skin; a clean file's own triangles that cannot be re-meshed are wrapped
+    # instead, LAD-cfd-tmp15 - the caller does it on the refusal)
     _clean_wall(rec, workdir, Vp, WsF, lab, Tc, wet, fl=fl, offset=offset, thin_floor=thin_floor, ridge_deg=ridge_deg,
                 step=step, refuse=refuse, t=t, hmax=hmax, hmin=hmin, budget=budget, lift_target=lift_target, early=early,
-                timeout_s=timeout_s)
+                timeout_s=timeout_s, fit=fit, last=project, skin=skin)
 
 
 #: LAD-cfd-tmp18: a wall that crosses itself with the recovered edges is made again this many times with the edges left
@@ -248,8 +283,12 @@ def _near(V: np.ndarray, spots: np.ndarray, r: float) -> np.ndarray:
 
 def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: float, thin_floor: float, ridge_deg,
                 step, refuse, t: float, hmax: float, hmin: float, budget, lift_target: bool, early,
-                timeout_s: float) -> float:
-    """The projected skin re-meshed (WRAP-4), gated clean (WRAP-5), written and measured; the clock after it."""
+                timeout_s: float, fit: int | None = None, last: bool = True, raw: bool = False,
+                skin: tuple[np.ndarray, np.ndarray] | None = None) -> float:
+    """The projected skin re-meshed (WRAP-4), gated clean (WRAP-5), written and measured; the clock after it. `last`
+    (WALL-tmp6): when the re-meshing fails, or its wall cannot be gated clean, the skin itself is the wall (`raw`: made
+    so at once); else (a wall with recovered edges, made again without them by the caller) the failure is refused with
+    rec["remesh_failed"]."""
     from meshpipeline.cad.alpha_wrap import floor_cut as FC
     from meshpipeline.cad.alpha_wrap import gate as G
     from meshpipeline.cad.alpha_wrap import measure as M
@@ -262,20 +301,26 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
         sizes, rec["floor_cut"]["sizes"] = FC.wall_sizes(Vp, WsF, lab, fl, hmax=hmax_mm, hmin=hmin_mm,
                                                          thin_floor=thin_floor, budget=budget_n)
     try:
+        if raw:
+            raise RuntimeError(str(rec.get("raw_after_gate") or "the re-meshed wall could not be made clean"))
         W, WF, rrec = RM.remesh(Vp, WsF, workdir / "remesh", hmax=hmax_mm, hmin=hmin_mm, thin_floor=thin_floor,
                                 timeout=REMESH_SHARE * float(timeout_s), budget=budget_n,
                                 target=None if lift_target else RM.WALL_TARGET, early=early, patch=lab, sizes=sizes,
-                                ridge_deg=ridge_deg)
-    except RM.WallTooBig as exc:
-        refuse(exc.words, {"remesh": exc.record})
+                                ridge_deg=ridge_deg, fit=None if lift_target else fit)
     except RM.StepAside as exc:
         refuse(exc.words, {"remesh": exc.record, "stepped_aside_after_first_pass": True})
-    except RM.ClockStop as exc:
-        refuse(str(exc), by_clock=True)
     except RuntimeError as exc:
-        # (marked: a skin with the recovered edges that mmgs will not take is made again without them, _wall)
-        rec["remesh_failed"] = str(exc)
-        refuse(str(exc))
+        # mmgs failed, ran out of its time, or would make a wall past what it takes (RM.WallTooBig, RM.ClockStop)
+        why = exc.words if isinstance(exc, RM.WallTooBig) else str(exc)
+        if not last:
+            # WALL-tmp6: with the recovered edges - the caller makes the wall again without them
+            rec["remesh_failed"] = why
+            refuse(why, {"remesh": getattr(exc, "record", None) or {"failed": why}})
+        # WALL-tmp6, the last rung: the projected wrap skin itself is the wall (closed and checked by the gate below),
+        # without the re-meshing pass - recorded and said
+        W, WF = np.asarray(Vp, float).copy(), np.asarray(WsF, np.int64).copy()
+        rrec = {"rule": RM.RULE_RAW, "raw_skin": why, "triangles": int(len(WF)),
+                "patch_labels": None if lab is None else np.asarray(lab, np.int64).copy()}
     WL = rrec.pop("patch_labels", None)
     rec["remesh"] = rrec
     t = step("remesh", t)
@@ -303,11 +348,54 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
         rec.setdefault("clock_cuts", []).append("the wall's clean-up")
     t = step("gate", t)
     ck = grec["checks"]
+    if not ck["passes"] and (ck.get("nested_pieces") or ck.get("inward_pieces")):
+        # WALL-tmp12: pieces inside the body are out of the flow's reach - left out, the outer wall kept, said
+        W2, WF2, kept, erec = G.drop_enclosed(W, WF)
+        if erec["pieces_left_out"]:
+            W, WF = W2, WF2
+            if WL is not None:
+                WL = np.asarray(WL)[kept]
+            ck = G.checks(W, WF, several=True)
+            grec["checks"] = ck
+            erec["words"] = G.enclosed_words(erec)
+            rec["enclosed"] = erec
+            t = step("enclosed pieces", t)
+    if (not ck["passes"] and int(ck.get("crossing_triangles") or 0) and not ck["open_edges"] and not ck["shared_edges"]
+            and not ck.get("inward_pieces") and not ck.get("nested_pieces")):
+        # WALL-tmp5: the wall crosses itself at a few places - mended there (held on the skin it was remeshed from),
+        # the rest untouched, said
+        from meshpipeline.cad.alpha_wrap import mend as MD
+        keep_now = np.unique(WF[WL == FC.CAP]) if fl is not None and WL is not None else None
+        Wm, mrec = MD.hold_crossings(W, WF, Vp, WsF, keep=keep_now, wrap=skin)
+        Wm = float32_round(Wm)
+        ckm = G.checks(Wm, WF, several=True)
+        # (mended only when no crossing is left before the rounding too - a crossing the rounding hides is not mended,
+        # b001_021, lab 4 Dec)
+        mrec["passes"] = bool(ckm["passes"]) and int(mrec.get("crossing_after") or 0) == 0
+        rec["mend"] = mrec
+        if mrec["passes"]:
+            W, ck = Wm, ckm
+            grec["checks"] = ckm
+            rec["mend"]["words"] = MD.words(mrec)
+        t = step("mend", t)
     if not ck["passes"]:
         feats = rec.get("features") or {}
         if int(ck.get("crossing_triangles") or 0) and int(feats.get("edge_points") or 0) and "dropped" not in feats:
             # where (LAD-cfd-tmp18: the edges are left off there and the wall made again)
             rec["crossed_with_features"] = G.crossing_spots(W, WF)
+        if last and not raw:
+            # WALL-tmp6: the re-meshed wall cannot be gated clean - the projected skin itself, through the same gate
+            rec["raw_after_gate"] = "the re-meshed wall could not be made clean (" + ", ".join(
+                s for s in (f"{ck['open_edges']} open edges" if ck["open_edges"] else "",
+                            f"{ck['crossing_triangles']} crossing triangles" if ck["crossing_triangles"] else "",
+                            f"{ck['nested_pieces']} pieces inside another" if ck.get("nested_pieces") else "",
+                            f"{ck['inward_pieces']} pieces facing inward" if ck.get("inward_pieces") else "") if s) + ")"
+            for k in ("crossed_with_features", "mend"):
+                rec.pop(k, None)
+            return _clean_wall(rec, workdir, Vp, WsF, lab, Tc, wet, fl=fl, offset=offset, thin_floor=thin_floor,
+                               ridge_deg=ridge_deg, step=step, refuse=refuse, t=t, hmax=hmax, hmin=hmin, budget=budget,
+                               lift_target=lift_target, early=early, timeout_s=timeout_s, fit=fit, last=True, raw=True,
+                               skin=skin)
         refuse("the wrapped wall could not be made clean (" + ", ".join(
             s for s in (f"{ck['open_edges']} open edges" if ck["open_edges"] else "",
                         f"{ck['crossing_triangles']} crossing triangles" if ck["crossing_triangles"] else "",

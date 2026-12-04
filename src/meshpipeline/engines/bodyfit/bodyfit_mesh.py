@@ -482,8 +482,22 @@ def join_lost(ref: dict, got: dict) -> str:
     return ""
 
 
+#: WALL-tmp1, THE WALL STAGE'S SECOND WAY: when the wall stage stopped on the file as drawn (the mesher raised, or the
+#: step died), it is run once more ("heal" on its command line) with gmsh's MeshAdapt surface mesher on every face;
+#: when that stops too, the file is wrapped (engines/bodyfit/runner._surface_or_heal). The CAD kernel's own shape fixes
+#: on import are NOT used: on a plain cylinder-and-sphere they removed the sphere's pole edge and broke a wall that meshes
+#: as drawn (lab, 2026-12-04); on the batch-001 file whose import throws they did not help either
+RULE_WALL = "WALL-tmp1"
+HEAL = [False]
+HEAL_OPTIONS: dict[str, int] = {}
+HEAL_ALGORITHM = 1
+
+
 def _import_cad(gmsh, ws: Path, cad: dict) -> None:
     from meshpipeline.cad.iges_read import gmsh_import_path
+    for k, v in HEAL_OPTIONS.items():
+        # WALL-tmp1: the kernel's shape fixes only on the second way (the first meshes the file exactly as drawn)
+        gmsh.option.setNumber(k, v if HEAL[0] else 0)
     gmsh.option.setNumber("Geometry.OCCScaling", float(cad["to_metres"]) * MM)
     with gmsh_import_path(ws / cad["file"]) as imported:
         gmsh.model.occ.importShapes(str(imported))
@@ -623,7 +637,10 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         gmsh.option.setNumber("Mesh.MeshSizeMax", h)
         gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
-        gmsh.option.setNumber("Mesh.Algorithm", 6)
+        # WALL-tmp1: the second way meshes every face with MeshAdapt (it takes faces the Delaunay mesher stops on)
+        gmsh.option.setNumber("Mesh.Algorithm", HEAL_ALGORITHM if HEAL[0] else 6)
+        if HEAL[0]:
+            rec["healed"] = {"rule": RULE_WALL, "options": dict(HEAL_OPTIONS), "algorithm": HEAL_ALGORITHM}
         # repeatable: the curves meshed on one thread. In parallel the same part gave a different wall from run to
         # run (rotor 00008237: 46,988 / 46,982 / 46,988 triangles, three different files); with the curves on one
         # thread three runs gave the same file, the surfaces still meshed in parallel (lab, 30 Nov)
@@ -1165,37 +1182,83 @@ def _memory_room() -> float | None:
     return MEMORY_GUARD_SHARE * got[1] - got[0]
 
 
+#: WALL-tmp4, ROUTE P FITS THE MACHINE BY THE FILL IT MAKES, THEN BY FEWER LAYERS: with the cube fill route P writes
+#: the layers and the band of tetrahedra round them (the cubes are joined after it), and the band measured 1.9-2.5
+#: cells per wall triangle on five wrapped walls (lab sweep, 4 Dec: 0.52-0.98 M triangles, 1.15-2.49 M band cells) -
+#: while the plan counts a fill of tetrahedra everywhere (4.1-10.1 M planned against 1.5-3.5 M built). So the fill is
+#: taken as the smaller of the plan and P_BAND_PER_TRIANGLE x the wall; and when even that does not fit, the stack is
+#: built with fewer layers - the most that fit - and said, never the whole route given up while one layer fits
+#: (lab sweep: three parts refused at 20.8-29.1 GB on an 18.4 GB slot, a 1.0 M-triangle wall)
+RULE_MEM = "WALL-tmp4"
+P_BAND_PER_TRIANGLE = 3.0
+
+
+def p_fill_cells(spec: dict, tris: int) -> float:
+    """WALL-tmp4: the cells route P's fill is expected to write besides the layers: the plan's, or with the cube fill
+    the band round the layers (P_BAND_PER_TRIANGLE a wall triangle) when that is fewer."""
+    plan = max(float(spec.get("estimated_cells") or 0.0), 0.0)
+    if HEXCORE[0]:
+        band = P_BAND_PER_TRIANGLE * float(tris)
+        return min(plan, band) if plan > 0 else band
+    return plan
+
+
+def memory_words(fit: dict) -> str:
+    """WALL-tmp4: the layers built for the machine's memory, in plain words."""
+    if not isinstance(fit, dict) or not fit.get("layers_used"):
+        return ""
+    return (f"{int(fit['layers_asked'])} wall layers were planned; this machine's memory holds "
+            f"{int(fit['layers_used'])} on this wall, so {int(fit['layers_used'])} were built.")
+
+
 def _p_fits(ws: Path, spec: dict, rec: dict) -> bool:
-    """Whether route P's memory (p_memory_estimate) fits what this machine has to spare. Where it does not, the route
-    is skipped with the reason in plain words."""
+    """Whether route P's memory (p_memory_estimate on p_fill_cells) fits what this machine has to spare; when it does
+    not, the most layers that fit (WALL-tmp4: spec["layers"] lowered for this route, recorded as rec["memory_fit"] and
+    said with the delivered mesh). False - the reason in plain words - only when not even one layer fits."""
     try:
         tris = _wall_triangles(ws)
     except OSError:
         return True
     layers = int(spec.get("layers") or 0)
-    need, cells = p_memory_estimate(tris, layers, float(spec.get("estimated_cells") or 0))
+    fill = p_fill_cells(spec, tris)
+    need, cells = p_memory_estimate(tris, layers, fill)
     rec["p_memory_estimate_gb"] = round(need / 1e9, 2)
+    rec["p_fill_cells_estimate"] = int(fill)
     room = _memory_room()
     if room is None:
         return True
     rec["p_memory_room_gb"] = round(room / 1e9, 2)
     if need <= room:
         return True
+    for n in range(layers - 1, 0, -1):
+        need_n, _cells_n = p_memory_estimate(tris, n, fill)
+        if need_n <= room:
+            fit = {"rule": RULE_MEM, "layers_asked": layers, "layers_used": n, "need_gb": round(need / 1e9, 2),
+                   "need_gb_used": round(need_n / 1e9, 2), "room_gb": round(room / 1e9, 2), "wall_triangles": tris}
+            spec["layers"] = n
+            rec["memory_fit"] = fit
+            return True
     rec["why"] = (f"our own prism layers (route P) would need about {need / 1e9:.1f} GB on this wall ({tris:,} wall "
                   f"triangles, {layers} layers, about {cells / 1e6:.1f} million cells) and this machine has "
                   f"{max(room, 0.0) / 1e9:.1f} GB to spare, so route P is skipped here")
     return False
 
 
-def _stitch_fits(cells: int, rec: dict) -> bool:
+def _stitch_fits(cells: int, rec: dict, *, tets: int | None = None, layer_cells: int | None = None,
+                 layers: int | None = None) -> bool:
     """Whether the stitch of `cells` cells (P_STITCH_*) fits what the machine has to spare once the fill is made.
-    Where it does not, the route stops here with the reason in plain words (before the machine runs out)."""
+    Where it does not, the route stops here with the reason in plain words (before the machine runs out), and the
+    fill's and the layers' cells are recorded (WALL-tmp10: the caller builds the stack again with the layers that
+    fit, runner.stitch_layers)."""
     need = P_STITCH_FLOOR + P_STITCH_PER_CELL * float(cells)
     rec["p_stitch_estimate_gb"] = round(need / 1e9, 2)
     room = _memory_room()
     if room is None or need <= room:
         return True
     rec["p_stitch_room_gb"] = round(room / 1e9, 2)
+    if tets is not None and layer_cells is not None and layers is not None:
+        rec["p_stitch_cells"] = {"tets": int(tets), "per_layer": int(layer_cells), "layers": int(layers),
+                                 "room_bytes": float(room)}
     rec["why"] = (f"our own prism layers (route P) made {cells / 1e6:.1f} million cells, more than the plan expected; "
                   f"joining them into one mesh would need about {need / 1e9:.1f} GB and this machine has "
                   f"{max(room, 0.0) / 1e9:.1f} GB to spare, so route P stops here")
@@ -1375,10 +1438,14 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
                             lift_target=bool(info.get("budget_lifted")),
                             # LAD-cfd-30: after mmgs's first pass, a wall the attempt cannot finish steps aside there
                             early=_early_check(info),
+                            # WALL-tmp2: ...and the wall is aimed no larger than the attempt can layer and fill
+                            fit=_fit_triangles(info, spec),
                             # LAD-cfd-tmp14: a body on the ground - the wall cut at the floor, open along the contact
                             floor=floor_mm(spec),
                             # LAD-cfd-tmp15: a triangle file that is one clean closed surface is re-meshed, not wrapped
                             direct=str(info.get("reason") or "") == "stl",
+                            # WALL-tmp9: the retry one wrap size coarser after a wall that could not be meshed
+                            alpha_min_mm=float(info.get("alpha_min_mm") or 0.0) or None,
                             log=lambda line: print(line, flush=True))
     except WrapRefused as exc:
         rec.update(wrap=exc.record, why=exc.words)
@@ -1401,6 +1468,39 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
 def _early_check(info: dict):
     from meshpipeline.engines.bodyfit.wrapped_run import early_check
     return early_check(info) if info.get("attempt_min") else None
+
+
+#: WALL-tmp2: a memory bound under this many wall triangles is not applied (the plan's own cells already pass the
+#: machine; a coarser wall cannot help route P, which says so itself)
+MEM_FIT_MIN_TRIANGLES = 100_000
+
+
+def _fit_triangles(info: dict, spec: dict | None = None, room: float | None = None) -> int | None:
+    """WALL-tmp2: the largest wrapped wall the attempt's minutes can layer and fill, and whose layers route P can hold
+    in this machine's memory (p_memory_estimate against `room`, _memory_room() when None). None: no bound (the attempt
+    has no minutes set and the memory is unknown, or the user lifted the cap - the wall is then not held to them).
+    Lab sweep batch 001: two wrapped walls of 956,000 triangles made in time were refused by route P's memory check
+    (about 21 GB on a 20 GB slot)."""
+    from meshpipeline.engines.bodyfit.wrapped_run import fit_triangles
+    if info.get("budget_lifted"):
+        return None
+    fits: list[int] = []
+    if info.get("attempt_min"):
+        fits.append(fit_triangles(float(info["attempt_min"])))
+    layers = int((spec or {}).get("layers") or 0)
+    if spec is not None and layers > 0:
+        room = _memory_room() if room is None else room
+        if room is not None:
+            plan = max(float(spec.get("estimated_cells") or 0.0), 0.0)
+            if spec.get("hexcore"):
+                # WALL-tmp4: with the cube fill route P writes the band round the layers, P_BAND_PER_TRIANGLE a wall
+                # triangle - the plan's tetrahedra-everywhere count (larger as the cell ceiling rises) does not bind
+                n = int((float(room) - P_MEM_FLOOR) / (P_MEM_PER_CELL * (layers + P_BAND_PER_TRIANGLE)))
+            else:
+                n = int((float(room) - P_MEM_FLOOR - P_MEM_PER_CELL * plan) / (P_MEM_PER_CELL * layers))
+            if n >= MEM_FIT_MIN_TRIANGLES:
+                fits.append(n)
+    return min(fits) if fits else None
 
 
 def floor_mm(spec: dict) -> tuple[int, float, int] | None:
@@ -1537,7 +1637,8 @@ def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict
     # held 1.7 GB through the stitch, the stage's peak)
     gmsh.clear()
     _give_back_memory()
-    if not _stitch_fits(len(tets) + int(stack.layered.sum()) * stack.n, rec):
+    if not _stitch_fits(len(tets) + int(stack.layered.sum()) * stack.n, rec, tets=len(tets),
+                        layer_cells=int(stack.layered.sum()), layers=int(stack.n)):
         return False
     nv = len(stack.V)
     lo = np.asarray(spec["domain_min"], float) * MM
@@ -1905,6 +2006,7 @@ def main(argv: list[str]) -> int:
     if len(argv) > 2 and argv[2].isdigit():
         THREADS[0] = int(argv[2])
     HEXCORE[0] = "hexcore" in argv[3:]
+    HEAL[0] = "heal" in argv[3:]
     spec = json.loads((ws / "bodyfit_spec.json").read_text())
     rec: dict = {"stage": stage}
     t0 = time.monotonic()
@@ -1919,6 +2021,9 @@ def main(argv: list[str]) -> int:
             rc = volume(ws, spec, stage, rec)
     except Exception as exc:  # noqa: BLE001 - the stage's failure is its record; the runner decides
         rec["why"] = f"gmsh stopped: {type(exc).__name__}: {str(exc)[:300]}"
+        # WALL-tmp1: where it stopped (the last calls), so a failure is classed by its place, not only its words
+        import traceback
+        rec["where"] = [f"{f.name}:{f.lineno}" for f in traceback.extract_tb(exc.__traceback__)[-3:]]
         rc = FAILED
     rec["ok"] = rc == 0
     rec["seconds"] = round(time.monotonic() - t0, 1)

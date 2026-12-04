@@ -181,40 +181,5 @@ def test_the_delivered_words_tell_the_gap_used():
             "air got inside it.") in said
 
 
-# #
-# LAD-cfd-tmp21: the first wrap is sized by a probe
-# #
-
-def _program_timed(calls: list, usual_s: float, limit_seen: list):
-    def run(soup, out_stl, alpha, offset, *, timeout, exe=None):
-        calls.append(round(alpha, 6))
-        limit_seen.append(timeout)
-        seconds = usual_s * (1.0 / alpha) ** 2                  # usual_s at the usual 1 mm
-        if seconds > timeout:
-            return {"ok": False, "why": "the wrap did not finish", "by_clock": True, "seconds": timeout}
-        V, F = _box([0, 0, 0], [SIZE, SIZE, SIZE])
-        write_stl(Path(out_stl), V, F)
-        return {"ok": True, "seconds": seconds, "faces": 12}
-    return run
-
-
-def test_the_first_wrap_has_a_time_limit_and_is_made_coarser_past_it(tmp_path, monkeypatch):
-    calls: list = []
-    limits: list = []
-    diag = 1000.0                                            # the usual size 1 mm
-    monkeypatch.setattr(WR, "run_alphawrap", _program_timed(calls, 200.0, limits))
-    out = WR.wrap_outside(tmp_path / "soup.stl", tmp_path, diag, timeout=3000, first_max_s=300.0)
-    assert calls == [1.0] and out.alpha == 1.0 and "first" not in out.record and limits[0] == 300.0
-    calls.clear()
-    monkeypatch.setattr(WR, "run_alphawrap", _program_timed(calls, 1400.0, limits))
-    out = WR.wrap_outside(tmp_path / "soup.stl", tmp_path, diag, timeout=3000, first_max_s=300.0)
-    # the usual size stopped at its limit: two rungs up, said
-    assert calls == [1.0, 4.0] and out.alpha == 4.0
-    assert out.record["first"]["raised_to_mm"] == 4.0 and out.record["first"]["limit_s"] == 300.0
-    assert len(out.record["steps"]) == 1
-    from meshpipeline.cad.alpha_wrap.words import delivered_words
-    said = delivered_words({"wrap": out.record, "sealed_gap_mm": 8.0})
-    assert "coarser than usual" in said and "5 minutes" in said
-    calls.clear()
-    out = WR.wrap_outside(tmp_path / "soup.stl", tmp_path, diag, timeout=3000)   # no limit asked: as before
-    assert calls == [1.0] and "first" not in out.record
+# LAD-cfd-tmp21's fixed first-wrap limit was replaced by WALL-tmp3 in the merge (the probe sizes the first wrap; the
+# clock is the backstop): tests/unit/engines/test_hexcore_wall_robust.py

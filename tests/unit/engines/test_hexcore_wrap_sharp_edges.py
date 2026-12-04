@@ -205,7 +205,8 @@ def test_a_skin_with_edges_the_remesh_will_not_take_is_made_again_without_them(t
     assert "remesh_failed" not in out
 
 
-def test_a_plain_skin_the_remesh_will_not_take_is_still_refused(tmp_path, monkeypatch):
-    from meshpipeline.cad.alpha_wrap import wrap as WR
-    with pytest.raises(WR.WrapRefused):
-        _crossing_stage(tmp_path, monkeypatch, crossing_walls=0, remesh_fails=2)
+def test_a_plain_skin_the_remesh_will_not_take_is_the_wall_itself(tmp_path, monkeypatch):
+    # WALL-tmp6 (the wall helper's last rung): the projected skin itself is the wall, said - never a refusal
+    out, remeshed, _pins = _crossing_stage(tmp_path, monkeypatch, crossing_walls=0, remesh_fails=2)
+    assert len(remeshed) == 2 and not out.get("refused")
+    assert out["remesh"].get("raw_skin")

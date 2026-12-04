@@ -47,6 +47,10 @@ def why_wrapped(reason: str) -> str:
         # LAD-cfd-tmp6 (engines/bodyfit/bodyfit_mesh.join_solids, _mesh_wall_or_mend)
         "join": "its separate solids could not be joined into one body as drawn",
         "faces": "some of its faces could not be meshed as drawn (their edges do not close)",
+        # WALL-tmp1 (engines/bodyfit/runner._surface_or_heal): both ways of meshing its faces ran out of their time,
+        # or stopped on the file
+        "wall_slow": "its faces could not be meshed as drawn within the time the surface step has",
+        "wall_died": "the surface step stopped on its faces as drawn",
     }.get(str(reason or ""), "it is not one clean closed solid")
 
 
@@ -71,21 +75,65 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
         said = gap_words(rec.get("gap") or {})
         if said:
             parts.append(said)
-    first = (rec.get("wrap") or {}).get("first") if isinstance(rec.get("wrap"), Mapping) else None
-    if isinstance(first, Mapping) and first.get("raised_to_mm"):
-        # LAD-cfd-tmp21: the usual size did not finish in its limit
-        parts.append(f"The wrap was made coarser than usual ({_mm(first['raised_to_mm'])} instead of "
-                     f"{_mm(first.get('alpha_mm'))}): the finer one did not finish in "
-                     f"{float(first.get('limit_s') or 0) / 60:.0f} minutes.")
-    behind = float((rec.get("wetted") or {}).get("behind_sealed_share") or 0.0)
+    mend = rec.get("mend")
+    if isinstance(mend, Mapping) and mend.get("words"):
+        # WALL-tmp5: where the wall would have crossed itself, mended there only
+        parts.append(str(mend["words"]))
+    enc = rec.get("enclosed")
+    if isinstance(enc, Mapping) and enc.get("words"):
+        # WALL-tmp12: pieces inside the body, out of the flow's reach, left out
+        parts.append(str(enc["words"]))
+    behind =float((rec.get("wetted") or {}).get("behind_sealed_share") or 0.0)
     if behind >= 0.001:
         parts.append(f"{100.0 * behind:.2g}% of your file's outside surface lies behind such sealed openings and is "
                      "not part of the mesh's wall.")
-    lim = (rec.get("remesh") or {}).get("budget_limited")
-    if isinstance(lim, Mapping) and lim.get("triangles"):
-        parts.append(f"The wrapped surface's detail was limited to keep the run to a sensible time: wall cells of about "
+    rm = rec.get("remesh") or {}
+    feats = rec.get("features") or {}
+    if isinstance(rm, Mapping) and rm.get("raw_skin"):
+        # WALL-tmp6, the last rung: the wrapped skin itself, not re-meshed
+        parts.append("The wall is the wrapped surface as laid, without its final re-meshing pass (that pass did not "
+                     "finish on this surface), so its triangles are less even than usual.")
+    elif isinstance(feats, Mapping) and feats.get("dropped_for") == "remesh":
+        # WALL-tmp6: made again without the traced sharp edges
+        parts.append("The part's sharp edges could not be traced on the wall (the re-meshing with them did not "
+                     "finish), so they are rounded.")
+    lim = rm.get("budget_limited") if isinstance(rm, Mapping) else None
+    aim = rm.get("first_pass_aimed") if isinstance(rm, Mapping) else None
+    if isinstance(aim, Mapping) and aim.get("triangles"):
+        # WALL-tmp7: the first pass was aimed at the time's target - said against the full-size estimate
+        two: Mapping = lim if isinstance(lim, Mapping) and lim.get("triangles") else {}
+        tf2 = two.get("time_fit")
+        far = bool(tf2.get("far_coarser")) if isinstance(tf2, Mapping) else bool(aim.get("far_coarser"))
+        last = two if two and not two.get("second_pass_failed") else aim
+        lim = {"triangles": last.get("triangles"), "first_triangles": aim.get("estimate"),
+               "wall_cell_p50_mm": last.get("wall_cell_p50_mm"), "time_fit": {"far_coarser": far},
+               "second_pass_failed": bool(two.get("second_pass_failed")), "target": aim.get("target")}
+    if isinstance(lim, Mapping) and lim.get("second_pass_failed"):
+        # WALL-tmp6: the coarser second pass failed - the first pass's wall is kept
+        parts.append(f"The wall kept its first re-meshing pass ({int(lim.get('triangles') or 0):,} triangles, more "
+                     f"than the {int(lim.get('target') or 0):,} aimed at) because the coarser pass did not finish.")
+    elif isinstance(lim, Mapping) and lim.get("triangles"):
+        # WALL-tmp2: limited by the time this run has left for its layers and fill, not only by the usual wall target
+        tf = lim.get("time_fit")
+        fit: Mapping = tf if isinstance(tf, Mapping) else {}
+        why = ("so its wall layers and fill fit the time and memory this run has" if fit else
+               "to keep the run to a sensible time")
+        much = (" This is much coarser than planned: small details of the part are smoothed over."
+                if fit.get("far_coarser") else "")
+        parts.append(f"The wrapped surface's detail was limited {why}: wall cells of about "
                      f"{_mm(lim.get('wall_cell_p50_mm'))} ({int(lim['triangles']):,} wall triangles instead of "
-                     f"{int(lim.get('first_triangles') or 0):,}). Ask for a finer mesh, or type a wall size, to get more.")
+                     f"{int(lim.get('first_triangles') or 0):,}).{much} Ask for a finer mesh, or type a wall size, "
+                     "to get more.")
+    first = rec.get("first_size")
+    wr = rec.get("wrap")
+    if isinstance(wr, Mapping) and wr.get("coarser_for_time"):
+        # WALL-tmp3: the wrap was too slow at its first size on this machine and went coarser on the clock
+        parts.append(f"The wrap was made coarser, closing gaps up to about {_mm(rec.get('sealed_gap_mm'))}, so it "
+                     "finished in the time this run has.")
+    elif isinstance(first, Mapping) and float(first.get("coarser") or 1.0) > 1.0:
+        # WALL-tmp3: the wrap itself started coarser so it finishes in its time
+        parts.append(f"The wrap closed gaps up to about {_mm(2.0 * float(first.get('alpha_mm') or 0.0))} instead of "
+                     f"{_mm(2.0 * float(first.get('alpha_first_mm') or 0.0))}, so it finishes in the time this run has.")
     if d.get("sharp_edges_p95_mm") is not None:
         parts.append(f"Sharp edges are rounded by up to {_mm(d.get('sharp_edges_p95_mm'))} (95% of their length), "
                      f"{_mm(d.get('sharp_edges_max_mm'))} at the most.")
