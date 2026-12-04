@@ -553,3 +553,63 @@ def test_when_the_time_limits_the_wall_the_first_remesh_pass_is_aimed_at_it(tmp_
     _W, _G, rec2 = RM.remesh(V, F, tmp_path, hmax=2.0, hmin=0.05, thin_floor=0.1, timeout=60.0,
                              target=RM.WALL_TARGET, exe="fake")
     assert "first_pass_aimed" not in rec2 and seen[0] == pytest.approx(2.0)
+
+
+def test_a_remeshed_wall_that_cannot_be_gated_clean_falls_to_the_wrapped_skin(tmp_path, monkeypatch):
+    from meshpipeline.cad.alpha_wrap import stage as ST
+    V, F = _box(n=6)
+    monkeypatch.setattr(RM, "remesh", lambda *a, **k: (V.copy(), F[:-2].copy(), {}))   # an open wall
+    rec: dict = {}
+
+    def refuse(why, extra=None, *, by_clock=False):
+        raise AssertionError(why)
+    ST._clean_wall(rec, tmp_path, V, F, None, V[F], np.ones(len(F), bool), fl=None, offset=0.01, thin_floor=0.1,
+                   ridge_deg=None, step=lambda name, t: t, refuse=refuse, t=0.0, hmax=2.0, hmin=0.1, budget=None,
+                   lift_target=False, early=None, timeout_s=600.0)
+    assert rec["remesh"]["raw_skin"].startswith("the re-meshed wall could not be made clean (")
+    assert rec["gate"]["checks"]["passes"] and rec["wall_triangles"] == len(F)
+
+
+# ------------------------------------------------- WALL-tmp8: past the attempt's share, round 0 still runs ----
+def test_round_zero_runs_past_the_attempts_share_with_fewer_layers_when_it_must():
+    need = WRP.predict_minutes(1_000_000, 0)
+    full = WRP.layers_for_time(1_000_000, 10, need + WRP.TIME_SAFETY_MIN + 1.0)
+    assert full["go"] and full["layers_used"] == 10
+    m = 1.0
+    rnd = WRP.ROUND_MIN * m + WRP.ROUND_MIN2 * m * m
+    half = WRP.layers_for_time(1_000_000, 10, need - 0.5 * rnd + WRP.TIME_SAFETY_MIN)
+    assert half["go"] and half["layers_used"] == 5 and half["rule"] == "WALL-tmp8"
+    none = WRP.layers_for_time(1_000_000, 10, 1.0)
+    assert not none["go"] and none["layers_used"] == 0
+    said = WRP.delivered({"wrap": {"clock": {"over_share": half}}})["words"]
+    assert "more than the hex core's planned share of the time" in said and "with 5 wall layers instead of the 10" in said
+
+
+# ------------------------------------------------- WALL-tmp9: one retry a wrap size coarser ----
+def test_a_wrapped_wall_not_meshed_is_made_once_more_one_size_coarser(tmp_path, monkeypatch):
+    import time as _t
+    calls: list[dict] = []
+
+    def once(ws, spec, record, **kw):
+        calls.append(dict(spec.get("wrap") or {}))
+        if len(calls) == 1:
+            record["wrap"] = {"alpha_mm": 0.5, "wall_triangles": 400_000, "refused": "no round came out sound"}
+            spec["layers"] = 3
+            return None
+        record["wrap"] = {"alpha_mm": 1.0, "wall_triangles": 100_000}
+        return {"route": "P", "mesh_ok": True}
+    monkeypatch.setattr(WRP, "_run_once", once)
+    spec = {"wrap": {"allowed": True}, "layers": 8}
+    record: dict = {}
+    kw: dict = {"stage": None, "route": None, "keep": None, "restore": None, "prepare": None, "bashrc": "",
+                "share_by": 0.0, "threads": 1, "log_lines": []}
+    got = WRP.run(tmp_path, spec, record, deadline=_t.monotonic() + 3600.0, **kw)
+    assert got and len(calls) == 2 and calls[1]["alpha_min_mm"] == 1.0 and spec["layers"] == 8
+    rc = record["wrap"]["retry_coarser"]
+    assert rc["rule"] == "WALL-tmp9" and rc["delivered"] and rc["first"]["refused"] == "no round came out sound"
+    assert "the wrap was made one size coarser (gaps up to about 2 mm closed)" in WRP.delivered(record)["words"]
+    # no time for it: not tried, recorded
+    calls.clear()
+    record = {}
+    assert WRP.run(tmp_path, {"wrap": {"allowed": True}}, record, deadline=_t.monotonic() + 60.0, **kw) is None
+    assert len(calls) == 1 and record["wrap"]["retry_coarser"]["tried"] is False

@@ -1438,6 +1438,8 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
                             floor=floor_mm(spec),
                             # LAD-cfd-tmp15: a triangle file that is one clean closed surface is re-meshed, not wrapped
                             direct=str(info.get("reason") or "") == "stl",
+                            # WALL-tmp9: the retry one wrap size coarser after a wall that could not be meshed
+                            alpha_min_mm=float(info.get("alpha_min_mm") or 0.0) or None,
                             log=lambda line: print(line, flush=True))
     except WrapRefused as exc:
         rec.update(wrap=exc.record, why=exc.words)
@@ -1484,7 +1486,12 @@ def _fit_triangles(info: dict, spec: dict | None = None, room: float | None = No
         room = _memory_room() if room is None else room
         if room is not None:
             plan = max(float(spec.get("estimated_cells") or 0.0), 0.0)
-            n = int((float(room) - P_MEM_FLOOR - P_MEM_PER_CELL * plan) / (P_MEM_PER_CELL * layers))
+            if spec.get("hexcore"):
+                # WALL-tmp4: with the cube fill route P writes the band round the layers, P_BAND_PER_TRIANGLE a wall
+                # triangle - the plan's tetrahedra-everywhere count (larger as the cell ceiling rises) does not bind
+                n = int((float(room) - P_MEM_FLOOR) / (P_MEM_PER_CELL * (layers + P_BAND_PER_TRIANGLE)))
+            else:
+                n = int((float(room) - P_MEM_FLOOR - P_MEM_PER_CELL * plan) / (P_MEM_PER_CELL * layers))
             if n >= MEM_FIT_MIN_TRIANGLES:
                 fits.append(n)
     return min(fits) if fits else None

@@ -208,6 +208,28 @@ def fit_triangles(attempt_min: float) -> int:
     return int(lo)
 
 
+#: WALL-tmp8: the minutes kept back from the run's own end when round 0 runs past the attempt's share (the census, the
+#: export and the checks after it)
+RULE_OVER = "WALL-tmp8"
+TIME_SAFETY_MIN = 2.0
+
+
+def layers_for_time(wall_triangles: int, layers: int, minutes_left: float) -> dict:
+    """WALL-tmp8: round 0 on a wall of `wall_triangles` in the run's own `minutes_left` (less TIME_SAFETY_MIN): all
+    `layers` when predict_minutes(.., 0) fits, else the most layers that fit with the route rounds' minutes taken in
+    proportion to the layers (the hex core and the tail are not). "go": whether round 0 runs."""
+    m = max(0.0, float(wall_triangles)) / 1e6
+    rnd = ROUND_MIN * m + ROUND_MIN2 * m * m
+    need = predict_minutes(wall_triangles, 0)
+    left = float(minutes_left) - TIME_SAFETY_MIN
+    n = max(0, int(layers))
+    if need > left:
+        n = int(n * max(0.0, (left - (need - rnd)) / rnd)) if rnd > 0 else 0
+    go = need <= left or n >= 1
+    return {"rule": RULE_OVER, "layers_asked": int(layers), "layers_used": min(int(layers), n) if go else 0,
+            "minutes_left": round(left, 1), "predicted_min": round(need, 1), "go": bool(go)}
+
+
 def plan_rounds(wall_triangles: int, minutes_left: float) -> int | None:
     """LAD-cfd-30: the most bare rounds (0..BARE_ROUNDS) whose predicted minutes fit `minutes_left`; None when not even
     round 0 fits - the attempt then steps aside before the layers start."""
@@ -314,9 +336,56 @@ def _spots(V: np.ndarray, T: np.ndarray, pts: np.ndarray) -> tuple[int, float]:
     return int(len(np.unique(lab[m]))), float(a[touched].sum() / max(float(a.sum()), 1e-300))
 
 
+#: WALL-tmp9: a wrapped wall that could not be meshed (the wrap stage refused it, or no round of its layers and fill was
+#: sound) is made once more one wrap size coarser (twice the gap closed) when the run's own time still holds it - at
+#: least RETRY_MIN_MINUTES, and the predicted minutes of a wall a quarter the size
+RULE_RETRY = "WALL-tmp9"
+RETRY_MIN_MINUTES = 8.0
+RETRY_ALPHA_FACTOR = 2.0
+
+
 def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable, keep: Callable, restore: Callable,
         prepare: Callable, bashrc: str, deadline: float, share_by: float, threads: int,
         log_lines: list, budget_s: float | None = None) -> dict | None:
+    """THE WRAPPED RUN (_run_once), and WALL-tmp9's one retry a wrap size coarser when it gave no mesh and the run's
+    time holds it - recorded (record["wrap"]["retry_coarser"]) and said."""
+    def once(b: float | None) -> dict | None:
+        return _run_once(ws, spec, record, stage=stage, route=route, keep=keep, restore=restore, prepare=prepare,
+                         bashrc=bashrc, deadline=deadline, share_by=share_by, threads=threads, log_lines=log_lines,
+                         budget_s=b)
+    layers0 = spec.get("layers")
+    got = once(budget_s)
+    if got is not None:
+        return got
+    w = dict(record.get("wrap") or {})
+    info = dict(spec.get("wrap") or {})
+    alpha = float(w.get("alpha_mm") or 0.0)
+    if info.get("alpha_min_mm") or alpha <= 0:
+        return None
+    tris = int(w.get("wall_triangles") or 0)
+    quarter = max(1, tris // 4)
+    need = max(RETRY_MIN_MINUTES, wrap_stage_minutes(quarter) + predict_minutes(quarter, 0) if tris else 0.0)
+    left = (deadline - time.monotonic()) / 60.0
+    first = {"refused": w.get("refused"), "alpha_mm": alpha, "wall_triangles": tris,
+             "stage_seconds": w.get("stage_seconds")}
+    if left < need:
+        record["wrap"]["retry_coarser"] = {"rule": RULE_RETRY, "tried": False, "minutes_left": round(left, 1),
+                                           "minutes_needed": round(need, 1)}
+        return None
+    log_lines.append(f"[bodyfit] wrapped wall not meshed ({first['refused']}); once more one wrap size coarser "
+                     f"(alpha {RETRY_ALPHA_FACTOR * alpha:.4g} mm), {left:.0f} minutes left")
+    spec["wrap"] = {**info, "alpha_min_mm": RETRY_ALPHA_FACTOR * alpha}
+    if layers0 is not None:
+        spec["layers"] = layers0
+    got = once(max(60.0, deadline - time.monotonic()))
+    record["wrap"]["retry_coarser"] = {"rule": RULE_RETRY, "tried": True, "first": first,
+                                       "alpha_mm": RETRY_ALPHA_FACTOR * alpha, "delivered": got is not None}
+    return got
+
+
+def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable, keep: Callable,
+              restore: Callable, prepare: Callable, bashrc: str, deadline: float, share_by: float, threads: int,
+              log_lines: list, budget_s: float | None = None) -> dict | None:
     """THE WRAPPED RUN: the wrap stage, the hex core, route P and its bare rounds. Returns the chosen route P entry (its
     mesh back in constant/polyMesh), or None (the record says why: record["wrap"]["refused"], or no sound mesh).
     `budget_s`: the seconds the run plans by (runner.run_budget: the job's, never past the run's own cap)."""
@@ -382,6 +451,20 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
                                "attempt_min": round(att_min, 1), "cap_min": cap_min,
                                "attempt_lifted": str(info.get("attempt_lifted") or ""),
                                "lifted": bool(info.get("budget_lifted"))}
+    if rounds_allowed is None:
+        # WALL-tmp8: past the attempt's planned share, the wall made is never thrown away while the run's own time holds
+        # round 0 - as asked, or with fewer layers - said
+        fit = layers_for_time(tris, int(spec.get("layers") or 0), (deadline - time.monotonic()) / 60.0)
+        record["wrap"]["clock"]["over_share"] = fit
+        if fit["go"]:
+            rounds_allowed = 0
+            attempt_end = max(attempt_end, deadline - 60.0 * TIME_SAFETY_MIN)
+            if int(fit["layers_used"]) < int(fit["layers_asked"]):
+                spec["layers"] = int(fit["layers_used"])
+                record["wrap"]["layers"] = {**(record["wrap"].get("layers") or {"asked": fit["layers_asked"]}),
+                                            "used": int(fit["layers_used"]), "rule": RULE_OVER}
+            log_lines.append(f"[bodyfit] wrapped wall past the attempt's share: round 0 with {fit['layers_used']} "
+                             f"of {fit['layers_asked']} layers in the {fit['minutes_left']:.0f} minutes the run has")
     if rounds_allowed is None:
         why = (f"the wrapped wall is ready ({tris:,} triangles), but its layers and fill would take about "
                f"{predict_minutes(tris, 0):.0f} minutes, more than the {max(0.0, left_min):.0f} minutes left for them")
@@ -573,6 +656,21 @@ def delivered(record: dict) -> dict:
         # the user said to wait (or asked for the detail): the attempt was not held to the usual cap
         words += (f" As you asked, the wrapped hex core mesh was not held to the usual "
                   f"{ATTEMPT_MAX_DEFAULT_S / 60:.0f} minutes: it was planned at about {total} minutes.")
+    rc_ = w.get("retry_coarser") if isinstance(w.get("retry_coarser"), dict) else None
+    if rc_ and rc_.get("delivered"):
+        # WALL-tmp9: the first wrapped wall could not be meshed; this one is a wrap size coarser
+        from meshpipeline.cad.alpha_wrap.words import _mm
+        words += (" The first wrapped wall could not be meshed, so the wrap was made one size coarser (gaps up to "
+                  f"about {_mm(2.0 * float(rc_.get('alpha_mm') or 0.0))} closed) and meshed.")
+    osh = clock.get("over_share") if isinstance(clock.get("over_share"), dict) else None
+    if osh and osh.get("go"):
+        # WALL-tmp8: round 0 ran past the attempt's planned share, inside the run's own time
+        words += (f" The layers and fill took more than the hex core's planned share of the time; they were fitted into "
+                  f"the {float(osh.get('minutes_left') or 0):.0f} minutes this run had left")
+        if int(osh.get("layers_used") or 0) < int(osh.get("layers_asked") or 0):
+            words += (f", with {int(osh['layers_used'])} wall layers instead of the {int(osh['layers_asked'])} "
+                      "planned")
+        words += "."
     over = w.get("over_ceiling") if isinstance(w.get("over_ceiling"), dict) else None
     if over and over.get("kept_cells"):
         words += (f" A later round's mesh came out at {int(over['cells']):,} cells, past the {int(over['ceiling']):,} "
