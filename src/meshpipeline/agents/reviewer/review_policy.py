@@ -317,7 +317,9 @@ def measurements_from(manifest: Mapping | None, state: Mapping | None) -> dict:
             out["fea_faces_words"] = fea_review.faces_words(acc)
     # NOTE-xx: THE TYPED ASKS' OUTCOMES (the route's asked-against-built report in quality.json), so the review's
     # line never says the brief passes over asks that were not met (3 Dec: "it passes" beside "0 met")
-    rows = [r for r in (_mapping(q.get("requirements")).get("rows") or []) if isinstance(r, Mapping)]
+    # - only what someone typed: a row we proposed ourselves (`proposed`) is no ask of theirs
+    rows = [r for r in (_mapping(q.get("requirements")).get("rows") or [])
+            if isinstance(r, Mapping) and r.get("proposed") is not True]
     if rows:
         out["asks_total"] = len(rows)
         out["asks_missed"] = sum(1 for r in rows if r.get("met") is False)

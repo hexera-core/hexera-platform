@@ -2102,7 +2102,9 @@ def words(sec: Mapping | None) -> list[str]:
     acted = [str(e["line"]) for e in sec.get("acted") or [] if isinstance(e, Mapping) and e.get("line")]
     if sec.get("status") != "used":
         return [str(sec.get("note") or UNREAD_WORDS), *acted]
-    out = [f"From your notes: {r['asked']}." for r in (sec.get("requirements") or {}).get("rows") or []]
+    # (NOTE-xx: a row nobody typed - `proposed` - is ours, never "from your notes")
+    out = [f"Our default: {r['asked']}." if r.get("proposed") is True else f"From your notes: {r['asked']}."
+           for r in (sec.get("requirements") or {}).get("rows") or []]
     out += strictness_words(sec.get("requirements"))
     if sec.get("source") == "saved" and sec.get("note"):
         out.append(str(sec["note"]))
@@ -2486,6 +2488,16 @@ def told_status(r: Mapping) -> tuple[str, str, str]:
     return "setting", "Applied (a setting)", ""
 
 
+def _asked_label(r: Mapping) -> str:
+    """A row's label in the result's list: where it came from - the stage, the notes or settings, or (NOTE-xx, a row
+    nobody typed: `proposed`) our own default, never "You asked"."""
+    came = str(r.get("from") or "")
+    if r.get("proposed") is True:
+        return f"Our default: {r.get('asked')}"
+    return (f"Chosen on the stage: {r.get('asked')}" if came == "stage"
+            else f"Your {came} ask: {r.get('asked')}" if came else f"You asked: {r.get('asked')}")
+
+
 def asked_rows(quality: Mapping | None, *, source: str = "your notes", told: bool = False) -> list[dict]:
     """THE USER'S OWN REQUIREMENTS as rows of the result's and the verdict's one list of limits (quality.json's
     "requirements", written by the route that measured them): each measured as the elements outside what was
@@ -2505,15 +2517,12 @@ def asked_rows(quality: Mapping | None, *, source: str = "your notes", told: boo
             if not told:
                 continue
             kind, status, shown = told_status(r)
-            came = str(r.get("from") or "")
-            label = (f"Chosen on the stage: {r.get('asked')}" if came == "stage"
-                     else f"Your {came} ask: {r.get('asked')}" if came else f"You asked: {r.get('asked')}")
+            label = _asked_label(r)
             out.append({"key": f"asked_{r.get('id')}", "label": label, "op": "==", "limit": 0, "measured": 0,
                         "said": line(r), "source": source, "told": kind, "status": status, "shown": shown})
             continue
         came = str(r.get("from") or "")
-        label = (f"Chosen on the stage: {r.get('asked')}" if came == "stage"
-                 else f"Your {came} ask: {r.get('asked')}" if came else f"You asked: {r.get('asked')}")
+        label = _asked_label(r)
         out.append({"key": f"asked_{r.get('id')}",
                     "label": label,
                     "op": "==", "limit": 0, "measured": int(r.get("excess") or 0), "said": line(r),
@@ -2540,7 +2549,8 @@ def ask_said(r: Mapping) -> str:
 def asks_said(rep: Mapping | None) -> str:
     """Every ask of the report, one after another (`ask_said`); "" with none. Said after `summary` in the closing
     message, whole: the user reads each thing asked for with its outcome."""
-    return " ".join(ask_said(r) for r in (rep or {}).get("rows") or [] if isinstance(r, Mapping) and r.get("asked"))
+    return " ".join(ask_said(r) for r in (rep or {}).get("rows") or []
+                    if isinstance(r, Mapping) and r.get("asked") and r.get("proposed") is not True)
 
 
 def closing(said: str, rep: Mapping | None) -> str:
@@ -2553,7 +2563,11 @@ def summary(rep: Mapping | None, *, kind: str = "mesh", not_applied: int | list 
     """The short line the closing message carries ("From your notes: ..."): how many of the things asked for there
     are, by outcome (counts only; `closing` adds each ask with what was built), and how many things the notes say
     about the mesh that no setting of ours matches (`not_applied`, NOTE-8). "" with nothing to say."""
-    rows = list((rep or {}).get("rows") or [])
+    every = [r for r in (rep or {}).get("rows") or [] if isinstance(r, Mapping)]
+    # NOTE-xx: ONLY WHAT SOMEONE TYPED IS "YOU ASKED FOR": a row nobody typed (`proposed`, our own default - a flow
+    # condition the plan assumed, say) is listed apart as ours; with nothing typed there is no count line at all
+    rows = [r for r in every if r.get("proposed") is not True]
+    ours = defaults_said([r for r in every if r.get("proposed") is True])
     named = []
     if isinstance(not_applied, (list, tuple)):
         # NOTE-xx: the things not applied are NAMED in the line itself - "(listed with the result)" named nothing
@@ -2564,7 +2578,8 @@ def summary(rep: Mapping | None, *, kind: str = "mesh", not_applied: int | list 
              + (f"be applied: {'; '.join(named)}" if named else "be applied (listed with the result)")) \
         if not_applied else ""
     if not rows:
-        return (extra + ".").replace(" other thing", " thing") if extra else ""
+        alone = (extra + ".").replace(" other thing", " thing") if extra else ""
+        return " ".join(x for x in (alone, ours) if x)
     # EVERY LINE THE USER WROTE IS COUNTED, each in one group: met, not fully met, an edge-length target reported
     # with its share, applied as a setting, or not applied to this kind of mesh ("Of the 10 things you asked for:
     # 8 met; 2 edge-length targets: ...") - never "all 8 met" over a list of 10
@@ -2616,7 +2631,17 @@ def summary(rep: Mapping | None, *, kind: str = "mesh", not_applied: int | list 
         out += f"; {len(aside)} could not be applied to a {kind} mesh"
     if extra:
         out += f". {extra}"
-    return out + "."
+    return out + "." + (f" {ours}" if ours else "")
+
+
+def defaults_said(rows: list) -> str:
+    """NOTE-xx: the rows nobody typed (`proposed`), said apart as our own defaults ("Our defaults, not typed by you:
+    inlet velocity 2 m/s; outlet pressure 0 Pa."); "" with none. Pure."""
+    asked = [str(r.get("asked") or "").strip().rstrip(".") for r in rows if isinstance(r, Mapping)]
+    asked = [a for a in asked if a]
+    if not asked:
+        return ""
+    return f"Our default{'' if len(asked) == 1 else 's'}, not typed by you: {'; '.join(asked)}."
 
 
 #: the most lines said live before meshing (the rest are in the plan's words on the result)

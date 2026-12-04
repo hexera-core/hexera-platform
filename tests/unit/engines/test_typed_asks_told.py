@@ -86,3 +86,41 @@ def test_the_review_never_says_the_brief_passes_over_missed_asks():
     assert line == "The review found the mesh sound, but 1 of the 3 things you asked for was not met; the result says which."
     assert "passes" not in line
     assert N.review_line(passed=True) == "The review checked the mesh against your brief, and it passes."
+
+
+# NOTE-xx: rows nobody typed (`proposed` - our own defaults, set by the flow and part-check readers) are never "you
+# asked for"; the code works with or without the flag
+
+_OURS = [{"id": "d1", "field": "flow:inlet", "asked": "inlet velocity 2 m/s", "met": None, "applied": True,
+          "proposed": True},
+         {"id": "d2", "field": "flow:outlet", "asked": "outlet pressure 0 Pa", "met": None, "applied": True,
+          "proposed": True}]
+
+
+def test_nothing_typed_says_no_you_asked_for_count_at_all():
+    said = MR.summary({"rows": _OURS}, kind="flow")
+    assert "you asked for" not in said and "Of the" not in said
+    assert said == "Our defaults, not typed by you: inlet velocity 2 m/s; outlet pressure 0 Pa."
+    assert MR.asks_said({"rows": _OURS}) == ""
+    assert MR.summary({"rows": []}) == ""
+
+
+def test_our_defaults_are_listed_apart_from_what_was_typed():
+    typed = {"id": "r1", "field": "max_edge", "asked": "elements under 4 mm", "met": True, "from": "notes"}
+    said = MR.summary({"rows": [typed, *_OURS[:1]]}, kind="flow")
+    assert said == "Of the 1 thing you asked for: 1 met. Our default, not typed by you: inlet velocity 2 m/s."
+    # the same rows without the flag (a build whose readers do not set it) are counted as before
+    plain = [{k: v for k, v in r.items() if k != "proposed"} for r in [typed, *_OURS[:1]]]
+    assert MR.summary({"rows": plain}, kind="flow").startswith("Of the 2 things you asked for: 1 met")
+
+
+def test_our_defaults_are_never_labelled_you_asked_nor_counted_by_the_review():
+    q = {"requirements": {"rows": [*_OURS, {"id": "r1", "asked": "elements under 4 mm", "met": False}]}}
+    labels = [r["label"] for r in MR.asked_rows(q, told=True)]
+    assert labels[:2] == ["Our default: inlet velocity 2 m/s", "Our default: outlet pressure 0 Pa"]
+    m = measurements_from({"quality": q}, {})
+    assert m["asks_total"] == 1 and m["asks_missed"] == 1
+    assert "asks_total" not in measurements_from({"quality": {"requirements": {"rows": _OURS}}}, {})
+    from meshpipeline.contracts.user_notes import result_lines
+    assert result_lines(["Our defaults, not typed by you: inlet velocity 2 m/s."]) == [
+        "Our defaults, not typed by you: inlet velocity 2 m/s."]

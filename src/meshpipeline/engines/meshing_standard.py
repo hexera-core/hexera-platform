@@ -999,8 +999,8 @@ def told_not_applied(workspace, words: str) -> None:
 def remark(sec: Mapping | None, line: str) -> str:
     """The result's one closing line ("all 5 things you asked for are met"), led by where the things asked came
     from: unchanged with no standard (the result says "From your notes: ..." as it always has)."""
-    if not line or not isinstance(sec, Mapping) or not sec.get("standard"):
-        return line
+    if not line or not isinstance(sec, Mapping) or not sec.get("standard") or line.startswith("Our default"):
+        return line                     # (NOTE-xx: our own defaults alone are nobody's notes or settings)
     got = set(((sec.get("standard") or {}).get("from") or {}).values())
     # STD-5: the standard (or its lines) written for another kind of mesh, said with the result too
     off = str((sec.get("standard") or {}).get("not_applied_here") or "")
