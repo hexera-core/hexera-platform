@@ -15,7 +15,7 @@
  * Shown as a chat line it was a wall of text: indented dashes, a paragraph per line, a 400-word
  * reviewer finding in the middle. Here it becomes a headline, the rows as a list (each row's
  * detail folded under it), the facts as a small table and long paragraphs cut to their first
- * sentence with the whole text under one "Details". A message that does not have this shape - a
+ * sentence with the rest of each under one "Details" (never the lead again). A message that does not have this shape - a
  * one-line ending - comes out as that one line, exactly as it was said.
  */
 import { esc } from "../core/format.js";
@@ -99,6 +99,14 @@ export function lead(text) {
   return cut.slice(0, Math.max(cut.lastIndexOf(" "), 40)).replace(/[\s,;:-]+$/, "") + "…";
 }
 
+/** What a long text says past its lead (`lead(text)`): the rest of it, never the lead again. A lead that was cut
+ *  mid-sentence ("…") is not a sentence of the text, so the whole text is the rest. */
+export function rest(text, short) {
+  const t = String(text), s = String(short);
+  if (s === t) return "";
+  return !s.endsWith("…") && t.startsWith(s) ? t.slice(s.length).trim() : t;
+}
+
 /* escaped first, then the two marks the chat has always honoured: **bold** and `code` */
 const fmt = (s) => esc(prettyText(String(s)))
   .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/`(.+?)`/g, "<code>$1</code>");
@@ -116,9 +124,9 @@ const HEADLINE = { done: "Your mesh is ready.", failed: "No mesh this time." };
 /** The closing message as HTML. `opts.concerns` marks a delivered mesh with points to weigh. */
 export function outcomeHtml(text, opts = {}) {
   const o = parseOutcome(text);
-  const later = [];          // the full text of every paragraph the summary cut short
+  const later = [];          // what every paragraph the summary cut short says past its lead - said once
   let html = "";
-  const head = o.kind === "done" && opts.concerns ? "Your mesh is ready, with points to weigh."
+  const head = o.kind === "done" && opts.concerns ? "Your mesh is ready, with concerns."
     : o.kind === "done" && opts.notes ? "Your mesh is ready, with notes."
     : HEADLINE[o.kind] || "";
   if (head) html += `<p class="oc-head">${esc(head)}</p>`;
@@ -129,7 +137,7 @@ export function outcomeHtml(text, opts = {}) {
     if (b.type === "para") {
       const short = whole ? b.text : lead(b.text);
       html += `<p class="oc-p">${fmtShort(short)}</p>`;
-      if (short !== b.text) later.push(b.text);
+      if (short !== b.text) later.push(rest(b.text, short));
       continue;
     }
     // "Reviewer notes (an AI reviewer looked at the mesh; ...):" - the aside goes under the heading
@@ -140,7 +148,7 @@ export function outcomeHtml(text, opts = {}) {
     if (!b.items.length) continue;
     html += `<ul class="oc-list">${b.items.map((it) => {
       const short = lead(it.text);
-      const more = [short !== it.text ? it.text : "", ...it.more];
+      const more = [rest(it.text, short), ...it.more];
       return `<li class="oc-row${it.important ? " important" : ""}">`
         + (it.important ? '<span class="oc-tag">Important</span>' : "")
         + `<span class="oc-txt">${fmtShort(short)}</span>${detailsHtml(more)}</li>`;
