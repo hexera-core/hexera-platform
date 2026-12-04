@@ -117,3 +117,50 @@ def test_a_skin_with_no_sharp_edge_near_is_left_as_it_is():
     T = np.asarray(ball.points)[np.asarray(ball.faces).reshape(-1, 4)[:, 1:]]
     V2, F2, parent, rec = FE.recover(V, F, T, np.ones(len(T), bool), reach=0.1)
     assert len(F2) == len(F) and np.array_equal(parent, np.arange(len(F))) and rec.get("edge_points", 0) == 0
+
+
+def test_a_wall_that_crosses_itself_with_the_recovered_edges_is_made_again_without_them(tmp_path, monkeypatch):
+    """The stage end to end with the wrap and the remesh stood in for: when the gate finds the wall crossing itself
+    after the edges came back, the wall is made again from the plain projected skin - and that is said."""
+    from meshpipeline.cad.alpha_wrap import features as FE
+    from meshpipeline.cad.alpha_wrap import gate as G
+    from meshpipeline.cad.alpha_wrap import remesh as RM
+    from meshpipeline.cad.alpha_wrap import stage as ST
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    from meshpipeline.cad.alpha_wrap.mesh_ops import write_stl
+    V, F = _sphere(3)
+    V = 50.0 * V
+    write_stl(tmp_path / "input.stl", V / 1000.0, F)
+
+    def fake_wrap(soup, workdir, diag, *, timeout, exe=None, first_max_s=0.0):
+        alpha, offset = WR.sizes(diag)
+        return WR.Wrapped(V * (1.0 + offset / 50.0), F.copy(), alpha, offset, {"rule": WR.RULE})
+
+    def fake_gap(soup_stl, workdir, held, **_kw):
+        return held
+
+    remeshed: list = []
+
+    def fake_remesh(Vr, Fr, workdir, *, hmax, patch=None, **_kw):
+        remeshed.append(len(Fr))
+        return np.asarray(Vr, float), np.asarray(Fr, np.int64), {"hausdorff_mm": [hmax / 20.0]}
+
+    def fake_recover(Vp, Fp, T, wet, **_kw):
+        return Vp, Fp, np.arange(len(Fp)), {"rule": FE.RULE, "edge_points": 7}
+    real_checks = G.checks
+
+    def checks(W, WF, **kw):
+        out = real_checks(W, WF, **kw)
+        if len(remeshed) == 1:                               # the first wall (with the edges) crosses itself
+            out.update(crossing_triangles=12, passes=False)
+        return out
+    monkeypatch.setattr(WR, "wrap_outside", fake_wrap)
+    monkeypatch.setattr(WR, "smallest_gap", fake_gap)
+    monkeypatch.setattr(RM, "remesh", fake_remesh)
+    monkeypatch.setattr(FE, "recover", fake_recover)
+    monkeypatch.setattr(G, "checks", checks)
+    out = ST.run_wrap_wall(tmp_path / "input.stl", tmp_path / "wrap", hmax_mm=8.0, hmin_mm=0.5, timeout_s=600,
+                           log=lambda _s: None)
+    assert len(remeshed) == 2 and "refused" not in out and out["gate"]["checks"]["passes"]
+    assert "12 crossing triangles" in out["features"]["dropped"] and "sharp edges dropped" in out["steps_s"]
+    assert (tmp_path / "wrap" / ST.WALL_FILE).is_file()
