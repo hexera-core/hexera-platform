@@ -142,6 +142,9 @@ def test_faces_picked_with_notes_are_read_now_in_the_unit_in_force(store, monkey
     # face that now has its number
     renumbered = [{"text": "fine", "faces": [{"id": top["id"], "sig": bore["sig"]}]}]
     assert face_pick.noted_faces(SID, renumbered)[0] == [{"id": bore["id"], "sig": bore["sig"]}]
+    # ...and a later pick of that same face under its own number is the same face, listed once
+    both = renumbered + [{"text": "here too", "faces": [{"id": bore["id"], "sig": bore["sig"]}]}]
+    assert face_pick.noted_faces(SID, both)[0] == [{"id": bore["id"], "sig": bore["sig"]}]
     stale = [{"text": "fine", "faces": [{"id": bore["id"], "sig": {"area_m2": 1.0, "centroid_m": [9, 9, 9]}}]}]
     assert face_pick.noted_faces(SID, stale)[0] == []                      # no face is that one: none guessed
     facts["scale_to_m"] = 0.0254                                           # inches confirmed after the note

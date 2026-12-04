@@ -68,10 +68,12 @@ def _load(session_id: str, token: str):
 
 
 def snapshot(session_id: str):
-    """(the session's face map, the skin's unit over the map's, the map's token) from ONE read of the check, or
+    """(the session's face map, the skin's unit over the map's, the map's token) from ONE read of the check record, or
     (None, 1.0, "") when the check kept none or its map will not load. The token is new for every map the check keeps
-    (keep), so marks checked against this map and stored with its token are known to name ITS faces - read together,
-    a check that keeps a new map in between cannot pair one map's faces with the other's token."""
+    (keep), so marks checked against this map and stored with its token name its faces. One window is left: keep()
+    stores the new map's object (one per session) before the check records its token, so a read between the two pairs
+    the new map with the old token - marks so stored are then hidden on the next draw (the token is not the one in
+    force), never shown on a map they were not checked against."""
     from meshpipeline.application.geometry_check import read_check
 
     stored = read_check(str(session_id)) or {}
@@ -223,9 +225,13 @@ def noted_faces(session_id: str, notes) -> tuple[list[dict], float]:
     faces: list[dict] = []
     lost = 0
     for fid, sig in picked:
-        now = _still_there(fm, fid, sig, scale, frozenset(f["id"] for f in faces))
+        taken = frozenset(f["id"] for f in faces)
+        now = _still_there(fm, fid, sig, scale, taken)
         if now is None:
             lost += 1
+            continue
+        if now in taken:
+            # an earlier pick, renumbered, already is this face (find_face's own-id match does not look at `taken`)
             continue
         faces.append({"id": now, "sig": FM.signature(fm, fm.names.index(now), scale=scale)})
     if lost:

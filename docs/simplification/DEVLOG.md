@@ -2298,3 +2298,18 @@ Kept, with reasons:
   repaired part's promotion proves staging the same way (simplification mirrors the repair), and an engine that cannot
   stage it fails over as for any geometry.
 - The resumed run's repaired CAD (the owner's item) and the branch's size (the split, above).
+
+## 2026-12-05 - a forty-third review: one small defect fixed, one wording, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | small: a face picked with two notes - once under a number a renumbering gave another face, once under its own - was listed twice among the noted faces (find_face's own-number match does not look at the faces already taken) | listed once |
+| 2 | wording: `face_pick.snapshot` claimed no map could be paired with another's token; one window is left (keep() stores the session's map object before the check records the new token) | said, with its outcome: marks stored in that window are hidden on the next draw, never shown on a map they were not checked against |
+
+Kept, with reasons:
+- "A delivered mesh on a run that did not succeed shows a false simplified-STEP gap": no such run exists - the mesh is
+  delivered only on a run that succeeded, and a delivery that fails hands back nothing (`deliver_succeeded_run`), so
+  the gap's `required_ready` and the simplified STEP's `succeeded` agree.
+- Marks confirmed before marks carried their map's token are not shown again: such records exist only in this
+  branch's personal environment (the branch never shipped).
+- The branch's size (the split, above).
