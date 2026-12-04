@@ -172,15 +172,27 @@ def pass_words(k: int, line: dict | None, past: dict | None, elements: int) -> s
 PASS_EVERY_S = 10.0
 
 
-def quality_pass(k: int, mesh, lines: list[dict], summary: list[dict]) -> None:
-    """Quality pass `k` was kept: said with the first figure still past its limit (at most every PASS_EVERY_S; the
-    one held back is said by quality_end), and the mesh's frame."""
+def pass_line(lines: list[dict], summary: list[dict], prev: list[dict] | None, elements: int) -> int | None:
+    """Which figure a kept pass is said with: the first still past its limit that reads differently from before the
+    pass (`prev`), else the first still past (SHMESH-100b: a pass that changed something never reads as the last one);
+    None: every figure inside."""
+    past = [j for j, s in enumerate(summary) if s.get("past")]
+    if prev is not None and len(prev) == len(summary):
+        for j in past:
+            if pass_words(0, lines[j], summary[j], elements) != pass_words(0, lines[j], prev[j], elements):
+                return j
+    return past[0] if past else None
+
+
+def quality_pass(k: int, mesh, lines: list[dict], summary: list[dict], prev: list[dict] | None = None) -> None:
+    """Quality pass `k` was kept: said with the figure it changed (pass_line; at most every PASS_EVERY_S; the one held
+    back is said by quality_end), and the mesh's frame."""
     if not _HERE.get("ws"):
         return
     try:
-        at = next((j for j, s in enumerate(summary) if s.get("past")), None)
-        words = pass_words(k, lines[at] if at is not None else None, summary[at] if at is not None else None,
-                           int(mesh.n_elements))
+        n_el = int(mesh.n_elements)
+        at = pass_line(lines, summary, prev, n_el)
+        words = pass_words(k, lines[at] if at is not None else None, summary[at] if at is not None else None, n_el)
         now = time.monotonic()
         if now - float(_HERE.get("pass_at") or -1e9) >= PASS_EVERY_S:
             _HERE.update(pass_at=now, pass_held=None)
