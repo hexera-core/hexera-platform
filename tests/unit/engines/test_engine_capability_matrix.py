@@ -310,7 +310,9 @@ def test_a_surface_for_internal_flow_is_one_input_whichever_kind_was_confirmed(
 
 
 @pytest.mark.parametrize("engine,kind,refused", [("gmsh", "body-surface", True),
-                                                  ("cfmesh", "fluid-domain", False)])
+                                                  ("cfmesh", "fluid-domain", False),
+                                                  # INT-tmp8: a CAD fluid domain is meshed directly
+                                                  ("bodyfit", "fluid-domain", False)])
 def test_a_cad_solid_keeps_its_declared_kinds(internal_from_surface, engine, kind, refused):
     # a CAD solid's kind is real: a solid of the fluid and a solid of the part are meshed
     # differently, and each engine's capability still says which it takes (cfMesh declares a
