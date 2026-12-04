@@ -25,3 +25,5 @@ def test_a_named_hex_core_never_promises_the_standard_mesher():
     said = I.aside_said(words, {"engine_source": "user_direct"})
     assert FS.ASIDE_TAIL not in said and said.endswith(FS.PINNED_TAIL) and WHY in said
     assert I.aside_said(words, {"engine_source": "system"}) == words
+    wrap = f"{FS.ASIDE_LEAD}{WHY}. The standard mesher tries the part as it was staged."
+    assert I.aside_said(wrap, {"engine_source": "user_direct"}).endswith(f"{WHY}. {FS.PINNED_TAIL}")

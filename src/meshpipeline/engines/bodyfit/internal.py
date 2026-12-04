@@ -53,8 +53,9 @@ def aside_said(words: str, state) -> str:
         named = not may_switch_on_its_own(state or {})
     except Exception:  # noqa: BLE001 - who picked the engine unknown: the sentence as it was written
         named = False
-    if named and words.endswith(FS.ASIDE_TAIL):
-        return words[: -len(FS.ASIDE_TAIL)] + FS.PINNED_TAIL
+    cut = words.rfind(" The standard mesher")
+    if named and cut > 0:
+        return words[: cut + 1] + FS.PINNED_TAIL
     return words
 
 
@@ -66,9 +67,9 @@ def write_aside_record(ws: Path, code: str, words: str) -> None:
     reason = words
     if reason.startswith(FS.ASIDE_LEAD):
         reason = reason[len(FS.ASIDE_LEAD):]
-    for tail in (FS.ASIDE_TAIL, FS.PINNED_TAIL):
-        if reason.endswith(tail):
-            reason = reason[: -len(tail)].strip()
+    for tail in (" The standard mesher", " " + FS.PINNED_TAIL):
+        if tail in reason:
+            reason = reason[: reason.rfind(tail)].strip()
     try:
         from meshpipeline.contracts.failure_cause import FailureCause
         from meshpipeline.engines.preflight import PreflightRefusal
