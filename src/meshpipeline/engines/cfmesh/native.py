@@ -346,9 +346,10 @@ def _rescued(ws: Path, q: dict, *, bashrc: str, timing: dict, t0: float, timeout
     except Exception:  # noqa: BLE001 - an unread flow asks for no CAD check first
         flow = ""
     try:
+        # TIME-28: each rescue step also runs under its cfMesh budget, and a stop with nothing valid hands the run on
         out = rescue(ws, q, bashrc=bashrc, deadline=deadline, mesher_seconds=mesher_s,
                      check_seconds=float(timing.get("checkMesh_s") or 0.0), is_2d=is_2d, limit=limit,
-                     fidelity=_fidelity_of(bashrc, flow))
+                     fidelity=_fidelity_of(bashrc, flow), budgeted=True)
     except Exception:  # noqa: BLE001 - a second chance must never lose the first mesh
         logger.warning("cfMesh rescue errored; the mesh as built stands", exc_info=True)
         return q
@@ -574,6 +575,62 @@ def _cfmesh_brake(ws: Path, log: Path):
     return SizeBrake(log, est, counts=CFMESH_COUNTS) if est > 0 else None
 
 
+#: The quality record's key for the lines the user reads with the delivered mesh (application/final_result).
+TOLD_KEY = "told"
+
+
+def _with_told(ws: Path, q: dict, plan_cells: int | None) -> dict:
+    """The quality record with the lines the user reads beside the mesh: its cells against the plan's outside the band
+    (PLAN-cfd-11, both numbers), a sharp-edge step that did not run (LAD-cfd-33) and a step stopped by its budget whose
+    valid mesh was kept (TIME-28). Never silent, never a tool's name."""
+    from meshpipeline.engines.cfmesh import budgets as B
+    from meshpipeline.engines.cfmesh import count_drive as CD
+    from meshpipeline.engines.cfmesh import features as F
+    lines = [str(x) for x in (q.get(TOLD_KEY) or []) if str(x).strip()]
+    cells = q.get("cells")
+    if plan_cells and isinstance(cells, (int, float)) and not isinstance(cells, bool) and cells > 0:
+        rec = {"built": int(cells), "planned": int(plan_cells), "band": CD.band(), "rule": CD.COUNT_RULE,
+               "driven": B.read_record(ws).get("count_drive") or None}
+        q = {**q, "count_vs_plan": rec}
+        line = CD.told_line(cells, plan_cells)
+        if line:
+            lines.append(line)
+    f = F.told(ws)
+    if f:
+        lines.append(f)
+    r = q.get("rescue") if isinstance(q.get("rescue"), dict) else {}
+    bt = r.get("budget_tripped") if isinstance(r.get("budget_tripped"), dict) else None
+    if bt and r.get("guard_kept") and bt.get("words"):
+        w = str(bt["words"])
+        lines.append(f"{w[0].upper()}{w[1:]}, so it was stopped; the mesh checked valid before it is kept.")
+    return {**q, TOLD_KEY: list(dict.fromkeys(lines))} if lines else q
+
+
+def _budget_trip(step: str, budget_s: float, cells: int | None) -> dict:
+    """TIME-28: the record of a cfMesh step stopped by its own budget - its plain words travel to the user."""
+    from meshpipeline.engines.cfmesh import budgets as B
+    return {"step": step, "budget_s": round(float(budget_s), 1), "cells": cells,
+            "words": B.trip_words(step, budget_s, cells), "rule": B.BUDGET_RULE, "after_build": False}
+
+
+def _not_started(ws: Path, stop: dict, timing: dict, t0: float) -> dict:
+    """LAD-cfd-32: the result of a run whose plan cannot fit the machine's memory - nothing started. Read as an
+    out-of-memory stop (RUN-3: the same plan one machine up, at once), and on the largest machine handed on."""
+    from meshpipeline.engines.cfmesh import budgets as B
+    B.record(ws, early_stop=stop)
+    timing["total_s"] = round(time.monotonic() - t0, 1)
+    out = describe_native_result(returncode=-1, args=["cartesianMesh"], stage=CARTESIAN_MESH,
+                                 output=f"[CFMESH] not started: {stop['words']}")
+    out.update(out_of_memory=True, timed_out=False, used_gib=float(stop["need_gib"]),
+               early_stop=dict(stop), timing=timing)
+    try:
+        (ws / TIMING_FILE).write_text(json.dumps(timing))
+    except OSError:
+        pass
+    logger.warning("cfMesh: %s - not started: %s", B.EARLY_RULE, stop["words"])
+    return out
+
+
 def _run_cartesian_mesh_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
                               timeout: int = 1800) -> dict:
     ws = Path(workspace)
@@ -588,6 +645,25 @@ def _run_cartesian_mesh_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
     timing: dict[str, float] = {}
     t0 = time.monotonic()
     (ws / PASSAGE_TRIPS_FILE).unlink(missing_ok=True)     # this run's stopped passage rescues only (TIME-14)
+    # TIME-28: THE ENGINE AND EACH STEP RUN UNDER A BUDGET from the plan's cells (engines/cfmesh/budgets) - the wall of
+    # the machine is still the outer limit. A budget that runs out hands the run on, never replays the same work.
+    from meshpipeline.engines.cfmesh import budgets as B
+    from meshpipeline.engines.cfmesh.rescue import optimise_loops
+    (ws / B.BUDGET_FILE).unlink(missing_ok=True)
+    plan_cells = B.planned_cells(ws)
+    engine_b = B.engine(plan_cells, optimise_loops(plan_cells))
+    mesher_b = B.mesher(plan_cells)
+    # a case with no plan on record (none renders that way today) keeps the machine's wall alone, as before
+    engine_cap = float(min(float(timeout), float(engine_b.budget_s))) if plan_cells else float(timeout)
+    mesher_cap = float(min(engine_cap, float(mesher_b.budget_s))) if plan_cells else float(timeout)
+    B.record(ws, planned_cells=plan_cells, engine=engine_b.as_dict(), mesher=mesher_b.as_dict(),
+             wall_s=int(timeout))
+    budget_trip: dict | None = None
+    # LAD-cfd-32: A PLAN THAT CANNOT FIT THE MACHINE'S MEMORY IS NOT STARTED - one machine up at once (RUN-3), never
+    # after half an hour of meshing (the lab wing: 17.5 M cells, stopped for memory at 29 and 38 minutes)
+    early = B.memory_stop(plan_cells)
+    if early:
+        return _not_started(ws, early, timing, t0)
     # NO GUESSED TIME LIMIT (contracts/native_time): `timeout` is the machine's WALL, and the mesher
     # is WATCHED - stopped only when its log has not grown for the stall window
     from meshpipeline.contracts.native_time import STALL_WINDOW_S
@@ -597,40 +673,70 @@ def _run_cartesian_mesh_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
     # THE SIZE BRAKE (engines/size_brake): cartesianMesh prints the cells it built from its
     # octree before it maps the surface, adds layers and optimises; a count far past the case's own
     # run plan stops it there - deterministic, no clock - and the builder is told by how much
-    brake = _cfmesh_brake(ws, log)
-    untangle = UntangleWatch(log)       # TIME-20: an untangling that is not converging stops the run
-    try:
-        with log.open("w") as fh:
-            proc = run_guarded(["bash", "-lc", cmd], cwd=str(ws), env=_foam_env(),
-                               stdout=fh, stderr=subprocess.STDOUT, timeout=timeout,
-                               stall_s=STALL_WINDOW_S, watch=_watches(brake, untangle))
-        rc, timed_out = proc.returncode, False
-        if rc == 0 and is_2d and (ws / "system" / "createPatchDict").exists():
-            with (ws / "createPatch.log").open("w") as fh:
-                proc2 = run_guarded(["bash", "-lc",
-                                     f"source {bashrc} >/dev/null 2>&1 && createPatch -overwrite"],
-                                    cwd=str(ws), env=_foam_env(),
-                                    stdout=fh, stderr=subprocess.STDOUT,
-                                    timeout=CREATE_PATCH_TIMEOUT_S)
-            rc = proc2.returncode
-    except StoppedByWatch:
-        rc, timed_out = -1, False
-    except MemoryExpired as exc:
-        rc, timed_out, oom_gib = -1, False, float(exc.used_gib)
-    except StalledExpired:
-        rc, timed_out, stalled = -1, True, True
-    except subprocess.TimeoutExpired:
-        rc, timed_out = -1, True
-    timing[f"{binary}_s"] = round(time.monotonic() - t0, 1)
+    # LAD-cfd-33: the sharp edges a worker with no OpenFOAM could not find are found here, under their own budget
+    from meshpipeline.engines.cfmesh.features import features_on_the_mesher
+    t_f = time.monotonic()
+    if features_on_the_mesher(ws, bashrc=bashrc) is not None:
+        timing["surfaceFeatureEdges_s"] = round(time.monotonic() - t_f, 1)
+    # PLAN-cfd-11: the mesher's own first count says what it will build; outside the band around the plan it is
+    # stopped there and runs once more with every cell size scaled to the plan (an external flow with no typed size)
+    from meshpipeline.engines.cfmesh import count_drive as CD
+    drive = CD.CountWatch(log, ws / "system" / "meshDict", plan_cells) if CD.drivable(ws) else None
+    t_m = time.monotonic()
+    for run_no in (1, 2):
+        brake = _cfmesh_brake(ws, log)
+        untangle = UntangleWatch(log)       # TIME-20: an untangling that is not converging stops the run
+        cap_now = mesher_cap if run_no == 1 else float(max(1.0, min(mesher_cap, engine_cap - (time.monotonic() - t0))))
+        try:
+            with log.open("w") as fh:
+                proc = run_guarded(["bash", "-lc", cmd], cwd=str(ws), env=_foam_env(),
+                                   stdout=fh, stderr=subprocess.STDOUT, timeout=cap_now,
+                                   stall_s=STALL_WINDOW_S, watch=_watches(brake, untangle, drive))
+            rc, timed_out = proc.returncode, False
+            if rc == 0 and is_2d and (ws / "system" / "createPatchDict").exists():
+                with (ws / "createPatch.log").open("w") as fh:
+                    proc2 = run_guarded(["bash", "-lc",
+                                         f"source {bashrc} >/dev/null 2>&1 && createPatch -overwrite"],
+                                        cwd=str(ws), env=_foam_env(),
+                                        stdout=fh, stderr=subprocess.STDOUT,
+                                        timeout=CREATE_PATCH_TIMEOUT_S)
+                rc = proc2.returncode
+        except StoppedByWatch:
+            rc, timed_out = -1, False
+        except MemoryExpired as exc:
+            rc, timed_out, oom_gib = -1, False, float(exc.used_gib)
+        except StalledExpired:
+            rc, timed_out, stalled = -1, True, True
+        except subprocess.TimeoutExpired:
+            rc, timed_out = -1, True
+            if cap_now < float(timeout):
+                # TIME-28: the mesher's own budget ran out, not the machine's wall - nothing valid is in hand, so the
+                # run is handed on now (no replay of the same work, TIME-13)
+                budget_trip = _budget_trip("mesher", cap_now, plan_cells)
+                timed_out = False
+        if not (run_no == 1 and drive is not None and drive.tripped and not budget_trip
+                and not (brake is not None and brake.tripped) and not untangle.tripped and oom_gib is None):
+            break
+        # PLAN-cfd-11: stopped on its own first count - every cell size scaled once, and the mesher runs again
+        md = ws / "system" / "meshDict"
+        md.write_text(finer_mesh_dict(md.read_text(), float(drive.tripped["factor"])))
+        B.record(ws, count_drive=dict(drive.tripped))
+        timing["count_read_s"] = round(time.monotonic() - t_m, 1)
+        logger.warning("cfMesh: %s - %s", CD.COUNT_RULE, drive.tripped["why"])
+        drive = None
+    timing[f"{binary}_s"] = round(time.monotonic() - t_m, 1)
     tail = ""
     if log.exists():
         tail = "\n".join(log.read_text(errors="replace").splitlines()[-LOG_TAIL_LINES:])
     if rc == 0 and not timed_out and not is_2d and (ws / PASSAGES_FILE).exists():
         t_p = time.monotonic()
-        rc, timed_out, why = mesh_passages(ws, bashrc=bashrc,
-                                           timeout=max(60.0, timeout - (time.monotonic() - t0)))
+        left = engine_cap - (time.monotonic() - t0)
+        rc, timed_out, why = mesh_passages(ws, bashrc=bashrc, timeout=max(60.0, left))
         timing["passages_s"] = round(time.monotonic() - t_p, 1)
         stalled = stalled or (timed_out and PASSAGE_STALLED in why)
+        if timed_out and not stalled and engine_cap < float(timeout):
+            budget_trip = _budget_trip("engine", engine_cap, plan_cells)
+            timed_out = False
         if why:
             tail = (tail + "\n" + why).strip()
     # The SHARED reading of a native result - signal vs ordinary failure vs timeout - so this
@@ -643,6 +749,10 @@ def _run_cartesian_mesh_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
     if oom_gib is not None:
         # OUT OF MEMORY, stopped cleanly (sandbox/safe_exec.MemoryExpired): one machine up
         out.update(out_of_memory=True, timed_out=False, used_gib=oom_gib)
+    if budget_trip:
+        out["budget_tripped"] = budget_trip
+        out["log_tail"] = (tail + "\n[CFMESH] " + budget_trip["words"]).strip()
+        B.record(ws, budget_tripped=budget_trip)
     if brake is not None and brake.tripped:
         out["oversize"] = dict(brake.tripped)
     elif untangle.tripped:
@@ -664,7 +774,13 @@ def _run_cartesian_mesh_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
             timing["checkMesh_s"] = round(time.monotonic() - t1, 1)
             if q:
                 q = _with_passage_trips(ws, _rescued(ws, q, bashrc=bashrc, timing=timing, t0=t0,
-                                                     timeout=timeout, is_2d=is_2d))
+                                                     timeout=int(engine_cap), is_2d=is_2d))
+                _r = q.get("rescue") if isinstance(q.get("rescue"), dict) else {}
+                if _r.get("hand_over") and isinstance(_r.get("budget_tripped"), dict):
+                    # TIME-28: a rescue step ran out of its budget with no valid mesh in hand - handed on
+                    out["budget_tripped"] = {**_r["budget_tripped"], "after_build": True,
+                                             "detail": _r.get("note") or ""}
+                    B.record(ws, budget_tripped=out["budget_tripped"])
                 # the passage measure beside the mesh too: cells across the local passage at
                 # every boundary point (flow_gates.resolution_floor holds 12 at the narrowest).
                 # It reads the boundary files only and gives up past its own budget.
@@ -688,8 +804,9 @@ def _run_cartesian_mesh_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
                     timing["layer_census_s"] = round(time.monotonic() - t4, 1)
                 except Exception:  # noqa: BLE001 - evidence, not a verdict
                     logger.warning("layer census after meshing failed; omitted", exc_info=True)
+                q = _with_told(ws, q, plan_cells)
                 out["quality"] = q
-                _first = (q.get("rescue") or {}).get("fidelity_first") if isinstance(q.get("rescue"), dict) else None
+                _first =(q.get("rescue") or {}).get("fidelity_first") if isinstance(q.get("rescue"), dict) else None
                 if _first:
                     # TIME-15: the mesh as built misses more of the CAD than a rescue can bring back - the builder
                     # ends the attempt with the CAD check's own words (agents/builder/tools/meshing)

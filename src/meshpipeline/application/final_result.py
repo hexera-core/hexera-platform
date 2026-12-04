@@ -715,6 +715,11 @@ def mesh_size_record(outcome: RunOutcome, workspace) -> dict:
                                                 "sharp_edges_p95_mm", "sharp_edges_max_mm", "bare_spots",
                                                 "bare_area_share", "first_cells", "words", "first_cell_words")
                        if wrap.get(k) is not None}
+    told = [str(x) for x in (q.get("told") or []) if str(x).strip()] if isinstance(q.get("told"), list) else []
+    if told:
+        # PLAN-cfd-11 / LAD-cfd-33 / TIME-28: what the engine says about this mesh (cells against the plan, a step that
+        # did not run, a step stopped by its budget) - beside the size, never silent (engines/cfmesh/native._with_told)
+        out["told"] = told
     try:
         # ...and the thin parts' plan as it was asked (engines/thin_body's record): what the plan asked of them, beside
         # what the CAD check measured on the mesh (cad_fidelity's thin5) - the two read together say why
@@ -759,6 +764,9 @@ def _mesh_size_line(fr: FinalResult) -> str:
         said = CC.line(cen, layered=s.get("cell_census_layered") is True)
         if said:
             line += "\n" + said
+    for told in s.get("told") or []:
+        # the engine's own lines about this mesh (mesh_size_record): its cells against the plan, a step not run
+        line += "\n" + str(told)
     return line
 
 
