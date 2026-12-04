@@ -172,9 +172,9 @@ def test_a_pending_job_says_it_is_waiting_for_a_worker(live):
         waitingCopy(null),
       ];
     })()""")
-    assert out[0] == "waiting for a worker to start (about 8 minutes)"
-    assert out[1] == "waiting for a worker to start (about 1 minute)"
-    assert out[2] == "waiting for a worker to start", "no estimate on the wire: no invented number"
+    assert out[0] == "Waiting for a mesh machine to start (this can take up to 8 minutes)."
+    assert out[1] == "Waiting for a mesh machine to start (this can take up to 1 minute)."
+    assert out[2] == "Waiting for a mesh machine to start.", "no estimate on the wire: no invented number"
     assert out[3] == "" and out[4] == "" and out[5] == "", "a worker has it: the line steps aside"
 
 

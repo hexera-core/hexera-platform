@@ -39,6 +39,8 @@ import { barWidth } from "./check_progress.js";
 import { outcomeHtml } from "./outcome.js";
 // the empty stage seats the upload button in its drop zone, and hands it back when it fills
 import { returnUploadButton, seatUploadButton } from "./dropzone.js";
+// the plan card's mesh rows in plain words, and the checks a user can act on
+import { cardChecks, planRows } from "./plan_card.js";
 const Run = createRunProgress();
 
 /* The lightbox is its own DOM region (#lb) but too small to be its own module. */
@@ -125,7 +127,7 @@ export const Stage = {
   // the server's own format line in small type.
   mount(){returnUploadButton();document.getElementById('stage').innerHTML='<div class="scroll"><div class="chat-col" id="cc"><div id="empty" class="drop"><div class="drop-box">'
       +'<svg class="drop-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>'
-      +'<p id="empty-lead">Drop a CAD or mesh file here</p><p class="empty-sub">Hexera will guide you through the simulation setup.</p>'
+      +'<p id="empty-lead">Drop a CAD or mesh file here</p><p class="empty-sub">Hexera will ask a few questions and build your mesh.</p>'
       +'<span class="drop-slot"></span><p id="empty-formats"></p></div></div></div></div>';
     seatUploadButton();
     this._followScroll();
@@ -158,7 +160,7 @@ export const Stage = {
     // one still counted as open).
     this._att=null;this._attSep=null;this._built=new Set();this._seq=0;this.meshBar=null;this._ended=false;
     // ...and so did the stopped clock and the last event's time
-    this.finished=false;this._evt=0;this._t1=0;Run.reset();
+    this.finished=false;this._evt=0;this._t1=0;this._shownMax=0;Run.reset();
     // the repair lane and a repair-only run's shape are the run's own
     this._rr=null;this._repairOnly=false;},
   // Fill the empty state's format line from the SERVER's capability description. Advisory and
@@ -222,10 +224,17 @@ export const Stage = {
     const fea=b.purpose==='structural';
     let rows=ROWS.filter(([k])=>(b[k]||b[k+'_label'])&&!(fea&&k==='mesh_fidelity')).map(([k,l])=>
       `<div class="rc-row"><div class="rc-k">${esc(l)}</div><div class="rc-v">${esc(b[k+'_label']||b[k])}</div></div>`).join('');
-    // the server's words when it has them (a shell run: the plates are linear, the order is the solid's beside them)
-    if(b.engine_params&&Object.keys(b.engine_params).length)
+    // THE MESH ITSELF, in plain words (live walk 3 Dec: the FEA card said only "element order: 2" and the size and
+    // count came after Proceed): the elements, the base and finest sizes and the planned count, from the plan the
+    // server sends with the card (`b.mesh_plan`) - each row only when it is there, and redrawn when an ask changes it
+    const mp=planRows(b);
+    rows+=mp.map(([k,v])=>`<div class="rc-row"><div class="rc-k">${esc(k)}</div><div class="rc-v">${esc(v)}</div></div>`).join('');
+    // the server's words when it has them (a shell run: the plates are linear, the order is the solid's beside them);
+    // an element order already said as the elements is not said again
+    const params=Object.entries(b.engine_params||{}).filter(([k])=>!(k==='element_order'&&mp.some(([l])=>l==='Elements')));
+    if(params.length)
       rows+=`<div class="rc-row"><div class="rc-k">Engine settings</div>`
-           +`<div class="rc-v">${esc(b.engine_params_label||Object.entries(b.engine_params).map(([k,v])=>
+           +`<div class="rc-v">${esc(b.engine_params_label||params.map(([k,v])=>
              `${String(k).replace(/_/g,' ')}: ${typeof v==='object'?JSON.stringify(v):v}`).join(', '))}</div></div>`;
     (b.boundary_assignments||[]).forEach(p=>{
       rows+=`<div class="rc-row"><div class="rc-k">${esc(p.name)}</div>`
@@ -234,7 +243,9 @@ export const Stage = {
     if(b.boundaries_reason)
       rows+=`<div class="rc-row"><div class="rc-k">Why</div>`
            +`<div class="rc-v">${esc(b.boundaries_reason.charAt(0).toUpperCase()+b.boundaries_reason.slice(1))}</div></div>`;
-    const ck=(b.checks||[]).map(c=>{
+    // THE CHECKS A USER CAN ACT ON: the plumbing's own (requirements captured, dimensionality supported, names
+    // unique, submission authorized) is not a line of their plan unless it failed (A2 / R-17)
+    const ck=cardChecks(b).map(c=>{
       const good=c.status==='pass',unknown=c.status==='unknown';
       return `<div class="rc-ck${good?'':(unknown?' unk':' bad')}">`
         +`<span class="ic">${good?'✓':(unknown?'?':'✕')}</span>`
@@ -808,7 +819,7 @@ export const Stage = {
     clearInterval(this._tick);
     this._tick=setInterval(()=>{
       const c=p.querySelector('.proc-clock');
-      if(c&&!this.finished)c.textContent=fmtDur(this.serverNow()-this.t0);
+      if(c&&!this.finished)c.textContent=fmtDur(this._shownMs(this.serverNow()-this.t0));
       Object.values(this.rows||{}).concat(this._rr?[this._rr]:[]).forEach(r=>{if(r.state==='active')r.dur.textContent=fmtDur(this._capped(r.spent+Math.max(0,this.serverNow()-r.t0)));});
       if(!this.finished&&(this._lineTick=(this._lineTick||0)+1)%2===0)this.drawLive();
     },500);
@@ -829,15 +840,20 @@ export const Stage = {
       lines:new Map(),receipt:null,checks:{n:0,bad:[]}};
     // the steps are there when wanted and folded by default: the row's name opens them
     n.querySelector('.tl-name').onclick=()=>{if(row.count||row.hasMore)n.classList.toggle('open');};
+    // ..."and N more" opens them too: a fold that looks like a link is one (A19)
+    row.saidEl.addEventListener('click',e=>{if(e.target.closest('.rr-open'))n.classList.add('open');});
     this.tl.appendChild(n);
     return row;},
 
-  // WAITING FOR A WORKER. The poller hands every status here; a non-empty text is the wait (with the
-  // backend's estimate), an empty one means a worker has it. A finished run is left alone.
-  waiting(text){if(!this.proc||this.proc.classList.contains('done'))return;
+  // WAITING FOR A WORKER. The poller hands every status here; a non-empty `text` is the wait (with the
+  // backend's estimate), an empty one means a worker has it. It is said ONCE, on the run's live line, and only until
+  // the first step starts (S03-10 / S05-10: the header still said it beside a finished "Choosing the engine").
+  // `sub` is the header's own line (the live steps not reaching the page). A finished run is left alone.
+  waiting(text,sub){if(!this.proc||this.proc.classList.contains('done'))return;
     const s=this.proc.querySelector('#proc-sub');if(!s)return;
-    s.textContent=text||'';
-    Run.waiting(text);this.drawLive();},
+    s.textContent=sub||'';
+    const started=Object.values(this.rows||{}).some(r=>r.state&&r.state!=='todo');
+    Run.waiting(started?'':text);this.drawLive();},
   // The Cancel control is shown ONLY for a run this page is attached to live. A replayed run
   // renders the same card, and a control that could stop nothing must not be on it.
   showCancel(){const b=this.proc?.querySelector('#proc-cancel');if(b)b.hidden=false;},
@@ -852,7 +868,10 @@ export const Stage = {
     if(t0>0)this.t0=Math.min(t0,this.serverNow());
     if(t1>0){this.finished=true;this._t1=t1;}
     const c=this.proc&&this.proc.querySelector('.proc-clock');
-    if(c&&this.t0)c.textContent=fmtDur((t1>0?t1:this.serverNow())-this.t0);},
+    if(c&&this.t0)c.textContent=fmtDur(this._shownMs((t1>0?t1:this.serverNow())-this.t0));},
+  // THE CLOCK NEVER GOES BACK (S03-16: 4:00 live, then 3:57 once the end time arrived): the run's time is the larger
+  // of what it read and what it reads now - the few seconds between are the end's own way to the page
+  _shownMs(ms){this._shownMax=Math.max(this._shownMax||0,ms||0);return this._shownMax;},
   // WHEN, BY THE SERVER'S CLOCK. Every event says when it happened; a row opens and closes at those
   // times, so a replayed run's rows last as long as they did - not the instant the replay took.
   at(ts){const t=Date.parse(ts||'');this._learn(t);this._evt=t>0?Math.min(t,this.serverNow()):0;},
@@ -1011,13 +1030,15 @@ export const Stage = {
       const seen=new Set(says);
       // what was done with the user's own notes leads: it is the line they look for
       const li=r=>`<li title="${esc(r.label)}">${esc(r.why||r.value)}</li>`,fresh=rec.filter(r=>!seen.has(r.why||r.value));
-      const items=fresh.filter(r=>r.label==='Your notes').map(li).concat(says.map(t=>`<li>${esc(t)}</li>`),
-        fresh.filter(r=>r.label!=='Your notes').map(li));
+      // ...and the planned count is never folded away (live walk 3 Dec: "planned about 915k" hid under "and 7 more")
+      const planned=t=>/\bplanned\b/i.test(t);
+      const items=fresh.filter(r=>r.label==='Your notes').map(li).concat(says.filter(planned).map(t=>`<li>${esc(t)}</li>`),
+        says.filter(t=>!planned(t)).map(t=>`<li>${esc(t)}</li>`),fresh.filter(r=>r.label!=='Your notes').map(li));
       if(!items.length&&row.lines.has('plan'))items.push(`<li>${esc(row.lines.get('plan'))}</li>`);
-      // the first few in view; the rest open with the row, like its steps
+      // the first few in view; the rest open with the row, like its steps - or with "and N more" itself, a button
       const more=items.length-DESIGN_SHOWN;
       if(items.length)html+=`<ul class="rr-dec">${items.map((h,i)=>i<DESIGN_SHOWN?h:h.replace('<li','<li class="rr-more"')).join('')}`
-        +(more>0?`<li class="rr-count">and ${more} more</li>`:'')+`</ul>`;
+        +(more>0?`<li class="rr-count"><button type="button" class="rr-open">and ${more} more</button></li>`:'')+`</ul>`;
       row.hasMore=more>0;if(row.hasMore)row.chev.hidden=false;}
     else{
       if(row.key==='build'&&row.steps&&row.steps.length){

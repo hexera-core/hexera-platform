@@ -198,9 +198,10 @@ export function createRunProgress(now = () => Date.now()) {
       const active = steps.find((s) => s.state === "active");
       if (!active) {
         const started = steps.some((s) => s.state !== "todo");
+        // the wait for a machine is said once: as the line itself, with its upper bound when the server sent one
         return { state: "queued", live: true, steps: shown,
-          current: started ? prefix + "Getting the next step ready…" : "Waiting for a worker…", note: started ? "" : waitingText,
-          elapsed_s: null };
+          current: started ? prefix + "Getting the next step ready…" : waitingText || "Waiting for a mesh machine to start…",
+          note: "", elapsed_s: null };
       }
       const elapsed = Math.max(0, (t - active.t0) / 1000);
       let current = prefix + active.doing, note = "", limit = "";
@@ -222,6 +223,13 @@ export function createRunProgress(now = () => Date.now()) {
         // pins it at full. It starts again at nothing with the next mesh.
         if (meshInfo.frac != null) progress = meshInfo.frac;
         if (meshInfo.beat) note = meshInfo.beat + ". This updates when it moves.";
+        // EVERY ONE OF A COUNT OF KNOWN THINGS DONE ("42 of 42 faces") while the mesher goes on: that is not progress
+        // to show, and "Still meshing the faces" is no longer true (S05-01: a full bar for seven minutes, read as an
+        // error). The line says the count is done and the mesh is being finished; no bar, no heartbeat.
+        if (!about && meshInfo.n != null && Number(meshInfo.of) > 0 && Number(meshInfo.n) >= Number(meshInfo.of)) {
+          current = `${prefix}All ${countWords(meshInfo.of)} ${meshInfo.unit || "parts"} meshed - finishing the mesh…`;
+          detail = ""; progress = null; note = "";
+        }
       }
       if (active.key === "build" && meshInfo) {
         if (meshInfo.stage && !meshInfo.narrated) current = `${prefix}Meshing on the cloud mesher - ${meshInfo.stage}…`;
@@ -229,9 +237,8 @@ export function createRunProgress(now = () => Date.now()) {
         if (cap && elapsed >= cap) note = "Past its time limit - it stops by itself.";
         else if (cap && elapsed >= 0.8 * cap) note = `If it's still going at ${durationWords(cap)}, it stops by itself.`;
         else if (typ && elapsed > typ) note = `Taking longer than similar runs (usually about ${durationWords(typ)}).`;
-        // with no similar runs to go by, the mesher's time limit is said in plain words (#417's line, which
-        // the mesh bar carried before the run box)
-        if (!typ && cap) limit = `No similar runs yet · Time limit ${durationWords(cap)}`;
+        // with no similar runs to go by nothing is said about time until the run nears its limit (A17: "No similar
+        // runs yet · Time limit 69 min" meant nothing to a user) - the 80% line above says the limit when it matters
       } else if (SOFT_MS[active.key] && elapsed * 1000 > SOFT_MS[active.key]) {
         note = `Past ${durationWords(SOFT_MS[active.key] / 1000)} - still running.`;
       }

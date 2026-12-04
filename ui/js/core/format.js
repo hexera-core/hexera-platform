@@ -22,5 +22,10 @@ export function mdBlock(raw){if(!raw)return'';const lines=String(raw).split('\n'
 export function fmtBytes(b){if(!b)return'-';if(b<1024)return b+' B';if(b<1048576)return(b/1024).toFixed(1)+' KB';return(b/1048576).toFixed(1)+' MB';}
 
 
+/* A RUN'S TIME IN WORDS: "42 s", "17 min 58 s", "1 h 5 min" - never "17:58", which reads as a time of day (R-13);
+   nothing at all under a second, where "0:00" read as a step that was skipped (S07-12) */
 export function fmtDur(ms){const t=Math.max(0,Math.round(ms/1000));
-  const m=Math.floor(t/60),sec=t%60;return m+':'+String(sec).padStart(2,'0');}
+  if(!t)return'';if(t<60)return t+' s';
+  const h=Math.floor(t/3600),m=Math.floor(t%3600/60),sec=t%60;
+  if(h)return h+' h'+(m?' '+m+' min':'');
+  return m+' min'+(sec?' '+sec+' s':'');}
