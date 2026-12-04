@@ -455,7 +455,6 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     # INT-tmp1: a triangle file has no CAD record; its staged wall is meshed as the wrap's is
     triangles = not inside_wrap and bool(fluid.get("triangle_wall"))
     wrapped = inside_wrap or triangles
-    import meshpipeline.settings.policy as polcfg
     from meshpipeline.engines import mesh_requirements as MR
     from meshpipeline.engines.bodyfit import internal_plan as IP
     from meshpipeline.engines.bodyfit import plan as P
@@ -528,7 +527,16 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
         ask.done("global", f"cells of {P._mm(wall_m)} on every wall")
     min_m = float(ask.min_m) if ask is not None and ask.min_m is not None else None
     max_m = float(ask.max_m) if ask is not None and ask.max_m is not None else None
-    budget = IP.SOFT_BUDGET if ask is None else ask.budget(IP.SOFT_BUDGET, hard=int(polcfg.CELL_HARD_LIMIT))
+    # INT-tmp26: the part decides, up to the cells built without asking (the external plan's aim), or the user's count;
+    # INT-tmp11: and no more than its first sound mesh can be built at in the time this job has left
+    from meshpipeline.contracts import mesh_machine as MM
+    from meshpipeline.engines import determinism as det
+    from meshpipeline.engines.bodyfit import driver as D
+    typed = ask is not None and (getattr(ask, "target", None) is not None or getattr(ask, "ceiling", None) is not None)
+    budget = P.cell_aim() if ask is None else int(ask.budget(P.cell_aim(), hard=int(MM.ceiling_cells())))
+    left_s = D._time_budget(state)
+    time_cells = IP.cells_for_time(left_s, det.job_cpus())
+    limit = min(budget, time_cells) if time_cells else budget
     vol = float(fluid.get("volume_m3") or closed_volume(tris))
     roles = rec.get("roles") or {}
     inlet = next((n for n, r in roles.items() if r == "inlet"), None)
@@ -549,8 +557,8 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
 
         def sized(layers: int) -> dict:
             return IP.make_sizes(points=pts, faces=faces, radius=radius, port_diameters=diam, volume_m3=vol,
-                                 wall_area_m2=wall_area, layers=layers, cell_limit=int(polcfg.CELL_HARD_LIMIT),
-                                 soft_budget=budget, wall_m=wall_m, min_m=min_m, max_m=max_m, cells_across=across,
+                                 wall_area_m2=wall_area, layers=layers, cell_limit=int(limit),
+                                 soft_budget=int(limit), wall_m=wall_m, min_m=min_m, max_m=max_m, cells_across=across,
                                  sharp=edges, extra=extra, target=aim)
         s = sized(n_guess)
         lay = P.layer_plan(ask, float(s["h_typ_m"]), ruler, "the inlet's hydraulic diameter",
@@ -596,6 +604,20 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     else:
         n_files = IP.write_sizes(ws / IP.SIZE_FILE, pts, s["sizes"], radius)
     est = int(s["estimated_cells"])
+    need = int(s.get("needed_cells") or est)
+    time_held = bool(time_cells and time_cells < budget and need > time_cells)
+    if time_held:
+        # INT-tmp11: held to the time this run has, said with what the part needs
+        from meshpipeline.engines import cell_need as CN
+        s["notes"].append(f"this run has about {int((left_s or 0.0) // 60)} minutes left, so the mesh was planned at about "
+                          f"{CN.millions(est)} cells; a good mesh of this part needs about {CN.millions(need)} "
+                          f"({CN.time_words(need)})")
+    try:
+        # INT-tmp26 / RUN-18: what the part needs, the size it was built to, and what to type when it was held
+        from meshpipeline.engines import cell_need as CN
+        CN.write_need(ws, base_cells=need, thin=None, limit=float(budget), theirs=typed)
+    except Exception:  # noqa: BLE001 - a record, never a reason to stop the plan
+        logger.debug("bodyfit internal plan: cell need not written", exc_info=True)
     if ask is not None:
         ask.count_planned(est, str(s.get("count_why") or ""))
     logger.info("bodyfit internal plan numbers: %s", json.dumps({
@@ -613,7 +635,10 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
             "layer_treatment": lay["treatment"], "layer_words": lay["words"], "estimated_cells": est,
             **({"wall_switch_words": switch, "rule_switch": IP.RULE_SWITCH} if switch else {}),
             **({"thin_first_words": thin_first, "rule_top_fit": IP.RULE_TOP_FIT} if thin_first else {}),
-            "budget": int(budget), "cell_limit": int(polcfg.CELL_HARD_LIMIT), "size_notes": s["notes"],
+            "budget": int(budget), "cell_limit": int(limit), "size_notes": s["notes"],
+            "needed_cells": need, "rule_ceiling": IP.RULE_CEILING,
+            **({"time_held": {"rule": IP.RULE_PLAN_TIME, "seconds_left": round(float(left_s or 0.0), 1),
+                              "cells_for_time": int(time_cells or 0)}} if time_held else {}),
             "min_typed": min_m is not None,
             "bore_m": d_in, "cells_across_aim": across, "wall_triangles": int(s.get("wall_triangles") or 0),
             # CFDREQ-61's growth law the mesher sizes the fill by, and the tetrahedra it makes under it

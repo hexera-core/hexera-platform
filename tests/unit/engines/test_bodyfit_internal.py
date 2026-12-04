@@ -52,10 +52,12 @@ def test_over_the_budget_the_smallest_cells_go_first_then_cells_across_then_ever
     kw = {"points": P, "faces": F, "port_diameters": [0.02, 0.02], "volume_m3": 3e-5, "wall_area_m2": 6e-3,
           "layers": 10, "cell_limit": 10 ** 12}
     base = IP.make_sizes(radius=R, **kw)
-    held = IP.make_sizes(radius=R, soft_budget=int(0.9 * base["estimated_cells"]), **kw)
+    # INT-tmp26: 0.93 (was 0.9) - the estimate no longer counts a second tetrahedron per wall triangle, so the
+    # crevice's share of the count is smaller and 0.9 now needs 12.87 across as well
+    held = IP.make_sizes(radius=R, soft_budget=int(0.93 * base["estimated_cells"]), **kw)
     assert held["floor_m"] > base["floor_m"]          # the crevice coarser first
     assert held["cells_across"] == IP.CELLS_ACROSS    # ...which was enough
-    assert held["estimated_cells"] <= int(0.9 * base["estimated_cells"])
+    assert held["estimated_cells"] <= int(0.93 * base["estimated_cells"])
     assert held["notes"] and "smallest wall cells" in held["notes"][0]
     # over the budget but under the cell limit: the 12 across the resolution gate holds are kept, the count said
     tight = IP.make_sizes(radius=R, soft_budget=1000, **kw)
@@ -361,7 +363,7 @@ def test_an_internal_route_stopped_by_memory_or_time_ends_only_that_route(tmp_pa
     IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": exc, "iP1": exc, "iA": _ok(failed=1),
                                                                "iB": _ok(failed=2)})
     out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
-    assert started == ["iP", "iP1", "iA", "iB"]
+    assert started == ["iP", "iP1", "iB", "iA"]                  # INT-tmp11: iB (the probe's fill) before iA
     routes = {r["route"]: r for r in out["bodyfit"]["routes"]}
     assert routes["iP"]["stopped"] == stop and out["bodyfit"]["pick"]["route"] == "iA"
     assert (tmp_path / "constant" / "polyMesh" / "owner").read_text() == "iA" and not out.get("out_of_memory")
@@ -405,9 +407,11 @@ def test_with_a_sound_internal_mesh_the_share_does_not_stop_the_better_routes(tm
         _t.sleep(0.2)
         return _ok(failed=1)
     IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": slow_missed, "iP1": _ok(), "iA": _ok(),
-                                                               "iB": _ok()}, time_budget_s=1.0)
+                                                               "iB": _ok()}, time_budget_s=1.0,
+                                       probe={"ok": True, "hxt": True, "seconds": 0.01})
     out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
-    assert started == ["iP", "iA"] and out["bodyfit"]["pick"]["route"] == "iA"
+    # INT-tmp11: after a sound layer route, iB (its fill already built) - iA is not run on a sound iP
+    assert started == ["iP", "iB"] and out["bodyfit"]["pick"]["route"] == "iB"
     assert not out["bodyfit"]["clock"].get("stepped_aside")
 
 
