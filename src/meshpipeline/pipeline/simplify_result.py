@@ -28,7 +28,8 @@ OUTCOME_WORDS = {
     "timeout": "The simplification check ran out of time, so the part was meshed as uploaded.",
     "unavailable": "The simplification check could not run, so the part was meshed as uploaded.",
     "refused": "Removing the features would change the result too much, so the part was meshed as uploaded.",
-    "failed": "The features could not be removed cleanly, so the part was meshed as uploaded.",
+    # any exception the attempt did not expect (simplify_attempt): ours, never said to be the features'
+    "failed": "Simplification ran into a problem on our side, so the part was meshed as uploaded.",
     "not_promoted": "The simplified part could not be used, so the part was meshed as uploaded.",
     "not_proved": "The simplified part could not be proved in time, so the part was meshed as uploaded.",
     "as_uploaded": "Not simplified: you chose to mesh your file as uploaded.",
@@ -72,6 +73,12 @@ REFUSAL_WORDS = {
                    "removed (a face you ask to be meshed finely keeps its features) and the part was meshed as "
                    "uploaded."),
 }
+
+
+#: a refused check that measured no feature at all (every solve failed for a reason that is not the clock: the mesher, a
+#: solver that died, a cut whose faces were not found): nothing was measured, so nothing is claimed of the features
+UNMEASURED_WORDS = ("The simplification check could not measure the features on this part, so it was meshed as "
+                    "uploaded.")
 
 
 #: the check abstained for a reason that is not the part's size (verify._abstain): read by its opening words
@@ -312,6 +319,9 @@ def _section(state: Mapping) -> dict:
             elif isinstance(m, Mapping) and str(m.get("refusal") or "") in REFUSAL_WORDS:
                 out["said"] = REFUSAL_WORDS[str(m["refusal"])]
                 out["refusal"] = str(m["refusal"])
+            elif checked["tried_count"]:
+                # features were offered to the check and none was measured: never "would change the result too much"
+                out["said"] = UNMEASURED_WORDS
         return out
     verification = attempt.get("verification")
     verification = verification if isinstance(verification, Mapping) else {}
@@ -396,6 +406,10 @@ def _checked(attempt: Mapping) -> dict:
                 "kind": KIND_WORDS.get(str(r.get("kind") or ""), str(r.get("kind") or "feature")),
                 "estimated_change_pct": _pct(r.get("estimate"))}
                for r in rows if r.get("estimate") is not None and _pct(r.get("estimate")) is not None]
+    # features the check was given but measured nothing for (verify.judge `not_verified`, no estimate)
+    tried = sum(1 for r in rows if r.get("reason") in ("not_verified", "cut_mismatch") or r.get("estimate") is not None)
+    # estimates the check itself called too small to judge (verify.judge `cut_mismatch`): shown, never claimed as a size
+    unjudged = sum(1 for r in rows if r.get("reason") == "cut_mismatch" and r.get("estimate") is not None)
     # every checked feature was under the limit but past the screen margin's share of it (verify.judge)
     screened = bool(checked) and all(r.get("reason") == "over_screen" for r in rows if r.get("estimate") is not None)
     held = sum(1 for r in rows if r.get("reason") == "near_boundary_condition")
@@ -408,6 +422,7 @@ def _checked(attempt: Mapping) -> dict:
                 else ("noise" if package.get("noise") else "unmeasured") if "package_not_verified" in reasons
                 else "")
     return {"checked": checked, "checked_count": len(checked), "held_count": held, "marked_count": marked,
+            "tried_count": tried, "unjudged_count": unjudged,
             "screened": screened,
             "together": together, "together_pct": _pct(package.get("change")) if together else None,
             # how many other mesh sizes a package read against its sign was measured again at (verify._remeasure)
@@ -457,7 +472,9 @@ def _refused_said(c: dict) -> str:
         each = "It changes" if n == 1 else "Each changes"
         said = (f"Checked {_what(n, count)} with a local simulation. {each} stiffness by less than {budget:.2f}% "
                 f"(largest {largest:.4f}%), but not clearly enough under that limit to be removed.")
-    elif budget is not None and smallest > budget:
+    elif budget is not None and smallest > budget and not c.get("unjudged_count"):
+        # every estimate one the check could judge: a size is claimed only of those (a `cut_mismatch` estimate is the
+        # check's own "too small to judge", so a refusal with one falls to the sentence below)
         which = "it" if n == 1 else "any of them"
         at_least = "" if n == 1 else "at least "
         said = (f"Checked {_what(n, count)} with a local simulation: removing {which} would change stiffness by "

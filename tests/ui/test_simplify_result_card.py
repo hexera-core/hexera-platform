@@ -25,8 +25,8 @@ DECLINED = section({"simplify_requested": True, "simplify_attempt": {"attempted"
 CHECKED = section({"simplify_requested": True, "simplify_attempt": {
     "attempted": False, "outcome": "refused", "reason": "refused: ledger over budget",
     "detail": {"measurements": {"budget": 0.001, "operations": [
-        {"feature": "hole4", "kind": "hole", "status": "rejected", "reason": "cut_mismatch", "estimate": -0.02376},
-        {"feature": "hole6", "kind": "hole", "status": "rejected", "reason": "cut_mismatch", "estimate": -0.02368},
+        {"feature": "hole4", "kind": "hole", "status": "rejected", "reason": "over_screen", "estimate": -0.02376},
+        {"feature": "hole6", "kind": "hole", "status": "rejected", "reason": "over_screen", "estimate": -0.02368},
         {"feature": "blend8", "status": "skipped", "reason": "near_boundary_condition"}]}}}})
 NOT_ASKED = section({"simplify_attempt": {"attempted": False, "outcome": "not_requested"}})
 

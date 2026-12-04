@@ -2350,3 +2350,17 @@ Kept, with reasons:
   the clock from every part for a slow first-rung failure. Recorded before as the engine-ladder staging.
 - A timed-out simplification's thread runs on (the twenty-ninth review): recorded there.
 - The branch's size (the split, above).
+
+## 2026-12-05 - a forty-sixth review: one defect and two small ones fixed, one kept
+
+Rescreen rs32 (9d43b2782): 47 parts, outcomes as rs24 except nist_ctc_05, the part that moves with load (13 kept,
+one hole another; the review ran beside it); alone on cpus 0,1,16,17 it kept 14, as before.
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a refusal in which the check measured no feature (every solve failed for a reason not the clock) said "Removing the features would change the result too much"; `cut_mismatch` estimates - the check's own "too small to judge" - were claimed as "would change stiffness by at least X%"; and an unexpected exception of ours was told as "the features could not be removed cleanly" | nothing measured says so (`UNMEASURED_WORDS`); a size is claimed only when every estimate is one the check could judge (else "none could be shown to change stiffness clearly less than" the limit); `failed` says the problem was on our side |
+| 2 | small: a noted face not found in the unit in force was searched for over the whole map at every unit ratio, where an unrelated face could fit and be protected in place of the one picked (and `noted_lost` never set) | under another unit only the same face id is taken: a unit change numbers no face anew |
+| 3 | small: a mark sent with no map token was told its faces are "no longer on the model" (409), which no reload changes | its own 422 (`MARKS_UNPLACED`) |
+
+Kept, with reasons:
+- The branch's size (the split, above).

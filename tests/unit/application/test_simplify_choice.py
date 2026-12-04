@@ -154,11 +154,15 @@ def test_a_mark_made_on_another_map_refuses_the_confirmation(face_map):
     import asyncio
 
     from fastapi import HTTPException
-    for stale in ("t0", ""):                         # another map's token, or none (a mark that never carried one)
-        with pytest.raises(HTTPException) as err:
-            asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}],
-                                                       simplify_loaded=[{"id": "Face_2", "map": stale}])))
-        assert err.value.status_code == 409 and err.value.detail == route.MARKS_GONE
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}],
+                                                   simplify_loaded=[{"id": "Face_2", "map": "t0"}])))
+    assert err.value.status_code == 409 and err.value.detail == route.MARKS_GONE
+    # none at all (a client that never sent one): its own words - a reload would not help, so never MARKS_GONE
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1"}],
+                                                   simplify_loaded=[{"id": "Face_2", "map": ""}])))
+    assert err.value.status_code == 422 and err.value.detail == route.MARKS_UNPLACED
 
 
 def test_marked_supports_and_loads_are_reread_against_the_face_map(face_map, monkeypatch):

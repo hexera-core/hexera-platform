@@ -166,6 +166,23 @@ def test_a_face_read_names_the_map_it_was_read_on(store, monkeypatch, tmp_path):
     assert face_pick.face_by_id(SID, hit["id"])["map"] == token
 
 
+def test_a_noted_face_is_searched_for_over_the_map_only_in_the_unit_in_force(monkeypatch):
+    # under another unit only the same id is taken: a search of the whole map at every ratio could fit an unrelated
+    # face, protected in place of the one the note picked
+    from meshpipeline.cad import face_map as FM
+    scales: list = []
+
+    def find(fm, fid, sig, *, scale=1.0, taken=frozenset()):
+        scales.append(scale)
+        return None if scale == 2.0 else "Face_9"
+    monkeypatch.setattr(FM, "find_face", find)
+    monkeypatch.setattr(FM, "same_face", lambda fm, fid, sig, *, scale=1.0: scale == pytest.approx(2.0 * 25.4))
+    assert face_pick._still_there(object(), "Face_3", {}, 2.0, frozenset()) == "Face_3"
+    assert scales == [2.0]                                   # the whole-map search ran once, in the unit in force
+    monkeypatch.setattr(FM, "same_face", lambda fm, fid, sig, *, scale=1.0: False)
+    assert face_pick._still_there(object(), "Face_3", {}, 2.0, frozenset()) is None
+
+
 def test_noted_faces_with_no_map_are_all_lost(store, monkeypatch):
     monkeypatch.setattr(face_pick, "current", lambda sid: (None, 1.0))
     notes = [{"text": "fine", "faces": [{"id": "Face_1", "sig": {}}, {"id": "Face_2", "sig": {}}]}]

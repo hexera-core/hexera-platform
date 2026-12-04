@@ -188,17 +188,21 @@ _UNIT_RATIOS = (1.0, 25.4, 1 / 25.4, 10.0, 0.1, 1000.0, 1e-3, 2.54, 1 / 2.54, 30
 
 
 def _still_there(fm, fid: str, sig, scale: float, taken: frozenset) -> str | None:
-    """The face of `fm` that is the one picked as `fid` with `sig` (face_map.find_face: the same id with that area and
-    centre, else the ONE face that has them - a check run again may number the faces anew), under the unit in force
-    when the note was sent: tried at each unit ratio, the current one first. None when no face fits, never guessed."""
+    """The face of `fm` that is the one picked as `fid` with `sig`. Under the unit in force: face_map.find_face (the
+    same id with that area and centre, else the ONE face that has them - a check run again may number the faces anew).
+    Under another unit (one confirmed after the note): only the same id with that area and centre - a unit changed
+    numbers no face anew, and a search of the whole map at every ratio could fit an unrelated face, protecting it in
+    place of the one picked. None when no face fits, never guessed."""
     from meshpipeline.cad import face_map as FM
 
     if not isinstance(sig, dict):
         return None
-    for r in _UNIT_RATIOS:
-        found = FM.find_face(fm, fid, sig, scale=scale * r, taken=taken)
-        if found is not None:
-            return found
+    found = FM.find_face(fm, fid, sig, scale=scale, taken=taken)
+    if found is not None:
+        return found
+    for r in _UNIT_RATIOS[1:]:
+        if FM.same_face(fm, fid, sig, scale=scale * r):
+            return str(fid)
     return None
 
 

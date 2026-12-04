@@ -79,6 +79,10 @@ MARKS_UNCHECKED = ("The faces you marked could not be checked just now, so nothi
 #: some marked faces are not on the session's face map (the check ran again while the form was open)
 MARKS_GONE = ("Some of the faces you marked are no longer on the model as checked now, so nothing was confirmed. "
               "Reload the part and mark them again, or confirm without marks.")
+#: a mark sent without the token of the face map it was read on (MarkRef.map, from face_at's or face_by_id's answer):
+#: nothing says which faces it names, and no reload of the part changes that - so not MARKS_GONE
+MARKS_UNPLACED = ("The faces you marked came without the model they were marked on, so nothing was confirmed. Mark them "
+                  "again on the part (each mark carries the `map` of the face it was read on).")
 #: the session's face map is gone (the check re-ran or kept none): the marks name faces nothing can check
 MARKS_NO_MAP = ("The model's faces are no longer available to check the faces you marked against, so nothing was "
                 "confirmed. Reload the part and mark them again, or confirm without marks.")
@@ -95,14 +99,17 @@ async def _marked_faces(session_id: str, body) -> dict:
     "diag_m"}, or {} when simplification is not ticked or nothing is marked. One role alone is kept: its faces are
     protected and the check uses the standard load (cad/simplify/simplify.py). A face marked both held and loaded
     refuses the confirmation (422) in plain words; a face not on the map (the check re-ran while the form was open)
-    refuses it (409, MARKS_GONE), and so does NO face map at all (MARKS_NO_MAP), to be marked again on the reloaded
-    part. A face map that cannot be READ (the store failed) refuses the confirmation
+    refuses it (409, MARKS_GONE), as does a mark made on another map than the session's (its `map` token) and NO face
+    map at all (MARKS_NO_MAP), to be marked again on the reloaded part; a mark with no token is refused 422
+    (MARKS_UNPLACED). A face map that cannot be READ (the store failed) refuses the confirmation
     (503), to be pressed again: the marks were made, and a mark promises its features are kept - dropped unchecked, the
     run would remove a feature on a face the customer marked."""
     if not (body.simplify and (body.simplify_held or body.simplify_loaded)):
         return {}
     from meshpipeline.application import face_pick
     _refuse_a_face_held_and_loaded(body)
+    if any(not f.map for f in [*body.simplify_held, *body.simplify_loaded]):
+        raise HTTPException(422, MARKS_UNPLACED)
     try:
         # ONE READ of the map and its token: every mark is checked, measured and stored against the same map, never
         # one map's faces with another's token (a check that keeps a new map while the confirmation runs)

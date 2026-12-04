@@ -60,9 +60,11 @@ def test_a_refusal_says_what_was_checked_and_by_how_much():
     assert s["ran"] is False and s["outcome"] == "refused"
     assert [r["feature"] for r in s["checked"]] == ["hole4", "hole6"]
     assert (s["checked_count"], s["held_count"], s["budget_pct"]) == (2, 7, 0.1)
-    assert s["said"] == ("Checked 2 holes with a local simulation: removing any of them would change stiffness by at "
-                         "least 2.37% (limit 0.10%). 7 other features sit where the check holds or loads the part, so "
-                         "they were left alone. The part was meshed as uploaded.")
+    # both estimates are ones the check called too small to judge (`cut_mismatch`): shown in the rows, never claimed
+    # as the size removing them would change stiffness by
+    assert s["said"] == ("Checked 2 holes with a local simulation; none could be shown to change stiffness clearly less "
+                         "than 0.10%. 7 other features sit where the check holds or loads the part, so they were left "
+                         "alone. The part was meshed as uploaded.")
     assert "cut_mismatch" not in str(s) and "near_boundary" not in str(s)
 
 
@@ -74,6 +76,39 @@ def test_a_refusal_it_could_not_judge_does_not_claim_a_size():
                          "than 0.10%. The part was meshed as uploaded.")
     bare = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused"}})
     assert "change the result too much" in bare["said"] and bare["checked_count"] == 0
+
+
+def test_a_size_is_claimed_only_of_estimates_the_check_could_judge():
+    over = {**REFUSED_LBRACKET, "detail": {"measurements": {"budget": 0.001, "operations": [
+        {"feature": "hole4", "kind": "hole", "status": "rejected", "reason": "over_screen", "estimate": -0.02376},
+        {"feature": "hole6", "kind": "hole", "status": "rejected", "reason": "over_screen", "estimate": -0.02368}]}}}
+    s = section({"simplify_requested": True, "simplify_attempt": over})
+    assert s["said"].startswith("Checked 2 holes with a local simulation: removing any of them would change stiffness "
+                                "by at least 2.37% (limit 0.10%).")
+    # one of them too small to judge: "any of them" would claim it too
+    rows = over["detail"]["measurements"]["operations"]
+    mixed = {**over, "detail": {"measurements": {"budget": 0.001,
+                                                 "operations": [rows[0], {**rows[1], "reason": "cut_mismatch"}]}}}
+    said = section({"simplify_requested": True, "simplify_attempt": mixed})["said"]
+    assert "would change stiffness" not in said and "none could be shown" in said
+
+
+def test_a_refusal_that_measured_nothing_never_says_the_features_matter():
+    # every solve failed for a reason that is not the clock (the mesher, a solver that died): no estimate at all
+    m = {"budget": 0.001, "operations": [
+        {"feature": "hole1", "kind": "hole", "status": "not_verified", "reason": "not_verified"},
+        {"feature": "blend2", "kind": "blend", "status": "rejected", "reason": "not_verified", "estimate": None}],
+        "verification": {"accepted": [], "budget": 0.001}}
+    s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
+                                                                    "detail": {"measurements": m}}})
+    from meshpipeline.pipeline.simplify_result import UNMEASURED_WORDS
+    assert s["said"] == UNMEASURED_WORDS and s["checked_count"] == 0
+    assert "change the result too much" not in s["said"]
+
+
+def test_a_failure_of_ours_is_never_blamed_on_the_features():
+    s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "failed"}})
+    assert s["said"] == "Simplification ran into a problem on our side, so the part was meshed as uploaded."
 
 
 def test_a_check_that_abstained_never_says_the_features_matter():
