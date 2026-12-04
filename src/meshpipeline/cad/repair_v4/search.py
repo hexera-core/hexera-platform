@@ -2048,7 +2048,11 @@ def search(
     judge: Judge | None = None,
     h_mm: float | None = None,
     clock: Callable[[], float] = time.monotonic,
+    start_verdict: Any = None,
 ) -> SearchResult:
+    """`start_verdict` (lane F): the start's FULL verdict when the caller already has it (v5's fallback hands in the
+    one the class loop judged), so the start is not meshed again - a second, later panel on the same state can only
+    be clipped harder, and an inconclusive one used to lose the whole file. An inconclusive one is judged again."""
     # None asks the setting (K_PROPOSE_DEFAULT, or CAD_REPAIR_V4_K_PROPOSE); an explicit int still wins, so every
     # caller and test that passes one is unaffected.
     k_propose = k_propose_setting() if k_propose is None else k_propose
@@ -2148,7 +2152,8 @@ def search(
     #: state id -> the site ids already drawn in its lineage (a child inherits its parent's, after the parent's draws)
     viewed_in: dict[str, frozenset[str]] = {}
 
-    start_verdict = judge.full(pool, start, original)
+    if start_verdict is None or getattr(start_verdict, "inconclusive", False):
+        start_verdict = judge.full(pool, start, original)
     # the cheap tier of THIS search also meshes every member its start fails (lane B8 / D7)
     cheap_fn = adaptive_cheap(judge, start_verdict)
     s0 = new_state(start, start_verdict, judge.score(start_verdict), "full", 0, None, None, SiteRegistry())
