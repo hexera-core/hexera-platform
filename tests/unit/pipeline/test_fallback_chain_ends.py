@@ -250,3 +250,15 @@ def test_a_smaller_re_plan_and_a_count_past_one_job_are_still_stopped(tmp_path):
     past = SB.SizeBrake(_log(tmp_path, 9_000_000), 1_300_000, counts=SB.CFMESH_COUNTS, release=band)
     assert past() and past.tripped                             # past what one job builds: stopped
     assert SB.release_band(tmp_path / "none", 8_000_000) is None
+
+
+def test_a_cfmesh_case_stopped_at_the_same_size_is_built_past_the_standard_machine(tmp_path):
+    """ENG-tmp7 (fb3 lab, 4 Dec): the wrapped vehicle's octree read 8.69 M cells on a 4.4 M plan, and the rules plan's
+    run read 8.69 M again - stopped twice, no mesh, because the release stopped at the standard machine's 8 M. It now
+    reaches the cells a flow mesh is built to without asking."""
+    import meshpipeline.settings.policy as polcfg
+    from meshpipeline.engines.cfmesh import native as NV
+    SB.note_trip(tmp_path, {"stage": "from the octree", "cells": 8_690_038, "budget": 4_221_998, "ratio": 2.06})
+    band = SB.release_band(tmp_path, NV.release_ceiling())
+    assert band is not None and band[0] <= 8_690_038 <= band[1]
+    assert NV.release_ceiling() <= polcfg.CELL_BUILD_WITHOUT_ASKING

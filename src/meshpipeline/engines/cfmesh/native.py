@@ -566,16 +566,25 @@ def mesh_passages(ws: Path, *, bashrc: str = _DEFAULT_BASHRC, timeout: float = 1
 def _cfmesh_brake(ws: Path, log: Path):
     """The size brake for this case: its run plan's estimated cells as the budget (cfmesh_runner
     RUN_PLAN_FILE); None when the case carries no plan (nothing to measure against)."""
-    from meshpipeline.contracts.mesh_machine import normal_cells
     from meshpipeline.engines.cfmesh.cfmesh_runner import RUN_PLAN_FILE
     from meshpipeline.engines.size_brake import CFMESH_COUNTS, SizeBrake, release_band
     try:
         est = int((json.loads((ws / RUN_PLAN_FILE).read_text()) or {}).get("estimated_cells") or 0)
     except (OSError, ValueError, TypeError, AttributeError):
         return None
-    # ENG-tmp7: a case that came out this size before it was re-planned is built this time (inside one job's cells)
-    return (SizeBrake(log, est, counts=CFMESH_COUNTS, release=release_band(ws, normal_cells()))
+    # ENG-tmp7: a case that came out this size before it was re-planned is built this time, up to the cells a flow
+    # mesh is built to without asking (release_ceiling) - not the standard machine's 8 M: the wrapped vehicle's octree
+    # read 8.69 M twice on a 4.4 M plan and was stopped both times (fb3 lab, 4 Dec), where 8.69 M is a mesh we build
+    return (SizeBrake(log, est, counts=CFMESH_COUNTS, release=release_band(ws, release_ceiling()))
             if est > 0 else None)
+
+
+def release_ceiling() -> int:
+    """ENG-tmp7's top: the cells a flow mesh is built to without asking (settings/policy.CELL_BUILD_WITHOUT_ASKING),
+    never past what the largest machine carries (mesh_machine.ceiling_cells); a larger run moves machine (RUN-3)."""
+    import meshpipeline.settings.policy as polcfg
+    from meshpipeline.contracts.mesh_machine import ceiling_cells, normal_cells
+    return max(normal_cells(), min(int(polcfg.CELL_BUILD_WITHOUT_ASKING), ceiling_cells()))
 
 
 #: The quality record's key for the lines the user reads with the delivered mesh (application/final_result).
