@@ -298,3 +298,31 @@ async def test_a_trial_solve_that_did_not_converge_on_a_valid_mesh_is_kept(quiet
     (row,) = out["sound_attempts"]
     assert row["refused"] == "solvability"
     assert "400 iterations" in row["requirement_caveats"][-1]["words"]
+
+
+# THE REFUSED CHECK, ONCE (dev-areen windsor, 3 Dec: one refusal of nine checks read "2 of 10 checks failed")
+
+def _checks(made):
+    return [c for p in made for c in p.calls if c["method"] == "acheck"]
+
+
+async def test_a_refused_check_is_published_once(quiet, monkeypatch, tmp_path, _execution_publisher):
+    from meshpipeline.engines.gates import GateSpec
+    _arm(monkeypatch, tmp_path)
+    _with_gates(monkeypatch, (GateSpec(key="first", check=lambda ctx: (True, "")),
+                              _refusing("quality_floor", "mesh_quality", fatal=["negative volume cells"])))
+    await ex.node_executor(_state(tmp_path))
+    checks = _checks(_execution_publisher)
+    assert [c["ok"] for c in checks] == [True, False], checks
+    assert "detail" not in checks[-1], "a refusal that is not delivered carries no delivery words"
+
+
+async def test_a_refusal_kept_deliverable_says_what_it_measured(quiet, monkeypatch, tmp_path, _execution_publisher):
+    _arm(monkeypatch, tmp_path)
+    _with_gates(monkeypatch, (_refusing(
+        "port_areas", "patch_not_captured",
+        misses=[{"name": "outlet", "delivered_m2": 2e-3, "expected_m2": 1e-3}]),))
+    out = await ex.node_executor(_state(tmp_path))
+    (failed,) = [c for c in _checks(_execution_publisher) if not c["ok"]]
+    (concern,) = out["sound_attempts"][0]["requirement_caveats"]
+    assert failed["detail"] == concern["words"] and "'outlet'" in failed["detail"]
