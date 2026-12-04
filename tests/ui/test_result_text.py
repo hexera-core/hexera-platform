@@ -13,7 +13,7 @@ CONCERNS = """Delivered with the reviewer's concerns:
   - IMPORTANT - Cells degrade where the mesh steps from coarse to fine
     Reviewer: The wall patch shows connected cut-cell fields. Nevertheless, maximum face non-orthogonality is 71.0953 degrees, above the 65 degree advisory tolerance; this is a material CFD mesh-quality concern.
     (the review asked for a rebuild for this; the rebuild could not satisfy it)
-Every automatic check on the mesh passed - it is sound, its cells clear this engine's quality bars and every boundary you named is there with the right type - so it is delivered. The reviewer's points above are listed for you to weigh; look at those areas before you rely on the results, or tell me what to change for a new run.
+Every validity check on the mesh passed - it is sound and every boundary you named is there with the right type - so it is delivered. The reviewer's points above are listed for you to weigh; look at those areas before you rely on the results, or tell me what to change for a new run.
 Mesh generation completed successfully.
 Engine: cfmesh
 Mesh detail preference: Standard (user requested)

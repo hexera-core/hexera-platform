@@ -80,7 +80,9 @@ def test_with_no_notes_the_result_is_the_one_made_before(tmp_path):
     head = next(r for r in block["check"]["rows"] if r["key"] == SD.WORST_KEY)
     assert (head["measured"], head["limit"], head["ok"]) == (0.517, 0.6, False)
     assert block["check"]["outcome"] == "concerns"
-    assert block["check"]["words"] == "Passed, with notes: the shell is valid; some figures are past a limit (listed)."
+    # VER-new1: the headline names the misses - never "Passed" over them
+    assert block["check"]["words"].startswith("Delivered with 4 limits not met (Skew (degrees); "), block["check"]
+    assert block["check"]["words"].endswith("The shell is valid; each is listed below.")
     assert SD.also_measured(q) == "" and not any("Also measured" in w for w in block["plan_words"])
     (tmp_path / "quality.json").write_text(json.dumps(q))
     assert "USER'S OWN LIMITS" not in fea_review.shell_facts_text(tmp_path)

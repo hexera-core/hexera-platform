@@ -166,8 +166,10 @@ def test_a_passing_review_cannot_hide_a_missed_limit(limits):
     assert fr.review_concerns_of(record) == [
         "Worst face non-orthogonality: measured 74.2, limit at most 70"]
     msg = fr.render_message(_final(state))
-    assert msg.startswith("Passed, with notes - these measured figures are past a limit:")
-    assert "Verdict: passed, with notes (rule VER-2)" in msg
+    # VER-new1: the headline names the miss - never "Passed" over a limit missed
+    assert msg.startswith("Delivered with 1 limit not met (Worst face non-orthogonality) - the mesh is valid:"), msg
+    assert "Verdict: delivered with 1 limit not met (rule VER-2)" in msg
+    assert "Passed" not in msg and "passed every" not in msg and "clear this engine's quality bars" not in msg
 
 
 def test_the_reviewers_points_are_shown_as_labelled_notes(limits):
@@ -309,7 +311,7 @@ def test_an_fea_mesh_with_notes_reads_passed_with_notes_on_the_job_too(shadow):
     record = _final(state).to_dict()
     assert fr.review_outcome_of(record) == "passed_with_notes"
     msg = fr.render_message(_final(state))
-    assert "Verdict: passed, with notes" in msg and "Review: passed" not in msg
+    assert "Verdict: delivered with " in msg and " not met (rule VER-2)" in msg and "Review: passed" not in msg
     assert any("aspect" in c.lower() for c in fr.review_concerns_of(record))
 
 

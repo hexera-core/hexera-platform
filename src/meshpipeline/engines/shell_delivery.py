@@ -500,12 +500,11 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
     if any(r["ok"] is False and r["gating"] for r in rows) or q.get("fatal"):
         outcome, said = "fail", "The mesh fails a check no solver can work around."
     elif any(r["ok"] is False for r in rows):
-        outcome, said = "concerns", "Passed, with notes: the shell is valid; some figures are past a limit (listed)."
-        if missed:
-            # SHMESH-26: delivered, and told plainly - never a failure, never "used"
-            judged = sum(1 for r in asked if r.get("met") in (True, False))
-            said = (f"Delivered, with notes: the shell is valid; {missed} of the {judged} limits your notes set "
-                    "could not be fully met (each is listed with how far off it is).")
+        # VER-new1: the headline names what was missed - never "Passed" over it; delivered and told plainly, never a
+        # failure (SHMESH-26)
+        from meshpipeline.engines.verdict_limits import missed_headline
+        outcome = "concerns"
+        said = f"{missed_headline([r for r in rows if r['ok'] is False])}. The shell is valid; each is listed below."
         crit_c = str(_map(q.get("requirements")).get("criteria") or "")
         if crit_c:
             said = f"{crit_c} {said}"

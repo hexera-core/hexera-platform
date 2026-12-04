@@ -663,6 +663,27 @@ def _plain(v: Any) -> Any:
     return v
 
 
+def miss_name(row: Mapping) -> str:
+    """A missed limit's short name for a headline: the user's own ask for a row of theirs ("longest element edge under
+    3 mm", the "You asked: " lead dropped), else the row's label."""
+    label = str(row.get("label") or row.get("key") or "").strip()
+    head, sep, tail = label.partition(": ")
+    if sep and (head == "You asked" or head.startswith("Your ") or head == "Chosen on the stage"):
+        return tail.strip()
+    return label
+
+
+def missed_headline(rows: Sequence[Mapping]) -> str:
+    """VER-new1: THE HEADLINE OF A VALID MESH WITH A LIMIT MISSED NAMES THE MISS - "Delivered with 1 limit not met
+    (longest element edge under 3 mm)" - never "Passed" over a list the user has to read to find it. "" with none."""
+    names = [n for n in (miss_name(r) for r in rows) if n]
+    if not names:
+        return ""
+    k = len(names)
+    shown = "; ".join(names[:2]) + (f"; and {k - 2} more" if k > 2 else "")
+    return f"Delivered with {k} limit{'' if k == 1 else 's'} not met ({shown})"
+
+
 def words(row: Mapping) -> str:
     """One missed limit in plain words: 'Worst face non-orthogonality: 74.2, limit at most 70'. A row that
     carries its own line (`said`: a requirement from the user's notes, asked against delivered) says that."""
@@ -683,5 +704,5 @@ def words(row: Mapping) -> str:
 
 __all__ = ["CAD_FLUID_ENGINES", "FEA_RULES_ROW", "OPENINGS_MESHED_RULE", "PRODUCTION_LIMITS", "STAGED_FLUID_BAND",
            "WALL_MATCHES_PART_RULE", "Limit", "coverage_words", "fea_limits", "gating_rows", "inputs_for",
-           "limits_for", "openings_not_reached", "production_limit", "staged_fluid_off", "wall_matches_row",
-           "wall_treatment", "words"]
+           "limits_for", "miss_name", "missed_headline", "openings_not_reached", "production_limit",
+           "staged_fluid_off", "wall_matches_row", "wall_treatment", "words"]
