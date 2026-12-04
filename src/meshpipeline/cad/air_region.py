@@ -218,11 +218,11 @@ def _measure(shape) -> _Measured:
     """Every face's points (on a copy of the shape: the caller's own tessellation is left alone), its surface kind and,
     when its points lie in one plane, that plane."""
     from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
-    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from meshpipeline.cad.occ_box import incremental_mesh
     work = BRepBuilderAPI_Copy(shape, True, False).Shape()
     # relative deflection: each face is meshed against its own size, so a small body inside a large box is read as
     # finely as the box
-    BRepMesh_IncrementalMesh(work, 0.05, True, 0.5, True)
+    incremental_mesh(work, 0.05, 0.5, relative=True, parallel=True)
     faces = _faces(work)
     pts = [_face_points(f) for f in faces]
     kinds, flat = [], []

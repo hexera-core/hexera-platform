@@ -379,9 +379,10 @@ async def prepare_for_execution(session_factory, *, job_id: str, geometry_source
         jlog.info("Checkpoint disposition for job %s: %s", job_id, disposition)
         materialized = None
         if disposition != "complete":
+            # AIR-tmp4: the part inside an air region only when the user kept that reading (the seam as before else)
+            extra = {"air_region": True} if air_region else {}
             materialized = await prepare_execution_geometry(
-                geometry_source, geometry_interpretation, job_id=job_id, engine=engine,
-                air_region=air_region)
+                geometry_source, geometry_interpretation, job_id=job_id, engine=engine, **extra)
         return ExecutionPreparation(materialized, None, disposition)
     except GeometrySourceError as exc:
         jlog.error("Execution preparation REJECT - %s (job_id=%s)", exc, job_id)
