@@ -2259,3 +2259,22 @@ size (the split, above).
 
 Live (the thirty-eighth review, 55e604796, deploy 47254405432), heat-sink-19x19x5mm: unticked run 9e15a87b not asked,
 nothing removed; ticked run eb46efef removed 24 fillets, built from the simplified part, no gaps.
+
+## 2026-12-05 - a forty-first review: one defect and one small one fixed, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a stepped hole joined by a chamfer (a bearing seat over a smaller bore: cylinder, cone, cylinder) is one feature, but it was sized by whichever cylinder seeded it: with the seat below, the bore - so the size limit (HOLE_RATIO) passed a seat of 0.105 of the diagonal, and the protection pad was the bore's | sized by its widest cylinder; its mesh cost stays the seed's. A flat step parts the two, each then sized by its own cylinder |
+| 2 | small: the "not available" drop of a tick said "the part is meshed as uploaded", also on a run whose part is repaired first | it says only that simplification was not used |
+
+Kept, with reasons:
+- A refused marks check comes after the confirmation has fixed a converter's unit and may have started the shell
+  check: both are what the confirmation would do anyway, once per session, and the refusal stores nothing of the
+  choice.
+- Marking counts the stage as ready before it settles (`ready()`'s `|| marking`): that is how marking works on the
+  FEA stage, and every mark is checked again at confirmation (MARKS_GONE, the fortieth review).
+- The branch's size (the split, above).
+
+Rescreened (the forty-first review, rs31): 46 of 47 identical to rs24; nist_ctc_05 kept 13 (a different last hole)
+with the suite loading the other cores, and 14 rerun alone, as before. None of the 540 holes of the set changed size
+under the stepped-hole rule: no chamfer-joined steps there.

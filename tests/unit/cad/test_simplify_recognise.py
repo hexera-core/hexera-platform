@@ -92,6 +92,32 @@ def test_a_bore_that_defines_the_part_is_reported_and_never_removable():
     assert not bore.removable and not could_remove(bore)
 
 
+@pytest.mark.parametrize("seat", ["top", "bottom"])        # with the seat below, the bore seeds the group
+def test_a_stepped_hole_is_as_large_as_its_widest_cylinder(seat):
+    # a bearing seat (r 12, 0.105 of the diagonal) over a through-bore (r 4), joined by a chamfered step (a cone): one
+    # feature, sized by the seat - never by the bore that happened to seed it - so it is never removable. (A flat step
+    # parts them: the bore and the seat are then two holes, each sized by its own cylinder)
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    from meshpipeline.cad.simplify.contracts import FeatureKind
+    from meshpipeline.cad.simplify.recognise import HOLE_RATIO, recognise
+    shape = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(100, 50, 20)).Shape()
+    z = gp_Dir(0, 0, 1)
+    bore = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(50, 25, -1), z), 4.0, 22.0).Shape()
+    step = (BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(50, 25, 10), z), 4.0, 12.0, 4.0).Shape() if seat == "top"
+            else BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(50, 25, 6), z), 12.0, 4.0, 4.0).Shape())
+    cup = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(50, 25, 14 if seat == "top" else -1), z), 12.0, 7.0).Shape()
+    for tool in (bore, step, cup):
+        shape = BRepAlgoAPI_Cut(shape, tool).Shape()
+    found, diag = recognise(shape)
+    holes = [c for c in found if c.kind is FeatureKind.hole]
+    assert len(holes) == 1 and len(holes[0].faces) >= 3, [c.to_dict() for c in found]
+    assert holes[0].radius == pytest.approx(12.0) and holes[0].radius_ratio >= HOLE_RATIO
+    assert not holes[0].removable
+
+
 @pytest.mark.parametrize(("kind", "ratio", "expected"), [
     ("hole", 0.079, True), ("hole", 0.08, False), ("hole", 0.3, False),
     ("blend", 0.029, True), ("slot_end", 0.01, False),

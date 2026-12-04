@@ -214,6 +214,11 @@ def recognise(shape) -> tuple[list[FeatureCandidate], float]:
         centroid = (cx, cy, cz)
         radius = max(info[j].radius for j in ids) if kind is FeatureKind.blend else seed.radius
         h = feature_size(radius)
+        if kind is FeatureKind.hole:
+            # A STEPPED HOLE (a counterbore, a bearing seat over a smaller bore) is one feature, and its size is its
+            # widest cylinder - whichever one seeded it: the size limit (HOLE_RATIO) and the protection pad read it.
+            # Its mesh cost stays the seed's, the bore the group was found from
+            radius = max([info[j].radius for j in ids if info[j].kind == "cyl"] or [seed.radius])
         out.append(FeatureCandidate(
             id=f"{kind.value}{n}", kind=kind, faces=tuple(j + 1 for j in ids), radius=float(radius),
             radius_ratio=float(radius / diag) if diag else 0.0, concave=bool(seed.concave), area=area,
