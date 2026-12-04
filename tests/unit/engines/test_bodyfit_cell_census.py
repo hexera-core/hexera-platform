@@ -71,7 +71,9 @@ def _result(engine: str, quality: dict | None):
         required_ready=True, delivered_types=["mesh"], optional_warnings=[])
     if quality is not None:
         import dataclasses
-        base = dataclasses.replace(base, mesh_size={"cells": quality["cells"], "cell_census": CC.census(quality)})
+        # the hex core's runner marks its census layered (prisms = wall layers, cubes = fill); other engines do not
+        base = dataclasses.replace(base, mesh_size={"cells": quality["cells"], "cell_census": CC.census(quality),
+                                                    **({"cell_census_layered": True} if engine == "bodyfit" else {})})
     return fr, base
 
 

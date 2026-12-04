@@ -687,6 +687,9 @@ def mesh_size_record(outcome: RunOutcome, workspace) -> dict:
     cen = q.get("cell_census") if isinstance(q.get("cell_census"), Mapping) else CC.census(q)
     if cen:
         out["cell_census"] = dict(cen)
+        if q.get("cell_census_layered") is True:
+            # the engine says its prisms are wall layers and its cubes the fill (the hex core)
+            out["cell_census_layered"] = True
     try:
         from meshpipeline.contracts import mesh_machine as MM
         d = MM.read(workspace) if workspace else None
@@ -744,7 +747,7 @@ def _mesh_size_line(fr: FinalResult) -> str:
     if cen:
         # CFDREQ-908: what the mesh is made of, in one line (the hex core's prisms are its wall layers)
         from meshpipeline.engines import cell_census as CC
-        said = CC.line(cen, layered=fr.engine == "bodyfit")
+        said = CC.line(cen, layered=s.get("cell_census_layered") is True)
         if said:
             line += "\n" + said
     return line
@@ -755,8 +758,9 @@ def _engine_line(fr: FinalResult) -> str:
     cubes; a delivery with none (or too few to name, cell_census.CUBES_SHARE_MIN) says what it is instead."""
     from meshpipeline.contracts.display_names import display_name
     name = display_name("mesh_engine", fr.engine)
-    cen = (fr.mesh_size or {}).get("cell_census")
-    if fr.engine == "bodyfit" and isinstance(cen, Mapping) and cen:
+    size = fr.mesh_size or {}
+    cen = size.get("cell_census")
+    if size.get("cell_census_layered") is True and isinstance(cen, Mapping) and cen:
         from meshpipeline.engines import cell_census as CC
         if not CC.has_cubes(cen):
             return f"Engine: {name} (this mesh has {'no' if CC.pct(cen, 'hexahedra') <= 0 else 'few'} cubes: " \

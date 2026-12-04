@@ -784,6 +784,8 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
         # CFDREQ-908: what the mesh is made of, by cell kind
         from meshpipeline.engines import cell_census as CC
         q["cell_census"] = CC.census(q)
+        # its prisms are the wall layers and its cubes the fill: the result's line and engine name say so (CC.line)
+        q["cell_census_layered"] = True
         timing["layer_census_s"] = round(time.monotonic() - t, 1)
         bare = P.no_layer_words(q.get("layer_area_any_pct"))
         record["pick"]["no_layer_words"] = bare
