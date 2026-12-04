@@ -354,6 +354,31 @@ def test_a_vehicle_with_ends_alike_gets_its_length_and_no_sign():
     assert axis == "+x" and said["confidence"] == fr.CONF_VEHICLE_AXIS and "for you to say" in said["reason"]
 
 
+def _yawed(tris: np.ndarray, degrees: float) -> np.ndarray:
+    t = math.radians(degrees)
+    rz = np.array([[math.cos(t), -math.sin(t), 0.0], [math.sin(t), math.cos(t), 0.0], [0.0, 0.0, 1.0]])
+    return tris @ rz.T
+
+
+def test_a_car_drawn_yawed_a_few_degrees_is_still_mirrored_left_to_right():
+    # SETUP-2: the WindsorML body of the 3 Dec run is drawn turned 2.6 degrees: no plane square to
+    # x, y or z mirrors it, so nothing in the shape said where the air goes and a picture's nose
+    # across its width was taken. Its own mirror plane, turned, holds and names the length.
+    skin = fr.read_skin(_yawed(_car(), 2.6))
+    sym = fr.symmetry(skin)
+    assert not any(sym.mirror)
+    assert sym.turned[1] is not None and abs(sym.turned[1] - 2.6) < 0.5
+    said = fr.direction(skin, sym)
+    axis, reading = axis_from_reading(said, "+z")
+    assert axis == "+x" and reading["confidence"] == fr.CONF_MIRROR and "turned" in reading["reason"]
+
+
+def test_a_part_square_to_its_axes_has_no_turned_mirror():
+    sym = fr.symmetry(fr.read_skin(_car()))
+    assert sym.mirror[1] and sym.turned == [None, None, None]
+    assert "turned" not in sym.as_dict()
+
+
 def test_a_body_on_one_flat_underside_or_floating_is_no_vehicle():
     floating = _car()
     floating[..., 2] += 0.5

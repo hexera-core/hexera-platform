@@ -230,10 +230,54 @@ class Symmetry:
     order: list[int]            # the highest n-fold turn about x, y, z that holds (0: none)
     revolution: list[bool]      # it lands on itself turned by any angle: a body of revolution
     extruded: list[bool]        # a straight bar along x, y, z
+    #: SETUP-2: mirror-symmetric across a plane TURNED a few degrees from the one square to x, y, z
+    #: (a yawed car or aircraft in the file): the turn in degrees, else None
+    turned: list[float | None] | None = None
 
     def as_dict(self) -> dict:
-        return {"mirror": self.mirror, "order": self.order, "revolution": self.revolution,
-                "extruded": self.extruded}
+        out = {"mirror": self.mirror, "order": self.order, "revolution": self.revolution,
+               "extruded": self.extruded}
+        if self.turned and any(t is not None for t in self.turned):
+            out["turned"] = self.turned
+        return out
+
+
+#: A mirror plane turned from an axis's by up to this many degrees still names that axis: a car
+#: yawed a few degrees in a tunnel data set (the WindsorML bodies) flows along the tunnel's axis.
+MAX_TURN_DEG = 15.0
+
+
+def _mirrored_across(skin: Skin, n: np.ndarray):
+    n = n / (np.linalg.norm(n) or 1.0)
+
+    def move(p: np.ndarray) -> np.ndarray:
+        d = (p - skin.centroid) @ n
+        return p - 2.0 * d[:, None] * n[None, :]
+    return move
+
+
+def turned_mirrors(skin: Skin, mirror: list[bool]) -> list[float | None]:
+    """SETUP-2: for each axis with no mirror plane square to it, whether the part is mirror-symmetric
+    across a plane square to one of its own principal directions lying within MAX_TURN_DEG of that
+    axis - the turn in degrees - else None. A car drawn yawed 2.5 degrees fails every plane square
+    to x, y or z, yet is plainly mirrored left to right: its length still says where the air goes."""
+    out: list[float | None] = [None, None, None]
+    if all(mirror):
+        return out
+    q = skin.points - skin.centroid
+    try:
+        _w, vecs = np.linalg.eigh(q.T @ q)
+    except np.linalg.LinAlgError:
+        return out
+    for j in range(3):
+        n = vecs[:, j]
+        k = int(np.argmax(np.abs(n)))
+        if mirror[k] or out[k] is not None:
+            continue
+        turn = math.degrees(math.acos(min(1.0, abs(float(n[k])))))
+        if 0.2 <= turn <= MAX_TURN_DEG and _holds(skin, _mirrored_across(skin, n)):
+            out[k] = round(turn, 1)
+    return out
 
 
 def symmetry(skin: Skin) -> Symmetry:
@@ -252,7 +296,8 @@ def symmetry(skin: Skin) -> Symmetry:
         nk = np.abs(skin.tri_normal[:, k])
         share = float((skin.tri_area * ((nk < 0.04) | (nk > 0.995))).sum() / skin.tri_area.sum())
         extruded.append(share >= EXTRUDED)
-    return Symmetry(mirror, order, revolution, extruded)
+    turned = turned_mirrors(skin, mirror) if not any(revolution) else [None, None, None]
+    return Symmetry(mirror, order, revolution, extruded, turned)
 
 
 def _cut_faces(skin: Skin) -> list[float]:
@@ -320,6 +365,14 @@ def direction(skin: Skin, sym: Symmetry) -> list[dict]:
         said.append(_said("across", mirrors, CONF_MIRROR,
                           "it is mirror-symmetric across a plane square to " + " and ".join(AXES[k] for k in mirrors)
                           + ", like a car or an aircraft: the flow runs in that plane"))
+    turned = sym.turned or [None, None, None]
+    tilted = [k for k in range(3) if turned[k] is not None and (k != longest or lifting)]
+    if tilted and not mirrors and not rev:
+        # SETUP-2: the same reading for a body drawn turned a few degrees (a yawed car in a data set)
+        said.append(_said("across", tilted, CONF_MIRROR,
+                          "it is mirror-symmetric across a plane turned "
+                          + " and ".join(f"{turned[k]:g} degrees from square to {AXES[k]}" for k in tilted)
+                          + ", like a car or an aircraft drawn yawed in the file: the flow runs in that plane"))
     bars = [k for k in range(3) if sym.extruded[k]]
     if len(bars) == 1 and not rev:
         said.append(_said("across", bars[0], CONF_EXTRUSION,
