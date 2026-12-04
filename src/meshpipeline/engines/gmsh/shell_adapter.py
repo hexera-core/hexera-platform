@@ -27,6 +27,7 @@ from meshpipeline.engines import shell_plan as plan_rules
 from meshpipeline.engines import shell_progress as PROG
 from meshpipeline.engines import shell_requirements as SR
 from meshpipeline.engines import shell_structure as SSM
+from meshpipeline.engines.gmsh import shell_join as SJ
 from meshpipeline.engines.gmsh import shell_quadqs as SQQ
 from meshpipeline.engines.gmsh import shell_structured as ST
 from meshpipeline.engines.shell_mesh import ShellMesh, edge_census, orient
@@ -5276,6 +5277,17 @@ def _mesh_path_made(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0,
                 # SHMESH-11d: the closed faces' pieces would not fuse back with the rest (a 45 degree cone's pieces,
                 # exact or fuzzy): the surface is meshed as sewn, and a closed face gmsh stops on is re-made below
                 split_note = f"the closed faces were meshed whole ({exc})"
+        # SHMESH-144: runs of edges the CAD cut where nothing else meets (a point joining two edges of the same faces,
+        # the line running on smoothly) made one edge each - the mesh need not stop at those points
+        join_rec: dict = {}
+        if SJ.JOIN:
+            joined_p = Path(tmp) / "joined.brep"
+            try:
+                join_rec = SJ.join_smooth_edges(Path(brep), joined_p)
+            except Exception as exc:  # noqa: BLE001 - the model as it was
+                join_rec = {"joined": 0, "why": f"{type(exc).__name__}: {str(exc)[:80]}"}
+            if join_rec.get("joined"):
+                brep = joined_p
         reseated = 0
         redrawn: list = []
         # SHMESH-45b/45k: a hole is drawn again as one circle only where a first mesh's ring needed it (its nodes
@@ -5820,6 +5832,8 @@ def _mesh_path_made(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0,
                 for k, n in sorted(applied.pop("_polar_trias", {}).items())]
             if split_note:
                 mesh.notes.append(f"{split_note[0].upper()}{split_note[1:]} (SHMESH-11d).")
+            if join_rec:
+                applied["quality"]["structure"]["edges_joined"] = dict(join_rec)
             if resplined:
                 mesh.notes.append(f"{resplined} face(s) gmsh could not mesh (a periodic surface, or a boundary it "
                                   "could not recover) were re-made as B-splines (the same surface) and meshed "

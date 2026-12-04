@@ -1,0 +1,425 @@
+# Responsibility: SHMESH-144 - a mid-surface's (or a surface model's) edges joined where nothing but the CAD stops
+# them: before a shell is meshed, each run of edges that meet at points joining exactly two edges, both edges bounding
+# the same faces and running on smoothly, is made one edge (the same curve, end to end), so the mesh need not stop at
+# those points.
+"""SHMESH-144: SHORT CAD EDGES DO NOT PIN THE SHELL MESH.
+
+A mid-surface is sewn from pairs of skin faces; each mid face's boundary is cut wherever a skin face's was, so a face
+of a few square centimetres can have 30-60 edges, many under a millimetre. Every model point is a mesh node, so each
+short edge pinned nodes a fraction of the element size apart and the quad mesher filled the face round them with small
+quads: on a customer part the faces holding most of the edges under half the size asked had 17-64 edges each, the
+shortest a hundredth of the size.
+
+Here a model point is dropped when
+  * exactly two edges meet at it (no third edge: a junction, a branch or a corner of a third face stays),
+  * both edges bound the same faces (one face for a free edge, the same two for a shared one),
+  * the line runs on smoothly through it (turning under JOIN_TURN degrees),
+  * not two arcs of a hole's rim (an inner loop's circles: the washer step reads them, SHMESH-45),
+and each run of edges through such points is made one edge: their curves joined end to end into one B-spline (the
+same points, to JOIN_TOL), between the run's two end points. A run that would close on itself keeps its two sharpest
+points. Faces, their surfaces, their order and every other edge are kept; the faces' areas are checked unchanged.
+Any failure leaves the model as it was (the record says why).
+"""
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import numpy as np
+
+#: on/off
+JOIN = True
+#: (a point is dropped only where the line turns by less than this many degrees)
+JOIN_TURN = 10.0
+#: (the pieces' ends meet within their own tolerance, at least JOIN_TOL mm; each face's area is kept to JOIN_AREA_TOL of
+#: itself - a check the faces were rebuilt whole, not of the shape: that is JOIN_GAP, below)
+JOIN_TOL = 1e-4
+JOIN_AREA_TOL = 1e-3
+#: (the most two pieces' ends may be apart to be joined, and the joined curve from any piece, mm)
+JOIN_GAP = 0.05
+
+
+def _items(lst) -> list:
+    return list(lst)
+
+
+def _concat(pieces: list, dim: int, tol: float | None, gap=None):
+    """B-spline pieces [(curve, forward)] joined end to end into one (degrees raised to the highest; each piece's
+    parameter shifted on from the last's end, never scaled; one pole where two meet). Their ends must meet within
+    `tol` (3D) or, on a face, `gap(a, b)` of the end points under JOIN_GAP. Rational pieces are not joined."""
+    from OCP.Geom import Geom_BSplineCurve
+    from OCP.Geom2d import Geom2d_BSplineCurve
+    from OCP.gp import gp_Pnt, gp_Pnt2d
+    from OCP.TColgp import TColgp_Array1OfPnt, TColgp_Array1OfPnt2d
+    from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal
+
+    deg = max(int(c.Degree()) for c, _f in pieces)
+    K: list[float] = []
+    P: list = []
+    for c, fwd in pieces:
+        if c.IsRational():
+            raise ValueError("a rational piece")
+        if c.Degree() < deg:
+            c.IncreaseDegree(deg)
+        n = c.NbPoles()
+        poles = [c.Pole(i + 1) for i in range(n)]
+        pts = np.asarray([[q.X(), q.Y(), q.Z()] if dim == 3 else [q.X(), q.Y()] for q in poles])
+        kn = [c.Knot(i + 1) for i in range(c.NbKnots())]
+        mults = [c.Multiplicity(i + 1) for i in range(c.NbKnots())]
+        flat = np.repeat(np.asarray(kn), np.asarray(mults))
+        if not fwd:
+            flat = (flat[0] + flat[-1]) - flat[::-1]
+            pts = pts[::-1]
+        if not K:
+            K, P = list(flat), list(pts)
+            continue
+        a, b = P[-1], pts[0]
+        d = float(np.linalg.norm(a - b)) if dim == 3 else float(gap(a, b))
+        if d > (float(tol or 0.0) if dim == 3 else JOIN_GAP):
+            raise ValueError("pieces do not meet" + ("" if dim == 3 else " on a face"))
+        end = K[-1]
+        flat = flat - flat[0] + end
+        P[-1] = 0.5 * (a + b)
+        K = K[:-(deg + 1)] + [end] * deg + list(flat[deg + 1:])
+        P += list(pts[1:])
+    uk: list[float] = []
+    mu: list[int] = []
+    for k in K:
+        if uk and abs(k - uk[-1]) <= 1e-12 * max(1.0, abs(k)):
+            mu[-1] += 1
+        else:
+            uk.append(float(k))
+            mu.append(1)
+    ka, ma = TColStd_Array1OfReal(1, len(uk)), TColStd_Array1OfInteger(1, len(uk))
+    for i, (k, m) in enumerate(zip(uk, mu, strict=True)):
+        ka.SetValue(i + 1, k)
+        ma.SetValue(i + 1, m)
+    if dim == 3:
+        pa = TColgp_Array1OfPnt(1, len(P))
+        for i, q in enumerate(P):
+            pa.SetValue(i + 1, gp_Pnt(*map(float, q)))
+        return Geom_BSplineCurve(pa, ka, ma, deg)
+    pa2 = TColgp_Array1OfPnt2d(1, len(P))
+    for i, q in enumerate(P):
+        pa2.SetValue(i + 1, gp_Pnt2d(*map(float, q)))
+    return Geom2d_BSplineCurve(pa2, ka, ma, deg)
+
+
+def join_smooth_edges(src: Path | str, out: Path | str) -> dict:
+    """SHMESH-144 (module notes): the model in `src` (BREP) with its smooth runs of edges joined, written to `out`.
+    Returns {"joined": points dropped, "runs": edges made, "edges": [before, after], "why": ...}; "joined" 0 and no
+    file written when nothing was joined or the join failed."""
+    from OCP.BRep import BRep_Builder, BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepGProp import BRepGProp
+    from OCP.BRepLib import BRepLib
+    from OCP.BRepTools import BRepTools
+    from OCP.Geom import Geom_TrimmedCurve
+    from OCP.Geom2d import Geom2d_TrimmedCurve
+    from OCP.Geom2dConvert import Geom2dConvert
+    from OCP.GeomAbs import GeomAbs_Circle
+    from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
+    from OCP.GeomConvert import GeomConvert
+    from OCP.gp import gp_Pnt, gp_Vec
+    from OCP.GProp import GProp_GProps
+    from OCP.ShapeBuild import ShapeBuild_ReShape
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_FORWARD, TopAbs_VERTEX, TopAbs_WIRE
+    from OCP.TopExp import TopExp, TopExp_Explorer
+    from OCP.TopoDS import TopoDS, TopoDS_Shape
+    from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape, TopTools_IndexedMapOfShape
+
+    rec: dict = {"joined": 0, "runs": 0}
+    shape = TopoDS_Shape()
+    if not BRepTools.Read_s(shape, str(src), BRep_Builder()):
+        rec["why"] = "not read"
+        return rec
+    emap, fmap, vmap = TopTools_IndexedMapOfShape(), TopTools_IndexedMapOfShape(), TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_EDGE, emap)
+    TopExp.MapShapes_s(shape, TopAbs_FACE, fmap)
+    TopExp.MapShapes_s(shape, TopAbs_VERTEX, vmap)
+    e2f = TopTools_IndexedDataMapOfShapeListOfShape()
+    v2e = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, e2f)
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_VERTEX, TopAbs_EDGE, v2e)
+    n_e = emap.Extent()
+    rec["edges"] = [n_e, n_e]
+
+    def faces_of(e) -> frozenset:
+        return frozenset(fmap.FindIndex(f) for f in _items(e2f.FindFromKey(e)))
+
+    # (edges on a hole's rim: any edge of a face's inner loop)
+    rim: set[int] = set()
+    for i in range(1, fmap.Extent() + 1):
+        face = TopoDS.Face_s(fmap.FindKey(i))
+        outer = BRepTools.OuterWire_s(face)
+        ex = TopExp_Explorer(face, TopAbs_WIRE)
+        while ex.More():
+            w = ex.Current()
+            if not w.IsSame(outer):
+                ee = TopExp_Explorer(w, TopAbs_EDGE)
+                while ee.More():
+                    rim.add(emap.FindIndex(ee.Current()))
+                    ee.Next()
+            ex.Next()
+
+    def circle(ei: int) -> bool:
+        return BRepAdaptor_Curve(TopoDS.Edge_s(emap.FindKey(ei))).GetType() == GeomAbs_Circle
+
+    def ends(ei: int) -> tuple[int, int]:
+        e = TopoDS.Edge_s(emap.FindKey(ei))
+        return vmap.FindIndex(TopExp.FirstVertex_s(e)), vmap.FindIndex(TopExp.LastVertex_s(e))
+
+    def tangent_away(ei: int, vi: int):
+        e = TopoDS.Edge_s(emap.FindKey(ei))
+        v = TopoDS.Vertex_s(vmap.FindKey(vi))
+        c = BRepAdaptor_Curve(e)
+        u = BRep_Tool.Parameter_s(v, e)
+        p, d = gp_Pnt(), gp_Vec()
+        c.D1(u, p, d)
+        if d.Magnitude() < 1e-12:
+            return None
+        d.Normalize()
+        first = ends(ei)[0] == vi
+        return d if first else d.Reversed()
+
+    # each point that may be dropped: (its two edges, its turn)
+    ok: dict[int, tuple[int, int, float]] = {}
+    for vi in range(1, vmap.Extent() + 1):
+        es = sorted({emap.FindIndex(e) for e in _items(v2e.FindFromKey(vmap.FindKey(vi)))})
+        if len(es) != 2 or (es[0] in rim and es[1] in rim and circle(es[0]) and circle(es[1])):
+            continue
+        a, b = es
+        if vi in ends(a) and ends(a)[0] == ends(a)[1] or ends(b)[0] == ends(b)[1]:
+            continue                            # (a closed edge)
+        ea, eb = emap.FindKey(a), emap.FindKey(b)
+        if faces_of(ea) != faces_of(eb) or not faces_of(ea):
+            continue
+        ta, tb = tangent_away(a, vi), tangent_away(b, vi)
+        if ta is None or tb is None:
+            continue
+        turn = math.degrees(math.acos(max(-1.0, min(1.0, -ta.Dot(tb)))))
+        if turn < JOIN_TURN:
+            ok[vi] = (a, b, turn)
+
+    def runs_of(points: dict) -> list[list[int]]:
+        parent: dict = {}
+
+        def root(x):
+            parent.setdefault(x, x)
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        for a, b, _t in points.values():
+            parent[root(a)] = root(b)
+        groups: dict[int, list[int]] = {}
+        for a, b, _t in points.values():
+            for x in (a, b):
+                groups.setdefault(root(x), [])
+                if x not in groups[root(x)]:
+                    groups[root(x)].append(x)
+        return list(groups.values())
+
+    # (a run that closes on itself keeps its two sharpest points)
+    for _round in range(3):
+        closed = False
+        for g in runs_of(ok):
+            inner = [vi for vi, (a, b, _t) in ok.items() if a in g]
+            vs = {v for ei in g for v in ends(ei)}
+            if len(inner) >= len(vs):
+                closed = True
+                for vi in sorted(inner, key=lambda v: -ok[v][2])[:2]:
+                    del ok[vi]
+        if not closed:
+            break
+    runs = [g for g in runs_of(ok) if len(g) >= 2]
+    if not runs:
+        rec["why"] = "no smooth points"
+        return rec
+    def _joined_edge(order: list, v_start: int, v_end: int, tol: float):
+        """One edge for a run: its 3D curves joined end to end, and on each of its faces its curves there joined the
+        same way (each piece shifted on, never scaled: the joined curve and its curves on the faces keep one
+        parameter - the pieces' own, run on)."""
+        faces = [TopoDS.Face_s(f) for f in _items(e2f.FindFromKey(emap.FindKey(order[0][0])))]
+        p3: list = []
+        p2: list[list] = [[] for _f in faces]
+        for ei, fwd in order:
+            e = TopoDS.Edge_s(emap.FindKey(ei))
+            c = BRepAdaptor_Curve(e)
+            f_, l_ = c.FirstParameter(), c.LastParameter()
+            p3.append((GeomConvert.CurveToBSplineCurve_s(Geom_TrimmedCurve(BRep_Tool.Curve_s(e, 0.0, 0.0), f_, l_)), fwd))
+            for k, face in enumerate(faces):
+                c2 = BRep_Tool.CurveOnSurface_s(e, face, 0.0, 0.0)
+                if c2 is None:
+                    raise ValueError("a piece has no curve on its face")
+                p2[k].append((Geom2dConvert.CurveToBSplineCurve_s(Geom2d_TrimmedCurve(c2, f_, l_)), fwd))
+        c3 = _concat(p3, 3, tol)
+        # (how far the joined curve is from the pieces, mm: each piece sampled)
+        dev = 0.0
+        for ei, _fwd in order:
+            c = BRepAdaptor_Curve(TopoDS.Edge_s(emap.FindKey(ei)))
+            for k in range(11):
+                q = c.Value(c.FirstParameter() + (c.LastParameter() - c.FirstParameter()) * k / 10.0)
+                pr = GeomAPI_ProjectPointOnCurve(q, c3)
+                dev = max(dev, pr.LowerDistance() if pr.NbPoints() else math.inf)
+        if dev > JOIN_GAP:
+            raise ValueError(f"the joined curve leaves the pieces by {dev:.3f} mm")
+        devs.append(dev)
+        v0, v1 = TopoDS.Vertex_s(vmap.FindKey(v_start)), TopoDS.Vertex_s(vmap.FindKey(v_end))
+        mk = BRepBuilderAPI_MakeEdge(c3, v0, v1, c3.FirstParameter(), c3.LastParameter())
+        if not mk.IsDone():
+            raise ValueError("edge not made")
+        new = mk.Edge()
+        bb = BRep_Builder()
+        for face, pcs in zip(faces, p2, strict=True):
+            srf = BRep_Tool.Surface_s(face)
+            c2 = _concat(pcs, 2, None, lambda a, b, srf=srf: srf.Value(a[0], a[1]).Distance(srf.Value(b[0], b[1])))
+            bb.UpdateEdge(new, c2, face, tol)
+        bb.SameRange(new, True)
+        bb.SameParameter(new, False)
+        BRepLib.SameParameter_s(new, tol)
+        if BRep_Tool.Tolerance_s(new) > JOIN_GAP:
+            raise ValueError("the curves on a face do not follow the edge")
+        return new
+
+    devs: list[float] = []
+    made = []
+    for g in runs:
+        gset = set(g)
+        # (walk the run from an end: an end point is one not dropped)
+        deg: dict[int, int] = {}
+        for ei in g:
+            for v in ends(ei):
+                deg[v] = deg.get(v, 0) + 1
+        start_v = next((v for v, k in deg.items() if k == 1), None)
+        if start_v is None:
+            continue
+        order, v, left = [], start_v, set(gset)
+        while left:
+            nxt = next((ei for ei in left if v in ends(ei)), None)
+            if nxt is None:
+                break
+            fwd = ends(nxt)[0] == v
+            order.append((nxt, fwd))
+            left.discard(nxt)
+            v = ends(nxt)[1] if fwd else ends(nxt)[0]
+        if left:
+            continue
+        # (the pieces meet within their points' own tolerance - a sewn model's - and never more than JOIN_GAP)
+        tol = JOIN_TOL
+        for ei, _f in order:
+            tol = max(tol, 2.0 * BRep_Tool.Tolerance_s(TopoDS.Edge_s(emap.FindKey(ei))))
+            for vv in ends(ei):
+                tol = max(tol, 2.0 * BRep_Tool.Tolerance_s(TopoDS.Vertex_s(vmap.FindKey(vv))))
+        tol = min(tol, JOIN_GAP)
+        # (cut where two pieces' ends are further apart than that: each part a run of its own)
+        verts = [start_v]
+        for ei, fwd in order:
+            verts.append(ends(ei)[1] if fwd else ends(ei)[0])
+
+        def end_pt(ei: int, at_end: bool):
+            c = BRepAdaptor_Curve(TopoDS.Edge_s(emap.FindKey(ei)))
+            return c.Value(c.LastParameter() if at_end else c.FirstParameter())
+
+        parts, cur = [], [0]
+        for k in range(1, len(order)):
+            (ea, fa), (eb, fb) = order[k - 1], order[k]
+            if end_pt(ea, fa).Distance(end_pt(eb, not fb)) > tol:
+                parts.append(cur)
+                cur = []
+            cur.append(k)
+        parts.append(cur)
+        for part in parts:
+            if len(part) < 2:
+                continue
+            sub = [order[k] for k in part]
+            try:
+                new = _joined_edge(sub, verts[part[0]], verts[part[-1] + 1], tol)
+            except Exception as exc:  # noqa: BLE001 - this run is left as it was
+                rec.setdefault("runs_left", []).append(str(exc)[:60])
+                continue
+            made.append((new, sub))
+    if not made:
+        rec["why"] = "no run joined"
+        return rec
+
+    def props(f) -> tuple[float, np.ndarray]:
+        p = GProp_GProps()
+        BRepGProp.SurfaceProperties_s(f, p, 1e-7)
+        c = p.CentreOfMass()
+        return float(p.Mass()), np.array([c.X(), c.Y(), c.Z()])
+
+    def faces_of_shape(sh) -> list:
+        fm = TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(sh, TopAbs_FACE, fm)
+        return [fm.FindKey(i) for i in range(1, fm.Extent() + 1)]
+
+    base = [props(f) for f in faces_of_shape(shape)]
+    A0 = np.array([a for a, _c in base])
+    C0 = np.array([c for _a, c in base])
+
+    def changed(sh, touched: list) -> float | None:
+        """The worst change of a touched face's area (and of its centre, over its size), each matched to the model's
+        face by its centre (None: a face lost)."""
+        if len(faces_of_shape(sh)) != len(base):
+            return None
+        worst = 0.0
+        for f in touched:
+            a, c = props(f)
+            i = int(np.argmin(np.linalg.norm(C0 - c, axis=1)))
+            worst = max(worst, abs(a - A0[i]) / max(abs(A0[i]), 1e-12),
+                        float(np.linalg.norm(C0[i] - c)) / max(math.sqrt(abs(A0[i])), 1e-12))
+        return worst
+
+    def apply(chosen: list):
+        """The model with the chosen runs joined, the joined edges' curves on their faces made; and the worst change
+        of a face's area (faces in place order), or None when a face went missing or an edge is not in it."""
+        reshape = ShapeBuild_ReShape()
+        for new, order in chosen:
+            first, fwd0 = order[0]
+            # (the edge as it runs itself - forward - stands for every use of it, either way round)
+            reshape.Replace(emap.FindKey(first).Oriented(TopAbs_FORWARD), new if fwd0 else new.Reversed())
+            for ei, _f in order[1:]:
+                reshape.Remove(emap.FindKey(ei).Oriented(TopAbs_FORWARD))
+        result = reshape.Apply(shape)
+        e2f2 = TopTools_IndexedDataMapOfShapeListOfShape()
+        TopExp.MapShapesAndAncestors_s(result, TopAbs_EDGE, TopAbs_FACE, e2f2)
+        touched = []
+        for new, _o in chosen:
+            if not e2f2.Contains(new):
+                return result, None
+            touched += _items(e2f2.FindFromKey(new))
+        # (each face it touched still a valid face)
+        if not all(BRepCheck_Analyzer(f).IsValid() for f in touched):
+            return result, None
+        return result, changed(result, touched)
+
+    # (each run tried alone first: one whose faces change is left as it was)
+    good = []
+    for run in made:
+        try:
+            _r, worst = apply([run])
+        except Exception:  # noqa: BLE001
+            worst = None
+        if worst is not None and worst <= JOIN_AREA_TOL:
+            good.append(run)
+        else:
+            rec["runs_kept_cut"] = rec.get("runs_kept_cut", 0) + 1
+            rec.setdefault("cut_worst", []).append(None if worst is None else float(f"{worst:.3g}"))
+    if not good:
+        rec["why"] = "no run joined without changing a face"
+        return rec
+    result, worst = apply(good)
+    rec["area_change"] = worst
+    if worst is None or worst > JOIN_AREA_TOL:
+        return {"joined": 0, "runs": 0, "why": f"the faces changed ({worst})"}
+    rec["valid"] = bool(BRepCheck_Analyzer(result).IsValid())
+    emap2 = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(result, TopAbs_EDGE, emap2)
+    BRepTools.Write_s(result, str(out))
+    rec.update(joined=sum(len(o) - 1 for _e, o in good), runs=len(good), edges=[n_e, emap2.Extent()])
+    rec["gap_mm"] = float(f"{max(devs, default=0.0):.4f}")
+    return rec
