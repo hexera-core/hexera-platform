@@ -3,19 +3,11 @@ import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
 import { SIGN_IN_GATE } from "@/app/_components/sign-in-gate";
+import type { Key } from "@/app/_components/api-key-table";
 import { ApiKeysPanel } from "@/app/_components/api-keys-panel";
 import { DashboardNotice } from "@/app/_components/dashboard-notice";
 import { ownerIdFromSession } from "@/lib/auth/session";
 import { consoleFetch } from "@/lib/hexera-api/console-fetch";
-
-type Key = {
-  id: string;
-  name: string;
-  key_prefix: string;
-  created_at: string | null;
-  last_used_at: string | null;
-  revoked_at: string | null;
-};
 
 type KeyPage = { items: Key[]; next_cursor: string | null };
 
@@ -41,19 +33,8 @@ export default async function ApiKeysPage({
     <div className="page">
       <div className="page__head">
         <div>
-          <p className="page__eyebrow">Automation access</p>
           <h1 className="page__title">API keys</h1>
-          <p className="page__intro">
-            Mint and revoke script credentials for submitting mesh runs outside the console.
-          </p>
-        </div>
-      </div>
-
-      <div className="summary-grid summary-grid--compact">
-        <div className="metric-card">
-          <p className="label">Secret</p>
-          <b>Shown once</b>
-          <span>A lost key is replaced, never looked up.</span>
+          <p className="page__intro">A key lets your own scripts start mesh runs without the console.</p>
         </div>
       </div>
 
@@ -68,8 +49,7 @@ export default async function ApiKeysPage({
         <section className="panel">
           <div className="panel__head">
             <div>
-              <p className="label">Key registry</p>
-              <p className="page__sub">Active and revoked credentials for this organisation.</p>
+              <p className="label">Your keys</p>
             </div>
           </div>
           <div className="panel__body">

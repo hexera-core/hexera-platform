@@ -13,11 +13,13 @@ test("the runs list keeps the pitch and leaves the money to billing", () => {
   assert.doesNotMatch(source, /metric-card/);
 });
 
-test("API key summary omits the self-evident account scope card", () => {
+test("API keys: plain headings and no card for a rule the Create button's line already says", () => {
   const source = dashboardSource("settings/api-keys/page.tsx");
 
-  assert.match(source, /className="summary-grid summary-grid--compact"/);
+  assert.doesNotMatch(source, /summary-grid|metric-card/);
   assert.doesNotMatch(source, /<p className="label">Scope<\/p>/);
+  assert.doesNotMatch(source, /Automation access|Key registry|Mint/);
+  assert.match(source, /<p className="label">Your keys<\/p>/);
 });
 
 test("billing summary omits payment-provider implementation detail", () => {
