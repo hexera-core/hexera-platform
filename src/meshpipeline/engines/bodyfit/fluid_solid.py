@@ -67,6 +67,8 @@ PROBLEM_KIND = {"too_few_ports": "one_opening", "no_fluid": "leak", "leak": "lea
 JOB_FILE = "bodyfit_fluid_job.json"
 RECORD_FILE = "bodyfit_fluid.json"
 BREP_FILE = "bodyfit_fluid.brep"
+#: INT-tmp27: the solid built whose volume disagreed with the staged wall's, kept for the inside wrap to arbitrate
+HELD_BREP = "bodyfit_fluid_held.brep"
 #: INS-53: each separate space of a fluid of several, as its own solid (k from 1)
 SPACE_BREP = "bodyfit_fluid_s{k}.brep"
 #: the staged boundary's volume against the solid's: outside this band the two are not the same space
@@ -602,11 +604,13 @@ def _build(job: dict, out: Path, rec: dict) -> None:
         kept, left = fed_spaces(held, role_of)
         if kept:
             want_all = _volume_of([vols[idx[j]] for g in groups for j in g])
-            told = []
+            told: list[dict] = []
+            gone: set[str] = set()
             for k in left:
                 ns = sorted(n for n in held[k] if n in role_of)
                 at = _centre_mm([vols[idx[j]] for j in groups[k]])
                 told.append({"openings": ns, "at_mm": at, "words": space_left_words(ns, at), "rule": RULE_SPACES})
+                gone.update(ns)
             rec["spaces_left_out"] = told
             rec["notes"] += [t["words"] for t in told]
             groups_kept = [[idx[j] for j in groups[k]] for k in kept]
@@ -614,7 +618,6 @@ def _build(job: dict, out: Path, rec: dict) -> None:
             groups = [[idx.index(i) for i in g] for g in groups_kept]
             held = [{n for j in g for n in chosen[idx[j]] if n in role_of} for g in groups]
             spaces = len(groups) > 1
-            gone = {n for t in told for n in t["openings"]}
             port_faces = {n: fs for n, fs in port_faces.items() if n not in gone}
             ports = [p for p in ports if p["name"] not in gone]
             first_in = next((p["name"] for p in ports if p["role"] == "inlet"), None)
@@ -651,10 +654,11 @@ def _build(job: dict, out: Path, rec: dict) -> None:
     rec["volume_m3"] = vol
     want = job.get("staged_volume_m3")
     rec["staged_volume_m3"] = want
-    if not volume_agrees(vol if want_all is None else want_all, want):
-        raise _Stop("volume_off", got=vol * 1e6, want=float(want or 0.0) * 1e6)
+    agrees = volume_agrees(vol if want_all is None else want_all, want)
     out.mkdir(parents=True, exist_ok=True)
-    BRepTools.Write_s(comp, str(out / BREP_FILE))
+    # INT-tmp27: a solid whose volume disagrees with the staged wall's is kept aside (HELD_BREP), every record field
+    # written, for the inside wrap to arbitrate - the staged wall may be the one in the wrong
+    BRepTools.Write_s(comp, str(out / (BREP_FILE if agrees else HELD_BREP)))
     rec["fluid_volumes"] = len(idx)
     if spaces:
         rec["spaces"] = _write_spaces(out, [[vols[idx[j]] for j in g] for g in groups], held, ports, point_of)
@@ -666,6 +670,9 @@ def _build(job: dict, out: Path, rec: dict) -> None:
                                  and any(_share_any(vols[i], images[k]) for i in idx))
     rec["fluid_faces"] = sum(len(_explore(vols[i], "face")) for i in idx)
     rec["bbox_m"] = [*lo.tolist(), *hi.tolist()]
+    if not agrees:
+        rec["held_brep"] = HELD_BREP
+        raise _Stop("volume_off", got=vol * 1e6, want=float(want or 0.0) * 1e6)
 
 
 #: INT-tmp16: a fluid of separate spaces where not every space is fed meshes the spaces that hold an inlet AND an

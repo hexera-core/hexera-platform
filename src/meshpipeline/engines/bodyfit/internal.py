@@ -47,6 +47,67 @@ RULE_ASIDE_RECORD = "INT-tmp7"
 RULE_TRIANGLE_FALLBACK = "INT-tmp15"
 #: INT-tmp16: spaces with no inlet and outlet of their own are told and left out, the fed ones meshed
 RULE_SPACES_LEFT = "INT-tmp16"
+#: INT-tmp27: THE INSIDE WRAP ARBITRATES a CAD fluid whose volume disagreed with the staged wall's: the CAD kernel's
+#: solid (kept aside, fluid_solid.HELD_BREP) is meshed when the wrap's fluid is within KERNEL_WRAP_AGREE of it - two
+#: builds from the part agree, the staged wall was the one in the wrong - or when the wrap built nothing
+RULE_HELD_FLUID = "INT-tmp27"
+KERNEL_WRAP_AGREE = (0.8, 1.25)
+HELD_DIR = "_held_staging"
+#: the files the staging writes (and the inside wrap writes over), kept while the wrap arbitrates
+_STAGING_FILES = (STAGING_FACT, FLUID_BOUNDARY, "port_openings.json")
+
+
+def hold_staging(ws: Path) -> Path:
+    """INT-tmp27: the shared staging's files copied aside before the inside wrap writes over them."""
+    import shutil
+    d = Path(ws) / HELD_DIR
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir(parents=True)
+    for name in _STAGING_FILES:
+        if (Path(ws) / name).is_file():
+            shutil.copy2(Path(ws) / name, d / name)
+    if (Path(ws) / STAGED_DIR).is_dir():
+        shutil.copytree(Path(ws) / STAGED_DIR, d / STAGED_DIR)
+    return d
+
+
+def kernel_and_wrap_agree(kernel_m3, wrap_m3) -> bool:
+    """INT-tmp27: the CAD kernel's fluid and the inside wrap's are the same space (volumes within KERNEL_WRAP_AGREE)."""
+    try:
+        k, w = float(kernel_m3 or 0.0), float(wrap_m3 or 0.0)
+    except (TypeError, ValueError):
+        return False
+    return k > 0.0 and w > 0.0 and KERNEL_WRAP_AGREE[0] <= k / w <= KERNEL_WRAP_AGREE[1]
+
+
+def take_held(ws: Path, held: Path, kernel: dict, wrap_m3: float | None) -> tuple[dict, dict]:
+    """INT-tmp27: the staging put back as it was and the CAD kernel's held solid made the fluid (its record written
+    ok, with what it was weighed against). (staging record, fluid record)."""
+    import shutil
+
+    from meshpipeline.engines.bodyfit import fluid_solid as FS
+    ws = Path(ws)
+    for name in _STAGING_FILES:
+        if (held / name).is_file():
+            shutil.copy2(held / name, ws / name)
+    if (held / STAGED_DIR).is_dir():
+        shutil.rmtree(ws / STAGED_DIR, ignore_errors=True)
+        shutil.copytree(held / STAGED_DIR, ws / STAGED_DIR)
+    shutil.rmtree(held, ignore_errors=True)
+    (ws / "passage_wall.stl").unlink(missing_ok=True)          # the wrap's, read only for a wrapped wall
+    rep = ws / "inside_wrap_report.json"
+    if rep.exists():
+        rep.replace(ws / "inside_wrap_report_arbiter.json")    # kept as the record of the weighing
+    (ws / FS.HELD_BREP).replace(ws / FS.BREP_FILE)
+    fl = {k: v for k, v in kernel.items() if k not in ("code", "words", "rule_aside", "problem", "held_brep")}
+    fl.update(ok=True, rule_held=RULE_HELD_FLUID, wrap_volume_m3=wrap_m3,
+              notes=[*(kernel.get("notes") or []),
+                     f"the staged wall's volume ({float(kernel.get('staged_volume_m3') or 0.0) * 1e6:.3g} cm3) disagreed; "
+                     + (f"the inside wrap's ({float(wrap_m3) * 1e6:.3g} cm3) agrees with the CAD's own fluid "
+                        f"({float(kernel.get('volume_m3') or 0.0) * 1e6:.3g} cm3), which is meshed"
+                        if wrap_m3 else "the inside wrap built nothing, so the CAD's own fluid is meshed")])
+    (ws / FS.RECORD_FILE).write_text(json.dumps(fl, indent=1, default=float))
+    return json.loads((ws / STAGING_FACT).read_text()), fl
 #: INT-tmp21: THE STAGING'S CLOCK. The CAD kernel's try is capped at FLUID_GUARD_FOLLOWED_S when another way follows
 #: its failure (the triangle wall, the inside wrap) and at FLUID_BUDGET_SHARE of the job's time left; the staging (the
 #: inside wrap included) is planned to end by STAGING_BUDGET_SHARE of it, so the mesh keeps the rest
@@ -950,7 +1011,14 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         rec = await asyncio.to_thread(leave_out_openings, ws, state, rec, told)
         if fluid.get("interior_point"):
             rec = {**rec, "interior_point": fluid["interior_point"]}
-    if not fluid.get("ok") and not tri_file:
+    held: Path | None = None
+    kernel: dict = {}
+    if not fluid.get("ok") and str(fluid.get("code")) == "volume_off" and fluid.get("held_brep") \
+            and (ws / FS.HELD_BREP).exists() and not fluid.get("spaces_left_out"):
+        # INT-tmp27: the CAD kernel built a sound fluid the staged wall disagrees with - the staged wall is the one in
+        # doubt, so it is not meshed (INT-tmp15 skipped); the inside wrap arbitrates
+        held, kernel = await asyncio.to_thread(hold_staging, ws), dict(fluid)
+    if not fluid.get("ok") and not tri_file and held is None:
         # INT-tmp15: BEFORE THE WRAP, the staged wall the INT-tmp1 way - the staging closed the fluid where the CAD
         # kernel could not build it from the faces (a rim no CAD lid spans, which the staging capped)
         why_k = str((fluid.get("problem") or {}).get("words") or "").strip().rstrip(".") or \
@@ -991,17 +1059,30 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 return await aside("inside_wrap_refused", f"Hex core stepped aside: {exc} The standard mesher tries "
                                    "the part as it was staged.", {"problem": fluid.get("problem")})
             got = None
-        if got is None:
+        if got is None and held is not None:
+            # INT-tmp27: no wrap to weigh it against - the CAD kernel's sound fluid is meshed rather than nothing
+            rec, fluid = await asyncio.to_thread(take_held, ws, held, kernel, None)
+        elif got is None:
             # INS-53: the problem the stage shows (where it leaks, which inlet does not reach which outlet, which
             # opening could not be capped, which bodies overlap) goes with the step-aside sentence
             return await aside(str(fluid.get("code") or "occ_failed"), words,
                                {k: fluid.get(k) for k in ("faces", "volumes", "seconds", "notes", "problem")})
-        rec = got
-        fluid = _wrapped_fluid(ws)
-        from meshpipeline.cad.alpha_wrap.inside_stage import read_report
-        for said in ((read_report(ws) or {}).get("left_out") or {}).values():
-            # INT-tmp19: an opening the wrap could not get into, left as wall; the rest is meshed
-            await _tell(publish, str(said)[:1].upper() + str(said)[1:] + ".", "bodyfit:opening-left-as-wall")
+        else:
+            rec = got
+            fluid = _wrapped_fluid(ws)
+            if held is not None and kernel_and_wrap_agree(kernel.get("volume_m3"), fluid.get("volume_m3")):
+                # INT-tmp27: the wrap and the CAD kernel built the same space: the kernel's solid (the CAD's own faces)
+                rec, fluid = await asyncio.to_thread(take_held, ws, held, kernel, fluid.get("volume_m3"))
+                logger.info("bodyfit internal (%s): the CAD's own fluid is meshed - job_id=%s: %s", RULE_HELD_FLUID,
+                            job_id, fluid["notes"][-1])
+            else:
+                from meshpipeline.cad.alpha_wrap.inside_stage import read_report
+                for said in ((read_report(ws) or {}).get("left_out") or {}).values():
+                    # INT-tmp19: an opening the wrap could not get into, left as wall; the rest is meshed
+                    await _tell(publish, str(said)[:1].upper() + str(said)[1:] + ".", "bodyfit:opening-left-as-wall")
+    if held is not None and held.exists():
+        import shutil
+        shutil.rmtree(held, ignore_errors=True)
     rec, fluid, refused = await passages_of(rec, fluid)
     if refused:
         # the shared staging's own stop (an opening into nothing a mesh can fill), as every internal engine says it

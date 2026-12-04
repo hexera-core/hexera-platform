@@ -75,6 +75,17 @@ def test_straight_pipe_is_one_fluid_with_both_caps_on_the_part_loops(tmp_path):
     assert (tmp_path / FS.BREP_FILE).exists()
 
 
+def test_a_fluid_the_staged_wall_disagrees_with_is_kept_aside_whole_for_the_wrap_to_weigh(tmp_path):
+    # INT-tmp27: the staged wall's volume 40x the pipe's bore (it bounded something else): the solid is refused as
+    # before, but written aside with every record field, so the inside wrap can arbitrate
+    cad = _write(_tube(), tmp_path)
+    ports = [_port("inlet", "inlet", (0, 0, 0), (0, 0, -1)), _port("outlet", "outlet", (0, 0, L), (0, 0, 1))]
+    rec = FS.build(_job(cad, ports, volume=40 * math.pi * R_IN ** 2 * L, interior=(0, 0, L / 2)), tmp_path)
+    assert not rec["ok"] and rec["code"] == "volume_off" and rec["held_brep"] == FS.HELD_BREP
+    assert (tmp_path / FS.HELD_BREP).exists() and not (tmp_path / FS.BREP_FILE).exists()
+    assert {c["name"] for c in rec["caps"]} == {"inlet", "outlet"} and rec["fluid_volumes"] == 1
+
+
 def test_tee_has_three_openings_on_one_fluid(tmp_path):
     outer = _fuse(_cyl(R_OUT, L, (-L / 2, 0, 0), (1, 0, 0)), _cyl(R_OUT, L / 2, (0, 0, 0), (0, 1, 0)))
     inner = _fuse(_cyl(R_IN, L, (-L / 2, 0, 0), (1, 0, 0)), _cyl(R_IN, L / 2, (0, 0, 0), (0, 1, 0)))
