@@ -609,9 +609,12 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     if meshing is not None:
         await meshing("bodyfit", 0, None, op_id="meshing:bodyfit:1")
     engine = get_engine("bodyfit")
-    result = await asyncio.to_thread(
-        run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
-        engine="bodyfit", job_id=job_id)
+    from meshpipeline.contracts import mesh_progress
+    # ITS STEPS, LIVE (contracts/mesh_progress.relayed): the wall, the layers, the fill, as the mesher notes them
+    with mesh_progress.relayed(publish, ws, 1, of=int(plan.get("estimated_cells") or 0) or None, unit="cells"):
+        result = await asyncio.to_thread(
+            run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
+            engine="bodyfit", job_id=job_id)
     await run.fence("accept native mesh output")
     ok = result.get("rc") == 0
     surf = (result.get("bodyfit") or {}).get("surface") or {}
@@ -635,9 +638,11 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             note_native_payload(ws, [m for m in PAYLOAD if (ws / m).exists()])
             await _tell(publish, "The fluid's own faces could not be meshed, so the hex core meshes the wall built by "
                                  "wrapping your part's inside instead.", "bodyfit:inside-wrap")
-            result = await asyncio.to_thread(
-                run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
-                engine="bodyfit", job_id=job_id)
+            with mesh_progress.relayed(publish, ws, 2, of=int(plan2.get("estimated_cells") or 0) or None,
+                                       unit="cells"):
+                result = await asyncio.to_thread(
+                    run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
+                    engine="bodyfit", job_id=job_id)
             await run.fence("accept native mesh output")
             ok = result.get("rc") == 0
             logger.info("bodyfit internal: the inside wrap's wall (after the CAD faces failed): %s",

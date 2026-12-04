@@ -349,9 +349,12 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     if meshing is not None:
         await meshing("bodyfit", 0, None, op_id="meshing:bodyfit:1")
     engine = get_engine("bodyfit")
-    result = await asyncio.to_thread(
-        run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
-        engine="bodyfit", job_id=job_id)
+    from meshpipeline.contracts import mesh_progress
+    # ITS STEPS, LIVE: the wall, the cubes, the layers, the checks, as the mesher notes them
+    with mesh_progress.relayed(publish, ws, 1, of=int(plan.get("estimated_cells") or 0) or None, unit="cells"):
+        result = await asyncio.to_thread(
+            run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
+            engine="bodyfit", job_id=job_id)
     await run.fence("accept native mesh output")
     rec = result.get("bodyfit") or {}
     wrap: dict = rec["wrap"] if isinstance(rec.get("wrap"), dict) else {}

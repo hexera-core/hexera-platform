@@ -624,7 +624,8 @@ async def node_executor(state: PipelineState) -> dict:
             if _cells > 0 and _meshed is not None:
                 from meshpipeline.contracts.event_stream import EventStreamError as _ESE
                 try:
-                    await _meshed(_cells, op_id=f"meshed:{_manifest_stamp(workspace)}")
+                    # in the route's own word for one: a shell mesh is "1,344 shell elements", never cells
+                    await _meshed(_cells, op_id=f"meshed:{_manifest_stamp(workspace)}", unit=_N.count_noun(_q))
                 except _ESE:
                     raise
                 except Exception:  # noqa: BLE001 - a count not said, never a run failed

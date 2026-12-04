@@ -227,6 +227,12 @@ def _poll_gcs_json(bucket, key: str, deadline_s: float, progress_key: str | None
         mesh_progress.report({"key": "starting", "label": "getting the mesher ready"})
     while True:
         if blob.exists():
+            if progress_key:
+                # THE LAST BEACON FIRST: the steps the mesher noted since the last look (a 23-second shell run noted
+                # three between two looks, dev-areen job 735f7acb, and only the first was ever said) are said, and on
+                # the stream, before the mesh is said built
+                _relay_progress(bucket, progress_key, seen)
+                mesh_progress.settle()
             return json.loads(blob.download_as_bytes())
         if progress_key and _relay_progress(bucket, progress_key, seen):
             heard_at = time.time()

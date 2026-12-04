@@ -1031,6 +1031,13 @@ export const Stage = {
       const d=row.key==='repair'?{none:''}:rowDef(row.key),none=row.worked&&d.quiet?d.quiet:d.none;
       if(none)html=`<p class="rr-line none">${esc(none)}</p>`;}
     row.saidEl.innerHTML=html;},
+  /* A LINE FOLDED UNDER THE ROW, said once: never one the row already shows in view, nor the row's own name
+     ("Designing the mesh" under "Designing the mesh"), nor the builder's closing "Mesh built" under a row that says
+     what was built in view (dev-areen job 735f7acb: every line of the build row came twice once it was opened) */
+  _fold(row,text,cls=''){const t=String(text||'').trim();if(!t)return;
+    const title=row.key==='repair'?'':rowDef(row.key).title;
+    if(t===title||[...row.lines.values()].includes(t)||(row.key==='build'&&/^Mesh built\b/.test(t)))return;
+    this._step(row,`<div class="e-info${cls}">${esc(t)}</div>`);},
   // a step under the row, folded away: the row's name opens them
   _step(row,html){this.bump(row);const r=document.createElement('div');r.className='row';r.innerHTML=html;
     row.body.appendChild(r);this.scroll(row);return r;},
@@ -1088,8 +1095,9 @@ export const Stage = {
       this._line(row,row.key==='build'?'say':'say:'+t,t);
       if(agent==='reviewer')row.reviewSaid=true;}
     else if(!/^Still /.test(t)&&row.lastStep!==t){row.lastStep=t;
-      this._step(row,`<div class="e-info">${esc(t)}</div>`);
-      if(row.key==='build')this._buildStep(row,t);}
+      // the build row lists the mesher's steps in view (_buildStep): folded as well, each would show twice
+      if(row.key==='build')this._buildStep(row,t);
+      else this._fold(row,t);}
     Run.narrate(ev,this.now());this.drawLive();},
   /* WHAT THE MESHER IS DOING, AS STEPS (owner, 2026-12-01: "Creating the mesh" said only "Meshing on the cloud
      mesher…" for the whole build): each new step the mesher reports (contracts/narration's words) is a line under the
@@ -1122,9 +1130,12 @@ export const Stage = {
   plan(agent,summary){const row=this.node(agent);
     if(summary)this._line(row,'plan','Plan: '+summary);
     Run.plan(summary,this.now());this.drawLive();},
-  endMesh(cells){this.ensureProc();
+  endMesh(cells,unit){this.ensureProc();
     const n=Number(cells);
-    const words=Number.isFinite(n)&&n>0?`${countWords(n)} ${this._unit||'cells'}`:'';
+    // the count in the route's own word for one (a shell mesh: "shell elements"); a step's count ("0 of 5 faces")
+    // never names what the mesh is made of
+    const noun=unit||(/^(cells|elements)$/.test(this._unit||'')?this._unit:'cells');
+    const words=Number.isFinite(n)&&n>0?`${countWords(n)} ${noun}`:'';
     this._endBuildSteps(this.rows.build);
     if(words)this._line(this.rows.build,'built',`Mesh built: ${words}.`);
     this.meshBar=null;
@@ -1206,7 +1217,7 @@ export const Stage = {
     if(agent==='engine_select'){Run.engine(t,this.now());this._line(n,'engine',engineWords(t));}
     else if(agent==='repair')this._line(n,'repair',t);
     else if(warn||tone==='error')this._line(n,'warn:'+t,t);
-    if(agent!=='repair'&&agent!=='engine_select')this._step(n,`<div class="e-info${warn?' warn':''}">${esc(text)}</div>`);
+    if(agent!=='repair'&&agent!=='engine_select')this._fold(n,t,warn?' warn':'');
     this.paint(n);this.drawLive();},
   // `action` arrives already in plain words - the tool roster is named on the backend,
   // beside the tools themselves. The UI does not know what a tool is called.

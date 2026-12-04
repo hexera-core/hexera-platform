@@ -80,7 +80,7 @@ const HANDLERS = {
   rationale:   (ev, r, st) => r.rationale(st, ev),
   meshing:     (ev, r, st) => { r.node(st); r.startMesh(ev.engine, ev.budget_s, ev.history); },
   // the count, as a number: the renderer says it in the engine's own word for one (cells, elements)
-  meshed:      (ev, r) => r.endMesh(ev.cells || 0),
+  meshed:      (ev, r) => r.endMesh(ev.cells || 0, ev.unit || ""),
   // the mesh the run will build, and what the running mesher says it is doing
   plan:        (ev, r, st) => r.plan(st, ev.summary || ""),
   mesh_stage:  (ev, r) => r.meshStage(ev.label || ""),

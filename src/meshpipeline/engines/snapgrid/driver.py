@@ -107,9 +107,14 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # the Cloud Run wall still working runs again, the same case, on a VM (RUN-5). It was 3,600 s.
     from meshpipeline.contracts.native_time import run_off_the_wall
     engine = get_engine("snapgrid")
-    result = await asyncio.to_thread(
-        run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
-        engine="snapgrid", job_id=job_id)
+    from meshpipeline.contracts import mesh_progress
+    from meshpipeline.engines.live_estimate import planned_live_count
+    # ITS STEPS, LIVE (contracts/mesh_progress.relayed), counted against the plan where it recorded one
+    _of, _unit = planned_live_count("snapgrid", ws)
+    with mesh_progress.relayed(publish, ws, step + 1, of=_of, unit=_unit):
+        result = await asyncio.to_thread(
+            run_off_the_wall, ws, lambda cap: engine.run_cartesian_mesh(ws, timeout=cap),
+            engine="snapgrid", job_id=job_id)
     # BEFORE the result is judged: a superseded generation must not accept it
     await run.fence("accept native mesh output")
     ok = result.get("rc") == 0
