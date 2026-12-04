@@ -283,8 +283,20 @@ def gmsh_fields(gmsh: Any, sizing: dict, scale: float, size_max: float, boxes: d
 # ---- measuring (OCP; in a child process of its own) --------------------------------------------------------------
 
 def _read_step(step: str) -> Any:
+    """The shape of a STEP file - or of a BREP (`.brep`, a repair state in millimetres): the repair's facet-crossing
+    predictors measure the walls of the state they mesh, which is a BREP (`mesh_child.predictor_sizing`)."""
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.STEPControl import STEPControl_Reader
+
+    if step.lower().endswith(".brep"):
+        from OCP.BRep import BRep_Builder
+        from OCP.BRepTools import BRepTools
+        from OCP.TopoDS import TopoDS_Shape
+
+        shape = TopoDS_Shape()
+        if not BRepTools.Read_s(shape, step, BRep_Builder()) or shape.IsNull():
+            raise ValueError("BREP unreadable")
+        return shape
 
     reader = STEPControl_Reader()
     if reader.ReadFile(step) != IFSelect_RetDone:
@@ -525,6 +537,15 @@ def _memo_dir() -> Path:
     return path
 
 
+#: the words an unmeasured plan carries when the measuring child ran out of time
+TIMED_OUT = "measure exceeded"
+
+
+def timed_out(plan: dict) -> bool:
+    """Did this plan's measurement run out of time (as opposed to measuring, or failing on the file itself)?"""
+    return str(plan.get("status") or "").startswith(f"unmeasured: {TIMED_OUT}")
+
+
 def plan_for(step: str, timeout_s: float = MEASURE_TIMEOUT_S) -> dict:
     """The sizing plan of `step`, measured once per file content in a child process (an OCCT crash or hang there is
     never the mesher's verdict) and memoised on disk under a lock, so a panel's members share one measurement."""
@@ -540,7 +561,11 @@ def plan_for(step: str, timeout_s: float = MEASURE_TIMEOUT_S) -> dict:
         fcntl.flock(held, fcntl.LOCK_EX)
         if memo.is_file():
             with contextlib.suppress(ValueError):
-                return json.loads(memo.read_text())
+                held_plan = json.loads(memo.read_text())
+                # a TIMEOUT says how busy the machine was, not what the file is: never reused (a memo written before
+                # this rule is measured again), so one overloaded run cannot leave a file unsized for every later one
+                if not timed_out(held_plan):
+                    return held_plan
         answer = memo.with_suffix(f".{os.getpid()}.answer")
         try:
             proc = subprocess.run([sys.executable, "-m", __name__, step, str(answer)], capture_output=True,
@@ -550,7 +575,7 @@ def plan_for(step: str, timeout_s: float = MEASURE_TIMEOUT_S) -> dict:
             else:
                 result = unmeasured(f"measure exited {proc.returncode}: {(proc.stderr or '').strip()[-200:]}")
         except subprocess.TimeoutExpired:
-            result = unmeasured(f"measure exceeded {timeout_s:.0f}s")
+            return unmeasured(f"{TIMED_OUT} {timeout_s:.0f}s")      # not memoised: a later call measures again
         finally:
             with contextlib.suppress(OSError):
                 answer.unlink()
@@ -558,6 +583,17 @@ def plan_for(step: str, timeout_s: float = MEASURE_TIMEOUT_S) -> dict:
         tmp.write_text(json.dumps(result, sort_keys=True))
         tmp.replace(memo)
         return result
+
+
+def plan_within(path: str, budget_s: float) -> dict | None:
+    """The plan the check's gmsh members would apply to `path` (a STEP or a repair state's BREP), for a repair-side
+    facet-crossing PREDICTOR (repair_v5 `close_faces_kernel`, `facet_local_kernel`; applied there by
+    `mesh_child.predictor_sizing`): `plan_for` within half of `budget_s`, never past the members' own measuring clock.
+    None when no wall was measured or there is no time (the predictor then meshes unsized)."""
+    if budget_s <= 2.0:
+        return None
+    plan = plan_for(str(path), min(MEASURE_TIMEOUT_S, 0.5 * budget_s))
+    return plan if plan.get("walls") else None
 
 
 def main(argv: Sequence[str]) -> int:

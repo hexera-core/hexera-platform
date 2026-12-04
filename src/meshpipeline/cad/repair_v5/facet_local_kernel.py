@@ -25,6 +25,7 @@ import time
 from typing import Any
 
 from meshpipeline.cad.repair_v4.kernel_calls import register
+from meshpipeline.cad.repair_v4.verdict import thin_sizing
 from meshpipeline.cad.repair_v4.ws_kernel import _maps, read_brep
 from meshpipeline.cad.repair_v5 import close_faces as CF
 from meshpipeline.cad.repair_v5.facet_local import closed_chain, face_kind, relation_of
@@ -252,7 +253,9 @@ def v5_local_cross(payload: dict) -> dict:
                     "why": f"{n} faces > max_faces"}
         order, brep, scope = list(range(1, n + 1)), payload["brep_path"], "whole"
     base = {"brep": brep, "boxes": [_box(faces.FindKey(i)) for i in order], "n_focus": len(named) or len(order),
-            "part_box": part_box, "cap": 20_000}
+            "part_box": part_box, "cap": 20_000,
+            # the members' own thin-wall sizing of this state (`thin_sizing.plan_within`)
+            "sizing": thin_sizing.plan_within(payload["brep_path"], budget - (time.monotonic() - started))}
     answers = _children(base, members, timeout_s=max(5.0, budget - (time.monotonic() - started) - 10.0))
 
     rows: dict[tuple[int, int], dict] = {}

@@ -666,7 +666,7 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
             raise NoParameters(f"tweak moves one body onto one partner, and the defect names {len(bodies)} bodies")
         diag = m.get("diagonal_mm")
         return bodies, {"max_mm": min(0.1, 1e-3 * float(diag)) if diag else 0.1}
-    if op in ("fill_gap", "open_gap"):
+    if op in ("fill_gap", "open_gap", "thicken_wall"):
         # GAP CLOSING (2026-11-26) / CLOSE AIR GAPS (2026-11-30): close the diagnosed pair's gap, any size; the move is
         # held to the gap with a margin (`repair_v5.gap_close.move_limit_mm`). CONTACT REPAIR option b (2026-11-30):
         # or open it to the clearance its facets cannot bridge (`repair_v5.gap_close.open_params`)
@@ -680,6 +680,10 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
 
         if op == "fill_gap":
             return faces2, {"max_mm": GC.move_limit_mm(float(gap))}
+        if op == "thicken_wall":
+            if cause.get("between") == "air":
+                raise NoParameters("thicken_wall grows a material wall, and the pair has air between its faces")
+            return faces2, GC.thicken_params(cause, cause.get("h_mm"))
         opened = GC.open_params(cause, cause.get("h_mm"))
         if opened is None:
             raise NoParameters("open_gap's clearance is sized from the measured gap, and none was measured")
@@ -884,6 +888,8 @@ _AIMS_AT: dict[str, frozenset[str]] = {
     "fill_gap": frozenset({"F"}),
     # contact repair option b (2026-11-30): the same pair, opened to a clearance
     "open_gap": frozenset({"F"}),
+    # owner 2026-12-04: a material wall too thin to facet, grown outward (the same pair, measured as a wall)
+    "thicken_wall": frozenset({"F"}),
 }
 #: v5 step 10: ops whose parameters a low_quality CAUSE carries (`repair_v5.quality`), by name, for `params_for`
 _CAUSE_PARAMS: dict[str, tuple[str, ...]] = {

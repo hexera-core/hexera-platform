@@ -621,14 +621,66 @@ def whole_part_pairs(pool: Any, ws: Any, *, h_mm: float, file_key: str | None) -
     return [p for p in pairs if not live or (p["a"] in live and p["b"] in live)], info
 
 
-def predicted(pool: Any, ws: Any, pairs: list[dict], *, h_mm: float) -> list[dict]:
-    """`pairs` with `cross` (predicted crossings per member, `v5_facet_cross`) on the closest `MAX_PREDICTED` apart
-    pairs within reach. A pair the predictor could not measure keeps no `cross` (the geometry decides it)."""
+def _meshed_rank(p: dict, member: str | None) -> tuple[int, int]:
+    """Sort key part: a pair the members' own 2D meshes show crossing goes first, the defect's member's count first."""
+    by = p.get("meshed_cross") or {}
+    return (-int(by.get(member) or 0) if member else 0, -sum(int(n or 0) for n in by.values()))
+
+
+def meshed_crossing_pairs(pool: Any, ws: Any, *, h_mm: float) -> list[dict]:
+    """THE PAIRS WHERE THE FACETS REALLY CROSS, for a crossing failure that names no face (edge_through_face and its
+    kin, `coarse`): the face pairs sharing no vertex, a measured gap apart, whose triangles cross in each gmsh member's OWN 2D mesh of
+    the whole part (`facet_local`'s measurement, `v5_local_cross`, cached per state), with their pair facts
+    (`v5_pair_facts`) and `meshed_cross` (crossings per member). Most crossings first, at most `MAX_PREDICTED`.
+
+    WHY: the whole-part scan keeps the `SCAN_MAX_PAIRS` closest pairs and the predictor the `MAX_PREDICTED` closest of
+    those, by GAP. On a part of uniform thin walls every pair is equally close, so the aim was a pick among hundreds
+    of equal gaps, not the pairs that cross (0061_00619937: a 0.05 mm wall everywhere; split_by_proximity was aimed at
+    F27-F114.., while gmsh_default's crossings were at three other wall pairs - aimed there, the crossings went 22 -> 0
+    in two rounds). [] when nothing was measured or nothing crosses apart."""
+    from meshpipeline.cad.repair_v4.sites import _call, _reverse
+
+    answer = FL._call_local(pool, ws, [], h_mm=h_mm)
+    # "apart", or "touching" by a measured gap under the fidelity tolerance (a 0.05 mm wall at a 0.06 mm tolerance);
+    # never faces sharing a vertex or an edge (no measured gap: neighbours, not a close pair)
+    rows = [r for r in (answer or {}).get("pairs") or [] if int(r["a"]) != int(r["b"])
+            and (r.get("relation") == "apart" or (r.get("relation") == "touching" and r.get("gap_mm") is not None
+                                                  and float(r["gap_mm"]) > CONTACT_MM))]
+    rows = sorted(rows, key=lambda r: -sum(int(n or 0) for n in (r.get("by_member") or {}).values()))[:MAX_PREDICTED]
+    rows = [r for r in rows if sum(int(n or 0) for n in (r.get("by_member") or {}).values()) > 0]
+    if not rows:
+        return []
+    want = {(min(int(r["a"]), int(r["b"])), max(int(r["a"]), int(r["b"]))): dict(r.get("by_member") or {})
+            for r in rows}
+    gaps = [float(r["gap_mm"]) for r in rows if r.get("gap_mm") is not None]
+    reach = GAP_REACH_H * h_mm
+    limit = min(reach, max(gaps) * 1.05 + CONTACT_MM) if gaps and len(gaps) == len(rows) else reach
+    faces = list(dict.fromkeys(a for a, _b in want))
+    got = _call(pool, "v5_pair_facts", {"brep_path": ws.brep_path, "max_gap_mm": limit, "faces": faces})
+    raw = []
+    for p in (got or {}).get("pairs") or []:
+        key = (min(int(p["a"]), int(p["b"])), max(int(p["a"]), int(p["b"])))
+        if key in want:
+            raw.append({**p, "meshed_cross": want[key]})
+    out = _translate_pairs(raw, _reverse(ws))
+    return sorted(out, key=lambda p: _meshed_rank(p, None))
+
+
+def lead_with(first: list[dict], rest: list[dict]) -> list[dict]:
+    """`first`, then every pair of `rest` that is not in it (the same two faces, either order). Pure."""
+    seen = {frozenset((p["a"], p["b"])) for p in first}
+    return [*first, *(p for p in rest if frozenset((p["a"], p["b"])) not in seen)]
+
+
+def predicted(pool: Any, ws: Any, pairs: list[dict], *, h_mm: float, member: str | None = None) -> list[dict]:
+    """`pairs` with `cross` (predicted crossings per member, `v5_facet_cross`) on `MAX_PREDICTED` apart pairs within
+    reach: the pairs the members' own 2D meshes show crossing (`meshed_cross`, `member`'s first), then the closest.
+    A pair the predictor could not measure keeps no `cross` (the geometry decides it)."""
     from meshpipeline.cad.repair_v4.sites import _call
 
     reach = [p for p in pairs if p.get("gap_mm") is not None and CONTACT_MM < p["gap_mm"] <= GAP_REACH_H * h_mm
              and p["a"] in ws.indices and p["b"] in ws.indices]
-    reach = sorted(reach, key=lambda p: p["gap_mm"])[:MAX_PREDICTED]
+    reach = sorted(reach, key=lambda p: (*_meshed_rank(p, member), p["gap_mm"]))[:MAX_PREDICTED]
     todo = [p for p in reach if (ws.brep_path, p["a"], p["b"]) not in _PREDICT_CACHE]
     if todo:
         answer = _call(pool, "v5_facet_cross", {
@@ -765,8 +817,13 @@ def diagnose(pool: Any, ws: Any, verdict: Any, sites: list[Site], defects: list[
         if d.kind == "mesher" and d.code in CLOSE_KINDS and not faces:
             # step 7: a failure that names no face is given the whole part's close pairs (one scan per file)
             pairs, scanned = whole_part_pairs(pool, ws, h_mm=h_mm, file_key=source_step)
+            # ... led by the pairs the members' own 2D meshes show crossing (measured on THIS state, kept to an alone
+            # defect's own bodies), so the predictor and the class's aim see where the facets cross, not the closest
+            meshed = PB.within(meshed_crossing_pairs(pool, ws, h_mm=h_mm), d)
+            if meshed:
+                pairs = lead_with(sorted(meshed, key=lambda p: _meshed_rank(p, d.member)), pairs)
         if d.kind == "mesher" and d.code in CLOSE_KINDS and pairs:
-            pairs = predicted(pool, ws, pairs, h_mm=h_d)
+            pairs = predicted(pool, ws, pairs, h_mm=h_d, member=d.member)
         mine = set(site.entities) | set(d.entities)
         hard = [h for h in hard_all if d.kind == "validity" and h["code"] == d.code
                 and (mine & set(h["entities"]) or not h["entities"])]

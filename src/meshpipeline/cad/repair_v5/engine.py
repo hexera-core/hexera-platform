@@ -365,7 +365,8 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
                          history=outcome.seq.counters.history, matches=outcome.matches.records,
                          seconds=clock() - t0, spend_usd=spend, auto_accept_mm=auto_accept_mm,
                          gap_closed=delivered is not None and GC.closed_any(delivered.history),
-                         gap_opened=delivered is not None and GC.opened_any(delivered.history), same_part=sp,
+                         gap_opened=delivered is not None and GC.opened_any(delivered.history),
+                         wall_thickened=delivered is not None and GC.thickened_any(delivered.history), same_part=sp,
                          summary=judgment.customer_summary if judgment is not None else "",
                          changes_significant=bool(judgment is not None and judgment.changes_significant),
                          verifier_decided=bool(judgment is not None and judgment.decided_by == "verifier"))
