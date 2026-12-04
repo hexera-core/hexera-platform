@@ -83,6 +83,9 @@ def _wall_mesh(gmsh, wall: list[int] | None) -> tuple[np.ndarray, np.ndarray]:
 #: a wall that overshoots a small plan is held near it, its sharp-edge bands kept (the refit stops at the finest
 #: edge cell)
 REFIT_AT = 4_000_000
+#: PLAN-cfd-901 (engines/bodyfit/edge_sizing.RULE_SMOOTH): the wall's cells graded from its curves' cells; False = the
+#: old wall (each face's cells jump from its curves' sizes to the wall cell)
+SMOOTH_WALL = True
 
 
 def wall_cells(spec: dict, triangles: int) -> int:
@@ -93,9 +96,12 @@ def wall_cells(spec: dict, triangles: int) -> int:
     h, area = float(spec.get("wall_m") or 0.0), float(spec.get("wall_area_m2") or 0.0)
     if h <= 0 or area <= 0:
         return est
-    # PLAN-cfd-10: the sharp edges' finer bands are in the plan's count (and its estimate) already
-    planned = area / (P.TRI_AREA_PER_H2 * h * h) + float(spec.get("edge_triangles") or 0.0)
-    return int(est + max(0.0, triangles - planned) * (int(spec.get("layers") or 0) + 1))
+    # PLAN-cfd-10 + PLAN-cfd-902: the sharp edges' bands and the curved faces' finer cells are in the plan's count
+    # (and its estimate) already; each triangle past them brings its prisms and the fill over it as the plan prices it
+    fine = spec.get("fine_triangles")
+    planned = area / (P.TRI_AREA_PER_H2 * h * h) + float(fine if fine is not None else spec.get("edge_triangles") or 0.0)
+    each = int(spec.get("layers") or 0) + (P.FILL_PER_FINE_TRIANGLE if fine is not None else 1)
+    return int(est + max(0.0, triangles - planned) * each)
 
 
 def _mesh_wall(gmsh, spec: dict, rec: dict, wall: list[int] | None) -> None:
@@ -435,6 +441,10 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         if spec.get("ground"):
             return _surface_grounded(gmsh, ws, spec, rec)
         h, hmin = spec["wall_m"] * MM, spec["min_m"] * MM
+        # PLAN-cfd-901: the curved faces' cells stop at a sixteenth of the wall cell, as the sharp edges' do
+        from meshpipeline.engines.bodyfit import edge_sizing as ES
+        hmin = ES.curve_floor(h, hmin)
+        rec["curve_floor_mm"] = round(hmin, 6)
         gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", int(spec.get("curvature_points", 24)))
         gmsh.option.setNumber("Mesh.MeshSizeMax", h)
         gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
@@ -459,7 +469,7 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
             e_ids, rec["edges"] = ES.edge_fields(gmsh, rows, h=h, floor=hmin, rate=rate)
             gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
             gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
-            if e_ids:
+            if e_ids or SMOOTH_WALL:
                 # PLAN-cfd-10: the edge cells stay at the edges - gmsh's spreading of curve sizes across each face is
                 # off (a car panel bordered by sharp edges took the edge cell all over it: 0.96 -> 0.26 mm, 4x the
                 # cells), and the short curves keep the size that spreading gave them by fields of their own
@@ -467,6 +477,9 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
                 rec["edges"].update(s_rec)
                 e_ids += s_ids
                 gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
+                if SMOOTH_WALL:
+                    # PLAN-cfd-901: every face's cells grow from its curves' cells at the edge rate, never a jump
+                    e_ids.append(ES.grade_field(gmsh, h=h, floor=hmin))
             ES.set_background(gmsh, e_ids)
             _mesh_wall(gmsh, spec, rec, None)
             rec["edges"].update(ES.edge_cells_on(gmsh, rows))
@@ -611,6 +624,8 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
         return FAILED
     h, hmin, hfar = spec["wall_m"] * MM, spec["min_m"] * MM, spec["far_m"] * MM
     from meshpipeline.engines.bodyfit import edge_sizing as ES
+    hmin = ES.curve_floor(h, hmin)                  # PLAN-cfd-901
+    rec["curve_floor_mm"] = round(hmin, 6)
     field = gmsh.model.mesh.field
 
     def fields_for(rows: list[dict]) -> None:
@@ -623,6 +638,9 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
         # PLAN-cfd-10: finer at the body's sharp edges (wall-to-wall curves only: not the contact with the floor)
         e_ids, rec["edges"] = ES.edge_fields(gmsh, rows, h=h, floor=hmin, rate=float(spec["growth_rate"]))
         fields += e_ids
+        if SMOOTH_WALL:
+            # PLAN-cfd-901: the wall faces' cells grow from their curves' cells (the box's faces keep their own sizes)
+            fields.append(ES.grade_field(gmsh, h=h, floor=hmin, surfaces=wall))
         if spec.get("wake_min") and spec.get("wake_max"):
             wl = [v * MM for v in spec["wake_min"]]
             wh = [v * MM for v in spec["wake_max"]]

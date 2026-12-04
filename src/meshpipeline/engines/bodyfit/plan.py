@@ -160,11 +160,14 @@ def wake_box(body_min, body_max, axis: int, sign: int, ruler_m: float, dmin, dma
 
 
 def estimate_cells(*, wall_area_m2: float, wall_m: float, layers: int, far_m: float, domain_min, domain_max,
-                   wake_min, wake_max, wake_m: float, growth_rate: float = GROWTH_RATE, edge_m: float = 0.0) -> int:
+                   wake_min, wake_max, wake_m: float, growth_rate: float = GROWTH_RATE, edge_m: float = 0.0,
+                   curve_triangles: float = 0.0) -> int:
     """The planned cells: the prisms on the wall triangles; the tetrahedra of the graded fill, counted shell by
     shell round a sphere of the body's wetted area (cell h + rate x distance) out to the far cells, then the rest
     of the box at the far cell; and the near wake's box at its own cell. PLAN-cfd-10: `edge_m` metres of sharp edge
-    add their finer bands' triangles (edge_triangles), each with its prisms and the tetrahedron on its top."""
+    add their finer bands' triangles (edge_triangles); PLAN-cfd-902: `curve_triangles` the curved faces' finer cells
+    (edge_sizing.curve_extra_triangles) - both as the wall meshes them (FINE_WALL_FACTOR), each with its prisms and
+    FILL_PER_FINE_TRIANGLE fill cells over it."""
     h, g, far = float(wall_m), float(growth_rate), max(float(far_m), float(wall_m))
     area = float(wall_area_m2)
     tris = area / (TRI_AREA_PER_H2 * h ** 2)
@@ -185,8 +188,25 @@ def estimate_cells(*, wall_area_m2: float, wall_m: float, layers: int, far_m: fl
     for a, b in zip(wake_min, wake_max, strict=True):
         wake_vol *= max(0.0, float(b) - float(a))
     wake = wake_vol / (TET_VOLUME_PER_S3 * float(wake_m) ** 3)
-    edge = edge_triangles(edge_m, h, g) * (max(0, int(layers)) + 1)
+    edge = fine_triangles(edge_m, h, curve_triangles, g) * (max(0, int(layers)) + FILL_PER_FINE_TRIANGLE)
     return int(tris * max(0, int(layers)) + TETS_PER_VOLUME * (near + rest + wake) + edge)
+
+
+#: PLAN-cfd-902: the wall as gmsh meshes it against the count read off the staged triangles - the sharp edges' bands
+#: and the curved faces' cells together, 1.54 / 1.33 / 1.27 times that count on the Windsor body, the notched body
+#: and the car with wheels (lab, 3 Dec: 112,962 / 69,438 / 151,254 wall triangles built; at 1.4 the walls are read
+#: at 0.92 / 1.04 / 1.09 of what was built); the plain wall cells read 1.13 times their count and are left as they are
+FINE_WALL_FACTOR = 1.4
+#: ...and the cells each such finer wall triangle brings besides its prisms: the fill's tetrahedra over it, graded back
+#: to the plain wall's (the Windsor body's route P on the old wall: 4.1 tetrahedra per wall triangle past the plan)
+FILL_PER_FINE_TRIANGLE = 4.0
+
+
+def fine_triangles(edge_m: float, wall_m: float, curve_triangles: float = 0.0, growth_rate: float = GROWTH_RATE
+                   ) -> float:
+    """PLAN-cfd-10 + PLAN-cfd-902: the wall triangles past the plain wall cells - the sharp edges' bands and the curved
+    faces' finer cells - as the wall meshes them."""
+    return FINE_WALL_FACTOR * (edge_triangles(edge_m, wall_m, growth_rate) + max(0.0, float(curve_triangles)))
 
 
 def edge_triangles(edge_m: float, wall_m: float, growth_rate: float = GROWTH_RATE) -> float:

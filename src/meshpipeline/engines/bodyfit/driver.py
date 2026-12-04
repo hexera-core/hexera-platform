@@ -182,11 +182,26 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     # PLAN-cfd-10: the body's sharp edges (metres), measured on the staged triangles - their finer bands are priced
     from meshpipeline.engines.bodyfit.edge_sizing import sharp_length
     edge_m = sharp_length(tris)
+    # PLAN-cfd-902: the curved faces' finer cells, read on the staged triangles once per wall cell tried
+    from meshpipeline.engines.bodyfit.edge_sizing import curve_extra_triangles, curve_sizes
+    try:
+        c_sizes = curve_sizes(tris, points=P.CURVATURE_POINTS)
+    except Exception:  # noqa: BLE001 - a body the read cannot follow is planned as before
+        logger.warning("curve sizes not read on the staged body", exc_info=True)
+        c_sizes = None
+    curve_memo: dict[float, float] = {}
+
+    def curve_tris(hh: float) -> float:
+        if c_sizes is None:
+            return 0.0
+        if hh not in curve_memo:
+            curve_memo[hh] = curve_extra_triangles(c_sizes, hh, min(h_min, hh))
+        return curve_memo[hh]
 
     def estimate(hh: float, n: int = n_guess) -> int:
         return P.estimate_cells(wall_area_m2=facts["area"], wall_m=hh, layers=n, far_m=P.far_size(ruler, hh, span),
                                 domain_min=dmin, domain_max=dmax, wake_min=wmin, wake_max=wmax,
-                                wake_m=P.wake_size(ruler, hh), edge_m=edge_m)
+                                wake_m=P.wake_size(ruler, hh), edge_m=edge_m, curve_triangles=curve_tris(hh))
     coarse_words = ""
     if ask is None or ask.wall_m is None:
         h, _est, coarse_words = P.fit_budget(wall_m=h, budget=budget, estimate=estimate, typed=typed)
@@ -215,6 +230,8 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
             "planned_minutes": round(P.plan_minutes(est_cells), 1), "long_plan_words": P.long_plan_words(est_cells),
             # PLAN-cfd-10: the sharp edges' length and the wall triangles their bands add (in the estimate above)
             "rule_edges": P.RULE_EDGES, "edge_m": edge_m, "edge_triangles": P.edge_triangles(edge_m, h),
+            # PLAN-cfd-902: the curved faces' finer wall triangles read on the staged body, and every finer one as meshed
+            "curve_triangles": round(curve_tris(h), 1), "fine_triangles": round(P.fine_triangles(edge_m, h, curve_tris(h)), 1),
             "budget": int(budget), "coarsened": coarse_words, "blockage": blockage, "ground": ground,
             # LAD-cfd-30: whether the run may wrap the file when it is not one clean closed solid
             "wrap": {"allowed": may_wrap(state), **({"reason": wrap_reason} if wrap_reason else {}),
