@@ -88,16 +88,14 @@ REASON_FOLDED = "folded"
 def wanted(spec: dict, surface_rc: int | None) -> tuple[bool, str]:
     """(whether the wrapped path runs, why not when it does not). It runs in external flow when the plan allows it
     (spec["wrap"]) and the file needs it: a triangle file (no surface stage), or the surface stage refused the CAD -
-    not closed (exit NOT_CLOSED) or folded / crossing (exit FOLDED). A body on the ground is left out (follow-up: the
-    floor cut on a wrapped body)."""
+    not closed (exit NOT_CLOSED) or folded / crossing (exit FOLDED). A body on the ground is wrapped too: its wrapped
+    wall is cut at the floor (LAD-cfd-tmp14, cad/alpha_wrap/floor_cut + engines/bodyfit/wrap_floor)."""
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
     info = spec.get("wrap")
     if not isinstance(info, dict) or not info.get("allowed"):
         return False, "the plan does not allow a wrap"
     if spec.get("flow") == "internal":
         return False, "internal flow is not wrapped here"
-    if spec.get("ground"):
-        return False, "a body standing on the ground is not wrapped yet (its floor would have to be cut on the wrap)"
     if info.get("reason") == REASON_STL:
         return True, ""
     if surface_rc in (BM.NOT_CLOSED, BM.FOLDED):
@@ -511,6 +509,11 @@ def delivered(record: dict) -> dict:
     if isinstance(w.get("layers"), dict):
         out["layers"] = w["layers"]
     words = delivered_words(w, bare_spots=w.get("bare_spots"), bare_share=w.get("bare_area_share"))
+    fc_words = str((w.get("floor_cut") or {}).get("words") or "")
+    if fc_words:
+        # LAD-cfd-tmp14: a body on the ground - where its wrapped wall meets the floor, said
+        words += " " + fc_words
+        out["floor_cut"] = {k: (w.get("floor_cut") or {}).get(k) for k in ("rule", "contact", "pockets")}
     clock: dict = w["clock"] if isinstance(w.get("clock"), dict) else {}
     lim = (w.get("remesh") or {}).get("budget_limited")
     total = round(float(clock.get("wrap_stage_predicted_min") or 0.0) + float(clock.get("predicted_min") or 0.0))

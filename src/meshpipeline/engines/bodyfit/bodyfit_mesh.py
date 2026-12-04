@@ -1375,12 +1375,24 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
                             lift_target=bool(info.get("budget_lifted")),
                             # LAD-cfd-30: after mmgs's first pass, a wall the attempt cannot finish steps aside there
                             early=_early_check(info),
+                            # LAD-cfd-tmp14: a body on the ground - the wall cut at the floor, open along the contact
+                            floor=floor_mm(spec),
                             log=lambda line: print(line, flush=True))
     except WrapRefused as exc:
         rec.update(wrap=exc.record, why=exc.words)
         return WRAP_REFUSED
     shutil.copyfile(ws / WRAP_DIR / WALL_FILE, ws / SURFACE_STL)
     rec.update(wrap=out, triangles=int(out.get("wall_triangles") or 0), closed=True)
+    if spec.get("ground"):
+        # ...and the box round it (the floor less the footprint), as the grounded CAD stage writes it
+        from meshpipeline.engines.bodyfit.wrap_floor import box_round_wall
+        rc = box_round_wall(ws, spec, rec)
+        if rc:
+            from meshpipeline.cad.alpha_wrap.words import refused_words
+            why = str(rec.get("why") or "the floor round the wrapped body could not be laid")
+            out.update(refused=why, words=refused_words(why))
+            rec["wrap"] = out
+            return WRAP_REFUSED
     return 0
 
 

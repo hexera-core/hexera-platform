@@ -33,16 +33,15 @@ RECORD_FILE = "wrap_record.json"
 
 def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: float, timeout_s: float,
                   reason: str = "", budget: int | None = None, lift_target: bool = False, early=None,
-                  log=print) -> dict:
+                  floor: tuple[int, float, int] | None = None, log=print) -> dict:
     """The wall for a file that is not one clean closed solid. Returns the record (also written as wrap_record.json);
-    raises WrapRefused (record attached) when no clean wall can be made."""
+    raises WrapRefused (record attached) when no clean wall can be made. `floor` (axis, place mm, +1 when the air is on
+    its + side): the body stands on the ground - the wall is cut at the floor and written open along the contact
+    (LAD-cfd-tmp14, cad/alpha_wrap/floor_cut)."""
     from meshpipeline.cad.alpha_wrap import caps as C
-    from meshpipeline.cad.alpha_wrap import gate as G
     from meshpipeline.cad.alpha_wrap import measure as M
-    from meshpipeline.cad.alpha_wrap import project as PJ
-    from meshpipeline.cad.alpha_wrap import remesh as RM
     from meshpipeline.cad.alpha_wrap import wrap as WR
-    from meshpipeline.cad.alpha_wrap.mesh_ops import float32_round, read_stl, weld, write_stl
+    from meshpipeline.cad.alpha_wrap.mesh_ops import read_stl, weld, write_stl
     from meshpipeline.cad.alpha_wrap.words import refused_words
 
     workdir = Path(workdir)
@@ -74,6 +73,8 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     alpha, offset = WR.sizes(diag)
     rec.update(file_triangles=int(len(T)), diag_mm=round(diag, 6), alpha_mm=alpha, offset_mm=offset)
     t = time.monotonic()
+    sizes_ = {"hmax": hmax_mm, "hmin": hmin_mm, "budget": int(budget) if budget else None, "lift_target": lift_target,
+              "early": early, "timeout_s": timeout_s}
     cap_mm = CAP_ALPHAS * alpha
     Vc, Fc, caps = C.cap_and_bridge(V, F, cap_mm)
     rec["caps"] = {k: v for k, v in caps.items() if k != "openings"}
@@ -95,15 +96,67 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     # ...and of those, the ones the wrap's air reaches (not behind an opening it sealed)
     wet, srec = M.behind_sealed(Tc, wet, wrapped.V, wrapped.F, alpha)
     rec["wetted"] = {**wrec, **srec}
-    Vp, prec = PJ.project_back(wrapped.V, wrapped.F, Tc, wet, offset)
-    rec["projection"] = prec
-    t = step("projection", t)
+    _wall(rec, workdir, wrapped.V, wrapped.F, Vc, Fc, wet, floor=floor, diag=diag,
+          thin_floor=THIN_FLOOR_OFFSETS * offset, offset=offset, project=True, step=step,
+          refuse=refuse, t=t, **sizes_)
+    rec["seconds"] = round(time.monotonic() - t0, 1)
+    (workdir / RECORD_FILE).write_text(json.dumps(rec, indent=1, default=float))
+    return rec
+
+
+def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndarray, Fc: np.ndarray, wet: np.ndarray, *,
+          floor, diag: float, thin_floor: float, offset: float, project: bool, step, refuse,
+          t: float, hmax: float, hmin: float, budget: int | None, lift_target: bool, early, timeout_s: float) -> None:
+    """From the wrap's skin (Ws, WsF) to the wall written in `workdir`: the floor cut (a body
+    on the ground), the projection back onto the file's wetted faces (`project`: the wrap's skin), the sized remesh,
+    the gate, the measures. Fills `rec`; `refuse` raises."""
+    from meshpipeline.cad.alpha_wrap import floor_cut as FC
+    from meshpipeline.cad.alpha_wrap import gate as G
+    from meshpipeline.cad.alpha_wrap import measure as M
+    from meshpipeline.cad.alpha_wrap import project as PJ
+    from meshpipeline.cad.alpha_wrap import remesh as RM
+    from meshpipeline.cad.alpha_wrap.mesh_ops import float32_round, write_stl
+    hmax_mm, hmin_mm = float(hmax), float(hmin)
+    Tc = Vc[Fc]
+    fl = FC.Floor.of(floor)
+    lab = None
+    budget_n = int(budget) if budget else RM.TRI_BUDGET
+    if fl is not None:
+        # LAD-cfd-tmp14: THE BODY ON THE GROUND - the skin cut at the floor, its footprint capped flat (patch CAP) until
+        # the gate; the file's own faces over the floor are what the wall is pulled onto and measured against
+        cut_tol = FC.SNAP_SHARE * diag
+        Vs, Fs, par = FC.cut(Vc, Fc, fl, tol=cut_tol)
+        Tc, wet = Vs[Fs], wet[par]
+        Vk, Fk, _par = FC.cut(Ws, WsF, fl, tol=cut_tol)
+        Vk, Fk, pockets = FC.drop_pockets(Vk, Fk, fl)
+        try:
+            Ws, WsF, lab, crec = FC.cap(Vk, Fk, fl, h=hmax_mm)
+        except FC.FloorCutRefused as exc:
+            refuse(exc.words, {"floor_cut": exc.record})
+        rec["floor_cut"] = {"rule": FC.RULE, "floor": [fl.axis, fl.at, fl.up], "pockets": pockets, **crec}
+        t = step("floor cut", t)
+    Vp = np.asarray(Ws, float)
+    if project:
+        Vp, prec = PJ.project_back(Ws, WsF, Tc, wet, offset)
+        if lab is not None and fl is not None:
+            # the cap and the contact stay where they are; no point by the contact is pulled through the floor
+            pin = np.zeros(len(Ws), bool)
+            pin[WsF[lab == FC.CAP].ravel()] = True
+            Vp[pin] = Ws[pin]
+            h0, hp = fl.height(Ws), fl.height(Vp)
+            low = ~pin & (hp < FC.KEEP_HEIGHT_SHARE * h0)
+            Vp[low, fl.axis] = fl.at + fl.up * FC.KEEP_HEIGHT_SHARE * h0[low]
+            prec["held_over_floor"] = int(low.sum())
+        rec["projection"] = prec
+        t = step("projection", t)
+    sizes = None
+    if lab is not None and fl is not None:
+        sizes, rec["floor_cut"]["sizes"] = FC.wall_sizes(Vp, WsF, lab, fl, hmax=hmax_mm, hmin=hmin_mm,
+                                                         thin_floor=thin_floor, budget=budget_n)
     try:
-        W, WF, rrec = RM.remesh(Vp, wrapped.F, workdir / "remesh", hmax=hmax_mm, hmin=hmin_mm,
-                                thin_floor=THIN_FLOOR_OFFSETS * offset,
-                                timeout=REMESH_SHARE * float(timeout_s),
-                                budget=int(budget) if budget else RM.TRI_BUDGET,
-                                target=None if lift_target else RM.WALL_TARGET, early=early)
+        W, WF, rrec = RM.remesh(Vp, WsF, workdir / "remesh", hmax=hmax_mm, hmin=hmin_mm, thin_floor=thin_floor,
+                                timeout=REMESH_SHARE * float(timeout_s), budget=budget_n,
+                                target=None if lift_target else RM.WALL_TARGET, early=early, patch=lab, sizes=sizes)
     except RM.WallTooBig as exc:
         refuse(exc.words, {"remesh": exc.record})
     except RM.StepAside as exc:
@@ -112,14 +165,25 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
         refuse(str(exc), by_clock=True)
     except RuntimeError as exc:
         refuse(str(exc))
+    WL = rrec.pop("patch_labels", None)
     rec["remesh"] = rrec
     t = step("remesh", t)
-    target, _lim, _r = RM.size_field(W, WF, hmax=hmax_mm, hmin=hmin_mm, thin_floor=THIN_FLOOR_OFFSETS * offset,
-                                     budget=int(budget) if budget else RM.TRI_BUDGET)
+    if fl is not None and WL is not None:
+        W, rec["floor_cut"]["after_remesh"] = FC.settle(W, WF, WL, fl)
+        target, _r = FC.wall_sizes(W, WF, WL, fl, hmax=hmax_mm, hmin=hmin_mm, thin_floor=thin_floor, budget=budget_n)
+    else:
+        target, _lim, _r = RM.size_field(W, WF, hmax=hmax_mm, hmin=hmin_mm, thin_floor=thin_floor, budget=budget_n)
     tol = GATE_TOL_SHARE * float((rrec.get("hausdorff_mm") or [hmax_mm / 20.0])[0])
     # WRAP-5 in external flow: separate parts of the body (loose blades, wheels) may be separate closed skins
-    W, WF, grec = G.gate(W, WF, tol=tol, target=target,
-                         seconds=G.GATE_SECONDS, several=True)
+    W0, WF0 = W, WF
+    # LAD-cfd-tmp14: the cap and its rim stay put through the gate (in the floor, exactly)
+    keep = np.unique(WF[WL == FC.CAP]) if fl is not None and WL is not None else None
+    W, WF, grec = G.gate(W, WF, tol=tol, target=target, seconds=G.GATE_SECONDS, several=True, keep=keep)
+    if fl is not None and WL is not None:
+        # the cap found again: the gate kept its points exactly in the floor, so a face is the cap only when it lies in
+        # the floor exactly (a wall face near the floor - a wrap's rounded lower edge - is never read as cap)
+        WL = FC.relabel(W0, WF0, WL, W, WF, fl, tol=0.0)
+        W, rec["floor_cut"]["after_gate"] = FC.settle(W, WF, WL, fl)
     W = float32_round(W)
     grec["checks"] = G.checks(W, WF, several=True)
     rec["gate"] = grec
@@ -135,13 +199,19 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
                         f"{ck['nested_pieces']} pieces inside another" if ck.get("nested_pieces") else "",
                         f"{ck['inward_pieces']} pieces facing inward" if ck.get("inward_pieces") else "") if s) + ")")
     rec["wall_pieces"] = int(ck["pieces"])
+    if fl is not None and WL is not None:
+        # LAD-cfd-tmp14: the cap taken off - the wall goes on open along its contact with the floor
+        try:
+            W, WF, orec = FC.open_wall(W, WF, WL, fl)
+        except FC.FloorCutRefused as exc:
+            refuse(exc.words, {"floor_cut": {**rec["floor_cut"], **exc.record}})
+        W = float32_round(W)
+        rec["floor_cut"].update(orec, contact=FC.summary(W, WF, fl, hmax=hmax_mm))
+        rec["floor_cut"]["words"] = FC.words(rec["floor_cut"])
     write_stl(workdir / WALL_FILE, W, WF)
     rec["distances"] = M.distances(Tc, wet, W, WF, offset=offset)
     step("measures", t)
     rec["wall_triangles"] = int(len(WF))
-    rec["seconds"] = round(time.monotonic() - t0, 1)
-    (workdir / RECORD_FILE).write_text(json.dumps(rec, indent=1, default=float))
-    return rec
 
 
 __all__ = ["RECORD_FILE", "WALL_FILE", "run_wrap_wall"]

@@ -150,6 +150,22 @@ def smoothed_turn(V: np.ndarray, F: np.ndarray, adj: np.ndarray, ang: np.ndarray
     return np.where(smooth, out, ang), dist, rings
 
 
+def grade_sizes(V: np.ndarray, F: np.ndarray, sv: np.ndarray) -> np.ndarray:
+    """The sizes per point graded along the edges: no point's size more than (HGRAD - 1) x the edge over its
+    neighbour's (sizes only come down)."""
+    sv = np.asarray(sv, float).copy()
+    Eu = np.unique(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0)
+    el = np.linalg.norm(V[Eu[:, 1]] - V[Eu[:, 0]], axis=1)
+    g = HGRAD - 1.0
+    for _ in range(60):
+        s0 = sv.copy()
+        np.minimum.at(sv, Eu[:, 0], sv[Eu[:, 1]] + g * el)
+        np.minimum.at(sv, Eu[:, 1], sv[Eu[:, 0]] + g * el)
+        if np.allclose(s0, sv):
+            break
+    return sv
+
+
 def size_field(V: np.ndarray, F: np.ndarray, *, hmax: float, hmin: float, thin_floor: float,
                budget: int = TRI_BUDGET) -> tuple[np.ndarray, np.ndarray, dict]:
     """(size per vertex, thin limit per face (thickness or gap, inf where none), record) - mm."""
@@ -203,16 +219,7 @@ def size_field(V: np.ndarray, F: np.ndarray, *, hmax: float, hmin: float, thin_f
     sv = np.full(len(V), hmax)
     for k in range(3):
         np.minimum.at(sv, F[:, k], sf)
-    Eu = np.unique(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0)
-    el = np.linalg.norm(V[Eu[:, 1]] - V[Eu[:, 0]], axis=1)
-    g = HGRAD - 1.0
-    for _ in range(60):
-        s0 = sv.copy()
-        np.minimum.at(sv, Eu[:, 0], sv[Eu[:, 1]] + g * el)
-        np.minimum.at(sv, Eu[:, 1], sv[Eu[:, 0]] + g * el)
-        if np.allclose(s0, sv):
-            break
-    sv = np.clip(sv, hmin, hmax)
+    sv = np.clip(grade_sizes(V, F, sv), hmin, hmax)
     vA = np.zeros(len(V))
     np.add.at(vA, F.ravel(), np.repeat(A / 3.0, 3))
 
@@ -462,6 +469,6 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
     return W, G, rec
 
 
-__all__ = ["PATCH_REF", "RULE", "TRI_BUDGET", "TRI_HARD_CAP", "WALL_TARGET", "WallTooBig", "hausdorff_groups",
-           "mmgs_binary", "remesh",
+__all__ = ["PATCH_REF", "RULE", "TRI_BUDGET", "TRI_HARD_CAP", "WALL_TARGET", "WallTooBig", "grade_sizes",
+           "hausdorff_groups", "mmgs_binary", "remesh",
            "size_field", "smooth_crossings", "too_big_words"]

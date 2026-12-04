@@ -44,7 +44,8 @@ def _box(n: int = 6, size: float = 10.0) -> tuple[np.ndarray, np.ndarray]:
     ({"wrap": {"allowed": False}}, BM.NOT_CLOSED, False),                     # the plan does not allow it
     ({}, BM.NOT_CLOSED, False),
     ({"wrap": {"allowed": True}, "flow": "internal"}, BM.NOT_CLOSED, False),  # internal flow: another build
-    ({"wrap": {"allowed": True}, "ground": {"name": "ground"}}, BM.NOT_CLOSED, False),  # a grounded body: follow-up
+    # LAD-cfd-tmp14: a body on the ground is wrapped too (its wrapped wall cut at the floor)
+    ({"wrap": {"allowed": True}, "ground": {"name": "ground"}}, BM.NOT_CLOSED, True),
 ])
 def test_the_wrapped_path_runs_only_where_the_file_needs_it_and_the_plan_allows_it(spec, rc, want):
     go, why = WRP.wanted(spec, rc)
