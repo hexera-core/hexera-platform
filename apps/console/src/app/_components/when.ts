@@ -32,6 +32,20 @@ export function formatWhen(iso: string | null, now: Date, timeZone?: string): st
   return sameYear ? `${date}, ${time}` : date;
 }
 
+/** A calendar day in the console's one date style: "Dec 3, 2026" ("—" with no date). Fixed to en-US, never the
+ *  machine's locale: a locale-dependent date ("12/3/2026" on one side, "03/12/2026" on the other) is a server and
+ *  browser text mismatch, which React reports as error #418. */
+export function formatDay(iso: string | null, timeZone?: string): string {
+  if (!iso) {
+    return "—";
+  }
+  const at = new Date(iso);
+  if (!Number.isFinite(at.getTime())) {
+    return "—";
+  }
+  return new Intl.DateTimeFormat("en-US", { day: "numeric", month: "short", timeZone, year: "numeric" }).format(at);
+}
+
 /** The full stamp for a tooltip: "Nov 7, 2026, 8:23:07 PM". */
 export function fullWhen(iso: string, timeZone?: string): string {
   return new Intl.DateTimeFormat("en-US", {

@@ -568,12 +568,16 @@ async def node_deliver_sound(state: PipelineState) -> dict:
     ladder["delivered_from"] = {
         "attempt": best.get("attempt"), "engine": best.get("engine"),
         "rule": _rp.LAD_DELIVER_SOUND,
+        # RESULT-2: the why in plain words - the check by what it checks, never its key or a rule id; the refusal and its
+        # rule are kept as facts beside it (`refused`, `refused_rule`)
         "why": ((f"attempt {state.get('retry_count')} resolved the narrowest gap less well than "
                  f"attempt {best.get('attempt')}") if _last_sound else
-                (f"the {best.get('refused')} check refused attempt {best.get('attempt')}'s sound mesh, "
-                 "and no retry or other engine could change that (LAD-cfd-8)") if best.get("refused") else
+                (f"{_lad.check_words(str(best.get('refused')))} did not pass on it, and another try with the "
+                 "same settings would not have changed that") if best.get("refused") else
                 (f"attempt {state.get('retry_count')} did not pass the automatic checks, and "
                  f"attempt {best.get('attempt')} built a sound mesh")),
+        "refused": str(best.get("refused") or ""),
+        "refused_rule": _lad.LAD_RETRY_BEARS if best.get("refused") else "",
         "short_of": [str(c.get("kind")) for c in best.get("requirement_caveats") or []]}
     _same = _rp.attempt_choice(state) if _last_sound else None
     if _same is not None:

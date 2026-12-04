@@ -34,7 +34,8 @@ def test_a_delivery_says_its_cells_its_machine_and_what_the_part_needs(tmp_path)
     assert rec["needs_cells"] == 17_600_000 and rec["held"] is False and rec["built_to_cells"] == 20_000_000
     assert "thin_plan" not in rec            # no thin parts planned
     text = render_message(_fr(rec))
-    assert "Size: 15 million cells, built on the standard machine." in text
+    # rounded as the result panel rounds it (15.2M): one figure for one count (RESULT-1)
+    assert "Size: 15.2 million cells, built on the standard machine." in text
     assert "This part needs about 18 million cells for a good mesh." in text
     # the record survives the round trip the job API takes
     assert FinalResult.from_dict(_fr(rec).to_dict()).mesh_size == rec

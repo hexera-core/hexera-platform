@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
+import { SIGN_IN_GATE } from "@/app/_components/sign-in-gate";
 import { Workbench } from "@/app/_components/workbench";
 import { ownerIdFromSession } from "@/lib/auth/session";
 
@@ -11,7 +12,7 @@ export default async function RunPage({
 }) {
   const ownerId = ownerIdFromSession(await auth());
   if (!ownerId) {
-    redirect("/sign-in");
+    redirect(SIGN_IN_GATE);
   }
   const { jobId } = await params;
   // The id is handed to main.js as a global rather than checked here. bootLive() already resolves

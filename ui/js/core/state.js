@@ -65,10 +65,12 @@ export function isTerminal() {
 export function waitingCopy(job) {
   if (!job || job.started_at) return "";
   if (job.status !== "pending" && job.status !== "queued") return "";
+  // the number is an upper bound for a fleet that is asleep, not an estimate (S03-10: "about 8 minutes" for a
+  // 12-second wait): said as the most it can take
   const m = Number(job.worker_wake_minutes);
   return m > 0
-    ? `waiting for a worker to start (about ${m} minute${m === 1 ? "" : "s"})`
-    : "waiting for a worker to start";
+    ? `Waiting for a mesh machine to start (this can take up to ${m} minute${m === 1 ? "" : "s"}).`
+    : "Waiting for a mesh machine to start.";
 }
 
 /** Begin a new run on this page. Clears everything scoped to the previous one and leaves

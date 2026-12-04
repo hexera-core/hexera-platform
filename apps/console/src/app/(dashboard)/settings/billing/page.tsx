@@ -2,19 +2,28 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
+import { SIGN_IN_GATE } from "@/app/_components/sign-in-gate";
 import {
   type Catalogue,
   type Subscription,
+  MORE_CREDITS,
   SALES_CONTACT,
+  billingIntro,
   chargingNote,
   checkoutBanner,
   isPaying,
 } from "@/app/_components/billing";
-import { CreditsChart } from "@/app/_components/billing-charts";
+import { type ActivityEntry, SpendActivity } from "@/app/_components/billing-activity";
 import { ExtraCreditsPicker, ManageBillingButton, PlanPicker } from "@/app/_components/billing-panel";
 import { DashboardNotice } from "@/app/_components/dashboard-notice";
-import { formatCredits, formatSigned, ledgerReason, shortRunId } from "@/app/_components/ledger";
-import { spendByDay, spendTotal } from "@/app/_components/ledger-activity";
+import { formatCredits, formatSigned, ledgerReason } from "@/app/_components/ledger";
+import {
+  type RunRef,
+  distinctLabels,
+  spendByDay,
+  spendSource,
+  spendTotal,
+} from "@/app/_components/ledger-activity";
 import { NavLink } from "@/app/_components/nav-link";
 import { runTitle } from "@/app/_components/run-status";
 import { When } from "@/app/_components/when-time";
@@ -38,10 +47,8 @@ type Entry = {
 
 type LedgerPage = { items: Entry[]; next_cursor: string | null };
 
-type RunName = { id: string; task_label: string | null; is_rerun?: boolean };
-
-/** The most runs one read names (the API's page limit). An older run beyond it is shown by its
- *  short id, still linked. */
+/** The most runs one read names (the API's page limit). An older run beyond it is called "an earlier
+ *  run" in the table (still linked) and folds into "Older runs" in the chart - never a raw id. */
 const NAMED_RUNS = 100;
 
 /** The ledger window the activity charts aggregate. The API's page limit bounds it, so the
@@ -64,7 +71,7 @@ export default async function BillingPage({
 }) {
   const ownerId = ownerIdFromSession(await auth());
   if (!ownerId) {
-    redirect("/sign-in");
+    redirect(SIGN_IN_GATE);
   }
   const params = await searchParams;
   const banner = checkoutBanner(
@@ -76,7 +83,7 @@ export default async function BillingPage({
   const range = (RANGE_CHOICES as readonly number[]).includes(requested) ? requested : DEFAULT_RANGE;
 
   // Six independent soft reads, so one failing panel does not blank the others; the run names
-  // only dress the ledger, so without them each run is shown by its short id.
+  // only dress the ledger, so without them each run is "an earlier run" (still linked).
   const [subscription, catalogue, credits, ledger, activity, runs] = await Promise.all([
     consoleFetch<Subscription>("billing", ownerId),
     consoleFetch<Catalogue>("billing/plans", ownerId),
@@ -86,38 +93,32 @@ export default async function BillingPage({
       ownerId,
     ),
     consoleFetch<LedgerPage>(`credits/history?limit=${ACTIVITY_LIMIT}`, ownerId),
-    consoleFetch<{ items: RunName[] }>(`simulation?limit=${NAMED_RUNS}`, ownerId),
+    consoleFetch<{ items: RunRef[] }>(`simulation?limit=${NAMED_RUNS}`, ownerId),
   ]);
-  const names = new Map<string, string>();
-  for (const run of runs?.items ?? []) {
-    if (run.task_label || run.is_rerun) {
-      names.set(run.id, runTitle(run));
-    }
-  }
+  const known = new Map<string, RunRef>((runs?.items ?? []).map((run) => [run.id, run]));
   const paying = isPaying(subscription);
-  // A ledger reason's run is the spend's source: its title when the run still names itself,
-  // the short id when the name read did not reach it, "Other" for spend not tied to a run.
-  const sourceOf = (entry: Entry) => {
-    const runId = ledgerReason(entry.reason).runId;
-    if (!runId) {
-      return { key: "other", label: "Other" };
-    }
-    return { key: runId, label: names.get(runId) ?? `Run ${shortRunId(runId)}` };
-  };
-  const spend = spendByDay(activity?.items ?? [], sourceOf, new Date(), range);
+  // A charge's source is the run it was for, by name; two runs with the same name are told apart
+  // by the day they started; runs too old for the one runs read are "Older runs"; spend tied to no
+  // run is "Other". Named here, once, so the cards, the legend and the tooltips all agree.
+  const keyOf = (entry: Entry) => spendSource(ledgerReason(entry.reason).runId, known).key;
+  const labels = distinctLabels(new Set((activity?.items ?? []).map(keyOf)), known);
+  const entries: ActivityEntry[] = (activity?.items ?? []).map((entry) => {
+    const key = keyOf(entry);
+    return { amount: entry.amount, created_at: entry.created_at, key, label: labels.get(key) ?? key };
+  });
+  // the cards count UTC days on the server; the chart redraws in the reader's own days
+  const spend = spendByDay(entries, (e) => ({ key: e.key, label: e.label }), new Date(), range);
   const spent = spendTotal(spend.days);
   const topSource = spend.sources[0] ?? null;
+  const topIsRun = topSource !== null && known.has(topSource.key);
 
   return (
     <div className="page">
       <div className="page__head">
         <div>
-          <p className="page__eyebrow">Commercial control</p>
+          <p className="page__eyebrow">Billing</p>
           <h1 className="page__title">Plans and credits</h1>
-          <p className="page__intro">
-            Manage the subscription that grants monthly capacity and add one-off credits when a
-            study needs more room.
-          </p>
+          <p className="page__intro">{billingIntro(subscription)}</p>
         </div>
         {subscription?.has_billing_account ? <ManageBillingButton /> : null}
       </div>
@@ -135,10 +136,22 @@ export default async function BillingPage({
           <span>{activity === null ? "activity unavailable" : `In the last ${range} days`}</span>
         </div>
         <div className="metric-card">
-          <p className="label">Top source</p>
-          <b>{topSource ? topSource.label : "—"}</b>
+          <p className="label">Used most by</p>
+          <b>
+            {topSource === null ? (
+              "—"
+            ) : topIsRun ? (
+              <NavLink className="cell-link" href={`/runs/${topSource.key}`}>
+                {topSource.label}
+              </NavLink>
+            ) : (
+              topSource.label
+            )}
+          </b>
           <span>
-            {topSource ? `${formatCredits(topSource.amount)} in the last ${range} days` : "No credits used yet"}
+            {topSource
+              ? `${formatCredits(topSource.amount)} credits in the last ${range} days`
+              : "No credits used yet"}
           </span>
         </div>
         <div className="metric-card">
@@ -162,8 +175,8 @@ export default async function BillingPage({
         ) : !catalogue.billing_enabled ? (
           <DashboardNotice
             action={{ href: SALES_CONTACT, label: "Contact us" }}
-            body="Contact your Hexera representative to discuss plan options for this workspace."
-            title="Online plan changes are unavailable"
+            body={MORE_CREDITS.body}
+            title={MORE_CREDITS.title}
           />
         ) : (
           <PlanPicker
@@ -192,29 +205,15 @@ export default async function BillingPage({
               ))}
             </nav>
           </div>
-          <p className="page__sub">
-            Daily credits by source, {spend.days[0]?.label} to {spend.days.at(-1)?.label}.
-            {activity.next_cursor ? ` The ${ACTIVITY_LIMIT} newest ledger entries; older spend stays in the ledger below.` : ""}
-          </p>
-          <section className="panel">
-            {spend.sources.length > 1 ? (
-              <div className="panel__head">
-                <p className="chart-legend">
-                  {spend.sources.map((source, index) => (
-                    <span className="chart-legend__item" key={source.key}>
-                      <i className={`chart-legend__swatch chart-legend__swatch--s${index}`} />
-                      {source.label}
-                    </span>
-                  ))}
-                </p>
-              </div>
-            ) : null}
-            {spent > 0 ? (
-              <CreditsChart days={spend.days} sources={spend.sources} />
-            ) : (
-              <p className="chart-empty">No credits used in this range.</p>
-            )}
-          </section>
+          <SpendActivity
+            entries={entries}
+            more={
+              activity.next_cursor
+                ? `Only your ${ACTIVITY_LIMIT} newest charges are counted; older ones are in the credit history below.`
+                : null
+            }
+            range={range}
+          />
         </section>
       )}
 
@@ -222,7 +221,7 @@ export default async function BillingPage({
         <DashboardNotice
           body="Refresh the page to try again. Your credit balance and history are not affected."
           retryLabel="Try again"
-          title="We couldn't load the credit ledger"
+          title="We couldn't load your credit history"
           tone="error"
         />
       ) : ledger.items.length === 0 ? (
@@ -232,7 +231,7 @@ export default async function BillingPage({
         />
       ) : (
         <section aria-labelledby="ledger-title" className="section">
-          <h2 className="section__title" id="ledger-title">Credit ledger</h2>
+          <h2 className="section__title" id="ledger-title">Credit history</h2>
           <div className="panel">
             <table className="table">
               <thead>
@@ -254,16 +253,11 @@ export default async function BillingPage({
                         {reason.text ? <span>{reason.text}</span> : null}
                         {reason.text && reason.runId ? <span className="cell-faint"> · </span> : null}
                         {reason.runId ? (
-                          names.has(reason.runId) ? (
-                            <NavLink className="cell-link" href={`/runs/${reason.runId}`}>
-                              {names.get(reason.runId)}
-                            </NavLink>
-                          ) : (
-                            <NavLink className="cell-link" href={`/runs/${reason.runId}`}
-                              title={reason.runId}>
-                              Run <span className="cell-id">{shortRunId(reason.runId)}</span>
-                            </NavLink>
-                          )
+                          <NavLink className="cell-link" href={`/runs/${reason.runId}`}>
+                            {known.has(reason.runId)
+                              ? runTitle(known.get(reason.runId) as RunRef)
+                              : "An earlier run"}
+                          </NavLink>
                         ) : null}
                         {!reason.text && !reason.runId ? <span className="cell-faint">—</span> : null}
                       </td>
@@ -283,7 +277,7 @@ export default async function BillingPage({
                 className="btn"
                 href={`/settings/billing?cursor=${encodeURIComponent(ledger.next_cursor)}`}
               >
-                Older movements
+                Older entries
               </Link>
             </div>
           ) : null}

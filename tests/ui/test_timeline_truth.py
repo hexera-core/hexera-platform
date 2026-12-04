@@ -266,11 +266,11 @@ def test_creating_the_mesh_lists_the_meshers_steps_each_with_its_own_time(live):
       play([{{type:'meshed', stage:'builder', cells: 3488033, ts: at(250)}}]);
       return {{running, line, built: steps()}};""")
     # each step once (a heartbeat or a moving count is no new step), the one running marked, the rest timed
-    assert out["running"] == [["done", "Meshing the wall", "0:30"], ["done", "Mending the wall", "1:00"],
+    assert out["running"] == [["done", "Meshing the wall", "30 s"], ["done", "Mending the wall", "1 min"],
                               ["now", "Filling the core with cubes", ""]], out["running"]
     # the line under them says only what they do not: the count
     assert "1.2M of about 3.9M cells" in out["line"] and "Filling" not in out["line"], out["line"]
-    assert out["built"][-1] == ["done", "Filling the core with cubes", "2:30"], out["built"]
+    assert out["built"][-1] == ["done", "Filling the core with cubes", "2 min 30 s"], out["built"]
 
 
 def test_every_line_of_the_box_is_shown_once_when_its_rows_are_opened(live):

@@ -155,10 +155,11 @@ def test_the_windsor_mesh_is_delivered_with_the_review_stated():
     assert "stopped making progress" in msg and "on our side" in msg
     # the reviewer did look - it is the verdict that was never reached
     assert "no review verdict was reached" in msg
-    assert "Every automatic check on the mesh passed" in msg
+    # RESULT-1: the valid-mesh claim, worded for the route, said once
+    assert msg.count("The mesh is valid") == 1 and "but the review did not finish" in msg
     assert "Review: did not finish" in msg and "Review: passed" not in msg
     assert _GENERIC not in msg
-    assert "Required deliverable: ready to download" in msg
+    assert "Required deliverable" not in msg     # the download button says it
 
 
 @pytest.mark.parametrize("over", [

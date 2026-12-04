@@ -1,7 +1,7 @@
 // The sidebar's recent-runs list, as data. Pure, so the list's behaviour is testable without
 // rendering it.
 
-import { runTitle, statusLabel } from "./run-status";
+import { runTitle, statusClass, verdictWords } from "./run-status";
 
 export type RecentRun = {
   id: string;
@@ -26,7 +26,8 @@ const LIVE = new Set(["running", "pending", "queued", "pending_review"]);
  *  the colour alone. */
 export function runDot(status: string, reviewOutcome?: string | null): "ok" | "warn" | "bad" | "live" | "" {
   if (status === "succeeded") {
-    return reviewOutcome === "delivered_with_concerns" ? "warn" : "ok";
+    // the same rule as the runs table's mark: a delivery with notes is amber, a clean pass green
+    return statusClass(status, reviewOutcome).endsWith("--warn") ? "warn" : "ok";
   }
   if (status === "failed") {
     return "bad";
@@ -34,8 +35,8 @@ export function runDot(status: string, reviewOutcome?: string | null): "ok" | "w
   return LIVE.has(status) ? "live" : "";
 }
 
-/** How long ago a run started, in the shortest honest words: "now", "12 min", "3 h", "2 d",
- *  "5 w". An empty string when the time is missing or in the future by more than a minute
+/** How long ago a run started, in the shortest honest words: "now", "12 min ago", "3 h ago",
+ *  "2 d ago", "5 w ago". An empty string when the time is missing or in the future by more than a minute
  *  (clock skew), so the row never shows a negative age. */
 export function ageWords(iso: string | null, now: number): string {
   if (!iso) {
@@ -54,14 +55,14 @@ export function ageWords(iso: string | null, now: number): string {
   }
   const m = Math.floor(s / 60);
   if (m < 60) {
-    return `${m} min`;
+    return `${m} min ago`;
   }
   const h = Math.floor(m / 60);
   if (h < 24) {
-    return `${h} h`;
+    return `${h} h ago`;
   }
   const d = Math.floor(h / 24);
-  return d < 14 ? `${d} d` : `${Math.floor(d / 7)} w`;
+  return d < 14 ? `${d} d ago` : `${Math.floor(d / 7)} w ago`;
 }
 
 /** One row of the list: where it links, what it says and how it is marked. */
@@ -71,7 +72,7 @@ export function recentRow(run: RecentRun, now: number) {
     title: runTitle({ task_label: run.task_label, is_rerun: run.is_rerun }),
     dot: runDot(run.status, run.review_outcome),
     // the dot's meaning in words, for a screen reader and the hover title
-    words: statusLabel(run.status, run.review_outcome),
+    words: verdictWords(run.status, run.review_outcome),
     age: ageWords(run.created_at, now),
   };
 }

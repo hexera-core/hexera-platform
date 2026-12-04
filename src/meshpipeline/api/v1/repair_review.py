@@ -141,7 +141,11 @@ async def get_review(job_id: uuid.UUID, owner_id: str = Depends(owner_dep),
         offered = park is None or delivered
         items = await repo.items_for(db, job_id, None if offered else park.id)
     if not items:
-        raise HTTPException(409, "This run has nothing to review")
+        # NOTHING TO REVIEW IS AN ANSWER, not a conflict: the console asks on every delivered run,
+        # and a 409 here put an error on every clean result page (3 Dec walk). offerReview and
+        # openParked show nothing for a status that is neither offered nor open.
+        return {"job_id": str(job_id), "status": "none", "geometry_session_id": "",
+                "groups": [], "decided": 0, "open": 0, "truncated": 0, "total": 0}
     # The served status is the job's AND the park's together: an open park under a job that has
     # moved on (resumed, cancelled) is no longer something a person can act on.
     session_id = (park.geometry_session_id if park is not None

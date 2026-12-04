@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { auth } from "@/auth";
+import { SIGN_IN_GATE } from "@/app/_components/sign-in-gate";
 import { SignOutButton } from "@/app/_components/auth-buttons";
 import { DashboardStyles } from "@/app/_components/legacy-styles";
 import { RECENT_LIMIT, type RecentRun } from "@/app/_components/recent-runs";
@@ -17,7 +18,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
   const session = await auth();
   const ownerId = ownerIdFromSession(session);
   if (!session || !ownerId) {
-    redirect("/sign-in");
+    redirect(SIGN_IN_GATE);
   }
   // DECISION 4. An unverified address does not reach the product. /verify-email lives in the
   // (auth) group, which has no such gate, so there is no redirect loop.

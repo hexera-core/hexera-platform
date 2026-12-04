@@ -596,11 +596,18 @@ def given_remark(engines: Sequence[str]) -> str:
     return f"they went to {where}; no step reported a specific change for them."
 
 
+#: RESULT-3: the lead of a remark whose asks all came from the plan the user accepted (the flow conditions' proposal),
+#: never "From your notes" when no note was typed (application/pipeline_run._plan_led)
+PLAN_LEAD = "From the plan you accepted:"
+
+
 def result_lines(remarks: Sequence[Any], *, consumer: str = "delivery") -> list[str]:
     """The result's 'From your notes' lines, one per remark ([] with none). A remark that already says where it came
-    from ("From your settings: ...", engines/meshing_standard.remark) is kept as it is."""
+    from ("From your settings: ...", engines/meshing_standard.remark; "From the plan you accepted: ...") is kept as
+    it is."""
     _reader(consumer)
-    return [str(r).strip() if str(r).strip().startswith("From your ") else f"From your notes: {str(r).strip()}"
+    return [str(r).strip() if str(r).strip().startswith(("From your ", PLAN_LEAD))
+            else f"From your notes: {str(r).strip()}"
             for r in remarks or () if str(r).strip()]
 
 
@@ -608,7 +615,7 @@ __all__ = ["ATTACHED_TEXT_MAX", "ATTACHMENT_KEYS", "FACE_KEYS", "carried", "for_
            "QUESTION", "REMARKS_FILE", "REMARK_DESCRIPTION", "ROUTE_CONSUMERS", "RULE_EVERY_ROUTE",
            "RULE_NEVER_FAILS", "RULE_VERBATIM", "SOURCE_CHAT", "SOURCE_CONSOLE", "SOURCE_SETTINGS", "answer",
            "answers_now", "asked", "capture", "chat_block", "clean", "clicked", "context_block", "drop_remark", "is_skip", "make",
-           "merge", "own_notes", "MAX_ANSWERS_CHARS", "RULE_CHANGE_OF", "RULE_CLICK_ANSWERS", "said",
+           "merge", "own_notes", "MAX_ANSWERS_CHARS", "PLAN_LEAD", "RULE_CHANGE_OF", "RULE_CLICK_ANSWERS", "said",
            "prompt_block", "SYSTEM_LEADS", "system_written",
            "read_remarks", "record_remark", "render", "result_lines", "workspace_block",
            "write_file"]

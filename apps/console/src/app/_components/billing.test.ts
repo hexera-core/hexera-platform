@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { SpendActivity } from "./billing-activity";
 import {
+  MORE_CREDITS,
+  billingIntro,
   chargingNote,
   checkoutBanner,
   checkoutFailureMessage,
@@ -160,4 +166,38 @@ test("the charging note keeps only the charge rule when no plan applies", () => 
     assert.match(note, /Credits are charged only for completed runs\./);
     assert.doesNotMatch(note, /billed at the end of the month|invoiced/);
   }
+});
+
+test("the page's first line says which plan the workspace is on, and promises nothing it cannot do", () => {
+  assert.equal(billingIntro(sub()), "You are on the Starter plan.");
+  assert.equal(billingIntro(sub({ plan: "", status: "" })), "You are using the credits your account started with.");
+  assert.equal(billingIntro(null), "Your credits and what they were used for.");
+  for (const line of [billingIntro(sub()), billingIntro(null), MORE_CREDITS.title, MORE_CREDITS.body]) {
+    assert.doesNotMatch(line, /[Mm]anage the subscription|representative|unavailable/);
+  }
+  assert.equal(MORE_CREDITS.title, "Need more credits?");
+  assert.equal(MORE_CREDITS.body, "Email us and we'll add credits or change your plan.");
+});
+
+test("the credits chart: the reader's days, whole names in the legend, and a scale with its unit", () => {
+  const now = Date.now();
+  const iso = (daysAgo: number) => new Date(now - daysAgo * 86_400_000).toISOString();
+  const html = renderToStaticMarkup(
+    createElement(SpendActivity, {
+      entries: [
+        { amount: -118, created_at: iso(1), key: "r1", label: "fixed-wing drone external flow · Dec 1" },
+        { amount: -40, created_at: iso(2), key: "r2", label: "fixed-wing drone external flow · Nov 28" },
+        { amount: 500, created_at: iso(2), key: "other", label: "Other" },
+      ],
+      range: 30,
+      timeZone: "UTC",
+    }),
+  );
+  assert.match(html, /<p class="page__sub">Credits used per day, [A-Z][a-z]{2} \d{1,2} to [A-Z][a-z]{2} \d{1,2}\.<\/p>/);
+  assert.match(html, />fixed-wing drone external flow · Dec 1<\/span>/);
+  assert.match(html, />fixed-wing drone external flow · Nov 28<\/span>/);
+  assert.match(html, />118 credits<\/text>/);
+  // the first day's label hangs inside the picture
+  assert.match(html, /<text class="chart__label" text-anchor="start" x="4" y="194">/);
+  assert.doesNotMatch(html, /ledger/);
 });

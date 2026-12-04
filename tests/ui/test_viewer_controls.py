@@ -90,7 +90,8 @@ def test_right_drag_pans_left_drag_turns_and_the_up_axis_is_the_users(live, tmp_
       c.click(); r.again = state(); c.click(); r.offAgain = state();
       return r;
     }})()""")
-    assert chip["text"] == "Colour by non-orthogonality · skewness · aspect ratio", chip
+    # ...and the size of each drawn face, measured in the page (S03-11)
+    assert chip["text"] == "Colour by non-orthogonality · skewness · aspect ratio · size", chip
     assert chip["role"] == "button" and chip["off"] == [False, "false", False], chip
     assert chip["on"] == [True, "true", True] and chip["closed"] == [False, "false", False], chip
     assert chip["again"] == [True, "true", True] and chip["offAgain"] == [False, "false", False], chip

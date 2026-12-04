@@ -12,6 +12,16 @@ export function sidebarHidden(value: string | undefined | null): boolean {
   return value === "hidden";
 }
 
+/** The width at and under which the sidebar is a bar across the top (dashboard.css). */
+export const NARROW_QUERY = "(max-width: 860px)";
+
+/** Whether the Settings fold opens by itself on arriving at a page. In the wide sidebar it opens on
+ *  a settings page, so the user sees where they are. On the narrow bar its menu drops OVER the page,
+ *  so it never opens by itself there: it waits for a tap. */
+export function settingsFoldOpens(inSettings: boolean, narrow: boolean): boolean {
+  return inSettings && !narrow;
+}
+
 /** The cookie that records the choice. */
 export function sidebarCookie(hidden: boolean): string {
   return `${SIDEBAR_COOKIE}=${hidden ? "hidden" : "shown"}; path=/; max-age=${MAX_AGE_S}; samesite=lax`;

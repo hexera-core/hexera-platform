@@ -1,7 +1,6 @@
 import React from "react";
 
 import {
-  AUTO_HELP,
   AUTO_LABEL,
   REPAIR_INTRO,
   type RepairSettings,
@@ -18,7 +17,8 @@ type RepairSettingsViewProps = {
 };
 
 /**
- * THE CAD REPAIR SETTING, AS DRAWN: one switch and the line that says who may change it. No hooks: the page's client
+ * THE CAD REPAIR SETTING, AS DRAWN: the intro, one labelled switch, and - for a member who is not an admin - the
+ * line that says who may change it. No hooks: the page's client
  * panel holds the state, and this renders the same markup on the server, in the browser and in a test.
  */
 export function RepairSettingsView({ busy, error, on, onToggle, saved }: RepairSettingsViewProps) {
@@ -28,22 +28,17 @@ export function RepairSettingsView({ busy, error, on, onToggle, saved }: RepairS
       <p className="page__sub">{REPAIR_INTRO}</p>
       <label className="repair-settings__switch" htmlFor="repair-auto-accept">
         <input
-          aria-describedby="repair-auto-accept-help"
           checked={on}
           disabled={locked || busy}
           id="repair-auto-accept"
           onChange={(event) => onToggle?.(event.target.checked)}
           type="checkbox"
         />
-        <span>
-          <b>{AUTO_LABEL}</b>
-          <span className="repair-settings__help" id="repair-auto-accept-help">
-            {AUTO_HELP}
-          </span>
-        </span>
+        <span>{AUTO_LABEL}</span>
       </label>
+      {/* kept in the page even when empty, so "Saving…" is announced when it appears */}
       <p className="page__sub" role="status">
-        {busy ? "Saving…" : scopeLine({ ...saved, auto_accept_repairs: on })}
+        {busy ? "Saving…" : scopeLine(saved)}
       </p>
       {error ? (
         <p className="form-error" role="alert">
