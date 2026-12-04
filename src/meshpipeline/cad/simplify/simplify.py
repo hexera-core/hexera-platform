@@ -703,8 +703,11 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         # A FACE PICKED IN THE NOTES COULD NOT BE PLACED (application/pipeline_run._with_noted_faces): its features
         # cannot be kept by a box nobody can draw, and a face asked to be meshed finely is never removed first - so
         # nothing is, before any kernel call
-        raise SimplifyRefused("a face picked in the notes could not be placed on the part",
-                              measurements={"refusal": "noted_lost"})
+        # (`noted_unread`: the store could not give the picks at all - said as that, never as a face not found)
+        unread = bool(picks.get("noted_unread"))
+        raise SimplifyRefused("the faces picked in the notes could not be read" if unread
+                              else "a face picked in the notes could not be placed on the part",
+                              measurements={"refusal": "noted_unread" if unread else "noted_lost"})
     # THE ONE ABSOLUTE DEADLINE, taken at entry: the attempt node's wait_for started its clock
     # before this call, and every solve below spends a slice of this.
     # (a quarter of a short clock at most: a deployment that sets one still gets a removal and a check)

@@ -2857,3 +2857,9 @@ one-signed package changes the part less than the whole package does (the bound'
 of the package inside the per-feature margin would cover every feature. That saves about 20 s here, but the clusters
 are built from the screen's regions and lone features read their own pieces, so it is a restructuring of
 verify_package and needs its own bench.
+
+## 2026-12-06 - a seventy-sixth review: one blip that cancelled a simplification fixed
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a brief error reading the face map at run start (any exception from face_pick.noted_faces) set `noted_lost` at once: the simplification was cancelled, and the card said a picked face "could not be found on the part" when the store simply had not answered | `_with_noted_faces` reads again on SIMPLIFY_CHOICE_RETRY_S (0.5/1/2 s, as the stored choice is). Still unread: `noted_unread` with `noted_lost`, refusal `noted_unread`, and the card says "The faces you picked in your notes could not be read when the run started, ..." - never "not found". Tests: a store failing once still places the picks; a store that stays down is read four times, refused as unread; simplify_step_file refuses `noted_unread` under its own refusal |

@@ -197,7 +197,8 @@ class PipelineState(TypedDict):
     # standard test load and says so. `noted` [{id, sig}] and `noted_diag_m`: the faces picked with the user's own
     # notes (NOTE-17, application/pipeline_run._with_noted_faces) and the diagonal they were read against - never a
     # load, only kept: no feature on or next to one is removed. `noted_lost` True: a face picked in the notes could
-    # not be placed, and the simplification refuses (cad/simplify/simplify.simplify_step_file); so it does over any
+    # not be placed, and the simplification refuses (cad/simplify/simplify.simplify_step_file) - with `noted_unread`
+    # True too when the face map could not be read at all (read again first): refusal `noted_unread`; so it does over any
     # mark or noted face stored without what places it (its size or its face: refusal `marks_unplaced`).
     # `{"choice_unread": True}` with simplify_requested False: the stored choice could not be read at approval nor at
     # run start - not simplified, and the card says the choice could not be read (pipeline/simplify_result).

@@ -152,9 +152,31 @@ def test_a_noted_face_that_cannot_be_placed_refuses_the_simplification(monkeypat
     def boom(sid, n):
         raise OSError("store")
     monkeypatch.setattr(face_pick, "noted_faces", boom)
+    slept: list = []
+    monkeypatch.setattr("time.sleep", slept.append)
     with caplog.at_level(logging.WARNING):
-        assert pr._with_noted_faces(dict(MARKS), notes, "s") == {**MARKS, "noted_lost": True}
-    assert "could not be placed" in caplog.text
+        # read again on each wait, then still unread: refused and said as unread - never as a face not found
+        assert pr._with_noted_faces(dict(MARKS), notes, "s") == {**MARKS, "noted_lost": True, "noted_unread": True}
+    assert slept == list(pr.SIMPLIFY_CHOICE_RETRY_S)
+    assert "could not be read" in caplog.text and "not simplified" in caplog.text
+
+
+def test_a_store_that_fails_once_still_places_the_noted_faces(monkeypatch):
+    # a blip reading the face map must not cancel the simplification: read again, and the picks ride along
+    import meshpipeline.application.pipeline_run as pr
+    from meshpipeline.application import face_pick
+    notes = [{"text": "fine here", "faces": [NOTE_FACE]}]
+    calls: list = []
+
+    def flaky(sid, n):
+        calls.append(sid)
+        if len(calls) == 1:
+            raise OSError("store")
+        return [NOTE_FACE], 0.3, 0
+    monkeypatch.setattr(face_pick, "noted_faces", flaky)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    assert pr._with_noted_faces(dict(MARKS), notes, "s") == {**MARKS, "noted": [NOTE_FACE], "noted_diag_m": 0.3}
+    assert len(calls) == 2
 
 
 def test_the_noted_faces_are_added_after_every_gate_and_only_to_a_tick():

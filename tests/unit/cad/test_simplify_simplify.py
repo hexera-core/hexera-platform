@@ -819,6 +819,11 @@ def test_a_noted_face_that_could_not_be_placed_refuses_before_anything_is_read(t
         simplify_step_file(tmp_path / "missing.step", tmp_path / "out.step", verifier=_verifier(set(), seen),
                            picks={"noted_lost": True})
     assert caught.value.measurements == {"refusal": "noted_lost"} and not seen
+    # the face map could not be read at all: refused the same way, under its own refusal (said as unread)
+    with pytest.raises(SimplifyRefused, match="could not be read") as caught:
+        simplify_step_file(tmp_path / "missing.step", tmp_path / "out.step", verifier=_verifier(set(), seen),
+                           picks={"noted_lost": True, "noted_unread": True})
+    assert caught.value.measurements == {"refusal": "noted_unread"} and not seen
 
 
 def test_a_mark_or_noted_face_no_box_can_be_drawn_for_refuses_before_any_removal(tmp_path):
