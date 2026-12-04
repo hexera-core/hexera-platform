@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from meshpipeline.api.v1.geometry import ConfirmIn, ConfirmedOpening
+from meshpipeline.api.v1.geometry import ConfirmedOpening, ConfirmIn
 from meshpipeline.application import part_understanding as pu
 from meshpipeline.application.geometry_confirmation import check_said, check_said_of, confirmation_message
 
