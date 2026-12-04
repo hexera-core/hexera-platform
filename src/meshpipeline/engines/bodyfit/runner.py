@@ -53,6 +53,28 @@ NOT_CLOSED_RC = 3
 FOLDED_RC = 5
 #: what route B needs left of the run's time to be worth starting
 B_MIN_SECONDS = 120
+#: LAD-cfd-tmp10: route B (tetrahedra from the wall's own triangles, then snappyHexMesh's layers) is not started when a
+#: sound mesh is already built and B's tetrahedra are priced (wrapped_run.TETS_CELLS_PER_WALL_TRIANGLE) past B_OVER_SOUND
+#: times its cells (lab, 4 Dec: a 970,762-triangle hull, its cube mesh sound at 2.68 M cells in 22 minutes; route B
+#: then built 14.5 M tetrahedra in 31 minutes, with broken cells, and lost the pick)
+B_OVER_SOUND = 2.0
+RULE_B_SIZE = "LAD-cfd-tmp10"
+
+
+def b_oversized(built, wall_triangles: int) -> str:
+    """LAD-cfd-tmp10: why route B is not started (the first sound route of `built` and B's priced cells), "" when it
+    may be."""
+    from meshpipeline.engines.bodyfit.wrapped_run import TETS_CELLS_PER_WALL_TRIANGLE
+    sound = next((r for r in built if r and "mesh_ok" in r and not r.get("fatal") and int(r.get("cells") or 0) > 0),
+                 None)
+    if sound is None or wall_triangles <= 0:
+        return ""
+    have = int(sound["cells"])
+    est = int(TETS_CELLS_PER_WALL_TRIANGLE * wall_triangles)
+    if est <= B_OVER_SOUND * have:
+        return ""
+    return (f"not started: a sound mesh of {have:,} cells is built, and tetrahedra from the wall's {wall_triangles:,} "
+            f"triangles would make about {est:,} cells")
 #: the cell kinds checkMesh counts, carried on every route's record (LAD-cfd-24's rows)
 CELL_TYPES = ("hexahedra", "prisms", "pyramids", "tetrahedra", "polyhedra")
 #: LAD-cfd-21: the fill probe's time (route B's plain fill took 9-15 s on the 300k-560k triangle board walls)
@@ -727,10 +749,16 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
                 shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
             else:
                 _keep(ws, "A")
+            too_big = b_oversized((p, a2, a), int(surf.get("triangles") or 0))
             if not hxt_fills:
                 b = {"route": "B", "why": "skipped: gmsh's HXT filler could not fill the bare wall (fill probe)"}
                 record["routes"].append(b)
                 log_lines.append(f"[bodyfit] route B: {b['why']}")
+            elif too_big:
+                # LAD-cfd-tmp10: never minutes on a mesh several times the sound one already built
+                b = {"route": "B", "why": too_big, "rule": RULE_B_SIZE}
+                record["routes"].append(b)
+                log_lines.append(f"[bodyfit] route B: {too_big}")
             elif route_deadline() - time.monotonic() >= B_MIN_SECONDS:
                 b = _route(ws, "B", spec, bashrc=bashrc, deadline=route_deadline(), threads=threads)
                 record["routes"].append({k: v for k, v in b.items() if k != "quality"})

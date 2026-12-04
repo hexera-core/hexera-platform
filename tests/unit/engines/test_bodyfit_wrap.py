@@ -607,3 +607,14 @@ def test_a_round_zero_past_the_ceiling_is_not_delivered(tmp_path):
                                 routes=[{"mesh_ok": True, "fatal": [], "failed_checks": 0, "cells": 46_000_000}])
     assert best is None
     assert "its mesh came out at 46,000,000 cells, past the 20,000,000 built without asking" in rec["wrap"]["refused"]
+
+
+def test_route_b_is_not_started_past_twice_a_sound_mesh():
+    # LAD-cfd-tmp10: a sound cube mesh of 2.68 M cells; B's tetrahedra from 970,762 wall triangles about 14.6 M
+    from meshpipeline.engines.bodyfit import runner as R
+    sound = {"mesh_ok": True, "cells": 2_680_000, "fatal": []}
+    why = R.b_oversized((sound, None, {"why": "gmsh stopped"}), 970_762)
+    assert "2,680,000" in why and "14,561,430" in why
+    assert R.b_oversized((sound,), 100_000) == ""                                   # 1.5 M: B may run
+    assert R.b_oversized(({"why": "no mesh"}, None), 970_762) == ""                 # nothing sound: B may run
+    assert R.b_oversized(({"mesh_ok": True, "cells": 2_680_000, "fatal": ["negative-volume cells"]},), 970_762) == ""
