@@ -213,6 +213,41 @@ def _container_mem_bytes() -> int:
 RANKS_MAX = 64
 #: RUN-14: the log of a run stopped in snappyHexMesh's leak-path writer, kept beside the run made again
 LEAK_WRITER_LOG = "snappyHexMesh.leak_writer.log"
+#: TIME-tmp1, THE KEPT PASS: a snappyHexMesh run stopped by its time after it wrote its SNAPPED mesh (the castellated
+#: cells snapped to the wall, no layers yet) hands that mesh back - a real, body-fitted mesh, its missing layers a note -
+#: instead of nothing. The castellated mesh alone (a staircase wall) and blockMesh's background box are never kept.
+#: Measured (fb8 lab, 4 Dec): both owner shapes' snapped meshes (4.28 M and 4.39 M cells) were on disk 10 and 15 min
+#: before the clock stopped their layer stage, and both runs ended with no mesh.
+RULE_KEPT_PASS = "TIME-tmp1"
+#: the time the kept mesh's reassembly may take after the stop (reconstructParMesh of a few million cells: about a minute)
+KEPT_PASS_S = 600
+
+
+def kept_snapped_phase(ws: Path, log_text: str, *, ranks: int) -> dict | None:
+    """The snapped mesh a stopped run left whole: {"time": where it is ("constant" or a time folder), "cells": its
+    count, "phase": "snapped"} - when the log says the snapped mesh was written in full (every "Writing mesh to time"
+    has its "Wrote mesh in", and "Mesh snapped in" follows) and the layer stage did not finish. None otherwise."""
+    import re
+    if "Mesh snapped in" not in log_text or "Layers added in" in log_text:
+        return None
+    if log_text.count("Writing mesh to time") != log_text.count("Wrote mesh in"):
+        return None                                  # stopped while a mesh was being written: nothing whole to keep
+    m = re.findall(r"Snapped mesh : cells:(\d+)", log_text)
+    cells = int(m[-1]) if m else 0
+    if cells <= 0:
+        return None
+    where = "constant"
+    first = ws / "processor0" if ranks >= 2 else ws
+    for t in ("2", "1"):
+        # a run without -overwrite (engines/snapped_keep, progressive snapshots) writes each phase in its own folder
+        if (first / t / "polyMesh" / "owner").exists():
+            where = t if t == "2" else ""
+            break
+    if not where:
+        return None                                  # only the castellated phase's folder: a staircase, never kept
+    if not (first / ("constant" if where == "constant" else where) / "polyMesh" / "owner").exists():
+        return None
+    return {"rule": RULE_KEPT_PASS, "phase": "snapped", "time": where, "cells": cells}
 
 
 def _rank_count(*, hard_max: int = RANKS_MAX, gib_per_rank: float = 3.0) -> int:
@@ -259,6 +294,7 @@ def _run_snappy_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
     wall_at = _time.monotonic() + float(timeout)
     stalled: list[str] = []
     oom: list[float] = []      # stopped before the machine ran out of memory (GiB in use then)
+    kept_pass: list[dict] = []  # TIME-tmp1: the snapped mesh a run stopped by its time handed back
 
     # THE SIZE BRAKE (engines/size_brake): an external body's snappyHexMesh is stopped as
     # soon as its own log says the mesh is headed far past its cell budget - after castellation, or
@@ -342,6 +378,10 @@ def _run_snappy_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
             out["launch_failed"] = _launch
             shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
             logger.error("snappy: %s", _launch)
+        if kept_pass:
+            # TIME-tmp1: the run was stopped by its time, and its snapped mesh is the mesh it hands back - a finished
+            # run for every reader after this (no guard trip, no replay), its missing layers said by `kept_pass`
+            out.update(kept_pass=dict(kept_pass[-1]), timed_out=False, rc=0, stopped_by_time=True)
         from meshpipeline.engines.snapped_keep import read_reuse
         _reuse = read_reuse(ws)
         if _reuse:
@@ -491,6 +531,25 @@ def _run_snappy_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
                 timed_out = timed_out or rp.timed_out
                 if rp.ok:
                     _merge_class_patches()
+            elif sm.timed_out and not oversize and not oom:
+                # TIME-tmp1, THE KEPT PASS: stopped by its time with its snapped mesh written whole - that mesh is
+                # put together and handed back (no layers, said), given KEPT_PASS_S past the stop to do it
+                _log = ws / "snappyHexMesh.log"
+                _kp = kept_snapped_phase(ws, _log.read_text(errors="replace") if _log.exists() else "",
+                                         ranks=nproc)
+                if _kp is not None:
+                    wall_at = max(wall_at, _time.monotonic() + KEPT_PASS_S)
+                    _t = _kp["time"]
+                    _cmd = ("reconstructParMesh -constant -mergeTol 1e-6" if _t == "constant" else
+                            f"reconstructParMesh -time {_t} -mergeTol 1e-6 && rm -rf constant/polyMesh && "
+                            f"mv {_t}/polyMesh constant/polyMesh && rm -rf {_t}")
+                    rp = _sh(_cmd, "reconstructParMesh.log", name="kept_pass", authoritative=False,
+                             expected=("constant/polyMesh/owner", "constant/polyMesh/boundary"))
+                    if rp.ok:
+                        _merge_class_patches()
+                        kept_pass.append(_kp)
+                        logger.warning("snappy: stopped by its time after the snapped mesh was written - the snapped "
+                                       "mesh (%d cells, no layers) is kept (%s)", _kp["cells"], RULE_KEPT_PASS)
         if not timed_out:                                   # keep the workspace / round-trip tar lean
             for pd in ws.glob("processor*"):                # (preserve processor dirs on timeout as evidence)
                 shutil.rmtree(pd, ignore_errors=True)

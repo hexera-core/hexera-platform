@@ -55,7 +55,9 @@ def _run_stamped(runner, workspace: Any, *, engine: str, bashrc: str, timeout: i
     det.pin_process_environment(engine)
     with det.recording() as rec:
         out = runner(workspace, bashrc=bashrc, timeout=int(timeout))
-        if isinstance(out, dict) and out.get("timed_out") and not rec.guard_trips:
+        # (a run that handed back the mesh it kept when its time stopped it - TIME-tmp1, the kept pass - is no trip: its
+        # mesh is judged as built)
+        if isinstance(out, dict) and out.get("timed_out") and not out.get("kept_pass") and not rec.guard_trips:
             # the runner did not say which of its steps hit the guard: the run itself did
             det.note_guard_trip(engine, guard_s=float(timeout))
         try:
