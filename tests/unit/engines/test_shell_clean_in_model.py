@@ -573,3 +573,17 @@ def test_a_big_part_starts_without_the_cavity_remeshing(gm, monkeypatch):
     out = SQQ.whole_model(gm, faces, held, set(rings), budget_s=200.0)
     assert topos and set(topos) == {SQQ.IN_MODEL_TOPO_LIGHT}
     assert out["kept"] == len(faces) and out.get("topology_light")
+
+
+def test_the_sizes_view_is_thinned_keeping_the_smallest_size_in_each_place():
+    # SHMESH-148: a 100 x 100 plate in 1 mm triangles, sizes 5 except a 2 x 2 patch of 0.5 - thinned to about 100
+    rows = []
+    for i in range(100):
+        for j in range(100):
+            s = 0.5 if (40 <= i < 42 and 40 <= j < 42) else 5.0
+            for tri in (((i, j), (i + 1, j), (i + 1, j + 1)), ((i, j), (i + 1, j + 1), (i, j + 1))):
+                rows.append([c for p in tri for c in (*p, 0.0)] + [s, s, s])
+    V = np.array(rows, dtype=float)
+    out = SQQ._thin_view(V, 100)
+    assert 80 <= len(out) <= 150
+    assert out[:, 9].min() == 0.5                              # (the fine patch keeps its size)

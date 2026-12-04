@@ -2192,7 +2192,34 @@ def _first_sizes(gmsh, faces: list[int], ceiling: float | None, floor: float | N
                 size = np.maximum(size, float(floor))
             for a, b, c in ([(0, 1, 2)] if k == 3 else [(0, 1, 2), (0, 2, 3)]):
                 rows.append(np.column_stack([P[:, a], P[:, b], P[:, c], size, size, size]))
-    return np.vstack(rows) if rows else None
+    if not rows:
+        return None
+    out = np.vstack(rows)
+    return _thin_view(out, IN_MODEL_VIEW_MAX) if IN_MODEL_VIEW_MAX and len(out) > IN_MODEL_VIEW_MAX else out
+
+
+#: SHMESH-148: the sizes view the quad mesher reads (by each point's closest triangle: gmsh's search goes through them
+#: all, for every point it sizes) is thinned to about IN_MODEL_VIEW_MAX triangles - in each cell of a grid sized to
+#: give that many over the part's area, the triangle with the smallest size. Why: a pan's 64k-triangle view held the
+#: mesher in its first step for minutes; on a 11k view, 345 samples gave the same count (44.6k against 43.7k quads)
+#: in 64 s against 95 s
+IN_MODEL_VIEW_MAX = 3000
+
+
+def _thin_view(V: np.ndarray, n: int) -> np.ndarray:
+    """SHMESH-148: about n rows of the "ST" view V - per grid cell (sized to give n cells over its area) the row of
+    the smallest size."""
+    P = V[:, :9].reshape(-1, 3, 3)
+    area = float(0.5 * np.linalg.norm(np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]), axis=1).sum())
+    if area <= 0:
+        return V
+    cell = math.sqrt(area / float(n))
+    key = np.floor(P.mean(axis=1) / cell).astype(np.int64)
+    order = np.lexsort((V[:, 9], key[:, 2], key[:, 1], key[:, 0]))
+    k_sorted = key[order]
+    first = np.ones(len(order), dtype=bool)
+    first[1:] = (k_sorted[1:] != k_sorted[:-1]).any(axis=1)
+    return V[order[first]]
 
 
 def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float, log: str,
