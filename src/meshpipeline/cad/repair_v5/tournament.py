@@ -605,9 +605,18 @@ def find_siblings(pool: Any, ws: Workspace, defect: Defect) -> Defect | None:
 # (none): collapse_edge was "unaimable: aims at edges; the defect carries faces" in every round. The body's four
 # edges of 0.067 and 0.199 mm (two mirrored pairs, 1/65 and 1/22 of e) were never aimed. Lab 2026-12-01: collapsing
 # them (0.2 mm moved) took gmsh_prod on the WHOLE part from SICN 0.0051 to a pass (panel 1/4 -> 2/4).
-# So: a low_quality mesher defect a body fails alone, whose menu has collapse_edge and whose cause gives it nothing
-# to aim at, gets the body's edges under `TINY_EDGE_OF_E` x e as collapse_edge's ends. Only collapse_edge reads them;
-# its candidate is verified like every other.
+# So: a low_quality mesher defect a body fails alone, whose menu has collapse_edge, gets the body's edges under
+# `TINY_EDGE_OF_E` x e as collapse_edge's ends. Only collapse_edge reads them; its candidate is verified like every
+# other.
+# CRS v5 lane B (e63710eae340 and its six ABC copies of that part, standing set 2026-12-03): the gate used to be
+# "nothing else to aim at", and in that run the cause ALWAYS had something: the gmsh_prod site was a sliver region whose
+# 4.1 mm face carried its own short ends (collapse_edge: no_fit on every one), the gmsh_default site a small_edge region
+# that aimed one 0.067 mm edge with 1.1 mm riders (moved the part 1.24 mm, "moved"). The tiny edges, 14 mm from the
+# gmsh_prod worst element (past the narrow detector's 3 e reach), were never collapsed, and every low_quality
+# tournament on the housing came back unrepaired. Measured (local, 2026-12-04): the round-1 state of that run with the
+# housing's tiny edges collapsed (6 of 8; two 0.086 mm edges on a seam declined) took gmsh_prod 0.0051 -> pass and
+# gmsh_default 0.0026 -> pass on the WHOLE part. So the body's tiny edges now JOIN whatever the cause already aims
+# (`aim_tiny_edges`): the ends keep theirs, the size is the larger, and collapse_edge leaves any edge it cannot remove.
 
 #: an edge this many times under e (the defect's own) is tiny: a mesher cannot resolve it at that element size
 TINY_EDGE_OF_E = 0.05
@@ -616,15 +625,14 @@ MAX_TINY_EDGES = 8
 
 
 def wants_tiny_edges(defect: Defect, menu: Sequence[Repair]) -> bool:
-    """A low_quality MESHER defect a body fails alone, with collapse_edge on its menu and nothing for it to aim at
-    (no edge in its aim, no ends). Pure."""
+    """A low_quality MESHER defect a body fails alone, with collapse_edge on its menu, whose body's tiny edges were
+    not looked for yet. Pure."""
     from meshpipeline.cad.repair_v5 import quality as QL
 
     alone = (defect.measurement or {}).get("alone") or {}
     cause = defect.cause or {}
     return (defect.cls == QL.LOW_QUALITY and defect.kind == "mesher" and alone.get("what") == "body"
             and len(alone.get("bodies") or ()) == 1 and ("collapse_edge",) in tuple(menu)
-            and not cause.get("ends") and not any(str(e)[:1] == "E" for e in cause.get("aim") or ())
             and not cause.get("tiny_edges"))
 
 
@@ -637,12 +645,17 @@ def tiny_edges(faults: list, faces: set, e_mm: float) -> list:
 
 
 def aim_tiny_edges(defect: Defect, edges: list) -> Defect:
-    """`defect` with collapse_edge's ends and size set to `edges` (small_edge faults). Pure."""
+    """`defect` with `edges` (small_edge faults, its body's tiny edges) JOINED to collapse_edge's ends, first: the
+    ends it already had stay, and the size is the larger of its own and the tiny edges' (each collapse moves the part
+    no more than its own edge is long; the size only refuses a longer one). Pure."""
     from meshpipeline.cad.repair_v5 import quality as QL
 
+    old = dict(defect.cause or {})
     longest = max(float(f.measured["length_mm"]) for f in edges)
-    cause = {**(defect.cause or {}), "ends": [f.entity for f in edges], "max_length_mm": QL.SIZE_MARGIN * longest,
-             "tiny_edges": [f.entity for f in edges]}
+    tiny = [f.entity for f in edges]
+    size = max(QL.SIZE_MARGIN * longest, float(old.get("max_length_mm") or 0.0))
+    cause = {**old, "ends": list(dict.fromkeys([*tiny, *(old.get("ends") or [])])), "max_length_mm": size,
+             "tiny_edges": tiny}
     return dataclasses.replace(defect, cause=cause,
                                rule=f"{defect.rule}; + {len(edges)} tiny edge(s) of its body for collapse_edge "
                                     f"(<= {longest:.3g} mm)")

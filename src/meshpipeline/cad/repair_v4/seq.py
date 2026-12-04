@@ -616,9 +616,10 @@ def params_for(op: str, defect: Defect, *, pair: tuple[StableId, StableId] | Non
         want = {k: cause[k] for k in _CAUSE_PARAMS[op] if cause.get(k) is not None}
         prefix = "B" if op == "drop_solid" else "E" if op == "collapse_edge" else "F"
         aimed = [e for e in aim if str(e)[:1] == prefix]
-        if op == "collapse_edge" and not aimed:
-            # the sliver ladder (`repair_v5.quality.SLIVER_LADDER`): a sliver face's cause names its short ENDS
-            aimed = [e for e in cause.get("ends") or [] if live is None or e in live]
+        if op == "collapse_edge":
+            # the sliver ladder (`repair_v5.quality.SLIVER_LADDER`): a sliver face's cause names its short ENDS; and
+            # the body's tiny edges join them (`repair_v5.tournament.aim_tiny_edges`), also beside an aimed edge
+            aimed = list(dict.fromkeys([*aimed, *(e for e in cause.get("ends") or [] if live is None or e in live)]))
         if op == "drop_solid":
             aimed = aimed[:1]             # the small solid only, never the partner a tiny_solid cause names
         if op == "refit_cluster":
