@@ -273,8 +273,13 @@ def test_the_driver_takes_the_count_the_ai_read():
 
 
 def test_with_the_ai_down_a_count_in_the_notes_is_not_applied_and_that_is_said(monkeypatch):
-    notes = [{"id": "n1", "text": "about 1M elements please", "source": "console", "turn": None, "at": ""}]
+    # NOTE-xx: a count the code reads ("about 1M elements") no longer waits on the AI - only words the code cannot read
+    typed = [{"id": "n1", "text": "about 1M elements please", "source": "console", "turn": None, "at": ""}]
     down = {"status": "error", "note": "the AI did not answer", "decision": {}}
+    assert FD.element_target({"user_notes": typed}, down) == {
+        "elements": 1_000_000, "mode": "about", "quote": "about 1M elements please", "source": "notes"}
+    notes = [{"id": "n1", "text": "a dense mesh, a lakh or two of elements", "source": "console", "turn": None,
+              "at": ""}]
     target = FD.element_target({"user_notes": notes}, down)
     assert target == {"unread": True}
     assert FD.element_target({}, down) is None                    # no notes: nothing to say

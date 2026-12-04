@@ -347,7 +347,8 @@ def test_the_first_requirement_has_its_count_line(monkeypatch, part, earlier):
                                                      "parts": ["Part_1"], "parts_text": PM.WHOLE_PART}],
                          "unsure": []}, cost)
     line = PT.cost_line(PT.cost_mine(view, PT.mine({"text": GLOBAL}, view, note_id="n1")[0]) or {})
-    assert line.startswith("That takes it from about ") and line.endswith(" elements.")
+    count, _, facts = line.partition(" elements. ")
+    assert line.startswith("That takes it from about ") and count and facts.startswith("That is ")  # NOTE-xx plan facts
 
 
 def test_every_reading_of_an_fea_part_keeps_what_it_was_read_with(world_unsized):

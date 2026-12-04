@@ -58,11 +58,13 @@ def whole_sizes(sizes: Mapping[str, Mapping] | None, req: Mapping | None, part_i
             return out                      # a longest edge the rules' own sizes are already under: nothing to hold
     low = min(low, mid)
     entry = {"min_m": float(f"{low:.6g}"), "max_m": float(f"{2.0 * mid - low:.6g}"), "name": WHOLE, "whole": True}
+    # the plan says what was ASKED, in the user's own numbers (engines/fea_plan.user_words) - never the band it holds
+    # (NOTE-xx, 3 Dec: "2 mm elements, nothing bigger than 3 mm" was told back as "You asked for 1-3 mm elements")
     if G is None:
-        # sized by edge lengths alone, the range is the rules' size held by them - not an ask: the plan says what
-        # was asked (engines/fea_plan.user_words)
-        entry["asked"] = " and ".join(f"a {w} edge of {float(v):g} mm" for w, v in (("shortest", lo), ("longest", hi))
-                                      if v is not None)
+        entry["edges_only"] = True          # the band is the rules' size held by the edge lengths, not a size asked
+    entry["asked"] = " and ".join([*([f"{float(G):g} mm elements"] if G is not None else []),
+                                   *(f"a {w} edge of {float(v):g} mm" for w, v in (("shortest", lo), ("longest", hi))
+                                     if v is not None)])
     if lo is not None and any(r.get("field") == "min_edge" and r.get("strictness") == "flexible"
                               for r in (req or {}).get("rows") or []):
         # NOTE-14: a shortest edge the user said is flexible is a target: the zones the accuracy rules make finer (a
@@ -71,6 +73,10 @@ def whole_sizes(sizes: Mapping[str, Mapping] | None, req: Mapping | None, part_i
     elif lo is not None:
         # VER-19: the shortest element the user's sizes allow - a spot asked finer on a delivered mesh stops at it
         entry["floor_m"] = float(f"{float(lo) * 1e-3:.6g}")
+    sized = [r for r in (req or {}).get("rows") or [] if r.get("field") in ("global", "min_edge", "max_edge")]
+    if sized and all(r.get("from") == "settings" for r in sized):
+        # STD-2: the size is the team's saved one, not typed in this run - said so when it holds a typed count back
+        entry["from"] = "settings"
     for pid in part_ids:
         out.setdefault(str(pid), dict(entry))
     return out
@@ -234,8 +240,13 @@ def _finer_row(row: Mapping, req: Mapping, finer: list, mesh, *, face_tags, mm_p
     elif hit.get("changed"):
         said = f"made about {MR._g(float(hit['target_mm']))} mm there, half of {around}{there}"
     else:
-        said = (f"kept at the {MR._g(float(hit['there_mm']))} mm the accuracy rules give there, already finer than "
-                f"half of {around}{there}; give a size to go finer")
+        # NOTE-xx: NOTHING CHANGED THERE - said so, with ONE size (the built one when measured), never "applied" (3 Dec:
+        # "applied (a setting) - kept at the 0.3927 mm ...; built about 0.251 mm" beside "already about 0.11-0.39 mm")
+        size = MR._g(round(built, 3)) if built else MR._g(float(hit["there_mm"]))
+        return {"applied": False, "already_finer": True, "met": None,
+                "delivered": (f"already finer - nothing changed: the mesh there is about {size} mm, finer than half "
+                              f"of {around}; give a size to go finer"),
+                **({"measured": float(f"{built:.4g}")} if built else {}), "area": hit.get("id")}
     return {"applied": True, "met": None, "delivered": said,
             **({"measured": float(f"{built:.4g}")} if built else {}), "area": hit.get("id")}
 
@@ -341,7 +352,7 @@ def _limit_row(lim: Mapping, m: Mapping[str, np.ndarray], n: int) -> dict:
     return MR.limit_row(lim, m[key], n)
 
 
-def summary(rep: Mapping | None, not_applied: int = 0) -> str:
+def summary(rep: Mapping | None, not_applied: int | list = 0) -> str:
     return MR.summary(rep, kind="solid", not_applied=not_applied)
 
 

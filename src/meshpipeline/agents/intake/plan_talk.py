@@ -506,12 +506,26 @@ _C_SAID = {"ceiling": "under", "floor": "at least", "target": "about"}
 _C_CARD = {"ceiling": "at most", "floor": "at least", "target": "about"}
 
 
+#: NOTE-xx: a count written in words ("half a million", "a quarter of a million", "two million", "a million") read
+#: as the number it is, so the chat and the run read the same count however it is written
+_SPELLED_N = {"a": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+              "nine": 9, "ten": 10, "half a": 0.5, "half of a": 0.5, "a half": 0.5, "a quarter of a": 0.25,
+              "quarter of a": 0.25, "a quarter": 0.25, "three quarters of a": 0.75}
+_SPELLED = re.compile(r"\b(" + "|".join(sorted((re.escape(k) for k in _SPELLED_N), key=len, reverse=True))
+                      + r")\s+(million|thousand)\b", re.I)
+
+
+def _spelled(text: str) -> str:
+    """NOTE-xx: "half a million cells" -> "0.5 million cells"; every other word as it was. Pure."""
+    return _SPELLED.sub(lambda m: f"{_SPELLED_N[' '.join(m.group(1).casefold().split())]:g} {m.group(2)}", text)
+
+
 def count_asks(text: str) -> list[dict]:
     """NOTE-24, IN CODE: the whole-mesh element or cell counts the words state - {"what": "ceiling" | "floor" |
     "target", "value", "typed": the number as typed ("1.5 million"), "noun"} - none for a number that is not a count
     ("3 mm elements", "2 elements through the wall"), a range ("700k-1.5M elements", "between 1 and 2 million") or a
     number being replaced ("instead of 8 million"): those are the run's reader's alone. Pure."""
-    raw = " ".join(str(text or "").replace("’", "'").split())
+    raw = _spelled(" ".join(str(text or "").replace("’", "'").split()))
     if re.search(r"\bbetween\b", raw, re.I):
         return []
     out: list[dict] = []
@@ -555,10 +569,11 @@ def count_rows(note: Mapping, *, flow: bool, note_id: str = "") -> list[dict]:
     return rows
 
 
-def count_line(row: Mapping) -> str:
-    """NOTE-24: the plain sentence for a count row: "I'll keep it under 1.5 million elements."."""
+def count_line(row: Mapping, *, total: bool = False) -> str:
+    """NOTE-24: the plain sentence for a count row: "I'll keep it under 1.5 million elements."; `total` (something
+    else was set in the same message: NOTE-xx, the count is the budget for all of it) says "in total"."""
     c = row.get("count") or {}
-    said = f"{c.get('typed')} {c.get('noun') or 'elements'}"
+    said = f"{c.get('typed')} {c.get('noun') or 'elements'}" + (" in total" if total else "")
     return {"ceiling": f"I'll keep it under {said}.", "floor": f"I'll make it at least {said}.",
             "target": f"I'll aim for about {said}."}.get(str(c.get("what")), f"I'll aim for about {said}.")
 
@@ -605,18 +620,128 @@ def cost_mine(view: Mapping | None, rows) -> dict | None:
     """NOTE-26: the cost on the view (part_matches.with_cost) when this message set something and it is worth saying
     (application/plan_cost.worth_saying: the count moves by more than a quarter, or a bigger machine); else None."""
     cost = (view or {}).get("cost")
-    if not rows or not isinstance(cost, Mapping):
+    if not isinstance(cost, Mapping):
         return None
+    facts = (cost.get("after") or {}).get("plan") or {}
+    if isinstance(facts, Mapping) and (facts.get("not_applied") or facts.get("element_asked")):
+        # NOTE-xx: what the user asked that the plan cannot hold is said BEFORE Proceed, whatever else moved (a shell
+        # run, 3 Dec: "two rows around every hole" was "kept in mind", then "not applied" in the run box)
+        return dict(cost)
+    if not rows:
+        return None
+    if any(r.get("count") for r in rows) and int((cost.get("after") or {}).get("elements") or 0) > 0:
+        # NOTE-xx: a count typed in this message is ALWAYS answered with the plan's own count, met or not - the 300k
+        # ask (3 Dec) planned about 69.7k and said nothing, since that moved the plan by under a quarter
+        return dict(cost)
     from meshpipeline.application.plan_cost import worth_saying
     return dict(cost) if worth_saying(cost) else None
 
 
-def cost_line(cost: Mapping) -> str:
+#: NOTE-xx: a plan within this share of an "about" count is said as near it (engines/fea_plan.count_line's own 10%)
+COUNT_NEAR = 0.10
+
+
+def count_reached(t: Mapping, planned: int) -> bool:
+    """NOTE-xx: whether a plan of `planned` elements meets the count `t` (the plan's target record: asked, mode): an
+    "about" count within COUNT_NEAR, a ceiling not over it by more, a floor not under it by more. Pure."""
+    asked = float(t.get("asked") or 0)
+    if asked <= 0:
+        return True
+    mode = str(t.get("mode") or "about")
+    if mode == "at_most":
+        return planned <= asked * (1 + COUNT_NEAR)
+    if mode == "at_least":
+        return planned >= asked * (1 - COUNT_NEAR)
+    if mode == "range" and t.get("low") and t.get("high"):
+        return float(t["low"]) * (1 - COUNT_NEAR) <= planned <= float(t["high"]) * (1 + COUNT_NEAR)
+    return abs(planned / asked - 1.0) <= COUNT_NEAR
+
+
+def _why_not(t: Mapping) -> str:
+    """NOTE-xx: why the plan cannot reach the count, in one plain clause (from the plan's own target record)."""
+    if t.get("lowest"):
+        return "that is the fewest this part can have with every element still valid"
+    if t.get("machine"):
+        return "that is the most the largest machine holds"
+    if t.get("sizes_first"):
+        band = t.get("sizes_mm") or []
+        held = (str(t["sizes_words"]) if t.get("sizes_words") else
+                f"every element between {band[0]:g} and {band[1]:g} mm" if len(band) == 2 and band[0] != band[1]
+                else f"elements at {band[0]:g} mm" if band else "the sizes")
+        if t.get("from_settings"):
+            return (f"your saved meshing settings keep {held}, and a size comes before a count. Clear that size in "
+                    "your settings, or type a size here, to change it")
+        return f"you asked for {held}, and your sizes come before the count"
+    return "that is as close as the plan gets"
+
+
+def target_cost_line(after: Mapping, *, asked_typed: str = "", bigger: bool = False) -> str:
+    """NOTE-xx: THE COUNT LINE AFTER A TYPED COUNT - the plan's own estimate WITH the count applied, said against the
+    count: near it ("The plan comes to about 0.5 million elements."), or not, with why ("The plan comes to about
+    91,000 elements, not the 300k you asked for: ..."). Never a before -> after that moves away from what was asked
+    without saying why."""
+    t = after.get("target") or {}
+    n = int(after.get("elements") or 0)
+    now = count_words(n)
+    if count_reached(t, n):
+        return f"The plan comes to {now} elements."
+    asked = asked_typed or count_words(t.get("asked")).removeprefix("about ")
+    bound = {"at_most": "under ", "at_least": "at least "}.get(str(t.get("mode")), "")
+    line = f"The plan comes to {now} elements, not the {bound}{asked} you asked for: {_why_not(t)}."
+    if bigger:
+        line = line[:-1] + ", and it needs a bigger machine."
+    return line
+
+
+def cost_line(cost: Mapping, *, asked_typed: str = "") -> str:
     """NOTE-26's plain sentence: "That takes it from about 0.7 million to about 2.9 million elements." - with "and it
     needs a bigger machine" when it does. The element count only: no minutes (application/plan_cost - the time models
     held do not cover the whole wait, and the C5 knuckle's "3 minutes" took 8.5)."""
+    f = (cost.get("after") or {}).get("plan")
+    facts = plan_facts_line(f) if isinstance(f, Mapping) else ""
+    return " ".join(x for x in (_count_cost_line(cost, asked_typed=asked_typed), facts) if x)
+
+
+def plan_facts_line(f: Mapping) -> str:
+    """NOTE-xx: the plan as it would be handed to the mesher, said before Proceed (application/plan_cost.plan_facts):
+    the element, the size across the part and the finest, the size at the edges when asked - then, plainly, what the
+    user asked that the plan does not hold (another element; words no setting of ours matches), never "kept in
+    mind". "" with nothing known."""
+    out: list[str] = []
+    bits = []
+    if f.get("element"):
+        bits.append(str(f["element"]))
+    if f.get("base_mm"):
+        bits.append(f"about {_mm_words(f['base_mm'])} in the body of the part")
+    if f.get("finest_mm"):
+        bits.append(f"down to {_mm_words(f['finest_mm'])} at the {f.get('finest_where') or 'finest places'}")
+    e = f.get("edges_mm")
+    if e:
+        bits.append(f"{_mm_words(e[0])} at the edges" if abs(float(e[1]) - float(e[0])) < 0.05 * float(e[0])
+                    else f"{_mm_words(e[0])} to {_mm_words(e[1])} at the edges")
+    if bits:
+        out.append(f"That is {_and(bits)}.")
+    if f.get("element_asked"):
+        out.append(f"You asked for {f['element_asked']} elements; the plan has {f.get('element') or 'another kind'}, "
+                   "so that is not applied.")
+    for q in list(f.get("not_applied") or [])[:MAX_SAID]:
+        out.append(f"I can't set “{q}” yet: no mesh setting of ours matches it.")
+    return " ".join(out)
+
+
+def _mm_words(v) -> str:
+    return f"{float(v):.3g} mm"
+
+
+def _count_cost_line(cost: Mapping, *, asked_typed: str = "") -> str:
     b, a = cost.get("before") or {}, cost.get("after") or {}
     was, now = count_words(b.get("elements")), count_words(a.get("elements"))
+    if isinstance(a.get("target"), Mapping) and a["target"].get("asked"):
+        return target_cost_line(a, asked_typed=asked_typed, bigger=bool(cost.get("bigger_machine")))
+    if not a.get("elements"):
+        return ""               # NOTE-xx: no count held (a shell with no shell plan kept): none said, never another's
+    if not b.get("elements"):
+        return f"The plan comes to {now} elements."
     if cost.get("floor"):
         # the run's AI step gave no decision when this was costed: it may still refine when the run starts
         line = f"That takes it from {was} to at least {now} elements"
@@ -683,6 +808,8 @@ def _row_line(row: Mapping) -> tuple[str, bool]:
     faces = row.get("faces") or []
     if faces:
         return f"{_done_what(row)} on {face_words(faces)}", False
+    if row.get("edges"):
+        return f"{_done_what(row)} at {EDGES_WHERE}", False     # NOTE-xx: the words named the kind: no guess
     where = str(row.get("parts_text") or "").strip()
     if not where:
         return _done_what(row), False
@@ -864,6 +991,8 @@ def reply_for(note: Mapping, view: Mapping | None, *, note_id: str = "") -> str:
     if fixed:
         return fixed
     rows, unsure = mine(note, view, note_id=note_id)
+    # NOTE-xx: beside a count, "finer" on the whole part is the count's to size - said once, as the count
+    rows, by_count = over_count(rows)
     # NOTE-24: a count is said on its own ("I'll keep it under 1.5 million elements."), with a clash told plainly
     counts = [r for r in rows if r.get("count")]
     rows = [r for r in rows if not r.get("count")]
@@ -880,7 +1009,9 @@ def reply_for(note: Mapping, view: Mapping | None, *, note_id: str = "") -> str:
         out.append(f"There are {len(rows) - MAX_SAID} more in the list.")
     if guessed:
         out.append(CLICK_IF_ELSEWHERE)
-    out += [count_line(r) for r in counts[:MAX_SAID]]
+    out += [count_line(r, total=bool(done)) for r in counts[:MAX_SAID]]
+    if by_count and counts:
+        out.append(COUNT_SETS_HOW_FINE)
     clash = count_clash(view, counts)
     if clash:
         out.append(clash)
@@ -952,10 +1083,32 @@ def row_place(row: Mapping) -> tuple[str, str]:
     faces = row.get("faces") or []
     if faces:
         return face_words(faces), "picked"
+    if row.get("edges"):
+        return EDGES_WHERE, "named"          # NOTE-xx: every sharp edge - the words named the kind, no guess
     where = str(row.get("parts_text") or "").strip()
     if not where or where.startswith(("the whole", "the rest")):
         return where or "the whole model", "whole"
     return where, ("picked" if row.get("picked") else "guessed")
+
+
+#: NOTE-xx: "finer at the edges" - where it is said to go (every sharp edge of the part, sized along them)
+EDGES_WHERE = "the edges"
+
+
+def over_count(rows: list[Mapping]) -> tuple[list[Mapping], list[Mapping]]:
+    """NOTE-xx: beside a typed element count, a WHOLE part asked finer or coarser with no number is the count's to
+    size (engines/fea_plan.relative_whole: "make it fine, about 300k" is one ask) - (the rows said as set, those
+    rows). With no count in `rows`, every row is said. Pure."""
+    if not any(r.get("count") for r in rows):
+        return list(rows), []
+    whole = [r for r in rows if not r.get("count") and not r.get("edges") and not r.get("faces")
+             and str(r.get("size") or "") in ("finer", "coarser")
+             and str(r.get("parts_text") or "the whole").startswith("the whole")]
+    return [r for r in rows if r not in whole], whole
+
+
+#: NOTE-xx: said when the count sets how fine the whole part is
+COUNT_SETS_HOW_FINE = "The count sets how fine the whole part is."
 
 
 def row_what(row: Mapping) -> str:

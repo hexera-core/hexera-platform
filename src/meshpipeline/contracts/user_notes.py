@@ -604,9 +604,10 @@ PLAN_LEAD = "From the plan you accepted:"
 def result_lines(remarks: Sequence[Any], *, consumer: str = "delivery") -> list[str]:
     """The result's 'From your notes' lines, one per remark ([] with none). A remark that already says where it came
     from ("From your settings: ...", engines/meshing_standard.remark; "From the plan you accepted: ...") is kept as
-    it is."""
+    it is, and so is one that says our own defaults (NOTE-xx, mesh_requirements.defaults_said: "Our defaults, not
+    typed by you: ...")."""
     _reader(consumer)
-    return [str(r).strip() if str(r).strip().startswith(("From your ", PLAN_LEAD))
+    return [str(r).strip() if str(r).strip().startswith(("From your ", PLAN_LEAD, "Our default"))
             else f"From your notes: {str(r).strip()}"
             for r in remarks or () if str(r).strip()]
 

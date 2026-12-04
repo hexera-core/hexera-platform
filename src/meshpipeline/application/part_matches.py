@@ -433,16 +433,12 @@ def with_counts(got: dict | None, user_notes, *, flow: bool) -> dict | None:
     """NOTE-24: the count the user's notes state for the whole mesh ("keep it under 1.5 million elements") as a row of
     the checklist - the newest note that states one (the run's readers keep the latest), stamped with its id - where
     the run's own reader applies it: every flow mesh (CFDREQ-3), and the solid and shell meshes while their AI step
-    reads the notes (AI-fea-4, PLAN-fea-27, SHMESH-23; with it off the run applies no count, so none is shown). Pure
-    but for that switch."""
+    reads the notes (AI-fea-4, PLAN-fea-27, SHMESH-23). NOTE-xx: the solid and shell runs read this same count in code
+    (engines/fea_driver.typed_count), so it is shown whether or not their AI step is on. Pure."""
     from meshpipeline.agents.intake import plan_talk as PT
     from meshpipeline.contracts.user_notes import own_notes
     if got is None:
         return got
-    if not flow:
-        from meshpipeline.engines.fea_ai import FEA_AI
-        if not FEA_AI:
-            return got
     rows: list[dict] = []
     for n in reversed(own_notes(user_notes)):
         rows = PT.count_rows(n, flow=flow, note_id=str(n.get("id") or ""))
@@ -457,8 +453,11 @@ def with_cost(got: dict, cost: Mapping | None) -> dict:
     if not got or not isinstance(cost, Mapping):
         return got
     after = int((cost.get("after") or {}).get("elements") or 0)
-    if not after:
-        return got              # (a reading with nothing to cost keeps only its marker, plan_cost.NOTHING)
+    plan = (cost.get("after") or {}).get("plan")
+    if not after and not (isinstance(plan, Mapping) and plan.get("not_applied")):
+        # (a reading with nothing to cost keeps only its marker, plan_cost.NOTHING; one with no count but words no
+        # setting matches - a shell with no shell plan kept - keeps them, said before Proceed, NOTE-xx)
+        return got
     from meshpipeline.agents.intake import plan_talk as PT
     rows = [({**r, "estimate": f"Planned: {PT.count_words(after)} elements"} if r.get("count") and after else r)
             for r in got.get("rows") or []]
@@ -612,13 +611,18 @@ def rows_of(reading: Mapping, seen: Mapping, session_id: str) -> dict | None:
     names = {str(r["id"]): str(r.get("name") or "") for r in table if r.get("feature")}
     one_part = sum(1 for r in table if not r.get("feature")) == 1
     rows = []
+    from meshpipeline.engines.fea_part_sizes import _edges_entry
     for e in reading.get("entries") or []:
         ids = [*e.get("parts", []), *e.get("rest_parts", [])]
+        # NOTE-xx: "finer at the edges" goes along the part's sharp edges, never on the whole part - the row says so
+        edges = _edges_entry(e, set(names))
         rows.append({"phrase": e.get("phrase"), "words": _short(e.get("quote") or ""),
                      "quote": e.get("quote") or "", "parts": ids,
-                     "parts_text": _where(e, ids, names, one_part),
+                     "parts_text": "the edges" if edges else _where(e, ids, names, one_part),
                      "size": size_words(e), "picked": e.get("why") == "picked by you",
-                     **({"rest": True} if one_part and e.get("rest_parts") and not e.get("parts") else {})})
+                     **({"edges": True} if edges else {}),
+                     **({"rest": True} if one_part and e.get("rest_parts") and not e.get("parts") and not edges
+                        else {})})
     unsure = [{"phrase": u.get("phrase"), "words": _short(u.get("quote") or ""), "quote": u.get("quote") or "",
                "text": _unsure_text(u), "size": size_words(u),
                # NOTE-21: one place named, several it could be - how many, and what they are

@@ -246,10 +246,98 @@ def _is_fea(purpose: Any) -> bool:
     return bool(fea_review.is_fea(purpose))
 
 
-def build_brief(session: Any, *, part_matches: dict | None = None) -> dict[str, Any] | None:
+#: NOTE-xx: the plan card's element words - the solid's tetrahedra by order, a shell's plates (application/shell_check
+#: SHELL_ELEMENTS / TRIA_ELEMENTS), a flow mesh's cells by engine (snappyHexMesh / cfMesh: hex-dominant)
+_TET_WORDS: Final = {1: "4-node tets", 2: "10-node tets"}
+_SHELL_WORDS: Final = "4-node quads, a few triangles"
+_TRIA_WORDS: Final = "3-node triangles"
+_FLOW_WORDS: Final = {"snappy": "hex-dominant cells", "snappyhexmesh": "hex-dominant cells",
+                      "cfmesh": "hex-dominant cells"}
+
+
+def _mm(v: Any) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return float(f"{f:.3g}") if f > 0 else None
+
+
+def _shell_numbers(facts: Any, stage_plan: dict | None) -> dict[str, Any]:
+    """A shell's count and size for the plan card: the shell plan's own (application/plan_cost.shell_planned - the one
+    function the check card and the shell mesh count with), costed with the typed asks (`facts`: plan_cost.shell_facts
+    on the checklist's cost) or with nothing typed (`stage_plan["shell"]`); {} when no shell count is held."""
+    if isinstance(facts, dict) and facts.get("shell") and int(facts.get("elements") or 0) > 0:
+        out: dict[str, Any] = {"planned": int(facts["elements"])}
+        if _mm(facts.get("base_mm")):
+            out["base_size_mm"] = _mm(facts.get("base_mm"))
+            out["base_size_why"] = "from you" if set(facts.get("from_you") or ()) & {"count", "sizes"} else "our default"
+        return out
+    held = (stage_plan or {}).get("shell") if isinstance(stage_plan, dict) else None
+    if isinstance(held, dict) and int(held.get("elements") or 0) > 0:
+        return {"planned": int(held["elements"])}
+    return {}
+
+
+def mesh_plan_of(brief: dict, part_matches: dict | None = None, stage_plan: dict | None = None, *,
+                 triangles: bool = False) -> dict | None:
+    """NOTE-xx: THE PLAN CARD'S MESH ROWS before Proceed - {"elements" (plain words), "base_size_mm", "base_size_why"
+    ("from you" when the user's count or sizes set it, else "our default"), "finest_size_mm", "planned" (the count),
+    "noun" ("elements" / "shell elements" / "cells")}, each only when the product holds it; None when it holds none.
+    An FEA solid: the plan the user's typed asks cost (application/plan_cost.plan_facts, kept with the checklist's
+    reading as `part_matches["cost"]["after"]["plan"]`) - so it changes with every typed ask - else the stage's own
+    sizing (fea_check.planned_sizes, `stage_plan`). A shell: the plates (`triangles`: an all-triangle shell settled,
+    shell_check.card_elements) and the shell plan's own count (`_shell_numbers`), never the solid plan's. A flow mesh:
+    the cells, and no number (none is planned before the run). Every number from state, never made up. Pure."""
+    purpose = brief.get("purpose")
+    if not _is_fea(purpose):
+        words = _FLOW_WORDS.get(str(brief.get("engine") or "").lower().replace("_", "").replace("-", ""))
+        return {"elements": words, "noun": "cells"} if words else None
+    mesh_as = str(brief.get("mesh_as") or "")
+    got = ((part_matches or {}).get("cost") or {}).get("after") if isinstance(part_matches, dict) else None
+    after: dict = got if isinstance(got, dict) else {}
+    facts = after.get("plan")
+    if mesh_as:
+        from meshpipeline.application import purpose_map as pm
+        from meshpipeline.application.shell_check import CARD_LABELS
+        plates = _TRIA_WORDS if triangles else _SHELL_WORDS
+        if mesh_as == CARD_LABELS.get(pm.MESH_MIXED):
+            return {"elements": f"{plates}; tets where it is thick", "noun": "elements"}
+        return {"elements": plates, "noun": "shell elements", **_shell_numbers(facts, stage_plan)}
+    out: dict[str, Any] = {"noun": "elements"}
+    if isinstance(facts, dict) and facts.get("base_mm"):
+        order = 1 if str(facts.get("element") or "").startswith("4-node") else 2
+        out["elements"] = _TET_WORDS[order]
+        out["base_size_mm"] = _mm(facts.get("base_mm"))
+        mine = set(facts.get("from_you") or ())
+        out["base_size_why"] = "from you" if mine & {"count", "sizes"} else "our default"
+        fine = [v for v in (_mm(facts.get("finest_mm")), *(_mm(e) for e in facts.get("edges_mm") or ())) if v]
+        if fine:
+            out["finest_size_mm"] = min(fine)
+        n = int(facts.get("elements") or after.get("elements") or 0)
+        if n:
+            out["planned"] = n
+    elif isinstance(stage_plan, dict) and stage_plan.get("known"):
+        held = stage_plan.get("element_order")
+        if held in _TET_WORDS:
+            out["elements"] = _TET_WORDS[held]
+        if _mm(stage_plan.get("coarsest_mm")):
+            out["base_size_mm"] = _mm(stage_plan.get("coarsest_mm"))
+            out["base_size_why"] = "our default"
+        if _mm(stage_plan.get("finest_mm")):
+            out["finest_size_mm"] = _mm(stage_plan.get("finest_mm"))
+        if int(stage_plan.get("planned") or 0):
+            out["planned"] = int(stage_plan["planned"])
+    return out if len(out) > 1 else None
+
+
+def build_brief(session: Any, *, part_matches: dict | None = None,
+                stage_plan: dict | None = None) -> dict[str, Any] | None:
     """The request card. `part_matches`: the parts checklist (application/part_matches.view, read off the event
     loop by the caller): "Reading your notes…" while the notes are tied to the parts, then the rows
-    "words → parts → size" and the phrases it could not place; left out when the notes name no part."""
+    "words → parts → size" and the phrases it could not place; left out when the notes name no part.
+    `stage_plan`: an FEA part's sizing as the stage made it (fea_check.planned_sizes, read off the loop too) - the plan
+    card's numbers (`mesh_plan`, mesh_plan_of) until a typed ask is costed."""
     if session is None or not _clean(getattr(session, "request_txt", None)):
         return None
 
@@ -278,6 +366,7 @@ def build_brief(session: Any, *, part_matches: dict | None = None) -> dict[str, 
     # A WHOLE THERMAL MODEL'S JOB SHEET: the job in an electronics-cooling engineer's words, from
     # the file's own numbers and the detail level - what the user approves
     view = _thermal_view(session)
+    triangles = False
     if view is not None:
         from meshpipeline.application.thermal_wording import job_sheet
         brief["check_mode"] = "thermal"
@@ -291,6 +380,7 @@ def build_brief(session: Any, *, part_matches: dict | None = None) -> dict[str, 
         from meshpipeline.application.shell_check import card_elements, card_engine_settings, card_mesh_as
         _declared = _fea_declaration(getattr(session, "messages", None) or [])
         brief["mesh_as"] = _clean(card_mesh_as(_declared))
+        triangles = card_elements(_declared) == "triangles"
         # ...and its engine settings true to it: the plates are linear (3-node triangles when SHSTAGE-8 settled
         # them); the element order is the solid's beside them
         if brief["mesh_as"] and brief.get("engine_params"):
@@ -321,6 +411,11 @@ def build_brief(session: Any, *, part_matches: dict | None = None) -> dict[str, 
     # never a sentence of the intake's summary shown as a note
     if part_matches:
         brief["part_matches"] = part_matches
+    # NOTE-xx: THE PLAN CARD'S MESH ROWS, before Proceed and again after every typed ask (its cost rides on the checklist)
+    if goal != "standalone":
+        plan = mesh_plan_of(brief, part_matches, stage_plan, triangles=triangles)
+        if plan:
+            brief["mesh_plan"] = plan
     brief["checks"] = build_checks(brief)
     _add_display_labels(brief)
     return brief

@@ -77,7 +77,7 @@ def worth_saying(cost: Mapping | None) -> bool:
     return abs(a - b) > WORTH_SAYING * b or bool(cost.get("bigger_machine"))
 
 
-_SIDE_KEYS = ("elements", "standard", "memory_gib", "machine", "where", "cores")
+_SIDE_KEYS = ("elements", "standard", "memory_gib", "machine", "where", "cores", "target", "plan")
 
 
 def _side(r: Mapping) -> dict:
@@ -178,7 +178,78 @@ def planned(record: dict, surface, diag_m: float, *, section: Mapping | None, as
                                              target=FD.element_target(st, ai, asked), state=dict(state), kept=kept,
                                              key=key)
     row = PO._costed(rec, plan, "plan")
-    return {"side": _side(row), "row": row, "ai_args": args, "ai_used": ai.get("status") == "used"}
+    side = _side(row)
+    said = target_said(plan)
+    if said:
+        side["target"] = said
+    side["plan"] = plan_facts(plan, asked)
+    return {"side": side, "row": row, "ai_args": args, "ai_used": ai.get("status") == "used"}
+
+
+#: NOTE-xx: the element as the plan hands it to the mesher, in plain words
+_ELEMENT_WORDS = {1: "4-node (linear) tetrahedra", 2: "10-node (quadratic) tetrahedra"}
+
+
+def plan_facts(plan: Mapping, asked: Mapping | None = None) -> dict:
+    """NOTE-xx: THE PLAN AS IT WOULD BE HANDED TO THE MESHER, in plain fields - what the plan step's count line says
+    and the plan card shows before Proceed: {"elements" (planned), "element" (words, from the plan's own order),
+    "base_mm", "finest_mm", "finest_where", "edges_mm" (the size set at the edges, when asked), "from_you" (which of
+    these the user's words set: "count", "sizes", "edges", "element" - the rest are our defaults), "not_applied"
+    (the user's words no setting of ours matches, quoted: said before Proceed, never "kept in mind")}. Pure."""
+    from meshpipeline.engines import fea_plan as P
+
+    zs = [z for z in plan.get("zones") or [] if float(z.get("size_m") or 0.0) > 0.0]
+    base = float(plan.get("base_size_m") or 0.0)
+    own = [z for z in zs if z.get("kind") != "edge"]          # the edges asked finer are said on their own
+    finest = min(own, key=lambda z: float(z["size_m"])) if own else None
+    order = int((plan.get("element") or {}).get("order") or 2)
+    edges = [float(z["size_m"]) for z in zs if z.get("kind") == "edge"]
+    t = plan.get("target") or {}
+    rows = (list((asked.get("requirements") or {}).get("rows") or [])
+            if isinstance(asked, Mapping) and asked.get("status") == "used" else [])
+    kind_asked = next((str(r["field"]) for r in rows if str(r.get("field") or "") in ("linear", "quadratic")
+                       and r.get("from", "notes") == "notes"), "")
+    from_you = [k for k, on in (("count", bool(t.get("asked"))),
+                                ("sizes", any(not P.relative(v) for v in (plan.get("user_sizes") or {}).values())),
+                                ("edges", bool(edges)),
+                                ("element", bool(kind_asked) and {"linear": 1, "quadratic": 2}[kind_asked] == order))
+                if on]
+    out: dict[str, Any] = {"elements": int((plan.get("estimate") or {}).get("elements") or 0),
+                           "element": _ELEMENT_WORDS.get(order, f"order-{order} tetrahedra"),
+                           "base_mm": float(f"{base * 1e3:.3g}") if base else None,
+                           "from_you": from_you}
+    if finest is not None and float(finest["size_m"]) < base * (1 - 1e-6):
+        out["finest_mm"] = float(f"{float(finest['size_m']) * 1e3:.3g}")
+        out["finest_where"] = P.KIND_WORDS.get(str(finest.get("kind")), str(finest.get("kind") or ""))
+    if kind_asked and "element" not in from_you:
+        # the user asked for another element than the plan holds: said before Proceed, never "applied"
+        out["element_asked"] = kind_asked
+    if edges:
+        out["edges_mm"] = [float(f"{min(edges) * 1e3:.3g}"), float(f"{max(edges) * 1e3:.3g}")]
+    if isinstance(asked, Mapping) and asked.get("status") == "used":
+        out["not_applied"] = [str(q) for q in asked.get("not_applied") or [] if str(q or "").strip()]
+    return out
+
+
+def target_said(plan: Mapping) -> dict | None:
+    """NOTE-xx: what the plan made of a typed count, for the count line said after the reply (plan_talk
+    .target_cost_line): the count and its bound, whether the plan meets it and, when not, why - the lowest the part
+    can go, the most the machine holds, or the sizes that came first (theirs, or their saved settings', with the
+    band in mm). None with no count. Pure."""
+    from meshpipeline.engines import fea_plan as P
+    t = plan.get("target") or {}
+    if not t.get("asked"):
+        return None
+    out: dict[str, Any] = {k: t[k] for k in ("asked", "mode", "low", "high", "hit", "lowest", "machine", "sizes_first",
+                                             "from_settings", "count_sets_how_fine") if t.get(k) not in (None, "")}
+    if t.get("sizes_first"):
+        fixed = [v for v in (plan.get("user_sizes") or {}).values() if not P.relative(v) and "min_m" in v]
+        if fixed:
+            v = fixed[0]
+            out["sizes_mm"] = [float(f"{float(v['min_m']) * 1e3:.3g}"), float(f"{float(v['max_m']) * 1e3:.3g}")]
+            if v.get("asked"):
+                out["sizes_words"] = str(v["asked"])     # sized by edge lengths: said as asked (PLAN-fea-33)
+    return out
 
 
 def costed(record: dict, surface, diag_m: float, *, before: tuple[str, Any], section: Mapping | None,
@@ -217,6 +288,64 @@ def costed(record: dict, surface, diag_m: float, *, before: tuple[str, Any], sec
             **({"base": base} if base is not None else {})}
 
 
+#: NOTE-xx: a shell's elements in the plan step's words (engines/shell_writers: linear plates, a few triangles)
+SHELL_ELEMENT_WORDS = "4-node quads, a few 3-node triangles"
+
+
+def shell_planned(session_id: str, requirements: Mapping | None = None, target: Mapping | None = None) -> dict | None:
+    """NOTE-xx: THE SHELL PLAN'S COUNT, by the one function the shell mesh plans with and the part check's card
+    shows (engines/gmsh/shell_adapter.planned_elements on the inputs the check kept, application/shell_check
+    .plan_inputs_of) - so the check card, the plan card and the plan step can never say three numbers. {"elements",
+    "size_mm" (a size typed for the whole part), "user_size"} or None: the inputs are not kept, or this build has no
+    such function (said as no count, never the solid's). Never raises."""
+    try:
+        from meshpipeline.application import shell_check as SC
+        from meshpipeline.engines.gmsh import shell_adapter as SA
+        inputs_of, count = getattr(SC, "plan_inputs_of", None), getattr(SA, "planned_elements", None)
+        inputs = inputs_of(session_id) if callable(inputs_of) and callable(count) else None
+        got = count(inputs, requirements=dict(requirements) if requirements else None,
+                    target=dict(target) if target else None) if inputs and callable(count) else None
+        return dict(got) if isinstance(got, Mapping) and int(got.get("elements") or 0) > 0 else None
+    except Exception as exc:  # noqa: BLE001 - no shell count said
+        logger.warning("plan cost: no shell count (%s) - session=%s", type(exc).__name__, session_id)
+        return None
+
+
+def shell_facts(planned: Mapping | None, asked: Mapping | None = None) -> dict:
+    """The plan facts (plan_facts' fields) of a shell plan: its count, its plates, the size typed for the whole part
+    and whether the user's words set it; the phrases no setting matches. Pure."""
+    out: dict[str, Any] = {"shell": True, "element": SHELL_ELEMENT_WORDS}
+    if planned:
+        out["elements"] = int(planned.get("elements") or 0)
+        if planned.get("size_mm"):
+            out["base_mm"] = float(f"{float(planned['size_mm']):.3g}")
+        out["from_you"] = (["sizes"] if planned.get("size_mm") else ["count"]) if planned.get("user_size") else []
+    if isinstance(asked, Mapping) and asked.get("status") == "used":
+        out["not_applied"] = [str(q) for q in asked.get("not_applied") or [] if str(q or "").strip()]
+    return out
+
+
+def shell_side(got: dict, session_id: str, *, asked: Mapping | None, user_notes) -> dict:
+    """NOTE-xx: the cost of a shell run's reading - the shell plan's count with nothing typed (`before`) against its
+    count with what the user typed, sizes and a count (`after`) - never the solid planner's (a shell bracket: 548
+    elements at the default size, 2,114 at 3 mm; the plan step said 132,103). With no shell count held, no count is
+    said - only what cannot be held. Never raises."""
+    from meshpipeline.engines import mesh_requirements as MR
+    target = None
+    try:
+        from meshpipeline.engines import fea_driver as FD
+        target = FD.element_target({"user_notes": list(user_notes or [])}, {}, dict(asked) if asked else None)
+    except Exception:  # noqa: BLE001 - no count read: the sizes alone
+        target = None
+    target = target if isinstance(target, Mapping) and target.get("elements") else None
+    req = MR.requirements_of(dict(asked)) if isinstance(asked, Mapping) else None
+    before, after = shell_planned(session_id), shell_planned(session_id, req, target)
+    n0, n1 = int((before or {}).get("elements") or 0), int((after or {}).get("elements") or 0)
+    return {**{k: v for k, v in got.items() if k not in ("before", "after", "factor", "bigger_machine", "floor")},
+            "before": {"elements": n0} if n0 else None, "after": {"elements": n1, "plan": shell_facts(after, asked)},
+            "factor": round(n1 / n0, 2) if n0 and n1 else None, "bigger_machine": False, "floor": False}
+
+
 def stage_sized(session_id: str) -> bool:
     """Whether the stage sized this session's FEA part (PLAN-fea-22) - only then is anything costed. Never raises."""
     try:
@@ -239,12 +368,10 @@ def _notes_asked(asked: Mapping | None) -> bool:
 
 
 def _counts(user_notes) -> list[dict]:
-    """The count the checklist shows (NOTE-24: the newest note that states one), while the AI step reads the notes."""
+    """The count the checklist shows (NOTE-24: the newest note that states one) - the run's own (NOTE-xx,
+    fea_driver.typed_count)."""
     from meshpipeline.agents.intake import plan_talk as PT
     from meshpipeline.contracts.user_notes import own_notes
-    from meshpipeline.engines.fea_ai import FEA_AI
-    if not FEA_AI:
-        return []
     for n in reversed(own_notes(user_notes)):
         rows = PT.count_rows(n, flow=False, note_id=str(n.get("id") or ""))
         if rows:
@@ -294,6 +421,14 @@ def for_reading(session_id: str, section: Mapping | None, user_notes, *, asked: 
             got = costed(record, surface, diag_m, before=before, section=section, asked=asked, user_notes=user_notes,
                          base_asked=base_asked, ai_state=dict(ai_state or {}), state=state,
                          kept=FC._kept_plans(session_id), key=key, job_id=f"cost-{session_id}")
+        try:
+            from meshpipeline.application.shell_check import wants_shell
+            shell = wants_shell(stored.get("facts"))
+        except Exception:  # noqa: BLE001 - not known: said as the solid plan's
+            shell = False
+        if shell:
+            # NOTE-xx: a shell run's mesh is not this solid plan - its count is the shell plan's own (shell_side)
+            got = shell_side(got, session_id, asked=asked, user_notes=user_notes)
         base = got.pop("base", None)
         if base is not None:
             # planned here first: the card shows it too from now on (and a run started with nothing typed uses its AI

@@ -182,7 +182,8 @@ async def areviewer_verdict(publish: ExecutionEventPublisher, *, passed: bool,
                             failed_axes: tuple[str, ...] = (),
                             rebuild_axes: tuple[str, ...] | None = None,
                             blocking_axes: tuple[str, ...] = (),
-                            words: Mapping[str, str] | None = None) -> None:
+                            words: Mapping[str, str] | None = None, asks_missed: int = 0,
+                            asks_total: int = 0) -> None:
     # `words`: each criterion's concern in the user's words (ReviewAxis.concern), by key. A key with none is said
     # as its key spelled out, as before.
     said = dict(words or {})
@@ -196,8 +197,14 @@ async def areviewer_verdict(publish: ExecutionEventPublisher, *, passed: bool,
     # the same finding on the run's live line, in plain words (contracts/narration)
     from meshpipeline.contracts import narration as N
     await N.asay(publish, N.review_line(passed=passed, failed_axes=_plain(failed_axes),
-                                        rebuild_axes=_plain(rebuild_axes), blocking_axes=_plain(blocking_axes)),
+                                        rebuild_axes=_plain(rebuild_axes), blocking_axes=_plain(blocking_axes),
+                                        asks_missed=asks_missed, asks_total=asks_total),
                  op_id=f"review:{'pass' if passed else 'fail'}:{len(failed_axes)}")
+    if passed and asks_missed:
+        # NOTE-xx: a sound mesh is no brief met while typed asks were missed
+        await _asay(publish, "The mesh is sound; not everything you asked for was met.",
+                    f"{asks_missed} of the {asks_total or asks_missed} things you asked for were not met on the built mesh")
+        return
     if passed:
         await _asay(publish, "The mesh meets your brief.",
                     "every acceptance criterion the brief set was checked and met")

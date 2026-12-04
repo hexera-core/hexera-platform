@@ -551,7 +551,10 @@ async def _outcome_from(result, policy: ReviewLoopPolicy, messages: list[dict], 
                     f.axis_key for f in findings
                     if getattr(f, "passed", True) is False),
                 rebuild_axes=tuple(k for k, j in judgements.items() if j.improve),
-                blocking_axes=tuple(k for k, j in judgements.items() if j.blocking))
+                blocking_axes=tuple(k for k, j in judgements.items() if j.blocking),
+                # NOTE-xx: the typed asks' outcomes (review_policy.measurements_from) - never "it passes" over a miss
+                asks_missed=int((measured or {}).get("asks_missed") or 0),
+                asks_total=int((measured or {}).get("asks_total") or 0))
         return UnifiedReviewOutcome(
             verdict=("PASS" if verdict is ReviewVerdict.passed else "FAIL"),
             reasoning=policy.accepted_reasoning,
