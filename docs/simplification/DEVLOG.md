@@ -2733,3 +2733,10 @@ Kept, with reasons:
   old map, and once the new token is recorded they are refused as made on another map (409, MARKS_GONE). Marking
   again is the right instruction either way; face picks in that window answer "no map" for the same seconds.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a sixty-ninth review: one edge of the sixty-sixth and one misstated decision fixed
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) a token pushed out of the 512 remembered while its map was still among the 4 cached was answered from the map cache for as long as it held it - the sixty-sixth's fresh read never came | any token not remembered now is read from the store afresh, its cached map dropped. Test: pushed out with its map cached, the newer map is found (fails on the old code) |
+| 2 | (nit) `verify.py` called the 0.5 screen margin "approved for slice 2": slice 2 approved 0.8, and 0.5 is what ships | the docstring says so, and that which stands is the owner's (`CAD_SIMPLIFY_SCREEN_MARGIN`). Docstring only: no rescreen |

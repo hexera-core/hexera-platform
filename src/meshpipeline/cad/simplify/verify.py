@@ -23,8 +23,9 @@ dW / W to first order, and the compliance moves the other way). The CUT CHECK co
 force on each cut plane with and without the feature: if removing it changed what the cut carries,
 the region was too small to judge it, and the feature is rejected.
 
-THE VERDICT (approved for slice 2): a feature is accepted when |est| <= margin x budget (0.5 x
-0.1%: with one shared driver that margin made no false accept on nist_ftc_09); the package keeps
+THE VERDICT: a feature is accepted when |est| <= margin x budget (0.5 x 0.1% as shipped: with one
+shared driver that margin made no false accept on nist_ftc_09, where slice 2 approved 0.8 - which of
+the two stands is the owner's to decide, CAD_SIMPLIFY_SCREEN_MARGIN); the package keeps
 accepted features, least error first, while the sum of their |est| stays inside the budget. For FEA
 the sum of member errors bounded the package's true error on every part measured.
 

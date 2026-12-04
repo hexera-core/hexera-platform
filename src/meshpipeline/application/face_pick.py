@@ -157,10 +157,10 @@ def token_of(session_id: str, facts) -> str:
         if _seen.get(key, 0.0) > now:
             _seen.move_to_end(key)
             return key[1]
-        if key in _seen:
-            # its while is over: read the store afresh, not the map cache - which would answer for the same map
-            del _seen[key]
-            _cache.pop(key, None)
+        # not remembered now (its while over, or pushed out of the 512): read the store afresh, not the map cache -
+        # which would answer for the same map for as long as it holds it
+        _seen.pop(key, None)
+        _cache.pop(key, None)
         if _missed.get(key, 0.0) > now:
             return ""
     if _load(*key) is not None:

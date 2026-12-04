@@ -249,6 +249,11 @@ def test_a_remembered_token_is_read_afresh_once_its_while_is_over(store, monkeyp
     assert face_pick.token_of(SID, facts) == old                            # within its while: from memory
     face_pick._seen[(SID, old)] = 0.0                                       # its while over
     assert face_pick.token_of(SID, facts) == ""
+    # ...and one pushed out of the remembered tokens while its map is still cached is read afresh too
+    face_pick._cache.update(cached)
+    face_pick._seen.pop((SID, old), None)
+    face_pick._missed.clear()
+    assert face_pick.token_of(SID, facts) == ""
 
 
 def test_a_token_loads_only_its_own_map(store, monkeypatch, tmp_path):
