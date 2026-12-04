@@ -47,13 +47,13 @@ def _stored(monkeypatch, record) -> None:
 ])
 def test_the_run_reads_a_tick_only_from_a_stored_true(monkeypatch, record, asked):
     _stored(monkeypatch, record)
-    assert conf.confirmed_simplify(SID) is asked
+    assert conf.confirmed_simplify_choice(SID)[0] is asked
 
 
 def test_no_session_or_no_record_is_not_asked(monkeypatch):
     monkeypatch.setattr(object_storage, "get_object_store", lambda: _Store({}))
-    assert conf.confirmed_simplify(SID) is False
-    assert conf.confirmed_simplify("") is False
+    assert conf.confirmed_simplify_choice(SID)[0] is False
+    assert conf.confirmed_simplify_choice("")[0] is False
 
 
 def test_the_declaration_says_it_only_when_ticked():
@@ -97,7 +97,7 @@ def test_the_confirmation_body_carries_the_tick_and_defaults_to_no():
 def test_what_the_form_confirms_is_what_the_run_reads(monkeypatch):
     body = route.ConfirmIn(input_kind="solid-body", flow="external", simplify=True)
     _stored(monkeypatch, {"confirmed_at": 1.0, **body.model_dump()})
-    assert conf.confirmed_simplify(SID) is True
+    assert conf.confirmed_simplify_choice(SID)[0] is True
 
 
 MARKED = {"held": [{"id": "Face_1", "label": "a", "sig": {"area_m2": 1e-4, "centroid_m": [0, 0, 0]}}],
@@ -107,16 +107,16 @@ MARKED = {"held": [{"id": "Face_1", "label": "a", "sig": {"area_m2": 1e-4, "cent
 
 def test_the_run_reads_marked_supports_and_loads_only_beside_a_tick(monkeypatch):
     _stored(monkeypatch, {"simplify": True, "simplify_faces": MARKED})
-    assert conf.confirmed_simplify_faces(SID) == MARKED
+    assert conf.confirmed_simplify_choice(SID)[1] == MARKED
     _stored(monkeypatch, {"simplify": False, "simplify_faces": MARKED})
-    assert conf.confirmed_simplify_faces(SID) == {}                 # not ticked: nothing to solve under
+    assert conf.confirmed_simplify_choice(SID)[1] == {}                 # not ticked: nothing to solve under
     held_only = {**MARKED, "loaded": []}
     _stored(monkeypatch, {"simplify": True, "simplify_faces": held_only})
-    assert conf.confirmed_simplify_faces(SID) == held_only          # held alone: kept, under the standard load
+    assert conf.confirmed_simplify_choice(SID)[1] == held_only          # held alone: kept, under the standard load
     _stored(monkeypatch, {"simplify": True, "simplify_faces": {**MARKED, "held": [], "loaded": []}})
-    assert conf.confirmed_simplify_faces(SID) == {}
+    assert conf.confirmed_simplify_choice(SID)[1] == {}
     _stored(monkeypatch, {"simplify": True})
-    assert conf.confirmed_simplify_faces(SID) == {} and conf.confirmed_simplify_faces("") == {}
+    assert conf.confirmed_simplify_choice(SID)[1] == {} and conf.confirmed_simplify_choice("")[1] == {}
 
 
 def _verify_from_map(session_id, faces):
@@ -137,7 +137,6 @@ def face_map(monkeypatch):
     monkeypatch.setattr(face_pick, "verify_on", lambda fm, scale, faces: _verify_from_map("", faces) if fm is MAP
                         else (_ for _ in ()).throw(AssertionError("another map")))
     monkeypatch.setattr(face_pick, "diag_on", lambda fm, scale: 0.2)
-    monkeypatch.setattr(face_pick, "current_token", lambda sid: "t1")
 
 
 def _body(**kw):
@@ -167,14 +166,16 @@ def test_a_mark_made_on_another_map_refuses_the_confirmation(face_map):
 
 def test_marked_supports_and_loads_are_reread_against_the_face_map(face_map, monkeypatch):
     from meshpipeline.application import face_pick
-    # ONE read: a second look at the token (a check that kept a new map meanwhile) is never taken
-    monkeypatch.setattr(face_pick, "current_token", lambda sid: (_ for _ in ()).throw(AssertionError("read twice")))
+    # ONE read: a second look at the record (a check that kept a new map meanwhile) is never taken
+    reads: list = []
+    monkeypatch.setattr(face_pick, "snapshot", lambda sid: reads.append(sid) or (MAP, 1.0, "t1"))
     import asyncio
     out = asyncio.run(route._marked_faces(SID, _body(simplify_held=[{"id": "Face_1", "label": "client words"}],
                                                      simplify_loaded=[{"id": "Face_2"}])))
     assert [f["id"] for f in out["held"]] == ["Face_1"] and out["held"][0]["label"] == "Face 1"   # the map's words
     assert out["loaded"][0]["sig"]["centroid_m"] == [0.1, 0, 0] and out["diag_m"] == 0.2
     assert out["map"] == "t1"                       # the token of the very map the marks were checked against
+    assert reads == [SID]
     assert conf.marked_faces_sentence(out) == ("Simplification solves under the supports and loads marked on the "
                                                 "part: 1 held face, 1 loaded face.")
 
@@ -305,7 +306,8 @@ def test_the_run_reads_the_choice_once():
     from meshpipeline.application import pipeline_run
     body = inspect.getsource(pipeline_run)
     assert "confirmed_simplify_choice" in body
-    assert "to_thread(confirmed_simplify," not in body and "to_thread(confirmed_simplify_faces," not in body
+    from meshpipeline.application import geometry_confirmation
+    assert not hasattr(geometry_confirmation, "confirmed_simplify")           # no second reader to pair two reads with
 
 
 def test_a_face_marked_held_and_loaded_on_a_kept_tick_is_refused_in_plain_words():

@@ -376,6 +376,12 @@ MARKS_FELL_BACK = {
 MARKS_ALSO_LOST = " Some of the faces you marked could not be matched on the part."
 
 
+def _amount(pct: float) -> str:
+    """A stiffness change for the card: to three places, or "less than 0.001%" when it rounds to nothing (a change the
+    check measured as 0.0002% is not none, and "0.000%" reads as a missing number)."""
+    return "less than 0.001%" if abs(pct) < 0.0005 else f"{pct:.3f}%"
+
+
 def _said(n: int, count: dict, verification: Mapping, load: str = "standard", why: str = "", *,
           marks_lost: bool = False) -> str:
     est, budget = _pct(verification.get("estimated_change")), _pct(verification.get("budget"))
@@ -383,12 +389,12 @@ def _said(n: int, count: dict, verification: Mapping, load: str = "standard", wh
         moved = ""
     elif load == "user":
         moved = (f" Under the supports and loads you marked, a local simulation estimates the stiffness changes by "
-                 f"{est:.3f}% (limit {budget:.2f}%).")
+                 f"{_amount(est)} (limit {budget:.2f}%).")
         if why == "picks_lost":
             moved += (" Some of the faces you marked could not be matched on the part; no feature where they were marked "
                       "was removed.")
     else:
-        moved = (f" Under a standard test load a local simulation estimates the stiffness changes by {est:.3f}% "
+        moved = (f" Under a standard test load a local simulation estimates the stiffness changes by {_amount(est)} "
                  f"(limit {budget:.2f}%); loads on or next to a removed feature can move your result more.")
         moved += MARKS_FELL_BACK.get(why, "")
         if marks_lost and why in ("one_role", "load_case_invalid"):

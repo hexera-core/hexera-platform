@@ -88,13 +88,8 @@ def snapshot(session_id: str):
     return fm, (now / fm.scale_to_m if fm.scale_to_m > 0 else 1.0), str(kept["token"])
 
 
-def current_token(session_id: str) -> str:
-    """The token of the session's face map when it can be loaded, else "" (snapshot)."""
-    return snapshot(session_id)[2]
-
-
 def token_of(session_id: str, facts) -> str:
-    """current_token from a check record's facts the caller already read (GET /check, polled): the map's token when
+    """The token of the session's face map, from a check record's facts the caller already read (GET /check, polled): the map's token when
     its map loads - cached per token, so a poll reads the store only for a map not seen yet - else ""."""
     kept = (facts or {}).get(FACT_KEY) if isinstance(facts, dict) else None
     if not isinstance(kept, dict) or not kept.get("token"):
@@ -176,19 +171,13 @@ def verify_on(fm, scale: float, faces: list) -> tuple[list[dict], list[str]]:
 
 
 def diag_on(fm, scale: float) -> float:
-    """The diagonal in metres of a map already read (part_diag_m's measure)."""
+    """The part's diagonal in metres, from a face map already read in the unit in force (as signature reads it); 0.0
+    without a map. What lets a pick be matched to the part a run reads in another unit."""
     import numpy as np
 
     if fm is None or not len(fm.xyz):
         return 0.0
     return float(np.linalg.norm(fm.xyz.max(axis=0) - fm.xyz.min(axis=0))) * float(scale)
-
-
-def part_diag_m(session_id: str) -> float:
-    """The part's diagonal in metres, from the session's face map in the unit in force (as signature reads it); 0.0
-    when the check kept no map. What lets a pick be matched to the part a run reads in another unit."""
-    fm, scale = current(session_id)
-    return diag_on(fm, scale)
 
 
 #: the ratios between the units a part can be read in (mm, cm, m, in, ft): a note's face was signed in the unit in force

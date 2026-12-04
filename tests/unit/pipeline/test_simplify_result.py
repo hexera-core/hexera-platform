@@ -167,6 +167,16 @@ def test_a_simplified_run_lists_what_was_removed_against_the_budget():
                          "0.10%); loads on or next to a removed feature can move your result more.")
 
 
+def test_a_change_that_rounds_to_nothing_is_said_as_less_than_a_thousandth():
+    # live (63c3e5de, the heat sink under its marked load): "changes by 0.000%" read as a missing number
+    from meshpipeline.pipeline.simplify_result import _amount
+    assert _amount(0.0002) == "less than 0.001%" and _amount(-0.0004) == "less than 0.001%"
+    assert _amount(0.0005) == "0.001%" and _amount(0.031) == "0.031%"
+    tiny = {**SIMPLIFIED, "verification": {**SIMPLIFIED["verification"], "estimated_change": 2e-6}}
+    assert "changes by less than 0.001% (limit 0.10%)" in section({"simplify_requested": True,
+                                                                    "simplify_attempt": tiny})["said"]
+
+
 def test_a_broken_record_gives_a_smaller_section_never_an_error():
     s = section({"simplify_requested": True, "simplify_attempt": {"attempted": True, "operations": "junk",
                                                                   "verification": {"estimated_change": "x"}}})

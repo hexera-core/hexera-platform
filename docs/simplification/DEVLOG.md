@@ -2584,3 +2584,27 @@ out of the check's clock and the whole-part package measured -0.114% against the
 
 Suite on the change: one test failed once in the combined run beside rs41 (its name not printed); the same set rerun
 in two halves passed whole - 1,215 and 9,864, 0 failed - so it is recorded as a flake under load, as 252f59784's was.
+
+Live: 7ac375a60 (deploy 47328986898) - marks back on their map, stale and gone refused (409); unticked asked false,
+removed 0. Its first ticked run (b2ba2195) sat about 40 min in the in-run repair check ("Checking your part for
+repair...") before it went on to simplify (58.6 s: 24 fillets, 0.003%, delivered, no gaps); the worker logs could not be
+read (gcloud's login had lapsed). Run again it took 4.5 min end to end (simplification 45.5 s, the same 24 fillets):
+the wait was in the repair stage, before simplification, and did not come back.
+
+Live, the customer's own load (7ac375a60, run 63c3e5de; new script `live_load.sh`): on the heat sink, the stage's own
+marking path - "Mark where it's held" / "Mark where it's loaded", then a pick at a point on the face (only the canvas ray
+skipped) - marked Face_4 (the lowest downward face) held and Face_34 (the highest upward face) loaded; the run solved
+under them (`load_source: user`), removed the same 24 fillets, delivered from the simplified part, no gaps. Its card
+said the change was "0.000%", which reads as a missing number: a change that rounds to nothing is now said as "less
+than 0.001%".
+
+## 2026-12-06 - a fifty-ninth review: one cleanup made, one kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | four readers no run calls - `confirmed_simplify`, `confirmed_simplify_faces` (`geometry_confirmation`), `current_token`, `part_diag_m` (`face_pick`) - named in docstrings and `__all__`: a reader sent to the first two would read the confirmation twice, the race `confirmed_simplify_choice` closes | removed; the docstrings name the readers the run uses (`confirmed_simplify_choice`, `snapshot`, `token_of`, `diag_on`), and the tests read through them (the marks check now counts its one read of the record) |
+
+Kept, with reasons:
+- The attempt reads and scans the STEP the inspection just scanned: the graph's state is checkpointed between nodes
+  and cannot carry a kernel shape, and the read and scan cost seconds (the heat sink's removal stage, read included,
+  is 5.5-6.9 s) against the attempt's minutes.

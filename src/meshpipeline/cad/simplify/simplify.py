@@ -692,7 +692,7 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     `loaded_faces` are the faces the customer named (1-based, the part's TopExp order, as the face map numbers
     them): the check solves under them and never removes a feature on or next to them; with either empty, or
     one that is not a face of this part, it uses the standard test load and says so. `picks` names them the
-    way the stage does instead (application/geometry_confirmation.confirmed_simplify_faces), resolved against
+    way the stage does instead (application/geometry_confirmation.confirmed_simplify_choice), resolved against
     this part by resolve_picks."""
     if not scfg.CAD_SIMPLIFY_ENABLED:
         # REFUSED BEFORE ANY KERNEL CALL. A deployment that has not opted in cannot defeature a

@@ -624,25 +624,12 @@ def _simplify_of(record: dict) -> tuple[bool, dict]:
 
 
 def confirmed_simplify_choice(session_id: str, *, strict: bool = False) -> tuple[bool, dict]:
-    """(confirmed_simplify, confirmed_simplify_faces) from ONE read of the stored confirmation, so a
+    """(whether the user ticked "Simplify for faster solves" - True only for a stored `simplify: true`; the deployment
+    switch is checked again on the worker - and the supports and loads they marked: {"held": [...], "loaded": [...],
+    "diag_m": float}, kept only on a tick, one role alone too) from ONE read of the stored confirmation, so a
     re-confirmation between two reads can never pair one confirmation's tick with another's marks. `strict`: a store
     that failed raises (_confirmed_record)."""
     return _simplify_of(_confirmed_record(session_id, strict=strict))
-
-
-def confirmed_simplify(session_id: str) -> bool:
-    """Whether the user ticked "Simplify for faster solves" when confirming the geometry: True only
-    for a stored `simplify: true`. Anything else - no session, no record, an unreadable store, any
-    other value - is False, the run as it always was. The deployment switch is checked again on
-    the worker (pipeline/simplify_attempt.py): this is the customer's half of the decision only."""
-    return confirmed_simplify_choice(session_id)[0]
-
-
-def confirmed_simplify_faces(session_id: str) -> dict:
-    """The supports and loads the user marked for simplification on the stage: {"held": [...], "loaded": [...],
-    "diag_m": float} as stored at confirmation, only when simplification was ticked too. One role alone is kept: its
-    faces are protected and the check uses its standard test load (cad/simplify/simplify.py). {} for anything else."""
-    return confirmed_simplify_choice(session_id)[1]
 
 
 def confirmed_repair_goal(session_id: str) -> dict:
@@ -1075,5 +1062,5 @@ def sizeless_record(record: dict, *, scale_to_metres: float, unit: str) -> dict:
 __all__ = ["BUILT_IN_WALL", "CONFIRMED_MARK", "assembly_sentence", "body_of", "confirmation_message", "declared_case", "distinct_opening_names",
            "renamed_openings_sentence",
            "patches_from", "replace_declaration",
-           "choice_sentences", "confirmed_simplify", "confirmed_simplify_choice", "marked_faces_sentence", "confirmed_simplify_faces", "reread_record", "simplify_sentence", "sizeless_record", "thermal_confirmation_message", "thermal_declared",
+           "choice_sentences", "confirmed_simplify_choice", "marked_faces_sentence", "reread_record", "simplify_sentence", "sizeless_record", "thermal_confirmation_message", "thermal_declared",
            "unit_sentence", "with_declaration"]

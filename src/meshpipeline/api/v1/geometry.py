@@ -285,7 +285,7 @@ class ConfirmIn(BaseModel):
     #: "Simplify for faster solves" on the FEA form: the run may remove small holes and fillets
     #: that a local simulation check says barely change the result. Only offered where the
     #: deployment has CAD simplification on (the proposal's `simplify_available`); read into the
-    #: run from the stored confirmation (application/geometry_confirmation.confirmed_simplify).
+    #: run from the stored confirmation (application/geometry_confirmation.confirmed_simplify_choice).
     simplify: bool = False
     #: WHERE THE PART IS HELD AND LOADED, marked on the stage for simplification only (NOTE-17 picks): the check
     #: solves under them and never removes a feature on them. Both or neither; re-read against the face map.

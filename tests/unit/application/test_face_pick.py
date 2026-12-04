@@ -138,7 +138,7 @@ def test_faces_picked_with_notes_are_read_now_in_the_unit_in_force(store, monkey
     faces, diag_m, lost = face_pick.noted_faces(SID, notes)
     assert faces == [{"id": bore["id"], "sig": bore["sig"]}]               # once; the gone one left out...
     assert lost == 1                                                       # ...and counted: the run refuses over it
-    assert diag_m == pytest.approx(face_pick.part_diag_m(SID))
+    assert diag_m == pytest.approx(face_pick.diag_on(*face_pick.current(SID)))
     # the check ran again and numbered the faces anew: the face the note picked is found by what it is, never the
     # face that now has its number
     renumbered = [{"text": "fine", "faces": [{"id": top["id"], "sig": bore["sig"]}]}]
@@ -160,7 +160,7 @@ def test_faces_picked_with_notes_are_read_now_in_the_unit_in_force(store, monkey
 def test_a_face_read_names_the_map_it_was_read_on(store, monkeypatch, tmp_path):
     # a mark sent back carries it: the confirmation refuses it on any other map (geometry._marked_faces)
     _checked(store, monkeypatch, _plate_step(tmp_path))
-    token = face_pick.current_token(SID)
+    token = face_pick.snapshot(SID)[2]
     hit = face_pick.face_at(SID, [0.010, 0.010, 0.004], [0, 0, 1])
     assert token and hit["map"] == token
     assert face_pick.face_by_id(SID, hit["id"])["map"] == token
@@ -191,13 +191,13 @@ def test_noted_faces_with_no_map_are_all_lost(store, monkeypatch):
 
 def test_the_token_names_the_map_in_force_only_while_it_loads(store, monkeypatch, tmp_path):
     facts = _checked(store, monkeypatch, _plate_step(tmp_path))
-    first = face_pick.current_token(SID)
+    first = face_pick.snapshot(SID)[2]
     assert first == facts[face_pick.FACT_KEY]["token"]
     _checked(store, monkeypatch, _plate_step(tmp_path))                    # the check kept a new map
-    assert face_pick.current_token(SID) not in ("", first)
+    assert face_pick.snapshot(SID)[2] not in ("", first)
     face_pick._cache.clear()
     del store.objects[gc.check_object_key(SID, "faces.npz")]                # its object gone
-    assert face_pick.current_token(SID) == ""
+    assert face_pick.snapshot(SID)[2] == ""
 
 
 def test_a_part_that_cannot_be_read_keeps_no_map_and_never_fails(store, monkeypatch, tmp_path):
