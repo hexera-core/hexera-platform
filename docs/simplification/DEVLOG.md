@@ -2781,3 +2781,25 @@ Kept, with reasons:
 - Marks confirmed before a re-check stay in the stored confirmation while the stage says they are lost: a re-check
   after a confirmation comes only through a restage, which deletes the confirmation (`geometry_hold.reopen_stage`),
   so the run reads the new one - made on the form that no longer shows them.
+
+Live, 5c7ad12ad (pass 70): marks confirm and come back, stale and gone 409; unticked as uploaded; ticked 24 fillets,
+0.003%, no gaps; own load (Face_4 held, Face_34 loaded) simplified "less than 0.001%" under the marked supports and
+loads - with 22 fillets, where the same marks removed 24 on 6f786851c and bdd5e503b (blend3 and blend29 kept this
+time; check 116 s against 104-107 s, the same 84,720-tet driver). No change on this path between them: a run-to-run
+difference in whether those two pass, in the safe direction. Their per-feature reasons are in the worker's log, not
+read (gcloud's login has expired). The test script's first own-load attempt here was refused by the API's rate limit
+(240 a minute per user): it listed all 212 faces by id on every run. It now takes the heat sink's two faces from a
+file (`load_points.json`), and lists only when that is absent.
+
+## 2026-12-06 - a seventy-third review: one wasted cut removed, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the package check cut the clusters (uninterruptible kernel cuts) before testing whether the package could be written, and threw them away when it could not | cut only once the package is written. No output changes (the cut was never used on that path), so no rescreen; no test - the branch is inside the verifier's closures, behind a whole check |
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item (pre-existing, shared with repair).
+- The manifest says both "built from repaired geometry" and "built from simplified geometry" when a repaired part
+  was then simplified: both are true of the bytes meshed (the repair's part, simplified), and the lineage records
+  carry each step.
+- The branch's size (the split, above).

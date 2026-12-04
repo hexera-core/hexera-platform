@@ -1752,10 +1752,11 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             package = {"ok": False, "why": "out of time"}
         else:
             why_not = _write_package(t_orig, kept, every=every, root=root, tol=tol)
-            cut = cut_clusters() if PACKAGE_BY_CLUSTERS else None
             if why_not:
+                # refused before any solve: the clusters (uninterruptible kernel cuts) are not cut for nothing
                 package = {"ok": False, "why": why_not}
             else:
+                cut = cut_clusters() if PACKAGE_BY_CLUSTERS else None
                 # THE CLUSTERS BESIDE THE WHOLE PART: every cut is made, so the whole-part solve (half the threads,
                 # its tets held against the pieces' memory) and the clusters' pieces run at once
                 beside = bool(cut and cut[2])
