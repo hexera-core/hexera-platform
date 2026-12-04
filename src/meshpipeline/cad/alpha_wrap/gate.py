@@ -540,6 +540,14 @@ def checks(V: np.ndarray, F: np.ndarray, *, several: bool = False) -> dict:
             "passes": op == 0 and sh == 0 and count_ok and inward == 0 and float(vol.sum()) > 0 and len(c) == 0}
 
 
+def crossing_spots(V: np.ndarray, F: np.ndarray, most: int = 20_000) -> list[list[float]]:
+    """The centres (mm) of the wall's crossing triangles, at most `most` (LAD-cfd-tmp18: where the recovered edges are
+    left off when the wall is made again)."""
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
+    c = wall_crossings(V, F)[: int(most)]
+    return np.asarray(V, float)[np.asarray(F, np.int64)[c]].mean(axis=1).round(4).tolist()
+
+
 def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None = None,
          seconds: float = GATE_SECONDS, several: bool = False,
          keep: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
@@ -602,4 +610,4 @@ def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None 
     return Vn, Fn, rec
 
 
-__all__ = ["QBAD", "RULE", "UNDERSIZE", "checks", "gate", "nested_pieces"]
+__all__ = ["crossing_spots", "QBAD", "RULE", "UNDERSIZE", "checks", "gate", "nested_pieces"]

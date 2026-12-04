@@ -265,7 +265,7 @@ def test_the_wrap_stage_cuts_a_grounded_wall_and_writes_it_open_along_the_floor(
     V, F = _box_on_ground(sink=0.0)
     write_stl(tmp_path / "input.stl", V / 1000.0, F)
 
-    def fake_wrap(soup, workdir, diag, *, timeout, exe=None):
+    def fake_wrap(soup, workdir, diag, *, timeout, exe=None, first_max_s=0.0):
         alpha, offset = WR.sizes(diag)
         c = np.array([25.0, 15.0, 10.0])
         Vw = c + (V - c) * (1.0 + offset / 10.0)             # the skin a wrap's offset outside the box

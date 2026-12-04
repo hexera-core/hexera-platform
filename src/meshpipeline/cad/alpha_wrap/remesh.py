@@ -53,6 +53,11 @@ WALL_TARGET = 1_200_000
 
 #: the second budget pass's wall against the target, measured (the Camaro: 1,579,258 for 1,200,000)
 SECOND_PASS_FACTOR = 1.3
+#: WALL-tmp2 (engines/bodyfit/wrapped_run.RULE_FIT): the second pass aims under the largest wall the caller's time can
+#: layer and fill - never a step-aside on size alone; a wall more than this many times coarser than mmgs's first pass
+#: (the plan's own coarsening limit, engines/bodyfit/plan.MAX_COARSEN) is said as much coarser than planned
+RULE_FIT = "WALL-tmp2"
+FIT_MAX_SCALE = 4.0
 
 
 class StepAside(RuntimeError):
@@ -400,7 +405,7 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
            early: Callable[[int, int], str] | None = None,
            target: int | None = None, patch: np.ndarray | None = None,
            sizes: np.ndarray | None = None, ridge_deg: float | None = None,
-           edge_scale: float = 1.0) -> tuple[np.ndarray, np.ndarray, dict]:
+           edge_scale: float = 1.0, fit: int | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
     """THE SIZED REMESH: (V, F, record) of the wall, outward, crossings smoothed. Raises WallTooBig (with words) over
     TRI_HARD_CAP triangles before or after mmgs, RuntimeError when mmgs fails. Over `target` triangles (the stage passes
     WALL_TARGET; None when the user asked for the detail) the wall is remeshed once more, coarser
@@ -408,7 +413,10 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
     and handed back as record["patch_labels"], one per output face. `sizes` (mm, one per point): the size wanted at
     each point instead of the measured field (a plan's own sizes, WRAP-7's wall on the hex core's internal routes),
     clamped to [hmin, hmax]. `ridge_deg`: the angle past which mmgs keeps an edge as an edge (RIDGE_DEG when None; a
-    clean file's own surface keeps PLAN-cfd-10's 30 degrees, LAD-cfd-tmp15)."""
+    clean file's own surface keeps PLAN-cfd-10's 30 degrees, LAD-cfd-tmp15). `fit` (WALL-tmp2): the largest wall the
+    caller's time can layer and fill - with a `target`, the second pass aims under fit / SECOND_PASS_FACTOR when that is
+    smaller (record["budget_limited"]["time_fit"], "far_coarser" past FIT_MAX_SCALE times the first pass's size); only
+    `early`'s own words raise StepAside."""
     from meshpipeline.cad.alpha_wrap.mesh_ops import keep_main_outward, open_and_shared, quality
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
@@ -440,19 +448,22 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
         return _mmgs_refs(exe, workdir, V, F, ref, sv_, bounds_, hmin=hmin, hmax=hmax_, timeout=timeout, **kw)
     W, G, gref = run(sv, bounds, hmax)
     rec["mmgs_seconds"] = round(time.monotonic() - t0, 1)
+    planned = target
+    if target and fit is not None:
+        # WALL-tmp2: the target is never past the largest wall the time can layer and fill (its overshoot priced in)
+        target = max(1, min(int(target), int(float(fit) / SECOND_PASS_FACTOR)))
     if target and len(G) > int(target):
         # WRAP-4: THE WALL BUDGET IS A REAL TARGET - mmgs overshoots its estimate (the Camaro: 800 k asked, 2.2 M made,
         # and every layer round on that wall took half an hour): once more with every size (and the wall's own
         # Hausdorff bound) scaled by sqrt(n / target); the thin parts' tighter bounds and the thin floor are kept
         f = float(np.sqrt(len(G) / float(target)))
         first_n = int(len(G))
-        if early is not None:
-            # LAD-cfd-30 AFTER THE FIRST PASS: the second pass's wall is predicted (SECOND_PASS_FACTOR x the target);
-            # when the attempt cannot layer and fill it in its time, it steps aside here - no second pass, no gate
-            n_pred = int(SECOND_PASS_FACTOR * float(target))
-            said = early(n_pred, first_n)
-            if said:
-                raise StepAside(said, {**rec, "first_triangles": first_n, "predicted_wall": n_pred})
+        # LAD-cfd-30 AFTER THE FIRST PASS: the second pass's wall is predicted (SECOND_PASS_FACTOR x the target); when
+        # the attempt cannot layer and fill it in its time, it steps aside here - no second pass, no gate
+        n_pred = int(SECOND_PASS_FACTOR * float(target))
+        said = early(n_pred, first_n) if early is not None else ""
+        if said:
+            raise StepAside(said, {**rec, "first_triangles": first_n, "predicted_wall": n_pred})
         scaled = [bounds[0] * f, *bounds[1:]]
         W, G, gref = run(np.clip(sv * f, hmin, hmax * f), scaled, hmax * f)
         rec["budget_limited"] = {"target": int(target), "first_triangles": first_n, "triangles": int(len(G)),
@@ -461,6 +472,11 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
                                  # refines past it for curves - the Camaro's field read 104 mm, its cells ~40 mm)
                                  "wall_cell_p50_mm": round(float(np.median(np.linalg.norm(
                                      W[G[:, 1]] - W[G[:, 0]], axis=1))), 4)}
+        if planned and int(target) < int(planned):
+            # WALL-tmp2: aimed under the wall target by the time, said with the delivered mesh (words.delivered_words)
+            rec["budget_limited"]["time_fit"] = {"rule": RULE_FIT, "fit_triangles": int(fit or 0),
+                                                 "target_planned": int(planned),
+                                                 "far_coarser": bool(f > FIT_MAX_SCALE)}
         rec["mmgs_seconds"] = round(time.monotonic() - t0, 1)
     if len(G) > TRI_HARD_CAP:
         raise WallTooBig(too_big_words(len(G), rec, after=True), {**rec, "triangles": int(len(G))})

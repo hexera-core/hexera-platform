@@ -482,8 +482,22 @@ def join_lost(ref: dict, got: dict) -> str:
     return ""
 
 
+#: WALL-tmp1, THE WALL STAGE'S SECOND WAY: when the wall stage stopped on the file as drawn (the mesher raised, or the
+#: step died), it is run once more ("heal" on its command line) with gmsh's MeshAdapt surface mesher on every face;
+#: when that stops too, the file is wrapped (engines/bodyfit/runner._surface_or_heal). The CAD kernel's own shape fixes
+#: on import are NOT used: on a plain cylinder-and-sphere they removed the sphere's pole edge and broke a wall that meshes
+#: as drawn (lab, 2026-12-04); on the batch-001 file whose import throws they did not help either
+RULE_WALL = "WALL-tmp1"
+HEAL = [False]
+HEAL_OPTIONS: dict[str, int] = {}
+HEAL_ALGORITHM = 1
+
+
 def _import_cad(gmsh, ws: Path, cad: dict) -> None:
     from meshpipeline.cad.iges_read import gmsh_import_path
+    for k, v in HEAL_OPTIONS.items():
+        # WALL-tmp1: the kernel's shape fixes only on the second way (the first meshes the file exactly as drawn)
+        gmsh.option.setNumber(k, v if HEAL[0] else 0)
     gmsh.option.setNumber("Geometry.OCCScaling", float(cad["to_metres"]) * MM)
     with gmsh_import_path(ws / cad["file"]) as imported:
         gmsh.model.occ.importShapes(str(imported))
@@ -623,7 +637,10 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         gmsh.option.setNumber("Mesh.MeshSizeMax", h)
         gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
-        gmsh.option.setNumber("Mesh.Algorithm", 6)
+        # WALL-tmp1: the second way meshes every face with MeshAdapt (it takes faces the Delaunay mesher stops on)
+        gmsh.option.setNumber("Mesh.Algorithm", HEAL_ALGORITHM if HEAL[0] else 6)
+        if HEAL[0]:
+            rec["healed"] = {"rule": RULE_WALL, "options": dict(HEAL_OPTIONS), "algorithm": HEAL_ALGORITHM}
         # repeatable: the curves meshed on one thread. In parallel the same part gave a different wall from run to
         # run (rotor 00008237: 46,988 / 46,982 / 46,988 triangles, three different files); with the curves on one
         # thread three runs gave the same file, the surfaces still meshed in parallel (lab, 30 Nov)
@@ -1377,6 +1394,8 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
                             lift_target=bool(info.get("budget_lifted")),
                             # LAD-cfd-30: after mmgs's first pass, a wall the attempt cannot finish steps aside there
                             early=_early_check(info),
+                            # WALL-tmp2: ...and the wall is aimed no larger than the attempt can layer and fill
+                            fit=_fit_triangles(info, spec),
                             # LAD-cfd-tmp14: a body on the ground - the wall cut at the floor, open along the contact
                             floor=floor_mm(spec),
                             # LAD-cfd-tmp15: a triangle file that is one clean closed surface is re-meshed, not wrapped
@@ -1405,6 +1424,34 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
 def _early_check(info: dict):
     from meshpipeline.engines.bodyfit.wrapped_run import early_check
     return early_check(info) if info.get("attempt_min") else None
+
+
+#: WALL-tmp2: a memory bound under this many wall triangles is not applied (the plan's own cells already pass the
+#: machine; a coarser wall cannot help route P, which says so itself)
+MEM_FIT_MIN_TRIANGLES = 100_000
+
+
+def _fit_triangles(info: dict, spec: dict | None = None, room: float | None = None) -> int | None:
+    """WALL-tmp2: the largest wrapped wall the attempt's minutes can layer and fill, and whose layers route P can hold
+    in this machine's memory (p_memory_estimate against `room`, _memory_room() when None). None: no bound (the attempt
+    has no minutes set and the memory is unknown, or the user lifted the cap - the wall is then not held to them).
+    Lab sweep batch 001: two wrapped walls of 956,000 triangles made in time were refused by route P's memory check
+    (about 21 GB on a 20 GB slot)."""
+    from meshpipeline.engines.bodyfit.wrapped_run import fit_triangles
+    if info.get("budget_lifted"):
+        return None
+    fits: list[int] = []
+    if info.get("attempt_min"):
+        fits.append(fit_triangles(float(info["attempt_min"])))
+    layers = int((spec or {}).get("layers") or 0)
+    if spec is not None and layers > 0:
+        room = _memory_room() if room is None else room
+        if room is not None:
+            plan = max(float(spec.get("estimated_cells") or 0.0), 0.0)
+            n = int((float(room) - P_MEM_FLOOR - P_MEM_PER_CELL * plan) / (P_MEM_PER_CELL * layers))
+            if n >= MEM_FIT_MIN_TRIANGLES:
+                fits.append(n)
+    return min(fits) if fits else None
 
 
 def floor_mm(spec: dict) -> tuple[int, float, int] | None:
@@ -1695,6 +1742,25 @@ def _plc_points(text: str) -> list[list[float]]:
     return out
 
 
+def _error_nodes(gmsh, most: int = 64) -> list[list[float]]:
+    """LAD-cfd-tmp22: where gmsh's last stop was, from the nodes it recorded with it (getLastNodeError: "Invalid
+    boundary mesh (overlapping facets)" names no point in its words), each once, at most `most`."""
+    try:
+        tags = list(gmsh.model.mesh.getLastNodeError())[:most]
+    except Exception:  # noqa: BLE001 - an older gmsh, or nothing recorded
+        return []
+    out: list[list[float]] = []
+    for t in tags:
+        try:
+            xyz = gmsh.model.mesh.getNode(int(t))[0]
+        except Exception:  # noqa: BLE001 - a node gmsh dropped since; the others still say where
+            xyz = []
+        p = [float(x) for x in xyz[:3]]
+        if len(p) == 3 and p not in out:
+            out.append(p)
+    return out
+
+
 def _generate_or_lower(gmsh, stack, rec: dict, tries: int) -> bool:
     """gmsh's 3-D mesh of route P's filler. True: made. False: gmsh stopped on a crossing of the filler surface at
     points it named and the columns there were lowered (the caller fills again). gmsh's own words still reach the
@@ -1715,7 +1781,7 @@ def _generate_or_lower(gmsh, stack, rec: dict, tries: int) -> bool:
             os.dup2(saved[0], 1)
             os.dup2(saved[1], 2)
             cap.seek(0)
-            pts = _plc_points(cap.read().decode(errors="replace"))
+            pts = _plc_points(cap.read().decode(errors="replace")) or _error_nodes(gmsh)
             if tries >= HXT_RETRIES or not pts:
                 raise
             n = PL.lower_at(stack, pts, rec)
@@ -1890,6 +1956,7 @@ def main(argv: list[str]) -> int:
     if len(argv) > 2 and argv[2].isdigit():
         THREADS[0] = int(argv[2])
     HEXCORE[0] = "hexcore" in argv[3:]
+    HEAL[0] = "heal" in argv[3:]
     spec = json.loads((ws / "bodyfit_spec.json").read_text())
     rec: dict = {"stage": stage}
     t0 = time.monotonic()
@@ -1904,6 +1971,9 @@ def main(argv: list[str]) -> int:
             rc = volume(ws, spec, stage, rec)
     except Exception as exc:  # noqa: BLE001 - the stage's failure is its record; the runner decides
         rec["why"] = f"gmsh stopped: {type(exc).__name__}: {str(exc)[:300]}"
+        # WALL-tmp1: where it stopped (the last calls), so a failure is classed by its place, not only its words
+        import traceback
+        rec["where"] = [f"{f.name}:{f.lineno}" for f in traceback.extract_tb(exc.__traceback__)[-3:]]
         rc = FAILED
     rec["ok"] = rc == 0
     rec["seconds"] = round(time.monotonic() - t0, 1)

@@ -86,7 +86,57 @@ PROBE_SECONDS = 300
 #: heat sink (00025560, about 30 with the fill probe). 0.35 is 35 of the 100 minutes: the heat sink still fits,
 #: and 65 are left for the ladder (00015480 lost its cfMesh mesh when this mesher took 17 and the wrap 58).
 ROUTES_SHARE = 0.35
+#: WALL-tmp1, THE WALL STAGE ON THE CAD KEEPS TO ITS SHARE AND NEVER ENDS THE RUN: it runs at most WALL_SHARE of the run's
+#: time (run_budget); stopped there (or by the memory or stall guard), or stopped on the file as drawn (the kernel or the
+#: mesher raised, the step died on a signal), it is run once more the second way (bodyfit_mesh.HEAL: the kernel's shape
+#: fixes, MeshAdapt on every face) within what is left of the share, and when that does not give a wall the file is
+#: wrapped (LAD-cfd-30) - said, never a step-aside and never a crash. Lab sweep, batch 001: the wall stage died on a
+#: signal (one part), ran 11 of the 45 minutes in the kernel's join (one), and on the owner's vehicle ran past the limit
+WALL_SHARE = 0.25
+RULE_WALL = "WALL-tmp1"
+#: the surface stage's exit when the runner stopped it at its share (or a guard did): no such exit comes from the stage
+WALL_STOPPED_RC = 124
+#: the second way is not started with less than this left of the wall's share
+HEAL_MIN_SECONDS = 30.0
 _POLYMESH = ("points", "faces", "owner", "neighbour", "boundary")
+
+
+def run_budget(spec: dict, timeout: float) -> float:
+    """WALL-tmp1: the seconds this run plans by - the plan's job budget (time_budget_s), never past the run's own cap
+    (`timeout`): a share of a 6-hour job let the wrapped attempt plan 60 minutes inside a 45-minute run (lab sweep)."""
+    cap = float(timeout)
+    job = float(spec.get("time_budget_s") or 0.0)
+    return min(job, cap) if job > 0 else cap
+
+
+def _surface_or_heal(ws: Path, *, wall_by: float, threads: int) -> tuple[int, dict]:
+    """WALL-tmp1: the CAD wall stage, kept to `wall_by`; stopped on the file as drawn, once more the second way. Returns
+    (exit, record) - WALL_STOPPED_RC with record["stopped"] when the share ran out - never raises on a stop."""
+    def once(extra: tuple[str, ...]) -> tuple[int, dict]:
+        t = time.monotonic()
+        # a way that dies writes no record: the one before it is never read as its own
+        (Path(ws) / "bodyfit_surface.json").unlink(missing_ok=True)
+        try:
+            return _stage(ws, "surface", timeout=wall_by - time.monotonic(), threads=threads, extra=extra)
+        except subprocess.TimeoutExpired as exc:
+            return WALL_STOPPED_RC, {"stage": "surface", "ok": False, "why": _stopped_words(exc),
+                                     "stopped": "memory" if getattr(exc, "out_of_memory", False) else
+                                     "stall" if getattr(exc, "stalled", False) else "time",
+                                     "seconds": round(time.monotonic() - t, 1)}
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    rc, rec = once(())
+    if rc < 0:
+        rec = {**rec, "why": f"the wall step stopped on the file as drawn (signal {-rc})", "signal": -rc}
+    first = {k: rec.get(k) for k in ("why", "seconds", "stopped", "signal", "wrap_reason") if rec.get(k) is not None}
+    # a join the kernel lost is not changed by the second way (it meshes faces): wrapped straight away
+    as_drawn = rc == BM.FAILED or rc < 0 or (rc == BM.NOT_CLOSED and rec.get("wrap_reason") == BM.WRAP_FACES)
+    if not as_drawn or wall_by - time.monotonic() < HEAL_MIN_SECONDS:
+        return rc, rec
+    rc2, rec2 = once(("heal",))
+    if rc2 < 0:
+        rec2 = {**rec2, "why": f"the wall step stopped on the file as drawn (signal {-rc2})", "signal": -rc2}
+    rec2["first_way"] = {"rule": RULE_WALL, "exit": rc, **first}
+    return rc2, rec2
 _HDR = "FoamFile\n{{\n    version 2.0; format ascii; class dictionary; object {obj};\n}}\n"
 
 
@@ -667,11 +717,14 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
                                                       "estimated_cells")}, "routes": []}
     timing: dict = {}
     log_lines: list[str] = []
+    # WALL-tmp1: the run plans by the job's time, never past its own cap
+    planned_s = run_budget(spec, timeout)
     if tri_file:
         surf: dict = {"why": "a triangle file", "seconds": 0.0}
         rc_s = NOT_CLOSED_RC
     else:
-        rc_s, surf = _stage(ws, "surface", timeout=deadline - time.monotonic(), threads=threads)
+        # WALL-tmp1: the CAD wall keeps to its share; any stop of it ends in the second way, then the wrap
+        rc_s, surf = _surface_or_heal(ws, wall_by=min(deadline, t0 + WALL_SHARE * planned_s), threads=threads)
     record["surface"] = surf
     timing["surface_s"] = surf.get("seconds")
     built: dict | None = None
@@ -695,7 +748,8 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
         def _prepare() -> None:
             HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, deadline=deadline, ranks=_snappy_ranks())
         p = WRP.run(ws, spec, record, stage=_stage, route=_route, keep=_keep, restore=_restore, prepare=_prepare,
-                    bashrc=bashrc, deadline=deadline, share_by=share_by, threads=threads, log_lines=log_lines)
+                    bashrc=bashrc, deadline=deadline, share_by=share_by, threads=threads, log_lines=log_lines,
+                    budget_s=planned_s)
         timing["wrapped_s"] = round(time.monotonic() - t_w, 1)
         if p is None and (record.get("wrap") or {}).get("refused"):
             (ws / REPORT_FILE).write_text(json.dumps(record, indent=1, default=str))
