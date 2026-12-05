@@ -726,6 +726,31 @@ def test_a_remeshed_wall_that_cannot_be_gated_clean_falls_to_the_wrapped_skin(tm
     assert rec["gate"]["checks"]["passes"] and rec["wall_triangles"] == len(F)
 
 
+def test_a_remesh_failing_at_the_looser_panel_bound_is_made_again_at_the_plain_one(tmp_path, monkeypatch):
+    """WALL-tmp18: the re-mesher stopping at the wrapped skin's looser panel bound is tried once at the plain bound
+    (edges kept: not handed back to the caller); only that failing too goes on to the old rungs."""
+    from meshpipeline.cad.alpha_wrap import stage as ST
+    V, F = _box(n=6)
+    shares: list = []
+
+    def remesh(*a, panel_hausd_share=None, **k):
+        shares.append(panel_hausd_share)
+        if panel_hausd_share:
+            raise RuntimeError("the surface remesh failed (mmgs exit 1)")
+        return V.copy(), F.copy(), {}
+    monkeypatch.setattr(RM, "remesh", remesh)
+    rec: dict = {}
+
+    def refuse(why, extra=None, *, by_clock=False):
+        raise AssertionError(why)
+    ST._clean_wall(rec, tmp_path, V, F, None, V[F], np.ones(len(F), bool), fl=None, offset=0.01, thin_floor=0.1,
+                   ridge_deg=None, step=lambda name, t: t, refuse=refuse, t=0.0, hmax=2.0, hmin=0.1, budget=None,
+                   lift_target=False, early=None, timeout_s=600.0, last=False)
+    assert shares == [RM.WRAP_PANEL_HAUSD_SHARE, None]
+    assert rec["panel_tight_retry"]["rule"] == "WALL-tmp18" and "remesh_failed" not in rec
+    assert rec["gate"]["checks"]["passes"] and "raw_skin" not in rec["remesh"]
+
+
 # ------------------------------------------------- WALL-tmp8: past the attempt's share, round 0 still runs ----
 def test_round_zero_runs_past_the_attempts_share_with_fewer_layers_when_it_must():
     need = WRP.predict_minutes(1_000_000, 0)

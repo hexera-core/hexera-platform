@@ -291,7 +291,7 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
                 step, refuse, t: float, hmax: float, hmin: float, budget, lift_target: bool, early,
                 timeout_s: float, fit: int | None = None, last: bool = True, raw: bool = False,
                 skin: tuple[np.ndarray, np.ndarray] | None = None,
-                plain: tuple[np.ndarray, np.ndarray] | None = None) -> float:
+                plain: tuple[np.ndarray, np.ndarray] | None = None, tight: bool = False) -> float:
     """The projected skin re-meshed (WRAP-4), gated clean (WRAP-5), written and measured; the clock after it. `last`
     (WALL-tmp6): when the re-meshing fails, or its wall cannot be gated clean, the skin itself is the wall (`raw`: made
     so at once); else (a wall with recovered edges, made again without them by the caller) the failure is refused with
@@ -314,12 +314,20 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
                                 timeout=REMESH_SHARE * float(timeout_s), budget=budget_n,
                                 target=None if lift_target else RM.WALL_TARGET, early=early, patch=lab, sizes=sizes,
                                 ridge_deg=ridge_deg, fit=None if lift_target else fit,
-                                panel_hausd_share=RM.WRAP_PANEL_HAUSD_SHARE)
+                                panel_hausd_share=None if tight else RM.WRAP_PANEL_HAUSD_SHARE)
     except RM.StepAside as exc:
         refuse(exc.words, {"remesh": exc.record, "stepped_aside_after_first_pass": True})
     except RuntimeError as exc:
         # mmgs failed, ran out of its time, or would make a wall past what it takes (RM.WallTooBig, RM.ClockStop)
         why = exc.words if isinstance(exc, RM.WallTooBig) else str(exc)
+        if not raw and not tight and not isinstance(exc, (RM.WallTooBig, RM.ClockStop)):
+            # WALL-tmp18: the re-mesher failing at the looser panel bound is tried once at the plain bound (lab 002
+            # and 044, 4 Dec: it stopped on their edged walls)
+            rec["panel_tight_retry"] = {"rule": RM.RULE_PANEL, "remesh_failed": why}
+            return _clean_wall(rec, workdir, Vp, WsF, lab, Tc, wet, fl=fl, offset=offset, thin_floor=thin_floor,
+                               ridge_deg=ridge_deg, step=step, refuse=refuse, t=t, hmax=hmax, hmin=hmin, budget=budget,
+                               lift_target=lift_target, early=early, timeout_s=timeout_s, fit=fit, last=last,
+                               skin=skin, plain=plain, tight=True)
         if not last:
             # WALL-tmp6: with the recovered edges - the caller makes the wall again without them
             rec["remesh_failed"] = why
@@ -424,6 +432,16 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
         if int(ck.get("crossing_triangles") or 0) and int(feats.get("edge_points") or 0) and "dropped" not in feats:
             # where (LAD-cfd-tmp18: the edges are left off there and the wall made again)
             rec["crossed_with_features"] = G.crossing_spots(W, WF)
+        if last and not raw and not tight and int(ck.get("crossing_triangles") or 0):
+            # WALL-tmp18: a wall made at the looser panel bound that still crosses itself is made once more at the
+            # plain bound (finer panels, as before) before the raw skin (lab 002, 4 Dec: 13 crossing triangles left)
+            rec["panel_tight_retry"] = {"rule": RM.RULE_PANEL, "crossing_triangles": int(ck["crossing_triangles"])}
+            for k in ("crossed_with_features", "mend", "local"):
+                rec.pop(k, None)
+            return _clean_wall(rec, workdir, Vp, WsF, lab, Tc, wet, fl=fl, offset=offset, thin_floor=thin_floor,
+                               ridge_deg=ridge_deg, step=step, refuse=refuse, t=t, hmax=hmax, hmin=hmin, budget=budget,
+                               lift_target=lift_target, early=early, timeout_s=timeout_s, fit=fit, last=True,
+                               skin=skin, plain=plain, tight=True)
         if last and not raw:
             # WALL-tmp6: the re-meshed wall cannot be gated clean - the projected skin itself, through the same gate
             rec["raw_after_gate"] = "the re-meshed wall could not be made clean (" + ", ".join(
