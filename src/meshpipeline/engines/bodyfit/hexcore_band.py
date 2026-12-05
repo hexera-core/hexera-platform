@@ -105,6 +105,8 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
     rec["band_cells"] = int(sum(types.values()))
     flat = _flat_band(gmsh, h0)
     rec["band_flat_tets"] = flat
+    if flat and FLAT_MEND:
+        flat = _mend_flat(gmsh, h0, vband, rec)
     if flat:
         # LAD-cfd-23's guard: a band tetrahedron with no real height (its corners in one plane - on the stepped join, a
         # pinch the cut repair left) is a broken cell; the route is built with plain tetrahedra instead
@@ -156,6 +158,34 @@ def _flat_band(gmsh, size: float) -> int:
         if int(k) == 4:
             n += flat_tets(X, conn.astype(np.int64).reshape(-1, 4), size)
     return n
+
+
+#: LAD-cfd-tmp29, A FLAT BAND CELL IS MENDED WHERE IT IS: a band tetrahedron with no height (a pinch on the stepped
+#: join) was a stop for the whole cube core - one such cell on a 1.7 m body gave a mesh of tetrahedra only. Now gmsh's
+#: own local optimisers (FLAT_MEND_METHODS: they move and swap the band's cells, never the wall, the layers or the
+#: join) run on the band first; only a flat cell they leave is the stop it was
+FLAT_MEND = True
+FLAT_MEND_METHODS = ("Relocate3D", "Netgen", "")
+
+
+def _mend_flat(gmsh, size: float, vband: int, rec: dict) -> int:
+    """LAD-cfd-tmp29: the band's flat tetrahedra after gmsh's optimisers on the band alone, each method in turn until
+    none is left; each method's count recorded (band_flat_mend)."""
+    seen: list = []
+    flat = _flat_band(gmsh, size)
+    for m in FLAT_MEND_METHODS:
+        try:
+            gmsh.model.mesh.optimize(m, force=True, niter=2, dimTags=[(3, vband)])
+        except Exception as exc:  # noqa: BLE001 - an optimiser that stops leaves the band as it was
+            seen.append({"method": m or "gmsh", "stopped": str(exc)[:120]})
+            continue
+        flat = _flat_band(gmsh, size)
+        seen.append({"method": m or "gmsh", "flat_left": flat})
+        if not flat:
+            break
+    rec["band_flat_mend"] = seen
+    rec["band_flat_tets_left"] = flat
+    return flat
 
 
 def _floor_of(j) -> tuple[int, float] | None:
