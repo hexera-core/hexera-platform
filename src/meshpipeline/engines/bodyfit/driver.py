@@ -587,5 +587,5 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     return outcome.produced_deliverable, (outcome.terminal_value or BUILD_FAILED), outcome
 
 
-__all__ = ["BUILD_FAILED", "GROUND_UNUSABLE", "NOT_CLOSED", "NOT_EXTERNAL", "NOT_STAGED", "PAYLOAD", "WRAP_REFUSED",
+__all__ = ["BUILD_FAILED", "GROUND_UNUSABLE", "NOT_CLOSED", "NOT_EXTERNAL", "NOT_STAGED", "PAYLOAD", "SPARE", "WRAP_REFUSED",
            "GroundUnusable", "drive", "ground_of", "may_wrap", "plan_case"]
