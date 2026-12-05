@@ -104,7 +104,7 @@ def test_a_staged_fluid_boundary_is_still_used_as_it_is(tmp_path, monkeypatch):
 
 def _with_seal_spot(s: F.Surface) -> F.Surface:
     """The surface with a small fin on the bore half way along: one ring edge there shared by three triangles (two
-    of the fluid's faces touching along a line - a bolt hole closing on the bore, a rotor lobe on its casing)."""
+    of the fluid's faces touching along a line, a cross hole closing on the bore)."""
     pts, _ = _pipe()
     k, i = N_ALONG // 2, 0
     a, b = k * N_AROUND + i, k * N_AROUND + i + 1          # bore ring k's first edge
