@@ -3719,3 +3719,14 @@ Live, 81aeb6950 (passes 126-128): own load simplified - 24 fillets, "less than 0
 staging proof 2.2 s, both lines; THE CARD'S ROWS read "fillet 1 less than 0.001%", "fillet 2 ...", "fillet 3 ..." -
 no recogniser ids; marks: stale 409, ok 200, back with their map, gone 409; unticked: succeeded, no section; ticked:
 24 fillets, 0.003%.
+
+## 2026-12-06 - a hundred-and-thirty-first review: "no news" waits for the long lane's own limit
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit, beside the soft limit already kept) the simplification says nothing between its first and last line, so the generic "No news for 10 minutes" could show inside its own 10-minute clock | a long lane's quiet note waits for its own limit too (both copies). UI test (fails on the old code) |
+
+No rescreen: what is removed is not changed.
+
+Kept: the resume's repaired CAD and the engine fallback's way back (the owner's items), the soft limit's shipped
+clocks (the hundred-and-twenty-first), the branch's size.

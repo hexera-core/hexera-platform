@@ -241,8 +241,11 @@ export function createRunProgress(now = () => Date.now()) {
         const ran = active.softAt != null ? t - active.softAt : elapsed * 1000;
         if (soft && ran > soft) note = `Past ${durationWords(soft / 1000)} - still running.`;
       }
-      if (!note && lastEventAt && t - lastEventAt > QUIET_NOTE_MS && active.key !== "build") {
-        note = `No news for ${durationWords(QUIET_NOTE_MS / 1000)}. Still running; this updates when it moves.`;
+      // a long lane says nothing between its first and last line (the simplification's check): "no news" waits for
+      // its own limit too, never within it
+      const quiet = Math.max(QUIET_NOTE_MS, active.softAt != null ? active.softMs : 0);
+      if (!note && lastEventAt && t - lastEventAt > quiet && active.key !== "build") {
+        note = `No news for ${durationWords(quiet / 1000)}. Still running; this updates when it moves.`;
       }
       return { state: "running", live: true, steps: shown, current, note: note || limit, elapsed_s: elapsed,
                slow: note ? "yes" : undefined, kind, progress };

@@ -135,6 +135,15 @@ def test_a_simplification_is_not_called_long_inside_its_own_clock(live):
     assert out["now"].endswith("Simplifying your part…") and out["during"] == "" and out["after"] == ""
     assert out["stuck"] == "Past 1 min - still running."          # the admission, 90 s after it opened
     assert out["past"] == "Past 11 min - still running."
+    # and "no news" waits for the lane's own limit too: it says nothing between its first and last line
+    quiet = live.evaluate("""(async () => {
+      const { createRunProgress } = await import('/static/js/render/run_progress.js');
+      let t = 0; const r = createRunProgress(() => t);
+      r.lane('simplify', 1);
+      t = 10 * 60e3 + 30e3; const inside = r.view().note;
+      return {inside};
+    })()""", timeout=60)
+    assert quiet["inside"] == ""
 
 
 def test_a_count_with_an_estimate_draws_a_bar_under_the_words_and_a_count_alone_draws_none(live):
