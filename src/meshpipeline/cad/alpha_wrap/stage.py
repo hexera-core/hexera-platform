@@ -159,6 +159,9 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     # WALL-tmp3: the wrap and the smallest-gap tries share one WRAP_SHARE of the stage's time
     wrap_by = time.monotonic() + WRAP_SHARE * float(timeout_s)
     wk = dict(sk)
+    if WR.WATCHED[0] and float(rec["first_size"].get("faces_allowed") or 0) > 0:
+        # WALL-tmp29: the wrap is held to the faces its plan counted (a count, never a clock)
+        wk["faces_plan"] = float(rec["first_size"]["faces_allowed"])
     if stop_s:
         wk["stop"] = _CLOCK["stop"] - STAGE_RESERVE_S        # (WALL-tmp21: the real stop, when the caller gave one)
     try:

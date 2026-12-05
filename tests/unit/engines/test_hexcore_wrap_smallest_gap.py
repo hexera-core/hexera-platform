@@ -46,7 +46,7 @@ def _hollow_with_a_slit(slit: float):
 
 
 def _program(calls: list, *, leak_below: float | None = None, ok: bool = True):
-    def run(soup, out_stl, alpha, offset, *, timeout, exe=None):
+    def run(soup, out_stl, alpha, offset, *, timeout, exe=None, **_k):
         calls.append((round(alpha, 6), timeout))
         if not ok:
             return {"ok": False, "why": "stopped", "seconds": 1.0}

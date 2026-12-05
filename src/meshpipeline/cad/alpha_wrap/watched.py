@@ -24,14 +24,18 @@ Output only: what is said never changes the wall."""
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 #: the wrap program's progress line: "[aw] gates <n> steiner <m>" every WRAP_TICK_GATES gates (alphawrap.cpp)
 WRAP_COUNTER = {"gates": r"^\[aw\] gates (\d+)"}
+#: ...and the Steiner points it has placed so far (WALL-tmp29: the count a wrap heading far past its plan is judged by)
+WRAP_STEINER = r"^\[aw\] gates \d+ steiner (\d+)"
 #: the program version from which it prints progress lines
 WRAP_TICKS_FROM = 3
 #: the re-mesher's verbosity under the watch: its passes are printed (output only, the mesh is the same)
@@ -100,16 +104,35 @@ def wrap_kind(exe: str) -> tuple[str, dict[str, str] | None, str | None]:
     return "wrap", None, None
 
 
+#: WALL-tmp29, A WRAP HEADING FAR PAST ITS PLAN TAKES THE NEXT PLANNED SIZE: the rule the count cap is said under
+RULE_BEYOND = "WALL-tmp29"
+
+
+@dataclass
+class Beyond:
+    """A child stopped by its count cap (WALL-tmp29): it was heading far past what its plan counted. `facts` is the
+    record's watch facts (rule, verdict "beyond_plan", the plain sentence)."""
+    returncode: int | None
+    facts: dict
+    command: list[str] = field(default_factory=list)
+    stopped: bool = True
+
+
 def run_child(cmd: Sequence[str], kind: str, *, log_path: Path, cwd: str | os.PathLike | None = None,
               outputs: Sequence[str | os.PathLike] = (), counters: Mapping[str, str] | None = None,
               total_counter: str | None = None, plain: str = "", poll_s: float = 2.0,
+              cap: tuple[str, float, str] | None = None,
               popen: Callable[..., subprocess.Popen] = subprocess.Popen,
               sleep: Callable[[float], None] = time.sleep) -> Any:
     """progress_watch.run_watched's loop, the longest quiet kept (QUIET): runs `cmd` (stdout and stderr to `log_path`)
-    until it ends or is stalled / crawling (then its whole group is stopped). Returns progress_watch.ChildOutcome."""
+    until it ends or is stalled / crawling (then its whole group is stopped). Returns progress_watch.ChildOutcome.
+    `cap` (WALL-tmp29) = (a pattern whose first group is a count the child prints, the count it may reach, the plain
+    sentence): past it the child is stopped as heading far past its plan - a count, never a clock - and a Beyond is
+    returned."""
     from meshpipeline.engines import progress_watch as PW
+    capped = re.compile(cap[0]) if cap else None
     with open(log_path, "ab") as fh:
-        start = fh.tell()
+        start = start_0 = fh.tell()
         proc = popen(list(cmd), cwd=None if cwd is None else str(cwd), stdout=fh, stderr=subprocess.STDOUT,
                      **PW.new_group())
         w = PW.ChildWatch(proc.pid, kind, logs=[log_path], counters=counters, outputs=outputs,
@@ -122,12 +145,28 @@ def run_child(cmd: Sequence[str], kind: str, *, log_path: Path, cwd: str | os.Pa
             line, start = _newest_line(Path(log_path), start)
             if line:
                 print(f"[{kind}] {line}"[:SAY_CHARS], flush=True)
+            m = capped.search(line) if (capped is not None and cap is not None and line) else None
+            if m is not None and cap is not None and float(m.group(1)) > float(cap[1]):
+                PW.kill_group(proc, sleep=sleep)
+                return Beyond(proc.returncode, {"rule": RULE_BEYOND, "verdict": "beyond_plan", "words": cap[2],
+                                                "count": int(float(m.group(1))), "cap": int(cap[1])}, list(cmd))
             if verdict is not None:
                 stopped = PW.kill_group(proc, sleep=sleep)
                 return PW.ChildOutcome(proc.returncode, w.record(stopped=stopped), list(cmd))
             sleep(poll_s)
         w.poll()
-        return PW.ChildOutcome(proc.returncode, w.record(), list(cmd))
+    if capped is not None and cap is not None:
+        # REPEATABLE: a child that passed its cap and ended between two looks is judged by the count it printed, the
+        # same as one caught running - never by when the look fell
+        try:
+            text = Path(log_path).read_bytes()[start_0:].decode("utf-8", "replace")
+        except OSError:
+            text = ""
+        counts = [float(m.group(1)) for m in (capped.search(ln.strip()) for ln in text.splitlines()) if m]
+        if counts and max(counts) > float(cap[1]):
+            return Beyond(proc.returncode, {"rule": RULE_BEYOND, "verdict": "beyond_plan", "words": cap[2],
+                                            "count": int(max(counts)), "cap": int(cap[1])}, list(cmd))
+    return PW.ChildOutcome(proc.returncode, w.record(), list(cmd))
 
 
 class Loop:
@@ -184,5 +223,5 @@ class Loop:
         return self.w.record().facts(then=then)
 
 
-__all__ = ["QUIET", "REMESH_VERBOSITY", "SAY_EVERY_S", "WRAP_COUNTER", "Loop", "on", "program_version", "run_child",
-           "say", "wrap_kind"]
+__all__ = ["QUIET", "REMESH_VERBOSITY", "RULE_BEYOND", "SAY_EVERY_S", "WRAP_COUNTER", "WRAP_STEINER", "Beyond", "Loop",
+           "on", "program_version", "run_child", "say", "wrap_kind"]

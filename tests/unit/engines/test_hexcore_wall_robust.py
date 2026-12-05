@@ -275,7 +275,7 @@ def test_a_wrap_priced_inside_its_time_is_still_probed_when_a_slow_file_would_no
     from meshpipeline.cad.alpha_wrap import wrap as WR
     probes: list = []
 
-    def probe(soup, out, alpha, offset, *, timeout, exe=None):
+    def probe(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         probes.append(alpha)
         return {"ok": True, "faces": int(1.4 * 1e6 / alpha ** 2), "seconds": 40.0}    # slow for its faces
     monkeypatch.setattr(WR, "run_alphawrap", probe)
@@ -289,7 +289,7 @@ def test_a_wrap_too_big_for_its_time_starts_coarser_from_a_probe(tmp_path, monke
     diag, area = 5369.0, 5.1e7            # an aircraft of open surfaces: 1.8 M alpha^2 of area
     probes: list = []
 
-    def probe(soup, out, alpha, offset, *, timeout, exe=None):
+    def probe(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         probes.append((alpha, offset))
         return {"ok": True, "faces": int(2.8 * area / alpha ** 2), "seconds": 1.0}    # quick: the faces decide
     monkeypatch.setattr(WR, "run_alphawrap", probe)
@@ -313,7 +313,7 @@ def test_a_probe_slow_for_its_faces_makes_the_wrap_coarser_on_a_ladder_of_sizes(
     from meshpipeline.cad.alpha_wrap import wrap as WR
     taken = [25.0]
 
-    def probe(soup, out, alpha, offset, *, timeout, exe=None):
+    def probe(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         return {"ok": True, "faces": 14_714, "seconds": taken[0]}
     monkeypatch.setattr(WR, "run_alphawrap", probe)
     # a thin open tube (451 mm, 1.5e5 mm^2): few faces, but 25 s for them at 8 x the size
@@ -335,7 +335,7 @@ def test_the_first_wrap_is_priced_from_counts_never_the_probes_seconds(tmp_path,
     a0 = WR.sizes(diag)[0]
     area = 7994 * (8 * a0) ** 2 / k
 
-    def probe(soup, out, alpha, offset, *, timeout, exe=None):
+    def probe(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         return {"ok": True, "faces": int(k * area / alpha ** 2), "seconds": taken[0]}
     monkeypatch.setattr(WR, "run_alphawrap", probe)
     got = []
@@ -363,7 +363,7 @@ def test_a_probe_that_goes_inside_the_body_starts_the_wrap_at_its_size(tmp_path,
     from meshpipeline.cad.alpha_wrap import mesh_ops as MO
     from meshpipeline.cad.alpha_wrap import wrap as WR
 
-    def probe(soup, out, alpha, offset, *, timeout, exe=None):
+    def probe(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         Path(out).write_text("skin")
         return {"ok": True, "faces": 14_714, "seconds": 25.0}
     monkeypatch.setattr(WR, "run_alphawrap", probe)
@@ -384,7 +384,7 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     clock = [1000.0]
     monkeypatch.setattr(WR.time, "monotonic", lambda: clock[0])
 
-    def fake(soup, out, alpha, offset, *, timeout, exe=None):
+    def fake(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         calls.append((alpha, offset, timeout))
         if len(calls) == 1:
             clock[0] += timeout                      # the first size used all it was given
@@ -413,7 +413,7 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     clock[0] = 0.0
     calls.clear()
 
-    def spend(soup, out, alpha, offset, *, timeout, exe=None):
+    def spend(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         calls.append((alpha, timeout))
         clock[0] += 1e6
         return {"ok": False, "why": f"the wrap did not finish within {WR.time_words(timeout)}", "by_clock": True}
@@ -431,7 +431,7 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     # there is the wall, said as made coarser for the time
     calls.clear()
     clock[0] = 0.0
-    monkeypatch.setattr(WR, "run_alphawrap", lambda soup, out, alpha, offset, *, timeout, exe=None:
+    monkeypatch.setattr(WR, "run_alphawrap", lambda soup, out, alpha, offset, *, timeout, exe=None, **_k:
                         calls.append((alpha, timeout)) or {"ok": True, "faces": 100, "seconds": 1.0})
     w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=10.0)
     assert calls == [(25.0, WR.LAST_WRAP_S)] and w.record["coarser_for_time"]
@@ -440,7 +440,7 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     calls.clear()
     clock[0] = 0.0
 
-    def spend_then_ok(soup, out, alpha, offset, *, timeout, exe=None):
+    def spend_then_ok(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         calls.append((alpha, timeout))
         if len(calls) == 1:
             clock[0] += 1e6
@@ -1172,7 +1172,7 @@ def test_the_first_wrap_reads_its_faces_from_two_probes_and_prices_by_the_larger
     from meshpipeline.cad.alpha_wrap import wrap as WR
     calls: list = []
 
-    def fake(soup, out, alpha, offset, *, timeout, exe=None):
+    def fake(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         calls.append(alpha)
         return {"ok": True, "faces": int(1e6 * alpha ** -2.5), "seconds": 1.0}
     monkeypatch.setattr(WR, "run_alphawrap", fake)
@@ -1385,7 +1385,7 @@ def test_a_wrap_size_the_watch_finds_stuck_takes_the_next_planned_coarser_size_a
     calls: list = []
     said = "The wrap at 1 mm made no progress for 94 minutes, so the next coarser wrap size was used."
 
-    def fake(soup, out, alpha, offset, *, timeout, exe=None):
+    def fake(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         calls.append(alpha)
         if len(calls) == 1:
             return {"ok": False, "stuck": True, "by_clock": False, "why": said, "watch": {"words": said}}

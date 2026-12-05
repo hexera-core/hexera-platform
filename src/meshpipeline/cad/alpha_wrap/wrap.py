@@ -110,9 +110,25 @@ def time_words(seconds: float) -> str:
     return f"{m:.0f} minute{'s' if m != 1 else ''}"
 
 
+#: WALL-tmp29, A WRAP HEADING FAR PAST ITS PLAN TAKES THE NEXT PLANNED SIZE: a wrap whose Steiner points (about half its
+#: skin's faces) pass BEYOND_SHARE x the faces its plan counted is stopped - a count, never a clock - and the next planned
+#: coarser size runs (said). The plan's faces are the priced first size's (first_size "faces_allowed") or the finer gap
+#: wrap's prediction. Why: with the clocks gone an aircraft of open surfaces (b001_002) wrapped at its planned size on
+#: one core for hours, silent; at the sizes its probes read its faces grow 4.9 x per halving
+BEYOND_SHARE = 4.0
+
+
+def beyond_words(alpha: float, faces_plan: float, then: str = "so the next coarser wrap size was used") -> str:
+    """WALL-tmp29's sentence."""
+    return (f"The wrap at {float(alpha):.3g} mm was heading for more than {2.0 * BEYOND_SHARE:.0f} times the "
+            f"{int(faces_plan):,} wall triangles its plan counted, {then}.")
+
+
 def run_alphawrap(soup_stl: Path, out_stl: Path, alpha: float, offset: float, *, timeout: float,
-                  exe: str | None = None) -> dict:
-    """One wrap by the program: {"ok", "seconds", "faces", "why"}. The skin is written to `out_stl`."""
+                  exe: str | None = None, faces_plan: float | None = None,
+                  beyond_then: str = "so the next coarser wrap size was used") -> dict:
+    """One wrap by the program: {"ok", "seconds", "faces", "why"}. The skin is written to `out_stl`. `faces_plan`
+    (WALL-tmp29, under the watch): the wrap is stopped once heading far past that many faces ("beyond": True)."""
     exe = exe or binary()
     if not exe:
         return {"ok": False, "why": "the wrap program (hexera-alphawrap) is not installed on this machine"}
@@ -128,10 +144,16 @@ def run_alphawrap(soup_stl: Path, out_stl: Path, alpha: float, offset: float, *,
     Path(out_stl).unlink(missing_ok=True)
     # a program that prints its progress (version 3+) is watched with the short window; an older one with the long
     kind, counters, total_counter = WA.wrap_kind(exe)
+    cap = None
+    if faces_plan and kind == "wrap_fine":
+        cap = (WA.WRAP_STEINER, BEYOND_SHARE * float(faces_plan), beyond_words(alpha, float(faces_plan), beyond_then))
     got = WA.run_child([exe, str(soup_stl), str(out_stl), repr(float(alpha)), repr(float(offset))], kind,
                        log_path=log, outputs=[out_stl], counters=counters, total_counter=total_counter,
-                       plain=f"wrap at {float(alpha):.3g} mm")
+                       plain=f"wrap at {float(alpha):.3g} mm", cap=cap)
     seconds = round(time.monotonic() - t0, 1)
+    if isinstance(got, WA.Beyond):
+        return {"ok": False, "stuck": True, "beyond": True, "by_clock": False, "why": got.facts["words"],
+                "watch": got.facts, "seconds": seconds}
     if got.stopped:
         facts = got.record.facts(then="so the next coarser wrap size was used") or {}
         return {"ok": False, "stuck": True, "by_clock": False, "why": str(facts.get("words") or ""),
@@ -441,7 +463,8 @@ class Wrapped:
 
 
 def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: float, exe: str | None = None,
-                 alpha: float | None = None, sheets: bool = False, stop: float | None = None) -> Wrapped:
+                 alpha: float | None = None, sheets: bool = False, stop: float | None = None,
+                 faces_plan: float | None = None) -> Wrapped:
     """THE WRAP THAT STAYS OUTSIDE: alpha from the diagonal (or `alpha`, WALL-tmp3's first size for the time, with the
     offset its OFFSET_SHARE - a wrap far coarser than its offset runs many times longer); when the hollow guard reads
     the skin as a double wall, alpha doubles (offset kept) up to ALPHA_MAX_SHARE of the diagonal. Raises WrapRefused
@@ -488,8 +511,14 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
             # stop sits past the plan, not on it; WALL-tmp21: every later size (the planned next one after a stop, or a
             # hollow skin's coarser one) gets all that is left - no clock-cut shares
             given = max(WRAP_MIN_SECONDS, FIRST_STOP_SHARE * left) if coarser_left and not steps else left
-        r = run_alphawrap(soup_stl, out_stl, alpha, offset, timeout=given, exe=exe)
+        # WALL-tmp29: every size but the coarsest allowed is held to its plan's faces (the coarsest always runs to its end)
+        if faces_plan and not at_last:
+            r = run_alphawrap(soup_stl, out_stl, alpha, offset, timeout=given, exe=exe, faces_plan=float(faces_plan))
+        else:
+            r = run_alphawrap(soup_stl, out_stl, alpha, offset, timeout=given, exe=exe)
         step = {"alpha_mm": alpha, "offset_mm": offset, "seconds": r.get("seconds"), "faces": r.get("faces")}
+        if r.get("beyond"):
+            step["beyond_plan"] = True
         if last_for_time:
             step["last_size_for_time"] = True
         if last_for_time and len(steps) == 0 and at_last and float(alpha) > a0 * 1.0001:
@@ -746,9 +775,13 @@ def smallest_gap(soup_stl: Path, workdir: Path, held: Wrapped, *, floor_alpha: f
     if alpha < a0 * GAP_MIN_GAIN:
         limit = min(max(60.0, GAP_WRAP_LIMIT_X * predicted_s), max(WRAP_MIN_SECONDS, float(timeout)))
         out_stl = workdir / "wrap_skin_try.stl"
-        r = run_alphawrap(soup_stl, out_stl, alpha, offset, timeout=limit, exe=exe)
+        # WALL-tmp29: held to its predicted faces
+        r = run_alphawrap(soup_stl, out_stl, alpha, offset, timeout=limit, exe=exe,
+                          faces_plan=faces0 * (a0 / alpha) ** 2, beyond_then="so the wrap already made was kept")
         t = {"alpha_mm": round(alpha, 6), "seconds": r.get("seconds"), "faces": r.get("faces"),
              "predicted_s": round(predicted_s, 1)}
+        if r.get("beyond"):
+            t["beyond_plan"] = True
         gap["tries"].append(t)
         if not r["ok"]:
             # the program failing (or its own clock) at a finer size is no leak: the held wrap stands, and is said
