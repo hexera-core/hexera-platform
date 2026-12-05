@@ -311,6 +311,51 @@ def test_components_and_volume_band():
     assert FS.volume_agrees(1.0, 1.5) and not FS.volume_agrees(1.0, 3.0) and FS.volume_agrees(1.0, None)
 
 
+def _slit_outlet(slit: float, w: float = 0.002):
+    """The outlet of a tube whose end has a slit of depth `slit` cut down its side: the staged lid's rim runs round the
+    mouth and down both sides of the slit (its centre a little below the mouth, as a lid over both lies)."""
+    mouth = [p for p in _circle((0, 0, L), (0, 0, 1), R_IN, 96) if not (abs(p[0]) < w / 2 and p[1] > 0)]
+    y = math.sqrt(R_IN ** 2 - (w / 2) ** 2)
+    z = np.linspace(L - slit, L, 12)
+    sides = [[s * w / 2, y, float(zz)] for s in (-1, 1) for zz in z]
+    rim = mouth + sides + [[float(x), y, L - slit] for x in np.linspace(-w / 2, w / 2, 5)]
+    cz = (math.pi * R_IN ** 2 * L + w * slit * (L - slit / 2)) / (math.pi * R_IN ** 2 + w * slit)
+    return {"name": "outlet", "role": "outlet", "centroid": [0.0, 0.0, cz], "normal": [0, 0, 1],
+            "area": math.pi * R_IN ** 2 + w * slit, "rim": rim}
+
+
+def test_a_disc_deeper_than_a_tenth_of_the_opening_is_not_the_opening():
+    # INT-tmp38: a flat mouth's disc sits DISC_INSET inside it; a rim that dips half the bore down a slit puts the
+    # disc below all of it
+    flat = _port("outlet", "outlet", (0, 0, L), (0, 0, 1))
+    assert FS.disc_depth(flat) == pytest.approx(FS.DISC_INSET, rel=1e-6)
+    assert FS.disc_depth(_slit_outlet(0.01 * R_IN)) <= FS.DISC_DEPTH_MAX
+    assert FS.disc_depth(_slit_outlet(R_IN)) > FS.DISC_DEPTH_MAX
+
+
+def test_a_deep_disc_stops_the_build_on_that_opening_and_a_shallow_one_still_builds(tmp_path, monkeypatch):
+    # INT-tmp38: no loop found on either rim, so both caps are discs. A disc below a slit half a bore deep would end
+    # the passage short of the mouth (a slit along a part's outlet: 29% of the fluid and 7 mm of its bore cut off) - the
+    # build stops on that cap before any boolean, and the run meshes the staged wall with its own lid (INT-tmp15)
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+    monkeypatch.setattr(FS, "_rim_loop", lambda edges, p, boxed: (None, "", "no closed loop along the rim"))
+    inlet = _port("inlet", "inlet", (0, 0, 0), (0, 0, -1))
+    slit = R_IN
+    part = _cut(_tube(), BRepPrimAPI_MakeBox(gp_Pnt(-0.001, 0.0, L - slit), gp_Pnt(0.001, 2 * R_OUT, L + 0.01)).Shape())
+    rec = FS.build(_job(_write(part, tmp_path), [inlet, _slit_outlet(slit)], interior=(0, 0, L / 2)), tmp_path)
+    assert not rec["ok"] and rec["code"] == "port_off_fluid", rec
+    assert set(rec["disc_too_deep"]) == {"outlet"} and rec["problem"]["rule"] == FS.RULE_DISC_DEPTH
+    assert rec["problem"]["openings"] == ["outlet"] and "volumes" not in rec
+    assert not (tmp_path / FS.BREP_FILE).exists()
+    # the same tube with a flat mouth: its disc just inside builds as before
+    flat = _port("outlet", "outlet", (0, 0, L), (0, 0, 1))
+    rec = FS.build(_job(_write(_tube(), tmp_path, "flat.brep"), [inlet, flat], interior=(0, 0, L / 2)), tmp_path)
+    assert rec["ok"], rec
+    assert rec["caps_disc"] == 2 and "disc_too_deep" not in rec
+    assert rec["volume_m3"] == pytest.approx(math.pi * R_IN ** 2 * L, rel=0.02)
+
+
 def test_a_thin_walled_throat_is_capped_on_the_bores_loop_not_the_metals_outer_crease(tmp_path):
     # INS-52, 139975 on the board: a funnel ending in a tube 8 mm bore, 0.5 mm wall; the inlet declared at the throat
     # with the outer crease's 9 mm rim. That loop's cap cuts the metal; the next loop in the plane - the bore's - is
