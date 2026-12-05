@@ -1,6 +1,6 @@
 # Responsibility: Verify the customer's CAD simplification choice travels approval -> dispatch payload -> request ->
 #                 state, so a queued, redelivered or resumed run keeps the choice it was submitted with - never a
-#                 later re-confirmation of the same session - and that a payload without it is read as before.
+#                 later re-confirmation of the same session - and that a payload without it is not asked.
 from __future__ import annotations
 
 import asyncio
@@ -24,7 +24,7 @@ def test_the_choice_is_a_registered_dispatch_field():
 
 
 def test_the_request_keeps_the_choice_it_was_dispatched_with():
-    assert JobRequest(job_id="j").simplify is None                       # none carried: read as before
+    assert JobRequest(job_id="j").simplify is None                       # none carried: not asked
     assert JobRequest(job_id="j", simplify={"requested": True, "faces": MARKS}).simplify == {
         "requested": True, "faces": MARKS}
     # marks ride only a tick; anything but True is not asked

@@ -3042,3 +3042,16 @@ Kept, with reasons:
   attempt the inspection's candidates and a digest-keyed shape when both nodes run in one process.
 - The screen margin 0.5 against the approved 0.8: the owner's item.
 - The branch's size (the split, above).
+
+## 2026-12-06 - an eighty-eighth review: one stale contract comment fixed, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the state contract (`simplify_requested`) still said a dispatch without `simplify` reads the stored confirmation at run start - the behaviour the seventy-seventh removed | it says a dispatch without one is not asked, and only one marked `unread` reads the confirmation at start; the dispatch test's header and comment said "read as before" too, corrected |
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item.
+- The STEP read and recognised twice: open, for speed (the eighty-seventh).
+- A fleet-only redeploy without `cad_simplify` turns the workers' switch off while the API offers the box: the
+  deploy guard is the owner's item, and the run then says truthfully that simplification is not available here
+  (`off`), never a silent mesh.

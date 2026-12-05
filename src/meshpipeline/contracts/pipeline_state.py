@@ -185,9 +185,10 @@ class PipelineState(TypedDict):
     # estimated change.
     simplify_lineage: dict
     # THE CUSTOMER'S OWN CHOICE for this run ("Simplify for faster solves" on the FEA form), as the
-    # dispatch froze it at approval (JobRequest.simplify, application/pipeline_run.py); a dispatch
-    # without it (an older API) reads the stored geometry confirmation at run start instead
-    # (application/geometry_confirmation.confirmed_simplify_choice). True when they ticked it and the run is
+    # dispatch froze it at approval (JobRequest.simplify, application/pipeline_run.py). A dispatch
+    # without it was approved by an API with simplification off (or older): not asked - the stored tick
+    # is never read behind that switch. Only one marked `unread` (approval could not read the store) reads
+    # application/geometry_confirmation.confirmed_simplify_choice at run start. True when they ticked it and the run is
     # structural; a ticked dispatch reaching a worker whose switch is off stays True, so the attempt
     # declines as `off` and the card says simplification is not available there.
     simplify_requested: bool
