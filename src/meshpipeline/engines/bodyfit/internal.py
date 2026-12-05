@@ -116,7 +116,73 @@ def take_held(ws: Path, held: Path, kernel: dict, wrap_m3: float | None,
                         f"({float(kernel.get('volume_m3') or 0.0) * 1e6:.3g} cm3), which is meshed"
                         if wrap_m3 else "the inside wrap built nothing, so the CAD's own fluid is meshed")])
     (ws / FS.RECORD_FILE).write_text(json.dumps(fl, indent=1, default=float))
-    return json.loads((ws / STAGING_FACT).read_text()), fl
+    rec_ = json.loads((ws / STAGING_FACT).read_text())
+    write_solid_boundary(ws, str(rec_.get("wall_name") or "wall"))
+    return rec_, fl
+
+
+def write_solid_boundary(ws: Path, wall_name: str) -> bool:
+    """INT-tmp27: the fluid boundary the run is checked against (fluid_boundary.stl, beside the run and in the staging's
+    folder) written from the CAD kernel's solid itself - its faces by patch, each cap under its opening's name - so the
+    mesh of that solid is held to the solid's own faces, never to a wall built another way (the lab: the wrap's,
+    rounded at the inner corners, read 23% of an exact mesh as off by more than a cell). False, files unchanged, when
+    the solid cannot be read."""
+    try:
+        from OCP.BRep import BRep_Builder, BRep_Tool
+        from OCP.BRepGProp import BRepGProp
+        from OCP.BRepTools import BRepTools
+        from OCP.GProp import GProp_GProps
+        from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopLoc import TopLoc_Location
+        from OCP.TopoDS import TopoDS, TopoDS_Shape
+
+        from meshpipeline.cad.occ_box import incremental_mesh
+        from meshpipeline.cad.stl_io import _write_solid
+        fl = json.loads((ws / "bodyfit_fluid.json").read_text())
+        caps = [(str(c.get("name")), np.asarray(c.get("face_centroids") or [], float).reshape(-1, 3))
+                for c in fl.get("caps") or []]
+        bb = np.asarray(fl.get("bbox_m") or [], float)
+        shape = TopoDS_Shape()
+        if bb.size != 6 or not BRepTools.Read_s(shape, str(ws / "bodyfit_fluid.brep"), BRep_Builder()):
+            return False
+        diag = float(np.linalg.norm(bb[3:] - bb[:3]))
+        incremental_mesh(shape, SOLID_FIELD_DEFLECTION * diag, 0.3)
+        by: dict[str, list] = {wall_name: []}
+        ex = TopExp_Explorer(shape, TopAbs_FACE)
+        while ex.More():
+            face = TopoDS.Face_s(ex.Current())
+            ex.Next()
+            g = GProp_GProps()
+            BRepGProp.SurfaceProperties_s(face, g)
+            cm = g.CentreOfMass()
+            c = np.array([cm.X(), cm.Y(), cm.Z()])
+            name = next((n for n, fc in caps if len(fc) and float(np.min(np.linalg.norm(fc - c, axis=1)))
+                         < 1e-4 * diag + 1e-6), wall_name)
+            loc = TopLoc_Location()
+            tri = BRep_Tool.Triangulation_s(face, loc)
+            if tri is None:
+                continue
+            tr = loc.Transformation()
+            pts = [tri.Node(k).Transformed(tr) for k in range(1, tri.NbNodes() + 1)]
+            rev = face.Orientation() == TopAbs_REVERSED
+            for k in range(1, tri.NbTriangles() + 1):
+                a, b, cc = tri.Triangle(k).Get()
+                idx = (a, cc, b) if rev else (a, b, cc)
+                by.setdefault(name, []).append(tuple((pts[i - 1].X(), pts[i - 1].Y(), pts[i - 1].Z()) for i in idx))
+        if not by[wall_name]:
+            return False
+        for path in (ws / FLUID_BOUNDARY, ws / STAGED_DIR / FLUID_BOUNDARY):
+            if path == ws / FLUID_BOUNDARY or path.exists():
+                with open(path, "w", encoding="utf-8") as fh:
+                    for n in [wall_name, *sorted(k for k in by if k != wall_name)]:
+                        if by[n]:
+                            _write_solid(fh, n, by[n])
+        return True
+    except Exception:  # noqa: BLE001 - the staged boundary stands, as before
+        logger.warning("bodyfit internal (%s): the solid's own boundary was not written", RULE_HELD_FLUID,
+                       exc_info=True)
+        return False
 
 
 #: INT-tmp21: THE STAGING'S CLOCK. The CAD kernel's try is capped at FLUID_GUARD_FOLLOWED_S when another way follows
