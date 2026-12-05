@@ -1,7 +1,8 @@
 """INT-tmp41: a fluid region that is plainly not the part's inside is delivered, never as a clean mesh.
 
 Synthetic shapes only: a hollow box whose meshed fluid is two tiny discs, a fluid equal to a solid body, an opening lid
-far smaller than its mark, two openings in separate spaces, a short hole through a plate, and a good passage."""
+far smaller than its mark, two openings in separate spaces, a short reducer ring (a real flow, never flagged for being
+short), and a good passage."""
 from __future__ import annotations
 
 import json
@@ -102,12 +103,18 @@ def test_two_openings_in_separate_spaces_are_flagged_but_fed_spaces_pass() -> No
     assert RS.judge({"spaces": [["inlet", "outlet"], ["inlet_2", "outlet_2"]], "roles": roles}) == []
 
 
-def test_a_short_hole_through_a_plate_is_flagged() -> None:
-    d, t = 0.018, 0.009                               # an 18 mm hole through a 9 mm plate
-    lid = math.pi * d * d / 4.0
-    got = RS.judge({"lids_m2": {"inlet": lid, "outlet": lid}, "wall_m2": math.pi * d * t,
-                    "fluid_m3": lid * t, "roles": ROLES})
-    assert [p["code"] for p in got] == ["short_hole"]
+def test_a_short_ring_passage_is_not_flagged_for_being_short() -> None:
+    # a reducer ring 12 mm long, 35 mm in and 27 mm out: a real flow, though its openings outweigh its wall
+    d1, d2, L = 0.035, 0.027, 0.012
+    lids = {"inlet": math.pi * d1 * d1 / 4.0, "outlet": math.pi * d2 * d2 / 4.0}
+    wall = math.pi * (d1 + d2) / 2.0 * L
+    assert sum(lids.values()) > wall
+    metal = math.pi * ((d1 + 0.004) ** 2 - d1 ** 2) / 4.0 * L
+    fluid = math.pi * ((d1 + d2) / 2.0) ** 2 / 4.0 * L
+    got = RS.judge({"lids_m2": lids, "marks_m2": dict(lids), "wall_m2": wall, "fluid_m3": fluid,
+                    "part_inside_m3": fluid + metal, "body_m3": [metal], "input_kind": "body-surface",
+                    "spaces": [], "roles": ROLES})
+    assert got == []
 
 
 def test_a_good_passage_passes() -> None:

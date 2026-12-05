@@ -15,7 +15,8 @@ vessel, one bore, a bolt hole, the part's own solid - meshes cleanly and passes 
 delivery. Once the fluid region is built, five measured facts are read: (1) its volume against the space INS-1's inside
 map finds within the part's skin (the closed shells' inside plus the passages); (2) on a body-surface upload, its volume
 against each CAD solid body's own; (3) each opening's lid against the opening the user marked; (4) whether every
-separate piece of it holds an inlet and an outlet; (5) its openings' area against its own wall's. Any that trips makes
+separate piece of it holds an inlet and an outlet; (5) its openings' area against its own wall's (recorded only: a
+short hole is a real reducer or orifice ring as often as a wrong bore, so it never trips). Any that trips makes
 the run deliver its mesh with a problem in plain words, first among the verdict's rows (VER-2: delivered with notes,
 never a pass), and the one click that sends the user back to mark the openings again.
 """
@@ -48,10 +49,10 @@ BODY_MATCH = 0.05
 #: (3) an opening's lid is under this share of the opening the user marked: the lid closes a small hole near the mark
 #: (a bolt hole beside a port), not the port. The staged lids came within 20% of their marks on every opening of batch 1
 PATCH_SHARE_MIN = 0.25
-#: (5) the openings' area is at least this share of the fluid's own wall: the fluid is no longer than half its width,
-#: a hole through the part rather than a passage (a straight bore's openings over its wall are its width over twice its
-#: length). The right fluids of batch 1 read 1-28%; one bore, one bolt hole and two discs read 50-160%
-SHORT_HOLE = 0.5
+#: (5) the openings' area against the fluid's own wall is RECORDED, never judged: a short reducer ring whose openings
+#: were checked by eye reads 1.52, a valve seat ring's bore 1.58 and one bolt hole 0.5-3.6 - a short hole through a
+#: part is a real flow as often as a wrong one (reducers, orifice and nozzle rings), so no bar on it separates them.
+#: Kept in the record (mouths_over_wall) so a later rule can pair it with a fact that does
 #: at most this many CAD solids' volumes are kept in the fluid record (an assembly of thousands of screws)
 MAX_SOLIDS = 400
 
@@ -109,12 +110,6 @@ def judge(facts: dict) -> list[dict]:
         out.append({"code": "not_joined", "pieces": [sorted(s) for s in cut],
                     "words": f"The fluid meshed is {len(spaces)} separate pieces that do not join an inlet to an "
                              f"outlet ({held}): check the openings"})
-    wall = _f(facts.get("wall_m2"))
-    mouths = sum(float(a) for a in lids.values() if _f(a))
-    if wall and mouths and mouths >= SHORT_HOLE * wall:
-        out.append({"code": "short_hole", "mouths_over_wall": round(mouths / wall, 3),
-                    "words": "The fluid meshed is a short hole through the part, barely longer than it is wide: "
-                             "check the openings"})
     for p in out:
         p["rule"] = RULE_REGION_SANITY
     return out
@@ -251,7 +246,9 @@ def facts_of(ws: Path, state, rec: dict, fluid: dict) -> dict:
         if not v:
             v = I.closed_volume(I._boundary_triangles(ws)) or None
     tri_file = not (ws / CAD_RECORD).exists()
+    mouths = sum(float(a) for a in lids.values() if _f(a))
     return {"fluid_m3": v, "wall_m2": wall, "part_inside_m3": part_inside_m3(ws / "input.stl"),
+            "mouths_over_wall": round(mouths / wall, 3) if wall and mouths else None,
             "body_m3": body_volumes_m3(ws, tri_file), "input_kind": str(state.get("input_kind") or ""),
             "lids_m2": lids, "marks_m2": {k: a for k, a in marks.items() if a}, "spaces": spaces, "roles": roles}
 
@@ -277,5 +274,5 @@ def check(ws: Path, state, rec: dict, fluid: dict) -> dict:
 
 
 __all__ = ["BODY_MATCH", "FEW_PERCENT", "MAX_SOLIDS", "PATCH_SHARE_MIN", "REGION_FILE", "REMARK_CHOICE",
-           "RULE_REGION_SANITY", "SHORT_HOLE", "body_volumes_m3", "check", "closed_shell_volumes", "facts_of",
+           "RULE_REGION_SANITY", "body_volumes_m3", "check", "closed_shell_volumes", "facts_of",
            "headline", "judge", "mark_area_m2", "part_inside_m3"]
