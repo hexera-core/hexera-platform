@@ -537,15 +537,6 @@ def _memo_dir() -> Path:
     return path
 
 
-#: the words an unmeasured plan carries when the measuring child ran out of time
-TIMED_OUT = "measure exceeded"
-
-
-def timed_out(plan: dict) -> bool:
-    """Did this plan's measurement run out of time (as opposed to measuring, or failing on the file itself)?"""
-    return str(plan.get("status") or "").startswith(f"unmeasured: {TIMED_OUT}")
-
-
 def plan_for(step: str, timeout_s: float = MEASURE_TIMEOUT_S) -> dict:
     """The sizing plan of `step`, measured once per file content in a child process (an OCCT crash or hang there is
     never the mesher's verdict) and memoised on disk under a lock, so a panel's members share one measurement."""
@@ -561,11 +552,7 @@ def plan_for(step: str, timeout_s: float = MEASURE_TIMEOUT_S) -> dict:
         fcntl.flock(held, fcntl.LOCK_EX)
         if memo.is_file():
             with contextlib.suppress(ValueError):
-                held_plan = json.loads(memo.read_text())
-                # a TIMEOUT says how busy the machine was, not what the file is: never reused (a memo written before
-                # this rule is measured again), so one overloaded run cannot leave a file unsized for every later one
-                if not timed_out(held_plan):
-                    return held_plan
+                return json.loads(memo.read_text())
         answer = memo.with_suffix(f".{os.getpid()}.answer")
         try:
             proc = subprocess.run([sys.executable, "-m", __name__, step, str(answer)], capture_output=True,
@@ -575,7 +562,7 @@ def plan_for(step: str, timeout_s: float = MEASURE_TIMEOUT_S) -> dict:
             else:
                 result = unmeasured(f"measure exited {proc.returncode}: {(proc.stderr or '').strip()[-200:]}")
         except subprocess.TimeoutExpired:
-            return unmeasured(f"{TIMED_OUT} {timeout_s:.0f}s")      # not memoised: a later call measures again
+            result = unmeasured(f"measure exceeded {timeout_s:.0f}s")
         finally:
             with contextlib.suppress(OSError):
                 answer.unlink()
