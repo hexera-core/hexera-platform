@@ -604,6 +604,27 @@ class TopProfile:
         self.grid = np.linspace(1.0, self.g_hi, _TOP_GRID)
         self.sums = [np.zeros(0)] + [geo_sums(k, self.grid) for k in range(1, self.n + 1)]
         self._s: np.ndarray | None = None
+        # each node's neighbours, grouped (a node's largest or smallest neighbouring count in one pass)
+        dst = np.concatenate([self.E[:, 0], self.E[:, 1]])
+        src = np.concatenate([self.E[:, 1], self.E[:, 0]])
+        order = np.argsort(dst, kind="stable")
+        self._dst, self._src = dst[order], src[order]
+        self._nodes, self._starts = np.unique(self._dst, return_index=True)
+
+    def _nb(self, k: np.ndarray, most: bool) -> np.ndarray:
+        """(nv,) per node the largest (`most`) or smallest count of its layered neighbours, where the node is layered
+        too; the node's own count elsewhere."""
+        out = k.copy()
+        if not len(self._dst):
+            return out
+        v = k[self._src]
+        live = (v > 0) & (k[self._dst] > 0)
+        fill = np.iinfo(np.int64).min if most else np.iinfo(np.int64).max
+        v = np.where(live, v, fill)
+        red = (np.maximum if most else np.minimum).reduceat(v, self._starts)
+        got = red != fill
+        out[self._nodes[got]] = red[got]
+        return out
 
     def _fill(self, k: int, r: np.ndarray) -> np.ndarray:
         """The growth whose k layers from a first of 1 make r (1 under k, the top of the band over it)."""
@@ -611,22 +632,21 @@ class TopProfile:
             return np.ones_like(r)
         return np.interp(r, self.sums[k], self.grid, left=1.0, right=self.g_hi)
 
-    def _solve(self, s: np.ndarray) -> None:
-        s = np.clip(np.asarray(s, dtype=float), 0.0, 1.0)
-        if self._s is not None and self._s.shape == s.shape and np.array_equal(self._s, s):
-            return
+    def _choose(self, s: np.ndarray, nodes: np.ndarray) -> None:
+        """Each of `nodes`' own column (count, first, growth, thin top) from its scale alone - before the steps
+        between neighbours; kept per node, so a pass that changes a few scales chooses again only for those."""
         n, h1 = self.n, self.h1
-        nv = len(s)
-        live = s > 0
-        low = live & (s < 1.0 - 1e-9)
+        sn = s[nodes]
+        live = sn > 0
+        low = live & (sn < 1.0 - 1e-9)
         k = np.where(live, n, 0).astype(np.int64)
-        f = np.full(nv, h1)
-        g = np.full(nv, self.g0)
-        thin = np.zeros(nv, bool)
+        f = np.full(len(nodes), h1)
+        g = np.full(len(nodes), self.g0)
+        thin = np.zeros(len(nodes), bool)
         idx = np.flatnonzero(low)
         if len(idx) and h1 > 0:
-            r = s[idx] * float(self.H[-1]) / h1          # the room in first layers
-            a = np.maximum(self.aim[idx] / h1, 1e-300)   # the aimed top in first layers
+            r = sn[idx] * float(self.H[-1]) / h1         # the room in first layers
+            a = np.maximum(self.aim[nodes[idx]] / h1, 1e-300)   # the aimed top in first layers
             if self.typed:
                 # the user's count kept: the growth that fills the room, or the lower one whose top is the aim
                 gf = self._fill(n, r)
@@ -642,25 +662,46 @@ class TopProfile:
                 kk_b = np.ones(len(idx), np.int64)
                 g_b = np.ones(len(idx))
                 f_b = np.minimum(r, 1.0) * h1
+                lr = np.log(np.maximum(r, 1e-300))
+                la = np.log(a)
                 for kk in range(1, n + 1):
                     if kk == 1:
                         tot = np.minimum(r, 1.0)
                         gk = np.ones(len(idx))
-                        top = tot
+                        ltop = np.log(np.maximum(tot, 1e-300))
                         ok = np.ones(len(idx), bool)
                     else:
                         gk = np.clip(self._fill(kk, r), self.g_lo, self.g_hi)
-                        tot = geo_sums(kk, gk)
-                        top = gk ** (kk - 1)
+                        gm = gk - 1.0
+                        tot = np.where(gm > 1e-9, (gk ** kk - 1.0) / np.where(gm > 1e-9, gm, 1.0), float(kk))
+                        ltop = (kk - 1) * np.log(gk)
                         ok = tot <= r * (1.0 + 1e-9)
-                    cost = np.abs(np.log(np.maximum(top, 1e-300) / a)) + np.abs(np.log(np.maximum(tot, 1e-300) /
-                                                                                     np.maximum(r, 1e-300)))
+                    cost = np.abs(ltop - la) + np.abs(np.log(np.maximum(tot, 1e-300)) - lr)
                     take = ok & (cost <= best + 1e-12)            # a tie goes to more layers
                     best = np.where(take, cost, best)
                     kk_b = np.where(take, kk, kk_b)
                     g_b = np.where(take, gk, g_b)
                     f_b = np.where(take, np.where(kk == 1, tot * h1, h1), f_b)
                 k[idx], g[idx], f[idx] = kk_b, g_b, f_b
+        self._ck[nodes], self._cf[nodes], self._cg[nodes], self._cthin[nodes] = k, f, g, thin
+
+    def _solve(self, s: np.ndarray) -> None:
+        s = np.clip(np.asarray(s, dtype=float), 0.0, 1.0)
+        if self._s is not None and self._s.shape == s.shape and np.array_equal(self._s, s):
+            return
+        n, h1 = self.n, self.h1
+        nv = len(s)
+        if self._s is None or self._s.shape != s.shape:
+            self._ck = np.zeros(nv, np.int64)
+            self._cf = np.zeros(nv)
+            self._cg = np.ones(nv)
+            self._cthin = np.zeros(nv, bool)
+            self._choose(s, np.arange(nv))
+        else:
+            self._choose(s, np.flatnonzero(s != self._s))
+        live = s > 0
+        low = live & (s < 1.0 - 1e-9)
+        k, f, g, thin = self._ck.copy(), self._cf.copy(), self._cg.copy(), self._cthin.copy()
         moved = low.copy()
         if not self.typed and len(self.E):
             # one layer a time between neighbours: first a lowered column takes more layers where its room holds them
@@ -668,15 +709,10 @@ class TopProfile:
             # keeps the plan; then, where that is not enough, the larger count comes down (lowering only, as tmp25's
             # steps); a column whose count changed is re-grown to its room at its new count
             k0 = k.copy()
-            E = self.E
             r_all = s * float(self.H[-1]) / max(h1, 1e-300)
             kmax = np.where(low, np.clip(np.floor(r_all * (1.0 + 1e-9)).astype(np.int64), 1, n), k)
             for _ in range(n + 2):
-                a_, b_ = k[E[:, 0]], k[E[:, 1]]
-                both = (a_ > 0) & (b_ > 0)
-                need = k.copy()
-                np.maximum.at(need, E[both, 0], b_[both] - STEP_GRADE)
-                np.maximum.at(need, E[both, 1], a_[both] - STEP_GRADE)
+                need = np.maximum(k, self._nb(k, True) - STEP_GRADE)
                 new = np.maximum(np.minimum(need, kmax), k)
                 if np.array_equal(new, k):
                     break
@@ -687,11 +723,7 @@ class TopProfile:
                 g[m], f[m] = np.clip(self._fill(int(kk), r_all[m]), 1.0, self.g_hi), h1
             k1 = k.copy()
             for _ in range(n + 2):
-                a_, b_ = k[E[:, 0]], k[E[:, 1]]
-                both = (a_ > 0) & (b_ > 0)
-                new = k.copy()
-                np.minimum.at(new, E[both, 0], b_[both] + STEP_GRADE)
-                np.minimum.at(new, E[both, 1], a_[both] + STEP_GRADE)
+                new = np.minimum(k, self._nb(k, False) + STEP_GRADE)
                 if np.array_equal(new, k):
                     break
                 k = new

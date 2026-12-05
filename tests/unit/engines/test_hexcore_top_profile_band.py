@@ -82,6 +82,23 @@ def test_tmp42_a_plan_count_column_is_respaced_first_kept_top_near_its_face():
     assert k[0] == N and (k[1:] < N).all()
 
 
+def test_tmp42_a_pass_that_changes_a_few_scales_gives_what_a_fresh_solve_gives():
+    rng = np.random.default_rng(3)
+    H = PL.stack_heights(FIRST, GROWTH, N)
+    nv = 400
+    E = np.column_stack([np.arange(nv - 1), np.arange(1, nv)])
+    w = rng.uniform(0.5, 6.0, nv)
+    s = np.clip(rng.uniform(0.2, 1.4, nv), 0.0, 1.0)
+    for typed in (False, True):
+        kept = PL.TopProfile(H, w, E, typed)
+        kept.heights(s, np.arange(nv))
+        s2 = s.copy()
+        s2[::7] *= 0.6
+        a = kept.heights(s2, np.arange(nv))
+        b = PL.TopProfile(H, w, E, typed).heights(s2, np.arange(nv))
+        np.testing.assert_array_equal(a, b)
+
+
 def test_tmp42_a_typed_count_is_kept_and_a_thin_top_is_marked():
     H, tp = _profile(True)
     k = tp.counts(CHAIN)
