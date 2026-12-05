@@ -27,7 +27,7 @@ import asyncio
 import json
 import logging
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -120,9 +120,11 @@ def micro_rows(record: Mapping) -> list[dict]:
             for i, m in enumerate(list(record.get("micro") or [])[:MAX_MICRO], start=1)]
 
 
-def carry(args: str, ids: Mapping[str, str]) -> tuple[str | None, dict]:
+def carry(args: str, ids: Mapping[str, str], known: Iterable[str] = ()) -> tuple[str | None, dict]:
     """The AI's answer as given, its zone and feature ids moved to the simplified part's (`ids`), choices on ids that
-    did not carry dropped. (None, ...) when the answer is not a JSON object."""
+    did not carry dropped. `known`: every id the upload's brief showed (its zones and micro details) - one its words
+    name that does not keep its own name on the simplified part is stale too, row or no row. (None, ...) when the
+    answer is not a JSON object."""
     try:
         raw = json.loads(args or "")
     except ValueError:
@@ -148,7 +150,8 @@ def carry(args: str, ids: Mapping[str, str]) -> tuple[str | None, dict]:
     # THE ANSWER'S OWN WORDS name ids too ("refine Z7 and M3"), shown in the plan: a sentence naming an id that moved
     # or did not carry would name another zone, or a removed hole, on the simplified part - it is left out, never
     # carried with the old numbering
-    stale = {o for o, n in ids.items() if o != n} | {d for d in dropped if d}
+    stale = ({o for o, n in ids.items() if o != n} | {d for d in dropped if d}
+             | {str(k) for k in known if k and ids.get(str(k)) != str(k)})
     unsaid = 0
     if stale:
         import re
@@ -281,7 +284,8 @@ async def decision(state: Mapping, record: Mapping, surface, *, diag_m: float, a
             return None
         faces = match_faces(o_places, face_places(record, surface), diag_m=max(diag_m, o_diag))
         ids = {**id_map(o_zones, P.zones(record), faces), **id_map(micro_rows(o_record), micro_rows(record), faces)}
-        args, info = carry(str(told["args"]), ids)
+        known = [str(r.get("id") or "") for r in [*o_zones, *micro_rows(o_record)]]
+        args, info = carry(str(told["args"]), ids, known)
         if args is None:
             return None
         return {"args": args, "key": ai.get("key", ""), "faces_matched": len(faces), **info}

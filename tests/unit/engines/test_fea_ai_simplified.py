@@ -80,6 +80,17 @@ def test_the_answers_own_words_never_name_an_id_that_moved_or_did_not_carry():
     assert got["matters"] == "" and info["unsaid"] == 2
 
 
+def test_an_id_the_words_name_that_no_row_lists_is_stale_when_it_did_not_keep_its_name():
+    # "Z4 is the critical bolt hole" with no row for Z4: removed (or renumbered) on the simplified part, the sentence
+    # would name another zone - the upload's own ids (`known`) make it stale, row or no row
+    answer = json.dumps({"analysis": "static", "matters": "Z4 is the critical bolt hole.",
+                         "words": ["Refined Z2.", "Z4 matters most.", "Z1 is a wall."],
+                         "zones": [{"id": "Z2", "priority": "refine", "reason": "r"}], "features": []})
+    args, info = FAS.carry(answer, {"Z2": "Z2", "Z1": "Z1"}, known=["Z1", "Z2", "Z4"])
+    got = json.loads(args)
+    assert got["words"] == ["Refined Z2.", "Z1 is a wall."] and got["matters"] == "" and info["unsaid"] == 2
+
+
 def test_an_answer_that_is_not_an_object_is_none():
     assert FAS.carry("not json", {})[0] is None
     assert FAS.carry("[1, 2]", {})[0] is None

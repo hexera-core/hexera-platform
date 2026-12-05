@@ -3531,3 +3531,15 @@ Kept, with reasons:
 
 Kept: a resumed run hands back the upload as its repaired CAD (the owner's item; main does the same), the deploy
 guard (the owner's item), and the branch's size (the split, above).
+
+## 2026-12-06 - a hundred-and-seventeenth review: the carry's words checked against every id the upload had
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (raised as important, against the hundred-and-fifteenth) the carry left out sentences naming ids that moved or that the answer's rows named and did not carry - but an id the WORDS name that no row lists ("Z4 is the critical bolt hole", rows only for Z2), removed or renumbered on the simplified part, passed: the plan named another zone, or a hole that is gone | `carry` is given every id the upload's brief showed (its zones and micro details): any that does not keep its own name on the simplified part is stale, row or no row. Test |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- `token_of` drops the cached map when its minute is over: it then loads it again itself (`_load`, which caches it),
+  so the poll pays the once-a-minute read the design asks for and the next click finds the map cached.
