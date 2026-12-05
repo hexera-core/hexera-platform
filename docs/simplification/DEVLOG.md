@@ -3707,3 +3707,10 @@ Kept, with reasons:
   for a structural (FEA) analysis"), not `unavailable`: both are true there, and the route's is the one that holds
   whatever the deployment.
 - The resume's repaired CAD and the screen margin: the owner's items.
+
+## 2026-12-06 - a hundred-and-thirtieth review: nothing new
+
+Everything raised was answered before: the resume's repaired CAD (the owner's item), the simplify lane's soft limit
+(the hundred-and-twenty-first), "(.step)" on a .stp upload (the ninety-second: the label names the format, as main's
+"Repaired geometry (.step)" does), the bounded-child probe (the sixth and the hundred-and-second: at 0.5 s it raced a
+warm child's 0.52 s answer, on main too), the branch's size.
