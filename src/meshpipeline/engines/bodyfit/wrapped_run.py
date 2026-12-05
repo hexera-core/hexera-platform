@@ -451,6 +451,30 @@ RULE_RETRY = "WALL-tmp9"
 STAGE_KILL_GRACE_S = 120.0
 RETRY_MIN_MINUTES = 8.0
 RETRY_ALPHA_FACTOR = 2.0
+#: WALL-tmp38, A WRAP STOPPED BY MEMORY KEEPS ITS PLAN (the owner: the same input gives the same wall on any machine;
+#: as the fill's LAD-cfd-tmp72): the wall is planned on the memory of the machine the product gives this plan
+#: (WALL-tmp33), so a wrap the memory guard stops ran on a box smaller than that - the run ends there as out of memory,
+#: the plan kept, and the product runs the SAME plan one machine up. Never one wrap size coarser because this box was
+#: small. Only on the largest product machine (none bigger left) is the wall made one size coarser - a fixed step, by
+#: count (RETRY_ALPHA_FACTOR) - and the user told with the numbers. MEMORY_COARSER = [True] restores the old way (the
+#: WALL-tmp9 retry on any box).
+RULE_OOM = "WALL-tmp38"
+MEMORY_COARSER = [False]
+
+
+def _bigger_machine(ws: Path) -> bool:
+    """WALL-tmp38: whether the product has a bigger machine for this workspace's plan (mesh_machine.step_up from the
+    machine it is on - the standard machine when none is written). A decision that cannot be read: a bigger one is
+    assumed (the plan is kept, never coarsened on a guess)."""
+    from meshpipeline.contracts import mesh_machine as MM
+    try:
+        return MM.step_up(MM.read(ws)) is not None
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _gib(x: object) -> str:
+    return f"{float(x or 0.0):.1f}"
 
 
 def stage_kill_seconds(stop_s: float, run_left_s: float) -> float:
@@ -484,6 +508,20 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     w = dict(record.get("wrap") or {})
     info = dict(spec.get("wrap") or {})
     alpha = float(w.get("alpha_mm") or 0.0)
+    oom = w.get("out_of_memory") if isinstance(w.get("out_of_memory"), dict) else None
+    if oom is not None and not MEMORY_COARSER[0]:
+        if _bigger_machine(ws):
+            # WALL-tmp38: a box smaller than the plan's machine - the run ends as out of memory, the plan kept
+            oom.update(rule=RULE_OOM, plan_kept=True, largest_machine=False)
+            said = (f"This machine ran out of memory building the wall ({_gib(oom.get('used_gib'))} GB in use). "
+                    "The plan is kept: the same mesh is built on a bigger machine.")
+            record["wrap"].update(out_of_memory=oom, words=said)
+            log_lines.append(f"[bodyfit] wrap out of memory ({_gib(oom.get('used_gib'))} GB): the plan is kept for a "
+                             "bigger machine")
+            return None
+        # ...the largest product machine cannot hold it: one wrap size coarser, by count (below), told
+        oom.update(rule=RULE_OOM, plan_kept=False, largest_machine=True)
+        record["wrap"]["out_of_memory"] = oom
     if info.get("alpha_min_mm") or alpha <= 0:
         return None
     tris = int(w.get("wall_triangles") or 0)
@@ -501,7 +539,7 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     first = {"refused": w.get("refused"), "alpha_mm": alpha, "wall_triangles": tris,
              "stage_seconds": w.get("stage_seconds")}
     # WALL-tmp35: under the progress watch the retry is never refused for predicted minutes (the one retry is a count)
-    if (room < need or left < TIME_SAFETY_MIN) and not counts_only():
+    if (room < need or left < TIME_SAFETY_MIN) and not counts_only() and oom is None:
         # WALL-tmp21: tried or not by the PLAN (room against need: counts and the job's stated minutes); the run's own
         # end only as the safety stop - a trip, recorded and said with the refusal
         stopped = bool(room >= need and left < TIME_SAFETY_MIN)
@@ -523,6 +561,8 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     got = once(60.0 * room if room > 0 else None)
     record["wrap"]["retry_coarser"] = {"rule": RULE_RETRY, "tried": True, "first": first,
                                        "alpha_mm": RETRY_ALPHA_FACTOR * alpha, "delivered": got is not None}
+    if oom is not None and not MEMORY_COARSER[0]:
+        record["wrap"]["retry_coarser"].update(rule=RULE_OOM, for_memory=oom)
     return got
 
 
@@ -556,6 +596,7 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
     spec["wrap"] = info
     P.write_spec(ws, spec)
     import subprocess
+    oom_rec: dict | None = None
     try:
         rc, rec = stage(ws, "wrap", timeout=stage_kill_seconds(info["stop_seconds"], deadline - time.monotonic()),
                         threads=threads)
@@ -565,6 +606,9 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
         stalled = bool(getattr(exc, "stalled", False))
         if memory:
             why_s = "the wrap stage ran out of memory"
+            # WALL-tmp38: the numbers, for the plan-kept end or the largest machine's coarser wall (run)
+            oom_rec = {"used_gib": round(float(getattr(exc, "used_gib", 0.0) or 0.0), 2),
+                       "limit_gib": round(float(getattr(exc, "limit_gib", 0.0) or 0.0), 2)}
         elif stalled:
             # WATCH-1: stopped because it made no progress (no output, no work), never for its time - said as that
             quiet = max(1, round(float(getattr(exc, "silence_s", 0.0) or 0.0) / 60.0))
@@ -574,6 +618,8 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
         rc, rec = -1, {"why": why_s, "by_clock": not memory and not stalled}
     w = dict(rec.get("wrap") or {})
     record["wrap"] = {**w, "rule": RULE, "stage_seconds": rec.get("seconds")}
+    if oom_rec is not None:
+        record["wrap"]["out_of_memory"] = oom_rec
     if rc != 0:
         why = w.get("refused") or rec.get("why") or f"the wrap stage stopped (exit {rc})"
         record["wrap"]["refused"] = why
@@ -869,7 +915,14 @@ def delivered(record: dict) -> dict:
         words += (f" As you asked, the wrapped hex core mesh was not held to the usual "
                   f"{ATTEMPT_MAX_DEFAULT_S / 60:.0f} minutes: it was planned at about {total} minutes.")
     rc_ = w.get("retry_coarser") if isinstance(w.get("retry_coarser"), dict) else None
-    if rc_ and rc_.get("delivered"):
+    if rc_ and rc_.get("delivered") and isinstance(rc_.get("for_memory"), dict):
+        # WALL-tmp38: the largest machine could not hold the planned wall; one wrap size coarser, told with numbers
+        from meshpipeline.cad.alpha_wrap.words import _mm
+        fm = rc_["for_memory"]
+        words += (f" Even the largest machine ran out of memory building the planned wall "
+                  f"({_gib(fm.get('used_gib'))} GB in use), so the wrap was made one size coarser (gaps up to about "
+                  f"{_mm(2.0 * float(rc_.get('alpha_mm') or 0.0))} closed) and meshed.")
+    elif rc_ and rc_.get("delivered"):
         # WALL-tmp9: the first wrapped wall could not be meshed; this one is a wrap size coarser
         from meshpipeline.cad.alpha_wrap.words import _mm
         words += (" The first wrapped wall could not be meshed, so the wrap was made one size coarser (gaps up to "
