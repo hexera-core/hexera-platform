@@ -241,7 +241,7 @@ def test_the_inside_wrap_is_sized_to_the_passage_and_seals_the_clearance(tmp_pat
     from meshpipeline.cad.alpha_wrap import inside as IW
     from meshpipeline.cad.alpha_wrap import remesh as RM
 
-    def remesh(V, F, workdir, *, hmax, hmin, thin_floor, timeout, budget=RM.TRI_BUDGET, exe=None, patch=None):
+    def remesh(V, F, workdir, *, hmax, hmin, thin_floor, timeout=None, budget=RM.TRI_BUDGET, exe=None, patch=None):
         return V, F, {"hausdorff_mm": [hmax / 20.0], "patch_labels": np.asarray(patch), "triangles": int(len(F))}
     monkeypatch.setattr(RM, "remesh", remesh)                     # mmgs is native
     part = tube()
@@ -266,7 +266,7 @@ def test_the_inside_wrap_is_sized_to_the_passage_and_seals_the_clearance(tmp_pat
     clear = {"rule": "INT-tmp44", "passage_mm": 10.0, "main_mm": 10.0, "under_mm": 0.5, "narrowest_mm": 0.1,
              "wall_share": 0.05, "fluid_share": 0.001}
     monkeypatch.setattr(IW, "inside_clearances", lambda T, s, d: clear)
-    w = IW.wrap_inside(part, IW.openings_of(PORTS), tmp_path / "gap", timeout_s=600, program=stub_program(skin),
+    w = IW.wrap_inside(part, IW.openings_of(PORTS), tmp_path / "gap", program=stub_program(skin),
                        log=lambda s: None)
     assert len(w.record["attempts"]) == 1
     assert w.record["clearances_set_aside"]["under_mm"] == pytest.approx(0.5)
@@ -274,7 +274,7 @@ def test_the_inside_wrap_is_sized_to_the_passage_and_seals_the_clearance(tmp_pat
     # a real narrow passage (0.4 mm all along, no clearance) still asks the finer wrap, as before
     monkeypatch.setattr(IW, "inside_clearances", lambda T, s, d: None)
     monkeypatch.setattr(TF, "measure_from_triangles", reading(lambda c: np.full(len(c), 0.4)))
-    w2 = IW.wrap_inside(part, IW.openings_of(PORTS), tmp_path / "narrow", timeout_s=600, program=stub_program(skin),
+    w2 = IW.wrap_inside(part, IW.openings_of(PORTS), tmp_path / "narrow", program=stub_program(skin),
                         log=lambda s: None)
     assert len(w2.record["attempts"]) == 2 and w2.record["alpha_mm"] < w.record["alpha_mm"]
     assert "clearances_set_aside" not in w2.record
@@ -282,7 +282,7 @@ def test_the_inside_wrap_is_sized_to_the_passage_and_seals_the_clearance(tmp_pat
     a = 0.5 * (w2.record["alpha_mm"] + IW.REWRAP_SHARE * w.record["alpha_mm"])     # between the two wraps above
     bound = a / IW.CLEARANCE_SEAL_SHARE
     monkeypatch.setattr(IW, "inside_clearances", lambda T, s, d: {**clear, "passage_mm": 0.4, "under_mm": bound})
-    w3 = IW.wrap_inside(part, IW.openings_of(PORTS), tmp_path / "both", timeout_s=600, program=stub_program(skin),
+    w3 = IW.wrap_inside(part, IW.openings_of(PORTS), tmp_path / "both", program=stub_program(skin),
                         log=lambda s: None)
     assert len(w3.record["attempts"]) == 2
     assert w3.record["alpha_mm"] == pytest.approx(a, rel=1e-4) and w3.record["sealed_gap_mm"] >= 0.99 * bound

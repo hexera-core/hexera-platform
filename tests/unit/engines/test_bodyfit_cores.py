@@ -53,7 +53,7 @@ class _Foam:
         self.cmds: list[str] = []
         self.fail = fail
 
-    def __call__(self, case: Path, cmd: str, log: str, *, bashrc: str, timeout: float) -> int:
+    def __call__(self, case: Path, cmd: str, log: str, *, bashrc: str, **_kw) -> int:
         self.cmds.append(cmd.split(" -")[0] if not cmd.startswith("mpirun") else "mpirun " + cmd.split()[-3])
         return 1 if self.fail and cmd.startswith(self.fail) else 0
 
@@ -67,12 +67,12 @@ def _case(tmp_path: Path) -> Path:
 def test_snappy_runs_on_the_ranks_and_serial_on_one(tmp_path):
     case = _case(tmp_path)
     foam = _Foam()
-    assert FX.snappy_on_ranks(case, foam, bashrc="", deadline=1e12, ranks=8) == 0
+    assert FX.snappy_on_ranks(case, foam, bashrc="", ranks=8) == 0
     assert foam.cmds == ["decomposePar", "mpirun snappyHexMesh", "reconstructParMesh"]
     assert "numberOfSubdomains 8; method scotch;" in (case / "system" / "decomposeParDict").read_text()
     assert not list(case.glob("processor*"))
     foam = _Foam()
-    assert FX.snappy_on_ranks(case, foam, bashrc="", deadline=1e12, ranks=1) == 0
+    assert FX.snappy_on_ranks(case, foam, bashrc="", ranks=1) == 0
     assert foam.cmds == ["snappyHexMesh"]
 
 
@@ -80,15 +80,15 @@ def test_the_cubes_castellate_in_parallel_and_fall_back_to_serial(tmp_path):
     case = _case(tmp_path)
     rec: dict = {}
     foam = _Foam()
-    assert HB._castellate(case, rec, foam=foam, bashrc="", deadline=1e12, ranks=8) == ""
+    assert HB._castellate(case, rec, foam=foam, bashrc="", ranks=8) == ""
     assert foam.cmds == ["blockMesh", "decomposePar", "mpirun snappyHexMesh", "reconstructParMesh"]
     assert rec["castellate_ranks"] == 8 and "castellate_parallel_failed" not in rec
     # the parallel run stops: the cubes are castellated again serial, from a fresh block, and the record says so
     rec = {}
     foam = _Foam(fail="mpirun")
-    assert HB._castellate(case, rec, foam=foam, bashrc="", deadline=1e12, ranks=8) == ""
+    assert HB._castellate(case, rec, foam=foam, bashrc="", ranks=8) == ""
     assert foam.cmds == ["blockMesh", "decomposePar", "mpirun snappyHexMesh", "blockMesh", "snappyHexMesh"]
     assert rec["castellate_ranks"] == 1 and "8 ranks" in rec["castellate_parallel_failed"]
     # serial stops too: why, in the words build_core always gave
     foam = _Foam(fail="snappyHexMesh")
-    assert HB._castellate(case, {}, foam=foam, bashrc="", deadline=1e12, ranks=1) == "snappyHexMesh rc 1"
+    assert HB._castellate(case, {}, foam=foam, bashrc="", ranks=1) == "snappyHexMesh rc 1"

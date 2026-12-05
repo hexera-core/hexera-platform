@@ -304,7 +304,7 @@ def test_switched_on_route_ip_fills_with_the_cubes_and_the_result_says_their_sha
     IR, spec, staged, started, prepared = _case(tmp_path, monkeypatch, {
         "iP:cubes": _ok(quality=q, cells=100, cell_types={"hexahedra": 40, "prisms": 30, "tetrahedra": 20,
                                                           "polyhedra": 10})})
-    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    out = IR.run(tmp_path, spec, bashrc="")
     assert staged[:2] == ["isurface", "icore"] and prepared and prepared[0]["internal"] is True
     assert started == ["iP:cubes"]
     share = out["quality"]["cube_share"]
@@ -321,7 +321,7 @@ def test_switched_on_route_ip_fills_with_the_cubes_and_the_result_says_their_sha
 def test_a_cube_build_that_stops_gives_the_same_route_with_tetrahedra(tmp_path, monkeypatch):
     IR, spec, _staged, started, _p = _case(tmp_path, monkeypatch, {
         "iP:cubes": {"why": "hex core: stitchMesh rc 1"}, "iP:tets": _ok()})
-    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    out = IR.run(tmp_path, spec, bashrc="")
     assert started == ["iP:cubes", "iP:tets"]
     assert out["bodyfit"]["pick"]["route"] == "iP"
     assert out["quality"]["cube_share"]["filler"] == HX.TETS
@@ -330,14 +330,14 @@ def test_a_cube_build_that_stops_gives_the_same_route_with_tetrahedra(tmp_path, 
 
 def test_switched_off_nothing_changes(tmp_path, monkeypatch):
     IR, spec, staged, started, prepared = _case(tmp_path, monkeypatch, {"iP:-": _ok()}, cubes=False)
-    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    out = IR.run(tmp_path, spec, bashrc="")
     assert "icore" not in staged and not prepared and started == ["iP:-"]
     assert "cube_share" not in out["quality"] and "filler" not in out["bodyfit"]
 
 
 def test_a_core_that_was_not_built_leaves_the_plain_fill(tmp_path, monkeypatch):
     IR, spec, _staged, started, _p = _case(tmp_path, monkeypatch, {"iP:-": _ok()}, core_ok=False)
-    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    out = IR.run(tmp_path, spec, bashrc="")
     assert started == ["iP:-"] and out["quality"]["cube_share"]["filler"] == HX.TETS
 
 
