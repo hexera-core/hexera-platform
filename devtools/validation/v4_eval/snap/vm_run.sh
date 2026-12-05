@@ -153,3 +153,35 @@ echo "oom_kernel_lines=$(wc -l < $T/out/$VM_NAME.oom.txt) units_exit_137=$(wc -l
   "mem_limit_mb_per_unit=$MEM_LIMIT_MB" > $T/out/$VM_NAME.pack_summary
 shred -u $T/secret.env 2>/dev/null; ls $T/secret.env >/dev/null 2>&1 && echo present > $T/out/$VM_NAME.SECRET_STILL_THERE
 date -u +%FT%TZ > $T/out/$VM_NAME.VMDONE
+
+# ---------------------------------------------------------------------------------------------------------------------
+# SELF-DELETE (2026-12-05): a finished VM must not wait for the launcher to delete it. On 5 Dec the launcher's collect
+# step failed (the controller's network dropped) and 22 finished VMs (1,232 vCPU) sat idle ~4 h until MAX_RUN reaped
+# them: ~4,900 vCPU-hours for nothing. Now, after its own final sync:
+#   * every VM but the plan's FIRST deletes itself SELF_DELETE_GRACE_MIN (20) after its VMDONE - collect reads the
+#     bucket, never these VMs;
+#   * the FIRST VM (collect/regroup run ON it) waits until every VM's VMDONE is in the bucket, then
+#     COLLECT_GRACE_MIN (60) more for the launcher's collect, then deletes itself.
+# SELF_DELETE=0 in run.env turns it off (a debugging session that wants to ssh in afterwards).
+if [ "${SELF_DELETE:-1}" != 0 ]; then
+  nohup setsid bash -c '
+    T=$HOME/snap; source $T/run.env
+    gcloud storage rsync -r -q $T/out $SYNC/out >/dev/null 2>&1
+    [ -d $T/ledger ] && gcloud storage rsync -r -q $T/ledger $SYNC/ledger >/dev/null 2>&1
+    FIRST=$(python3 -I -c "import json; print(json.load(open(\"$T/vm_plan.json\"))[\"vms\"][0][\"name\"])")
+    ALL=$(python3 -I -c "import json; print(\" \".join(v[\"name\"] for v in json.load(open(\"$T/vm_plan.json\"))[\"vms\"]))")
+    if [ "$VM_NAME" = "$FIRST" ]; then
+      while :; do
+        missing=0; for v in $ALL; do gcloud storage ls "$SYNC/out/$v.VMDONE" >/dev/null 2>&1 || missing=1; done
+        [ $missing = 0 ] && break; sleep 300
+      done
+      sleep $(( ${COLLECT_GRACE_MIN:-60} * 60 ))
+    else
+      sleep $(( ${SELF_DELETE_GRACE_MIN:-20} * 60 ))
+    fi
+    MD=http://metadata.google.internal/computeMetadata/v1/instance
+    ZONE=$(curl -s -H "Metadata-Flavor: Google" $MD/zone | awk -F/ "{print \$NF}")
+    date -u +%FT%TZ | gcloud storage cp - "$SYNC/out/$VM_NAME.SELF_DELETED" >/dev/null 2>&1
+    gcloud compute instances delete "$VM_NAME" --zone "$ZONE" --quiet
+  ' > $T/self_delete.log 2>&1 < /dev/null &
+fi
