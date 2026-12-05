@@ -52,6 +52,16 @@ KEEP_HEIGHT_SHARE = 0.5
 ANGLE_NOISE_CELLS = 1.0
 #: the cap's cells grow away from its rim by this much per mm (a smooth grading from the rim's segments to the cell)
 FILL_GROWTH = 0.3
+#: WALL-tmp26, A MESSY CONTACT IS MENDED, NEVER A STOP: when the skin cut at the floor touches itself along it (its rim
+#: is not simple loops - two feet meeting at a point, a face lying in the floor), it is cut again this much higher (shares
+#: of the wall cell, in turn) - a plane just over the floor crosses the closed skin in simple loops - and the cut rim is
+#: put back down onto the floor at the end, so the wall still stands on it; said with the height. A wall whose rim
+#: touches itself after its clean-up has each touching point split, one point per piece of wall meeting there, each
+#: moved PINCH_NUDGE of the way towards its own rim neighbours in the floor; counted and said. Lab: a batch-001 rocket
+#: on the ground, its coarser retry stopped on "the contact with the floor is not simple loops" (5 Dec)
+RULE_CONTACT = "WALL-tmp26"
+LIFT_CELLS = (0.01, 0.03, 0.1)
+PINCH_NUDGE = 0.25
 
 
 class FloorCutRefused(ValueError):
@@ -313,6 +323,105 @@ def cap(V: np.ndarray, F: np.ndarray, floor: Floor, *, h: float) -> tuple[np.nda
     return V2, np.vstack([F, T]), np.concatenate([np.zeros(len(F), np.int64), np.full(len(T), CAP, np.int64)]), rec
 
 
+def lifted(floor: Floor, mm: float) -> Floor:
+    """WALL-tmp26: the floor plane moved `mm` up into the air."""
+    return Floor(floor.axis, floor.at + floor.up * float(mm), floor.up)
+
+
+def cut_and_cap(Vc: np.ndarray, Fc: np.ndarray, Ws: np.ndarray, WsF: np.ndarray, floor: Floor, *, h: float,
+                tol: float) -> tuple[Floor, tuple, tuple, list[dict], dict]:
+    """LAD-cfd-tmp14's cut and cap with WALL-tmp26's mend: (the floor the cut was made at, the file's faces cut (V, F,
+    parent), the capped skin (V, F, patch), the pockets, the record). The cut at the floor first; when its rim is not
+    simple loops, again at each LIFT_CELLS share of the wall cell `h` higher (the record's "lifted_mm"). Raises
+    FloorCutRefused only when no height gives simple loops."""
+    tries: list[dict] = []
+    last: FloorCutRefused | None = None
+    for share in (0.0, *LIFT_CELLS):
+        fl = lifted(floor, share * float(h)) if share else floor
+        Vk, Fk, _par = cut(Ws, WsF, fl, tol=tol)
+        Vk, Fk, pockets = drop_pockets(Vk, Fk, fl)
+        try:
+            Wc, WcF, lab, crec = cap(Vk, Fk, fl, h=h)
+        except FloorCutRefused as exc:
+            last = exc
+            tries.append({"lift_mm": round(share * float(h), 6), "why": exc.words})
+            continue
+        Vs, Fs, par = cut(Vc, Fc, fl, tol=tol)
+        if share:
+            crec = {**crec, "lifted_mm": round(share * float(h), 6), "contact_rule": RULE_CONTACT, "lift_tries": tries}
+        return fl, (Vs, Fs, par), (Wc, WcF, lab), pockets, crec
+    assert last is not None
+    raise FloorCutRefused(last.words, {**last.record, "lift_tries": tries})
+
+
+def put_down(W: np.ndarray, WF: np.ndarray, cut_at: Floor, floor: Floor) -> np.ndarray:
+    """WALL-tmp26: the open wall cut at the lifted plane `cut_at` with its rim put back down onto `floor` (the rim's
+    points only; every other point is already above the lifted plane)."""
+    from meshpipeline.engines.bodyfit.hexcore_band import boundary_edges
+    W = np.asarray(W, float).copy()
+    E = boundary_edges(np.asarray(WF, np.int64))
+    if len(E):
+        floor.put_on(W, np.unique(np.asarray(E).ravel()))
+    return W
+
+
+def _root(parent: dict[int, int], x: int) -> int:
+    while parent[x] != x:
+        parent[x] = parent[parent[x]]
+        x = parent[x]
+    return x
+
+
+def split_pinches(W: np.ndarray, WF: np.ndarray, floor: Floor) -> tuple[np.ndarray, np.ndarray, int]:
+    """WALL-tmp26: (points, triangles, points split) - every rim point of the open wall where more than one piece of
+    wall meets (more than two rim edges) split into one point per piece, each moved PINCH_NUDGE of the way in the floor
+    towards the middle of its own two rim neighbours, so the rim runs in simple loops."""
+    from meshpipeline.engines.bodyfit.hexcore_band import boundary_edges
+    W = np.asarray(W, float).copy()
+    F = np.asarray(WF, np.int64).copy()
+    E = np.asarray(boundary_edges(F), np.int64).reshape(-1, 2)
+    if not len(E):
+        return W, F, 0
+    deg = np.bincount(E.ravel(), minlength=len(W))
+    pinch = np.flatnonzero(deg > 2)
+    rim_set = {(int(min(a, b)), int(max(a, b))) for a, b in E.tolist()}
+    new_pts: list[np.ndarray] = []
+    split = 0
+    for v in pinch.tolist():
+        tris = np.flatnonzero((F == v).any(axis=1))
+        # the pieces of wall at v: its triangles joined across their shared edges from v that are not rim edges
+        parent = {int(t): int(t) for t in tris}
+        by_other: dict[int, list[int]] = {}
+        for t in tris.tolist():
+            for w in F[t].tolist():
+                if w != v:
+                    by_other.setdefault(int(w), []).append(int(t))
+        for w, ts in by_other.items():
+            if len(ts) == 2 and (min(v, w), max(v, w)) not in rim_set:
+                parent[_root(parent, ts[0])] = _root(parent, ts[1])
+        fans: dict[int, list[int]] = {}
+        for t in tris.tolist():
+            fans.setdefault(_root(parent, int(t)), []).append(int(t))
+        if len(fans) < 2:
+            continue
+        split += 1
+        for k, ts in enumerate(sorted(fans.values(), key=min)):
+            nb = [w for w, tw in by_other.items() if (min(v, w), max(v, w)) in rim_set and set(tw) & set(ts)]
+            to = W[nb].mean(axis=0) if nb else W[v]
+            p = W[v] + PINCH_NUDGE * (to - W[v])
+            p[floor.axis] = floor.at
+            if k == 0:
+                W[v] = p
+                continue
+            i = len(W) + len(new_pts)
+            new_pts.append(p)
+            for t in ts:
+                F[t][F[t] == v] = i
+    if new_pts:
+        W = np.vstack([W, np.asarray(new_pts, float)])
+    return W, F, split
+
+
 def contact_angles(V: np.ndarray, F: np.ndarray, floor: Floor) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Along the open rim of the wall (V, F): (the rim edges (k, 2), their lengths, the angle in degrees the wall meets
     the floor at across each, measured in the air - 90 for a wall standing straight up, near 0 for one curling down
@@ -432,9 +541,15 @@ def open_wall(V: np.ndarray, F: np.ndarray, lab: np.ndarray, floor: Floor) -> tu
                               {**rec, "flat_wall_faces": int(flat.sum())})
     try:
         loops = rim_loops(WF)
-    except ValueError as exc:
-        raise FloorCutRefused("the wrapped wall's contact with the floor is not a set of simple loops after its "
-                              "clean-up", {**rec, "why": str(exc)}) from exc
+    except ValueError:
+        # WALL-tmp26: the points where pieces of the wall touch along the floor split, one per piece
+        W, WF, n = split_pinches(W, WF, floor)
+        rec.update(contact_rule=RULE_CONTACT, pinches_split=n)
+        try:
+            loops = rim_loops(WF)
+        except ValueError as exc:
+            raise FloorCutRefused("the wrapped wall's contact with the floor is not a set of simple loops after its "
+                                  "clean-up", {**rec, "why": str(exc)}) from exc
     if loops:
         rim = np.unique(np.concatenate(loops))
         off = np.abs(floor.height(W[rim])) > tol
@@ -479,6 +594,13 @@ def words(rec: dict) -> str:
     if under > 0.0:
         s += (f" Along {_mm(under)} of it the wall meets the floor at under {float(c['min_angle_deg']):.0f} degrees; "
               "the cells there are made smaller to fit the thin wedge of air.")
+    if float(rec.get("lifted_mm") or 0.0) > 0.0:
+        s += (f" Its contact with the floor touched itself, so the wall was cut {_mm(rec['lifted_mm'])} above the floor "
+              "and set down on it.")
+    if int(rec.get("pinches_split") or 0):
+        n = int(rec["pinches_split"])
+        s += (f" At {n:,} point{'s' if n != 1 else ''} where pieces of the wall met on the floor, each piece was given "
+              "its own point.")
     pk = rec.get("pockets") or []
     if pk:
         each = "; ".join(f"{p['volume_mm3']:,.0f} mm3 at ({p['at_mm'][0]:.1f}, {p['at_mm'][1]:.1f}, "
@@ -488,5 +610,6 @@ def words(rec: dict) -> str:
     return s
 
 
-__all__ = ["CAP", "RULE", "Floor", "FloorCutRefused", "cap", "contact_angles", "contact_sizes", "cut", "drop_pockets",
-           "open_wall", "plane_fill", "relabel", "rim_loops", "settle", "summary", "wall_sizes", "words"]
+__all__ = ["CAP", "RULE", "RULE_CONTACT", "Floor", "FloorCutRefused", "cap", "contact_angles", "contact_sizes", "cut",
+           "cut_and_cap", "drop_pockets", "lifted", "open_wall", "plane_fill", "put_down", "relabel", "rim_loops",
+           "settle", "split_pinches", "summary", "wall_sizes", "words"]

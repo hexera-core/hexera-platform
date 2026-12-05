@@ -246,6 +246,7 @@ def test_a_wrap_time_limit_is_never_said_as_negative(tmp_path, monkeypatch):
     import subprocess
 
     from meshpipeline.cad.alpha_wrap import wrap as WR
+    monkeypatch.setattr(WR, "WATCHED", [False])        # the old clocked run (WATCH-1 replaced it)
     assert WR.time_words(-60.0) == "0 seconds" and WR.time_words(45.0) == "45 seconds"
     assert WR.time_words(60.0) == "60 seconds" and WR.time_words(2700.0) == "45 minutes"
     assert WR.time_words(100.0) == "2 minutes"
@@ -349,7 +350,9 @@ def test_the_first_wrap_is_priced_from_counts_never_the_probes_seconds(tmp_path,
     assert got[0] == pytest.approx(a0) and rec["priced_s"] <= 265.0
     # a short plan: coarser, by the square root of the faces' overshoot, its priced time then the plan
     a, rec = WR.first_size(tmp_path / "s.stl", tmp_path, diag, area, seconds=150.0, soup_triangles=103_898)
-    assert a > a0 and rec["priced_s"] == pytest.approx(150.0, rel=0.01)
+    # (WALL-tmp21: taken on the quarter-octave ladder - priced at or under the plan, within one step)
+    assert a > a0 and 0.75 * 150.0 <= rec["priced_s"] <= 150.0 * 1.01
+    assert a / a0 == pytest.approx(WR.LADDER_STEP ** rec["ladder_step"], rel=1e-6)
     # the price grows with the soup read and the skin made
     assert WR.wrap_price(1e6, 1e6) > WR.wrap_price(1e6, 1e5) > WR.wrap_price(1e5, 1e5)
     assert WR.wrap_price(WR.faces_for_price(400.0, 2e5), 2e5) == pytest.approx(400.0, rel=1e-6)
@@ -376,6 +379,7 @@ def test_a_probe_that_goes_inside_the_body_starts_the_wrap_at_its_size(tmp_path,
 def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the_clock(tmp_path, monkeypatch):
     from meshpipeline.cad.alpha_wrap import mesh_ops as MO
     from meshpipeline.cad.alpha_wrap import wrap as WR
+    monkeypatch.setattr(WR, "WATCHED", [False])        # the old clocked run (WATCH-1 replaced it)
     calls: list = []
     clock = [1000.0]
     monkeypatch.setattr(WR.time, "monotonic", lambda: clock[0])
@@ -393,17 +397,12 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     monkeypatch.setattr(WR, "hollow_share", lambda V_, F_, off: {"hollow": False, "share_under_limit": 0.0})
     w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
     # the first size got 75% of the time (WALL-tmp17: its stop past its plan), so a coarser one had the rest; its
-    # offset is a tenth of its size. The next size: the first on the sqrt 2 ladder whose time (450 s scaled as
-    # alpha^-2.3) fits 60% of the 150 s left - 2 sqrt 2 (41 s)
-    assert WR.TIME_STEP == pytest.approx(2.0 ** 0.5) and WR.FIRST_STOP_SHARE == pytest.approx(0.75)
-    nxt = WR.next_size_for_time(1.0, 450.0, 150.0, 25.0)
-    assert nxt == pytest.approx(2.0 * 2.0 ** 0.5)
+    # offset is a tenth of its size. WALL-tmp21: the next size is the PLANNED one, five quarter-octave rungs coarser,
+    # given all that is left - never one read off the clock (a trip, said)
+    assert WR.TRIP_STEP == pytest.approx(2.0 ** 1.25) and WR.FIRST_STOP_SHARE == pytest.approx(0.75)
+    nxt = 2.0 ** 1.25
     assert calls[0][2] == pytest.approx(450.0) and calls[1][0] == pytest.approx(nxt)
-    assert calls[1][1] == pytest.approx(0.1 * nxt) and calls[1][2] == pytest.approx(150.0 * 0.6)
-    # ...and with more time left, one sqrt 2 step is enough
-    assert WR.next_size_for_time(1.0, 360.0, 600.0, 25.0) == pytest.approx(2.0 ** 0.5)
-    assert WR.next_size_for_time(1.0, 360.0, 0.0, 25.0) == pytest.approx(4.0)        # sized to the 30 s minimum
-    assert WR.next_size_for_time(1.0, 360.0, 0.0, 3.0) == pytest.approx(2.0 * 2.0 ** 0.5)   # never past the largest
+    assert calls[1][1] == pytest.approx(0.1 * nxt) and calls[1][2] == pytest.approx(150.0)
     assert w.record["coarser_for_time"] and w.record["steps"][0]["too_slow"]
     from meshpipeline.cad.alpha_wrap.words import delivered_words
     assert "made coarser" in delivered_words({"wrap": w.record, "sealed_gap_mm": 4.0, "reason": "not_closed"})
@@ -421,11 +420,22 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     monkeypatch.setattr(WR, "run_alphawrap", spend)
     with pytest.raises(WR.WrapRefused) as exc:
         WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
-    a1 = WR.next_size_for_time(1.0, 450.0, -1e6, 25.0)          # sized to the 30 s minimum: 4 sqrt 2
-    assert a1 == pytest.approx(4.0 * 2.0 ** 0.5)
-    assert [round(c[0], 6) for c in calls] == [1.0, round(a1, 6), round(2 * a1, 6), round(4 * a1, 6)]
-    assert all(c[1] == WR.WRAP_MIN_SECONDS for c in calls[1:])
-    assert exc.value.record["by_clock"] and "10 minutes" in exc.value.words
+    # WALL-tmp21: the planned next size (never one read off the clock), then doubled up to the coarsest the plan
+    # allows (25 mm here), which is always given LAST_WRAP_S - and only a program that makes nothing even then is a
+    # stop, said as that and never as time
+    a1 = 2.0 ** 1.25
+    assert [round(c[0], 6) for c in calls] == [1.0] + [round(a1 * 2 ** k, 6) for k in range(4)] + [25.0]
+    assert all(c[1] == WR.WRAP_MIN_SECONDS for c in calls[1:-1]) and calls[-1][1] == WR.LAST_WRAP_S
+    assert not exc.value.record["by_clock"] and exc.value.record["stuck"] and "coarsest size" in exc.value.words
+    # ...and with no time at all when the wrap begins, it starts at the coarsest size, given LAST_WRAP_S, and a skin
+    # there is the wall, said as made coarser for the time
+    calls.clear()
+    clock[0] = 0.0
+    monkeypatch.setattr(WR, "run_alphawrap", lambda soup, out, alpha, offset, *, timeout, exe=None:
+                        calls.append((alpha, timeout)) or {"ok": True, "faces": 100, "seconds": 1.0})
+    w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=10.0)
+    assert calls == [(25.0, WR.LAST_WRAP_S)] and w.record["coarser_for_time"]
+    assert w.record["steps"][0]["coarsest_for_time"]
     # ...and when that coarser wrap gives a skin, it is the wall, said as made coarser for the time
     calls.clear()
     clock[0] = 0.0
@@ -539,13 +549,13 @@ def test_a_wall_crossing_itself_at_two_places_is_mended_there_only_and_said():
 def _fake_local_mmgs(monkeypatch, seen: list):
     """A stand-in for the re-mesher: the wall back as it was handed (its free points already laid on the plain skin),
     the held triangles noted."""
-    import subprocess as sp
     from pathlib import Path
 
     from meshpipeline.cad.alpha_wrap import local as LR
+    from meshpipeline.cad.alpha_wrap import remesh as RM
     from meshpipeline.cad.alpha_wrap.remesh import _read_medit_refs, _write_medit
 
-    def run(cmd, cwd=None, **k):
+    def run(cmd, cwd, log_name, **k):
         src = Path(cwd) / cmd[cmd.index("-in") + 1]
         V, F, ref = _read_medit_refs(src)
         tok = src.read_text().split()
@@ -553,8 +563,9 @@ def _fake_local_mmgs(monkeypatch, seen: list):
         seen.append(np.array(tok[i + 2:i + 2 + int(tok[i + 1])], np.int64) - 1)
         assert "-nr" in cmd
         _write_medit(Path(cwd) / cmd[cmd.index("-out") + 1], V, F, ref)
-        return sp.CompletedProcess(cmd, 0, "", "")
-    monkeypatch.setattr(LR.subprocess, "run", run)
+        return 0
+    # (WATCH-1: the local re-mesh runs through remesh.run_mmgs, under the progress watch)
+    monkeypatch.setattr(RM, "run_mmgs", run)
     return LR
 
 
@@ -766,6 +777,21 @@ def test_round_zero_runs_past_the_attempts_share_with_fewer_layers_when_it_must(
     assert "more than the hex core's planned share of the time" in said and "with 5 wall layers instead of the 10" in said
 
 
+def test_the_layer_count_past_the_share_is_planned_and_the_clock_only_takes_planned_steps_down():
+    # WALL-tmp21 on WALL-tmp8: the count comes from the PLANNED minutes - the same on a quiet run and a loaded one
+    need = WRP.predict_minutes(1_000_000, 0)
+    planned = need + WRP.TIME_SAFETY_MIN + 1.0
+    for real in (planned, planned + 30.0):
+        fit = WRP.layers_for_by_plan(1_000_000, 15, planned, real)
+        assert fit["layers_used"] == fit["layers_planned"] == 15 and not fit["by_clock"]
+    # ...a run really slower than planned takes halves of the planned count (15 -> 7 -> 3 -> 1), said
+    rnd = WRP.ROUND_MIN + WRP.ROUND_MIN2
+    slow = WRP.layers_for_by_plan(1_000_000, 15, planned, need - 0.75 * rnd + WRP.TIME_SAFETY_MIN)
+    assert slow["by_clock"] and slow["go"] and slow["layers_used"] in (7, 3, 1) and slow["layers_planned"] == 15
+    said = WRP.delivered({"wrap": {"clock": {"over_share": slow}}})["words"]
+    assert "slower than planned" in said and f"built {slow['layers_used']} layers instead of the 15" in said
+
+
 # ------------------------------------------------- WALL-tmp9: one retry a wrap size coarser ----
 def test_a_wrapped_wall_not_meshed_is_made_once_more_one_size_coarser(tmp_path, monkeypatch):
     import time as _t
@@ -789,11 +815,27 @@ def test_a_wrapped_wall_not_meshed_is_made_once_more_one_size_coarser(tmp_path, 
     rc = record["wrap"]["retry_coarser"]
     assert rc["rule"] == "WALL-tmp9" and rc["delivered"] and rc["first"]["refused"] == "no round came out sound"
     assert "the wrap was made one size coarser (gaps up to about 2 mm closed)" in WRP.delivered(record)["words"]
-    # no time for it: not tried, recorded
+    # no time for it: not tried, recorded - the old clocked path (WATCH-1: under the progress watch the retry is decided
+    # by the plan alone; test_hexcore_wall_watch)
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    monkeypatch.setattr(WR, "WATCHED", [False])
     calls.clear()
     record = {}
     assert WRP.run(tmp_path, {"wrap": {"allowed": True}}, record, deadline=_t.monotonic() + 60.0, **kw) is None
     assert len(calls) == 1 and record["wrap"]["retry_coarser"]["tried"] is False
+    # WALL-tmp21: planned room for it (a 3-hour job) but the run's own end reached - the safety stop, a trip, said
+    calls.clear()
+    record = {}
+
+    def once_said(ws, spec, record, **kw):
+        calls.append(1)
+        record["wrap"] = {"alpha_mm": 0.5, "wall_triangles": 400_000, "refused": "x", "words": "Not wrapped."}
+    monkeypatch.setattr(WRP, "_run_once", once_said)
+    assert WRP.run(tmp_path, {"wrap": {"allowed": True}}, record, deadline=_t.monotonic() + 30.0, budget_s=3 * 3600.0,
+                   **kw) is None
+    rc = record["wrap"]["retry_coarser"]
+    assert len(calls) == 1 and rc["safety_stop"] and "the retry one wrap size coarser" in record["wrap"]["clock_cuts"]
+    assert "slower than planned" in record["wrap"]["words"] and "machine" not in record["wrap"]["words"]
 
 
 # ------------------------------------------------- WALL-tmp10: the stitch past the machine, fewer layers ----
@@ -907,3 +949,465 @@ def test_a_wrapped_wall_s_panels_get_a_looser_bound_and_the_record_says_aimed_ag
     assert sa["by_reason"]["sharp_edge"]["aimed_p50_mm"] < sa["by_reason"]["panel"]["aimed_p50_mm"] <= 10.0
     _W, _G, rec2 = RM.remesh(V, F, tmp_path / "b", hmax=10.0, hmin=0.5, thin_floor=0.1, timeout=60, exe="mmgs")
     assert seen[-1][0] == pytest.approx(10.0 / 20.0) and "panel_hausdorff" not in rec2 and "size_aim" in rec2
+
+
+# ------------------------------------------ WALL-tmp19: sharp edges kept except at the spots that would cross ----
+def test_a_crossing_spot_takes_the_plain_wall_s_triangles_there_only_and_the_rest_keeps_the_edged_wall():
+    from meshpipeline.cad.alpha_wrap import graft as GR
+    from meshpipeline.cad.alpha_wrap import mend as MD
+    from meshpipeline.cad.alpha_wrap.gate import checks
+    # the edged wall: a 10 x 10 x 3 mm plate, one top point pushed through the bottom (a fold); the plain wall: the
+    # same plate meshed otherwise, clean
+    We, Fe = _box(n=8, size=10.0)
+    We[:, 2] *= 0.3
+    i = np.flatnonzero((np.abs(We[:, 2] - 3.0) < 1e-9) & (np.abs(We[:, 0] - 7.5) < 1e-9) & (np.abs(We[:, 1] - 7.5) < 1e-9))
+    We[i[0]] = [7.81, 7.33, -0.4]
+    assert len(MD.crossings(We, Fe)) > 0
+    Wp, Fp = _box(n=6, size=10.0)
+    Wp[:, 2] *= 0.3
+    W, F, rec = GR.graft(We, Fe, Wp, Fp)
+    assert rec["rule"] == "WALL-tmp19" and rec["passes"] and rec["places"] == 1 and rec["crossing_after"] == 0
+    ck = checks(W, F, several=True)
+    assert ck["open_edges"] == 0 and ck["shared_edges"] == 0 and ck["crossing_triangles"] == 0 and ck["pieces"] == 1
+    assert abs(ck["volume_mm3"] - 300.0) < 15.0
+    # far from the spot the edged wall is untouched
+    far = np.linalg.norm(We[:, :2] - [1.25, 1.25], axis=1) < 2.0
+    from scipy.spatial import cKDTree
+    d, _j = cKDTree(W).query(We[far])
+    assert np.all(d < 1e-12)
+    assert 0 < rec["plain_area_share"] < 0.5
+    assert GR.words(rec).startswith("Your part's sharp edges are kept on the wall except at 1 small spot")
+    # a wall that does not cross is handed back as it is
+    W2, F2, r2 = GR.graft(Wp, Fp, Wp, Fp)
+    assert r2["passes"] and r2["places"] == 0 and np.array_equal(F2, Fp) and GR.words(r2) == ""
+
+
+def test_the_stitched_wall_keeps_each_triangle_s_patch_and_says_where_the_spots_are():
+    from meshpipeline.cad.alpha_wrap import graft as GR
+    We, Fe = _box(n=8, size=10.0)
+    We[:, 2] *= 0.3
+    i = np.flatnonzero((np.abs(We[:, 2] - 3.0) < 1e-9) & (np.abs(We[:, 0] - 7.5) < 1e-9) & (np.abs(We[:, 1] - 7.5) < 1e-9))
+    We[i[0]] = [7.81, 7.33, -0.4]
+    Wp, Fp = _box(n=6, size=10.0)
+    Wp[:, 2] *= 0.3
+    W, F, rec = GR.graft(We, Fe, Wp, Fp, labels=np.full(len(Fe), 1), plabels=np.full(len(Fp), 2))
+    L = rec["labels"]
+    assert len(L) == len(F) and set(np.unique(L)) == {1, 2}
+    assert len(rec["spots"]) == 1 and np.linalg.norm(np.asarray(rec["spots"][0]["at_mm"])[:2] - [7.5, 7.5]) < 3.0
+    # said without traced edges: the laid surface at the spots
+    assert GR.words(rec, edges=False).startswith("At 1 small spot")
+
+
+def test_a_wrapped_fluid_wall_the_gate_cannot_clean_takes_the_staged_triangles_at_the_spot_only():
+    # WALL-tmp19 on the inside wrap's wall (internal flow): never refused for a few spots; patches carried
+    from meshpipeline.cad.alpha_wrap.gate import checks
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    W2, WF2 = _box(n=8, size=10.0)
+    W2[:, 2] *= 0.3
+    i = np.flatnonzero((np.abs(W2[:, 2] - 3.0) < 1e-9) & (np.abs(W2[:, 0] - 7.5) < 1e-9) & (np.abs(W2[:, 1] - 7.5) < 1e-9))
+    W2[i[0]] = [7.81, 7.33, -0.4]
+    V, F = _box(n=6, size=10.0)
+    V[:, 2] *= 0.3
+    L = (V[F].mean(axis=1)[:, 0] < 1e-9).astype(np.int64)            # the x = 0 side is the opening
+    ck = checks(W2, WF2)
+    assert not ck["passes"]
+    rec: dict = {"gate": {"checks": ck}}
+    W3, WF3, ck3, ref = IM._graft_spots(rec, W2, WF2, np.zeros(len(WF2), np.int64), W2, WF2, ck, V, F, L, tol=0.01)
+    assert ck3["passes"] and rec["graft"]["passes"] and rec["graft"]["places"] == 1
+    assert len(ref[2]) == len(ref[1]) and "At 1 small spot" in rec["graft"]["words"]
+
+
+def _strip(xz, ny=6, width=10.0):
+    """A wall strip: the polyline xz (x, z) swept along y over `width`, wound so its normals face the flow side (the
+    left of the polyline's direction seen from +y)."""
+    xz = np.asarray(xz, float)
+    ys = np.linspace(0.0, width, ny)
+    V = np.array([[x, y, z] for y in ys for x, z in xz])
+    n = len(xz)
+    F = []
+    for j in range(ny - 1):
+        for i in range(n - 1):
+            a, b, c, d = j * n + i, j * n + i + 1, (j + 1) * n + i, (j + 1) * n + i + 1
+            F += [[a, b, c], [b, d, c]]
+    return V, np.asarray(F, np.int64)
+
+
+def test_an_inside_corner_the_wall_cut_across_is_put_back_on_the_corner_line_and_an_outside_edge_is_left():
+    from meshpipeline.cad.alpha_wrap import features as FE
+    # the file: a floor (z = 0, x up to 5) meeting a wall (x = 5) - an inside corner along x = 5, z = 0
+    Vf, Ff = _strip([(0.0, 0.0), (2.5, 0.0), (5.0, 0.0), (5.0, 5.0), (5.0, 10.0)])
+    T = Vf[Ff]
+    # the made wall: the corner chamfered from (4.5, 0) to (5, 1.5)
+    W, WF = _strip([(0.0, 0.0), (2.0, 0.0), (4.5, 0.0), (5.0, 1.5), (5.0, 5.0), (5.0, 10.0)])
+    n0 = np.cross(W[WF[:, 1]] - W[WF[:, 0]], W[WF[:, 2]] - W[WF[:, 0]])
+    assert (n0[:, 2] >= -1e-9).all()                                # faces the flow (up off the floor, -x off the wall)
+    W2, rec = FE.snap_corners(W, WF, T, np.ones(len(T), bool), reach=2.0)
+    assert rec["rule"] == "WALL-tmp22" and rec["moved"] == 6 and rec["inside_corner_edges"] >= 6
+    moved = np.linalg.norm(W2 - W, axis=1) > 1e-9
+    assert np.allclose(W2[moved][:, [0, 2]], [5.0, 0.0], atol=1e-6)   # onto the corner line
+    # an outside edge (the same shapes turned over: the corner faces away from the flow) is not touched
+    W3, rec3 = FE.snap_corners(W, WF[:, [0, 2, 1]], T, np.ones(len(T), bool), reach=2.0)
+    assert rec3["moved"] == 0 and np.array_equal(W3, W)
+
+
+def test_small_patches_are_searched_whole_together_and_find_the_same_closest_points(monkeypatch):
+    # WALL-tmp21: a faceted file's thousands of tiny patches, one search for all of them - the same answer as one
+    # distance structure per patch
+    from meshpipeline.cad.alpha_wrap import features as FE
+    rng = np.random.default_rng(3)
+    T = rng.uniform(0, 10, (60, 3, 3))
+    lab = np.repeat(np.arange(20), 3)
+    lab[-10:] = 19                                                  # one larger patch (12 triangles)
+    X = rng.uniform(-2, 12, (500, 3))
+    L = rng.integers(0, 20, 500)
+    q1, n1 = FE._Patches(T, lab, 1.0).closest(X, L)
+    monkeypatch.setattr(FE, "SMALL_PATCH", 0)
+    q0, n0 = FE._Patches(T, lab, 1.0).closest(X, L)
+    d1, d0 = np.linalg.norm(q1 - X, axis=1), np.linalg.norm(q0 - X, axis=1)
+    assert np.allclose(d1, d0, atol=1e-9)
+
+
+def test_a_spot_whose_cut_is_not_a_disc_is_cut_wider_alone_and_the_other_spots_keep_their_small_cut():
+    # WALL-tmp19: two folds on a plate - the first try's cuts are too small for a patch; each place grows on its own,
+    # never all of them for one (lab vehicle, 5 Dec: 16 places, every one grown together until none could be cut)
+    from meshpipeline.cad.alpha_wrap import graft as GR
+    from meshpipeline.cad.alpha_wrap.gate import checks
+    We, Fe = _box(n=16, size=20.0)
+    We[:, 2] *= 0.3
+    top = np.abs(We[:, 2] - 6.0) < 1e-9
+    for x, y, push in ((3.75, 3.75, [3.9, 3.6, -0.4]), (16.25, 16.25, [16.4, 16.1, -0.4])):
+        i = np.flatnonzero(top & (np.abs(We[:, 0] - x) < 1e-9) & (np.abs(We[:, 1] - y) < 1e-9))
+        We[i[0]] = push
+    Wp, Fp = _box(n=10, size=20.0)
+    Wp[:, 2] *= 0.3
+    W, F, rec = GR.graft(We, Fe, Wp, Fp)
+    assert rec["passes"] and rec["places"] == 2 and len(rec["spots"]) == 2
+    assert checks(W, F, several=True)["passes"]
+    # a try that named pieces not discs grew only those places
+    named = [s for s in rec["tries"] if s.get("not_disc")]
+    assert all(s["not_disc"] <= 2 for s in named)
+    assert rec["plain_area_share"] < 0.25
+
+
+def test_the_mend_starts_no_round_past_its_share_of_the_stage_s_time():
+    # WALL-tmp21: the mend keeps to the seconds it is given (lab b001_012: 90 s a mend, twice, past the run's time)
+    from meshpipeline.cad.alpha_wrap import mend as MD
+    We, Fe = _box(n=8, size=10.0)
+    We[:, 2] *= 0.3
+    i = np.flatnonzero((np.abs(We[:, 2] - 3.0) < 1e-9) & (np.abs(We[:, 0] - 7.5) < 1e-9) & (np.abs(We[:, 1] - 7.5) < 1e-9))
+    We[i[0]] = [7.81, 7.33, -0.4]
+    _W, rec = MD.hold_crossings(We, Fe, We, Fe, seconds=0.0)
+    assert rec.get("stopped_for_time") and rec["rounds"] == [] and rec["crossing_after"] == rec["crossing_before"] > 0
+
+
+def test_a_laid_skin_that_still_crosses_itself_gives_way_to_the_wrapped_surface_never_a_stop(tmp_path, monkeypatch):
+    # WALL-tmp23: the re-mesh fails, the laid skin itself crosses itself and nothing mends it - the wrapped surface (which
+    # never crosses itself) is the wall, said (lab b001_012, 5 Dec: refused with 1,807 crossing triangles)
+    from meshpipeline.cad.alpha_wrap import features as FE
+    from meshpipeline.cad.alpha_wrap import graft as GR
+    from meshpipeline.cad.alpha_wrap import mend as MD
+    from meshpipeline.cad.alpha_wrap import project as PJ
+    from meshpipeline.cad.alpha_wrap import remesh as RM
+    from meshpipeline.cad.alpha_wrap import stage as ST
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    from meshpipeline.cad.alpha_wrap.gate import checks
+    from meshpipeline.cad.alpha_wrap.mesh_ops import read_wall, write_stl
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+
+    V, F = _box(n=4, size=40.0)
+    write_stl(tmp_path / "input.stl", V[F][: len(F) - 1].reshape(-1, 3) / 1000.0, np.arange(3 * (len(F) - 1)).reshape(-1, 3))
+
+    def fake_wrap(soup, workdir, diag, *, timeout, alpha=None, **_k):
+        a, off = WR.sizes(diag)
+        Vw, Fw = _box(n=4, size=40.0 + 2 * off)
+        return WR.Wrapped(Vw - off, Fw, a, off, {"rule": WR.RULE})
+
+    def crossing_lay(Ws, WsF, T, wet, offset, **_k):
+        Vp = np.asarray(Ws, float).copy()
+        top = np.flatnonzero(Vp[:, 2] > Vp[:, 2].max() - 1e-9)
+        mid = top[np.argmin(np.linalg.norm(Vp[top, :2] - Vp[top, :2].mean(axis=0), axis=1))]
+        lo, span = Vp.min(axis=0), np.ptp(Vp, axis=0)
+        Vp[mid] = [lo[0] + 0.14 * span[0], lo[1] + 0.12 * span[1], lo[2] - 0.5 * span[2]]   # pushed through the bottom
+        return Vp, {"moved": 1}
+
+    def no_remesh(*_a, **_k):
+        raise RuntimeError("the surface remesh failed (mmgs exit 1)")
+    monkeypatch.setattr(WR, "wrap_outside", fake_wrap)
+    monkeypatch.setattr(PJ, "project_back", crossing_lay)
+    monkeypatch.setattr(RM, "remesh", no_remesh)
+    monkeypatch.setattr(FE, "recover", lambda Vp, F_, *_a, **_k: (Vp, F_, np.arange(len(F_)),
+                                                                  {"rule": FE.RULE, "edge_points": 0}))
+    monkeypatch.setattr(MD, "hold_crossings", lambda W, WF, *_a, **_k: (W, {"rule": MD.RULE, "crossing_after": 1}))
+    monkeypatch.setattr(GR, "graft", lambda W, WF, *_a, **_k: (W, WF, {"rule": GR.RULE, "passes": False}))
+    out = ST.run_wrap_wall(tmp_path / "input.stl", tmp_path / "wrap", hmax_mm=8.0, hmin_mm=0.5, timeout_s=600,
+                           reason="stl", log=lambda _s: None)
+    assert not out.get("refused") and out["wrapped_wall"]["rule"] == "WALL-tmp23"
+    assert out["wrapped_wall"]["laid_skin_crossing"] > 0
+    W, WF = read_wall(tmp_path / "wrap" / ST.WALL_FILE)
+    assert checks(W, WF, several=True)["passes"]
+    assert "it is the wrapped surface itself" in delivered_words(out)
+
+
+def test_the_walls_memory_aim_is_planned_from_the_slot_not_what_others_use(monkeypatch):
+    # WALL-tmp21: a quiet machine and a loaded one aim the same wall: in a slot with a limit, the room planned by is
+    # the guard's share of the limit (less the stage's own allowance), whatever is in use at that moment
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    from meshpipeline.sandbox import liveness as LV
+    host = 1024 ** 4
+    monkeypatch.setattr(BM.Path, "read_text", lambda self, *a, **k: f"MemTotal: {host // 1024} kB\n")
+    rooms = set()
+    for used in (0.2e9, 0.9e9, 3.5e9):
+        monkeypatch.setattr(LV, "memory_in_use", lambda used=used: (int(used), 14 * 1024 ** 3))
+        rooms.add(BM._memory_plan_room())
+    assert rooms == {LV.MEMORY_GUARD_SHARE * 14 * 1024 ** 3 - BM.PLAN_SELF_BYTES}
+    # ...and with no slot limit, the measured room in whole steps
+    monkeypatch.setattr(LV, "memory_in_use", lambda: (int(10.3e9), host))
+    r = BM._memory_plan_room()
+    assert r is not None and r % BM.PLAN_SELF_BYTES == 0
+
+
+def test_the_first_wrap_reads_its_faces_from_two_probes_and_prices_by_the_larger(tmp_path, monkeypatch):
+    # WALL-tmp21: a detailed part makes faces faster than alpha^-2 at coarse sizes - the half-size probe's count is
+    # read too, and the larger faces-per-area prices the first wrap (counts only: the same reading on any machine)
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    calls: list = []
+
+    def fake(soup, out, alpha, offset, *, timeout, exe=None):
+        calls.append(alpha)
+        return {"ok": True, "faces": int(1e6 * alpha ** -2.5), "seconds": 1.0}
+    monkeypatch.setattr(WR, "run_alphawrap", fake)
+    monkeypatch.setattr(WR, "hollow_share", lambda V, F, off: {"hollow": False, "share_under_limit": 0.0})
+    from meshpipeline.cad.alpha_wrap import mesh_ops as MO
+    V, F = _box(n=4, size=100.0)
+    monkeypatch.setattr(MO, "read_wall", lambda p: (V, F))
+    a, rec = WR.first_size(tmp_path / "s.stl", tmp_path, 1000.0, 2.0e5, seconds=200.0, soup_triangles=100_000)
+    ap = WR.PROBE_ALPHAS * WR.sizes(1000.0)[0]
+    assert calls == [ap, ap / 2.0]
+    pr = rec["probe"]
+    assert pr["half_faces"] > 4 * pr["faces"] and pr["half_faces_per_area"] > pr["faces_per_area"]
+    want = WR.FACES_MARGIN * pr["half_faces_per_area"] * 2.0e5 / WR.sizes(1000.0)[0] ** 2
+    assert rec["faces_predicted"] == pytest.approx(want, rel=1e-3)
+
+
+# ------------------------------------------------- WALL-tmp24: seams narrower than a wall cell bridged ----
+def _groove(width: float, depth: float = 2.0, step: float = 0.1):
+    """A flat skin (normals +z) with a groove `width` wide and `depth` deep along y, its walls facing each other."""
+    w = 0.5 * width
+    corners = [(-3.0, 0.0), (-w, 0.0), (-w, -depth), (w, -depth), (w, 0.0), (3.0, 0.0)]
+    prof: list = [corners[0]]
+    for (x0, z0), (x1, z1) in zip(corners[:-1], corners[1:]):
+        n = max(1, int(np.ceil(np.hypot(x1 - x0, z1 - z0) / step)))
+        prof += [(x0 + (x1 - x0) * k / n, z0 + (z1 - z0) * k / n) for k in range(1, n + 1)]
+    ys = np.linspace(0.0, 4.0, 41)
+    V = np.array([(x, y, z) for y in ys for (x, z) in prof], float)
+    m = len(prof)
+    F = []
+    for j in range(len(ys) - 1):
+        for i in range(m - 1):
+            a, b, c, d = j * m + i, j * m + i + 1, (j + 1) * m + i, (j + 1) * m + i + 1
+            F += [(a, b, c), (b, d, c)]
+    return V, np.array(F, np.int64)
+
+
+def test_a_seam_narrower_than_the_bridge_width_is_found_from_the_skin_alone():
+    from meshpipeline.cad.alpha_wrap import project as PJ
+    V, F = _groove(0.25)
+    inner = (np.abs(V[:, 1] - 2.0) < 1.5)           # away from the strip's open ends
+    walls = inner & (np.abs(np.abs(V[:, 0]) - 0.125) < 1e-9) & (V[:, 2] < -0.2) & (V[:, 2] > -1.8)
+    flats = inner & (np.abs(V[:, 0]) > 1.0)
+    nar = PJ.narrow_gap_points(V, F, 0.5)
+    assert nar[walls].all() and not nar[flats].any()
+    # ...a gap wider than the width is the part's own and stays laid
+    V2, F2 = _groove(1.2)
+    walls2 = (np.abs(V2[:, 1] - 2.0) < 1.5) & (np.abs(np.abs(V2[:, 0]) - 0.6) < 1e-9) & (V2[:, 2] < -0.2)
+    assert not PJ.narrow_gap_points(V2, F2, 0.5)[walls2].any()
+    # the record and the words: the width and the places
+    rec = PJ._bridged_record(F, nar, 0.5)
+    assert rec["rule"] == "WALL-tmp24" and rec["points"] == int(nar.sum()) and rec["places"] >= 1
+    said = PJ.bridged_words(rec)
+    assert "Seams narrower than 0.5 mm were bridged over" in said
+    assert PJ.bridged_words({"points": 0}) == ""
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    assert "bridged over" in delivered_words({"reason": "not_closed", "projection": {"bridged": rec}})
+
+
+def _vee(mouth: float, depth: float = 2.0, step: float = 0.05):
+    """A flat skin (normals +z) with a V-shaped seam `mouth` wide closing to zero `depth` down, along y."""
+    w = 0.5 * mouth
+    corners = [(-3.0, 0.0), (-w, 0.0), (0.0, -depth), (w, 0.0), (3.0, 0.0)]
+    prof: list = [corners[0]]
+    for (x0, z0), (x1, z1) in zip(corners[:-1], corners[1:]):
+        n = max(1, int(np.ceil(np.hypot(x1 - x0, z1 - z0) / step)))
+        prof += [(x0 + (x1 - x0) * k / n, z0 + (z1 - z0) * k / n) for k in range(1, n + 1)]
+    ys = np.linspace(0.0, 4.0, 41)
+    V = np.array([(x, y, z) for y in ys for (x, z) in prof], float)
+    m = len(prof)
+    F = []
+    for j in range(len(ys) - 1):
+        for i in range(m - 1):
+            a, b, c, d = j * m + i, j * m + i + 1, (j + 1) * m + i, (j + 1) * m + i + 1
+            F += [(a, b, c), (b, d, c)]
+    return V, np.array(F, np.int64)
+
+
+def test_a_seam_closing_to_zero_like_a_wedge_is_bridged_to_its_root_and_a_wide_vee_is_not():
+    """WALL-tmp24: a narrow wedge (mouth 0.25 mm, 2 mm deep) is found along its walls AND at its root, where the walls
+    meet and none faces the other; a 90 degree V 4 mm wide stays laid, its root included."""
+    from meshpipeline.cad.alpha_wrap import project as PJ
+    V, F = _vee(0.25)
+    inner = np.abs(V[:, 1] - 2.0) < 1.5
+    root = inner & (np.abs(V[:, 0]) < 1e-9) & (V[:, 2] < -1.99)
+    walls = inner & (V[:, 2] < -0.2) & (V[:, 2] > -1.99)
+    assert root.sum() > 10 and walls.sum() > 100
+    nar = PJ.narrow_gap_points(V, F, 0.5)
+    assert nar[root].all() and nar[walls].all()
+    assert not nar[inner & (np.abs(V[:, 0]) > 1.0)].any()
+    # (the root's normal points straight out of the wedge: no wall faces it, it is found through the walls)
+    assert np.all(PJ._vertex_normals(V, F)[root][:, 2] > 0.99)
+    V2, F2 = _vee(4.0)
+    inner2 = np.abs(V2[:, 1] - 2.0) < 1.5
+    assert not PJ.narrow_gap_points(V2, F2, 0.5)[inner2].any()
+
+
+def _saddle_block(n: int = 20):
+    """A closed block over [-1, 1]^2: its top flat at z = 2, its bottom the saddle z = x^2 - y^2, which crosses the
+    floor z = 0 along the two lines x = +-y - a contact that touches itself at the middle."""
+    xs = np.linspace(-1.0, 1.0, n + 1)
+    X, Y = np.meshgrid(xs, xs, indexing="ij")
+    m = (n + 1) ** 2
+    bot = np.c_[X.ravel(), Y.ravel(), (X ** 2 - Y ** 2).ravel()]
+    top = np.c_[X.ravel(), Y.ravel(), np.full(m, 2.0)]
+    V = np.vstack([bot, top])
+    F = []
+    for i in range(n):
+        for j in range(n):
+            a, b, c, d = i * (n + 1) + j, (i + 1) * (n + 1) + j, (i + 1) * (n + 1) + j + 1, i * (n + 1) + j + 1
+            F += [(a, c, b), (a, d, c)]                         # the bottom, facing down
+            F += [(a + m, b + m, c + m), (a + m, c + m, d + m)]  # the top, facing up
+    ring = ([i * (n + 1) for i in range(n + 1)] + [n * (n + 1) + j for j in range(1, n + 1)]
+            + [i * (n + 1) + n for i in range(n - 1, -1, -1)] + list(range(n - 1, 0, -1)))
+    for k in range(len(ring)):
+        p, q = ring[k], ring[(k + 1) % len(ring)]
+        F += [(p, q, q + m), (p, q + m, p + m)]
+    F = np.array(F, np.int64)
+    X0 = V - V.mean(axis=0)
+    vol = np.einsum("ij,ij->i", X0[F[:, 0]], np.cross(X0[F[:, 1]], X0[F[:, 2]])).sum()
+    if vol < 0:
+        F = F[:, ::-1].copy()
+    return V, F
+
+
+def test_a_contact_that_touches_itself_is_cut_a_little_higher_and_set_down_on_the_floor():
+    """WALL-tmp26: the saddle block's contact crosses itself at the middle - the cut at the floor is not simple loops;
+    the cut a hundredth of the wall cell higher is, and the wall's rim goes back down onto the floor at the end."""
+    from meshpipeline.cad.alpha_wrap import floor_cut as FC
+    from meshpipeline.engines.bodyfit.hexcore_band import boundary_edges
+    V, F = _saddle_block()
+    fl = FC.Floor(2, 0.0, 1)
+    Vk, Fk, _p = FC.cut(V, F, fl, tol=1e-9)
+    with pytest.raises(FC.FloorCutRefused):
+        FC.cap(Vk, Fk, fl, h=1.0)
+    used, (Vs, Fs, par), (Wc, WcF, lab), pockets, crec = FC.cut_and_cap(V, F, V, F, fl, h=1.0, tol=1e-9)
+    assert used.at == pytest.approx(0.01) and crec["lifted_mm"] == pytest.approx(0.01)
+    assert crec["contact_rule"] == "WALL-tmp26" and len(crec["lift_tries"]) == 1
+    assert crec["contact_loops"] >= 1 and (lab == FC.CAP).any() and not pockets
+    assert len(Fs) == len(par) and fl.height(Vs).min() >= 0.01 - 1e-12
+    W, WF, orec = FC.open_wall(Wc, WcF, lab, used)
+    W2 = FC.put_down(W, WF, used, fl)
+    rim = np.unique(boundary_edges(WF).ravel())
+    assert np.all(W2[rim, 2] == 0.0)
+    off = np.setdiff1d(np.arange(len(W2)), rim)
+    assert np.array_equal(W2[off], W[off]) and fl.height(W2[off]).min() > 0.0
+    said = FC.words({**crec, "contact": FC.summary(W2, WF, fl, hmax=1.0)})
+    assert "was cut 0.01 mm above the floor and set down on it" in said
+
+
+def test_a_wall_whose_rim_touches_itself_after_its_clean_up_is_split_there_not_stopped():
+    """WALL-tmp26: the saddle block cut at the floor and left open has its rim touch itself at the middle; the wall's
+    check splits that point into one per piece of wall, moved apart in the floor, and goes on."""
+    from meshpipeline.cad.alpha_wrap import floor_cut as FC
+    V, F = _saddle_block()
+    fl = FC.Floor(2, 0.0, 1)
+    Vk, Fk, _p = FC.cut(V, F, fl, tol=1e-9)
+    with pytest.raises(ValueError):
+        FC.rim_loops(Fk)
+    W, WF, n = FC.split_pinches(Vk, Fk, fl)
+    assert n == 1 and len(W) == len(Vk) + 1
+    loops = FC.rim_loops(WF)
+    assert len(loops) >= 1
+    rim = np.unique(np.concatenate(loops))
+    assert np.all(W[rim, 2] == 0.0)
+    mid = np.flatnonzero(np.linalg.norm(Vk, axis=1) < 1e-12)
+    assert len(mid) == 1
+    moved = W[[int(mid[0]), len(W) - 1]]
+    assert np.linalg.norm(moved[0] - moved[1]) > 0.01
+    W2, WF2, orec = FC.open_wall(Vk, Fk, np.zeros(len(Fk), np.int64), fl)
+    assert orec["pinches_split"] == 1 and orec["contact_rule"] == "WALL-tmp26" and orec["contact_loops"] >= 1
+    said = FC.words({**orec, "contact": FC.summary(W2, WF2, fl, hmax=1.0)})
+    assert "At 1 point where pieces of the wall met on the floor, each piece was given its own point." in said
+
+
+def test_the_wrap_stage_is_not_killed_before_its_own_last_steps(monkeypatch):
+    """WALL-tmp21: the stage's kill sits past its stop by what it still owes (the coarsest wrap's LAST_WRAP_S, a remesh
+    and a gate at their floors, the grace) when the run's end allows; never past the run's end; never under the old
+    two minutes."""
+    from meshpipeline.cad.alpha_wrap import stage as ST
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    from meshpipeline.engines.bodyfit import wrapped_run as WRP
+    # WATCH-1: under the progress watch the stage runs to the run's own end
+    assert WRP.stage_kill_seconds(720.0, 3600.0) == pytest.approx(3600.0)
+    assert WRP.stage_kill_seconds(720.0, 600.0) == pytest.approx(720.0 + WRP.STAGE_KILL_GRACE_S)
+    monkeypatch.setattr(WR, "WATCHED", [False])
+    owed = WR.LAST_WRAP_S + ST.REMESH_MIN_S + ST.GATE_MIN_S + WRP.STAGE_KILL_GRACE_S
+    assert WRP.stage_kill_seconds(720.0, 3600.0) == pytest.approx(720.0 + owed)
+    assert WRP.stage_kill_seconds(720.0, 1000.0) == pytest.approx(1000.0 - WRP.STAGE_KILL_GRACE_S)
+    assert WRP.stage_kill_seconds(720.0, 600.0) == pytest.approx(720.0 + WRP.STAGE_KILL_GRACE_S)
+
+
+def test_the_wrap_program_runs_under_the_progress_watch_and_its_answer_is_read(tmp_path):
+    """WATCH-1: the wrap program runs with no clock - under the progress watch - and its last JSON line is read."""
+    import stat
+
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    exe = tmp_path / "fakewrap.sh"
+    lines = ["#!/bin/sh", "echo working", 'echo solid > "$2"', "echo '{\"faces\": 12, \"seconds\": 0.1}'"]
+    exe.write_text(chr(10).join(lines) + chr(10))
+    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    r = WR.run_alphawrap(tmp_path / "s.stl", tmp_path / "o.stl", 1.0, 0.1, timeout=-55.0, exe=str(exe))
+    assert r["ok"] and r["faces"] == 12 and not r.get("by_clock") and not r.get("stuck")
+
+
+def test_a_wrap_size_the_watch_finds_stuck_takes_the_next_planned_coarser_size_and_is_said(tmp_path, monkeypatch):
+    """WATCH-1: a size the progress watch stopped (stalled) fails alone; the next planned size (TRIP_STEP) runs with
+    no clock; the watch's sentence is said; nothing is read off a clock."""
+    from meshpipeline.cad.alpha_wrap import mesh_ops as MO
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    calls: list = []
+    said = "The wrap at 1 mm made no progress for 94 minutes, so the next coarser wrap size was used."
+
+    def fake(soup, out, alpha, offset, *, timeout, exe=None):
+        calls.append(alpha)
+        if len(calls) == 1:
+            return {"ok": False, "stuck": True, "by_clock": False, "why": said, "watch": {"words": said}}
+        return {"ok": True, "faces": 100, "seconds": 10.0}
+    monkeypatch.setattr(WR, "run_alphawrap", fake)
+    V, F = _box(n=4, size=100.0)
+    monkeypatch.setattr(MO, "read_wall", lambda p: (V, F))
+    monkeypatch.setattr(WR, "hollow_share", lambda V_, F_, off: {"hollow": False, "share_under_limit": 0.0})
+    w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=1.0)
+    assert calls[1] == pytest.approx(calls[0] * WR.TRIP_STEP)
+    assert w.record["steps"][0]["stuck"] and w.record["coarser_for_stuck"] == [{"words": said}]
+    assert not w.record.get("coarser_for_time")
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    assert said in delivered_words({"wrap": w.record, "watch_words": [said], "reason": "not_closed"})
+
+
+def test_what_the_flow_reaches_has_one_home_and_one_width():
+    # WALL-tmp12 moved to cad/alpha_wrap/enclosed.py (the gate names it as before); the width that decides reach for a
+    # wrapped wall is the wrap's sealed gap - the smallest-gap step's when it held finer
+    from meshpipeline.cad.alpha_wrap import enclosed as EN
+    from meshpipeline.cad.alpha_wrap import gate as G
+    assert G.drop_enclosed is EN.drop_enclosed and G.nested_pieces is EN.nested_pieces
+    assert EN.sealed_width_mm({"sealed_gap_mm": 4.0}) == 4.0
+    assert EN.sealed_width_mm({"sealed_gap_mm": 4.0, "gap": {"sealed_gap_mm": 2.5}}) == 2.5
+    assert EN.sealed_width_mm(None) is None and EN.sealed_width_mm({}) is None

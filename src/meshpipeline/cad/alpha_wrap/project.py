@@ -25,6 +25,22 @@ FLIP_DEG = 75.0
 COLLAPSE_SHARE = 0.05
 CROSS_ROUNDS = 12
 PUTBACK_RING_AFTER = 6
+#: WALL-tmp24, SEAMS NARROWER THAN A WALL CELL ARE BRIDGED: a laid point whose outward side meets the laid skin's own
+#: facing side within the bridge width (the skin laid down both walls of a seam, a slit between two parts, a groove)
+#: stays on the wrapped surface, which spans the seam's mouth - a gap that narrow holds no cell of the mesh, only flat
+#: ones (owner shape B, 5 Dec: about 2,300 fill cells past 70 degrees, worst 89.8, all inside seams 0.2-0.3 mm wide at
+#: their mouths). Measured from the laid skin alone: from each laid point, half the width out along its normal, the
+#: nearest skin face faces back at it. A few rounds: a point put back changes its neighbours' normals
+BRIDGE_RULE = "WALL-tmp24"
+BRIDGE_ROUNDS = 3
+BRIDGE_FACING_COS = -0.5
+#: ...and a seam whose walls close to zero like a wedge: its root, where the walls meet and none faces another, is
+#: bridged with them - a laid point joined by an edge to the seam's bridged walls (up to BRIDGE_ROOT_RINGS rings) whose
+#: skin, half the width out along its normal, is nearer than BRIDGE_WEDGE_SHARE of that step (the space in front of it
+#: narrower than the width). Joined to the walls only: by a wide groove's square inside corner the same nearness is the
+#: part's own corner and stays laid
+BRIDGE_WEDGE_SHARE = 0.5
+BRIDGE_ROOT_RINGS = 8
 
 
 def _vertex_normals(V: np.ndarray, F: np.ndarray) -> np.ndarray:
@@ -35,10 +51,48 @@ def _vertex_normals(V: np.ndarray, F: np.ndarray) -> np.ndarray:
     return vn / np.maximum(np.linalg.norm(vn, axis=1), 1e-300)[:, None]
 
 
+def narrow_gap_points(V2: np.ndarray, F: np.ndarray, gap_mm: float, among: np.ndarray | None = None) -> np.ndarray:
+    """WALL-tmp24: the points of the closed skin (V2, F) whose outward side meets the skin's own facing side within
+    `gap_mm` - the skin's two walls of a gap narrower than that - and the root between such walls, where they close
+    in like a wedge (BRIDGE_WEDGE_SHARE); a boolean per point; only `among` are looked at."""
+    from meshpipeline.cad.surface_wrap import SurfaceDistance
+    V2 = np.asarray(V2, np.float64)
+    F = np.asarray(F, np.int64)
+    out = np.zeros(len(V2), bool)
+    idx = np.arange(len(V2)) if among is None else np.flatnonzero(among)
+    if not len(idx) or not len(F) or gap_mm <= 0:
+        return out
+    vn = _vertex_normals(V2, F)
+    T = V2[F]
+    nt = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    nt /= np.maximum(np.linalg.norm(nt, axis=1), 1e-300)[:, None]
+    h = 0.5 * float(gap_mm)
+    q = V2[idx] + h * vn[idx]
+    # (sampled finer than the gap: a long triangle across from a point is found by its samples)
+    d, it = SurfaceDistance(T, max(h, 1e-9)).query(q)
+    out[idx] = np.einsum("ij,ij->i", vn[idx], nt[it]) < BRIDGE_FACING_COS
+    close = np.zeros(len(V2), bool)
+    close[idx] = (d < BRIDGE_WEDGE_SHARE * h) & ~out[idx]
+    if out.any() and close.any():
+        # the wedge's root: the close-in points joined by an edge to the bridged walls, ring by ring
+        E = np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+        E = E[close[E[:, 0]] | close[E[:, 1]]]
+        for _ in range(BRIDGE_ROOT_RINGS):
+            grow = np.zeros(len(V2), bool)
+            grow[E[out[E[:, 0]], 1]] = True
+            grow[E[out[E[:, 1]], 0]] = True
+            grow &= close & ~out
+            if not grow.any():
+                break
+            out |= grow
+    return out
+
+
 def project_back(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, offset: float, *,
-                 reach_offsets: float = REACH_OFFSETS) -> tuple[np.ndarray, dict]:
+                 reach_offsets: float = REACH_OFFSETS, bridge_mm: float | None = None) -> tuple[np.ndarray, dict]:
     """(new points, record): the skin (V, F) pulled onto the file's wetted triangles T_in[wet] (mm), from up to
-    reach_offsets offsets away (WRAP-7's inside wrap reaches farther: its rounded corners)."""
+    reach_offsets offsets away (WRAP-7's inside wrap reaches farther: its rounded corners). `bridge_mm` (WALL-tmp24):
+    seams narrower than it stay bridged by the wrapped surface."""
     from scipy.spatial import cKDTree
 
     from meshpipeline.cad.inside_space import _closest_on_triangles
@@ -76,6 +130,17 @@ def project_back(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray
     V2 = V.copy()
     V2[ok] = Q[ok]
     moved = ok.copy()
+    if bridge_mm:
+        # WALL-tmp24: points laid down the walls of a seam narrower than bridge_mm put back on the wrapped surface
+        bridged = np.zeros(len(V), bool)
+        for _ in range(BRIDGE_ROUNDS):
+            nar = narrow_gap_points(V2, F, float(bridge_mm), among=moved)
+            if not nar.any():
+                break
+            V2[nar] = V[nar]
+            moved[nar] = False
+            bridged |= nar
+        rec["bridged"] = _bridged_record(F, bridged, float(bridge_mm))
     n0 = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
     a0 = np.linalg.norm(n0, axis=1)
     rounds = 0
@@ -123,4 +188,28 @@ def project_back(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray
     return V2, rec
 
 
-__all__ = ["REACH_OFFSETS", "RULE", "project_back"]
+def _bridged_record(F: np.ndarray, bridged: np.ndarray, gap_mm: float) -> dict:
+    """WALL-tmp24's record: the width, the points kept on the wrapped surface and the places (groups of them)."""
+    n = int(bridged.sum())
+    places = 0
+    if n:
+        import scipy.sparse as sp
+        from scipy.sparse.csgraph import connected_components
+        E = np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+        E = E[bridged[E[:, 0]] & bridged[E[:, 1]]]
+        g = sp.coo_matrix((np.ones(len(E)), (E[:, 0], E[:, 1])), shape=(len(bridged), len(bridged)))
+        _k, lab = connected_components(g, directed=False)
+        places = int(len(np.unique(lab[bridged])))
+    return {"rule": BRIDGE_RULE, "gap_mm": round(gap_mm, 4), "points": n, "places": places}
+
+
+def bridged_words(rec: dict | None) -> str:
+    """WALL-tmp24's sentence ('' when nothing was bridged)."""
+    if not isinstance(rec, dict) or not int(rec.get("points") or 0):
+        return ""
+    k = int(rec.get("places") or 0)
+    return (f"Seams narrower than {float(rec['gap_mm']):.2g} mm were bridged over at {k:,} place"
+            f"{'s' if k != 1 else ''}: the wall spans their mouths, as no mesh cell fits inside them.")
+
+
+__all__ = ["BRIDGE_RULE", "REACH_OFFSETS", "RULE", "bridged_words", "narrow_gap_points", "project_back"]

@@ -14,12 +14,10 @@ from collections.abc import Mapping
 
 RULE = "WRAP-6"
 #: SAME FILE IN, SAME MESH OUT: every step of the wrapped path is bounded by a count or by a prediction from sizes; a
-#: clock is only a backstop. When one fires, the result says so - a mesh or a refusal that could differ on another
-#: machine is never silent
-CLOCK_REFUSED = ("stopped by the time limit, not by the file: a re-run on a faster or quieter machine may get "
-                 "further")
-CLOCK_CUT = ("Stopped by the time limit at {where}: a re-run on a faster or quieter machine may give a different "
-             "mesh.")
+#: clock is only a backstop. When one fires, the result says so - never silent. WALL-tmp21 (5 Dec): the words never
+#: send the user to repair a file that has nothing wrong with it, nor to another machine
+CLOCK_REFUSED = "this run was slower than planned and its time ran out, not because of anything in your file"
+CLOCK_CUT = "This run was slower than planned, so at {where} it took the next coarser planned step."
 
 
 def _mm(x) -> str:
@@ -67,7 +65,20 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
     if d.get("file_to_wall_p95_mm") is not None:
         parts.append(f"Your file's wetted surface lies within {_mm(d.get('file_to_wall_p95_mm'))} of the wall over 95% "
                      f"of it, {_mm(d.get('file_to_wall_max_mm'))} at the worst point.")
+    from meshpipeline.cad.alpha_wrap.project import bridged_words
+    bw = bridged_words((rec.get("projection") or {}).get("bridged") if isinstance(rec.get("projection"), Mapping)
+                       else None)
+    if bw:
+        # WALL-tmp24: seams narrower than a wall cell bridged over
+        parts.append(bw)
     seal = rec.get("sealed_gap_mm")
+    sh = rec.get("sheets")
+    if isinstance(sh, Mapping) and sh.get("thickness_mm"):
+        # WALL-tmp20: open sheets wrapped on both sides, nothing sealed
+        parts.append(f"Your file is open surfaces with no thickness, so the wall wraps each one on both sides (about "
+                     f"{_mm(sh.get('thickness_mm'))} thick): the flow sees both faces of every panel and stiffener, "
+                     "and the spaces between them stay open to it.")
+        seal = None
     if seal:
         parts.append(f"Gaps and openings narrower than about {_mm(seal)} were sealed over.")
         # LAD-cfd-tmp16: the smallest gap that closes the part, or why it was not tried smaller
@@ -83,6 +94,15 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
     if isinstance(loc, Mapping) and loc.get("words"):
         # WALL-tmp16: where it still would have, re-made there only
         parts.append(str(loc["words"]))
+    co = rec.get("corners")
+    if isinstance(co, Mapping) and int(co.get("moved") or 0) > 0:
+        # WALL-tmp22: inside corners put back sharp
+        parts.append(f"{int(co['moved']):,} points of the wall were set onto your part's inside corners (where one "
+                     "face meets another, such as a fin's root), so those corners are sharp rather than rounded off.")
+    gr = rec.get("graft")
+    if isinstance(gr, Mapping) and gr.get("passes") and gr.get("words"):
+        # WALL-tmp19: the sharp edges kept but for a few spots, where the plain wall was stitched in
+        parts.append(str(gr["words"]))
     enc = rec.get("enclosed")
     if isinstance(enc, Mapping) and enc.get("words"):
         # WALL-tmp12: pieces inside the body, out of the flow's reach, left out
@@ -93,10 +113,21 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
                      "not part of the mesh's wall.")
     rm = rec.get("remesh") or {}
     feats = rec.get("features") or {}
-    if isinstance(rm, Mapping) and rm.get("raw_skin"):
+    ww = rec.get("wrapped_wall")
+    if isinstance(ww, Mapping):
+        # WALL-tmp23: under the laid skin - the wrapped surface itself
+        why = ("There was no time left in this run to lay the wall exactly onto your part" if ww.get("for_time") else
+               "The wall could not be laid exactly onto your part without crossing itself")
+        parts.append(f"{why}, so it is the wrapped surface itself: about {_mm(ww.get('offset_mm'))} outside your part "
+                     f"everywhere, its triangles less even than usual.")
+    elif isinstance(rm, Mapping) and rm.get("raw_skin"):
         # WALL-tmp6, the last rung: the wrapped skin itself, not re-meshed
         parts.append("The wall is the wrapped surface as laid, without its final re-meshing pass (that pass did not "
                      "finish on this surface), so its triangles are less even than usual.")
+    elif isinstance(feats, Mapping) and (feats.get("skipped_for_time") or feats.get("stopped_for_time")):
+        # WALL-tmp21: no time left in the stage to trace them
+        parts.append(f"The part's sharp edges were not traced on the wall within this run's time, so they are rounded "
+                     f"by up to about {_mm(rec.get('alpha_mm'))}.")
     elif isinstance(feats, Mapping) and feats.get("dropped_for") == "remesh":
         # WALL-tmp6: made again without the traced sharp edges
         parts.append("The part's sharp edges could not be traced on the wall (the re-meshing with them did not "
@@ -150,15 +181,25 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
     cuts = [str(c) for c in (rec.get("clock_cuts") or []) if str(c).strip()]
     if cuts:
         parts.append(CLOCK_CUT.format(where=", ".join(dict.fromkeys(cuts))))
-    parts.append("For a mesh on your exact surface, repair the CAD into one closed solid and run it again.")
+    # WATCH-1: a wrap size the progress watch found stalled or crawling, left for the next coarser one
+    parts += [str(w) for w in (rec.get("watch_words") or []) if str(w).strip()]
+    if str(rec.get("reason") or "") not in NOTHING_TO_REPAIR:
+        parts.append("For a mesh on your exact surface, repair the CAD into one closed solid and run it again.")
     return " ".join(parts)
+
+
+#: WALL-tmp21: reasons that are no fault of the file (its faces were slow to mesh as drawn, or a clean triangle file's
+#: own re-mesh did not finish) - no repair asked for
+NOTHING_TO_REPAIR = ("wall_slow", "stl_direct")
 
 
 def refused_words(why: str, *, by_clock: bool = False) -> str:
     """The sentence when the wrap cannot make a wall of the file (`by_clock`: a time limit stopped it, not the file)."""
     w = str(why or "").strip().rstrip(".")
     if by_clock:
-        w += f" ({CLOCK_REFUSED})"
+        # WALL-tmp21: nothing in the file is wrong - no repair asked for, no other machine named
+        return (f"The wrapped wall for the hex core mesher was not finished: {CLOCK_REFUSED}. The other meshers try "
+                "the file as drawn.")
     return (f"The file could not be wrapped into a wall for the hex core mesher: {w}. "
             "Repair the CAD so it is one closed solid (or upload the closed solid), then run it again; meanwhile the "
             "other meshers try the file as drawn.")

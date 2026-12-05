@@ -18,7 +18,6 @@ kept inside it while every triangle outside is required (left exactly as it was)
 (LOCAL_RINGS). Said as "sharp edges kept except at N small spots"."""
 from __future__ import annotations
 
-import subprocess
 import time
 from pathlib import Path
 
@@ -60,16 +59,18 @@ def _sizes(V: np.ndarray, F: np.ndarray, hmin: float, hmax: float) -> np.ndarray
 
 def remake_round_crossings(W: np.ndarray, WF: np.ndarray, plain: tuple[np.ndarray, np.ndarray], workdir: Path, *,
                            hmin: float, hmax: float, hausd: float, timeout: float,
-                           ref: np.ndarray | None = None, keep: np.ndarray | None = None, exe: str | None = None
+                           ref: np.ndarray | None = None, keep: np.ndarray | None = None, exe: str | None = None,
+                           seconds: float | None = None
                            ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, dict]:
     """WALL-tmp16: (points, triangles, each triangle's reference or None, record) - the wall with the triangles round
     its crossings re-made from the plain laid skin `plain` (points, triangles), every other triangle held. `ref`: a
     reference per triangle carried through (a grounded wall's cap); `keep`: points never moved (their triangles held).
-    record["crossing_after"] is 0 when every crossing went."""
+    record["crossing_after"] is 0 when every crossing went. `seconds`: no round started past it (`timeout` bounds each
+    re-mesh)."""
     from scipy.spatial import cKDTree
 
     from meshpipeline.cad.alpha_wrap import mend as MD
-    from meshpipeline.cad.alpha_wrap.remesh import HGRAD, _read_medit_refs, mmgs_binary
+    from meshpipeline.cad.alpha_wrap.remesh import HGRAD, ClockStop, Stuck, _read_medit_refs, mmgs_binary, run_mmgs
     t0 = time.monotonic()
     W = np.asarray(W, np.float64)
     WF = np.asarray(WF, np.int64)
@@ -90,6 +91,10 @@ def remake_round_crossings(W: np.ndarray, WF: np.ndarray, plain: tuple[np.ndarra
     keep_xyz = None if keep is None or not len(keep) else W[np.asarray(keep, np.int64)].copy()
     wide = 0
     for _round in range(LOCAL_ROUNDS):
+        if seconds is not None and time.monotonic() - t0 > float(seconds):
+            # WALL-tmp21: no round started past the stage's share for it
+            rec["stopped_for_time"] = True
+            break
         rings = LOCAL_RINGS[min(wide, len(LOCAL_RINGS) - 1)]
         seeds = np.unique(WF[c].ravel())
         fixed = np.zeros(len(W), bool)
@@ -124,13 +129,20 @@ def remake_round_crossings(W: np.ndarray, WF: np.ndarray, plain: tuple[np.ndarra
                "-hmin", f"{hmin:.9g}", "-hausd", f"{hausd:.9g}", "-nr", "-hgrad", f"{HGRAD:g}", "-v", "1"]
         step: dict = {"rings": rings, "triangles_remade": int(free_t.sum()), "points_laid": int(len(move))}
         try:
-            r = subprocess.run(cmd, cwd=str(work), capture_output=True, text=True,
-                               timeout=max(LOCAL_MIN_SECONDS, float(timeout)), check=False)
-            ok = r.returncode == 0 and dst.is_file()
-            (work / "local_mmgs.log").write_text(r.stdout + r.stderr)
-        except subprocess.TimeoutExpired:
+            # WATCH-1: under the progress watch no clock stops it; only a stuck re-mesh fails (this round alone)
+            rc = run_mmgs(cmd, work, "local_mmgs.log", timeout=max(LOCAL_MIN_SECONDS, float(timeout)),
+                          then="so that spot was tried again wider")
+            ok = rc == 0 and dst.is_file()
+        except Stuck as exc:
+            ok = False
+            step.update(why=str(exc), watch=exc.watch)
+        except ClockStop:
             ok = False
             step["why"] = "the local re-mesh did not finish in its time"
+        except OSError:
+            # (no re-mesher on this machine: never a stop, the wall goes on down the ladder)
+            rec["rounds"].append({**step, "why": "the local re-mesher could not be run"})
+            break
         if not ok:
             step.setdefault("why", "the local re-mesh failed")
             rec["rounds"].append(step)

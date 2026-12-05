@@ -472,6 +472,9 @@ def run_inside_program(soup_stl: Path, seeds_xyz: Path, out_stl: Path, alpha: fl
     def limit() -> None:                               # pragma: no cover - runs in the child
         resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
     t0 = time.monotonic()
+    from meshpipeline.cad.alpha_wrap import watched as WA
+    if WA.on():
+        return _run_inside_watched(exe, soup_stl, seeds_xyz, out_stl, alpha, offset, limit, t0)
     try:
         r = subprocess.run([exe, "--seeds", str(seeds_xyz), str(soup_stl), str(out_stl), repr(float(alpha)),
                             repr(float(offset))], capture_output=True, text=True, timeout=max(30.0, float(timeout)),
@@ -492,6 +495,45 @@ def run_inside_program(soup_stl: Path, seeds_xyz: Path, out_stl: Path, alpha: fl
         err = r.stderr.strip()
         out["memory"] = "bad_alloc" in err or r.returncode in (-6, -9, 134, 137)
         out["why"] = (err.splitlines() or [f"exit {r.returncode}"])[-1][:300]
+    return out
+
+
+def _run_inside_watched(exe: str, soup_stl: Path, seeds_xyz: Path, out_stl: Path, alpha: float, offset: float,
+                        limit, t0: float) -> dict:
+    """WATCH-1 (the owner, 5 Dec): the seeded wrap under the progress watch - no clock stops it; a wrap the watch finds
+    stalled or crawling fails alone ("timed_out" as before, so its caller keeps the coarser wrap or tells it), with
+    the watch's plain sentence ("watch")."""
+    import functools
+    import subprocess
+
+    from meshpipeline.cad.alpha_wrap import watched as WA
+    log = Path(out_stl).with_suffix(".log")
+    log.unlink(missing_ok=True)
+    Path(out_stl).unlink(missing_ok=True)
+    kind, counters, total_counter = WA.wrap_kind(exe)
+    got = WA.run_child([exe, "--seeds", str(seeds_xyz), str(soup_stl), str(out_stl), repr(float(alpha)),
+                        repr(float(offset))], kind, log_path=log, outputs=[out_stl], counters=counters,
+                       total_counter=total_counter, plain=f"wrap at {float(alpha):.3g} mm",
+                       popen=functools.partial(subprocess.Popen, preexec_fn=limit))
+    seconds = round(time.monotonic() - t0, 1)
+    if got.stopped:
+        facts = got.record.facts(then="so the next planned wrap was used") or {}
+        return {"ok": False, "timed_out": True, "stuck": True, "watch": facts, "seconds": seconds,
+                "why": str(facts.get("words") or "")}
+    text = log.read_text(errors="replace") if log.is_file() else ""
+    rc = got.returncode
+    out: dict = {"ok": rc == 0 and Path(out_stl).is_file(), "rc": rc, "seconds": seconds}
+    for line in reversed(text.strip().splitlines()):
+        if line.startswith("{"):
+            try:
+                out.update({k: v for k, v in json.loads(line).items() if k != "seconds"})
+            except ValueError:
+                pass
+            break
+    if not out["ok"]:
+        err = [ln for ln in text.strip().splitlines() if not ln.startswith(("{", "[aw]"))]
+        out["memory"] = "bad_alloc" in text or rc in (-6, -9, 134, 137)
+        out["why"] = (err or [f"exit {rc}"])[-1][:300]
     return out
 
 

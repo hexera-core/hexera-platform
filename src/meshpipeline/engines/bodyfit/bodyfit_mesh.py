@@ -19,6 +19,7 @@ wrap     a file that is not one clean closed solid wrapped into one (cad/alpha_w
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -513,10 +514,68 @@ def _import_cad(gmsh, ws: Path, cad: dict) -> None:
     gmsh.model.occ.synchronize()
 
 
-def join_solids(gmsh, ws: Path, cad: dict, rec: dict) -> bool:
+#: WALL-tmp25, PIECES A HAIR APART ARE JOINED: solids the join left separate but closer than JOIN_CLOSE_SHARE of the
+#: wall cell are joined once more with that closeness as the kernel's tolerance - kept by the same test (join_lost) and
+#: said. A gap that thin holds no cell of the mesh, only flat ones (b001_032: two pieces 0.01 mm apart, 1,344 flat
+#: faces between them)
+RULE_JOIN_CLOSE = "WALL-tmp25"
+JOIN_CLOSE_SHARE = 0.05
+
+
+def join_close_words(rec: dict | None) -> str:
+    """WALL-tmp25's sentence ('' when no pieces were joined that way)."""
+    jc = (rec or {}).get("joined_close") if isinstance(rec, dict) else None
+    if not isinstance(jc, dict) or not jc.get("kept"):
+        return ""
+    n = int(jc.get("solids_before") or 0) - int(jc.get("solids_after") or 0) + 1
+    return (f"{n} pieces of the part less than {float(jc['gap_mm']):.2g} mm apart were joined into one body: a gap that "
+            "thin holds no mesh cell.")
+
+
+def _join_close(gmsh, ws: Path, cad: dict, ref: dict, out: dict, close_mm: float | None, used_mm: float) -> None:
+    """WALL-tmp25 after a kept join: the solids still separate joined with `close_mm` as the tolerance, kept only
+    when the part is kept and fewer solids are left; else the kept join is made again as it was."""
+    occ = gmsh.model.occ
+    vols = [v for _, v in gmsh.model.getEntities(3)]
+    if len(vols) < 2 or not close_mm or float(close_mm) <= used_mm:
+        return
+    jc: dict = {"rule": RULE_JOIN_CLOSE, "gap_mm": round(float(close_mm), 6), "solids_before": len(vols)}
+    out["joined_close"] = jc
+    gmsh.option.setNumber("Geometry.ToleranceBoolean", float(close_mm))
+    try:
+        occ.fuse([(3, vols[0])], [(3, v) for v in vols[1:]])
+        occ.removeAllDuplicates()
+        occ.synchronize()
+        got = solids_extent(gmsh, [v for _, v in gmsh.model.getEntities(3)])
+        lost = join_lost(ref, got) or ("" if got["solids"] < len(vols) else "no pieces were joined")
+    except Exception as exc:  # noqa: BLE001 - a join the kernel refuses is a join not kept
+        got, lost = {}, f"the join stopped ({str(exc)[:120]})"
+    finally:
+        gmsh.option.setNumber("Geometry.ToleranceBoolean", 0.0)
+    jc.update(solids_after=got.get("solids"), kept=not lost)
+    if not lost:
+        out["words"] = join_close_words(out)
+        return
+    jc["why"] = lost
+    if cad.get("file") and (ws / str(cad["file"])).exists():
+        # the kept join made again as it was (the closer join is left out)
+        gmsh.clear()
+        gmsh.model.add("surf")
+        _import_cad(gmsh, ws, cad)
+        vols = [v for _, v in gmsh.model.getEntities(3)]
+        gmsh.option.setNumber("Geometry.ToleranceBoolean", used_mm)
+        try:
+            occ.fuse([(3, vols[0])], [(3, v) for v in vols[1:]])
+            occ.removeAllDuplicates()
+            occ.synchronize()
+        finally:
+            gmsh.option.setNumber("Geometry.ToleranceBoolean", 0.0)
+
+
+def join_solids(gmsh, ws: Path, cad: dict, rec: dict, close_mm: float | None = None) -> bool:
     """LAD-cfd-tmp6: the file's solids joined into one body that keeps the part (join_lost), the plain join first,
     then each fuzzy tolerance of FUSE_FUZZ on the file imported again. False: no join kept the part (the record says
-    why; the caller wraps the file)."""
+    why; the caller wraps the file). `close_mm` (WALL-tmp25): solids still separate but closer than it are joined."""
     occ = gmsh.model.occ
     vols = [v for _, v in gmsh.model.getEntities(3)]
     ref = solids_extent(gmsh, vols)
@@ -547,6 +606,7 @@ def join_solids(gmsh, ws: Path, cad: dict, rec: dict) -> bool:
                              "seconds": round(time.monotonic() - t, 1)})
         if not lost:
             out["kept"] = k
+            _join_close(gmsh, ws, cad, ref, out, close_mm, fuzz * span)
             return True
     out["why"] = lost
     return False
@@ -622,7 +682,8 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         if not vols or loose:
             rec.update(closed=False, open_edges=0, why="no closed solid" if not vols else "loose faces")
             return NOT_CLOSED
-        if len(vols) > 1 and not join_solids(gmsh, ws, cad, rec):
+        if len(vols) > 1 and not join_solids(gmsh, ws, cad, rec,
+                                             close_mm=JOIN_CLOSE_SHARE * float(spec.get("wall_m") or 0.0) * MM):
             # LAD-cfd-tmp6: no join kept the part - it is wrapped from the tessellation of all its faces
             rec.update(closed=False, open_edges=0, wrap_reason=WRAP_JOIN,
                        why=f"the part's {len(vols)} solids could not be joined into one body as drawn "
@@ -1193,6 +1254,30 @@ def _memory_room() -> float | None:
     return MEMORY_GUARD_SHARE * got[1] - got[0]
 
 
+#: WALL-tmp21: the wall's aim is planned from the memory the job's slot ALLOWS, never what other work uses at that
+#: moment (the same job on a quiet machine and a loaded one aims the same wall): the guard's share of the slot's limit
+#: less this allowance for the stage itself; on a machine without a slot limit, the measured room in whole steps of it
+PLAN_SELF_BYTES = 1024.0 ** 3
+
+
+def _memory_plan_room() -> float | None:
+    """WALL-tmp21: the bytes the wall's aim plans by (see PLAN_SELF_BYTES); None: unknown."""
+    from meshpipeline.sandbox.liveness import MEMORY_GUARD_SHARE, memory_in_use
+    got = memory_in_use()
+    if got is None or got[1] <= 0:
+        return None
+    host = 0
+    try:
+        for ln in Path("/proc/meminfo").read_text().splitlines():
+            if ln.startswith("MemTotal:"):
+                host = int(ln.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        host = 0
+    if host and got[1] < host:
+        return MEMORY_GUARD_SHARE * got[1] - PLAN_SELF_BYTES
+    return PLAN_SELF_BYTES * math.floor((MEMORY_GUARD_SHARE * got[1] - got[0]) / PLAN_SELF_BYTES)
+
+
 #: WALL-tmp4, ROUTE P FITS THE MACHINE BY THE FILL IT MAKES, THEN BY FEWER LAYERS: with the cube fill route P writes
 #: the layers and the band of tetrahedra round them (the cubes are joined after it), and the band measured 1.9-2.5
 #: cells per wall triangle on five wrapped walls (lab sweep, 4 Dec: 0.52-0.98 M triangles, 1.15-2.49 M band cells) -
@@ -1485,6 +1570,8 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
                             direct=str(info.get("reason") or "") == "stl",
                             # WALL-tmp9: the retry one wrap size coarser after a wall that could not be meshed
                             alpha_min_mm=float(info.get("alpha_min_mm") or 0.0) or None,
+                            # WALL-tmp21: what this run really has - the safety stop only (`timeout_s` is the plan's)
+                            stop_s=float(info.get("stop_seconds") or 0.0) or None,
                             log=lambda line: print(line, flush=True),
                             # ENG-tmp2: the user's "finer at the edges" on the wrapped wall too
                             edge_scale=float(spec.get("edge_scale") or 1.0))
@@ -1530,7 +1617,7 @@ def _fit_triangles(info: dict, spec: dict | None = None, room: float | None = No
         fits.append(fit_triangles(float(info["attempt_min"])))
     layers = int((spec or {}).get("layers") or 0)
     if spec is not None and layers > 0:
-        room = _memory_room() if room is None else room
+        room = _memory_plan_room() if room is None else room
         if room is not None:
             plan = max(float(spec.get("estimated_cells") or 0.0), 0.0)
             if spec.get("hexcore"):

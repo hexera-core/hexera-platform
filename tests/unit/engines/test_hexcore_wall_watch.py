@@ -1,0 +1,175 @@
+# Responsibility: WATCH-1 in the hex core wall stage - every step of the wall runs until it is done or the progress
+# watch finds it stuck; no clock ends, refuses or coarsens a step that still makes progress.
+"""The wall stage under the progress watch (cad/alpha_wrap/watched.py and its users)."""
+from __future__ import annotations
+
+import stat
+import time
+
+import numpy as np
+import pytest
+
+
+def _exe(tmp_path, name: str, lines: list[str]):
+    p = tmp_path / name
+    p.write_text("\n".join(["#!/bin/sh", *lines]) + "\n")
+    p.chmod(p.stat().st_mode | stat.S_IEXEC)
+    return str(p)
+
+
+def _box(n: int = 6, size: float = 10.0) -> tuple[np.ndarray, np.ndarray]:
+    """A closed, outward box surface of 6 x 2 n^2 triangles (welded)."""
+    from meshpipeline.cad.alpha_wrap import mesh_ops as O
+    g = np.linspace(0.0, size, n + 1)
+    T: list = []
+    for ax in range(3):
+        u, v = [a for a in range(3) if a != ax]
+        for side in (0.0, size):
+            for i in range(n):
+                for j in range(n):
+                    q = []
+                    for di, dj in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                        p = np.zeros(3)
+                        p[ax], p[u], p[v] = side, g[i + di], g[j + dj]
+                        q.append(p)
+                    T += [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]
+    V, F = O.weld(np.asarray(T, float), tol=1e-9)
+    # every face outward: the box's centre on each face's inner side
+    c = V[F].mean(axis=1)
+    nrm = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    flip = np.einsum("ij,ij->i", nrm, c - 0.5 * size) < 0
+    F[flip] = F[flip][:, [0, 2, 1]]
+    return V, F
+
+
+def _short(monkeypatch, kind: str, window: float = 1.0):
+    """The stage kind's window made short for a test (the table itself is not changed)."""
+    from meshpipeline.engines import progress_watch as PW
+    k = PW.STAGE_KINDS[kind]
+    monkeypatch.setitem(PW.STAGE_KINDS, kind, PW.StageKind(k.name, window, k.plain, k.slowest_rate, "test"))
+
+
+def test_a_wrap_program_that_prints_its_progress_gets_the_short_window_an_older_one_the_long(tmp_path):
+    from meshpipeline.cad.alpha_wrap import watched as WA
+    new = _exe(tmp_path, "aw3", ['echo "hexera-alphawrap 3 (CGAL 5.6.3, progress lines)"'])
+    old = _exe(tmp_path, "aw2", ['echo "hexera-alphawrap 2 (CGAL 5.6.3)"'])
+    assert WA.wrap_kind(new) == ("wrap_fine", WA.WRAP_COUNTER, "gates")
+    assert WA.wrap_kind(old) == ("wrap", None, None)
+    from meshpipeline.engines import progress_watch as PW
+    for kind in ("wrap_fine", "remesh", "wall"):
+        assert kind in PW.STAGE_KINDS and PW.STAGE_KINDS[kind].plain
+
+
+def test_a_child_that_keeps_printing_progress_runs_past_its_window_and_a_silent_one_is_stopped(tmp_path, monkeypatch):
+    """A program giving a new count every half second runs on past the (1 s) window to its end; one that prints
+    nothing and does nothing is stopped at the window - its whole group - and the sentence says so."""
+    from meshpipeline.cad.alpha_wrap import watched as WA
+    _short(monkeypatch, "wrap_fine", 1.5)
+    busy = _exe(tmp_path, "busy", ["for i in 1 2 3 4 5 6; do echo \"[aw] gates $i\"; sleep 0.5; done", "echo done"])
+    t0 = time.monotonic()
+    got = WA.run_child([busy], "wrap_fine", log_path=tmp_path / "b.log", counters=WA.WRAP_COUNTER,
+                       total_counter="gates", poll_s=0.2)
+    assert not got.stopped and got.returncode == 0 and time.monotonic() - t0 >= 2.5
+    stuck = _exe(tmp_path, "stuck", ["echo start", "sleep 60"])
+    t0 = time.monotonic()
+    got = WA.run_child([stuck], "wrap_fine", log_path=tmp_path / "s.log", poll_s=0.2, plain="wrap at 1 mm")
+    assert got.stopped and time.monotonic() - t0 < 20
+    facts = got.record.facts(then="so the next coarser wrap size was used")
+    assert facts["verdict"] == "stalled"
+    assert facts["words"].startswith("The wrap at 1 mm made no progress for")
+    assert WA.QUIET.get("wrap_fine", 0.0) >= 1.0
+
+
+def test_an_in_process_loop_is_judged_before_its_tick_and_is_off_when_not_watched(monkeypatch):
+    from meshpipeline.cad.alpha_wrap import watched as WA
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    from meshpipeline.engines import progress_watch as PW
+    now = [0.0]
+    loop = WA.Loop("the gate")
+    loop.w = PW.Watch("wall", clock=lambda: now[0], window_s=10.0, plain="clean-up of the wall")
+    now[0] = 5.0
+    assert not loop.tick()            # a round of 5 s: moving
+    now[0] = 30.0
+    assert loop.tick()                # the round since took 25 s, past the 10 s window: stuck
+    f = loop.facts(then="so the wall was judged as it was")
+    assert f["verdict"] == "stalled" and "clean-up of the wall made no progress" in f["words"]
+    monkeypatch.setattr(WR, "WATCHED", [False])
+    off = WA.Loop("the gate")
+    assert off.w is None and not off.tick() and off.facts("x") is None
+
+
+def test_the_gate_reads_no_clock_under_the_watch(monkeypatch):
+    """Given no seconds at all, the gate still makes all its counted moves (no clock ends it) and is not timed out."""
+    from meshpipeline.cad.alpha_wrap import gate as G
+    from meshpipeline.cad.alpha_wrap import mesh_ops as O
+    V, F = _box(n=6)
+    f = 0
+    a, b, c = F[f]
+    p = V[a] + 0.01 * (V[b] - V[a]) + 1e-4 * (V[c] - V[a])
+    V2 = np.vstack([V, p])
+    m = len(V)
+    nb = np.flatnonzero(np.isin(F[:, 0], [a, b]) & np.isin(F[:, 1], [a, b]) |
+                        np.isin(F[:, 1], [a, b]) & np.isin(F[:, 2], [a, b]) |
+                        np.isin(F[:, 2], [a, b]) & np.isin(F[:, 0], [a, b]))
+    g = [x for x in nb.tolist() if x != f][0]
+    d = [x for x in F[g].tolist() if x not in (a, b)][0]
+    F2 = np.vstack([np.delete(F, [f, g], axis=0), [[a, m, c], [m, b, c], [b, m, d], [m, a, d]]])
+    if O.volumes(V2, F2).sum() < 0:
+        F2 = F2[:, [0, 2, 1]]
+    W, WF, rec = G.gate(V2, F2, tol=0.05, seconds=0.0)
+    assert rec["checks"]["passes"] and rec["checks"]["slivers"] == 0
+    assert not rec["timed_out"] and "watch" not in rec
+
+
+def test_the_remesher_runs_with_its_passes_printed_and_a_stuck_one_fails_alone(tmp_path, monkeypatch):
+    from meshpipeline.cad.alpha_wrap import remesh as RM
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    _short(monkeypatch, "remesh", 1.5)
+    ok = _exe(tmp_path, "mm", ['echo "args $*"'])
+    assert RM.run_mmgs([ok, "-in", "a", "-v", "1"], tmp_path, "m.log", timeout=-5.0) == 0
+    assert "-v 5" in (tmp_path / "m.log").read_text()          # (output only: the passes printed)
+    hang = _exe(tmp_path, "hang", ["echo start", "sleep 60"])
+    with pytest.raises(RM.Stuck) as ei:
+        RM.run_mmgs([hang, "-v", "1"], tmp_path, "h.log", timeout=1e9)
+    assert ei.value.watch["verdict"] == "stalled" and "re-meshing of the wall" in str(ei.value)
+    monkeypatch.setattr(WR, "WATCHED", [False])
+    with pytest.raises(RM.ClockStop):
+        RM.run_mmgs([hang, "-v", "1"], tmp_path, "h2.log", timeout=0.5)
+
+
+def test_every_watch_stop_of_the_wall_is_said_once_in_order():
+    from meshpipeline.cad.alpha_wrap import stage as ST
+    s1 = "The wrap at 1 mm made no progress for 31 minutes, so the next coarser wrap size was used."
+    s2 = "The clean-up of the wall made no progress for 6 minutes, so the wall was judged as it was."
+    rec = {"watch_words": [s1], "wrap": {"steps": [{"watch": {"verdict": "stalled", "words": s1}}]},
+           "gate": {"watch": {"verdict": "stalled", "words": s2}}, "remesh": {"second_pass_failed": {}},
+           "watch_stops": [{"verdict": "crawling", "words": s2}]}
+    ST._said_watch(rec)
+    assert rec["watch_words"] == [s1, s2]
+    healthy = {"gate": {"rounds": []}}
+    ST._said_watch(healthy)
+    assert "watch_words" not in healthy
+
+
+def test_the_retry_one_size_coarser_is_decided_by_the_plan_not_the_clock(tmp_path, monkeypatch):
+    """WATCH-1: with the run's own end already passed on the clock, the retry still runs when the plan holds it (the
+    old safety stop is the legacy path only)."""
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    from meshpipeline.engines.bodyfit import wrapped_run as WRP
+    calls: list = []
+
+    def fake_once(ws, spec, record, **kw):
+        calls.append(dict(spec.get("wrap") or {}))
+        record["wrap"] = {"alpha_mm": 2.0, "wall_triangles": 100_000, "refused": "no sound round"}
+        return None
+    monkeypatch.setattr(WRP, "_run_once", fake_once)
+    args = {"stage": None, "route": None, "keep": None, "restore": None, "prepare": None, "bashrc": "",
+            "share_by": 0.0, "threads": 1, "log_lines": [], "budget_s": 6 * 3600.0}
+    record: dict = {}
+    WRP.run(tmp_path, {"wrap": {}}, record, deadline=time.monotonic() - 60.0, **args)
+    assert len(calls) == 2 and calls[1]["alpha_min_mm"] == pytest.approx(WRP.RETRY_ALPHA_FACTOR * 2.0)
+    monkeypatch.setattr(WR, "WATCHED", [False])
+    calls.clear()
+    record = {}
+    WRP.run(tmp_path, {"wrap": {}}, record, deadline=time.monotonic() - 60.0, **args)
+    assert len(calls) == 1 and record["wrap"]["retry_coarser"]["safety_stop"]

@@ -12,7 +12,11 @@
 // input's units) instead of from outside the input's box (CGAL's seed_points, "wrapping from a cavity"): the result is
 // the closed boundary of the space the seeds reach, `offset` inside the input's walls, oriented to bound that space.
 // CGAL does not use a seed nearer the input than `offset` or outside its box.
-// Prints one JSON line {"input_faces", "seeds", "faces", "vertices", "seconds"}. Exit 0 = a wrap was written,
+// PROGRESS (version 3, docs/RULES.md WATCH-1): while it works it prints "[aw] ..." lines - after reading, at each phase
+// of the wrap, every TICK_GATES gates it treats ("[aw] gates <n> steiner <m>": counts, never the clock) and when it
+// writes - so the progress watch that runs it (cad/alpha_wrap/watched.py) can tell a slow wrap from a stuck one. The
+// lines change nothing in the wrap.
+// Prints one JSON line {"input_faces", "seeds", "faces", "vertices", "seconds"} last. Exit 0 = a wrap was written,
 // 1 = the input could not be read or has no triangle, 2 = usage, 3 = the wrap came out empty or was not written.
 // Single-threaded and deterministic: the same input and numbers give the same surface.
 #include <CGAL/Exact_predicates_inexact_constructions_kernel.h>
@@ -35,9 +39,30 @@ using K = CGAL::Exact_predicates_inexact_constructions_kernel;
 using Point_3 = K::Point_3;
 using Mesh = CGAL::Surface_mesh<Point_3>;
 
+// a progress line every this many gates treated (a gate is one facet of the flood's queue)
+static const unsigned long long TICK_GATES = 1ull << 17;
+
+// The wrap's own visitor with the progress lines; every hook it does not name stays CGAL's default (does nothing).
+struct Progress : public CGAL::Alpha_wraps_3::internal::Wrapping_default_visitor {
+  unsigned long long gates = 0;
+  unsigned long long steiner = 0;
+  template <typename... A> void on_alpha_wrapping_begin(const A&...) { std::cout << "[aw] wrap begins" << std::endl; }
+  template <typename... A> void on_flood_fill_begin(const A&...) { std::cout << "[aw] flood begins" << std::endl; }
+  template <typename... A> void before_facet_treatment(const A&...) {
+    if (++gates % TICK_GATES == 0)
+      std::cout << "[aw] gates " << gates << " steiner " << steiner << std::endl;
+  }
+  template <typename... A> void after_Steiner_point_insertion(const A&...) { ++steiner; }
+  template <typename... A> void on_flood_fill_end(const A&...) {
+    std::cout << "[aw] flood ends: gates " << gates << " steiner " << steiner << std::endl;
+  }
+  template <typename... A> void on_alpha_wrapping_end(const A&...) { std::cout << "[aw] wrap ends" << std::endl; }
+};
+
 int main(int argc, char** argv) {
   if (argc == 2 && std::strcmp(argv[1], "--version") == 0) {
-    std::cout << "hexera-alphawrap 2 (CGAL " << CGAL_VERSION_STR << ", Alpha_wrap_3, GPL-3.0-or-later)" << std::endl;
+    std::cout << "hexera-alphawrap 3 (CGAL " << CGAL_VERSION_STR << ", Alpha_wrap_3, GPL-3.0-or-later, progress lines)"
+              << std::endl;
     return 0;
   }
   std::vector<Point_3> seeds;
@@ -74,14 +99,18 @@ int main(int argc, char** argv) {
     std::cerr << "read failed: " << argv[1] << "\n";
     return 1;
   }
+  std::cout << "[aw] read " << faces.size() << " faces" << std::endl;
   CGAL::Real_timer timer;
   timer.start();
   Mesh wrap;
+  Progress progress;
   if (seeded)
-    CGAL::alpha_wrap_3(points, faces, alpha, offset, wrap, CGAL::parameters::seed_points(std::cref(seeds)));
+    CGAL::alpha_wrap_3(points, faces, alpha, offset, wrap,
+                       CGAL::parameters::seed_points(std::cref(seeds)).visitor(std::ref(progress)));
   else
-    CGAL::alpha_wrap_3(points, faces, alpha, offset, wrap);
+    CGAL::alpha_wrap_3(points, faces, alpha, offset, wrap, CGAL::parameters::visitor(std::ref(progress)));
   timer.stop();
+  std::cout << "[aw] writing " << num_faces(wrap) << " faces" << std::endl;
   if (num_faces(wrap) == 0) {
     std::cerr << (seeded ? "the wrap is empty (no seed point could be used, or it reached nothing)\n"
                          : "the wrap is empty\n");

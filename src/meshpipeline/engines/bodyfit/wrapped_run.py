@@ -230,6 +230,26 @@ def layers_for_time(wall_triangles: int, layers: int, minutes_left: float) -> di
             "minutes_left": round(left, 1), "predicted_min": round(need, 1), "go": bool(go)}
 
 
+def layers_for_by_plan(wall_triangles: int, layers: int, planned_min: float, real_min: float) -> dict:
+    """WALL-tmp8 by the plan (WALL-tmp21): the layers PLANNED from the planned minutes (a count from counts - the same
+    job gives the same count on any load); only when the run really has less than that does its safety stop take the
+    next planned steps down - halves of the planned count, down to one layer - recorded "by_clock" and said. (b001_039,
+    5 Dec: 15 asked layers cut to 2 because 7.8 minutes were read off the clock.)"""
+    plan = layers_for_time(wall_triangles, layers, planned_min)
+    fit = {**plan, "planned_min": round(float(planned_min), 1), "layers_planned": int(plan["layers_used"]),
+           "by_clock": False}
+    if float(real_min) >= float(planned_min):
+        return fit
+    real = layers_for_time(wall_triangles, layers, real_min)
+    if real["go"] and int(real["layers_used"]) >= int(plan["layers_used"]) and plan["go"]:
+        return fit
+    n = int(plan["layers_used"]) if plan["go"] else int(layers)
+    while n > 1 and n > int(real["layers_used"]):
+        n = max(1, n // 2)
+    return {**fit, "layers_used": n if real["go"] else 0, "go": bool(real["go"]),
+            "minutes_left": real["minutes_left"], "by_clock": True}
+
+
 def plan_rounds(wall_triangles: int, minutes_left: float) -> int | None:
     """LAD-cfd-30: the most bare rounds (0..BARE_ROUNDS) whose predicted minutes fit `minutes_left`; None when not even
     round 0 fits - the attempt then steps aside before the layers start."""
@@ -340,8 +360,28 @@ def _spots(V: np.ndarray, T: np.ndarray, pts: np.ndarray) -> tuple[int, float]:
 #: sound) is made once more one wrap size coarser (twice the gap closed) when the run's own time still holds it - at
 #: least RETRY_MIN_MINUTES, and the predicted minutes of a wall a quarter the size
 RULE_RETRY = "WALL-tmp9"
+#: WALL-tmp21, THE STAGE IS NOT KILLED BEFORE ITS OWN LAST STEPS: past its stop the wrap stage still owes the coarsest
+#: wrap its LAST_WRAP_S, one remesh and one gate at their floors (REMESH_MIN_S, GATE_MIN_S) and its measures - its kill
+#: sits that far past the stop (STAGE_KILL_GRACE_S more), never past the run's own end. Lab b001_070 (5 Dec): killed
+#: "the wrap stage did not finish within 14 minutes" by a kill 2 minutes past the stop, with no wall delivered
+STAGE_KILL_GRACE_S = 120.0
 RETRY_MIN_MINUTES = 8.0
 RETRY_ALPHA_FACTOR = 2.0
+
+
+def stage_kill_seconds(stop_s: float, run_left_s: float) -> float:
+    """WALL-tmp21: when the wrap stage is killed - its stop plus what it still owes past it (the coarsest wrap's
+    LAST_WRAP_S, a remesh and a gate at their floors) plus STAGE_KILL_GRACE_S, never past the run's own end
+    (`run_left_s`, less STAGE_KILL_GRACE_S), never under the stop plus STAGE_KILL_GRACE_S."""
+    from meshpipeline.cad.alpha_wrap import stage as ST
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    if WR.WATCHED[0]:
+        # WATCH-1 (the owner, 5 Dec): no clock of the wrap's own ends the stage while it works - only the run's own
+        # end; a stuck stage is stopped by its output watch (runner._stage's stall guard)
+        return round(max(float(stop_s) + STAGE_KILL_GRACE_S, float(run_left_s)), 1)
+    owed = WR.LAST_WRAP_S + ST.REMESH_MIN_S + ST.GATE_MIN_S + STAGE_KILL_GRACE_S
+    floor = float(stop_s) + STAGE_KILL_GRACE_S
+    return round(max(floor, min(float(stop_s) + owed, float(run_left_s) - STAGE_KILL_GRACE_S)), 1)
 
 
 def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable, keep: Callable, restore: Callable,
@@ -370,13 +410,25 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     # deadline is only the safety stop, read once below
     plan0 = float(budget_s or 0.0) or float(spec.get("time_budget_s") or 0.0) or (deadline - time.monotonic())
     room = job_minutes(plan0) - attempt_minutes(plan0, info)[0]
-    left = (deadline - time.monotonic()) / 60.0
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    # WATCH-1 (the owner, 5 Dec): under the progress watch the retry is decided by the plan alone - the run's own end is
+    # the runner's (its job wall), never read here
+    left = float("inf") if WR.WATCHED[0] else (deadline - time.monotonic()) / 60.0
     first = {"refused": w.get("refused"), "alpha_mm": alpha, "wall_triangles": tris,
              "stage_seconds": w.get("stage_seconds")}
     if room < need or left < TIME_SAFETY_MIN:
+        # WALL-tmp21: tried or not by the PLAN (room against need: counts and the job's stated minutes); the run's own
+        # end only as the safety stop - a trip, recorded and said with the refusal
+        stopped = bool(room >= need and left < TIME_SAFETY_MIN)
         record["wrap"]["retry_coarser"] = {"rule": RULE_RETRY, "tried": False, "minutes_planned": round(room, 1),
-                                           "minutes_needed": round(need, 1),
-                                           "safety_stop": bool(room >= need and left < TIME_SAFETY_MIN)}
+                                           "minutes_needed": round(need, 1), "safety_stop": stopped}
+        if stopped:
+            record["wrap"].setdefault("clock_cuts", []).append("the retry one wrap size coarser")
+            from meshpipeline.cad.alpha_wrap.words import CLOCK_REFUSED
+            said = f"The retry one wrap size coarser was planned but not started: {CLOCK_REFUSED}."
+            record["wrap"]["retry_words"] = said
+            if record["wrap"].get("words"):
+                record["wrap"]["words"] = f"{record['wrap']['words']} {said}"
         return None
     log_lines.append(f"[bodyfit] wrapped wall not meshed ({first['refused']}); once more one wrap size coarser "
                      f"(alpha {RETRY_ALPHA_FACTOR * alpha:.4g} mm), {room:.0f} minutes planned for it")
@@ -403,20 +455,32 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
     info = dict(spec.get("wrap") or {})
     att_min, cap_min = attempt_minutes(budget, info)
     attempt_end = min(deadline, t0 + 60.0 * att_min)
-    info["seconds"] = min(WRAP_MAX_SECONDS, WRAP_TIME_SHARE * budget, max(60.0, attempt_end - time.monotonic()))
+    # WALL-tmp21: the wrap stage PLANS by a number - its share of the job's stated minutes (rounded to JOB_STEP_MIN), never
+    # the time left, so the same job gives the same plan on any load (joined tree 2, 5 Dec: 673.65 s and 677.7 s read
+    # off the clock, two first wrap sizes, two walls); what this run really has is its safety stop only
+    info["seconds"] = round(min(WRAP_MAX_SECONDS, WRAP_TIME_SHARE * 60.0 * job_minutes(budget)), 1)
+    info["stop_seconds"] = round(max(60.0, min(info["seconds"], attempt_end - time.monotonic())), 1)
     # for the check after mmgs's first pass, inside the wrap stage (early_check)
     info["attempt_min"], info["cap_min"] = round(att_min, 3), cap_min
     spec["wrap"] = info
     P.write_spec(ws, spec)
     import subprocess
     try:
-        rc, rec = stage(ws, "wrap", timeout=info["seconds"] + 120.0, threads=threads)
+        rc, rec = stage(ws, "wrap", timeout=stage_kill_seconds(info["stop_seconds"], deadline - time.monotonic()),
+                        threads=threads)
     except subprocess.TimeoutExpired as exc:
         # the memory guard, a stall or the stage's own time: the wrap is refused in those words, the ladder goes on
         memory = getattr(exc, "out_of_memory", False) or getattr(exc, "used_gib", None) is not None
-        rc, rec = -1, {"why": ("the wrap stage ran out of memory" if memory else
-                               f"the wrap stage did not finish within {float(exc.timeout or 0) / 60:.0f} minutes"),
-                       "by_clock": not memory}
+        stalled = bool(getattr(exc, "stalled", False))
+        if memory:
+            why_s = "the wrap stage ran out of memory"
+        elif stalled:
+            # WATCH-1: stopped because it made no progress (no output, no work), never for its time - said as that
+            quiet = max(1, round(float(getattr(exc, "silence_s", 0.0) or 0.0) / 60.0))
+            why_s = f"the wrap stage made no progress for {quiet} minute{'' if quiet == 1 else 's'}"
+        else:
+            why_s = f"the wrap stage did not finish within {float(exc.timeout or 0) / 60:.0f} minutes"
+        rc, rec = -1, {"why": why_s, "by_clock": not memory and not stalled}
     w = dict(rec.get("wrap") or {})
     record["wrap"] = {**w, "rule": RULE, "stage_seconds": rec.get("seconds")}
     if rc != 0:
@@ -472,10 +536,11 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
         # minutes; the run's own end is the safety stop: when less is really left, fewer layers (one step coarser,
         # recorded as "by_clock"), never a refusal while round 0 with one layer fits
         planned = (float(cap_min) if cap_min is not None else job_minutes(budget)) - wrap_stage_minutes(tris)
-        real = (limit_end - time.monotonic()) / 60.0
-        fit = layers_for_time(tris, int(spec.get("layers") or 0), min(planned, real))
-        fit["planned_min"] = round(planned, 1)
-        fit["by_clock"] = bool(real < planned)
+        from meshpipeline.cad.alpha_wrap import wrap as WR
+        # WATCH-1 (the owner, 5 Dec): under the progress watch the layers are the PLANNED count only - no halving for
+        # the minutes read off the clock (the same job, the same layers, on any load)
+        real = planned if WR.WATCHED[0] else (limit_end - time.monotonic()) / 60.0
+        fit = layers_for_by_plan(tris, int(spec.get("layers") or 0), planned, real)
         record["wrap"]["clock"]["over_share"] = fit
         if fit["go"]:
             rounds_allowed = 0
@@ -692,6 +757,10 @@ def delivered(record: dict) -> dict:
             words += (f", with {int(osh['layers_used'])} wall layers instead of the {int(osh['layers_asked'])} "
                       "planned")
         words += "."
+        if osh.get("by_clock") and osh.get("layers_planned") is not None                 and int(osh.get("layers_used") or 0) < int(osh["layers_planned"]):
+            # WALL-tmp21: the safety stop took the next planned step down - said
+            words += (f" This run was slower than planned, so it built {int(osh['layers_used'])} layers instead of "
+                      f"the {int(osh['layers_planned'])} its plan fitted.")
     over = w.get("over_ceiling") if isinstance(w.get("over_ceiling"), dict) else None
     if over and over.get("kept_cells"):
         words += (f" A later round's mesh came out at {int(over['cells']):,} cells, past the {int(over['ceiling']):,} "

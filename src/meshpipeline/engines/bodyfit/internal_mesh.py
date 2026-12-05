@@ -423,6 +423,32 @@ def drop_small_pieces(V: np.ndarray, F: np.ndarray, L: np.ndarray) -> tuple | No
             {"rule": RULE_SMALL_PIECES, "pieces": n, "share_pct": round(share, 6), "words": words})
 
 
+def _graft_spots(rec: dict, W, WF, WL, W2, WF2, ck: dict, V, F, L, *, tol: float):
+    """WALL-tmp19 on a wrapped fluid wall: the gated wall (W2, WF2; checks `ck`) with the staged wall's triangles (V, F,
+    patches L) stitched in round each spot it crosses itself or shares an edge three ways; patches carried. Returns
+    (W2, WF2, ck, (points, triangles, patches) the result's patches are read from), unchanged when it is not clean."""
+    from scipy.spatial import cKDTree
+
+    from meshpipeline.cad.alpha_wrap import gate as G
+    from meshpipeline.cad.alpha_wrap import graft as GR
+    from meshpipeline.cad.alpha_wrap.mesh_ops import float32_round
+    _d, j = cKDTree(W[WF].mean(axis=1)).query(W2[WF2].mean(axis=1))
+    Wg, WFg, gr = GR.graft(W2, WF2, V, F, labels=np.asarray(WL)[j], plabels=L, seconds=300.0)
+    Lg = gr.pop("labels", None)
+    if gr.get("passes") and gr.get("places") and Lg is not None:
+        Wh, WFh, _g = G.gate(Wg, WFg, tol=tol, target=None, seconds=300.0)
+        Wh = float32_round(Wh)
+        ckh = G.checks(Wh, WFh)
+        gr["passes"] = bool(ckh["passes"])
+        if gr["passes"]:
+            gr["words"] = GR.words(gr, edges=False)
+            rec["graft"] = gr
+            rec["gate"]["checks"] = ckh
+            return Wh, WFh, ckh, (Wg, WFg, Lg)
+    rec["graft"] = {k: gr.get(k) for k in ("rule", "crossing_before", "places", "passes", "tries", "seconds")}
+    return W2, WF2, ck, (W, WF, WL)
+
+
 def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
     """The named surface (SURFACE_MSH, mm) of a fluid wall the inside wrap built (no CAD fluid solid): the staged
     patches read back, remeshed to the plan's size law with each patch its own reference (cad/alpha_wrap/remesh), the
@@ -489,11 +515,18 @@ def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
     W2 = float32_round(W2)
     ck = G.checks(W2, WF2)
     rec["gate"] = {"checks": ck, "seconds": grec.get("seconds")}
-    if len(WF2) == len(WF) and np.array_equal(WF2, WF):
-        L2 = WL
+    ref = (W, WF, WL)
+    if (not ck["passes"] and not ck["open_edges"] and not ck.get("inward_pieces") and not ck.get("nested_pieces")
+            and (int(ck.get("crossing_triangles") or 0) or int(ck.get("shared_edges") or 0))):
+        # WALL-tmp19: the spots the gate could not clean take the staged wall's own triangles there (cut out round
+        # each, stitched in), every other triangle as re-meshed - never the whole wall refused for a few spots
+        W2, WF2, ck, ref = _graft_spots(rec, W, WF, WL, W2, WF2, ck, V, F, L, tol=0.5 * float(
+            (rr.get("hausdorff_mm") or [hmax / 20.0])[0]))
+    if len(WF2) == len(ref[1]) and np.array_equal(WF2, ref[1]):
+        L2 = ref[2]
     else:
-        _d, j = cKDTree(W[WF].mean(axis=1)).query(W2[WF2].mean(axis=1))
-        L2 = np.asarray(WL)[j]
+        _d, j = cKDTree(ref[0][ref[1]].mean(axis=1)).query(W2[WF2].mean(axis=1))
+        L2 = np.asarray(ref[2])[j]
     if not ck["passes"] and ck["pieces"] > 1:
         # INT-tmp17: small closed pieces with no opening on them (a speck the remesh cut off, a pocket) are dropped
         # and told; the gate holds the rest as before
