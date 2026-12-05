@@ -196,7 +196,8 @@ def _layers(v: Any, prefix: str) -> dict:
     f = v.faithful
     fields: dict[str, Any] = {f"{prefix}_valid": bool(v.valid.ok), f"{prefix}_faithful_ok": faithful_ok,
                               f"{prefix}_panel_passes": sum(1 for r in v.panel if r.status == "pass"),
-                              f"{prefix}_clean": bool(v.clean)}
+                              f"{prefix}_clean": bool(v.clean),
+                              f"{prefix}_panel": _per_member(v.panel)}
     if prefix == "out":
         # layer 3 gates nothing since the owner's 2026-11-24 decision, so the ROW carries what it measured and
         # report.py flags a clean output that moved the part (`gaming_flags`). None = not measured, never a 1.0.
@@ -209,13 +210,21 @@ def _layers(v: Any, prefix: str) -> dict:
     return fields
 
 
+def _per_member(panel: Any) -> dict[str, str]:
+    """`{member: "pass" | "<status>/<error_kind>"}`: each mesher's own verdict, so a score can be cut per mesher."""
+    return {str(r.name): str(r.status) + (f"/{r.error_kind}" if r.status != "pass" and getattr(r, "error_kind", None)
+                                          else "") for r in panel}
+
+
 def _opt_float(x: Any) -> float | None:
     return None if x is None else float(x)
 
 
 def _verdict_fields(v_in: Any, v_out: Any) -> dict:
     out = _layers(v_out, "out")
-    fields = {"in_clean": bool(v_in.clean), "in_panel_passes": _layers(v_in, "in")["in_panel_passes"],
+    layers_in = _layers(v_in, "in")
+    fields = {"in_clean": bool(v_in.clean), "in_panel_passes": layers_in["in_panel_passes"],
+              "in_panel": layers_in["in_panel"],
               "in_valid": bool(v_in.valid.ok), "in_faithful_ok": bool(v_in.faithful is not None and v_in.faithful.ok),
               "panel_size": len(v_out.panel), "out_tier": v_out.tier, **out}
     return fields

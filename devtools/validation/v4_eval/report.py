@@ -208,6 +208,10 @@ class ArmRow:
     #: lane F: the fallback search's own `infrastructure_failed` - triage only; it no longer makes the file
     #: `checker_failed` (that is the input or the final output not judged)
     fallback_infrastructure_failed: bool | None = None
+    #: each panel member's own verdict on the input and the output, `{member: "pass" | "fail/<error_kind>" | ...}`
+    #: (2026-12-05: the score can be re-cut per mesher - "meshes with gmsh_prod" - without rerunning anything)
+    in_panel: dict | None = None
+    out_panel: dict | None = None
     #: CRS v5 step 4 ("every file finishes"): the part's size as the workspace indexed it (no extra kernel pass), the
     #: size-scaled budget factor applied to the file wall, search wall and per-mesher timeout
     #: (`repair_v4.limits.budget_scale`), the file wall that factor produced, and HOW the file ended: `finished`,
