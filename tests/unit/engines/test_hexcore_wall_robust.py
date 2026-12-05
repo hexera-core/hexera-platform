@@ -224,8 +224,10 @@ def test_a_wall_far_coarser_than_its_first_pass_is_still_delivered_and_said(tmp_
     assert "much coarser than planned" in delivered_words({"remesh": rec, "reason": "not_closed"})
 
 
-def test_the_wrap_stage_hands_the_attempts_fit_to_the_remesh():
+def test_the_wrap_stage_hands_the_attempts_fit_to_the_remesh(monkeypatch):
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    # WALL-tmp34: the time fit is behind its switch (default off); switched on, exactly as before
+    monkeypatch.setattr(BM, "TIME_FIT", [True])
     assert BM._fit_triangles({}) is None
     assert BM._fit_triangles({"attempt_min": 60.0}) == WRP.fit_triangles(60.0)
     # the user asked for the detail: the wall is not held to the time

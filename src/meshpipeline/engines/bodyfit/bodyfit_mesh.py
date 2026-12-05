@@ -2168,9 +2168,12 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
                             # detail preference)
                             lift_target=bool(info.get("budget_lifted")),
                             # LAD-cfd-30: after mmgs's first pass, a wall the attempt cannot finish steps aside there
+                            # (WALL-tmp34: only with the old time fit switched on)
                             early=_early_check(info),
                             # WALL-tmp2: ...and the wall is aimed no larger than the attempt can layer and fill
-                            fit=_fit_triangles(info, spec),
+                            fit=_fit_triangles(info, spec) if TIME_FIT[0] else None,
+                            # WALL-tmp34: ...else the wall gets what its size field asks; only counts cap it
+                            cap=None if TIME_FIT[0] else wall_count_cap(spec),
                             # LAD-cfd-tmp14: a body on the ground - the wall cut at the floor, open along the contact
                             floor=floor_mm(spec),
                             # LAD-cfd-tmp15: a triangle file that is one clean closed surface is re-meshed, not wrapped
@@ -2206,7 +2209,8 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
 
 def _early_check(info: dict):
     from meshpipeline.engines.bodyfit.wrapped_run import early_check
-    return early_check(info) if info.get("attempt_min") else None
+    # WALL-tmp34: the step-aside after the first pass is a time rule - off with the time fit (only counts cap the wall)
+    return early_check(info) if TIME_FIT[0] and info.get("attempt_min") else None
 
 
 #: WALL-tmp2: a memory bound under this many wall triangles is not applied (the plan's own cells already pass the
@@ -2224,22 +2228,69 @@ def _fit_triangles(info: dict, spec: dict | None = None, room: float | None = No
     if info.get("budget_lifted"):
         return None
     fits: list[int] = []
-    if info.get("attempt_min"):
+    if TIME_FIT[0] and info.get("attempt_min"):
+        # WALL-tmp34: the old time fit, only with its switch on
         fits.append(fit_triangles(float(info["attempt_min"])))
-    layers = int((spec or {}).get("layers") or 0)
-    if spec is not None and layers > 0:
-        room = _memory_plan_room(spec) if room is None else room
-        if room is not None:
-            plan = max(float(spec.get("estimated_cells") or 0.0), 0.0)
-            if spec.get("hexcore"):
-                # WALL-tmp4: with the cube fill route P writes the band round the layers, P_BAND_PER_TRIANGLE a wall
-                # triangle - the plan's tetrahedra-everywhere count (larger as the cell ceiling rises) does not bind
-                n = int((float(room) - P_MEM_FLOOR) / (P_MEM_PER_CELL * (layers + P_BAND_PER_TRIANGLE)))
-            else:
-                n = int((float(room) - P_MEM_FLOOR - P_MEM_PER_CELL * plan) / (P_MEM_PER_CELL * layers))
-            if n >= MEM_FIT_MIN_TRIANGLES:
-                fits.append(n)
+    n = _memory_fit(spec, room)
+    if n is not None:
+        fits.append(n)
     return min(fits) if fits else None
+
+
+def _memory_fit(spec: dict | None, room: float | None = None) -> int | None:
+    """WALL-tmp2 + WALL-tmp33: the most wall triangles whose layers route P holds in the plan machine's memory
+    (`room`, _memory_plan_room(spec) when None); None when there are no layers or the bound is under
+    MEM_FIT_MIN_TRIANGLES (the plan alone fills the machine; route P says so itself)."""
+    layers = int((spec or {}).get("layers") or 0)
+    if spec is None or layers <= 0:
+        return None
+    room = _memory_plan_room(spec) if room is None else room
+    if room is None:
+        return None
+    plan = max(float(spec.get("estimated_cells") or 0.0), 0.0)
+    if spec.get("hexcore"):
+        # WALL-tmp4: with the cube fill route P writes the band round the layers, P_BAND_PER_TRIANGLE a wall
+        # triangle - the plan's tetrahedra-everywhere count (larger as the cell ceiling rises) does not bind
+        n = int((float(room) - P_MEM_FLOOR) / (P_MEM_PER_CELL * (layers + P_BAND_PER_TRIANGLE)))
+    else:
+        n = int((float(room) - P_MEM_FLOOR - P_MEM_PER_CELL * plan) / (P_MEM_PER_CELL * layers))
+    return n if n >= MEM_FIT_MIN_TRIANGLES else None
+
+
+#: WALL-tmp34 (cad/alpha_wrap/remesh.RULE_COUNT): THE OLD TIME FIT'S SWITCH, default OFF. Off: the wall gets the
+#: triangles its size field asks for, held only by counts (wall_count_cap); no time fit, no wall target, no step-aside
+#: after the first pass. On: exactly the WALL-tmp2/tmp7 time fit as before.
+TIME_FIT = [False]
+RULE_COUNT = "WALL-tmp34"
+#: the cubes' share of the ceiling taken before the wall exists: 0. The hex core's octree is built after the wall and
+#: its count is not known here (the plan's estimated_cells is tetrahedra everywhere and does not stand for it), so the
+#: whole ceiling goes to the layers and the band; the delivered mesh is still checked against the ceiling after it.
+CUBES_BEFORE_WALL = 0.0
+
+
+def wall_ceiling(spec: dict | None) -> int:
+    """WALL-tmp34: the cells the whole mesh may have - the plan's budget (the cells built without asking, or the count
+    or ceiling the user typed, which wins either way: engines/bodyfit/driver), else plan.cell_ceiling."""
+    from meshpipeline.engines.bodyfit import plan as P
+    n = int((spec or {}).get("budget") or 0)
+    return n if n > 0 else int(P.cell_ceiling(spec))
+
+
+def wall_count_cap(spec: dict | None, room: float | None = None) -> dict:
+    """WALL-tmp34, THE COUNT RULE: the most wall triangles the plan's counts allow - (a) the whole mesh's planned cells
+    within the ceiling: (ceiling - cubes) / (layers + P_BAND_PER_TRIANGLE), the layer prisms and the band of
+    tetrahedra round them measured per wall triangle; (b) route P's memory on the plan's machine (_memory_fit, never
+    the box). Numbers of the plan only: the same spec gives the same cap on any box, at any load."""
+    spec = spec or {}
+    layers = max(int(spec.get("layers") or 0), 0)
+    per = float(layers) + P_BAND_PER_TRIANGLE
+    ceiling = wall_ceiling(spec)
+    cubes = CUBES_BEFORE_WALL
+    by_cells = max(1, int((float(ceiling) - cubes) / per))
+    mem = _memory_fit(spec, room)
+    allowed, by = (mem, "memory") if mem is not None and mem < by_cells else (by_cells, "cells")
+    return {"rule": RULE_COUNT, "allowed": int(allowed), "by": by, "ceiling": int(ceiling), "cubes": cubes,
+            "layers": layers, "cells_per_triangle": per, "by_cells": by_cells, "memory": mem}
 
 
 def floor_mm(spec: dict) -> tuple[int, float, int] | None:

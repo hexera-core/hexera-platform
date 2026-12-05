@@ -75,6 +75,16 @@ RULE_AIM = "WALL-tmp7"
 #: held by the size field (a curve's cells are sized from its radius, 2 sin(pi / CURV_N) R, sagging 0.009 R)
 RULE_PANEL = "WALL-tmp18"
 WRAP_PANEL_HAUSD_SHARE = 0.2
+#: WALL-tmp34, THE WALL GETS THE TRIANGLES ITS SIZE FIELD ASKS FOR; ONLY COUNTS CAP IT. With a count cap (`cap`, from
+#: engines/bodyfit/bodyfit_mesh.wall_count_cap: the plan's cells against the cells built without asking, and the plan
+#: machine's memory) the field is not held to TRI_BUDGET or WALL_TARGET (both arbitrary counts) and nothing reads a
+#: clock to size it. When the field asks more than the cap allows, the refinement is coarsened first - every size under
+#: the main cell scaled by sqrt(asked / allowed), the main cell kept - and the main cell only when that is not enough;
+#: recorded as record["count_cap"] and said (words.count_cap_words). The lab vehicle's field asked 700,589 triangles
+#: and the 18-minute time fit made 238,756 (edges 1.8-4.6 times coarser than asked across the lab walls).
+RULE_COUNT = "WALL-tmp34"
+#: the field's own budget on the count path: no budget (the count cap is applied after it, the WALL-tmp34 way)
+FIELD_UNCAPPED = 10 ** 12
 
 
 class StepAside(RuntimeError):
@@ -366,11 +376,11 @@ def smooth_crossings(V: np.ndarray, F: np.ndarray) -> tuple[np.ndarray, dict]:
                "crossing_left": rounds[-1] if rounds else 0}
 
 
-def too_big_words(n: int, rec: dict, *, after: bool) -> str:
+def too_big_words(n: int, rec: dict, *, after: bool, cap: int = TRI_HARD_CAP) -> str:
     thin = rec.get("thin_p1_mm")
     share = 100.0 * float(rec.get("thin_area_share") or 0.0)
     what = "came out at" if after else "would need about"
-    return (f"the wrapped wall {what} {n / 1e6:.1f} million triangles, more than the {TRI_HARD_CAP / 1e6:.0f} million "
+    return (f"the wrapped wall {what} {n / 1e6:.1f} million triangles, more than the {cap / 1e6:.0f} million "
             f"this mesher takes, because {share:.0f}% of the wrapped surface is thin"
             + (f" (its thinnest parts are about {thin:.3g} mm across)" if thin else "")
             + ". A coarser wall size, or a CAD file of the closed solid, would let it through")
@@ -480,12 +490,59 @@ def size_record(V: np.ndarray, F: np.ndarray, sv: np.ndarray, why: np.ndarray | 
     return out
 
 
+def estimator(V: np.ndarray, F: np.ndarray) -> Callable[[np.ndarray], float]:
+    """The triangles a size per point (mm) makes on the skin (V, F): the same estimate as size_field's."""
+    from meshpipeline.cad.alpha_wrap.mesh_ops import areas
+    vA = np.zeros(len(V))
+    np.add.at(vA, np.asarray(F, np.int64).ravel(), np.repeat(areas(np.asarray(V, float), np.asarray(F, np.int64)) / 3.0, 3))
+
+    def est(s_: np.ndarray) -> float:
+        return float((vA / (TRI_AREA * np.asarray(s_, float) ** 2)).sum())
+    return est
+
+
+def hard_cap(allowed: int | None) -> int:
+    """WALL-tmp34: the wall size past which the re-mesh refuses - TRI_HARD_CAP, raised with a count cap so it never
+    refuses a wall the cap allows (mmgs's measured overshoot, SECOND_PASS_FACTOR, priced in)."""
+    return max(TRI_HARD_CAP, int(np.ceil(SECOND_PASS_FACTOR * float(allowed or 0))))
+
+
+def count_coarsen(sv: np.ndarray, hm: float, est: Callable[[np.ndarray], float],
+                  aim: float) -> tuple[np.ndarray, float, float, float]:
+    """WALL-tmp34: (sizes, main cell, refinement scale, main cell scale) so the estimate is no more than `aim`. The
+    refinement first, the main cell `hm` kept: every size under hm scaled by s and held at hm (sv2 = min(sv s, hm)),
+    s from sqrt(asked / aim) up - that root alone is never enough while any size sits at hm (those do not shrink), so
+    s grows (bisection) to the least that fits. Only when even a wall all at hm is over `aim`: the refinement by
+    sqrt(asked / aim), then every size and hm by the root of what is left. A function of sizes only (repeatable)."""
+    sv = np.asarray(sv, float)
+    hm = float(hm)
+    asked = est(sv)
+    if aim <= 0 or asked <= aim:
+        return sv, hm, 1.0, 1.0
+    s0 = float(np.sqrt(asked / aim))
+
+    def at(s: float) -> np.ndarray:
+        return np.where(sv < hm, np.minimum(sv * s, hm), sv)
+    if est(np.full_like(sv, hm)) <= aim:
+        lo, hi = s0, max(s0, hm / max(float(sv.min()), 1e-300))
+        if est(at(lo)) > aim:
+            for _ in range(48):
+                mid = float(np.sqrt(lo * hi))
+                lo, hi = (lo, mid) if est(at(mid)) <= aim else (mid, hi)
+            lo = hi
+        return at(lo), hm, lo, 1.0
+    sv1 = at(s0)
+    g = float(np.sqrt(est(sv1) / aim))
+    return sv1 * g, hm * g, s0, g
+
+
 def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: float, thin_floor: float,
            timeout: float, budget: int = TRI_BUDGET, exe: str | None = None,
            early: Callable[[int, int], str] | None = None,
            target: int | None = None, patch: np.ndarray | None = None,
            sizes: np.ndarray | None = None, ridge_deg: float | None = None,
-           fit: int | None = None, panel_hausd_share: float | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
+           fit: int | None = None, panel_hausd_share: float | None = None,
+           cap: dict | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
     """THE SIZED REMESH: (V, F, record) of the wall, outward, crossings smoothed. Raises WallTooBig (with words) over
     TRI_HARD_CAP triangles before or after mmgs, RuntimeError when mmgs fails. Over `target` triangles (the stage passes
     WALL_TARGET; None when the user asked for the detail) the wall is remeshed once more, coarser
@@ -498,7 +555,9 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
     smaller (record["budget_limited"]["time_fit"], "far_coarser" past FIT_MAX_SCALE times the first pass's size); only
     `early`'s own words raise StepAside. `panel_hausd_share` (WALL-tmp18, a wrapped skin): the panel group's
     Hausdorff bound as that share of hmax, when looser than HAUSD_WALL_SHARE; record["size_aim"] says the size aimed
-    at against the size made, by what set it."""
+    at against the size made, by what set it. `cap` (WALL-tmp34, the count path: pass no `target` and no `fit`): the
+    most wall triangles the plan's counts allow (cap["allowed"]); the field is coarsened to it only when it asks more,
+    refinement first (count_coarsen), and record["count_cap"] says so; nothing on this path reads the clock to size."""
     from meshpipeline.cad.alpha_wrap.mesh_ops import keep_main_outward, open_and_shared, quality
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
@@ -520,7 +579,27 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
     hm = float(hmax)
     f0 = 1.0
     est = int(rec.get("estimate_after_budget") or 0)
-    if target and planned and int(target) < int(planned) and est > int(target):
+    hard = TRI_HARD_CAP
+    allowed = int((cap or {}).get("allowed") or 0) or None
+    count_est = None
+    if allowed is not None:
+        # WALL-tmp34: the field as asked (measured or given), against the counts' cap - no time target on this path
+        count_est = estimator(V, F)
+        asked = count_est(sv)
+        hard = hard_cap(allowed)
+        sv, hm, s_ref, g_main = count_coarsen(sv, hm, count_est, float(allowed))
+        if g_main > 1.0:
+            bounds = [bounds[0] * g_main, *bounds[1:]]
+        f0 = g_main
+        per = float(cap.get("cells_per_triangle") or 0.0)
+        cubes = float(cap.get("cubes") or 0.0)
+        rec["count_cap"] = {"rule": RULE_COUNT, "by": cap.get("by"), "asked": int(round(asked)), "allowed": allowed,
+                            "scale": round(s_ref, 4), "main_cell_scale": round(g_main, 4),
+                            "bound": bool(asked > allowed), "ceiling": cap.get("ceiling"),
+                            "cells_per_triangle": per, "cubes": cubes,
+                            "asked_cells": int(round(asked * per + cubes)) if per else None, "hard_cap": hard}
+        est = int(round(count_est(sv)))
+    elif target and planned and int(target) < int(planned) and est > int(target):
         # WALL-tmp7: the time is what limits the wall - the first pass is aimed at the fitted target (every size and the
         # wall's own Hausdorff bound scaled by sqrt(estimate / target)), not made at full size and then thrown away
         f0 = float(np.sqrt(est / float(target)))
@@ -528,8 +607,9 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
         bounds = [bounds[0] * f0, *bounds[1:]]
         hm *= f0
         rec["first_pass_aimed"] = {"rule": RULE_AIM, "estimate": est, "target": int(target), "scale": round(f0, 4)}
-    if est / (f0 * f0) > TRI_HARD_CAP:
-        raise WallTooBig(too_big_words(est, rec, after=False), rec)
+    pre = est if count_est is not None else est / (f0 * f0)
+    if pre > hard:
+        raise WallTooBig(too_big_words(est, rec, after=False, cap=hard), rec)
     rec["hausdorff_mm"] = [round(b, 6) for b in bounds]
     rec["hausdorff_faces_by_group"] = {str(k): int(v) for k, v in zip(*np.unique(ref, return_counts=True), strict=True)}
     exe = exe or mmgs_binary()
@@ -555,6 +635,27 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
         rec["first_pass_aimed"].update(triangles=int(len(G)), far_coarser=bool(f0 > FIT_MAX_SCALE),
                                        wall_cell_p50_mm=round(float(np.median(np.linalg.norm(
                                            W[G[:, 1]] - W[G[:, 0]], axis=1))), 4) if len(G) else 0.0)
+    if count_est is not None and len(G) > int(allowed):
+        # WALL-tmp34: mmgs made more than the counts allow - once more, aimed under the cap by this wall's own overshoot
+        # (made / estimated), refinement first as above; no time check, no step-aside (only counts cap the wall)
+        first_n = int(len(G))
+        over = first_n / max(count_est(sv), 1.0)
+        sv2, hm2, s2, g2 = count_coarsen(sv, hm, count_est, float(allowed) / over)
+        from meshpipeline.cad.alpha_wrap import watched as WA
+        # the pass is always run: its own backstop is the re-mesh's stated time, never the time left (no clock read)
+        pass_s = float("inf") if WA.on() else float(timeout)
+        cc2: dict = {"first_triangles": first_n, "scale": round(s2, 4), "main_cell_scale": round(g2, 4)}
+        try:
+            W, G, gref = run(sv2, [bounds[0] * g2, *bounds[1:]], hm2, pass_s)
+            sv_used, scale_used = sv2, f0 * g2
+        except RuntimeError as exc:
+            # WALL-tmp6: the first pass's sound wall is kept (more triangles than the cap), recorded and said
+            cc2["failed"] = str(exc)
+            if isinstance(exc, Stuck):
+                cc2["watch"] = exc.watch
+        cc2["triangles"] = int(len(G))
+        rec["count_cap"]["second_pass"] = cc2
+        rec["mmgs_seconds"] = round(time.monotonic() - t0, 1)
     if target and len(G) > int(target):
         # WRAP-4: THE WALL BUDGET IS A REAL TARGET - mmgs overshoots its estimate (the Camaro: 800 k asked, 2.2 M made,
         # and every layer round on that wall took half an hour): once more with every size (and the wall's own
@@ -600,8 +701,8 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
                                                  "target_planned": int(planned),
                                                  "far_coarser": bool(f0 * f > FIT_MAX_SCALE)}
         rec["mmgs_seconds"] = round(time.monotonic() - t0, 1)
-    if len(G) > TRI_HARD_CAP:
-        raise WallTooBig(too_big_words(len(G), rec, after=True), {**rec, "triangles": int(len(G))})
+    if len(G) > hard:
+        raise WallTooBig(too_big_words(len(G), rec, after=True, cap=hard), {**rec, "triangles": int(len(G))})
     centres = W[G].mean(axis=1) if patch is not None else None
     W, G, kept = keep_main_outward(W, G)
     rec["pieces"] = kept
@@ -621,9 +722,16 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
     op, sh = open_and_shared(G)
     rec.update(triangles=int(len(G)), open_edges=op, shared_edges=sh, q_min=round(float(q.min()), 6),
                q_under_0p1=int((q < 0.1).sum()), seconds=round(time.monotonic() - t0, 1))
+    if "count_cap" in rec:
+        rec["count_cap"]["triangles"] = int(len(G))
+        if rec["count_cap"]["bound"]:
+            # WALL-tmp34: said with the delivered mesh (words.delivered_words)
+            from meshpipeline.cad.alpha_wrap.words import count_cap_words
+            rec["count_cap"]["words"] = count_cap_words(rec["count_cap"])
     return W, G, rec
 
 
-__all__ = ["PATCH_REF", "RULE", "TRI_BUDGET", "TRI_HARD_CAP", "WALL_TARGET", "WallTooBig", "grade_sizes",
+__all__ = ["FIELD_UNCAPPED", "PATCH_REF", "RULE", "RULE_COUNT", "TRI_BUDGET", "TRI_HARD_CAP", "WALL_TARGET",
+           "WallTooBig", "count_coarsen", "estimator", "grade_sizes", "hard_cap",
            "hausdorff_groups", "mmgs_binary", "remesh",
            "size_field", "smooth_crossings", "too_big_words"]
