@@ -198,7 +198,7 @@ class Watch:
         for i, block in enumerate(blocks):
             ...work...
             w.tick(i + 1)
-            if w.check():
+            if w.stuck():
                 raise StepStuck(w.record())
 
     tick(done) is a token only when `done` is past the most seen so far; a tick that repeats a count is not.
@@ -251,7 +251,7 @@ class Watch:
     def quiet_s(self, now: float | None = None) -> float:
         return max(0.0, (self._clock() if now is None else now) - self.last_token_at)
 
-    def check(self, *, idle: bool = False) -> Verdict | None:
+    def stuck(self, *, idle: bool = False) -> Verdict | None:
         """None while the step makes progress; Verdict.stalled / .crawling / .user_limit once it does not.
         `idle` = the caller saw no CPU in the step's process tree since its last token (ChildWatch passes it)."""
         if self._verdict is not Verdict.ok:
@@ -444,7 +444,7 @@ class ChildWatch:
                 self.watch.token(f"file {os.path.basename(name)} {size} bytes")
         self._sizes = sizes
         idle = self._idle_s() >= min(IDLE_WINDOW_S, self.watch.window_s)
-        return self.watch.check(idle=idle)
+        return self.watch.stuck(idle=idle)
 
     def _line(self, line: str) -> None:
         text = line.strip()
