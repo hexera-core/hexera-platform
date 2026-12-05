@@ -3146,3 +3146,24 @@ Kept, with reasons:
 - The staging proof squeezed to its 1 s floor when the rebuild and write overran the clock: it ends `not_proved`
   (our clock, said as that) and the part is meshed as uploaded - the honest outcome; declining a second sooner
   changes nothing the customer sees.
+
+Live, d515c3515 (passes 90-92: units across every pair, the held-back tick, no machine claim, closed archives): own
+load simplified - 24 fillets, "less than 0.001%", the check 84.5 s, the staging proof 2.1 s, the mesh built from the
+simplified part (no gaps); marks: stale 409, ok 200, back with their map, gone 409; unticked: succeeded, no section;
+ticked: 24 fillets, 0.003%, the check 23.3 s.
+
+## 2026-12-06 - a ninety-fourth review: nothing to fix, four kept
+
+Kept, with reasons:
+- (raised as important, against the ninety-third) a proof whose earlier rung ran out of its share and whose last
+  rung failed for the part's own reason is now `not_proved`, not refused: a ladder any rung of which its clock cut
+  short never finished asking whether the part stages (`full` given its real time might have staged it - it is not
+  the same kernel path as `occ`), so "could not be proved in time" is true and "could not be used" would claim what
+  was not shown. Either way the part is meshed as uploaded.
+- A stored payload carrying `simplify` is refused by a fleet rolled back past this branch (disputes, changes and
+  relaunches copy it): so is every payload key a branch adds - a rollback past a contract addition is the platform's
+  general rule, and the deploy guard (the owner's item) covers fresh approvals.
+- A confirmation refused for its marks after the shell check was started: `start_if_asked` starts it once per session
+  (a second confirmation starts nothing) and `shell_elements.start` only reads; the marks are checked after the shell
+  is settled on purpose - a part meshed as a shell drops the simplification, and its stale marks must not refuse it.
+- The branch's size (the split, above).
