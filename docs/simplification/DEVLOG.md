@@ -3604,3 +3604,8 @@ Kept, with reasons:
   "Past 11 min - still running" - a note, never a stop; serving the clocks to the console is not worth a field.
 - A resumed run hands back the upload as its repaired CAD: the owner's item.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a hundred-and-twenty-second review: nothing new
+
+Kept: a resumed run hands back the upload as its repaired CAD (the owner's item), the simplify lane's 11-minute soft
+limit (the hundred-and-twenty-first), the branch's size (the split, above).
