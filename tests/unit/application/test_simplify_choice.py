@@ -392,7 +392,7 @@ def test_the_check_shows_marks_again_only_on_the_map_they_were_made_on(monkeypat
 def test_the_map_s_token_is_read_from_the_facts_already_read(monkeypatch):
     # GET /check is polled: the token comes from the record it read, and the map's load is cached per token
     from meshpipeline.application import face_pick
-    monkeypatch.setattr(face_pick, "_load", lambda sid, token: object() if token == "t1" else None)
+    monkeypatch.setattr(face_pick, "_load", lambda sid, token, kept=None: object() if token == "t1" else None)
     assert face_pick.token_of(SID, {face_pick.FACT_KEY: {"token": "t1"}}) == "t1"
     assert face_pick.token_of(SID, {face_pick.FACT_KEY: {"token": "t2"}}) == ""      # its map does not load
     assert face_pick.token_of(SID, {}) == "" and face_pick.token_of(SID, None) == ""

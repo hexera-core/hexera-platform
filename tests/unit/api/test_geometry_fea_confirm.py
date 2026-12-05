@@ -485,7 +485,7 @@ async def test_confirmed_marks_come_back_on_the_map_they_were_made_on(stage, mon
     scout = json.loads(store.objects[key])
     scout["facts"][face_pick.FACT_KEY] = {"token": "t1", "faces": 6, "triangles": 12}
     store.objects[key] = json.dumps(scout).encode()
-    monkeypatch.setattr(face_pick, "_load", lambda sid, token: object() if token == "t1" else None)
+    monkeypatch.setattr(face_pick, "_load", lambda sid, token, kept=None: object() if token == "t1" else None)
     marks = {"held": [{"id": "Face_2", "label": "Face 2"}], "loaded": [{"id": "Face_7", "label": "Face 7"}],
              "diag_m": 0.2, "map": "t1"}
     store.objects[f"sessions/{SID}/geometry_check/confirmed.json"] = json.dumps(
@@ -497,7 +497,7 @@ async def test_confirmed_marks_come_back_on_the_map_they_were_made_on(stage, mon
     # a check run again keeps another map: the marks are not shown on it, and the form says so
     scout["facts"][face_pick.FACT_KEY] = {"token": "t2", "faces": 6, "triangles": 12}
     store.objects[key] = json.dumps(scout).encode()
-    monkeypatch.setattr(face_pick, "_load", lambda sid, token: object())
+    monkeypatch.setattr(face_pick, "_load", lambda sid, token, kept=None: object())
     again = (await route.get_check(SID, "alice", "org-1"))["proposal"]
     assert again["simplify_marks"] == {"held": [], "loaded": []} and again["simplify_marks_lost"] is True
 

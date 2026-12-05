@@ -3558,6 +3558,11 @@ map, gone 409; unticked: succeeded, no section; ticked: 24 fillets, 0.003%, both
 
 No rescreen: what is removed is not changed.
 
+Live, e0a6163b0 (passes 117-118): own load simplified - 24 fillets, "less than 0.001%", the check 89.5 s, the staging
+proof 2.2 s; MID-RUN the run line read "Simplifying your part…" with no "Past 1 min" note; both progress lines on the
+page; marks: stale 409, ok 200, back with their map, gone 409; unticked: succeeded, no section; ticked: 24 fillets,
+0.003%, both lines.
+
 ## 2026-12-06 - a hundred-and-nineteenth review: the long lane's limit is its own; a torn record is not waited on
 
 | # | defect | fix |
@@ -3571,3 +3576,13 @@ Kept, with reasons:
 - A resumed run hands back the upload as its repaired CAD: the owner's item.
 - The screen margin: the owner's item.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a hundred-and-twentieth review: a map with no seal read only while it agrees with its record
+
+| # | defect | fix |
+|---|---|---|
+| 1 | a face map with no seal was read under any token: during a rollout a re-check on an older image (which writes no seal) could replace the map while the record still named the one before - marks made on that one were then checked against faces numbered anew, and the wrong face protected or loaded | an unsealed map is read only while its face and triangle counts agree with those its record kept; otherwise it is no map (marks are made again). Main's own maps carry no seal, so refusing every unsealed one would take face picks from every session open at a deploy - the counts keep those and catch another check's map. Test: the same map unsealed still loads; one whose counts differ is no map and has no token (fails on the old code) |
+
+No rescreen: what is removed is not changed.
+
+Kept: the screen margin (the owner's item).

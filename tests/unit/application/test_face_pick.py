@@ -236,7 +236,7 @@ def test_a_polled_token_is_answered_without_reading_the_map_again(store, monkeyp
     face_pick._cache.clear()
     assert face_pick.token_of(SID, facts) == facts[face_pick.FACT_KEY]["token"]
     face_pick._cache.clear()
-    monkeypatch.setattr(face_pick, "_load", lambda sid, token: (_ for _ in ()).throw(AssertionError("read again")))
+    monkeypatch.setattr(face_pick, "_load", lambda sid, token, kept=None: (_ for _ in ()).throw(AssertionError("read again")))
     assert face_pick.token_of(SID, facts) == facts[face_pick.FACT_KEY]["token"]
     face_pick._seen.clear()                                                  # one not seen still has to load
     with pytest.raises(AssertionError, match="read again"):
@@ -244,7 +244,7 @@ def test_a_polled_token_is_answered_without_reading_the_map_again(store, monkeyp
 
     # a map that did not load is not fetched again on every poll either - only once its wait is over
     reads: list = []
-    monkeypatch.setattr(face_pick, "_load", lambda sid, token: reads.append(token))
+    monkeypatch.setattr(face_pick, "_load", lambda sid, token, kept=None: reads.append(token))
     gone = {face_pick.FACT_KEY: {"token": "gone"}}
     assert face_pick.token_of(SID, gone) == "" and face_pick.token_of(SID, gone) == "" and reads == ["gone"]
     face_pick._missed[(SID, "gone")] = 0.0                                   # its wait over
@@ -447,3 +447,25 @@ def test_a_renumbered_noted_pick_is_placed_beside_one_still_on_its_own_number(st
                         or fid == "Face_9" else None)
     faces, diag, lost = face_pick.noted_faces(SID, notes)
     assert lost == 0 and [f["id"] for f in faces] == ["Face_9"]
+
+
+def test_a_map_with_no_seal_is_read_only_while_it_agrees_with_its_record(store, monkeypatch, tmp_path):
+    # main's maps carry no seal: still read (every session open at a deploy keeps its picks) - but one another check
+    # stored (an older image during a rollout, its record not written) numbers its faces anew, and its counts give it
+    # away: no map, never marks checked against the wrong faces
+    from meshpipeline.cad import face_map as FM
+    facts = _checked(store, monkeypatch, _plate_step(tmp_path))
+    kept = facts[face_pick.FACT_KEY]
+    fm = face_pick._load(SID, kept["token"])
+    store.objects[gc.check_object_key(SID, face_pick.OBJECT_NAME)] = FM.to_bytes(fm)        # the same map, unsealed
+    face_pick._cache.clear()
+    face_pick._seen.clear()
+    assert face_pick.snapshot(SID)[0] is not None and face_pick.snapshot(SID)[2] == kept["token"]
+    key = gc.check_object_key(SID, "scout.json")
+    stored = json.loads(store.objects[key])
+    stored["facts"][face_pick.FACT_KEY] = {**kept, "faces": int(kept["faces"]) + 3}       # another check's map
+    store.objects[key] = json.dumps(stored).encode()
+    face_pick._cache.clear()
+    face_pick._seen.clear()
+    assert face_pick.snapshot(SID) == (None, 1.0, "")
+    assert face_pick.token_of(SID, stored["facts"]) == ""

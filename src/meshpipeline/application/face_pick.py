@@ -101,7 +101,27 @@ def _keep_previous(store, session_id: str, path: Path) -> None:
         logger.info("face pick: the map before was not kept (%s)", type(exc).__name__)
 
 
-def _load(session_id: str, token: str):
+def _counts_differ(fm, kept) -> bool:
+    """Whether a map's face and triangle counts differ from those its record kept (FACT_KEY) - a map with no seal is
+    the recorded one only as far as they agree."""
+    if not isinstance(kept, dict):
+        return False
+    have = {"faces": len(fm.names), "triangles": int(len(fm.tris))}
+    for k, n in have.items():
+        want = kept.get(k)
+        try:
+            if want is not None and int(want) != n:
+                return True
+        except (TypeError, ValueError):
+            continue                     # a count the record did not keep as a number says nothing either way
+    return False
+
+
+def _load(session_id: str, token: str, kept=None):
+    """The face map stored for the session, read under `token` (its seal), else the map before when that is its. A map
+    with NO seal (kept before the seal - main's, or by a check on an older image during a rollout) is read under any
+    token only while its face and triangle counts agree with the record's (`kept`): a map another check stored would
+    number its faces anew, and marks checked against it would name other faces."""
     from meshpipeline.cad import face_map as FM
     from meshpipeline.contracts.object_storage import ObjectNotFound, get_object_store
 
@@ -141,6 +161,12 @@ def _load(session_id: str, token: str):
         # again and a confirmation carrying them is told to mark again (MARKS_NO_MAP), never "confirm again" (503)
         # forever. A store that fails still raises, above
         logger.warning("face pick: the stored face map could not be read (%s) - no map", type(exc).__name__)
+        with _lock:
+            _seen.pop(key, None)
+            _cache.pop(key, None)
+        return None
+    if sealed is None and _counts_differ(fm, kept):
+        logger.warning("face pick: the stored map has no seal and is not the one its record kept - no map")
         with _lock:
             _seen.pop(key, None)
             _cache.pop(key, None)
@@ -192,7 +218,7 @@ def snapshot(session_id: str):
     kept = facts.get(FACT_KEY)
     if not isinstance(kept, dict) or not kept.get("token"):
         return None, 1.0, ""
-    fm = _load(str(session_id), str(kept["token"]))
+    fm = _load(str(session_id), str(kept["token"]), kept)
     if fm is None:
         return None, 1.0, ""
     now = float(facts.get("scale_to_m") or fm.scale_to_m or 1.0)
@@ -218,7 +244,7 @@ def token_of(session_id: str, facts) -> str:
         _cache.pop(key, None)
         if _missed.get(key, 0.0) > now:
             return ""
-    if _load(*key) is not None:
+    if _load(*key, kept) is not None:
         return key[1]
     with _lock:
         _missed[key] = time.monotonic() + _MISSED_S
