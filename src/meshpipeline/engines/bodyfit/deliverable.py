@@ -53,7 +53,42 @@ def delivery_problem(workspace) -> str:
         return ""
     return ("[BODYFIT] constant/polyMesh is incomplete - " + ", ".join(problems)
             + ". The mesh build did not finish (a killed, timed-out or cancelled run leaves a "
-              "partial polyMesh); re-run the mesh.")
+              "partial polyMesh); re-run the mesh. Why: " + why_no_mesh(workspace))
+
+
+RULE_NO_MESH_WHY = "LAD-cfd-tmp70"
+
+
+def no_mesh_why(record: dict) -> str:
+    """LAD-cfd-tmp70: why no mesh was written, from every route's own record (and the wall's and the last rung's):
+    never empty."""
+    bits = []
+    surf = record.get("surface") or {}
+    if isinstance(surf, dict) and surf.get("why") and not surf.get("ok", True):
+        bits.append(f"wall: {surf['why']}")
+    for r in record.get("routes") or []:
+        if isinstance(r, dict) and r.get("route"):
+            why = r.get("why") or ("its mesh failed the checks" if r.get("fatal") else
+                                   "it ended without a mesh and said nothing (exit code only)")
+            bits.append(f"route {r['route']}: {why}")
+    rung = record.get("last_rung") or {}
+    if isinstance(rung, dict) and rung.get("tries") and not rung.get("delivered"):
+        bits.append("last rung: no sound plain-tetrahedra fill either")
+    return "; ".join(str(b) for b in bits)[:1500] or "no step was started (no route record at all)"
+
+
+def why_no_mesh(workspace) -> str:
+    """LAD-cfd-tmp70: the builder's own why from its report, or - with no report - that it ended before writing one."""
+    import json
+    rep = Path(workspace) / "bodyfit_report.json"
+    if not rep.is_file():
+        return ("the mesh builder ended before it wrote its report (stopped from outside or crashed), "
+                "so no step could say why")
+    try:
+        record = json.loads(rep.read_text(errors="replace"))
+    except ValueError:
+        return "the mesh builder's report could not be read"
+    return str(record.get("no_mesh_why") or no_mesh_why(record))
 
 
 def boundary_patch_names(workspace) -> list[str]:
@@ -103,5 +138,5 @@ def reconcile_boundary_types(workspace, intake_patches: list) -> str:
 
 
 __all__ = ["POLYMESH_COMPONENTS", "ROLE_REQUIRED_FOAM_TYPE", "boundary_foam_types",
-           "boundary_patch_names", "delivery_problem", "is_delivered", "polymesh_dir",
+           "boundary_patch_names", "delivery_problem", "no_mesh_why", "why_no_mesh", "is_delivered", "polymesh_dir",
            "polymesh_problems", "reconcile_boundary_types"]

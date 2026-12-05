@@ -621,6 +621,76 @@ def _inside_words(filler: Mapping, why: str) -> str:
     return ""
 
 
+#: LAD-cfd-tmp68, THE CUBE CUTTING IS PLANNED FROM COUNTS: its seconds are planned before it starts from the cubes the
+#: plan makes (estimate_cubes) and the wall's triangles at fixed rates (fit over 118 castellations of the batch_001
+#: sweep on 4-12 ranks: seconds = 1 + 52.5 per million cubes + 54.4 per million wall triangles; measured / planned
+#: 0.48-1.38 for 9 in 10, 3.5 at worst). The clock is only a safety stop: past CAST_CAP_FACTOR times the plan (never
+#: under CAST_CAP_FLOOR_S) the cube fill takes its next planned step - plain tetrahedra for the air on every route,
+#: with the time still left - and says so; it never takes the whole run's time. The cube count is planned low (the
+#: same logs, the wall's area taken from its triangle count and median edge: planned / made 0.17-1.29, 0.49 at the
+#: median), so the factor is wide; none of the 185 castellations in those logs came near the stop
+RULE_CAST_PLAN = "LAD-cfd-tmp68"
+CAST_FIXED_S = 1.0
+CAST_S_PER_MCUBE = 52.5
+CAST_S_PER_MTRI = 54.4
+CAST_CAP_FACTOR = 8.0
+#: OFF since 5 Dec (the owner: no time limit ends or refuses a step that is still making progress): the plan is kept
+#: and recorded as information; the stop returns only as a progress check (stalled or hopelessly crawling)
+CAST_CAP_ON = False
+CAST_CAP_FLOOR_S = 300.0
+
+
+def shell_volume(area_m2: float, r_m: float, box_m3: float) -> float:
+    """The air within `r_m` of a wall of `area_m2` (its sheet plus the round of a ball at its ends: area x r +
+    4/3 pi r^3), never over the box."""
+    r = max(0.0, float(r_m))
+    return min(float(box_m3), float(area_m2) * r + 4.0 / 3.0 * math.pi * r ** 3)
+
+
+def estimate_cubes(spec: Mapping, core: Mapping, area_m2: float, class_area_m2: Mapping | None = None) -> int:
+    """LAD-cfd-tmp68: the cubes the castellation makes for this plan, counted from its own sizes: each refinement
+    level's shell round the wall (distance_levels, finest first) over its cube's volume, the finer cubes round the
+    finer triangles (fine_classes, by their own area), the wake box at its level and the coarse block past them."""
+    lo, hi = spec["domain_min"], spec["domain_max"]
+    box = 1.0
+    for a, b in zip(lo, hi, strict=True):
+        box *= max(float(b) - float(a), 0.0)
+    cmax = float(core["cube_max_m"])
+    # each level reaches its distance plus the octree's own buffer of `between` of its cubes past it
+    nb = float(BETWEEN if core.get("between") is None else core["between"])
+    shells = sorted(((float(r) + nb * cmax / 2 ** int(k), int(k)) for r, k in core.get("distance_levels") or []),
+                    key=lambda x: x[0])
+    total, inner = 0.0, 0.0
+    for r, k in shells:
+        v = shell_volume(area_m2, r, box)
+        total += max(v - inner, 0.0) / (cmax / 2 ** k) ** 3
+        inner = max(inner, v)
+    wl = int(core.get("wake_level") or 0)
+    wake = 0.0
+    if wl > 0 and spec.get("wake_min") and spec.get("wake_max"):
+        wake = 1.0
+        for a, b in zip(spec["wake_min"], spec["wake_max"], strict=True):
+            wake *= max(float(b) - float(a), 0.0)
+        wake = max(min(wake, box) - inner, 0.0)
+        total += wake / (cmax / 2 ** wl) ** 3
+    total += max(box - inner - wake, 0.0) / cmax ** 3
+    for cls, lv in (core.get("fine_classes") or {}).items():
+        a_k = float((class_area_m2 or {}).get(int(cls), 0.0))
+        last = 0.0
+        for r, k in sorted(((float(r) + nb * cmax / 2 ** int(k), int(k)) for r, k in lv), key=lambda x: x[0]):
+            v = shell_volume(a_k, r, box)
+            total += max(v - last, 0.0) / (cmax / 2 ** k) ** 3 * (1.0 - 0.125)    # the coarser cubes they replace
+            last = max(last, v)
+    return int(round(total))
+
+
+def castellate_plan(cubes: int, wall_triangles: int) -> dict:
+    """LAD-cfd-tmp68: the cube cutting's planned seconds and its safety stop, from counts at fixed rates only."""
+    s = CAST_FIXED_S + CAST_S_PER_MCUBE * float(cubes) / 1e6 + CAST_S_PER_MTRI * float(wall_triangles) / 1e6
+    return {"rule": RULE_CAST_PLAN, "cubes_planned": int(cubes), "wall_triangles": int(wall_triangles),
+            "planned_s": round(s, 1), "cap_s": round(max(CAST_CAP_FLOOR_S, CAST_CAP_FACTOR * s), 1)}
+
+
 def _cells(n) -> str:
     n = float(n)
     return f"{n / 1e6:.2g} million" if n >= 1e6 else f"{int(round(n / 1000.0))} thousand"
@@ -633,6 +703,7 @@ __all__ = ["BOX_PATCH", "INTERNAL_CUBES", "MIN_ISLAND_CUBES", "ROOM_CUBES", "RUL
            "RULE_BAND", "RULE_BUILD", "RULE_CHOICE", "RULE_LOCAL_CUT", "RULE_SURFACE", "SPEC_KEY", "TETS",
            "TOP_MIN_SHARE", "BAND_GRADE_CELLS", "LOCAL_STACK_NODES", "local_stack",
            "band_grade_mm", "block_counts", "choose", "class_levels", "cut_cells", "cut_distance", "distance_levels",
-           "join_level", "join_size", "size_class",
+           "join_level", "join_size", "size_class", "RULE_CAST_PLAN", "castellate_plan", "estimate_cubes",
+           "shell_volume",
            "fill_may_cause", "filler_words", "in_fill", "last_layer", "levels", "near_tie", "plan_core", "slivers_lose", "top_size", "under_floor",
            "wake_level"]

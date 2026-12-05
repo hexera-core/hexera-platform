@@ -512,6 +512,8 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
     if rc != 0:
         why = w.get("refused") or rec.get("why") or f"the wrap stage stopped (exit {rc})"
         record["wrap"]["refused"] = why
+        # LAD-cfd-tmp60: no wrapped wall to fill - the runner's last rung is not tried on a wall that was never made
+        record["wrap"]["stage_failed"] = True
         if rec.get("by_clock") and not w.get("words"):
             from meshpipeline.cad.alpha_wrap.words import refused_words
             record["wrap"].update(by_clock=True, words=refused_words(why, by_clock=True))

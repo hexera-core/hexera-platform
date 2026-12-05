@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import re
 import shutil
+import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -240,6 +241,11 @@ PINCH_EXTRA_ROUNDS = 30
 #: (the external batch's row of domes: 2.35% cubes delivered, then an all-tetrahedra mesh)
 BANDS_MAX = 64
 RULE_BANDS_PER_GROUP = "LAD-cfd-tmp24"
+#: LAD-cfd-tmp62, PIECES ON THE GROUND GET A BAND EACH TOO: a body in pieces standing on the floor was a stop for the
+#: cubes ("N separate bands", the whole run in tetrahedra); the band's floor piece is laid between every join rim and
+#: every contact loop by the even-odd rule (hexcore_band.nest_loops), so each piece's band closes on its own floor
+FLOOR_BANDS = True
+RULE_FLOOR_BANDS = "LAD-cfd-tmp62"
 
 
 def cut_and_repair(m: dict, removed: np.ndarray, body_cells: np.ndarray, *, rounds: int = PINCH_ROUNDS,
@@ -519,6 +525,77 @@ def join_surface(pm: Path, patch: str) -> tuple[np.ndarray, np.ndarray]:
     tri = m["verts"][m["start"][fs][:, None] + np.arange(3)[None, :]]
     used, inv = np.unique(tri.ravel(), return_inverse=True)
     return m["points"][used], inv.reshape(-1, 3)
+
+
+#: LAD-cfd-tmp67, THE CUBES ARE CUT HERE WHEN THE CUTTING TOOL STOPS: a subsetMesh that fails (any exit code, or a crash)
+#: is not the end of the cubes - the same cut is written from the mesh already read (subset_cells), the cut faces on
+#: the body's patch as subsetMesh puts them; the record says so
+RULE_SUBSET = "LAD-cfd-tmp67"
+
+
+def subset_cells(pm: Path, m: dict, keep: np.ndarray, patch: str, patches: list[dict] | None = None) -> dict:
+    """LAD-cfd-tmp67: the mesh in `pm` (read as `m`, cfd_cell_measures.read) cut to the cells where `keep` (bool per
+    cell) holds, written ascii: internal faces between kept cells stay (in their order, so upper-triangular order
+    holds), a face between a kept and a cut cell goes to `patch` (an existing patch; turned so it points out of the
+    kept cell), boundary faces of kept cells stay on their patches; points renumbered to the ones still used; the
+    zone and refinement files dropped. `patches`: the boundary as it was when `m` was read (a tool that stopped
+    half-way may have rewritten the file). Returns {cells, faces, cut_faces}."""
+    keep = np.asarray(keep, bool)
+    own, nei, start, size, verts, pts = (m["owner"], m["neighbour"], m["start"], m["size"], m["verts"], m["points"])
+    n_int = len(nei)
+    new_cell = np.cumsum(keep) - 1
+    patches = [dict(p) for p in (patches if patches is not None else read_boundary(pm))]
+    if not any(p["name"] == patch for p in patches):
+        raise ValueError(f"no patch {patch} to put the cut on")
+    ko, kn = keep[own[:n_int]], keep[nei]
+    inner = np.where(ko & kn)[0]
+    cut_o = np.where(ko & ~kn)[0]          # kept owner: the face already points out of it
+    cut_n = np.where(~ko & kn)[0]          # kept neighbour: the face is turned
+    order: list[tuple[int, bool]] = [(int(f), False) for f in inner]
+    owner = new_cell[own[inner]].tolist()
+    neighbour = new_cell[nei[inner]].tolist()
+    new_patches = []
+    for p in patches:
+        s0 = len(order)
+        fs = np.arange(p["startFace"], p["startFace"] + p["nFaces"])
+        fs = fs[keep[own[fs]]]
+        order += [(int(f), False) for f in fs]
+        owner += new_cell[own[fs]].tolist()
+        if p["name"] == patch:
+            # the cut's faces after the patch's own (subsetMesh -patch adds them to it)
+            cut = sorted([(int(new_cell[own[f]]), int(f), False) for f in cut_o]
+                         + [(int(new_cell[nei[f]]), int(f), True) for f in cut_n])
+            order += [(f, turn) for _c, f, turn in cut]
+            owner += [c for c, _f, _t in cut]
+        new_patches.append({**p, "startFace": s0, "nFaces": len(order) - s0})
+    face_v = []
+    for f, turn in order:
+        v = verts[start[f]:start[f] + size[f]]
+        face_v.append(v[::-1] if turn else v)
+    used = np.unique(np.concatenate(face_v)) if face_v else np.zeros(0, np.int64)
+    new_pt = np.full(len(pts), -1, np.int64)
+    new_pt[used] = np.arange(len(used))
+    for x in ("points", "faces", "owner", "neighbour") + _SNAPPY_EXTRA + _ZONES:
+        for ext in ("", ".gz"):
+            (pm / f"{x}{ext}").unlink(missing_ok=True)
+    loc = 'location "constant/polyMesh"; '
+    with (pm / "points").open("w") as fh:
+        fh.write(_HDR.format(cls="vectorField", extra=loc, obj="points"))
+        fh.write(f"{len(used)}\n(\n" + "\n".join(
+            "(" + " ".join(f"{c:.{WRITE_PRECISION}g}" for c in p) + ")" for p in pts[used].tolist()) + "\n)\n")
+    with (pm / "faces").open("w") as fh:
+        fh.write(_HDR.format(cls="faceList", extra=loc, obj="faces"))
+        fh.write(f"{len(face_v)}\n(\n")
+        fh.write("\n".join(f"{len(v)}({' '.join(map(str, new_pt[v].tolist()))})" for v in face_v))
+        fh.write("\n)\n")
+    n_cells = int(keep.sum())
+    note = f'note "nPoints:{len(used)} nCells:{n_cells} nFaces:{len(face_v)} nInternalFaces:{len(inner)}"; '
+    for name, vals in (("owner", owner), ("neighbour", neighbour)):
+        with (pm / name).open("w") as fh:
+            fh.write(_HDR.format(cls="labelList", extra=note + loc, obj=name))
+            fh.write(f"{len(vals)}\n(\n" + "\n".join(map(str, vals)) + "\n)\n")
+    write_boundary(pm, new_patches)
+    return {"cells": n_cells, "faces": len(face_v), "cut_faces": int(len(cut_o) + len(cut_n))}
 
 
 def write_cell_set(pm: Path, name: str, ids: np.ndarray) -> None:
@@ -881,7 +958,7 @@ def cut_core(m: dict, centre: np.ndarray, edge: np.ndarray, dist: np.ndarray, sp
     rec["bands"] = int(cut["shells"])
     if cut["shells"] != 1:
         rec["bands_rule"] = RULE_BANDS_PER_GROUP
-    if cut["shells"] != 1 and (floor is not None or cut["shells"] > BANDS_MAX):
+    if cut["shells"] != 1 and ((floor is not None and not FLOOR_BANDS) or cut["shells"] > BANDS_MAX):
         # LAD-cfd-tmp24: pieces of the body too far apart for one band each get their own (the band's volume is the
         # space between all the join's shells and the wall); on the ground the band's floor piece is one loop yet
         return removed, rec, f"{cut['shells']} separate bands", (
@@ -928,7 +1005,25 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
         rec.update(ok=False, why=why, words=words or "the cube fill could not be built for this part",
                    seconds=round(time.monotonic() - t0, 1))
         return rec
-    why_cast = _castellate(cdir, rec, foam=foam, bashrc=bashrc, deadline=deadline, ranks=ranks)
+    # LAD-cfd-tmp68: the cube cutting planned from counts; the clock past the plan's safety stop takes the next planned
+    # step (plain tetrahedra, with the time still left)
+    tri_area = 0.5 * np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
+    cls_area = {int(k): float(tri_area[core["_tri_class"] == k].sum()) for k in (core["fine_classes"] or {})}
+    plan = HX.castellate_plan(HX.estimate_cubes(spec, core, float(tri_area.sum()), cls_area), len(tris))
+    rec["cast_plan"] = plan
+    # (the plan's stop is off - HX.CAST_CAP_ON: no time limit ends a step that is still making progress; it becomes a
+    # progress check with the shared progress watch)
+    cast_end = min(deadline, time.monotonic() + float(plan["cap_s"])) if HX.CAST_CAP_ON else deadline
+    try:
+        why_cast = _castellate(cdir, rec, foam=foam, bashrc=bashrc, deadline=cast_end, ranks=ranks)
+    except subprocess.TimeoutExpired as exc:
+        # only the plan's own safety stop is answered here (a memory or stall stop, or the run's own end, as before)
+        if cast_end >= deadline or getattr(exc, "out_of_memory", False) or getattr(exc, "stalled", False):
+            raise
+        rec["cast_stopped_by_plan"] = True
+        return stop(f"the cube cutting passed its planned stop ({plan['cap_s']:.0f} s, planned {plan['planned_s']:.0f} s)",
+                    f"the cubes took far longer to cut than planned (stopped at {plan['cap_s']:.0f} s against a plan of "
+                    f"{plan['planned_s']:.0f} s), so plain tetrahedra fill the air with the time left")
     if why_cast:
         return stop(why_cast)
     pm = cdir / "constant" / "polyMesh"
@@ -954,14 +1049,29 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
         return stop(why, words)
     floor = ground_face(spec)
     keep = np.where(~removed)[0]
+    if not len(keep):
+        # every cube is within the band's reach of the body: there is no core to keep (the body fills the box)
+        return stop("no cubes past the cut", "the body leaves no room for cubes past the band round it, so plain "
+                                             "tetrahedra fill the air")
     write_cell_set(pm, "hexcore_keep", keep)
     # the cut's faces go to the body's patch (every cube on the body is taken out, so it holds nothing else; OpenFOAM
     # 11's subsetMesh takes only a patch the mesh has), which is then the join
-    rc = foam(cdir, f"subsetMesh hexcore_keep -patch {HX.BODY_PATCH} -overwrite", "log.subsetMesh", bashrc=bashrc,
-              timeout=deadline - time.monotonic())
+    try:
+        rc = foam(cdir, f"subsetMesh hexcore_keep -patch {HX.BODY_PATCH} -overwrite", "log.subsetMesh",
+                  bashrc=bashrc, timeout=deadline - time.monotonic())
+    except subprocess.TimeoutExpired:
+        raise
+    except Exception as exc:  # noqa: BLE001 - LAD-cfd-tmp67: a crash of the cutting tool is answered below
+        rc, rec["subset_crash"] = -1, type(exc).__name__
     shutil.rmtree(pm / "sets", ignore_errors=True)
     if rc != 0:
-        return stop(f"subsetMesh rc {rc}")
+        # LAD-cfd-tmp67: the same cut written from the mesh already read - the cubes are kept
+        rec.update(subset_tool_rc=rc, subset_rule=RULE_SUBSET)
+        logger.warning("bodyfit: the cubes' cutting tool stopped (rc %s); the cut is written here", rc)
+        try:
+            rec["subset_here"] = subset_cells(pm, m, ~removed, HX.BODY_PATCH, patches)
+        except (OSError, ValueError, IndexError) as exc:
+            return stop(f"subset: {type(exc).__name__}: {str(exc)[:160]}")
     patches = read_boundary(pm)
     for p in patches:
         if p["name"] == HX.BODY_PATCH:
@@ -970,7 +1080,7 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
             p["body"] = re.sub(r"\s*inGroups\s+[^;]*;", "", p["body"])
     write_boundary(pm, patches)
     if not {p["name"]: p["nFaces"] for p in patches}.get(HX.JOIN_CORE):
-        return stop("no join")
+        return stop("no join", "the cubes kept do not meet the band round the body, so plain tetrahedra fill the air")
     try:
         rec.update(split_join(pm, HX.JOIN_CORE))
         pts, tri = join_surface(pm, HX.JOIN_CORE)
@@ -1042,16 +1152,36 @@ def prepare(ws: Path, spec: dict, record: dict, *, foam: Foam, bashrc: str, dead
 
 
 # ----------------------------------------------------------------------------------------------- per route
-def pin_targets(moved: np.ndarray, truth: np.ndarray, cap: float) -> tuple[np.ndarray, np.ndarray]:
+#: LAD-cfd-tmp64, A JOIN POINT SLID PAST THE CAP IS PUT BACK WHERE IT CAN ONLY BE ONE POINT: past `cap` (PIN_SHARE of the
+#: finest cube) a slid point is still put back when it is nearer than PIN_FAR_SHARE of `cap`'s cube, its nearest cube
+#: point is under half as far as the next nearest (no other point it could be) and no other point claims it - only
+#: those points, the rest as before; before, one such point sent the whole route to tetrahedra (lab: 5.9 M cubes and
+#: band cells became 14.8 M tetrahedra and 8 more minutes for one point slid 0.047 mm against a 0.038 mm cap)
+PIN_FAR_FACTOR = 2.0
+RULE_PIN_FAR = "LAD-cfd-tmp64"
+
+
+def pin_targets(moved: np.ndarray, truth: np.ndarray, cap: float, far: dict | None = None) -> tuple[np.ndarray, np.ndarray]:
     """For each slid join point of the band, the cubes' join point it came from: the nearest, when nearer than
-    `cap` and claimed by no other point. Returns (index into `truth`, shift); raises ValueError otherwise."""
+    `cap` (or, LAD-cfd-tmp64, nearer than PIN_FAR_FACTOR x `cap` and unmistakable) and claimed by no other point.
+    Returns (index into `truth`, shift); raises ValueError otherwise. `far` gets the count put back past `cap`."""
     from scipy.spatial import cKDTree
     moved, truth = np.asarray(moved, float).reshape(-1, 3), np.asarray(truth, float).reshape(-1, 3)
     if len(moved) != len(truth):
         raise ValueError(f"the band's join has {len(moved)} points, the cubes' {len(truth)}")
-    d, idx = cKDTree(truth).query(moved, k=1)
-    if len(d) and float(d.max()) >= cap:
-        raise ValueError(f"a join point slid {float(d.max()) * MM:.3g} mm (at most {cap * MM:.3g} mm is put back)")
+    k = 2 if len(truth) > 1 else 1
+    dd, ii = cKDTree(truth).query(moved, k=k)
+    dd, ii = dd.reshape(len(moved), k), ii.reshape(len(moved), k)
+    d, idx = dd[:, 0], ii[:, 0]
+    past = d >= cap
+    if past.any():
+        sure = (d < PIN_FAR_FACTOR * cap) & ((dd[:, -1] > 2.0 * d) if k == 2 else True)
+        if not sure[past].all():
+            bad = past & ~sure
+            raise ValueError(f"a join point slid {float(d[bad].max()) * MM:.3g} mm (at most {cap * MM:.3g} mm is put "
+                             f"back, {PIN_FAR_FACTOR * cap * MM:.3g} mm where it can only be one point)")
+        if far is not None:
+            far.update(rule=RULE_PIN_FAR, points=int(past.sum()), shift_max_mm=round(float(d.max()) * MM, 4))
     if len(np.unique(idx)) != len(idx):
         raise ValueError("two join points slid onto one point of the cubes")
     return idx, d
@@ -1082,11 +1212,15 @@ def pin_join(ws: Path, spec: dict) -> dict:
     ids = np.unique(m["verts"][m["start"][f0]:m["start"][f1] + m["size"][f1]])
     truth, _ = join_surface(ws / HX.CORE_DIR / "core" / "constant" / "polyMesh", HX.JOIN_CORE)
     cap = HX.PIN_SHARE * float(spec[HX.SPEC_KEY]["cube_min_m"])
-    idx, d = pin_targets(m["points"][ids], truth, cap)
+    far: dict = {}
+    idx, d = pin_targets(m["points"][ids], truth, cap, far)
     pts = np.array(m["points"], dtype=float)
     pts[ids] = truth[idx]
     write_points(pm, pts)
-    return {"join_points_put_back": int((d > 1e-12).sum()), "join_shift_max_mm": round(float(d.max()) * MM, 4)}
+    out: dict = {"join_points_put_back": int((d > 1e-12).sum()), "join_shift_max_mm": round(float(d.max()) * MM, 4)}
+    if far:
+        out["join_put_back_far"] = far
+    return out
 
 
 def join_core(ws: Path, *, foam: Foam, bashrc: str, deadline: float) -> str:

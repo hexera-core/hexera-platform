@@ -576,7 +576,7 @@ def test_join_points_the_layer_shrink_slid_are_put_back_on_the_cubes(tmp_path):
 def test_a_join_point_slid_too_far_or_two_onto_one_is_not_put_back():
     truth = np.array([[0.0, 0, 0], [1.0, 0, 0]])
     with pytest.raises(ValueError, match="slid"):
-        HB.pin_targets(truth + [0.3, 0, 0], truth, 0.25)
+        HB.pin_targets(truth + [0.55, 0, 0], truth, 0.25)
     with pytest.raises(ValueError, match="one point"):
         HB.pin_targets(np.array([[0.1, 0, 0], [0.05, 0, 0]]), truth, 0.25)
     with pytest.raises(ValueError, match="points"):

@@ -1293,6 +1293,12 @@ def p_fill_cells(spec: dict, tris: int) -> float:
     """WALL-tmp4: the cells route P's fill is expected to write besides the layers: the plan's, or with the cube fill
     the band round the layers (P_BAND_PER_TRIANGLE a wall triangle) when that is fewer."""
     plan = max(float(spec.get("estimated_cells") or 0.0), 0.0)
+    if spec.get("wrapped") and plan > 0:
+        # LAD-cfd-tmp65: on a wrapped wall the tetrahedra are graded from the wall's own cells - priced at the wrapped
+        # run's own count a wall triangle, never the plan's whole-domain count (a 0.24 M-triangle wrapped wall was
+        # priced on 18.6 M planned cells, 24.8 GB, and route P skipped, when its fill makes about 3.6 M)
+        from meshpipeline.engines.bodyfit.wrapped_run import TETS_CELLS_PER_WALL_TRIANGLE
+        plan = min(plan, TETS_CELLS_PER_WALL_TRIANGLE * float(tris))
     if HEXCORE[0]:
         band = P_BAND_PER_TRIANGLE * float(tris)
         return min(plan, band) if plan > 0 else band
@@ -2037,6 +2043,44 @@ def _error_nodes(gmsh, most: int = 64) -> list[list[float]]:
     return out
 
 
+#: LAD-cfd-tmp60, THE LAST RUNG: the bare wall filled with plain tetrahedra and no layers - T by HXT, T1 by gmsh's
+#: Delaunay filler (engines/bodyfit/last_rung)
+LAST_RUNG_ROUTES = ("T", "T1")
+#: the routes whose plain fill is gmsh's Delaunay filler (the rest: HXT)
+DELAUNAY_FILL_ROUTES = ("P1", "T1")
+
+
+def _generate_named(gmsh, rec: dict) -> None:
+    """LAD-cfd-tmp60: gmsh's 3-D mesh; when it stops, the points it named (its words, else the nodes it recorded) go to
+    rec["fill_points_mm"] before the stop is raised as before. gmsh's own words still reach the log."""
+    import tempfile
+    sys.stdout.flush()
+    sys.stderr.flush()
+    saved = os.dup(1), os.dup(2)
+    with tempfile.TemporaryFile() as cap:
+        os.dup2(cap.fileno(), 1)
+        os.dup2(cap.fileno(), 2)
+        try:
+            gmsh.model.mesh.generate(3)
+        except Exception:
+            os.dup2(saved[0], 1)
+            os.dup2(saved[1], 2)
+            cap.seek(0)
+            said = _plc_points(cap.read().decode(errors="replace"))
+            pts = said or _error_nodes(gmsh)
+            rec["fill_points_mm"] = [[round(x, 6) for x in p] for p in pts[:64]]
+            raise
+        finally:
+            os.dup2(saved[0], 1)
+            os.dup2(saved[1], 2)
+            os.close(saved[0])
+            os.close(saved[1])
+            cap.seek(0)
+            text = cap.read()
+            if text:
+                os.write(1, text)
+
+
 def _generate_or_lower(gmsh, stack, rec: dict, tries: int) -> bool:
     """gmsh's 3-D mesh of route P's filler. True: made. False: gmsh stopped on a crossing of the filler surface at
     points it named and the columns there were lowered (the caller fills again). gmsh's own words still reach the
@@ -2181,7 +2225,7 @@ def volume(ws: Path, spec: dict, route: str, rec: dict, stack=None, tries: int =
         fill_sizes(gmsh, spec, inner, rec, graded=stack is not None and FILL_GRADED)
         # HXT, except route P1: route P again with gmsh's Delaunay filler, for a fill HXT stopped on (the rotor,
         # lab 30 Nov: a memory fault inside HXT on the layer top)
-        gmsh.option.setNumber("Mesh.Algorithm3D", 1 if route == "P1" else 10)
+        gmsh.option.setNumber("Mesh.Algorithm3D", 1 if route in DELAUNAY_FILL_ROUTES else 10)
         gmsh.option.setNumber("Mesh.Optimize", 1)
         ax, sign = int(spec["flow_axis"]), int(spec.get("flow_sign") or 1)
         up, down = (ax, 0) if sign > 0 else (ax, 1), (ax, 1) if sign > 0 else (ax, 0)
@@ -2201,7 +2245,10 @@ def volume(ws: Path, spec: dict, route: str, rec: dict, stack=None, tries: int =
             gmsh.model.addPhysicalGroup(2, [fc[up], fc[down], *sides], name=spec["far_name"])
         gmsh.model.addPhysicalGroup(3, [vfl, *layer_vols], name="fluid")
         t = time.monotonic()
-        if stack is None:
+        if stack is None and route in LAST_RUNG_ROUTES:
+            # LAD-cfd-tmp60: the last rung's fill records where gmsh stopped, so the wall can be mended there
+            _generate_named(gmsh, rec)
+        elif stack is None:
             gmsh.model.mesh.generate(3)
         elif not _generate_or_lower(gmsh, stack, rec, tries):
             raise _FillAgain
