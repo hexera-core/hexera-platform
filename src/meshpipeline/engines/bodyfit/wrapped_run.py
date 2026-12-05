@@ -360,8 +360,24 @@ def _spots(V: np.ndarray, T: np.ndarray, pts: np.ndarray) -> tuple[int, float]:
 #: sound) is made once more one wrap size coarser (twice the gap closed) when the run's own time still holds it - at
 #: least RETRY_MIN_MINUTES, and the predicted minutes of a wall a quarter the size
 RULE_RETRY = "WALL-tmp9"
+#: WALL-tmp21, THE STAGE IS NOT KILLED BEFORE ITS OWN LAST STEPS: past its stop the wrap stage still owes the coarsest
+#: wrap its LAST_WRAP_S, one remesh and one gate at their floors (REMESH_MIN_S, GATE_MIN_S) and its measures - its kill
+#: sits that far past the stop (STAGE_KILL_GRACE_S more), never past the run's own end. Lab b001_070 (5 Dec): killed
+#: "the wrap stage did not finish within 14 minutes" by a kill 2 minutes past the stop, with no wall delivered
+STAGE_KILL_GRACE_S = 120.0
 RETRY_MIN_MINUTES = 8.0
 RETRY_ALPHA_FACTOR = 2.0
+
+
+def stage_kill_seconds(stop_s: float, run_left_s: float) -> float:
+    """WALL-tmp21: when the wrap stage is killed - its stop plus what it still owes past it (the coarsest wrap's
+    LAST_WRAP_S, a remesh and a gate at their floors) plus STAGE_KILL_GRACE_S, never past the run's own end
+    (`run_left_s`, less STAGE_KILL_GRACE_S), never under the stop plus STAGE_KILL_GRACE_S."""
+    from meshpipeline.cad.alpha_wrap import stage as ST
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    owed = WR.LAST_WRAP_S + ST.REMESH_MIN_S + ST.GATE_MIN_S + STAGE_KILL_GRACE_S
+    floor = float(stop_s) + STAGE_KILL_GRACE_S
+    return round(max(floor, min(float(stop_s) + owed, float(run_left_s) - STAGE_KILL_GRACE_S)), 1)
 
 
 def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable, keep: Callable, restore: Callable,
@@ -443,7 +459,8 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
     P.write_spec(ws, spec)
     import subprocess
     try:
-        rc, rec = stage(ws, "wrap", timeout=info["stop_seconds"] + 120.0, threads=threads)
+        rc, rec = stage(ws, "wrap", timeout=stage_kill_seconds(info["stop_seconds"], deadline - time.monotonic()),
+                        threads=threads)
     except subprocess.TimeoutExpired as exc:
         # the memory guard, a stall or the stage's own time: the wrap is refused in those words, the ladder goes on
         memory = getattr(exc, "out_of_memory", False) or getattr(exc, "used_gib", None) is not None

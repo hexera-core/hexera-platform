@@ -1341,6 +1341,19 @@ def test_a_wall_whose_rim_touches_itself_after_its_clean_up_is_split_there_not_s
     assert "At 1 point where pieces of the wall met on the floor, each piece was given its own point." in said
 
 
+def test_the_wrap_stage_is_not_killed_before_its_own_last_steps():
+    """WALL-tmp21: the stage's kill sits past its stop by what it still owes (the coarsest wrap's LAST_WRAP_S, a remesh
+    and a gate at their floors, the grace) when the run's end allows; never past the run's end; never under the old
+    two minutes."""
+    from meshpipeline.cad.alpha_wrap import stage as ST
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    from meshpipeline.engines.bodyfit import wrapped_run as WRP
+    owed = WR.LAST_WRAP_S + ST.REMESH_MIN_S + ST.GATE_MIN_S + WRP.STAGE_KILL_GRACE_S
+    assert WRP.stage_kill_seconds(720.0, 3600.0) == pytest.approx(720.0 + owed)
+    assert WRP.stage_kill_seconds(720.0, 1000.0) == pytest.approx(1000.0 - WRP.STAGE_KILL_GRACE_S)
+    assert WRP.stage_kill_seconds(720.0, 600.0) == pytest.approx(720.0 + WRP.STAGE_KILL_GRACE_S)
+
+
 def test_what_the_flow_reaches_has_one_home_and_one_width():
     # WALL-tmp12 moved to cad/alpha_wrap/enclosed.py (the gate names it as before); the width that decides reach for a
     # wrapped wall is the wrap's sealed gap - the smallest-gap step's when it held finer
