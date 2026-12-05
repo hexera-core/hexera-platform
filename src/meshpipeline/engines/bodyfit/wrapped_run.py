@@ -706,8 +706,12 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
     P.write_spec(ws, spec)
     prepare()
     hx = record.get("hexcore") or {}
-    if not hx.get("ok") and any(t in str(hx.get("why") or "") for t in ("Timeout", "Stalled")):
+    # LAD-cfd-tmp78: a step stopped because it was stuck is said as stuck - never as "the time limit"
+    stalls: list[str] = []
+    if not hx.get("ok") and "Timeout" in str(hx.get("why") or ""):
         cuts.append("the cube fill (tetrahedra filled instead)")
+    elif not hx.get("ok") and "Stalled" in str(hx.get("why") or ""):
+        stalls.append("the cube fill (tetrahedra filled instead)")
     ceiling = int(info.get("cell_ceiling") or CELL_CEILING_DEFAULT)
     if hx and not hx.get("ok"):
         # LAD-cfd-30: NO CUBE FILL - the plan priced cubes; the tetrahedra fill from the wall's own cells is far bigger.
@@ -736,7 +740,7 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
     for k in range(rounds_allowed + 1):
         r = route(ws, name, spec, bashrc=bashrc, deadline=deadline, threads=threads)
         if r.get("stopped") in ("time", "stall", "crawl"):
-            cuts.append(f"route {name} round {k}")
+            (cuts if r.get("stopped") == "time" else stalls).append(f"route {name} round {k}")
         if k == 0 and "mesh_ok" not in r and not r.get("stopped") and stuck_crossing(r):
             # the fill stopped on a crossing the layers could not change: the other filler would meet the same wall
             # (lab 4 Dec: P and P1 both 4 minutes, the same point) - never the same attempt twice
@@ -749,7 +753,7 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
             name = "P1"
             r = route(ws, name, spec, bashrc=bashrc, deadline=deadline, threads=threads)
             if r.get("stopped") in ("time", "stall", "crawl"):
-                cuts.append(f"route {name} round {k}")
+                (cuts if r.get("stopped") == "time" else stalls).append(f"route {name} round {k}")
         r["bare_round"] = k
         r["bare_nodes"] = int(len(bare))
         record["routes"].append({kk: v for kk, v in r.items() if kk != "quality"})
@@ -785,6 +789,8 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
     record["wrap"]["rounds"] = rounds
     if cuts:
         record["wrap"]["clock_cuts"] = list(dict.fromkeys(cuts))
+    if stalls:
+        record["wrap"]["stall_stops"] = list(dict.fromkeys(stalls))
     if best is None:
         # NO SOUND ROUND: a told step aside, never a silent failure (site job 0828d46c read "engine_crashed")
         from meshpipeline.cad.alpha_wrap.words import refused_words
@@ -792,8 +798,10 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
         over = record["wrap"].get("over_ceiling")
         by_clock = bool(cuts)
         if by_clock:
-            said = (f"stopped at {', '.join(dict.fromkeys(cuts))} (no sign of progress, or the job's own end) before "
-                    "any round was sound")
+            said = f"stopped by the job's own end at {', '.join(dict.fromkeys(cuts))} before any round was sound"
+        elif stalls:
+            said = (f"{', '.join(dict.fromkeys(stalls))} stopped making progress (stuck, not out of time) before any "
+                    "round was sound")
         elif over:
             said = (f"its mesh came out at {int(over['cells']):,} cells, past the {int(over['ceiling']):,} built "
                     "without asking")

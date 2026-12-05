@@ -118,3 +118,17 @@ def test_the_cubes_castellate_in_parallel_and_fall_back_to_serial(tmp_path, monk
     # serial stops too: why, in the words build_core always gave
     foam = _Foam(fail="snappyHexMesh")
     assert HB._castellate(case, {}, foam=foam, bashrc="", ranks=1) == "snappyHexMesh rc 1"
+
+
+def test_threads_and_ranks_come_from_the_plans_machine_never_the_box(monkeypatch):
+    # LAD-cfd-tmp73: a 10-CPU lab slot, the 8-vCPU standard machine and a 64-core host give the same counts for a plan
+    from meshpipeline.contracts import mesh_machine as MM
+    from meshpipeline.engines.bodyfit import runner as RN
+    monkeypatch.setattr(det, "_SNAPPY_RANKS", None)
+    seen = set()
+    for box in (10, 8, 64):
+        monkeypatch.setattr(det, "job_cpus", lambda b=box: b)
+        monkeypatch.setattr(det, "cpu_quota", lambda b=box: b)
+        seen.add((BM.tier_cpus({"estimated_cells": 3_000_000}), RN._snappy_ranks({"estimated_cells": 3_000_000}),
+                  BM.tier_cpus({"estimated_cells": 500_000}), RN._snappy_ranks({"estimated_cells": 500_000})))
+    assert seen == {(MM.SPEED_MACHINE.cpus, min(MM.SPEED_MACHINE.cpus, 12), MM.CLOUD_RUN_CPUS, MM.CLOUD_RUN_CPUS)}

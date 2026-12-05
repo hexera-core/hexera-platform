@@ -5,9 +5,11 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
 from meshpipeline.engines.bodyfit import enclosed_air as EA
@@ -421,16 +423,249 @@ def test_each_watched_step_notes_its_longest_quiet(tmp_path):
 
 
 def test_no_run_ends_without_a_reason():
-    # LAD-cfd-tmp70: each route's own why, a silent exit named as one, never empty
+    # LAD-cfd-tmp70 + tmp74: each way's own why, in plain words, the reason first; never empty
     from meshpipeline.engines.bodyfit import runner as RN
     rec = {"routes": [{"route": "A", "why": "stopped: no progress"}, {"route": "P"}, {"route": "B", "fatal": ["x"]}]}
     said = RN.no_mesh_why(rec)
-    assert "route A: stopped: no progress" in said and "said nothing" in said and "failed the checks" in said
-    assert RN.no_mesh_why({}) == "no step was started (no route record at all)"
+    assert said.startswith("Every way was tried") and "stopped: no progress" in said
+    assert "stopped without saying why" in said and "broken cells" in said
+    assert RN.no_mesh_why({}) == "The run stopped before any way of meshing was started."
 
 
 def test_the_incomplete_mesh_message_carries_the_builders_why(tmp_path):
     from meshpipeline.engines.bodyfit import deliverable as DL
-    assert "ended before it wrote its report" in DL.delivery_problem(tmp_path)
+    assert DL.delivery_problem(tmp_path).startswith("No mesh was made: The mesh builder was stopped before")
     (tmp_path / "bodyfit_report.json").write_text(json.dumps({"routes": [{"route": "P", "why": "stalled"}]}))
-    assert DL.delivery_problem(tmp_path).endswith("Why: route P: stalled")
+    assert DL.delivery_problem(tmp_path) == ("No mesh was made: Every way was tried and none gave sound cells; first, "
+                                             "our own wall layers (stalled).")
+
+
+#: what a user sentence must never carry (LAD-cfd-tmp74)
+_RAW = re.compile(r"\b(gmsh|HXT|TetGen|Netgen|CGAL|snappy\w*|OpenFOAM|cfMesh|checkMesh|blockMesh|subsetMesh|"
+                  r"foamToVTK|gmshToFoam|BOPAlgo\w*|VTK|mmgs?)\b|Exception|Error:|Traceback|polyMesh|(?<![\w.])-\d",
+                  re.I)
+_SAMPLES = [
+    {"routes": [{"route": "A", "why": "gmsh stopped: Exception: HXT 3D mesh failed"},
+                {"route": "P", "why": "stopped at its time limit (242 s)"},
+                {"route": "P1", "why": "gmsh stopped: Exception: "},
+                {"route": "B", "why": "not started: about 300 s expected, -45 s left"}]},
+    {"routes": [{"route": "A", "why": "not run on a body on the ground (gmsh's layers cannot end on the floor)"},
+                {"route": "P", "why": "skipped: gmsh's HXT filler could not fill the bare wall (fill probe)"},
+                {"route": "T", "why": "gmsh stopped: RuntimeError: PLC Error: A segment and a facet intersect at (1,2,3)"},
+                {"route": "T1", "why": "exit -11"}, {"route": "iP", "why": "BOPAlgo_AlertBuilderFailed"},
+                {"route": "B", "why": "snappyHexMesh stopped (exit 1); constant/polyMesh is incomplete"}]},
+    {"surface": {"ok": False, "why": "gmsh stopped: Exception: Invalid boundary mesh (overlapping facets)"}},
+    {"surface": {"why": "a triangle file"}, "wrap_not_run": "a body standing on the ground is not wrapped yet",
+     "not_closed": {"loose_faces": 0, "open_edges": 0}},
+    {"fill_probe": {"ok": None, "why": "stopped at its time limit (300 s)"}},
+    {"wrap": {"refused": "the wrap stage stopped: ValueError: negative -3 sizes"}},
+    {},
+]
+
+
+def test_every_no_mesh_sentence_is_in_the_users_words(tmp_path):
+    # LAD-cfd-tmp74: every builder of a no-mesh sentence - no tool name, no raw error, no folder name, no negative
+    # number; the reason leads (never the mesh folder line)
+    from meshpipeline.engines.bodyfit import deliverable as DL
+    from meshpipeline.engines.bodyfit import runner as RN
+    said = [DL.no_mesh_why(r) for r in _SAMPLES]
+    for i, r in enumerate(_SAMPLES):
+        w = tmp_path / f"w{i}"
+        w.mkdir()
+        (w / "bodyfit_report.json").write_text(json.dumps(r))
+        said += [DL.why_no_mesh(w), DL.delivery_problem(w)]
+    said.append(DL.delivery_problem(tmp_path / "nothing"))
+    aside = tmp_path / "aside"
+    aside.mkdir()
+    (aside / "bodyfit_outcome.json").write_text(json.dumps({"stepped_aside": "two_spaces", "words": (
+        "Inlet does not reach outlet: the inside of your part is 2 separate spaces.")}))
+    said.append(DL.delivery_problem(aside))
+    assert "stepped aside for this part: Inlet does not reach outlet" in said[-1]
+    oom = tmp_path / "oom"
+    oom.mkdir()
+    out = RN._out_of_memory(oom, HB.OutOfMemoryStop("route P", 12.9, 14.0), None)
+    said.append(out["bodyfit"]["no_mesh_why"])
+    said.append(DL.delivery_problem(oom))
+    for x in said:
+        assert x and not _RAW.search(x), x
+        assert not x.startswith("[")
+    assert DL.no_mesh_why(_SAMPLES[3]).startswith("The file's own surface could not be used and it was not wrapped")
+    assert "quick fill test" in DL.no_mesh_why(_SAMPLES[4])
+
+
+# ------------------------------------------------- LAD-cfd-tmp72: out of memory ends the run, the plan kept ----
+def _oom():
+    from meshpipeline.sandbox.safe_exec import MemoryExpired
+    return MemoryExpired(["x"], 0.0, used_gib=12.9, limit_gib=14.0)
+
+
+def test_a_route_out_of_memory_ends_the_run_with_the_plan_kept(tmp_path, monkeypatch):
+    from meshpipeline.engines.bodyfit import plan as PL
+    from meshpipeline.engines.bodyfit import runner as RN
+    PL.write_spec(tmp_path, {"layers": 10, "wall_m": 0.02})
+    plan_before = (tmp_path / PL.SPEC_FILE).read_text()
+
+    def once(ws, **kw):
+        PL.write_spec(ws, {"layers": 10, "wall_m": 0.05})           # a pass that changed the plan on file
+        (ws / "constant" / "polyMesh").mkdir(parents=True)            # a mesh another route built
+        RN._route(ws, "P", {}, bashrc="", deadline=0.0, threads=1)
+        raise AssertionError("the run went on past a memory stop")
+
+    def stage(*a, **k):
+        raise _oom()
+    monkeypatch.setattr(RN, "_run_bodyfit_once", once)
+    monkeypatch.setattr(RN, "_route_once", lambda *a, **k: stage())
+    out = RN._run_bodyfit_local(tmp_path, timeout=60)
+    assert out["out_of_memory"] is True and out["used_gib"] == 12.9 and out["rc"] != 0
+    assert (tmp_path / PL.SPEC_FILE).read_text() == plan_before            # the plan as it came
+    assert not (tmp_path / "constant" / "polyMesh").exists()               # no other mesh delivered
+    said = json.loads((tmp_path / RN.REPORT_FILE).read_text())["no_mesh_why"]
+    assert "ran out of memory" in said and "same plan runs again on a bigger machine" in said
+
+
+def test_on_the_largest_machine_a_memory_stop_ends_that_route_only(tmp_path, monkeypatch):
+    from meshpipeline.contracts import mesh_machine as MM
+    from meshpipeline.engines.bodyfit import runner as RN
+    MM.write(tmp_path, {"where": "gce", "machine": MM.CEILING.name})
+    monkeypatch.setattr(RN, "_route_once", lambda *a, **k: (_ for _ in ()).throw(_oom()))
+    got = RN._route(tmp_path, "P", {}, bashrc="", deadline=0.0, threads=1)
+    assert got["stopped"] == "memory" and got["route"] == "P"
+    # with a bigger machine left the same stop ends the run
+    MM.write(tmp_path, {"where": "cloud_run", "machine": None})
+    try:
+        RN._route(tmp_path, "P", {}, bashrc="", deadline=0.0, threads=1)
+    except HB.OutOfMemoryStop as stop:
+        assert stop.step == "route P" and stop.used_gib == 12.9
+    else:
+        raise AssertionError("no stop")
+
+
+def test_a_cube_core_out_of_memory_ends_the_run_not_plain_tetrahedra(tmp_path, monkeypatch):
+    monkeypatch.setattr(HB.HX, "choose", lambda spec: (True, ""))
+    monkeypatch.setattr(HB, "build_core", lambda *a, **k: (_ for _ in ()).throw(_oom()))
+    try:
+        HB.prepare(tmp_path, {}, {}, foam=None, bashrc="", deadline=0.0)
+    except HB.OutOfMemoryStop as stop:
+        assert stop.step == "the cube core"
+    else:
+        raise AssertionError("no stop")
+
+
+# ------------------------------------------------- LAD-cfd-tmp75: a flat band cell is mended where it is ----
+def test_a_flat_band_cell_is_found_where_it_is():
+    from meshpipeline.engines.bodyfit import hexcore_band as HBD
+    X = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [10, 10, 0], [11, 10, 0], [10, 11, 0], [11, 11, 0]], float)
+
+    class _Mesh:
+        @staticmethod
+        def getNodes():
+            return np.arange(1, 9), X.ravel(), None
+
+        @staticmethod
+        def getElements(dim):
+            # one sound tetrahedron and one with its four corners in one plane (no height)
+            return [4], [np.array([1, 2])], [np.array([1, 2, 3, 4, 5, 6, 7, 8])]
+
+    class _G:
+        class model:
+            mesh = _Mesh
+    pts = HBD.flat_points(_G, 1.0)
+    assert pts.shape == (1, 3) and np.allclose(pts[0], [10.5, 10.5, 0.0])
+
+
+# ------------------------------------- LAD-cfd-tmp76: a folded or flat wall triangle is mended where it is ----
+def _sliver_patch():
+    # a, b, c (c on the segment ab), d above, e below: the triangle (b, a, c) has no area
+    V = np.array([[0, 0, 0], [2, 0, 0], [1, 0, 0], [1, 1, 0], [1, -1, 0]], float)
+    T = np.array([[0, 1, 3], [1, 0, 2], [2, 0, 4], [1, 2, 4]])
+    return V, T
+
+
+def test_a_flat_wall_triangle_is_found_by_the_wall_stages_definitions():
+    from meshpipeline.engines.bodyfit import wall_spot_mend as WM
+    V, T = _sliver_patch()
+    assert WM.bad_triangles(V, T).tolist() == [1]
+    assert np.allclose(BM.flat_spots(V, T), [[1.0, 0.0, 0.0]])
+    # two triangles on one edge folded flat onto each other (normals opposite within a degree) are a pair
+    Vf = np.array([[0, 0, 0], [1, 0, 0], [0.5, 1, 0], [0.5, 0.9, 0.001]], float)
+    _e, a, b = WM.folded_pairs(Vf, np.array([[0, 1, 2], [1, 0, 3]]))
+    assert len(a) == 1
+
+
+def test_a_flat_wall_triangle_is_mended_where_it_is_and_nothing_moves(tmp_path):
+    from meshpipeline.engines.bodyfit import wall_spot_mend as WM
+    V, T = _sliver_patch()
+    BM._write_stl(tmp_path / BM.SURFACE_STL, V[T])
+    rec = WM.fold_mend(tmp_path, {"wall_m": 0.5})
+    assert rec["changed"] and rec["mended"] == 1 and rec["left"] == 0 and rec["moved_max_mm"] == 0.0
+    V2, T2 = BM._read_wall(tmp_path)
+    assert len(T2) == 4 and not len(WM.bad_triangles(V2, T2))
+    words = WM.fold_words(rec)
+    assert "mended" in words and "(1, 0, 0) mm" in words and "no point of the wall moved" in words
+    assert WM.fold_mend(tmp_path, {"wall_m": 0.5}) == {}          # a clean wall: nothing to do, nothing written
+
+
+def test_the_fold_mend_runs_before_the_core_and_is_said_with_the_mesh(tmp_path):
+    from meshpipeline.engines.bodyfit import runner as R
+    V, T = _sliver_patch()
+    BM._write_stl(tmp_path / BM.SURFACE_STL, V[T])
+    record: dict = {}
+    R._floor_mend(tmp_path, {"wall_m": 0.5}, record)
+    assert record["fold_mend"]["changed"] and "mended" in record["floor_mend"]["words"]
+
+
+def test_the_fold_finder_agrees_with_the_wall_stages_gate():
+    # LAD-cfd-tmp76 and WALL-tmp37 count by the same definitions: one sliver and one flat fold, found once by each
+    folds = pytest.importorskip("meshpipeline.cad.alpha_wrap.folds")
+    from meshpipeline.engines.bodyfit import wall_spot_mend as WM
+    V1, T1 = _sliver_patch()
+    V2 = np.array([[0, 0, 0], [1, 0, 0], [0.5, 1, 0], [0.5, 0.9, 0.001]], float) + [10.0, 0.0, 0.0]
+    T2 = np.array([[0, 1, 2], [1, 0, 3]]) + len(V1)
+    V, T = np.vstack([V1, V2]), np.vstack([T1, T2])
+    got = folds.census(V, T)
+    assert got["flat_folds"] == len(WM.folded_pairs(V, T)[0]) == 1
+    assert got["needles"] == int(WM._flat(V, T, WM.median_edge(V, T)).sum()) == 1
+    assert WM.FOLD_DEG == folds.FOLD_DEG and WM.SLIVER_QUALITY == folds.NEEDLE_Q and WM.SLIVER_AREA_SHARE == folds.NEEDLE_AREA
+
+
+def test_two_wall_triangles_lying_flat_on_each_other_are_found():
+    # LAD-cfd-tmp79: "Two segments intersect at point" - a triangle lying in the ground plane across the floor's
+    V = np.array(
+        [
+            [0, 0, 0],
+            [2, 0, 0],
+            [0, 2, 0],
+            [2, 2, 0],  # two floor triangles (a square)
+            [1, -1, 0],
+            [1.2, 3, 0],
+            [3, 1, 0],  # one lying across them in the same plane
+            [0, 0, 1],
+            [2, 0, 1],
+        ],
+        float,
+    )  # a wall triangle standing on the floor
+    T = np.array([[0, 1, 2], [1, 3, 2], [4, 6, 5], [0, 1, 7], [1, 8, 7]])
+    got = set(BM.flat_overlaps(V, T).tolist())
+    assert got == {0, 1, 2}
+    assert not len(BM.wall_crossings(V, T))  # the segment-through-a-facet test cannot see it
+    # neighbours in one plane (a shared edge or corner, no overlap) are not counted
+    assert not len(BM.flat_overlaps(V, T[[0, 1, 3, 4]]))
+    # a corner of one inside the other
+    V2 = np.array([[0, 0, 0], [4, 0, 0], [0, 4, 0], [1, 1, 0], [5, 1, 0], [1, 5, 0]], float)
+    assert set(BM.flat_overlaps(V2, np.array([[0, 1, 2], [3, 4, 5]])).tolist()) == {0, 1}
+
+
+def test_a_stopped_fill_is_always_placed_or_says_it_found_nothing():
+    # LAD-cfd-tmp79: gmsh named no point ("A segment and a facet intersect at point") - the surface's crossings place it
+    V = np.array([[0, 0, 0], [2, 0, 0], [0, 2, 0], [1, -1, 0], [1.2, 3, 0], [3, 1, 0]], float)
+    T = np.array([[0, 1, 2], [3, 5, 4]])
+    rec: dict = {}
+    pts = BM.place_stop(rec, [], "none", V, T)
+    assert pts and rec["fill_points_mm"] and rec["fill_place"]["found_by"] == "crossings"
+    assert rec["stop_crossings"] == {"through": 0, "flat_on_each_other": 2}
+    rec = {}
+    assert BM.place_stop(rec, [], "none", V[:3], T[:1]) == [] and rec["fill_points_mm"] == []
+    assert "no fold, sliver or crossing was found" in rec["fill_place"]["words"]
+    rec = {}
+    BM.place_stop(rec, [[1.0, 2.0, 3.0]], "gmsh's words")
+    assert rec["fill_points_mm"] == [[1.0, 2.0, 3.0]] and rec["fill_place"]["found_by"] == "gmsh's words"

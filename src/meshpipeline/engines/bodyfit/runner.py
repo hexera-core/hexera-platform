@@ -423,6 +423,8 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, threads: int, fille
             entry = _route_fewer_layers(ws, route, spec, entry, bashrc=bashrc, threads=threads, filler=filler)
         return entry
     except subprocess.TimeoutExpired as exc:
+        # LAD-cfd-tmp72: out of memory with a bigger machine left ends the run, the plan kept (never the next route)
+        HB.raise_if_out_of_memory(ws, exc, f"route {route}")
         entry = stopped_entry(route, exc, time.monotonic() - t0)
         logger.warning("bodyfit: route %s %s", route, entry["why"])
         return entry
@@ -495,7 +497,7 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, threads: int, 
                                           "nodes_bare_asked", "plan_scale_min", "plan_scale_p50",
                                           "filler_hxt_retries", "filler_crossings_not_the_stack", "memory_fit",
                                           "p_stitch_estimate_gb", "p_stitch_room_gb", "p_stitch_cells",
-                                          "fill_points_mm")
+                                          "fill_points_mm", "band_flat_lowered")
                   if rec.get(k) is not None})
     pm = ws / "constant" / "polyMesh"
     if route in ("P", "P1"):
@@ -535,6 +537,7 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, threads: int, 
         try:
             src = _snappy_layers(ws, bashrc=bashrc, ranks=ranks)
         except subprocess.TimeoutExpired as exc:
+            HB.raise_if_out_of_memory(ws, exc, f"route {route}")     # LAD-cfd-tmp72
             # INT-tmp48: snappy's layers stalled (or the memory guard): that step alone fails, said in plain words
             src = -1
             entry["snappy_stopped"] = _stopped_words(exc)
@@ -593,6 +596,17 @@ def _floor_mend(ws: Path, spec: dict, record: dict) -> None:
         if got.get("changed"):
             got["words"] = LR.floor_words(int(got.get("triangles_taken_out") or 0))
         record["floor_mend"] = got
+    # LAD-cfd-tmp76: the wall's slivers and pairs folded flat mended where they are (the wall stage's second net)
+    try:
+        folds = WM.fold_mend(ws, spec)
+    except Exception as exc:  # noqa: BLE001 - a mend never ends the run
+        folds = {"rule": WM.RULE_FOLD, "changed": False, "why": f"{type(exc).__name__}: {str(exc)[:160]}"}
+    if folds:
+        if folds.get("changed"):
+            folds["words"] = WM.fold_words(folds)
+            fm = record.setdefault("floor_mend", {})
+            fm["words"] = " ".join(w for w in (fm.get("words"), folds["words"]) if w)
+        record["fold_mend"] = folds
 
 
 def _leave_out_rooms(ws: Path, spec: dict, *, bashrc: str, deadline: float, wrap_rec: dict | None = None) -> dict:
@@ -653,6 +667,7 @@ def fill_probe(ws: Path, *, threads: int) -> dict:
     try:
         rc, rec = _stage(ws, "B", threads=threads)
     except subprocess.TimeoutExpired as exc:
+        HB.raise_if_out_of_memory(ws, exc, "the fill test")      # LAD-cfd-tmp72
         return {"ok": None, "why": _stopped_words(exc), "seconds": round(time.monotonic() - t0, 1)}
     msh = ws / "bodyfit_B.msh"
     ok = rc == 0 and msh.exists()
@@ -681,12 +696,13 @@ def _route_p(ws: Path, spec: dict, *, bashrc: str, threads: int, record: dict,
     return out
 
 
-def _snappy_ranks() -> int:
-    """REPEATABLE (engines/determinism.py): route B's snappy ranks from the job's configuration (its CPU quota), as
-    snappy's own route reads them - not the cores this process happens to see. The decomposition is part of the
-    result."""
+def _snappy_ranks(spec: dict | None = None) -> int:
+    """REPEATABLE (engines/determinism.py): route B's snappy ranks. LAD-cfd-tmp73: from the vCPUs of the machine the
+    product gives this plan (bodyfit_mesh.tier_cpus) - never the box's CPU quota: a 10-CPU lab slot and the plan's
+    32-vCPU machine decomposed differently, and the decomposition is part of the result."""
     from meshpipeline.engines import determinism as det
-    ranks, basis = det.snappy_ranks(det.cpu_quota(), 0)
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import tier_cpus
+    ranks, basis = det.snappy_ranks(tier_cpus(spec or {}), 0)
     det.note_setting("bodyfit_snappy_ranks", ranks, basis)
     return int(ranks)
 
@@ -806,6 +822,41 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
     INT-tmp48: `timeout` is the platform's wall for this run (contracts/native_time.run_off_the_wall's cap, which the
     platform keeps); no step of the hex core is ended or skipped on it - each stops only on a stall or a crawl."""
     ws = Path(workspace)
+    t0 = time.monotonic()
+    plan_text = (ws / P.SPEC_FILE).read_text() if (ws / P.SPEC_FILE).exists() else None
+    try:
+        return _run_bodyfit_retries(ws, t0, timeout=timeout, bashrc=bashrc)
+    except HB.OutOfMemoryStop as stop:
+        return _out_of_memory(ws, stop, plan_text)
+
+
+def _out_of_memory(ws: Path, stop: HB.OutOfMemoryStop, plan_text: str | None) -> dict:
+    """LAD-cfd-tmp72: the run ended out of memory on a box smaller than its plan's machine - nothing delivered, the plan
+    put back as it came (a ceiling retry or a fewer-layers pass never carries over), the reason said as memory, and
+    `out_of_memory` set so the product runs the same plan one machine up (contracts/native_time RUN-3)."""
+    from meshpipeline.sandbox.safe_exec import describe_native_result
+    if plan_text is not None:
+        (ws / P.SPEC_FILE).write_text(plan_text)
+    for d in (ws / "constant" / "polyMesh", ws / KEEP_DIR, ws / HX.CORE_DIR, ws / "_bodyfit_ceiling"):
+        shutil.rmtree(d, ignore_errors=True)
+    (ws / HX.JOIN_FILE).unlink(missing_ok=True)
+    from meshpipeline.engines.bodyfit.deliverable import plain
+    words = (f"This machine ran out of memory while building {plain(stop.step)} ({stop.used_gib:.1f} GB in use), so "
+             "nothing was made coarser: the same plan runs again on a bigger machine.")
+    try:
+        record = json.loads((ws / REPORT_FILE).read_text())
+    except (OSError, ValueError):
+        record = {}
+    record.update(out_of_memory={"rule": HB.RULE_OOM, "step": stop.step, "used_gib": round(stop.used_gib, 2),
+                                 "limit_gib": round(stop.limit_gib, 2)}, no_mesh_why=words)
+    (ws / REPORT_FILE).write_text(json.dumps(record, indent=1, default=str))
+    out = describe_native_result(returncode=1, args=[MODULE], stage="bodyfit", output=f"[BODYFIT_NO_MESH] {words}")
+    out.update(out_of_memory=True, used_gib=stop.used_gib, bodyfit=record)
+    logger.warning("bodyfit: %s", words)
+    return out
+
+
+def _run_bodyfit_retries(ws: Path, t0: float, *, timeout: int, bashrc: str) -> dict:
     out = _run_bodyfit_once(ws, timeout=timeout, bashrc=bashrc)
     for k in range(CEILING_RETRIES):
         cells = _over_ceiling_cells(ws, out)
@@ -871,9 +922,10 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
     if not spec or not ((ws / "bodyfit_cad.json").exists() or tri_file):
         return {"rc": 1, "timed_out": False,
                 "log_tail": "bodyfit: no plan (bodyfit_spec.json) or no staged CAD - the mesher was not started"}
-    # the cores THE JOB may use (its CPU quota, else its cpuset; determinism.job_cpus), not the host's
-    from meshpipeline.engines import determinism as det
-    threads = det.job_cpus()
+    # LAD-cfd-tmp73: the threads of the machine the product gives this plan (bodyfit_mesh.tier_cpus), never the box's
+    # cores - the same count on every box; the fill itself stays on one thread (LAD-cfd-tmp28)
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import tier_cpus
+    threads = tier_cpus(spec)
     _write_system(ws)
     record: dict = {"plan": {k: spec.get(k) for k in ("wall_m", "far_m", "layers", "first_m", "layer_growth",
                                                       "estimated_cells")}, "routes": []}
@@ -921,7 +973,7 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
 
         def _prepare() -> None:
             _floor_mend(ws, spec, record)
-            HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, ranks=_snappy_ranks())
+            HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, ranks=_snappy_ranks(spec))
         p = WRP.run(ws, spec, record, stage=_stage, route=_route, keep=_keep, restore=_restore, prepare=_prepare,
                     bashrc=bashrc, deadline=wrap_end, threads=threads, log_lines=log_lines,
                     budget_s=planned_s)
@@ -966,7 +1018,7 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
     elif rc_s == 0:
         # LAD-cfd-24: the hex core is chosen by rule and built once; every route then fills with it
         _floor_mend(ws, spec, record)
-        HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, ranks=_snappy_ranks())
+        HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, ranks=_snappy_ranks(spec))
         timing["hexcore_s"] = (record.get("hexcore") or {}).get("seconds")
         if spec.get("ground"):
             # a body on the ground: gmsh's own layers cannot end on the floor, so routes A and A2 are not run

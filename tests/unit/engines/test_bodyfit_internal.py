@@ -584,7 +584,11 @@ def test_route_ib_layer_ranks_come_from_the_job_not_the_machine(monkeypatch):
     import os
     if hasattr(os, "sched_getaffinity"):
         monkeypatch.setattr(os, "sched_getaffinity", lambda _pid: set(range(64)))
-    assert IR.ib_layer_ranks() == det.snappy_ranks(6, 0)[0] == 6
+    # (LAD-cfd-tmp73: from the plan's machine - the standard machine's vCPUs with no plan - never the box's cores)
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    assert IR.ib_layer_ranks() == det.snappy_ranks(BM.tier_cpus({}), 0)[0]
+    monkeypatch.setattr(det, "cpu_quota", lambda: 3)
+    assert IR.ib_layer_ranks() == det.snappy_ranks(BM.tier_cpus({}), 0)[0]
 
 
 def test_the_gate_pass_adds_its_own_size_points_where_the_plans_are_too_far_to_reach():

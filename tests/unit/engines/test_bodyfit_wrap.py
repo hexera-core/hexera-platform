@@ -679,3 +679,12 @@ def test_route_b_is_not_started_past_twice_a_sound_mesh():
     assert R.b_oversized((sound,), 100_000) == ""                                   # 1.5 M: B may run
     assert R.b_oversized(({"why": "no mesh"}, None), 970_762) == ""                 # nothing sound: B may run
     assert R.b_oversized(({"mesh_ok": True, "cells": 2_680_000, "fatal": ["negative-volume cells"]},), 970_762) == ""
+
+
+def test_a_round_stopped_as_stuck_is_never_said_as_the_time_limit(tmp_path):
+    # LAD-cfd-tmp78: under the progress watch a route P round stops only when it is stuck, and is said so
+    stop = {"why": "stopped: no progress for 600 s", "stopped": "stall"}
+    best, rec = _run_after_core(tmp_path, wall=50_000, hexcore={"ok": True}, routes=[stop, dict(stop)])
+    assert best is None and not rec["wrap"]["by_clock"] and "clock_cuts" not in rec["wrap"]
+    assert rec["wrap"]["stall_stops"][0] == "route P round 0"
+    assert "time limit" not in rec["wrap"]["refused"] and "stopped making progress" in rec["wrap"]["refused"]

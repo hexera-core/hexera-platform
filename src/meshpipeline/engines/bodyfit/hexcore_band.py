@@ -49,7 +49,8 @@ DELAUNAY_ROUTES = ("P1",)
 
 def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: list, inner: list[int],
                   layer_vols: list[int], bare_tags: list[int] | tuple = (), stack=None,
-                  generate: Callable[[], bool] | None = None) -> int:
+                  generate: Callable[[], bool] | None = None,
+                  lower: Callable[[np.ndarray], bool] | None = None) -> int:
     """The band volume between `inner` (the layer top and side walls, or the bare wall; route P: its layer stack's
     filler surface) and the join surface, meshed and written to bodyfit_<route>.msh (metres) - or, with route P's
     `stack`, stitched with its prisms into constant/polyMesh. Returns 0, or FILL_AGAIN when `generate` (route P: the
@@ -161,6 +162,16 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
         flat = _flat_band(gmsh, h0)
         if flat and FLAT_MEND:
             flat = _mend_flat(gmsh, h0, vband, rec)
+    if flat and stack is not None and lower is not None:
+        # LAD-cfd-tmp75: a flat band cell the optimisers could not mend (every corner on the boundary: the layer top
+        # pinched against the join there) is mended where it is - the layer columns under it lowered and the band
+        # filled again; the cubes and the rest of the stack are kept
+        pts = flat_points(gmsh, h0)
+        rec.setdefault("band_flat_lowered", []).append({"rule": RULE_FLAT_LOWER, "flat": int(flat),
+                                                        "points_mm": [[round(float(x), 4) for x in p] for p in pts[:8]]})
+        if lower(pts):
+            rec["band_flat_lowered"][-1]["lowered"] = True
+            return FILL_AGAIN
     if flat:
         # LAD-cfd-23's guard: a band tetrahedron with no real height (its corners in one plane - on the stepped join, a
         # pinch the cut repair left) is a broken cell; the route is built with plain tetrahedra instead
@@ -201,6 +212,32 @@ def boundary_faces_count(T: np.ndarray) -> int:
     f = np.sort(np.concatenate([T[:, [1, 2, 3]], T[:, [0, 2, 3]], T[:, [0, 1, 3]], T[:, [0, 1, 2]]]), axis=1)
     _u, c = np.unique(f, axis=0, return_counts=True)
     return int((c == 1).sum())
+
+
+#: LAD-cfd-tmp75: a flat band cell left after the optimisers lowers the layer columns under it (route P's stack), and
+#: the band is filled again - at most bodyfit_mesh.HXT_RETRIES fills in all, as for a crossing gmsh names
+RULE_FLAT_LOWER = "LAD-cfd-tmp75"
+
+
+def flat_points(gmsh, size: float) -> np.ndarray:
+    """LAD-cfd-tmp75: the centres (mm) of the band's flat or inverted tetrahedra (flat_tets' test)."""
+    tags, xyz, _p = gmsh.model.mesh.getNodes()
+    X = np.zeros((int(tags.max()) + 1, 3))
+    X[tags.astype(np.int64)] = xyz.reshape(-1, 3)
+    out = []
+    for k, conn in zip(*gmsh.model.mesh.getElements(3)[::2], strict=True):
+        if int(k) != 4:
+            continue
+        T = conn.astype(np.int64).reshape(-1, 4)
+        a, b, c, d = (X[T[:, i]] for i in range(4))
+        vol = np.einsum("ij,ij->i", np.cross(b - a, c - a), d - a) / 6.0
+        faces = [np.linalg.norm(np.cross(q - p, r - p), axis=1) / 2.0
+                 for p, q, r in ((a, b, c), (a, b, d), (a, c, d), (b, c, d))]
+        height = 3.0 * np.abs(vol) / np.maximum(np.max(faces, axis=0), 1e-300)
+        bad = (vol <= 0) | (height < HX.BAND_HEIGHT_FLOOR * float(size))
+        if bad.any():
+            out.append(X[T[bad]].mean(axis=1))
+    return np.concatenate(out) if out else np.zeros((0, 3))
 
 
 def _flat_band(gmsh, size: float) -> int:

@@ -196,20 +196,11 @@ WALL_SHARED_CORNER = True
 RULE_WALL_CROSS = "LAD-cfd-tmp8"
 
 
-def wall_crossings(X: np.ndarray, T: np.ndarray, rec: dict | None = None) -> np.ndarray:
-    """Indices of the wall triangles (points X, triangles T) that cross another triangle they share no corner with, or
-    one they share a single corner with whose far edge goes through the other (WALL_SHARED_CORNER) - the wall crosses
-    itself there and no tetrahedral fill can have it as its boundary (gmsh's HXT: "PLC Error: A
-    segment and a facet intersect"). prism_layers.crossing_triangles' test; the candidate pairs (bounding spheres that
-    meet) from k-d trees over size classes (radii within a factor 2) instead of one locator query per triangle
-    (lab, turbine blade 00021166: 147,676 triangles, 180 crossing; the query loop took 40 s)."""
+def _near_pairs(X: np.ndarray, T: np.ndarray, rec: dict | None = None) -> tuple[np.ndarray, np.ndarray] | None:
+    """The wall triangles' candidate pairs (a, b) for a crossing: bounding spheres and boxes that meet, at most one
+    corner shared (WALL_SHARED_CORNER); None when there are more than CROSS_PAIRS_MAX (said in rec)."""
     from scipy.spatial import cKDTree
 
-    from meshpipeline.engines.bodyfit.prism_layers import _seg_hits_tri
-    none = np.zeros(0, dtype=np.int64)
-    T = np.asarray(T, dtype=np.int64)
-    if len(T) < 2:
-        return none
     P3 = X[T]
     lo, hi = P3.min(axis=1), P3.max(axis=1)
     c = P3.mean(axis=1)
@@ -233,7 +224,7 @@ def wall_crossings(X: np.ndarray, T: np.ndarray, rec: dict | None = None) -> np.
             if total > CROSS_PAIRS_MAX:
                 if rec is not None:
                     rec["crossing_check"] = f"skipped: over {CROSS_PAIRS_MAX} candidate pairs"
-                return none
+                return None
             # bounding spheres that meet, boxes that meet, at most one corner shared
             k = np.einsum("ij,ij->i", c[a_] - c[b_], c[a_] - c[b_]) <= (r[a_] + r[b_]) ** 2
             a_, b_ = a_[k], b_[k]
@@ -243,7 +234,26 @@ def wall_crossings(X: np.ndarray, T: np.ndarray, rec: dict | None = None) -> np.
             k = (Ta[:, :, None] == Tb[:, None, :]).sum(axis=(1, 2)) <= (1 if WALL_SHARED_CORNER else 0)
             pa.append(a_[k])
             pb.append(b_[k])
-    a, b = np.concatenate(pa), np.concatenate(pb)
+    return np.concatenate(pa), np.concatenate(pb)
+
+
+def wall_crossings(X: np.ndarray, T: np.ndarray, rec: dict | None = None) -> np.ndarray:
+    """Indices of the wall triangles (points X, triangles T) that cross another triangle they share no corner with, or
+    one they share a single corner with whose far edge goes through the other (WALL_SHARED_CORNER) - the wall crosses
+    itself there and no tetrahedral fill can have it as its boundary (gmsh's HXT: "PLC Error: A
+    segment and a facet intersect"). prism_layers.crossing_triangles' test; the candidate pairs (bounding spheres that
+    meet) from k-d trees over size classes (radii within a factor 2) instead of one locator query per triangle
+    (lab, turbine blade 00021166: 147,676 triangles, 180 crossing; the query loop took 40 s)."""
+    from meshpipeline.engines.bodyfit.prism_layers import _seg_hits_tri
+
+    none = np.zeros(0, dtype=np.int64)
+    T = np.asarray(T, dtype=np.int64)
+    if len(T) < 2:
+        return none
+    got = _near_pairs(X, T, rec)
+    if got is None:
+        return none
+    a, b = got
     eq = T[a][:, :, None] == T[b][:, None, :]
     nshare = eq.sum(axis=(1, 2))
     out = []
@@ -272,6 +282,114 @@ def wall_crossings(X: np.ndarray, T: np.ndarray, rec: dict | None = None) -> np.
                 h |= _seg_hits_tri(X[T[x][:, e0]], X[T[x][:, e1]], T0[:, 0], T0[:, 1], T0[:, 2])
         hit[s:s + 2_000_000] = h
     return np.unique(np.concatenate([a[hit], b[hit], *out])).astype(np.int64)
+
+
+#: LAD-cfd-tmp79: two wall triangles lying in one plane (normals within FOLD_DEG of each other or of opposite, each one's
+#: corners within FLAT_TOL_SHARE x the median edge of the other's plane) that overlap there - an edge of one across an
+#: edge of the other, or a corner of one inside the other - cross each other with no segment through a facet: gmsh's
+#: "Two segments intersect at point" (b001_070 on its ground plane, at z = 0, in every route, the bare wall's too)
+RULE_FLAT_OVERLAP = "LAD-cfd-tmp79"
+FLAT_TOL_SHARE = 1e-3
+
+
+def flat_overlaps(X: np.ndarray, T: np.ndarray, rec: dict | None = None) -> np.ndarray:
+    """LAD-cfd-tmp79: indices of the triangles that overlap another triangle lying in the same plane (see
+    RULE_FLAT_OVERLAP); pairs sharing an edge are the fold finder's (wall_spot_mend), not counted here."""
+    from meshpipeline.engines.bodyfit import wall_spot_mend as WM
+
+    none = np.zeros(0, dtype=np.int64)
+    T = np.asarray(T, dtype=np.int64)
+    if len(T) < 2:
+        return none
+    got = _near_pairs(X, T, rec)
+    if got is None:
+        return none
+    a, b = got
+    if not len(a):
+        return none
+    P = X[T]
+    n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+    ln = np.linalg.norm(n, axis=1)
+    n = n / np.where(ln > 0, ln, 1.0)[:, None]
+    cos = np.abs(np.einsum("ij,ij->i", n[a], n[b]))
+    tol = FLAT_TOL_SHARE * WM.median_edge(X, T)
+    d = np.abs(np.einsum("ijk,ik->ij", P[b] - P[a][:, :1, :], n[a])).max(axis=1)
+    k = (cos >= np.cos(np.radians(WM.FOLD_DEG))) & (d <= tol) & (ln[a] > 0) & (ln[b] > 0)
+    a, b = a[k], b[k]
+    if not len(a):
+        return none
+    # both into a's plane: 2-D coordinates on two axes of it
+    u = P[a][:, 1] - P[a][:, 0]
+    u = u / np.linalg.norm(u, axis=1)[:, None]
+    v = np.cross(n[a], u)
+    o = P[a][:, 0]
+
+    def flat(Q):
+        return np.stack(
+            [np.einsum("ijk,ik->ij", Q - o[:, None, :], u), np.einsum("ijk,ik->ij", Q - o[:, None, :], v)], axis=2
+        )
+
+    A2, B2 = flat(P[a]), flat(P[b])
+    shared = T[a][:, :, None] == T[b][:, None, :]
+    eps = 1e-9 * np.maximum(np.abs(A2).max(axis=(1, 2)), 1.0) ** 2
+
+    def orient(p, q, r):
+        return (q[:, 0] - p[:, 0]) * (r[:, 1] - p[:, 1]) - (q[:, 1] - p[:, 1]) * (r[:, 0] - p[:, 0])
+
+    hit = np.zeros(len(a), bool)
+    for i in range(3):
+        p1, p2 = A2[:, i], A2[:, (i + 1) % 3]
+        for j in range(3):
+            q1, q2 = B2[:, j], B2[:, (j + 1) % 3]
+            o1, o2 = orient(p1, p2, q1), orient(p1, p2, q2)
+            o3, o4 = orient(q1, q2, p1), orient(q1, q2, p2)
+            hit |= (o1 * o2 < -eps) & (o3 * o4 < -eps)
+    for S, R, own in ((B2, A2, shared.any(axis=1)), (A2, B2, shared.any(axis=2))):
+        # a corner of one strictly inside the other (a corner both share is not inside)
+        for i in range(3):
+            q = S[:, i]
+            w = [orient(R[:, j], R[:, (j + 1) % 3], q) for j in range(3)]
+            sgn = np.sign(orient(R[:, 0], R[:, 1], R[:, 2]))[:, None]
+            inside = (np.stack(w, axis=1) * sgn > eps[:, None]).all(axis=1)
+            hit |= inside & ~own[:, i]
+    return np.unique(np.concatenate([a[hit], b[hit]])).astype(np.int64)
+
+
+#: LAD-cfd-tmp79: a fill's stop is always placed - gmsh's words, the nodes it recorded, the surface's flat folds and
+#: slivers, its crossings (through a facet, or flat on each other); when none of them finds a spot that is said too
+RULE_STOP_PLACE = "LAD-cfd-tmp79"
+
+
+def crossing_spots(X: np.ndarray, T: np.ndarray, rec: dict, most: int = 64) -> list[list[float]]:
+    """LAD-cfd-tmp79: the centres (mm) of the surface's crossing triangles - through a facet (wall_crossings) and flat
+    on each other (flat_overlaps) - recorded as how many of each."""
+    T = np.asarray(T, np.int64)
+    c1 = wall_crossings(X, T, rec)
+    c2 = flat_overlaps(X, T, rec)
+    rec["stop_crossings"] = {"through": int(len(c1)), "flat_on_each_other": int(len(c2))}
+    c = np.unique(np.concatenate([c2, c1]))[:most]
+    return X[T[c]].mean(axis=1).tolist() if len(c) else []
+
+
+def place_stop(rec: dict, pts: list, found_by: str, X: np.ndarray | None = None, T: np.ndarray | None = None) -> list:
+    """LAD-cfd-tmp79: rec["fill_points_mm"] and rec["fill_place"] for a stopped fill: `pts` when given, else the
+    crossings of the surface (X, T) it was given, else 'no spot found' said."""
+    if not pts and X is not None and T is not None and len(T):
+        try:
+            pts, found_by = crossing_spots(X, T, rec), "crossings"
+        except Exception as exc:  # noqa: BLE001 - a look that fails names nothing; the stop stands as it was
+            rec["stop_crossings_why"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+    rec["fill_points_mm"] = [[round(float(x), 6) for x in p] for p in (pts or [])[:64]]
+    rec["fill_place"] = (
+        {"rule": RULE_STOP_PLACE, "found_by": found_by, "points": len(pts)}
+        if pts
+        else {
+            "rule": RULE_STOP_PLACE,
+            "found_by": None,
+            "words": "the fill stopped and no fold, sliver or crossing was found on the surface it was given",
+        }
+    )
+    return pts or []
 
 
 def _crosses(gmsh, rec: dict, wall: list[int] | None) -> bool:
@@ -1893,7 +2011,8 @@ def _wall_triangles(ws: Path) -> int:
 
 
 def _memory_room() -> float | None:
-    """Bytes this machine has to spare: the memory guard's share of its limit, less what is in use (None: unknown)."""
+    """Bytes this machine has to spare: the memory guard's share of its limit, less what is in use (None: unknown).
+    LAD-cfd-tmp71: route P's plan no longer reads it (tier_room does); left for the wall's own aim (WALL-tmp2)."""
     from meshpipeline.sandbox.liveness import MEMORY_GUARD_SHARE, memory_in_use
     got = memory_in_use()
     if got is None or got[1] <= 0:
@@ -1922,6 +2041,90 @@ def _memory_plan_room(spec: dict | None = None) -> float | None:
         d = MM.for_time(MM.for_cells(n), planned_s=None, wall_s=0.0, cells=n)
         machine = MM._by_name(d.get("machine")) if d.get("where") == "gce" else None
     return MM.usable_gib(machine) * 1024.0 ** 3 - PLAN_SELF_BYTES
+
+
+#: LAD-cfd-tmp71, THE PLAN'S MACHINE, NEVER THE BOX (the owner: the same input gives the same mesh on any machine):
+#: route P plans its layers and its stitch against the memory the PRODUCT gives a job of this planned size
+#: (contracts/mesh_machine: the standard machine, or the VM that RUN-9 / RUN-13 send a plan of these cells to) - a
+#: number from the plan, never the live memory of the box the job happens to run on. Before, the room was read live
+#: (memory_in_use): a 14 GB lab slot and a 40 GB one could plan different layer counts for the same part, and the same
+#: box planned differently under load. When the real box has less than its tier, the step is stopped by the memory
+#: guard and said as memory, so the product's own step up (RUN-3) runs the SAME plan on the next machine - nothing
+#: coarsened; in the lab the run ends "slot too small" instead of giving a different mesh.
+RULE_TIER = "LAD-cfd-tmp71"
+#: what route P's stage holds besides the stitch once the fill is made, per cell (the stage's measured peak is about
+#: 0.4 GB + 0.33 KB a cell, the stitch's own share 0.23-0.30 KB a cell): held = P_MEM_FLOOR + this x cells
+P_HELD_PER_CELL = 100.0
+
+
+def tier_cells(spec: dict) -> int:
+    """The planned cells the product routes this job's machine by (bodyfit/driver._route_machine: the plan's estimated
+    cells)."""
+    try:
+        return max(0, int(float(spec.get("estimated_cells") or 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def tier_decision(spec: dict) -> dict:
+    """The machine decision the product makes for a plan of tier_cells (as mesh_machine.route_cells, before the run)."""
+    from meshpipeline.contracts import mesh_machine as MM
+    cells = tier_cells(spec)
+    return MM.for_time(MM.for_cells(cells, why="the planned cells"), planned_s=None, wall_s=0.0, cells=cells)
+
+
+def tier_cpus(spec: dict) -> int:
+    """LAD-cfd-tmp73: the threads a stage of this plan runs on - the vCPUs of the plan's machine (tier_decision), never
+    the cores of the box the job happens to be on (the fill itself stays on one thread, LAD-cfd-tmp28)."""
+    from meshpipeline.contracts import mesh_machine as MM
+    return max(1, int(MM.cpus_of(tier_decision(spec))))
+
+
+#: LAD-cfd-tmp77, A PLAN TOO BIG FOR ITS MACHINE GOES UP A MACHINE, NEVER DOWN A SIZE: when route P's planned memory
+#: is more than the plan's own machine holds, the plan is kept and priced on the product's next machines in order
+#: (mesh_machine.step_up, as the product moves a run that ran out of memory) - the run on the smaller machine ends out of
+#: memory and the product runs the same plan one machine up. Only when the LARGEST machine cannot hold it are fewer
+#: layers built (by count, told with the numbers). Before, the plan's machine was the last word, and route P was cut
+#: or skipped there (then the wrap went a size coarser).
+RULE_TIER_UP = "LAD-cfd-tmp77"
+
+
+def _room_of(d: dict) -> tuple[float, float]:
+    """(bytes a stage may use, the job's files GiB held in the same memory) on the machine of decision d."""
+    from meshpipeline.contracts import mesh_machine as MM
+    gib = MM.USABLE_SHARE * float(d.get("memory_gib") or MM.CLOUD_RUN_GIB)
+    files = float(d.get("workspace_gib") or 0.0) if d.get("where") != "gce" else 0.0
+    return max(gib - files, 0.0) * 2**30, files
+
+
+def tier_room(spec: dict, need: float | None = None) -> tuple[float, dict]:
+    """LAD-cfd-tmp71: (bytes, record) a stage of this plan may use: the usable memory of the machine the product gives a
+    plan of tier_cells (mesh_machine.for_cells, then for_time's RUN-13 rule, as route_cells routes it before the run),
+    less, on the standard machine, whose memory also holds the job's files, the files a plan of that size writes.
+    LAD-cfd-tmp77: with `need` (bytes) more than that, the product's next machines in order (step_up) until one holds
+    it - the largest when none does (record "largest": True, "holds": False). Numbers of the plan only: the same on
+    every box."""
+    from meshpipeline.contracts import mesh_machine as MM
+    cells = tier_cells(spec)
+    d = tier_decision(spec)
+    planned = d.get("machine") or "standard"
+    room, files = _room_of(d)
+    steps = 0
+    while need is not None and room < need:
+        up = MM.step_up(d)
+        if up is None:
+            break
+        d, steps = up, steps + 1
+        room, files = _room_of(d)
+    rec = {"rule": RULE_TIER, "planned_cells": cells, "machine": d.get("machine") or "standard",
+           "memory_gib": float(d.get("memory_gib") or 0.0), "files_gib": round(files, 2), "room_gb": round(room / 1e9, 2)}
+    if need is not None:
+        rec.update(need_gb=round(need / 1e9, 2), holds=bool(room >= need))
+        if steps:
+            rec.update(up_rule=RULE_TIER_UP, planned_machine=planned, machines_up=steps)
+        if room < need:
+            rec["largest"] = MM.step_up(d) is None
+    return room, rec
 
 
 #: WALL-tmp4, ROUTE P FITS THE MACHINE BY THE FILL IT MAKES, THEN BY FEWER LAYERS: with the cube fill route P writes
@@ -1955,14 +2158,16 @@ def memory_words(fit: dict) -> str:
     """WALL-tmp4: the layers built for the machine's memory, in plain words."""
     if not isinstance(fit, dict) or not fit.get("layers_used"):
         return ""
-    return (f"{int(fit['layers_asked'])} wall layers were planned; this machine's memory holds "
-            f"{int(fit['layers_used'])} on this wall, so {int(fit['layers_used'])} were built.")
+    return (f"{int(fit['layers_asked'])} wall layers were planned; they need about {float(fit.get('need_gb') or 0):.0f} GB "
+            f"on this wall and the largest machine has {float(fit.get('room_gb') or 0):.0f} GB, so "
+            f"{int(fit['layers_used'])} were built.")
 
 
 def _p_fits(ws: Path, spec: dict, rec: dict) -> bool:
-    """Whether route P's memory (p_memory_estimate on p_fill_cells) fits what this machine has to spare; when it does
-    not, the most layers that fit (WALL-tmp4: spec["layers"] lowered for this route, recorded as rec["memory_fit"] and
-    said with the delivered mesh). False - the reason in plain words - only when not even one layer fits."""
+    """Whether route P's memory (p_memory_estimate on p_fill_cells) fits the memory of the machine this plan runs on
+    (tier_room, LAD-cfd-tmp71: a number from the plan, never the box); when it does not, the most layers that fit
+    (WALL-tmp4: spec["layers"] lowered for this route, recorded as rec["memory_fit"] and said with the delivered mesh).
+    False - the reason in plain words - only when not even one layer fits."""
     try:
         tris = _wall_triangles(ws)
     except OSError:
@@ -1980,43 +2185,47 @@ def _p_fits(ws: Path, spec: dict, rec: dict) -> bool:
     need, cells = p_memory_estimate(tris, eff(layers), fill)
     rec["p_memory_estimate_gb"] = round(need / 1e9, 2)
     rec["p_fill_cells_estimate"] = int(fill)
-    room = _memory_room()
-    if room is None:
-        return True
+    room, tier = tier_room(spec, need)
+    rec["p_memory_tier"] = tier
     rec["p_memory_room_gb"] = round(room / 1e9, 2)
     if need <= room:
+        # (LAD-cfd-tmp77: on a machine above the plan's own, when it takes that: the plan is kept)
         return True
     for n in range(layers - 1, 0, -1):
         need_n, _cells_n = p_memory_estimate(tris, eff(n), fill)
         if need_n <= room:
             fit = {"rule": RULE_MEM, "layers_asked": layers, "layers_used": n, "need_gb": round(need / 1e9, 2),
-                   "need_gb_used": round(need_n / 1e9, 2), "room_gb": round(room / 1e9, 2), "wall_triangles": tris}
+                   "need_gb_used": round(need_n / 1e9, 2), "room_gb": round(room / 1e9, 2), "wall_triangles": tris,
+                   "machine": tier.get("machine"), "largest": bool(tier.get("largest"))}
             spec["layers"] = n
             rec["memory_fit"] = fit
             return True
     rec["why"] = (f"our own prism layers (route P) would need about {need / 1e9:.1f} GB on this wall ({tris:,} wall "
-                  f"triangles, {layers} layers, about {cells / 1e6:.1f} million cells) and this machine has "
+                  f"triangles, {layers} layers, about {cells / 1e6:.1f} million cells) and the largest machine has "
                   f"{max(room, 0.0) / 1e9:.1f} GB to spare, so route P is skipped here")
     return False
 
 
 def _stitch_fits(cells: int, rec: dict, *, tets: int | None = None, layer_cells: int | None = None,
-                 layers: int | None = None) -> bool:
-    """Whether the stitch of `cells` cells (P_STITCH_*) fits what the machine has to spare once the fill is made.
-    Where it does not, the route stops here with the reason in plain words (before the machine runs out), and the
-    fill's and the layers' cells are recorded (WALL-tmp10: the caller builds the stack again with the layers that
-    fit, runner.stitch_layers)."""
+                 layers: int | None = None, spec: dict | None = None) -> bool:
+    """Whether the stitch of `cells` cells (P_STITCH_*) fits the plan's machine (tier_room, LAD-cfd-tmp71) once the
+    fill is made, less what the stage holds by then (P_MEM_FLOOR + P_HELD_PER_CELL a cell: counts, never the box's
+    live memory). Where it does not, the route stops here with the reason in plain words (before the machine runs
+    out), and the fill's and the layers' cells are recorded (WALL-tmp10: the caller builds the stack again with the
+    layers that fit, runner.stitch_layers)."""
     need = P_STITCH_FLOOR + P_STITCH_PER_CELL * float(cells)
     rec["p_stitch_estimate_gb"] = round(need / 1e9, 2)
-    room = _memory_room()
-    if room is None or need <= room:
+    held = P_MEM_FLOOR + P_HELD_PER_CELL * float(cells)
+    tier, _t = tier_room(spec or {}, need + held)            # (LAD-cfd-tmp77: up a machine before fewer layers)
+    room = tier - held
+    if need <= room:
         return True
     rec["p_stitch_room_gb"] = round(room / 1e9, 2)
     if tets is not None and layer_cells is not None and layers is not None:
         rec["p_stitch_cells"] = {"tets": int(tets), "per_layer": int(layer_cells), "layers": int(layers),
                                  "room_bytes": float(room)}
     rec["why"] = (f"our own prism layers (route P) made {cells / 1e6:.1f} million cells, more than the plan expected; "
-                  f"joining them into one mesh would need about {need / 1e9:.1f} GB and this machine has "
+                  f"joining them into one mesh would need about {need / 1e9:.1f} GB and the largest machine has "
                   f"{max(room, 0.0) / 1e9:.1f} GB to spare, so route P stops here")
     return False
 
@@ -2568,7 +2777,7 @@ def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict
     gmsh.clear()
     _give_back_memory()
     if not _stitch_fits(len(tets) + int(stack.prism_live().sum()), rec, tets=len(tets),
-                        layer_cells=int(stack.layered.sum()), layers=int(stack.n)):
+                        layer_cells=int(stack.layered.sum()), layers=int(stack.n), spec=spec):
         return False
     nv = len(stack.V)
     lo = np.asarray(spec["domain_min"], float) * MM
@@ -2752,6 +2961,45 @@ LAST_RUNG_ROUTES = ("T", "T1")
 DELAUNAY_FILL_ROUTES = ("P1", "T1")
 
 
+#: LAD-cfd-tmp76: a fill that stops naming no point ("two exactly self-intersecting facets") is placed by the surface it
+#: was given - its pairs folded flat and its slivers (wall_spot_mend's definitions, the wall stage's WALL-tmp37) - so the
+#: stop names the spot: route P lowers the columns there, the last rung mends the wall there
+RULE_FLAT_SPOTS = "LAD-cfd-tmp76"
+
+
+def flat_spots(X: np.ndarray, T: np.ndarray, h: float | None = None, most: int = 64) -> list[list[float]]:
+    """LAD-cfd-tmp76: the centres (mm) of the surface's slivers and of the worse triangle of each pair folded flat."""
+    from meshpipeline.engines.bodyfit import wall_spot_mend as WM
+    T = np.asarray(T, np.int64)
+    if not len(T):
+        return []
+    bad = WM.bad_triangles(np.asarray(X, float), T, h)
+    return np.asarray(X, float)[T[bad[:most]]].mean(axis=1).tolist()
+
+
+def _flat_spots_filler(stack, rec: dict) -> list[list[float]]:
+    try:
+        P, F = stack.filler_surface()
+        pts = flat_spots(P, F)
+    except Exception as exc:  # noqa: BLE001 - a look that fails names nothing; the stop stands as it was
+        rec["flat_spots_why"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+        return []
+    rec["flat_spots_filler"] = int(len(pts))
+    return pts
+
+
+def _flat_spots_gmsh(gmsh, rec: dict) -> list[list[float]]:
+    try:
+        X, T = _wall_mesh(gmsh, None)
+        used = np.unique(T)
+        pts = flat_spots(X, T) if len(used) else []
+    except Exception as exc:  # noqa: BLE001 - as above
+        rec["flat_spots_why"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+        return []
+    rec["flat_spots_surface"] = int(len(pts))
+    return pts
+
+
 def _generate_named(gmsh, rec: dict) -> None:
     """LAD-cfd-tmp60: gmsh's 3-D mesh; when it stops, the points it named (its words, else the nodes it recorded) go to
     rec["fill_points_mm"] before the stop is raised as before. gmsh's own words still reach the log."""
@@ -2769,8 +3017,16 @@ def _generate_named(gmsh, rec: dict) -> None:
             os.dup2(saved[1], 2)
             cap.seek(0)
             said = _plc_points(cap.read().decode(errors="replace"))
-            pts = said or _error_nodes(gmsh)
-            rec["fill_points_mm"] = [[round(x, 6) for x in p] for p in pts[:64]]
+            nodes = [] if said else _error_nodes(gmsh)
+            flat = [] if said or nodes else _flat_spots_gmsh(gmsh, rec)
+            pts = said or nodes or flat
+            X = T = None
+            if not pts:
+                try:
+                    X, T = _wall_mesh(gmsh, None)
+                except Exception:  # noqa: BLE001 - nothing to look at; said as not found
+                    pass
+            place_stop(rec, pts, "gmsh's words" if said else RULE_ERROR_NODES if nodes else RULE_FLAT_SPOTS, X, T)
             raise
         finally:
             os.dup2(saved[0], 1)
@@ -2804,14 +3060,30 @@ def _generate_or_lower(gmsh, stack, rec: dict, tries: int) -> bool:
             os.dup2(saved[1], 2)
             cap.seek(0)
             said = _plc_points(cap.read().decode(errors="replace"))
-            pts = said or _error_nodes(gmsh)
-            if tries >= HXT_RETRIES or not pts:
+            nodes = [] if said else _error_nodes(gmsh)
+            pts = said or nodes or _flat_spots_filler(stack, rec)
+            by = "gmsh's words" if said else RULE_ERROR_NODES if nodes else RULE_FLAT_SPOTS
+            if not pts:
+                # (LAD-cfd-tmp76: nothing named and nothing flat on the filler: the stop is still placed when it can be;
+                # LAD-cfd-tmp79: the filler's own crossings, through a facet or flat on each other, last)
+                flat = _flat_spots_gmsh(gmsh, rec)
+                X = T = None
+                if not flat:
+                    try:
+                        X, T = stack.filler_surface()
+                    except Exception:  # noqa: BLE001 - nothing to look at; said as not found
+                        pass
+                place_stop(rec, flat, RULE_FLAT_SPOTS, X, T)
+                raise
+            if tries >= HXT_RETRIES:
+                place_stop(rec, pts, by)
                 raise
             n = PL.lower_at(stack, pts, rec)
             rec.setdefault("filler_hxt_retries", []).append(
                 {"points_mm": [[round(x, 4) for x in p] for p in pts[:4]], "columns_lowered": n, "why": str(exc)[:120],
-                 "found_by": "gmsh's words" if said else RULE_ERROR_NODES})
+                 "found_by": by})
             if not n:
+                place_stop(rec, pts, by)
                 raise
             return False
         finally:
@@ -2894,8 +3166,14 @@ def volume(ws: Path, spec: dict, route: str, rec: dict, stack=None, tries: int =
             # route P: the band's fill stops at a point gmsh names like the plain fill does, and is refilled the same
             # way (LAD-cfd-19: the columns there lowered, at most HXT_RETRIES times)
             fill = None if stack is None else (lambda: _generate_or_lower(gmsh, stack, rec, tries))
+
+            def lower(pts) -> bool:
+                # LAD-cfd-tmp75: a flat band cell the optimisers left lowers the columns under it (the same budget of
+                # fills as a crossing gmsh names); False when no fill is left or nothing is layered there
+                from meshpipeline.engines.bodyfit import prism_layers as PL
+                return stack is not None and tries < HXT_RETRIES and PL.lower_at(stack, pts, rec) > 0
             rc = close_on_join(gmsh, ws, spec, route, rec, base=base, inner=inner, layer_vols=layer_vols,
-                               stack=stack, generate=fill)
+                               stack=stack, generate=fill, lower=lower)
             if rc == FILL_AGAIN:
                 raise _FillAgain
             return rc

@@ -482,7 +482,7 @@ def test_the_finer_gap_wrap_is_planned_from_counts_not_the_clock(tmp_path, monke
 def _p_case(monkeypatch, tmp_path, *, tris: int, room_gb: float, hexcore: bool):
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
     monkeypatch.setattr(BM, "_wall_triangles", lambda ws: tris)
-    monkeypatch.setattr(BM, "_memory_room", lambda: room_gb * 1e9)
+    monkeypatch.setattr(BM, "tier_room", lambda spec, need=None: (room_gb * 1e9, {}))   # LAD-cfd-tmp71: the plan's machine
     monkeypatch.setattr(BM, "HEXCORE", [hexcore])
     return BM
 
@@ -510,8 +510,8 @@ def test_route_p_builds_the_most_layers_that_fit_and_says_so(tmp_path, monkeypat
     fit = rec["memory_fit"]
     assert fit["rule"] == "WALL-tmp4" and fit["layers_asked"] == 10 and fit["layers_used"] == 3 and spec["layers"] == 3
     assert fit["need_gb_used"] <= fit["room_gb"] < fit["need_gb"]
-    assert BM.memory_words(fit) == ("10 wall layers were planned; this machine's memory holds 3 on this wall, so 3 "
-                                    "were built.")
+    w = BM.memory_words(fit)        # (LAD-cfd-tmp77: told with the numbers, the largest machine's)
+    assert w.startswith("10 wall layers were planned; they need about ") and w.endswith("so 3 were built.")
     # not even one layer fits: the route is given up, said (the run goes on to the next route)
     BM = _p_case(monkeypatch, tmp_path, tris=10_000_000, room_gb=8.0, hexcore=True)
     rec = {}
@@ -848,8 +848,8 @@ def test_a_stitch_past_the_machine_is_built_again_with_the_layers_that_fit(tmp_p
     got = R._route(tmp_path, "P", spec, bashrc="", deadline=__import__("time").monotonic() + 3600, threads=1)
     assert seen == [10, 4] and got["mesh_ok"] and PL.read_spec(tmp_path)["layers"] == 10
     assert got["memory_fit"]["rule"] == "WALL-tmp10" and got["memory_fit"]["layers_used"] == 4
-    assert memory_words(got["memory_fit"]) == ("10 wall layers were planned; this machine's memory holds 4 on this "
-                                               "wall, so 4 were built.")
+    w = memory_words(got["memory_fit"])
+    assert w.startswith("10 wall layers were planned; they need about ") and w.endswith("so 4 were built.")
     # not even one layer fits: the route's own reason stands, recorded
     seen.clear()
     cells["room_bytes"] = 1.0e9

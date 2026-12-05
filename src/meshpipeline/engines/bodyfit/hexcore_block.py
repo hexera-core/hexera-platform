@@ -1126,6 +1126,12 @@ def prepare(ws: Path, spec: dict, record: dict, *, foam: Foam, bashrc: str, rank
         return
     try:
         rec = build_core(ws, spec, foam=foam, bashrc=bashrc, ranks=ranks, internal=internal)
+    except subprocess.TimeoutExpired as exc:
+        # LAD-cfd-tmp72: a memory stop with a bigger machine left ends the run (the same plan one machine up)
+        raise_if_out_of_memory(ws, exc, "the cube core")
+        logger.warning("bodyfit: hex core stopped", exc_info=True)
+        rec = {"ok": False, "why": f"stopped: {stop_reason(exc)}",
+               "words": "the cube fill could not be built for this part"}
     except Exception as exc:  # noqa: BLE001 - a core that cannot be built gives the tetrahedra, never a lost run
         logger.warning("bodyfit: hex core stopped", exc_info=True)
         rec = {"ok": False, "why": f"stopped: {stop_reason(exc)}",
@@ -1244,18 +1250,56 @@ def join_core(ws: Path, *, foam: Foam, bashrc: str) -> str:
     return ""
 
 
+#: LAD-cfd-tmp72, OUT OF MEMORY ENDS THE RUN, THE PLAN KEPT (the owner: the same input gives the same mesh on any
+#: machine): every step is planned on the memory of the machine the product gives this plan (bodyfit_mesh.tier_room).
+#: A step the memory guard stops therefore ran on a box smaller than its plan's machine - so the run ends there, said as
+#: memory, and the product's step up (contracts/native_time RUN-3) runs the SAME plan one machine up. It never falls
+#: through to another route, a coarser size or plain tetrahedra (a different mesh on a smaller box). Only where no bigger
+#: machine is left does a memory stop end that route alone, as before.
+RULE_OOM = "LAD-cfd-tmp72"
+
+
+class OutOfMemoryStop(Exception):
+    """A step stopped by the memory guard on a box smaller than the plan's machine: ends the run (RULE_OOM)."""
+
+    def __init__(self, step: str, used_gib: float = 0.0, limit_gib: float = 0.0) -> None:
+        super().__init__(f"{step}: out of memory ({used_gib:.1f} of {limit_gib:.1f} GiB)")
+        self.step, self.used_gib, self.limit_gib = str(step), float(used_gib or 0.0), float(limit_gib or 0.0)
+
+
+def bigger_machine(ws: Path) -> bool:
+    """Whether the product has a bigger machine for this workspace's plan (mesh_machine.step_up from the machine it is
+    on - the standard machine when none is written)."""
+    from meshpipeline.contracts import mesh_machine as MM
+    try:
+        return MM.step_up(MM.read(ws)) is not None
+    except Exception:  # noqa: BLE001 - a decision that cannot be read: the largest is not assumed
+        logger.debug("bodyfit: next machine not read", exc_info=True)
+        return True
+
+
+def raise_if_out_of_memory(ws: Path, exc: BaseException, step: str) -> None:
+    """RULE_OOM: raise OutOfMemoryStop for a memory-guard stop (`exc`) when a bigger machine is left; else nothing."""
+    memory = bool(getattr(exc, "out_of_memory", False)) or getattr(exc, "used_gib", None) is not None
+    if memory and bigger_machine(ws):
+        raise OutOfMemoryStop(step, float(getattr(exc, "used_gib", 0.0) or 0.0),
+                              float(getattr(exc, "limit_gib", 0.0) or 0.0)) from exc
+
+
 def _guarded(route_fn: Callable[..., dict], ws: Path, route: str, spec: dict, filler: str, **kw) -> dict:
     """One build of a route; a stage stopped by the run's memory guard or its progress watch (a TimeoutExpired:
     MemoryExpired, watched_step.StepStopped - stalled or crawling, INT-tmp48) ends this build only - the route records
     it and the run goes on to its next planned step, never losing the meshes it already has (board part 00050662: the
     tetrahedral rebuild of route P1 ran out of memory and the whole CAD-fitted attempt was lost, with route A2 still to
-    come)."""
+    come). LAD-cfd-tmp72: a memory stop with a bigger machine left
+    ends the run instead (raise_if_out_of_memory)."""
     import subprocess
 
     from meshpipeline.engines.watched_step import stop_words, stopped_kind
     try:
         return route_fn(ws, route, spec, filler=filler, **kw)
     except subprocess.TimeoutExpired as exc:
+        raise_if_out_of_memory(ws, exc, f"route {route}")
         memory = getattr(exc, "used_gib", None) is not None
         logger.warning("bodyfit: route %s with %s stopped (%s)", route, filler, type(exc).__name__)
         out = {"route": route, "why": f"the build with {filler} stopped: " + (

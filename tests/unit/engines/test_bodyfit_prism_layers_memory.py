@@ -383,27 +383,77 @@ def _stl_header(path, n):
 
 def test_route_p_is_skipped_in_plain_words_where_its_memory_would_not_fit(tmp_path, monkeypatch):
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
-    from meshpipeline.sandbox import liveness
     _stl_header(tmp_path / BM.SURFACE_STL, 1_000_000)
     spec = {"layers": 5, "estimated_cells": 4_000_000}
     need, cells = BM.p_memory_estimate(1_000_000, 5, 4_000_000)
     assert cells == 9_000_000 and need == pytest.approx(BM.P_MEM_FLOOR + BM.P_MEM_PER_CELL * 9e6)
-    monkeypatch.setattr(liveness, "memory_in_use", lambda: (1e9, 8e9))       # an 8 GB machine, 1 GB in use
+    monkeypatch.setattr(BM, "tier_room", lambda spec, need=None: (6e9, {}))       # a plan whose machine has 6 GB to spare
     rec: dict = {}
     assert BM.volume(tmp_path, spec, "P", rec) == BM.FAILED
     assert "route P is skipped" in rec["why"] and "1,000,000 wall triangles" in rec["why"]
     assert rec["p_memory_estimate_gb"] > rec["p_memory_room_gb"]
-    monkeypatch.setattr(liveness, "memory_in_use", lambda: (1e9, 64e9))      # a 64 GB machine: it fits
+    monkeypatch.setattr(BM, "tier_room", lambda spec, need=None: (60e9, {}))      # 60 GB: it fits
     rec = {}
     assert BM._p_fits(tmp_path, spec, rec) and "why" not in rec
-    monkeypatch.setattr(liveness, "memory_in_use", lambda: None)             # unknown: route P runs
-    assert BM._p_fits(tmp_path, spec, {})
 
 
 def test_the_stitch_stops_in_plain_words_when_the_fill_made_more_than_fits(monkeypatch):
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
-    from meshpipeline.sandbox import liveness
-    monkeypatch.setattr(liveness, "memory_in_use", lambda: (3e9, 8e9))
+    monkeypatch.setattr(BM, "tier_room", lambda spec, need=None: (8e9, {}))
     rec: dict = {}
-    assert not BM._stitch_fits(40_000_000, rec) and "route P stops here" in rec["why"]
-    assert BM._stitch_fits(2_000_000, {})
+    assert not BM._stitch_fits(40_000_000, rec, spec={}) and "route P stops here" in rec["why"]
+    assert BM._stitch_fits(2_000_000, {}, spec={})
+
+
+# ------------------------------------------------- LAD-cfd-tmp71: the plan's machine, never the box ----
+def test_route_p_plans_on_the_memory_of_the_plans_machine_whatever_box_it_runs_on(tmp_path, monkeypatch):
+    from meshpipeline.contracts import mesh_machine as MM
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    from meshpipeline.sandbox import liveness
+    _stl_header(tmp_path / BM.SURFACE_STL, 1_000_000)
+    monkeypatch.setattr(BM, "HEXCORE", [True])
+    got = []
+    for box in ((1e9, 14 * 2**30), (1e9, 40 * 2**30), (30e9, 40 * 2**30), None):   # 14 GB, 40 GB, loaded, unknown
+        monkeypatch.setattr(liveness, "memory_in_use", lambda b=box: b)
+        spec = {"layers": 12, "estimated_cells": 3_000_000}
+        rec: dict = {}
+        ok = BM._p_fits(tmp_path, spec, rec)
+        got.append((ok, spec["layers"], rec.get("p_memory_room_gb"), (rec.get("p_memory_tier") or {}).get("machine")))
+    assert len(set(got)) == 1                                      # the same plan on every box
+    # a plan of 3 M cells runs on the speed machine (RUN-13): its usable memory is the room
+    room, tier = BM.tier_room({"estimated_cells": 3_000_000})
+    assert tier["machine"] == MM.SPEED_MACHINE_NAME
+    assert room == pytest.approx(MM.USABLE_SHARE * MM.SPEED_MACHINE.memory_gib * 2**30)
+    # under the speed rule: the standard machine, less the files it keeps in its memory
+    room, tier = BM.tier_room({"estimated_cells": 1_000_000})
+    assert tier["machine"] == "standard" and tier["files_gib"] > 0
+    assert room == pytest.approx((MM.usable_gib(None) - 1e6 * MM.FLOW_FILE_BYTES_PER_CELL / 2**30) * 2**30, rel=1e-3)
+
+
+def test_the_stitch_is_checked_on_counts_never_on_the_box(monkeypatch):
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    from meshpipeline.sandbox import liveness
+    spec = {"estimated_cells": 1_000_000}
+    seen = set()
+    for box in ((1e9, 8 * 2**30), (1e9, 64 * 2**30), None):
+        monkeypatch.setattr(liveness, "memory_in_use", lambda b=box: b)
+        seen.add((BM._stitch_fits(30_000_000, {}, spec=spec), BM._stitch_fits(10_000_000_000, {}, spec=spec)))
+    assert seen == {(True, False)}
+
+
+def test_a_plan_its_machine_cannot_hold_is_priced_one_machine_up_never_a_size_down():
+    # LAD-cfd-tmp77: route P's planned memory past the plan's own machine walks the product's machines in order
+    from meshpipeline.contracts import mesh_machine as MM
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    spec = {"estimated_cells": 1_000_000}
+    room0, t0 = BM.tier_room(spec)
+    room1, t1 = BM.tier_room(spec, room0 * 1.5)
+    assert room1 >= room0 * 1.5 and t1["holds"] and t1["machines_up"] >= 1 and t1["planned_machine"] == t0["machine"]
+    big = MM.USABLE_SHARE * MM.CEILING.memory_gib * 2**30
+    room2, t2 = BM.tier_room(spec, big * 2)
+    assert room2 == pytest.approx(big) and t2["largest"] and not t2["holds"] and t2["machine"] == MM.CEILING.name
+    # the same numbers whatever the box
+    from meshpipeline.sandbox import liveness
+    import unittest.mock as um
+    with um.patch.object(liveness, "memory_in_use", lambda: (1e9, 8 * 2**30)):
+        assert BM.tier_room(spec, room0 * 1.5)[0] == room1
