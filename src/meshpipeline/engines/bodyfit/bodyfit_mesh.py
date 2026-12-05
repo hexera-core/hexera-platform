@@ -1401,14 +1401,45 @@ def _read_wall(ws: Path) -> tuple[np.ndarray, np.ndarray]:
 
 #: LAD-cfd-tmp25: a wrapped wall's stack is counted per spot (prism_layers.RULE_STEPPED); off: one count for the wall
 STEPPED_ON = True
+#: LAD-cfd-tmp36: a wrapped wall keeps the asked count at every spot, its heights scaled to fit there
+#: (prism_layers.RULE_KEEP_COUNT) - before STEPPED_ON's whole layers at the asked heights; off: tmp25 as it was
+KEEP_COUNT_ON = True
+
+
+def layer_mode(spec: dict) -> tuple[bool, bool]:
+    """(stepped, keep_count) for this spec's wall: LAD-cfd-tmp36 on a wrapped wall when KEEP_COUNT_ON, else tmp25's
+    stepped stack when STEPPED_ON; neither on a wall that was not wrapped (its stack is scaled whole, as always)."""
+    wrapped = bool(spec.get("wrapped"))
+    keep = wrapped and KEEP_COUNT_ON
+    return (wrapped and STEPPED_ON and not keep), keep
+
+
+def planned_tops(V: np.ndarray, T: np.ndarray, spec: dict) -> np.ndarray | None:
+    """LAD-cfd-tmp37: per wall node (V in mm) the tallest column the layer builder can give it - the asked stack under
+    the wall's own room (local_plan_scale, the cap the builder puts on every node before its other rules, which only
+    lower it), in mm. None where the builder has no such cap (a wall that was not wrapped: the planned stack holds)."""
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    n = int(spec.get("layers") or 0)
+    first = float(spec.get("first_m") or 0.0) * MM
+    if not spec.get("wrapped") or n <= 0 or first <= 0 or not len(T):
+        return None
+    stepped, keep = layer_mode(spec)
+    g = float(spec.get("layer_growth") or 1.2)
+    stepped = stepped and n >= 2
+    if stepped:
+        g, _fit = PL.fit_growth(V, T, first=first, growth=g, n=n)
+    H = PL.stack_heights(first, g, n)
+    sp = PL.local_plan_scale(V, T, first=first, growth=g, n=n, stepped=stepped, mean_width=keep)
+    return PL.stepped_heights(H, sp)[:, -1] if stepped else np.clip(sp, 0.0, 1.0) * float(H[-1])
 
 
 def wrapped_layer_counts(V: np.ndarray, T: np.ndarray, spec: dict) -> np.ndarray | None:
     """LAD-cfd-tmp25: per wall triangle, the most layers its corners' planned columns hold (local_plan_scale,
-    stepped) - what route P's memory is priced on; None when the wall is not counted per spot."""
+    stepped) - what route P's memory is priced on; None when the wall is not counted per spot (LAD-cfd-tmp36: every
+    spot holds the asked count)."""
     from meshpipeline.engines.bodyfit import prism_layers as PL
     n = int(spec.get("layers") or 0)
-    if not (spec.get("wrapped") and STEPPED_ON) or n < 2 or not len(T):
+    if not layer_mode(spec)[0] or n < 2 or not len(T):
         return None
     first = float(spec.get("first_m") or 0.0) * MM
     g, _fit = PL.fit_growth(V, T, first=first, growth=float(spec.get("layer_growth") or 1.2), n=n)
@@ -1432,18 +1463,20 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
     bare = bare_mask(ws, V)
     # CFDREQ-56: on a wrapped wall the plan follows the local wall size
     # LAD-cfd-tmp25: ...each spot with the whole asked layers its cells hold, at their asked heights
-    stepped = bool(spec.get("wrapped")) and STEPPED_ON
+    # LAD-cfd-tmp36: ...or (on) each spot with every asked layer, its heights scaled to fit there
+    stepped, keep_count = layer_mode(spec)
     if stepped and n >= 2:
         # LAD-cfd-tmp35: the growth lowered (first height kept) where that holds more of the asked layers
         growth, fit = PL.fit_growth(V, T, first=first, growth=growth, n=n)
         if fit:
             rec["growth_fit"] = fit
-    plan = PL.local_plan_scale(V, T, first=first, growth=growth, n=n, stepped=stepped) if spec.get("wrapped") else None
+    plan = (PL.local_plan_scale(V, T, first=first, growth=growth, n=n, stepped=stepped, mean_width=keep_count)
+            if spec.get("wrapped") else None)
     # CFDREQ-904 amended: a wall-function stack keeps its first layer down to the y+ band's floor; a resolved one scales
     keep = PL.first_floor_of(spec)
     stack = PL.build(V, T, first=first, growth=growth, n=n, rec=rec, floor=floor_mm(spec), bare_nodes=bare,
                      plan_scale=plan, keep_first=keep is not None, first_floor=keep if keep is not None else 1.0,
-                     stepped=stepped)
+                     stepped=stepped, keep_count=keep_count)
     if spec.get("wrapped") and n > 0:
         rec["first_cells"] = PL.first_cells(stack, first)
     return stack

@@ -1163,7 +1163,7 @@ def _floor_shape(s: np.ndarray, live0: np.ndarray, ms: float, plain: bool = Fals
 
 
 def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = False,
-                   ms: float = MIN_SCALE, plain: bool = False) -> np.ndarray:
+                   ms: float = MIN_SCALE, plain: bool = False, mean_width: bool = False) -> np.ndarray:
     """The two shape rules (FLAT_TOP, TOP_SHAPE_*): the stack lowered where its top cell would not be flat or its top
     triangle would be stretched, crowded or turned. `table`: CFDREQ-904's kept-first heights (the top layer of a
     lowered column is then its own, not the planned one scaled). `plain`: the rules as they were before LAD-cfd-tmp27
@@ -1174,8 +1174,8 @@ def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = F
     _, area = _face_normals(V, T)
     root = np.full(len(V), np.inf)
     np.minimum.at(root, T.ravel(), np.repeat(np.sqrt(area), 3))
-    if stepped and not plain:
-        root = node_width(V, T)               # LAD-cfd-tmp35: the spot's own width (NODE_WIDTH)
+    if (stepped or mean_width) and not plain:
+        root = node_width(V, T)               # LAD-cfd-tmp35 / tmp36: the spot's own width (NODE_WIDTH)
     flat = scale_for_top(H, FLAT_TOP * np.where(np.isfinite(root), root, 1e300), table, stepped)
     if stepped and STEP_CAP_BY_DIFFERENCE and not plain:
         # LAD-cfd-tmp32: a stepped column is held by its neighbours (one layer a step, stepped_snap) and by the face
@@ -1249,7 +1249,7 @@ def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = F
     return s
 
 
-def _fan_local_undo(stack: "LayerStack", s_plain: np.ndarray, E, ds, ms: float, carries, rec: dict) -> None:
+def _fan_local_undo(stack: LayerStack, s_plain: np.ndarray, E, ds, ms: float, carries, rec: dict) -> None:
     """LAD-cfd-tmp31: the faces between layer cells measured as built; where one is past FAN_FACE_MAX and a column of
     its two cells stands higher than the pre-tmp27 rules let it (s_plain), those columns step back down to that height
     - there alone, a pass at a time. Recorded: the nodes stepped down, the faces past before and after, and where."""
@@ -1509,6 +1509,20 @@ NODE_WIDTH = "mean"
 GROWTH_FIT = True
 GROWTH_FLOOR = 1.1
 
+#: LAD-cfd-tmp36, THE ASKED COUNT IS KEPT SPOT BY SPOT; THE STACK IS MADE THINNER TO FIT: on a wrapped wall every column
+#: keeps every asked layer, each height scaled down by the same share where the spot's cells are smaller than the plan's
+#: (the first layer thinner there: its y+ is measured and said, with the all-y+ advice), so the top layer stays
+#: FLAT_TOP of the spot's own width (node_width) and the stack about two of its cells deep. A column holds no layer only
+#: where even that stack does not fit (a gap, a sharp inside corner, a column the checks took down) or its first layer
+#: would be under KEEP_COUNT_MIN_SCALE of the planned one - there alone, said with where and how much (first_cells).
+#: Before (tmp25) each spot kept the asked HEIGHTS and dropped layers: the plan's first layer was taller than the room
+#: on most of a wrapped wall (a vehicle: planned 2.88 mm on 9.7 mm cells, wrapped cells 0.3-0.6 mm), so 72-99% of it
+#: held one thin layer of the 3-7 asked (joined rerun, 5 Dec: 8 external parts)
+RULE_KEEP_COUNT = "LAD-cfd-tmp36"
+KEEP_COUNT_MIN_SCALE = 0.01
+#: ...and the bare spots first_cells names (largest first)
+BARE_SPOTS_SAID = 5
+
 
 def node_width(V, T) -> np.ndarray:
     """(nv,) a node's wall width: NODE_WIDTH "mean" the area-weighted mean of its faces' widths (square root of the
@@ -1562,14 +1576,16 @@ def fit_growth(V, T, *, first: float, growth: float, n: int) -> tuple[float, dic
                     "full_share_used_growth": round(float(na[k1 >= n].sum()) / tot, 4)}
 
 
-def local_plan_scale(V, T, *, first: float, growth: float, n: int, stepped: bool = False) -> np.ndarray:
+def local_plan_scale(V, T, *, first: float, growth: float, n: int, stepped: bool = False,
+                     mean_width: bool = False) -> np.ndarray:
     """CFDREQ-56, THE PLAN THAT FOLLOWS THE LOCAL WALL SIZE (a wrapped wall: its triangles are far smaller on thin parts
     and edges than the body plan's, and a body-sized stack is cut nearly everywhere there - lab 30 Nov: the glider's
     full stack on 0% of its wall). Per node the share of the asked stack whose top layer is LOCAL_PLAN_MARGIN x
     FLAT_TOP of the node's smallest wall face's width (the square root of its area) - the same count and growth, every
     height scaled - graded so no node's share is over LOCAL_PLAN_GRADE x a neighbour's. 1 where the asked stack fits.
     `stepped` (LAD-cfd-tmp25): the whole asked layers whose top layer is within that bound, at their asked heights
-    (one thinner layer where not even one is), counts graded one layer at a time."""
+    (one thinner layer where not even one is), counts graded one layer at a time. `mean_width` (LAD-cfd-tmp36): the
+    node's room from its own faces' mean width (node_width), every asked layer kept and scaled."""
     V = np.asarray(V, dtype=float)
     T = np.asarray(T, dtype=np.int64)
     H = stack_heights(first, growth, n)
@@ -1579,6 +1595,8 @@ def local_plan_scale(V, T, *, first: float, growth: float, n: int, stepped: bool
     _nrm, area = _face_normals(V, T)
     root = np.full(len(V), np.inf)
     np.minimum.at(root, T.ravel(), np.repeat(np.sqrt(np.maximum(area, 0.0)), 3))
+    if mean_width and not stepped:
+        root = node_width(V, T)
     E = _edges(T)
     if stepped:
         root = node_width(V, T)               # LAD-cfd-tmp35: the spot's own width (NODE_WIDTH)
@@ -1618,19 +1636,57 @@ def first_cells(stack: LayerStack, first: float) -> dict:
         c = np.cumsum(area[lay][o]) / float(area[lay].sum())
         for q in (10, 50, 90):
             out[f"first_p{q}_mm"] = round(float(h[lay][o][min(int(np.searchsorted(c, q / 100.0)), len(o) - 1)]), 6)
-    if stack.stepped and stack.n:
-        # LAD-cfd-tmp25: the wall by the layers built on it, spot by spot (a triangle by its fewest-layer corner)
+    if stack.n and (stack.stepped or stack.record.get("keep_count_rule")):
+        # LAD-cfd-tmp25: the wall by the layers built on it, spot by spot (a triangle by its fewest-layer corner);
+        # LAD-cfd-tmp36: on a count-kept stack every layered spot holds them all - the rest is where none fits
         kt = np.where(stack.layered, stack.counts()[T].min(axis=1), 0)
         out["layers_asked"] = int(stack.n)
         out["by_count"] = {int(k): round(float(area[kt == k].sum() / tot), 4) for k in range(stack.n + 1)
                            if (kt == k).any()}
+        if stack.record.get("keep_count_rule"):
+            out["keep_count_rule"] = RULE_KEEP_COUNT
+            out["bare_spots"] = bare_spots(V, T, kt == 0, area)
+    return out
+
+
+def bare_spots(V, T, bare: np.ndarray, area: np.ndarray | None = None, most: int = BARE_SPOTS_SAID) -> dict:
+    """LAD-cfd-tmp36: where the wall holds no layer - its triangles `bare` grouped by shared edges: {count, share of the
+    wall's area, the largest `most` spots (centre in mm, share of the wall)}."""
+    V = np.asarray(V, float)
+    T = np.asarray(T, np.int64)
+    bare = np.asarray(bare, bool)
+    if area is None:
+        _nrm, area = _face_normals(V, T)
+    tot = max(float(np.sum(area)), 1e-300)
+    idx = np.flatnonzero(bare)
+    out = {"count": 0, "area_share": round(float(area[idx].sum() / tot), 4), "largest": []}
+    if not len(idx):
+        return out
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    t1, t2, _e = _pairs(T)
+    both = bare[t1] & bare[t2]
+    pos = np.full(len(T), -1, np.int64)
+    pos[idx] = np.arange(len(idx))
+    a, b = pos[t1[both]], pos[t2[both]]
+    g = coo_matrix((np.ones(len(a)), (a, b)), shape=(len(idx), len(idx)))
+    ncomp, lab = connected_components(g, directed=False)
+    ar = np.bincount(lab, weights=area[idx], minlength=ncomp)
+    cen = np.zeros((ncomp, 3))
+    c_t = V[T[idx]].mean(axis=1)
+    for k in range(3):
+        cen[:, k] = np.bincount(lab, weights=c_t[:, k] * area[idx], minlength=ncomp) / np.maximum(ar, 1e-300)
+    order = np.lexsort((cen[:, 2], cen[:, 1], cen[:, 0], -ar))[:int(most)]
+    out["count"] = int(ncomp)
+    out["largest"] = [{"at_mm": [round(float(x), 1) for x in cen[i]], "area_share": round(float(ar[i] / tot), 5)}
+                      for i in order]
     return out
 
 
 def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
           gap_wall=None, floor: tuple[int, float, int] | None = None, bare_nodes=None,
           plan_scale=None, closing=None, meets=None, keep_first: bool | None = None,
-          first_floor: float = 1.0, stepped: bool = False) -> LayerStack:
+          first_floor: float = 1.0, stepped: bool = False, keep_count: bool = False) -> LayerStack:
     """The stack on a closed wall (V, T facing into the fluid; millimetres). `gap_wall` (V, T): the surface the gap rays
     meet, when it is not the wall itself. `floor` (axis, place, +1 or -1 as the fluid is on the floor's + or - side):
     a body on the ground, its wall open where it meets the floor - the nodes on the floor get no layers (the stack
@@ -1647,17 +1703,25 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     PLANE (MEET_THROUGH_SHARE's rule above) - those nodes keep their stack, turned into the plane; the stack's
     `meet_rings()` are the loops the caller closes inside. A meet whose rim is not simple loops is dropped (its nodes
     bare, as `bare_nodes`). None: unchanged. `stepped` (LAD-cfd-tmp25, a wrapped wall): each column holds the whole
-    asked layers that fit it, at their asked heights (RULE_STEPPED) - not every height scaled."""
+    asked layers that fit it, at their asked heights (RULE_STEPPED) - not every height scaled. `keep_count`
+    (LAD-cfd-tmp36, a wrapped wall): every column keeps every asked layer, all its heights scaled to fit the spot (its
+    room from its faces' mean width), none only under KEEP_COUNT_MIN_SCALE of the stack."""
     rec = {} if rec is None else rec
     V = np.asarray(V, dtype=float)
     T = np.asarray(T, dtype=np.int64)
     H = stack_heights(first, growth, n)
     total = float(H[-1])
     stepped = bool(stepped) and n >= 2
+    keep_count = bool(keep_count) and not stepped
     # a stepped stack's one thin layer may come down to ms of ONE asked layer, as a one-layer stack's does
     ms = MIN_SCALE * float(H[1]) / max(total, 1e-300) if stepped else MIN_SCALE
     if stepped:
         rec["stepped_rule"] = RULE_STEPPED
+        keep_first = False
+    if keep_count:
+        # LAD-cfd-tmp36: the count kept, the heights scaled - down to KEEP_COUNT_MIN_SCALE of the stack before none
+        ms = KEEP_COUNT_MIN_SCALE
+        rec["keep_count_rule"] = RULE_KEEP_COUNT
         keep_first = False
     # CFDREQ-904: a lowered column keeps its first layer (`keep_first`: None = KEEP_FIRST)
     table = profile_table(H, keep_first, first_floor)
@@ -1757,7 +1821,7 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     s = _ratio_limit(s, E, ds, stepped)
     s[s < ms] = 0.0
     s_in = s.copy()
-    s = _shape_heights(V, T, D, s, H, E, rec, ds, table, stepped=stepped, ms=ms)
+    s = _shape_heights(V, T, D, s, H, E, rec, ds, table, stepped=stepped, ms=ms, mean_width=keep_count)
     # LAD-cfd-tmp31: the heights the shape rules gave before tmp27 - what a column steps back down to where tmp27's
     # stack breaks the limit
     s_plain = None
@@ -2258,6 +2322,18 @@ def merge_shared_faces(P, faces: np.ndarray, own: np.ndarray, nei: np.ndarray, f
     return out
 
 
+def write_layer_cells(polymesh_dir, *, first: int, count: int, samples: dict) -> None:
+    """LAD-cfd-tmp38: the extrusion's own record of its layer cells beside the polyMesh (layer_census.LAYER_CELLS_FILE):
+    cells first .. first + count - 1, and a few of them by the mean of their corners (metres), so a census on a mesh
+    renumbered or rebuilt since can tell the record no longer fits it."""
+    import json
+
+    from meshpipeline.engines.layer_census import LAYER_CELLS_FILE
+    Path(polymesh_dir, LAYER_CELLS_FILE).write_text(json.dumps(
+        {"rule": "LAD-cfd-tmp38", "first": int(first), "count": int(count),
+         "samples": {str(k): [float(x) for x in v] for k, v in samples.items()}}))
+
+
 def write_polymesh(out_dir, P, tets, prisms, split: np.ndarray, patch_of, patch_names: list[str],
                    patch_types: list[str], scale: float = 1e-3, cells: dict | None = None) -> dict:
     """Stitch tets (k,4) and prisms (m,6) over points P (millimetres) into an ascii OpenFOAM polyMesh in `out_dir`,
@@ -2341,6 +2417,11 @@ def write_polymesh(out_dir, P, tets, prisms, split: np.ndarray, patch_of, patch_
         start += len(idx)
     with open(out / "boundary", "w") as fh:
         fh.write(hdr("polyBoundaryMesh", "boundary") + f"{len(rows)}\n(\n" + "".join(rows) + ")\n")
+    if npc:
+        # LAD-cfd-tmp38: the layer cells as this extrusion numbered them, for the census to count by (layer_census)
+        write_layer_cells(out, first=len(tets), count=npc, samples={
+            int(len(tets) + c): (P[np.unique(prisms[cell_of == c].ravel())].mean(axis=0) * scale).tolist()
+            for c in sorted({0, npc // 2, npc - 1})})
     return {"cells": int(ncell), "tets": int(len(tets)), "prisms": int(len(prisms)), "layer_cells": int(npc),
             "faces": int(len(order)),
             "internal_faces": int(len(internal)), "points": int(len(P)), **S["problems"],

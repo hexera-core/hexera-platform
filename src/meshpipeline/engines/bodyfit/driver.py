@@ -515,6 +515,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         pick = rec.get("pick") or {}
         (ws / "bodyfit_outcome.json").write_text(json.dumps(pick, default=str))
         lines: list[str] = [f"The hex core mesh: {pick.get('why')}."] if pick.get("route") not in (None, "A") else []
+        if pick.get("thin_layers_words"):
+            # LAD-cfd-tmp39: a stack built thin over most of the wall, said as a problem to fix
+            lines.append(str(pick["thin_layers_words"]))
         if pick.get("no_layer_words"):
             lines.append(str(pick["no_layer_words"]))
         if pick.get("y_plus_words"):

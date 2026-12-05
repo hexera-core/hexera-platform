@@ -577,19 +577,34 @@ def fine_classes(tris_m: np.ndarray, spec: dict, core: dict) -> tuple[np.ndarray
 
 
 def join_size_field(centre: np.ndarray, tris_m: np.ndarray, cls: np.ndarray, wall_m: float, growth_rate: float,
-                    stack_m: float = 0.0) -> np.ndarray:
+                    stack_m=0.0) -> np.ndarray:
     """LAD-cfd-tmp1: the band's own cell size at each point - grown from the layer top's own triangles at the plan's
     rate (a class-k triangle's size wall / 2^k plus rate x the height over the stack), the smallest over the classes,
-    never over the wall cell. Continuous, so the cut it sets has no cliffs where the wall's sizes change."""
+    never over the wall cell. Continuous, so the cut it sets has no cliffs where the wall's sizes change. `stack_m`:
+    one height, or one per point (LAD-cfd-tmp37's local stack)."""
     w = float(wall_m)
     s = np.full(len(centre), w)
     t = np.asarray(tris_m, float).reshape(-1, 3, 3)
+    st = np.asarray(stack_m, float)
     for k in np.unique(cls):
         if int(k) < 1 or not len(centre):
             continue
         d = WallDistance(t[cls == k])(centre)
-        s = np.minimum(s, w / 2 ** int(k) + float(growth_rate) * np.maximum(d - float(stack_m), 0.0))
+        s = np.minimum(s, w / 2 ** int(k) + float(growth_rate) * np.maximum(d - st, 0.0))
     return s
+
+
+def _planned_tops(wd: WallDistance, spec: dict, rec: dict) -> np.ndarray | None:
+    """LAD-cfd-tmp37: per node of the wall `wd` holds, the tallest column the layer builder can give it (metres), or None
+    when the builder has no local cap there (bodyfit_mesh.planned_tops). Never raises: a wall it cannot read keeps the
+    planned stack's cut, said in the record."""
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    try:
+        tops = BM.planned_tops(wd.X * MM, wd.T, spec)
+    except (ValueError, IndexError, MemoryError) as exc:
+        rec["cut_local_skipped"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+        return None
+    return None if tops is None else np.asarray(tops, float) / MM
 
 
 def _write_case(core_dir: Path, spec: dict, core: dict, tris_m: np.ndarray) -> None:
@@ -685,17 +700,28 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
         return stop("the cubes could not be read")
     rec["octree_cells"] = int(m["n_cells"])
     centre, edge = cell_boxes(m)
-    dist = WallDistance(tris)(centre)
+    wd = WallDistance(tris)
+    dist = wd(centre)
     wall = float(spec["wall_m"])
     removed = HX.cut_cells(dist, edge, core["stack_m"], wall)
+    near = np.where(removed)[0]
+    stack_near = np.full(len(near), float(core["stack_m"]))
+    tops = _planned_tops(wd, spec, rec)
+    if tops is not None and len(near):
+        # LAD-cfd-tmp37: each cube the planned stack's cut takes out is cut again on the stack the builder can give the
+        # wall nearest it - only cubes the planned cut takes out can come back (the local stack is never over the plan)
+        stack_near = np.minimum(HX.local_stack(centre[near], wd.X, tops), float(core["stack_m"]))
+        removed[near] = HX.cut_cells(dist[near], edge[near], stack_near, wall)
+        rec["cut_rule"] = HX.RULE_LOCAL_CUT
+        rec["cut_stack_near_p50_m"] = float(np.median(stack_near))
+        rec["cut_stack_near_max_m"] = float(stack_near.max())
     if core["fine_classes"]:
         # LAD-cfd-tmp1: the cut on the band's own size - only cubes the wall cell's cut takes out can come back (the
         # size is never over the wall cell)
         from meshpipeline.engines.bodyfit import plan as P
-        near = np.where(removed)[0]
         size = join_size_field(centre[near], tris, core["_tri_class"], wall,
-                               float(spec.get("growth_rate") or P.GROWTH_RATE), float(core["stack_m"]))
-        removed[near] = HX.cut_cells(dist[near], edge[near], core["stack_m"], wall, size)
+                               float(spec.get("growth_rate") or P.GROWTH_RATE), stack_near)
+        removed[near] = HX.cut_cells(dist[near], edge[near], stack_near, wall, size)
     patches = read_boundary(pm)
     own = m["owner"]
 

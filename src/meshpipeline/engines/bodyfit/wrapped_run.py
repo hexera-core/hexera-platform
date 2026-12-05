@@ -426,7 +426,14 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
     # CFDREQ-56: the layer count the wrapped wall's cells hold at the asked first height (the stack is then scaled
     # down only where the wall is finer than that)
     n_asked = int(spec.get("layers") or 0)
-    if BM.STEPPED_ON and n_asked >= 2:
+    stepped, keep_count = BM.layer_mode(spec)
+    if keep_count and n_asked >= 1:
+        # LAD-cfd-tmp36: no one count for the whole wall - every spot keeps the asked count, its heights scaled to fit
+        # there (prism_layers.build(keep_count=True)); where none fits is told from the stack (first_cells' bare_spots)
+        record["wrap"]["layers"] = {"asked": n_asked, "per_spot": True, "rule": "LAD-cfd-tmp36"}
+        log_lines.append(f"[bodyfit] wrapped wall: the {n_asked} layers asked kept at every spot, thinner where the "
+                         "cells are small")
+    elif stepped and n_asked >= 2:
         # LAD-cfd-tmp25: no one count for the whole wall - each spot holds the whole asked layers its cells hold
         # (prism_layers.build(stepped=True)); what was built is told from the stack (first_cells' by_count)
         record["wrap"]["layers"] = {"asked": n_asked, "per_spot": True, "rule": "LAD-cfd-tmp25"}
@@ -702,6 +709,18 @@ def per_spot_words(fc) -> str:
     full = share.get(n, 0.0)
     if full >= 99.5:
         return f"All {n} wall layers asked are built over the whole wall. "
+    if fc.get("keep_count_rule"):
+        # LAD-cfd-tmp36: every spot keeps the count; where none fits is said, with where the largest such spot is
+        bs = fc.get("bare_spots") if isinstance(fc.get("bare_spots"), dict) else {}
+        none = max(0.0, 100.0 - full)
+        out = f"All {n} wall layers asked are built on {full:.0f}% of the wall"
+        if none >= 0.5:
+            spots = int(bs.get("count") or 0)
+            big = (bs.get("largest") or [{}])[0].get("at_mm")
+            out += (f"; {none:.0f}% of it has none, where no layer fits (narrow gaps, sharp inside corners)"
+                    + (f", in {spots} spots" if spots > 1 else "")
+                    + (f", the largest near ({big[0]:g}, {big[1]:g}, {big[2]:g}) mm" if big else ""))
+        return out + ". "
     fewer = sorted(((v, k) for k, v in share.items() if 0 < k < n and v >= 1.0), reverse=True)[:2]
     said = ", ".join(f"{k} on {v:.0f}%" for v, k in sorted(fewer, key=lambda x: -x[1]))
     lead = f"all {n} are built on {full:.0f}% of the wall" if full >= 0.5 else f"none of the wall holds all {n}"

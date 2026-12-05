@@ -207,8 +207,36 @@ def cut_cells(dist_m, edge_m, stack_m: float, wall_m: float, size_m=None):
     so the band is BAND_FIRST_CELLS of ITS cells thick, not of the wall cell's; without it, the wall cell."""
     import numpy as np
     s = float(wall_m) if size_m is None else np.minimum(np.asarray(size_m, float), float(wall_m))
-    cut = float(stack_m) + (BAND_FIRST_CELLS - FACE_MARGIN) * s
+    # LAD-cfd-tmp37: `stack_m` may be one per cube - the stack the builder can give the wall nearest it (local_stack)
+    cut = np.asarray(stack_m, float) + (BAND_FIRST_CELLS - FACE_MARGIN) * s
     return np.asarray(dist_m, float) < cut + HALF_DIAGONAL * np.asarray(edge_m, float)
+
+
+#: LAD-cfd-tmp37, THE CUBES ARE CUT ON THE LOCAL STACK, NOT THE PLANNED ONE: the cut distance stood on the plan's whole
+#: stack for the whole wall, built before the stack. On a wrapped wall whose cells are finer than the plan's the builder
+#: lowers every column there (to fit the spot), so the band filled the difference: 21-34 mm of tetrahedra between the
+#: layer top and the first cube on three wall-function parts and a 153 mm chunk at one corner, against 1 mm where the
+#: stack was the plan's (joined rerun, 5 Dec). Each cube near the wall is now cut on the tallest column the builder can
+#: give any of the LOCAL_STACK_NODES wall nodes nearest it (bodyfit_mesh.planned_tops: the cap the builder puts on every
+#: column before its other rules, which only lower it) - never under the real stack there, so the cut never reaches
+#: into the layers; on a wall with no such cap (not wrapped) the plan's stack, as before
+RULE_LOCAL_CUT = "LAD-cfd-tmp37"
+LOCAL_STACK_NODES = 32
+
+
+def local_stack(centre_m, wall_nodes_m, tops_m, k: int = LOCAL_STACK_NODES):
+    """LAD-cfd-tmp37: per point (metres) the tallest planned column (`tops_m`, one per wall node at `wall_nodes_m`) among
+    its k nearest wall nodes - the stack the cut stands on there (numpy array, metres)."""
+    import numpy as np
+    from scipy.spatial import cKDTree
+    c = np.asarray(centre_m, float).reshape(-1, 3)
+    tops = np.asarray(tops_m, float).reshape(-1)
+    if not len(c) or not len(tops):
+        return np.zeros(len(c))
+    kk = int(max(1, min(int(k), len(tops))))
+    _d, idx = cKDTree(np.asarray(wall_nodes_m, float).reshape(-1, 3)).query(c, k=kk)
+    idx = np.asarray(idx).reshape(len(c), kk)
+    return tops[idx].max(axis=1)
 
 
 def join_size(tri_class_m: float, growth_rate: float, wall_m: float) -> float:
@@ -431,7 +459,8 @@ def _cells(n) -> str:
 
 
 __all__ = ["BAND_FIRST_CELLS", "BAND_HEIGHT_FLOOR", "BAND_MEDIAL_RATIO", "BAND_SLIP_ANGLE", "FILL_FROM_STACK", "FINER_LEVELS_MAX", "FIRST_CELL_PER_SIZE", "JOIN_REACH", "L3_FLOOR", "CORE_DIR", "CUBES", "JOIN_BAND", "JOIN_CORE", "JOIN_FILE", "OQ_FLOOR", "PIN_SHARE",
-           "RULE_BAND", "RULE_BUILD", "RULE_CHOICE", "RULE_SURFACE", "SPEC_KEY", "TETS", "TOP_MIN_SHARE", "BAND_GRADE_CELLS",
+           "RULE_BAND", "RULE_BUILD", "RULE_CHOICE", "RULE_LOCAL_CUT", "RULE_SURFACE", "SPEC_KEY", "TETS", "TOP_MIN_SHARE",
+           "BAND_GRADE_CELLS", "LOCAL_STACK_NODES", "local_stack",
            "band_grade_mm", "block_counts", "choose", "class_levels", "cut_cells", "cut_distance", "distance_levels",
            "join_level", "join_size", "size_class",
            "fill_may_cause", "filler_words", "in_fill", "last_layer", "levels", "near_tie", "plan_core", "slivers_lose", "top_size", "under_floor",
