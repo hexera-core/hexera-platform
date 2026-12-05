@@ -135,3 +135,14 @@ def test_a_file_simplification_never_rewrites_is_not_inspected(tmp_path, monkeyp
     from meshpipeline.pipeline.simplify_attempt import node_simplify_attempt
     out = asyncio.run(node_simplify_attempt({**state, "simplify_requested": True}))
     assert out["simplify_attempt"]["outcome"] == "format"
+
+
+def test_a_geometry_that_cannot_be_materialised_is_inconclusive_never_ends_the_run(monkeypatch):
+    # the checks before the inspection ran unguarded: a geometry state that cannot be materialised raised out of the
+    # node - evidence, not a gate: recorded as inconclusive, and the run goes on
+    def broken(state):
+        raise ValueError("no interpretation")
+    monkeypatch.setattr("meshpipeline.pipeline.geometry_state.materialized", broken)
+    out = _run({"job_id": "j", "engine": "gmsh"})
+    assert out["simplify_status"] == SimplifyStatus.inconclusive.value
+    assert out["simplify_report"] == {"service_failure": "inspection_failed", "error_type": "ValueError"}

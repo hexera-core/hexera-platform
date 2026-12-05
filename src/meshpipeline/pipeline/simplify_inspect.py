@@ -14,6 +14,24 @@ if TYPE_CHECKING:
 
 
 async def node_simplify_inspect(state: PipelineState) -> dict:
+    """The inspection, guarded whole: anything unexpected before or around it (a geometry that cannot be
+    materialised, a file gone between two reads) is recorded as an inconclusive report and the run goes on - EVIDENCE,
+    NOT A GATE, as its own failures already are. A lost claim still stops the worker."""
+    from meshpipeline.contracts.event_stream import StaleExecutionPublish
+    from meshpipeline.contracts.execution_guard import StaleWorkerFenced
+    try:
+        return await _inspect_node(state)
+    except (StaleExecutionPublish, StaleWorkerFenced):
+        raise
+    except Exception as exc:  # noqa: BLE001 - inspection never decides a run's outcome
+        from meshpipeline.cad.simplify.contracts import SimplifyStatus
+        logger.warning("node_simplify_inspect: the inspection could not start (%s) - recording an inconclusive report "
+                       "and continuing - job_id=%s", type(exc).__name__, state.get("job_id", "unknown"))
+        return {"simplify_status": SimplifyStatus.inconclusive.value,
+                "simplify_report": {"service_failure": "inspection_failed", "error_type": type(exc).__name__}}
+
+
+async def _inspect_node(state: PipelineState) -> dict:
     """Inspect the geometry on its way to admission and record the simplification report.
 
     EVIDENCE, NOT A GATE, exactly as node_repair_inspect: it returns no `geometry`, and an

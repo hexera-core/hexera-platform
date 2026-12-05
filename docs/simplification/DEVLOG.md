@@ -3629,3 +3629,18 @@ Kept, with reasons:
 - The deploy guard: the owner's item.
 - Marking before the stage settles: the sixteenth, hundred-and-sixth and hundred-and-eleventh (a mark on a map a
   re-check replaced is refused, 409, and marked again).
+
+## 2026-12-06 - a hundred-and-twenty-fourth review: the inspection node guarded whole, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the inspection's checks before it ran (materialising the geometry, the file's size) were unguarded: a geometry that cannot be materialised, or a file gone between two reads, raised out of a node documented as never deciding a run's outcome | the node guards the whole inspection: anything unexpected is an inconclusive report and the run goes on, as the hundred-and-twenty-first guarded the attempt; a lost claim still stops the worker. Test (fails on the old code) |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- An abandoned staging proof's thread runs on: the hundred-and-second (its ladder is sized to 0.9 of the time it was
+  given, and under 3 s none is started - the hundred-and-fourth).
+- The noted faces read at run start for a run the attempt declines as `shell` or `format`: a tick on a shell or a
+  file that is not STEP is dropped at confirmation (the shell settled there, the box offered for STEP only), so such a
+  run is not ticked; a shell asked for in a note after Proceed is the one way in, and it pays one map read.
