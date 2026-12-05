@@ -122,12 +122,15 @@ def run_alphawrap(soup_stl: Path, out_stl: Path, alpha: float, offset: float, *,
     # WATCH-1 (the owner, 5 Dec): no clock stops a wrap that is still working - only the progress watch, when the
     # program is stalled (no output, no new line, for the wrap's window; or no CPU at all) or crawling; then this size
     # alone fails and the caller takes its next planned coarser size. `timeout` is no longer a stop.
-    from meshpipeline.engines import progress_watch as PW
+    from meshpipeline.cad.alpha_wrap import watched as WA
     log = Path(out_stl).with_suffix(".log")
     log.unlink(missing_ok=True)
     Path(out_stl).unlink(missing_ok=True)
-    got = PW.run_watched([exe, str(soup_stl), str(out_stl), repr(float(alpha)), repr(float(offset))], "wrap",
-                         log_path=log, outputs=[out_stl], plain=f"wrap at {float(alpha):.3g} mm")
+    # a program that prints its progress (version 3+) is watched with the short window; an older one with the long
+    kind, counters, total_counter = WA.wrap_kind(exe)
+    got = WA.run_child([exe, str(soup_stl), str(out_stl), repr(float(alpha)), repr(float(offset))], kind,
+                       log_path=log, outputs=[out_stl], counters=counters, total_counter=total_counter,
+                       plain=f"wrap at {float(alpha):.3g} mm")
     seconds = round(time.monotonic() - t0, 1)
     if got.stopped:
         facts = got.record.facts(then="so the next coarser wrap size was used") or {}
@@ -143,7 +146,7 @@ def run_alphawrap(soup_stl: Path, out_stl: Path, alpha: float, offset: float, *,
                 pass
             break
     if not out["ok"]:
-        out["why"] = ([ln for ln in text.strip().splitlines() if not ln.startswith("{")] or
+        out["why"] = ([ln for ln in text.strip().splitlines() if not ln.startswith(("{", "[aw]"))] or
                       [f"exit {got.returncode}"])[-1][:300]
     return out
 
@@ -363,10 +366,13 @@ def first_size(soup_stl: Path, workdir: Path, diag_mm: float, area_mm2: float, *
         return a, rec
     if not (r.get("ok") and r.get("faces")):
         rec["probe"] = {"alpha_mm": round(ap, 6), "failed": str(r.get("why") or "no faces")}
-        if r.get("by_clock"):
-            # even the probe's size did not finish in its share: the wrap starts there (said: a trip, WALL-tmp21)
+        if r.get("by_clock") or r.get("stuck"):
+            # even the probe's size did not finish in its share (WATCH-1: or the watch found it stuck): the wrap starts
+            # there (said: a trip, WALL-tmp21)
             a = min(ap, ALPHA_MAX_SHARE * float(diag_mm))
-            rec["probe"]["by_clock"] = True
+            rec["probe"]["by_clock" if r.get("by_clock") else "stuck"] = True
+            if r.get("stuck"):
+                rec["probe"]["watch"] = r.get("watch")
             rec.update(alpha_mm=round(a, 6), coarser=round(a / alpha, 3))
             return a, rec
         # no reading: the usual size, the wrap's own clock the backstop as before
@@ -390,6 +396,9 @@ def first_size(soup_stl: Path, workdir: Path, diag_mm: float, area_mm2: float, *
         elif r2.get("by_clock"):
             # (a trip: the one-probe reading is used, said with the wrap)
             rec["probe"]["half_by_clock"] = True
+        elif r2.get("stuck"):
+            # WATCH-1: the half-size probe stuck - the one-probe reading is used, said with the wrap
+            rec["probe"].update(half_stuck=True, half_watch=r2.get("watch"))
     predicted = FACES_MARGIN * k * area_mm2 / alpha ** 2
     by_faces = max(1.0, float(np.sqrt(predicted / max(allowed, 1.0))))
     # ...and by the probe's own time: some files wrap far slower per face (a thin open tube: 14,714 faces in 25 s at
@@ -744,6 +753,8 @@ def smallest_gap(soup_stl: Path, workdir: Path, held: Wrapped, *, floor_alpha: f
         if not r["ok"]:
             # the program failing (or its own clock) at a finer size is no leak: the held wrap stands, and is said
             t["failed"] = str(r.get("why") or "")
+            if r.get("stuck"):
+                t["watch"] = r.get("watch")       # WATCH-1: said with the wall
             stop = "failed"
         else:
             V, F = read_wall(out_stl)

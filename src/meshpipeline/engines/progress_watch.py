@@ -117,6 +117,11 @@ LONGEST_HEALTHY_QUIET_S: dict[str, tuple[float, bool]] = {
     "fill": (707.2, False),           # child 'iA' 707 s, 'A' 301 s
     "layers": (261.2, False),         # child 'iBprobe' 261 s, 'iB' 225 s, 'B' 202 s
     "check": (211.3, False),          # parent gates: layer stack 211 s, CAD check 185 s
+    # the wall stage's own kinds (cad/alpha_wrap/watched.py): the wrap program that prints its progress (version 3+),
+    # the surface re-mesher with its passes printed, the wall's in-process loops ticked per move or round
+    "wrap_fine": (1861.5, False),     # not measured yet: the wrap's row
+    "remesh": (1861.5, False),        # not measured yet: the wrap's row
+    "wall": (1861.5, False),          # not measured yet: the wrap's row
 }
 #: plain words and slowest healthy pace (cells a second, gaps.py "cells_per_s") per measured kind
 _MEASURED_WORDS: dict[str, tuple[str, float | None]] = {
@@ -126,6 +131,9 @@ _MEASURED_WORDS: dict[str, tuple[str, float | None]] = {
     "fill": ("cell fill", 16262.0),
     "layers": ("wall layer growth", 2205.0),
     "check": ("mesh check", None),
+    "wrap_fine": ("wrapping of the part", None),
+    "remesh": ("re-meshing of the wall", None),
+    "wall": ("clean-up of the wall", None),
 }
 #: Stage kinds (WATCH-2), built from the table above.
 STAGE_KINDS: dict[str, StageKind] = {

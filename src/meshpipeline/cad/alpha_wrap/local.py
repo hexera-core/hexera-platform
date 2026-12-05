@@ -18,7 +18,6 @@ kept inside it while every triangle outside is required (left exactly as it was)
 (LOCAL_RINGS). Said as "sharp edges kept except at N small spots"."""
 from __future__ import annotations
 
-import subprocess
 import time
 from pathlib import Path
 
@@ -71,7 +70,7 @@ def remake_round_crossings(W: np.ndarray, WF: np.ndarray, plain: tuple[np.ndarra
     from scipy.spatial import cKDTree
 
     from meshpipeline.cad.alpha_wrap import mend as MD
-    from meshpipeline.cad.alpha_wrap.remesh import HGRAD, _read_medit_refs, mmgs_binary
+    from meshpipeline.cad.alpha_wrap.remesh import HGRAD, ClockStop, Stuck, _read_medit_refs, mmgs_binary, run_mmgs
     t0 = time.monotonic()
     W = np.asarray(W, np.float64)
     WF = np.asarray(WF, np.int64)
@@ -130,11 +129,14 @@ def remake_round_crossings(W: np.ndarray, WF: np.ndarray, plain: tuple[np.ndarra
                "-hmin", f"{hmin:.9g}", "-hausd", f"{hausd:.9g}", "-nr", "-hgrad", f"{HGRAD:g}", "-v", "1"]
         step: dict = {"rings": rings, "triangles_remade": int(free_t.sum()), "points_laid": int(len(move))}
         try:
-            r = subprocess.run(cmd, cwd=str(work), capture_output=True, text=True,
-                               timeout=max(LOCAL_MIN_SECONDS, float(timeout)), check=False)
-            ok = r.returncode == 0 and dst.is_file()
-            (work / "local_mmgs.log").write_text(r.stdout + r.stderr)
-        except subprocess.TimeoutExpired:
+            # WATCH-1: under the progress watch no clock stops it; only a stuck re-mesh fails (this round alone)
+            rc = run_mmgs(cmd, work, "local_mmgs.log", timeout=max(LOCAL_MIN_SECONDS, float(timeout)),
+                          then="so that spot was tried again wider")
+            ok = rc == 0 and dst.is_file()
+        except Stuck as exc:
+            ok = False
+            step.update(why=str(exc), watch=exc.watch)
+        except ClockStop:
             ok = False
             step["why"] = "the local re-mesh did not finish in its time"
         except OSError:

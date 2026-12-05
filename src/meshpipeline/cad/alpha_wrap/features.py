@@ -261,10 +261,14 @@ def recover(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, *, 
     triangles (mm); `reach`: how far a point may move (the wrap's rounding); `pinned`: points never moved or split
     next to (a floor's cap). `seconds` (WALL-tmp21): past it the skin is handed back as it came (record
     "stopped_for_time"), or its put-backs end where they are."""
+    from meshpipeline.cad.alpha_wrap import watched as WA
     from meshpipeline.cad.surface_wrap import SurfaceDistance
     from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
     t0 = time.monotonic()
-    stop = t0 + (float(seconds) if seconds is not None else float("inf"))
+    # WATCH-1 (the owner, 5 Dec): under the progress watch no clock cuts the tracing - its rounds are bounded by counts
+    # (CROSS_ROUNDS); a step the watch finds stuck hands the skin back as it came / ends the put-backs, said
+    loop = WA.Loop("tracing the sharp edges", plain="clean-up of the wall") if WA.on() else None
+    stop = float("inf") if loop is not None else t0 + (float(seconds) if seconds is not None else float("inf"))
     V = np.asarray(V, np.float64)
     F = np.asarray(F, np.int64)
     Vin, Fin = V, F
@@ -336,6 +340,11 @@ def recover(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, *, 
             cross = E[(vlab[E[:, 0]] >= 0) & (vlab[E[:, 1]] >= 0) & (vlab[E[:, 0]] != vlab[E[:, 1]])]
             rec["crossing_edges"] = int(len(cross))
             X, found, mid, elen = meet(cross)
+    if loop is not None and loop.tick():
+        # WATCH-1: the meeting lines took past the watch's window - the skin as it came, said
+        rec.update(edge_points=0, watch=loop.facts(then="so the wall was made without the traced sharp edges"),
+                   seconds=round(time.monotonic() - t0, 1))
+        return Vin, Fin, np.arange(len(Fin)), rec
     if time.monotonic() > stop:
         # WALL-tmp21: out of its time - the skin as it came, said
         rec.update(edge_points=0, stopped_for_time=True, seconds=round(time.monotonic() - t0, 1))
@@ -378,6 +387,10 @@ def recover(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, *, 
         put += int(len(back))
     crossing_rounds: list[int] = []
     for _ in range(CROSS_ROUNDS):
+        if loop is not None and loop.tick():
+            # WATCH-1: a round took past the watch's window - the put-backs end where they are, said
+            rec["watch"] = loop.facts(then="so the traced edges were kept as far as they had been checked")
+            break
         if crossing_rounds and time.monotonic() > stop:
             rec["crossing_rounds_cut_for_time"] = True
             break
@@ -423,9 +436,15 @@ def snap_corners(W: np.ndarray, WF: np.ndarray, T_in: np.ndarray, wet: np.ndarra
     """WALL-tmp22: (points, record) - the made wall (W, WF; outward) with a point of every edge across an inside corner
     of the file moved onto the corner's line (see CORNER_RULE's notes). Triangles never change; `reach`: how far a
     wall point may lie from the file and still be read on a patch; `pinned`: points never moved."""
+    from meshpipeline.cad.alpha_wrap import watched as WA
     from meshpipeline.cad.surface_wrap import SurfaceDistance
     from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
     t0 = time.monotonic()
+    # WATCH-1 (the owner, 5 Dec): under the progress watch no clock cuts the corner rounds (bounded by CROSS_ROUNDS);
+    # a round the watch finds stuck ends them (every move undone, as when they cannot finish), said
+    loop = WA.Loop("setting the inside corners", plain="clean-up of the wall") if WA.on() else None
+    if loop is not None:
+        seconds = float("inf")
     W = np.asarray(W, np.float64)
     F = np.asarray(WF, np.int64)
     T_in = np.asarray(T_in, np.float64).reshape(-1, 3, 3)
@@ -493,6 +512,9 @@ def snap_corners(W: np.ndarray, WF: np.ndarray, T_in: np.ndarray, wet: np.ndarra
         new = cr[~np.isin(cr, list(before))] if before else cr
         rounds.append(int(len(new)))
         if not len(new):
+            break
+        if loop is not None and loop.tick():
+            rec["watch"] = loop.facts(then="so the inside corners were left as the re-meshing made them")
             break
         if time.monotonic() - t0 > float(seconds):
             rec["stopped_for_time"] = True            # (the caller's safety stop: said as a trip)

@@ -425,7 +425,8 @@ class _Wall:
             self.refused_crossing += 1
         return None
 
-    def run(self, qbad: float, tol_abs: float, max_ops: int, deadline: float, lmax_share: float = LMAX_SHARE) -> int:
+    def run(self, qbad: float, tol_abs: float, max_ops: int, deadline: float, lmax_share: float = LMAX_SHARE,
+            loop=None) -> int:
         from meshpipeline.cad.alpha_wrap.mesh_ops import quality
         qa = quality(self.V, self.F[:self.nf])
         qa[~self.alive[:self.nf]] = 1.0
@@ -434,6 +435,8 @@ class _Wall:
         tried: set = set()
         ops = 0
         while heap and ops < max_ops and time.monotonic() < deadline and not self.full():
+            if loop is not None and loop.tick():
+                break                      # WATCH-1: stuck (never a clock) - the wall is judged as it is
             _qf, f = heapq.heappop(heap)
             if not self.alive[f]:
                 continue
@@ -469,7 +472,8 @@ class _Wall:
                     heapq.heappush(heap, (qg, g))
         return ops
 
-    def run_undersize(self, ratio: float, qbad: float, tol_abs: float, max_ops: int, deadline: float) -> int:
+    def run_undersize(self, ratio: float, qbad: float, tol_abs: float, max_ops: int, deadline: float,
+                      loop=None) -> int:
         F0 = self.F[:self.nf][self.alive[:self.nf]]
         E = np.unique(np.sort(np.vstack([F0[:, [0, 1]], F0[:, [1, 2]], F0[:, [2, 0]]]), axis=1), axis=0)
         r = np.linalg.norm(self.V[E[:, 1]] - self.V[E[:, 0]], axis=1) / np.minimum(self.tgt[E[:, 0]], self.tgt[E[:, 1]])
@@ -478,6 +482,8 @@ class _Wall:
         ops = 0
         seen: set = set()
         while heap and ops < max_ops and time.monotonic() < deadline and not self.full():
+            if loop is not None and loop.tick():
+                break                      # WATCH-1: stuck (never a clock) - the wall is judged as it is
             _r, u, v = heapq.heappop(heap)
             if len(self.vf[u] & self.vf[v]) != 2:
                 continue
@@ -547,10 +553,14 @@ def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None 
     sliver pass; record["checks"]["passes"] is the verdict. `tol`: the most the surface may move (mm). `keep`: points
     the gate never moves, merges or flips round (LAD-cfd-tmp14: a grounded wall's flat cap and its contact with the
     floor, which must stay exactly in the floor)."""
+    from meshpipeline.cad.alpha_wrap import watched as WA
     from meshpipeline.cad.alpha_wrap.mesh_ops import quality
     from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
     t0 = time.monotonic()
-    deadline = t0 + float(seconds)
+    # WATCH-1 (the owner, 5 Dec): under the progress watch no clock ends the gate - its moves are bounded by counts and
+    # it is stopped only when the watch finds it stuck (then the wall is judged as it is, said); `seconds` is legacy
+    loop = WA.Loop("the gate", every=256, plain="clean-up of the wall") if WA.on() else None
+    deadline = float("inf") if loop is not None else t0 + float(seconds)
     V0 = np.asarray(V, np.float64)
     F0 = np.asarray(F, np.int64)
     q0 = quality(V0, F0)
@@ -566,20 +576,22 @@ def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None 
         W = _Wall(V0, F0, frozen, target)
         # the slivers first: they are what breaks the layers (the undersize pass is the costlier one on a big wall -
         # the Camaro's took 70 minutes in the lab - and takes only the time left)
-        ops = W.run(QBAD, tol, 30 * n_bad + 1000, deadline)
+        ops = W.run(QBAD, tol, 30 * n_bad + 1000, deadline, loop=loop)
         W.cos_turn = RELAX_COS
         # the leftovers sit on sharp creases: they go only by chamfering the crease a little - up to RELAX_TOL x the
         # tolerance (2 x the wall's Hausdorff bound) and half the sliver's longest edge (lab: the 381-shell car passed
         # every check only with it; without, one face at skew 4.27)
-        ops_r = W.run(QBAD, RELAX_TOL * tol, 30 * n_bad + 1000, deadline, lmax_share=RELAX_LMAX_SHARE)
+        ops_r = W.run(QBAD, RELAX_TOL * tol, 30 * n_bad + 1000, deadline, lmax_share=RELAX_LMAX_SHARE,
+                      loop=loop)
         W.cos_turn = COS_TURN
-        ops_u = W.run_undersize(UNDERSIZE, QBAD, tol, UNDERSIZE_MAX_OPS, deadline) if target is not None else 0
+        ops_u = (W.run_undersize(UNDERSIZE, QBAD, tol, UNDERSIZE_MAX_OPS, deadline, loop=loop)
+                 if target is not None else 0)
         Vn, Fn, used = W.compact()
         c = wall_crossings(Vn, Fn)
         rec["rounds"].append({"round": rnd, "undersize_ops": ops_u, "ops": ops, "relaxed_ops": ops_r,
                               "moves": dict(W.moves), "crossing_triangles": int(len(c)),
                               "refused_crossing": W.refused_crossing, "seconds": round(time.monotonic() - t0, 1)})
-        if not len(c) or time.monotonic() >= deadline:
+        if not len(c) or time.monotonic() >= deadline or (loop is not None and (loop.tick() or loop.verdict)):
             break
         if rnd >= 1 and len(c) >= int(rec["rounds"][-2]["crossing_triangles"]):
             # WALL-tmp21: a round that left no fewer crossings than the one before will not be helped by another -
@@ -598,6 +610,10 @@ def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None 
         rec["moves"] = dict(W.moves)
         rec["max_surface_move_mm"] = round(W.maxmove, 6)
     rec["timed_out"] = time.monotonic() >= deadline
+    if loop is not None:
+        loop.done()
+        if loop.verdict is not None:
+            rec["watch"] = loop.facts(then="so the wall was judged as it was")
     rec["checks"] = checks(Vn, Fn, several=several)
     if not rec["checks"]["passes"] and checks(V0, F0, several=several)["passes"]:
         # the pass never hands on a wall worse than the one it was given

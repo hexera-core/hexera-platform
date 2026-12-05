@@ -88,6 +88,7 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
         rec["words"] = refused_words(why, by_clock=by_clock)
         if extra:
             rec.update(extra)
+        _said_watch(rec)
         (workdir / RECORD_FILE).write_text(json.dumps(rec, indent=1, default=float))
         raise WrapRefused(why, rec)
 
@@ -113,6 +114,7 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
                       offset=offset, project=False, ridge_deg=DI.RIDGE_DEG, step=step, refuse=refuse, t=t, **sizes_)
                 rec["direct"]["used"] = True
                 rec["direct"]["words"] = DI.words(rec["direct"])
+                _said_watch(rec)
                 rec["seconds"] = round(time.monotonic() - t0, 1)
                 (workdir / RECORD_FILE).write_text(json.dumps(rec, indent=1, default=float))
                 return rec
@@ -206,6 +208,7 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     _wall(rec, workdir, wrapped.V, wrapped.F, Vc, Fc, wet, floor=floor, diag=diag,
           thin_floor=THIN_FLOOR_OFFSETS * offset, offset=offset, project=not both_sides, ridge_deg=None, step=step,
           last_rung=True, refuse=refuse, t=t, **sizes_)
+    _said_watch(rec)
     rec["seconds"] = round(time.monotonic() - t0, 1)
     (workdir / RECORD_FILE).write_text(json.dumps(rec, indent=1, default=float))
     return rec
@@ -374,6 +377,35 @@ CORNER_SHARE = 0.1
 _CLOCK = {"stop": float("inf"), "plan": float("inf")}
 
 
+def _watch_facts(node, out: list) -> None:
+    """Every progress-watch record (a dict with "verdict" and "words" under a "watch" / "watch_stops" key) in `node`."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k in ("watch", "watch_stops", "half_watch"):
+                for f in (v if isinstance(v, list) else [v]):
+                    if isinstance(f, dict) and f.get("verdict") and f.get("words"):
+                        out.append(f)
+            else:
+                _watch_facts(v, out)
+    elif isinstance(node, list):
+        for v in node:
+            _watch_facts(v, out)
+
+
+def _said_watch(rec: dict) -> None:
+    """WATCH-1: each step the progress watch stopped is said once with the wall (rec["watch_words"], in order); the
+    longest quiet each watched kind showed goes beside it as information only (rec["watch_quiet_s"])."""
+    from meshpipeline.cad.alpha_wrap import watched as WA
+    facts: list = []
+    _watch_facts({k: v for k, v in rec.items() if k != "watch_words"}, facts)
+    words = list(dict.fromkeys([*(str(w) for w in rec.get("watch_words") or [] if w),
+                                *(str(f["words"]) for f in facts)]))
+    if words:
+        rec["watch_words"] = words
+    if WA.on() and WA.QUIET:
+        rec["watch_quiet_s"] = dict(WA.QUIET)
+
+
 def _left() -> float:
     """Seconds this run REALLY has left in the stage (WALL-tmp21's safety stop), the reserve taken off."""
     return _CLOCK["stop"] - STAGE_RESERVE_S - time.monotonic()
@@ -520,7 +552,10 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
         why = exc.words if isinstance(exc, RM.WallTooBig) else str(exc)
         if isinstance(exc, RM.ClockStop):
             rec.setdefault("clock_cuts", []).append("the wall's re-meshing")      # WALL-tmp21: a trip, said
-        if (not raw and not tight and not isinstance(exc, (RM.WallTooBig, RM.ClockStop))
+        if isinstance(exc, RM.Stuck):
+            # WATCH-1: the re-mesher stuck - this pass alone failed; the next planned rung (never the same pass again)
+            rec.setdefault("watch_stops", []).append(exc.watch)
+        if (not raw and not tight and not isinstance(exc, (RM.WallTooBig, RM.ClockStop, RM.Stuck))
                 and _pass_fits(rec)):
             # WALL-tmp18: the re-mesher failing at the looser panel bound is tried once at the plain bound (lab 002
             # and 044, 4 Dec: it stopped on their edged walls)

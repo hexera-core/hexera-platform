@@ -258,7 +258,16 @@ def graft(We: np.ndarray, Fe: np.ndarray, Wp: np.ndarray, Fp: np.ndarray, *, sec
     seed_tris = [c[lab == q] for q in range(nq)]
     a0 = float(0.5 * np.linalg.norm(np.cross(We[Fe[:, 1]] - We[Fe[:, 0]], We[Fe[:, 2]] - We[Fe[:, 0]]), axis=1).sum())
     best = None
+    from meshpipeline.cad.alpha_wrap import watched as WA
+    # WATCH-1 (the owner, 5 Dec): under the progress watch no clock ends the stitching - its tries are bounded by the
+    # rings (every try widens a place or ends); it stops only when the watch finds a try stuck
+    loop = WA.Loop("the stitching round the spots", plain="clean-up of the wall") if WA.on() else None
+    if loop is not None:
+        seconds = float("inf")
     while time.monotonic() - t0 < seconds:
+        if loop is not None and loop.tick():
+            rec["watch"] = loop.facts(then="so the wall was kept as it was")
+            break
         region = np.zeros(len(Fe), bool)
         for q in range(nq):
             pts = seeds[q]

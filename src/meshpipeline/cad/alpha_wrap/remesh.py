@@ -376,6 +376,40 @@ def too_big_words(n: int, rec: dict, *, after: bool) -> str:
             + ". A coarser wall size, or a CAD file of the closed solid, would let it through")
 
 
+class Stuck(RuntimeError):
+    """WATCH-1: the re-mesher made no progress for its window (or crawled): this pass alone failed; `watch` is the
+    progress watch's record (its plain sentence in watch["words"])."""
+
+    def __init__(self, watch: dict) -> None:
+        super().__init__(str(watch.get("words") or "the re-meshing of the wall made no progress"))
+        self.watch = watch
+
+
+def run_mmgs(cmd: list[str], workdir: Path, log_name: str, *, timeout: float, then: str = "") -> int:
+    """One re-mesher run in `workdir`, its output in `log_name`: its exit code. WATCH-1 (the owner, 5 Dec): under the
+    progress watch no clock stops it - it runs with its passes printed (watched.REMESH_VERBOSITY: output only) until it
+    ends, or Stuck when the watch finds it stalled or crawling; otherwise (legacy) ClockStop at `timeout`."""
+    from meshpipeline.cad.alpha_wrap import watched as WA
+    workdir = Path(workdir)
+    if WA.on():
+        argv = list(cmd)
+        if "-v" in argv and argv.index("-v") + 1 < len(argv):
+            argv[argv.index("-v") + 1] = WA.REMESH_VERBOSITY
+        log = workdir / log_name
+        log.unlink(missing_ok=True)
+        got = WA.run_child(argv, "remesh", log_path=log, cwd=workdir)
+        if got.stopped:
+            raise Stuck(got.record.facts(then=then or "so the wall was made the next planned way") or {})
+        return int(got.returncode if got.returncode is not None else -1)
+    try:
+        r = subprocess.run(cmd, cwd=str(workdir), capture_output=True, text=True, timeout=max(60.0, float(timeout)),
+                           check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise ClockStop(f"the surface remesh did not finish within {timeout / 60:.0f} minutes") from exc
+    (workdir / log_name).write_text(r.stdout + r.stderr)
+    return int(r.returncode)
+
+
 def _mmgs(exe: str, workdir: Path, V, F, ref, sv, bounds, *, hmin: float, hmax: float,
           timeout: float, ridge: float = RIDGE_DEG) -> tuple[np.ndarray, np.ndarray]:
     """One mmgs run on (V, F) with the size field `sv` (per point) and the Hausdorff bound per reference."""
@@ -401,14 +435,9 @@ def _mmgs_refs(exe: str, workdir: Path, V, F, ref, sv, bounds, *, hmin: float, h
         (workdir / name).write_text(params)
     cmd = [exe, "-in", src.name, "-sol", "wall_in.sol", "-out", dst.name, "-hmax", f"{hmax:.9g}", "-hmin", f"{hmin:.9g}",
            "-hausd", f"{bounds[0]:.9g}", "-ar", f"{ridge:g}", "-hgrad", f"{HGRAD:g}", "-v", "1"]
-    try:
-        r = subprocess.run(cmd, cwd=str(workdir), capture_output=True, text=True, timeout=max(60.0, float(timeout)),
-                           check=False)
-    except subprocess.TimeoutExpired as exc:
-        raise ClockStop(f"the surface remesh did not finish within {timeout / 60:.0f} minutes") from exc
-    (workdir / "mmgs.log").write_text(r.stdout + r.stderr)
-    if r.returncode != 0 or not dst.is_file():
-        raise RuntimeError(f"the surface remesh failed (mmgs exit {r.returncode})")
+    rc = run_mmgs(cmd, workdir, "mmgs.log", timeout=timeout)
+    if rc != 0 or not dst.is_file():
+        raise RuntimeError(f"the surface remesh failed (mmgs exit {rc})")
     W, G, gref = _read_medit_refs(dst)
     for p in (src, dst, workdir / "wall_in.sol", workdir / "wall_out.sol"):
         p.unlink(missing_ok=True)
@@ -541,7 +570,9 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
         scaled = [bounds[0] * f, *bounds[1:]]
         # WALL-tmp21: the second pass has what is left of the re-mesh's time, not as much again (lab b001_002, 5 Dec:
         # two passes of 258 s against a 270 s share)
-        left_s = float(timeout) - (time.monotonic() - t0)
+        from meshpipeline.cad.alpha_wrap import watched as WA
+        # WATCH-1: under the progress watch the coarser pass always runs (no time left is read)
+        left_s = float("inf") if WA.on() else float(timeout) - (time.monotonic() - t0)
         try:
             if left_s < SECOND_PASS_MIN_S:
                 raise ClockStop("the coarser pass did not finish within the re-mesh's time (too little of it was left)")
@@ -553,6 +584,8 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
             # (more triangles than aimed at), recorded and said; the wall is never lost for it
             rec["second_pass_failed"] = {"rule": RULE_RAW, "why": str(exc), "first_triangles": first_n,
                                          "target": int(target)}
+            if isinstance(exc, Stuck):
+                rec["second_pass_failed"]["watch"] = exc.watch        # WATCH-1: said with the wall
         rec["budget_limited"] = {"target": int(target), "first_triangles": first_n, "triangles": int(len(G)),
                                  "scale": round(f0 * (1.0 if "second_pass_failed" in rec else f), 4),
                                  # the wall's own median edge, as built (the size field reads hmax on panels; mmgs

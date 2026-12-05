@@ -303,7 +303,7 @@ RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 \
     && install -D -m 0755 hexera-alphawrap /opt/alphawrap/bin/hexera-alphawrap \
     && install -D -m 0644 alphawrap.cpp /opt/alphawrap/src/alphawrap.cpp \
     && for f in LICENSE LICENSE.GPL LICENSE.LGPL; do install -D -m 0644 "CGAL-${CGAL_VERSION}/$f" "/opt/alphawrap/$f"; done \
-    && printf '%s\n' "hexera-alphawrap 2 (outside and --seeds inside wraps), CGAL ${CGAL_VERSION} Alpha_wrap_3 (GPL-3.0-or-later); GMP + MPFR static (LGPL-3.0)" \
+    && printf '%s\n' "hexera-alphawrap 3 (outside and --seeds inside wraps, progress lines), CGAL ${CGAL_VERSION} Alpha_wrap_3 (GPL-3.0-or-later); GMP + MPFR static (LGPL-3.0)" \
          > /opt/alphawrap/VERSION \
     && ! ldd /opt/alphawrap/bin/hexera-alphawrap | grep -E 'libgmp|libmpfr' \
     && /opt/alphawrap/bin/hexera-alphawrap --version \

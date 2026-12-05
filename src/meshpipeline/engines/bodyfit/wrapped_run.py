@@ -410,7 +410,10 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     # deadline is only the safety stop, read once below
     plan0 = float(budget_s or 0.0) or float(spec.get("time_budget_s") or 0.0) or (deadline - time.monotonic())
     room = job_minutes(plan0) - attempt_minutes(plan0, info)[0]
-    left = (deadline - time.monotonic()) / 60.0
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    # WATCH-1 (the owner, 5 Dec): under the progress watch the retry is decided by the plan alone - the run's own end is
+    # the runner's (its job wall), never read here
+    left = float("inf") if WR.WATCHED[0] else (deadline - time.monotonic()) / 60.0
     first = {"refused": w.get("refused"), "alpha_mm": alpha, "wall_triangles": tris,
              "stage_seconds": w.get("stage_seconds")}
     if room < need or left < TIME_SAFETY_MIN:
@@ -468,9 +471,16 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
     except subprocess.TimeoutExpired as exc:
         # the memory guard, a stall or the stage's own time: the wrap is refused in those words, the ladder goes on
         memory = getattr(exc, "out_of_memory", False) or getattr(exc, "used_gib", None) is not None
-        rc, rec = -1, {"why": ("the wrap stage ran out of memory" if memory else
-                               f"the wrap stage did not finish within {float(exc.timeout or 0) / 60:.0f} minutes"),
-                       "by_clock": not memory}
+        stalled = bool(getattr(exc, "stalled", False))
+        if memory:
+            why_s = "the wrap stage ran out of memory"
+        elif stalled:
+            # WATCH-1: stopped because it made no progress (no output, no work), never for its time - said as that
+            quiet = max(1, round(float(getattr(exc, "silence_s", 0.0) or 0.0) / 60.0))
+            why_s = f"the wrap stage made no progress for {quiet} minute{'' if quiet == 1 else 's'}"
+        else:
+            why_s = f"the wrap stage did not finish within {float(exc.timeout or 0) / 60:.0f} minutes"
+        rc, rec = -1, {"why": why_s, "by_clock": not memory and not stalled}
     w = dict(rec.get("wrap") or {})
     record["wrap"] = {**w, "rule": RULE, "stage_seconds": rec.get("seconds")}
     if rc != 0:
@@ -520,7 +530,10 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
         # minutes; the run's own end is the safety stop: when less is really left, fewer layers (one step coarser,
         # recorded as "by_clock"), never a refusal while round 0 with one layer fits
         planned = (float(cap_min) if cap_min is not None else job_minutes(budget)) - wrap_stage_minutes(tris)
-        real = (limit_end - time.monotonic()) / 60.0
+        from meshpipeline.cad.alpha_wrap import wrap as WR
+        # WATCH-1 (the owner, 5 Dec): under the progress watch the layers are the PLANNED count only - no halving for
+        # the minutes read off the clock (the same job, the same layers, on any load)
+        real = planned if WR.WATCHED[0] else (limit_end - time.monotonic()) / 60.0
         fit = layers_for_by_plan(tris, int(spec.get("layers") or 0), planned, real)
         record["wrap"]["clock"]["over_share"] = fit
         if fit["go"]:

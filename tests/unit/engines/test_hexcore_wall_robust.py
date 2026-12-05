@@ -549,13 +549,13 @@ def test_a_wall_crossing_itself_at_two_places_is_mended_there_only_and_said():
 def _fake_local_mmgs(monkeypatch, seen: list):
     """A stand-in for the re-mesher: the wall back as it was handed (its free points already laid on the plain skin),
     the held triangles noted."""
-    import subprocess as sp
     from pathlib import Path
 
     from meshpipeline.cad.alpha_wrap import local as LR
+    from meshpipeline.cad.alpha_wrap import remesh as RM
     from meshpipeline.cad.alpha_wrap.remesh import _read_medit_refs, _write_medit
 
-    def run(cmd, cwd=None, **k):
+    def run(cmd, cwd, log_name, **k):
         src = Path(cwd) / cmd[cmd.index("-in") + 1]
         V, F, ref = _read_medit_refs(src)
         tok = src.read_text().split()
@@ -563,8 +563,9 @@ def _fake_local_mmgs(monkeypatch, seen: list):
         seen.append(np.array(tok[i + 2:i + 2 + int(tok[i + 1])], np.int64) - 1)
         assert "-nr" in cmd
         _write_medit(Path(cwd) / cmd[cmd.index("-out") + 1], V, F, ref)
-        return sp.CompletedProcess(cmd, 0, "", "")
-    monkeypatch.setattr(LR.subprocess, "run", run)
+        return 0
+    # (WATCH-1: the local re-mesh runs through remesh.run_mmgs, under the progress watch)
+    monkeypatch.setattr(RM, "run_mmgs", run)
     return LR
 
 
@@ -814,7 +815,10 @@ def test_a_wrapped_wall_not_meshed_is_made_once_more_one_size_coarser(tmp_path, 
     rc = record["wrap"]["retry_coarser"]
     assert rc["rule"] == "WALL-tmp9" and rc["delivered"] and rc["first"]["refused"] == "no round came out sound"
     assert "the wrap was made one size coarser (gaps up to about 2 mm closed)" in WRP.delivered(record)["words"]
-    # no time for it: not tried, recorded
+    # no time for it: not tried, recorded - the old clocked path (WATCH-1: under the progress watch the retry is decided
+    # by the plan alone; test_hexcore_wall_watch)
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    monkeypatch.setattr(WR, "WATCHED", [False])
     calls.clear()
     record = {}
     assert WRP.run(tmp_path, {"wrap": {"allowed": True}}, record, deadline=_t.monotonic() + 60.0, **kw) is None
