@@ -394,9 +394,18 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     first = {"refused": w.get("refused"), "alpha_mm": alpha, "wall_triangles": tris,
              "stage_seconds": w.get("stage_seconds")}
     if room < need or left < TIME_SAFETY_MIN:
+        # WALL-tmp21: tried or not by the PLAN (room against need: counts and the job's stated minutes); the run's own
+        # end only as the safety stop - a trip, recorded and said with the refusal
+        stopped = bool(room >= need and left < TIME_SAFETY_MIN)
         record["wrap"]["retry_coarser"] = {"rule": RULE_RETRY, "tried": False, "minutes_planned": round(room, 1),
-                                           "minutes_needed": round(need, 1),
-                                           "safety_stop": bool(room >= need and left < TIME_SAFETY_MIN)}
+                                           "minutes_needed": round(need, 1), "safety_stop": stopped}
+        if stopped:
+            record["wrap"].setdefault("clock_cuts", []).append("the retry one wrap size coarser")
+            from meshpipeline.cad.alpha_wrap.words import CLOCK_REFUSED
+            said = f"The retry one wrap size coarser was planned but not started: {CLOCK_REFUSED}."
+            record["wrap"]["retry_words"] = said
+            if record["wrap"].get("words"):
+                record["wrap"]["words"] = f"{record['wrap']['words']} {said}"
         return None
     log_lines.append(f"[bodyfit] wrapped wall not meshed ({first['refused']}); once more one wrap size coarser "
                      f"(alpha {RETRY_ALPHA_FACTOR * alpha:.4g} mm), {room:.0f} minutes planned for it")

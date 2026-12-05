@@ -418,11 +418,22 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     monkeypatch.setattr(WR, "run_alphawrap", spend)
     with pytest.raises(WR.WrapRefused) as exc:
         WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
-    # WALL-tmp21: the planned next size (never one read off the clock), then doubled to the largest
+    # WALL-tmp21: the planned next size (never one read off the clock), then doubled up to the coarsest the plan
+    # allows (25 mm here), which is always given LAST_WRAP_S - and only a program that makes nothing even then is a
+    # stop, said as that and never as time
     a1 = 2.0 ** 1.25
-    assert [round(c[0], 6) for c in calls] == [1.0] + [round(a1 * 2 ** k, 6) for k in range(4)]
-    assert all(c[1] == WR.WRAP_MIN_SECONDS for c in calls[1:])
-    assert exc.value.record["by_clock"] and "10 minutes" in exc.value.words
+    assert [round(c[0], 6) for c in calls] == [1.0] + [round(a1 * 2 ** k, 6) for k in range(4)] + [25.0]
+    assert all(c[1] == WR.WRAP_MIN_SECONDS for c in calls[1:-1]) and calls[-1][1] == WR.LAST_WRAP_S
+    assert not exc.value.record["by_clock"] and exc.value.record["stuck"] and "coarsest size" in exc.value.words
+    # ...and with no time at all when the wrap begins, it starts at the coarsest size, given LAST_WRAP_S, and a skin
+    # there is the wall, said as made coarser for the time
+    calls.clear()
+    clock[0] = 0.0
+    monkeypatch.setattr(WR, "run_alphawrap", lambda soup, out, alpha, offset, *, timeout, exe=None:
+                        calls.append((alpha, timeout)) or {"ok": True, "faces": 100, "seconds": 1.0})
+    w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=10.0)
+    assert calls == [(25.0, WR.LAST_WRAP_S)] and w.record["coarser_for_time"]
+    assert w.record["steps"][0]["coarsest_for_time"]
     # ...and when that coarser wrap gives a skin, it is the wall, said as made coarser for the time
     calls.clear()
     clock[0] = 0.0
@@ -806,6 +817,19 @@ def test_a_wrapped_wall_not_meshed_is_made_once_more_one_size_coarser(tmp_path, 
     record = {}
     assert WRP.run(tmp_path, {"wrap": {"allowed": True}}, record, deadline=_t.monotonic() + 60.0, **kw) is None
     assert len(calls) == 1 and record["wrap"]["retry_coarser"]["tried"] is False
+    # WALL-tmp21: planned room for it (a 3-hour job) but the run's own end reached - the safety stop, a trip, said
+    calls.clear()
+    record = {}
+
+    def once_said(ws, spec, record, **kw):
+        calls.append(1)
+        record["wrap"] = {"alpha_mm": 0.5, "wall_triangles": 400_000, "refused": "x", "words": "Not wrapped."}
+    monkeypatch.setattr(WRP, "_run_once", once_said)
+    assert WRP.run(tmp_path, {"wrap": {"allowed": True}}, record, deadline=_t.monotonic() + 30.0, budget_s=3 * 3600.0,
+                   **kw) is None
+    rc = record["wrap"]["retry_coarser"]
+    assert len(calls) == 1 and rc["safety_stop"] and "the retry one wrap size coarser" in record["wrap"]["clock_cuts"]
+    assert "slower than planned" in record["wrap"]["words"] and "machine" not in record["wrap"]["words"]
 
 
 # ------------------------------------------------- WALL-tmp10: the stitch past the machine, fewer layers ----
