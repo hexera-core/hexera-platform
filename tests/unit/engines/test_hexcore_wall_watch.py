@@ -218,7 +218,8 @@ def test_a_face_that_cannot_be_meshed_is_mended_where_it_is(monkeypatch, bad_on_
         assert len(calls) == 2 and bf["count"] == len(bare) and bf["specks"]["faces"] == speck
         assert bf["specks"]["pieces"] == 1 and bf["specks"]["largest_mm"] < 0.5
         if bad_on_the_wall:
-            assert not ok and bf["left"] == 1 and bf["kept_bare"] == box[:1] and "1 of the part" in rec["why"]
+            # WALL-tmp30: a bare face joined to the meshed wall is filled from its own surface, and the wall goes on
+            assert ok and bf["left"] == 0 and bf["patched"]["faces"] == box[:1]
         else:
             assert ok and bf["mended"] and bf["left"] == 0
             words = BM.specks_words(rec)

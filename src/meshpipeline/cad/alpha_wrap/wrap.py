@@ -610,8 +610,10 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
                 # WALL-tmp20: open sheets wrapped on both sides - kept, never escalated to seal
                 rec["sheets"] = {"rule": SHEET_RULE, "thickness_mm": round(2.0 * offset, 4),
                                  "hollow_share": guard["share_under_limit"]}
-                if sheet_offset and offset <= float(sheet_offset) * 1.0001:
+                if sheet_offset:
+                    # WALL-tmp32: the rule's thickness, or the wrap's own offset where its size needs a little more
                     rec["sheets"]["thickness_rule"] = SHEET_THICK_RULE
+                    rec["sheets"]["thickness_asked_mm"] = round(2.0 * float(sheet_offset), 4)
             if len(steps) > 1:
                 rec["sealed_openings_up_to_mm"] = round(ALPHA_STEP * alpha, 4)
             if any(s.get("stuck") for s in steps):
