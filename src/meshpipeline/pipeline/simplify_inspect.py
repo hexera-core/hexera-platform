@@ -71,6 +71,12 @@ async def _inspect_node(state: PipelineState) -> dict:
                                 "limit_bytes": scfg.CAD_SIMPLIFY_INSPECT_MAX_BYTES},
         }
 
+    # THE LANE OPENS HERE, with a line of its own: the inspection is the simplification's first step (up to
+    # CAD_SIMPLIFY_INSPECT_TIMEOUT_S), so the run box times it by the simplification's own limit, never the engine
+    # row's minute (render/run_progress LANE_SOFT_MS)
+    from meshpipeline.pipeline.simplify_attempt import _progress
+    await _progress(str(job_id), "Looking for small holes and fillets that could be removed…", op="inspecting")
+
     def _inspect():
         # imported inside the guard: a dependency that fails to import must not fail the mesh run
         from meshpipeline.cad.simplify import inspect as _inspect_mod

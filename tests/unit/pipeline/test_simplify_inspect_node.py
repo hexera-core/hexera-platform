@@ -25,6 +25,19 @@ def _opted_in(monkeypatch):
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
 
 
+SAID: list = []
+
+
+@pytest.fixture(autouse=True)
+def _quiet(monkeypatch):
+    # the run's progress lines publish only under a bound execution ownership: recorded here instead
+    SAID.clear()
+
+    async def say(job_id, line, *, op):
+        SAID.append((op, line))
+    monkeypatch.setattr("meshpipeline.pipeline.simplify_attempt._progress", say)
+
+
 def _run(state, requested=True):
     return asyncio.run(node_simplify_inspect({**state, "simplify_requested": requested}))
 
@@ -146,3 +159,14 @@ def test_a_geometry_that_cannot_be_materialised_is_inconclusive_never_ends_the_r
     out = _run({"job_id": "j", "engine": "gmsh"})
     assert out["simplify_status"] == SimplifyStatus.inconclusive.value
     assert out["simplify_report"] == {"service_failure": "inspection_failed", "error_type": "ValueError"}
+
+
+def test_the_inspection_opens_the_simplification_lane_with_a_line(tmp_path, monkeypatch):
+    # the inspection is the simplification's first step: its own line, so the run box times it by the
+    # simplification's limit and not the engine row's minute; nothing said for a run that does not inspect
+    monkeypatch.setattr("meshpipeline.cad.simplify.inspect.inspect_features", _result())
+    _run({"job_id": "t", "engine": "gmsh", "geometry": geometry_state(tmp_path)})
+    assert [op for op, _ in SAID] == ["inspecting"] and SAID[0][1].startswith("Looking for small holes")
+    SAID.clear()
+    _run({"job_id": "t", "engine": "gmsh", "geometry": geometry_state(tmp_path)}, requested=False)
+    assert SAID == []

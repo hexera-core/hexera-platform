@@ -3797,3 +3797,17 @@ Kept, with reasons:
 No rescreen: what is removed is not changed.
 
 Kept: the screen margin (the owner's item), the branch's size.
+
+## 2026-12-06 - a hundred-and-thirty-sixth review: the inspection opens the lane
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the simplify lane opened only with the attempt's first line, after the inspection (up to a minute) - the inspection was timed by the engine row's minute, and a slow one read "Past 1 min - still running", though the lane's limit says the inspection is covered | the inspection says its own line when it starts ("Looking for small holes and fillets that could be removed…"), opening the lane and its limit there; nothing is said for a run that does not inspect. Test |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- (raised as important) a fleet redeployed from a branch without the key while the API keeps simplification on fails
+  every TICKED run: the deploy guard is the owner's item; since the hundred-and-thirty-second an unticked run carries
+  no key and runs on such a fleet, and a rollback past a contract addition is the platform's general rule.
+- The resume's repaired CAD and the screen margin: the owner's items. The branch's size.
