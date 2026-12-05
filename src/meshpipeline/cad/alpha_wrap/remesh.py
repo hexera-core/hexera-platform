@@ -63,6 +63,15 @@ FIT_MAX_SCALE = 4.0
 RULE_RAW = "WALL-tmp6"
 #: WALL-tmp7: when the time is what limits the wall, mmgs's first pass is aimed at the fitted target
 RULE_AIM = "WALL-tmp7"
+#: WALL-tmp18: A WRAPPED WALL IS MADE AT THE SIZE AIMED AT. A wrap's skin is faceted at its own size (the alpha): mmgs
+#: reads the facets' turns as shape and held the plain wall's bound (HAUSD_WALL_SHARE of the wall cell) by refining
+#: panels the size field had aimed at the wall cell (lab vehicle, 4 Dec, the plan's sizes: panels aimed at 9.3 mm made
+#: at 5.6 mm, 703,138 triangles; with the time's coarser target, aimed 19.2 mm and made 7.4). On a wrapped skin the
+#: panel group's bound is WRAP_PANEL_HAUSD_SHARE of the wall cell (4 x): panels made at 7.0 mm (0.8 of the aim, mmgs's
+#: own share under its largest edge), 672,264 triangles; the thin groups keep their bounds, and curves and edges are
+#: held by the size field (a curve's cells are sized from its radius, 2 sin(pi / CURV_N) R, sagging 0.009 R)
+RULE_PANEL = "WALL-tmp18"
+WRAP_PANEL_HAUSD_SHARE = 0.2
 
 
 class StepAside(RuntimeError):
@@ -177,8 +186,9 @@ def grade_sizes(V: np.ndarray, F: np.ndarray, sv: np.ndarray) -> np.ndarray:
 
 
 def size_field(V: np.ndarray, F: np.ndarray, *, hmax: float, hmin: float, thin_floor: float,
-               budget: int = TRI_BUDGET) -> tuple[np.ndarray, np.ndarray, dict]:
-    """(size per vertex, thin limit per face (thickness or gap, inf where none), record) - mm."""
+               budget: int = TRI_BUDGET, why_out: list | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
+    """(size per vertex, thin limit per face (thickness or gap, inf where none), record) - mm. `why_out`, a list, gets
+    what set each face's size (panel, thin, sharp_edge, curvature, hmin_floor) appended."""
     from meshpipeline.cad.alpha_wrap.mesh_ops import areas
     from meshpipeline.cad.thin_features import measure_from_triangles
     V = np.asarray(V, np.float64)
@@ -224,6 +234,8 @@ def size_field(V: np.ndarray, F: np.ndarray, *, hmax: float, hmin: float, thin_f
                                                  np.where(s_feat <= sf * 1.0001, "sharp_edge", "curvature")))
     why = np.where(sf < hmin, "hmin_floor", why)
     sf = np.maximum(sf, hmin)
+    if why_out is not None:
+        why_out.append(why)
     rec["area_by_reason"] = {w: round(float(A[why == w].sum() / max(A.sum(), 1e-300)), 4)
                              for w in ("panel", "thin", "sharp_edge", "curvature", "hmin_floor")}
     sv = np.full(len(V), hmax)
@@ -400,12 +412,48 @@ def _mmgs_refs(exe: str, workdir: Path, V, F, ref, sv, bounds, *, hmin: float, h
     return W, G, gref
 
 
+def _wq(x: np.ndarray, w: np.ndarray, q: float = 0.5) -> float:
+    o = np.argsort(x)
+    c = np.cumsum(w[o]) / max(float(w.sum()), 1e-300)
+    return float(x[o][min(int(np.searchsorted(c, q)), len(o) - 1)])
+
+
+def size_record(V: np.ndarray, F: np.ndarray, sv: np.ndarray, why: np.ndarray | None, W: np.ndarray, G: np.ndarray, *,
+                plan_cell: float, scale: float) -> dict:
+    """WALL-tmp18: the size aimed at against the size made - each made triangle's mean edge against the size asked at
+    the nearest skin point (`sv`, as handed to mmgs), area-weighted medians overall and by what set the size (`why`,
+    per skin face); the plan's wall cell and the scale the time put on it beside them."""
+    from scipy.spatial import cKDTree
+    if not len(G) or not len(F):
+        return {"rule": RULE_PANEL, "plan_wall_cell_mm": round(float(plan_cell), 4)}
+    P = W[G]
+    e = (np.linalg.norm(P[:, 1] - P[:, 0], axis=1) + np.linalg.norm(P[:, 2] - P[:, 1], axis=1)
+         + np.linalg.norm(P[:, 0] - P[:, 2], axis=1)) / 3.0
+    a = 0.5 * np.linalg.norm(np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]), axis=1)
+    C = P.mean(axis=1)
+    aim = np.asarray(sv, float)[cKDTree(V).query(C)[1]]
+    out: dict = {"rule": RULE_PANEL, "plan_wall_cell_mm": round(float(plan_cell), 4), "scale": round(float(scale), 4),
+                 "made_edge_p50_mm": round(float(np.median(e)), 4), "made_edge_area_p50_mm": round(_wq(e, a), 4),
+                 "aimed_area_p50_mm": round(_wq(aim, a), 4), "made_over_aimed_area_p50": round(_wq(e / aim, a), 3)}
+    if why is not None and len(why) == len(F):
+        wf = np.asarray(why)[cKDTree(V[F].mean(axis=1)).query(C)[1]]
+        by = {}
+        for k in ("panel", "curvature", "sharp_edge", "thin", "hmin_floor"):
+            m = wf == k
+            if m.any():
+                by[k] = {"area_share": round(float(a[m].sum() / max(a.sum(), 1e-300)), 4),
+                         "triangle_share": round(float(m.mean()), 4), "aimed_p50_mm": round(_wq(aim[m], a[m]), 4),
+                         "made_p50_mm": round(_wq(e[m], a[m]), 4)}
+        out["by_reason"] = by
+    return out
+
+
 def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: float, thin_floor: float,
            timeout: float, budget: int = TRI_BUDGET, exe: str | None = None,
            early: Callable[[int, int], str] | None = None,
            target: int | None = None, patch: np.ndarray | None = None,
            sizes: np.ndarray | None = None, ridge_deg: float | None = None,
-           fit: int | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
+           fit: int | None = None, panel_hausd_share: float | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
     """THE SIZED REMESH: (V, F, record) of the wall, outward, crossings smoothed. Raises WallTooBig (with words) over
     TRI_HARD_CAP triangles before or after mmgs, RuntimeError when mmgs fails. Over `target` triangles (the stage passes
     WALL_TARGET; None when the user asked for the detail) the wall is remeshed once more, coarser
@@ -416,12 +464,15 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
     clean file's own surface keeps PLAN-cfd-10's 30 degrees, LAD-cfd-tmp15). `fit` (WALL-tmp2): the largest wall the
     caller's time can layer and fill - with a `target`, the second pass aims under fit / SECOND_PASS_FACTOR when that is
     smaller (record["budget_limited"]["time_fit"], "far_coarser" past FIT_MAX_SCALE times the first pass's size); only
-    `early`'s own words raise StepAside."""
+    `early`'s own words raise StepAside. `panel_hausd_share` (WALL-tmp18, a wrapped skin): the panel group's
+    Hausdorff bound as that share of hmax, when looser than HAUSD_WALL_SHARE; record["size_aim"] says the size aimed
+    at against the size made, by what set it."""
     from meshpipeline.cad.alpha_wrap.mesh_ops import keep_main_outward, open_and_shared, quality
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
-    sv, lim, rec = size_field(V, F, hmax=hmax, hmin=hmin, thin_floor=thin_floor, budget=budget)
+    why_l: list = []
+    sv, lim, rec = size_field(V, F, hmax=hmax, hmin=hmin, thin_floor=thin_floor, budget=budget, why_out=why_l)
     if sizes is not None:
         sv = np.clip(np.asarray(sizes, float), hmin, hmax)
         rec["sizes_given"] = True
@@ -430,6 +481,10 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
         # WALL-tmp2: the target is never past the largest wall the time can layer and fill (its overshoot priced in)
         target = max(1, min(int(target), int(float(fit) / SECOND_PASS_FACTOR)))
     ref, bounds = hausdorff_groups(lim, hmax, hmin)
+    if panel_hausd_share and float(panel_hausd_share) * float(hmax) > bounds[0]:
+        # WALL-tmp18: the panel group only (reference 1); the thin groups keep their own bounds
+        rec["panel_hausdorff"] = {"rule": RULE_PANEL, "share": float(panel_hausd_share), "was_mm": round(bounds[0], 6)}
+        bounds = [float(panel_hausd_share) * float(hmax), *bounds[1:]]
     hm = float(hmax)
     f0 = 1.0
     est = int(rec.get("estimate_after_budget") or 0)
@@ -462,6 +517,7 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
             return (*_mmgs(exe, workdir, V, F, ref, sv_, bounds_, hmin=hmin, hmax=hmax_, timeout=timeout, **kw), None)
         return _mmgs_refs(exe, workdir, V, F, ref, sv_, bounds_, hmin=hmin, hmax=hmax_, timeout=timeout, **kw)
     W, G, gref = run(sv, bounds, hm)
+    sv_used, scale_used = sv, f0
     rec["mmgs_seconds"] = round(time.monotonic() - t0, 1)
     if "first_pass_aimed" in rec:
         rec["first_pass_aimed"].update(triangles=int(len(G)), far_coarser=bool(f0 > FIT_MAX_SCALE),
@@ -481,7 +537,9 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
             raise StepAside(said, {**rec, "first_triangles": first_n, "predicted_wall": n_pred})
         scaled = [bounds[0] * f, *bounds[1:]]
         try:
-            W, G, gref = run(np.clip(sv * f, hmin, hm * f), scaled, hm * f)
+            sv2 = np.clip(sv * f, hmin, hm * f)
+            W, G, gref = run(sv2, scaled, hm * f)
+            sv_used, scale_used = sv2, f0 * f
         except RuntimeError as exc:
             # WALL-tmp6: the coarser second pass failed or ran out of its time - the first pass's sound wall is kept
             # (more triangles than aimed at), recorded and said; the wall is never lost for it
@@ -513,6 +571,11 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
         rec["patch_labels"] = (gref // PATCH_REF)[j].astype(np.int64)
     W, sm = smooth_crossings(W, G)
     rec["smoothing"] = sm
+    try:
+        rec["size_aim"] = size_record(V, F, sv_used, why_l[0] if why_l else None, W, G, plan_cell=float(hmax),
+                                      scale=scale_used)
+    except (ValueError, IndexError, MemoryError) as exc:      # a record only: never costs the wall
+        rec["size_aim"] = {"rule": RULE_PANEL, "failed": type(exc).__name__}
     q = quality(W, G)
     op, sh = open_and_shared(G)
     rec.update(triangles=int(len(G)), open_edges=op, shared_edges=sh, q_min=round(float(q.min()), 6),

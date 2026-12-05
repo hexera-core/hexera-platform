@@ -392,18 +392,25 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     monkeypatch.setattr(MO, "read_wall", lambda p: (V, F))
     monkeypatch.setattr(WR, "hollow_share", lambda V_, F_, off: {"hollow": False, "share_under_limit": 0.0})
     w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
-    # the first size got 60% of the time, so a coarser one had the rest; its offset is a tenth of its size.
-    # WALL-tmp17: one TIME_STEP (sqrt 2) coarser, not a doubling
-    s2 = 2.0 ** 0.5
-    assert WR.TIME_STEP == pytest.approx(s2)
-    assert calls[0][2] == pytest.approx(360.0) and calls[1][0] == pytest.approx(s2)
-    assert calls[1][1] == pytest.approx(0.1 * s2) and calls[1][2] == pytest.approx(240.0 * 0.6)
+    # the first size got 75% of the time (WALL-tmp17: its stop past its plan), so a coarser one had the rest; its
+    # offset is a tenth of its size. The next size: the first on the sqrt 2 ladder whose time (450 s scaled as
+    # alpha^-2.3) fits 60% of the 150 s left - 2 sqrt 2 (41 s)
+    assert WR.TIME_STEP == pytest.approx(2.0 ** 0.5) and WR.FIRST_STOP_SHARE == pytest.approx(0.75)
+    nxt = WR.next_size_for_time(1.0, 450.0, 150.0, 25.0)
+    assert nxt == pytest.approx(2.0 * 2.0 ** 0.5)
+    assert calls[0][2] == pytest.approx(450.0) and calls[1][0] == pytest.approx(nxt)
+    assert calls[1][1] == pytest.approx(0.1 * nxt) and calls[1][2] == pytest.approx(150.0 * 0.6)
+    # ...and with more time left, one sqrt 2 step is enough
+    assert WR.next_size_for_time(1.0, 360.0, 600.0, 25.0) == pytest.approx(2.0 ** 0.5)
+    assert WR.next_size_for_time(1.0, 360.0, 0.0, 25.0) == pytest.approx(4.0)        # sized to the 30 s minimum
+    assert WR.next_size_for_time(1.0, 360.0, 0.0, 3.0) == pytest.approx(2.0 * 2.0 ** 0.5)   # never past the largest
     assert w.record["coarser_for_time"] and w.record["steps"][0]["too_slow"]
     from meshpipeline.cad.alpha_wrap.words import delivered_words
     assert "made coarser" in delivered_words({"wrap": w.record, "sealed_gap_mm": 4.0, "reason": "not_closed"})
 
-    # WALL-tmp13: with the clock spent after a slow wrap, ONE coarser wrap is still made (its minimum time, the clock
-    # only the safety stop); refused only when that one too gives nothing
+    # WALL-tmp13: with the clock spent after a slow wrap, a coarser wrap is still made (its minimum time, the clock
+    # only the safety stop, sized to finish in it); WALL-tmp17: one that gives nothing is tried twice as coarse up to
+    # the largest size allowed (25 mm here), refused only past it
     clock[0] = 0.0
     calls.clear()
 
@@ -414,7 +421,10 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     monkeypatch.setattr(WR, "run_alphawrap", spend)
     with pytest.raises(WR.WrapRefused) as exc:
         WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
-    assert len(calls) == 2 and calls[1] == (pytest.approx(s2), WR.WRAP_MIN_SECONDS)
+    a1 = WR.next_size_for_time(1.0, 450.0, -1e6, 25.0)          # sized to the 30 s minimum: 4 sqrt 2
+    assert a1 == pytest.approx(4.0 * 2.0 ** 0.5)
+    assert [round(c[0], 6) for c in calls] == [1.0, round(a1, 6), round(2 * a1, 6), round(4 * a1, 6)]
+    assert all(c[1] == WR.WRAP_MIN_SECONDS for c in calls[1:])
     assert exc.value.record["by_clock"] and "10 minutes" in exc.value.words
     # ...and when that coarser wrap gives a skin, it is the wall, said as made coarser for the time
     calls.clear()
@@ -428,7 +438,7 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
         return {"ok": True, "faces": 100, "seconds": 10.0}
     monkeypatch.setattr(WR, "run_alphawrap", spend_then_ok)
     w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
-    assert w.alpha == pytest.approx(s2) and w.record["coarser_for_time"]
+    assert w.alpha == pytest.approx(a1) and w.record["coarser_for_time"]
 
 
 def test_the_finer_gap_wrap_is_planned_from_counts_not_the_clock(tmp_path, monkeypatch):
@@ -846,3 +856,29 @@ def test_a_piece_inside_another_is_left_out_and_said():
     F2 = np.vstack([Fo, Fi[:, ::-1] + len(Vo)])
     _W, _WF, _k, rec2 = G.drop_enclosed(V, F2)
     assert rec2["pieces_left_out"] == 1 and rec2["facing_inward"] == 1
+
+
+# ------------------------------------------- WALL-tmp18: a wrapped wall is made at the size aimed at, and says so ----
+def test_a_wrapped_wall_s_panels_get_a_looser_bound_and_the_record_says_aimed_against_made(monkeypatch, tmp_path):
+    """The faceted wrap skin's panel group gets WRAP_PANEL_HAUSD_SHARE of the wall cell as mmgs's bound (the thin
+    groups keep theirs); without the share the plain bound stays. Either way the record says the size aimed at
+    against the size made, by what set it, beside the plan's wall cell."""
+    V, F = _box(n=8, size=40.0)
+    seen: list = []
+
+    def fake_mmgs(exe, workdir, V_, F_, ref, sv, bounds, **kw):
+        seen.append(list(bounds))
+        return np.asarray(V_, float), np.asarray(F_, np.int64)
+    monkeypatch.setattr(RM, "_mmgs", fake_mmgs)
+    _W, _G, rec = RM.remesh(V, F, tmp_path / "a", hmax=10.0, hmin=0.5, thin_floor=0.1, timeout=60, exe="mmgs",
+                            panel_hausd_share=RM.WRAP_PANEL_HAUSD_SHARE)
+    assert seen[-1][0] == pytest.approx(0.2 * 10.0) and seen[-1][1] == pytest.approx(10.0 / 20.0 / 2.0)
+    assert rec["panel_hausdorff"]["rule"] == "WALL-tmp18" and rec["panel_hausdorff"]["was_mm"] == pytest.approx(0.5)
+    sa = rec["size_aim"]
+    assert sa["rule"] == "WALL-tmp18" and sa["plan_wall_cell_mm"] == pytest.approx(10.0) and sa["scale"] == 1.0
+    # the box's own 5 mm triangles (mean edge 5.69 mm), its faces aimed at the wall cell, its edges finer
+    assert sa["made_edge_p50_mm"] == pytest.approx((5.0 + 5.0 + 5.0 * 2 ** 0.5) / 3.0, rel=1e-3)
+    assert set(sa["by_reason"]) >= {"panel", "sharp_edge"}
+    assert sa["by_reason"]["sharp_edge"]["aimed_p50_mm"] < sa["by_reason"]["panel"]["aimed_p50_mm"] <= 10.0
+    _W, _G, rec2 = RM.remesh(V, F, tmp_path / "b", hmax=10.0, hmin=0.5, thin_floor=0.1, timeout=60, exe="mmgs")
+    assert seen[-1][0] == pytest.approx(10.0 / 20.0) and "panel_hausdorff" not in rec2 and "size_aim" in rec2

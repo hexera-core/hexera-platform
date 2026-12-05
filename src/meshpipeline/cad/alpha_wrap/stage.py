@@ -313,7 +313,8 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
         W, WF, rrec = RM.remesh(Vp, WsF, workdir / "remesh", hmax=hmax_mm, hmin=hmin_mm, thin_floor=thin_floor,
                                 timeout=REMESH_SHARE * float(timeout_s), budget=budget_n,
                                 target=None if lift_target else RM.WALL_TARGET, early=early, patch=lab, sizes=sizes,
-                                ridge_deg=ridge_deg, fit=None if lift_target else fit)
+                                ridge_deg=ridge_deg, fit=None if lift_target else fit,
+                                panel_hausd_share=RM.WRAP_PANEL_HAUSD_SHARE)
     except RM.StepAside as exc:
         refuse(exc.words, {"remesh": exc.record, "stepped_aside_after_first_pass": True})
     except RuntimeError as exc:

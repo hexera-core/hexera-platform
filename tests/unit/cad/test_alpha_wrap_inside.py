@@ -81,7 +81,8 @@ def stub_program(pieces_of):
 @pytest.fixture
 def no_mmgs(monkeypatch):
     """The remesh hands the skin on as it is, its patches kept (mmgs is native)."""
-    def remesh(V, F, workdir, *, hmax, hmin, thin_floor, timeout, budget=RM.TRI_BUDGET, exe=None, patch=None):
+    def remesh(V, F, workdir, *, hmax, hmin, thin_floor, timeout, budget=RM.TRI_BUDGET, exe=None, patch=None,
+               panel_hausd_share=None):
         return V, F, {"hausdorff_mm": [hmax / 20.0], "patch_labels": np.asarray(patch), "triangles": int(len(F))}
     monkeypatch.setattr(RM, "remesh", remesh)
 
@@ -309,7 +310,7 @@ def test_the_hex_core_surface_of_a_wrapped_wall_keeps_its_patches(tmp_path, monk
     from meshpipeline.engines.bodyfit import internal_plan as IP
 
     def remesh(V, F, workdir, *, hmax, hmin, thin_floor, timeout, budget=RM.TRI_BUDGET, exe=None, patch=None,
-               sizes=None):
+               sizes=None, panel_hausd_share=None):
         assert sizes is not None and len(sizes) == len(V)
         return V, F, {"hausdorff_mm": [hmax / 20.0], "patch_labels": np.asarray(patch), "triangles": int(len(F))}
     monkeypatch.setattr(RM, "remesh", remesh)
