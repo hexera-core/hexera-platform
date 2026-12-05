@@ -220,15 +220,15 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
         # LAD-cfd-tmp14: THE BODY ON THE GROUND - the skin cut at the floor, its footprint capped flat (patch CAP) until
         # the gate; the file's own faces over the floor are what the wall is pulled onto and measured against
         cut_tol = FC.SNAP_SHARE * diag
-        Vs, Fs, par = FC.cut(Vc, Fc, fl, tol=cut_tol)
-        Tc, wet = Vs[Fs], wet[par]
-        Vk, Fk, _par = FC.cut(Ws, WsF, fl, tol=cut_tol)
-        Vk, Fk, pockets = FC.drop_pockets(Vk, Fk, fl)
+        real = fl
         try:
-            Ws, WsF, lab, crec = FC.cap(Vk, Fk, fl, h=hmax_mm)
+            # WALL-tmp26: a contact that touches itself is cut a little higher (the wall set down on the floor at the end)
+            fl, (Vs, Fs, par), (Ws, WsF, lab), pockets, crec = FC.cut_and_cap(Vc, Fc, Ws, WsF, fl, h=hmax_mm,
+                                                                               tol=cut_tol)
         except FC.FloorCutRefused as exc:
             refuse(exc.words, {"floor_cut": exc.record})
-        rec["floor_cut"] = {"rule": FC.RULE, "floor": [fl.axis, fl.at, fl.up], "pockets": pockets, **crec}
+        Tc, wet = Vs[Fs], wet[par]
+        rec["floor_cut"] = {"rule": FC.RULE, "floor": [real.axis, real.at, real.up], "pockets": pockets, **crec}
         t = step("floor cut", t)
     Vp = np.asarray(Ws, float)
     # WALL-tmp11: the wrapped skin before it is laid onto the file - it never crosses itself (the mend's last hold)
@@ -724,6 +724,11 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
             W, WF, orec = FC.open_wall(W, WF, WL, fl)
         except FC.FloorCutRefused as exc:
             refuse(exc.words, {"floor_cut": {**rec["floor_cut"], **exc.record}})
+        real = FC.Floor(*rec["floor_cut"]["floor"])
+        if real != fl:
+            # WALL-tmp26: the wall cut over the floor is set down on it
+            W = FC.put_down(W, WF, fl, real)
+            fl = real
         W = float32_round(W)
         rec["floor_cut"].update(orec, contact=FC.summary(W, WF, fl, hmax=hmax_mm))
         rec["floor_cut"]["words"] = FC.words(rec["floor_cut"])

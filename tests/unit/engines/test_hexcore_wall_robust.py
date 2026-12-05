@@ -1263,6 +1263,84 @@ def test_a_seam_closing_to_zero_like_a_wedge_is_bridged_to_its_root_and_a_wide_v
     assert not PJ.narrow_gap_points(V2, F2, 0.5)[inner2].any()
 
 
+def _saddle_block(n: int = 20):
+    """A closed block over [-1, 1]^2: its top flat at z = 2, its bottom the saddle z = x^2 - y^2, which crosses the
+    floor z = 0 along the two lines x = +-y - a contact that touches itself at the middle."""
+    xs = np.linspace(-1.0, 1.0, n + 1)
+    X, Y = np.meshgrid(xs, xs, indexing="ij")
+    m = (n + 1) ** 2
+    bot = np.c_[X.ravel(), Y.ravel(), (X ** 2 - Y ** 2).ravel()]
+    top = np.c_[X.ravel(), Y.ravel(), np.full(m, 2.0)]
+    V = np.vstack([bot, top])
+    F = []
+    for i in range(n):
+        for j in range(n):
+            a, b, c, d = i * (n + 1) + j, (i + 1) * (n + 1) + j, (i + 1) * (n + 1) + j + 1, i * (n + 1) + j + 1
+            F += [(a, c, b), (a, d, c)]                         # the bottom, facing down
+            F += [(a + m, b + m, c + m), (a + m, c + m, d + m)]  # the top, facing up
+    ring = ([i * (n + 1) for i in range(n + 1)] + [n * (n + 1) + j for j in range(1, n + 1)]
+            + [i * (n + 1) + n for i in range(n - 1, -1, -1)] + list(range(n - 1, 0, -1)))
+    for k in range(len(ring)):
+        p, q = ring[k], ring[(k + 1) % len(ring)]
+        F += [(p, q, q + m), (p, q + m, p + m)]
+    F = np.array(F, np.int64)
+    X0 = V - V.mean(axis=0)
+    vol = np.einsum("ij,ij->i", X0[F[:, 0]], np.cross(X0[F[:, 1]], X0[F[:, 2]])).sum()
+    if vol < 0:
+        F = F[:, ::-1].copy()
+    return V, F
+
+
+def test_a_contact_that_touches_itself_is_cut_a_little_higher_and_set_down_on_the_floor():
+    """WALL-tmp26: the saddle block's contact crosses itself at the middle - the cut at the floor is not simple loops;
+    the cut a hundredth of the wall cell higher is, and the wall's rim goes back down onto the floor at the end."""
+    from meshpipeline.cad.alpha_wrap import floor_cut as FC
+    from meshpipeline.engines.bodyfit.hexcore_band import boundary_edges
+    V, F = _saddle_block()
+    fl = FC.Floor(2, 0.0, 1)
+    Vk, Fk, _p = FC.cut(V, F, fl, tol=1e-9)
+    with pytest.raises(FC.FloorCutRefused):
+        FC.cap(Vk, Fk, fl, h=1.0)
+    used, (Vs, Fs, par), (Wc, WcF, lab), pockets, crec = FC.cut_and_cap(V, F, V, F, fl, h=1.0, tol=1e-9)
+    assert used.at == pytest.approx(0.01) and crec["lifted_mm"] == pytest.approx(0.01)
+    assert crec["contact_rule"] == "WALL-tmp26" and len(crec["lift_tries"]) == 1
+    assert crec["contact_loops"] >= 1 and (lab == FC.CAP).any() and not pockets
+    assert len(Fs) == len(par) and fl.height(Vs).min() >= 0.01 - 1e-12
+    W, WF, orec = FC.open_wall(Wc, WcF, lab, used)
+    W2 = FC.put_down(W, WF, used, fl)
+    rim = np.unique(boundary_edges(WF).ravel())
+    assert np.all(W2[rim, 2] == 0.0)
+    off = np.setdiff1d(np.arange(len(W2)), rim)
+    assert np.array_equal(W2[off], W[off]) and fl.height(W2[off]).min() > 0.0
+    said = FC.words({**crec, "contact": FC.summary(W2, WF, fl, hmax=1.0)})
+    assert "was cut 0.01 mm above the floor and set down on it" in said
+
+
+def test_a_wall_whose_rim_touches_itself_after_its_clean_up_is_split_there_not_stopped():
+    """WALL-tmp26: the saddle block cut at the floor and left open has its rim touch itself at the middle; the wall's
+    check splits that point into one per piece of wall, moved apart in the floor, and goes on."""
+    from meshpipeline.cad.alpha_wrap import floor_cut as FC
+    V, F = _saddle_block()
+    fl = FC.Floor(2, 0.0, 1)
+    Vk, Fk, _p = FC.cut(V, F, fl, tol=1e-9)
+    with pytest.raises(ValueError):
+        FC.rim_loops(Fk)
+    W, WF, n = FC.split_pinches(Vk, Fk, fl)
+    assert n == 1 and len(W) == len(Vk) + 1
+    loops = FC.rim_loops(WF)
+    assert len(loops) >= 1
+    rim = np.unique(np.concatenate(loops))
+    assert np.all(W[rim, 2] == 0.0)
+    mid = np.flatnonzero(np.linalg.norm(Vk, axis=1) < 1e-12)
+    assert len(mid) == 1
+    moved = W[[int(mid[0]), len(W) - 1]]
+    assert np.linalg.norm(moved[0] - moved[1]) > 0.01
+    W2, WF2, orec = FC.open_wall(Vk, Fk, np.zeros(len(Fk), np.int64), fl)
+    assert orec["pinches_split"] == 1 and orec["contact_rule"] == "WALL-tmp26" and orec["contact_loops"] >= 1
+    said = FC.words({**orec, "contact": FC.summary(W2, WF2, fl, hmax=1.0)})
+    assert "At 1 point where pieces of the wall met on the floor, each piece was given its own point." in said
+
+
 def test_what_the_flow_reaches_has_one_home_and_one_width():
     # WALL-tmp12 moved to cad/alpha_wrap/enclosed.py (the gate names it as before); the width that decides reach for a
     # wrapped wall is the wrap's sealed gap - the smallest-gap step's when it held finer
