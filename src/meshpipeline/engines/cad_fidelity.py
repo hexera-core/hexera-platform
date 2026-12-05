@@ -367,9 +367,11 @@ def cad_reference(workspace, flow: str, intake_patches=None, cell: float = 0.0) 
                 if isinstance(p, Mapping) and p.get("name") and str(p.get("type") or "wall") != "wall"]
         if named and lids:
             try:
-                # INT-tmp6: each staged face read where it lies - long faces cut to a few wall cells first
-                wet = wetted_side({n: fine_faces(read_stl(q), FINE_EDGE_CELLS * cell) for n, q in named.items()},
-                                  lids, cell)
+                # INT-tmp6: each staged face read where it lies - long WALL faces cut to a few wall cells first. A lid
+                # is left whole: it lies in the plane of the part's end face, so its pieces by the rim read the air
+                # across that face and were dropped (a synthetic pipe: 2.8% of the fluid's side, the lids' outer ring)
+                wet = wetted_side({n: read_stl(q) if n in lids else fine_faces(read_stl(q), FINE_EDGE_CELLS * cell)
+                                   for n, q in named.items()}, lids, cell)
             except Exception:  # noqa: BLE001 - a reading that could not be made is the next reading's turn
                 logger.warning("fidelity: %s the fluid's side of the staged surface was not read",
                                WETTED_SIDE_RULE, exc_info=True)
