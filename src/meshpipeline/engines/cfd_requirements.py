@@ -1226,14 +1226,9 @@ def wall_words(ask: Ask, fit: Mapping, n: int, g: float, *, engine_words: str = 
     kind = "wall functions" if fit["treatment"] == "functions" else "a resolved wall"
     layers = f"{n} layer{'s' if n != 1 else ''}" + (f" growing {MR._g(g)}" if n > 1 else "")
     yc = float(fit["y_plus"])
-    if fit["treatment"] == "resolved":
-        # CFDREQ-tmp20: a resolved wall's y+ is read at the top of its first layer, as the ask names it
-        top = 2.0 * yc
-        out = (f"{kind}: first layer {_mm(fit['first_m'])} high, {layers}, so the first layer's top sits at y+ about "
-               f"{MR._g(round(top, 1) if top >= 2 else round(top, 2))} for {at}{re_s}")
-    else:
-        out = (f"{kind}: first layer {_mm(fit['first_m'])} high, {layers}, so the first cell's centre sits at y+ about "
-               f"{MR._g(round(yc, 1) if yc >= 2 else round(yc, 2))} for {at}{re_s}")
+    # y+ is said where a solver reads it, at the first cell's CENTRE, for either wall (CFDREQ-tmp20 keeps this)
+    out = (f"{kind}: first layer {_mm(fit['first_m'])} high, {layers}, so the first cell's centre sits at y+ about "
+           f"{MR._g(round(yc, 1) if yc >= 2 else round(yc, 2))} for {at}{re_s}")
     if fit.get("why"):
         out += f" ({fit['why']})"
     return out + engine_words
