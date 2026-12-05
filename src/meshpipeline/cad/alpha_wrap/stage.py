@@ -350,6 +350,7 @@ WRAPPED_WALL_RULE = "WALL-tmp23"
 #: The gate's work is bounded by counts (gate.REDO_ROUNDS, its moves); GATE_SHARE is its safety stop, set past what a
 #: large wall's counted work takes (lab b001_045, 5 Dec: 279,374 triangles, 483 slivers - stopped at 0.3 of 810 s)
 GATE_SHARE = 0.45
+CLEAN_UP = "the wall's clean-up"
 GATE_MIN_S = 20.0
 REMESH_MIN_S = 60.0
 FE_SHARE = 0.15
@@ -369,11 +370,11 @@ def _cap(planned_s: float, floor: float = GATE_MIN_S) -> float:
     return max(float(floor), min(float(planned_s), _left()))
 
 
-def _pass_fits(rec: dict) -> bool:
+def _pass_fits(rec: dict, where: str = "making the wall again") -> bool:
     """WALL-tmp21: a pass of the wall may be begun (PASS_MIN_S really left); else a trip, said."""
     if _left() >= PASS_MIN_S:
         return True
-    rec.setdefault("clock_cuts", []).append("making the wall again")
+    rec.setdefault("clock_cuts", []).append(where)
     return False
 
 
@@ -577,7 +578,7 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
             rec["enclosed"] = erec
             t = step("enclosed pieces", t)
     if (not ck["passes"] and int(ck.get("crossing_triangles") or 0) and not ck["open_edges"] and not ck["shared_edges"]
-            and not ck.get("inward_pieces") and not ck.get("nested_pieces")):
+            and not ck.get("inward_pieces") and not ck.get("nested_pieces") and _pass_fits(rec, CLEAN_UP)):
         # WALL-tmp5: the wall crosses itself at a few places - mended there (held on the skin it was remeshed from),
         # the rest untouched, said
         from meshpipeline.cad.alpha_wrap import mend as MD
@@ -595,7 +596,7 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
             rec["mend"]["words"] = MD.words(mrec)
         t = step("mend", t)
     if (not ck["passes"] and int(ck.get("crossing_triangles") or 0) and not ck["open_edges"] and not ck["shared_edges"]
-            and not ck.get("inward_pieces") and not ck.get("nested_pieces")):
+            and not ck.get("inward_pieces") and not ck.get("nested_pieces") and _pass_fits(rec, CLEAN_UP)):
         # WALL-tmp16: still crossing - the triangles round each crossing re-made from the plain laid skin, every other
         # triangle held (the traced edges kept everywhere else), said
         from meshpipeline.cad.alpha_wrap import local as LR
@@ -632,7 +633,7 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
         t = step("local re-mesh", t)
     if (not ck["passes"] and (not raw or skin is not None) and WL is None and not ck["open_edges"]
             and not ck.get("inward_pieces") and not ck.get("nested_pieces")
-            and (int(ck.get("crossing_triangles") or 0) or ck["shared_edges"])):
+            and (int(ck.get("crossing_triangles") or 0) or ck["shared_edges"]) and _pass_fits(rec, CLEAN_UP)):
         # WALL-tmp19: still not clean - a patch round each spot cut out and the skin the wall was made from stitched
         # in there (the laid skin without traced edges, else the wrapped skin, which never crosses itself), the rest of
         # the wall kept as made; never the whole wall for a few spots (the laid skin itself as the wall: the wrapped
@@ -663,6 +664,16 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
                                ridge_deg=ridge_deg, step=step, refuse=refuse, t=t, hmax=hmax, hmin=hmin, budget=budget,
                                lift_target=lift_target, early=early, timeout_s=timeout_s, fit=fit, last=True,
                                skin=skin, plain=plain, tight=True)
+        if last and not raw and skin is not None and fl is None and not _pass_fits(rec, CLEAN_UP):
+            # WALL-tmp21: no time left for the laid skin's own clean-up - the next planned rung at once: the wrapped
+            # surface itself (WALL-tmp23; it never crosses itself), said
+            rec["wrapped_wall"] = {"rule": WRAPPED_WALL_RULE, "for_time": True, "offset_mm": round(float(offset), 4)}
+            for k in ("crossed_with_features", "mend", "local", "graft"):
+                rec.pop(k, None)
+            return _clean_wall(rec, workdir, skin[0], skin[1], lab, Tc, wet, fl=fl, offset=offset,
+                               thin_floor=thin_floor, ridge_deg=ridge_deg, step=step, refuse=refuse, t=t, hmax=hmax,
+                               hmin=hmin, budget=budget, lift_target=lift_target, early=early, timeout_s=timeout_s,
+                               fit=fit, last=True, raw=True, skin=None)
         if last and not raw:
             # WALL-tmp6: the re-meshed wall cannot be gated clean - the projected skin itself, through the same gate
             rec["raw_after_gate"] = "the re-meshed wall could not be made clean (" + ", ".join(

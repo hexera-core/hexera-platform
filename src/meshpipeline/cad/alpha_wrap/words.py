@@ -110,9 +110,10 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
     ww = rec.get("wrapped_wall")
     if isinstance(ww, Mapping):
         # WALL-tmp23: under the laid skin - the wrapped surface itself
-        parts.append(f"The wall could not be laid exactly onto your part without crossing itself, so it is the "
-                     f"wrapped surface itself: about {_mm(ww.get('offset_mm'))} outside your part everywhere, its "
-                     f"triangles less even than usual.")
+        why = ("There was no time left in this run to lay the wall exactly onto your part" if ww.get("for_time") else
+               "The wall could not be laid exactly onto your part without crossing itself")
+        parts.append(f"{why}, so it is the wrapped surface itself: about {_mm(ww.get('offset_mm'))} outside your part "
+                     f"everywhere, its triangles less even than usual.")
     elif isinstance(rm, Mapping) and rm.get("raw_skin"):
         # WALL-tmp6, the last rung: the wrapped skin itself, not re-meshed
         parts.append("The wall is the wrapped surface as laid, without its final re-meshing pass (that pass did not "

@@ -635,6 +635,12 @@ def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None 
                               "refused_crossing": W.refused_crossing, "seconds": round(time.monotonic() - t0, 1)})
         if not len(c) or time.monotonic() >= deadline:
             break
+        if rnd >= 1 and len(c) >= int(rec["rounds"][-2]["crossing_triangles"]):
+            # WALL-tmp21: a round that left no fewer crossings than the one before will not be helped by another -
+            # they are the wall's own, for the mend (a count, not the clock: owner shape B, lab 5 Dec, ran all seven
+            # rounds in 396 s on a wall whose crossings the gate did not make)
+            rec["stopped_no_progress"] = rnd
+            break
         bad = used[np.unique(Fn[c].ravel())]
         orig: set = set()
         for v in bad.tolist():
