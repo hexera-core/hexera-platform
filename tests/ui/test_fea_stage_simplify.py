@@ -62,14 +62,16 @@ def test_a_confirmed_tick_is_shown_ticked_again(live):
 
 def test_marks_not_shown_again_are_said(live):
     # the part was checked again since the marks were confirmed (their map is no longer the one in force): the tick
-    # comes back without them, and the form says so - never a tick that silently protects nothing
+    # comes back without them, and the form says so - and says what the run does with them (still used, found by size
+    # and place, meshed as uploaded if one is not found), never "the standard load"
     sid = "feasimplost"
     _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check(simplify_available=True, simplify=True, simplify_marks_lost=True))
     b = _box(live, sid)
-    assert b["checked"] is True and "not on the part as checked now" in b["text"] and "Mark them again" in b["text"]
+    assert b["checked"] is True and "cannot be shown on the part as checked now" in b["text"]
+    assert "still used" in b["text"] and "Mark them again" in b["text"] and "keeps nothing in particular" not in b["text"]
     sid2 = "feasimpnotlost"
     _open(live, sid2, _skin(_tube(R_OUT, R_IN)), _check(simplify_available=True, simplify=True))
-    assert "not on the part as checked now" not in _box(live, sid2)["text"]
+    assert "cannot be shown on the part as checked now" not in _box(live, sid2)["text"]
 
 
 def test_the_repair_choice_reads_only_its_own_fieldset(live):

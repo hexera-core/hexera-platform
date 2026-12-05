@@ -229,3 +229,12 @@ def test_a_solve_past_its_deadline_stops_before_its_setup():
     fixed[np.isclose(xyz[:, 0], 0.0)] = True
     with pytest.raises(F.OutOfTime):
         F.solve(xyz, conn, fixed, np.zeros(xyz.shape), deadline=time.monotonic() - 1.0)
+
+
+def test_a_calculix_solve_with_no_time_left_is_not_started(monkeypatch, tmp_path):
+    # a 1 s floor ran each such solve past the check's deadline, into the staging proof's reserve
+    import subprocess
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("ccx started with no time left"))
+    for left in (0.0, -3.0, V.SOLVE_MIN_S / 2):
+        out = V.solve_ccx(None, tmp_path, [], reaction_sets=[], want_field=False, budget_s=left)
+        assert out == {"ok": False, "why": "the solve ran past its time", "timed_out": True}

@@ -3383,3 +3383,16 @@ The reviewer found no bug that blocks merging and none this branch introduces. K
   the skin's frame by the view it was made in (frameOf), whatever is drawn over it.
 - The screen margin and where the whole-part check runs: the owner's items.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a hundred-and-eighth review: the lost-marks words made true, a solve with no time not started
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (raised as important) after a re-check the stage hid the confirmed marks and said "Mark them again, or the check uses the standard load and keeps nothing in particular" - not what the run does: the confirmation still holds them, approval sends them, and the worker finds each on the part by its area and centroid (resolve_picks), whatever the face map numbers it; one not found refuses the simplification (`marks_unplaced`) and the part is meshed as uploaded. A record from before the map token shows the same line | the words say what happens: "The faces you marked before cannot be shown on the part as checked now, but they are still used: the check finds each one on the part by its size and place, and if one is not found the part is meshed as uploaded. Mark them again to see or change them." (both copies). UI test |
+| 2 | (nit) a CalculiX solve was started with at least 1 s whatever was left (`max(1.0, budget_s)`): solves begun with nothing left ran past the check's deadline, into the staging proof's reserve | under SOLVE_MIN_S (0.5 s) it is answered as run past its time and not started; above it, the time left is its timeout. Test |
+
+No rescreen: a solve that had under half a second was going to time out; what the check removes is otherwise
+unchanged.
+
+Kept, with reasons:
+- The double read and recognise: the open speed item, recorded above.

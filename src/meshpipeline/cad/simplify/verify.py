@@ -799,11 +799,19 @@ def read_dat(path: Path) -> tuple[dict[tuple[str, str], dict[int, np.ndarray]], 
     return blocks, energy
 
 
+#: the least time a CalculiX solve is started with: below it the solve is answered as run past its time, never started
+#: on a floor that outlasts the check's own deadline
+SOLVE_MIN_S = 0.5
+
+
 def solve_ccx(m: Meshed, work: Path, bcs: Sequence[Boundary], *, reaction_sets: Sequence[str],
               want_field: bool, budget_s: float) -> dict:
     """Write the deck, run CalculiX on ONE thread, read energy, per-set reactions and (optionally)
     the displacement field. ONE THREAD: ccx 2.21 at 16 threads gave a wrong answer in 2 of 11 runs
     of the same deck (DEVLOG, fast_solve)."""
+    if budget_s < SOLVE_MIN_S:
+        # NO TIME LEFT: not started - a 1 s floor ran each such solve past the check's deadline, into the proof's reserve
+        return {"ok": False, "why": "the solve ran past its time", "timed_out": True}
     ccx = shutil.which("ccx")
     if ccx is None:
         return {"ok": False, "why": "ccx (CalculiX) is not on PATH"}
@@ -834,7 +842,7 @@ def solve_ccx(m: Meshed, work: Path, bcs: Sequence[Boundary], *, reaction_sets: 
     t1 = time.monotonic()
     try:
         p = subprocess.run(["env", *pins, ccx, "-i", "job"], cwd=work, capture_output=True, text=True,
-                           timeout=max(1.0, budget_s), stdin=subprocess.DEVNULL)
+                           timeout=budget_s, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return {"ok": False, "why": "the solve ran past its time", "timed_out": True}
     solve_s = time.monotonic() - t1
