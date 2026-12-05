@@ -41,6 +41,11 @@ ALPHA_STEP = 2.0
 #: doubling - owner shape B (lab, 4 Dec): 0.96 mm stopped at 268 s, then 1.93 mm (84 s) left the strake root and the
 #: blades ragged by about a millimetre; 1.36 mm is the size between
 TIME_STEP = 2.0 ** 0.5
+#: WALL-tmp21: ...but a size stopped by the clock goes to the PLANNED next size, five quarter-octave rungs coarser
+#: (about 1/7 of its time), given all the wrap's time that is left - one told step, never sizes cut to what the clock
+#: left (owner shape B, lab 5 Dec, loaded: 1.04 mm stopped at 304 s, then sqrt 2 steps given 61 s and 30 s each
+#: stopped, the wall made at 2.94 mm; another run would stop elsewhere on that ladder)
+TRIP_STEP = 2.0 ** 1.25
 #: WALL-tmp21: the first size is taken on a ladder of LADDER_STEP steps up from the diagonal's; a priced size within
 #: LADDER_TOL of a step past a rung is taken at that rung
 LADDER_TOL = 0.05
@@ -49,17 +54,6 @@ LADDER_STEP = 2.0 ** 0.25
 TIME_EXP = 2.3
 
 
-def next_size_for_time(alpha: float, given_s: float, left_s: float, amax: float) -> float:
-    """WALL-tmp17: after a wrap at `alpha` did not finish in `given_s`, the first size on the TIME_STEP ladder whose
-    time - at least given_s, scaled as alpha^-TIME_EXP - fits SLOW_TRY_SHARE of `left_s`; never past `amax`. (Lab
-    vehicle on a busy machine: 1.69 mm stopped at 266 s; sqrt 2 steps one at a time were each given too little - 2.39
-    mm 106 s, 3.38 mm 42 s, 4.79 mm 30 s - and the wrap was refused. Here 3.38 mm, priced 54 s, is taken at once.)"""
-    a = float(alpha) * TIME_STEP
-    # (with the time spent, the next wrap is given WRAP_MIN_SECONDS: it is sized to finish in that)
-    room = SLOW_TRY_SHARE * max(float(left_s), WRAP_MIN_SECONDS)
-    while a * TIME_STEP <= amax * 1.0001 and float(given_s) * (float(alpha) / a) ** TIME_EXP > room:
-        a *= TIME_STEP
-    return min(a, amax)
 #: where the program lives in the mesh image (Dockerfile `alphawrap-build`)
 BINARY = "hexera-alphawrap"
 BIN_PATH = "/opt/alphawrap/bin/hexera-alphawrap"
@@ -419,20 +413,21 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
             last_for_time = False
         # WALL-tmp17: the first try (priced to SLOW_TRY_SHARE, the stage's plan) is stopped only at FIRST_STOP_SHARE -
         # the safety stop sits past the plan, not on it
-        share = SLOW_TRY_SHARE if steps else FIRST_STOP_SHARE
-        given = max(WRAP_MIN_SECONDS, share * left) if coarser_left else left
+        # WALL-tmp21: every later size (the planned next one after a stop, or a hollow skin's coarser one) gets all
+        # that is left - no clock-cut shares
+        given = max(WRAP_MIN_SECONDS, FIRST_STOP_SHARE * left) if coarser_left and not steps else left
         r = run_alphawrap(soup_stl, out_stl, alpha, offset, timeout=given, exe=exe)
         step = {"alpha_mm": alpha, "offset_mm": offset, "seconds": r.get("seconds"), "faces": r.get("faces")}
         if last_for_time:
             step["last_size_for_time"] = True
         steps.append(step)
-        if not r["ok"] and r.get("by_clock") and alpha * TIME_STEP <= amax * 1.0001 and not last_for_time:
+        if not r["ok"] and r.get("by_clock") and alpha * TRIP_STEP <= amax * 1.0001 and not last_for_time:
             # WALL-tmp3: too slow at this size - coarser (with its own offset: a wrap far coarser than its offset
             # runs many times longer), never past the largest size allowed; said with the delivered wall.
             # WALL-tmp21: one step coarser on the TIME_STEP ladder (a trip: the next planned size, never one read off
             # the clock), said
             step["too_slow"] = True
-            alpha = min(alpha * TIME_STEP, amax)
+            alpha = min(alpha * TRIP_STEP, amax)
             offset = max(offset, alpha * OFFSET_SHARE)
             continue
         if not r["ok"] and r.get("by_clock") and last_for_time and alpha * ALPHA_STEP <= amax * 1.0001:

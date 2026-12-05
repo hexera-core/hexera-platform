@@ -28,9 +28,15 @@ GATE_TOL_SHARE = 0.5
 #: shares of the stage's time: the wrap (with its escalation), the remesh - shares of the STAGE'S time, fixed when it
 #: starts (never of what is left after an earlier step: that made a backstop's edge move with the machine's speed)
 WRAP_SHARE, REMESH_SHARE = 0.5, 0.25
-#: WALL-tmp3 (cad/alpha_wrap/wrap.first_size): the PRICED time of the first wrap (its probe included) and of the
-#: smallest-gap tries together, as shares of the stage's time - plans from sizes, under the backstops above
-WRAP_PLAN_SHARE, GAP_PLAN_SHARE = 0.4, 0.2
+#: WALL-tmp3: the PRICED time of the smallest-gap tries (the first wrap's: FIRST_PRICE_SHARE below) - a share of the
+#: stage's time, planned from sizes under the backstops above
+GAP_PLAN_SHARE = 0.2
+#: WALL-tmp21: ...the first wrap priced at this share of the stage's planned time, so its safety stop (FIRST_STOP_SHARE
+#: of the wrap's share: 0.375 of the stage) sits about twice its price past it. A size priced near the stop finishes
+#: or not by the machine's load: owner shape B at 0.96 mm finished in 293 s on one run (4 Dec) and was stopped at 335 s
+#: on another; at 1.04 mm (priced 244 s, plan 810 s) it was stopped at 304 s beside five other jobs (5 Dec). The
+#: fixed rate table also runs up to 1.3 x fast on fine detailed wraps (895,734 faces at 0.96 mm, 732,800 priced)
+FIRST_PRICE_SHARE = 0.2
 WALL_FILE = "wall.stl"
 RECORD_FILE = "wrap_record.json"
 
@@ -124,9 +130,9 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     # WALL-tmp3: the first wrap size, coarser than the diagonal's when the wrap would not finish in its time
     Ts = Vc[Fc]
     area = 0.5 * float(np.linalg.norm(np.cross(Ts[:, 1] - Ts[:, 0], Ts[:, 2] - Ts[:, 0]), axis=1).sum())
-    # WALL-tmp14: priced from counts to fit what the wrap's clock gives a first size that may still go coarser
-    # (SLOW_TRY_SHARE of the wrap's share), so the safety stop trips only on a file slower than the price's margin
-    plan_s = min(WRAP_PLAN_SHARE, WR.SLOW_TRY_SHARE * WRAP_SHARE) * float(timeout_s)
+    # WALL-tmp14: priced from counts; WALL-tmp21: at FIRST_PRICE_SHARE of the plan, so the safety stop trips only on a
+    # run about twice slower than the price
+    plan_s = FIRST_PRICE_SHARE * float(timeout_s)
     # WALL-tmp20: a file of open sheets (most of its edges open)
     sheets = WR.open_edge_share(F, least=WR.SHEET_MIN_OPEN) > WR.SHEET_OPEN_SHARE
     sk: dict[str, Any] = {"sheets": True} if sheets else {}
@@ -336,11 +342,13 @@ WRAPPED_WALL_RULE = "WALL-tmp23"
 #: same plan on any load (joined tree 2, 5 Dec: two runs of one part planned 673.65 s and 677.7 s from the time left,
 #: so two first wrap sizes and two walls). Every step's time limit is a fixed share of those planned seconds - a safety
 #: stop, never a size, a count or a branch; the real clock (`stop_s`, what this run really has) only caps them. A stop
-#: that fires is a TRIP, the one way two runs may differ: recorded (clock_cuts) and said ("built one step coarser than
-#: planned because this run was slower than planned"); a pass is begun only with PASS_MIN_S really left, else the
+#: that fires is a TRIP, the one way two runs may differ: recorded (clock_cuts) and said ("this run was slower than
+#: planned, so at ... it took the next coarser planned step"); a pass is begun only with PASS_MIN_S really left, else the
 #: next rung down the planned ladder is taken at once (the edged wall, the plain wall, the laid skin itself, the
-#: wrapped surface itself). Never a refusal for time. STAGE_RESERVE_S is kept for the measures and the writing
-GATE_SHARE = 0.3
+#: wrapped surface itself). Never a refusal for time. STAGE_RESERVE_S is kept for the measures and the writing.
+#: The gate's work is bounded by counts (gate.REDO_ROUNDS, its moves); GATE_SHARE is its safety stop, set past what a
+#: large wall's counted work takes (lab b001_045, 5 Dec: 279,374 triangles, 483 slivers - stopped at 0.3 of 810 s)
+GATE_SHARE = 0.45
 GATE_MIN_S = 20.0
 REMESH_MIN_S = 60.0
 FE_SHARE = 0.15

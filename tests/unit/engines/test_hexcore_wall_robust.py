@@ -395,16 +395,12 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     monkeypatch.setattr(WR, "hollow_share", lambda V_, F_, off: {"hollow": False, "share_under_limit": 0.0})
     w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
     # the first size got 75% of the time (WALL-tmp17: its stop past its plan), so a coarser one had the rest; its
-    # offset is a tenth of its size. WALL-tmp21: the next size is ONE sqrt 2 step coarser - the next planned size,
-    # never one read off the clock (a trip, said)
-    assert WR.TIME_STEP == pytest.approx(2.0 ** 0.5) and WR.FIRST_STOP_SHARE == pytest.approx(0.75)
-    nxt = 2.0 ** 0.5
+    # offset is a tenth of its size. WALL-tmp21: the next size is the PLANNED one, five quarter-octave rungs coarser,
+    # given all that is left - never one read off the clock (a trip, said)
+    assert WR.TRIP_STEP == pytest.approx(2.0 ** 1.25) and WR.FIRST_STOP_SHARE == pytest.approx(0.75)
+    nxt = 2.0 ** 1.25
     assert calls[0][2] == pytest.approx(450.0) and calls[1][0] == pytest.approx(nxt)
-    assert calls[1][1] == pytest.approx(0.1 * nxt) and calls[1][2] == pytest.approx(150.0 * 0.6)
-    # ...and with more time left, one sqrt 2 step is enough
-    assert WR.next_size_for_time(1.0, 360.0, 600.0, 25.0) == pytest.approx(2.0 ** 0.5)
-    assert WR.next_size_for_time(1.0, 360.0, 0.0, 25.0) == pytest.approx(4.0)        # sized to the 30 s minimum
-    assert WR.next_size_for_time(1.0, 360.0, 0.0, 3.0) == pytest.approx(2.0 * 2.0 ** 0.5)   # never past the largest
+    assert calls[1][1] == pytest.approx(0.1 * nxt) and calls[1][2] == pytest.approx(150.0)
     assert w.record["coarser_for_time"] and w.record["steps"][0]["too_slow"]
     from meshpipeline.cad.alpha_wrap.words import delivered_words
     assert "made coarser" in delivered_words({"wrap": w.record, "sealed_gap_mm": 4.0, "reason": "not_closed"})
@@ -422,9 +418,9 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     monkeypatch.setattr(WR, "run_alphawrap", spend)
     with pytest.raises(WR.WrapRefused) as exc:
         WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
-    # WALL-tmp21: one planned sqrt 2 step coarser (never a size read off the clock), then doubled to the largest
-    a1 = 2.0 ** 0.5
-    assert [round(c[0], 6) for c in calls] == [1.0] + [round(a1 * 2 ** k, 6) for k in range(5)]
+    # WALL-tmp21: the planned next size (never one read off the clock), then doubled to the largest
+    a1 = 2.0 ** 1.25
+    assert [round(c[0], 6) for c in calls] == [1.0] + [round(a1 * 2 ** k, 6) for k in range(4)]
     assert all(c[1] == WR.WRAP_MIN_SECONDS for c in calls[1:])
     assert exc.value.record["by_clock"] and "10 minutes" in exc.value.words
     # ...and when that coarser wrap gives a skin, it is the wall, said as made coarser for the time
