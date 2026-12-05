@@ -3445,3 +3445,28 @@ Kept, with reasons:
   carried into the skin's frame by the view it was made in (toStage/frameOf); the server resolves it on the
   session's face map and a mark made on a map the check replaced is refused (409 MARKS_GONE).
 - The branch's size (the split, above).
+
+## 2026-12-06 - a hundred-and-twelfth review: hidden marks judged by what the form showed
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (raised as important, against the hundred-and-ninth) whether the form had hidden the stored marks was judged at confirm time, from the face map in force then: a re-check between the form's draw (which SHOWED the marks) and Proceed made marks the customer had removed look hidden, and they came back - the run solving under and protecting faces the customer took off | the form says it: a ticked form that shows the "cannot be shown" line and sends no marks sends `simplify_marks_lost`, and only then are the stored marks kept. Nothing is judged from the map at confirm time; a console from before the field keeps none (as before the hundred-and-ninth). Tests: kept only on the form's word, whatever the map now (the race: shown on t1, re-checked to t2, removed - dropped); unticked drops them; an unreadable record refuses (503); the UI sends the word only when it hid marks |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item.
+- The deploy guard: the owner's item.
+- The branch's size (the split, above).
+
+Live, 9ef99db84 (pass 110): own load simplified - 24 fillets, "less than 0.001%", the check 116.6 s, the staging
+proof 2.3 s; marks: stale 409, ok 200, back with their map, gone 409; unticked: succeeded, no section; ticked: 24
+fillets, 0.003%, the check 26.9 s. BUT THE NEW PROGRESS LINES WERE NOT ON THE RUN PAGE (neither the start nor the
+end): the stream accepts only the stages it knows (events.STAGES), `simplify` was not one, so E.note refused the
+event and `_progress` swallowed the refusal without a word. The unit tests stood `_progress` in and never built the
+event. And the two lines shared one op id, so the end would have been taken for a replay of the start.
+
+Fixed: `simplify` is a stage the stream knows (after `repair`; the console's row table already maps it to the
+engine's row, and the UI's contract test checks every stage has a row); the two lines are keyed apart
+(`simplify:started`, `simplify:ended`); a line that is not published is logged. Test: the real event is built for
+both lines with their own ops (fails without the stage).

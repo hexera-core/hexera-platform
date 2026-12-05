@@ -52,10 +52,14 @@ def _opted_in(monkeypatch):
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
 
 
+# the real one, before _quiet stands in for it (the stream test below runs it)
+from meshpipeline.pipeline.simplify_attempt import _progress as _REAL_PROGRESS  # noqa: E402
+
+
 @pytest.fixture(autouse=True)
 def _quiet(monkeypatch):
     # the run's progress lines publish only under a bound execution ownership (as the repair's, which its tests quiet)
-    async def quiet(job_id, line):
+    async def quiet(job_id, line, *, op):
         return None
     monkeypatch.setattr("meshpipeline.pipeline.simplify_attempt._progress", quiet)
 
@@ -418,12 +422,15 @@ def test_the_run_says_when_simplification_starts_and_what_it_came_to(tmp_path, s
     from meshpipeline.pipeline import simplify_attempt as SA
     said: list = []
 
-    async def say(job_id, line):
+    async def say(job_id, line, *, op):
         said.append(line)
+        ops.append(op)
+    ops: list = []
     monkeypatch.setattr(SA, "_progress", say)
     out = _run(_state(tmp_path))
     assert said[0].startswith("Simplifying the part:") and "minutes" in said[0]
     assert len(said) == 2 and said[1] == SA._ended_line(out, _state(tmp_path))
+    assert ops == ["started", "ended"]          # keyed apart: one op is published once, the second taken for a replay
     # a run that never starts the removal (not asked) says nothing
     said.clear()
     _run({**_state(tmp_path), "simplify_requested": False})
@@ -439,3 +446,26 @@ def test_the_ending_line_says_what_the_simplification_came_to():
     # a promoted repair is what is meshed then, as the card says
     assert "the repaired part is meshed" in SA._ended_line({"simplify_attempt": {"outcome": "refused"}},
                                                            {"repair_lineage": {"repaired": {"sha256": "r"}}})
+
+
+def test_the_progress_lines_are_events_the_stream_accepts(monkeypatch):
+    # an unknown stage is refused by the event itself (events.STAGES) - the lines were lost without a word on the
+    # first deploy; and the two lines are keyed apart, so the end is never taken for a replay of the start
+    import asyncio
+
+    import meshpipeline.events as E
+    from meshpipeline.pipeline import simplify_attempt as SA
+    assert E.note(SA.STAGE, "Simplifying the part").wire()["stage"] == "simplify"
+    stages = list(E.STAGES)
+    assert stages.index("repair") < stages.index("simplify") < stages.index("builder")
+    noted: list = []
+
+    class _Pub:
+        async def anote(self, text, tone="info", op_id=""):
+            E.note(SA.STAGE, text, tone)                  # the event as the stream builds it
+            noted.append(op_id)
+    monkeypatch.setattr("meshpipeline.application.execution_publisher.execution_publisher",
+                        lambda job_id, agent=None: _Pub())
+    asyncio.run(_REAL_PROGRESS("j", "a", op="started"))
+    asyncio.run(_REAL_PROGRESS("j", "b", op="ended"))
+    assert noted == ["simplify:started", "simplify:ended"]

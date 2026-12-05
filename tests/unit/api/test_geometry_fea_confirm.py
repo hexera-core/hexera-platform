@@ -503,11 +503,14 @@ async def test_confirmed_marks_come_back_on_the_map_they_were_made_on(stage, mon
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("now, kept", [("t2", True), ("", True), ("t1", False)])
-async def test_marks_the_form_could_not_show_are_kept_when_the_tick_is_confirmed_again(stage, monkeypatch, now, kept):
-    # the part was checked again (another map, or none): the form showed the marks as lost and had none to send back -
-    # confirmed again with the tick, they are kept (the worker finds them by size and place). Marks the form DID show
-    # (their map in force) sent back without them were removed by the customer: dropped
+@pytest.mark.parametrize("lost, now, kept", [(True, "t2", True), (True, "", True), (True, "t1", True),
+                                             (False, "t1", False), (False, "t2", False)])
+async def test_marks_the_form_could_not_show_are_kept_when_the_tick_is_confirmed_again(stage, monkeypatch, lost, now,
+                                                                                       kept):
+    # the form showed the marks as lost (it says so: simplify_marks_lost) and had none to send back - confirmed again
+    # with the tick, they are kept (the worker finds them by size and place). A form that DID show them, sent back
+    # without them, had them removed by the customer: dropped - even when a re-check since the draw keeps another map
+    # (t2), which a judgement made at confirm time would have taken for lost
     import meshpipeline.settings.cad_simplify as scfg
     from meshpipeline.application import face_pick
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
@@ -520,13 +523,14 @@ async def test_marks_the_form_could_not_show_are_kept_when_the_tick_is_confirmed
     key = f"sessions/{SID}/geometry_check/confirmed.json"
     store.objects[key] = json.dumps({"simplify": True, "simplify_faces": marks}).encode()
     monkeypatch.setattr(face_pick, "snapshot", lambda sid: (object() if now else None, 1.0, now))
-    await route.confirm_check(SID, route.ConfirmIn(unit="mm", simplify=True), "alice", "org-1")
+    await route.confirm_check(SID, route.ConfirmIn(unit="mm", simplify=True, simplify_marks_lost=lost), "alice", "org-1")
     record = json.loads(store.objects[key])
     assert record["simplify"] is True
     assert record["simplify_faces"] == (marks if kept else {})
-    # unticked: dropped, whatever map they were made on
+    # unticked: dropped, whatever the form showed
     store.objects[key] = json.dumps({"simplify": True, "simplify_faces": marks}).encode()
-    await route.confirm_check(SID, route.ConfirmIn(unit="mm", simplify=False), "alice", "org-1")
+    await route.confirm_check(SID, route.ConfirmIn(unit="mm", simplify=False, simplify_marks_lost=True), "alice",
+                              "org-1")
     assert json.loads(store.objects[key])["simplify_faces"] == {}
 
 
@@ -536,14 +540,20 @@ async def test_marks_confirmed_before_that_cannot_be_read_refuse_the_confirmatio
     from fastapi import HTTPException
 
     import meshpipeline.settings.cad_simplify as scfg
-    from meshpipeline.application import face_pick
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
     session, store = stage(["stress testing"])
     _cad(store)
     await route.get_check(SID, "alice", "org-1")
     store.objects[f"sessions/{SID}/geometry_check/confirmed.json"] = json.dumps(
         {"simplify": True, "simplify_faces": {"held": [{"id": "Face_2"}], "loaded": [], "map": "t1"}}).encode()
-    monkeypatch.setattr(face_pick, "snapshot", lambda sid: (_ for _ in ()).throw(OSError("store down")))
+    real = route._stored_bytes
+
+    def down(store_, key):
+        if key.endswith("confirmed.json"):
+            raise OSError("store down")
+        return real(store_, key)
+    monkeypatch.setattr(route, "_stored_bytes", down)
     with pytest.raises(HTTPException) as err:
-        await route.confirm_check(SID, route.ConfirmIn(unit="mm", simplify=True), "alice", "org-1")
+        await route.confirm_check(SID, route.ConfirmIn(unit="mm", simplify=True, simplify_marks_lost=True), "alice",
+                                  "org-1")
     assert err.value.status_code == 503

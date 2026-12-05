@@ -194,5 +194,9 @@ export function readSimplifyChoice(root) {
   const held = chips.payload(ROLE_BOX.held).faces, loaded = chips.payload(ROLE_BOX.loaded).faces;
   // one role alone is sent too: its faces are kept, under the standard load (the server says so in the declaration)
   if (out.simplify && (held.length || loaded.length)) Object.assign(out, { simplify_held: held, simplify_loaded: loaded });
+  // THE MARKS THIS FORM COULD NOT SHOW (its "cannot be shown" line): sent with none, the server keeps them - said by the
+  // form, never judged by the server from the map at confirm time (a re-check since the draw would bring back marks
+  // the customer removed from a form that showed them)
+  else if (out.simplify && root.querySelector(".sc-choice .sc-lost")) out.simplify_marks_lost = true;
   return out;
 }

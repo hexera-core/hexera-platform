@@ -96,30 +96,29 @@ def _refuse_a_face_held_and_loaded(body) -> None:
 
 
 async def _hidden_marks_kept(session_id: str, body) -> dict:
-    """The marks an earlier confirmation stored that the form could not show again - made on a face map no longer in
-    force (simplify_offer `simplify_marks_lost`) - kept when the tick is confirmed again with none sent: the form had
-    none to send back, and dropping them would let the run remove a feature on a face the customer marked. The worker
-    finds each on the part by its size and place (cad/simplify resolve_picks). Never marks the form DID show (their
-    map is the one in force): sent back without them, the customer removed them. {} otherwise. A store that cannot be
-    read refuses the confirmation (503), to be pressed again - the marks are not dropped unchecked."""
-    if not body.simplify or body.simplify_held or body.simplify_loaded:
+    """The marks an earlier confirmation stored that the form could not show again (it says so: `simplify_marks_lost`,
+    as the proposal served it) - kept when the tick is confirmed again with none sent: the form had none to send back,
+    and dropping them would let the run remove a feature on a face the customer marked. The worker finds each on the
+    part by its size and place (cad/simplify resolve_picks). Never marks a form DID show: sent back without them, the
+    customer removed them - judged by what the form showed, never by the map at confirm time (a re-check between the
+    draw and Proceed would bring them back). {} otherwise. A store that cannot be read refuses the confirmation (503),
+    to be pressed again - the marks are not dropped unchecked."""
+    if not body.simplify or not body.simplify_marks_lost or body.simplify_held or body.simplify_loaded:
         return {}
-    from meshpipeline.application import face_pick
     from meshpipeline.application.geometry_check import check_object_key
     from meshpipeline.contracts.object_storage import get_object_store
     try:
         raw = await asyncio.to_thread(_stored_bytes, get_object_store(),
                                       check_object_key(str(session_id), "confirmed.json"))
         stored = json.loads(raw) if raw else {}
-        faces = stored.get("simplify_faces") if isinstance(stored, dict) and stored.get("simplify") is True else None
-        if not isinstance(faces, dict) or not (faces.get("held") or faces.get("loaded")):
-            return {}
-        token = (await asyncio.to_thread(face_pick.snapshot, session_id))[2]
     except Exception as exc:  # noqa: BLE001 - said, and nothing is stored: the customer confirms again
         logger.warning("geometry confirm: the marks confirmed before could not be read (%s) - refused, to be "
                        "confirmed again", type(exc).__name__)
         raise HTTPException(503, MARKS_UNCHECKED) from exc
-    return dict(faces) if str(faces.get("map") or "") != token else {}
+    faces = stored.get("simplify_faces") if isinstance(stored, dict) and stored.get("simplify") is True else None
+    if not isinstance(faces, dict) or not (faces.get("held") or faces.get("loaded")):
+        return {}
+    return dict(faces)
 
 
 async def _marked_faces(session_id: str, body) -> dict:
@@ -318,6 +317,10 @@ class ConfirmIn(BaseModel):
     #: solves under them and never removes a feature on them. Both or neither; re-read against the face map.
     simplify_held: list[MarkRef] = Field(default_factory=list, max_length=MAX_FACES)
     simplify_loaded: list[MarkRef] = Field(default_factory=list, max_length=MAX_FACES)
+    #: the form showed the confirmed marks as ones it could not show again (the proposal's `simplify_marks_lost`): sent
+    #: with none, they are kept (_hidden_marks_kept). Never judged at confirm time - a re-check between the form's
+    #: draw and Proceed would bring back marks the customer removed from a form that DID show them
+    simplify_marks_lost: bool = False
 
     @field_validator("extents")
     @classmethod

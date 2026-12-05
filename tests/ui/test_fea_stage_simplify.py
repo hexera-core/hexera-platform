@@ -70,9 +70,14 @@ def test_marks_not_shown_again_are_said(live):
     assert b["checked"] is True and "cannot be shown on the part as checked now" in b["text"]
     assert "they are kept" in b["text"] and "untick the box to drop them" in b["text"]
     assert "Mark them again" in b["text"] and "keeps nothing in particular" not in b["text"]
+    # confirmed with none sent, the form SAYS it could not show them - the server keeps them on that word alone
+    sent = _confirm(live, sid)
+    assert sent.get("simplify") is True and sent.get("simplify_marks_lost") is True
+    assert "simplify_held" not in sent
     sid2 = "feasimpnotlost"
     _open(live, sid2, _skin(_tube(R_OUT, R_IN)), _check(simplify_available=True, simplify=True))
     assert "cannot be shown on the part as checked now" not in _box(live, sid2)["text"]
+    assert "simplify_marks_lost" not in _confirm(live, sid2)          # a form that hid nothing says nothing of it
 
 
 def test_the_repair_choice_reads_only_its_own_fieldset(live):

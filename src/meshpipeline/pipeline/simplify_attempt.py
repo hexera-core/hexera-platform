@@ -136,16 +136,20 @@ def _log_unproved(job_id: str, report, measured: dict, why: str) -> None:
 STAGE = "simplify"
 
 
-async def _progress(job_id: str, line: str) -> None:
-    """One line on the run's progress (as the repair says its own, repair_words.asay). Never load-bearing."""
+async def _progress(job_id: str, line: str, *, op: str) -> None:
+    """One line on the run's progress (as the repair says its own, repair_words.asay). Never load-bearing. `op` names
+    the line: a keyed note is published once per job, generation and op (adapters/event_stream), so the start and the
+    end need names of their own or the second is taken for a replay of the first. The stage is one the stream knows
+    (events.STAGES) - an unknown one is refused, and the line lost without a word."""
     from meshpipeline.contracts.event_stream import StaleExecutionPublish
     try:
         from meshpipeline.application.execution_publisher import execution_publisher
-        await execution_publisher(job_id, agent=STAGE).anote(line, "info", op_id="simplify:said")
+        await execution_publisher(job_id, agent=STAGE).anote(line, "info", op_id=f"simplify:{op}")
     except StaleExecutionPublish:
         raise                       # a lost claim is not a stream hiccup: a superseded generation must stop here
-    except Exception:  # noqa: BLE001 - the user stream is never load-bearing
-        pass
+    except Exception as exc:  # noqa: BLE001 - the user stream is never load-bearing
+        logger.info("node_simplify_attempt: a progress line was not published (%s) - job_id=%s",
+                    type(exc).__name__, job_id)
 
 
 def _ended_line(out: dict, state=None) -> str:
@@ -167,7 +171,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     started: list = []
     out = await _attempt(state, started=started)
     if started:
-        await _progress(str(state.get("job_id", "unknown")), _ended_line(out, state))
+        await _progress(str(state.get("job_id", "unknown")), _ended_line(out, state), op="ended")
     return out
 
 
@@ -234,7 +238,7 @@ async def _attempt(state: PipelineState, *, started: list) -> dict:
     started.append(True)
     await _progress(job_id, "Simplifying the part: small holes and fillets that barely change the result are "
                             "removed, each checked first with a local simulation (up to "
-                            f"{max(1, round(scfg.CAD_SIMPLIFY_TIMEOUT_S / 60))} minutes).")
+                            f"{max(1, round(scfg.CAD_SIMPLIFY_TIMEOUT_S / 60))} minutes).", op="started")
     t_simplify = time.monotonic()
     # ONE CLOCK for the simplification and its staging proof: CAD_SIMPLIFY_TIMEOUT_S is the most the run waits
     deadline = t_simplify + float(scfg.CAD_SIMPLIFY_TIMEOUT_S)
