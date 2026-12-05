@@ -59,7 +59,8 @@ def test_approval_reads_the_choice_once_and_only_where_simplification_is_on(monk
     # unticked is carried too: a later tick on the same session must not reach this run
     monkeypatch.setattr("meshpipeline.application.geometry_confirmation.confirmed_simplify_choice",
                         lambda sid, strict=False: (False, {}))
-    assert asyncio.run(approval._simplify_choice("s", logger=log)) == {"requested": False, "faces": {}}
+    # not ticked: no key at all - the payload it always was, which a fleet from before the key still runs
+    assert asyncio.run(approval._simplify_choice("s", logger=log)) is None
 
     # a store that failed is not "not asked": carried as unread, and the run reads the confirmation at start (None
     # would now mean the API's switch is off - not asked, for good)

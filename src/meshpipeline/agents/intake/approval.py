@@ -693,8 +693,8 @@ async def _repair_goal(sessions, organization_id: str, session_id, approved: dic
 
 async def _simplify_choice(session_id, *, logger) -> dict | None:
     """The run's simplification choice, {"requested", "faces"}, read from the stage's confirmation at approval; None
-    on a deployment with simplification off (the payload is then the one it always was, and the run is not
-    simplified: a worker never reads the stored tick behind this switch). A store that could not be read is carried
+    on a deployment with simplification off, and for a run nobody ticked (the payload is then the one it always was,
+    and the run is not simplified: a worker never reads the stored tick behind this switch). A store that could not be read is carried
     as `{"requested": False, "faces": {}, "unread": True}` - "not asked" would be so for good, so the run reads the
     confirmation itself at start. Never fails the approval."""
     import asyncio
@@ -709,7 +709,11 @@ async def _simplify_choice(session_id, *, logger) -> dict | None:
         logger.warning("approval: the simplification choice could not be read (%s) - the run reads it at start",
                        type(exc).__name__)
         return {"requested": False, "faces": {}, "unread": True}
-    return {"requested": bool(requested), "faces": dict(faces) if requested else {}}
+    if not requested:
+        # NOT ASKED IS THE PAYLOAD IT ALWAYS WAS: no key (the run reads none as not asked), so a fleet that predates the
+        # key - one rolled back, or a slug redeployed from another branch - still runs every run nobody ticked
+        return None
+    return {"requested": True, "faces": dict(faces)}
 
 
 async def confirm_pending_approval(session, session_repo, owner_id: str, session_id, *,

@@ -39,14 +39,16 @@ export const MARK_WORDS = {
   marking: "Click faces on the part. Click a face again to unmark it.",
   done: "Done marking",
   // the confirmed marks are not shown again: the part was checked again since, and its faces may be numbered anew.
-  // They are kept - confirmed again with the tick and none sent, too (api/v1/geometry._hidden_marks_kept) - and found
-  // on the part by their size and place (cad/simplify resolve_picks); one not found refuses the simplification
-  // (`marks_unplaced`): said as that, never "standard load"
+  // They are kept - confirmed again with the tick and none sent, too (api/v1/geometry._hidden_marks_kept). On the worker
+  // each still protects the features where it was made, from what was stored of it (cad/simplify pick_boxes), and is
+  // looked for on the part by its size and place to hold or load it there (resolve_picks); one not found is said on
+  // the result (`marks_lost`) - never "meshed as uploaded", which only a mark with nothing stored of it brings
   // marking any face sends those marks and no others (they are checked on the map in force; the hidden ones were made
   // on another, and one record holds one map's marks): said, never a "kept" line beside marks that replace them
-  lost: "The faces you marked before cannot be shown on the part as checked now, but they are kept: the check finds "
-    + "each one on the part by its size and place, and if one is not found the part is meshed as uploaded. Marking "
-    + "faces again replaces them all; untick the box to drop them.",
+  lost: "The faces you marked before cannot be shown on the part as checked now, but they are kept: no feature where "
+    + "they were made is removed, and the check looks for each face on the part by its size and place to hold or load "
+    + "it there - the result says if one was not found. Marking faces again replaces them all; untick the box to drop "
+    + "them.",
 };
 const ROLE_BOX = { held: "simp-held", loaded: "simp-loaded" };
 

@@ -988,11 +988,12 @@ async def _run_async(req: JobRequest) -> dict:
         # state carrying a goal on a deployment that has not turned the row on is today's run.
         initial_state["repair_goal"] = dict(req.repair_goal)
         # CAD SIMPLIFICATION'S PER-RUN CHOICE, AS APPROVED: the dispatch carries it (JobRequest.simplify), so a later
-        # re-confirmation of the session never reaches a run already submitted. A dispatch WITHOUT one was approved by
-        # an API with simplification off (agents/intake/approval._simplify_choice carries it whenever its switch is
-        # on): not asked - never the stored tick read behind that switch, or a worker still on after the API was
-        # turned off would defeature a part the deployment no longer offers to simplify. One marked `unread` (the
-        # approval could not read the store) reads the stored confirmation here - ONE read for the tick and its marks.
+        # re-confirmation of the session never reaches a run already submitted. A dispatch WITHOUT one was not ticked,
+        # or approved by an API with simplification off (agents/intake/approval._simplify_choice carries it only for a
+        # tick, or a choice it could not read): not asked - never the stored tick read behind that switch, or a worker
+        # still on after the API was turned off would defeature a part the deployment no longer offers to simplify.
+        # One marked `unread` (the approval could not read the store) reads the stored confirmation here - ONE read for
+        # the tick and its marks.
         from meshpipeline.engines import fea_review
         if req.simplify is None:
             initial_state["simplify_requested"], initial_state["simplify_faces"] = False, {}

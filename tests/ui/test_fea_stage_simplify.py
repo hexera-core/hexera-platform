@@ -63,13 +63,15 @@ def test_a_confirmed_tick_is_shown_ticked_again(live):
 def test_marks_not_shown_again_are_said(live):
     # the part was checked again since the marks were confirmed (their map is no longer the one in force): the tick
     # comes back without them, and the form says so - and says what the run does with them (kept, found by size and
-    # place, meshed as uploaded if one is not found; unticked to drop them), never "the standard load"
+    # place, the features where they were made kept, the result saying one not found; unticked to drop them) - never
+    # "meshed as uploaded", which the worker does not do for a mark it cannot find
     sid = "feasimplost"
     _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check(simplify_available=True, simplify=True, simplify_marks_lost=True))
     b = _box(live, sid)
     assert b["checked"] is True and "cannot be shown on the part as checked now" in b["text"]
     assert "they are kept" in b["text"] and "untick the box to drop them" in b["text"]
     assert "Marking faces again replaces them all" in b["text"] and "keeps nothing in particular" not in b["text"]
+    assert "no feature where they were made is removed" in b["text"] and "meshed as uploaded" not in b["text"]
     # confirmed with none sent, the form SAYS it could not show them - the server keeps them on that word alone
     sent = _confirm(live, sid)
     assert sent.get("simplify") is True and sent.get("simplify_marks_lost") is True

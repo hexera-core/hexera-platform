@@ -3730,3 +3730,17 @@ No rescreen: what is removed is not changed.
 
 Kept: the resume's repaired CAD and the engine fallback's way back (the owner's items), the soft limit's shipped
 clocks (the hundred-and-twenty-first), the branch's size.
+
+## 2026-12-06 - a hundred-and-thirty-second review: the lost-marks line made true again; no key for an unticked run
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (raised as important, against the hundred-and-ninth's words) the line beside marks the form cannot show said that one the check cannot find means "the part is meshed as uploaded" - the worker does not do that: each mark still protects the features where it was made, from what was stored of it (pick_boxes), and one resolve_picks cannot find is said on the result (`marks_lost`), the load falling back where a role is left with none. Only a mark with nothing stored of it refuses (`marks_unplaced`) | "...but they are kept: no feature where they were made is removed, and the check looks for each face on the part by its size and place to hold or load it there - the result says if one was not found. Marking faces again replaces them all; untick the box to drop them." (both copies, and the comment). UI test |
+| 2 | (nit; the ninety-fourth kept the rollback case) every approval on a deployment with simplification on carried a `simplify` key, which a fleet from before it refuses - a slug redeployed from another branch then failed every redelivered or re-run job, ticked or not | an unticked run carries no key at all - the payload it always was; the run reads none as not asked, as it did. A ticked run (and a choice that could not be read) still carries it. Test |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- The confirmation's earlier steps before a refusal of its marks: the ninety-fourth (the shell check starts once per
+  session; the unit is recorded as the user set it, each time the same).
+- The simplify lane's soft limit: the hundred-and-twenty-first. The branch's size.
