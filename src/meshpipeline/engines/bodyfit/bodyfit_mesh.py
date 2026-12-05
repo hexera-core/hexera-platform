@@ -1596,8 +1596,9 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
 
 
 def _early_check(info: dict):
-    from meshpipeline.engines.bodyfit.wrapped_run import early_check
-    return early_check(info) if info.get("attempt_min") else None
+    """WATCH-1 (engines/progress_watch): no check after the wrap's first pass refuses the layers for their predicted
+    minutes - the wrapped wall goes on to its layers; the steps after it are stopped only stalled or crawling."""
+    return None
 
 
 #: WALL-tmp2: a memory bound under this many wall triangles is not applied (the plan's own cells already pass the

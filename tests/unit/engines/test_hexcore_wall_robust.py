@@ -608,11 +608,11 @@ def test_a_wrapped_wall_not_meshed_is_made_once_more_one_size_coarser(tmp_path, 
     rc = record["wrap"]["retry_coarser"]
     assert rc["rule"] == "WALL-tmp9" and rc["delivered"] and rc["first"]["refused"] == "no round came out sound"
     assert "the wrap was made one size coarser (gaps up to about 2 mm closed)" in WRP.delivered(record)["words"]
-    # no time for it: not tried, recorded
+    # WATCH-1: a minute left on the clock does not refuse it - the retry runs (the job's runner owns the job's end)
     calls.clear()
     record = {}
-    assert WRP.run(tmp_path, {"wrap": {"allowed": True}}, record, deadline=_t.monotonic() + 60.0, **kw) is None
-    assert len(calls) == 1 and record["wrap"]["retry_coarser"]["tried"] is False
+    assert WRP.run(tmp_path, {"wrap": {"allowed": True}}, record, deadline=_t.monotonic() + 60.0, **kw)
+    assert len(calls) == 2 and record["wrap"]["retry_coarser"]["tried"] is True
 
 
 # ------------------------------------------------- WALL-tmp10: the stitch past the machine, fewer layers ----

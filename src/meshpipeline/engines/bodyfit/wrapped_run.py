@@ -29,6 +29,9 @@ from pathlib import Path
 import numpy as np
 
 RULE = "LAD-cfd-30"
+#: the shared rule (engines/progress_watch): no clock ends or refuses a step that still makes progress - the wrapped
+#: attempt's layers, rounds and retry are no longer cut or refused by predicted or measured minutes
+RULE_NO_CLOCK = "WATCH-1"
 BARE_ROUNDS = 3
 BARE_RING = 2
 #: bad places this many stack heights from the wall or nearer are the layers' (farther ones the fill's)
@@ -162,7 +165,9 @@ def layer_minutes(wall_triangles: int, budget_s: float, info: dict | None = None
 def early_check(info: dict) -> Callable[[int, int], str]:
     """LAD-cfd-30 AFTER mmgs's FIRST PASS (cad/alpha_wrap/remesh): given the second pass's predicted wall and the first
     pass's, '' when the attempt can still layer and fill it in its minutes (info["attempt_min"], set by run), else the
-    words it steps aside with. Sizes only, the same prediction as the plan after the wrap."""
+    words it steps aside with. Sizes only, the same prediction as the plan after the wrap.
+    NOT CALLED BY THE RUN since WATCH-1 (bodyfit_mesh._early_check): no predicted minutes refuse the layers; kept for
+    the record's prediction words only."""
     att = float(info.get("attempt_min") or 0.0)
     cap = info.get("cap_min")
 
@@ -376,10 +381,8 @@ def _spots(V: np.ndarray, T: np.ndarray, pts: np.ndarray) -> tuple[int, float]:
 
 
 #: WALL-tmp9: a wrapped wall that could not be meshed (the wrap stage refused it, or no round of its layers and fill was
-#: sound) is made once more one wrap size coarser (twice the gap closed) when the run's own time still holds it - at
-#: least RETRY_MIN_MINUTES, and the predicted minutes of a wall a quarter the size
+#: sound) is made once more one wrap size coarser (twice the gap closed) - never refused for the minutes left (WATCH-1)
 RULE_RETRY = "WALL-tmp9"
-RETRY_MIN_MINUTES = 8.0
 RETRY_ALPHA_FACTOR = 2.0
 
 
@@ -402,17 +405,11 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     if info.get("alpha_min_mm") or alpha <= 0:
         return None
     tris = int(w.get("wall_triangles") or 0)
-    quarter = max(1, tris // 4)
-    need = max(RETRY_MIN_MINUTES, wrap_stage_minutes(quarter) + predict_minutes(quarter, 0) if tris else 0.0)
-    left = (deadline - time.monotonic()) / 60.0
     first = {"refused": w.get("refused"), "alpha_mm": alpha, "wall_triangles": tris,
              "stage_seconds": w.get("stage_seconds")}
-    if left < need:
-        record["wrap"]["retry_coarser"] = {"rule": RULE_RETRY, "tried": False, "minutes_left": round(left, 1),
-                                           "minutes_needed": round(need, 1)}
-        return None
+    # WATCH-1: the retry is never refused for the minutes left (the job's runner owns the job's own end)
     log_lines.append(f"[bodyfit] wrapped wall not meshed ({first['refused']}); once more one wrap size coarser "
-                     f"(alpha {RETRY_ALPHA_FACTOR * alpha:.4g} mm), {left:.0f} minutes left")
+                     f"(alpha {RETRY_ALPHA_FACTOR * alpha:.4g} mm)")
     spec["wrap"] = {**info, "alpha_min_mm": RETRY_ALPHA_FACTOR * alpha}
     if layers0 is not None:
         spec["layers"] = layers0
@@ -489,46 +486,20 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
                 log_lines.append(f"[bodyfit] wrapped wall: {n_used} layers of the {n_asked} asked fit its cells")
         except (OSError, ValueError) as exc:
             log_lines.append(f"[bodyfit] layer count kept ({exc})")
-    # LAD-cfd-30: the layers start only with a plan that fits the attempt's share of the job: fewer bare rounds, or none,
-    # or the attempt steps aside now - in time for the meshers after it to mesh the file as drawn
+    # WATCH-1 (the owner, 5 Dec 2026): no clock cuts the layers, the bare rounds or the attempt. Every wrapped wall
+    # gets round 0 with all its layers and up to BARE_ROUNDS more rounds (a round runs only where the last one missed a
+    # check); each round's child is stopped only stalled or crawling (runner._stage's watch), never at a share of the
+    # job. The predicted minutes stay in the record as information only.
     tris = int(w.get("wall_triangles") or 0)
-    left_min = layer_minutes(tris, budget, info)
-    rounds_allowed = plan_rounds(tris, left_min)
+    rounds_allowed = BARE_ROUNDS
     cuts: list[str] = [str(c) for c in (w.get("clock_cuts") or [])]
-    record["wrap"]["clock"] = {"rule": RULE, "share": WRAP_ATTEMPT_SHARE, "job_minutes": job_minutes(budget),
+    record["wrap"]["clock"] = {"rule": RULE_NO_CLOCK, "job_minutes": job_minutes(budget),
                                "wrap_stage_predicted_min": round(wrap_stage_minutes(tris), 1),
-                               "minutes_for_layers": round(left_min, 1),
-                               "predicted_min": round(predict_minutes(tris, rounds_allowed or 0), 1),
+                               "predicted_min": round(predict_minutes(tris, 0), 1),
                                "bare_rounds_allowed": rounds_allowed,
                                "attempt_min": round(att_min, 1), "cap_min": cap_min,
                                "attempt_lifted": str(info.get("attempt_lifted") or ""),
                                "lifted": bool(info.get("budget_lifted"))}
-    if rounds_allowed is None:
-        # WALL-tmp8: past the attempt's planned share, the wall made is never thrown away while the run's own time holds
-        # round 0 - as asked, or with fewer layers - said
-        # (the run's own end, never past the setting's cap on the wrapped attempt when one binds)
-        limit_end = deadline if cap_min is None else min(deadline, t0 + 60.0 * float(cap_min))
-        fit = layers_for_time(tris, int(spec.get("layers") or 0), (limit_end - time.monotonic()) / 60.0)
-        record["wrap"]["clock"]["over_share"] = fit
-        if fit["go"]:
-            rounds_allowed = 0
-            attempt_end = max(attempt_end, limit_end - 60.0 * TIME_SAFETY_MIN)
-            if int(fit["layers_used"]) < int(fit["layers_asked"]):
-                spec["layers"] = int(fit["layers_used"])
-                record["wrap"]["layers"] = {**(record["wrap"].get("layers") or {"asked": fit["layers_asked"]}),
-                                            "used": int(fit["layers_used"]), "rule": RULE_OVER}
-            log_lines.append(f"[bodyfit] wrapped wall past the attempt's share: round 0 with {fit['layers_used']} "
-                             f"of {fit['layers_asked']} layers in the {fit['minutes_left']:.0f} minutes the run has")
-    if rounds_allowed is None:
-        why = (f"the wrapped wall is ready ({tris:,} triangles), but its layers and fill would take about "
-               f"{predict_minutes(tris, 0):.0f} minutes, more than the {max(0.0, left_min):.0f} minutes left for them")
-        if cap_min is not None:
-            why += (f" (the wrapped hex core mesh keeps to {cap_min:.0f} minutes so the other meshers have their time; "
-                    "to get it anyway, ask for the hex core mesh even if it takes longer, or type a wall size)")
-        why += "; the other meshers take the file as drawn instead"
-        record["wrap"]["refused"] = why
-        log_lines.append(f"[bodyfit] wrap stepped aside: {why}")
-        return None
     P.write_spec(ws, spec)
     prepare()
     hx = record.get("hexcore") or {}
@@ -536,18 +507,17 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
         cuts.append("the cube fill (tetrahedra filled instead)")
     ceiling = int(info.get("cell_ceiling") or CELL_CEILING_DEFAULT)
     if hx and not hx.get("ok"):
-        # LAD-cfd-30: NO CUBE FILL - the plan priced cubes; the tetrahedra fill from the wall's own cells is far bigger
-        # and slower (site job 0828d46c: cut at 60 minutes in its first round, nothing kept). Re-planned from sizes now
+        # LAD-cfd-30: NO CUBE FILL - the plan priced cubes; the tetrahedra fill from the wall's own cells is far bigger.
+        # Only its size can send it aside (past the cells built without asking); its predicted minutes are information
+        # (WATCH-1: no clock refuses a step)
         m = tris / 1e6
         cells = int(TETS_CELLS_PER_WALL_TRIANGLE * tris)
         need = HEXCORE_MIN * m + 1.0 + TETS_ROUND_MIN * m + TAIL_MIN + TAIL_MIN_M * m
         record["wrap"]["clock"].update(tets_cells_predicted=cells, tets_predicted_min=round(need, 1))
-        if cells > ceiling or need > left_min:
+        if cells > ceiling:
             said = (f"the cube fill could not be built on the wrapped wall ({str(hx.get('why') or 'it stopped')}); "
-                    f"filling with tetrahedra from the wall's cells would make about {cells:,} cells")
-            said += (f", past the {ceiling:,} built without asking" if cells > ceiling else
-                     f" and take about {need:.0f} minutes, more than the {max(0.0, left_min):.0f} minutes left")
-            said += "; the other meshers take the file as drawn instead"
+                    f"filling with tetrahedra from the wall's cells would make about {cells:,} cells, past the "
+                    f"{ceiling:,} built without asking; the other meshers take the file as drawn instead")
             record["wrap"]["refused"] = said
             log_lines.append(f"[bodyfit] wrap stepped aside after the cube fill: {said}")
             return None
@@ -558,14 +528,10 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
     rounds: list[dict] = []
     (ws / BM.BARE_FILE).unlink(missing_ok=True)
     name = "P"
-    # the rounds were planned above from sizes; the clock below is only the backstop (the attempt's share of the job,
-    # so the meshers after it keep theirs) - and when it fires, the result says so
+    # WATCH-1: every round runs to its end unless its child stalls or crawls (no share of the job's time stops it); the
+    # run's own end is the job's, which the job's runner owns
     for k in range(rounds_allowed + 1):
-        if k and time.monotonic() >= min(attempt_end, deadline - 120.0):
-            cuts.append(f"bare round {k} of {rounds_allowed}")
-            log_lines.append(f"[bodyfit] wrapped run: round {k} not run: the attempt's time limit (backstop)")
-            break
-        r = route(ws, name, spec, bashrc=bashrc, deadline=attempt_end, threads=threads)
+        r = route(ws, name, spec, bashrc=bashrc, deadline=deadline, threads=threads)
         if r.get("stopped") in ("time", "stall"):
             cuts.append(f"route {name} round {k}")
         if k == 0 and "mesh_ok" not in r and not r.get("stopped") and stuck_crossing(r):
@@ -578,7 +544,7 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
             record["routes"].append({kk: v for kk, v in r.items() if kk != "quality"})
             log_lines.append(f"[bodyfit] wrapped route P: {r.get('why') or 'no mesh'}; trying P1")
             name = "P1"
-            r = route(ws, name, spec, bashrc=bashrc, deadline=attempt_end, threads=threads)
+            r = route(ws, name, spec, bashrc=bashrc, deadline=deadline, threads=threads)
             if r.get("stopped") in ("time", "stall"):
                 cuts.append(f"route {name} round {k}")
         r["bare_round"] = k
@@ -623,7 +589,8 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
         over = record["wrap"].get("over_ceiling")
         by_clock = bool(cuts)
         if by_clock:
-            said = f"stopped by the time limit at {', '.join(dict.fromkeys(cuts))} before any round was sound"
+            said = (f"stopped at {', '.join(dict.fromkeys(cuts))} (no sign of progress, or the job's own end) before "
+                    "any round was sound")
         elif over:
             said = (f"its mesh came out at {int(over['cells']):,} cells, past the {int(over['ceiling']):,} built "
                     "without asking")

@@ -493,30 +493,27 @@ def test_slivers_in_both_keep_the_cubes(tmp_path):
     assert r.calls == []                     # clean and above the floor: never weighed
 
 
-def test_no_time_left_keeps_the_cubes_unweighed(tmp_path):
+def test_no_time_left_still_weighs_the_cubes(tmp_path):
+    # WATCH-1: no clock skips the weighing - with the run's clock all but gone it is still weighed (its re-run is
+    # stopped only stalled or crawling, by the child's watch)
     r = _Routes(CLEAN, CLEAN)
     entry = dict(MISSED, filler=HX.CUBES)
     _settle(tmp_path, entry, r, left=10)
-    # the real clock only as the safety stop: said as the run's limit, recorded as a guard
-    assert r.calls == [] and "time limit" in entry["filler_compared"] and entry["guard_tripped"] == "refill"
+    assert r.calls and "guard_tripped" not in entry
 
 
-def test_the_weighing_is_decided_by_planned_work_not_the_clock(tmp_path, monkeypatch):
-    # LAD-cfd-tmp26: a mesh too large to mesh again in its share of the job's stated time is not weighed, with all
-    # the time in the world on the clock; a small one is
+def test_the_weighing_is_not_skipped_for_planned_work(tmp_path, monkeypatch):
+    # WATCH-1: a mesh whose re-run plans far past the job's stated time is weighed all the same
     from meshpipeline.engines.bodyfit import hexcore_block as HBk
     budget = 2100.0
-    big = int(HBk.REFILL_CELLS_PER_S * HBk.REFILL_SHARE * budget) + 1
+    big = int(HBk.REFILL_CELLS_PER_S * budget) + 1
     r = _Routes(CLEAN, CLEAN)
     entry = dict(MISSED, filler=HX.CUBES, cells=big)
     (tmp_path / HX.CORE_DIR).mkdir(exist_ok=True)
     (tmp_path / "constant" / "polyMesh").mkdir(parents=True, exist_ok=True)
     HB.settle(r, tmp_path, "A", entry, {**_spec(), "time_budget_s": budget}, record={"routes": []}, bashrc="",
               deadline=1e18, threads=1, min_left=120, oq_of=lambda ws: None)
-    assert r.calls == [] and "too large to mesh twice" in entry["filler_compared"]
-    small = dict(MISSED, filler=HX.CUBES, cells=1000)
-    _settle(tmp_path, small, r)
-    assert r.calls
+    assert r.calls == [HX.TETS]
 
 
 def test_near_tie():
