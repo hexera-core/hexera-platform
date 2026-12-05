@@ -476,6 +476,8 @@ FUSE_FUZZ = (1e-5, 1e-6)
 #: the wrap's reasons the surface stage gives (wrapped_run.reason_of; cad/alpha_wrap/words.why_wrapped)
 WRAP_JOIN = "join"
 WRAP_FACES = "faces"
+#: WALL-tmp30: the sentence naming the faces that could not be meshed as drawn, kept for the wrap stage's words
+FACES_WHY_FILE = "bodyfit_faces_why.json"
 
 
 def solids_extent(gmsh, vols: list[int]) -> dict:
@@ -713,10 +715,525 @@ def specks_words(rec: dict | None) -> str:
             "were left out of the wall: each is far smaller than a wall cell.")
 
 
+#: WALL-tmp30, A BAD FACE ON THE WALL IS FILLED FROM ITS OWN SURFACE: a face still bare after WALL-tmp27 is meshed in
+#: its own parameter plane - the nodes of its curves' cells (the very nodes its neighbours' triangles use, so the patch
+#: is conforming) placed at their (u, v) on the face, a seam's nodes on both of its sides, a curve shrunk to a point (a
+#: pole, a tip) kept as one stretch of the plane all on that point, a curve with no cells that only bare faces border
+#: given cells first; the plane triangulated in a model of its own (u and v stretched to the face's own lengths, the
+#: cells sized by a map of the face's bend and stretch, growing from the curves' cells) and the new nodes put on the
+#: face. Kept only when the patch closes on its curves' cells exactly (every edge on them used once, matched by exactly
+#: one neighbour edge; a seam's edges twice; none inside used by another face) and no triangle is flat or turned
+#: against the face; its distance from the drawing is measured and said. Else the face stays bare and the file is
+#: wrapped as before (a lab part: two 341 mm periodic faces whose drawn edges cover 13 mm of a 251 mm side - no fill
+#: of the face as drawn can close there). Before, one such face sent the whole part to the wrap
+RULE_FACE_PATCH = "WALL-tmp30"
+#: a curve shrunk to a point is told by this many points along it
+PATCH_SAMPLES = 9
+#: the face's stretch (its length per unit of u and v) and bend - the size map - are read on this many points a side
+#: of its plane
+PATCH_GRID = 33
+#: a junction of two curves in the plane, or a closed loop, may miss by at most this share of the plane's span
+PATCH_JOIN_SHARE = 1e-3
+#: a curve whose points all lie within this share of the face's size of each other is a point (a pole)
+PATCH_POINT_SHARE = 1e-7
+#: the 2D mesh of the plane: Frontal-Delaunay, then Delaunay, then MeshAdapt
+PATCH_ALGORITHMS = (6, 5, 1)
+#: the scratch model's options, put back after each patch
+_PATCH_OPTIONS = ("Mesh.Algorithm", "Mesh.MeshSizeMin", "Mesh.MeshSizeMax", "Mesh.MeshSizeFromCurvature",
+                  "Mesh.MeshSizeExtendFromBoundary", "Mesh.MeshSizeFromPoints", "Mesh.RecombineAll",
+                  "Mesh.RandomSeed")
+
+
+class _NoPatch(Exception):
+    """A face the patch cannot fill as asked (its reason, in plain words for the record)."""
+
+
+def _face_period(gmsh, s: int, lo, hi, size: float) -> list[float]:
+    """The face's period in u and in v (0.0 where it is not periodic): its two sides of the plane meet in space."""
+    out = [0.0, 0.0]
+    for k in (0, 1):
+        o = 1 - k
+        a, b = np.zeros((5, 2)), np.zeros((5, 2))
+        a[:, o] = b[:, o] = np.linspace(lo[o], hi[o], 5)
+        a[:, k], b[:, k] = lo[k], hi[k]
+        xa = np.asarray(gmsh.model.getValue(2, s, a.ravel().tolist())).reshape(-1, 3)
+        xb = np.asarray(gmsh.model.getValue(2, s, b.ravel().tolist())).reshape(-1, 3)
+        if hi[k] > lo[k] and float(np.linalg.norm(xa - xb, axis=1).max()) < 1e-6 * size:
+            out[k] = float(hi[k] - lo[k])
+    return out
+
+
+def _unwrap(uv: np.ndarray, per: list[float]) -> np.ndarray:
+    """uv along a curve made continuous across the face's periods."""
+    uv = uv.copy()
+    for k in (0, 1):
+        if per[k] > 0 and len(uv) > 1:
+            jump = np.round(np.diff(uv[:, k]) / per[k])
+            uv[1:, k] -= per[k] * np.cumsum(jump)
+    return uv
+
+
+def _curve_run(gmsh, c: int) -> tuple[list[int], np.ndarray] | None:
+    """(node tags from the curve's start to its end, their parameters) of curve c's cells; None when it has none."""
+    g = gmsh.model
+    _et, en = g.mesh.getElementsByType(1, c)
+    E = np.asarray(en, np.int64).reshape(-1, 2)
+    if not len(E):
+        return None
+    tb = np.ravel(g.getParametrizationBounds(1, c))
+    tags, _x, par = g.mesh.getNodes(1, c, includeBoundary=False, returnParametricCoord=True)
+    inner = {int(t): float(p) for t, p in zip(tags, np.ravel(par), strict=True)}
+    ends = sorted({int(n) for n in E.ravel()} - set(inner))
+    if not 1 <= len(ends) <= 2:
+        raise _NoPatch("a curve's cells do not run from one end to the other")
+    xa, xb = (np.asarray(g.getValue(1, c, [float(t)])) for t in tb)
+    xe = [np.asarray(g.mesh.getNode(n)[0]) for n in ends]
+    first = ends[int(np.argmin([np.linalg.norm(x - xa) for x in xe]))]
+    last = ends[int(np.argmin([np.linalg.norm(x - xb) for x in xe]))]
+    if len(ends) == 2 and first == last:
+        raise _NoPatch("a curve's cells do not run from one end to the other")
+    mid = sorted(inner, key=lambda n: (inner[n], n))
+    run = [first, *mid, last]
+    want = {(min(a, b), max(a, b)) for a, b in E.tolist()}
+    got = {(min(a, b), max(a, b)) for a, b in zip(run[:-1], run[1:], strict=True)}
+    if want != got or len(run) - 1 != len(E):
+        raise _NoPatch("a curve's cells do not run from one end to the other")
+    return run, np.array([tb[0], *[inner[n] for n in mid], tb[1]], float)
+
+
+def _curve_point_node(gmsh, c: int) -> int:
+    """The mesh node on curve c's end point(s) (one node: the curve is closed or shrunk to a point)."""
+    nodes = set()
+    for _d, p in gmsh.model.getBoundary([(1, c)], combined=False, oriented=False):
+        n = gmsh.model.mesh.getNodes(0, abs(int(p)))[0]
+        nodes |= {int(x) for x in n}
+    if len(nodes) != 1:
+        raise _NoPatch("a curve shrunk to a point has no single node there")
+    return nodes.pop()
+
+
+def _seed_curve(gmsh, c: int, size: float) -> None:
+    """Cells on a curve that has none (only bare faces border it), about `size` long, from its end points' nodes."""
+    g = gmsh.model
+    tb = np.ravel(g.getParametrizationBounds(1, c))
+    ts = np.linspace(tb[0], tb[1], 64)
+    x = np.asarray(g.getValue(1, c, ts.tolist())).reshape(-1, 3)
+    length = float(np.linalg.norm(np.diff(x, axis=0), axis=1).sum())
+    pts = [abs(int(p)) for _d, p in g.getBoundary([(1, c)], combined=False, oriented=True)]
+    if not pts:
+        raise _NoPatch("a curve with no cells has no end points")
+    nodes = []
+    for p in sorted(set(pts)):
+        n = g.mesh.getNodes(0, p)[0]
+        if not len(n):
+            raise _NoPatch("a curve with no cells has an end point with no node")
+        nodes.append(int(n[0]))
+    # each end of the curve's span takes the end point's node nearest it
+    xn = [np.asarray(g.mesh.getNode(n)[0]) for n in nodes]
+    ends = [nodes[int(np.argmin([np.linalg.norm(y - x[i]) for y in xn]))] for i in (0, -1)]
+    k = max(2 if ends[0] != ends[1] else 3, int(math.ceil(length / max(size, 1e-12))))
+    t_in = np.linspace(tb[0], tb[1], k + 1)[1:-1]
+    xi = np.asarray(g.getValue(1, c, t_in.tolist())).reshape(-1, 3)
+    n0 = int(g.mesh.getMaxNodeTag()) + 1
+    tags = list(range(n0, n0 + len(t_in)))
+    g.mesh.addNodes(1, c, tags, xi.ravel().tolist(), t_in.tolist())
+    run = [ends[0], *tags, ends[1]]
+    e0 = int(g.mesh.getMaxElementTag()) + 1
+    nodes = [n for a, b in zip(run[:-1], run[1:], strict=True) for n in (a, b)]
+    g.mesh.addElementsByType(c, 1, list(range(e0, e0 + len(run) - 1)), nodes)
+
+
+def _face_loops(gmsh, s: int, size: float, seeded: list[int],
+                seed_mm: float) -> tuple[list[list[tuple[int, np.ndarray]]], dict]:
+    """The face's boundary in its parameter plane: closed loops of (node tag, (u, v)), with what was learnt on the
+    way (periods, seam curves, the curves' cells' edges, the nodes that are poles). A curve with no cells that only
+    bare faces border is given cells `seed_mm` long first (its tag added to `seeded`)."""
+    g = gmsh.model
+    lo, hi = (np.asarray(x, float) for x in g.getParametrizationBounds(2, s))
+    per = _face_period(gmsh, s, lo, hi, size)
+    entries = [(abs(int(c)), int(c)) for _d, c in g.getBoundary([(2, s)], combined=False, oriented=True)]
+    times: dict[int, int] = {}
+    for c, _sc in entries:
+        times[c] = times.get(c, 0) + 1
+    seams = sorted(c for c, n in times.items() if n > 1)
+    edges: set[tuple[int, int]] = set()
+    seam_edges: set[tuple[int, int]] = set()
+    poles: set[int] = set()
+    runs: list[tuple[list[int], np.ndarray]] = []
+    seen: dict[int, int] = {}
+    for c, _sc in entries:
+        which = seen.get(c, 0)
+        seen[c] = which + 1
+        got = _curve_run(gmsh, c)
+        if got is None:
+            tb = np.ravel(g.getParametrizationBounds(1, c))
+            ts = np.linspace(tb[0], tb[1], PATCH_SAMPLES)
+            x = np.asarray(g.getValue(1, c, ts.tolist())).reshape(-1, 3)
+            if float(np.linalg.norm(x - x[0], axis=1).max()) <= PATCH_POINT_SHARE * size:
+                # a curve shrunk to a point: one stretch of the plane, all on that point's node
+                n = _curve_point_node(gmsh, c)
+                uv = _unwrap(np.asarray(g.reparametrizeOnSurface(1, c, ts.tolist(), s, which)).reshape(-1, 2), per)
+                poles.add(n)
+                runs.append(([n, n], uv[[0, -1]]))
+                continue
+            for f in (abs(int(x_)) for x_ in g.getAdjacencies(1, c)[0]):
+                if f != s and len(g.mesh.getElementsByType(2, f)[0]):
+                    raise _NoPatch("a curve with no cells borders a meshed face")
+            _seed_curve(gmsh, c, seed_mm)
+            seeded.append(c)
+            got = _curve_run(gmsh, c)
+            if got is None:
+                raise _NoPatch("a curve with no cells could not be given any")
+        run, ts = got
+        uv = _unwrap(np.asarray(g.reparametrizeOnSurface(1, c, ts.tolist(), s, which)).reshape(-1, 2), per)
+        pairs = {(min(a, b), max(a, b)) for a, b in zip(run[:-1], run[1:], strict=True)}
+        (seam_edges if c in seams else edges).update(pairs)
+        runs.append((run, uv))
+    span = float(np.max(hi - lo)) or 1.0
+    tol = PATCH_JOIN_SHARE * span
+    loops: list[list[tuple[int, np.ndarray]]] = []
+    left = list(range(len(runs)))
+    while left:
+        i = left.pop(0)
+        nodes, uv = list(runs[i][0]), runs[i][1].copy()
+        while not (nodes[-1] == nodes[0] and len(nodes) > 2 and np.linalg.norm(uv[-1] - uv[0]) <= tol):
+            best = None
+            for j in left:
+                rn, ruv = runs[j]
+                for rev in (False, True):
+                    jn, juv = (rn[::-1], ruv[::-1]) if rev else (rn, ruv)
+                    if jn[0] != nodes[-1]:
+                        continue
+                    shift = np.zeros(2)
+                    for k in (0, 1):
+                        if per[k] > 0:
+                            shift[k] = per[k] * round(float(uv[-1, k] - juv[0, k]) / per[k])
+                    miss = float(np.linalg.norm(juv[0] + shift - uv[-1]))
+                    if miss <= tol:
+                        key = (round(miss / tol, 3), float(np.abs(shift).sum()), j, rev)
+                        if best is None or key < best[0]:
+                            best = (key, j, list(jn), juv + shift)
+            if best is None:
+                raise _NoPatch("its curves' cells do not close a loop on the face")
+            _key, j, jn, juv = best
+            left.remove(j)
+            nodes += jn[1:]
+            uv = np.vstack([uv, juv[1:]])
+        loops.append(list(zip(nodes[:-1], uv[:-1], strict=True)))
+    return loops, {"per": per, "edges": edges, "seam_edges": seam_edges, "poles": poles, "lo": lo, "hi": hi}
+
+
+def _stretch(gmsh, s: int, uv: np.ndarray) -> tuple[float, float]:
+    """The face's most length per unit of u and of v over `uv`: a cell no longer than the cap in the stretched plane
+    is no longer than it on the face anywhere."""
+    d = np.asarray(gmsh.model.getDerivative(2, s, uv.ravel().tolist())).reshape(-1, 6)
+    su, sv = np.linalg.norm(d[:, :3], axis=1), np.linalg.norm(d[:, 3:], axis=1)
+    su, sv = su[np.isfinite(su) & (su > 0)], sv[np.isfinite(sv) & (sv > 0)]
+    if not len(su) or not len(sv):
+        raise _NoPatch("the face has no length along its plane")
+    return float(su.max()), float(sv.max())
+
+
+def _plane_mesh(gmsh, loops_xy: list[np.ndarray], sizes: tuple[np.ndarray, np.ndarray, np.ndarray],
+                rate: float) -> tuple[np.ndarray, np.ndarray, list]:
+    """The plane inside `loops_xy` (first the outer loop) triangulated in a model of its own, its loops' segments
+    kept as they are, its cells as the size map `sizes` asks ((x, y) grid lines and the sizes on the grid, x by y)
+    and growing from the loops' own cells at `rate`: (points (n, 2), triangles (m, 3) as indices into them, each loop
+    point's index)."""
+    g = gmsh.model
+    gx, gy, gs = sizes
+    cap = float(gs.max())
+    here = g.getCurrent()
+    said = {k: gmsh.option.getNumber(k) for k in _PATCH_OPTIONS}
+    view = None
+    g.add("wall_tmp30_patch")
+    try:
+        geo = g.geo
+        pts, lines, loop_tags = [], [], []
+        for L in loops_xy:
+            seg = np.linalg.norm(np.roll(L, -1, axis=0) - L, axis=1)
+            lc = np.minimum(cap, 0.5 * (seg + np.roll(seg, 1)))
+            p = [geo.addPoint(float(x), float(y), 0.0, float(max(h_, 1e-12))) for (x, y), h_ in zip(L, lc, strict=True)]
+            ln = [geo.addLine(p[i], p[(i + 1) % len(p)]) for i in range(len(p))]
+            loop_tags.append(geo.addCurveLoop(ln))
+            pts.append(p)
+            lines += ln
+        geo.addPlaneSurface(loop_tags)
+        geo.synchronize()
+        for ln in lines:
+            g.mesh.setTransfiniteCurve(ln, 2)
+        from meshpipeline.engines import determinism as det
+        gmsh.option.setNumber("Mesh.RandomSeed", int(det.GMSH_RANDOM_SEED))
+        gmsh.option.setNumber("Mesh.MeshSizeMin", 0.0)
+        gmsh.option.setNumber("Mesh.MeshSizeMax", float(cap))
+        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
+        gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
+        gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)
+        gmsh.option.setNumber("Mesh.RecombineAll", 0)
+        # the cells grow from the loops' own cells at the wall's rate, never past the size map
+        f = g.mesh.field.add("Extend")
+        g.mesh.field.setNumbers(f, "CurvesList", lines)
+        g.mesh.field.setNumber(f, "DistMax", float(cap) / max(rate, 1e-3))
+        g.mesh.field.setNumber(f, "SizeMax", float(cap))
+        g.mesh.field.setNumber(f, "Power", 1.0)
+        view = gmsh.view.add("wall_tmp30_sizes")
+        data = []
+        for i in range(len(gx) - 1):
+            for j in range(len(gy) - 1):
+                for (a, b), (c, d), (e, k) in (((i, j), (i + 1, j), (i + 1, j + 1)), ((i, j), (i + 1, j + 1), (i, j + 1))):
+                    data += [gx[a], gx[c], gx[e], gy[b], gy[d], gy[k], 0.0, 0.0, 0.0, gs[a, b], gs[c, d], gs[e, k]]
+        gmsh.view.addListData(view, "ST", (len(gx) - 1) * (len(gy) - 1) * 2, [float(x) for x in data])
+        fv = g.mesh.field.add("PostView")
+        g.mesh.field.setNumber(fv, "ViewTag", view)
+        fm = g.mesh.field.add("Min")
+        g.mesh.field.setNumbers(fm, "FieldsList", [f, fv])
+        g.mesh.field.setAsBackgroundMesh(fm)
+        stop = ""
+        for alg in PATCH_ALGORITHMS:
+            gmsh.option.setNumber("Mesh.Algorithm", alg)
+            g.mesh.clear([(2, t) for _d, t in g.getEntities(2)])
+            try:
+                g.mesh.generate(2)
+            except Exception as exc:  # noqa: BLE001 - judged by the triangles made
+                stop = str(exc)[:120]
+            if len(g.mesh.getElementsByType(2)[0]):
+                break
+        else:
+            raise _NoPatch(f"its plane could not be triangulated ({stop or 'no triangles'})")
+        tags, xyz, _p = g.mesh.getNodes()
+        index = {int(t): i for i, t in enumerate(tags)}
+        P = np.asarray(xyz, float).reshape(-1, 3)[:, :2]
+        T = np.asarray(g.mesh.getElementsByType(2)[1], np.int64).reshape(-1, 3)
+        T = np.vectorize(index.__getitem__, otypes=[np.int64])(T) if len(T) else T
+        at = [[index[int(g.mesh.getNodes(0, q)[0][0])] for q in p] for p in pts]
+        if any(len(g.mesh.getElementsByType(1, ln)[0]) != 1 for ln in lines):
+            raise _NoPatch("its plane's loops were cut")
+        return P, T, at
+    finally:
+        if view is not None:
+            gmsh.view.remove(view)
+        g.remove()
+        g.setCurrent(here)
+        for k, v in said.items():
+            gmsh.option.setNumber(k, v)
+
+
+def _edge_keys(T: np.ndarray, base: int) -> np.ndarray:
+    E = np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
+    return E[:, 0] * base + E[:, 1]
+
+
+def patch_face(gmsh, s: int, spec: dict) -> dict:
+    """WALL-tmp30: face s (bare) filled from its own surface, its triangles and new nodes added to it; the record of
+    the patch (where, how big, its triangles, its distance from the drawing). Raises (_NoPatch with the reason) when
+    the patch cannot be made as asked; nothing is left on the face then, nor on the curves it gave cells."""
+    seeded: list[int] = []
+    try:
+        return _patch_face(gmsh, s, spec, seeded)
+    except Exception:
+        gmsh.model.mesh.clear([(2, s)])
+        if seeded:
+            gmsh.model.mesh.clear([(1, c) for c in seeded])
+        raise
+
+
+def _patch_face(gmsh, s: int, spec: dict, seeded: list[int]) -> dict:
+    g = gmsh.model
+    h = float(spec["wall_m"]) * MM
+    hmin = float(gmsh.option.getNumber("Mesh.MeshSizeMin")) or 0.0
+    bb = np.asarray(g.getBoundingBox(2, s), float)
+    size = float(np.linalg.norm(bb[3:] - bb[:3])) or h
+    loops, info = _face_loops(gmsh, s, size, seeded, h)
+    per = info["per"]
+    UV = np.vstack([np.array([q[1] for q in L]) for L in loops])
+    lo_uv, hi_uv = UV.min(axis=0), UV.max(axis=0)
+    gu = np.linspace(lo_uv[0], hi_uv[0], PATCH_GRID)
+    gv = np.linspace(lo_uv[1], hi_uv[1], PATCH_GRID)
+    grid = np.array([(u, v) for u in gu for v in gv])
+    d = np.asarray(g.getDerivative(2, s, grid.ravel().tolist()), float).reshape(-1, 6)
+    nu, nv = np.linalg.norm(d[:, :3], axis=1), np.linalg.norm(d[:, 3:], axis=1)
+    su, sv = _stretch(gmsh, s, np.vstack([grid, UV]))
+    # the size map: the wall cell, finer where the face bends (as the wall's curvature sizing: N points a circle), in
+    # the stretched plane as long as gives that size on the face along its most stretched way there
+    bend = np.abs(np.asarray(g.getCurvature(2, s, grid.ravel().tolist()), float))
+    n_pts = float(gmsh.option.getNumber("Mesh.MeshSizeFromCurvature"))
+    aim = np.full(len(grid), h)
+    if n_pts > 0:
+        ok = np.isfinite(bend) & (bend > 0)
+        aim[ok] = np.minimum(h, 2.0 * math.pi / (bend[ok] * n_pts))
+    aim = np.maximum(aim, max(hmin, 1e-9 * size))
+    ratio = np.minimum(np.where(nu > 0, su / np.maximum(nu, 1e-300), np.inf),
+                       np.where(nv > 0, sv / np.maximum(nv, 1e-300), np.inf))
+    ratio = np.where(np.isfinite(ratio), ratio, 1.0)
+    gs = (aim * ratio).reshape(len(gu), len(gv))
+    cap = float(gs.min())
+    from meshpipeline.engines.bodyfit import plan as P
+    rate = float(spec.get("growth_rate") or P.GROWTH_RATE)
+    # the outer loop first, the holes moved by whole periods into its span
+    xy = [np.array([q[1] for q in L]) * (su, sv) for L in loops]
+    area = [0.5 * float(np.sum(L[:, 0] * np.roll(L[:, 1], -1) - np.roll(L[:, 0], -1) * L[:, 1])) for L in xy]
+    order = sorted(range(len(loops)), key=lambda i: (-abs(area[i]), i))
+    loops = [loops[i] for i in order]
+    out_uv = np.array([q[1] for q in loops[0]])
+    for i in range(1, len(loops)):
+        L = np.array([q[1] for q in loops[i]])
+        for k in (0, 1):
+            if per[k] > 0:
+                mid = 0.5 * (out_uv[:, k].min() + out_uv[:, k].max())
+                L[:, k] += per[k] * round((mid - L[:, k].mean()) / per[k])
+        loops[i] = [(n, uv) for (n, _o), uv in zip(loops[i], L, strict=True)]
+    # a pole's stretch of the plane cut into pieces about a cell long (all on its node): the triangles on them fall
+    # flat and are left out, the ones beside them fan round the pole
+    for i, L in enumerate(loops):
+        cut: list[tuple[int, np.ndarray]] = []
+        for j, (n, uv) in enumerate(L):
+            cut.append((n, uv))
+            n2, uv2 = L[(j + 1) % len(L)]
+            if n2 == n and n in info["poles"]:
+                mid = 0.5 * (uv + uv2)
+                here = float(gs[int(np.argmin(np.abs(gu - mid[0]))), int(np.argmin(np.abs(gv - mid[1])))])
+                k = int(math.ceil(float(np.linalg.norm((uv2 - uv) * (su, sv))) / max(here, cap)))
+                cut += [(n, uv + (uv2 - uv) * (q / k)) for q in range(1, k)]
+        loops[i] = cut
+    xy = [np.array([q[1] for q in L]) * (su, sv) for L in loops]
+    Pxy, T, at = _plane_mesh(gmsh, xy, (gu * su, gv * sv, gs), rate)
+    # the plane's triangles counter-clockwise; each plane point's node: a loop point's own, else a new node on the face
+    a2 = ((Pxy[T[:, 1]] - Pxy[T[:, 0]])[:, 0] * (Pxy[T[:, 2]] - Pxy[T[:, 0]])[:, 1]
+          - (Pxy[T[:, 1]] - Pxy[T[:, 0]])[:, 1] * (Pxy[T[:, 2]] - Pxy[T[:, 0]])[:, 0])
+    if (a2 > 0).any() and (a2 < 0).any():
+        raise _NoPatch("its plane's triangles are not all turned one way")
+    if (a2 < 0).all():
+        T = T[:, [0, 2, 1]]
+    node = np.full(len(Pxy), -1, np.int64)
+    for L, idx in zip(loops, at, strict=True):
+        for (n, _uv), i in zip(L, idx, strict=True):
+            if node[i] >= 0 and node[i] != n:
+                raise _NoPatch("two of its loop points fell on one place of the plane")
+            node[i] = n
+    new = np.flatnonzero(node < 0)
+    uv_new = Pxy[new] / (su, sv)
+    x_new = np.asarray(g.getValue(2, s, uv_new.ravel().tolist())).reshape(-1, 3) if len(new) else np.zeros((0, 3))
+    n0 = int(g.mesh.getMaxNodeTag()) + 1
+    node[new] = np.arange(n0, n0 + len(new))
+    TN = node[T]
+    same = (TN[:, 0] == TN[:, 1]) | (TN[:, 1] == TN[:, 2]) | (TN[:, 2] == TN[:, 0])
+    if same.any():
+        # a triangle with two corners on a pole is flat: left out (its two other edges are one edge in space)
+        rep = np.where(TN[:, 0] == TN[:, 1], TN[:, 0], np.where(TN[:, 1] == TN[:, 2], TN[:, 1], TN[:, 2]))
+        if not {int(n) for n in rep[same]} <= info["poles"]:
+            raise _NoPatch("a triangle of the patch fell flat")
+        T, TN = T[~same], TN[~same]
+    # the triangles in space: none flat, none turned against the face
+    tags, xyz, _p = g.mesh.getNodes()
+    X = np.zeros((max(int(tags.max()) if len(tags) else 0, n0 + len(new)) + 1, 3))
+    X[np.asarray(tags, np.int64)] = np.asarray(xyz).reshape(-1, 3)
+    X[node[new]] = x_new
+    A, B, C = X[TN[:, 0]], X[TN[:, 1]], X[TN[:, 2]]
+    nrm = np.cross(B - A, C - A)
+    area3 = 0.5 * np.linalg.norm(nrm, axis=1)
+    if (area3 <= 1e-12 * size * size).any():
+        raise _NoPatch("a triangle of the patch has no area")
+    uvc = (Pxy[T[:, 0]] + Pxy[T[:, 1]] + Pxy[T[:, 2]]) / 3.0 / (su, sv)
+    d = np.asarray(g.getDerivative(2, s, uvc.ravel().tolist())).reshape(-1, 6)
+    face_n = np.cross(d[:, :3], d[:, 3:])
+    if not (np.einsum("ij,ij->i", nrm, face_n) > 0).all():
+        raise _NoPatch("a triangle of the patch is turned against the face")
+    # it closes on its curves' cells: each of their edges used once, a seam's twice, none more
+    base = int(X.shape[0]) + 1
+    keys, counts = np.unique(_edge_keys(TN, base), return_counts=True)
+    once = {int(k) for k in keys[counts == 1]}
+    want = {a * base + b for a, b in info["edges"]}
+    seam = {a * base + b for a, b in info["seam_edges"]}
+    if (counts > 2).any() or once != want or not seam <= {int(k) for k in keys[counts == 2]}:
+        raise _NoPatch("the patch does not close on its curves' cells")
+    # added to the face
+    if len(new):
+        g.mesh.addNodes(2, s, node[new].tolist(), x_new.ravel().tolist(), uv_new.ravel().tolist())
+    e0 = int(g.mesh.getMaxElementTag()) + 1
+    g.mesh.addElementsByType(s, 2, list(range(e0, e0 + len(TN))), TN.ravel().tolist())
+    # its distance from the drawing: triangle middles and edge middles
+    mids = np.vstack([(A + B + C) / 3.0, 0.5 * (A + B), 0.5 * (B + C), 0.5 * (C + A)])
+    cp = np.asarray(g.getClosestPoint(2, s, mids.ravel().tolist())[0]).reshape(-1, 3)
+    gap = np.linalg.norm(cp - mids, axis=1)
+    used = X[np.unique(TN)]
+    return {"face": int(s), "triangles": int(len(TN)), "new_nodes": int(len(new)), "seeded_curves": seeded,
+            "poles": len(info["poles"]), "seam_curves": int(len(info["seam_edges"]) > 0),
+            "at_mm": [round(float(x), 3) for x in (*used.min(axis=0), *used.max(axis=0))],
+            "across_mm": round(float(np.linalg.norm(used.max(axis=0) - used.min(axis=0))), 3),
+            "cell_mm": [round(float(aim.min()), 4), round(float(np.median(aim)), 4)], "gap": gap}
+
+
+def patch_faces(gmsh, faces: list[int], spec: dict) -> tuple[list[int], dict]:
+    """WALL-tmp30 on the bare faces `faces`: (faces patched, the record). A face's patch is kept only when, with the
+    others, every edge on its curves is matched by exactly one neighbour edge and no edge inside it by any."""
+    g = gmsh.model
+    done: dict[int, dict] = {}
+    failed: list[dict] = []
+    for s in sorted(faces):
+        try:
+            done[s] = patch_face(gmsh, s, spec)
+        except _NoPatch as exc:
+            failed.append({"face": int(s), "why": str(exc)})
+        except Exception as exc:  # noqa: BLE001 - a patch the kernel refuses is a face left bare
+            failed.append({"face": int(s), "why": f"the patch stopped ({str(exc)[:120]})"})
+    if done:
+        # watertight with its neighbours: each edge of a patch used twice over the whole wall, never more
+        per_face, all_t = {}, []
+        for _d, f in g.getEntities(2):
+            t = np.asarray(g.mesh.getElementsByType(2, f)[1], np.int64).reshape(-1, 3)
+            per_face[int(f)] = t
+            all_t.append(t)
+        T = np.vstack(all_t)
+        base = int(T.max()) + 1
+        keys, counts = np.unique(_edge_keys(T, base), return_counts=True)
+        for s in sorted(done):
+            k = np.unique(_edge_keys(per_face[s], base))
+            c = counts[np.searchsorted(keys, k)]
+            if (c != 2).any():
+                failed.append({"face": int(s), "why": f"{int((c != 2).sum())} of its edges are not matched once by "
+                                                     "a neighbour"})
+                done.pop(s)
+                g.mesh.clear([(2, s)])
+    gaps = np.concatenate([d["gap"] for d in done.values()]) if done else np.zeros(0)
+    rec: dict = {"rule": RULE_FACE_PATCH, "faces": sorted(done)[:20], "count": len(done)}
+    if done:
+        rec.update(
+            at_mm=[done[s]["at_mm"] for s in sorted(done)][:5],
+            across_mm=[done[s]["across_mm"] for s in sorted(done)][:20],
+            largest_mm=max(done[s]["across_mm"] for s in done),
+            triangles=sum(done[s]["triangles"] for s in done),
+            triangles_each=[done[s]["triangles"] for s in sorted(done)][:20],
+            cell_mm=[done[s]["cell_mm"] for s in sorted(done)][:20],
+            seeded_curves=sorted(c for s in done for c in done[s]["seeded_curves"])[:20],
+            poles=sum(done[s]["poles"] for s in done),
+            cad_gap_mm={"p50": round(float(np.percentile(gaps, 50)), 6),
+                        "p99": round(float(np.percentile(gaps, 99)), 6), "max": round(float(gaps.max()), 6)})
+    if failed:
+        rec["not_patched"] = failed[:20]
+    return sorted(done), rec
+
+
+def patched_words(rec: dict | None) -> str:
+    """WALL-tmp30's sentence ('' when no face was filled)."""
+    bf = (rec or {}).get("bare_faces") if isinstance(rec, dict) else None
+    pa = (bf or {}).get("patched") if isinstance(bf, dict) else None
+    if not isinstance(pa, dict) or not pa.get("count"):
+        return ""
+    n = int(pa["count"])
+    gap = max(float((pa.get("cad_gap_mm") or {}).get("max") or 0.0), 0.001)
+    big = float(pa.get("largest_mm") or 0.0)
+    if n == 1:
+        return (f"1 face of the drawing could not be meshed as drawn; it was filled from its own surface "
+                f"({big:.3g} mm across, within {gap:.2g} mm of the drawing).")
+    return (f"{n} faces of the drawing could not be meshed as drawn; each was filled from its own surface "
+            f"(largest {big:.3g} mm across, within {gap:.2g} mm of the drawing).")
+
+
 def _mesh_wall_or_mend(gmsh, spec: dict, rec: dict) -> bool:
     """The wall's 2D mesh (_mesh_wall), going on past a face gmsh cannot mesh as drawn (its curves' cells do not close
     a loop, a face with no room, a periodic face it cannot open); the faces left bare are meshed again by
-    MEND_FACE_ALGORITHM and specks of bare faces left out (WALL-tmp27). True when every face kept has its triangles,
+    MEND_FACE_ALGORITHM and specks of bare faces left out (WALL-tmp27), the faces still bare filled from their own
+    surfaces where the fill closes watertight (WALL-tmp30). True when every face kept has its triangles,
     False with the record saying which faces stayed bare and where (the caller wraps the file). Any other stop is
     raised as before."""
     abort = gmsh.option.getNumber("General.AbortOnError")
@@ -756,19 +1273,43 @@ def _mesh_wall_mended(gmsh, spec: dict, rec: dict) -> bool:
         out["specks"] = {"rule": RULE_FACE_MEND, "faces": specks[:20], "count": len(specks), "pieces": len(sizes),
                          "largest_mm": round(max(sizes), 4)}
         out["words"] = specks_words(rec)
+    if kept:
+        # WALL-tmp30: each face still bare filled from its own surface, conforming to its neighbours
+        print(f"[surface] filling the {len(kept)} faces still bare from their own surfaces", flush=True)
+        done, out["patched"] = patch_faces(gmsh, kept, spec)
+        kept = [s for s in kept if s not in set(done)]
+        if done:
+            out["patched"]["words"] = patched_words(rec)
     out["left"] = len(kept)
     if not kept:
         out["mended"] = True
         return True
     out["kept_bare"] = kept[:20]
-    rec["why"] = (f"{len(kept)} of the part's faces could not be meshed as drawn (their edges do not close a loop, or "
-                  "there is no room inside them)")
+    rec["why"] = kept_bare_words(gmsh, kept)
     return False
+
+
+def kept_bare_words(gmsh, kept: list[int]) -> str:
+    """The faces that sent the part to the wrap, said with their count, size and where (WALL-tmp30): the user can
+    find them in the drawing."""
+    boxes = [gmsh.model.getBoundingBox(2, s) for s in kept]
+    spans = [float(np.linalg.norm(np.subtract(b[3:], b[:3]))) for b in boxes]
+    where = []
+    for b in boxes[:3]:
+        c = [0.5 * (b[i] + b[i + 3]) for i in range(3)]
+        where.append(f"({c[0]:.0f}, {c[1]:.0f}, {c[2]:.0f}) mm")
+    n = len(kept)
+    size = f"{spans[0]:.3g} mm across" if n == 1 else f"{min(spans):.3g} to {max(spans):.3g} mm across"
+    at = " and ".join(where) + (f" and {n - 3} more" if n > 3 else "")
+    return (f"{n} {'face' if n == 1 else 'faces'} of the drawing ({size}, centred at {at}) could not be meshed as "
+            f"drawn: {'its' if n == 1 else 'their'} edges do not close a loop around {'it' if n == 1 else 'them'}, "
+            "so the part's surface is wrapped instead")
 
 
 def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
     import gmsh
 
+    (ws / FACES_WHY_FILE).unlink(missing_ok=True)       # only this run's faces are ever named
     # the wall's stage on one thread (_wall_threads)
     _start(gmsh, _wall_threads())
     try:
@@ -843,6 +1384,11 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
             if not _mesh_wall_or_mend(gmsh, spec, rec):
                 # LAD-cfd-tmp6: faces the wall mesh cannot cover as drawn - the file is wrapped, the record says which
                 rec.update(closed=False, open_edges=0, wrap_reason=WRAP_FACES)
+                try:
+                    # WALL-tmp30: the wrap's sentence names those faces (count, size, where)
+                    (ws / FACES_WHY_FILE).write_text(json.dumps({"words": str(rec.get("why") or "")}))
+                except OSError:
+                    pass
                 return NOT_CLOSED
             rec["edges"].update(ES.edge_cells_on(gmsh, rows))
             per = {}
@@ -1355,28 +1901,27 @@ def _memory_room() -> float | None:
     return MEMORY_GUARD_SHARE * got[1] - got[0]
 
 
-#: WALL-tmp21: the wall's aim is planned from the memory the job's slot ALLOWS, never what other work uses at that
-#: moment (the same job on a quiet machine and a loaded one aims the same wall): the guard's share of the slot's limit
-#: less this allowance for the stage itself; on a machine without a slot limit, the measured room in whole steps of it
+#: WALL-tmp21: the wall's aim is planned from a memory that is a number of the PLAN, never of the box it runs on, less
+#: this allowance for the stage itself.
 PLAN_SELF_BYTES = 1024.0 ** 3
+#: WALL-tmp33: that memory is what the product gives a job of the plan's cells (contracts/mesh_machine: the machine
+#: route_cells sends `estimated_cells` to - the standard machine, the speed machine or the ladder's - at its usable
+#: share). Before, the slot's own limit was read: the same file gave a different wall on a 14 GB lab slot than on the
+#: product's 128 GB machine. A box with less than that is not planned for: its step runs out of memory and says so.
+RULE_MEM_PLAN = "WALL-tmp33"
 
 
-def _memory_plan_room() -> float | None:
-    """WALL-tmp21: the bytes the wall's aim plans by (see PLAN_SELF_BYTES); None: unknown."""
-    from meshpipeline.sandbox.liveness import MEMORY_GUARD_SHARE, memory_in_use
-    got = memory_in_use()
-    if got is None or got[1] <= 0:
-        return None
-    host = 0
-    try:
-        for ln in Path("/proc/meminfo").read_text().splitlines():
-            if ln.startswith("MemTotal:"):
-                host = int(ln.split()[1]) * 1024
-    except (OSError, ValueError, IndexError):
-        host = 0
-    if host and got[1] < host:
-        return MEMORY_GUARD_SHARE * got[1] - PLAN_SELF_BYTES
-    return PLAN_SELF_BYTES * math.floor((MEMORY_GUARD_SHARE * got[1] - got[0]) / PLAN_SELF_BYTES)
+def _memory_plan_room(spec: dict | None = None) -> float | None:
+    """WALL-tmp33: the bytes the wall's aim plans by - the usable memory of the machine the product gives a plan of
+    spec["estimated_cells"] cells, less PLAN_SELF_BYTES. The same plan gives the same number on any box."""
+    from meshpipeline.contracts import mesh_machine as MM
+    n = max(float((spec or {}).get("estimated_cells") or 0.0), 0.0)
+    if n <= MM.normal_cells() and n < MM.SPEED_CELLS:
+        machine = None                                  # the standard machine (route_cells moves nothing)
+    else:
+        d = MM.for_time(MM.for_cells(n), planned_s=None, wall_s=0.0, cells=n)
+        machine = MM._by_name(d.get("machine")) if d.get("where") == "gce" else None
+    return MM.usable_gib(machine) * 1024.0 ** 3 - PLAN_SELF_BYTES
 
 
 #: WALL-tmp4, ROUTE P FITS THE MACHINE BY THE FILL IT MAKES, THEN BY FEWER LAYERS: with the cube fill route P writes
@@ -1761,9 +2306,12 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
                             # detail preference)
                             lift_target=bool(info.get("budget_lifted")),
                             # LAD-cfd-30: after mmgs's first pass, a wall the attempt cannot finish steps aside there
+                            # (WALL-tmp34: only with the old time fit switched on)
                             early=_early_check(info),
                             # WALL-tmp2: ...and the wall is aimed no larger than the attempt can layer and fill
-                            fit=_fit_triangles(info, spec),
+                            fit=_fit_triangles(info, spec) if TIME_FIT[0] else None,
+                            # WALL-tmp34: ...else the wall gets what its size field asks; only counts cap it
+                            cap=None if TIME_FIT[0] else wall_count_cap(spec),
                             # LAD-cfd-tmp14: a body on the ground - the wall cut at the floor, open along the contact
                             floor=floor_mm(spec),
                             # LAD-cfd-tmp15: a triangle file that is one clean closed surface is re-meshed, not wrapped
@@ -1779,6 +2327,12 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
         rec.update(wrap=exc.record, why=exc.words)
         return WRAP_REFUSED
     shutil.copyfile(ws / WRAP_DIR / WALL_FILE, ws / SURFACE_STL)
+    if str(info.get("reason") or "") == WRAP_FACES and (ws / FACES_WHY_FILE).exists():
+        try:
+            # WALL-tmp30: the faces that sent the part here, said with the delivered wall
+            out["reason_words"] = str(json.loads((ws / FACES_WHY_FILE).read_text()).get("words") or "") or None
+        except (OSError, ValueError):
+            pass
     rec.update(wrap=out, triangles=int(out.get("wall_triangles") or 0), closed=True)
     if spec.get("ground"):
         # ...and the box round it (the floor less the footprint), as the grounded CAD stage writes it
@@ -1794,9 +2348,9 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
 
 
 def _early_check(info: dict):
-    """WATCH-1 (engines/progress_watch): no check after the wrap's first pass refuses the layers for their predicted
-    minutes - the wrapped wall goes on to its layers; the steps after it are stopped only stalled or crawling."""
-    return None
+    from meshpipeline.engines.bodyfit.wrapped_run import early_check
+    # WALL-tmp34: the step-aside after the first pass is a time rule - off with the time fit (only counts cap the wall)
+    return early_check(info) if TIME_FIT[0] and info.get("attempt_min") else None
 
 
 #: WALL-tmp2: a memory bound under this many wall triangles is not applied (the plan's own cells already pass the
@@ -1814,22 +2368,69 @@ def _fit_triangles(info: dict, spec: dict | None = None, room: float | None = No
     if info.get("budget_lifted"):
         return None
     fits: list[int] = []
-    if info.get("attempt_min"):
+    if TIME_FIT[0] and info.get("attempt_min"):
+        # WALL-tmp34: the old time fit, only with its switch on
         fits.append(fit_triangles(float(info["attempt_min"])))
-    layers = int((spec or {}).get("layers") or 0)
-    if spec is not None and layers > 0:
-        room = _memory_plan_room() if room is None else room
-        if room is not None:
-            plan = max(float(spec.get("estimated_cells") or 0.0), 0.0)
-            if spec.get("hexcore"):
-                # WALL-tmp4: with the cube fill route P writes the band round the layers, P_BAND_PER_TRIANGLE a wall
-                # triangle - the plan's tetrahedra-everywhere count (larger as the cell ceiling rises) does not bind
-                n = int((float(room) - P_MEM_FLOOR) / (P_MEM_PER_CELL * (layers + P_BAND_PER_TRIANGLE)))
-            else:
-                n = int((float(room) - P_MEM_FLOOR - P_MEM_PER_CELL * plan) / (P_MEM_PER_CELL * layers))
-            if n >= MEM_FIT_MIN_TRIANGLES:
-                fits.append(n)
+    n = _memory_fit(spec, room)
+    if n is not None:
+        fits.append(n)
     return min(fits) if fits else None
+
+
+def _memory_fit(spec: dict | None, room: float | None = None) -> int | None:
+    """WALL-tmp2 + WALL-tmp33: the most wall triangles whose layers route P holds in the plan machine's memory
+    (`room`, _memory_plan_room(spec) when None); None when there are no layers or the bound is under
+    MEM_FIT_MIN_TRIANGLES (the plan alone fills the machine; route P says so itself)."""
+    layers = int((spec or {}).get("layers") or 0)
+    if spec is None or layers <= 0:
+        return None
+    room = _memory_plan_room(spec) if room is None else room
+    if room is None:
+        return None
+    plan = max(float(spec.get("estimated_cells") or 0.0), 0.0)
+    if spec.get("hexcore"):
+        # WALL-tmp4: with the cube fill route P writes the band round the layers, P_BAND_PER_TRIANGLE a wall
+        # triangle - the plan's tetrahedra-everywhere count (larger as the cell ceiling rises) does not bind
+        n = int((float(room) - P_MEM_FLOOR) / (P_MEM_PER_CELL * (layers + P_BAND_PER_TRIANGLE)))
+    else:
+        n = int((float(room) - P_MEM_FLOOR - P_MEM_PER_CELL * plan) / (P_MEM_PER_CELL * layers))
+    return n if n >= MEM_FIT_MIN_TRIANGLES else None
+
+
+#: WALL-tmp34 (cad/alpha_wrap/remesh.RULE_COUNT): THE OLD TIME FIT'S SWITCH, default OFF. Off: the wall gets the
+#: triangles its size field asks for, held only by counts (wall_count_cap); no time fit, no wall target, no step-aside
+#: after the first pass. On: exactly the WALL-tmp2/tmp7 time fit as before.
+TIME_FIT = [False]
+RULE_COUNT = "WALL-tmp34"
+#: the cubes' share of the ceiling taken before the wall exists: 0. The hex core's octree is built after the wall and
+#: its count is not known here (the plan's estimated_cells is tetrahedra everywhere and does not stand for it), so the
+#: whole ceiling goes to the layers and the band; the delivered mesh is still checked against the ceiling after it.
+CUBES_BEFORE_WALL = 0.0
+
+
+def wall_ceiling(spec: dict | None) -> int:
+    """WALL-tmp34: the cells the whole mesh may have - the plan's budget (the cells built without asking, or the count
+    or ceiling the user typed, which wins either way: engines/bodyfit/driver), else plan.cell_ceiling."""
+    from meshpipeline.engines.bodyfit import plan as P
+    n = int((spec or {}).get("budget") or 0)
+    return n if n > 0 else int(P.cell_ceiling(spec))
+
+
+def wall_count_cap(spec: dict | None, room: float | None = None) -> dict:
+    """WALL-tmp34, THE COUNT RULE: the most wall triangles the plan's counts allow - (a) the whole mesh's planned cells
+    within the ceiling: (ceiling - cubes) / (layers + P_BAND_PER_TRIANGLE), the layer prisms and the band of
+    tetrahedra round them measured per wall triangle; (b) route P's memory on the plan's machine (_memory_fit, never
+    the box). Numbers of the plan only: the same spec gives the same cap on any box, at any load."""
+    spec = spec or {}
+    layers = max(int(spec.get("layers") or 0), 0)
+    per = float(layers) + P_BAND_PER_TRIANGLE
+    ceiling = wall_ceiling(spec)
+    cubes = CUBES_BEFORE_WALL
+    by_cells = max(1, int((float(ceiling) - cubes) / per))
+    mem = _memory_fit(spec, room)
+    allowed, by = (mem, "memory") if mem is not None and mem < by_cells else (by_cells, "cells")
+    return {"rule": RULE_COUNT, "allowed": int(allowed), "by": by, "ceiling": int(ceiling), "cubes": cubes,
+            "layers": layers, "cells_per_triangle": per, "by_cells": by_cells, "memory": mem}
 
 
 def floor_mm(spec: dict) -> tuple[int, float, int] | None:

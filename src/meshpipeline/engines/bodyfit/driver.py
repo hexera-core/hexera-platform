@@ -314,6 +314,8 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
             "wall_m": h, "wall_why": why, "min_m": min(h_min, h), "far_m": far, "growth_rate": rate,
             "curvature_points": P.CURVATURE_POINTS, "wake_min": wmin, "wake_max": wmax,
             "wake_m": wake, "layers": int(lay["layers"]), "first_m": float(lay["first_m"]),
+            # WALL-tmp35: a layer count the user typed wins over the wrapped run's count lowering (wrapped_run)
+            "layers_typed": bool(ask is not None and ask.n_layers is not None),
             "layer_growth": float(lay["growth"]), "layer_treatment": lay["treatment"], "layer_words": lay["words"],
             # LAD-cfd-tmp42: whether the user typed the layer count (kept at every spot) or the plan chose it (free)
             "layers_typed": bool(ask is not None and ask.n_layers is not None),
@@ -624,6 +626,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         specks = ((rec.get("surface") or {}).get("bare_faces") or {}).get("words")
         if specks:
             lines.append(str(specks))
+        # WALL-tmp30: faces on the wall that could not be meshed as drawn, filled from their own surfaces
+        filled = (((rec.get("surface") or {}).get("bare_faces") or {}).get("patched") or {}).get("words")
+        if filled:
+            lines.append(str(filled))
         # LAD-cfd-28: air the body and the floor close off, left out of the fluid
         pocket = ((rec.get("surface") or {}).get("closed_pockets") or {}).get("words")
         if pocket:

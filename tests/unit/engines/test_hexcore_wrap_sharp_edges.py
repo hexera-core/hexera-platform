@@ -165,7 +165,7 @@ def _crossing_stage(tmp_path, monkeypatch, crossing_walls: int, remesh_fails: in
     V = 50.0 * V
     write_stl(tmp_path / "input.stl", V / 1000.0, F)
 
-    def fake_wrap(soup, workdir, diag, *, timeout, exe=None, first_max_s=0.0):
+    def fake_wrap(soup, workdir, diag, *, timeout, exe=None, first_max_s=0.0, **_k):
         alpha, offset = WR.sizes(diag)
         return WR.Wrapped(V * (1.0 + offset / 50.0), F.copy(), alpha, offset, {"rule": WR.RULE})
 
@@ -174,6 +174,7 @@ def _crossing_stage(tmp_path, monkeypatch, crossing_walls: int, remesh_fails: in
 
     remeshed: list = []
     seen_pins: list = []
+    laid_pins: list = []
 
     def fake_remesh(Vr, Fr, workdir, *, hmax, patch=None, **_kw):
         remeshed.append(len(Fr))
@@ -182,7 +183,9 @@ def _crossing_stage(tmp_path, monkeypatch, crossing_walls: int, remesh_fails: in
         return np.asarray(Vr, float), np.asarray(Fr, np.int64), {"hausdorff_mm": [hmax / 20.0]}
 
     def fake_recover(Vp, Fp, T, wet, *, pinned=None, **_kw):
-        seen_pins.append(None if pinned is None else np.asarray(pinned, bool).copy())
+        # (WALL-tmp36: the tracing runs again on the made wall, after the re-mesh - with snap_share - kept apart)
+        (laid_pins if _kw.get("snap_share") else seen_pins).append(
+            None if pinned is None else np.asarray(pinned, bool).copy())
         return Vp, Fp, np.arange(len(Fp)), {"rule": FE.RULE, "edge_points": 7}
     real_checks = G.checks
 
@@ -199,34 +202,39 @@ def _crossing_stage(tmp_path, monkeypatch, crossing_walls: int, remesh_fails: in
     monkeypatch.setattr(G, "crossing_spots", lambda W, WF, most=0: [[0.0, 0.0, float(np.max(W[:, 2]))]])
     out = ST.run_wrap_wall(tmp_path / "input.stl", tmp_path / "wrap", hmax_mm=8.0, hmin_mm=0.5, timeout_s=600,
                            log=lambda _s: None)
-    return out, remeshed, seen_pins
+    return out, remeshed, seen_pins, laid_pins
 
 
 def test_a_wall_that_crosses_itself_with_the_recovered_edges_is_made_again_with_them_left_off_there(tmp_path,
                                                                                                     monkeypatch):
     from meshpipeline.cad.alpha_wrap import stage as ST
     monkeypatch.setattr(ST, "FEATURE_RETRIES", 2)
-    out, remeshed, pinned = _crossing_stage(tmp_path, monkeypatch, crossing_walls=1)
+    out, remeshed, pinned, laid = _crossing_stage(tmp_path, monkeypatch, crossing_walls=1)
     assert len(remeshed) == 2 and "refused" not in out and out["gate"]["checks"]["passes"]
     held = pinned[1]
     assert pinned[0] is None and held is not None and 0 < held.sum() < len(held)     # only round the crossing
+    # WALL-tmp36: the tracing on the made wall leaves them off there too
+    assert len(laid) == 2 and laid[0] is None and laid[1] is not None and 0 < laid[1].sum() < len(laid[1])
+    assert out["features"]["held_round_crossings"][0]["where_mm"]
     assert out["features"]["held_round_crossings"][0]["spots"] == 1 and "dropped" not in out["features"]
 
 
 def test_a_wall_that_still_crosses_itself_is_made_without_the_recovered_edges_and_said(tmp_path, monkeypatch):
     from meshpipeline.cad.alpha_wrap import stage as ST
     monkeypatch.setattr(ST, "FEATURE_RETRIES", 2)
-    out, remeshed, pins = _crossing_stage(tmp_path, monkeypatch, crossing_walls=1 + ST.FEATURE_RETRIES)
+    out, remeshed, pins, laid = _crossing_stage(tmp_path, monkeypatch, crossing_walls=1 + ST.FEATURE_RETRIES)
     assert len(remeshed) == 2 + ST.FEATURE_RETRIES and "refused" not in out and out["gate"]["checks"]["passes"]
     assert len(out["features"]["held_round_crossings"]) == ST.FEATURE_RETRIES
     assert (pins[-1] >= pins[1]).all()                                       # every round's spots stay held
     assert "12 crossing triangles" in out["features"]["dropped"]
+    assert len(laid) == 1 + ST.FEATURE_RETRIES     # (the wall made without its edges is not traced again: WALL-tmp22)
     assert (tmp_path / "wrap" / "wall.stl").is_file() or any((tmp_path / "wrap").glob("*.stl"))
 
 
 def test_by_default_a_wall_that_crosses_itself_with_the_edges_is_made_once_more_without_them(tmp_path, monkeypatch):
-    out, remeshed, _pins = _crossing_stage(tmp_path, monkeypatch, crossing_walls=1)
+    out, remeshed, _pins, laid = _crossing_stage(tmp_path, monkeypatch, crossing_walls=1)
     assert len(remeshed) == 2 and "12 crossing triangles" in out["features"]["dropped"]
+    assert len(laid) == 1 and "rule_after_remesh" not in out["corners"]          # WALL-tmp22's step there
     assert "held_round_crossings" not in out["features"]
 
 

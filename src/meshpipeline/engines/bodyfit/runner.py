@@ -932,6 +932,12 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
             (ws / REPORT_FILE).write_text(json.dumps(record, indent=1, default=str))
             out = describe_native_result(returncode=1, args=[MODULE], stage="bodyfit",
                                          output=f"[BODYFIT_WRAP_REFUSED] {WRP.refused_output(record)}")
+            oom_w = (record.get("wrap") or {}).get("out_of_memory")
+            if isinstance(oom_w, dict) and oom_w.get("plan_kept"):
+                # WALL-tmp38: the wrap ran out of memory on a box smaller than its plan's machine - the same plan one
+                # machine up (contracts/native_time RUN-3)
+                out["out_of_memory"] = True
+                out["used_gib"] = float(oom_w.get("used_gib") or 0.0)
             out["bodyfit"] = record
             return out
         built = {"route": "P", "why": "route P on the wrapped wall"} if p is not None else None

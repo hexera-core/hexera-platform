@@ -122,7 +122,7 @@ def test_the_wrap_size_doubles_until_it_stays_outside_then_refuses_open_surfaces
     V, F = box(n=4)
     calls: list[float] = []
 
-    def fake_wrap(soup, out, alpha, offset, *, timeout, exe=None):
+    def fake_wrap(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         calls.append(alpha)
         O.write_stl(out, V, F)
         return {"ok": True, "seconds": 0.1, "faces": len(F)}
@@ -247,7 +247,7 @@ def test_open_sheets_wrapped_on_both_sides_are_kept_at_their_size_never_escalate
     assert WR.open_edge_share(sheet) == pytest.approx(0.8)
     calls: list[float] = []
 
-    def fake_wrap(soup, out, alpha, offset, *, timeout, exe=None):
+    def fake_wrap(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         calls.append(alpha)
         O.write_stl(out, V, F)
         return {"ok": True, "seconds": 0.1, "faces": len(F)}

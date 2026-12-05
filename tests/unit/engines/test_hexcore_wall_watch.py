@@ -218,7 +218,8 @@ def test_a_face_that_cannot_be_meshed_is_mended_where_it_is(monkeypatch, bad_on_
         assert len(calls) == 2 and bf["count"] == len(bare) and bf["specks"]["faces"] == speck
         assert bf["specks"]["pieces"] == 1 and bf["specks"]["largest_mm"] < 0.5
         if bad_on_the_wall:
-            assert not ok and bf["left"] == 1 and bf["kept_bare"] == box[:1] and "1 of the part" in rec["why"]
+            # WALL-tmp30: a bare face joined to the meshed wall is filled from its own surface, and the wall goes on
+            assert ok and bf["left"] == 0 and bf["patched"]["faces"] == box[:1]
         else:
             assert ok and bf["mended"] and bf["left"] == 0
             words = BM.specks_words(rec)
@@ -276,3 +277,87 @@ def test_the_cad_wall_mesh_prints_a_line_per_face_it_meshes(capfd):
     out = capfd.readouterr().out
     assert "[surface] wall mesh pass 1" in out
     assert sum("Meshing surface" in ln for ln in out.splitlines()) >= 7
+
+
+@pytest.mark.parametrize("poll_s", [0.2, 5.0])
+def test_a_wrap_heading_far_past_its_plan_is_stopped_by_its_count(tmp_path, poll_s):
+    """WALL-tmp29: past its count cap the wrap is stopped as beyond its plan - caught running, or judged by the count it
+    printed when it ended between two looks (the same verdict either way: repeatable)."""
+    from meshpipeline.cad.alpha_wrap import watched as WA
+    lines = ["for i in 1 2 3 4 5 6; do echo \"[aw] gates $i steiner $((i * 1000))\"; sleep 0.3; done"]
+    busy = _exe(tmp_path, "busy", lines if poll_s < 1 else ['echo "[aw] gates 9 steiner 9000"'])
+    got = WA.run_child([busy], "wrap_fine", log_path=tmp_path / "b.log", counters=WA.WRAP_COUNTER, poll_s=poll_s,
+                       cap=(WA.WRAP_STEINER, 2500.0, "The wrap was heading far past its plan."))
+    assert isinstance(got, WA.Beyond) and got.stopped
+    assert got.facts["verdict"] == "beyond_plan" and got.facts["count"] > 2500 and got.facts["cap"] == 2500
+    under = WA.run_child([busy], "wrap_fine", log_path=tmp_path / "c.log", counters=WA.WRAP_COUNTER, poll_s=poll_s,
+                         cap=(WA.WRAP_STEINER, 1e9, "x"))
+    assert not isinstance(under, WA.Beyond) and under.returncode == 0
+
+
+def test_the_wrap_is_held_to_its_plan_and_a_size_beyond_it_takes_the_next_planned_size(tmp_path, monkeypatch):
+    from meshpipeline.cad.alpha_wrap import mesh_ops as MO
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    calls: list = []
+    said = WR.beyond_words(1.0, 1000)
+    assert said.startswith("The wrap at 1 mm was heading for more than 8 times the 1,000 wall triangles")
+
+    def fake(soup, out, alpha, offset, *, timeout, exe=None, faces_plan=None, **_k):
+        calls.append((alpha, faces_plan))
+        if len(calls) == 1:
+            return {"ok": False, "stuck": True, "beyond": True, "by_clock": False, "why": said,
+                    "watch": {"words": said, "verdict": "beyond_plan"}}
+        return {"ok": True, "faces": 100, "seconds": 10.0}
+    monkeypatch.setattr(WR, "run_alphawrap", fake)
+    V, F = _box(n=4, size=100.0)
+    monkeypatch.setattr(MO, "read_wall", lambda p: (V, F))
+    monkeypatch.setattr(WR, "hollow_share", lambda V_, F_, off: {"hollow": False, "share_under_limit": 0.0})
+    w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=1.0, faces_plan=1000.0)
+    assert calls[0][1] == 1000.0 and calls[1][0] == pytest.approx(calls[0][0] * WR.TRIP_STEP)
+    assert w.record["steps"][0]["beyond_plan"] and w.record["coarser_for_stuck"][0]["words"] == said
+
+
+# ------------------------------------------------- WALL-tmp31: the wall's plan is one fixed number ----
+class _StopAfterPlan(Exception):
+    pass
+
+
+@pytest.mark.parametrize("left_s", [1800.0, 1710.0, 1400.0, 2750.0, 2660.0, 600.0, 3 * 3600.0])
+def test_the_wrapped_attempt_plans_the_wall_by_the_fixed_number_whatever_time_is_left(tmp_path, left_s):
+    """The time left at the attempt's start (a slower step before it, a shorter or longer job) never reaches the wall:
+    the stage gets the same seconds and attempt minutes every time."""
+    from meshpipeline.engines.bodyfit import plan as P
+    from meshpipeline.engines.bodyfit import wrapped_run as WRP
+    got: list = []
+
+    def stage(ws, name, *, timeout, threads):
+        got.append(dict(P.read_spec(ws)["wrap"]))
+        raise _StopAfterPlan()
+    spec = {"wrap": {"allowed": True}, "layers": 8}
+    with pytest.raises(_StopAfterPlan):
+        WRP._run_once(tmp_path, spec, {}, stage=stage, route=None, keep=None, restore=None, prepare=None, bashrc="",
+                      deadline=time.monotonic() + left_s, share_by=0.0, threads=1, log_lines=[], budget_s=None)
+    w = got[0]
+    assert w["seconds"] == WRP.wall_plan_seconds(WRP.WALL_PLAN_JOB_S) == 810.0
+    assert w["attempt_min"] == 18.0 and w["cap_min"] is None
+    assert w["plan_rule"] == "WALL-tmp31" and w["plan_job_s"] == 1800.0
+
+
+def test_the_wrap_stage_sizes_by_its_fixed_plan_never_the_callers_seconds(tmp_path, monkeypatch):
+    """Whatever seconds the caller hands the stage, the first wrap's faces allowed are the same count."""
+    from meshpipeline.cad.alpha_wrap import mesh_ops as MO
+    from meshpipeline.cad.alpha_wrap import stage as ST
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    seen: list = []
+
+    def first_size(soup, workdir, diag, area, *, seconds, **_k):
+        seen.append(seconds)
+        raise _StopAfterPlan()
+    monkeypatch.setattr(WR, "first_size", first_size)
+    V, F = _box(n=4, size=100.0)
+    MO.write_stl(tmp_path / "in.stl", V / 1000.0, F)
+    for caller_s in (300.0, 810.0, 2400.0):
+        with pytest.raises(_StopAfterPlan):
+            ST.run_wrap_wall(tmp_path / "in.stl", tmp_path / f"w{int(caller_s)}", hmax_mm=10.0, hmin_mm=1.0,
+                             timeout_s=caller_s)
+    assert seen == [ST.FIRST_PRICE_SHARE * ST.PLAN_S] * 3

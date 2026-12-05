@@ -223,8 +223,10 @@ def test_a_wall_far_coarser_than_its_first_pass_is_still_delivered_and_said(tmp_
     assert "much coarser than planned" in delivered_words({"remesh": rec, "reason": "not_closed"})
 
 
-def test_the_wrap_stage_hands_the_attempts_fit_to_the_remesh():
+def test_the_wrap_stage_hands_the_attempts_fit_to_the_remesh(monkeypatch):
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    # WALL-tmp34: the time fit is behind its switch (default off); switched on, exactly as before
+    monkeypatch.setattr(BM, "TIME_FIT", [True])
     assert BM._fit_triangles({}) is None
     assert BM._fit_triangles({"attempt_min": 60.0}) == WRP.fit_triangles(60.0)
     # the user asked for the detail: the wall is not held to the time
@@ -274,7 +276,7 @@ def test_a_wrap_priced_inside_its_time_is_still_probed_when_a_slow_file_would_no
     from meshpipeline.cad.alpha_wrap import wrap as WR
     probes: list = []
 
-    def probe(soup, out, alpha, offset, *, timeout, exe=None):
+    def probe(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         probes.append(alpha)
         return {"ok": True, "faces": int(1.4 * 1e6 / alpha ** 2), "seconds": 40.0}    # slow for its faces
     monkeypatch.setattr(WR, "run_alphawrap", probe)
@@ -288,7 +290,7 @@ def test_a_wrap_too_big_for_its_time_starts_coarser_from_a_probe(tmp_path, monke
     diag, area = 5369.0, 5.1e7            # an aircraft of open surfaces: 1.8 M alpha^2 of area
     probes: list = []
 
-    def probe(soup, out, alpha, offset, *, timeout, exe=None):
+    def probe(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         probes.append((alpha, offset))
         return {"ok": True, "faces": int(2.8 * area / alpha ** 2), "seconds": 1.0}    # quick: the faces decide
     monkeypatch.setattr(WR, "run_alphawrap", probe)
@@ -312,7 +314,7 @@ def test_a_probe_slow_for_its_faces_makes_the_wrap_coarser_on_a_ladder_of_sizes(
     from meshpipeline.cad.alpha_wrap import wrap as WR
     taken = [25.0]
 
-    def probe(soup, out, alpha, offset, *, timeout, exe=None):
+    def probe(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         return {"ok": True, "faces": 14_714, "seconds": taken[0]}
     monkeypatch.setattr(WR, "run_alphawrap", probe)
     # a thin open tube (451 mm, 1.5e5 mm^2): few faces, but 25 s for them at 8 x the size
@@ -334,7 +336,7 @@ def test_the_first_wrap_is_priced_from_counts_never_the_probes_seconds(tmp_path,
     a0 = WR.sizes(diag)[0]
     area = 7994 * (8 * a0) ** 2 / k
 
-    def probe(soup, out, alpha, offset, *, timeout, exe=None):
+    def probe(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         return {"ok": True, "faces": int(k * area / alpha ** 2), "seconds": taken[0]}
     monkeypatch.setattr(WR, "run_alphawrap", probe)
     got = []
@@ -362,7 +364,7 @@ def test_a_probe_that_goes_inside_the_body_starts_the_wrap_at_its_size(tmp_path,
     from meshpipeline.cad.alpha_wrap import mesh_ops as MO
     from meshpipeline.cad.alpha_wrap import wrap as WR
 
-    def probe(soup, out, alpha, offset, *, timeout, exe=None):
+    def probe(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         Path(out).write_text("skin")
         return {"ok": True, "faces": 14_714, "seconds": 25.0}
     monkeypatch.setattr(WR, "run_alphawrap", probe)
@@ -383,7 +385,7 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     clock = [1000.0]
     monkeypatch.setattr(WR.time, "monotonic", lambda: clock[0])
 
-    def fake(soup, out, alpha, offset, *, timeout, exe=None):
+    def fake(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         calls.append((alpha, offset, timeout))
         if len(calls) == 1:
             clock[0] += timeout                      # the first size used all it was given
@@ -412,7 +414,7 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     clock[0] = 0.0
     calls.clear()
 
-    def spend(soup, out, alpha, offset, *, timeout, exe=None):
+    def spend(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         calls.append((alpha, timeout))
         clock[0] += 1e6
         return {"ok": False, "why": f"the wrap did not finish within {WR.time_words(timeout)}", "by_clock": True}
@@ -430,7 +432,7 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     # there is the wall, said as made coarser for the time
     calls.clear()
     clock[0] = 0.0
-    monkeypatch.setattr(WR, "run_alphawrap", lambda soup, out, alpha, offset, *, timeout, exe=None:
+    monkeypatch.setattr(WR, "run_alphawrap", lambda soup, out, alpha, offset, *, timeout, exe=None, **_k:
                         calls.append((alpha, timeout)) or {"ok": True, "faces": 100, "seconds": 1.0})
     w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=10.0)
     assert calls == [(25.0, WR.LAST_WRAP_S)] and w.record["coarser_for_time"]
@@ -439,7 +441,7 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     calls.clear()
     clock[0] = 0.0
 
-    def spend_then_ok(soup, out, alpha, offset, *, timeout, exe=None):
+    def spend_then_ok(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         calls.append((alpha, timeout))
         if len(calls) == 1:
             clock[0] += 1e6
@@ -1131,22 +1133,26 @@ def test_a_laid_skin_that_still_crosses_itself_gives_way_to_the_wrapped_surface_
     assert "it is the wrapped surface itself" in delivered_words(out)
 
 
-def test_the_walls_memory_aim_is_planned_from_the_slot_not_what_others_use(monkeypatch):
-    # WALL-tmp21: a quiet machine and a loaded one aim the same wall: in a slot with a limit, the room planned by is
-    # the guard's share of the limit (less the stage's own allowance), whatever is in use at that moment
+@pytest.mark.parametrize("cells", [800_000, 2_000_000, 15_916_867, 60_000_000])
+def test_the_walls_memory_aim_is_a_number_of_the_plan_not_of_the_box(monkeypatch, cells):
+    # WALL-tmp33: the room the wall's aim plans by is the usable memory of the machine the product gives a plan of its
+    # cells (mesh_machine.route_cells' choice), whatever box it runs on and whatever is in use there
+    from meshpipeline.contracts import mesh_machine as MM
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
     from meshpipeline.sandbox import liveness as LV
-    host = 1024 ** 4
-    monkeypatch.setattr(BM.Path, "read_text", lambda self, *a, **k: f"MemTotal: {host // 1024} kB\n")
+    spec = {"estimated_cells": cells}
     rooms = set()
-    for used in (0.2e9, 0.9e9, 3.5e9):
-        monkeypatch.setattr(LV, "memory_in_use", lambda used=used: (int(used), 14 * 1024 ** 3))
-        rooms.add(BM._memory_plan_room())
-    assert rooms == {LV.MEMORY_GUARD_SHARE * 14 * 1024 ** 3 - BM.PLAN_SELF_BYTES}
-    # ...and with no slot limit, the measured room in whole steps
-    monkeypatch.setattr(LV, "memory_in_use", lambda: (int(10.3e9), host))
-    r = BM._memory_plan_room()
-    assert r is not None and r % BM.PLAN_SELF_BYTES == 0
+    for used, limit in ((0.2e9, 14 * 1024 ** 3), (3.5e9, 14 * 1024 ** 3), (10.3e9, 62 * 1024 ** 3), (1e9, 1024 ** 4)):
+        monkeypatch.setattr(LV, "memory_in_use", lambda used=used, limit=limit: (int(used), limit))
+        rooms.add(BM._memory_plan_room(spec))
+    assert len(rooms) == 1
+    d = MM.for_time(MM.for_cells(cells), planned_s=None, wall_s=0.0, cells=cells)
+    small = cells <= MM.normal_cells() and cells < MM.SPEED_CELLS
+    m = None if small or d.get("where") != "gce" else MM._by_name(d["machine"])
+    assert rooms == {MM.usable_gib(m) * 1024 ** 3 - BM.PLAN_SELF_BYTES}
+    if cells == 15_916_867:
+        # b001_002's plan: the speed machine (128 GiB, 115 usable)
+        assert m is not None and m.name == MM.SPEED_MACHINE_NAME
 
 
 def test_the_first_wrap_reads_its_faces_from_two_probes_and_prices_by_the_larger(tmp_path, monkeypatch):
@@ -1155,7 +1161,7 @@ def test_the_first_wrap_reads_its_faces_from_two_probes_and_prices_by_the_larger
     from meshpipeline.cad.alpha_wrap import wrap as WR
     calls: list = []
 
-    def fake(soup, out, alpha, offset, *, timeout, exe=None):
+    def fake(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         calls.append(alpha)
         return {"ok": True, "faces": int(1e6 * alpha ** -2.5), "seconds": 1.0}
     monkeypatch.setattr(WR, "run_alphawrap", fake)
@@ -1368,7 +1374,7 @@ def test_a_wrap_size_the_watch_finds_stuck_takes_the_next_planned_coarser_size_a
     calls: list = []
     said = "The wrap at 1 mm made no progress for 94 minutes, so the next coarser wrap size was used."
 
-    def fake(soup, out, alpha, offset, *, timeout, exe=None):
+    def fake(soup, out, alpha, offset, *, timeout, exe=None, **_k):
         calls.append(alpha)
         if len(calls) == 1:
             return {"ok": False, "stuck": True, "by_clock": False, "why": said, "watch": {"words": said}}

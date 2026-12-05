@@ -34,6 +34,31 @@ def _mm(x) -> str:
     return "under 0.01 mm"
 
 
+def _cells(n) -> str:
+    v = max(0.0, float(n or 0.0))
+    if v >= 10e6:
+        return f"{v / 1e6:.0f} million"
+    if v >= 1e6:
+        return f"{v / 1e6:.1f} million"
+    return f"{int(round(v, -3)):,}"
+
+
+def count_cap_words(cc: Mapping) -> str:
+    """WALL-tmp34: the wall held to the counts (cells built without asking, the machine's memory), in plain words: the
+    triangles it has and the cells a mesh that fully follows the part's edges would need. '' when no cap bound."""
+    if not isinstance(cc, Mapping) or not cc.get("bound"):
+        return ""
+    n = int(cc.get("triangles") or 0)
+    need = cc.get("asked_cells")
+    if need is None:
+        need = float(cc.get("asked") or 0) * float(cc.get("cells_per_triangle") or 0) + float(cc.get("cubes") or 0)
+    more = ""
+    if cc.get("ceiling") and float(need) > float(cc["ceiling"]):
+        more = f", more than the {_cells(cc['ceiling'])} built without asking"
+    return (f"The wall follows the edges with {n:,} triangles; fully following them would need about "
+            f"{_cells(need)} cells{more}: ask for it if wanted.")
+
+
 def why_wrapped(reason: str) -> str:
     return {
         "not_closed": "it is not one closed solid (it has loose faces or open edges)",
@@ -57,8 +82,12 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
     d = rec.get("distances") or {}
     n = int(rec.get("wall_pieces") or 1)
     skins = "one closed skin" if n <= 1 else f"{n} closed skins, one over each separate part of it,"
-    parts = [f"Your file could not be meshed as drawn because {why_wrapped(str(rec.get('reason') or ''))}, so the mesh "
-             f"was built on a wrapped surface: {skins} laid over it."]
+    if rec.get("reason_words"):
+        # WALL-tmp30: the faces that sent the part to the wrap, named (count, size, where)
+        parts = [f"{str(rec['reason_words']).rstrip('.')}: the mesh was built on {skins} laid over it."]
+    else:
+        parts = [f"Your file could not be meshed as drawn because {why_wrapped(str(rec.get('reason') or ''))}, so the "
+                 f"mesh was built on a wrapped surface: {skins} laid over it."]
     if d.get("wall_to_file_p95_mm") is not None:
         parts.append(f"The mesh's wall sits within {_mm(d.get('wall_to_file_p95_mm'))} of your file over 95% of it, "
                      f"{_mm(d.get('wall_to_file_max_mm'))} at the worst point.")
@@ -73,7 +102,11 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
         parts.append(bw)
     seal = rec.get("sealed_gap_mm")
     sh = rec.get("sheets")
-    if isinstance(sh, Mapping) and sh.get("thickness_mm"):
+    if isinstance(sh, Mapping) and sh.get("words"):
+        # WALL-tmp32: the sheets' thickness, once, with the number
+        parts.append(str(sh["words"]))
+        seal = None
+    elif isinstance(sh, Mapping) and sh.get("thickness_mm"):
         # WALL-tmp20: open sheets wrapped on both sides, nothing sealed
         parts.append(f"Your file is open surfaces with no thickness, so the wall wraps each one on both sides (about "
                      f"{_mm(sh.get('thickness_mm'))} thick): the flow sees both faces of every panel and stiffener, "
@@ -159,6 +192,10 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
                      f"{_mm(lim.get('wall_cell_p50_mm'))} ({int(lim['triangles']):,} wall triangles instead of "
                      f"{int(lim.get('first_triangles') or 0):,}).{much} Ask for a finer mesh, or type a wall size, "
                      "to get more.")
+    cc = rm.get("count_cap") if isinstance(rm, Mapping) else None
+    if isinstance(cc, Mapping) and cc.get("bound"):
+        # WALL-tmp34: the wall held to the counts, with the cells the full detail would need
+        parts.append(str(cc.get("words") or count_cap_words(cc)))
     first = rec.get("first_size")
     wr = rec.get("wrap")
     if isinstance(wr, Mapping) and wr.get("coarser_for_time"):

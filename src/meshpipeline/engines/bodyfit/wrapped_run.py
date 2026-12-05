@@ -62,6 +62,15 @@ WRAP_STAGE_MIN_M = 24.0
 #: THE JOB'S STATED TIME, as the plan reads it: the time left when the attempt starts, to the nearest JOB_STEP_MIN
 #: (the minutes spent before it - intake, staging - move with the machine; the job's stated time does not)
 JOB_STEP_MIN = 30.0
+#: WALL-tmp31, THE WALL IS PLANNED BY ONE FIXED NUMBER, NEVER BY THE CLOCK OR THE JOB'S MINUTES (the owner: the same
+#: input gives the same mesh every run; no size may hang on a measured second). Under the progress watch everything the
+#: wrap stage sizes by - the first wrap's faces allowed (a count from the soup's triangles), the finer gap wrap's plan,
+#: the wall's aim (fit) and the check after the re-mesher's first pass - comes from this fixed plan: the standard
+#: 30-minute job's numbers, so the walls delivered today keep their sizes. Before, the plan read "the time left at the
+#: attempt's start" rounded to JOB_STEP_MIN: a surface step a few seconds slower near a step boundary flipped it, and
+#: a shorter job planned a coarser wall (fill helper, 5 Dec: the vehicle's first wrap 2.0767 vs 2.0754 mm, two walls)
+RULE_WALL_PLAN = "WALL-tmp31"
+WALL_PLAN_JOB_S = 1800.0
 #: the hex core build per M. Measured with the pinch repair that gives way locally (fix/cfd-hexcore-fill 326a875e9,
 #: testlab-1, 3 wrapped jobs at once on 4 cores each): aircraft 0.56 M 2.64 min (4.7 min/M), glider 0.65 M 2.42 (3.7),
 #: prop12 0.86 M 2.24 (2.6; its cut pinched and was mended in 2 rounds) - priced at about the slowest x 1.6. (Site job
@@ -148,6 +157,12 @@ def job_minutes(budget_s: float) -> float:
     """LAD-cfd-30: the job's stated minutes - the time left at the attempt's start to the nearest JOB_STEP_MIN, at least
     one step."""
     return max(JOB_STEP_MIN, JOB_STEP_MIN * round(max(0.0, float(budget_s)) / 60.0 / JOB_STEP_MIN))
+
+
+def wall_plan_seconds(budget_s: float) -> float:
+    """The seconds the wrap stage plans by for a job planned at `budget_s` (WALL-tmp31: under the watch always
+    WALL_PLAN_JOB_S, so 810 s): its WRAP_TIME_SHARE of the job's stated minutes, at most WRAP_MAX_SECONDS."""
+    return round(min(WRAP_MAX_SECONDS, WRAP_TIME_SHARE * 60.0 * job_minutes(budget_s)), 1)
 
 
 def wrap_stage_minutes(wall_triangles: int) -> float:
@@ -253,6 +268,75 @@ def layers_for_by_plan(wall_triangles: int, layers: int, planned_min: float, rea
         n = max(1, n // 2)
     return {**fit, "layers_used": n if real["go"] else 0, "go": bool(real["go"]),
             "minutes_left": real["minutes_left"], "by_clock": True}
+
+
+#: WALL-tmp35, THE WRAPPED ATTEMPT'S LAYERS AND ROUNDS COME FROM COUNTS (the owner, 5 Dec: no planned minutes refuse,
+#: thin or end a step). Under the progress watch the layer count is the plan's and the user's: it is never lowered for
+#: predicted or measured minutes, and the bare rounds are the plan's fixed BARE_ROUNDS. Only two things lower it, each
+#: told with its numbers: the cells (the ceiling built without asking, or the one the user typed) and route P's memory
+#: on the plan's machine (WALL-tmp33: a number of the plan, never the box). A count the user typed wins over the cell
+#: arithmetic: when it would make more cells than the ceiling the attempt stops and says so (the user must be asked) -
+#: never a silent coarsening. The predicted minutes stay in the record, for information only. With the WALL-tmp34 count
+#: rule the walls are about 3x bigger and the old minutes plan (LAD-cfd-30's step-aside "its layers and fill would take
+#: about N minutes") cut or refused them. TIME_LAYERS: the old minutes plan's switch, default OFF.
+RULE_LAYERS_COUNT = "WALL-tmp35"
+TIME_LAYERS = [False]
+
+
+def counts_only() -> bool:
+    """WALL-tmp35: whether the wrapped attempt is planned by counts alone (the progress watch, the old switch off)."""
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    return bool(WR.WATCHED[0]) and not TIME_LAYERS[0]
+
+
+def layers_by_counts(wall_triangles: int, layers: int, *, ceiling: int, typed: bool = False,
+                     room: float | None = None, plan_cells: float = 0.0, cubes: bool = True) -> dict:
+    """WALL-tmp35: the layers built on a wrapped wall of `wall_triangles` when `layers` were planned or asked.
+    Cells: each layer is one prism a wall triangle, the band round them P_BAND_PER_TRIANGLE (bodyfit_mesh, the same
+    measure as the wall's count cap). Memory: route P's need (bodyfit_mesh.p_memory_estimate, the cube fill's band in
+    place of the plan's cells when `cubes`) against `room`, the plan machine's bytes (None: not bound). Returns
+    {layers_asked, layers_used, cells, ceiling, by, stop, words}: `stop` when even the asked (typed) or one layer would
+    pass the ceiling - the user must be asked. Counts only: the same input gives the same layers anywhere."""
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    t = max(0, int(wall_triangles))
+    asked = max(0, int(layers))
+    band = BM.P_BAND_PER_TRIANGLE
+
+    def cells(n: int) -> int:
+        return int(t * (n + band))
+
+    def mem_fits(n: int) -> bool:
+        if room is None:
+            return True
+        fill = band * t if cubes else float(plan_cells)
+        need, _c = BM.p_memory_estimate(t, n, fill)
+        return need <= float(room)
+    out = {"rule": RULE_LAYERS_COUNT, "layers_asked": asked, "layers_used": asked, "wall_triangles": t,
+           "ceiling": int(ceiling), "typed": bool(typed), "by": "", "stop": False, "words": ""}
+    if asked <= 0 or t <= 0:
+        return {**out, "cells": cells(asked)}
+    n = asked
+    if not typed:
+        while n > 1 and cells(n) > int(ceiling):
+            n -= 1
+    if cells(n) > int(ceiling):
+        said = (f"{asked} layer{'s' if asked != 1 else ''} {'you asked for' if typed else 'planned'} on this wall of "
+                f"{t:,} triangles make about {cells(n):,} cells, more than the {int(ceiling):,}-cell limit for this mesh; "
+                "say if it should be built anyway, or ask for fewer layers or a coarser wall")
+        return {**out, "layers_used": 0, "cells": cells(n), "by": "cells", "stop": True, "words": said}
+    by = "cells" if n < asked else ""
+    m = n
+    while m > 1 and not mem_fits(m):
+        m -= 1
+    if m < n:
+        n, by = m, "memory"
+    out.update(layers_used=n, cells=cells(n), by=by)
+    if n < asked:
+        why = (f"{cells(asked):,} cells would pass the {int(ceiling):,}-cell limit for this mesh" if by == "cells" else
+               "the memory of the machine planned for this mesh holds no more")
+        out["words"] = (f"{asked} layers asked, {n} built because on this wall of {t:,} triangles {why} "
+                        f"({cells(n):,} cells with {n})")
+    return out
 
 
 def plan_rounds(wall_triangles: int, minutes_left: float) -> int | None:
@@ -411,6 +495,30 @@ STAGE_KILL_GRACE_S = 120.0
 #: WALL-tmp13: the least the retry plans by (minutes; a plan floor, never a refusal - WATCH-1)
 RETRY_PLAN_MIN_MINUTES = 8.0
 RETRY_ALPHA_FACTOR = 2.0
+#: WALL-tmp38, A WRAP STOPPED BY MEMORY KEEPS ITS PLAN (the owner: the same input gives the same wall on any machine;
+#: as the fill's LAD-cfd-tmp72): the wall is planned on the memory of the machine the product gives this plan
+#: (WALL-tmp33), so a wrap the memory guard stops ran on a box smaller than that - the run ends there as out of memory,
+#: the plan kept, and the product runs the SAME plan one machine up. Never one wrap size coarser because this box was
+#: small. Only on the largest product machine (none bigger left) is the wall made one size coarser - a fixed step, by
+#: count (RETRY_ALPHA_FACTOR) - and the user told with the numbers. MEMORY_COARSER = [True] restores the old way (the
+#: WALL-tmp9 retry on any box).
+RULE_OOM = "WALL-tmp38"
+MEMORY_COARSER = [False]
+
+
+def _bigger_machine(ws: Path) -> bool:
+    """WALL-tmp38: whether the product has a bigger machine for this workspace's plan (mesh_machine.step_up from the
+    machine it is on - the standard machine when none is written). A decision that cannot be read: a bigger one is
+    assumed (the plan is kept, never coarsened on a guess)."""
+    from meshpipeline.contracts import mesh_machine as MM
+    try:
+        return MM.step_up(MM.read(ws)) is not None
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _gib(x: object) -> str:
+    return f"{float(x or 0.0):.1f}"
 
 
 def stage_kill_seconds(stop_s: float, run_left_s: float) -> float:
@@ -444,6 +552,20 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     w = dict(record.get("wrap") or {})
     info = dict(spec.get("wrap") or {})
     alpha = float(w.get("alpha_mm") or 0.0)
+    oom = w.get("out_of_memory") if isinstance(w.get("out_of_memory"), dict) else None
+    if oom is not None and not MEMORY_COARSER[0]:
+        if _bigger_machine(ws):
+            # WALL-tmp38: a box smaller than the plan's machine - the run ends as out of memory, the plan kept
+            oom.update(rule=RULE_OOM, plan_kept=True, largest_machine=False)
+            said = (f"This machine ran out of memory building the wall ({_gib(oom.get('used_gib'))} GB in use). "
+                    "The plan is kept: the same mesh is built on a bigger machine.")
+            record["wrap"].update(out_of_memory=oom, words=said)
+            log_lines.append(f"[bodyfit] wrap out of memory ({_gib(oom.get('used_gib'))} GB): the plan is kept for a "
+                             "bigger machine")
+            return None
+        # ...the largest product machine cannot hold it: one wrap size coarser, by count (below), told
+        oom.update(rule=RULE_OOM, plan_kept=False, largest_machine=True)
+        record["wrap"]["out_of_memory"] = oom
     if info.get("alpha_min_mm") or alpha <= 0:
         return None
     tris = int(w.get("wall_triangles") or 0)
@@ -461,9 +583,11 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     spec["wrap"] = {**info, "alpha_min_mm": RETRY_ALPHA_FACTOR * alpha}
     if layers0 is not None:
         spec["layers"] = layers0
-    got = once(60.0 * room)
+    got = once(60.0 * room if room > 0 else None)
     record["wrap"]["retry_coarser"] = {"rule": RULE_RETRY, "tried": True, "first": first,
                                        "alpha_mm": RETRY_ALPHA_FACTOR * alpha, "delivered": got is not None}
+    if oom is not None and not MEMORY_COARSER[0]:
+        record["wrap"]["retry_coarser"].update(rule=RULE_OOM, for_memory=oom)
     return got
 
 
@@ -484,13 +608,20 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
     # WALL-tmp21: the wrap stage PLANS by a number - its share of the job's stated minutes (rounded to JOB_STEP_MIN), never
     # the time left, so the same job gives the same plan on any load (joined tree 2, 5 Dec: 673.65 s and 677.7 s read
     # off the clock, two first wrap sizes, two walls); what this run really has is its safety stop only
-    info["seconds"] = round(min(WRAP_MAX_SECONDS, WRAP_TIME_SHARE * 60.0 * job_minutes(budget)), 1)
+    # WALL-tmp31: under the progress watch the wall's plan is the fixed one (WALL_PLAN_JOB_S), never this job's minutes
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    plan_b = WALL_PLAN_JOB_S if WR.WATCHED[0] else budget
+    info["seconds"] = wall_plan_seconds(plan_b)
     info["stop_seconds"] = round(max(60.0, min(info["seconds"], attempt_end - time.monotonic())), 1)
-    # for the check after mmgs's first pass, inside the wrap stage (early_check)
-    info["attempt_min"], info["cap_min"] = round(att_min, 3), cap_min
+    # for the check after mmgs's first pass and the wall's aim, inside the wrap stage (early_check, fit_triangles)
+    wall_att, wall_cap = attempt_minutes(plan_b, info)
+    info["attempt_min"], info["cap_min"] = round(wall_att, 3), wall_cap
+    if WR.WATCHED[0]:
+        info["plan_rule"], info["plan_job_s"] = RULE_WALL_PLAN, WALL_PLAN_JOB_S
     spec["wrap"] = info
     P.write_spec(ws, spec)
     import subprocess
+    oom_rec: dict | None = None
     try:
         rc, rec = stage(ws, "wrap", timeout=stage_kill_seconds(info["stop_seconds"], deadline - time.monotonic()),
                         threads=threads)
@@ -502,6 +633,9 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
         stalled = bool(getattr(exc, "stalled", False))
         if memory:
             why_s = "the wrap stage ran out of memory"
+            # WALL-tmp38: the numbers, for the plan-kept end or the largest machine's coarser wall (run)
+            oom_rec = {"used_gib": round(float(getattr(exc, "used_gib", 0.0) or 0.0), 2),
+                       "limit_gib": round(float(getattr(exc, "limit_gib", 0.0) or 0.0), 2)}
         elif getattr(exc, "record", None) is not None:
             # INT-tmp48 / WATCH-1: its progress watch stopped it (stalled or crawling) - the watch's own plain sentence
             why_s = stop_words(exc, then="so the wrap stage was stopped")
@@ -514,6 +648,8 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
         rc, rec = -1, {"why": why_s, "by_clock": not memory and not stalled}
     w = dict(rec.get("wrap") or {})
     record["wrap"] = {**w, "rule": RULE, "stage_seconds": rec.get("seconds")}
+    if oom_rec is not None:
+        record["wrap"]["out_of_memory"] = oom_rec
     if rc != 0:
         why = w.get("refused") or rec.get("why") or f"the wrap stage stopped (exit {rc})"
         record["wrap"]["refused"] = why
@@ -746,7 +882,14 @@ def delivered(record: dict) -> dict:
         words += (f" As you asked, the wrapped hex core mesh was not held to the usual "
                   f"{ATTEMPT_MAX_DEFAULT_S / 60:.0f} minutes: it was planned at about {total} minutes.")
     rc_ = w.get("retry_coarser") if isinstance(w.get("retry_coarser"), dict) else None
-    if rc_ and rc_.get("delivered"):
+    if rc_ and rc_.get("delivered") and isinstance(rc_.get("for_memory"), dict):
+        # WALL-tmp38: the largest machine could not hold the planned wall; one wrap size coarser, told with numbers
+        from meshpipeline.cad.alpha_wrap.words import _mm
+        fm = rc_["for_memory"]
+        words += (f" Even the largest machine ran out of memory building the planned wall "
+                  f"({_gib(fm.get('used_gib'))} GB in use), so the wrap was made one size coarser (gaps up to about "
+                  f"{_mm(2.0 * float(rc_.get('alpha_mm') or 0.0))} closed) and meshed.")
+    elif rc_ and rc_.get("delivered"):
         # WALL-tmp9: the first wrapped wall could not be meshed; this one is a wrap size coarser
         from meshpipeline.cad.alpha_wrap.words import _mm
         words += (" The first wrapped wall could not be meshed, so the wrap was made one size coarser (gaps up to "
@@ -764,6 +907,10 @@ def delivered(record: dict) -> dict:
             # WALL-tmp21: the safety stop took the next planned step down - said
             words += (f" This run was slower than planned, so it built {int(osh['layers_used'])} layers instead of "
                       f"the {int(osh['layers_planned'])} its plan fitted.")
+    lbc = w.get("layers_by_counts") if isinstance(w.get("layers_by_counts"), dict) else None
+    if lbc and lbc.get("words") and not lbc.get("stop"):
+        # WALL-tmp35: fewer layers than asked, only for the cells or the planned machine's memory - told with numbers
+        words += f" {str(lbc['words'])[:1].upper()}{str(lbc['words'])[1:]}."
     over = w.get("over_ceiling") if isinstance(w.get("over_ceiling"), dict) else None
     if over and over.get("kept_cells"):
         words += (f" A later round's mesh came out at {int(over['cells']):,} cells, past the {int(over['ceiling']):,} "

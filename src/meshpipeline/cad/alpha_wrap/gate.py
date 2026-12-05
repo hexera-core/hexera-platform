@@ -536,11 +536,17 @@ def checks(V: np.ndarray, F: np.ndarray, *, several: bool = False) -> dict:
     nested = nested_pieces(V, F, lab) if several and len(vol) > 1 else 0
     inward = int((vol <= 0).sum())
     count_ok = len(vol) == 1 or (several and len(vol) > 1 and nested == 0)
+    # WALL-tmp37: a triangle folded flat onto its neighbour, or a needle - the filler stops on them as on a crossing,
+    # and neither crossing test sees them (vehicle, 5 Dec: 7 places, the fill failed 3 of 3)
+    from meshpipeline.cad.alpha_wrap import folds as FO
+    fo = FO.census(V, F) if len(F) else {"flat_folds": 0, "needles": 0, "fold_spots": []}
     return {"triangles": int(len(F)), "open_edges": op, "shared_edges": sh, "pieces": int(len(vol)),
             "inward_pieces": inward, "nested_pieces": nested,
             "volume_mm3": float(vol.sum()), "crossing_triangles": int(len(c)), "q_min": round(float(q.min()), 6),
-            "slivers": int((q < QBAD).sum()),
-            "passes": op == 0 and sh == 0 and count_ok and inward == 0 and float(vol.sum()) > 0 and len(c) == 0}
+            "slivers": int((q < QBAD).sum()), "flat_folds": int(fo["flat_folds"]), "needles": int(fo["needles"]),
+            **({"fold_spots": fo["fold_spots"]} if fo["fold_spots"] else {}),
+            "passes": op == 0 and sh == 0 and count_ok and inward == 0 and float(vol.sum()) > 0 and len(c) == 0
+            and not fo["flat_folds"] and not fo["needles"]}
 
 
 def crossing_spots(V: np.ndarray, F: np.ndarray, most: int = 20_000) -> list[list[float]]:
@@ -617,6 +623,15 @@ def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None 
         rec["moves"] = dict(W.moves)
         rec["max_surface_move_mm"] = round(W.maxmove, 6)
     rec["timed_out"] = time.monotonic() >= deadline
+    # WALL-tmp37: the last pass - every flat fold and needle left is mended where it is (the points the gate keeps are
+    # never taken out); what cannot be is named by place in the checks below
+    from meshpipeline.cad.alpha_wrap import folds as FO
+    keep_n = (np.flatnonzero(np.isin(used, np.asarray(keep, np.int64).ravel())) if keep is not None and W is not None
+              else None)
+    if len(Fn) and FO.bad_triangles(Vn, Fn)[0].size:
+        Vn, Fn, frec = FO.mend(Vn, Fn, keep=keep_n)
+        frec.pop("kept_points", None)
+        rec["folds"] = frec
     if loop is not None:
         loop.done()
         if loop.verdict is not None:

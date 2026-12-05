@@ -117,7 +117,7 @@ def test_the_stage_wraps_a_file_that_is_not_clean_and_says_so(tmp_path, monkeypa
     V, F = _box([0, 0, 0], 40)
     wrapped: list = []
 
-    def fake_wrap(soup, workdir, diag, *, timeout, exe=None, first_max_s=0.0):
+    def fake_wrap(soup, workdir, diag, *, timeout, exe=None, first_max_s=0.0, **_k):
         alpha, offset = WR.sizes(diag)
         wrapped.append(alpha)
         Vw, Fw = _box([-offset] * 3, 40 + 2 * offset)
@@ -139,7 +139,7 @@ def test_a_clean_file_whose_own_remesh_fails_is_wrapped_and_says_why(tmp_path, m
     from meshpipeline.engines.bodyfit import wrapped_run as WRP
     V, F = _box([0, 0, 0], 40)
 
-    def fake_wrap(soup, workdir, diag, *, timeout, exe=None, first_max_s=0.0):
+    def fake_wrap(soup, workdir, diag, *, timeout, exe=None, first_max_s=0.0, **_k):
         alpha, offset = WR.sizes(diag)
         Vw, Fw = _box([-offset] * 3, 40 + 2 * offset)
         return WR.Wrapped(Vw, Fw, alpha, offset, {"rule": WR.RULE})
