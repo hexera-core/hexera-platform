@@ -185,6 +185,21 @@ def test_a_noted_face_is_searched_for_over_the_map_only_in_the_unit_in_force(mon
     assert face_pick._still_there(object(), "Face_3", {}, 2.0, frozenset()) is None
 
 
+def test_a_noted_face_is_found_again_after_any_change_of_unit_the_part_can_take(monkeypatch):
+    # metres to centimetres (100) and metres to inches (39.37) were missing from a hand-listed set: the face was lost
+    # and a ticked run refused. Every pair of the units a part can be read in is tried now
+    from meshpipeline.cad import face_map as FM
+    from meshpipeline.contracts.geometry_units import SCALE_TO_METRES
+    monkeypatch.setattr(FM, "find_face", lambda fm, fid, sig, *, scale=1.0, taken=frozenset(): None)
+    for a in SCALE_TO_METRES.values():
+        for b in SCALE_TO_METRES.values():
+            if a == b:
+                continue
+            monkeypatch.setattr(FM, "same_face",
+                                lambda fm, fid, sig, *, scale=1.0, want=a / b: scale == pytest.approx(want))
+            assert face_pick._still_there(object(), "Face_3", {}, 1.0, frozenset()) == "Face_3", (a, b)
+
+
 def test_noted_faces_with_no_map_are_all_lost(store, monkeypatch):
     monkeypatch.setattr(face_pick, "current", lambda sid: (None, 1.0))
     notes = [{"text": "fine", "faces": [{"id": "Face_1", "sig": {}}, {"id": "Face_2", "sig": {}}]}]

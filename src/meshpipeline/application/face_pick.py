@@ -296,9 +296,18 @@ def diag_on(fm, scale: float) -> float:
     return float(np.linalg.norm(fm.xyz.max(axis=0) - fm.xyz.min(axis=0))) * float(scale)
 
 
-#: the ratios between the units a part can be read in (mm, cm, m, in, ft): a note's face was signed in the unit in force
-#: when it was sent, and may be matched under another one now
-_UNIT_RATIOS = (1.0, 25.4, 1 / 25.4, 10.0, 0.1, 1000.0, 1e-3, 2.54, 1 / 2.54, 304.8, 1 / 304.8, 12.0, 1 / 12.0)
+def _unit_ratios() -> tuple[float, ...]:
+    """Every ratio between two units a part can be read in (contracts/geometry_units.SCALE_TO_METRES), 1.0 first: a
+    note's face was signed in the unit in force when it was sent, and may be matched under another one now. Built from
+    the units themselves, so no pair is missed (a hand-listed set once left out m/cm and m/in)."""
+    from meshpipeline.contracts.geometry_units import SCALE_TO_METRES
+    scales = list(SCALE_TO_METRES.values())
+    others = sorted({a / b for a in scales for b in scales if a != b})
+    return (1.0, *others)
+
+
+#: the ratios between the units a part can be read in, the one in force first (_unit_ratios)
+_UNIT_RATIOS = _unit_ratios()
 
 
 def _still_there(fm, fid: str, sig, scale: float, taken: frozenset) -> str | None:

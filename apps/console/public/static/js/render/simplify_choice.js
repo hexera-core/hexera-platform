@@ -148,17 +148,29 @@ export function bindSimplifyChoice(root, { sessionId = "" } = {}) {
   });
   // "MESH MY FILE AS UPLOADED" (render/repair_choice.js) changes nothing in the file, and "REPAIR CAD ONLY" meshes
   // nothing, so neither is simplified: chosen, the box is unticked (its marks dropped) and disabled, with the line
-  // saying why; chosen away from, it is back
+  // saying why; chosen away from, it is back - TICKED AGAIN WITH ITS MARKS when it was ticked: a moment on the other
+  // choice must not quietly lose the tick and every face marked (sent, the form says only what it shows)
   const asIs = root.querySelector(".rc-asis-box"), note = set.querySelector(".sc-asis");
   const repairOnly = () => {
     const r = root.querySelector('.rc-choice input[type="radio"][value="standalone"]');
     return !!(r && r.checked && !r.disabled);
   };
+  let heldBack = null;   // {role: [{id, label, map}]} of a ticked box held by the other choice
   const follow = () => {
     const why = asIs && asIs.checked ? SIMPLIFY_WORDS.asUploaded : repairOnly() ? SIMPLIFY_WORDS.repairOnly : "";
-    if (box && why && box.checked) { box.checked = false; box.dispatchEvent(new Event("change", { bubbles: true })); }
+    if (box && why && box.checked) {
+      heldBack = Object.fromEntries(Object.entries(ROLE_BOX).map(([role, name]) =>
+        [role, chips.items(name).map((i) => ({ ...i.value }))]));
+      box.checked = false; box.dispatchEvent(new Event("change", { bubbles: true }));
+    }
     if (box) box.disabled = !!why;
     if (note) { note.hidden = !why; note.textContent = why; }
+    if (box && !why && heldBack) {
+      const back = heldBack;
+      heldBack = null;
+      box.checked = true; box.dispatchEvent(new Event("change", { bubbles: true }));
+      for (const [role, name] of Object.entries(ROLE_BOX)) for (const f of back[role] || []) restoreMark(name, f, sessionId);
+    }
   };
   // the as-uploaded box's own listener runs before repair_choice's (on the document) gives the radios back: read again
   // once this change has been handled, so a "Repair CAD only" still chosen holds the box when it is unticked

@@ -103,6 +103,29 @@ def test_the_held_and_loaded_faces_are_marked_on_the_part_and_confirmed(live):
     assert_clean(live, "marking supports and loads for simplification")
 
 
+def test_a_moment_on_mesh_as_uploaded_never_loses_the_tick_or_the_marks(live):
+    # chosen and chosen away from: the box comes back ticked with every face marked, never quietly empty
+    sid = "simpmarksasis"
+    _open(live, sid)
+    _tick(live, sid, True)
+    _press(live, sid, "held")
+    _click(live, sid)
+    live.wait_for("window.__chips.items('simp-held').length === 1", timeout=10, what="the held face to be marked")
+    asis = f"document.querySelector('#gstage-{sid} .rc-asis-box')"
+    box = f"document.querySelector('#gstage-{sid} input[name=\"fea-simplify\"]')"
+    live.evaluate(f"{asis}.click()")
+    assert live.evaluate(f"{box}.checked") is False and _marks(live, sid)["held"] == []
+    live.evaluate(f"{asis}.click()")
+    live.wait_for("window.__chips.items('simp-held').length === 1", timeout=10, what="the mark to come back")
+    assert live.evaluate(f"{box}.checked") is True and live.evaluate(f"{box}.disabled") is False
+    m = _marks(live, sid)
+    assert m["shown"] is True and m["held"] == ["Face_12"]
+    body = _confirm(live, sid)
+    assert body["simplify"] is True and body["simplify_held"] == [
+        {"id": "Face_12", "label": "Face 12 · round Ø15 mm", "map": "m1"}]
+    assert_clean(live, "a moment on mesh as uploaded")
+
+
 def test_unticking_drops_the_marks_and_sends_none(live):
     sid = "simpmarksoff"
     _open(live, sid)

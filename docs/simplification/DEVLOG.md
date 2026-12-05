@@ -3074,3 +3074,19 @@ No rescreen: nothing removed or kept changes (a refusal's name, a card's words, 
 Kept, with reasons:
 - The deploy guard: the owner's item.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a ninetieth review: one lost face across units fixed, one lost tick fixed, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (raised as important) a face picked in a note was searched for under the other units from a hand-listed set of ratios that left out m/cm (100) and m/in (39.37): after such a change of unit the face counted as lost, and a ticked run was refused ("could not be placed") with the face exactly there | the ratios are every a/b over the units a part can be read in (contracts/geometry_units.SCALE_TO_METRES), so no pair is missed. Test: every pair of units finds the same face again (fails on the old set). The simplifier's own unit snap (_UNIT_SCALES: metres per unit) already lists every unit |
+| 2 | (nit) a moment on "Mesh my file as uploaded" or "Repair CAD only" unticked the box and dropped every mark; chosen away from, the box came back empty | the tick and the marks are held back while the other choice stands and put back with it (each mark with its own map, lit again as a restored one). UI test: tick, mark, as uploaded, back - ticked, the face marked, and sent (fails on the old code) |
+
+Kept, with reasons:
+- The staging proof's rung floor passed inline: answered in the eighty-second and eighty-third (no CRS limit
+  changed; the simplification passes its own share).
+- The branch's size (the split, above).
+
+The ninetieth's first suite had one failure, the known gmsh load flake (`test_the_same_plan_gives_the_same_mesh`, the
+forty-fourth): it passed three times alone and its file (56) once; the suite run again was green (11,450) before the
+commit.
