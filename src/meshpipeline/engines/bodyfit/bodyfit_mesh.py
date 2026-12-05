@@ -1404,6 +1404,13 @@ STEPPED_ON = True
 #: LAD-cfd-tmp36: a wrapped wall keeps the asked count at every spot, its heights scaled to fit there
 #: (prism_layers.RULE_KEEP_COUNT) - before STEPPED_ON's whole layers at the asked heights; off: tmp25 as it was
 KEEP_COUNT_ON = True
+#: LAD-cfd-tmp40: ...and the stack's height set by the flow and held by the ROOM round it (the gap to a facing wall, an
+#: inside corner, the neighbours' heights), not by the width of the wall cell it stands on (prism_layers.RULE_ROOM_CAP);
+#: the width rule stays only where a built face breaks the limit. Off: tmp36's width cap everywhere
+ROOM_CAP_ON = True
+#: LAD-cfd-30 + tmp41: each column's built top (mm, one per wall node of _read_wall), beside the wall, for the bare
+#: rounds to tell a bad place in the layers from one in the band above them
+STACK_TOPS_FILE = "bodyfit_stack_tops.npy"
 
 
 def layer_mode(spec: dict) -> tuple[bool, bool]:
@@ -1412,6 +1419,11 @@ def layer_mode(spec: dict) -> tuple[bool, bool]:
     wrapped = bool(spec.get("wrapped"))
     keep = wrapped and KEEP_COUNT_ON
     return (wrapped and STEPPED_ON and not keep), keep
+
+
+def room_capped(spec: dict) -> bool:
+    """LAD-cfd-tmp40: whether this spec's wall stack is held by its room alone (a count-kept wrapped wall, ROOM_CAP_ON)."""
+    return bool(layer_mode(spec)[1] and ROOM_CAP_ON)
 
 
 def planned_tops(V: np.ndarray, T: np.ndarray, spec: dict) -> np.ndarray | None:
@@ -1429,6 +1441,9 @@ def planned_tops(V: np.ndarray, T: np.ndarray, spec: dict) -> np.ndarray | None:
     if stepped:
         g, _fit = PL.fit_growth(V, T, first=first, growth=g, n=n)
     H = PL.stack_heights(first, g, n)
+    if room_capped(spec):
+        # LAD-cfd-tmp40: no cap on a column before the builder's own room rules - the planned stack is the tallest
+        return np.full(len(V), float(H[-1]))
     sp = PL.local_plan_scale(V, T, first=first, growth=g, n=n, stepped=stepped, mean_width=keep)
     return PL.stepped_heights(H, sp)[:, -1] if stepped else np.clip(sp, 0.0, 1.0) * float(H[-1])
 
@@ -1470,15 +1485,22 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
         growth, fit = PL.fit_growth(V, T, first=first, growth=growth, n=n)
         if fit:
             rec["growth_fit"] = fit
+    # LAD-cfd-tmp40: a room-capped wall has no width plan - the builder's room rules alone hold its columns
+    room = room_capped(spec)
     plan = (PL.local_plan_scale(V, T, first=first, growth=growth, n=n, stepped=stepped, mean_width=keep_count)
-            if spec.get("wrapped") else None)
+            if spec.get("wrapped") and not room else None)
     # CFDREQ-904 amended: a wall-function stack keeps its first layer down to the y+ band's floor; a resolved one scales
     keep = PL.first_floor_of(spec)
     stack = PL.build(V, T, first=first, growth=growth, n=n, rec=rec, floor=floor_mm(spec), bare_nodes=bare,
                      plan_scale=plan, keep_first=keep is not None, first_floor=keep if keep is not None else 1.0,
-                     stepped=stepped, keep_count=keep_count)
+                     stepped=stepped, keep_count=keep_count, room_cap=room)
     if spec.get("wrapped") and n > 0:
         rec["first_cells"] = PL.first_cells(stack, first)
+        try:
+            # LAD-cfd-tmp41: the columns' tops as built, for the bare rounds (wrapped_run.bare_points)
+            np.save(ws / STACK_TOPS_FILE, stack.heights(np.arange(len(V)))[:, -1] * (stack.s > 0))
+        except OSError:
+            pass
     return stack
 
 

@@ -704,13 +704,24 @@ def thin_layers_words(built) -> str:
         return ""
     n = int(built["asked"])
     half = built.get("half_area_pct")
-    if n < 1 or half is None or float(half) >= THIN_WALL_SHARE:
+    tall = built.get("stack_half_height_pct")
+    few = n >= 1 and half is not None and float(half) < THIN_WALL_SHARE
+    # LAD-cfd-tmp40: the count kept on a stack far thinner than planned is a thin stack too
+    low = tall is not None and float(tall) < THIN_WALL_SHARE and float(built.get("stack_planned_m") or 0.0) > 0
+    if not few and not low:
         return ""
-    need = int(built.get("half_of_asked") or math.ceil(n / 2))
-    med = built.get("median_built")
-    return (f"Problem to fix: the wall layers came out thin on this mesh. {n} layer{'s were' if n != 1 else ' was'} "
-            f"asked; only {float(half):.0f}% of the wall has at least {need}"
-            + (f", and the middle value built is {int(med)}" if med is not None else "")
+    bits = []
+    if few:
+        need = int(built.get("half_of_asked") or math.ceil(n / 2))
+        med = built.get("median_built")
+        bits.append(f"{n} layer{'s were' if n != 1 else ' was'} asked; only {float(half):.0f}% of the wall has at "
+                    f"least {need}" + (f", and the middle value built is {int(med)}" if med is not None else ""))
+    if low:
+        bits.append(f"the layers were planned {_mm(float(built['stack_planned_m']))} deep; only {float(tall):.0f}% of "
+                    f"the wall has at least half that, and the middle depth built is "
+                    f"{_mm(float(built.get('stack_built_p50_m') or 0.0))}")
+    text = "; ".join(bits)
+    return ("Problem to fix: the wall layers came out thin on this mesh. " + text[0].upper() + text[1:]
             + ". The flow next to the wall will be less accurate where the layers are missing.")
 
 

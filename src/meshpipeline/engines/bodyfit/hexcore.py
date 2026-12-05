@@ -385,10 +385,11 @@ def slivers_lose(cubes: Mapping, tets: Mapping) -> bool:
 FILL_FROM_STACK = 0.9
 
 
-def in_fill(dist_m, stack_m: float):
-    """Which flagged places (their distance from the wall, metres) lie in the fill rather than inside the layers."""
+def in_fill(dist_m, stack_m):
+    """Which flagged places (their distance from the wall, metres) lie in the fill rather than inside the layers.
+    `stack_m`: one height, or one per place (LAD-cfd-tmp37: the local stack under it)."""
     import numpy as np
-    return np.asarray(dist_m, float) >= FILL_FROM_STACK * float(stack_m)
+    return np.asarray(dist_m, float) >= FILL_FROM_STACK * np.asarray(stack_m, float)
 
 
 def fill_may_cause(entry: Mapping, route: str, fill_places: bool | None) -> bool:

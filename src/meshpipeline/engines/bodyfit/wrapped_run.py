@@ -290,23 +290,62 @@ def reason_of(spec: dict, surface_rc: int | None, surf: dict) -> str:
     return REASON_NOT_CLOSED
 
 
+#: LAD-cfd-tmp41, THE BARE ROUNDS TAKE LAYERS OFF ONLY WHERE THE LAYERS ARE BAD: a place checkMesh flagged takes the
+#: layers off its column only when it is IN that column's layers - within NEAR_STACKS of the column's own built top
+#: (bodyfit_mesh.STACK_TOPS_FILE), plus the node's own width sideways - not within NEAR_STACKS of the PLANNED stack
+#: (a wrapped wall's planned stack is many times what is built: every bad face of the band and the cubes over it took
+#: its column's layers off, and the rounds took them off 88% of one wall to mend 4,875 faces). The ring round each
+#: spot starts at BARE_RING_FIRST edges and grows one a round (bare_ring); the result says how much of the wall is
+#: bare and where (first_cells' bare_spots)
+RULE_BARE_LOCAL = "LAD-cfd-tmp41"
+BARE_RING_FIRST = 1
+
+
+def bare_ring(round_no: int) -> int:
+    """LAD-cfd-tmp41: the edges round each bad column taken off in bare round `round_no` (1, 2, ...): BARE_RING_FIRST,
+    one more each round, at most BARE_RING + 1."""
+    return int(min(BARE_RING_FIRST + max(int(round_no), 1) - 1, BARE_RING + 1))
+
+
+def _built_tops(ws: Path, nv: int) -> np.ndarray | None:
+    """LAD-cfd-tmp41: each wall node's built stack top (mm) as the last layer build saved it, or None (no file, or one
+    for another wall)."""
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    p = ws / BM.STACK_TOPS_FILE
+    try:
+        t = np.asarray(np.load(p), float).reshape(-1) if p.is_file() else None
+    except (OSError, ValueError):
+        return None
+    return t if t is not None and len(t) == nv else None
+
+
 def bare_points(ws: Path, spec: dict, *, ring: int = BARE_RING) -> tuple[np.ndarray, dict]:
-    """(wall points in mm to take the layers off, record): the wall nodes nearest every place checkMesh flagged within
-    NEAR_STACKS stack heights of the wall, and `ring` edges round them."""
+    """(wall points in mm to take the layers off, record): the wall nodes nearest every place checkMesh flagged in the
+    layers of the column under it (LAD-cfd-tmp41: within NEAR_STACKS of that column's built top, and the node's width
+    sideways; with no built tops, within NEAR_STACKS planned stacks of the wall, as before), and `ring` edges round
+    them."""
     from scipy.spatial import cKDTree
 
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
     from meshpipeline.engines.bodyfit import plan as P
+    from meshpipeline.engines.bodyfit import prism_layers as PL
     from meshpipeline.engines.bodyfit.bad_cells import bad_places
     places, counts = bad_places(ws)
-    rec: dict = {"sets": counts, "places": int(len(places))}
+    rec: dict = {"sets": counts, "places": int(len(places)), "ring": int(ring)}
     if not len(places):
         return np.zeros((0, 3)), rec
     V, T = BM._read_wall(ws)
-    band = P.stack_height(float(spec.get("first_m") or 0.0), float(spec.get("layer_growth") or 1.2),
-                          int(spec.get("layers") or 0)) * BM.MM
     d, vi = cKDTree(V).query(np.asarray(places, float) * BM.MM)
-    near = d <= NEAR_STACKS * max(band, 1e-9)
+    tops = _built_tops(ws, len(V))
+    if tops is not None:
+        rec["rule"] = RULE_BARE_LOCAL
+        width = PL.node_width(V, T)
+        width = np.where(np.isfinite(width), width, 0.0)
+        near = (tops[vi] > 0) & (d <= NEAR_STACKS * tops[vi] + width[vi])
+    else:
+        band = P.stack_height(float(spec.get("first_m") or 0.0), float(spec.get("layer_growth") or 1.2),
+                              int(spec.get("layers") or 0)) * BM.MM
+        near = d <= NEAR_STACKS * max(band, 1e-9)
     rec["near_wall"] = int(near.sum())
     mask = np.zeros(len(V), bool)
     mask[vi[near]] = True
@@ -563,7 +602,7 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
         # face past 70 degrees with every check passed is not what baring mends - lab rocket: 3 more rounds, the same
         # 83 degrees, 12 minutes)
         passes = not r.get("fatal") and int(r.get("failed_checks") or 0) == 0
-        new, why = (np.zeros((0, 3)), {}) if (P.clean(r) or passes) else _next_bare(ws, spec)
+        new, why = (np.zeros((0, 3)), {}) if (P.clean(r) or passes) else _next_bare(ws, spec, ring=bare_ring(k + 1))
         rounds.append({"round": k, "clean": P.clean(r), "failed_checks": r.get("failed_checks"),
                        "fatal": bool(r.get("fatal")), "cells": r.get("cells"), "bare_nodes": int(len(bare)), **why})
         if better:
@@ -613,12 +652,13 @@ def stuck_crossing(r: dict) -> bool:
     return bool(tries) and bool(tries[-1].get("points_mm")) and int(tries[-1].get("columns_lowered") or 0) == 0
 
 
-def _next_bare(ws: Path, spec: dict) -> tuple[np.ndarray, dict]:
+def _next_bare(ws: Path, spec: dict, ring: int = BARE_RING) -> tuple[np.ndarray, dict]:
     try:
-        pts, rec = bare_points(ws, spec)
+        pts, rec = bare_points(ws, spec, ring=ring)
     except (OSError, ValueError) as exc:
         return np.zeros((0, 3)), {"bare_why": f"the bad places could not be read ({exc})"}
-    return pts, {"bad_places": rec.get("places"), "bad_near_wall": rec.get("near_wall"), "new_bare_nodes": rec.get("nodes")}
+    return pts, {"bad_places": rec.get("places"), "bad_near_wall": rec.get("near_wall"), "new_bare_nodes": rec.get("nodes"),
+                 "bare_ring": rec.get("ring"), "bare_rule": rec.get("rule")}
 
 
 def delivered(record: dict) -> dict:
@@ -717,7 +757,8 @@ def per_spot_words(fc) -> str:
         if none >= 0.5:
             spots = int(bs.get("count") or 0)
             big = (bs.get("largest") or [{}])[0].get("at_mm")
-            out += (f"; {none:.0f}% of it has none, where no layer fits (narrow gaps, sharp inside corners)"
+            out += (f"; {none:.0f}% of it has none, where no layer fits (narrow gaps, sharp inside corners, spots "
+                    "where the layer cells came out misshapen)"
                     + (f", in {spots} spots" if spots > 1 else "")
                     + (f", the largest near ({big[0]:g}, {big[1]:g}, {big[2]:g}) mm" if big else ""))
         return out + ". "

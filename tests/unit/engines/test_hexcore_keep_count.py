@@ -87,8 +87,9 @@ def test_tmp36_where_no_layer_fits_is_said_with_where_and_how_much():
     assert "near (" in w and "fewer on the rest" not in w
 
 
-def test_tmp37_the_cut_stands_on_the_local_stack():
+def test_tmp37_the_cut_stands_on_the_local_stack(monkeypatch):
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    monkeypatch.setattr(BM, "ROOM_CAP_ON", False)                  # the width cap (tmp36): its tops follow the cells
     nodes = np.array([[0.0, 0, 0], [1.0, 0, 0], [10.0, 0, 0]])
     tops = np.array([0.1, 0.5, 2.0])
     got = HX.local_stack(np.array([[0.2, 0.3, 0], [9.5, 0.2, 0]]), nodes, tops, k=2)
@@ -157,3 +158,80 @@ def test_tmp39_a_thin_stack_is_said_as_a_problem():
     good = LC.built_layers({"body": {"area_m2": 1.0, "layers_by_area": {3: 0.7, 1: 0.3}}}, 3)
     assert good["median_built"] == 3 and P.thin_layers_words(good) == ""
     assert P.RULE_THIN == "LAD-cfd-tmp39" and P.thin_layers_words({}) == ""
+
+
+def test_tmp40_the_room_holds_the_stack_not_the_cell_width():
+    V, T = _graded_box()
+    width = PL.node_width(V, T)
+    st_w = _kept(V, T)                                              # tmp36: the width cap
+    st_r = PL.build(V, T, first=FIRST, growth=GROWTH, n=N, keep_count=True, room_cap=True)
+    assert st_r.record["cap_rule"] == PL.RULE_ROOM_CAP == "LAD-cfd-tmp40"
+    assert set(st_r.counts()[st_r.s > 0].tolist()) == {N}          # the count kept
+    total = float(PL.stack_heights(FIRST, GROWTH, N)[-1])
+    top_r = st_r.heights(np.arange(len(V)))[:, -1]
+    top_w = st_w.heights(np.arange(len(V)))[:, -1]
+    small = (V[:, 0] < 0.2) & (st_r.s > 0)
+    assert small.any() and (top_r[small] > 2.0 * PL.FLAT_TOP * width[small]).any()   # taller than the width allows
+    fr, fw = PL.first_cells(st_r, FIRST), PL.first_cells(st_w, FIRST)
+    assert fr["stack_planned_mm"] == pytest.approx(total)
+    assert fr["stack_half_height_share"] > fw["stack_half_height_share"]
+    assert fr["stack_built_p50_mm"] >= fw["stack_built_p50_mm"]
+    assert top_r.max() <= total + 1e-9                              # never over the plan
+    assert st_r.record.get("prisms_failed_pass_0", 0) >= 0 and st_r.prism_live().any()
+
+
+def test_tmp40_room_capped_walls_have_no_width_plan():
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    V, T = _graded_box()
+    spec = {"wrapped": True, "layers": N, "first_m": FIRST / 1000.0, "layer_growth": GROWTH}
+    assert BM.room_capped(spec) == (BM.KEEP_COUNT_ON and BM.ROOM_CAP_ON)
+    assert not BM.room_capped({**spec, "wrapped": False})
+    if BM.room_capped(spec):
+        t = BM.planned_tops(V, T, spec)
+        assert np.allclose(t, float(PL.stack_heights(FIRST, GROWTH, N)[-1]))
+
+
+def test_tmp41_a_bad_place_bares_only_the_column_it_is_in(tmp_path, monkeypatch):
+    from meshpipeline.engines.bodyfit import bad_cells
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    from meshpipeline.engines.bodyfit import wrapped_run as WR
+    V, T = _grid(11, 11, lambda a, b: [10.0 * a, 10.0 * b, 0.0])     # a flat wall of 1 mm cells, the fluid over it
+    tops = np.full(len(V), 0.5)                                      # 0.5 mm built everywhere
+    np.save(tmp_path / BM.STACK_TOPS_FILE, tops)
+    in_layers = [5.0, 5.0, 0.3]                                      # in the layers over the middle node
+    in_band = [2.0, 2.0, 4.0]                                        # in the band 4 mm up (the planned stack is 20 mm)
+    monkeypatch.setattr(bad_cells, "bad_places", lambda ws: (np.array([in_layers, in_band]) / 1000.0, {"x": 2}))
+    monkeypatch.setattr(BM, "_read_wall", lambda ws: (V, T))
+    spec = {"first_m": 0.002, "layer_growth": 1.2, "layers": 6}       # a 20 mm planned stack
+    pts, rec = WR.bare_points(tmp_path, spec, ring=WR.bare_ring(1))
+    assert rec["rule"] == WR.RULE_BARE_LOCAL and rec["near_wall"] == 1
+    assert len(pts) and np.abs(pts[:, :2] - [5.0, 5.0]).max() <= 1.0 + 1e-9   # the column and one ring round it
+    assert not (np.abs(pts[:, :2] - [2.0, 2.0]).max(axis=1) < 0.5).any()      # the band place took nothing
+    # with no built tops, the planned stack's reach as before: both places bare their columns
+    (tmp_path / BM.STACK_TOPS_FILE).unlink()
+    _p0, rec0 = WR.bare_points(tmp_path, spec, ring=WR.bare_ring(1))
+    assert rec0["near_wall"] == 2 and "rule" not in rec0
+    assert [WR.bare_ring(k) for k in (1, 2, 3, 9)] == [1, 2, 3, WR.BARE_RING + 1]
+
+
+def test_tmp40_the_census_tells_the_stack_height_and_the_words_say_a_thin_one():
+    from meshpipeline.engines import layer_census as LC
+    from meshpipeline.engines.bodyfit import plan as P
+    q = [0.0] * 6 + [0.0001] * 15                                     # 30% bare, the rest 0.1 mm of a 2 mm plan
+    per = {"body": {"area_m2": 1.0, "layers_by_area": {0: 0.3, 5: 0.7}, "stack_all_q_m": q}}
+    b = LC.built_layers(per, 5, asked=7, planned_stack_m=0.002)
+    assert b["asked"] == 7 and b["aimed"] == 5 and b["half_of_asked"] == 4
+    assert b["half_area_pct"] == pytest.approx(70.0)
+    assert b["stack_built_p50_m"] == pytest.approx(0.0001) and b["stack_half_height_pct"] == pytest.approx(0.0)
+    w = P.thin_layers_words(b)
+    assert w.startswith("Problem to fix:") and "planned 2 mm deep" in w and "is 0.1 mm" in w
+    assert "layers were asked" not in w                               # the count itself is not thin here
+    tall = LC.built_layers({"body": {**per["body"], "stack_all_q_m": [0.0] * 6 + [0.0019] * 15}}, 5,
+                           planned_stack_m=0.002)
+    assert tall["stack_half_height_pct"] == pytest.approx(70.0, abs=5.0) and P.thin_layers_words(tall) == ""
+    assert LC.built_layers(per, 5, asked=12)["half_area_pct"] == 0.0   # half of 12 is past the 5 counted
+
+
+def test_tmp37_the_fill_is_told_on_the_local_stack():
+    assert HX.in_fill(np.array([0.5, 0.5]), np.array([0.2, 1.0])).tolist() == [True, False]
+    assert HX.in_fill(np.array([0.5]), 0.2).tolist() == [True]

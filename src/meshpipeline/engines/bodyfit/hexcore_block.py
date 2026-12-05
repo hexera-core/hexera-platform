@@ -969,8 +969,28 @@ def fill_flagged(ws: Path, spec: dict) -> bool | None:
         tris = read_binary_stl(ws / "bodyfit_surface.stl") / MM
     except (OSError, ValueError):
         return None
-    stack = float((spec.get(HX.SPEC_KEY) or {}).get("stack_m") or 0.0)
+    stack = _fill_stack(ws, spec, places)
     return bool(HX.in_fill(WallDistance(tris)(places), stack).any())
+
+
+def _fill_stack(ws: Path, spec: dict, points_m: np.ndarray):
+    """LAD-cfd-tmp37: the stack height under each point (metres) for HX.in_fill - the tallest built column of the
+    wall nodes nearest it (bodyfit_mesh.STACK_TOPS_FILE, the last layer build's), never over the planned stack; the
+    planned stack (one value) when no built tops are beside the wall."""
+    planned = float((spec.get(HX.SPEC_KEY) or {}).get("stack_m") or 0.0)
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    p = ws / BM.STACK_TOPS_FILE
+    try:
+        if not p.is_file() or not len(points_m):
+            return planned
+        V, _T = BM._read_wall(ws)
+        tops = np.asarray(np.load(p), float).reshape(-1)
+    except (OSError, ValueError):
+        return planned
+    if len(tops) != len(V):
+        return planned
+    local = HX.local_stack(np.asarray(points_m, float).reshape(-1, 3), V / MM, tops / MM)
+    return np.minimum(local, planned) if planned > 0 else local
 
 
 #: cells with an orthogonal quality under this are placed (in the layers or in the fill); the rest are not looked at
@@ -995,7 +1015,7 @@ def fill_orthogonal_quality(ws: Path, spec: dict) -> float | None:
             return float(oq.min())
         centre, _edge = cell_boxes(m)
         tris = read_binary_stl(ws / "bodyfit_surface.stl") / MM
-        fill = HX.in_fill(WallDistance(tris)(centre[low]), float((spec.get(HX.SPEC_KEY) or {}).get("stack_m") or 0.0))
+        fill = HX.in_fill(WallDistance(tris)(centre[low]), _fill_stack(ws, spec, centre[low]))
     except (OSError, ValueError, KeyError):
         return None
     if fill.any():

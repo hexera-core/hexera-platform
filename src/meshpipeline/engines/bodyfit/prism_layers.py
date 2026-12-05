@@ -1163,7 +1163,8 @@ def _floor_shape(s: np.ndarray, live0: np.ndarray, ms: float, plain: bool = Fals
 
 
 def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = False,
-                   ms: float = MIN_SCALE, plain: bool = False, mean_width: bool = False) -> np.ndarray:
+                   ms: float = MIN_SCALE, plain: bool = False, mean_width: bool = False,
+                   room_cap: bool = False) -> np.ndarray:
     """The two shape rules (FLAT_TOP, TOP_SHAPE_*): the stack lowered where its top cell would not be flat or its top
     triangle would be stretched, crowded or turned. `table`: CFDREQ-904's kept-first heights (the top layer of a
     lowered column is then its own, not the planned one scaled). `plain`: the rules as they were before LAD-cfd-tmp27
@@ -1182,6 +1183,10 @@ def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = F
         # checks, not by its own height against its smallest wall face
         flat = np.ones(len(V))
         rec["cap_rule"] = RULE_CAP_DIFFERENCE
+    if room_cap and not plain:
+        # LAD-cfd-tmp40: no cap from the wall cell's width - the room rules and the checks hold the column
+        flat = np.ones(len(V))
+        rec["cap_rule"] = RULE_ROOM_CAP
     live0 = s > 0
     if FAN_OUT_TOP and not plain and table is None and not stepped and float(H[-1]) > 0:
         # LAD-cfd-tmp27: on a convex curve the top layer stands on a face wider than the wall's - FLAT_TOP is held
@@ -1520,6 +1525,14 @@ GROWTH_FLOOR = 1.1
 #: held one thin layer of the 3-7 asked (joined rerun, 5 Dec: 8 external parts)
 RULE_KEEP_COUNT = "LAD-cfd-tmp36"
 KEEP_COUNT_MIN_SCALE = 0.01
+#: LAD-cfd-tmp40, THE STACK'S HEIGHT IS THE FLOW'S, HELD BY THE ROOM ROUND IT: on a count-kept wall (tmp36) the columns
+#: get no cap from the width of the wall cell they stand on (no plan scale, no FLAT_TOP) - the stack is the planned
+#: one (first height, growth, count) wherever it has room, and is held only by the rules that measure room and
+#: smoothness: the gap to a facing wall (GAP_SHARE, the slot rule), inside corners (CONVERGE_SHARE), the neighbours
+#: (NEIGHBOUR_RATIO, SLOPE_MAX), the top's own shape and the prism and face checks. Where a face between layer cells is
+#: still past FAN_FACE_MAX once built, those columns step down to the width rule's height there alone
+#: (_fan_local_undo). tmp36's width-scaled stack on a wrapped vehicle wall of 0.33 mm cells was about 0.13 mm tall
+RULE_ROOM_CAP = "LAD-cfd-tmp40"
 #: ...and the bare spots first_cells names (largest first)
 BARE_SPOTS_SAID = 5
 
@@ -1636,6 +1649,17 @@ def first_cells(stack: LayerStack, first: float) -> dict:
         c = np.cumsum(area[lay][o]) / float(area[lay].sum())
         for q in (10, 50, 90):
             out[f"first_p{q}_mm"] = round(float(h[lay][o][min(int(np.searchsorted(c, q / 100.0)), len(o) - 1)]), 6)
+    if stack.n and len(T):
+        # LAD-cfd-tmp40: the stack's whole height as built against the planned one - over the whole wall (a bare
+        # triangle stands 0 tall): the middle value by area and the share with at least half the planned height
+        top = stack.heights(np.arange(len(V)))[:, -1] * (stack.s > 0)
+        tt = np.where(stack.layered, top[T].mean(axis=1), 0.0)
+        planned = float(stack.H[-1])
+        o = np.argsort(tt)
+        c = np.cumsum(area[o]) / tot
+        out["stack_planned_mm"] = round(planned, 6)
+        out["stack_built_p50_mm"] = round(float(tt[o][min(int(np.searchsorted(c, 0.5)), len(o) - 1)]), 6)
+        out["stack_half_height_share"] = round(float(area[tt >= 0.5 * planned * (1 - 1e-9)].sum() / tot), 4)
     if stack.n and (stack.stepped or stack.record.get("keep_count_rule")):
         # LAD-cfd-tmp25: the wall by the layers built on it, spot by spot (a triangle by its fewest-layer corner);
         # LAD-cfd-tmp36: on a count-kept stack every layered spot holds them all - the rest is where none fits
@@ -1686,7 +1710,8 @@ def bare_spots(V, T, bare: np.ndarray, area: np.ndarray | None = None, most: int
 def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
           gap_wall=None, floor: tuple[int, float, int] | None = None, bare_nodes=None,
           plan_scale=None, closing=None, meets=None, keep_first: bool | None = None,
-          first_floor: float = 1.0, stepped: bool = False, keep_count: bool = False) -> LayerStack:
+          first_floor: float = 1.0, stepped: bool = False, keep_count: bool = False,
+          room_cap: bool = False) -> LayerStack:
     """The stack on a closed wall (V, T facing into the fluid; millimetres). `gap_wall` (V, T): the surface the gap rays
     meet, when it is not the wall itself. `floor` (axis, place, +1 or -1 as the fluid is on the floor's + or - side):
     a body on the ground, its wall open where it meets the floor - the nodes on the floor get no layers (the stack
@@ -1705,7 +1730,8 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     bare, as `bare_nodes`). None: unchanged. `stepped` (LAD-cfd-tmp25, a wrapped wall): each column holds the whole
     asked layers that fit it, at their asked heights (RULE_STEPPED) - not every height scaled. `keep_count`
     (LAD-cfd-tmp36, a wrapped wall): every column keeps every asked layer, all its heights scaled to fit the spot (its
-    room from its faces' mean width), none only under KEEP_COUNT_MIN_SCALE of the stack."""
+    room from its faces' mean width), none only under KEEP_COUNT_MIN_SCALE of the stack. `room_cap` (LAD-cfd-tmp40,
+    with keep_count): no cap from the wall cell's width - the room rules alone hold the column."""
     rec = {} if rec is None else rec
     V = np.asarray(V, dtype=float)
     T = np.asarray(T, dtype=np.int64)
@@ -1713,6 +1739,7 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     total = float(H[-1])
     stepped = bool(stepped) and n >= 2
     keep_count = bool(keep_count) and not stepped
+    room_cap = bool(room_cap) and keep_count
     # a stepped stack's one thin layer may come down to ms of ONE asked layer, as a one-layer stack's does
     ms = MIN_SCALE * float(H[1]) / max(total, 1e-300) if stepped else MIN_SCALE
     if stepped:
@@ -1821,7 +1848,8 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     s = _ratio_limit(s, E, ds, stepped)
     s[s < ms] = 0.0
     s_in = s.copy()
-    s = _shape_heights(V, T, D, s, H, E, rec, ds, table, stepped=stepped, ms=ms, mean_width=keep_count)
+    s = _shape_heights(V, T, D, s, H, E, rec, ds, table, stepped=stepped, ms=ms, mean_width=keep_count,
+                       room_cap=room_cap)
     # LAD-cfd-tmp31: the heights the shape rules gave before tmp27 - what a column steps back down to where tmp27's
     # stack breaks the limit
     s_plain = None

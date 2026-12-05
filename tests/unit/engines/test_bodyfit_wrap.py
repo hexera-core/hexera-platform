@@ -254,7 +254,7 @@ def test_the_rounds_take_the_layers_off_the_bad_spots_and_keep_the_best(tmp_path
         assert name == "wrap"
         return 0, {"wrap": {"wall_triangles": len(F), "alpha_mm": 0.017, "reason": "not_closed"}, "seconds": 1.0}
     calls = iter([V[:3], V[3:6]])
-    monkeypatch.setattr(WRP, "_next_bare", lambda ws, spec_: (next(calls), {"bad_places": 3}))
+    monkeypatch.setattr(WRP, "_next_bare", lambda ws, spec_, **kw: (next(calls), {"bad_places": 3}))
     kept: list[str] = []
     record: dict = {"routes": []}
     import time
@@ -381,7 +381,7 @@ def _clocked_run(tmp_path, monkeypatch, *, stage_min: float, round_min: float, b
     def route(ws, name, spec_, **kw):
         now[0] += 60.0 * round_min
         return {"route": name, "mesh_ok": False, "fatal": [], "failed_checks": 1, "cells": 100}
-    monkeypatch.setattr(WRP, "_next_bare", lambda ws, spec_: (V[:3], {"bad_places": 3}))
+    monkeypatch.setattr(WRP, "_next_bare", lambda ws, spec_, **kw: (V[:3], {"bad_places": 3}))
     record: dict = {"routes": []}
     best = WRP.run(tmp_path, spec, record, stage=stage, route=route, keep=lambda *a: None, restore=lambda *a: None,
                    prepare=lambda: None, bashrc="", deadline=now[0] + budget_s, share_by=now[0] + 0.35 * budget_s,
@@ -498,7 +498,7 @@ def test_a_round_past_the_cell_ceiling_never_replaces_a_sound_round(tmp_path, mo
     (tmp_path / "bodyfit_spec.json").write_text(json.dumps(spec))
     results = iter([{"mesh_ok": False, "fatal": [], "failed_checks": 1, "cells": 3_018_188, "filler": "cubes"},
                     {"mesh_ok": True, "fatal": [], "failed_checks": 0, "cells": 46_270_773, "filler": "tets"}])
-    monkeypatch.setattr(WRP, "_next_bare", lambda ws, spec_: (V[:3], {"bad_places": 3}))
+    monkeypatch.setattr(WRP, "_next_bare", lambda ws, spec_, **kw: (V[:3], {"bad_places": 3}))
     restored: list[str] = []
     record: dict = {"routes": []}
     import time

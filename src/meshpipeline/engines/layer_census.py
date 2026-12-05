@@ -188,6 +188,16 @@ def _quantile(values: np.ndarray, weights: np.ndarray, q: float) -> float | None
     return float(values[order][min(len(values) - 1, int(np.searchsorted(c, q * c[-1])))])
 
 
+def _steps(values: np.ndarray, weights: np.ndarray, k: int) -> list:
+    """The weighted quantiles of `values` at 0, 1/k, ..., 1 (k + 1 values), one sort; [] when empty."""
+    if not len(values):
+        return []
+    order = np.argsort(values)
+    c = np.cumsum(weights[order])
+    at = np.minimum(len(values) - 1, np.searchsorted(c, np.linspace(0.0, 1.0, k + 1) * c[-1]))
+    return [float(x) for x in values[order][at]]
+
+
 #: RUN-17: cells stepped through at a time (a step's temporaries are about 2 kB a cell: ~130 MB a block)
 WALK_BLOCK = 1 << 16
 
@@ -436,6 +446,8 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
             "layers_by_area": spread,
             "first_layer_m": _median(heights[with_any, 0], A[with_any]),
             "stack_m": _median(heights[with_any].sum(axis=1), A[with_any]),
+            # LAD-cfd-tmp40: the whole stack's height over EVERY face (none: 0), by area - its 5%-steps (built_layers)
+            "stack_all_q_m": _steps(heights.sum(axis=1), A, 20),
             "growth": _median(heights[two, 1] / np.maximum(heights[two, 0], 1e-300), A[two]),
             "first_cell_m": _median(first_cell, A),
             "first_cell_p10_m": _quantile(first_cell, A, 0.10),
@@ -814,15 +826,36 @@ def core_jump(per: dict) -> dict:
     return out
 
 
-def built_layers(per: dict, n_layers: int) -> dict:
-    """LAD-cfd-tmp39: the layers BUILT, over every wall patch of census(), the way the stack is reported: {asked, the
-    middle count built by wall area (median_built), the share of the wall with at least half the asked
-    (half_area_pct, half rounded up), the share with all of them (full_area_pct), how the cells were told (basis)}.
-    {} when nothing was measured."""
+def _stack_over(rows: list, planned_m: float) -> dict:
+    """LAD-cfd-tmp40: from census()'s stack_all_q_m (each patch's whole-stack height at 5% steps of its area): the
+    middle height built over the walls (bare counted 0) and the share of the wall at least half `planned_m` tall."""
+    hs, ws = [], []
+    for v in rows:
+        q = v.get("stack_all_q_m")
+        if not isinstance(q, list) or len(q) != 21 or any(x is None for x in q):
+            return {}
+        # each 5% step of the patch's area stands at the height between its two ends
+        hs += [0.5 * (float(q[i]) + float(q[i + 1])) for i in range(20)]
+        ws += [float(v["area_m2"]) / 20.0] * 20
+    h, w = np.asarray(hs), np.asarray(ws)
+    o = np.argsort(h)
+    c = np.cumsum(w[o]) / max(float(w.sum()), 1e-300)
+    return {"stack_planned_m": float(planned_m),
+            "stack_built_p50_m": float(h[o][min(len(o) - 1, int(np.searchsorted(c, 0.5)))]),
+            "stack_half_height_pct": round(100.0 * float(w[h >= 0.5 * planned_m].sum()) / max(float(w.sum()), 1e-300), 1)}
+
+
+def built_layers(per: dict, n_layers: int, asked: int | None = None, planned_stack_m: float | None = None) -> dict:
+    """LAD-cfd-tmp39: the layers BUILT, over every wall patch of census(), the way the stack is reported: {asked (the
+    user's count, else the plan's), aimed (`n_layers`, the count the mesher was given), the middle count built by wall
+    area (median_built), the share of the wall with at least half the asked (half_area_pct, half rounded up), the
+    share with all the aimed (full_area_pct), how the cells were told (basis)}; with `planned_stack_m` (LAD-cfd-tmp40)
+    the stack's height too (_stack_over). {} when nothing was measured."""
     rows = [v for v in (per or {}).values() if isinstance(v, dict) and v.get("area_m2") and v.get("layers_by_area")]
     n = int(n_layers)
     if not rows or n <= 0:
         return {}
+    want = int(asked) if asked and int(asked) > 0 else n
     area: dict[int, float] = {}
     for v in rows:
         for k, sh in v["layers_by_area"].items():
@@ -837,12 +870,17 @@ def built_layers(per: dict, n_layers: int) -> dict:
         if acc >= 0.5 * tot:
             med = k
             break
-    half = (n + 1) // 2
+    half = (want + 1) // 2
     bases = {str(v.get("layer_count_basis") or "shape") for v in rows}
-    return {"rule": "LAD-cfd-tmp39", "asked": n, "median_built": int(min(med, n)), "half_of_asked": half,
-            "half_area_pct": round(100.0 * sum(a for k, a in area.items() if k >= half) / tot, 2),
-            "full_area_pct": round(100.0 * sum(a for k, a in area.items() if k >= n) / tot, 2),
-            "basis": bases.pop() if len(bases) == 1 else "mixed"}
+    out = {"rule": "LAD-cfd-tmp39", "asked": want, "aimed": n, "median_built": int(min(med, n)), "half_of_asked": half,
+           # a count over the aimed is not counted (the census stops there): half of an ask past it is never met
+           "half_area_pct": (round(100.0 * sum(a for k, a in area.items() if k >= half) / tot, 2) if half <= n
+                             else 0.0),
+           "full_area_pct": round(100.0 * sum(a for k, a in area.items() if k >= n) / tot, 2),
+           "basis": bases.pop() if len(bases) == 1 else "mixed"}
+    if planned_stack_m and planned_stack_m > 0:
+        out.update(_stack_over(rows, float(planned_stack_m)))
+    return out
 
 
 def height_quality(per: dict) -> dict:
