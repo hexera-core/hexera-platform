@@ -194,7 +194,7 @@ def test_a_part_too_big_for_the_wrap_is_wrapped_once_coarser_or_refused_past_hal
         o.normal = np.array([0.0, 0.0, -1.0 if o.centre[2] < 50 else 1.0])
         o.lid_radius = 1.5 * o.half
     monkeypatch.setattr(IW, "find_plane", plane)
-    monkeypatch.setattr(IW, "place_seed", lambda sd, o, offset: o.centre - 2.0 * o.normal)
+    monkeypatch.setattr(IW, "place_seed", lambda sd, o, offset, *a, **k: o.centre - 2.0 * o.normal)
     ran = []
 
     def program(*a, **kw):
