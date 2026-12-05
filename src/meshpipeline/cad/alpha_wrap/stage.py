@@ -68,6 +68,11 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     t0 = time.monotonic()
     # WALL-tmp21: the plan's seconds (a number) and this run's real stop (the safety stop only)
     _CLOCK.update(plan=float(timeout_s), stop=t0 + float(stop_s if stop_s else timeout_s))
+    from meshpipeline.cad.alpha_wrap import wrap as _WR
+    if _WR.WATCHED[0]:
+        # WATCH-1 (the owner, 5 Dec): no pass of the wall is skipped or cut short for the time left - the stage's
+        # safety stop is off; each step keeps only its own planned bound until it is converted to a progress watch
+        _CLOCK["stop"] = float("inf")
     rec: dict = {"reason": reason, "steps_s": {}}
 
     def step(name: str, since: float) -> float:
