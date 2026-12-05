@@ -413,7 +413,7 @@ def test_the_finer_gap_wrap_is_not_started_past_its_plan_or_on_a_spent_share(tmp
 def _p_case(monkeypatch, tmp_path, *, tris: int, room_gb: float, hexcore: bool):
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
     monkeypatch.setattr(BM, "_wall_triangles", lambda ws: tris)
-    monkeypatch.setattr(BM, "_memory_room", lambda: room_gb * 1e9)
+    monkeypatch.setattr(BM, "tier_room", lambda spec: (room_gb * 1e9, {}))   # LAD-cfd-tmp71: the plan's machine
     monkeypatch.setattr(BM, "HEXCORE", [hexcore])
     return BM
 

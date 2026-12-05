@@ -1183,12 +1183,52 @@ def _wall_triangles(ws: Path) -> int:
 
 
 def _memory_room() -> float | None:
-    """Bytes this machine has to spare: the memory guard's share of its limit, less what is in use (None: unknown)."""
+    """Bytes this machine has to spare: the memory guard's share of its limit, less what is in use (None: unknown).
+    LAD-cfd-tmp71: route P's plan no longer reads it (tier_room does); left for the wall's own aim (WALL-tmp2)."""
     from meshpipeline.sandbox.liveness import MEMORY_GUARD_SHARE, memory_in_use
     got = memory_in_use()
     if got is None or got[1] <= 0:
         return None
     return MEMORY_GUARD_SHARE * got[1] - got[0]
+
+
+#: LAD-cfd-tmp71, THE PLAN'S MACHINE, NEVER THE BOX (the owner: the same input gives the same mesh on any machine):
+#: route P plans its layers and its stitch against the memory the PRODUCT gives a job of this planned size
+#: (contracts/mesh_machine: the standard machine, or the VM that RUN-9 / RUN-13 send a plan of these cells to) - a
+#: number from the plan, never the live memory of the box the job happens to run on. Before, the room was read live
+#: (memory_in_use): a 14 GB lab slot and a 40 GB one could plan different layer counts for the same part, and the same
+#: box planned differently under load. When the real box has less than its tier, the step is stopped by the memory
+#: guard and said as memory, so the product's own step up (RUN-3) runs the SAME plan on the next machine - nothing
+#: coarsened; in the lab the run ends "slot too small" instead of giving a different mesh.
+RULE_TIER = "LAD-cfd-tmp71"
+#: what route P's stage holds besides the stitch once the fill is made, per cell (the stage's measured peak is about
+#: 0.4 GB + 0.33 KB a cell, the stitch's own share 0.23-0.30 KB a cell): held = P_MEM_FLOOR + this x cells
+P_HELD_PER_CELL = 100.0
+
+
+def tier_cells(spec: dict) -> int:
+    """The planned cells the product routes this job's machine by (bodyfit/driver._route_machine: the plan's estimated
+    cells)."""
+    try:
+        return max(0, int(float(spec.get("estimated_cells") or 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def tier_room(spec: dict) -> tuple[float, dict]:
+    """LAD-cfd-tmp71: (bytes, record) a stage of this plan may use: the usable memory of the machine the product gives a
+    plan of tier_cells (mesh_machine.for_cells, then for_time's RUN-13 rule, as route_cells routes it before the run -
+    never the machine a step up or a fallback later moved it to: the plan stays the same on every machine), less, on
+    the standard machine, whose memory also holds the job's files, the files a plan of that size writes."""
+    from meshpipeline.contracts import mesh_machine as MM
+    cells = tier_cells(spec)
+    d = MM.for_time(MM.for_cells(cells, why="the planned cells"), planned_s=None, wall_s=0.0, cells=cells)
+    gib = MM.USABLE_SHARE * float(d.get("memory_gib") or MM.CLOUD_RUN_GIB)
+    files = float(d.get("workspace_gib") or 0.0) if d.get("where") != "gce" else 0.0
+    room = max(gib - files, 0.0) * 2**30
+    return room, {"rule": RULE_TIER, "planned_cells": cells, "machine": d.get("machine") or "standard",
+                  "memory_gib": float(d.get("memory_gib") or 0.0), "files_gib": round(files, 2),
+                  "room_gb": round(room / 1e9, 2)}
 
 
 #: WALL-tmp4, ROUTE P FITS THE MACHINE BY THE FILL IT MAKES, THEN BY FEWER LAYERS: with the cube fill route P writes
@@ -1227,9 +1267,10 @@ def memory_words(fit: dict) -> str:
 
 
 def _p_fits(ws: Path, spec: dict, rec: dict) -> bool:
-    """Whether route P's memory (p_memory_estimate on p_fill_cells) fits what this machine has to spare; when it does
-    not, the most layers that fit (WALL-tmp4: spec["layers"] lowered for this route, recorded as rec["memory_fit"] and
-    said with the delivered mesh). False - the reason in plain words - only when not even one layer fits."""
+    """Whether route P's memory (p_memory_estimate on p_fill_cells) fits the memory of the machine this plan runs on
+    (tier_room, LAD-cfd-tmp71: a number from the plan, never the box); when it does not, the most layers that fit
+    (WALL-tmp4: spec["layers"] lowered for this route, recorded as rec["memory_fit"] and said with the delivered mesh).
+    False - the reason in plain words - only when not even one layer fits."""
     try:
         tris = _wall_triangles(ws)
     except OSError:
@@ -1247,9 +1288,8 @@ def _p_fits(ws: Path, spec: dict, rec: dict) -> bool:
     need, cells = p_memory_estimate(tris, eff(layers), fill)
     rec["p_memory_estimate_gb"] = round(need / 1e9, 2)
     rec["p_fill_cells_estimate"] = int(fill)
-    room = _memory_room()
-    if room is None:
-        return True
+    room, tier = tier_room(spec)
+    rec["p_memory_tier"] = tier
     rec["p_memory_room_gb"] = round(room / 1e9, 2)
     if need <= room:
         return True
@@ -1262,29 +1302,31 @@ def _p_fits(ws: Path, spec: dict, rec: dict) -> bool:
             rec["memory_fit"] = fit
             return True
     rec["why"] = (f"our own prism layers (route P) would need about {need / 1e9:.1f} GB on this wall ({tris:,} wall "
-                  f"triangles, {layers} layers, about {cells / 1e6:.1f} million cells) and this machine has "
-                  f"{max(room, 0.0) / 1e9:.1f} GB to spare, so route P is skipped here")
+                  f"triangles, {layers} layers, about {cells / 1e6:.1f} million cells) and the machine a mesh of this "
+                  f"size runs on has {max(room, 0.0) / 1e9:.1f} GB to spare, so route P is skipped here")
     return False
 
 
 def _stitch_fits(cells: int, rec: dict, *, tets: int | None = None, layer_cells: int | None = None,
-                 layers: int | None = None) -> bool:
-    """Whether the stitch of `cells` cells (P_STITCH_*) fits what the machine has to spare once the fill is made.
-    Where it does not, the route stops here with the reason in plain words (before the machine runs out), and the
-    fill's and the layers' cells are recorded (WALL-tmp10: the caller builds the stack again with the layers that
-    fit, runner.stitch_layers)."""
+                 layers: int | None = None, spec: dict | None = None) -> bool:
+    """Whether the stitch of `cells` cells (P_STITCH_*) fits the plan's machine (tier_room, LAD-cfd-tmp71) once the
+    fill is made, less what the stage holds by then (P_MEM_FLOOR + P_HELD_PER_CELL a cell: counts, never the box's
+    live memory). Where it does not, the route stops here with the reason in plain words (before the machine runs
+    out), and the fill's and the layers' cells are recorded (WALL-tmp10: the caller builds the stack again with the
+    layers that fit, runner.stitch_layers)."""
     need = P_STITCH_FLOOR + P_STITCH_PER_CELL * float(cells)
     rec["p_stitch_estimate_gb"] = round(need / 1e9, 2)
-    room = _memory_room()
-    if room is None or need <= room:
+    tier, _t = tier_room(spec or {})
+    room = tier - P_MEM_FLOOR - P_HELD_PER_CELL * float(cells)
+    if need <= room:
         return True
     rec["p_stitch_room_gb"] = round(room / 1e9, 2)
     if tets is not None and layer_cells is not None and layers is not None:
         rec["p_stitch_cells"] = {"tets": int(tets), "per_layer": int(layer_cells), "layers": int(layers),
                                  "room_bytes": float(room)}
     rec["why"] = (f"our own prism layers (route P) made {cells / 1e6:.1f} million cells, more than the plan expected; "
-                  f"joining them into one mesh would need about {need / 1e9:.1f} GB and this machine has "
-                  f"{max(room, 0.0) / 1e9:.1f} GB to spare, so route P stops here")
+                  f"joining them into one mesh would need about {need / 1e9:.1f} GB and the machine a mesh of this "
+                  f"size runs on has {max(room, 0.0) / 1e9:.1f} GB to spare, so route P stops here")
     return False
 
 
@@ -1687,7 +1729,7 @@ def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict
     gmsh.clear()
     _give_back_memory()
     if not _stitch_fits(len(tets) + int(stack.prism_live().sum()), rec, tets=len(tets),
-                        layer_cells=int(stack.layered.sum()), layers=int(stack.n)):
+                        layer_cells=int(stack.layered.sum()), layers=int(stack.n), spec=spec):
         return False
     nv = len(stack.V)
     lo = np.asarray(spec["domain_min"], float) * MM
