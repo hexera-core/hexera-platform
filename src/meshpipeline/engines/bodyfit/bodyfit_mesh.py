@@ -1410,9 +1410,10 @@ def wrapped_layer_counts(V: np.ndarray, T: np.ndarray, spec: dict) -> np.ndarray
     n = int(spec.get("layers") or 0)
     if not (spec.get("wrapped") and STEPPED_ON) or n < 2 or not len(T):
         return None
-    H = PL.stack_heights(float(spec.get("first_m") or 0.0) * MM, float(spec.get("layer_growth") or 1.2), n)
-    sp = PL.local_plan_scale(V, T, first=float(H[1]), growth=float(spec.get("layer_growth") or 1.2), n=n,
-                             stepped=True)
+    first = float(spec.get("first_m") or 0.0) * MM
+    g, _fit = PL.fit_growth(V, T, first=first, growth=float(spec.get("layer_growth") or 1.2), n=n)
+    H = PL.stack_heights(first, g, n)
+    sp = PL.local_plan_scale(V, T, first=float(H[1]), growth=g, n=n, stepped=True)
     return PL.stepped_count(H, sp)[np.asarray(T, np.int64)].max(axis=1)
 
 
@@ -1432,6 +1433,11 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
     # CFDREQ-56: on a wrapped wall the plan follows the local wall size
     # LAD-cfd-tmp25: ...each spot with the whole asked layers its cells hold, at their asked heights
     stepped = bool(spec.get("wrapped")) and STEPPED_ON
+    if stepped and n >= 2:
+        # LAD-cfd-tmp35: the growth lowered (first height kept) where that holds more of the asked layers
+        growth, fit = PL.fit_growth(V, T, first=first, growth=growth, n=n)
+        if fit:
+            rec["growth_fit"] = fit
     plan = PL.local_plan_scale(V, T, first=first, growth=growth, n=n, stepped=stepped) if spec.get("wrapped") else None
     # CFDREQ-904 amended: a wall-function stack keeps its first layer down to the y+ band's floor; a resolved one scales
     keep = PL.first_floor_of(spec)

@@ -1174,6 +1174,8 @@ def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = F
     _, area = _face_normals(V, T)
     root = np.full(len(V), np.inf)
     np.minimum.at(root, T.ravel(), np.repeat(np.sqrt(area), 3))
+    if stepped and not plain:
+        root = node_width(V, T)               # LAD-cfd-tmp35: the spot's own width (NODE_WIDTH)
     flat = scale_for_top(H, FLAT_TOP * np.where(np.isfinite(root), root, 1e300), table, stepped)
     if stepped and STEP_CAP_BY_DIFFERENCE and not plain:
         # LAD-cfd-tmp32: a stepped column is held by its neighbours (one layer a step, stepped_snap) and by the face
@@ -1497,6 +1499,69 @@ LOCAL_PLAN_MARGIN = 0.9
 LOCAL_PLAN_GRADE = 1.3
 
 
+#: LAD-cfd-tmp35, THE COUNT FROM THE SPOT'S OWN WIDTH, AND THE GROWTH BEFORE THE COUNT: on a wrapped wall a node's room was
+#: FLAT_TOP of its SMALLEST face, so one sliver beside it decided its count (vehicle: node minimum 0.33 mm against a 3.1
+#: mm median face). NODE_WIDTH "mean": the area-weighted mean width of the node's own faces. And where the asked count
+#: does not fit under the cap at the asked growth, the growth is lowered toward GROWTH_FLOOR (first height kept: it
+#: carries the y+) as far as that fits more layers over the wall (fit_growth), before layers are dropped
+RULE_LOCAL_COUNT = "LAD-cfd-tmp35"
+NODE_WIDTH = "mean"
+GROWTH_FIT = True
+GROWTH_FLOOR = 1.1
+
+
+def node_width(V, T) -> np.ndarray:
+    """(nv,) a node's wall width: NODE_WIDTH "mean" the area-weighted mean of its faces' widths (square root of the
+    area), else the smallest of them; inf on a node in no face."""
+    _nrm, area = _face_normals(np.asarray(V, float), np.asarray(T, np.int64))
+    w = np.sqrt(np.maximum(area, 0.0))
+    T = np.asarray(T, np.int64)
+    if NODE_WIDTH != "mean":
+        root = np.full(len(V), np.inf)
+        np.minimum.at(root, T.ravel(), np.repeat(w, 3))
+        return root
+    num = np.zeros(len(V))
+    den = np.zeros(len(V))
+    np.add.at(num, T.ravel(), np.repeat(w * area, 3))
+    np.add.at(den, T.ravel(), np.repeat(area, 3))
+    return np.where(den > 0, num / np.maximum(den, 1e-300), np.inf)
+
+
+def fit_growth(V, T, *, first: float, growth: float, n: int) -> tuple[float, dict]:
+    """LAD-cfd-tmp35: the growth (asked down to GROWTH_FLOOR, in steps of 0.01) that holds the most layers over the
+    wall's area under each node's room (LOCAL_PLAN_MARGIN x FLAT_TOP x node_width), the highest such growth on a tie;
+    the asked growth when lowering gains nothing. Returns (growth, record)."""
+    g0 = float(growth)
+    if not GROWTH_FIT or n < 2 or first <= 0 or g0 <= GROWTH_FLOOR:
+        return g0, {}
+    V = np.asarray(V, float)
+    T = np.asarray(T, np.int64)
+    room = LOCAL_PLAN_MARGIN * FLAT_TOP * node_width(V, T)
+    _nrm, area = _face_normals(V, T)
+    na = np.zeros(len(V))
+    np.add.at(na, T.ravel(), np.repeat(area / 3.0, 3))
+    ok = np.isfinite(room) & (na > 0)
+    room, na = room[ok], na[ok]
+
+    def held(g):
+        k = np.arange(n)
+        tops = first * g ** k                                  # each layer's own height
+        return np.clip(np.searchsorted(tops, room * (1 + 1e-9), side="right"), 1, n)
+    best_g, best = g0, float((held(g0) * na).sum())
+    g = g0
+    while g - 0.01 >= GROWTH_FLOOR - 1e-9:
+        g = round(g - 0.01, 4)
+        v = float((held(g) * na).sum())
+        if v > best * (1 + 1e-9):
+            best_g, best = g, v
+    tot = float(na.sum()) or 1.0
+    k0, k1 = held(g0), held(best_g)
+    return best_g, {"rule": RULE_LOCAL_COUNT, "asked": g0, "used": best_g,
+                    "mean_layers_asked_growth": round(float((k0 * na).sum()) / tot, 3),
+                    "mean_layers_used_growth": round(float((k1 * na).sum()) / tot, 3),
+                    "full_share_used_growth": round(float(na[k1 >= n].sum()) / tot, 4)}
+
+
 def local_plan_scale(V, T, *, first: float, growth: float, n: int, stepped: bool = False) -> np.ndarray:
     """CFDREQ-56, THE PLAN THAT FOLLOWS THE LOCAL WALL SIZE (a wrapped wall: its triangles are far smaller on thin parts
     and edges than the body plan's, and a body-sized stack is cut nearly everywhere there - lab 30 Nov: the glider's
@@ -1516,6 +1581,7 @@ def local_plan_scale(V, T, *, first: float, growth: float, n: int, stepped: bool
     np.minimum.at(root, T.ravel(), np.repeat(np.sqrt(np.maximum(area, 0.0)), 3))
     E = _edges(T)
     if stepped:
+        root = node_width(V, T)               # LAD-cfd-tmp35: the spot's own width (NODE_WIDTH)
         room = LOCAL_PLAN_MARGIN * FLAT_TOP * np.where(np.isfinite(root), root, 1e300)
         if STEP_CAP_BY_DIFFERENCE:
             # LAD-cfd-tmp32: no cap on the column's own height - only on how it differs from its neighbours
