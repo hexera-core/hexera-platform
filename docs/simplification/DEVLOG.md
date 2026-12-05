@@ -3630,6 +3630,11 @@ Kept, with reasons:
 - Marking before the stage settles: the sixteenth, hundred-and-sixth and hundred-and-eleventh (a mark on a map a
   re-check replaced is refused, 409, and marked again).
 
+Live, 6d48c408b (passes 121-123: the node guarded whole, the last line's words): own load simplified - 24 fillets,
+"less than 0.001%", the check 94.1 s, the staging proof 2.2 s; the lines read "Simplifying the part: ..." and
+"Simplified: 24 small features removed; the run goes on with the simplified part."; marks: stale 409, ok 200, back
+with their map, gone 409; unticked: succeeded, no section; ticked: 24 fillets, 0.003%.
+
 ## 2026-12-06 - a hundred-and-twenty-fourth review: the inspection node guarded whole, two kept
 
 | # | defect | fix |
@@ -3644,3 +3649,14 @@ Kept, with reasons:
 - The noted faces read at run start for a run the attempt declines as `shell` or `format`: a tick on a shell or a
   file that is not STEP is dropped at confirmation (the shell settled there, the box offered for STEP only), so such a
   run is not ticked; a shell asked for in a note after Proceed is the one way in, and it pays one map read.
+
+## 2026-12-06 - a hundred-and-twenty-fifth review: the map before is checked as the map in force is
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (raised as important, against the hundred-and-twentieth) `_keep_previous` sealed an unsealed stored map with the record's token without the counts check `_load` makes: another check's map (an older image during a rollout) became the sealed "map before" under T1, and read under T1 its faces - numbered anew - were taken for the recorded ones ever after | an unsealed map is kept as the map before only while its counts agree with the record's; otherwise it is not kept (the faces are marked again). Test: the rollout case keeps no map before and gives no map (fails on the old code) |
+
+No rescreen: what is removed is not changed.
+
+Kept: the resume's repaired CAD, the deploy guard (the owner's items), the simplify lane's 11-minute soft limit (the
+hundred-and-twenty-first), the branch's size.

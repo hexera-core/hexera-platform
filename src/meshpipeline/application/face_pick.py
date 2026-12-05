@@ -91,6 +91,14 @@ def _keep_previous(store, session_id: str, path: Path) -> None:
         if sealed is not None and sealed != recorded:
             logger.info("face pick: the stored map is not the recorded one - the map before stays")
             return
+        if sealed is None:
+            # A MAP WITH NO SEAL is the recorded one only as far as its counts agree with the record's (as _load reads
+            # one): sealed with the recorded token without that, another check's map (an older image during a
+            # rollout) would be read as the recorded one ever after - and marks checked against faces numbered anew
+            from meshpipeline.cad import face_map as FM
+            if _counts_differ(FM.from_bytes(data), kept):
+                logger.info("face pick: the stored map has no seal and is not the recorded one - the map before stays")
+                return
         # a map kept before the seal is sealed now with the token its record names: the map before is read only under
         # its own token (_load), and an unsealed one would never be
         path.write_bytes(_sealed(data, recorded) if sealed is None else data)

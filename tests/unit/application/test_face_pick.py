@@ -405,6 +405,27 @@ def test_a_map_kept_before_the_seal_is_still_the_map_before_when_a_re_check_neve
     assert fm is not None and token == old
 
 
+def test_an_unsealed_map_another_check_stored_is_never_sealed_as_the_map_before(store, monkeypatch, tmp_path):
+    # during a rollout an older image's re-check replaced the map (no seal) and never recorded: the record still names
+    # T1 with T1's counts. A new check must not seal that map with T1 and keep it as the map before - read under T1 it
+    # would be taken for the recorded map ever after, its faces numbered anew
+    from meshpipeline.cad import face_map as FM
+    facts = _checked(store, monkeypatch, _plate_step(tmp_path))
+    kept = facts[face_pick.FACT_KEY]
+    key = gc.check_object_key(SID, "scout.json")
+    stored = json.loads(store.objects[key])
+    stored["facts"][face_pick.FACT_KEY] = {**kept, "faces": int(kept["faces"]) + 2}    # not this map's counts
+    store.objects[key] = json.dumps(stored).encode()
+    fm = FM.from_bytes(store.objects[gc.check_object_key(SID, face_pick.OBJECT_NAME)])
+    store.objects[gc.check_object_key(SID, face_pick.OBJECT_NAME)] = FM.to_bytes(fm)    # unsealed
+    store.objects.pop(gc.check_object_key(SID, face_pick.PREVIOUS_NAME), None)
+    face_pick.keep(SID, fm)                                                            # a new check, never recorded
+    assert gc.check_object_key(SID, face_pick.PREVIOUS_NAME) not in store.objects
+    face_pick._cache.clear()
+    face_pick._seen.clear()
+    assert face_pick.snapshot(SID) == (None, 1.0, "")                                  # no map, marks made again
+
+
 def test_a_part_that_cannot_be_read_keeps_no_map_and_never_fails(store, monkeypatch, tmp_path):
     bad = tmp_path / "bad.step"
     bad.write_text("not a step file")
