@@ -3495,3 +3495,14 @@ commit.
 Live, f6266dafa (pass 112 and the stage): THE PROGRESS LINES ARE ON THE RUN PAGE - "Simplifying the part: small holes
 and fillets that barely change the result are removed, each checked first with a local simulation (up to 10
 minutes)." and "Simplified: 24 small features removed; the mesh is built from the simplified part." (the engine's row).
+
+Live, f6266dafa in full: own load simplified - 24 fillets, "less than 0.001%", the check 91.5 s, the staging proof
+4.1 s, both progress lines on the page; marks: stale 409, ok 200, back with their map, gone 409; unticked: succeeded,
+no section; ticked: 24 fillets, 0.003%, the check 25.1 s, both progress lines on the page.
+
+## 2026-12-06 - a hundred-and-fourteenth review: nothing new, two owner's items
+
+The reviewer traced the choice into the run, the graph's order, the clocks and the files, the records and delivery,
+the marked faces and the cleanup, and found no blocking bug in the new code. Kept: a resumed run hands back the
+upload as its repaired CAD (the owner's item; main does the same), and the screen margin 0.5 against the recorded
+0.8 (the owner's item).
