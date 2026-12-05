@@ -232,6 +232,21 @@ def test_a_removal_its_clock_stopped_says_so():
     assert s["said"] == "The features could not be removed within its 60 s limit, so the part was meshed as uploaded."
 
 
+def test_corners_that_forced_a_redo_past_the_clock_are_said_as_the_cause():
+    # a removal would leave an inside corner, so the others were removed again - past the removal clock: the corners
+    # are the cause (simplify_step_file says so), never a removal that merely ran out of time
+    m = {"budget": 0.001, "refusal": "inside_corner", "remove_out_of_time": 2, "remove_s": 60.0, "operations": [
+        {"feature": "blend3", "kind": "blend", "status": "not_removed", "reason": "it would leave a sharp inside corner"},
+        {"feature": "blend4", "kind": "blend", "status": "not_removed",
+         "reason": "not tried: the removal reached its time limit"}]}
+    s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
+                                                                 "detail": {"measurements": m}}})
+    assert s["said"] == ("Removing some of the features would leave sharp inside corners, which spoil stress results, "
+                         "and the rest could not be removed again within its 60 s limit, so the part was meshed as "
+                         "uploaded.")
+    assert s["refusal"] == "inside_corner"
+
+
 def test_the_section_says_where_the_attempts_time_went():
     attempt = {"attempted": True, "outcome": "simplified", "operations": [],
                "verification": {"budget": 0.001, "estimated_change": -1e-5,

@@ -346,6 +346,18 @@ def test_a_first_check_downloads_no_map_before_and_keeps_none(store, monkeypatch
     assert gc.check_object_key(SID, face_pick.PREVIOUS_NAME) not in store.objects
 
 
+def test_a_stored_map_that_will_not_parse_is_no_map_never_a_store_that_failed(store, monkeypatch, tmp_path):
+    # truncated or corrupt bytes are the same every read: no map (the marks are not shown again, a confirmation with
+    # them is told to mark again) - never an error a confirmation answers 503 "confirm again" to, forever
+    facts = _checked(store, monkeypatch, _plate_step(tmp_path))
+    token = facts[face_pick.FACT_KEY]["token"]
+    store.objects[gc.check_object_key(SID, face_pick.OBJECT_NAME)] = b"not an archive"
+    face_pick._cache.clear()
+    face_pick._seen.clear()
+    assert face_pick.snapshot(SID) == (None, 1.0, "")
+    assert face_pick.token_of(SID, {face_pick.FACT_KEY: {"token": token}}) == ""
+
+
 def test_two_re_checks_that_never_recorded_still_leave_the_recorded_map(store, monkeypatch, tmp_path):
     # the map before is moved only when it is the recorded one: a second failed re-check never pushes the map the
     # record names out for the orphan the first one left

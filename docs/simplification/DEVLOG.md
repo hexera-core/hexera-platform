@@ -3263,3 +3263,15 @@ Kept, with reasons:
 
 No rescreen: what is removed is not changed (a record's identity, a sentence, and the name of a refusal on a part
 that was refused either way).
+
+## 2026-12-06 - a hundred-and-first review: two small ones fixed, one kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) a removal that would leave an inside corner, whose redo of the others then ran past the removal clock, was said only as "The features could not be removed within its 60 s limit": the card read the late count before the refusal, though simplify_step_file names the corners as the cause | said as both, corners first: "Removing some of the features would leave sharp inside corners, which spoil stress results, and the rest could not be removed again within its 60 s limit, so the part was meshed as uploaded." Test |
+| 2 | (nit) a stored face map that downloads but will not parse (truncated, corrupt) raised from `_load`: every confirmation carrying marks answered 503 "confirm again" - forever, the same bytes every time - and the marks kept being shown again | a map that will not parse is no map: the marks are not shown again and a confirmation with them is told to mark again (MARKS_NO_MAP); a store that fails still raises (503, to be pressed again). Test: corrupt bytes give no map and no token (fails on the old code) |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- The branch's size (the split, above).

@@ -134,7 +134,17 @@ def _load(session_id: str, token: str):
             _seen.pop(key, None)
             _cache.pop(key, None)
         return None
-    fm = FM.from_bytes(data)
+    try:
+        fm = FM.from_bytes(data)
+    except Exception as exc:  # noqa: BLE001 - a map that will not parse is no map: never a store that failed
+        # READ BUT NOT PARSED (truncated, corrupt): the same answer every time, so it is no map - marks are not shown
+        # again and a confirmation carrying them is told to mark again (MARKS_NO_MAP), never "confirm again" (503)
+        # forever. A store that fails still raises, above
+        logger.warning("face pick: the stored face map could not be read (%s) - no map", type(exc).__name__)
+        with _lock:
+            _seen.pop(key, None)
+            _cache.pop(key, None)
+        return None
     with _lock:
         _cache[key] = fm
         while len(_cache) > _CACHE_SIZE:

@@ -356,7 +356,16 @@ def _section(state: Mapping) -> dict:
                 out["said"] = _after_check_said(checked)
             elif checked["remove_late"] and not checked["checked_count"]:
                 limit = f"its {checked['remove_s']:.0f} s limit" if checked.get("remove_s") else "its time limit"
-                out["said"] = f"The features could not be removed within {limit}, so the part was meshed as uploaded."
+                if isinstance(m, Mapping) and m.get("refusal") == "inside_corner":
+                    # THE CORNERS ARE THE CAUSE: the late ones were only put back for the redo the corners forced
+                    # (simplify_step_file) - never said as a removal that merely ran out of time
+                    out["said"] = ("Removing some of the features would leave sharp inside corners, which spoil stress "
+                                   f"results, and the rest could not be removed again within {limit}, so the part was "
+                                   "meshed as uploaded.")
+                    out["refusal"] = "inside_corner"
+                else:
+                    out["said"] = (f"The features could not be removed within {limit}, so the part was meshed as "
+                                   "uploaded.")
             elif checked["stopped"] or (checked["out_of_time"] and not checked["checked_count"]):
                 out["said"] = _out_of_time_said(checked)
             elif checked["abstained"]:
