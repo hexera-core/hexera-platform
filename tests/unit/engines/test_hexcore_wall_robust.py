@@ -1225,6 +1225,44 @@ def test_a_seam_narrower_than_the_bridge_width_is_found_from_the_skin_alone():
     assert "bridged over" in delivered_words({"reason": "not_closed", "projection": {"bridged": rec}})
 
 
+def _vee(mouth: float, depth: float = 2.0, step: float = 0.05):
+    """A flat skin (normals +z) with a V-shaped seam `mouth` wide closing to zero `depth` down, along y."""
+    w = 0.5 * mouth
+    corners = [(-3.0, 0.0), (-w, 0.0), (0.0, -depth), (w, 0.0), (3.0, 0.0)]
+    prof: list = [corners[0]]
+    for (x0, z0), (x1, z1) in zip(corners[:-1], corners[1:]):
+        n = max(1, int(np.ceil(np.hypot(x1 - x0, z1 - z0) / step)))
+        prof += [(x0 + (x1 - x0) * k / n, z0 + (z1 - z0) * k / n) for k in range(1, n + 1)]
+    ys = np.linspace(0.0, 4.0, 41)
+    V = np.array([(x, y, z) for y in ys for (x, z) in prof], float)
+    m = len(prof)
+    F = []
+    for j in range(len(ys) - 1):
+        for i in range(m - 1):
+            a, b, c, d = j * m + i, j * m + i + 1, (j + 1) * m + i, (j + 1) * m + i + 1
+            F += [(a, b, c), (b, d, c)]
+    return V, np.array(F, np.int64)
+
+
+def test_a_seam_closing_to_zero_like_a_wedge_is_bridged_to_its_root_and_a_wide_vee_is_not():
+    """WALL-tmp24: a narrow wedge (mouth 0.25 mm, 2 mm deep) is found along its walls AND at its root, where the walls
+    meet and none faces the other; a 90 degree V 4 mm wide stays laid, its root included."""
+    from meshpipeline.cad.alpha_wrap import project as PJ
+    V, F = _vee(0.25)
+    inner = np.abs(V[:, 1] - 2.0) < 1.5
+    root = inner & (np.abs(V[:, 0]) < 1e-9) & (V[:, 2] < -1.99)
+    walls = inner & (V[:, 2] < -0.2) & (V[:, 2] > -1.99)
+    assert root.sum() > 10 and walls.sum() > 100
+    nar = PJ.narrow_gap_points(V, F, 0.5)
+    assert nar[root].all() and nar[walls].all()
+    assert not nar[inner & (np.abs(V[:, 0]) > 1.0)].any()
+    # (the root's normal points straight out of the wedge: no wall faces it, it is found through the walls)
+    assert np.all(PJ._vertex_normals(V, F)[root][:, 2] > 0.99)
+    V2, F2 = _vee(4.0)
+    inner2 = np.abs(V2[:, 1] - 2.0) < 1.5
+    assert not PJ.narrow_gap_points(V2, F2, 0.5)[inner2].any()
+
+
 def test_what_the_flow_reaches_has_one_home_and_one_width():
     # WALL-tmp12 moved to cad/alpha_wrap/enclosed.py (the gate names it as before); the width that decides reach for a
     # wrapped wall is the wrap's sealed gap - the smallest-gap step's when it held finer

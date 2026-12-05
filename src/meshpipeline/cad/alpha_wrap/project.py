@@ -34,6 +34,13 @@ PUTBACK_RING_AFTER = 6
 BRIDGE_RULE = "WALL-tmp24"
 BRIDGE_ROUNDS = 3
 BRIDGE_FACING_COS = -0.5
+#: ...and a seam whose walls close to zero like a wedge: its root, where the walls meet and none faces another, is
+#: bridged with them - a laid point joined by an edge to the seam's bridged walls (up to BRIDGE_ROOT_RINGS rings) whose
+#: skin, half the width out along its normal, is nearer than BRIDGE_WEDGE_SHARE of that step (the space in front of it
+#: narrower than the width). Joined to the walls only: by a wide groove's square inside corner the same nearness is the
+#: part's own corner and stays laid
+BRIDGE_WEDGE_SHARE = 0.5
+BRIDGE_ROOT_RINGS = 8
 
 
 def _vertex_normals(V: np.ndarray, F: np.ndarray) -> np.ndarray:
@@ -46,7 +53,8 @@ def _vertex_normals(V: np.ndarray, F: np.ndarray) -> np.ndarray:
 
 def narrow_gap_points(V2: np.ndarray, F: np.ndarray, gap_mm: float, among: np.ndarray | None = None) -> np.ndarray:
     """WALL-tmp24: the points of the closed skin (V2, F) whose outward side meets the skin's own facing side within
-    `gap_mm` - the skin's two walls of a gap narrower than that (a boolean per point; only `among` are looked at)."""
+    `gap_mm` - the skin's two walls of a gap narrower than that - and the root between such walls, where they close
+    in like a wedge (BRIDGE_WEDGE_SHARE); a boolean per point; only `among` are looked at."""
     from meshpipeline.cad.surface_wrap import SurfaceDistance
     V2 = np.asarray(V2, np.float64)
     F = np.asarray(F, np.int64)
@@ -61,8 +69,22 @@ def narrow_gap_points(V2: np.ndarray, F: np.ndarray, gap_mm: float, among: np.nd
     h = 0.5 * float(gap_mm)
     q = V2[idx] + h * vn[idx]
     # (sampled finer than the gap: a long triangle across from a point is found by its samples)
-    _d, it = SurfaceDistance(T, max(h, 1e-9)).query(q)
+    d, it = SurfaceDistance(T, max(h, 1e-9)).query(q)
     out[idx] = np.einsum("ij,ij->i", vn[idx], nt[it]) < BRIDGE_FACING_COS
+    close = np.zeros(len(V2), bool)
+    close[idx] = (d < BRIDGE_WEDGE_SHARE * h) & ~out[idx]
+    if out.any() and close.any():
+        # the wedge's root: the close-in points joined by an edge to the bridged walls, ring by ring
+        E = np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+        E = E[close[E[:, 0]] | close[E[:, 1]]]
+        for _ in range(BRIDGE_ROOT_RINGS):
+            grow = np.zeros(len(V2), bool)
+            grow[E[out[E[:, 0]], 1]] = True
+            grow[E[out[E[:, 1]], 0]] = True
+            grow &= close & ~out
+            if not grow.any():
+                break
+            out |= grow
     return out
 
 
