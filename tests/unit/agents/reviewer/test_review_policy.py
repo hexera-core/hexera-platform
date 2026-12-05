@@ -167,7 +167,7 @@ def test_sae_8e8e8309_shape_call_is_overruled_by_the_measured_snap(ledger):
     ("flow_passage_preserved", "wrong_flow_setup", "inlet as inlet; outlet_1 as outlet", "patch",
      PIPE_BRIEF, {}),
     # prism layers requested, none seen, and no layer count taken (a measured count is told with the mesh instead -
-    # LAD-cfd-tmp12, test_a_measured_layer_count_is_told_never_a_failure)
+    # LAD-cfd-tmp30, test_a_measured_layer_count_is_told_never_a_failure)
     ("prism_layer_coverage", "requirement_absent", "5 prism layers", "slice", CRM_BRIEF,
      {**CRM_MEASURED, "layer_coverage_pct": None}),
     # a requested refinement zone left exactly at background size
@@ -249,7 +249,7 @@ def test_a_wrong_problem_may_also_ask_for_the_rebuild_that_fixes_it(ledger):
 
 
 def test_a_measured_layer_count_is_told_never_a_failure(ledger):
-    # LAD-cfd-tmp12 (standing rule of 4 Dec): layer coverage is a note on a delivered mesh - even 0% measured; the
+    # LAD-cfd-tmp30 (standing rule of 4 Dec): layer coverage is a note on a delivered mesh - even 0% measured; the
     # rebuild the finding asks for is still asked
     L, ids = ledger
     j = _j(_f("prism_layer_coverage", [ids["slice"]], wrong_problem="requirement_absent",

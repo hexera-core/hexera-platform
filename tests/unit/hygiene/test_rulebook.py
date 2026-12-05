@@ -17,7 +17,8 @@ _ROW = re.compile(r"^\|\s*([A-Z]+-[A-Za-z0-9-]+)\s*\|\s*([^|]+?)\s*\|")
 #: A string in the code that is exactly a rule ID of a family the book defines.
 _FAMILIES = ("ENG", "SW", "DEL", "VER", "PLAN", "LAD", "TIME", "INS", "RUN", "AI", "MESH",
              "NOTE", "STD", "FLOW", "WRAP")
-_ID = re.compile(r"^(?:" + "|".join(_FAMILIES) + r")-[A-Za-z0-9]+(?:-[0-9]+)?$")
+#: (a three-part id - LAD-cfd-3, LAD-cfd-tmp30 - is one too: its last part a number, or letters then a number)
+_ID = re.compile(r"^(?:" + "|".join(_FAMILIES) + r")-[A-Za-z0-9]+(?:-[A-Za-z]*[0-9]+)?$")
 
 
 def _book() -> dict[str, str]:

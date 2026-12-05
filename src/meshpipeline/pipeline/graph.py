@@ -468,8 +468,8 @@ def route_after_executor(
             # on the same plan (owner part B, 4 Dec: snappyHexMesh ran 36 min at 4 M cells and was cut); the ladder
             # hands the run to the next engine instead, with the time the run has left
             logger.warning("route_after_executor: a guard clock stopped the attempt on %s - another engine takes "
-                           "over instead of an unchanged replay (TIME-tmp2) → classifier - job_id=%s",
-                           state.get("engine"), state.get("job_id"))
+                           "over instead of an unchanged replay (%s) → classifier - job_id=%s",
+                           state.get("engine"), RULE_NO_UNCHANGED_REPLAY, state.get("job_id"))
             return "node_classifier"
         if _after_guard_trip(state) == "replay":
             return "node_guard_replay"
@@ -572,6 +572,9 @@ def route_after_executor(
     )
     return _sound_or_end(state)
 
+
+#: TIME-tmp2: no unchanged replay while another engine can take the run (route_after_executor)
+RULE_NO_UNCHANGED_REPLAY = "TIME-tmp2"
 
 #: WORD-tmp11: the live line a mesh delivered with concerns ends on - the result's own headline, word for word
 #: (application/final_result.concerns_headline / problems_headline, LOCAL-tmp117, where that branch has landed; this

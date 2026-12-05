@@ -767,7 +767,7 @@ def _run_and_judge(ctx: BuilderToolContext, prepared: PreparedMeshRun) -> dict:
     if _handed is not None:
         return _handed
     if res.get("fidelity_first") and not _fatal_as_built(res):
-        # LAD-cfd-tmp12 (4 Dec standing rule): the rescue is skipped (TIME-15), but a mesh as built that checkMesh calls
+        # LAD-cfd-tmp30 (4 Dec standing rule): the rescue is skipped (TIME-15), but a mesh as built that checkMesh calls
         # valid is judged as usual - the CAD check's refusal then keeps it as the last resort with how far it is off,
         # never a refusal standing over a mesh a solver runs
         logger.warning("run_mesh: %s - not rescued; the mesh as built is valid and is judged as built",

@@ -138,7 +138,7 @@ def test_a_concern_names_the_finding_with_its_number_and_the_way_on():
 
 
 def test_a_single_body_more_than_half_missed_is_the_last_resort_never_nothing():
-    # LAD-cfd-tmp12 (standing rule of 4 Dec: a run ends without a mesh only when no engine wrote a valid one): a valid
+    # LAD-cfd-tmp30 (standing rule of 4 Dec: a run ends without a mesh only when no engine wrote a valid one): a valid
     # mesh far from the CAD is kept, marked as the last resort, and says how far, in plain words
     for rec, pct in ((_fidelity(missed=0.6, hidden=0), "60%"), (_fidelity(missed=0.1, off=0.7), "70%"),
                      (_fidelity(missed=0.01, vol_err=-0.6, verdicts={"volume": "rebuild"}), "60%")):

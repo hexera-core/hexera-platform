@@ -133,7 +133,7 @@ def _shape_claim(L, eid):
 
 @pytest.mark.parametrize("verdict, blocks", [("concern", False), ("pass", False)])
 def test_a_shape_claim_follows_the_measured_body_verdict(verdict, blocks):
-    # LAD-cfd-tmp12 (standing rule of 4 Dec): measured as NOT following the part, the claim no longer fails the valid
+    # LAD-cfd-tmp30 (standing rule of 4 Dec): measured as NOT following the part, the claim no longer fails the valid
     # mesh either - what the CAD check found is told with it, and the rebuild at finer cells is still asked for
     L = EvidenceLedger()
     eid = L.add_render_view(CV.VIEW_THIN, CAD_ARTIFACT, "open", image_ok=True)

@@ -326,7 +326,7 @@ RULE_G8 = "LAD-cfd-8"
 #: under every other kept mesh and delivered with that said when no engine built a closer one.
 NOT_THE_PART_SHARE = 0.5
 #: THE RULE for a valid mesh past NOT_THE_PART_SHARE (docs/RULES.md): the last resort, never nothing.
-LAD_FAR_FROM_CAD = "LAD-cfd-tmp12"
+LAD_FAR_FROM_CAD = "LAD-cfd-tmp30"
 #: Non-orthogonality a solver cannot take (OpenFOAM's practical bound, the board's CB-V3a).
 SOLVER_HARD_NON_ORTHO = 85.0
 #: The quality bars that measure plain cell shape (engines/*/criteria.py keys).
@@ -444,7 +444,7 @@ def deliverable_refusal(gate: str, quality: Mapping | None, facts: Mapping | Non
         if not (missed or off or verr):
             return None
         if max(missed, off, verr) > NOT_THE_PART_SHARE:
-            # LAD-cfd-tmp12: A VALID MESH THAT MISSES MOST OF THE CAD IS THE LAST RESORT, NEVER NOTHING. checkMesh calls
+            # LAD-cfd-tmp30: A VALID MESH THAT MISSES MOST OF THE CAD IS THE LAST RESORT, NEVER NOTHING. checkMesh calls
             # it valid, so it is kept - ranked under every other kept mesh (resolution_policy._refused_order) - and
             # delivered, with how much it missed, only when no engine built a closer one
             worst = max(missed, off, verr)

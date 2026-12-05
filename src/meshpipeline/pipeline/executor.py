@@ -908,7 +908,7 @@ async def node_executor(state: PipelineState) -> dict:
         # LAD-cfd-8: a sound mesh a gate refused, kept - ranked under every mesh no gate refused -
         # with the refusal as its concern. The CAD-fidelity record already says its own (the delivery's
         # cad_fidelity caveat reads the manifest), so it adds no second line
-        # (LAD-cfd-tmp12: a last-resort mesh far from the CAD says that itself - the record's line does not)
+        # (LAD-cfd-tmp30: a last-resort mesh far from the CAD says that itself - the record's line does not)
         _concern_caveats = [*requirement_caveats,
                             *([] if _refused_deliverable.get("gate") == "cad_fidelity"
                               and not _refused_deliverable.get("last_resort")

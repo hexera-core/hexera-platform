@@ -723,7 +723,7 @@ def _beats(a: Mapping, b: Mapping, ctx: Mapping | None = None) -> bool:
 def _refused_order(a: Mapping, b: Mapping):
     """+1 where `a` is the better refused mesh on that count, -1 where `b` is, 0 where they tie. A mesh past
     the solver's hard non-orthogonality ranks under every mesh inside it, before anything else (LAD-cfd-11):
-    it is kept only as the last resort. Under it again: a mesh far from the CAD (LAD-cfd-tmp12, `last_resort`)."""
+    it is kept only as the last resort. Under it again: a mesh far from the CAD (LAD-cfd-tmp30, `last_resort`)."""
     la, lb = bool(a.get("last_resort")), bool(b.get("last_resort"))
     yield 0 if la == lb else (-1 if la else 1)
     pa, pb = _past_hard(a), _past_hard(b)
