@@ -1771,14 +1771,25 @@ def _deepest(mask: np.ndarray, grid: Grid) -> tuple[np.ndarray, float]:
 class Leak:
     """The staged boundary does not hold the fluid: the flood from the seed reached the open air."""
     point: np.ndarray               # where it got out, about
-    width: float                    # how wide the way out is, about (a cube's multiple)
+    width: float                    # how wide the way out is, about (to a cube where it was measured)
+    #: INT-tmp12: the passage it leaves, its clearance (radius) beside the way out; nan when not read
+    passage: float = math.nan
 
 
-def leak_test(V: np.ndarray, F: np.ndarray, seed, *, cells: int = GRID_CELLS) -> tuple[Leak | None, dict]:
+def leak_test(V: np.ndarray, F: np.ndarray, seed, *, cells: int = GRID_CELLS, lids=None) -> tuple[Leak | None, dict]:
     """Flood a staged fluid boundary from its seed: (None, facts) when the flood stays inside, else
-    (the leak, facts). The leak is located by thickening the wall a cube at a time until the flood
-    stays in: the cubes the thin flood reached and the thick one did not, next to the thick one's
-    edge, are the way out."""
+    (the leak, facts). INT-tmp12 (cad/leak_grid): the cubes are split finer round every lid narrower
+    than a few cubes (`lids`: a mask of the lid faces) and round a seed near a wall, a seed in a wall
+    cube starts on its own side, and the way out always has a place and a width."""
+    from meshpipeline.cad.leak_grid import leak_flood
+    got = leak_flood(V, F, seed, cells=cells, lids=lids)
+    if got.point is None:
+        return None, got.facts
+    return Leak(point=np.asarray(got.point, float), width=float(got.width), passage=float(got.passage)), got.facts
+
+
+def _leak_test_cubes(V: np.ndarray, F: np.ndarray, seed, *, cells: int = GRID_CELLS) -> tuple[Leak | None, dict]:
+    """The leak test before INT-tmp12 (one grid, the wall thickened a cube at a time): kept for comparison only."""
     from scipy import ndimage
     grid = Grid.around(V.min(axis=0), V.max(axis=0), cells=cells)
     shape = grid.shape

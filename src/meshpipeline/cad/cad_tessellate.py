@@ -2274,7 +2274,13 @@ def _triangles_of(shape) -> list:
 def tessellate_internal(geom_path, out_dir, **kwargs) -> dict:
     """The fluid of a CAD solid, staged for internal flow (_tessellate_internal) - and, ON THE CFD
     WRAP RUNG (LAD-cfd-5), wrapped before any engine reads it (cad/surface_wrap.wrap_staged_if_asked).
-    On every other run the record is exactly the staging's."""
+    On every other run the record is exactly the staging's. INT-tmp28: a declared opening already left as wall on this
+    run (cad/internal_surface.openings_left_as_wall, beside the staging's folder) is no port to stage."""
+    from meshpipeline.cad.internal_surface import openings_left_as_wall
     from meshpipeline.cad.surface_wrap import wrap_staged_if_asked
+    gone = set(openings_left_as_wall(Path(out_dir).parent))
+    if gone and kwargs.get("declared_ports"):
+        kwargs["declared_ports"] = [p for p in kwargs["declared_ports"]
+                                    if not (isinstance(p, dict) and str(p.get("name") or "") in gone)]
     record = _tessellate_internal(geom_path, out_dir, **kwargs)
     return wrap_staged_if_asked(record, Path(out_dir))

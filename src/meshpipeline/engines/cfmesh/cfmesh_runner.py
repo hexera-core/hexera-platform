@@ -1911,6 +1911,8 @@ def _configure_internal(workspace, *, strategy: dict, wall_patch: str,
     _bore = read_input_kind(ws) != "fluid-domain"
     try:
         t, _wall_key, _bound_note = _bind_intake_shared(t, _decl, bore=_bore)
+        from meshpipeline.cad.internal_surface import bound_patches as _bound_patches
+        _decl = _bound_patches(ws, _decl)   # INT-tmp28: less any opening left as wall (staging or binding)
         from meshpipeline.engines.region_check import record_port_openings, trusted_declaration
         # sized from the measured opening where the typed size disagrees (as the gate judges it)
         _sizing_decl = trusted_declaration(

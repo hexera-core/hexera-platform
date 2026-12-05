@@ -751,7 +751,8 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
     spec = P.read_spec(ws)
     if spec.get("flow") == "internal":
         # INTERNAL (bodyfit-internal): the fluid solid's own run (engines/bodyfit/internal_run.py, LAD-cfd-25)
-        if not (ws / "bodyfit_fluid.brep").exists() and not spec.get("inside_wrap"):
+        # (a wall of triangles - the inside wrap's, INS-54, or a triangle file's, INT-tmp1 - needs no fluid solid)
+        if not (ws / "bodyfit_fluid.brep").exists() and not spec.get("inside_wrap") and not spec.get("triangle_wall"):
             return {"rc": 1, "timed_out": False,
                     "log_tail": "bodyfit: no fluid solid (bodyfit_fluid.brep) - the mesher was not started"}
         from meshpipeline.engines.bodyfit.internal_run import run as run_internal

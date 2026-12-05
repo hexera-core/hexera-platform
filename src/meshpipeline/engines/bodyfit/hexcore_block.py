@@ -243,14 +243,16 @@ RULE_BANDS_PER_GROUP = "LAD-cfd-tmp24"
 
 
 def cut_and_repair(m: dict, removed: np.ndarray, body_cells: np.ndarray, *, rounds: int = PINCH_ROUNDS,
-                   open_ok: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
+                   open_ok: np.ndarray | None = None, min_island: int | None = None) -> tuple[np.ndarray, dict]:
     """LAD-cfd-23's cut made sound: removed cubes in a group that touches no body face are put back (a hole in the
     air the band could not reach); then, round by round, the cut gives way LOCALLY where its surface is pinched (an
     edge or a corner shared by faces that do not form one sheet): every kept cube touching a point of a pinched face
     is taken out. Taking out only the cube that owns a pinched face moved the pinch one cube along a stepped edge,
     round after round (board prop12: 482 .. 91 pinched faces after 30 rounds, 5,701 cubes eaten before it ended at
     round 81); the whole corner round the pinch goes at once (2 rounds, 715 cubes). Last, kept cubes cut off from the
-    main body of cubes go with the band. Returns (removed, record: pinch_rounds, pinch_given_up, ...)."""
+    main body of cubes go with the band - INT-tmp22, `min_island` given (inside a fluid, one group of cubes per wide
+    chamber): every group of at least that many cubes is kept, the smaller go with the band. Returns (removed,
+    record: pinch_rounds, pinch_given_up, island_cells, islands_kept, ...)."""
     own, nei, nc = m["owner"], m["neighbour"], int(m["n_cells"])
     removed = removed.copy()
     rec: dict = {"cut_cells": int(removed.sum())}
@@ -299,12 +301,83 @@ def cut_and_repair(m: dict, removed: np.ndarray, body_cells: np.ndarray, *, roun
     both = keep[own[:len(nei)]] & keep[nei]
     lab = _components(nc, own[:len(nei)][both], nei[both])
     if keep.any():
-        main = np.bincount(lab[keep]).argmax()
-        island = keep & (lab != main)
+        counts = np.bincount(lab[keep], minlength=int(lab.max()) + 1)
+        if min_island is None:
+            big = np.zeros(len(counts), bool)
+            big[counts.argmax()] = True
+        else:
+            big = counts >= int(min_island)
+        island = keep & ~big[lab]
         removed[island] = True
         rec["island_cells"] = int(island.sum())
+        rec["islands_kept"] = int(big.sum())
     rec["removed_cells"] = int(removed.sum())
     return removed, rec
+
+
+#: INT-tmp23: a group of cubes the room rule takes out is named as a passage in the record when it has this many
+ROOM_REPORT_MIN = 8
+
+
+def room_filter(m: dict, centre: np.ndarray, edge: np.ndarray, dist: np.ndarray, removed: np.ndarray,
+                stack_m: float, wall_m: float, n: int = HX.ROOM_CUBES) -> tuple[np.ndarray, dict]:
+    """INT-tmp23 on the cut core: a kept cube stays only near a cube that stands in a passage with room - one whose
+    centre is HX.room_seed_distance from the wall (the middle of a passage at least HX.room_needed wide) - within n/2 of
+    its own edges of it, so a passage keeps cubes only where it holds n of them across (the cut alone kept one or two in
+    a passage too narrow for them). The cubes taken out are grouped by face (one group per narrower passage) and each
+    group's width read: twice its cubes' 90th-percentile distance from the wall, plus one finest cube. Returns
+    (removed, record: room_rule, room_need_m, room_seeds, room_dropped_cubes, narrow_passages)."""
+    from scipy.spatial import cKDTree
+    own, nei, nc = m["owner"], m["neighbour"], int(m["n_cells"])
+    removed = removed.copy()
+    kept = ~removed
+    seed = kept & (np.asarray(dist, float) >= HX.room_seed_distance(stack_m, wall_m, n))
+    rec: dict = {"room_rule": HX.RULE_ROOM, "room_need_m": HX.room_needed(stack_m, wall_m, n),
+                 "room_seeds": int(seed.sum())}
+    stay = np.zeros(nc, bool)
+    if seed.any():
+        idx = np.where(kept)[0]
+        d, _k = cKDTree(centre[seed]).query(centre[idx], k=1)
+        stay[idx] = d <= 0.5 * int(n) * np.asarray(edge, float)[idx] * (1.0 + 1e-6)
+    drop = kept & ~stay
+    removed |= drop
+    rec["room_dropped_cubes"] = int(drop.sum())
+    narrow = []
+    if drop.any():
+        both = drop[own[:len(nei)]] & drop[nei]
+        lab = _components(nc, own[:len(nei)][both], nei[both])
+        for g in np.unique(lab[drop]):
+            cells = np.where(drop & (lab == g))[0]
+            if len(cells) < ROOM_REPORT_MIN:
+                continue
+            w = 2.0 * float(np.percentile(dist[cells], 90)) + float(np.min(edge[cells]))
+            narrow.append({"width_m": round(w, 9), "cubes": int(len(cells))})
+    rec["narrow_passages"] = sorted(narrow, key=lambda r: r["width_m"])
+    return removed, rec
+
+
+def passage_widths(ws: Path, spec: dict) -> np.ndarray | None:
+    """INT-tmp23: the passage width (metres) at every wall point of the plan's size file - twice the passage radius it
+    holds (internal_plan.write_sizes, the reading the resolution gate judges); None when the file has none."""
+    from meshpipeline.engines.bodyfit import internal_plan as IP
+    f = ws / str(spec.get("size_file") or IP.SIZE_FILE)
+    try:
+        r = IP.read_hold(f)
+    except (OSError, ValueError, IndexError):
+        return None
+    r = np.asarray(r, float)
+    return 2.0 * r if len(r) and float(r.max()) > 0 else None
+
+
+def narrow_range(widths: np.ndarray | None, need_m: float) -> list[float]:
+    """INT-tmp23: the narrowest (5th percentile) and the widest passage width under `need_m` (mm), [] when none is."""
+    if widths is None:
+        return []
+    w = np.asarray(widths, float)
+    w = w[(w > 0) & (w < float(need_m))]
+    if not len(w):
+        return []
+    return [round(float(np.percentile(w, 5)) * MM, 3), round(float(w.max()) * MM, 3)]
 
 
 def ear_clip(P3: np.ndarray) -> list[tuple[int, int, int]]:
@@ -428,7 +501,9 @@ def split_join(pm: Path, patch: str) -> dict:
         fh.write(_HDR.format(cls="labelList", extra=note + 'location "constant/polyMesh"; ', obj="owner"))
         fh.write(f"{len(owner)}\n(\n" + "\n".join(map(str, owner)) + "\n)\n")
     write_boundary(pm, patches)
-    return {"join_faces": int(s1 - s0), "join_triangles": int(s1 - s0 + added)}
+    # the cubes on the join keep their shape as seven-face (or more) cells, which checkMesh counts as polyhedra
+    return {"join_faces": int(s1 - s0), "join_triangles": int(s1 - s0 + added),
+            "join_cubes": int(len(np.unique(own[s0:s1])))}
 
 
 def join_surface(pm: Path, patch: str) -> tuple[np.ndarray, np.ndarray]:
@@ -481,20 +556,24 @@ def block_mesh_dict(spec: dict, core: dict) -> str:
     lo, hi = spec["domain_min"], spec["domain_max"]
     V = [(lo[0], lo[1], lo[2]), (hi[0], lo[1], lo[2]), (hi[0], hi[1], lo[2]), (lo[0], hi[1], lo[2]),
          (lo[0], lo[1], hi[2]), (hi[0], lo[1], hi[2]), (hi[0], hi[1], hi[2]), (lo[0], hi[1], hi[2])]
-    ax, sign = int(spec["flow_axis"]), int(spec.get("flow_sign") or 1)
     F = _FACES
-    up, down = ((ax, 0), (ax, 1)) if sign > 0 else ((ax, 1), (ax, 0))
-    floor = ground_face(spec)
-    sides = " ".join(F[(d, s)] for d in range(3) for s in range(2) if d != ax and (d, s) != floor)
-    if spec.get("inlet_name") and spec.get("outlet_name"):
-        bnd = (f"{spec['inlet_name']} {{ type patch; faces ({F[up]}); }} "
-               f"{spec['outlet_name']} {{ type patch; faces ({F[down]}); }} "
-               f"{spec['far_name']} {{ type patch; faces ({sides}); }}")
+    if core.get("inside"):
+        # INT-tmp22: a box round the fluid; every face one patch, which the castellation must leave empty
+        bnd = f"{HX.BOX_PATCH} {{ type patch; faces ({' '.join(F[k] for k in sorted(F))}); }}"
     else:
-        bnd = f"{spec['far_name']} {{ type patch; faces ({F[up]} {F[down]} {sides}); }}"
-    if floor is not None:
-        # LAD-cfd-20: the body stands on the box's floor, a wall of its own
-        bnd += f" {spec['ground']['name']} {{ type wall; faces ({F[floor]}); }}"
+        ax, sign = int(spec["flow_axis"]), int(spec.get("flow_sign") or 1)
+        up, down = ((ax, 0), (ax, 1)) if sign > 0 else ((ax, 1), (ax, 0))
+        floor = ground_face(spec)
+        sides = " ".join(F[(d, s)] for d in range(3) for s in range(2) if d != ax and (d, s) != floor)
+        if spec.get("inlet_name") and spec.get("outlet_name"):
+            bnd = (f"{spec['inlet_name']} {{ type patch; faces ({F[up]}); }} "
+                   f"{spec['outlet_name']} {{ type patch; faces ({F[down]}); }} "
+                   f"{spec['far_name']} {{ type patch; faces ({sides}); }}")
+        else:
+            bnd = f"{spec['far_name']} {{ type patch; faces ({F[up]} {F[down]} {sides}); }}"
+        if floor is not None:
+            # LAD-cfd-20: the body stands on the box's floor, a wall of its own
+            bnd += f" {spec['ground']['name']} {{ type wall; faces ({F[floor]}); }}"
 
     n = core["block_counts"]
     return (_HDR.format(cls="dictionary", extra="", obj="blockMeshDict") + "scale 1;\nvertices ("
@@ -510,6 +589,9 @@ def castellate_dict(spec: dict, core: dict) -> str:
     n = core["block_counts"]
     cell = [(float(hi[d]) - float(lo[d])) / n[d] for d in range(3)]
     inside = [float(lo[d]) + f * cell[d] for d, f in zip(range(3), (0.37, 0.41, 0.43), strict=True)]
+    if core.get("inside"):
+        # INT-tmp22: the cubes are kept inside the fluid - the point the staging found in it, off every cube face
+        inside = HX.inside_point(core["point"], lo, float(core["cube_max_m"]) / 2 ** int(core["levels"]))
     k = int(core["levels"])
     dist = " ".join(f"({r:.9g} {lv})" for r, lv in core["distance_levels"])
     geo = f'{HX.BODY_PATCH} {{ type triSurfaceMesh; file "{HX.BODY_PATCH}.stl"; }}'
@@ -647,17 +729,132 @@ def _castellate(cdir: Path, rec: dict, *, foam: Foam, bashrc: str, deadline: flo
     return f"snappyHexMesh rc {rc}"
 
 
-def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float, ranks: int = 1) -> dict:
+def inside_spec(spec: dict, tris_m: np.ndarray) -> dict:
+    """INT-tmp22: the internal plan as the core reads it - the box round the fluid's closed wall (`tris_m`, wall and caps,
+    metres) with one coarsest cube of margin (HX.inside_box; not the external flow axis or far field), the coarsest cube
+    the largest power-of-two step of the wall cell under the plan's largest cell, and the plan's growth law's rate."""
+    from meshpipeline.engines.bodyfit import internal_plan as IP
+    out = dict(spec)
+    wall = float(spec["wall_m"])
+    far = float(spec.get("max_m") or spec.get("far_m") or wall)
+    out["far_m"] = far
+    cube_max = wall * 2 ** HX.levels(wall, far)
+    t = np.asarray(tris_m, float).reshape(-1, 3)
+    out["domain_min"], out["domain_max"], _n = HX.inside_box(t.min(axis=0).tolist(), t.max(axis=0).tolist(), cube_max)
+    out["growth_rate"] = max(float(spec.get("size_growth") or IP.SIZE_GROWTH) - 1.0, 0.0)
+    for k in ("wake_min", "wake_max", "ground"):
+        out.pop(k, None)
+    return out
+
+
+_UNCLEAN = "the cubes' edge round the body could not be made clean here, so plain tetrahedra fill the air"
+
+
+def cut_core(m: dict, centre: np.ndarray, edge: np.ndarray, dist: np.ndarray, spec: dict, core: dict,
+             patches: list[dict], tris_m: np.ndarray, *, internal: bool = False,
+             widths: np.ndarray | None = None) -> tuple[np.ndarray, dict, str, str]:
+    """LAD-cfd-23's cut on the castellated octree (`m`, its cells' centres, edges and wall distances, its patches):
+    which cubes go (removed), the record, and why the core is refused ("" when it is not) with its words.
+    INT-tmp22 + 23, `internal`: the cut keeps cubes only where the passage has room (room_filter), keeps every group
+    of at least HX.MIN_ISLAND_CUBES, and the box's patch must be empty (a face on it: the castellation leaked out of the
+    fluid); `widths` (passage_widths) gives the narrower passages' words."""
+    wall = float(spec["wall_m"])
+    stack = float(core["stack_m"])
+    removed = HX.cut_cells(dist, edge, stack, wall)
+    if core["fine_classes"]:
+        # LAD-cfd-tmp1: the cut on the band's own size - only cubes the wall cell's cut takes out can come back (the
+        # size is never over the wall cell)
+        from meshpipeline.engines.bodyfit import plan as P
+        near = np.where(removed)[0]
+        size = join_size_field(centre[near], tris_m, core["_tri_class"], wall,
+                               float(spec.get("growth_rate") or P.GROWTH_RATE), stack)
+        removed[near] = HX.cut_cells(dist[near], edge[near], stack, wall, size)
+    own = m["owner"]
+
+    def owners(names) -> np.ndarray:
+        out = [own[p["startFace"]:p["startFace"] + p["nFaces"]] for p in patches if p["name"] in names]
+        return np.unique(np.concatenate(out)) if out else np.zeros(0, np.int64)
+    body_cells = owners({HX.BODY_PATCH})
+    rec: dict = {}
+    if internal:
+        leaked = owners({p["name"] for p in patches if p["name"] != HX.BODY_PATCH and p["nFaces"] > 0})
+        if len(leaked):
+            # INT-tmp22: the castellation reached the box round the fluid - the closed wall let it out
+            return removed, rec, f"the cubes leaked out of the fluid ({len(leaked)} cubes on the box)", (
+                "the cube fill could not be kept inside the passages here, so tetrahedra fill them")
+        removed, room = room_filter(m, centre, edge, dist, removed, stack, wall)
+        rec.update(room)
+    floor = ground_face(spec)
+    open_ok = None
+    if floor is not None:
+        # the cut may reach the floor, where the band's own floor closes it
+        plane = float((spec["domain_min"], spec["domain_max"])[floor[1]][floor[0]])
+        tol = 1e-6 * float(max(b - a for a, b in zip(spec["domain_min"], spec["domain_max"], strict=True)))
+        open_ok = np.abs(m["points"][:, floor[0]] - plane) <= tol
+    removed, cut = cut_and_repair(m, removed, body_cells, open_ok=open_ok,
+                                  min_island=HX.MIN_ISLAND_CUBES if internal else None)
+    rec.update(cut)
+    if internal:
+        need = HX.room_needed(stack, wall)
+        rng = narrow_range(widths, need)
+        if not rng:
+            rng = [round(float(r["width_m"]) * MM, 3) for r in rec.get("narrow_passages") or []]
+        if not (~removed).any():
+            # INT-tmp23: no passage holds cubes - said with the widest passage
+            widest = (float(np.max(widths)) if widths is not None and len(widths)
+                      else 2.0 * float(np.max(dist)) + float(np.min(edge)) if len(dist) else 0.0)
+            return removed, rec, WHY_NO_ROOM, HX.narrow_words([widest * MM], need * MM, none_wide=True)
+        rec["room_words"] = HX.narrow_words(rng, need * MM)
+    if cut["pinch_rounds"] and cut["pinch_rounds"][-1] > 0:
+        # the repair ran out of rounds with the cut surface still pinched: a band closed on it has faces of the join
+        # meeting edge to edge in one cube plane, and gmsh fills them with flat tetrahedra (wrap lab, wall v3_12_c:
+        # 30 rounds, 1,000 -> 100 pinched faces, 15 negative-volume and 51 flat tetrahedra on cube planes)
+        return removed, rec, (f"the cut stayed pinched after {len(cut['pinch_rounds'])} rounds "
+                              f"({cut['pinch_rounds'][-1]} faces)"), _UNCLEAN
+    if cut["pinch_given_up_share"] > PINCH_GIVE_UP_SHARE:
+        # the repair gives way locally; a cut that had to give up more of the core than this is not a local mend
+        return removed, rec, (f"the pinch repair gave up {cut['pinch_given_up']} cubes "
+                              f"({100 * cut['pinch_given_up_share']:.1f}% of the core, at most "
+                              f"{100 * PINCH_GIVE_UP_SHARE:g}%)"), _UNCLEAN
+    ground_name = str(spec["ground"]["name"]) if floor is not None else ""
+    box_cells = owners({p["name"] for p in patches if p["name"] not in (HX.BODY_PATCH, ground_name)})
+    if removed[box_cells].any():
+        return removed, rec, "the cut reached the box", "the body sits too near the edge of the box for the cube fill"
+    rec["bands"] = int(cut["shells"])
+    if cut["shells"] != 1:
+        rec["bands_rule"] = RULE_BANDS_PER_GROUP
+    if cut["shells"] != 1 and (floor is not None or cut["shells"] > BANDS_MAX):
+        # LAD-cfd-tmp24: pieces of the body too far apart for one band each get their own (the band's volume is the
+        # space between all the join's shells and the wall); on the ground the band's floor piece is one loop yet
+        return removed, rec, f"{cut['shells']} separate bands", (
+            "the part is in pieces too far apart for one band of tetrahedra round them, which the cube fill does not "
+            "build yet")
+    if not removed[body_cells].all():
+        return removed, rec, "cubes left on the body", ""
+    return removed, rec, "", ""
+
+
+def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float, ranks: int = 1,
+               internal: bool = False) -> dict:
     """LAD-cfd-23: the cubes in <case>/_hexcore/core with their join split and the join surface beside the case
     (JOIN_FILE). The castellation runs on `ranks` MPI ranks (_castellate). Returns the record: {ok, why, words, levels,
-    cubes, seven_face_cubes, seconds, castellate_ranks, castellate_s, ...}."""
+    cubes, seven_face_cubes, seconds, castellate_ranks, castellate_s, ...}. INT-tmp22, `internal`: the cubes inside the
+    fluid's closed wall (bodyfit_surface.stl holds the wall and the caps), in the box round it (inside_spec), kept
+    from the point inside it, only where the passage has room (room_filter, INT-tmp23), every group of cubes of at
+    least HX.MIN_ISLAND_CUBES kept; one cube size at the wall (no finer classes)."""
     t0 = time.monotonic()
     from meshpipeline.engines import cfd_cell_measures as CM
     tris = read_binary_stl(ws / "bodyfit_surface.stl") / MM
     edges = np.linalg.norm(tris - np.roll(tris, 1, axis=1), axis=2).ravel()
+    if internal:
+        spec = inside_spec(spec, tris)
     core = HX.plan_core(spec)
-    # LAD-cfd-tmp1: the cubes follow the wall's own size - finer round its finer triangles
-    core["_tri_class"], core["fine_classes"] = fine_classes(tris, spec, core)
+    if internal:
+        core.update(inside=True, point=[float(v) for v in spec["interior_point"]], rule_inside=HX.RULE_INSIDE)
+        core["_tri_class"], core["fine_classes"] = np.zeros(len(tris), int), {}
+    else:
+        # LAD-cfd-tmp1: the cubes follow the wall's own size - finer round its finer triangles
+        core["_tri_class"], core["fine_classes"] = fine_classes(tris, spec, core)
     rec: dict = {k: v for k, v in core.items() if k not in ("distance_levels", "_tri_class", "fine_classes")}
     rec["wall_edge_median_m"] = float(np.median(edges)) if len(edges) else None
     rec["surface_rule"] = HX.RULE_SURFACE
@@ -686,58 +883,13 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
     rec["octree_cells"] = int(m["n_cells"])
     centre, edge = cell_boxes(m)
     dist = WallDistance(tris)(centre)
-    wall = float(spec["wall_m"])
-    removed = HX.cut_cells(dist, edge, core["stack_m"], wall)
-    if core["fine_classes"]:
-        # LAD-cfd-tmp1: the cut on the band's own size - only cubes the wall cell's cut takes out can come back (the
-        # size is never over the wall cell)
-        from meshpipeline.engines.bodyfit import plan as P
-        near = np.where(removed)[0]
-        size = join_size_field(centre[near], tris, core["_tri_class"], wall,
-                               float(spec.get("growth_rate") or P.GROWTH_RATE), float(core["stack_m"]))
-        removed[near] = HX.cut_cells(dist[near], edge[near], core["stack_m"], wall, size)
     patches = read_boundary(pm)
-    own = m["owner"]
-
-    def owners(names) -> np.ndarray:
-        out = [own[p["startFace"]:p["startFace"] + p["nFaces"]] for p in patches if p["name"] in names]
-        return np.unique(np.concatenate(out)) if out else np.zeros(0, np.int64)
-    body_cells = owners({HX.BODY_PATCH})
-    floor = ground_face(spec)
-    open_ok = None
-    if floor is not None:
-        # the cut may reach the floor, where the band's own floor closes it
-        plane = float((spec["domain_min"], spec["domain_max"])[floor[1]][floor[0]])
-        tol = 1e-6 * float(max(b - a for a, b in zip(spec["domain_min"], spec["domain_max"], strict=True)))
-        open_ok = np.abs(m["points"][:, floor[0]] - plane) <= tol
-    removed, cut = cut_and_repair(m, removed, body_cells, open_ok=open_ok)
+    removed, cut, why, words = cut_core(m, centre, edge, dist, spec, core, patches, tris, internal=internal,
+                                        widths=passage_widths(ws, spec) if internal else None)
     rec.update(cut)
-    if cut["pinch_rounds"] and cut["pinch_rounds"][-1] > 0:
-        # the repair ran out of rounds with the cut surface still pinched: a band closed on it has faces of the join
-        # meeting edge to edge in one cube plane, and gmsh fills them with flat tetrahedra (wrap lab, wall v3_12_c:
-        # 30 rounds, 1,000 -> 100 pinched faces, 15 negative-volume and 51 flat tetrahedra on cube planes)
-        return stop(f"the cut stayed pinched after {len(cut['pinch_rounds'])} rounds "
-                    f"({cut['pinch_rounds'][-1]} faces)",
-                    "the cubes' edge round the body could not be made clean here, so plain tetrahedra fill the air")
-    if cut["pinch_given_up_share"] > PINCH_GIVE_UP_SHARE:
-        # the repair gives way locally; a cut that had to give up more of the core than this is not a local mend
-        return stop(f"the pinch repair gave up {cut['pinch_given_up']} cubes "
-                    f"({100 * cut['pinch_given_up_share']:.1f}% of the core, at most {100 * PINCH_GIVE_UP_SHARE:g}%)",
-                    "the cubes' edge round the body could not be made clean here, so plain tetrahedra fill the air")
-    ground_name = str(spec["ground"]["name"]) if floor is not None else ""
-    box_cells = owners({p["name"] for p in patches if p["name"] not in (HX.BODY_PATCH, ground_name)})
-    if removed[box_cells].any():
-        return stop("the cut reached the box", "the body sits too near the edge of the box for the cube fill")
-    rec["bands"] = int(cut["shells"])
-    if cut["shells"] != 1:
-        rec["bands_rule"] = RULE_BANDS_PER_GROUP
-    if cut["shells"] != 1 and (floor is not None or cut["shells"] > BANDS_MAX):
-        # LAD-cfd-tmp24: pieces of the body too far apart for one band each get their own (the band's volume is the
-        # space between all the join's shells and the wall); on the ground the band's floor piece is one loop yet
-        return stop(f"{cut['shells']} separate bands", "the part is in pieces too far apart for one band of "
-                                                       "tetrahedra round them, which the cube fill does not build yet")
-    if not removed[body_cells].all():
-        return stop("cubes left on the body")
+    if why:
+        return stop(why, words)
+    floor = ground_face(spec)
     keep = np.where(~removed)[0]
     write_cell_set(pm, "hexcore_keep", keep)
     # the cut's faces go to the body's patch (every cube on the body is taken out, so it holds nothing else; OpenFOAM
@@ -777,19 +929,36 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
     return rec
 
 
-def prepare(ws: Path, spec: dict, record: dict, *, foam: Foam, bashrc: str, deadline: float, ranks: int = 1) -> None:
+#: INT-tmp23: build_core's reason when no passage of an internal flow has room for cubes (a rule, not a stop)
+WHY_NO_ROOM = "no passage has room for cubes"
+
+
+def prepare(ws: Path, spec: dict, record: dict, *, foam: Foam, bashrc: str, deadline: float, ranks: int = 1,
+            internal: bool = False) -> None:
     """LAD-cfd-24 once per run: the choice, and the core when the cubes are chosen. Sets spec[SPEC_KEY] (the core's
-    record) only when the core is built; record["hexcore"] says what happened either way."""
-    use, words = HX.choose(spec)
+    record) only when the core is built; record["hexcore"] says what happened either way. INT-tmp22, `internal`: the
+    choice is HX.choose_inside on the plan's widest passage (passage_widths) and the core is built inside the fluid;
+    the record carries "inside" so the words speak of passages."""
+    if internal:
+        widths = passage_widths(ws, spec)
+        use, words = HX.choose_inside(spec, float(np.max(widths)) if widths is not None else None)
+    else:
+        use, words = HX.choose(spec)
     if not use:
-        record["hexcore"] = {"ok": False, "why": HX.WHY_RULE, "words": words}
+        record["hexcore"] = {"ok": False, "why": HX.WHY_RULE, "words": words,
+                             **({"inside": True, "rule_inside": HX.RULE_INSIDE} if internal else {})}
         return
     try:
-        rec = build_core(ws, spec, foam=foam, bashrc=bashrc, deadline=deadline, ranks=ranks)
+        rec = build_core(ws, spec, foam=foam, bashrc=bashrc, deadline=deadline, ranks=ranks, internal=internal)
     except Exception as exc:  # noqa: BLE001 - a core that cannot be built gives the tetrahedra, never a lost run
         logger.warning("bodyfit: hex core stopped", exc_info=True)
         rec = {"ok": False, "why": f"stopped: {type(exc).__name__}: {str(exc)[:200]}",
                "words": "the cube fill could not be built for this part"}
+    if internal:
+        rec["inside"] = True
+        if rec.get("why") == WHY_NO_ROOM:
+            # INT-tmp23: no passage holds cubes - the rule's outcome, said with the widest passage
+            rec.update(why=HX.WHY_RULE, why_detail=WHY_NO_ROOM)
     record["hexcore"] = rec
     if rec.get("ok"):
         set_precision(ws / "system" / "controlDict")
@@ -868,7 +1037,7 @@ def join_core(ws: Path, *, foam: Foam, bashrc: str, deadline: float) -> str:
     left = {p["name"]: p["nFaces"] for p in read_boundary(pm)}
     if left.get(HX.JOIN_CORE) or left.get(HX.JOIN_BAND):
         return f"the join was not stitched ({left.get(HX.JOIN_CORE)} + {left.get(HX.JOIN_BAND)} faces left)"
-    drop_empty(pm, (HX.JOIN_CORE, HX.JOIN_BAND, HX.BODY_PATCH))
+    drop_empty(pm, (HX.JOIN_CORE, HX.JOIN_BAND, HX.BODY_PATCH, HX.BOX_PATCH))
     return ""
 
 
@@ -1062,10 +1231,20 @@ def filler_record(record: dict, built: dict | None) -> dict:
                "words": entry.get("filler_words") or ""}
     out.update(cells=entry.get("cells"), cell_types=entry.get("cell_types"),
                core={k: core.get(k) for k in ("ok", "why", "levels", "cube_min_m", "cube_max_m", "octree_cells",
-                                             "cubes", "join_triangles", "seconds") if core.get(k) is not None})
+                                             "cubes", "join_triangles", "join_cubes", "seconds")
+                         if core.get(k) is not None})
+    if core.get("inside"):
+        # INT-tmp22 + 23: inside a fluid the words speak of passages, and say where the passages were too narrow
+        out["inside"] = True
+        if core.get("ok") and core.get("room_words"):
+            out["room_words"] = core["room_words"]
+        for k in ("cube_count_pct", "cube_volume_pct"):
+            if entry.get(k) is not None:
+                out[k] = entry[k]
     out["sentence"] = HX.filler_words(out)
     return out
 
 
-__all__ = ["WallDistance", "build_core", "cut_and_repair", "ear_clip", "fill_flagged", "filled", "ground_face", "filler_record", "join_core",
-           "pinched_faces", "prepare", "settle", "split_face"]
+__all__ = ["WHY_NO_ROOM", "WallDistance", "build_core", "cut_and_repair", "cut_core", "ear_clip", "fill_flagged",
+           "filled", "ground_face", "filler_record", "inside_spec", "join_core", "narrow_range", "passage_widths",
+           "pinched_faces", "prepare", "room_filter", "settle", "split_face"]

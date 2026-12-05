@@ -156,6 +156,11 @@ def write_manifest(workspace, *, patch_types: dict, patch_entities: dict,
             patch_entities = {p: e for p, e in patch_entities.items() if p not in told}
         quality = {**quality, "openings_not_meshed": sorted(told),
                    "openings_not_meshed_words": list(dict.fromkeys(told[n] for n in sorted(told)))}
+        # INT-tmp9: an opening left as wall that the problems-to-fix record carries is not said twice on the verdict
+        from meshpipeline.cad.internal_surface import openings_as_problems
+        as_problem = openings_as_problems(ws)
+        if as_problem:
+            quality["openings_as_problems"] = as_problem
     # VER-13: how many separate passages the mesh holds side by side - the regions it is meant to have
     side = passages_side_by_side(ws)
     if side > 1:

@@ -757,6 +757,36 @@ def covers_case(engine: str, state: Mapping) -> bool:
     return covers_passages(spec, flow_of(state.get("purpose", "")), passages_of(state))
 
 
+#: INT-tmp29: an engine whose OWN declared turf marks the case weak or outside on the facts the request itself carries
+#: (the flow, the file's form, the geometry kind) is no rung and no taker - its weak spot there is where its capability
+#: has no delivered evidence (the hex core and a triangle file in internal flow), so a run is never moved to it on its
+#: own, as ENG-10 never moves one there for the notes' asks. The engine a user names or confirms is untouched.
+RULE_TURF_HOLDS_BACK = "INT-tmp29"
+
+
+def turf_holds_back(engine: str, state: Mapping, *, form: str | None = None) -> bool:
+    """INT-tmp29: whether `engine`'s declared turf marks this request (in `form`, when asking about another file)
+    weak or outside on the facts the request carries. A fact the request does not carry says nothing."""
+    from meshpipeline.engines.base import TURF_HOME
+    from meshpipeline.engines.capability import flow_of, geometry_form_of_state
+    from meshpipeline.engines.home_turf import verdict
+    from meshpipeline.engines.registry import get_spec
+    flow = flow_of(state.get("purpose", "") or "")
+    try:
+        spec = get_spec(engine)
+    except Exception:  # noqa: BLE001 - an unknown engine is judged by everything else, not this
+        return False
+    if not flow:
+        return False
+    facts: dict = {"flow": flow}
+    got_form = form if form is not None else geometry_form_of_state(state)
+    if got_form:
+        facts["form"] = got_form
+    if state.get("input_kind"):
+        facts["input_kind"] = str(state.get("input_kind"))
+    return verdict(spec, flow, facts).severity != TURF_HOME
+
+
 def held_back_by_passages(state: Mapping, *, exclude: tuple[str, ...] = ()) -> list[str]:
     """The engines, in ladder order, that would take the whole approved request but for the case's
     passages: one job of them meshes fewer than the case holds."""
@@ -770,7 +800,8 @@ def _admitting(state: Mapping, *, form: str | None = None,
     implemented = set(engine_names())
     return [n for n in fallback_order(flow_of(state.get("purpose", "")), state)
             if n in implemented and n not in exclude
-            and not get_spec(n).admit(_declared_evidence(state, n, form=form))]
+            and not get_spec(n).admit(_declared_evidence(state, n, form=form))
+            and not turf_holds_back(n, state, form=form)]       # INT-tmp29
 
 
 def able_engines(state: Mapping, *, form: str | None = None,
@@ -954,6 +985,8 @@ def ladder(state: Mapping) -> list[Rung]:
         spec = get_spec(name)
         if spec.admit(_declared_evidence(state, name)):
             continue            # it cannot build what was declared: not a rung at all
+        if turf_holds_back(name, state):
+            continue            # INT-tmp29: its own weak spot (no delivered evidence there): never moved to on its own
         if not covers_case(name, state):
             # one job of it meshes fewer separate passages than the case holds: it would refuse
             # the case before meshing (snappyHexMesh fills the one its seed point is in)

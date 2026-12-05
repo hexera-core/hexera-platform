@@ -44,9 +44,30 @@ HXT_ALGO = 10
 #: plans took 15-25 minutes (123852 iP 17 min at 4 M cells; 131564 iA about 8), all three one after another 87-100
 #: minutes - past the 90-minute cap. 0.6 of a 100-minute job lets the first share (35) and one more route finish.
 ROUTES_SHARE_ALL = 0.6
+#: INT-tmp11, THE LADDER AFTER A SOUND MESH. Route iB runs after the layer route (its fill is the fill probe's, kept by
+#: INT-tmp10, so only its layers and checks are left: on 078 they took about the probe's own time, 382 s for iB with
+#: a 204 s fill); route iA runs only when the layer route gave no sound mesh and iB no clean one - on the 9 board runs
+#: where a sound iP was followed by iA and iB (rr_cubes / ri / rr_int2) iA was picked on none, gave no mesh on two and
+#: fatal cells on one, and cost 300-550 s each time. Once a sound mesh is built a later route starts only when LADDER_MARGIN times its expected time fits before
+#: the routes' deadline: iB's is B_AFTER_PROBE x the probe's seconds, iA's A_OF_P x iP's (iA took 0.45-0.55 of iP's
+#: time on 078, 066 and 001).
+RULE_LADDER = "INT-tmp11"
+B_AFTER_PROBE = 1.0
+A_OF_P = 0.6
+LADDER_MARGIN = 1.2
 
 
-def _stage(ws: Path, stage: str, *, timeout: float, threads: int) -> tuple[int, dict]:
+def later_route_seconds(route: str, *, probe_s: float | None, p_s: float | None) -> float:
+    """INT-tmp11: the seconds a later route is expected to take, from the times measured in this run (0 when there is
+    nothing to go by: the route then starts as before, on B_MIN_SECONDS)."""
+    if route == "iB" and probe_s:
+        return B_AFTER_PROBE * float(probe_s)
+    if route == "iA" and p_s:
+        return A_OF_P * float(p_s)
+    return 0.0
+
+
+def _stage(ws: Path, stage: str, *, timeout: float, threads: int, extra: tuple[str, ...] = ()) -> tuple[int, dict]:
     from meshpipeline.contracts.native_time import STALL_WINDOW_S
     from meshpipeline.engines.bodyfit.runner import LOG_FILE
     from meshpipeline.engines.mesher_stage import note as note_stage
@@ -54,7 +75,7 @@ def _stage(ws: Path, stage: str, *, timeout: float, threads: int) -> tuple[int, 
     # THE STEP IT STARTS WITH, for the run's live line: the wall, the layers (route iP fills after them), else the fill
     note_stage(ws, "wall" if stage == "isurface" else "layers" if stage in ("iP", "iP1") else "cells", stage)
     with (ws / LOG_FILE).open("a") as fh:
-        proc = run_guarded([sys.executable, "-u", "-m", MODULE, str(ws), stage, str(int(threads))], cwd=str(ws),
+        proc = run_guarded([sys.executable, "-u", "-m", MODULE, str(ws), stage, str(int(threads)), *extra], cwd=str(ws),
                            env=scrubbed_subprocess_env({"OMP_NUM_THREADS": str(threads)}),
                            stdout=fh, stderr=subprocess.STDOUT, timeout=max(30, int(timeout)), stall_s=STALL_WINDOW_S)
     try:
@@ -87,13 +108,19 @@ mergeTolerance 1e-6;
 """
 
 
-def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, threads: int) -> dict:
+def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, threads: int, filler: str = "") -> dict:
     """One internal route (`_route_once`); a step of it stopped by the memory guard, a stall or its time ends THAT
-    route only, recorded with the reason (LAD-cfd-21)."""
+    route only, recorded with the reason (LAD-cfd-21). INT-tmp22: with a hex core built (spec[HX.SPEC_KEY]), route
+    iP / iP1 is built with the cubes first and with plain tetrahedra when a cube step stops (hexcore_block.filled,
+    LAD-cfd-24) - `filler` names the one being built."""
+    from meshpipeline.engines.bodyfit import hexcore as HX
+    from meshpipeline.engines.bodyfit import hexcore_block as HB
     from meshpipeline.engines.bodyfit import runner as R
+    if not filler and spec.get(HX.SPEC_KEY) and route in P_ROUTES:
+        return HB.filled(_route, ws, route, spec, bashrc=bashrc, deadline=deadline, threads=threads)
     t0 = time.monotonic()
     try:
-        return _route_once(ws, route, spec, bashrc=bashrc, deadline=deadline, threads=threads)
+        return _route_once(ws, route, spec, bashrc=bashrc, deadline=deadline, threads=threads, filler=filler)
     except subprocess.TimeoutExpired as exc:
         entry = {"route": route, "why": R._stopped_words(exc), "seconds": round(time.monotonic() - t0, 1),
                  "stopped": "memory" if getattr(exc, "out_of_memory", False) else
@@ -120,6 +147,40 @@ def ib_layer_ranks() -> int:
     return int(R._snappy_ranks())
 
 
+#: INT-tmp10: the fill probe's mesh, kept for route iB, and its record (the wall it was built on)
+RULE_PROBE_REUSE = "INT-tmp10"
+PROBE_MSH = "bodyfit_iBprobe.msh"
+PROBE_KEPT = "bodyfit_iBprobe_kept.json"
+
+
+def _wall_stamp(ws: Path) -> list:
+    """INT-tmp10: the fluid wall's file stamp (size, mtime) - the probe's mesh stands for iB only on this same wall."""
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    f = ws / IM.SURFACE_MSH
+    try:
+        st = f.stat()
+    except OSError:
+        return []
+    return [int(st.st_size), int(st.st_mtime_ns)]
+
+
+def probe_mesh_for_b(ws: Path) -> dict | None:
+    """INT-tmp10: route iB's gmsh record when the fill probe already built its mesh on the same wall (the mesh moved
+    into place as bodyfit_iB.msh); None when it did not, or the wall has changed since."""
+    kept, msh = ws / PROBE_KEPT, ws / PROBE_MSH
+    try:
+        rec = json.loads(kept.read_text())
+    except (OSError, ValueError):
+        return None
+    if not msh.exists() or not rec.get("wall") or rec.get("wall") != _wall_stamp(ws):
+        return None
+    msh.replace(ws / "bodyfit_iB.msh")
+    kept.unlink(missing_ok=True)
+    out = dict(rec.get("rec") or {})
+    out["reused_probe"] = RULE_PROBE_REUSE
+    return out
+
+
 def fill_probe(ws: Path, *, deadline: float, threads: int) -> dict:
     """LAD-cfd-21, THE FILL PROBE on the internal wall: route iB's gmsh step (the bare wall filled with tetrahedra), at
     most PROBE_SECONDS. {"ok": True | False | None (it ran out of its time), "hxt": whether HXT filled it, "why",
@@ -133,19 +194,52 @@ def fill_probe(ws: Path, *, deadline: float, threads: int) -> dict:
         return {"ok": None, "hxt": None, "why": R._stopped_words(exc), "seconds": round(time.monotonic() - t0, 1)}
     msh = ws / "bodyfit_iB.msh"
     ok = rc == 0 and msh.exists()
+    if ok:
+        # INT-tmp10: the probe IS route iB's gmsh step (same wall, same options): kept, so iB never builds it twice
+        msh.replace(ws / PROBE_MSH)
+        (ws / PROBE_KEPT).write_text(json.dumps({"wall": _wall_stamp(ws), "rec": rec}, default=str))
     msh.unlink(missing_ok=True)
     return {"ok": ok, "hxt": bool(ok and int(rec.get("algo3d") or 0) == HXT_ALGO),
             "why": None if ok else (rec.get("why") or f"exit {rc}"), "seconds": round(time.monotonic() - t0, 1)}
 
 
-def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, threads: int) -> dict:
+#: INT-tmp17: every route failing is never the end while one built a sound mesh - route iB's fill is kept when its
+#: layers cannot be added, and a space that gives no mesh is told while the others are delivered
+RULE_KEEP_SOUND = "INT-tmp17"
+
+
+def keep_fill(ws: Path, fill: Path, entry: dict) -> bool:
+    """INT-tmp17: route iB's fill put back as its mesh when snappyHexMesh could not add the layers (the fill as it was
+    before; `entry` says so). False when there is no whole fill to put back."""
+    from meshpipeline.engines.bodyfit import runner as R
+    pm = ws / "constant" / "polyMesh"
+    if not fill.is_dir() or any(not (fill / f).is_file() or (fill / f).stat().st_size == 0 for f in R._POLYMESH):
+        return False
+    shutil.rmtree(pm, ignore_errors=True)
+    shutil.copytree(fill, pm)
+    shutil.rmtree(fill, ignore_errors=True)
+    entry.update(layers_failed=True, layers_failed_why=entry.get("why"), rule_keep=RULE_KEEP_SOUND,
+                 why=f"{entry.get('why')}: the fill was kept without its layers")
+    return True
+
+
+def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, threads: int,
+                filler: str = "") -> dict:
+    from meshpipeline.engines.bodyfit import hexcore as HX
     from meshpipeline.engines.bodyfit import runner as R
     t0 = time.monotonic()
     entry: dict = {"route": route}
-    rc, rec = _stage(ws, route, timeout=deadline - time.monotonic(), threads=threads)
-    entry.update({k: rec.get(k) for k in ("ok", "why", "cells", "elements3d", "volume_s", "algo3d", "notes",
+    cubes = filler == HX.CUBES and route in P_ROUTES
+    reused = probe_mesh_for_b(ws) if route == "iB" else None
+    if reused is not None:
+        rc, rec = 0, reused                                   # INT-tmp10: the probe's mesh, not built twice
+    else:
+        rc, rec = _stage(ws, route, timeout=deadline - time.monotonic(), threads=threads,
+                         extra=("hexcore",) if cubes else ())
+    entry.update({k: rec.get(k) for k in ("ok", "why", "cells", "elements3d", "volume_s", "algo3d", "notes", "reused_probe",
                                           "layer_total_mm", "wall_full_stack_share", "bl_scale_min",
-                                          "bl_untangle_bad_left", "top_rim_loops", "port_surfaces")
+                                          "bl_untangle_bad_left", "top_rim_loops", "port_surfaces",
+                                          "join_triangles", "join_surfaces", "band_cells", "band_flat_tets")
                   if rec.get(k) is not None})
     msh = ws / f"bodyfit_{route}.msh"
     pm = ws / "constant" / "polyMesh"
@@ -156,6 +250,13 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
             entry["why"] = entry.get("why") or f"the layer stack or its fill stopped (exit {rc})"
             entry["seconds"] = round(time.monotonic() - t0, 1)
             return entry
+        if cubes:
+            # INT-tmp22: the band of tetrahedra stitched to the cubes at the join (as external flow's, LAD-cfd-23)
+            from meshpipeline.engines.bodyfit import hexcore_block as HB
+            why = HB.join_core(ws, foam=R._foam, bashrc=bashrc, deadline=deadline)
+            if why:
+                entry.update(why=f"hex core: {why}", seconds=round(time.monotonic() - t0, 1))
+                return entry
     else:
         if rc != 0 or not msh.exists():
             entry["why"] = entry.get("why") or f"gmsh stopped (exit {rc})"
@@ -174,6 +275,12 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
         R._drop_empty_default(pm)
     if route == "iB" and int(spec.get("layers") or 0) > 0:
         (ws / "system" / "snappyHexMeshDict").write_text(snappy_layers_dict(spec))
+        # INT-tmp17: the fill as built, kept aside - when the layers cannot be added it is the route's mesh (sound,
+        # no layers, said by the pick), never thrown away
+        fill = ws / R.KEEP_DIR / "polyMesh.iB_fill"
+        shutil.rmtree(fill, ignore_errors=True)
+        fill.parent.mkdir(exist_ok=True)
+        shutil.copytree(pm, fill)
         t = time.monotonic()
         ranks = ib_layer_ranks()
         try:
@@ -183,15 +290,20 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
             entry["snappy_timed_out"] = True
         entry.update(snappy_ranks=ranks, snappy_s=round(time.monotonic() - t, 1), snappy_rc=src)
         if src != 0:
-            entry.update(why=f"snappyHexMesh (layers) rc {src}", seconds=round(time.monotonic() - t0, 1))
-            return entry
+            entry["why"] = f"snappyHexMesh (layers) rc {src}"
+            if not keep_fill(ws, fill, entry):
+                entry["seconds"] = round(time.monotonic() - t0, 1)
+                return entry
+        else:
+            shutil.rmtree(fill, ignore_errors=True)
     shutil.rmtree(pm / "sets", ignore_errors=True)
     q = R._check(ws, bashrc=bashrc)
     entry.update(mesh_ok=bool(q.get("mesh_ok")), fatal=list(q.get("fatal") or []),
                  failed_checks=int(q.get("failed_checks") or (0 if q.get("mesh_ok") else 1)),
                  severe_non_ortho_faces=int(q.get("severe_non_ortho_faces") or 0),
                  cells=q.get("cells") or entry.get("cells"), max_non_ortho=q.get("max_non_ortho"),
-                 max_skewness=q.get("max_skewness"), quality=q)
+                 max_skewness=q.get("max_skewness"), quality=q,
+                 cell_types={k: q[k] for k in R.CELL_TYPES if q.get(k) is not None})
     from meshpipeline.engines.bodyfit import plan as P
     # LAD-cfd-17 amended: a mesh past the cells built without asking is never delivered (plan.pick)
     entry["over_cell_ceiling"] = int(entry.get("cells") or 0) > P.cell_ceiling(spec)
@@ -283,6 +395,13 @@ def stage_space(ws: Path, sub: Path, spec: dict, space: dict, weight: float) -> 
     return P.write_spec(sub, space_spec(spec, space, weight))
 
 
+def space_not_meshed_words(openings: list[str], why: str) -> str:
+    """INT-tmp17: the sentence for a separate space that gave no mesh while the others were meshed."""
+    names = ", ".join(openings) if openings else "no opening"
+    return (f"the separate space with {names} could not be meshed ({str(why).rstrip('.')[:160]}), so it is not in "
+            "the mesh; the other spaces were meshed in full. Run that space as its own job to mesh it")
+
+
 def run_spaces(ws: Path, spec: dict, spaces: list[dict], *, timeout: float, bashrc: str) -> dict:
     """LAD-cfd-25 ON SEPARATE SPACES (INS-53): each space is its own case under SPACES_DIR, run by the internal routes
     in turn (its share of the time by its share of the volume), and the meshes are put side by side in the case's own
@@ -321,16 +440,25 @@ def run_spaces(ws: Path, spec: dict, spaces: list[dict], *, timeout: float, bash
         names = [str(n) for n in sp.get("openings") or []]
         entry = {"space": k, "openings": names, "route": pick.get("route"),
                  "why": pick.get("why"), "cells": (rec.get("built") or {}).get("cells"),
-                 "seconds": (rec.get("timing") or {}).get("total_s")}
+                 "seconds": (rec.get("timing") or {}).get("total_s"),
+                 **({"surface": {"pieces_dropped": (rec.get("surface") or {})["pieces_dropped"]}}
+                    if (rec.get("surface") or {}).get("pieces_dropped") else {})}
         record["spaces"].append(entry)
         record["routes"] += [{**r, "space": k} for r in rec.get("routes") or [] if isinstance(r, dict)]
         if out.get("returncode") not in (0, None) or not (sub / "constant" / "polyMesh" / "owner").exists():
-            failed = (f"space {k} ({', '.join(names)}) gave no mesh: "
-                      f"{(rec.get('surface') or {}).get('why') or 'no route built a sound mesh'}")
-            break
+            # INT-tmp17: a space that gives no mesh is told and left out; the spaces meshed are delivered (each holds
+            # its own inlet and outlet); only when none meshes does the run end on it
+            why = (rec.get("surface") or {}).get("why") or "no route built a sound mesh"
+            record.setdefault("spaces_not_meshed", []).append(
+                {"space": k, "openings": names, "why": why, "rule": RULE_KEEP_SOUND,
+                 "words": space_not_meshed_words(names, why)})
+            continue
         log_lines.append(f"[bodyfit] space {k} ({', '.join(names)}): route {entry['route']}, "
                          f"{entry['cells']} cells")
         subs.append(sub)
+    if not subs:
+        failed = "; ".join(f"space {e['space']} ({', '.join(e['openings'])}) gave no mesh: {e['why']}"
+                           for e in record.get("spaces_not_meshed") or []) or "no space gave a mesh"
     rc = 1
     q: dict = {}
     pm = ws / "constant" / "polyMesh"
@@ -360,11 +488,16 @@ def run_spaces(ws: Path, spec: dict, spaces: list[dict], *, timeout: float, bash
             logger.warning("bodyfit internal: passage measure failed; omitted", exc_info=True)
         timing["passage_measure_s"] = round(time.monotonic() - t, 1)
         q.update(R._census(ws, [spec["wall_name"]], int(spec.get("layers") or 0), spec.get("first_m")))
-        routes = [str(e["route"]) for e in record["spaces"]]
+        not_meshed = {e["space"] for e in record.get("spaces_not_meshed") or []}
+        meshed = [e for e in record["spaces"] if e["space"] not in not_meshed]
+        routes = [str(e["route"]) for e in meshed]
         route = max(dict.fromkeys(routes), key=routes.count)
-        why = f"{len(spaces)} separate spaces meshed one by one (routes {', '.join(routes)}) and put side by side"
+        why = f"{len(meshed)} separate spaces meshed one by one (routes {', '.join(routes)}) and put side by side"
+        if not_meshed:
+            why += f"; {len(not_meshed)} more gave no mesh and {'is' if len(not_meshed) == 1 else 'are'} not in it"
         record["pick"] = {"route": route, "why": why, "rule": RULE_ROUTES, "space_routes": routes}
-        q["bodyfit"] = {"route": route, "why": why, "flow": "internal", "spaces": record["spaces"]}
+        q["bodyfit"] = {"route": route, "why": why, "flow": "internal", "spaces": record["spaces"],
+                        **({"spaces_not_meshed": record["spaces_not_meshed"]} if not_meshed else {})}
         try:
             t = time.monotonic()
             R.export_volume_vtk(ws, bashrc=bashrc)
@@ -373,8 +506,8 @@ def run_spaces(ws: Path, spec: dict, spaces: list[dict], *, timeout: float, bash
             logger.warning("bodyfit internal: foamToVTK failed", exc_info=True)
         (ws / R.QUALITY_FILE).write_text(json.dumps(q, default=str))
         # the case's passages record (cad/fluid_passages): no further surfaces ("runs"), its spaces side by side
-        (ws / PASSAGES_FILE).write_text(json.dumps({"runs": [], "spaces": len(spaces), "by": "bodyfit",
-                                                    "openings": [e["openings"] for e in record["spaces"]]}))
+        (ws / PASSAGES_FILE).write_text(json.dumps({"runs": [], "spaces": len(meshed), "by": "bodyfit",
+                                                    "openings": [e["openings"] for e in meshed]}))
         record["built"] = {"route": route, "cells": q.get("cells")}
         for sub in subs:
             shutil.rmtree(sub / "constant", ignore_errors=True)
@@ -390,6 +523,94 @@ def run_spaces(ws: Path, spec: dict, spaces: list[dict], *, timeout: float, bash
         out["quality"] = q
     out["timing"] = timing
     out["bodyfit"] = record
+    return out
+
+
+def cubes_inside(ws: Path, spec: dict, record: dict, *, bashrc: str, deadline: float, threads: int) -> None:
+    """INT-tmp22, ONCE PER RUN, behind its switch (hexcore.internal_cubes_on): the fluid's closed wall written for the
+    core (internal_mesh.core_surface), then the hex core built inside it (hexcore_block.prepare, internal) - sets
+    spec[HX.SPEC_KEY] when it is built, so route iP / iP1 fill with it (_route). record["hexcore"] says what happened."""
+    from meshpipeline.engines.bodyfit import hexcore as HX
+    from meshpipeline.engines.bodyfit import hexcore_block as HB
+    from meshpipeline.engines.bodyfit import runner as R
+    if not HX.internal_cubes_on(spec):
+        return
+    use, words = HX.choose_inside(spec, None)
+    if not use:
+        record["hexcore"] = {"ok": False, "why": HX.WHY_RULE, "words": words, "inside": True}
+        return
+    stop = {"ok": False, "inside": True, "words": "the cube fill could not be built for this part"}
+    try:
+        rc, rec = _stage(ws, "icore", timeout=deadline - time.monotonic(), threads=threads)
+    except subprocess.TimeoutExpired as exc:
+        record["hexcore"] = {**stop, "why": "the closed wall for the cubes " + R._stopped_words(exc)}
+        return
+    if rc != 0:
+        record["hexcore"] = {**stop, "why": rec.get("why") or f"the closed wall for the cubes stopped (exit {rc})"}
+        return
+    HB.prepare(ws, spec, record, foam=R._foam, bashrc=bashrc, deadline=deadline, ranks=R._snappy_ranks(),
+               internal=True)
+
+
+def cubes_settle(ws: Path, spec: dict, record: dict, route: str | None, entry: dict | None, *, bashrc: str,
+                 deadline: float, threads: int) -> None:
+    """INT-tmp22 after the pick (LAD-cfd-24, hexcore_block.settle): a delivered iP / iP1 cube mesh that missed a check
+    is weighed once against the same route with tetrahedra; then the core's files are cleared."""
+    from meshpipeline.engines.bodyfit import hexcore as HX
+    from meshpipeline.engines.bodyfit import hexcore_block as HB
+    from meshpipeline.engines.bodyfit import runner as R
+    if not record.get("hexcore"):
+        return
+    if spec.get(HX.SPEC_KEY) and route in P_ROUTES:
+        HB.settle(_route, ws, str(route), entry, spec, record=record, bashrc=bashrc, deadline=deadline,
+                  threads=threads, min_left=R.B_MIN_SECONDS)
+    shutil.rmtree(ws / HX.CORE_DIR, ignore_errors=True)
+    (ws / HX.JOIN_FILE).unlink(missing_ok=True)
+
+
+def cube_share(ws: Path, q: dict, record: dict, entry: dict | None) -> dict:
+    """INT-tmp22 + 23, THE RESULT SAYS HOW MUCH IS CUBES: with the cubes planned (record["hexcore"]), the delivered
+    mesh's census by kind - by count (checkMesh) and by volume - the cube share both ways (the join's cubes keep their
+    shape as seven-face cells, counted as polyhedra: their number is said beside), and the fill's sentence
+    (record["filler"], said with the result; q["bodyfit"]["filler"]). {} when no cubes were planned."""
+    from meshpipeline.engines import cell_census as CC
+    from meshpipeline.engines.bodyfit import hexcore as HX
+    from meshpipeline.engines.bodyfit import hexcore_block as HB
+    core = record.get("hexcore")
+    if not core:
+        return {}
+    out: dict = {"cell_census": CC.census(q), "cell_census_layered": True}
+    try:
+        from meshpipeline.engines.cfd_cell_measures import kind_volume_shares
+        vol = kind_volume_shares(ws)
+    except Exception:  # noqa: BLE001 - a share not measured is left out, never a lost mesh
+        logger.warning("bodyfit internal: cell kinds by volume not measured", exc_info=True)
+        vol = {}
+    if vol:
+        out["cell_census_volume_pct"] = vol
+    filler = (entry or {}).get("filler")
+    c = out["cell_census"]
+    jc = int(core.get("join_cubes") or 0) if filler == HX.CUBES else 0
+    cells = sum(int((c.get(k) or {}).get("count") or 0) for k in CC.KINDS)
+    poly = int((c.get("polyhedra") or {}).get("count") or 0)
+    # the join's cubes are polyhedra to checkMesh: their share of the polyhedra's volume is taken as their share of
+    # the polyhedra's count (the stitch's other polyhedra are few)
+    vol_join = float(vol.get("polyhedra") or 0.0) * min(1.0, jc / poly) if vol and poly else 0.0
+    hexa = int((c.get("hexahedra") or {}).get("count") or 0)
+    out["cube_share"] = {"count_pct": round(100.0 * (hexa + jc) / cells, 1) if cells else 0.0,
+                         "volume_pct": round(float(vol.get("hexahedra") or 0.0) + vol_join, 1) if vol else None,
+                         "hexahedra_pct": CC.pct(c, "hexahedra"), "join_cubes": jc,
+                         "filler": filler or HX.TETS, "rule": HX.RULE_ROOM}
+    if core.get("ok") and entry is not None and not filler:
+        # the delivered mesh came from a route that builds no cubes (iA, iB): said so, never shown as the cube fill
+        entry = {**entry, "filler": HX.TETS, "filler_why": HX.WHY_STOP,
+                 "filler_words": "the mesh delivered came from a route that builds no cubes"}
+    if filler == HX.CUBES:
+        entry = {**(entry or {}), "cube_count_pct": out["cube_share"]["count_pct"],
+                 "cube_volume_pct": out["cube_share"]["volume_pct"]}
+    record["filler"] = HB.filler_record(record, entry)
+    if isinstance(q.get("bodyfit"), dict):
+        q["bodyfit"]["filler"] = record["filler"]
     return out
 
 
@@ -452,7 +673,22 @@ def _run_one(ws: Path, spec: dict, *, timeout: float, bashrc: str, finish: bool 
         else:
             shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
         return r
+
+    def starts(need: float, have_sound: bool) -> bool:
+        # INT-tmp11: with no sound mesh yet a route starts while B_MIN_SECONDS are left; with one, only when the
+        # route's expected time (LADDER_MARGIN over it) fits before the routes' deadline - it can only improve the mesh
+        left = route_deadline() - time.monotonic()
+        return left >= (max(R.B_MIN_SECONDS, LADDER_MARGIN * need) if have_sound else R.B_MIN_SECONDS)
+
+    def skip_said(route: str, need: float) -> None:
+        left = int(route_deadline() - time.monotonic())
+        why = (f"not started: about {int(need)} s expected, {left} s left" if need else f"not started: {left} s left")
+        record["routes"].append({"route": route, "why": why, "rule": RULE_LADDER})
+        log_lines.append(f"[bodyfit] route {route} {why}")
+    probe: dict = {}
     if rc_s == 0:
+        # INT-tmp22: the cubes inside the wide passages, behind their switch (one core per run, every iP fill uses it)
+        cubes_inside(ws, spec, record, bashrc=bashrc, deadline=min(deadline, share_by), threads=threads)
         if layers > 0:
             # LAD-cfd-21: before a layer route spends minutes, the cheap fill it depends on
             probe = fill_probe(ws, deadline=route_deadline(), threads=threads)
@@ -471,20 +707,29 @@ def _run_one(ws: Path, spec: dict, *, timeout: float, bashrc: str, finish: bool 
                 pr = run_route(route)
                 if "mesh_ok" in pr:
                     break
-            if not P.clean(kept(pr)) and route_deadline() - time.monotonic() >= R.B_MIN_SECONDS:
-                a = run_route("iA")
-        if not P.clean(kept(pr)) and not P.clean(kept(a)):
-            if route_deadline() - time.monotonic() >= R.B_MIN_SECONDS:
+        # INT-tmp11: after the layer route, iB (its fill is the probe's, kept: only its layers are left to build), and
+        # iA only while no sound mesh is built; once one is, a later route starts only when its expected time fits
+        if not P.clean(kept(pr)):
+            need = later_route_seconds("iB", probe_s=probe.get("seconds"), p_s=(pr or {}).get("seconds"))
+            if starts(need, sound(pr)):
                 b = run_route("iB")
                 timed_out = bool(b.get("snappy_timed_out"))
             else:
-                log_lines.append(f"[bodyfit] route iB not started: {int(route_deadline() - time.monotonic())} s left")
+                skip_said("iB", need)
+        if layers > 0 and not sound(pr) and not P.clean(kept(b)):
+            need = later_route_seconds("iA", probe_s=probe.get("seconds"), p_s=(pr or {}).get("seconds"))
+            if starts(need, sound(b)):
+                a = run_route("iA")
+            else:
+                skip_said("iA", need)
         choice, why = P.pick(kept(a), kept(b), None, kept(pr))
         picked = {"A": "iA", "B": "iB"}.get(choice or "", choice)
         if picked:
             R._restore(ws, picked)
             built = {"route": picked, "why": why}
         record["pick"] = {"route": picked, "why": why, "rule": RULE_ROUTES}
+        # INT-tmp22: a delivered cube mesh that missed a check is weighed once against the same route's tetrahedra
+        cubes_settle(ws, spec, record, picked, pr, bashrc=bashrc, deadline=deadline, threads=threads)
     else:
         log_lines.append(f"[bodyfit] fluid surface: {surf.get('why') or 'failed'}")
     if built is None and time.monotonic() >= share_by:
@@ -492,6 +737,8 @@ def _run_one(ws: Path, spec: dict, *, timeout: float, bashrc: str, finish: bool 
         log_lines.append(f"[bodyfit] no sound mesh within {R.ROUTES_SHARE:.0%} of the job's {budget / 60:.0f} minutes: "
                          "hex core steps aside so the next mesher has the rest")
     shutil.rmtree(ws / R.KEEP_DIR, ignore_errors=True)
+    for f in (PROBE_MSH, PROBE_KEPT):
+        (ws / f).unlink(missing_ok=True)
     q: dict = {}
     rc = 1
     if built is not None and not finish:
@@ -513,6 +760,8 @@ def _run_one(ws: Path, spec: dict, *, timeout: float, bashrc: str, finish: bool 
         q.update(R._census(ws, [spec["wall_name"]], layers, spec.get("first_m")))
         timing["layer_census_s"] = round(time.monotonic() - t, 1)
         q["bodyfit"] = {"route": built["route"], "why": built["why"], "routes": record["routes"], "flow": "internal"}
+        # INT-tmp22 + 23: with the cubes planned, the census by count and by volume, the cube share and the fill's words
+        q.update(cube_share(ws, q, record, chosen))
         try:
             t = time.monotonic()
             R.export_volume_vtk(ws, bashrc=bashrc)

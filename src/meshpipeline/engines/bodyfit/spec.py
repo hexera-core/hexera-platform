@@ -92,8 +92,10 @@ HOME_TURF = (
     # (engines/bodyfit/fluid_solid.py, INS-50); where that cannot be built it steps aside (INS-51)
     TurfRow("flow", "not in", ("external", "internal"), "outside",
             "It meshes the flow around a body or through a part; it builds no solid regions."),
-    TurfRow("form", "!=", "cad", "outside",
-            "It fits the mesh to the CAD's own faces; a file of triangles has none.", flow="internal"),
+    # INT-tmp1: a triangle file in internal flow is taken (its staged wall re-meshed); weak, not outside: its wall
+    # follows the triangles, not CAD faces
+    TurfRow("form", "!=", "cad", "weak",
+            "A file of triangles has no CAD faces: the wall is re-meshed from its triangles.", flow="internal"),
     TurfRow("ports", "<", 2, "outside",
             "It builds the fluid between an inlet and an outlet; with fewer there is no way through.",
             flow="internal"),
@@ -186,9 +188,11 @@ SPEC = EngineSpec(
         capabilities=(MeshCapability("body-surface", "fluid-volume", topologies=("external",),
                                      dimensionalities=("3D",)),
                       # INTERNAL (bodyfit-internal): the fluid built as one closed CAD solid (INS-50)
-                      # (a fluid-domain upload is built by fluid_solid.py too, but not offered until it has its
-                      # delivered evidence, engines/validation_evidence.json)
                       MeshCapability("body-surface", "fluid-volume", topologies=("internal",),
+                                     dimensionalities=("3D",)),
+                      # INT-tmp8: a CAD file that IS the fluid is meshed directly: its solid is the fluid, its port
+                      # faces the openings (fluid_solid.py, fluid_domain)
+                      MeshCapability("fluid-domain", "fluid-volume", topologies=("internal",),
                                      dimensionalities=("3D",))),
         # LAD-cfd-30: triangles in external flow are wrapped into one clean wall first
         accepts=(FlowSupport("external", ("cad", "surface"),
@@ -213,8 +217,12 @@ SPEC = EngineSpec(
             dimensionalities=("3D",),
             input_kind="solid",
             min_thickness_ratio=0.0,
-            rationale="It meshes the faces of a CLOSED CAD solid (tested before any cell is made); its wall cells "
-                      "follow the body's thin parts, so no hard thin-feature floor is set.",
+            rationale="It meshes the faces of a CLOSED CAD solid (tested before any cell is made), or for internal "
+                      "flow the staged wall of a triangle file; its wall cells follow the body's thin parts, so no "
+                      "hard thin-feature floor is set.",
+            # INT-tmp1: internal flow from a triangle file - the shared internal staging's wall (lids on the
+            # confirmed openings, the fluid's side of a thick wall) re-meshed to the plan's sizes
+            internal_from_surface=True,
         ),
         supports_multiple_wall_patches=False,
         # ENG-11: the floor of its box is the ground under a body standing on it (the product's floor rules,

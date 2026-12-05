@@ -263,6 +263,14 @@ def finalize(workspace_dir: str, intake_patches: list, engine: str, domain: str 
             q["wake_refinement"] = _w
     except (OSError, ValueError):
         pass
+    # INT-tmp26 / RUN-18: the plan's cell need (what the part needs, the size built to, held or not), as snappy's is
+    try:
+        from meshpipeline.engines.cell_need import read_need
+        _need_rec = read_need(ws)
+        if _need_rec:
+            q["cell_need"] = _need_rec
+    except Exception:  # noqa: BLE001 - a record, never a reason to fail the finish
+        logger.debug("bodyfit finalize: cell need not read", exc_info=True)
     # each boundary's AREA, off the same VTK boundary: the shared port-area gate holds every
     # inlet/outlet to the opening the user declared (engines/region_check.py)
     try:

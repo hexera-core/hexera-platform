@@ -38,6 +38,11 @@ class BindError(ValueError):
     so it costs seconds and carries everything the user needs to disambiguate."""
 
 
+class NoOpeningError(BindError):
+    """INT-tmp28: a declared port that no measured opening answers (fewer openings than ports, a location hint near
+    none, a size no opening has) - the one refusal an opening left as wall can settle (inside_stage.bind_or_wrap)."""
+
+
 def _bore_mm(entry: dict):
     """The bore of a declared port. `outer_diameter_mm`, when the intake wrote one beside
     `inner_diameter_mm`, IS the bore - the model reads "between the centre-body outside diameter
@@ -182,6 +187,41 @@ def _listing(openings: list[tuple]) -> str:
     return "\n".join(rows)
 
 
+#: INT-tmp14: a hint nearly as near two openings binds the one whose PLANE it lies on - its distance off that plane at
+#: most this share of its distance off the other's (two mouths 25 mm apart facing opposite ways never tie)
+RULE_PLANE_TIE = "INT-tmp14"
+PLANE_TIE_MARGIN = 0.5
+#: ...and the farther plane at least this share of the smaller opening's size (square root of its area) off the hint
+PLANE_TIE_MIN_SHARE = 0.05
+
+
+def _plane_pick(hint_m: tuple, two: list, openings: dict) -> int | None:
+    """INT-tmp14: which of two candidate openings (`two`, as ranked: [(key, (area, centroid, opening))]) the hint lies
+    on the plane of - by each opening's recorded unit normal; None when either has no normal or neither plane is
+    decisively nearer."""
+    if len(two) < 2:
+        return None
+    off = []
+    for key, (_a, c, _o) in two:
+        o = openings.get(key) or {}
+        n = o.get("normal") or o.get("plane_normal")      # (a plane's normal: its sign is not read)
+        if not n or len(n) != 3:
+            return None
+        nn = math.sqrt(sum(float(v) ** 2 for v in n)) or 0.0
+        if nn <= 0.0:
+            return None
+        off.append(abs(sum((float(h) - float(ci)) * float(v) / nn for h, ci, v in zip(hint_m, c, n))))
+    # planes that (nearly) coincide - two mouths side by side on one face - tell nothing: the tie stands
+    size = math.sqrt(max(min(float(two[0][1][0]), float(two[1][1][0])), 0.0))
+    if max(off) <= PLANE_TIE_MIN_SHARE * size:
+        return None
+    if off[0] <= PLANE_TIE_MARGIN * off[1]:
+        return 0
+    if off[1] <= PLANE_TIE_MARGIN * off[0]:
+        return 1
+    return None
+
+
 def bind_ports(declared: list[DeclaredPatch], t: dict) -> Binding:
     walls = [d for d in declared if d.role == "wall"]
     ports = [d for d in declared if d.role in ("inlet", "outlet")]
@@ -210,7 +250,7 @@ def bind_ports(declared: list[DeclaredPatch], t: dict) -> Binding:
     # opening's planar face is encoded as a B-spline (the detector misses it) or the declaration
     # names a port the part does not have. Both need the user, not a retry.
     if len(openings) < len(ports):
-        raise BindError(
+        raise NoOpeningError(
             f"declared {len(ports)} ports but only {len(openings)} openings were detected.\n"
             f"Detected openings:\n{_listing(openings)}\n{frame}\n"
             f"If a real opening is missing its face may be modelled as a B-spline rather than "
@@ -251,11 +291,19 @@ def bind_ports(declared: list[DeclaredPatch], t: dict) -> Binding:
         d1 = _dist(hint_m, centroid)
         d2 = _dist(hint_m, ranked[1][1][1]) if len(ranked) > 1 else math.inf
         if d1 > HINT_MAX_BBOX_FRACTION * diag:
-            raise BindError(
+            raise NoOpeningError(
                 f"port '{p.name}' states a location {p.near_mm} mm but the nearest detected "
                 f"opening is {d1:.4f} m away (limit {HINT_MAX_BBOX_FRACTION * diag:.4f} m) - "
                 f"the hint does not plausibly refer to any opening.\n"
                 f"Detected openings:\n{_listing(openings)}\n{frame}")
+        if d1 > HINT_MARGIN * d2:
+            # INT-tmp14: two openings near alike from the hint are told apart by their planes (each opening's
+            # normal): the hint lies on its own opening's plane, never on the other's
+            d3 = _dist(hint_m, ranked[2][1][1]) if len(ranked) > 2 else math.inf
+            won = _plane_pick(hint_m, ranked[:2], t["openings"]) if d1 <= HINT_MARGIN * d3 else None
+            if won is not None:
+                key, (area, centroid, opening) = ranked[won]
+                d1, d2 = 0.0, math.inf
         if d1 > HINT_MARGIN * d2:
             k2, (a2, c2, _o2) = ranked[1]
             raise BindError(
@@ -316,7 +364,7 @@ def bind_ports(declared: list[DeclaredPatch], t: dict) -> Binding:
                             key=lambda k: pool[k][1])
         names = sorted(p.name for p in class_ports)
         if len(candidates) < len(class_ports):
-            raise BindError(
+            raise NoOpeningError(
                 f"declared ports {names} ({class_area * 1e6:.1f} mm2) match only "
                 f"{len(candidates)} detected opening(s) of that size - a declared port has "
                 f"no opening.\nDetected openings:\n{_listing(openings)}\n{frame}\n"

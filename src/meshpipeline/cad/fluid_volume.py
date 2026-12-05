@@ -126,6 +126,9 @@ class Extraction:
     diag: float = 0.0
     #: joints between parts beyond which the inside reaches the outside (metres)
     leaks: list = field(default_factory=list)
+    #: INT-tmp24: closed spaces left out whose one opening is their only way out - blind holes:
+    #: (centre m, mouth diameter m, depth m), the depth their volume over their mouth
+    blind: list = field(default_factory=list)
 
     @property
     def found(self) -> bool:
@@ -138,6 +141,9 @@ class Extraction:
             "regions": self.regions, "seconds": round(self.seconds, 1),
             "pockets_left_out": len(self.pockets),
             "leaks_mm": [[round(v * mm, 1) for v in c] for c in self.leaks[:6]],
+            "blind_holes": [{"centroid_mm": [round(v * mm, 2) for v in c], "diameter_mm": round(d * mm, 3),
+                             "depth_mm": round(t * mm, 3)}
+                            for c, d, t in sorted(self.blind, key=lambda b: -b[1])[:6]],
             "passages": [{
                 "volume_l": round(p.volume * 1000.0, 4),
                 "openings": [{"centroid_mm": [round(v * mm, 2) for v in o.centroid],
@@ -461,10 +467,11 @@ def extract(shape, *, max_faces: int = MAX_FACES, extra_caps: list | None = None
     except ExtractionError as exc:
         return Extraction([], len(solids) or len(loose), len(caps), 0, time.time() - t0, diag=diag,
                           reason=str(exc))
-    passages, pockets, n_regions, leaks = found
+    passages, pockets, n_regions, leaks, blind = found
     out = Extraction(passages, len(solids) or len(loose), len(caps), n_regions, time.time() - t0,
                      pockets=pockets, diag=diag)
     out.leaks = leaks
+    out.blind = blind
     if not passages:
         out.reason = ("the space inside the parts reaches the outside other than through a flat "
                       "opening, or there is no space inside them")
@@ -644,16 +651,22 @@ def _split(solids, loose, caps, diag, lo, hi, fuzzy=FUZZY):
             passages.remove(p)
             leaks.extend(o.centroid for o in joint)
     biggest = passages[0].volume if passages else 0.0
+    blind: list = []
     for p in passages:
         if p.ports and p.volume >= MIN_PASSAGE_SHARE * biggest:
             keep.append(p)
         else:
             pockets.append((p.volume, len(p.ports)))
+            if len(p.ports) == 1 and not p.ports[0].gap and p.ports[0].area > 0:
+                # INT-tmp24: A BLIND HOLE - a closed space whose one opening is its whole way out (a nozzle's
+                # spray hole drawn 1 mm deep, ending in metal): how deep it runs, its volume over its mouth
+                o = p.ports[0]
+                blind.append((o.centroid, o.diameter, p.volume / o.area))
     for p in keep:
         p.boundary = _boundary(p, regions, owners, owner_ids)
         p.bbox = _box_of_faces(p.boundary)
         p.seed, p.seed_clearance = _seed(p, regions)
-    return keep, pockets, len(regions), leaks
+    return keep, pockets, len(regions), leaks, blind
 
 
 def _shell_solid(shell):

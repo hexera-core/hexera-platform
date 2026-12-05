@@ -48,6 +48,36 @@ GATE_PERCENTILE = 5.0
 FACE_PERCENTILE = 10.0
 FACE_MEDIAN_SHARE = 0.35
 SOFT_BUDGET = 4_000_000
+#: INT-tmp26, THE CELLS AN INTERNAL PLAN IS BUILT TO (the owner, 30 Nov: no fixed 8 M; the part decides, up to 20 M
+#: without asking). The internal hex core plan is held to the same aim as the external one (plan.cell_aim: settings
+#: CELL_BUILD_WITHOUT_ASKING, held to the largest machine), or the user's count; SOFT_BUDGET no longer squeezes it -
+#: the budget and the limit are the same line, so a plan under it keeps the cells across it was asked for. Past it the
+#: plan is held and the run says what the part needs and what to type (engines/cell_need, RUN-18).
+#: The estimate counted (layers + 1) prisms-and-a-tetrahedron per wall triangle on top of the volume's tetrahedra (the
+#: one over the triangle counted twice): on the board it ran 1.25-1.41 x the cells route iP made on the big parts
+#: (078 7.42 M planned, 5.71 M made; 066 5.51 / 4.28; 001 7.57 / 6.03; 034 6.80 / 4.82); `layers` per triangle
+#: brings those to 1.16-1.32 and the small ones (048, 064, 067, 074) to 0.87-1.09. What is left on the big parts is
+#: the wall triangles the law asks (522 k planned, 407 k made on 078), not changed here.
+RULE_CEILING = "INT-tmp26"
+#: INT-tmp11, THE PLAN FITS THE TIME GIVEN: the cells the first sound mesh (wall, fill probe, layer route) is built at
+#: per second, measured at 16 CPUs on the board (078 5.71 M in 949 s, 066 4.28 M in 1,036 s: 4,100-6,000) - the slower
+#: one taken. The plan is held to what that rate builds in the routes' first share of the time left (runner.ROUTES_SHARE),
+#: coarser and said, so the ladder never starts a plan it cannot finish.
+RULE_PLAN_TIME = "INT-tmp11"
+FIRST_MESH_CELLS_PER_S = 4000.0
+RATE_CPUS = 16
+
+
+def cells_for_time(seconds_left: float | None, cpus: int | None = None) -> int | None:
+    """INT-tmp11: the most cells a plan may have so its first sound mesh is built inside the routes' first share of
+    `seconds_left` (None when there is no clock). The rate scales with the CPUs as the square root (the wall, the
+    layers and the checks are partly one thread)."""
+    if not seconds_left or seconds_left <= 0:
+        return None
+    from meshpipeline.engines.bodyfit.runner import ROUTES_SHARE
+    c = max(1, int(cpus or RATE_CPUS))
+    rate = FIRST_MESH_CELLS_PER_S * math.sqrt(c / float(RATE_CPUS))
+    return int(ROUTES_SHARE * float(seconds_left) * rate)
 #: the budget hold: the smallest share of the wall (%) whose cells are made coarser first, and the most every size
 #: is made coarser after the cells across reach their floor (the external plan's MAX_COARSEN)
 SMALL_SHARE = 10.0
@@ -221,7 +251,8 @@ def estimate_sized(volume_m3: float, areas, sizes, layers: int, radius=None, h_m
     else:
         tets = int(TETS_PER_H3 * float(volume_m3) / max(area_percentile(sizes, areas, 50.0), 1e-12) ** 3)
     fine = TRI_MADE_PER_LAW * max(0.0, float(edge_tris))
-    return int(tets + (max(0, int(layers)) + 1) * tris + (max(0, int(layers)) + FILL_PER_FINE_TRIANGLE) * fine)
+    # INT-tmp26: `layers` prisms on every wall triangle - the tetrahedron over it is the volume's (counted once)
+    return int(tets + max(0, int(layers)) * tris + (max(0, int(layers)) + FILL_PER_FINE_TRIANGLE) * fine)
 
 
 class SizeLaw:
@@ -357,6 +388,7 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
 
     h = sizes(across)
     est = est_of(h)
+    need0 = est                       # INT-tmp26: what the part needs at the cells across asked, before any hold
     soft = min(int(cell_limit), SOFT_BUDGET if soft_budget is None else int(soft_budget))
     if est > soft and wall_m is None:
         # 1. the smallest wall cells coarser (min_m the user typed is theirs: never raised) - the crevices under the
@@ -434,7 +466,7 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
                        else np.clip(2.0 * re_ / across, floor, ceiling) * scale)
     return {"sizes": h, "extra_sizes": extra_sizes, "cells_across": round(across / scale, 2), "ceiling_m": ceiling * scale, "floor_m": floor * scale,
             "h_typ_m": h_typ, "h_narrow_m": area_percentile(h, areas, 5.0), "h_min_m": float(np.min(h)),
-            "h_max_m": float(np.max(h)), "estimated_cells": int(est), "budget": int(soft),
+            "h_max_m": float(np.max(h)), "estimated_cells": int(est), "budget": int(soft), "needed_cells": int(need0),
             "wall_triangles": int(TRI_MADE_PER_LAW * (wall_triangles(areas, law_at_wall(nbr, h, r, ceiling * scale))
                                                       + edge_band_triangles(sharp, pts, h, floor))),
             "notes": notes, "volume_cells": volume_cells(volume_m3, areas, h, r, ceiling * scale, nbr=nbr),
@@ -551,7 +583,8 @@ THIN_FIRST_WAY_OUT = "say 'resolved wall' to have y+ about 1 instead"
 
 
 def plan_words(plan: dict) -> str:
-    # LAD-cfd-tmp3: an internal plan builds no cube core (the cubes are external flow's), so it is not called one
+    # LAD-cfd-tmp3: an internal plan promises no cube core, so it is not called one (INT-tmp22, switched on, adds cubes
+    # only where the passages have room - INT-tmp23 - and the delivered mesh is named by its own census)
     from meshpipeline.engines import cell_census as CC
     s = (f"{CC.plan_lead(False, inside=True)}: about {plan['cells_across']:g} cells across every passage, wall cells "
          f"{plan['h_narrow_m'] * 1e3:.3g}-{plan['h_max_m'] * 1e3:.3g} mm; {plan.get('layer_words')}; about "

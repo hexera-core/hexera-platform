@@ -367,7 +367,11 @@ def cad_reference(workspace, flow: str, intake_patches=None, cell: float = 0.0) 
                 if isinstance(p, Mapping) and p.get("name") and str(p.get("type") or "wall") != "wall"]
         if named and lids:
             try:
-                wet = wetted_side({n: read_stl(q) for n, q in named.items()}, lids, cell)
+                # INT-tmp6: each staged face read where it lies - long WALL faces cut to a few wall cells first. A lid
+                # is left whole: it lies in the plane of the part's end face, so its pieces by the rim read the air
+                # across that face and were dropped (a synthetic pipe: 2.8% of the fluid's side, the lids' outer ring)
+                wet = wetted_side({n: read_stl(q) if n in lids else fine_faces(read_stl(q), FINE_EDGE_CELLS * cell)
+                                   for n, q in named.items()}, lids, cell)
             except Exception:  # noqa: BLE001 - a reading that could not be made is the next reading's turn
                 logger.warning("fidelity: %s the fluid's side of the staged surface was not read",
                                WETTED_SIDE_RULE, exc_info=True)
@@ -755,6 +759,47 @@ LID_PROBE_VOXELS = (1.5, 2.5, 3.5, 5.0)
 #: VER-15: the nearest faces searched for the one across a thin wall, and how square across the wall it must lie
 ACROSS_NEIGHBOURS = 32
 ACROSS_COS = 0.7
+
+
+#: INT-tmp6: a staged face longer than this many wall cells is cut before the fluid's side is read (internal flow)
+FINE_EDGE_CELLS = 2.0
+#: INT-tmp6: ...into at most this many pieces in all (past it the faces are read as they are)
+FINE_MAX_TRIANGLES = 2_000_000
+
+
+def fine_faces(s: Surface, longest: float) -> Surface:
+    """INT-tmp6: `s` with every triangle whose longest edge is over `longest` halved across that edge until none is
+    (each piece keeps its face's size). wetted_side reads each face at ONE point, its centroid: a CAD tessellation's
+    long strip (a 20 mm pipe's outside cut into 200 mm strips) was read at a third of its length, by the throat,
+    and the pipe's outside was taken for the fluid's side while the throat's bore was not (41.8% of the CAD "not
+    reached" on a mesh that followed the bore). The same surface when nothing is that long, or the pieces would be
+    too many."""
+    if not s.n or not longest > 0:
+        return s
+    C = s.corners()
+    size = s.cell_size if len(s.cell_size) == s.n else np.sqrt(s.areas())
+    for step in range(64):
+        e = np.stack([np.linalg.norm(C[:, 1] - C[:, 0], axis=1), np.linalg.norm(C[:, 2] - C[:, 1], axis=1),
+                      np.linalg.norm(C[:, 0] - C[:, 2], axis=1)], axis=1)
+        k = np.argmax(e, axis=1)
+        cut = e[np.arange(len(C)), k] > longest
+        if not cut.any():
+            if step == 0:
+                return s
+            break
+        if len(C) + int(cut.sum()) > FINE_MAX_TRIANGLES:
+            return s
+        T = C[cut]
+        kk = k[cut]
+        # rotate so the longest edge is corners 0-1, then halve it at its middle m: (0, m, 2) and (m, 1, 2)
+        R = np.stack([T[np.arange(len(T)), (kk + j) % 3] for j in range(3)], axis=1)
+        m = 0.5 * (R[:, 0] + R[:, 1])
+        a = np.stack([R[:, 0], m, R[:, 2]], axis=1)
+        b = np.stack([m, R[:, 1], R[:, 2]], axis=1)
+        C = np.concatenate([C[~cut], a, b])
+        size = np.concatenate([size[~cut], size[cut], size[cut]])
+    pts = C.reshape(-1, 3)
+    return Surface(pts, np.arange(len(pts), dtype=np.int64).reshape(-1, 3), size)
 
 
 def wetted_side(parts: Mapping[str, Surface], lids, cell: float) -> Surface | None:

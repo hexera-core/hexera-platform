@@ -876,6 +876,18 @@ class InsideWall:
     inside_T: np.ndarray = field(default_factory=lambda: np.zeros((0, 3, 3)))
 
 
+def _worst_wall_spot(part_sd, V: np.ndarray, F: np.ndarray) -> list[float] | None:
+    """INT-tmp18: where the wall lies farthest from the part (mm, the face centre farthest off it); None when unread."""
+    try:
+        if not len(F):
+            return None
+        cen = np.asarray(V, float)[np.asarray(F)].mean(axis=1)
+        d, _t = part_sd.query(cen)
+        return _r(cen[int(np.argmax(d))], 1)
+    except Exception:  # noqa: BLE001 - the concern is told without its place
+        return None
+
+
 def _sizes_from(narrowest: float) -> tuple[float, float]:
     alpha = ALPHA_PER_PASSAGE * float(narrowest)
     return alpha, OFFSET_SHARE * alpha
@@ -982,9 +994,18 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     rec["part_area_mm2"] = round(A_part, 3)
     rec["alpha_floor_mm"] = round(alpha_floor, 6)
     if alpha < alpha_floor:
-        if alpha_floor > 0.25 * d_min:
+        if alpha_floor > COARSEN_PER_OPENING * d_min:
             refuse("too_big", users=False, faces=A_part / (SKIN_AREA_PER_FACE * alpha * alpha),
                    alpha=alpha, d_min=d_min)
+        if alpha_floor > 0.25 * d_min:
+            # INT-tmp20: a part too big against its smallest opening is wrapped ONCE coarser - at the wall's own face
+            # limit, never past half the smallest opening (the gap the wrap may close, SMALL_GAP_SHARE) - and told;
+            # an opening the coarser wrap cannot get into is left as wall by the stage (INT-tmp19)
+            rec["coarsened"] = {"rule": RULE_COARSEN, "from_mm": round(alpha, 4), "alpha_mm": round(alpha_floor, 4),
+                                "d_min_mm": round(d_min, 4),
+                                "faces_at_first": int(A_part / (SKIN_AREA_PER_FACE * alpha * alpha))}
+            log(f"[inside wrap] too big at alpha {alpha:.3g} mm: wrapped once coarser at {alpha_floor:.3g} mm "
+                f"({RULE_COARSEN})")
         rec["alpha_held_to_floor_from_mm"] = round(alpha, 6)
         alpha, offset = alpha_floor, OFFSET_SHARE * alpha_floor
     # THE HOLES MARKED NOT AN OPENING ARE NOT LIDDED UP FRONT (a ring-sized lid on an O-ring groove outside cut a
@@ -1306,10 +1327,16 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     remap[used] = np.arange(len(used))
     rec["distances"] = M.distances(part_T, wet_part, W2[used], remap[wf], offset=offset)
     p95 = float((rec["distances"] or {}).get("wall_to_file_p95_mm") or 0.0)
-    if p95 > max(FAR_P95_SHARE * d_min, FAR_P95_ALPHAS * alpha):
-        # a wall that far from the part is not its fluid (a 200 mm butterfly valve at alpha 24 mm: 6.4 mm over 5% of
-        # the wall, 33 mm at the worst): never handed on - the staging's own stop, or the next mesher, stands
-        refuse("too_far", users=False, p95=p95, limit=max(FAR_P95_SHARE * d_min, FAR_P95_ALPHAS * alpha))
+    far_limit = max(FAR_P95_SHARE * d_min, FAR_P95_ALPHAS * alpha)
+    if p95 > far_limit:
+        # INT-tmp18 (was a refusal): a wall that far from the part does not stand for its faces there (a 200 mm
+        # butterfly valve at alpha 24 mm: 6.4 mm over 5% of the wall, 33 mm at the worst) - it is handed on with the
+        # concern told on the result (how far, and where the worst is), so the rest of the part is meshed
+        rec["far"] = {"rule": RULE_FAR, "p95_mm": round(p95, 4), "limit_mm": round(far_limit, 4),
+                      "max_mm": (rec["distances"] or {}).get("wall_to_file_max_mm"),
+                      "worst_at_mm": _worst_wall_spot(part_sd, W2[used], remap[wf])}
+        log(f"[inside wrap] the wall sits {p95:.3g} mm from the part over 5% of it (limit {far_limit:.3g} mm): "
+            f"handed on with the concern told ({RULE_FAR})")
     rec["closed_off"] = closed_off(part_T, lids_T, np.asarray([o.seed for o in ops]), V, F, alpha)
     if sealed:
         # WRAP-8: each hole marked not an opening that the wrap got out by, and that was then closed, is said
@@ -1349,10 +1376,10 @@ def leak_neck(soup_T: np.ndarray, seed: np.ndarray, *, cells: int = NECK_GRID_CE
     W = np.zeros(grid.n, bool)
     W[raster(soup_T, grid)] = True
     W = W.reshape(grid.shape)
-    s = grid.index(seed)
-    if W[s]:
-        return None
     D = ndimage.distance_transform_edt(~W)
+    s = _neck_start(grid, W, D, soup_T, np.asarray(seed, float))
+    if s is None:
+        return None
     border = np.zeros_like(W)
     border[[0, -1], :, :] = border[:, [0, -1], :] = border[:, :, [0, -1]] = True
     st = ndimage.generate_binary_structure(3, 1)
@@ -1388,6 +1415,18 @@ def leak_neck(soup_T: np.ndarray, seed: np.ndarray, *, cells: int = NECK_GRID_CE
     return grid.centre(np.argwhere(neck).mean(axis=0)), 2.0 * t * grid.h
 
 
+def _neck_start(grid, W: np.ndarray, D: np.ndarray, soup_T: np.ndarray, seed: np.ndarray):
+    """INT-tmp12: where the widest way out is measured from. An opening's seed stands just inside its lid: the search
+    took only clearances up to the seed's own, so a hole wider than twice that gave no place (b001_075: seeds 1.9 mm
+    from their lids, a 5.8 mm way out), and a seed whose cube held the lid gave none either. The nearest free cube the
+    line from the seed reaches without crossing a triangle stands in for a wall cube, then up the clearance to the
+    passage's middle. None when there is no such cube."""
+    from meshpipeline.cad.leak_grid import climb, start_cube
+    T = np.asarray(soup_T, float).reshape(-1, 3, 3)
+    s = start_cube(~W, grid.origin, grid.h, grid.index(seed), seed, T, T.min(axis=1), T.max(axis=1))
+    return None if s is None else climb(~W, D, s)
+
+
 #: the leak locator doubles the wrap size up to this many times (never past half the smallest opening)
 LEAK_STEPS = 4
 #: WRAP-7, A SMALL GAP IS CLOSED BY A COARSER WRAP: a way out by an unmarked gap at most this share of the smallest
@@ -1396,6 +1435,12 @@ LEAK_STEPS = 4
 #: flow could take (half the smallest opening's width is a quarter of its area and more), the user's to mark
 SMALL_GAP_SHARE = 0.5
 ESCALATE_PER_OPENING = 0.25
+#: INT-tmp20: a wrap the face limit holds coarser than ESCALATE_PER_OPENING x the smallest opening goes coarser ONCE,
+#: told, up to this share of it (the widest gap the wrap may close, SMALL_GAP_SHARE); past it it is refused as before
+RULE_COARSEN = "INT-tmp20"
+COARSEN_PER_OPENING = SMALL_GAP_SHARE
+#: INT-tmp18: a wall farther from the part's inside faces than the wrap's limit is handed on with a told concern
+RULE_FAR = "INT-tmp18"
 
 
 def sealed_bridge(part_T, lids_T, ops, alpha: float, d_min: float, workdir: Path, program, timeout: float,

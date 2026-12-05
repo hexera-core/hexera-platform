@@ -81,9 +81,9 @@
   ],
   "input_contract": {
    "input_kind": "solid",
-   "internal_from_surface": false,
+   "internal_from_surface": true,
    "min_thickness_ratio": 0.0,
-   "rationale": "It meshes the faces of a CLOSED CAD solid (tested before any cell is made); its wall cells follow the body's thin parts, so no hard thin-feature floor is set.",
+   "rationale": "It meshes the faces of a CLOSED CAD solid (tested before any cell is made), or for internal flow the staged wall of a triangle file; its wall cells follow the body's thin parts, so no hard thin-feature floor is set.",
    "require_no_self_intersection": false
   },
   "required_run_files": [

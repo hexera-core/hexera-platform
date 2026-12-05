@@ -303,8 +303,30 @@ def inside_delivered_words(rec: Mapping, why: str = "") -> str:
                      + (f", and {more} more like it" if more > 0 else "")
                      + f": {100.0 * float(co.get('lost_share') or 0):.2g}% of your part's inside surface is not in "
                        "the mesh.")
+    far = rec.get("far") or {}
+    if far.get("p95_mm") is not None:
+        # INT-tmp18: a wall farther from the part than the wrap's own limit is meshed and told, never refused
+        parts.append(f"Over 5% of it the wall sits up to {_mm(far.get('p95_mm'))} from your part's inside faces "
+                     f"(more than the {_mm(far.get('limit_mm'))} a wrapped wall is held to), "
+                     f"{_mm(far.get('max_mm'))} at the worst{_at(far.get('worst_at_mm'))}: there the mesh follows "
+                     "the wrap, not your part's faces.")
+    coarse = rec.get("coarsened") or {}
+    if coarse.get("alpha_mm"):
+        # INT-tmp20: a part too big for the wrap's size is wrapped once coarser, told
+        parts.append(f"Your part is large against its smallest opening ({_mm(coarse.get('d_min_mm'))}), so it was "
+                     f"wrapped coarser than usual (about {_mm(coarse.get('alpha_mm'))} instead of "
+                     f"{_mm(coarse.get('from_mm'))}) to keep the wall to a size that can be meshed.")
+    for said in (rec.get("left_out") or {}).values():
+        # INT-tmp19: an opening the wrap could not get into is left as wall and told
+        parts.append(str(said)[:1].upper() + str(said)[1:] + ".")
     parts.append("For a mesh on your exact faces, repair the CAD so its fluid closes, then run again.")
     return " ".join(parts)
+
+
+def not_reached_left_words(name: str) -> str:
+    """INT-tmp19: the sentence for an opening the inside wrap could not get into from just inside it, left as wall."""
+    return (f"the wrap could not get into {name} from just inside it (it is not where it is marked, or its inside is "
+            "closed), so it was left as wall and the rest of the part was meshed. Check it on the picture to use it")
 
 
 __all__ = ["CLOCK_CUT", "CLOCK_REFUSED", "RULE", "RULE_INSIDE", "delivered_words",

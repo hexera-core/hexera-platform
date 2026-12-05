@@ -450,12 +450,15 @@ def openings_not_meshed(ws) -> dict[str, str]:
     reading. The one list the gates, the manifest and the verdict hold the delivered mesh to."""
     import json
 
+    # INT-tmp9: an opening the staging left as wall (it matches no opening of the part) is one of them too
+    from meshpipeline.cad.internal_surface import openings_left_as_wall
+    left = openings_left_as_wall(ws)
     try:
         rec = json.loads((Path(ws) / PASSAGES_READ_FILE).read_text())
     except (OSError, TypeError, ValueError):
-        return {}
+        return left
     told = rec.get("not_meshed") if isinstance(rec, dict) and rec.get("read") else None
-    return {str(k): str(v) for k, v in told.items()} if isinstance(told, dict) else {}
+    return {**left, **({str(k): str(v) for k, v in told.items()} if isinstance(told, dict) else {})}
 
 
 def passages_side_by_side(ws) -> int:
