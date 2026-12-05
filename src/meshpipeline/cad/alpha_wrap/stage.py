@@ -235,7 +235,10 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
     skin = (np.asarray(Ws, float).copy(), np.asarray(WsF, np.int64).copy()) if project else None
     if project:
         from meshpipeline.cad.alpha_wrap import features as FE
-        Vp, prec = PJ.project_back(Ws, WsF, Tc, wet, offset)
+        # WALL-tmp24: seams narrower than about the wall's cell near detail stay bridged (BRIDGE_ALPHAS of the wrap
+        # size, which seals what is narrower than itself anyway; never wider than the plan's wall cell)
+        Vp, prec = PJ.project_back(Ws, WsF, Tc, wet, offset,
+                                   bridge_mm=min(BRIDGE_ALPHAS * float(rec.get("alpha_mm") or offset / 0.1), hmax_mm))
         pin = None
         if lab is not None and fl is not None:
             # the cap and the contact stay where they are; no point by the contact is pulled through the floor
@@ -350,6 +353,9 @@ WRAPPED_WALL_RULE = "WALL-tmp23"
 #: The gate's work is bounded by counts (gate.REDO_ROUNDS, its moves); GATE_SHARE is its safety stop, set past what a
 #: large wall's counted work takes (lab b001_045, 5 Dec: 279,374 triangles, 483 slivers - stopped at 0.3 of 810 s)
 GATE_SHARE = 0.45
+#: WALL-tmp24 (cad/alpha_wrap/project.py): the bridge width against the wrap size - owner shape B's wall cells near
+#: detail were 0.72 mm (p50) under a 1.47 mm wrap
+BRIDGE_ALPHAS = 0.5
 CLEAN_UP = "the wall's clean-up"
 GATE_MIN_S = 20.0
 REMESH_MIN_S = 60.0

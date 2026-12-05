@@ -65,6 +65,12 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
     if d.get("file_to_wall_p95_mm") is not None:
         parts.append(f"Your file's wetted surface lies within {_mm(d.get('file_to_wall_p95_mm'))} of the wall over 95% "
                      f"of it, {_mm(d.get('file_to_wall_max_mm'))} at the worst point.")
+    from meshpipeline.cad.alpha_wrap.project import bridged_words
+    bw = bridged_words((rec.get("projection") or {}).get("bridged") if isinstance(rec.get("projection"), Mapping)
+                       else None)
+    if bw:
+        # WALL-tmp24: seams narrower than a wall cell bridged over
+        parts.append(bw)
     seal = rec.get("sealed_gap_mm")
     sh = rec.get("sheets")
     if isinstance(sh, Mapping) and sh.get("thickness_mm"):

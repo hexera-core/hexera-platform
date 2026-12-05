@@ -1181,3 +1181,45 @@ def test_the_first_wrap_reads_its_faces_from_two_probes_and_prices_by_the_larger
     assert pr["half_faces"] > 4 * pr["faces"] and pr["half_faces_per_area"] > pr["faces_per_area"]
     want = WR.FACES_MARGIN * pr["half_faces_per_area"] * 2.0e5 / WR.sizes(1000.0)[0] ** 2
     assert rec["faces_predicted"] == pytest.approx(want, rel=1e-3)
+
+
+# ------------------------------------------------- WALL-tmp24: seams narrower than a wall cell bridged ----
+def _groove(width: float, depth: float = 2.0, step: float = 0.1):
+    """A flat skin (normals +z) with a groove `width` wide and `depth` deep along y, its walls facing each other."""
+    w = 0.5 * width
+    corners = [(-3.0, 0.0), (-w, 0.0), (-w, -depth), (w, -depth), (w, 0.0), (3.0, 0.0)]
+    prof: list = [corners[0]]
+    for (x0, z0), (x1, z1) in zip(corners[:-1], corners[1:]):
+        n = max(1, int(np.ceil(np.hypot(x1 - x0, z1 - z0) / step)))
+        prof += [(x0 + (x1 - x0) * k / n, z0 + (z1 - z0) * k / n) for k in range(1, n + 1)]
+    ys = np.linspace(0.0, 4.0, 41)
+    V = np.array([(x, y, z) for y in ys for (x, z) in prof], float)
+    m = len(prof)
+    F = []
+    for j in range(len(ys) - 1):
+        for i in range(m - 1):
+            a, b, c, d = j * m + i, j * m + i + 1, (j + 1) * m + i, (j + 1) * m + i + 1
+            F += [(a, b, c), (b, d, c)]
+    return V, np.array(F, np.int64)
+
+
+def test_a_seam_narrower_than_the_bridge_width_is_found_from_the_skin_alone():
+    from meshpipeline.cad.alpha_wrap import project as PJ
+    V, F = _groove(0.25)
+    inner = (np.abs(V[:, 1] - 2.0) < 1.5)           # away from the strip's open ends
+    walls = inner & (np.abs(np.abs(V[:, 0]) - 0.125) < 1e-9) & (V[:, 2] < -0.2) & (V[:, 2] > -1.8)
+    flats = inner & (np.abs(V[:, 0]) > 1.0)
+    nar = PJ.narrow_gap_points(V, F, 0.5)
+    assert nar[walls].all() and not nar[flats].any()
+    # ...a gap wider than the width is the part's own and stays laid
+    V2, F2 = _groove(1.2)
+    walls2 = (np.abs(V2[:, 1] - 2.0) < 1.5) & (np.abs(np.abs(V2[:, 0]) - 0.6) < 1e-9) & (V2[:, 2] < -0.2)
+    assert not PJ.narrow_gap_points(V2, F2, 0.5)[walls2].any()
+    # the record and the words: the width and the places
+    rec = PJ._bridged_record(F, nar, 0.5)
+    assert rec["rule"] == "WALL-tmp24" and rec["points"] == int(nar.sum()) and rec["places"] >= 1
+    said = PJ.bridged_words(rec)
+    assert "Seams narrower than 0.5 mm were bridged over" in said
+    assert PJ.bridged_words({"points": 0}) == ""
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    assert "bridged over" in delivered_words({"reason": "not_closed", "projection": {"bridged": rec}})
