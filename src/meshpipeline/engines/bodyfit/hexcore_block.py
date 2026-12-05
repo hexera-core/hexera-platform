@@ -240,6 +240,11 @@ PINCH_EXTRA_ROUNDS = 30
 #: (the external batch's row of domes: 2.35% cubes delivered, then an all-tetrahedra mesh)
 BANDS_MAX = 64
 RULE_BANDS_PER_GROUP = "LAD-cfd-tmp24"
+#: LAD-cfd-tmp62, PIECES ON THE GROUND GET A BAND EACH TOO: a body in pieces standing on the floor was a stop for the
+#: cubes ("N separate bands", the whole run in tetrahedra); the band's floor piece is laid between every join rim and
+#: every contact loop by the even-odd rule (hexcore_band.nest_loops), so each piece's band closes on its own floor
+FLOOR_BANDS = True
+RULE_FLOOR_BANDS = "LAD-cfd-tmp62"
 
 
 def cut_and_repair(m: dict, removed: np.ndarray, body_cells: np.ndarray, *, rounds: int = PINCH_ROUNDS,
@@ -731,7 +736,7 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
     rec["bands"] = int(cut["shells"])
     if cut["shells"] != 1:
         rec["bands_rule"] = RULE_BANDS_PER_GROUP
-    if cut["shells"] != 1 and (floor is not None or cut["shells"] > BANDS_MAX):
+    if cut["shells"] != 1 and ((floor is not None and not FLOOR_BANDS) or cut["shells"] > BANDS_MAX):
         # LAD-cfd-tmp24: pieces of the body too far apart for one band each get their own (the band's volume is the
         # space between all the join's shells and the wall); on the ground the band's floor piece is one loop yet
         return stop(f"{cut['shells']} separate bands", "the part is in pieces too far apart for one band of "
@@ -810,16 +815,36 @@ def prepare(ws: Path, spec: dict, record: dict, *, foam: Foam, bashrc: str, dead
 
 
 # ----------------------------------------------------------------------------------------------- per route
-def pin_targets(moved: np.ndarray, truth: np.ndarray, cap: float) -> tuple[np.ndarray, np.ndarray]:
+#: LAD-cfd-tmp64, A JOIN POINT SLID PAST THE CAP IS PUT BACK WHERE IT CAN ONLY BE ONE POINT: past `cap` (PIN_SHARE of the
+#: finest cube) a slid point is still put back when it is nearer than PIN_FAR_SHARE of `cap`'s cube, its nearest cube
+#: point is under half as far as the next nearest (no other point it could be) and no other point claims it - only
+#: those points, the rest as before; before, one such point sent the whole route to tetrahedra (lab: 5.9 M cubes and
+#: band cells became 14.8 M tetrahedra and 8 more minutes for one point slid 0.047 mm against a 0.038 mm cap)
+PIN_FAR_FACTOR = 2.0
+RULE_PIN_FAR = "LAD-cfd-tmp64"
+
+
+def pin_targets(moved: np.ndarray, truth: np.ndarray, cap: float, far: dict | None = None) -> tuple[np.ndarray, np.ndarray]:
     """For each slid join point of the band, the cubes' join point it came from: the nearest, when nearer than
-    `cap` and claimed by no other point. Returns (index into `truth`, shift); raises ValueError otherwise."""
+    `cap` (or, LAD-cfd-tmp64, nearer than PIN_FAR_FACTOR x `cap` and unmistakable) and claimed by no other point.
+    Returns (index into `truth`, shift); raises ValueError otherwise. `far` gets the count put back past `cap`."""
     from scipy.spatial import cKDTree
     moved, truth = np.asarray(moved, float).reshape(-1, 3), np.asarray(truth, float).reshape(-1, 3)
     if len(moved) != len(truth):
         raise ValueError(f"the band's join has {len(moved)} points, the cubes' {len(truth)}")
-    d, idx = cKDTree(truth).query(moved, k=1)
-    if len(d) and float(d.max()) >= cap:
-        raise ValueError(f"a join point slid {float(d.max()) * MM:.3g} mm (at most {cap * MM:.3g} mm is put back)")
+    k = 2 if len(truth) > 1 else 1
+    dd, ii = cKDTree(truth).query(moved, k=k)
+    dd, ii = dd.reshape(len(moved), k), ii.reshape(len(moved), k)
+    d, idx = dd[:, 0], ii[:, 0]
+    past = d >= cap
+    if past.any():
+        sure = (d < PIN_FAR_FACTOR * cap) & ((dd[:, -1] > 2.0 * d) if k == 2 else True)
+        if not sure[past].all():
+            bad = past & ~sure
+            raise ValueError(f"a join point slid {float(d[bad].max()) * MM:.3g} mm (at most {cap * MM:.3g} mm is put "
+                             f"back, {PIN_FAR_FACTOR * cap * MM:.3g} mm where it can only be one point)")
+        if far is not None:
+            far.update(rule=RULE_PIN_FAR, points=int(past.sum()), shift_max_mm=round(float(d.max()) * MM, 4))
     if len(np.unique(idx)) != len(idx):
         raise ValueError("two join points slid onto one point of the cubes")
     return idx, d
@@ -850,11 +875,15 @@ def pin_join(ws: Path, spec: dict) -> dict:
     ids = np.unique(m["verts"][m["start"][f0]:m["start"][f1] + m["size"][f1]])
     truth, _ = join_surface(ws / HX.CORE_DIR / "core" / "constant" / "polyMesh", HX.JOIN_CORE)
     cap = HX.PIN_SHARE * float(spec[HX.SPEC_KEY]["cube_min_m"])
-    idx, d = pin_targets(m["points"][ids], truth, cap)
+    far: dict = {}
+    idx, d = pin_targets(m["points"][ids], truth, cap, far)
     pts = np.array(m["points"], dtype=float)
     pts[ids] = truth[idx]
     write_points(pm, pts)
-    return {"join_points_put_back": int((d > 1e-12).sum()), "join_shift_max_mm": round(float(d.max()) * MM, 4)}
+    out: dict = {"join_points_put_back": int((d > 1e-12).sum()), "join_shift_max_mm": round(float(d.max()) * MM, 4)}
+    if far:
+        out["join_put_back_far"] = far
+    return out
 
 
 def join_core(ws: Path, *, foam: Foam, bashrc: str, deadline: float) -> str:
