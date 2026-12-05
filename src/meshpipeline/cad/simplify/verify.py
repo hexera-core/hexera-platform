@@ -1584,13 +1584,15 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         group_package: dict = {}
         if bounding:
             solved = early_original.result() if early_original is not None else None
-            original = (solved, 0) if solved and mode == 0 and solved.get("ok") and solved.get("energy") else None
-            side_by_side = original is not None
+            # the original's solve, made beside the driver - named apart from `original`, the part's own shape
+            original_solve = ((solved, 0) if solved and mode == 0 and solved.get("ok") and solved.get("energy")
+                              else None)
+            side_by_side = original_solve is not None
             if solved is not None:
                 driver_info["original"] = {"elements": solved.get("elements"), "mesh_s": solved.get("mesh_s"),
                                            "solve_s": solved.get("solve_s"), "side_by_side": True, "threads": half}
             bound = _bound_package(t_orig, t_simp, features, w_all=float(w_global), runner=runner, root=root, h=h,
-                                   mode=mode, lc=lc, max_tets=max_tets, tol=tol, left=left, original=original)
+                                   mode=mode, lc=lc, max_tets=max_tets, tol=tol, left=left, original=original_solve)
             if not side_by_side and bound.get("original_s") is not None:
                 driver_info["original"] = {"seconds": bound.get("original_s"), "side_by_side": False}
             # A SIDE READ THE IMPOSSIBLE WAY is the whole-part meshes disagreeing (_against_its_sign), never a bound:

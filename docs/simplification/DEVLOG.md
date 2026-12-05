@@ -3264,6 +3264,11 @@ Kept, with reasons:
 No rescreen: what is removed is not changed (a record's identity, a sentence, and the name of a refusal on a part
 that was refused either way).
 
+Live, 25fdfcbbe (passes 99-100: no map fetched on a first check, the upload named through a dispute, two causes): own
+load simplified - 24 fillets, "less than 0.001%", the check 117.1 s, the staging proof 2.4 s; marks (the first check
+keeping no map before): stale 409, ok 200, back with their map, gone 409; unticked: succeeded, no section; ticked: 24
+fillets, 0.003%, the check 28.8 s.
+
 ## 2026-12-06 - a hundred-and-first review: two small ones fixed, one kept
 
 | # | defect | fix |
@@ -3274,4 +3279,25 @@ that was refused either way).
 No rescreen: what is removed is not changed.
 
 Kept, with reasons:
+- The branch's size (the split, above).
+
+## 2026-12-06 - a hundred-and-second review: one name made safe, six kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) `verify_package` reassigned its `original` parameter (the part's shape) to the original's solve - `(solved, 0)` or None - inside the bound: nothing read the shape after it, but any later use would get a tuple | the solve is `original_solve`; the shape keeps its name. No behaviour changes (verify tests unchanged) |
+
+No rescreen: a local renamed.
+
+Kept, with reasons:
+- An abandoned staging proof's thread runs on: the ladder is sized to 0.9 of the time it was given (stages_for), so
+  it ends within a rung's share of the wait running out, on a file already deleted (it then fails at once).
+- Approval's choice unread and a re-confirmation before the worker reads it: cannot happen - approval links the job
+  to the session and commits before the choice is read (`_open_transaction`), and confirm_check refuses a session
+  with a job (409 "already been dispatched").
+- `token_of` re-reads the map once a `_SEEN_S` per open stage with marks, and a re-check copies the map before: the
+  store has no server-side copy, the ninety-ninth spared the first check, and the minute is the design's.
+- The screen margin 0.5 against the recorded 0.8: the owner's item.
+- The bounded-child test's probe (0.5 s to 3.0 s): answered in the sixth review - it raced a warm child's 0.52 s
+  answer and failed on main too.
 - The branch's size (the split, above).
