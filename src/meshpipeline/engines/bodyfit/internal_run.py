@@ -48,49 +48,31 @@ ROUTES_SHARE_ALL = 0.6
 #: INT-tmp10, so only its layers and checks are left: on 078 they took about the probe's own time, 382 s for iB with
 #: a 204 s fill); route iA runs only when the layer route gave no sound mesh and iB no clean one - on the 9 board runs
 #: where a sound iP was followed by iA and iB (rr_cubes / ri / rr_int2) iA was picked on none, gave no mesh on two and
-#: fatal cells on one, and cost 300-550 s each time. Once a sound mesh is built a later route starts only when LADDER_MARGIN times its expected time fits before
-#: the routes' deadline: iB's is B_AFTER_PROBE x the probe's seconds, iA's A_OF_P x iP's (iA took 0.45-0.55 of iP's
-#: time on 078, 066 and 001).
+#: fatal cells on one, and cost 300-550 s each time (iA took 0.45-0.55 of iP's time on 078, 066 and 001). INT-tmp43
+#: amends the start: a later route is tried for its counted reason (the route before it gave no mesh, or one that
+#: missed a check) inside its own slice of the ladder - never on the time this run measured or on a time-left floor -
+#: and the clock only stops it (ladder_clock).
 RULE_LADDER = "INT-tmp11"
-#: INT-tmp30, THE LADDER FITS ITS TIME, NEVER SKIPS ON A FIXED FLOOR. With no sound mesh built, a route whose time this
-#: run has measured starts once LADDER_MARGIN times it is left, even under the fixed B_MIN_SECONDS (027 skipped iB at
-#: 13 s left with 4 s expected); and route iB whose fill is already built
-#: (the probe's, kept: INT-tmp10) may run to the second share while no sound mesh is built (001: iP ran to the first
-#: share and iB, 61 s expected, was skipped at -6 s; 034: the wall and the probe took the first share, iB 120 s
+#: INT-tmp30, THE LADDER FITS ITS TIME, NEVER SKIPS ON A FIXED FLOOR - since INT-tmp43 for every later route (not
+#: only iB with the probe's fill kept): the routes after the first run within the second share (001: iP ran to the
+#: first share and iB, 61 s expected, was skipped at -6 s; 034: the wall and the probe took the first share, iB 120 s
 #: expected was skipped at 93 s, with 0.6 of the job's time still 480 s away).
 RULE_LADDER_FIT = "INT-tmp30"
-B_AFTER_PROBE = 1.0
-A_OF_P = 0.6
-LADDER_MARGIN = 1.2
-
-
-def later_route_seconds(route: str, *, probe_s: float | None, p_s: float | None) -> float:
-    """INT-tmp11: the seconds a later route is expected to take, from the times measured in this run (0 when there is
-    nothing to go by: the route then starts as before, on B_MIN_SECONDS)."""
-    if route == "iB" and probe_s:
-        return B_AFTER_PROBE * float(probe_s)
-    if route == "iA" and p_s:
-        return A_OF_P * float(p_s)
-    return 0.0
-
-
 #: INT-tmp35: A SHORT CLOCK STILL MESHES. In the lab, the staging took 25 of the job's 27 minutes; the routes' share
 #: left 13 s after the wall and the fill probe (which filled the part in 4 s), under B_MIN_SECONDS, so no route
-#: started and the run ended with no mesh although route iB - the probe's own fill plus its layers - was expected to
-#: take 4 s. With no sound mesh, a route whose expected time this run measured starts when LADDER_MARGIN of it fits
-#: (B_MIN_SECONDS stays the floor of a route with nothing to go by); and when no next mesher runs on its own (the user
-#: named the hex core: spec "routes_alone") the first share is ROUTES_SHARE_ALL, not the share kept for that mesher.
+#: started and the run ended with no mesh. No route waits on a floor since INT-tmp43; and when no next mesher runs on
+#: its own (the user named the hex core: spec "routes_alone") the first share is ROUTES_SHARE_ALL, not the share kept
+#: for that mesher (the later routes' window follows it).
 RULE_SHORT_TIME = "INT-tmp35"
 
 
-def route_starts(left: float, need: float, have_sound: bool) -> bool:
-    """INT-tmp11 / INT-tmp35: whether a route starts with `left` seconds before the routes' deadline. With a sound mesh
-    built, only when LADDER_MARGIN x its expected time `need` fits (and B_MIN_SECONDS) - it can only improve the mesh;
-    with none, while B_MIN_SECONDS are left, or when its measured expected time (LADDER_MARGIN over it) fits."""
+def ladder_marks(spec: dict, budget: float) -> list[float]:
+    """INT-tmp43: when route iP (with the wall and the probe), route iB and route iA must end, in seconds from the
+    routes' start - the plan's ladder, the same on every run of one plan and one clock."""
+    from meshpipeline.engines.bodyfit import ladder_clock as LC
     from meshpipeline.engines.bodyfit import runner as R
-    if have_sound:
-        return left >= max(R.B_MIN_SECONDS, LADDER_MARGIN * need)
-    return left >= R.B_MIN_SECONDS or (need > 0 and left >= LADDER_MARGIN * need)
+    first_share = ROUTES_SHARE_ALL if spec.get("routes_alone") else R.ROUTES_SHARE
+    return LC.marks(budget, first_share, LC.internal_weights())
 
 
 def _stage(ws: Path, stage: str, *, timeout: float, threads: int, extra: tuple[str, ...] = ()) -> tuple[int, dict]:
@@ -657,14 +639,24 @@ def _run_one(ws: Path, spec: dict, *, timeout: float, bashrc: str, finish: bool 
         "routes": []}
     timing: dict = {}
     log_lines: list[str] = []
-    # LAD-cfd-21: the routes' share of the job's time, binding while no sound mesh is built
+    # LAD-cfd-21: the routes' share of the job's time (the plan's clock, INT-tmp42)
     budget = float(spec.get("time_budget_s") or 0.0) or float(timeout)
     # INT-tmp35: no next mesher runs on its own (the user named the hex core): the first share is not kept for one
     first_share = ROUTES_SHARE_ALL if spec.get("routes_alone") else R.ROUTES_SHARE
-    share_by = t0 + first_share * budget
-    share_all_by = t0 + ROUTES_SHARE_ALL * budget
-    record["clock"] = {"budget_s": round(budget, 1), "share": first_share, "share_all": ROUTES_SHARE_ALL,
-                       "rule": P.RULE_CLOCK, **({"alone": RULE_SHORT_TIME} if spec.get("routes_alone") else {})}
+    # INT-tmp43: THE LADDER, PLANNED ONCE - iP (with the wall and the probe) ends by the first share, iB and iA share the
+    # window after it by their counted times; the clock only stops a step
+    from meshpipeline.engines.bodyfit import internal_plan as IP
+    from meshpipeline.engines.bodyfit import ladder_clock as LC
+    marks = ladder_marks(spec, budget)
+    share_by = t0 + marks[0]
+    end_by = t0 + marks[-1]
+    record["clock"] = {"budget_s": round(budget, 1), "share": first_share, "share_all": round(marks[-1] / budget, 3)
+                       if budget > 0 else ROUTES_SHARE_ALL, "rule": P.RULE_CLOCK,
+                       **({"alone": RULE_SHORT_TIME} if spec.get("routes_alone") else {}),
+                       "ladder": {"rule": LC.RULE_SLICES, "iP_by_s": round(marks[0], 1), "iB_by_s": round(marks[1], 1),
+                                  "iA_by_s": round(marks[2], 1),
+                                  "planned_s": LC.planned_seconds(float(spec.get("estimated_cells") or 0.0),
+                                                                  IP.first_mesh_rate(threads))}}
     try:
         rc_s, surf = _stage(ws, "isurface", timeout=min(deadline, share_by) - time.monotonic(), threads=threads)
     except subprocess.TimeoutExpired as exc:
@@ -689,11 +681,16 @@ def _run_one(ws: Path, spec: dict, *, timeout: float, bashrc: str, finish: bool 
     def sound(*rs) -> bool:
         return any(r is not None and "mesh_ok" in r and not r.get("fatal") for r in rs)
 
-    def route_deadline() -> float:
-        return min(deadline, share_all_by) if sound(a, b, pr) else min(deadline, share_by)
+    def first_until() -> float:
+        # INT-tmp43: the wall, the probe and route iP / iP1 end by the first share
+        return min(deadline, share_by)
 
-    def run_route(route: str, until: float | None = None) -> dict:
-        r = _route(ws, route, spec, bashrc=bashrc, deadline=until or route_deadline(), threads=threads)
+    def later_until(k: int, followed: bool) -> float:
+        # INT-tmp43: a later route's own slice (iB: 1, iA: 2) - a slow route before it was stopped at its own end
+        return min(deadline, LC.later_until(t0, marks, k, time.monotonic(), followed=followed))
+
+    def run_route(route: str, until: float) -> dict:
+        r = _route(ws, route, spec, bashrc=bashrc, deadline=until, threads=threads)
         record["routes"].append({k: v for k, v in r.items() if k != "quality"})
         log_lines.append(f"[bodyfit] route {route}: {'clean' if P.clean(r) else r.get('why') or r.get('fatal') or 'checks missed'}")
         if "mesh_ok" in r:
@@ -702,30 +699,23 @@ def _run_one(ws: Path, spec: dict, *, timeout: float, bashrc: str, finish: bool 
             shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
         return r
 
-    def until_for(route: str, have_sound: bool) -> float:
-        # INT-tmp30: route iB whose fill is already built (the probe's, kept) may run to the second share while no
-        # sound mesh is built - only its layers are left, and stepping aside would throw the paid fill away
-        if route == "iB" and not have_sound and (ws / PROBE_KEPT).exists():
-            return min(deadline, share_all_by)
-        return route_deadline()
-
-    def starts(route: str, need: float, have_sound: bool) -> bool:
-        # INT-tmp11 / INT-tmp30 / INT-tmp35 (route_starts): with a sound mesh, only when the expected time fits; with
-        # none, while B_MIN_SECONDS are left or less when this run measured the route to take less
-        return route_starts(until_for(route, have_sound) - time.monotonic(), need, have_sound)
-
-    def skip_said(route: str, need: float, have_sound: bool = True) -> None:
-        left = int(until_for(route, have_sound) - time.monotonic())
-        why = (f"not started: about {int(need)} s expected, {left} s left" if need else f"not started: {left} s left")
-        record["routes"].append({"route": route, "why": why, "rule": RULE_LADDER})
+    def passed(route: str, until: float) -> bool:
+        # INT-tmp43: the clock is only the safety stop - a route whose time is spent when its turn comes (a step before
+        # it overran its own end, or the job's deadline came) is passed, said, and the next planned step is taken
+        if until - time.monotonic() > 0:
+            return False
+        why = ("not started: the job's time ran out" if until >= deadline else
+               f"not started: its planned time ({int(until - t0)} s into the routes) was spent by the steps before it")
+        record["routes"].append({"route": route, "why": why, "rule": LC.RULE_SLICES})
         log_lines.append(f"[bodyfit] route {route} {why}")
+        return True
     probe: dict = {}
     if rc_s == 0:
         # INT-tmp22: the cubes inside the wide passages, behind their switch (one core per run, every iP fill uses it)
         cubes_inside(ws, spec, record, bashrc=bashrc, deadline=min(deadline, share_by), threads=threads)
         if layers > 0:
             # LAD-cfd-21: before a layer route spends minutes, the cheap fill it depends on
-            probe = fill_probe(ws, deadline=route_deadline(), threads=threads)
+            probe = fill_probe(ws, deadline=first_until(), threads=threads)
             record["fill_probe"] = probe
             routes_p = P_ROUTES if probe.get("hxt") is not False else P_ROUTES[1:]
             said = "HXT fills the bare wall" if probe.get("hxt") else (probe.get("why") or "not filled by HXT")
@@ -734,28 +724,27 @@ def _run_one(ws: Path, spec: dict, *, timeout: float, bashrc: str, finish: bool 
                 skipped = {"route": "iP", "why": "skipped: gmsh's HXT filler could not fill the bare wall (fill probe)"}
                 record["routes"].append(skipped)
                 log_lines.append(f"[bodyfit] route iP: {skipped['why']}")
-            # LAD-cfd-25: route P first (our own layers, none on an opening's rim), iP1 when HXT gave no mesh
+            # LAD-cfd-25: route P first (our own layers, none on an opening's rim), iP1 when HXT gave no mesh - both in
+            # the first share (INT-tmp43: a route stopped by its clock ends the share's steps; the next planned is iB)
             for route in routes_p:
-                if route_deadline() - time.monotonic() < R.B_MIN_SECONDS:
+                if passed(route, first_until()):
                     break
-                pr = run_route(route)
-                if "mesh_ok" in pr:
+                pr = run_route(route, first_until())
+                if "mesh_ok" in pr or pr.get("stopped") == "time":
                     break
-        # INT-tmp11: after the layer route, iB (its fill is the probe's, kept: only its layers are left to build), and
-        # iA only while no sound mesh is built; once one is, a later route starts only when its expected time fits
+        # INT-tmp11 / INT-tmp43: after the layer route, iB (its fill is the probe's, kept: only its layers are left to
+        # build) whenever the layer route gave no clean mesh, and iA only while no sound mesh is built - each tried for
+        # that counted reason, in its own slice
         if not P.clean(kept(pr)):
-            need = later_route_seconds("iB", probe_s=probe.get("seconds"), p_s=(pr or {}).get("seconds"))
-            if starts("iB", need, sound(pr)):
-                b = run_route("iB", until_for("iB", sound(pr)))
+            a_may_follow = layers > 0 and not sound(pr)
+            until_b = later_until(1, a_may_follow)
+            if not passed("iB", until_b):
+                b = run_route("iB", until_b)
                 timed_out = bool(b.get("snappy_timed_out"))
-            else:
-                skip_said("iB", need, sound(pr))
         if layers > 0 and not sound(pr) and not P.clean(kept(b)):
-            need = later_route_seconds("iA", probe_s=probe.get("seconds"), p_s=(pr or {}).get("seconds"))
-            if starts("iA", need, sound(b)):
-                a = run_route("iA")
-            else:
-                skip_said("iA", need, sound(b))
+            until_a = later_until(2, False)
+            if not passed("iA", until_a):
+                a = run_route("iA", until_a)
         choice, why = P.pick(kept(a), kept(b), None, kept(pr))
         picked = {"A": "iA", "B": "iB"}.get(choice or "", choice)
         if picked:
@@ -768,8 +757,8 @@ def _run_one(ws: Path, spec: dict, *, timeout: float, bashrc: str, finish: bool 
         log_lines.append(f"[bodyfit] fluid surface: {surf.get('why') or 'failed'}")
     if built is None and time.monotonic() >= share_by:
         record["clock"]["stepped_aside"] = True
-        log_lines.append(f"[bodyfit] no sound mesh within {first_share:.0%} of the job's {budget / 60:.0f} minutes: "
-                         "hex core steps aside so the next mesher has the rest")
+        log_lines.append(f"[bodyfit] no sound mesh within the routes' {(end_by - t0) / 60:.0f} of the job's "
+                         f"{budget / 60:.0f} minutes: hex core steps aside so the next mesher has the rest")
     shutil.rmtree(ws / R.KEEP_DIR, ignore_errors=True)
     for f in (PROBE_MSH, PROBE_KEPT):
         (ws / f).unlink(missing_ok=True)

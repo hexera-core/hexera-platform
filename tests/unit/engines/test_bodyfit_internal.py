@@ -363,7 +363,8 @@ def test_an_internal_route_stopped_by_memory_or_time_ends_only_that_route(tmp_pa
     IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": exc, "iP1": exc, "iA": _ok(failed=1),
                                                                "iB": _ok(failed=2)})
     out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
-    assert started == ["iP", "iP1", "iB", "iA"]                  # INT-tmp11: iB (the probe's fill) before iA
+    # INT-tmp11: iB (the probe's fill) before iA; INT-tmp43: iP1 is not tried after iP's own clock stopped it
+    assert started == (["iP", "iP1", "iB", "iA"] if stop == "memory" else ["iP", "iB", "iA"])
     routes = {r["route"]: r for r in out["bodyfit"]["routes"]}
     assert routes["iP"]["stopped"] == stop and out["bodyfit"]["pick"]["route"] == "iA"
     assert (tmp_path / "constant" / "polyMesh" / "owner").read_text() == "iA" and not out.get("out_of_memory")
@@ -392,11 +393,16 @@ def test_past_their_share_with_no_mesh_the_internal_routes_step_aside(tmp_path, 
     def slow():
         _t.sleep(0.5)
         return {"why": "the layer stack or its fill stopped"}
-    # a 1-second job: the share (0.35 s) is gone when iP comes back with nothing - iP1, iA and iB never start
-    IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": slow, "iP1": _ok(), "iA": _ok(), "iB": _ok()},
-                                       time_budget_s=1.0)
+
+    def slow_none():
+        _t.sleep(0.01)
+        return {"why": "gmsh stopped"}
+    # a 1-second job: the first share (0.35 s) is gone when iP comes back with nothing - iP1 is passed; iB and iA are
+    # tried in their own slices (INT-tmp43) and give nothing: past the ladder's end the hex core steps aside
+    IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": slow, "iP1": _ok(), "iA": slow_none,
+                                                               "iB": slow_none}, time_budget_s=1.0)
     out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
-    assert started == ["iP"] and out["rc"] != 0
+    assert started == ["iP", "iB", "iA"] and out["rc"] != 0
     assert out["bodyfit"]["clock"]["stepped_aside"] and out["bodyfit"]["clock"]["budget_s"] == 1.0
 
 

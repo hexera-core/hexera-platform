@@ -397,9 +397,10 @@ def test_a_route_stopped_by_memory_or_time_ends_only_that_route(tmp_path, monkey
     R, started = _runner_case(tmp_path, monkeypatch, {"A": _sound(0, 95.0, failed=1), "P": exc, "P1": exc,
                                                       "B": _sound(0, 60.0, failed=2)})
     out = R._run_bodyfit_local(tmp_path, timeout=3600)
-    assert started == ["A", "P", "P1", "B"]
+    # INT-tmp43: P1 is not tried after P's own clock stopped it - the next planned step (B) is
+    assert started == (["A", "P", "B"] if stop == "time" else ["A", "P", "P1", "B"])
     routes = _routes_of(out)
-    assert routes["P"]["stopped"] == stop and routes["P1"]["stopped"] == stop
+    assert routes["P"]["stopped"] == stop and (stop == "time" or routes["P1"]["stopped"] == stop)
     assert {"memory": "memory guard", "time": "time limit", "stall": "no progress"}[stop] in routes["P"]["why"]
     assert out["bodyfit"]["pick"]["route"] == "A" and (tmp_path / "constant" / "polyMesh" / "owner").read_text() == "A"
     assert not out.get("out_of_memory")                   # a mesh was built: nothing to move up a machine
@@ -441,12 +442,16 @@ def test_past_their_share_of_the_jobs_time_with_no_mesh_the_routes_step_aside(tm
     def slow_a():
         _t.sleep(0.5)
         return {"why": "gmsh stopped"}
-    # a 1-second job: the routes' share (0.35 s) is gone when A comes back with nothing
-    R, started = _runner_case(tmp_path, monkeypatch, {"A": slow_a, "P": _sound(0, 99.0), "P1": _sound(0, 99.0),
-                                                      "B": _sound(0, 99.0)}, time_budget_s=1.0)
+    def none():
+        _t.sleep(0.01)
+        return {"why": "gmsh stopped"}
+    # a 1-second job: the first share (0.35 s) is gone when A comes back with nothing; P, P1 and B are tried in their
+    # own slices (INT-tmp43) and give nothing - past the ladder's end the hex core steps aside
+    R, started = _runner_case(tmp_path, monkeypatch, {"A": slow_a, "P": none, "P1": none, "B": none},
+                              time_budget_s=1.0)
     monkeypatch.setattr(R, "fill_probe", lambda ws, **kw: {"ok": True, "why": None, "seconds": 0.0})
     out = R._run_bodyfit_local(tmp_path, timeout=3600)
-    assert started == ["A"] and out["rc"] != 0
+    assert started == ["A", "P", "P1", "B"] and out["rc"] != 0
     assert out["bodyfit"]["clock"]["stepped_aside"] and out["bodyfit"]["clock"]["budget_s"] == 1.0
     assert "steps aside" in str(out.get("log_tail") or out)
 

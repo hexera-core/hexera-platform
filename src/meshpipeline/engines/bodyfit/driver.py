@@ -423,6 +423,8 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             return await stop(NOT_STAGED)
         # LAD-cfd-30: a triangle file in external flow is wrapped into one clean wall where the mesh is built
         wrap_reason = REASON_STL
+    # INT-tmp42: the job's clock as read when the hex core starts, before its plan (ladder_clock.job_clock_s)
+    at_start = _time_budget(state)
     try:
         plan = await asyncio.to_thread(plan_case, ws, state or {}, wrap_reason=wrap_reason)
     except GroundUnusable as exc:
@@ -431,9 +433,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         return await stop(GROUND_UNUSABLE)
     if plan is None:
         return await stop(NOT_STAGED)
-    budget = _time_budget(state)
+    from meshpipeline.engines.bodyfit.ladder_clock import job_clock_s
+    budget = job_clock_s(at_start, _time_budget(state))
     if budget is not None:
-        # LAD-cfd-21: the job's time left, which the routes' share is taken of
+        # LAD-cfd-21: the job's clock (INT-tmp42: read at the start, in whole steps), which the routes' shares are taken of
         plan = P.write_spec(ws, {**plan, "time_budget_s": budget})
     words = P.plan_words(plan)
     logger.info("%s job_id=%s", words, job_id)
