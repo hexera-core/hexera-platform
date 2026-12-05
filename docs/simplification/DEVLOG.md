@@ -3342,3 +3342,12 @@ Kept, with reasons:
 - A dispute reading a newer confirmation when its choice is unread: cannot happen - the session is linked to the
   parent's job, so confirm_check refuses any re-confirmation (409), and a dispute's record is the parent's.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a hundred-and-fifth review: nothing new, three kept
+
+The reviewer found no bug this branch introduces. Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item (main does the same).
+- The staging ladder's classification (an earlier rung's clock said with the last reason is `not_proved`): the
+  ninety-fourth's reasons, raised now for the fifth time. Both outcomes mesh the part as uploaded and only the card's
+  words and the training row's label differ; it is listed for the owner beside the margin as a judgement call.
+- The branch's size (the split, above).
