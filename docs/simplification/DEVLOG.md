@@ -3526,3 +3526,8 @@ Kept, with reasons:
   - the session is linked to its job before the choice is read, and confirm_check refuses a session with a job (the
   hundred-and-second).
 - The branch's size (the split, above).
+
+## 2026-12-06 - a hundred-and-sixteenth review: nothing new
+
+Kept: a resumed run hands back the upload as its repaired CAD (the owner's item; main does the same), the deploy
+guard (the owner's item), and the branch's size (the split, above).
