@@ -3302,6 +3302,10 @@ Kept, with reasons:
   answer and failed on main too.
 - The branch's size (the split, above).
 
+Live, b9779662a (passes 101-102: corners said as the cause, a corrupt map is no map, a local renamed): own load
+simplified - 24 fillets, "less than 0.001%", the check 108.1 s, the staging proof 2.3 s; marks: stale 409, ok 200,
+back with their map, gone 409; unticked: succeeded, no section; ticked: 24 fillets, 0.003%, the check 23.5 s.
+
 ## 2026-12-06 - a hundred-and-third review: no number from no number, four kept
 
 | # | defect | fix |
@@ -3319,4 +3323,22 @@ Kept, with reasons:
   promotion).
 - A resumed run hands back the upload as its repaired CAD: the owner's item (main does the same).
 - The deploy guard (cad_simplify with app needs fleet): the owner's item.
+- The branch's size (the split, above).
+
+## 2026-12-06 - a hundred-and-fourth review: a proof with no time is not started, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the staging proof was started with as little as 1 s left (`max(1.0, ...)`): each rung got about 0.3 s, which stages nothing, and the abandoned thread went on staging a deleted file beside the builder | below PROOF_MIN_S (3 s: under a second a rung) the attempt is not proved at once - no thread started, the file deleted, the training row kept. Test: a clock spent by the check starts no proof |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- (raised as important) the proof's rungs get 0.9 of what is left over three, with no floor: answered in the
+  eightieth and eighty-first - a floor past the share outlives the wait and stages beside the builder; the live proof
+  takes 2-3 s on its first rung, and a part whose staging needs more than the reserve's share is `not_proved` (our
+  clock, said as that). A reserve that scales with the part is the open speed item's.
+- The ladder's classification ("ran past" in the joined reason): the ninety-fourth and ninety-fifth.
+- A dispute reading a newer confirmation when its choice is unread: cannot happen - the session is linked to the
+  parent's job, so confirm_check refuses any re-confirmation (409), and a dispute's record is the parent's.
 - The branch's size (the split, above).

@@ -380,3 +380,23 @@ def test_a_part_meshed_as_a_shell_is_neither_inspected_nor_simplified(tmp_path, 
 def test_an_estimate_the_check_did_not_record_is_never_kept_as_zero():
     from meshpipeline.pipeline.simplify_attempt import _estimate
     assert _estimate(None) is None and _estimate("junk") is None and _estimate(-1e-5) == -1e-5 and _estimate(0) == 0.0
+
+
+def test_a_proof_with_no_time_left_is_not_started(tmp_path, simplifies, monkeypatch, logged):
+    # the removal and the check spent the clock: the proof's three rungs would get under a second each, which stages
+    # nothing - not proved at once, and no staging thread is left running beside the builder
+    import time
+
+    import meshpipeline.cad.simplify.simplify as S
+    from meshpipeline.pipeline import simplify_attempt as SA
+    real = S.simplify_step_file
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_TIMEOUT_S", 2.0)
+    monkeypatch.setattr(S, "simplify_step_file", lambda *a, **k: (time.sleep(0.5), real(*a, **k))[1])
+    staged: list = []
+    monkeypatch.setattr("meshpipeline.pipeline.simplify_promote.stages_for",
+                        lambda *a, **k: (staged.append(1), (True, ""))[1])
+    assert 2.0 - 0.5 < SA.PROOF_MIN_S
+    out = _run(_state(tmp_path))
+    assert out["simplify_attempt"]["outcome"] == "not_proved" and staged == []
+    assert not list(Path(simplifies[0][0]).parent.glob("*-simplified*"))
+    assert [p["outcome"] for (e, _op, p) in logged if e == "simplify_attempt"] == ["not_proved"]

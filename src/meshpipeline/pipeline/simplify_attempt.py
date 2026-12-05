@@ -37,6 +37,11 @@ if TYPE_CHECKING:
 #: Formats the simplification rewrites: it reads and writes STEP, as the bounded repair does.
 _SIMPLIFIABLE_SUFFIXES = {".step", ".stp"}
 
+#: the least of the clock a staging proof is started with: below it each of its three rungs gets under a second
+#: (stages_for: 0.9 of it over the rungs), which stages nothing - the attempt is not proved at once, and no thread is
+#: left staging a deleted file beside the builder's own meshing
+PROOF_MIN_S = 3.0
+
 
 def _estimate(value) -> float | None:
     """The check's estimated change as a number, or None when it recorded none: never a 0.0 nobody measured, nor a NaN
@@ -252,6 +257,9 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         # THE PROOF GETS WHAT IS LEFT, and is told so: a staging ladder sized for the whole clock would spend all of
         # it on its first rung and never reach the cheaper ones (repair_promote.stages_for)
         left = max(1.0, deadline - t_promote)
+        if deadline - t_promote < PROOF_MIN_S:
+            # NO TIME LEFT TO PROVE IT: the removal and the check spent the clock - not proved, as a proof that ran out
+            raise ProofOutOfTime(f"only {max(0.0, deadline - t_promote):.1f}s was left for the staging proof")
         try:
             update = await asyncio.wait_for(
                 asyncio.to_thread(promote, state, simplified=simplified, engine=engine,
