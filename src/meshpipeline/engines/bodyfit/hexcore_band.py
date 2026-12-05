@@ -85,7 +85,23 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
     f1 = gmsh.model.mesh.field.add("Distance")
     gmsh.model.mesh.field.setNumbers(f1, "SurfacesList", inner)
     f2 = gmsh.model.mesh.field.add("MathEval")
-    gmsh.model.mesh.field.setString(f2, "F", f"min({hcube:.9g}, {h0:.9g} + {float(spec['growth_rate']):.9g}*F{f1})")
+    # LAD-cfd-tmp44: a counted band grows by BAND_RATIO a cell (the cubes were cut for that); else the plan's rate
+    rate = (HX.BAND_RATIO - 1.0) if HX.BAND_COUNTED_ON else float(spec["growth_rate"])
+    gmsh.model.mesh.field.setString(f2, "F", f"min({hcube:.9g}, {h0:.9g} + {rate:.9g}*F{f1})")
+    counted = []
+    if HX.BAND_COUNTED_ON:
+        # LAD-cfd-tmp44: the band's first cells take the layer top's own size where they stand (its triangles, read
+        # from the nearest top point: an extension that does not fade), then grow by BAND_RATIO a cell to the cube
+        fs0 = gmsh.model.mesh.field.add("Extend")
+        gmsh.model.mesh.field.setNumbers(fs0, "SurfacesList", list(inner))
+        gmsh.model.mesh.field.setNumber(fs0, "DistMax", 1000.0 * hcube)
+        gmsh.model.mesh.field.setNumber(fs0, "SizeMax", hcube)
+        gmsh.model.mesh.field.setNumber(fs0, "Power", 1.0)
+        fc = gmsh.model.mesh.field.add("MathEval")
+        gmsh.model.mesh.field.setString(fc, "F", f"min({hcube:.9g}, F{fs0} + {rate:.9g}*F{f1})")
+        counted = [fc]
+        rec["band_rule"] = HX.RULE_BAND_COUNTED
+        rec["band_ratio"] = HX.BAND_RATIO
     grade = HX.band_grade_mm(hcube)
     if grade > 0:
         # LAD-cfd-tmp4: the band's cells grow from each boundary's own triangles (the layer top's, the join's) to the
@@ -97,9 +113,13 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
         gmsh.model.mesh.field.setNumber(fe, "SizeMax", hcube)
         gmsh.model.mesh.field.setNumber(fe, "Power", 1.0)
         fm = gmsh.model.mesh.field.add("Min")
-        gmsh.model.mesh.field.setNumbers(fm, "FieldsList", [fe, f2])
+        gmsh.model.mesh.field.setNumbers(fm, "FieldsList", [fe, f2, *counted])
         gmsh.model.mesh.field.setAsBackgroundMesh(fm)
         rec["band_grade_mm"] = round(grade, 6)
+    elif counted:
+        fm = gmsh.model.mesh.field.add("Min")
+        gmsh.model.mesh.field.setNumbers(fm, "FieldsList", [f2, *counted])
+        gmsh.model.mesh.field.setAsBackgroundMesh(fm)
     else:
         gmsh.model.mesh.field.setAsBackgroundMesh(f2)
     gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)

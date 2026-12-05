@@ -1411,6 +1411,20 @@ ROOM_CAP_ON = True
 #: LAD-cfd-30 + tmp41: each column's built top (mm, one per wall node of _read_wall), beside the wall, for the bare
 #: rounds to tell a bad place in the layers from one in the band above them
 STACK_TOPS_FILE = "bodyfit_stack_tops.npy"
+#: LAD-cfd-tmp42: a lowered column re-spaced - first height kept, its last layer near TOP_REL of its face's width, the
+#: typed count kept or the plan's count free (prism_layers.RULE_TOP_PROFILE). Off until the runs decide
+TOP_PROFILE_ON = False
+#: LAD-cfd-tmp43: the gap rays of a wall, kept beside it so the cubes' cut and the layer build cast them once
+GAP_CACHE_FILE = "bodyfit_gap_rays.npz"
+
+
+def top_profile_of(spec: dict) -> dict | None:
+    """LAD-cfd-tmp42: build()'s `top_profile` for this spec's wall - {"typed": the user typed the layer count (the
+    plan's record, layers_typed)} when TOP_PROFILE_ON and the wall is not counted per spot by whole asked layers
+    (tmp25's stepped stack); None otherwise."""
+    if not TOP_PROFILE_ON or int(spec.get("layers") or 0) < 2 or layer_mode(spec)[0]:
+        return None
+    return {"typed": bool(spec.get("layers_typed"))}
 
 
 def layer_mode(spec: dict) -> tuple[bool, bool]:
@@ -1426,10 +1440,13 @@ def room_capped(spec: dict) -> bool:
     return bool(layer_mode(spec)[1] and ROOM_CAP_ON)
 
 
-def planned_tops(V: np.ndarray, T: np.ndarray, spec: dict) -> np.ndarray | None:
+def planned_tops(V: np.ndarray, T: np.ndarray, spec: dict, ws: Path | None = None) -> np.ndarray | None:
     """LAD-cfd-tmp37: per wall node (V in mm) the tallest column the layer builder can give it - the asked stack under
     the wall's own room (local_plan_scale, the cap the builder puts on every node before its other rules, which only
-    lower it), in mm. None where the builder has no such cap (a wall that was not wrapped: the planned stack holds)."""
+    lower it), in mm. None where the builder has no such cap (a wall that was not wrapped: the planned stack holds).
+    LAD-cfd-tmp43 (hexcore.BAND_COUNTED_ON): held also by the builder's room rules (prism_layers.room_tops), the gap
+    rays kept beside the wall in `ws` for the layer build to read again."""
+    from meshpipeline.engines.bodyfit import hexcore as HX
     from meshpipeline.engines.bodyfit import prism_layers as PL
     n = int(spec.get("layers") or 0)
     first = float(spec.get("first_m") or 0.0) * MM
@@ -1443,9 +1460,22 @@ def planned_tops(V: np.ndarray, T: np.ndarray, spec: dict) -> np.ndarray | None:
     H = PL.stack_heights(first, g, n)
     if room_capped(spec):
         # LAD-cfd-tmp40: no cap on a column before the builder's own room rules - the planned stack is the tallest
-        return np.full(len(V), float(H[-1]))
-    sp = PL.local_plan_scale(V, T, first=first, growth=g, n=n, stepped=stepped, mean_width=keep)
-    return PL.stepped_heights(H, sp)[:, -1] if stepped else np.clip(sp, 0.0, 1.0) * float(H[-1])
+        tops = np.full(len(V), float(H[-1]))
+    else:
+        sp = PL.local_plan_scale(V, T, first=first, growth=g, n=n, stepped=stepped, mean_width=keep)
+        tops = PL.stepped_heights(H, sp)[:, -1] if stepped else np.clip(sp, 0.0, 1.0) * float(H[-1])
+    if HX.BAND_COUNTED_ON:
+        # LAD-cfd-tmp43: on the wall the layer build reads (the same nodes bit for bit, so its gap rays are read back)
+        Vr, Tr = V, T
+        if ws is not None and (Path(ws) / SURFACE_STL).is_file():
+            Vw, Tw = _read_wall(Path(ws))
+            span = float(np.ptp(V, axis=0).max()) if len(V) else 1.0
+            if Vw.shape == V.shape and np.array_equal(Tw, T) and np.allclose(Vw, V, rtol=0.0, atol=1e-6 * span):
+                Vr, Tr = Vw, Tw
+        cache = Path(ws) / GAP_CACHE_FILE if ws is not None else None
+        room = PL.room_tops(Vr, Tr, first=first, growth=g, n=n, floor=floor_mm(spec), gap_cache=cache)
+        tops = np.minimum(tops, room)
+    return tops
 
 
 def wrapped_layer_counts(V: np.ndarray, T: np.ndarray, spec: dict) -> np.ndarray | None:
@@ -1468,6 +1498,7 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
     LAD-cfd-19). `.filler_surface()` is the closed triangle surface (layer top + step sides + bare wall, facing into
     the fluid) the volume filler - the tetrahedra here, or a hex-core band - starts from; `.prisms()` and
     `.split_sides()` are what prism_layers.write_polymesh stitches with the filler's cells."""
+    from meshpipeline.engines.bodyfit import hexcore as HX
     from meshpipeline.engines.bodyfit import prism_layers as PL
     V, T = _read_wall(ws)
     n = int(spec.get("layers") or 0)
@@ -1493,7 +1524,8 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
     keep = PL.first_floor_of(spec)
     stack = PL.build(V, T, first=first, growth=growth, n=n, rec=rec, floor=floor_mm(spec), bare_nodes=bare,
                      plan_scale=plan, keep_first=keep is not None, first_floor=keep if keep is not None else 1.0,
-                     stepped=stepped, keep_count=keep_count, room_cap=room)
+                     stepped=stepped, keep_count=keep_count, room_cap=room, top_profile=top_profile_of(spec),
+                     gap_cache=(ws / GAP_CACHE_FILE) if HX.BAND_COUNTED_ON else None)
     if spec.get("wrapped") and n > 0:
         rec["first_cells"] = PL.first_cells(stack, first)
         try:

@@ -312,6 +312,8 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
             "curvature_points": P.CURVATURE_POINTS, "wake_min": wmin, "wake_max": wmax,
             "wake_m": wake, "layers": int(lay["layers"]), "first_m": float(lay["first_m"]),
             "layer_growth": float(lay["growth"]), "layer_treatment": lay["treatment"], "layer_words": lay["words"],
+            # LAD-cfd-tmp42: whether the user typed the layer count (kept at every spot) or the plan chose it (free)
+            "layers_typed": bool(ask is not None and ask.n_layers is not None),
             # LAD-cfd-tmp11: the flow's viscous length, so the delivered wall's y+ is measured on its area
             "wall_visc_m": float((getattr(ask, "how", None) or {}).get("visc_m") or 0.0),
             "estimated_cells": (est_cells := estimate(h, int(lay["layers"]))),

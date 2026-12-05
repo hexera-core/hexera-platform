@@ -594,13 +594,30 @@ def join_size_field(centre: np.ndarray, tris_m: np.ndarray, cls: np.ndarray, wal
     return s
 
 
-def _planned_tops(wd: WallDistance, spec: dict, rec: dict) -> np.ndarray | None:
+def band_top_size(points_m: np.ndarray, tris_m: np.ndarray, spec: dict) -> np.ndarray:
+    """LAD-cfd-tmp44: per point (metres) the size the band's first cells take on the layer top under it - the median
+    mean edge of the HX.BAND_TOP_NEAREST wall triangles nearest it (the top's triangles stand on them), never over
+    the plan's top size (HX.top_size: finer under a thin planned last layer)."""
+    from scipy.spatial import cKDTree
+    p = np.asarray(points_m, float).reshape(-1, 3)
+    t = np.asarray(tris_m, float).reshape(-1, 3, 3)
+    cap = HX.top_size(float(spec["wall_m"]), HX.last_layer(spec))
+    if not len(p) or not len(t):
+        return np.full(len(p), cap)
+    size = np.linalg.norm(t - np.roll(t, 1, axis=1), axis=2).mean(axis=1)
+    k = int(max(1, min(HX.BAND_TOP_NEAREST, len(t))))
+    _d, idx = cKDTree(t.mean(axis=1)).query(p, k=k)
+    idx = np.asarray(idx).reshape(len(p), k)
+    return np.minimum(np.median(size[idx], axis=1), cap)
+
+
+def _planned_tops(wd: WallDistance, spec: dict, rec: dict, ws: Path | None = None) -> np.ndarray | None:
     """LAD-cfd-tmp37: per node of the wall `wd` holds, the tallest column the layer builder can give it (metres), or None
     when the builder has no local cap there (bodyfit_mesh.planned_tops). Never raises: a wall it cannot read keeps the
     planned stack's cut, said in the record."""
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
     try:
-        tops = BM.planned_tops(wd.X * MM, wd.T, spec)
+        tops = BM.planned_tops(wd.X * MM, wd.T, spec, ws=ws)
     except (ValueError, IndexError, MemoryError) as exc:
         rec["cut_local_skipped"] = f"{type(exc).__name__}: {str(exc)[:120]}"
         return None
@@ -706,7 +723,7 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
     removed = HX.cut_cells(dist, edge, core["stack_m"], wall)
     near = np.where(removed)[0]
     stack_near = np.full(len(near), float(core["stack_m"]))
-    tops = _planned_tops(wd, spec, rec)
+    tops = _planned_tops(wd, spec, rec, ws)
     if tops is not None and len(near):
         # LAD-cfd-tmp37: each cube the planned stack's cut takes out is cut again on the stack the builder can give the
         # wall nearest it - only cubes the planned cut takes out can come back (the local stack is never over the plan)
@@ -722,6 +739,20 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
         size = join_size_field(centre[near], tris, core["_tri_class"], wall,
                                float(spec.get("growth_rate") or P.GROWTH_RATE), stack_near)
         removed[near] = HX.cut_cells(dist[near], edge[near], stack_near, wall, size)
+    if HX.BAND_COUNTED_ON:
+        # LAD-cfd-tmp44: the band counted from the layer top - every cube the farthest such cut could reach is weighed
+        # on the local stack top, the top's own size and its own edge
+        cand = np.where(dist < HX.counted_reach_max(float(core["stack_m"]), edge))[0]
+        top = np.full(len(cand), float(core["stack_m"]))
+        if tops is not None and len(cand):
+            top = np.minimum(HX.local_stack(centre[cand], wd.X, tops), float(core["stack_m"]))
+        h0 = band_top_size(centre[cand], tris, spec)
+        removed = np.zeros(len(dist), bool)
+        removed[cand] = HX.cut_counted(dist[cand], edge[cand], top, np.minimum(h0, edge[cand]))
+        rec["band_rule"] = HX.RULE_BAND_COUNTED
+        if len(cand):
+            rec["band_top_size_p50_m"] = float(np.median(h0))
+            rec["band_cut_top_p50_m"] = float(np.median(top))
     patches = read_boundary(pm)
     own = m["owner"]
 

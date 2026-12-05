@@ -239,6 +239,47 @@ def local_stack(centre_m, wall_nodes_m, tops_m, k: int = LOCAL_STACK_NODES):
     return tops[idx].max(axis=1)
 
 
+#: LAD-cfd-tmp44, THE BAND IS COUNTED FROM THE LAYER TOP (a switch, off until the runs decide). The band was 3.5-5
+#: cube edges thick: the cubes were cut on the planned stack plus BAND_FIRST_CELLS of the band's cell, while the stack
+#: built under them was lower, and its cells were sized by one plan-wide top size. With the switch on, the band's first
+#: cells take the layer top's own size (its triangles, never over the plan's top size, top_size) and grow by
+#: BAND_RATIO a cell up to the cube's edge (hexcore_band); each cube near the wall is cut at the local stack top (on a
+#: wrapped wall the room's stack, prism_layers.room_tops) plus the distance those counted cells take to reach its edge
+#: plus BAND_MARGIN_EDGES of its edge at its nearest face - about 2 cube edges where the top is half a cube's size.
+#: The pinched-cut repair (LAD-cfd-tmp33) still gives way where it is
+RULE_BAND_COUNTED = "LAD-cfd-tmp44"
+BAND_COUNTED_ON = False
+BAND_RATIO = 1.4
+BAND_MARGIN_EDGES = 1.0
+#: the layer-top triangles each cube's band starts from: its nearest this many wall triangles (their median size)
+BAND_TOP_NEAREST = 8
+
+
+def band_reach(h0_m, edge_m):
+    """LAD-cfd-tmp44: how far over the layer top (metres) the band's cells, starting at h0 and growing by BAND_RATIO a
+    cell (size h0 + (BAND_RATIO - 1) x distance), take to reach the cube edge (0 where h0 is already the edge)."""
+    import numpy as np
+    return np.maximum(np.asarray(edge_m, float) - np.asarray(h0_m, float), 0.0) / (BAND_RATIO - 1.0)
+
+
+def cut_counted(dist_m, edge_m, top_m, h0_m):
+    """LAD-cfd-tmp44: the cubes the cut takes out - a cube whose nearest face would be closer to the body than the
+    local stack top plus the counted band (band_reach) plus BAND_MARGIN_EDGES of its edge (numpy arrays, one per
+    cube, metres)."""
+    import numpy as np
+    e = np.asarray(edge_m, float)
+    cut = np.asarray(top_m, float) + band_reach(h0_m, e) + (BAND_MARGIN_EDGES - FACE_MARGIN) * e
+    return np.asarray(dist_m, float) < cut + HALF_DIAGONAL * e
+
+
+def counted_reach_max(stack_m: float, edge_m):
+    """LAD-cfd-tmp44: the farthest a counted cut can reach for cubes of these edges over a stack no taller than
+    `stack_m` (a band starting from nothing): the cubes worth weighing (numpy array, metres)."""
+    import numpy as np
+    e = np.asarray(edge_m, float)
+    return float(stack_m) + (1.0 / (BAND_RATIO - 1.0) + BAND_MARGIN_EDGES - FACE_MARGIN + HALF_DIAGONAL) * e
+
+
 def join_size(tri_class_m: float, growth_rate: float, wall_m: float) -> float:
     """LAD-cfd-tmp1: the band's cell size where it meets the cubes over wall triangles of size `tri_class_m`: the band
     grown from the layer top's own size (the wall triangle's: the layers are columns over it) at the plan's rate

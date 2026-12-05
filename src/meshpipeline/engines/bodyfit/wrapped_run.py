@@ -738,6 +738,40 @@ def delivered(record: dict) -> dict:
     return out
 
 
+def top_profile_words(tp, n: int) -> str:
+    """LAD-cfd-tmp42: what re-spacing the lowered columns did, in plain words ('' when nothing worth saying): with the
+    plan's count, where the wall holds fewer layers and how many; with a typed count, where its top layer stays thin."""
+    if not isinstance(tp, dict) or n < 2:
+        return ""
+
+    def where(spots) -> str:
+        if not isinstance(spots, dict):
+            return ""
+        cnt = int(spots.get("count") or 0)
+        big = (spots.get("largest") or [{}])[0].get("at_mm")
+        return ((f", in {cnt} spots" if cnt > 1 else "")
+                + (f", the largest near ({big[0]:g}, {big[1]:g}, {big[2]:g}) mm" if big else ""))
+    if tp.get("count_typed"):
+        thin_ = tp.get("thin_top")
+        thin: dict = thin_ if isinstance(thin_, dict) else {}
+        share = 100.0 * float(thin.get("area_share") or 0.0)
+        if share < 0.5:
+            return ""
+        return (f"The {n} layers you asked for are kept everywhere; on {share:.0f}% of the wall there is too little "
+                f"room for them to grow to the cells above, so their top layer stays thin there" + where(thin) + ". ")
+    fewer_ = tp.get("fewer")
+    fewer: dict = fewer_ if isinstance(fewer_, dict) else {}
+    share = 100.0 * float(fewer.get("area_share") or 0.0)
+    if share < 0.5:
+        return ""
+    by = {int(k): 100.0 * float(v or 0.0) for k, v in (tp.get("fewer_by_count") or {}).items()}
+    top2 = sorted(((v, k) for k, v in by.items() if v >= 1.0), reverse=True)[:2]
+    said = ", ".join(f"{k} on {v:.0f}%" for v, k in sorted(top2, key=lambda x: -x[1]))
+    return (f"Where the room is small ({share:.0f}% of the wall) the planned {n} layers are fewer and thicker, the "
+            f"first layer kept, so the last one meets the cells above at a similar size"
+            + (f" ({said})" if said else "") + where(fewer) + ". ")
+
+
 def per_spot_words(fc) -> str:
     """LAD-cfd-tmp25: the layers built spot by spot (first_cells' by_count), in plain words ('' when not counted per
     spot): how much of the wall has every asked layer, and the most common fewer counts."""
@@ -747,12 +781,14 @@ def per_spot_words(fc) -> str:
         return ""
     share = {int(k): 100.0 * float(v or 0.0) for k, v in bc.items()}
     full = share.get(n, 0.0)
+    tp = top_profile_words(fc.get("top_profile"), n)
     if full >= 99.5:
-        return f"All {n} wall layers asked are built over the whole wall. "
+        return f"All {n} wall layers asked are built over the whole wall. " + tp
     if fc.get("keep_count_rule"):
         # LAD-cfd-tmp36: every spot keeps the count; where none fits is said, with where the largest such spot is
         bs = fc.get("bare_spots") if isinstance(fc.get("bare_spots"), dict) else {}
-        none = max(0.0, 100.0 - full)
+        # LAD-cfd-tmp42: a re-spaced wall's fewer layers are said by top_profile_words; "none" is the bare wall alone
+        none = share.get(0, 0.0) if fc.get("top_profile") else max(0.0, 100.0 - full)
         out = f"All {n} wall layers asked are built on {full:.0f}% of the wall"
         if none >= 0.5:
             spots = int(bs.get("count") or 0)
@@ -761,7 +797,7 @@ def per_spot_words(fc) -> str:
                     "where the layer cells came out misshapen)"
                     + (f", in {spots} spots" if spots > 1 else "")
                     + (f", the largest near ({big[0]:g}, {big[1]:g}, {big[2]:g}) mm" if big else ""))
-        return out + ". "
+        return out + ". " + tp
     fewer = sorted(((v, k) for k, v in share.items() if 0 < k < n and v >= 1.0), reverse=True)[:2]
     said = ", ".join(f"{k} on {v:.0f}%" for v, k in sorted(fewer, key=lambda x: -x[1]))
     lead = f"all {n} are built on {full:.0f}% of the wall" if full >= 0.5 else f"none of the wall holds all {n}"
@@ -799,4 +835,4 @@ def refused_output(record: dict) -> str:
 
 
 __all__ = ["BARE_RING", "BARE_ROUNDS", "REASON_FOLDED", "REASON_NOT_CLOSED", "REASON_STL", "RULE", "bare_points",
-           "delivered", "first_cell_words", "per_spot_words", "reason_of", "refused_output", "run", "wanted"]
+           "delivered", "first_cell_words", "per_spot_words", "top_profile_words", "reason_of", "refused_output", "run", "wanted"]
