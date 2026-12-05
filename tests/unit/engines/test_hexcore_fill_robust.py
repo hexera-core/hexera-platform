@@ -544,7 +544,7 @@ def test_a_cube_core_out_of_memory_ends_the_run_not_plain_tetrahedra(tmp_path, m
     monkeypatch.setattr(HB.HX, "choose", lambda spec: (True, ""))
     monkeypatch.setattr(HB, "build_core", lambda *a, **k: (_ for _ in ()).throw(_oom()))
     try:
-        HB.prepare(tmp_path, {}, {}, foam=None, bashrc="", deadline=0.0)
+        HB.prepare(tmp_path, {}, {}, foam=None, bashrc="")
     except HB.OutOfMemoryStop as stop:
         assert stop.step == "the cube core"
     else:

@@ -653,8 +653,9 @@ def test_no_sound_round_after_a_stalled_route_is_a_told_step_aside(tmp_path):
     best, rec = _run_after_core(tmp_path, wall=50_000, hexcore={"ok": True},
                                 routes=[{"why": "The layer route made no progress for 40 minutes", "stopped": "stall"},
                                         {"why": "The layer route made no progress for 40 minutes", "stopped": "stall"}])
-    assert best is None and rec["wrap"]["by_clock"]
-    assert "stopped at route P round 0 (no sign of progress" in rec["wrap"]["refused"]
+    # (LAD-cfd-tmp78, joined 4: a stuck round is said as stuck - never by the clock)
+    assert best is None and not rec["wrap"]["by_clock"]
+    assert "route P round 0 stopped making progress" in rec["wrap"]["refused"]
     assert "time limit" not in rec["wrap"]["refused"]
 
 

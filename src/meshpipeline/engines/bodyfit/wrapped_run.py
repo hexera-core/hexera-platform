@@ -703,6 +703,35 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
                                "attempt_min": round(att_min, 1), "cap_min": cap_min,
                                "attempt_lifted": str(info.get("attempt_lifted") or ""),
                                "lifted": bool(info.get("budget_lifted"))}
+    by_counts = counts_only()
+    if by_counts:
+        # WALL-tmp35 (joined 4: on joined 3's watched attempt): the layers are the plan's or the user's, lowered only by
+        # the cells or the plan machine's memory (told); the predicted minutes above are information only
+        record["wrap"]["clock"].update(information_only=True, rule_counts=RULE_LAYERS_COUNT)
+        # the same ceiling the wall's count cap used (WALL-tmp34): the cells built without asking, or the user's
+        try:
+            room = BM._memory_plan_room(spec)
+        except Exception:                               # noqa: BLE001 - an unknown plan machine binds nothing
+            room = None
+        lay = layers_by_counts(tris, int(spec.get("layers") or 0), ceiling=int(BM.wall_ceiling(spec)),
+                               typed=bool(spec.get("layers_typed")), room=room,
+                               plan_cells=float(spec.get("estimated_cells") or 0.0),
+                               cubes=bool(spec.get("hexcore") or BM.HEXCORE[0]))
+        record["wrap"]["layers_by_counts"] = lay
+        if lay["stop"]:
+            record["wrap"]["refused"] = lay["words"]
+            record["wrap"]["ask_user"] = True
+            record["wrap"]["words"] = (f"The hex core mesh was not built: {lay['words']}. Meanwhile the other "
+                                       "meshers try the file as drawn.")
+            log_lines.append(f"[bodyfit] wrapped wall: {lay['words']}")
+            return None
+        if int(lay["layers_used"]) < int(lay["layers_asked"]):
+            spec.setdefault("layers_asked", int(lay["layers_asked"]))
+            spec["layers"] = int(lay["layers_used"])
+            record["wrap"]["layers"] = {**(record["wrap"].get("layers") or {"asked": lay["layers_asked"]}),
+                                        "used": int(lay["layers_used"]), "rule": RULE_LAYERS_COUNT,
+                                        "words": lay["words"]}
+            log_lines.append(f"[bodyfit] wrapped wall: {lay['words']}")
     P.write_spec(ws, spec)
     prepare()
     hx = record.get("hexcore") or {}
@@ -728,7 +757,8 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
             record["wrap"]["refused"] = said
             log_lines.append(f"[bodyfit] wrap stepped aside after the cube fill: {said}")
             return None
-        rounds_allowed = 0
+        if not by_counts:
+            rounds_allowed = 0
     best: dict | None = None
     best_round = -1
     bare = np.zeros((0, 3))
@@ -798,7 +828,8 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
         over = record["wrap"].get("over_ceiling")
         by_clock = bool(cuts)
         if by_clock:
-            said = f"stopped by the job's own end at {', '.join(dict.fromkeys(cuts))} before any round was sound"
+            said = (f"stopped at {', '.join(dict.fromkeys(cuts))} (no sign of progress, or the job's own end) before "
+                    "any round was sound")
         elif stalls:
             said = (f"{', '.join(dict.fromkeys(stalls))} stopped making progress (stuck, not out of time) before any "
                     "round was sound")

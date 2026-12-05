@@ -242,7 +242,7 @@ def test_a_skin_with_edges_the_remesh_will_not_take_is_made_again_without_them(t
     # LAD-cfd-tmp18: one bad triangle where an edge was laid never ends the run - the plain skin is re-meshed, and said
     # (WALL-tmp18: the edged skin is first tried once more at the plain panel bound - two failed re-meshes with the
     # edges, then the plain skin's)
-    out, remeshed, _pins = _crossing_stage(tmp_path, monkeypatch, crossing_walls=0, remesh_fails=2)
+    out, remeshed, _pins, _laid = _crossing_stage(tmp_path, monkeypatch, crossing_walls=0, remesh_fails=2)
     assert len(remeshed) == 3 and not out.get("refused")
     assert "remesh failed" in out["features"]["dropped"]
     assert "remesh_failed" not in out
@@ -251,7 +251,7 @@ def test_a_skin_with_edges_the_remesh_will_not_take_is_made_again_without_them(t
 def test_a_plain_skin_the_remesh_will_not_take_is_the_wall_itself(tmp_path, monkeypatch):
     # WALL-tmp6 (the wall helper's last rung): the projected skin itself is the wall, said - never a refusal
     # (WALL-tmp18: each skin is tried at the looser and then the plain panel bound - edged twice, plain twice)
-    out, remeshed, _pins = _crossing_stage(tmp_path, monkeypatch, crossing_walls=0, remesh_fails=4)
+    out, remeshed, _pins, _laid = _crossing_stage(tmp_path, monkeypatch, crossing_walls=0, remesh_fails=4)
     assert len(remeshed) == 4 and not out.get("refused")
     assert out["remesh"].get("raw_skin")
     assert out["panel_tight_retry"]["remesh_failed"]
