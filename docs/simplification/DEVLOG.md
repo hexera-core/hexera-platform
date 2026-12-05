@@ -3022,3 +3022,23 @@ Kept, with reasons:
 Kept, with reasons:
 - A resumed run hands back the upload as its repaired CAD: the owner's item.
 - The branch's size (the split, above).
+
+## 2026-12-06 - an eighty-seventh review: nothing to fix, six kept
+
+Kept, with reasons:
+- (raised as important) The staging proof's rungs get only ~28 s each when ~95 s of the attempt's clock is left. That
+  is left only when the work before the proof ran the attempt's 600 s down to STAGING_RESERVE_S, and it cannot by its
+  own clocks: the removal stops at CAD_SIMPLIFY_REMOVE_S (60 s) and the check at CAD_SIMPLIFY_CHECK_S (120 s; 240 s
+  marked), so the proof normally has 250-400 s (rungs of 75-120 s). Live, the proof took 2-3 s. A 60 s floor would
+  bring back the ladder that outlives its wait (the seventy-second, the eightieth).
+- (raised as important) A staging proof whose wait runs out goes on staging beside the builder: the ladder now ends
+  inside 0.9 x what is left (the eighty-first), and each rung's gmsh child is stopped at its own `stage_timeout_s`
+  (gmsh_runner._stage_guarded), so the overlap is at most one child being stopped.
+- The upload is measured again before the AI carry, outside the AI clock: the carry's own decision (its docstring,
+  the seventh review's one clock) - measuring is not the model, bounded by MEASURE_ORIGINAL_S, and usually served by
+  the measure cache from the stage card.
+- The STEP is read and recognised twice (inspection, then the attempt): the attempt needs the shape's own faces to
+  remove, and an in-process cache would not survive a resume between the two nodes. Open, for speed: hand the
+  attempt the inspection's candidates and a digest-keyed shape when both nodes run in one process.
+- The screen margin 0.5 against the approved 0.8: the owner's item.
+- The branch's size (the split, above).
