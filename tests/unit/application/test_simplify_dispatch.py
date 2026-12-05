@@ -235,6 +235,14 @@ def test_the_run_start_read_is_strict_tried_again_and_said_when_it_never_reads(m
         raise OSError("store down")
     monkeypatch.setattr(conf, "confirmed_simplify_choice", down)
     assert asyncio.run(pr._read_simplify_choice("s")) == (False, {"choice_unread": True})
+    # read but not a record (a partial write): the same bytes every time - said as unread at once, never read again
+    calls.clear()
+
+    def torn(sid, *, strict=False):
+        calls.append(strict)
+        raise ValueError("Expecting value: line 1 column 15")
+    monkeypatch.setattr(conf, "confirmed_simplify_choice", torn)
+    assert asyncio.run(pr._read_simplify_choice("s")) == (False, {"choice_unread": True}) and calls == [True]
 
 
 def test_a_worker_with_simplification_off_reads_once_and_says_nothing_of_a_store_error(monkeypatch):

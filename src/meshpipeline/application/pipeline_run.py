@@ -1876,6 +1876,12 @@ async def _read_simplify_choice(session_id: str, *, dispute: bool = False) -> tu
     for wait in (*SIMPLIFY_CHOICE_RETRY_S, None):
         try:
             return await asyncio.to_thread(confirmed_simplify_choice, session_id, strict=True)
+        except ValueError as exc:
+            # READ BUT NOT A RECORD (a partial write): the same bytes every time - said as unread at once, never waited
+            # on (the tick it may hold is not guessed either way)
+            logger.warning("simplify: the stored confirmation is not a record (%s) - not simplified, said",
+                           type(exc).__name__)
+            break
         except Exception as exc:  # noqa: BLE001 - read again, then said
             logger.warning("simplify: the confirmation could not be read at run start (%s)%s", type(exc).__name__,
                            f" - reading again in {wait}s" if wait is not None else " - not simplified, said")

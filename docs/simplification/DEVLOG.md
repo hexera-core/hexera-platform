@@ -3557,3 +3557,17 @@ map, gone 409; unticked: succeeded, no section; ticked: 24 fillets, 0.003%, both
 | 3 | (nit, answered as main's in the ninety-seventh) `faces/by-id` answered a store that failed with a 500 - once per mark on every redraw of the form | 503 in plain words; the console leaves the mark unlit as for a 404 (both copies). Test |
 
 No rescreen: what is removed is not changed.
+
+## 2026-12-06 - a hundred-and-nineteenth review: the long lane's limit is its own; a torn record is not waited on
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit, against the hundred-and-eighteenth) the simplify lane's 11-minute soft limit stayed on the engine's row after it ended: a stuck admission after a 30 s simplification was not "Past 1 min" until minute 11 | each lane's limit is timed from its own opening after a long lane: the simplification its 11 minutes, the lane after it the row's minute from when it opened (both copies). UI test: the admission 90 s after it opened is "Past 1 min" |
+| 2 | (nit) a confirmation read but not a record (a partial write) was read again three times at run start (3.5 s), the same bytes every time | read once and said as unread at once; the card still says the choice could not be read - a tick it may hold is not guessed either way (reading it as "not asked" would drop one silently). Test |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item.
+- The screen margin: the owner's item.
+- The branch's size (the split, above).

@@ -114,8 +114,8 @@ def test_a_mesh_far_past_its_usual_time_says_so(live):
 
 
 def test_a_simplification_is_not_called_long_inside_its_own_clock(live):
-    # the engine row's soft minute is not the simplification's: its attempt has a 10-minute clock, and the row holds
-    # that for as long as it is open (the admission after it is not "Past 1 min" at once)
+    # the engine row's soft minute is not the simplification's: its attempt has a 10-minute clock. The lane after it
+    # gets the row's minute from its own opening - not "Past 1 min" at once, and a step stuck there still says so
     out = live.evaluate("""(async () => {
       const { createRunProgress } = await import('/static/js/render/run_progress.js');
       let t = 0; const m = createRunProgress(() => t);
@@ -126,11 +126,14 @@ def test_a_simplification_is_not_called_long_inside_its_own_clock(live):
       t = 4 * 60e3; const now = r.view().current, during = r.view().note;
       r.lane('geometry_admission', 4 * 60e3 + 1);
       t = 5 * 60e3; const after = r.view().note;
-      t = 12 * 60e3; const past = r.view().note;
-      return {plain, now, during, after, past};
+      t = 5 * 60e3 + 30e3; const stuck = r.view().note;
+      const q = createRunProgress(() => t);
+      t = 0; q.lane('simplify', 0); t = 12 * 60e3; const past = q.view().note;
+      return {plain, now, during, after, stuck, past};
     })()""", timeout=60)
     assert out["plain"] == "Past 1 min - still running."
     assert out["now"].endswith("Simplifying your part…") and out["during"] == "" and out["after"] == ""
+    assert out["stuck"] == "Past 1 min - still running."          # the admission, 90 s after it opened
     assert out["past"] == "Past 11 min - still running."
 
 
