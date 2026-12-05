@@ -1229,20 +1229,51 @@ def tier_cpus(spec: dict) -> int:
     return max(1, int(MM.cpus_of(tier_decision(spec))))
 
 
-def tier_room(spec: dict) -> tuple[float, dict]:
+#: LAD-cfd-tmp77, A PLAN TOO BIG FOR ITS MACHINE GOES UP A MACHINE, NEVER DOWN A SIZE: when route P's planned memory
+#: is more than the plan's own machine holds, the plan is kept and priced on the product's next machines in order
+#: (mesh_machine.step_up, as the product moves a run that ran out of memory) - the run on the smaller machine ends out of
+#: memory and the product runs the same plan one machine up. Only when the LARGEST machine cannot hold it are fewer
+#: layers built (by count, told with the numbers). Before, the plan's machine was the last word, and route P was cut
+#: or skipped there (then the wrap went a size coarser).
+RULE_TIER_UP = "LAD-cfd-tmp77"
+
+
+def _room_of(d: dict) -> tuple[float, float]:
+    """(bytes a stage may use, the job's files GiB held in the same memory) on the machine of decision d."""
+    from meshpipeline.contracts import mesh_machine as MM
+    gib = MM.USABLE_SHARE * float(d.get("memory_gib") or MM.CLOUD_RUN_GIB)
+    files = float(d.get("workspace_gib") or 0.0) if d.get("where") != "gce" else 0.0
+    return max(gib - files, 0.0) * 2**30, files
+
+
+def tier_room(spec: dict, need: float | None = None) -> tuple[float, dict]:
     """LAD-cfd-tmp71: (bytes, record) a stage of this plan may use: the usable memory of the machine the product gives a
-    plan of tier_cells (mesh_machine.for_cells, then for_time's RUN-13 rule, as route_cells routes it before the run -
-    never the machine a step up or a fallback later moved it to: the plan stays the same on every machine), less, on
-    the standard machine, whose memory also holds the job's files, the files a plan of that size writes."""
+    plan of tier_cells (mesh_machine.for_cells, then for_time's RUN-13 rule, as route_cells routes it before the run),
+    less, on the standard machine, whose memory also holds the job's files, the files a plan of that size writes.
+    LAD-cfd-tmp77: with `need` (bytes) more than that, the product's next machines in order (step_up) until one holds
+    it - the largest when none does (record "largest": True, "holds": False). Numbers of the plan only: the same on
+    every box."""
     from meshpipeline.contracts import mesh_machine as MM
     cells = tier_cells(spec)
     d = tier_decision(spec)
-    gib = MM.USABLE_SHARE * float(d.get("memory_gib") or MM.CLOUD_RUN_GIB)
-    files = float(d.get("workspace_gib") or 0.0) if d.get("where") != "gce" else 0.0
-    room = max(gib - files, 0.0) * 2**30
-    return room, {"rule": RULE_TIER, "planned_cells": cells, "machine": d.get("machine") or "standard",
-                  "memory_gib": float(d.get("memory_gib") or 0.0), "files_gib": round(files, 2),
-                  "room_gb": round(room / 1e9, 2)}
+    planned = d.get("machine") or "standard"
+    room, files = _room_of(d)
+    steps = 0
+    while need is not None and room < need:
+        up = MM.step_up(d)
+        if up is None:
+            break
+        d, steps = up, steps + 1
+        room, files = _room_of(d)
+    rec = {"rule": RULE_TIER, "planned_cells": cells, "machine": d.get("machine") or "standard",
+           "memory_gib": float(d.get("memory_gib") or 0.0), "files_gib": round(files, 2), "room_gb": round(room / 1e9, 2)}
+    if need is not None:
+        rec.update(need_gb=round(need / 1e9, 2), holds=bool(room >= need))
+        if steps:
+            rec.update(up_rule=RULE_TIER_UP, planned_machine=planned, machines_up=steps)
+        if room < need:
+            rec["largest"] = MM.step_up(d) is None
+    return room, rec
 
 
 #: WALL-tmp4, ROUTE P FITS THE MACHINE BY THE FILL IT MAKES, THEN BY FEWER LAYERS: with the cube fill route P writes
@@ -1276,8 +1307,9 @@ def memory_words(fit: dict) -> str:
     """WALL-tmp4: the layers built for the machine's memory, in plain words."""
     if not isinstance(fit, dict) or not fit.get("layers_used"):
         return ""
-    return (f"{int(fit['layers_asked'])} wall layers were planned; this machine's memory holds "
-            f"{int(fit['layers_used'])} on this wall, so {int(fit['layers_used'])} were built.")
+    return (f"{int(fit['layers_asked'])} wall layers were planned; they need about {float(fit.get('need_gb') or 0):.0f} GB "
+            f"on this wall and the largest machine has {float(fit.get('room_gb') or 0):.0f} GB, so "
+            f"{int(fit['layers_used'])} were built.")
 
 
 def _p_fits(ws: Path, spec: dict, rec: dict) -> bool:
@@ -1302,22 +1334,24 @@ def _p_fits(ws: Path, spec: dict, rec: dict) -> bool:
     need, cells = p_memory_estimate(tris, eff(layers), fill)
     rec["p_memory_estimate_gb"] = round(need / 1e9, 2)
     rec["p_fill_cells_estimate"] = int(fill)
-    room, tier = tier_room(spec)
+    room, tier = tier_room(spec, need)
     rec["p_memory_tier"] = tier
     rec["p_memory_room_gb"] = round(room / 1e9, 2)
     if need <= room:
+        # (LAD-cfd-tmp77: on a machine above the plan's own, when it takes that: the plan is kept)
         return True
     for n in range(layers - 1, 0, -1):
         need_n, _cells_n = p_memory_estimate(tris, eff(n), fill)
         if need_n <= room:
             fit = {"rule": RULE_MEM, "layers_asked": layers, "layers_used": n, "need_gb": round(need / 1e9, 2),
-                   "need_gb_used": round(need_n / 1e9, 2), "room_gb": round(room / 1e9, 2), "wall_triangles": tris}
+                   "need_gb_used": round(need_n / 1e9, 2), "room_gb": round(room / 1e9, 2), "wall_triangles": tris,
+                   "machine": tier.get("machine"), "largest": bool(tier.get("largest"))}
             spec["layers"] = n
             rec["memory_fit"] = fit
             return True
     rec["why"] = (f"our own prism layers (route P) would need about {need / 1e9:.1f} GB on this wall ({tris:,} wall "
-                  f"triangles, {layers} layers, about {cells / 1e6:.1f} million cells) and the machine a mesh of this "
-                  f"size runs on has {max(room, 0.0) / 1e9:.1f} GB to spare, so route P is skipped here")
+                  f"triangles, {layers} layers, about {cells / 1e6:.1f} million cells) and the largest machine has "
+                  f"{max(room, 0.0) / 1e9:.1f} GB to spare, so route P is skipped here")
     return False
 
 
@@ -1330,8 +1364,9 @@ def _stitch_fits(cells: int, rec: dict, *, tets: int | None = None, layer_cells:
     layers that fit, runner.stitch_layers)."""
     need = P_STITCH_FLOOR + P_STITCH_PER_CELL * float(cells)
     rec["p_stitch_estimate_gb"] = round(need / 1e9, 2)
-    tier, _t = tier_room(spec or {})
-    room = tier - P_MEM_FLOOR - P_HELD_PER_CELL * float(cells)
+    held = P_MEM_FLOOR + P_HELD_PER_CELL * float(cells)
+    tier, _t = tier_room(spec or {}, need + held)            # (LAD-cfd-tmp77: up a machine before fewer layers)
+    room = tier - held
     if need <= room:
         return True
     rec["p_stitch_room_gb"] = round(room / 1e9, 2)
@@ -1339,8 +1374,8 @@ def _stitch_fits(cells: int, rec: dict, *, tets: int | None = None, layer_cells:
         rec["p_stitch_cells"] = {"tets": int(tets), "per_layer": int(layer_cells), "layers": int(layers),
                                  "room_bytes": float(room)}
     rec["why"] = (f"our own prism layers (route P) made {cells / 1e6:.1f} million cells, more than the plan expected; "
-                  f"joining them into one mesh would need about {need / 1e9:.1f} GB and the machine a mesh of this "
-                  f"size runs on has {max(room, 0.0) / 1e9:.1f} GB to spare, so route P stops here")
+                  f"joining them into one mesh would need about {need / 1e9:.1f} GB and the largest machine has "
+                  f"{max(room, 0.0) / 1e9:.1f} GB to spare, so route P stops here")
     return False
 
 
@@ -1933,13 +1968,13 @@ DELAUNAY_FILL_ROUTES = ("P1", "T1")
 RULE_FLAT_SPOTS = "LAD-cfd-tmp76"
 
 
-def flat_spots(X: np.ndarray, T: np.ndarray, cell_mm: float = 0.0, most: int = 64) -> list[list[float]]:
+def flat_spots(X: np.ndarray, T: np.ndarray, h: float | None = None, most: int = 64) -> list[list[float]]:
     """LAD-cfd-tmp76: the centres (mm) of the surface's slivers and of the worse triangle of each pair folded flat."""
     from meshpipeline.engines.bodyfit import wall_spot_mend as WM
     T = np.asarray(T, np.int64)
     if not len(T):
         return []
-    bad = WM.bad_triangles(np.asarray(X, float), T, cell_mm)
+    bad = WM.bad_triangles(np.asarray(X, float), T, h)
     return np.asarray(X, float)[T[bad[:most]]].mean(axis=1).tolist()
 
 
