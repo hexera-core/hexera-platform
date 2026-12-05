@@ -420,3 +420,12 @@ def test_each_watched_step_notes_its_longest_quiet(tmp_path):
     FW.run(["bash", "-c", "echo a; sleep 2; echo b"], "fill", log=tmp_path / "log.q", window_s=30.0, poll_s=0.5)
     rows = [json.loads(x) for x in (tmp_path / FW.QUIET_FILE).read_text().splitlines()]
     assert len(rows) == 1 and rows[0]["kind"] == "fill" and 0.5 <= rows[0]["longest_quiet_s"] <= 3.5
+
+
+def test_no_run_ends_without_a_reason():
+    # LAD-cfd-tmp70: each route's own why, a silent exit named as one, never empty
+    from meshpipeline.engines.bodyfit import runner as RN
+    rec = {"routes": [{"route": "A", "why": "stopped: no progress"}, {"route": "P"}, {"route": "B", "fatal": ["x"]}]}
+    said = RN.no_mesh_why(rec)
+    assert "route A: stopped: no progress" in said and "said nothing" in said and "failed the checks" in said
+    assert RN.no_mesh_why({}) == "no step was started (no route record at all)"

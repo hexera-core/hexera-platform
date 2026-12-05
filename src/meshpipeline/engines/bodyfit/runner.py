@@ -197,6 +197,27 @@ def _drop_empty_default(polymesh: Path) -> None:
     b.write_text(text)
 
 
+RULE_NO_MESH_WHY = "LAD-cfd-tmp70"
+
+
+def no_mesh_why(record: dict) -> str:
+    """LAD-cfd-tmp70: why no mesh was written, from every route's own record (and the wall's, the core's, the last
+    rung's): never empty."""
+    bits = []
+    surf = record.get("surface") or {}
+    if isinstance(surf, dict) and surf.get("why") and not surf.get("ok", True):
+        bits.append(f"wall: {surf['why']}")
+    for r in record.get("routes") or []:
+        if isinstance(r, dict) and r.get("route"):
+            why = r.get("why") or ("its mesh failed the checks" if r.get("fatal") else
+                                   "it ended without a mesh and said nothing (exit code only)")
+            bits.append(f"route {r['route']}: {why}")
+    rung = record.get("last_rung") or {}
+    if isinstance(rung, dict) and rung.get("tries") and not rung.get("delivered"):
+        bits.append("last rung: no sound plain-tetrahedra fill either")
+    return "; ".join(str(b) for b in bits)[:1500] or "no step was started (no route record at all)"
+
+
 def _foam(ws: Path, cmd: str, log: str, *, bashrc: str, timeout: float) -> int:
     """One native fill-side command. LAD-cfd-tmp69: `timeout` is no longer a limit - the command runs under the shared
     progress watch (its log lines and the case's mesh files growing are its progress) and is stopped only when it is
@@ -1102,6 +1123,11 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
                                             layers_built=0, words=str(record["pick"].get("rung_words") or ""))
     timing["total_s"] = round(time.monotonic() - t0, 1)
     record["timing"] = timing
+    if built is None:
+        # LAD-cfd-tmp70: NO RUN ENDS WITHOUT A REASON - with no mesh written, each route's own why goes first in the
+        # builder's output (it read only "constant/polyMesh is incomplete" before: 55 sweep runs left no reason)
+        record["no_mesh_why"] = no_mesh_why(record)
+        log_lines.insert(0, f"[BODYFIT_NO_MESH] {record['no_mesh_why']}")
     (ws / REPORT_FILE).write_text(json.dumps(record, indent=1, default=str))
     (ws / TIMING_FILE).write_text(json.dumps(timing))
     tail = ""
