@@ -1,0 +1,212 @@
+# Responsibility: Verify the hex core never ends a run where a sound mesh can be written (LAD-cfd-tmp60..63): the last
+# rung's plan, order and mend-then-retry (tmp60), the floor contact mend (tmp61), pieces on the ground banded
+# (tmp62), rooms behind narrow openings left out of an external mesh (tmp63).
+# Boundaries: pure parts with the routes and stages handed in as fakes; no mesher, no native program.
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+
+from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+from meshpipeline.engines.bodyfit import enclosed_air as EA
+from meshpipeline.engines.bodyfit import hexcore_block as HB
+from meshpipeline.engines.bodyfit import last_rung as LR
+from meshpipeline.engines.bodyfit import wall_spot_mend as WM
+from meshpipeline.engines.bodyfit.hexcore_band import nest_loops
+
+
+def _box_tris(lo, hi, n: int = 4, outward: bool = True) -> np.ndarray:
+    """A closed box surface as (m, 3, 3) triangles, wound outward (or inward)."""
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    T = []
+    for ax in range(3):
+        u, v = [a for a in range(3) if a != ax]
+        gu, gv = np.linspace(lo[u], hi[u], n + 1), np.linspace(lo[v], hi[v], n + 1)
+        for side in (0, 1):
+            for i in range(n):
+                for j in range(n):
+                    q = []
+                    for di, dj in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                        p = np.zeros(3)
+                        p[ax], p[u], p[v] = (lo, hi)[side][ax], gu[i + di], gv[j + dj]
+                        q.append(p)
+                    for t in ((q[0], q[1], q[2]), (q[0], q[2], q[3])):
+                        t = np.array(t)
+                        nrm = np.cross(t[1] - t[0], t[2] - t[0])
+                        out = (nrm[ax] > 0) == (side == 1)
+                        T.append(t if out == outward else t[[0, 2, 1]])
+    return np.array(T)
+
+
+# ------------------------------------------------------------------ LAD-cfd-tmp60: the last rung ------------------------
+def test_reserve_is_planned_from_counts_only():
+    assert LR.reserve_seconds(0) == LR.FIXED_S
+    assert LR.reserve_seconds(400_000) > LR.reserve_seconds(100_000) > LR.FIXED_S
+
+
+def test_last_rung_tries_t_then_t1_and_delivers_the_first_sound(tmp_path):
+    calls = []
+
+    def route(ws, name, spec, **kw):
+        calls.append((name, kw.get("filler")))
+        if name == "T":
+            return {"route": "T", "why": "gmsh stopped: Exception: HXT 3D mesh failed"}
+        return {"route": "T1", "mesh_ok": True, "fatal": [], "cells": 1000}
+    rec: dict = {}
+    got = LR.run(tmp_path, {}, rec, route_fn=route, bashrc="", deadline=0.0, threads=1, log_lines=[], why="x")
+    assert [c[0] for c in calls] == ["T", "T1"]
+    assert all(c[1] == "tets" for c in calls)
+    assert got is not None and got["route"] == "T1"
+    assert rec["last_rung"]["delivered"] is True
+
+
+def test_last_rung_mends_where_the_fill_stopped_and_never_repeats_unchanged(tmp_path, monkeypatch):
+    seen = []
+
+    def mend(ws, spec, pts):
+        seen.append(pts)
+        return {"changed": len(seen) == 1, "spots": 1, "triangles_taken_out": 1}
+    monkeypatch.setattr(WM, "mend", mend)
+    n = {"T": 0}
+
+    def route(ws, name, spec, **kw):
+        n[name] = n.get(name, 0) + 1
+        if name == "T" and n["T"] == 1:
+            return {"route": "T", "why": "overlapping facets", "fill_points_mm": [[0.0, 0.0, 0.0]]}
+        if name == "T":
+            return {"route": "T", "mesh_ok": True, "fatal": [], "cells": 10}
+        raise AssertionError("T1 is not needed")
+    rec: dict = {}
+    got = LR.run(tmp_path, {}, rec, route_fn=route, bashrc="", deadline=0.0, threads=1, log_lines=[])
+    assert got is not None and n["T"] == 2 and len(seen) == 1
+    assert "floor" in rec["last_rung"]["words"]
+
+    # a mend that changes nothing: the same fill is not run again, the next rung is
+    seen.clear()
+    monkeypatch.setattr(WM, "mend", lambda ws, spec, pts: {"changed": False})
+    order = []
+
+    def route2(ws, name, spec, **kw):
+        order.append(name)
+        return {"route": name, "why": "stop", "fill_points_mm": [[1.0, 2.0, 3.0]]}
+    assert LR.run(tmp_path, {}, {}, route_fn=route2, bashrc="", deadline=0.0, threads=1, log_lines=[]) is None
+    assert order == ["T", "T1"]
+
+
+def test_last_rung_never_delivers_broken_cells(tmp_path):
+    def route(ws, name, spec, **kw):
+        return {"route": name, "mesh_ok": False, "fatal": ["negative-volume cells"], "cells": 5}
+    assert LR.run(tmp_path, {}, {}, route_fn=route, bashrc="", deadline=0.0, threads=1, log_lines=[]) is None
+
+
+def test_last_rung_words_are_plain():
+    said = LR.words("they did not finish in the run's time", {"triangles_taken_out": 2})
+    for bad in ("gmsh", "HXT", "snappy", "OpenFOAM", "Netgen", "Exception", "tmp"):
+        assert bad not in said
+    assert "no wall layers" in said and "2 small wall faces" in said
+
+
+# ------------------------------------------------------------------ LAD-cfd-tmp61: faces lying in the floor -------------
+def _grounded_ws(tmp_path: Path, extra_floor_tri: bool) -> tuple[Path, dict]:
+    """A box standing on the floor z=0, open along its contact (its bottom left out), optionally one more triangle lying
+    in the floor beside it."""
+    T = _box_tris([0, 0, 0], [10, 10, 10])
+    bottom = np.all(np.abs(T[:, :, 2]) < 1e-12, axis=1)
+    T = T[~bottom]
+    if extra_floor_tri:
+        T = np.vstack([T, np.array([[[0, 0, 0], [5, 0, 0], [0, -5, 0]]], float)])
+    BM._write_stl(tmp_path / BM.SURFACE_STL, T)
+    spec = {"ground": {"axis": 2, "side": "min", "at_m": 0.0, "name": "ground"}, "domain_min": [-0.1, -0.1, 0.0],
+            "domain_max": [0.1, 0.1, 0.1]}
+    return tmp_path, spec
+
+
+def test_floor_contact_takes_out_wall_faces_lying_in_the_floor(tmp_path, monkeypatch):
+    monkeypatch.setattr(BM, "floor_mm", lambda spec: (2, 0.0, 1))
+    ws, spec = _grounded_ws(tmp_path, True)
+    n0 = len(BM._read_wall(ws)[1])
+    got = WM.floor_contact(ws, spec)
+    assert got["changed"] is True and got["triangles_taken_out"] == 1
+    assert len(BM._read_wall(ws)[1]) == n0 - 1
+
+
+def test_floor_contact_leaves_a_clean_contact_alone(tmp_path, monkeypatch):
+    monkeypatch.setattr(BM, "floor_mm", lambda spec: (2, 0.0, 1))
+    ws, spec = _grounded_ws(tmp_path, False)
+    assert WM.floor_contact(ws, spec) == {}
+    assert WM.floor_contact(ws, {**spec, "ground": None}) == {}
+
+
+# ------------------------------------------------------------------ LAD-cfd-tmp62: pieces on the ground ----------------
+def test_pieces_on_the_ground_each_get_their_band():
+    assert HB.FLOOR_BANDS is True
+
+    def sq(x0, y0, s):
+        return np.array([[x0, y0], [x0 + s, y0], [x0 + s, y0 + s], [x0, y0 + s]], float)
+    # two join rims on the floor, each round its own piece's contact
+    regions = nest_loops([sq(0, 0, 10), sq(3, 3, 4), sq(20, 0, 10), sq(23, 3, 4)])
+    assert sorted(regions) == [(0, [1]), (2, [3])]
+
+
+# ------------------------------------------------------------------ LAD-cfd-tmp64: a join point slid past the cap -----
+def test_a_join_point_slid_past_the_cap_is_put_back_where_it_can_only_be_one_point():
+    import pytest
+    truth = np.array([[0.0, 0, 0], [1.0, 0, 0], [0.0, 1.0, 0]])
+    moved = truth.copy()
+    moved[0] += [0.3, 0, 0]          # past the 0.25 cap, but its own point is the only one near
+    far: dict = {}
+    idx, d = HB.pin_targets(moved, truth, 0.25, far)
+    assert idx.tolist() == [0, 1, 2] and far["points"] == 1 and far["rule"] == HB.RULE_PIN_FAR
+    # half way between two cube points: it could be either - not put back
+    moved[0] = [0.45, 0.0, 0.0]
+    with pytest.raises(ValueError, match="slid"):
+        HB.pin_targets(moved, truth, 0.25)
+    # within the cap: as before, nothing said
+    far = {}
+    HB.pin_targets(truth + [0.1, 0, 0], truth, 0.25, far)
+    assert far == {}
+
+
+# ------------------------------------------------------------------ LAD-cfd-tmp63: rooms behind narrow openings --------
+def _hollow(open_: bool) -> np.ndarray:
+    """A 40 mm box with a 30 mm room inside (5 mm walls) and, when `open_`, a 10 mm square duct through its top wall
+    into the room (one closed surface); else the room is sealed."""
+    outer = _box_tris([0, 0, 0], [40, 40, 40], n=8)
+    inner = _box_tris([5, 5, 5], [35, 35, 35], n=6, outward=False)
+    if not open_:
+        return np.vstack([outer, inner])
+    cen_o, cen_i = outer.mean(axis=1), inner.mean(axis=1)
+    in_sq_o = (np.abs(cen_o[:, 0] - 20) < 5) & (np.abs(cen_o[:, 1] - 20) < 5)
+    in_sq_i = (np.abs(cen_i[:, 0] - 20) < 5) & (np.abs(cen_i[:, 1] - 20) < 5)
+    cut_o = (np.abs(cen_o[:, 2] - 40) < 1e-9) & in_sq_o
+    cut_i = (np.abs(cen_i[:, 2] - 35) < 1e-9) & in_sq_i
+    duct = []
+    for x0, y0, x1, y1 in ((15, 15, 25, 15), (25, 15, 25, 25), (25, 25, 15, 25), (15, 25, 15, 15)):
+        a, b, c, d = [x0, y0, 35], [x1, y1, 35], [x1, y1, 40], [x0, y0, 40]
+        duct += [[a, b, c], [a, c, d]]
+    return np.vstack([outer[~cut_o], inner[~cut_i], np.array(duct, float)])
+
+
+def test_a_room_behind_a_narrow_opening_is_found():
+    got = EA.rooms(_hollow(True), wall_mm=6.0)
+    assert got["rooms"] == 1 and got["enclosed"] is not None and got["volume_mm3"] > 0
+
+
+def test_a_wide_opening_and_a_sealed_void_are_not_rooms():
+    assert EA.rooms(_hollow(True), wall_mm=2.0)["rooms"] == 0
+    # a sealed void is out of the flow already (no mesh is built in it): not this rule's
+    assert EA.rooms(_hollow(False), wall_mm=6.0)["rooms"] == 0
+
+
+def test_a_thin_slot_with_no_room_is_kept():
+    a = _box_tris([0, 0, 0], [40, 40, 10], n=8)
+    b = _box_tris([0, 0, 12], [40, 40, 22], n=8)
+    assert EA.rooms(np.vstack([a, b]), wall_mm=4.0)["rooms"] == 0
+
+
+def test_rooms_words_are_plain():
+    said = EA.words({"rooms": 1, "opening_mm": 8.0, "volume_mm3": 27000.0})
+    assert said.startswith("The inside of the body is not meshed") and "8 mm" in said
+    json.dumps(said)

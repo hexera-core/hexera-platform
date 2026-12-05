@@ -409,7 +409,7 @@ def test_nothing_built_and_a_route_out_of_memory_says_so_for_a_bigger_machine(tm
     from meshpipeline.sandbox.safe_exec import MemoryExpired
     mem = MemoryExpired(["P"], 60, used_gib=19.5, limit_gib=20.0)
     R, started = _runner_case(tmp_path, monkeypatch, {"A": {"why": "gmsh stopped"}, "P": mem, "P1": mem,
-                                                      "B": {"why": "gmsh stopped"}})
+                                                      "B": {"why": "gmsh stopped"}, "T": mem, "T1": mem})
     monkeypatch.setattr(R, "fill_probe", lambda ws, **kw: {"ok": True, "why": None, "seconds": 1.0})
     out = R._run_bodyfit_local(tmp_path, timeout=3600)
     assert out["rc"] != 0 and out["out_of_memory"] and out["used_gib"] == pytest.approx(19.5)
@@ -435,20 +435,34 @@ def test_a_wall_hxt_fills_runs_every_route(tmp_path, monkeypatch):
     assert started == ["A", "P", "P1", "B"] and out["bodyfit"]["pick"]["route"] == "B"
 
 
-def test_past_their_share_of_the_jobs_time_with_no_mesh_the_routes_step_aside(tmp_path, monkeypatch):
+def test_past_their_share_of_the_jobs_time_with_no_mesh_the_routes_go_on(tmp_path, monkeypatch):
     import time as _t
 
     def slow_a():
         _t.sleep(0.5)
         return {"why": "gmsh stopped"}
-    # a 1-second job: the routes' share (0.35 s) is gone when A comes back with nothing
+    # LAD-cfd-tmp60: a 1-second job's routes' share (0.35 s) is gone when A comes back with nothing - the routes go
+    # on (to the run's end less the last rung's reserve), never a step aside while a mesh can be built
     R, started = _runner_case(tmp_path, monkeypatch, {"A": slow_a, "P": _sound(0, 99.0), "P1": _sound(0, 99.0),
                                                       "B": _sound(0, 99.0)}, time_budget_s=1.0)
     monkeypatch.setattr(R, "fill_probe", lambda ws, **kw: {"ok": True, "why": None, "seconds": 0.0})
     out = R._run_bodyfit_local(tmp_path, timeout=3600)
-    assert started == ["A"] and out["rc"] != 0
-    assert out["bodyfit"]["clock"]["stepped_aside"] and out["bodyfit"]["clock"]["budget_s"] == 1.0
-    assert "steps aside" in str(out.get("log_tail") or out)
+    assert started[:2] == ["A", "P"] and out["rc"] == 0
+    assert not out["bodyfit"]["clock"].get("stepped_aside") and out["bodyfit"]["clock"]["last_rung_reserve_s"] > 0
+
+
+def test_no_route_sound_the_last_rung_fills_the_bare_wall_and_says_so(tmp_path, monkeypatch):
+    # LAD-cfd-tmp60: every route stopped - the bare wall filled with plain tetrahedra (T stops, T1 delivers), told
+    R, started = _runner_case(tmp_path, monkeypatch, {"A": {"why": "gmsh stopped"}, "P": {"why": "gmsh stopped"},
+                                                      "P1": {"why": "gmsh stopped"}, "B": {"why": "gmsh stopped"},
+                                                      "T": {"why": "gmsh stopped"}, "T1": _sound(0, 90.0)})
+    monkeypatch.setattr(R, "fill_probe", lambda ws, **kw: {"ok": True, "why": None, "seconds": 0.0})
+    out = R._run_bodyfit_local(tmp_path, timeout=3600)
+    assert started[-2:] == ["T", "T1"]
+    assert out["rc"] == 0, {k: v for k, v in out.items() if k != "bodyfit"}
+    pick = out["bodyfit"]["pick"]
+    assert pick["route"] == "T1" and pick["rule"] == "LAD-cfd-tmp60" and "no wall layers" in pick["rung_words"]
+    assert (tmp_path / "constant" / "polyMesh" / "owner").read_text() == "T1"
 
 
 def test_with_a_sound_mesh_built_the_share_does_not_stop_the_better_routes(tmp_path, monkeypatch):

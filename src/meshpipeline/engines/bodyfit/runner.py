@@ -20,6 +20,7 @@ from meshpipeline.cad.cad_tessellate import tessellate_to_stl as _cad_tessellate
 from meshpipeline.cad.stl_io import inspect_stl, read_stl_solids  # noqa: F401
 from meshpipeline.engines.bodyfit import hexcore as HX
 from meshpipeline.engines.bodyfit import hexcore_block as HB
+from meshpipeline.engines.bodyfit import last_rung as LR
 from meshpipeline.engines.bodyfit import plan as P
 from meshpipeline.engines.bodyfit.finalize import finalize  # noqa: F401  (engine-adapter seam)
 from meshpipeline.engines.bodyfit.foam_exec import (  # noqa: F401
@@ -430,7 +431,8 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
                                           "slot_first_layer_min_mm", "slot_gap_max_mm", "first_cells",
                                           "nodes_bare_asked", "plan_scale_min", "plan_scale_p50",
                                           "filler_hxt_retries", "filler_crossings_not_the_stack", "memory_fit",
-                                          "p_stitch_estimate_gb", "p_stitch_room_gb", "p_stitch_cells")
+                                          "p_stitch_estimate_gb", "p_stitch_room_gb", "p_stitch_cells",
+                                          "fill_points_mm")
                   if rec.get(k) is not None})
     pm = ws / "constant" / "polyMesh"
     if route in ("P", "P1"):
@@ -515,6 +517,47 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
                       if k in ("layer_area_any_pct", "layer_area_full_pct")})
     entry["seconds"] = round(time.monotonic() - t0, 1)
     return entry
+
+
+def _floor_mend(ws: Path, spec: dict, record: dict) -> None:
+    """LAD-cfd-tmp61 before the core and the routes: a grounded wall's faces lying in the floor taken out, said with the
+    mesh (record["floor_mend"]); a mend that cannot finish leaves the wall as it was."""
+    from meshpipeline.engines.bodyfit import wall_spot_mend as WM
+    try:
+        got = WM.floor_contact(ws, spec)
+    except Exception as exc:  # noqa: BLE001 - a mend never ends the run
+        got = {"rule": WM.RULE, "changed": False, "why": f"{type(exc).__name__}: {str(exc)[:160]}"}
+    if got:
+        if got.get("changed"):
+            got["words"] = LR.floor_words(int(got.get("triangles_taken_out") or 0))
+        record["floor_mend"] = got
+
+
+def _leave_out_rooms(ws: Path, spec: dict, *, bashrc: str, deadline: float) -> dict:
+    """LAD-cfd-tmp63 on an external mesh (engines/bodyfit/enclosed_air); a step that stops never loses the mesh."""
+    from meshpipeline.engines.bodyfit import enclosed_air as EA
+    if spec.get("flow") == "internal" or not EA.ENABLED:
+        return {}
+    try:
+        return EA.leave_out(ws, spec, foam=_foam, bashrc=bashrc, deadline=deadline)
+    except Exception as exc:  # noqa: BLE001 - the rooms stay meshed; the mesh is never lost to this step
+        logger.warning("bodyfit: enclosed rooms not read", exc_info=True)
+        return {"rule": EA.RULE, "changed": False, "why": f"{type(exc).__name__}: {str(exc)[:160]}"}
+
+
+def _first_why(record: dict) -> str:
+    """LAD-cfd-tmp60: why the layer routes gave no sound mesh, in plain words for the last rung's sentence (no tool
+    names, no raw error text)."""
+    routes = [r for r in record.get("routes") or [] if r.get("route") not in LR.ROUTES]
+    if any(r.get("fatal") for r in routes):
+        return "the cells they made near the wall did not all pass the cell check"
+    if any(r.get("stopped") == "memory" for r in routes) or any("GB" in str(r.get("why") or "") for r in routes):
+        return "they would not fit this machine's memory"
+    if any(r.get("stopped") in ("time", "stall") for r in routes):
+        return "they did not finish in the run's time"
+    if (record.get("wrap") or {}).get("refused"):
+        return "the wrapped wall's layers and fill could not be finished"
+    return "the fill between the layers and the air stopped where the wall meets itself too closely"
 
 
 #: where a route's mesh waits while the other is built: outside constant/, which the case-dict guard reads whole
@@ -797,14 +840,21 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
         wrapped = True
         spec["wrap"] = {**dict(spec.get("wrap") or {}), "reason": WRP.reason_of(spec, rc_s, surf)}
         t_w = time.monotonic()
+        # LAD-cfd-tmp60: the wrapped attempt's safety stop leaves the last rung its planned reserve (counted on the
+        # wrapped wall's planned size, never on a measured second)
+        wrap_end = max(t_w, deadline - LR.reserve_seconds(LR.WRAP_TRIANGLES_PLAN))
+        record["clock"]["wrapped_reserve_s"] = round(deadline - wrap_end, 1)
 
         def _prepare() -> None:
-            HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, deadline=deadline, ranks=_snappy_ranks())
+            _floor_mend(ws, spec, record)
+            HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, deadline=wrap_end, ranks=_snappy_ranks())
         p = WRP.run(ws, spec, record, stage=_stage, route=_route, keep=_keep, restore=_restore, prepare=_prepare,
-                    bashrc=bashrc, deadline=deadline, share_by=share_by, threads=threads, log_lines=log_lines,
+                    bashrc=bashrc, deadline=wrap_end, share_by=share_by, threads=threads, log_lines=log_lines,
                     budget_s=planned_s)
         timing["wrapped_s"] = round(time.monotonic() - t_w, 1)
-        if p is None and (record.get("wrap") or {}).get("refused"):
+        if p is None and (record.get("wrap") or {}).get("refused") and (
+                (record.get("wrap") or {}).get("stage_failed") or not (ws / "bodyfit_surface.stl").exists()):
+            # no wrapped wall was made: nothing to fill (with a wall made, the last rung below fills it)
             (ws / REPORT_FILE).write_text(json.dumps(record, indent=1, default=str))
             out = describe_native_result(returncode=1, args=[MODULE], stage="bodyfit",
                                          output=f"[BODYFIT_WRAP_REFUSED] {WRP.refused_output(record)}")
@@ -827,12 +877,18 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
     def sound(*rs) -> bool:
         return any(r and "mesh_ok" in r and not r.get("fatal") for r in rs)
 
+    # LAD-cfd-tmp60: while no sound mesh is built the routes keep back the last rung's planned time (from the wall's
+    # triangles, fixed rates) - the run never steps aside at a share of the job's time; the last rung is its next step
+    reserve = LR.reserve_seconds(int(surf.get("triangles") or 0))
+    record["clock"].update(last_rung_reserve_s=round(reserve, 1), last_rung_rule=LR.RULE)
+
     def route_deadline() -> float:
-        return deadline if sound(a, p, a2, b) else min(deadline, share_by)
+        return deadline if sound(a, p, a2, b) else max(t0, deadline - reserve)
     if wrapped:
         pass
     elif rc_s == 0:
         # LAD-cfd-24: the hex core is chosen by rule and built once; every route then fills with it
+        _floor_mend(ws, spec, record)
         HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, deadline=deadline, ranks=_snappy_ranks())
         timing["hexcore_s"] = (record.get("hexcore") or {}).get("seconds")
         if spec.get("ground"):
@@ -907,7 +963,27 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
         record["pick"] = {"route": choice, "why": why, "rule": P.RULE_ROUTES}
     else:
         log_lines.append(f"[bodyfit] wall surface: {surf.get('why') or 'failed'}")
-    if built is not None and spec.get(HX.SPEC_KEY) and not wrapped:
+    t_rung: dict | None = None
+    wall_made = (rc_s == 0 and not wrapped) or (wrapped and (ws / "bodyfit_surface.stl").exists()
+                                                and not (record.get("wrap") or {}).get("stage_failed"))
+    if wrapped and p is not None and p.get("fatal"):
+        # LAD-cfd-tmp60: a wrapped round with broken cells is never delivered; the last rung is tried instead
+        record["wrap_broken_round"] = {"route": p.get("route"), "fatal": p.get("fatal")}
+        p, built = None, None
+    if built is None and wall_made and (wrapped or rc_s == 0):
+        # LAD-cfd-tmp60, THE LAST RUNG: no route gave sound cells - the bare wall filled with plain tetrahedra, mended
+        # where the fill stops, delivered and told
+        first_why = _first_why(record)
+        shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
+        t_rung = LR.run(ws, spec, record, route_fn=_route, bashrc=bashrc, deadline=deadline, threads=threads,
+                        log_lines=log_lines, why=first_why)
+        if t_rung is not None:
+            built = {"route": t_rung["route"], "why": "plain tetrahedra from the wall, with no wall layers"}
+            record["pick"] = {"route": built["route"], "why": built["why"], "rule": LR.RULE,
+                              "rung_words": LR.words(first_why, (record.get("last_rung") or {}).get("mended"))}
+            if wrapped:
+                record.setdefault("wrap", {}).pop("refused", None)
+    if built is not None and spec.get(HX.SPEC_KEY) and not wrapped and t_rung is None:
         # (not on a wrapped wall, LAD-cfd-30: the same route with plain tetrahedra on a fine wrap wall grew to 63 M cells
         # on the lab rocket and was stopped for memory after 13 minutes; the cube join's own guards already fall back to
         # tetrahedra inside the route, hexcore_block.filled)
@@ -915,24 +991,37 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
         HB.settle(_route, ws, built["route"], {"A": a, "A2": a2, "B": b, "P": p, "P1": p}.get(built["route"]), spec,
                   record=record,
                   bashrc=bashrc, deadline=deadline, threads=threads, min_left=B_MIN_SECONDS)
-    if not sound(a, p, a2, b) and time.monotonic() >= share_by:
-        record["clock"]["stepped_aside"] = True
-        log_lines.append(f"[bodyfit] no sound mesh within {ROUTES_SHARE:.0%} of the job's "
-                         f"{budget / 60:.0f} minutes: hex core steps aside so the next mesher has the rest")
+    if built is not None and (record.get("floor_mend") or {}).get("words") and isinstance(record.get("pick"), dict):
+        record["pick"]["floor_mend_words"] = record["floor_mend"]["words"]
+    entries = {"A": a, "A2": a2, "B": b, "P": p, "P1": p, "T": t_rung, "T1": t_rung}
     shutil.rmtree(ws / KEEP_DIR, ignore_errors=True)
     shutil.rmtree(ws / HX.CORE_DIR, ignore_errors=True)
     (ws / HX.JOIN_FILE).unlink(missing_ok=True)
     if record.get("hexcore"):
         # LAD-cfd-24: which filler delivered the mesh and why, with its cells by type (the run's row)
-        record["filler"] = HB.filler_record(record, {"A": a, "A2": a2, "B": b, "P": p, "P1": p}.get(built["route"])
-                                            if built else None)
+        record["filler"] = HB.filler_record(record, entries.get(built["route"]) if built else None)
+        if t_rung is not None and built is not None:
+            # LAD-cfd-tmp60: the last rung's own sentence (no layers, plain tetrahedra, where the wall was mended)
+            record["filler"]["sentence"] = str(record["pick"].get("rung_words") or built["why"])
     q: dict = {}
     rc = 1
     if built is not None:
         rc = 0
-        chosen = {"A": a, "A2": a2, "B": b, "P": p, "P1": p}.get(built["route"])
+        chosen = entries.get(built["route"])
         quality = (chosen or {}).get("quality")
         q = dict(quality) if isinstance(quality, dict) else {}
+        # LAD-cfd-tmp63: rooms inside the body behind openings too narrow for the flow are not meshed - their cells
+        # taken out, the cut made wall, the cells checked again, said
+        rooms = _leave_out_rooms(ws, spec, bashrc=bashrc, deadline=deadline)
+        if rooms:
+            record["enclosed_air"] = rooms
+            if rooms.get("changed"):
+                q = dict(_check(ws, bashrc=bashrc))
+                record["pick"]["rooms_words"] = rooms["words"]
+                if isinstance(chosen, dict):
+                    entry: dict = chosen
+                    entry.update(quality=q, cells=q.get("cells"),
+                                 cell_types={k: q[k] for k in CELL_TYPES if q.get(k) is not None})
         if spec.get("box_patches"):
             # LAD-cfd-912: the box's inlet, outlet, sides and top in place of the one far-field patch
             from meshpipeline.engines.bodyfit.box_patches import split_far_patch
@@ -957,7 +1046,8 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
             if isinstance(record.get("filler"), dict):
                 # LAD-cfd-tmp23: the filler's line says the cubes' share of the volume first
                 record["filler"]["volume_pct"] = dict(vshare)
-                record["filler"]["sentence"] = HX.filler_words(record["filler"])
+                if t_rung is None:
+                    record["filler"]["sentence"] = HX.filler_words(record["filler"])
         # its prisms are the wall layers and its cubes the fill: the result's line and engine name say so (CC.line)
         q["cell_census_layered"] = True
         timing["layer_census_s"] = round(time.monotonic() - t, 1)
