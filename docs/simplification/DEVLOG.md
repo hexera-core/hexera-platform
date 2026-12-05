@@ -3090,3 +3090,36 @@ Kept, with reasons:
 The ninetieth's first suite had one failure, the known gmsh load flake (`test_the_same_plan_gives_the_same_mesh`, the
 forty-fourth): it passed three times alone and its file (56) once; the suite run again was green (11,450) before the
 commit.
+
+Live, 14d5b1a98 (passes 87-89: the unmeasured refusal, the clock's words, a closed pool): own load simplified - 24
+fillets, "less than 0.001%", the check 100 s, the staging proof 2.2 s, the mesh built from the simplified part (no
+gaps); marks: stale 409, ok 200, back with their map, gone 409; unticked: succeeded, no section; ticked: 24 fillets,
+0.003%, the check 27.1 s.
+
+## 2026-12-06 - a ninety-first review: one word fixed, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) a simplified run resumed from its checkpoint was told it "restarted on another machine": a pending resume fetches the upload again on whichever worker relaunches it, the same one included | the words make no claim about the machine: "The features were removed, but the run then restarted and meshed your part as uploaded, so this mesh still has them." (and its undelivered twin) |
+
+No rescreen: a card's words only.
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item (main does the same).
+- The screen margin 0.5 against the recorded 0.8: the owner's item.
+- The branch's size (the split, above).
+
+## 2026-12-06 - a ninety-second review: one open file fixed, four kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the driver's field archive (and the interpolator's) was opened with `np.load` and never closed: an NpzFile holds its file until collected, once per check in a long-lived worker | both are read inside `with np.load(...)`: the arrays are read out (an npz member is read whole, never mapped) and the file closed at once |
+
+No rescreen: the same arrays, read the same way.
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item.
+- "Simplified geometry (.step)" on a .stp upload: .stp is STEP, and the label names the format, as "Repaired geometry
+  (.step)" on main does for the same file kinds.
+- The deploy guard (cad_simplify with app needs fleet): the owner's item.
+- The branch's size (the split, above).

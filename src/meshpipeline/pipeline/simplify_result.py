@@ -223,12 +223,13 @@ REPAIRED_AFTER_WORDS = ("The simplified part then needed a repair before it woul
                         "back is that part, without the removed features.")
 
 
-#: a simplified run resumed on another worker, which meshed the upload
-RESUMED_WORDS = ("The features were removed, but the run then restarted on another machine and meshed your part as "
-                 "uploaded, so this mesh still has them.")
+#: a simplified run resumed from its checkpoint, which fetches the upload again (on the same worker or another one) and
+#: meshed that: no claim about which machine it ran on
+RESUMED_WORDS = ("The features were removed, but the run then restarted and meshed your part as uploaded, so this "
+                 "mesh still has them.")
 #: ...and then ended without a signed-off mesh
-RESUMED_UNDELIVERED_WORDS = ("The features were removed, but the run then restarted on another machine, which worked "
-                             "on your part as uploaded, and it ended without a signed-off mesh.")
+RESUMED_UNDELIVERED_WORDS = ("The features were removed, but the run then restarted, worked on your part as uploaded, "
+                             "and ended without a signed-off mesh.")
 
 
 def _meshed_other(state: Mapping) -> bool:

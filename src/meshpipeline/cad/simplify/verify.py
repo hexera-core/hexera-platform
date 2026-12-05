@@ -938,8 +938,8 @@ def plane_of(b: Sequence[float], region: Sequence[float], tol: float, lc: AnyLoa
 
 def _interpolator(npz: str):
     from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
-    g = np.load(npz)
-    pts, u = g["xyz"], g["u"]
+    with np.load(npz) as g:
+        pts, u = g["xyz"], g["u"]
     lin, near = LinearNDInterpolator(pts, u), NearestNDInterpolator(pts, u)
 
     def at(q):
@@ -1625,8 +1625,9 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                                          "w_original": w_o, "w_package": w_o * (1.0 - group_change),
                                          "reused_driver": False, "ho": bound["ho"], "alg3d": bound["alg3d"],
                                          "brep": f"bound_{key}"}
-        field_npz = np.load(drv["field"])
-        gxyz, gu = field_npz["xyz"], field_npz["u"]
+        # read and closed at once: an NpzFile holds its file open until collected, in a worker that runs many checks
+        with np.load(drv["field"]) as field_npz:
+            gxyz, gu = field_npz["xyz"], field_npz["u"]
 
         h_loc = h / REFINE
         driver_s = float(drv.get("mesh_s") or 0.0) + float(drv.get("solve_s") or 0.0)
