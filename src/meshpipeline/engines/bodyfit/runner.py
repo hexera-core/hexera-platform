@@ -788,8 +788,9 @@ def _out_of_memory(ws: Path, stop: HB.OutOfMemoryStop, plan_text: str | None) ->
     for d in (ws / "constant" / "polyMesh", ws / KEEP_DIR, ws / HX.CORE_DIR, ws / "_bodyfit_ceiling"):
         shutil.rmtree(d, ignore_errors=True)
     (ws / HX.JOIN_FILE).unlink(missing_ok=True)
-    words = (f"This machine ran out of memory during {stop.step} ({stop.used_gib:.1f} GB in use), so nothing was "
-             "made coarser: the same plan runs again on a bigger machine.")
+    from meshpipeline.engines.bodyfit.deliverable import plain
+    words = (f"This machine ran out of memory while building {plain(stop.step)} ({stop.used_gib:.1f} GB in use), so "
+             "nothing was made coarser: the same plan runs again on a bigger machine.")
     try:
         record = json.loads((ws / REPORT_FILE).read_text())
     except (OSError, ValueError):

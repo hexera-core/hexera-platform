@@ -48,47 +48,152 @@ def is_delivered(workspace) -> bool:
 
 
 def delivery_problem(workspace) -> str:
+    """LAD-cfd-tmp74: with no complete mesh, the plain reason first, in one sentence, then what was tried next - never
+    the mesh folder's name, a tool's name or raw error text (why_no_mesh)."""
     problems = polymesh_problems(workspace)
     if not problems:
         return ""
-    return ("[BODYFIT] constant/polyMesh is incomplete - " + ", ".join(problems)
-            + ". The mesh build did not finish (a killed, timed-out or cancelled run leaves a "
-              "partial polyMesh); re-run the mesh. Why: " + why_no_mesh(workspace))
+    return "No mesh was made: " + why_no_mesh(workspace)
 
 
 RULE_NO_MESH_WHY = "LAD-cfd-tmp70"
+#: LAD-cfd-tmp74, A NO-MESH REASON IN THE USER'S WORDS (the sweep: 105 runs / 37 cases ended on "constant/polyMesh is
+#: incomplete"; with tmp70's why 40 still named the tetrahedra program, 40 carried raw "Exception:" text, 7 a negative
+#: number of seconds, and 28 gave the wrong reason): the reason leads, every tool name and raw error is put in plain
+#: words, and the step-aside, the triangle file on the ground and the fill test give their own reasons.
+RULE_PLAIN = "LAD-cfd-tmp74"
+
+#: the ways a hex core run tries, as the user is told them (internal flow's "i" ways the same)
+WAY_WORDS = {"A": "layers grown with the fill", "A2": "layers grown with the fill, thinned where it broke",
+             "P": "our own wall layers", "P1": "our own wall layers with the second filler",
+             "B": "layers added after the fill", "T": "plain tetrahedra with no layers",
+             "T1": "plain tetrahedra with no layers, second filler"}
+
+#: raw phrases -> plain words, in order (the first that matches a whole why wins where it says `whole`)
+_PLAIN_WHOLE = (
+    (re.compile(r"segment and a facet intersect|two facets intersect|facets intersect", re.I),
+     "the surface the fill starts from crosses itself"),
+    (re.compile(r"overlapping facets|duplicated facets", re.I), "the surface the fill starts from overlaps itself"),
+    (re.compile(r"HXT 3D mesh failed|3D mesh failed", re.I), "the tetrahedra fill failed on this wall"),
+    (re.compile(r"\bexit -\d+|signal \d+|Segmentation fault|Killed\b", re.I), "the step crashed"),
+)
+_PLAIN_PARTS = (
+    (re.compile(r"not started: about [\d.,]+ s expected, -?[\d.,]+ s left", re.I),
+     "not started: the run's time was used up"),
+    (re.compile(r"\(?\s*-[\d.,]+\s*s(?:econds)?\b( left)?\)?", re.I), ""),
+    (re.compile(r"(?<![\w.])-\d[\d.,]*\s*"), ""),
+    (re.compile(r"gmsh'?s HXT filler", re.I), "the fast tetrahedra filler"),
+    (re.compile(r"gmsh'?s Delaunay filler", re.I), "the second tetrahedra filler"),
+    (re.compile(r"gmsh'?s (own )?layers", re.I), "layers grown with the fill"),
+    (re.compile(r"\b(gmsh|HXT|TetGen|Netgen|CGAL|mmgs?|MMG|VTK|OpenCascade|OCC)\b('s)?", re.I), "the mesher"),
+    (re.compile(r"\b(snappyHexMesh|snappy|cfMesh|cartesianMesh|OpenFOAM|checkMesh|blockMesh|subsetMesh|foamToVTK|"
+                r"gmshToFoam|stitchMesh)\b('s)?", re.I), "the mesh tool"),
+    (re.compile(r"\bBOPAlgo_\w+|\bStd\w*_\w+|\b[A-Z]\w*(Exception|Error|Failure)\b:?\s*"), ""),
+    (re.compile(r"\bException:?\s*|\bTraceback\b", re.I), ""),
+    (re.compile(r"\bexit -?\d+\b|\(exit code only\)|exit code only", re.I), "it stopped"),
+    (re.compile(r"constant/polyMesh|polyMesh", re.I), "mesh"),
+    (re.compile(r"\broute (i?)([A-Z]\d?)\b"), lambda m: WAY_WORDS.get(m.group(2), "another way")),
+)
+
+
+def plain(why) -> str:
+    """LAD-cfd-tmp74: one step's raw why in the user's words (no tool name, no raw error, no negative number)."""
+    text = " ".join(str(why or "").split())
+    for pat, words in _PLAIN_WHOLE:
+        if pat.search(text):
+            return words
+    for pat, words in _PLAIN_PARTS:
+        text = pat.sub(words, text)
+    text = re.sub(r"\s+([,;:.)])", r"\1", re.sub(r"\(\s*\)", "", text))
+    text = re.sub(r"\s{2,}", " ", text).strip(" :;,-")
+    text = re.sub(r"(the mesher )+", "the mesher ", text)
+    return text or "it stopped without saying why"
+
+
+def _way(route) -> str:
+    r = str(route or "")
+    return WAY_WORDS.get(r[1:] if r[:1] == "i" and r[1:] in WAY_WORDS else r, "another way")
 
 
 def no_mesh_why(record: dict) -> str:
-    """LAD-cfd-tmp70: why no mesh was written, from every route's own record (and the wall's and the last rung's):
-    never empty."""
-    bits = []
+    """LAD-cfd-tmp70 + tmp74: why no mesh was written, in plain words: the reason first (the run's own memory stop, the
+    wall, the wrap, the triangle file on the ground, the fill test, else the first way's why), then what was tried
+    next. Never empty, never a wrong reason when nothing was tried."""
+    if record.get("out_of_memory") and record.get("no_mesh_why"):
+        return str(record["no_mesh_why"])
+    lead = ""
     surf = record.get("surface") or {}
-    if isinstance(surf, dict) and surf.get("why") and not surf.get("ok", True):
-        bits.append(f"wall: {surf['why']}")
+    if isinstance(surf, dict) and surf.get("why") and surf.get("ok") is False:
+        lead = f"the wall could not be made ({plain(surf['why'])})"
+    wrap = record.get("wrap") or {}
+    if not lead and isinstance(wrap, dict) and wrap.get("refused"):
+        lead = f"the wall could not be wrapped ({plain(wrap['refused'])})"
+    if not lead and record.get("wrap_not_run"):
+        lead = f"the file's own surface could not be used and it was not wrapped ({plain(record['wrap_not_run'])})"
+    nc = record.get("not_closed") or {}
+    if not lead and isinstance(nc, dict) and (nc.get("loose_faces") or nc.get("open_edges")):
+        lead = (f"the part's surface is not closed ({int(nc.get('loose_faces') or 0)} loose faces, "
+                f"{int(nc.get('open_edges') or 0)} open edges)")
+    probe = record.get("fill_probe") or {}
+    tried = []
     for r in record.get("routes") or []:
         if isinstance(r, dict) and r.get("route"):
-            why = r.get("why") or ("its mesh failed the checks" if r.get("fatal") else
-                                   "it ended without a mesh and said nothing (exit code only)")
-            bits.append(f"route {r['route']}: {why}")
+            why = r.get("why") or ("its mesh had broken cells" if r.get("fatal") else "it stopped without saying why")
+            tried.append(f"{_way(r['route'])} ({plain(why)})")
     rung = record.get("last_rung") or {}
-    if isinstance(rung, dict) and rung.get("tries") and not rung.get("delivered"):
-        bits.append("last rung: no sound plain-tetrahedra fill either")
-    return "; ".join(str(b) for b in bits)[:1500] or "no step was started (no route record at all)"
+    if isinstance(rung, dict) and rung.get("tries") and not rung.get("delivered") and not any(
+            str((r or {}).get("route", "")).lstrip("i").startswith("T") for r in record.get("routes") or []):
+        tried.append("plain tetrahedra with no layers (no sound fill either)")
+    if isinstance(probe, dict) and probe.get("ok") is not True and probe.get("why"):
+        tried.insert(0, f"a quick fill test of the bare wall ({plain(probe['why'])})")
+    if not lead and tried:
+        lead, tried = f"every way was tried and none gave sound cells; first, {tried[0]}", tried[1:]
+    if not lead:
+        lead = "the run stopped before any way of meshing was started"
+    out = lead[0].upper() + lead[1:] + "."
+    if tried:
+        out += " Then tried: " + "; ".join(tried) + "."
+    return out[:1500]
+
+
+def _outcome_words(ws: Path) -> str:
+    """The words a step aside or a stop before the routes wrote into bodyfit_outcome.json (internal step aside, a file
+    that is not closed, a wrap refused) - LAD-cfd-tmp74: those runs have no report, or a report with no route."""
+    import json
+    try:
+        o = json.loads((ws / "bodyfit_outcome.json").read_text(errors="replace"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(o, dict):
+        return ""
+    prob = o.get("problem") if isinstance(o.get("problem"), dict) else {}
+    words = str(prob.get("words") or o.get("words") or "").strip()
+    if o.get("stepped_aside") and words:
+        return f"hex core stepped aside for this part: {plain(words)}"
+    return plain(words) if words and (o.get("not_closed") or o.get("wrap_refused") or o.get("ground_unusable")) else ""
 
 
 def why_no_mesh(workspace) -> str:
-    """LAD-cfd-tmp70: the builder's own why from its report, or - with no report - that it ended before writing one."""
+    """LAD-cfd-tmp70 + tmp74: the builder's own reason (its report, or the step aside's or the early stop's words), in
+    plain words; with neither, that it was stopped before it could say."""
     import json
-    rep = Path(workspace) / "bodyfit_report.json"
-    if not rep.is_file():
-        return ("the mesh builder ended before it wrote its report (stopped from outside or crashed), "
-                "so no step could say why")
-    try:
-        record = json.loads(rep.read_text(errors="replace"))
-    except ValueError:
-        return "the mesh builder's report could not be read"
-    return str(record.get("no_mesh_why") or no_mesh_why(record))
+    ws = Path(workspace)
+    early = _outcome_words(ws)
+    rep = ws / "bodyfit_report.json"
+    record: dict = {}
+    if rep.is_file():
+        try:
+            got = json.loads(rep.read_text(errors="replace"))
+            record = got if isinstance(got, dict) else {}
+        except ValueError:
+            record = {}
+    if early and not record.get("routes"):
+        return early[0].upper() + early[1:] + ("" if early.endswith(".") else ".")
+    if record:
+        return no_mesh_why(record)
+    if early:
+        return early[0].upper() + early[1:] + ("" if early.endswith(".") else ".")
+    return "The mesh builder was stopped before it could say why (ended from outside, or it crashed)."
 
 
 def boundary_patch_names(workspace) -> list[str]:

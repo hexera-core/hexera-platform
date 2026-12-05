@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -423,19 +424,74 @@ def test_each_watched_step_notes_its_longest_quiet(tmp_path):
 
 
 def test_no_run_ends_without_a_reason():
-    # LAD-cfd-tmp70: each route's own why, a silent exit named as one, never empty
+    # LAD-cfd-tmp70 + tmp74: each way's own why, in plain words, the reason first; never empty
     from meshpipeline.engines.bodyfit import runner as RN
     rec = {"routes": [{"route": "A", "why": "stopped: no progress"}, {"route": "P"}, {"route": "B", "fatal": ["x"]}]}
     said = RN.no_mesh_why(rec)
-    assert "route A: stopped: no progress" in said and "said nothing" in said and "failed the checks" in said
-    assert RN.no_mesh_why({}) == "no step was started (no route record at all)"
+    assert said.startswith("Every way was tried") and "stopped: no progress" in said
+    assert "stopped without saying why" in said and "broken cells" in said
+    assert RN.no_mesh_why({}) == "The run stopped before any way of meshing was started."
 
 
 def test_the_incomplete_mesh_message_carries_the_builders_why(tmp_path):
     from meshpipeline.engines.bodyfit import deliverable as DL
-    assert "ended before it wrote its report" in DL.delivery_problem(tmp_path)
+    assert DL.delivery_problem(tmp_path).startswith("No mesh was made: The mesh builder was stopped before")
     (tmp_path / "bodyfit_report.json").write_text(json.dumps({"routes": [{"route": "P", "why": "stalled"}]}))
-    assert DL.delivery_problem(tmp_path).endswith("Why: route P: stalled")
+    assert DL.delivery_problem(tmp_path) == ("No mesh was made: Every way was tried and none gave sound cells; first, "
+                                             "our own wall layers (stalled).")
+
+
+#: what a user sentence must never carry (LAD-cfd-tmp74)
+_RAW = re.compile(r"\b(gmsh|HXT|TetGen|Netgen|CGAL|snappy\w*|OpenFOAM|cfMesh|checkMesh|blockMesh|subsetMesh|"
+                  r"foamToVTK|gmshToFoam|BOPAlgo\w*|VTK|mmgs?)\b|Exception|Error:|Traceback|polyMesh|(?<![\w.])-\d",
+                  re.I)
+_SAMPLES = [
+    {"routes": [{"route": "A", "why": "gmsh stopped: Exception: HXT 3D mesh failed"},
+                {"route": "P", "why": "stopped at its time limit (242 s)"},
+                {"route": "P1", "why": "gmsh stopped: Exception: "},
+                {"route": "B", "why": "not started: about 300 s expected, -45 s left"}]},
+    {"routes": [{"route": "A", "why": "not run on a body on the ground (gmsh's layers cannot end on the floor)"},
+                {"route": "P", "why": "skipped: gmsh's HXT filler could not fill the bare wall (fill probe)"},
+                {"route": "T", "why": "gmsh stopped: RuntimeError: PLC Error: A segment and a facet intersect at (1,2,3)"},
+                {"route": "T1", "why": "exit -11"}, {"route": "iP", "why": "BOPAlgo_AlertBuilderFailed"},
+                {"route": "B", "why": "snappyHexMesh stopped (exit 1); constant/polyMesh is incomplete"}]},
+    {"surface": {"ok": False, "why": "gmsh stopped: Exception: Invalid boundary mesh (overlapping facets)"}},
+    {"surface": {"why": "a triangle file"}, "wrap_not_run": "a body standing on the ground is not wrapped yet",
+     "not_closed": {"loose_faces": 0, "open_edges": 0}},
+    {"fill_probe": {"ok": None, "why": "stopped at its time limit (300 s)"}},
+    {"wrap": {"refused": "the wrap stage stopped: ValueError: negative -3 sizes"}},
+    {},
+]
+
+
+def test_every_no_mesh_sentence_is_in_the_users_words(tmp_path):
+    # LAD-cfd-tmp74: every builder of a no-mesh sentence - no tool name, no raw error, no folder name, no negative
+    # number; the reason leads (never the mesh folder line)
+    from meshpipeline.engines.bodyfit import deliverable as DL
+    from meshpipeline.engines.bodyfit import runner as RN
+    said = [DL.no_mesh_why(r) for r in _SAMPLES]
+    for i, r in enumerate(_SAMPLES):
+        w = tmp_path / f"w{i}"
+        w.mkdir()
+        (w / "bodyfit_report.json").write_text(json.dumps(r))
+        said += [DL.why_no_mesh(w), DL.delivery_problem(w)]
+    said.append(DL.delivery_problem(tmp_path / "nothing"))
+    aside = tmp_path / "aside"
+    aside.mkdir()
+    (aside / "bodyfit_outcome.json").write_text(json.dumps({"stepped_aside": "two_spaces", "words": (
+        "Inlet does not reach outlet: the inside of your part is 2 separate spaces.")}))
+    said.append(DL.delivery_problem(aside))
+    assert "stepped aside for this part: Inlet does not reach outlet" in said[-1]
+    oom = tmp_path / "oom"
+    oom.mkdir()
+    out = RN._out_of_memory(oom, HB.OutOfMemoryStop("route P", 12.9, 14.0), None)
+    said.append(out["bodyfit"]["no_mesh_why"])
+    said.append(DL.delivery_problem(oom))
+    for x in said:
+        assert x and not _RAW.search(x), x
+        assert not x.startswith("[")
+    assert DL.no_mesh_why(_SAMPLES[3]).startswith("The file's own surface could not be used and it was not wrapped")
+    assert "quick fill test" in DL.no_mesh_why(_SAMPLES[4])
 
 
 # ------------------------------------------------- LAD-cfd-tmp72: out of memory ends the run, the plan kept ----
