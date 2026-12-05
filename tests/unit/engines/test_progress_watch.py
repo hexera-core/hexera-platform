@@ -41,6 +41,14 @@ def test_every_window_is_at_least_three_times_its_longest_healthy_quiet_and_the_
         assert pw.kind_of(name).window_s == pw.LONGEST_WINDOW_S == pw.STAGE_KINDS["cad_surface"].window_s
 
 
+def test_the_windows_come_from_one_table_and_a_fine_ticking_kind_may_go_down_to_300_s():
+    for name, (quiet, fine) in pw.LONGEST_HEALTHY_QUIET_S.items():
+        assert pw.STAGE_KINDS[name].window_s == pw._window(quiet, fine)
+    assert pw._window(40.0, fine=True) == pw.FINE_FLOOR_S == 300.0      # 3 x 40 s = 120 s: the fine floor
+    assert pw._window(40.0, fine=False) == pw.FLOOR_S                    # a coarse-ticking kind keeps 900 s
+    assert pw._window(150.0, fine=True) == 480.0                         # 3 x 150 s, to the whole minute
+
+
 # ------------------------------------------------------------------------------------- in-process loops (Watch)
 
 def test_healthy_slow_loop_is_never_stopped():

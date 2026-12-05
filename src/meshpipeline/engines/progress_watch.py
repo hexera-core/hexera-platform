@@ -96,25 +96,42 @@ class StageKind:
     evidence: str
 
 
-def _window(longest_quiet_s: float) -> float:
-    return max(FLOOR_S, math.ceil(WINDOW_MULTIPLE * longest_quiet_s / 60.0) * 60.0)
+#: A kind that TICKS FINELY (a token at least every few minutes inside each step, measured on healthy runs) may have a
+#: window as short as this instead of FLOOR_S: 3 x its longest healthy quiet, never under 5 minutes.
+FINE_FLOOR_S = 300.0
 
 
-#: Stage kinds (WATCH-2). Rates: slowest healthy cells a second of the same runs (gaps.py "cells_per_s").
-STAGE_KINDS: dict[str, StageKind] = {k.name: k for k in (
-    StageKind("cad_surface", _window(4040.0), "surface preparation from your CAD", None,
-              "child 'surface' 4,040 s; parent tessellation 819 s, inside-space wrap 949 s"),
-    StageKind("wrap", _window(1861.5), "wrapping of the part", None,
-              "child 'wrap' tail 1,862 s; single steps: smallest gap 1,802 s, wrap 1,726 s, gate 1,289 s"),
-    StageKind("plan", _window(1502.3), "cell planning", 1073.0,
-              "child 'iP' 1,502 s, 'P' 694 s, 'P1' 467 s; slowest pace 1,073 cells/s (iP)"),
-    StageKind("fill", _window(707.2), "cell fill", 16262.0,
-              "child 'iA' 707 s, 'A' 301 s; slowest pace 16,262 cells/s (iA)"),
-    StageKind("layers", _window(261.2), "wall layer growth", 2205.0,
-              "child 'iBprobe' 261 s, 'iB' 225 s, 'B' 202 s; slowest pace 2,205 cells/s (iBprobe)"),
-    StageKind("check", _window(211.3), "mesh check", None,
-              "parent gates: layer stack 211 s, CAD check 185 s"),
-)}
+def _window(longest_quiet_s: float, fine: bool = False) -> float:
+    floor = FINE_FLOOR_S if fine else FLOOR_S
+    return max(floor, math.ceil(WINDOW_MULTIPLE * longest_quiet_s / 60.0) * 60.0)
+
+
+#: THE ONE TABLE TO LOWER (WATCH-2): per stage kind, the longest quiet a healthy run showed (seconds) and whether the
+#: kind ticks finely. Each window is _window() of its row. When a line makes a stage tick finer, it measures its new
+#: longest healthy quiet (tools/gaps.py over healthy logs), writes it here and sets fine=True: its window becomes
+#: 3 x that, with the 300 s floor. Today's rows: the 4 Dec hex core sweep, where steps print only when they end.
+LONGEST_HEALTHY_QUIET_S: dict[str, tuple[float, bool]] = {
+    "cad_surface": (4040.0, False),   # child 'surface' 4,040 s; parent tessellation 819 s, inside-space wrap 949 s
+    "wrap": (1861.5, False),          # child 'wrap' tail 1,862 s; steps: smallest gap 1,802, wrap 1,726, gate 1,289
+    "plan": (1502.3, False),          # child 'iP' 1,502 s, 'P' 694 s, 'P1' 467 s
+    "fill": (707.2, False),           # child 'iA' 707 s, 'A' 301 s
+    "layers": (261.2, False),         # child 'iBprobe' 261 s, 'iB' 225 s, 'B' 202 s
+    "check": (211.3, False),          # parent gates: layer stack 211 s, CAD check 185 s
+}
+#: plain words and slowest healthy pace (cells a second, gaps.py "cells_per_s") per measured kind
+_MEASURED_WORDS: dict[str, tuple[str, float | None]] = {
+    "cad_surface": ("surface preparation from your CAD", None),
+    "wrap": ("wrapping of the part", None),
+    "plan": ("cell planning", 1073.0),
+    "fill": ("cell fill", 16262.0),
+    "layers": ("wall layer growth", 2205.0),
+    "check": ("mesh check", None),
+}
+#: Stage kinds (WATCH-2), built from the table above.
+STAGE_KINDS: dict[str, StageKind] = {
+    name: StageKind(name, _window(quiet, fine), _MEASURED_WORDS[name][0], _MEASURED_WORDS[name][1],
+                    f"longest healthy quiet {quiet:,.0f} s{' (fine ticks)' if fine else ''}")
+    for name, (quiet, fine) in LONGEST_HEALTHY_QUIET_S.items()}
 #: The longest measured window: the one a kind with no evidence yet gets (never a guessed shorter one).
 LONGEST_WINDOW_S = max(k.window_s for k in STAGE_KINDS.values())
 for _name, _plain in (("mesher", "meshing step"), ("surface_mesh", "surface meshing"),
