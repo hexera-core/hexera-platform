@@ -369,21 +369,36 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     from meshpipeline.cad.alpha_wrap.words import delivered_words
     assert "made coarser" in delivered_words({"wrap": w.record, "sealed_gap_mm": 4.0, "reason": "not_closed"})
 
-    # with the clock spent after a slow wrap, no other wrap is started
+    # WALL-tmp13: with the clock spent after a slow wrap, ONE coarser wrap is still made (its minimum time, the clock
+    # only the safety stop); refused only when that one too gives nothing
     clock[0] = 0.0
     calls.clear()
 
     def spend(soup, out, alpha, offset, *, timeout, exe=None):
-        calls.append(alpha)
+        calls.append((alpha, timeout))
         clock[0] += 1e6
         return {"ok": False, "why": f"the wrap did not finish within {WR.time_words(timeout)}", "by_clock": True}
     monkeypatch.setattr(WR, "run_alphawrap", spend)
     with pytest.raises(WR.WrapRefused) as exc:
         WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
-    assert len(calls) == 1 and exc.value.record["by_clock"] and "6 minutes" in exc.value.words
+    assert len(calls) == 2 and calls[1] == (pytest.approx(2.0), WR.WRAP_MIN_SECONDS)
+    assert exc.value.record["by_clock"] and "10 minutes" in exc.value.words
+    # ...and when that coarser wrap gives a skin, it is the wall, said as made coarser for the time
+    calls.clear()
+    clock[0] = 0.0
+
+    def spend_then_ok(soup, out, alpha, offset, *, timeout, exe=None):
+        calls.append((alpha, timeout))
+        if len(calls) == 1:
+            clock[0] += 1e6
+            return {"ok": False, "why": "slow", "by_clock": True}
+        return {"ok": True, "faces": 100, "seconds": 10.0}
+    monkeypatch.setattr(WR, "run_alphawrap", spend_then_ok)
+    w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
+    assert w.alpha == pytest.approx(2.0) and w.record["coarser_for_time"]
 
 
-def test_the_finer_gap_wrap_is_not_started_past_its_plan_or_on_a_spent_share(tmp_path, monkeypatch):
+def test_the_finer_gap_wrap_is_planned_from_counts_not_the_clock(tmp_path, monkeypatch):
     from meshpipeline.cad.alpha_wrap import wrap as WR
 
     def never(*a, **k):
@@ -393,19 +408,19 @@ def test_the_finer_gap_wrap_is_not_started_past_its_plan_or_on_a_spent_share(tmp
     monkeypatch.setattr(WR, "flood_closed", lambda V_, F_, alphas, **k: {
         "sizes": [{"alpha_mm": a, "judged": True, "enclosed_mm3": 1e6} for a in alphas]})
     V, F = _box(n=40, size=100.0)
-    # the held 2 mm wrap took 10 s: the finer one (sqrt 2 finer, bounded by its faces, LAD-cfd-tmp20) is predicted
-    # at 20 s
-    held = WR.Wrapped(V, F, 2.0, 0.2, {"steps": [{"alpha_mm": 2.0, "seconds": 10.0}]})
-    out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, held, seconds=15.0, soup=(V, F))
-    assert out is held and out.record["gap"]["stopped"] == "time"
-    assert out.record["gap"]["predicted_s"] == pytest.approx(20.0, rel=1e-3)
-    assert "too large to mesh in a sensible time" in WR.gap_words(out.record["gap"])
-    # within its plan but with the wrap's share spent: not started either
-    out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, held, seconds=100.0, timeout=10.0, soup=(V, F))
-    assert out.record["gap"]["stopped"] == "time"
-    # within both: made (here the program fails - the held wrap stands, said)
+    priced = 2.0 * WR.wrap_seconds(len(F))
+    # WALL-tmp13: the held wrap's MEASURED seconds are not read - a slow machine (1000 s) and a fast one (1 s) plan the
+    # same finer wrap, priced from the skin's faces (sqrt 2 finer: twice the price)
+    for measured in (1.0, 1000.0):
+        held = WR.Wrapped(V, F, 2.0, 0.2, {"steps": [{"alpha_mm": 2.0, "seconds": measured}]})
+        out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, held, seconds=0.9 * priced, soup=(V, F))
+        assert out is held and out.record["gap"]["stopped"] == "time"
+        assert out.record["gap"]["predicted_s"] == pytest.approx(priced, abs=0.06)
+        assert "too large to mesh in a sensible time" in WR.gap_words(out.record["gap"])
+    # within its plan with the wrap's share spent on the clock: still made (the clock is only its safety stop; here the
+    # program fails - the held wrap stands, said)
     monkeypatch.setattr(WR, "run_alphawrap", lambda *a, **k: {"ok": False, "why": "x"})
-    out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, held, seconds=100.0, timeout=600.0, soup=(V, F))
+    out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, held, seconds=100.0, timeout=10.0, soup=(V, F))
     assert out.record["gap"]["stopped"] == "failed"
 
 

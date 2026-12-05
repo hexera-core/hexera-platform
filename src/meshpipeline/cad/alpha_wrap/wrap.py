@@ -296,13 +296,24 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
         left = deadline - time.monotonic()
         coarser_left = alpha * ALPHA_STEP <= amax * 1.0001
         if left < WRAP_MIN_SECONDS:
-            raise WrapRefused(f"the wrap could not be made (the wrap did not finish within {time_words(timeout)})",
-                              {"rule": RULE, "steps": steps, "by_clock": True})
+            if not steps or any(s.get("last_size_for_time") for s in steps):
+                raise WrapRefused(f"the wrap could not be made (the wrap did not finish within {time_words(timeout)})",
+                                  {"rule": RULE, "steps": steps, "by_clock": True})
+            # WALL-tmp13: the clock is only the safety stop - when it trips, the wrap goes on at the size it reached
+            # (one size coarser when the last one was too slow, set below), given WRAP_MIN_SECONDS once, said as made
+            # coarser for the time; it is refused only when that wrap too gives nothing
+            coarser_left = False
+            left = WRAP_MIN_SECONDS
+            last_for_time = True
+        else:
+            last_for_time = False
         given = max(WRAP_MIN_SECONDS, SLOW_TRY_SHARE * left) if coarser_left else left
         r = run_alphawrap(soup_stl, out_stl, alpha, offset, timeout=given, exe=exe)
         step = {"alpha_mm": alpha, "offset_mm": offset, "seconds": r.get("seconds"), "faces": r.get("faces")}
+        if last_for_time:
+            step["last_size_for_time"] = True
         steps.append(step)
-        if not r["ok"] and r.get("by_clock") and coarser_left and deadline - time.monotonic() >= WRAP_MIN_SECONDS:
+        if not r["ok"] and r.get("by_clock") and alpha * ALPHA_STEP <= amax * 1.0001 and not last_for_time:
             # WALL-tmp3: too slow at this size - coarser (with its own offset: a wrap far coarser than its offset
             # runs many times longer), never past the largest size allowed; said with the delivered wall
             step["too_slow"] = True
@@ -310,7 +321,9 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
             offset = max(offset, alpha * OFFSET_SHARE)
             continue
         if not r["ok"]:
-            raise WrapRefused(f"the wrap could not be made ({r.get('why')})",
+            why = (f"the wrap did not finish within {time_words(timeout)}" if last_for_time and r.get("by_clock")
+                   else r.get("why"))
+            raise WrapRefused(f"the wrap could not be made ({why})",
                               {"rule": RULE, "steps": steps, "by_clock": bool(r.get("by_clock"))})
         V, F = read_wall(out_stl)
         V, F, kept = keep_main_outward(V, F)
@@ -460,7 +473,9 @@ def smallest_gap(soup_stl: Path, workdir: Path, held: Wrapped, *, floor_alpha: f
     faces0 = max(int(len(held.F)), 1)
     lowest = max(a0 / ALPHA_STEP ** GAP_FLOOR_STEPS, float(floor_alpha))
     steps = list(held.record.get("steps") or [])
-    t_first = float((steps[-1] if steps else {}).get("seconds") or 0.0)
+    # WALL-tmp13: the first wrap's time PRICED from its faces (wrap_seconds), never as measured - the same file plans
+    # the same finer wrap on an idle machine and a loaded one; the finer wrap's own limit is only the safety stop
+    t_first = wrap_seconds(faces0)
     leak_mm3 = LEAK_LAYER_ALPHAS * a0 * area0
     gap: dict = {"rule": GAP_RULE, "first_alpha_mm": round(a0, 6), "volume_mm3": round(vol0, 3),
                  "leak_volume_mm3": round(leak_mm3, 3), "tries": []}
@@ -514,9 +529,9 @@ def smallest_gap(soup_stl: Path, workdir: Path, held: Wrapped, *, floor_alpha: f
             gap["faces_predicted"] = int(faces0 * (a0 / alpha) ** 2)
     best = held
     predicted_s = t_first * (a0 / alpha) ** 2
-    if alpha < a0 * GAP_MIN_GAIN and ((seconds is not None and predicted_s > float(seconds))
-                                      or float(timeout) < WRAP_MIN_SECONDS):
-        # WALL-tmp3: the finer wrap is not started past the stage's plan for it or on a spent share - said as "time"
+    if alpha < a0 * GAP_MIN_GAIN and seconds is not None and predicted_s > float(seconds):
+        # WALL-tmp3: the finer wrap is not started past the stage's plan for it - said as "time" (WALL-tmp13: by the
+        # plan only; what is left on the clock is not read here)
         stop = "time"
         gap.update(faces_predicted=int(faces0 * (a0 / alpha) ** 2), predicted_s=round(predicted_s, 1))
         alpha = a0

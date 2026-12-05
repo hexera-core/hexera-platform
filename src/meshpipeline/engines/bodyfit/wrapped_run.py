@@ -365,19 +365,25 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     tris = int(w.get("wall_triangles") or 0)
     quarter = max(1, tris // 4)
     need = max(RETRY_MIN_MINUTES, wrap_stage_minutes(quarter) + predict_minutes(quarter, 0) if tris else 0.0)
+    # WALL-tmp13: decided by the PLAN - the job's stated minutes less the first attempt's planned minutes - never by
+    # the minutes measured on this machine (the same part retries on an idle VM and a loaded one alike); the run's
+    # deadline is only the safety stop, read once below
+    plan0 = float(budget_s or 0.0) or float(spec.get("time_budget_s") or 0.0) or (deadline - time.monotonic())
+    room = job_minutes(plan0) - attempt_minutes(plan0, info)[0]
     left = (deadline - time.monotonic()) / 60.0
     first = {"refused": w.get("refused"), "alpha_mm": alpha, "wall_triangles": tris,
              "stage_seconds": w.get("stage_seconds")}
-    if left < need:
-        record["wrap"]["retry_coarser"] = {"rule": RULE_RETRY, "tried": False, "minutes_left": round(left, 1),
-                                           "minutes_needed": round(need, 1)}
+    if room < need or left < TIME_SAFETY_MIN:
+        record["wrap"]["retry_coarser"] = {"rule": RULE_RETRY, "tried": False, "minutes_planned": round(room, 1),
+                                           "minutes_needed": round(need, 1),
+                                           "safety_stop": bool(room >= need and left < TIME_SAFETY_MIN)}
         return None
     log_lines.append(f"[bodyfit] wrapped wall not meshed ({first['refused']}); once more one wrap size coarser "
-                     f"(alpha {RETRY_ALPHA_FACTOR * alpha:.4g} mm), {left:.0f} minutes left")
+                     f"(alpha {RETRY_ALPHA_FACTOR * alpha:.4g} mm), {room:.0f} minutes planned for it")
     spec["wrap"] = {**info, "alpha_min_mm": RETRY_ALPHA_FACTOR * alpha}
     if layers0 is not None:
         spec["layers"] = layers0
-    got = once(max(60.0, deadline - time.monotonic()))
+    got = once(60.0 * room)
     record["wrap"]["retry_coarser"] = {"rule": RULE_RETRY, "tried": True, "first": first,
                                        "alpha_mm": RETRY_ALPHA_FACTOR * alpha, "delivered": got is not None}
     return got
@@ -456,7 +462,14 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
         # round 0 - as asked, or with fewer layers - said
         # (the run's own end, never past the setting's cap on the wrapped attempt when one binds)
         limit_end = deadline if cap_min is None else min(deadline, t0 + 60.0 * float(cap_min))
-        fit = layers_for_time(tris, int(spec.get("layers") or 0), (limit_end - time.monotonic()) / 60.0)
+        # WALL-tmp13: the minutes PLANNED - the job's stated minutes (or the cap) less the wrap stage's predicted
+        # minutes; the run's own end is the safety stop: when less is really left, fewer layers (one step coarser,
+        # recorded as "by_clock"), never a refusal while round 0 with one layer fits
+        planned = (float(cap_min) if cap_min is not None else job_minutes(budget)) - wrap_stage_minutes(tris)
+        real = (limit_end - time.monotonic()) / 60.0
+        fit = layers_for_time(tris, int(spec.get("layers") or 0), min(planned, real))
+        fit["planned_min"] = round(planned, 1)
+        fit["by_clock"] = bool(real < planned)
         record["wrap"]["clock"]["over_share"] = fit
         if fit["go"]:
             rounds_allowed = 0

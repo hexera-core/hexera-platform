@@ -110,27 +110,35 @@ def test_the_finer_wrap_is_bounded_by_its_predicted_time_and_faces(tmp_path, mon
     calls: list = []
     monkeypatch.setattr(WR, "run_alphawrap", _program(calls))
     solid = _soup([((0, 0, 0), (SIZE, SIZE, SIZE))])
-    # a first wrap of 200 s: a finer one in 300 s is at most sqrt(200/300) = 0.82 x finer - not worth a wrap
-    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, _held(seconds=200.0), floor_alpha=8.0, timeout=600,
-                          soup=solid)
+    # WALL-tmp13: the first wrap's time is PRICED from its skin's faces (wrap_seconds), never as measured - a skin
+    # priced at 200 s: a finer one in 300 s is at most sqrt(200/300) = 0.82 x finer - not worth a wrap, however
+    # quick the first wrap really was
+    price = WR.wrap_seconds
+
+    def priced(seconds: float) -> WR.Wrapped:
+        monkeypatch.setattr(WR, "wrap_seconds", lambda faces: seconds)
+        return _held(seconds=1.0)
+    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, priced(200.0), floor_alpha=8.0, timeout=600, soup=solid)
     assert calls == [] and out.alpha == 16.0 and out.record["gap"]["stopped"] == "time"
     assert "too large to mesh in a sensible time" in WR.gap_words(out.record["gap"])
-    # its skin at most GAP_FACES_GROWTH_MAX x the first's: 16 / sqrt(2), however quick the first wrap
-    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, _held(seconds=1.0), floor_alpha=8.0, timeout=600,
+    # its skin at most GAP_FACES_GROWTH_MAX x the first's: 16 / sqrt(2), however slow the first wrap was measured
+    monkeypatch.setattr(WR, "wrap_seconds", price)
+    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, _held(seconds=250.0), floor_alpha=8.0, timeout=600,
                           soup=solid)
     assert calls[-1][0] == pytest.approx(16.0 / np.sqrt(2.0)) and out.record["gap"]["stopped"] == "faces"
-    # a first wrap of 120 s: the finer wrap is no finer than 16 x sqrt(120 / 300), its limit twice its prediction
+    # a skin priced at 120 s: the finer wrap is no finer than 16 x sqrt(120 / 300), its limit twice its prediction
     monkeypatch.setattr(WR, "GAP_FACES_GROWTH_MAX", 100.0)
-    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, _held(seconds=120.0), floor_alpha=8.0, timeout=600,
-                          soup=solid)
+    held = priced(120.0)
+    out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, held, floor_alpha=8.0, timeout=600, soup=solid)
     a = 16.0 * np.sqrt(120.0 / WR.GAP_WRAP_MAX_S)
     assert calls[-1][0] == pytest.approx(a, abs=1e-5) and calls[-1][1] == pytest.approx(2 * WR.GAP_WRAP_MAX_S)
     assert out.alpha == pytest.approx(a, abs=1e-5) and out.record["gap"]["stopped"] == "time"
-    # a skin already near the face limit
+    # a skin already near the face limit: priced past the time a finer wrap may take
+    monkeypatch.setattr(WR, "wrap_seconds", price)
     big = _held(faces=WR.SKIN_FACES_MAX - 12)
     n = len(calls)
     out = WR.smallest_gap(tmp_path / "soup.stl", tmp_path, big, floor_alpha=8.0, timeout=600, soup=solid)
-    assert len(calls) == n and out.alpha == 16.0 and out.record["gap"]["stopped"] == "faces"
+    assert len(calls) == n and out.alpha == 16.0 and out.record["gap"]["stopped"] == "time"
 
 
 def test_the_wall_cell_floor_and_a_coarse_grid_bound_the_sizes(tmp_path, monkeypatch):
