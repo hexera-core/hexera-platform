@@ -628,3 +628,46 @@ def test_the_fold_finder_agrees_with_the_wall_stages_gate():
     assert got["flat_folds"] == len(WM.folded_pairs(V, T)[0]) == 1
     assert got["needles"] == int(WM._flat(V, T, WM.median_edge(V, T)).sum()) == 1
     assert WM.FOLD_DEG == folds.FOLD_DEG and WM.SLIVER_QUALITY == folds.NEEDLE_Q and WM.SLIVER_AREA_SHARE == folds.NEEDLE_AREA
+
+
+def test_two_wall_triangles_lying_flat_on_each_other_are_found():
+    # LAD-cfd-tmp79: "Two segments intersect at point" - a triangle lying in the ground plane across the floor's
+    V = np.array(
+        [
+            [0, 0, 0],
+            [2, 0, 0],
+            [0, 2, 0],
+            [2, 2, 0],  # two floor triangles (a square)
+            [1, -1, 0],
+            [1.2, 3, 0],
+            [3, 1, 0],  # one lying across them in the same plane
+            [0, 0, 1],
+            [2, 0, 1],
+        ],
+        float,
+    )  # a wall triangle standing on the floor
+    T = np.array([[0, 1, 2], [1, 3, 2], [4, 6, 5], [0, 1, 7], [1, 8, 7]])
+    got = set(BM.flat_overlaps(V, T).tolist())
+    assert got == {0, 1, 2}
+    assert not len(BM.wall_crossings(V, T))  # the segment-through-a-facet test cannot see it
+    # neighbours in one plane (a shared edge or corner, no overlap) are not counted
+    assert not len(BM.flat_overlaps(V, T[[0, 1, 3, 4]]))
+    # a corner of one inside the other
+    V2 = np.array([[0, 0, 0], [4, 0, 0], [0, 4, 0], [1, 1, 0], [5, 1, 0], [1, 5, 0]], float)
+    assert set(BM.flat_overlaps(V2, np.array([[0, 1, 2], [3, 4, 5]])).tolist()) == {0, 1}
+
+
+def test_a_stopped_fill_is_always_placed_or_says_it_found_nothing():
+    # LAD-cfd-tmp79: gmsh named no point ("A segment and a facet intersect at point") - the surface's crossings place it
+    V = np.array([[0, 0, 0], [2, 0, 0], [0, 2, 0], [1, -1, 0], [1.2, 3, 0], [3, 1, 0]], float)
+    T = np.array([[0, 1, 2], [3, 5, 4]])
+    rec: dict = {}
+    pts = BM.place_stop(rec, [], "none", V, T)
+    assert pts and rec["fill_points_mm"] and rec["fill_place"]["found_by"] == "crossings"
+    assert rec["stop_crossings"] == {"through": 0, "flat_on_each_other": 2}
+    rec = {}
+    assert BM.place_stop(rec, [], "none", V[:3], T[:1]) == [] and rec["fill_points_mm"] == []
+    assert "no fold, sliver or crossing was found" in rec["fill_place"]["words"]
+    rec = {}
+    BM.place_stop(rec, [[1.0, 2.0, 3.0]], "gmsh's words")
+    assert rec["fill_points_mm"] == [[1.0, 2.0, 3.0]] and rec["fill_place"]["found_by"] == "gmsh's words"

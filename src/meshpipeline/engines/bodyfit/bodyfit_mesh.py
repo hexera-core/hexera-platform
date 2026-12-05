@@ -182,20 +182,11 @@ WALL_SHARED_CORNER = True
 RULE_WALL_CROSS = "LAD-cfd-tmp8"
 
 
-def wall_crossings(X: np.ndarray, T: np.ndarray, rec: dict | None = None) -> np.ndarray:
-    """Indices of the wall triangles (points X, triangles T) that cross another triangle they share no corner with, or
-    one they share a single corner with whose far edge goes through the other (WALL_SHARED_CORNER) - the wall crosses
-    itself there and no tetrahedral fill can have it as its boundary (gmsh's HXT: "PLC Error: A
-    segment and a facet intersect"). prism_layers.crossing_triangles' test; the candidate pairs (bounding spheres that
-    meet) from k-d trees over size classes (radii within a factor 2) instead of one locator query per triangle
-    (lab, turbine blade 00021166: 147,676 triangles, 180 crossing; the query loop took 40 s)."""
+def _near_pairs(X: np.ndarray, T: np.ndarray, rec: dict | None = None) -> tuple[np.ndarray, np.ndarray] | None:
+    """The wall triangles' candidate pairs (a, b) for a crossing: bounding spheres and boxes that meet, at most one
+    corner shared (WALL_SHARED_CORNER); None when there are more than CROSS_PAIRS_MAX (said in rec)."""
     from scipy.spatial import cKDTree
 
-    from meshpipeline.engines.bodyfit.prism_layers import _seg_hits_tri
-    none = np.zeros(0, dtype=np.int64)
-    T = np.asarray(T, dtype=np.int64)
-    if len(T) < 2:
-        return none
     P3 = X[T]
     lo, hi = P3.min(axis=1), P3.max(axis=1)
     c = P3.mean(axis=1)
@@ -219,7 +210,7 @@ def wall_crossings(X: np.ndarray, T: np.ndarray, rec: dict | None = None) -> np.
             if total > CROSS_PAIRS_MAX:
                 if rec is not None:
                     rec["crossing_check"] = f"skipped: over {CROSS_PAIRS_MAX} candidate pairs"
-                return none
+                return None
             # bounding spheres that meet, boxes that meet, at most one corner shared
             k = np.einsum("ij,ij->i", c[a_] - c[b_], c[a_] - c[b_]) <= (r[a_] + r[b_]) ** 2
             a_, b_ = a_[k], b_[k]
@@ -229,7 +220,26 @@ def wall_crossings(X: np.ndarray, T: np.ndarray, rec: dict | None = None) -> np.
             k = (Ta[:, :, None] == Tb[:, None, :]).sum(axis=(1, 2)) <= (1 if WALL_SHARED_CORNER else 0)
             pa.append(a_[k])
             pb.append(b_[k])
-    a, b = np.concatenate(pa), np.concatenate(pb)
+    return np.concatenate(pa), np.concatenate(pb)
+
+
+def wall_crossings(X: np.ndarray, T: np.ndarray, rec: dict | None = None) -> np.ndarray:
+    """Indices of the wall triangles (points X, triangles T) that cross another triangle they share no corner with, or
+    one they share a single corner with whose far edge goes through the other (WALL_SHARED_CORNER) - the wall crosses
+    itself there and no tetrahedral fill can have it as its boundary (gmsh's HXT: "PLC Error: A
+    segment and a facet intersect"). prism_layers.crossing_triangles' test; the candidate pairs (bounding spheres that
+    meet) from k-d trees over size classes (radii within a factor 2) instead of one locator query per triangle
+    (lab, turbine blade 00021166: 147,676 triangles, 180 crossing; the query loop took 40 s)."""
+    from meshpipeline.engines.bodyfit.prism_layers import _seg_hits_tri
+
+    none = np.zeros(0, dtype=np.int64)
+    T = np.asarray(T, dtype=np.int64)
+    if len(T) < 2:
+        return none
+    got = _near_pairs(X, T, rec)
+    if got is None:
+        return none
+    a, b = got
     eq = T[a][:, :, None] == T[b][:, None, :]
     nshare = eq.sum(axis=(1, 2))
     out = []
@@ -258,6 +268,114 @@ def wall_crossings(X: np.ndarray, T: np.ndarray, rec: dict | None = None) -> np.
                 h |= _seg_hits_tri(X[T[x][:, e0]], X[T[x][:, e1]], T0[:, 0], T0[:, 1], T0[:, 2])
         hit[s:s + 2_000_000] = h
     return np.unique(np.concatenate([a[hit], b[hit], *out])).astype(np.int64)
+
+
+#: LAD-cfd-tmp79: two wall triangles lying in one plane (normals within FOLD_DEG of each other or of opposite, each one's
+#: corners within FLAT_TOL_SHARE x the median edge of the other's plane) that overlap there - an edge of one across an
+#: edge of the other, or a corner of one inside the other - cross each other with no segment through a facet: gmsh's
+#: "Two segments intersect at point" (b001_070 on its ground plane, at z = 0, in every route, the bare wall's too)
+RULE_FLAT_OVERLAP = "LAD-cfd-tmp79"
+FLAT_TOL_SHARE = 1e-3
+
+
+def flat_overlaps(X: np.ndarray, T: np.ndarray, rec: dict | None = None) -> np.ndarray:
+    """LAD-cfd-tmp79: indices of the triangles that overlap another triangle lying in the same plane (see
+    RULE_FLAT_OVERLAP); pairs sharing an edge are the fold finder's (wall_spot_mend), not counted here."""
+    from meshpipeline.engines.bodyfit import wall_spot_mend as WM
+
+    none = np.zeros(0, dtype=np.int64)
+    T = np.asarray(T, dtype=np.int64)
+    if len(T) < 2:
+        return none
+    got = _near_pairs(X, T, rec)
+    if got is None:
+        return none
+    a, b = got
+    if not len(a):
+        return none
+    P = X[T]
+    n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+    ln = np.linalg.norm(n, axis=1)
+    n = n / np.where(ln > 0, ln, 1.0)[:, None]
+    cos = np.abs(np.einsum("ij,ij->i", n[a], n[b]))
+    tol = FLAT_TOL_SHARE * WM.median_edge(X, T)
+    d = np.abs(np.einsum("ijk,ik->ij", P[b] - P[a][:, :1, :], n[a])).max(axis=1)
+    k = (cos >= np.cos(np.radians(WM.FOLD_DEG))) & (d <= tol) & (ln[a] > 0) & (ln[b] > 0)
+    a, b = a[k], b[k]
+    if not len(a):
+        return none
+    # both into a's plane: 2-D coordinates on two axes of it
+    u = P[a][:, 1] - P[a][:, 0]
+    u = u / np.linalg.norm(u, axis=1)[:, None]
+    v = np.cross(n[a], u)
+    o = P[a][:, 0]
+
+    def flat(Q):
+        return np.stack(
+            [np.einsum("ijk,ik->ij", Q - o[:, None, :], u), np.einsum("ijk,ik->ij", Q - o[:, None, :], v)], axis=2
+        )
+
+    A2, B2 = flat(P[a]), flat(P[b])
+    shared = T[a][:, :, None] == T[b][:, None, :]
+    eps = 1e-9 * np.maximum(np.abs(A2).max(axis=(1, 2)), 1.0) ** 2
+
+    def orient(p, q, r):
+        return (q[:, 0] - p[:, 0]) * (r[:, 1] - p[:, 1]) - (q[:, 1] - p[:, 1]) * (r[:, 0] - p[:, 0])
+
+    hit = np.zeros(len(a), bool)
+    for i in range(3):
+        p1, p2 = A2[:, i], A2[:, (i + 1) % 3]
+        for j in range(3):
+            q1, q2 = B2[:, j], B2[:, (j + 1) % 3]
+            o1, o2 = orient(p1, p2, q1), orient(p1, p2, q2)
+            o3, o4 = orient(q1, q2, p1), orient(q1, q2, p2)
+            hit |= (o1 * o2 < -eps) & (o3 * o4 < -eps)
+    for S, R, own in ((B2, A2, shared.any(axis=1)), (A2, B2, shared.any(axis=2))):
+        # a corner of one strictly inside the other (a corner both share is not inside)
+        for i in range(3):
+            q = S[:, i]
+            w = [orient(R[:, j], R[:, (j + 1) % 3], q) for j in range(3)]
+            sgn = np.sign(orient(R[:, 0], R[:, 1], R[:, 2]))[:, None]
+            inside = (np.stack(w, axis=1) * sgn > eps[:, None]).all(axis=1)
+            hit |= inside & ~own[:, i]
+    return np.unique(np.concatenate([a[hit], b[hit]])).astype(np.int64)
+
+
+#: LAD-cfd-tmp79: a fill's stop is always placed - gmsh's words, the nodes it recorded, the surface's flat folds and
+#: slivers, its crossings (through a facet, or flat on each other); when none of them finds a spot that is said too
+RULE_STOP_PLACE = "LAD-cfd-tmp79"
+
+
+def crossing_spots(X: np.ndarray, T: np.ndarray, rec: dict, most: int = 64) -> list[list[float]]:
+    """LAD-cfd-tmp79: the centres (mm) of the surface's crossing triangles - through a facet (wall_crossings) and flat
+    on each other (flat_overlaps) - recorded as how many of each."""
+    T = np.asarray(T, np.int64)
+    c1 = wall_crossings(X, T, rec)
+    c2 = flat_overlaps(X, T, rec)
+    rec["stop_crossings"] = {"through": int(len(c1)), "flat_on_each_other": int(len(c2))}
+    c = np.unique(np.concatenate([c2, c1]))[:most]
+    return X[T[c]].mean(axis=1).tolist() if len(c) else []
+
+
+def place_stop(rec: dict, pts: list, found_by: str, X: np.ndarray | None = None, T: np.ndarray | None = None) -> list:
+    """LAD-cfd-tmp79: rec["fill_points_mm"] and rec["fill_place"] for a stopped fill: `pts` when given, else the
+    crossings of the surface (X, T) it was given, else 'no spot found' said."""
+    if not pts and X is not None and T is not None and len(T):
+        try:
+            pts, found_by = crossing_spots(X, T, rec), "crossings"
+        except Exception as exc:  # noqa: BLE001 - a look that fails names nothing; the stop stands as it was
+            rec["stop_crossings_why"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+    rec["fill_points_mm"] = [[round(float(x), 6) for x in p] for p in (pts or [])[:64]]
+    rec["fill_place"] = (
+        {"rule": RULE_STOP_PLACE, "found_by": found_by, "points": len(pts)}
+        if pts
+        else {
+            "rule": RULE_STOP_PLACE,
+            "found_by": None,
+            "words": "the fill stopped and no fold, sliver or crossing was found on the surface it was given",
+        }
+    )
+    return pts or []
 
 
 def _crosses(gmsh, rec: dict, wall: list[int] | None) -> bool:
@@ -2018,8 +2136,16 @@ def _generate_named(gmsh, rec: dict) -> None:
             os.dup2(saved[1], 2)
             cap.seek(0)
             said = _plc_points(cap.read().decode(errors="replace"))
-            pts = said or _error_nodes(gmsh) or _flat_spots_gmsh(gmsh, rec)
-            rec["fill_points_mm"] = [[round(x, 6) for x in p] for p in pts[:64]]
+            nodes = [] if said else _error_nodes(gmsh)
+            flat = [] if said or nodes else _flat_spots_gmsh(gmsh, rec)
+            pts = said or nodes or flat
+            X = T = None
+            if not pts:
+                try:
+                    X, T = _wall_mesh(gmsh, None)
+                except Exception:  # noqa: BLE001 - nothing to look at; said as not found
+                    pass
+            place_stop(rec, pts, "gmsh's words" if said else RULE_ERROR_NODES if nodes else RULE_FLAT_SPOTS, X, T)
             raise
         finally:
             os.dup2(saved[0], 1)
@@ -2055,19 +2181,28 @@ def _generate_or_lower(gmsh, stack, rec: dict, tries: int) -> bool:
             said = _plc_points(cap.read().decode(errors="replace"))
             nodes = [] if said else _error_nodes(gmsh)
             pts = said or nodes or _flat_spots_filler(stack, rec)
+            by = "gmsh's words" if said else RULE_ERROR_NODES if nodes else RULE_FLAT_SPOTS
             if not pts:
-                # (LAD-cfd-tmp76: nothing named and nothing flat on the filler: the stop is still placed when it can be)
-                rec["fill_points_mm"] = [[round(x, 6) for x in p] for p in _flat_spots_gmsh(gmsh, rec)[:64]]
-            if tries >= HXT_RETRIES or not pts:
-                if pts:
-                    rec["fill_points_mm"] = [[round(x, 6) for x in p] for p in pts[:64]]
+                # (LAD-cfd-tmp76: nothing named and nothing flat on the filler: the stop is still placed when it can be;
+                # LAD-cfd-tmp79: the filler's own crossings, through a facet or flat on each other, last)
+                flat = _flat_spots_gmsh(gmsh, rec)
+                X = T = None
+                if not flat:
+                    try:
+                        X, T = stack.filler_surface()
+                    except Exception:  # noqa: BLE001 - nothing to look at; said as not found
+                        pass
+                place_stop(rec, flat, RULE_FLAT_SPOTS, X, T)
+                raise
+            if tries >= HXT_RETRIES:
+                place_stop(rec, pts, by)
                 raise
             n = PL.lower_at(stack, pts, rec)
             rec.setdefault("filler_hxt_retries", []).append(
                 {"points_mm": [[round(x, 4) for x in p] for p in pts[:4]], "columns_lowered": n, "why": str(exc)[:120],
-                 "found_by": "gmsh's words" if said else RULE_ERROR_NODES if nodes else RULE_FLAT_SPOTS})
+                 "found_by": by})
             if not n:
-                rec["fill_points_mm"] = [[round(x, 6) for x in p] for p in pts[:64]]
+                place_stop(rec, pts, by)
                 raise
             return False
         finally:
