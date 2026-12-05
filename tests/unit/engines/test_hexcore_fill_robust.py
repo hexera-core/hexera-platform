@@ -550,3 +550,66 @@ def test_a_cube_core_out_of_memory_ends_the_run_not_plain_tetrahedra(tmp_path, m
         assert stop.step == "the cube core"
     else:
         raise AssertionError("no stop")
+
+
+# ------------------------------------------------- LAD-cfd-tmp75: a flat band cell is mended where it is ----
+def test_a_flat_band_cell_is_found_where_it_is():
+    from meshpipeline.engines.bodyfit import hexcore_band as HBD
+    X = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [10, 10, 0], [11, 10, 0], [10, 11, 0], [11, 11, 0]], float)
+
+    class _Mesh:
+        @staticmethod
+        def getNodes():
+            return np.arange(1, 9), X.ravel(), None
+
+        @staticmethod
+        def getElements(dim):
+            # one sound tetrahedron and one with its four corners in one plane (no height)
+            return [4], [np.array([1, 2])], [np.array([1, 2, 3, 4, 5, 6, 7, 8])]
+
+    class _G:
+        class model:
+            mesh = _Mesh
+    pts = HBD.flat_points(_G, 1.0)
+    assert pts.shape == (1, 3) and np.allclose(pts[0], [10.5, 10.5, 0.0])
+
+
+# ------------------------------------- LAD-cfd-tmp76: a folded or flat wall triangle is mended where it is ----
+def _sliver_patch():
+    # a, b, c (c on the segment ab), d above, e below: the triangle (b, a, c) has no area
+    V = np.array([[0, 0, 0], [2, 0, 0], [1, 0, 0], [1, 1, 0], [1, -1, 0]], float)
+    T = np.array([[0, 1, 3], [1, 0, 2], [2, 0, 4], [1, 2, 4]])
+    return V, T
+
+
+def test_a_flat_wall_triangle_is_found_by_the_wall_stages_definitions():
+    from meshpipeline.engines.bodyfit import wall_spot_mend as WM
+    V, T = _sliver_patch()
+    assert WM.bad_triangles(V, T).tolist() == [1]
+    assert np.allclose(BM.flat_spots(V, T), [[1.0, 0.0, 0.0]])
+    # two triangles on one edge folded flat onto each other (normals opposite within a degree) are a pair
+    Vf = np.array([[0, 0, 0], [1, 0, 0], [0.5, 1, 0], [0.5, 0.9, 0.001]], float)
+    _e, a, b = WM.folded_pairs(Vf, np.array([[0, 1, 2], [1, 0, 3]]))
+    assert len(a) == 1
+
+
+def test_a_flat_wall_triangle_is_mended_where_it_is_and_nothing_moves(tmp_path):
+    from meshpipeline.engines.bodyfit import wall_spot_mend as WM
+    V, T = _sliver_patch()
+    BM._write_stl(tmp_path / BM.SURFACE_STL, V[T])
+    rec = WM.fold_mend(tmp_path, {"wall_m": 0.5})
+    assert rec["changed"] and rec["mended"] == 1 and rec["left"] == 0 and rec["moved_max_mm"] == 0.0
+    V2, T2 = BM._read_wall(tmp_path)
+    assert len(T2) == 4 and not len(WM.bad_triangles(V2, T2))
+    words = WM.fold_words(rec)
+    assert "mended" in words and "(1, 0, 0) mm" in words and "no point of the wall moved" in words
+    assert WM.fold_mend(tmp_path, {"wall_m": 0.5}) == {}          # a clean wall: nothing to do, nothing written
+
+
+def test_the_fold_mend_runs_before_the_core_and_is_said_with_the_mesh(tmp_path):
+    from meshpipeline.engines.bodyfit import runner as R
+    V, T = _sliver_patch()
+    BM._write_stl(tmp_path / BM.SURFACE_STL, V[T])
+    record: dict = {}
+    R._floor_mend(tmp_path, {"wall_m": 0.5}, record)
+    assert record["fold_mend"]["changed"] and "mended" in record["floor_mend"]["words"]

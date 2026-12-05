@@ -457,7 +457,7 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
                                           "nodes_bare_asked", "plan_scale_min", "plan_scale_p50",
                                           "filler_hxt_retries", "filler_crossings_not_the_stack", "memory_fit",
                                           "p_stitch_estimate_gb", "p_stitch_room_gb", "p_stitch_cells",
-                                          "fill_points_mm")
+                                          "fill_points_mm", "band_flat_lowered")
                   if rec.get(k) is not None})
     pm = ws / "constant" / "polyMesh"
     if route in ("P", "P1"):
@@ -557,6 +557,17 @@ def _floor_mend(ws: Path, spec: dict, record: dict) -> None:
         if got.get("changed"):
             got["words"] = LR.floor_words(int(got.get("triangles_taken_out") or 0))
         record["floor_mend"] = got
+    # LAD-cfd-tmp76: the wall's slivers and pairs folded flat mended where they are (the wall stage's second net)
+    try:
+        folds = WM.fold_mend(ws, spec)
+    except Exception as exc:  # noqa: BLE001 - a mend never ends the run
+        folds = {"rule": WM.RULE_FOLD, "changed": False, "why": f"{type(exc).__name__}: {str(exc)[:160]}"}
+    if folds:
+        if folds.get("changed"):
+            folds["words"] = WM.fold_words(folds)
+            fm = record.setdefault("floor_mend", {})
+            fm["words"] = " ".join(w for w in (fm.get("words"), folds["words"]) if w)
+        record["fold_mend"] = folds
 
 
 def _leave_out_rooms(ws: Path, spec: dict, *, bashrc: str, deadline: float, wrap_rec: dict | None = None) -> dict:

@@ -1927,6 +1927,45 @@ LAST_RUNG_ROUTES = ("T", "T1")
 DELAUNAY_FILL_ROUTES = ("P1", "T1")
 
 
+#: LAD-cfd-tmp76: a fill that stops naming no point ("two exactly self-intersecting facets") is placed by the surface it
+#: was given - its pairs folded flat and its slivers (wall_spot_mend's definitions, the wall stage's WALL-tmp37) - so the
+#: stop names the spot: route P lowers the columns there, the last rung mends the wall there
+RULE_FLAT_SPOTS = "LAD-cfd-tmp76"
+
+
+def flat_spots(X: np.ndarray, T: np.ndarray, cell_mm: float = 0.0, most: int = 64) -> list[list[float]]:
+    """LAD-cfd-tmp76: the centres (mm) of the surface's slivers and of the worse triangle of each pair folded flat."""
+    from meshpipeline.engines.bodyfit import wall_spot_mend as WM
+    T = np.asarray(T, np.int64)
+    if not len(T):
+        return []
+    bad = WM.bad_triangles(np.asarray(X, float), T, cell_mm)
+    return np.asarray(X, float)[T[bad[:most]]].mean(axis=1).tolist()
+
+
+def _flat_spots_filler(stack, rec: dict) -> list[list[float]]:
+    try:
+        P, F = stack.filler_surface()
+        pts = flat_spots(P, F)
+    except Exception as exc:  # noqa: BLE001 - a look that fails names nothing; the stop stands as it was
+        rec["flat_spots_why"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+        return []
+    rec["flat_spots_filler"] = int(len(pts))
+    return pts
+
+
+def _flat_spots_gmsh(gmsh, rec: dict) -> list[list[float]]:
+    try:
+        X, T = _wall_mesh(gmsh, None)
+        used = np.unique(T)
+        pts = flat_spots(X, T) if len(used) else []
+    except Exception as exc:  # noqa: BLE001 - as above
+        rec["flat_spots_why"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+        return []
+    rec["flat_spots_surface"] = int(len(pts))
+    return pts
+
+
 def _generate_named(gmsh, rec: dict) -> None:
     """LAD-cfd-tmp60: gmsh's 3-D mesh; when it stops, the points it named (its words, else the nodes it recorded) go to
     rec["fill_points_mm"] before the stop is raised as before. gmsh's own words still reach the log."""
@@ -1944,7 +1983,7 @@ def _generate_named(gmsh, rec: dict) -> None:
             os.dup2(saved[1], 2)
             cap.seek(0)
             said = _plc_points(cap.read().decode(errors="replace"))
-            pts = said or _error_nodes(gmsh)
+            pts = said or _error_nodes(gmsh) or _flat_spots_gmsh(gmsh, rec)
             rec["fill_points_mm"] = [[round(x, 6) for x in p] for p in pts[:64]]
             raise
         finally:
@@ -1979,14 +2018,21 @@ def _generate_or_lower(gmsh, stack, rec: dict, tries: int) -> bool:
             os.dup2(saved[1], 2)
             cap.seek(0)
             said = _plc_points(cap.read().decode(errors="replace"))
-            pts = said or _error_nodes(gmsh)
+            nodes = [] if said else _error_nodes(gmsh)
+            pts = said or nodes or _flat_spots_filler(stack, rec)
+            if not pts:
+                # (LAD-cfd-tmp76: nothing named and nothing flat on the filler: the stop is still placed when it can be)
+                rec["fill_points_mm"] = [[round(x, 6) for x in p] for p in _flat_spots_gmsh(gmsh, rec)[:64]]
             if tries >= HXT_RETRIES or not pts:
+                if pts:
+                    rec["fill_points_mm"] = [[round(x, 6) for x in p] for p in pts[:64]]
                 raise
             n = PL.lower_at(stack, pts, rec)
             rec.setdefault("filler_hxt_retries", []).append(
                 {"points_mm": [[round(x, 4) for x in p] for p in pts[:4]], "columns_lowered": n, "why": str(exc)[:120],
-                 "found_by": "gmsh's words" if said else RULE_ERROR_NODES})
+                 "found_by": "gmsh's words" if said else RULE_ERROR_NODES if nodes else RULE_FLAT_SPOTS})
             if not n:
+                rec["fill_points_mm"] = [[round(x, 6) for x in p] for p in pts[:64]]
                 raise
             return False
         finally:
@@ -2069,8 +2115,14 @@ def volume(ws: Path, spec: dict, route: str, rec: dict, stack=None, tries: int =
             # route P: the band's fill stops at a point gmsh names like the plain fill does, and is refilled the same
             # way (LAD-cfd-19: the columns there lowered, at most HXT_RETRIES times)
             fill = None if stack is None else (lambda: _generate_or_lower(gmsh, stack, rec, tries))
+
+            def lower(pts) -> bool:
+                # LAD-cfd-tmp75: a flat band cell the optimisers left lowers the columns under it (the same budget of
+                # fills as a crossing gmsh names); False when no fill is left or nothing is layered there
+                from meshpipeline.engines.bodyfit import prism_layers as PL
+                return stack is not None and tries < HXT_RETRIES and PL.lower_at(stack, pts, rec) > 0
             rc = close_on_join(gmsh, ws, spec, route, rec, base=base, inner=inner, layer_vols=layer_vols,
-                               stack=stack, generate=fill)
+                               stack=stack, generate=fill, lower=lower)
             if rc == FILL_AGAIN:
                 raise _FillAgain
             return rc
