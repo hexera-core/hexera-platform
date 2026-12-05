@@ -112,20 +112,26 @@ def test_only_inspections_removable_candidates_are_offered_and_written_beside_th
     _run(_state(tmp_path))
     source, destination, kw = simplifies[0]
     assert kw == {"feature_ids": ["hole0"], "picks": None}           # no faces marked: the standard test load
-    # written under a name of this attempt's own, beside the source, then moved to the shared name whole
+    # written under a name of this attempt's own, beside the source, and promoted from there - never moved onto a
+    # name another attempt in the workspace could write
     name = destination.rsplit("/", 1)[1]
     assert name.startswith(Path(source).stem + "-simplified.") and name.endswith(".step") and len(name.split(".")) == 3
     assert destination.rsplit("/", 1)[0] == source.rsplit("/", 1)[0]
-    assert not Path(destination).exists()
-    assert Path(source).with_name(Path(source).stem + "-simplified.step").exists()
+    assert Path(destination).exists()
+    assert not Path(source).with_name(Path(source).stem + "-simplified.step").exists()
 
 
 def test_each_attempt_writes_its_own_file_so_an_abandoned_one_cannot_change_a_later_ones(tmp_path, simplifies):
     # a timed-out attempt's thread is abandoned, not stopped: were the name shared, it could write over the bytes a
     # later attempt in the same workspace hashed and promoted
-    _run(_state(tmp_path))
-    _run(_state(tmp_path))
+    first = _run(_state(tmp_path))
+    second = _run(_state(tmp_path))
     assert simplifies[0][1] != simplifies[1][1]
+    # the first promoted file is still the bytes its identity hashed, and still the customer's plain name
+    from meshpipeline.contracts.geometry_source import sha256_of
+    ref = first["geometry"]["ref"]
+    assert sha256_of(Path(first["geometry"]["local_path"]))[0] == ref["sha256"]
+    assert ref["original_filename"] == second["geometry"]["ref"]["original_filename"] == "part-simplified.step"
 
 
 def test_a_refused_attempt_leaves_no_file_of_its_own_behind(tmp_path, monkeypatch):

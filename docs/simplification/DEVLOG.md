@@ -2951,6 +2951,10 @@ Kept, with reasons:
   it remains; a shell is decided inside the graph, not at run start. The cost is a few seconds on a failing store.
 - The branch's size (the split, above).
 
+Live, 9afbd8026 (passes 80-81: abandoned threads clean up, the proof's rungs their share): own load simplified - 24
+fillets, "less than 0.001%", the check 135.5 s, the staging proof 3.4 s; marks: stale 409, ok 200, back with their
+map; unticked: succeeded, no section; ticked under the standard load: 24 fillets, 0.003%, the check 33.6 s.
+
 ## 2026-12-06 - an eighty-second review: no correctness finding; one stale reference fixed, three kept
 
 The review traced the run state and promotion, handbacks, resumes and delivery, the face-map seal and snapshot, the
@@ -2976,3 +2980,15 @@ Kept, with reasons:
 - The repair's 60 s rung floor as stages_for's default: answered in the eighty-second (the value main had inline,
   unchanged; no limit changed).
 - The branch's size (the split, above).
+
+## 2026-12-06 - an eighty-fourth review: one shared name fixed for good, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the seventy-eighth still moved each attempt's file onto one name per workspace (`<stem>-simplified.step`): a second attempt in the same workspace replaced the bytes an earlier promoted identity had hashed | nothing is moved: each attempt writes, hashes and promotes its own `<stem>-simplified.<12 hex>.step`, carrying `<stem>-simplified.step` as the customer's name (delivery keys the file by digest). Tests: two attempts, the first's file still its hashed bytes, both named `part-simplified.step`; the timeout test caught a wrong name in the thread's own cleanup on the way |
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item.
+- The marks are checked after confirm_check has started the shell check: that start is once per session (only when
+  none was started) and is reused by the next press, the other refusals after it (UNIT_FIRST, the stage's question)
+  already follow it, and a shell settled there drops the marks - checked first, they would refuse marks never used.

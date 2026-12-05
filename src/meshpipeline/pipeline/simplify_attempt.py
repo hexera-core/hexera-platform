@@ -68,7 +68,7 @@ def _declined(reason: str, *, outcome: str, status: str = "", detail: dict | Non
     return {"simplify_attempt": record}
 
 
-def _derived_source(original, simplified_path: Path):
+def _derived_source(original, simplified_path: Path, *, name: str = ""):
     """A geometry handle for bytes WE produced, derived from the geometry the run had.
 
     As repair_attempt._derived_source: no `geometry_sources` row, a digest computed from the file,
@@ -91,22 +91,22 @@ def _derived_source(original, simplified_path: Path):
             # the geometry it had - and no delivery of the simplified file exists yet.
             object_key=f"jobs/{original.ref.source_id}/simplified{simplified_path.suffix.lower()}",
             sha256=digest, size_bytes=size,
-            original_filename=simplified_path.name,
+            original_filename=name or simplified_path.name,
             suffix_hint=simplified_path.suffix.lower()),
         interpretation=derived_interpretation(original, source_id=source_id),
         local_path=simplified_path)
 
 
-def _simplify_into(scratch: Path, abandoned, simplify, source: Path, **kw):
-    """`simplify(source, scratch, **kw)` on the attempt's thread - which deletes its own file when it ends after the
+def _simplify_into(out: Path, abandoned, simplify, source: Path, **kw):
+    """`simplify(source, out, **kw)` on the attempt's thread - which deletes its own file when it ends after the
     attempt stopped waiting for it (`abandoned`): the kernel cannot be interrupted, so the thread outlives a timed-out
     attempt, and the file it then writes would otherwise stay in the job's workspace (an unlink while it still writes
     only orphans what it writes: deleted again here)."""
     try:
-        return simplify(source, scratch, **kw)
+        return simplify(source, out, **kw)
     finally:
         if abandoned.is_set():
-            scratch.unlink(missing_ok=True)
+            out.unlink(missing_ok=True)
 
 
 def _log(job_id: str, payload: dict) -> None:
@@ -161,14 +161,13 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     candidates = (report.get("report") or {}).get("candidates") or []
     feature_ids = [str(c.get("id")) for c in candidates if isinstance(c, dict) and c.get("removable")]
     engine = str(state.get("engine", "") or "")
-    # beside the geometry it replaces, in the job's own workspace, so it survives for the builder. WRITTEN UNDER A NAME
-    # OF THIS ATTEMPT'S OWN and moved into place only once it is awaited back: a timed-out attempt's thread is
-    # abandoned, not stopped, and one still writing the shared name could change the bytes a later attempt in this
-    # workspace (a redelivery, a retry) has hashed and promoted
+    # beside the geometry it replaces, in the job's own workspace, so it survives for the builder - UNDER A NAME OF
+    # THIS ATTEMPT'S OWN, written there and promoted from there, never moved onto a name another attempt in the
+    # workspace (a redelivery, a retry, an abandoned thread) could write: the bytes a promoted identity hashed stay
+    # its bytes. The customer's name for it is `<stem>-simplified<suffix>` (_derived_source; delivery keys it by digest)
     import uuid
 
-    destination = source.with_name(f"{source.stem}-simplified{source.suffix}")
-    scratch = source.with_name(f"{source.stem}-simplified.{uuid.uuid4().hex[:12]}{source.suffix}")
+    destination = source.with_name(f"{source.stem}-simplified.{uuid.uuid4().hex[:12]}{source.suffix}")
 
     import threading
     import time
@@ -188,14 +187,14 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         # solves are seconds to minutes with no await points. The thread is abandoned on expiry
         # (the kernel has no interruption point); the solver children carry the same deadline.
         simplified_report = await asyncio.wait_for(
-            asyncio.to_thread(_simplify_into, scratch, abandoned, simplify_step_file, source, feature_ids=feature_ids,
+            asyncio.to_thread(_simplify_into, destination, abandoned, simplify_step_file, source,
+                              feature_ids=feature_ids,
                               picks=dict(state.get("simplify_faces") or {}) or None),
             timeout=scfg.CAD_SIMPLIFY_TIMEOUT_S)
-        scratch.replace(destination)                     # this attempt's own bytes, whole, under the shared name
     except TimeoutError:
         # the thread runs on: told it is abandoned, it deletes its own file when it ends; one already ended left it here
         abandoned.set()
-        scratch.unlink(missing_ok=True)
+        destination.unlink(missing_ok=True)
         logger.warning("node_simplify_attempt: the simplification exceeded %.1fs - continuing on "
                        "the geometry it had - job_id=%s", scfg.CAD_SIMPLIFY_TIMEOUT_S, job_id)
         from meshpipeline.contracts.work_limits import TIME_SIMPLIFY_CLOCK
@@ -206,12 +205,12 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         return _declined(f"the simplification exceeded {scfg.CAD_SIMPLIFY_TIMEOUT_S:.0f}s",
                          outcome="timeout", status="inconclusive")
     except SimplifyUnavailable as exc:
-        scratch.unlink(missing_ok=True)
+        destination.unlink(missing_ok=True)
         # OUR limitation, never a verdict on the file.
         return _declined(f"the simplification could not run here: {exc}", outcome="unavailable",
                          status="inconclusive")
     except SimplifyRefused as exc:
-        scratch.unlink(missing_ok=True)
+        destination.unlink(missing_ok=True)
         logger.info("node_simplify_attempt: simplification refused (%s) - continuing on the "
                     "geometry it had - job_id=%s", exc, job_id)
         # A DECLINE IS STILL A TRAINING ROW: every feature's estimate and verdict travels in it.
@@ -222,7 +221,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         return _declined(f"the simplification was refused: {exc}", outcome="refused",
                          status="refused", detail={"measurements": exc.measurements})
     except Exception as exc:  # noqa: BLE001 - a simplification that breaks is never the file's fault
-        scratch.unlink(missing_ok=True)
+        destination.unlink(missing_ok=True)
         logger.warning("node_simplify_attempt: the simplification failed (%s) - continuing on the "
                        "geometry it had - job_id=%s", type(exc).__name__, job_id)
         return _declined(f"the simplification failed: {type(exc).__name__}", outcome="failed",
@@ -236,7 +235,8 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     # every decline below deletes the simplified file: nothing reads it unless it is promoted (an abandoned proof that
     # then finds it gone only fails, and its answer is not waited for)
     try:
-        simplified = _derived_source(original, destination)
+        simplified = _derived_source(original, destination,
+                                     name=f"{source.stem}-simplified{source.suffix}")
         t_promote = time.monotonic()
         # THE PROOF GETS WHAT IS LEFT, and is told so: a staging ladder sized for the whole clock would spend all of
         # it on its first rung and never reach the cheaper ones (repair_promote.stages_for)
