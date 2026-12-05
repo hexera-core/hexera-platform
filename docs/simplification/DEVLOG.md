@@ -3168,6 +3168,11 @@ Kept, with reasons:
   is settled on purpose - a part meshed as a shell drops the simplification, and its stale marks must not refuse it.
 - The branch's size (the split, above).
 
+Live, bc9e84b4a (pass 93: a ladder cut short by its clock says so): own load simplified - 24 fillets, "less than
+0.001%", the check 85.9 s, the staging proof 2.2 s; marks: stale 409, ok 200, back with their map, gone 409;
+unticked: succeeded, no section; ticked: 24 fillets, 0.003%, the check 25.9 s. (The ladder's new words are on the
+refusal path only; every proof here staged on its first rung.)
+
 ## 2026-12-06 - a ninety-fifth review: two words brought in line, three kept
 
 The ninety-third's "not proved" for a ladder an earlier rung of which its clock cut short was raised again, with one
@@ -3177,4 +3182,19 @@ true point: ProofOutOfTime's docstring and the attempt's comment still said "the
 Kept, with reasons:
 - The classification itself (the ninety-fourth).
 - The deploy guard (cad_simplify with app needs fleet): the owner's item.
+- The branch's size (the split, above).
+
+## 2026-12-06 - a ninety-sixth review: one resume fixed, two small ones fixed, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (raised as important) simplified, a mesher handback repaired the simplified part, then the run resumed (the upload fetched again): `simplified_part_in_use` answered yes through `repair_followed_simplification`, which reads only the two lineages - the card said the features were removed and then repaired, the record set `repaired_after` (so the manifest built_from_simplified_geometry), the reviewer was told the features were missing by design, the AI-fea-10 carry ran and the repair card was flagged, all of a mesh of the upload | `handback_repair_in_use`: the handback's repair counts only while the run's geometry is still that repair (`repair_lineage.repaired`), as `simplified_cad_is_meshed` already compares against the simplified file. It answers for `simplified_part_in_use`, the record's `repaired_after`, the card's repaired-after line and the repair card's flag. Test: simplified, handback repaired, resumed - the card says resumed, the record neither meshed nor repaired after, no reviewer note, no flag (fails on the old code) |
+| 2 | (nit) a package checked in full whose staging proof our clock cut short (`not_proved`, both the wait and ProofOutOfTime) left no `simplify_attempt` training row, though "a decline is still a training row" and the refused and not-promoted rows are kept | both write a `not_proved` row with every operation and measurement. The whole clock's timeout still writes none: its thread is still running and has measured nothing it has handed back. Tests: both declines log one `not_proved` row |
+| 3 | (nit) a face map read but not placed through (arrays out of step) made `noted_faces` raise, which the run start reads again (3.5 s of waits) and then says as "the faces picked in the notes could not be read" | only the map's read may raise; a placement that fails counts every pick as not placed (the simplification refuses, as for a lost face), logged. Test: a placement that raises gives every pick lost, never raised (fails on the old code) |
+
+No rescreen: what is removed is not changed (which part a run says it meshed, a training row, and a refusal's cause).
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item (main does the same).
+- The staging proof's classification (the ninety-fourth).
 - The branch's size (the split, above).

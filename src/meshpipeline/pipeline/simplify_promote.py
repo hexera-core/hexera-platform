@@ -112,6 +112,28 @@ def repair_followed_simplification(state) -> bool:
     return bool(simp) and bool(rep) and rep.get("original") == simp.get("simplified")
 
 
+def handback_repair_in_use(state) -> bool:
+    """Whether a handback's repair of the simplified part (repair_followed_simplification) is still the geometry being
+    meshed: not after a resume fetched the upload again (application/fenced_checkpointer), whose lineages still say the
+    repair happened. With no geometry or identity to compare, the lineage decides."""
+    if not repair_followed_simplification(state):
+        return False
+    repaired = (state.get("repair_lineage") or {}).get("repaired")
+    if not repaired or not state.get("geometry"):
+        return True
+    return _meshed_identity(state) == repaired
+
+
+def _meshed_identity(state) -> dict | None:
+    """The run's geometry's identity, or None when it cannot be read."""
+    from meshpipeline.contracts.geometry_source import MaterializedGeometry
+    try:
+        meshed = MaterializedGeometry.from_state(state.get("geometry"))
+    except Exception:  # noqa: BLE001 - a geometry that cannot be read is not shown to be any one file
+        return None
+    return None if meshed is None else meshed.ref.identity()
+
+
 def simplified_part_in_use(state) -> bool:
     """Whether the run's geometry is still the simplified part (or a handback's repair of it), so what reads the
     lineage - the reviewer's note, the AI-fea-10 carry, the plan's words - is about the part being meshed. False with
@@ -122,7 +144,7 @@ def simplified_part_in_use(state) -> bool:
         return False
     if not simp.get("simplified") or not (state or {}).get("geometry"):
         return True
-    return simplified_cad_is_meshed(state) or repair_followed_simplification(state)
+    return simplified_cad_is_meshed(state) or handback_repair_in_use(state)
 
 
 def repaired_cad_state(state) -> dict | None:
@@ -176,19 +198,15 @@ def simplify_lineage_record(state, *, delivered: bool = True) -> dict:
             "features": list(simp.get("features") or []), "estimated_change": simp.get("estimated_change"),
             "meshed": simplified_cad_is_meshed(state),
             # a handback repaired the simplified part: the mesh is still built from simplified geometry, handed back
-            # as the repaired CAD
-            "repaired_after": repair_followed_simplification(state)}
+            # as the repaired CAD - not after a resume fetched the upload again (meshed, it has every feature)
+            "repaired_after": handback_repair_in_use(state)}
 
 
 def simplified_cad_is_meshed(state) -> bool:
     """Whether the simplified file is still the geometry the mesh is built from, so it may be handed back as "the part
     the mesh was built from": not when a later step (a handback repair) replaced it."""
-    from meshpipeline.contracts.geometry_source import MaterializedGeometry
     simp = state.get("simplify_lineage") or {}
     if not simp.get("simplified_geometry") or repair_followed_simplification(state):
         return False
-    try:
-        meshed = MaterializedGeometry.from_state(state.get("geometry"))
-    except Exception:  # noqa: BLE001 - a geometry that cannot be read is not shown to be the simplified one
-        return False
-    return meshed is not None and meshed.ref.identity() == simp.get("simplified")
+    meshed = _meshed_identity(state)
+    return meshed is not None and meshed == simp.get("simplified")

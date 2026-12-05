@@ -299,7 +299,8 @@ def test_geometry_that_does_not_stage_is_not_promoted(tmp_path, monkeypatch, sim
     assert not list(Path(simplifies[0][0]).parent.glob("*-simplified*"))
 
 
-def test_a_staging_ladder_that_ran_out_of_time_is_not_proved_never_refused(tmp_path, monkeypatch, simplifies):
+def test_a_staging_ladder_that_ran_out_of_time_is_not_proved_never_refused(tmp_path, monkeypatch, simplifies,
+                                                                            logged):
     # the last rung ran past its share of the clock: our clock decided, not the part
     monkeypatch.setattr("meshpipeline.pipeline.simplify_promote.stages_for",
                         lambda geometry, engine="", budget_s=None, min_attempt_s=None:
@@ -309,6 +310,10 @@ def test_a_staging_ladder_that_ran_out_of_time_is_not_proved_never_refused(tmp_p
     assert not list(Path(simplifies[0][0]).parent.glob("*-simplified*"))
     assert out["simplify_attempt"]["status"] == "inconclusive"
     assert "geometry" not in out and "simplify_lineage" not in out
+    # A DECLINE IS STILL A TRAINING ROW: the package checked in full is kept, as not proved
+    rows = [p for (e, _op, p) in logged if e == "simplify_attempt"]
+    assert [r["outcome"] for r in rows] == ["not_proved"] and "ran past" in rows[0]["refused_because"]
+    assert "operations" in rows[0] and "measurements" in rows[0]
 
 
 def test_the_faces_the_customer_marked_reach_the_simplifier_and_the_record_says_which_load_was_used(tmp_path,
@@ -320,7 +325,7 @@ def test_the_faces_the_customer_marked_reach_the_simplifier_and_the_record_says_
     assert out["simplify_attempt"]["load_source"] in ("user", "standard")
 
 
-def test_the_staging_proof_shares_the_simplifications_clock(tmp_path, simplifies, monkeypatch):
+def test_the_staging_proof_shares_the_simplifications_clock(tmp_path, simplifies, monkeypatch, logged):
     # CAD_SIMPLIFY_TIMEOUT_S is the most the run waits for both: a proof started late gets only what is left
     import time
 
@@ -336,6 +341,7 @@ def test_the_staging_proof_shares_the_simplifications_clock(tmp_path, simplifies
     out = _run(_state(tmp_path))
     assert out["simplify_attempt"]["outcome"] == "not_proved"       # 0.6 + 1.2 > 1.6: never a second full 1.6 s
     assert "s left of the simplification's 2s" in out["simplify_attempt"]["reason"]   # the time it had, not the clock
+    assert [p["outcome"] for (e, _op, p) in logged if e == "simplify_attempt"] == ["not_proved"]   # still a row
 
 
 def test_the_staging_proof_is_told_the_time_left_not_the_whole_clock(tmp_path, simplifies, monkeypatch):

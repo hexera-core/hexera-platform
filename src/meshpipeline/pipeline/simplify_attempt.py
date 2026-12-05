@@ -117,6 +117,13 @@ def _log(job_id: str, payload: dict) -> None:
         pass
 
 
+def _log_unproved(job_id: str, report, measured: dict, why: str) -> None:
+    """A DECLINE IS STILL A TRAINING ROW: a package checked in full whose staging proof our clock cut short keeps every
+    feature's estimate and verdict (`not_proved`, beside the refused and not-promoted rows)."""
+    _log(job_id, {"outcome": "not_proved", "refused_because": why,
+                  "operations": [dict(op) for op in report.operations], "measurements": dict(measured)})
+
+
 async def node_simplify_attempt(state: PipelineState) -> dict:
     """Simplify the geometry if the evidence supports it, and hand on whichever file should be meshed.
 
@@ -256,6 +263,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
             # the time it HAD: what was left of the simplification's clock, not the whole of it
             note_time_limit("cad_simplify_promote", "the staging proof ran past its time limit: "
                             "the geometry it had is meshed", rule=TIME_SIMPLIFY_CLOCK, budget_s=float(left))
+            _log_unproved(job_id, simplified_report, measured, f"the staging proof ran past the {left:.0f}s left")
             destination.unlink(missing_ok=True)
             return _declined(f"the staging proof did not finish in the {left:.0f}s left of the simplification's "
                              f"{scfg.CAD_SIMPLIFY_TIMEOUT_S:.0f}s, so it was not proved", outcome="not_proved",
@@ -264,6 +272,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         # a rung of the ladder ran past its share of the clock (an earlier one is said with the last reason): not
         # proved, as the wait running out is - never the simplified part refused
         logger.info("node_simplify_attempt: %s - job_id=%s", exc, job_id)
+        _log_unproved(job_id, simplified_report, measured, str(exc))
         destination.unlink(missing_ok=True)
         return _declined(f"the staging proof did not finish in the {left:.0f}s left of the simplification's "
                          f"{scfg.CAD_SIMPLIFY_TIMEOUT_S:.0f}s, so it was not proved", outcome="not_proved",

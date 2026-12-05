@@ -353,21 +353,30 @@ def noted_faces(session_id: str, notes) -> tuple[list[dict], float, int]:
     if fm is None or not len(fm.xyz):
         logger.warning("face pick: %d face(s) picked with notes have no face map to be placed on", len(picked))
         return [], 0.0, len(picked)
-    faces: list[dict] = []
-    lost = 0
-    for fid, sig in picked:
-        taken = frozenset(f["id"] for f in faces)
-        now = _still_there(fm, fid, sig, scale, taken)
-        if now is None:
-            lost += 1
-            continue
-        if now in taken:
-            # an earlier pick, renumbered, already is this face (find_face's own-id match does not look at `taken`)
-            continue
-        faces.append({"id": now, "sig": FM.signature(fm, fm.names.index(now), scale=scale)})
+    # ONLY THE READ ABOVE MAY RAISE (the caller reads a failed store again, then says the picks could not be read): a
+    # map read but not placed through (its arrays out of step) gives the same answer every time, so every pick is
+    # counted as not placed - never read again for nothing, nor said as a store that failed
+    try:
+        faces: list[dict] = []
+        lost = 0
+        for fid, sig in picked:
+            taken = frozenset(f["id"] for f in faces)
+            now = _still_there(fm, fid, sig, scale, taken)
+            if now is None:
+                lost += 1
+                continue
+            if now in taken:
+                # an earlier pick, renumbered, already is this face (find_face's own-id match does not look at `taken`)
+                continue
+            faces.append({"id": now, "sig": FM.signature(fm, fm.names.index(now), scale=scale)})
+        diag = diag_on(fm, scale)
+    except Exception as exc:  # noqa: BLE001 - every pick unplaced: the simplification refuses, as for a lost face
+        logger.warning("face pick: the %d face(s) picked with notes could not be placed on the face map (%s)",
+                       len(picked), type(exc).__name__)
+        return [], 0.0, len(picked)
     if lost:
         logger.warning("face pick: %d face(s) picked with notes are no longer on the model", lost)
-    return faces, diag_on(fm, scale), lost
+    return faces, diag, lost
 
 
 def refused(dropped: list[str]) -> str:

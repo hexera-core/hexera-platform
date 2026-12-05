@@ -386,9 +386,9 @@ def _repair_section(final_state) -> dict:
     try:
         from meshpipeline.pipeline.repair_goal import choice_of
         from meshpipeline.pipeline.repair_result import section
-        from meshpipeline.pipeline.simplify_promote import repair_followed_simplification
+        from meshpipeline.pipeline.simplify_promote import handback_repair_in_use
         out = section(final_state or {}, choice=choice_of(final_state or {}))
-        if out and repair_followed_simplification(final_state or {}):
+        if out and handback_repair_in_use(final_state or {}):
             # A HANDBACK REPAIRED THE SIMPLIFIED PART: the repaired STEP handed back is that part, so it is missing
             # the features simplification removed - said on the card that offers it, never left to look like the
             # customer's own part repaired

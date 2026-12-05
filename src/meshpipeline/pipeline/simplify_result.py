@@ -240,8 +240,8 @@ def _meshed_other(state: Mapping) -> bool:
 
 
 def _repaired_after(state: Mapping) -> bool:
-    from meshpipeline.pipeline.simplify_promote import repair_followed_simplification
-    return repair_followed_simplification(state)
+    from meshpipeline.pipeline.simplify_promote import handback_repair_in_use
+    return handback_repair_in_use(state)
 
 
 #: a dispute's rebuild that failed

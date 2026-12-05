@@ -206,6 +206,18 @@ def test_noted_faces_with_no_map_are_all_lost(store, monkeypatch):
     assert face_pick.noted_faces(SID, notes) == ([], 0.0, 2)
 
 
+def test_noted_faces_on_a_map_that_cannot_be_placed_through_are_all_lost_never_unread(store, monkeypatch):
+    # a map read but whose arrays are out of step answers the same every time: every pick unplaced (the simplification
+    # refuses as for a lost face) - never raised, which the run start reads again and says as a store that failed
+    class _Map:
+        xyz = [[0.0, 0.0, 0.0]]
+        names = ["Face_1"]
+    monkeypatch.setattr(face_pick, "current", lambda sid: (_Map(), 1.0))
+    monkeypatch.setattr(face_pick, "_still_there", lambda *a, **k: (_ for _ in ()).throw(IndexError("out of step")))
+    notes = [{"text": "fine", "faces": [{"id": "Face_1", "sig": {}}, {"id": "Face_2", "sig": {}}]}]
+    assert face_pick.noted_faces(SID, notes) == ([], 0.0, 2)
+
+
 def test_the_token_names_the_map_in_force_only_while_it_loads(store, monkeypatch, tmp_path):
     facts = _checked(store, monkeypatch, _plate_step(tmp_path))
     first = face_pick.snapshot(SID)[2]

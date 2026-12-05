@@ -275,6 +275,35 @@ def test_a_simplified_run_resumed_on_another_worker_says_its_mesh_is_of_the_uplo
     assert simplified_part_in_use(state) and "1 small hole" in simplification_note(state)
 
 
+def test_a_handback_repair_of_the_simplified_part_then_a_resume_is_said_as_the_upload_meshed(tmp_path):
+    # simplified, a handback repaired the simplified part, then the run resumed (the upload fetched again): the
+    # lineages still say both happened, but the mesh is of the upload - never "simplified and then repaired", the
+    # record never built from simplified geometry, the reviewer told nothing, the repair card not flagged
+    from meshpipeline.agents.reviewer.context import simplification_note
+    from meshpipeline.application import pipeline_run as PR
+    from meshpipeline.pipeline.simplify_promote import (
+        handback_repair_in_use,
+        simplified_part_in_use,
+        simplify_lineage_record,
+    )
+    from meshpipeline.pipeline.simplify_result import RESUMED_WORDS, section
+    upload, simplified, handback = (_geo(tmp_path, n) for n in ("upload", "simplified", "handback"))
+    state, *_ = _lineages(upload, None, simplified, handback=handback)
+    state["simplify_requested"] = True
+    state["simplify_lineage"]["features"] = ["hole0"]
+    state["simplify_attempt"] = {"attempted": True, "status": "simplified", "outcome": "simplified",
+                                 "verification": {"accepted": ["hole0"], "budget": 0.001, "spent": 0.0001,
+                                                  "estimated_change": -0.0001}}
+    assert handback_repair_in_use(state) and simplified_part_in_use(state)      # the handback's repair meshed
+    state["geometry"] = upload.to_state()                                        # the resume's refresh
+    assert not handback_repair_in_use(state) and not simplified_part_in_use(state)
+    assert section(state) == {"asked": True, "ran": False, "outcome": "resumed", "said": RESUMED_WORDS}
+    rec = simplify_lineage_record(state)
+    assert rec["meshed"] is False and rec["repaired_after"] is False
+    assert simplification_note(state) == ""
+    assert PR.SIMPLIFIED_BEFORE_REPAIR not in (PR._repair_section(state).get("flags") or [])
+
+
 def test_after_a_resume_and_a_mesher_repair_the_repair_meshed_is_handed_back(tmp_path):
     # simplified on one worker, resumed on another (the upload fetched again), then a handback repaired the upload:
     # the repaired CAD is that repair - never the file the simplification replaced, left on the first worker
