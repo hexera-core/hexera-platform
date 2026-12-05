@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 from pathlib import Path
 
 import numpy as np
@@ -33,30 +32,16 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 RULE = "INS-54"
-#: the inside wrap's whole time (seconds): planes, wrap(s), projection, remesh, gate and measures
-STAGE_SECONDS = 1800.0
 #: what the wrap writes beside the run, and the folder it works in
 REPORT_FILE = "inside_wrap_report.json"
 WORK_DIR = "_inside_wrap"
 #: INT-tmp19: openings the wrap cannot get into are left as wall and the rest wrapped once more
 RULE_LEFT_OUT = "INT-tmp19"
-#: INT-tmp21: THE STAGING'S DEADLINE - a run that was given a deadline (the hex core's internal attempt writes it
-#: beside the run) plans the wrap to it: the wrap's whole time is what is left until then, never under CLOCK_MIN_S
-CLOCK_FILE = "staging_deadline.json"
+#: INT-tmp21 / INT-tmp33 (amended by INT-tmp48): THE WRAP HOLDS NO CLOCK. Each of its programs (the wrap, the remesh)
+#: and its wall gate runs to its end while it makes progress and is stopped only on a stall or a crawl - never cut to a
+#: staging deadline or a share of the job's time (a wrap started late was once given a minute and timed out)
 RULE_CLOCK = "INT-tmp21"
-CLOCK_MIN_S = 120.0
-
-
-def clocked(workspace, timeout_s: float) -> float:
-    """INT-tmp21: the wrap's time - `timeout_s`, cut to what is left until the deadline written beside the run
-    (CLOCK_FILE: {"until_epoch"}), never under CLOCK_MIN_S; `timeout_s` itself when no deadline was written."""
-    try:
-        until = float(json.loads((Path(workspace) / CLOCK_FILE).read_text()).get("until_epoch") or 0.0)
-    except (OSError, ValueError, TypeError, AttributeError):
-        return float(timeout_s)
-    if until <= 0.0:
-        return float(timeout_s)
-    return float(min(float(timeout_s), max(CLOCK_MIN_S, until - time.time())))
+RULE_LATE_WRAP = "INT-tmp33"
 
 
 def _report_path(ws: Path) -> Path:
@@ -122,8 +107,7 @@ def applies(intake_patches, input_kind: str) -> bool:
     return any(o.role == "inlet" for o in ops) and any(o.role == "outlet" for o in ops)
 
 
-def stage_by_inside_wrap(workspace, out_dir, *, intake_patches, input_kind: str = "", why: str = "",
-                         timeout_s: float = STAGE_SECONDS) -> dict | None:
+def stage_by_inside_wrap(workspace, out_dir, *, intake_patches, input_kind: str = "", why: str = "") -> dict | None:
     """INS-54: the fluid wall by the inside wrap, as the staging record (cad/internal_surface.write_staged's shape).
     None when it does not apply or failed for reasons of ours (the caller's own stop stands); raises
     InternalSurfaceError with the wrap's words when it refused for a reason the user has to settle. Run once per
@@ -151,12 +135,10 @@ def stage_by_inside_wrap(workspace, out_dir, *, intake_patches, input_kind: str 
     leak_mm = 1000.0 * float(read_leak_closing(ws) or 0.0)
     logger.info("internal staging (%s): building the fluid by wrapping the part's inside from %d confirmed openings "
                 "(%s)", RULE, len(ops), why[:200])
-    timeout_s = clocked(ws, timeout_s)          # INT-tmp21: the deadline the run was given
-    t_start = time.monotonic()
     left_out: dict[str, str] = {}
     try:
         try:
-            wall = IW.wrap_inside(T, ops, ws / WORK_DIR, timeout_s=timeout_s, log=lambda s: logger.info("%s", s),
+            wall = IW.wrap_inside(T, ops, ws / WORK_DIR, log=lambda s: logger.info("%s", s),
                                   seal_mm=leak_mm or None, closed=closed)
         except IW.InsideRefused as first:
             # INT-tmp19: openings the wrap could not get into from just inside are left as wall (closed like a hole
@@ -173,8 +155,7 @@ def stage_by_inside_wrap(workspace, out_dir, *, intake_patches, input_kind: str 
                                  and str(p.get("name") or "") in names])
             wall = IW.wrap_inside(T, IW.openings_of([p for p in intake_patches or [] if isinstance(p, dict)
                                                      and str(p.get("name") or "") not in names]),
-                                  ws / WORK_DIR, timeout_s=max(60.0, timeout_s - (time.monotonic() - t_start)),
-                                  log=lambda s: logger.info("%s", s), seal_mm=leak_mm or None,
+                                  ws / WORK_DIR, log=lambda s: logger.info("%s", s), seal_mm=leak_mm or None,
                                   closed=[*closed, *shut])
     except IW.InsideRefused as exc:
         rep = {"rule": RULE, "built": False, "refused": exc.code, "users": bool(exc.users), "words": exc.words,
@@ -464,5 +445,5 @@ def _file_safe(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]", "_", str(name)) or "patch"
 
 
-__all__ = ["REPORT_FILE", "RULE", "STAGE_SECONDS", "applies", "bind_or_wrap", "delivered_quality", "read_report",
+__all__ = ["REPORT_FILE", "RULE", "applies", "bind_or_wrap", "delivered_quality", "read_report",
            "stage_by_inside_wrap", "write_record"]

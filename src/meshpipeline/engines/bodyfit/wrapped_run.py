@@ -429,7 +429,7 @@ def stage_kill_seconds(stop_s: float, run_left_s: float) -> float:
 
 
 def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable, keep: Callable, restore: Callable,
-        prepare: Callable, bashrc: str, deadline: float, share_by: float, threads: int,
+        prepare: Callable, bashrc: str, deadline: float, threads: int, share_by: float | None = None,
         log_lines: list, budget_s: float | None = None) -> dict | None:
     """THE WRAPPED RUN (_run_once), and WALL-tmp9's one retry a wrap size coarser when it gave no mesh and the run's
     time holds it - recorded (record["wrap"]["retry_coarser"]) and said."""
@@ -468,7 +468,7 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
 
 
 def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable, keep: Callable,
-              restore: Callable, prepare: Callable, bashrc: str, deadline: float, share_by: float, threads: int,
+              restore: Callable, prepare: Callable, bashrc: str, deadline: float, threads: int, share_by: float | None = None,
               log_lines: list, budget_s: float | None = None) -> dict | None:
     """THE WRAPPED RUN: the wrap stage, the hex core, route P and its bare rounds. Returns the chosen route P entry (its
     mesh back in constant/polyMesh), or None (the record says why: record["wrap"]["refused"], or no sound mesh).
@@ -495,11 +495,16 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
         rc, rec = stage(ws, "wrap", timeout=stage_kill_seconds(info["stop_seconds"], deadline - time.monotonic()),
                         threads=threads)
     except subprocess.TimeoutExpired as exc:
-        # the memory guard, a stall or the stage's own time: the wrap is refused in those words, the ladder goes on
+        # the memory guard or the stage's progress watch (INT-tmp48: a stall, never a clock): the wrap is refused in
+        # those words, the ladder goes on
+        from meshpipeline.engines.watched_step import stop_words
         memory = getattr(exc, "out_of_memory", False) or getattr(exc, "used_gib", None) is not None
         stalled = bool(getattr(exc, "stalled", False))
         if memory:
             why_s = "the wrap stage ran out of memory"
+        elif getattr(exc, "record", None) is not None:
+            # INT-tmp48 / WATCH-1: its progress watch stopped it (stalled or crawling) - the watch's own plain sentence
+            why_s = stop_words(exc, then="so the wrap stage was stopped")
         elif stalled:
             # WATCH-1: stopped because it made no progress (no output, no work), never for its time - said as that
             quiet = max(1, round(float(getattr(exc, "silence_s", 0.0) or 0.0) / 60.0))
@@ -594,7 +599,7 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
     # run's own end is the job's, which the job's runner owns
     for k in range(rounds_allowed + 1):
         r = route(ws, name, spec, bashrc=bashrc, deadline=deadline, threads=threads)
-        if r.get("stopped") in ("time", "stall"):
+        if r.get("stopped") in ("time", "stall", "crawl"):
             cuts.append(f"route {name} round {k}")
         if k == 0 and "mesh_ok" not in r and not r.get("stopped") and stuck_crossing(r):
             # the fill stopped on a crossing the layers could not change: the other filler would meet the same wall
@@ -607,7 +612,7 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
             log_lines.append(f"[bodyfit] wrapped route P: {r.get('why') or 'no mesh'}; trying P1")
             name = "P1"
             r = route(ws, name, spec, bashrc=bashrc, deadline=deadline, threads=threads)
-            if r.get("stopped") in ("time", "stall"):
+            if r.get("stopped") in ("time", "stall", "crawl"):
                 cuts.append(f"route {name} round {k}")
         r["bare_round"] = k
         r["bare_nodes"] = int(len(bare))

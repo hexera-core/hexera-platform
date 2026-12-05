@@ -217,7 +217,7 @@ def test_alphawrap_seeds_wraps_the_inside_of_a_tube_from_its_openings(tmp_path):
     T = np.asarray(T)
     ports = [{"name": "inlet", "type": "inlet", "near_mm": [0, 0, 0], "diameter_mm": 10.0},
              {"name": "outlet", "type": "outlet", "near_mm": [0, 0, 100], "diameter_mm": 10.0}]
-    w = IW.wrap_inside(T, IW.openings_of(ports), tmp_path, timeout_s=600, log=lambda s: None)
+    w = IW.wrap_inside(T, IW.openings_of(ports), tmp_path, log=lambda s: None)
     assert O.open_and_shared(w.F) == (0, 0)
     vol = float(O.volumes(w.V, w.F).sum())
     assert 0.9 * np.pi * 25.0 * 100.0 < vol < 1.02 * np.pi * 25.0 * 100.0

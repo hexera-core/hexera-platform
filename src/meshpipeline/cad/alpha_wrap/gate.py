@@ -53,11 +53,16 @@ LMAX_SHARE = 0.25
 RELAX_TOL = 4.0
 RELAX_LMAX_SHARE = 0.5
 REDO_ROUNDS = 6
-#: the pass's time: the whole gate stops making moves past this (the wall it has is judged as it is)
+#: the pass's time, ONLY for a caller that still passes `seconds` (the external wrap stage): the gate stops making moves
+#: past it. INT-tmp48: the hex core's own callers pass none - the passes are bounded by their COUNTS of moves and
+#: watched (a stall or a crawl stops them, never a clock)
 GATE_SECONDS = 1200.0
+#: INT-tmp48: the gate is a step of the wrap (progress_watch "wrap": the gate's longest single step was measured there)
+GATE_KIND = "wrap"
+GATE_PLAIN = "clean-up of the wall"
 #: REPEATABLE: the undersize pass is bounded by a COUNT of moves, never by the clock (a pass cut by its deadline gave
 #: two different glider walls from the same file on a busy and a quiet machine: 31,941 and 32,359 collapses); about 6
-#: minutes of moves in pure Python. GATE_SECONDS stays as a backstop only.
+#: minutes of moves in pure Python.
 UNDERSIZE_MAX_OPS = 20_000
 #: ...and so is the sliver pass (its own count bound, as before: 30 x the slivers + 1000)
 
@@ -547,20 +552,22 @@ def crossing_spots(V: np.ndarray, F: np.ndarray, most: int = 20_000) -> list[lis
 
 
 def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None = None,
-         seconds: float = GATE_SECONDS, several: bool = False,
+         seconds: float | None = None, several: bool = False,
          keep: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
     """THE WALL GATE: (V, F, record) after the undersize pass (when `target`, the size per point, is given) and the
     sliver pass; record["checks"]["passes"] is the verdict. `tol`: the most the surface may move (mm). `keep`: points
     the gate never moves, merges or flips round (LAD-cfd-tmp14: a grounded wall's flat cap and its contact with the
-    floor, which must stay exactly in the floor)."""
+    floor, which must stay exactly in the floor). `seconds`: the legacy clock only (the wall stage's clock tests,
+    WATCHED off). Under the progress watch (WATCH-1, the wall line; INT-tmp48, the internal line - one watch decides) no
+    clock ends the gate: its moves are bounded by counts and it is stopped only when the watch finds it stuck (then the
+    wall is judged as it is, said: record["watch"], also record["stopped"]); with no `seconds` there is no clock at
+    all."""
     from meshpipeline.cad.alpha_wrap import watched as WA
     from meshpipeline.cad.alpha_wrap.mesh_ops import quality
     from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
     t0 = time.monotonic()
-    # WATCH-1 (the owner, 5 Dec): under the progress watch no clock ends the gate - its moves are bounded by counts and
-    # it is stopped only when the watch finds it stuck (then the wall is judged as it is, said); `seconds` is legacy
-    loop = WA.Loop("the gate", every=256, plain="clean-up of the wall") if WA.on() else None
-    deadline = float("inf") if loop is not None else t0 + float(seconds)
+    loop = WA.Loop("the gate", every=256, plain=GATE_PLAIN) if WA.on() else None
+    deadline = float("inf") if (loop is not None or seconds is None) else t0 + float(seconds)
     V0 = np.asarray(V, np.float64)
     F0 = np.asarray(F, np.int64)
     q0 = quality(V0, F0)
@@ -614,6 +621,7 @@ def gate(V: np.ndarray, F: np.ndarray, *, tol: float, target: np.ndarray | None 
         loop.done()
         if loop.verdict is not None:
             rec["watch"] = loop.facts(then="so the wall was judged as it was")
+            rec["stopped"] = rec["watch"]
     rec["checks"] = checks(Vn, Fn, several=several)
     if not rec["checks"]["passes"] and checks(V0, F0, several=several)["passes"]:
         # the pass never hands on a wall worse than the one it was given

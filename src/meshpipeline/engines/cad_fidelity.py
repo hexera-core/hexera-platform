@@ -52,7 +52,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -300,21 +300,66 @@ _RESTAGED: dict[tuple[str, str, str], Surface | None] = {}
 BOTH_SIDES_RULE = "VER-14"
 
 
-def both_sides(s: Surface) -> bool:
+#: INT-tmp39: the rule VER-14 reads at the openings' rims when the staged lids are on disk...
+RULE_BOTH_SIDES_AT_RIMS = "INT-tmp39"
+#: ...the share of the lids' rim length that must be edges of three or more triangles for the surface to hold both
+#: sides of the wall (the part's whole surface with the lids on: 100% - the bore, the end face and the lid meet there)
+BOTH_SIDES_RIM_SHARE = 0.5
+
+
+def lid_rims(lids: Sequence[Surface]) -> np.ndarray:
+    """INT-tmp39: the rim edges of the staged lids - each lid's edges one triangle uses - as (k, 2, 3) end points."""
+    out = []
+    for lid in lids:
+        if not lid.n:
+            continue
+        P, inv = np.unique(np.round(np.asarray(lid.points, float), 12), axis=0, return_inverse=True)
+        F = inv.reshape(-1)[np.asarray(lid.tris, np.int64)]
+        e = np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+        u, c = np.unique(e, axis=0, return_counts=True)
+        rim = u[c == 1]
+        if len(rim):
+            out.append(np.stack([P[rim[:, 0]], P[rim[:, 1]]], axis=1))
+    return np.concatenate(out) if out else np.zeros((0, 2, 3))
+
+
+def both_sides(s: Surface, rims: np.ndarray | None = None) -> bool:
     """VER-14: whether a staged surface holds BOTH SIDES of the wall - the part's whole surface with
     the openings' lids on - told by an edge three or more triangles share (at each lid's rim the bore,
     the part's end face and the lid meet). The fluid's own boundary has none. Held to such a surface,
     an internal mesh "misses" the outside of the wall it never meets: batch 7, cfMesh, abc 00188110 and
     00189603 - "49% / 27% of your CAD surface is not reached" on meshes that miss 0.0% of the fluid's
     boundary (199 cm2 of reference round 100 cm2 of fluid wall; 349 round 174). False when it cannot
-    be read (held to all of it, as before)."""
+    be read (held to all of it, as before).
+
+    INT-tmp39: with the lids' rims known (`rims`, lid_rims), such edges count only AT THE RIMS - at least
+    BOTH_SIDES_RIM_SHARE of the rims' length. A fluid boundary staged from the CAD can hold a few such edges
+    elsewhere (two of the fluid's faces touching along a line, a cross hole closing on the bore), and read as
+    both-sided it was swapped for the voxel reading of its fluid's side, which dropped whole
+    stretches of the fluid's own wall: a perfect mesh of the staged fluid read 15% / 6% of its wall off."""
     if not s.n:
         return False
     try:
         surf = _polydata(s).clean(tolerance=1e-9, absolute=False)
         edges = surf.extract_feature_edges(boundary_edges=False, non_manifold_edges=True,
                                            feature_edges=False, manifold_edges=False)
-        return bool(edges.n_cells)
+        if not edges.n_cells:
+            return False
+        if rims is None or not len(rims):
+            return True
+        from scipy.spatial import cKDTree
+        rim_mid = 0.5 * (rims[:, 0] + rims[:, 1])
+        rim_len = np.linalg.norm(rims[:, 1] - rims[:, 0], axis=1)
+        tol = np.maximum(1e-6 * float(np.linalg.norm(np.ptp(s.points, axis=0))), 1e-3 * rim_len)
+        need = BOTH_SIDES_RIM_SHARE * float(rim_len.sum())
+
+        def at_rims(lines) -> float:
+            d, _ = cKDTree(np.asarray(lines.cell_centers().points, float)).query(rim_mid)
+            return float(rim_len[d <= tol].sum())
+        if at_rims(surf.extract_all_edges()) < need:
+            # the lids on disk are not this surface's own (their rims are not its edges): read as before
+            return True
+        return at_rims(edges) >= need
     except Exception:  # noqa: BLE001 - what cannot be read keeps the whole surface held
         return False
 
@@ -351,7 +396,13 @@ def cad_reference(workspace, flow: str, intake_patches=None, cell: float = 0.0) 
         whole = [q for q in (ws / "_internal_stls" / "fluid_boundary.stl",
                              ws / "fluid_boundary.stl", ws / "geom.stl") if q.exists()]
         staged = read_stl(whole[0]) if whole else None
-        if staged is not None and not both_sides(staged):
+        named = {q.stem: q for q in sorted((ws / "_internal_stls").glob("*.stl"))
+                 if q.name != "fluid_boundary.stl"}
+        lids = [str(p.get("name")) for p in intake_patches or []
+                if isinstance(p, Mapping) and p.get("name") and str(p.get("type") or "wall") != "wall"]
+        # INT-tmp39: VER-14 read at the staged lids' rims, when they are on disk
+        rims = lid_rims([read_stl(named[n]) for n in lids if n in named]) if staged is not None else None
+        if staged is not None and not both_sides(staged, rims):
             return staged, "staged fluid boundary", True
         # VER-14: the staged surface is the part's whole surface with the lids on (cfMesh's geom.stl on a
         # pipe: the outside of the wall too), or only its parts are on disk. VER-15: held FIRST to the fluid's
@@ -361,10 +412,6 @@ def cad_reference(workspace, flow: str, intake_patches=None, cell: float = 0.0) 
         # the inlet lid 2 mm inside the bore on a 57 mm loop, not the confirmed 61.07 mm mouth; abc 00131564,
         # the part's metal (23.0 cm3 against the 59.8 cm3 fluid the engine meshed). It is the next reading
         # only when the fluid's side cannot be told (a lid with outside air on both sides).
-        named = {q.stem: q for q in sorted((ws / "_internal_stls").glob("*.stl"))
-                 if q.name != "fluid_boundary.stl"}
-        lids = [str(p.get("name")) for p in intake_patches or []
-                if isinstance(p, Mapping) and p.get("name") and str(p.get("type") or "wall") != "wall"]
         if named and lids:
             try:
                 # INT-tmp6: each staged face read where it lies - long WALL faces cut to a few wall cells first. A lid

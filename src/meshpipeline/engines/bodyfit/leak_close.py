@@ -19,7 +19,8 @@ could carry no flow on the mesh anyway: it is closed for this run - marked as a 
 wrap lids it) and, for the surface staging, the leak size raised to it (INS-8) - the staging runs once more, and the
 delivered mesh carries "A hole of X mm at (a, b, c) mm was closed; mark it as an opening if flow should pass." as a
 problem to fix. A wider hole, or one that still leaks after the second staging, stops before meshing with its place,
-its width and two choices - use it as an opening, or close it - each the stage's own sticker at that place.
+its width and two choices - use it as an opening, or close it - each the stage's own sticker at that place; its one
+click (INT-tmp45) shows the part again on the stage, where either is marked.
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ from pathlib import Path
 from typing import TypeVar
 
 from meshpipeline.cad.internal_surface import InternalSurfaceError
+from meshpipeline.contracts import one_click as OC
 
 logger = logging.getLogger(__name__)
 _R = TypeVar("_R")
@@ -67,16 +69,30 @@ def leak_of(ws: Path, exc: BaseException) -> dict | None:
     said = " ".join(str(rep.get("words") or "").split())
     if rep.get("refused") != "leak" or not said or said[:80] not in " ".join(str(exc).split()):
         return None
-    rf = (rep.get("record") or {}).get("refusal") or {}
-    if rf.get("lid") or not rf.get("at") or not rf.get("width_mm"):
+    record = rep.get("record") or {}
+    rf = record.get("refusal") or {}
+    if rf.get("lid"):
         return None
-    return {"at_mm": [float(v) for v in rf["at"]], "width_mm": float(rf["width_mm"]),
-            "passage_mm": _wrap_passage(ws, rf["at"]), "from": "wrap"}
+    if rf.get("at") and rf.get("width_mm"):
+        got = _wrap_leak(ws)
+        return {"at_mm": [float(v) for v in rf["at"]], "width_mm": float(rf["width_mm"]),
+                "passage_mm": None if got is None else got["passage_mm"], "from": "wrap"}
+    # INT-tmp32: the wrap could not place its way out (its coarser wraps and its grid gave none): the flood leak test
+    # (INT-tmp12, which always gives a leak a place and a width) places it on the wrap's own soup
+    got = _wrap_leak(ws)
+    if got is None or got["width_mm"] is None or past_a_lid(got["at_mm"], record):
+        return None
+    return {**got, "from": "wrap", "placed_by": RULE_PLACED}
 
 
-def _wrap_passage(ws: Path, at) -> float | None:
-    """The passage beside the wrap's way out (mm): the leak test (INT-tmp12) on the wrap's own soup (the part and its
-    lids, mm) from its first opening's seed - None when it cannot be read."""
+#: INT-tmp32: A WAY OUT THE INSIDE WRAP COULD NOT PLACE is placed by the flood leak test on the wrap's own soup
+RULE_PLACED = "INT-tmp32"
+
+
+def _wrap_leak(ws: Path) -> dict | None:
+    """The wrap's way out by the leak test (INT-tmp12) on its own soup (the part and its lids, mm), flooded from each
+    opening's seed in turn until one gets out: {at_mm, width_mm, passage_mm} (width or passage None when not read);
+    None when every seed stays in, or the soup or seeds are not there."""
     try:
         import numpy as np
 
@@ -87,13 +103,48 @@ def _wrap_passage(ws: Path, at) -> float | None:
         T = np.asarray(read_stl(wd / "inside_soup.stl"), float).reshape(-1, 3, 3)
         seeds = np.atleast_2d(np.loadtxt(wd / "inside_seeds.xyz"))
         V, inv = np.unique(T.reshape(-1, 3), axis=0, return_inverse=True)
-        leak, _f = leak_test(V, inv.reshape(-1, 3), seeds[0], cells=LEAK_CELLS)
-        if leak is None or not math.isfinite(leak.passage):
-            return None
-        return float(leak.passage)
-    except Exception:  # noqa: BLE001 - not measured: the plan's floor is the cell
-        logger.debug("bodyfit internal (%s): the passage beside the wrap's way out was not read", RULE, exc_info=True)
+        F = inv.reshape(-1, 3)
+        lids = None
+        try:      # the soup is the part's triangles, then the lids' (the wrap's own record says how many are the part's)
+            n_part = int(json.loads((wd / "inside_wrap_record.json").read_text(encoding="utf-8"))["part_triangles"])
+            if 0 < n_part < len(F):
+                lids = np.arange(len(F)) >= n_part
+        except (OSError, ValueError, KeyError, TypeError):
+            lids = None
+        for s in seeds:
+            leak, _f = leak_test(V, F, s, cells=LEAK_CELLS, lids=lids)
+            if leak is None:
+                continue
+            return {"at_mm": [round(float(v), 3) for v in leak.point],
+                    "width_mm": round(float(leak.width), 4) if math.isfinite(leak.width) and leak.width > 0 else None,
+                    "passage_mm": round(float(leak.passage), 4) if math.isfinite(leak.passage) else None}
         return None
+    except Exception:  # noqa: BLE001 - not measured: the stop stands as it came
+        logger.debug("bodyfit internal (%s): the wrap's way out was not read", RULE_PLACED, exc_info=True)
+        return None
+
+
+def past_a_lid(at_mm, record: dict) -> bool:
+    """A way out at an opening's own lid (within 1.25 lid radii of its centre in the lid's plane, and about the plane:
+    the wrap's own test, inside._leak_refusal) is past that opening's mark - the user's to move, never a hole to
+    close."""
+    import numpy as np
+    at = np.asarray(at_mm, float)
+    offset = 0.1 * float(record.get("alpha_mm") or 0.0)
+    for o in (record.get("openings") or {}).values():
+        try:
+            c, n = np.asarray(o["centre_mm"], float), np.asarray(o["normal"], float)
+            half, lid = float(o["half_mm"]), float(o["lid_radius_mm"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not np.linalg.norm(n) > 0:
+            continue
+        n = n / np.linalg.norm(n)
+        rel = at - c
+        ax = float(rel @ n)
+        if float(np.linalg.norm(rel - ax * n)) <= 1.25 * lid and abs(ax) <= max(0.5 * half, 4.0 * offset):
+            return True
+    return False
 
 
 def _opening_sizes(patches: list) -> list[float]:
@@ -145,6 +196,7 @@ def closed_words(leak: dict) -> str:
 
 
 def choice_words(leak: dict, cell: float | None, *, tried: bool) -> str:
+    """What the stop found, in plain words (the way forward is its own sentence, LEAK_WAY)."""
     head = (f"The fluid gets out through a hole about {_mm(leak['width_mm'])} mm wide at {_at(leak['at_mm'])} that is "
             "not marked as an opening")
     if tried:
@@ -154,22 +206,26 @@ def choice_words(leak: dict, cell: float | None, *, tried: bool) -> str:
         why = f", wider than the wall cells there (about {_mm(cell)} mm), so it is not closed on its own"
     else:
         why = ""
-    return (head + why + ". Choose one: use it as an opening (place an outlet on it on the picture), or close it "
-            "(mark it as not an opening: it is closed for the mesh, your file stays as it is). Then run again.")
+    return head + why + "."
+
+
+#: INT-tmp45: the stop's way forward - one sentence and its one click (contracts/one_click): the stage shows the part
+#: again, where the hole is marked an opening or closed (the two stickers below, proposed there)
+LEAK_WAY = OC.way("and I will show your part again, so you can mark that hole as an outlet or as closed (closed for "
+                  "the mesh only - your file stays as it is)")
 
 
 def choice_record(leak: dict, cell: float | None, words: str) -> dict:
-    """The stop's two choices, each the stage's own sticker at the hole (the confirmation's opening shape: role,
-    centroid_mm, diameter_mm), so the console offers each as one click."""
+    """The stop's record: its one-click way forward (LEAK_WAY, the product's click record) and the two stage stickers
+    at the hole it proposes (the confirmation's opening shape: role, centroid_mm, diameter_mm) - use it as an
+    opening, or close it."""
     at = [round(float(v), 2) for v in leak["at_mm"]]
     size = round(float(leak["width_mm"]), 3)
     return {"rule": RULE, "at_mm": at, "width_mm": size, "wall_cell_mm": None if cell is None else round(cell, 3),
             "passage_mm": leak.get("passage_mm"), "from": leak.get("from"), "words": words,
-            "choices": [
-                {"label": "Use it as an opening", "send": "use it as an opening",
-                 "sticker": {"role": "outlet", "centroid_mm": at, "diameter_mm": size}},
-                {"label": "Close it", "send": "close it",
-                 "sticker": {"role": "not_an_opening", "centroid_mm": at, "diameter_mm": size}}]}
+            OC.WAY_KEY: dict(LEAK_WAY), "choices": [dict(c) for c in LEAK_WAY["choices"]],
+            "stickers": [{"role": "outlet", "centroid_mm": at, "diameter_mm": size},
+                         {"role": "not_an_opening", "centroid_mm": at, "diameter_mm": size}]}
 
 
 # ------------------------------------------------------------------------------------------------ doing ----
@@ -219,12 +275,12 @@ def tell_closed(ws: Path, leak: dict) -> tuple[str, bool]:
 
 
 def record_choice(ws: Path, leak: dict, cell: float | None, *, tried: bool) -> str:
-    """The stop with its two choices: the staging refusal (INS-44's record, its facts carrying the choice) and the
-    choice file beside the run. Returns the words."""
+    """The stop with its way forward: the staging refusal (INS-44's record, its facts carrying the way and the choice)
+    and the choice file beside the run. Returns the words said live (what was found, then the way's sentence)."""
     from meshpipeline.cad.internal_surface import record_staging_stop
     words = choice_words(leak, cell, tried=tried)
     choice = choice_record(leak, cell, words)
-    record_staging_stop(ws, "hex core", words)
+    record_staging_stop(ws, "hex core", words, way=LEAK_WAY)
     try:
         from meshpipeline.engines.preflight import PREFLIGHT_RECORD
         p = Path(ws) / PREFLIGHT_RECORD
@@ -234,7 +290,7 @@ def record_choice(ws: Path, leak: dict, cell: float | None, *, tried: bool) -> s
     except (OSError, ValueError, ImportError):
         logger.warning("bodyfit internal (%s): the choice was not added to the staging refusal", RULE, exc_info=True)
     (Path(ws) / CHOICE_FILE).write_text(json.dumps(choice, indent=1), encoding="utf-8")
-    return words
+    return f"{words} {LEAK_WAY['words']}"
 
 
 async def staged(ws: Path, state, publish, again: Callable[[], _R]) -> _R:
@@ -274,5 +330,5 @@ async def staged(ws: Path, state, publish, again: Callable[[], _R]) -> _R:
     return rec
 
 
-__all__ = ["CHOICE_FILE", "CLOSED_FILE", "LeakAsked", "RULE", "choice_record", "choice_words", "close_for_run",
-           "closed_words", "leak_of", "staged", "tell_closed", "wall_cell_mm"]
+__all__ = ["CHOICE_FILE", "CLOSED_FILE", "LEAK_WAY", "RULE_PLACED", "LeakAsked", "RULE", "choice_record", "choice_words",
+           "close_for_run", "closed_words", "leak_of", "past_a_lid", "staged", "tell_closed", "wall_cell_mm"]

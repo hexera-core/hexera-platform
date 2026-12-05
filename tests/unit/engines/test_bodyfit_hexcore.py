@@ -399,7 +399,7 @@ MISSED = {"mesh_ok": False, "fatal": [], "failed_checks": 1, "severe_non_ortho_f
 
 def _filled(tmp_path, routes, route="A"):
     (tmp_path / HX.CORE_DIR).mkdir(exist_ok=True)
-    return HB.filled(routes, tmp_path, route, _spec(), bashrc="", deadline=0.0, threads=1)
+    return HB.filled(routes, tmp_path, route, _spec(), bashrc="", threads=1)
 
 
 def test_a_route_with_a_mesh_keeps_its_cubes_and_the_tetrahedra_never_run(tmp_path):
@@ -432,15 +432,13 @@ def test_an_a2_pass_keeps_its_thinning_for_the_weighing(tmp_path):
     assert (tmp_path / HX.CORE_DIR / e["hexcore_collapse"]).exists()
 
 
-def _settle(tmp_path, entry, routes, route="A", left=1e9, oq_of=lambda ws: None):
-    import time
+def _settle(tmp_path, entry, routes, route="A", oq_of=lambda ws: None):
     (tmp_path / HX.CORE_DIR).mkdir(exist_ok=True)
     pm = tmp_path / "constant" / "polyMesh"
     pm.mkdir(parents=True, exist_ok=True)
     (pm / "which").write_text(HX.CUBES)
     record: dict = {"routes": []}
-    HB.settle(routes, tmp_path, route, entry, _spec(), record=record, bashrc="", deadline=time.monotonic() + left,
-              threads=1, min_left=120, oq_of=oq_of)
+    HB.settle(routes, tmp_path, route, entry, _spec(), record=record, bashrc="", threads=1, oq_of=oq_of)
     return record
 
 
@@ -498,7 +496,7 @@ def test_no_time_left_still_weighs_the_cubes(tmp_path):
     # stopped only stalled or crawling, by the child's watch)
     r = _Routes(CLEAN, CLEAN)
     entry = dict(MISSED, filler=HX.CUBES)
-    _settle(tmp_path, entry, r, left=10)
+    _settle(tmp_path, entry, r)
     assert r.calls and "guard_tripped" not in entry
 
 
@@ -512,8 +510,16 @@ def test_the_weighing_is_not_skipped_for_planned_work(tmp_path, monkeypatch):
     (tmp_path / HX.CORE_DIR).mkdir(exist_ok=True)
     (tmp_path / "constant" / "polyMesh").mkdir(parents=True, exist_ok=True)
     HB.settle(r, tmp_path, "A", entry, {**_spec(), "time_budget_s": budget}, record={"routes": []}, bashrc="",
-              deadline=1e18, threads=1, min_left=120, oq_of=lambda ws: None)
+              threads=1, oq_of=lambda ws: None)
     assert r.calls == [HX.TETS]
+
+
+def test_a_missed_cube_mesh_is_weighed_whatever_the_time(tmp_path):
+    # INT-tmp48 (#14): no "too little time" - the weighing runs for its counted reason; only a stall stops it
+    r = _Routes(CLEAN, CLEAN)
+    entry = dict(MISSED, filler=HX.CUBES)
+    _settle(tmp_path, entry, r)
+    assert r.calls == [HX.TETS] and "too little time" not in str(entry.get("filler_compared"))
 
 
 def test_near_tie():
@@ -610,8 +616,7 @@ def test_a_miss_inside_the_layers_is_not_weighed(tmp_path, monkeypatch):
         calls.append(filler)
         return {"route": route, "mesh_ok": True, "severe_non_ortho_faces": 0}
     entry = {"route": "A", "filler": HX.CUBES, "mesh_ok": True, "severe_non_ortho_faces": 4}
-    HB.settle(route_fn, tmp_path, "A", entry, {}, record={}, bashrc="", deadline=1e18, threads=1, min_left=0,
-              oq_of=lambda ws: 0.2)
+    HB.settle(route_fn, tmp_path, "A", entry, {}, record={}, bashrc="", threads=1, oq_of=lambda ws: 0.2)
     assert calls == [] and "inside the layers" in entry["filler_compared"]
 
 

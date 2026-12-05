@@ -63,7 +63,9 @@ MAX_OVERLAP_PAIRS = 60
 #: INS-53: what each failure is, for the stage: the user's to settle (leak, not_connected, cap_failed, overlap,
 #: one_opening) or the mesher's own (ours)
 PROBLEM_KIND = {"too_few_ports": "one_opening", "no_fluid": "leak", "leak": "leak", "port_off_fluid": "cap_failed",
-                "two_fluids": "not_connected", "overlap": "overlap"}
+                "two_fluids": "not_connected", "overlap": "overlap",
+                # INT-tmp47: the staged fluid's point lies in the part's metal (engines/bodyfit/internal)
+                "seed_in_metal": "openings"}
 JOB_FILE = "bodyfit_fluid_job.json"
 RECORD_FILE = "bodyfit_fluid.json"
 BREP_FILE = "bodyfit_fluid.brep"
@@ -80,6 +82,11 @@ RIM_TOLS = (0.01, 0.04, 0.10)
 #: a disc cap: this much wider than the opening, set this share of its size inside the mouth
 DISC_GROW = 1.25
 DISC_INSET = 0.03
+#: INT-tmp38: a disc cap stands for the opening only while it sits within this share of the opening's size below the
+#: lid's centre; a rim that dips deeper is not one flat mouth (a slit along the bore, a notch), and the disc set below
+#: all of it would end the passage short of the opening - the build stops on that cap instead
+RULE_DISC_DEPTH = "INT-tmp38"
+DISC_DEPTH_MAX = 0.1
 #: how far inside a cap the seeds are tried, as shares of the opening's size
 SEED_DEPTHS = (0.02, 0.05, 0.1, 0.2, 0.35, 0.5)
 #: at most this many drop-and-rebuild rounds for sealed caps that ended inside the fluid
@@ -305,6 +312,33 @@ def _face_from_wire(wire):
     return None, ""
 
 
+def ring_cap_frame(port: dict) -> tuple[np.ndarray, np.ndarray, float]:
+    """INT-tmp47: a ring opening's cap - (centre, unit normal, radius) of the flat disc in the mouth's plane spanning the
+    ring's OUTER rim (the bore the declared outer size found). The staged lid is the bore less the centre body, so its
+    rim runs round both; the outer rim's centre is the rim's middle and its radius the rim's farthest point in the
+    plane. Not inset: a centre body's end lies in that plane, and a disc set below it would cut the body, not the
+    flow."""
+    n = np.asarray(port["normal"], float)
+    n = n / (np.linalg.norm(n) or 1.0)
+    rim = np.asarray(port.get("rim") or [], float).reshape(-1, 3)
+    c = np.asarray(port["centroid"], float)
+    if len(rim) < 3:
+        return c, n, 0.5 * port_size(port)
+    c = 0.5 * (rim.min(0) + rim.max(0))
+    off = rim - c
+    lat = off - np.outer(off @ n, n)
+    return c, n, float(np.linalg.norm(lat, axis=1).max())
+
+
+def _ring_cap(port: dict):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
+    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
+    c, n, r = ring_cap_frame(port)
+    circ = gp_Circ(gp_Ax2(gp_Pnt(*[float(v) for v in c]), gp_Dir(*[float(v) for v in n])), r)
+    w = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circ).Edge()).Wire()
+    return BRepBuilderAPI_MakeFace(w, True).Face()
+
+
 def _rim_loop(edges: list, port: dict, boxed: list | None = None):
     """The part's B-rep loop along a lid's rim: the closed wire, from edges whose samples all lie on the rim,
     whose extent and centre match the rim's, its cap sound by INS-52 when the part's faces are given (`boxed`).
@@ -368,17 +402,30 @@ def _rim_loop(edges: list, port: dict, boxed: list | None = None):
     return None, "", why
 
 
+def _disc_offset(port: dict) -> float:
+    """How far along the opening's normal a disc cap sits from the lid's centre (metres, <= 0): inside the WHOLE
+    rim - a mouth that is not flat (a saddle, a chamfer) dips below its centre - and DISC_INSET of its size more."""
+    n = np.asarray(port["normal"], float)
+    n = n / (np.linalg.norm(n) or 1.0)
+    c = np.asarray(port["centroid"], float)
+    rim = np.asarray(port.get("rim") or [], float).reshape(-1, 3)
+    low = min(0.0, float(((rim - c) @ n).min())) if len(rim) else 0.0
+    return low - DISC_INSET * port_size(port)
+
+
+def disc_depth(port: dict) -> float:
+    """INT-tmp38: how deep below the lid's centre a disc cap would sit, as a share of the opening's size."""
+    T = port_size(port)
+    return -_disc_offset(port) / T if T > 0.0 else 0.0
+
+
 def _disc(port: dict):
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
     from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
     n = np.asarray(port["normal"], float)
     n = n / (np.linalg.norm(n) or 1.0)
     T = port_size(port)
-    c = np.asarray(port["centroid"], float)
-    rim = np.asarray(port.get("rim") or [], float).reshape(-1, 3)
-    # inside the WHOLE rim: a mouth that is not flat (a saddle, a chamfer) dips below its centre
-    low = min(0.0, float(((rim - c) @ n).min())) if len(rim) else 0.0
-    c = c + (low - DISC_INSET * T) * n
+    c = np.asarray(port["centroid"], float) + _disc_offset(port) * n
     circ = gp_Circ(gp_Ax2(gp_Pnt(*c), gp_Dir(*n)), 0.5 * DISC_GROW * T)
     w = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circ).Edge()).Wire()
     return BRepBuilderAPI_MakeFace(w, True).Face()
@@ -420,6 +467,17 @@ def _build(job: dict, out: Path, rec: dict) -> None:
     solids = _explore(shape, "solid")
     faces = _explore(shape, "face")
     rec.update(solids=len(solids), faces=len(faces))
+    # INT-tmp41: each solid body's own volume, so a fluid that IS one of them is told (region_sanity)
+    from meshpipeline.engines.bodyfit.region_sanity import MAX_SOLIDS
+    try:
+        vols_ = []
+        for s in solids[:MAX_SOLIDS]:
+            g_ = GProp_GProps()
+            BRepGProp.VolumeProperties_s(s, g_)
+            vols_.append(abs(float(g_.Mass())))
+        rec["solid_volumes_m3"] = vols_
+    except Exception:  # noqa: BLE001 - a record only
+        rec["solid_volumes_m3"] = []
     limit = int(job.get("max_faces") or 0)
     if limit and len(faces) > limit:
         raise _Stop("too_big", faces=len(faces), limit=limit)
@@ -445,6 +503,12 @@ def _build(job: dict, out: Path, rec: dict) -> None:
     caps: list[dict] = []
     if not fluid_domain:
         for p in ports:
+            if p.get("centre_body"):
+                # INT-tmp47: a ring round a centre body - the cap is the flat disc on its outer rim, in the mouth's
+                # plane (a hub's struts split the bore's own loop, and the body's end lies in that plane)
+                caps.append({"name": p["name"], "role": p["role"], "face": _ring_cap(p), "how": "ring",
+                             "declared": True, "port": p})
+                continue
             face, how, why = _rim_loop(edges, p, boxed)
             if face is None:
                 rec["notes"].append(f"{p['name']}: {why} - a disc cap just inside the mouth")
@@ -467,6 +531,24 @@ def _build(job: dict, out: Path, rec: dict) -> None:
             return _Stop("overlap", {"at_mm": [round(v * 1000.0, 1) for v in ov[1]], "bodies": ov[0]},
                          n=ov[0], x=ov[1][0] * 1000.0, y=ov[1][1] * 1000.0, z=ov[1][2] * 1000.0)
         return _Stop(code, kw.pop("_problem", None), **kw)
+
+    def deep_discs(names: list[str]) -> None:
+        """INT-tmp38: a disc cap set deeper than DISC_DEPTH_MAX below its lid is not the opening - the build stops on
+        it (port_off_fluid), and the run meshes the staged wall with its own lid instead (INT-tmp15)."""
+        deep = [c for c in caps if c["name"] in names and c["how"] == "disc"
+                and disc_depth(c["port"]) > DISC_DEPTH_MAX]
+        if not deep:
+            return
+        rec["disc_too_deep"] = {c["name"]: round(disc_depth(c["port"]), 4) for c in deep}
+        rec["notes"].append(f"{RULE_DISC_DEPTH}: " + "; ".join(
+            f"{c['name']}: its rim dips so far that a disc inside all of it sits {disc_depth(c['port']):.0%} of the "
+            "opening's size below the lid, short of the opening" for c in deep))
+        missing = [c["name"] for c in deep]
+        raise problem("port_off_fluid", names=" and ".join(missing),
+                      _problem={"openings": missing, "caps": dict.fromkeys(missing, "disc"), "rule": RULE_DISC_DEPTH,
+                                "at_mm": [[round(v * 1000.0, 1) for v in c["port"]["centroid"]] for c in deep]})
+
+    deep_discs([c["name"] for c in caps if c["declared"]])
 
     def run_maker():
         mv = BOPAlgo_MakerVolume()
@@ -527,6 +609,10 @@ def _build(job: dict, out: Path, rec: dict) -> None:
             on = sum(_area(f) for i in chosen for f in _explore(vols[i], "face")
                      if any(f.IsSame(x) for x in images[k]))
             whole = _area(c["face"])
+            if c["port"].get("centre_body") and float(c["port"].get("area") or 0.0) > 0.0:
+                # INT-tmp47: a ring's cap spans the bore; the fluid crosses only the ring round the centre body (the
+                # staged lid's area)
+                whole = min(whole, float(c["port"]["area"]))
             if whole > 0.0 and on / whole < CAP_COVER:
                 to_disc.add(k)
                 rec["notes"].append(f"{c['name']}: its {c['how']} cap closed {on / whole:.0%} of itself on the fluid "
@@ -536,6 +622,7 @@ def _build(job: dict, out: Path, rec: dict) -> None:
         rec["wrong_seals_dropped"] += len(bad)
         for k in to_disc:
             caps[k] = {**caps[k], "face": _disc(caps[k]["port"]), "how": "disc"}
+        deep_discs([caps[k]["name"] for k in to_disc])
         caps = [c for k, c in enumerate(caps) if k not in bad]
         count_caps()
     if not chosen:
@@ -556,6 +643,10 @@ def _build(job: dict, out: Path, rec: dict) -> None:
                     if any(f.IsSame(x) for x in images[k]):
                         got.append(f)
         port_faces[p["name"]] = got
+    if fluid_domain:
+        # INT-tmp34: a face two lids take (a ring and the disc it rims, confirmed as two openings on one end) is one
+        # opening's only - else the mesh's surface step finds no face of its own for the other and the run ends
+        port_faces = _one_claim_each(port_faces, ports)
     missing = [n for n, fs in port_faces.items() if not fs]
     if missing:
         how = {c["name"]: c["how"] for c in caps if c.get("declared")}
@@ -665,6 +756,12 @@ def _build(job: dict, out: Path, rec: dict) -> None:
     rec["caps"] = [{"name": n, "role": next(p["role"] for p in ports if p["name"] == n),
                     "how": next((c["how"] for c in caps if c.get("declared") and c["name"] == n), "face"),
                     "faces": len(fs), "face_centroids": [_centroid(f) for f in fs],
+                    # INT-tmp34: each face's area beside its centre, so the mesh's surface step tells apart faces
+                    # whose centres coincide
+                    "face_areas": [_area(f) for f in fs],
+                    # INT-tmp49: each face's rim box, so the mesh's surface step takes a face for the opening only
+                    # where it lies on this face, never on a centre that merely coincides
+                    "face_boxes": [rim_box(face_rim(f)) for f in fs],
                     "area_m2": float(sum(_area(f) for f in fs))} for n, fs in port_faces.items()]
     rec["sealed_on_fluid"] = sum(1 for k, c in enumerate(caps) if not c["declared"]
                                  and any(_share_any(vols[i], images[k]) for i in idx))
@@ -673,6 +770,57 @@ def _build(job: dict, out: Path, rec: dict) -> None:
     if not agrees:
         rec["held_brep"] = HELD_BREP
         raise _Stop("volume_off", got=vol * 1e6, want=float(want or 0.0) * 1e6)
+
+
+#: INT-tmp34: ONE FACE, ONE OPENING ON A FLUID DOMAIN. In the lab, an end face split into a ring and the disc it rims,
+#: confirmed as two openings; each opening's lid took both faces (their centres coincide), the mesh's surface step gave
+#: both to the first and found "no CAD face for the opening" outlet_2 - the run ended at its first step. A face more
+#: than one lid takes goes to the opening whose own area it matches best (by ratio), and an opening left with no
+#: face takes back, from one holding several, the face that matches it best.
+RULE_ONE_CLAIM = "INT-tmp34"
+
+
+def face_owners(face_areas: list[float], claims: list[list[str]], port_area: dict[str, float]) -> list[str]:
+    """INT-tmp34: the one opening each face goes to. `claims[k]`: the openings whose lid takes face k (in port order);
+    a face one lid takes is that opening's; of several, the one whose own area (`port_area`) is nearest the face's by
+    ratio (the first on a tie or with no area). Then an opening that claimed a face but holds none takes, from an
+    opening holding two or more, the face of its claim nearest its own area."""
+    def miss(a: float, name: str) -> float:
+        pa = float(port_area.get(name) or 0.0)
+        return abs(math.log(a / pa)) if a > 0.0 and pa > 0.0 else math.inf
+    def best(a: float, ns: list[str]) -> str:
+        return min(ns, key=lambda n: (miss(a, n), ns.index(n)))
+    owner = [ns[0] if len(ns) == 1 else best(a, ns) for a, ns in zip(face_areas, claims, strict=True)]
+    for name in dict.fromkeys(n for ns in claims for n in ns):
+        if name in owner:
+            continue
+        held = {o: owner.count(o) for o in owner}
+        mine = [k for k, ns in enumerate(claims) if name in ns and held.get(owner[k], 0) >= 2]
+        if mine:
+            k = min(mine, key=lambda j: (miss(face_areas[j], name), j))
+            owner[k] = name
+    return owner
+
+
+def _one_claim_each(port_faces: dict[str, list], ports: list[dict]) -> dict[str, list]:
+    """INT-tmp34 on the CAD faces: each face once (TopoDS IsSame), its owner by face_owners."""
+    faces: list = []
+    claims: list[list[str]] = []
+    for name, fs in port_faces.items():
+        for f in fs:
+            k = next((j for j, g in enumerate(faces) if g.IsSame(f)), None)
+            if k is None:
+                faces.append(f)
+                claims.append([name])
+            elif name not in claims[k]:
+                claims[k].append(name)
+    if all(len(c) == 1 for c in claims):
+        return port_faces
+    owner = face_owners([_area(f) for f in faces], claims, {p["name"]: float(p.get("area") or 0.0) for p in ports})
+    out: dict[str, list] = {n: [] for n in port_faces}
+    for f, o in zip(faces, owner, strict=True):
+        out[o].append(f)
+    return out
 
 
 #: INT-tmp16: a fluid of separate spaces where not every space is fed meshes the spaces that hold an inlet AND an
@@ -1147,8 +1295,83 @@ def _area(face) -> float:
     return abs(float(g.Mass()))
 
 
+#: INT-tmp49: A FACE IS AN OPENING'S ONLY WHEN IT LIES ON THE OPENING'S LID. A fluid domain's port face was found by
+#: its centre alone (near the lid's plane, within half the opening's size of the lid's centre): a cyclone's flat lid -
+#: a ring round its 51 mm outlet mouth, in the mouth's plane, its centre on the same axis - was taken as the outlet
+#: too, and the delivered outlet was 24.6 times the opening (49,824 mm2 against 2,023). Now every point along the
+#: face's edges must lie on the staged lid: within LID_REACH of the opening's size of the lid's triangles (with no
+#: triangles staged: of its plane, and within half its size of its centre). The face's centre still lies on the lid's
+#: plane (a ring's centre is in its hole, so it is not asked to lie on the triangles).
+RULE_ON_LID = "INT-tmp49"
+LID_REACH = 0.05
+#: points read along each edge of a face for its rim (on the CAD kernel's side and on gmsh's, internal_mesh)
+RIM_SAMPLES = 33
+
+
+def points_to_triangles(points, tris) -> np.ndarray:
+    """Each point's distance to the nearest of the triangles (any one unit in, the same out)."""
+    p = np.asarray(points, dtype=float).reshape(-1, 3)
+    t = np.asarray(tris, dtype=float).reshape(-1, 3, 3)
+    if not len(t):
+        return np.full(len(p), np.inf)
+    a, b, c = t[:, 0], t[:, 1], t[:, 2]
+    n = np.cross(b - a, c - a)
+    nn = np.linalg.norm(n, axis=1)
+    un = n / np.maximum(nn, 1e-300)[:, None]
+    out = np.empty(len(p))
+    step = max(1, 200_000 // len(t))
+    for s in range(0, len(p), step):
+        q = p[s:s + step]
+        h = np.einsum("nmk,mk->nm", q[:, None, :] - a[None], un)
+        f = q[:, None, :] - h[..., None] * un[None]
+        inside = np.broadcast_to(nn[None] > 0.0, h.shape).copy()
+        for u, v in ((a, b), (b, c), (c, a)):
+            inside &= np.einsum("nmk,mk->nm", np.cross((v - u)[None], f - u[None]), n) >= 0.0
+        d = np.where(inside, np.abs(h), np.inf)
+        for u, v in ((a, b), (b, c), (c, a)):
+            uv = v - u
+            w = np.einsum("nmk,mk->nm", q[:, None, :] - u[None], uv) / np.maximum(np.einsum("mk,mk->m", uv, uv),
+                                                                                     1e-300)[None]
+            foot = u[None] + np.clip(w, 0.0, 1.0)[..., None] * uv[None]
+            d = np.minimum(d, np.linalg.norm(q[:, None, :] - foot, axis=2))
+        out[s:s + step] = d.min(axis=1)
+    return out
+
+
+def on_lid(points, port: dict) -> bool:
+    """INT-tmp49: every point lies on the opening's staged lid - within LID_REACH of its size of the lid's triangles
+    (`port["lid"]`), or, with none staged, of the lid's plane and within half its size of its centre."""
+    P = np.asarray(points, float).reshape(-1, 3)
+    if not len(P):
+        return False
+    T = port_size(port)
+    reach = LID_REACH * T
+    lid = np.asarray(port.get("lid") or [], float).reshape(-1, 3, 3)
+    if len(lid):
+        return float(points_to_triangles(P, lid).max()) <= reach
+    n = np.asarray(port["normal"], float)
+    n = n / (np.linalg.norm(n) or 1.0)
+    off = P - np.asarray(port["centroid"], float)
+    along = np.abs(off @ n)
+    lateral = np.linalg.norm(off - np.outer(off @ n, n), axis=1)
+    return float(along.max()) <= reach and float(lateral.max()) <= 0.5 * T + reach
+
+
+def face_rim(face, n: int = RIM_SAMPLES) -> np.ndarray:
+    """INT-tmp49: the points along every edge of a face (RIM_SAMPLES on each; (k, 3), the shape's units)."""
+    got = [s for ed in _explore(face, "edge") for s in [_edge_samples(ed, n)] if s is not None]
+    return np.vstack(got) if got else np.zeros((0, 3))
+
+
+def rim_box(points) -> list[float]:
+    """INT-tmp49: the box of a face's rim points [x0, y0, z0, x1, y1, z1] ([] when there are none)."""
+    P = np.asarray(points, float).reshape(-1, 3)
+    return [*P.min(axis=0).tolist(), *P.max(axis=0).tolist()] if len(P) else []
+
+
 def _face_on_lid(face, port: dict) -> bool:
-    """A fluid domain's port face: its centre within the lid (near the rim's plane and inside its extent)."""
+    """A fluid domain's port face: its centre near the lid (on the rim's plane, inside its extent) and, INT-tmp49,
+    every point along its edges on the staged lid itself (on_lid)."""
     c = np.asarray(_centroid(face))
     n = np.asarray(port["normal"], float)
     n = n / (np.linalg.norm(n) or 1.0)
@@ -1156,7 +1379,10 @@ def _face_on_lid(face, port: dict) -> bool:
     off = c - np.asarray(port["centroid"], float)
     along = abs(float(off @ n))
     lateral = float(np.linalg.norm(off - (off @ n) * n))
-    return along <= 0.02 * T and lateral <= 0.5 * T
+    if not (along <= 0.02 * T and lateral <= 0.5 * T):
+        return False
+    rim = face_rim(face)
+    return on_lid(rim, port) if len(rim) else True
 
 
 # ------------------------------------------------------------------------------------------- the process ----

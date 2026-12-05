@@ -352,6 +352,11 @@ async def _settle(inbound: InboundMessage, db, *, gate: dict, locked, messages: 
                                           session_repo=session_repo, logger=logger, gate=gate)
     if rerouted is not None:
         return rerouted
+    # INT-tmp46: the one click back to the openings ("mark the openings again") opens the stage again
+    remarked = await _settle_remark(inbound, db, locked=locked, messages=messages, revision=revision,
+                                    session_repo=session_repo, logger=logger, gate=gate)
+    if remarked is not None:
+        return remarked
     approval = gate.get("approval")
     if ap.is_live(approval):
         # the summary's own engine, named in the answer, is part of the yes, not a change
@@ -792,7 +797,7 @@ async def _settle_route_change(inbound: InboundMessage, db, *, locked, messages:
     from meshpipeline.agents.intake import flow
     from meshpipeline.application import geometry_hold as gh
     from meshpipeline.application import purpose_map as pm
-    from meshpipeline.application.geometry_confirmation import _is_declaration, fea_declared, thermal_declared
+    from meshpipeline.application.geometry_confirmation import fea_declared, thermal_declared
 
     if not flow.latest_declaration(messages) or thermal_declared(messages):
         return None
@@ -802,6 +807,26 @@ async def _settle_route_change(inbound: InboundMessage, db, *, locked, messages:
         return None
     if not gh.stage_can_reopen(str(inbound.session_id)):
         return None
+    reply = await _restage(inbound, db, locked=locked, messages=messages, session_repo=session_repo, gate=gate,
+                           why="the analysis changed after the stage")
+    if reply is None:
+        return None
+    logger.info("intake message: the analysis changed after the stage (%s -> %s) - the stage opens again - "
+                "session=%s", was, named.route, inbound.session_id)
+    return MessageOutcome(status=MessageStatus.geometry_hold, reply=reply, queued_naming=True, restage=True,
+                          transition=GateTransition(revision=revision))
+
+
+async def _restage(inbound: InboundMessage, db, *, locked, messages: list, session_repo, gate: dict,
+                   why: str) -> str | None:
+    """THE STAGE OPENS AGAIN on the part the check already read: the confirmation and its naming withdrawn and the
+    naming queued again (application/geometry_hold.reopen_stage, queue_naming), the stage's declarations and openings
+    taken off the session, a live plan withdrawn (`why`), and the stage line stored as the reply. Returns that reply;
+    None when the naming could not be queued (nothing else changed)."""
+    from meshpipeline.application import geometry_hold as gh
+    from meshpipeline.application import purpose_map as pm
+    from meshpipeline.application.geometry_confirmation import _is_declaration
+
     kept = [m for m in messages if not _is_declaration(m)]
     interpretation = await gh.interpretation_payload(db, locked, inbound.owner_id, inbound.organization_id)
     gh.reopen_stage(str(inbound.session_id))
@@ -811,12 +836,44 @@ async def _settle_route_change(inbound: InboundMessage, db, *, locked, messages:
                                                              if not _is_declaration(m)])
     await session_repo.set_intake_patches(db, inbound.session_id, [])
     if ap.is_live(gate.get("approval")):
-        gate = {**gate, "approval": ap.invalidate(gate.get("approval"), "the analysis changed after the stage")}
+        gate = {**gate, "approval": ap.invalidate(gate.get("approval"), why)}
         await session_repo.set_intake_gate(db, inbound.session_id, gate)
     reply = gh.hold_reply(False, "", pm.reading_for(kept))
     await session_repo.append_message(db, inbound.session_id, "assistant", reply)
-    logger.info("intake message: the analysis changed after the stage (%s -> %s) - the stage opens again - "
-                "session=%s", was, named.route, inbound.session_id)
+    return reply
+
+
+#: INT-tmp46: said when a "mark the openings again" click finds no part check to show the part again from
+REMARK_NO_STAGE = ("I can't show this part again here, so its openings can't be marked again in this chat. Upload "
+                   "the part again and mark its openings on the picture - the upload box is below the chat.")
+REMARK_RULE = "INT-tmp46"
+
+
+async def _settle_remark(inbound: InboundMessage, db, *, locked, messages: list, revision: str,
+                         session_repo, logger, gate: dict) -> MessageOutcome | None:
+    """INT-tmp46: THE CLICK BACK TO THE OPENINGS. A run that ended on, or delivered with, a problem the openings settle
+    offers one click (contracts/one_click, INT-tmp45) that sends "mark the openings again". Its answer is the stage
+    opening again on this part, exactly as a change of analysis reopens it (_restage): the confirmed openings are
+    withdrawn and the part is shown to mark them again, on the same route. With no part check to show it from, the
+    reply says so and what to do instead. None for any other message."""
+    from meshpipeline.agents.intake import flow
+    from meshpipeline.application import geometry_hold as gh
+    from meshpipeline.contracts.one_click import answered_send
+
+    send = answered_send(inbound.content)
+    if not send:
+        return None
+    reply = None
+    if flow.latest_declaration(messages) and gh.stage_can_reopen(str(inbound.session_id)):
+        reply = await _restage(inbound, db, locked=locked, messages=messages, session_repo=session_repo, gate=gate,
+                               why="the openings are being marked again")
+    if reply is None:
+        await session_repo.append_message(db, inbound.session_id, "assistant", REMARK_NO_STAGE)
+        logger.info("intake message (%s): %r - no part check to show the part again from - session=%s",
+                    REMARK_RULE, send, inbound.session_id)
+        return MessageOutcome(status=MessageStatus.geometry_hold, reply=REMARK_NO_STAGE,
+                              transition=GateTransition(revision=revision))
+    logger.info("intake message (%s): %r - the stage opens again - session=%s", REMARK_RULE, send, inbound.session_id)
     return MessageOutcome(status=MessageStatus.geometry_hold, reply=reply, queued_naming=True, restage=True,
                           transition=GateTransition(revision=revision))
 

@@ -1,5 +1,6 @@
 """INT-tmp13: a leak through an unmarked hole in the hex core's internal staging - a hole no wider than the wall cell
-there is closed for the run, staged again once and told as a problem to fix; a wider one stops with two choices.
+there is closed for the run, staged again once and told as a problem to fix; a wider one stops with its one-click way
+forward (INT-tmp45) and the two stage stickers it proposes.
 INT-tmp12 for the wrap's way out (b001_075's seed in a wall cube). Synthetic pipes only (millimetres)."""
 from __future__ import annotations
 
@@ -43,8 +44,8 @@ def _pipe(hole_segments: int, hole_rings: int):
         r = ring(int(z / DZ))
         c = np.array([0, 0, z])
         T += [[c, r[j], r[(j + 1) % N]] for j in range(N)]
-    T = np.asarray(T, float)
-    V, inv = np.unique(T.reshape(-1, 3), axis=0, return_inverse=True)
+    tri = np.asarray(T, float)
+    V, inv = np.unique(tri.reshape(-1, 3), axis=0, return_inverse=True)
     return V, inv.reshape(-1, 3), lids
 
 
@@ -107,7 +108,7 @@ def test_without_the_problems_record_the_closed_hole_is_a_told_note(tmp_path, mo
             raise ImportError("no problems_to_fix")
         return real(name, *a, **k)
     stop = InternalSurfaceError("the closed fluid boundary leaks")
-    stop.leak = {"at_mm": [50.0, 0.0, 200.0], "width_mm": 4.0, "passage_mm": 50.0}  # type: ignore[attr-defined]
+    stop.leak = {"at_mm": [50.0, 0.0, 200.0], "width_mm": 4.0, "passage_mm": 50.0}
     monkeypatch.setattr(builtins, "__import__", no_module)
     rec, _c = _run(tmp_path, [stop, {"staged": True}])
     monkeypatch.setattr(builtins, "__import__", real)
@@ -117,23 +118,27 @@ def test_without_the_problems_record_the_closed_hole_is_a_told_note(tmp_path, mo
     assert json.loads((tmp_path / LC.CLOSED_FILE).read_text())["as_problem"] is False
 
 
-def test_big_side_hole_stops_with_the_two_choices(tmp_path):
+def test_big_side_hole_stops_with_its_one_click_way_forward(tmp_path):
     stop = _stop_of(6, 12)                                           # about 29 x 30 mm
     assert stop.leak["width_mm"] > 15.0
     with pytest.raises(LC.LeakAsked) as got:
         _run(tmp_path, [stop])
     words = str(got.value)
-    assert "not marked as an opening" in words and "use it as an opening" in words and "close it" in words
-    assert "Then run again." in words
+    assert "not marked as an opening" in words
+    # INT-tmp45: what it found, then ONE sentence with its one click, in the product's click record
+    assert words.endswith(LC.LEAK_WAY["words"]) and 'reply "mark the openings again"' in words.lower()
     choice = json.loads((tmp_path / LC.CHOICE_FILE).read_text())
-    assert [c["label"] for c in choice["choices"]] == ["Use it as an opening", "Close it"]
-    assert [c["sticker"]["role"] for c in choice["choices"]] == ["outlet", "not_an_opening"]
+    assert choice["choices"] == [{"label": "Mark the openings again", "send": "mark the openings again"}]
+    assert choice["way_forward"] == LC.LEAK_WAY
+    assert [s["role"] for s in choice["stickers"]] == ["outlet", "not_an_opening"]   # proposed on the stage
     assert choice["wall_cell_mm"] < choice["width_mm"]
     pre = json.loads((tmp_path / "preflight_refusal.json").read_text()) \
         if (tmp_path / "preflight_refusal.json").exists() else None
     from meshpipeline.engines.preflight import read_refusal
     ref = read_refusal(tmp_path)
     assert ref is not None and ref.gate == "staging" and ref.facts["leak_choice"]["choices"]
+    assert ref.facts["way_forward"] == LC.LEAK_WAY                    # the ladder's one offer reads it there
+    assert ref.facts["reason"] == choice["words"]                    # the finding, without the way
     assert pre is None or pre["facts"]["leak_choice"]["width_mm"] == choice["width_mm"]
     assert not (tmp_path / "closed_holes.json").exists()            # nothing closed on its own
 
@@ -141,7 +146,7 @@ def test_big_side_hole_stops_with_the_two_choices(tmp_path):
 def test_a_small_hole_that_still_leaks_after_closing_stops_with_the_choices(tmp_path, monkeypatch):
     _fake_problems(monkeypatch)
     stop = InternalSurfaceError("the closed fluid boundary leaks")
-    stop.leak = {"at_mm": [50.0, 0.0, 200.0], "width_mm": 4.0, "passage_mm": 50.0}  # type: ignore[attr-defined]
+    stop.leak = {"at_mm": [50.0, 0.0, 200.0], "width_mm": 4.0, "passage_mm": 50.0}
     with pytest.raises(LC.LeakAsked) as got:
         _run(tmp_path, [stop, stop])
     assert "closed for this run, but the fluid still got out" in str(got.value)
@@ -182,6 +187,58 @@ def test_wrap_leak_is_closed_by_a_marked_hole_only(tmp_path):
     done = LC.close_for_run(tmp_path, {"at_mm": [50.0, 0.0, 200.0], "width_mm": 5.0, "from": "wrap"})
     assert "close_up_to_mm" not in done and not (tmp_path / "leak_closing.json").exists()
     assert (tmp_path / LC.WRAP_REPORT_BEFORE).exists() and not (tmp_path / "inside_wrap_report.json").exists()
+
+
+def _wrap_left_no_place(tmp_path, hole_segments: int, hole_rings: int, *, lid_at_hole: bool = False):
+    """The inside wrap's leak refusal with no place (its coarser wraps and its grid gave none), its soup and seeds in
+    its work folder as the wrap leaves them."""
+    from meshpipeline.cad.alpha_wrap.inside_stage import WORK_DIR
+    from meshpipeline.cad.alpha_wrap.mesh_ops import write_stl
+    V, F, lids = _pipe(hole_segments, hole_rings)
+    wd = tmp_path / WORK_DIR
+    wd.mkdir()
+    write_stl(wd / "inside_soup.stl", V, F)
+    np.savetxt(wd / "inside_seeds.xyz", np.array([[0.0, 0.0, 5.0], [0.0, 0.0, L - 5.0]]))
+    (wd / "inside_wrap_record.json").write_text(json.dumps({"part_triangles": int((~lids).sum())}))
+    ops = {"in": {"centre_mm": [0, 0, 0], "normal": [0, 0, -1], "half_mm": 50.0, "lid_radius_mm": 75.0},
+           "out": {"centre_mm": [0, 0, L], "normal": [0, 0, 1], "half_mm": 50.0, "lid_radius_mm": 75.0}}
+    if lid_at_hole:          # a third opening marked right on the hole: the way out is past its lid
+        ops["side"] = {"centre_mm": [R, 0, L / 2], "normal": [1, 0, 0], "half_mm": 15.0, "lid_radius_mm": 22.5}
+    words = "The fluid inside your part gets out through a hole that is not marked as an opening."
+    (tmp_path / "inside_wrap_report.json").write_text(json.dumps(
+        {"refused": "leak", "users": True, "words": words,
+         "record": {"alpha_mm": 1.0, "openings": ops,
+                    "refusal": {"from_opening": "in", "lid": None, "at": None, "width_mm": None}}}))
+    return InternalSurfaceError(words)
+
+
+def test_a_way_out_the_wrap_could_not_place_is_placed_by_the_flood_on_its_own_soup(tmp_path):
+    """INT-tmp32: the wrap's leak refusal carried no place, so INT-tmp13 let it stand as a run-ending stop with no
+    place for the user to mark. The flood leak test on the wrap's own soup places it; INT-tmp13 then settles it."""
+    got = LC.leak_of(tmp_path, _wrap_left_no_place(tmp_path, 6, 12))
+    assert got is not None and got["from"] == "wrap" and got["placed_by"] == LC.RULE_PLACED == "INT-tmp32"
+    assert abs(got["at_mm"][0] - R) < 10.0 and abs(got["at_mm"][2] - L / 2) < 20.0
+    assert 10.0 < got["width_mm"] < 45.0 and got["passage_mm"] is not None
+
+
+def test_a_placed_wrap_way_out_is_settled_by_int_tmp13(tmp_path, monkeypatch):
+    stop = _wrap_left_no_place(tmp_path, 6, 12)
+    with pytest.raises(LC.LeakAsked):                                # wider than the wall cell: the stop and its way
+        _run(tmp_path, [stop])
+    choice = json.loads((tmp_path / LC.CHOICE_FILE).read_text())
+    assert choice["from"] == "wrap" and abs(choice["at_mm"][0] - R) < 10.0
+    assert [s["role"] for s in choice["stickers"]] == ["outlet", "not_an_opening"]
+
+
+def test_an_unplaced_way_out_found_at_an_openings_own_lid_is_not_a_hole(tmp_path):
+    assert LC.leak_of(tmp_path, _wrap_left_no_place(tmp_path, 6, 12, lid_at_hole=True)) is None
+    assert LC.past_a_lid([R, 0.0, L / 2 + 3.0], {"alpha_mm": 1.0, "openings": {
+        "side": {"centre_mm": [R, 0, L / 2], "normal": [1, 0, 0], "half_mm": 15.0, "lid_radius_mm": 22.5}}})
+    assert not LC.past_a_lid([R, 0.0, L / 2], {"alpha_mm": 1.0, "openings": {}})
+
+
+def test_a_sealed_soup_leaves_the_unplaced_stop_as_it_came(tmp_path):
+    assert LC.leak_of(tmp_path, _wrap_left_no_place(tmp_path, 0, 0)) is None
 
 
 @pytest.mark.parametrize("inside_mm", [0.05, 2.0])

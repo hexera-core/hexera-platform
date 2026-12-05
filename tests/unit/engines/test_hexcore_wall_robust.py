@@ -41,7 +41,7 @@ def _fake_stage(results: list, calls: list):
     """A runner._stage stand-in: each call takes the next result ((exit, record) or an exception to raise)."""
     import subprocess
 
-    def stage(ws, name, *, timeout, threads, extra=()):
+    def stage(ws, name, *, threads, extra=(), timeout=None):
         calls.append({"name": name, "extra": tuple(extra), "timeout": timeout})
         r = results.pop(0)
         if isinstance(r, subprocess.TimeoutExpired):
@@ -88,20 +88,19 @@ def test_a_wall_stage_that_dies_on_a_signal_is_caught_and_the_file_wrapped(tmp_p
     assert "stopped on its faces" in why_wrapped(WRP.reason_of({}, rc, rec))
 
 
-def test_a_wall_stage_past_its_share_is_stopped_there_and_the_file_wrapped(tmp_path, monkeypatch):
-    import subprocess
-    import time
-
+def test_a_wall_stage_stopped_by_its_watch_is_not_run_again_and_the_file_wrapped(tmp_path, monkeypatch):
     from meshpipeline.engines.bodyfit import runner as R
+    from meshpipeline.sandbox.safe_exec import StalledExpired
     calls: list = []
-    monkeypatch.setattr(R, "_stage", _fake_stage([subprocess.TimeoutExpired(["x"], 675.0)], calls))
-    by = time.monotonic() + 675.0
-    rc, rec = R._surface_or_heal(tmp_path, wall_by=by, threads=2)
-    # the share is spent: no second way, the wrap takes it from here
-    assert rc == R.WALL_STOPPED_RC and len(calls) == 1 and rec["stopped"] == "time"
-    assert calls[0]["timeout"] <= 675.0 and "time limit" in rec["why"]
+    monkeypatch.setattr(R, "_stage", _fake_stage([StalledExpired(["x"], None, silence_s=900.0, ran_s=1000.0)], calls))
+    rc, rec = R._surface_or_heal(tmp_path, threads=2)
+    # INT-tmp48: no share of the time is given to the stage (no limit passed); stopped by its watch, the wrap takes it
+    assert rc == R.WALL_STOPPED_RC and len(calls) == 1 and rec["stopped"] == "stall"
+    assert calls[0]["timeout"] is None and "time limit" not in rec["why"] and "no progress" in rec["why"]
     go, _why = WRP.wanted({"wrap": {"allowed": True}}, rc)
     assert go and WRP.reason_of({}, rc, rec) == WRP.REASON_WALL_SLOW
+    from meshpipeline.cad.alpha_wrap.words import why_wrapped
+    assert "stopped making progress" in why_wrapped(WRP.REASON_WALL_SLOW)
 
 
 def test_a_file_that_is_not_closed_is_not_run_the_second_way(tmp_path, monkeypatch):

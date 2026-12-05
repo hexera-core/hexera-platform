@@ -104,6 +104,16 @@ _SIZE_ERR_QUANTUM = 0.01
 _DIST_QUANTUM_M = 1e-6
 
 
+#: INT-tmp47 (placeholder id), A RING'S CENTRE BODY IS NOT ITS OPENING. An opening declared as a ring round a centre
+#: body (a fan's annulus round its hub, an annular passage round its rod) is the bore less the body. Marked at its
+#: centre, the flat face standing there is the centre body's own end: a 40 mm fan's 22.7 mm hub disc (404 mm2) was
+#: bound as its inlet and outlet, the staging took the solid for the flow, and the hex core planned and meshed the
+#: part's metal (the 8 mm hub-to-frame passage outside the staged fluid). A face with no hole of its own, centred
+#: within the declared centre body and no larger than the body's end disc (the binder's band), is never the port.
+RING_CENTRE_RULE = "INT-tmp47"
+CENTRE_FACE_AREA_HI = 1.25
+
+
 def _band_ok(measured: float, declared: float) -> bool:
     ratio = measured / declared
     return _AREA_BAND_LO <= ratio <= _AREA_BAND_HI
@@ -140,6 +150,28 @@ def _shape_agrees(opening: dict, port: dict) -> bool:
         return False
     fill = float(opening.get("area_m2") or 0.0) / (wh[0] * wh[1])
     return abs(fill - fill_want) <= _FILL_TOL
+
+
+def _ring_bore_area(port: dict) -> float | None:
+    """INT-tmp47: the bore area (m2) of an opening declared as a ring round a centre body (`d_m` the bore, `inner_d_m`
+    the body); None for any other declaration."""
+    d, di = port.get("d_m"), port.get("inner_d_m")
+    if not d or not di or not 0.0 < float(di) < float(d):
+        return None
+    return math.pi * 0.25 * float(d) ** 2
+
+
+def centre_body_face(port: dict, area: float, centroid, opening) -> bool:
+    """INT-tmp47: whether a candidate flat face is the centre body's own end face of a ring the port declares: no hole
+    of its own (`opening` None), centred within the declared centre body round the port's mark, and no larger than
+    the body's end disc (CENTRE_FACE_AREA_HI). Such a face is never the port: the flow crosses the ring round it."""
+    if opening is not None or _ring_bore_area(port) is None or not port.get("near_m"):
+        return False
+    r_body = 0.5 * float(port["inner_d_m"])
+    near = tuple(float(v) for v in port["near_m"])
+    if math.dist(near, tuple(float(v) for v in centroid)) > r_body:
+        return False
+    return float(area) <= CENTRE_FACE_AREA_HI * math.pi * r_body ** 2
 
 
 def select_declared_openings(candidates: list, declared: list) -> list:
@@ -204,15 +236,24 @@ def select_declared_openings(candidates: list, declared: list) -> list:
             errs.append(abs(area / declared_area - 1.0))
         if (opening is not None and opening.get("area_m2")
                 and _shape_agrees(opening, port)):
-            for measure in {float(opening["area_m2"]),
-                            float(opening["area_m2"]) - filled.get(idx, 0.0)}:
+            measures = {float(opening["area_m2"]), float(opening["area_m2"]) - filled.get(idx, 0.0)}
+            if opening.get("filled"):
+                # the faces standing in the bore IN ITS PLANE (stands_in_opening), as the staging's record reads it
+                measures.add(float(opening["area_m2"]) - float(opening["filled"]))
+            for measure in measures:
                 if measure > 0.0 and _band_ok(measure, declared_area):
                     errs.append(abs(measure / declared_area - 1.0))
+            bore = _ring_bore_area(port)
+            if bore and _band_ok(float(opening["area_m2"]), bore):
+                # INT-tmp47: a ring declared round a centre body: the bore the ring face rims is its outer size
+                errs.append(abs(float(opening["area_m2"]) / bore - 1.0))
         return min(errs) if errs else None
 
     def _best(port, located: bool):
         best = None
         for idx, (area, cen, opening) in remaining.items():
+            if centre_body_face(port, area, cen, opening):
+                continue
             if port.get("area_m2"):
                 err = _size_err(idx, area, opening, port, located)
                 if err is None:
@@ -1265,6 +1306,18 @@ def _tessellate_internal(geom_path, out_dir, *, prepared=None, angular_deflectio
                 total += a
         return total
 
+    def _rings_declared() -> bool:
+        # INT-tmp47: the declaration names a ring round a centre body
+        return any(_ring_bore_area(p) for p in declared_ports or [] if isinstance(p, dict))
+
+    def _with_filled(pi, prof):
+        # INT-tmp47: a ring face's opening with the faces standing in its bore, in its plane - only when the
+        # declaration names a ring round a centre body (the selection reads the bore less the body then)
+        if prof is None or not _rings_declared():
+            return prof
+        filled = _filled_area(pi, prof)
+        return {**prof, "filled": filled} if filled > 0.0 else prof
+
     wall_idx: list[int] = []
     open_idx: list[int] = []
     for i, f in enumerate(faces):
@@ -1292,7 +1345,7 @@ def _tessellate_internal(geom_path, out_dir, *, prepared=None, angular_deflectio
         # More flat faces than declared ports: a box duct's walls are as planar as its ends,
         # and calling them all openings left the wall with zero triangles. The DECLARATION
         # says which ones are real - select those, wall the rest.
-        cands = [(i, *_face_props(faces[i]), _inner_opening(faces[i])) for i in open_idx]
+        cands = [(i, *_face_props(faces[i]), _with_filled(i, _inner_opening(faces[i]))) for i in open_idx]
         keep = set(select_declared_openings(cands, declared_ports))
         wall_idx.extend(i for i in open_idx if i not in keep)
         open_idx = [i for i in open_idx if i in keep]
@@ -1362,18 +1415,53 @@ def _tessellate_internal(geom_path, out_dir, *, prepared=None, angular_deflectio
                 fe.Next()
         return None
 
+    def _host_faces_in_lid(cap, host) -> bool:
+        # INT-tmp47: whether a flat face of the port's own solid lies wholly in the lid (its centre body's end)
+        from OCP.Bnd import Bnd_Box
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+        from OCP.BRepBndLib import BRepBndLib
+        g = GProp_GProps(); BRepGProp.SurfaceProperties_s(cap, g)
+        if g.Mass() <= 0.0:
+            return False
+        cbox = Bnd_Box(); BRepBndLib.Add_s(cap, cbox)
+        cbox.Enlarge(1e-6 * math.sqrt(g.Mass()))
+        fe = TopExp_Explorer(host, TopAbs_FACE)
+        while fe.More():
+            sf = TopoDS.Face_s(fe.Current())
+            fe.Next()
+            if BRepAdaptor_Surface(sf).GetType() != GeomAbs_Plane:
+                continue
+            fbox = Bnd_Box(); BRepBndLib.Add_s(sf, fbox)
+            if fbox.IsOut(cbox):
+                continue
+            gs = GProp_GProps(); BRepGProp.SurfaceProperties_s(sf, gs)
+            if gs.Mass() <= 0.0 or gs.Mass() >= g.Mass():
+                continue
+            common = BRepAlgoAPI_Common(sf, cap)
+            if not common.IsDone():
+                continue
+            gc = GProp_GProps(); BRepGProp.SurfaceProperties_s(common.Shape(), gc)
+            if gc.Mass() >= 0.99 * gs.Mass():
+                return True
+        return False
+
     def _less_other_solids(cap, host):
         # THE LID IS WHAT IS OPEN: the bore less every other solid's footprint in its plane - a
         # centre rod ending there (or running through it) fills the middle, and a lid over the
         # rod's own end face would lay the port patch on top of the wall. OpenCASCADE takes off
         # what lies IN or ON each solid; the faces left are the lid. Returns (faces, area taken).
-        if len(solids) < 2:
-            return [cap], 0.0
         # OpenCASCADE's own (loose) boxes are right here: they only skip solids that cannot touch
         # the lid, and a loose box is never smaller than the part (cad/occ_box is for sizing)
         from OCP.Bnd import Bnd_Box
         from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut
         from OCP.BRepBndLib import BRepBndLib
+
+        # INT-tmp47: a centre body of the port's OWN solid (a fan's hub, joined to the frame by its struts) shows its
+        # flat end inside the lid too: the lid is cut round it as round another solid's (its end stays wall - the
+        # solid's skin is closed without the lid)
+        host_body = host is not None and _rings_declared() and _host_faces_in_lid(cap, host)
+        if len(solids) < 2 and not host_body:
+            return [cap], 0.0
 
         g = GProp_GProps(); BRepGProp.SurfaceProperties_s(cap, g)
         before = g.Mass()
@@ -1382,6 +1470,13 @@ def _tessellate_internal(geom_path, out_dir, *, prepared=None, angular_deflectio
         ends: set = set()
         for s in solids:
             if host is not None and s.IsSame(host):
+                if host_body:
+                    cut = BRepAlgoAPI_Cut(result, s)
+                    if not cut.IsDone():
+                        logger.error("tessellate_internal (%s): could not take the centre body off a port lid - the "
+                                     "lid spans the whole bore, as before", RING_CENTRE_RULE)
+                        return [cap], 0.0
+                    result = cut.Shape()
                 continue
             sbox = Bnd_Box(); BRepBndLib.Add_s(s, sbox)
             if sbox.IsOut(cbox):
@@ -1491,9 +1586,8 @@ def _tessellate_internal(geom_path, out_dir, *, prepared=None, angular_deflectio
             left, taken = _less_other_solids(cap, host)
             if taken > 0.0 and left:
                 port_filled.add(port_i)
-                logger.info("tessellate_internal: port face %d - another solid fills %.0f mm^2 of "
-                            "its bore; the lid is the %d face(s) left open", port_i, taken * 1e6,
-                            len(left))
+                logger.info("tessellate_internal: port face %d - a body standing in its bore fills %.0f mm^2 "
+                            "of it; the lid is the %d face(s) left open", port_i, taken * 1e6, len(left))
             elif taken > 0.0:
                 logger.warning("tessellate_internal: port face %d - another solid fills its whole "
                                "bore; nothing is left open to lid", port_i)

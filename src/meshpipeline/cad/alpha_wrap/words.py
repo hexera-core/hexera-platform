@@ -45,9 +45,9 @@ def why_wrapped(reason: str) -> str:
         # LAD-cfd-tmp6 (engines/bodyfit/bodyfit_mesh.join_solids, _mesh_wall_or_mend)
         "join": "its separate solids could not be joined into one body as drawn",
         "faces": "some of its faces could not be meshed as drawn (their edges do not close)",
-        # WALL-tmp1 (engines/bodyfit/runner._surface_or_heal): both ways of meshing its faces ran out of their time,
-        # or stopped on the file
-        "wall_slow": "its faces could not be meshed as drawn within the time the surface step has",
+        # WALL-tmp1 (engines/bodyfit/runner._surface_or_heal): the surface step stopped making progress on its faces
+        # (its progress watch - INT-tmp48: never a time share), or stopped on the file
+        "wall_slow": "the step that meshes its faces as drawn stopped making progress",
         "wall_died": "the surface step stopped on its faces as drawn",
     }.get(str(reason or ""), "it is not one clean closed solid")
 
@@ -272,6 +272,9 @@ def inside_refused_words(code: str, **kw) -> str:
         return f"Wrapping the inside of your part needed more than the {kw.get('gb'):g} GB of memory it may use."
     if code == "timed_out":
         return f"Wrapping the inside of your part did not finish within {float(kw.get('minutes') or 0):.0f} minutes."
+    if code == "stalled":
+        # INT-tmp48: the wrap stopped by its progress watch (a stall or a crawl), in the watch's own sentence
+        return str(kw.get("words") or "Wrapping the inside of your part stopped making progress.")
     if code == "not_clean":
         return "The wrapped fluid wall could not be made clean enough to mesh (it crossed itself or did not close)."
     if code == "touching_spaces":

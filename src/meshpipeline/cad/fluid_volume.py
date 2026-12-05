@@ -1171,16 +1171,21 @@ def _file_safe(name: str) -> str:
 
 
 # ------------------------------------------------------------------- a bounded child run ----
-#: How long the geometry check waits for the split before it keeps its face-by-face reading, and
-#: how long the staging waits before it stages the parts' skins as before (seconds).
+#: How long the geometry check waits for the split before it keeps its face-by-face reading (seconds; VER-25's
+#: check, not the hex core's). STAGE_BUDGET_S: kept for a caller that passes it; INT-tmp48: the internal staging
+#: (stage_bounded) passes none - its split runs under its progress watch, stopped only on a stall or a crawl.
 CHECK_BUDGET_S = 120.0
 STAGE_BUDGET_S = 600.0
+#: INT-tmp48: the split is a CAD step (progress_watch "cad_surface")
+SPLIT_KIND = "cad_surface"
+SPLIT_PLAIN = "finding of the fluid inside the parts"
 
 
-def run_bounded(task: dict, work, timeout_s: float) -> dict:
-    """Run one task (`propose` or `stage`, see _child) in a child process: a split that takes too
-    long (thread on thread) or brings OpenCASCADE down leaves the caller standing, with the reason.
-    Returns the child's JSON answer, or {"error": why}."""
+def run_bounded(task: dict, work, timeout_s: float | None) -> dict:
+    """Run one task (`propose` or `stage`, see _child) in a child process: a split that brings OpenCASCADE down leaves
+    the caller standing, with the reason. With `timeout_s` (the geometry check's), a split that takes longer is left;
+    with None (INT-tmp48, the internal staging) it runs while it progresses and is left only on a stall or a crawl,
+    said in the watch's words. Returns the child's JSON answer, or {"error": why}."""
     import json
     import subprocess  # noqa: S404 - our own module, run with our own interpreter
     import sys
@@ -1191,11 +1196,19 @@ def run_bounded(task: dict, work, timeout_s: float) -> dict:
     spec, out = work / "fluid_volume_task.json", work / "fluid_volume_answer.json"
     out.unlink(missing_ok=True)
     spec.write_text(json.dumps(task))
-    try:
-        subprocess.run([sys.executable, "-m", "meshpipeline.cad.fluid_volume", str(spec), str(out)],  # noqa: S603
-                       timeout=timeout_s, capture_output=True, check=False)
-    except subprocess.TimeoutExpired:
-        return {"error": f"finding the fluid inside the parts took over {timeout_s:.0f} s"}
+    cmd = [sys.executable, "-m", "meshpipeline.cad.fluid_volume", str(spec), str(out)]
+    if timeout_s is None:
+        from meshpipeline.engines.watched_step import run_step, stop_words
+        try:
+            run_step(cmd, SPLIT_KIND, log_path=work / "fluid_volume.log", log_mode="w", outputs=[out],
+                     plain=SPLIT_PLAIN)
+        except subprocess.TimeoutExpired as exc:
+            return {"error": stop_words(exc, then="so the parts are staged as before")}
+    else:
+        try:
+            subprocess.run(cmd, timeout=timeout_s, capture_output=True, check=False)  # noqa: S603
+        except subprocess.TimeoutExpired:
+            return {"error": f"finding the fluid inside the parts took over {timeout_s:.0f} s"}
     if not out.exists():
         return {"error": "finding the fluid inside the parts stopped without an answer"}
     try:
@@ -1221,7 +1234,7 @@ def stage_bounded(source, out_dir, *, declared: list, scale: float = 1.0, kind: 
                                        for d in declared],
                           "out_dir": str(out_dir), "angular_deflection": angular_deflection,
                           "linear_deflection": linear_deflection},
-                         out_dir.parent / f"{out_dir.name}_fluid_volume", budget_s or STAGE_BUDGET_S)
+                         out_dir.parent / f"{out_dir.name}_fluid_volume", budget_s)
     rec = answer.get("staged")
     if not rec:
         why = answer.get("error") or (answer.get("extraction") or {}).get("reason")             or "the declared openings are not the openings of the fluid the parts hold"

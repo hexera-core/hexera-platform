@@ -345,6 +345,28 @@ def wall_matches_row(quality: Mapping, engine: str) -> dict | None:
     return row
 
 
+#: INT-tmp41: a fluid region that is plainly not the part's inside is delivered, never passed clean
+REGION_INSIDE_RULE = "INT-tmp41"
+
+
+def region_inside_row(quality: Mapping) -> dict | None:
+    """INT-tmp41: the row holding the fluid meshed to the part's inside (engines/bodyfit/region_sanity), present only
+    when the region's check found a problem: it misses, said in the check's own words, with its one-click way back."""
+    codes = quality.get("region_not_inside")
+    if not isinstance(codes, (list, tuple)) or not codes:
+        return None
+    said = [str(w).rstrip(".") + "." for w in quality.get("region_not_inside_words") or () if str(w)]
+    row = {"key": "region_is_inside", "op": "empty", "limit": [], "measured": _plain(list(codes)),
+           "label": "The fluid meshed is the space inside your part", "source": "docs/RULES.md INT-tmp41",
+           "rule": REGION_INSIDE_RULE}
+    if said:
+        row["said"] = " ".join(said)
+    choices = [c for c in quality.get("region_choices") or () if isinstance(c, Mapping)]
+    if choices:
+        row["choices"] = [dict(c) for c in choices]
+    return row
+
+
 def openings_not_reached(quality: Mapping, patch_face_counts: Mapping | None, told: Sequence[str] = ()) -> list[str]:
     """VER-24: the confirmed openings (the staging's measured openings, quality "port_openings_m2") with no face in the
     delivered mesh, those already told as unmeshed (VER-13, INS-40) aside. [] when either record is missing."""
@@ -528,6 +550,9 @@ def inputs_for(*, engine: str, topology: str, manifest: Mapping | None, valid: b
         wall_row = wall_matches_row(quality, engine)
         if wall_row is not None:
             limits.append(wall_row)
+        region_row = region_inside_row(quality)
+        if region_row is not None:
+            limits.insert(0, region_row)      # INT-tmp41: the first thing the delivered mesh says
     for row in _declared_advisory(engine):
         limits.append({**row, "measured": _plain(quality.get(row["key"]))})
     limits.extend(fea_limits(quality))
@@ -738,7 +763,7 @@ def words(row: Mapping) -> str:
     return f"{row.get('label')}: measured {measured}, limit {op}{limit_text}"
 
 
-__all__ = ["CAD_FLUID_ENGINES", "FEA_RULES_ROW", "OPENINGS_MESHED_RULE", "PRODUCTION_LIMITS", "STAGED_FLUID_BAND",
-           "WALL_MATCHES_PART_RULE", "Limit", "coverage_words", "fea_limits", "gating_rows", "inputs_for",
-           "limits_for", "miss_name", "missed_headline", "openings_not_reached", "production_limit",
-           "staged_fluid_off", "wall_matches_row", "wall_treatment", "words"]
+__all__ = ["CAD_FLUID_ENGINES", "FEA_RULES_ROW", "OPENINGS_MESHED_RULE", "PRODUCTION_LIMITS", "REGION_INSIDE_RULE",
+           "STAGED_FLUID_BAND", "WALL_MATCHES_PART_RULE", "Limit", "coverage_words", "fea_limits", "gating_rows",
+           "inputs_for", "limits_for", "miss_name", "missed_headline", "openings_not_reached", "production_limit",
+           "region_inside_row", "staged_fluid_off", "wall_matches_row", "wall_treatment", "words"]

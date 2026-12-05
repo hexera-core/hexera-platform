@@ -813,22 +813,26 @@ def _write_case(core_dir: Path, spec: dict, core: dict, tris_m: np.ndarray) -> N
 #: are the same everywhere; None: the job's ranks, as from 1 Dec
 CASTELLATE_RANKS: int | None = 4
 RULE_FIXED_RANKS = "LAD-cfd-tmp28"
+#: INT-tmp48: the castellation's snappyHexMesh is no layer growth - no healthy log of it was measured, so it gets the
+#: longest measured window (progress_watch "mesher") and its own plain words
+CASTELLATE_KIND = ("mesher", "cube fill")
 
 
-def _castellate(cdir: Path, rec: dict, *, foam: Foam, bashrc: str, deadline: float, ranks: int) -> str:
+def _castellate(cdir: Path, rec: dict, *, foam: Foam, bashrc: str, ranks: int, deadline: float | None = None) -> str:
     """blockMesh, then snappyHexMesh's castellation on `ranks` MPI ranks (foam_exec.snappy_on_ranks; the founder, 1 Dec:
     use the job's cores). A parallel run that stops is run again serial from a fresh block, and the record says so.
-    Returns why it stopped ('' when the cubes are there)."""
+    Returns why it stopped ('' when the cubes are there). INT-tmp48: each tool runs while its log moves."""
     from meshpipeline.engines.bodyfit.foam_exec import snappy_on_ranks
     t = time.monotonic()
     if CASTELLATE_RANKS:
         rec.update(castellate_ranks_job=int(ranks), castellate_ranks_rule=RULE_FIXED_RANKS)
         ranks = int(CASTELLATE_RANKS)
     for attempt in ((int(ranks),) if int(ranks) < 2 else (int(ranks), 1)):
-        rc = foam(cdir, "blockMesh", "log.blockMesh", bashrc=bashrc, timeout=deadline - time.monotonic())
+        rc = foam(cdir, "blockMesh", "log.blockMesh", bashrc=bashrc)
         if rc != 0:
             return f"blockMesh rc {rc}"
-        rc = snappy_on_ranks(cdir, foam, bashrc=bashrc, deadline=deadline, ranks=attempt)
+        rc = snappy_on_ranks(cdir, foam, bashrc=bashrc, ranks=attempt, kind=CASTELLATE_KIND[0],
+                             plain=CASTELLATE_KIND[1])
         rec.update(castellate_ranks=attempt, castellate_s=round(time.monotonic() - t, 1))
         if rc == 0:
             return ""
@@ -969,8 +973,7 @@ def cut_core(m: dict, centre: np.ndarray, edge: np.ndarray, dist: np.ndarray, sp
     return removed, rec, "", ""
 
 
-def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float, ranks: int = 1,
-               internal: bool = False) -> dict:
+def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, ranks: int = 1, internal: bool = False) -> dict:
     """LAD-cfd-23: the cubes in <case>/_hexcore/core with their join split and the join surface beside the case
     (JOIN_FILE). The castellation runs on `ranks` MPI ranks (_castellate). Returns the record: {ok, why, words, levels,
     cubes, seven_face_cubes, seconds, castellate_ranks, castellate_s, ...}. INT-tmp22, `internal`: the cubes inside the
@@ -1005,25 +1008,13 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
         rec.update(ok=False, why=why, words=words or "the cube fill could not be built for this part",
                    seconds=round(time.monotonic() - t0, 1))
         return rec
-    # LAD-cfd-tmp68: the cube cutting planned from counts; the clock past the plan's safety stop takes the next planned
-    # step (plain tetrahedra, with the time still left)
+    # LAD-cfd-tmp68: the cube cutting planned from counts, recorded (HX.CAST_CAP_ON is off: no time limit ends a step that
+    # is still making progress - INT-tmp48: the castellation runs while its log moves, stopped only stalled or crawling)
     tri_area = 0.5 * np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
     cls_area = {int(k): float(tri_area[core["_tri_class"] == k].sum()) for k in (core["fine_classes"] or {})}
     plan = HX.castellate_plan(HX.estimate_cubes(spec, core, float(tri_area.sum()), cls_area), len(tris))
     rec["cast_plan"] = plan
-    # (the plan's stop is off - HX.CAST_CAP_ON: no time limit ends a step that is still making progress; it becomes a
-    # progress check with the shared progress watch)
-    cast_end = min(deadline, time.monotonic() + float(plan["cap_s"])) if HX.CAST_CAP_ON else deadline
-    try:
-        why_cast = _castellate(cdir, rec, foam=foam, bashrc=bashrc, deadline=cast_end, ranks=ranks)
-    except subprocess.TimeoutExpired as exc:
-        # only the plan's own safety stop is answered here (a memory or stall stop, or the run's own end, as before)
-        if cast_end >= deadline or getattr(exc, "out_of_memory", False) or getattr(exc, "stalled", False):
-            raise
-        rec["cast_stopped_by_plan"] = True
-        return stop(f"the cube cutting passed its planned stop ({plan['cap_s']:.0f} s, planned {plan['planned_s']:.0f} s)",
-                    f"the cubes took far longer to cut than planned (stopped at {plan['cap_s']:.0f} s against a plan of "
-                    f"{plan['planned_s']:.0f} s), so plain tetrahedra fill the air with the time left")
+    why_cast = _castellate(cdir, rec, foam=foam, bashrc=bashrc, ranks=ranks)
     if why_cast:
         return stop(why_cast)
     pm = cdir / "constant" / "polyMesh"
@@ -1057,8 +1048,7 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
     # the cut's faces go to the body's patch (every cube on the body is taken out, so it holds nothing else; OpenFOAM
     # 11's subsetMesh takes only a patch the mesh has), which is then the join
     try:
-        rc = foam(cdir, f"subsetMesh hexcore_keep -patch {HX.BODY_PATCH} -overwrite", "log.subsetMesh",
-                  bashrc=bashrc, timeout=deadline - time.monotonic())
+        rc = foam(cdir, f"subsetMesh hexcore_keep -patch {HX.BODY_PATCH} -overwrite", "log.subsetMesh", bashrc=bashrc)
     except subprocess.TimeoutExpired:
         raise
     except Exception as exc:  # noqa: BLE001 - LAD-cfd-tmp67: a crash of the cutting tool is answered below
@@ -1119,7 +1109,7 @@ def stop_reason(exc: BaseException) -> str:
 WHY_NO_ROOM = "no passage has room for cubes"
 
 
-def prepare(ws: Path, spec: dict, record: dict, *, foam: Foam, bashrc: str, deadline: float, ranks: int = 1,
+def prepare(ws: Path, spec: dict, record: dict, *, foam: Foam, bashrc: str, ranks: int = 1,
             internal: bool = False) -> None:
     """LAD-cfd-24 once per run: the choice, and the core when the cubes are chosen. Sets spec[SPEC_KEY] (the core's
     record) only when the core is built; record["hexcore"] says what happened either way. INT-tmp22, `internal`: the
@@ -1135,11 +1125,16 @@ def prepare(ws: Path, spec: dict, record: dict, *, foam: Foam, bashrc: str, dead
                              **({"inside": True, "rule_inside": HX.RULE_INSIDE} if internal else {})}
         return
     try:
-        rec = build_core(ws, spec, foam=foam, bashrc=bashrc, deadline=deadline, ranks=ranks, internal=internal)
+        rec = build_core(ws, spec, foam=foam, bashrc=bashrc, ranks=ranks, internal=internal)
     except Exception as exc:  # noqa: BLE001 - a core that cannot be built gives the tetrahedra, never a lost run
         logger.warning("bodyfit: hex core stopped", exc_info=True)
         rec = {"ok": False, "why": f"stopped: {stop_reason(exc)}",
                "words": "the cube fill could not be built for this part"}
+        facts = getattr(getattr(exc, "record", None), "facts", lambda **_k: None)(
+            then="so the mesh was filled with tetrahedra")
+        if facts:
+            # INT-tmp48: the cube build stalled - that step alone failed, the tetrahedra fill instead, said plainly
+            rec.update(watch=facts, words=facts["words"])
     if internal:
         rec["inside"] = True
         if rec.get("why") == WHY_NO_ROOM:
@@ -1223,18 +1218,16 @@ def pin_join(ws: Path, spec: dict) -> dict:
     return out
 
 
-def join_core(ws: Path, *, foam: Foam, bashrc: str, deadline: float) -> str:
+def join_core(ws: Path, *, foam: Foam, bashrc: str) -> str:
     """The band (in <case>/constant/polyMesh, from gmshToFoam) merged with the cubes and stitched face to face at
     the join; the emptied join patches dropped. Returns "" or why it stopped."""
     pm = ws / "constant" / "polyMesh"
     # stitchMesh writes its mesh-flux field to 0/; the next route's stitch would read it at the old patch sizes
     (ws / "0" / "meshPhi").unlink(missing_ok=True)
-    rc = foam(ws, f"mergeMeshes -overwrite . {HX.CORE_DIR}/core", "log.mergeMeshes", bashrc=bashrc,
-              timeout=deadline - time.monotonic())
+    rc = foam(ws, f"mergeMeshes -overwrite . {HX.CORE_DIR}/core", "log.mergeMeshes", bashrc=bashrc)
     if rc != 0:
         return f"mergeMeshes rc {rc}"
-    rc = foam(ws, f"stitchMesh -perfect -overwrite {HX.JOIN_CORE} {HX.JOIN_BAND}", "log.stitchMesh", bashrc=bashrc,
-              timeout=deadline - time.monotonic())
+    rc = foam(ws, f"stitchMesh -perfect -overwrite {HX.JOIN_CORE} {HX.JOIN_BAND}", "log.stitchMesh", bashrc=bashrc)
     (ws / "0" / "meshPhi").unlink(missing_ok=True)
     if (ws / "0").is_dir() and not any((ws / "0").iterdir()):
         (ws / "0").rmdir()
@@ -1252,28 +1245,37 @@ def join_core(ws: Path, *, foam: Foam, bashrc: str, deadline: float) -> str:
 
 
 def _guarded(route_fn: Callable[..., dict], ws: Path, route: str, spec: dict, filler: str, **kw) -> dict:
-    """One build of a route; a stage stopped by the run's memory guard or its clock (a TimeoutExpired, MemoryExpired
-    among them) ends this build only - the route records it and the run goes on to its next route, never losing the
-    meshes it already has (board part 00050662: the tetrahedral rebuild of route P1 ran out of memory and the whole
-    CAD-fitted attempt was lost, with route A2 still to come)."""
+    """One build of a route; a stage stopped by the run's memory guard or its progress watch (a TimeoutExpired:
+    MemoryExpired, watched_step.StepStopped - stalled or crawling, INT-tmp48) ends this build only - the route records
+    it and the run goes on to its next planned step, never losing the meshes it already has (board part 00050662: the
+    tetrahedral rebuild of route P1 ran out of memory and the whole CAD-fitted attempt was lost, with route A2 still to
+    come)."""
     import subprocess
+
+    from meshpipeline.engines.watched_step import stop_words, stopped_kind
     try:
         return route_fn(ws, route, spec, filler=filler, **kw)
     except subprocess.TimeoutExpired as exc:
         memory = getattr(exc, "used_gib", None) is not None
         logger.warning("bodyfit: route %s with %s stopped (%s)", route, filler, type(exc).__name__)
-        return {"route": route, "why": f"the build with {filler} stopped: " + ("out of memory" if memory else "out of time"),
-                "stopped": "memory" if memory else "time"}
+        out = {"route": route, "why": f"the build with {filler} stopped: " + (
+            "out of memory" if memory else stop_words(exc, then="so this build was stopped")),
+               "stopped": "memory" if memory else (stopped_kind(exc) or "stall")}
+        facts = getattr(getattr(exc, "record", None), "facts", lambda **_k: None)(then="so the next planned step was used")
+        if facts:
+            out.update(watch=facts, words=facts["words"])
+        return out
 
 
 def filled(route_fn: Callable[..., dict], ws: Path, route: str, spec: dict, **kw) -> dict:
     """LAD-cfd-24 around one layer route: with the cubes; with plain tetrahedra at once when a hex-core step stopped
-    - not when the build itself ran out of memory or time, which the same route with tetrahedra would too (it is
-    known to break on this body). An A2 pass's thinning (bodyfit_collapse.json) is kept beside the core so the
-    delivered pass can be rebuilt."""
+    - not when the build itself ran out of memory, which the same route with tetrahedra would too (it is known to break
+    on this body). INT-tmp48: a cube build that STALLED (or crawled) is that step alone failing - the next planned step,
+    the same route with tetrahedra, runs, and the user is told. An A2 pass's thinning (bodyfit_collapse.json) is kept
+    beside the core so the delivered pass can be rebuilt."""
     cubes = _guarded(route_fn, ws, route, spec, HX.CUBES, **kw)
     cubes["filler"] = HX.CUBES
-    if cubes.get("stopped"):
+    if cubes.get("stopped") == "memory":
         return cubes
     if "mesh_ok" in cubes:
         cubes["filler_why"] = HX.WHY_CUBES
@@ -1376,12 +1378,12 @@ def refill_seconds(entry: dict) -> float:
 
 
 def settle(route_fn: Callable[..., dict], ws: Path, route: str, entry: dict | None, spec: dict, *, record: dict,
-           bashrc: str, deadline: float, threads: int, min_left: float,
-           oq_of: Callable[[Path], float | None] | None = None) -> None:
+           bashrc: str, threads: int, oq_of: Callable[[Path], float | None] | None = None) -> None:
     """LAD-cfd-24 once the pick is made: a delivered cube mesh (in constant/polyMesh) that missed a check, or has a
     cell under the orthogonal-quality floor, is weighed against the same route with tetrahedra; the tetrahedra
     replace it (the entry is updated in place) when better by LAD-cfd-17's order and not a near tie, or when only
-    the cubes have cells under the floor and the tetrahedra are no worse by the checks."""
+    the cubes have cells under the floor and the tetrahedra are no worse by the checks. INT-tmp48: weighed for that
+    counted reason alone - never left out for the time left."""
     from meshpipeline.engines.bodyfit import plan as P
     if not entry or entry.get("filler") != HX.CUBES:
         return
@@ -1395,8 +1397,8 @@ def settle(route_fn: Callable[..., dict], ws: Path, route: str, entry: dict | No
         entry["filler_compared"] = ("not weighed against tetrahedra: what it missed is inside the layers, which the "
                                     "tetrahedra would build the same way")
         return
-    # WATCH-1 (engines/progress_watch): the weighing is never skipped for the job's time, planned or measured (`min_left`
-    # is no longer read) - its re-run is stopped only stalled or crawling; the planned seconds stay as information
+    # WATCH-1 (engines/progress_watch): the weighing is never skipped for the job's time, planned or measured - its
+    # re-run is stopped only stalled or crawling; the planned seconds stay as information
     entry["refill_planned_s"] = round(refill_seconds(entry))
     collapse = ws / "bodyfit_collapse.json"
     if route == "A2":
@@ -1408,7 +1410,7 @@ def settle(route_fn: Callable[..., dict], ws: Path, route: str, entry: dict | No
     stash = ws / HX.CORE_DIR / "polyMesh.cubes"
     shutil.rmtree(stash, ignore_errors=True)
     shutil.move(str(ws / "constant" / "polyMesh"), str(stash))
-    tets = _guarded(route_fn, ws, route, spec, HX.TETS, bashrc=bashrc, deadline=deadline, threads=threads)
+    tets = _guarded(route_fn, ws, route, spec, HX.TETS, bashrc=bashrc, threads=threads)
     collapse.unlink(missing_ok=True)
     if "mesh_ok" in tets:
         tets["fill_min_orthogonal_quality"] = oq_of(ws)

@@ -53,6 +53,88 @@ THREADS = [0]
 #: the wall as meshed held to the plan: at most this many re-meshes, each its smallest size at most MAX_COARSEN times
 WALL_REFITS = 3
 MAX_COARSEN = 4.0
+#: INT-tmp40: a staged wall remeshed by mmgs (surface_from_wrap) is put back on the staged triangles it was remeshed
+#: from, every point within this many of the plan's largest wall cells (WRAP-3's projection: a point is left where a
+#: move would fold, collapse or cross the wall, or onto a face that does not face its way)
+PUT_BACK_RULE = "INT-tmp40"
+PUT_BACK_REACH_CELLS = 1.0
+
+
+#: INT-tmp49: A FACE IS AN OPENING'S ONLY WHEN IT LIES ON THAT OPENING'S RECORDED FACE - never larger than it (by
+#: more than CAP_AREA_SLACK) and, where the record holds the face's rim box (fluid_solid's face_boxes), its own rim
+#: inside that box (within CAP_BOX_REACH of the box's size). A centre that merely coincides is not enough: a cyclone's
+#: flat lid round its outlet mouth, in the mouth's plane and on its axis, was named the outlet (24.6 times it).
+RULE_ON_CAP = "INT-tmp49"
+CAP_AREA_SLACK = 0.05
+CAP_BOX_REACH = 0.05
+
+
+def box_within(box, rec_box, tol: float) -> bool:
+    """INT-tmp49: a face's rim box ([x0, y0, z0, x1, y1, z1]) inside a recorded one, within CAP_BOX_REACH of the
+    recorded box's size (at least `tol`)."""
+    b = np.asarray(box, float).reshape(-1)
+    r = np.asarray(rec_box, float).reshape(-1)
+    if b.size != 6 or r.size != 6:
+        return True                                     # nothing to hold it to
+    reach = max(float(tol), CAP_BOX_REACH * float(np.linalg.norm(r[3:] - r[:3])))
+    return bool(np.all(b[:3] >= r[:3] - reach) and np.all(b[3:] <= r[3:] + reach))
+
+
+def cap_of_face(c, area_mm2, caps: list[dict], tol: float, box_mm=None) -> str | None:
+    """Which opening a CAD face of the fluid is (None: the wall): the cap whose recorded face centre (fluid_solid's
+    face_centroids, metres) lies within `tol` (mm) of the face's centre `c` (mm). INT-tmp34: faces whose centres
+    coincide (a ring and the disc it rims, two openings on one end) are told apart by area - of the caps within reach,
+    the one whose recorded face area (face_areas, m2) is nearest the face's own (`area_mm2()`, read only then), by
+    ratio; then the nearest centre, as before. INT-tmp49: a recorded face is the face's only when the face is no larger
+    than it (CAP_AREA_SLACK) and, given `box_mm()` (the face's rim box, mm, read only then) and a recorded rim box
+    (face_boxes, metres), its rim lies inside that box - a wall face whose centre merely coincides stays wall."""
+    import math
+    best = None
+    a_s: float | None = None
+    b_s: list | None = None
+    for cp in caps:
+        areas = cp.get("face_areas") or []
+        boxes = cp.get("face_boxes") or []
+        for j, fc in enumerate(cp.get("face_centroids") or []):
+            d = float(np.linalg.norm(np.asarray(c, float) - MM * np.asarray(fc, float)))
+            if d >= tol:
+                continue
+            miss = 0.0
+            if j < len(areas) and float(areas[j] or 0.0) > 0.0:
+                if a_s is None:
+                    a_s = float(area_mm2())
+                ra = MM * MM * float(areas[j])
+                if a_s > (1.0 + CAP_AREA_SLACK) * ra:
+                    continue                            # INT-tmp49: larger than the cap's face, so not it
+                miss = abs(math.log(max(a_s, 1e-300) / ra))
+            if box_mm is not None and j < len(boxes) and len(boxes[j] or []) == 6:
+                if b_s is None:
+                    b_s = list(box_mm() or [])
+                if not box_within(b_s, MM * np.asarray(boxes[j], float), tol):
+                    continue                            # INT-tmp49: its rim reaches off the cap's face
+            if best is None or (miss, d) < best[0]:
+                best = ((miss, d), str(cp["name"]))
+    return None if best is None else best[1]
+
+
+def face_rim_box(gmsh, s: int) -> list[float]:
+    """INT-tmp49: the box of the points along every curve of gmsh surface `s` (fluid_solid.RIM_SAMPLES on each, the
+    model's units) - as fluid_solid records a cap face's; [] when it cannot be read."""
+    from meshpipeline.engines.bodyfit.fluid_solid import RIM_SAMPLES
+    try:
+        pts = []
+        for _d, cv in gmsh.model.getBoundary([(2, s)], combined=False, oriented=False):
+            lo, hi = gmsh.model.getParametrizationBounds(1, abs(cv))
+            ts = np.linspace(float(lo[0]), float(hi[0]), RIM_SAMPLES)
+            Q = np.asarray(gmsh.model.getValue(1, abs(cv), ts.tolist()), float).reshape(-1, 3)
+            if len(Q) and float(np.ptp(Q, axis=0).max()) > 0.0:     # a degenerate curve (a pole) is no rim
+                pts.append(Q)
+        if not pts:
+            return []
+        P = np.vstack(pts)
+        return [*P.min(axis=0).tolist(), *P.max(axis=0).tolist()]
+    except Exception:  # noqa: BLE001 - no box: the centre and the area decide, as before
+        return []
 
 
 def wall_cells(spec: dict, triangles: int) -> int:
@@ -247,6 +329,19 @@ def gate_added_points(law, nodes: np.ndarray, across: np.ndarray, aim: float,
     _k, first = np.unique(key, axis=0, return_index=True)
     first = np.sort(first)
     return X[first], want[first], hold[first]
+
+
+def clearances_set_aside(spec: dict, nodes: np.ndarray, across: np.ndarray, law) -> np.ndarray:
+    """INT-tmp44: the gate's readings with the wall nodes in a clearance the plan did not refine (closed over, or kept
+    at the wall cell and said) set aside (+inf): the gate pass does not chase what the plan decided against. A node
+    is in one when the gap it reads (its cells across times the law's size there) is under the plan's clearance bound
+    (`spec["clearances"]["under_mm"]`, millimetres, as `nodes` are). The readings as given when the plan has none."""
+    a = np.asarray(across, float)
+    cl = spec.get("clearances") or {}
+    if not cl or cl.get("refined") or not float(cl.get("under_mm") or 0.0) or not len(a):
+        return a
+    width = a * np.asarray(law.many(np.asarray(nodes, float)), float)
+    return np.where(np.isfinite(a) & (width < float(cl["under_mm"])), np.inf, a)
 
 
 def gate_may_lower_floor(spec: dict) -> bool:
@@ -449,6 +544,21 @@ def _graft_spots(rec: dict, W, WF, WL, W2, WF2, ck: dict, V, F, L, *, tol: float
     return W2, WF2, ck, (W, WF, WL)
 
 
+def put_back(W: np.ndarray, WF: np.ndarray, V: np.ndarray, F: np.ndarray, reach: float) -> tuple[np.ndarray, dict]:
+    """INT-tmp40: the remeshed wall (W, WF) put back on the staged triangles (V, F) it was remeshed from (mm). mmgs
+    lays its new points on a smooth surface through the staged points, not on the staged triangles: where two big
+    flat facets meet at under the ridge angle (a drafted face) it bends both between their corners. A staged part of
+    drafted flat faces remeshed at 0.05 mm cells: 17% of the wall more than a quarter cell off the CAD, 24 um at p95,
+    in the middle of flat faces; put back, 0.01% (WRAP-3's projection, its put-backs keep the wall unfolded and
+    uncrossed)."""
+    from meshpipeline.cad.alpha_wrap.project import project_back
+    V = np.asarray(V, float)
+    F = np.asarray(F, np.int64)
+    W2, prec = project_back(W, WF, V[F], np.ones(len(F), bool), float(reach), reach_offsets=1.0)
+    prec["rule"] = PUT_BACK_RULE
+    return W2, prec
+
+
 def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
     """The named surface (SURFACE_MSH, mm) of a fluid wall the inside wrap built (no CAD fluid solid): the staged
     patches read back, remeshed to the plan's size law with each patch its own reference (cad/alpha_wrap/remesh), the
@@ -496,8 +606,9 @@ def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
     t0 = time.monotonic()
     W = WF = WL = None
     for k in range(WALL_REFITS + 1):
+        # INT-tmp48: mmgs runs while it progresses (watched), no clock
         W, WF, rr = RM.remesh(V, F, ws / "_isurface_remesh", hmax=hmax, hmin=hmin, thin_floor=0.0,
-                              timeout=1800.0, patch=L, sizes=sv, ridge_deg=ridge)
+                              patch=L, sizes=sv, ridge_deg=ridge)
         WL = rr.pop("patch_labels")
         est = wall_cells(spec, int(len(WF)))
         rec["wall_estimate"] = est
@@ -509,9 +620,9 @@ def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
     rec["remesh_s"] = round(time.monotonic() - t0, 1)
     assert W is not None and WF is not None and WL is not None
     WL = np.asarray(WL, np.int64)
+    W, rec["put_back"] = put_back(W, WF, V, F, PUT_BACK_REACH_CELLS * hmax)
     target = np.clip(law.many(W), hmin, hmax)
-    W2, WF2, grec = G.gate(W, WF, tol=0.5 * float((rr.get("hausdorff_mm") or [hmax / 20.0])[0]), target=target,
-                           seconds=600.0)
+    W2, WF2, grec = G.gate(W, WF, tol=0.5 * float((rr.get("hausdorff_mm") or [hmax / 20.0])[0]), target=target)
     W2 = float32_round(W2)
     ck = G.checks(W2, WF2)
     rec["gate"] = {"checks": ck, "seconds": grec.get("seconds")}
@@ -605,7 +716,6 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
         caps = [c for c in fl.get("caps") or [] if c.get("role") in ("inlet", "outlet")]
         if len(vols) > 1:
             # INS-50: only the volumes on the fluid's side of its openings (fluid_side)
-            cap_c = [MM * np.asarray(fc, float) for cp in caps for fc in (cp.get("face_centroids") or [])]
             shared: dict[int, list[int]] = {}
             cap_faces: set[int] = set()
             for _, f in gmsh.model.getEntities(2):
@@ -613,7 +723,9 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
                 if len(up) > 1:
                     shared[f] = [int(u) for u in up]
                     c = np.array(gmsh.model.occ.getCenterOfMass(2, f))
-                    if any(float(np.linalg.norm(c - q)) < 1e-4 * diag + 1e-6 for q in cap_c):
+                    # INT-tmp49: on the cap's own face, as the naming below
+                    if cap_of_face(c, lambda f=f: float(gmsh.model.occ.getMass(2, f)), caps, 1e-4 * diag + 1e-6,
+                                   box_mm=lambda f=f: face_rim_box(gmsh, f)) is not None:
                         cap_faces.add(f)
             seed = spec.get("interior_point")
             seed_vol = None
@@ -635,13 +747,9 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
                 role[s] = ""                       # between two fluid volumes: not a boundary
                 continue
             c = np.array(gmsh.model.occ.getCenterOfMass(2, s))
-            best = None
-            for cp in caps:
-                for fc in cp.get("face_centroids") or []:
-                    d = float(np.linalg.norm(c - MM * np.asarray(fc, float)))
-                    if d < 1e-4 * diag + 1e-6 and (best is None or d < best[0]):
-                        best = (d, cp["name"])
-            role[s] = best[1] if best else spec["wall_name"]
+            best = cap_of_face(c, lambda s=s: float(gmsh.model.occ.getMass(2, s)), caps, 1e-4 * diag + 1e-6,
+                               box_mm=lambda s=s: face_rim_box(gmsh, s))
+            role[s] = best if best else spec["wall_name"]
         names = [spec["wall_name"], *[c["name"] for c in caps]]
         missing = [n for n in names[1:] if n not in role.values()]
         rec["surfaces"] = {n: sum(1 for v in role.values() if v == n) for n in names}
@@ -753,16 +861,19 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
         Ps, Hs = IP.read_sizes(size_file)
         hold = IP.read_hold(size_file)
         aim = float(spec.get("cells_across") or IP.CELLS_ACROSS)
-        low = np.isfinite(across[wn]) & (across[wn] < GATE_FLOOR)
         h_max = float(spec["max_m"]) * MM
+        acr = clearances_set_aside(spec, X[wn], across[wn], IP.SizeLaw(Ps * MM, Hs * MM, h_max, hold=hold * MM))
+        if int((~np.isfinite(acr) & np.isfinite(across[wn])).sum()):
+            rec["gate_clearance_nodes_set_aside"] = int((~np.isfinite(acr) & np.isfinite(across[wn])).sum())
+        low = np.isfinite(acr) & (acr < GATE_FLOOR)
         rec["gate_law_low_mm"] = _spread(IP.SizeLaw(Ps * MM, Hs * MM, h_max, hold=hold * MM).many(X[wn][low]))
-        new, n = gate_scaled_sizes(Ps * MM, Hs, X[wn], across[wn], aim)
+        new, n = gate_scaled_sizes(Ps * MM, Hs, X[wn], acr, aim)
         rec["gate_points_scaled"] = n
         if n:
             backup = size_file.read_text()
             (ws / SIZE_PLAN_FILE).write_text(backup)
             law = IP.SizeLaw(Ps * MM, new * MM, h_max, hold=hold * MM)
-            ap, ah, ahold = gate_added_points(law, X[wn], across[wn], aim)
+            ap, ah, ahold = gate_added_points(law, X[wn], acr, aim)
             # CFDREQ-61: THE WALL THE PASS WOULD MAKE, PREDICTED BEFORE IT IS MESHED: the wall's triangles go as
             # sum(area / size^2), so the count now times that sum's ratio (new law over the law as meshed) is the
             # count the re-mesh would give. Past the cell limit the added points are kept for the worst readings first,

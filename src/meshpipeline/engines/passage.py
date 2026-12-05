@@ -1141,6 +1141,70 @@ def weighted_percentile(values, weights, q: float) -> float:
     return float(v[order][min(len(v) - 1, int(np.searchsorted(c, q / 100.0 * c[-1])))])
 
 
+#: INT-tmp44 (placeholder id), A CLEARANCE IS NOT THE PASSAGE. The main passage is the one half the fluid lies in: the
+#: median of the passage reading weighted by each wall point's area times its reading (the fluid that wall bounds). By
+#: wall area alone a small axial fan's passage was a clearance: half its wall is the 0.03-0.3 mm sleeve between its
+#: rotor's rim and its frame (area median 0.22 mm), while the fluid lies in the 11 mm annulus between hub and frame
+#: (fluid median 5.4 mm). Weighted by the fluid, the sleeve holds under 4% of it.
+CLEARANCE_RULE = "INT-tmp44"
+MAIN_FLUID_PERCENTILE = 50.0
+#: a wall point is in a clearance when its passage is narrower than this share of the main passage (a twentieth: the
+#: fan's 0.03-0.27 mm gaps against its 5.4 mm passage; a 12 mm side passage of a 145 mm chamber is far over it)
+CLEARANCE_SHARE = 0.05
+#: ...and only while all of them together bound at most this share of the fluid: gaps that hold more of it (a tube
+#: bank, a fin stack) are the flow's way through, sized as passages
+CLEARANCE_FLUID_MAX = 0.1
+#: clearance points closer than the main passage's half-width (or this many times the field's own spacing) are one
+#: place: counted on cubes of that size, joined face, edge or corner (a rotor's rim sleeve read point by point made
+#: 408 "places" at three spacings)
+CLEARANCE_PLACE_SPACINGS = 3.0
+
+
+def clearance_split(radius, areas) -> dict | None:
+    """INT-tmp44: the main passage and the clearances far narrower than it, from a passage reading per wall point
+    (`radius`, any length unit: half-widths or widths alike - only ratios are read) and the wall area each stands for.
+    {"main", "under" (the clearance bound: CLEARANCE_SHARE of the main), "mask" (the clearance points), "wall_share",
+    "fluid_share", "narrowest"} in the reading's own unit; None when no point is a clearance, or when the narrow points
+    hold more than CLEARANCE_FLUID_MAX of the fluid (then they are passages)."""
+    r = np.asarray(radius, dtype=float)
+    a = np.asarray(areas, dtype=float)
+    if len(r) != len(a) or len(r) < 2:
+        return None
+    ok = np.isfinite(r) & (r > 0.0) & np.isfinite(a) & (a > 0.0)
+    if int(ok.sum()) < 2:
+        return None
+    w = np.where(ok, a * np.where(ok, r, 0.0), 0.0)
+    main = weighted_percentile(r[ok], w[ok], MAIN_FLUID_PERCENTILE)
+    under = CLEARANCE_SHARE * main
+    mask = ok & (r < under)
+    if not mask.any():
+        return None
+    fluid = float(w[mask].sum() / max(float(w.sum()), 1e-300))
+    if fluid > CLEARANCE_FLUID_MAX:
+        return None
+    return {"rule": CLEARANCE_RULE, "main": float(main), "under": float(under), "mask": mask,
+            "wall_share": float(a[mask].sum() / max(float(a[ok].sum()), 1e-300)), "fluid_share": fluid,
+            "narrowest": float(r[mask].min())}
+
+
+def clearance_places(points, mask, main: float) -> int:
+    """INT-tmp44: how many places the clearance points (`mask`) make: their cubes - the main passage's half-width
+    `main` on a side, never under CLEARANCE_PLACE_SPACINGS of the field's own spacing - joined face, edge or corner."""
+    from scipy import ndimage
+    from scipy.spatial import cKDTree
+    P = np.asarray(points, dtype=float)
+    m = np.asarray(mask, dtype=bool)
+    Q = P[m]
+    if len(Q) < 2:
+        return int(len(Q))
+    spacing = float(np.median(cKDTree(P).query(P, k=2)[0][:, 1]))
+    cube = max(CLEARANCE_PLACE_SPACINGS * spacing, float(main), 1e-12)
+    ijk = np.floor((Q - Q.min(axis=0)) / cube).astype(np.int64)
+    occupied = np.zeros(tuple(ijk.max(axis=0) + 1), dtype=bool)
+    occupied[tuple(ijk.T)] = True
+    return int(ndimage.label(occupied, structure=np.ones((3, 3, 3)))[1])
+
+
 #: CFDREQ-58: a narrow passage counts only where its gap is the fluid the mesh fills
 FLUID_GAP_RULE = "CFDREQ-58"
 #: the cubes of the fluid map (cad/inside_space.Grid): about 1 mm on a 200 mm part
@@ -1787,7 +1851,7 @@ __all__ = ["TYPICAL_VOUCH_RULE", "typical_passage_vouched", "MAX_MEASURE_POINTS"
            "declared_port_half_width", "declared_port_widths", "field_radius_stats",
            "narrow_passage_regions", "passage_field_of_stls", "point_areas",
            "port_corrected_radius", "staged_passage_field", "weighted_percentile",
-           "FIELD_MAX_POINTS",
+           "FIELD_MAX_POINTS", "CLEARANCE_RULE", "clearance_places", "clearance_split",
            "cavity_skin", "choose_passage_radius", "orient_fluid_boundary", "inside_point", "interior_from_ports",
            "mean_edge", "measure_deadline", "measure_guard", "measure_passage", "orient_wall_faces",
            "passage_of_polymesh", "polygon_edges", "triangle_edges",

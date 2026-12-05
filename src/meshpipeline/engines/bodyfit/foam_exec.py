@@ -1,5 +1,6 @@
 # Responsibility: Run OpenFOAM commands for the body-fitted route with a bounded, secret-scrubbed environment.
-# Boundaries: every command is time-bounded, and parse-time code directives are refused before any mesher starts.
+# Boundaries: every command runs under its progress watch (INT-tmp48: stopped on a stall or a crawl, never at a time),
+# and parse-time code directives are refused before any mesher starts.
 # ENGINE-LOCAL copy of engines/netgen/foam_exec.py (each OpenFOAM-family bundle owns its stack; divergence allowed).
 # The body-fitted route hands over a finished polyMesh (gmshToFoam), so the delivery, quality and solvability
 # machinery is the OpenFOAM family's; comments that tell another engine's history are kept as they were.
@@ -12,7 +13,6 @@ from pathlib import Path
 
 import meshpipeline.settings.runtime as rtcfg
 from meshpipeline.engines.checkmesh_validity import CHECKMESH_FATAL, fatal_defects
-from meshpipeline.sandbox.safe_exec import run_guarded
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +53,10 @@ _CM = {
 }
 # checkMesh's validity failures: ONE reading for every OpenFOAM engine (engines/checkmesh_validity)
 _FATAL = CHECKMESH_FATAL
+#: INT-tmp48: checkMesh's watch - no healthy log of it was measured, so the longest measured window (progress_watch
+#: "mesher"), said as the mesh check
+CHECK_KIND = "mesher"
+CHECK_PLAIN = "mesh check"
 
 
 def check_mesh(workspace, *, bashrc: str = _DEFAULT_BASHRC, region: str = "") -> dict:
@@ -76,8 +80,22 @@ def check_mesh(workspace, *, bashrc: str = _DEFAULT_BASHRC, region: str = "") ->
                 "skew_faces": 0, "skew_fraction": 0.0}
     _reg = f" -region {region}" if region else ""
     cmd = f"source {bashrc} >/dev/null 2>&1 && checkMesh -constant{_reg}"
-    proc = run_guarded(["bash", "-lc", cmd], cwd=str(ws), env=_foam_env(),
-                       capture_output=True, text=True, timeout=900)
+    import subprocess
+
+    from meshpipeline.engines.watched_step import run_captured, stop_words
+    try:
+        # INT-tmp48: checkMesh runs to its end while its log moves (one section after another); no clock stops it
+        proc = run_captured(["bash", "-lc", cmd], CHECK_KIND, log_path=ws / f"log.checkMesh{region and '.' + region}",
+                            cwd=ws, env=_foam_env(), plain=CHECK_PLAIN)
+    except subprocess.TimeoutExpired as exc:
+        # #31: A BUILT MESH IS NEVER DROPPED BECAUSE ITS CHECK WAS STOPPED - the check is unmeasured, said plainly, and the
+        # mesh stands as sound with a check missed (no fatal defect was read), never thrown away
+        words = stop_words(exc, then="so the mesh is kept unmeasured by that check")
+        facts = getattr(getattr(exc, "record", None), "facts", lambda **_k: None)(
+            then="so the mesh is kept unmeasured by that check")
+        return {"mesh_ok": False, "fatal": [], "failed_checks": 1, "check_unmeasured": True,
+                "failed_check_names": ["the mesh check did not finish"], "check_words": words,
+                **({"check_watch": facts} if facts else {}), "skew_faces": 0, "skew_fraction": 0.0}
     out = proc.stdout + proc.stderr
     q: dict = {"mesh_ok": "Mesh OK" in out}
     for k, pat in _CM.items():
@@ -127,16 +145,19 @@ def check_mesh(workspace, *, bashrc: str = _DEFAULT_BASHRC, region: str = "") ->
     return q
 
 
-def export_volume_vtk(workspace, *, bashrc: str = _DEFAULT_BASHRC, timeout: int = 300) -> str | None:
+def export_volume_vtk(workspace, *, bashrc: str = _DEFAULT_BASHRC) -> str | None:
+    """The volume view (VTK) of the case's polyMesh. INT-tmp48: watched, never clocked; a stopped export is logged and
+    the mesh stands (an export never loses a mesh)."""
     ws = Path(workspace)
     reason = scan_case_dicts(ws)
     if reason:
         logger.warning("export_volume_vtk: %s", reason)
         return None
     cmd = f"source {bashrc} >/dev/null 2>&1 && foamToVTK -constant -noFaceZones"
+    from meshpipeline.engines.watched_step import run_captured
     try:
-        run_guarded(["bash", "-lc", cmd], cwd=str(ws), env=_foam_env(),
-                    capture_output=True, text=True, timeout=timeout)
+        run_captured(["bash", "-lc", cmd], "export", log_path=ws / "log.foamToVTK", cwd=ws, env=_foam_env(),
+                     plain="writing of the mesh view")
     except Exception:
         logger.exception("export_volume_vtk: foamToVTK failed")
         return None
@@ -148,27 +169,28 @@ _DECOMPOSE_DICT = ("FoamFile {{ version 2.0; format ascii; class dictionary; obj
                    "numberOfSubdomains {n}; method scotch;\n")
 
 
-def snappy_on_ranks(case: Path, foam, *, bashrc: str, deadline: float, ranks: int) -> int:
+def snappy_on_ranks(case: Path, foam, *, bashrc: str, ranks: int, kind: str = "", plain: str = "") -> int:
     """snappyHexMesh -overwrite in `case` on `ranks` MPI ranks - decomposePar (scotch), mpirun, reconstructParMesh
     -constant, as the snappy engine runs it (engines/snappy/native) - its polyMesh replaced by the joined one; serial on
-    fewer than two ranks. `foam(case, cmd, log, bashrc=, timeout=)` runs one command. Returns the exit code of the step
-    that stopped, 0 when all ran. The processor folders are removed either way."""
+    fewer than two ranks. `foam(case, cmd, log, bashrc=)` runs one command (INT-tmp48: watched, never clocked; `kind`
+    and `plain` name snappy's step for its watch when it is not the layers). Returns the exit code of the step that
+    stopped, 0 when all ran. The processor folders are removed either way."""
     import shutil
-    import time
-    if ranks < 2:
-        return int(foam(case, "snappyHexMesh -overwrite", "log.snappyHexMesh", bashrc=bashrc,
-                        timeout=deadline - time.monotonic()))
-    (case / "system" / "decomposeParDict").write_text(_DECOMPOSE_DICT.format(n=int(ranks)))
-    for pd in case.glob("processor*"):
-        shutil.rmtree(pd, ignore_errors=True)
-    rc = foam(case, "decomposePar -force", "log.decomposePar", bashrc=bashrc, timeout=deadline - time.monotonic())
-    if rc == 0:
-        rc = foam(case, f"mpirun --allow-run-as-root --oversubscribe -np {int(ranks)} snappyHexMesh -overwrite -parallel",
-                  "log.snappyHexMesh", bashrc=bashrc, timeout=deadline - time.monotonic())
-    if rc == 0:
-        shutil.rmtree(case / "constant" / "polyMesh", ignore_errors=True)
-        rc = foam(case, "reconstructParMesh -constant -mergeTol 1e-6", "log.reconstructParMesh", bashrc=bashrc,
-                  timeout=deadline - time.monotonic())
-    for pd in case.glob("processor*"):
-        shutil.rmtree(pd, ignore_errors=True)
-    return int(rc)
+    snappy_kw = {k: v for k, v in (("kind", kind), ("plain", plain)) if v}
+    try:
+        if ranks < 2:
+            return int(foam(case, "snappyHexMesh -overwrite", "log.snappyHexMesh", bashrc=bashrc, **snappy_kw))
+        (case / "system" / "decomposeParDict").write_text(_DECOMPOSE_DICT.format(n=int(ranks)))
+        for pd in case.glob("processor*"):
+            shutil.rmtree(pd, ignore_errors=True)
+        rc = foam(case, "decomposePar -force", "log.decomposePar", bashrc=bashrc)
+        if rc == 0:
+            rc = foam(case, f"mpirun --allow-run-as-root --oversubscribe -np {int(ranks)} snappyHexMesh -overwrite "
+                            "-parallel", "log.snappyHexMesh", bashrc=bashrc, **snappy_kw)
+        if rc == 0:
+            shutil.rmtree(case / "constant" / "polyMesh", ignore_errors=True)
+            rc = foam(case, "reconstructParMesh -constant -mergeTol 1e-6", "log.reconstructParMesh", bashrc=bashrc)
+        return int(rc)
+    finally:
+        for pd in case.glob("processor*"):
+            shutil.rmtree(pd, ignore_errors=True)

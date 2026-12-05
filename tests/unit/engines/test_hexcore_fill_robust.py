@@ -363,7 +363,7 @@ def _write_binary_stl(path: Path, tris_mm: np.ndarray) -> None:
         fh.write(b"\0" * 80 + np.uint32(len(tris_mm)).tobytes() + rec.tobytes())
 
 
-def test_the_cube_cutting_past_its_planned_stop_gives_way_to_tetrahedra(tmp_path, monkeypatch):
+def test_the_cube_cutting_has_no_planned_stop(tmp_path, monkeypatch):
     import subprocess
 
     import pytest
@@ -376,17 +376,15 @@ def test_the_cube_cutting_past_its_planned_stop_gives_way_to_tetrahedra(tmp_path
     monkeypatch.setattr(HB, "_castellate", slow)
     monkeypatch.setattr(HB, "_write_case", lambda *a, **k: None)     # the case files are not this test
     from meshpipeline.engines.bodyfit import hexcore as HX
-    # OFF by default (5 Dec: no time limit ends a step that is still making progress): the timeout goes up as before
+    # OFF (5 Dec: no time limit ends a step that is still making progress): a stop of the castellation (its progress
+    # watch, the memory guard) goes up to the caller, which takes the next planned step
     assert HX.CAST_CAP_ON is False
     with pytest.raises(subprocess.TimeoutExpired):
-        HB.build_core(tmp_path, spec, foam=lambda *a, **k: 0, bashrc="", deadline=time_now() + 1e6)
+        HB.build_core(tmp_path, spec, foam=lambda *a, **k: 0, bashrc="")
+    # INT-tmp48: build_core reads no clock, so the switch cannot arm a planned stop either
     monkeypatch.setattr(HX, "CAST_CAP_ON", True)
-    rec = HB.build_core(tmp_path, spec, foam=lambda *a, **k: 0, bashrc="", deadline=time_now() + 1e6)
-    assert rec["ok"] is False and rec["cast_stopped_by_plan"] and rec["cast_plan"]["cubes_planned"] > 0
-    assert "plain tetrahedra" in rec["words"] and "planned" in rec["words"]
-    # the run's own end is not the plan's stop: as before, it goes up to the caller
     with pytest.raises(subprocess.TimeoutExpired):
-        HB.build_core(tmp_path, spec, foam=lambda *a, **k: 0, bashrc="", deadline=time_now() + 10)
+        HB.build_core(tmp_path, spec, foam=lambda *a, **k: 0, bashrc="")
 
 
 def time_now() -> float:
@@ -412,7 +410,7 @@ def test_a_fill_step_runs_with_no_clock_and_is_stopped_only_when_stuck(tmp_path)
 def test_no_route_is_skipped_or_cut_short_for_time():
     # LAD-cfd-tmp69: the last rung's reserve is recorded only; no "too little time left" skip
     from meshpipeline.engines.bodyfit import runner as RN
-    assert LR.RESERVE_OFF is True and RN.B_MIN_SECONDS == 0
+    assert LR.RESERVE_OFF is True and not hasattr(RN, "B_MIN_SECONDS")       # (INT-tmp48 took the floor out)
 
 
 def test_each_watched_step_notes_its_longest_quiet(tmp_path):

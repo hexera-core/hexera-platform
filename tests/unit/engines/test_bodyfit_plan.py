@@ -397,10 +397,13 @@ def test_a_route_stopped_by_memory_or_time_ends_only_that_route(tmp_path, monkey
     R, started = _runner_case(tmp_path, monkeypatch, {"A": _sound(0, 95.0, failed=1), "P": exc, "P1": exc,
                                                       "B": _sound(0, 60.0, failed=2)})
     out = R._run_bodyfit_local(tmp_path, timeout=3600)
+    # INT-tmp48: a stopped route is followed by the next planned one (P1 after P), whatever stopped it
     assert started == ["A", "P", "P1", "B"]
     routes = _routes_of(out)
-    assert routes["P"]["stopped"] == stop and routes["P1"]["stopped"] == stop
-    assert {"memory": "memory guard", "time": "time limit", "stall": "no progress"}[stop] in routes["P"]["why"]
+    kind = "memory" if stop == "memory" else "stall"
+    assert routes["P"]["stopped"] == kind and routes["P1"]["stopped"] == kind
+    assert {"memory": "memory guard", "time": "stopped", "stall": "no progress"}[stop] in routes["P"]["why"]
+    assert "time limit" not in routes["P"]["why"]
     assert out["bodyfit"]["pick"]["route"] == "A" and (tmp_path / "constant" / "polyMesh" / "owner").read_text() == "A"
     assert not out.get("out_of_memory")                   # a mesh was built: nothing to move up a machine
 
@@ -439,7 +442,7 @@ def test_past_their_share_of_the_jobs_time_with_no_mesh_the_routes_go_on(tmp_pat
     import time as _t
 
     def slow_a():
-        _t.sleep(0.5)
+        _t.sleep(0.3)
         return {"why": "gmsh stopped"}
     # LAD-cfd-tmp60: a 1-second job's routes' share (0.35 s) is gone when A comes back with nothing - the routes go
     # on (to the run's end less the last rung's reserve), never a step aside while a mesh can be built
@@ -465,17 +468,36 @@ def test_no_route_sound_the_last_rung_fills_the_bare_wall_and_says_so(tmp_path, 
     assert (tmp_path / "constant" / "polyMesh" / "owner").read_text() == "T1"
 
 
-def test_with_a_sound_mesh_built_the_share_does_not_stop_the_better_routes(tmp_path, monkeypatch):
+def test_with_no_mesh_from_any_planned_route_nor_the_last_rung_the_hex_core_steps_aside(tmp_path, monkeypatch):
     import time as _t
 
     def slow_a():
-        _t.sleep(0.5)
+        _t.sleep(0.3)
+        return {"why": "gmsh stopped"}
+
+    def none():
+        return {"why": "gmsh stopped"}
+    # INT-tmp48: A runs to its end however long; P, P1 and B are each tried and give nothing, then the last rung
+    # (LAD-cfd-tmp60) gives nothing either - the hex core steps aside
+    R, started = _runner_case(tmp_path, monkeypatch, {"A": slow_a, "P": none, "P1": none, "B": none, "T": none,
+                                                      "T1": none})
+    monkeypatch.setattr(R, "fill_probe", lambda ws, **kw: {"ok": True, "why": None, "seconds": 0.0})
+    out = R._run_bodyfit_local(tmp_path, timeout=1)       # the platform's wall: no route reads it
+    assert started[:4] == ["A", "P", "P1", "B"] and out["rc"] != 0
+    assert out["bodyfit"]["ladder"]["stepped_aside"]
+
+
+def test_with_a_sound_mesh_built_the_better_routes_still_run(tmp_path, monkeypatch):
+    import time as _t
+
+    def slow_a():
+        _t.sleep(0.3)
         return _sound(0, 60.0, failed=1)
     R, started = _runner_case(tmp_path, monkeypatch, {"A": slow_a, "P": _sound(0, 97.0), "P1": _sound(0, 97.0),
-                                                      "B": _sound(0, 99.0)}, time_budget_s=1.0)
-    out = R._run_bodyfit_local(tmp_path, timeout=3600)
+                                                      "B": _sound(0, 99.0)})
+    out = R._run_bodyfit_local(tmp_path, timeout=1)
     assert started[:2] == ["A", "P"] and out["bodyfit"]["pick"]["route"] == "P"
-    assert not out["bodyfit"]["clock"].get("stepped_aside")
+    assert not out["bodyfit"]["ladder"].get("stepped_aside")
 
 
 def test_the_plan_aims_at_the_cells_built_without_asking(monkeypatch):
@@ -595,7 +617,7 @@ def test_a2_is_not_run_when_its_broken_places_reach_over_most_of_the_wall(monkey
     monkeypatch.setattr(R, "_route", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("A2 ran")))
     spec = {"layers": 5, "layer_growth": 1.2, "first_m": 1e-3, "wall_m": 0.02, "wall_area_m2": 1.0}
     record, log = {}, []
-    out = R._route_a2(tmp_path, spec, {}, bashrc="", deadline=1e12, threads=1, record=record, log_lines=log)
+    out = R._route_a2(tmp_path, spec, {}, bashrc="", threads=1, record=record, log_lines=log)
     assert out is None and record["a2_skipped"]["rule"] == "LAD-cfd-903"
     assert any("route A2 not run" in line for line in log)
     # a few places on the same wall: A2 runs
@@ -603,5 +625,5 @@ def test_a2_is_not_run_when_its_broken_places_reach_over_most_of_the_wall(monkey
     ran = []
     monkeypatch.setattr(R, "_route", lambda *a, **kw: ran.append(1) or {"route": "A2"})
     monkeypatch.setattr(R, "_keep", lambda *a, **kw: None)
-    R._route_a2(tmp_path, spec, {}, bashrc="", deadline=1e12, threads=1, record={"routes": []}, log_lines=[])
+    R._route_a2(tmp_path, spec, {}, bashrc="", threads=1, record={"routes": []}, log_lines=[])
     assert ran
