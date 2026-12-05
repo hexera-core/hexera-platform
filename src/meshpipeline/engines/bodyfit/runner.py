@@ -496,7 +496,7 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
         (ws / "system" / "snappyHexMeshDict").write_text(snappy_layers_dict(spec, band=cubes))
         t = time.monotonic()
         try:
-            ranks = _snappy_ranks()
+            ranks = _snappy_ranks(spec)
             src = _snappy_layers(ws, bashrc=bashrc, timeout=left, ranks=ranks)
         except subprocess.TimeoutExpired as exc:
             HB.raise_if_out_of_memory(ws, exc, f"route {route}")     # LAD-cfd-tmp72
@@ -647,12 +647,13 @@ def _route_p(ws: Path, spec: dict, *, bashrc: str, deadline: float, threads: int
     return out
 
 
-def _snappy_ranks() -> int:
-    """REPEATABLE (engines/determinism.py): route B's snappy ranks from the job's configuration (its CPU quota), as
-    snappy's own route reads them - not the cores this process happens to see. The decomposition is part of the
-    result."""
+def _snappy_ranks(spec: dict | None = None) -> int:
+    """REPEATABLE (engines/determinism.py): route B's snappy ranks. LAD-cfd-tmp73: from the vCPUs of the machine the
+    product gives this plan (bodyfit_mesh.tier_cpus) - never the box's CPU quota: a 10-CPU lab slot and the plan's
+    32-vCPU machine decomposed differently, and the decomposition is part of the result."""
     from meshpipeline.engines import determinism as det
-    ranks, basis = det.snappy_ranks(det.cpu_quota(), 0)
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import tier_cpus
+    ranks, basis = det.snappy_ranks(tier_cpus(spec or {}), 0)
     det.note_setting("bodyfit_snappy_ranks", ranks, basis)
     return int(ranks)
 
@@ -867,9 +868,10 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
     if not spec or not ((ws / "bodyfit_cad.json").exists() or tri_file):
         return {"rc": 1, "timed_out": False,
                 "log_tail": "bodyfit: no plan (bodyfit_spec.json) or no staged CAD - the mesher was not started"}
-    # the cores THE JOB may use (its CPU quota, else its cpuset; determinism.job_cpus), not the host's
-    from meshpipeline.engines import determinism as det
-    threads = det.job_cpus()
+    # LAD-cfd-tmp73: the threads of the machine the product gives this plan (bodyfit_mesh.tier_cpus), never the box's
+    # cores - the same count on every box; the fill itself stays on one thread (LAD-cfd-tmp28)
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import tier_cpus
+    threads = tier_cpus(spec)
     _write_system(ws)
     record: dict = {"plan": {k: spec.get(k) for k in ("wall_m", "far_m", "layers", "first_m", "layer_growth",
                                                       "estimated_cells")}, "routes": []}
@@ -910,7 +912,7 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
 
         def _prepare() -> None:
             _floor_mend(ws, spec, record)
-            HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, deadline=wrap_end, ranks=_snappy_ranks())
+            HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, deadline=wrap_end, ranks=_snappy_ranks(spec))
         p = WRP.run(ws, spec, record, stage=_stage, route=_route, keep=_keep, restore=_restore, prepare=_prepare,
                     bashrc=bashrc, deadline=wrap_end, share_by=share_by, threads=threads, log_lines=log_lines,
                     budget_s=planned_s)
@@ -953,7 +955,7 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
     elif rc_s == 0:
         # LAD-cfd-24: the hex core is chosen by rule and built once; every route then fills with it
         _floor_mend(ws, spec, record)
-        HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, deadline=deadline, ranks=_snappy_ranks())
+        HB.prepare(ws, spec, record, foam=_foam, bashrc=bashrc, deadline=deadline, ranks=_snappy_ranks(spec))
         timing["hexcore_s"] = (record.get("hexcore") or {}).get("seconds")
         if spec.get("ground"):
             # a body on the ground: gmsh's own layers cannot end on the floor, so routes A and A2 are not run

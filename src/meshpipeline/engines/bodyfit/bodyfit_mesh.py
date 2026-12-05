@@ -1215,6 +1215,20 @@ def tier_cells(spec: dict) -> int:
         return 0
 
 
+def tier_decision(spec: dict) -> dict:
+    """The machine decision the product makes for a plan of tier_cells (as mesh_machine.route_cells, before the run)."""
+    from meshpipeline.contracts import mesh_machine as MM
+    cells = tier_cells(spec)
+    return MM.for_time(MM.for_cells(cells, why="the planned cells"), planned_s=None, wall_s=0.0, cells=cells)
+
+
+def tier_cpus(spec: dict) -> int:
+    """LAD-cfd-tmp73: the threads a stage of this plan runs on - the vCPUs of the plan's machine (tier_decision), never
+    the cores of the box the job happens to be on (the fill itself stays on one thread, LAD-cfd-tmp28)."""
+    from meshpipeline.contracts import mesh_machine as MM
+    return max(1, int(MM.cpus_of(tier_decision(spec))))
+
+
 def tier_room(spec: dict) -> tuple[float, dict]:
     """LAD-cfd-tmp71: (bytes, record) a stage of this plan may use: the usable memory of the machine the product gives a
     plan of tier_cells (mesh_machine.for_cells, then for_time's RUN-13 rule, as route_cells routes it before the run -
@@ -1222,7 +1236,7 @@ def tier_room(spec: dict) -> tuple[float, dict]:
     the standard machine, whose memory also holds the job's files, the files a plan of that size writes."""
     from meshpipeline.contracts import mesh_machine as MM
     cells = tier_cells(spec)
-    d = MM.for_time(MM.for_cells(cells, why="the planned cells"), planned_s=None, wall_s=0.0, cells=cells)
+    d = tier_decision(spec)
     gib = MM.USABLE_SHARE * float(d.get("memory_gib") or MM.CLOUD_RUN_GIB)
     files = float(d.get("workspace_gib") or 0.0) if d.get("where") != "gce" else 0.0
     room = max(gib - files, 0.0) * 2**30
