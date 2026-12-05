@@ -3586,3 +3586,21 @@ Kept, with reasons:
 No rescreen: what is removed is not changed.
 
 Kept: the screen margin (the owner's item).
+
+## 2026-12-06 - a hundred-and-twenty-first review: the attempt node never ends a run, four kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the attempt's steps before its first guarded block (the materialised geometry, the inspection report's candidates) ran unguarded: a checkpointed report of another shape (its `report` no mapping) raised out of the node and failed the run, though the node's promise is to leave the run as it was | the node guards the whole attempt: anything unexpected declines as `failed` and the run meshes the geometry it had; a lost claim (StaleExecutionPublish, StaleWorkerFenced) still stops the worker. Test (fails on the old code) |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- (raised as important, the fourth time) a run whose approval could not read the choice and a re-confirmation while
+  it is queued: cannot happen - `_open_transaction` links the job to the session under the row lock and commits
+  before the choice is read, and confirm_check refuses a session with a job (409).
+- The staging ladder's classification: the ninety-fourth (listed for the owner).
+- The simplify lane's 11-minute soft limit is the shipped clocks' (600 s + 60 s): a deployment that raises them sees
+  "Past 11 min - still running" - a note, never a stop; serving the clocks to the console is not worth a field.
+- A resumed run hands back the upload as its repaired CAD: the owner's item.
+- The branch's size (the split, above).

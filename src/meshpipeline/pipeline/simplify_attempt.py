@@ -168,8 +168,18 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     """Simplify the geometry if the evidence supports it, and hand on whichever file should be meshed - and SAY SO
     on the run's progress: a line when the removal and its check start (they can take minutes, with nothing else
     said), and one with what it came to (as the repair does, repair_attempt)."""
+    from meshpipeline.contracts.event_stream import StaleExecutionPublish
+    from meshpipeline.contracts.execution_guard import StaleWorkerFenced
+
     started: list = []
-    out = await _attempt(state, started=started)
+    try:
+        out = await _attempt(state, started=started)
+    except (StaleExecutionPublish, StaleWorkerFenced):
+        raise                       # a newer generation owns the run: this worker stops, it does not decline
+    except Exception as exc:  # noqa: BLE001 - a simplification that breaks is never the run's end (a malformed record)
+        logger.warning("node_simplify_attempt: the simplification failed before it ran (%s) - continuing on the "
+                       "geometry it had - job_id=%s", type(exc).__name__, state.get("job_id", "unknown"))
+        out = _declined(f"the simplification failed: {type(exc).__name__}", outcome="failed", status="inconclusive")
     if started:
         await _progress(str(state.get("job_id", "unknown")), _ended_line(out, state), op="ended")
     return out

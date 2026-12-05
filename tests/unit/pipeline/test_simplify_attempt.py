@@ -469,3 +469,11 @@ def test_the_progress_lines_are_events_the_stream_accepts(monkeypatch):
     asyncio.run(_REAL_PROGRESS("j", "a", op="started"))
     asyncio.run(_REAL_PROGRESS("j", "b", op="ended"))
     assert noted == ["simplify:started", "simplify:ended"]
+
+
+def test_a_malformed_record_declines_never_ends_the_run(tmp_path, simplifies):
+    # a checkpointed inspection report whose `report` is no mapping: the node declines as failed and the run meshes the
+    # geometry it had - never an exception out of the node
+    state = {**_state(tmp_path), "simplify_report": {"report": ["not", "a", "mapping"]}}
+    out = _run(state)
+    assert out["simplify_attempt"]["outcome"] == "failed" and "geometry" not in out
