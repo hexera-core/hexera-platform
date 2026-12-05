@@ -39,11 +39,14 @@ _SIMPLIFIABLE_SUFFIXES = {".step", ".stp"}
 
 
 def _estimate(value) -> float | None:
-    """The check's estimated change as a number, or None when it recorded none: never a 0.0 nobody measured."""
+    """The check's estimated change as a number, or None when it recorded none: never a 0.0 nobody measured, nor a NaN
+    or an infinity (a degenerate energy) - the reviewer's note and the card would say "nan%"."""
+    import math
     try:
-        return None if value is None else float(value)
+        got = None if value is None else float(value)
     except (TypeError, ValueError):
         return None
+    return got if got is not None and math.isfinite(got) else None
 
 
 def meshed_as_shell(state) -> bool:

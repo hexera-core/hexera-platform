@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 from collections import Counter
 from pathlib import Path
@@ -213,6 +214,8 @@ def simplification_note(state) -> str:
         est = None if raw is None else abs(float(raw)) * 100.0   # never a 0.000% nobody measured
     except (TypeError, ValueError):
         est = None
+    if est is not None and not math.isfinite(est):
+        est = None                                               # nor a "nan%" from a degenerate energy
     return ("CAD simplification (the customer asked for it): before meshing, the run removed "
             f"{_removed_words(features)} on purpose, each checked by a local simulation"
             + (f", together estimated to change the part's stiffness by "

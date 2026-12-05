@@ -66,3 +66,11 @@ def test_a_tiny_change_and_a_slot_end_are_said_as_the_card_says_them():
     note = simplification_note({"simplify_lineage": {"features": ["hole0", "slot_end2"], "estimated_change": 2e-6}})
     assert "stiffness by less than 0.001%" in note and "0.000%" not in note
     assert "1 small slot end" in note and "feature and" not in note
+
+
+def test_an_estimate_that_is_no_number_is_never_said_as_one():
+    # a degenerate energy gives NaN or infinity: the note names no size, never "nan%"
+    for raw in (float("nan"), float("inf"), float("-inf")):
+        note = simplification_note({"simplify_lineage": {"features": ["hole0"], "estimated_change": raw}})
+        assert "nan" not in note and "inf" not in note and "stiffness by" not in note
+        assert "1 small hole" in note

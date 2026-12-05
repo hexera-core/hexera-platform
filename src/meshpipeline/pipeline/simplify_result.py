@@ -155,10 +155,13 @@ def _over(x: float, budget: float) -> str:
 
 
 def _pct(x: Any) -> float | None:
+    """A change as an unsigned percentage to 4 decimals, or None - for a NaN or an infinity too: no size is claimed."""
+    import math
     try:
-        return round(abs(float(x)) * 100.0, 4)
+        v = abs(float(x)) * 100.0
     except (TypeError, ValueError):
         return None
+    return round(v, 4) if math.isfinite(v) else None
 
 
 def _seconds(seconds: Any, verification: Any) -> dict:

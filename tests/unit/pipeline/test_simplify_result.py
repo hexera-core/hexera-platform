@@ -571,3 +571,10 @@ def test_an_estimate_just_over_the_limit_is_never_said_as_the_limit():
     near = {**just, "detail": {"measurements": {"budget": 0.001, "operations": [
         {**just["detail"]["measurements"]["operations"][0], "estimate": -0.00103}]}}}
     assert "by 0.103% (limit 0.10%)" in section({"simplify_requested": True, "simplify_attempt": near})["said"]
+
+
+def test_a_change_that_is_no_number_claims_no_size():
+    from meshpipeline.pipeline import simplify_result as sr
+    from meshpipeline.pipeline.simplify_attempt import _estimate
+    assert sr._pct(float("nan")) is None and sr._pct(float("inf")) is None and sr._pct(-0.0012) == 0.12
+    assert _estimate(float("nan")) is None and _estimate("inf") is None and _estimate(-1e-5) == -1e-5

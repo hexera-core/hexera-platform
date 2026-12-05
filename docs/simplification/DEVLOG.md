@@ -3301,3 +3301,22 @@ Kept, with reasons:
 - The bounded-child test's probe (0.5 s to 3.0 s): answered in the sixth review - it raced a warm child's 0.52 s
   answer and failed on main too.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a hundred-and-third review: no number from no number, four kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) an estimated change that is no number (NaN or infinity, a degenerate energy) passed through `_estimate`, `_pct` and the reviewer's note: the brief could read "stiffness by nan%" | each treats a non-finite estimate as none measured: no size is claimed. Tests: the note, the card's percentage and the attempt's estimate |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- (raised as important) a simplified part promoted on its staging proof alone has no way back to the replaced
+  geometry if the mesher then fails on it (a handback repairs it, or the run fails, where unticked it might have
+  meshed): the repair's promotion rests on the same proof and has no way back either - simplification mirrors CRS,
+  and removing holes and fillets makes a part easier to mesh, not harder. A fallback to `replaced_geometry` is a
+  design question for the owner (the attempt's header promises the worst case of not having tried only up to
+  promotion).
+- A resumed run hands back the upload as its repaired CAD: the owner's item (main does the same).
+- The deploy guard (cad_simplify with app needs fleet): the owner's item.
+- The branch's size (the split, above).
