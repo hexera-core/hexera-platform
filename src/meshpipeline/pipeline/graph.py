@@ -618,7 +618,7 @@ def delivery_headline(best) -> str:
     except Exception:  # noqa: BLE001 - the words fall back to the check's own
         _fr = None
     problems: list = getattr(_fr, "problems_to_fix_of", lambda _r: [])(best) if _fr is not None else []
-    if problems and hasattr(_fr, "problems_headline"):
+    if problems and _fr is not None and hasattr(_fr, "problems_headline"):
         return _fr.problems_headline([str(problems[0].get("label") or "").strip()], len(problems))
     if _fr is not None:
         concerns = _fr.review_concerns_of(best)
