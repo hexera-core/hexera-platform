@@ -429,3 +429,10 @@ def test_no_run_ends_without_a_reason():
     said = RN.no_mesh_why(rec)
     assert "route A: stopped: no progress" in said and "said nothing" in said and "failed the checks" in said
     assert RN.no_mesh_why({}) == "no step was started (no route record at all)"
+
+
+def test_the_incomplete_mesh_message_carries_the_builders_why(tmp_path):
+    from meshpipeline.engines.bodyfit import deliverable as DL
+    assert "ended before it wrote its report" in DL.delivery_problem(tmp_path)
+    (tmp_path / "bodyfit_report.json").write_text(json.dumps({"routes": [{"route": "P", "why": "stalled"}]}))
+    assert DL.delivery_problem(tmp_path).endswith("Why: route P: stalled")
