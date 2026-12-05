@@ -49,7 +49,7 @@ def test_healthy_slow_loop_is_never_stopped():
     gap = w.window_s - 1                                     # one token just inside every window
     for i in range(1, 200):                                  # 200 windows, about 5 days of fake time
         clk.advance(gap)
-        assert w.check() is None
+        assert w.stuck() is None
         w.tick(i * 50)
     assert w.record().facts() is None
 
@@ -59,9 +59,9 @@ def test_hung_loop_is_stopped_exactly_at_its_window():
     w = pw.Watch("layers", clock=clk)
     w.tick(1)
     clk.advance(w.window_s - 0.001)
-    assert w.check() is None
+    assert w.stuck() is None
     clk.advance(0.002)
-    assert w.check() is pw.Verdict.stalled
+    assert w.stuck() is pw.Verdict.stalled
     rec = w.record()
     assert rec.why == "no_token" and rec.fired
     assert rec.sentence() == "The wall layer growth made no progress for 15 minutes, so the next approach was used."
@@ -74,7 +74,7 @@ def test_a_repeated_count_is_not_progress():
     for _ in range(int(w.window_s // 10) + 2):
         clk.advance(10)
         assert not w.tick(5)                                 # the same count again: spinning, not moving
-    assert w.check() is pw.Verdict.stalled
+    assert w.stuck() is pw.Verdict.stalled
 
 
 def test_crawl_is_detected_by_its_pace_and_only_after_the_long_stretch():
@@ -87,7 +87,7 @@ def test_crawl_is_detected_by_its_pace_and_only_after_the_long_stretch():
         clk.advance(60)
         done += 60 * 5                                       # 5 cells a second: tokens every minute
         w.tick(done)
-        v = w.check()
+        v = w.stuck()
         if v is not None:
             fired_at = clk.t - 1000.0
             assert v is pw.Verdict.crawling
@@ -107,7 +107,7 @@ def test_slow_but_finishing_inside_the_floor_is_not_a_crawl():
         clk.advance(60)
         done += 6000
         w.tick(min(done, 2_000_000))
-        assert w.check() is None
+        assert w.stuck() is None
 
 
 def test_a_slow_step_within_the_multiple_of_its_plan_is_not_a_crawl():
@@ -117,7 +117,7 @@ def test_a_slow_step_within_the_multiple_of_its_plan_is_not_a_crawl():
     for i in range(1, 300):
         clk.advance(60)
         w.tick(i * 60 * 4000.0)                              # 4,000 /s: 14 days left, but < 20x the plan
-        assert w.check() is None
+        assert w.stuck() is None
 
 
 def test_user_limit_stops_only_at_the_users_own_limit():
@@ -126,9 +126,9 @@ def test_user_limit_stops_only_at_the_users_own_limit():
     for _ in range(59):
         clk.advance(60)
         w.tick()
-        assert w.check() is None
+        assert w.stuck() is None
     clk.advance(60)
-    assert w.check() is pw.Verdict.user_limit
+    assert w.stuck() is pw.Verdict.user_limit
     assert w.record().sentence("so the mesh made so far was kept") == (
         "The volume fill was stopped at the 60-minute limit you set, so the mesh made so far was kept.")
 
@@ -137,7 +137,7 @@ def test_step_stuck_carries_the_record_and_plain_words():
     clk = FakeClock()
     w = pw.Watch("wrap", clock=clk)
     clk.advance(w.window_s)
-    assert w.check() is pw.Verdict.stalled
+    assert w.stuck() is pw.Verdict.stalled
     err = pw.StepStuck(w.record())
     assert err.record.verdict == "stalled"
     for word in ("snappy", "gmsh", "Netgen", "HXT", "OpenCASCADE", "Traceback", "Error"):
