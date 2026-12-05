@@ -291,6 +291,11 @@ def test_the_driver_says_not_carried_for_a_refused_carry_and_never_with_the_ai_o
     assert 'ai.get("status") != "off"' in gate and 'not (carried and ai.get("source") == "plan step")' in gate
     # nor on an assembly, which the carry never takes on (FAS.decision gives up on bodies > 1 before any try)
     assert 'int(record.get("bodies") or 1) <= 1' in gate
+    # nor when the upload had no answer to carry: the plan step saved none and the upload's AI step answered nothing
+    assert '(planned_answer or ai_clock.get("answered") or carried)' in gate
+    assert "planned_answer = bool(kept_ai)" in body
+    import meshpipeline.engines.fea_ai_simplified as FAS
+    assert 'clock["answered"] = True' in inspect.getsource(FAS.decision)
     # and both the carry and this line are of the part being meshed: never after a resume fetched the upload again
     assert "simplified_here = simplified_part_in_use(state or {})" in body
     assert "    if simplified_here:\n        from meshpipeline.engines import fea_ai_simplified as FAS" in body

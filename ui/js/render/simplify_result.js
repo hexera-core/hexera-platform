@@ -47,11 +47,17 @@ function limit(x) {
   return Math.abs(x - +x.toFixed(2)) < 1e-9 ? `${x.toFixed(2)}%` : `${+x.toFixed(4)}%`;
 }
 
+/* each feature by its kind and a running number of that kind ("fillet 3"): the recogniser's own ids ("blend7") mean
+ * nothing to a customer, so they are kept only as the row's title, for whoever reads it back with support */
 function rowsHtml(list) {
-  return (Array.isArray(list) ? list : []).map((r) => `<li class="sr-row">`
-    + `<span class="sr-kind">${esc(r.kind || "feature")}</span> <span class="sr-id">${esc(r.feature || "")}</span>`
-    + `${amount(r.estimated_change_pct) ? ` <span class="sr-est">${esc(amount(r.estimated_change_pct))}</span>` : ""}</li>`)
-    .join("");
+  const seen = {};
+  return (Array.isArray(list) ? list : []).map((r) => {
+    const kind = r.kind || "feature";
+    seen[kind] = (seen[kind] || 0) + 1;
+    return `<li class="sr-row"${r.feature ? ` title="${esc(String(r.feature)).replace(/"/g, "&quot;")}"` : ""}>`
+      + `<span class="sr-kind">${esc(kind)}</span> <span class="sr-id">${seen[kind]}</span>`
+      + `${amount(r.estimated_change_pct) ? ` <span class="sr-est">${esc(amount(r.estimated_change_pct))}</span>` : ""}</li>`;
+  }).join("");
 }
 
 /** The card as HTML, or "" when there is nothing to say. `file` is the simplified STEP to offer, when delivered. */

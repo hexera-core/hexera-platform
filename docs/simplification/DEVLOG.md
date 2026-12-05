@@ -3680,3 +3680,22 @@ Kept, with reasons:
 The reviewer traced the dispatch from approval to run, the graph, the four lineage helpers, the face-map seal and
 the map before, the confirmation's refusals, the card's words and the deploy, and found no bug this branch
 introduces. Kept: the resume's repaired CAD and the deploy guard (the owner's items), the branch's size.
+
+Live, 5181de04f (passes 124-125: the inspection guarded, the map before checked): own load simplified - 24 fillets,
+"less than 0.001%", the check 112.1 s, the staging proof 2.2 s, both lines; marks: stale 409, ok 200, back with their
+map, gone 409; unticked: succeeded, no section; ticked: 24 fillets, 0.003%.
+
+## 2026-12-06 - a hundred-and-twenty-eighth review: three small ones fixed, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the card listed the recogniser's ids ("hole3", "blend7") beside each feature - names that mean nothing on the customer's part (the reviewer's note already avoided them) | each feature by its kind and a running number of that kind ("fillet 3"); the id is kept as the row's title, for support (both copies). UI tests |
+| 2 | (nit) the plan said the AI's choices for the part as uploaded "could not be carried over" when the upload had no answer at all (its AI step failed or had no time, and the plan step saved none) | said only when there was an answer to carry: the plan step's, or one the upload's AI step gave (`answered`). Test |
+| 3 | (nit) a tick an API client sent on a flow or thermal stage was dropped without a word | dropped and said: "Simplification was not used: it is for parts meshed for a structural (FEA) analysis." Test |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- The staging ladder's classification: the ninety-fourth (listed for the owner).
+- The double read and recognise: the open speed item. The ids are matched on the same file read the same way
+  (recognition is deterministic for one reader); every feature is still checked before it is removed.

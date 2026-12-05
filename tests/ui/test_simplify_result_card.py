@@ -65,7 +65,7 @@ def test_a_simplified_run_shows_what_was_removed_and_the_estimate_against_the_li
     assert "Simplified for a faster solve" in out["text"]
     assert "Removed 1 hole and 1 fillet" in out["text"]
     assert "Estimated stiffness change 0.025% of a 0.10% limit" in out["text"]
-    assert out["rows"] == ["hole hole0 0.020%", "fillet blend3 0.005%"]
+    assert out["rows"] == ["hole 1 0.020%", "fillet 1 0.005%"]       # never the recogniser's ids
     assert "blend4" not in out["text"]                # rejected, so not removed
     assert_clean(live, "a simplified run's card")
 
@@ -91,7 +91,7 @@ def test_a_refusal_lists_what_was_checked_and_by_how_much(live):
     assert "removing any of them would change stiffness by at least 2.37% (limit 0.10%)" in out["text"]
     assert "1 other feature sits where the check holds or loads the part" in out["text"]
     assert "2 checked" in out["text"]
-    assert out["rows"] == ["hole hole4 2.376%", "hole hole6 2.368%"]
+    assert out["rows"] == ["hole 1 2.376%", "hole 2 2.368%"]
     assert "cut_mismatch" not in out["text"] and "near_boundary" not in out["text"]
     assert_clean(live, "a refused run's card")
 
@@ -129,7 +129,7 @@ def test_a_change_that_rounds_to_nothing_is_said_as_the_sentence_says_it(live):
     out = _draw(live, {"jtiny": tiny})["jtiny"]
     assert "less than 0.001%" in tiny["said"]
     assert "Estimated stiffness change less than 0.001% of a 0.10% limit" in out["text"]
-    assert out["rows"] == ["fillet blend3 less than 0.001%"]
+    assert out["rows"] == ["fillet 1 less than 0.001%"]
     assert "0.000%" not in out["text"]
     assert_clean(live, "a tiny change's card")
 

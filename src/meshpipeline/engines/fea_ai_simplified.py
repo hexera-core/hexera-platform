@@ -282,6 +282,7 @@ async def decision(state: Mapping, record: Mapping, surface, *, diag_m: float, a
                              kept=FD.plan_step_ai(state), told=told)
         if ai.get("status") != "used" or not told.get("args"):
             return None
+        clock["answered"] = True       # the upload had an answer to carry (fea_driver says "not carried" only then)
         faces = match_faces(o_places, face_places(record, surface), diag_m=max(diag_m, o_diag))
         ids = {**id_map(o_zones, P.zones(record), faces), **id_map(micro_rows(o_record), micro_rows(record), faces)}
         known = [str(r.get("id") or "") for r in [*o_zones, *micro_rows(o_record)]]

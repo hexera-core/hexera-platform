@@ -3157,6 +3157,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # choices carried to the zones with the same faces - ticking simplify never re-draws the AI's answer. The plan
     # step's answer was made on the upload too, so on a simplified part it reaches this one only through that carry.
     kept_ai = plan_step_ai(state)
+    planned_answer = bool(kept_ai)      # the plan step's answer, made on the upload: one there was to carry
     carried = None
     # ONE AI CLOCK for the carry and the question it falls back to: a slow model is waited for once. It starts when a
     # model may first be asked (the carry starts it after measuring the upload); unstarted, the AI step has its whole wait
@@ -3175,9 +3176,11 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                          diag_m=diag_m, limit=element_limit(record)[0], job_id=job_id, run=run,
                          wait_s=ai_left, kept=kept_ai)
     # NOT CARRIED, said in the plan's words (fea_ai.words): no carried answer, or one this part's brief refused (decide
-    # then asked again) - never with the AI step off, nor on an assembly, which the carry never takes on (FAS.decision):
-    # there was no answer to carry, so none "could not be carried"
+    # then asked again) - never with the AI step off, nor on an assembly, which the carry never takes on (FAS.decision),
+    # nor when the upload had no answer at all (its AI step failed or had no time, and the plan step saved none): there
+    # was no answer to carry, so none "could not be carried"
     if (simplified_here and ai.get("status") != "off" and int(record.get("bodies") or 1) <= 1
+            and (planned_answer or ai_clock.get("answered") or carried)
             and not (carried and ai.get("source") == "plan step")):
         ai["not_carried"] = True
     if carried and ai.get("source") == "plan step":

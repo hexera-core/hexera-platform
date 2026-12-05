@@ -557,3 +557,19 @@ async def test_marks_confirmed_before_that_cannot_be_read_refuse_the_confirmatio
         await route.confirm_check(SID, route.ConfirmIn(unit="mm", simplify=True, simplify_marks_lost=True), "alice",
                                   "org-1")
     assert err.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_a_tick_on_a_flow_stage_is_dropped_and_said(stage, monkeypatch):
+    # a flow stage shows no box; an API client that sends the tick is told it was not used - never silent
+    import meshpipeline.settings.cad_simplify as scfg
+    from meshpipeline.application.geometry_confirmation import SIMPLIFY_DECLINED
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
+    session, store = stage(["CFD of the air flowing around it"])
+    _cad(store)
+    await route.get_check(SID, "alice", "org-1")
+    out = await route.confirm_check(SID, route.ConfirmIn(unit="mm", simplify=True, flow="external", input_kind="solid-body"), "alice",
+                                    "org-1")
+    record = json.loads(store.objects[f"sessions/{SID}/geometry_check/confirmed.json"])
+    assert record["simplify"] is False and record["simplify_declined"] == "not_structural"
+    assert SIMPLIFY_DECLINED["not_structural"] in out["message"]

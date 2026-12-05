@@ -1138,6 +1138,10 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
             # one no simplification can rewrite (an API client: the form shows no box for it): said, never silent
             _simplify_declined = ("unavailable" if simplify_offer(_route, {})["simplify_available"] is False
                                   else "format")
+        else:
+            # a flow or thermal stage shows no box: a tick an API client sent is dropped and said - the check is a
+            # structural one, never run for a fluid's mesh
+            _simplify_declined = "not_structural"
     # ...and never on a file meshed exactly as uploaded (repair_goal "off": the run routes past simplification,
     # pipeline/graph.py route_after_engine_select) or a repair of the CAD only ("standalone": it ends with the repair
     # and meshes nothing, route_after_repair_attempt) - the declaration must not promise it, as the console does

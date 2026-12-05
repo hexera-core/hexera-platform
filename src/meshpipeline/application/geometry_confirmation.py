@@ -549,6 +549,7 @@ SIMPLIFY_DECLINED = {
     "repair_only": "Simplification was not used: only the CAD is repaired, so nothing is meshed.",
     "unavailable": "Simplification was not used: it is not available here just now.",
     "format": "Simplification was not used: only STEP files can be simplified.",
+    "not_structural": "Simplification was not used: it is for parts meshed for a structural (FEA) analysis.",
 }
 
 
