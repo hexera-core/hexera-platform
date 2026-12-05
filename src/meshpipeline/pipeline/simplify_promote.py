@@ -16,8 +16,6 @@ logger = logging.getLogger(__name__)
 
 __all__ = ["PromotionRefused", "ProofOutOfTime", "derived_interpretation", "promote", "stages_for"]
 
-#: the least a staging rung is given in the simplification's proof (repair_promote.stages_for divides what is left)
-STAGE_RUNG_MIN_S = 10.0
 #: how the staging ladder says its last rung ran out of time (engines/gmsh/gmsh_runner: "it ran past N s")
 _OUT_OF_TIME = "ran past"
 
@@ -66,14 +64,12 @@ def promote(state, *, simplified, engine: str = "", attempt: int = 0,
             f"the simplified geometry claims {simplified.interpretation.unit!r} where the approved "
             f"unit is {original.interpretation.unit!r}; simplification does not reinterpret scale")
 
-    # each rung at least STAGE_RUNG_MIN_S, not the repair's 60 s: the proof gets what is left of the attempt's clock -
-    # the ~95 s reserve at worst - and a 60 s floor would spend it on two rungs and never reach the third
-    # ...and with less left than the ladder's floors add up to, each rung gets its share, so the whole ladder still
-    # ends inside the wait: past it, the abandoned proof would go on staging beside the builder's own meshing
-    from meshpipeline.engines.gmsh.gmsh_runner import STAGE_MODES
+    # EACH RUNG ITS SHARE of what is left of the attempt's clock, with no floor (repair_promote.stages_for: 0.9 x the
+    # budget over the rungs): the repair's 60 s floor would spend the ~90 s reserve on two rungs and never reach the
+    # third, and any floor past the share outlives the wait - the abandoned proof then staging on beside the builder's
+    # own meshing. A rung that runs out of its share is `not_proved` (ProofOutOfTime)
     budget = float(scfg.CAD_SIMPLIFY_TIMEOUT_S if budget_s is None else budget_s)
-    floor = min(STAGE_RUNG_MIN_S, 0.9 * budget / max(1, len(STAGE_MODES)))
-    staged, why = stages_for(simplified, engine=engine, budget_s=budget, min_attempt_s=floor)
+    staged, why = stages_for(simplified, engine=engine, budget_s=budget, min_attempt_s=0.0)
     if not staged and _OUT_OF_TIME in why:
         raise ProofOutOfTime(f"the staging proof ran out of time: {why}")
     if not staged:

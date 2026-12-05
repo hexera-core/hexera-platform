@@ -41,9 +41,9 @@ logger = logging.getLogger(__name__)
 #: Seconds of CAD_SIMPLIFY_TIMEOUT_S kept back from the verification for the rebuild, the T0
 #: checks and the STEP write - the margin CAD repair keeps (conservative.DEADLINE_MARGIN_S).
 DEADLINE_MARGIN_S = 5.0
-#: what the attempt's clock keeps back for the staging proof that follows (pipeline/simplify_promote): the proof gives
-#: each staging rung at least 60 s (repair_promote.stages_for), so a simplification that ran to the last second would
-#: leave the proof a wait its first rung outlasts - an accepted simplification thrown away as `not_proved`
+#: what the attempt's clock keeps back for the staging proof that follows (pipeline/simplify_promote): the proof divides
+#: what is left among its staging rungs (0.9 x left over the rungs, no floor), so a simplification that ran to the last
+#: second would leave each rung too little to stage - an accepted simplification thrown away as `not_proved`
 STAGING_RESERVE_S = 90.0
 
 

@@ -304,22 +304,29 @@ def test_a_section_that_could_not_be_built_never_says_simplified_of_a_run_resume
     assert section(state) == {"asked": True, "ran": False, "outcome": "resumed", "said": sr.RESUMED_WORDS}
 
 
-def test_the_proof_gives_each_staging_rung_its_own_floor_not_the_repairs(tmp_path, staging):
-    # the proof gets what is left of the attempt's clock (~95 s at worst): the repair's 60 s a rung would spend it on
-    # two rungs and never reach the third
+def test_the_proof_gives_each_staging_rung_its_share_not_the_repairs_floor(tmp_path, staging):
+    # the proof gets what is left of the attempt's clock (~90 s at worst): the repair's 60 s a rung would spend it on
+    # two rungs and never reach the third - so no floor, each rung its share (repair_promote.stages_for)
     from meshpipeline.pipeline import simplify_promote
     state, original = _original(tmp_path)
     simplify_promote.promote(state, simplified=_simplified(tmp_path, original), budget_s=95.0)
-    assert floors == [simplify_promote.STAGE_RUNG_MIN_S] and simplify_promote.STAGE_RUNG_MIN_S * 3 < 95.0
+    assert floors == [0.0]
 
 
-def test_with_little_left_each_rung_gets_its_share_so_the_ladder_ends_inside_the_wait(tmp_path, staging):
+def test_with_little_left_each_rung_gets_its_share_so_the_ladder_ends_inside_the_wait(tmp_path, staging, monkeypatch):
     # 5 s left of the attempt's clock: three 10 s rungs would outlive the wait and stage on beside the builder
     from meshpipeline.engines.gmsh.gmsh_runner import STAGE_MODES
     from meshpipeline.pipeline import simplify_promote
     state, original = _original(tmp_path)
     simplify_promote.promote(state, simplified=_simplified(tmp_path, original), budget_s=5.0)
     assert floors[-1] * len(STAGE_MODES) <= 5.0
+    # ...and the ladder that floor gives fits the 5 s
+    from meshpipeline.pipeline import repair_promote
+    told: list = []
+    monkeypatch.setattr("meshpipeline.cad.staging.prepare_surface",
+                        lambda geometry, out, *, engine, stage_timeout_s=None: told.append(stage_timeout_s))
+    repair_promote.stages_for(object(), engine="gmsh", budget_s=5.0, min_attempt_s=floors[-1])
+    assert told and told[0] * len(STAGE_MODES) <= 5.0
 
 
 def test_the_staging_ladder_fits_the_budget_it_is_given_above_its_floor(monkeypatch, tmp_path):

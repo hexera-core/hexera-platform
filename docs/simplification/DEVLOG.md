@@ -2916,6 +2916,11 @@ Kept, with reasons:
   simplification on that goal and the card says it was not used; the cost is the run-start reads (a few seconds
   only on a failing store).
 
+Live, 39af79611 (passes 78-79: each attempt's own file, Part_k_Face_j marks): own load simplified - 24 fillets, "less
+than 0.001%", the check 139.2 s; marks: stale 409, ok 200, back with their map, gone 409; unticked: succeeded, no
+section; ticked under the standard load: 24 fillets, 0.003%, the check 37 s. Both simplified runs succeeded on the
+attempt's own file moved into place (the new path of pass 78).
+
 ## 2026-12-06 - an eightieth review: three small ones fixed, three kept
 
 | # | defect | fix |
@@ -2930,4 +2935,18 @@ Kept, with reasons:
 - 409 MARKS_NO_MAP, not 503, when the recorded map does not load (a re-check stored its map, its token not yet
   recorded): a 503 "confirm again" would loop for good when that re-check failed - the record then names a map that
   never loads - while the reload the 409 asks for offers marking only where a map loads.
+- The branch's size (the split, above).
+
+## 2026-12-06 - an eighty-first review: one dead floor removed, one stale comment fixed, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the eightieth left STAGE_RUNG_MIN_S with no effect: min(floor, share) handed to stages_for's max(floor, share) is always the share, while the comment promised each rung 10 s | the constant is gone and the proof passes no floor (`min_attempt_s=0.0`): each rung its share of what is left, said so. Tests: the floor passed is 0; with 5 s left the ladder stages_for builds fits the 5 s |
+| 2 | (nit) STAGING_RESERVE_S's comment said the proof gives each rung at least 60 s | it says what the proof does now: what is left, divided among the rungs, no floor |
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item.
+- A ticked run reads the faces picked in notes at start even when a chat choice later routes past simplification:
+  the confirmation already drops the tick for "off" and "standalone" (geometry.py), so only a chat override after
+  it remains; a shell is decided inside the graph, not at run start. The cost is a few seconds on a failing store.
 - The branch's size (the split, above).
