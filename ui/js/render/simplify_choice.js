@@ -14,8 +14,8 @@ export const SIMPLIFY_WORDS = {
   label: "Simplify for faster solves",
   help: "Small holes and rounded outside edges that barely change the result may be removed before meshing (inside "
     + "fillets always stay: a sharp inside corner would spoil your stresses). Each one is checked "
-    + "with a local simulation under a standard test load, or the supports and loads you mark below, and removed "
-    + "only if stiffness changes by under 0.1%. "
+    + "with a local simulation under a standard test load, or the supports and loads you mark below, and they are "
+    + "removed only if all of them together change stiffness by under 0.1%. "
     + "Loads you apply on or right next to a removed feature can move your result more. You get the simplified STEP too.",
   // the run routes past simplification when the file is meshed as uploaded (pipeline/graph.py), so the box stands aside
   asUploaded: "Not with “Mesh my file as uploaded”: your file is meshed exactly as you uploaded it.",

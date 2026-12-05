@@ -40,6 +40,7 @@ def test_offered_it_starts_unticked_and_the_tick_is_confirmed(live):
     b = _box(live, sid)
     assert b["shown"] and b["checked"] is False
     assert "Simplify for faster solves" in b["text"] and "under 0.1%" in b["text"]
+    assert "all of them together change stiffness by under 0.1%" in b["text"]      # the total, never each one's
     assert "standard test load" in b["text"] and "can move your result more" in b["text"]
     live.evaluate(f"""(() => {{ const c = document.querySelector('#gstage-{sid} input[name="fea-simplify"]');
       c.checked = true; c.dispatchEvent(new Event('change', {{bubbles: true}})); }})()""")

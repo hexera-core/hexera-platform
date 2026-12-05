@@ -132,6 +132,13 @@ def _out_of_time_said(c: dict) -> str:
     return f"The simplification check could not finish within {limit}, so the part was meshed as uploaded."
 
 
+def _limit(budget: float) -> str:
+    """The budget in percent as every sentence says it: to 2 decimals ("0.10%"), and to as many as 4 when it needs them
+    - a small budget is never said as "0.00%" beside an estimate above it (the card: simplify_result.js limit())."""
+    b = float(budget)
+    return f"{b:.2f}%" if abs(b - round(b, 2)) < 1e-9 else f"{round(b, 4):g}%"
+
+
 def _pct(x: Any) -> float | None:
     try:
         return round(abs(float(x)) * 100.0, 4)
@@ -410,13 +417,13 @@ def _said(n: int, count: dict, verification: Mapping, load: str = "standard", wh
         moved = ""
     elif load == "user":
         moved = (f" Under the supports and loads you marked, a local simulation estimates the stiffness changes by "
-                 f"{_amount(est)} (limit {budget:.2f}%).")
+                 f"{_amount(est)} (limit {_limit(budget)}).")
         if why == "picks_lost":
             moved += (" Some of the faces you marked could not be matched on the part; no feature where they were marked "
                       "was removed.")
     else:
         moved = (f" Under a standard test load a local simulation estimates the stiffness changes by {_amount(est)} "
-                 f"(limit {budget:.2f}%); loads on or next to a removed feature can move your result more.")
+                 f"(limit {_limit(budget)}); loads on or next to a removed feature can move your result more.")
         moved += MARKS_FELL_BACK.get(why, "")
         if marks_lost and why in ("one_role", "load_case_invalid"):
             moved += MARKS_ALSO_LOST
@@ -476,15 +483,15 @@ def _refused_said(c: dict) -> str:
     rows, budget, n = c["checked"], c["budget_pct"], c["checked_count"]
     count = {k: sum(1 for r in rows if r["kind"] == k) for k in ("hole", "fillet")}
     smallest = min(r["estimated_change_pct"] for r in rows)
-    limit = f" (limit {budget:.2f}%)" if budget is not None else ""
+    limit = f" (limit {_limit(budget)})" if budget is not None else ""
     # the features the package was of: those under the limit alone (one over it on its own was never in it)
     alone_under = [r for r in rows if budget is not None and abs(r["estimated_change_pct"]) <= budget]
     if c.get("together") and alone_under:
         largest = max(abs(r["estimated_change_pct"]) for r in alone_under)
         if len(alone_under) == n:
-            each = ("It changes" if n == 1 else "Each changes") + f" stiffness by less than {budget:.2f}% on its own"
+            each = ("It changes" if n == 1 else "Each changes") + f" stiffness by less than {_limit(budget)} on its own"
         else:
-            each = f"{len(alone_under)} of them change stiffness by less than {budget:.2f}% each on their own"
+            each = f"{len(alone_under)} of them change stiffness by less than {_limit(budget)} each on their own"
         said = f"Checked {_what(n, count)} with a local simulation. {each} (largest {largest:.4f}%), but "
         if c["together"] == "over" and c.get("together_pct") is not None:
             # unsigned, as every percentage here (_pct): the size of the change is what the limit is about
@@ -500,7 +507,7 @@ def _refused_said(c: dict) -> str:
         # never "none could be shown to change stiffness by less than" the limit each was shown under
         largest = max(abs(r["estimated_change_pct"]) for r in rows)
         each = "It changes" if n == 1 else "Each changes"
-        said = (f"Checked {_what(n, count)} with a local simulation. {each} stiffness by less than {budget:.2f}% "
+        said = (f"Checked {_what(n, count)} with a local simulation. {each} stiffness by less than {_limit(budget)} "
                 f"(largest {largest:.4f}%), but not clearly enough under that limit to be removed.")
     elif budget is not None and smallest > budget and not c.get("unjudged_count"):
         # every estimate one the check could judge: a size is claimed only of those (a `cut_mismatch` estimate is the
@@ -510,7 +517,7 @@ def _refused_said(c: dict) -> str:
         said = (f"Checked {_what(n, count)} with a local simulation: removing {which} would change stiffness by "
                 f"{at_least}{smallest:.2f}%{limit}.")
     else:
-        under = f"{budget:.2f}%" if budget is not None else "the limit"
+        under = f"{_limit(budget)}" if budget is not None else "the limit"
         said = (f"Checked {_what(n, count)} with a local simulation; none could be shown to change stiffness "
                 f"clearly less than {under}.")
     late = int(c.get("out_of_time") or 0)

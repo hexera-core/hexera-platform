@@ -2992,3 +2992,18 @@ Kept, with reasons:
 - The marks are checked after confirm_check has started the shell check: that start is once per session (only when
   none was started) and is reused by the next press, the other refusals after it (UNIT_FIRST, the stage's question)
   already follow it, and a shell settled there drops the marks - checked first, they would refuse marks never used.
+
+## 2026-12-06 - an eighty-fifth review: no correctness finding; two wordings fixed, two kept
+
+The review traced the run-start choice, the graph edges and the dispatch check, delivery and the manifest, the
+face-map seal and the map before, the confirmation's marks, the AI carry's units and the migrations, and found no
+correctness bug.
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the box's help ("each one is checked ... and removed only if stiffness changes by under 0.1%") and the declaration read the budget as each feature's, where it is the removed features' total (verify_package) | the help: "removed only if all of them together change stiffness by under 0.1%"; the declarations: "(together under 0.1% change in stiffness ...)". Tests: the help and both declarations say it |
+| 2 | (nit) the card and the sentences said the limit to 2 decimals: a small CAD_SIMPLIFY_BUDGET (0.002%) read "0.00%" beside a 0.001% estimate | one rule on both sides - 2 decimals ("0.10%"), as many as 4 when the budget needs them (simplify_result._limit, simplify_result.js limit()). Tests: the sentence and the card say "0.002%", never "0.00%" |
+
+Kept, with reasons:
+- The deploy guard (cad_simplify with app needs fleet): the owner's item.
+- The branch's size (the split, above).

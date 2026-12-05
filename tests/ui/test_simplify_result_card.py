@@ -132,3 +132,14 @@ def test_a_change_that_rounds_to_nothing_is_said_as_the_sentence_says_it(live):
     assert out["rows"] == ["fillet blend3 less than 0.001%"]
     assert "0.000%" not in out["text"]
     assert_clean(live, "a tiny change's card")
+
+
+def test_a_small_limit_is_shown_to_the_decimals_it_needs(live):
+    # a 0.002% limit shown "0.00%" beside a 0.001% estimate reads as a run that broke its own limit
+    small = section({"simplify_requested": True, "simplify_attempt": {
+        "attempted": True, "outcome": "simplified",
+        "operations": [{"feature": "blend3", "kind": "blend", "status": "kept", "estimate": 0.00001}],
+        "verification": {"budget": 0.00002, "estimated_change": 0.00001}, "t0": {"volume_change": 0.0}}})
+    out = _draw(live, {"jsmall": small})["jsmall"]
+    assert "of a 0.002% limit" in out["text"] and "0.00%" not in out["text"]
+    assert_clean(live, "a small limit's card")

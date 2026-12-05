@@ -40,6 +40,13 @@ function amount(x) {
   return typeof x === "number" && isFinite(x) && Math.abs(x) < 0.0005 ? "less than 0.001%" : pct(x, 3);
 }
 
+// the limit to 2 decimals as the sentence says it ("0.10%"), and to as many as 4 when it needs them: a small budget is
+// never shown as "0.00%" beside an estimate above it
+function limit(x) {
+  if (typeof x !== "number" || !isFinite(x)) return "";
+  return Math.abs(x - +x.toFixed(2)) < 1e-9 ? `${x.toFixed(2)}%` : `${+x.toFixed(4)}%`;
+}
+
 function rowsHtml(list) {
   return (Array.isArray(list) ? list : []).map((r) => `<li class="sr-row">`
     + `<span class="sr-kind">${esc(r.kind || "feature")}</span> <span class="sr-id">${esc(r.feature || "")}</span>`
@@ -60,7 +67,7 @@ export function simplificationHtml(s, { job = "", file = null } = {}) {
     </div>`;
   }
   const rows = rowsHtml(s.removed);
-  const est = amount(s.estimated_change_pct), budget = pct(s.budget_pct, 2);
+  const est = amount(s.estimated_change_pct), budget = limit(s.budget_pct);
   return `<div class="sr-card" role="region" aria-label="CAD simplification">
       <div class="sr-k">Simplified for a faster solve</div>
       <p class="sr-said">${esc(s.said || "")}</p>

@@ -177,6 +177,15 @@ def test_a_change_that_rounds_to_nothing_is_said_as_less_than_a_thousandth():
                                                                     "simplify_attempt": tiny})["said"]
 
 
+def test_a_small_budget_is_said_to_the_decimals_it_needs_never_as_nothing():
+    # CAD_SIMPLIFY_BUDGET = 0.00002 is a 0.002% limit: said "0.00%", it reads as broken beside a 0.001% estimate
+    from meshpipeline.pipeline.simplify_result import _limit
+    assert _limit(0.1) == "0.10%" and _limit(0.002) == "0.002%" and _limit(0.0125) == "0.0125%"
+    small = {**SIMPLIFIED, "verification": {**SIMPLIFIED["verification"], "budget": 0.00002, "estimated_change": 1e-5}}
+    said = section({"simplify_requested": True, "simplify_attempt": small})["said"]
+    assert "(limit 0.002%)" in said and "0.00%" not in said
+
+
 def test_a_broken_record_gives_a_smaller_section_never_an_error():
     s = section({"simplify_requested": True, "simplify_attempt": {"attempted": True, "operations": "junk",
                                                                   "verification": {"estimated_change": "x"}}})

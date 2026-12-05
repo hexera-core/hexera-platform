@@ -58,6 +58,9 @@ def test_no_session_or_no_record_is_not_asked(monkeypatch):
 
 def test_the_declaration_says_it_only_when_ticked():
     assert "Simplify: on" in conf.simplify_sentence(True) and "0.1%" in conf.simplify_sentence(True)
+    # the budget is the removed features' total, never each one's (verify.verify_package)
+    assert "together under 0.1%" in conf.simplify_sentence(True)
+    assert "together under 0.1%" in conf.simplify_sentence(True, own_load=True)
     assert conf.simplify_sentence(False) == ""
     assert conf.simplify_sentence(False, own_load=True) == ""
 
