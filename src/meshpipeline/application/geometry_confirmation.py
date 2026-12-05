@@ -548,6 +548,7 @@ SIMPLIFY_DECLINED = {
     "as_uploaded": "Simplification was not used: your file is meshed exactly as uploaded.",
     "repair_only": "Simplification was not used: only the CAD is repaired, so nothing is meshed.",
     "unavailable": "Simplification was not used: it is not available here just now.",
+    "format": "Simplification was not used: only STEP and IGES parts can be simplified.",
 }
 
 

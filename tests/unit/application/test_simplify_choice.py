@@ -90,6 +90,14 @@ def test_the_box_is_offered_only_on_the_fea_stage_with_the_deployment_switch_on(
     assert route.simplify_offer(fea_check.STAGE_FEA, {"simplify": True})["simplify_available"] is False
 
 
+@pytest.mark.parametrize("fmt, offered", [("step", True), (".STP", True), ("iges", True), ("igs", True), ("", True),
+                                         (None, True), ("brep", False), ("x_t", False), ("stl", False)])
+def test_the_box_is_offered_only_for_a_file_that_reaches_the_simplifier_as_step(monkeypatch, fmt, offered):
+    # a STEP, or an IGES the repair writes as STEP; a check that did not say is offered (the run says `format` if not)
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
+    assert route.simplify_offer(fea_check.STAGE_FEA, {}, source_format=fmt)["simplify_available"] is offered
+
+
 def test_the_confirmation_body_carries_the_tick_and_defaults_to_no():
     assert route.ConfirmIn(input_kind="solid-body", flow="external").simplify is False
     body = route.ConfirmIn(input_kind="solid-body", flow="external", simplify=True)

@@ -242,8 +242,9 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     # every decline below deletes the simplified file: nothing reads it unless it is promoted (an abandoned proof that
     # then finds it gone only fails, and its answer is not waited for)
     try:
-        simplified = _derived_source(original, destination,
-                                     name=f"{source.stem}-simplified{source.suffix}")
+        # hashed off the event loop: a simplified STEP can be large, and heartbeats and lease renewals run on it
+        simplified = await asyncio.to_thread(_derived_source, original, destination,
+                                             name=f"{source.stem}-simplified{source.suffix}")
         t_promote = time.monotonic()
         # THE PROOF GETS WHAT IS LEFT, and is told so: a staging ladder sized for the whole clock would spend all of
         # it on its first rung and never reach the cheaper ones (repair_promote.stages_for)

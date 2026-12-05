@@ -619,7 +619,8 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
             repair_auto_accept=bool(mine.get("repair_auto_accept")) and allowed,
             repair_auto_accept_allowed=allowed)
         payload["proposal"].update(simplify_offer(payload.get("route"), mine,
-                                                  has_faces=await _has_face_map(str(session_id), mine, stored_facts)))
+                                                  has_faces=await _has_face_map(str(session_id), mine, stored_facts),
+                                                  source_format=(stored_facts or {}).get("source_format")))
     return payload
 
 
@@ -643,16 +644,25 @@ async def _has_face_map(session_id: str, confirmed: dict, facts: dict | None = N
     return bool(now) and now == made_on
 
 
-def simplify_offer(route, confirmed: dict, *, has_faces: bool = True) -> dict:
+#: the uploads a simplification can reach as STEP: a STEP, or an IGES the repair writes as STEP (pipeline/repair_attempt)
+_SIMPLIFIABLE_FORMATS = ("step", "stp", "iges", "igs")
+
+
+def simplify_offer(route, confirmed: dict, *, has_faces: bool = True, source_format: str | None = None) -> dict:
     """CAD SIMPLIFICATION'S BOX on the stage: offered on an FEA part where the deployment has it on
-    (`simplify_available`), and showing what was confirmed - unticked until the user ticks it. The confirmed marks
-    are shown again only where the check kept a face map (`has_faces`): without one they could not be lit, and a
-    confirmation carrying them is refused (MARKS_NO_MAP) - shown again on every reload, the form could never pass."""
+    (`simplify_available`), and showing what was confirmed - unticked until the user ticks it. Never for an upload
+    that cannot reach the simplifier as STEP (`source_format`, the check's: a BREP, a Parasolid, a mesh) - offered,
+    the declaration would promise a simplified STEP the run declines as `format`; a check that did not say is offered.
+    The confirmed marks are shown again only where the check kept a face map (`has_faces`): without one they could
+    not be lit, and a confirmation carrying them is refused (MARKS_NO_MAP) - shown again on every reload, the form
+    could never pass."""
     import meshpipeline.settings.cad_simplify as scfg
     from meshpipeline.application import fea_check
     from meshpipeline.application.geometry_confirmation import simplify_budget_pct
     on = (confirmed or {}).get("simplify") is True
-    return {"simplify_available": bool(scfg.CAD_SIMPLIFY_ENABLED) and route == fea_check.STAGE_FEA,
+    fmt = str(source_format or "").lower().lstrip(".")
+    return {"simplify_available": (bool(scfg.CAD_SIMPLIFY_ENABLED) and route == fea_check.STAGE_FEA
+                                   and (not fmt or fmt in _SIMPLIFIABLE_FORMATS)),
             "simplify": on,
             # the budget the box's words name (the deployment's CAD_SIMPLIFY_BUDGET, as a percentage)
             "simplify_budget_pct": simplify_budget_pct(),
@@ -1083,11 +1093,15 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     # SIMPLIFICATION ONLY WHERE IT IS OFFERED (simplify_offer): its check is a structural stiffness check, so a flow or
     # thermal run, or a deployment without it, never carries the tick in - whatever an API client sent
     _simplify_declined = ""
-    if body.simplify and not simplify_offer(fea_check.STAGE_FEA if _fea else "", {})["simplify_available"]:
+    _route = fea_check.STAGE_FEA if _fea else ""
+    _format = (_stored_check.get("facts") or {}).get("source_format")
+    if body.simplify and not simplify_offer(_route, {}, source_format=_format)["simplify_available"]:
         body = body.model_copy(update={"simplify": False, "simplify_held": [], "simplify_loaded": []})
         if _fea:
-            # an FEA form showed the box and it was ticked, but the deployment no longer offers it: said, never silent
-            _simplify_declined = "unavailable"
+            # an FEA form showed the box and it was ticked, but the deployment no longer offers it - or the file is
+            # one no simplification can rewrite (an API client: the form shows no box for it): said, never silent
+            _simplify_declined = ("unavailable" if simplify_offer(_route, {})["simplify_available"] is False
+                                  else "format")
     # ...and never on a file meshed exactly as uploaded (repair_goal "off": the run routes past simplification,
     # pipeline/graph.py route_after_engine_select) or a repair of the CAD only ("standalone": it ends with the repair
     # and meshes nothing, route_after_repair_attempt) - the declaration must not promise it, as the console does

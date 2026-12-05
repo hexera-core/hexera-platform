@@ -454,6 +454,26 @@ async def test_a_tick_the_deployment_no_longer_offers_is_said(stage, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_tick_on_a_file_no_simplification_can_rewrite_is_said(stage, monkeypatch):
+    # the form shows no box for a BREP part; an API client that ticks it is told why it was dropped - never "not
+    # available here just now", and never a declaration promising a simplified STEP the run would decline
+    import meshpipeline.settings.cad_simplify as scfg
+    from meshpipeline.application.geometry_confirmation import SIMPLIFY_DECLINED
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
+    session, store = stage(["stress testing"])
+    _cad(store)
+    await route.get_check(SID, "alice", "org-1")
+    key = f"sessions/{SID}/geometry_check/scout.json"
+    scout = json.loads(store.objects[key])
+    scout.setdefault("facts", {})["source_format"] = "brep"
+    store.objects[key] = json.dumps(scout).encode()
+    out = await route.confirm_check(SID, route.ConfirmIn(unit="mm", simplify=True), "alice", "org-1")
+    record = json.loads(store.objects[f"sessions/{SID}/geometry_check/confirmed.json"])
+    assert record["simplify"] is False and record["simplify_declined"] == "format"
+    assert SIMPLIFY_DECLINED["format"] in out["message"] and "Simplify: on" not in out["message"]
+
+
+@pytest.mark.asyncio
 async def test_confirmed_marks_come_back_on_the_map_they_were_made_on(stage, monkeypatch):
     # GET /check: the marks' map token is read from the record as stored, never from the served payload (often that
     # same dict, its facts popped before the offer is made) - read from it, every reload hid the marks as lost

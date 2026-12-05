@@ -3198,3 +3198,20 @@ Kept, with reasons:
 - A resumed run hands back the upload as its repaired CAD: the owner's item (main does the same).
 - The staging proof's classification (the ninety-fourth).
 - The branch's size (the split, above).
+
+## 2026-12-06 - a ninety-seventh review: an offer narrowed, a hash moved off the loop, four kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the box was offered on every FEA part - a BREP, a Parasolid, a mesh - though the run simplifies only STEP: ticked, the declaration promised a simplified STEP and the card then said "Only STEP files can be simplified" | offered only where the upload can reach the simplifier as STEP (the check's `source_format`: STEP, or IGES, which the repair writes as STEP); a check that did not say is offered as before. An API client's tick on another file is dropped and said: "Simplification was not used: only STEP and IGES parts can be simplified." Tests: the offer by format; a BREP part's tick dropped with those words |
+| 2 | (nit) the simplified STEP was hashed (`_derived_source`) on the worker's event loop, where heartbeats and lease renewals run | hashed in a thread, as every other heavy step of the node is |
+
+No rescreen: what is removed is not changed (where the box is offered, and where a file is hashed).
+
+Kept, with reasons:
+- The staging proof squeezed to its floor when the rebuild and write overran: the ninety-third's answer (not_proved,
+  our clock, said as that).
+- The double read and recognise: the open speed item, recorded above.
+- `faces/by-id` answers a store that failed with a 500: as main's own `faces/at` (the click) does; the console lights
+  nothing either way, so a 503 would change only the log.
+- The branch's size (the split, above).
