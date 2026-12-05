@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import uuid
@@ -1877,9 +1878,10 @@ async def _read_simplify_choice(session_id: str, *, dispute: bool = False) -> tu
     for wait in (*SIMPLIFY_CHOICE_RETRY_S, None):
         try:
             return await asyncio.to_thread(confirmed_simplify_choice, session_id, strict=True)
-        except ValueError as exc:
+        except json.JSONDecodeError as exc:
             # READ BUT NOT A RECORD (a partial write): the same bytes every time - said as unread at once, never waited
-            # on (the tick it may hold is not guessed either way)
+            # on (the tick it may hold is not guessed either way). Only a body that does not parse: any other error
+            # (a store client's own) is a read that failed, and is read again
             logger.warning("simplify: the stored confirmation is not a record (%s) - not simplified, said",
                            type(exc).__name__)
             break

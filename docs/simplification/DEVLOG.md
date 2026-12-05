@@ -3763,3 +3763,23 @@ Kept, with reasons:
   that run cannot be dispatched as "not asked" without guessing a tick it may hold; it needs a store failure and a
   rolled-back fleet at once. The unticked run - nearly every run - no longer carries it.
 - The simplify lane's soft limit: the hundred-and-twenty-first.
+
+## 2026-12-06 - a hundred-and-thirty-fourth review: only a body that does not parse is "not a record"; four kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit, against the hundred-and-nineteenth) the run start read any ValueError as "read, but not a record" and stopped at once - a store client's own ValueError is a read that failed | only `json.JSONDecodeError` is "not a record"; anything else is read again. Test: a client's ValueError is read four times |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- (raised as important) a simplification past its clock leaves its thread running in the worker while the run goes on
+  to staging and meshing - kernel work in two threads of one process: the thread is bounded by the attempt's own
+  deadlines (the removal's, the check's, the rebuild's), so the overlap is at most the kernel call that was running,
+  on a shape of its own; the check's solves already run in children. Moving the removal into a child process is a
+  design change for the owner (with the mesher fallback of the hundred-and-third), not a review fix.
+- The noted faces are placed at every run start, not frozen at approval: they are read against the face map the run
+  meshes with; a store that fails is read again (3.5 s), then said - a redelivered run reads them as its first did.
+- A note's picks counted lost when no map loads under the recorded token (a re-check raced the record): "could not be
+  found on the part as checked now" is what the run can say; it cannot tell a map that moved from a face that did.
+- The branch's size.

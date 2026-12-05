@@ -241,9 +241,18 @@ def test_the_run_start_read_is_strict_tried_again_and_said_when_it_never_reads(m
 
     def torn(sid, *, strict=False):
         calls.append(strict)
-        raise ValueError("Expecting value: line 1 column 15")
+        import json
+        raise json.JSONDecodeError("Expecting value", '{"simplify": tr', 15)
     monkeypatch.setattr(conf, "confirmed_simplify_choice", torn)
     assert asyncio.run(pr._read_simplify_choice("s")) == (False, {"choice_unread": True}) and calls == [True]
+    # any other ValueError (a store client's own) is a read that failed: read again
+    calls.clear()
+
+    def client(sid, *, strict=False):
+        calls.append(strict)
+        raise ValueError("a transient client error")
+    monkeypatch.setattr(conf, "confirmed_simplify_choice", client)
+    assert asyncio.run(pr._read_simplify_choice("s")) == (False, {"choice_unread": True}) and len(calls) == 4
 
 
 def test_a_worker_with_simplification_off_reads_once_and_says_nothing_of_a_store_error(monkeypatch):
