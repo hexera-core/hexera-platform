@@ -556,6 +556,10 @@ def _build(job: dict, out: Path, rec: dict) -> None:
                     if any(f.IsSame(x) for x in images[k]):
                         got.append(f)
         port_faces[p["name"]] = got
+    if fluid_domain:
+        # INT-tmp34: a face two lids take (a ring and the disc it rims, confirmed as two openings on one end) is one
+        # opening's only - else the mesh's surface step finds no face of its own for the other and the run ends
+        port_faces = _one_claim_each(port_faces, ports)
     missing = [n for n, fs in port_faces.items() if not fs]
     if missing:
         how = {c["name"]: c["how"] for c in caps if c.get("declared")}
@@ -665,6 +669,9 @@ def _build(job: dict, out: Path, rec: dict) -> None:
     rec["caps"] = [{"name": n, "role": next(p["role"] for p in ports if p["name"] == n),
                     "how": next((c["how"] for c in caps if c.get("declared") and c["name"] == n), "face"),
                     "faces": len(fs), "face_centroids": [_centroid(f) for f in fs],
+                    # INT-tmp34: each face's area beside its centre, so the mesh's surface step tells apart faces
+                    # whose centres coincide
+                    "face_areas": [_area(f) for f in fs],
                     "area_m2": float(sum(_area(f) for f in fs))} for n, fs in port_faces.items()]
     rec["sealed_on_fluid"] = sum(1 for k, c in enumerate(caps) if not c["declared"]
                                  and any(_share_any(vols[i], images[k]) for i in idx))
@@ -673,6 +680,57 @@ def _build(job: dict, out: Path, rec: dict) -> None:
     if not agrees:
         rec["held_brep"] = HELD_BREP
         raise _Stop("volume_off", got=vol * 1e6, want=float(want or 0.0) * 1e6)
+
+
+#: INT-tmp34: ONE FACE, ONE OPENING ON A FLUID DOMAIN. In the lab, an end face split into a ring and the disc it rims,
+#: confirmed as two openings; each opening's lid took both faces (their centres coincide), the mesh's surface step gave
+#: both to the first and found "no CAD face for the opening" outlet_2 - the run ended at its first step. A face more
+#: than one lid takes goes to the opening whose own area it matches best (by ratio), and an opening left with no
+#: face takes back, from one holding several, the face that matches it best.
+RULE_ONE_CLAIM = "INT-tmp34"
+
+
+def face_owners(face_areas: list[float], claims: list[list[str]], port_area: dict[str, float]) -> list[str]:
+    """INT-tmp34: the one opening each face goes to. `claims[k]`: the openings whose lid takes face k (in port order);
+    a face one lid takes is that opening's; of several, the one whose own area (`port_area`) is nearest the face's by
+    ratio (the first on a tie or with no area). Then an opening that claimed a face but holds none takes, from an
+    opening holding two or more, the face of its claim nearest its own area."""
+    def miss(a: float, name: str) -> float:
+        pa = float(port_area.get(name) or 0.0)
+        return abs(math.log(a / pa)) if a > 0.0 and pa > 0.0 else math.inf
+    def best(a: float, ns: list[str]) -> str:
+        return min(ns, key=lambda n: (miss(a, n), ns.index(n)))
+    owner = [ns[0] if len(ns) == 1 else best(a, ns) for a, ns in zip(face_areas, claims, strict=True)]
+    for name in dict.fromkeys(n for ns in claims for n in ns):
+        if name in owner:
+            continue
+        held = {o: owner.count(o) for o in owner}
+        mine = [k for k, ns in enumerate(claims) if name in ns and held.get(owner[k], 0) >= 2]
+        if mine:
+            k = min(mine, key=lambda j: (miss(face_areas[j], name), j))
+            owner[k] = name
+    return owner
+
+
+def _one_claim_each(port_faces: dict[str, list], ports: list[dict]) -> dict[str, list]:
+    """INT-tmp34 on the CAD faces: each face once (TopoDS IsSame), its owner by face_owners."""
+    faces: list = []
+    claims: list[list[str]] = []
+    for name, fs in port_faces.items():
+        for f in fs:
+            k = next((j for j, g in enumerate(faces) if g.IsSame(f)), None)
+            if k is None:
+                faces.append(f)
+                claims.append([name])
+            elif name not in claims[k]:
+                claims[k].append(name)
+    if all(len(c) == 1 for c in claims):
+        return port_faces
+    owner = face_owners([_area(f) for f in faces], claims, {p["name"]: float(p.get("area") or 0.0) for p in ports})
+    out: dict[str, list] = {n: [] for n in port_faces}
+    for f, o in zip(faces, owner, strict=True):
+        out[o].append(f)
+    return out
 
 
 #: INT-tmp16: a fluid of separate spaces where not every space is fed meshes the spaces that hold an inlet AND an

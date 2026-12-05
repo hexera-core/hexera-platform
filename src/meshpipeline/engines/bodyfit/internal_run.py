@@ -67,6 +67,25 @@ def later_route_seconds(route: str, *, probe_s: float | None, p_s: float | None)
     return 0.0
 
 
+#: INT-tmp35: A SHORT CLOCK STILL MESHES. In the lab, the staging took 25 of the job's 27 minutes; the routes' share
+#: left 13 s after the wall and the fill probe (which filled the part in 4 s), under B_MIN_SECONDS, so no route
+#: started and the run ended with no mesh although route iB - the probe's own fill plus its layers - was expected to
+#: take 4 s. With no sound mesh, a route whose expected time this run measured starts when LADDER_MARGIN of it fits
+#: (B_MIN_SECONDS stays the floor of a route with nothing to go by); and when no next mesher runs on its own (the user
+#: named the hex core: spec "routes_alone") the first share is ROUTES_SHARE_ALL, not the share kept for that mesher.
+RULE_SHORT_TIME = "INT-tmp35"
+
+
+def route_starts(left: float, need: float, have_sound: bool) -> bool:
+    """INT-tmp11 / INT-tmp35: whether a route starts with `left` seconds before the routes' deadline. With a sound mesh
+    built, only when LADDER_MARGIN x its expected time `need` fits (and B_MIN_SECONDS) - it can only improve the mesh;
+    with none, while B_MIN_SECONDS are left, or when its measured expected time (LADDER_MARGIN over it) fits."""
+    from meshpipeline.engines.bodyfit import runner as R
+    if have_sound:
+        return left >= max(R.B_MIN_SECONDS, LADDER_MARGIN * need)
+    return left >= R.B_MIN_SECONDS or (need > 0 and left >= LADDER_MARGIN * need)
+
+
 def _stage(ws: Path, stage: str, *, timeout: float, threads: int, extra: tuple[str, ...] = ()) -> tuple[int, dict]:
     from meshpipeline.contracts.native_time import STALL_WINDOW_S
     from meshpipeline.engines.bodyfit.runner import LOG_FILE
@@ -633,10 +652,12 @@ def _run_one(ws: Path, spec: dict, *, timeout: float, bashrc: str, finish: bool 
     log_lines: list[str] = []
     # LAD-cfd-21: the routes' share of the job's time, binding while no sound mesh is built
     budget = float(spec.get("time_budget_s") or 0.0) or float(timeout)
-    share_by = t0 + R.ROUTES_SHARE * budget
+    # INT-tmp35: no next mesher runs on its own (the user named the hex core): the first share is not kept for one
+    first_share = ROUTES_SHARE_ALL if spec.get("routes_alone") else R.ROUTES_SHARE
+    share_by = t0 + first_share * budget
     share_all_by = t0 + ROUTES_SHARE_ALL * budget
-    record["clock"] = {"budget_s": round(budget, 1), "share": R.ROUTES_SHARE, "share_all": ROUTES_SHARE_ALL,
-                       "rule": P.RULE_CLOCK}
+    record["clock"] = {"budget_s": round(budget, 1), "share": first_share, "share_all": ROUTES_SHARE_ALL,
+                       "rule": P.RULE_CLOCK, **({"alone": RULE_SHORT_TIME} if spec.get("routes_alone") else {})}
     try:
         rc_s, surf = _stage(ws, "isurface", timeout=min(deadline, share_by) - time.monotonic(), threads=threads)
     except subprocess.TimeoutExpired as exc:
@@ -675,10 +696,7 @@ def _run_one(ws: Path, spec: dict, *, timeout: float, bashrc: str, finish: bool 
         return r
 
     def starts(need: float, have_sound: bool) -> bool:
-        # INT-tmp11: with no sound mesh yet a route starts while B_MIN_SECONDS are left; with one, only when the
-        # route's expected time (LADDER_MARGIN over it) fits before the routes' deadline - it can only improve the mesh
-        left = route_deadline() - time.monotonic()
-        return left >= (max(R.B_MIN_SECONDS, LADDER_MARGIN * need) if have_sound else R.B_MIN_SECONDS)
+        return route_starts(route_deadline() - time.monotonic(), need, have_sound)
 
     def skip_said(route: str, need: float) -> None:
         left = int(route_deadline() - time.monotonic())
@@ -734,7 +752,7 @@ def _run_one(ws: Path, spec: dict, *, timeout: float, bashrc: str, finish: bool 
         log_lines.append(f"[bodyfit] fluid surface: {surf.get('why') or 'failed'}")
     if built is None and time.monotonic() >= share_by:
         record["clock"]["stepped_aside"] = True
-        log_lines.append(f"[bodyfit] no sound mesh within {R.ROUTES_SHARE:.0%} of the job's {budget / 60:.0f} minutes: "
+        log_lines.append(f"[bodyfit] no sound mesh within {first_share:.0%} of the job's {budget / 60:.0f} minutes: "
                          "hex core steps aside so the next mesher has the rest")
     shutil.rmtree(ws / R.KEEP_DIR, ignore_errors=True)
     for f in (PROBE_MSH, PROBE_KEPT):
