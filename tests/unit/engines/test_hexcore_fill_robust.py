@@ -392,3 +392,24 @@ def test_the_cube_cutting_past_its_planned_stop_gives_way_to_tetrahedra(tmp_path
 def time_now() -> float:
     import time
     return time.monotonic()
+
+
+def test_a_fill_step_runs_with_no_clock_and_is_stopped_only_when_stuck(tmp_path):
+    # LAD-cfd-tmp69: a step that keeps printing runs past its window; a silent one is stopped with the watch's sentence
+    from meshpipeline.engines.bodyfit import fill_watch as FW
+    log = tmp_path / "log.step"
+    busy = FW.run(["bash", "-c", "for i in 1 2 3 4 5 6; do echo step $i; sleep 1; done"], "fill", log=log,
+                  window_s=3.0, poll_s=0.5)
+    assert busy.returncode == 0 and "step 6" in log.read_text()
+    import pytest
+    with pytest.raises(FW.WatchStopped) as got:
+        FW.run(["bash", "-c", "echo start; sleep 60"], "fill", log=tmp_path / "log.quiet", window_s=2.0, poll_s=0.5)
+    assert got.value.stalled and got.value.watch.fired and str(got.value)
+    assert FW.kind_of_stage("P") == "plan" and FW.kind_of_stage("B") == "layers" and FW.kind_of_stage("surface") is None
+    assert FW.kind_of_command("mpirun -np 4 snappyHexMesh -parallel") == "fill"
+
+
+def test_no_route_is_skipped_or_cut_short_for_time():
+    # LAD-cfd-tmp69: the last rung's reserve is recorded only; no "too little time left" skip
+    from meshpipeline.engines.bodyfit import runner as RN
+    assert LR.RESERVE_OFF is True and RN.B_MIN_SECONDS == 0

@@ -52,8 +52,10 @@ MODULE = "meshpipeline.engines.bodyfit.bodyfit_mesh"
 NOT_CLOSED_RC = 3
 #: the surface stage's exit when the wall folds or crosses itself (bodyfit_mesh.FOLDED)
 FOLDED_RC = 5
-#: what route B needs left of the run's time to be worth starting
-B_MIN_SECONDS = 120
+#: what route B (and a fewer-layers retry, route P's and A2's rounds, the cubes' tetrahedra twin) needs left of the
+#: run's time to be started. LAD-cfd-tmp69: 0 since 5 Dec - no route is skipped for time; only the job's own end stops
+#: one from starting (was 120 s)
+B_MIN_SECONDS = 0
 #: LAD-cfd-tmp10: route B (tetrahedra from the wall's own triangles, then snappyHexMesh's layers) is not started when a
 #: sound mesh is already built and B's tetrahedra are priced (wrapped_run.TETS_CELLS_PER_WALL_TRIANGLE) past B_OVER_SOUND
 #: times its cells (lab, 4 Dec: a 970,762-triangle hull, its cube mesh sound at 2.68 M cells in 22 minutes; route B
@@ -196,9 +198,14 @@ def _drop_empty_default(polymesh: Path) -> None:
 
 
 def _foam(ws: Path, cmd: str, log: str, *, bashrc: str, timeout: float) -> int:
-    with (ws / log).open("w") as fh:
-        proc = run_guarded(["bash", "-lc", f"source {bashrc} >/dev/null 2>&1 && {cmd}"], cwd=str(ws),
-                           env=_foam_env(), stdout=fh, stderr=subprocess.STDOUT, timeout=max(30, int(timeout)))
+    """One native fill-side command. LAD-cfd-tmp69: `timeout` is no longer a limit - the command runs under the shared
+    progress watch (its log lines and the case's mesh files growing are its progress) and is stopped only when it is
+    stalled or crawling (fill_watch.WatchStopped, a TimeoutExpired with stalled=True)."""
+    from meshpipeline.engines.bodyfit import fill_watch as FW
+    (ws / log).write_text("")
+    proc = FW.run(["bash", "-lc", f"source {bashrc} >/dev/null 2>&1 && {cmd}"], FW.kind_of_command(cmd),
+                  log=ws / log, outputs=[str(ws / "constant" / "polyMesh" / "*"), str(ws / "processor*" / "*")],
+                  cwd=str(ws), env=_foam_env())
     return int(proc.returncode)
 
 
@@ -211,6 +218,19 @@ def _stage(ws: Path, stage: str, *, timeout: float, threads: int, extra: tuple[s
     from meshpipeline.contracts.native_time import STALL_WINDOW_S
     if stage in _STAGE_STEP:
         note_stage(ws, _STAGE_STEP[stage], stage)
+    from meshpipeline.engines.bodyfit import fill_watch as FW
+    kind = FW.kind_of_stage(stage)
+    if kind is not None:
+        # LAD-cfd-tmp69: a fill-side stage has no time limit - the shared watch stops it only when it is stuck (its
+        # log lines and the files it writes are its progress)
+        proc = FW.run([sys.executable, "-u", "-m", MODULE, str(ws), stage, str(int(threads)), *extra], kind,
+                      log=ws / LOG_FILE, outputs=[str(ws / "*.msh"), str(ws / "constant" / "polyMesh" / "*"),
+                                                  str(ws / "bodyfit_*.json")],
+                      cwd=str(ws), env=scrubbed_subprocess_env({"OMP_NUM_THREADS": str(threads)}))
+        try:
+            return int(proc.returncode), json.loads((ws / f"bodyfit_{stage}.json").read_text())
+        except (OSError, ValueError):
+            return int(proc.returncode), {"ok": False, "why": f"the {stage} step stopped (exit {proc.returncode})"}
     with (ws / LOG_FILE).open("a") as fh:
         proc = run_guarded([sys.executable, "-u", "-m", MODULE, str(ws), stage, str(int(threads)), *extra],
                            cwd=str(ws),
@@ -844,7 +864,8 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
         t_w = time.monotonic()
         # LAD-cfd-tmp60: the wrapped attempt's safety stop leaves the last rung its planned reserve (counted on the
         # wrapped wall's planned size, never on a measured second)
-        wrap_end = max(t_w, deadline - LR.reserve_seconds(LR.WRAP_TRIANGLES_PLAN))
+        # LAD-cfd-tmp69: the reserve is recorded, never held back - no clock ends a step that is still making progress
+        wrap_end = deadline if LR.RESERVE_OFF else max(t_w, deadline - LR.reserve_seconds(LR.WRAP_TRIANGLES_PLAN))
         record["clock"]["wrapped_reserve_s"] = round(deadline - wrap_end, 1)
 
         def _prepare() -> None:
@@ -885,7 +906,8 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
     record["clock"].update(last_rung_reserve_s=round(reserve, 1), last_rung_rule=LR.RULE)
 
     def route_deadline() -> float:
-        return deadline if sound(a, p, a2, b) else max(t0, deadline - reserve)
+        # (LAD-cfd-tmp69: the reserve is off - the routes run on, each stopped only when stuck; the last rung follows)
+        return deadline if (LR.RESERVE_OFF or sound(a, p, a2, b)) else max(t0, deadline - reserve)
     if wrapped:
         pass
     elif rc_s == 0:

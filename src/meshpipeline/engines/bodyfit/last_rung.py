@@ -58,6 +58,11 @@ def floor_words(n: int) -> str:
             f"{'were' if n != 1 else 'was'} taken out where the fill could not start (the floor covers {'them' if n != 1 else 'it'}).")
 
 
+#: LAD-cfd-tmp69: the reserve above is recorded only, never held back from the routes (the owner, 5 Dec: no time limit
+#: ends or refuses a step that is still making progress; each route is stopped only when the shared watch finds it stuck)
+RESERVE_OFF = True
+
+
 #: LAD-cfd-tmp66, A LAST RUNG WITHOUT ITS LAYERS IS A SPARE: plain tetrahedra with no wall layers (or under half the asked
 #: layers) never count as an ok hex core mesh - the result carries "spare": true with this outcome class and the
 #: reason, its mesh is kept in SPARE_DIR, and the engine ladder (pipeline/engine_fallback: classify / decide /
