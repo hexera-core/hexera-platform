@@ -351,19 +351,6 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     return P.write_spec(ws, plan)
 
 
-def _time_budget(state) -> float | None:
-    """LAD-cfd-21: the seconds the job has left (the pipeline's own clock), or None when it has none."""
-    import math
-    import time
-    try:
-        from meshpipeline.pipeline.engine_fallback import remaining_seconds
-        left = float(remaining_seconds(state or {}, now=time.time()))
-    except Exception:  # noqa: BLE001 - no clock read: the run's own cap stands
-        logger.debug("bodyfit: the job's time left was not read", exc_info=True)
-        return None
-    return left if math.isfinite(left) and left > 0 else None
-
-
 def _route_machine(ws: Path, cells: int, job_id: str) -> dict | None:
     """RUN-9 / RUN-13 before the run (contracts/mesh_machine.route_cells): a plan past the standard machine runs on a
     VM that carries it, and a plan of at least SPEED_CELLS planned cells on the speed machine - now that the plan is
@@ -423,8 +410,6 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             return await stop(NOT_STAGED)
         # LAD-cfd-30: a triangle file in external flow is wrapped into one clean wall where the mesh is built
         wrap_reason = REASON_STL
-    # INT-tmp42: the job's clock as read when the hex core starts, before its plan (ladder_clock.job_clock_s)
-    at_start = _time_budget(state)
     try:
         plan = await asyncio.to_thread(plan_case, ws, state or {}, wrap_reason=wrap_reason)
     except GroundUnusable as exc:
@@ -433,11 +418,8 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         return await stop(GROUND_UNUSABLE)
     if plan is None:
         return await stop(NOT_STAGED)
-    from meshpipeline.engines.bodyfit.ladder_clock import job_clock_s
-    budget = job_clock_s(at_start, _time_budget(state))
-    if budget is not None:
-        # LAD-cfd-21: the job's clock (INT-tmp42: read at the start, in whole steps), which the routes' shares are taken of
-        plan = P.write_spec(ws, {**plan, "time_budget_s": budget})
+    # INT-tmp42 / INT-tmp48: no clock goes into the plan - its routes run while they progress; the run's wall
+    # (run_off_the_wall's cap, below) is the platform's (contracts/native_time), never a stop of the hex core's steps
     words = P.plan_words(plan)
     logger.info("%s job_id=%s", words, job_id)
     try:
