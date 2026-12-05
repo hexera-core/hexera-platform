@@ -234,6 +234,20 @@ def plan_staging_clock(ws: Path, budget: float | None, *, now: float | None = No
     return until
 
 
+def plan_clock_s(ws: Path, state) -> float | None:
+    """INT-tmp42: the clock the plan and the routes' shares are made on - the job's time when this driver started
+    (the staging clock's budget_s, written before the staging) in whole steps; the time left now only when the staging
+    overran its share (ladder_clock.job_clock_s). None when the job has no clock."""
+    from meshpipeline.cad.alpha_wrap.inside_stage import CLOCK_FILE
+    from meshpipeline.engines.bodyfit import driver as D
+    from meshpipeline.engines.bodyfit import ladder_clock as LC
+    try:
+        at_start = json.loads((Path(ws) / CLOCK_FILE).read_text()).get("budget_s")
+    except (OSError, ValueError, AttributeError):
+        at_start = None
+    return LC.job_clock_s(at_start, D._time_budget(state))
+
+
 def engine_named(state) -> bool:
     """Whether the engine may NOT be switched on its own (the user named the hex core): nothing else meshes after it.
     False when it cannot be read."""
@@ -729,10 +743,10 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     # INT-tmp11: and no more than its first sound mesh can be built at in the time this job has left
     from meshpipeline.contracts import mesh_machine as MM
     from meshpipeline.engines import determinism as det
-    from meshpipeline.engines.bodyfit import driver as D
+    from meshpipeline.engines.bodyfit.ladder_clock import RULE_PLAN_CLOCK
     typed = ask is not None and (getattr(ask, "target", None) is not None or getattr(ask, "ceiling", None) is not None)
     budget = P.cell_aim() if ask is None else int(ask.budget(P.cell_aim(), hard=int(MM.ceiling_cells())))
-    left_s = D._time_budget(state)
+    left_s = plan_clock_s(ws, state)            # INT-tmp42: the job's clock, never the time the staging left
     time_cells = IP.cells_for_time(left_s, det.job_cpus())
     limit = min(budget, time_cells) if time_cells else budget
     vol = float(fluid.get("volume_m3") or closed_volume(tris))
@@ -836,7 +850,8 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
             "budget": int(budget), "cell_limit": int(limit), "size_notes": s["notes"],
             "needed_cells": need, "rule_ceiling": IP.RULE_CEILING,
             **({"time_held": {"rule": IP.RULE_PLAN_TIME, "seconds_left": round(float(left_s or 0.0), 1),
-                              "cells_for_time": int(time_cells or 0)}} if time_held else {}),
+                              "cells_for_time": int(time_cells or 0), "clock_rule": RULE_PLAN_CLOCK}}
+               if time_held else {}),
             "min_typed": min_m is not None,
             "bore_m": d_in, "cells_across_aim": across, "wall_triangles": int(s.get("wall_triangles") or 0),
             # CFDREQ-61's growth law the mesher sizes the fill by, and the tetrahedra it makes under it
@@ -1247,11 +1262,11 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     plan = await asyncio.to_thread(plan_case, ws, state, rec, fluid)
     if plan is None:
         return await aside("no_field", FS.aside_words("seed_outside"))
-    from meshpipeline.engines.bodyfit import driver as D
     from meshpipeline.engines.bodyfit import plan as P
-    budget = D._time_budget(state)
+    budget = plan_clock_s(ws, state)
     if budget is not None:
-        # LAD-cfd-21: the job's time left, which the internal routes' share is taken of (internal_run.run); INT-tmp35:
+        # LAD-cfd-21: the job's clock (INT-tmp42: the plan's own), which the internal routes' shares are taken of
+        # (internal_run.run); INT-tmp35:
         # with the hex core named by the user no next mesher takes the rest, so the routes' first share is not kept
         plan = P.write_spec(ws, {**plan, "time_budget_s": budget, "routes_alone": engine_named(state)})
     if fluid.get("spaces"):

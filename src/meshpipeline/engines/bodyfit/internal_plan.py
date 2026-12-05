@@ -70,14 +70,20 @@ RATE_CPUS = 16
 
 def cells_for_time(seconds_left: float | None, cpus: int | None = None) -> int | None:
     """INT-tmp11: the most cells a plan may have so its first sound mesh is built inside the routes' first share of
-    `seconds_left` (None when there is no clock). The rate scales with the CPUs as the square root (the wall, the
-    layers and the checks are partly one thread)."""
+    `seconds_left` (None when there is no clock) - INT-tmp43: with FIRST_ROUTE_MARGIN to spare, and `seconds_left` is
+    the plan's clock (INT-tmp42, ladder_clock.job_clock_s), not the time left after the staging."""
     if not seconds_left or seconds_left <= 0:
         return None
+    from meshpipeline.engines.bodyfit.ladder_clock import FIRST_ROUTE_MARGIN
     from meshpipeline.engines.bodyfit.runner import ROUTES_SHARE
+    return int(ROUTES_SHARE * float(seconds_left) * first_mesh_rate(cpus) / FIRST_ROUTE_MARGIN)
+
+
+def first_mesh_rate(cpus: int | None = None) -> float:
+    """INT-tmp11: the cells a second the first sound mesh is built at on `cpus` CPUs - the rate scales with the CPUs as
+    the square root (the wall, the layers and the checks are partly one thread)."""
     c = max(1, int(cpus or RATE_CPUS))
-    rate = FIRST_MESH_CELLS_PER_S * math.sqrt(c / float(RATE_CPUS))
-    return int(ROUTES_SHARE * float(seconds_left) * rate)
+    return FIRST_MESH_CELLS_PER_S * math.sqrt(c / float(RATE_CPUS))
 #: the budget hold: the smallest share of the wall (%) whose cells are made coarser first, and the most every size
 #: is made coarser after the cells across reach their floor (the external plan's MAX_COARSEN)
 SMALL_SHARE = 10.0

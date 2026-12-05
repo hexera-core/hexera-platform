@@ -73,15 +73,14 @@ def test_the_meshs_surface_step_tells_faces_with_one_centre_apart_by_area():
 
 
 # ---------------------------------------------------------------- INT-tmp35: a short clock still meshes ----
-def test_a_route_whose_measured_time_fits_starts_under_the_floor():
-    from meshpipeline.engines.bodyfit import runner as R
-    from meshpipeline.engines.bodyfit.internal_run import LADDER_MARGIN, RULE_SHORT_TIME, route_starts
+def test_no_route_waits_on_a_floor():
+    # INT-tmp35 as amended by INT-tmp43: a later route's slice is the clock's, never B_MIN_SECONDS
+    from meshpipeline.engines.bodyfit import ladder_clock as LC
+    from meshpipeline.engines.bodyfit.internal_run import RULE_SHORT_TIME, ladder_marks
     assert RULE_SHORT_TIME == "INT-tmp35"
-    assert route_starts(13.0, 4.2, False)                          # 13 s left, iB expected 4 s
-    assert not route_starts(13.0, 13.0 / LADDER_MARGIN + 1.0, False)
-    assert not route_starts(13.0, 0.0, False)                      # nothing measured: the floor stands
-    assert route_starts(R.B_MIN_SECONDS, 0.0, False)
-    assert not route_starts(60.0, 4.2, True)                       # with a sound mesh: as before (the floor too)
+    m = ladder_marks({}, 40.0)
+    assert m[0] == pytest.approx(14.0) and m[-1] == pytest.approx(24.0) and len(m) == 3
+    assert LC.later_until(0.0, m, 1, now=14.0, followed=True) > 14.0
 
 
 def _fake_routes(monkeypatch, probe_s: float):
@@ -107,16 +106,14 @@ def _fake_routes(monkeypatch, probe_s: float):
     return IR, ran
 
 
-@pytest.mark.parametrize("probe_s,started", [(4.0, True), (60.0, False)])
-def test_with_little_time_left_the_measured_route_runs_and_meshes(tmp_path, monkeypatch, probe_s, started):
+@pytest.mark.parametrize("probe_s", [4.0, 60.0])
+def test_with_little_time_left_the_planned_route_runs_and_meshes(tmp_path, monkeypatch, probe_s):
+    # INT-tmp43: whatever the probe measured, iP and then iB are tried for their counted reasons in their slices
     IR, ran = _fake_routes(monkeypatch, probe_s)
-    spec = {"time_budget_s": 40.0, "layers": 2, "wall_name": "wall"}            # 35% of 40 s: 14 s for the routes
+    spec = {"time_budget_s": 40.0, "layers": 2, "wall_name": "wall"}            # 35% of 40 s: 14 s for iP
     out = IR._run_one(tmp_path, spec, timeout=600.0, bashrc="/dev/null", finish=False)
-    assert ran == (["iB"] if started else [])
-    rec = out["bodyfit"]
-    assert (rec.get("built") or {}).get("route") == ("iB" if started else None)
-    if not started:
-        assert any(r.get("route") == "iB" and "not started" in str(r.get("why")) for r in rec["routes"])
+    assert ran[:2] == ["iP", "iB"]
+    assert (out["bodyfit"].get("built") or {}).get("route") == "iB"
 
 
 def test_with_the_hex_core_named_the_first_share_is_not_kept_for_another_mesher(tmp_path, monkeypatch):

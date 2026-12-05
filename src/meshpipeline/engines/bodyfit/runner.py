@@ -51,7 +51,8 @@ MODULE = "meshpipeline.engines.bodyfit.bodyfit_mesh"
 NOT_CLOSED_RC = 3
 #: the surface stage's exit when the wall folds or crosses itself (bodyfit_mesh.FOLDED)
 FOLDED_RC = 5
-#: what route B needs left of the run's time to be worth starting
+#: what a weighing of the delivered cube mesh against tetrahedra (hexcore_block.settle) needs left of the run's time;
+#: since INT-tmp43 no route of the ladder waits on it - each is tried for its counted reason in its own slice
 B_MIN_SECONDS = 120
 #: LAD-cfd-tmp10: route B (tetrahedra from the wall's own triangles, then snappyHexMesh's layers) is not started when a
 #: sound mesh is already built and B's tetrahedra are priced (wrapped_run.TETS_CELLS_PER_WALL_TRIANGLE) past B_OVER_SOUND
@@ -454,12 +455,14 @@ def _route_p(ws: Path, spec: dict, *, bashrc: str, deadline: float, threads: int
              log_lines: list, routes: tuple[str, ...] = ("P", "P1")) -> dict | None:
     """Route P (LAD-cfd-19), and P1 (the same stack, gmsh's Delaunay filler) when P gave no mesh - `routes` (P left
     out when the fill probe found HXT cannot fill the wall). The mesh is kept as polyMesh.P / polyMesh.P1; the record
-    of the one that gave a mesh (or P's) is returned."""
-    if int(spec.get("layers") or 0) <= 0 or deadline - time.monotonic() < B_MIN_SECONDS:
+    of the one that gave a mesh (or P's) is returned. INT-tmp43: tried for its counted reason within its slice
+    (`deadline`), never on a time-left floor; P1 is not tried after P was stopped by that clock (the next planned step
+    is)."""
+    if int(spec.get("layers") or 0) <= 0:
         return None
     out = None
     for route in routes:
-        if deadline - time.monotonic() < B_MIN_SECONDS:
+        if out is not None and out.get("stopped") == "time":
             break
         r = _route(ws, route, spec, bashrc=bashrc, deadline=deadline, threads=threads)
         record["routes"].append({k: v for k, v in r.items() if k != "quality"})
@@ -520,7 +523,9 @@ def _route_a2(ws: Path, spec: dict, a: dict, *, bashrc: str, deadline: float, th
     _keep(ws, "A")
     best = None
     for k, factor in enumerate(A2_FACTORS, start=1):
-        if not len(seen) or deadline - time.monotonic() < B_MIN_SECONDS:
+        # INT-tmp43: a pass is tried while broken places are left (counted), within A2's slice (`deadline`); a pass
+        # stopped by that clock gives no mesh and ends the passes below
+        if not len(seen):
             break
         (ws / "bodyfit_collapse.json").write_text(json.dumps(
             {"points_m": seen.tolist(), "radius_m": radius, "factor": factor, "pass": k, "sets": counts}))
@@ -681,8 +686,15 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
     timed_out = False
     # LAD-cfd-21: the routes' share of the job's time, binding while no sound mesh is built
     budget = float(spec.get("time_budget_s") or 0.0) or float(timeout)
-    share_by = t0 + ROUTES_SHARE * budget
-    record["clock"] = {"budget_s": round(budget, 1), "share": ROUTES_SHARE, "rule": P.RULE_CLOCK}
+    # INT-tmp43: THE LADDER, PLANNED ONCE - route A and the probe end by the first share; P, A2 and B share the window
+    # after it by their counted weights (while no sound mesh is built: one built lets them run to the job's deadline)
+    from meshpipeline.engines.bodyfit import ladder_clock as LC
+    later = tuple(n for n, _w in LC.EXTERNAL_WEIGHTS)
+    marks = LC.marks(budget, ROUTES_SHARE, tuple(w for _n, w in LC.EXTERNAL_WEIGHTS))
+    share_by = t0 + marks[0]
+    record["clock"] = {"budget_s": round(budget, 1), "share": ROUTES_SHARE, "rule": P.RULE_CLOCK,
+                       "ladder": {"rule": LC.RULE_SLICES, "A_by_s": round(marks[0], 1),
+                                  **{f"{n}_by_s": round(m, 1) for n, m in zip(later, marks[1:], strict=True)}}}
     go_wrap, why_not = WRP.wanted(spec, rc_s)
     wrapped = False
     if rc_s in (NOT_CLOSED_RC, FOLDED_RC) and not go_wrap:
@@ -722,7 +734,26 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
         return any(r and "mesh_ok" in r and not r.get("fatal") for r in rs)
 
     def route_deadline() -> float:
+        # route A and the fill probe (the first share); the wrapped wall's own run keeps share_by as before
         return deadline if sound(a, p, a2, b) else min(deadline, share_by)
+
+    def later_until(route: str, followed: bool) -> float:
+        # INT-tmp43: a later route's own slice; with a sound mesh built, the job's deadline as before
+        if sound(a, p, a2, b):
+            return deadline
+        return min(deadline, LC.later_until(t0, marks, later.index(route) + 1, time.monotonic(), followed=followed))
+
+    def passed(route: str, until: float) -> dict | None:
+        # INT-tmp43: the clock is only the safety stop - a route whose time is spent when its turn comes is passed,
+        # said, and the next planned step is taken
+        if until - time.monotonic() > 0:
+            return None
+        why = ("not started: the job's time ran out" if until >= deadline else
+               f"not started: its planned time ({int(until - t0)} s into the routes) was spent by the steps before it")
+        r = {"route": route, "why": why, "rule": LC.RULE_SLICES}
+        record["routes"].append(r)
+        log_lines.append(f"[bodyfit] route {route} {why}")
+        return r
     if wrapped:
         pass
     elif rc_s == 0:
@@ -756,13 +787,17 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
                 skipped = {"route": "P", "why": "skipped: gmsh's HXT filler could not fill the bare wall (fill probe)"}
                 record["routes"].append(skipped)
                 log_lines.append(f"[bodyfit] route P: {skipped['why']}")
-            p = _route_p(ws, spec, bashrc=bashrc, deadline=route_deadline(), threads=threads, record=record,
-                         log_lines=log_lines, routes=("P", "P1") if hxt_fills else ("P1",))
+            until_p = later_until("P", True)
+            if int(spec.get("layers") or 0) > 0 and not passed("P1" if not hxt_fills else "P", until_p):
+                p = _route_p(ws, spec, bashrc=bashrc, deadline=until_p, threads=threads, record=record,
+                             log_lines=log_lines, routes=("P", "P1") if hxt_fills else ("P1",))
             if not P.clean(p) and a_kept:
                 # LAD-cfd-18: route A2 - the layers given up only where A's mesh broke, the full stack elsewhere
                 _restore(ws, "A")
-                a2 = _route_a2(ws, spec, a, bashrc=bashrc, deadline=route_deadline(), threads=threads, record=record,
-                               log_lines=log_lines)
+                until_a2 = later_until("A2", hxt_fills)
+                if not passed("A2", until_a2):
+                    a2 = _route_a2(ws, spec, a, bashrc=bashrc, deadline=until_a2, threads=threads, record=record,
+                                   log_lines=log_lines)
         if not P.clean(a) and not P.clean(p) and not P.clean(a2):
             # LAD-cfd-17: route B whenever A's mesh missed a check (or has a face past 70 degrees), not only
             # when A gave none
@@ -781,15 +816,17 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
                 b = {"route": "B", "why": too_big, "rule": RULE_B_SIZE}
                 record["routes"].append(b)
                 log_lines.append(f"[bodyfit] route B: {too_big}")
-            elif route_deadline() - time.monotonic() >= B_MIN_SECONDS:
-                b = _route(ws, "B", spec, bashrc=bashrc, deadline=route_deadline(), threads=threads)
-                record["routes"].append({k: v for k, v in b.items() if k != "quality"})
-                log_lines.append(f"[bodyfit] route B: {'mesh OK' if b.get('mesh_ok') else b.get('why') or b.get('fatal') or 'checks missed'}")
-                timed_out = bool(b.get("snappy_timed_out"))
-                if "mesh_ok" in b:
-                    _keep(ws, "B")
             else:
-                log_lines.append(f"[bodyfit] route B not started: {int(route_deadline() - time.monotonic())} s left")
+                # INT-tmp43: tried for its counted reason (no clean mesh yet), in its own slice - never on a floor
+                until_b = later_until("B", False)
+                b = passed("B", until_b)
+                if b is None:
+                    b = _route(ws, "B", spec, bashrc=bashrc, deadline=until_b, threads=threads)
+                    record["routes"].append({k: v for k, v in b.items() if k != "quality"})
+                    log_lines.append(f"[bodyfit] route B: {'mesh OK' if b.get('mesh_ok') else b.get('why') or b.get('fatal') or 'checks missed'}")
+                    timed_out = bool(b.get("snappy_timed_out"))
+                    if "mesh_ok" in b:
+                        _keep(ws, "B")
         if not P.clean(a):
             # LAD-cfd-17: every sound mesh that was built is weighed (a clean one may lose to one with far more layer
             # cover and a few faces past 70 degrees); the chosen one comes back from where it waited
@@ -811,7 +848,7 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
                   bashrc=bashrc, deadline=deadline, threads=threads, min_left=B_MIN_SECONDS)
     if not sound(a, p, a2, b) and time.monotonic() >= share_by:
         record["clock"]["stepped_aside"] = True
-        log_lines.append(f"[bodyfit] no sound mesh within {ROUTES_SHARE:.0%} of the job's "
+        log_lines.append(f"[bodyfit] no sound mesh within the routes' {marks[-1] / 60:.0f} of the job's "
                          f"{budget / 60:.0f} minutes: hex core steps aside so the next mesher has the rest")
     shutil.rmtree(ws / KEEP_DIR, ignore_errors=True)
     shutil.rmtree(ws / HX.CORE_DIR, ignore_errors=True)
