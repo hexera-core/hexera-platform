@@ -149,6 +149,72 @@ def _meeting_points(pa: _Patches, X: np.ndarray, A: np.ndarray, B: np.ndarray, t
     return x, found
 
 
+def _split(V: np.ndarray, F: np.ndarray, cross: np.ndarray, X: np.ndarray
+           ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int]:
+    """The skin (V, F) with every edge in `cross` split by a new point X[k]: (points with X and any triangle-centre
+    points appended, every point's place before a move - X put back on its own edge -, triangles, parent of each
+    triangle in F, triangles split on all three edges, triangles split)."""
+    # the point's place on its own edge (where it goes back to if a move must be undone)
+    uvec = V[cross[:, 1]] - V[cross[:, 0]]
+    s = np.clip(np.einsum("ij,ij->i", X - V[cross[:, 0]], uvec) / np.maximum(np.einsum("ij,ij->i", uvec, uvec),
+                                                                             1e-300), 0.05, 0.95)
+    on_edge = V[cross[:, 0]] + s[:, None] * uvec
+    nV = len(V)
+    new_id = {(int(a), int(b)): nV + k for k, (a, b) in enumerate(cross.tolist())}
+    V1 = np.vstack([V, X])
+    V0 = np.vstack([V, on_edge])                                  # every point's place before any move
+    tris: list[list] = []
+    par: list[int] = []
+    corners: list[np.ndarray] = []
+    triples = 0
+    ends = np.zeros(len(V), bool)
+    ends[cross.ravel()] = True
+    cand = np.flatnonzero(ends[F].sum(axis=1) >= 2)
+    for fi, (p, q, r) in zip(cand.tolist(), F[cand].tolist()):
+        m = [new_id.get((min(p, q), max(p, q))), new_id.get((min(q, r), max(q, r))),
+             new_id.get((min(r, p), max(r, p)))]
+        k = sum(x is not None for x in m)
+        if k == 0:
+            continue
+        par_n = len(tris)
+        c = (p, q, r)
+        if k == 1:
+            i = [x is not None for x in m].index(True)
+            a_, b_, o_ = c[i], c[(i + 1) % 3], c[(i + 2) % 3]
+            tris += [[a_, m[i], o_], [m[i], b_, o_]]
+        elif k == 2:
+            i = [x is None for x in m].index(True)               # the edge not split: c[i] -> c[i+1]
+            a_, b_, o_ = c[i], c[(i + 1) % 3], c[(i + 2) % 3]   # o_ is the corner between the two split edges
+            m_bo, m_oa = m[(i + 1) % 3], m[(i + 2) % 3]
+            tris += [[o_, m_oa, m_bo], [a_, b_, m_bo], [a_, m_bo, m_oa]]
+        else:
+            triples += 1
+            ctr = len(V1) + len(corners)
+            m0, m1, m2 = (int(x) for x in m if x is not None)
+            corners.append(np.mean(V1[[m0, m1, m2]], axis=0))
+            tris += [[p, m0, ctr], [m0, q, ctr], [q, m1, ctr], [m1, r, ctr], [r, m2, ctr], [m2, p, ctr]]
+        par += [fi] * (len(tris) - par_n)
+    if corners:
+        C = np.asarray(corners)
+        V1 = np.vstack([V1, C])
+        V0 = np.vstack([V0, C])
+    split = np.zeros(len(F), bool)
+    split[np.unique(par)] = True
+    F1 = np.vstack([F[~split], np.asarray(tris, np.int64).reshape(-1, 3)])
+    parent = np.concatenate([np.flatnonzero(~split), np.asarray(par, np.int64)])
+    return V1, V0, F1, parent, triples, int(split.sum())
+
+
+#: WALL-tmp15, A FACE THE SKIN SKIPPED: a face of the file narrower than the skin's edges (a collar's step, a groove's
+#: side - lab vehicle, 4 Dec: the two collars round the hull, 2-4 mm steps under 1.3 mm-1.7 mm skin edges) gets no skin
+#: point; the skin's edges then run straight from the face above to the face below - two patches that are parallel and
+#: never meet - so neither the step's outer rim nor its foot (the inside corner) is put back, the step comes out as a
+#: ragged strip of steep triangles, and the re-mesh folds there (the 149-163 crossing triangles that threw the traced
+#: edges away). Such an edge is split first by a point on the face nearest its middle when that face is a third patch
+#: within the edge's reach; the rim and the foot are then found as any other meeting line
+SKIPPED_FACE_RULE = "WALL-tmp15"
+
+
 def recover(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, *, reach: float,
             pinned: np.ndarray | None = None, sharp_deg: float = SHARP_DEG
             ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
@@ -198,63 +264,46 @@ def recover(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, *, 
         rec["seconds"] = round(time.monotonic() - t0, 1)
         return V, F, parent, rec
     pa = _Patches(Tw, lab, spacing)
-    elen = np.linalg.norm(V[cross[:, 1]] - V[cross[:, 0]], axis=1)
-    mid = 0.5 * (V[cross[:, 0]] + V[cross[:, 1]])
-    X, found = _meeting_points(pa, mid, vlab[cross[:, 0]], vlab[cross[:, 1]], CONVERGED_SHARE * elen, sharp_deg)
-    found &= np.linalg.norm(X - mid, axis=1) <= np.maximum(REACH_EDGES * elen, float(reach))
+    parent0 = np.arange(len(F))
+
+    def meet(cross: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        elen = np.linalg.norm(V[cross[:, 1]] - V[cross[:, 0]], axis=1)
+        mid = 0.5 * (V[cross[:, 0]] + V[cross[:, 1]])
+        X, found = _meeting_points(pa, mid, vlab[cross[:, 0]], vlab[cross[:, 1]], CONVERGED_SHARE * elen, sharp_deg)
+        found &= np.linalg.norm(X - mid, axis=1) <= np.maximum(REACH_EDGES * elen, float(reach))
+        return X, found, mid, elen
+    X, found, mid, elen = meet(cross)
+    # WALL-tmp15: an edge whose two patches never meet, with a third patch (a face the skin skipped) nearest its
+    # middle, is split there first; the rim and the foot of that face are then found as any other meeting line
+    miss = np.flatnonzero(~found)
+    if len(miss):
+        from meshpipeline.cad.inside_space import _closest_on_triangles
+        dm, jm = SurfaceDistance(Tw, spacing).query(mid[miss])
+        C3 = lab[jm]
+        A3, B3 = vlab[cross[miss, 0]], vlab[cross[miss, 1]]
+        sel = (C3 != A3) & (C3 != B3) & (dm <= np.minimum(float(reach), elen[miss]))
+        if sel.any():
+            Q = _closest_on_triangles(mid[miss][sel], Tw[jm[sel]])
+            _V1, _V0, F2, par2, _tr, n2 = _split(V, F, cross[miss][sel], Q)
+            # the new points stay ON their edges (V0) until the rows are put back below; they read the skipped face
+            V, F = _V0, F2
+            parent0 = parent0[par2]
+            vlab = np.concatenate([vlab, C3[sel], np.full(len(V) - len(vlab) - int(sel.sum()), -1)])
+            pin = np.concatenate([pin, np.zeros(len(V) - len(pin), bool)])
+            rec["skipped_faces"] = {"rule": SKIPPED_FACE_RULE, "edges_split": int(sel.sum()), "triangles_split": n2}
+            E = _edges(F)
+            cross = E[(vlab[E[:, 0]] >= 0) & (vlab[E[:, 1]] >= 0) & (vlab[E[:, 0]] != vlab[E[:, 1]])]
+            rec["crossing_edges"] = int(len(cross))
+            X, found, mid, elen = meet(cross)
     rec["edge_points"] = int(found.sum())
     cross, X = cross[found], X[found]
     if not len(cross):
         rec["seconds"] = round(time.monotonic() - t0, 1)
-        return V, F, parent, rec
-    # the point's place on its own edge (where it goes back to if a move must be undone)
-    uvec = V[cross[:, 1]] - V[cross[:, 0]]
-    s = np.clip(np.einsum("ij,ij->i", X - V[cross[:, 0]], uvec) / np.maximum(np.einsum("ij,ij->i", uvec, uvec),
-                                                                             1e-300), 0.05, 0.95)
-    on_edge = V[cross[:, 0]] + s[:, None] * uvec
+        return V, F, parent0, rec
     nV = len(V)
-    new_id = {(int(a), int(b)): nV + k for k, (a, b) in enumerate(cross.tolist())}
-    V1 = np.vstack([V, X])
-    V0 = np.vstack([V, on_edge])                                  # every point's place before any move
-    tris: list[list[int]] = []
-    par: list[int] = []
-    corners: list[np.ndarray] = []
-    triples = 0
-    ends = np.zeros(len(V), bool)
-    ends[cross.ravel()] = True
-    cand = np.flatnonzero(ends[F].sum(axis=1) >= 2)
-    for fi, (p, q, r) in zip(cand.tolist(), F[cand].tolist()):
-        m = [new_id.get((min(p, q), max(p, q))), new_id.get((min(q, r), max(q, r))),
-             new_id.get((min(r, p), max(r, p)))]
-        k = sum(x is not None for x in m)
-        if k == 0:
-            continue
-        par_n = len(tris)
-        c = (p, q, r)
-        if k == 1:
-            i = [x is not None for x in m].index(True)
-            a_, b_, o_ = c[i], c[(i + 1) % 3], c[(i + 2) % 3]
-            tris += [[a_, m[i], o_], [m[i], b_, o_]]
-        elif k == 2:
-            i = [x is None for x in m].index(True)               # the edge not split: c[i] -> c[i+1]
-            a_, b_, o_ = c[i], c[(i + 1) % 3], c[(i + 2) % 3]   # o_ is the corner between the two split edges
-            m_bo, m_oa = m[(i + 1) % 3], m[(i + 2) % 3]
-            tris += [[o_, m_oa, m_bo], [a_, b_, m_bo], [a_, m_bo, m_oa]]
-        else:
-            triples += 1
-            ctr = len(V1) + len(corners)
-            corners.append(np.mean(V1[[m[0], m[1], m[2]]], axis=0))
-            tris += [[p, m[0], ctr], [m[0], q, ctr], [q, m[1], ctr], [m[1], r, ctr], [r, m[2], ctr], [m[2], p, ctr]]
-        par += [fi] * (len(tris) - par_n)
-    if corners:
-        C = np.asarray(corners)
-        V1 = np.vstack([V1, C])
-        V0 = np.vstack([V0, C])
-    split = np.zeros(len(F), bool)
-    split[np.unique(par)] = True
-    F1 = np.vstack([F[~split], np.asarray(tris, np.int64).reshape(-1, 3)])
-    parent = np.concatenate([np.flatnonzero(~split), np.asarray(par, np.int64)])
-    rec.update(split_triangles=int(split.sum()), corner_points=triples)
+    V1, V0, F1, parent_s, triples, split_n = _split(V, F, cross, X)
+    parent = parent0[parent_s]
+    rec.update(split_triangles=split_n, corner_points=triples)
     # the points next to the new rows onto their own patch: the rounded edge laid back onto its two faces
     near = np.zeros(len(V1), bool)
     touch = np.isin(F1, np.arange(nV, len(V1))).any(axis=1)
@@ -268,7 +317,7 @@ def recover(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, *, 
         rec["laid_back"] = int(ok.sum())
     moved = np.linalg.norm(V1 - V0, axis=1) > 0
     # undo what folds: a triangle turned more than FLIP_DEG from its parent before any move
-    n0 = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])[parent]
+    n0 = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])[parent_s]
     put = 0
     for _ in range(20):
         n1 = np.cross(V1[F1[:, 1]] - V1[F1[:, 0]], V1[F1[:, 2]] - V1[F1[:, 0]])

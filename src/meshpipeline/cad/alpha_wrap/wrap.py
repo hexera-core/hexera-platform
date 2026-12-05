@@ -37,6 +37,25 @@ HOLLOW_SAMPLES = 20_000
 #: the largest wrap size the escalation may reach, against the diagonal; each step doubles alpha
 ALPHA_MAX_SHARE = 0.025
 ALPHA_STEP = 2.0
+#: WALL-tmp17: a wrap too slow for its time goes this much coarser (its faces halve, its time about 0.45 x), not a
+#: doubling - owner shape B (lab, 4 Dec): 0.96 mm stopped at 268 s, then 1.93 mm (84 s) left the strake root and the
+#: blades ragged by about a millimetre; 1.36 mm is the size between
+TIME_STEP = 2.0 ** 0.5
+#: ...a wrap's time against its size: faces ~ alpha^-2, time ~ faces^PRICE_FACE_EXP (WALL-tmp14's fit)
+TIME_EXP = 2.3
+
+
+def next_size_for_time(alpha: float, given_s: float, left_s: float, amax: float) -> float:
+    """WALL-tmp17: after a wrap at `alpha` did not finish in `given_s`, the first size on the TIME_STEP ladder whose
+    time - at least given_s, scaled as alpha^-TIME_EXP - fits SLOW_TRY_SHARE of `left_s`; never past `amax`. (Lab
+    vehicle on a busy machine: 1.69 mm stopped at 266 s; sqrt 2 steps one at a time were each given too little - 2.39
+    mm 106 s, 3.38 mm 42 s, 4.79 mm 30 s - and the wrap was refused. Here 3.38 mm, priced 54 s, is taken at once.)"""
+    a = float(alpha) * TIME_STEP
+    # (with the time spent, the next wrap is given WRAP_MIN_SECONDS: it is sized to finish in that)
+    room = SLOW_TRY_SHARE * max(float(left_s), WRAP_MIN_SECONDS)
+    while a * TIME_STEP <= amax * 1.0001 and float(given_s) * (float(alpha) / a) ** TIME_EXP > room:
+        a *= TIME_STEP
+    return min(a, amax)
 #: where the program lives in the mesh image (Dockerfile `alphawrap-build`)
 BINARY = "hexera-alphawrap"
 BIN_PATH = "/opt/alphawrap/bin/hexera-alphawrap"
@@ -74,6 +93,10 @@ def sizes(diag_mm: float) -> tuple[float, float]:
 WRAP_MIN_SECONDS = 30.0
 #: WALL-tmp3: the share of the time left a wrap gets while a coarser size is still allowed
 SLOW_TRY_SHARE = 0.6
+#: WALL-tmp17: ...but the first wrap, priced to SLOW_TRY_SHARE (cad/alpha_wrap/stage: the plan), is stopped only at this
+#: share - 1.25 x its plan. With the stop ON the plan, every part slower than its price was stopped: owner shape B
+#: (lab, 4 Dec) at 0.96 mm makes 895,734 faces in 293 s against 732,800 predicted and a 268 s stop
+FIRST_STOP_SHARE = 0.75
 
 
 def time_words(seconds: float) -> str:
@@ -202,16 +225,56 @@ def faces_for_seconds(seconds: float) -> float:
     return 1e6 * (max(0.0, float(seconds)) / WRAP_S_PER_MFACE) ** (1.0 / WRAP_S_EXP)
 
 
+#: WALL-tmp14, THE FIRST WRAP IS PRICED FROM COUNTS: a wrap's seconds = PRICE_MARGIN x (a start-up term + a term for the
+#: soup it reads + a term for the skin it makes, faces^PRICE_FACE_EXP), fitted on the sweep's logged wraps at the
+#: standard offset (146 runs, batches 001/002 and the owner parts: measured / priced p50 0.86, p90 1.33 - the margin).
+#: The probe's own seconds are never read: a probe of 8-9 thousand faces is mostly program start-up, and scaling its
+#: time as if per face made both owner parts wrap at twice their planned size on loaded sweep VMs (a wrap at alpha
+#: rounds inside corners and sets sharp edges back by about alpha). Sizes and counts only - the same file and deadline
+#: plan the same wrap on any machine; the wrap's clock stays the safety stop (a size too slow there goes one size
+#: coarser, said): files far slower per face than the price (a thin plate read from a few thousand large triangles,
+#: 3-4.5 x) are caught there
+RULE_PRICE = "WALL-tmp14"
+PRICE_START_S = 63.4
+PRICE_S_PER_MSOUP = 107.3
+PRICE_S_PER_MFACE = 196.6
+PRICE_FACE_EXP = 1.15
+PRICE_MARGIN = 1.33
+#: ...and a first wrap is always allowed at least this many faces (about its start-up time): a short share never makes
+#: the first size the coarsest allowed through the price's fixed terms alone
+PRICE_FACES_FLOOR = 50_000
+
+
+def wrap_price(faces: float, soup_triangles: float) -> float:
+    """WALL-tmp14: the priced seconds of a wrap making `faces` faces from a soup of `soup_triangles`."""
+    return PRICE_MARGIN * (PRICE_START_S + PRICE_S_PER_MSOUP * max(0.0, float(soup_triangles)) / 1e6
+                           + PRICE_S_PER_MFACE * (max(0.0, float(faces)) / 1e6) ** PRICE_FACE_EXP)
+
+
+def faces_for_price(seconds: float, soup_triangles: float) -> float:
+    """WALL-tmp14: the most skin faces a wrap of this soup may make in `seconds` (at least PRICE_FACES_FLOOR)."""
+    room = float(seconds) / PRICE_MARGIN - PRICE_START_S - PRICE_S_PER_MSOUP * max(0.0, float(soup_triangles)) / 1e6
+    f = 1e6 * (max(0.0, room) / PRICE_S_PER_MFACE) ** (1.0 / PRICE_FACE_EXP)
+    return max(float(PRICE_FACES_FLOOR), f)
+
+
 def first_size(soup_stl: Path, workdir: Path, diag_mm: float, area_mm2: float, *, seconds: float,
-               exe: str | None = None) -> tuple[float, dict]:
+               exe: str | None = None, soup_triangles: int | None = None) -> tuple[float, dict]:
     """WALL-tmp3: (the wrap size to start at, its record) - sizes()'s alpha, or coarser so the first wrap's priced time
-    fits `seconds`."""
+    fits `seconds`. WALL-tmp14: given `soup_triangles`, priced by wrap_price from counts only (the probe's seconds are
+    recorded, never used)."""
     alpha, _offset = sizes(diag_mm)
-    allowed = faces_for_seconds(seconds)
+    counts = soup_triangles is not None
+    allowed = faces_for_price(seconds, soup_triangles or 0) if counts else faces_for_seconds(seconds)
     rec: dict = {"rule": RULE_TIME, "seconds": round(float(seconds), 1), "faces_allowed": int(allowed),
                  "alpha_first_mm": round(alpha, 6)}
-    if alpha <= 0 or area_mm2 <= 0 or (wrap_seconds(FACES_K_MAX * area_mm2 / alpha ** 2)
-                                       <= PROBE_SKIP_SHARE * float(seconds)):
+    if counts:
+        rec.update(price_rule=RULE_PRICE, soup_triangles=int(soup_triangles or 0))
+        # the probe is skipped when even FACES_K_MAX faces per area would fit the allowed faces
+        skip = FACES_K_MAX * area_mm2 / alpha ** 2 <= allowed if alpha > 0 else True
+    else:
+        skip = alpha <= 0 or (wrap_seconds(FACES_K_MAX * area_mm2 / alpha ** 2) <= PROBE_SKIP_SHARE * float(seconds))
+    if alpha <= 0 or area_mm2 <= 0 or skip:
         return alpha, rec
     ap = PROBE_ALPHAS * alpha
     probe_stl = Path(workdir) / "wrap_probe.stl"
@@ -250,6 +313,13 @@ def first_size(soup_stl: Path, workdir: Path, diag_mm: float, area_mm2: float, *
     # the clock give the same size
     ps = float(r.get("seconds") or 0.0)
     by_time = 1.0
+    if counts:
+        # WALL-tmp14: the probe's seconds are recorded only
+        rec["probe"]["seconds_measured"] = round(ps, 1)
+        a = min(alpha * by_faces, ALPHA_MAX_SHARE * float(diag_mm))
+        rec.update(faces_predicted=int(predicted), alpha_mm=round(a, 6), coarser=round(a / alpha, 3),
+                   priced_s=round(wrap_price(predicted / (a / alpha) ** 2, soup_triangles or 0), 1))
+        return a, rec
     if ps > 0:
         need = PROBE_ALPHAS * (ps / max(float(seconds), 1.0)) ** (1.0 / (2.0 * WRAP_S_EXP))
         if need > 1.0:
@@ -294,23 +364,47 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
         # is started with less than WRAP_MIN_SECONDS left (lab sweep: a second wrap started after the clock ran out
         # and was refused "within -1 minutes")
         left = deadline - time.monotonic()
-        coarser_left = alpha * ALPHA_STEP <= amax * 1.0001
+        coarser_left = alpha * TIME_STEP <= amax * 1.0001
         if left < WRAP_MIN_SECONDS:
-            raise WrapRefused(f"the wrap could not be made (the wrap did not finish within {time_words(timeout)})",
-                              {"rule": RULE, "steps": steps, "by_clock": True})
-        given = max(WRAP_MIN_SECONDS, SLOW_TRY_SHARE * left) if coarser_left else left
+            if not steps:
+                raise WrapRefused(f"the wrap could not be made (the wrap did not finish within {time_words(timeout)})",
+                                  {"rule": RULE, "steps": steps, "by_clock": True})
+            # WALL-tmp13: the clock is only the safety stop - when it trips, the wrap goes on at the size it reached
+            # (one size coarser when the last one was too slow, set below), given WRAP_MIN_SECONDS, said as made
+            # coarser for the time. WALL-tmp17: a wrap that gives nothing in it is tried again twice as coarse, up to
+            # the largest size allowed (a few seconds there); refused only past it
+            coarser_left = False
+            left = WRAP_MIN_SECONDS
+            last_for_time = True
+        else:
+            last_for_time = False
+        # WALL-tmp17: the first try (priced to SLOW_TRY_SHARE, the stage's plan) is stopped only at FIRST_STOP_SHARE -
+        # the safety stop sits past the plan, not on it
+        share = SLOW_TRY_SHARE if steps else FIRST_STOP_SHARE
+        given = max(WRAP_MIN_SECONDS, share * left) if coarser_left else left
         r = run_alphawrap(soup_stl, out_stl, alpha, offset, timeout=given, exe=exe)
         step = {"alpha_mm": alpha, "offset_mm": offset, "seconds": r.get("seconds"), "faces": r.get("faces")}
+        if last_for_time:
+            step["last_size_for_time"] = True
         steps.append(step)
-        if not r["ok"] and r.get("by_clock") and coarser_left and deadline - time.monotonic() >= WRAP_MIN_SECONDS:
+        if not r["ok"] and r.get("by_clock") and alpha * TIME_STEP <= amax * 1.0001 and not last_for_time:
             # WALL-tmp3: too slow at this size - coarser (with its own offset: a wrap far coarser than its offset
-            # runs many times longer), never past the largest size allowed; said with the delivered wall
+            # runs many times longer), never past the largest size allowed; said with the delivered wall.
+            # WALL-tmp17: the first size on the TIME_STEP ladder whose time - this try's, which it did not finish in,
+            # scaled as alpha^-TIME_EXP - fits the share of what is left
+            step["too_slow"] = True
+            alpha = next_size_for_time(alpha, float(given), deadline - time.monotonic(), amax)
+            offset = max(offset, alpha * OFFSET_SHARE)
+            continue
+        if not r["ok"] and r.get("by_clock") and last_for_time and alpha * ALPHA_STEP <= amax * 1.0001:
             step["too_slow"] = True
             alpha *= ALPHA_STEP
             offset = max(offset, alpha * OFFSET_SHARE)
             continue
         if not r["ok"]:
-            raise WrapRefused(f"the wrap could not be made ({r.get('why')})",
+            why = (f"the wrap did not finish within {time_words(timeout)}" if last_for_time and r.get("by_clock")
+                   else r.get("why"))
+            raise WrapRefused(f"the wrap could not be made ({why})",
                               {"rule": RULE, "steps": steps, "by_clock": bool(r.get("by_clock"))})
         V, F = read_wall(out_stl)
         V, F, kept = keep_main_outward(V, F)
@@ -460,7 +554,9 @@ def smallest_gap(soup_stl: Path, workdir: Path, held: Wrapped, *, floor_alpha: f
     faces0 = max(int(len(held.F)), 1)
     lowest = max(a0 / ALPHA_STEP ** GAP_FLOOR_STEPS, float(floor_alpha))
     steps = list(held.record.get("steps") or [])
-    t_first = float((steps[-1] if steps else {}).get("seconds") or 0.0)
+    # WALL-tmp13: the first wrap's time PRICED from its faces (wrap_seconds), never as measured - the same file plans
+    # the same finer wrap on an idle machine and a loaded one; the finer wrap's own limit is only the safety stop
+    t_first = wrap_seconds(faces0)
     leak_mm3 = LEAK_LAYER_ALPHAS * a0 * area0
     gap: dict = {"rule": GAP_RULE, "first_alpha_mm": round(a0, 6), "volume_mm3": round(vol0, 3),
                  "leak_volume_mm3": round(leak_mm3, 3), "tries": []}
@@ -514,9 +610,9 @@ def smallest_gap(soup_stl: Path, workdir: Path, held: Wrapped, *, floor_alpha: f
             gap["faces_predicted"] = int(faces0 * (a0 / alpha) ** 2)
     best = held
     predicted_s = t_first * (a0 / alpha) ** 2
-    if alpha < a0 * GAP_MIN_GAIN and ((seconds is not None and predicted_s > float(seconds))
-                                      or float(timeout) < WRAP_MIN_SECONDS):
-        # WALL-tmp3: the finer wrap is not started past the stage's plan for it or on a spent share - said as "time"
+    if alpha < a0 * GAP_MIN_GAIN and seconds is not None and predicted_s > float(seconds):
+        # WALL-tmp3: the finer wrap is not started past the stage's plan for it - said as "time" (WALL-tmp13: by the
+        # plan only; what is left on the clock is not read here)
         stop = "time"
         gap.update(faces_predicted=int(faces0 * (a0 / alpha) ** 2), predicted_s=round(predicted_s, 1))
         alpha = a0

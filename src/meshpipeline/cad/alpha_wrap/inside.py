@@ -1238,7 +1238,8 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
         hmin = 0.5 * alpha
         try:
             W, WF, rrec = RM.remesh(Vp, F, workdir / "inside_remesh", hmax=hmax, hmin=hmin, thin_floor=2.0 * offset,
-                                    timeout=0.5 * max(60.0, deadline - time.monotonic()), patch=lab)
+                                    timeout=0.5 * max(60.0, deadline - time.monotonic()), patch=lab,
+                                    panel_hausd_share=RM.WRAP_PANEL_HAUSD_SHARE)
         except RM.WallTooBig as exc:
             refuse("too_big_wall", users=False, why=exc.words)
         except RuntimeError as exc:

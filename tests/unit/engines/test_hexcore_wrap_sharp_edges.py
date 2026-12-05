@@ -109,6 +109,39 @@ def test_a_fin_through_a_plate_gets_a_clean_junction_line():
     assert _closed(F2) and not len(wall_crossings(V2, F2))
 
 
+def test_a_step_narrower_than_the_skin_gets_its_rim_and_its_foot_back():
+    from meshpipeline.cad.alpha_wrap import features as FE
+    # WALL-tmp15: the file - a low face (z = 0, x < 0), a 1 mm step face at x = 0, a high face (z = 1, x > 0); the
+    # skin's edges are 3 mm long, so no skin point lies on the step: its edges run from the low face to the high one,
+    # two faces that are parallel and never meet
+    def quad(a, b, c, d):
+        return [[a, b, c], [a, c, d]]
+    T = np.array(quad((-10, -10, 0), (0, -10, 0), (0, 10, 0), (-10, 10, 0))
+                 + quad((0, -10, 0), (0, -10, 1), (0, 10, 1), (0, 10, 0))
+                 + quad((0, -10, 1), (10, -10, 1), (10, 10, 1), (0, 10, 1)), float)
+    xs = np.array([-7.5, -4.5, -1.5, 1.5, 4.5, 7.5])
+    ys = np.arange(-7.5, 7.6, 3.0)
+    V = np.array([(x, y, 0.0 if x < 0 else 1.0) for x in xs for y in ys])
+    n = len(ys)
+    F = []
+    for i in range(len(xs) - 1):
+        for j in range(n - 1):
+            a, b, c, d = i * n + j, (i + 1) * n + j, (i + 1) * n + j + 1, i * n + j + 1
+            F += [[a, b, c], [a, c, d]]
+    F = np.array(F)
+    V2, F2, parent, rec = FE.recover(V, F, T, np.ones(len(T), bool), reach=2.0)
+    assert rec["skipped_faces"]["rule"] == "WALL-tmp15" and rec["skipped_faces"]["edges_split"] >= len(ys)
+    assert len(parent) == len(F2) and parent.max() < len(F)
+    # rows of skin points on the step's rim (x = 0, z = 1) and on its foot - the inside corner (x = 0, z = 0)
+    inner = np.abs(V2[:, 1]) < 6.0
+    rim = inner & (np.abs(V2[:, 0]) < 0.05) & (np.abs(V2[:, 2] - 1.0) < 0.05)
+    foot = inner & (np.abs(V2[:, 0]) < 0.05) & (np.abs(V2[:, 2]) < 0.05)
+    assert rim.sum() >= 4 and foot.sum() >= 4
+    # ...and without the step face the parallel faces still give nothing (no third face to split on)
+    _V3, _F3, _p3, rec3 = FE.recover(V, F, T[np.r_[0:2, 4:6]], np.ones(4, bool), reach=2.0)
+    assert "skipped_faces" not in rec3 and not rec3.get("edge_points")
+
+
 def test_a_skin_with_no_sharp_edge_near_is_left_as_it_is():
     from meshpipeline.cad.alpha_wrap import features as FE
     V, F = _sphere(3)

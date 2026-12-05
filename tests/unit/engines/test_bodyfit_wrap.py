@@ -450,18 +450,21 @@ def test_a_capped_step_aside_says_the_numbers_and_how_to_get_it_anyway(tmp_path,
     V, F = _box()
     write_stl(tmp_path / BM.SURFACE_STL, V, F)
     import time
-    # WALL-tmp8: with the wall made inside the cap, round 0 still runs in the cap's minutes left - not thrown away
+    # WALL-tmp8: past the attempt's planned share (36 of a 60-minute job), round 0 still runs in the job's PLANNED
+    # minutes (WALL-tmp13: 60 less the wrap stage's priced 26) - not thrown away
     record: dict = {"routes": []}
     ran: list = []
-    best = WRP.run(tmp_path, spec, record,
-                   stage=lambda ws, name, **kw: (0, {"wrap": {"wall_triangles": 1_600_000, "alpha_mm": 5.0}}),
+    best = WRP.run(tmp_path, {**spec, "time_budget_s": 3600, "wrap": {"allowed": True, "attempt_max_s": 7200}},
+                   record,
+                   stage=lambda ws, name, **kw: (0, {"wrap": {"wall_triangles": 1_000_000, "alpha_mm": 5.0}}),
                    route=lambda ws, name, spec_, **k: ran.append(name) or {"route": name, "mesh_ok": True, "fatal": [],
                                                                            "failed_checks": 0, "cells": 9_000_000},
                    keep=lambda *a: None, restore=lambda *a: None, prepare=lambda: None, bashrc="",
                    deadline=time.monotonic() + 6 * 3600, share_by=time.monotonic() + 3600, threads=1, log_lines=[])
     assert best is not None and ran == ["P"]
     osh = record["wrap"]["clock"]["over_share"]
-    assert osh["go"] and osh["minutes_left"] <= 60.0 and record["wrap"]["clock"]["cap_min"] == 60.0
+    assert osh["go"] and osh["planned_min"] == pytest.approx(34.0) and not osh["by_clock"]
+    assert record["wrap"]["clock"]["cap_min"] is None
     # ...and with the cap's minutes gone (the wrap stage took them all), the step aside says the numbers and the way out
     monkeypatch.setattr(WRP, "layers_for_time", lambda *a: {"rule": "WALL-tmp8", "go": False, "layers_used": 0,
                                                             "layers_asked": 3, "minutes_left": 0.0})
@@ -477,6 +480,8 @@ def test_a_capped_step_aside_says_the_numbers_and_how_to_get_it_anyway(tmp_path,
     assert "1,600,000 triangles" in why and "keeps to 60 minutes" in why
     assert "even if it takes longer, or type a wall size" in why and "the other meshers take the file as drawn" in why
     assert record["wrap"]["clock"]["cap_min"] == 60.0
+    # WALL-tmp9 / tmp13: the coarser retry was tried, by the plan's 300 minutes after the 60 capped
+    assert record["wrap"]["retry_coarser"]["tried"]
 
 
 def test_a_lifted_attempt_says_its_expected_minutes():

@@ -326,6 +326,36 @@ def test_a_probe_slow_for_its_faces_makes_the_wrap_coarser_on_a_ladder_of_sizes(
     assert WR.first_size(tmp_path / "s.stl", tmp_path, 451.0, 1.5e5, seconds=486.0)[0] == pytest.approx(a)
 
 
+def test_the_first_wrap_is_priced_from_counts_never_the_probes_seconds(tmp_path, monkeypatch):
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    taken = [1.0]
+    # an owner-like vehicle: 1631 mm, 0.5 faces per alpha^2 of area, a 104k-triangle soup, 265 s planned
+    diag, k = 1631.0, 0.5028
+    a0 = WR.sizes(diag)[0]
+    area = 7994 * (8 * a0) ** 2 / k
+
+    def probe(soup, out, alpha, offset, *, timeout, exe=None):
+        return {"ok": True, "faces": int(k * area / alpha ** 2), "seconds": taken[0]}
+    monkeypatch.setattr(WR, "run_alphawrap", probe)
+    got = []
+    for t in (1.0, 4.6, 60.0):
+        # an idle machine, the loaded sweep VM's 4.6 s, a very slow one: the same size - the seconds are not read
+        taken[0] = t
+        a, rec = WR.first_size(tmp_path / "s.stl", tmp_path, diag, area, seconds=265.0, soup_triangles=103_898)
+        got.append(a)
+        assert rec["price_rule"] == "WALL-tmp14" and rec["probe"]["seconds_measured"] == t
+    assert got[0] == got[1] == got[2]
+    # the vehicle fits at its own size (the loaded VM's probe reading had doubled it)
+    assert got[0] == pytest.approx(a0) and rec["priced_s"] <= 265.0
+    # a short plan: coarser, by the square root of the faces' overshoot, its priced time then the plan
+    a, rec = WR.first_size(tmp_path / "s.stl", tmp_path, diag, area, seconds=150.0, soup_triangles=103_898)
+    assert a > a0 and rec["priced_s"] == pytest.approx(150.0, rel=0.01)
+    # the price grows with the soup read and the skin made
+    assert WR.wrap_price(1e6, 1e6) > WR.wrap_price(1e6, 1e5) > WR.wrap_price(1e5, 1e5)
+    assert WR.wrap_price(WR.faces_for_price(400.0, 2e5), 2e5) == pytest.approx(400.0, rel=1e-6)
+    assert WR.faces_for_price(10.0, 0) == WR.PRICE_FACES_FLOOR
+
+
 def test_a_probe_that_goes_inside_the_body_starts_the_wrap_at_its_size(tmp_path, monkeypatch):
     from meshpipeline.cad.alpha_wrap import mesh_ops as MO
     from meshpipeline.cad.alpha_wrap import wrap as WR
@@ -362,28 +392,56 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     monkeypatch.setattr(MO, "read_wall", lambda p: (V, F))
     monkeypatch.setattr(WR, "hollow_share", lambda V_, F_, off: {"hollow": False, "share_under_limit": 0.0})
     w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
-    # the first size got 60% of the time, so a coarser one had the rest; its offset is a tenth of its size
-    assert calls[0][2] == pytest.approx(360.0) and calls[1][0] == pytest.approx(2.0)
-    assert calls[1][1] == pytest.approx(0.2) and calls[1][2] == pytest.approx(240.0 * 0.6)
+    # the first size got 75% of the time (WALL-tmp17: its stop past its plan), so a coarser one had the rest; its
+    # offset is a tenth of its size. The next size: the first on the sqrt 2 ladder whose time (450 s scaled as
+    # alpha^-2.3) fits 60% of the 150 s left - 2 sqrt 2 (41 s)
+    assert WR.TIME_STEP == pytest.approx(2.0 ** 0.5) and WR.FIRST_STOP_SHARE == pytest.approx(0.75)
+    nxt = WR.next_size_for_time(1.0, 450.0, 150.0, 25.0)
+    assert nxt == pytest.approx(2.0 * 2.0 ** 0.5)
+    assert calls[0][2] == pytest.approx(450.0) and calls[1][0] == pytest.approx(nxt)
+    assert calls[1][1] == pytest.approx(0.1 * nxt) and calls[1][2] == pytest.approx(150.0 * 0.6)
+    # ...and with more time left, one sqrt 2 step is enough
+    assert WR.next_size_for_time(1.0, 360.0, 600.0, 25.0) == pytest.approx(2.0 ** 0.5)
+    assert WR.next_size_for_time(1.0, 360.0, 0.0, 25.0) == pytest.approx(4.0)        # sized to the 30 s minimum
+    assert WR.next_size_for_time(1.0, 360.0, 0.0, 3.0) == pytest.approx(2.0 * 2.0 ** 0.5)   # never past the largest
     assert w.record["coarser_for_time"] and w.record["steps"][0]["too_slow"]
     from meshpipeline.cad.alpha_wrap.words import delivered_words
     assert "made coarser" in delivered_words({"wrap": w.record, "sealed_gap_mm": 4.0, "reason": "not_closed"})
 
-    # with the clock spent after a slow wrap, no other wrap is started
+    # WALL-tmp13: with the clock spent after a slow wrap, a coarser wrap is still made (its minimum time, the clock
+    # only the safety stop, sized to finish in it); WALL-tmp17: one that gives nothing is tried twice as coarse up to
+    # the largest size allowed (25 mm here), refused only past it
     clock[0] = 0.0
     calls.clear()
 
     def spend(soup, out, alpha, offset, *, timeout, exe=None):
-        calls.append(alpha)
+        calls.append((alpha, timeout))
         clock[0] += 1e6
         return {"ok": False, "why": f"the wrap did not finish within {WR.time_words(timeout)}", "by_clock": True}
     monkeypatch.setattr(WR, "run_alphawrap", spend)
     with pytest.raises(WR.WrapRefused) as exc:
         WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
-    assert len(calls) == 1 and exc.value.record["by_clock"] and "6 minutes" in exc.value.words
+    a1 = WR.next_size_for_time(1.0, 450.0, -1e6, 25.0)          # sized to the 30 s minimum: 4 sqrt 2
+    assert a1 == pytest.approx(4.0 * 2.0 ** 0.5)
+    assert [round(c[0], 6) for c in calls] == [1.0, round(a1, 6), round(2 * a1, 6), round(4 * a1, 6)]
+    assert all(c[1] == WR.WRAP_MIN_SECONDS for c in calls[1:])
+    assert exc.value.record["by_clock"] and "10 minutes" in exc.value.words
+    # ...and when that coarser wrap gives a skin, it is the wall, said as made coarser for the time
+    calls.clear()
+    clock[0] = 0.0
+
+    def spend_then_ok(soup, out, alpha, offset, *, timeout, exe=None):
+        calls.append((alpha, timeout))
+        if len(calls) == 1:
+            clock[0] += 1e6
+            return {"ok": False, "why": "slow", "by_clock": True}
+        return {"ok": True, "faces": 100, "seconds": 10.0}
+    monkeypatch.setattr(WR, "run_alphawrap", spend_then_ok)
+    w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
+    assert w.alpha == pytest.approx(a1) and w.record["coarser_for_time"]
 
 
-def test_the_finer_gap_wrap_is_not_started_past_its_plan_or_on_a_spent_share(tmp_path, monkeypatch):
+def test_the_finer_gap_wrap_is_planned_from_counts_not_the_clock(tmp_path, monkeypatch):
     from meshpipeline.cad.alpha_wrap import wrap as WR
 
     def never(*a, **k):
@@ -393,19 +451,19 @@ def test_the_finer_gap_wrap_is_not_started_past_its_plan_or_on_a_spent_share(tmp
     monkeypatch.setattr(WR, "flood_closed", lambda V_, F_, alphas, **k: {
         "sizes": [{"alpha_mm": a, "judged": True, "enclosed_mm3": 1e6} for a in alphas]})
     V, F = _box(n=40, size=100.0)
-    # the held 2 mm wrap took 10 s: the finer one (sqrt 2 finer, bounded by its faces, LAD-cfd-tmp20) is predicted
-    # at 20 s
-    held = WR.Wrapped(V, F, 2.0, 0.2, {"steps": [{"alpha_mm": 2.0, "seconds": 10.0}]})
-    out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, held, seconds=15.0, soup=(V, F))
-    assert out is held and out.record["gap"]["stopped"] == "time"
-    assert out.record["gap"]["predicted_s"] == pytest.approx(20.0, rel=1e-3)
-    assert "too large to mesh in a sensible time" in WR.gap_words(out.record["gap"])
-    # within its plan but with the wrap's share spent: not started either
-    out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, held, seconds=100.0, timeout=10.0, soup=(V, F))
-    assert out.record["gap"]["stopped"] == "time"
-    # within both: made (here the program fails - the held wrap stands, said)
+    priced = 2.0 * WR.wrap_seconds(len(F))
+    # WALL-tmp13: the held wrap's MEASURED seconds are not read - a slow machine (1000 s) and a fast one (1 s) plan the
+    # same finer wrap, priced from the skin's faces (sqrt 2 finer: twice the price)
+    for measured in (1.0, 1000.0):
+        held = WR.Wrapped(V, F, 2.0, 0.2, {"steps": [{"alpha_mm": 2.0, "seconds": measured}]})
+        out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, held, seconds=0.9 * priced, soup=(V, F))
+        assert out is held and out.record["gap"]["stopped"] == "time"
+        assert out.record["gap"]["predicted_s"] == pytest.approx(priced, abs=0.06)
+        assert "too large to mesh in a sensible time" in WR.gap_words(out.record["gap"])
+    # within its plan with the wrap's share spent on the clock: still made (the clock is only its safety stop; here the
+    # program fails - the held wrap stands, said)
     monkeypatch.setattr(WR, "run_alphawrap", lambda *a, **k: {"ok": False, "why": "x"})
-    out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, held, seconds=100.0, timeout=600.0, soup=(V, F))
+    out = WR.smallest_gap(tmp_path / "s.stl", tmp_path, held, seconds=100.0, timeout=10.0, soup=(V, F))
     assert out.record["gap"]["stopped"] == "failed"
 
 
@@ -475,6 +533,104 @@ def test_a_wall_crossing_itself_at_two_places_is_mended_there_only_and_said():
     # a wall that does not cross is left as it is
     Wn, rn = MD.hold_crossings(Vs, Fs, Vs, Fs)
     assert rn["crossing_after"] == 0 and np.array_equal(Wn, Vs) and MD.words(rn) == ""
+
+
+# ------------------------------------------------- WALL-tmp16: what the mend leaves is re-made where it is ----
+def _fake_local_mmgs(monkeypatch, seen: list):
+    """A stand-in for the re-mesher: the wall back as it was handed (its free points already laid on the plain skin),
+    the held triangles noted."""
+    import subprocess as sp
+    from pathlib import Path
+
+    from meshpipeline.cad.alpha_wrap import local as LR
+    from meshpipeline.cad.alpha_wrap.remesh import _read_medit_refs, _write_medit
+
+    def run(cmd, cwd=None, **k):
+        src = Path(cwd) / cmd[cmd.index("-in") + 1]
+        V, F, ref = _read_medit_refs(src)
+        tok = src.read_text().split()
+        i = tok.index("RequiredTriangles")
+        seen.append(np.array(tok[i + 2:i + 2 + int(tok[i + 1])], np.int64) - 1)
+        assert "-nr" in cmd
+        _write_medit(Path(cwd) / cmd[cmd.index("-out") + 1], V, F, ref)
+        return sp.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(LR.subprocess, "run", run)
+    return LR
+
+
+def test_a_crossing_the_mend_leaves_is_re_made_there_only_and_the_edges_said_kept_elsewhere(tmp_path, monkeypatch):
+    seen: list = []
+    LR = _fake_local_mmgs(monkeypatch, seen)
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
+    Vs, Fs, W = _plate_folded(((7.5, 7.5), [7.81, 7.33, -0.2]), ((2.5, 2.5), [2.71, 2.36, -0.2]))
+    assert len(wall_crossings(W, Fs)) > 0
+    W2, F2, _R, rec = LR.remake_round_crossings(W, Fs, (Vs, Fs), tmp_path, hmin=0.1, hmax=2.0, hausd=0.05,
+                                                timeout=60.0, exe="fake")
+    assert rec["rule"] == "WALL-tmp16" and rec["crossing_after"] == 0 and len(wall_crossings(W2, F2)) == 0
+    assert rec["places"] == 2 and rec["rounds"][0]["rings"] == LR.LOCAL_RINGS[0]
+    # only the triangles round the two folds were handed over to be re-made; the rest were held as they were
+    held = np.zeros(len(Fs), bool)
+    held[seen[0]] = True
+    assert 0 < (~held).sum() < len(Fs) // 2
+    far = np.linalg.norm(Vs[:, :2] - [1.25, 8.75], axis=1) < 1.0
+    assert np.array_equal(W2[far], W[far])
+    assert LR.words(rec, edges=True).startswith("Your part's sharp edges are kept on the wall except at 2 small spots")
+    assert LR.words(rec, edges=False).startswith("At 2 small spots")
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    assert "sharp edges are kept on the wall except at 2 small spots" in delivered_words(
+        {"reason": "stl", "local": {**rec, "words": LR.words(rec, edges=True)}})
+    # a wall that does not cross is left as it is, nothing said
+    Wn, Fn, _Rn, rn = LR.remake_round_crossings(Vs, Fs, (Vs, Fs), tmp_path, hmin=0.1, hmax=2.0, hausd=0.05,
+                                                timeout=60.0, exe="fake")
+    assert rn["crossing_after"] == 0 and np.array_equal(Wn, Vs) and LR.words(rn, edges=True) == ""
+
+
+def test_the_wall_stage_re_makes_what_the_mend_leaves_and_delivers_it_said(tmp_path, monkeypatch):
+    from meshpipeline.cad.alpha_wrap import mend as MD
+    from meshpipeline.cad.alpha_wrap import stage as ST
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    seen: list = []
+    _fake_local_mmgs(monkeypatch, seen)
+    Vs, Fs, W = _plate_folded(((7.5, 7.5), [7.81, 7.33, -0.2]))
+    monkeypatch.setattr(RM, "remesh", lambda *a, **k: (W.copy(), Fs.copy(), {}))
+    # the mend cannot clear it (a fold its moves cannot undo)
+    monkeypatch.setattr(MD, "hold_crossings", lambda W_, WF_, *a, **k: (W_, {"rule": "WALL-tmp5", "crossing_after": 3}))
+    rec: dict = {"features": {"edge_points": 12}}
+
+    def refuse(why, extra=None, *, by_clock=False):
+        raise AssertionError(why)
+    ST._clean_wall(rec, tmp_path, Vs, Fs, None, Vs[Fs], np.ones(len(Fs), bool), fl=None, offset=0.01, thin_floor=0.1,
+                   ridge_deg=None, step=lambda name, t: t, refuse=refuse, t=0.0, hmax=2.0, hmin=0.1, budget=None,
+                   lift_target=False, early=None, timeout_s=600.0, last=False, plain=(Vs, Fs))
+    assert rec["local"]["passes"] and rec["local"]["rule"] == "WALL-tmp16" and "slivers" in rec["local"]
+    assert rec["gate"]["checks"]["passes"] and "raw_skin" not in (rec.get("remesh") or {})
+    assert "sharp edges are kept on the wall except at 1 small spot " in delivered_words({**rec, "reason": "stl"})
+
+
+def test_sharp_edge_points_are_measured_apart_outside_the_wall_and_in_its_inside_corners():
+    from meshpipeline.cad.alpha_wrap.measure import sharp_edge_sides
+    from meshpipeline.cad.surface_wrap import SurfaceDistance
+    V, F = _box(n=4, size=10.0)
+    # two points off the top face: 1 mm above it (an outer edge the wall rounded off), 0.5 mm under it (a corner the
+    # wall bridged)
+    E = np.array([[5.0, 5.0, 11.0], [5.0, 5.0, 9.5]])
+    d, t = SurfaceDistance(V[F], 1.0).query(E)
+    rec = sharp_edge_sides(E, d, t, V, F)
+    assert rec["outer_points"] == 1 and rec["inside_corner_points"] == 1
+    assert rec["outer_p90_mm"] == pytest.approx(1.0) and rec["inside_corner_p90_mm"] == pytest.approx(0.5)
+    assert rec["wall_edge_p50_mm"] > 0
+
+
+def test_a_local_round_with_no_gain_is_tried_wider_from_the_same_wall(tmp_path, monkeypatch):
+    seen: list = []
+    LR = _fake_local_mmgs(monkeypatch, seen)
+    Vs, Fs, W = _plate_folded(((7.5, 7.5), [7.81, 7.33, -0.2]))
+    # the plain skin is the folded wall itself: no round can gain, every width is tried once, then it stops - said
+    # nowhere (the caller's last rungs stay)
+    _W2, _F2, _R, rec = LR.remake_round_crossings(W, Fs, (W, Fs), tmp_path, hmin=0.1, hmax=2.0, hausd=0.05,
+                                                  timeout=60.0, exe="fake")
+    assert [r["rings"] for r in rec["rounds"]] == list(LR.LOCAL_RINGS)
+    assert rec["crossing_after"] == rec["crossing_before"] > 0 and LR.words(rec, edges=True) == ""
 
 
 # ------------------------------------------------- WALL-tmp6: a failed re-meshing pass never loses the wall ----
@@ -568,6 +724,31 @@ def test_a_remeshed_wall_that_cannot_be_gated_clean_falls_to_the_wrapped_skin(tm
                    lift_target=False, early=None, timeout_s=600.0)
     assert rec["remesh"]["raw_skin"].startswith("the re-meshed wall could not be made clean (")
     assert rec["gate"]["checks"]["passes"] and rec["wall_triangles"] == len(F)
+
+
+def test_a_remesh_failing_at_the_looser_panel_bound_is_made_again_at_the_plain_one(tmp_path, monkeypatch):
+    """WALL-tmp18: the re-mesher stopping at the wrapped skin's looser panel bound is tried once at the plain bound
+    (edges kept: not handed back to the caller); only that failing too goes on to the old rungs."""
+    from meshpipeline.cad.alpha_wrap import stage as ST
+    V, F = _box(n=6)
+    shares: list = []
+
+    def remesh(*a, panel_hausd_share=None, **k):
+        shares.append(panel_hausd_share)
+        if panel_hausd_share:
+            raise RuntimeError("the surface remesh failed (mmgs exit 1)")
+        return V.copy(), F.copy(), {}
+    monkeypatch.setattr(RM, "remesh", remesh)
+    rec: dict = {}
+
+    def refuse(why, extra=None, *, by_clock=False):
+        raise AssertionError(why)
+    ST._clean_wall(rec, tmp_path, V, F, None, V[F], np.ones(len(F), bool), fl=None, offset=0.01, thin_floor=0.1,
+                   ridge_deg=None, step=lambda name, t: t, refuse=refuse, t=0.0, hmax=2.0, hmin=0.1, budget=None,
+                   lift_target=False, early=None, timeout_s=600.0, last=False)
+    assert shares == [RM.WRAP_PANEL_HAUSD_SHARE, None]
+    assert rec["panel_tight_retry"]["rule"] == "WALL-tmp18" and "remesh_failed" not in rec
+    assert rec["gate"]["checks"]["passes"] and "raw_skin" not in rec["remesh"]
 
 
 # ------------------------------------------------- WALL-tmp8: past the attempt's share, round 0 still runs ----
@@ -700,3 +881,29 @@ def test_a_piece_inside_another_is_left_out_and_said():
     F2 = np.vstack([Fo, Fi[:, ::-1] + len(Vo)])
     _W, _WF, _k, rec2 = G.drop_enclosed(V, F2)
     assert rec2["pieces_left_out"] == 1 and rec2["facing_inward"] == 1
+
+
+# ------------------------------------------- WALL-tmp18: a wrapped wall is made at the size aimed at, and says so ----
+def test_a_wrapped_wall_s_panels_get_a_looser_bound_and_the_record_says_aimed_against_made(monkeypatch, tmp_path):
+    """The faceted wrap skin's panel group gets WRAP_PANEL_HAUSD_SHARE of the wall cell as mmgs's bound (the thin
+    groups keep theirs); without the share the plain bound stays. Either way the record says the size aimed at
+    against the size made, by what set it, beside the plan's wall cell."""
+    V, F = _box(n=8, size=40.0)
+    seen: list = []
+
+    def fake_mmgs(exe, workdir, V_, F_, ref, sv, bounds, **kw):
+        seen.append(list(bounds))
+        return np.asarray(V_, float), np.asarray(F_, np.int64)
+    monkeypatch.setattr(RM, "_mmgs", fake_mmgs)
+    _W, _G, rec = RM.remesh(V, F, tmp_path / "a", hmax=10.0, hmin=0.5, thin_floor=0.1, timeout=60, exe="mmgs",
+                            panel_hausd_share=RM.WRAP_PANEL_HAUSD_SHARE)
+    assert seen[-1][0] == pytest.approx(0.2 * 10.0) and seen[-1][1] == pytest.approx(10.0 / 20.0 / 2.0)
+    assert rec["panel_hausdorff"]["rule"] == "WALL-tmp18" and rec["panel_hausdorff"]["was_mm"] == pytest.approx(0.5)
+    sa = rec["size_aim"]
+    assert sa["rule"] == "WALL-tmp18" and sa["plan_wall_cell_mm"] == pytest.approx(10.0) and sa["scale"] == 1.0
+    # the box's own 5 mm triangles (mean edge 5.69 mm), its faces aimed at the wall cell, its edges finer
+    assert sa["made_edge_p50_mm"] == pytest.approx((5.0 + 5.0 + 5.0 * 2 ** 0.5) / 3.0, rel=1e-3)
+    assert set(sa["by_reason"]) >= {"panel", "sharp_edge"}
+    assert sa["by_reason"]["sharp_edge"]["aimed_p50_mm"] < sa["by_reason"]["panel"]["aimed_p50_mm"] <= 10.0
+    _W, _G, rec2 = RM.remesh(V, F, tmp_path / "b", hmax=10.0, hmin=0.5, thin_floor=0.1, timeout=60, exe="mmgs")
+    assert seen[-1][0] == pytest.approx(10.0 / 20.0) and "panel_hausdorff" not in rec2 and "size_aim" in rec2

@@ -786,8 +786,11 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
     timed_out = False
     # LAD-cfd-21: the routes' share of the job's time, binding while no sound mesh is built
     budget = float(spec.get("time_budget_s") or 0.0) or float(timeout)
-    share_by = t0 + ROUTES_SHARE * budget
-    record["clock"] = {"budget_s": round(budget, 1), "share": ROUTES_SHARE, "rule": P.RULE_CLOCK}
+    # WALL-tmp13: the routes' share is counted from THEIR start, not the run's: the wall stage's measured minutes (a
+    # loaded machine's) never shorten the routes' plan; the run's deadline stays the safety stop
+    share_by = time.monotonic() + ROUTES_SHARE * budget
+    record["clock"] = {"budget_s": round(budget, 1), "share": ROUTES_SHARE, "rule": P.RULE_CLOCK,
+                       "from": "routes_start", "counts_rule": "WALL-tmp13"}
     go_wrap, why_not = WRP.wanted(spec, rc_s)
     wrapped = False
     if rc_s in (NOT_CLOSED_RC, FOLDED_RC) and not go_wrap:

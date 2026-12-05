@@ -119,7 +119,10 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     # WALL-tmp3: the first wrap size, coarser than the diagonal's when the wrap would not finish in its time
     Ts = Vc[Fc]
     area = 0.5 * float(np.linalg.norm(np.cross(Ts[:, 1] - Ts[:, 0], Ts[:, 2] - Ts[:, 0]), axis=1).sum())
-    a_first, rec["first_size"] = WR.first_size(soup, workdir, diag, area, seconds=WRAP_PLAN_SHARE * float(timeout_s))
+    # WALL-tmp14: priced from counts to fit what the wrap's clock gives a first size that may still go coarser
+    # (SLOW_TRY_SHARE of the wrap's share), so the safety stop trips only on a file slower than the price's margin
+    plan_s = min(WRAP_PLAN_SHARE, WR.SLOW_TRY_SHARE * WRAP_SHARE) * float(timeout_s)
+    a_first, rec["first_size"] = WR.first_size(soup, workdir, diag, area, seconds=plan_s, soup_triangles=int(len(Fc)))
     if rec["first_size"].get("probe"):
         t = step("wrap size", t)
     coarser = float(rec["first_size"].get("coarser") or 1.0) > 1.0
@@ -222,7 +225,7 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
                 t = _clean_wall(rec, workdir, Vf, Ff, None if lab is None else lab[parent], Tc, wet, fl=fl,
                                 offset=offset, thin_floor=thin_floor, ridge_deg=ridge_deg, step=step, refuse=refuse, t=t,
                                 hmax=hmax, hmin=hmin, budget=budget, lift_target=lift_target, early=early,
-                                timeout_s=timeout_s, fit=fit, last=False, skin=skin)
+                                timeout_s=timeout_s, fit=fit, last=False, skin=skin, plain=(plain[0], plain[1]))
                 return
             except WrapRefused as exc:
                 failed = rec.pop("remesh_failed", None)
@@ -269,6 +272,9 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
 #: triangles, then 18, then 21 elsewhere), each round a re-mesh and a gate (about 300 s) for nothing
 FEATURE_RETRIES = 0
 FEATURE_HOLD_REACHES = 2.0
+#: WALL-tmp16: one local re-mesh round's safety stop, as a share of the stage's time (planned it costs one read and
+#: write of the wall - well under a full re-mesh)
+LOCAL_SHARE = 0.05
 
 
 def _near(V: np.ndarray, spots: np.ndarray, r: float) -> np.ndarray:
@@ -284,7 +290,8 @@ def _near(V: np.ndarray, spots: np.ndarray, r: float) -> np.ndarray:
 def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: float, thin_floor: float, ridge_deg,
                 step, refuse, t: float, hmax: float, hmin: float, budget, lift_target: bool, early,
                 timeout_s: float, fit: int | None = None, last: bool = True, raw: bool = False,
-                skin: tuple[np.ndarray, np.ndarray] | None = None) -> float:
+                skin: tuple[np.ndarray, np.ndarray] | None = None,
+                plain: tuple[np.ndarray, np.ndarray] | None = None, tight: bool = False) -> float:
     """The projected skin re-meshed (WRAP-4), gated clean (WRAP-5), written and measured; the clock after it. `last`
     (WALL-tmp6): when the re-meshing fails, or its wall cannot be gated clean, the skin itself is the wall (`raw`: made
     so at once); else (a wall with recovered edges, made again without them by the caller) the failure is refused with
@@ -306,12 +313,21 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
         W, WF, rrec = RM.remesh(Vp, WsF, workdir / "remesh", hmax=hmax_mm, hmin=hmin_mm, thin_floor=thin_floor,
                                 timeout=REMESH_SHARE * float(timeout_s), budget=budget_n,
                                 target=None if lift_target else RM.WALL_TARGET, early=early, patch=lab, sizes=sizes,
-                                ridge_deg=ridge_deg, fit=None if lift_target else fit)
+                                ridge_deg=ridge_deg, fit=None if lift_target else fit,
+                                panel_hausd_share=None if tight else RM.WRAP_PANEL_HAUSD_SHARE)
     except RM.StepAside as exc:
         refuse(exc.words, {"remesh": exc.record, "stepped_aside_after_first_pass": True})
     except RuntimeError as exc:
         # mmgs failed, ran out of its time, or would make a wall past what it takes (RM.WallTooBig, RM.ClockStop)
         why = exc.words if isinstance(exc, RM.WallTooBig) else str(exc)
+        if not raw and not tight and not isinstance(exc, (RM.WallTooBig, RM.ClockStop)):
+            # WALL-tmp18: the re-mesher failing at the looser panel bound is tried once at the plain bound (lab 002
+            # and 044, 4 Dec: it stopped on their edged walls)
+            rec["panel_tight_retry"] = {"rule": RM.RULE_PANEL, "remesh_failed": why}
+            return _clean_wall(rec, workdir, Vp, WsF, lab, Tc, wet, fl=fl, offset=offset, thin_floor=thin_floor,
+                               ridge_deg=ridge_deg, step=step, refuse=refuse, t=t, hmax=hmax, hmin=hmin, budget=budget,
+                               lift_target=lift_target, early=early, timeout_s=timeout_s, fit=fit, last=last,
+                               skin=skin, plain=plain, tight=True)
         if not last:
             # WALL-tmp6: with the recovered edges - the caller makes the wall again without them
             rec["remesh_failed"] = why
@@ -378,11 +394,54 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
             grec["checks"] = ckm
             rec["mend"]["words"] = MD.words(mrec)
         t = step("mend", t)
+    if (not ck["passes"] and int(ck.get("crossing_triangles") or 0) and not ck["open_edges"] and not ck["shared_edges"]
+            and not ck.get("inward_pieces") and not ck.get("nested_pieces")):
+        # WALL-tmp16: still crossing - the triangles round each crossing re-made from the plain laid skin, every other
+        # triangle held (the traced edges kept everywhere else), said
+        from meshpipeline.cad.alpha_wrap import local as LR
+        keep_now = np.unique(WF[WL == FC.CAP]) if fl is not None and WL is not None else None
+        hz = float((rrec.get("hausdorff_mm") or [hmax_mm / 20.0])[0])
+        refs = None if WL is None else np.asarray(WL, np.int64) - int(np.min(WL)) + 1
+        W3, WF3, R3, lrec = LR.remake_round_crossings(
+            W, WF, plain if plain is not None else (Vp, WsF), workdir / "local", hmin=hmin_mm, hmax=hmax_mm,
+            hausd=hz, timeout=LOCAL_SHARE * float(timeout_s), ref=refs, keep=keep_now)
+        WL3 = None if WL is None or R3 is None else R3 - 1 + int(np.min(WL))
+        if int(lrec.get("crossing_after") or 0) == 0 and lrec.get("rounds"):
+            # the re-made triangles through the gate's sliver pass (the re-mesher may leave a sliver where a re-made
+            # patch meets the held triangles), the cap kept exactly as the gate keeps it
+            keep3 = np.unique(WF3[WL3 == FC.CAP]) if fl is not None and WL3 is not None else None
+            Wg, WFg, lg = G.gate(W3, WF3, tol=tol, target=None, seconds=G.GATE_SECONDS, several=True, keep=keep3)
+            if fl is not None and WL3 is not None:
+                WL3 = FC.relabel(W3, WF3, WL3, Wg, WFg, fl, tol=0.0)
+                Wg, _settled = FC.settle(Wg, WFg, WL3, fl)
+            W3, WF3 = Wg, WFg
+            lrec["slivers"] = {"before": lg["before"]["slivers"], "after": int(lg["checks"].get("slivers") or 0)}
+        W3 = float32_round(W3)
+        ckl = G.checks(W3, WF3, several=True)
+        lrec["passes"] = bool(ckl["passes"]) and int(lrec.get("crossing_after") or 0) == 0
+        rec["local"] = lrec
+        if lrec["passes"]:
+            W, WF, ck, WL = W3, WF3, ckl, WL3
+            grec["checks"] = ckl
+            feats = rec.get("features") or {}
+            rec["local"]["words"] = LR.words(lrec, edges=bool(int(feats.get("edge_points") or 0))
+                                             and "dropped" not in feats)
+        t = step("local re-mesh", t)
     if not ck["passes"]:
         feats = rec.get("features") or {}
         if int(ck.get("crossing_triangles") or 0) and int(feats.get("edge_points") or 0) and "dropped" not in feats:
             # where (LAD-cfd-tmp18: the edges are left off there and the wall made again)
             rec["crossed_with_features"] = G.crossing_spots(W, WF)
+        if last and not raw and not tight and int(ck.get("crossing_triangles") or 0):
+            # WALL-tmp18: a wall made at the looser panel bound that still crosses itself is made once more at the
+            # plain bound (finer panels, as before) before the raw skin (lab 002, 4 Dec: 13 crossing triangles left)
+            rec["panel_tight_retry"] = {"rule": RM.RULE_PANEL, "crossing_triangles": int(ck["crossing_triangles"])}
+            for k in ("crossed_with_features", "mend", "local"):
+                rec.pop(k, None)
+            return _clean_wall(rec, workdir, Vp, WsF, lab, Tc, wet, fl=fl, offset=offset, thin_floor=thin_floor,
+                               ridge_deg=ridge_deg, step=step, refuse=refuse, t=t, hmax=hmax, hmin=hmin, budget=budget,
+                               lift_target=lift_target, early=early, timeout_s=timeout_s, fit=fit, last=True,
+                               skin=skin, plain=plain, tight=True)
         if last and not raw:
             # WALL-tmp6: the re-meshed wall cannot be gated clean - the projected skin itself, through the same gate
             rec["raw_after_gate"] = "the re-meshed wall could not be made clean (" + ", ".join(
@@ -390,7 +449,7 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
                             f"{ck['crossing_triangles']} crossing triangles" if ck["crossing_triangles"] else "",
                             f"{ck['nested_pieces']} pieces inside another" if ck.get("nested_pieces") else "",
                             f"{ck['inward_pieces']} pieces facing inward" if ck.get("inward_pieces") else "") if s) + ")"
-            for k in ("crossed_with_features", "mend"):
+            for k in ("crossed_with_features", "mend", "local"):
                 rec.pop(k, None)
             return _clean_wall(rec, workdir, Vp, WsF, lab, Tc, wet, fl=fl, offset=offset, thin_floor=thin_floor,
                                ridge_deg=ridge_deg, step=step, refuse=refuse, t=t, hmax=hmax, hmin=hmin, budget=budget,
