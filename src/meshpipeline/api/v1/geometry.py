@@ -458,6 +458,9 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
             # and the unit they are read in - on whose word - for the unit box beside the sizes
             if (payload.get("facts") or {}).get("scale_to_m"):
                 payload["proposal"]["scale_to_m"] = float(payload["facts"]["scale_to_m"])
+            # the file as it was uploaded, for the panel's header (the part's name is the model's reading of it)
+            if (payload.get("facts") or {}).get("upload_name"):
+                payload["proposal"]["file"] = str(payload["facts"]["upload_name"])
             payload["proposal"]["unit"], payload["proposal"]["unit_basis"] = unit_in_effect(interpretation)
             if fixing is not None:
                 # THE CONVERTER FIXED IT (an ECXML model's millimetre geometry): the box shows the

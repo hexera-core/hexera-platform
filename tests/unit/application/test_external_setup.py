@@ -202,3 +202,14 @@ def test_a_ground_the_user_unticked_is_not_said_to_be_theirs():
                      grounded=False, unit="mm")
     assert setup_said(body, p) == ""
     assert "free in the flow" in confirmation_message(body)
+
+
+def test_a_part_drawn_in_metres_is_said_at_its_real_length():
+    # the 0.182 x 0.182 x 0.0254 m plate of 5 Dec: size_mm is already real millimetres under the file unit, and
+    # the words said "the 182 m length" and "the 182 m width" by scaling it a second time
+    from meshpipeline.application.external_setup import direction_line, direction_question
+
+    p = {"size_mm": [182.1, 182.0, 25.4], "scale_to_m": 1.0, "unit": "m", "flow_axis": "+x", "up_axis": "+z"}
+    assert direction_line(p) == "Air flows along the 18.2 cm length (+x)"
+    q = direction_question(p["size_mm"], "+z", "+x")
+    assert "18.2 cm length" in q and "18.2 cm width" in q and " m length" not in q

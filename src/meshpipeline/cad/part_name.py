@@ -144,6 +144,12 @@ def file_stem_name(original_filename: str) -> str:
     return "" if is_generic(name) else name
 
 
+def upload_name(original_filename: str) -> str:
+    """The uploaded file's name exactly as the user saw it on their disk, without its folder: what the check
+    panel heads itself with (never title-cased or re-spaced, so the user recognises their file)."""
+    return Path(str(original_filename or "").replace("\\", "/")).name[:MAX_CHARS * 2]
+
+
 def part_name(path: Path | str | None, original_filename: str = "") -> str:
     """The part's name for the stage: a STEP file's own product name, else the file's name."""
     if path is not None and str(path).lower().endswith(_STEP_SUFFIXES):
@@ -157,4 +163,4 @@ def _tidy(text: str) -> str:
     return " ".join(str(text).split())[:MAX_CHARS].strip()
 
 
-__all__ = ["decode_step_string", "file_stem_name", "is_generic", "part_name", "step_product_name"]
+__all__ = ["decode_step_string", "file_stem_name", "is_generic", "part_name", "step_product_name", "upload_name"]
