@@ -332,13 +332,42 @@ def test_a_mesh_delivered_with_concerns_ends_on_the_delivery_headline():
     from meshpipeline.pipeline.graph import DELIVERED_WITH_CONCERNS, delivery_headline
     best = {"refused": "wall_function_layer", "requirement_caveats": [
         {"kind": "gate_concern", "words": "The wall-function first layer sits under a cell more than twice thinner on "
-                                          "22% of the wall"},
+                                          "22% of the wall."},
         {"kind": "gate_concern", "words": "About 3.5% of your CAD surface is more than two cells from the mesh"}]}
     said = delivery_headline(best)
     assert said.startswith(f"{DELIVERED_WITH_CONCERNS}: The wall-function first layer")
-    assert said.endswith("; and 1 more, listed with the result") and "did not pass" not in said
+    assert said.endswith("22% of the wall; and 1 more, listed with the result") and "did not pass" not in said
     assert delivery_headline({"requirement_caveats": []}) == ""
-    assert delivery_headline({"refused": "solvability"}).startswith(DELIVERED_WITH_CONCERNS)
+    assert delivery_headline({"refused": "solvability"}) == DELIVERED_WITH_CONCERNS
+
+
+CONCERN_INPUTS = [
+    ["The wall-function first layer sits under a cell more than twice thinner on 22% of the wall."],
+    ["The far field is 4 body lengths, not the 5 asked.", "  About 3.5%  of your CAD surface is off  ",
+     "Important: cells degrade at sharp edges"],
+    [],
+]
+
+
+@pytest.mark.parametrize("concerns", CONCERN_INPUTS, ids=["one", "several", "none"])
+def test_our_headline_is_the_results_word_for_word(concerns):
+    """The fallback sentence is the shared one (final_result.concerns_headline, LOCAL-tmp117) word for word: the
+    expected strings below are that function's output for these inputs."""
+    from meshpipeline.pipeline import graph as G
+    expected = {
+        0: "Delivered with concerns: The wall-function first layer sits under a cell more than twice thinner on 22% "
+           "of the wall",
+        1: "Delivered with concerns: The far field is 4 body lengths, not the 5 asked; and 2 more, listed with the "
+           "result",
+        2: "Delivered with concerns",
+    }[CONCERN_INPUTS.index(concerns)]
+    assert G._own_concerns_headline(concerns) == expected
+    assert G.concerns_headline(concerns) == expected
+    try:
+        from meshpipeline.application.final_result import concerns_headline as shared
+    except ImportError:
+        return
+    assert shared(list(concerns)) == expected
 
 
 def test_the_headline_uses_the_results_own_words():

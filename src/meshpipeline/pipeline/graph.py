@@ -573,25 +573,56 @@ def route_after_executor(
     return _sound_or_end(state)
 
 
-#: WORD-tmp11: the live line a mesh delivered with concerns ends on - the result's own outcome words
-#: (application/final_result.review_outcome_of "delivered_with_concerns": the console's "Delivered with concerns")
+#: WORD-tmp11: the live line a mesh delivered with concerns ends on - the result's own headline, word for word
+#: (application/final_result.concerns_headline / problems_headline, LOCAL-tmp117, where that branch has landed; this
+#: module's copy of the same sentence until then)
 DELIVERED_WITH_CONCERNS = "Delivered with concerns"
+_MORE_LISTED = "; and {n} more, listed with the result"
+
+
+def _own_concerns_headline(concerns) -> str:
+    """The result's concerns headline, word for word (final_result.concerns_headline): "Delivered with concerns:
+    <first concern, its trailing full stop dropped>; and N more, listed with the result"; "Delivered with concerns"
+    when none is worded."""
+    items = [str(c).strip() for c in concerns or [] if str(c).strip()]
+    first = " ".join(items[0].split()).rstrip(" .") if items else ""
+    more = len(items) - 1
+    return (DELIVERED_WITH_CONCERNS + (f": {first}" if first else "")
+            + (_MORE_LISTED.format(n=more) if first and more > 0 else ""))
+
+
+def concerns_headline(concerns) -> str:
+    """The result's own concerns headline (final_result.concerns_headline) when it is there, else the same words."""
+    try:
+        from meshpipeline.application.final_result import concerns_headline as _shared
+    except ImportError:
+        return _own_concerns_headline(concerns)
+    return _shared(list(concerns or []))
 
 
 def delivery_headline(best) -> str:
-    """WORD-tmp11: the delivery headline of a sound mesh delivered with what a check found on it - "Delivered with
-    concerns: <the first concern, in its words>; and N more" - never "The mesh did not pass its checks" over a delivered
-    mesh (the hull of 4 Dec ended its live lines on that, then was delivered). '' when it carries no concern."""
-    from meshpipeline.pipeline.engine_fallback import GATE_CONCERN
-    rows = [c for c in (best or {}).get("requirement_caveats") or () if isinstance(c, dict)]
-    said = [str(c.get("words") or "").strip() for c in rows if c.get("kind") == GATE_CONCERN]
-    said = [w for w in said if w]
-    if not said and not (best or {}).get("refused"):
+    """WORD-tmp11: the delivery headline of a sound mesh delivered with what a check found on it - the result's own
+    sentence, its first point taken the way the result takes it (final_result.review_concerns_of: problems to fix
+    first, then the check that did not pass, then the reviewer's points, then missed limits) - never "The mesh did not
+    pass its checks" over a delivered mesh (the hull of 4 Dec ended its live lines on that, then was delivered). '' when
+    it carries no concern."""
+    best = best if isinstance(best, dict) else {}
+    try:
+        from meshpipeline.application import final_result as _fr
+    except Exception:  # noqa: BLE001 - the words fall back to the check's own
+        _fr = None
+    problems = getattr(_fr, "problems_to_fix_of", lambda _r: [])(best) if _fr is not None else []
+    if problems and hasattr(_fr, "problems_headline"):
+        return _fr.problems_headline([str(problems[0].get("label") or "").strip()], len(problems))
+    if _fr is not None:
+        concerns = _fr.review_concerns_of(best)
+    else:
+        from meshpipeline.pipeline.engine_fallback import GATE_CONCERN
+        concerns = [str(c.get("words") or "") for c in best.get("requirement_caveats") or ()
+                    if isinstance(c, dict) and c.get("kind") == GATE_CONCERN]
+    if not [c for c in concerns if str(c).strip()] and not best.get("refused"):
         return ""
-    if not said:
-        return f"{DELIVERED_WITH_CONCERNS}: a check flagged it, listed with the result"
-    more = f"; and {len(said) - 1} more, listed with the result" if len(said) > 1 else ""
-    return f"{DELIVERED_WITH_CONCERNS}: {said[0]}{more}"
+    return concerns_headline(concerns)
 
 
 async def node_deliver_sound(state: PipelineState) -> dict:
