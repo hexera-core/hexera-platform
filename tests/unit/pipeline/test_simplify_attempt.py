@@ -440,11 +440,11 @@ def test_the_run_says_when_simplification_starts_and_what_it_came_to(tmp_path, s
 def test_the_ending_line_says_what_the_simplification_came_to():
     from meshpipeline.pipeline import simplify_attempt as SA
     assert SA._ended_line({"simplify_attempt": {"outcome": "simplified", "features_kept": ["a", "b"]}}) == (
-        "Simplified: 2 small features removed; the mesh is built from the simplified part.")
+        "Simplified: 2 small features removed; the run goes on with the simplified part.")
     assert SA._ended_line({"simplify_attempt": {"outcome": "refused"}}) == (
-        "Not simplified: the part is meshed as uploaded (the result's Simplification section says why).")
+        "Not simplified: the run goes on with the part as uploaded (the result's Simplification section says why).")
     # a promoted repair is what is meshed then, as the card says
-    assert "the repaired part is meshed" in SA._ended_line({"simplify_attempt": {"outcome": "refused"}},
+    assert "goes on with the repaired part" in SA._ended_line({"simplify_attempt": {"outcome": "refused"}},
                                                            {"repair_lineage": {"repaired": {"sha256": "r"}}})
 
 

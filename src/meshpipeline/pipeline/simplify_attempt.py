@@ -156,12 +156,14 @@ def _ended_line(out: dict, state=None) -> str:
     """The run's last line on the simplification: what it came to, the result's section saying the rest - on a run
     whose repair was promoted, the part meshed unsimplified is the repaired one (as the card says, _as_meshed)."""
     rec = out.get("simplify_attempt") or {}
+    # said before any mesh exists (the run may yet fail or stop for a review): what the run goes on with, never that a
+    # part "is meshed"
     if rec.get("outcome") == "simplified":
         n = len(rec.get("features_kept") or [])
-        return (f"Simplified: {n} small feature{'s' if n != 1 else ''} removed; the mesh is built from the "
-                "simplified part.")
-    meshed = "the repaired part is meshed" if (state or {}).get("repair_lineage") else "the part is meshed as uploaded"
-    return f"Not simplified: {meshed} (the result's Simplification section says why)."
+        return (f"Simplified: {n} small feature{'s' if n != 1 else ''} removed; the run goes on with the simplified "
+                "part.")
+    part = "the repaired part" if (state or {}).get("repair_lineage") else "the part as uploaded"
+    return f"Not simplified: the run goes on with {part} (the result's Simplification section says why)."
 
 
 async def node_simplify_attempt(state: PipelineState) -> dict:

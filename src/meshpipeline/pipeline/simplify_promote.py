@@ -57,7 +57,11 @@ def promote(state, *, simplified, engine: str = "", attempt: int = 0,
         raise PromotionRefused(
             "the simplified geometry is byte-identical to the original - nothing was removed")
 
-    # THE UNIT MAY NOT MOVE. Defeaturing fills holes; it never decides a millimetre part was metres.
+    # THE UNIT MAY NOT MOVE. Defeaturing fills holes; it never decides a millimetre part was metres. This compares the
+    # INTERPRETATIONS: the attempt derives the simplified one from the original's (simplify_attempt._derived_source), so
+    # it guards a caller that hands in another. The BYTES keep the unit by construction - the simplified STEP is written
+    # in the unit its source was read in (cad/simplify simplify_step_file: _write_step(unit=parser_applied_unit(src))),
+    # never read back here: that would read the whole file again on every promotion
     if (simplified.interpretation.unit != original.interpretation.unit
             or float(simplified.interpretation.scale_to_metres)
             != float(original.interpretation.scale_to_metres)):

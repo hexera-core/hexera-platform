@@ -3587,6 +3587,11 @@ No rescreen: what is removed is not changed.
 
 Kept: the screen margin (the owner's item).
 
+Live, c2e812453 (passes 119-120: each lane's own limit, a torn record read once, an unsealed map against its record):
+own load simplified - 24 fillets, "less than 0.001%", the check 111.7 s, the staging proof 2.2 s, both progress
+lines; marks (sealed maps, read against their record): stale 409, ok 200, back with their map, gone 409; unticked:
+succeeded, no section; ticked: 24 fillets, 0.003%, both lines.
+
 ## 2026-12-06 - a hundred-and-twenty-first review: the attempt node never ends a run, four kept
 
 | # | defect | fix |
@@ -3609,3 +3614,18 @@ Kept, with reasons:
 
 Kept: a resumed run hands back the upload as its repaired CAD (the owner's item), the simplify lane's 11-minute soft
 limit (the hundred-and-twenty-first), the branch's size (the split, above).
+
+## 2026-12-06 - a hundred-and-twenty-third review: two words made true, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the run's last simplification line said the part "is meshed" - before any mesh exists, on runs that then fail or stop for a review | "Simplified: N small features removed; the run goes on with the simplified part." / "Not simplified: the run goes on with the part as uploaded (or the repaired part) (...)". Tests |
+| 2 | (nit) promotion's "the unit may not move" compares two interpretations the attempt derives one from the other, so it cannot fire on the attempt's own path, though it reads as a check of the bytes | the comment says what it guards (a caller handing in another interpretation) and why the bytes keep the unit: the simplified STEP is written in the unit its source was read in; reading it back would read the whole file again on every promotion |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item.
+- The deploy guard: the owner's item.
+- Marking before the stage settles: the sixteenth, hundred-and-sixth and hundred-and-eleventh (a mark on a map a
+  re-check replaced is refused, 409, and marked again).
