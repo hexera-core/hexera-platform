@@ -35,7 +35,8 @@ def floor_contact(ws: Path, spec: dict) -> dict:
     a wall face in the floor: it is contact, or a fold onto the floor that the floor's own mesh already covers), and the
     box's floor is laid again round the changed contact. Returns the record ({} when nothing lies in the floor)."""
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
-    if not spec.get("ground") or not (ws / BM.SURFACE_STL).exists():
+    if not spec.get("ground") or spec.get("wrapped") or not (ws / BM.SURFACE_STL).exists():
+        # (a wrapped wall's floor contact is the wrap's own floor cut, closed by its caps: never touched here)
         return {}
     V, T = BM._read_wall(ws)
     rows = _floor_rows(V, T, spec)

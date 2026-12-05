@@ -139,6 +139,12 @@ def test_floor_contact_leaves_a_clean_contact_alone(tmp_path, monkeypatch):
     assert WM.floor_contact(ws, {**spec, "ground": None}) == {}
 
 
+def test_floor_contact_never_touches_a_wrapped_wall(tmp_path, monkeypatch):
+    monkeypatch.setattr(BM, "floor_mm", lambda spec: (2, 0.0, 1))
+    ws, spec = _grounded_ws(tmp_path, True)
+    assert WM.floor_contact(ws, {**spec, "wrapped": True}) == {}
+
+
 # ------------------------------------------------------------------ LAD-cfd-tmp62: pieces on the ground ----------------
 def test_pieces_on_the_ground_each_get_their_band():
     assert HB.FLOOR_BANDS is True
