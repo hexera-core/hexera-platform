@@ -39,11 +39,12 @@ export const MARK_WORDS = {
   marking: "Click faces on the part. Click a face again to unmark it.",
   done: "Done marking",
   // the confirmed marks are not shown again: the part was checked again since, and its faces may be numbered anew.
-  // They are still in the confirmation the run reads, found on the part by their size and place (cad/simplify
-  // resolve_picks) - one not found refuses the simplification (`marks_unplaced`): said as that, never "standard load"
-  lost: "The faces you marked before cannot be shown on the part as checked now, but they are still used: the check "
-    + "finds each one on the part by its size and place, and if one is not found the part is meshed as uploaded. "
-    + "Mark them again to see or change them.",
+  // They are kept - confirmed again with the tick and none sent, too (api/v1/geometry._hidden_marks_kept) - and found
+  // on the part by their size and place (cad/simplify resolve_picks); one not found refuses the simplification
+  // (`marks_unplaced`): said as that, never "standard load"
+  lost: "The faces you marked before cannot be shown on the part as checked now, but they are kept: the check finds "
+    + "each one on the part by its size and place, and if one is not found the part is meshed as uploaded. Mark them "
+    + "again to see or change them, or untick the box to drop them.",
 };
 const ROLE_BOX = { held: "simp-held", loaded: "simp-loaded" };
 

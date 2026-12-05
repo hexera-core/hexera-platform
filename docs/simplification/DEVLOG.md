@@ -3384,6 +3384,10 @@ The reviewer found no bug that blocks merging and none this branch introduces. K
 - The screen margin and where the whole-part check runs: the owner's items.
 - The branch's size (the split, above).
 
+Live, 649ba9c30 (passes 105-107: a proof not started says so): own load simplified - 24 fillets, "less than 0.001%",
+the check 94.3 s, the staging proof 2.2 s; marks: stale 409, ok 200, back with their map, gone 409; unticked:
+succeeded, no section; ticked: 24 fillets, 0.003%, the check 25.3 s.
+
 ## 2026-12-06 - a hundred-and-eighth review: the lost-marks words made true, a solve with no time not started
 
 | # | defect | fix |
@@ -3396,3 +3400,15 @@ unchanged.
 
 Kept, with reasons:
 - The double read and recognise: the open speed item, recorded above.
+
+## 2026-12-06 - a hundred-and-ninth review: marks the form cannot show are kept on a confirmation
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (raised as important, against the hundred-and-eighth) the stage now said marks it could not show "are still used", but the form had none to send back: confirmed again with the tick (Proceed pressed again, or after any other change), the stored marks were replaced by none - the run used the standard load and could remove a feature on a face the customer marked | a ticked confirmation that sends no marks keeps the stored ones when they were made on a face map no longer in force (or none, or before the map token) - the very marks the form showed as lost (`_hidden_marks_kept`). Marks the form DID show, sent back without them, were removed by the customer: dropped. Unticked drops them. A record or map that cannot be read refuses the confirmation (503), never drops them unchecked. The stage's line: "...but they are kept: ... Mark them again to see or change them, or untick the box to drop them." Tests: kept on another map and on none, dropped on the map in force and when unticked, refused when unreadable (three fail on the old code); UI test |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item.
+- The branch's size (the split, above).
