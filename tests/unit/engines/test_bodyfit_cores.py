@@ -9,7 +9,18 @@ from meshpipeline.engines.bodyfit import foam_exec as FX
 from meshpipeline.engines.bodyfit import hexcore_block as HB
 
 
+def test_the_fill_is_on_one_thread_by_default_the_same_mesh_every_time(monkeypatch):
+    # LAD-cfd-tmp28: the owner's bar (4 Dec) - one thread, whatever the job's cores; MESH_GMSH_THREADS still names a count
+    monkeypatch.setattr(det, "_GMSH_THREADS", None)
+    monkeypatch.setattr(det, "job_cpus", lambda: 8)
+    assert BM.FILL_ONE_THREAD is True
+    assert BM._volume_threads() == BM._volume_threads({"estimated_cells": 2_000_000}) == 1
+    monkeypatch.setattr(det, "_GMSH_THREADS", 4)
+    assert BM._volume_threads() == 4
+
+
 def test_the_fills_take_the_jobs_cores_and_one_thread_when_pinned(monkeypatch):
+    monkeypatch.setattr(BM, "FILL_ONE_THREAD", False)               # the 1 Dec rule, kept behind the switch
     monkeypatch.setattr(det, "_GMSH_THREADS", None)
     monkeypatch.setattr(det, "job_cpus", lambda: 8)
     assert det.fill_threads() == BM._volume_threads() == 8
@@ -22,6 +33,7 @@ def test_the_fills_take_the_jobs_cores_and_one_thread_when_pinned(monkeypatch):
 
 def test_a_small_fill_and_a_python_sized_fill_run_on_one_thread(monkeypatch):
     from meshpipeline.engines.bodyfit import internal_mesh as IM
+    monkeypatch.setattr(BM, "FILL_ONE_THREAD", False)               # the 1 Dec rule, kept behind the switch
     monkeypatch.setattr(det, "_GMSH_THREADS", None)
     monkeypatch.setattr(det, "job_cpus", lambda: 8)
     # under SMALL_FILL_CELLS planned cells the threads cost more than they save (fillbench, 2 Dec)

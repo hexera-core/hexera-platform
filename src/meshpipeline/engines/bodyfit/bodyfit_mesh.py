@@ -407,13 +407,20 @@ THREADS = [0]
 HEXCORE = [False]
 
 
+#: LAD-cfd-tmp28, THE SAME MESH EVERY TIME (the owner, 4 Dec: not negotiable): the volume fill runs on ONE thread -
+#: in parallel HXT's fill differs from run to run (rotor 00008237, route P, three runs: 492,484 / 491,897 / 489,982
+#: tetrahedra; the owner vehicle 2,426,788 / 2,424,948 / 2,425,493 cells), on one it is the same to the last
+#: tetrahedron. Off: every core the job has (determinism.fill_threads), as from 1 Dec
+FILL_ONE_THREAD = True
+
+
 def _volume_threads(spec: dict | None = None) -> int:
-    """The volume stages' gmsh threads (HXT, the band, the optimisers): every core the job has (determinism.
-    fill_threads; the founder, 1 Dec: speed over the same mesh twice), MESH_GMSH_THREADS=1 for one, and one for a mesh
-    planned under determinism.SMALL_FILL_CELLS (`spec`'s estimated cells: there the threads cost more). In parallel the
-    fill differs a little from run to run (rotor 00008237, route P, three runs: 492,484 / 491,897 / 489,982
-    tetrahedra); on one thread it is the same to the last tetrahedron (lab, 30 Nov)."""
+    """The volume stages' gmsh threads (HXT, the band, the optimisers): one (FILL_ONE_THREAD, LAD-cfd-tmp28) unless
+    MESH_GMSH_THREADS says otherwise; off, every core the job has (determinism.fill_threads), and one for a mesh planned
+    under determinism.SMALL_FILL_CELLS (`spec`'s estimated cells: there the threads cost more)."""
     from meshpipeline.engines import determinism as det
+    if FILL_ONE_THREAD and not det._GMSH_THREADS:
+        return 1
     planned = int((spec or {}).get("estimated_cells") or 0) or None
     return det.fill_threads(planned)
 
