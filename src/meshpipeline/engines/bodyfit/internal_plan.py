@@ -17,6 +17,9 @@ CFDREQ-61  CELLS ACROSS THE LOCAL PASSAGE, PER CAD FACE. At every wall point of 
            growth carries it (face_size, one size per CAD face, is kept for the record only). Over SOFT_BUDGET the cells across are lowered toward CELLS_ACROSS_MIN; only past the cell limit
            is everything coarsened below it, and said. The user's sizes win: a wall or mesh size typed is every
            face's size, a smallest and a largest cell clamp the sizes.
+INT-tmp44  A CLEARANCE IS NOT THE PASSAGE. Gaps narrower than a twentieth of the main passage (the passage half the
+           fluid lies in) set no floor: refined to CLEARANCE_CELLS across while the plan affords it, else kept at the
+           wall cell - or closed over on the inside wrap's wall - and said with their numbers.
 CFDREQ-60  THE LAYERS ON AN INTERNAL WALL. The stack is the CAD-fitted route's (CFDREQ-55, plan.layer_plan) on the
            area-median wall size, its ruler the inlet's hydraulic diameter (the flow's own length in a passage,
            as cfd_requirements reads it). The layers grow on the wall only - the caps at the openings are rebuilt
@@ -291,6 +294,66 @@ class SizeLaw:
         return float(min(float(np.min(self.h[i] + self.s * np.maximum(d - self.hold[i], 0.0))), self.h_max))
 
 
+#: INT-tmp44 (placeholder id), THE WALL CELL COMES FROM THE MAIN PASSAGE, NEVER FROM A CLEARANCE FAR NARROWER THAN IT
+#: (engines/passage.clearance_split: CLEARANCE_SHARE of the fluid-weighted main passage, the narrow points holding at
+#: most CLEARANCE_FLUID_MAX of the fluid). A small axial fan's rotor-to-frame gaps (0.03-0.3 mm over half its wall)
+#: set its floor and its "need" (1,888 million cells), the budget hold coarsened every wall, and the CAD faces could not
+#: be meshed at the sizes left. Now the floor is the main passage's own; a clearance is refined to CLEARANCE_CELLS
+#: across only while the whole plan stays inside its cells; else it keeps the main passage's smallest wall cell and is
+#: said with its numbers; on a wall the inside wrap built, a clearance narrower than the gap the wrap seals is closed
+#: over, and said so.
+RULE_CLEARANCE = "INT-tmp44"
+CLEARANCE_CELLS = 4.0
+#: ...and only while that refinement adds at most this share to the cells the main passage's plan counts (a crevice of
+#: a few microns is never chased, however small its share of the wall)
+CLEARANCE_ADDED_MAX = 0.5
+
+
+def _about_cells(n: int) -> str:
+    """A cell count as a person says it: "about 94 million", "about 3.2 million", "about 120 thousand"."""
+    n = max(int(n), 0)
+    if n >= 10_000_000:
+        return f"about {n / 1e6:.0f} million"
+    if n >= 1_000_000:
+        return f"about {n / 1e6:.1f}".rstrip("0").rstrip(".") + " million"
+    if n >= 10_000:
+        return f"about {n / 1e3:.0f} thousand"
+    return f"about {n:,}" if n >= 1000 else str(n)
+
+
+def _where_on_wall(places: int, share: float) -> str:
+    """Where the gaps are, plainly: "at 1 place that makes up 55% of the wall", "at 3 places that together make up
+    under 1% of the wall"."""
+    pct = 100.0 * max(share, 0.0)
+    pct_s = "under 1%" if pct < 1.0 else f"{pct:.0f}%"
+    if places == 1:
+        return f"at 1 place that makes up {pct_s} of the wall"
+    return f"at {places} places that together make up {pct_s} of the wall"
+
+
+def _clearance_words(rec: dict) -> str:
+    """INT-tmp44: the plain sentence for a plan's clearances (no tool names): which were closed over, refined or left
+    under-resolved, with their sizes and places, and the main passage the rest of the wall is sized from."""
+    bits = []
+    closed = rec.get("closed") or {}
+    if closed.get("places"):
+        n = int(closed["places"])
+        bits.append(f"gaps under {closed['under_mm']:.2g} mm are closed over: {n} place{'s' if n != 1 else ''}")
+    rest = rec.get("open") or {}
+    if rest.get("places"):
+        where = _where_on_wall(int(rest["places"]), float(rest.get("wall_share") or 0.0))
+        if rec.get("refined"):
+            bits.append(f"gaps under {rest['under_mm']:.2g} mm, {where}, are meshed with about "
+                        f"{CLEARANCE_CELLS:g} cells across")
+        else:
+            bits.append(f"gaps under {rest['under_mm']:.2g} mm, {where}, are not resolved: {CLEARANCE_CELLS:g} cells "
+                        f"across them would take {_about_cells(int(rec['refine_cells']))} cells, so they keep the "
+                        f"{rec['floor_mm']:.3g} mm wall cell")
+    if not bits:
+        return ""
+    return "; ".join(bits) + f"; the rest of the wall is sized from the {rec['main_passage_mm']:.3g} mm main passage"
+
+
 #: CFDREQ-new4: the finest a typed count may make every size (a count read a thousand times too big must not ask for
 #: a billion cells: the cell limit holds the count before it gets here), and the aim's steps
 MIN_SCALE = 0.05
@@ -340,7 +403,7 @@ def aim_finer(est_at, target: int, est1: int, *, lo: float = MIN_SCALE) -> tuple
 def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3: float, wall_area_m2: float,
                layers: int, cell_limit: int, soft_budget: int | None = None, wall_m: float | None = None,
                min_m: float | None = None, max_m: float | None = None, cells_across: float = CELLS_ACROSS,
-               sharp=None, extra=None, target: int | None = None) -> dict:
+               sharp=None, extra=None, target: int | None = None, sealed_m: float | None = None) -> dict:
     """CFDREQ-61 on the measured field: {sizes (per point), cells_across, ceiling_m, floor_m, h_typ_m, h_narrow_m,
     estimated_cells, notes}. `cells_across`: the plan's aim (CFDREQ-18 may lower it so a wall-function first layer fits
     under the wall cells). `extra`: (points, radius) of wall the plan's points do not reach (CFDREQ-911) - sized by the
@@ -356,20 +419,28 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
     to the size of the smallest SMALL_SHARE of the wall and never past CELLS_ACROSS_MIN across the passage the
     resolution gate judges (only the crevices and side passages it sets aside);
     then the cells across every passage come down toward CELLS_ACROSS_MIN; then every size is made coarser together,
-    at most MAX_COARSEN times. Each step that ran is said in plain words."""
+    at most MAX_COARSEN times. Each step that ran is said in plain words.
+
+    INT-tmp44: the clearances far narrower than the main passage (engines/passage.clearance_split) set no floor; they
+    are refined to CLEARANCE_CELLS across while the whole plan stays inside `soft_budget`, else they keep the floor and
+    are said ("clearances"). `sealed_m`: the gap the inside wrap sealed (its wall) - a clearance under it is closed."""
+    from meshpipeline.engines import passage as PA
     pts = np.asarray(points, float)
     r = np.asarray(radius, float)
     areas = point_areas(pts, faces)
     # PLAN-cfd-907: the points' share of the wetted wall is the wall's area (they cover only part of it)
     if float(wall_area_m2 or 0.0) > float(areas.sum()) > 0.0:
         areas = areas * (float(wall_area_m2) / float(areas.sum()))
+    # INT-tmp44: the clearances are no passage the floor is read from (none: every point is the passage, as before)
+    clear = None if wall_m is not None else PA.clearance_split(r, areas)
+    main = np.ones(len(r), bool) if clear is None else ~clear["mask"]
     d_max = max(port_diameters) if port_diameters else 2.0 * float(np.max(r))
-    d_min = min(port_diameters) if port_diameters else 2.0 * float(np.min(r))
+    d_min = min(port_diameters) if port_diameters else 2.0 * float(np.min(r[main]))
     ceiling = d_max / CEILING_DIVISIONS
     floor = d_min / FLOOR_DIVISIONS
     # the floor never keeps the passage the resolution gate judges (the 5th percentile of the wall, by area) from its
     # cells across: 123852's 12 mm passages behind 55 mm openings were held to 9 across by the openings' /40 floor
-    r_gate = area_percentile(r, areas, GATE_PERCENTILE)
+    r_gate = area_percentile(r[main], areas[main], GATE_PERCENTILE)
     floor = min(floor, 2.0 * r_gate / float(cells_across))
     if max_m is not None:
         ceiling = min(ceiling, float(max_m))
@@ -381,10 +452,20 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
     aim = float(cells_across)
     across, scale = aim, 1.0
 
+    refine: np.ndarray | None = None          # INT-tmp44: the clearance points refined, when the plan affords them
+
+    def fine(rr: np.ndarray, hh: np.ndarray, at: np.ndarray | None) -> np.ndarray:
+        """INT-tmp44: a refined clearance's size - CLEARANCE_CELLS across it, never coarser than its size `hh`, never
+        under a smallest cell the user typed."""
+        if at is None or not at.any():
+            return hh
+        want = np.maximum(2.0 * rr / CLEARANCE_CELLS, float(min_m) if min_m is not None else 0.0)
+        return np.where(at, np.minimum(hh, want), hh)
+
     def sizes(n_across: float, sc: float = 1.0, lo: float = floor) -> np.ndarray:
         if wall_m is not None:
             return np.full(len(r), float(wall_m))
-        return np.clip(2.0 * r / n_across, lo, ceiling) * sc
+        return fine(r, np.clip(2.0 * r / n_across, lo, ceiling), refine) * sc
 
     nbr = wall_neighbours(pts)
 
@@ -394,8 +475,35 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
 
     h = sizes(across)
     est = est_of(h)
-    need0 = est                       # INT-tmp26: what the part needs at the cells across asked, before any hold
     soft = min(int(cell_limit), SOFT_BUDGET if soft_budget is None else int(soft_budget))
+    clear_rec: dict | None = None
+    if clear is not None:
+        # INT-tmp44: a clearance under the gap the inside wrap sealed is closed over; the rest are refined only while the
+        # whole plan stays inside the cells it is built to
+        cm = np.asarray(clear["mask"], bool)
+        closed = cm & (2.0 * r <= float(sealed_m)) if sealed_m else np.zeros(len(r), bool)
+        rest = cm & ~closed
+        clear_rec = {"rule": RULE_CLEARANCE, "main_passage_mm": round(2e3 * clear["main"], 4),
+                     "under_mm": round(2e3 * clear["under"], 4), "narrowest_mm": round(2e3 * clear["narrowest"], 5),
+                     "wall_share": round(clear["wall_share"], 4), "fluid_share": round(clear["fluid_share"], 4),
+                     "cells_across_cap": CLEARANCE_CELLS, "refined": False}
+        if closed.any():
+            clear_rec["closed"] = {"under_mm": round(min(2e3 * clear["under"], 1e3 * float(sealed_m or 0.0)), 4),
+                                   "places": PA.clearance_places(pts, closed, clear["main"]),
+                                   "wall_share": round(float(areas[closed].sum() / areas.sum()), 4)}
+        if rest.any():
+            clear_rec["open"] = {"under_mm": round(2e3 * clear["under"], 4),
+                                 "places": PA.clearance_places(pts, rest, clear["main"]),
+                                 "wall_share": round(float(areas[rest].sum() / areas.sum()), 4)}
+            refine = rest
+            est_fine = est_of(sizes(across))
+            clear_rec["refine_cells"] = int(est_fine)
+            if est_fine <= soft and est_fine - est <= CLEARANCE_ADDED_MAX * est:
+                h, est = sizes(across), est_fine
+                clear_rec["refined"] = True
+            else:
+                refine = None
+    need0 = est                       # INT-tmp26: what the part needs at the cells across asked, before any hold
     if est > soft and wall_m is None:
         # 1. the smallest wall cells coarser (min_m the user typed is theirs: never raised) - the crevices under the
         # passage the resolution gate judges only: that passage keeps CELLS_ACROSS_MIN until the cell LIMIT (raised to
@@ -468,9 +576,19 @@ def make_sizes(*, points, faces, radius, port_diameters: list[float], volume_m3:
     if extra is not None and len(extra[0]):
         # CFDREQ-911: the wall the plan's points miss, sized by the same rule from its own passage reading
         re_ = np.asarray(extra[1], float)
+        at = None
+        if refine is not None and clear is not None:
+            at = re_ < float(clear["under"])
+            if sealed_m:
+                at &= 2.0 * re_ > float(sealed_m)
         extra_sizes = (np.full(len(re_), float(wall_m)) if wall_m is not None
-                       else np.clip(2.0 * re_ / across, floor, ceiling) * scale)
-    return {"sizes": h, "extra_sizes": extra_sizes, "cells_across": round(across / scale, 2), "ceiling_m": ceiling * scale, "floor_m": floor * scale,
+                       else fine(re_, np.clip(2.0 * re_ / across, floor, ceiling), at) * scale)
+    if clear_rec is not None:
+        clear_rec["floor_mm"] = round(floor * scale * 1e3, 4)
+        clear_rec["words"] = _clearance_words(clear_rec)
+        if clear_rec["words"]:
+            notes.append(clear_rec["words"])
+    return {"sizes": h, "extra_sizes": extra_sizes, **({"clearances": clear_rec} if clear_rec else {}), "cells_across": round(across / scale, 2), "ceiling_m": ceiling * scale, "floor_m": floor * scale,
             "h_typ_m": h_typ, "h_narrow_m": area_percentile(h, areas, 5.0), "h_min_m": float(np.min(h)),
             "h_max_m": float(np.max(h)), "estimated_cells": int(est), "budget": int(soft), "needed_cells": int(need0),
             "wall_triangles": int(TRI_MADE_PER_LAW * (wall_triangles(areas, law_at_wall(nbr, h, r, ceiling * scale))
@@ -604,6 +722,6 @@ def plan_words(plan: dict) -> str:
     return s
 
 
-__all__ = ["CELLS_ACROSS", "RULE_LAYERS", "RULE_SIZE", "SIZE_FILE", "SIZE_GROWTH", "SizeLaw", "area_percentile",
+__all__ = ["CELLS_ACROSS", "CLEARANCE_CELLS", "RULE_CLEARANCE", "RULE_LAYERS", "RULE_SIZE", "SIZE_FILE", "SIZE_GROWTH", "SizeLaw", "area_percentile",
            "estimate_cells", "law_at_wall", "volume_cells", "wall_neighbours",
            "face_size", "hydraulic_diameter", "make_sizes", "plan_words", "read_hold", "read_sizes", "write_sizes"]
