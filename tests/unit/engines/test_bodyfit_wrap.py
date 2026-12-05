@@ -117,6 +117,38 @@ def test_the_join_is_tried_again_fuzzy_and_kept_only_when_it_keeps_the_part(tmp_
         gmsh.finalize()
 
 
+def test_pieces_a_hair_apart_are_joined_and_said_and_pieces_far_apart_are_left(tmp_path):
+    """WALL-tmp25: two boxes 0.01 mm apart (closer than the join's closeness) are joined into one body, said; a third
+    box 3 mm away stays its own."""
+    gmsh = pytest.importorskip("gmsh")
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("t")
+        occ = gmsh.model.occ
+        occ.addBox(0, 0, 0, 10, 10, 10)
+        occ.addBox(10.01, 0, 0, 10, 10, 10)
+        occ.addBox(23, 0, 0, 5, 5, 5)
+        occ.synchronize()
+        rec: dict = {}
+        assert BM.join_solids(gmsh, tmp_path, {}, rec, close_mm=0.05)
+        jc = rec["join"]["joined_close"]
+        assert jc["rule"] == "WALL-tmp25" and jc["kept"] and jc["solids_before"] == 3 and jc["solids_after"] == 2
+        assert len(gmsh.model.getEntities(3)) == 2
+        assert "2 pieces of the part less than 0.05 mm apart were joined" in rec["join"]["words"]
+        # without the closeness the join leaves them as drawn
+        gmsh.clear()
+        gmsh.model.add("t2")
+        occ.addBox(0, 0, 0, 10, 10, 10)
+        occ.addBox(10.01, 0, 0, 10, 10, 10)
+        occ.synchronize()
+        rec = {}
+        assert BM.join_solids(gmsh, tmp_path, {}, rec) and "joined_close" not in rec["join"]
+        assert len(gmsh.model.getEntities(3)) == 2
+    finally:
+        gmsh.finalize()
+
+
 def test_pieces_touching_along_a_line_are_found_on_the_cad_before_any_wall_is_meshed():
     """LAD-cfd-tmp6: two cubes meeting only along one edge stay two solids after the join, and that edge borders four
     faces: the wall stage wraps the file without meshing it (no wall on it can be filled)."""

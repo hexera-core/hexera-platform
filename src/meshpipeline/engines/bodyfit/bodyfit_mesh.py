@@ -506,10 +506,68 @@ def _import_cad(gmsh, ws: Path, cad: dict) -> None:
     gmsh.model.occ.synchronize()
 
 
-def join_solids(gmsh, ws: Path, cad: dict, rec: dict) -> bool:
+#: WALL-tmp25, PIECES A HAIR APART ARE JOINED: solids the join left separate but closer than JOIN_CLOSE_SHARE of the
+#: wall cell are joined once more with that closeness as the kernel's tolerance - kept by the same test (join_lost) and
+#: said. A gap that thin holds no cell of the mesh, only flat ones (b001_032: two pieces 0.01 mm apart, 1,344 flat
+#: faces between them)
+RULE_JOIN_CLOSE = "WALL-tmp25"
+JOIN_CLOSE_SHARE = 0.05
+
+
+def join_close_words(rec: dict | None) -> str:
+    """WALL-tmp25's sentence ('' when no pieces were joined that way)."""
+    jc = (rec or {}).get("joined_close") if isinstance(rec, dict) else None
+    if not isinstance(jc, dict) or not jc.get("kept"):
+        return ""
+    n = int(jc.get("solids_before") or 0) - int(jc.get("solids_after") or 0) + 1
+    return (f"{n} pieces of the part less than {float(jc['gap_mm']):.2g} mm apart were joined into one body: a gap that "
+            "thin holds no mesh cell.")
+
+
+def _join_close(gmsh, ws: Path, cad: dict, ref: dict, out: dict, close_mm: float | None, used_mm: float) -> None:
+    """WALL-tmp25 after a kept join: the solids still separate joined with `close_mm` as the tolerance, kept only
+    when the part is kept and fewer solids are left; else the kept join is made again as it was."""
+    occ = gmsh.model.occ
+    vols = [v for _, v in gmsh.model.getEntities(3)]
+    if len(vols) < 2 or not close_mm or float(close_mm) <= used_mm:
+        return
+    jc: dict = {"rule": RULE_JOIN_CLOSE, "gap_mm": round(float(close_mm), 6), "solids_before": len(vols)}
+    out["joined_close"] = jc
+    gmsh.option.setNumber("Geometry.ToleranceBoolean", float(close_mm))
+    try:
+        occ.fuse([(3, vols[0])], [(3, v) for v in vols[1:]])
+        occ.removeAllDuplicates()
+        occ.synchronize()
+        got = solids_extent(gmsh, [v for _, v in gmsh.model.getEntities(3)])
+        lost = join_lost(ref, got) or ("" if got["solids"] < len(vols) else "no pieces were joined")
+    except Exception as exc:  # noqa: BLE001 - a join the kernel refuses is a join not kept
+        got, lost = {}, f"the join stopped ({str(exc)[:120]})"
+    finally:
+        gmsh.option.setNumber("Geometry.ToleranceBoolean", 0.0)
+    jc.update(solids_after=got.get("solids"), kept=not lost)
+    if not lost:
+        out["words"] = join_close_words(out)
+        return
+    jc["why"] = lost
+    if cad.get("file") and (ws / str(cad["file"])).exists():
+        # the kept join made again as it was (the closer join is left out)
+        gmsh.clear()
+        gmsh.model.add("surf")
+        _import_cad(gmsh, ws, cad)
+        vols = [v for _, v in gmsh.model.getEntities(3)]
+        gmsh.option.setNumber("Geometry.ToleranceBoolean", used_mm)
+        try:
+            occ.fuse([(3, vols[0])], [(3, v) for v in vols[1:]])
+            occ.removeAllDuplicates()
+            occ.synchronize()
+        finally:
+            gmsh.option.setNumber("Geometry.ToleranceBoolean", 0.0)
+
+
+def join_solids(gmsh, ws: Path, cad: dict, rec: dict, close_mm: float | None = None) -> bool:
     """LAD-cfd-tmp6: the file's solids joined into one body that keeps the part (join_lost), the plain join first,
     then each fuzzy tolerance of FUSE_FUZZ on the file imported again. False: no join kept the part (the record says
-    why; the caller wraps the file)."""
+    why; the caller wraps the file). `close_mm` (WALL-tmp25): solids still separate but closer than it are joined."""
     occ = gmsh.model.occ
     vols = [v for _, v in gmsh.model.getEntities(3)]
     ref = solids_extent(gmsh, vols)
@@ -540,6 +598,7 @@ def join_solids(gmsh, ws: Path, cad: dict, rec: dict) -> bool:
                              "seconds": round(time.monotonic() - t, 1)})
         if not lost:
             out["kept"] = k
+            _join_close(gmsh, ws, cad, ref, out, close_mm, fuzz * span)
             return True
     out["why"] = lost
     return False
@@ -615,7 +674,8 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         if not vols or loose:
             rec.update(closed=False, open_edges=0, why="no closed solid" if not vols else "loose faces")
             return NOT_CLOSED
-        if len(vols) > 1 and not join_solids(gmsh, ws, cad, rec):
+        if len(vols) > 1 and not join_solids(gmsh, ws, cad, rec,
+                                             close_mm=JOIN_CLOSE_SHARE * float(spec.get("wall_m") or 0.0) * MM):
             # LAD-cfd-tmp6: no join kept the part - it is wrapped from the tessellation of all its faces
             rec.update(closed=False, open_edges=0, wrap_reason=WRAP_JOIN,
                        why=f"the part's {len(vols)} solids could not be joined into one body as drawn "

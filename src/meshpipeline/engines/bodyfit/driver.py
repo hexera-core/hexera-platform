@@ -526,6 +526,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         refit =(rec.get("surface") or {}).get("wall_refit_words")
         if refit:
             lines.append(str(refit)[0].upper() + str(refit)[1:] + ".")
+        # WALL-tmp25: pieces a hair apart joined into one body
+        joined = ((rec.get("surface") or {}).get("join") or {}).get("words")
+        if joined:
+            lines.append(str(joined))
         # LAD-cfd-28: air the body and the floor close off, left out of the fluid
         pocket = ((rec.get("surface") or {}).get("closed_pockets") or {}).get("words")
         if pocket:
