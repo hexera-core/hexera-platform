@@ -14,6 +14,13 @@ from meshpipeline.engines.bodyfit import prism_layers as PL
 from meshpipeline.engines.bodyfit import wrapped_run as WRP
 
 
+@pytest.fixture(autouse=True)
+def _old_minutes_plan(monkeypatch):
+    """These tests pin LAD-cfd-30's minutes plan (WALL-tmp8/13/21); since WALL-tmp35 it runs only behind its switch -
+    the counts-only plan under the watch is test_wrapped_layers_by_counts'."""
+    monkeypatch.setattr(WRP, "TIME_LAYERS", [True])
+
+
 def _box(n: int = 6, size: float = 10.0) -> tuple[np.ndarray, np.ndarray]:
     from meshpipeline.cad.alpha_wrap.mesh_ops import weld
     T = []
