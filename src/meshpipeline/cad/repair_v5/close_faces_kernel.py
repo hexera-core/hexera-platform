@@ -28,7 +28,6 @@ import time
 from typing import Any
 
 from meshpipeline.cad.repair_v4.kernel_calls import register
-from meshpipeline.cad.repair_v4.verdict import thin_sizing
 from meshpipeline.cad.repair_v4.ws_kernel import _maps, read_brep
 from meshpipeline.cad.repair_v5 import close_faces as CF
 
@@ -125,9 +124,6 @@ def v5_facet_cross(payload: dict) -> dict:
     part_box = _box(shape)
     face_vertices, vertex_faces = _incidence(faces)
     members = {m: p for m, p in CF.PREDICTED_MEMBERS.items() if not payload.get("members") or m in payload["members"]}
-    # the members' own thin-wall sizing of THIS state (measured once per content, memoised; its clock comes out of the
-    # budget): the predictor meshes the pair as the member does (`mesh_child.predictor_sizing`)
-    sizing = thin_sizing.plan_within(payload["brep_path"], deadline - time.monotonic())
     out, truncated = [], False
     work = tempfile.mkdtemp(prefix="v5_pair_")
     for n, (side_a, side_b) in enumerate(payload["pairs"]):
@@ -147,8 +143,7 @@ def v5_facet_cross(payload: dict) -> dict:
         brep = os.path.join(work, f"pair{n}.brep")
         BRepTools.Write_s(compound, brep)
         answer = _child({"brep": brep, "boxes": [_box(faces.FindKey(i)) for i in (*ga, *gb, *ring)],
-                         "n_a": len(ga), "n_b": len(gb), "part_box": part_box, "members": members,
-                         "sizing": sizing}, timeout_s=left)
+                         "n_a": len(ga), "n_b": len(gb), "part_box": part_box, "members": members}, timeout_s=left)
         for member in members:
             got = answer.get(member) or {}
             if "crossings" in got:

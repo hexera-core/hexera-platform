@@ -283,20 +283,8 @@ def gmsh_fields(gmsh: Any, sizing: dict, scale: float, size_max: float, boxes: d
 # ---- measuring (OCP; in a child process of its own) --------------------------------------------------------------
 
 def _read_step(step: str) -> Any:
-    """The shape of a STEP file - or of a BREP (`.brep`, a repair state in millimetres): the repair's facet-crossing
-    predictors measure the walls of the state they mesh, which is a BREP (`mesh_child.predictor_sizing`)."""
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.STEPControl import STEPControl_Reader
-
-    if step.lower().endswith(".brep"):
-        from OCP.BRep import BRep_Builder
-        from OCP.BRepTools import BRepTools
-        from OCP.TopoDS import TopoDS_Shape
-
-        shape = TopoDS_Shape()
-        if not BRepTools.Read_s(shape, step, BRep_Builder()) or shape.IsNull():
-            raise ValueError("BREP unreadable")
-        return shape
 
     reader = STEPControl_Reader()
     if reader.ReadFile(step) != IFSelect_RetDone:
@@ -583,17 +571,6 @@ def plan_for(step: str, timeout_s: float = MEASURE_TIMEOUT_S) -> dict:
         tmp.write_text(json.dumps(result, sort_keys=True))
         tmp.replace(memo)
         return result
-
-
-def plan_within(path: str, budget_s: float) -> dict | None:
-    """The plan the check's gmsh members would apply to `path` (a STEP or a repair state's BREP), for a repair-side
-    facet-crossing PREDICTOR (repair_v5 `close_faces_kernel`, `facet_local_kernel`; applied there by
-    `mesh_child.predictor_sizing`): `plan_for` within half of `budget_s`, never past the members' own measuring clock.
-    None when no wall was measured or there is no time (the predictor then meshes unsized)."""
-    if budget_s <= 2.0:
-        return None
-    plan = plan_for(str(path), min(MEASURE_TIMEOUT_S, 0.5 * budget_s))
-    return plan if plan.get("walls") else None
 
 
 def main(argv: Sequence[str]) -> int:

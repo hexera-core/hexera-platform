@@ -31,7 +31,7 @@ def _nearest(boxes: list[list[float]], gbox: tuple, scale: float) -> int:
 def predict(payload: dict) -> dict:
     import gmsh
 
-    from meshpipeline.cad.repair_v4.verdict.mesh_child import REPRODUCIBLE, _profile, predictor_sizing
+    from meshpipeline.cad.repair_v4.verdict.mesh_child import REPRODUCIBLE, _profile
     from meshpipeline.cad.repair_v5.facet_local import self_crossings
 
     x0, y0, z0, x1, y1, z1 = payload["part_box"]
@@ -54,8 +54,6 @@ def predict(payload: dict) -> dict:
         _s, options = _profile(profile, diag_mm * scale)
         for key, value in options.items():
             gmsh.option.setNumber(key, value)
-        # the member's own wall sizing (the plan of the state measured, `thin_sizing`), as the member applies it
-        predictor_sizing(gmsh, payload.get("sizing"), scale, options, diag_mm * scale)
         gmsh.model.mesh.generate(2)
         tags, coords, _ = gmsh.model.mesh.getNodes()
         xyz = {int(t): (coords[3 * i] / scale, coords[3 * i + 1] / scale, coords[3 * i + 2] / scale)
