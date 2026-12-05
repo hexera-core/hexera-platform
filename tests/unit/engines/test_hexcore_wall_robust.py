@@ -738,6 +738,53 @@ def test_a_remeshed_wall_that_cannot_be_gated_clean_falls_to_the_wrapped_skin(tm
     assert rec["gate"]["checks"]["passes"] and rec["wall_triangles"] == len(F)
 
 
+def _folds_left_forever(monkeypatch):
+    """A wall whose census always names one needle at one place (no mend can take it): closed, no crossing."""
+    from meshpipeline.cad.alpha_wrap import folds as FO
+    monkeypatch.setattr(FO, "census", lambda V, F, h=None: {"flat_folds": 0, "needles": 1,
+                                                            "fold_spots": [[1.0, 2.0, 3.0]]})
+
+
+def test_a_wall_left_with_only_a_needle_is_handed_on_placed_and_told(tmp_path, monkeypatch):
+    """WALL-join1: one bad spot never ends the run - a closed wall crossing nowhere, with only a needle left after every
+    rung, goes on to the fill's fold mend, placed and said; FOLDS_REFUSE = [True] refuses it as before."""
+    from meshpipeline.cad.alpha_wrap import stage as ST
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    V, F = _box(n=6)
+    monkeypatch.setattr(RM, "remesh", lambda *a, **k: (V.copy(), F.copy(), {}))
+    _folds_left_forever(monkeypatch)
+    said: list = []
+
+    def refuse(why, extra=None, *, by_clock=False):
+        said.append(why)
+        raise RuntimeError(why)
+
+    def clean(rec):
+        ST._clean_wall(rec, tmp_path, V, F, None, V[F], np.ones(len(F), bool), fl=None, offset=0.01, thin_floor=0.1,
+                       ridge_deg=None, step=lambda name, t: t, refuse=refuse, t=0.0, hmax=2.0, hmin=0.1, budget=None,
+                       lift_target=False, early=None, timeout_s=600.0)
+    rec: dict = {}
+    clean(rec)
+    fh = rec["folds_handed_on"]
+    assert not said and fh["rule"] == "WALL-join1" and fh["needles"] == 1 and fh["places"] == [[1.0, 2.0, 3.0]]
+    assert "(1, 2, 3) mm" in fh["words"] and fh["words"] in delivered_words(rec)
+    monkeypatch.setattr(ST, "FOLDS_REFUSE", [True])
+    with pytest.raises(RuntimeError):
+        clean({})
+    assert said and "could not be made clean" in said[0]
+
+
+def test_a_wall_that_crosses_itself_is_never_handed_on_for_folds(monkeypatch):
+    """WALL-join1 covers folds and needles only: a crossing, an open edge or a piece facing inward still fails the gate."""
+    from meshpipeline.cad.alpha_wrap import gate as G
+    V, F = _box(n=4)
+    _folds_left_forever(monkeypatch)
+    ck = G.checks(V, F)
+    assert ck["sound_but_folds"] and not ck["passes"]
+    ck = G.checks(V, F[:-2])
+    assert not ck["sound_but_folds"] and not ck["passes"]
+
+
 def test_a_remesh_failing_at_the_looser_panel_bound_is_made_again_at_the_plain_one(tmp_path, monkeypatch):
     """WALL-tmp18: the re-mesher stopping at the wrapped skin's looser panel bound is tried once at the plain bound
     (edges kept: not handed back to the caller); only that failing too goes on to the old rungs."""

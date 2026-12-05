@@ -540,7 +540,10 @@ def checks(V: np.ndarray, F: np.ndarray, *, several: bool = False) -> dict:
     # and neither crossing test sees them (vehicle, 5 Dec: 7 places, the fill failed 3 of 3)
     from meshpipeline.cad.alpha_wrap import folds as FO
     fo = FO.census(V, F) if len(F) else {"flat_folds": 0, "needles": 0, "fold_spots": []}
-    return {"triangles": int(len(F)), "open_edges": op, "shared_edges": sh, "pieces": int(len(vol)),
+    sound = op == 0 and sh == 0 and count_ok and inward == 0 and float(vol.sum()) > 0 and len(c) == 0
+    return {
+            # WALL-join1: closed, one way out, no crossing - only flat folds or needles may keep it from passing
+            "sound_but_folds": bool(sound),"triangles": int(len(F)), "open_edges": op, "shared_edges": sh, "pieces": int(len(vol)),
             "inward_pieces": inward, "nested_pieces": nested,
             "volume_mm3": float(vol.sum()), "crossing_triangles": int(len(c)), "q_min": round(float(q.min()), 6),
             "slivers": int((q < QBAD).sum()), "flat_folds": int(fo["flat_folds"]), "needles": int(fo["needles"]),
