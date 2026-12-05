@@ -98,8 +98,8 @@ def unfed_spaces(fluid: dict, rec: dict) -> dict | None:
     from meshpipeline.engines.bodyfit import fluid_solid as FS
     from meshpipeline.engines.bodyfit.region_sanity import REMARK_CHOICE
     spaces = [sp for sp in fluid.get("spaces") or [] if isinstance(sp, dict)]
-    if len(spaces) < 2:
-        return None
+    if len(spaces) < 2 or any(not isinstance(sp.get("openings"), list) for sp in spaces):
+        return None                         # one space, or a space whose openings were not read: not judged
     roles = {str(k): str(v) for k, v in (rec.get("roles") or {}).items()}
     held = [sorted(str(n) for n in sp.get("openings") or []) for sp in spaces]
     if any({"inlet", "outlet"} <= {roles.get(n, "") for n in names} for names in held):
