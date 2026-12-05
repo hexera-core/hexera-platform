@@ -516,8 +516,9 @@ def _build_dispatch_payload(*, job_id, owner_id: str, session_id, session, snaps
              # the default "Repair + mesh" or carries the review bypass, so a run without one
              # dispatches exactly the payload it always did
              **({"repair_goal": dict(repair_goal)} if repair_goal else {}),
-             # THE SIMPLIFICATION CHOICE as confirmed now: carried whenever the deployment offers it, ticked or not,
-             # so the run keeps it whatever the session is confirmed as later
+             # THE SIMPLIFICATION CHOICE as confirmed now: carried for a tick (or a choice that could not be read);
+             # none for a run nobody ticked or a deployment without it - the run reads none as not asked, and never
+             # reads the session later, so a re-confirmation cannot reach it either way
              **({"simplify": dict(simplify)} if simplify is not None else {})}
     return build_dispatch(**extra, **{
         "job_id": str(job_id),

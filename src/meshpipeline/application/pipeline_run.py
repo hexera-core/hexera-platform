@@ -316,8 +316,8 @@ class JobRequest:
         self.repair_goal = self._goal_request(repair_goal)
         # CAD SIMPLIFICATION'S CHOICE as it was approved ({"requested", "faces"}), carried like the repair goal so a
         # queued, redelivered or resumed run keeps its own - never a later re-confirmation of the same session. None
-        # when the dispatch carries none (the approving API had simplification off): not asked. `unread` when the
-        # approval could not read it: the run reads the confirmation itself at start.
+        # when the dispatch carries none (not ticked, or the approving API had simplification off): not asked.
+        # `unread` when the approval could not read it: the run reads the confirmation itself at start.
         self.simplify = self._simplify_request(simplify)
         # THE USER'S OWN NOTES, word for word (contracts/user_notes): read by every route's AI
         # steps and answered per requirement on the result. Empty for a run with none.

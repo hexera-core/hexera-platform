@@ -3731,6 +3731,10 @@ No rescreen: what is removed is not changed.
 Kept: the resume's repaired CAD and the engine fallback's way back (the owner's items), the soft limit's shipped
 clocks (the hundred-and-twenty-first), the branch's size.
 
+Live, d295bde35 (pass 131: "no news" waits for the long lane): own load simplified - 24 fillets, "less than 0.001%",
+the check 94.2 s, the staging proof 2.2 s, both lines, the rows "fillet 1/2/3"; marks: stale 409, ok 200, back with
+their map, gone 409; unticked: succeeded, no section; ticked: 24 fillets, 0.003%.
+
 ## 2026-12-06 - a hundred-and-thirty-second review: the lost-marks line made true again; no key for an unticked run
 
 | # | defect | fix |
@@ -3744,3 +3748,18 @@ Kept, with reasons:
 - The confirmation's earlier steps before a refusal of its marks: the ninety-fourth (the shell check starts once per
   session; the unit is recorded as the user set it, each time the same).
 - The simplify lane's soft limit: the hundred-and-twenty-first. The branch's size.
+
+## 2026-12-06 - a hundred-and-thirty-third review: words brought in line with the hundred-and-thirty-second
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) comments still said a dispatch with no `simplify` key came from an API with simplification off - after the hundred-and-thirty-second it also means not ticked | the payload builder, JobRequest, the dispatch contract and the test say both |
+| 2 | (nit) the lost-marks line promised "the result says if one was not found" - the result says so only when the part was simplified (a refusal or a timeout has its own sentence) | "...if the part is simplified, the result says if one was not found." (both copies) |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- A choice that could not be read at approval still carries the key (`unread`), which a fleet from before it refuses:
+  that run cannot be dispatched as "not asked" without guessing a tick it may hold; it needs a store failure and a
+  rolled-back fleet at once. The unticked run - nearly every run - no longer carries it.
+- The simplify lane's soft limit: the hundred-and-twenty-first.

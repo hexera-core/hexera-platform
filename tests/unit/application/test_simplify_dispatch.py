@@ -56,7 +56,7 @@ def test_approval_reads_the_choice_once_and_only_where_simplification_is_on(monk
     assert asyncio.run(approval._simplify_choice("s", logger=log)) is None      # the payload it always was
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
     assert asyncio.run(approval._simplify_choice("s", logger=log)) == {"requested": True, "faces": MARKS}
-    # unticked is carried too: a later tick on the same session must not reach this run
+    # unticked carries no key, and the run never reads the session for it: a later tick cannot reach this run
     monkeypatch.setattr("meshpipeline.application.geometry_confirmation.confirmed_simplify_choice",
                         lambda sid, strict=False: (False, {}))
     # not ticked: no key at all - the payload it always was, which a fleet from before the key still runs

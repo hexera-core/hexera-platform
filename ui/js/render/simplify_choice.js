@@ -47,8 +47,8 @@ export const MARK_WORDS = {
   // on another, and one record holds one map's marks): said, never a "kept" line beside marks that replace them
   lost: "The faces you marked before cannot be shown on the part as checked now, but they are kept: no feature where "
     + "they were made is removed, and the check looks for each face on the part by its size and place to hold or load "
-    + "it there - the result says if one was not found. Marking faces again replaces them all; untick the box to drop "
-    + "them.",
+    + "it there - if the part is simplified, the result says if one was not found. Marking faces again replaces them "
+    + "all; untick the box to drop them.",
 };
 const ROLE_BOX = { held: "simp-held", loaded: "simp-loaded" };
 

@@ -114,7 +114,7 @@ def _check_simplify(payload: dict, where: str) -> None:
     choice."""
     raw = payload.get("simplify")
     if raw is None:
-        return                                          # none carried: an API with simplification off - not asked
+        return                                          # none carried: not ticked, or simplification off - not asked
     if (not isinstance(raw, dict) or not isinstance(raw.get("requested"), bool)
             or not isinstance(raw.get("faces", {}), dict) or not isinstance(raw.get("unread", False), bool)):
         raise DispatchContractError(f"{where}: simplify must be {{requested: bool, faces: dict}}, got {raw!r}")
