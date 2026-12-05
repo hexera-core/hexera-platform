@@ -17,9 +17,11 @@ import numpy as np
 RULE = "LAD-cfd-tmp63"
 #: the switch (on)
 ENABLED = True
-#: openings narrower than this many wall cells do not carry the flow into a room behind them (two cells across an
-#: opening do not resolve flow through it)
-OPENING_CELLS = 2.0
+#: openings narrower than this many wall cells do not carry the flow into a room behind them (a few cells across an
+#: opening do not resolve flow through it). Probed on the CAD at the run's wall cell (lab, 5 Dec): a hollow blade with
+#: holes in its tip 8 rooms (4 cm3) at 2 cells, 11 (30 cm3) at 3; a hollow truck body 0 at 2, 1 (4 cm3) at 3; three
+#: solid controls (a heat sink's fins, a manifold, a body model) none at 2 or 3
+OPENING_CELLS = 3.0
 #: the voxel edge, a share of the wall cell
 VOXEL_SHARE = 0.5
 #: never more voxels than this: the voxel is made coarser (the openings' bound is said with the voxel used)
