@@ -1206,6 +1206,12 @@ def p_fill_cells(spec: dict, tris: int) -> float:
     """WALL-tmp4: the cells route P's fill is expected to write besides the layers: the plan's, or with the cube fill
     the band round the layers (P_BAND_PER_TRIANGLE a wall triangle) when that is fewer."""
     plan = max(float(spec.get("estimated_cells") or 0.0), 0.0)
+    if spec.get("wrapped") and plan > 0:
+        # LAD-cfd-tmp65: on a wrapped wall the tetrahedra are graded from the wall's own cells - priced at the wrapped
+        # run's own count a wall triangle, never the plan's whole-domain count (a 0.24 M-triangle wrapped wall was
+        # priced on 18.6 M planned cells, 24.8 GB, and route P skipped, when its fill makes about 3.6 M)
+        from meshpipeline.engines.bodyfit.wrapped_run import TETS_CELLS_PER_WALL_TRIANGLE
+        plan = min(plan, TETS_CELLS_PER_WALL_TRIANGLE * float(tris))
     if HEXCORE[0]:
         band = P_BAND_PER_TRIANGLE * float(tris)
         return min(plan, band) if plan > 0 else band

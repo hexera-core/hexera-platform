@@ -169,6 +169,16 @@ def test_a_join_point_slid_past_the_cap_is_put_back_where_it_can_only_be_one_poi
     assert far == {}
 
 
+# ------------------------------------------------------------------ LAD-cfd-tmp65: a wrapped wall's fill priced -------
+def test_a_wrapped_walls_tetrahedra_are_priced_from_its_own_cells(monkeypatch):
+    from meshpipeline.engines.bodyfit.wrapped_run import TETS_CELLS_PER_WALL_TRIANGLE
+    monkeypatch.setattr(BM, "HEXCORE", [False])
+    spec = {"estimated_cells": 18_500_000}
+    assert BM.p_fill_cells(spec, 240_000) == 18_500_000                    # a CAD wall: the plan, as before
+    assert BM.p_fill_cells({**spec, "wrapped": True}, 240_000) == TETS_CELLS_PER_WALL_TRIANGLE * 240_000
+    assert BM.p_fill_cells({"estimated_cells": 1_000_000, "wrapped": True}, 240_000) == 1_000_000
+
+
 # ------------------------------------------------------------------ LAD-cfd-tmp63: rooms behind narrow openings --------
 def _hollow(open_: bool) -> np.ndarray:
     """A 40 mm box with a 30 mm room inside (5 mm walls) and, when `open_`, a 10 mm square duct through its top wall
