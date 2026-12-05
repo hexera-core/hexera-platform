@@ -15,7 +15,12 @@
 * the wall's own loops (the gate's moves, the stitching, the sharp edges, the inside corners) tick per move or round:
   kind "wall".
 QUIET keeps the longest quiet each kind showed in this process - information only (it goes to the record's
-"watch_quiet_s", never into the wall), read to set the window table's rows (tools: hexwall_lab/quiet.py)."""
+"watch_quiet_s", never into the wall), read to set the window table's rows (tools: hexwall_lab/quiet.py).
+
+THE STAGE'S OWN LOG CARRIES THE TICKS (WALL-tmp28): whoever watches the wall stage as one child (the runner, on the stage's
+log) sees the same progress - each child program's newest line is echoed to the stage's output ("[wrap_fine] [aw]
+gates ..."), at most one a look, and each loop says its count ("[wall] the gate: 4096") at most every SAY_EVERY_S.
+Output only: what is said never changes the wall."""
 from __future__ import annotations
 
 import os
@@ -34,6 +39,30 @@ REMESH_VERBOSITY = "5"
 #: the longest quiet each kind showed in this process (s) - information only
 QUIET: dict[str, float] = {}
 _VERSION: dict[str, int] = {}
+#: WALL-tmp28: a loop says its count on the stage's output at most this often (output only; the wall never depends on it)
+SAY_EVERY_S = 5.0
+#: ... and an echoed line is cut to this many characters
+SAY_CHARS = 200
+
+
+def say(line: str) -> None:
+    """One progress line on the stage's own output (WALL-tmp28) - what the stage's watcher reads as a token."""
+    print(f"[wall] {line}"[:SAY_CHARS], flush=True)
+
+
+def _newest_line(path: Path, start: int) -> tuple[str, int]:
+    """(the newest complete line written to `path` since byte `start`, the offset after it) - ('', start) if none."""
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(start)
+            chunk = fh.read()
+    except OSError:
+        return "", start
+    end = chunk.rfind(b"\n")
+    if end < 0:
+        return "", start
+    lines = [ln for ln in chunk[:end].split(b"\n") if ln.strip()]
+    return (lines[-1].decode("utf-8", "replace").strip() if lines else ""), start + end + 1
 
 
 def on() -> bool:
@@ -80,6 +109,7 @@ def run_child(cmd: Sequence[str], kind: str, *, log_path: Path, cwd: str | os.Pa
     until it ends or is stalled / crawling (then its whole group is stopped). Returns progress_watch.ChildOutcome."""
     from meshpipeline.engines import progress_watch as PW
     with open(log_path, "ab") as fh:
+        start = fh.tell()
         proc = popen(list(cmd), cwd=None if cwd is None else str(cwd), stdout=fh, stderr=subprocess.STDOUT,
                      **PW.new_group())
         w = PW.ChildWatch(proc.pid, kind, logs=[log_path], counters=counters, outputs=outputs,
@@ -88,6 +118,10 @@ def run_child(cmd: Sequence[str], kind: str, *, log_path: Path, cwd: str | os.Pa
         while proc.poll() is None:
             verdict = w.poll()
             _note(kind, w.watch.quiet_s())
+            # WALL-tmp28: the child's newest line on the stage's own output
+            line, start = _newest_line(Path(log_path), start)
+            if line:
+                print(f"[{kind}] {line}"[:SAY_CHARS], flush=True)
             if verdict is not None:
                 stopped = PW.kill_group(proc, sleep=sleep)
                 return PW.ChildOutcome(proc.returncode, w.record(stopped=stopped), list(cmd))
@@ -109,6 +143,8 @@ class Loop:
         self.every = max(1, int(every))
         self._n = 0
         self.verdict: Any = None
+        self.what = what
+        self._said = time.monotonic()
 
     def tick(self, done: float | None = None) -> bool:
         """Report progress; True once the loop is stuck (stop it, take the next planned step)."""
@@ -122,6 +158,11 @@ class Loop:
         if self.stuck():
             return True
         self.w.tick(done)
+        now = time.monotonic()
+        if now - self._said >= SAY_EVERY_S:
+            # WALL-tmp28: the count on the stage's own output (output only)
+            self._said = now
+            say(f"{self.what}: {self._n if done is None else done}")
         return False
 
     def stuck(self) -> bool:
@@ -143,4 +184,5 @@ class Loop:
         return self.w.record().facts(then=then)
 
 
-__all__ = ["QUIET", "REMESH_VERBOSITY", "WRAP_COUNTER", "Loop", "on", "program_version", "run_child", "wrap_kind"]
+__all__ = ["QUIET", "REMESH_VERBOSITY", "SAY_EVERY_S", "WRAP_COUNTER", "Loop", "on", "program_version", "run_child",
+           "say", "wrap_kind"]

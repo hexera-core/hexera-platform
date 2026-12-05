@@ -105,6 +105,11 @@ def wall_cells(spec: dict, triangles: int) -> int:
     return int(est + max(0.0, triangles - planned) * each)
 
 
+#: WALL-tmp28: gmsh's verbosity while it meshes the wall: its information lines, one per curve and face meshed, are the
+#: stage's progress ticks
+SURFACE_VERBOSITY = 4
+
+
 def _mesh_wall(gmsh, spec: dict, rec: dict, wall: list[int] | None) -> None:
     """The 2D mesh, fitted to the plan: when the wall's triangles (on `wall`, None = every surface) make the
     measured mesh (wall_cells) bigger than both the plan's estimate and its budget, the smallest size the curves may
@@ -130,7 +135,15 @@ def _mesh_wall(gmsh, spec: dict, rec: dict, wall: list[int] | None) -> None:
     def generate() -> None:
         # every pass from the same seed (repeatable: engines/determinism.py), the first wall and each re-mesh alike
         gmsh.option.setNumber("Mesh.RandomSeed", int(det.GMSH_RANDOM_SEED))
-        gmsh.model.mesh.generate(2)
+        # WALL-tmp28: each curve and face gmsh meshes is a line on the stage's output ("[ 40%] Meshing surface 12 ...",
+        # N of M as a share) - the stage's watcher reads them as progress; output only, the mesh is the same
+        said = gmsh.option.getNumber("General.Verbosity")
+        gmsh.option.setNumber("General.Verbosity", max(said, SURFACE_VERBOSITY))
+        print(f"[surface] wall mesh pass {len(rec.get('wall_min_steps_mm') or []) + 1}", flush=True)
+        try:
+            gmsh.model.mesh.generate(2)
+        finally:
+            gmsh.option.setNumber("General.Verbosity", said)
 
     def count() -> int:
         if wall is None:
@@ -576,6 +589,7 @@ def join_solids(gmsh, ws: Path, cad: dict, rec: dict, close_mm: float | None = N
                  "largest_mm3": round(ref["largest"], 6), "tries": []}
     rec["join"] = out
     for k, fuzz in enumerate((0.0, *FUSE_FUZZ)):
+        print(f"[surface] joining {len(vols)} solids into one body, try {k + 1}", flush=True)
         t = time.monotonic()
         if k:
             gmsh.clear()
@@ -720,6 +734,7 @@ def _mesh_wall_mended(gmsh, spec: dict, rec: dict) -> bool:
                  "why": first or "the 2D mesh left them bare",
                  "at_mm": [[round(x, 3) for x in gmsh.model.getBoundingBox(2, s)] for s in bare[:5]]}
     rec["bare_faces"] = out
+    print(f"[surface] meshing again the {len(bare)} faces left bare", flush=True)
     for s in bare:
         gmsh.model.mesh.setAlgorithm(2, s, MEND_FACE_ALGORITHM)
     gmsh.model.mesh.clear()
@@ -834,6 +849,7 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
             # rulebook 146: the edge cells never cost a wall (edge_sizing.SHARED_RETRIES)
             shared_log.append({"shared_edges": n_shared, "curves": sorted(curves), "sized_curves_next": len(nxt)})
             tries += 1
+            print(f"[surface] edge cells sized again, try {tries}", flush=True)
             rows = nxt
             ES.clear_fields(gmsh)
         if shared_log:
@@ -853,11 +869,13 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
             rec["why"] = _shared_edges_words(rec["non_manifold_edges"])
             return FOLDED
         rec["faces_flipped"] = _orient(gmsh, X, T, per)
+        print("[surface] checking the wall for folds and crossings", flush=True)
         if _folded(gmsh, rec, None) or _crosses(gmsh, rec, None):
             return FOLDED
         _closed_cavities_left_out(gmsh, X, rec)
         Xw, Tw = _wall_mesh(gmsh, None)
         note_stage(ws, "wall_mend", "mending the wall")
+        print("[surface] mending the wall", flush=True)
         Tc = _clean_wall(Xw, Tw, spec, rec)
         if Tc is not None:
             # the wall with its needles and caps mended (engines/bodyfit/wall_clean), single precision as gmsh writes

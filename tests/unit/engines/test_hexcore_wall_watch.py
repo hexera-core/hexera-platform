@@ -242,3 +242,37 @@ def test_a_wall_with_no_bad_face_meshes_once_and_says_nothing(monkeypatch):
         assert calls == [1] and "bare_faces" not in rec and BM.specks_words(rec) == ""
     finally:
         gmsh.finalize()
+
+
+def test_the_stage_output_carries_each_childs_newest_line_and_each_loops_count(tmp_path, monkeypatch, capsys):
+    """WALL-tmp28: whoever watches the wall stage as one child sees its progress - the wrap program's counter lines are
+    echoed to the stage's output, and a loop says its count."""
+    from meshpipeline.cad.alpha_wrap import watched as WA
+    busy = _exe(tmp_path, "busy", ["for i in 1 2 3 4; do echo \"[aw] gates $i\"; sleep 0.4; done"])
+    got = WA.run_child([busy], "wrap_fine", log_path=tmp_path / "b.log", counters=WA.WRAP_COUNTER, poll_s=0.2)
+    assert got.returncode == 0
+    out = capsys.readouterr().out
+    echoed = [ln for ln in out.splitlines() if ln.startswith("[wrap_fine] [aw] gates ")]
+    assert len(echoed) >= 2 and len(set(echoed)) == len(echoed)
+    monkeypatch.setattr(WA, "SAY_EVERY_S", 0.0)
+    loop = WA.Loop("the gate")
+    assert not loop.tick(7)
+    assert "[wall] the gate: 7" in capsys.readouterr().out
+
+
+def test_the_cad_wall_mesh_prints_a_line_per_face_it_meshes(capfd):
+    """WALL-tmp28: the CAD wall's 2D mesh prints each face it meshes (and its pass) on the stage's output."""
+    import gmsh
+
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    BM._start(gmsh, 1)
+    try:
+        gmsh.option.setNumber("Mesh.MeshSizeMax", 2.0)
+        _box_and_speck(gmsh)
+        BM._mesh_wall(gmsh, {"wall_m": 2.0 / BM.MM, "estimated_cells": 10**9}, {}, None)
+        assert gmsh.option.getNumber("General.Verbosity") == 3          # put back
+    finally:
+        gmsh.finalize()
+    out = capfd.readouterr().out
+    assert "[surface] wall mesh pass 1" in out
+    assert sum("Meshing surface" in ln for ln in out.splitlines()) >= 7

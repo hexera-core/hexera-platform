@@ -40,7 +40,7 @@ using Point_3 = K::Point_3;
 using Mesh = CGAL::Surface_mesh<Point_3>;
 
 // a progress line every this many gates treated (a gate is one facet of the flood's queue)
-static const unsigned long long TICK_GATES = 1ull << 17;
+static const unsigned long long TICK_GATES = 1ull << 15;
 
 // The wrap's own visitor with the progress lines; every hook it does not name stays CGAL's default (does nothing).
 struct Progress : public CGAL::Alpha_wraps_3::internal::Wrapping_default_visitor {
