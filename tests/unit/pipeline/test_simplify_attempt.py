@@ -289,6 +289,8 @@ def test_geometry_that_does_not_stage_is_not_promoted(tmp_path, monkeypatch, sim
     out = _run(_state(tmp_path))
     assert out["simplify_attempt"]["outcome"] == "not_promoted"
     assert "geometry" not in out and "simplify_lineage" not in out
+    # the simplified file nothing will read is not left in the job's workspace
+    assert not list(Path(simplifies[0][0]).parent.glob("*-simplified*"))
 
 
 def test_a_staging_ladder_that_ran_out_of_time_is_not_proved_never_refused(tmp_path, monkeypatch, simplifies):
@@ -298,6 +300,7 @@ def test_a_staging_ladder_that_ran_out_of_time_is_not_proved_never_refused(tmp_p
                         (False, "StagingCrashed: the CAD file could not be staged: it ran past 12 s"))
     out = _run(_state(tmp_path))
     assert out["simplify_attempt"]["outcome"] == "not_proved"
+    assert not list(Path(simplifies[0][0]).parent.glob("*-simplified*"))
     assert out["simplify_attempt"]["status"] == "inconclusive"
     assert "geometry" not in out and "simplify_lineage" not in out
 

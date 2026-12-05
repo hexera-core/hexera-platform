@@ -2965,3 +2965,14 @@ Kept, with reasons:
 - The repair staging proof's 60 s rung floor as a default argument of stages_for: the value main had inline
   (`max(60.0, ...)`), unchanged - CRS rule 1 governs changing a limit, and none changed; simplification passes its own.
 - The branch's size (the split, above).
+
+## 2026-12-06 - an eighty-third review: no correctness finding; one leftover file removed, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) a declined promotion (not staged, the proof out of time, the wait run out, a file that could not be adopted) left `<stem>-simplified.step` in the job's workspace, though nothing reads it unless it is promoted | every decline after the move deletes it; an abandoned proof that then finds it gone only fails, and its answer is not waited for. Tests: not promoted and not proved each leave no simplified file |
+
+Kept, with reasons:
+- The repair's 60 s rung floor as stages_for's default: answered in the eighty-second (the value main had inline,
+  unchanged; no limit changed).
+- The branch's size (the split, above).

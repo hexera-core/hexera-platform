@@ -233,6 +233,8 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     verification = dict(measured.get("verification") or {})
     kept = tuple(str(c.id) for c in simplified_report.candidates)
     from meshpipeline.pipeline.simplify_promote import PromotionRefused, ProofOutOfTime, promote
+    # every decline below deletes the simplified file: nothing reads it unless it is promoted (an abandoned proof that
+    # then finds it gone only fails, and its answer is not waited for)
     try:
         simplified = _derived_source(original, destination)
         t_promote = time.monotonic()
@@ -254,6 +256,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
             # the time it HAD: what was left of the simplification's clock, not the whole of it
             note_time_limit("cad_simplify_promote", "the staging proof ran past its time limit: "
                             "the geometry it had is meshed", rule=TIME_SIMPLIFY_CLOCK, budget_s=float(left))
+            destination.unlink(missing_ok=True)
             return _declined(f"the staging proof did not finish in the {left:.0f}s left of the simplification's "
                              f"{scfg.CAD_SIMPLIFY_TIMEOUT_S:.0f}s, so it was not proved", outcome="not_proved",
                              status="inconclusive")
@@ -261,6 +264,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         # the ladder's last rung ran past its share of the clock: not proved, as the wait running out is - never the
         # simplified part refused
         logger.info("node_simplify_attempt: %s - job_id=%s", exc, job_id)
+        destination.unlink(missing_ok=True)
         return _declined(f"the staging proof did not finish in the {left:.0f}s left of the simplification's "
                          f"{scfg.CAD_SIMPLIFY_TIMEOUT_S:.0f}s, so it was not proved", outcome="not_proved",
                          status="inconclusive")
@@ -269,11 +273,13 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         _log(job_id, {"outcome": "not_promoted", "refused_because": str(exc),
                       "operations": [dict(op) for op in simplified_report.operations],
                       "measurements": measured})
+        destination.unlink(missing_ok=True)
         return _declined(f"the simplified geometry was not promoted: {exc}", outcome="not_promoted",
                          status="refused")
     except Exception as exc:  # noqa: BLE001
         logger.warning("node_simplify_attempt: the simplified file could not be adopted (%s) - "
                        "job_id=%s", type(exc).__name__, job_id)
+        destination.unlink(missing_ok=True)
         return _declined(f"the simplified file could not be adopted: {type(exc).__name__}",
                          outcome="not_promoted", status="inconclusive")
 
