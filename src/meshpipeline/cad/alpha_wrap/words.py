@@ -365,6 +365,10 @@ def inside_delivered_words(rec: Mapping, why: str = "") -> str:
                      f"their length), {_mm(d.get('sharp_edges_max_mm'))} at the most.")
     if rec.get("sealed_gap_mm"):
         parts.append(f"Gaps narrower than about {_mm(rec.get('sealed_gap_mm'))} in the part's walls were sealed.")
+    fh = rec.get("folds_handed_on")
+    if isinstance(fh, Mapping) and fh.get("words"):
+        # WALL-join1: flat folds or needles on the inside wall, handed on to be mended there, placed
+        parts.append(str(fh["words"]))
     gap = rec.get("small_gap_closed") or {}
     if gap:
         at = gap.get("at_mm")

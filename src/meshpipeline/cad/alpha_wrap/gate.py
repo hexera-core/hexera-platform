@@ -552,6 +552,26 @@ def checks(V: np.ndarray, F: np.ndarray, *, several: bool = False) -> dict:
             and not fo["flat_folds"] and not fo["needles"]}
 
 
+#: WALL-join1, ONE BAD SPOT NEVER ENDS THE RUN (the owner): a wall that is closed, faces one way and crosses nowhere but
+#: holds flat folds or needles (WALL-tmp37) goes on with them placed and told - the outside wall stage
+#: (stage._folds_handed_on) and the inside one (internal_mesh, inside.py: their rim clean INT-tmp5 and the fill's fold
+#: mend LAD-cfd-tmp76 take them where they are). FOLDS_REFUSE = [True] restores the old refusal everywhere.
+FOLDS_REFUSE = [False]
+
+
+def only_folds(ck: dict) -> bool:
+    """WALL-join1: the gate's verdict is held back by flat folds or needles alone (closed, one way out, no crossing)."""
+    if not ck.get("sound_but_folds") or any(int(ck.get(k) or 0) for k in (
+            "open_edges", "shared_edges", "crossing_triangles", "inward_pieces", "nested_pieces")):
+        return False
+    return int(ck.get("flat_folds") or 0) + int(ck.get("needles") or 0) > 0
+
+
+def handed_on(ck: dict) -> bool:
+    """WALL-join1: the wall goes on although the gate did not pass it (only folds or needles left, switch off)."""
+    return not FOLDS_REFUSE[0] and not ck.get("passes") and only_folds(ck)
+
+
 def crossing_spots(V: np.ndarray, F: np.ndarray, most: int = 20_000) -> list[list[float]]:
     """The centres (mm) of the wall's crossing triangles, at most `most` (LAD-cfd-tmp18: where the recovered edges are
     left off when the wall is made again)."""

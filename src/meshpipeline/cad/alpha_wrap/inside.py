@@ -1481,7 +1481,12 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *,
             rec.setdefault("lids_shaping_undone", []).append({"kept": "flat lids" if shaped == 2 else "nothing",
                                                               **grec["checks"]})
             continue
-        if not grec["checks"]["passes"]:
+        if G.handed_on(grec["checks"]):
+            # WALL-join1: only flat folds or needles left (WALL-tmp37) - handed on, placed; the rim clean (INT-tmp5)
+            # and the fill's fold mend take them where they are
+            from meshpipeline.cad.alpha_wrap.stage import _folds_handed_on
+            rec["folds_handed_on"] = _folds_handed_on(grec["checks"])
+        elif not grec["checks"]["passes"]:
             ck = grec["checks"]
             refuse("not_clean", users=False, open_edges=ck["open_edges"], crossing=ck["crossing_triangles"],
                    pieces=ck["pieces"])

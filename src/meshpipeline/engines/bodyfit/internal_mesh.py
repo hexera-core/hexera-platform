@@ -649,7 +649,12 @@ def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
                 W2, WF2, L2, ck = W3, WF3, L3, ck3
                 rec["gate"]["checks"] = ck
                 rec["pieces_dropped"] = dropped
-    if not ck["passes"]:
+    if G.handed_on(ck):
+        # WALL-join1: only flat folds or needles left (WALL-tmp37) - the rim clean below and the fill's fold mend take
+        # them where they are; placed in the record
+        from meshpipeline.cad.alpha_wrap.stage import _folds_handed_on
+        rec["folds_handed_on"] = _folds_handed_on(ck)
+    elif not ck["passes"]:
         rec["why"] = "the wrapped wall could not be made clean at the plan's sizes"
         return FAILED
     if ck["slivers"]:

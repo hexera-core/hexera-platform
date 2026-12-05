@@ -398,18 +398,9 @@ GRAFT_SHARE = 0.1
 WRAPPED_WALL_RULE = "WALL-tmp23"
 #: WALL-join1, ONE BAD SPOT NEVER ENDS THE RUN (the owner): a wall that is closed, faces one way and crosses nowhere,
 #: but still holds flat folds or needles after every rung, is handed on with them placed and told - the fill's own
-#: fold mend (engines/bodyfit/wall_spot_mend, LAD-cfd-tmp76) mends them where they are. FOLDS_REFUSE = [True]
+#: fold mend (engines/bodyfit/wall_spot_mend, LAD-cfd-tmp76) mends them where they are. gate.FOLDS_REFUSE = [True]
 #: restores the old way (the wrap refused on them).
 RULE_FOLDS_ON = "WALL-join1"
-FOLDS_REFUSE = [False]
-
-
-def _only_folds(ck: dict) -> bool:
-    """WALL-join1: the gate's verdict is held back by flat folds or needles alone (closed, one way out, no crossing)."""
-    if not ck.get("sound_but_folds") or any(int(ck.get(k) or 0) for k in (
-            "open_edges", "shared_edges", "crossing_triangles", "inward_pieces", "nested_pieces")):
-        return False
-    return int(ck.get("flat_folds") or 0) + int(ck.get("needles") or 0) > 0
 
 
 def _folds_handed_on(ck: dict) -> dict:
@@ -422,6 +413,8 @@ def _folds_handed_on(ck: dict) -> dict:
     words = (f"{n} wall triangle{'s' if n != 1 else ''} lay folded flat or very thin{near}; they were mended where they "
              "are in the next step rather than stopping the mesh.")
     return {"rule": RULE_FOLDS_ON, "flat_folds": nf, "needles": nn, "places": at, "words": words}
+
+
 #: WALL-tmp21: THE PLAN IS MADE ONCE, FROM COUNTS AND THE PLANNED SECONDS. `timeout_s` is a number the caller plans by
 #: (engines/bodyfit/wrapped_run: from the job's stated minutes, never from the time left) - the same deadline gives the
 #: same plan on any load (joined tree 2, 5 Dec: two runs of one part planned 673.65 s and 677.7 s from the time left,
@@ -873,7 +866,7 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
                                thin_floor=thin_floor, ridge_deg=ridge_deg, step=step, refuse=refuse, t=t, hmax=hmax,
                                hmin=hmin, budget=budget, lift_target=lift_target, early=early, timeout_s=timeout_s,
                                fit=fit, cap=cap, last=True, raw=True, skin=None, edge_scale=edge_scale)
-        if FOLDS_REFUSE[0] or not _only_folds(ck):
+        if not G.handed_on(ck):
             refuse("the wrapped wall could not be made clean (" + _faults(ck) + ")")
         # WALL-join1: only flat folds or needles are left - the wall is handed on, placed and told; the fill's fold
         # mend (LAD-cfd-tmp76) takes them where they are, never the whole run for a few spots

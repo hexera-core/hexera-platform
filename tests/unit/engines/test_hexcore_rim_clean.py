@@ -21,7 +21,9 @@ def test_the_box_has_a_rim_sliver_and_passes_the_gate():
     q = quality(_V, _F)
     assert (q < G.QBAD).sum() == 1
     ck = G.checks(_V, _F)
-    assert ck["passes"] and ck["slivers"] == 1
+    # (joined 4: WALL-tmp37 names the rim sliver as a needle, so the strict verdict is off; the wall is still sound and
+    # is handed on with it placed - WALL-join1 - for the fill's mend)
+    assert not ck["passes"] and ck["sound_but_folds"] and ck["needles"] == 1 and ck["slivers"] == 1
 
 
 def test_the_rim_sliver_is_taken_out_and_the_rim_kept():

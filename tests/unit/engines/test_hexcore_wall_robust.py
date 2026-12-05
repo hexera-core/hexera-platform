@@ -747,7 +747,7 @@ def _folds_left_forever(monkeypatch):
 
 def test_a_wall_left_with_only_a_needle_is_handed_on_placed_and_told(tmp_path, monkeypatch):
     """WALL-join1: one bad spot never ends the run - a closed wall crossing nowhere, with only a needle left after every
-    rung, goes on to the fill's fold mend, placed and said; FOLDS_REFUSE = [True] refuses it as before."""
+    rung, goes on to the fill's fold mend, placed and said; gate.FOLDS_REFUSE = [True] refuses it as before."""
     from meshpipeline.cad.alpha_wrap import stage as ST
     from meshpipeline.cad.alpha_wrap.words import delivered_words
     V, F = _box(n=6)
@@ -768,7 +768,8 @@ def test_a_wall_left_with_only_a_needle_is_handed_on_placed_and_told(tmp_path, m
     fh = rec["folds_handed_on"]
     assert not said and fh["rule"] == "WALL-join1" and fh["needles"] == 1 and fh["places"] == [[1.0, 2.0, 3.0]]
     assert "(1, 2, 3) mm" in fh["words"] and fh["words"] in delivered_words(rec)
-    monkeypatch.setattr(ST, "FOLDS_REFUSE", [True])
+    from meshpipeline.cad.alpha_wrap import gate as G
+    monkeypatch.setattr(G, "FOLDS_REFUSE", [True])
     with pytest.raises(RuntimeError):
         clean({})
     assert said and "could not be made clean" in said[0]
@@ -780,9 +781,12 @@ def test_a_wall_that_crosses_itself_is_never_handed_on_for_folds(monkeypatch):
     V, F = _box(n=4)
     _folds_left_forever(monkeypatch)
     ck = G.checks(V, F)
-    assert ck["sound_but_folds"] and not ck["passes"]
+    assert ck["sound_but_folds"] and not ck["passes"] and G.handed_on(ck)
+    assert not G.handed_on({**ck, "crossing_triangles": 3})        # (a stood-in crossing count wins over the flag)
+    monkeypatch.setattr(G, "FOLDS_REFUSE", [True])
+    assert not G.handed_on(ck)
     ck = G.checks(V, F[:-2])
-    assert not ck["sound_but_folds"] and not ck["passes"]
+    assert not ck["sound_but_folds"] and not ck["passes"] and not G.handed_on(ck)
 
 
 def test_a_remesh_failing_at_the_looser_panel_bound_is_made_again_at_the_plain_one(tmp_path, monkeypatch):
