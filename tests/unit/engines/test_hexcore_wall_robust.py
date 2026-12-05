@@ -326,6 +326,36 @@ def test_a_probe_slow_for_its_faces_makes_the_wrap_coarser_on_a_ladder_of_sizes(
     assert WR.first_size(tmp_path / "s.stl", tmp_path, 451.0, 1.5e5, seconds=486.0)[0] == pytest.approx(a)
 
 
+def test_the_first_wrap_is_priced_from_counts_never_the_probes_seconds(tmp_path, monkeypatch):
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    taken = [1.0]
+    # an owner-like vehicle: 1631 mm, 0.5 faces per alpha^2 of area, a 104k-triangle soup, 265 s planned
+    diag, k = 1631.0, 0.5028
+    a0 = WR.sizes(diag)[0]
+    area = 7994 * (8 * a0) ** 2 / k
+
+    def probe(soup, out, alpha, offset, *, timeout, exe=None):
+        return {"ok": True, "faces": int(k * area / alpha ** 2), "seconds": taken[0]}
+    monkeypatch.setattr(WR, "run_alphawrap", probe)
+    got = []
+    for t in (1.0, 4.6, 60.0):
+        # an idle machine, the loaded sweep VM's 4.6 s, a very slow one: the same size - the seconds are not read
+        taken[0] = t
+        a, rec = WR.first_size(tmp_path / "s.stl", tmp_path, diag, area, seconds=265.0, soup_triangles=103_898)
+        got.append(a)
+        assert rec["price_rule"] == "WALL-tmp14" and rec["probe"]["seconds_measured"] == t
+    assert got[0] == got[1] == got[2]
+    # the vehicle fits at its own size (the loaded VM's probe reading had doubled it)
+    assert got[0] == pytest.approx(a0) and rec["priced_s"] <= 265.0
+    # a short plan: coarser, by the square root of the faces' overshoot, its priced time then the plan
+    a, rec = WR.first_size(tmp_path / "s.stl", tmp_path, diag, area, seconds=150.0, soup_triangles=103_898)
+    assert a > a0 and rec["priced_s"] == pytest.approx(150.0, rel=0.01)
+    # the price grows with the soup read and the skin made
+    assert WR.wrap_price(1e6, 1e6) > WR.wrap_price(1e6, 1e5) > WR.wrap_price(1e5, 1e5)
+    assert WR.wrap_price(WR.faces_for_price(400.0, 2e5), 2e5) == pytest.approx(400.0, rel=1e-6)
+    assert WR.faces_for_price(10.0, 0) == WR.PRICE_FACES_FLOOR
+
+
 def test_a_probe_that_goes_inside_the_body_starts_the_wrap_at_its_size(tmp_path, monkeypatch):
     from meshpipeline.cad.alpha_wrap import mesh_ops as MO
     from meshpipeline.cad.alpha_wrap import wrap as WR

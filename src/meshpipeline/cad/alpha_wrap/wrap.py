@@ -202,16 +202,56 @@ def faces_for_seconds(seconds: float) -> float:
     return 1e6 * (max(0.0, float(seconds)) / WRAP_S_PER_MFACE) ** (1.0 / WRAP_S_EXP)
 
 
+#: WALL-tmp14, THE FIRST WRAP IS PRICED FROM COUNTS: a wrap's seconds = PRICE_MARGIN x (a start-up term + a term for the
+#: soup it reads + a term for the skin it makes, faces^PRICE_FACE_EXP), fitted on the sweep's logged wraps at the
+#: standard offset (146 runs, batches 001/002 and the owner parts: measured / priced p50 0.86, p90 1.33 - the margin).
+#: The probe's own seconds are never read: a probe of 8-9 thousand faces is mostly program start-up, and scaling its
+#: time as if per face made both owner parts wrap at twice their planned size on loaded sweep VMs (a wrap at alpha
+#: rounds inside corners and sets sharp edges back by about alpha). Sizes and counts only - the same file and deadline
+#: plan the same wrap on any machine; the wrap's clock stays the safety stop (a size too slow there goes one size
+#: coarser, said): files far slower per face than the price (a thin plate read from a few thousand large triangles,
+#: 3-4.5 x) are caught there
+RULE_PRICE = "WALL-tmp14"
+PRICE_START_S = 63.4
+PRICE_S_PER_MSOUP = 107.3
+PRICE_S_PER_MFACE = 196.6
+PRICE_FACE_EXP = 1.15
+PRICE_MARGIN = 1.33
+#: ...and a first wrap is always allowed at least this many faces (about its start-up time): a short share never makes
+#: the first size the coarsest allowed through the price's fixed terms alone
+PRICE_FACES_FLOOR = 50_000
+
+
+def wrap_price(faces: float, soup_triangles: float) -> float:
+    """WALL-tmp14: the priced seconds of a wrap making `faces` faces from a soup of `soup_triangles`."""
+    return PRICE_MARGIN * (PRICE_START_S + PRICE_S_PER_MSOUP * max(0.0, float(soup_triangles)) / 1e6
+                           + PRICE_S_PER_MFACE * (max(0.0, float(faces)) / 1e6) ** PRICE_FACE_EXP)
+
+
+def faces_for_price(seconds: float, soup_triangles: float) -> float:
+    """WALL-tmp14: the most skin faces a wrap of this soup may make in `seconds` (at least PRICE_FACES_FLOOR)."""
+    room = float(seconds) / PRICE_MARGIN - PRICE_START_S - PRICE_S_PER_MSOUP * max(0.0, float(soup_triangles)) / 1e6
+    f = 1e6 * (max(0.0, room) / PRICE_S_PER_MFACE) ** (1.0 / PRICE_FACE_EXP)
+    return max(float(PRICE_FACES_FLOOR), f)
+
+
 def first_size(soup_stl: Path, workdir: Path, diag_mm: float, area_mm2: float, *, seconds: float,
-               exe: str | None = None) -> tuple[float, dict]:
+               exe: str | None = None, soup_triangles: int | None = None) -> tuple[float, dict]:
     """WALL-tmp3: (the wrap size to start at, its record) - sizes()'s alpha, or coarser so the first wrap's priced time
-    fits `seconds`."""
+    fits `seconds`. WALL-tmp14: given `soup_triangles`, priced by wrap_price from counts only (the probe's seconds are
+    recorded, never used)."""
     alpha, _offset = sizes(diag_mm)
-    allowed = faces_for_seconds(seconds)
+    counts = soup_triangles is not None
+    allowed = faces_for_price(seconds, soup_triangles or 0) if counts else faces_for_seconds(seconds)
     rec: dict = {"rule": RULE_TIME, "seconds": round(float(seconds), 1), "faces_allowed": int(allowed),
                  "alpha_first_mm": round(alpha, 6)}
-    if alpha <= 0 or area_mm2 <= 0 or (wrap_seconds(FACES_K_MAX * area_mm2 / alpha ** 2)
-                                       <= PROBE_SKIP_SHARE * float(seconds)):
+    if counts:
+        rec.update(price_rule=RULE_PRICE, soup_triangles=int(soup_triangles or 0))
+        # the probe is skipped when even FACES_K_MAX faces per area would fit the allowed faces
+        skip = FACES_K_MAX * area_mm2 / alpha ** 2 <= allowed if alpha > 0 else True
+    else:
+        skip = alpha <= 0 or (wrap_seconds(FACES_K_MAX * area_mm2 / alpha ** 2) <= PROBE_SKIP_SHARE * float(seconds))
+    if alpha <= 0 or area_mm2 <= 0 or skip:
         return alpha, rec
     ap = PROBE_ALPHAS * alpha
     probe_stl = Path(workdir) / "wrap_probe.stl"
@@ -250,6 +290,13 @@ def first_size(soup_stl: Path, workdir: Path, diag_mm: float, area_mm2: float, *
     # the clock give the same size
     ps = float(r.get("seconds") or 0.0)
     by_time = 1.0
+    if counts:
+        # WALL-tmp14: the probe's seconds are recorded only
+        rec["probe"]["seconds_measured"] = round(ps, 1)
+        a = min(alpha * by_faces, ALPHA_MAX_SHARE * float(diag_mm))
+        rec.update(faces_predicted=int(predicted), alpha_mm=round(a, 6), coarser=round(a / alpha, 3),
+                   priced_s=round(wrap_price(predicted / (a / alpha) ** 2, soup_triangles or 0), 1))
+        return a, rec
     if ps > 0:
         need = PROBE_ALPHAS * (ps / max(float(seconds), 1.0)) ** (1.0 / (2.0 * WRAP_S_EXP))
         if need > 1.0:

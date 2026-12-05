@@ -119,7 +119,10 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     # WALL-tmp3: the first wrap size, coarser than the diagonal's when the wrap would not finish in its time
     Ts = Vc[Fc]
     area = 0.5 * float(np.linalg.norm(np.cross(Ts[:, 1] - Ts[:, 0], Ts[:, 2] - Ts[:, 0]), axis=1).sum())
-    a_first, rec["first_size"] = WR.first_size(soup, workdir, diag, area, seconds=WRAP_PLAN_SHARE * float(timeout_s))
+    # WALL-tmp14: priced from counts to fit what the wrap's clock gives a first size that may still go coarser
+    # (SLOW_TRY_SHARE of the wrap's share), so the safety stop trips only on a file slower than the price's margin
+    plan_s = min(WRAP_PLAN_SHARE, WR.SLOW_TRY_SHARE * WRAP_SHARE) * float(timeout_s)
+    a_first, rec["first_size"] = WR.first_size(soup, workdir, diag, area, seconds=plan_s, soup_triangles=int(len(Fc)))
     if rec["first_size"].get("probe"):
         t = step("wrap size", t)
     coarser = float(rec["first_size"].get("coarser") or 1.0) > 1.0
