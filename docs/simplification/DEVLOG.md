@@ -3413,6 +3413,10 @@ Kept, with reasons:
 - A resumed run hands back the upload as its repaired CAD: the owner's item.
 - The branch's size (the split, above).
 
+Live, 6298d0b38 (passes 108-109: lost marks kept and said so, no solve with no time): own load simplified - 24
+fillets, "less than 0.001%", the check 88.1 s, the staging proof 2.1 s; marks: stale 409, ok 200, back with their
+map, gone 409; unticked: succeeded, no section; ticked: 24 fillets, 0.003%, the check 25.7 s.
+
 ## 2026-12-06 - a hundred-and-tenth review: the customer's staging words restored, the run says it is simplifying
 
 | # | defect | fix |
