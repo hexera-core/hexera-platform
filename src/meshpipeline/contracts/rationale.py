@@ -204,9 +204,9 @@ async def areviewer_verdict(publish: ExecutionEventPublisher, *, passed: bool,
         # NOTE-xx: a sound mesh is no brief met while typed asks were missed
         # (WORD-tmp1: the headline's own words - "1 of the 3 things you asked for was not met", never "1 ... were")
         from meshpipeline.engines.mesh_requirements import asks_missed_words
-        said = asks_missed_words(asks_missed, asks_total or asks_missed)
+        missed = asks_missed_words(asks_missed, asks_total or asks_missed)
         await _asay(publish, "The mesh is sound; not everything you asked for was met.",
-                    f"{said[:1].upper()}{said[1:]} on the built mesh")
+                    f"{missed[:1].upper()}{missed[1:]} on the built mesh")
         return
     if passed:
         await _asay(publish, "The mesh meets your brief.",

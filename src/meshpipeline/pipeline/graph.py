@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+from types import ModuleType
 from typing import Final, Literal
 
 from langgraph.graph import END, START, StateGraph
@@ -596,11 +597,11 @@ def _own_concerns_headline(concerns) -> str:
 
 def concerns_headline(concerns) -> str:
     """The result's own concerns headline (final_result.concerns_headline) when it is there, else the same words."""
-    try:
-        from meshpipeline.application.final_result import concerns_headline as _shared
-    except ImportError:
+    from meshpipeline.application import final_result as _fr
+    shared = getattr(_fr, "concerns_headline", None)
+    if shared is None:
         return _own_concerns_headline(concerns)
-    return _shared(list(concerns or []))
+    return str(shared(list(concerns or [])))
 
 
 def delivery_headline(best) -> str:
@@ -610,11 +611,13 @@ def delivery_headline(best) -> str:
     pass its checks" over a delivered mesh (the hull of 4 Dec ended its live lines on that, then was delivered). '' when
     it carries no concern."""
     best = best if isinstance(best, dict) else {}
+    _fr: ModuleType | None
     try:
-        from meshpipeline.application import final_result as _fr
+        from meshpipeline.application import final_result as _fr_mod
+        _fr = _fr_mod
     except Exception:  # noqa: BLE001 - the words fall back to the check's own
         _fr = None
-    problems = getattr(_fr, "problems_to_fix_of", lambda _r: [])(best) if _fr is not None else []
+    problems: list = getattr(_fr, "problems_to_fix_of", lambda _r: [])(best) if _fr is not None else []
     if problems and hasattr(_fr, "problems_headline"):
         return _fr.problems_headline([str(problems[0].get("label") or "").strip()], len(problems))
     if _fr is not None:

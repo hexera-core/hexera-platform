@@ -1768,7 +1768,7 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
             if _time_held:
                 logger.info("snappy pass %d: budget %d -> %d cells to fit this attempt's share of the run's time "
                             "(%s) - job_id=%s", attempt, _budget, _fit, _CN_RULE_FIT, job_id)
-                _budget = int(_fit)
+                _budget = int(_fit) if _fit is not None else _budget
             strategy = {**strategy, "max_cells": _budget}
             if not strategy.get("_plan_cells"):
                 # RUN-8: THE PLAN'S BUDGET IS THE FIRST PASS'S. A plan that names no budget (the rules

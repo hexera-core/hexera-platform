@@ -316,7 +316,6 @@ def test_a_plan_that_really_does_not_fit_is_cut(job):
 
 
 def test_the_same_part_plans_the_same_mesh_every_time(job):
-    from meshpipeline.engines import cell_need as CN
     got = []
     for name in ("job-a", "job-b"):
         ws = job(1, name=name)

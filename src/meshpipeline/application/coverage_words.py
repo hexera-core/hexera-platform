@@ -47,8 +47,9 @@ def _num(v) -> float | None:
 
 
 def _walls(q: Mapping) -> dict[str, float]:
-    per = q.get("per_patch_layers") if isinstance(q.get("per_patch_layers"), Mapping) else {}
-    out = {}
+    raw = q.get("per_patch_layers")
+    per: Mapping = raw if isinstance(raw, Mapping) else {}
+    out: dict[str, float] = {}
     for name, v in per.items():
         if isinstance(v, Mapping) and (_num(v.get("target")) or 0) > 0 and _num(v.get("coverage_pct")) is not None:
             out[str(name)] = float(v["coverage_pct"])
@@ -104,7 +105,8 @@ def one_figure(text: str, quality: Mapping | None) -> str:
     if not t:
         return t
     f = facts(quality)
-    kept, refused = [], []
+    kept: list = []
+    refused: list = []
     for s in _SENTENCE.split(t):
         why = check(s, f)
         (refused if why else kept).append((s, why))

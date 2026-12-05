@@ -234,7 +234,8 @@ def facing_joints(passages: list[dict]) -> list[tuple[dict, dict, float]]:
                 continue
             found.append((along, oa, ob))
     found.sort(key=lambda t: t[0])
-    out, used = [], set()
+    out: list = []
+    used: set = set()
     for gap, oa, ob in found:
         if id(oa) in used or id(ob) in used:
             continue

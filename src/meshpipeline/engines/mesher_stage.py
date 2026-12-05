@@ -250,7 +250,7 @@ def read_stage(workspace) -> dict | None:
             at = max((m.start() for rx, k, _ in _CFMESH if k == key for m in rx.finditer(tail)), default=-1)
             words = _cfmesh_words(tail, key, at)
             if words:
-                out = {"key": key, "label": label, "tool": tool, "words": words}
+                out: dict = {"key": key, "label": label, "tool": tool, "words": words}
                 n = _count_of(tail)
                 return {**out, "n": n} if n else out
         elif tool == "improveMeshQuality":
@@ -275,7 +275,7 @@ def read_stage(workspace) -> dict | None:
             key, label = _TOOLS[tool]
         else:
             return None
-        out: dict = {"key": key, "label": label, "tool": tool}
+        out = {"key": key, "label": label, "tool": tool}
         n = _count_of(tail)
         if n:
             out["n"] = n

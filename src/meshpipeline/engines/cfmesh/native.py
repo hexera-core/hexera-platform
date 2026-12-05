@@ -617,7 +617,8 @@ def _with_told(ws: Path, q: dict, plan_cells: int | None) -> dict:
     if counts:
         q = {**q, W.WARNINGS_KEY: {**counts, "rule": W.WARNINGS_RULE}}
         lines.extend(W.told(counts))
-    r = q.get("rescue") if isinstance(q.get("rescue"), dict) else {}
+    _rq = q.get("rescue")
+    r: dict = _rq if isinstance(_rq, dict) else {}
     bt = r.get("budget_tripped") if isinstance(r.get("budget_tripped"), dict) else None
     if bt and r.get("guard_kept") and bt.get("words"):
         w = str(bt["words"])
@@ -803,7 +804,8 @@ def _run_cartesian_mesh_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
             if q:
                 q = _with_passage_trips(ws, _rescued(ws, q, bashrc=bashrc, timing=timing, t0=t0,
                                                      timeout=int(engine_cap), is_2d=is_2d))
-                _r = q.get("rescue") if isinstance(q.get("rescue"), dict) else {}
+                _rq = q.get("rescue")
+                _r: dict = _rq if isinstance(_rq, dict) else {}
                 if _r.get("hand_over") and isinstance(_r.get("budget_tripped"), dict):
                     # TIME-28: a rescue step ran out of its budget with no valid mesh in hand - handed on
                     out["budget_tripped"] = {**_r["budget_tripped"], "after_build": True,

@@ -218,7 +218,7 @@ LEAK_WRITER_LOG = "snappyHexMesh.leak_writer.log"
 #: instead of nothing. The castellated mesh alone (a staircase wall) and blockMesh's background box are never kept.
 #: Measured (fb8 lab, 4 Dec): both owner shapes' snapped meshes (4.28 M and 4.39 M cells) were on disk 10 and 15 min
 #: before the clock stopped their layer stage, and both runs ended with no mesh.
-RULE_KEPT_PASS = "TIME-tmp1"
+RULE_KEPT_PASS = "TIME-tmp1"  # noqa: S105 - a rule id, not a password
 #: the time the kept mesh's reassembly may take after the stop (reconstructParMesh of a few million cells: about a minute)
 KEPT_PASS_S = 600
 
