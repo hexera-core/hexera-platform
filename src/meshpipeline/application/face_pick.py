@@ -373,12 +373,21 @@ def noted_faces(session_id: str, notes) -> tuple[list[dict], float, int]:
     try:
         faces: list[dict] = []
         lost = 0
+        # THE PICKS STILL ON THEIR OWN NUMBERS FIRST (as part_words.with_picks places them): a renumbered pick that is
+        # searched for while one of them is not yet placed would fit both its own new face and that one - two fits,
+        # never guessed between, and a pick still on the part counted lost (the simplification then refused)
+        exact = frozenset(fid for fid, sig in picked
+                          if isinstance(sig, dict) and FM.same_face(fm, fid, sig, scale=scale))
         for fid, sig in picked:
-            taken = frozenset(f["id"] for f in faces)
-            now = _still_there(fm, fid, sig, scale, taken)
+            placed = frozenset(f["id"] for f in faces)
+            now = _still_there(fm, fid, sig, scale, placed | (exact - {fid}))
             if now is None:
+                again = _still_there(fm, fid, sig, scale, frozenset())
+                if again is not None and again in exact:
+                    continue        # the same face another pick still is on its own number: one face, kept once
                 lost += 1
                 continue
+            taken = placed
             if now in taken:
                 # an earlier pick, renumbered, already is this face (find_face's own-id match does not look at `taken`)
                 continue

@@ -416,3 +416,34 @@ def test_the_erasure_deletes_the_face_map():
     from meshpipeline.application import privacy_service
     assert face_pick.OBJECT_NAME in privacy_service._CHECK_RECORDS
     assert face_pick.PREVIOUS_NAME in privacy_service._CHECK_RECORDS
+
+
+def test_a_renumbered_noted_pick_is_placed_beside_one_still_on_its_own_number(store, monkeypatch):
+    # the two halves of a split bore: Face_5 renumbered to Face_12, Face_9 unchanged - both fit Face_5's signature.
+    # Searched for before Face_9 was placed, Face_5 had two fits and was counted lost (the simplification refused)
+    from meshpipeline.cad import face_map as FM
+
+    class _Map:
+        xyz = [[0.0, 0.0, 0.0]]
+        names = ["Face_9", "Face_12"]
+    monkeypatch.setattr(face_pick, "current", lambda sid: (_Map(), 1.0))
+    monkeypatch.setattr(FM, "same_face", lambda fm, fid, sig, *, scale=1.0: fid == "Face_9")
+
+    def find(fm, fid, sig, *, scale=1.0, taken=frozenset()):
+        if fid == "Face_9":
+            return "Face_9"
+        fits = [n for n in ("Face_12", "Face_9") if n not in taken]
+        return fits[0] if len(fits) == 1 else None
+    monkeypatch.setattr(FM, "find_face", find)
+    monkeypatch.setattr(FM, "signature", lambda fm, k, *, scale=1.0: {"k": k})
+    monkeypatch.setattr(face_pick, "diag_on", lambda fm, scale: 0.1)
+    sig = {"area_m2": 1e-5, "centroid_m": [0, 0, 0]}
+    notes = [{"text": "fine", "faces": [{"id": "Face_5", "sig": sig}, {"id": "Face_9", "sig": sig}]}]
+    faces, diag, lost = face_pick.noted_faces(SID, notes)
+    assert lost == 0 and [f["id"] for f in faces] == ["Face_12", "Face_9"]
+    # the same face picked twice (renumbered onto one still on its number): one face, never a lost pick
+    monkeypatch.setattr(FM, "find_face",
+                        lambda fm, fid, sig, *, scale=1.0, taken=frozenset(): "Face_9" if "Face_9" not in taken
+                        or fid == "Face_9" else None)
+    faces, diag, lost = face_pick.noted_faces(SID, notes)
+    assert lost == 0 and [f["id"] for f in faces] == ["Face_9"]

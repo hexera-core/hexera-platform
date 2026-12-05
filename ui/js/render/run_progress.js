@@ -13,8 +13,12 @@ const STEPS = ROWS.map((r) => [r.key, r.doing, r.title]);
 /* which lane opening starts which step: the one table, with the builder's lane opening on its design */
 const LANE_STEP = Object.fromEntries(Object.entries(STAGE_ROW).map(([k, v]) => [k, k === DESIGNS_IN ? "design" : v]));
 /* what the running line says while a lane inside a row is open, when that is more exact than the row's word */
-const LANE_DOING = { repair: "Checking your part for repair…", executor: "Checking the mesh…",
-                     classifier: "Checking the mesh…", reviewer: "Reviewing the mesh against your brief…" };
+const LANE_DOING = { repair: "Checking your part for repair…", simplify: "Simplifying your part…",
+                     executor: "Checking the mesh…", classifier: "Checking the mesh…",
+                     reviewer: "Reviewing the mesh against your brief…" };
+/* a lane that may run longer than its row's soft limit by design: its own, held by the row for as long as it is open
+ * (simplification's attempt has a 10-minute clock and its inspection one more - never "Past 1 min" inside them) */
+const LANE_SOFT_MS = { simplify: 11 * 60e3 };
 /* a step this long with no word from the run gets a note: it is still running, and the page will move */
 const QUIET_NOTE_MS = 10 * 60 * 1000;
 /* how long a step may run before its line says so - the mesh's own is the engine's measured time */
@@ -78,7 +82,7 @@ export function createRunProgress(now = () => Date.now()) {
     });
     const s = steps[i];
     if (s.state === "active" || (key === "engine" && s.state === "done")) return s;
-    Object.assign(s, { state: "active", t0: at, seconds: null });
+    Object.assign(s, { state: "active", t0: at, seconds: null, soft: 0 });
     return s;
   }
   const touch = (at) => { lastEventAt = Math.max(lastEventAt, at); };
@@ -86,7 +90,8 @@ export function createRunProgress(now = () => Date.now()) {
   return {
     reset,
     lane(agent, at) { touch(at); const k = LANE_STEP[agent]; if (!k) return;
-      const s = start(k, at); s.doing = LANE_DOING[agent] || STEPS[idx(k)][1]; },
+      const s = start(k, at); s.doing = LANE_DOING[agent] || STEPS[idx(k)][1];
+      if (LANE_SOFT_MS[agent]) s.soft = Math.max(s.soft || 0, LANE_SOFT_MS[agent]); },
     waiting(text) { waitingText = text || ""; },
     /** the engine lane's own words: "Mesh engine: cfMesh - it did best in our lab on shapes like this one" */
     engine(text, at) {
@@ -228,8 +233,9 @@ export function createRunProgress(now = () => Date.now()) {
         // with no similar runs to go by, the mesher's time limit is said in plain words (#417's line, which
         // the mesh bar carried before the run box)
         if (!typ && cap) limit = `No similar runs yet · Time limit ${durationWords(cap)}`;
-      } else if (SOFT_MS[active.key] && elapsed * 1000 > SOFT_MS[active.key]) {
-        note = `Past ${durationWords(SOFT_MS[active.key] / 1000)} - still running.`;
+      } else {
+        const soft = Math.max(SOFT_MS[active.key] || 0, active.soft || 0);
+        if (soft && elapsed * 1000 > soft) note = `Past ${durationWords(soft / 1000)} - still running.`;
       }
       if (!note && lastEventAt && t - lastEventAt > QUIET_NOTE_MS && active.key !== "build") {
         note = `No news for ${durationWords(QUIET_NOTE_MS / 1000)}. Still running; this updates when it moves.`;

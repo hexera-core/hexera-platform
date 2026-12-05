@@ -1012,7 +1012,7 @@ async def check_face_by_id(session_id: uuid.UUID, face_id: str, owner_id: str = 
                            organization_id: str = Depends(org_dep)) -> dict:
     """A face named by its id, as check_face_at answers for a click: what a mark confirmed before needs to be lit
     again when the stage's form is drawn again. {"id": null} when the part has no such face; 404 when the check kept
-    no face map; 409 once the run started."""
+    no face map; 409 once the run started; 503 when the store could not be read (the mark stays unlit)."""
     session = await _owned_session(session_id, owner_id, organization_id)
     if session.job_id is not None:
         raise HTTPException(409, "The run has already started, so faces cannot be picked for it.")
@@ -1020,7 +1020,12 @@ async def check_face_by_id(session_id: uuid.UUID, face_id: str, owner_id: str = 
         # the same ids a pick or a mark may carry (FaceRef): anything else names no face, and is said so
         raise HTTPException(422, "Not a face id.")
     from meshpipeline.application import face_pick
-    got = await asyncio.to_thread(face_pick.face_by_id, str(session_id), face_id)
+    try:
+        got = await asyncio.to_thread(face_pick.face_by_id, str(session_id), face_id)
+    except Exception as exc:  # noqa: BLE001 - a store that failed: said, never a 500 per mark on every redraw
+        logger.warning("geometry check: a marked face could not be looked up (%s) - session_id=%s",
+                       type(exc).__name__, session_id)
+        raise HTTPException(503, "The part's faces could not be read just now. Try again in a moment.") from exc
     if got is None:
         raise HTTPException(404, "Faces cannot be picked on this part.")
     return got

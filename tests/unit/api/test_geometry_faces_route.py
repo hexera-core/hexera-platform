@@ -92,6 +92,8 @@ def test_a_face_named_by_its_id_is_answered_as_a_click_is_and_scoped_alike(world
 
     def _by_id(session_id, face_id):
         asked.append((session_id, face_id))
+        if isinstance(state["answer"], Exception):
+            raise state["answer"]
         return state["answer"]
     monkeypatch.setattr(face_pick, "face_by_id", _by_id)
 
@@ -108,14 +110,20 @@ def test_a_face_named_by_its_id_is_answered_as_a_click_is_and_scoped_alike(world
     with pytest.raises(HTTPException) as e:
         by_id()
     assert e.value.status_code == 404
+    # a store that fails: 503 in plain words, never a 500 for every mark on every redraw of the form
+    state["answer"] = OSError("store down")
+    with pytest.raises(HTTPException) as e:
+        by_id()
+    assert e.value.status_code == 503 and "could not be read" in e.value.detail
+    state["answer"] = None
     state["job_id"] = uuid.uuid4()
     with pytest.raises(HTTPException) as e:
         by_id()
-    assert e.value.status_code == 409 and len(asked) == 2
+    assert e.value.status_code == 409 and len(asked) == 3
     state["owned"] = False
     with pytest.raises(HTTPException) as e:
         by_id()
-    assert e.value.status_code == 404 and len(asked) == 2
+    assert e.value.status_code == 404 and len(asked) == 3
 
 
 def test_face_by_id_reads_the_sessions_map(monkeypatch):

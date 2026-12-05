@@ -113,6 +113,27 @@ def test_a_mesh_far_past_its_usual_time_says_so(live):
     assert out["past"].startswith("Past its time limit") and out["live"] is False
 
 
+def test_a_simplification_is_not_called_long_inside_its_own_clock(live):
+    # the engine row's soft minute is not the simplification's: its attempt has a 10-minute clock, and the row holds
+    # that for as long as it is open (the admission after it is not "Past 1 min" at once)
+    out = live.evaluate("""(async () => {
+      const { createRunProgress } = await import('/static/js/render/run_progress.js');
+      let t = 0; const m = createRunProgress(() => t);
+      m.lane('engine_select', 0);
+      t = 90e3; const plain = m.view().note;
+      const r = createRunProgress(() => t);
+      t = 0; r.lane('repair', 0); r.lane('simplify', 5e3);
+      t = 4 * 60e3; const now = r.view().current, during = r.view().note;
+      r.lane('geometry_admission', 4 * 60e3 + 1);
+      t = 5 * 60e3; const after = r.view().note;
+      t = 12 * 60e3; const past = r.view().note;
+      return {plain, now, during, after, past};
+    })()""", timeout=60)
+    assert out["plain"] == "Past 1 min - still running."
+    assert out["now"].endswith("Simplifying your part…") and out["during"] == "" and out["after"] == ""
+    assert out["past"] == "Past 11 min - still running."
+
+
 def test_a_count_with_an_estimate_draws_a_bar_under_the_words_and_a_count_alone_draws_none(live):
     out = live.evaluate("(async () => {" + SETUP + """
       const bar = () => { const i = document.querySelector('.rr-live:not([hidden]) .rr-bar > i');

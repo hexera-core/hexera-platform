@@ -159,7 +159,8 @@ export async function faceAt(sessionId, point, normal) {
  *  confirmed before, lit again when its form is drawn again - left unlit then, never an error on every redraw. */
 export async function faceById(sessionId, id) {
   const r = await apiFetch(`/api/v1/geometry/${sessionId}/check/faces/by-id/${encodeURIComponent(id)}`, { headers: headers() });
-  if (r.status === 404 || r.status === 409) return null;
+  // a store that could not be read just now (503) leaves the mark unlit too: it is still kept, and sent
+  if (r.status === 404 || r.status === 409 || r.status === 503) return null;
   if (!r.ok) throw await readError(r);
   return r.json();
 }

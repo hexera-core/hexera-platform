@@ -3543,3 +3543,17 @@ No rescreen: what is removed is not changed.
 Kept, with reasons:
 - `token_of` drops the cached map when its minute is over: it then loads it again itself (`_load`, which caches it),
   so the poll pays the once-a-minute read the design asks for and the next click finds the map cached.
+
+Live, 3de0708de (pass 115: the carry's words, honest refusal words): own load simplified - 24 fillets, "less than
+0.001%", the check 105.8 s, the staging proof 3.6 s, both progress lines; marks: stale 409, ok 200, back with their
+map, gone 409; unticked: succeeded, no section; ticked: 24 fillets, 0.003%, both lines.
+
+## 2026-12-06 - a hundred-and-eighteenth review: noted picks placed exact-first, no false "running long", a 503
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (raised as important) a renumbered noted pick searched for before a pick still on its own number fitted both (the two halves of a split bore): two fits, never guessed between, so a pick still on the part was counted lost and the simplification refused (`noted_lost`) | the picks still on their own numbers are placed first (as part_words.with_picks does) and are never offered to another; a renumbered pick whose one fit is such a face is the same face picked twice - kept once, never lost. Test: both halves placed (fails on the old code), and the same face twice |
+| 2 | (nit) the simplify lane sits on the engine's row, whose soft limit is a minute: every ticked run said "Past 1 min - still running." (and was marked slow) well inside its own 10-minute clock, under the row's generic words | the lane has its words ("Simplifying your part…") and its own soft limit (11 min: the attempt's clock and its inspection), held by the row while it is open - the admission after it is not "Past 1 min" at once (both copies). UI test |
+| 3 | (nit, answered as main's in the ninety-seventh) `faces/by-id` answered a store that failed with a 500 - once per mark on every redraw of the form | 503 in plain words; the console leaves the mark unlit as for a 404 (both copies). Test |
+
+No rescreen: what is removed is not changed.
