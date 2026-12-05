@@ -1128,6 +1128,16 @@ TOP_FAN_AREA = 4.5
 SHAPE_NEVER_ZERO = True
 
 
+#: LAD-cfd-tmp32, A STEPPED STACK IS CAPPED BY ITS NEIGHBOURS, NOT BY ITS OWN HEIGHT: on a wrapped wall the top layer was
+#: held to FLAT_TOP of the node's SMALLEST wall face, and the wrap's slivers (node minimum 0.33 mm against a 3.1 mm
+#: median on the vehicle, its plan's wall cell 9.7 mm) left one layer on 99% of the wall. On, a column keeps every asked
+#: layer its neighbours keep (counts graded one layer a step) and the face checks lower it where a face would be past
+#: them. Lab, layer cells only (5 Dec): vehicle 7 layers on 0 -> 65% of the wall, layer faces past 70 75 -> 17; b001_045
+#: 7 layers on 0 -> 17%, 3 or more 6 -> 56%, faces past 70 33 -> 58. OFF until the full runs say so
+RULE_CAP_DIFFERENCE = "LAD-cfd-tmp32"
+STEP_CAP_BY_DIFFERENCE = False
+
+
 #: LAD-cfd-tmp31, THE CURVE RULE STEPS DOWN WHERE IT BREAKS THE LIMIT: where a face between two layer cells kept or
 #: raised by tmp27 is past FAN_FACE_MAX once built, those columns go back to the height the shape rules gave before
 #: tmp27 (at most), there alone - the stack still wraps round every curve where it stays inside the limit. The hull's
@@ -1165,6 +1175,11 @@ def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = F
     root = np.full(len(V), np.inf)
     np.minimum.at(root, T.ravel(), np.repeat(np.sqrt(area), 3))
     flat = scale_for_top(H, FLAT_TOP * np.where(np.isfinite(root), root, 1e300), table, stepped)
+    if stepped and STEP_CAP_BY_DIFFERENCE and not plain:
+        # LAD-cfd-tmp32: a stepped column is held by its neighbours (one layer a step, stepped_snap) and by the face
+        # checks, not by its own height against its smallest wall face
+        flat = np.ones(len(V))
+        rec["cap_rule"] = RULE_CAP_DIFFERENCE
     live0 = s > 0
     if FAN_OUT_TOP and not plain and table is None and not stepped and float(H[-1]) > 0:
         # LAD-cfd-tmp27: on a convex curve the top layer stands on a face wider than the wall's - FLAT_TOP is held
@@ -1502,6 +1517,9 @@ def local_plan_scale(V, T, *, first: float, growth: float, n: int, stepped: bool
     E = _edges(T)
     if stepped:
         room = LOCAL_PLAN_MARGIN * FLAT_TOP * np.where(np.isfinite(root), root, 1e300)
+        if STEP_CAP_BY_DIFFERENCE:
+            # LAD-cfd-tmp32: no cap on the column's own height - only on how it differs from its neighbours
+            room = np.full(len(V), 1e300)
         return stepped_snap(H, scale_for_top(H, room, stepped=True), E)
     sp = np.minimum(1.0, LOCAL_PLAN_MARGIN * FLAT_TOP * root / max(top, 1e-300))
     for _ in range(2000):
