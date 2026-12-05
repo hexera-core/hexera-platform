@@ -80,6 +80,11 @@ RIM_TOLS = (0.01, 0.04, 0.10)
 #: a disc cap: this much wider than the opening, set this share of its size inside the mouth
 DISC_GROW = 1.25
 DISC_INSET = 0.03
+#: INT-tmp38: a disc cap stands for the opening only while it sits within this share of the opening's size below the
+#: lid's centre; a rim that dips deeper is not one flat mouth (a slit along the bore, a notch), and the disc set below
+#: all of it would end the passage short of the opening - the build stops on that cap instead
+RULE_DISC_DEPTH = "INT-tmp38"
+DISC_DEPTH_MAX = 0.1
 #: how far inside a cap the seeds are tried, as shares of the opening's size
 SEED_DEPTHS = (0.02, 0.05, 0.1, 0.2, 0.35, 0.5)
 #: at most this many drop-and-rebuild rounds for sealed caps that ended inside the fluid
@@ -368,17 +373,30 @@ def _rim_loop(edges: list, port: dict, boxed: list | None = None):
     return None, "", why
 
 
+def _disc_offset(port: dict) -> float:
+    """How far along the opening's normal a disc cap sits from the lid's centre (metres, <= 0): inside the WHOLE
+    rim - a mouth that is not flat (a saddle, a chamfer) dips below its centre - and DISC_INSET of its size more."""
+    n = np.asarray(port["normal"], float)
+    n = n / (np.linalg.norm(n) or 1.0)
+    c = np.asarray(port["centroid"], float)
+    rim = np.asarray(port.get("rim") or [], float).reshape(-1, 3)
+    low = min(0.0, float(((rim - c) @ n).min())) if len(rim) else 0.0
+    return low - DISC_INSET * port_size(port)
+
+
+def disc_depth(port: dict) -> float:
+    """INT-tmp38: how deep below the lid's centre a disc cap would sit, as a share of the opening's size."""
+    T = port_size(port)
+    return -_disc_offset(port) / T if T > 0.0 else 0.0
+
+
 def _disc(port: dict):
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
     from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
     n = np.asarray(port["normal"], float)
     n = n / (np.linalg.norm(n) or 1.0)
     T = port_size(port)
-    c = np.asarray(port["centroid"], float)
-    rim = np.asarray(port.get("rim") or [], float).reshape(-1, 3)
-    # inside the WHOLE rim: a mouth that is not flat (a saddle, a chamfer) dips below its centre
-    low = min(0.0, float(((rim - c) @ n).min())) if len(rim) else 0.0
-    c = c + (low - DISC_INSET * T) * n
+    c = np.asarray(port["centroid"], float) + _disc_offset(port) * n
     circ = gp_Circ(gp_Ax2(gp_Pnt(*c), gp_Dir(*n)), 0.5 * DISC_GROW * T)
     w = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circ).Edge()).Wire()
     return BRepBuilderAPI_MakeFace(w, True).Face()
@@ -468,6 +486,24 @@ def _build(job: dict, out: Path, rec: dict) -> None:
                          n=ov[0], x=ov[1][0] * 1000.0, y=ov[1][1] * 1000.0, z=ov[1][2] * 1000.0)
         return _Stop(code, kw.pop("_problem", None), **kw)
 
+    def deep_discs(names: list[str]) -> None:
+        """INT-tmp38: a disc cap set deeper than DISC_DEPTH_MAX below its lid is not the opening - the build stops on
+        it (port_off_fluid), and the run meshes the staged wall with its own lid instead (INT-tmp15)."""
+        deep = [c for c in caps if c["name"] in names and c["how"] == "disc"
+                and disc_depth(c["port"]) > DISC_DEPTH_MAX]
+        if not deep:
+            return
+        rec["disc_too_deep"] = {c["name"]: round(disc_depth(c["port"]), 4) for c in deep}
+        rec["notes"].append(f"{RULE_DISC_DEPTH}: " + "; ".join(
+            f"{c['name']}: its rim dips so far that a disc inside all of it sits {disc_depth(c['port']):.0%} of the "
+            "opening's size below the lid, short of the opening" for c in deep))
+        missing = [c["name"] for c in deep]
+        raise problem("port_off_fluid", names=" and ".join(missing),
+                      _problem={"openings": missing, "caps": dict.fromkeys(missing, "disc"), "rule": RULE_DISC_DEPTH,
+                                "at_mm": [[round(v * 1000.0, 1) for v in c["port"]["centroid"]] for c in deep]})
+
+    deep_discs([c["name"] for c in caps if c["declared"]])
+
     def run_maker():
         mv = BOPAlgo_MakerVolume()
         for f in faces:
@@ -536,6 +572,7 @@ def _build(job: dict, out: Path, rec: dict) -> None:
         rec["wrong_seals_dropped"] += len(bad)
         for k in to_disc:
             caps[k] = {**caps[k], "face": _disc(caps[k]["port"]), "how": "disc"}
+        deep_discs([caps[k]["name"] for k in to_disc])
         caps = [c for k, c in enumerate(caps) if k not in bad]
         count_caps()
     if not chosen:

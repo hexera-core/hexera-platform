@@ -198,3 +198,50 @@ def test_hex_core_takes_a_triangle_file_for_internal_flow():
     from meshpipeline.engines.bodyfit.spec import SPEC
     assert SPEC.input_contract.internal_from_surface is True
     assert "surface" in (SPEC.forms_for("internal") or ())
+
+
+def _cube_skin(s: float, n: int) -> np.ndarray:
+    """A cube of side `s` (mm) as n x n squares a face, two triangles each, outward: (k, 3, 3)."""
+    g = np.linspace(0.0, s, n + 1)
+    T = []
+    for k in range(3):
+        a, b = (k + 1) % 3, (k + 2) % 3
+        for side in (0.0, s):
+            for i in range(n):
+                for j in range(n):
+                    q = []
+                    for u, v in ((g[i], g[j]), (g[i + 1], g[j]), (g[i + 1], g[j + 1]), (g[i], g[j + 1])):
+                        p = [0.0, 0.0, 0.0]
+                        p[k], p[a], p[b] = side, u, v
+                        q.append(p)
+                    t1, t2 = [q[0], q[1], q[2]], [q[0], q[2], q[3]]
+                    if side == 0.0:
+                        t1, t2 = t1[::-1], t2[::-1]
+                    T += [t1, t2]
+    return np.asarray(T, float)
+
+
+def test_a_remeshed_wall_is_put_back_on_the_staged_triangles():
+    # INT-tmp40: mmgs lays its points on a smooth surface through the staged points and bends big flat facets between
+    # their corners (a part of drafted flat faces: 17% of the wall more than a quarter cell off the CAD, all of it in
+    # the middle of flat faces). The remeshed wall is put back on the staged triangles, its triangles untouched
+    from meshpipeline.cad.alpha_wrap.mesh_ops import weld
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    s, n = 10.0, 10
+    V, F = weld(_cube_skin(s, 1), tol=1e-9)                 # the staged wall: two triangles a face
+    W, WF = weld(_cube_skin(s, n), tol=1e-9)                # the remeshed wall, one cell = s / n
+    # bent outward by up to a fifth of a cell between the cube's edges (nothing moves on an edge)
+    out = W.copy()
+    for k in range(3):
+        on = np.isclose(W[:, k], 0.0) | np.isclose(W[:, k], s)
+        u, v = W[:, (k + 1) % 3], W[:, (k + 2) % 3]
+        bump = 0.2 * (s / n) * np.sin(math.pi * u / s) * np.sin(math.pi * v / s)
+        out[on, k] += np.where(np.isclose(W[on, k], s), 1.0, -1.0) * bump[on]
+    off = np.abs(out - np.clip(out, 0.0, s)).max(axis=1)
+    assert off.max() > 0.15 * s / n
+    got, rec = IM.put_back(out, WF, V, F, IM.PUT_BACK_REACH_CELLS * s / n)
+    assert rec["rule"] == IM.PUT_BACK_RULE
+    assert rec["moved_share"] > 0.6 and rec["crossing_rounds"][-1] == 0
+    back = np.abs(got - np.clip(got, 0.0, s)).max(axis=1)
+    assert back.max() < 1e-9                                 # every point on the cube again
+    assert got.shape == out.shape

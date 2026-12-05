@@ -53,6 +53,11 @@ THREADS = [0]
 #: the wall as meshed held to the plan: at most this many re-meshes, each its smallest size at most MAX_COARSEN times
 WALL_REFITS = 3
 MAX_COARSEN = 4.0
+#: INT-tmp40: a staged wall remeshed by mmgs (surface_from_wrap) is put back on the staged triangles it was remeshed
+#: from, every point within this many of the plan's largest wall cells (WRAP-3's projection: a point is left where a
+#: move would fold, collapse or cross the wall, or onto a face that does not face its way)
+PUT_BACK_RULE = "INT-tmp40"
+PUT_BACK_REACH_CELLS = 1.0
 
 
 def cap_of_face(c, area_mm2, caps: list[dict], tol: float) -> str | None:
@@ -448,6 +453,21 @@ def drop_small_pieces(V: np.ndarray, F: np.ndarray, L: np.ndarray) -> tuple | No
             {"rule": RULE_SMALL_PIECES, "pieces": n, "share_pct": round(share, 6), "words": words})
 
 
+def put_back(W: np.ndarray, WF: np.ndarray, V: np.ndarray, F: np.ndarray, reach: float) -> tuple[np.ndarray, dict]:
+    """INT-tmp40: the remeshed wall (W, WF) put back on the staged triangles (V, F) it was remeshed from (mm). mmgs
+    lays its new points on a smooth surface through the staged points, not on the staged triangles: where two big
+    flat facets meet at under the ridge angle (a drafted face) it bends both between their corners. A staged part of
+    drafted flat faces remeshed at 0.05 mm cells: 17% of the wall more than a quarter cell off the CAD, 24 um at p95,
+    in the middle of flat faces; put back, 0.01% (WRAP-3's projection, its put-backs keep the wall unfolded and
+    uncrossed)."""
+    from meshpipeline.cad.alpha_wrap.project import project_back
+    V = np.asarray(V, float)
+    F = np.asarray(F, np.int64)
+    W2, prec = project_back(W, WF, V[F], np.ones(len(F), bool), float(reach), reach_offsets=1.0)
+    prec["rule"] = PUT_BACK_RULE
+    return W2, prec
+
+
 def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
     """The named surface (SURFACE_MSH, mm) of a fluid wall the inside wrap built (no CAD fluid solid): the staged
     patches read back, remeshed to the plan's size law with each patch its own reference (cad/alpha_wrap/remesh), the
@@ -508,6 +528,7 @@ def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
     rec["remesh_s"] = round(time.monotonic() - t0, 1)
     assert W is not None and WF is not None and WL is not None
     WL = np.asarray(WL, np.int64)
+    W, rec["put_back"] = put_back(W, WF, V, F, PUT_BACK_REACH_CELLS * hmax)
     target = np.clip(law.many(W), hmin, hmax)
     W2, WF2, grec = G.gate(W, WF, tol=0.5 * float((rr.get("hausdorff_mm") or [hmax / 20.0])[0]), target=target,
                            seconds=600.0)

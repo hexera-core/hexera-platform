@@ -102,6 +102,61 @@ def test_a_staged_fluid_boundary_is_still_used_as_it_is(tmp_path, monkeypatch):
     assert (source, fluid_side) == ("staged fluid boundary", True)
 
 
+def _with_seal_spot(s: F.Surface) -> F.Surface:
+    """The surface with a small fin on the bore half way along: one ring edge there shared by three triangles (two
+    of the fluid's faces touching along a line, a cross hole closing on the bore)."""
+    pts, _ = _pipe()
+    k, i = N_ALONG // 2, 0
+    a, b = k * N_AROUND + i, k * N_AROUND + i + 1          # bore ring k's first edge
+    tip = len(pts)
+    x = float(pts[a][0])
+    pts = np.vstack([pts, [(x, 0.5 * A, 0.0)]])
+    tris = np.vstack([s.tris, [(a, b, tip)]])
+    out = F.Surface(pts, tris)
+    out.cell_size = np.sqrt(out.areas())
+    return out
+
+
+def _lids(upto: float | None = None) -> list[F.Surface]:
+    pts, pieces = _pipe()
+    t = np.asarray(pieces["lids"], dtype=np.int64)
+    first = pts[t].mean(axis=1)[:, 0] < L / 2
+    return [F.Surface(pts, t[first]), F.Surface(pts, t[~first])]
+
+
+def test_edges_three_triangles_share_away_from_the_lids_rims_are_not_both_sides():
+    # INT-tmp39: read at the rims, a seal spot in the fluid's own boundary no longer reads as the wall's both sides
+    rims = F.lid_rims(_lids())
+    assert len(rims) == 2 * N_AROUND
+    fluid_with_spot = _with_seal_spot(_surface("bore", "lids"))
+    assert F.both_sides(fluid_with_spot)                    # VER-14 alone: any such edge
+    assert not F.both_sides(fluid_with_spot, rims)
+    # the part's whole surface with the lids on still holds both sides at its rims, spot or not
+    assert F.both_sides(_surface("bore", "outer", "ends", "lids"), rims)
+    assert F.both_sides(_with_seal_spot(_surface("bore", "outer", "ends", "lids")), rims)
+    # lids that are not this surface's own (their rims are not its edges): read as before
+    moved = [F.Surface(lid.points + np.array([0.0, 0.0, 0.3 * A]), lid.tris) for lid in _lids()]
+    assert F.both_sides(fluid_with_spot, F.lid_rims(moved))
+
+
+def test_a_fluid_boundary_with_a_seal_spot_is_held_as_staged(tmp_path, monkeypatch):
+    # INT-tmp39: the staged fluid boundary with its lids on disk is the reference as it is - not the voxel reading of
+    # its fluid's side (which dropped whole stretches of the fluid's own wall: 15% of a perfect mesh read off)
+    stls = tmp_path / "_internal_stls"
+    stls.mkdir()
+    fluid = _with_seal_spot(_surface("bore", "lids"))
+    _write_stl(stls / "fluid_boundary.stl", fluid)
+    _write_stl(stls / "wall.stl", _surface("bore"))
+    for name, lid in zip(("inlet", "outlet"), _lids(), strict=True):
+        _write_stl(stls / f"{name}.stl", lid)
+    monkeypatch.setattr(F, "wetted_side", lambda *a, **k: pytest.fail("not read through the voxels"))
+    monkeypatch.setattr(F, "_restaged", lambda ws, intake: pytest.fail("not re-staged"))
+    intake = [{"name": "inlet", "type": "inlet"}, {"name": "outlet", "type": "outlet"}, {"name": "wall", "type": "wall"}]
+    cad, source, fluid_side = F.cad_reference(tmp_path, "internal", intake, cell=L / N_ALONG)
+    assert (source, fluid_side) == ("staged fluid boundary", True)
+    assert cad.areas().sum() == pytest.approx(fluid.areas().sum(), rel=1e-6)
+
+
 def test_the_bar_does_not_move_a_mesh_missing_half_the_passage_is_still_refused():
     both, fluid = _surface("bore", "outer", "ends", "lids"), _surface("bore", "lids")
     whole_mesh, half_mesh = _surface("bore", "lids"), _surface("bore", "lids", upto=L / 2)
