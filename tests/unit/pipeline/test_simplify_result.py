@@ -34,7 +34,8 @@ def test_asked_but_declined_says_why_in_plain_words():
     s = section({"simplify_requested": True,
                  "simplify_attempt": {"attempted": False, "outcome": "refused", "reason": "internal words"}})
     assert s["asked"] is True and s["ran"] is False and s["outcome"] == "refused"
-    assert "change the result too much" in s["said"] and "internal words" not in s["said"]
+    assert s["said"] == OUTCOME_WORDS["refused"] and "internal words" not in s["said"]
+    assert "change the result too much" not in s["said"]          # nothing was measured: no verdict claimed
     unknown = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "new_thing"}})
     assert unknown["said"] == "The part was meshed as uploaded."
     assert section({"simplify_requested": True})["outcome"] == "not_reached"
@@ -75,7 +76,7 @@ def test_a_refusal_it_could_not_judge_does_not_claim_a_size():
     assert s["said"] == ("Checked 1 fillet with a local simulation; none could be shown to change stiffness clearly less "
                          "than 0.10%. The part was meshed as uploaded.")
     bare = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused"}})
-    assert "change the result too much" in bare["said"] and bare["checked_count"] == 0
+    assert "change the result too much" not in bare["said"] and bare["checked_count"] == 0
 
 
 def test_a_size_is_claimed_only_of_estimates_the_check_could_judge():
@@ -406,10 +407,10 @@ def test_a_refusal_made_before_anything_was_measured_says_why_and_claims_no_esti
                                                                         "detail": {"measurements": m}}})
         assert s["said"] == REFUSAL_WORDS[kind] and s["refusal"] == kind
         assert "change the result too much" not in s["said"]
-    # without a code (a run from before them), the old sentence
+    # without a code it can be said by, and nothing measured: no stiffness verdict is claimed
     s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
                                                                     "detail": {"measurements": {"operations": []}}}})
-    assert s["said"].startswith("Removing the features would change the result too much")
+    assert s["said"] == "The features could not be removed safely, so the part was meshed as uploaded."
 
 
 def test_a_fallback_with_its_own_cause_also_says_marks_were_lost():

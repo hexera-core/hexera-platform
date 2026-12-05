@@ -33,7 +33,9 @@ OUTCOME_WORDS = {
     # the check's alone, which has its own clock and words (_out_of_time_said)
     "timeout": "Simplification ran past its time limit, so the part was meshed as uploaded.",
     "unavailable": "The simplification check could not run, so the part was meshed as uploaded.",
-    "refused": "Removing the features would change the result too much, so the part was meshed as uploaded.",
+    # a refusal with nothing measured and no code it can be said by (a measured one says its sizes, _refused_said; a
+    # coded one its cause, REFUSAL_WORDS): no stiffness verdict is claimed
+    "refused": "The features could not be removed safely, so the part was meshed as uploaded.",
     # any exception the attempt did not expect (simplify_attempt): ours, never said to be the features'
     "failed": "Simplification ran into a problem on our side, so the part was meshed as uploaded.",
     "not_promoted": "The simplified part could not be used, so the part was meshed as uploaded.",

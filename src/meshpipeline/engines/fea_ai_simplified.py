@@ -145,7 +145,22 @@ def carry(args: str, ids: Mapping[str, str]) -> tuple[str | None, dict]:
             else:
                 dropped.append(oid)
         raw[key] = kept
-    return json.dumps(raw, sort_keys=True), {"carried": carried, "dropped": dropped}
+    # THE ANSWER'S OWN WORDS name ids too ("refine Z7 and M3"), shown in the plan: a sentence naming an id that moved
+    # or did not carry would name another zone, or a removed hole, on the simplified part - it is left out, never
+    # carried with the old numbering
+    stale = {o for o, n in ids.items() if o != n} | {d for d in dropped if d}
+    unsaid = 0
+    if stale:
+        import re
+        names = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(map(re.escape, sorted(stale))) + r")(?![A-Za-z0-9_])")
+        if isinstance(raw.get("words"), list):
+            kept_words = [w for w in raw["words"] if not names.findall(str(w))]
+            unsaid += len(raw["words"]) - len(kept_words)
+            raw["words"] = kept_words
+        if isinstance(raw.get("matters"), str) and names.findall(raw["matters"]):
+            raw["matters"] = ""
+            unsaid += 1
+    return json.dumps(raw, sort_keys=True), {"carried": carried, "dropped": dropped, "unsaid": unsaid}
 
 
 # #

@@ -61,8 +61,23 @@ def test_the_answer_moves_its_ids_and_drops_removed_features():
     got = json.loads(args)
     assert [z["id"] for z in got["zones"]] == ["H1"]
     assert got["features"][0]["id"] == "M1"
-    assert info == {"carried": 2, "dropped": ["H9"]}
+    assert info == {"carried": 2, "dropped": ["H9"], "unsaid": 0}
     assert got["analysis"] == "static" and got["words"] == ["w"]
+
+
+def test_the_answers_own_words_never_name_an_id_that_moved_or_did_not_carry():
+    # "refine H9" names a hole that was removed; "H3" is H1 on the simplified part: those sentences are left out
+    answer = json.dumps({"analysis": "static", "matters": "The fillet H3 carries the load.",
+                         "words": ["Refined H3 and H9 for the stress there.", "Kept the standard sizes elsewhere.",
+                                   "M2 kept as you asked.", "H30 is a wall."],
+                         "zones": [{"id": "H3", "priority": "refine", "reason": "fillet"},
+                                   {"id": "H9", "priority": "refine", "reason": "hole"}],
+                         "features": [{"id": "M2", "action": "keep", "reason": "r"}]})
+    args, info = FAS.carry(answer, {"H3": "H1", "M2": "M2", "H30": "H30"})
+    got = json.loads(args)
+    # M2 kept its id, and H30 is not H3: both still said
+    assert got["words"] == ["Kept the standard sizes elsewhere.", "M2 kept as you asked.", "H30 is a wall."]
+    assert got["matters"] == "" and info["unsaid"] == 2
 
 
 def test_an_answer_that_is_not_an_object_is_none():
@@ -263,6 +278,8 @@ def test_the_driver_says_not_carried_for_a_refused_carry_and_never_with_the_ai_o
     at = body.index('ai["not_carried"] = True')
     gate = body[body.rindex("if (simplified_here", 0, at):at]
     assert 'ai.get("status") != "off"' in gate and 'not (carried and ai.get("source") == "plan step")' in gate
+    # nor on an assembly, which the carry never takes on (FAS.decision gives up on bodies > 1 before any try)
+    assert 'int(record.get("bodies") or 1) <= 1' in gate
     # and both the carry and this line are of the part being meshed: never after a resume fetched the upload again
     assert "simplified_here = simplified_part_in_use(state or {})" in body
     assert "    if simplified_here:\n        from meshpipeline.engines import fea_ai_simplified as FAS" in body

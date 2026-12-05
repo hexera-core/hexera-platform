@@ -81,7 +81,7 @@ def test_a_choice_that_could_not_be_read_gets_its_card(live):
 
 def test_a_run_that_asked_and_was_not_simplified_says_why_in_plain_words(live):
     out = _draw(live, {"jdecl": DECLINED})["jdecl"]
-    assert out["n"] == 1 and "change the result too much" in out["text"]
+    assert out["n"] == 1 and "could not be removed safely" in out["text"]
     assert "ledger" not in out["text"] and "refused" not in out["text"]
 
 

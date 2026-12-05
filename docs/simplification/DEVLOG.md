@@ -3506,3 +3506,23 @@ The reviewer traced the choice into the run, the graph's order, the clocks and t
 the marked faces and the cleanup, and found no blocking bug in the new code. Kept: a resumed run hands back the
 upload as its repaired CAD (the owner's item; main does the same), and the screen margin 0.5 against the recorded
 0.8 (the owner's item).
+
+Live, 3485025b3 (pass 113: the untick drops what it says, any timeout is the clock): own load simplified - 24
+fillets, "less than 0.001%", the check 105.4 s, the staging proof 2.2 s, both progress lines on the page; marks: stale
+409, ok 200, back with their map, gone 409; unticked: succeeded, no section; ticked: 24 fillets, 0.003%, both lines.
+
+## 2026-12-06 - a hundred-and-fifteenth review: three small ones fixed, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the AI-fea-10 carry moved the zone and feature ids but not the answer's own words: "refine Z7 and M3", shown in the plan, kept the upload's numbering - another zone, or a hole that was removed, on the simplified part | a sentence (`words`, `matters`) naming an id that moved or did not carry is left out (`unsaid` counts them); ids that kept their name are still said. Test |
+| 2 | (nit) the plan said the AI's choices "could not be carried over" on a simplified ASSEMBLY, which the carry never takes on - there was no answer to carry | not on an assembly (the driver's gate reads the part's bodies). Test |
+| 3 | (nit) a refusal with nothing measured and no code it can be said by was told "Removing the features would change the result too much" - a stiffness verdict nobody measured | "The features could not be removed safely, so the part was meshed as uploaded." A measured refusal still says its sizes, a coded one its cause. Tests (three updated: they kept the old sentence for records from before the codes, which no shipped run has) |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- A run whose approval could not read the choice reads it at start, and a re-confirmation while queued: cannot happen
+  - the session is linked to its job before the choice is read, and confirm_check refuses a session with a job (the
+  hundred-and-second).
+- The branch's size (the split, above).
