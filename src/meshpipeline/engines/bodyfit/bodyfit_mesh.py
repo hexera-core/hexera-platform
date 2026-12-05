@@ -1488,18 +1488,95 @@ def _read_wall(ws: Path) -> tuple[np.ndarray, np.ndarray]:
 
 #: LAD-cfd-tmp25: a wrapped wall's stack is counted per spot (prism_layers.RULE_STEPPED); off: one count for the wall
 STEPPED_ON = True
+#: LAD-cfd-tmp36: a wrapped wall keeps the asked count at every spot, its heights scaled to fit there
+#: (prism_layers.RULE_KEEP_COUNT) - before STEPPED_ON's whole layers at the asked heights; off: tmp25 as it was
+KEEP_COUNT_ON = True
+#: LAD-cfd-tmp40: ...and the stack's height set by the flow and held by the ROOM round it (the gap to a facing wall, an
+#: inside corner, the neighbours' heights), not by the width of the wall cell it stands on (prism_layers.RULE_ROOM_CAP);
+#: the width rule stays only where a built face breaks the limit. Off: tmp36's width cap everywhere
+ROOM_CAP_ON = True
+#: LAD-cfd-30 + tmp41: each column's built top (mm, one per wall node of _read_wall), beside the wall, for the bare
+#: rounds to tell a bad place in the layers from one in the band above them
+STACK_TOPS_FILE = "bodyfit_stack_tops.npy"
+#: LAD-cfd-tmp42: a lowered column re-spaced - first height kept, its last layer near TOP_REL of its face's width, the
+#: typed count kept or the plan's count free (prism_layers.RULE_TOP_PROFILE). Off until the runs decide
+TOP_PROFILE_ON = False
+#: LAD-cfd-tmp43: the gap rays of a wall, kept beside it so the cubes' cut and the layer build cast them once
+GAP_CACHE_FILE = "bodyfit_gap_rays.npz"
+
+
+def top_profile_of(spec: dict) -> dict | None:
+    """LAD-cfd-tmp42: build()'s `top_profile` for this spec's wall - {"typed": the user typed the layer count (the
+    plan's record, layers_typed)} when TOP_PROFILE_ON and the wall is not counted per spot by whole asked layers
+    (tmp25's stepped stack); None otherwise."""
+    if not TOP_PROFILE_ON or int(spec.get("layers") or 0) < 2 or layer_mode(spec)[0]:
+        return None
+    return {"typed": bool(spec.get("layers_typed"))}
+
+
+def layer_mode(spec: dict) -> tuple[bool, bool]:
+    """(stepped, keep_count) for this spec's wall: LAD-cfd-tmp36 on a wrapped wall when KEEP_COUNT_ON, else tmp25's
+    stepped stack when STEPPED_ON; neither on a wall that was not wrapped (its stack is scaled whole, as always)."""
+    wrapped = bool(spec.get("wrapped"))
+    keep = wrapped and KEEP_COUNT_ON
+    return (wrapped and STEPPED_ON and not keep), keep
+
+
+def room_capped(spec: dict) -> bool:
+    """LAD-cfd-tmp40: whether this spec's wall stack is held by its room alone (a count-kept wrapped wall, ROOM_CAP_ON)."""
+    return bool(layer_mode(spec)[1] and ROOM_CAP_ON)
+
+
+def planned_tops(V: np.ndarray, T: np.ndarray, spec: dict, ws: Path | None = None) -> np.ndarray | None:
+    """LAD-cfd-tmp37: per wall node (V in mm) the tallest column the layer builder can give it - the asked stack under
+    the wall's own room (local_plan_scale, the cap the builder puts on every node before its other rules, which only
+    lower it), in mm. None where the builder has no such cap (a wall that was not wrapped: the planned stack holds).
+    LAD-cfd-tmp43 (hexcore.BAND_COUNTED_ON): held also by the builder's room rules (prism_layers.room_tops), the gap
+    rays kept beside the wall in `ws` for the layer build to read again."""
+    from meshpipeline.engines.bodyfit import hexcore as HX
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    n = int(spec.get("layers") or 0)
+    first = float(spec.get("first_m") or 0.0) * MM
+    if not spec.get("wrapped") or n <= 0 or first <= 0 or not len(T):
+        return None
+    stepped, keep = layer_mode(spec)
+    g = float(spec.get("layer_growth") or 1.2)
+    stepped = stepped and n >= 2
+    if stepped:
+        g, _fit = PL.fit_growth(V, T, first=first, growth=g, n=n)
+    H = PL.stack_heights(first, g, n)
+    if room_capped(spec):
+        # LAD-cfd-tmp40: no cap on a column before the builder's own room rules - the planned stack is the tallest
+        tops = np.full(len(V), float(H[-1]))
+    else:
+        sp = PL.local_plan_scale(V, T, first=first, growth=g, n=n, stepped=stepped, mean_width=keep)
+        tops = PL.stepped_heights(H, sp)[:, -1] if stepped else np.clip(sp, 0.0, 1.0) * float(H[-1])
+    if HX.BAND_COUNTED_ON:
+        # LAD-cfd-tmp43: on the wall the layer build reads (the same nodes bit for bit, so its gap rays are read back)
+        Vr, Tr = V, T
+        if ws is not None and (Path(ws) / SURFACE_STL).is_file():
+            Vw, Tw = _read_wall(Path(ws))
+            span = float(np.ptp(V, axis=0).max()) if len(V) else 1.0
+            if Vw.shape == V.shape and np.array_equal(Tw, T) and np.allclose(Vw, V, rtol=0.0, atol=1e-6 * span):
+                Vr, Tr = Vw, Tw
+        cache = Path(ws) / GAP_CACHE_FILE if ws is not None else None
+        room = PL.room_tops(Vr, Tr, first=first, growth=g, n=n, floor=floor_mm(spec), gap_cache=cache)
+        tops = np.minimum(tops, room)
+    return tops
 
 
 def wrapped_layer_counts(V: np.ndarray, T: np.ndarray, spec: dict) -> np.ndarray | None:
     """LAD-cfd-tmp25: per wall triangle, the most layers its corners' planned columns hold (local_plan_scale,
-    stepped) - what route P's memory is priced on; None when the wall is not counted per spot."""
+    stepped) - what route P's memory is priced on; None when the wall is not counted per spot (LAD-cfd-tmp36: every
+    spot holds the asked count)."""
     from meshpipeline.engines.bodyfit import prism_layers as PL
     n = int(spec.get("layers") or 0)
-    if not (spec.get("wrapped") and STEPPED_ON) or n < 2 or not len(T):
+    if not layer_mode(spec)[0] or n < 2 or not len(T):
         return None
-    H = PL.stack_heights(float(spec.get("first_m") or 0.0) * MM, float(spec.get("layer_growth") or 1.2), n)
-    sp = PL.local_plan_scale(V, T, first=float(H[1]), growth=float(spec.get("layer_growth") or 1.2), n=n,
-                             stepped=True)
+    first = float(spec.get("first_m") or 0.0) * MM
+    g, _fit = PL.fit_growth(V, T, first=first, growth=float(spec.get("layer_growth") or 1.2), n=n)
+    H = PL.stack_heights(first, g, n)
+    sp = PL.local_plan_scale(V, T, first=float(H[1]), growth=g, n=n, stepped=True)
     return PL.stepped_count(H, sp)[np.asarray(T, np.int64)].max(axis=1)
 
 
@@ -1508,6 +1585,7 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
     LAD-cfd-19). `.filler_surface()` is the closed triangle surface (layer top + step sides + bare wall, facing into
     the fluid) the volume filler - the tetrahedra here, or a hex-core band - starts from; `.prisms()` and
     `.split_sides()` are what prism_layers.write_polymesh stitches with the filler's cells."""
+    from meshpipeline.engines.bodyfit import hexcore as HX
     from meshpipeline.engines.bodyfit import prism_layers as PL
     V, T = _read_wall(ws)
     n = int(spec.get("layers") or 0)
@@ -1518,15 +1596,30 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
     bare = bare_mask(ws, V)
     # CFDREQ-56: on a wrapped wall the plan follows the local wall size
     # LAD-cfd-tmp25: ...each spot with the whole asked layers its cells hold, at their asked heights
-    stepped = bool(spec.get("wrapped")) and STEPPED_ON
-    plan = PL.local_plan_scale(V, T, first=first, growth=growth, n=n, stepped=stepped) if spec.get("wrapped") else None
+    # LAD-cfd-tmp36: ...or (on) each spot with every asked layer, its heights scaled to fit there
+    stepped, keep_count = layer_mode(spec)
+    if stepped and n >= 2:
+        # LAD-cfd-tmp35: the growth lowered (first height kept) where that holds more of the asked layers
+        growth, fit = PL.fit_growth(V, T, first=first, growth=growth, n=n)
+        if fit:
+            rec["growth_fit"] = fit
+    # LAD-cfd-tmp40: a room-capped wall has no width plan - the builder's room rules alone hold its columns
+    room = room_capped(spec)
+    plan = (PL.local_plan_scale(V, T, first=first, growth=growth, n=n, stepped=stepped, mean_width=keep_count)
+            if spec.get("wrapped") and not room else None)
     # CFDREQ-904 amended: a wall-function stack keeps its first layer down to the y+ band's floor; a resolved one scales
     keep = PL.first_floor_of(spec)
     stack = PL.build(V, T, first=first, growth=growth, n=n, rec=rec, floor=floor_mm(spec), bare_nodes=bare,
                      plan_scale=plan, keep_first=keep is not None, first_floor=keep if keep is not None else 1.0,
-                     stepped=stepped)
+                     stepped=stepped, keep_count=keep_count, room_cap=room, top_profile=top_profile_of(spec),
+                     gap_cache=(ws / GAP_CACHE_FILE) if HX.BAND_COUNTED_ON else None)
     if spec.get("wrapped") and n > 0:
         rec["first_cells"] = PL.first_cells(stack, first)
+        try:
+            # LAD-cfd-tmp41: the columns' tops as built, for the bare rounds (wrapped_run.bare_points)
+            np.save(ws / STACK_TOPS_FILE, stack.heights(np.arange(len(V)))[:, -1] * (stack.s > 0))
+        except OSError:
+            pass
     return stack
 
 
@@ -1594,8 +1687,9 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
 
 
 def _early_check(info: dict):
-    from meshpipeline.engines.bodyfit.wrapped_run import early_check
-    return early_check(info) if info.get("attempt_min") else None
+    """WATCH-1 (engines/progress_watch): no check after the wrap's first pass refuses the layers for their predicted
+    minutes - the wrapped wall goes on to its layers; the steps after it are stopped only stalled or crawling."""
+    return None
 
 
 #: WALL-tmp2: a memory bound under this many wall triangles is not applied (the plan's own cells already pass the

@@ -60,3 +60,42 @@ def test_a_step_down_that_does_not_square_the_faces_is_taken_back(monkeypatch):
     st = PL.build(V, T, first=0.2, growth=1.2, n=5, rec=rec, keep_first=False)
     assert rec["fan_faces_past_before"] > 0 and rec["fan_undo_nodes"] == 0
     assert np.allclose(st.s, kept.s)
+
+
+def _plate(n: int = 11, size: float = 10.0):
+    u = np.linspace(0.0, size, n)
+    X, Y = np.meshgrid(u, u, indexing="ij")
+    V = np.column_stack([X.ravel(), Y.ravel(), np.zeros(n * n)])
+    T = []
+    for i in range(n - 1):
+        for j in range(n - 1):
+            p, q, r, s = i * n + j, (i + 1) * n + j, (i + 1) * n + j + 1, i * n + j + 1
+            T += [(p, q, r), (p, r, s)]
+    return V, np.array(T)
+
+
+def test_a_spot_counts_its_layers_from_its_own_faces_not_its_thinnest_neighbour(monkeypatch):
+    # LAD-cfd-tmp35: one sliver beside a node no longer decides its count - the node's own faces' mean width does
+    V, T = _plate()
+    V[60, 0] += 0.45                                       # an interior node moved: two of its faces near slivers
+    monkeypatch.setattr(PL, "NODE_WIDTH", "min")
+    w_min = PL.node_width(V, T)
+    monkeypatch.setattr(PL, "NODE_WIDTH", "mean")
+    w_mean = PL.node_width(V, T)
+    assert w_mean[60] > 1.3 * w_min[60]
+    assert np.allclose(w_mean[[0, 120]], w_min[[0, 120]], rtol=0.3)
+
+
+def test_the_growth_is_lowered_before_layers_are_dropped():
+    # LAD-cfd-tmp35: a 1 mm wall (width 0.71 mm, room 0.29 mm) and a 0.2 mm first layer: at 1.2 two layers fit
+    # (0.2, 0.24, 0.288), at 1.1 three (0.2, 0.22, 0.242, 0.266, 0.293): the growth goes down, the first height stays
+    V, T = _plate(11, 10.0)
+    g, rec = PL.fit_growth(V, T, first=0.2, growth=1.2, n=5)
+    assert PL.GROWTH_FLOOR <= g < 1.2 and rec["used"] == g and rec["asked"] == 1.2
+    assert rec["mean_layers_used_growth"] > rec["mean_layers_asked_growth"]
+
+
+def test_a_wall_that_holds_the_asked_stack_keeps_the_asked_growth():
+    V, T = _plate(11, 100.0)
+    g, rec = PL.fit_growth(V, T, first=0.2, growth=1.2, n=5)
+    assert g == 1.2 and rec["mean_layers_used_growth"] == rec["mean_layers_asked_growth"] == 5

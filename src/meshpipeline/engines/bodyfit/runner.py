@@ -302,6 +302,20 @@ def _census(ws: Path, walls: list[str], layers: int, first_m: float | None) -> d
     jump = core_jump(per)
     if jump:
         out["layer_to_core_jump"] = jump
+    # LAD-cfd-tmp39: the layers built, as the verdict reads them (median built, the wall with at least half the asked)
+    # LAD-cfd-tmp40: ...against the count asked (the request's, else the plan's) and the stack's planned height
+    from meshpipeline.engines.bodyfit import plan as P
+    from meshpipeline.engines.bodyfit.finalize import requested_layers_for
+    from meshpipeline.engines.layer_census import built_layers
+    try:
+        asked = int(requested_layers_for(ws)[0] or 0)
+    except (OSError, ValueError):
+        asked = 0
+    planned = (P.stack_height(float(first_m), float(plan.get("layer_growth") or 1.2), int(layers))
+               if first_m and float(first_m) > 0 else None)
+    bl = built_layers(per, layers, asked=asked or None, planned_stack_m=planned)
+    if bl:
+        out["layer_built"] = bl
     vs = [(float(v["first_vs_plan"]), float(v["area_m2"])) for v in per.values() if v.get("first_vs_plan") is not None]
     if vs:
         out["layer_first_vs_plan"] = round(sum(a * b for a, b in vs) / max(sum(b for _a, b in vs), 1e-300), 3)
@@ -967,6 +981,10 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
         timing["layer_census_s"] = round(time.monotonic() - t, 1)
         bare = P.no_layer_words(q.get("layer_area_any_pct"))
         record["pick"]["no_layer_words"] = bare
+        # LAD-cfd-tmp39: a stack built thin over most of the wall is said as a problem to fix, never only as a figure
+        thin = P.thin_layers_words(q.get("layer_built"))
+        if thin:
+            record["pick"]["thin_layers_words"] = thin
         if q.get("layer_y_plus_words"):
             # LAD-cfd-tmp11: told with the result, never a refusal
             record["pick"]["y_plus_words"] = q["layer_y_plus_words"]

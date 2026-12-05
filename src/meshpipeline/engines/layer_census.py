@@ -188,6 +188,16 @@ def _quantile(values: np.ndarray, weights: np.ndarray, q: float) -> float | None
     return float(values[order][min(len(values) - 1, int(np.searchsorted(c, q * c[-1])))])
 
 
+def _steps(values: np.ndarray, weights: np.ndarray, k: int) -> list:
+    """The weighted quantiles of `values` at 0, 1/k, ..., 1 (k + 1 values), one sort; [] when empty."""
+    if not len(values):
+        return []
+    order = np.argsort(values)
+    c = np.cumsum(weights[order])
+    at = np.minimum(len(values) - 1, np.searchsorted(c, np.linspace(0.0, 1.0, k + 1) * c[-1]))
+    return [float(x) for x in values[order][at]]
+
+
 #: RUN-17: cells stepped through at a time (a step's temporaries are about 2 kB a cell: ~130 MB a block)
 WALK_BLOCK = 1 << 16
 
@@ -295,6 +305,41 @@ def y_plus_words(fig: dict) -> str:
     return said + f". For this mesh, {ALL_Y_PLUS_ADVICE}."
 
 
+#: LAD-cfd-tmp38, THE LAYERS ARE COUNTED FROM THE EXTRUSION'S OWN RECORD WHERE THERE IS ONE: a mesher that extrudes its
+#: layers itself (the hex core's prism_layers.write_polymesh) writes which cells they are beside the polyMesh, with a few
+#: of them by the mean of their corners. When every one of those matches this mesh (within LAYER_CELLS_TOL of its span),
+#: a cell counts as a layer cell exactly when the record says so: the shape tests read a layer cell taller than
+#: FLAT_RATIO of its wall face's width (a stack kept whole on a small face) as "no layer". With no record, or one that
+#: does not match (another mesher's mesh in the same folder, a mesh renumbered since), the shape tests as before
+LAYER_CELLS_FILE = "layerCells.json"
+LAYER_CELLS_TOL = 1e-7
+
+
+def extruded_layer_cells(polymesh, geo, cstart, cf_face) -> tuple[int, int] | None:
+    """LAD-cfd-tmp38: (first cell, count) of the extrusion's layer cells when its record (LAYER_CELLS_FILE) fits this
+    mesh - every sampled cell's corners' mean where the record has it - else None."""
+    import json
+    p = Path(polymesh) / LAYER_CELLS_FILE
+    try:
+        r = json.loads(p.read_text())
+        first, count = int(r["first"]), int(r["count"])
+        samples = {int(k): np.asarray(v, float) for k, v in (r.get("samples") or {}).items()}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    n_cells = len(cstart) - 1
+    if count <= 0 or first < 0 or first + count > n_cells or not samples:
+        return None
+    span = float(np.ptp(geo.P, axis=0).max()) if len(geo.P) else 0.0
+    for c, want in samples.items():
+        if not first <= c < first + count:
+            return None
+        faces = cf_face[cstart[c]:cstart[c + 1]]
+        pts = np.unique(np.concatenate([geo.dat[geo.offs[f]:geo.offs[f + 1]] for f in faces])) if len(faces) else []
+        if not len(pts) or np.abs(geo.P[pts].mean(axis=0) - want).max() > LAYER_CELLS_TOL * max(span, 1e-300):
+            return None
+    return first, count
+
+
 def census(polymesh, n_layers: int, patches, planned_first_m: float | None = None, *,
            plain_cell_m: float | None = None, wall_cell_m: float | None = None,
            visc_m: float | None = None) -> tuple[dict, str]:
@@ -323,6 +368,8 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
         return {}, why
     owner, neigh, geo, bnd, cstart, cf_face, nI = mesh
     depth = min(MAX_STACK, int(n_layers) + 2)
+    # LAD-cfd-tmp38: the extrusion's own record of its layer cells, when it fits this mesh (else the shape tests)
+    rng = extruded_layer_cells(polymesh, geo, cstart, cf_face)
     res = {}
     # CFDREQ-new11: the first layer's height over the whole wall (every patch pooled), for its median and spread
     pool_h, pool_a, pool_total = [], [], 0.0
@@ -358,8 +405,13 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
                 first_cell[idx] = np.maximum(h, 0.0)
                 first_par[idx] = par
                 first_far[idx], first_far_c[idx] = best_f, far_c
-            layer = ((h > 0) & (h < FLAT_RATIO * width[idx]) & (par > PARALLEL_COS)
-                     & (h <= GROWTH_MAX * prev_h[idx]))
+            if rng is not None:
+                # LAD-cfd-tmp38: a cell the extrusion made is a layer cell, however tall against its face; no other is
+                c_now = cur_cell[idx]
+                layer = (h > 0) & (c_now >= rng[0]) & (c_now < rng[0] + rng[1])
+            else:
+                layer = ((h > 0) & (h < FLAT_RATIO * width[idx]) & (par > PARALLEL_COS)
+                         & (h <= GROWTH_MAX * prev_h[idx]))
             # CFDREQ-910: a whole stack (every layer asked) ends where the walk meets a cell that is no layer: its height
             # over the last layer's is the jump the fill starts with
             top = ~layer & (h > 0) & (count[idx] >= n_layers) & np.isfinite(prev_h[idx])
@@ -394,10 +446,14 @@ def census(polymesh, n_layers: int, patches, planned_first_m: float | None = Non
             "layers_by_area": spread,
             "first_layer_m": _median(heights[with_any, 0], A[with_any]),
             "stack_m": _median(heights[with_any].sum(axis=1), A[with_any]),
+            # LAD-cfd-tmp40: the whole stack's height over EVERY face (none: 0), by area - its 5%-steps (built_layers)
+            "stack_all_q_m": _steps(heights.sum(axis=1), A, 20),
             "growth": _median(heights[two, 1] / np.maximum(heights[two, 0], 1e-300), A[two]),
             "first_cell_m": _median(first_cell, A),
             "first_cell_p10_m": _quantile(first_cell, A, 0.10),
             "first_cell_p90_m": _quantile(first_cell, A, 0.90),
+            # LAD-cfd-tmp38: how a cell was told to be a layer cell - the extrusion's own record, or its shape
+            "layer_count_basis": "extrusion" if rng is not None else "shape",
         }
         if visc_m and visc_m > 0.0:
             # LAD-cfd-tmp11: y+ at each wall face's first cell centre, its wall AREA in each range
@@ -770,6 +826,63 @@ def core_jump(per: dict) -> dict:
     return out
 
 
+def _stack_over(rows: list, planned_m: float) -> dict:
+    """LAD-cfd-tmp40: from census()'s stack_all_q_m (each patch's whole-stack height at 5% steps of its area): the
+    middle height built over the walls (bare counted 0) and the share of the wall at least half `planned_m` tall."""
+    hs, ws = [], []
+    for v in rows:
+        q = v.get("stack_all_q_m")
+        if not isinstance(q, list) or len(q) != 21 or any(x is None for x in q):
+            return {}
+        # each 5% step of the patch's area stands at the height between its two ends
+        hs += [0.5 * (float(q[i]) + float(q[i + 1])) for i in range(20)]
+        ws += [float(v["area_m2"]) / 20.0] * 20
+    h, w = np.asarray(hs), np.asarray(ws)
+    o = np.argsort(h)
+    c = np.cumsum(w[o]) / max(float(w.sum()), 1e-300)
+    return {"stack_planned_m": float(planned_m),
+            "stack_built_p50_m": float(h[o][min(len(o) - 1, int(np.searchsorted(c, 0.5)))]),
+            "stack_half_height_pct": round(100.0 * float(w[h >= 0.5 * planned_m].sum()) / max(float(w.sum()), 1e-300), 1)}
+
+
+def built_layers(per: dict, n_layers: int, asked: int | None = None, planned_stack_m: float | None = None) -> dict:
+    """LAD-cfd-tmp39: the layers BUILT, over every wall patch of census(), the way the stack is reported: {asked (the
+    user's count, else the plan's), aimed (`n_layers`, the count the mesher was given), the middle count built by wall
+    area (median_built), the share of the wall with at least half the asked (half_area_pct, half rounded up), the
+    share with all the aimed (full_area_pct), how the cells were told (basis)}; with `planned_stack_m` (LAD-cfd-tmp40)
+    the stack's height too (_stack_over). {} when nothing was measured."""
+    rows = [v for v in (per or {}).values() if isinstance(v, dict) and v.get("area_m2") and v.get("layers_by_area")]
+    n = int(n_layers)
+    if not rows or n <= 0:
+        return {}
+    want = int(asked) if asked and int(asked) > 0 else n
+    area: dict[int, float] = {}
+    for v in rows:
+        for k, sh in v["layers_by_area"].items():
+            area[int(k)] = area.get(int(k), 0.0) + float(sh) * float(v["area_m2"])
+    tot = sum(area.values())
+    if tot <= 0:
+        return {}
+    ks = sorted(area)
+    acc, med = 0.0, ks[-1]
+    for k in ks:
+        acc += area[k]
+        if acc >= 0.5 * tot:
+            med = k
+            break
+    half = (want + 1) // 2
+    bases = {str(v.get("layer_count_basis") or "shape") for v in rows}
+    out = {"rule": "LAD-cfd-tmp39", "asked": want, "aimed": n, "median_built": int(min(med, n)), "half_of_asked": half,
+           # a count over the aimed is not counted (the census stops there): half of an ask past it is never met
+           "half_area_pct": (round(100.0 * sum(a for k, a in area.items() if k >= half) / tot, 2) if half <= n
+                             else 0.0),
+           "full_area_pct": round(100.0 * sum(a for k, a in area.items() if k >= n) / tot, 2),
+           "basis": bases.pop() if len(bases) == 1 else "mixed"}
+    if planned_stack_m and planned_stack_m > 0:
+        out.update(_stack_over(rows, float(planned_stack_m)))
+    return out
+
+
 def height_quality(per: dict) -> dict:
     """CFDREQ-14: the quality record's figures for the wall's first cell against the planned first layer, from
     census() with a plan: the layer coverage counted at that height (layer_coverage_pct, with the count by shape
@@ -921,6 +1034,6 @@ def requested_layers_for(workspace) -> tuple[int, int, int]:
     return (stated or in_dict), stated, in_dict
 
 
-__all__ = ["ASK_BAND", "CENSUS_MAX_CELLS", "CORE_JUMP_WARN", "GROWTH_MAX", "PLAIN_CELL_KEY", "PLANNED_FIRST_IN",
-           "PLAN_FIRST_TOL", "census", "core_jump", "height_quality", "layer_census", "planned_first_of", "planned_plain_cell_of", "requested_layers", "requested_layers_for", "stated_layers",
+__all__ = ["ASK_BAND", "CENSUS_MAX_CELLS", "CORE_JUMP_WARN", "GROWTH_MAX", "LAYER_CELLS_FILE", "PLAIN_CELL_KEY",
+           "PLANNED_FIRST_IN", "PLAN_FIRST_TOL", "built_layers", "census", "extruded_layer_cells", "core_jump", "height_quality", "layer_census", "planned_first_of", "planned_plain_cell_of", "requested_layers", "requested_layers_for", "stated_layers",
            "wall_summary"]

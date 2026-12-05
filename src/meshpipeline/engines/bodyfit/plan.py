@@ -690,6 +690,41 @@ def no_layer_words(any_pct) -> str:
             "layers there.")
 
 
+#: LAD-cfd-tmp39, A THIN STACK IS SAID AS A PROBLEM: a delivered mesh with at least half the asked layers on less than
+#: THIN_WALL_SHARE of its wall says so in its outcome words as a problem to fix, with the count asked, the median built
+#: and that share - not only as figures in the record (joined rerun, 5 Dec: eight external meshes were delivered with a
+#: median of 0-4 layers built of 3-14 asked, and nothing in their words said so)
+RULE_THIN = "LAD-cfd-tmp39"
+THIN_WALL_SHARE = 50.0
+
+
+def thin_layers_words(built) -> str:
+    """LAD-cfd-tmp39: the problem sentence for a stack built thin (layer_census.built_layers' record), or ""."""
+    if not isinstance(built, Mapping) or not built.get("asked"):
+        return ""
+    n = int(built["asked"])
+    half = built.get("half_area_pct")
+    tall = built.get("stack_half_height_pct")
+    few = n >= 1 and half is not None and float(half) < THIN_WALL_SHARE
+    # LAD-cfd-tmp40: the count kept on a stack far thinner than planned is a thin stack too
+    low = tall is not None and float(tall) < THIN_WALL_SHARE and float(built.get("stack_planned_m") or 0.0) > 0
+    if not few and not low:
+        return ""
+    bits = []
+    if few:
+        need = int(built.get("half_of_asked") or math.ceil(n / 2))
+        med = built.get("median_built")
+        bits.append(f"{n} layer{'s were' if n != 1 else ' was'} asked; only {float(half):.0f}% of the wall has at "
+                    f"least {need}" + (f", and the middle value built is {int(med)}" if med is not None else ""))
+    if low:
+        bits.append(f"the layers were planned {_mm(float(built['stack_planned_m']))} deep; only {float(tall):.0f}% of "
+                    f"the wall has at least half that, and the middle depth built is "
+                    f"{_mm(float(built.get('stack_built_p50_m') or 0.0))}")
+    text = "; ".join(bits)
+    return ("Problem to fix: the wall layers came out thin on this mesh. " + text[0].upper() + text[1:]
+            + ". The flow next to the wall will be less accurate where the layers are missing.")
+
+
 def not_closed_words(loose_faces: int, open_edges: int, *, user_named: bool) -> str:
     """The plain refusal when the CAD is not one closed solid."""
     bits = []

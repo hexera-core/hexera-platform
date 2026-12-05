@@ -152,8 +152,8 @@ def test_every_watch_stop_of_the_wall_is_said_once_in_order():
 
 
 def test_the_retry_one_size_coarser_is_decided_by_the_plan_not_the_clock(tmp_path, monkeypatch):
-    """WATCH-1: with the run's own end already passed on the clock, the retry still runs when the plan holds it (the
-    old safety stop is the legacy path only)."""
+    """WATCH-1: with the run's own end already passed on the clock, the retry still runs (joined tree 3: the cube line
+    took the retry's clock stop out on every path, the legacy one too)."""
     from meshpipeline.cad.alpha_wrap import wrap as WR
     from meshpipeline.engines.bodyfit import wrapped_run as WRP
     calls: list = []
@@ -172,4 +172,4 @@ def test_the_retry_one_size_coarser_is_decided_by_the_plan_not_the_clock(tmp_pat
     calls.clear()
     record = {}
     WRP.run(tmp_path, {"wrap": {}}, record, deadline=time.monotonic() - 60.0, **args)
-    assert len(calls) == 1 and record["wrap"]["retry_coarser"]["safety_stop"]
+    assert len(calls) == 2 and record["wrap"]["retry_coarser"]["tried"]

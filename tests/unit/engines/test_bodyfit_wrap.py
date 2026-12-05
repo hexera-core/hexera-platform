@@ -286,7 +286,7 @@ def test_the_rounds_take_the_layers_off_the_bad_spots_and_keep_the_best(tmp_path
         assert name == "wrap"
         return 0, {"wrap": {"wall_triangles": len(F), "alpha_mm": 0.017, "reason": "not_closed"}, "seconds": 1.0}
     calls = iter([V[:3], V[3:6]])
-    monkeypatch.setattr(WRP, "_next_bare", lambda ws, spec_: (next(calls), {"bad_places": 3}))
+    monkeypatch.setattr(WRP, "_next_bare", lambda ws, spec_, **kw: (next(calls), {"bad_places": 3}))
     kept: list[str] = []
     record: dict = {"routes": []}
     import time
@@ -350,24 +350,33 @@ def test_the_attempt_never_starts_layers_without_a_plan_that_fits_its_share():
     assert WRP.predict_minutes(800_000, 2) > WRP.predict_minutes(800_000, 1) > WRP.predict_minutes(800_000, 0)
 
 
-def test_a_wall_past_the_share_steps_aside_before_the_layers_with_the_reason(tmp_path):
+def test_a_wall_past_the_share_still_gets_all_its_layers(tmp_path):
+    # WATCH-1: a wall whose predicted minutes are far past the job's share is never refused nor cut for them - round 0
+    # runs with every layer asked, the child's watch alone may stop it; the prediction stays as information
     spec = {"wrap": {"allowed": True}, "layers": 3, "first_m": 1e-4, "layer_growth": 1.2, "time_budget_s": 1800}
     (tmp_path / "bodyfit_spec.json").write_text(json.dumps(spec))
     from meshpipeline.cad.alpha_wrap.mesh_ops import write_stl
     V, F = _box()
     write_stl(tmp_path / BM.SURFACE_STL, V, F)
     record: dict = {"routes": []}
+    seen: list = []
     import time
+
+    def route(ws, name, sp, **kw):
+        seen.append((name, int(sp.get("layers") or 0), kw["deadline"]))
+        return {"route": name, "mesh_ok": True, "failed_checks": 0, "cells": 100}
+    deadline = time.monotonic() + 1800
     best = WRP.run(tmp_path, spec, record,
                    stage=lambda ws, name, **kw: (0, {"wrap": {"wall_triangles": 3_000_000, "alpha_mm": 5.0}}),
-                   route=lambda *a, **k: pytest.fail("no layers without a plan that fits"), keep=lambda *a: None,
-                   restore=lambda *a: None, prepare=lambda: pytest.fail("no hex core without a plan that fits"),
-                   bashrc="", deadline=time.monotonic() + 1800, share_by=time.monotonic() + 600, threads=1,
-                   log_lines=[])
-    assert best is None
-    why = record["wrap"]["refused"]
-    assert "3,000,000 triangles" in why and "the other meshers take the file as drawn" in why
-    assert record["wrap"]["clock"]["bare_rounds_allowed"] is None and record["wrap"]["clock"]["share"] == 0.6
+                   route=route, keep=lambda *a: None, restore=lambda *a: None, prepare=lambda: None,
+                   bashrc="", deadline=deadline, share_by=time.monotonic() + 600, threads=1, log_lines=[])
+    assert best is not None and "refused" not in record["wrap"]
+    assert seen and seen[0][1] == 3 and seen[0][2] == deadline     # every layer; the job's own end, no share
+    clock = record["wrap"]["clock"]
+    assert clock["rule"] == "WATCH-1" and clock["bare_rounds_allowed"] == WRP.BARE_ROUNDS
+    assert clock["predicted_min"] > 0.6 * 30
+    # ...and no check after the wrap's first pass refuses the layers for their predicted minutes
+    assert BM._early_check({"attempt_min": 1.0, "cap_min": 60.0}) is None
 
 
 def test_a_wall_over_the_target_is_remeshed_coarser_and_says_so(tmp_path, monkeypatch):
@@ -413,7 +422,7 @@ def _clocked_run(tmp_path, monkeypatch, *, stage_min: float, round_min: float, b
     def route(ws, name, spec_, **kw):
         now[0] += 60.0 * round_min
         return {"route": name, "mesh_ok": False, "fatal": [], "failed_checks": 1, "cells": 100}
-    monkeypatch.setattr(WRP, "_next_bare", lambda ws, spec_: (V[:3], {"bad_places": 3}))
+    monkeypatch.setattr(WRP, "_next_bare", lambda ws, spec_, **kw: (V[:3], {"bad_places": 3}))
     record: dict = {"routes": []}
     best = WRP.run(tmp_path, spec, record, stage=stage, route=route, keep=lambda *a: None, restore=lambda *a: None,
                    prepare=lambda: None, bashrc="", deadline=now[0] + budget_s, share_by=now[0] + 0.35 * budget_s,
@@ -434,13 +443,11 @@ def test_the_rounds_are_planned_from_sizes_never_from_the_time_the_wrap_took(tmp
     assert WRP.layer_minutes(800_000, 5400 - 150) == WRP.layer_minutes(800_000, 5400)
 
 
-def test_a_clock_backstop_that_fires_is_said_in_the_result(tmp_path, monkeypatch):
-    # rounds far slower than predicted: the attempt's share (60% of 60 minutes) runs out after round 1
+def test_slow_rounds_are_never_cut_by_a_clock(tmp_path, monkeypatch):
+    # WATCH-1: rounds far slower than predicted (past the old 60% share after round 1) all run; no clock cut is said
     best, rec = _clocked_run(tmp_path, monkeypatch, stage_min=1.0, round_min=20.0)
-    assert best is not None and len(rec["wrap"]["rounds"]) == 2
-    assert rec["wrap"]["clock_cuts"] == [f"bare round 2 of {WRP.BARE_ROUNDS}"]
-    words = WRP.delivered(rec)["words"]
-    assert "slower than planned, so at bare round 2" in words and "machine" not in words
+    assert best is not None and len(rec["wrap"]["rounds"]) == WRP.BARE_ROUNDS + 1
+    assert "clock_cuts" not in rec["wrap"]
 
 
 def test_a_refusal_by_a_time_limit_says_so():
@@ -474,7 +481,9 @@ def test_words_asking_to_wait_lift_the_cap():
     assert WRP.says_to_wait("External flow at 40 m/s, standard mesh.") == ""
 
 
-def test_a_capped_step_aside_says_the_numbers_and_how_to_get_it_anyway(tmp_path, monkeypatch):
+def test_a_capped_wall_keeps_all_its_layers(tmp_path, monkeypatch):
+    # WATCH-1: a wall made under the setting's cap is layered in full whatever minutes are left - no layer count is
+    # cut for time (WALL-tmp8 retired) and nothing steps aside for it
     spec = {"wrap": {"allowed": True, "attempt_max_s": 3600}, "layers": 3, "first_m": 1e-4, "layer_growth": 1.2,
             "time_budget_s": 6 * 3600}
     (tmp_path / "bodyfit_spec.json").write_text(json.dumps(spec))
@@ -482,38 +491,16 @@ def test_a_capped_step_aside_says_the_numbers_and_how_to_get_it_anyway(tmp_path,
     V, F = _box()
     write_stl(tmp_path / BM.SURFACE_STL, V, F)
     import time
-    # WALL-tmp8: past the attempt's planned share (36 of a 60-minute job), round 0 still runs in the job's PLANNED
-    # minutes (WALL-tmp13: 60 less the wrap stage's priced 26) - not thrown away
     record: dict = {"routes": []}
     ran: list = []
-    best = WRP.run(tmp_path, {**spec, "time_budget_s": 3600, "wrap": {"allowed": True, "attempt_max_s": 7200}},
-                   record,
-                   stage=lambda ws, name, **kw: (0, {"wrap": {"wall_triangles": 1_000_000, "alpha_mm": 5.0}}),
-                   route=lambda ws, name, spec_, **k: ran.append(name) or {"route": name, "mesh_ok": True, "fatal": [],
-                                                                           "failed_checks": 0, "cells": 9_000_000},
-                   keep=lambda *a: None, restore=lambda *a: None, prepare=lambda: None, bashrc="",
-                   deadline=time.monotonic() + 6 * 3600, share_by=time.monotonic() + 3600, threads=1, log_lines=[])
-    assert best is not None and ran == ["P"]
-    osh = record["wrap"]["clock"]["over_share"]
-    assert osh["go"] and osh["planned_min"] == pytest.approx(34.0) and not osh["by_clock"]
-    assert record["wrap"]["clock"]["cap_min"] is None
-    # ...and with the cap's minutes gone (the wrap stage took them all), the step aside says the numbers and the way out
-    monkeypatch.setattr(WRP, "layers_for_time", lambda *a: {"rule": "WALL-tmp8", "go": False, "layers_used": 0,
-                                                            "layers_asked": 3, "minutes_left": 0.0})
-    record = {"routes": []}
-    best = WRP.run(tmp_path, {**spec, "wrap": {"allowed": True, "attempt_max_s": 3600}}, record,
+    best = WRP.run(tmp_path, spec, record,
                    stage=lambda ws, name, **kw: (0, {"wrap": {"wall_triangles": 1_600_000, "alpha_mm": 5.0}}),
-                   route=lambda *a, **k: pytest.fail("no layers without a plan that fits"), keep=lambda *a: None,
-                   restore=lambda *a: None, prepare=lambda: pytest.fail("no hex core without a plan that fits"),
-                   bashrc="", deadline=time.monotonic() + 6 * 3600, share_by=time.monotonic() + 3600, threads=1,
-                   log_lines=[])
-    assert best is None
-    why = record["wrap"]["refused"]
-    assert "1,600,000 triangles" in why and "keeps to 60 minutes" in why
-    assert "even if it takes longer, or type a wall size" in why and "the other meshers take the file as drawn" in why
-    assert record["wrap"]["clock"]["cap_min"] == 60.0
-    # WALL-tmp9 / tmp13: the coarser retry was tried, by the plan's 300 minutes after the 60 capped
-    assert record["wrap"]["retry_coarser"]["tried"]
+                   route=lambda ws, name, spec_, **k: ran.append((name, spec_["layers"])) or {
+                       "route": name, "mesh_ok": True, "fatal": [], "failed_checks": 0, "cells": 9_000_000},
+                   keep=lambda *a: None, restore=lambda *a: None, prepare=lambda: None, bashrc="",
+                   deadline=time.monotonic() + 1.0, share_by=time.monotonic() + 1.0, threads=1, log_lines=[])
+    assert best is not None and ran == [("P", 3)]
+    assert "over_share" not in record["wrap"]["clock"] and "refused" not in record["wrap"]
 
 
 def test_a_lifted_attempt_says_its_expected_minutes():
@@ -535,7 +522,7 @@ def test_a_round_past_the_cell_ceiling_never_replaces_a_sound_round(tmp_path, mo
     (tmp_path / "bodyfit_spec.json").write_text(json.dumps(spec))
     results = iter([{"mesh_ok": False, "fatal": [], "failed_checks": 1, "cells": 3_018_188, "filler": "cubes"},
                     {"mesh_ok": True, "fatal": [], "failed_checks": 0, "cells": 46_270_773, "filler": "tets"}])
-    monkeypatch.setattr(WRP, "_next_bare", lambda ws, spec_: (V[:3], {"bad_places": 3}))
+    monkeypatch.setattr(WRP, "_next_bare", lambda ws, spec_, **kw: (V[:3], {"bad_places": 3}))
     restored: list[str] = []
     record: dict = {"routes": []}
     import time
@@ -625,14 +612,15 @@ def test_no_cube_fill_on_a_big_wall_steps_aside_before_the_tetrahedra(tmp_path):
     assert "about 6,000,000 cells, past the 5,000,000 built without asking" in why
 
 
-def test_no_cube_fill_steps_aside_when_the_tetrahedra_do_not_fit_the_minutes_left(tmp_path):
-    # 1.2 M wall: the cubes' plan fits the 60-minute attempt, the tetrahedra's (7.5 + 19 + 3 per M + 4) do not
-    best, rec = _run_after_core(tmp_path, wall=1_200_000, routes=[],
+def test_no_cube_fill_goes_on_with_tetrahedra_whatever_their_minutes(tmp_path):
+    # WATCH-1: 1.2 M wall, the tetrahedra's predicted 39 minutes are past the old attempt's 29 left - they run all the
+    # same (only the cell ceiling sends them aside); the prediction stays as information
+    sound = {"mesh_ok": True, "fatal": [], "failed_checks": 0, "cells": 9_000_000}
+    best, rec = _run_after_core(tmp_path, wall=1_200_000, routes=[sound],
                                 hexcore={"ok": False, "why": "the pinch repair gave up 9000 cubes (6.0% of the core)"})
-    assert best is None
-    why = rec["wrap"]["refused"]
-    assert "about 18,000,000 cells and take about 39 minutes, more than the 29 minutes left" in why
+    assert best is not None and "refused" not in rec["wrap"]
     assert rec["wrap"]["clock"]["tets_cells_predicted"] == 18_000_000
+    assert round(rec["wrap"]["clock"]["tets_predicted_min"]) == 39
 
 
 def test_the_refit_rates_price_every_measured_row_with_room():
@@ -654,7 +642,7 @@ def test_no_sound_round_after_a_clock_cut_is_a_told_step_aside(tmp_path):
     best, rec = _run_after_core(tmp_path, wall=50_000, hexcore={"ok": True}, routes=[stop, dict(stop)])
     assert best is None and rec["wrap"]["by_clock"]
     assert rec["wrap"]["retry_coarser"]["tried"] and not rec["wrap"]["retry_coarser"]["delivered"]
-    assert "stopped by the time limit at route P round 0" in rec["wrap"]["refused"]
+    assert "stopped at route P round 0 (no sign of progress, or the job's own end)" in rec["wrap"]["refused"]
     said = WRP.refused_output(rec)
     # (WALL-tmp21: never a CAD repair, never another machine, for a run that was slower than planned)
     assert "this run was slower than planned" in said and "machine" not in said and "Repair the CAD" not in said

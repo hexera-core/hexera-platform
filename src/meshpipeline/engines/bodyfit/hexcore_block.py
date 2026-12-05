@@ -659,19 +659,51 @@ def fine_classes(tris_m: np.ndarray, spec: dict, core: dict) -> tuple[np.ndarray
 
 
 def join_size_field(centre: np.ndarray, tris_m: np.ndarray, cls: np.ndarray, wall_m: float, growth_rate: float,
-                    stack_m: float = 0.0) -> np.ndarray:
+                    stack_m=0.0) -> np.ndarray:
     """LAD-cfd-tmp1: the band's own cell size at each point - grown from the layer top's own triangles at the plan's
     rate (a class-k triangle's size wall / 2^k plus rate x the height over the stack), the smallest over the classes,
-    never over the wall cell. Continuous, so the cut it sets has no cliffs where the wall's sizes change."""
+    never over the wall cell. Continuous, so the cut it sets has no cliffs where the wall's sizes change. `stack_m`:
+    one height, or one per point (LAD-cfd-tmp37's local stack)."""
     w = float(wall_m)
     s = np.full(len(centre), w)
     t = np.asarray(tris_m, float).reshape(-1, 3, 3)
+    st = np.asarray(stack_m, float)
     for k in np.unique(cls):
         if int(k) < 1 or not len(centre):
             continue
         d = WallDistance(t[cls == k])(centre)
-        s = np.minimum(s, w / 2 ** int(k) + float(growth_rate) * np.maximum(d - float(stack_m), 0.0))
+        s = np.minimum(s, w / 2 ** int(k) + float(growth_rate) * np.maximum(d - st, 0.0))
     return s
+
+
+def band_top_size(points_m: np.ndarray, tris_m: np.ndarray, spec: dict) -> np.ndarray:
+    """LAD-cfd-tmp44: per point (metres) the size the band's first cells take on the layer top under it - the median
+    mean edge of the HX.BAND_TOP_NEAREST wall triangles nearest it (the top's triangles stand on them), never over
+    the plan's top size (HX.top_size: finer under a thin planned last layer)."""
+    from scipy.spatial import cKDTree
+    p = np.asarray(points_m, float).reshape(-1, 3)
+    t = np.asarray(tris_m, float).reshape(-1, 3, 3)
+    cap = HX.top_size(float(spec["wall_m"]), HX.last_layer(spec))
+    if not len(p) or not len(t):
+        return np.full(len(p), cap)
+    size = np.linalg.norm(t - np.roll(t, 1, axis=1), axis=2).mean(axis=1)
+    k = int(max(1, min(HX.BAND_TOP_NEAREST, len(t))))
+    _d, idx = cKDTree(t.mean(axis=1)).query(p, k=k)
+    idx = np.asarray(idx).reshape(len(p), k)
+    return np.minimum(np.median(size[idx], axis=1), cap)
+
+
+def _planned_tops(wd: WallDistance, spec: dict, rec: dict, ws: Path | None = None) -> np.ndarray | None:
+    """LAD-cfd-tmp37: per node of the wall `wd` holds, the tallest column the layer builder can give it (metres), or None
+    when the builder has no local cap there (bodyfit_mesh.planned_tops). Never raises: a wall it cannot read keeps the
+    planned stack's cut, said in the record."""
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    try:
+        tops = BM.planned_tops(wd.X * MM, wd.T, spec, ws=ws)
+    except (ValueError, IndexError, MemoryError) as exc:
+        rec["cut_local_skipped"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+        return None
+    return None if tops is None else np.asarray(tops, float) / MM
 
 
 def _write_case(core_dir: Path, spec: dict, core: dict, tris_m: np.ndarray) -> None:
@@ -752,30 +784,56 @@ _UNCLEAN = "the cubes' edge round the body could not be made clean here, so plai
 
 def cut_core(m: dict, centre: np.ndarray, edge: np.ndarray, dist: np.ndarray, spec: dict, core: dict,
              patches: list[dict], tris_m: np.ndarray, *, internal: bool = False,
-             widths: np.ndarray | None = None) -> tuple[np.ndarray, dict, str, str]:
+             widths: np.ndarray | None = None, wall_x: np.ndarray | None = None,
+             tops: np.ndarray | None = None) -> tuple[np.ndarray, dict, str, str]:
     """LAD-cfd-23's cut on the castellated octree (`m`, its cells' centres, edges and wall distances, its patches):
     which cubes go (removed), the record, and why the core is refused ("" when it is not) with its words.
     INT-tmp22 + 23, `internal`: the cut keeps cubes only where the passage has room (room_filter), keeps every group
     of at least HX.MIN_ISLAND_CUBES, and the box's patch must be empty (a face on it: the castellation leaked out of the
-    fluid); `widths` (passage_widths) gives the narrower passages' words."""
+    fluid); `widths` (passage_widths) gives the narrower passages' words. LAD-cfd-tmp37, `tops` (per node of the wall
+    whose points are `wall_x`, metres; _planned_tops): the cubes near the wall cut on the local stack, not the planned
+    one; LAD-cfd-tmp44 (HX.BAND_COUNTED_ON, external flow): the band counted from the layer top."""
     wall = float(spec["wall_m"])
     stack = float(core["stack_m"])
+    rec: dict = {}
     removed = HX.cut_cells(dist, edge, stack, wall)
+    near = np.where(removed)[0]
+    stack_near = np.full(len(near), stack)
+    if tops is not None and wall_x is not None and len(near):
+        # LAD-cfd-tmp37: each cube the planned stack's cut takes out is cut again on the stack the builder can give the
+        # wall nearest it - only cubes the planned cut takes out can come back (the local stack is never over the plan)
+        stack_near = np.minimum(HX.local_stack(centre[near], wall_x, tops), stack)
+        removed[near] = HX.cut_cells(dist[near], edge[near], stack_near, wall)
+        rec["cut_rule"] = HX.RULE_LOCAL_CUT
+        rec["cut_stack_near_p50_m"] = float(np.median(stack_near))
+        rec["cut_stack_near_max_m"] = float(stack_near.max())
     if core["fine_classes"]:
         # LAD-cfd-tmp1: the cut on the band's own size - only cubes the wall cell's cut takes out can come back (the
         # size is never over the wall cell)
         from meshpipeline.engines.bodyfit import plan as P
-        near = np.where(removed)[0]
         size = join_size_field(centre[near], tris_m, core["_tri_class"], wall,
-                               float(spec.get("growth_rate") or P.GROWTH_RATE), stack)
-        removed[near] = HX.cut_cells(dist[near], edge[near], stack, wall, size)
+                               float(spec.get("growth_rate") or P.GROWTH_RATE), stack_near)
+        removed[near] = HX.cut_cells(dist[near], edge[near], stack_near, wall, size)
+    if HX.BAND_COUNTED_ON and not internal:
+        # LAD-cfd-tmp44: the band counted from the layer top - every cube the farthest such cut could reach is weighed
+        # on the local stack top, the top's own size and its own edge
+        cand = np.where(dist < HX.counted_reach_max(stack, edge))[0]
+        top = np.full(len(cand), stack)
+        if tops is not None and wall_x is not None and len(cand):
+            top = np.minimum(HX.local_stack(centre[cand], wall_x, tops), stack)
+        h0 = band_top_size(centre[cand], tris_m, spec)
+        removed = np.zeros(len(dist), bool)
+        removed[cand] = HX.cut_counted(dist[cand], edge[cand], top, np.minimum(h0, edge[cand]))
+        rec["band_rule"] = HX.RULE_BAND_COUNTED
+        if len(cand):
+            rec["band_top_size_p50_m"] = float(np.median(h0))
+            rec["band_cut_top_p50_m"] = float(np.median(top))
     own = m["owner"]
 
     def owners(names) -> np.ndarray:
         out = [own[p["startFace"]:p["startFace"] + p["nFaces"]] for p in patches if p["name"] in names]
         return np.unique(np.concatenate(out)) if out else np.zeros(0, np.int64)
     body_cells = owners({HX.BODY_PATCH})
-    rec: dict = {}
     if internal:
         leaked = owners({p["name"] for p in patches if p["name"] != HX.BODY_PATCH and p["nFaces"] > 0})
         if len(leaked):
@@ -882,10 +940,15 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
         return stop("the cubes could not be read")
     rec["octree_cells"] = int(m["n_cells"])
     centre, edge = cell_boxes(m)
-    dist = WallDistance(tris)(centre)
+    wd = WallDistance(tris)
+    dist = wd(centre)
+    # LAD-cfd-tmp37: the tallest column the layer builder can give each wall node (external flow; an internal core
+    # keeps the planned stack's cut, as before)
+    tops = None if internal else _planned_tops(wd, spec, rec, ws)
     patches = read_boundary(pm)
     removed, cut, why, words = cut_core(m, centre, edge, dist, spec, core, patches, tris, internal=internal,
-                                        widths=passage_widths(ws, spec) if internal else None)
+                                        widths=passage_widths(ws, spec) if internal else None, wall_x=wd.X,
+                                        tops=tops)
     rec.update(cut)
     if why:
         return stop(why, words)
@@ -929,6 +992,19 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
     return rec
 
 
+def stop_reason(exc: BaseException) -> str:
+    """A stopped core's reason with no command text in it (a TimeoutExpired's message is the whole shell line: b001_002
+    showed "Command ['bash', '-lc', 'source ... mpirun ...']" in its reason): what stopped and, for a timeout, after how
+    long."""
+    import subprocess
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return f"a cube step ran out of the time left ({float(exc.timeout or 0):.0f} s)"
+    text = str(exc).splitlines()[0] if str(exc) else ""
+    if "Command '[" in text or 'Command "[' in text:
+        text = "a cube step failed"
+    return f"{type(exc).__name__}: {text[:200]}"
+
+
 #: INT-tmp23: build_core's reason when no passage of an internal flow has room for cubes (a rule, not a stop)
 WHY_NO_ROOM = "no passage has room for cubes"
 
@@ -952,7 +1028,7 @@ def prepare(ws: Path, spec: dict, record: dict, *, foam: Foam, bashrc: str, dead
         rec = build_core(ws, spec, foam=foam, bashrc=bashrc, deadline=deadline, ranks=ranks, internal=internal)
     except Exception as exc:  # noqa: BLE001 - a core that cannot be built gives the tetrahedra, never a lost run
         logger.warning("bodyfit: hex core stopped", exc_info=True)
-        rec = {"ok": False, "why": f"stopped: {type(exc).__name__}: {str(exc)[:200]}",
+        rec = {"ok": False, "why": f"stopped: {stop_reason(exc)}",
                "words": "the cube fill could not be built for this part"}
     if internal:
         rec["inside"] = True
@@ -1099,8 +1175,28 @@ def fill_flagged(ws: Path, spec: dict) -> bool | None:
         tris = read_binary_stl(ws / "bodyfit_surface.stl") / MM
     except (OSError, ValueError):
         return None
-    stack = float((spec.get(HX.SPEC_KEY) or {}).get("stack_m") or 0.0)
+    stack = _fill_stack(ws, spec, places)
     return bool(HX.in_fill(WallDistance(tris)(places), stack).any())
+
+
+def _fill_stack(ws: Path, spec: dict, points_m: np.ndarray):
+    """LAD-cfd-tmp37: the stack height under each point (metres) for HX.in_fill - the tallest built column of the
+    wall nodes nearest it (bodyfit_mesh.STACK_TOPS_FILE, the last layer build's), never over the planned stack; the
+    planned stack (one value) when no built tops are beside the wall."""
+    planned = float((spec.get(HX.SPEC_KEY) or {}).get("stack_m") or 0.0)
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    p = ws / BM.STACK_TOPS_FILE
+    try:
+        if not p.is_file() or not len(points_m):
+            return planned
+        V, _T = BM._read_wall(ws)
+        tops = np.asarray(np.load(p), float).reshape(-1)
+    except (OSError, ValueError):
+        return planned
+    if len(tops) != len(V):
+        return planned
+    local = HX.local_stack(np.asarray(points_m, float).reshape(-1, 3), V / MM, tops / MM)
+    return np.minimum(local, planned) if planned > 0 else local
 
 
 #: cells with an orthogonal quality under this are placed (in the layers or in the fill); the rest are not looked at
@@ -1125,7 +1221,7 @@ def fill_orthogonal_quality(ws: Path, spec: dict) -> float | None:
             return float(oq.min())
         centre, _edge = cell_boxes(m)
         tris = read_binary_stl(ws / "bodyfit_surface.stl") / MM
-        fill = HX.in_fill(WallDistance(tris)(centre[low]), float((spec.get(HX.SPEC_KEY) or {}).get("stack_m") or 0.0))
+        fill = HX.in_fill(WallDistance(tris)(centre[low]), _fill_stack(ws, spec, centre[low]))
     except (OSError, ValueError, KeyError):
         return None
     if fill.any():
@@ -1134,13 +1230,10 @@ def fill_orthogonal_quality(ws: Path, spec: dict) -> float | None:
     return float(OQ_LOOK)
 
 
-#: LAD-cfd-tmp26, DECISIONS BY PLANNED WORK: the cube mesh is weighed against the same route with tetrahedra only when
-#: the tetrahedra's planned time (the mesh's cells at REFILL_CELLS_PER_S, a slow single-thread rate of the whole route
-#: P re-run: layers, fill, stitch, checks) is at most REFILL_SHARE of the job's stated time (spec time_budget_s); a
-#: real clock is only the safety stop past it
+#: LAD-cfd-tmp26: the tetrahedra re-run's planned time (the mesh's cells at REFILL_CELLS_PER_S, a slow single-thread
+#: rate of the whole route P re-run) - recorded as information only since WATCH-1 (no time skips the weighing)
 RULE_PLANNED = "LAD-cfd-tmp26"
 REFILL_CELLS_PER_S = 2000.0
-REFILL_SHARE = 0.25
 
 
 def refill_seconds(entry: dict) -> float:
@@ -1155,8 +1248,6 @@ def settle(route_fn: Callable[..., dict], ws: Path, route: str, entry: dict | No
     cell under the orthogonal-quality floor, is weighed against the same route with tetrahedra; the tetrahedra
     replace it (the entry is updated in place) when better by LAD-cfd-17's order and not a near tie, or when only
     the cubes have cells under the floor and the tetrahedra are no worse by the checks."""
-    import time
-
     from meshpipeline.engines.bodyfit import plan as P
     if not entry or entry.get("filler") != HX.CUBES:
         return
@@ -1170,19 +1261,9 @@ def settle(route_fn: Callable[..., dict], ws: Path, route: str, entry: dict | No
         entry["filler_compared"] = ("not weighed against tetrahedra: what it missed is inside the layers, which the "
                                     "tetrahedra would build the same way")
         return
-    plan_s = refill_seconds(entry)
-    budget = float(spec.get("time_budget_s") or 0.0)
-    if budget > 0 and plan_s > REFILL_SHARE * budget:
-        # LAD-cfd-tmp26: decided by the planned work (cells at a fixed rate) against the job's stated time, never by
-        # the clock - the same part weighs the same on a loaded machine
-        entry["filler_compared"] = "not weighed against tetrahedra: too large to mesh twice in this job's time"
-        entry["refill_planned_s"] = round(plan_s)
-        return
-    if deadline - time.monotonic() < min_left:
-        # the real clock only as a safety stop (the run's own end): recorded as a guard
-        entry["filler_compared"] = "not weighed against tetrahedra: the run reached its time limit"
-        entry["guard_tripped"] = "refill"
-        return
+    # WATCH-1 (engines/progress_watch): the weighing is never skipped for the job's time, planned or measured (`min_left`
+    # is no longer read) - its re-run is stopped only stalled or crawling; the planned seconds stay as information
+    entry["refill_planned_s"] = round(refill_seconds(entry))
     collapse = ws / "bodyfit_collapse.json"
     if route == "A2":
         kept = ws / HX.CORE_DIR / str(entry.get("hexcore_collapse") or "")

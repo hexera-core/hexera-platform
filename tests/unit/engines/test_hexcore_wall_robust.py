@@ -815,27 +815,11 @@ def test_a_wrapped_wall_not_meshed_is_made_once_more_one_size_coarser(tmp_path, 
     rc = record["wrap"]["retry_coarser"]
     assert rc["rule"] == "WALL-tmp9" and rc["delivered"] and rc["first"]["refused"] == "no round came out sound"
     assert "the wrap was made one size coarser (gaps up to about 2 mm closed)" in WRP.delivered(record)["words"]
-    # no time for it: not tried, recorded - the old clocked path (WATCH-1: under the progress watch the retry is decided
-    # by the plan alone; test_hexcore_wall_watch)
-    from meshpipeline.cad.alpha_wrap import wrap as WR
-    monkeypatch.setattr(WR, "WATCHED", [False])
+    # WATCH-1: a minute left on the clock does not refuse it - the retry runs (the job's runner owns the job's end)
     calls.clear()
     record = {}
-    assert WRP.run(tmp_path, {"wrap": {"allowed": True}}, record, deadline=_t.monotonic() + 60.0, **kw) is None
-    assert len(calls) == 1 and record["wrap"]["retry_coarser"]["tried"] is False
-    # WALL-tmp21: planned room for it (a 3-hour job) but the run's own end reached - the safety stop, a trip, said
-    calls.clear()
-    record = {}
-
-    def once_said(ws, spec, record, **kw):
-        calls.append(1)
-        record["wrap"] = {"alpha_mm": 0.5, "wall_triangles": 400_000, "refused": "x", "words": "Not wrapped."}
-    monkeypatch.setattr(WRP, "_run_once", once_said)
-    assert WRP.run(tmp_path, {"wrap": {"allowed": True}}, record, deadline=_t.monotonic() + 30.0, budget_s=3 * 3600.0,
-                   **kw) is None
-    rc = record["wrap"]["retry_coarser"]
-    assert len(calls) == 1 and rc["safety_stop"] and "the retry one wrap size coarser" in record["wrap"]["clock_cuts"]
-    assert "slower than planned" in record["wrap"]["words"] and "machine" not in record["wrap"]["words"]
+    assert WRP.run(tmp_path, {"wrap": {"allowed": True}}, record, deadline=_t.monotonic() + 60.0, **kw)
+    assert len(calls) == 2 and record["wrap"]["retry_coarser"]["tried"] is True
 
 
 # ------------------------------------------------- WALL-tmp10: the stitch past the machine, fewer layers ----
