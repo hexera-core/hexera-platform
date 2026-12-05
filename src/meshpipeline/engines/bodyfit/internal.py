@@ -39,7 +39,9 @@ PAYLOAD = ("bodyfit_spec.json", "bodyfit_cad.json", "bodyfit_fluid.json", "bodyf
            "fluid_boundary.stl", "bodyfit_staging.json", "port_openings.json", "system", "request.txt",
            "patches_contract.txt", "engine_params.json", "flow_topology", "input_kind", "purpose", "input.stl",
            # INS-54 / CFDREQ-57: an inside-wrapped wall's part faces and its report
-           "passage_wall.stl", "inside_wrap_report.json")
+           "passage_wall.stl", "inside_wrap_report.json",
+           # INT-tmp41: the fluid region's sanity record, read by the manifest for the verdict
+           "bodyfit_region.json")
 #: INT-tmp7: an internal step-aside's reason is the run's reason, not the empty case's "polyMesh is incomplete"
 RULE_ASIDE_RECORD = "INT-tmp7"
 #: INT-tmp15: a staging that failed, or a CAD fluid the CAD kernel could not build, is meshed as a triangle wall
@@ -1239,6 +1241,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         record_staging_stop(ws, "hex core", refused)
         await _tell(publish, refused[:1].upper() + refused[1:], "bodyfit:passages")
         return await stop(STAGING_REFUSED)
+    from meshpipeline.engines.bodyfit import region_sanity as RS
+    # INT-tmp41: the fluid region built, read against the part's inside - a token region is meshed, never passed clean
+    region = await asyncio.to_thread(RS.check, ws, state, rec, fluid)
     plan = await asyncio.to_thread(plan_case, ws, state, rec, fluid)
     if plan is None:
         return await aside("no_field", FS.aside_words("seed_outside"))
@@ -1302,6 +1307,8 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         if got:
             got, fluid2, refused2 = await passages_of(got, _wrapped_fluid(ws))
             plan2 = None if refused2 else await asyncio.to_thread(plan_case, ws, state, got, fluid2)
+            if plan2 is not None:
+                region = await asyncio.to_thread(RS.check, ws, state, got, fluid2)      # INT-tmp41, on this region
             if plan2 is not None and fluid2.get("spaces"):
                 plan2 = P.write_spec(ws, {**plan2, "spaces": fluid2["spaces"]})
             elif plan2 is not None:
@@ -1323,6 +1330,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                         "delivered" if ok else "no mesh either")
     if ok:
         await tell_local_fixes(ws, result, publish)
+        if region.get("words"):
+            # INT-tmp41: delivered, with the problem said first (the verdict's first row holds it: never a clean pass)
+            await _tell(publish, str(region["words"]), "bodyfit:region")
     run.note_native_run(produced_usable_mesh=ok)
     if ok:
         pick = (result.get("bodyfit") or {}).get("pick") or {}

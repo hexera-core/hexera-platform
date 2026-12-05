@@ -438,6 +438,17 @@ def _build(job: dict, out: Path, rec: dict) -> None:
     solids = _explore(shape, "solid")
     faces = _explore(shape, "face")
     rec.update(solids=len(solids), faces=len(faces))
+    # INT-tmp41: each solid body's own volume, so a fluid that IS one of them is told (region_sanity)
+    from meshpipeline.engines.bodyfit.region_sanity import MAX_SOLIDS
+    try:
+        vols_ = []
+        for s in solids[:MAX_SOLIDS]:
+            g_ = GProp_GProps()
+            BRepGProp.VolumeProperties_s(s, g_)
+            vols_.append(abs(float(g_.Mass())))
+        rec["solid_volumes_m3"] = vols_
+    except Exception:  # noqa: BLE001 - a record only
+        rec["solid_volumes_m3"] = []
     limit = int(job.get("max_faces") or 0)
     if limit and len(faces) > limit:
         raise _Stop("too_big", faces=len(faces), limit=limit)

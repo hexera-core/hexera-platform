@@ -83,6 +83,27 @@ def fluid_volumes(workspace) -> dict:
         return {}
 
 
+#: INT-tmp41: the hex core's fluid-region sanity record (engines/bodyfit/region_sanity)
+REGION_FILE = "bodyfit_region.json"
+
+
+def region_problems(workspace) -> dict:
+    """INT-tmp41: the verdict's facts from the region record - {"region_not_inside": [codes],
+    "region_not_inside_words": [sentences], "region_choices": [the one-click way back]} when the fluid
+    region was found plainly not the part's inside, else {}."""
+    try:
+        p = Path(workspace) / REGION_FILE
+        rec = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+        probs = [q for q in (rec.get("problems") or []) if isinstance(q, dict) and q.get("words")]
+        if not probs:
+            return {}
+        return {"region_not_inside": [str(q.get("code")) for q in probs],
+                "region_not_inside_words": [str(q["words"]) for q in probs],
+                "region_choices": [c for c in (rec.get("choices") or []) if isinstance(c, dict)]}
+    except Exception:  # noqa: BLE001 - unreadable means not measured, never fatal
+        return {}
+
+
 #: INS-8: the leak size the user confirmed on the stage, beside the run's surface (written by the
 #: builder's workspace, agents/builder/workspace.py).
 LEAK_CLOSING_FILE = "leak_closing.json"
