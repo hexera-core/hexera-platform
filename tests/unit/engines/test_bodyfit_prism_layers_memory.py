@@ -453,7 +453,8 @@ def test_a_plan_its_machine_cannot_hold_is_priced_one_machine_up_never_a_size_do
     room2, t2 = BM.tier_room(spec, big * 2)
     assert room2 == pytest.approx(big) and t2["largest"] and not t2["holds"] and t2["machine"] == MM.CEILING.name
     # the same numbers whatever the box
-    from meshpipeline.sandbox import liveness
     import unittest.mock as um
+
+    from meshpipeline.sandbox import liveness
     with um.patch.object(liveness, "memory_in_use", lambda: (1e9, 8 * 2**30)):
         assert BM.tier_room(spec, room0 * 1.5)[0] == room1

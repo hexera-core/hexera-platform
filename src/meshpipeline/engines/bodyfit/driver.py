@@ -314,10 +314,9 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
             "wall_m": h, "wall_why": why, "min_m": min(h_min, h), "far_m": far, "growth_rate": rate,
             "curvature_points": P.CURVATURE_POINTS, "wake_min": wmin, "wake_max": wmax,
             "wake_m": wake, "layers": int(lay["layers"]), "first_m": float(lay["first_m"]),
-            # WALL-tmp35: a layer count the user typed wins over the wrapped run's count lowering (wrapped_run)
-            "layers_typed": bool(ask is not None and ask.n_layers is not None),
             "layer_growth": float(lay["growth"]), "layer_treatment": lay["treatment"], "layer_words": lay["words"],
-            # LAD-cfd-tmp42: whether the user typed the layer count (kept at every spot) or the plan chose it (free)
+            # LAD-cfd-tmp42: whether the user typed the layer count (kept at every spot) or the plan chose it (free);
+            # WALL-tmp35: a typed count also wins over the wrapped run's count lowering (wrapped_run)
             "layers_typed": bool(ask is not None and ask.n_layers is not None),
             # LAD-cfd-tmp11: the flow's viscous length, so the delivered wall's y+ is measured on its area
             "wall_visc_m": float((getattr(ask, "how", None) or {}).get("visc_m") or 0.0),
