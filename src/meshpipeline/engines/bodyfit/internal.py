@@ -183,6 +183,18 @@ def take_held(ws: Path, held: Path, kernel: dict, wrap_m3: float | None,
     return rec_, fl
 
 
+def solid_face_cap(face, caps: list[dict], diag: float) -> str | None:
+    """INT-tmp49: which opening a face of the fluid solid (metres) is - None: the wall - by the mesh's own test
+    (internal_mesh.cap_of_face): its centre on a recorded cap face's, never larger than that face, its rim inside that
+    face's rim box. A wall face whose centre merely coincides with a cap's (a lid round an outlet mouth, in its plane)
+    stays wall."""
+    from meshpipeline.engines.bodyfit import fluid_solid as FS
+    from meshpipeline.engines.bodyfit.internal_mesh import MM, cap_of_face
+    c = MM * np.asarray(FS._centroid(face), float)
+    return cap_of_face(c, lambda: MM * MM * FS._area(face), caps, MM * (1e-4 * diag + 1e-6),
+                       box_mm=lambda: [MM * v for v in FS.rim_box(FS.face_rim(face))])
+
+
 def write_solid_boundary(ws: Path, wall_name: str) -> bool:
     """INT-tmp27: the fluid boundary the run is checked against (fluid_boundary.stl, beside the run and in the staging's
     folder) written from the CAD kernel's solid itself - its faces by patch, each cap under its opening's name - so the
@@ -191,9 +203,7 @@ def write_solid_boundary(ws: Path, wall_name: str) -> bool:
     the solid cannot be read."""
     try:
         from OCP.BRep import BRep_Builder, BRep_Tool
-        from OCP.BRepGProp import BRepGProp
         from OCP.BRepTools import BRepTools
-        from OCP.GProp import GProp_GProps
         from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
         from OCP.TopExp import TopExp_Explorer
         from OCP.TopLoc import TopLoc_Location
@@ -202,8 +212,7 @@ def write_solid_boundary(ws: Path, wall_name: str) -> bool:
         from meshpipeline.cad.occ_box import incremental_mesh
         from meshpipeline.cad.stl_io import _write_solid
         fl = json.loads((ws / "bodyfit_fluid.json").read_text())
-        caps = [(str(c.get("name")), np.asarray(c.get("face_centroids") or [], float).reshape(-1, 3))
-                for c in fl.get("caps") or []]
+        caps = [c for c in fl.get("caps") or [] if isinstance(c, dict)]
         bb = np.asarray(fl.get("bbox_m") or [], float)
         shape = TopoDS_Shape()
         if bb.size != 6 or not BRepTools.Read_s(shape, str(ws / "bodyfit_fluid.brep"), BRep_Builder()):
@@ -215,12 +224,7 @@ def write_solid_boundary(ws: Path, wall_name: str) -> bool:
         while ex.More():
             face = TopoDS.Face_s(ex.Current())
             ex.Next()
-            g = GProp_GProps()
-            BRepGProp.SurfaceProperties_s(face, g)
-            cm = g.CentreOfMass()
-            c = np.array([cm.X(), cm.Y(), cm.Z()])
-            name = next((n for n, fc in caps if len(fc) and float(np.min(np.linalg.norm(fc - c, axis=1)))
-                         < 1e-4 * diag + 1e-6), wall_name)
+            name = solid_face_cap(face, caps, diag) or wall_name
             loc = TopLoc_Location()
             tri = BRep_Tool.Triangulation_s(face, loc)
             if tri is None:
@@ -449,7 +453,9 @@ def fluid_job(ws: Path, rec: dict) -> dict:
             n = [float(v) for v in o["normal"]]           # the surface staging's own: out of the fluid
         ports.append({"name": name, "role": (rec.get("roles") or {}).get(name, "outlet"),
                       "centroid": c if c is not None else [float(v) for v in o["centroid"]], "normal": n,
-                      "area": a or float(o.get("area") or 0.0), "kind": o.get("kind"), "rim": FS.rim_of(lid).tolist()})
+                      "area": a or float(o.get("area") or 0.0), "kind": o.get("kind"), "rim": FS.rim_of(lid).tolist(),
+                      # INT-tmp49: the staged lid itself - a fluid domain's face is the opening's only on it
+                      "lid": lid.tolist()})
     tris = _boundary_triangles(ws)
     # the staged boundary bounds the fluid only when it was staged from the fluid's side (the B-rep path stages a hollow
     # part's metal skin, whose volume is the metal's)
@@ -541,16 +547,13 @@ def _solid_wall_triangles(ws: Path) -> tuple[np.ndarray, np.ndarray, float] | No
     try:
         import pyvista as pv
         from OCP.BRep import BRep_Builder, BRep_Tool
-        from OCP.BRepGProp import BRepGProp
         from OCP.BRepTools import BRepTools
-        from OCP.GProp import GProp_GProps
         from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
         from OCP.TopExp import TopExp_Explorer
         from OCP.TopLoc import TopLoc_Location
         from OCP.TopoDS import TopoDS, TopoDS_Shape
         fl = json.loads((ws / "bodyfit_fluid.json").read_text())
-        capc = np.asarray([fc for c in fl.get("caps") or [] for fc in (c.get("face_centroids") or [])],
-                          float).reshape(-1, 3)
+        caps = [c for c in fl.get("caps") or [] if isinstance(c, dict)]
         bb = np.asarray(fl.get("bbox_m") or [], float)
         shape = TopoDS_Shape()
         if bb.size != 6 or not BRepTools.Read_s(shape, str(ws / "bodyfit_fluid.brep"), BRep_Builder()):
@@ -564,11 +567,7 @@ def _solid_wall_triangles(ws: Path) -> tuple[np.ndarray, np.ndarray, float] | No
         while ex.More():
             face = TopoDS.Face_s(ex.Current())
             ex.Next()
-            g = GProp_GProps()
-            BRepGProp.SurfaceProperties_s(face, g)
-            cm = g.CentreOfMass()
-            c = np.array([cm.X(), cm.Y(), cm.Z()])
-            if len(capc) and float(np.min(np.linalg.norm(capc - c, axis=1))) < 1e-4 * diag + 1e-6:
+            if caps and solid_face_cap(face, caps, diag) is not None:
                 continue
             loc = TopLoc_Location()
             tri = BRep_Tool.Triangulation_s(face, loc)
@@ -605,8 +604,7 @@ def solid_wall_area(ws: Path) -> float | None:
         from OCP.TopExp import TopExp_Explorer
         from OCP.TopoDS import TopoDS, TopoDS_Shape
         fl = json.loads((ws / "bodyfit_fluid.json").read_text())
-        capc = np.asarray([fc for c in fl.get("caps") or [] for fc in (c.get("face_centroids") or [])],
-                          float).reshape(-1, 3)
+        caps = [c for c in fl.get("caps") or [] if isinstance(c, dict)]
         bb = np.asarray(fl.get("bbox_m") or [], float)
         shape = TopoDS_Shape()
         if bb.size != 6 or not BRepTools.Read_s(shape, str(ws / "bodyfit_fluid.brep"), BRep_Builder()):
@@ -617,12 +615,10 @@ def solid_wall_area(ws: Path) -> float | None:
         while ex.More():
             face = TopoDS.Face_s(ex.Current())
             ex.Next()
+            if caps and solid_face_cap(face, caps, diag) is not None:
+                continue
             g = GProp_GProps()
             BRepGProp.SurfaceProperties_s(face, g)
-            cm = g.CentreOfMass()
-            c = np.array([cm.X(), cm.Y(), cm.Z()])
-            if len(capc) and float(np.min(np.linalg.norm(capc - c, axis=1))) < 1e-4 * diag + 1e-6:
-                continue
             total += float(g.Mass())
         return total if total > 0.0 else None
     except Exception:  # noqa: BLE001 - the staged wall's own area, as before

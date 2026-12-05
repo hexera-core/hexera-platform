@@ -720,6 +720,9 @@ def _build(job: dict, out: Path, rec: dict) -> None:
                     # INT-tmp34: each face's area beside its centre, so the mesh's surface step tells apart faces
                     # whose centres coincide
                     "face_areas": [_area(f) for f in fs],
+                    # INT-tmp49: each face's rim box, so the mesh's surface step takes a face for the opening only
+                    # where it lies on this face, never on a centre that merely coincides
+                    "face_boxes": [rim_box(face_rim(f)) for f in fs],
                     "area_m2": float(sum(_area(f) for f in fs))} for n, fs in port_faces.items()]
     rec["sealed_on_fluid"] = sum(1 for k, c in enumerate(caps) if not c["declared"]
                                  and any(_share_any(vols[i], images[k]) for i in idx))
@@ -1253,8 +1256,83 @@ def _area(face) -> float:
     return abs(float(g.Mass()))
 
 
+#: INT-tmp49: A FACE IS AN OPENING'S ONLY WHEN IT LIES ON THE OPENING'S LID. A fluid domain's port face was found by
+#: its centre alone (near the lid's plane, within half the opening's size of the lid's centre): a cyclone's flat lid -
+#: a ring round its 51 mm outlet mouth, in the mouth's plane, its centre on the same axis - was taken as the outlet
+#: too, and the delivered outlet was 24.6 times the opening (49,824 mm2 against 2,023). Now every point along the
+#: face's edges must lie on the staged lid: within LID_REACH of the opening's size of the lid's triangles (with no
+#: triangles staged: of its plane, and within half its size of its centre). The face's centre still lies on the lid's
+#: plane (a ring's centre is in its hole, so it is not asked to lie on the triangles).
+RULE_ON_LID = "INT-tmp49"
+LID_REACH = 0.05
+#: points read along each edge of a face for its rim (on the CAD kernel's side and on gmsh's, internal_mesh)
+RIM_SAMPLES = 33
+
+
+def points_to_triangles(points, tris) -> np.ndarray:
+    """Each point's distance to the nearest of the triangles (any one unit in, the same out)."""
+    p = np.asarray(points, dtype=float).reshape(-1, 3)
+    t = np.asarray(tris, dtype=float).reshape(-1, 3, 3)
+    if not len(t):
+        return np.full(len(p), np.inf)
+    a, b, c = t[:, 0], t[:, 1], t[:, 2]
+    n = np.cross(b - a, c - a)
+    nn = np.linalg.norm(n, axis=1)
+    un = n / np.maximum(nn, 1e-300)[:, None]
+    out = np.empty(len(p))
+    step = max(1, 200_000 // len(t))
+    for s in range(0, len(p), step):
+        q = p[s:s + step]
+        h = np.einsum("nmk,mk->nm", q[:, None, :] - a[None], un)
+        f = q[:, None, :] - h[..., None] * un[None]
+        inside = np.broadcast_to(nn[None] > 0.0, h.shape).copy()
+        for u, v in ((a, b), (b, c), (c, a)):
+            inside &= np.einsum("nmk,mk->nm", np.cross((v - u)[None], f - u[None]), n) >= 0.0
+        d = np.where(inside, np.abs(h), np.inf)
+        for u, v in ((a, b), (b, c), (c, a)):
+            uv = v - u
+            w = np.einsum("nmk,mk->nm", q[:, None, :] - u[None], uv) / np.maximum(np.einsum("mk,mk->m", uv, uv),
+                                                                                     1e-300)[None]
+            foot = u[None] + np.clip(w, 0.0, 1.0)[..., None] * uv[None]
+            d = np.minimum(d, np.linalg.norm(q[:, None, :] - foot, axis=2))
+        out[s:s + step] = d.min(axis=1)
+    return out
+
+
+def on_lid(points, port: dict) -> bool:
+    """INT-tmp49: every point lies on the opening's staged lid - within LID_REACH of its size of the lid's triangles
+    (`port["lid"]`), or, with none staged, of the lid's plane and within half its size of its centre."""
+    P = np.asarray(points, float).reshape(-1, 3)
+    if not len(P):
+        return False
+    T = port_size(port)
+    reach = LID_REACH * T
+    lid = np.asarray(port.get("lid") or [], float).reshape(-1, 3, 3)
+    if len(lid):
+        return float(points_to_triangles(P, lid).max()) <= reach
+    n = np.asarray(port["normal"], float)
+    n = n / (np.linalg.norm(n) or 1.0)
+    off = P - np.asarray(port["centroid"], float)
+    along = np.abs(off @ n)
+    lateral = np.linalg.norm(off - np.outer(off @ n, n), axis=1)
+    return float(along.max()) <= reach and float(lateral.max()) <= 0.5 * T + reach
+
+
+def face_rim(face, n: int = RIM_SAMPLES) -> np.ndarray:
+    """INT-tmp49: the points along every edge of a face (RIM_SAMPLES on each; (k, 3), the shape's units)."""
+    got = [s for ed in _explore(face, "edge") for s in [_edge_samples(ed, n)] if s is not None]
+    return np.vstack(got) if got else np.zeros((0, 3))
+
+
+def rim_box(points) -> list[float]:
+    """INT-tmp49: the box of a face's rim points [x0, y0, z0, x1, y1, z1] ([] when there are none)."""
+    P = np.asarray(points, float).reshape(-1, 3)
+    return [*P.min(axis=0).tolist(), *P.max(axis=0).tolist()] if len(P) else []
+
+
 def _face_on_lid(face, port: dict) -> bool:
-    """A fluid domain's port face: its centre within the lid (near the rim's plane and inside its extent)."""
+    """A fluid domain's port face: its centre near the lid (on the rim's plane, inside its extent) and, INT-tmp49,
+    every point along its edges on the staged lid itself (on_lid)."""
     c = np.asarray(_centroid(face))
     n = np.asarray(port["normal"], float)
     n = n / (np.linalg.norm(n) or 1.0)
@@ -1262,7 +1340,10 @@ def _face_on_lid(face, port: dict) -> bool:
     off = c - np.asarray(port["centroid"], float)
     along = abs(float(off @ n))
     lateral = float(np.linalg.norm(off - (off @ n) * n))
-    return along <= 0.02 * T and lateral <= 0.5 * T
+    if not (along <= 0.02 * T and lateral <= 0.5 * T):
+        return False
+    rim = face_rim(face)
+    return on_lid(rim, port) if len(rim) else True
 
 
 # ------------------------------------------------------------------------------------------- the process ----
