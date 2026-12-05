@@ -146,6 +146,12 @@ def test_the_problem_reaches_the_verdict_first_and_never_as_a_pass(tmp_path) -> 
     assert VL.words(first).startswith("The fluid meshed is 2 separate pieces")
     assert first["choices"][0]["label"] == "Mark the openings again"
     assert dr.verdict(inputs) == (dr.OUTCOME_CONCERNS, dr.VER_CONCERNS)
+    # INT-tmp45: the way forward rides on the mesh's quality record, and the delivered run offers it (optional)
+    assert q["region_way"] == RS.REGION_WAY
+    from meshpipeline.pipeline.engine_fallback import improvement_offer
+    offer = improvement_offer({"engine": "bodyfit", "mesh_manifest": {"quality": q}})
+    assert offer is not None and offer["optional"] is True and offer["reply"] == "mark the openings again"
+    assert offer["text"] == RS.REGION_WAY["words"]
     # a region with no problem writes no row
     RS.check(ws, {}, {"openings": {}, "roles": ROLES, "stls": {}}, {"ok": True})
     assert region_problems(ws) == {}

@@ -23,6 +23,19 @@ def test_an_inlet_and_its_outlets_in_separate_spaces_step_aside_with_the_way_bac
     assert got["problem"]["users_to_settle"] is True
     assert got["problem"]["not_reached"] == ["outlet_1", "outlet_2"]
     assert got["choices"] == [REMARK_CHOICE]
+    # INT-tmp45: its way forward, carried to the step-aside's refusal record
+    assert got["way_forward"] == I.STOP_WAYS["two_fluids"]
+    assert got["way_forward"]["choices"] == [REMARK_CHOICE]
+
+
+def test_the_step_aside_record_carries_the_way_forward(tmp_path) -> None:
+    from meshpipeline.engines.preflight import read_refusal
+    way = I.STOP_WAYS["two_fluids"]
+    I.write_aside_record(tmp_path, "two_fluids", "Hex core stepped aside: the inlet does not reach the outlet.", way)
+    ref = read_refusal(tmp_path)
+    assert ref is not None and ref.facts["stepped_aside"] is True and ref.facts["way_forward"] == way
+    I.write_aside_record(tmp_path, "not_cad", "Hex core stepped aside: no CAD.")
+    assert "way_forward" not in read_refusal(tmp_path).facts             # type: ignore[union-attr]
 
 
 def test_a_fed_space_is_meshed_and_one_space_is_never_judged() -> None:

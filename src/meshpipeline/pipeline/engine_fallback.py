@@ -1531,11 +1531,33 @@ def _review_failed_only_layers(state: Mapping) -> bool:
     return bool(failed) and all("layer" in k for k in failed)
 
 
+def stop_way_offer(state: Mapping) -> dict | None:
+    """INT-tmp45: the one offer of a failed attempt whose stop recorded its way forward (contracts/one_click, under
+    WAY_KEY in the stop's facts), or None."""
+    from meshpipeline.contracts.one_click import WAY_KEY, offer_of
+    facts = state.get("executor_failure_facts")
+    return offer_of(facts.get(WAY_KEY)) if isinstance(facts, Mapping) and facts.get(WAY_KEY) else None
+
+
+def region_way_offer(state: Mapping) -> dict | None:
+    """INT-tmp45: the optional offer of a delivered mesh whose fluid region is plainly not the part's inside
+    (INT-tmp41: its way back, on the mesh's quality record as region_way), or None."""
+    from meshpipeline.contracts.one_click import offer_of
+    manifest = state.get("mesh_manifest")
+    quality = manifest.get("quality") if isinstance(manifest, Mapping) else None
+    way = quality.get("region_way") if isinstance(quality, Mapping) else None
+    return offer_of(way, optional=True) if way else None
+
+
 def improvement_offer(state: Mapping) -> dict | None:
     """AN OPTIONAL IMPROVEMENT beside a DELIVERED mesh: when every point the review left open is
     about the near-wall layers, the same mesh with fewer layers - offered, never run. A mesh with
-    nothing left open, or open points elsewhere, carries no offer."""
+    nothing left open, or open points elsewhere, carries no offer. A mesh whose fluid region is plainly not the
+    part's inside offers its way back first (INT-tmp45 on INT-tmp41): fewer layers on the wrong region helps nothing."""
     from meshpipeline.engines.registry import get_spec
+    region = region_way_offer(state)
+    if region is not None:
+        return region
     engine = str(state.get("engine") or "")
     open_points = [str(f.get("axis_key") or "").lower()
                    for f in (state.get("reviewer_axis_findings") or [])
@@ -1637,9 +1659,15 @@ def offer(state: Mapping, record: Mapping) -> dict | None:
     the attempts or the time ran out), the same engine with fewer layers, then another engine
     with the differences stated, then - when the only engines left would refuse the case's
     separate passages - one file per passage or the same engine again. Never a switch the user
-    did not ask for."""
+    did not ask for. A stop that carries its own way forward (INT-tmp45: the user's to settle - the openings, a hole,
+    the part's CAD - which no engine changes) offers that way, before any engine."""
     failure = classify(state)
-    if failure is None or failure.kind == NEVER or engine_source(state) == SOURCE_DISPUTE:
+    if failure is None:
+        return None
+    way = stop_way_offer(state)
+    if way is not None:
+        return way
+    if failure.kind == NEVER or engine_source(state) == SOURCE_DISPUTE:
         return None
     engine = str(state.get("engine") or "")
     st = {**state, "engine_ladder": record}
@@ -1937,6 +1965,6 @@ __all__ = ["ENGINE", "FIXABLE", "NEVER", "REQ_PRISM_LAYERS", "REQ_WAKE", "REVIEW
            "measured_ranking", "mesher_started", "moves_on_from_broken_mesh", "broken_cells",
            "seed_measured_order", "PASSAGES_MEASURED", "PASSAGES_STAGED", "another_engine_takes_over", "covers_case",
            "held_back_by_passages", "passages_of", "with_staged_passages",
-           "node_engine_fallback", "offer", "refused_by_design", "remaining_seconds",
-           "rung_seconds", "switch_note", "takers_by_form", "tried_engines", "with_attempt",
+           "node_engine_fallback", "offer", "refused_by_design", "region_way_offer", "remaining_seconds",
+           "rung_seconds", "stop_way_offer", "switch_note", "takers_by_form", "tried_engines", "with_attempt",
            "with_switch"]

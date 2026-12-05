@@ -164,20 +164,26 @@ EMPTY_WALL = (
 STAGING_STOP_SAID_RULE = "INS-44"
 
 
-def record_staging_stop(workspace, engine: str, reason: str) -> None:
+def record_staging_stop(workspace, engine: str, reason: str, *, way=None) -> None:
     """INS-44: THE STAGING STOP IS WHAT THE USER READS AT THE END. A port binding the geometry refuses, or a surface
     whose openings cannot close the fluid in (a surface that passes through itself: a CAD repair), was said on the
     live line only; the run then closed on "stopped while preparing the mesh ... the notes above say what it stopped
     on" (abc 140801). Recorded here as the attempt's staging refusal, in its own words - deterministic, from the file,
-    before any mesher - so the closing message (contracts/failure_cause, NOT_BUILT) says it. Never raises."""
+    before any mesher - so the closing message (contracts/failure_cause, NOT_BUILT) says it. `way`, when given, is the
+    stop's way forward (INT-tmp45, contracts/one_click.way): kept in the facts, where the engine ladder makes it the
+    run's one offer. Never raises."""
     try:
         from meshpipeline.contracts.failure_cause import FailureCause
+        from meshpipeline.contracts.one_click import WAY_KEY, way_of
         from meshpipeline.engines.preflight import PreflightRefusal
         words = " ".join(str(reason or "").split())
         if not words:
             return
         facts = {"engine": engine, "stage": "staging", "reason": words, "deterministic": True, "ours": False,
                  "before_meshing": True, "rule": STAGING_STOP_SAID_RULE}
+        checked = way_of(way) if way is not None else None
+        if checked is not None:
+            facts[WAY_KEY] = checked
         # INS-54: the inside wrap found no way from the inlet to an outlet (or separate spaces) - a fact about the
         # part that holds for every engine: the run ends on it (pipeline/graph.route_after_executor)
         from meshpipeline.cad.alpha_wrap.inside_stage import PART_CLOSED_RULE, part_closed

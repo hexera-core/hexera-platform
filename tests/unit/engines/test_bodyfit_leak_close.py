@@ -1,5 +1,6 @@
 """INT-tmp13: a leak through an unmarked hole in the hex core's internal staging - a hole no wider than the wall cell
-there is closed for the run, staged again once and told as a problem to fix; a wider one stops with two choices.
+there is closed for the run, staged again once and told as a problem to fix; a wider one stops with its one-click way
+forward (INT-tmp45) and the two stage stickers it proposes.
 INT-tmp12 for the wrap's way out (b001_075's seed in a wall cube). Synthetic pipes only (millimetres)."""
 from __future__ import annotations
 
@@ -117,23 +118,27 @@ def test_without_the_problems_record_the_closed_hole_is_a_told_note(tmp_path, mo
     assert json.loads((tmp_path / LC.CLOSED_FILE).read_text())["as_problem"] is False
 
 
-def test_big_side_hole_stops_with_the_two_choices(tmp_path):
+def test_big_side_hole_stops_with_its_one_click_way_forward(tmp_path):
     stop = _stop_of(6, 12)                                           # about 29 x 30 mm
     assert stop.leak["width_mm"] > 15.0
     with pytest.raises(LC.LeakAsked) as got:
         _run(tmp_path, [stop])
     words = str(got.value)
-    assert "not marked as an opening" in words and "use it as an opening" in words and "close it" in words
-    assert "Then run again." in words
+    assert "not marked as an opening" in words
+    # INT-tmp45: what it found, then ONE sentence with its one click, in the product's click record
+    assert words.endswith(LC.LEAK_WAY["words"]) and 'reply "mark the openings again"' in words.lower()
     choice = json.loads((tmp_path / LC.CHOICE_FILE).read_text())
-    assert [c["label"] for c in choice["choices"]] == ["Use it as an opening", "Close it"]
-    assert [c["sticker"]["role"] for c in choice["choices"]] == ["outlet", "not_an_opening"]
+    assert choice["choices"] == [{"label": "Mark the openings again", "send": "mark the openings again"}]
+    assert choice["way_forward"] == LC.LEAK_WAY
+    assert [s["role"] for s in choice["stickers"]] == ["outlet", "not_an_opening"]   # proposed on the stage
     assert choice["wall_cell_mm"] < choice["width_mm"]
     pre = json.loads((tmp_path / "preflight_refusal.json").read_text()) \
         if (tmp_path / "preflight_refusal.json").exists() else None
     from meshpipeline.engines.preflight import read_refusal
     ref = read_refusal(tmp_path)
     assert ref is not None and ref.gate == "staging" and ref.facts["leak_choice"]["choices"]
+    assert ref.facts["way_forward"] == LC.LEAK_WAY                    # the ladder's one offer reads it there
+    assert ref.facts["reason"] == choice["words"]                    # the finding, without the way
     assert pre is None or pre["facts"]["leak_choice"]["width_mm"] == choice["width_mm"]
     assert not (tmp_path / "closed_holes.json").exists()            # nothing closed on its own
 
@@ -218,11 +223,11 @@ def test_a_way_out_the_wrap_could_not_place_is_placed_by_the_flood_on_its_own_so
 
 def test_a_placed_wrap_way_out_is_settled_by_int_tmp13(tmp_path, monkeypatch):
     stop = _wrap_left_no_place(tmp_path, 6, 12)
-    with pytest.raises(LC.LeakAsked):                                # wider than the wall cell: the two choices
+    with pytest.raises(LC.LeakAsked):                                # wider than the wall cell: the stop and its way
         _run(tmp_path, [stop])
     choice = json.loads((tmp_path / LC.CHOICE_FILE).read_text())
     assert choice["from"] == "wrap" and abs(choice["at_mm"][0] - R) < 10.0
-    assert [c["sticker"]["role"] for c in choice["choices"]] == ["outlet", "not_an_opening"]
+    assert [s["role"] for s in choice["stickers"]] == ["outlet", "not_an_opening"]
 
 
 def test_an_unplaced_way_out_found_at_an_openings_own_lid_is_not_a_hole(tmp_path):

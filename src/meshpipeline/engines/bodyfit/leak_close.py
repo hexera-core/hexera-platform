@@ -19,7 +19,8 @@ could carry no flow on the mesh anyway: it is closed for this run - marked as a 
 wrap lids it) and, for the surface staging, the leak size raised to it (INS-8) - the staging runs once more, and the
 delivered mesh carries "A hole of X mm at (a, b, c) mm was closed; mark it as an opening if flow should pass." as a
 problem to fix. A wider hole, or one that still leaks after the second staging, stops before meshing with its place,
-its width and two choices - use it as an opening, or close it - each the stage's own sticker at that place.
+its width and two choices - use it as an opening, or close it - each the stage's own sticker at that place; its one
+click (INT-tmp45) shows the part again on the stage, where either is marked.
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ from pathlib import Path
 from typing import TypeVar
 
 from meshpipeline.cad.internal_surface import InternalSurfaceError
+from meshpipeline.contracts import one_click as OC
 
 logger = logging.getLogger(__name__)
 _R = TypeVar("_R")
@@ -194,6 +196,7 @@ def closed_words(leak: dict) -> str:
 
 
 def choice_words(leak: dict, cell: float | None, *, tried: bool) -> str:
+    """What the stop found, in plain words (the way forward is its own sentence, LEAK_WAY)."""
     head = (f"The fluid gets out through a hole about {_mm(leak['width_mm'])} mm wide at {_at(leak['at_mm'])} that is "
             "not marked as an opening")
     if tried:
@@ -203,22 +206,26 @@ def choice_words(leak: dict, cell: float | None, *, tried: bool) -> str:
         why = f", wider than the wall cells there (about {_mm(cell)} mm), so it is not closed on its own"
     else:
         why = ""
-    return (head + why + ". Choose one: use it as an opening (place an outlet on it on the picture), or close it "
-            "(mark it as not an opening: it is closed for the mesh, your file stays as it is). Then run again.")
+    return head + why + "."
+
+
+#: INT-tmp45: the stop's way forward - one sentence and its one click (contracts/one_click): the stage shows the part
+#: again, where the hole is marked an opening or closed (the two stickers below, proposed there)
+LEAK_WAY = OC.way("and I will show your part again, so you can mark that hole as an outlet or as closed (closed for "
+                  "the mesh only - your file stays as it is)")
 
 
 def choice_record(leak: dict, cell: float | None, words: str) -> dict:
-    """The stop's two choices, each the stage's own sticker at the hole (the confirmation's opening shape: role,
-    centroid_mm, diameter_mm), so the console offers each as one click."""
+    """The stop's record: its one-click way forward (LEAK_WAY, the product's click record) and the two stage stickers
+    at the hole it proposes (the confirmation's opening shape: role, centroid_mm, diameter_mm) - use it as an
+    opening, or close it."""
     at = [round(float(v), 2) for v in leak["at_mm"]]
     size = round(float(leak["width_mm"]), 3)
     return {"rule": RULE, "at_mm": at, "width_mm": size, "wall_cell_mm": None if cell is None else round(cell, 3),
             "passage_mm": leak.get("passage_mm"), "from": leak.get("from"), "words": words,
-            "choices": [
-                {"label": "Use it as an opening", "send": "use it as an opening",
-                 "sticker": {"role": "outlet", "centroid_mm": at, "diameter_mm": size}},
-                {"label": "Close it", "send": "close it",
-                 "sticker": {"role": "not_an_opening", "centroid_mm": at, "diameter_mm": size}}]}
+            OC.WAY_KEY: dict(LEAK_WAY), "choices": [dict(c) for c in LEAK_WAY["choices"]],
+            "stickers": [{"role": "outlet", "centroid_mm": at, "diameter_mm": size},
+                         {"role": "not_an_opening", "centroid_mm": at, "diameter_mm": size}]}
 
 
 # ------------------------------------------------------------------------------------------------ doing ----
@@ -268,12 +275,12 @@ def tell_closed(ws: Path, leak: dict) -> tuple[str, bool]:
 
 
 def record_choice(ws: Path, leak: dict, cell: float | None, *, tried: bool) -> str:
-    """The stop with its two choices: the staging refusal (INS-44's record, its facts carrying the choice) and the
-    choice file beside the run. Returns the words."""
+    """The stop with its way forward: the staging refusal (INS-44's record, its facts carrying the way and the choice)
+    and the choice file beside the run. Returns the words said live (what was found, then the way's sentence)."""
     from meshpipeline.cad.internal_surface import record_staging_stop
     words = choice_words(leak, cell, tried=tried)
     choice = choice_record(leak, cell, words)
-    record_staging_stop(ws, "hex core", words)
+    record_staging_stop(ws, "hex core", words, way=LEAK_WAY)
     try:
         from meshpipeline.engines.preflight import PREFLIGHT_RECORD
         p = Path(ws) / PREFLIGHT_RECORD
@@ -283,7 +290,7 @@ def record_choice(ws: Path, leak: dict, cell: float | None, *, tried: bool) -> s
     except (OSError, ValueError, ImportError):
         logger.warning("bodyfit internal (%s): the choice was not added to the staging refusal", RULE, exc_info=True)
     (Path(ws) / CHOICE_FILE).write_text(json.dumps(choice, indent=1), encoding="utf-8")
-    return words
+    return f"{words} {LEAK_WAY['words']}"
 
 
 async def staged(ws: Path, state, publish, again: Callable[[], _R]) -> _R:
@@ -323,5 +330,5 @@ async def staged(ws: Path, state, publish, again: Callable[[], _R]) -> _R:
     return rec
 
 
-__all__ = ["CHOICE_FILE", "CLOSED_FILE", "RULE_PLACED", "LeakAsked", "RULE", "choice_record", "choice_words",
+__all__ = ["CHOICE_FILE", "CLOSED_FILE", "LEAK_WAY", "RULE_PLACED", "LeakAsked", "RULE", "choice_record", "choice_words",
            "close_for_run", "closed_words", "leak_of", "past_a_lid", "staged", "tell_closed", "wall_cell_mm"]

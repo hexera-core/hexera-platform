@@ -30,6 +30,8 @@ from typing import Any
 
 import numpy as np
 
+from meshpipeline.contracts import one_click as OC
+
 # the record beside the run (sent with the payload; engines/manifest reads it for the verdict)
 from meshpipeline.engines.workspace_facts import REGION_FILE
 
@@ -56,8 +58,11 @@ PATCH_SHARE_MIN = 0.25
 #: at most this many CAD solids' volumes are kept in the fluid record (an assembly of thousands of screws)
 MAX_SOLIDS = 400
 
-#: the one-click way back: the stage's own choice shape (label, the words a click sends), as INT-tmp13's leak choice
-REMARK_CHOICE = {"label": "Mark the openings again", "send": "mark the openings again"}
+#: the one-click way back (INT-tmp45, contracts/one_click): the product's own click record {"label", "send"}
+REMARK_CHOICE = OC.click(OC.REMARK_SEND)
+#: INT-tmp45: the delivered mesh's way forward - its one sentence and that click
+REGION_WAY = OC.way("and I will show your part again so you can mark its openings",
+                    before="To mesh the space the flow fills")
 #: the told note's key (contracts/user_notes)
 REMARK = "bodyfit_region_sanity"
 
@@ -263,7 +268,7 @@ def check(ws: Path, state, rec: dict, fluid: dict) -> dict:
         facts = {}
     problems = judge(facts)
     out = {"rule": RULE_REGION_SANITY, "facts": facts, "problems": problems, "words": headline(problems),
-           **({"choices": [dict(REMARK_CHOICE)]} if problems else {})}
+           **({"choices": [dict(REMARK_CHOICE)], OC.WAY_KEY: dict(REGION_WAY)} if problems else {})}
     try:
         (ws / REGION_FILE).write_text(json.dumps(out, indent=1, default=float), encoding="utf-8")
     except OSError:
@@ -273,6 +278,6 @@ def check(ws: Path, state, rec: dict, fluid: dict) -> dict:
     return out
 
 
-__all__ = ["BODY_MATCH", "FEW_PERCENT", "MAX_SOLIDS", "PATCH_SHARE_MIN", "REGION_FILE", "REMARK_CHOICE",
+__all__ = ["BODY_MATCH", "FEW_PERCENT", "MAX_SOLIDS", "PATCH_SHARE_MIN", "REGION_FILE", "REGION_WAY", "REMARK_CHOICE",
            "RULE_REGION_SANITY", "body_volumes_m3", "check", "closed_shell_volumes", "facts_of",
            "headline", "judge", "mark_area_m2", "part_inside_m3"]

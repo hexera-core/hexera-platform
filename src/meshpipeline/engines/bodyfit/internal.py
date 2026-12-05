@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from meshpipeline.contracts import one_click as OC
+
 if TYPE_CHECKING:
     from meshpipeline.agents.builder.driver_run import BuilderDriverRun
     from meshpipeline.contracts.event_stream import ExecutionEventPublisher
@@ -57,6 +59,25 @@ KERNEL_WRAP_AGREE = (0.8, 1.25)
 HELD_DIR = "_held_staging"
 #: the files the staging writes (and the inside wrap writes over), kept while the wrap arbitrates
 _STAGING_FILES = (STAGING_FACT, FLUID_BOUNDARY, "port_openings.json")
+#: INT-tmp45: THE WAY FORWARD each place that ends the internal run says - one plain sentence and its one click
+#: (contracts/one_click), kept in the stop's record, where the engine ladder makes it the run's one offer. The leak
+#: question's is leak_close.LEAK_WAY; the delivered mesh's region problem's is region_sanity.REGION_WAY.
+STOP_WAYS: dict[str, dict] = {
+    # a marked opening the geometry refuses to bind (the staging's BindError)
+    "openings": OC.way("and I will show your part again, so you can check where each opening is marked"),
+    # the staging could not close the fluid in from the part's surface and its openings (InternalSurfaceError)
+    "staging": OC.way("and I will show your part again to check its openings, or fix the part in your CAD and "
+                      "upload it again"),
+    # INS-54: no way leads from the inlet to an outlet inside the part (part_closed)
+    "part_closed": OC.way("and I will show your part again; if a wall inside the part closes the way, open it in "
+                          "your CAD and upload the part again", before="If an opening is marked in the wrong place"),
+    # the staged wall's passages: an opening into nothing a mesh can fill
+    "into_nothing": OC.way("and I will show your part again, so you can place that opening on a face the fluid "
+                           "reaches"),
+    # INT-tmp16: no separate space joins an inlet to an outlet
+    "two_fluids": OC.way("and I will show your part again, so you can give each passage its own inlet and outlet"),
+}
+RULE_STOP_WAYS = OC.RULE
 
 
 def hold_staging(ws: Path) -> Path:
@@ -96,7 +117,6 @@ def unfed_spaces(fluid: dict, rec: dict) -> dict | None:
     flow case (each piece misses an inflow or an outflow). The step-aside's facts - the shared two_fluids words, its
     problem for the stage and the one click back to the openings - or None when a space is fed (INT-tmp16 meshes it)."""
     from meshpipeline.engines.bodyfit import fluid_solid as FS
-    from meshpipeline.engines.bodyfit.region_sanity import REMARK_CHOICE
     spaces = [sp for sp in fluid.get("spaces") or [] if isinstance(sp, dict)]
     if len(spaces) < 2 or any(not isinstance(sp.get("openings"), list) for sp in spaces):
         return None                         # one space, or a space whose openings were not read: not judged
@@ -116,7 +136,8 @@ def unfed_spaces(fluid: dict, rec: dict) -> dict | None:
     return {"code": "two_fluids", "words": FS.aside_words("two_fluids", **kw),
             "problem": FS.problem_of("two_fluids", why[:1].upper() + why[1:] + ".",
                                      {"inlet": inlet, "not_reached": cut_off, "spaces": held}),
-            "choices": [dict(REMARK_CHOICE)]}
+            "choices": [dict(c) for c in STOP_WAYS["two_fluids"]["choices"]],
+            OC.WAY_KEY: dict(STOP_WAYS["two_fluids"])}
 
 
 def take_held(ws: Path, held: Path, kernel: dict, wrap_m3: float | None,
@@ -298,11 +319,13 @@ def aside_said(words: str, state) -> str:
     return words
 
 
-def write_aside_record(ws: Path, code: str, words: str) -> None:
+def write_aside_record(ws: Path, code: str, words: str, way=None) -> None:
     """INT-tmp7: the step-aside written as the run's refusal (the external step-aside's record, driver.py), so the
     executor reads the hex core's own words instead of judging an empty case. Cause NOT_BUILT, deterministic: the
-    ladder moves on exactly as before, and running it again is never offered as the fix."""
+    ladder moves on exactly as before, and running it again is never offered as the fix. A step-aside with a way
+    forward (INT-tmp45) keeps it in the facts: when the run ends on it, that way is the run's one offer."""
     from meshpipeline.engines.bodyfit import fluid_solid as FS
+    checked = OC.way_of(way) if way is not None else None
     reason = words
     if reason.startswith(FS.ASIDE_LEAD):
         reason = reason[len(FS.ASIDE_LEAD):]
@@ -316,7 +339,8 @@ def write_aside_record(ws: Path, code: str, words: str) -> None:
                          builder_text=f"[BODYFIT_STEPPED_ASIDE] {words}",
                          facts={"engine": "hex core", "stepped_aside": True, "code": code,
                                 "reason": reason.rstrip(". ")[:600], "deterministic": True, "meshers_started": 0,
-                                "rule": RULE_ASIDE_RECORD}).write(ws)
+                                "rule": RULE_ASIDE_RECORD,
+                                **({OC.WAY_KEY: checked} if checked else {})}).write(ws)
     except Exception:  # noqa: BLE001 - the record is a courtesy to the reader; the ladder moves on without it
         logger.debug("bodyfit internal: step-aside record not written", exc_info=True)
 
@@ -1081,7 +1105,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                     rule=FS.RULE_ASIDE, inputs=facts or {}, alternatives=["the standard meshers"], words=words)
         except Exception:  # noqa: BLE001 - a record never changes the build
             logger.debug("bodyfit internal: decision record not kept", exc_info=True)
-        write_aside_record(ws, code, words)
+        write_aside_record(ws, code, words, (facts or {}).get(OC.WAY_KEY))
         run.note_native_run(produced_usable_mesh=False)
         return await stop(STEPPED_ASIDE)
 
@@ -1122,7 +1146,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         if isinstance(exc, LC.LeakAsked):
             return await stop(STAGING_REFUSED)              # INT-tmp13: recorded with its two choices
         if isinstance(exc, (BindError, InternalSurfaceError)):
-            record_staging_stop(ws, "hex core", str(exc))       # INS-44, as every internal engine
+            # INS-44, as every internal engine; INT-tmp45: with its way forward
+            way = STOP_WAYS["openings" if isinstance(exc, BindError) else "staging"]
+            record_staging_stop(ws, "hex core", str(exc), way=way)
             return await stop(STAGING_REFUSED)
         logger.warning("bodyfit internal: staging failed (%s: %s) - job_id=%s", type(exc).__name__, exc, job_id)
         # INT-tmp15: the part's own surface staged the surface way and meshed as a triangle wall, before stepping aside
@@ -1217,7 +1243,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 if part_closed(ws):
                     # INS-54: no way from the inlet to an outlet - a fact about the part: the run ends on it, said
                     from meshpipeline.cad.internal_surface import record_staging_stop
-                    record_staging_stop(ws, "hex core", str(exc))
+                    record_staging_stop(ws, "hex core", str(exc), way=STOP_WAYS["part_closed"])
                     await _tell(publish, str(exc), "bodyfit:part-closed")
                     return await stop(STAGING_REFUSED)
                 return await aside("inside_wrap_refused", f"Hex core stepped aside: {exc} The standard mesher tries "
@@ -1282,14 +1308,14 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     if refused:
         # the shared staging's own stop (an opening into nothing a mesh can fill), as every internal engine says it
         from meshpipeline.cad.internal_surface import record_staging_stop
-        record_staging_stop(ws, "hex core", refused)
+        record_staging_stop(ws, "hex core", refused, way=STOP_WAYS["into_nothing"])
         await _tell(publish, refused[:1].upper() + refused[1:], "bodyfit:passages")
         return await stop(STAGING_REFUSED)
     unfed = unfed_spaces(fluid, rec)
     if unfed is not None:
         # INT-tmp16, on the staged wall's and the wrap's passages: no space joins an inlet to an outlet - said now,
         # with the way back to the openings, not after meshing pieces no flow case can be made of
-        return await aside(unfed["code"], unfed["words"], {k: unfed[k] for k in ("problem", "choices")})
+        return await aside(unfed["code"], unfed["words"], {k: unfed[k] for k in ("problem", "choices", OC.WAY_KEY)})
     from meshpipeline.engines.bodyfit import region_sanity as RS
     # INT-tmp41: the fluid region built, read against the part's inside - a token region is meshed, never passed clean
     region = await asyncio.to_thread(RS.check, ws, state, rec, fluid)
