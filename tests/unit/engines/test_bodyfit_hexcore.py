@@ -695,6 +695,9 @@ def test_a_build_stopped_by_memory_ends_that_build_only(tmp_path):
             super().__init__(["x"], 1.0)
             self.used_gib = 21.0
     calls = []
+    # (LAD-cfd-tmp72: on the largest machine; with a bigger machine left the run ends instead, below)
+    from meshpipeline.contracts import mesh_machine as MM
+    MM.write(tmp_path, {"where": "gce", "machine": MM.CEILING.name})
 
     def route_fn(ws, route, spec, *, filler, **kw):
         calls.append(filler)
@@ -710,6 +713,9 @@ def test_a_build_stopped_by_memory_ends_that_build_only(tmp_path):
     calls.clear()
     e = HB.filled(cubes_stop, tmp_path, "P", _spec())
     assert calls == [HX.CUBES] and e["stopped"] == "memory"      # the same route with tetrahedra is not tried
+    MM.write(tmp_path, {"where": "cloud_run", "machine": None})
+    with pytest.raises(HB.OutOfMemoryStop):
+        HB.filled(cubes_stop, tmp_path, "P", _spec())
 
 
 def test_a_flat_or_inverted_band_tetrahedron_is_counted():
