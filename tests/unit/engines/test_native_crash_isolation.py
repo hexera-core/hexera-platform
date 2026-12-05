@@ -84,8 +84,8 @@ def test_a_file_that_crashes_every_way_is_said_never_a_dead_process(tmp_path, mo
 
 
 def test_a_rung_stopped_by_its_clock_is_said_with_a_later_crash(tmp_path, monkeypatch):
-    """`full` runs out of its clock, every later way crashes: the reason still says a clock stopped it, so the
-    simplification's staging proof is `not_proved` (our clock), never refused as the part's fault"""
+    """`full` runs out of its clock, every later way crashes: the error carries that a clock stopped a rung (for the
+    simplification's staging proof: `not_proved`, our clock), while its message stays the last reason"""
     import subprocess
     crash, _calls = _crash_when(lambda a: True)
 
@@ -96,7 +96,9 @@ def test_a_rung_stopped_by_its_clock_is_said_with_a_later_crash(tmp_path, monkey
     monkeypatch.setattr(GR, "run_guarded", run)
     with pytest.raises(GR.StagingCrashed) as err:
         GR.tessellate_to_stl(_step(tmp_path), tmp_path / "ws" / "input.stl", prepared=_prepared(), stage_timeout_s=6)
-    assert "the CAD kernel stopped" in str(err.value) and "ran past" in str(err.value)
+    # the message a customer may read is the last rung's reason alone; the clock is a flag for the caller
+    assert "the CAD kernel stopped" in str(err.value) and "ran past" not in str(err.value)
+    assert err.value.clock_cut is True
 
 
 def test_inside_a_callers_gmsh_session_the_staging_stays_in_it(tmp_path, monkeypatch):

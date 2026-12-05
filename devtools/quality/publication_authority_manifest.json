@@ -9022,6 +9022,21 @@
   ]
  },
  {
+  "context": "pipeline/simplify_attempt.py::_progress::note#1|ExecutionEventPublisher|execution-owned|pipeline/simplify_attempt.py::execution_publisher",
+  "path": "pipeline/simplify_attempt.py",
+  "qualname": "_progress",
+  "semantic": "note",
+  "method": "anote",
+  "ordinal": 1,
+  "receiver": "execution_publisher(job_id, agent=STAGE)",
+  "authority": "ExecutionEventPublisher",
+  "lifecycle": "execution-owned",
+  "gated_required": true,
+  "roots": [
+   "pipeline/simplify_attempt.py::execution_publisher"
+  ]
+ },
+ {
   "context": "render/face_quality.py::_body::search#1|NotAPublisher|not-a-publisher|",
   "path": "render/face_quality.py",
   "qualname": "_body",

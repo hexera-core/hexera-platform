@@ -132,10 +132,45 @@ def _log_unproved(job_id: str, report, measured: dict, why: str) -> None:
                   "operations": [dict(op) for op in report.operations], "measurements": dict(measured)})
 
 
-async def node_simplify_attempt(state: PipelineState) -> dict:
-    """Simplify the geometry if the evidence supports it, and hand on whichever file should be meshed.
+#: the stage the attempt's lines are published under (the console's run_rows STAGE_ROW: the engine's row)
+STAGE = "simplify"
 
-    OFF TOUCHES NOTHING: with CAD_SIMPLIFY_ENABLED off this records the decline and returns before
+
+async def _progress(job_id: str, line: str) -> None:
+    """One line on the run's progress (as the repair says its own, repair_words.asay). Never load-bearing."""
+    from meshpipeline.contracts.event_stream import StaleExecutionPublish
+    try:
+        from meshpipeline.application.execution_publisher import execution_publisher
+        await execution_publisher(job_id, agent=STAGE).anote(line, "info", op_id="simplify:said")
+    except StaleExecutionPublish:
+        raise                       # a lost claim is not a stream hiccup: a superseded generation must stop here
+    except Exception:  # noqa: BLE001 - the user stream is never load-bearing
+        pass
+
+
+def _ended_line(out: dict) -> str:
+    """The run's last line on the simplification: what it came to, the result's section saying the rest."""
+    rec = out.get("simplify_attempt") or {}
+    if rec.get("outcome") == "simplified":
+        n = len(rec.get("features_kept") or [])
+        return (f"Simplified: {n} small feature{'s' if n != 1 else ''} removed; the mesh is built from the "
+                "simplified part.")
+    return "Not simplified: the part is meshed as uploaded (the result's Simplification section says why)."
+
+
+async def node_simplify_attempt(state: PipelineState) -> dict:
+    """Simplify the geometry if the evidence supports it, and hand on whichever file should be meshed - and SAY SO
+    on the run's progress: a line when the removal and its check start (they can take minutes, with nothing else
+    said), and one with what it came to (as the repair does, repair_attempt)."""
+    started: list = []
+    out = await _attempt(state, started=started)
+    if started:
+        await _progress(str(state.get("job_id", "unknown")), _ended_line(out))
+    return out
+
+
+async def _attempt(state: PipelineState, *, started: list) -> dict:
+    """OFF TOUCHES NOTHING: with CAD_SIMPLIFY_ENABLED off this records the decline and returns before
     any kernel import. simplify_step_file checks the same switch again before its first kernel call.
     """
     import asyncio
@@ -194,6 +229,10 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     )
 
     abandoned = threading.Event()
+    started.append(True)
+    await _progress(job_id, "Simplifying the part: small holes and fillets that barely change the result are "
+                            "removed, each checked first with a local simulation (up to "
+                            f"{max(1, round(scfg.CAD_SIMPLIFY_TIMEOUT_S / 60))} minutes).")
     t_simplify = time.monotonic()
     # ONE CLOCK for the simplification and its staging proof: CAD_SIMPLIFY_TIMEOUT_S is the most the run waits
     deadline = t_simplify + float(scfg.CAD_SIMPLIFY_TIMEOUT_S)

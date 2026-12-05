@@ -52,6 +52,14 @@ def _opted_in(monkeypatch):
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
 
 
+@pytest.fixture(autouse=True)
+def _quiet(monkeypatch):
+    # the run's progress lines publish only under a bound execution ownership (as the repair's, which its tests quiet)
+    async def quiet(job_id, line):
+        return None
+    monkeypatch.setattr("meshpipeline.pipeline.simplify_attempt._progress", quiet)
+
+
 @pytest.fixture
 def logged(monkeypatch):
     rows: list = []
@@ -78,7 +86,7 @@ def simplifies(monkeypatch):
 
     monkeypatch.setattr("meshpipeline.cad.simplify.simplify.simplify_step_file", _simplify)
     monkeypatch.setattr("meshpipeline.pipeline.simplify_promote.stages_for",
-                        lambda geometry, engine="", budget_s=None, min_attempt_s=None: (True, ""))
+                        lambda geometry, engine="", budget_s=None, min_attempt_s=None, say_clock=False: (True, ""))
     return calls
 
 
@@ -291,7 +299,7 @@ def test_our_own_failure_is_inconclusive_never_a_verdict(tmp_path, monkeypatch, 
 
 def test_geometry_that_does_not_stage_is_not_promoted(tmp_path, monkeypatch, simplifies):
     monkeypatch.setattr("meshpipeline.pipeline.simplify_promote.stages_for",
-                        lambda geometry, engine="", budget_s=None, min_attempt_s=None: (False, "RuntimeError: empty"))
+                        lambda geometry, engine="", budget_s=None, min_attempt_s=None, say_clock=False: (False, "RuntimeError: empty"))
     out = _run(_state(tmp_path))
     assert out["simplify_attempt"]["outcome"] == "not_promoted"
     assert "geometry" not in out and "simplify_lineage" not in out
@@ -303,7 +311,7 @@ def test_a_staging_ladder_that_ran_out_of_time_is_not_proved_never_refused(tmp_p
                                                                             logged):
     # the last rung ran past its share of the clock: our clock decided, not the part
     monkeypatch.setattr("meshpipeline.pipeline.simplify_promote.stages_for",
-                        lambda geometry, engine="", budget_s=None, min_attempt_s=None:
+                        lambda geometry, engine="", budget_s=None, min_attempt_s=None, say_clock=False:
                         (False, "StagingCrashed: the CAD file could not be staged: it ran past 12 s"))
     out = _run(_state(tmp_path))
     assert out["simplify_attempt"]["outcome"] == "not_proved"
@@ -335,7 +343,7 @@ def test_the_staging_proof_shares_the_simplifications_clock(tmp_path, simplifies
     monkeypatch.setattr("meshpipeline.pipeline.simplify_attempt.PROOF_MIN_S", 0.5)   # a proof that IS started
     monkeypatch.setattr(S, "simplify_step_file", lambda *a, **k: (time.sleep(0.6), real(*a, **k))[1])
 
-    def _slow_stage(geometry, engine="", budget_s=None, min_attempt_s=None):
+    def _slow_stage(geometry, engine="", budget_s=None, min_attempt_s=None, say_clock=False):
         time.sleep(1.2)
         return True, ""
     monkeypatch.setattr("meshpipeline.pipeline.simplify_promote.stages_for", _slow_stage)
@@ -356,7 +364,7 @@ def test_the_staging_proof_is_told_the_time_left_not_the_whole_clock(tmp_path, s
     monkeypatch.setattr(S, "simplify_step_file", lambda *a, **k: (time.sleep(1.0), real(*a, **k))[1])
     told = []
 
-    def _stage(geometry, engine="", budget_s=None, min_attempt_s=None):
+    def _stage(geometry, engine="", budget_s=None, min_attempt_s=None, say_clock=False):
         told.append(budget_s)
         return True, ""
     monkeypatch.setattr("meshpipeline.pipeline.simplify_promote.stages_for", _stage)
@@ -403,3 +411,27 @@ def test_a_proof_with_no_time_left_is_not_started(tmp_path, simplifies, monkeypa
     assert reason.startswith("no staging proof was started") and "did not finish" not in reason
     assert not list(Path(simplifies[0][0]).parent.glob("*-simplified*"))
     assert [p["outcome"] for (e, _op, p) in logged if e == "simplify_attempt"] == ["not_proved"]
+
+
+def test_the_run_says_when_simplification_starts_and_what_it_came_to(tmp_path, simplifies, monkeypatch):
+    # the removal and its check can take minutes with nothing else said: a line when they start, one when they end
+    from meshpipeline.pipeline import simplify_attempt as SA
+    said: list = []
+
+    async def say(job_id, line):
+        said.append(line)
+    monkeypatch.setattr(SA, "_progress", say)
+    out = _run(_state(tmp_path))
+    assert said[0].startswith("Simplifying the part:") and "minutes" in said[0]
+    assert len(said) == 2 and said[1] == SA._ended_line(out)
+    # a run that never starts the removal (not asked) says nothing
+    said.clear()
+    _run({**_state(tmp_path), "simplify_requested": False})
+    assert said == []
+
+
+def test_the_ending_line_says_what_the_simplification_came_to():
+    from meshpipeline.pipeline import simplify_attempt as SA
+    assert SA._ended_line({"simplify_attempt": {"outcome": "simplified", "features_kept": ["a", "b"]}}) == (
+        "Simplified: 2 small features removed; the mesh is built from the simplified part.")
+    assert SA._ended_line({"simplify_attempt": {"outcome": "refused"}}).startswith("Not simplified")

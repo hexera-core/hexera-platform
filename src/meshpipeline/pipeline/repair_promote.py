@@ -44,7 +44,7 @@ def derived_interpretation(original, *, source_id: str):
 
 
 def stages_for(geometry, *, engine: str, budget_s: float | None = None,
-               min_attempt_s: float = 60.0) -> tuple[bool, str]:
+               min_attempt_s: float = 60.0, say_clock: bool = False) -> tuple[bool, str]:
     """Whether `geometry` can be staged for `engine`. The one proof promotion rests on.
 
     Staged into a throwaway directory and thrown away: this asks a question, it does not prepare
@@ -57,6 +57,9 @@ def stages_for(geometry, *, engine: str, budget_s: float | None = None,
     not a slow part being refused, it is a good repair being thrown away for want of arithmetic.
     So the budget is divided across the rungs and handed down - each rung given at least `min_attempt_s` (the
     repair's 60 s; a caller with less than three times that left passes less, or its ladder never reaches the last rung).
+    `say_clock`: a ladder a rung of which its clock stopped says so in `why` ("ran past", gmsh_runner's
+    StagingCrashed.clock_cut), for a caller that tells its clock from the part (simplify_promote) - the repair's `why`
+    is as it was.
     """
     from meshpipeline.cad.staging import prepare_surface
     from meshpipeline.engines.gmsh.gmsh_runner import STAGE_MODES
@@ -71,7 +74,10 @@ def stages_for(geometry, *, engine: str, budget_s: float | None = None,
             prepare_surface(geometry, Path(td) / "input.stl", engine=engine,
                             stage_timeout_s=per_attempt)
         except Exception as exc:  # noqa: BLE001 - every failure here is "it did not stage"
-            return False, f"{type(exc).__name__}: {exc}"
+            why = f"{type(exc).__name__}: {exc}"
+            if say_clock and getattr(exc, "clock_cut", False) and "ran past" not in why:
+                why += " (a way staged before it ran past its time)"
+            return False, why
     return True, ""
 
 

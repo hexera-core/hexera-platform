@@ -70,7 +70,7 @@ def promote(state, *, simplified, engine: str = "", attempt: int = 0,
     # third, and any floor past the share outlives the wait - the abandoned proof then staging on beside the builder's
     # own meshing. A rung that runs out of its share is `not_proved` (ProofOutOfTime)
     budget = float(scfg.CAD_SIMPLIFY_TIMEOUT_S if budget_s is None else budget_s)
-    staged, why = stages_for(simplified, engine=engine, budget_s=budget, min_attempt_s=0.0)
+    staged, why = stages_for(simplified, engine=engine, budget_s=budget, min_attempt_s=0.0, say_clock=True)
     if not staged and _OUT_OF_TIME in why:
         raise ProofOutOfTime(f"the staging proof ran out of time: {why}")
     if not staged:

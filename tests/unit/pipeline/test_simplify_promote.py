@@ -36,7 +36,7 @@ def staging(monkeypatch):
     answer = {"ok": True}
     floors.clear()
 
-    def _stages(geometry, *, engine="", budget_s=None, min_attempt_s=None):
+    def _stages(geometry, *, engine="", budget_s=None, min_attempt_s=None, say_clock=False):
         seen.append((geometry.ref.sha256, engine, budget_s))
         floors.append(min_attempt_s)
         return (True, "") if answer["ok"] else (False, "RuntimeError: empty shape")
@@ -385,3 +385,20 @@ def test_the_staging_ladder_fits_the_budget_it_is_given_above_its_floor(monkeypa
     assert told[-1] * len(STAGE_MODES) <= 95.0
     repair_promote.stages_for(object(), engine="gmsh", budget_s=95.0)          # the repair's own floor, unchanged
     assert told[-1] == 60.0
+
+
+def test_a_ladder_a_clock_cut_short_is_said_so_only_to_the_simplification(monkeypatch):
+    # gmsh's StagingCrashed carries `clock_cut`; its message (which a customer may read) is the last reason alone.
+    # The simplification's proof is told the clock in `why` (so it is not_proved); the repair's `why` is as it was
+    from meshpipeline.engines.gmsh.gmsh_runner import StagingCrashed
+    from meshpipeline.pipeline import repair_promote
+
+    def crash(geometry, out, *, engine, stage_timeout_s=None):
+        err = StagingCrashed("the CAD file could not be staged: the CAD kernel stopped (exit 1)")
+        err.clock_cut = True
+        raise err
+    monkeypatch.setattr("meshpipeline.cad.staging.prepare_surface", crash)
+    ok, why = repair_promote.stages_for(object(), engine="gmsh", budget_s=9.0, min_attempt_s=0.0, say_clock=True)
+    assert not ok and "ran past" in why and "exit 1" in why
+    ok, why = repair_promote.stages_for(object(), engine="gmsh", budget_s=9.0)
+    assert not ok and "ran past" not in why

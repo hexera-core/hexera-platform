@@ -22,7 +22,7 @@ export const ROW_KEYS = ROWS.map((r) => r.key);
 /* WHICH ROW EACH BACKEND STAGE FEEDS. A new route that publishes under a stage of its own adds one
  * line here - nothing else in the box changes. A stage not listed joins the row the run is in. */
 export const STAGE_ROW = {
-  intake: "engine", engine_select: "engine", repair: "engine", geometry_admission: "engine",
+  intake: "engine", engine_select: "engine", repair: "engine", simplify: "engine", geometry_admission: "engine",
   builder: "build", executor: "review", classifier: "review", reviewer: "review", outcome: "review",
 };
 

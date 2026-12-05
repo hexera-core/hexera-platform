@@ -3412,3 +3412,16 @@ No rescreen: what is removed is not changed.
 Kept, with reasons:
 - A resumed run hands back the upload as its repaired CAD: the owner's item.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a hundred-and-tenth review: the customer's staging words restored, the run says it is simplifying
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the ninety-third's "(an earlier way it ran past N s)" was added to the staging failure of EVERY gmsh staging - a message that reaches the customer ("the geometry could not be staged for gmsh: ...") - not only to the simplification's proof | the message is the last rung's reason again; the clock travels as a flag (`StagingCrashed.clock_cut`), and only a caller that asks (`stages_for(say_clock=True)`: the simplification's proof) has it said in its `why`. The repair's `why` is as it was. Tests: the ladder's message and flag; the proof told, the repair not |
+| 2 | (nit) a ticked run said nothing while the removal and its check ran - up to the attempt's 10 minutes - so the run looked hung on the repair's row | a line when they start ("Simplifying the part: small holes and fillets that barely change the result are removed, each checked first with a local simulation (up to 10 minutes).") and one with what it came to ("Simplified: N small features removed; ..." or "Not simplified: the part is meshed as uploaded (the result's Simplification section says why)."), under the stage `simplify`, which the console's row table puts on the engine's row (both copies). Tests: both lines, none for a run that never starts the removal |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- The deploy guard: the owner's item.
+- The branch's size (the split, above).
