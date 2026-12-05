@@ -117,6 +117,43 @@ def run_alphawrap(soup_stl: Path, out_stl: Path, alpha: float, offset: float, *,
     if not exe:
         return {"ok": False, "why": "the wrap program (hexera-alphawrap) is not installed on this machine"}
     t0 = time.monotonic()
+    if not WATCHED[0]:
+        return _run_alphawrap_clocked(exe, soup_stl, out_stl, alpha, offset, timeout=timeout, t0=t0)
+    # WATCH-1 (the owner, 5 Dec): no clock stops a wrap that is still working - only the progress watch, when the
+    # program is stalled (no output, no new line, for the wrap's window; or no CPU at all) or crawling; then this size
+    # alone fails and the caller takes its next planned coarser size. `timeout` is no longer a stop.
+    from meshpipeline.engines import progress_watch as PW
+    log = Path(out_stl).with_suffix(".log")
+    log.unlink(missing_ok=True)
+    Path(out_stl).unlink(missing_ok=True)
+    got = PW.run_watched([exe, str(soup_stl), str(out_stl), repr(float(alpha)), repr(float(offset))], "wrap",
+                         log_path=log, outputs=[out_stl], plain=f"wrap at {float(alpha):.3g} mm")
+    seconds = round(time.monotonic() - t0, 1)
+    if got.stopped:
+        facts = got.record.facts(then="so the next coarser wrap size was used") or {}
+        return {"ok": False, "stuck": True, "by_clock": False, "why": str(facts.get("words") or ""),
+                "watch": facts, "seconds": seconds}
+    text = log.read_text(errors="replace") if log.is_file() else ""
+    out: dict = {"ok": got.returncode == 0 and Path(out_stl).is_file(), "rc": got.returncode, "seconds": seconds}
+    for line in reversed(text.strip().splitlines()):
+        if line.startswith("{"):
+            try:
+                out.update({k: v for k, v in json.loads(line).items() if k != "seconds"})
+            except ValueError:
+                pass
+            break
+    if not out["ok"]:
+        out["why"] = ([ln for ln in text.strip().splitlines() if not ln.startswith("{")] or
+                      [f"exit {got.returncode}"])[-1][:300]
+    return out
+
+
+#: WATCH-1: the wrap program runs under the progress watch (False only for the tests of the old clocked run)
+WATCHED = [True]
+
+
+def _run_alphawrap_clocked(exe: str, soup_stl: Path, out_stl: Path, alpha: float, offset: float, *, timeout: float,
+                           t0: float) -> dict:
     given = max(WRAP_MIN_SECONDS, float(timeout))
     try:
         r = subprocess.run([exe, str(soup_stl), str(out_stl), repr(float(alpha)), repr(float(offset))],
@@ -418,7 +455,8 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
         # is left, so a wrap too slow at it leaves time for a coarser one (the last size allowed gets all of it); none
         # is started with less than WRAP_MIN_SECONDS left (lab sweep: a second wrap started after the clock ran out
         # and was refused "within -1 minutes")
-        left = deadline - time.monotonic()
+        # WATCH-1: under the progress watch no clock moves the wrap to a coarser size; only a stuck size does
+        left = float("inf") if WATCHED[0] else deadline - time.monotonic()
         coarser_left = alpha * TIME_STEP <= amax * 1.0001
         at_last = alpha >= amax * 0.9999
         if left < WRAP_MIN_SECONDS or force_last:
@@ -448,6 +486,17 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
         if last_for_time and len(steps) == 0 and at_last and float(alpha) > a0 * 1.0001:
             step["coarsest_for_time"] = True
         steps.append(step)
+        if not r["ok"] and r.get("stuck"):
+            # WATCH-1: this size stalled or crawled (never a clock): it alone fails, the next planned coarser size
+            # runs; said with the watch's sentence. At the coarsest size allowed: the wrap is stuck, said as such
+            step.update(stuck=True, watch=r.get("watch"))
+            if not at_last:
+                alpha = min(alpha * TRIP_STEP, amax)
+                offset = max(offset, alpha * OFFSET_SHARE)
+                continue
+            raise WrapRefused(f"the wrap program made no closed surface of this file even at its coarsest size "
+                              f"({alpha:.3g} mm): {r.get('why')}",
+                              {"rule": RULE, "steps": steps, "by_clock": False, "stuck": True})
         if not r["ok"] and r.get("by_clock"):
             step["too_slow"] = True
             if not at_last:
@@ -482,6 +531,9 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
                                  "hollow_share": guard["share_under_limit"]}
             if len(steps) > 1:
                 rec["sealed_openings_up_to_mm"] = round(ALPHA_STEP * alpha, 4)
+            if any(s.get("stuck") for s in steps):
+                # WATCH-1: a size the watch found stalled was left for the next coarser one - recorded and said
+                rec["coarser_for_stuck"] = [s.get("watch") for s in steps if s.get("stuck")]
             if any(s.get("too_slow") or s.get("coarsest_for_time") for s in steps):
                 # WALL-tmp3: the one clock-made choice of the wrap (the priced first size did not fit this machine's
                 # time); recorded so a repeat run that differs here is read as such

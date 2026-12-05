@@ -181,6 +181,8 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
     cuts = [str(c) for c in (rec.get("clock_cuts") or []) if str(c).strip()]
     if cuts:
         parts.append(CLOCK_CUT.format(where=", ".join(dict.fromkeys(cuts))))
+    # WATCH-1: a wrap size the progress watch found stalled or crawling, left for the next coarser one
+    parts += [str(w) for w in (rec.get("watch_words") or []) if str(w).strip()]
     if str(rec.get("reason") or "") not in NOTHING_TO_REPAIR:
         parts.append("For a mesh on your exact surface, repair the CAD into one closed solid and run it again.")
     return " ".join(parts)

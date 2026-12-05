@@ -180,6 +180,9 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
             or any("did not finish" in str((t_ or {}).get("failed") or "")
                    for t_ in ((rec["gap"] or {}).get("tries") or []))):
         rec.setdefault("clock_cuts", []).append("the wrap")
+    if wrapped.record.get("coarser_for_stuck"):
+        # WATCH-1: the sizes the progress watch stopped (stalled / crawling), each with its sentence
+        rec["watch_words"] = [str((w or {}).get("words") or "") for w in wrapped.record["coarser_for_stuck"] if w]
     alpha = wrapped.alpha
     # WALL-tmp3: a wrap started coarser for its time sits its own offset off the file
     offset = wrapped.offset

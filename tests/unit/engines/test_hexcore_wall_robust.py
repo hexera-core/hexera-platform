@@ -246,6 +246,7 @@ def test_a_wrap_time_limit_is_never_said_as_negative(tmp_path, monkeypatch):
     import subprocess
 
     from meshpipeline.cad.alpha_wrap import wrap as WR
+    monkeypatch.setattr(WR, "WATCHED", [False])        # the old clocked run (WATCH-1 replaced it)
     assert WR.time_words(-60.0) == "0 seconds" and WR.time_words(45.0) == "45 seconds"
     assert WR.time_words(60.0) == "60 seconds" and WR.time_words(2700.0) == "45 minutes"
     assert WR.time_words(100.0) == "2 minutes"
@@ -378,6 +379,7 @@ def test_a_probe_that_goes_inside_the_body_starts_the_wrap_at_its_size(tmp_path,
 def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the_clock(tmp_path, monkeypatch):
     from meshpipeline.cad.alpha_wrap import mesh_ops as MO
     from meshpipeline.cad.alpha_wrap import wrap as WR
+    monkeypatch.setattr(WR, "WATCHED", [False])        # the old clocked run (WATCH-1 replaced it)
     calls: list = []
     clock = [1000.0]
     monkeypatch.setattr(WR.time, "monotonic", lambda: clock[0])
@@ -1341,17 +1343,59 @@ def test_a_wall_whose_rim_touches_itself_after_its_clean_up_is_split_there_not_s
     assert "At 1 point where pieces of the wall met on the floor, each piece was given its own point." in said
 
 
-def test_the_wrap_stage_is_not_killed_before_its_own_last_steps():
+def test_the_wrap_stage_is_not_killed_before_its_own_last_steps(monkeypatch):
     """WALL-tmp21: the stage's kill sits past its stop by what it still owes (the coarsest wrap's LAST_WRAP_S, a remesh
     and a gate at their floors, the grace) when the run's end allows; never past the run's end; never under the old
     two minutes."""
     from meshpipeline.cad.alpha_wrap import stage as ST
     from meshpipeline.cad.alpha_wrap import wrap as WR
     from meshpipeline.engines.bodyfit import wrapped_run as WRP
+    # WATCH-1: under the progress watch the stage runs to the run's own end
+    assert WRP.stage_kill_seconds(720.0, 3600.0) == pytest.approx(3600.0)
+    assert WRP.stage_kill_seconds(720.0, 600.0) == pytest.approx(720.0 + WRP.STAGE_KILL_GRACE_S)
+    monkeypatch.setattr(WR, "WATCHED", [False])
     owed = WR.LAST_WRAP_S + ST.REMESH_MIN_S + ST.GATE_MIN_S + WRP.STAGE_KILL_GRACE_S
     assert WRP.stage_kill_seconds(720.0, 3600.0) == pytest.approx(720.0 + owed)
     assert WRP.stage_kill_seconds(720.0, 1000.0) == pytest.approx(1000.0 - WRP.STAGE_KILL_GRACE_S)
     assert WRP.stage_kill_seconds(720.0, 600.0) == pytest.approx(720.0 + WRP.STAGE_KILL_GRACE_S)
+
+
+def test_the_wrap_program_runs_under_the_progress_watch_and_its_answer_is_read(tmp_path):
+    """WATCH-1: the wrap program runs with no clock - under the progress watch - and its last JSON line is read."""
+    import stat
+
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    exe = tmp_path / "fakewrap.sh"
+    lines = ["#!/bin/sh", "echo working", 'echo solid > "$2"', "echo '{\"faces\": 12, \"seconds\": 0.1}'"]
+    exe.write_text(chr(10).join(lines) + chr(10))
+    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    r = WR.run_alphawrap(tmp_path / "s.stl", tmp_path / "o.stl", 1.0, 0.1, timeout=-55.0, exe=str(exe))
+    assert r["ok"] and r["faces"] == 12 and not r.get("by_clock") and not r.get("stuck")
+
+
+def test_a_wrap_size_the_watch_finds_stuck_takes_the_next_planned_coarser_size_and_is_said(tmp_path, monkeypatch):
+    """WATCH-1: a size the progress watch stopped (stalled) fails alone; the next planned size (TRIP_STEP) runs with
+    no clock; the watch's sentence is said; nothing is read off a clock."""
+    from meshpipeline.cad.alpha_wrap import mesh_ops as MO
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    calls: list = []
+    said = "The wrap at 1 mm made no progress for 94 minutes, so the next coarser wrap size was used."
+
+    def fake(soup, out, alpha, offset, *, timeout, exe=None):
+        calls.append(alpha)
+        if len(calls) == 1:
+            return {"ok": False, "stuck": True, "by_clock": False, "why": said, "watch": {"words": said}}
+        return {"ok": True, "faces": 100, "seconds": 10.0}
+    monkeypatch.setattr(WR, "run_alphawrap", fake)
+    V, F = _box(n=4, size=100.0)
+    monkeypatch.setattr(MO, "read_wall", lambda p: (V, F))
+    monkeypatch.setattr(WR, "hollow_share", lambda V_, F_, off: {"hollow": False, "share_under_limit": 0.0})
+    w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=1.0)
+    assert calls[1] == pytest.approx(calls[0] * WR.TRIP_STEP)
+    assert w.record["steps"][0]["stuck"] and w.record["coarser_for_stuck"] == [{"words": said}]
+    assert not w.record.get("coarser_for_time")
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    assert said in delivered_words({"wrap": w.record, "watch_words": [said], "reason": "not_closed"})
 
 
 def test_what_the_flow_reaches_has_one_home_and_one_width():

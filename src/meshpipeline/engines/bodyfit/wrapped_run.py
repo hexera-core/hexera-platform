@@ -375,6 +375,10 @@ def stage_kill_seconds(stop_s: float, run_left_s: float) -> float:
     (`run_left_s`, less STAGE_KILL_GRACE_S), never under the stop plus STAGE_KILL_GRACE_S."""
     from meshpipeline.cad.alpha_wrap import stage as ST
     from meshpipeline.cad.alpha_wrap import wrap as WR
+    if WR.WATCHED[0]:
+        # WATCH-1 (the owner, 5 Dec): no clock of the wrap's own ends the stage while it works - only the run's own
+        # end; a stuck stage is stopped by its output watch (runner._stage's stall guard)
+        return round(max(float(stop_s) + STAGE_KILL_GRACE_S, float(run_left_s)), 1)
     owed = WR.LAST_WRAP_S + ST.REMESH_MIN_S + ST.GATE_MIN_S + STAGE_KILL_GRACE_S
     floor = float(stop_s) + STAGE_KILL_GRACE_S
     return round(max(floor, min(float(stop_s) + owed, float(run_left_s) - STAGE_KILL_GRACE_S)), 1)
