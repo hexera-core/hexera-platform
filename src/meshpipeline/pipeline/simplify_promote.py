@@ -177,7 +177,9 @@ def _inherited_record(state) -> dict:
     parent = dispute.get("parent_simplify_lineage") if dispute else None
     if not isinstance(parent, dict) or not parent or int(state.get("retry_count", 0) or 0) != 0:
         return {}
-    return {"features": list(parent.get("features") or []), "estimated_change": parent.get("estimated_change"),
+    feats = parent.get("features")       # a malformed record (no list) names none
+    return {"features": [str(f) for f in feats] if isinstance(feats, (list, tuple)) else [],
+            "estimated_change": parent.get("estimated_change"),
             **{k: dict(parent[k]) for k in ("original", "simplified", "upload")
                if isinstance(parent.get(k), dict) and parent[k]},
             # the job that simplified it, through any number of disputes that delivered the same mesh again

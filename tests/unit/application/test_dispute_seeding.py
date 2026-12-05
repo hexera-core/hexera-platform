@@ -238,6 +238,8 @@ def _factory(record):
     ({"simplify_lineage": {"features": ["hole1"], "meshed": True, "original": {"sha256": "r"},
                            "upload": {"sha256": "u"}}},
      {"features": ["hole1"], "estimated_change": None, "original": {"sha256": "r"}, "upload": {"sha256": "u"}}),
+    # a malformed record (features that are no list): read as none - a missing note, never a dispute that cannot start
+    ({"simplify_lineage": {"features": 5, "meshed": True}}, {"features": [], "estimated_change": None}),
     ({}, {}),
     (None, {}),
 ])

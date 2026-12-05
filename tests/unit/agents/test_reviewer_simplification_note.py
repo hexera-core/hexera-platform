@@ -74,3 +74,8 @@ def test_an_estimate_that_is_no_number_is_never_said_as_one():
         note = simplification_note({"simplify_lineage": {"features": ["hole0"], "estimated_change": raw}})
         assert "nan" not in note and "inf" not in note and "stiffness by" not in note
         assert "1 small hole" in note
+
+
+def test_a_malformed_record_names_no_feature_and_never_fails_the_review():
+    note = simplification_note({"simplify_lineage": {"features": 7, "estimated_change": -1e-5}})
+    assert isinstance(note, str) and "7" not in note

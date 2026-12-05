@@ -385,7 +385,10 @@ async def parent_simplify_lineage(session_factory, parent_id: str, *, jlog) -> d
     if not isinstance(lineage, Mapping) or not (lineage.get("meshed") or lineage.get("repaired_after")
                                                 or lineage.get("inherited_from")):
         return {}
-    out = {"features": list(lineage.get("features") or []), "estimated_change": lineage.get("estimated_change")}
+    # a malformed record (features that are no list) is read as none: a missing note, never a dispute that cannot start
+    feats = lineage.get("features")
+    out = {"features": [str(f) for f in feats] if isinstance(feats, (list, tuple)) else [],
+           "estimated_change": lineage.get("estimated_change")}
     # ...and which geometry it replaced and the simplified bytes, so a dispute that delivers that mesh again can name
     # them in its own delivery manifest
     for key in ("original", "simplified", "upload"):

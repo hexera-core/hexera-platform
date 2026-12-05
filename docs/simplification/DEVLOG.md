@@ -3429,3 +3429,19 @@ No rescreen: what is removed is not changed.
 Kept, with reasons:
 - The deploy guard: the owner's item.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a hundred-and-eleventh review: two small ones fixed, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the hundred-and-tenth's last line said "the part is meshed as uploaded" on a run whose repair was promoted - the repaired part is meshed then, as the card says (_as_meshed) | "Not simplified: the repaired part is meshed (...)" there. Test |
+| 2 | (nit) a stored `simplify_lineage` whose `features` is no list (an older writer, a hand-edited record) raised outside the guarded read: a dispute of it could not start, though the lookup promises "{} when it cannot be read"; the reviewer's note and the inherited record read it the same way | all three read features that are no list as none. Tests: the dispute's lookup, the note, the inherited record |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- (raised as important, the third time) picking while marking before the stage settles: the sixteenth and the
+  hundred-and-sixth - marking exists only while the confirmation form is open, before the stage settles; a pick is
+  carried into the skin's frame by the view it was made in (toStage/frameOf); the server resolves it on the
+  session's face map and a mark made on a map the check replaced is refused (409 MARKS_GONE).
+- The branch's size (the split, above).

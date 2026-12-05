@@ -208,7 +208,8 @@ def simplification_note(state) -> str:
         lineage = state["user_dispute"].get("parent_simplify_lineage")
     if not isinstance(lineage, dict) or not lineage:
         return ""
-    features = [str(f) for f in (lineage.get("features") or []) if str(f).strip()]
+    feats = lineage.get("features")      # a malformed record (no list) names none: never a review that fails for it
+    features = [str(f) for f in feats if str(f).strip()] if isinstance(feats, (list, tuple)) else []
     raw = lineage.get("estimated_change")
     try:
         est = None if raw is None else abs(float(raw)) * 100.0   # never a 0.000% nobody measured

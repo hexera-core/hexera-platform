@@ -402,3 +402,11 @@ def test_a_ladder_a_clock_cut_short_is_said_so_only_to_the_simplification(monkey
     assert not ok and "ran past" in why and "exit 1" in why
     ok, why = repair_promote.stages_for(object(), engine="gmsh", budget_s=9.0)
     assert not ok and "ran past" not in why
+
+
+def test_an_inherited_record_with_malformed_features_names_none():
+    from meshpipeline.pipeline.simplify_promote import simplify_lineage_record
+    rec = simplify_lineage_record({"user_dispute": {"of_job_id": "job-a",
+                                                    "parent_simplify_lineage": {"features": 3, "meshed": True}},
+                                   "retry_count": 0})
+    assert rec["features"] == [] and rec["inherited_from"] == "job-a"

@@ -423,7 +423,7 @@ def test_the_run_says_when_simplification_starts_and_what_it_came_to(tmp_path, s
     monkeypatch.setattr(SA, "_progress", say)
     out = _run(_state(tmp_path))
     assert said[0].startswith("Simplifying the part:") and "minutes" in said[0]
-    assert len(said) == 2 and said[1] == SA._ended_line(out)
+    assert len(said) == 2 and said[1] == SA._ended_line(out, _state(tmp_path))
     # a run that never starts the removal (not asked) says nothing
     said.clear()
     _run({**_state(tmp_path), "simplify_requested": False})
@@ -434,4 +434,8 @@ def test_the_ending_line_says_what_the_simplification_came_to():
     from meshpipeline.pipeline import simplify_attempt as SA
     assert SA._ended_line({"simplify_attempt": {"outcome": "simplified", "features_kept": ["a", "b"]}}) == (
         "Simplified: 2 small features removed; the mesh is built from the simplified part.")
-    assert SA._ended_line({"simplify_attempt": {"outcome": "refused"}}).startswith("Not simplified")
+    assert SA._ended_line({"simplify_attempt": {"outcome": "refused"}}) == (
+        "Not simplified: the part is meshed as uploaded (the result's Simplification section says why).")
+    # a promoted repair is what is meshed then, as the card says
+    assert "the repaired part is meshed" in SA._ended_line({"simplify_attempt": {"outcome": "refused"}},
+                                                           {"repair_lineage": {"repaired": {"sha256": "r"}}})

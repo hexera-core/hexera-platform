@@ -148,14 +148,16 @@ async def _progress(job_id: str, line: str) -> None:
         pass
 
 
-def _ended_line(out: dict) -> str:
-    """The run's last line on the simplification: what it came to, the result's section saying the rest."""
+def _ended_line(out: dict, state=None) -> str:
+    """The run's last line on the simplification: what it came to, the result's section saying the rest - on a run
+    whose repair was promoted, the part meshed unsimplified is the repaired one (as the card says, _as_meshed)."""
     rec = out.get("simplify_attempt") or {}
     if rec.get("outcome") == "simplified":
         n = len(rec.get("features_kept") or [])
         return (f"Simplified: {n} small feature{'s' if n != 1 else ''} removed; the mesh is built from the "
                 "simplified part.")
-    return "Not simplified: the part is meshed as uploaded (the result's Simplification section says why)."
+    meshed = "the repaired part is meshed" if (state or {}).get("repair_lineage") else "the part is meshed as uploaded"
+    return f"Not simplified: {meshed} (the result's Simplification section says why)."
 
 
 async def node_simplify_attempt(state: PipelineState) -> dict:
@@ -165,7 +167,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     started: list = []
     out = await _attempt(state, started=started)
     if started:
-        await _progress(str(state.get("job_id", "unknown")), _ended_line(out))
+        await _progress(str(state.get("job_id", "unknown")), _ended_line(out, state))
     return out
 
 
