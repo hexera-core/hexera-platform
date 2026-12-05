@@ -273,6 +273,38 @@ def test_a_timed_out_attempt_leaves_no_file_once_its_thread_ends(tmp_path, monke
     assert not wrote[0].exists()
 
 
+def test_a_cancelled_run_abandons_its_thread_and_leaves_no_file(tmp_path, monkeypatch):
+    # the job is cancelled while the simplification runs: the thread is told it is abandoned, as on the clock, so the
+    # file it writes after is deleted - and the cancel goes on up, never swallowed
+    import threading
+    import time
+
+    done, wrote = threading.Event(), []
+
+    def _slow(source, destination, **kw):
+        time.sleep(0.3)
+        destination.write_bytes(b"late")
+        wrote.append(destination)
+        done.set()
+    monkeypatch.setattr("meshpipeline.cad.simplify.simplify.simplify_step_file", _slow)
+
+    async def run_then_cancel():
+        task = asyncio.ensure_future(node_simplify_attempt(_state(tmp_path)))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            return "cancelled"
+        return "finished"
+    assert asyncio.run(run_then_cancel()) == "cancelled"
+    assert done.wait(5)
+    deadline = time.monotonic() + 5
+    while wrote[0].exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not wrote[0].exists()
+
+
 def test_a_refusal_is_recorded_with_its_verdicts_and_logged(tmp_path, monkeypatch, logged):
     def _refuse(*a, **k):
         raise SimplifyRefused("the simulation check accepted no removed feature within the budget",

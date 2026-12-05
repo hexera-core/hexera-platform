@@ -3764,6 +3764,10 @@ Kept, with reasons:
   rolled-back fleet at once. The unticked run - nearly every run - no longer carries it.
 - The simplify lane's soft limit: the hundred-and-twenty-first.
 
+Live, 31d411260 (passes 132-133: no key for an unticked run, the lost-marks words): own load simplified - 24 fillets,
+"less than 0.001%", the check 105.5 s, the staging proof 2.2 s, both lines; marks: stale 409, ok 200, back with their
+map, gone 409; UNTICKED (its dispatch now without the key): succeeded, no section; ticked: 24 fillets, 0.003%.
+
 ## 2026-12-06 - a hundred-and-thirty-fourth review: only a body that does not parse is "not a record"; four kept
 
 | # | defect | fix |
@@ -3783,3 +3787,13 @@ Kept, with reasons:
 - A note's picks counted lost when no map loads under the recorded token (a re-check raced the record): "could not be
   found on the part as checked now" is what the run can say; it cannot tell a map that moved from a face that did.
 - The branch's size.
+
+## 2026-12-06 - a hundred-and-thirty-fifth review: a cancelled run abandons its thread too
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) only the clock told the simplification's thread it was abandoned: a run cancelled while it ran (the job's cancel, a guard above) left the thread uninformed, and the file it then wrote stayed in the workspace; the staging proof's wait the same | a cancel sets `abandoned` and deletes the file, as the clock does, and goes on up; the proof's wait deletes the file too. Test: a cancelled run leaves no file once its thread ends, and the cancel is not swallowed (fails on the old code) |
+
+No rescreen: what is removed is not changed.
+
+Kept: the screen margin (the owner's item), the branch's size.

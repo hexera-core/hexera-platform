@@ -263,6 +263,12 @@ async def _attempt(state: PipelineState, *, started: list) -> dict:
                               feature_ids=feature_ids,
                               picks=dict(state.get("simplify_faces") or {}) or None),
             timeout=scfg.CAD_SIMPLIFY_TIMEOUT_S)
+    except asyncio.CancelledError:
+        # THE RUN WAS CANCELLED (the job's cancel, a guard above): the thread is told it is abandoned, as on the clock -
+        # it deletes its own file when it ends, never left in the workspace - and the cancel goes on up
+        abandoned.set()
+        destination.unlink(missing_ok=True)
+        raise
     except TimeoutError:
         # the thread runs on: told it is abandoned, it deletes its own file when it ends; one already ended left it here
         abandoned.set()
@@ -326,6 +332,9 @@ async def _attempt(state: PipelineState, *, started: list) -> dict:
                                   estimated_change=_estimate(verification.get("estimated_change")),
                                   budget_s=left),
                 timeout=left)
+        except asyncio.CancelledError:
+            destination.unlink(missing_ok=True)     # cancelled while proved: nothing will read it - the cancel goes on
+            raise
         except TimeoutError:
             # A PROOF THAT DID NOT FINISH IS NOT A REFUSAL (repair_attempt says why); the run still
             # stays on the geometry it had, because bytes we never proved may not be promoted.
