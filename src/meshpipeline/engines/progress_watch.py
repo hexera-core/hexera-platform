@@ -200,11 +200,13 @@ def user_sentence(rec: WatchRecord, then: str = "so the next approach was used")
     then = then.strip().rstrip(".")
     if rec.verdict == Verdict.crawling.value:
         hours = max(1, int(round((rec.projected_left_s or 0.0) / 3600.0)))
-        return f"{step} was moving so slowly that it would have needed about {hours} more hours, {then}."
+        more = "1 more hour" if hours == 1 else f"{hours} more hours"
+        return f"{step} was moving so slowly that it would have needed about {more}, {then}."
     if rec.verdict == Verdict.user_limit.value:
         return f"{step} was stopped at the {_minutes(rec.elapsed_s)}-minute limit you set, {then}."
     if rec.verdict == Verdict.stalled.value:
-        return f"{step} made no progress for {_minutes(rec.seconds_quiet)} minutes, {then}."
+        n = _minutes(rec.seconds_quiet)
+        return f"{step} made no progress for {n} minute{'' if n == 1 else 's'}, {then}."
     return ""
 
 
