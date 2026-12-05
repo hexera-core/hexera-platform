@@ -224,5 +224,15 @@ def test_a_thin_slot_with_no_room_is_kept():
 
 def test_rooms_words_are_plain():
     said = EA.words({"rooms": 1, "opening_mm": 8.0, "volume_mm3": 27000.0})
-    assert said.startswith("The inside of the body is not meshed") and "8 mm" in said
+    assert said.startswith("1 space inside the body") and "8 mm" in said and "left out of the mesh" in said
+    assert EA.words({"rooms": 0}) == ""
     json.dumps(said)
+
+
+def test_on_a_wrapped_wall_the_opening_width_is_the_wraps_sealed_width():
+    assert EA.sealed_width_mm(None) is None
+    assert EA.sealed_width_mm({"sealed_gap_mm": 1.36}) == 1.36
+    assert EA.sealed_width_mm({"gap": {"sealed_gap_mm": 0.9}, "sealed_gap_mm": 1.36}) == 0.9
+    # the 10 mm duct: under a 12 mm sealed width the room is behind a closed opening; under 6 mm the flow gets in
+    assert EA.rooms(_hollow(True), wall_mm=6.0, opening_mm=12.0)["rooms"] == 1
+    assert EA.rooms(_hollow(True), wall_mm=6.0, opening_mm=6.0)["rooms"] == 0

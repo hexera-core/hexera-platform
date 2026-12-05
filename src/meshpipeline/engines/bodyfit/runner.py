@@ -533,13 +533,15 @@ def _floor_mend(ws: Path, spec: dict, record: dict) -> None:
         record["floor_mend"] = got
 
 
-def _leave_out_rooms(ws: Path, spec: dict, *, bashrc: str, deadline: float) -> dict:
-    """LAD-cfd-tmp63 on an external mesh (engines/bodyfit/enclosed_air); a step that stops never loses the mesh."""
+def _leave_out_rooms(ws: Path, spec: dict, *, bashrc: str, deadline: float, wrap_rec: dict | None = None) -> dict:
+    """LAD-cfd-tmp63 on an external mesh (engines/bodyfit/enclosed_air; on a wrapped wall the openings' width is the
+    wrap's sealed width); a step that stops never loses the mesh."""
     from meshpipeline.engines.bodyfit import enclosed_air as EA
     if spec.get("flow") == "internal" or not EA.ENABLED:
         return {}
     try:
-        return EA.leave_out(ws, spec, foam=_foam, bashrc=bashrc, deadline=deadline)
+        return EA.leave_out(ws, spec, foam=_foam, bashrc=bashrc, deadline=deadline,
+                            wrap_rec=wrap_rec if isinstance(wrap_rec, dict) else None)
     except Exception as exc:  # noqa: BLE001 - the rooms stay meshed; the mesh is never lost to this step
         logger.warning("bodyfit: enclosed rooms not read", exc_info=True)
         return {"rule": EA.RULE, "changed": False, "why": f"{type(exc).__name__}: {str(exc)[:160]}"}
@@ -1012,7 +1014,7 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
         q = dict(quality) if isinstance(quality, dict) else {}
         # LAD-cfd-tmp63: rooms inside the body behind openings too narrow for the flow are not meshed - their cells
         # taken out, the cut made wall, the cells checked again, said
-        rooms = _leave_out_rooms(ws, spec, bashrc=bashrc, deadline=deadline)
+        rooms = _leave_out_rooms(ws, spec, bashrc=bashrc, deadline=deadline, wrap_rec=record.get("wrap"))
         if rooms:
             record["enclosed_air"] = rooms
             if rooms.get("changed"):

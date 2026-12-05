@@ -49,13 +49,31 @@ def _surface_voxels(tris: np.ndarray, lo: np.ndarray, h: float, shape: tuple) ->
     return S
 
 
-def rooms(tris_mm: np.ndarray, wall_mm: float, floor: tuple | None = None) -> dict:
+def sealed_width_mm(wrap_rec: dict | None) -> float | None:
+    """The width under which an opening does not let the flow in, on a wrapped wall: the wrap's sealed gap (its stage
+    record's "sealed_gap_mm", 2 x the wrap size; the smallest-gap step's when it held finer); None when not wrapped.
+    The same reading as the wall stage's cad/alpha_wrap/enclosed.sealed_width_mm (to be joined there at merge), so the
+    wall and the fill agree on what the flow reaches."""
+    if not isinstance(wrap_rec, dict):
+        return None
+    g = wrap_rec.get("gap")
+    gap: dict = g if isinstance(g, dict) else {}
+    for v in (gap.get("sealed_gap_mm"), wrap_rec.get("sealed_gap_mm")):
+        if v is not None and float(v) > 0:
+            return float(v)
+    return None
+
+
+def rooms(tris_mm: np.ndarray, wall_mm: float, floor: tuple | None = None, opening_mm: float | None = None) -> dict:
     """The voxel reading: {"h", "lo", "enclosed" (bool grid), "rooms", "opening_mm", "volume_mm3"}. `floor`: (axis, mm,
-    up) of a body on the ground - the floor is a wall too, and nothing under it is air."""
+    up) of a body on the ground - the floor is a wall too, and nothing under it is air. `opening_mm`: the width under
+    which an opening lets no flow in (a wrapped wall's sealed width); else OPENING_CELLS wall cells."""
     from scipy import ndimage
     lo0, hi0 = tris_mm.reshape(-1, 3).min(0), tris_mm.reshape(-1, 3).max(0)
-    h = VOXEL_SHARE * wall_mm
-    r_mm = 0.5 * OPENING_CELLS * wall_mm
+    r_mm = 0.5 * (float(opening_mm) if opening_mm else OPENING_CELLS * wall_mm)
+    # at least four voxels across the closing radius (the wall's own voxels eat about one a side), never coarser than
+    # half the wall cell
+    h = min(VOXEL_SHARE * wall_mm, 0.25 * r_mm)
     while True:
         pad = r_mm + 3 * h
         lo, hi = lo0 - pad, hi0 + pad
@@ -98,7 +116,8 @@ def rooms(tris_mm: np.ndarray, wall_mm: float, floor: tuple | None = None) -> di
     return out
 
 
-def leave_out(ws: Path, spec: dict, *, foam: Callable, bashrc: str, deadline: float) -> dict:
+def leave_out(ws: Path, spec: dict, *, foam: Callable, bashrc: str, deadline: float,
+              wrap_rec: dict | None = None) -> dict:
     """LAD-cfd-tmp63 on the built external mesh in constant/polyMesh: the cells of rooms behind narrow openings taken
     out (and islands cut off by it), the cut faces made wall. Returns the record ({"changed": False, ...} when nothing
     was taken out)."""
@@ -112,8 +131,10 @@ def leave_out(ws: Path, spec: dict, *, foam: Callable, bashrc: str, deadline: fl
     rec: dict = {"rule": RULE, "changed": False, "opening_cells": OPENING_CELLS}
     V, T = BM._read_wall(ws)
     wall_mm = float(spec["wall_m"]) * BM.MM
-    got = rooms(V[T], wall_mm, BM.floor_mm(spec) if spec.get("ground") else None)
-    rec.update(rooms=got["rooms"], opening_mm=got["opening_mm"], voxel_mm=round(got["h"], 4))
+    sealed = sealed_width_mm(wrap_rec) if spec.get("wrapped") else None
+    got = rooms(V[T], wall_mm, BM.floor_mm(spec) if spec.get("ground") else None, sealed)
+    rec.update(rooms=got["rooms"], opening_mm=got["opening_mm"], voxel_mm=round(got["h"], 4),
+               width_from="the wrap's sealed width" if sealed else f"{OPENING_CELLS:g} wall cells")
     if got["enclosed"] is None:
         rec["seconds"] = round(time.monotonic() - t0, 1)
         return rec
@@ -160,11 +181,13 @@ def leave_out(ws: Path, spec: dict, *, foam: Callable, bashrc: str, deadline: fl
 
 
 def words(rec: dict) -> str:
-    n = int(rec.get("rooms") or 0)
-    return (f"The inside of the body is not meshed: {n} space{'s' if n != 1 else ''} inside it "
-            f"connect{'s' if n == 1 else ''} to the outside only through openings under {float(rec['opening_mm']):.3g} mm "
-            f"({OPENING_CELLS:g} wall cells), too narrow for the flow to get in on this mesh "
-            f"(about {float(rec.get('volume_mm3') or 0.0) / 1000.0:,.0f} cm3 left out).")
+    """LAD-cfd-tmp63 in plain words (beside the wall stage's enclosed_words, in its shape)."""
+    n = int((rec or {}).get("rooms") or 0)
+    if not n:
+        return ""
+    return (f"{n} space{'s' if n != 1 else ''} inside the body, reached only through openings narrower than "
+            f"{float(rec['opening_mm']):.3g} mm, {'were' if n != 1 else 'was'} left out of the mesh; the flow cannot "
+            f"get in.")
 
 
-__all__ = ["OPENING_CELLS", "RULE", "leave_out", "rooms", "words"]
+__all__ = ["OPENING_CELLS", "RULE", "leave_out", "rooms", "sealed_width_mm", "words"]
