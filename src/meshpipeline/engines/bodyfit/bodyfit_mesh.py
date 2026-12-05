@@ -1160,9 +1160,10 @@ P_STITCH_FLOOR = 0.3e9
 P_STITCH_PER_CELL = 400.0
 
 
-def p_memory_estimate(wall_triangles: int, layers: int, plan_cells: float) -> tuple[float, float]:
-    """(bytes, cells) route P is expected to need at most on a wall of `wall_triangles` with `layers` layers."""
-    cells = float(wall_triangles) * max(int(layers), 0) + max(float(plan_cells), 0.0)
+def p_memory_estimate(wall_triangles: int, layers: float, plan_cells: float) -> tuple[float, float]:
+    """(bytes, cells) route P is expected to need at most on a wall of `wall_triangles` with `layers` layers (a mean
+    over the wall where it is counted per spot)."""
+    cells = float(wall_triangles) * max(float(layers), 0.0) + max(float(plan_cells), 0.0)
     return P_MEM_FLOOR + P_MEM_PER_CELL * cells, cells
 
 
@@ -1221,7 +1222,15 @@ def _p_fits(ws: Path, spec: dict, rec: dict) -> bool:
         return True
     layers = int(spec.get("layers") or 0)
     fill = p_fill_cells(spec, tris)
-    need, cells = p_memory_estimate(tris, layers, fill)
+    # LAD-cfd-tmp25: a wall counted per spot is priced on the layers each spot holds (as many as the asked count)
+    try:
+        kt = wrapped_layer_counts(*_read_wall(ws), spec)
+    except (OSError, ValueError):
+        kt = None
+
+    def eff(n_: int) -> float:
+        return float(n_) if kt is None else float(np.minimum(kt, n_).mean())
+    need, cells = p_memory_estimate(tris, eff(layers), fill)
     rec["p_memory_estimate_gb"] = round(need / 1e9, 2)
     rec["p_fill_cells_estimate"] = int(fill)
     room = _memory_room()
@@ -1231,7 +1240,7 @@ def _p_fits(ws: Path, spec: dict, rec: dict) -> bool:
     if need <= room:
         return True
     for n in range(layers - 1, 0, -1):
-        need_n, _cells_n = p_memory_estimate(tris, n, fill)
+        need_n, _cells_n = p_memory_estimate(tris, eff(n), fill)
         if need_n <= room:
             fit = {"rule": RULE_MEM, "layers_asked": layers, "layers_used": n, "need_gb": round(need / 1e9, 2),
                    "need_gb_used": round(need_n / 1e9, 2), "room_gb": round(room / 1e9, 2), "wall_triangles": tris}
@@ -1382,6 +1391,23 @@ def _read_wall(ws: Path) -> tuple[np.ndarray, np.ndarray]:
     return V, inv.reshape(-1, 3)
 
 
+#: LAD-cfd-tmp25: a wrapped wall's stack is counted per spot (prism_layers.RULE_STEPPED); off: one count for the wall
+STEPPED_ON = True
+
+
+def wrapped_layer_counts(V: np.ndarray, T: np.ndarray, spec: dict) -> np.ndarray | None:
+    """LAD-cfd-tmp25: per wall triangle, the most layers its corners' planned columns hold (local_plan_scale,
+    stepped) - what route P's memory is priced on; None when the wall is not counted per spot."""
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    n = int(spec.get("layers") or 0)
+    if not (spec.get("wrapped") and STEPPED_ON) or n < 2 or not len(T):
+        return None
+    H = PL.stack_heights(float(spec.get("first_m") or 0.0) * MM, float(spec.get("layer_growth") or 1.2), n)
+    sp = PL.local_plan_scale(V, T, first=float(H[1]), growth=float(spec.get("layer_growth") or 1.2), n=n,
+                             stepped=True)
+    return PL.stepped_count(H, sp)[np.asarray(T, np.int64)].max(axis=1)
+
+
 def layered_wall(ws: Path, spec: dict, rec: dict):
     """ROUTE P'S SEAM: the prism layer stack grown on the wall surface by our own rules (engines/bodyfit/prism_layers,
     LAD-cfd-19). `.filler_surface()` is the closed triangle surface (layer top + step sides + bare wall, facing into
@@ -1396,11 +1422,14 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
     PL.GAP_WORKERS = max(1, int(THREADS[0] or 1))
     bare = bare_mask(ws, V)
     # CFDREQ-56: on a wrapped wall the plan follows the local wall size
-    plan = PL.local_plan_scale(V, T, first=first, growth=growth, n=n) if spec.get("wrapped") else None
+    # LAD-cfd-tmp25: ...each spot with the whole asked layers its cells hold, at their asked heights
+    stepped = bool(spec.get("wrapped")) and STEPPED_ON
+    plan = PL.local_plan_scale(V, T, first=first, growth=growth, n=n, stepped=stepped) if spec.get("wrapped") else None
     # CFDREQ-904 amended: a wall-function stack keeps its first layer down to the y+ band's floor; a resolved one scales
     keep = PL.first_floor_of(spec)
     stack = PL.build(V, T, first=first, growth=growth, n=n, rec=rec, floor=floor_mm(spec), bare_nodes=bare,
-                     plan_scale=plan, keep_first=keep is not None, first_floor=keep if keep is not None else 1.0)
+                     plan_scale=plan, keep_first=keep is not None, first_floor=keep if keep is not None else 1.0,
+                     stepped=stepped)
     if spec.get("wrapped") and n > 0:
         rec["first_cells"] = PL.first_cells(stack, first)
     return stack
@@ -1637,7 +1666,7 @@ def _fill_and_write(gmsh, ws: Path, spec: dict, stack, inner_tag: int, rec: dict
     # held 1.7 GB through the stitch, the stage's peak)
     gmsh.clear()
     _give_back_memory()
-    if not _stitch_fits(len(tets) + int(stack.layered.sum()) * stack.n, rec, tets=len(tets),
+    if not _stitch_fits(len(tets) + int(stack.prism_live().sum()), rec, tets=len(tets),
                         layer_cells=int(stack.layered.sum()), layers=int(stack.n)):
         return False
     nv = len(stack.V)

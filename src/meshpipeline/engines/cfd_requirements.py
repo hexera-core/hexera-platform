@@ -4890,6 +4890,26 @@ def _wrap_layers(q: Mapping) -> tuple[int, int] | None:
     return (int(a), int(u)) if a is not None and u is not None else None
 
 
+def _wrap_per_spot(q: Mapping, asked: int) -> tuple[float, float, str] | None:
+    """LAD-cfd-tmp25: (mean layers by wall area, % of the wall with every asked layer, the words) when the CFD wrap's
+    wall was counted per spot (engines/bodyfit/wrapped_run), else None."""
+    w = q.get("wrap")
+    lay = w.get("layers") if isinstance(w, Mapping) else None
+    fc = w.get("first_cells") if isinstance(w, Mapping) else None
+    if not (isinstance(lay, Mapping) and lay.get("per_spot") and isinstance(fc, Mapping)):
+        return None
+    bc = fc.get("by_count")
+    if not isinstance(bc, Mapping) or not bc:
+        return None
+    share = {int(k): float(v or 0.0) for k, v in bc.items()}
+    n = int(fc.get("layers_asked") or asked or 0)
+    full = 100.0 * share.get(n, 0.0)
+    mean = sum(k * v for k, v in share.items()) / max(sum(share.values()), 1e-12)
+    from meshpipeline.engines.bodyfit.wrapped_run import per_spot_words
+    said = per_spot_words(fc).strip().rstrip(".") or f"all {n} layers on {full:.0f}% of the wall"
+    return mean, round(full, 1), said
+
+
 def _layers_row(req: Mapping, q: Mapping, built: str, p: Mapping | None = None) -> dict:
     asked = int((req.get("layers") or {}).get("count") or 0)
     cover = q.get("layer_coverage_pct")
@@ -4903,6 +4923,14 @@ def _layers_row(req: Mapping, q: Mapping, built: str, p: Mapping | None = None) 
     # read "8 prism layers ... 99.99% of the wall" - so the count built is said, the nearest there is, never met
     wrap = _wrap_layers(q)
     target, mean = _num_or_none(q.get("layers_requested")), _num_or_none(q.get("layers_mean"))
+    spot = _wrap_per_spot(q, asked)
+    if spot is not None:
+        # LAD-cfd-tmp25: a wrapped wall counted per spot - the full stack where its cells hold it, fewer elsewhere
+        got = {"applied": True, "met": None, "measured": mean if mean is not None else spot[0],
+               "full_stack_wall_pct": spot[1], "delivered": spot[2] + (f"; {jump}" if jump else "")}
+        if mean is not None:
+            got["delivered"] += f"; counted on the built mesh, {MR._g(round(mean, 1))} on average over the wall"
+        return got if spot[1] >= 99.5 else _as_nearest(got)
     cut = wrap is not None and wrap[1] < asked
     if not cut and isinstance(in_dict, (int, float)) and not isinstance(in_dict, bool) and in_dict < asked:
         return {"applied": True, "met": False, "delivered": f"{said}; {int(in_dict)} were built"}

@@ -120,10 +120,30 @@ class LayerStack:
     meets: list | None = None
     #: CFDREQ-904: the kept-first level heights per scale (profile_table); None = every height scaled by s
     table: np.ndarray | None = None
+    #: LAD-cfd-tmp25, LAYERS COUNTED PER SPOT: a column holds the whole asked layers that fit under its scale (each at
+    #: its asked height), its levels above them at its top (stepped_heights); False: every height scaled by s
+    stepped: bool = False
 
     def heights(self, nodes) -> np.ndarray:
         """(len(nodes), n + 1) the level heights of these nodes' columns (mm)."""
-        return scaled_heights(self.H, self.s[np.asarray(nodes, dtype=np.int64)], self.table)
+        s = self.s[np.asarray(nodes, dtype=np.int64)]
+        return stepped_heights(self.H, s) if self.stepped else scaled_heights(self.H, s, self.table)
+
+    def counts(self) -> np.ndarray:
+        """(nv,) the layers each node's column holds: 0 with no column; stepped, the whole asked layers under its scale
+        (at least 1); else the whole stack."""
+        if not self.stepped:
+            return np.where(self.s > 0, self.n, 0).astype(np.int64)
+        return stepped_count(self.H, self.s)
+
+    def prism_live(self) -> np.ndarray:
+        """(n * m,) per prism of `prisms()`: whether it is a cell - a stepped column's levels above every corner's count
+        are no prism (all three corners at their tops)."""
+        m = int(self.layered.sum())
+        if not self.stepped:
+            return np.ones(self.n * m, bool)
+        k = self.counts()[self.T[self.layered]].max(axis=1)
+        return (np.arange(self.n)[:, None] < k[None, :]).reshape(-1)
 
     def meet_rings(self) -> list[list[np.ndarray]]:
         """Per meet, its rim loops as the TOP points' ids (`points()`): the ring the stack's top leaves in the plane - a
@@ -159,10 +179,19 @@ class LayerStack:
         nv, n = len(self.V), self.n
         ids = np.repeat(np.arange(nv, dtype=np.int64)[:, None], n + 1, axis=1)
         nodes = self.live_nodes()
+        cnt = self.counts()[nodes] if self.stepped else None
         k = nv
         for lev in range(1, n + 1):
-            ids[nodes, lev] = np.arange(k, k + len(nodes))
-            k += len(nodes)
+            if cnt is None:
+                ids[nodes, lev] = np.arange(k, k + len(nodes))
+                k += len(nodes)
+                continue
+            # LAD-cfd-tmp25: a stepped column's levels above its count are its top point
+            up = nodes[cnt >= lev]
+            ids[up, lev] = np.arange(k, k + len(up))
+            k += len(up)
+            rest = nodes[cnt < lev]
+            ids[rest, lev] = ids[rest, lev - 1]
         return ids
 
     def points(self) -> np.ndarray:
@@ -271,6 +300,14 @@ class LayerStack:
             fan = np.where((self.s[t] <= 0).any(axis=1))[0]
             for k in range(n):
                 cell[k * m + fan] = fan
+        live = self.prism_live()
+        if not live.all():
+            # LAD-cfd-tmp25: a stepped triangle's levels over its corners' counts are no prism - each is numbered as
+            # its highest prism's cell (so no cell is left empty) and written by none (`live`)
+            top = self.counts()[t].max(axis=1) - 1
+            for k in range(1, n):
+                over = np.where(top < k)[0]
+                cell[k * m + over] = cell[np.maximum(top[over], 0) * m + over]
         _, cell_of = np.unique(cell, return_inverse=True)
         skip = np.tile(per, (n, 1))
         # per step side (triangle by triangle, its edges in turn), per band: the band's two triangles
@@ -289,10 +326,18 @@ class LayerStack:
                 continue
             col = ids[nodes]
             for a0, a1, mid in zip(col[:, g].tolist(), col[:, g1].tolist(), col[:, g + 1:g1].tolist(), strict=True):
+                if self.stepped:
+                    # a stepped column's top repeats over its count: the points strictly between, once each
+                    if a0 == a1:
+                        continue
+                    mid = list(dict.fromkeys(x for x in mid if x != a0 and x != a1))
+                    if not mid:
+                        continue
                 hanging[(a0, a1)] = mid
                 hanging[(a1, a0)] = mid[::-1]
         return {"prisms": pr, "cell_of": cell_of.astype(np.int64), "skip": skip,
-                "extra": extra[ok], "extra_cell": extra_cell[ok].astype(np.int64), "hanging": hanging}
+                "extra": extra[ok], "extra_cell": extra_cell[ok].astype(np.int64), "hanging": hanging,
+                "live": None if live.all() else live}
 
     def prisms(self) -> np.ndarray:
         """(m, 6) prisms (a, b, c bottom; a', b', c' top) of every layered triangle and level."""
@@ -412,10 +457,77 @@ def scaled_heights(H: np.ndarray, s, table: np.ndarray | None = None) -> np.ndar
     return table[i] * (1.0 - w) + table[i + 1] * w
 
 
-def scale_for_top(H: np.ndarray, top, table: np.ndarray | None = None) -> np.ndarray:
-    """The largest stack scale (0..1) per entry whose top layer is at most `top` (mm): FLAT_TOP's bound."""
+#: LAD-cfd-tmp25, LAYERS COUNTED PER SPOT (a wrapped wall, `build(stepped=True)`): where a column's room is under the
+#: asked stack it keeps the whole asked layers that fit, each at its asked height, and no more - one layer fewer at a
+#: time across the wall (STEP_GRADE) - instead of one count for the whole wall (the most layers 90% of the wall held:
+#: 1 of 7 on a wrapped hull, every spot) or every height scaled down. A spot whose room is under one asked layer keeps
+#: one thinner layer, as before. The column's scale s is then its height over the asked stack's, so every rule that
+#: reads s x the stack reads the built column.
+RULE_STEPPED = "LAD-cfd-tmp25"
+#: no node's count more than this over a neighbour's (a step one layer high at a time)
+STEP_GRADE = 1
+
+
+def stepped_count(H: np.ndarray, s) -> np.ndarray:
+    """(len(s),) the layers a stepped column of scale s holds: the whole asked layers under s x the stack (H[k] <= s x
+    H[n]), at least 1 where s > 0, 0 where s is 0."""
+    H = np.asarray(H, dtype=float)
+    s = np.clip(np.atleast_1d(np.asarray(s, dtype=float)), 0.0, 1.0)
+    k = np.searchsorted(H, s * float(H[-1]) * (1.0 + 1e-9), side="right") - 1
+    return np.where(s > 0, np.clip(k, 1, len(H) - 1), 0).astype(np.int64)
+
+
+def stepped_heights(H: np.ndarray, s) -> np.ndarray:
+    """(len(s), n + 1) the level heights of stepped columns at scales `s`: the whole asked layers under s x the stack
+    at their asked heights, the levels above at the column's top; under one asked layer, one layer s x the stack tall."""
+    H = np.asarray(H, dtype=float)
+    s = np.clip(np.atleast_1d(np.asarray(s, dtype=float)), 0.0, 1.0)
+    h = s * float(H[-1])
+    k = np.searchsorted(H, h * (1.0 + 1e-9), side="right") - 1
+    k = np.clip(k, 0, len(H) - 1)
+    out = np.minimum(H[None, :], H[k][:, None])
+    thin = (k == 0) & (h > 0)
+    if thin.any():
+        out[thin, 1:] = h[thin][:, None]
+    return out
+
+
+def stepped_snap(H: np.ndarray, s: np.ndarray, E: np.ndarray | None = None) -> np.ndarray:
+    """LAD-cfd-tmp25: scales lowered to their whole layers (s x the stack = the column built), then counts graded so no
+    node holds more than STEP_GRADE layers over a neighbour's - lowering only."""
+    H = np.asarray(H, dtype=float)
+    s = np.asarray(s, dtype=float).copy()
+    tot = max(float(H[-1]), 1e-300)
+    k = stepped_count(H, s)
+    whole = (s > 0) & (s * tot >= H[1] * (1.0 - 1e-9))
+    s[whole] = H[k[whole]] / tot
+    if E is None or not len(E):
+        return s
+    for _ in range(len(H) + 2):
+        a, b = k[E[:, 0]], k[E[:, 1]]
+        new = k.copy()
+        both = (a > 0) & (b > 0)
+        np.minimum.at(new, E[both, 0], b[both] + STEP_GRADE)
+        np.minimum.at(new, E[both, 1], a[both] + STEP_GRADE)
+        if np.array_equal(new, k):
+            break
+        down = new < k
+        s[down] = np.minimum(s[down], H[new[down]] / tot)
+        k = new
+    return s
+
+
+def scale_for_top(H: np.ndarray, top, table: np.ndarray | None = None, stepped: bool = False) -> np.ndarray:
+    """The largest stack scale (0..1) per entry whose top layer is at most `top` (mm): FLAT_TOP's bound. `stepped`
+    (LAD-cfd-tmp25): the whole asked layers whose top layer (first x growth^(k-1)) is at most `top`; under one, one
+    layer `top` tall."""
     top = np.atleast_1d(np.asarray(top, dtype=float))
     H = np.asarray(H, dtype=float)
+    if stepped:
+        tot = max(float(H[-1]), 1e-300)
+        dl = np.maximum.accumulate(np.diff(H))         # the tallest of the first k asked layers
+        k = np.searchsorted(dl, top * (1.0 + 1e-9), side="right")     # layers whose own height fits
+        return np.where(k >= 1, H[np.clip(k, 0, len(H) - 1)] / tot, np.maximum(top, 0.0) / tot).clip(0.0, 1.0)
     if table is None:
         return np.minimum(1.0, top / max(float(H[-1] - H[-2]), 1e-300))
     tops = table[:, -1] - table[:, -2]            # rises with the scale
@@ -755,10 +867,13 @@ def lower_at(stack: LayerStack, points, rec: dict | None = None) -> int:
     E = _edges(T)
     total = float(stack.H[-1])
     ds = (SLOPE_MAX * np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1) / total) if total > 0 and SLOPE_MAX else None
+    ms = MIN_SCALE * float(stack.H[1]) / max(total, 1e-300) if stack.stepped else MIN_SCALE
     stack.s[nodes] *= UNTANGLE_CUT
-    stack.s[stack.s < MIN_SCALE] = 0.0
-    stack.s = _ratio_limit(stack.s, E, ds)
-    stack.s[stack.s < MIN_SCALE] = 0.0
+    stack.s[stack.s < ms] = 0.0
+    stack.s = _ratio_limit(stack.s, E, ds, stack.stepped)
+    stack.s[stack.s < ms] = 0.0
+    if stack.stepped:
+        stack.s = stepped_snap(stack.H, stack.s, E)
     # a triangle made bare by the steps stays bare; one whose columns all went is bare now
     stack.layered = stack.layered & (stack.s[T] > 0).any(axis=1)
     used = np.zeros(len(V), bool)
@@ -886,8 +1001,10 @@ def _face_measures(P, ids, T, t1, t2, e, tl, n) -> tuple[list, list, list, list]
     for k in range(n - 1):
         q = P[ids[Tl, k + 1]]
         nt = np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0])
-        la.append(_angle(nt, cen[k + 1][il] - cen[k][il]))
-        ls.append(_skew(q, nt, cen[k][il], cen[k + 1][il]))
+        # LAD-cfd-tmp25: over every corner's column (a stepped stack) the level is the top - no face between cells
+        face = (ids[Tl, k + 1] != ids[Tl, k + 2]).any(axis=1)
+        la.append(np.where(face, _angle(nt, cen[k + 1][il] - cen[k][il]), 0.0))
+        ls.append(np.where(face, _skew(q, nt, cen[k][il], cen[k + 1][il]), 0.0))
     return sa, ss, la, ls
 
 
@@ -909,7 +1026,8 @@ class _FaceCheck:
 
     def update(self, stack: LayerStack) -> None:
         T, n = stack.T, stack.n
-        flat = replace(stack, s=stack.s * 1e-3)
+        # (a stepped stack squashed keeps every level: the reference for the faces the real one has)
+        flat = replace(stack, s=stack.s * 1e-3, stepped=False)
         if self.s is None or self.layered is None or not np.array_equal(self.layered, stack.layered):
             lay = stack.layered
             t1, t2, e = _pairs_cached(T)
@@ -958,14 +1076,16 @@ class _FaceCheck:
         return np.unique(T[self.tl[jv]].ravel()), int(bv.sum())
 
 
-def _ratio_limit(s: np.ndarray, E: np.ndarray, ds: np.ndarray | None = None) -> np.ndarray:
+def _ratio_limit(s: np.ndarray, E: np.ndarray, ds: np.ndarray | None = None, stepped: bool = False) -> np.ndarray:
     """No layered node more than NEIGHBOUR_RATIO times a layered neighbour's height, and none over STEP_FOOT beside a
     node with no layers: the stack tapers down to a step, it does not end in a cliff. `ds` (per edge): the most two
     neighbours' scales may differ (SLOPE_MAX of the edge's length against the stack) - the layer top never slopes
-    more than that against the wall, so its faces stay parallel to the wall's."""
+    more than that against the wall, so its faces stay parallel to the wall's. `stepped` (LAD-cfd-tmp25): two layered
+    neighbours are graded by their counts instead (stepped_snap: one layer at a time) - a ratio would take a whole
+    region down to the one layer of its thinnest node (one layer to two is a ratio of 1 + growth)."""
     for _ in range(2000):
         a, b = s[E[:, 0]], s[E[:, 1]]
-        both = (a > 0) & (b > 0)
+        both = (a > 0) & (b > 0) & (not stepped)
         new = s.copy()
         np.minimum.at(new, E[(a > 0) & (b == 0), 0], STEP_FOOT)
         np.minimum.at(new, E[(b > 0) & (a == 0), 1], STEP_FOOT)
@@ -989,7 +1109,8 @@ def _min_angle(P0, P1, P2) -> np.ndarray:
     return out
 
 
-def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None) -> np.ndarray:
+def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = False,
+                   ms: float = MIN_SCALE) -> np.ndarray:
     """The two shape rules (FLAT_TOP, TOP_SHAPE_*): the stack lowered where its top cell would not be flat or its top
     triangle would be stretched, crowded or turned. `table`: CFDREQ-904's kept-first heights (the top layer of a
     lowered column is then its own, not the planned one scaled)."""
@@ -999,10 +1120,12 @@ def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None) -> np.ndarray:
     _, area = _face_normals(V, T)
     root = np.full(len(V), np.inf)
     np.minimum.at(root, T.ravel(), np.repeat(np.sqrt(area), 3))
-    flat = scale_for_top(H, FLAT_TOP * np.where(np.isfinite(root), root, 1e300), table)
+    flat = scale_for_top(H, FLAT_TOP * np.where(np.isfinite(root), root, 1e300), table, stepped)
     rec["nodes_lowered_flat_top"] = int((flat < s - 1e-12).sum())
-    s = _ratio_limit(np.minimum(s, flat), E, ds)
-    s[s < MIN_SCALE] = 0.0
+    s = _ratio_limit(np.minimum(s, flat), E, ds, stepped)
+    s[s < ms] = 0.0
+    if stepped:
+        s = stepped_snap(H, s, E)
     base_ang = _min_angle(V[T[:, 0]], V[T[:, 1]], V[T[:, 2]])
     lowered = 0
     for it in range(TOP_SHAPE_PASSES):
@@ -1018,12 +1141,15 @@ def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None) -> np.ndarray:
         nodes = np.unique(T[bad].ravel())
         lowered += len(nodes)
         s[nodes] *= TOP_SHAPE_CUT
-        s[s < MIN_SCALE] = 0.0
-        s = _ratio_limit(s, E, ds)
+        s[s < ms] = 0.0
+        s = _ratio_limit(s, E, ds, stepped)
+        if stepped:
+            s = stepped_snap(H, s, E)
     rec["nodes_lowered_top_shape"] = int(lowered)
     # a wrinkled layer top hands the filler a wrinkled surface: the peaks are lowered (never a node raised)
     before = s.copy()
-    for _ in range(SMOOTH_HEIGHT_PASSES):
+    # a stepped stack's steps are graded one layer at a time already (stepped_snap): no peaks to lower
+    for _ in range(0 if stepped else SMOOTH_HEIGHT_PASSES):
         both = (s[E[:, 0]] > 0) & (s[E[:, 1]] > 0)
         tot = np.zeros(len(s))
         cnt = np.zeros(len(s))
@@ -1033,7 +1159,9 @@ def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None) -> np.ndarray:
         np.add.at(cnt, E[both, 1], 1.0)
         cap = (1.0 + SMOOTH_HEIGHT_SLACK) * tot / np.maximum(cnt, 1.0)
         s = np.where(cnt > 0, np.minimum(s, cap), s)
-    s[s < MIN_SCALE] = 0.0
+    s[s < ms] = 0.0
+    if stepped:
+        s = stepped_snap(H, s, E)
     rec["nodes_lowered_smooth"] = int((s < before - 1e-12).sum())
     rec["top_wrinkle_p99_deg"] = _wrinkle(V, T, D, s, H)
     return s
@@ -1244,12 +1372,14 @@ LOCAL_PLAN_MARGIN = 0.9
 LOCAL_PLAN_GRADE = 1.3
 
 
-def local_plan_scale(V, T, *, first: float, growth: float, n: int) -> np.ndarray:
+def local_plan_scale(V, T, *, first: float, growth: float, n: int, stepped: bool = False) -> np.ndarray:
     """CFDREQ-56, THE PLAN THAT FOLLOWS THE LOCAL WALL SIZE (a wrapped wall: its triangles are far smaller on thin parts
     and edges than the body plan's, and a body-sized stack is cut nearly everywhere there - lab 30 Nov: the glider's
     full stack on 0% of its wall). Per node the share of the asked stack whose top layer is LOCAL_PLAN_MARGIN x
     FLAT_TOP of the node's smallest wall face's width (the square root of its area) - the same count and growth, every
-    height scaled - graded so no node's share is over LOCAL_PLAN_GRADE x a neighbour's. 1 where the asked stack fits."""
+    height scaled - graded so no node's share is over LOCAL_PLAN_GRADE x a neighbour's. 1 where the asked stack fits.
+    `stepped` (LAD-cfd-tmp25): the whole asked layers whose top layer is within that bound, at their asked heights
+    (one thinner layer where not even one is), counts graded one layer at a time."""
     V = np.asarray(V, dtype=float)
     T = np.asarray(T, dtype=np.int64)
     H = stack_heights(first, growth, n)
@@ -1259,8 +1389,11 @@ def local_plan_scale(V, T, *, first: float, growth: float, n: int) -> np.ndarray
     _nrm, area = _face_normals(V, T)
     root = np.full(len(V), np.inf)
     np.minimum.at(root, T.ravel(), np.repeat(np.sqrt(np.maximum(area, 0.0)), 3))
-    sp = np.minimum(1.0, LOCAL_PLAN_MARGIN * FLAT_TOP * root / max(top, 1e-300))
     E = _edges(T)
+    if stepped:
+        room = LOCAL_PLAN_MARGIN * FLAT_TOP * np.where(np.isfinite(root), root, 1e300)
+        return stepped_snap(H, scale_for_top(H, room, stepped=True), E)
+    sp = np.minimum(1.0, LOCAL_PLAN_MARGIN * FLAT_TOP * root / max(top, 1e-300))
     for _ in range(2000):
         new = sp.copy()
         np.minimum.at(new, E[:, 0], LOCAL_PLAN_GRADE * sp[E[:, 1]])
@@ -1291,13 +1424,19 @@ def first_cells(stack: LayerStack, first: float) -> dict:
         c = np.cumsum(area[lay][o]) / float(area[lay].sum())
         for q in (10, 50, 90):
             out[f"first_p{q}_mm"] = round(float(h[lay][o][min(int(np.searchsorted(c, q / 100.0)), len(o) - 1)]), 6)
+    if stack.stepped and stack.n:
+        # LAD-cfd-tmp25: the wall by the layers built on it, spot by spot (a triangle by its fewest-layer corner)
+        kt = np.where(stack.layered, stack.counts()[T].min(axis=1), 0)
+        out["layers_asked"] = int(stack.n)
+        out["by_count"] = {int(k): round(float(area[kt == k].sum() / tot), 4) for k in range(stack.n + 1)
+                           if (kt == k).any()}
     return out
 
 
 def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
           gap_wall=None, floor: tuple[int, float, int] | None = None, bare_nodes=None,
           plan_scale=None, closing=None, meets=None, keep_first: bool | None = None,
-          first_floor: float = 1.0) -> LayerStack:
+          first_floor: float = 1.0, stepped: bool = False) -> LayerStack:
     """The stack on a closed wall (V, T facing into the fluid; millimetres). `gap_wall` (V, T): the surface the gap rays
     meet, when it is not the wall itself. `floor` (axis, place, +1 or -1 as the fluid is on the floor's + or - side):
     a body on the ground, its wall open where it meets the floor - the nodes on the floor get no layers (the stack
@@ -1313,12 +1452,19 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     open rim in a plane, "normal": the plane's normal out of the fluid, "origin": a point of it}]: THE STACK MEETS THAT
     PLANE (MEET_THROUGH_SHARE's rule above) - those nodes keep their stack, turned into the plane; the stack's
     `meet_rings()` are the loops the caller closes inside. A meet whose rim is not simple loops is dropped (its nodes
-    bare, as `bare_nodes`). None: unchanged."""
+    bare, as `bare_nodes`). None: unchanged. `stepped` (LAD-cfd-tmp25, a wrapped wall): each column holds the whole
+    asked layers that fit it, at their asked heights (RULE_STEPPED) - not every height scaled."""
     rec = {} if rec is None else rec
     V = np.asarray(V, dtype=float)
     T = np.asarray(T, dtype=np.int64)
     H = stack_heights(first, growth, n)
     total = float(H[-1])
+    stepped = bool(stepped) and n >= 2
+    # a stepped stack's one thin layer may come down to ms of ONE asked layer, as a one-layer stack's does
+    ms = MIN_SCALE * float(H[1]) / max(total, 1e-300) if stepped else MIN_SCALE
+    if stepped:
+        rec["stepped_rule"] = RULE_STEPPED
+        keep_first = False
     # CFDREQ-904: a lowered column keeps its first layer (`keep_first`: None = KEEP_FIRST)
     table = profile_table(H, keep_first, first_floor)
     rec["keep_first"] = table is not None
@@ -1412,17 +1558,17 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         rec["nodes_bare_asked"] = int(bare.sum())
     s[meet_bare] = 0.0
     s[~visible] = 0.0
-    s[s < MIN_SCALE] = 0.0
+    s[s < ms] = 0.0
     ds =(SLOPE_MAX * np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1) / total) if total > 0 and SLOPE_MAX else None
-    s = _ratio_limit(s, E, ds)
-    s[s < MIN_SCALE] = 0.0
-    s = _shape_heights(V, T, D, s, H, E, rec, ds, table)
+    s = _ratio_limit(s, E, ds, stepped)
+    s[s < ms] = 0.0
+    s = _shape_heights(V, T, D, s, H, E, rec, ds, table, stepped=stepped, ms=ms)
     forced = np.zeros(len(T), bool)                  # triangles made bare: a stair-step is left there
 
     def carries(s_):
         return (s_[T] > 0).any(axis=1) & ~forced
     stack = LayerStack(V=V, T=T, D=D, s=s, H=H, layered=carries(s), record=rec, meets=kept_meets or None,
-                       table=table)
+                       table=table, stepped=stepped)
     # every prism checked as it is built; a failing prism's column is lowered (PRISM_CUT), and on the last pass a
     # triangle with a failing prism is bare
     for it in range(MAX_REPAIRS):
@@ -1435,7 +1581,8 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         for k in range(n):
             P0 = P[ids[T[tl], k]]
             P1 = P[ids[T[tl], k + 1]]
-            bad |= ~_prism_ok(P0, P1)
+            # a level over every corner's column (a stepped stack) is no prism
+            bad |= (ids[T[tl], k] != ids[T[tl], k + 1]).any(axis=1) & ~_prism_ok(P0, P1)
         rec[f"prisms_failed_pass_{it}"] = int(bad.sum())
         if not bad.any():
             break
@@ -1445,9 +1592,11 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
             break
         nodes = np.unique(T[tl[bad]].ravel())
         stack.s[nodes] *= PRISM_CUT
-        stack.s[stack.s < MIN_SCALE] = 0.0
-        stack.s = _ratio_limit(stack.s, E, ds)
-        stack.s[stack.s < MIN_SCALE] = 0.0
+        stack.s[stack.s < ms] = 0.0
+        stack.s = _ratio_limit(stack.s, E, ds, stepped)
+        stack.s[stack.s < ms] = 0.0
+        if stepped:
+            stack.s = stepped_snap(H, stack.s, E)
         stack.layered = carries(stack.s)
     # the faces between layer cells checked as checkMesh will: a face out of square past CELL_ANGLE_MAX lowers the
     # columns of its two cells (down to a collapsed column, whose cells are pyramids and tetrahedra)
@@ -1483,16 +1632,18 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         target = np.where(live & (sw > low), np.maximum(low, PRISM_CUT * sw), sw)
         np.minimum.at(stack.s, w.ravel(), target.ravel())
         lowered += int((stack.s < before).sum())
-        stack.s[stack.s < MIN_SCALE] = 0.0
-        stack.s = _ratio_limit(stack.s, E, ds)
-        stack.s[stack.s < MIN_SCALE] = 0.0
+        stack.s[stack.s < ms] = 0.0
+        stack.s = _ratio_limit(stack.s, E, ds, stepped)
+        stack.s[stack.s < ms] = 0.0
+        if stepped:
+            stack.s = stepped_snap(H, stack.s, E)
         stack.layered = carries(stack.s)
     rec["nodes_lowered_cell_angle"] = int(lowered)
     del faces_now
     _PAIRS_LAST[:] = [None, None]
     stack.bands = step_bands(stack, rec)
     # the filler surface may not cross itself: where it does (two layer tops meeting across a slot, a top through a
-    # step), the stack is cut on the triangles involved, and a node cut under MIN_SCALE has no layers
+    # step), the stack is cut on the triangles involved, and a node cut under ms has no layers
     prev_at: np.ndarray | None = None
     for it in range(UNTANGLE_PASSES):
         if not stack.layered.any() or n == 0:
@@ -1521,16 +1672,18 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         owners = _owners_of_filler(stack)[bad]
         nodes = np.unique(np.concatenate([stack.T[owners].ravel(), through]))
         stack.s[nodes] *= UNTANGLE_CUT
-        stack.s[stack.s < MIN_SCALE] = 0.0
-        stack.s = _ratio_limit(stack.s, E, ds)
-        stack.s[stack.s < MIN_SCALE] = 0.0
+        stack.s[stack.s < ms] = 0.0
+        stack.s = _ratio_limit(stack.s, E, ds, stepped)
+        stack.s[stack.s < ms] = 0.0
+        if stepped:
+            stack.s = stepped_snap(H, stack.s, E)
         stack.layered = carries(stack.s)
         P = stack.points()
         ids = stack.column_ids()
         tl = np.where(stack.layered)[0]
         bad_p = np.zeros(len(tl), bool)
         for k in range(n):
-            bad_p |= ~_prism_ok(P[ids[T[tl], k]], P[ids[T[tl], k + 1]])
+            bad_p |= (ids[T[tl], k] != ids[T[tl], k + 1]).any(axis=1) & ~_prism_ok(P[ids[T[tl], k]], P[ids[T[tl], k + 1]])
         forced[tl[bad_p]] = True
         stack.layered = carries(stack.s)
     # a node left in no layered triangle has no column
@@ -1546,7 +1699,7 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     rec["wall_stepped_share"] = float(area[forced].sum() / tot)
     rec["wall_full_stack_share"] = float(area[stack.layered & (smin >= 0.999)].sum() / tot)
     rec["wall_reduced_share"] = float(area[stack.layered & (smin < 0.999)].sum() / tot)
-    rec["prisms"] = int(stack.layered.sum()) * n
+    rec["prisms"] = int(stack.prism_live().sum())
     # LAD-cfd-26 for the user and the first-cell judgement: where a slot thinned the layers or left them out, how
     # thin, and the widest gap that did it ("in gaps narrower than about N mm the layers are thinner")
     in_slot = slot_cut[T].any(axis=1)
@@ -1620,6 +1773,11 @@ def _rows_of(tets, prisms, split: np.ndarray, cells: dict | None = None) -> tupl
     (m, 3) bool: the prism's side on edge (a,b), (b,c), (c,a) is two triangles (a0, b0, b1), (a0, b1, a1). `cells`
     (`LayerStack.step_cells`): prisms grouped into cells, sides skipped and the bands' step triangles instead."""
     nt = len(tets)
+    if cells is not None and cells.get("live") is not None and len(prisms):
+        # LAD-cfd-tmp25: a stepped stack's levels over its corners' counts are no prism
+        lv_ = np.asarray(cells["live"], bool)
+        prisms, split = prisms[lv_], split[lv_]
+        cells = {**cells, "cell_of": cells["cell_of"][lv_], "skip": cells["skip"][lv_]}
     if cells is not None:
         split = split & ~cells["skip"]
     extra = cells["extra"] if cells is not None else np.zeros((0, 3), dtype=np.int64)
@@ -1900,7 +2058,13 @@ def write_polymesh(out_dir, P, tets, prisms, split: np.ndarray, patch_of, patch_
     problems."""
     tets = np.asarray(tets, dtype=np.int64).reshape(-1, 4)
     prisms = np.asarray(prisms, dtype=np.int64).reshape(-1, 6)
-    S = stitch(P, tets, prisms, np.asarray(split, dtype=bool).reshape(-1, 3), patch_of, cells)
+    split = np.asarray(split, dtype=bool).reshape(-1, 3)
+    if cells is not None and cells.get("live") is not None and len(prisms):
+        # LAD-cfd-tmp25: a stepped stack's levels over its corners' counts are no prism
+        lv_ = np.asarray(cells["live"], bool)
+        prisms, split = prisms[lv_], split[lv_]
+        cells = {**cells, "cell_of": cells["cell_of"][lv_], "skip": cells["skip"][lv_], "live": None}
+    S = stitch(P, tets, prisms, split, patch_of, cells)
     cell_of = np.arange(len(prisms)) if cells is None else cells["cell_of"]
     npc = int(cell_of.max()) + 1 if len(prisms) else 0
     ncell = len(tets) + npc

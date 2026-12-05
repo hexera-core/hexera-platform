@@ -425,18 +425,24 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
     spec["wrapped"] = True
     # CFDREQ-56: the layer count the wrapped wall's cells hold at the asked first height (the stack is then scaled
     # down only where the wall is finer than that)
-    try:
-        Vw, Tw = BM._read_wall(ws)
-        n_asked = int(spec.get("layers") or 0)
-        n_used = wall_layer_count(Vw, Tw, first=float(spec.get("first_m") or 0.0) * BM.MM,
-                                  growth=float(spec.get("layer_growth") or 1.2), n=n_asked)
-        if n_used != n_asked:
-            spec["layers_asked"] = n_asked
-            spec["layers"] = n_used
-            record["wrap"]["layers"] = {"asked": n_asked, "used": n_used, "rule": "CFDREQ-56"}
-            log_lines.append(f"[bodyfit] wrapped wall: {n_used} layers of the {n_asked} asked fit its cells")
-    except (OSError, ValueError) as exc:
-        log_lines.append(f"[bodyfit] layer count kept ({exc})")
+    n_asked = int(spec.get("layers") or 0)
+    if BM.STEPPED_ON and n_asked >= 2:
+        # LAD-cfd-tmp25: no one count for the whole wall - each spot holds the whole asked layers its cells hold
+        # (prism_layers.build(stepped=True)); what was built is told from the stack (first_cells' by_count)
+        record["wrap"]["layers"] = {"asked": n_asked, "per_spot": True, "rule": "LAD-cfd-tmp25"}
+        log_lines.append(f"[bodyfit] wrapped wall: layers counted per spot, up to the {n_asked} asked")
+    else:
+        try:
+            Vw, Tw = BM._read_wall(ws)
+            n_used = wall_layer_count(Vw, Tw, first=float(spec.get("first_m") or 0.0) * BM.MM,
+                                      growth=float(spec.get("layer_growth") or 1.2), n=n_asked)
+            if n_used != n_asked:
+                spec["layers_asked"] = n_asked
+                spec["layers"] = n_used
+                record["wrap"]["layers"] = {"asked": n_asked, "used": n_used, "rule": "CFDREQ-56"}
+                log_lines.append(f"[bodyfit] wrapped wall: {n_used} layers of the {n_asked} asked fit its cells")
+        except (OSError, ValueError) as exc:
+            log_lines.append(f"[bodyfit] layer count kept ({exc})")
     # LAD-cfd-30: the layers start only with a plan that fits the attempt's share of the job: fewer bare rounds, or none,
     # or the attempt steps aside now - in time for the meshers after it to mesh the file as drawn
     tris = int(w.get("wall_triangles") or 0)
@@ -685,14 +691,32 @@ def delivered(record: dict) -> dict:
     return out
 
 
+def per_spot_words(fc) -> str:
+    """LAD-cfd-tmp25: the layers built spot by spot (first_cells' by_count), in plain words ('' when not counted per
+    spot): how much of the wall has every asked layer, and the most common fewer counts."""
+    bc = fc.get("by_count") if isinstance(fc, dict) else None
+    n = int(fc.get("layers_asked") or 0) if isinstance(fc, dict) else 0
+    if not isinstance(bc, dict) or not bc or n < 2:
+        return ""
+    share = {int(k): 100.0 * float(v or 0.0) for k, v in bc.items()}
+    full = share.get(n, 0.0)
+    if full >= 99.5:
+        return f"All {n} wall layers asked are built over the whole wall. "
+    fewer = sorted(((v, k) for k, v in share.items() if 0 < k < n and v >= 1.0), reverse=True)[:2]
+    said = ", ".join(f"{k} on {v:.0f}%" for v, k in sorted(fewer, key=lambda x: -x[1]))
+    lead = f"all {n} are built on {full:.0f}% of the wall" if full >= 0.5 else f"none of the wall holds all {n}"
+    return (f"{n} wall layers were asked: {lead}, fewer on the rest, where the wall cells are small"
+            + (f" ({said})" if said else "") + ". ")
+
+
 def first_cell_words(fc, layers=None) -> str:
     """CFDREQ-56: the first-cell height reached against the one asked (and the layers the wrapped wall held against the
     count asked), in plain words."""
     if not isinstance(fc, dict) or not fc.get("asked_mm"):
         return ""
     from meshpipeline.cad.alpha_wrap.words import _mm
-    count = ""
-    if isinstance(layers, dict) and layers.get("asked") and layers.get("used") != layers.get("asked"):
+    count = per_spot_words(fc)
+    if not count and isinstance(layers, dict) and layers.get("asked") and layers.get("used") != layers.get("asked")             and not layers.get("per_spot"):
         count = (f"{layers['asked']} wall layers were asked; the wrapped wall's cells hold {layers['used']} at the "
                  "asked first height, so that many were built. ")
     at = 100.0 * float(fc.get("area_at_ask_share") or 0.0)
@@ -715,4 +739,4 @@ def refused_output(record: dict) -> str:
 
 
 __all__ = ["BARE_RING", "BARE_ROUNDS", "REASON_FOLDED", "REASON_NOT_CLOSED", "REASON_STL", "RULE", "bare_points",
-           "delivered", "first_cell_words", "reason_of", "refused_output", "run", "wanted"]
+           "delivered", "first_cell_words", "per_spot_words", "reason_of", "refused_output", "run", "wanted"]
