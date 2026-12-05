@@ -1801,6 +1801,8 @@ KEEP_COUNT_MIN_SCALE = 0.01
 RULE_ROOM_CAP = "LAD-cfd-tmp40"
 #: ...and the bare spots first_cells names (largest first)
 BARE_SPOTS_SAID = 5
+#: LAY-tmp1: the full-stack share is said against the count ASKED (build's `asked`), the count built apart
+RULE_FULL_ASKED = "LAY-tmp1"
 
 
 def node_width(V, T) -> np.ndarray:
@@ -2078,7 +2080,8 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
           gap_wall=None, floor: tuple[int, float, int] | None = None, bare_nodes=None,
           plan_scale=None, closing=None, meets=None, keep_first: bool | None = None,
           first_floor: float = 1.0, stepped: bool = False, keep_count: bool = False,
-          room_cap: bool = False, top_profile: dict | None = None, gap_cache=None) -> LayerStack:
+          room_cap: bool = False, top_profile: dict | None = None, gap_cache=None,
+          asked: int | None = None) -> LayerStack:
     """The stack on a closed wall (V, T facing into the fluid; millimetres). `gap_wall` (V, T): the surface the gap rays
     meet, when it is not the wall itself. `floor` (axis, place, +1 or -1 as the fluid is on the floor's + or - side):
     a body on the ground, its wall open where it meets the floor - the nodes on the floor get no layers (the stack
@@ -2101,7 +2104,9 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     with keep_count): no cap from the wall cell's width - the room rules alone hold the column. `top_profile`
     (LAD-cfd-tmp42, {"typed": whether the user typed the count}; not with `stepped`): a lowered column keeps the
     first height and is re-spaced so its last layer is near TOP_REL of its face's width (TopProfile). `gap_cache`: a
-    file the gap rays are kept in for the same wall (LAD-cfd-tmp43)."""
+    file the gap rays are kept in for the same wall (LAD-cfd-tmp43). `asked` (LAY-tmp1): the count asked when the
+    caller builds fewer (`n`, e.g. after a memory fit) - the full-stack share is said against it (RULE_FULL_ASKED);
+    None: `n` is the count asked."""
     rec = {} if rec is None else rec
     V = np.asarray(V, dtype=float)
     T = np.asarray(T, dtype=np.int64)
@@ -2342,7 +2347,16 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     rec["wall_bare_share"] = float(area[~stack.layered].sum() / tot)
     rec["wall_collapsed_share"] = float(area[stack.layered & (smin == 0) & (smax > 0)].sum() / tot)
     rec["wall_stepped_share"] = float(area[forced].sum() / tot)
-    rec["wall_full_stack_share"] = float(area[stack.layered & (smin >= 0.999)].sum() / tot)
+    # LAY-tmp1: ONE "FULL STACK" - against the count asked, everywhere it is said. The share with every BUILT layer is
+    # kept apart (wall_full_built_share) beside the count built: a stack built short of the asked count has no full
+    # stack (a hull of 5 Dec: "58.6% full" at the 12 built of 15 asked, 0.14% by the census at 15)
+    full_built = float(area[stack.layered & (smin >= 0.999)].sum() / tot)
+    n_asked = max(int(asked or n), int(n))
+    rec["full_stack_rule"] = RULE_FULL_ASKED
+    rec["stack_layers_asked"] = n_asked
+    rec["stack_layers_built"] = int(n)
+    rec["wall_full_built_share"] = full_built
+    rec["wall_full_stack_share"] = full_built if int(n) >= n_asked else 0.0
     rec["wall_reduced_share"] = float(area[stack.layered & (smin < 0.999)].sum() / tot)
     rec["prisms"] = int(stack.prism_live().sum())
     # LAD-cfd-26 for the user and the first-cell judgement: where a slot thinned the layers or left them out, how

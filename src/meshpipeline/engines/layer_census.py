@@ -849,7 +849,8 @@ def built_layers(per: dict, n_layers: int, asked: int | None = None, planned_sta
     """LAD-cfd-tmp39: the layers BUILT, over every wall patch of census(), the way the stack is reported: {asked (the
     user's count, else the plan's), aimed (`n_layers`, the count the mesher was given), the middle count built by wall
     area (median_built), the share of the wall with at least half the asked (half_area_pct, half rounded up), the
-    share with all the aimed (full_area_pct), how the cells were told (basis)}; with `planned_stack_m` (LAD-cfd-tmp40)
+    share with all the ASKED (full_area_pct, LAY-tmp1: 0 when fewer were aimed), the share with all the aimed
+    (full_aimed_area_pct), how the cells were told (basis)}; with `planned_stack_m` (LAD-cfd-tmp40)
     the stack's height too (_stack_over). {} when nothing was measured."""
     rows = [v for v in (per or {}).values() if isinstance(v, dict) and v.get("area_m2") and v.get("layers_by_area")]
     n = int(n_layers)
@@ -876,7 +877,10 @@ def built_layers(per: dict, n_layers: int, asked: int | None = None, planned_sta
            # a count over the aimed is not counted (the census stops there): half of an ask past it is never met
            "half_area_pct": (round(100.0 * sum(a for k, a in area.items() if k >= half) / tot, 2) if half <= n
                              else 0.0),
-           "full_area_pct": round(100.0 * sum(a for k, a in area.items() if k >= n) / tot, 2),
+           # LAY-tmp1: ONE full stack - every ASKED layer (none where fewer were aimed); every aimed one said apart
+           "full_area_pct": (round(100.0 * sum(a for k, a in area.items() if k >= want) / tot, 2) if want <= n
+                             else 0.0),
+           "full_aimed_area_pct": round(100.0 * sum(a for k, a in area.items() if k >= n) / tot, 2),
            "basis": bases.pop() if len(bases) == 1 else "mixed"}
     if planned_stack_m and planned_stack_m > 0:
         out.update(_stack_over(rows, float(planned_stack_m)))
