@@ -436,6 +436,7 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
     entry.update({k: rec.get(k) for k in ("ok", "why", "cells", "elements3d", "volume_s", "layer_total_mm",
                                           "bl_scale_share_reduced", "bl_scale_min", "bl_untangle_bad_left",
                                           "wall_full_stack_share", "wall_reduced_share", "wall_collapsed_share",
+                                          "wall_full_built_share", "stack_layers_asked", "stack_layers_built",
                                           "a2_nodes_collapsed", "a2_factor", "wall_bare_share",
                                           "nodes_without_direction", "stitch_faces_shared_by_3_or_more",
                                           "stitch_boundary_faces_off_every_patch", "prisms", "step_bands",

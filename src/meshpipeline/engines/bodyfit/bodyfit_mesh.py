@@ -1522,10 +1522,13 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
             if spec.get("wrapped") and not room else None)
     # CFDREQ-904 amended: a wall-function stack keeps its first layer down to the y+ band's floor; a resolved one scales
     keep = PL.first_floor_of(spec)
+    # LAY-tmp1: the count asked before any fit lowered this route's count (a memory fit, a wrapped wall's count)
+    fit_rec = rec.get("memory_fit") if isinstance(rec.get("memory_fit"), dict) else {}
+    asked = int(fit_rec.get("layers_asked") or spec.get("layers_asked") or n)
     stack = PL.build(V, T, first=first, growth=growth, n=n, rec=rec, floor=floor_mm(spec), bare_nodes=bare,
                      plan_scale=plan, keep_first=keep is not None, first_floor=keep if keep is not None else 1.0,
                      stepped=stepped, keep_count=keep_count, room_cap=room, top_profile=top_profile_of(spec),
-                     gap_cache=(ws / GAP_CACHE_FILE) if HX.BAND_COUNTED_ON else None)
+                     gap_cache=(ws / GAP_CACHE_FILE) if HX.BAND_COUNTED_ON else None, asked=asked)
     if spec.get("wrapped") and n > 0:
         rec["first_cells"] = PL.first_cells(stack, first)
         try:

@@ -201,6 +201,34 @@ def test_tmp42_off_builds_as_before():
     assert a.profile is None and "top_profile" not in a.record
 
 
+def test_lay_tmp1_the_full_stack_is_said_against_the_count_asked():
+    V, T = _graded_box()
+    full = PL.build(V, T, first=0.05, growth=1.2, n=4)
+    short = PL.build(V, T, first=0.05, growth=1.2, n=4, asked=6)
+    r, s = full.record, short.record
+    # the count asked is built: one share, the same both ways
+    assert r["stack_layers_asked"] == r["stack_layers_built"] == 4
+    assert r["wall_full_stack_share"] == r["wall_full_built_share"] > 0.5
+    # four built of six asked: no full stack against the asked count; the share with every built layer said apart
+    assert (s["stack_layers_asked"], s["stack_layers_built"]) == (6, 4)
+    assert s["wall_full_stack_share"] == 0.0
+    assert s["wall_full_built_share"] == r["wall_full_built_share"]
+    assert s["full_stack_rule"] == PL.RULE_FULL_ASKED
+    # an asked count under the built one never lowers it
+    assert PL.build(V, T, first=0.05, growth=1.2, n=4, asked=2).record["stack_layers_asked"] == 4
+
+
+def test_lay_tmp1_the_census_full_stack_is_the_asked_count():
+    from meshpipeline.engines import layer_census as LC
+    per = {"body": {"area_m2": 1.0, "layers_by_area": {0: 0.2, 6: 0.3, 12: 0.5}, "layer_count_basis": "extrusion"}}
+    b = LC.built_layers(per, 12, asked=15)
+    # 12 aimed of 15 asked: no full stack; the aimed stack on half the wall said apart; half of 15 is 8
+    assert b["full_area_pct"] == 0.0 and b["full_aimed_area_pct"] == pytest.approx(50.0)
+    assert b["half_of_asked"] == 8 and b["half_area_pct"] == pytest.approx(50.0)
+    same = LC.built_layers(per, 12)
+    assert same["full_area_pct"] == same["full_aimed_area_pct"] == pytest.approx(50.0)
+
+
 def test_tmp42_the_switch_and_the_typed_record(monkeypatch):
     spec = {"layers": 5, "wrapped": True, "layers_typed": True}
     monkeypatch.setattr(BM, "TOP_PROFILE_ON", False)
