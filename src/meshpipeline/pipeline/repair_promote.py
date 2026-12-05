@@ -43,6 +43,20 @@ def derived_interpretation(original, *, source_id: str):
     )
 
 
+def _clock_stopped(exc: BaseException) -> bool:
+    """Whether a clock, not the part, stopped the staging: gmsh's ladder says so (`clock_cut`), and any engine's
+    timeout is one - a TimeoutError or a subprocess's TimeoutExpired, the exception or one it was raised from."""
+    import subprocess
+    seen: BaseException | None = exc
+    for _ in range(8):
+        if seen is None:
+            return False
+        if getattr(seen, "clock_cut", False) or isinstance(seen, (TimeoutError, subprocess.TimeoutExpired)):
+            return True
+        seen = seen.__cause__ or seen.__context__
+    return False
+
+
 def stages_for(geometry, *, engine: str, budget_s: float | None = None,
                min_attempt_s: float = 60.0, say_clock: bool = False) -> tuple[bool, str]:
     """Whether `geometry` can be staged for `engine`. The one proof promotion rests on.
@@ -75,8 +89,9 @@ def stages_for(geometry, *, engine: str, budget_s: float | None = None,
                             stage_timeout_s=per_attempt)
         except Exception as exc:  # noqa: BLE001 - every failure here is "it did not stage"
             why = f"{type(exc).__name__}: {exc}"
-            if say_clock and getattr(exc, "clock_cut", False) and "ran past" not in why:
-                why += " (a way staged before it ran past its time)"
+            if say_clock and "ran past" not in why and _clock_stopped(exc):
+                why += " (a way staged before it ran past its time)" if getattr(exc, "clock_cut", False) \
+                    else " (it ran past its time)"
             return False, why
     return True, ""
 

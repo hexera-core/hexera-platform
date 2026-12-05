@@ -248,3 +248,33 @@ def test_a_card_with_no_part_to_click_offers_no_marking(live):
       return {off, shown};
     })()""")
     assert out == {"off": True, "shown": True}
+
+
+def test_marks_it_could_not_show_are_dropped_by_an_untick_and_kept_through_the_other_choice(live):
+    # the line says "untick the box to drop them": unticked by the user and ticked again, the form no longer says it
+    # hid marks (so the server does not keep them); a moment on "Mesh my file as uploaded" is not the user's untick
+    out = live.evaluate("""(async () => {
+      const sc = await import('/static/js/render/simplify_choice.js');
+      const make = () => {
+        const d = document.createElement('div');
+        d.innerHTML = `<input type="checkbox" class="rc-asis-box">` +
+          sc.simplifyChoiceHtml({simplify_available: true, simplify: true, simplify_marks_lost: true});
+        document.body.appendChild(d);
+        sc.bindSimplifyChoice(d, {sessionId: 'lostsid'});
+        return d;
+      };
+      const box = (d) => d.querySelector('input[name="fea-simplify"]');
+      const a = make();
+      const before = sc.readSimplifyChoice(a).simplify_marks_lost === true;
+      box(a).click(); box(a).click();                                   // the user unticks, then ticks again
+      const afterUntick = sc.readSimplifyChoice(a);
+      a.remove();
+      const b = make();
+      b.querySelector('.rc-asis-box').click(); b.querySelector('.rc-asis-box').click();   // a moment as uploaded
+      const afterOther = sc.readSimplifyChoice(b);
+      b.remove();
+      sc.clearSimplifyMarks();
+      return {before, untick: [afterUntick.simplify, afterUntick.simplify_marks_lost === true],
+              other: [afterOther.simplify, afterOther.simplify_marks_lost === true]};
+    })()""")
+    assert out == {"before": True, "untick": [True, False], "other": [True, True]}

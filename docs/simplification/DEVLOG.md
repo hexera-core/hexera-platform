@@ -3470,3 +3470,28 @@ Fixed: `simplify` is a stage the stream knows (after `repair`; the console's row
 engine's row, and the UI's contract test checks every stage has a row); the two lines are keyed apart
 (`simplify:started`, `simplify:ended`); a line that is not published is logged. Test: the real event is built for
 both lines with their own ops (fails without the stage).
+
+## 2026-12-06 - a hundred-and-thirteenth review: the untick drops what it says it drops; any timeout is the clock
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (raised as important, against the hundred-and-twelfth) the "cannot be shown" line says "untick the box to drop them", but an untick only hid the line inside the marks block: ticked again, the form still said it had hidden marks and the server kept them | a user's untick removes the line, so a tick again sends no `simplify_marks_lost`; the untick for "Mesh my file as uploaded" or "Repair CAD only" (follow) is not the user's and keeps it. UI test: an untick and a tick drop the word, a moment as uploaded keeps it (fails on the old code) |
+| 2 | (nit) the proof told our clock from the part only by the words "ran past" (gmsh's ladder): another engine's timeout - a TimeoutExpired, or an error raised from one - was refused as the part's fault | `stages_for(say_clock=True)` reads the clock from the exception: gmsh's `clock_cut`, or a TimeoutError / TimeoutExpired it is or was raised from. Test: an engine's TimeoutExpired under a staging error is the clock for the simplification, and the repair's `why` is as it was |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- The progress lines' op ids are the same on every run of a job: keyed per job AND execution generation, which a new
+  claim (a re-run, a resume) changes - as the repair's own `repair:said` is.
+- The noted faces are placed at run start for a ticked run that then finds nothing to remove: the read is one map,
+  the waits only when the store fails; "as uploaded" and "CAD only" untick the box at confirmation, so they never
+  reach it.
+- The branch's size (the split, above).
+
+The hundred-and-thirteenth's first suite had one failure, the known gmsh load flake
+(`test_the_same_plan_gives_the_same_mesh`, the forty-fourth); the suite run again was green (11,498) before the
+commit.
+
+Live, f6266dafa (pass 112 and the stage): THE PROGRESS LINES ARE ON THE RUN PAGE - "Simplifying the part: small holes
+and fillets that barely change the result are removed, each checked first with a local simulation (up to 10
+minutes)." and "Simplified: 24 small features removed; the mesh is built from the simplified part." (the engine's row).

@@ -146,9 +146,16 @@ export function bindSimplifyChoice(root, { sessionId = "" } = {}) {
     if (!b || !set.contains(b)) return;
     press(b.getAttribute("aria-pressed") === "true" ? null : b.dataset.role);
   });
+  let following = false;   // the box is being unticked or ticked again for the other choice (follow), not by the user
   if (box) box.addEventListener("change", () => {
     if (marks) marks.hidden = !box.checked;
-    if (!box.checked) { press(null); for (const name of MARK_BOXES) chips.clear(name, { silent: false }); }
+    if (!box.checked) {
+      press(null);
+      for (const name of MARK_BOXES) chips.clear(name, { silent: false });
+      // UNTICKED BY THE USER, THE MARKS IT COULD NOT SHOW ARE DROPPED, as its line says: the line goes, so a tick again
+      // never sends them back (readSimplifyChoice reads the line). A moment on the other choice keeps them (follow)
+      if (!following) for (const el of set.querySelectorAll(".sc-lost")) el.remove();
+    }
   });
   // "MESH MY FILE AS UPLOADED" (render/repair_choice.js) changes nothing in the file, and "REPAIR CAD ONLY" meshes
   // nothing, so neither is simplified: chosen, the box is unticked (its marks dropped) and disabled, with the line
@@ -165,14 +172,18 @@ export function bindSimplifyChoice(root, { sessionId = "" } = {}) {
     if (box && why && box.checked) {
       heldBack = Object.fromEntries(Object.entries(ROLE_BOX).map(([role, name]) =>
         [role, chips.items(name).map((i) => ({ ...i.value }))]));
+      following = true;
       box.checked = false; box.dispatchEvent(new Event("change", { bubbles: true }));
+      following = false;
     }
     if (box) box.disabled = !!why;
     if (note) { note.hidden = !why; note.textContent = why; }
     if (box && !why && heldBack) {
       const back = heldBack;
       heldBack = null;
+      following = true;
       box.checked = true; box.dispatchEvent(new Event("change", { bubbles: true }));
+      following = false;
       for (const [role, name] of Object.entries(ROLE_BOX)) for (const f of back[role] || []) restoreMark(name, f, sessionId);
     }
   };

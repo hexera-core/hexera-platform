@@ -410,3 +410,21 @@ def test_an_inherited_record_with_malformed_features_names_none():
                                                     "parent_simplify_lineage": {"features": 3, "meshed": True}},
                                    "retry_count": 0})
     assert rec["features"] == [] and rec["inherited_from"] == "job-a"
+
+
+def test_any_engines_timeout_is_said_as_the_clock_to_the_simplification(monkeypatch):
+    # not only gmsh's ladder: a TimeoutExpired (or one a staging error was raised from) is our clock
+    import subprocess
+
+    from meshpipeline.pipeline import repair_promote
+
+    def slow(geometry, out, *, engine, stage_timeout_s=None):
+        try:
+            raise subprocess.TimeoutExpired(["vmtk"], 3)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("the geometry could not be staged for vmtk") from exc
+    monkeypatch.setattr("meshpipeline.cad.staging.prepare_surface", slow)
+    ok, why = repair_promote.stages_for(object(), engine="vmtk", budget_s=9.0, min_attempt_s=0.0, say_clock=True)
+    assert not ok and "ran past" in why
+    ok, why = repair_promote.stages_for(object(), engine="vmtk", budget_s=9.0)       # the repair's: as it was
+    assert not ok and "ran past" not in why
