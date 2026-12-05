@@ -3714,3 +3714,8 @@ Everything raised was answered before: the resume's repaired CAD (the owner's it
 (the hundred-and-twenty-first), "(.step)" on a .stp upload (the ninety-second: the label names the format, as main's
 "Repaired geometry (.step)" does), the bounded-child probe (the sixth and the hundred-and-second: at 0.5 s it raced a
 warm child's 0.52 s answer, on main too), the branch's size.
+
+Live, 81aeb6950 (passes 126-128): own load simplified - 24 fillets, "less than 0.001%", the check 113.5 s, the
+staging proof 2.2 s, both lines; THE CARD'S ROWS read "fillet 1 less than 0.001%", "fillet 2 ...", "fillet 3 ..." -
+no recogniser ids; marks: stale 409, ok 200, back with their map, gone 409; unticked: succeeded, no section; ticked:
+24 fillets, 0.003%.
