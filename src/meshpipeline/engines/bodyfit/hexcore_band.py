@@ -15,6 +15,32 @@ from meshpipeline.engines.bodyfit import hexcore as HX
 MM = 1000.0
 
 
+#: LAD-cfd-tmp28, THE BAND FILLED FROM THE JOIN IN ONE ORDER: the cubes' join surface comes from the castellation run on
+#: the job's ranks, so its points and triangles arrive in an order that changes with the core count - and the fill,
+#: even on one thread, follows the order it is given (the owner vehicle, the same wall and prisms, 4 vs 8 cores:
+#: 1,492,209 vs 1,491,856 band cells). Sorted by position first, the band sees the same input on any machine
+JOIN_CANONICAL = True
+
+
+def canonical_join(xyz: np.ndarray, tris: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The join's points sorted by position and its triangles renumbered, each turned to start at its lowest point
+    (its facing kept) and sorted: the same surface in one order whatever order it came in."""
+    xyz = np.asarray(xyz, float).reshape(-1, 3)
+    tris = np.asarray(tris, np.int64).reshape(-1, 3)
+    if not len(xyz):
+        return xyz, tris
+    span = float(np.ptp(xyz, axis=0).max()) or 1.0
+    key = np.round(xyz / (span * 1e-9))
+    order = np.lexsort((key[:, 2], key[:, 1], key[:, 0]))
+    inv = np.empty(len(order), np.int64)
+    inv[order] = np.arange(len(order))
+    t = inv[tris]
+    r = np.argmin(t, axis=1)
+    t = np.stack([t[np.arange(len(t)), (r + k) % 3] for k in range(3)], axis=1)
+    t = t[np.lexsort((t[:, 2], t[:, 1], t[:, 0]))]
+    return xyz[order], t
+
+
 #: close_on_join's answer when route P's `generate` lowered the filler's columns where gmsh stopped: fill again
 FILL_AGAIN = -1
 #: the routes whose band is filled by gmsh's Delaunay filler, as their plain fill is (bodyfit_mesh.volume)
@@ -33,6 +59,8 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
     geo.synchronize()
     j = np.load(ws / HX.JOIN_FILE)
     xyz, tris = np.asarray(j["points"], float), np.asarray(j["tris"], np.int64)
+    if JOIN_CANONICAL:
+        xyz, tris = canonical_join(xyz, tris)
     # LAD-cfd-tmp1: the band's largest cell is the wall cell; the finer cubes' own join triangles size it finer there
     hband = float(j["band_max_mm"]) if "band_max_mm" in j.files else float(j["cube_min_mm"])
     s_join = gmsh.model.addDiscreteEntity(2)

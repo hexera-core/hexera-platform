@@ -1,4 +1,4 @@
-# Responsibility: Verify LAD-cfd-tmp29: a flat band tetrahedron is mended where it is by gmsh's local optimisers on the band alone, and is the cube core's stop only when they leave one.
+# Responsibility: Verify LAD-cfd-tmp29 (a flat band tetrahedron is mended where it is by gmsh's local optimisers on the band alone, and is the cube core's stop only when they leave one) and LAD-cfd-tmp28's join order (the band sees the join in one order whatever order it came in).
 # Boundaries: a stand-in for gmsh; no mesher.
 from __future__ import annotations
 
@@ -43,3 +43,25 @@ def test_a_flat_cell_the_optimisers_leave_is_still_counted(monkeypatch):
     rec: dict = {}
     assert HBD._mend_flat(g, 1.0, 3, rec) == 2 and rec["band_flat_tets_left"] == 2
     assert len(g.calls) == len(HBD.FLAT_MEND_METHODS)
+
+
+def test_the_join_reaches_the_band_in_one_order_whatever_order_it_came_in():
+    import numpy as np
+    rng = np.random.default_rng(3)
+    X = rng.random((40, 3))
+    T = np.array([[i, (i + 1) % 40, (i + 7) % 40] for i in range(40)])
+    a = HBD.canonical_join(X, T)
+    p = rng.permutation(40)
+    inv = np.argsort(p)
+    Tp = inv[T][rng.permutation(len(T))][:, [1, 2, 0]]           # points and triangles reordered, corners turned
+    b = HBD.canonical_join(X[p], Tp)
+    assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])
+    # the same surface: every triangle the same corners in the same turn
+    def tri_set(P, TT):
+        out = set()
+        for t in TT:
+            pts = [tuple(np.round(P[i], 12)) for i in t]
+            m = pts.index(min(pts))
+            out.add(tuple(pts[m:] + pts[:m]))
+        return out
+    assert tri_set(X, T) == tri_set(a[0], a[1])
