@@ -73,7 +73,11 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
         parts.append(bw)
     seal = rec.get("sealed_gap_mm")
     sh = rec.get("sheets")
-    if isinstance(sh, Mapping) and sh.get("thickness_mm"):
+    if isinstance(sh, Mapping) and sh.get("words"):
+        # WALL-tmp32: the sheets' thickness, once, with the number
+        parts.append(str(sh["words"]))
+        seal = None
+    elif isinstance(sh, Mapping) and sh.get("thickness_mm"):
         # WALL-tmp20: open sheets wrapped on both sides, nothing sealed
         parts.append(f"Your file is open surfaces with no thickness, so the wall wraps each one on both sides (about "
                      f"{_mm(sh.get('thickness_mm'))} thick): the flow sees both faces of every panel and stiffener, "

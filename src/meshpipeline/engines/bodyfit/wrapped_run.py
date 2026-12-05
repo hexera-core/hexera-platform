@@ -608,7 +608,9 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
     # the rounds were planned above from sizes; the clock below is only the backstop (the attempt's share of the job,
     # so the meshers after it keep theirs) - and when it fires, the result says so
     for k in range(rounds_allowed + 1):
-        if k and time.monotonic() >= min(attempt_end, deadline - 120.0):
+        # WATCH-1: under the progress watch the rounds planned from counts all run (a stuck route step is stopped by its
+        # own watch); the clock backstop is the legacy path's only
+        if k and not WR.WATCHED[0] and time.monotonic() >= min(attempt_end, deadline - 120.0):
             cuts.append(f"bare round {k} of {rounds_allowed}")
             log_lines.append(f"[bodyfit] wrapped run: round {k} not run: the attempt's time limit (backstop)")
             break

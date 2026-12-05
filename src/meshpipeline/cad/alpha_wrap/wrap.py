@@ -333,6 +333,15 @@ SHEET_RULE = "WALL-tmp20"
 SHEET_OPEN_SHARE = 0.1
 SHEET_MIN_OPEN = 200
 SHEET_CELL_SHARE = 0.6
+#: WALL-tmp32, A SURFACE DRAWN WITH NO THICKNESS GETS THE THINNEST THICKNESS THE WALL CELL CAN CARRY: a sheet the flow
+#: wets on both sides is wrapped two-sided, centred on the sheet, SHEET_THICK_SHARE of the plan's wall cell thick (a
+#: smaller typed wall size gives a thinner sheet), and in a file of sheets the wrap is never finer than
+#: SHEET_CELL_SHARE of the wall cell. Before, the two sides sat two wrap offsets apart (b001_002, an open fuselage
+#: barrel of skin, frames and stringers: about 1.06 mm on a 32.8 mm wall cell) and the re-mesh read 81% of the wall as
+#: thin: 20 million triangles, the hex core refused. Faces drawn with real thickness (closed pieces of the file) are
+#: still laid back onto the file. Said once with the number
+SHEET_THICK_RULE = "WALL-tmp32"
+SHEET_THICK_SHARE = 0.25
 
 
 def open_edge_share(F: np.ndarray, *, least: int = 0) -> float:
@@ -345,6 +354,37 @@ def open_edge_share(F: np.ndarray, *, least: int = 0) -> float:
     _u, cnt = np.unique(E, axis=0, return_counts=True)
     n_open = int((cnt == 1).sum())
     return float(n_open) / float(len(cnt)) if n_open >= int(least) else 0.0
+
+
+def closed_piece_faces(F: np.ndarray) -> np.ndarray:
+    """WALL-tmp32: per triangle, whether it belongs to a piece of the welded triangle set (joined by shared edges) that
+    has no open edge - a piece drawn with real thickness, not a sheet."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    F = np.asarray(F, np.int64)
+    if not len(F):
+        return np.zeros(0, bool)
+    E = np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+    owner = np.tile(np.arange(len(F)), 3)
+    u, inv, cnt = np.unique(E, axis=0, return_inverse=True, return_counts=True)
+    inv = inv.ravel()
+    # triangles sharing an edge are one piece
+    order = np.argsort(inv, kind="stable")
+    e_sorted, t_sorted = inv[order], owner[order]
+    same = e_sorted[1:] == e_sorted[:-1]
+    a, b = t_sorted[:-1][same], t_sorted[1:][same]
+    g = coo_matrix((np.ones(len(a)), (a, b)), shape=(len(F), len(F)))
+    _n, lab = connected_components(g, directed=False)
+    open_tri = owner[cnt[inv] == 1]
+    bad = np.zeros(int(lab.max()) + 1, bool)
+    bad[lab[open_tri]] = True
+    return ~bad[lab]
+
+
+def sheet_thickness_words(thickness_mm: float) -> str:
+    """WALL-tmp32's sentence."""
+    return (f"The surfaces drawn with no thickness were given {float(thickness_mm):.2g} mm so the flow can pass on both "
+            "sides; a finer wall size gives a thinner sheet.")
 
 
 def first_size(soup_stl: Path, workdir: Path, diag_mm: float, area_mm2: float, *, seconds: float,
@@ -464,7 +504,7 @@ class Wrapped:
 
 def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: float, exe: str | None = None,
                  alpha: float | None = None, sheets: bool = False, stop: float | None = None,
-                 faces_plan: float | None = None) -> Wrapped:
+                 faces_plan: float | None = None, sheet_offset: float | None = None) -> Wrapped:
     """THE WRAP THAT STAYS OUTSIDE: alpha from the diagonal (or `alpha`, WALL-tmp3's first size for the time, with the
     offset its OFFSET_SHARE - a wrap far coarser than its offset runs many times longer); when the hollow guard reads
     the skin as a double wall, alpha doubles (offset kept) up to ALPHA_MAX_SHARE of the diagonal. Raises WrapRefused
@@ -476,6 +516,9 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
     if alpha is not None and float(alpha) > a0:
         offset = float(alpha) * OFFSET_SHARE
     alpha = max(a0, float(alpha or 0.0))
+    if sheets and sheet_offset:
+        # WALL-tmp32: a file of sheets is wrapped half the sheet thickness off each face (kept through every step)
+        offset = max(offset, float(sheet_offset))
     amax = ALPHA_MAX_SHARE * float(diag_mm)
     steps: list[dict] = []
     # WALL-tmp21: `timeout` is the plan's (a number); `stop` the run's real end (time.monotonic()), the safety stop only
@@ -567,6 +610,8 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
                 # WALL-tmp20: open sheets wrapped on both sides - kept, never escalated to seal
                 rec["sheets"] = {"rule": SHEET_RULE, "thickness_mm": round(2.0 * offset, 4),
                                  "hollow_share": guard["share_under_limit"]}
+                if sheet_offset and offset <= float(sheet_offset) * 1.0001:
+                    rec["sheets"]["thickness_rule"] = SHEET_THICK_RULE
             if len(steps) > 1:
                 rec["sealed_openings_up_to_mm"] = round(ALPHA_STEP * alpha, 4)
             if any(s.get("stuck") for s in steps):

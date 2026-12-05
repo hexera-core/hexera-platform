@@ -43,6 +43,9 @@ FIRST_PRICE_SHARE = 0.25
 #: file gives the same first size on any machine, at any load, in any job
 RULE_PLAN = "WALL-tmp31"
 PLAN_S = 810.0
+#: WALL-tmp32: on a wall of sheets wrapped two-sided, thicknesses under this many times the sheets' own thickness are
+#: the sheets themselves (measured a little over it on the wrap's rounded faces), not a thin feature to size cells by
+SHEET_FLOOR_SHARE = 1.5
 WALL_FILE = "wall.stl"
 RECORD_FILE = "wrap_record.json"
 
@@ -160,8 +163,11 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
                                                **sk)
     if rec["first_size"].get("probe"):
         t = step("wrap size", t)
-    if sheets and rec["first_size"].get("probe_hollow") and a_first < WR.SHEET_CELL_SHARE * float(hmax_mm):
-        # ...that the wrap goes inside: wrapped on both sides, no finer than the plan's wall cell needs
+    if sheets and a_first < WR.SHEET_CELL_SHARE * float(hmax_mm) and (
+            rec["first_size"].get("probe_hollow") or WR.WATCHED[0]):
+        # ...that the wrap goes inside: wrapped on both sides, no finer than the plan's wall cell needs (WALL-tmp32:
+        # every file of sheets - the probe's reading at its one size was what decided before, and a barrel of skin and
+        # frames read under the hollow share there was wrapped at the diagonal's size for 45 minutes)
         rec["first_size"]["sheets_alpha_mm"] = a_first = min(WR.SHEET_CELL_SHARE * float(hmax_mm),
                                                              WR.ALPHA_MAX_SHARE * diag)
     coarser = a_first > WR.sizes(diag)[0] * 1.0001
@@ -172,6 +178,9 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     # WALL-tmp3: the wrap and the smallest-gap tries share one WRAP_SHARE of the stage's time
     wrap_by = time.monotonic() + WRAP_SHARE * float(timeout_s)
     wk = dict(sk)
+    if sheets and WR.WATCHED[0]:
+        # WALL-tmp32: a sheet wrapped on both sides is SHEET_THICK_SHARE of the wall cell thick, centred on it
+        wk["sheet_offset"] = 0.5 * WR.SHEET_THICK_SHARE * float(hmax_mm)
     if WR.WATCHED[0] and float(rec["first_size"].get("faces_allowed") or 0) > 0:
         # WALL-tmp29: the wrap is held to the faces its plan counted (a count, never a clock)
         wk["faces_plan"] = float(rec["first_size"]["faces_allowed"])
@@ -193,7 +202,9 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
         # close nothing)
         wrapped = WR.smallest_gap(soup, workdir, wrapped,
                                   floor_alpha=max(0.5 * float(hmin_mm), float(alpha_min_mm or 0.0)),
-                                  timeout=max(0.0, min(wrap_by - time.monotonic(), _left())),
+                                  # WATCH-1: under the watch no clock bounds the finer wrap (its count cap does)
+                                  timeout=float("inf") if WR.WATCHED[0] else
+                                  max(0.0, min(wrap_by - time.monotonic(), _left())),
                                   seconds=GAP_PLAN_SHARE * float(timeout_s), soup=(Vc, Fc))
     rec["gap"] = wrapped.record.get("gap")
     rec["wrap"] = wrapped.record
@@ -221,8 +232,20 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
         # WALL-tmp20: the wall stays where the wrap laid it, an offset off each face of every sheet (laid onto a sheet
         # with no thickness, its two sides would meet); said
         rec["sheets"] = {**wrapped.record["sheets"], "open_edge_share": round(WR.open_edge_share(F), 4)}
+    thin_floor = THIN_FLOOR_OFFSETS * offset
+    project = not both_sides
+    if both_sides and rec["sheets"].get("thickness_rule"):
+        # WALL-tmp32: the sheets' own two-sided thickness is no feature to size cells by (only real gaps and parts
+        # thicker than it are), and faces drawn with real thickness - closed pieces of the file - are laid back on
+        thin_floor = SHEET_FLOOR_SHARE * 2.0 * offset
+        solid = WR.closed_piece_faces(Fc)
+        rec["sheets"].update(cell_mm=round(float(hmax_mm), 4), share_of_cell=WR.SHEET_THICK_SHARE,
+                             solid_faces=int((solid & wet).sum()))
+        rec["sheets"]["words"] = WR.sheet_thickness_words(float(rec["sheets"]["thickness_mm"]))
+        if (solid & wet).any():
+            wet, project = wet & solid, True
     _wall(rec, workdir, wrapped.V, wrapped.F, Vc, Fc, wet, floor=floor, diag=diag,
-          thin_floor=THIN_FLOOR_OFFSETS * offset, offset=offset, project=not both_sides, ridge_deg=None, step=step,
+          thin_floor=thin_floor, offset=offset, project=project, ridge_deg=None, step=step,
           last_rung=True, refuse=refuse, t=t, **sizes_)
     _said_watch(rec)
     rec["seconds"] = round(time.monotonic() - t0, 1)
