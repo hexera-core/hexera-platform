@@ -265,6 +265,27 @@
           "summary": "ABC 00033015 STEP through the board's product path on testlab-1 (geometry check, intake as the fixed questionnaire writes it, engine named bodyfit, builder driver, native run in the mesh image d2e114b8 with gmsh + OpenFOAM, every executor gate; the board path has no AI reviewer): route A delivered, 10 prism layers on 100% of the wall, checkMesh OK, wall 0.05 mm from the CAD both ways, board verdict good; with Ahmed, the cylinder and a fan blade also good in the same label (bf11, tree 7475fec1)"
         }
       ]
+    },
+    {
+      "engine": "bodyfit",
+      "input_kind": "fluid-domain",
+      "output_kind": "fluid-volume",
+      "supported": true,
+      "tier": "T4 (hex core sweep VMs: the product path end to end - geometry check, intake, engine pick, builder, native run in the mesh image, every executor gate, review - with the intake scripted) - one part so far",
+      "deliveries": [
+        {
+          "purpose": "internal_cfd (a CAD file that is the fluid, one solid, 4 openings; INT-tmp8)",
+          "job": "hexsweep b001_078__int@rr_int2_0928650dc_1512",
+          "date": "2026-12-04",
+          "summary": "fresh batch 001 part 078 (sweep id only): delivered with concerns - 5,503,193 cells, route iB, every layer on 59.4% of the wall, worst non-orthogonality 73.0, narrowest passage 6.1 cells across against the 12 asked, 2,075 s"
+        },
+        {
+          "purpose": "internal_cfd (the same part on the next commit, the 45-minute deadline enforced)",
+          "job": "hexsweep b001_078__int@rr_int3_442d6b13e_1808",
+          "date": "2026-12-04",
+          "summary": "delivered with concerns - 1,310,868 cells, route iP, every layer on 81.4% of the wall, worst non-orthogonality 76.9, narrowest passage 2.9 cells across against the 12 asked (the plan held to the time), 377 s"
+        }
+      ]
     }
   ]
 }
