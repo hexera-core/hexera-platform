@@ -431,6 +431,10 @@ def declaration_targets(intake_patches: list) -> list:
                     # the declared SHAPE, for candidates whose opening is an inner wire:
                     # circles are matched by bore diameter, rectangles by W x H
                     "d_m": (dp.diameter_mm / 1000.0 if dp.diameter_mm is not None else None),
+                    # INT-tmp47: a ring round a centre body - the body's diameter (its own end face is no port)
+                    **({"inner_d_m": dp.inner_diameter_mm / 1000.0}
+                       if dp.diameter_mm is not None and dp.inner_diameter_mm is not None
+                       and 0.0 < dp.inner_diameter_mm < dp.diameter_mm else {}),
                     "wh_m": ((dp.width_mm / 1000.0, dp.height_mm / 1000.0)
                              if dp.width_mm is not None and dp.height_mm is not None
                              else None)})

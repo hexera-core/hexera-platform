@@ -128,6 +128,8 @@ class Opening:
     #: THE MOUTH'S OUTLINE: per RIM_BINS angle round the centre (in the lid's plane), how far out the wall's section
     #: just inside the mouth lies (its innermost point there); None when it does not ring the centre
     rim: np.ndarray | None = None
+    #: INT-tmp47: a ring opening's inner radius (the centre body's, as declared); 0 for a plain opening
+    inner: float = 0.0
 
 
 def closed_of(holes: list) -> list[Opening]:
@@ -160,8 +162,15 @@ def openings_of(intake_patches: list) -> list[Opening]:
             half, size, area = 0.5 * dd, dd, float(a)
         else:
             continue
+        inner = 0.0
+        di = p.get("inner_diameter_mm")
+        if d and not (w and h) and di and 0.0 < float(di) < float(d):
+            # INT-tmp47: a ring round a centre body - its plane, outline and lid from the declared OUTER size; the flow
+            # crosses the ring only
+            inner = 0.5 * float(di)
+            area = math.pi * (half * half - inner * inner)
         out.append(Opening(name=str(p["name"]), role=str(p["type"]).strip(), centre=np.asarray(near, float),
-                           half=half, size=size, area=area))
+                           half=half, size=size, area=area, inner=inner))
     return out
 
 
@@ -232,6 +241,19 @@ def plane_section(T: np.ndarray, c: np.ndarray, n: np.ndarray) -> np.ndarray:
     return np.asarray(out) if out else np.zeros((0, 2, 3))
 
 
+#: INT-tmp47: a ring opening's outline is read beyond this share of its declared inner radius - the bore round the
+#: centre body, not the body's own edge (a fan's hub read as the mouth, its 380 mm2 disc lidded and seeded)
+RING_RIM_INNER = 1.05
+
+
+def rim_band(o: Opening) -> tuple[float, float]:
+    """The radii (mm) the mouth's rim is read between: RIM_BAND of the half-size, and outside a ring's centre body."""
+    lo = RIM_BAND[0] * o.half
+    if o.inner > 0.0:
+        lo = max(lo, RING_RIM_INNER * o.inner)
+    return lo, RIM_BAND[1] * o.half
+
+
 def rim_reading(T: np.ndarray, o: Opening, n: np.ndarray, depth: float) -> dict:
     """The wall's section just inside the lid plane (`depth` in along -n): how much of the turn round the centre it
     covers within the rim band, and how far out the rim lies (its 90th percentile)."""
@@ -242,7 +264,7 @@ def rim_reading(T: np.ndarray, o: Opening, n: np.ndarray, depth: float) -> dict:
     P = seg.reshape(-1, 3) - c
     P = P - np.outer(P @ n, n)
     r = np.linalg.norm(P, axis=1)
-    lo, hi = RIM_BAND[0] * o.half, RIM_BAND[1] * o.half
+    lo, hi = rim_band(o)
     band = (r >= lo) & (r <= hi)
     if not band.any():
         return {"cover": 0.0, "rim_mm": None, "segments": int(len(seg)), "nearest_mm": round(float(r.min()), 4)}
@@ -280,7 +302,8 @@ def rim_profile(T: np.ndarray, o: Opening, n: np.ndarray, depth: float) -> np.nd
     P = seg.reshape(-1, 3) - c
     P = P - np.outer(P @ n, n)
     r = np.linalg.norm(P, axis=1)
-    band = (r >= RIM_BAND[0] * o.half) & (r <= RIM_BAND[1] * o.half)
+    lo, hi = rim_band(o)
+    band = (r >= lo) & (r <= hi)
     if not band.any():
         return None
     u, v = plane_basis(n)
@@ -328,7 +351,9 @@ def mouth_areas(part_T: np.ndarray, intake_patches: list) -> dict[str, float]:
         for depth in (0.05, 0.25, 0.5):
             r = rim_profile(T, o, o.normal, depth * o.half)
             if r is not None:
-                got.append(float(0.5 * (np.asarray(r, float) ** 2).sum() * (2.0 * np.pi / len(r))))
+                # INT-tmp47: a ring's mouth is its outline less the centre body inside it
+                got.append(float(0.5 * (np.asarray(r, float) ** 2).sum() * (2.0 * np.pi / len(r)))
+                           - math.pi * o.inner * o.inner)
         if got:
             out[o.name] = min(got)
     return out
@@ -444,15 +469,67 @@ def disc(c: np.ndarray, n: np.ndarray, R: float, rings: int = 12, seg: int = 96)
     return P[np.asarray(tris)]
 
 
-def place_seed(sd, o: Opening, offset: float) -> np.ndarray:
+#: INT-tmp47: a seed lies in the part's material when its winding number about the part's own triangles is over this
+SEED_METAL_WINDING = 0.5
+#: ...and then a free point is searched round the opening: this many angles on each ring
+SEED_RING_ANGLES = 12
+#: the rings searched, as shares of the half-size (a ring opening's mid-ring first)
+SEED_RING_SHARES = (0.5, 0.75, 0.9)
+
+
+def material_test(part_T: np.ndarray):
+    """INT-tmp47: points (k, 3, mm) -> True where they lie inside the part's material (the winding number of the part's
+    own triangles over SEED_METAL_WINDING; a surface wound either way)."""
+    from meshpipeline.cad.crossings import _winding
+    T = np.asarray(part_T, np.float64).reshape(-1, 3, 3)
+
+    def inside(P: np.ndarray) -> np.ndarray:
+        Q = np.asarray(P, np.float64).reshape(-1, 3)
+        if not len(T) or not len(Q):
+            return np.zeros(len(Q), bool)
+        w = _winding(Q, T, chunk=max(2_000, 1_000_000 // len(Q)))
+        return np.abs(w) > SEED_METAL_WINDING
+    return inside
+
+
+def place_seed(sd, o: Opening, offset: float, in_material=None) -> np.ndarray:
     """A point just inside the opening: its centre moved a quarter of its half-size (at least 5 offsets) in along -n,
-    deeper (up to its half-size) while it stands nearer the part or the lid than 2 offsets."""
-    for depth in (max(0.25 * o.half, 5.0 * offset), 0.5 * o.half, 0.75 * o.half, o.half):
-        p = o.centre - depth * o.normal
-        d, _ = sd.query(p[None])
-        if float(d[0]) > 2.0 * offset:
-            return p
-    return o.centre - max(0.25 * o.half, 5.0 * offset) * o.normal
+    deeper (up to its half-size) while it stands nearer the part or the lid than 2 offsets.
+
+    INT-tmp47: never in the part's material (`in_material`, material_test): a point there is passed over, and a free
+    point is searched round the opening (rings of SEED_RING_SHARES of its half-size, SEED_RING_ANGLES angles, at each
+    depth). A ring opening (o.inner) is searched round its mid-ring first - its centre is the centre body's axis."""
+    depths = (max(0.25 * o.half, 5.0 * offset), 0.5 * o.half, 0.75 * o.half, o.half)
+
+    def first_free(P: np.ndarray) -> np.ndarray | None:
+        d, _ = sd.query(P)
+        ok = np.asarray(d, float).reshape(-1) > 2.0 * offset
+        if in_material is not None and ok.any():
+            ok[ok] = ~np.asarray(in_material(P[ok]), bool)
+        return P[int(np.argmax(ok))] if ok.any() else None
+
+    rings: list[float] = []
+    if o.inner > 0.0:
+        rings.append(0.5 * (o.inner + o.half))
+    if o.inner > 0.0 or in_material is not None:
+        rings += [s * o.half for s in SEED_RING_SHARES if s * o.half > RING_RIM_INNER * o.inner]
+    u, v = plane_basis(o.normal)
+    ang = np.linspace(0.0, 2.0 * np.pi, SEED_RING_ANGLES, endpoint=False)
+    ring_dirs = np.cos(ang)[:, None] * u + np.sin(ang)[:, None] * v
+    on_axis = o.inner <= 0.0
+    for depth in depths:
+        c = o.centre - depth * o.normal
+        if on_axis:
+            got = first_free(c[None])
+            if got is not None:
+                return got
+    for depth in depths:
+        c = o.centre - depth * o.normal
+        for r in rings:
+            got = first_free(c + r * ring_dirs)
+            if got is not None:
+                return got
+    return o.centre - depths[0] * o.normal
 
 
 # ------------------------------------------------------------------------------------------- the wrap program ----
@@ -1067,9 +1144,10 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     attempt = 0
     coarse = None
     escalated: dict = {}
+    in_metal = material_test(part_T)          # INT-tmp47: no seed in the part's material
     while True:
         for o in ops:
-            o.seed = place_seed(sd_soup, o, offset)
+            o.seed = place_seed(sd_soup, o, offset, in_metal)
         seeds = np.asarray([o.seed for o in ops])
         soup = workdir / "inside_soup.stl"
         write_stl(soup, *_vf(soup_T))
@@ -1513,13 +1591,14 @@ def sealed_bridge(part_T, lids_T, ops, alpha: float, d_min: float, workdir: Path
     sdp = SurfaceDistance(part_T, max(diag / 300.0, 1e-9))
     soup = workdir / "inside_soup.stl"
     write_stl(soup, *_vf(soup_T))
+    in_metal = material_test(part_T)          # INT-tmp47: no seed in the part's material
     a = float(alpha)
     for _k in range(LEAK_STEPS):
         a *= 2.0
         if a > 0.5 * d_min:
             return None
         off = OFFSET_SHARE * a
-        seeds = np.asarray([place_seed(sd, o, off) for o in ops])
+        seeds = np.asarray([place_seed(sd, o, off, in_metal) for o in ops])
         np.savetxt(workdir / "leak_seeds.xyz", seeds, fmt="%.10g")
         out = workdir / "leak_skin.stl"
         r = program(soup, workdir / "leak_seeds.xyz", out, a, off, timeout=timeout)

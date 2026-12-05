@@ -63,7 +63,9 @@ MAX_OVERLAP_PAIRS = 60
 #: INS-53: what each failure is, for the stage: the user's to settle (leak, not_connected, cap_failed, overlap,
 #: one_opening) or the mesher's own (ours)
 PROBLEM_KIND = {"too_few_ports": "one_opening", "no_fluid": "leak", "leak": "leak", "port_off_fluid": "cap_failed",
-                "two_fluids": "not_connected", "overlap": "overlap"}
+                "two_fluids": "not_connected", "overlap": "overlap",
+                # INT-tmp47: the staged fluid's point lies in the part's metal (engines/bodyfit/internal)
+                "seed_in_metal": "openings"}
 JOB_FILE = "bodyfit_fluid_job.json"
 RECORD_FILE = "bodyfit_fluid.json"
 BREP_FILE = "bodyfit_fluid.brep"
@@ -310,6 +312,33 @@ def _face_from_wire(wire):
     return None, ""
 
 
+def ring_cap_frame(port: dict) -> tuple[np.ndarray, np.ndarray, float]:
+    """INT-tmp47: a ring opening's cap - (centre, unit normal, radius) of the flat disc in the mouth's plane spanning the
+    ring's OUTER rim (the bore the declared outer size found). The staged lid is the bore less the centre body, so its
+    rim runs round both; the outer rim's centre is the rim's middle and its radius the rim's farthest point in the
+    plane. Not inset: a centre body's end lies in that plane, and a disc set below it would cut the body, not the
+    flow."""
+    n = np.asarray(port["normal"], float)
+    n = n / (np.linalg.norm(n) or 1.0)
+    rim = np.asarray(port.get("rim") or [], float).reshape(-1, 3)
+    c = np.asarray(port["centroid"], float)
+    if len(rim) < 3:
+        return c, n, 0.5 * port_size(port)
+    c = 0.5 * (rim.min(0) + rim.max(0))
+    off = rim - c
+    lat = off - np.outer(off @ n, n)
+    return c, n, float(np.linalg.norm(lat, axis=1).max())
+
+
+def _ring_cap(port: dict):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
+    from OCP.gp import gp_Ax2, gp_Circ, gp_Dir, gp_Pnt
+    c, n, r = ring_cap_frame(port)
+    circ = gp_Circ(gp_Ax2(gp_Pnt(*[float(v) for v in c]), gp_Dir(*[float(v) for v in n])), r)
+    w = BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circ).Edge()).Wire()
+    return BRepBuilderAPI_MakeFace(w, True).Face()
+
+
 def _rim_loop(edges: list, port: dict, boxed: list | None = None):
     """The part's B-rep loop along a lid's rim: the closed wire, from edges whose samples all lie on the rim,
     whose extent and centre match the rim's, its cap sound by INS-52 when the part's faces are given (`boxed`).
@@ -474,6 +503,12 @@ def _build(job: dict, out: Path, rec: dict) -> None:
     caps: list[dict] = []
     if not fluid_domain:
         for p in ports:
+            if p.get("centre_body"):
+                # INT-tmp47: a ring round a centre body - the cap is the flat disc on its outer rim, in the mouth's
+                # plane (a hub's struts split the bore's own loop, and the body's end lies in that plane)
+                caps.append({"name": p["name"], "role": p["role"], "face": _ring_cap(p), "how": "ring",
+                             "declared": True, "port": p})
+                continue
             face, how, why = _rim_loop(edges, p, boxed)
             if face is None:
                 rec["notes"].append(f"{p['name']}: {why} - a disc cap just inside the mouth")
@@ -574,6 +609,10 @@ def _build(job: dict, out: Path, rec: dict) -> None:
             on = sum(_area(f) for i in chosen for f in _explore(vols[i], "face")
                      if any(f.IsSame(x) for x in images[k]))
             whole = _area(c["face"])
+            if c["port"].get("centre_body") and float(c["port"].get("area") or 0.0) > 0.0:
+                # INT-tmp47: a ring's cap spans the bore; the fluid crosses only the ring round the centre body (the
+                # staged lid's area)
+                whole = min(whole, float(c["port"]["area"]))
             if whole > 0.0 and on / whole < CAP_COVER:
                 to_disc.add(k)
                 rec["notes"].append(f"{c['name']}: its {c['how']} cap closed {on / whole:.0%} of itself on the fluid "

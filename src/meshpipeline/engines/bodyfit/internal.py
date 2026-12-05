@@ -78,7 +78,61 @@ STOP_WAYS: dict[str, dict] = {
                            "reaches"),
     # INT-tmp16: no separate space joins an inlet to an outlet
     "two_fluids": OC.way("and I will show your part again, so you can give each passage its own inlet and outlet"),
+    # INT-tmp47: the staged fluid's point lies in the part's material
+    "seed_in_metal": OC.way("and I will show your part again, so you can mark each opening where the flow goes in "
+                            "and out"),
 }
+#: INT-tmp47: THE FLUID'S OWN POINT IS NEVER IN THE PART'S METAL. Before the plan, the staged fluid's interior point (the
+#: staging's, or the inside wrap's inlet seed) is classified against the CAD solids (the kernel's classifier, within
+#: SEED_METAL_TOL of the part's size) - or, for a triangle file, by its winding number about the part's own surface over
+#: inside.SEED_METAL_WINDING. In metal, what would be meshed is the part, not the flow: the run says so in one sentence
+#: with the one click back to the openings, and meshes nothing. A fact, never a clock. A fluid-domain upload is the
+#: fluid itself and is not judged.
+RULE_SEED_METAL = "INT-tmp47"
+SEED_METAL_TOL = 1e-7
+SEED_METAL_WORDS = ("Hex core stepped aside: the space it would mesh starts inside your part's metal, not where the "
+                    "flow goes, so it would mesh the part itself.")
+
+
+def seed_in_metal(ws: Path, rec: dict, state) -> list[float] | None:
+    """INT-tmp47: the staged fluid's interior point (millimetres) when it lies inside the part's material, else None
+    (also when it cannot be judged: no point, a fluid domain, no part to read)."""
+    p = rec.get("interior_point")
+    if not p or len(p) != 3 or rec.get("fluid_domain") or str((state or {}).get("input_kind") or "") == "fluid-domain":
+        return None
+    pt = np.asarray([float(v) for v in p], float)
+    try:
+        from meshpipeline.engines.bodyfit.staging import CAD_RECORD, read_cad_record
+        if (Path(ws) / CAD_RECORD).exists():
+            from OCP.Bnd import Bnd_Box
+            from OCP.BRepBndLib import BRepBndLib
+            from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+            from OCP.gp import gp_Pnt
+            from OCP.TopAbs import TopAbs_IN
+
+            from meshpipeline.engines.bodyfit import fluid_solid as FS
+            cad = read_cad_record(ws)
+            shape = FS.read_shape(Path(ws) / cad["file"], float(cad.get("to_metres") or 1.0))
+            bb = Bnd_Box()
+            BRepBndLib.Add_s(shape, bb)
+            diag = float(np.linalg.norm(np.array(bb.CornerMax().Coord()) - np.array(bb.CornerMin().Coord())))
+            for s in FS._explore(shape, "solid"):
+                cl = BRepClass3d_SolidClassifier(s)
+                cl.Perform(gp_Pnt(*[float(v) for v in pt]), SEED_METAL_TOL * (diag or 1.0))
+                if cl.State() == TopAbs_IN:
+                    return [round(float(v) * 1000.0, 3) for v in pt]
+            return None
+        skin = Path(ws) / "input.stl"
+        if not skin.exists():
+            return None
+        from meshpipeline.cad.alpha_wrap.inside import material_test
+        from meshpipeline.cad.stl_io import read_stl_triangles
+        T = np.asarray(read_stl_triangles(skin), float).reshape(-1, 3, 3)
+        if bool(material_test(T)(pt[None])[0]):
+            return [round(float(v) * 1000.0, 3) for v in pt]
+    except Exception:  # noqa: BLE001 - not judged: the run goes on as before
+        logger.info("bodyfit internal (%s): the fluid's point was not judged", RULE_SEED_METAL, exc_info=True)
+    return None
 RULE_STOP_WAYS = OC.RULE
 
 
@@ -434,6 +488,13 @@ def space_files(plan: dict) -> list[str]:
             if isinstance(sp, dict) and (sp.get("brep") or sp.get("stl"))]
 
 
+def centre_body_openings(rec: dict) -> list[str]:
+    """INT-tmp47: the staged openings that are a ring round a centre body standing in their bore (a fan's hub): the
+    staging measured flat faces of the part inside the opening's bore ("filled")."""
+    return [n for n, o in (rec.get("openings") or {}).items()
+            if isinstance(o, dict) and float(((o.get("opening") or {}).get("filled")) or 0.0) > 0.0]
+
+
 def fluid_job(ws: Path, rec: dict) -> dict:
     """INS-50's job: the staged CAD, its metre factor, each declared opening's lid (rim, centre, outward normal)."""
     from meshpipeline.cad.stl_io import read_stl_triangles
@@ -441,6 +502,7 @@ def fluid_job(ws: Path, rec: dict) -> dict:
     from meshpipeline.engines.bodyfit.staging import read_cad_record
     cad = read_cad_record(ws)
     ports = []
+    rings = set(centre_body_openings(rec))
     for name, o in (rec.get("openings") or {}).items():
         lid = np.asarray(read_stl_triangles(_abs(ws, rec["stls"][name])), float).reshape(-1, 3, 3) \
             if name in (rec.get("stls") or {}) else np.zeros((0, 3, 3))
@@ -449,7 +511,9 @@ def fluid_job(ws: Path, rec: dict) -> dict:
             n = [float(v) for v in o["normal"]]           # the surface staging's own: out of the fluid
         ports.append({"name": name, "role": (rec.get("roles") or {}).get(name, "outlet"),
                       "centroid": c if c is not None else [float(v) for v in o["centroid"]], "normal": n,
-                      "area": a or float(o.get("area") or 0.0), "kind": o.get("kind"), "rim": FS.rim_of(lid).tolist()})
+                      "area": a or float(o.get("area") or 0.0), "kind": o.get("kind"), "rim": FS.rim_of(lid).tolist(),
+                      # INT-tmp47: a lid cut round a centre body standing in the bore (a ring, not a disc)
+                      **({"centre_body": True} if name in rings else {})})
     tris = _boundary_triangles(ws)
     # the staged boundary bounds the fluid only when it was staged from the fluid's side (the B-rep path stages a hollow
     # part's metal skin, whose volume is the metal's)
@@ -727,7 +791,11 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     from meshpipeline.engines.bodyfit import plan as P
     from meshpipeline.engines.passage import staged_passage_field
     srcs = {k: str(_abs(ws, v)) for k, v in (rec.get("stls") or {}).items()}
-    field = staged_passage_field(rec, srcs, "wall", state.get("intake_patches") or [], read_sharp_edges=True)
+    # INT-tmp47: a ring opening's port centre lies on the centre body's axis, inside its metal, so the wall is turned by
+    # the staging's own point in the flow (CFDREQ-58's fluid map, as snappy reads it), not by the port centres
+    seed = rec.get("interior_point") if not wrapped and centre_body_openings(rec) else None
+    field = staged_passage_field(rec, srcs, "wall", state.get("intake_patches") or [], read_sharp_edges=True,
+                                 fluid_seed=seed)
     if field is None:
         return None
     pts, faces, radius = field
@@ -1331,6 +1399,15 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         # INT-tmp16, on the staged wall's and the wrap's passages: no space joins an inlet to an outlet - said now,
         # with the way back to the openings, not after meshing pieces no flow case can be made of
         return await aside(unfed["code"], unfed["words"], {k: unfed[k] for k in ("problem", "choices", OC.WAY_KEY)})
+    metal_at = await asyncio.to_thread(seed_in_metal, ws, rec, state)
+    if metal_at is not None:
+        # INT-tmp47: the ring binding and the wrap's seed search have had their go; the fluid still starts in the
+        # part's metal - nothing is meshed, said in one sentence with the click back to the openings
+        way = STOP_WAYS["seed_in_metal"]
+        return await aside("seed_in_metal", SEED_METAL_WORDS,
+                           {"problem": FS.problem_of("seed_in_metal", SEED_METAL_WORDS.removeprefix(FS.ASIDE_LEAD),
+                                                     {"at_mm": metal_at, "rule": RULE_SEED_METAL}),
+                            "choices": [dict(c) for c in way["choices"]], OC.WAY_KEY: dict(way)})
     from meshpipeline.engines.bodyfit import region_sanity as RS
     # INT-tmp41: the fluid region built, read against the part's inside - a token region is meshed, never passed clean
     region = await asyncio.to_thread(RS.check, ws, state, rec, fluid)
