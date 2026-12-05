@@ -3167,3 +3167,14 @@ Kept, with reasons:
   (a second confirmation starts nothing) and `shell_elements.start` only reads; the marks are checked after the shell
   is settled on purpose - a part meshed as a shell drops the simplification, and its stale marks must not refuse it.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a ninety-fifth review: two words brought in line, three kept
+
+The ninety-third's "not proved" for a ladder an earlier rung of which its clock cut short was raised again, with one
+true point: ProofOutOfTime's docstring and the attempt's comment still said "the last rung". Both now say any rung
+(the last, or an earlier one a later crash did not settle). The classification stays, for the ninety-fourth's reasons.
+
+Kept, with reasons:
+- The classification itself (the ninety-fourth).
+- The deploy guard (cad_simplify with app needs fleet): the owner's item.
+- The branch's size (the split, above).

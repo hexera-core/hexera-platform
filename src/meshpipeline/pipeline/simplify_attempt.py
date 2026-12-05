@@ -261,8 +261,8 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
                              f"{scfg.CAD_SIMPLIFY_TIMEOUT_S:.0f}s, so it was not proved", outcome="not_proved",
                              status="inconclusive")
     except ProofOutOfTime as exc:
-        # the ladder's last rung ran past its share of the clock: not proved, as the wait running out is - never the
-        # simplified part refused
+        # a rung of the ladder ran past its share of the clock (an earlier one is said with the last reason): not
+        # proved, as the wait running out is - never the simplified part refused
         logger.info("node_simplify_attempt: %s - job_id=%s", exc, job_id)
         destination.unlink(missing_ok=True)
         return _declined(f"the staging proof did not finish in the {left:.0f}s left of the simplification's "

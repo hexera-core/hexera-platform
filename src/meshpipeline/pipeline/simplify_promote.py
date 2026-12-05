@@ -21,8 +21,9 @@ _OUT_OF_TIME = "ran past"
 
 
 class ProofOutOfTime(PromotionRefused):
-    """The staging proof's last rung ran out of the time it was given: our clock decided, not the part - recorded as not
-    proved (inconclusive), never as the simplified part refused."""
+    """The staging proof never finished asking: a rung of its ladder ran out of the time it was given (the last, or an
+    earlier one whose way a later crash did not settle - gmsh's `full` is not `occ`'s path). Our clock decided, not the
+    part - recorded as not proved (inconclusive), never as the simplified part refused."""
 
 
 def promote(state, *, simplified, engine: str = "", attempt: int = 0,
