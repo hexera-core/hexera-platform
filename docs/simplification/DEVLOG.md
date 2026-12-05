@@ -3199,6 +3199,10 @@ Kept, with reasons:
 - The staging proof's classification (the ninety-fourth).
 - The branch's size (the split, above).
 
+Live, cea708aee (pass 96: a handback repair counts only while meshed, not_proved rows, placement errors): own load
+simplified - 24 fillets, "less than 0.001%", the check 106.8 s, the staging proof 2.2 s; marks: stale 409, ok 200,
+back with their map, gone 409; unticked: succeeded, no section; ticked: 24 fillets, 0.003%, the check 28.4 s.
+
 ## 2026-12-06 - a ninety-seventh review: an offer narrowed, a hash moved off the loop, four kept
 
 | # | defect | fix |
@@ -3214,4 +3218,16 @@ Kept, with reasons:
 - The double read and recognise: the open speed item, recorded above.
 - `faces/by-id` answers a store that failed with a 500: as main's own `faces/at` (the click) does; the console lights
   nothing either way, so a 503 would change only the log.
+- The branch's size (the split, above).
+
+## 2026-12-06 - a ninety-eighth review: the offer narrowed to STEP, one rounding fixed, one kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (raised as important, against the ninety-seventh) the box was offered on an IGES upload on the word that the repair writes it as STEP - it does only when triage recommends a repair and repair is on, so most IGES runs declined as `format` after the declaration promised a simplified STEP; and the two `format` sentences disagreed ("Only STEP files" on the card, "STEP and IGES parts" in the declaration) | offered for STEP only (the run's own `_SIMPLIFIABLE_SUFFIXES`); the declaration's dropped-tick words now say "only STEP files can be simplified", as the card does. Test: IGES is not offered |
+| 2 | (nit) a refused feature just over the limit was said at 2 decimals - "would change stiffness by 0.10% (limit 0.10%)" for 0.1003% - which reads as a pass refused anyway | said to as few decimals (2 to 4) as keep it over the limit: "0.1003% (limit 0.10%)", "0.103%". Test: both |
+
+No rescreen: what is removed is not changed (where the box is offered, and how a refusal says its size).
+
+Kept, with reasons:
 - The branch's size (the split, above).

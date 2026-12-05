@@ -90,10 +90,11 @@ def test_the_box_is_offered_only_on_the_fea_stage_with_the_deployment_switch_on(
     assert route.simplify_offer(fea_check.STAGE_FEA, {"simplify": True})["simplify_available"] is False
 
 
-@pytest.mark.parametrize("fmt, offered", [("step", True), (".STP", True), ("iges", True), ("igs", True), ("", True),
-                                         (None, True), ("brep", False), ("x_t", False), ("stl", False)])
-def test_the_box_is_offered_only_for_a_file_that_reaches_the_simplifier_as_step(monkeypatch, fmt, offered):
-    # a STEP, or an IGES the repair writes as STEP; a check that did not say is offered (the run says `format` if not)
+@pytest.mark.parametrize("fmt, offered", [("step", True), (".STP", True), ("", True), (None, True), ("iges", False),
+                                         ("igs", False), ("brep", False), ("x_t", False), ("stl", False)])
+def test_the_box_is_offered_only_for_a_step_upload(monkeypatch, fmt, offered):
+    # the run simplifies STEP only; an IGES reaches it as STEP only when the repair converted it, which most do not;
+    # a check that did not say is offered (the run says `format` if it is not a STEP)
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
     assert route.simplify_offer(fea_check.STAGE_FEA, {}, source_format=fmt)["simplify_available"] is offered
 

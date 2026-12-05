@@ -644,14 +644,15 @@ async def _has_face_map(session_id: str, confirmed: dict, facts: dict | None = N
     return bool(now) and now == made_on
 
 
-#: the uploads a simplification can reach as STEP: a STEP, or an IGES the repair writes as STEP (pipeline/repair_attempt)
-_SIMPLIFIABLE_FORMATS = ("step", "stp", "iges", "igs")
+#: the uploads a simplification rewrites (pipeline/simplify_attempt: STEP only). Not IGES: the repair writes it as STEP
+#: only when triage recommends a repair and repair is on, so the box would promise what most IGES runs decline
+_SIMPLIFIABLE_FORMATS = ("step", "stp")
 
 
 def simplify_offer(route, confirmed: dict, *, has_faces: bool = True, source_format: str | None = None) -> dict:
     """CAD SIMPLIFICATION'S BOX on the stage: offered on an FEA part where the deployment has it on
     (`simplify_available`), and showing what was confirmed - unticked until the user ticks it. Never for an upload
-    that cannot reach the simplifier as STEP (`source_format`, the check's: a BREP, a Parasolid, a mesh) - offered,
+    that is not a STEP (`source_format`, the check's: an IGES, a BREP, a Parasolid, a mesh) - offered,
     the declaration would promise a simplified STEP the run declines as `format`; a check that did not say is offered.
     The confirmed marks are shown again only where the check kept a face map (`has_faces`): without one they could
     not be lit, and a confirmation carrying them is refused (MARKS_NO_MAP) - shown again on every reload, the form

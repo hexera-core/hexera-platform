@@ -541,3 +541,14 @@ def test_a_choice_that_could_not_be_read_is_said_never_silent():
     assert "as uploaded" not in section({**state, "repair_lineage": {"original": {}}})["said"]   # the repaired part
     assert "as uploaded" not in section(state, delivered=False)["said"]                          # nothing meshed
     assert "outcome" not in section({"simplify_requested": False, "simplify_faces": {}})        # not asked: nothing
+
+
+def test_an_estimate_just_over_the_limit_is_never_said_as_the_limit():
+    # 0.1003% beside a 0.10% limit was said "0.10% (limit 0.10%)": a pass refused anyway, as read
+    just = {**REFUSED_LBRACKET, "detail": {"measurements": {"budget": 0.001, "operations": [
+        {"feature": "hole4", "kind": "hole", "status": "rejected", "reason": "over_screen", "estimate": -0.001003}]}}}
+    s = section({"simplify_requested": True, "simplify_attempt": just})
+    assert "would change stiffness by 0.1003% (limit 0.10%)" in s["said"]
+    near = {**just, "detail": {"measurements": {"budget": 0.001, "operations": [
+        {**just["detail"]["measurements"]["operations"][0], "estimate": -0.00103}]}}}
+    assert "by 0.103% (limit 0.10%)" in section({"simplify_requested": True, "simplify_attempt": near})["said"]

@@ -145,6 +145,15 @@ def _limit(budget: float) -> str:
     return f"{b:.2f}%" if abs(b - round(b, 2)) < 1e-9 else f"{round(b, 4):g}%"
 
 
+def _over(x: float, budget: float) -> str:
+    """An estimate over the budget, in percent, to as few decimals (2 to 4) as keep it over: 0.1003% beside a 0.10%
+    limit is never said as "0.10%", which reads as a pass refused anyway (_pct keeps 4, so 4 always does)."""
+    for d in (2, 3):
+        if round(x, d) > budget:
+            return f"{x:.{d}f}%"
+    return f"{x:.4f}%"
+
+
 def _pct(x: Any) -> float | None:
     try:
         return round(abs(float(x)) * 100.0, 4)
@@ -522,7 +531,7 @@ def _refused_said(c: dict) -> str:
         which = "it" if n == 1 else "any of them"
         at_least = "" if n == 1 else "at least "
         said = (f"Checked {_what(n, count)} with a local simulation: removing {which} would change stiffness by "
-                f"{at_least}{smallest:.2f}%{limit}.")
+                f"{at_least}{_over(smallest, budget)}{limit}.")
     else:
         under = f"{_limit(budget)}" if budget is not None else "the limit"
         said = (f"Checked {_what(n, count)} with a local simulation; none could be shown to change stiffness "
