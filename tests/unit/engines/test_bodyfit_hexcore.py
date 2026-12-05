@@ -840,3 +840,11 @@ def test_a_band_round_two_pieces_far_apart_is_one_volume_between_the_joins_two_s
     assert len(C) > 0 and not inside_wall.any() and in_join.all()
     assert (C[:, 0] < 5).any() and (C[:, 0] > 5).any()                       # both bands filled
     assert HB.BANDS_MAX >= 2
+
+
+def test_a_stopped_core_never_says_the_command_line():
+    import subprocess
+    t = HB.stop_reason(subprocess.TimeoutExpired(["bash", "-lc", "source /x/bashrc && mpirun -np 4 snappyHexMesh"], 812.0))
+    assert "bash" not in t and "mpirun" not in t and "812 s" in t
+    c = HB.stop_reason(subprocess.CalledProcessError(1, ["bash", "-lc", "mpirun snappyHexMesh"]))
+    assert "mpirun" not in c and "bash" not in c

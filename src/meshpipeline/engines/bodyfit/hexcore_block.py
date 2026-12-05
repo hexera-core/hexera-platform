@@ -777,6 +777,19 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
     return rec
 
 
+def stop_reason(exc: BaseException) -> str:
+    """A stopped core's reason with no command text in it (a TimeoutExpired's message is the whole shell line: b001_002
+    showed "Command ['bash', '-lc', 'source ... mpirun ...']" in its reason): what stopped and, for a timeout, after how
+    long."""
+    import subprocess
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return f"a cube step ran out of the time left ({float(exc.timeout or 0):.0f} s)"
+    text = str(exc).splitlines()[0] if str(exc) else ""
+    if "Command '[" in text or 'Command "[' in text:
+        text = "a cube step failed"
+    return f"{type(exc).__name__}: {text[:200]}"
+
+
 def prepare(ws: Path, spec: dict, record: dict, *, foam: Foam, bashrc: str, deadline: float, ranks: int = 1) -> None:
     """LAD-cfd-24 once per run: the choice, and the core when the cubes are chosen. Sets spec[SPEC_KEY] (the core's
     record) only when the core is built; record["hexcore"] says what happened either way."""
@@ -788,7 +801,7 @@ def prepare(ws: Path, spec: dict, record: dict, *, foam: Foam, bashrc: str, dead
         rec = build_core(ws, spec, foam=foam, bashrc=bashrc, deadline=deadline, ranks=ranks)
     except Exception as exc:  # noqa: BLE001 - a core that cannot be built gives the tetrahedra, never a lost run
         logger.warning("bodyfit: hex core stopped", exc_info=True)
-        rec = {"ok": False, "why": f"stopped: {type(exc).__name__}: {str(exc)[:200]}",
+        rec = {"ok": False, "why": f"stopped: {stop_reason(exc)}",
                "words": "the cube fill could not be built for this part"}
     record["hexcore"] = rec
     if rec.get("ok"):

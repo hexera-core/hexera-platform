@@ -65,3 +65,22 @@ def test_the_join_reaches_the_band_in_one_order_whatever_order_it_came_in():
             out.add(tuple(pts[m:] + pts[:m]))
         return out
     assert tri_set(X, T) == tri_set(a[0], a[1])
+
+
+def test_slivers_in_the_band_are_swapped_away_on_the_band_alone(monkeypatch):
+    # LAD-cfd-tmp34: the band's slivers counted, Netgen's optimiser run on the band's volume alone, counted again
+    g = _Gmsh(fixes_at=None)
+    left = iter([5, 1])
+    monkeypatch.setattr(HBD, "_slivers", lambda gm, v: next(left))
+    rec: dict = {}
+    assert HBD._mend_slivers(g, 4, rec) is True
+    assert [c[0] for c in g.calls] == list(HBD.SLIVER_METHODS) and all(c[1] == [(3, 4)] for c in g.calls)
+    assert rec["band_slivers"]["before"] == 5 and rec["band_slivers"]["after"] == 1
+    assert rec["band_slivers"]["rule"] == HBD.RULE_SLIVER_MEND
+
+
+def test_a_band_with_no_sliver_is_left_alone(monkeypatch):
+    g = _Gmsh(fixes_at=None)
+    monkeypatch.setattr(HBD, "_slivers", lambda gm, v: 0)
+    rec: dict = {}
+    assert HBD._mend_slivers(g, 4, rec) is False and not g.calls and rec["band_slivers"]["before"] == 0

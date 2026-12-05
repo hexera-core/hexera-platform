@@ -136,6 +136,11 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
     rec["band_flat_tets"] = flat
     if flat and FLAT_MEND:
         flat = _mend_flat(gmsh, h0, vband, rec)
+    if not flat and SLIVER_MEND and _mend_slivers(gmsh, vband, rec):
+        # the swaps may leave a flat cell: mended as any other
+        flat = _flat_band(gmsh, h0)
+        if flat and FLAT_MEND:
+            flat = _mend_flat(gmsh, h0, vband, rec)
     if flat:
         # LAD-cfd-23's guard: a band tetrahedron with no real height (its corners in one plane - on the stepped join, a
         # pinch the cut repair left) is a broken cell; the route is built with plain tetrahedra instead
@@ -218,6 +223,49 @@ def _mend_flat(gmsh, size: float, vband: int, rec: dict) -> int:
     rec["band_flat_mend_rule"] = RULE_FLAT_MEND
     rec["band_flat_tets_left"] = flat
     return flat
+
+
+#: LAD-cfd-tmp34, A SLIVER IN THE BAND IS MENDED WHERE IT IS: the hull's worst faces (89.7 degrees, about 2,300 past 70)
+#: are band tetrahedra all but flat in 0.2-0.3 mm seams, where every corner is on the boundary and gmsh's own pass
+#: cannot move them. Netgen's optimiser swaps their faces and edges (the boundary kept) on the band alone; the count of
+#: slivers (minSICN under SLIVER_SICN) before and after is recorded, and a pass that stops leaves the band as it was.
+#: OFF, MEASURED WORSE: on the hull it took the slivers only 191 -> 179 and the faces past 70 degrees 2,289 -> 5,572
+#: (worst 89.77 -> 89.82), for 315 s more (lab, 5 Dec). The seam slivers need a finer wall in the seam, not swaps
+SLIVER_MEND = False
+RULE_SLIVER_MEND = "LAD-cfd-tmp34"
+SLIVER_SICN = 0.02
+SLIVER_METHODS = ("Netgen",)
+
+
+def _slivers(gmsh, vband: int) -> int:
+    n = 0
+    for et, tags in zip(*gmsh.model.mesh.getElements(3, vband)[:2], strict=True):
+        if int(et) == 4 and len(tags):
+            q = np.asarray(gmsh.model.mesh.getElementQualities(tags, "minSICN"))
+            n += int((q < SLIVER_SICN).sum())
+    return n
+
+
+def _mend_slivers(gmsh, vband: int, rec: dict) -> bool:
+    """LAD-cfd-tmp34: the band's slivers, and SLIVER_METHODS run on the band alone when it has any. True when a method
+    ran (the band may have changed)."""
+    t = time.monotonic()
+    try:
+        n0 = _slivers(gmsh, vband)
+    except Exception as exc:  # noqa: BLE001 - no quality figures: nothing to mend by
+        rec["band_slivers"] = {"rule": RULE_SLIVER_MEND, "unmeasured": str(exc)[:100]}
+        return False
+    out: dict = {"rule": RULE_SLIVER_MEND, "before": n0}
+    if n0:
+        for m in SLIVER_METHODS:
+            try:
+                gmsh.model.mesh.optimize(m, force=True, niter=1, dimTags=[(3, vband)])
+            except Exception as exc:  # noqa: BLE001 - an optimiser that stops leaves the band as it was
+                out.setdefault("stopped", []).append(f"{m}: {str(exc)[:100]}")
+        out["after"] = _slivers(gmsh, vband)
+    out["seconds"] = round(time.monotonic() - t, 1)
+    rec["band_slivers"] = out
+    return bool(n0)
 
 
 def _floor_of(j) -> tuple[int, float] | None:
