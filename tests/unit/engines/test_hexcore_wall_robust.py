@@ -1223,3 +1223,14 @@ def test_a_seam_narrower_than_the_bridge_width_is_found_from_the_skin_alone():
     assert PJ.bridged_words({"points": 0}) == ""
     from meshpipeline.cad.alpha_wrap.words import delivered_words
     assert "bridged over" in delivered_words({"reason": "not_closed", "projection": {"bridged": rec}})
+
+
+def test_what_the_flow_reaches_has_one_home_and_one_width():
+    # WALL-tmp12 moved to cad/alpha_wrap/enclosed.py (the gate names it as before); the width that decides reach for a
+    # wrapped wall is the wrap's sealed gap - the smallest-gap step's when it held finer
+    from meshpipeline.cad.alpha_wrap import enclosed as EN
+    from meshpipeline.cad.alpha_wrap import gate as G
+    assert G.drop_enclosed is EN.drop_enclosed and G.nested_pieces is EN.nested_pieces
+    assert EN.sealed_width_mm({"sealed_gap_mm": 4.0}) == 4.0
+    assert EN.sealed_width_mm({"sealed_gap_mm": 4.0, "gap": {"sealed_gap_mm": 2.5}}) == 2.5
+    assert EN.sealed_width_mm(None) is None and EN.sealed_width_mm({}) is None

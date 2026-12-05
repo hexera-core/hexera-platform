@@ -107,7 +107,7 @@ def fan_points(F: np.ndarray, nv: int) -> int:
 def read_closed(V: np.ndarray, F: np.ndarray) -> tuple[np.ndarray | None, dict]:
     """(the triangles wound outward, piece by piece - or None when the file is not one clean closed surface, record).
     The record says what was found, in numbers and a plain reason."""
-    from meshpipeline.cad.alpha_wrap.gate import nested_pieces
+    from meshpipeline.cad.alpha_wrap.enclosed import nested_pieces
     from meshpipeline.cad.alpha_wrap.mesh_ops import open_and_shared, pieces, volumes
     from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
     F = np.asarray(F, np.int64).reshape(-1, 3)

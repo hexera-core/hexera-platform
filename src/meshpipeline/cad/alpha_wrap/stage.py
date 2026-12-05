@@ -573,14 +573,15 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
     ck = grec["checks"]
     if not ck["passes"] and (ck.get("nested_pieces") or ck.get("inward_pieces")):
         # WALL-tmp12: pieces inside the body are out of the flow's reach - left out, the outer wall kept, said
-        W2, WF2, kept, erec = G.drop_enclosed(W, WF)
+        from meshpipeline.cad.alpha_wrap import enclosed as EN
+        W2, WF2, kept, erec = EN.drop_enclosed(W, WF)
         if erec["pieces_left_out"]:
             W, WF = W2, WF2
             if WL is not None:
                 WL = np.asarray(WL)[kept]
             ck = G.checks(W, WF, several=True)
             grec["checks"] = ck
-            erec["words"] = G.enclosed_words(erec)
+            erec["words"] = EN.enclosed_words(erec)
             rec["enclosed"] = erec
             t = step("enclosed pieces", t)
     if (not ck["passes"] and int(ck.get("crossing_triangles") or 0) and not ck["open_edges"] and not ck["shared_edges"]

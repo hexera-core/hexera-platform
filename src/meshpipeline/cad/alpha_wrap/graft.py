@@ -22,7 +22,9 @@ import time
 import numpy as np
 
 RULE = "WALL-tmp19"
-GRAFT_RINGS = (1, 2, 4, 8, 16)
+#: WALL-tmp19: each stuck spot's ring grows through these (rings of triangles round its seeds); 32 and 64 added 5 Dec so a
+#: spot still crossed at 16 keeps growing on its own instead of every traced edge on the wall being dropped for it
+GRAFT_RINGS = (1, 2, 4, 8, 16, 32, 64)
 #: a plain-wall triangle belongs to the patch when the nearest edged-wall triangle facing its way is cut out
 FACING_COS = 0.2
 
