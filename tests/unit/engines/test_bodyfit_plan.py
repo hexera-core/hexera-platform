@@ -394,6 +394,9 @@ def test_a_route_stopped_by_memory_or_time_ends_only_that_route(tmp_path, monkey
            "time": subprocess.TimeoutExpired(["P"], 60),
            "stall": StalledExpired(["P"], 60, silence_s=900.0, ran_s=1000.0)}[stop]
     # route A built a sound mesh (one check missed); P and P1 stop; B misses a check too: the run goes on, A is kept
+    # (LAD-cfd-tmp72: for memory, only on the largest machine - with a bigger one left the run ends, the test below)
+    from meshpipeline.contracts import mesh_machine as MM
+    MM.write(tmp_path, {"where": "gce", "machine": MM.CEILING.name})
     R, started = _runner_case(tmp_path, monkeypatch, {"A": _sound(0, 95.0, failed=1), "P": exc, "P1": exc,
                                                       "B": _sound(0, 60.0, failed=2)})
     out = R._run_bodyfit_local(tmp_path, timeout=3600)
@@ -403,6 +406,19 @@ def test_a_route_stopped_by_memory_or_time_ends_only_that_route(tmp_path, monkey
     assert {"memory": "memory guard", "time": "time limit", "stall": "no progress"}[stop] in routes["P"]["why"]
     assert out["bodyfit"]["pick"]["route"] == "A" and (tmp_path / "constant" / "polyMesh" / "owner").read_text() == "A"
     assert not out.get("out_of_memory")                   # a mesh was built: nothing to move up a machine
+
+
+def test_a_route_out_of_memory_ends_the_run_for_the_same_plan_one_machine_up(tmp_path, monkeypatch):
+    # LAD-cfd-tmp72: route A built a sound mesh, then P ran out of memory with a bigger machine left: the run ends
+    # there (no other route, A not delivered), said as memory, so the product runs the same plan one machine up
+    from meshpipeline.sandbox.safe_exec import MemoryExpired
+    mem = MemoryExpired(["P"], 60, used_gib=19.5, limit_gib=20.0)
+    R, started = _runner_case(tmp_path, monkeypatch, {"A": _sound(0, 95.0, failed=1), "P": mem, "P1": mem,
+                                                      "B": _sound(0, 60.0, failed=2)})
+    out = R._run_bodyfit_local(tmp_path, timeout=3600)
+    assert started == ["A", "P"] and out["out_of_memory"] and out["rc"] != 0
+    assert not (tmp_path / "constant" / "polyMesh").exists()
+    assert "ran out of memory" in out["bodyfit"]["no_mesh_why"]
 
 
 def test_nothing_built_and_a_route_out_of_memory_says_so_for_a_bigger_machine(tmp_path, monkeypatch):

@@ -377,6 +377,8 @@ def _route(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: float, th
                                         filler=filler)
         return entry
     except subprocess.TimeoutExpired as exc:
+        # LAD-cfd-tmp72: out of memory with a bigger machine left ends the run, the plan kept (never the next route)
+        HB.raise_if_out_of_memory(ws, exc, f"route {route}")
         entry = {"route": route, "why": _stopped_words(exc), "seconds": round(time.monotonic() - t0, 1),
                  "stopped": "memory" if getattr(exc, "out_of_memory", False) else
                  "stall" if getattr(exc, "stalled", False) else "time"}
@@ -496,7 +498,8 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, deadline: floa
         try:
             ranks = _snappy_ranks()
             src = _snappy_layers(ws, bashrc=bashrc, timeout=left, ranks=ranks)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            HB.raise_if_out_of_memory(ws, exc, f"route {route}")     # LAD-cfd-tmp72
             src = -1
             entry["snappy_timed_out"] = True
         entry["snappy_ranks"] = ranks
@@ -614,6 +617,7 @@ def fill_probe(ws: Path, *, deadline: float, threads: int) -> dict:
     try:
         rc, rec = _stage(ws, "B", timeout=min(PROBE_SECONDS, max(30.0, deadline - time.monotonic())), threads=threads)
     except subprocess.TimeoutExpired as exc:
+        HB.raise_if_out_of_memory(ws, exc, "the fill test")      # LAD-cfd-tmp72
         return {"ok": None, "why": _stopped_words(exc), "seconds": round(time.monotonic() - t0, 1)}
     msh = ws / "bodyfit_B.msh"
     ok = rc == 0 and msh.exists()
@@ -766,6 +770,39 @@ def _run_bodyfit_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT
     """One hex core run (_run_bodyfit_once); past the cell ceiling, built again on a coarser wall (CEILING_RETRIES)."""
     ws = Path(workspace)
     t0 = time.monotonic()
+    plan_text = (ws / P.SPEC_FILE).read_text() if (ws / P.SPEC_FILE).exists() else None
+    try:
+        return _run_bodyfit_retries(ws, t0, timeout=timeout, bashrc=bashrc)
+    except HB.OutOfMemoryStop as stop:
+        return _out_of_memory(ws, stop, plan_text)
+
+
+def _out_of_memory(ws: Path, stop: HB.OutOfMemoryStop, plan_text: str | None) -> dict:
+    """LAD-cfd-tmp72: the run ended out of memory on a box smaller than its plan's machine - nothing delivered, the plan
+    put back as it came (a ceiling retry or a fewer-layers pass never carries over), the reason said as memory, and
+    `out_of_memory` set so the product runs the same plan one machine up (contracts/native_time RUN-3)."""
+    from meshpipeline.sandbox.safe_exec import describe_native_result
+    if plan_text is not None:
+        (ws / P.SPEC_FILE).write_text(plan_text)
+    for d in (ws / "constant" / "polyMesh", ws / KEEP_DIR, ws / HX.CORE_DIR, ws / "_bodyfit_ceiling"):
+        shutil.rmtree(d, ignore_errors=True)
+    (ws / HX.JOIN_FILE).unlink(missing_ok=True)
+    words = (f"This machine ran out of memory during {stop.step} ({stop.used_gib:.1f} GB in use), so nothing was "
+             "made coarser: the same plan runs again on a bigger machine.")
+    try:
+        record = json.loads((ws / REPORT_FILE).read_text())
+    except (OSError, ValueError):
+        record = {}
+    record.update(out_of_memory={"rule": HB.RULE_OOM, "step": stop.step, "used_gib": round(stop.used_gib, 2),
+                                 "limit_gib": round(stop.limit_gib, 2)}, no_mesh_why=words)
+    (ws / REPORT_FILE).write_text(json.dumps(record, indent=1, default=str))
+    out = describe_native_result(returncode=1, args=[MODULE], stage="bodyfit", output=f"[BODYFIT_NO_MESH] {words}")
+    out.update(out_of_memory=True, used_gib=stop.used_gib, bodyfit=record)
+    logger.warning("bodyfit: %s", words)
+    return out
+
+
+def _run_bodyfit_retries(ws: Path, t0: float, *, timeout: int, bashrc: str) -> dict:
     out = _run_bodyfit_once(ws, timeout=timeout, bashrc=bashrc)
     for k in range(CEILING_RETRIES):
         cells = _over_ceiling_cells(ws, out)

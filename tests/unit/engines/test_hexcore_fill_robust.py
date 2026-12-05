@@ -436,3 +436,61 @@ def test_the_incomplete_mesh_message_carries_the_builders_why(tmp_path):
     assert "ended before it wrote its report" in DL.delivery_problem(tmp_path)
     (tmp_path / "bodyfit_report.json").write_text(json.dumps({"routes": [{"route": "P", "why": "stalled"}]}))
     assert DL.delivery_problem(tmp_path).endswith("Why: route P: stalled")
+
+
+# ------------------------------------------------- LAD-cfd-tmp72: out of memory ends the run, the plan kept ----
+def _oom():
+    from meshpipeline.sandbox.safe_exec import MemoryExpired
+    return MemoryExpired(["x"], 0.0, used_gib=12.9, limit_gib=14.0)
+
+
+def test_a_route_out_of_memory_ends_the_run_with_the_plan_kept(tmp_path, monkeypatch):
+    from meshpipeline.engines.bodyfit import plan as PL
+    from meshpipeline.engines.bodyfit import runner as RN
+    PL.write_spec(tmp_path, {"layers": 10, "wall_m": 0.02})
+    plan_before = (tmp_path / PL.SPEC_FILE).read_text()
+
+    def once(ws, **kw):
+        PL.write_spec(ws, {"layers": 10, "wall_m": 0.05})           # a pass that changed the plan on file
+        (ws / "constant" / "polyMesh").mkdir(parents=True)            # a mesh another route built
+        RN._route(ws, "P", {}, bashrc="", deadline=0.0, threads=1)
+        raise AssertionError("the run went on past a memory stop")
+
+    def stage(*a, **k):
+        raise _oom()
+    monkeypatch.setattr(RN, "_run_bodyfit_once", once)
+    monkeypatch.setattr(RN, "_route_once", lambda *a, **k: stage())
+    out = RN._run_bodyfit_local(tmp_path, timeout=60)
+    assert out["out_of_memory"] is True and out["used_gib"] == 12.9 and out["rc"] != 0
+    assert (tmp_path / PL.SPEC_FILE).read_text() == plan_before            # the plan as it came
+    assert not (tmp_path / "constant" / "polyMesh").exists()               # no other mesh delivered
+    said = json.loads((tmp_path / RN.REPORT_FILE).read_text())["no_mesh_why"]
+    assert "ran out of memory" in said and "same plan runs again on a bigger machine" in said
+
+
+def test_on_the_largest_machine_a_memory_stop_ends_that_route_only(tmp_path, monkeypatch):
+    from meshpipeline.contracts import mesh_machine as MM
+    from meshpipeline.engines.bodyfit import runner as RN
+    MM.write(tmp_path, {"where": "gce", "machine": MM.CEILING.name})
+    monkeypatch.setattr(RN, "_route_once", lambda *a, **k: (_ for _ in ()).throw(_oom()))
+    got = RN._route(tmp_path, "P", {}, bashrc="", deadline=0.0, threads=1)
+    assert got["stopped"] == "memory" and got["route"] == "P"
+    # with a bigger machine left the same stop ends the run
+    MM.write(tmp_path, {"where": "cloud_run", "machine": None})
+    try:
+        RN._route(tmp_path, "P", {}, bashrc="", deadline=0.0, threads=1)
+    except HB.OutOfMemoryStop as stop:
+        assert stop.step == "route P" and stop.used_gib == 12.9
+    else:
+        raise AssertionError("no stop")
+
+
+def test_a_cube_core_out_of_memory_ends_the_run_not_plain_tetrahedra(tmp_path, monkeypatch):
+    monkeypatch.setattr(HB.HX, "choose", lambda spec: (True, ""))
+    monkeypatch.setattr(HB, "build_core", lambda *a, **k: (_ for _ in ()).throw(_oom()))
+    try:
+        HB.prepare(tmp_path, {}, {}, foam=None, bashrc="", deadline=0.0)
+    except HB.OutOfMemoryStop as stop:
+        assert stop.step == "the cube core"
+    else:
+        raise AssertionError("no stop")
