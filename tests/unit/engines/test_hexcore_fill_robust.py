@@ -375,6 +375,12 @@ def test_the_cube_cutting_past_its_planned_stop_gives_way_to_tetrahedra(tmp_path
         raise subprocess.TimeoutExpired("castellation", 5)
     monkeypatch.setattr(HB, "_castellate", slow)
     monkeypatch.setattr(HB, "_write_case", lambda *a, **k: None)     # the case files are not this test
+    from meshpipeline.engines.bodyfit import hexcore as HX
+    # OFF by default (5 Dec: no time limit ends a step that is still making progress): the timeout goes up as before
+    assert HX.CAST_CAP_ON is False
+    with pytest.raises(subprocess.TimeoutExpired):
+        HB.build_core(tmp_path, spec, foam=lambda *a, **k: 0, bashrc="", deadline=time_now() + 1e6)
+    monkeypatch.setattr(HX, "CAST_CAP_ON", True)
     rec = HB.build_core(tmp_path, spec, foam=lambda *a, **k: 0, bashrc="", deadline=time_now() + 1e6)
     assert rec["ok"] is False and rec["cast_stopped_by_plan"] and rec["cast_plan"]["cubes_planned"] > 0
     assert "plain tetrahedra" in rec["words"] and "planned" in rec["words"]

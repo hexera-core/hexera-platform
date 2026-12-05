@@ -756,7 +756,9 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
     cls_area = {int(k): float(tri_area[core["_tri_class"] == k].sum()) for k in (core["fine_classes"] or {})}
     plan = HX.castellate_plan(HX.estimate_cubes(spec, core, float(tri_area.sum()), cls_area), len(tris))
     rec["cast_plan"] = plan
-    cast_end = min(deadline, time.monotonic() + float(plan["cap_s"]))
+    # (the plan's stop is off - HX.CAST_CAP_ON: no time limit ends a step that is still making progress; it becomes a
+    # progress check with the shared progress watch)
+    cast_end = min(deadline, time.monotonic() + float(plan["cap_s"])) if HX.CAST_CAP_ON else deadline
     try:
         why_cast = _castellate(cdir, rec, foam=foam, bashrc=bashrc, deadline=cast_end, ranks=ranks)
     except subprocess.TimeoutExpired as exc:

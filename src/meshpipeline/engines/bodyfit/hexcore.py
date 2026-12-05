@@ -438,6 +438,9 @@ CAST_FIXED_S = 1.0
 CAST_S_PER_MCUBE = 52.5
 CAST_S_PER_MTRI = 54.4
 CAST_CAP_FACTOR = 8.0
+#: OFF since 5 Dec (the owner: no time limit ends or refuses a step that is still making progress): the plan is kept
+#: and recorded as information; the stop returns only as a progress check (stalled or hopelessly crawling)
+CAST_CAP_ON = False
 CAST_CAP_FLOOR_S = 300.0
 
 
