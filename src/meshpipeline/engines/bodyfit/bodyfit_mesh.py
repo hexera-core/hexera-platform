@@ -625,22 +625,99 @@ def unmeshed_faces(gmsh) -> list[int]:
 #: LAD-cfd-tmp6: a face the wall mesh stopped on is meshed again once by gmsh's MeshAdapt (another 2D algorithm, which
 #: takes faces the Delaunay one leaves); still bare, the file is wrapped
 MEND_FACE_ALGORITHM = 1
+#: WALL-tmp27, ONE BAD FACE IS MENDED WHERE IT IS: the wall's 2D mesh goes on past a face it cannot mesh (gmsh's stop on
+#: the first such face left every face bare - b001_049: 102 bare faces, of which 10 really failed), so only the faces
+#: that failed are meshed again, and bare faces that make up pieces of their own (no curve shared with a meshed face)
+#: smaller than SPECK_SHARE of the wall cell across are left out of the wall: specks that hold no cell (049: four
+#: pairs of faces 0.01-0.4 mm across, the wall cell 9.2 mm). A bare face joined to the meshed wall still wraps the file
+RULE_FACE_MEND = "WALL-tmp27"
+SPECK_SHARE = 0.25
+
+
+def _face_curves(gmsh, s: int) -> set[int]:
+    return {abs(int(t)) for _d, t in gmsh.model.getBoundary([(2, s)], combined=False, oriented=False)}
+
+
+def _face_pieces(gmsh, faces: list[int]) -> list[tuple[list[int], bool]]:
+    """The faces grouped into pieces joined by shared curves, each with whether it shares a curve with a face not in
+    `faces` (sorted, deterministic)."""
+    inside = set(faces)
+    seen: set[int] = set()
+    out = []
+    for s0 in sorted(faces):
+        if s0 in seen:
+            continue
+        piece, stack, touches = [], [s0], False
+        seen.add(s0)
+        while stack:
+            s = stack.pop()
+            piece.append(s)
+            for c in _face_curves(gmsh, s):
+                for f in (abs(int(x)) for x in gmsh.model.getAdjacencies(1, c)[0]):
+                    if f not in inside:
+                        touches = True
+                    elif f not in seen:
+                        seen.add(f)
+                        stack.append(f)
+        out.append((sorted(piece), touches))
+    return out
+
+
+def bare_specks(gmsh, bare: list[int], size_mm: float) -> tuple[list[int], list[int], list[float]]:
+    """(faces left out, faces kept bare, each left-out piece's size in mm) of the bare faces `bare`: the pieces made of
+    bare faces only (none shares a curve with a meshed face) whose box is under `size_mm` across (WALL-tmp27)."""
+    out: list[int] = []
+    kept: list[int] = []
+    sizes: list[float] = []
+    for piece, touches in _face_pieces(gmsh, bare):
+        bb = np.array([gmsh.model.getBoundingBox(2, s) for s in piece], float).reshape(-1, 6)
+        across = float(np.linalg.norm(bb[:, 3:].max(axis=0) - bb[:, :3].min(axis=0)))
+        if not touches and across < size_mm:
+            out += piece
+            sizes.append(across)
+        else:
+            kept += piece
+    return sorted(out), sorted(kept), sizes
+
+
+def specks_words(rec: dict | None) -> str:
+    """WALL-tmp27's sentence ('' when no speck was left out)."""
+    sp = ((rec or {}).get("bare_faces") or {}).get("specks") if isinstance(rec, dict) else None
+    if not isinstance(sp, dict) or not sp.get("faces"):
+        return ""
+    n = int(sp.get("pieces") or 0)
+    what = "tiny loose piece" if n == 1 else "tiny loose pieces"
+    return (f"{n} {what} of the drawing, at most {float(sp['largest_mm']):.2g} mm across, could not be meshed and "
+            "were left out of the wall: each is far smaller than a wall cell.")
 
 
 def _mesh_wall_or_mend(gmsh, spec: dict, rec: dict) -> bool:
-    """The wall's 2D mesh (_mesh_wall). When gmsh stops on faces it cannot mesh as drawn (their curves' cells do not
-    close a loop, a face with no room), those faces are meshed again by MEND_FACE_ALGORITHM; True when every face has
-    its triangles, False with the record saying which faces stayed bare and where (the caller wraps the file). Any
-    other stop is raised as before."""
+    """The wall's 2D mesh (_mesh_wall), going on past a face gmsh cannot mesh as drawn (its curves' cells do not close
+    a loop, a face with no room, a periodic face it cannot open); the faces left bare are meshed again by
+    MEND_FACE_ALGORITHM and specks of bare faces left out (WALL-tmp27). True when every face kept has its triangles,
+    False with the record saying which faces stayed bare and where (the caller wraps the file). Any other stop is
+    raised as before."""
+    abort = gmsh.option.getNumber("General.AbortOnError")
+    gmsh.option.setNumber("General.AbortOnError", 0)
+    try:
+        return _mesh_wall_mended(gmsh, spec, rec)
+    finally:
+        gmsh.option.setNumber("General.AbortOnError", abort)
+
+
+def _mesh_wall_mended(gmsh, spec: dict, rec: dict) -> bool:
+    first = ""
     try:
         _mesh_wall(gmsh, spec, rec, None)
-        return True
     except Exception as exc:  # noqa: BLE001 - judged by what is left bare
-        bare = unmeshed_faces(gmsh)
-        if not bare:
+        if not unmeshed_faces(gmsh):
             raise
         first = str(exc)[:160]
-    out: dict = {"rule": RULE_JOIN, "faces": bare[:20], "count": len(bare), "why": first,
+    bare = unmeshed_faces(gmsh)
+    if not bare:
+        return True
+    out: dict = {"rule": RULE_JOIN, "mend_rule": RULE_FACE_MEND, "faces": bare[:20], "count": len(bare),
+                 "why": first or "the 2D mesh left them bare",
                  "at_mm": [[round(x, 3) for x in gmsh.model.getBoundingBox(2, s)] for s in bare[:5]]}
     rec["bare_faces"] = out
     for s in bare:
@@ -651,11 +728,17 @@ def _mesh_wall_or_mend(gmsh, spec: dict, rec: dict) -> bool:
     except Exception as exc:  # noqa: BLE001
         out["again"] = str(exc)[:160]
     left = unmeshed_faces(gmsh)
-    out["left"] = len(left)
-    if not left:
+    specks, kept, sizes = bare_specks(gmsh, left, SPECK_SHARE * float(spec["wall_m"]) * MM)
+    if specks:
+        out["specks"] = {"rule": RULE_FACE_MEND, "faces": specks[:20], "count": len(specks), "pieces": len(sizes),
+                         "largest_mm": round(max(sizes), 4)}
+        out["words"] = specks_words(rec)
+    out["left"] = len(kept)
+    if not kept:
         out["mended"] = True
         return True
-    rec["why"] = (f"{len(left)} of the part's faces could not be meshed as drawn (their edges do not close a loop, or "
+    out["kept_bare"] = kept[:20]
+    rec["why"] = (f"{len(kept)} of the part's faces could not be meshed as drawn (their edges do not close a loop, or "
                   "there is no room inside them)")
     return False
 

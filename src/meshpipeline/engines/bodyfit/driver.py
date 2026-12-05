@@ -530,6 +530,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         joined = ((rec.get("surface") or {}).get("join") or {}).get("words")
         if joined:
             lines.append(str(joined))
+        # WALL-tmp27: specks of the drawing that could not be meshed, left out of the wall
+        specks = ((rec.get("surface") or {}).get("bare_faces") or {}).get("words")
+        if specks:
+            lines.append(str(specks))
         # LAD-cfd-28: air the body and the floor close off, left out of the fluid
         pocket = ((rec.get("surface") or {}).get("closed_pockets") or {}).get("words")
         if pocket:

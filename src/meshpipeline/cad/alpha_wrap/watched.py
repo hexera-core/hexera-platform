@@ -108,7 +108,7 @@ class Loop:
         # a fast loop (the gate's moves) hands on only every `every`-th tick: the watch keeps a pace entry per count
         self.every = max(1, int(every))
         self._n = 0
-        self.verdict = None
+        self.verdict: Any = None
 
     def tick(self, done: float | None = None) -> bool:
         """Report progress; True once the loop is stuck (stop it, take the next planned step)."""

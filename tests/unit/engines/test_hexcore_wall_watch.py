@@ -173,3 +173,72 @@ def test_the_retry_one_size_coarser_is_decided_by_the_plan_not_the_clock(tmp_pat
     record = {}
     WRP.run(tmp_path, {"wrap": {}}, record, deadline=time.monotonic() - 60.0, **args)
     assert len(calls) == 1 and record["wrap"]["retry_coarser"]["safety_stop"]
+
+
+def _box_and_speck(gmsh):
+    """A 10 mm box and a loose 0.2 mm sphere (a speck) in one gmsh model, synchronized: (box faces, speck faces)."""
+    gmsh.model.add("t")
+    b = gmsh.model.occ.addBox(0, 0, 0, 10, 10, 10)
+    s = gmsh.model.occ.addSphere(30, 30, 30, 0.1)
+    gmsh.model.occ.synchronize()
+    box = sorted(abs(int(t)) for _d, t in gmsh.model.getBoundary([(3, b)], oriented=False))
+    speck = sorted(abs(int(t)) for _d, t in gmsh.model.getBoundary([(3, s)], oriented=False))
+    return box, speck
+
+
+def _fake_wall(gmsh, bare_on: list[int], calls: list):
+    """A wall mesh that meshes every face and leaves the faces bare_on bare, raising as gmsh does on the first try."""
+    def run(g, spec, rec, wall):
+        gmsh.model.mesh.generate(2)
+        gmsh.model.mesh.clear([(2, s) for s in bare_on])
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("The 1D mesh seems not to be forming a closed loop")
+    return run
+
+
+@pytest.mark.parametrize("bad_on_the_wall", [False, True])
+def test_a_face_that_cannot_be_meshed_is_mended_where_it_is(monkeypatch, bad_on_the_wall):
+    """WALL-tmp27: the wall mesh goes on past a bad face; a loose speck far under a wall cell is left out and said, a
+    bare face joined to the meshed wall is kept bare and the file goes on to the wrap."""
+    import gmsh
+
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    BM._start(gmsh, 1)
+    try:
+        gmsh.option.setNumber("Mesh.MeshSizeMax", 2.0)
+        box, speck = _box_and_speck(gmsh)
+        bare = speck + (box[:1] if bad_on_the_wall else [])
+        calls: list = []
+        monkeypatch.setattr(BM, "_mesh_wall", _fake_wall(gmsh, bare, calls))
+        rec: dict = {}
+        ok = BM._mesh_wall_or_mend(gmsh, {"wall_m": 2.0 / BM.MM}, rec)
+        assert gmsh.option.getNumber("General.AbortOnError") == 2      # put back as it was
+        bf = rec["bare_faces"]
+        assert len(calls) == 2 and bf["count"] == len(bare) and bf["specks"]["faces"] == speck
+        assert bf["specks"]["pieces"] == 1 and bf["specks"]["largest_mm"] < 0.5
+        if bad_on_the_wall:
+            assert not ok and bf["left"] == 1 and bf["kept_bare"] == box[:1] and "1 of the part" in rec["why"]
+        else:
+            assert ok and bf["mended"] and bf["left"] == 0
+            words = BM.specks_words(rec)
+            assert words.startswith("1 tiny loose piece of the drawing") and "left out of the wall" in words
+    finally:
+        gmsh.finalize()
+
+
+def test_a_wall_with_no_bad_face_meshes_once_and_says_nothing(monkeypatch):
+    import gmsh
+
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    BM._start(gmsh, 1)
+    try:
+        gmsh.option.setNumber("Mesh.MeshSizeMax", 2.0)
+        _box_and_speck(gmsh)
+        calls: list = []
+        monkeypatch.setattr(BM, "_mesh_wall", lambda g, s, r, w: (gmsh.model.mesh.generate(2), calls.append(1)))
+        rec: dict = {}
+        assert BM._mesh_wall_or_mend(gmsh, {"wall_m": 2.0 / BM.MM}, rec)
+        assert calls == [1] and "bare_faces" not in rec and BM.specks_words(rec) == ""
+    finally:
+        gmsh.finalize()
