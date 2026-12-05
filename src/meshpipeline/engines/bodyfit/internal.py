@@ -90,6 +90,35 @@ def spaces_count(fluid: dict) -> int:
         return 1
 
 
+def unfed_spaces(fluid: dict, rec: dict) -> dict | None:
+    """INT-tmp16 on the staged wall's and the inside wrap's passages (as fluid_solid does on the CAD kernel's spaces):
+    the fluid is separate spaces and NONE holds an inlet and an outlet, so no flow passes and no mesh of it can be a
+    flow case (each piece misses an inflow or an outflow). The step-aside's facts - the shared two_fluids words, its
+    problem for the stage and the one click back to the openings - or None when a space is fed (INT-tmp16 meshes it)."""
+    from meshpipeline.engines.bodyfit import fluid_solid as FS
+    from meshpipeline.engines.bodyfit.region_sanity import REMARK_CHOICE
+    spaces = [sp for sp in fluid.get("spaces") or [] if isinstance(sp, dict)]
+    if len(spaces) < 2:
+        return None
+    roles = {str(k): str(v) for k, v in (rec.get("roles") or {}).items()}
+    held = [sorted(str(n) for n in sp.get("openings") or []) for sp in spaces]
+    if any({"inlet", "outlet"} <= {roles.get(n, "") for n in names} for names in held):
+        return None
+    inlets = sorted(n for n, r in roles.items() if r == "inlet")
+    if not inlets:
+        return None
+    inlet = inlets[0]
+    with_inlet = next((set(names) for names in held if inlet in names), {inlet})
+    cut_off = sorted(n for n, r in roles.items() if r == "outlet" and n not in with_inlet)
+    kw = {"inlet": inlet, "outlets": " or ".join(cut_off) or "the other openings", "n": len(spaces),
+          "groups": "; ".join(" + ".join(names) or "no opening" for names in held)}
+    why = FS.why_words("two_fluids", **kw)
+    return {"code": "two_fluids", "words": FS.aside_words("two_fluids", **kw),
+            "problem": FS.problem_of("two_fluids", why[:1].upper() + why[1:] + ".",
+                                     {"inlet": inlet, "not_reached": cut_off, "spaces": held}),
+            "choices": [dict(REMARK_CHOICE)]}
+
+
 def take_held(ws: Path, held: Path, kernel: dict, wrap_m3: float | None,
               wrap_rec: dict | None = None) -> tuple[dict, dict]:
     """INT-tmp27: the CAD kernel's held solid made the fluid (its record written ok, with what it was weighed
@@ -1256,6 +1285,11 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         record_staging_stop(ws, "hex core", refused)
         await _tell(publish, refused[:1].upper() + refused[1:], "bodyfit:passages")
         return await stop(STAGING_REFUSED)
+    unfed = unfed_spaces(fluid, rec)
+    if unfed is not None:
+        # INT-tmp16, on the staged wall's and the wrap's passages: no space joins an inlet to an outlet - said now,
+        # with the way back to the openings, not after meshing pieces no flow case can be made of
+        return await aside(unfed["code"], unfed["words"], {k: unfed[k] for k in ("problem", "choices")})
     from meshpipeline.engines.bodyfit import region_sanity as RS
     # INT-tmp41: the fluid region built, read against the part's inside - a token region is meshed, never passed clean
     region = await asyncio.to_thread(RS.check, ws, state, rec, fluid)
@@ -1321,6 +1355,8 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         plan2 = None
         if got:
             got, fluid2, refused2 = await passages_of(got, _wrapped_fluid(ws))
+            if not refused2 and unfed_spaces(fluid2, got) is not None:
+                refused2 = "no space joins an inlet to an outlet"         # INT-tmp16: no flow case to mesh
             plan2 = None if refused2 else await asyncio.to_thread(plan_case, ws, state, got, fluid2)
             if plan2 is not None:
                 region = await asyncio.to_thread(RS.check, ws, state, got, fluid2)      # INT-tmp41, on this region
