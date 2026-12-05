@@ -3699,3 +3699,11 @@ Kept, with reasons:
 - The staging ladder's classification: the ninety-fourth (listed for the owner).
 - The double read and recognise: the open speed item. The ids are matched on the same file read the same way
   (recognition is deterministic for one reader); every feature is still checked before it is removed.
+
+## 2026-12-06 - a hundred-and-twenty-ninth review: nothing new
+
+Kept, with reasons:
+- A tick on a flow stage on a deployment with simplification off is said as `not_structural` ("it is for parts meshed
+  for a structural (FEA) analysis"), not `unavailable`: both are true there, and the route's is the one that holds
+  whatever the deployment.
+- The resume's repaired CAD and the screen margin: the owner's items.
