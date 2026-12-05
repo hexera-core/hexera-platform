@@ -32,6 +32,8 @@ def _open(live, sid: str, *, offered: bool = True, **proposal) -> None:
         }
         if (s.includes('/geometry/__S__/check/faces/by-id/')) {
           window.__byid = (window.__byid || []).concat([decodeURIComponent(s.split('/by-id/')[1])]);
+          if (window.__byidStatus) return Promise.resolve(new Response(JSON.stringify({detail: 'no'}),
+            {status: window.__byidStatus, headers: {'Content-Type': 'application/json'}}));
           return json(FACE);
         }
         return real(u, o);
@@ -212,6 +214,25 @@ def test_restored_marks_wait_for_their_own_part_when_another_parts_stage_binds_f
       return {chips: window.__chips.items('simp-held').map((i) => i.value.id), byid: window.__byid};
     })()""".replace("__S__", sid))
     assert asked == {"chips": ["Face_12"], "byid": ["Face_12"]}
+
+
+def test_a_confirmed_mark_on_a_started_run_is_left_unlit_without_an_error(live):
+    # once the run started the server no longer looks faces up (409): a form drawn again keeps the mark's chip, unlit,
+    # and says nothing - never a warning on every redraw
+    sid = "simpmarksstarted"
+    live.evaluate("""(() => { window.__byidStatus = 409; window.__warned = [];
+      const w = console.warn.bind(console); console.warn = (...a) => { window.__warned.push(String(a[0])); w(...a); };
+    })()""")
+    try:
+        _open(live, sid, simplify=True,
+              simplify_marks={"held": [{"id": "Face_12", "label": "Face 12", "map": "m1"}], "loaded": []})
+        live.wait_for("(window.__byid || []).includes('Face_12')", timeout=10, what="the mark's face to be asked for")
+        live.evaluate("new Promise((r) => setTimeout(r, 300))")
+        assert live.evaluate("window.__chips.items('simp-held').length") == 1
+        assert live.evaluate("window._vdbg.facepick.lit()") == 0
+        assert not [w for w in live.evaluate("window.__warned") if "could not be lit" in w]
+    finally:
+        live.evaluate("window.__byidStatus = 0")
 
 
 def test_a_confirmed_mark_from_another_map_is_never_lit_on_this_one(live):

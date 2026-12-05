@@ -2993,6 +2993,11 @@ Kept, with reasons:
   none was started) and is reused by the next press, the other refusals after it (UNIT_FIRST, the stage's question)
   already follow it, and a shell settled there drops the marks - checked first, they would refuse marks never used.
 
+Live, 938b7e640 (passes 82-84: each attempt promotes its own file): own load simplified - 24 fillets, "less than
+0.001%", the check 116.6 s, the staging proof 2.3 s; the delivery manifest built from the simplified part with no
+gaps (7 deliverables) - the per-attempt file promoted and handed back; marks: stale 409, ok 200, back with their map,
+gone 409; unticked: succeeded, no section; ticked under the standard load: 24 fillets, 0.003%, the check 29 s.
+
 ## 2026-12-06 - an eighty-fifth review: no correctness finding; two wordings fixed, two kept
 
 The review traced the run-start choice, the graph edges and the dispatch check, delivery and the manifest, the
@@ -3006,4 +3011,14 @@ correctness bug.
 
 Kept, with reasons:
 - The deploy guard (cad_simplify with app needs fleet): the owner's item.
+- The branch's size (the split, above).
+
+## 2026-12-06 - an eighty-sixth review: no correctness finding; one noisy redraw fixed, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) once the run started, the face lookup by id answers 409, but the form drawn again still restores the confirmed marks and asks for each: faceById threw on the 409, and every redraw warned "a confirmed mark could not be lit" | faceById reads 409 as it reads 404 - no face to light: the chip stays, unlit, and nothing is said. UI test: by-id answering 409, the mark's chip kept, unlit, no warning (fails on the old code) |
+
+Kept, with reasons:
+- A resumed run hands back the upload as its repaired CAD: the owner's item.
 - The branch's size (the split, above).

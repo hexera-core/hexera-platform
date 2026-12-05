@@ -155,10 +155,11 @@ export async function faceAt(sessionId, point, normal) {
 }
 
 /** A face named by its id ({id, label, sig, highlight}, as faceAt answers; {id: null} when the part has no such face),
- *  or null when the part has no face map: a mark confirmed before, lit again when its form is drawn again. */
+ *  or null when the part has no face map or its run has started (409: faces are no longer looked up for it): a mark
+ *  confirmed before, lit again when its form is drawn again - left unlit then, never an error on every redraw. */
 export async function faceById(sessionId, id) {
   const r = await apiFetch(`/api/v1/geometry/${sessionId}/check/faces/by-id/${encodeURIComponent(id)}`, { headers: headers() });
-  if (r.status === 404) return null;
+  if (r.status === 404 || r.status === 409) return null;
   if (!r.ok) throw await readError(r);
   return r.json();
 }
