@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from pathlib import Path
 
 import numpy as np
@@ -106,8 +105,9 @@ def test_openings_the_wrap_cannot_reach_are_left_as_wall_and_the_rest_wrapped_on
     ws, patches = _wrap_ws(tmp_path)
     calls = []
 
-    def wrap(T, ops, workdir, *, timeout_s, log, seal_mm, closed):
-        calls.append(([o.name for o in ops], [c.name for c in closed], timeout_s))
+    def wrap(T, ops, workdir, *, log, seal_mm, closed, **kw):
+        assert "timeout_s" not in kw                                   # INT-tmp48: the wrap holds no clock
+        calls.append(([o.name for o in ops], [c.name for c in closed]))
         if len(calls) == 1:
             raise IW.InsideRefused("not_reached", "The wrap could not get into outlet_2 ...",
                                    {"refusal": {"names": ["outlet_2"]}}, users=True)
@@ -137,25 +137,35 @@ def test_a_wrap_that_cannot_keep_an_inlet_and_an_outlet_still_refuses(tmp_path, 
         IS.stage_by_inside_wrap(ws, ws / "_stls", intake_patches=patches, why="test")
 
 
-def test_the_wrap_plans_its_time_to_the_staging_deadline(tmp_path):
-    from meshpipeline.cad.alpha_wrap.inside_stage import CLOCK_MIN_S, clocked
-    from meshpipeline.engines.bodyfit.internal import STAGING_BUDGET_SHARE, plan_staging_clock
-    assert clocked(tmp_path, 1800.0) == 1800.0                     # no deadline written: the wrap's own clock
-    now = time.time()
-    plan_staging_clock(tmp_path, 1000.0, now=now)
-    assert clocked(tmp_path, 1800.0) == pytest.approx(STAGING_BUDGET_SHARE * 1000.0, abs=5.0)
-    plan_staging_clock(tmp_path, 10.0, now=now)
-    assert clocked(tmp_path, 1800.0) == CLOCK_MIN_S
-    plan_staging_clock(tmp_path, None)
-    assert clocked(tmp_path, 1800.0) == 1800.0
+def test_the_staging_holds_no_clock():
+    # INT-tmp21 as amended by INT-tmp48: no staging deadline, no share of the job's time, no guard clock on the CAD
+    # kernel's try - each runs while it progresses and gives way only on a stall or a crawl
+    from meshpipeline.cad.alpha_wrap import inside_stage as S
+    from meshpipeline.engines.bodyfit import internal as I
+    for gone in ("plan_staging_clock", "fluid_guard_s", "plan_clock_s", "FLUID_GUARD_S", "FLUID_GUARD_FOLLOWED_S",
+                 "FLUID_BUDGET_SHARE", "STAGING_BUDGET_SHARE"):
+        assert not hasattr(I, gone), gone
+    assert not hasattr(S, "clocked") and I.RULE_STAGING_CLOCK == "INT-tmp21" and I.FLUID_KIND == "cad_surface"
 
 
-def test_the_cad_kernels_try_is_capped_when_a_way_follows_and_by_the_deadline():
-    from meshpipeline.engines.bodyfit.internal import FLUID_GUARD_FOLLOWED_S, FLUID_GUARD_S, fluid_guard_s
-    assert fluid_guard_s(None, followed=False) == FLUID_GUARD_S
-    assert fluid_guard_s(None, followed=True) == FLUID_GUARD_FOLLOWED_S < FLUID_GUARD_S
-    assert fluid_guard_s(2700.0, followed=True) == pytest.approx(675.0)
-    assert fluid_guard_s(30.0, followed=True) == 60.0
+def test_a_stalled_cad_kernel_build_gives_way_in_the_watchs_words(tmp_path, monkeypatch):
+    from meshpipeline.engines import progress_watch as PW
+    from meshpipeline.engines import watched_step as WS
+    from meshpipeline.engines.bodyfit import fluid_solid as FS
+    from meshpipeline.engines.bodyfit import internal as I
+    t = [0.0]
+    w = PW.Watch(I.FLUID_KIND, clock=lambda: t[0], plain=I.FLUID_PLAIN)
+    t[0] = 2 * PW.STAGE_KINDS[I.FLUID_KIND].window_s
+    assert w.stuck() is not None
+
+    def stopped(args, kind, **kw):
+        assert kind == I.FLUID_KIND and "timeout" not in kw
+        raise WS.StepStopped(args, w.record(stopped="process group"))
+    monkeypatch.setattr(WS, "run_step", stopped)
+    rec = I.build_fluid(tmp_path, {"cad": "x"})
+    assert rec["ok"] is False and rec["code"] == "stalled" and rec["stopped"] == "stall"
+    assert "built another way" in rec["words"] and rec["watch"]["words"] == rec["words"]
+    assert json.loads((tmp_path / FS.RECORD_FILE).read_text())["code"] == "stalled"
 
 
 def _big_plate_part(side_mm: float):
@@ -191,7 +201,7 @@ def test_a_part_too_big_for_the_wrap_is_wrapped_once_coarser_or_refused_past_hal
         ran.append(a[3])
         return {"ok": False, "why": "stopped in the test"}
     with pytest.raises(IW.InsideRefused) as err:
-        IW.wrap_inside(T, ops, tmp_path / "w", timeout_s=60.0, program=program, log=lambda s: None)
+        IW.wrap_inside(T, ops, tmp_path / "w", program=program, log=lambda s: None)
     rec = json.loads((tmp_path / "w" / "inside_wrap_record.json").read_text())
     if coarsened:
         assert err.value.code == "program" and ran and rec["coarsened"]["rule"] == "INT-tmp20"
@@ -355,12 +365,12 @@ def test_a_fluid_the_cad_kernel_could_not_build_is_meshed_as_the_staged_wall_bef
     ws, rec, I = _drive_ws(tmp_path, monkeypatch, said)
     monkeypatch.setattr(I, "stage", lambda *a, **kw: rec)
     monkeypatch.setattr(I, "fluid_job", lambda ws_, r: {"cad": "x"})
-    monkeypatch.setattr(I, "build_fluid", lambda ws_, job, guard_s=None: (guards.append(guard_s), {
+    monkeypatch.setattr(I, "build_fluid", lambda ws_, job, **kw: (guards.append(kw), {
         "ok": False, "code": "cap_failed", "problem": {"words": "the rim of outlet is not a closed loop"}})[1])
     monkeypatch.setattr(I, "_inside_wrap_staging", lambda *a, **kw: (wrapped.append(1), None)[1])
     monkeypatch.setattr(I, "triangle_wall_staging", lambda ws_, state, r: (r, {"ok": True, "triangle_wall": True}))
     _drive(I, ws)
-    assert guards == [I.FLUID_GUARD_FOLLOWED_S] and not wrapped and "bodyfit:triangle-wall" in said
+    assert guards == [{}] and not wrapped                          # INT-tmp48: no guard clock passed and "bodyfit:triangle-wall" in said
     assert json.loads((ws / I.OUTCOME_FILE).read_text())["stepped_aside"] == "no_field"
     # no triangle wall either: the wrap, then the step-aside with the kernel's own code
     monkeypatch.setattr(I, "triangle_wall_staging", lambda ws_, state, r: None)
@@ -374,7 +384,7 @@ def test_a_cad_fluid_with_a_space_left_out_tells_it_and_meshes_the_rest(tmp_path
     ws, rec, I = _drive_ws(tmp_path, monkeypatch, said)
     monkeypatch.setattr(I, "stage", lambda *a, **kw: rec)
     monkeypatch.setattr(I, "fluid_job", lambda ws_, r: {"cad": "x"})
-    monkeypatch.setattr(I, "build_fluid", lambda ws_, job, guard_s=None: {
+    monkeypatch.setattr(I, "build_fluid", lambda ws_, job: {
         "ok": True, "interior_point": [0.005, 0.005, 0.01],
         "spaces_left_out": [{"openings": ["outlet_2"], "words": "the space at about (5, 5, 40) mm holds only outlet_2"}]})
     monkeypatch.setattr(I, "plan_case", lambda ws_, state, r, fluid: (seen.append(r), None)[1])
@@ -453,7 +463,7 @@ def test_a_space_that_gives_no_mesh_is_told_and_the_others_delivered(tmp_path, m
     monkeypatch.setattr(R, "_census", lambda *a, **kw: {})
     monkeypatch.setattr(R, "export_volume_vtk", lambda *a, **kw: None)
     monkeypatch.setattr(PA, "passage_of_polymesh", lambda *a, **kw: {})
-    out = IR.run_spaces(tmp_path, spec, spaces, timeout=600.0, bashrc="/dev/null")
+    out = IR.run_spaces(tmp_path, spec, spaces, bashrc="/dev/null")
     assert out["rc"] == 0
     (gone,) = out["bodyfit"]["spaces_not_meshed"]
     assert gone["openings"] == ["inlet_1", "outlet_1"] and "could not be meshed" in gone["words"]
@@ -462,7 +472,7 @@ def test_a_space_that_gives_no_mesh_is_told_and_the_others_delivered(tmp_path, m
     import shutil
     shutil.rmtree(tmp_path / IR.SPACES_DIR, ignore_errors=True)
     monkeypatch.setattr(IR, "_run_one", lambda sub, sub_spec, **kw: {"rc": 1, "bodyfit": {}})
-    assert IR.run_spaces(tmp_path, spec, spaces, timeout=600.0, bashrc="/dev/null")["rc"] != 0
+    assert IR.run_spaces(tmp_path, spec, spaces, bashrc="/dev/null")["rc"] != 0
 
 
 def test_the_driver_tells_the_local_fixes_and_records_the_spaces_left_out(tmp_path, monkeypatch):

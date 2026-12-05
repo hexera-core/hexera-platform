@@ -580,8 +580,9 @@ def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
     t0 = time.monotonic()
     W = WF = WL = None
     for k in range(WALL_REFITS + 1):
+        # INT-tmp48: mmgs runs while it progresses (watched), no clock
         W, WF, rr = RM.remesh(V, F, ws / "_isurface_remesh", hmax=hmax, hmin=hmin, thin_floor=0.0,
-                              timeout=1800.0, patch=L, sizes=sv, ridge_deg=ridge)
+                              patch=L, sizes=sv, ridge_deg=ridge)
         WL = rr.pop("patch_labels")
         est = wall_cells(spec, int(len(WF)))
         rec["wall_estimate"] = est
@@ -595,8 +596,7 @@ def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
     WL = np.asarray(WL, np.int64)
     W, rec["put_back"] = put_back(W, WF, V, F, PUT_BACK_REACH_CELLS * hmax)
     target = np.clip(law.many(W), hmin, hmax)
-    W2, WF2, grec = G.gate(W, WF, tol=0.5 * float((rr.get("hausdorff_mm") or [hmax / 20.0])[0]), target=target,
-                           seconds=600.0)
+    W2, WF2, grec = G.gate(W, WF, tol=0.5 * float((rr.get("hausdorff_mm") or [hmax / 20.0])[0]), target=target)
     W2 = float32_round(W2)
     ck = G.checks(W2, WF2)
     rec["gate"] = {"checks": ck, "seconds": grec.get("seconds")}

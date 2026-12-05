@@ -67,9 +67,8 @@ NARROW_PCT = 2.0
 #: the skin's triangles are estimated as the part's area over this x alpha^2; over SKIN_FACES_MAX the wrap is refused
 SKIN_AREA_PER_FACE = 0.433
 SKIN_FACES_MAX = 6_000_000
-#: the wrap program's memory cap (GB) and the share of the stage's time it may take
+#: the wrap program's memory cap (GB); INT-tmp48: no share of a clock - it runs while it progresses
 WRAP_GB = 24.0
-WRAP_TIME_SHARE = 0.5
 #: a skin farther than this many offsets past the part's own box got out: a leak
 LEAK_OFFSETS = 0.5
 #: free rays shot from each confirmed centre to find its plane
@@ -534,13 +533,16 @@ def place_seed(sd, o: Opening, offset: float, in_material=None) -> np.ndarray:
 
 # ------------------------------------------------------------------------------------------- the wrap program ----
 def run_inside_program(soup_stl: Path, seeds_xyz: Path, out_stl: Path, alpha: float, offset: float, *,
-                       timeout: float, gb: float = WRAP_GB, exe: str | None = None) -> dict:
+                       gb: float = WRAP_GB, exe: str | None = None) -> dict:
     """One seeded wrap by hexera-alphawrap --seeds: {"ok", "seconds", "faces", "why", "memory"}. Its address space is
-    capped at `gb` GB: a wrap that needs more ends with "memory" true."""
+    capped at `gb` GB: a wrap that needs more ends with "memory" true. INT-tmp48: it runs to its end while it gives
+    progress tokens (its output, its skin file growing) and is stopped only on a stall or a crawl ("stalled" true,
+    the watch's sentence in "words") - never at a time."""
     import resource
     import subprocess
 
     from meshpipeline.cad.alpha_wrap.wrap import binary
+    from meshpipeline.engines.watched_step import run_captured, stop_words
     exe = exe or binary()
     if not exe:
         return {"ok": False, "why": "the wrap program (hexera-alphawrap) is not installed on this machine"}
@@ -549,13 +551,15 @@ def run_inside_program(soup_stl: Path, seeds_xyz: Path, out_stl: Path, alpha: fl
     def limit() -> None:                               # pragma: no cover - runs in the child
         resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
     t0 = time.monotonic()
+    then = "so the wrap at this size was given up"
     try:
-        r = subprocess.run([exe, "--seeds", str(seeds_xyz), str(soup_stl), str(out_stl), repr(float(alpha)),
-                            repr(float(offset))], capture_output=True, text=True, timeout=max(30.0, float(timeout)),
-                           check=False, preexec_fn=limit)
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "timed_out": True, "seconds": round(time.monotonic() - t0, 1),
-                "why": f"the wrap did not finish within {timeout / 60:.0f} minutes"}
+        r = run_captured([exe, "--seeds", str(seeds_xyz), str(soup_stl), str(out_stl), repr(float(alpha)),
+                          repr(float(offset))], "wrap", log_path=Path(out_stl).with_suffix(".log"),
+                         outputs=[out_stl], preexec_fn=limit, plain="wrapping of the part")
+    except subprocess.TimeoutExpired as exc:
+        facts = getattr(getattr(exc, "record", None), "facts", lambda **_k: None)(then=then)
+        return {"ok": False, "stalled": True, "seconds": round(time.monotonic() - t0, 1),
+                "why": stop_words(exc, then=then), **({"watch": facts} if facts else {})}
     out: dict = {"ok": r.returncode == 0 and Path(out_stl).is_file(), "rc": r.returncode,
                  "seconds": round(time.monotonic() - t0, 1)}
     for line in reversed(r.stdout.strip().splitlines()):
@@ -1011,7 +1015,7 @@ def _sizes_from(narrowest: float) -> tuple[float, float]:
     return alpha, OFFSET_SHARE * alpha
 
 
-def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeout_s: float,
+def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *,
                 narrowest_mm: float | None = None, hmax_mm: float | None = None, seal_mm: float | None = None,
                 log=print, program=run_inside_program, closed: list[Opening] | None = None) -> InsideWall:
     """WRAP-7 end to end on the part's own triangles (mm): planes, lids, seeds, the wrap (twice when the measured
@@ -1027,8 +1031,7 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
 
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    t0 = time.monotonic()
-    deadline = t0 + float(timeout_s)
+    t0 = time.monotonic()           # INT-tmp48: for the record's seconds only - no step here is stopped by a clock
     part_T = np.asarray(part_T, np.float64).reshape(-1, 3, 3)
     P = part_T.reshape(-1, 3)
     lo, hi = P.min(axis=0), P.max(axis=0)
@@ -1153,23 +1156,27 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
         write_stl(soup, *_vf(soup_T))
         np.savetxt(workdir / "inside_seeds.xyz", seeds, fmt="%.10g")
         out = workdir / "inside_skin.stl"
-        r = program(soup, workdir / "inside_seeds.xyz", out, alpha, offset,
-                    timeout=WRAP_TIME_SHARE * max(60.0, deadline - time.monotonic()))
+        r = program(soup, workdir / "inside_seeds.xyz", out, alpha, offset)
         a_rec = {"alpha_mm": round(alpha, 6), "offset_mm": round(offset, 7),
-                 **{k: r.get(k) for k in ("seconds", "faces", "why", "memory", "timed_out")}}
+                 **{k: r.get(k) for k in ("seconds", "faces", "why", "memory", "stalled", "watch")}}
         attempts.append(a_rec)
         rec["attempts"] = attempts
         if not r.get("ok") and coarse is not None:
-            # the finer wrap ran out of time or memory: the coarser one is the fluid, its sealed gap size said
+            # #38 / INT-tmp48: the finer wrap STALLED (a stall or a crawl, never a clock) or ran out of memory: that step
+            # alone failed and the next planned step - the coarser wrap already built - is the fluid, its sealed gap
+            # size said with the watch's own sentence
             V, F, alpha, offset = coarse
             a_rec["finer_failed_kept_coarser"] = True
-            rec["alpha_from"] += "; a finer wrap did not finish, so the coarser one is kept"
+            rec["alpha_from"] += ("; a finer wrap " + ("ran out of memory" if r.get("memory") else
+                                                       "stopped making progress") + ", so the coarser one is kept")
+            if r.get("watch"):
+                rec["finer_wrap_stopped"] = r["watch"]
             break
         if not r.get("ok"):
             if r.get("memory"):
                 refuse("memory", users=False, alpha=alpha, gb=WRAP_GB)
-            if r.get("timed_out"):
-                refuse("timed_out", users=False, minutes=r.get("seconds", 0) / 60.0)
+            if r.get("stalled"):
+                refuse("stalled", users=False, words=r.get("why"))
             refuse("program", users=False, why=r.get("why"))
         V, F = read_wall(out)
         vols = volumes(V, F)
@@ -1201,8 +1208,7 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
             # coarser wrap that stays in, said with its place; a wide one stays the user's to mark (refused below)
             br = None
             try:
-                br = sealed_bridge(part_T, lids_T, ops, alpha, d_min, workdir, program,
-                                   WRAP_TIME_SHARE * max(60.0, deadline - time.monotonic()), lo, hi)
+                br = sealed_bridge(part_T, lids_T, ops, alpha, d_min, workdir, program, lo, hi)
             except Exception:  # noqa: BLE001 - not located: the refusal's own locating follows
                 br = None
             at = None if br is None or br.get("at") is None else np.asarray(br["at"], float)
@@ -1348,7 +1354,7 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
     rec["spaces"] = [{"openings": sorted(g), "faces": int((pl == k).sum())} for k, g in enumerate(groups)]
     if beyond > LEAK_OFFSETS * offset:
         _leak_refusal(refuse, part_T, lids_T, ops, V, F, pl, groups, lo, hi, offset, alpha=alpha, d_min=d_min,
-                      workdir=workdir, program=program, timeout=WRAP_TIME_SHARE * max(60.0, deadline - time.monotonic()))
+                      workdir=workdir, program=program)
     by_name = {o.name: o for o in ops}
     reached_names: set[str] = set().union(*groups) if groups else set()
     missing = [o.name for o in ops if o.name not in reached_names]
@@ -1394,7 +1400,7 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
         hmin = 0.5 * alpha
         try:
             W, WF, rrec = RM.remesh(Vp, F, workdir / "inside_remesh", hmax=hmax, hmin=hmin, thin_floor=2.0 * offset,
-                                    timeout=0.5 * max(60.0, deadline - time.monotonic()), patch=lab)
+                                    patch=lab)
         except RM.WallTooBig as exc:
             refuse("too_big_wall", users=False, why=exc.words)
         except RuntimeError as exc:
@@ -1404,8 +1410,7 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
         t = step("remesh", t)
         target, _lim, _rad = RM.size_field(W, WF, hmax=hmax, hmin=hmin, thin_floor=2.0 * offset)
         tol = 0.5 * float((rrec.get("hausdorff_mm") or [hmax / 20.0])[0])
-        W2, WF2, grec = G.gate(W, WF, tol=tol, target=target,
-                               seconds=min(G.GATE_SECONDS, max(60.0, 0.5 * (deadline - time.monotonic()))))
+        W2, WF2, grec = G.gate(W, WF, tol=tol, target=target)
         W2 = float32_round(W2)
         grec["checks"] = G.checks(W2, WF2)
         if not grec["checks"]["passes"] and grec["checks"]["crossing_triangles"]:
@@ -1577,7 +1582,7 @@ COARSEN_PER_OPENING = SMALL_GAP_SHARE
 RULE_FAR = "INT-tmp18"
 
 
-def sealed_bridge(part_T, lids_T, ops, alpha: float, d_min: float, workdir: Path, program, timeout: float,
+def sealed_bridge(part_T, lids_T, ops, alpha: float, d_min: float, workdir: Path, program,
                   lo, hi) -> dict | None:
     """WHERE AND HOW WIDE THE WAY OUT IS, by the wrap itself: the wrap size doubles until the wrap stays in the part's
     box (never past half the smallest opening, where the seeds' own openings would close); the skin that then stands
@@ -1601,7 +1606,7 @@ def sealed_bridge(part_T, lids_T, ops, alpha: float, d_min: float, workdir: Path
         seeds = np.asarray([place_seed(sd, o, off, in_metal) for o in ops])
         np.savetxt(workdir / "leak_seeds.xyz", seeds, fmt="%.10g")
         out = workdir / "leak_skin.stl"
-        r = program(soup, workdir / "leak_seeds.xyz", out, a, off, timeout=timeout)
+        r = program(soup, workdir / "leak_seeds.xyz", out, a, off)
         if not r.get("ok"):
             return None
         V, F = read_wall(out)
@@ -1638,7 +1643,7 @@ def sealed_bridge(part_T, lids_T, ops, alpha: float, d_min: float, workdir: Path
 
 
 def _leak_refusal(refuse, part_T, lids_T, ops, V, F, pl, groups, lo, hi, offset, *, alpha=None, d_min=None,
-                  workdir=None, program=None, timeout=600.0) -> None:
+                  workdir=None, program=None) -> None:
     """A skin past the part's own box: the wrap got out. Where: the bridge a coarser wrap lays across the way out
     (sealed_bridge), else the grid's widest way (leak_neck); near a lid (within its disc, about its plane) it got
     past that lid, else it got out by a hole that is not marked as an opening."""
@@ -1652,7 +1657,7 @@ def _leak_refusal(refuse, part_T, lids_T, ops, V, F, pl, groups, lo, hi, offset,
     at, width = None, None
     if program is not None and alpha and d_min and workdir is not None:
         try:
-            br = sealed_bridge(part_T, lids_T, ops, alpha, d_min, Path(workdir), program, timeout, lo, hi)
+            br = sealed_bridge(part_T, lids_T, ops, alpha, d_min, Path(workdir), program, lo, hi)
         except Exception:  # noqa: BLE001 - the grid's reading next
             br = None
         if br is not None and br.get("at") is not None:

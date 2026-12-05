@@ -281,7 +281,7 @@ def _spots(V: np.ndarray, T: np.ndarray, pts: np.ndarray) -> tuple[int, float]:
 
 
 def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable, keep: Callable, restore: Callable,
-        prepare: Callable, bashrc: str, deadline: float, share_by: float, threads: int,
+        prepare: Callable, bashrc: str, deadline: float, threads: int,
         log_lines: list) -> dict | None:
     """THE WRAPPED RUN: the wrap stage, the hex core, route P and its bare rounds. Returns the chosen route P entry (its
     mesh back in constant/polyMesh), or None (the record says why: record["wrap"]["refused"], or no sound mesh)."""
@@ -300,13 +300,15 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
     P.write_spec(ws, spec)
     import subprocess
     try:
-        rc, rec = stage(ws, "wrap", timeout=info["seconds"] + 120.0, threads=threads)
+        rc, rec = stage(ws, "wrap", threads=threads)
     except subprocess.TimeoutExpired as exc:
-        # the memory guard, a stall or the stage's own time: the wrap is refused in those words, the ladder goes on
+        # the memory guard or the stage's progress watch (INT-tmp48: a stall, never a clock): the wrap is refused in
+        # those words, the ladder goes on
+        from meshpipeline.engines.watched_step import stop_words
         memory = getattr(exc, "out_of_memory", False) or getattr(exc, "used_gib", None) is not None
         rc, rec = -1, {"why": ("the wrap stage ran out of memory" if memory else
-                               f"the wrap stage did not finish within {float(exc.timeout or 0) / 60:.0f} minutes"),
-                       "by_clock": not memory}
+                               stop_words(exc, then="so the wrap stage was stopped")),
+                       "by_clock": False}
     w = dict(rec.get("wrap") or {})
     record["wrap"] = {**w, "rule": RULE, "stage_seconds": rec.get("seconds")}
     if rc != 0:
@@ -393,8 +395,8 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
             cuts.append(f"bare round {k} of {rounds_allowed}")
             log_lines.append(f"[bodyfit] wrapped run: round {k} not run: the attempt's time limit (backstop)")
             break
-        r = route(ws, name, spec, bashrc=bashrc, deadline=attempt_end, threads=threads)
-        if r.get("stopped") in ("time", "stall"):
+        r = route(ws, name, spec, bashrc=bashrc, threads=threads)
+        if r.get("stopped") in ("stall", "crawl"):
             cuts.append(f"route {name} round {k}")
         if k == 0 and "mesh_ok" not in r and not r.get("stopped") and stuck_crossing(r):
             # the fill stopped on a crossing the layers could not change: the other filler would meet the same wall
@@ -406,8 +408,8 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
             record["routes"].append({kk: v for kk, v in r.items() if kk != "quality"})
             log_lines.append(f"[bodyfit] wrapped route P: {r.get('why') or 'no mesh'}; trying P1")
             name = "P1"
-            r = route(ws, name, spec, bashrc=bashrc, deadline=attempt_end, threads=threads)
-            if r.get("stopped") in ("time", "stall"):
+            r = route(ws, name, spec, bashrc=bashrc, threads=threads)
+            if r.get("stopped") in ("stall", "crawl"):
                 cuts.append(f"route {name} round {k}")
         r["bare_round"] = k
         r["bare_nodes"] = int(len(bare))
@@ -451,7 +453,8 @@ def run(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Callable,
         over = record["wrap"].get("over_ceiling")
         by_clock = bool(cuts)
         if by_clock:
-            said = f"stopped by the time limit at {', '.join(dict.fromkeys(cuts))} before any round was sound"
+            # INT-tmp48: a round's route stops only on a stall or a crawl (its progress watch), never on a clock
+            said = f"stopped making progress at {', '.join(dict.fromkeys(cuts))} before any round was sound"
         elif over:
             said = (f"its mesh came out at {int(over['cells']):,} cells, past the {int(over['ceiling']):,} built "
                     "without asking")

@@ -50,7 +50,7 @@ def test_the_probe_keeps_its_mesh_for_ib(tmp_path, monkeypatch):
         (ws / "bodyfit_iB.msh").write_text("tets")
         return 0, {"algo3d": IR.HXT_ALGO, "cells": 3}
     monkeypatch.setattr(IR, "_stage", stage)
-    out = IR.fill_probe(tmp_path, deadline=1e12, threads=1)
+    out = IR.fill_probe(tmp_path, threads=1)
     assert out["ok"] and out["hxt"] and (tmp_path / IR.PROBE_MSH).exists()
     assert IR.probe_mesh_for_b(tmp_path)["cells"] == 3
 
@@ -60,7 +60,7 @@ def test_the_probe_keeps_its_mesh_for_ib(tmp_path, monkeypatch):
 def test_a_sound_layer_route_is_followed_by_ib_only(tmp_path, monkeypatch):
     IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": _ok(failed=1), "iP1": _ok(), "iA": _ok(),
                                                                "iB": _ok(failed=1)})
-    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    out = IR.run(tmp_path, spec, bashrc="")
     assert started == ["iP", "iB"]
     assert out["bodyfit"]["pick"]["route"] in ("iP", "iB")
 
@@ -69,7 +69,7 @@ def test_a_failed_layer_route_tries_ib_then_ia(tmp_path, monkeypatch):
     IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": {"why": "stack stopped"},
                                                                "iP1": {"why": "stack stopped"}, "iA": _ok(),
                                                                "iB": _ok(failed=2)})
-    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    out = IR.run(tmp_path, spec, bashrc="")
     assert started == ["iP", "iP1", "iB", "iA"] and out["bodyfit"]["pick"]["route"] == "iA"
 
 
@@ -79,7 +79,7 @@ def test_a_later_route_is_tried_for_its_counted_reason_not_on_measured_time(tmp_
     IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": _ok(failed=1), "iP1": _ok(), "iA": _ok(),
                                                                "iB": _ok()}, time_budget_s=10.0,
                                        probe={"ok": True, "hxt": True, "seconds": 20.0})
-    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    out = IR.run(tmp_path, spec, bashrc="")
     assert started == ["iP", "iB"] and out["bodyfit"]["pick"]["route"] == "iB"
 
 
@@ -89,7 +89,7 @@ def test_with_no_sound_mesh_a_later_route_starts_on_the_old_minimum(tmp_path, mo
                                                                "iP1": {"why": "stack stopped"}, "iA": _ok(),
                                                                "iB": _ok()}, time_budget_s=10.0,
                                        probe={"ok": True, "hxt": True, "seconds": 20.0})
-    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    out = IR.run(tmp_path, spec, bashrc="")
     assert started[:3] == ["iP", "iP1", "iB"] and out["rc"] == 0
 
 
@@ -110,9 +110,7 @@ def test_with_no_sound_mesh_a_route_measured_to_be_quick_starts_under_the_fixed_
                                                                "iP1": {"why": "stack stopped"}, "iA": _ok(),
                                                                "iB": _ok()}, time_budget_s=10.0,
                                        probe={"ok": True, "hxt": True, "seconds": 0.5})
-    from meshpipeline.engines.bodyfit import runner as R
-    monkeypatch.setattr(R, "B_MIN_SECONDS", 1000.0)          # the floor alone would skip every route
-    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    out = IR.run(tmp_path, spec, bashrc="")
     assert "iB" in started and out["rc"] == 0
 
 
@@ -122,33 +120,26 @@ def test_ib_with_its_fill_built_runs_to_the_second_share_when_the_first_is_spent
                                                                "iP1": {"why": "stack stopped"}, "iA": _ok(),
                                                                "iB": _ok()}, time_budget_s=1.2,
                                        probe={"ok": True, "hxt": True, "seconds": 0.05})
-    from meshpipeline.engines.bodyfit import runner as R
-    monkeypatch.setattr(R, "ROUTES_SHARE", 0.35)
     (tmp_path / IR.PROBE_KEPT).write_text("{}")             # the probe's fill kept for iB
-    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    out = IR.run(tmp_path, spec, bashrc="")
     assert started[0] == "iP" and "iB" in started
     assert out["bodyfit"]["pick"]["route"] == "iB"
 
 
 def test_without_a_kept_fill_ib_still_has_its_own_slice(tmp_path, monkeypatch):
-    # INT-tmp43 (amends INT-tmp30): every route after the first has its slice after the first share, kept fill or not
+    # INT-tmp48 (amends INT-tmp30 / 43): a route that gave way is followed by the next planned one, kept fill or not
     IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": _slow_first_route(0.5),
                                                                "iP1": {"why": "stack stopped"}, "iA": _ok(),
                                                                "iB": _ok()}, time_budget_s=1.2,
                                        probe={"ok": True, "hxt": True, "seconds": 0.05})
-    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
-    assert started == ["iP", "iB"] and out["bodyfit"]["pick"]["route"] == "iB"
+    out = IR.run(tmp_path, spec, bashrc="")
+    assert started == ["iP", "iP1", "iB"] and out["bodyfit"]["pick"]["route"] == "iB"
 
 
-def test_the_plan_is_held_to_what_the_clock_builds():
-    from meshpipeline.engines.bodyfit.ladder_clock import FIRST_ROUTE_MARGIN
-    from meshpipeline.engines.bodyfit.runner import ROUTES_SHARE
-    assert IP.cells_for_time(None) is None and IP.cells_for_time(0) is None
-    n = IP.cells_for_time(2700.0, 16)
-    assert n == int(ROUTES_SHARE * 2700.0 * IP.FIRST_MESH_CELLS_PER_S / FIRST_ROUTE_MARGIN)
-    assert IP.cells_for_time(2700.0, 64) == pytest.approx(2 * n, rel=1e-6)   # four times the CPUs, twice the rate
-    # six hours (the product's own clock) never holds a plan under the 20 M built without asking
-    assert IP.cells_for_time(21600.0, 16) > 20_000_000
+def test_the_plan_is_never_held_to_a_clock():
+    # INT-tmp42 / INT-tmp48 (amends INT-tmp11): no cells-for-time - the plan's size never comes from a measured second
+    assert not hasattr(IP, "cells_for_time")
+    assert IP.first_mesh_rate(64) == pytest.approx(2 * IP.first_mesh_rate(16), rel=1e-6)   # the fixed rate, said only
 
 
 # ---------------------------------------------------------------- INT-tmp26: the ceiling and the estimate

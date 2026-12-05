@@ -65,9 +65,23 @@ class StepAside(RuntimeError):
 
 
 class ClockStop(RuntimeError):
-    """A step stopped by its time limit (a backstop), not by the file."""
+    """A step stopped by its time limit (a backstop), not by the file - only where a caller still passes one (the
+    external wrap stage); the hex core's own remesh is watched instead (RemeshStopped)."""
+
+
+class RemeshStopped(RuntimeError):
+    """INT-tmp48: the surface remesh stopped by its progress watch (stalled or crawling) - its plain sentence is the
+    message, the watch's facts in `facts`."""
+
+    def __init__(self, words: str, facts: dict | None = None) -> None:
+        super().__init__(words)
+        self.words = words
+        self.facts = facts
 #: triangles per unit of (size**2) of area: an equilateral triangle of side s has area 0.433 s**2
 TRI_AREA = 0.433
+#: INT-tmp48: mmgs is a step of the wrap (progress_watch "wrap": its single steps were measured inside the wrap stage)
+REMESH_KIND = "wrap"
+REMESH_PLAIN = "remeshing of the wall"
 SMOOTH_ROUNDS = 20
 MMGS = ("mmgs_O3", "/opt/mmg/bin/mmgs_O3")
 
@@ -352,17 +366,19 @@ def too_big_words(n: int, rec: dict, *, after: bool) -> str:
 
 
 def _mmgs(exe: str, workdir: Path, V, F, ref, sv, bounds, *, hmin: float, hmax: float,
-          timeout: float, ridge: float = RIDGE_DEG) -> tuple[np.ndarray, np.ndarray]:
+          timeout: float | None = None, ridge: float = RIDGE_DEG) -> tuple[np.ndarray, np.ndarray]:
     """One mmgs run on (V, F) with the size field `sv` (per point) and the Hausdorff bound per reference."""
     W, G, _ref = _mmgs_refs(exe, workdir, V, F, ref, sv, bounds, hmin=hmin, hmax=hmax, timeout=timeout, ridge=ridge)
     return W, G
 
 
 def _mmgs_refs(exe: str, workdir: Path, V, F, ref, sv, bounds, *, hmin: float, hmax: float,
-               timeout: float, ridge: float = RIDGE_DEG) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+               timeout: float | None = None, ridge: float = RIDGE_DEG) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """One mmgs run on (V, F) with the size field `sv` (per point) and the Hausdorff bound per reference (a reference
     carries its patch in the hundreds, PATCH_REF, its Hausdorff group in the units). Returns (points, triangles, each
-    output triangle's reference)."""
+    output triangle's reference). INT-tmp48: with no `timeout` (the hex core's own callers) mmgs runs under its progress
+    watch - its log's lines and its output growing are its tokens - and is stopped only on a stall or a crawl
+    (RemeshStopped); a caller that still passes `timeout` keeps its old backstop (ClockStop)."""
     src, dst = workdir / "wall_in.mesh", workdir / "wall_out.mesh"
     _write_medit(src, V, F, ref)
     with open(workdir / "wall_in.sol", "w") as fh:
@@ -376,12 +392,22 @@ def _mmgs_refs(exe: str, workdir: Path, V, F, ref, sv, bounds, *, hmin: float, h
         (workdir / name).write_text(params)
     cmd = [exe, "-in", src.name, "-sol", "wall_in.sol", "-out", dst.name, "-hmax", f"{hmax:.9g}", "-hmin", f"{hmin:.9g}",
            "-hausd", f"{bounds[0]:.9g}", "-ar", f"{ridge:g}", "-hgrad", f"{HGRAD:g}", "-v", "1"]
-    try:
-        r = subprocess.run(cmd, cwd=str(workdir), capture_output=True, text=True, timeout=max(60.0, float(timeout)),
-                           check=False)
-    except subprocess.TimeoutExpired as exc:
-        raise ClockStop(f"the surface remesh did not finish within {timeout / 60:.0f} minutes") from exc
-    (workdir / "mmgs.log").write_text(r.stdout + r.stderr)
+    if timeout is None:
+        from meshpipeline.engines.watched_step import run_captured, stop_words
+        then = "so this wall could not be remeshed"
+        try:
+            r = run_captured(cmd, REMESH_KIND, log_path=workdir / "mmgs.log", cwd=workdir, outputs=[dst],
+                             plain=REMESH_PLAIN)
+        except subprocess.TimeoutExpired as exc:
+            facts = getattr(getattr(exc, "record", None), "facts", lambda **_k: None)(then=then)
+            raise RemeshStopped(stop_words(exc, then=then), facts) from exc
+    else:
+        try:
+            r = subprocess.run(cmd, cwd=str(workdir), capture_output=True, text=True,
+                               timeout=max(60.0, float(timeout)), check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise ClockStop(f"the surface remesh did not finish within {timeout / 60:.0f} minutes") from exc
+        (workdir / "mmgs.log").write_text(r.stdout + r.stderr)
     if r.returncode != 0 or not dst.is_file():
         raise RuntimeError(f"the surface remesh failed (mmgs exit {r.returncode})")
     W, G, gref = _read_medit_refs(dst)
@@ -391,7 +417,7 @@ def _mmgs_refs(exe: str, workdir: Path, V, F, ref, sv, bounds, *, hmin: float, h
 
 
 def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: float, thin_floor: float,
-           timeout: float, budget: int = TRI_BUDGET, exe: str | None = None,
+           timeout: float | None = None, budget: int = TRI_BUDGET, exe: str | None = None,
            early: Callable[[int, int], str] | None = None,
            target: int | None = None, patch: np.ndarray | None = None,
            sizes: np.ndarray | None = None, ridge_deg: float | None = None) -> tuple[np.ndarray, np.ndarray, dict]:

@@ -62,24 +62,13 @@ SOFT_BUDGET = 4_000_000
 #: brings those to 1.16-1.32 and the small ones (048, 064, 067, 074) to 0.87-1.09. What is left on the big parts is
 #: the wall triangles the law asks (522 k planned, 407 k made on 078), not changed here.
 RULE_CEILING = "INT-tmp26"
-#: INT-tmp11, THE PLAN FITS THE TIME GIVEN: the cells the first sound mesh (wall, fill probe, layer route) is built at
-#: per second, measured at 16 CPUs on the board (078 5.71 M in 949 s, 066 4.28 M in 1,036 s: 4,100-6,000) - the slower
-#: one taken. The plan is held to what that rate builds in the routes' first share of the time left (runner.ROUTES_SHARE),
-#: coarser and said, so the ladder never starts a plan it cannot finish.
+#: INT-tmp11 (amended by INT-tmp42): the cells the first sound mesh (wall, fill probe, layer route) is built at per
+#: second, measured at 16 CPUs on the board (078 5.71 M in 949 s, 066 4.28 M in 1,036 s: 4,100-6,000) - the slower one
+#: taken. A FIXED rate: the ladder's counted times are said with it (ladder_clock.planned_seconds); the plan's cells are
+#: never held to a time (no cells-for-time: sizes never come from a measured second).
 RULE_PLAN_TIME = "INT-tmp11"
 FIRST_MESH_CELLS_PER_S = 4000.0
 RATE_CPUS = 16
-
-
-def cells_for_time(seconds_left: float | None, cpus: int | None = None) -> int | None:
-    """INT-tmp11: the most cells a plan may have so its first sound mesh is built inside the routes' first share of
-    `seconds_left` (None when there is no clock) - INT-tmp43: with FIRST_ROUTE_MARGIN to spare, and `seconds_left` is
-    the plan's clock (INT-tmp42, ladder_clock.job_clock_s), not the time left after the staging."""
-    if not seconds_left or seconds_left <= 0:
-        return None
-    from meshpipeline.engines.bodyfit.ladder_clock import FIRST_ROUTE_MARGIN
-    from meshpipeline.engines.bodyfit.runner import ROUTES_SHARE
-    return int(ROUTES_SHARE * float(seconds_left) * first_mesh_rate(cpus) / FIRST_ROUTE_MARGIN)
 
 
 def first_mesh_rate(cpus: int | None = None) -> float:

@@ -342,8 +342,6 @@ def _internal_case(tmp_path, monkeypatch, recs: dict, probe: dict | None = None,
     monkeypatch.setattr(R, "_census", lambda *a, **kw: {})
     monkeypatch.setattr(R, "export_volume_vtk", lambda *a, **kw: None)
     monkeypatch.setattr(PA, "passage_of_polymesh", lambda *a, **kw: {})
-    if spec.get("time_budget_s"):
-        monkeypatch.setattr(R, "B_MIN_SECONDS", 0.1)       # a route worth starting in a 1-second job
     full = {"wall_name": "wall", "layers": 5, "first_m": 1e-4, "layer_growth": 1.2, "interior_point": [0, 0, 0], **spec}
     return IR, started, full
 
@@ -353,8 +351,8 @@ def _ok(failed=0, full=95.0):
             "faces": 1_000_000, "layer_area_full_pct": full}
 
 
-@pytest.mark.parametrize("stop", ["memory", "time"])
-def test_an_internal_route_stopped_by_memory_or_time_ends_only_that_route(tmp_path, monkeypatch, stop):
+@pytest.mark.parametrize("stop", ["memory", "stall"])
+def test_an_internal_route_stopped_by_memory_or_a_stall_ends_only_that_route(tmp_path, monkeypatch, stop):
     import subprocess
 
     from meshpipeline.sandbox.safe_exec import MemoryExpired
@@ -362,9 +360,9 @@ def test_an_internal_route_stopped_by_memory_or_time_ends_only_that_route(tmp_pa
         subprocess.TimeoutExpired(["iP"], 60)
     IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": exc, "iP1": exc, "iA": _ok(failed=1),
                                                                "iB": _ok(failed=2)})
-    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
-    # INT-tmp11: iB (the probe's fill) before iA; INT-tmp43: iP1 is not tried after iP's own clock stopped it
-    assert started == (["iP", "iP1", "iB", "iA"] if stop == "memory" else ["iP", "iB", "iA"])
+    out = IR.run(tmp_path, spec, bashrc="")
+    # INT-tmp11: iB (the probe's fill) before iA; INT-tmp48: a stopped route is followed by the next planned one
+    assert started == ["iP", "iP1", "iB", "iA"]
     routes = {r["route"]: r for r in out["bodyfit"]["routes"]}
     assert routes["iP"]["stopped"] == stop and out["bodyfit"]["pick"]["route"] == "iA"
     assert (tmp_path / "constant" / "polyMesh" / "owner").read_text() == "iA" and not out.get("out_of_memory")
@@ -375,69 +373,52 @@ def test_nothing_built_internally_and_out_of_memory_says_so(tmp_path, monkeypatc
     mem = MemoryExpired(["iP"], 60, used_gib=19.5, limit_gib=20.0)
     IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": mem, "iP1": mem, "iA": {"why": "gmsh stopped"},
                                                                "iB": {"why": "gmsh stopped"}})
-    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    out = IR.run(tmp_path, spec, bashrc="")
     assert out["rc"] != 0 and out["out_of_memory"] and out["used_gib"] == pytest.approx(19.5)
 
 
 def test_an_internal_wall_hxt_cannot_fill_skips_ip_and_keeps_ip1(tmp_path, monkeypatch):
     IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": _ok(), "iP1": _ok(), "iA": _ok(), "iB": _ok()},
                                        probe={"ok": True, "hxt": False, "why": None, "seconds": 3.0})
-    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    out = IR.run(tmp_path, spec, bashrc="")
     assert started == ["iP1"] and out["bodyfit"]["pick"]["route"] == "iP1"
     assert "fill probe" in {r["route"]: r for r in out["bodyfit"]["routes"]}["iP"]["why"]
 
 
-def test_past_their_share_with_no_mesh_the_internal_routes_step_aside(tmp_path, monkeypatch):
+def test_with_no_mesh_from_any_planned_route_the_internal_routes_step_aside(tmp_path, monkeypatch):
     import time as _t
 
     def slow():
-        _t.sleep(0.5)
+        _t.sleep(0.3)
         return {"why": "the layer stack or its fill stopped"}
 
-    def slow_none():
-        _t.sleep(0.01)
+    def none():
         return {"why": "gmsh stopped"}
-    # a 1-second job: the first share (0.35 s) is gone when iP comes back with nothing - iP1 is passed; iB and iA are
-    # tried in their own slices (INT-tmp43) and give nothing: past the ladder's end the hex core steps aside
-    IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": slow, "iP1": _ok(), "iA": slow_none,
-                                                               "iB": slow_none}, time_budget_s=1.0)
-    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
-    assert started == ["iP", "iB", "iA"] and out["rc"] != 0
-    assert out["bodyfit"]["clock"]["stepped_aside"] and out["bodyfit"]["clock"]["budget_s"] == 1.0
+    # INT-tmp48: every planned route runs to its end (slow or not) and gives nothing: the hex core steps aside
+    IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": slow, "iP1": none, "iA": none, "iB": none})
+    out = IR.run(tmp_path, spec, bashrc="")
+    assert started == ["iP", "iP1", "iB", "iA"] and out["rc"] != 0
+    assert out["bodyfit"]["ladder"]["stepped_aside"]
 
 
-def test_with_a_sound_internal_mesh_the_share_does_not_stop_the_better_routes(tmp_path, monkeypatch):
+def test_with_a_sound_internal_mesh_ib_still_runs_however_long_ip_took(tmp_path, monkeypatch):
     import time as _t
 
     def slow_missed():
-        _t.sleep(0.2)
+        _t.sleep(0.3)
         return _ok(failed=1)
     IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": slow_missed, "iP1": _ok(), "iA": _ok(),
-                                                               "iB": _ok()}, time_budget_s=1.0,
+                                                               "iB": _ok()},
                                        probe={"ok": True, "hxt": True, "seconds": 0.01})
-    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    out = IR.run(tmp_path, spec, bashrc="")
     # INT-tmp11: after a sound layer route, iB (its fill already built) - iA is not run on a sound iP
     assert started == ["iP", "iB"] and out["bodyfit"]["pick"]["route"] == "iB"
-    assert not out["bodyfit"]["clock"].get("stepped_aside")
-
-
-def test_with_a_sound_internal_mesh_no_route_runs_past_the_second_share(tmp_path, monkeypatch):
-    import time as _t
-
-    def slow_missed():
-        _t.sleep(0.65)
-        return _ok(failed=1)
-    # a 1-second job: iP comes back sound but missing a check after 0.65 s - past 0.6 of the job, iA never starts
-    IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": slow_missed, "iP1": _ok(), "iA": _ok(),
-                                                               "iB": _ok()}, time_budget_s=1.0)
-    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
-    assert started == ["iP"] and out["bodyfit"]["pick"]["route"] == "iP"
-    assert out["bodyfit"]["clock"]["share_all"] == IR.ROUTES_SHARE_ALL
+    assert not out["bodyfit"]["ladder"].get("stepped_aside")
 
 
 def test_a_clean_internal_mesh_ends_the_ladder_at_once(tmp_path, monkeypatch):
     IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": _ok(), "iP1": _ok(), "iA": _ok(), "iB": _ok()})
-    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    out = IR.run(tmp_path, spec, bashrc="")
     assert started == ["iP"] and out["bodyfit"]["pick"]["route"] == "iP"
 
 
@@ -521,14 +502,13 @@ def test_a_gate_refined_wall_no_filler_fills_goes_back_to_the_plans_sizes(tmp_pa
     monkeypatch.setattr(IR, "fill_probe", lambda ws, **kw: {"ok": False, "why": "every 3D algorithm failed"})
     monkeypatch.setattr(IR, "_stage", lambda ws, stage, **kw: (staged.append(stage), (0, {"triangles": 10}))[1])
     record: dict = {}
-    rc, surf = IR._undo_gate_if_unfillable(tmp_path, spec, {"gate_points_scaled": 5}, record, deadline=1e12,
-                                           threads=1)
+    rc, surf = IR._undo_gate_if_unfillable(tmp_path, spec, {"gate_points_scaled": 5}, record, threads=1)
     assert rc == 0 and staged == ["isurface"] and record["gate_undone_unfillable"]
     assert (tmp_path / "bodyfit_size.txt").read_text() == "planned"
     assert json.loads((tmp_path / "bodyfit_spec.json").read_text())["gate_passes"] == 0
     # a refined wall that fills is kept
     monkeypatch.setattr(IR, "fill_probe", lambda ws, **kw: {"ok": True})
-    rc, surf = IR._undo_gate_if_unfillable(tmp_path, spec, {"gate_points_scaled": 5}, {}, deadline=1e12, threads=1)
+    rc, surf = IR._undo_gate_if_unfillable(tmp_path, spec, {"gate_points_scaled": 5}, {}, threads=1)
     assert rc == 0 and surf == {"gate_points_scaled": 5}
 
 

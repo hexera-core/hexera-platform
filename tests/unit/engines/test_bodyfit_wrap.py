@@ -259,7 +259,7 @@ def test_the_rounds_take_the_layers_off_the_bad_spots_and_keep_the_best(tmp_path
     import time
     best = WRP.run(tmp_path, spec, record, stage=stage, route=route, keep=lambda ws, r: kept.append(r),
                    restore=lambda ws, r: None, prepare=lambda: None, bashrc="", deadline=time.monotonic() + 3600,
-                   share_by=time.monotonic() + 3600, threads=1, log_lines=[])
+                   threads=1, log_lines=[])
     assert best is not None and best["cells"] == 102 and best["bare_round"] == 2
     assert seen_bare == [0, 3, 6]                       # each round bares the spots of the one before, cumulatively
     assert record["wrap"]["chosen_round"] == 2 and len(record["wrap"]["rounds"]) == 3
@@ -277,7 +277,7 @@ def test_a_refused_wrap_builds_nothing_and_keeps_the_words(tmp_path):
                                                                             "words": "The file could not be wrapped"}}),
                    route=lambda *a, **k: pytest.fail("no route on a refused wrap"), keep=lambda *a: None,
                    restore=lambda *a: None, prepare=lambda: pytest.fail("no core on a refused wrap"), bashrc="",
-                   deadline=time.monotonic() + 600, share_by=time.monotonic() + 600, threads=1, log_lines=[])
+                   deadline=time.monotonic() + 600, threads=1, log_lines=[])
     assert best is None and record["wrap"]["refused"] == "open surfaces"
     assert WRP.refused_output(record) == "The file could not be wrapped"
 
@@ -329,7 +329,7 @@ def test_a_wall_past_the_share_steps_aside_before_the_layers_with_the_reason(tmp
                    stage=lambda ws, name, **kw: (0, {"wrap": {"wall_triangles": 3_000_000, "alpha_mm": 5.0}}),
                    route=lambda *a, **k: pytest.fail("no layers without a plan that fits"), keep=lambda *a: None,
                    restore=lambda *a: None, prepare=lambda: pytest.fail("no hex core without a plan that fits"),
-                   bashrc="", deadline=time.monotonic() + 1800, share_by=time.monotonic() + 600, threads=1,
+                   bashrc="", deadline=time.monotonic() + 1800, threads=1,
                    log_lines=[])
     assert best is None
     why = record["wrap"]["refused"]
@@ -383,7 +383,7 @@ def _clocked_run(tmp_path, monkeypatch, *, stage_min: float, round_min: float, b
     monkeypatch.setattr(WRP, "_next_bare", lambda ws, spec_: (V[:3], {"bad_places": 3}))
     record: dict = {"routes": []}
     best = WRP.run(tmp_path, spec, record, stage=stage, route=route, keep=lambda *a: None, restore=lambda *a: None,
-                   prepare=lambda: None, bashrc="", deadline=now[0] + budget_s, share_by=now[0] + 0.35 * budget_s,
+                   prepare=lambda: None, bashrc="", deadline=now[0] + budget_s,
                    threads=1, log_lines=[])
     return best, record
 
@@ -454,7 +454,7 @@ def test_a_capped_step_aside_says_the_numbers_and_how_to_get_it_anyway(tmp_path)
                    stage=lambda ws, name, **kw: (0, {"wrap": {"wall_triangles": 1_600_000, "alpha_mm": 5.0}}),
                    route=lambda *a, **k: pytest.fail("no layers without a plan that fits"), keep=lambda *a: None,
                    restore=lambda *a: None, prepare=lambda: pytest.fail("no hex core without a plan that fits"),
-                   bashrc="", deadline=time.monotonic() + 6 * 3600, share_by=time.monotonic() + 3600, threads=1,
+                   bashrc="", deadline=time.monotonic() + 6 * 3600, threads=1,
                    log_lines=[])
     assert best is None
     why = record["wrap"]["refused"]
@@ -490,7 +490,7 @@ def test_a_round_past_the_cell_ceiling_never_replaces_a_sound_round(tmp_path, mo
                    stage=lambda ws, name, **kw: (0, {"wrap": {"wall_triangles": len(F), "alpha_mm": 0.017}}),
                    route=lambda ws, name, spec_, **kw: {"route": name, **next(results)}, keep=lambda *a: None,
                    restore=lambda ws, r: restored.append(r), prepare=lambda: None, bashrc="",
-                   deadline=time.monotonic() + 6 * 3600, share_by=time.monotonic() + 3600, threads=1, log_lines=[])
+                   deadline=time.monotonic() + 6 * 3600, threads=1, log_lines=[])
     assert best is not None and best["cells"] == 3_018_188 and record["wrap"]["chosen_round"] == 0
     assert record["wrap"]["over_ceiling"]["cells"] == 46_270_773 and restored == ["P"]
     words = WRP.delivered(record)["words"]
@@ -558,7 +558,7 @@ def _run_after_core(tmp_path, *, wall: int, hexcore: dict, routes: list, budget_
                    stage=lambda ws, name, **kw: (0, {"wrap": {"wall_triangles": wall, "alpha_mm": 7.3}}),
                    route=lambda ws, name, spec_, **kw: {"route": name, **next(it)}, keep=lambda *a: None,
                    restore=lambda *a: None, prepare=prepare, bashrc="", deadline=time.monotonic() + budget_s,
-                   share_by=time.monotonic() + 3600, threads=1, log_lines=[])
+                   threads=1, log_lines=[])
     return best, record
 
 
@@ -595,11 +595,13 @@ def test_the_refit_rates_price_every_measured_row_with_room():
     assert round(WRP.predict_minutes(1.3 * 1_200_000, 0)) == 37       # the first-pass check's predicted wall
 
 
-def test_no_sound_round_after_a_clock_cut_is_a_told_step_aside(tmp_path):
+def test_no_sound_round_after_a_stalled_route_is_a_told_step_aside(tmp_path):
+    # INT-tmp48: a route stops only on a stall or a crawl - said as such, never as a time limit
     best, rec = _run_after_core(tmp_path, wall=50_000, hexcore={"ok": True},
-                                routes=[{"why": "stopped at its time limit (1239 s)", "stopped": "time"}])
+                                routes=[{"why": "The layer route made no progress for 40 minutes", "stopped": "stall"}])
     assert best is None and rec["wrap"]["by_clock"]
-    assert "stopped by the time limit at route P round 0" in rec["wrap"]["refused"]
+    assert "stopped making progress at route P round 0" in rec["wrap"]["refused"]
+    assert "time limit" not in rec["wrap"]["refused"]
     assert "a re-run on a faster or quieter machine may get further" in WRP.refused_output(rec)
 
 

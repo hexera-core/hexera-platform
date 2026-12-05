@@ -35,9 +35,8 @@ SWITCH_REMARK = "bodyfit_wall_switch"
 #: INT-tmp44: the result's remark that says which clearances were closed over or left under-resolved
 CLEARANCE_REMARK = "bodyfit_clearances"
 #: INS-50's planned-work bound: a part with more B-rep faces than this is not closed (threaded parts in the lab took
-#: up to 30 minutes in MakerVolume); and the guard clock on its process (TIME-3: it only guards)
+#: up to 30 minutes in MakerVolume); its process runs under its progress watch (INT-tmp48), no clock
 MAX_FACES = 6000
-FLUID_GUARD_S = 1800
 #: what the remote mesher receives on an internal flow
 PAYLOAD = ("bodyfit_spec.json", "bodyfit_cad.json", "bodyfit_fluid.json", "bodyfit_fluid.brep", "bodyfit_size.txt",
            "fluid_boundary.stl", "bodyfit_staging.json", "port_openings.json", "system", "request.txt",
@@ -305,57 +304,10 @@ def write_solid_boundary(ws: Path, wall_name: str) -> bool:
         return False
 
 
-#: INT-tmp21: THE STAGING'S CLOCK. The CAD kernel's try is capped at FLUID_GUARD_FOLLOWED_S when another way follows
-#: its failure (the triangle wall, the inside wrap) and at FLUID_BUDGET_SHARE of the job's time left; the staging (the
-#: inside wrap included) is planned to end by STAGING_BUDGET_SHARE of it, so the mesh keeps the rest
+#: INT-tmp21: THE STAGING HOLDS NO CLOCK (INT-tmp48). The CAD kernel's fluid build, the triangle wall and the inside
+#: wrap each run to their end while they make progress, and give way (to the next way the staging plans) only on a
+#: stall or a crawl, said in plain words - never on a share of the job's time
 RULE_STAGING_CLOCK = "INT-tmp21"
-FLUID_GUARD_FOLLOWED_S = 900.0
-FLUID_BUDGET_SHARE = 0.25
-STAGING_BUDGET_SHARE = 0.5
-
-
-def fluid_guard_s(budget: float | None, *, followed: bool) -> float:
-    """INT-tmp21: the CAD kernel's guard clock - FLUID_GUARD_S alone when nothing follows its failure, else capped at
-    FLUID_GUARD_FOLLOWED_S and at FLUID_BUDGET_SHARE of the job's time left (`budget`, seconds; None: no deadline),
-    never under a minute."""
-    g = float(FLUID_GUARD_S)
-    if followed:
-        g = min(g, FLUID_GUARD_FOLLOWED_S)
-    if budget is not None and budget > 0:
-        g = min(g, FLUID_BUDGET_SHARE * float(budget))
-    return max(60.0, g)
-
-
-def plan_staging_clock(ws: Path, budget: float | None, *, now: float | None = None) -> float | None:
-    """INT-tmp21: the deadline the staging plans to (epoch), written beside the run where the inside wrap reads it
-    (inside_stage.CLOCK_FILE); None (and no file) when the job has no deadline."""
-    import time as _time
-
-    from meshpipeline.cad.alpha_wrap.inside_stage import CLOCK_FILE
-    f = Path(ws) / CLOCK_FILE
-    if budget is None or budget <= 0:
-        f.unlink(missing_ok=True)
-        return None
-    t = _time.time() if now is None else now
-    until = t + STAGING_BUDGET_SHARE * float(budget)
-    # INT-tmp33: the job's own deadline beside it, so a wrap started past the staging's share is not starved
-    f.write_text(json.dumps({"until_epoch": until, "job_until_epoch": t + float(budget), "budget_s": float(budget),
-                             "rule": RULE_STAGING_CLOCK}))
-    return until
-
-
-def plan_clock_s(ws: Path, state) -> float | None:
-    """INT-tmp42: the clock the plan and the routes' shares are made on - the job's time when this driver started
-    (the staging clock's budget_s, written before the staging) in whole steps; the time left now only when the staging
-    overran its share (ladder_clock.job_clock_s). None when the job has no clock."""
-    from meshpipeline.cad.alpha_wrap.inside_stage import CLOCK_FILE
-    from meshpipeline.engines.bodyfit import driver as D
-    from meshpipeline.engines.bodyfit import ladder_clock as LC
-    try:
-        at_start = json.loads((Path(ws) / CLOCK_FILE).read_text()).get("budget_s")
-    except (OSError, ValueError, AttributeError):
-        at_start = None
-    return LC.job_clock_s(at_start, D._time_budget(state))
 
 
 def engine_named(state) -> bool:
@@ -709,20 +661,32 @@ def closed_volume(tris: np.ndarray) -> float:
     return float(abs(np.einsum("ij,ij->i", a, np.cross(b, c)).sum()) / 6.0)
 
 
-def build_fluid(ws: Path, job: dict, *, guard_s: float = FLUID_GUARD_S) -> dict:
-    """INS-50 in its own process under the guard clock; the record (bodyfit_fluid.json)."""
+#: INT-tmp48: the CAD kernel's fluid build is watched as a CAD surface step (progress_watch "cad_surface": the longest
+#: healthy quiet of a CAD join was measured at 4,040 s); its tokens are its log's lines and its record appearing
+FLUID_KIND = "cad_surface"
+FLUID_PLAIN = "building of the fluid from your CAD"
+
+
+def build_fluid(ws: Path, job: dict) -> dict:
+    """INS-50 in its own process under its progress watch (INT-tmp48: stopped only on a stall or a crawl, then the
+    staging's next way runs and the user is told); the record (bodyfit_fluid.json)."""
     from meshpipeline.engines.bodyfit import fluid_solid as FS
-    from meshpipeline.sandbox.safe_exec import run_guarded, scrubbed_subprocess_env
+    from meshpipeline.engines.watched_step import run_step, stop_words, stopped_kind
+    from meshpipeline.sandbox.safe_exec import scrubbed_subprocess_env
     (ws / FS.JOB_FILE).write_text(json.dumps(job, default=float))
     (ws / FS.RECORD_FILE).unlink(missing_ok=True)
     try:
-        with (ws / "log.bodyfit_fluid").open("w") as fh:
-            run_guarded([sys.executable, "-u", "-m", "meshpipeline.engines.bodyfit.fluid_solid", str(ws)],
-                        cwd=str(ws), env=scrubbed_subprocess_env({}), stdout=fh, stderr=subprocess.STDOUT,
-                        timeout=int(guard_s))
-    except subprocess.TimeoutExpired:
-        rec = {"ok": False, "code": "timed_out", "words": FS.aside_words("timed_out", minutes=guard_s / 60.0),
-               "rule_aside": FS.RULE_ASIDE}
+        run_step([sys.executable, "-u", "-m", "meshpipeline.engines.bodyfit.fluid_solid", str(ws)], FLUID_KIND,
+                 cwd=ws, env=scrubbed_subprocess_env({}), log_path=ws / "log.bodyfit_fluid", log_mode="w",
+                 outputs=[ws / FS.RECORD_FILE], plain=FLUID_PLAIN)
+    except subprocess.TimeoutExpired as exc:
+        then = "so the fluid is built another way"
+        rec = {"ok": False, "code": "stalled" if not getattr(exc, "out_of_memory", False) else "memory",
+               "words": stop_words(exc, then=then), "stopped": stopped_kind(exc) or "stall",
+               "rule_aside": FS.RULE_ASIDE, "rule_stop": "INT-tmp48"}
+        facts = getattr(getattr(exc, "record", None), "facts", lambda **_k: None)(then=then)
+        if facts:
+            rec["watch"] = facts
         (ws / FS.RECORD_FILE).write_text(json.dumps(rec))
         return rec
     try:
@@ -859,15 +823,12 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     min_m = float(ask.min_m) if ask is not None and ask.min_m is not None else None
     max_m = float(ask.max_m) if ask is not None and ask.max_m is not None else None
     # INT-tmp26: the part decides, up to the cells built without asking (the external plan's aim), or the user's count;
-    # INT-tmp11: and no more than its first sound mesh can be built at in the time this job has left
+    # INT-tmp42: never a clock - the job's time left and the staging's time size nothing (the same plan whatever time
+    # passed before it)
     from meshpipeline.contracts import mesh_machine as MM
-    from meshpipeline.engines import determinism as det
-    from meshpipeline.engines.bodyfit.ladder_clock import RULE_PLAN_CLOCK
     typed = ask is not None and (getattr(ask, "target", None) is not None or getattr(ask, "ceiling", None) is not None)
     budget = P.cell_aim() if ask is None else int(ask.budget(P.cell_aim(), hard=int(MM.ceiling_cells())))
-    left_s = plan_clock_s(ws, state)            # INT-tmp42: the job's clock, never the time the staging left
-    time_cells = IP.cells_for_time(left_s, det.job_cpus())
-    limit = min(budget, time_cells) if time_cells else budget
+    limit = budget
     vol = float(fluid.get("volume_m3") or closed_volume(tris))
     roles = rec.get("roles") or {}
     inlet = next((n for n, r in roles.items() if r == "inlet"), None)
@@ -941,13 +902,6 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
         n_files = IP.write_sizes(ws / IP.SIZE_FILE, pts, s["sizes"], radius)
     est = int(s["estimated_cells"])
     need = int(s.get("needed_cells") or est)
-    time_held = bool(time_cells and time_cells < budget and need > time_cells)
-    if time_held:
-        # INT-tmp11: held to the time this run has, said with what the part needs
-        from meshpipeline.engines import cell_need as CN
-        s["notes"].append(f"this run has about {int((left_s or 0.0) // 60)} minutes left, so the mesh was planned at about "
-                          f"{CN.millions(est)} cells; a good mesh of this part needs about {CN.millions(need)} "
-                          f"({CN.time_words(need)})")
     try:
         # INT-tmp26 / RUN-18: what the part needs, the size it was built to, and what to type when it was held
         from meshpipeline.engines import cell_need as CN
@@ -975,9 +929,6 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
             **({"clearances": s["clearances"]} if s.get("clearances") else {}),
             "budget": int(budget), "cell_limit": int(limit), "size_notes": s["notes"],
             "needed_cells": need, "rule_ceiling": IP.RULE_CEILING,
-            **({"time_held": {"rule": IP.RULE_PLAN_TIME, "seconds_left": round(float(left_s or 0.0), 1),
-                              "cells_for_time": int(time_cells or 0), "clock_rule": RULE_PLAN_CLOCK}}
-               if time_held else {}),
             "min_typed": min_m is not None,
             "bore_m": d_in, "cells_across_aim": across, "wall_triangles": int(s.get("wall_triangles") or 0),
             # CFDREQ-61's growth law the mesher sizes the fill by, and the tetrahedra it makes under it
@@ -1210,11 +1161,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         if got_.get("volume_m3"):
             fluid_ = {**fluid_, "volume_m3": float(got_["volume_m3"])}       # the passages meshed, not the told
         return got_["rec"], fluid_, str(got_.get("refusal") or "")
-    from meshpipeline.engines.bodyfit import driver as D
     from meshpipeline.engines.bodyfit import leak_close as LC
-    # INT-tmp21: the job's time left at the start; the staging (the inside wrap too) plans to its share of it
-    budget = D._time_budget(state)
-    plan_staging_clock(ws, budget)
     fallback: dict | None = None        # INT-tmp15: the triangle wall the hex core meshes instead, when it does
     try:
         # INT-tmp13: a leak by a hole no wider than its wall cell is closed and staged again once; a wider one asks
@@ -1257,9 +1204,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         fluid = TW.staged_fluid(ws)
     else:
         job = await asyncio.to_thread(fluid_job, ws, rec)
-        # INT-tmp21: the CAD kernel's try is capped when another way follows its failure (always, now: the triangle
-        # wall, then the inside wrap) and planned to the job's deadline
-        fluid = await asyncio.to_thread(build_fluid, ws, job, guard_s=fluid_guard_s(budget, followed=True))
+        # INT-tmp21 / INT-tmp48: the CAD kernel's try runs while it progresses; on a stall the ways after it (the
+        # triangle wall, then the inside wrap) take over, said plainly
+        fluid = await asyncio.to_thread(build_fluid, ws, job)
     _prob = fluid.get("problem") or {}
     if not fluid.get("ok") and _prob.get("users_to_settle") and str(fluid.get("code")) in ("two_fluids",):
         # the CAD kernel read the part's spaces apart and NO space holds an inlet and an outlet (INT-tmp16: a fed
@@ -1411,12 +1358,8 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     if plan is None:
         return await aside("no_field", FS.aside_words("seed_outside"))
     from meshpipeline.engines.bodyfit import plan as P
-    budget = plan_clock_s(ws, state)
-    if budget is not None:
-        # LAD-cfd-21: the job's clock (INT-tmp42: the plan's own), which the internal routes' shares are taken of
-        # (internal_run.run); INT-tmp35:
-        # with the hex core named by the user no next mesher takes the rest, so the routes' first share is not kept
-        plan = P.write_spec(ws, {**plan, "time_budget_s": budget, "routes_alone": engine_named(state)})
+    # INT-tmp42 / INT-tmp48: no clock is written into the plan - its routes run while they progress
+    plan = P.write_spec(ws, {**plan, "routes_alone": engine_named(state)})
     if fluid.get("spaces"):
         # INS-53 / LAD-cfd-25: separate spaces, each with its own inlet and outlet - meshed one by one, side by side
         plan = P.write_spec(ws, {**plan, "spaces": fluid["spaces"]})
@@ -1479,8 +1422,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             elif plan2 is not None:
                 plan2 = P.write_spec(ws, {k: v for k, v in plan2.items() if k != "spaces"})
         if plan2 is not None:
-            if budget is not None:
-                plan2 = P.write_spec(ws, {**plan2, "time_budget_s": budget, "routes_alone": engine_named(state)})
+            plan2 = P.write_spec(ws, {**plan2, "routes_alone": engine_named(state)})
             note_native_payload(ws, [m for m in [*PAYLOAD, *space_files(plan2)] if (ws / m).exists()])
             await _tell(publish, "The fluid's own faces could not be meshed, so the hex core meshes the wall built by "
                                  "wrapping your part's inside instead.", "bodyfit:inside-wrap")
@@ -1520,6 +1462,6 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     return outcome.produced_deliverable, (outcome.terminal_value or BUILD_FAILED), outcome
 
 
-__all__ = ["BUILD_FAILED", "FLUID_GUARD_S", "MAX_FACES", "PAYLOAD", "STAGING_REFUSED", "STEPPED_ASIDE",
+__all__ = ["BUILD_FAILED", "MAX_FACES", "PAYLOAD", "STAGING_REFUSED", "STEPPED_ASIDE",
            "build_fluid", "closed_volume", "drive", "fluid_job", "plan_case", "plan_field",
            "solid_passage_field", "stage"]

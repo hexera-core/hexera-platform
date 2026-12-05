@@ -173,6 +173,9 @@ def inside_refused_words(code: str, **kw) -> str:
         return f"Wrapping the inside of your part needed more than the {kw.get('gb'):g} GB of memory it may use."
     if code == "timed_out":
         return f"Wrapping the inside of your part did not finish within {float(kw.get('minutes') or 0):.0f} minutes."
+    if code == "stalled":
+        # INT-tmp48: the wrap stopped by its progress watch (a stall or a crawl), in the watch's own sentence
+        return str(kw.get("words") or "Wrapping the inside of your part stopped making progress.")
     if code == "not_clean":
         return "The wrapped fluid wall could not be made clean enough to mesh (it crossed itself or did not close)."
     if code == "touching_spaces":
