@@ -468,6 +468,8 @@ FUSE_FUZZ = (1e-5, 1e-6)
 #: the wrap's reasons the surface stage gives (wrapped_run.reason_of; cad/alpha_wrap/words.why_wrapped)
 WRAP_JOIN = "join"
 WRAP_FACES = "faces"
+#: WALL-tmp30: the sentence naming the faces that could not be meshed as drawn, kept for the wrap stage's words
+FACES_WHY_FILE = "bodyfit_faces_why.json"
 
 
 def solids_extent(gmsh, vols: list[int]) -> dict:
@@ -1275,14 +1277,31 @@ def _mesh_wall_mended(gmsh, spec: dict, rec: dict) -> bool:
         out["mended"] = True
         return True
     out["kept_bare"] = kept[:20]
-    rec["why"] = (f"{len(kept)} of the part's faces could not be meshed as drawn (their edges do not close a loop, or "
-                  "there is no room inside them)")
+    rec["why"] = kept_bare_words(gmsh, kept)
     return False
+
+
+def kept_bare_words(gmsh, kept: list[int]) -> str:
+    """The faces that sent the part to the wrap, said with their count, size and where (WALL-tmp30): the user can
+    find them in the drawing."""
+    boxes = [gmsh.model.getBoundingBox(2, s) for s in kept]
+    spans = [float(np.linalg.norm(np.subtract(b[3:], b[:3]))) for b in boxes]
+    where = []
+    for b in boxes[:3]:
+        c = [0.5 * (b[i] + b[i + 3]) for i in range(3)]
+        where.append(f"({c[0]:.0f}, {c[1]:.0f}, {c[2]:.0f}) mm")
+    n = len(kept)
+    size = f"{spans[0]:.3g} mm across" if n == 1 else f"{min(spans):.3g} to {max(spans):.3g} mm across"
+    at = " and ".join(where) + (f" and {n - 3} more" if n > 3 else "")
+    return (f"{n} {'face' if n == 1 else 'faces'} of the drawing ({size}, centred at {at}) could not be meshed as "
+            f"drawn: {'its' if n == 1 else 'their'} edges do not close a loop around {'it' if n == 1 else 'them'}, "
+            "so the part's surface is wrapped instead")
 
 
 def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
     import gmsh
 
+    (ws / FACES_WHY_FILE).unlink(missing_ok=True)       # only this run's faces are ever named
     # the wall's stage on one thread (_wall_threads)
     _start(gmsh, _wall_threads())
     try:
@@ -1356,6 +1375,11 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
             if not _mesh_wall_or_mend(gmsh, spec, rec):
                 # LAD-cfd-tmp6: faces the wall mesh cannot cover as drawn - the file is wrapped, the record says which
                 rec.update(closed=False, open_edges=0, wrap_reason=WRAP_FACES)
+                try:
+                    # WALL-tmp30: the wrap's sentence names those faces (count, size, where)
+                    (ws / FACES_WHY_FILE).write_text(json.dumps({"words": str(rec.get("why") or "")}))
+                except OSError:
+                    pass
                 return NOT_CLOSED
             rec["edges"].update(ES.edge_cells_on(gmsh, rows))
             per = {}
@@ -2160,6 +2184,12 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
         rec.update(wrap=exc.record, why=exc.words)
         return WRAP_REFUSED
     shutil.copyfile(ws / WRAP_DIR / WALL_FILE, ws / SURFACE_STL)
+    if str(info.get("reason") or "") == WRAP_FACES and (ws / FACES_WHY_FILE).exists():
+        try:
+            # WALL-tmp30: the faces that sent the part here, said with the delivered wall
+            out["reason_words"] = str(json.loads((ws / FACES_WHY_FILE).read_text()).get("words") or "") or None
+        except (OSError, ValueError):
+            pass
     rec.update(wrap=out, triangles=int(out.get("wall_triangles") or 0), closed=True)
     if spec.get("ground"):
         # ...and the box round it (the floor less the footprint), as the grounded CAD stage writes it

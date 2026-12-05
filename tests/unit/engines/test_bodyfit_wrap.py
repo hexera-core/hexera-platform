@@ -434,9 +434,17 @@ def test_the_rounds_are_planned_from_sizes_never_from_the_time_the_wrap_took(tmp
     assert WRP.layer_minutes(800_000, 5400 - 150) == WRP.layer_minutes(800_000, 5400)
 
 
-def test_a_clock_backstop_that_fires_is_said_in_the_result(tmp_path, monkeypatch):
+@pytest.mark.parametrize("watched", [False, True])
+def test_a_clock_backstop_that_fires_is_said_in_the_result(tmp_path, monkeypatch, watched):
     # rounds far slower than predicted: the attempt's share (60% of 60 minutes) runs out after round 1
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    monkeypatch.setattr(WR, "WATCHED", [watched])
     best, rec = _clocked_run(tmp_path, monkeypatch, stage_min=1.0, round_min=20.0)
+    if watched:
+        # WATCH-1: under the progress watch no clock cuts a planned bare round - every one runs, nothing said
+        assert best is not None and len(rec["wrap"]["rounds"]) == WRP.BARE_ROUNDS + 1
+        assert not rec["wrap"].get("clock_cuts")
+        return
     assert best is not None and len(rec["wrap"]["rounds"]) == 2
     assert rec["wrap"]["clock_cuts"] == [f"bare round 2 of {WRP.BARE_ROUNDS}"]
     words = WRP.delivered(rec)["words"]

@@ -152,5 +152,12 @@ def test_a_face_whose_patch_cannot_close_stays_bare_and_the_file_is_wrapped(monk
         done, rec = BM.patch_faces(gmsh, [s], {"wall_m": 2.0 / BM.MM})
         assert done == [] and rec["count"] == 0 and rec["not_patched"][0]["face"] == s
         assert BM.unmeshed_faces(gmsh) == [s]
+        # the faces that send the part to the wrap are named: count, size, where - and the delivered wall says it
+        said = BM.kept_bare_words(gmsh, [s])
+        assert said.startswith("1 face of the drawing (") and "mm across, centred at (0, 0, 15) mm)" in said
+        assert said.endswith("so the part's surface is wrapped instead")
+        from meshpipeline.cad.alpha_wrap.words import delivered_words
+        out = delivered_words({"reason": "faces", "reason_words": said})
+        assert out.startswith(said + ": the mesh was built on one closed skin laid over it.")
     finally:
         gmsh.finalize()
