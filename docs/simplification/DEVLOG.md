@@ -3232,6 +3232,11 @@ No rescreen: what is removed is not changed (where the box is offered, and how a
 Kept, with reasons:
 - The branch's size (the split, above).
 
+Live, 524e9f468 (passes 97-98: offered for STEP only, the hash in a thread, an over-limit estimate said over it): the
+STEP heat sink is still offered the box and ticks it; own load simplified - 24 fillets, "less than 0.001%", the check
+97.9 s, the staging proof 2.3 s; marks: stale 409, ok 200, back with their map, gone 409; unticked: succeeded, no
+section; ticked: 24 fillets, 0.003%, the check 28.4 s.
+
 ## 2026-12-06 - a ninety-ninth review: one download saved, three kept
 
 | # | defect | fix |
@@ -3247,3 +3252,14 @@ Kept, with reasons:
   `_finished_parent`) - a mesh that WAS built from the simplified part - so its record is right to say so.
 - The screen margin 0.5 against the recorded 0.8: the owner's item.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a hundredth review: the upload named through a dispute, two causes said right
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (raised as important) a dispute that delivered again a mesh its parent simplified AFTER A REPAIR named the repaired part as its manifest's `source_identity` - a file the customer never uploaded: the dispute has no repair of its own, so the manifest fell to the inherited record's `original`, which is the repaired part then | the terminal record names the customer's upload (`upload`: the repair lineage's own, else the geometry the simplification replaced - never the simplified part a handback repaired), the parent's lookup and the inherited record carry it, and the manifest prefers it. Tests: a repair first names the upload; a handback never names the simplified part; the parent's lookup and the inheritance carry it; the dispute's manifest names it |
+| 2 | (nit) a package measured over the limit whose size was not recorded was said "removed together they could not be measured" | "removed together they changed stiffness by more than 0.10%." Test |
+| 3 | (nit) a set inside the volume cap that the kernel then would not remove was refused as `volume` ("would change the part's volume by more than simplification allows") | the trim hands back what failed, and the refusal is `removal_failed` (or `late` past the trim's clock). Tests: the trim's return; the simplifier's refusal |
+
+No rescreen: what is removed is not changed (a record's identity, a sentence, and the name of a refusal on a part
+that was refused either way).

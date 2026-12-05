@@ -512,6 +512,9 @@ def _refused_said(c: dict) -> str:
         if c["together"] == "over" and c.get("together_pct") is not None:
             # unsigned, as every percentage here (_pct): the size of the change is what the limit is about
             said += f"removed together they changed stiffness by {c['together_pct']:.4f}%{limit}."
+        elif c["together"] == "over":
+            # measured over, its size not recorded: never "could not be measured" of a package the check measured
+            said += f"removed together they changed stiffness by more than {_limit(budget)}."
         elif c["together"] == "noise":
             again = ", even measured again at two other mesh sizes" if c.get("together_again", 0) >= 2 else ""
             said += ("the whole-part check of them removed together is not precise enough on this part to confirm "

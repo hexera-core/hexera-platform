@@ -178,7 +178,8 @@ def _inherited_record(state) -> dict:
     if not isinstance(parent, dict) or not parent or int(state.get("retry_count", 0) or 0) != 0:
         return {}
     return {"features": list(parent.get("features") or []), "estimated_change": parent.get("estimated_change"),
-            **{k: dict(parent[k]) for k in ("original", "simplified") if isinstance(parent.get(k), dict) and parent[k]},
+            **{k: dict(parent[k]) for k in ("original", "simplified", "upload")
+               if isinstance(parent.get(k), dict) and parent[k]},
             # the job that simplified it, through any number of disputes that delivered the same mesh again
             "inherited_from": str(parent.get("inherited_from") or dispute.get("of_job_id") or "")}
 
@@ -193,7 +194,15 @@ def simplify_lineage_record(state, *, delivered: bool = True) -> dict:
     simp = state.get("simplify_lineage") or {}
     if not simp.get("simplified"):
         return _inherited_record(state) if delivered else {}
+    rep = state.get("repair_lineage") or {}
     return {"original": dict(simp.get("original") or {}), "simplified": dict(simp.get("simplified") or {}),
+            # THE CUSTOMER'S UPLOAD, which `original` is not after a repair came first (it is the repaired part then):
+            # a repair's lineage names it (repair_promote `upload`), else the geometry the simplification replaced is it.
+            # A dispute that delivers this mesh again names it as its manifest's source (delivery_manifest)
+            # (a handback's repair lineage, `original` the simplified part, gives only its `upload`)
+            "upload": dict(rep.get("upload")
+                           or (rep.get("original") if not repair_followed_simplification(state) else None)
+                           or simp.get("original") or {}),
             "engine_staged_for": str(simp.get("engine_staged_for") or ""),
             "features": list(simp.get("features") or []), "estimated_change": simp.get("estimated_change"),
             "meshed": simplified_cad_is_meshed(state),

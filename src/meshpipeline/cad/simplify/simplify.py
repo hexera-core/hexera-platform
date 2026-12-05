@@ -431,7 +431,8 @@ def _within_volume_cap(shape, removed: Sequence[str], sigs: dict, tol: float, t0
                        deadline: float | None = None):
     """The removed set cut down to fit the volume cap: each feature's own volume change measured on the original, the
     smallest kept while their sum stays inside the cap (one large functional bore must not sink every small fillet),
-    then removed together again. (shape, kept ids, {id: why not}) or None when nothing fits."""
+    then removed together again. (shape, kept ids, {id: why not}) or None when nothing fits - and (None, [], {id: why
+    not}) when the set that fits could not be removed: the kernel's failure, never said as the volume."""
     from meshpipeline.cad.simplify.verify import volume
 
     v0 = float(t0.get("volume_before") or volume(shape))
@@ -459,9 +460,9 @@ def _within_volume_cap(shape, removed: Sequence[str], sigs: dict, tol: float, t0
     if not keep:
         return None
     out, done, failed = remove_features(shape, [(fid, sigs[fid]) for fid in keep], tol, deadline=deadline)
-    if not done:
-        return None
     too_much.update(failed)
+    if not done:
+        return None, [], too_much
     logger.info("simplify: %d of %d removed features kept inside the %.0f%% volume cap", len(done), len(removed),
                 cap * 100)
     return out, list(done), too_much
@@ -862,6 +863,18 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
             raise SimplifyRefused(str(exc), measurements=measurements) from None
         simplified, removed, too_much = trimmed
         failed.update(too_much)
+        if simplified is None:
+            # THE SET THAT FITS COULD NOT BE REMOVED: the kernel's failure (or the trim's clock), never "too much volume"
+            measurements.update(t0=exc.measurements, operations=_rows(chosen, skipped, failed, None))
+            if time.monotonic() >= trim_deadline:
+                measurements.update(refusal="late", remove_out_of_time=len(too_much),
+                                    remove_s=float(scfg.CAD_SIMPLIFY_REMOVE_S))
+                raise SimplifyRefused(f"the features that fit the volume cap could not be removed within the "
+                                      f"{scfg.CAD_SIMPLIFY_REMOVE_S:.0f} s removal limit",
+                                      measurements=measurements) from None
+            measurements["refusal"] = "removal_failed"
+            raise SimplifyRefused("the features that fit the volume cap could not be removed",
+                                  measurements=measurements) from None
         # the cut-down set was removed again from the original: its own corners are checked
         simplified, removed = _without_new_corners(shape, simplified, removed, by_cid, sigs, tol, failed,
                                                    deadline=trim_deadline)

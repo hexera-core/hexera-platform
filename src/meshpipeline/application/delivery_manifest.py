@@ -93,8 +93,10 @@ def build(*, job_id: str, artifacts, final_result: Mapping | None = None) -> dic
         # ...and "we meshed your part with small features removed" is a third
         "built_from_simplified_geometry": simplified,
         "simplify_lineage": dict(simp),
+        # the customer's upload: a simplified record names it (`upload`; `original` is the repaired part when a repair
+        # came first - and a dispute delivering that mesh again carries the parent's record, with no repair of its own)
         "source_identity": (_mapping(lineage.get("upload") or lineage.get("original")) if repaired
-                            else _mapping(simp.get("original")) if simplified else {}),
+                            else _mapping(simp.get("upload") or simp.get("original")) if simplified else {}),
     }
     # WHAT IS MISSING, SAID IN THE PARCEL ITSELF. `required_ready` answers "did the mesh arrive";
     # a repaired delivery whose repaired file never uploaded is still incomplete, and a customer

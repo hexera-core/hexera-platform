@@ -297,6 +297,10 @@ def test_features_that_passed_alone_but_not_together_say_which_way_the_package_f
     assert "but removed together they changed stiffness by 0.1200% (limit 0.10%)." in s["said"]
     s = _refused_together("package_not_verified", {"ok": False, "why": "the package did not solve"})
     assert "removed together they could not be measured." in s["said"]
+    # measured over, its size not recorded: said as over, never as not measured
+    s = _refused_together("package_over_budget", {"ok": True})
+    assert "but removed together they changed stiffness by more than 0.10%." in s["said"]
+    assert "could not be measured" not in s["said"]
 
 
 def test_a_package_over_the_limit_beside_a_feature_over_it_alone_names_those_that_were_under():

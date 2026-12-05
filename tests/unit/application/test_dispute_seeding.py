@@ -234,6 +234,10 @@ def _factory(record):
     ({"simplify_lineage": {"features": ["hole1"], "estimated_change": -1e-5, "inherited_from": "a",
                            "original": {"sha256": "u"}}},
      {"features": ["hole1"], "estimated_change": -1e-5, "inherited_from": "a", "original": {"sha256": "u"}}),
+    # ...with the customer's upload, which `original` is not when a repair came first
+    ({"simplify_lineage": {"features": ["hole1"], "meshed": True, "original": {"sha256": "r"},
+                           "upload": {"sha256": "u"}}},
+     {"features": ["hole1"], "estimated_change": None, "original": {"sha256": "r"}, "upload": {"sha256": "u"}}),
     ({}, {}),
     (None, {}),
 ])

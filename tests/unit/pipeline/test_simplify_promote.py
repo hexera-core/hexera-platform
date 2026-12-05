@@ -173,7 +173,24 @@ def test_the_terminal_record_keeps_identities_and_whether_it_was_meshed(tmp_path
     state, *_ = _lineages(upload, None, simplified, handback=handback)
     assert simplify_lineage_record(state)["meshed"] is False
     assert simplify_lineage_record(state)["repaired_after"] is True
+    assert simplify_lineage_record(state)["upload"] == upload.ref.identity()   # never the simplified part
     assert simplify_lineage_record({}) == {}
+
+
+def test_the_record_names_the_customers_upload_when_a_repair_came_first(tmp_path):
+    # `original` is the repaired part then: a dispute delivering this mesh again names the upload as its source
+    from meshpipeline.pipeline.simplify_promote import simplify_lineage_record
+    upload, repaired, simplified = (_geo(tmp_path, n) for n in ("upload", "repaired", "simplified"))
+    state, *_ = _lineages(upload, repaired, simplified)
+    rec = simplify_lineage_record(state)
+    assert rec["original"] == repaired.ref.identity() and rec["upload"] == upload.ref.identity()
+    state["repair_lineage"]["upload"] = {"sha256": "u"}                         # the repair's own record of it wins
+    assert simplify_lineage_record(state)["upload"] == {"sha256": "u"}
+    parent = {"features": ["hole1"], "original": {"sha256": "r"}, "simplified": {"sha256": "s"},
+              "upload": {"sha256": "u"}, "meshed": True}
+    inherited = simplify_lineage_record({"user_dispute": {"of_job_id": "job-a", "parent_simplify_lineage": parent},
+                                         "retry_count": 0})
+    assert inherited["upload"] == {"sha256": "u"}
 
 
 def test_the_final_result_carries_the_simplify_lineage_through_a_round_trip():

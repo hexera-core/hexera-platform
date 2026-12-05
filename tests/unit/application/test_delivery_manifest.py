@@ -232,6 +232,16 @@ def test_a_dispute_that_delivered_a_simplified_mesh_again_says_what_it_was_built
     assert evidence_gaps(manifest) == []
 
 
+def test_a_dispute_delivering_a_mesh_simplified_after_a_repair_names_the_customers_upload():
+    # the parent repaired, then simplified: its record's `original` is the repaired part, a file the customer never
+    # uploaded - the dispute (no repair of its own) names the upload the record carries
+    inherited = {**{k: _SIMP[k] for k in ("simplified", "features", "estimated_change")},
+                 "original": {"sha256": "r" * 64}, "upload": {"sha256": "u" * 64}, "inherited_from": "j1"}
+    manifest = build(job_id="j2", artifacts=[_Row(ArtifactType.mesh_bundle)],
+                     final_result=_delivered(simplify_lineage=inherited))
+    assert manifest["source_identity"] == {"sha256": "u" * 64}
+
+
 def test_an_older_record_without_the_upload_still_names_the_repairs_original():
     manifest = build(job_id="j1", artifacts=[_Row(ArtifactType.mesh_bundle)],
                      final_result=_delivered(repair_lineage={"original": {"sha256": "a" * 64}}))

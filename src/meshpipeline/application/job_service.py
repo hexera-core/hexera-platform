@@ -388,7 +388,7 @@ async def parent_simplify_lineage(session_factory, parent_id: str, *, jlog) -> d
     out = {"features": list(lineage.get("features") or []), "estimated_change": lineage.get("estimated_change")}
     # ...and which geometry it replaced and the simplified bytes, so a dispute that delivers that mesh again can name
     # them in its own delivery manifest
-    for key in ("original", "simplified"):
+    for key in ("original", "simplified", "upload"):
         if isinstance(lineage.get(key), Mapping) and lineage.get(key):
             out[key] = dict(lineage[key])
     if lineage.get("inherited_from"):

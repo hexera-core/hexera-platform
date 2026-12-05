@@ -162,6 +162,20 @@ def test_one_large_feature_over_the_volume_cap_does_not_sink_the_small_ones(tmp_
     assert len(big) == 1 and big[0]["reason"] == VOLUME_CAP_WHY and big[0]["radius"] == pytest.approx(4.0)
 
 
+def test_a_trimmed_set_the_kernel_will_not_remove_is_refused_as_a_failed_removal(tmp_path, monkeypatch):
+    # over the cap, trimmed to the small hole - whose removal the kernel then refuses: `removal_failed`, never `volume`
+    from meshpipeline.cad.simplify import simplify as S
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_VOLUME_CHANGE", 0.003)
+    monkeypatch.setattr(S, "_within_volume_cap",
+                        lambda shape, removed, sigs, tol, t0, deadline=None:
+                        (None, [], dict.fromkeys(removed, "the kernel refused it")))
+    src = _write_plate(tmp_path / "part.step")
+    with pytest.raises(SimplifyRefused) as err:
+        simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0, 2.0}, []))
+    assert err.value.measurements["refusal"] == "removal_failed"
+    assert "could not be removed" in str(err.value)
+
+
 def test_a_first_removal_that_spent_its_clock_still_leaves_the_trim_its_own(tmp_path, monkeypatch):
     # the joint removal took the whole removal clock; the volume cap's smaller set is still tried, on its own slice
     import time
@@ -960,6 +974,24 @@ def test_the_volume_cap_names_what_it_did_not_measure_by_its_own_reason(monkeypa
     out = S._within_volume_cap(1.0, ["small", "big"], {"small": (), "big": ()}, 1e-6, {"volume_before": 1.0},
                                deadline=0.0)
     assert out is None
+
+
+def test_a_set_inside_the_volume_cap_the_kernel_will_not_remove_is_never_said_as_the_volume(monkeypatch):
+    # each fits alone and their sum fits the cap, but the joint removal fails: the trim hands back what failed, and the
+    # refusal is `removal_failed` - never "would change the part's volume by more than simplification allows"
+    from meshpipeline.cad.simplify import simplify as S
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_VOLUME_CHANGE", 0.01)
+
+    def remove(shape, feats, tol, deadline=None):
+        ids = [f for f, _ in feats]
+        if len(ids) > 1:
+            return shape, [], dict.fromkeys(ids, "the kernel refused them together")
+        return 1.001, ids, {}
+    monkeypatch.setattr(S, "remove_features", remove)
+    monkeypatch.setattr("meshpipeline.cad.simplify.verify.volume", lambda shape: float(shape))
+    shape, keep, why = S._within_volume_cap(1.0, ["a", "b"], {"a": (), "b": ()}, 1e-6, {"volume_before": 1.0})
+    assert shape is None and keep == []
+    assert why == {"a": "the kernel refused them together", "b": "the kernel refused them together"}
 
 
 def test_every_removal_after_the_first_keeps_to_a_clock(monkeypatch):
