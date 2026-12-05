@@ -90,6 +90,14 @@ SLOPE_MAX: float | None = None
 #: height over the edge (0.006 at the knife edges of 00045950, the board's worst cell; 400 of its cells under 0.1).
 #: One cell over the whole taper has the wall triangle and the top as its faces and stands as high as the taper.
 COLLAPSED_ONE_CELL = True
+#: LAD-cfd-tmp27, THE STACK ENDS IN A STEP: a wall triangle carries layers only when every corner has a stack; one with
+#: a corner of none is bare and its neighbours' stack ends in a step (step_bands) - no cells collapsed onto that corner.
+#: The fan cells were the polyhedral conversion's worst (85% of its bad faces touched them: wing, Windsor, 4 Dec).
+#: Off: a triangle with any corner's stack carries layers, collapsed onto the bare corner (COLLAPSED_ONE_CELL).
+#: OFF, MEASURED WORSE: the only collapsed cells left once the stack wraps round convex curves are at knife edges (the
+#: wing's trailing edge, 1.0% of its wall), and a step there hands the filler a fan of slivers onto the edge - the wing
+#: went from 0 to 6,433 faces past 70 degrees (worst 84.5; lab, 5 Dec)
+STEPPED_ENDS = False
 #: LAD-cfd-26, A SLOT (a ray from the node meets the wall again): the filler's core between the two layer tops at least
 #: this share of the wall edge there - at GAP_SHARE alone a slot about a cell wide kept a tenth of itself for the
 #: filler and its tets were flat (00052596: 14,664 of its 14,829 faces past 70; lab 30 Nov). None = GAP_SHARE only.
@@ -1109,6 +1117,29 @@ def _min_angle(P0, P1, P2) -> np.ndarray:
     return out
 
 
+#: LAD-cfd-tmp27, THE STACK WRAPS ROUND A CONVEX CURVE: a convex curve only fans the stack out - the top layer's own
+#: face is wider than the wall's, so FLAT_TOP is held against that width (FAN_OUT_TOP), the top may grow up to
+#: TOP_FAN_AREA times its wall triangle with its shape kept (the prism check holds 5), and the shape rules never take a
+#: column to nothing: they stop at the least stack (SHAPE_NEVER_ZERO). A wing's nose (3.2 mm radius, 0.6 mm rows, an
+#: 18 mm stack) had no layers - tetrahedra on the wall, 91.9% coverage - and Windsor's rounded edges the same
+FAN_OUT_TOP = True
+TOP_FAN_AREA = 4.5
+SHAPE_NEVER_ZERO = True
+
+
+def _floor_shape(s: np.ndarray, live0: np.ndarray, ms: float) -> np.ndarray:
+    """LAD-cfd-tmp27: a shape rule's lowering stops at the least stack `ms` on a column that had one (SHAPE_NEVER_ZERO);
+    off, under `ms` is no column, as before."""
+    s = np.asarray(s, dtype=float).copy()
+    low = s < ms
+    if SHAPE_NEVER_ZERO:
+        s[low & live0] = ms
+        s[low & ~live0] = 0.0
+    else:
+        s[low] = 0.0
+    return s
+
+
 def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = False,
                    ms: float = MIN_SCALE) -> np.ndarray:
     """The two shape rules (FLAT_TOP, TOP_SHAPE_*): the stack lowered where its top cell would not be flat or its top
@@ -1121,9 +1152,26 @@ def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = F
     root = np.full(len(V), np.inf)
     np.minimum.at(root, T.ravel(), np.repeat(np.sqrt(area), 3))
     flat = scale_for_top(H, FLAT_TOP * np.where(np.isfinite(root), root, 1e300), table, stepped)
+    live0 = s > 0
+    if FAN_OUT_TOP and table is None and not stepped and float(H[-1]) > 0:
+        # LAD-cfd-tmp27: on a convex curve the top layer stands on a face wider than the wall's - FLAT_TOP is held
+        # against that face (its width grows as the square root of the top's area over the wall's, about linearly in
+        # the height: 1 + s q), so the stack wraps round a tight nose instead of being cut to nothing there
+        Pt = V + D * float(H[-1])
+        _, a_top = _face_normals(Pt, T)
+        q_t = np.maximum(a_top / np.maximum(area, 1e-300) - 1.0, 0.0)
+        q = np.full(len(V), np.inf)
+        np.minimum.at(q, T.ravel(), np.repeat(q_t, 3))
+        q = np.where(np.isfinite(q), q, 0.0)
+        c = FLAT_TOP * np.where(np.isfinite(root), root, 1e300)
+        dl = max(float(H[-1] - H[-2]), 1e-300)
+        fan = (c * c * q + np.sqrt((c * c * q) ** 2 + 4.0 * dl * dl * c * c)) / (2.0 * dl * dl)
+        grown = np.minimum(1.0, fan) > flat + 1e-12
+        rec["nodes_flat_top_fanned"] = int(grown.sum())
+        flat = np.maximum(flat, np.minimum(1.0, fan))
     rec["nodes_lowered_flat_top"] = int((flat < s - 1e-12).sum())
     s = _ratio_limit(np.minimum(s, flat), E, ds, stepped)
-    s[s < ms] = 0.0
+    s = _floor_shape(s, live0, ms)
     if stepped:
         s = stepped_snap(H, s, E)
     base_ang = _min_angle(V[T[:, 0]], V[T[:, 1]], V[T[:, 2]])
@@ -1134,14 +1182,17 @@ def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = F
         _, a_top = _face_normals(Ptop, T)
         r = a_top / np.maximum(area, 1e-300)
         ang = _min_angle(Ptop[T[:, 0]], Ptop[T[:, 1]], Ptop[T[:, 2]])
-        bad = live & ((r < TOP_SHAPE_AREA[0]) | (r > TOP_SHAPE_AREA[1]) | (ang < TOP_SHAPE_ANGLE * base_ang))
+        # LAD-cfd-tmp27: a top grown wider than its wall triangle with its shape kept is a convex curve fanning the
+        # stack out - held only to TOP_FAN_AREA (under the prism check's own band), never to TOP_SHAPE_AREA's 2
+        hi = TOP_FAN_AREA if FAN_OUT_TOP else TOP_SHAPE_AREA[1]
+        bad = live & ((r < TOP_SHAPE_AREA[0]) | (r > hi) | (ang < TOP_SHAPE_ANGLE * base_ang))
         rec[f"top_shape_bad_pass_{it}"] = int(bad.sum())
         if not bad.any():
             break
         nodes = np.unique(T[bad].ravel())
         lowered += len(nodes)
         s[nodes] *= TOP_SHAPE_CUT
-        s[s < ms] = 0.0
+        s = _floor_shape(s, live0, ms)
         s = _ratio_limit(s, E, ds, stepped)
         if stepped:
             s = stepped_snap(H, s, E)
@@ -1159,7 +1210,7 @@ def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = F
         np.add.at(cnt, E[both, 1], 1.0)
         cap = (1.0 + SMOOTH_HEIGHT_SLACK) * tot / np.maximum(cnt, 1.0)
         s = np.where(cnt > 0, np.minimum(s, cap), s)
-    s[s < ms] = 0.0
+    s = _floor_shape(s, live0, ms)
     if stepped:
         s = stepped_snap(H, s, E)
     rec["nodes_lowered_smooth"] = int((s < before - 1e-12).sum())
@@ -1566,6 +1617,10 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     forced = np.zeros(len(T), bool)                  # triangles made bare: a stair-step is left there
 
     def carries(s_):
+        if STEPPED_ENDS:
+            # LAD-cfd-tmp27: a triangle with a corner of no stack is bare - the stack ends in a step (two triangles a
+            # band towards the filler), not in cells collapsed onto that corner
+            return (s_[T] > 0).all(axis=1) & ~forced
         return (s_[T] > 0).any(axis=1) & ~forced
     stack = LayerStack(V=V, T=T, D=D, s=s, H=H, layered=carries(s), record=rec, meets=kept_meets or None,
                        table=table, stepped=stepped)

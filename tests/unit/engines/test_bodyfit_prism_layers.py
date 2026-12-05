@@ -63,8 +63,10 @@ def test_a_flat_plate_gets_the_exact_stack():
     assert st.record["wall_full_stack_share"] == pytest.approx(1.0)
 
 
-def test_a_knife_edge_gets_no_layers_and_the_rest_keeps_them():
-    # a closed wedge 10 mm long, 1 mm thick at its back, sharp (about 6 degrees) along x = 10
+def test_a_knife_edge_gets_no_layers_and_the_rest_keeps_them(monkeypatch):
+    # a closed wedge 10 mm long, 1 mm thick at its back, sharp (about 6 degrees) along x = 10; the stack collapsed onto
+    # the edge (STEPPED_ENDS off - on, it ends in a step: test_the_stack_ends_in_a_step_not_in_cells_collapsed_...)
+    monkeypatch.setattr(PL, "STEPPED_ENDS", False)
     V = np.array([[0, 0, -0.5], [0, 0, 0.5], [0, 5, -0.5], [0, 5, 0.5], [10, 0, 0], [10, 5, 0]], float)
     T = np.array([[0, 4, 5], [0, 5, 2], [1, 3, 5], [1, 5, 4], [0, 2, 3], [0, 3, 1], [0, 1, 4], [2, 5, 3]])[:, [0, 2, 1]]
     st = PL.build(V, T, first=0.02, growth=1.2, n=3)
@@ -218,8 +220,47 @@ def test_the_step_in_bands_gives_closed_cells(tmp_path, bands):
     assert all(set(e.values()) == {2} for e in edges)            # and every cell edge used by two of its faces
 
 
-def test_collapsed_columns_give_closed_cells(tmp_path):
-    # the knife-edge wedge: the faces at the edge fan down to it as pyramids and tetrahedra
+def _cells_of(st, tmp_path):
+    nv = len(st.V)
+    C = st.step_cells()
+    out = PL.write_polymesh(tmp_path / "pm", st.points(), np.zeros((0, 4)), C["prisms"], st.split_sides(),
+                            lambda rows: np.where((rows[:, :3] < nv).all(axis=1), 0, 1), ["body", "open"],
+                            ["wall", "patch"], scale=1.0, cells=C)
+    P, faces, own, nei = _read_polymesh(tmp_path / "pm")
+    ncell = int(own.max()) + 1
+    area = np.zeros((ncell, 3))
+    edges: list[Counter] = [Counter() for _ in range(ncell)]
+    for i, f in enumerate(faces):
+        a = sum(np.cross(P[f[k]], P[f[(k + 1) % len(f)]]) for k in range(len(f))) / 2
+        for c, sg in [(own[i], 1.0)] + ([(nei[i], -1.0)] if i < len(nei) else []):
+            area[c] += sg * a
+            for k in range(len(f)):
+                edges[c][tuple(sorted((f[k], f[(k + 1) % len(f)])))] += 1
+    return out, area, edges
+
+
+def test_the_stack_ends_in_a_step_not_in_cells_collapsed_onto_a_bare_corner(tmp_path, monkeypatch):
+    # LAD-cfd-tmp27 (STEPPED_ENDS, off by default: worse at knife edges): the knife-edge wedge - no triangle with a
+    # corner of no stack carries layers; the stack beside them ends in a step and its cells still close
+    monkeypatch.setattr(PL, "STEPPED_ENDS", True)
+    V = np.array([[0, 0, -0.5], [0, 0, 0.5], [0, 5, -0.5], [0, 5, 0.5], [10, 0, 0], [10, 5, 0]], float)
+    T = np.array([[0, 4, 5], [0, 5, 2], [1, 3, 5], [1, 5, 4], [0, 2, 3], [0, 3, 1], [0, 1, 4], [2, 5, 3]])[:, [0, 2, 1]]
+    st = PL.build(V, T, first=0.01, growth=1.2, n=4)
+    assert st.s[4] == 0 and st.s[5] == 0
+    assert st.layered.any() and (st.s[st.T[st.layered]] > 0).all()     # no layered triangle has a bare corner
+    assert len(st.border_edges())                                       # its stack ends in a step
+    out, area, edges = _cells_of(st, tmp_path)
+    assert out["faces_shared_by_3_or_more"] == 0
+    assert np.abs(area).max() < 1e-9 and all(set(e.values()) == {2} for e in edges)
+    V, T = _grid(6, 6, lambda a, b: [10 * a, 10 * b, 0.0])
+    st = PL.build(V, T, first=0.01, growth=1.2, n=8, bare_nodes=V[:, 0] > 9.99)
+    assert (st.s[st.T[st.layered]] > 0).all() and st.record["wall_collapsed_share"] == 0.0
+
+
+def test_collapsed_columns_give_closed_cells(tmp_path, monkeypatch):
+    # the knife-edge wedge with the stack collapsed onto its bare corners (STEPPED_ENDS off): the faces at the edge fan
+    # down to it as pyramids and tetrahedra
+    monkeypatch.setattr(PL, "STEPPED_ENDS", False)
     V = np.array([[0, 0, -0.5], [0, 0, 0.5], [0, 5, -0.5], [0, 5, 0.5], [10, 0, 0], [10, 5, 0]], float)
     T = np.array([[0, 4, 5], [0, 5, 2], [1, 3, 5], [1, 5, 4], [0, 2, 3], [0, 3, 1], [0, 1, 4], [2, 5, 3]])[:, [0, 2, 1]]
     st = PL.build(V, T, first=0.01, growth=1.2, n=4)
@@ -248,9 +289,10 @@ def test_collapsed_columns_give_closed_cells(tmp_path):
     assert sorted(nfaces.tolist())[-1] > 6                      # a fan cell: wall, top, a side face per level
 
 
-def test_a_collapsed_column_is_one_cell_from_the_wall_to_its_top():
+def test_a_collapsed_column_is_one_cell_from_the_wall_to_its_top(monkeypatch):
     # a plate 10 mm wide with thin first layers; one edge's nodes get no layers: per level its fan cells were
     # pyramids 0.01 mm high on 2 mm edges, Fluent's orthogonal quality about 0.005; one cell over the taper is far better
+    monkeypatch.setattr(PL, "STEPPED_ENDS", False)                     # the fan cells, as before LAD-cfd-tmp27
     V, T = _grid(6, 6, lambda a, b: [10 * a, 10 * b, 0.0])
     edge = V[:, 0] > 9.99
     st = PL.build(V, T, first=0.01, growth=1.2, n=8, bare_nodes=edge)
