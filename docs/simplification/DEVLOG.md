@@ -3674,3 +3674,9 @@ Kept, with reasons:
   owner's question of a way back to the replaced geometry, the same for a promoted repair).
 - A resumed run hands back the upload as its repaired CAD: the owner's item.
 - The branch's size.
+
+## 2026-12-06 - a hundred-and-twenty-seventh review: nothing new
+
+The reviewer traced the dispatch from approval to run, the graph, the four lineage helpers, the face-map seal and
+the map before, the confirmation's refusals, the card's words and the deploy, and found no bug this branch
+introduces. Kept: the resume's repaired CAD and the deploy guard (the owner's items), the branch's size.
