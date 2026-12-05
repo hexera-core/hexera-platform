@@ -412,6 +412,7 @@ HEXCORE = [False]
 #: tetrahedra; the owner vehicle 2,426,788 / 2,424,948 / 2,425,493 cells), on one it is the same to the last
 #: tetrahedron. Off: every core the job has (determinism.fill_threads), as from 1 Dec
 FILL_ONE_THREAD = True
+RULE_ONE_THREAD = "LAD-cfd-tmp28"
 
 
 def _volume_threads(spec: dict | None = None) -> int:
@@ -1828,6 +1829,10 @@ def _plc_points(text: str) -> list[list[float]]:
     return out
 
 
+#: LAD-cfd-tmp22: the stop's place read from the nodes gmsh recorded with it, when its words name no point
+RULE_ERROR_NODES = "LAD-cfd-tmp22"
+
+
 def _error_nodes(gmsh, most: int = 64) -> list[list[float]]:
     """LAD-cfd-tmp22: where gmsh's last stop was, from the nodes it recorded with it (getLastNodeError: "Invalid
     boundary mesh (overlapping facets)" names no point in its words), each once, at most `most`."""
@@ -1867,12 +1872,14 @@ def _generate_or_lower(gmsh, stack, rec: dict, tries: int) -> bool:
             os.dup2(saved[0], 1)
             os.dup2(saved[1], 2)
             cap.seek(0)
-            pts = _plc_points(cap.read().decode(errors="replace")) or _error_nodes(gmsh)
+            said = _plc_points(cap.read().decode(errors="replace"))
+            pts = said or _error_nodes(gmsh)
             if tries >= HXT_RETRIES or not pts:
                 raise
             n = PL.lower_at(stack, pts, rec)
             rec.setdefault("filler_hxt_retries", []).append(
-                {"points_mm": [[round(x, 4) for x in p] for p in pts[:4]], "columns_lowered": n, "why": str(exc)[:120]})
+                {"points_mm": [[round(x, 4) for x in p] for p in pts[:4]], "columns_lowered": n, "why": str(exc)[:120],
+                 "found_by": "gmsh's words" if said else RULE_ERROR_NODES})
             if not n:
                 raise
             return False
@@ -1905,6 +1912,8 @@ def volume(ws: Path, spec: dict, route: str, rec: dict, stack=None, tries: int =
     note_stage(ws, "fill_again" if tries else ("cubes" if HEXCORE[0] else "cells"), route)
     _give_back_memory()
     rec["fill_threads"] = _volume_threads(spec)
+    if FILL_ONE_THREAD:
+        rec["fill_threads_rule"] = RULE_ONE_THREAD
     _start(gmsh, rec["fill_threads"])
     try:
         gmsh.model.add("vol")

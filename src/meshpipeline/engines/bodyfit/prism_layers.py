@@ -1122,6 +1122,7 @@ def _min_angle(P0, P1, P2) -> np.ndarray:
 #: TOP_FAN_AREA times its wall triangle with its shape kept (the prism check holds 5), and the shape rules never take a
 #: column to nothing: they stop at the least stack (SHAPE_NEVER_ZERO). A wing's nose (3.2 mm radius, 0.6 mm rows, an
 #: 18 mm stack) had no layers - tetrahedra on the wall, 91.9% coverage - and Windsor's rounded edges the same
+RULE_CONVEX = "LAD-cfd-tmp27"
 FAN_OUT_TOP = True
 TOP_FAN_AREA = 4.5
 SHAPE_NEVER_ZERO = True
@@ -1168,6 +1169,7 @@ def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = F
         fan = (c * c * q + np.sqrt((c * c * q) ** 2 + 4.0 * dl * dl * c * c)) / (2.0 * dl * dl)
         grown = np.minimum(1.0, fan) > flat + 1e-12
         rec["nodes_flat_top_fanned"] = int(grown.sum())
+        rec["convex_rule"] = RULE_CONVEX
         flat = np.maximum(flat, np.minimum(1.0, fan))
     rec["nodes_lowered_flat_top"] = int((flat < s - 1e-12).sum())
     s = _ratio_limit(np.minimum(s, flat), E, ds, stepped)

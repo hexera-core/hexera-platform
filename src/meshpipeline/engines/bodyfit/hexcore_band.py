@@ -61,6 +61,7 @@ def close_on_join(gmsh, ws: Path, spec: dict, route: str, rec: dict, *, base: li
     xyz, tris = np.asarray(j["points"], float), np.asarray(j["tris"], np.int64)
     if JOIN_CANONICAL:
         xyz, tris = canonical_join(xyz, tris)
+        rec["join_order_rule"] = RULE_JOIN_ORDER
     # LAD-cfd-tmp1: the band's largest cell is the wall cell; the finer cubes' own join triangles size it finer there
     hband = float(j["band_max_mm"]) if "band_max_mm" in j.files else float(j["cube_min_mm"])
     s_join = gmsh.model.addDiscreteEntity(2)
@@ -193,6 +194,8 @@ def _flat_band(gmsh, size: float) -> int:
 #: own local optimisers (FLAT_MEND_METHODS: they move and swap the band's cells, never the wall, the layers or the
 #: join) run on the band first; only a flat cell they leave is the stop it was
 FLAT_MEND = True
+RULE_FLAT_MEND = "LAD-cfd-tmp29"
+RULE_JOIN_ORDER = "LAD-cfd-tmp28"
 FLAT_MEND_METHODS = ("Relocate3D", "Netgen", "")
 
 
@@ -212,6 +215,7 @@ def _mend_flat(gmsh, size: float, vband: int, rec: dict) -> int:
         if not flat:
             break
     rec["band_flat_mend"] = seen
+    rec["band_flat_mend_rule"] = RULE_FLAT_MEND
     rec["band_flat_tets_left"] = flat
     return flat
 

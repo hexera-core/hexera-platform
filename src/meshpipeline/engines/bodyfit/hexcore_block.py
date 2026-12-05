@@ -233,6 +233,7 @@ PINCH_GIVE_UP_SHARE = 0.05
 #: (the band's floor piece is one loop), the cubes are left out and said. Before, any second band dropped the cube core
 #: (the external batch's row of domes: 2.35% cubes delivered, then an all-tetrahedra mesh)
 BANDS_MAX = 64
+RULE_BANDS_PER_GROUP = "LAD-cfd-tmp24"
 
 
 def cut_and_repair(m: dict, removed: np.ndarray, body_cells: np.ndarray, *, rounds: int = PINCH_ROUNDS,
@@ -699,6 +700,8 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
     if removed[box_cells].any():
         return stop("the cut reached the box", "the body sits too near the edge of the box for the cube fill")
     rec["bands"] = int(cut["shells"])
+    if cut["shells"] != 1:
+        rec["bands_rule"] = RULE_BANDS_PER_GROUP
     if cut["shells"] != 1 and (floor is not None or cut["shells"] > BANDS_MAX):
         # LAD-cfd-tmp24: pieces of the body too far apart for one band each get their own (the band's volume is the
         # space between all the join's shells and the wall); on the ground the band's floor piece is one loop yet
