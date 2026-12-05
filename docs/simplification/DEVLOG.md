@@ -3660,3 +3660,17 @@ No rescreen: what is removed is not changed.
 
 Kept: the resume's repaired CAD, the deploy guard (the owner's items), the simplify lane's 11-minute soft limit (the
 hundred-and-twenty-first), the branch's size.
+
+## 2026-12-06 - a hundred-and-twenty-sixth review: the lost-marks line says what a new mark does
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (raised as important) beside the line "they are kept", marking one new face confirmed that face alone: the marks the form could not show were replaced without a word, and a held face the customer had marked was no longer protected | the line says it: "Marking faces again replaces them all; untick the box to drop them." Merging the two instead would put marks of two face maps (two numberings) in one record, which the stage then shows on the map in force by their ids. UI test |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- An engine fallback meshes the simplified part the proof staged for another engine: the hundred-and-seventh (the
+  owner's question of a way back to the replaced geometry, the same for a promoted repair).
+- A resumed run hands back the upload as its repaired CAD: the owner's item.
+- The branch's size.

@@ -42,9 +42,11 @@ export const MARK_WORDS = {
   // They are kept - confirmed again with the tick and none sent, too (api/v1/geometry._hidden_marks_kept) - and found
   // on the part by their size and place (cad/simplify resolve_picks); one not found refuses the simplification
   // (`marks_unplaced`): said as that, never "standard load"
+  // marking any face sends those marks and no others (they are checked on the map in force; the hidden ones were made
+  // on another, and one record holds one map's marks): said, never a "kept" line beside marks that replace them
   lost: "The faces you marked before cannot be shown on the part as checked now, but they are kept: the check finds "
-    + "each one on the part by its size and place, and if one is not found the part is meshed as uploaded. Mark them "
-    + "again to see or change them, or untick the box to drop them.",
+    + "each one on the part by its size and place, and if one is not found the part is meshed as uploaded. Marking "
+    + "faces again replaces them all; untick the box to drop them.",
 };
 const ROLE_BOX = { held: "simp-held", loaded: "simp-loaded" };
 

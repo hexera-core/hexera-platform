@@ -69,7 +69,7 @@ def test_marks_not_shown_again_are_said(live):
     b = _box(live, sid)
     assert b["checked"] is True and "cannot be shown on the part as checked now" in b["text"]
     assert "they are kept" in b["text"] and "untick the box to drop them" in b["text"]
-    assert "Mark them again" in b["text"] and "keeps nothing in particular" not in b["text"]
+    assert "Marking faces again replaces them all" in b["text"] and "keeps nothing in particular" not in b["text"]
     # confirmed with none sent, the form SAYS it could not show them - the server keeps them on that word alone
     sent = _confirm(live, sid)
     assert sent.get("simplify") is True and sent.get("simplify_marks_lost") is True
