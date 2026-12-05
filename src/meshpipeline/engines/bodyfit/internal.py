@@ -80,19 +80,28 @@ def kernel_and_wrap_agree(kernel_m3, wrap_m3) -> bool:
     return k > 0.0 and w > 0.0 and KERNEL_WRAP_AGREE[0] <= k / w <= KERNEL_WRAP_AGREE[1]
 
 
-def take_held(ws: Path, held: Path, kernel: dict, wrap_m3: float | None) -> tuple[dict, dict]:
-    """INT-tmp27: the staging put back as it was and the CAD kernel's held solid made the fluid (its record written
-    ok, with what it was weighed against). (staging record, fluid record)."""
+def take_held(ws: Path, held: Path, kernel: dict, wrap_m3: float | None,
+              wrap_rec: dict | None = None) -> tuple[dict, dict]:
+    """INT-tmp27: the CAD kernel's held solid made the fluid (its record written ok, with what it was weighed
+    against). The staging the run reads (the plan's wall points, the fidelity gate's reference) is the inside wrap's
+    when it built one - the same space, within a wall cell of the CAD - its record no longer marked a wrapped wall;
+    the staged wall the kernel disagreed with is never read again. With no wrap, the staging is put back as it was.
+    (staging record, fluid record)."""
     import shutil
 
     from meshpipeline.engines.bodyfit import fluid_solid as FS
     ws = Path(ws)
-    for name in _STAGING_FILES:
-        if (held / name).is_file():
-            shutil.copy2(held / name, ws / name)
-    if (held / STAGED_DIR).is_dir():
-        shutil.rmtree(ws / STAGED_DIR, ignore_errors=True)
-        shutil.copytree(held / STAGED_DIR, ws / STAGED_DIR)
+    if wrap_rec is None:
+        for name in _STAGING_FILES:
+            if (held / name).is_file():
+                shutil.copy2(held / name, ws / name)
+        if (held / STAGED_DIR).is_dir():
+            shutil.rmtree(ws / STAGED_DIR, ignore_errors=True)
+            shutil.copytree(held / STAGED_DIR, ws / STAGED_DIR)
+    else:
+        rec = {k: v for k, v in wrap_rec.items() if k not in ("source", "passage_wall", "inside_wrap")}
+        rec.update(source="cad_fluid", staged_by=RULE_HELD_FLUID, wall_bounds_fluid=True)
+        (ws / STAGING_FACT).write_text(json.dumps(rec, indent=1, default=str))
     shutil.rmtree(held, ignore_errors=True)
     (ws / "passage_wall.stl").unlink(missing_ok=True)          # the wrap's, read only for a wrapped wall
     rep = ws / "inside_wrap_report.json"
@@ -108,6 +117,8 @@ def take_held(ws: Path, held: Path, kernel: dict, wrap_m3: float | None) -> tupl
                         if wrap_m3 else "the inside wrap built nothing, so the CAD's own fluid is meshed")])
     (ws / FS.RECORD_FILE).write_text(json.dumps(fl, indent=1, default=float))
     return json.loads((ws / STAGING_FACT).read_text()), fl
+
+
 #: INT-tmp21: THE STAGING'S CLOCK. The CAD kernel's try is capped at FLUID_GUARD_FOLLOWED_S when another way follows
 #: its failure (the triangle wall, the inside wrap) and at FLUID_BUDGET_SHARE of the job's time left; the staging (the
 #: inside wrap included) is planned to end by STAGING_BUDGET_SHARE of it, so the mesh keeps the rest
@@ -1081,7 +1092,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             fluid = _wrapped_fluid(ws)
             if held is not None and kernel_and_wrap_agree(kernel.get("volume_m3"), fluid.get("volume_m3")):
                 # INT-tmp27: the wrap and the CAD kernel built the same space: the kernel's solid (the CAD's own faces)
-                rec, fluid = await asyncio.to_thread(take_held, ws, held, kernel, fluid.get("volume_m3"))
+                rec, fluid = await asyncio.to_thread(take_held, ws, held, kernel, fluid.get("volume_m3"), rec)
                 logger.info("bodyfit internal (%s): the CAD's own fluid is meshed - job_id=%s: %s", RULE_HELD_FLUID,
                             job_id, fluid["notes"][-1])
             else:

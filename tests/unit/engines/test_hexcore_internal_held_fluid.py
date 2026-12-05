@@ -42,9 +42,11 @@ def test_the_kernels_fluid_is_meshed_when_the_wrap_agrees_with_it(tmp_path, monk
     r, f = planned[-1]
     assert not triangle                                     # the staged wall in doubt is never meshed (INT-tmp15)
     assert f["ok"] and f["rule_held"] == I.RULE_HELD_FLUID and f["volume_m3"] == 2.47e-6
-    assert r.get("source") != "inside_wrap"                 # the staging put back as it was
+    # the wrap's staging is what the run reads (the plan, the fidelity gate): the same space, no longer a wrapped wall
+    assert r.get("source") == "cad_fluid" and r.get("staged_by") == I.RULE_HELD_FLUID and "passage_wall" not in r
+    assert json.loads((ws / I.STAGING_FACT).read_text())["source"] == "cad_fluid"
     assert (ws / FS.BREP_FILE).read_text() == "solid" and not (ws / FS.HELD_BREP).exists()
-    assert (ws / "_internal_stls" / "wall.stl").read_bytes() != b"wrapped"
+    assert (ws / "_internal_stls" / "wall.stl").read_bytes() == b"wrapped"
     assert not (ws / "passage_wall.stl").exists() and not (ws / I.HELD_DIR).exists()
     assert json.loads((ws / FS.RECORD_FILE).read_text())["ok"] is True
     assert "agrees with the CAD's own fluid" in f["notes"][-1]
@@ -65,6 +67,7 @@ def test_with_no_wrap_built_the_kernels_sound_fluid_is_meshed_rather_than_nothin
     _drive(I, ws)
     r, f = planned[-1]
     assert f["ok"] and f["rule_held"] == I.RULE_HELD_FLUID and "built nothing" in f["notes"][-1]
+    assert r.get("source") != "inside_wrap"                 # the staging put back as it was
     assert json.loads((ws / I.OUTCOME_FILE).read_text())["stepped_aside"] == "no_field"   # went on to the plan
 
 
