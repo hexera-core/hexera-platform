@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
 from meshpipeline.engines.bodyfit import enclosed_air as EA
@@ -613,3 +614,17 @@ def test_the_fold_mend_runs_before_the_core_and_is_said_with_the_mesh(tmp_path):
     record: dict = {}
     R._floor_mend(tmp_path, {"wall_m": 0.5}, record)
     assert record["fold_mend"]["changed"] and "mended" in record["floor_mend"]["words"]
+
+
+def test_the_fold_finder_agrees_with_the_wall_stages_gate():
+    # LAD-cfd-tmp76 and WALL-tmp37 count by the same definitions: one sliver and one flat fold, found once by each
+    folds = pytest.importorskip("meshpipeline.cad.alpha_wrap.folds")
+    from meshpipeline.engines.bodyfit import wall_spot_mend as WM
+    V1, T1 = _sliver_patch()
+    V2 = np.array([[0, 0, 0], [1, 0, 0], [0.5, 1, 0], [0.5, 0.9, 0.001]], float) + [10.0, 0.0, 0.0]
+    T2 = np.array([[0, 1, 2], [1, 0, 3]]) + len(V1)
+    V, T = np.vstack([V1, V2]), np.vstack([T1, T2])
+    got = folds.census(V, T)
+    assert got["flat_folds"] == len(WM.folded_pairs(V, T)[0]) == 1
+    assert got["needles"] == int(WM._flat(V, T, WM.median_edge(V, T)).sum()) == 1
+    assert WM.FOLD_DEG == folds.FOLD_DEG and WM.SLIVER_QUALITY == folds.NEEDLE_Q and WM.SLIVER_AREA_SHARE == folds.NEEDLE_AREA
