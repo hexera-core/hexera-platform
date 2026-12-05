@@ -152,6 +152,8 @@ def _stage_guarded(geom_path, out_stl: Path, factor: float, *, timeout_s: float 
     holding its caller's clock for hours (STAGE_EXTRAS_TIMEOUT_S)."""
     ws = out_stl.parent
     why = ""
+    timed = ""   # an earlier rung stopped by its clock: said with the last rung's reason, so a caller can tell a
+    #              ladder its clock cut short from a part the kernel cannot stage (simplify_promote's ProofOutOfTime)
     for mode in STAGE_MODES:
         for f in ("geometry.step", "geometry.brep", out_stl.name):
             (ws / f).unlink(missing_ok=True)
@@ -161,7 +163,7 @@ def _stage_guarded(geom_path, out_stl: Path, factor: float, *, timeout_s: float 
         try:
             proc = run_guarded(args, timeout=wall, capture_output=True, text=True)
         except subprocess.TimeoutExpired as exc:
-            why = f"it ran past {int(wall)} s"
+            why = timed = f"it ran past {int(wall)} s"
             if _kept_past_clock(ws, out_stl, exc.stdout, wall):
                 # TIME-22: the staged solid (and gmsh's B-rep) were written before the clock ran out - only the
                 # report's extras were still running: they are kept, never staged again without the B-rep
@@ -184,6 +186,8 @@ def _stage_guarded(geom_path, out_stl: Path, factor: float, *, timeout_s: float 
             logger.warning("gmsh staging: %s - %s after the staged solid was written - kept", Path(geom_path).name, why)
             return False
         logger.warning("gmsh staging: %s - %s - staging it %s", Path(geom_path).name, why, _NEXT[mode])
+    if timed and timed != why:
+        why = f"{why} (an earlier way {timed})"
     raise StagingCrashed(f"the CAD file could not be staged: {why}")
 
 

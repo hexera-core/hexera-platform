@@ -83,6 +83,22 @@ def test_a_file_that_crashes_every_way_is_said_never_a_dead_process(tmp_path, mo
         GR.tessellate_to_stl(_step(tmp_path), tmp_path / "ws" / "input.stl", prepared=_prepared())
 
 
+def test_a_rung_stopped_by_its_clock_is_said_with_a_later_crash(tmp_path, monkeypatch):
+    """`full` runs out of its clock, every later way crashes: the reason still says a clock stopped it, so the
+    simplification's staging proof is `not_proved` (our clock), never refused as the part's fault"""
+    import subprocess
+    crash, _calls = _crash_when(lambda a: True)
+
+    def run(args, **kw):
+        if args[-1] == "full":
+            raise subprocess.TimeoutExpired(args, kw.get("timeout") or 1, output="")
+        return crash(args, **kw)
+    monkeypatch.setattr(GR, "run_guarded", run)
+    with pytest.raises(GR.StagingCrashed) as err:
+        GR.tessellate_to_stl(_step(tmp_path), tmp_path / "ws" / "input.stl", prepared=_prepared(), stage_timeout_s=6)
+    assert "the CAD kernel stopped" in str(err.value) and "ran past" in str(err.value)
+
+
 def test_inside_a_callers_gmsh_session_the_staging_stays_in_it(tmp_path, monkeypatch):
     monkeypatch.setattr(GR, "run_guarded", lambda *a, **k: pytest.fail("no process inside a gmsh session"))
     src = _step(tmp_path)

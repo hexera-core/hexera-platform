@@ -3123,3 +3123,26 @@ Kept, with reasons:
   (.step)" on main does for the same file kinds.
 - The deploy guard (cad_simplify with app needs fleet): the owner's item.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a ninety-third review: one cause fixed, four kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) a staging proof whose earlier rung ran out of its share and whose last rung then crashed was refused as the part's fault ("could not be used"): the ladder's error carried only the last rung's reason, and simplify_promote tells our clock from the part by "ran past" | the ladder says an earlier rung's clock with the last reason ("the CAD kernel stopped (exit 1) (an earlier way it ran past 6 s)"), so the proof is `not_proved`. Test: `full` stopped by its clock, every later way crashes - the reason says both (fails on the old code). The repair's message gains the same words, and nothing reads them but people and this check |
+
+No rescreen: what a refusal is called, not what is removed.
+
+Kept, with reasons:
+- (raised as important) a change request (VER-9) runs the simplification again from the upload, under its own clock,
+  and its noted faces protect the features on them: every run of a change starts from the upload, the CAD repair
+  included (simplification mirrors CRS), and the new run's own card says what it removed. Re-using the parent's
+  simplified part is a product question for the owner, not a defect.
+- The marks cleared when the chat card's FEA panel is bound: the card is the fallback drawn only when the 3D stage
+  cannot open, so the two are not live together, and clearing is the deliberate side (a mark never sent with another
+  part's confirmation).
+- `meshed` (built_from_simplified_geometry) on a run that then failed: the same as main's built_from_repaired_geometry
+  (the geometry the run worked from); the manifest's not-ready gap says what is missing, and no simplified STEP is
+  handed back.
+- The staging proof squeezed to its 1 s floor when the rebuild and write overran the clock: it ends `not_proved`
+  (our clock, said as that) and the part is meshed as uploaded - the honest outcome; declining a second sooner
+  changes nothing the customer sees.
