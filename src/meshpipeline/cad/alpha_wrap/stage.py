@@ -225,7 +225,7 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
                 t = _clean_wall(rec, workdir, Vf, Ff, None if lab is None else lab[parent], Tc, wet, fl=fl,
                                 offset=offset, thin_floor=thin_floor, ridge_deg=ridge_deg, step=step, refuse=refuse, t=t,
                                 hmax=hmax, hmin=hmin, budget=budget, lift_target=lift_target, early=early,
-                                timeout_s=timeout_s, fit=fit, last=False, skin=skin)
+                                timeout_s=timeout_s, fit=fit, last=False, skin=skin, plain=(plain[0], plain[1]))
                 return
             except WrapRefused as exc:
                 failed = rec.pop("remesh_failed", None)
@@ -272,6 +272,9 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
 #: triangles, then 18, then 21 elsewhere), each round a re-mesh and a gate (about 300 s) for nothing
 FEATURE_RETRIES = 0
 FEATURE_HOLD_REACHES = 2.0
+#: WALL-tmp16: one local re-mesh round's safety stop, as a share of the stage's time (planned it costs one read and
+#: write of the wall - well under a full re-mesh)
+LOCAL_SHARE = 0.05
 
 
 def _near(V: np.ndarray, spots: np.ndarray, r: float) -> np.ndarray:
@@ -287,7 +290,8 @@ def _near(V: np.ndarray, spots: np.ndarray, r: float) -> np.ndarray:
 def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: float, thin_floor: float, ridge_deg,
                 step, refuse, t: float, hmax: float, hmin: float, budget, lift_target: bool, early,
                 timeout_s: float, fit: int | None = None, last: bool = True, raw: bool = False,
-                skin: tuple[np.ndarray, np.ndarray] | None = None) -> float:
+                skin: tuple[np.ndarray, np.ndarray] | None = None,
+                plain: tuple[np.ndarray, np.ndarray] | None = None) -> float:
     """The projected skin re-meshed (WRAP-4), gated clean (WRAP-5), written and measured; the clock after it. `last`
     (WALL-tmp6): when the re-meshing fails, or its wall cannot be gated clean, the skin itself is the wall (`raw`: made
     so at once); else (a wall with recovered edges, made again without them by the caller) the failure is refused with
@@ -381,6 +385,39 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
             grec["checks"] = ckm
             rec["mend"]["words"] = MD.words(mrec)
         t = step("mend", t)
+    if (not ck["passes"] and int(ck.get("crossing_triangles") or 0) and not ck["open_edges"] and not ck["shared_edges"]
+            and not ck.get("inward_pieces") and not ck.get("nested_pieces")):
+        # WALL-tmp16: still crossing - the triangles round each crossing re-made from the plain laid skin, every other
+        # triangle held (the traced edges kept everywhere else), said
+        from meshpipeline.cad.alpha_wrap import local as LR
+        keep_now = np.unique(WF[WL == FC.CAP]) if fl is not None and WL is not None else None
+        hz = float((rrec.get("hausdorff_mm") or [hmax_mm / 20.0])[0])
+        refs = None if WL is None else np.asarray(WL, np.int64) - int(np.min(WL)) + 1
+        W3, WF3, R3, lrec = LR.remake_round_crossings(
+            W, WF, plain if plain is not None else (Vp, WsF), workdir / "local", hmin=hmin_mm, hmax=hmax_mm,
+            hausd=hz, timeout=LOCAL_SHARE * float(timeout_s), ref=refs, keep=keep_now)
+        WL3 = None if WL is None or R3 is None else R3 - 1 + int(np.min(WL))
+        if int(lrec.get("crossing_after") or 0) == 0 and lrec.get("rounds"):
+            # the re-made triangles through the gate's sliver pass (the re-mesher may leave a sliver where a re-made
+            # patch meets the held triangles), the cap kept exactly as the gate keeps it
+            keep3 = np.unique(WF3[WL3 == FC.CAP]) if fl is not None and WL3 is not None else None
+            Wg, WFg, lg = G.gate(W3, WF3, tol=tol, target=None, seconds=G.GATE_SECONDS, several=True, keep=keep3)
+            if fl is not None and WL3 is not None:
+                WL3 = FC.relabel(W3, WF3, WL3, Wg, WFg, fl, tol=0.0)
+                Wg, _settled = FC.settle(Wg, WFg, WL3, fl)
+            W3, WF3 = Wg, WFg
+            lrec["slivers"] = {"before": lg["before"]["slivers"], "after": int(lg["checks"].get("slivers") or 0)}
+        W3 = float32_round(W3)
+        ckl = G.checks(W3, WF3, several=True)
+        lrec["passes"] = bool(ckl["passes"]) and int(lrec.get("crossing_after") or 0) == 0
+        rec["local"] = lrec
+        if lrec["passes"]:
+            W, WF, ck, WL = W3, WF3, ckl, WL3
+            grec["checks"] = ckl
+            feats = rec.get("features") or {}
+            rec["local"]["words"] = LR.words(lrec, edges=bool(int(feats.get("edge_points") or 0))
+                                             and "dropped" not in feats)
+        t = step("local re-mesh", t)
     if not ck["passes"]:
         feats = rec.get("features") or {}
         if int(ck.get("crossing_triangles") or 0) and int(feats.get("edge_points") or 0) and "dropped" not in feats:
@@ -393,7 +430,7 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
                             f"{ck['crossing_triangles']} crossing triangles" if ck["crossing_triangles"] else "",
                             f"{ck['nested_pieces']} pieces inside another" if ck.get("nested_pieces") else "",
                             f"{ck['inward_pieces']} pieces facing inward" if ck.get("inward_pieces") else "") if s) + ")"
-            for k in ("crossed_with_features", "mend"):
+            for k in ("crossed_with_features", "mend", "local"):
                 rec.pop(k, None)
             return _clean_wall(rec, workdir, Vp, WsF, lab, Tc, wet, fl=fl, offset=offset, thin_floor=thin_floor,
                                ridge_deg=ridge_deg, step=step, refuse=refuse, t=t, hmax=hmax, hmin=hmin, budget=budget,

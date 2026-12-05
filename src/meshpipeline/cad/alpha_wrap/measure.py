@@ -202,10 +202,32 @@ def distances(T_in: np.ndarray, wet: np.ndarray, V: np.ndarray, F: np.ndarray, *
         out["spot_count"] = len(spots)
         E = sharp_edge_points(Tw)
         if len(E):
-            dE, _t = sd_wall.query(E)
+            dE, tE = sd_wall.query(E)
             out["sharp_edges_p95_mm"] = round(float(np.percentile(dE, 95)), 5)
             out["sharp_edges_max_mm"] = round(float(dE.max()), 5)
+            out["sharp_edges"] = sharp_edge_sides(E, dE, tE, V, F)
     return out
+
+
+def sharp_edge_sides(E: np.ndarray, dE: np.ndarray, tE: np.ndarray, V: np.ndarray, F: np.ndarray) -> dict:
+    """WALL-tmp16's yardstick: the file's sharp-edge points split by the side of the wall they lie on - outside it (an
+    outer edge the wall rounds off) or inside it (an inside corner the wall bridges) - each side's distance p50 / p90
+    (mm), against the wall's median edge (its cell). The side is read on the nearest wall face (the wall is closed and
+    outward)."""
+    from meshpipeline.cad.inside_space import _closest_on_triangles
+    tE = np.asarray(tE, np.int64)
+    n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-300)[:, None]
+    Q = _closest_on_triangles(E, V[F[tE]])
+    side = np.einsum("ij,ij->i", E - Q, n[tE])
+    edge = float(np.median(np.linalg.norm(V[F[:, 1]] - V[F[:, 0]], axis=1))) if len(F) else 0.0
+    rec: dict = {"wall_edge_p50_mm": round(edge, 5)}
+    for name, m in (("outer", side >= 0), ("inside_corner", side < 0)):
+        rec[f"{name}_points"] = int(m.sum())
+        if m.any():
+            rec[f"{name}_p50_mm"] = round(float(np.percentile(dE[m], 50)), 5)
+            rec[f"{name}_p90_mm"] = round(float(np.percentile(dE[m], 90)), 5)
+    return rec
 
 
 __all__ = ["GAP_SAMPLES", "SHARP_DEG", "distances", "sample_points", "sharp_edge_points", "wetted_faces"]

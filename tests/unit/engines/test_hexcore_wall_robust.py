@@ -392,9 +392,12 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     monkeypatch.setattr(MO, "read_wall", lambda p: (V, F))
     monkeypatch.setattr(WR, "hollow_share", lambda V_, F_, off: {"hollow": False, "share_under_limit": 0.0})
     w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
-    # the first size got 60% of the time, so a coarser one had the rest; its offset is a tenth of its size
-    assert calls[0][2] == pytest.approx(360.0) and calls[1][0] == pytest.approx(2.0)
-    assert calls[1][1] == pytest.approx(0.2) and calls[1][2] == pytest.approx(240.0 * 0.6)
+    # the first size got 60% of the time, so a coarser one had the rest; its offset is a tenth of its size.
+    # WALL-tmp17: one TIME_STEP (sqrt 2) coarser, not a doubling
+    s2 = 2.0 ** 0.5
+    assert WR.TIME_STEP == pytest.approx(s2)
+    assert calls[0][2] == pytest.approx(360.0) and calls[1][0] == pytest.approx(s2)
+    assert calls[1][1] == pytest.approx(0.1 * s2) and calls[1][2] == pytest.approx(240.0 * 0.6)
     assert w.record["coarser_for_time"] and w.record["steps"][0]["too_slow"]
     from meshpipeline.cad.alpha_wrap.words import delivered_words
     assert "made coarser" in delivered_words({"wrap": w.record, "sealed_gap_mm": 4.0, "reason": "not_closed"})
@@ -411,7 +414,7 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
     monkeypatch.setattr(WR, "run_alphawrap", spend)
     with pytest.raises(WR.WrapRefused) as exc:
         WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
-    assert len(calls) == 2 and calls[1] == (pytest.approx(2.0), WR.WRAP_MIN_SECONDS)
+    assert len(calls) == 2 and calls[1] == (pytest.approx(s2), WR.WRAP_MIN_SECONDS)
     assert exc.value.record["by_clock"] and "10 minutes" in exc.value.words
     # ...and when that coarser wrap gives a skin, it is the wall, said as made coarser for the time
     calls.clear()
@@ -425,7 +428,7 @@ def test_a_wrap_too_slow_at_its_size_goes_coarser_inside_its_time_never_past_the
         return {"ok": True, "faces": 100, "seconds": 10.0}
     monkeypatch.setattr(WR, "run_alphawrap", spend_then_ok)
     w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=600.0)
-    assert w.alpha == pytest.approx(2.0) and w.record["coarser_for_time"]
+    assert w.alpha == pytest.approx(s2) and w.record["coarser_for_time"]
 
 
 def test_the_finer_gap_wrap_is_planned_from_counts_not_the_clock(tmp_path, monkeypatch):
@@ -520,6 +523,104 @@ def test_a_wall_crossing_itself_at_two_places_is_mended_there_only_and_said():
     # a wall that does not cross is left as it is
     Wn, rn = MD.hold_crossings(Vs, Fs, Vs, Fs)
     assert rn["crossing_after"] == 0 and np.array_equal(Wn, Vs) and MD.words(rn) == ""
+
+
+# ------------------------------------------------- WALL-tmp16: what the mend leaves is re-made where it is ----
+def _fake_local_mmgs(monkeypatch, seen: list):
+    """A stand-in for the re-mesher: the wall back as it was handed (its free points already laid on the plain skin),
+    the held triangles noted."""
+    import subprocess as sp
+    from pathlib import Path
+
+    from meshpipeline.cad.alpha_wrap import local as LR
+    from meshpipeline.cad.alpha_wrap.remesh import _read_medit_refs, _write_medit
+
+    def run(cmd, cwd=None, **k):
+        src = Path(cwd) / cmd[cmd.index("-in") + 1]
+        V, F, ref = _read_medit_refs(src)
+        tok = src.read_text().split()
+        i = tok.index("RequiredTriangles")
+        seen.append(np.array(tok[i + 2:i + 2 + int(tok[i + 1])], np.int64) - 1)
+        assert "-nr" in cmd
+        _write_medit(Path(cwd) / cmd[cmd.index("-out") + 1], V, F, ref)
+        return sp.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(LR.subprocess, "run", run)
+    return LR
+
+
+def test_a_crossing_the_mend_leaves_is_re_made_there_only_and_the_edges_said_kept_elsewhere(tmp_path, monkeypatch):
+    seen: list = []
+    LR = _fake_local_mmgs(monkeypatch, seen)
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
+    Vs, Fs, W = _plate_folded(((7.5, 7.5), [7.81, 7.33, -0.2]), ((2.5, 2.5), [2.71, 2.36, -0.2]))
+    assert len(wall_crossings(W, Fs)) > 0
+    W2, F2, _R, rec = LR.remake_round_crossings(W, Fs, (Vs, Fs), tmp_path, hmin=0.1, hmax=2.0, hausd=0.05,
+                                                timeout=60.0, exe="fake")
+    assert rec["rule"] == "WALL-tmp16" and rec["crossing_after"] == 0 and len(wall_crossings(W2, F2)) == 0
+    assert rec["places"] == 2 and rec["rounds"][0]["rings"] == LR.LOCAL_RINGS[0]
+    # only the triangles round the two folds were handed over to be re-made; the rest were held as they were
+    held = np.zeros(len(Fs), bool)
+    held[seen[0]] = True
+    assert 0 < (~held).sum() < len(Fs) // 2
+    far = np.linalg.norm(Vs[:, :2] - [1.25, 8.75], axis=1) < 1.0
+    assert np.array_equal(W2[far], W[far])
+    assert LR.words(rec, edges=True).startswith("Your part's sharp edges are kept on the wall except at 2 small spots")
+    assert LR.words(rec, edges=False).startswith("At 2 small spots")
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    assert "sharp edges are kept on the wall except at 2 small spots" in delivered_words(
+        {"reason": "stl", "local": {**rec, "words": LR.words(rec, edges=True)}})
+    # a wall that does not cross is left as it is, nothing said
+    Wn, Fn, _Rn, rn = LR.remake_round_crossings(Vs, Fs, (Vs, Fs), tmp_path, hmin=0.1, hmax=2.0, hausd=0.05,
+                                                timeout=60.0, exe="fake")
+    assert rn["crossing_after"] == 0 and np.array_equal(Wn, Vs) and LR.words(rn, edges=True) == ""
+
+
+def test_the_wall_stage_re_makes_what_the_mend_leaves_and_delivers_it_said(tmp_path, monkeypatch):
+    from meshpipeline.cad.alpha_wrap import mend as MD
+    from meshpipeline.cad.alpha_wrap import stage as ST
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    seen: list = []
+    _fake_local_mmgs(monkeypatch, seen)
+    Vs, Fs, W = _plate_folded(((7.5, 7.5), [7.81, 7.33, -0.2]))
+    monkeypatch.setattr(RM, "remesh", lambda *a, **k: (W.copy(), Fs.copy(), {}))
+    # the mend cannot clear it (a fold its moves cannot undo)
+    monkeypatch.setattr(MD, "hold_crossings", lambda W_, WF_, *a, **k: (W_, {"rule": "WALL-tmp5", "crossing_after": 3}))
+    rec: dict = {"features": {"edge_points": 12}}
+
+    def refuse(why, extra=None, *, by_clock=False):
+        raise AssertionError(why)
+    ST._clean_wall(rec, tmp_path, Vs, Fs, None, Vs[Fs], np.ones(len(Fs), bool), fl=None, offset=0.01, thin_floor=0.1,
+                   ridge_deg=None, step=lambda name, t: t, refuse=refuse, t=0.0, hmax=2.0, hmin=0.1, budget=None,
+                   lift_target=False, early=None, timeout_s=600.0, last=False, plain=(Vs, Fs))
+    assert rec["local"]["passes"] and rec["local"]["rule"] == "WALL-tmp16" and "slivers" in rec["local"]
+    assert rec["gate"]["checks"]["passes"] and "raw_skin" not in (rec.get("remesh") or {})
+    assert "sharp edges are kept on the wall except at 1 small spot " in delivered_words({**rec, "reason": "stl"})
+
+
+def test_sharp_edge_points_are_measured_apart_outside_the_wall_and_in_its_inside_corners():
+    from meshpipeline.cad.alpha_wrap.measure import sharp_edge_sides
+    from meshpipeline.cad.surface_wrap import SurfaceDistance
+    V, F = _box(n=4, size=10.0)
+    # two points off the top face: 1 mm above it (an outer edge the wall rounded off), 0.5 mm under it (a corner the
+    # wall bridged)
+    E = np.array([[5.0, 5.0, 11.0], [5.0, 5.0, 9.5]])
+    d, t = SurfaceDistance(V[F], 1.0).query(E)
+    rec = sharp_edge_sides(E, d, t, V, F)
+    assert rec["outer_points"] == 1 and rec["inside_corner_points"] == 1
+    assert rec["outer_p90_mm"] == pytest.approx(1.0) and rec["inside_corner_p90_mm"] == pytest.approx(0.5)
+    assert rec["wall_edge_p50_mm"] > 0
+
+
+def test_a_local_round_with_no_gain_is_tried_wider_from_the_same_wall(tmp_path, monkeypatch):
+    seen: list = []
+    LR = _fake_local_mmgs(monkeypatch, seen)
+    Vs, Fs, W = _plate_folded(((7.5, 7.5), [7.81, 7.33, -0.2]))
+    # the plain skin is the folded wall itself: no round can gain, every width is tried once, then it stops - said
+    # nowhere (the caller's last rungs stay)
+    _W2, _F2, _R, rec = LR.remake_round_crossings(W, Fs, (W, Fs), tmp_path, hmin=0.1, hmax=2.0, hausd=0.05,
+                                                  timeout=60.0, exe="fake")
+    assert [r["rings"] for r in rec["rounds"]] == list(LR.LOCAL_RINGS)
+    assert rec["crossing_after"] == rec["crossing_before"] > 0 and LR.words(rec, edges=True) == ""
 
 
 # ------------------------------------------------- WALL-tmp6: a failed re-meshing pass never loses the wall ----

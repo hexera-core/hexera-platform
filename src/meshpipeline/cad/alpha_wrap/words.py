@@ -79,6 +79,10 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
     if isinstance(mend, Mapping) and mend.get("words"):
         # WALL-tmp5: where the wall would have crossed itself, mended there only
         parts.append(str(mend["words"]))
+    loc = rec.get("local")
+    if isinstance(loc, Mapping) and loc.get("words"):
+        # WALL-tmp16: where it still would have, re-made there only
+        parts.append(str(loc["words"]))
     enc = rec.get("enclosed")
     if isinstance(enc, Mapping) and enc.get("words"):
         # WALL-tmp12: pieces inside the body, out of the flow's reach, left out

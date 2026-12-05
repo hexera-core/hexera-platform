@@ -37,6 +37,10 @@ HOLLOW_SAMPLES = 20_000
 #: the largest wrap size the escalation may reach, against the diagonal; each step doubles alpha
 ALPHA_MAX_SHARE = 0.025
 ALPHA_STEP = 2.0
+#: WALL-tmp17: a wrap too slow for its time goes this much coarser (its faces halve, its time about 0.45 x), not a
+#: doubling - owner shape B (lab, 4 Dec): 0.96 mm stopped at 268 s, then 1.93 mm (84 s) left the strake root and the
+#: blades ragged by about a millimetre; 1.36 mm is the size between
+TIME_STEP = 2.0 ** 0.5
 #: where the program lives in the mesh image (Dockerfile `alphawrap-build`)
 BINARY = "hexera-alphawrap"
 BIN_PATH = "/opt/alphawrap/bin/hexera-alphawrap"
@@ -341,7 +345,7 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
         # is started with less than WRAP_MIN_SECONDS left (lab sweep: a second wrap started after the clock ran out
         # and was refused "within -1 minutes")
         left = deadline - time.monotonic()
-        coarser_left = alpha * ALPHA_STEP <= amax * 1.0001
+        coarser_left = alpha * TIME_STEP <= amax * 1.0001
         if left < WRAP_MIN_SECONDS:
             if not steps or any(s.get("last_size_for_time") for s in steps):
                 raise WrapRefused(f"the wrap could not be made (the wrap did not finish within {time_words(timeout)})",
@@ -360,11 +364,12 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
         if last_for_time:
             step["last_size_for_time"] = True
         steps.append(step)
-        if not r["ok"] and r.get("by_clock") and alpha * ALPHA_STEP <= amax * 1.0001 and not last_for_time:
+        if not r["ok"] and r.get("by_clock") and alpha * TIME_STEP <= amax * 1.0001 and not last_for_time:
             # WALL-tmp3: too slow at this size - coarser (with its own offset: a wrap far coarser than its offset
-            # runs many times longer), never past the largest size allowed; said with the delivered wall
+            # runs many times longer), never past the largest size allowed; said with the delivered wall.
+            # WALL-tmp17: one TIME_STEP coarser, not a doubling
             step["too_slow"] = True
-            alpha *= ALPHA_STEP
+            alpha *= TIME_STEP
             offset = max(offset, alpha * OFFSET_SHARE)
             continue
         if not r["ok"]:
