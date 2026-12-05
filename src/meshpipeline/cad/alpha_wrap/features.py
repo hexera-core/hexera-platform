@@ -254,8 +254,8 @@ SKIPPED_FACE_RULE = "WALL-tmp15"
 
 
 def recover(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, *, reach: float,
-            pinned: np.ndarray | None = None, sharp_deg: float = SHARP_DEG, seconds: float | None = None
-            ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
+            pinned: np.ndarray | None = None, sharp_deg: float = SHARP_DEG, seconds: float | None = None,
+            snap_share: float = 0.0) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
     """LAD-cfd-tmp18: (points, triangles, parent of each triangle in F, record) - the projected skin (V, F) with the
     file's sharp edges and junctions put back as rows of edges (see the module notes). `T_in[wet]`: the file's wetted
     triangles (mm); `reach`: how far a point may move (the wrap's rounding); `pinned`: points never moved or split
@@ -354,8 +354,30 @@ def recover(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, *, 
     if not len(cross):
         rec["seconds"] = round(time.monotonic() - t0, 1)
         return V, F, parent0, rec
+    Vorig = V
+    snapped = np.zeros(0, np.int64)
+    if snap_share > 0:
+        # WALL-tmp36: an end lying near its edge's meeting point is moved onto the line instead of the edge being split
+        # there (a split that near a point leaves a sliver); its other edges across the line are then not split
+        e0, e1 = cross[:, 0], cross[:, 1]
+        el = np.linalg.norm(V[e1] - V[e0], axis=1)
+        da, db = np.linalg.norm(V[e0] - X, axis=1), np.linalg.norm(V[e1] - X, axis=1)
+        who = np.where(da <= db, e0, e1)
+        dist = np.minimum(da, db)
+        cand = np.flatnonzero((dist <= float(snap_share) * el) & ~pin[who])
+        if len(cand):
+            o = cand[np.lexsort((dist[cand], who[cand]))]
+            first = np.r_[True, who[o][1:] != who[o][:-1]]
+            snapped, to = who[o][first], X[o][first]
+            V = V.copy()
+            V[snapped] = to
+            keep = ~(np.isin(e0, snapped) | np.isin(e1, snapped))
+            cross, X = cross[keep], X[keep]
+        rec["snapped"] = int(len(snapped))
     nV = len(V)
     V1, V0, F1, parent_s, triples, split_n = _split(V, F, cross, X)
+    if len(snapped):
+        V0[snapped] = Vorig[snapped]          # (a snapped point's place before any move: where it was)
     parent = parent0[parent_s]
     rec.update(split_triangles=split_n, corner_points=triples)
     # the points next to the new rows onto their own patch: the rounded edge laid back onto its two faces
@@ -363,15 +385,24 @@ def recover(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, *, 
     touch = np.isin(F1, np.arange(nV, len(V1))).any(axis=1)
     near[F1[touch].ravel()] = True
     near[nV:] = False
+    near[snapped] = False
     idx = np.flatnonzero(near[:nV] & (vlab >= 0) & ~pin)
     if len(idx):
         Q, _n = pa.closest(V1[idx], vlab[idx])
         ok = np.linalg.norm(Q - V1[idx], axis=1) <= float(reach)
+        if snap_share > 0:
+            # WALL-tmp36: a point whose nearest place on its face is that face's rim (past the line: a thin edge's
+            # rounded cap) stays - laid there it would sit on the line with its neighbours and flatten them
+            off = V1[idx] - Q
+            dn = np.linalg.norm(off, axis=1)
+            rim = (dn > 1e-9) & (np.abs(np.einsum("ij,ij->i", off, _n)) < RIM_COS * dn)
+            ok &= ~rim
+            rec["rim_kept"] = int(rim.sum())
         V1[idx[ok]] = Q[ok]
         rec["laid_back"] = int(ok.sum())
     moved = np.linalg.norm(V1 - V0, axis=1) > 0
     # undo what folds: a triangle turned more than FLIP_DEG from its parent before any move
-    n0 = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])[parent_s]
+    n0 = np.cross(Vorig[F[:, 1]] - Vorig[F[:, 0]], Vorig[F[:, 2]] - Vorig[F[:, 0]])[parent_s]
     put = 0
     for _ in range(20):
         n1 = np.cross(V1[F1[:, 1]] - V1[F1[:, 0]], V1[F1[:, 2]] - V1[F1[:, 0]])
@@ -533,4 +564,23 @@ def snap_corners(W: np.ndarray, WF: np.ndarray, T_in: np.ndarray, wet: np.ndarra
     return W1, rec
 
 
-__all__ = ["CORNER_RULE", "REACH_ALPHAS", "RULE", "SHARP_DEG", "cad_patches", "recover", "snap_corners"]
+#: WALL-tmp36, EVERY SHARP LINE OF THE FILE ONE CHAIN OF WALL EDGES ON THE MADE WALL. The re-mesher keeps the rows
+#: traced before it only as ridges it may move, split and swap, and the inside corners were then set by moving each
+#: crossing edge's nearer end onto the line (WALL-tmp22): ends from both sides landed on it in turn - a sawtooth of
+#: thin spiky triangles dipping under the faces (the vehicle, 5 Dec: part-to-part junctions carried a chain on 17.6% of
+#: their length, 1,110 points under the surface, 2.4 mm deep). Now the tracing itself (recover) runs again on the made
+#: wall, after the re-mesh: every wall edge whose ends lie on two patches that meet at a sharp line (a sharp edge, an
+#: inside corner, two parts' faces cut against each other) gets its point ON the line - the edge split there, or, when
+#: the line passes within LAY_SNAP_SHARE of the edge of one of its ends, that end moved onto it instead (a split that
+#: near a point is a sliver) - so the line is one connected chain of wall edges; the points beside it go onto their own
+#: face; moves that fold, flatten or cross are undone. Counts only. LAY_AFTER_REMESH = [False] restores WALL-tmp22.
+LAY_RULE = "WALL-tmp36"
+LAY_SNAP_SHARE = 0.3
+LAY_AFTER_REMESH = [True]
+#: ...a point whose way to its nearest place on its face turns more than about 25 degrees from that face's normal is
+#: past the face's rim and stays where it is
+RIM_COS = 0.9
+
+
+__all__ = ["CORNER_RULE", "LAY_AFTER_REMESH", "LAY_RULE", "LAY_SNAP_SHARE", "REACH_ALPHAS", "RULE", "SHARP_DEG",
+           "cad_patches", "recover", "snap_corners"]

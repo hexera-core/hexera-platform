@@ -358,7 +358,9 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
                     held |= pin
                 Vf, Ff, parent, rec["features"] = FE.recover(Vp, WsF, Tc, wet, reach=reach, pinned=held)
                 rec["features"]["held_round_crossings"] = [*feats.get("held_round_crossings", []),
-                                                           {"spots": int(len(spots)), "points_held": int(held.sum())}]
+                                                           {"spots": int(len(spots)), "points_held": int(held.sum()),
+                                                            "where_mm": np.round(np.asarray(spots, float), 2).tolist(),
+                                                            "reach_mm": round(float(reach), 4)}]
                 t = step("sharp edges", t)
         Vp, WsF, lab = plain if int(rec["features"].get("edge_points") or 0) == 0 or "dropped" in rec["features"]             else (Vf, Ff, None if lab is None else lab[parent])
         if "dropped" in rec["features"] and not _pass_fits(rec):
@@ -663,11 +665,31 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
         if fl is not None and WL is not None:
             pin_c = np.zeros(len(W), bool)
             pin_c[np.unique(WF[np.asarray(WL) == FC.CAP])] = True
-        W, crec = FE.snap_corners(W, WF, Tc, wet, reach=FE.REACH_ALPHAS * float(rec.get("alpha_mm") or 0.0),
-                                  pinned=pin_c, seconds=_cap(CORNER_SHARE * _CLOCK["plan"]))
-        rec["corners"] = crec
-        _trip_if(rec, crec, "setting the inside corners")
-        t = step("inside corners", t)
+        feats = rec.get("features") or {}
+        if FE.LAY_AFTER_REMESH[0] and "dropped" not in feats:
+            # WALL-tmp36: every sharp line of the file one chain of wall edges on the made wall (the tracing again,
+            # after the re-mesh; ends near the line moved onto it instead of a sliver split). Where a wall crossed
+            # itself with the edges (LAD-cfd-tmp18's rounds) they stay off here too; a wall made without its edges
+            # (dropped) keeps WALL-tmp22's corner step below
+            held_r = feats.get("held_round_crossings") or []
+            where = [s for h in held_r for s in (h.get("where_mm") or [])]
+            if where:
+                r_h = FEATURE_HOLD_REACHES * max(float(h.get("reach_mm") or 0.0) for h in held_r)
+                hold = _near(W, np.asarray(where, float), r_h)
+                pin_c = hold if pin_c is None else (pin_c | hold)
+            W, WF, lpar, crec = FE.recover(W, WF, Tc, wet, reach=FE.REACH_ALPHAS * float(rec.get("alpha_mm") or 0.0),
+                                           pinned=pin_c, snap_share=FE.LAY_SNAP_SHARE)
+            crec["rule_after_remesh"] = FE.LAY_RULE
+            if WL is not None:
+                WL = np.asarray(WL)[lpar]
+            rec["corners"] = crec
+            t = step("sharp edges on the wall", t)
+        else:
+            W, crec = FE.snap_corners(W, WF, Tc, wet, reach=FE.REACH_ALPHAS * float(rec.get("alpha_mm") or 0.0),
+                                      pinned=pin_c, seconds=_cap(CORNER_SHARE * _CLOCK["plan"]))
+            rec["corners"] = crec
+            _trip_if(rec, crec, "setting the inside corners")
+            t = step("inside corners", t)
     if fl is not None and WL is not None:
         W, rec["floor_cut"]["after_remesh"] = FC.settle(W, WF, WL, fl)
         target, _r = FC.wall_sizes(W, WF, WL, fl, hmax=hmax_mm, hmin=hmin_mm, thin_floor=thin_floor, budget=budget_n)
