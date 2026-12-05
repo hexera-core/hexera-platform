@@ -3343,6 +3343,11 @@ Kept, with reasons:
   parent's job, so confirm_check refuses any re-confirmation (409), and a dispute's record is the parent's.
 - The branch's size (the split, above).
 
+Live, 195fb7bc6 (passes 103-104: no number from no number, a proof with no time not started): own load simplified -
+24 fillets, "less than 0.001%", the check 95.7 s, the staging proof 2.2 s (started: the clock had time); marks:
+stale 409, ok 200, back with their map, gone 409; unticked: succeeded, no section; ticked: 24 fillets, 0.003%, the
+check 36.5 s.
+
 ## 2026-12-06 - a hundred-and-fifth review: nothing new, three kept
 
 The reviewer found no bug this branch introduces. Kept, with reasons:
