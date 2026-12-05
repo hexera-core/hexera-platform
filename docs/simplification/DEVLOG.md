@@ -2950,3 +2950,18 @@ Kept, with reasons:
   the confirmation already drops the tick for "off" and "standalone" (geometry.py), so only a chat override after
   it remains; a shell is decided inside the graph, not at run start. The cost is a few seconds on a failing store.
 - The branch's size (the split, above).
+
+## 2026-12-06 - an eighty-second review: no correctness finding; one stale reference fixed, three kept
+
+The review traced the run state and promotion, handbacks, resumes and delivery, the face-map seal and snapshot, the
+timeouts and abandoned threads, and the migrations, and found no correctness bug it could back with a failure.
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) TIME-6 cited the simplification clocks as "rulebook 73" and "rulebook 74", numbers from when the branch began (the book is at 140) | the version references dropped; the modules named stay |
+
+Kept, with reasons:
+- The screen margin ships at 0.5 where slice 2 approved 0.8: the owner's item (verify.py's docstring says so).
+- The repair staging proof's 60 s rung floor as a default argument of stages_for: the value main had inline
+  (`max(60.0, ...)`), unchanged - CRS rule 1 governs changing a limit, and none changed; simplification passes its own.
+- The branch's size (the split, above).
