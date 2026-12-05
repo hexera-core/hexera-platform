@@ -155,6 +155,16 @@ def test_hex_core_plans_the_flow_ask(stand_in, tmp_path, cid):
     assert _close(plan.get(key), float(want) if isinstance(want, float) else want), (key, plan.get(key), rows)
 
 
+def test_hex_core_a_typed_layer_count_reaches_the_wrapped_run_as_typed(stand_in, tmp_path):
+    # WALL-tmp35: the wrapped run lowers layers only by count or the plan machine's memory - never a typed count
+    from meshpipeline.engines.bodyfit import plan as P
+    for cid, typed in (("cfd.layers", True), ("cfd.first", False), (None, False)):
+        ws = tmp_path / str(cid)
+        ws.mkdir()
+        plan, _rows, _said = _bodyfit(ws, T.BY_ID[cid] if cid else None)
+        assert plan["layers_typed"] is typed and P.read_spec(ws).get("layers_typed") is typed, cid
+
+
 def test_far_field_cap_holds(stand_in, tmp_path):
     plan, _rows, _said = _bodyfit(tmp_path, T.BY_ID["cfd.farfield"])
     assert plan["far_m"] <= 0.1 * 1.0001
