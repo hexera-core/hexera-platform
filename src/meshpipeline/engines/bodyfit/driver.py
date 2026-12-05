@@ -534,6 +534,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         specks = ((rec.get("surface") or {}).get("bare_faces") or {}).get("words")
         if specks:
             lines.append(str(specks))
+        # WALL-tmp30: faces on the wall that could not be meshed as drawn, filled from their own surfaces
+        filled = (((rec.get("surface") or {}).get("bare_faces") or {}).get("patched") or {}).get("words")
+        if filled:
+            lines.append(str(filled))
         # LAD-cfd-28: air the body and the floor close off, left out of the fluid
         pocket = ((rec.get("surface") or {}).get("closed_pockets") or {}).get("words")
         if pocket:
