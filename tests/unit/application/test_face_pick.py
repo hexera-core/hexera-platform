@@ -332,6 +332,20 @@ def test_a_re_check_that_kept_its_map_but_never_recorded_it_leaves_the_map_befor
     assert face_pick._load(SID, newer["token"]) is not None
 
 
+def test_a_first_check_downloads_no_map_before_and_keeps_none(store, monkeypatch, tmp_path):
+    # no record names a map yet: the map before is read only under a recorded token, so nothing is fetched to keep it
+    facts = _checked(store, monkeypatch, _plate_step(tmp_path))
+    fm = face_pick._load(SID, facts[face_pick.FACT_KEY]["token"])
+    store.objects.pop(gc.check_object_key(SID, "scout.json"))              # no record yet
+    store.objects.pop(gc.check_object_key(SID, face_pick.PREVIOUS_NAME), None)
+    reads: list = []
+    real = store.get_bytes
+    monkeypatch.setattr(store, "get_bytes", lambda **kw: (reads.append(kw["object_key"]), real(**kw))[1])
+    assert face_pick.keep(SID, fm) is not None
+    assert gc.check_object_key(SID, face_pick.OBJECT_NAME) not in reads
+    assert gc.check_object_key(SID, face_pick.PREVIOUS_NAME) not in store.objects
+
+
 def test_two_re_checks_that_never_recorded_still_leave_the_recorded_map(store, monkeypatch, tmp_path):
     # the map before is moved only when it is the recorded one: a second failed re-check never pushes the map the
     # record names out for the orphan the first one left

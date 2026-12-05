@@ -80,16 +80,20 @@ def _keep_previous(store, session_id: str, path: Path) -> None:
     from meshpipeline.application.geometry_check import read_check
     from meshpipeline.contracts.object_storage import ObjectNotFound
     try:
-        data = store.get_bytes(object_key=object_key(session_id))
-        sealed = _seal_of(data)
         kept = ((read_check(str(session_id)) or {}).get("facts") or {}).get(FACT_KEY)
         recorded = str(kept.get("token") or "") if isinstance(kept, dict) else ""
-        if sealed is not None and recorded and sealed != recorded:
+        if not recorded:
+            # NO RECORD NAMES A MAP (a session's first check, or one from before the token): the map before is read
+            # only under a recorded token (_load), so there is nothing to keep - and nothing is downloaded to find out
+            return
+        data = store.get_bytes(object_key=object_key(session_id))
+        sealed = _seal_of(data)
+        if sealed is not None and sealed != recorded:
             logger.info("face pick: the stored map is not the recorded one - the map before stays")
             return
         # a map kept before the seal is sealed now with the token its record names: the map before is read only under
         # its own token (_load), and an unsealed one would never be
-        path.write_bytes(_sealed(data, recorded) if sealed is None and recorded else data)
+        path.write_bytes(_sealed(data, recorded) if sealed is None else data)
         store.upload_file(local_path=path, object_key=object_key(session_id, PREVIOUS_NAME))
     except ObjectNotFound:
         return

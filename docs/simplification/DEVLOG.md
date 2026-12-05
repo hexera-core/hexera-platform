@@ -3231,3 +3231,19 @@ No rescreen: what is removed is not changed (where the box is offered, and how a
 
 Kept, with reasons:
 - The branch's size (the split, above).
+
+## 2026-12-06 - a ninety-ninth review: one download saved, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) every face map kept first downloaded the map before it, to keep it as PREVIOUS - on a session's first check too, where no record names a map and the copy can never be read (the map before is read only under the recorded token, `_load`) | the record is read first; with no recorded token nothing is downloaded or kept. A re-check still copies (the store has no server-side copy). Test: a first check fetches no map and keeps none (fails on the old code) |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- `meshed` (built_from_simplified_geometry) on a run that then failed: the ninety-third's answer - main's
+  built_from_repaired_geometry is the same claim about the geometry the run worked from, and the manifest's not-ready
+  gap says no mesh arrived. A failed run is disputable only when its mesh reached the reviewer (api/v1/simulation
+  `_finished_parent`) - a mesh that WAS built from the simplified part - so its record is right to say so.
+- The screen margin 0.5 against the recorded 0.8: the owner's item.
+- The branch's size (the split, above).
