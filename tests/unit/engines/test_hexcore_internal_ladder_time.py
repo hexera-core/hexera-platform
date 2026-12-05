@@ -95,6 +95,66 @@ def test_with_no_sound_mesh_a_later_route_starts_on_the_old_minimum(tmp_path, mo
     assert started[:3] == ["iP", "iP1", "iB"] and out["rc"] == 0
 
 
+# ---------------------------------------------------------------- INT-tmp30: the ladder fits its time
+
+def _slow_first_route(seconds):
+    import time as _t
+
+    def run():
+        _t.sleep(seconds)
+        return {"why": "stopped at its time limit", "stopped": "time"}
+    return run
+
+
+def test_with_no_sound_mesh_a_route_measured_to_be_quick_starts_under_the_fixed_floor(tmp_path, monkeypatch):
+    # 027: the floor said 120 s, 13 s were left, iB was measured at 4 s: it starts
+    IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": {"why": "stack stopped"},
+                                                               "iP1": {"why": "stack stopped"}, "iA": _ok(),
+                                                               "iB": _ok()}, time_budget_s=10.0,
+                                       probe={"ok": True, "hxt": True, "seconds": 0.5})
+    from meshpipeline.engines.bodyfit import runner as R
+    monkeypatch.setattr(R, "B_MIN_SECONDS", 1000.0)          # the floor alone would skip every route
+    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    assert "iB" in started and out["rc"] == 0
+
+
+def test_ib_with_its_fill_built_runs_to_the_second_share_when_the_first_is_spent(tmp_path, monkeypatch):
+    # 001: iP took the first share to its end; iB's fill is the probe's, kept - it runs within the second share
+    IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": _slow_first_route(0.5),
+                                                               "iP1": {"why": "stack stopped"}, "iA": _ok(),
+                                                               "iB": _ok()}, time_budget_s=1.2,
+                                       probe={"ok": True, "hxt": True, "seconds": 0.05})
+    from meshpipeline.engines.bodyfit import runner as R
+    monkeypatch.setattr(R, "ROUTES_SHARE", 0.35)
+    (tmp_path / IR.PROBE_KEPT).write_text("{}")             # the probe's fill kept for iB
+    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    assert started[0] == "iP" and "iB" in started
+    assert out["bodyfit"]["pick"]["route"] == "iB"
+
+
+def test_without_a_kept_fill_ib_keeps_to_the_first_share(tmp_path, monkeypatch):
+    IR, started, spec = _internal_case(tmp_path, monkeypatch, {"iP": _slow_first_route(0.5),
+                                                               "iP1": {"why": "stack stopped"}, "iA": _ok(),
+                                                               "iB": _ok()}, time_budget_s=1.2,
+                                       probe={"ok": True, "hxt": True, "seconds": 0.05})
+    out = IR.run(tmp_path, spec, timeout=3600, bashrc="")
+    assert "iB" not in started
+    skipped = [r for r in out["bodyfit"]["routes"] if r["route"] == "iB"]
+    assert skipped and "not started" in skipped[0]["why"]
+
+
+# ---------------------------------------------------------------- INT-tmp31: a cover lead under a point is a tie
+
+def test_a_cover_lead_under_a_point_keeps_the_earlier_route():
+    from meshpipeline.engines.bodyfit import plan as P
+    p, b = _ok(failed=1, full=99.43), _ok(failed=1, full=99.46)
+    assert P.pick(None, b, None, {**p, "route": "P"})[0] == "P"
+    # a real lead still wins
+    assert P.pick(None, _ok(failed=1, full=99.5), None, {**_ok(failed=1, full=97.0), "route": "P"})[0] == "B"
+    # and a clean mesh is never set behind by it
+    assert P.pick(None, _ok(full=99.0), None, {**_ok(failed=1, full=99.4), "route": "P"})[0] == "B"
+
+
 def test_later_route_seconds_come_from_this_runs_own_times():
     from meshpipeline.engines.bodyfit import internal_run as IR
     assert IR.later_route_seconds("iB", probe_s=200.0, p_s=600.0) == pytest.approx(IR.B_AFTER_PROBE * 200.0)

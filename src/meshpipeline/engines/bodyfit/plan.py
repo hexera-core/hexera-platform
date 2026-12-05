@@ -554,6 +554,12 @@ COVER_LEAD_POINTS = 10.0
 #: (2 faces a cell); meshes whose layers broke had 4.2e-3 (00047627 route A, 30,296 faces) and 4.7e-2 (00055908
 #: route A, 65,716), and route B's low-cover meshes 2.3e-4 to 3.4e-4. 1 in 10,000 sits between the two groups.
 SEVERE_SHARE_MAX = 1e-4
+#: INT-tmp31: between two sound meshes alike in every other way (the same tier, the same faces past 70 degrees, neither
+#: clean), a full-stack cover this many points apart or less is a tie and the earlier route (ROUTE_ORDER) is kept. The
+#: sweep (014, joined tree): iB won on 99.46% against iP's 99.43%, both one check missed, and iB's mesh was the one off
+#: the CAD where the earlier runs delivered iP.
+RULE_COVER_TIE = "INT-tmp31"
+COVER_TIE_POINTS = 1.0
 #: the routes in their order, and the plain name of each in the user's line
 ROUTE_ORDER = ("A", "P", "P1", "A2", "B")
 ROUTE_WORDS = {"A": "the layers grown on the wall",
@@ -601,6 +607,13 @@ def _ordered(cands: list[tuple[str, Mapping]]) -> list[tuple[str, Mapping]]:
     out = sorted(cands, key=lambda kr: (tier(kr[1]), tail(kr)))
     if not out:
         return out
+    for i in range(len(out) - 1):
+        # INT-tmp31: a cover lead under COVER_TIE_POINTS is no lead - the earlier route keeps its place
+        (k0, r0), (k1, r1) = out[i], out[i + 1]
+        t0, t1 = tail(out[i]), tail(out[i + 1])
+        if (tier(r0) == tier(r1) and t0[:2] == t1[:2] and t0[0] == 1 and pos(k1) < pos(k0)
+                and abs(t0[2] - t1[2]) < COVER_TIE_POINTS):
+            out[i], out[i + 1] = out[i + 1], out[i]
     best = [kr for kr in out if tier(kr[1]) == tier(out[0][1])]
     rest = out[len(best):]
     if not tier(best[0][1])[0] and not tier(best[0][1])[3]:

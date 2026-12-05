@@ -52,6 +52,13 @@ ROUTES_SHARE_ALL = 0.6
 #: the routes' deadline: iB's is B_AFTER_PROBE x the probe's seconds, iA's A_OF_P x iP's (iA took 0.45-0.55 of iP's
 #: time on 078, 066 and 001).
 RULE_LADDER = "INT-tmp11"
+#: INT-tmp30, THE LADDER FITS ITS TIME, NEVER SKIPS ON A FIXED FLOOR. With no sound mesh built, a route whose time this
+#: run has measured starts once LADDER_MARGIN times it is left, even under the fixed B_MIN_SECONDS (027 skipped iB at
+#: 13 s left with 4 s expected); and route iB whose fill is already built
+#: (the probe's, kept: INT-tmp10) may run to the second share while no sound mesh is built (001: iP ran to the first
+#: share and iB, 61 s expected, was skipped at -6 s; 034: the wall and the probe took the first share, iB 120 s
+#: expected was skipped at 93 s, with 0.6 of the job's time still 480 s away).
+RULE_LADDER_FIT = "INT-tmp30"
 B_AFTER_PROBE = 1.0
 A_OF_P = 0.6
 LADDER_MARGIN = 1.2
@@ -664,8 +671,8 @@ def _run_one(ws: Path, spec: dict, *, timeout: float, bashrc: str, finish: bool 
     def route_deadline() -> float:
         return min(deadline, share_all_by) if sound(a, b, pr) else min(deadline, share_by)
 
-    def run_route(route: str) -> dict:
-        r = _route(ws, route, spec, bashrc=bashrc, deadline=route_deadline(), threads=threads)
+    def run_route(route: str, until: float | None = None) -> dict:
+        r = _route(ws, route, spec, bashrc=bashrc, deadline=until or route_deadline(), threads=threads)
         record["routes"].append({k: v for k, v in r.items() if k != "quality"})
         log_lines.append(f"[bodyfit] route {route}: {'clean' if P.clean(r) else r.get('why') or r.get('fatal') or 'checks missed'}")
         if "mesh_ok" in r:
@@ -674,14 +681,24 @@ def _run_one(ws: Path, spec: dict, *, timeout: float, bashrc: str, finish: bool 
             shutil.rmtree(ws / "constant" / "polyMesh", ignore_errors=True)
         return r
 
-    def starts(need: float, have_sound: bool) -> bool:
-        # INT-tmp11: with no sound mesh yet a route starts while B_MIN_SECONDS are left; with one, only when the
-        # route's expected time (LADDER_MARGIN over it) fits before the routes' deadline - it can only improve the mesh
-        left = route_deadline() - time.monotonic()
-        return left >= (max(R.B_MIN_SECONDS, LADDER_MARGIN * need) if have_sound else R.B_MIN_SECONDS)
+    def until_for(route: str, have_sound: bool) -> float:
+        # INT-tmp30: route iB whose fill is already built (the probe's, kept) may run to the second share while no
+        # sound mesh is built - only its layers are left, and stepping aside would throw the paid fill away
+        if route == "iB" and not have_sound and (ws / PROBE_KEPT).exists():
+            return min(deadline, share_all_by)
+        return route_deadline()
 
-    def skip_said(route: str, need: float) -> None:
-        left = int(route_deadline() - time.monotonic())
+    def starts(route: str, need: float, have_sound: bool) -> bool:
+        # INT-tmp11: with a sound mesh, a route starts only when its expected time (LADDER_MARGIN over it) fits - it
+        # can only improve the mesh. INT-tmp30: with none, it is the run's chance: it starts while B_MIN_SECONDS are
+        # left, or less when this run measured it to take less
+        left = until_for(route, have_sound) - time.monotonic()
+        if have_sound:
+            return left >= max(R.B_MIN_SECONDS, LADDER_MARGIN * need)
+        return left >= (min(R.B_MIN_SECONDS, LADDER_MARGIN * need) if need > 0 else R.B_MIN_SECONDS)
+
+    def skip_said(route: str, need: float, have_sound: bool = True) -> None:
+        left = int(until_for(route, have_sound) - time.monotonic())
         why = (f"not started: about {int(need)} s expected, {left} s left" if need else f"not started: {left} s left")
         record["routes"].append({"route": route, "why": why, "rule": RULE_LADDER})
         log_lines.append(f"[bodyfit] route {route} {why}")
@@ -711,17 +728,17 @@ def _run_one(ws: Path, spec: dict, *, timeout: float, bashrc: str, finish: bool 
         # iA only while no sound mesh is built; once one is, a later route starts only when its expected time fits
         if not P.clean(kept(pr)):
             need = later_route_seconds("iB", probe_s=probe.get("seconds"), p_s=(pr or {}).get("seconds"))
-            if starts(need, sound(pr)):
-                b = run_route("iB")
+            if starts("iB", need, sound(pr)):
+                b = run_route("iB", until_for("iB", sound(pr)))
                 timed_out = bool(b.get("snappy_timed_out"))
             else:
-                skip_said("iB", need)
+                skip_said("iB", need, sound(pr))
         if layers > 0 and not sound(pr) and not P.clean(kept(b)):
             need = later_route_seconds("iA", probe_s=probe.get("seconds"), p_s=(pr or {}).get("seconds"))
-            if starts(need, sound(b)):
+            if starts("iA", need, sound(b)):
                 a = run_route("iA")
             else:
-                skip_said("iA", need)
+                skip_said("iA", need, sound(b))
         choice, why = P.pick(kept(a), kept(b), None, kept(pr))
         picked = {"A": "iA", "B": "iB"}.get(choice or "", choice)
         if picked:
