@@ -298,6 +298,37 @@ def test_a_pinch_on_a_slant_gives_way_locally_where_the_owner_only_repair_zips_a
     assert 0 < rec["pinch_given_up_share"] < HB.PINCH_GIVE_UP_SHARE
 
 
+def test_a_pinch_still_there_after_the_planned_rounds_goes_on_giving_way_locally():
+    # LAD-cfd-tmp33: the slanted plate needs one round; with none planned the cut goes on round the pinch (it was a
+    # stop for the whole core) and ends clean, giving up only a few cubes
+    m, removed, body = _slanted_plate()
+    out, rec = HB.cut_and_repair(m, removed, body, rounds=0)
+    f, _kept = HB.interface(m["owner"], m["neighbour"], out)
+    assert not HB.pinched_faces(m["verts"], m["start"], m["size"], f).any()
+    assert rec["pinch_rounds"][-1] == 0 and rec["pinch_extra_rounds"] >= 1
+    assert rec["local_cut_rule"] == HB.RULE_LOCAL_CUT
+    assert rec["pinch_given_up_share"] < HB.PINCH_GIVE_UP_SHARE
+
+
+def test_a_pinch_that_would_eat_the_core_is_still_the_stop(monkeypatch):
+    m, removed, body = _slanted_plate()
+    monkeypatch.setattr(HB, "PINCH_GIVE_UP_SHARE", -1.0)          # no room at all to give way
+    _out, rec = HB.cut_and_repair(m, removed, body, rounds=0)
+    assert rec["pinch_rounds"][-1] > 0 and "pinch_extra_rounds" not in rec
+
+
+def test_a_cube_left_on_the_body_is_cut_there_not_a_stop():
+    # LAD-cfd-tmp33: a cube touching the body that the distance cut kept is the band's - cut, not the whole core lost
+    n = 5
+    m = _grid(n)
+    removed = np.zeros(n ** 3, bool)
+    a, b = _cid(n, 1, 1, 1), _cid(n, 2, 1, 1)
+    removed[a] = True
+    out, rec = HB.cut_and_repair(m, removed, np.array([a, b]))
+    assert out[a] and out[b]
+    assert rec["body_cubes_cut"] == 1 and rec["local_cut_rule"] == HB.RULE_LOCAL_CUT
+
+
 def test_point_cells_lists_every_cube_round_a_point():
     m = _grid(3)
     cells, start = HB.point_cells(m)

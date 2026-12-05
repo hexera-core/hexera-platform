@@ -226,6 +226,12 @@ PINCH_KEY_RULE = "LAD-cfd-914"
 #: by it - past either, the cut is refused (plain tetrahedra fill the air)
 PINCH_ROUNDS = 30
 PINCH_GIVE_UP_SHARE = 0.05
+#: LAD-cfd-tmp33, THE CUT MENDS ITSELF WHERE IT IS: two of build_core's stops became local mends. A cube left touching
+#: the body is cut there (it can only be the band's; before, the whole core was dropped for it), and a cut still pinched
+#: after PINCH_ROUNDS goes on giving way round its pinched points for up to PINCH_EXTRA_ROUNDS more, while the cubes it
+#: gives up stay under PINCH_GIVE_UP_SHARE of the core - only then is it the stop it was
+RULE_LOCAL_CUT = "LAD-cfd-tmp33"
+PINCH_EXTRA_ROUNDS = 30
 
 
 #: LAD-cfd-tmp24: a body in pieces too far apart for one band (a row of domes: 2 bands) is given a band round each
@@ -248,6 +254,12 @@ def cut_and_repair(m: dict, removed: np.ndarray, body_cells: np.ndarray, *, roun
     own, nei, nc = m["owner"], m["neighbour"], int(m["n_cells"])
     removed = removed.copy()
     rec: dict = {"cut_cells": int(removed.sum())}
+    # LAD-cfd-tmp33: a cube on the body is the band's, whatever its distance said
+    left = np.asarray(body_cells, np.int64)[~removed[body_cells]] if len(body_cells) else np.zeros(0, np.int64)
+    if len(left):
+        removed[left] = True
+        rec["body_cubes_cut"] = int(len(left))
+        rec["local_cut_rule"] = RULE_LOCAL_CUT
     both = removed[own[:len(nei)]] & removed[nei]
     lab = _components(nc, own[:len(nei)][both], nei[both])
     touching = np.unique(lab[body_cells[removed[body_cells]]]) if len(body_cells) else np.zeros(0, np.int64)
@@ -258,12 +270,18 @@ def cut_and_repair(m: dict, removed: np.ndarray, body_cells: np.ndarray, *, roun
     kept_by_cut = int((~removed).sum())
     fix = []
     cells_of: tuple[np.ndarray, np.ndarray] | None = None
-    for _ in range(rounds):
+    for r in range(rounds + PINCH_EXTRA_ROUNDS):
         f, _kept = interface(own, nei, removed)
         bad = pinched_faces(m["verts"], m["start"], m["size"], f, open_ok)
         fix.append(int(bad.sum()))
         if not bad.any():
             break
+        if r >= rounds:
+            # LAD-cfd-tmp33: past the planned rounds the cut goes on giving way only while it stays local
+            if (kept_by_cut - (~removed).sum()) / max(kept_by_cut, 1) > PINCH_GIVE_UP_SHARE:
+                break
+            rec["pinch_extra_rounds"] = r - rounds + 1
+            rec["local_cut_rule"] = RULE_LOCAL_CUT
         if cells_of is None:
             cells_of = point_cells(m)
         fb = f[bad]
