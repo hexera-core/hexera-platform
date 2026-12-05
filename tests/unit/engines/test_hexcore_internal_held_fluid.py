@@ -61,6 +61,29 @@ def test_the_wrap_stands_when_it_agrees_with_the_staged_wall_instead(tmp_path, m
     assert not (ws / FS.BREP_FILE).exists() and not (ws / I.HELD_DIR).exists()
 
 
+def test_the_wrap_stands_when_it_keeps_apart_what_the_kernels_solid_joins(tmp_path, monkeypatch):
+    # the same volume, but the wrap reads two passages where the kernel's solid is one (a gap narrower than the
+    # wrap's reach joins them): the kernel's solid would mesh that gap at about one cell across
+    said, planned, triangle = [], [], []
+    ws, rec, I, FS = _setup(tmp_path, monkeypatch, wrap_m3=2.40e-6, said=said, planned=planned, triangle=triangle)
+    from meshpipeline.engines.bodyfit import triangle_wall as TW
+    two = [{"space": "a"}, {"space": "b"}]
+    calls = []
+    monkeypatch.setattr(TW, "split_passages",
+                        lambda ws_, rec_, patches: (calls.append(1), {"rec": rec_, "spaces": two})[1])
+    _drive(I, ws)
+    r, f = planned[-1]
+    assert r.get("source") == "inside_wrap" and not f.get("rule_held") and f.get("spaces") == two
+    assert len(calls) == 1                                  # the wrap's passages read once, then used as read
+    assert not (ws / FS.BREP_FILE).exists() and not (ws / I.HELD_DIR).exists()
+
+
+def test_spaces_count():
+    from meshpipeline.engines.bodyfit.internal import spaces_count
+    assert spaces_count({}) == 1 and spaces_count({"volumes": 2}) == 2
+    assert spaces_count({"spaces": [{}, {}, {}], "volumes": 1}) == 3 and spaces_count({"volumes": "x"}) == 1
+
+
 def test_with_no_wrap_built_the_kernels_sound_fluid_is_meshed_rather_than_nothing(tmp_path, monkeypatch):
     said, planned, triangle = [], [], []
     ws, rec, I, FS = _setup(tmp_path, monkeypatch, wrap_m3=None, said=said, planned=planned, triangle=triangle)

@@ -80,6 +80,14 @@ def kernel_and_wrap_agree(kernel_m3, wrap_m3) -> bool:
     return k > 0.0 and w > 0.0 and KERNEL_WRAP_AGREE[0] <= k / w <= KERNEL_WRAP_AGREE[1]
 
 
+def spaces_count(fluid: dict) -> int:
+    """INT-tmp27: how many separate passages a fluid record holds (its spaces, else its volumes, else one)."""
+    try:
+        return len(fluid.get("spaces") or []) or int(fluid.get("volumes") or 1)
+    except (TypeError, ValueError):
+        return 1
+
+
 def take_held(ws: Path, held: Path, kernel: dict, wrap_m3: float | None,
               wrap_rec: dict | None = None) -> tuple[dict, dict]:
     """INT-tmp27: the CAD kernel's held solid made the fluid (its record written ok, with what it was weighed
@@ -1096,6 +1104,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             rec = {**rec, "interior_point": fluid["interior_point"]}
     held: Path | None = None
     kernel: dict = {}
+    held_split: tuple[dict, dict, str] | None = None     # INT-tmp27: the wrap's passages, when read to weigh it
     if not fluid.get("ok") and str(fluid.get("code")) == "volume_off" and fluid.get("held_brep") \
             and (ws / FS.HELD_BREP).exists() and not fluid.get("spaces_left_out"):
         # INT-tmp27: the CAD kernel built a sound fluid the staged wall disagrees with - the staged wall is the one in
@@ -1157,6 +1166,17 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             rec = got
             fluid = _wrapped_fluid(ws)
             if held is not None and kernel_and_wrap_agree(kernel.get("volume_m3"), fluid.get("volume_m3")):
+                # INT-tmp27: the same space by volume AND by its separate passages - where the wrap keeps apart what
+                # the kernel's solid joins (a gap narrower than the wrap's reach: the lab, 0.1 mm at 1 cell across,
+                # 1.7x the time), the wrap is meshed
+                split = await passages_of(rec, fluid)
+                if split[2] or spaces_count(split[1]) != spaces_count(kernel):
+                    logger.info("bodyfit internal (%s): the wrap keeps %s space(s) apart where the CAD kernel has %s; "
+                                "the wrap is meshed - job_id=%s", RULE_HELD_FLUID, spaces_count(split[1]),
+                                spaces_count(kernel), job_id)
+                    held_split = split
+            if held is not None and held_split is None \
+                    and kernel_and_wrap_agree(kernel.get("volume_m3"), fluid.get("volume_m3")):
                 # INT-tmp27: the wrap and the CAD kernel built the same space: the kernel's solid (the CAD's own faces)
                 rec, fluid = await asyncio.to_thread(take_held, ws, held, kernel, fluid.get("volume_m3"), rec)
                 logger.info("bodyfit internal (%s): the CAD's own fluid is meshed - job_id=%s: %s", RULE_HELD_FLUID,
@@ -1169,7 +1189,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     if held is not None and held.exists():
         import shutil
         shutil.rmtree(held, ignore_errors=True)
-    rec, fluid, refused = await passages_of(rec, fluid)
+    rec, fluid, refused = held_split if held_split is not None else await passages_of(rec, fluid)
     if refused:
         # the shared staging's own stop (an opening into nothing a mesh can fill), as every internal engine says it
         from meshpipeline.cad.internal_surface import record_staging_stop
