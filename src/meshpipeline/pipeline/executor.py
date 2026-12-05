@@ -190,16 +190,57 @@ def _broken_mesh(workspace, before: tuple[int, int] | None) -> list[str]:
     return [str(x) for x in fatal if str(x).strip()] if isinstance(fatal, list) else []
 
 
+def _past_run_share(workspace) -> bool:
+    """TIME-tmp1: the engine was stopped at its share of the run's clock (engines/clock_stop.write_step_aside). That
+    stop is the attempt's verdict even when a guard clock tripped at the same moment (the share IS that guard's bound):
+    the run hands over or ends on its spent clock, never replays the attempt as an infrastructure stop (4 Dec, owner
+    part B: snappyHexMesh cut at 36 min was read as a guard trip and routed to a replay)."""
+    from meshpipeline.engines.clock_stop import stepped_aside_here
+    return stepped_aside_here(workspace)
+
+
 def refusal_stands_over_mesh(refusal) -> bool:
     """INS-36: a refusal written AFTER a mesh was built about that mesh (an opening it lost, in the plan-time stop's
     words) is the attempt's verdict - the mesh on disk is not judged over it again into a manifest error. TIME-15: so is
     the CAD check's refusal of a mesh as built that missed more of the CAD than a rescue could bring back (it was not
     rescued, so its cells were never meant to be judged)."""
     facts = getattr(refusal, "facts", None) or {}
+    if facts.get("run_clock_share"):
+        # TIME-tmp1: the mesher was stopped at its share of the run's clock - what it left on disk is no mesh
+        return True
     if facts.get("launch_failed"):
         # the mesher never started (engines/snappy/drivers._stop_on_launch_failure): whatever is on disk is no mesh
         return True
-    return bool(facts.get("after_build") and (facts.get("port_region_dropped") or facts.get("fidelity_first")))
+    # TIME-28: a cfMesh step stopped by its budget after the mesh was built, with nothing valid in hand - handed on
+    return bool(facts.get("after_build") and (facts.get("port_region_dropped") or facts.get("fidelity_first")
+                                              or facts.get("step_budget")))
+
+
+#: ENG-tmp4: a sound mesh refused by one check stays deliverable when the checks after it refuse it only on refusals a
+#: sound mesh is delivered on (engine_fallback.DELIVERABLE_GATES) - each said beside it. On 4 Dec a production-grade
+#: 4.89 M-cell mesh refused for its wall-function layer was dropped this way, and the run went on to a wrap.
+RULE_KEPT_WITH_ALL = "ENG-tmp4"
+
+
+def rest_deliverable(gates: tuple, ctx, quality) -> tuple[bool, str, object, list[dict]]:
+    """Run the checks after a deliverable refusal: (ok, the check that refused it for good, its words, the concerns of
+    the later checks that refused it on a deliverable refusal). Each later refusal that is itself deliverable is kept as a
+    concern and the checks after IT still run; one that is not (broken cells, nothing measured) ends it, not ok."""
+    from meshpipeline.engines.gates import facts_of, run_gates
+    from meshpipeline.pipeline import engine_fallback as _lad
+    also: list[dict] = []
+    rest = tuple(gates)
+    while rest:
+        ok, key, why = run_gates(rest, ctx)
+        if ok:
+            return True, "", "", also
+        concern = _lad.deliverable_refusal(key, quality, facts_of(why))
+        if concern is None:
+            return False, key, why, also
+        also.append(concern)
+        keys = [g.key for g in rest]
+        rest = rest[keys.index(key) + 1:] if key in keys else ()
+    return True, "", "", also
 
 
 def _attempt_ending(trips) -> list[dict]:
@@ -327,7 +368,6 @@ async def node_executor(state: PipelineState) -> dict:
     # distinct from the next. A replay of the same retry re-derives the same number.
     _n = int(state.get("retry_count", 0) or 0)
     await _pub.astage(op_id=f"check:{_n}")
-    await _pub.anote("Checking the mesh", op_id=f"check:{_n}")
 
     # The builder's deterministic input-contract PRE-FLIGHT already rejected the geometry as
     # physically unmeshable (e.g. a self-intersecting surface for a fill engine) - no mesh
@@ -362,7 +402,7 @@ async def node_executor(state: PipelineState) -> dict:
     # (a mesh kept "as built because time ran out" is not what a quiet machine delivers), and the
     # graph replays the attempt (route_after_executor).
     _trip = _guard_trip(state, workspace)
-    if _trip:
+    if _trip and not _past_run_share(workspace):
         return await _guard_failure(state, _trip, _pub)
 
     # A PRE-FLIGHT REFUSAL: the builder found, before the mesher ran, that what it was about to
@@ -410,6 +450,10 @@ async def node_executor(state: PipelineState) -> dict:
     # each flow bundle's finalize clone; gmsh → its own finalize). Its measurements run under
     # guard clocks too: a trip in them ends the attempt the same way (TIME-3).
     from meshpipeline.engines import determinism as _det
+    if _refusal is None:
+        # WORD-tmp10: said only over a mesh there is to check - an attempt that stepped aside or was refused before it
+        # meshed has nothing to check, and its own line already said no mesh came out
+        await _pub.anote("Checking the mesh", op_id=f"check:{_n}")
     with _det.recording() as _finalize_rec:
         result: dict = ({"success": False, "output": _refusal.builder_text, "stdout": "",
                          "stderr": ""}
@@ -565,9 +609,12 @@ async def node_executor(state: PipelineState) -> dict:
             if _concern is not None:
                 _keys = [g.key for g in _spec.gates]
                 _rest = tuple(_spec.gates[_keys.index(_gate_key) + 1:]) if _gate_key in _keys else ()
-                _rest_ok, _rest_key, _rest_why = await asyncio.to_thread(lambda: run_gates(_rest, _ctx))
+                _rest_ok, _rest_key, _rest_why, _also = await asyncio.to_thread(
+                    lambda: rest_deliverable(_rest, _ctx, mesh_manifest.get("quality")))
                 if _rest_ok:
-                    _refused_deliverable = _concern
+                    # ENG-tmp4: a later check that refuses it too, on a refusal a sound mesh is delivered on, adds its
+                    # concern and the mesh is kept - one aim missed twice is still a mesh a solver runs
+                    _refused_deliverable = {**_concern, **({"also": _also} if _also else {})}
                     # CFDREQ-46 on a refused-but-kept mesh: its wall missed the thin parts while their plan was held
                     # back - another attempt has that to change (engine_fallback.refusal_without_lever), whatever the
                     # refusing gate's own lever; the later gates (cad_fidelity among them) have just written their record
@@ -697,6 +744,10 @@ async def node_executor(state: PipelineState) -> dict:
                         failure_cause = SEAM_CAUSES["domain_extent"].value
                         failure_facts = {"misses": list(getattr(_v, "misses", []) or [])}
                         contract_failed = True
+                        # G8 (LAD-cfd-8): the sound mesh is kept deliverable with the box's shortfall said
+                        from meshpipeline.pipeline import engine_fallback as _lad
+                        _refused_deliverable = _lad.deliverable_refusal(
+                            "domain_extent", (mesh_manifest or {}).get("quality"), failure_facts)
                         executor_output += f"\n{_v.detail}"
                         logger.warning(
                             "Executor: domain-extent gate REJECTED mesh (%s) - job_id=%s - %s",
@@ -716,6 +767,10 @@ async def node_executor(state: PipelineState) -> dict:
                             failure_cause = SEAM_CAUSES["domain_extent"].value
                             failure_facts = {}
                             contract_failed = True
+                            # G8 (LAD-cfd-8): kept deliverable, the box said as not measured against the ask
+                            from meshpipeline.pipeline import engine_fallback as _lad
+                            _refused_deliverable = _lad.deliverable_refusal(
+                                "domain_extent", (mesh_manifest or {}).get("quality"), failure_facts)
                             executor_output += f"\n{_ext[1]}"
                             logger.warning(
                                 "Executor: domain-extent gate REJECTED mesh - job_id=%s - %s",
@@ -753,8 +808,12 @@ async def node_executor(state: PipelineState) -> dict:
                         executor_success = False
                         failed_gate = "solvability"
                         failure_cause = SEAM_CAUSES["solvability"].value
-                        failure_facts = {}
+                        failure_facts = {"disconnected": str(_conn[1])[:400]}
                         solvability_failed = True
+                        # G8 (LAD-cfd-8): kept deliverable, its separate pieces said
+                        from meshpipeline.pipeline import engine_fallback as _lad
+                        _refused_deliverable = _lad.deliverable_refusal(
+                            "solvability", (mesh_manifest or {}).get("quality"), failure_facts)
                         executor_output += f"\n{_conn[1]}"
                         logger.warning("Executor: region count REJECTED an over-limit mesh - "
                                        "job_id=%s: %s", job_id, _conn[1][:200])
@@ -849,9 +908,16 @@ async def node_executor(state: PipelineState) -> dict:
         # LAD-cfd-8: a sound mesh a gate refused, kept - ranked under every mesh no gate refused -
         # with the refusal as its concern. The CAD-fidelity record already says its own (the delivery's
         # cad_fidelity caveat reads the manifest), so it adds no second line
+        # (LAD-cfd-tmp30: a last-resort mesh far from the CAD says that itself - the record's line does not)
         _concern_caveats = [*requirement_caveats,
                             *([] if _refused_deliverable.get("gate") == "cad_fidelity"
-                              else [dict(_refused_deliverable)])]
+                              and not _refused_deliverable.get("last_resort")
+                              else [{k: v for k, v in _refused_deliverable.items() if k != "also"}]),
+                            # ENG-tmp4: each later check's own concern, said beside it
+                            *[dict(c) for c in _refused_deliverable.get("also") or ()
+                              if isinstance(c, dict) and (c.get("gate") != "cad_fidelity" or c.get("last_resort"))]]
+        _last = next((str(c.get("last_resort")) for c in [_refused_deliverable, *(_refused_deliverable.get("also") or ())]
+                      if isinstance(c, dict) and c.get("last_resort")), "")
         # LAD-cfd-9: how far off the gate's bar it is, so two meshes the same gate refused are chosen by it
         from meshpipeline.pipeline import engine_fallback as _lad
         _refused_gate = str(_refused_deliverable.get("gate") or failed_gate)
@@ -859,6 +925,7 @@ async def node_executor(state: PipelineState) -> dict:
             **_rp.sound_entry(state, workspace=str(workspace), manifest=mesh_manifest,
                               caveats=_concern_caveats),
             "refused": _refused_gate,
+            **({"last_resort": _last} if _last else {}),
             "refused_distance": _lad.gate_distance(_refused_gate, (mesh_manifest or {}).get("quality"),
                                                    failure_facts)})}
         logger.warning("Executor: the mesh %s refused is sound - kept deliverable with the refusal "
@@ -878,7 +945,11 @@ async def node_executor(state: PipelineState) -> dict:
         # event; if the loop is exhausted, the outcome turn explains the failure. Either
         # way the user already saw the failed CHECK above. (executor_output is the repair
         # instruction addressed to the builder, an LLM - deliberately never published.)
-        await _pub.anote("The mesh did not pass its checks", op_id=f"outcome:{_n}")
+        if _refusal is None and _refused_deliverable is None:
+            # WORD-tmp10: (no mesh, no checks: nothing is said about checks that never ran) - and a sound mesh kept
+            # deliverable (LAD-cfd-8) is never put under "did not pass": its check row already said what it found, and
+            # when it is the one delivered the run says so in its delivery headline (graph.node_deliver_sound)
+            await _pub.anote("The mesh did not pass its checks", op_id=f"outcome:{_n}")
 
     _attempt_log = ""
     if workspace:

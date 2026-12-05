@@ -119,6 +119,12 @@ async def run_agent_loop(
             if decision.complete:
                 payload = decision.payload
                 return _finish(decision.exit)
+            # LOOP-tmp1: a plain-text round moved nothing - it counts toward the idle bound like any other
+            acct.record_idle_round()
+            from meshpipeline.agents.loop.progress import idle as _idle
+            _t = acct.tally()
+            if _idle(_t.rounds_since_progress, limits, _t.rounds_since_run):
+                return _exhausted(LoopExit.no_progress)
             _nudge(decision.message)
             continue
 
@@ -188,8 +194,9 @@ async def run_agent_loop(
         observation = driver.observe(acct.tally())
         acct.record_progress(observation)
         tally = acct.tally()
-        from meshpipeline.agents.loop.progress import stalled
-        if stalled(tally.consecutive_no_progress, limits):
+        from meshpipeline.agents.loop.progress import idle, stalled
+        if (stalled(tally.consecutive_no_progress, limits)
+                or idle(tally.rounds_since_progress, limits, tally.rounds_since_run)):
             # A stalled run is still TOLD why it is ending, in the agent's own words.
             _nudge(driver.correction(LoopStage.closing, tally, observation))
             return _exhausted(LoopExit.no_progress)

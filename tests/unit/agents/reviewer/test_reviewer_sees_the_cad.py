@@ -131,8 +131,10 @@ def _shape_claim(L, eid):
                        severity="material")
 
 
-@pytest.mark.parametrize("verdict, blocks", [("concern", True), ("pass", False)])
+@pytest.mark.parametrize("verdict, blocks", [("concern", False), ("pass", False)])
 def test_a_shape_claim_follows_the_measured_body_verdict(verdict, blocks):
+    # LAD-cfd-tmp30 (standing rule of 4 Dec): measured as NOT following the part, the claim no longer fails the valid
+    # mesh either - what the CAD check found is told with it, and the rebuild at finer cells is still asked for
     L = EvidenceLedger()
     eid = L.add_render_view(CV.VIEW_THIN, CAD_ARTIFACT, "open", image_ok=True)
     manifest = {"quality": {"surface_deviation": {"p95_ratio": 0.25, "frac_beyond_one_cell": 0.0026},
@@ -147,6 +149,8 @@ def test_a_shape_claim_follows_the_measured_body_verdict(verdict, blocks):
     if blocks:
         # measured as NOT following the part: the cell-relative snap reading no longer vetoes the claim
         assert j.blocking == "shape_changed"
+    elif verdict == "concern":
+        assert not j.blocking and "what it found is told with the mesh" in j.reason
     else:
         assert not j.blocking and "within the part's own thickness" in j.reason
 

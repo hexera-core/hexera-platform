@@ -278,8 +278,19 @@ def clean_reason(reason: object) -> str:
     text = " ".join(str(reason or "").split())
     while text.startswith("[") and "]" in text:
         text = text.split("]", 1)[1].strip()
+    # WORD-tmp9: a mesher's own error said by what it means, and no tool's name (contracts/engine_text)
+    from meshpipeline.contracts.engine_text import plain_reason
+    text = plain_reason(text)
     # room for a refusal that says where the defect is and what to do about it
     return text[:600].rstrip(".")
+
+
+def engine_who(f: Mapping, engine: str, default: str = "", article: str = "") -> str:
+    """WORD-tmp9: the engine a sentence names, as the user reads it - never its key or its tool's name; `article`
+    ("the") where the sentence uses it as a noun."""
+    from meshpipeline.contracts.engine_text import engine_words
+    raw = str(f.get("engine") or engine or "").strip()
+    return engine_words(raw, article=article) if raw else default
 
 
 def _contract(f: Mapping) -> tuple[str, str]:
@@ -599,12 +610,12 @@ def _describe(cause: object, facts: Mapping | None = None, *,
                 f"You can run it again ({_RUN_AGAIN}); if it repeats, check that the solids in "
                 "the file actually touch where they should.")
     if c is FailureCause.ENGINE_CRASHED:
-        who = f" ({f.get('engine') or engine})" if (f.get("engine") or engine) else ""
+        who = f" ({engine_who(f, engine)})" if (f.get("engine") or engine) else ""
         return (f"The mesher{who} stopped before it finished writing the mesh, so there was no "
                 "complete mesh to check. This is usually on our side, not your geometry's.",
                 f"You can run it again: {_RUN_AGAIN}.")
     if c is FailureCause.NOT_BUILT:
-        who = str(f.get("engine") or engine or "The engine")
+        who = engine_who(f, engine, "the engine", article="the")
         reason = clean_reason(f.get("reason"))
         if f.get("setup") and reason:
             # the APPROVED SETUP is what the engine cannot build (a symmetry plane with no cut
@@ -622,7 +633,7 @@ def _describe(cause: object, facts: Mapping | None = None, *,
                           "this chat - the file, the boundaries or the engine.")
         return what, f"You can run it again ({_RUN_AGAIN}), or tell me what to change first."
     if c is FailureCause.ENGINE_TIMED_OUT:
-        who = f" ({f.get('engine') or engine})" if (f.get("engine") or engine) else ""
+        who = f" ({engine_who(f, engine)})" if (f.get("engine") or engine) else ""
         trip = f.get("guard")
         if trip:
             # A GUARD CLOCK STOPPED IT (docs/RULES.md TIME-3; pipeline/executor._guard_failure): an
@@ -756,5 +767,5 @@ def _describe(cause: object, facts: Mapping | None = None, *,
 
 
 __all__ = ["not_run_kind", "RETRY_SKIPPED_NOTE", "SEAM_CAUSES", "STOP_CLASS_WORDS", "FailureCause", "StopClass",
-           "as_cause", "clean_reason", "describe", "rebuild_over_limit", "retry_can_help",
+           "as_cause", "clean_reason", "describe", "engine_who", "rebuild_over_limit", "retry_can_help",
            "review_stopped_reason", "stop_class_of"]

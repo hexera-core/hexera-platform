@@ -274,6 +274,17 @@ export function perforatedHtml(p) {
   return `<div class="rc-row gc-perf"><div class="rc-k">Holes</div><div class="rc-v"><div class="gc-note">${esc(pf.question)}</div>${opts}</div></div>`;
 }
 
+/** A FILE READ AS THE AIR AROUND A PART (AIR-tmp4): the line that says so, the question when the reading is not
+ *  sure, and two answers - mesh the part inside it (checked) or mesh the file as it is. */
+export function airRegionHtml(p) {
+  const a = p && p.air_region;
+  if (!a || !a.line) return "";
+  const opts = (a.answers || []).map((t, i) =>
+    `<label><input class="gc-air-a" type="radio" name="gc-air" value="${i}"${i === 0 ? " checked" : ""}> ${esc(t)}</label>`).join(" ");
+  const ask = a.question ? `<div class="gc-ask">${esc(a.question)}</div>` : "";
+  return `<div class="rc-row gc-air"><div class="rc-k">Air region</div><div class="rc-v">${ask}<div class="gc-note">${esc(a.line)}</div>${opts}</div></div>`;
+}
+
 /** The form for one proposal: the kind and flow selects, the openings table, the notes, and the
  *  one action. Every row carries its opening id so the reader can find it again. */
 export function formHtml(p) {
@@ -295,6 +306,7 @@ export function formHtml(p) {
     <div class="rc-row"><div class="rc-k">The file's unit</div><div class="rc-v">${unitBoxHtml(p)}</div></div>
     <div class="rc-row"><div class="rc-k">The fluid flows</div><div class="rc-v">${sel("gc-sel gc-flow", [["internal", "through the part"], ["external", "around the part"]], p.flow)}</div></div>
     ${perforatedHtml(p)}
+    ${airRegionHtml(p)}
     <div class="gc-int"${p.flow === "external" ? " hidden" : ""}>
     ${p.openings_reason ? `<div class="gc-note gc-why">${esc(sentence(p.openings_reason))}</div>` : ""}
     ${p.part_doubt ? `<div class="gc-ask gc-doubt">${esc(p.part_doubt)}</div>` : ""}
@@ -308,7 +320,7 @@ export function formHtml(p) {
     ${external}
     ${notes}
     ${repairChoiceHtml(p)}
-    <div class="gc-actions"><button class="gc-proceed" type="button">Looks right, proceed</button>
+    <div class="gc-actions"><button class="gc-proceed" type="button">Proceed</button>
       <span class="gc-hint">Fix any name or role first. The questions that follow skip everything confirmed here.</span></div>`;
 }
 
@@ -511,7 +523,9 @@ export function readExternal(root, p) {
   root.querySelectorAll(".gc-extents input[data-k]").forEach((el) => { ext[el.dataset.k] = Math.max(0.5, num(el.value, 5)); });
   const axisEl = root.querySelector(".gc-axis"), refEl = root.querySelector(".gc-ref"), gEl = root.querySelector(".gc-ground");
   const axis = axisEl ? axisEl.value : "unknown", ref = refEl ? num(refEl.value, 0) : 0;
-  return { flow_axis: axis,
+  // AIR-tmp4: the answer to "the air around a part?" - the first answer keeps the reading, the second meshes the file as is
+  const airEl = root.querySelector(".gc-air-a:checked");
+  return { flow_axis: axis, air_region: airEl ? airEl.value === "0" : undefined,
            // a blank box is the part's length along the flow, never no length at all
            reference_length_mm: ref > 0 ? typed(ref, p) : extentAlong(p, axis),
            // the server corrects a length left behind by a turned axis, never one the user typed

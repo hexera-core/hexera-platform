@@ -10,6 +10,8 @@ import meshpipeline.agents.builder.settings as bcfg
 from meshpipeline.agents.builder.context_prep import BuilderContextPreparer
 from meshpipeline.agents.builder.executor import BuilderToolExecutor
 from meshpipeline.agents.builder.loop_policy import (
+    BUILDER_MAX_IDLE_ROUNDS,
+    BUILDER_MAX_ROUNDS_WITHOUT_RUN,
     BUILDER_NO_PROGRESS_THRESHOLD,
     BuilderLoopPolicy,
 )
@@ -75,7 +77,9 @@ async def _run_tool_loop(
     policy = BuilderLoopPolicy(
         engine=engine, mode=mode, executor=executor, context=context, max_rounds=max_rounds,
         limits_=LoopLimits(max_rounds=max_rounds, total_timeout_s=float(effective_timeout),
-                           no_progress_threshold=BUILDER_NO_PROGRESS_THRESHOLD))
+                           no_progress_threshold=BUILDER_NO_PROGRESS_THRESHOLD,
+                           max_rounds_without_progress=BUILDER_MAX_IDLE_ROUNDS,
+                           max_rounds_without_run=BUILDER_MAX_ROUNDS_WITHOUT_RUN))
 
     _round_seq = itertools.count(1)
 
@@ -83,11 +87,14 @@ async def _run_tool_loop(
         _round_no = next(_round_seq)
         context.note_provider_tokens(result.input_tokens)
         executor.capture_reasoning(result.reasoning_text)
-        if publish and result.assistant_text:
+        # ENG-tmp6: the model's own words pass the same guard as every line the user reads (contracts/narration)
+        from meshpipeline.contracts.narration import model_note
+        _said = model_note(result.assistant_text) if result.assistant_text else ""
+        if publish and _said:
             # the model's account TO THE USER. Its chain-of-thought is captured above and
             # never published: that is the agent talking to itself.
             try:
-                await publish.anote(result.assistant_text,
+                await publish.anote(_said,
                                     op_id=f"round:{mode}:{_round_no}")
             except StaleExecutionPublish:
                 raise

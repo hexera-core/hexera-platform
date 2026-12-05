@@ -94,6 +94,10 @@ class ConfirmIn(BaseModel):
     reference_length_typed: bool = False
     extents: dict[str, float] | None = None
     grounded: bool = False
+    #: AIR-tmp4: the user's answer to "This file looks like the air around a part, not the part itself: is that
+    #: right?" - True keeps the check's reading (the part inside is meshed), False meshes the file as uploaded; left
+    #: out, the check's reading stands (application/geometry_confirmation.confirmed_air_region).
+    air_region: bool | None = None
     #: SET BY THE SERVER from the stored check, never taken from the form: which of the set-up the
     #: user's own words stated (the ground, the flow direction, a yaw angle) and the user kept on the
     #: form - said in the declaration as theirs (SETUP-1, geometry_confirmation.setup_said).
@@ -731,6 +735,8 @@ async def get_check_parts(session_id: uuid.UUID, owner_id: str = Depends(owner_d
         count = await PR.count_owed(session, owner_id=owner_id, session_repo=SessionRepository(),
                                     db_factory=get_db, organization_id=organization_id)
         if reply or count:
+            from meshpipeline.contracts.engine_text import without_tool_names
+            reply = without_tool_names(reply) if reply else reply          # WORD-tmp9, as every chat reply
             return {**(got or {"status": "none"}), **({"reply": reply} if reply else {}),
                     **({"count_line": count} if count else {})}
     return got or {"status": "none"}

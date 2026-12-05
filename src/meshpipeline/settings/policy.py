@@ -189,6 +189,9 @@ ENGINE_FALLBACK_ENABLED: bool = optional_env("ENGINE_FALLBACK_ENABLED", "true").
 # on the surface as drawn meshes a wrapped copy of it once
 CFD_WRAP_ENABLED: bool = optional_env("CFD_WRAP_ENABLED", "true").lower() == "true"
 CFD_WRAP_TIME_S: int = int(optional_env("CFD_WRAP_TIME_S", "7200"))
+# TIME-tmp1 (contracts/run_clock.py): the most a whole flow run is held to - every engine it tries and the wrap rung -
+# whatever its plan predicts; the bound under it is set from the plan's cells and the machine
+CFD_RUN_TIME_CEILING_S: int = int(optional_env("CFD_RUN_TIME_CEILING_S", "5400"))
 # the hex core's WRAPPED attempt (engines/bodyfit/wrapped_run.py, LAD-cfd-30): at most this long of a user's time, on
 # top of its 60% share of the job, unless the user asked for the detail or said to wait
 BODYFIT_WRAPPED_ATTEMPT_MAX_S: int = int(optional_env("BODYFIT_WRAPPED_ATTEMPT_MAX_S", "3600"))

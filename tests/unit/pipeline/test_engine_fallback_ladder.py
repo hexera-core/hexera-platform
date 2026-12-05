@@ -180,7 +180,7 @@ def test_an_engine_that_cannot_mesh_the_shape_moves_to_the_same_contract_engine(
     assert out["builder_noop_count"] == 0
     sw = out["engine_ladder"]["switches"]
     assert sw == [sw[0]] and sw[0]["from"] == "cfmesh" and sw[0]["to"] == "snappy"
-    assert said and "snappyHexMesh" in said[0] and "same boundaries" in said[0]
+    assert said and "Trying a snapped cube mesh next" in said[0] and "same boundaries" in said[0]
     assert events[0]["source"] == "fallback" and events[0]["chosen"] == "snappy"
     attempt = int(st["retry_count"]) + 1
     assert events[0]["from"] == "cfmesh"
@@ -274,7 +274,7 @@ def test_a_switch_changes_the_engine_and_nothing_the_user_approved(quiet):
     assert out["resolution_ladder"]["rung"] == 0 and out["resolution_ladder"]["switched"]
     # the new engine's planner is told what happened, not the old gate's engine-specific advice
     assert out["classifier_result"]["error_source"] == "engine_fallback"
-    assert "FIRST attempt on snappyHexMesh" in out["classifier_result"]["summary"]
+    assert "FIRST attempt on snapped cube mesh" in out["classifier_result"]["summary"]
     # and the new engine admits the very same declaration, boundaries included
     ev = lad._declared_evidence(before, out["engine"])
     assert not get_spec(out["engine"]).admit(ev)
@@ -352,7 +352,7 @@ def test_the_run_ends_with_an_offer_that_states_the_change():
     assert offer["engine"] == "cfmesh" and offer["same_contract"] is False
     assert any("OpenFOAM" in c for c in offer["changes"])
     assert any("hex-dominant cells instead of tetrahedral" in c for c in offer["changes"])
-    assert 'Reply "use cfMesh"' in offer["text"]
+    assert 'Reply "use even-layer cube mesh"' in offer["text"]
     assert "did not switch without asking" in offer["text"]
 
 
@@ -422,7 +422,7 @@ def test_a_review_offer_names_the_review_never_a_mesher_that_could_not_finish():
         succeeded=False, system_failure=False)["offer"]
     assert layers["kind"] == "fewer_layers" and layers["layers_to"] == 2
     assert "could not finish" not in layers["text"]
-    assert layers["text"].startswith("snappyHexMesh built the mesh and it passed every automatic "
+    assert layers["text"].startswith("The snapped cube mesh built the mesh and it passed every automatic "
                                      "check, but the review found its 5 near-wall layers")
     assert 'Reply "use 2 layers"' in layers["text"]
     # a gate failure keeps the mesher-could-not-finish wording, which is true there
@@ -432,13 +432,13 @@ def test_a_review_offer_names_the_review_never_a_mesher_that_could_not_finish():
         request_txt="External aero around a wing, 8 prism layers, y+ 1.",
         mesh_manifest={"quality": {"fatal": ["negative-volume cells"]}}),
         succeeded=False, system_failure=False)["offer"]
-    assert gate["text"].startswith("snappyHexMesh could not finish this mesh with the 8")
+    assert gate["text"].startswith("The snapped cube mesh could not finish this mesh with the 8")
     # an engine offer after a review says the mesh was built and reviewed, not unmeshable
     domain = lad.final_record(_external(**base, reviewer_axis_findings=[
         {"axis_key": "farfield_clearance", "passed": False}]),
         succeeded=False, system_failure=False)["offer"]
     assert domain["kind"] == "engine"
-    assert domain["text"].startswith("snappyHexMesh built a mesh that passed every automatic "
+    assert domain["text"].startswith("The snapped cube mesh built a mesh that passed every automatic "
                                      "check, but the review found it represents a different "
                                      "problem than you asked for.")
     assert "could not mesh this shape" not in domain["text"]
@@ -455,14 +455,14 @@ def test_after_a_switch_the_offer_names_every_engine_that_failed():
     # external: after cfMesh and snappy, the rung left is gmsh, which cuts a body out of a
     # far-field box itself - offered with what changes, never switched to silently
     assert offer["engine"] == "gmsh" and offer["same_contract"] is False
-    assert offer["text"].startswith("Neither cfMesh nor snappyHexMesh could mesh this shape")
+    assert offer["text"].startswith("Neither the even-layer cube mesh nor the snapped cube mesh could mesh this shape")
     assert any("Abaqus" in c for c in offer["changes"])
     internal = _fluid_domain(engine="snappy", engine_params={}, retry_count=2,
                              executor_failed_gate="finalize", input_kind="body-surface",
                              engine_ladder={"approved": "cfmesh", "attempts": [
                                  {"attempt": 1, "engine": "cfmesh", "kind": lad.ENGINE}]})
     offer = lad.final_record(internal, succeeded=False, system_failure=False)["offer"]
-    assert offer["text"].startswith("Neither cfMesh nor snappyHexMesh could mesh this shape")
+    assert offer["text"].startswith("Neither the even-layer cube mesh nor the snapped cube mesh could mesh this shape")
     assert offer["engine"] == "vmtk" and offer["same_contract"] is False
 
 
@@ -504,8 +504,8 @@ def test_the_closing_message_carries_the_offer_and_the_switch():
         optional_warnings=[])
     rec = lad.final_record(switched, succeeded=True, system_failure=False)
     text = fr.render_message(fr.with_engine_ladder(ok, rec))
-    assert "The first engine, cfMesh, could not mesh this shape" in text
-    assert "built with snappyHexMesh" in text
+    assert "The first engine, the even-layer cube mesh, could not mesh this shape" in text
+    assert "built with a snapped cube mesh" in text
 
 
 # budgets are respected
@@ -618,7 +618,7 @@ def test_a_user_named_engine_is_never_switched(quiet):
     offer = lad.final_record(_external(engine_source=lad.SOURCE_USER, retry_count=2),
                              succeeded=False, system_failure=False)["offer"]
     assert offer["engine"] == "snappy" and offer["same_contract"] is True
-    assert "You chose cfMesh, so I did not switch" in offer["text"]
+    assert "You chose an even-layer cube mesh, so I did not switch" in offer["text"]
 
 
 @pytest.mark.parametrize("source", ["", "unknown", lad.SOURCE_USER])
@@ -819,7 +819,7 @@ def test_a_broken_mesh_moves_to_the_next_engine_even_with_attempts_to_spare(quie
     switch = out["engine_ladder"]["switches"][0]
     assert switch["why"] == "this engine's mesh of this shape came out broken"
     said, _ = quiet
-    assert any("negative-volume cells" in s and "snappyHexMesh" in s for s in said), said
+    assert any("negative-volume cells" in s and "Trying a snapped cube mesh" in s for s in said), said
 
 
 def test_a_broken_mesh_on_a_user_named_engine_stays_and_is_offered_the_other(quiet):

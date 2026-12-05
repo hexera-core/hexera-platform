@@ -309,8 +309,18 @@ async def run_attempt(attempt: BuilderAttempt, state, *, job_id: str,
         if why:
             # TIME-27: no later than the kept mesh's hand-back time - the AI builder already spent part of it
             from meshpipeline.contracts.native_time import within_handback
-            return await _run_rules_plan(attempt, state, job_id=job_id, publish=publish,
-                                         timeout_s=within_handback(attempt.workspace, timeout_s), why=why)
+            try:
+                return await _run_rules_plan(attempt, state, job_id=job_id, publish=publish,
+                                             timeout_s=within_handback(attempt.workspace, timeout_s), why=why)
+            except (fence.StaleWorkerFenced, StaleExecutionPublish, asyncio.CancelledError, TimeoutError):
+                raise
+            except Exception:  # noqa: BLE001 - LOOP-tmp1: the rules plan's own crash is no provider outage
+                # A crash INSIDE the rules plan is ours, not the AI provider's: it is never wrapped as a transient
+                # and replayed unchanged (two more identical crashes, 90 s apart) - the attempt ends here and the
+                # ladder decides what comes next
+                logger.exception("Builder: the rules plan raised - the attempt ends without an API-failure replay "
+                                 "(LOOP-tmp1) - job_id=%s", job_id)
+                return TurnOutcome()
         return TurnOutcome(spec_authored=True, final_text=final_text, messages_out=messages_out)
     except (fence.StaleWorkerFenced, StaleExecutionPublish):
         # SUPERSESSION, not a Builder failure. This worker lost execution ownership: a newer

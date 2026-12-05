@@ -229,5 +229,5 @@ def test_the_card_says_the_engine_check_and_the_cell_limit_answer_in_words():
                         intake_submitted=False, messages=[], user_notes=[])
     b = build_brief(s)
     label = next(c for c in b["checks"] if c["id"] == "engine_compatible")["label"]
-    assert label == "snappyHexMesh can mesh this part for External CFD"
+    assert label == "Snapped cube mesh can mesh this part for External CFD"
     assert b["engine_params_label"] == "Narrow gaps: kept within the cell limit"

@@ -120,8 +120,17 @@ def humanize(text: str) -> str:
     if not out:
         return out
     pairs = [(k, v) for table in VOCABULARIES.values() for k, v in table.items()]
+
+    def _named(name: str):
+        # WORD-tmp9: a plain name ("cube mesh") that opens a sentence after another takes its capital there (the
+        # text's own start is left as written: it may be a piece set into a sentence)
+        def sub(m: re.Match) -> str:
+            before = m.string[:m.start()].rstrip(" ")
+            opens = bool(before) and before[-1] in ".!?\n"
+            return name[:1].upper() + name[1:] if opens and name[:1].islower() else name
+        return sub
     for key, name in sorted(pairs, key=lambda kv: len(kv[0]), reverse=True):
-        out = re.sub(rf"(?<![\w-]){re.escape(key)}(?![\w-])", name, out)
+        out = re.sub(rf"(?<![\w-]){re.escape(key)}(?![\w-])", _named(name), out)
     return out
 
 
@@ -172,6 +181,9 @@ def engines_named_in(text: str, selected: str = "") -> list[str]:
             if re.search(pattern, scan):
                 found.add(key)
                 scan = re.sub(pattern, " ", scan)
+            # WORD-tmp9: a longer plain name describing something is used up too, so a shorter one inside it
+            # ("cube mesh" in "cube mesh, one per part cannot...") is not read as another engine
+            scan = re.sub(rf"(?<![\w-]){re.escape(spelling)}(?![\w-])", " ", scan)
             continue
         if spelling in scan:
             found.add(key)
@@ -180,7 +192,12 @@ def engines_named_in(text: str, selected: str = "") -> list[str]:
 
 
 #: An alias that is also a plain description (display_names.MESH_ENGINE_ALIASES): read with care.
-_DESCRIPTIVE: Final = frozenset({"body-fitted", "body fitted"})
+#: WORD-tmp9: the engines' plain names ("cube mesh", "tube mesh") are descriptions too - "a cube mesh around the car"
+#: names no engine; "use the cube mesh mesher" or "use cube mesh." does. The two coined ones, "snapped cube mesh" and
+#: "even-layer cube mesh", describe nothing else and are always a name.
+_DESCRIPTIVE: Final = frozenset({"body-fitted", "body fitted", "cube mesh",
+                                 "cube mesh, one per region", "cube mesh, one per part", "tube mesh",
+                                 "tetrahedral or shell mesh", "tetrahedral mesh with wall layers"})
 
 
 def engine_spellings(key: str) -> tuple[str, ...]:

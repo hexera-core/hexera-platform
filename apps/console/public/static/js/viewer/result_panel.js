@@ -3,7 +3,7 @@
 // Collaborates with: viewer/viewer.js (mounts it), viewer/fea_results.js (the FEA block's short lines), api/v1/simulation.py (GET /report.html), render/download.js (fresh links).
 import { esc, fmtBytes } from "../core/format.js";
 import { downloadAttrs } from "../render/download.js";
-import { roundNumbers } from "../render/outcome.js";
+import { roundNumbers, asksWords } from "../render/outcome.js";
 
 /* an attribute value: esc() leaves quotes alone */
 const attr = (s) => esc(s).replace(/"/g, "&quot;");
@@ -35,6 +35,11 @@ export function verdictOf(opts = {}, fea = null) {
   // the concerns and the figures past a limit are listed once, in the chat's closing message: the verdict points there
   if ((opts.concerns || []).length || opts.outcome === "delivered_with_concerns")
     return { cls: "warn", head: "Delivered with concerns.", sub: "Your mesh is ready. Read the concerns in the chat before you rely on it." };
+  // WORD-tmp1: A TYPED ASK THE MESH MISSED is never a pass: the count in the words the chat and the run box say
+  if (opts.outcome === "asks_not_met" || asksWords(opts.asks)) {
+    const missed = asksWords(opts.asks) || "something you asked for was not met";
+    return { cls: "warn", head: `Delivered, but ${missed}.`, sub: "Your mesh is ready. Each one is listed in the chat." };
+  }
   // ...and a figure only this page measured (`pageNotes`), or the reviewer's notes, are listed under Notes here
   const notes = (opts.withNotes || []).length || opts.outcome === "passed_with_notes"
     || outcome === "concerns" || outcome === "unmeasured" || Number(opts.pageNotes) > 0;
@@ -58,8 +63,6 @@ export function tookWords(from, to) {
   return `${m} min${s % 60 ? ` ${s % 60} s` : ""}`;
 }
 
-const compact = (n) => !Number.isFinite(n) ? "" : n >= 1e6 ? `${Number((n / 1e6).toPrecision(3))}M`
-  : n >= 1e4 ? `${Number((n / 1e3).toPrecision(3))}k` : n.toLocaleString();
 /* THREE FIGURES, AS THE CHAT SAYS THEM (S05-04: the panel read 0.582, the chat 0.583 for one value): the server
    writes a measure to four figures (verdict_limits.words, ":.4g") and the chat rounds that to three, so the panel
    rounds the same way - through four figures - and both say 0.583 */
@@ -99,7 +102,8 @@ export function keyNumbers(surf = {}, opts = {}) {
   const out = [];
   const fea = surf.fea || null, q = surf.quality || {};
   const cells = Number((fea && fea.elements) || surf.cell_count || q.cells || 0);
-  if (cells > 0) out.push({ k: fea ? "Elements" : "Cells", v: compact(cells), title: cells.toLocaleString() });
+  // WORD-tmp7: a built count in full digits ("1,553,935", never "1.55M"), as the chat and the run box say it
+  if (cells > 0) out.push({ k: fea ? "Elements" : "Cells", v: cells.toLocaleString("en-US"), title: cells.toLocaleString("en-US") });
   if (fea) {
     const rows = (fea.check && fea.check.rows) || [];
     const sj = rows.find((r) => WORST_ELEMENT[r.key]);

@@ -201,7 +201,11 @@ def test_a_share_with_no_outer_limit_is_kept():
 def test_the_element_kind_and_its_contradictions():
     req, dropped, _na = _one("no triangles please", element_kind=[{"what": "quads_only", "value": 0,
                                                                   "quote": "no triangles"}])
-    assert req["kind"]["shell"] == "quads" and dropped == [] and req["rows"][0]["asked"] == "shell elements: quads only, no triangles"
+    # WORD-tmp8 (S04-11): "no triangles" without strict words is the Quads preference, said as the mesher holds it
+    assert req["kind"]["shell"] == "quads" and dropped == [] and req["rows"][0]["asked"] == MR.PREFERRED_WORDS
+    req, _d, _na = _one("quads only, no triangles at all", element_kind=[
+        {"what": "quads_only", "value": 0, "quote": "quads only, no triangles at all"}])
+    assert req["rows"][0]["asked"] == "shell elements: quads only, no triangles"
     # two kinds: the one written later (the user changed their mind), with one row and nothing told as a fault
     req, dropped, _na = _one("quad mesh only. triangles only.", element_kind=[
         {"what": "quads_only", "value": 0, "quote": "quad mesh only"},

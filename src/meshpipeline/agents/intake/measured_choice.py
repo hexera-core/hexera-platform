@@ -146,6 +146,13 @@ def _display(engine: str) -> str:
     return _vocab.to_display(_vocab.ENGINE, engine)
 
 
+def _with_a(engine: str) -> str:
+    """The engine inside a sentence: "a snapped cube mesh"; hex core takes no article."""
+    from meshpipeline.contracts.display_names import MESH_ENGINES
+    from meshpipeline.engines.registry import engine_label
+    return engine_label(engine, article="a") if engine in MESH_ENGINES else _display(engine)
+
+
 def statement(rec, engine: str) -> str:
     """The ONE engine question, with the evidence: the engine proposed and why, then the other
     engines that can take the file with their fit, then the plain way to answer."""
@@ -159,7 +166,7 @@ def statement(rec, engine: str) -> str:
            else f"in our lab: {fit.reason}")
     # the home engine for this kind of shape says so first (fitness ENG-2)
     home = ", the engine made for this kind of shape," if getattr(fit, "home", False) else ""
-    lines = [f"{head}I'd mesh it with {_display(engine)}{home} - {lab}."]
+    lines = [f"{head}I'd mesh it with {_with_a(engine)}{home} - {lab}."]
     if fit.heads_up:
         lines.append(f"Heads-up: {fit.heads_up.rstrip('.')}.")
     others = [f for f in rec.fits if f.engine != engine]

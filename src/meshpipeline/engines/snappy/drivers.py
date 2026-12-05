@@ -9,7 +9,10 @@ from typing import TYPE_CHECKING
 
 import meshpipeline.engines.snappy.settings as scfg
 import meshpipeline.settings.policy as polcfg
+from meshpipeline.engines.cell_need import RULE_FIT as _CN_RULE_FIT
+from meshpipeline.engines.cell_need import TIME_WORDS as _CN_TIME_WORDS
 from meshpipeline.engines.cell_need import job_limit as _job_limit
+from meshpipeline.engines.cell_need import time_fit as _time_fit
 from meshpipeline.engines.cfd_requirements import guarded as _guarded
 from meshpipeline.engines.gap_sizing import LIMITED, OVER_LIMIT, accepted_fewer
 from meshpipeline.engines.ground_contact import describe as describe_contact
@@ -65,16 +68,47 @@ def _remove(p: Path) -> None:
         p.unlink(missing_ok=True)
 
 
-def _keep_sound_mesh(workspace: Path) -> bool:
-    """Copy the pass's sound mesh aside (_SOUND_ITEMS), replacing an older one. A later pass may
-    try for a cleaner mesh (the skew share), and if it comes out broken the sound one is put back
-    instead of the run failing. Never raises; False when nothing was kept."""
+#: G7 (LAD-cfd-3 within an attempt): the measured score a kept pass is kept with
+_SOUND_SCORE = "score.json"
+
+
+def _pass_score(result: dict, q: dict, wall_faces: int) -> list:
+    """A sound pass's measured standing, lower is better: the production rows it misses, then its wall layers'
+    coverage (more is better), then its share of skewed faces. Two passes are compared on it (G7)."""
+    from meshpipeline.engines.quality_criteria import evaluate
+    from meshpipeline.engines.snappy.judge import _judge_measurements
+    m = _judge_measurements(result or {}, q or {}, int(wall_faces or 0))
+    m = {**m, "rc": 0, "timed_out": False}            # a kept pass is a finished mesh (TIME-tmp1)
+    failing = sum(1 for r in evaluate("snappy", m) if r.get("gating") and r.get("passed") is False)
+    return [int(failing), -float(m.get("layer_coverage") or 0.0), float(m.get("skew_fraction") or 0.0)]
+
+
+def _kept_score(workspace: Path) -> list | None:
+    import json as _json
+    try:
+        got = _json.loads((Path(workspace) / _SOUND_KEEP / _SOUND_SCORE).read_text())
+    except (OSError, ValueError):
+        return None
+    return got if isinstance(got, list) else None
+
+
+def _keep_sound_mesh(workspace: Path, score: list | None = None) -> bool:
+    """Copy the pass's sound mesh aside (_SOUND_ITEMS), replacing an older one - unless the older one measured BETTER
+    (G7: `score`, _pass_score; the newer on a tie). A later pass may try for a cleaner mesh (the skew share), and if it
+    comes out broken or worse the better sound one is put back instead of the run failing. Never raises; False when
+    nothing is kept."""
+    import json as _json
     import shutil
     ws = Path(workspace)
     dst = ws / _SOUND_KEEP
     try:
         if not (ws / "constant" / "polyMesh" / "owner").exists():
-            return False
+            return _sound_kept(ws)
+        old = _kept_score(ws)
+        if score is not None and old is not None and _sound_kept(ws) and old < list(score):
+            logger.info("snappy: the sound pass kept earlier measured better (%s against %s) - it stays kept (G7)",
+                        old, score)
+            return True
         _remove(dst)
         dst.mkdir()
         for k, rel in enumerate(_SOUND_ITEMS):
@@ -83,6 +117,8 @@ def _keep_sound_mesh(workspace: Path) -> bool:
                 shutil.copytree(src, dst / str(k))
             elif src.exists():
                 shutil.copy2(src, dst / str(k))
+        if score is not None:
+            (dst / _SOUND_SCORE).write_text(_json.dumps(list(score)))
         return True
     except OSError:
         logger.warning("snappy: the sound pass's mesh could not be kept aside", exc_info=True)
@@ -118,14 +154,19 @@ def _drop_sound_mesh(workspace: Path) -> None:
     shutil.rmtree(Path(workspace) / _SOUND_KEEP, ignore_errors=True)
 
 
-def _end_passes(workspace: Path, last_valid: bool, job_id: str) -> bool:
-    """The passes ran out: the last pass's mesh when it is sound, else the newest sound one an
-    earlier pass kept (LAD-cfd-3), else none. The "passes exhausted - submitting the best mesh"
-    note that follows says it to the user."""
+def _end_passes(workspace: Path, last_valid: bool, job_id: str, score: list | None = None) -> bool:
+    """The passes ran out: the BEST sound mesh of the attempt (G7) - the last pass's when it is sound and measured no
+    worse (`score`, _pass_score) than the one an earlier pass kept, else the kept one (LAD-cfd-3), else none. The
+    "passes exhausted - submitting the best mesh" note that follows says it to the user."""
     if not last_valid and _restore_sound_mesh(workspace):
         last_valid = True
         logger.info("the last pass came out broken - the earlier sound mesh is put back "
                     "(LAD-cfd-3) - job_id=%s", job_id)
+    elif last_valid and score is not None:
+        old = _kept_score(workspace)
+        if old is not None and _sound_kept(workspace) and old < list(score) and _restore_sound_mesh(workspace):
+            logger.info("the last pass is sound but measured worse (%s) than an earlier one (%s) - the better one "
+                        "is put back (G7) - job_id=%s", score, old, job_id)
     _drop_sound_mesh(workspace)
     return last_valid
 
@@ -391,11 +432,47 @@ def _trip_pass(workspace: Path, work, attempt: int) -> None:
     from meshpipeline.contracts.work_limits import TIME_KEEP_VALID, TIME_TRIP
     from meshpipeline.engines.determinism import note_guard_trip
     kept = _sound_kept(workspace)
+    if not kept:
+        # TIME-tmp1: stopped at its share of the run's one clock - the run moves to the next engine with the reason
+        # said, never the replay of the same work (fb5 lab, 4 Dec: the hull's pass was replayed into a spent clock)
+        from meshpipeline.contracts import run_clock
+        from meshpipeline.engines.clock_stop import write_step_aside
+        try:
+            if run_clock.past_share(workspace):
+                write_step_aside(workspace)
+                return
+        except Exception:  # noqa: BLE001 - a clock question leaves the guard trip as it was
+            logger.debug("snappy: run clock not read", exc_info=True)
     note_guard_trip("snappy", workspace=workspace, step=f"pass {attempt}",
                     rule=(TIME_KEEP_VALID if kept else TIME_TRIP),
                     kept=("an earlier sound pass" if kept else None), **{
                         k: v for k, v in work.as_dict().items()
                         if k in ("amount", "rate", "planned_s", "guard_s")})
+
+
+def _held_by_time(workspace) -> bool:
+    """TIME-tmp1: the pass's plan was held at the cells its share of the run's time fits (its need record's limit is
+    the time fit) - the plan line says so."""
+    from meshpipeline.engines.cell_need import read_need
+    need = read_need(workspace)
+    return bool(need.get("held") and need.get("by_time"))
+
+
+def _by_clock(workspace) -> bool:
+    """TIME-tmp1: this attempt's pass was stopped at its share of the run's clock (run_clock.write_step_aside)."""
+    from meshpipeline.engines.clock_stop import stepped_aside_here
+    return stepped_aside_here(workspace)
+
+
+def _approach_words(strategy: dict) -> str:
+    """ENG-tmp6: the plan's own one-line approach as the user may read it (contracts/narration.model_note) - a
+    planner's words named the mesher and its settings on screen on 4 Dec - else plain words for it."""
+    from meshpipeline.contracts.narration import model_note
+    said = model_note(str((strategy or {}).get("approach") or "")).replace("\n", " ")
+    if len(said.split()) < 3:
+        # a planner's label ("pass 2", "rules plan") says nothing to the user
+        return "the plan for your part"
+    return said if len(said) <= 80 else said[:80].rsplit(" ", 1)[0] + " ..."
 
 
 def _release_size_brake(workspace: Path, oversize: dict, *, attempt: int, job_id: str) -> bool:
@@ -897,14 +974,22 @@ def _mm(metres: float) -> str:
 
 
 def _shortfall(shape: str, reason: str, *, timed_out: bool, minutes: float,
-               repeat: bool, last: bool = False, kept_sound: bool = False) -> str:
+               repeat: bool, last: bool = False, kept_sound: bool = False, by_clock: bool = False,
+               kept_pass: int = 0) -> str:
     """The rest of "Pass N ..." for a pass that did not produce a production-grade mesh, in
     plain words. A run its guard clock stopped says so - it is not "no cells, 0 faces", and it
     is not a reason to plan a coarser mesh (TIME-3). With an earlier pass's sound mesh in hand,
-    that mesh is the one kept (TIME-8)."""
+    that mesh is the one kept (TIME-8). A run stopped by its time after its snapped mesh was
+    written keeps that mesh (`kept_pass`: its cells, TIME-tmp1)."""
+    if kept_pass:
+        return (f"ran out of its share of this run's time while adding the wall layers after {minutes:.0f} min; "
+                f"the mesh it had built before them is kept ({shape}) - it has no wall layers")
     if timed_out and kept_sound:
         return (f"stopped by its guard clock after {minutes:.0f} min - an infrastructure stop, "
                 "not a result about the shape; the earlier pass's valid mesh is kept")
+    if timed_out and by_clock:
+        # (whether another engine gets the time left is the run's to say - with none left, none does)
+        return f"stopped after {minutes:.0f} min, at its share of this run's time, without a finished mesh"
     if timed_out:
         return (f"stopped by its guard clock after {minutes:.0f} min - an infrastructure stop, "
                 "not a result about the shape; this attempt is run again as it was")
@@ -1587,6 +1672,8 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
 
     for attempt in range(1, max_attempts + 1):
         _timed_out_now, _repeat_stop, _mesh_minutes = False, False, 0.0
+        _kept_cells = 0                                  # TIME-tmp1: a kept pass's snapped cells
+        _score = None                                    # G7: this pass's measured standing (_pass_score)
         _braked_now = False
         if plan is None:   # repair: re-plan WITH the previous plan + critique (iterate with memory)
             _po = await plan_with_accounting(
@@ -1638,7 +1725,7 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
                                      "times its cell budget")}.get(str((_timeout_ref or {}).get("_why") or ""),
                                                                   "made no progress")
         await publish.anote(f"Meshing pass {attempt} of {max_attempts} - "
-                        f"{str(strategy.get('approach', 'default strategy'))[:80]}"
+                        f"{_approach_words(strategy)}"
                         + (f" - made coarser because the last pass {_why_coarser}: "
                            f"{_coarsened}" if _coarsened else ""),
                 op_id=f"snappy:pass-open:{attempt}")
@@ -1673,6 +1760,15 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
                 _lim = _plan_limit(_ask)
                 if _lim is not None:
                     strategy = {**strategy, "_cell_limit": int(_lim)}
+            # TIME-tmp1: THE PASS PLANS TO FIT WHAT IS LEFT OF ITS SHARE of the run's time (engines/cell_need.time_fit)
+            # - fewer refinement levels and coarser thin parts, said in the plan line - never a plan its share cannot
+            # build (fb8 lab: 13.8 M cells planned into a 39-minute share; no mesh)
+            _fit = _time_fit()
+            _time_held = _fit is not None and _budget > _fit
+            if _time_held:
+                logger.info("snappy pass %d: budget %d -> %d cells to fit this attempt's share of the run's time "
+                            "(%s) - job_id=%s", attempt, _budget, _fit, _CN_RULE_FIT, job_id)
+                _budget = int(_fit)
             strategy = {**strategy, "max_cells": _budget}
             if not strategy.get("_plan_cells"):
                 # RUN-8: THE PLAN'S BUDGET IS THE FIRST PASS'S. A plan that names no budget (the rules
@@ -1816,7 +1912,11 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
                 await publish.anote(f"Meshing pass {attempt}: the last pass was stopped as bigger than "
                                     "its plan, and no re-plan makes it smaller - meshing it at the size "
                                     "it needs", op_id=f"snappy:brake-released:{attempt}")
-            await publish.anote("Shaping the cells around your part - " + _sizes_words(summary)
+            _thin_said = str(summary.get("thin_note") or "")
+            _time_held = _time_held or _held_by_time(workspace)
+            await publish.anote("Shaping the cells around your part - "
+                            + (f"{_CN_TIME_WORDS}: " if _time_held and _CN_TIME_WORDS not in _thin_said else "")
+                            + _sizes_words(summary)
                             + f"{summary['n_layers']} wall layers"
                             + _sealed_note(_cavities)
                             + (f"; {summary['wake_note']}" if summary.get("wake_note") else "")
@@ -1868,7 +1968,7 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
                 return False
             await _tell_leak_writer_fault(result, publish, attempt=attempt, job_id=job_id)
             _meshed_any = True
-            if result.get("timed_out"):
+            if result.get("timed_out") and not result.get("kept_pass"):
                 # THE GUARD STOPPED THE PASS (TIME-3): no coarser re-plan - the passes stop, and
                 # the attempt is replayed as an infrastructure failure
                 _trip_pass(workspace, _guard, attempt)
@@ -1909,7 +2009,13 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
             # own, and counting one would call a carve that lost the body a captured one
             wall_faces = sum(c for p, c in fc.items() if p not in _box_patches)
             production, reason = _judge_snappy(result, q, wall_faces)
+            _score = _pass_score(result, q, wall_faces)
             last_valid = bool(result.get("rc") == 0 and wall_faces > 0 and not q.get("fatal"))
+            if result.get("kept_pass"):
+                # TIME-tmp1, THE KEPT PASS: stopped by its time with its snapped mesh written whole - that mesh is
+                # this pass's (no layers, said), judged like any other, and the passes stop: the time is spent
+                last_valid = bool(wall_faces > 0 and not q.get("fatal"))
+                production, _kept_cells, _repeat_stop = False, int(result["kept_pass"].get("cells") or 0), True
             run.note_native_run(produced_usable_mesh=last_valid)
         except (_fence.StaleWorkerFenced, StaleExecutionPublish, ReviewedCaseRepeats):
             # NOT a failed attempt. A newer generation owns this job; re-planning against a
@@ -2005,14 +2111,15 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
                        _shortfall(_shape, reason, timed_out=_timed_out_now,
                                   kept_sound=_sound_kept(workspace),
                                   minutes=_mesh_minutes, repeat=_repeat_stop,
-                                  last=attempt == max_attempts)),
+                                  last=attempt == max_attempts,
+                                  by_clock=_by_clock(workspace), kept_pass=_kept_cells)),
                     op_id=f"snappy:pass-outcome:{attempt}")
         if production:
             _drop_sound_mesh(workspace)
             return True                    # valid mesh is in the workspace; executor takes over
         if last_valid and attempt < max_attempts and not _repeat_stop:
             # sound but not as clean as we aim for: kept aside while the next pass tries
-            _keep_sound_mesh(workspace)
+            _keep_sound_mesh(workspace, _score)
         if _repeat_stop:
             break
         if _esc_note:
@@ -2023,7 +2130,7 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
     # Exhausted the attempts. Hand a best-effort VALID mesh to the executor/reviewer (they make the
     # final delivery call); only a genuinely invalid last mesh (no body captured) is a hard fail.
     # A broken last pass gives way to the newest sound mesh an earlier pass kept (LAD-cfd-3).
-    last_valid = _end_passes(workspace, last_valid, job_id)
+    last_valid = _end_passes(workspace, last_valid, job_id, _score if last_valid else None)
     logger.warning("snappy build exhausted %d attempts - job_id=%s (last_valid=%s)",
                    max_attempts, job_id, last_valid)
     if last_valid:
@@ -2647,7 +2754,7 @@ async def _separate_fluid(R, workspace: Path, state, source_path: str, *, job_id
 
 
 def _meshes_them(n: int) -> str:
-    """'Mesh it with <the engines declared to mesh n separate passages in one job>, which mesh
+    """'Mesh it with <the engines declared to mesh n separate passages in one job>, which take
     separate passages side by side, or ' - read from their declarations; 'Or ' when none does."""
     from meshpipeline.engines.capability import engine_words, engines_covering, ladder_order
     takers = engines_covering(ladder_order("internal"), "internal", n)
@@ -2655,7 +2762,7 @@ def _meshes_them(n: int) -> str:
         return "Or "
     names = [engine_words(e) for e in takers]
     joined = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
-    return (f"Mesh it with {joined}, which {'meshes' if len(names) == 1 else 'mesh'} separate "
+    return (f"Mesh it with {joined}, which {'takes' if len(names) == 1 else 'take'} separate "
             "passages side by side, or ")
 
 
@@ -2856,6 +2963,8 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
 
     for attempt in range(1, max_attempts + 1):
         _timed_out_now, _repeat_stop, _mesh_minutes = False, False, 0.0
+        _kept_cells = 0                                  # TIME-tmp1: a kept pass's snapped cells
+        _score = None                                    # G7: this pass's measured standing (_pass_score)
         if plan is None:
             _po = await plan_with_accounting(
                 surface=_plan_surface(state, workspace),
@@ -2935,6 +3044,13 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
             _budget = _ask_budget(_ask, _budget, _prev)
             strategy = _ask_strategy(_ask, strategy, _budget)
             n_layers = max(0, plan_int(strategy, "n_layers", 3))
+        # TIME-tmp1: the pass fits what is left of its share of the run's time (engines/cell_need.time_fit)
+        _fit = _time_fit()
+        if _fit is not None and _budget > _fit:
+            logger.info("snappy internal pass %d: budget %d -> %d cells to fit this attempt's share of the run's "
+                        "time (%s) - job_id=%s", attempt, _budget, _fit, _CN_RULE_FIT, job_id)
+            _budget = int(_fit)
+        if _ask is not None:
             cells_across, surface_level, feature_level = _ask_internal_sizes(
                 _ask, bore_D=float(bore_D), cells_across=cells_across, surface_level=surface_level,
                 feature_level=feature_level)
@@ -3122,7 +3238,7 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                         attempt, _gap.words(), job_id)
 
         await publish.anote(f"Meshing pass {attempt} of {max_attempts} - "
-                     f"{str(strategy.get('approach', 'default strategy'))[:80]}"
+                     f"{_approach_words(strategy)}"
                      + (f" - made finer because the last mesh had too few cells across its "
                         f"narrowest passage: {_refined}" if _refined and not _coarsened else "")
                      + (f" - made coarser because the last pass ran out of time: {_coarsened}"
@@ -3199,7 +3315,7 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
             if await _stop_on_launch_failure(workspace, result, publish, attempt=attempt, job_id=job_id):
                 return False
             await _tell_leak_writer_fault(result, publish, attempt=attempt, job_id=job_id)
-            if result.get("timed_out"):
+            if result.get("timed_out") and not result.get("kept_pass"):
                 # THE GUARD STOPPED THE PASS (TIME-3): no coarser re-plan - the passes stop, and
                 # the attempt is replayed as an infrastructure failure
                 _trip_pass(workspace, _guard, attempt)
@@ -3209,7 +3325,13 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
             fc = R._patch_face_counts(workspace)
             wall_faces = int(fc.get(prep["names"][_wall_key], 0))
             production, reason = _judge_snappy(result, q, wall_faces)
+            _score = _pass_score(result, q, wall_faces)
             last_valid = bool(result.get("rc") == 0 and wall_faces > 0 and not q.get("fatal"))
+            if result.get("kept_pass"):
+                # TIME-tmp1, THE KEPT PASS: stopped by its time with its snapped mesh written whole - that mesh is
+                # this pass's (no layers, said), judged like any other, and the passes stop: the time is spent
+                last_valid = bool(wall_faces > 0 and not q.get("fatal"))
+                production, _kept_cells, _repeat_stop = False, int(result["kept_pass"].get("cells") or 0), True
             # A mesh that carved over a declared port is NOT usable - it dies later at the
             # manifest gate ("zero faces") after burning review budget, and it must never be
             # the exhausted-path submission. Judge it HERE, name the port, and record it so
@@ -3277,20 +3399,21 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                                 + _shortfall(_shape, reason, timed_out=_timed_out_now,
                                              kept_sound=_sound_kept(workspace),
                                              minutes=_mesh_minutes, repeat=_repeat_stop,
-                                             last=attempt == max_attempts),
+                                             last=attempt == max_attempts,
+                                             by_clock=_by_clock(workspace), kept_pass=_kept_cells),
                     op_id=f"internal:pass-outcome:{attempt}")
         if production:
             _drop_sound_mesh(workspace)
             return True
         if last_valid and attempt < max_attempts and not _repeat_stop:
             # sound but not as clean as we aim for: kept aside while the next pass tries
-            _keep_sound_mesh(workspace)
+            _keep_sound_mesh(workspace, _score)
         if _repeat_stop:
             break
         feedback, plan = reason, None
 
     # a broken last pass gives way to the newest sound mesh an earlier pass kept (LAD-cfd-3)
-    last_valid = _end_passes(workspace, last_valid, job_id)
+    last_valid = _end_passes(workspace, last_valid, job_id, _score if last_valid else None)
     logger.warning("internal build exhausted %d attempts - job_id=%s (last_valid=%s)",
                    max_attempts, job_id, last_valid)
     if last_valid:

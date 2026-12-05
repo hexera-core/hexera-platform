@@ -28,6 +28,15 @@ LENGTH_CONFIDENCE = 0.5
 #: ...and when the body stands on supports or lies flat on its underside (a vehicle, a bluff body
 #: on the ground): the common case, said, not asked.
 LENGTH_ON_GROUND_CONFIDENCE = 0.7
+#: SETUP-tmp6: A HALF BODY MADE WHOLE ON ITS SYMMETRY PLANE (cad/air_region, AIR-tmp5) flows in that plane, never through
+#: it: of the two axes left once up is set aside, the one the plane does not cut. Measured, so said, not asked.
+SYMMETRY_CONFIDENCE = 0.7
+#: SETUP-tmp7: A THIN FLAT BODY MUCH LONGER THAN IT IS WIDE - no taller than FLAT of its width, at least SPAN_RATIO times
+#: as long as wide (a wing, a fin, a blade, a hydrofoil) - flows across its length, along its width: a wing's span is its
+#: length and the air meets it along the chord. A board ridden along its length (a ski, a surfboard) is as flat and as
+#: long, so this stays a guess the card asks about (LENGTH_CONFIDENCE).
+FLAT = 0.25
+SPAN_RATIO = 3.0
 #: The flow-direction sources, in the words the card shows.
 BY_WORDS, BY_SHAPE, BY_PICTURES, BY_CHOICE = "words", "shape", "pictures", "guess"
 
@@ -47,6 +56,30 @@ def slender(size, up_axis: str) -> bool:
     length, width = horizontal(size, up_axis)
     w = float(size[_letter_index(width)])
     return w > 0 and float(size[_letter_index(length)]) >= SLENDER * w
+
+
+def wing_like(size, up_axis: str) -> bool:
+    """SETUP-tmp7: thin along up, and much longer than wide in plan."""
+    length, width = horizontal(size, up_axis)
+    w = float(size[_letter_index(width)])
+    tall = float(size[_letter_index(up_or_default(up_axis))])
+    return w > 0 and tall <= FLAT * w and float(size[_letter_index(length)]) >= SPAN_RATIO * w
+
+
+def symmetry_axis(facts: dict) -> str | None:
+    """SETUP-tmp6: the axis square to the symmetry plane a half body was mirrored on (cad/air_region), or None."""
+    got = facts.get("air_region")
+    air: dict = got if isinstance(got, dict) else {}
+    if not air.get("found") or not air.get("mirrored"):
+        return None
+    for sheet in air.get("sheets") or ():
+        normal = sheet.get("normal") if isinstance(sheet, dict) and sheet.get("role") == "symmetry" else None
+        if normal and len(normal) == 3:
+            n = [abs(float(v)) for v in normal]
+            i = max(range(3), key=lambda k: n[k])
+            if n[i] >= 0.97:                       # square to an axis: a plane at a slant names none
+                return "xyz"[i]
+    return None
 
 
 def _vehicle_nose(facts: dict) -> str | None:
@@ -137,7 +170,17 @@ def _direction(proposal: dict, facts: dict, said: SetupWords, size, up: str, *, 
     thin = slender(size, up)
     length_sure = LENGTH_ON_GROUND_CONFIDENCE if grounded else LENGTH_CONFIDENCE
     from_pictures = "picture" in why and "shape's own axis" not in why
-    if from_pictures and thin:
+    sym = symmetry_axis(facts)
+    left = [a for a in "xyz" if a not in (sym, up[1])] if sym else []
+    if len(left) == 1:
+        # SETUP-tmp6: the plane a half body was cut on holds the flow - the one axis neither it nor up takes
+        axis, sure = along(left[0]), SYMMETRY_CONFIDENCE
+        why = "the part was cut in half on a flat face, and the air flows along that face, never through it"
+    elif wing_like(size, up) and not grounded:
+        # SETUP-tmp7: a wing's length is its span; the air meets it across that, along its width
+        axis, sure = along(width), LENGTH_CONFIDENCE
+        why = "a thin flat part much longer than it is wide (a wing, a fin, a blade) meets the air along its width"
+    elif from_pictures and thin:
         # THE PICTURES' NOSE ONLY GIVES THE SIGN along a slender body's length (SETUP-3). Across it,
         # it is set aside: the pictures cannot tell which way the part faces (no axis marker reads
         # reliably; the Windsor body's nose was read across its length), and a body flows along it

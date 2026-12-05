@@ -151,7 +151,7 @@ def _tokens(engine: str, message: str, *, keep_engine: bool,
     # ("snappyHexMesh" for "snappyHexMesh multi-region") - what a user shortens it to
     spellings = sorted({engine, engine_label(engine), *_vocab.engine_spellings(engine)}, key=len, reverse=True)
     for sibling in short_siblings(engine):
-        spellings += sorted({sibling, engine_label(sibling)}, key=len, reverse=True)
+        spellings += sorted({sibling, engine_label(sibling), *_vocab.engine_spellings(sibling)}, key=len, reverse=True)
     for spelling in spellings:
         bare = re.sub(r"[^0-9a-z]+", " ", str(spelling or "").casefold()).strip()
         if bare:
@@ -279,10 +279,11 @@ def short_siblings(engine: str) -> frozenset[str]:
     from meshpipeline.engines.registry import engine_names
 
     own = (engine or "").strip().lower()
-    label = _norm(engine_label(own))
+    # WORD-tmp9: by every spelling - the name the user reads and the tool's own name they may type
+    mine = [_norm(s) for s in (engine_label(own), *_vocab.engine_spellings(own)) if _norm(s)]
     return frozenset(n for n in engine_names()
-                     if n != own and _norm(engine_label(n))
-                     and label.startswith(_norm(engine_label(n)) + " "))
+                     if n != own and any(m.startswith(_norm(s) + " ") for m in mine
+                                         for s in (engine_label(n), *_vocab.engine_spellings(n)) if _norm(s)))
 
 
 def _only_shortens(engine: str, message: str, named) -> bool:
@@ -432,7 +433,7 @@ def user_named_engine(engine: str, quote: str, latest_user_message: str) -> bool
     if not quote_is_from_user(quote, latest_user_message):
         return False
     q = _norm(quote)
-    names = {_norm(engine), _norm(engine_label(engine))}
+    names = {_norm(engine), _norm(engine_label(engine)), *(_norm(s) for s in _vocab.engine_spellings(engine))}
     return any(n and n in q for n in names)
 
 
@@ -665,7 +666,7 @@ def render_selection_statement(engine: str, reason: str = "") -> str:
     bookkeeping around a yes/no, and no reason at all. A plain yes (or "your call") to it is read
     by the application before the model runs (`confirm_by_assent`); naming another engine is a
     new choice."""
-    shown = engine_label(engine)
+    shown = engine_label(engine, article='a')
     why = proposal_reason(engine, reason)
     opening = f"I'd mesh this with {shown}: {why}." if why else f"I'd mesh this with {shown}."
     return f"{opening} OK, or do you use a different mesher?"

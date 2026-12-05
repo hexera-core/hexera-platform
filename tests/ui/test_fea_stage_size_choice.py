@@ -6,6 +6,8 @@
 # (application/fea_check.plan_view) over a plan record written here. Only the network is stood in for.
 from __future__ import annotations
 
+import json
+
 import pytest
 from conftest import assert_clean
 from test_geometry_stage_open_ends import R_IN, R_OUT, _open, _skin, _tube
@@ -62,7 +64,7 @@ def test_the_quicker_mesh_is_offered_recommended_and_the_pick_is_confirmed(live)
     assert p["rec"] == ["quicker"]
     assert "5.4 million elements" in p["text"] and "a 64 GiB machine" in p["text"]
     assert "3.4 million elements" in p["text"] and "the standard machine" in p["text"]
-    assert "19 zones coarser than their rules" in p["text"] and "A retry can take longer." in p["text"]
+    assert "19 zones made coarser" in p["text"] and "A retry can take longer." in p["text"]
     assert p["short"] == ["19 rounds kept for their shape, coarsened"]
     assert p["proceed"] is True
     # the user takes the full-rules mesh instead: the confirmation carries their pick
@@ -80,10 +82,33 @@ def test_while_sizing_the_panel_says_so_and_proceed_stays_on(live):
     p = _plan(live, sid)
     assert p["box"] and p["radios"] == [] and "Sizing the mesh" in p["text"]
     assert p["proceed"] is True
+    # WORD-tmp2: while the panel is open and the mesh is being sized, the watch goes on (the sizes replace the line)
+    assert live.evaluate(f"window.__stages['{sid}'].awaitsPlan()") is True
     live.evaluate(f"document.querySelector('#gstage-{sid} .gc-proceed').click()")
     live.wait_for(f"window.__confirmed['{sid}']", timeout=30, what="the confirmation to be sent")
     assert "fea_plan" not in live.evaluate(f"window.__confirmed['{sid}']")
+    # WORD-tmp2: the "Sizing..." line never outlives the step it names: once confirmed it says what the run does,
+    # and a later poll that still reads "sizing" (the stage told the confirmed check) does not draw it back
+    live.wait_for(f"!document.querySelector('#gstage-{sid} .fea-plan').textContent.includes('Sizing')", timeout=30,
+                  what="the sizing line to settle")
+    assert _line(_plan(live, sid)) == "The run sizes the mesh when it starts and takes the recommended one."
+    check = _check({"sizing": True})
+    live.evaluate(f"window.__stages['{sid}'].update({{...{json.dumps(check)}, confirmed: {{unit: 'mm'}}}})")
+    assert "Sizing" not in _plan(live, sid)["text"]
+    assert live.evaluate(f"window.__stages['{sid}'].awaitsPlan()") is False
     assert_clean(live, "an FEA part being sized")
+
+
+def test_a_reload_after_proceed_never_shows_sizing_for_good(live):
+    sid = "feasizedreload"
+    _open(live, sid, _skin(_tube(R_OUT, R_IN)), {**_check({"sizing": True}), "confirmed": {"unit": "mm"}})
+    # the page is reopened on a check answered while the mesh was still being sized: the composer tells the stage the
+    # confirmed check, and the line says what the run does
+    live.evaluate(f"window.__stages['{sid}'].update({{...{json.dumps(_check({'sizing': True}))}, confirmed: {{unit: 'mm'}}}})")
+    p = _plan(live, sid)
+    assert "Sizing" not in p["text"], p["text"]
+    assert _line(p) == "The run sizes the mesh when it starts and takes the recommended one."
+    assert_clean(live, "an FEA part reloaded after Proceed")
 
 
 def test_nothing_to_choose_shows_the_size_only(live):

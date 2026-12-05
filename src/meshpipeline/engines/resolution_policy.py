@@ -693,7 +693,7 @@ def choice_line(best: Mapping, sb: Mapping | None, other: Mapping, so: Mapping |
     """The one plain line on the result: the mesh not chosen, and why (CFDREQ-28)."""
     from meshpipeline.engines.registry import engine_label
     tie = sb is not None and so is not None and standing_order(sb, so) == 0
-    return (f"the {engine_label(str(other.get('engine') or ''))} mesh of attempt {other.get('attempt')} was not "
+    return (f"the mesh of attempt {other.get('attempt')} ({engine_label(str(other.get('engine') or ''))}) was not "
             f"chosen: {_missed_words(so)}, and this one "
             + ("measures the same and was built first" if tie else
                _missed_words(sb).replace("it ", "", 1)))
@@ -723,7 +723,9 @@ def _beats(a: Mapping, b: Mapping, ctx: Mapping | None = None) -> bool:
 def _refused_order(a: Mapping, b: Mapping):
     """+1 where `a` is the better refused mesh on that count, -1 where `b` is, 0 where they tie. A mesh past
     the solver's hard non-orthogonality ranks under every mesh inside it, before anything else (LAD-cfd-11):
-    it is kept only as the last resort."""
+    it is kept only as the last resort. Under it again: a mesh far from the CAD (LAD-cfd-tmp30, `last_resort`)."""
+    la, lb = bool(a.get("last_resort")), bool(b.get("last_resort"))
+    yield 0 if la == lb else (-1 if la else 1)
     pa, pb = _past_hard(a), _past_hard(b)
     yield 0 if pa == pb else (-1 if pa else 1)
     da, db = _num(a.get("refused_distance")), _num(b.get("refused_distance"))

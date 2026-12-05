@@ -183,8 +183,15 @@ def check_said(body, proposal: dict | None) -> str:
     """WHAT THE CHECK TOLD THE USER THAT THE PLAN MUST CARRY (CHECK-1, CHECK-3): a doubt about what they called
     the part (s10's "reducer" with two 96 mm ends) and what a fitting's flow region leaves out (s09's tee: its
     sockets, no straight pipe) - so a doubt raised at the check never vanishes before the plan and the result.
-    '' when the check said neither, or the flow is not through the part."""
-    if getattr(body, "flow", None) != "internal" or not isinstance(proposal, dict):
+    '' when the check said neither, or the flow is not through the part. AIR-tmp4: a file read as the air round a part
+    (and kept so) carries that line for a flow around it."""
+    if not isinstance(proposal, dict):
+        return ""
+    got = proposal.get("air_region")
+    air: dict = got if isinstance(got, dict) else {}
+    if getattr(body, "flow", None) == "external" and air.get("line") and getattr(body, "air_region", None) is not False:
+        return f"{CHECK_MARK} \"{str(air['line']).strip().replace(chr(34), chr(39))}\"."
+    if getattr(body, "flow", None) != "internal":
         return ""
     lines = [str(proposal.get(k) or "").strip().replace('"', "'") for k in ("part_doubt", "fitting_note")]
     return f"{CHECK_MARK} " + " ".join(f'"{x}"' for x in lines if x) + "." if any(lines) else ""
@@ -216,6 +223,52 @@ def confirmed_check_said(session_id: str) -> list[str]:
     said = str((record or {}).get("check_said") or "") if isinstance(record, dict) else ""
     found = _CHECK_RE.search(said)
     return re.findall(r"\"([^\"]+)\"", found.group(1)) if found else []
+
+
+def confirmed_regions(session_id: str) -> list[str] | None:
+    """ENG-tmp1: the model's part names as the stored confirmation keeps them ([] for a model of one body), or None
+    when there is no confirmation to read (the engine pick then sets aside only what it knows it cannot locate)."""
+    import json
+
+    if not session_id:
+        return None
+    from meshpipeline.application.geometry_check import check_object_key
+    from meshpipeline.contracts.object_storage import get_object_store
+    try:
+        record = json.loads(get_object_store().get_bytes(object_key=check_object_key(session_id, "confirmed.json")))
+    except Exception:  # noqa: BLE001 - not known
+        return None
+    if not isinstance(record, dict):
+        return None
+    return [str(r) for r in record.get("regions") or [] if str(r).strip()]
+
+
+def confirmed_air_region(session_id: str) -> bool:
+    """AIR-tmp4: whether the run meshes the PART inside a file the check read as the air round it - the user's answer
+    on the stage (the confirmation's `air_region`), else the check's own reading. False when the check read no air
+    region, the user said the file is the part itself, or nothing can be read (the file is meshed as uploaded)."""
+    import json
+
+    if not session_id:
+        return False
+    from meshpipeline.application.geometry_check import check_object_key
+    from meshpipeline.contracts.object_storage import get_object_store
+    store = get_object_store()
+    try:
+        record = json.loads(store.get_bytes(object_key=check_object_key(session_id, "confirmed.json")))
+    except Exception:  # noqa: BLE001 - no confirmation: the file as uploaded
+        return False
+    said = record.get("air_region") if isinstance(record, dict) else None
+    if said is not None:
+        return bool(said)
+    if isinstance(record, dict) and record.get("flow") not in (None, "external"):
+        return False
+    try:
+        scout = json.loads(store.get_bytes(object_key=check_object_key(session_id, "scout.json")))
+    except Exception:  # noqa: BLE001 - the file as uploaded
+        return False
+    air = ((scout or {}).get("facts") or {}).get("air_region") if isinstance(scout, dict) else None
+    return bool(isinstance(air, dict) and air.get("found"))
 
 
 def stored_lengths(stored_check: dict | None, scale_to_m: float) -> tuple[list[float] | None, tuple[float, ...]]:

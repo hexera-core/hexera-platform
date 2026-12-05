@@ -179,7 +179,7 @@ def test_the_delivery_says_how_far_the_wrap_lies_from_the_cad(tmp_path):
     assert c["kind"] == fr.WRAPPED_SURFACE and c["bridged_spots"] == 3
     text = "\n".join(cw.caveat_lines(c))
     assert "within 0.4 mm of your CAD everywhere except 3 bridged spots" in text
-    assert "(100, 200, 300) mm on body" in text and "cfMesh" in text or "cfmesh" in text.lower()
+    assert "(100, 200, 300) mm on body" in text and "even-layer cube mesh" in text.lower()
     # a failed mesh carries no such note
     assert fr.wrapped_surface_caveat(fr.RunOutcome.from_graph_state(
         {**st, "executor_success": False})) is None

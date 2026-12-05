@@ -266,7 +266,9 @@ export async function watchGeometryCheck(sessionId) {
   let retryAs = null, misses = 0, readySeen = false, confirmedSeen = false, fullDone = false;
   // SHSTAGE-2: THE SHELL CHECK runs on its own and lands after the check: the stage is told each time its view moves
   // (and the choice settled at Proceed), and only then
+  // (WORD-tmp2: the size line too - "Sizing the mesh..." lands as sizes after the check is ready)
   const shellSigOf = (d) => JSON.stringify((d && d.fea && d.fea.shell) || null) + "|"
+    + JSON.stringify((d && d.fea && d.fea.plan) || null) + "|"
     + ((d && d.confirmed && d.confirmed.fea_mesh_as) || "");
   let shellSig = "";
   const followShell = (d) => {
@@ -424,7 +426,8 @@ export async function watchGeometryCheck(sessionId) {
         if (!fullDone) { fullDone = true; shellSig = shellSigOf(d); }
         // the check is done, but an FEA stage still waits on its shell check (dev, 7 Nov: ready on the worker in
         // 10 s, the panel still "measuring the walls…" 18 minutes later - the watch had stopped here)
-        if (!(stage && stage.awaitsShell && stage.awaitsShell())) return;
+        // ...and on its size line (WORD-tmp2: "Sizing the mesh..." stood for good once the watch stopped here)
+        if (!(stage && ((stage.awaitsShell && stage.awaitsShell()) || (stage.awaitsPlan && stage.awaitsPlan())))) return;
       }
     }
     await new Promise((r) => setTimeout(r, CHECK_POLL_MS));

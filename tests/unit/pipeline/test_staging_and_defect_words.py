@@ -32,7 +32,7 @@ def test_a_staging_failure_is_recorded_with_its_reason(tmp_path):
     assert refusal.cause == "not_built"
     assert refusal.facts["reason"] == "no planar opening matched the declared port 'outlet_3'"
     assert refusal.facts["deterministic"] is True and refusal.facts["before_meshing"] is True
-    assert refusal.facts["engine"] == "VMTK"
+    assert refusal.facts["engine"] == "tube mesh"
 
 
 def test_a_raising_staging_hook_no_longer_vanishes(tmp_path, monkeypatch):
@@ -133,9 +133,9 @@ def test_a_replayed_retry_attempt_does_not_copy_its_workspace_onto_itself(tmp_pa
 def test_our_staging_failure_is_said_as_ours():
     from meshpipeline.contracts.failure_cause import describe
     what, way_on = describe("run_infrastructure", {
-        "stage": "staging", "engine": "VMTK", "reason": "[Errno 28] No space left on device",
+        "stage": "staging", "engine": "tube mesh", "reason": "[Errno 28] No space left on device",
         "ours": True, "deterministic": False})
-    assert what == ("No mesh was built: preparing VMTK's input failed on our side (No space left "
+    assert what == ("No mesh was built: preparing tube mesh's input failed on our side (No space left "
                     "on device), so no mesher was started. That is our failure, not your "
                     "geometry's.")
     assert way_on.startswith("You can run it again with nothing changed")
@@ -171,7 +171,7 @@ def test_the_builder_ends_the_attempt_on_a_staging_failure(tmp_path, monkeypatch
                                           "intake_patches": []}))
     assert out["retry_count"] == 1, "the attempt was not counted as the one turn it was"
     notes = [c["text"] for p in published for c in p.calls if c["method"] == "anote"]
-    assert notes[-1] == ("VMTK could not prepare its input from your file: no lumen could be "
+    assert notes[-1] == ("The tube mesh could not prepare its input from your file: no lumen could be "
                          "opened. No mesher was started.")
     assert not any(n.startswith("Mesh built") for n in notes)
 
@@ -222,7 +222,7 @@ def test_the_staging_reason_reaches_the_closing_message_and_is_not_retried(quiet
         optional_warnings=[], failure_cause="not_built",
         failure_facts=out["executor_failure_facts"])
     text = fr.render_message(result)
-    assert ("No mesh was built: VMTK could not prepare its input from your file (no lumen could "
+    assert ("No mesh was built: the tube mesh could not prepare its input from your file (no lumen could "
             "be opened), so no mesher was started.") in text
     assert "We did not try again" in text
     assert "crash" not in text and "stopped before it finished writing" not in text
@@ -316,7 +316,7 @@ def test_the_refusal_says_where_how_big_and_what_to_do():
     assert reason.startswith("[GEOMETRY_UNSUITABLE] the input surface self-intersects in 2 "
                              "places - first near x=191, y=209, z=-48 mm, within about 3.2 x "
                              "1.5 x 0.8 mm")
-    assert "VMTK cannot fill it" in reason and "No mesh parameter changes that" in reason
+    assert "tube mesh cannot fill it" in reason and "No mesh parameter changes that" in reason
     assert "self-intersecting-face selection" in reason and "export it again" in reason
     # without a location the sentence still stands, and still gives the way on
     plain = get_spec("vmtk").geometry_unsuitable({"self_intersecting": True})

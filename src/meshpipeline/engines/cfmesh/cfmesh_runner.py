@@ -175,18 +175,30 @@ def _to_fms(ws: Path, feature_angle: float, bashrc: str) -> str:
         (ws / "geom.fms").unlink(missing_ok=True)
         return "geom.stl"
     fms = ws / "geom.fms"
+    from meshpipeline.engines.cfmesh import features as F
+    (ws / F.FEATURES_FILE).unlink(missing_ok=True)
+    from meshpipeline.engines.cfmesh.budgets import features as _budget
     cmd = (f"source {bashrc} >/dev/null 2>&1 && "
            f"surfaceFeatureEdges -angle {feature_angle} geom.stl geom.fms")
     try:
-        rc = run_guarded(["bash", "-lc", cmd], cwd=str(ws), env=_foam_env(),
-                         capture_output=True, text=True, timeout=600).returncode
+        with (ws / F.FEATURES_LOG).open("w") as fh:
+            rc = run_guarded(["bash", "-lc", cmd], cwd=str(ws), env=_foam_env(), stdout=fh,
+                             stderr=subprocess.STDOUT, timeout=float(_budget().budget_s)).returncode
     except subprocess.TimeoutExpired:
-        logger.warning("surfaceFeatureEdges exceeded 600s - killed; meshing off raw STL")
+        logger.warning("surfaceFeatureEdges ran past its budget - killed; meshing off raw STL")
         rc = -1
     if rc == 0 and fms.exists():
+        F.write(ws, angle=float(feature_angle), state="done", rc=0)
         return "geom.fms"
-    if rc >= 0:
-        logger.warning("surfaceFeatureEdges failed (rc=%s); meshing off raw STL", rc)
+    if F.owed_here(bashrc):
+        # LAD-cfd-33: NO OPENFOAM ON THIS MACHINE (the worker's image: meshing runs off the box) - the step could never
+        # start here. It is owed to the mesh machine, which runs it before the mesher and points the case at its edge
+        # file (engines/cfmesh/features.features_on_the_mesher)
+        F.write(ws, angle=float(feature_angle), state="owed")
+        logger.info("cfMesh: no OpenFOAM here - the sharp-edge step runs on the mesh machine (%s)", F.FEATURES_RULE)
+        return "geom.stl"
+    logger.warning("surfaceFeatureEdges failed (rc=%s); meshing off raw STL, told (%s)", rc, F.FEATURES_RULE)
+    F.write(ws, angle=float(feature_angle), state="failed", rc=rc, words=F.FAILED_WORDS)
     return "geom.stl"
 
 
@@ -791,6 +803,12 @@ def render_cfmesh_case(workspace, *, surface_file: str, wall_patch: str,
     # (a budget under the standard machine's - a pass cut coarser, a caller's own - stays the limit it set)
     import meshpipeline.settings.policy as _pol_n
     from meshpipeline.engines import cell_need as _CN
+    # TIME-tmp1: the base plan fits what is left of the attempt's share of the run's time (engines/cell_need.time_fit)
+    _fit = _CN.time_fit()
+    if _fit is not None and int(cell_budget or _pol_n.CELL_HARD_LIMIT) > _fit:
+        logger.info("cfMesh: budget %s -> %d cells to fit this attempt's share of the run's time (%s)",
+                    cell_budget, _fit, _CN.RULE_FIT)
+        cell_budget = int(_fit)
     _theirs = _ask is not None and (_ask.user_budget() or _ask.floor is not None)
     _grow_lim = (int(cell_budget) if cell_budget and (_theirs or int(cell_budget) < int(_pol_n.CELL_HARD_LIMIT))
                  else int(_CN.job_limit(_ask)))

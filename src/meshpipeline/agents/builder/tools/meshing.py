@@ -460,12 +460,46 @@ def run_mesh(ctx: BuilderToolContext) -> dict:
 # The native run and its verdict. Blocking, so it stays off the event loop. It runs only after
 # the announcement above it was authorized, which is why it is a separate callable.
 def execute_prepared_mesh_run(ctx: BuilderToolContext, prepared: PreparedMeshRun) -> dict:
-    out = _run_and_judge(ctx, prepared)
+    out = _never_lose_a_valid_mesh(ctx.workspace, _run_and_judge(ctx, prepared))
     # what this exact case came to, so a later attempt that hands the mesher the very same case
     # is refused before it starts (agents/builder/rerun_guard.py)
     from meshpipeline.agents.builder import rerun_guard
     rerun_guard.remember(ctx.workspace, prepared.case_digest, out)
     return out
+
+
+#: G5 (LAD-cfd-3 in the AI loop): a valid mesh this attempt built is never lost to a later run of the same attempt
+RULE_KEEP_VALID = "LAD-cfd-3"
+
+
+def _never_lose_a_valid_mesh(workspace, out: dict) -> dict:
+    """G5: THE AI LOOP NEVER OVERWRITES A VALID MESH WITH NOTHING. Each valid run's mesh is kept aside (the snapped
+    driver's own keep, engines/snappy/drivers._keep_sound_mesh); a later run of the attempt that comes out broken, stops
+    or builds nothing puts it back, says so, and - when the run's clock stopped that later run - the stop no longer
+    stands over it: the valid mesh is judged and delivered. Never raises."""
+    from pathlib import Path as _P
+    try:
+        from meshpipeline.engines.snappy import drivers as _D
+        ws = _P(workspace)
+        if out.get("success"):
+            _D._keep_sound_mesh(ws)
+            return out
+        if not _D._sound_kept(ws) or not _D._restore_sound_mesh(ws):
+            return out
+        _D._keep_sound_mesh(ws)                      # kept again, for the next run of the attempt
+        from meshpipeline.engines.preflight import clear_refusal, read_refusal
+        r = read_refusal(ws)
+        if r is not None and (r.facts or {}).get("run_clock_share"):
+            clear_refusal(ws)                         # the clock's stop hands back the valid mesh, not nothing
+    except Exception:  # noqa: BLE001 - a keep that cannot be made leaves the run as it was
+        logger.warning("run_mesh: the attempt's valid mesh could not be kept or put back", exc_info=True)
+        return out
+    logger.warning("run_mesh: this run's mesh was not valid - the attempt's earlier valid mesh is put back (%s)",
+                   RULE_KEEP_VALID)
+    said = ("This run's mesh was not valid, so the earlier valid mesh of this attempt is back in place - it is never "
+            "lost. Call submit_mesh to deliver it, or end your turn.")
+    return {**out, "restored_valid_mesh": True,
+            "guidance": f"{out.get('guidance') or ''} {said}".strip()}
 
 
 def _broken_at_time_out(policy, log_tail) -> list[str]:
@@ -510,6 +544,60 @@ def _cite_run_guard(ctx: BuilderToolContext, engine: str, workspace, cap: int) -
             words=f"{engine} run: guard {cap // 60} min"
                   + (" from its planned cells" if planned.get("amount") else
                      " (its declared cap: no planned cells)"))
+
+
+def _fatal_as_built(res: dict) -> bool:
+    """Whether checkMesh found a fatal defect in the mesh as built (its quality as the run measured it). An unmeasured
+    mesh counts as broken here: only a measured valid mesh is judged over TIME-15's refusal."""
+    q = res.get("quality")
+    if not isinstance(q, dict) or q.get("cells") in (None, 0):
+        return True
+    return bool(q.get("fatal"))
+
+
+def _handed_on(workspace, res: dict) -> dict | None:
+    """TIME-28 / LAD-cfd-32: a cfMesh run that ran out of a step's budget with no valid mesh in hand, or that was not
+    started because its plan cannot fit the largest machine's memory, ends the attempt now and hands the run to the next
+    engine with the reason in plain words (a told step aside: pipeline/engine_fallback.classify) - never the guard-trip
+    replay of the same work. None when the result is neither."""
+    stop = res.get("budget_tripped") or res.get("early_stop")
+    if not isinstance(stop, dict) or not str(stop.get("words") or "").strip():
+        return None
+    from meshpipeline.contracts.failure_cause import FailureCause
+    from meshpipeline.engines.preflight import PreflightRefusal
+    words = str(stop["words"]).strip()
+    early = not res.get("budget_tripped")
+    tag = "[CFMESH_NOT_STARTED]" if early else "[CFMESH_STEP_BUDGET]"
+    logger.warning("run_mesh: %s %s", tag, words)
+    PreflightRefusal(
+        gate="finalize", cause=FailureCause.ENGINE_CRASHED.value,
+        builder_text=f"{tag} {words}",
+        facts={"step_budget": not early, "early_stop": early, "stepped_aside": True, "reason": words,
+               "deterministic": True, "rule": stop.get("rule"), "after_build": bool(stop.get("after_build")),
+               "budget_s": stop.get("budget_s"), "meshers_started": 0 if early else 1}).write(workspace)
+    return {"success": False, ("early_stop" if early else "budget_tripped"): dict(stop), HANDS_OFF: True,
+            "guidance": (f"Not meshed: {words}. Do NOT run_mesh again and do NOT reconfigure - end your turn now; "
+                         "the run moves on to the next engine."),
+            "log_tail": res.get("log_tail", "")}
+
+
+def _past_its_share(workspace, res: dict) -> dict | None:
+    """TIME-tmp1: a run stopped at its attempt's share of the flow run's one clock (contracts/run_clock) is cut over to
+    the next engine, with the reason said - a told step aside (pipeline/engine_fallback.classify), never the guard-trip
+    replay of the same work. None when the share did not stop it."""
+    from meshpipeline.contracts import run_clock
+    try:
+        if not run_clock.past_share(workspace):
+            return None
+        from meshpipeline.engines.clock_stop import write_step_aside
+        words = write_step_aside(workspace)
+    except Exception:  # noqa: BLE001 - a clock question leaves the guard trip as it was
+        return None
+    logger.warning("run_mesh: [RUN_CLOCK_SHARE] %s (%s)", words, run_clock.RULE)
+    return {"success": False, "run_clock_share": True, HANDS_OFF: True,
+            "guidance": (f"Not meshed: {words}. Do NOT run_mesh again and do NOT reconfigure - end your turn now; "
+                         "the run moves on to the next engine."),
+            "log_tail": res.get("log_tail", "")}
 
 
 def _attempt_tripped(workspace) -> bool:
@@ -629,6 +717,9 @@ def _run_and_judge(ctx: BuilderToolContext, prepared: PreparedMeshRun) -> dict:
                                  "do NOT reconfigure - end your turn now; the run moves on to another "
                                  "engine."),
                     "log_tail": res.get("log_tail", "")}
+        # ENG-tmp7: kept beside the case, so a re-plan that comes out this size again is built (size_brake.release_band)
+        from meshpipeline.engines.size_brake import note_trip
+        note_trip(workspace, _o)
         return {"success": False, "oversize": dict(_o),
                 "guidance": (f"Stopped before finishing: the mesh {_o.get('stage')} already had "
                              f"{int(_o.get('cells') or 0):,} cells, {float(_o.get('ratio') or 0):.1f} times "
@@ -672,9 +763,18 @@ def _run_and_judge(ctx: BuilderToolContext, prepared: PreparedMeshRun) -> dict:
                 "guidance": (f"Not meshed: {_words}. Do NOT run_mesh again and do NOT reconfigure - end your "
                              "turn now; the run moves on to the next engine."),
                 "log_tail": res.get("log_tail", "")}
-    if res.get("fidelity_first"):
-        # TIME-15: the mesh as built misses more of the CAD than a rescue can bring back - not rescued, and refused in
-        # the CAD check's own words; that refusal stands over the mesh on disk (pipeline/executor)
+    _handed = _handed_on(workspace, res)
+    if _handed is not None:
+        return _handed
+    if res.get("fidelity_first") and not _fatal_as_built(res):
+        # LAD-cfd-tmp30 (4 Dec standing rule): the rescue is skipped (TIME-15), but a mesh as built that checkMesh calls
+        # valid is judged as usual - the CAD check's refusal then keeps it as the last resort with how far it is off,
+        # never a refusal standing over a mesh a solver runs
+        logger.warning("run_mesh: %s - not rescued; the mesh as built is valid and is judged as built",
+                       (res["fidelity_first"] or {}).get("skipped") or "TIME-15")
+    elif res.get("fidelity_first"):
+        # TIME-15: the mesh as built misses more of the CAD than a rescue can bring back and has broken cells - not
+        # rescued, and refused in the CAD check's own words; that refusal stands over the mesh on disk (pipeline/executor)
         from meshpipeline.engines.cfmesh.rescue import fidelity_first_refusal
         _r = fidelity_first_refusal(dict(res["fidelity_first"]))
         _r.write(workspace)
@@ -709,6 +809,16 @@ def _run_and_judge(ctx: BuilderToolContext, prepared: PreparedMeshRun) -> dict:
                 "guidance": (f"Not meshed: {_line}. Do NOT run_mesh again and do NOT reconfigure - end your "
                              "turn now."),
                 "log_tail": res.get("log_tail", "")}
+    if res.get("timed_out") and res.get("kept_pass"):
+        # TIME-tmp1, THE KEPT PASS (engines/snappy/native.kept_snapped_phase): stopped by its time after its snapped
+        # mesh was written whole - that mesh is judged as built, with no layers, never a step aside with nothing
+        logger.warning("run_mesh: stopped by its time; its snapped mesh (%s cells, no layers) is kept (TIME-tmp1)",
+                       (res.get("kept_pass") or {}).get("cells"))
+        res = {**res, "timed_out": False, "rc": 0}
+    if res["timed_out"] and not res.get("stalled") and not _attempt_tripped(workspace):
+        _over = _past_its_share(workspace, res)
+        if _over is not None:
+            return _over
     if res["timed_out"] or _attempt_tripped(workspace):
         # THE RUN'S GUARD CLOCK TRIPPED - the run itself, or a step inside it (its stamp says
         # which). An infrastructure stop (TIME-3): the attempt ends and is replayed as it was.

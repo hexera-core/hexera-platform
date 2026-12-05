@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 from meshpipeline.engines.purposes import flow_topology
 from meshpipeline.engines.registry import (
     default_engine,
-    engine_label,
     engines_producing_topology,
     get_spec,
 )
@@ -61,7 +60,9 @@ def engine_choice_words(engine: str, source: str) -> str:
     """The engine and why, in one line: "Mesh engine: cfMesh - it did best in our lab on shapes
     like this one"."""
     try:
-        name = engine_label(engine)
+        # WORD-tmp5: what the engine builds, in the words the result's "Engine:" line uses
+        from meshpipeline.contracts.display_names import engine_builds
+        name = engine_builds(engine)
     except Exception:  # noqa: BLE001 - a label we cannot read is the engine's own name
         name = engine
     why = _WHY.get(source, "")
@@ -144,7 +145,14 @@ async def engine_for_asks(state, engine: str) -> dict:
         turf: dict = raw_turf if isinstance(raw_turf, dict) else {}
         able = lad.able_engines(state)
         candidates = [e for e in able if e == engine or str(turf.get(e) or "") not in _NOT_FOR_ASKS]
-        got = CR.steer(sec, engine, candidates)
+        # ENG-tmp1: an ask not located on this part (its part names, the faces picked with the notes) never moves it
+        regions = None
+        if state.get("session_id"):
+            import asyncio
+
+            from meshpipeline.application.geometry_confirmation import confirmed_regions
+            regions = await asyncio.to_thread(confirmed_regions, str(state.get("session_id")))
+        got = CR.steer(sec, engine, candidates, regions=regions, notes=state.get("user_notes"))
         moved = str(got["engine"])
         if moved == engine:
             return {}

@@ -8,14 +8,50 @@ from typing import Final
 #: Mesh engines. Keys are the registry names (the folder under `engines/`).
 MESH_ENGINES: Final[dict[str, str]] = {
     "bodyfit":            "hex core",
-    "cfmesh":             "cfMesh",
-    "gmsh":               "Gmsh",
-    "netgen":             "Netgen",
-    "snappy":             "snappyHexMesh",
-    "snappy_multiregion": "snappyHexMesh multi-region",
-    "snapgrid":           "Snap-grid multi-region (ECXML)",
-    "vmtk":               "VMTK",
+    "cfmesh":             "even-layer cube mesh",
+    "gmsh":               "tetrahedral or shell mesh",
+    "netgen":             "tetrahedral mesh with wall layers",
+    "snappy":             "snapped cube mesh",
+    "snappy_multiregion": "cube mesh, one per region",
+    "snapgrid":           "cube mesh, one per part",
+    "vmtk":               "tube mesh",
 }
+
+#: Engines whose name is a NAME ("hex core"), said without an article; every other one is a description ("a snapped
+#: cube mesh") and takes one where a sentence uses it as a noun (registry.engine_label's `article`).
+NAMED_ENGINES: Final = frozenset({"bodyfit"})
+
+#: WORD-tmp5 amended (WORD-tmp9, 4 Dec, the owner's rule): WHAT EACH ENGINE BUILDS, the name beside "Engine:" in the
+#: run box and the result - the mesh it makes in plain words, and NO TOOL NAME anywhere a user reads it (run box, chat,
+#: result, plan card, reviewer notes). The console never maps a key itself: the server sends these words
+#: (events.meshing, final_result._engine_line, pipeline/engine_select). MESH_ENGINES stays the short name a sentence
+#: uses ("hex core could not mesh this shape ... trying cube mesh next"). The tools' own names stay as aliases (below)
+#: so a user or a model who types one still finds the engine; exports and download names keep format names. The two cube
+#: meshes are told apart by what the user sees at the wall: one cuts the cubes there and snaps them on, the other lays
+#: one even layer of cells along the whole wall first.
+MESH_ENGINE_BUILDS: Final[dict[str, str]] = {
+    "bodyfit":            "CAD-fitted mesh (wall layers + cube core)",
+    "cfmesh":             "Cube mesh (even layer along the wall)",
+    "gmsh":               "Tetrahedral or shell mesh",
+    "netgen":             "Tetrahedral mesh with wall layers",
+    "snappy":             "Cube mesh (cut and snapped to the wall)",
+    "snappy_multiregion": "Cube mesh, one per region",
+    "snapgrid":           "Cube mesh, one per part (thermal model)",
+    "vmtk":               "Tube mesh",
+}
+
+#: WORD-tmp9: the tool names no user-facing engine word may carry (the hygiene test). A file FORMAT the user asked for
+#: (an OpenFOAM mesh, a Fluent .msh, an Abaqus deck) is not a tool name and stays.
+TOOL_NAMES: Final[tuple[str, ...]] = ("snappyHexMesh", "snappy", "cfMesh", "cartesianMesh", "Gmsh", "Netgen", "VMTK",
+                                      "fTetWild", "TetGen", "MMG", "splitMeshRegions", "Snap-grid")
+
+
+def engine_builds(key: str) -> str:
+    """WORD-tmp5/6: the engine as what it builds ("Cube mesh (snapped to the surface)"); its short name for an engine
+    not listed."""
+    k = str(key or "").strip()
+    return MESH_ENGINE_BUILDS.get(k) or MESH_ENGINES.get(k, k)
+
 
 #: Other names a user may type for a mesh engine (never shown): its older names, so a typed request still finds
 #: it. "body-fitted" alone also describes most meshers' walls, so the text scan
@@ -23,6 +59,14 @@ MESH_ENGINES: Final[dict[str, str]] = {
 #: wall or layers ("use body-fitted" yes, "a body-fitted mesh" no).
 MESH_ENGINE_ALIASES: Final[dict[str, tuple[str, ...]]] = {
     "bodyfit": ("hexcore", "hex-core", "CAD-fitted", "cad fitted", "cadfitted", "body-fitted", "body fitted"),
+    # WORD-tmp9: the tools' own names, never shown, still read when typed
+    "cfmesh": ("cfMesh", "cartesianMesh", "even layer cube mesh"),
+    "gmsh": ("Gmsh",),
+    "netgen": ("Netgen",),
+    "snappy": ("snappyHexMesh", "snappy hex mesh", "cube mesh"),        # plain "cube mesh": the first of the two
+    "snappy_multiregion": ("snappyHexMesh multi-region",),
+    "snapgrid": ("Snap-grid multi-region (ECXML)", "snap-grid", "snapgrid multi-region"),
+    "vmtk": ("VMTK",),
 }
 
 #: Simulation purposes - what the user is trying to find out.

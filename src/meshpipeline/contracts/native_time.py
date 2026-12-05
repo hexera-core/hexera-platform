@@ -113,15 +113,24 @@ def wall_for(workspace) -> int:
     from meshpipeline.contracts import mesh_machine
     wall = wall_s(mesh_machine.read(workspace))
     held = handback_cap(workspace)
-    return wall if held is None else min(wall, held)
+    wall = wall if held is None else min(wall, held)
+    # TIME-tmp1: and no later than this attempt's share of the flow run's one clock (contracts/run_clock)
+    from meshpipeline.contracts import run_clock
+    return run_clock.within_share(workspace, wall)
 
 
 def held_short_of_the_wall(workspace) -> bool:
-    """The run's cap is the kept mesh's hand-back time, not the machine's wall: a run stopped there is out of the
-    run's time, and moving it to a bigger machine would only spend more (CFDREQ-28)."""
-    from meshpipeline.contracts import mesh_machine
+    """The run's cap is the kept mesh's hand-back time, or the attempt's share of the run's clock (TIME-tmp1), not the
+    machine's wall: a run stopped there is out of the run's time, and moving it to a bigger machine would only spend
+    more (CFDREQ-28)."""
+    from meshpipeline.contracts import mesh_machine, run_clock
+    wall = wall_s(mesh_machine.read(workspace))
     held = handback_cap(workspace)
-    return held is not None and held < wall_s(mesh_machine.read(workspace))
+    try:
+        share = run_clock.share_cap(workspace)
+    except Exception:  # noqa: BLE001 - a clock question never moves a run
+        share = None
+    return any(c is not None and c < wall for c in (held, share))
 
 
 def stopped_at_the_wall(result) -> bool:

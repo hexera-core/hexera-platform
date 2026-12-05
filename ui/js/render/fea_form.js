@@ -359,12 +359,31 @@ export function planHtml(pl) {
       ${pl.why ? `<div class="gc-note">${esc(pl.why)}</div>` : ""}</div>`;
 }
 
+/* WORD-tmp2: A "SIZING..." LINE NEVER OUTLIVES ITS STEP (S03-18, S05-05: "Sizing the mesh... You can go on" stood on a
+   confirmed card for good). Once the part is confirmed while the mesh was still being sized, the line says what happens
+   now - the run sizes it - and no later poll draws "Sizing" back. */
+const SETTLED = "settled";
+export const PLAN_SETTLED_WORDS = "The run sizes the mesh when it starts and takes the recommended one.";
+
+/** The size line once the part is confirmed: a line still "sizing" is replaced by what the run does; a sized line
+ *  (the user's pick, or nothing to choose) is left as it is. True when it changed. */
+export function settlePlan(root) {
+  const box = root && root.querySelector ? root.querySelector(".fea-plan") : null;
+  if (!box || !String(box.dataset.sig || "").startsWith("sizing/")) return false;
+  const words = box.querySelector(".fea-plan-words");
+  if (words) words.textContent = PLAN_SETTLED_WORDS;
+  box.dataset.sig = SETTLED;
+  return true;
+}
+
 /** The size choice landing after the panel was drawn (the check sizes the mesh once the part is shown):
  *  drawn in place, a pick already made kept. True when it changed. */
 export function followPlan(root, pl) {
   if (!pl) return false;
   const box = root.querySelector(".fea-plan");
   if (box && box.dataset.sig === planSig(pl)) return false;
+  // a line settled at Proceed stays settled: the run sizes the mesh itself (settlePlan)
+  if (box && box.dataset.sig === SETTLED) return false;
   const picked = root.querySelector('input[name="fea-plan"]:checked');
   const html = planHtml(pl);
   if (box) box.outerHTML = html;
@@ -442,6 +461,15 @@ export function measureHtml(m, p) {
   return `<div class="fea-measure" data-state="${measureState(m)}">${measureBody(m, p)}</div>`;
 }
 
+/** WORD-tmp8 (A4): a CAD face as the user reads it - "Face_25" -> "on face 25", "Part_2_Face_7" -> "on part 2, face 7";
+ *  any other name as it is, with "on" before it. Never the engine's underscored id. */
+export function faceWords(id) {
+  const s = String(id || "").trim();
+  const m = s.match(/^(?:Part_(\d+)_)?Face_(\d+)$/i);
+  if (m) return `on ${m[1] ? `part ${m[1]}, ` : ""}face ${m[2]}`;
+  return s ? `on ${s.replace(/_/g, " ")}` : "";
+}
+
 function measureBody(m, p) {
   if (!m) return "";
   if (!m.measured) {
@@ -450,7 +478,7 @@ function measureBody(m, p) {
   const u = `<span class="gc-u">${esc(lenUnit(p))}</span>`;
   // no wall measured: no row (a "not measured" line beside a shell card that names its walls reads as a contradiction)
   const wallRow = m.thickness_min_mm == null ? ""
-    : `<div class="rc-row"><div class="rc-k">Thinnest wall</div><div class="rc-v fea-wall">${esc(len(m.thickness_min_mm, p))} ${u}${m.thickness_face ? ` <span class="fea-where">${esc(m.thickness_face)}</span>` : ""}</div></div>`;
+    : `<div class="rc-row"><div class="rc-k">Thinnest wall</div><div class="rc-v fea-wall">${esc(len(m.thickness_min_mm, p))} ${u}${m.thickness_face ? ` <span class="fea-where">${esc(faceWords(m.thickness_face))}</span>` : ""}</div></div>`;
   const contacts = m.contacts ? `<div class="fea-line fea-muted fea-contacts">${esc(plural(Number(m.contacts), "place"))} where parts touch (not corners)</div>` : "";
   const spots = m.hot_spots || [];
   if (!spots.length) {
@@ -720,7 +748,7 @@ export function feaPanelHtml(f, p) {
       ${planHtml(f.plan)}
       ${repairChoiceHtml(p)}
       ${blocked ? `<div class="fea-blocked" role="alert">${esc(blocked)}</div>` : ""}
-      <div class="gc-actions fea-foot"><button class="gc-proceed" type="button"${blocked || f.waiting ? " disabled" : ""} title="${attr(f.question || "Is this your part and are the units right?")}">Yes, proceed</button>
+      <div class="gc-actions fea-foot"><button class="gc-proceed" type="button"${blocked || f.waiting ? " disabled" : ""} title="${attr(f.question || "Is this your part and are the units right?")}">Proceed</button>
         <span class="gc-hint"${f.waiting && !blocked ? ' data-waited="1"' : ""}>${blocked ? esc(f.way_out || "Upload a single part to go on.") : f.waiting ? esc(f.waiting) : "Right part, right unit?"}</span></div>
     </div>`;
 }
@@ -829,11 +857,12 @@ export function bindFeaPanel(root, f, p, { confirm, done }) {
     try {
       await confirm(readFeaForm(form, p), "");
       form.querySelectorAll("input,select,button:not(.fea-fold-btn)").forEach((el) => { el.disabled = true; });
+      settlePlan(form);
       const acts = form.querySelector(".gc-actions");
       if (acts) acts.innerHTML = '<span class="gc-done">✓ Confirmed. Next: what you will analyze.</span>';
       if (done) done();
     } catch (e) {
-      btn.disabled = false; btn.textContent = "Yes, proceed";
+      btn.disabled = false; btn.textContent = "Proceed";
       hint.textContent = "Could not confirm: " + ((e && e.message) || "try again");
     }
   };

@@ -90,7 +90,7 @@ def test_the_next_wrap_step_says_in_plain_words_why_and_has_its_own_time(monkeyp
     out = asyncio.run(cw.node_cfd_wrap(st))
     assert out["engine"] == "snappy" and out["cfd_wrap"]["step"] == 1
     assert out["pipeline_deadline_epoch"] >= time.time() + 7200 - 60
-    assert said and "ran out of time" in said[-1] and "snappyHexMesh" in said[-1], said
+    assert said and "ran out of time" in said[-1] and "Trying a snapped cube mesh" in said[-1], said
 
 
 # #

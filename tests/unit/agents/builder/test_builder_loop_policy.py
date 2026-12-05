@@ -255,3 +255,92 @@ def test_the_policy_satisfies_the_loop_driver_protocol():
                  "on_plaintext", "extension", "forced_tool"):
         assert callable(getattr(p, hook)), hook
     assert p.role is AgentRole.builder
+
+
+def test_rounds_that_vary_their_calls_and_never_build_end_the_loop():
+    """LOOP-tmp1: a lab builder went 60 rounds without a mesh (fb3, 4 Dec) because no one call repeated. Six rounds in
+    a row with no progress of any kind end the loop, whatever was called; then the rules plan builds the attempt."""
+    from meshpipeline.agents.builder.loop_policy import BUILDER_MAX_IDLE_ROUNDS
+    from meshpipeline.agents.loop.accounting import AgentRunAccountant
+    from meshpipeline.agents.loop.progress import idle
+    limits = LoopLimits(max_rounds=60, no_progress_threshold=BUILDER_NO_PROGRESS_THRESHOLD,
+                        max_rounds_without_progress=BUILDER_MAX_IDLE_ROUNDS)
+    p = _policy(limits_=limits)
+    acct = AgentRunAccountant(role=AgentRole.builder, job_id="j", limits=limits)
+    ended_at = None
+    for i in range(1, 61):
+        obs = _round(p, ("run_mesh", {"engine": "snappy", "try": i}, {"mesh_ok": False}))   # a new call each round
+        acct.record_progress(obs)
+        t = acct.tally()
+        assert not stalled(t.consecutive_no_progress, limits)          # the same-call stall never fires...
+        if idle(t.rounds_since_progress, limits):                       # ...the idle bound does
+            ended_at = i
+            break
+    assert BUILDER_MAX_IDLE_ROUNDS <= 8 and ended_at == BUILDER_MAX_IDLE_ROUNDS
+    # a round that builds starts the count again
+    acct.record_progress(_round(p, ("run_mesh", {"engine": "snappy"}, {"mesh_ok": True})))
+    assert acct.tally().rounds_since_progress == 0
+
+
+def _bounded():
+    from meshpipeline.agents.builder.loop_policy import BUILDER_MAX_IDLE_ROUNDS, BUILDER_MAX_ROUNDS_WITHOUT_RUN
+    from meshpipeline.agents.loop.accounting import AgentRunAccountant
+    limits = LoopLimits(max_rounds=60, no_progress_threshold=BUILDER_NO_PROGRESS_THRESHOLD,
+                        max_rounds_without_progress=BUILDER_MAX_IDLE_ROUNDS,
+                        max_rounds_without_run=BUILDER_MAX_ROUNDS_WITHOUT_RUN)
+    return limits, _policy(limits_=limits), AgentRunAccountant(role=AgentRole.builder, job_id="j", limits=limits)
+
+
+def test_plain_text_rounds_count_toward_the_idle_bound():
+    """LOOP-tmp1 amended: a model that answers in plain text round after round never moved the build - those rounds
+    count like any other round without progress (the runner records them as idle)."""
+    from meshpipeline.agents.builder.loop_policy import BUILDER_MAX_IDLE_ROUNDS
+    from meshpipeline.agents.loop.progress import idle
+    limits, _p, acct = _bounded()
+    for i in range(1, BUILDER_MAX_IDLE_ROUNDS + 1):
+        acct.record_idle_round()
+        t = acct.tally()
+        assert idle(t.rounds_since_progress, limits, t.rounds_since_run) is (i == BUILDER_MAX_IDLE_ROUNDS)
+
+
+def test_rewriting_the_spec_without_ever_running_it_ends_the_loop():
+    """LOOP-tmp1 amended: each new spec is progress for the same-call stall, but no run_mesh in
+    BUILDER_MAX_ROUNDS_WITHOUT_RUN rounds ends the AI's turn - the rules plan builds."""
+    from meshpipeline.agents.builder.loop_policy import BUILDER_MAX_ROUNDS_WITHOUT_RUN
+    from meshpipeline.agents.loop.progress import idle
+    limits, p, acct = _bounded()
+    ended_at = None
+    for i in range(1, 61):
+        obs = _round(p, ("configure_mesh", {"max_cells": i}, {"success": True}))
+        assert obs.made_progress is True and obs.ran is False
+        acct.record_progress(obs)
+        t = acct.tally()
+        if idle(t.rounds_since_progress, limits, t.rounds_since_run):
+            ended_at = i
+            break
+    assert ended_at == BUILDER_MAX_ROUNDS_WITHOUT_RUN <= 15
+    # a run_mesh (even a failed one) is a run: the count starts again
+    acct.record_progress(_round(p, ("run_mesh", {"engine": "snappy"}, {"mesh_ok": False})))
+    assert acct.tally().rounds_since_run == 0
+
+
+def test_the_auto_submit_is_tried_once_per_valid_mesh():
+    """LOOP-tmp1: the close-out's submit_mesh({}) refused for a mesh is not tried again, unchanged, every round."""
+    import meshpipeline.agents.builder.settings as bcfg
+    calls = []
+
+    class _Ex:
+        publish = None
+
+        async def run(self, tool, args, call_index=0):
+            calls.append(tool)
+            return types.SimpleNamespace(terminal=False, content="", terminal_value=None)
+
+    p = _policy(executor=_Ex())
+    p.runmesh_ok_without_submit = bcfg.BUILDER_AUTO_SUBMIT_AFTER
+    for _ in range(4):
+        assert asyncio.run(p.close_out(LoopTally(rounds=5))) is None
+    assert calls == ["submit_mesh"]
+    p.runmesh_ok_without_submit += 1          # a new valid mesh: one more try
+    asyncio.run(p.close_out(LoopTally(rounds=6)))
+    assert calls == ["submit_mesh", "submit_mesh"]

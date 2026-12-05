@@ -147,7 +147,7 @@ def test_replay_0d0fc370_delivers_attempt_1_under_snappy(tmp_path, snappy_non_or
                                                                     3: "cfmesh"}
     assert rec["delivered_from"]["attempt"] == 1
     note = lad.delivered_note(rec)
-    assert "attempt 1" in note and "snappyHexMesh" in note
+    assert "attempt 1" in note and "cube mesh" in note
     # and the MEASURED facts alone pick it: with every review finding taken away, attempts 2 and
     # 3 still miss the wake refinement the approved plan builds (and, with no layers, a limit)
     stripped = {**end, "reviewer_axis_findings": [],
@@ -331,7 +331,7 @@ def test_no_valid_mesh_fails_with_each_attempts_reason_and_the_users_options():
         optional_warnings=[], requirement_caveats=[], review_blocking=[]), rec)
     msg = fr.render_message(result)
     assert "What each attempt did:" in msg
-    assert msg.count("Attempt 1 (snappyHexMesh)") == 1 and "Attempt 2 (snappyHexMesh)" in msg
+    assert msg.count("Attempt 1 (snapped cube mesh)") == 1 and "Attempt 2 (snapped cube mesh)" in msg
     assert rec["offer"] and rec["offer"]["text"] in msg            # the user's way on
 
 

@@ -166,9 +166,10 @@ def test_sae_8e8e8309_shape_call_is_overruled_by_the_measured_snap(ledger):
     # inlet and outlet swapped against the confirmed openings
     ("flow_passage_preserved", "wrong_flow_setup", "inlet as inlet; outlet_1 as outlet", "patch",
      PIPE_BRIEF, {}),
-    # prism layers requested, zero anywhere
+    # prism layers requested, none seen, and no layer count taken (a measured count is told with the mesh instead -
+    # LAD-cfd-tmp30, test_a_measured_layer_count_is_told_never_a_failure)
     ("prism_layer_coverage", "requirement_absent", "5 prism layers", "slice", CRM_BRIEF,
-     {**CRM_MEASURED, "layer_coverage_pct": 0.0}),
+     {**CRM_MEASURED, "layer_coverage_pct": None}),
     # a requested refinement zone left exactly at background size
     ("wake_resolution", "requirement_absent", "Local refinement at the leading edges ... and wake",
      "slice", CRM_BRIEF, None),
@@ -243,8 +244,19 @@ def test_a_wrong_problem_may_also_ask_for_the_rebuild_that_fixes_it(ledger):
     j = _j(_f("prism_layer_coverage", [ids["slice"]], wrong_problem="requirement_absent",
               brief_requirement="5 prism layers", builder_change="layers",
               change_request="relax the layer quality controls so layers grow"), L,
-           measured={**CRM_MEASURED, "layer_coverage_pct": 0.0})
+           measured={**CRM_MEASURED, "layer_coverage_pct": None})
     assert j.blocking == "requirement_absent" and j.improve
+
+
+def test_a_measured_layer_count_is_told_never_a_failure(ledger):
+    # LAD-cfd-tmp30 (standing rule of 4 Dec): layer coverage is a note on a delivered mesh - even 0% measured; the
+    # rebuild the finding asks for is still asked
+    L, ids = ledger
+    j = _j(_f("prism_layer_coverage", [ids["slice"]], wrong_problem="requirement_absent",
+              brief_requirement="5 prism layers", builder_change="layers",
+              change_request="relax the layer quality controls so layers grow"), L,
+           measured={**CRM_MEASURED, "layer_coverage_pct": 0.0})
+    assert not j.blocking and j.improve and "0.0% of the wall" in j.reason
 
 
 def test_a_passing_axis_is_not_judged(ledger):

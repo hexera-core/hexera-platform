@@ -121,7 +121,7 @@ def test_the_quality_passes_say_when_they_stop_in_minutes_into_the_run(tmp_path)
     P.start(tmp_path)
     P._HERE["t0"] = time.time() - 300.0                # five minutes in
     P.quality_begins(time.monotonic() + 34.5 * 60.0)   # 34 and a half more: by 40 (rounded up)
-    assert _steps(tmp_path)[-1]["words"] == "Using the time left for more quality passes (stops by 40 min)"
+    assert _steps(tmp_path)[-1]["words"] == "Using the time left for more quality passes (until about 40 min into creating the mesh)"
 
 
 def test_pass_words_name_the_first_figure_still_past_its_limit():
@@ -149,6 +149,19 @@ def test_quick_passes_are_said_at_most_every_few_seconds_and_the_last_always(tmp
     assert len(said) == 2
     assert said[0].startswith("Quality pass 1: worst warpage 19.0")
     assert said[1].startswith("Quality pass 4: worst warpage 16.7")
+
+
+def test_a_pass_that_reads_as_the_last_one_said_is_not_said_again(tmp_path, monkeypatch):
+    # WORD-tmp3 (S05-02: passes 5 to 13 each said "worst warpage 30.3°, 99.3% within 10°"): the same figures are no
+    # news - only the last is said when the passes stop, whatever the clock
+    monkeypatch.setattr(P, "PASS_EVERY_S", 0.0)
+    P.start(tmp_path)
+    line = [{"name": "worst warpage", "bound": 10.0, "deg": True}]
+    for k, worst in enumerate((35.7, 30.3, 30.3, 30.3, 30.3), start=1):
+        P.quality_pass(k, _grid(), line, [{"past": True, "worst": worst, "n": 1}])
+    P.quality_end()
+    said = [s["words"] for s in _steps(tmp_path) if s["key"] == "shell_quality"]
+    assert [w.split(":")[0] for w in said] == ["Quality pass 1", "Quality pass 2", "Quality pass 5"], said
 
 
 # # the frame of the mesh so far

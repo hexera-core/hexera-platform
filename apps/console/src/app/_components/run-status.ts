@@ -13,7 +13,13 @@ const MARKS: Record<string, string> = {
 /** The review outcomes (GET /simulation's `review_outcome`, application/final_result.REVIEW_OUTCOMES)
  *  of a DELIVERED run that are not a clean pass: the mesh is ready, and it has something to read
  *  first. They wear the amber mark, so a list tells a clean pass from one with notes at a glance. */
-const DELIVERED_WITH_NOTES = new Set(["passed_with_notes", "delivered_with_concerns", "review_inconclusive"]);
+const DELIVERED_WITH_NOTES = new Set([
+  "passed_with_notes",
+  "delivered_with_concerns",
+  "review_inconclusive",
+  // WORD-tmp1: something the user typed was not met - never a plain pass
+  "asks_not_met",
+]);
 
 /** The class a status word wears. Meaning is carried by the WORD (and, for a delivered run, the
  *  mark's title - see verdictWords) as well as the mark; the class only adds the mark, and an
@@ -38,6 +44,8 @@ export function verdictWords(status: string, reviewOutcome?: string | null): str
         return "Passed, with notes";
       case "delivered_with_concerns":
         return "Delivered with concerns";
+      case "asks_not_met":
+        return "Delivered, but not everything you asked for was met";
       case "review_inconclusive":
         return "Delivered, review not finished";
       default:

@@ -218,7 +218,10 @@ setResultHandler((data, anchor) => {
         concerns: data.reviewOutcome === "delivered_with_concerns" ? (data.concerns || []) : null,
         reasoning: data.reviewOutcome === "delivered_with_concerns" ? (data.reasoning || "") : "",
         // passed by the measured limits, with figures past a limit: listed as notes, as on the result screen
-        withNotes: data.reviewOutcome === "passed_with_notes" ? (data.concerns || []) : null,
+        withNotes: data.reviewOutcome === "passed_with_notes" || data.reviewOutcome === "asks_not_met"
+          ? (data.concerns || []) : null,
+        // WORD-tmp1: a typed ask the mesh did not meet is said as that, never as "Passed with notes."
+        asks: data.reviewOutcome === "asks_not_met" ? (data.asks || { missed: 1, total: 0 }) : null,
         notes: data.notes || [], replaces });
   } else if (surface === "unreviewed") {
     openViewer(job, anchor,

@@ -188,16 +188,19 @@ def measured_veto(wrong_problem: str, axis_key: str, measured: dict | None) -> s
         if body and ruler and 0.2 <= body / ruler <= 5.0:
             return (f"the measured body length ({body:.4g} m) matches the confirmed reference "
                     f"length ({ruler:.4g} m) in scale")
+    if wrong_problem in ("shape_changed", "missing_geometry") and m.get("cad_follows_body") in ("concern", "rebuild"):
+        # LAD-cfd-tmp30 (4 Dec standing rule): THE CAD CHECK IS A NOTE ON A DELIVERED MESH, NEVER A REASON TO FAIL
+        # ONE. Measured as not following the part, how far it is off is told beside the valid mesh (the CAD check's
+        # own record), so a review's shape or missing-part claim on what that check measured stands as a concern
+        return ("the CAD check measured how closely this mesh follows your CAD, and what it found is told with the "
+                "mesh")
     if wrong_problem == "shape_changed":
         # VER-21: THE CAD CHECK'S BODY-RELATIVE MEASURE DECIDES WHAT IT MEASURES (VER-20). Measured as following
-        # the part, a shape claim is not accepted; measured as NOT following it, no cell-relative reading vetoes
-        # the claim - "within one cell" is no proof on a mesh whose cells are thicker than the part.
+        # the part, a shape claim is not accepted.
         body = m.get("cad_follows_body")
         if body == "pass":
             return ("the CAD check measured the wall within the part's own thickness, and within half a percent of "
                     "its size, of the CAD")
-        if body in ("concern", "rebuild"):
-            return ""
         raw = m.get("surface_deviation")
         sd: dict = raw if isinstance(raw, dict) else {}
         p95 = _num(sd.get("p95_ratio"))
@@ -208,6 +211,9 @@ def measured_veto(wrong_problem: str, axis_key: str, measured: dict | None) -> s
         coverage = _num(m.get("layer_coverage_pct"))
         if coverage is not None and coverage > 1.0:
             return f"prism layers were measured on {coverage:.1f}% of the wall - present, not absent"
+        if coverage is not None:
+            # LAD-cfd-tmp30: layer coverage is a note on a delivered mesh - even none at all is told, never a failure
+            return f"prism layers were measured on {coverage:.1f}% of the wall, and that is told with the mesh"
     return ""
 
 
@@ -318,11 +324,12 @@ def measurements_from(manifest: Mapping | None, state: Mapping | None) -> dict:
     # NOTE-xx: THE TYPED ASKS' OUTCOMES (the route's asked-against-built report in quality.json), so the review's
     # line never says the brief passes over asks that were not met (3 Dec: "it passes" beside "0 met")
     # - only what someone typed: a row we proposed ourselves (`proposed`) is no ask of theirs
-    rows = [r for r in (_mapping(q.get("requirements")).get("rows") or [])
-            if isinstance(r, Mapping) and r.get("proposed") is not True]
-    if rows:
-        out["asks_total"] = len(rows)
-        out["asks_missed"] = sum(1 for r in rows if r.get("met") is False)
+    # WORD-tmp1: counted by the one tally the headline and the closing message read (mesh_requirements.asks_tally)
+    from meshpipeline.engines.mesh_requirements import asks_tally
+    tally = asks_tally(_mapping(q.get("requirements")))
+    if tally["total"]:
+        out["asks_total"] = tally["total"]
+        out["asks_missed"] = tally["missed"]
     # VER-21: the CAD check's verdict on following the body (VER-20), the measure a shape claim is held to
     fid = _mapping(_mapping(q.get("cad_fidelity")).get("verdicts")).get("follows_body")
     if fid:

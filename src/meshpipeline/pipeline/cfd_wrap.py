@@ -60,6 +60,13 @@ WRAPPED_SURFACE = "wrapped_surface"
 _NOT_THE_GEOMETRY = frozenset({"run_infrastructure", "domain_extent", "boundary_type",
                                "contract_mismatch", "region_split", "review_incomplete"})
 
+#: ENG-tmp3: A RUNG RUNS ONLY WHEN WHAT IT CHANGES BEARS ON THE REFUSAL. The wrap changes the surface, nothing else:
+#: these checks refused a mesh the engine BUILT for what the plan lays on its wall cells, and the same plan lays it the
+#: same way on a wrapped wall. Measured (dev, 4 Dec, a 368-defect submarine): the wall-layer check refused the mesh of
+#: the surface as drawn, then the wrapped surface's 20 minutes later with the same reason (58% of the wall).
+RULE_BEARS = "ENG-tmp3"
+WRAP_UNCHANGED_GATES = frozenset({"wall_function_layer"})
+
 
 def record(state: Mapping) -> dict:
     rec = state.get(STATE_KEY)
@@ -113,10 +120,18 @@ def why_not(state: Mapping, *, now: float | None = None) -> str:
                 "close that one too")
     if lad.refused_by_design(state):
         return "the engines refuse this kind of file by design: a wrap changes nothing about that"
+    if str(state.get("executor_failed_gate") or "") in WRAP_UNCHANGED_GATES and not facts.get("not_deliverable"):
+        # ENG-tmp3: a built mesh refused for what its plan lays on the wall cells - a wrapped wall gets the same plan.
+        # Not when a later check refused that mesh too (`not_deliverable`, executor): then nothing is held to deliver,
+        # and the wrap is the one way left to a mesh (fb3 lab, 4 Dec: a 4.87 M mesh refused for its wall layer and
+        # again for missing 10% of the CAD ended the run with no mesh after 45 minutes)
+        return (f"{lad.check_words(str(state.get('executor_failed_gate')))} refused a mesh the engine built, and a "
+                "wrapped surface gets the same plan on its wall: a wrap changes nothing about that")
     if not rung_steps(state):
         return "no flow engine that meshes a wrapped surface takes this request"
-    # NO TIME CHECK: the rung brings its own time (CFD_WRAP_TIME_S, reserved for it), so a run whose
-    # earlier attempts ran out of time still reaches it (LAD-cfd-5)
+    # the rung brings its own time (CFD_WRAP_TIME_S), so a run whose earlier attempts ran out of their time still
+    # reaches it (LAD-cfd-5) - and the run's one clock (TIME-tmp1) keeps its reserve out of the ladder's shares and
+    # never holds it back: a clock never ends a run without a mesh
     return ""
 
 
@@ -192,8 +207,50 @@ def next_step(state: Mapping) -> bool:
         return False
     if str(state.get("executor_failure_cause") or "") in _NOT_THE_GEOMETRY:
         return False
+    from meshpipeline.pipeline import engine_fallback as lad
+    if lad.stays_on_external(state):
+        # ENG-tmp3 (CFDREQ-27 on the rung): an external flow's refusal no engine changes moves no engine on the wrap
+        # either - the dev run of 4 Dec went on to cfMesh after it and never ended
+        return False
     steps = list(rec.get("steps") or [])
-    return int(rec.get("step", 0)) + 1 < len(steps)
+    step = int(rec.get("step", 0)) + 1
+    if step >= len(steps):
+        return False
+    # TIME-tmp1: the run's clock never stops the rung - past the bound, node_cfd_wrap goes straight to its last step
+    step = _step_due(steps, step, state)
+    if steps[step] == DEGRADED_ENGINE and _holds_sound(state):
+        # ENG-tmp3: the degraded step (tetrahedra, no wall layers) never beats a sound mesh the run already holds
+        return False
+    return True
+
+
+def _past_bound(state: Mapping) -> bool:
+    """TIME-tmp1: the run's whole bound is used up (a dispute rebuild has no clock of the run it disputes)."""
+    if state.get("user_dispute"):
+        return False
+    try:
+        from meshpipeline.contracts import run_clock
+        return run_clock.past_bound(run_clock.root_of_job(str(state.get("job_id") or "")))
+    except Exception:  # noqa: BLE001 - a clock not read changes no step
+        return False
+
+
+def _step_due(steps: list, step: int, state: Mapping) -> int:
+    """The rung's step to run next: `step`, or - past the run's bound, with a middle engine due - the last step (the
+    degraded one that cannot realistically fail on a clean skin), so the run still ends with a mesh, as soon as it
+    can (TIME-tmp1)."""
+    if 0 < step < len(steps) - 1 and DEGRADED_ENGINE in steps[step:] and _past_bound(state):
+        return steps.index(DEGRADED_ENGINE, step)
+    return step
+
+
+def _holds_sound(state: Mapping) -> bool:
+    """The run holds a sound mesh it can deliver (resolution_policy.deliverable_sound)."""
+    try:
+        from meshpipeline.engines import resolution_policy as _rp
+        return _rp.deliverable_sound(state) is not None
+    except Exception:  # noqa: BLE001 - an unreadable record holds nothing
+        return False
 
 
 def _failed_engines(state: Mapping) -> list[str]:
@@ -204,15 +261,15 @@ def _failed_engines(state: Mapping) -> list[str]:
 def opening_note(state: Mapping, engine: str) -> str:
     """What the user reads as the rung starts."""
     from meshpipeline.pipeline import engine_fallback as lad
-    names = [lad.engine_label(e) for e in _failed_engines(state)]
-    who = (f"{names[0]} could not" if len(names) == 1 else
+    names = [lad.engine_label(e, article='the') for e in _failed_engines(state)]
+    who = (f"{names[0][:1].upper()}{names[0][1:]} could not" if len(names) == 1 else
            f"Neither {names[0]} nor {names[1]} could" if len(names) == 2 else
            f"None of {', '.join(names[:-1])} and {names[-1]} could") if names else "No engine could"
     failure = lad.classify(state)
     why = f": {failure.reason}" if failure is not None else ""
     return (f"{who} mesh the surface as drawn{why}. Last try: I am wrapping it into a clean, closed "
             f"surface that follows your CAD to within a measured distance, closing only gaps "
-            f"narrower than that, and meshing the wrap with {lad.engine_label(engine)}. Your file "
+            f"narrower than that, and meshing the wrap with {lad.engine_label(engine, article='a')}. Your file "
             "is not changed, and the result will say how far the wrap lies from your CAD.")
 
 
@@ -229,6 +286,7 @@ async def node_cfd_wrap(state) -> dict:
     step = int(prev.get("step", -1)) + 1 if prev.get("tried") else 0
     if step >= len(steps):                             # the route asked first
         return {}
+    step = _step_due(steps, step, state)               # TIME-tmp1: past the bound, the last step next
     engine = steps[step]
     failure = lad.classify(state)
     ladder = lad.with_attempt(state, failure)
@@ -273,6 +331,15 @@ async def node_cfd_wrap(state) -> dict:
             step_note(str(prev.get("engine") or ""), engine, failed.get("reason") or ""))
     if step == 0 and cap_until:
         note += f" This last try has up to {CAP_AFTER_NAMED_S // 60} minutes."
+    if not state.get("user_dispute"):
+        # TIME-tmp1: a last try that starts past the run's bound says the run takes longer than it said
+        try:
+            from meshpipeline.contracts import run_clock
+            over = run_clock.over_words(run_clock.root_of_job(job_id))
+        except Exception:  # noqa: BLE001 - a line about the clock never stops the rung
+            over = ""
+        if over:
+            note += " " + over
     await _publish(job_id, note, f"cfd-wrap:{attempt}")
     # THE RUNG'S OWN TIME (LAD-cfd-5): every step starts with at least CFD_WRAP_TIME_S ahead of it,
     # whatever the earlier attempts spent - a run that timed out still gets its last rung
@@ -371,14 +438,16 @@ def with_judged_refusal(state: Mapping) -> dict:
 # ----------------------------------------------------------------- the request, the report --
 def step_note(frm: str, to: str, reason: str) -> str:
     """What the user reads when the next engine takes over the wrapped surface."""
+    from meshpipeline.contracts.failure_cause import clean_reason
     from meshpipeline.pipeline import engine_fallback as lad
+    reason = clean_reason(reason)                  # WORD-tmp9: the mesher's words as a user reads them
     why = f" ({reason})" if reason else ""
     if to == DEGRADED_ENGINE:
-        return (f"{lad.engine_label(frm)} could not mesh the wrapped surface either{why}. Last step: "
-                f"{lad.engine_label(to)} fills the same wrapped surface with tetrahedra, without wall "
+        return (f"{lad.engine_label(frm, start=True, article='the')} could not mesh the wrapped surface either{why}. "
+                f"Last step: {lad.engine_label(to, article='the')} fills the same wrapped surface with tetrahedra, without wall "
                 "layers - a degraded mesh, said as one beside it.")
-    return (f"{lad.engine_label(frm)} could not mesh the wrapped surface{why}. Trying "
-            f"{lad.engine_label(to)} on the same wrapped surface.")
+    return (f"{lad.engine_label(frm, start=True, article='the')} could not mesh the wrapped surface{why}. Trying "
+            f"{lad.engine_label(to, article='a')} on the same wrapped surface.")
 
 
 def write_request(workspace: Path, state: Mapping) -> bool:
@@ -490,9 +559,9 @@ def caveat_lines(c: Mapping) -> list[str]:
                          "there before trusting results near it.")
     for d in c.get("done") or []:
         if isinstance(d, Mapping) and d.get("engine"):
-            lines.append(f"    {lad.engine_label(str(d['engine']))} could not mesh the wrapped surface"
+            lines.append(f"    {lad.engine_label(str(d['engine']), start=True, article='the')} could not mesh the wrapped surface"
                          + (f" ({d.get('reason')})" if d.get("reason") else "") + "; "
-                         + f"{lad.engine_label(str(c.get('engine') or ''))} took over.")
+                         + f"{lad.engine_label(str(c.get('engine') or ''), article='the')} took over.")
     if c.get("degraded"):
         lines.append("    DEGRADED: this is a tetrahedral mesh without wall layers, the rung's last "
                      "step. Use it for a first look; near-wall results (shear, heat transfer) need "

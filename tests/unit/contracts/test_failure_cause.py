@@ -105,7 +105,7 @@ class TestEachCauseHasItsOwnSentence:
 
     def test_an_engine_that_stopped_is_named(self):
         what, _ = _say(FailureCause.ENGINE_CRASHED)
-        assert "snappyHexMesh" in what and "on our side" in what
+        assert "The mesher (snapped cube mesh) stopped" in what and "on our side" in what
 
     def test_a_refused_geometry_is_worded_once_by_the_domain_class(self):
         # one vocabulary: the cause says what errors.DOMAIN_REJECTED says, nothing of its own

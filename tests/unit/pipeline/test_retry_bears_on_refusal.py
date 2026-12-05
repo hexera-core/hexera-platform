@@ -137,13 +137,25 @@ def test_a_concern_names_the_finding_with_its_number_and_the_way_on():
     assert "14.6%" in c["words"] and c["way_on"]
 
 
-def test_a_single_body_more_than_half_missed_stays_a_failure():
-    assert lad.deliverable_refusal("cad_fidelity", {"cad_fidelity": _fidelity(missed=0.6, hidden=0)},
+def test_a_single_body_more_than_half_missed_is_the_last_resort_never_nothing():
+    # LAD-cfd-tmp30 (standing rule of 4 Dec: a run ends without a mesh only when no engine wrote a valid one): a valid
+    # mesh far from the CAD is kept, marked as the last resort, and says how far, in plain words
+    for rec, pct in ((_fidelity(missed=0.6, hidden=0), "60%"), (_fidelity(missed=0.1, off=0.7), "70%"),
+                     (_fidelity(missed=0.01, vol_err=-0.6, verdicts={"volume": "rebuild"}), "60%")):
+        c = lad.deliverable_refusal("cad_fidelity", {"cad_fidelity": rec}, {})
+        assert c is not None and c["last_resort"] == lad.LAD_FAR_FROM_CAD
+        assert pct in c["words"] and "best there was" in c["words"] and c["way_on"]
+        assert "LAD-" not in c["words"] + c["way_on"]
+    # broken cells are still never delivered
+    assert lad.deliverable_refusal("cad_fidelity", {"cad_fidelity": _fidelity(missed=0.6), "fatal": ["x"]},
                                    {}) is None
-    assert lad.deliverable_refusal("cad_fidelity", {"cad_fidelity": _fidelity(missed=0.1, off=0.7)},
-                                   {}) is None
-    big = _fidelity(missed=0.01, vol_err=-0.6, verdicts={"volume": "rebuild"})
-    assert lad.deliverable_refusal("cad_fidelity", {"cad_fidelity": big}, {}) is None
+
+
+def test_a_mesh_far_from_the_cad_ranks_under_every_other_kept_mesh():
+    far = {"refused": "cad_fidelity", "last_resort": lad.LAD_FAR_FROM_CAD}
+    near = {"refused": "layer_stack"}
+    assert next(c for c in rp._refused_order(far, near) if c) == -1
+    assert next(c for c in rp._refused_order(near, far) if c) == 1
 
 
 def test_a_volume_refusal_is_said_as_the_volume():

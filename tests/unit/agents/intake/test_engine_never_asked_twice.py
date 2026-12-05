@@ -146,8 +146,8 @@ def test_the_model_never_proposes_an_engine_that_cannot_mesh_the_confirmed_geome
         _resp([_tool_call("propose_engine_selection", json.dumps({"engine": "gmsh"}))]),
         _resp(content="unreached"),
     ])
-    assert "Not proposed: cfMesh cannot mesh what the user confirmed" in seen[0]["content"]
-    assert "Gmsh" in seen[0]["content"] and "cfMesh" not in seen[0]["content"].split("Engines that can:")[1]
+    assert "Not proposed: even-layer cube mesh cannot mesh what the user confirmed" in seen[0]["content"]
+    assert "tetrahedral or shell mesh" in seen[0]["content"] and "even-layer cube mesh" not in seen[0]["content"].split("Engines that can:")[1]
     assert out["intake_gate"]["selection"]["engine"] == "gmsh"
 
 

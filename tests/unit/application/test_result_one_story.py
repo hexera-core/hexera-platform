@@ -94,7 +94,7 @@ def test_the_car_tells_one_story_with_its_check_first():
     assert "From your notes" not in text and PLAN_LEAD in text
     assert text.count("so y+ there is about 28.7") == 1
     assert f"{PLAN_LEAD} Of the 1 thing in it: 0 met, 1 not fully met." in text and ".." not in text
-    assert "Size: 1.55 million cells, built on the standard machine." in text
+    assert "Size: 1,551,069 cells, built on the standard machine." in text
 
 
 def test_reviewer_notes_are_shown_once_as_the_finding_itself():
@@ -129,7 +129,7 @@ def test_the_fea_part_says_a_place_as_a_place():
     text = render_message(_fr(**FEA))
     assert "limit none" not in text and "measured (99.12" not in text
     assert "5 elements at a sharp point in the CAD" in text and "At (99.12, 15, -75) mm" in text
-    assert "Size: 28.2k elements, built on the standard machine." in text and "cells" not in text
+    assert "Size: 28,180 elements, built on the standard machine." in text and "cells" not in text
 
 
 def test_counts_read_as_the_panel_rounds_them():

@@ -86,6 +86,11 @@ class SessionRepository:
                               role: str, content: str, *, extra: dict | None = None) -> None:
         """One turn appended. `extra`: what a user's turn carries beside its words (its attachments and picked
         faces, contracts/user_notes.carried) - plain rows, never a file's bytes."""
+        if role == "assistant":
+            # WORD-tmp9: what the chat shows again later carries no tool's name either (the user's own turns are
+            # kept word for word: a typed "use cfMesh" still finds its engine)
+            from meshpipeline.contracts.engine_text import without_tool_names
+            content = without_tool_names(content)
         s = await self.get_internal(db, session_id)
         if s:
             msgs = list(s.messages or [])

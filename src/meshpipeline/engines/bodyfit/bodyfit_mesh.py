@@ -639,7 +639,7 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         h, hmin = spec["wall_m"] * MM, spec["min_m"] * MM
         # PLAN-cfd-901: the curved faces' cells stop at a sixteenth of the wall cell, as the sharp edges' do
         from meshpipeline.engines.bodyfit import edge_sizing as ES
-        hmin = ES.curve_floor(h, hmin)
+        hmin = ES.curve_floor(h, hmin, float(spec.get("edge_scale") or 1.0))   # ENG-tmp2: an edge ask lowers it
         rec["curve_floor_mm"] = round(hmin, 6)
         gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", int(spec.get("curvature_points", 24)))
         gmsh.option.setNumber("Mesh.MeshSizeMax", h)
@@ -665,7 +665,8 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         rate = float(spec.get("growth_rate") or P.GROWTH_RATE)
         rows, tries, shared_log = edge_rows, 0, []
         while True:
-            e_ids, rec["edges"] = ES.edge_fields(gmsh, rows, h=h, floor=hmin, rate=rate)
+            e_ids, rec["edges"] = ES.edge_fields(gmsh, rows, h=h, floor=hmin, rate=rate,
+                                                 scale=float(spec.get("edge_scale") or 1.0))
             gmsh.option.setNumber("Mesh.MeshSizeMin", hmin)
             gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
             if e_ids or SMOOTH_WALL:
@@ -826,7 +827,7 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
         return FAILED
     h, hmin, hfar = spec["wall_m"] * MM, spec["min_m"] * MM, spec["far_m"] * MM
     from meshpipeline.engines.bodyfit import edge_sizing as ES
-    hmin = ES.curve_floor(h, hmin)                  # PLAN-cfd-901
+    hmin = ES.curve_floor(h, hmin, float(spec.get("edge_scale") or 1.0))    # PLAN-cfd-901, ENG-tmp2
     rec["curve_floor_mm"] = round(hmin, 6)
     field = gmsh.model.mesh.field
 
@@ -838,7 +839,8 @@ def _surface_grounded(gmsh, ws: Path, spec: dict, rec: dict) -> int:
         field.setString(f2, "F", f"min({hfar:.9g}, {h:.9g} + {float(spec['growth_rate']):.9g}*F{f1})")
         fields = [f2]
         # PLAN-cfd-10: finer at the body's sharp edges (wall-to-wall curves only: not the contact with the floor)
-        e_ids, rec["edges"] = ES.edge_fields(gmsh, rows, h=h, floor=hmin, rate=float(spec["growth_rate"]))
+        e_ids, rec["edges"] = ES.edge_fields(gmsh, rows, h=h, floor=hmin, rate=float(spec["growth_rate"]),
+                                             scale=float(spec.get("edge_scale") or 1.0))
         fields += e_ids
         if SMOOTH_WALL:
             # PLAN-cfd-901: the wall faces' cells grow from their curves' cells (the box's faces keep their own sizes)
@@ -1483,7 +1485,9 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
                             direct=str(info.get("reason") or "") == "stl",
                             # WALL-tmp9: the retry one wrap size coarser after a wall that could not be meshed
                             alpha_min_mm=float(info.get("alpha_min_mm") or 0.0) or None,
-                            log=lambda line: print(line, flush=True))
+                            log=lambda line: print(line, flush=True),
+                            # ENG-tmp2: the user's "finer at the edges" on the wrapped wall too
+                            edge_scale=float(spec.get("edge_scale") or 1.0))
     except WrapRefused as exc:
         rec.update(wrap=exc.record, why=exc.words)
         return WRAP_REFUSED

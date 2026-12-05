@@ -66,6 +66,7 @@ from meshpipeline.contracts.work_limits import (
     TIME_KEEP_VALID,
     TIME_PASSAGE_STEP,
     TIME_REPAIR_WORK,
+    TIME_STEP_BUDGET,
     TIME_TRIP,
     PlannedWork,
     guard_for,
@@ -174,6 +175,26 @@ def untangle_stalled(log_text: str) -> str:
         return (f"it was not untangling: {first:,} bad faces at its first loop, {now:,} at loop "
                 f"{UNTANGLE_CHECK_LOOP}")
     return ""
+
+
+#: TIME-28: the optimiser also stops when its bad faces have made no new low for this many loops in a row - read from
+#: its own count, so the same mesh stops at the same loop on any machine. The tee of the engine comparison (4 Dec) read
+#: 4,441, 2,519, 84, 34, 39, 133, 296, 260 ... 146 at its loop starts and ran 952 s for nothing; the meshes it does
+#: untangle reach a new low every loop until they are clean (the car with wheels: 53,472 ... 1, then 0).
+PLATEAU_LOOPS = 4
+
+
+def untangle_plateau(log_text: str) -> str:
+    """Why the optimiser whose log reads `log_text` is no longer getting better ('' while it is): its bad faces at the
+    start of each of its last PLATEAU_LOOPS loops were none of them under the lowest it had reached before."""
+    counts = [int(m.group(1)) for m in _BAD_FACES_AT_LOOP.finditer(str(log_text or ""))]
+    if len(counts) <= PLATEAU_LOOPS or min(counts) <= 0:
+        return ""
+    best = min(counts[:-PLATEAU_LOOPS])
+    if min(counts[-PLATEAU_LOOPS:]) < best:
+        return ""
+    return (f"it was no longer getting better: its bad faces were {best:,} at best and "
+            f"{', '.join(f'{c:,}' for c in counts[-PLATEAU_LOOPS:])} over its last {PLATEAU_LOOPS} loops")
 
 
 def optimise_loops(cells: float | None) -> int:
@@ -420,7 +441,8 @@ def rescue(workspace, q: dict, *, bashrc: str, deadline: float, mesher_seconds: 
            layers: Callable[..., float | None] | None = None,
            passages: Callable[..., tuple[int, bool, str]] | None = None,
            step_only: bool = False,
-           fidelity: Callable[[Path], dict | None] | None = None) -> dict:
+           fidelity: Callable[[Path], dict | None] | None = None,
+           budgeted: bool = False) -> dict:
     """The quality record of the mesh left in `workspace` after the rescue: `q` itself when the
     mesh is not near its edge (or it is past a rescue's cell limit), else the best measured
     candidate's record, with `rescue` saying what was tried and kept. Each step runs its PLANNED
@@ -437,7 +459,10 @@ def rescue(workspace, q: dict, *, bashrc: str, deadline: float, mesher_seconds: 
     stops this rescue only, the passage goes on as built and the attempt is NOT ended (`guard_step_only`).
     `fidelity` (TIME-15): the CAD check's measure of the mesh as it stands (engines/cad_fidelity.measure), asked only
     before a rescue whose planned work is at least FIDELITY_FIRST_MIN_S; a mesh that misses more of the CAD than
-    FIDELITY_FIRST_MISSED_SHARE is not rescued (`fidelity_first` in the record)."""
+    FIDELITY_FIRST_MISSED_SHARE is not rescued (`fidelity_first` in the record).
+    `budgeted` (TIME-28): each step also runs under its cfMesh budget (engines/cfmesh/budgets, from the mesh's cells),
+    and a step stopped with nothing valid in hand hands the run on (`hand_over` in the record) instead of the replay;
+    a valid mesh in hand is kept as before (TIME-8)."""
     why = near_edge(q, limit)
     if not why:
         return q
@@ -498,22 +523,36 @@ def rescue(workspace, q: dict, *, bashrc: str, deadline: float, mesher_seconds: 
         step's own guard may be (a guard, never a reason to skip the step)."""
         return max(1.0, deadline - time.monotonic() - check_s)
 
-    def _guard(work: PlannedWork) -> float:
-        """The subprocess timeout a step runs under: its own guard (TIME-2), within the run's."""
-        return float(min(work.guard_seconds, _left()))
+    def _guard(work: PlannedWork, step: str = "") -> float:
+        """The subprocess timeout a step runs under: its own guard (TIME-2), within the run's - and, `budgeted`,
+        within its cfMesh budget from the mesh's cells (TIME-28)."""
+        g = float(min(work.guard_seconds, _left()))
+        if budgeted and step:
+            from meshpipeline.engines.cfmesh.budgets import for_step
+            g = min(g, float(for_step(step, cells, loops=optimise_loops(cells)).budget_s))
+        return g
 
-    def _trip(name: str, budget: float, work: PlannedWork) -> None:
+    def _trip(name: str, budget: float, work: PlannedWork, step: str = "") -> None:
         # THE GUARD STOPPED A STEP: recorded, and the rescue stops here. A valid mesh already in
         # hand - the mesh as built, or a better candidate measured - is kept, with a note, and the
         # run goes on to its checks (TIME-8). With nothing valid, the attempt is replayed as an
-        # infrastructure failure (TIME-3). No candidate is judged on what the stopped step left.
+        # infrastructure failure (TIME-3) - or, under a cfMesh budget (TIME-28), the run is handed to the next engine
+        # at once: the same work again would only spend the same time. No candidate is judged on what the stopped step
+        # left.
         keep = measured(best_q) and not best_q.get("fatal")
         record["guard_tripped"] = name
+        if budgeted:
+            from meshpipeline.engines.cfmesh.budgets import BUDGET_RULE, trip_words
+            record["budget_tripped"] = {"step": step or name, "budget_s": round(float(budget), 1),
+                                        "words": trip_words(step or name, budget, cells), "rule": BUDGET_RULE}
         if keep:
             record["guard_kept"] = best_name
         elif step_only:
             # TIME-14: a passage's own rescue - the passage goes on as built, the attempt goes on to its own mesh
             record["guard_step_only"] = True
+        elif budgeted:
+            # TIME-28: nothing valid in hand and the budget spent - the run moves on to the next engine now
+            record["hand_over"] = True
         planned = work.planned_seconds
         record["tried"].append({"step": name, "guard_tripped": True, "guard_s": round(budget, 1),
                                 "planned_s": (round(planned, 1) if planned else None)})
@@ -521,11 +560,12 @@ def rescue(workspace, q: dict, *, bashrc: str, deadline: float, mesher_seconds: 
         # work on the same mesh when the attempt is run again - abc 99768's passage optimiser tripped at 316 s,
         # was run again unchanged and tripped at 316 s again - so the trip says so and no replay follows
         own = work.guard_seconds is not None and float(budget) >= float(work.guard_seconds) - 1.0
-        rule = TIME_KEEP_VALID if keep else (TIME_PASSAGE_STEP if step_only else TIME_TRIP)
+        rule = TIME_KEEP_VALID if keep else (TIME_PASSAGE_STEP if step_only else
+                                             (TIME_STEP_BUDGET if budgeted else TIME_TRIP))
         note_guard_trip("cfmesh.rescue", rule=rule, step=name,
                         guard_s=float(budget), unit=work.unit, amount=work.amount,
                         planned_s=planned, kept=(best_name if keep else None),
-                        same_on_replay=(True if own else None))
+                        same_on_replay=(True if own else None), budget=(True if budgeted else None))
 
     def _measure(name: str) -> dict | None:
         (ws / "mesh_quality.json").unlink(missing_ok=True)     # never a cached figure
@@ -563,7 +603,7 @@ def rescue(workspace, q: dict, *, bashrc: str, deadline: float, mesher_seconds: 
         # PLANNED WORK (TIME-7): loops planned from the cells, run to the end; the guard only
         # guards
         work = optimise_work(cells, ceiling_s=_left())
-        budget = _guard(work)
+        budget = _guard(work, "optimise")
         shutil.copytree(src_dir, ws / _POLYMESH)
         t = time.monotonic()
         log = ws / "improveMeshQuality.log"
@@ -573,7 +613,8 @@ def rescue(workspace, q: dict, *, bashrc: str, deadline: float, mesher_seconds: 
             # read from the run's own count, never the clock (TIME-7)
             if not stalled:
                 try:
-                    why = untangle_stalled(log.read_text(errors="replace"))
+                    text = log.read_text(errors="replace")
+                    why = untangle_stalled(text) or (untangle_plateau(text) if budgeted else "")
                 except OSError:
                     why = ""
                 if why:
@@ -584,7 +625,7 @@ def rescue(workspace, q: dict, *, bashrc: str, deadline: float, mesher_seconds: 
                   log.name, budget, watch=_watch)
         if rc == -1:
             shutil.rmtree(ws / _POLYMESH, ignore_errors=True)
-            _trip(name, budget, work)
+            _trip(name, budget, work, "optimise")
             return
         if rc == RC_STOPPED:
             # NOT UNTANGLING (TIME-7): stopped on its own count; what it left is not a candidate
@@ -611,7 +652,7 @@ def rescue(workspace, q: dict, *, bashrc: str, deadline: float, mesher_seconds: 
         try:
             t = time.monotonic()
             work = remesh_work(cells, ceiling_s=_left())
-            budget = _guard(work)
+            budget = _guard(work, "remesh")
             rc = _run(run, ws, bashrc, env, "cartesianMesh", "cartesianMesh_rescue.log", budget)
             step = {"step": REMESHED, "rc": rc, "seconds": round(time.monotonic() - t, 1)}
             if rc == 0 and (ws / _POLYMESH / "owner").exists() and (ws / PASSAGES_FILE).exists():
@@ -627,7 +668,7 @@ def rescue(workspace, q: dict, *, bashrc: str, deadline: float, mesher_seconds: 
                                 openings_rule=RESCUE_PORTS_RULE)
             if rc == -1:
                 shutil.rmtree(ws / _POLYMESH, ignore_errors=True)
-                _trip(REMESHED, budget, work)
+                _trip(REMESHED, budget, work, "remesh")
                 return None
             if rc != 0 or not (ws / _POLYMESH / "owner").exists():
                 if "passages" not in step:
@@ -740,6 +781,16 @@ def note(record: dict) -> str:
     head = f"The first cfMesh mesh was at its validity edge: {record.get('trigger')}."
     if record.get("skipped"):
         return f"{head} No second try: {record['skipped']}."
+    bt = record.get("budget_tripped") if isinstance(record.get("budget_tripped"), dict) else None
+    if bt and bt.get("words") and record.get("guard_kept"):
+        # TIME-28: a budget, said as one - what ran out, and the valid mesh kept
+        words = str(bt["words"])
+        return (f"{head} {words[0].upper()}{words[1:]}, so it was stopped; the {record['guard_kept']} mesh, "
+                f"checked valid before it, is kept: {_words(after)}.")
+    if bt and bt.get("words") and record.get("hand_over"):
+        words = str(bt["words"])
+        return (f"{head} {words[0].upper()}{words[1:]}, so it was stopped with no valid mesh in hand; the run moves "
+                "on to the next engine.")
     if record.get("guard_tripped") and record.get("guard_kept"):
         return (f"{head} The '{record['guard_tripped']}' step ran past its guard clock "
                 f"({GUARD_FACTOR:g} times its planned work), so it was stopped; the "

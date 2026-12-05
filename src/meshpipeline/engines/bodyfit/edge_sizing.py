@@ -57,14 +57,16 @@ TRI_AREA = 0.433
 EDGE_RATE = 0.3
 
 
-def edge_size(h: float, width: float | None, floor: float) -> float:
+def edge_size(h: float, width: float | None, floor: float, scale: float = 1.0) -> float:
     """PLAN-cfd-10: the wall cell at a sharp edge - h / EDGE_DIV, or half the local thickness `width` when that is
-    smaller, never under max(floor, h / EDGE_FLOOR_DIV), never over h."""
+    smaller, never under max(floor, h / EDGE_FLOOR_DIV), never over h. ENG-tmp2: `scale` (an edge ask, under 1) makes
+    the edge cell and its h / EDGE_FLOOR_DIV stop that share of what they were."""
     h = float(h)
-    s = h / EDGE_DIV
+    k = min(1.0, max(float(scale), 1e-3))
+    s = k * h / EDGE_DIV
     if width is not None and math.isfinite(width) and width > 0.0:
         s = min(s, 0.5 * float(width))
-    lo = max(float(floor), h / EDGE_FLOOR_DIV)
+    lo = max(float(floor), k * h / EDGE_FLOOR_DIV)
     return float(min(h, max(lo, s)))
 
 
@@ -338,16 +340,17 @@ def size_step(size: float, lo: float) -> float:
 
 
 def edge_fields(gmsh, rows: list[dict], *, h: float, floor: float, rate: float,
-                local=None) -> tuple[list[int], dict]:
+                local=None, scale: float = 1.0) -> tuple[list[int], dict]:
     """PLAN-cfd-10: the gmsh fields for the sharp curves `rows` (sharp_curves): curves of one edge size share a
     Distance field and a Threshold (the size out to one edge cell, then growing by `rate` per unit distance to the
     wall cell). `local(curve) -> h` gives the wall cell at a curve (the internal size law), else `h` everywhere.
-    The edge cells come in steps (size_step, LAD-cfd-tmp7). Returns (the Threshold fields, the record)."""
+    `scale`: ENG-tmp2's edge ask (edge_size). The edge cells come in steps (size_step, LAD-cfd-tmp7). Returns (the
+    Threshold fields, the record)."""
     rate = max(float(rate), EDGE_RATE)
     groups: dict[tuple[float, float], list[dict]] = {}
     for r in rows:
         hc = float(local(r["curve"])) if local is not None else float(h)
-        he = edge_size(hc, r.get("width"), floor)
+        he = edge_size(hc, r.get("width"), floor, scale)
         if he >= hc * 0.999:
             continue
         # LAD-cfd-tmp7: one field per step of size (repeatable: the same curves give the same fields)
@@ -355,7 +358,7 @@ def edge_fields(gmsh, rows: list[dict], *, h: float, floor: float, rate: float,
         key = (float(f"{he:.4g}"), float(f"{hc:.4g}"))
         groups.setdefault(key, []).append(r)
     ids: list[int] = []
-    rec: dict = {"rule": RULE, "sharp_deg": SHARP_DEG, "curves": len(rows), "band_rate": rate,
+    rec: dict = {"rule": RULE, "sharp_deg": SHARP_DEG, "curves": len(rows), "band_rate": rate, "ask_scale": float(scale),
                  "sized_curves": sum(len(v) for v in groups.values()),
                  "length": round(sum(float(r["length"]) for v in groups.values() for r in v), 6), "groups": []}
     field = gmsh.model.mesh.field
@@ -430,9 +433,11 @@ RULE_ESTIMATE = "PLAN-cfd-902"
 CURVE_FLOOR_DIV = EDGE_FLOOR_DIV
 
 
-def curve_floor(h: float, floor: float) -> float:
-    """PLAN-cfd-901: the smallest wall cell the curvature sizing may ask - max(the plan's floor, h / CURVE_FLOOR_DIV)."""
-    return float(min(float(h), max(float(floor), float(h) / CURVE_FLOOR_DIV)))
+def curve_floor(h: float, floor: float, scale: float = 1.0) -> float:
+    """PLAN-cfd-901: the smallest wall cell the curvature sizing may ask - max(the plan's floor, h / CURVE_FLOOR_DIV);
+    ENG-tmp2: an edge ask's `scale` (under 1) lowers the h / CURVE_FLOOR_DIV stop by that share."""
+    k = min(1.0, max(float(scale), 1e-3))
+    return float(min(float(h), max(float(floor), k * float(h) / CURVE_FLOOR_DIV)))
 
 
 def grade_field(gmsh, *, h: float, floor: float, surfaces: list[int] | None = None, rate: float = EDGE_RATE) -> int:

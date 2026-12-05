@@ -420,6 +420,13 @@ def route_after_executor(
     # it, and a one-sided mesh would be a wrong mesh. The run ends on the wrap's own words.
     _facts = state.get("executor_failure_facts")
     if isinstance(_facts, dict) and _facts.get("part_closed"):
+        from meshpipeline.engines import resolution_policy as _rp
+        if not state.get("user_dispute") and _rp.deliverable_sound(state) is not None:
+            # LAD-cfd-3: a sound mesh an earlier attempt built is still delivered - the closed part is said beside it,
+            # never a reason to throw that mesh away (no wrap rung: the wrap is what found the part closed)
+            logger.warning("route_after_executor: the inside wrap found the part closed, and an earlier attempt "
+                           "built a sound mesh → node_deliver_sound (LAD-cfd-3) - job_id=%s", state.get("job_id"))
+            return "node_deliver_sound"
         logger.warning("route_after_executor: the inside wrap found the part closed between its openings (%s) → END "
                        "on its words - job_id=%s", _facts.get("part_closed_rule"), state.get("job_id"))
         return "__end__"
@@ -448,6 +455,22 @@ def route_after_executor(
                            "engine (%s) - job_id=%s", state.get("engine"), TIME_WRAP_TRIP_MOVES_ON,
                            state.get("job_id"))
             return "node_cfd_wrap"
+        from meshpipeline.contracts import run_clock as _clock
+        if guard_trip_of(state).get("rule") == _clock.RULE:
+            # TIME-tmp1: the run's one clock stopped it - replaying the same work would spend time the run no longer
+            # has; the run ends on what it holds (an earlier sound mesh, or the wrap rung while time is left)
+            logger.warning("route_after_executor: the run's clock stopped the attempt (%s) → no replay - job_id=%s",
+                           _clock.RULE, state.get("job_id"))
+            return _sound_or_end(state)
+        if (not state.get("user_dispute") and int(state.get("retry_count", 0) or 0) <= bcfg.MAX_BUILDER_RETRIES
+                and another_engine_takes_over(state)):
+            # TIME-tmp2: NO UNCHANGED REPLAY WHILE ANOTHER ENGINE CAN TAKE THE RUN. A replay does the same planned work
+            # on the same plan (owner part B, 4 Dec: snappyHexMesh ran 36 min at 4 M cells and was cut); the ladder
+            # hands the run to the next engine instead, with the time the run has left
+            logger.warning("route_after_executor: a guard clock stopped the attempt on %s - another engine takes "
+                           "over instead of an unchanged replay (%s) → classifier - job_id=%s",
+                           state.get("engine"), RULE_NO_UNCHANGED_REPLAY, state.get("job_id"))
+            return "node_classifier"
         if _after_guard_trip(state) == "replay":
             return "node_guard_replay"
         logger.warning("route_after_executor: a guard clock stopped the attempt again after its "
@@ -550,6 +573,61 @@ def route_after_executor(
     return _sound_or_end(state)
 
 
+#: TIME-tmp2: no unchanged replay while another engine can take the run (route_after_executor)
+RULE_NO_UNCHANGED_REPLAY = "TIME-tmp2"
+
+#: WORD-tmp11: the live line a mesh delivered with concerns ends on - the result's own headline, word for word
+#: (application/final_result.concerns_headline / problems_headline, LOCAL-tmp117, where that branch has landed; this
+#: module's copy of the same sentence until then)
+DELIVERED_WITH_CONCERNS = "Delivered with concerns"
+_MORE_LISTED = "; and {n} more, listed with the result"
+
+
+def _own_concerns_headline(concerns) -> str:
+    """The result's concerns headline, word for word (final_result.concerns_headline): "Delivered with concerns:
+    <first concern, its trailing full stop dropped>; and N more, listed with the result"; "Delivered with concerns"
+    when none is worded."""
+    items = [str(c).strip() for c in concerns or [] if str(c).strip()]
+    first = " ".join(items[0].split()).rstrip(" .") if items else ""
+    more = len(items) - 1
+    return (DELIVERED_WITH_CONCERNS + (f": {first}" if first else "")
+            + (_MORE_LISTED.format(n=more) if first and more > 0 else ""))
+
+
+def concerns_headline(concerns) -> str:
+    """The result's own concerns headline (final_result.concerns_headline) when it is there, else the same words."""
+    try:
+        from meshpipeline.application.final_result import concerns_headline as _shared
+    except ImportError:
+        return _own_concerns_headline(concerns)
+    return _shared(list(concerns or []))
+
+
+def delivery_headline(best) -> str:
+    """WORD-tmp11: the delivery headline of a sound mesh delivered with what a check found on it - the result's own
+    sentence, its first point taken the way the result takes it (final_result.review_concerns_of: problems to fix
+    first, then the check that did not pass, then the reviewer's points, then missed limits) - never "The mesh did not
+    pass its checks" over a delivered mesh (the hull of 4 Dec ended its live lines on that, then was delivered). '' when
+    it carries no concern."""
+    best = best if isinstance(best, dict) else {}
+    try:
+        from meshpipeline.application import final_result as _fr
+    except Exception:  # noqa: BLE001 - the words fall back to the check's own
+        _fr = None
+    problems = getattr(_fr, "problems_to_fix_of", lambda _r: [])(best) if _fr is not None else []
+    if problems and hasattr(_fr, "problems_headline"):
+        return _fr.problems_headline([str(problems[0].get("label") or "").strip()], len(problems))
+    if _fr is not None:
+        concerns = _fr.review_concerns_of(best)
+    else:
+        from meshpipeline.pipeline.engine_fallback import GATE_CONCERN
+        concerns = [str(c.get("words") or "") for c in best.get("requirement_caveats") or ()
+                    if isinstance(c, dict) and c.get("kind") == GATE_CONCERN]
+    if not [c for c in concerns if str(c).strip()] and not best.get("refused"):
+        return ""
+    return concerns_headline(concerns)
+
+
 async def node_deliver_sound(state: PipelineState) -> dict:
     """LAD-cfd-3: THE RUN DELIVERS ITS BEST SOUND MESH (resolution_policy.deliverable_sound). The
     last attempt failed and none is left - or it is sound but resolves the narrowest gap less well -
@@ -606,6 +684,14 @@ async def node_deliver_sound(state: PipelineState) -> dict:
     if best.get("workspace") and _drop_snapped(str(best.get("workspace"))):
         logger.info("node_deliver_sound: the kept snapped mesh of attempt %s is removed before delivery - job_id=%s",
                     best.get("attempt"), state.get("job_id"))
+    _said = delivery_headline(best)
+    if _said:
+        try:
+            from meshpipeline.application.execution_publisher import execution_publisher
+            await execution_publisher(str(state.get("job_id") or ""), agent="executor").anote(
+                _said, op_id=f"delivered:{best.get('attempt')}")
+        except Exception:  # noqa: BLE001 - a line not said never changes the delivery
+            logger.warning("node_deliver_sound: delivery headline not said", exc_info=True)
     logger.warning("node_deliver_sound: delivering attempt %s (%s) - the last attempt (%s) failed "
                    "at %s - job_id=%s", best.get("attempt"), best.get("engine"),
                    state.get("retry_count"), state.get("executor_failed_gate") or "finalize",

@@ -16,7 +16,7 @@ SRC = pathlib.Path(agent.__file__).resolve().parents[2]
 #: publish through there. Derived once by static dataflow and by runtime object identity across
 #: all five engines; this table is what the closure looks like after the migration.
 CLOSURE = {
-    "agents/builder/agent.py": {"anote": 4, "aattempt": 1},  # 4th: the no-progress stop tells the user WHY the ladder halted
+    "agents/builder/agent.py": {"anote": 5, "aattempt": 1},  # 4th: the no-progress stop tells the user WHY the ladder halted; 5th: the run's clock is spent (TIME-tmp1)
     "agents/builder/loop.py": {"anote": 1},
     "agents/builder/executor.py": {"ameshed": 1, "awarn": 1, "afile": 1, "asearch": 1,
                                   "ameshing": 1},
@@ -146,14 +146,14 @@ def test_each_closure_module_publishes_exactly_its_gated_sites(rel):
 
 def test_the_closure_is_the_size_the_migration_landed():
     total = sum(sum(m.values()) for m in CLOSURE.values())
-    assert total == 49, (
-        f"the closure is {total} sites, not the 49 it holds since the no-progress\n"
+    assert total == 50, (
+        f"the closure is {total} sites, not the 50 it holds since the no-progress\n"
         "stop, the port-binding refusal, the thin-feature disclosure, the two pre-flight "
         "sites (a box re-planned before meshing, a case stopped before meshing), the "
         "narrow-passage disclosure, the two snappy drivers' mesh plans and the size brake's "
         "release (RUN-8), the per-part sizes said from the user's notes (PLAN-cfd-4), and the mesher "
         "that could not start on its machine (RUN-13), the leak writer's fault (RUN-14) and a thin fluid gap left "
-        "unresolved (CFDREQ-58) joined the user-facing narration")
+        "unresolved (CFDREQ-58) and the run's spent clock (TIME-tmp1) joined the user-facing narration")
 
 
 @pytest.mark.parametrize("rel", sorted(CLOSURE))

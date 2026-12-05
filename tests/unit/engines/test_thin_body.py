@@ -207,3 +207,47 @@ def test_a_pass_replanned_smaller_gets_a_smaller_thin_plan(tmp_path):
     second = json.loads((ws2 / TB.FILE).read_text())
     assert second["budget"] < first["budget"]
     assert second["cells"] < first["cells"] or second["cells"] == 0
+
+
+def _noisy_slab(w, spacing, jitter, seed=3):
+    """Two facing sheets `spacing` apart (a slab whose thickness sits near a level's cut-off), their points moved
+    up and down by up to `jitter` - a triangulated skin's noise - with no part of it really thinner than another."""
+    rng = np.random.default_rng(seed)
+    n, L = 20, 30.0 * w
+    noise = {}
+
+    def z(base):
+        def f(x, y):
+            k = (round(x / L * n), round(y / L * n), base)
+            if k not in noise:
+                noise[k] = rng.uniform(-jitter, jitter)
+            return base + noise[k]
+        return f
+    lower = _grid(0.0, L, 0.0, L, z(0.0), n, n, flip=True)
+    upper = _grid(0.0, L, 0.0, L, z(spacing), n, n)
+    return np.asarray(lower + upper, dtype=float)
+
+
+def test_a_smooth_panel_carries_one_level_whatever_its_facet_noise():
+    """CFDREQ-tmp21 (hull of 4 Dec: scattered blotches one level finer over smooth panels): a slab whose thickness
+    sits by the cut-off, its points jittered, is thin over all of it at one level - never a salt-and-pepper of thin
+    and not thin, or of two levels - once each reading is the median over a wall cell."""
+    w = 0.004
+    tris = _noisy_slab(w, spacing=1.94 * w, jitter=0.12 * w)
+    t, _sharp = TB._probe(tris, None)
+    raw_thin = float(np.mean(np.isfinite(t) & (t < TB.CELLS_ACROSS * w)))
+    assert 0.05 < raw_thin < 0.95, raw_thin                    # the raw readings straddle the cut-off
+    p = TB.plan(tris, wall_cell=w, budget_cells=1e12)
+    assert p is not None
+    ids = np.concatenate([r.ids for r in p.regions])
+    area = 0.5 * np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
+    assert area[ids].sum() >= 0.98 * area.sum()
+    assert len({r.need for r in p.regions}) == 1
+
+
+def test_smoothing_leaves_a_clean_reading_as_it_was():
+    t = np.full(40, 0.01)
+    t[:20] = np.inf
+    tris = np.zeros((40, 3, 3))
+    tris[:, :, 0] = np.repeat(np.arange(40)[:, None], 3, axis=1) * 1.0          # far apart: no neighbours
+    assert np.array_equal(TB.smoothed_reading(tris, t, np.ones(40), 0.1), t)

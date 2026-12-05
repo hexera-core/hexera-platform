@@ -534,7 +534,7 @@ def test_the_global_size_sets_the_shells_size_field(tmp_path, plate):
         assert row["met"] is MR.global_met(size, row["measured"])
         assert rec["sizing"]["global_mm"] == size
     # coarser than our accuracy rules: delivered, and said (never refused)
-    assert "coarser than our accuracy rules" in coarse["requirements"]["rows"][0]["delivered"]
+    assert "our accuracy rules would pick smaller elements" in coarse["requirements"]["rows"][0]["delivered"]
 
 
 def test_the_criteria_list_on_a_plate_is_delivered_and_told_row_by_row(tmp_path, plate):
