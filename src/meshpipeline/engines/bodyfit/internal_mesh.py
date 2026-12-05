@@ -279,6 +279,19 @@ def gate_added_points(law, nodes: np.ndarray, across: np.ndarray, aim: float,
     return X[first], want[first], hold[first]
 
 
+def clearances_set_aside(spec: dict, nodes: np.ndarray, across: np.ndarray, law) -> np.ndarray:
+    """INT-tmp44: the gate's readings with the wall nodes in a clearance the plan did not refine (closed over, or kept
+    at the wall cell and said) set aside (+inf): the gate pass does not chase what the plan decided against. A node
+    is in one when the gap it reads (its cells across times the law's size there) is under the plan's clearance bound
+    (`spec["clearances"]["under_mm"]`, millimetres, as `nodes` are). The readings as given when the plan has none."""
+    a = np.asarray(across, float)
+    cl = spec.get("clearances") or {}
+    if not cl or cl.get("refined") or not float(cl.get("under_mm") or 0.0) or not len(a):
+        return a
+    width = a * np.asarray(law.many(np.asarray(nodes, float)), float)
+    return np.where(np.isfinite(a) & (width < float(cl["under_mm"])), np.inf, a)
+
+
 def gate_may_lower_floor(spec: dict) -> bool:
     """CFDREQ-61: whether the gate pass may bring the plan's smallest cell down - not a smallest cell the user typed,
     not the floor a wall-function stack sets (CFDREQ-18: its first layer must fit under the wall cell)."""
@@ -761,16 +774,19 @@ def _gate_pass(gmsh, ws: Path, spec: dict, rec: dict, role: dict, caps: list, fl
         Ps, Hs = IP.read_sizes(size_file)
         hold = IP.read_hold(size_file)
         aim = float(spec.get("cells_across") or IP.CELLS_ACROSS)
-        low = np.isfinite(across[wn]) & (across[wn] < GATE_FLOOR)
         h_max = float(spec["max_m"]) * MM
+        acr = clearances_set_aside(spec, X[wn], across[wn], IP.SizeLaw(Ps * MM, Hs * MM, h_max, hold=hold * MM))
+        if int((~np.isfinite(acr) & np.isfinite(across[wn])).sum()):
+            rec["gate_clearance_nodes_set_aside"] = int((~np.isfinite(acr) & np.isfinite(across[wn])).sum())
+        low = np.isfinite(acr) & (acr < GATE_FLOOR)
         rec["gate_law_low_mm"] = _spread(IP.SizeLaw(Ps * MM, Hs * MM, h_max, hold=hold * MM).many(X[wn][low]))
-        new, n = gate_scaled_sizes(Ps * MM, Hs, X[wn], across[wn], aim)
+        new, n = gate_scaled_sizes(Ps * MM, Hs, X[wn], acr, aim)
         rec["gate_points_scaled"] = n
         if n:
             backup = size_file.read_text()
             (ws / SIZE_PLAN_FILE).write_text(backup)
             law = IP.SizeLaw(Ps * MM, new * MM, h_max, hold=hold * MM)
-            ap, ah, ahold = gate_added_points(law, X[wn], across[wn], aim)
+            ap, ah, ahold = gate_added_points(law, X[wn], acr, aim)
             # CFDREQ-61: THE WALL THE PASS WOULD MAKE, PREDICTED BEFORE IT IS MESHED: the wall's triangles go as
             # sum(area / size^2), so the count now times that sum's ratio (new law over the law as meshed) is the
             # count the re-mesh would give. Past the cell limit the added points are kept for the worst readings first,

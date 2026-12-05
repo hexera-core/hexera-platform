@@ -789,6 +789,47 @@ def part_passage_width(part_T: np.ndarray, sides: np.ndarray) -> float | None:
     return float(_wq(gp[ok], A[ok], NARROW_PCT / 100.0))
 
 
+#: INT-tmp44: a finer wrap is never under this share of the clearance bound (the wrap seals gaps up to twice its size,
+#: so at half the bound it seals every clearance): a 40 mm fan's 0.1 mm rotor gaps asked a wrap 4 times finer than its
+#: first (0.096 against 0.383 mm) - 18 minutes of wrap, projection, remesh and gate, and no mesh
+CLEARANCE_SEAL_SHARE = 0.5
+
+
+def inside_clearances(part_T: np.ndarray, sides: np.ndarray, diag: float) -> dict | None:
+    """INT-tmp44: the clearances of the part's inside faces as the plan reads them - CFDREQ-57's passage field (chords
+    on the part's own faces wound out of the fluid, at the staged field's spacing) split by engines/passage
+    .clearance_split - as widths in mm: {"main_mm", "under_mm", "narrowest_mm", "wall_share", "fluid_share"}; None when
+    there is none or it cannot be read. (The face probe of part_passage_width sees no wider than its neighbours: on the
+    fans it read the hub-to-frame annulus as under a millimetre.)"""
+    try:
+        from meshpipeline.cad.alpha_wrap.mesh_ops import weld
+        from meshpipeline.engines import passage as PA
+        from meshpipeline.engines.radius_field import local_radius
+        wet = np.asarray(sides) != 0
+        if not wet.any():
+            return None
+        T = np.asarray(part_T, float)[wet].copy()
+        flip = np.asarray(sides)[wet] > 0           # the fluid on the normal side: turned to face out of the fluid
+        T[flip] = T[flip][:, ::-1]
+        V, F = weld(T, tol=1e-9 * max(float(diag), 1.0))
+        if len(F) < 4:
+            return None
+        pts, fs = PA.at_field_spacing(V, F, float(diag))
+        r = np.asarray(local_radius(pts, fs, None, diag * 1e-5, diag / 2.0, oriented=True, read_sharp_edges=True),
+                       float)
+        a = PA.point_areas(pts, fs)
+        split = PA.clearance_split(r, a)
+        if split is None:
+            return None
+        keep = ~np.asarray(split["mask"], bool) & np.isfinite(r)
+        narrowest = 2.0 * float(PA.weighted_percentile(r[keep], a[keep], NARROW_PCT))
+    except Exception:  # noqa: BLE001 - the wrap sized as before
+        return None
+    return {"rule": split["rule"], "passage_mm": round(narrowest, 4), "main_mm": round(2.0 * float(split["main"]), 4),
+            "under_mm": round(2.0 * float(split["under"]), 4), "narrowest_mm": round(2.0 * float(split["narrowest"]), 5),
+            "wall_share": round(float(split["wall_share"]), 4), "fluid_share": round(float(split["fluid_share"]), 4)}
+
+
 def closed_off(part_T: np.ndarray, lids_T: np.ndarray, seeds: np.ndarray, V: np.ndarray, F: np.ndarray,
                alpha: float) -> dict:
     """THE SIDE BRANCHES THE WRAP CLOSED OFF: the part's inside flooded on a grid from the seeds (the part and the
@@ -1163,18 +1204,34 @@ def wrap_inside(part_T: np.ndarray, ops: list[Opening], workdir: Path, *, timeou
             break
         attempt = 1
         # the narrowest passage of the space the first wrap reached: a finer wrap when it asks one
-        w = part_passage_width(part_T, inside_sides(part_T, V, F, offset, diag))
+        sides_1 = inside_sides(part_T, V, F, offset, diag)
+        w = part_passage_width(part_T, sides_1)
         a_rec["narrowest_passage_mm"] = None if w is None else round(w, 5)
         if w is None or ALPHA_PER_PASSAGE * w >= REWRAP_SHARE * alpha:
             break
         a2 = max(ALPHA_PER_PASSAGE * w, alpha_floor, alpha / FINER_MAX)
+        clear = inside_clearances(part_T, sides_1, diag) if a2 < REWRAP_SHARE * alpha else None
+        if clear is not None:
+            # INT-tmp44: the clearances far narrower than the main passage do not size the wrap - it is sized to the
+            # narrowest passage left and stays coarse enough to seal them (2 x alpha at least their bound), as the
+            # plan on its wall says them closed over
+            a_rec["clearances_set_aside"] = clear
+            rec["clearances_set_aside"] = clear
+            a_rec["narrowest_passage_mm"] = clear["passage_mm"]
+            a2 = max(ALPHA_PER_PASSAGE * float(clear["passage_mm"]), alpha_floor, alpha / FINER_MAX,
+                     CLEARANCE_SEAL_SHARE * float(clear["under_mm"]))
+            a_rec["finer_wrap_held_by_clearances"] = True
         if a2 >= REWRAP_SHARE * alpha:
-            a_rec["finer_wrap_held_by_floor"] = True
+            if not a_rec.get("finer_wrap_held_by_clearances"):
+                a_rec["finer_wrap_held_by_floor"] = True
             break
         coarse = (V, F, alpha, offset)
         attempt = 1
         alpha, offset = a2, OFFSET_SHARE * a2
-        rec["alpha_from"] = "the narrowest passage measured on the first wrap / 4"
+        rec["alpha_from"] = ("half the clearance bound of the passages measured on the first wrap (the gaps under it "
+                             "are sealed)"
+                             if a_rec.get("finer_wrap_held_by_clearances")
+                             else "the narrowest passage measured on the first wrap / 4")
     assert V is not None and F is not None
     rec["sealed_marked"] = [c.name for c in sealed]
     rec["alpha_mm"], rec["offset_mm"] = round(alpha, 6), round(offset, 7)

@@ -30,6 +30,8 @@ STAGING_FACT = "bodyfit_staging.json"
 OUTCOME_FILE = "bodyfit_outcome.json"
 #: CFDREQ-909: the result's remark that says the wall was resolved where wall functions were accepted
 SWITCH_REMARK = "bodyfit_wall_switch"
+#: INT-tmp44: the result's remark that says which clearances were closed over or left under-resolved
+CLEARANCE_REMARK = "bodyfit_clearances"
 #: INS-50's planned-work bound: a part with more B-rep faces than this is not closed (threaded parts in the lab took
 #: up to 30 minutes in MakerVolume); and the guard clock on its process (TIME-3: it only guards)
 MAX_FACES = 6000
@@ -785,6 +787,11 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     ruler = d_in if d_in > 0.0 else (max(diam) if diam else 2.0 * float(np.median(radius)))
     # CFDREQ-new4: the user's "about N" cells is aimed at both ways (finer than our rules too), on this route's estimate
     aim = ask.count_aim() if ask is not None else None
+    # INT-tmp44: on the inside wrap's wall the gaps narrower than the wrap seals (twice its size) are closed over
+    sealed_m = None
+    if inside_wrap:
+        alpha_mm = float((rec.get("inside_wrap") or {}).get("alpha_mm") or 0.0)
+        sealed_m = 2.0 * alpha_mm * 1e-3 if alpha_mm > 0.0 else None
 
     def plan_for(cap: float) -> tuple[float, dict, dict]:
         """(cells across, sizes, stack) with the thickest first layer `cap` of the wall cell."""
@@ -800,7 +807,7 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
             return IP.make_sizes(points=pts, faces=faces, radius=radius, port_diameters=diam, volume_m3=vol,
                                  wall_area_m2=wall_area, layers=layers, cell_limit=int(limit),
                                  soft_budget=int(limit), wall_m=wall_m, min_m=min_m, max_m=max_m, cells_across=across,
-                                 sharp=edges, extra=extra, target=aim)
+                                 sharp=edges, extra=extra, target=aim, sealed_m=sealed_m)
         s = sized(n_guess)
         lay = P.layer_plan(ask, float(s["h_typ_m"]), ruler, "the inlet's hydraulic diameter",
                            cap_rel=cap, top_rel=IP.TOP_FIT_REL)
@@ -876,6 +883,8 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
             "layer_treatment": lay["treatment"], "layer_words": lay["words"], "estimated_cells": est,
             **({"wall_switch_words": switch, "rule_switch": IP.RULE_SWITCH} if switch else {}),
             **({"thin_first_words": thin_first, "rule_top_fit": IP.RULE_TOP_FIT} if thin_first else {}),
+            # INT-tmp44: the clearances far narrower than the main passage, and what the plan did with them
+            **({"clearances": s["clearances"]} if s.get("clearances") else {}),
             "budget": int(budget), "cell_limit": int(limit), "size_notes": s["notes"],
             "needed_cells": need, "rule_ceiling": IP.RULE_CEILING,
             **({"time_held": {"rule": IP.RULE_PLAN_TIME, "seconds_left": round(float(left_s or 0.0), 1),
@@ -907,6 +916,12 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
         record_remark(ws, switch, by=SWITCH_REMARK)
     else:
         drop_remark(ws, by=SWITCH_REMARK)
+    # INT-tmp44: the clearances closed over or left under-resolved are said on the result, with their numbers
+    said_c = str((s.get("clearances") or {}).get("words") or "")
+    if said_c:
+        record_remark(ws, said_c[:1].upper() + said_c[1:] + ".", by=CLEARANCE_REMARK)
+    else:
+        drop_remark(ws, by=CLEARANCE_REMARK)
     return P.write_spec(ws, plan)
 
 
