@@ -165,7 +165,7 @@ def _crossing_stage(tmp_path, monkeypatch, crossing_walls: int):
     V = 50.0 * V
     write_stl(tmp_path / "input.stl", V / 1000.0, F)
 
-    def fake_wrap(soup, workdir, diag, *, timeout, exe=None, first_max_s=0.0):
+    def fake_wrap(soup, workdir, diag, *, timeout, exe=None, first_max_s=0.0, **_k):
         alpha, offset = WR.sizes(diag)
         return WR.Wrapped(V * (1.0 + offset / 50.0), F.copy(), alpha, offset, {"rule": WR.RULE})
 

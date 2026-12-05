@@ -37,6 +37,12 @@ GAP_PLAN_SHARE = 0.2
 #: on another; at 1.04 mm (priced 244 s, plan 810 s) it was stopped at 304 s beside five other jobs (5 Dec). The
 #: fixed rate table also runs up to 1.3 x fast on fine detailed wraps (895,734 faces at 0.96 mm, 732,800 priced)
 FIRST_PRICE_SHARE = 0.25
+#: WALL-tmp31, THE WALL IS PLANNED BY ONE FIXED NUMBER: under the progress watch every size and count above is taken
+#: from this plan (the standard 30-minute job's wrap share, engines/bodyfit/wrapped_run.WALL_PLAN_JOB_S), never from
+#: the caller's seconds - so the first wrap's faces allowed are a count from the soup's triangles alone, and the same
+#: file gives the same first size on any machine, at any load, in any job
+RULE_PLAN = "WALL-tmp31"
+PLAN_S = 810.0
 WALL_FILE = "wall.stl"
 RECORD_FILE = "wrap_record.json"
 
@@ -66,14 +72,20 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
+    from meshpipeline.cad.alpha_wrap import wrap as _WR
+    asked_s = float(timeout_s)
+    if _WR.WATCHED[0]:
+        # WALL-tmp31: under the progress watch the stage plans by the one fixed number, whatever the caller's job had
+        timeout_s = PLAN_S
     # WALL-tmp21: the plan's seconds (a number) and this run's real stop (the safety stop only)
     _CLOCK.update(plan=float(timeout_s), stop=t0 + float(stop_s if stop_s else timeout_s))
-    from meshpipeline.cad.alpha_wrap import wrap as _WR
     if _WR.WATCHED[0]:
         # WATCH-1 (the owner, 5 Dec): no pass of the wall is skipped or cut short for the time left - the stage's
         # safety stop is off; each step keeps only its own planned bound until it is converted to a progress watch
         _CLOCK["stop"] = float("inf")
     rec: dict = {"reason": reason, "steps_s": {}}
+    if _WR.WATCHED[0]:
+        rec["plan"] = {"rule": RULE_PLAN, "plan_s": float(timeout_s), "caller_s": round(asked_s, 1)}
 
     def step(name: str, since: float) -> float:
         # a step run again (the wall made again, LAD-cfd-tmp18) adds to its time
@@ -124,7 +136,8 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
                     rec.pop(k, None)
                 drec = rec["direct"]
                 drec["fell_back"] = exc.words
-                rec = {k: rec[k] for k in ("reason", "steps_s", "file_triangles", "diag_mm", "alpha_mm", "offset_mm")}
+                rec = {k: rec[k] for k in ("reason", "steps_s", "file_triangles", "diag_mm", "alpha_mm", "offset_mm",
+                                           "plan") if k in rec}
                 rec["direct"] = drec
         rec["direct"]["words"] = DI.words(rec["direct"])
     cap_mm = CAP_ALPHAS * alpha

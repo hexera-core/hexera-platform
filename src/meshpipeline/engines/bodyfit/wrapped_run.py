@@ -59,6 +59,15 @@ WRAP_STAGE_MIN_M = 24.0
 #: THE JOB'S STATED TIME, as the plan reads it: the time left when the attempt starts, to the nearest JOB_STEP_MIN
 #: (the minutes spent before it - intake, staging - move with the machine; the job's stated time does not)
 JOB_STEP_MIN = 30.0
+#: WALL-tmp31, THE WALL IS PLANNED BY ONE FIXED NUMBER, NEVER BY THE CLOCK OR THE JOB'S MINUTES (the owner: the same
+#: input gives the same mesh every run; no size may hang on a measured second). Under the progress watch everything the
+#: wrap stage sizes by - the first wrap's faces allowed (a count from the soup's triangles), the finer gap wrap's plan,
+#: the wall's aim (fit) and the check after the re-mesher's first pass - comes from this fixed plan: the standard
+#: 30-minute job's numbers, so the walls delivered today keep their sizes. Before, the plan read "the time left at the
+#: attempt's start" rounded to JOB_STEP_MIN: a surface step a few seconds slower near a step boundary flipped it, and
+#: a shorter job planned a coarser wall (fill helper, 5 Dec: the vehicle's first wrap 2.0767 vs 2.0754 mm, two walls)
+RULE_WALL_PLAN = "WALL-tmp31"
+WALL_PLAN_JOB_S = 1800.0
 #: the hex core build per M. Measured with the pinch repair that gives way locally (fix/cfd-hexcore-fill 326a875e9,
 #: testlab-1, 3 wrapped jobs at once on 4 cores each): aircraft 0.56 M 2.64 min (4.7 min/M), glider 0.65 M 2.42 (3.7),
 #: prop12 0.86 M 2.24 (2.6; its cut pinched and was mended in 2 rounds) - priced at about the slowest x 1.6. (Site job
@@ -145,6 +154,12 @@ def job_minutes(budget_s: float) -> float:
     """LAD-cfd-30: the job's stated minutes - the time left at the attempt's start to the nearest JOB_STEP_MIN, at least
     one step."""
     return max(JOB_STEP_MIN, JOB_STEP_MIN * round(max(0.0, float(budget_s)) / 60.0 / JOB_STEP_MIN))
+
+
+def wall_plan_seconds(budget_s: float) -> float:
+    """The seconds the wrap stage plans by for a job planned at `budget_s` (WALL-tmp31: under the watch always
+    WALL_PLAN_JOB_S, so 810 s): its WRAP_TIME_SHARE of the job's stated minutes, at most WRAP_MAX_SECONDS."""
+    return round(min(WRAP_MAX_SECONDS, WRAP_TIME_SHARE * 60.0 * job_minutes(budget_s)), 1)
 
 
 def wrap_stage_minutes(wall_triangles: int) -> float:
@@ -458,10 +473,16 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
     # WALL-tmp21: the wrap stage PLANS by a number - its share of the job's stated minutes (rounded to JOB_STEP_MIN), never
     # the time left, so the same job gives the same plan on any load (joined tree 2, 5 Dec: 673.65 s and 677.7 s read
     # off the clock, two first wrap sizes, two walls); what this run really has is its safety stop only
-    info["seconds"] = round(min(WRAP_MAX_SECONDS, WRAP_TIME_SHARE * 60.0 * job_minutes(budget)), 1)
+    # WALL-tmp31: under the progress watch the wall's plan is the fixed one (WALL_PLAN_JOB_S), never this job's minutes
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    plan_b = WALL_PLAN_JOB_S if WR.WATCHED[0] else budget
+    info["seconds"] = wall_plan_seconds(plan_b)
     info["stop_seconds"] = round(max(60.0, min(info["seconds"], attempt_end - time.monotonic())), 1)
-    # for the check after mmgs's first pass, inside the wrap stage (early_check)
-    info["attempt_min"], info["cap_min"] = round(att_min, 3), cap_min
+    # for the check after mmgs's first pass and the wall's aim, inside the wrap stage (early_check, fit_triangles)
+    wall_att, wall_cap = attempt_minutes(plan_b, info)
+    info["attempt_min"], info["cap_min"] = round(wall_att, 3), wall_cap
+    if WR.WATCHED[0]:
+        info["plan_rule"], info["plan_job_s"] = RULE_WALL_PLAN, WALL_PLAN_JOB_S
     spec["wrap"] = info
     P.write_spec(ws, spec)
     import subprocess

@@ -314,3 +314,49 @@ def test_the_wrap_is_held_to_its_plan_and_a_size_beyond_it_takes_the_next_planne
     w = WR.wrap_outside(tmp_path / "s.stl", tmp_path, 1000.0, timeout=1.0, faces_plan=1000.0)
     assert calls[0][1] == 1000.0 and calls[1][0] == pytest.approx(calls[0][0] * WR.TRIP_STEP)
     assert w.record["steps"][0]["beyond_plan"] and w.record["coarser_for_stuck"][0]["words"] == said
+
+
+# ------------------------------------------------- WALL-tmp31: the wall's plan is one fixed number ----
+class _StopAfterPlan(Exception):
+    pass
+
+
+@pytest.mark.parametrize("left_s", [1800.0, 1710.0, 1400.0, 2750.0, 2660.0, 600.0, 3 * 3600.0])
+def test_the_wrapped_attempt_plans_the_wall_by_the_fixed_number_whatever_time_is_left(tmp_path, left_s):
+    """The time left at the attempt's start (a slower step before it, a shorter or longer job) never reaches the wall:
+    the stage gets the same seconds and attempt minutes every time."""
+    from meshpipeline.engines.bodyfit import plan as P
+    from meshpipeline.engines.bodyfit import wrapped_run as WRP
+    got: list = []
+
+    def stage(ws, name, *, timeout, threads):
+        got.append(dict(P.read_spec(ws)["wrap"]))
+        raise _StopAfterPlan()
+    spec = {"wrap": {"allowed": True}, "layers": 8}
+    with pytest.raises(_StopAfterPlan):
+        WRP._run_once(tmp_path, spec, {}, stage=stage, route=None, keep=None, restore=None, prepare=None, bashrc="",
+                      deadline=time.monotonic() + left_s, share_by=0.0, threads=1, log_lines=[], budget_s=None)
+    w = got[0]
+    assert w["seconds"] == WRP.wall_plan_seconds(WRP.WALL_PLAN_JOB_S) == 810.0
+    assert w["attempt_min"] == 18.0 and w["cap_min"] is None
+    assert w["plan_rule"] == "WALL-tmp31" and w["plan_job_s"] == 1800.0
+
+
+def test_the_wrap_stage_sizes_by_its_fixed_plan_never_the_callers_seconds(tmp_path, monkeypatch):
+    """Whatever seconds the caller hands the stage, the first wrap's faces allowed are the same count."""
+    from meshpipeline.cad.alpha_wrap import mesh_ops as MO
+    from meshpipeline.cad.alpha_wrap import stage as ST
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    seen: list = []
+
+    def first_size(soup, workdir, diag, area, *, seconds, **_k):
+        seen.append(seconds)
+        raise _StopAfterPlan()
+    monkeypatch.setattr(WR, "first_size", first_size)
+    V, F = _box(n=4, size=100.0)
+    MO.write_stl(tmp_path / "in.stl", V / 1000.0, F)
+    for caller_s in (300.0, 810.0, 2400.0):
+        with pytest.raises(_StopAfterPlan):
+            ST.run_wrap_wall(tmp_path / "in.stl", tmp_path / f"w{int(caller_s)}", hmax_mm=10.0, hmin_mm=1.0,
+                             timeout_s=caller_s)
+    assert seen == [ST.FIRST_PRICE_SHARE * ST.PLAN_S] * 3
