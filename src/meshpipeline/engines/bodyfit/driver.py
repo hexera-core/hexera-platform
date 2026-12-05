@@ -23,6 +23,9 @@ BUILD_FAILED = "bodyfit_build_failed"
 GROUND_UNUSABLE = "bodyfit_ground_unusable"
 #: LAD-cfd-31: the wrap could not make a clean wall of the file - the ladder's next engine meshes it as drawn
 WRAP_REFUSED = "bodyfit_wrap_refused"
+#: LAD-cfd-tmp66: the hex core made only a spare (a last rung with no wall layers, kept in bodyfit_spare/); the ladder's
+#: next engine is tried and the better of the two delivered (pipeline/engine_fallback joins it)
+SPARE = "bodyfit_spare"
 RULE_FALLBACK = "LAD-cfd-31"
 #: what the remote mesher receives
 PAYLOAD = ("bodyfit_spec.json", "bodyfit_cad.json", "bodyfit_input.step", "bodyfit_input.stp",
@@ -510,6 +513,27 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         run.note_native_run(produced_usable_mesh=False)
         return await stop(NOT_CLOSED)
     ok = result.get("rc") == 0
+    spare = rec.get("spare") if ok else None
+    if isinstance(spare, dict) and spare.get("spare"):
+        # LAD-cfd-tmp66: a last rung with no wall layers is a spare, never an ok hex core mesh - kept in its folder
+        # (last_rung.SPARE_DIR) with its outcome class, and the run handed to the ladder's next engine
+        # (the ladder's own switch note tells the user; the spare's sentence is kept for the run's end, when the spare
+        # is what is delivered)
+        (ws / "bodyfit_outcome.json").write_text(json.dumps({**(rec.get("pick") or {}), "spare": spare}, default=str))
+        try:
+            from meshpipeline.contracts.failure_cause import FailureCause
+            from meshpipeline.engines.preflight import PreflightRefusal
+            PreflightRefusal(gate="finalize", cause=FailureCause.ENGINE_CRASHED.value,
+                             builder_text=f"[BODYFIT_SPARE] {spare.get('words')}",
+                             facts={"engine": "hex core", "stepped_aside": True, "meshers_started": 1,
+                                    "reason": "it built only a spare mesh with no wall layers",
+                                    "spare": True, "spare_dir": spare.get("dir"),
+                                    "outcome_class": spare.get("outcome_class"),
+                                    "spare_words": spare.get("words"), "rule": spare.get("rule")}).write(ws)
+        except Exception:  # noqa: BLE001 - the record is a courtesy to the reader; the ladder moves on without it
+            logger.debug("bodyfit: spare record not written", exc_info=True)
+        run.note_native_run(produced_usable_mesh=False)
+        return await stop(SPARE)
     run.note_native_run(produced_usable_mesh=ok)
     if ok:
         pick = rec.get("pick") or {}

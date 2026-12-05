@@ -236,3 +236,33 @@ def test_on_a_wrapped_wall_the_opening_width_is_the_wraps_sealed_width():
     # the 10 mm duct: under a 12 mm sealed width the room is behind a closed opening; under 6 mm the flow gets in
     assert EA.rooms(_hollow(True), wall_mm=6.0, opening_mm=12.0)["rooms"] == 1
     assert EA.rooms(_hollow(True), wall_mm=6.0, opening_mm=6.0)["rooms"] == 0
+
+
+def test_a_last_rung_with_no_layers_is_a_spare_kept_for_the_ladder(tmp_path):
+    # LAD-cfd-tmp66: no wall layers (or under half the asked) is a spare with its own class, kept in its folder
+    assert LR.is_spare(5, 0) and LR.is_spare(5, 2) and LR.is_spare(0, 0)
+    assert not LR.is_spare(5, 3) and not LR.is_spare(4, 2)
+    mesh = tmp_path / "constant" / "polyMesh"
+    mesh.mkdir(parents=True)
+    for name in ("points", "faces", "owner", "neighbour", "boundary"):
+        (mesh / name).write_text(name)
+    rec = {"pick": {"route": "T1"}}
+    out = LR.keep_spare(tmp_path, rec, layers_asked=5, layers_built=0, words="plain tetrahedra, no wall layers.")
+    assert out["spare"] is True and out["outcome_class"] == LR.SPARE_CLASS and out["outcome_class"] != "ok"
+    assert out["route"] == "T1" and out["reason"] and out["rule"] == LR.RULE_SPARE
+    kept = tmp_path / LR.SPARE_DIR / "constant" / "polyMesh"
+    assert sorted(p.name for p in kept.iterdir()) == ["boundary", "faces", "neighbour", "owner", "points"]
+    assert json.loads((tmp_path / LR.SPARE_DIR / LR.SPARE_FILE).read_text())["spare"] is True
+    assert "spare" in out["words"] and "plain tetrahedra" in out["words"]
+
+
+def test_a_last_rung_with_its_layers_is_a_normal_delivery(tmp_path):
+    out = LR.keep_spare(tmp_path, {"pick": {"route": "T"}}, layers_asked=4, layers_built=3, words="x")
+    assert out == {"rule": LR.RULE_SPARE, "spare": False}
+    assert not (tmp_path / LR.SPARE_DIR).exists()
+
+
+def test_a_spare_that_cannot_be_copied_stays_in_place_and_says_so(tmp_path):
+    out = LR.keep_spare(tmp_path, {}, layers_asked=3, layers_built=0, words="")
+    assert out["spare"] is True and out["dir"] is None and "constant/polyMesh" in out["kept_why"]
+    assert out["reason"] == LR.SPARE_CLASS

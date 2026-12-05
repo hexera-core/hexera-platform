@@ -1073,6 +1073,11 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
             logger.warning("bodyfit: foamToVTK failed", exc_info=True)
         (ws / QUALITY_FILE).write_text(json.dumps(q, default=str))
         record["built"] = {"route": built["route"], "cells": q.get("cells")}
+        if t_rung is not None:
+            # LAD-cfd-tmp66: a last-rung mesh with no wall layers is a SPARE, never an ok hex core delivery - kept with
+            # its own outcome class where the engine ladder can pick it up, the run handed on to the next engine
+            record["spare"] = LR.keep_spare(ws, record, layers_asked=int(spec.get("layers") or 0),
+                                            layers_built=0, words=str(record["pick"].get("rung_words") or ""))
     timing["total_s"] = round(time.monotonic() - t0, 1)
     record["timing"] = timing
     (ws / REPORT_FILE).write_text(json.dumps(record, indent=1, default=str))
@@ -1092,6 +1097,8 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
         out["out_of_memory"] = True
         out["used_gib"] = max(float(r.get("used_gib") or 0.0) for r in mem)
     out["timing"] = timing
+    if isinstance(record.get("spare"), dict) and record["spare"].get("spare"):
+        out["spare"] = record["spare"]
     out["bodyfit"] = record
     return out
 
