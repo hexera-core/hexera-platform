@@ -82,6 +82,43 @@ def test_only_the_users_own_limit_ends_a_progressing_step(tmp_path):
     assert got.value.user_limit and WS.stopped_kind(got.value) == "user_limit"
 
 
+# ---------------------------------------------------------------- the wrap stage: one watch decides
+
+
+def test_the_wrap_stage_is_watched_once_with_the_table_window(tmp_path, monkeypatch):
+    from meshpipeline.engines.bodyfit import runner as R
+    seen: dict[str, dict] = {}
+
+    def fake(args, kind, **kw):
+        seen[args[5]] = {"kind": kind, **kw}
+        return subprocess.CompletedProcess(args, 0)
+    monkeypatch.setattr(WS, "run_step", fake)
+    for stage in ("wrap", "iA", "isurface"):
+        R._stage(tmp_path, stage, threads=1)
+    w = seen["wrap"]
+    # the wrap program's own watch (kind "wrap") decides; the stage's outer watch counts the program's log and skins,
+    # reads no idle CPU and waits the longest measured window, so it never stops the stage first
+    assert w["kind"] == "wrap" and w["window_s"] == PW.LONGEST_WINDOW_S > PW.STAGE_KINDS["wrap"].window_s
+    assert w["idle"] is False and tmp_path / R.INNER_WATCHED["wrap"] in w["outputs"]
+    assert "timeout" not in w and "stall_s" not in w
+    for stage, kind in (("iA", "fill"), ("isurface", "cad_surface")):
+        assert seen[stage]["kind"] == kind and seen[stage]["window_s"] is None and seen[stage]["idle"] is True
+    assert all(k in PW.LONGEST_HEALTHY_QUIET_S for k in set(R.STAGE_KIND.values()))
+
+
+def test_a_wrap_stage_whose_program_keeps_writing_is_not_cut_past_the_wrap_window(tmp_path):
+    work = tmp_path / "_wrap"
+    work.mkdir()
+
+    def grow(i: int) -> None:
+        (work / "skin.log").write_text("x" * (i + 1))           # the inner program's log growing: a token
+    t, clock, sleep = _fake_time(0.9 * PW.LONGEST_WINDOW_S, grow)
+    t0 = t[0]
+    done = WS.run_step(_child(0.5), "wrap", log_path=tmp_path / "log.stage", outputs=[work], clock=clock, sleep=sleep,
+                       window_s=PW.LONGEST_WINDOW_S, idle=False, memory=lambda: None, poll_s=0.0)
+    assert done.returncode == 0 and t[0] - t0 > 2 * PW.STAGE_KINDS["wrap"].window_s
+
+
 # ---------------------------------------------------------------- the internal ladder
 
 

@@ -102,13 +102,18 @@ def run_step(args: Sequence[str], kind: str, *, cwd: str | os.PathLike | None = 
              logs: Sequence[str | os.PathLike] = (), outputs: Sequence[str | os.PathLike] = (),
              counters: Mapping[str, str] | None = None, total: float | None = None, total_counter: str | None = None,
              plain: str = "", user_limit_s: float | None = None, poll_s: float = 5.0,
+             window_s: float | None = None, idle: bool = True,
              preexec_fn: Callable[[], None] | None = None, clock: Callable[[], float] = time.monotonic,
              sleep: Callable[[float], None] = time.sleep, cpu_reader: Callable[[int], float | None] | None = None,
              memory: Callable[[], tuple[float, float] | None] = over_memory,
              popen: Callable[..., subprocess.Popen] = subprocess.Popen) -> subprocess.CompletedProcess:
     """Run `args` (its stdout and stderr to `log_path`, watched) until it ends. Stopped - its whole process group -
     only when the watch finds it stalled / crawling / past the user's limit (StepStopped) or the machine is past its
-    memory guard (MemoryExpired). No clock of its own. Returns the CompletedProcess (no output captured)."""
+    memory guard (MemoryExpired). No clock of its own. Returns the CompletedProcess (no output captured).
+    `window_s` (a window from the table, progress_watch.LONGEST_WINDOW_S) and `idle` False are for a step whose own
+    program is watched INSIDE it (the wrap stage: the wrap program under its own watch, kind "wrap"): this outer watch
+    then never stops the step before the inner one has stopped the program and taken its next planned size - it only
+    stops a step silent past the longest measured window (one watch decides, never two racing)."""
     out: Any = open(log_path, log_mode + "b") if log_path is not None else subprocess.DEVNULL  # noqa: SIM115
     try:
         kw: dict[str, Any] = {"cwd": None if cwd is None else str(cwd), "env": dict(env) if env is not None else None,
@@ -117,9 +122,10 @@ def run_step(args: Sequence[str], kind: str, *, cwd: str | os.PathLike | None = 
             kw["preexec_fn"] = preexec_fn
         proc = popen(list(args), **kw)
         wkw: dict[str, Any] = {"cpu_reader": cpu_reader} if cpu_reader is not None else {}
-        cw = PW.ChildWatch(proc.pid, kind, logs=[*logs, *([log_path] if log_path is not None else [])],
+        cw = PW.ChildWatch(proc.pid if idle else None, kind,
+                           logs=[*logs, *([log_path] if log_path is not None else [])],
                            counters=counters, outputs=outputs, total=total, total_counter=total_counter, clock=clock,
-                           user_limit_s=user_limit_s, plain=plain,
+                           user_limit_s=user_limit_s, plain=plain, window_s=window_s,
                            watched=os.path.basename(str(args[0])) if args else "child", **wkw)
         _touch()
         try:

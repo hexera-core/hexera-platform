@@ -80,6 +80,12 @@ CELL_TYPES = ("hexahedra", "prisms", "pyramids", "tetrahedra", "polyhedra")
 STAGE_KIND = {"surface": "cad_surface", "isurface": "cad_surface", "icore": "cad_surface", "wrap": "wrap",
               "P": "plan", "P1": "plan", "iP": "plan", "iP1": "plan", "A": "fill", "A2": "fill", "iA": "fill",
               "B": "layers", "iB": "layers", "iBprobe": "layers"}
+#: INT-tmp48 / WATCH-1: THE STAGES WHOSE PROGRAM IS WATCHED INSIDE THEM - the wrap stage runs the wrap program under its
+#: own watch (cad/alpha_wrap/wrap.run_alphawrap, kind "wrap": a stuck size takes the next planned coarser one, said).
+#: ONE WATCH DECIDES: this stage's outer watch counts the program's own log and skin files (the stage's work dir) as
+#: tokens, reads no idle CPU, and its window is the longest measured one (progress_watch.LONGEST_WINDOW_S) - so it never
+#: stops the stage before the inner watch has stopped the program; it stops only a stage silent past that window
+INNER_WATCHED = {"wrap": "_wrap"}
 #: INT-tmp48: the OpenFOAM tools by what they do (a tool with no measured healthy log gets the longest window,
 #: progress_watch "mesher"), and the step in plain words for the user's sentence
 FOAM_KIND = {"snappyHexMesh": ("layers", "wall layer growth")}
@@ -174,20 +180,24 @@ _STAGE_STEP = {"surface": "wall", "isurface": "wall", "wrap": "wrap"}
 def stage_outputs(ws: Path, stage: str) -> list[Path]:
     """INT-tmp48: what a native stage writes as it goes (its tokens beside its log lines): its mesh file, its record
     and the polyMesh a layer route writes itself."""
-    return [ws / f"bodyfit_{stage}.msh", ws / f"bodyfit_{stage}.json", ws / "constant" / "polyMesh"]
+    inner = [ws / INNER_WATCHED[stage]] if stage in INNER_WATCHED else []      # the inner program's log and skins
+    return [ws / f"bodyfit_{stage}.msh", ws / f"bodyfit_{stage}.json", ws / "constant" / "polyMesh", *inner]
 
 
 def _stage(ws: Path, stage: str, *, threads: int, extra: tuple[str, ...] = (), module: str = MODULE) -> tuple[int, dict]:
     """One native stage in its own process, its output appended to LOG_FILE. INT-tmp48: it runs to its end while it
     gives progress tokens (a new line in its log, its outputs growing) and is stopped only on a stall or a crawl
     (watched_step.StepStopped, its stage kind's window: STAGE_KIND) or by the memory guard - never by a clock."""
+    from meshpipeline.engines import progress_watch as PW
     from meshpipeline.engines.watched_step import run_step
     if stage in _STAGE_STEP:
         note_stage(ws, _STAGE_STEP[stage], stage)
+    inner = stage in INNER_WATCHED          # one watch decides: the inner one (INNER_WATCHED)
     proc = run_step([sys.executable, "-u", "-m", module, str(ws), stage, str(int(threads)), *extra],
                     STAGE_KIND.get(stage, "mesher"), cwd=ws,
                     env=scrubbed_subprocess_env({"OMP_NUM_THREADS": str(threads)}), log_path=ws / LOG_FILE,
-                    outputs=stage_outputs(ws, stage))
+                    outputs=stage_outputs(ws, stage), window_s=PW.LONGEST_WINDOW_S if inner else None,
+                    idle=not inner)
     try:
         rec = json.loads((ws / f"bodyfit_{stage}.json").read_text())
     except (OSError, ValueError):
