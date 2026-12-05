@@ -332,6 +332,23 @@ def first_size(soup_stl: Path, workdir: Path, diag_mm: float, area_mm2: float, *
         return alpha, rec
     k = float(r["faces"]) * ap ** 2 / area_mm2
     rec["probe"] = {"alpha_mm": round(ap, 6), "faces": r.get("faces"), "faces_per_area": round(k, 4)}
+    if counts:
+        # WALL-tmp21: a second probe at half the size - the faces a detailed part makes grow faster than alpha^-2 at
+        # coarse sizes (owner shape B: 9,160 faces at 6.99 mm, 281,298 at 1.75 mm - 1.5 x the alpha^-2 reading; its
+        # first wrap priced 244 s ran past 304 s). A count: the same file gives the same reading on any machine
+        ap2 = ap / 2.0
+        r2 = run_alphawrap(soup_stl, probe_stl, ap2, ap2 * OFFSET_SHARE,
+                           timeout=max(WRAP_MIN_SECONDS, PROBE_TIME_SHARE * float(seconds)), exe=exe)
+        probe_stl.unlink(missing_ok=True)
+        if r2.get("ok") and r2.get("faces"):
+            k2 = float(r2["faces"]) * ap2 ** 2 / area_mm2
+            rec["probe"].update(half_alpha_mm=round(ap2, 6), half_faces=r2.get("faces"),
+                                half_faces_per_area=round(k2, 4), half_seconds_measured=round(float(r2.get("seconds")
+                                                                                                    or 0.0), 1))
+            k = max(k, k2)
+        elif r2.get("by_clock"):
+            # (a trip: the one-probe reading is used, said with the wrap)
+            rec["probe"]["half_by_clock"] = True
     predicted = FACES_MARGIN * k * area_mm2 / alpha ** 2
     by_faces = max(1.0, float(np.sqrt(predicted / max(allowed, 1.0))))
     # ...and by the probe's own time: some files wrap far slower per face (a thin open tube: 14,714 faces in 25 s at

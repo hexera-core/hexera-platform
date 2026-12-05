@@ -31,12 +31,12 @@ WRAP_SHARE, REMESH_SHARE = 0.5, 0.25
 #: WALL-tmp3: the PRICED time of the smallest-gap tries (the first wrap's: FIRST_PRICE_SHARE below) - a share of the
 #: stage's time, planned from sizes under the backstops above
 GAP_PLAN_SHARE = 0.2
-#: WALL-tmp21: ...the first wrap priced at this share of the stage's planned time, so its safety stop (FIRST_STOP_SHARE
-#: of the wrap's share: 0.375 of the stage) sits about twice its price past it. A size priced near the stop finishes
-#: or not by the machine's load: owner shape B at 0.96 mm finished in 293 s on one run (4 Dec) and was stopped at 335 s
+#: WALL-tmp21: ...the first wrap priced at this share of the stage's planned time (its faces read from two probes),
+#: so its safety stop (FIRST_STOP_SHARE of the wrap's share: 0.375 of the stage) sits 1.5 x its price past it. A size
+#: priced near the stop finishes or not by the machine's load: owner shape B at 0.96 mm finished in 293 s on one run (4 Dec) and was stopped at 335 s
 #: on another; at 1.04 mm (priced 244 s, plan 810 s) it was stopped at 304 s beside five other jobs (5 Dec). The
 #: fixed rate table also runs up to 1.3 x fast on fine detailed wraps (895,734 faces at 0.96 mm, 732,800 priced)
-FIRST_PRICE_SHARE = 0.2
+FIRST_PRICE_SHARE = 0.25
 WALL_FILE = "wall.stl"
 RECORD_FILE = "wrap_record.json"
 
@@ -175,7 +175,8 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     rec["gap"] = wrapped.record.get("gap")
     rec["wrap"] = wrapped.record
     # WALL-tmp21: the wrap's trips (a size too slow for its safety stop, the next planned size taken), said
-    if ((rec["first_size"].get("probe") or {}).get("by_clock") or wrapped.record.get("coarser_for_time")
+    pr = rec["first_size"].get("probe") or {}
+    if (pr.get("by_clock") or pr.get("half_by_clock") or wrapped.record.get("coarser_for_time")
             or any("did not finish" in str((t_ or {}).get("failed") or "")
                    for t_ in ((rec["gap"] or {}).get("tries") or []))):
         rec.setdefault("clock_cuts", []).append("the wrap")

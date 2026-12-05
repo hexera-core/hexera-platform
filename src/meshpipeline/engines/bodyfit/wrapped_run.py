@@ -230,6 +230,26 @@ def layers_for_time(wall_triangles: int, layers: int, minutes_left: float) -> di
             "minutes_left": round(left, 1), "predicted_min": round(need, 1), "go": bool(go)}
 
 
+def layers_for_by_plan(wall_triangles: int, layers: int, planned_min: float, real_min: float) -> dict:
+    """WALL-tmp8 by the plan (WALL-tmp21): the layers PLANNED from the planned minutes (a count from counts - the same
+    job gives the same count on any load); only when the run really has less than that does its safety stop take the
+    next planned steps down - halves of the planned count, down to one layer - recorded "by_clock" and said. (b001_039,
+    5 Dec: 15 asked layers cut to 2 because 7.8 minutes were read off the clock.)"""
+    plan = layers_for_time(wall_triangles, layers, planned_min)
+    fit = {**plan, "planned_min": round(float(planned_min), 1), "layers_planned": int(plan["layers_used"]),
+           "by_clock": False}
+    if float(real_min) >= float(planned_min):
+        return fit
+    real = layers_for_time(wall_triangles, layers, real_min)
+    if real["go"] and int(real["layers_used"]) >= int(plan["layers_used"]) and plan["go"]:
+        return fit
+    n = int(plan["layers_used"]) if plan["go"] else int(layers)
+    while n > 1 and n > int(real["layers_used"]):
+        n = max(1, n // 2)
+    return {**fit, "layers_used": n if real["go"] else 0, "go": bool(real["go"]),
+            "minutes_left": real["minutes_left"], "by_clock": True}
+
+
 def plan_rounds(wall_triangles: int, minutes_left: float) -> int | None:
     """LAD-cfd-30: the most bare rounds (0..BARE_ROUNDS) whose predicted minutes fit `minutes_left`; None when not even
     round 0 fits - the attempt then steps aside before the layers start."""
@@ -471,9 +491,7 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
         # recorded as "by_clock"), never a refusal while round 0 with one layer fits
         planned = (float(cap_min) if cap_min is not None else job_minutes(budget)) - wrap_stage_minutes(tris)
         real = (limit_end - time.monotonic()) / 60.0
-        fit = layers_for_time(tris, int(spec.get("layers") or 0), min(planned, real))
-        fit["planned_min"] = round(planned, 1)
-        fit["by_clock"] = bool(real < planned)
+        fit = layers_for_by_plan(tris, int(spec.get("layers") or 0), planned, real)
         record["wrap"]["clock"]["over_share"] = fit
         if fit["go"]:
             rounds_allowed = 0
@@ -690,6 +708,10 @@ def delivered(record: dict) -> dict:
             words += (f", with {int(osh['layers_used'])} wall layers instead of the {int(osh['layers_asked'])} "
                       "planned")
         words += "."
+        if osh.get("by_clock") and osh.get("layers_planned") is not None                 and int(osh.get("layers_used") or 0) < int(osh["layers_planned"]):
+            # WALL-tmp21: the safety stop took the next planned step down - said
+            words += (f" This run was slower than planned, so it built {int(osh['layers_used'])} layers instead of "
+                      f"the {int(osh['layers_planned'])} its plan fitted.")
     over = w.get("over_ceiling") if isinstance(w.get("over_ceiling"), dict) else None
     if over and over.get("kept_cells"):
         words += (f" A later round's mesh came out at {int(over['cells']):,} cells, past the {int(over['ceiling']):,} "

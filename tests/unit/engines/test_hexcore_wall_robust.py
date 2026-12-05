@@ -763,6 +763,21 @@ def test_round_zero_runs_past_the_attempts_share_with_fewer_layers_when_it_must(
     assert "more than the hex core's planned share of the time" in said and "with 5 wall layers instead of the 10" in said
 
 
+def test_the_layer_count_past_the_share_is_planned_and_the_clock_only_takes_planned_steps_down():
+    # WALL-tmp21 on WALL-tmp8: the count comes from the PLANNED minutes - the same on a quiet run and a loaded one
+    need = WRP.predict_minutes(1_000_000, 0)
+    planned = need + WRP.TIME_SAFETY_MIN + 1.0
+    for real in (planned, planned + 30.0):
+        fit = WRP.layers_for_by_plan(1_000_000, 15, planned, real)
+        assert fit["layers_used"] == fit["layers_planned"] == 15 and not fit["by_clock"]
+    # ...a run really slower than planned takes halves of the planned count (15 -> 7 -> 3 -> 1), said
+    rnd = WRP.ROUND_MIN + WRP.ROUND_MIN2
+    slow = WRP.layers_for_by_plan(1_000_000, 15, planned, need - 0.75 * rnd + WRP.TIME_SAFETY_MIN)
+    assert slow["by_clock"] and slow["go"] and slow["layers_used"] in (7, 3, 1) and slow["layers_planned"] == 15
+    said = WRP.delivered({"wrap": {"clock": {"over_share": slow}}})["words"]
+    assert "slower than planned" in said and f"built {slow['layers_used']} layers instead of the 15" in said
+
+
 # ------------------------------------------------- WALL-tmp9: one retry a wrap size coarser ----
 def test_a_wrapped_wall_not_meshed_is_made_once_more_one_size_coarser(tmp_path, monkeypatch):
     import time as _t
@@ -1119,3 +1134,26 @@ def test_the_walls_memory_aim_is_planned_from_the_slot_not_what_others_use(monke
     monkeypatch.setattr(LV, "memory_in_use", lambda: (int(10.3e9), host))
     r = BM._memory_plan_room()
     assert r is not None and r % BM.PLAN_SELF_BYTES == 0
+
+
+def test_the_first_wrap_reads_its_faces_from_two_probes_and_prices_by_the_larger(tmp_path, monkeypatch):
+    # WALL-tmp21: a detailed part makes faces faster than alpha^-2 at coarse sizes - the half-size probe's count is
+    # read too, and the larger faces-per-area prices the first wrap (counts only: the same reading on any machine)
+    from meshpipeline.cad.alpha_wrap import wrap as WR
+    calls: list = []
+
+    def fake(soup, out, alpha, offset, *, timeout, exe=None):
+        calls.append(alpha)
+        return {"ok": True, "faces": int(1e6 * alpha ** -2.5), "seconds": 1.0}
+    monkeypatch.setattr(WR, "run_alphawrap", fake)
+    monkeypatch.setattr(WR, "hollow_share", lambda V, F, off: {"hollow": False, "share_under_limit": 0.0})
+    from meshpipeline.cad.alpha_wrap import mesh_ops as MO
+    V, F = _box(n=4, size=100.0)
+    monkeypatch.setattr(MO, "read_wall", lambda p: (V, F))
+    a, rec = WR.first_size(tmp_path / "s.stl", tmp_path, 1000.0, 2.0e5, seconds=200.0, soup_triangles=100_000)
+    ap = WR.PROBE_ALPHAS * WR.sizes(1000.0)[0]
+    assert calls == [ap, ap / 2.0]
+    pr = rec["probe"]
+    assert pr["half_faces"] > 4 * pr["faces"] and pr["half_faces_per_area"] > pr["faces_per_area"]
+    want = WR.FACES_MARGIN * pr["half_faces_per_area"] * 2.0e5 / WR.sizes(1000.0)[0] ** 2
+    assert rec["faces_predicted"] == pytest.approx(want, rel=1e-3)
