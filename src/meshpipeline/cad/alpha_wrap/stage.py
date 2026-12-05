@@ -499,6 +499,7 @@ def _graft(rec: dict, path: Path, W, WF, ck: dict, *, tol: float, timeout_s: flo
         ckg = G.checks(Wg, WFg, several=True)
         grec["slivers"] = {"before": lg["before"]["slivers"], "after": int(lg["checks"].get("slivers") or 0)}
         grec["passes"] = bool(ckg["passes"])
+        _graft_left(grec, ckg)
         if grec["passes"]:
             grec["words"] = GR.words(grec)
             feats = rec.get("features") or {}
@@ -537,6 +538,7 @@ def _graft_local(rec: dict, W, WF, ck: dict, sources: list, *, tol: float, timeo
             ckg = G.checks(Wg, WFg, several=True)
             grec["slivers"] = {"before": lg["before"]["slivers"], "after": int(lg["checks"].get("slivers") or 0)}
             grec["passes"] = bool(ckg["passes"])
+            _graft_left(grec, ckg)
             if grec["passes"]:
                 grec["words"] = GR.words(grec, edges=edges)
                 if tries:
@@ -544,9 +546,39 @@ def _graft_local(rec: dict, W, WF, ck: dict, sources: list, *, tol: float, timeo
                 rec["graft"] = grec
                 rec["gate"]["checks"] = ckg
                 return Wg, WFg, ckg, step("wall re-made round the spots", t)
-        tries.append({k2: grec.get(k2) for k2 in ("source", "crossing_before", "places", "passes", "seconds")})
+        tries.append({k2: grec.get(k2) for k2 in ("source", "crossing_before", "places", "passes", "seconds",
+                                                  "flat_folds_left", "needles_left", "kept_words") if k2 in grec})
     rec["graft"] = {"rule": GR.RULE, "passes": False, "tries": tries}
     return W, WF, ck, step("wall re-made round the spots", t)
+
+
+def _graft_left(grec: dict, ckg: dict) -> None:
+    """WALL-tmp37 (2): a stitched wall that does not pass is never handed on - what it would have left is recorded, and
+    when that is flat folds the words say the wall was kept as it was there (said with the wall)."""
+    if grec.get("passes"):
+        return
+    nf, nn = int(ckg.get("flat_folds") or 0), int(ckg.get("needles") or 0)
+    grec.update(flat_folds_left=nf, needles_left=nn)
+    if nf or nn:
+        at = ckg.get("fold_spots") or []
+        grec["kept_words"] = (f"Stitching the wall round {int(grec.get('places') or 0)} spot"
+                              f"{'s' if int(grec.get('places') or 0) != 1 else ''} would have left a triangle folded "
+                              f"flat onto its neighbour at {max(1, len(at))} place{'s' if len(at) > 1 else ''}, so the "
+                              "wall there was kept as it was before the stitching.")
+
+
+def _faults(ck: dict) -> str:
+    """What keeps a wall from passing, in plain words (WALL-tmp37: the flat folds and needles too, with where)."""
+    folded = int(ck.get("flat_folds") or 0) + int(ck.get("needles") or 0)
+    at = ck.get("fold_spots") or []
+    return ", ".join(s for s in (
+        f"{ck['open_edges']} open edges" if ck.get("open_edges") else "",
+        f"{ck['crossing_triangles']} crossing triangles" if ck.get("crossing_triangles") else "",
+        f"{ck['nested_pieces']} pieces inside another" if ck.get("nested_pieces") else "",
+        f"{ck['inward_pieces']} pieces facing inward" if ck.get("inward_pieces") else "",
+        (f"{folded} triangles folded flat onto a neighbour at {len(at)} place{'s' if len(at) != 1 else ''}, near "
+         + "; ".join(f"({p[0]:g}, {p[1]:g}, {p[2]:g}) mm" for p in at[:3])) if folded and at else
+        (f"{folded} triangles folded flat onto a neighbour" if folded else "")) if s)
 
 
 def _near(V: np.ndarray, spots: np.ndarray, r: float) -> np.ndarray:
@@ -772,11 +804,7 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
                                fit=fit, cap=cap, last=True, raw=True, skin=None)
         if last and not raw:
             # WALL-tmp6: the re-meshed wall cannot be gated clean - the projected skin itself, through the same gate
-            rec["raw_after_gate"] = "the re-meshed wall could not be made clean (" + ", ".join(
-                s for s in (f"{ck['open_edges']} open edges" if ck["open_edges"] else "",
-                            f"{ck['crossing_triangles']} crossing triangles" if ck["crossing_triangles"] else "",
-                            f"{ck['nested_pieces']} pieces inside another" if ck.get("nested_pieces") else "",
-                            f"{ck['inward_pieces']} pieces facing inward" if ck.get("inward_pieces") else "") if s) + ")"
+            rec["raw_after_gate"] = "the re-meshed wall could not be made clean (" + _faults(ck) + ")"
             for k in ("crossed_with_features", "mend", "local"):
                 rec.pop(k, None)
             return _clean_wall(rec, workdir, Vp, WsF, lab, Tc, wet, fl=fl, offset=offset, thin_floor=thin_floor,
@@ -796,11 +824,7 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
                                thin_floor=thin_floor, ridge_deg=ridge_deg, step=step, refuse=refuse, t=t, hmax=hmax,
                                hmin=hmin, budget=budget, lift_target=lift_target, early=early, timeout_s=timeout_s,
                                fit=fit, cap=cap, last=True, raw=True, skin=None)
-        refuse("the wrapped wall could not be made clean (" + ", ".join(
-            s for s in (f"{ck['open_edges']} open edges" if ck["open_edges"] else "",
-                        f"{ck['crossing_triangles']} crossing triangles" if ck["crossing_triangles"] else "",
-                        f"{ck['nested_pieces']} pieces inside another" if ck.get("nested_pieces") else "",
-                        f"{ck['inward_pieces']} pieces facing inward" if ck.get("inward_pieces") else "") if s) + ")")
+        refuse("the wrapped wall could not be made clean (" + _faults(ck) + ")")
     edged = workdir / GRAFT_FILE
     if edged.is_file():
         if last and not raw and WL is None and ck["passes"]:
