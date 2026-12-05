@@ -1148,22 +1148,26 @@ def test_a_laid_skin_that_still_crosses_itself_gives_way_to_the_wrapped_surface_
     assert "it is the wrapped surface itself" in delivered_words(out)
 
 
-def test_the_walls_memory_aim_is_planned_from_the_slot_not_what_others_use(monkeypatch):
-    # WALL-tmp21: a quiet machine and a loaded one aim the same wall: in a slot with a limit, the room planned by is
-    # the guard's share of the limit (less the stage's own allowance), whatever is in use at that moment
+@pytest.mark.parametrize("cells", [800_000, 2_000_000, 15_916_867, 60_000_000])
+def test_the_walls_memory_aim_is_a_number_of_the_plan_not_of_the_box(monkeypatch, cells):
+    # WALL-tmp33: the room the wall's aim plans by is the usable memory of the machine the product gives a plan of its
+    # cells (mesh_machine.route_cells' choice), whatever box it runs on and whatever is in use there
+    from meshpipeline.contracts import mesh_machine as MM
     from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
     from meshpipeline.sandbox import liveness as LV
-    host = 1024 ** 4
-    monkeypatch.setattr(BM.Path, "read_text", lambda self, *a, **k: f"MemTotal: {host // 1024} kB\n")
+    spec = {"estimated_cells": cells}
     rooms = set()
-    for used in (0.2e9, 0.9e9, 3.5e9):
-        monkeypatch.setattr(LV, "memory_in_use", lambda used=used: (int(used), 14 * 1024 ** 3))
-        rooms.add(BM._memory_plan_room())
-    assert rooms == {LV.MEMORY_GUARD_SHARE * 14 * 1024 ** 3 - BM.PLAN_SELF_BYTES}
-    # ...and with no slot limit, the measured room in whole steps
-    monkeypatch.setattr(LV, "memory_in_use", lambda: (int(10.3e9), host))
-    r = BM._memory_plan_room()
-    assert r is not None and r % BM.PLAN_SELF_BYTES == 0
+    for used, limit in ((0.2e9, 14 * 1024 ** 3), (3.5e9, 14 * 1024 ** 3), (10.3e9, 62 * 1024 ** 3), (1e9, 1024 ** 4)):
+        monkeypatch.setattr(LV, "memory_in_use", lambda used=used, limit=limit: (int(used), limit))
+        rooms.add(BM._memory_plan_room(spec))
+    assert len(rooms) == 1
+    d = MM.for_time(MM.for_cells(cells), planned_s=None, wall_s=0.0, cells=cells)
+    small = cells <= MM.normal_cells() and cells < MM.SPEED_CELLS
+    m = None if small or d.get("where") != "gce" else MM._by_name(d["machine"])
+    assert rooms == {MM.usable_gib(m) * 1024 ** 3 - BM.PLAN_SELF_BYTES}
+    if cells == 15_916_867:
+        # b001_002's plan: the speed machine (128 GiB, 115 usable)
+        assert m is not None and m.name == MM.SPEED_MACHINE_NAME
 
 
 def test_the_first_wrap_reads_its_faces_from_two_probes_and_prices_by_the_larger(tmp_path, monkeypatch):

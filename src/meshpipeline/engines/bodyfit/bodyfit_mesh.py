@@ -1866,28 +1866,27 @@ def _memory_room() -> float | None:
     return MEMORY_GUARD_SHARE * got[1] - got[0]
 
 
-#: WALL-tmp21: the wall's aim is planned from the memory the job's slot ALLOWS, never what other work uses at that
-#: moment (the same job on a quiet machine and a loaded one aims the same wall): the guard's share of the slot's limit
-#: less this allowance for the stage itself; on a machine without a slot limit, the measured room in whole steps of it
+#: WALL-tmp21: the wall's aim is planned from a memory that is a number of the PLAN, never of the box it runs on, less
+#: this allowance for the stage itself.
 PLAN_SELF_BYTES = 1024.0 ** 3
+#: WALL-tmp33: that memory is what the product gives a job of the plan's cells (contracts/mesh_machine: the machine
+#: route_cells sends `estimated_cells` to - the standard machine, the speed machine or the ladder's - at its usable
+#: share). Before, the slot's own limit was read: the same file gave a different wall on a 14 GB lab slot than on the
+#: product's 128 GB machine. A box with less than that is not planned for: its step runs out of memory and says so.
+RULE_MEM_PLAN = "WALL-tmp33"
 
 
-def _memory_plan_room() -> float | None:
-    """WALL-tmp21: the bytes the wall's aim plans by (see PLAN_SELF_BYTES); None: unknown."""
-    from meshpipeline.sandbox.liveness import MEMORY_GUARD_SHARE, memory_in_use
-    got = memory_in_use()
-    if got is None or got[1] <= 0:
-        return None
-    host = 0
-    try:
-        for ln in Path("/proc/meminfo").read_text().splitlines():
-            if ln.startswith("MemTotal:"):
-                host = int(ln.split()[1]) * 1024
-    except (OSError, ValueError, IndexError):
-        host = 0
-    if host and got[1] < host:
-        return MEMORY_GUARD_SHARE * got[1] - PLAN_SELF_BYTES
-    return PLAN_SELF_BYTES * math.floor((MEMORY_GUARD_SHARE * got[1] - got[0]) / PLAN_SELF_BYTES)
+def _memory_plan_room(spec: dict | None = None) -> float | None:
+    """WALL-tmp33: the bytes the wall's aim plans by - the usable memory of the machine the product gives a plan of
+    spec["estimated_cells"] cells, less PLAN_SELF_BYTES. The same plan gives the same number on any box."""
+    from meshpipeline.contracts import mesh_machine as MM
+    n = max(float((spec or {}).get("estimated_cells") or 0.0), 0.0)
+    if n <= MM.normal_cells() and n < MM.SPEED_CELLS:
+        machine = None                                  # the standard machine (route_cells moves nothing)
+    else:
+        d = MM.for_time(MM.for_cells(n), planned_s=None, wall_s=0.0, cells=n)
+        machine = MM._by_name(d.get("machine")) if d.get("where") == "gce" else None
+    return MM.usable_gib(machine) * 1024.0 ** 3 - PLAN_SELF_BYTES
 
 
 #: WALL-tmp4, ROUTE P FITS THE MACHINE BY THE FILL IT MAKES, THEN BY FEWER LAYERS: with the cube fill route P writes
@@ -2199,7 +2198,7 @@ def _fit_triangles(info: dict, spec: dict | None = None, room: float | None = No
         fits.append(fit_triangles(float(info["attempt_min"])))
     layers = int((spec or {}).get("layers") or 0)
     if spec is not None and layers > 0:
-        room = _memory_plan_room() if room is None else room
+        room = _memory_plan_room(spec) if room is None else room
         if room is not None:
             plan = max(float(spec.get("estimated_cells") or 0.0), 0.0)
             if spec.get("hexcore"):
