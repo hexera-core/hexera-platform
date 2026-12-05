@@ -29,7 +29,9 @@ OUTCOME_WORDS = {
     "no_candidates": "No small holes or fillets were found that could be removed, so the part was meshed as uploaded.",
     "no_geometry": "The part was meshed as uploaded.",
     "format": "Only STEP files can be simplified, so the part was meshed as uploaded.",
-    "timeout": "The simplification check ran out of time, so the part was meshed as uploaded.",
+    # the attempt's whole clock (reading, recognising, the removal and the check - simplify_attempt): never said to be
+    # the check's alone, which has its own clock and words (_out_of_time_said)
+    "timeout": "Simplification ran past its time limit, so the part was meshed as uploaded.",
     "unavailable": "The simplification check could not run, so the part was meshed as uploaded.",
     "refused": "Removing the features would change the result too much, so the part was meshed as uploaded.",
     # any exception the attempt did not expect (simplify_attempt): ours, never said to be the features'
@@ -68,6 +70,10 @@ REFUSAL_WORDS = {
                       "was meshed as uploaded."),
     "removal_failed": "The features could not be removed cleanly, so the part was meshed as uploaded.",
     "shape": "Removing the features did not leave a valid solid, so the part was meshed as uploaded.",
+    # the part's own volume read as nothing (an inside-out solid): the material moved cannot be bounded - never said to
+    # be the simplified part's fault (cad/simplify/simplify.t0_checks)
+    "unmeasured": ("The part's volume could not be measured, and without it the material removing the features "
+                   "moves cannot be checked, so the part was meshed as uploaded."),
     "volume": ("Removing the features would change the part's volume by more than simplification allows, so the part "
                "was meshed as uploaded."),
     "write": "The simplified part could not be written, so the part was meshed as uploaded.",

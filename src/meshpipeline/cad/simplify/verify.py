@@ -1130,7 +1130,7 @@ class ChildPool:
         """The runner: a piece in a pooled child, anything else in a fresh one. NEVER raises."""
         if spec.get("kind") != PIECE:
             with self._lock:
-                if self._stopping:
+                if self._stopping or self._closed:
                     return {"ok": False, "why": "the whole-part solve was no longer wanted"}
             procs: list[subprocess.Popen] = []
 
@@ -1152,7 +1152,13 @@ class ChildPool:
         spec_path, answer = _write_spec(spec, budget_s)
         proc = self._take()
         if proc is None:
-            return run_job_in_child(spec, budget_s)
+            with self._lock:
+                closed = self._closed
+            if closed:
+                # A CLOSED POOL STARTS NOTHING: a fresh child here would be outside close()'s and kill_whole()'s reach,
+                # left to run out its budget beside the run's own meshing
+                return {"ok": False, "why": "the check was stopped"}
+            return run_job_in_child(spec, budget_s)                    # a pooled child could not be started
         ok = False
         try:
             assert proc.stdin is not None and proc.stdout is not None

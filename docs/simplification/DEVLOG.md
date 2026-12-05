@@ -3023,6 +3023,11 @@ Kept, with reasons:
 - A resumed run hands back the upload as its repaired CAD: the owner's item.
 - The branch's size (the split, above).
 
+Live, e190323fc (passes 85-86: the budget as the total, the limit's decimals, a started run's lookup): own load
+simplified - 24 fillets, "less than 0.001%", the check 139.5 s, the staging proof 2.4 s; the card on the run page
+reads "Estimated stiffness change less than 0.001% of a 0.10% limit" (the limit still to 2 decimals); marks: stale
+409, ok 200, back with their map; unticked: succeeded, no section; ticked: 24 fillets, 0.003%, the check 25.7 s.
+
 ## 2026-12-06 - an eighty-seventh review: nothing to fix, six kept
 
 Kept, with reasons:
@@ -3055,3 +3060,17 @@ Kept, with reasons:
 - A fleet-only redeploy without `cad_simplify` turns the workers' switch off while the API offers the box: the
   deploy guard is the owner's item, and the run then says truthfully that simplification is not available here
   (`off`), never a silent mesh.
+
+## 2026-12-06 - an eighty-ninth review: three small ones fixed, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) a part whose own volume reads as nothing or less (an inside-out solid: OCC's signed mass) was refused as `shape` - "Removing the features did not leave a valid solid" - of a valid, closed simplified shape | T0 marks it `unmeasured` and one helper (_t0_kind) names every T0 refusal: `volume`, `unmeasured` or `shape`. The card: "The part's volume could not be measured, and without it the material removing the features moves cannot be checked, so the part was meshed as uploaded." Tests: a zero and a negative volume are `unmeasured`, and the words say so |
+| 2 | (nit) the attempt's whole clock running out was said as "The simplification check ran out of time" - the clock covers reading, recognising and the removal too, and the check has its own words | "Simplification ran past its time limit, so the part was meshed as uploaded." |
+| 3 | (nit) a piece reaching a closed ChildPool started a fresh solver child outside close()'s and kill_whole()'s reach | a closed pool starts nothing: a piece answers "the check was stopped", a whole-part solve as no longer wanted (a pooled child that could not be started still falls back to a fresh one). Test: a closed pool runs a piece and a driver, and no child is started |
+
+No rescreen: nothing removed or kept changes (a refusal's name, a card's words, and a pool already closed).
+
+Kept, with reasons:
+- The deploy guard: the owner's item.
+- The branch's size (the split, above).

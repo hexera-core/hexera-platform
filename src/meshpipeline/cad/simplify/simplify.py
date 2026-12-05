@@ -218,7 +218,9 @@ def t0_checks(before, after) -> dict:
     if not m["valid"]:
         raise SimplifyRefused("the simplified shape is not valid", measurements=m)
     if not v0 or v0 <= 0:
-        # no volume to measure the change against: the cap cannot be applied, so it is not passed
+        # no volume to measure the change against: the cap cannot be applied, so it is not passed (`unmeasured`: the
+        # part's own volume, never the simplified shape's validity - _t0_kind)
+        m["unmeasured"] = True
         raise SimplifyRefused("the part's volume could not be measured, so the material moved cannot be bounded",
                               measurements=m)
     if solids1 != solids0 or solids1 == 0 or not closed1:
@@ -415,6 +417,14 @@ def _only_volume(exc: SimplifyRefused) -> bool:
     m = exc.measurements
     return (bool(m.get("valid")) and bool(m.get("closed")) and m.get("solids_after") == m.get("solids_before")
             and abs(float(m.get("volume_change") or 0.0)) > scfg.CAD_SIMPLIFY_MAX_VOLUME_CHANGE)
+
+
+def _t0_kind(exc: SimplifyRefused) -> str:
+    """The refusal T0 gave, as the card words it: `volume` (a smaller set can answer it), `unmeasured` (the part's own
+    volume read as nothing - the cap cannot be applied) or `shape` (the simplified shape is not a valid closed solid)."""
+    if exc.measurements.get("unmeasured"):
+        return "unmeasured"
+    return "volume" if _only_volume(exc) else "shape"
 
 
 def _within_volume_cap(shape, removed: Sequence[str], sigs: dict, tol: float, t0: dict,
@@ -843,7 +853,7 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
             # ...and when its clock, not the volume, stopped it, the refusal says so - never "too much volume"
             late = _only_volume(exc) and time.monotonic() >= trim_deadline
             measurements.update(t0=exc.measurements, operations=_rows(chosen, skipped, failed, None),
-                                refusal="late" if late else "volume" if _only_volume(exc) else "shape")
+                                refusal="late" if late else _t0_kind(exc))
             if late:
                 measurements.update(remove_out_of_time=len(removed), remove_s=float(scfg.CAD_SIMPLIFY_REMOVE_S))
                 raise SimplifyRefused(f"the features that fit the volume cap could not be removed within the "
@@ -869,7 +879,7 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
             measurements["t0"] = t0_checks(shape, simplified)
         except SimplifyRefused as again:
             measurements.update(t0=again.measurements, operations=_rows(chosen, skipped, failed, None),
-                                refusal="volume" if _only_volume(again) else "shape")
+                                refusal=_t0_kind(again))
             raise SimplifyRefused(str(again), measurements=measurements) from None
 
     by_id = {c.id: c for c in chosen}
@@ -933,7 +943,7 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
             measurements["t0"] = t0_checks(shape, simplified)
         except SimplifyRefused as exc:
             measurements["t0"] = exc.measurements
-            measurements["refusal"] = "volume" if _only_volume(exc) else "shape"
+            measurements["refusal"] = _t0_kind(exc)
             raise SimplifyRefused(str(exc), measurements=measurements) from None
 
     from meshpipeline.cad.repair.conservative import RepairRefused, _write_step

@@ -364,7 +364,7 @@ def test_a_repaired_part_is_said_to_be_meshed_without_simplification_not_as_uplo
     state = {"simplify_requested": True, "repair_lineage": {"original": {}},
              "simplify_attempt": {"attempted": False, "outcome": "timeout"}}
     s = section(state)
-    assert s["said"] == "The simplification check ran out of time, so the repaired part was meshed without simplification."
+    assert s["said"] == "Simplification ran past its time limit, so the repaired part was meshed without simplification."
     assert "as uploaded" in section({**state, "repair_lineage": None})["said"]
 
 

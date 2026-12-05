@@ -1157,8 +1157,16 @@ def test_a_part_whose_volume_cannot_be_measured_is_refused_not_passed(monkeypatc
     monkeypatch.setattr(V, "volume", lambda shape: 0.0)
     monkeypatch.setattr(V, "is_valid", lambda shape: True)
     monkeypatch.setattr(S, "_solids_closed", lambda shape: (1, True))
-    with pytest.raises(S.SimplifyRefused, match="volume could not be measured"):
+    with pytest.raises(S.SimplifyRefused, match="volume could not be measured") as caught:
         S.t0_checks("before", "after")
+    # its own refusal, said as the part's volume - never "did not leave a valid solid" of a valid simplified shape
+    assert S._t0_kind(caught.value) == "unmeasured"
+    from meshpipeline.pipeline.simplify_result import REFUSAL_WORDS
+    assert "volume could not be measured" in REFUSAL_WORDS["unmeasured"]
+    monkeypatch.setattr(V, "volume", lambda shape: -5.0)               # an inside-out solid reads negative
+    with pytest.raises(S.SimplifyRefused) as caught:
+        S.t0_checks("before", "after")
+    assert S._t0_kind(caught.value) == "unmeasured"
 
 
 def test_one_feature_whose_call_failed_is_not_asked_again(monkeypatch):

@@ -920,6 +920,18 @@ def test_a_whole_part_solve_never_goes_to_a_pooled_child(tmp_path, monkeypatch):
         pool.close()
 
 
+def test_a_closed_pool_starts_no_child_of_any_kind(tmp_path, monkeypatch):
+    # a piece or a whole-part solve reaching a closed pool (a path an abandoned attempt left): a fresh child would be
+    # out of close()'s and kill_whole()'s reach, left to run out its budget beside the run's own meshing
+    fresh: list = []
+    monkeypatch.setattr(V, "run_job_in_child", lambda spec, budget_s: fresh.append(spec["kind"]) or {"ok": True})
+    pool = V.ChildPool()
+    pool.close()
+    assert pool.run(_bad_piece(tmp_path, "a"), 60.0) == {"ok": False, "why": "the check was stopped"}
+    assert pool.run({"kind": V.DRIVER, "work": str(tmp_path / "d")}, 10.0)["ok"] is False
+    assert fresh == [] and not pool._all
+
+
 def test_the_regions_stop_being_cut_once_told_and_the_rest_are_out_of_time(tmp_path):
     plate = _plate_with_holes()
     _, feats = _features(plate)
