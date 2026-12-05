@@ -413,3 +413,10 @@ def test_no_route_is_skipped_or_cut_short_for_time():
     # LAD-cfd-tmp69: the last rung's reserve is recorded only; no "too little time left" skip
     from meshpipeline.engines.bodyfit import runner as RN
     assert LR.RESERVE_OFF is True and RN.B_MIN_SECONDS == 0
+
+
+def test_each_watched_step_notes_its_longest_quiet(tmp_path):
+    from meshpipeline.engines.bodyfit import fill_watch as FW
+    FW.run(["bash", "-c", "echo a; sleep 2; echo b"], "fill", log=tmp_path / "log.q", window_s=30.0, poll_s=0.5)
+    rows = [json.loads(x) for x in (tmp_path / FW.QUIET_FILE).read_text().splitlines()]
+    assert len(rows) == 1 and rows[0]["kind"] == "fill" and 0.5 <= rows[0]["longest_quiet_s"] <= 3.5

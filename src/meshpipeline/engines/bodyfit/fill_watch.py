@@ -13,6 +13,7 @@ its kind's window) or crawling. The memory guard stays."""
 from __future__ import annotations
 
 import subprocess
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -66,15 +67,37 @@ def run(args: Sequence[str], kind: str, *, log: Path, outputs: Sequence[str] = (
     cw = PW.ChildWatch(None, kind, logs=[log], outputs=list(outputs), window_s=window_s,
                        watched=Path(str(args[0])).name if args else "")
 
+    quiet = [0.0]
+
     def watch() -> str | None:
-        return None if cw.poll() is None else cw.record().sentence()
+        verdict = cw.poll()
+        quiet[0] = max(quiet[0], cw.watch.quiet_s())
+        return None if verdict is None else cw.record().sentence()
     window = float(window_s) if window_s else PW.kind_of(kind).window_s
-    with Path(log).open("a") as fh:
-        try:
-            return run_guarded(list(args), timeout=None, stall_s=window, watch=watch, stdout=fh,
-                               stderr=subprocess.STDOUT, **kwargs)
-        except StoppedByWatch:
-            raise WatchStopped(list(args), cw.record(stopped="the step's process group")) from None
+    t0 = time.monotonic()
+    try:
+        with Path(log).open("a") as fh:
+            try:
+                return run_guarded(list(args), timeout=None, stall_s=window, watch=watch, stdout=fh,
+                                   stderr=subprocess.STDOUT, **kwargs)
+            except StoppedByWatch:
+                raise WatchStopped(list(args), cw.record(stopped="the step's process group")) from None
+    finally:
+        _note_quiet(Path(log).parent, kind, args, quiet[0], time.monotonic() - t0)
+
+
+#: the longest quiet each watched step showed, one line a step, beside its log (the windows come down from these)
+QUIET_FILE = "fill_watch_quiet.jsonl"
+
+
+def _note_quiet(where: Path, kind: str, args: Sequence[str], quiet_s: float, elapsed_s: float) -> None:
+    import json
+    try:
+        with (where / QUIET_FILE).open("a") as fh:
+            fh.write(json.dumps({"kind": kind, "step": " ".join(str(a) for a in args)[-120:],
+                                 "longest_quiet_s": round(quiet_s, 1), "elapsed_s": round(elapsed_s, 1)}) + "\n")
+    except OSError:
+        pass
 
 
 __all__ = ["COMMAND_KIND", "RULE", "STAGE_KIND", "WatchStopped", "kind_of_command", "kind_of_stage", "run"]
