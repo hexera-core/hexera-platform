@@ -67,16 +67,30 @@ def leak_of(ws: Path, exc: BaseException) -> dict | None:
     said = " ".join(str(rep.get("words") or "").split())
     if rep.get("refused") != "leak" or not said or said[:80] not in " ".join(str(exc).split()):
         return None
-    rf = (rep.get("record") or {}).get("refusal") or {}
-    if rf.get("lid") or not rf.get("at") or not rf.get("width_mm"):
+    record = rep.get("record") or {}
+    rf = record.get("refusal") or {}
+    if rf.get("lid"):
         return None
-    return {"at_mm": [float(v) for v in rf["at"]], "width_mm": float(rf["width_mm"]),
-            "passage_mm": _wrap_passage(ws, rf["at"]), "from": "wrap"}
+    if rf.get("at") and rf.get("width_mm"):
+        got = _wrap_leak(ws)
+        return {"at_mm": [float(v) for v in rf["at"]], "width_mm": float(rf["width_mm"]),
+                "passage_mm": None if got is None else got["passage_mm"], "from": "wrap"}
+    # INT-tmp32: the wrap could not place its way out (its coarser wraps and its grid gave none): the flood leak test
+    # (INT-tmp12, which always gives a leak a place and a width) places it on the wrap's own soup
+    got = _wrap_leak(ws)
+    if got is None or got["width_mm"] is None or past_a_lid(got["at_mm"], record):
+        return None
+    return {**got, "from": "wrap", "placed_by": RULE_PLACED}
 
 
-def _wrap_passage(ws: Path, at) -> float | None:
-    """The passage beside the wrap's way out (mm): the leak test (INT-tmp12) on the wrap's own soup (the part and its
-    lids, mm) from its first opening's seed - None when it cannot be read."""
+#: INT-tmp32: A WAY OUT THE INSIDE WRAP COULD NOT PLACE is placed by the flood leak test on the wrap's own soup
+RULE_PLACED = "INT-tmp32"
+
+
+def _wrap_leak(ws: Path) -> dict | None:
+    """The wrap's way out by the leak test (INT-tmp12) on its own soup (the part and its lids, mm), flooded from each
+    opening's seed in turn until one gets out: {at_mm, width_mm, passage_mm} (width or passage None when not read);
+    None when every seed stays in, or the soup or seeds are not there."""
     try:
         import numpy as np
 
@@ -87,13 +101,48 @@ def _wrap_passage(ws: Path, at) -> float | None:
         T = np.asarray(read_stl(wd / "inside_soup.stl"), float).reshape(-1, 3, 3)
         seeds = np.atleast_2d(np.loadtxt(wd / "inside_seeds.xyz"))
         V, inv = np.unique(T.reshape(-1, 3), axis=0, return_inverse=True)
-        leak, _f = leak_test(V, inv.reshape(-1, 3), seeds[0], cells=LEAK_CELLS)
-        if leak is None or not math.isfinite(leak.passage):
-            return None
-        return float(leak.passage)
-    except Exception:  # noqa: BLE001 - not measured: the plan's floor is the cell
-        logger.debug("bodyfit internal (%s): the passage beside the wrap's way out was not read", RULE, exc_info=True)
+        F = inv.reshape(-1, 3)
+        lids = None
+        try:      # the soup is the part's triangles, then the lids' (the wrap's own record says how many are the part's)
+            n_part = int(json.loads((wd / "inside_wrap_record.json").read_text(encoding="utf-8"))["part_triangles"])
+            if 0 < n_part < len(F):
+                lids = np.arange(len(F)) >= n_part
+        except (OSError, ValueError, KeyError, TypeError):
+            lids = None
+        for s in seeds:
+            leak, _f = leak_test(V, F, s, cells=LEAK_CELLS, lids=lids)
+            if leak is None:
+                continue
+            return {"at_mm": [round(float(v), 3) for v in leak.point],
+                    "width_mm": round(float(leak.width), 4) if math.isfinite(leak.width) and leak.width > 0 else None,
+                    "passage_mm": round(float(leak.passage), 4) if math.isfinite(leak.passage) else None}
         return None
+    except Exception:  # noqa: BLE001 - not measured: the stop stands as it came
+        logger.debug("bodyfit internal (%s): the wrap's way out was not read", RULE_PLACED, exc_info=True)
+        return None
+
+
+def past_a_lid(at_mm, record: dict) -> bool:
+    """A way out at an opening's own lid (within 1.25 lid radii of its centre in the lid's plane, and about the plane:
+    the wrap's own test, inside._leak_refusal) is past that opening's mark - the user's to move, never a hole to
+    close."""
+    import numpy as np
+    at = np.asarray(at_mm, float)
+    offset = 0.1 * float(record.get("alpha_mm") or 0.0)
+    for o in (record.get("openings") or {}).values():
+        try:
+            c, n = np.asarray(o["centre_mm"], float), np.asarray(o["normal"], float)
+            half, lid = float(o["half_mm"]), float(o["lid_radius_mm"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not np.linalg.norm(n) > 0:
+            continue
+        n = n / np.linalg.norm(n)
+        rel = at - c
+        ax = float(rel @ n)
+        if float(np.linalg.norm(rel - ax * n)) <= 1.25 * lid and abs(ax) <= max(0.5 * half, 4.0 * offset):
+            return True
+    return False
 
 
 def _opening_sizes(patches: list) -> list[float]:
@@ -274,5 +323,5 @@ async def staged(ws: Path, state, publish, again: Callable[[], _R]) -> _R:
     return rec
 
 
-__all__ = ["CHOICE_FILE", "CLOSED_FILE", "LeakAsked", "RULE", "choice_record", "choice_words", "close_for_run",
-           "closed_words", "leak_of", "staged", "tell_closed", "wall_cell_mm"]
+__all__ = ["CHOICE_FILE", "CLOSED_FILE", "RULE_PLACED", "LeakAsked", "RULE", "choice_record", "choice_words",
+           "close_for_run", "closed_words", "leak_of", "past_a_lid", "staged", "tell_closed", "wall_cell_mm"]

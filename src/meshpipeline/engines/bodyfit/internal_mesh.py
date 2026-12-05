@@ -55,6 +55,31 @@ WALL_REFITS = 3
 MAX_COARSEN = 4.0
 
 
+def cap_of_face(c, area_mm2, caps: list[dict], tol: float) -> str | None:
+    """Which opening a CAD face of the fluid is (None: the wall): the cap whose recorded face centre (fluid_solid's
+    face_centroids, metres) lies within `tol` (mm) of the face's centre `c` (mm). INT-tmp34: faces whose centres
+    coincide (a ring and the disc it rims, two openings on one end) are told apart by area - of the caps within reach,
+    the one whose recorded face area (face_areas, m2) is nearest the face's own (`area_mm2()`, read only then), by
+    ratio; then the nearest centre, as before."""
+    import math
+    best = None
+    a_s: float | None = None
+    for cp in caps:
+        areas = cp.get("face_areas") or []
+        for j, fc in enumerate(cp.get("face_centroids") or []):
+            d = float(np.linalg.norm(np.asarray(c, float) - MM * np.asarray(fc, float)))
+            if d >= tol:
+                continue
+            miss = 0.0
+            if j < len(areas) and float(areas[j] or 0.0) > 0.0:
+                if a_s is None:
+                    a_s = float(area_mm2())
+                miss = abs(math.log(max(a_s, 1e-300) / (MM * MM * float(areas[j]))))
+            if best is None or (miss, d) < best[0]:
+                best = ((miss, d), str(cp["name"]))
+    return None if best is None else best[1]
+
+
 def wall_cells(spec: dict, triangles: int) -> int:
     """The cells a wall of `triangles` triangles makes on this plan: each carries its layers and about one
     tetrahedron, plus the volume's tetrahedra at the plan's typical size (internal_plan's estimate)."""
@@ -602,13 +627,8 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
                 role[s] = ""                       # between two fluid volumes: not a boundary
                 continue
             c = np.array(gmsh.model.occ.getCenterOfMass(2, s))
-            best = None
-            for cp in caps:
-                for fc in cp.get("face_centroids") or []:
-                    d = float(np.linalg.norm(c - MM * np.asarray(fc, float)))
-                    if d < 1e-4 * diag + 1e-6 and (best is None or d < best[0]):
-                        best = (d, cp["name"])
-            role[s] = best[1] if best else spec["wall_name"]
+            best = cap_of_face(c, lambda s=s: float(gmsh.model.occ.getMass(2, s)), caps, 1e-4 * diag + 1e-6)
+            role[s] = best if best else spec["wall_name"]
         names = [spec["wall_name"], *[c["name"] for c in caps]]
         missing = [n for n in names[1:] if n not in role.values()]
         rec["surfaces"] = {n: sum(1 for v in role.values() if v == n) for n in names}

@@ -45,18 +45,29 @@ RULE_LEFT_OUT = "INT-tmp19"
 CLOCK_FILE = "staging_deadline.json"
 RULE_CLOCK = "INT-tmp21"
 CLOCK_MIN_S = 120.0
+#: INT-tmp33: A WRAP STARTED PAST THE STAGING'S SHARE IS NOT STARVED. The staging's share is planned from the job's
+#: time at its start, but the B-rep path before the wrap is not clocked: when it ran past the share (in the lab, 12
+#: minutes of tessellation), the wrap - the last way before the run ends - got CLOCK_MIN_S, its program a minute, and
+#: timed out. It takes at least this share of the JOB's time left (CLOCK_FILE "job_until_epoch"); the rest is the mesh's
+RULE_LATE_WRAP = "INT-tmp33"
+LATE_WRAP_SHARE = 0.5
 
 
-def clocked(workspace, timeout_s: float) -> float:
+def clocked(workspace, timeout_s: float, *, now: float | None = None) -> float:
     """INT-tmp21: the wrap's time - `timeout_s`, cut to what is left until the deadline written beside the run
-    (CLOCK_FILE: {"until_epoch"}), never under CLOCK_MIN_S; `timeout_s` itself when no deadline was written."""
+    (CLOCK_FILE: {"until_epoch"}), never under CLOCK_MIN_S; `timeout_s` itself when no deadline was written.
+    INT-tmp33: never under LATE_WRAP_SHARE of the job's own time left ({"job_until_epoch"}, when written)."""
     try:
-        until = float(json.loads((Path(workspace) / CLOCK_FILE).read_text()).get("until_epoch") or 0.0)
+        got = json.loads((Path(workspace) / CLOCK_FILE).read_text())
+        until = float(got.get("until_epoch") or 0.0)
+        job_until = float(got.get("job_until_epoch") or 0.0)
     except (OSError, ValueError, TypeError, AttributeError):
         return float(timeout_s)
     if until <= 0.0:
         return float(timeout_s)
-    return float(min(float(timeout_s), max(CLOCK_MIN_S, until - time.time())))
+    t = time.time() if now is None else float(now)
+    floor = max(CLOCK_MIN_S, LATE_WRAP_SHARE * (job_until - t)) if job_until > 0.0 else CLOCK_MIN_S
+    return float(min(float(timeout_s), max(floor, until - t)))
 
 
 def _report_path(ws: Path) -> Path:

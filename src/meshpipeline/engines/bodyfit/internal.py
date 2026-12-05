@@ -224,20 +224,29 @@ def plan_staging_clock(ws: Path, budget: float | None, *, now: float | None = No
     if budget is None or budget <= 0:
         f.unlink(missing_ok=True)
         return None
-    until = (_time.time() if now is None else now) + STAGING_BUDGET_SHARE * float(budget)
-    f.write_text(json.dumps({"until_epoch": until, "budget_s": float(budget), "rule": RULE_STAGING_CLOCK}))
+    t = _time.time() if now is None else now
+    until = t + STAGING_BUDGET_SHARE * float(budget)
+    # INT-tmp33: the job's own deadline beside it, so a wrap started past the staging's share is not starved
+    f.write_text(json.dumps({"until_epoch": until, "job_until_epoch": t + float(budget), "budget_s": float(budget),
+                             "rule": RULE_STAGING_CLOCK}))
     return until
+
+
+def engine_named(state) -> bool:
+    """Whether the engine may NOT be switched on its own (the user named the hex core): nothing else meshes after it.
+    False when it cannot be read."""
+    try:
+        from meshpipeline.pipeline.engine_fallback import may_switch_on_its_own
+        return not may_switch_on_its_own(state or {})
+    except Exception:  # noqa: BLE001 - who picked the engine unknown: as if another may follow
+        return False
 
 
 def aside_said(words: str, state) -> str:
     """INT-tmp7: the step-aside sentence, closed for who runs next: when the engine may not be switched on its own
     (the user named the hex core) nothing else meshes, so it never says the standard mesher builds the mesh instead."""
     from meshpipeline.engines.bodyfit import fluid_solid as FS
-    try:
-        from meshpipeline.pipeline.engine_fallback import may_switch_on_its_own
-        named = not may_switch_on_its_own(state or {})
-    except Exception:  # noqa: BLE001 - who picked the engine unknown: the sentence as it was written
-        named = False
+    named = engine_named(state)
     cut = words.rfind(" The standard mesher")
     if named and cut > 0:
         return words[: cut + 1] + FS.PINNED_TAIL
@@ -904,6 +913,20 @@ def _wrapped_fluid(ws: Path) -> dict:
     return {"ok": bool(rep_.get("built")), "volume_m3": vol or None, "inside_wrap": True}
 
 
+#: INT-tmp36: A TRIANGLE WALL WHOSE PASSAGES REFUSE IS NOT THE RUN'S END WHILE THE INSIDE WRAP IS UNTRIED. The staged
+#: wall meshed in the CAD fluid's place (INT-tmp15) or a triangle file's (INT-tmp1) is read for its passages (INT-tmp2);
+#: in the lab its inlet's lid stood on its own, joined to no wall, so no passage held the inlet, INT-tmp3 could not
+#: leave it out, and the run ended there - the inside wrap, which lids the openings where they were marked, never ran
+RULE_WRAP_AFTER_PASSAGES = "INT-tmp36"
+WRAP_AFTER_PASSAGES_WHY = "an opening of the wall staged from your part opened into nothing the mesh can fill"
+
+
+def wrap_not_tried(ws: Path) -> bool:
+    """INT-tmp36: whether the inside wrap has not run in this workspace (no report of it: built, refused or failed)."""
+    from meshpipeline.cad.alpha_wrap.inside_stage import read_report
+    return read_report(ws) is None
+
+
 def _inside_wrap_staging(ws: Path, state, why: str) -> dict | None:
     """INS-54 when the CAD fluid fails after the staging closed: the inside wrap's record, bound and written as the
     hex core reads it (finish_staging); None when it does not apply or failed for reasons of ours. Raises the wrap's
@@ -1190,6 +1213,26 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         import shutil
         shutil.rmtree(held, ignore_errors=True)
     rec, fluid, refused = held_split if held_split is not None else await passages_of(rec, fluid)
+    if refused and fluid.get("triangle_wall") and rec.get("source") != "inside_wrap" and wrap_not_tried(ws):
+        # INT-tmp36: the staged wall meshed in the CAD fluid's place (INT-tmp15, INT-tmp1) reads an opening into
+        # nothing: the inside wrap - the next way - builds the wall from the openings as marked before the run ends
+        try:
+            got_w = await LC.staged(ws, state, publish, lambda: _inside_wrap_staging(ws, state, WRAP_AFTER_PASSAGES_WHY))
+        except Exception as exc:  # noqa: BLE001 - the wrap's own stop: the passage refusal below stands
+            if isinstance(exc, LC.LeakAsked):
+                return await stop(STAGING_REFUSED)          # INT-tmp13: recorded with its two choices
+            logger.info("bodyfit internal (%s): the inside wrap did not settle it (%s: %s)", RULE_WRAP_AFTER_PASSAGES,
+                        type(exc).__name__, str(exc)[:200])
+            got_w = None
+        if got_w:
+            rec_w, fluid_w, refused_w = await passages_of(got_w, _wrapped_fluid(ws))
+            if not refused_w:
+                logger.info("bodyfit internal (%s): the inside wrap's wall is meshed instead - job_id=%s",
+                            RULE_WRAP_AFTER_PASSAGES, job_id)
+                await _tell(publish, "An opening of the wall staged from your part opened into nothing the mesh can "
+                                     "fill, so the hex core meshes the wall built by wrapping your part's inside from "
+                                     "the openings you marked instead.", "bodyfit:inside-wrap")
+                rec, fluid, refused = rec_w, fluid_w, ""
     if refused:
         # the shared staging's own stop (an opening into nothing a mesh can fill), as every internal engine says it
         from meshpipeline.cad.internal_surface import record_staging_stop
@@ -1203,8 +1246,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     from meshpipeline.engines.bodyfit import plan as P
     budget = D._time_budget(state)
     if budget is not None:
-        # LAD-cfd-21: the job's time left, which the internal routes' share is taken of (internal_run.run)
-        plan = P.write_spec(ws, {**plan, "time_budget_s": budget})
+        # LAD-cfd-21: the job's time left, which the internal routes' share is taken of (internal_run.run); INT-tmp35:
+        # with the hex core named by the user no next mesher takes the rest, so the routes' first share is not kept
+        plan = P.write_spec(ws, {**plan, "time_budget_s": budget, "routes_alone": engine_named(state)})
     if fluid.get("spaces"):
         # INS-53 / LAD-cfd-25: separate spaces, each with its own inlet and outlet - meshed one by one, side by side
         plan = P.write_spec(ws, {**plan, "spaces": fluid["spaces"]})
@@ -1264,7 +1308,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 plan2 = P.write_spec(ws, {k: v for k, v in plan2.items() if k != "spaces"})
         if plan2 is not None:
             if budget is not None:
-                plan2 = P.write_spec(ws, {**plan2, "time_budget_s": budget})
+                plan2 = P.write_spec(ws, {**plan2, "time_budget_s": budget, "routes_alone": engine_named(state)})
             note_native_payload(ws, [m for m in [*PAYLOAD, *space_files(plan2)] if (ws / m).exists()])
             await _tell(publish, "The fluid's own faces could not be meshed, so the hex core meshes the wall built by "
                                  "wrapping your part's inside instead.", "bodyfit:inside-wrap")
