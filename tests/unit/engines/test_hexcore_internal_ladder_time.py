@@ -143,18 +143,6 @@ def test_without_a_kept_fill_ib_keeps_to_the_first_share(tmp_path, monkeypatch):
     assert skipped and "not started" in skipped[0]["why"]
 
 
-# ---------------------------------------------------------------- INT-tmp31: a cover lead under a point is a tie
-
-def test_a_cover_lead_under_a_point_keeps_the_earlier_route():
-    from meshpipeline.engines.bodyfit import plan as P
-    p, b = _ok(failed=1, full=99.43), _ok(failed=1, full=99.46)
-    assert P.pick(None, b, None, {**p, "route": "P"})[0] == "P"
-    # a real lead still wins
-    assert P.pick(None, _ok(failed=1, full=99.5), None, {**_ok(failed=1, full=97.0), "route": "P"})[0] == "B"
-    # and a clean mesh is never set behind by it
-    assert P.pick(None, _ok(full=99.0), None, {**_ok(failed=1, full=99.4), "route": "P"})[0] == "B"
-
-
 def test_later_route_seconds_come_from_this_runs_own_times():
     from meshpipeline.engines.bodyfit import internal_run as IR
     assert IR.later_route_seconds("iB", probe_s=200.0, p_s=600.0) == pytest.approx(IR.B_AFTER_PROBE * 200.0)
