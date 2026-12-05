@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import re
 import shutil
+import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -451,6 +452,77 @@ def join_surface(pm: Path, patch: str) -> tuple[np.ndarray, np.ndarray]:
     return m["points"][used], inv.reshape(-1, 3)
 
 
+#: LAD-cfd-tmp67, THE CUBES ARE CUT HERE WHEN THE CUTTING TOOL STOPS: a subsetMesh that fails (any exit code, or a crash)
+#: is not the end of the cubes - the same cut is written from the mesh already read (subset_cells), the cut faces on
+#: the body's patch as subsetMesh puts them; the record says so
+RULE_SUBSET = "LAD-cfd-tmp67"
+
+
+def subset_cells(pm: Path, m: dict, keep: np.ndarray, patch: str, patches: list[dict] | None = None) -> dict:
+    """LAD-cfd-tmp67: the mesh in `pm` (read as `m`, cfd_cell_measures.read) cut to the cells where `keep` (bool per
+    cell) holds, written ascii: internal faces between kept cells stay (in their order, so upper-triangular order
+    holds), a face between a kept and a cut cell goes to `patch` (an existing patch; turned so it points out of the
+    kept cell), boundary faces of kept cells stay on their patches; points renumbered to the ones still used; the
+    zone and refinement files dropped. `patches`: the boundary as it was when `m` was read (a tool that stopped
+    half-way may have rewritten the file). Returns {cells, faces, cut_faces}."""
+    keep = np.asarray(keep, bool)
+    own, nei, start, size, verts, pts = (m["owner"], m["neighbour"], m["start"], m["size"], m["verts"], m["points"])
+    n_int = len(nei)
+    new_cell = np.cumsum(keep) - 1
+    patches = [dict(p) for p in (patches if patches is not None else read_boundary(pm))]
+    if not any(p["name"] == patch for p in patches):
+        raise ValueError(f"no patch {patch} to put the cut on")
+    ko, kn = keep[own[:n_int]], keep[nei]
+    inner = np.where(ko & kn)[0]
+    cut_o = np.where(ko & ~kn)[0]          # kept owner: the face already points out of it
+    cut_n = np.where(~ko & kn)[0]          # kept neighbour: the face is turned
+    order: list[tuple[int, bool]] = [(int(f), False) for f in inner]
+    owner = new_cell[own[inner]].tolist()
+    neighbour = new_cell[nei[inner]].tolist()
+    new_patches = []
+    for p in patches:
+        s0 = len(order)
+        fs = np.arange(p["startFace"], p["startFace"] + p["nFaces"])
+        fs = fs[keep[own[fs]]]
+        order += [(int(f), False) for f in fs]
+        owner += new_cell[own[fs]].tolist()
+        if p["name"] == patch:
+            # the cut's faces after the patch's own (subsetMesh -patch adds them to it)
+            cut = sorted([(int(new_cell[own[f]]), int(f), False) for f in cut_o]
+                         + [(int(new_cell[nei[f]]), int(f), True) for f in cut_n])
+            order += [(f, turn) for _c, f, turn in cut]
+            owner += [c for c, _f, _t in cut]
+        new_patches.append({**p, "startFace": s0, "nFaces": len(order) - s0})
+    face_v = []
+    for f, turn in order:
+        v = verts[start[f]:start[f] + size[f]]
+        face_v.append(v[::-1] if turn else v)
+    used = np.unique(np.concatenate(face_v)) if face_v else np.zeros(0, np.int64)
+    new_pt = np.full(len(pts), -1, np.int64)
+    new_pt[used] = np.arange(len(used))
+    for x in ("points", "faces", "owner", "neighbour") + _SNAPPY_EXTRA + _ZONES:
+        for ext in ("", ".gz"):
+            (pm / f"{x}{ext}").unlink(missing_ok=True)
+    loc = 'location "constant/polyMesh"; '
+    with (pm / "points").open("w") as fh:
+        fh.write(_HDR.format(cls="vectorField", extra=loc, obj="points"))
+        fh.write(f"{len(used)}\n(\n" + "\n".join(
+            "(" + " ".join(f"{c:.{WRITE_PRECISION}g}" for c in p) + ")" for p in pts[used].tolist()) + "\n)\n")
+    with (pm / "faces").open("w") as fh:
+        fh.write(_HDR.format(cls="faceList", extra=loc, obj="faces"))
+        fh.write(f"{len(face_v)}\n(\n")
+        fh.write("\n".join(f"{len(v)}({' '.join(map(str, new_pt[v].tolist()))})" for v in face_v))
+        fh.write("\n)\n")
+    n_cells = int(keep.sum())
+    note = f'note "nPoints:{len(used)} nCells:{n_cells} nFaces:{len(face_v)} nInternalFaces:{len(inner)}"; '
+    for name, vals in (("owner", owner), ("neighbour", neighbour)):
+        with (pm / name).open("w") as fh:
+            fh.write(_HDR.format(cls="labelList", extra=note + loc, obj=name))
+            fh.write(f"{len(vals)}\n(\n" + "\n".join(map(str, vals)) + "\n)\n")
+    write_boundary(pm, new_patches)
+    return {"cells": n_cells, "faces": len(face_v), "cut_faces": int(len(cut_o) + len(cut_n))}
+
+
 def write_cell_set(pm: Path, name: str, ids: np.ndarray) -> None:
     (pm / "sets").mkdir(parents=True, exist_ok=True)
     with (pm / "sets" / name).open("w") as fh:
@@ -678,7 +750,23 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
         rec.update(ok=False, why=why, words=words or "the cube fill could not be built for this part",
                    seconds=round(time.monotonic() - t0, 1))
         return rec
-    why_cast = _castellate(cdir, rec, foam=foam, bashrc=bashrc, deadline=deadline, ranks=ranks)
+    # LAD-cfd-tmp68: the cube cutting planned from counts; the clock past the plan's safety stop takes the next planned
+    # step (plain tetrahedra, with the time still left)
+    tri_area = 0.5 * np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
+    cls_area = {int(k): float(tri_area[core["_tri_class"] == k].sum()) for k in (core["fine_classes"] or {})}
+    plan = HX.castellate_plan(HX.estimate_cubes(spec, core, float(tri_area.sum()), cls_area), len(tris))
+    rec["cast_plan"] = plan
+    cast_end = min(deadline, time.monotonic() + float(plan["cap_s"]))
+    try:
+        why_cast = _castellate(cdir, rec, foam=foam, bashrc=bashrc, deadline=cast_end, ranks=ranks)
+    except subprocess.TimeoutExpired as exc:
+        # only the plan's own safety stop is answered here (a memory or stall stop, or the run's own end, as before)
+        if cast_end >= deadline or getattr(exc, "out_of_memory", False) or getattr(exc, "stalled", False):
+            raise
+        rec["cast_stopped_by_plan"] = True
+        return stop(f"the cube cutting passed its planned stop ({plan['cap_s']:.0f} s, planned {plan['planned_s']:.0f} s)",
+                    f"the cubes took far longer to cut than planned (stopped at {plan['cap_s']:.0f} s against a plan of "
+                    f"{plan['planned_s']:.0f} s), so plain tetrahedra fill the air with the time left")
     if why_cast:
         return stop(why_cast)
     pm = cdir / "constant" / "polyMesh"
@@ -744,14 +832,29 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
     if not removed[body_cells].all():
         return stop("cubes left on the body")
     keep = np.where(~removed)[0]
+    if not len(keep):
+        # every cube is within the band's reach of the body: there is no core to keep (the body fills the box)
+        return stop("no cubes past the cut", "the body leaves no room for cubes past the band round it, so plain "
+                                             "tetrahedra fill the air")
     write_cell_set(pm, "hexcore_keep", keep)
     # the cut's faces go to the body's patch (every cube on the body is taken out, so it holds nothing else; OpenFOAM
     # 11's subsetMesh takes only a patch the mesh has), which is then the join
-    rc = foam(cdir, f"subsetMesh hexcore_keep -patch {HX.BODY_PATCH} -overwrite", "log.subsetMesh", bashrc=bashrc,
-              timeout=deadline - time.monotonic())
+    try:
+        rc = foam(cdir, f"subsetMesh hexcore_keep -patch {HX.BODY_PATCH} -overwrite", "log.subsetMesh",
+                  bashrc=bashrc, timeout=deadline - time.monotonic())
+    except subprocess.TimeoutExpired:
+        raise
+    except Exception as exc:  # noqa: BLE001 - LAD-cfd-tmp67: a crash of the cutting tool is answered below
+        rc, rec["subset_crash"] = -1, type(exc).__name__
     shutil.rmtree(pm / "sets", ignore_errors=True)
     if rc != 0:
-        return stop(f"subsetMesh rc {rc}")
+        # LAD-cfd-tmp67: the same cut written from the mesh already read - the cubes are kept
+        rec.update(subset_tool_rc=rc, subset_rule=RULE_SUBSET)
+        logger.warning("bodyfit: the cubes' cutting tool stopped (rc %s); the cut is written here", rc)
+        try:
+            rec["subset_here"] = subset_cells(pm, m, ~removed, HX.BODY_PATCH, patches)
+        except (OSError, ValueError, IndexError) as exc:
+            return stop(f"subset: {type(exc).__name__}: {str(exc)[:160]}")
     patches = read_boundary(pm)
     for p in patches:
         if p["name"] == HX.BODY_PATCH:
@@ -760,7 +863,7 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, deadline: float
             p["body"] = re.sub(r"\s*inGroups\s+[^;]*;", "", p["body"])
     write_boundary(pm, patches)
     if not {p["name"]: p["nFaces"] for p in patches}.get(HX.JOIN_CORE):
-        return stop("no join")
+        return stop("no join", "the cubes kept do not meet the band round the body, so plain tetrahedra fill the air")
     try:
         rec.update(split_join(pm, HX.JOIN_CORE))
         pts, tri = join_surface(pm, HX.JOIN_CORE)

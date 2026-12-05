@@ -266,3 +266,123 @@ def test_a_spare_that_cannot_be_copied_stays_in_place_and_says_so(tmp_path):
     out = LR.keep_spare(tmp_path, {}, layers_asked=3, layers_built=0, words="")
     assert out["spare"] is True and out["dir"] is None and "constant/polyMesh" in out["kept_why"]
     assert out["reason"] == LR.SPARE_CLASS
+
+
+def _row_of_cubes(pm: Path, n: int = 3) -> None:
+    """n unit cubes in a row along x, written ascii: patch 'body' = the x=0 end, 'walls' = every other outside face."""
+    def p(i, j, k):
+        return i + (n + 1) * (j + 2 * k)
+    pts = [(i, j, k) for k in (0, 1) for j in (0, 1) for i in range(n + 1)]
+
+    def xf(a):
+        return [p(a, 0, 0), p(a, 1, 0), p(a, 1, 1), p(a, 0, 1)]
+    inner = [(xf(i + 1), i, i + 1) for i in range(n - 1)]
+    body = [(xf(0)[::-1], 0)]
+    walls = [(xf(n), n - 1)]
+    for i in range(n):
+        for b, sgn in ((0, -1), (1, 1)):
+            f = [p(i, b, 0), p(i, b, 1), p(i + 1, b, 1), p(i + 1, b, 0)]
+            walls.append((f if sgn > 0 else f[::-1], i))
+            g = [p(i, 0, b), p(i + 1, 0, b), p(i + 1, 1, b), p(i, 1, b)]
+            walls.append((g if sgn > 0 else g[::-1], i))
+    faces = [f for f, _o, _n in inner] + [f for f, _o in body] + [f for f, _o in walls]
+    owner = [o for _f, o, _n in inner] + [o for _f, o in body] + [o for _f, o in walls]
+    pm.mkdir(parents=True)
+    hdr = HB._HDR
+    loc = 'location "constant/polyMesh"; '
+    (pm / "points").write_text(hdr.format(cls="vectorField", extra=loc, obj="points") + f"{len(pts)}\n(\n"
+                               + "\n".join(f"({x} {y} {z})" for x, y, z in pts) + "\n)\n")
+    (pm / "faces").write_text(hdr.format(cls="faceList", extra=loc, obj="faces") + f"{len(faces)}\n(\n"
+                              + "\n".join(f"4({' '.join(map(str, f))})" for f in faces) + "\n)\n")
+    (pm / "owner").write_text(hdr.format(cls="labelList", extra=loc, obj="owner") + f"{len(owner)}\n(\n"
+                              + "\n".join(map(str, owner)) + "\n)\n")
+    (pm / "neighbour").write_text(hdr.format(cls="labelList", extra=loc, obj="neighbour") + f"{len(inner)}\n(\n"
+                                  + "\n".join(str(nb) for _f, _o, nb in inner) + "\n)\n")
+    HB.write_boundary(pm, [
+        {"name": "body", "nFaces": 1, "startFace": len(inner), "body": " type wall; nFaces 0; startFace 0; "},
+        {"name": "walls", "nFaces": len(walls), "startFace": len(inner) + 1,
+         "body": " type patch; nFaces 0; startFace 0; "}])
+
+
+def _outward(m, f: int, cell_centre) -> bool:
+    v = m["points"][m["verts"][m["start"][f]:m["start"][f] + m["size"][f]]]
+    nrm = np.cross(v[1] - v[0], v[2] - v[0])
+    return float(np.dot(nrm, v.mean(axis=0) - cell_centre)) > 0
+
+
+def test_the_cut_is_written_here_when_the_cutting_tool_stops(tmp_path):
+    # LAD-cfd-tmp67: kept cubes, the cut faces on the body's patch pointing out of the kept cells, closed cells
+    from meshpipeline.engines import cfd_cell_measures as CM
+    for keep, centres in (([True, True, False], [(0.5, .5, .5), (1.5, .5, .5)]), ([False, False, True], [(2.5, .5, .5)])):
+        pm = tmp_path / str(keep.index(True)) / "constant" / "polyMesh"
+        _row_of_cubes(pm)
+        m = CM.read(pm.parent.parent)
+        out = HB.subset_cells(pm, m, np.array(keep), "body")
+        assert out["cells"] == sum(keep) and out["cut_faces"] == 1
+        m2 = CM.read(pm.parent.parent)
+        assert m2["n_cells"] == sum(keep) and len(m2["neighbour"]) == sum(keep) - 1
+        pat = {p["name"]: p for p in HB.read_boundary(pm)}
+        assert pat["body"]["nFaces"] == 1 + int(keep[0]) and pat["walls"]["nFaces"] == 4 * sum(keep) + int(keep[-1])
+        f = pat["body"]["startFace"] + pat["body"]["nFaces"] - 1     # the cut's face comes after the patch's own
+        assert _outward(m2, f, np.array(centres[int(m2["owner"][f])]))
+        # every cell closed: its faces' area vectors, turned outward, sum to zero
+        tot = np.zeros((m2["n_cells"], 3))
+        for g in range(len(m2["owner"])):
+            v = m2["points"][m2["verts"][m2["start"][g]:m2["start"][g] + m2["size"][g]]]
+            a = 0.5 * np.cross(v[2] - v[0], v[3] - v[1])
+            tot[m2["owner"][g]] += a
+            if g < len(m2["neighbour"]):
+                tot[m2["neighbour"][g]] -= a
+        assert np.abs(tot).max() < 1e-12
+        assert len(m2["points"]) == 4 * (sum(keep) + 1)
+
+
+def test_the_cube_cutting_is_planned_from_counts():
+    # LAD-cfd-tmp68: no levels -> the coarse block only; a wall adds its shells; seconds at fixed rates; the stop is wide
+    from meshpipeline.engines.bodyfit import hexcore as HX
+    spec = {"domain_min": [0, 0, 0], "domain_max": [8.0, 4.0, 4.0]}
+    core = {"cube_max_m": 1.0, "distance_levels": [(0.2, 2), (0.6, 1)], "between": 0}
+    assert HX.estimate_cubes(spec, {**core, "distance_levels": []}, 1.0) == 128
+    one = HX.estimate_cubes(spec, core, 1.0)
+    two = HX.estimate_cubes(spec, core, 2.0)
+    assert 128 < one < two
+    v2, v1 = HX.shell_volume(1.0, 0.2, 128), HX.shell_volume(1.0, 0.6, 128)
+    assert one == round(v2 / 0.25 ** 3 + (v1 - v2) / 0.5 ** 3 + (128 - v1))
+    assert HX.estimate_cubes(spec, {**core, "between": 3}, 1.0) > one          # the octree's buffer cubes
+    p = HX.castellate_plan(1_000_000, 500_000)
+    assert p["planned_s"] == round(HX.CAST_FIXED_S + HX.CAST_S_PER_MCUBE + 0.5 * HX.CAST_S_PER_MTRI, 1)
+    assert p["cap_s"] == max(HX.CAST_CAP_FLOOR_S, HX.CAST_CAP_FACTOR * p["planned_s"])
+    assert HX.castellate_plan(1000, 1000)["cap_s"] == HX.CAST_CAP_FLOOR_S
+
+
+def _write_binary_stl(path: Path, tris_mm: np.ndarray) -> None:
+    dt = np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")])
+    rec = np.zeros(len(tris_mm), dt)
+    rec["v"] = tris_mm
+    with path.open("wb") as fh:
+        fh.write(b"\0" * 80 + np.uint32(len(tris_mm)).tobytes() + rec.tobytes())
+
+
+def test_the_cube_cutting_past_its_planned_stop_gives_way_to_tetrahedra(tmp_path, monkeypatch):
+    import subprocess
+
+    import pytest
+    _write_binary_stl(tmp_path / "bodyfit_surface.stl", _box_tris([-50, -50, -50], [50, 50, 50]))
+    spec = {"wall_m": 0.01, "far_m": 0.16, "domain_min": [-1.0, -1.0, -1.0], "domain_max": [1.0, 1.0, 1.0],
+            "layers": 0, "wall_name": "body", "flow_axis": 0, "flow_sign": 1}
+
+    def slow(*_a, **_k):
+        raise subprocess.TimeoutExpired("castellation", 5)
+    monkeypatch.setattr(HB, "_castellate", slow)
+    monkeypatch.setattr(HB, "_write_case", lambda *a, **k: None)     # the case files are not this test
+    rec = HB.build_core(tmp_path, spec, foam=lambda *a, **k: 0, bashrc="", deadline=time_now() + 1e6)
+    assert rec["ok"] is False and rec["cast_stopped_by_plan"] and rec["cast_plan"]["cubes_planned"] > 0
+    assert "plain tetrahedra" in rec["words"] and "planned" in rec["words"]
+    # the run's own end is not the plan's stop: as before, it goes up to the caller
+    with pytest.raises(subprocess.TimeoutExpired):
+        HB.build_core(tmp_path, spec, foam=lambda *a, **k: 0, bashrc="", deadline=time_now() + 10)
+
+
+def time_now() -> float:
+    import time
+    return time.monotonic()
