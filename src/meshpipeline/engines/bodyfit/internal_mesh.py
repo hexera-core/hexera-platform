@@ -60,17 +60,41 @@ PUT_BACK_RULE = "INT-tmp40"
 PUT_BACK_REACH_CELLS = 1.0
 
 
-def cap_of_face(c, area_mm2, caps: list[dict], tol: float) -> str | None:
+#: INT-tmp49: A FACE IS AN OPENING'S ONLY WHEN IT LIES ON THAT OPENING'S RECORDED FACE - never larger than it (by
+#: more than CAP_AREA_SLACK) and, where the record holds the face's rim box (fluid_solid's face_boxes), its own rim
+#: inside that box (within CAP_BOX_REACH of the box's size). A centre that merely coincides is not enough: a cyclone's
+#: flat lid round its outlet mouth, in the mouth's plane and on its axis, was named the outlet (24.6 times it).
+RULE_ON_CAP = "INT-tmp49"
+CAP_AREA_SLACK = 0.05
+CAP_BOX_REACH = 0.05
+
+
+def box_within(box, rec_box, tol: float) -> bool:
+    """INT-tmp49: a face's rim box ([x0, y0, z0, x1, y1, z1]) inside a recorded one, within CAP_BOX_REACH of the
+    recorded box's size (at least `tol`)."""
+    b = np.asarray(box, float).reshape(-1)
+    r = np.asarray(rec_box, float).reshape(-1)
+    if b.size != 6 or r.size != 6:
+        return True                                     # nothing to hold it to
+    reach = max(float(tol), CAP_BOX_REACH * float(np.linalg.norm(r[3:] - r[:3])))
+    return bool(np.all(b[:3] >= r[:3] - reach) and np.all(b[3:] <= r[3:] + reach))
+
+
+def cap_of_face(c, area_mm2, caps: list[dict], tol: float, box_mm=None) -> str | None:
     """Which opening a CAD face of the fluid is (None: the wall): the cap whose recorded face centre (fluid_solid's
     face_centroids, metres) lies within `tol` (mm) of the face's centre `c` (mm). INT-tmp34: faces whose centres
     coincide (a ring and the disc it rims, two openings on one end) are told apart by area - of the caps within reach,
     the one whose recorded face area (face_areas, m2) is nearest the face's own (`area_mm2()`, read only then), by
-    ratio; then the nearest centre, as before."""
+    ratio; then the nearest centre, as before. INT-tmp49: a recorded face is the face's only when the face is no larger
+    than it (CAP_AREA_SLACK) and, given `box_mm()` (the face's rim box, mm, read only then) and a recorded rim box
+    (face_boxes, metres), its rim lies inside that box - a wall face whose centre merely coincides stays wall."""
     import math
     best = None
     a_s: float | None = None
+    b_s: list | None = None
     for cp in caps:
         areas = cp.get("face_areas") or []
+        boxes = cp.get("face_boxes") or []
         for j, fc in enumerate(cp.get("face_centroids") or []):
             d = float(np.linalg.norm(np.asarray(c, float) - MM * np.asarray(fc, float)))
             if d >= tol:
@@ -79,10 +103,38 @@ def cap_of_face(c, area_mm2, caps: list[dict], tol: float) -> str | None:
             if j < len(areas) and float(areas[j] or 0.0) > 0.0:
                 if a_s is None:
                     a_s = float(area_mm2())
-                miss = abs(math.log(max(a_s, 1e-300) / (MM * MM * float(areas[j]))))
+                ra = MM * MM * float(areas[j])
+                if a_s > (1.0 + CAP_AREA_SLACK) * ra:
+                    continue                            # INT-tmp49: larger than the cap's face, so not it
+                miss = abs(math.log(max(a_s, 1e-300) / ra))
+            if box_mm is not None and j < len(boxes) and len(boxes[j] or []) == 6:
+                if b_s is None:
+                    b_s = list(box_mm() or [])
+                if not box_within(b_s, MM * np.asarray(boxes[j], float), tol):
+                    continue                            # INT-tmp49: its rim reaches off the cap's face
             if best is None or (miss, d) < best[0]:
                 best = ((miss, d), str(cp["name"]))
     return None if best is None else best[1]
+
+
+def face_rim_box(gmsh, s: int) -> list[float]:
+    """INT-tmp49: the box of the points along every curve of gmsh surface `s` (fluid_solid.RIM_SAMPLES on each, the
+    model's units) - as fluid_solid records a cap face's; [] when it cannot be read."""
+    from meshpipeline.engines.bodyfit.fluid_solid import RIM_SAMPLES
+    try:
+        pts = []
+        for _d, cv in gmsh.model.getBoundary([(2, s)], combined=False, oriented=False):
+            lo, hi = gmsh.model.getParametrizationBounds(1, abs(cv))
+            ts = np.linspace(float(lo[0]), float(hi[0]), RIM_SAMPLES)
+            Q = np.asarray(gmsh.model.getValue(1, abs(cv), ts.tolist()), float).reshape(-1, 3)
+            if len(Q) and float(np.ptp(Q, axis=0).max()) > 0.0:     # a degenerate curve (a pole) is no rim
+                pts.append(Q)
+        if not pts:
+            return []
+        P = np.vstack(pts)
+        return [*P.min(axis=0).tolist(), *P.max(axis=0).tolist()]
+    except Exception:  # noqa: BLE001 - no box: the centre and the area decide, as before
+        return []
 
 
 def wall_cells(spec: dict, triangles: int) -> int:
@@ -631,7 +683,6 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
         caps = [c for c in fl.get("caps") or [] if c.get("role") in ("inlet", "outlet")]
         if len(vols) > 1:
             # INS-50: only the volumes on the fluid's side of its openings (fluid_side)
-            cap_c = [MM * np.asarray(fc, float) for cp in caps for fc in (cp.get("face_centroids") or [])]
             shared: dict[int, list[int]] = {}
             cap_faces: set[int] = set()
             for _, f in gmsh.model.getEntities(2):
@@ -639,7 +690,9 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
                 if len(up) > 1:
                     shared[f] = [int(u) for u in up]
                     c = np.array(gmsh.model.occ.getCenterOfMass(2, f))
-                    if any(float(np.linalg.norm(c - q)) < 1e-4 * diag + 1e-6 for q in cap_c):
+                    # INT-tmp49: on the cap's own face, as the naming below
+                    if cap_of_face(c, lambda f=f: float(gmsh.model.occ.getMass(2, f)), caps, 1e-4 * diag + 1e-6,
+                                   box_mm=lambda f=f: face_rim_box(gmsh, f)) is not None:
                         cap_faces.add(f)
             seed = spec.get("interior_point")
             seed_vol = None
@@ -661,7 +714,8 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
                 role[s] = ""                       # between two fluid volumes: not a boundary
                 continue
             c = np.array(gmsh.model.occ.getCenterOfMass(2, s))
-            best = cap_of_face(c, lambda s=s: float(gmsh.model.occ.getMass(2, s)), caps, 1e-4 * diag + 1e-6)
+            best = cap_of_face(c, lambda s=s: float(gmsh.model.occ.getMass(2, s)), caps, 1e-4 * diag + 1e-6,
+                               box_mm=lambda s=s: face_rim_box(gmsh, s))
             role[s] = best if best else spec["wall_name"]
         names = [spec["wall_name"], *[c["name"] for c in caps]]
         missing = [n for n in names[1:] if n not in role.values()]
