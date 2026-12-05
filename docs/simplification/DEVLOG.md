@@ -3351,3 +3351,18 @@ The reviewer found no bug this branch introduces. Kept, with reasons:
   ninety-fourth's reasons, raised now for the fifth time. Both outcomes mesh the part as uploaded and only the card's
   words and the training row's label differ; it is listed for the owner beside the margin as a judgement call.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a hundred-and-sixth review: one reason said right, three kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the hundred-and-fourth's proof that is not started (under PROOF_MIN_S left) was recorded as "the staging proof did not finish in the 1s left" - the clamped `left` of a proof that never ran | "no staging proof was started: the simplification's 600s had 0.4s left, so it was not proved". Test. The clock-sharing test, whose 1.6 s clock now fell under PROOF_MIN_S and so no longer started a proof (it passed on the shared words), lowers PROOF_MIN_S to keep testing a started one |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- The screen margin 0.5 against the recorded 0.8: the owner's item.
+- Picking while marking does not wait for the stage to settle: answered in the sixteenth review - marking exists only
+  while the confirmation form is open, before the stage settles; a mark made on a map a re-check replaced is refused
+  (409 MARKS_GONE) and marked again.
+- The branch's size (the split, above).

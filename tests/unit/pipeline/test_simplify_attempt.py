@@ -332,6 +332,7 @@ def test_the_staging_proof_shares_the_simplifications_clock(tmp_path, simplifies
     import meshpipeline.cad.simplify.simplify as S
     real = S.simplify_step_file
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_TIMEOUT_S", 1.6)
+    monkeypatch.setattr("meshpipeline.pipeline.simplify_attempt.PROOF_MIN_S", 0.5)   # a proof that IS started
     monkeypatch.setattr(S, "simplify_step_file", lambda *a, **k: (time.sleep(0.6), real(*a, **k))[1])
 
     def _slow_stage(geometry, engine="", budget_s=None, min_attempt_s=None):
@@ -398,5 +399,7 @@ def test_a_proof_with_no_time_left_is_not_started(tmp_path, simplifies, monkeypa
     assert 2.0 - 0.5 < SA.PROOF_MIN_S
     out = _run(_state(tmp_path))
     assert out["simplify_attempt"]["outcome"] == "not_proved" and staged == []
+    reason = out["simplify_attempt"]["reason"]
+    assert reason.startswith("no staging proof was started") and "did not finish" not in reason
     assert not list(Path(simplifies[0][0]).parent.glob("*-simplified*"))
     assert [p["outcome"] for (e, _op, p) in logged if e == "simplify_attempt"] == ["not_proved"]

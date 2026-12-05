@@ -249,6 +249,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     from meshpipeline.pipeline.simplify_promote import PromotionRefused, ProofOutOfTime, promote
     # every decline below deletes the simplified file: nothing reads it unless it is promoted (an abandoned proof that
     # then finds it gone only fails, and its answer is not waited for)
+    unstarted = False   # no proof was started: too little of the clock was left (PROOF_MIN_S)
     try:
         # hashed off the event loop: a simplified STEP can be large, and heartbeats and lease renewals run on it
         simplified = await asyncio.to_thread(_derived_source, original, destination,
@@ -259,6 +260,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         left = max(1.0, deadline - t_promote)
         if deadline - t_promote < PROOF_MIN_S:
             # NO TIME LEFT TO PROVE IT: the removal and the check spent the clock - not proved, as a proof that ran out
+            unstarted = True
             raise ProofOutOfTime(f"only {max(0.0, deadline - t_promote):.1f}s was left for the staging proof")
         try:
             update = await asyncio.wait_for(
@@ -286,6 +288,11 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         logger.info("node_simplify_attempt: %s - job_id=%s", exc, job_id)
         _log_unproved(job_id, simplified_report, measured, str(exc))
         destination.unlink(missing_ok=True)
+        if unstarted:
+            # none ran: never "did not finish in the 1s left" of a proof that was not started
+            return _declined(f"no staging proof was started: the simplification's "
+                             f"{scfg.CAD_SIMPLIFY_TIMEOUT_S:.0f}s had {max(0.0, deadline - t_promote):.1f}s left, "
+                             f"so it was not proved", outcome="not_proved", status="inconclusive")
         return _declined(f"the staging proof did not finish in the {left:.0f}s left of the simplification's "
                          f"{scfg.CAD_SIMPLIFY_TIMEOUT_S:.0f}s, so it was not proved", outcome="not_proved",
                          status="inconclusive")
