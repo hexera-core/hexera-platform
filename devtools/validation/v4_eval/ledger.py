@@ -21,7 +21,6 @@ import json
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any
 
 OUR_MESHER = "gmsh_prod"
 
