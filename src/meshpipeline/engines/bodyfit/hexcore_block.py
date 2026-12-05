@@ -598,12 +598,23 @@ def _write_case(core_dir: Path, spec: dict, core: dict, tris_m: np.ndarray) -> N
                    f"{FINE_PREFIX}{int(k)}")
 
 
+#: LAD-cfd-tmp28, THE CUBES ON A FIXED NUMBER OF RANKS: the castellation split over the job's cores gave a cube core that
+#: changes with the core count (wrapped blade, the same wall: 499,622 cubes on 4 cores, 499,685 on 8; each count the
+#: same run after run). On CASTELLATE_RANKS ranks, whatever the machine (mpirun oversubscribes a smaller job), the cubes
+#: are the same everywhere; None: the job's ranks, as from 1 Dec
+CASTELLATE_RANKS: int | None = 4
+RULE_FIXED_RANKS = "LAD-cfd-tmp28"
+
+
 def _castellate(cdir: Path, rec: dict, *, foam: Foam, bashrc: str, deadline: float, ranks: int) -> str:
     """blockMesh, then snappyHexMesh's castellation on `ranks` MPI ranks (foam_exec.snappy_on_ranks; the founder, 1 Dec:
     use the job's cores). A parallel run that stops is run again serial from a fresh block, and the record says so.
     Returns why it stopped ('' when the cubes are there)."""
     from meshpipeline.engines.bodyfit.foam_exec import snappy_on_ranks
     t = time.monotonic()
+    if CASTELLATE_RANKS:
+        rec.update(castellate_ranks_job=int(ranks), castellate_ranks_rule=RULE_FIXED_RANKS)
+        ranks = int(CASTELLATE_RANKS)
     for attempt in ((int(ranks),) if int(ranks) < 2 else (int(ranks), 1)):
         rc = foam(cdir, "blockMesh", "log.blockMesh", bashrc=bashrc, timeout=deadline - time.monotonic())
         if rc != 0:

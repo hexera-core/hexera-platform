@@ -88,7 +88,21 @@ def test_snappy_runs_on_the_ranks_and_serial_on_one(tmp_path):
     assert foam.cmds == ["snappyHexMesh"]
 
 
-def test_the_cubes_castellate_in_parallel_and_fall_back_to_serial(tmp_path):
+def test_the_cubes_castellate_on_the_same_ranks_whatever_the_job_has(tmp_path):
+    # LAD-cfd-tmp28: the cube core changed with the core count; on CASTELLATE_RANKS ranks it is the same everywhere
+    assert HB.CASTELLATE_RANKS == 4
+    for job in (2, 8, 32):
+        (tmp_path / str(job)).mkdir()
+        case = _case(tmp_path / str(job))
+        rec: dict = {}
+        foam = _Foam()
+        assert HB._castellate(case, rec, foam=foam, bashrc="", deadline=1e12, ranks=job) == ""
+        assert rec["castellate_ranks"] == 4 and rec["castellate_ranks_job"] == job
+        assert "numberOfSubdomains 4;" in (case / "system" / "decomposeParDict").read_text()
+
+
+def test_the_cubes_castellate_in_parallel_and_fall_back_to_serial(tmp_path, monkeypatch):
+    monkeypatch.setattr(HB, "CASTELLATE_RANKS", None)               # the job's ranks, as from 1 Dec
     case = _case(tmp_path)
     rec: dict = {}
     foam = _Foam()
