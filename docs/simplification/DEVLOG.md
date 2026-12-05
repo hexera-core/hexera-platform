@@ -3366,3 +3366,15 @@ Kept, with reasons:
   while the confirmation form is open, before the stage settles; a mark made on a map a re-check replaced is refused
   (409 MARKS_GONE) and marked again.
 - The branch's size (the split, above).
+
+## 2026-12-06 - a hundred-and-seventh review: nothing new, five kept
+
+The reviewer found no bug that blocks merging and none this branch introduces. Kept, with reasons:
+- (pre-existing) an engine fallback meshes a promoted geometry the proof staged for another engine: the same for a
+  promoted repair on main; it belongs with the owner's question of a way back to the replaced geometry (the
+  hundred-and-third).
+- The staging ladder's classification: the ninety-fourth (listed for the owner).
+- Picking while marking before the stage settles: the sixteenth and the hundred-and-sixth. A pick is carried into
+  the skin's frame by the view it was made in (frameOf), whatever is drawn over it.
+- The screen margin and where the whole-part check runs: the owner's items.
+- The branch's size (the split, above).
