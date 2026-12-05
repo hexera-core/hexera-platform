@@ -70,7 +70,7 @@ PORTS = [{"name": "inlet", "type": "inlet", "near_mm": [0, 0, 0], "diameter_mm":
 
 def stub_program(pieces_of):
     """A wrap program that writes the skin `pieces_of(offset)` returns (a list of closed triangle sets)."""
-    def run(soup, seeds, out, alpha, offset, *, timeout):
+    def run(soup, seeds, out, alpha, offset, **_kw):
         T = np.concatenate(pieces_of(offset))
         V, F = O.weld(T, tol=1e-9)
         O.write_stl(out, V, F)
@@ -81,7 +81,7 @@ def stub_program(pieces_of):
 @pytest.fixture
 def no_mmgs(monkeypatch):
     """The remesh hands the skin on as it is, its patches kept (mmgs is native)."""
-    def remesh(V, F, workdir, *, hmax, hmin, thin_floor, timeout, budget=RM.TRI_BUDGET, exe=None, patch=None):
+    def remesh(V, F, workdir, *, hmax, hmin, thin_floor, timeout=None, budget=RM.TRI_BUDGET, exe=None, patch=None):
         return V, F, {"hausdorff_mm": [hmax / 20.0], "patch_labels": np.asarray(patch), "triangles": int(len(F))}
     monkeypatch.setattr(RM, "remesh", remesh)
 
@@ -119,7 +119,7 @@ def test_a_counterbored_mouth_gets_a_lid_wider_than_its_counterbore():
 def test_a_straight_tube_gives_one_space_with_its_two_openings(tmp_path, no_mmgs):
     def skin(offset):
         return [cylinder(5.0 - offset, offset, 100.0 - offset)]
-    w = IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
+    w = IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, program=stub_program(skin),
                        log=lambda s: None)
     r = w.record
     assert r["alpha_mm"] == pytest.approx(min(1.25, r["diag_mm"] / IW.FIRST_ALPHA_DIAG), rel=1e-3)
@@ -142,7 +142,7 @@ def test_a_skin_outside_the_part_is_a_leak_named_with_its_hole(tmp_path, no_mmgs
     def skin(offset):                                       # the wrap got out and wrapped the part's outside
         return [cylinder(7.0 + offset, -offset, 100.0 + offset)]
     with pytest.raises(IW.InsideRefused) as e:
-        IW.wrap_inside(T, IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
+        IW.wrap_inside(T, IW.openings_of(PORTS), tmp_path, program=stub_program(skin),
                        log=lambda s: None)
     assert e.value.code == "leak" and e.value.users
     assert "not marked as an opening" in e.value.words
@@ -156,7 +156,7 @@ def test_a_plug_in_the_bore_keeps_both_spaces_and_says_the_wall_between(tmp_path
     def skin(offset):                                       # the inlet's space ends at z=45, the outlet's at z=55
         return [cylinder(5.0 - offset, offset, 45.0 - offset), cylinder(5.0 - offset, 55.0 + offset, 100.0 - offset)]
     part = np.concatenate([tube(), cylinder(5.0, 45.0, 55.0, nz=4)])          # the plug: metal across the bore
-    w = IW.wrap_inside(part, IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
+    w = IW.wrap_inside(part, IW.openings_of(PORTS), tmp_path, program=stub_program(skin),
                        log=lambda s: None)
     sa = w.record["spaces_apart"]
     assert sa["inlet"] == "inlet" and sa["apart"][0]["openings"] == ["outlet"]
@@ -171,7 +171,7 @@ def test_two_spaces_that_touch_are_a_seam_not_a_wall(tmp_path, no_mmgs):
     def skin(offset):
         return [cylinder(5.0 - offset, offset, 50.0 - offset), cylinder(5.0 - offset, 50.0 + offset, 100.0 - offset)]
     part = np.concatenate([tube(), _disc(5.0, 50.0), _disc(5.0, 50.0)[:, ::-1]])  # a sheet across the bore
-    w = IW.wrap_inside(part, IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
+    w = IW.wrap_inside(part, IW.openings_of(PORTS), tmp_path, program=stub_program(skin),
                        log=lambda s: None)
     sa = w.record["spaces_apart"]
     assert sa["apart"][0]["seam"] and "seam" in sa["words"] and "touch" in sa["words"]
@@ -179,7 +179,7 @@ def test_two_spaces_that_touch_are_a_seam_not_a_wall(tmp_path, no_mmgs):
 
 def test_one_opening_alone_is_refused_before_any_wrap(tmp_path):
     with pytest.raises(IW.InsideRefused) as e:
-        IW.wrap_inside(tube(), IW.openings_of(PORTS[:1]), tmp_path, timeout_s=60, program=None)
+        IW.wrap_inside(tube(), IW.openings_of(PORTS[:1]), tmp_path, program=None)
     assert e.value.code == "too_few_openings"
 
 
@@ -308,7 +308,7 @@ def test_the_hex_core_surface_of_a_wrapped_wall_keeps_its_patches(tmp_path, monk
     from meshpipeline.engines.bodyfit import internal_mesh as IM
     from meshpipeline.engines.bodyfit import internal_plan as IP
 
-    def remesh(V, F, workdir, *, hmax, hmin, thin_floor, timeout, budget=RM.TRI_BUDGET, exe=None, patch=None,
+    def remesh(V, F, workdir, *, hmax, hmin, thin_floor, timeout=None, budget=RM.TRI_BUDGET, exe=None, patch=None,
                sizes=None, ridge_deg=None):
         assert sizes is not None and len(sizes) == len(V)
         return V, F, {"hausdorff_mm": [hmax / 20.0], "patch_labels": np.asarray(patch), "triangles": int(len(F))}
@@ -369,7 +369,7 @@ def test_a_side_bore_marked_not_an_opening_is_closed_only_when_the_wrap_gets_out
     closed = IW.closed_of(marked)
     sizes = []
 
-    def program(soup, seeds, out, alpha, offset, *, timeout):
+    def program(soup, seeds, out, alpha, offset, **_kw):
         n = len(MO.read_stl(soup))
         sizes.append(n)
         if n == sizes[0]:                                # no marked hole lidded: it gets out by the stem bore
@@ -379,7 +379,7 @@ def test_a_side_bore_marked_not_an_opening_is_closed_only_when_the_wrap_gets_out
         V, F = O.weld(np.concatenate(pieces), tol=1e-9)
         O.write_stl(out, V, F)
         return {"ok": True, "seconds": 0.1, "faces": int(len(F))}
-    w = IW.wrap_inside(T, IW.openings_of(PORTS), tmp_path, timeout_s=600, program=program, log=lambda s: None,
+    w = IW.wrap_inside(T, IW.openings_of(PORTS), tmp_path, program=program, log=lambda s: None,
                        closed=closed)
     r = w.record
     assert r["sealed_marked"] == ["stem"]                # the bolt hole's lid was taken off again
@@ -397,7 +397,7 @@ def test_holes_marked_not_an_opening_are_left_alone_when_the_wrap_stays_in(tmp_p
 
     def skin(offset):
         return [cylinder(5.0 - offset, offset, 100.0 - offset)]
-    w = IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
+    w = IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, program=stub_program(skin),
                        log=lambda s: None, closed=closed)
     assert w.record["sealed_marked"] == [] and "sealed_holes" not in w.record
 
@@ -429,7 +429,7 @@ def test_a_wrapped_wall_far_from_the_part_is_handed_on_with_the_distance_told(tm
     # INT-tmp18 (was: refused too_far): the wall is handed on and its record says how far and where
     def skin(offset):                                   # a skin 1.5 mm inside the bore everywhere
         return [cylinder(3.5, offset, 100.0 - offset)]
-    wall = IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, timeout_s=600, program=stub_program(skin),
+    wall = IW.wrap_inside(tube(), IW.openings_of(PORTS), tmp_path, program=stub_program(skin),
                           log=lambda s: None)
     far = wall.record["far"]
     assert far["rule"] == "INT-tmp18" and far["p95_mm"] > far["limit_mm"] and len(far["worst_at_mm"]) == 3
@@ -489,7 +489,7 @@ def test_a_gap_small_against_the_openings_is_closed_by_a_coarser_wrap_and_said(t
     T = T[~((c[:, 0] > 0) & (np.abs(c[:, 1]) < 0.6) & (np.abs(c[:, 2] - 50.0) < 0.6))]
     alphas = []
 
-    def program(soup, seeds, out, alpha, offset, *, timeout):
+    def program(soup, seeds, out, alpha, offset, **_kw):
         alphas.append(alpha)
         if alpha < 1.0:                                  # fine: it gets out by the gap and wraps the outside
             pieces = [cylinder(7.0 + offset, -offset, 100.0 + offset)]
@@ -498,7 +498,7 @@ def test_a_gap_small_against_the_openings_is_closed_by_a_coarser_wrap_and_said(t
         V, F = O.weld(np.concatenate(pieces), tol=1e-9)
         O.write_stl(out, V, F)
         return {"ok": True, "seconds": 0.1, "faces": int(len(F))}
-    w = IW.wrap_inside(T, IW.openings_of(PORTS), tmp_path, timeout_s=600, program=program, log=lambda s: None)
+    w = IW.wrap_inside(T, IW.openings_of(PORTS), tmp_path, program=program, log=lambda s: None)
     r = w.record
     assert r["small_gap_closed"]["alpha_mm"] == pytest.approx(r["alpha_mm"])
     assert alphas[0] < 1.0 <= r["alpha_mm"] <= IW.ESCALATE_PER_OPENING * 10.0

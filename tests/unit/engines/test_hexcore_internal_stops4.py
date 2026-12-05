@@ -3,31 +3,46 @@ heavy steps - the wrap program, gmsh, the mesher - faked or not reached). INT-tm
 from __future__ import annotations
 
 import json
-import time
 
 import pytest
 
 
 # ------------------------------------------------------------- INT-tmp33: a wrap started late is not starved ----
-def test_a_wrap_started_past_the_stagings_share_takes_half_the_jobs_time_left(tmp_path):
-    from meshpipeline.cad.alpha_wrap.inside_stage import CLOCK_MIN_S, LATE_WRAP_SHARE, RULE_LATE_WRAP, clocked
-    from meshpipeline.engines.bodyfit.internal import plan_staging_clock
-    assert RULE_LATE_WRAP == "INT-tmp33"
-    now = time.time()
-    plan_staging_clock(tmp_path, 1600.0, now=now - 720.0)      # 12 minutes ago: the share (800 s) ran out 80 s ago
-    got = clocked(tmp_path, 1800.0, now=now)
-    assert got == pytest.approx(LATE_WRAP_SHARE * (1600.0 - 720.0), abs=1.0) and got > CLOCK_MIN_S
-    # 20 s into the staging: half the job's time left (790 s), never less than the share's own 780 s; past the job's
-    # own end, the floor as before
-    assert clocked(tmp_path, 1800.0, now=now - 700.0) == pytest.approx(790.0, abs=1.0)
-    assert clocked(tmp_path, 1800.0, now=now + 2000.0) == CLOCK_MIN_S
-    assert clocked(tmp_path, 300.0, now=now) == 300.0                     # never past the wrap's own time
+def test_a_wrap_started_late_holds_no_clock_at_all():
+    # INT-tmp33 as amended by INT-tmp48: the wrap is never cut to a staging deadline or a share of the job's time -
+    # its programs run while they progress (watched), whenever the wrap started
+    import inspect
+
+    from meshpipeline.cad.alpha_wrap import inside as IW
+    from meshpipeline.cad.alpha_wrap import inside_stage as S
+    assert S.RULE_LATE_WRAP == "INT-tmp33"
+    for gone in ("clocked", "CLOCK_FILE", "CLOCK_MIN_S", "LATE_WRAP_SHARE", "STAGE_SECONDS"):
+        assert not hasattr(S, gone), gone
+    assert "timeout_s" not in inspect.signature(S.stage_by_inside_wrap).parameters
+    assert "timeout_s" not in inspect.signature(IW.wrap_inside).parameters
+    assert "timeout" not in inspect.signature(IW.run_inside_program).parameters
 
 
-def test_a_deadline_written_before_the_job_deadline_was_kept_reads_as_before(tmp_path):
-    from meshpipeline.cad.alpha_wrap.inside_stage import CLOCK_FILE, CLOCK_MIN_S, clocked
-    (tmp_path / CLOCK_FILE).write_text(json.dumps({"until_epoch": time.time() - 60.0}))
-    assert clocked(tmp_path, 1800.0) == CLOCK_MIN_S
+def test_a_stalled_wrap_program_comes_back_stalled_with_the_watchs_words(tmp_path, monkeypatch):
+    # #38: the wrap program stopped by its watch (never a clock) comes back {"ok": False, "stalled": True}: in
+    # wrap_inside a FINER wrap that does so keeps the coarser one already built; a first wrap is refused in these words
+    from meshpipeline.cad.alpha_wrap import inside as IW
+    from meshpipeline.cad.alpha_wrap import words as W
+    from meshpipeline.engines import progress_watch as PW
+    from meshpipeline.engines import watched_step as WS
+    t = [0.0]
+    w = PW.Watch("wrap", clock=lambda: t[0], plain="wrapping of the part")
+    t[0] = 2 * PW.STAGE_KINDS["wrap"].window_s
+    assert w.stuck() is not None
+
+    def stopped(args, kind, **kw):
+        assert kind == "wrap" and "timeout" not in kw
+        raise WS.StepStopped(args, w.record(stopped="process group"))
+    monkeypatch.setattr(WS, "run_captured", stopped)
+    r = IW.run_inside_program(tmp_path / "s.stl", tmp_path / "s.xyz", tmp_path / "o.stl", 1.0, 0.1, exe="wrapper")
+    assert r["ok"] is False and r["stalled"] and r["watch"]["words"] == r["why"]
+    assert "given up" in r["why"] and "minutes" in r["why"]
+    assert W.inside_refused_words("stalled", words=r["why"]) == r["why"]
 
 
 # ------------------------------------------------------- INT-tmp34: one face, one opening on a fluid domain ----
@@ -74,13 +89,12 @@ def test_the_meshs_surface_step_tells_faces_with_one_centre_apart_by_area():
 
 # ---------------------------------------------------------------- INT-tmp35: a short clock still meshes ----
 def test_no_route_waits_on_a_floor():
-    # INT-tmp35 as amended by INT-tmp43: a later route's slice is the clock's, never B_MIN_SECONDS
-    from meshpipeline.engines.bodyfit import ladder_clock as LC
-    from meshpipeline.engines.bodyfit.internal_run import RULE_SHORT_TIME, ladder_marks
+    # INT-tmp35 as amended by INT-tmp48: no floor, no slice - the order is the plan's, from counts
+    from meshpipeline.engines.bodyfit import runner as R
+    from meshpipeline.engines.bodyfit.internal_run import RULE_SHORT_TIME, ladder_order
     assert RULE_SHORT_TIME == "INT-tmp35"
-    m = ladder_marks({}, 40.0)
-    assert m[0] == pytest.approx(14.0) and m[-1] == pytest.approx(24.0) and len(m) == 3
-    assert LC.later_until(0.0, m, 1, now=14.0, followed=True) > 14.0
+    assert not hasattr(R, "B_MIN_SECONDS") and not hasattr(R, "ROUTES_SHARE") and not hasattr(R, "PROBE_SECONDS")
+    assert ladder_order({"layers": 2}) == ("iP", "iP1", "iB", "iA")
 
 
 def _fake_routes(monkeypatch, probe_s: float):
@@ -108,25 +122,24 @@ def _fake_routes(monkeypatch, probe_s: float):
 
 @pytest.mark.parametrize("probe_s", [4.0, 60.0])
 def test_with_little_time_left_the_planned_route_runs_and_meshes(tmp_path, monkeypatch, probe_s):
-    # INT-tmp43: whatever the probe measured, iP and then iB are tried for their counted reasons in their slices
+    # INT-tmp43 / 48: whatever the probe measured, iP and then iB are tried for their counted reasons
     IR, ran = _fake_routes(monkeypatch, probe_s)
-    spec = {"time_budget_s": 40.0, "layers": 2, "wall_name": "wall"}            # 35% of 40 s: 14 s for iP
-    out = IR._run_one(tmp_path, spec, timeout=600.0, bashrc="/dev/null", finish=False)
+    spec = {"layers": 2, "wall_name": "wall"}
+    out = IR._run_one(tmp_path, spec, bashrc="/dev/null", finish=False)
     assert ran[:2] == ["iP", "iB"]
     assert (out["bodyfit"].get("built") or {}).get("route") == "iB"
 
 
-def test_with_the_hex_core_named_the_first_share_is_not_kept_for_another_mesher(tmp_path, monkeypatch):
-    from meshpipeline.engines.bodyfit import runner as R
-    from meshpipeline.engines.bodyfit.internal_run import ROUTES_SHARE_ALL
-    IR, _ran = _fake_routes(monkeypatch, 4.0)
-    out = IR._run_one(tmp_path, {"time_budget_s": 40.0, "layers": 2, "wall_name": "wall", "routes_alone": True},
-                      timeout=600.0, bashrc="/dev/null", finish=False)
-    clock = out["bodyfit"]["clock"]
-    assert clock["share"] == ROUTES_SHARE_ALL and clock["alone"] == "INT-tmp35"
-    out2 = IR._run_one(tmp_path, {"time_budget_s": 40.0, "layers": 2, "wall_name": "wall"},
-                       timeout=600.0, bashrc="/dev/null", finish=False)
-    assert out2["bodyfit"]["clock"]["share"] == R.ROUTES_SHARE and "alone" not in out2["bodyfit"]["clock"]
+def test_the_hex_core_named_or_not_runs_the_same_ladder(tmp_path, monkeypatch):
+    # INT-tmp35 / 48: no share of a clock is kept for another mesher either way - the same planned routes run
+    IR, ran = _fake_routes(monkeypatch, 4.0)
+    out = IR._run_one(tmp_path, {"layers": 2, "wall_name": "wall", "routes_alone": True}, bashrc="/dev/null",
+                      finish=False)
+    first = list(ran)
+    ran.clear()
+    out2 = IR._run_one(tmp_path, {"layers": 2, "wall_name": "wall"}, bashrc="/dev/null", finish=False)
+    assert ran == first and out["bodyfit"]["ladder"]["order"] == out2["bodyfit"]["ladder"]["order"]
+    assert "clock" not in out["bodyfit"]
 
 
 # ----------------------------------------- INT-tmp36: a triangle wall whose passages refuse tries the inside wrap ----
@@ -163,7 +176,7 @@ def _drive_after_triangle_wall(tmp_path, monkeypatch, *, wrap_settles: bool):
     monkeypatch.setattr(D, "_tell", tell)
     monkeypatch.setattr(I, "stage", lambda *a, **kw: rec)
     monkeypatch.setattr(I, "fluid_job", lambda ws_, r: {"cad": "x"})
-    monkeypatch.setattr(I, "build_fluid", lambda ws_, job, guard_s=None: {"ok": False, "code": "cap_failed"})
+    monkeypatch.setattr(I, "build_fluid", lambda ws_, job: {"ok": False, "code": "cap_failed"})
     monkeypatch.setattr(I, "triangle_wall_staging", lambda ws_, state, r: (r, {"ok": True, "triangle_wall": True}))
 
     def wrap(ws_, state, why):
