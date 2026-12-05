@@ -466,7 +466,26 @@ def test_no_time_left_keeps_the_cubes_unweighed(tmp_path):
     r = _Routes(CLEAN, CLEAN)
     entry = dict(MISSED, filler=HX.CUBES)
     _settle(tmp_path, entry, r, left=10)
-    assert r.calls == [] and "too little time" in entry["filler_compared"]
+    # the real clock only as the safety stop: said as the run's limit, recorded as a guard
+    assert r.calls == [] and "time limit" in entry["filler_compared"] and entry["guard_tripped"] == "refill"
+
+
+def test_the_weighing_is_decided_by_planned_work_not_the_clock(tmp_path, monkeypatch):
+    # LAD-cfd-tmp26: a mesh too large to mesh again in its share of the job's stated time is not weighed, with all
+    # the time in the world on the clock; a small one is
+    from meshpipeline.engines.bodyfit import hexcore_block as HBk
+    budget = 2100.0
+    big = int(HBk.REFILL_CELLS_PER_S * HBk.REFILL_SHARE * budget) + 1
+    r = _Routes(CLEAN, CLEAN)
+    entry = dict(MISSED, filler=HX.CUBES, cells=big)
+    (tmp_path / HX.CORE_DIR).mkdir(exist_ok=True)
+    (tmp_path / "constant" / "polyMesh").mkdir(parents=True, exist_ok=True)
+    HB.settle(r, tmp_path, "A", entry, {**_spec(), "time_budget_s": budget}, record={"routes": []}, bashrc="",
+              deadline=1e18, threads=1, min_left=120, oq_of=lambda ws: None)
+    assert r.calls == [] and "too large to mesh twice" in entry["filler_compared"]
+    small = dict(MISSED, filler=HX.CUBES, cells=1000)
+    _settle(tmp_path, small, r)
+    assert r.calls
 
 
 def test_near_tie():

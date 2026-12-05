@@ -933,6 +933,20 @@ def fill_orthogonal_quality(ws: Path, spec: dict) -> float | None:
     return float(OQ_LOOK)
 
 
+#: LAD-cfd-tmp26, DECISIONS BY PLANNED WORK: the cube mesh is weighed against the same route with tetrahedra only when
+#: the tetrahedra's planned time (the mesh's cells at REFILL_CELLS_PER_S, a slow single-thread rate of the whole route
+#: P re-run: layers, fill, stitch, checks) is at most REFILL_SHARE of the job's stated time (spec time_budget_s); a
+#: real clock is only the safety stop past it
+RULE_PLANNED = "LAD-cfd-tmp26"
+REFILL_CELLS_PER_S = 2000.0
+REFILL_SHARE = 0.25
+
+
+def refill_seconds(entry: dict) -> float:
+    """LAD-cfd-tmp26: the planned seconds of meshing `entry`'s route again with tetrahedra (cells at the fixed rate)."""
+    return float(entry.get("cells") or 0) / REFILL_CELLS_PER_S
+
+
 def settle(route_fn: Callable[..., dict], ws: Path, route: str, entry: dict | None, spec: dict, *, record: dict,
            bashrc: str, deadline: float, threads: int, min_left: float,
            oq_of: Callable[[Path], float | None] | None = None) -> None:
@@ -955,8 +969,18 @@ def settle(route_fn: Callable[..., dict], ws: Path, route: str, entry: dict | No
         entry["filler_compared"] = ("not weighed against tetrahedra: what it missed is inside the layers, which the "
                                     "tetrahedra would build the same way")
         return
+    plan_s = refill_seconds(entry)
+    budget = float(spec.get("time_budget_s") or 0.0)
+    if budget > 0 and plan_s > REFILL_SHARE * budget:
+        # LAD-cfd-tmp26: decided by the planned work (cells at a fixed rate) against the job's stated time, never by
+        # the clock - the same part weighs the same on a loaded machine
+        entry["filler_compared"] = "not weighed against tetrahedra: too large to mesh twice in this job's time"
+        entry["refill_planned_s"] = round(plan_s)
+        return
     if deadline - time.monotonic() < min_left:
-        entry["filler_compared"] = "not weighed against tetrahedra: too little time left"
+        # the real clock only as a safety stop (the run's own end): recorded as a guard
+        entry["filler_compared"] = "not weighed against tetrahedra: the run reached its time limit"
+        entry["guard_tripped"] = "refill"
         return
     collapse = ws / "bodyfit_collapse.json"
     if route == "A2":
