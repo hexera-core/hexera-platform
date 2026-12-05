@@ -1128,12 +1128,23 @@ TOP_FAN_AREA = 4.5
 SHAPE_NEVER_ZERO = True
 
 
-def _floor_shape(s: np.ndarray, live0: np.ndarray, ms: float) -> np.ndarray:
+#: LAD-cfd-tmp31, THE CURVE RULE STEPS DOWN WHERE IT BREAKS THE LIMIT: where a face between two layer cells kept or
+#: raised by tmp27 is past FAN_FACE_MAX once built, those columns go back to the height the shape rules gave before
+#: tmp27 (at most), there alone - the stack still wraps round every curve where it stays inside the limit. The hull's
+#: tiny triangles at sharp seams (0.14 mm wall cells, skewed already when squashed flat) kept a stack under tmp27 and
+#: gave 991 side faces past 70 degrees, worst 86.2 (19 before tmp27; lab, 5 Dec)
+RULE_FAN_LOCAL = "LAD-cfd-tmp31"
+FAN_LOCAL_UNDO = True
+FAN_FACE_MAX = 68.0         # degrees: under the 70 the verdict holds, with room for the polyMesh's own centres
+FAN_UNDO_PASSES = 6
+
+
+def _floor_shape(s: np.ndarray, live0: np.ndarray, ms: float, plain: bool = False) -> np.ndarray:
     """LAD-cfd-tmp27: a shape rule's lowering stops at the least stack `ms` on a column that had one (SHAPE_NEVER_ZERO);
-    off, under `ms` is no column, as before."""
+    off (or `plain`: the rules as before tmp27), under `ms` is no column, as before."""
     s = np.asarray(s, dtype=float).copy()
     low = s < ms
-    if SHAPE_NEVER_ZERO:
+    if SHAPE_NEVER_ZERO and not plain:
         s[low & live0] = ms
         s[low & ~live0] = 0.0
     else:
@@ -1142,10 +1153,11 @@ def _floor_shape(s: np.ndarray, live0: np.ndarray, ms: float) -> np.ndarray:
 
 
 def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = False,
-                   ms: float = MIN_SCALE) -> np.ndarray:
+                   ms: float = MIN_SCALE, plain: bool = False) -> np.ndarray:
     """The two shape rules (FLAT_TOP, TOP_SHAPE_*): the stack lowered where its top cell would not be flat or its top
     triangle would be stretched, crowded or turned. `table`: CFDREQ-904's kept-first heights (the top layer of a
-    lowered column is then its own, not the planned one scaled)."""
+    lowered column is then its own, not the planned one scaled). `plain`: the rules as they were before LAD-cfd-tmp27
+    (no fan, no floor) - the height tmp31 steps a column back down to."""
     n = len(H) - 1
     if n == 0:
         return s
@@ -1154,7 +1166,7 @@ def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = F
     np.minimum.at(root, T.ravel(), np.repeat(np.sqrt(area), 3))
     flat = scale_for_top(H, FLAT_TOP * np.where(np.isfinite(root), root, 1e300), table, stepped)
     live0 = s > 0
-    if FAN_OUT_TOP and table is None and not stepped and float(H[-1]) > 0:
+    if FAN_OUT_TOP and not plain and table is None and not stepped and float(H[-1]) > 0:
         # LAD-cfd-tmp27: on a convex curve the top layer stands on a face wider than the wall's - FLAT_TOP is held
         # against that face (its width grows as the square root of the top's area over the wall's, about linearly in
         # the height: 1 + s q), so the stack wraps round a tight nose instead of being cut to nothing there
@@ -1173,7 +1185,7 @@ def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = F
         flat = np.maximum(flat, np.minimum(1.0, fan))
     rec["nodes_lowered_flat_top"] = int((flat < s - 1e-12).sum())
     s = _ratio_limit(np.minimum(s, flat), E, ds, stepped)
-    s = _floor_shape(s, live0, ms)
+    s = _floor_shape(s, live0, ms, plain)
     if stepped:
         s = stepped_snap(H, s, E)
     base_ang = _min_angle(V[T[:, 0]], V[T[:, 1]], V[T[:, 2]])
@@ -1186,7 +1198,7 @@ def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = F
         ang = _min_angle(Ptop[T[:, 0]], Ptop[T[:, 1]], Ptop[T[:, 2]])
         # LAD-cfd-tmp27: a top grown wider than its wall triangle with its shape kept is a convex curve fanning the
         # stack out - held only to TOP_FAN_AREA (under the prism check's own band), never to TOP_SHAPE_AREA's 2
-        hi = TOP_FAN_AREA if FAN_OUT_TOP else TOP_SHAPE_AREA[1]
+        hi = TOP_FAN_AREA if FAN_OUT_TOP and not plain else TOP_SHAPE_AREA[1]
         bad = live & ((r < TOP_SHAPE_AREA[0]) | (r > hi) | (ang < TOP_SHAPE_ANGLE * base_ang))
         rec[f"top_shape_bad_pass_{it}"] = int(bad.sum())
         if not bad.any():
@@ -1194,7 +1206,7 @@ def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = F
         nodes = np.unique(T[bad].ravel())
         lowered += len(nodes)
         s[nodes] *= TOP_SHAPE_CUT
-        s = _floor_shape(s, live0, ms)
+        s = _floor_shape(s, live0, ms, plain)
         s = _ratio_limit(s, E, ds, stepped)
         if stepped:
             s = stepped_snap(H, s, E)
@@ -1212,12 +1224,57 @@ def _shape_heights(V, T, D, s, H, E, rec, ds=None, table=None, stepped: bool = F
         np.add.at(cnt, E[both, 1], 1.0)
         cap = (1.0 + SMOOTH_HEIGHT_SLACK) * tot / np.maximum(cnt, 1.0)
         s = np.where(cnt > 0, np.minimum(s, cap), s)
-    s = _floor_shape(s, live0, ms)
+    s = _floor_shape(s, live0, ms, plain)
     if stepped:
         s = stepped_snap(H, s, E)
     rec["nodes_lowered_smooth"] = int((s < before - 1e-12).sum())
     rec["top_wrinkle_p99_deg"] = _wrinkle(V, T, D, s, H)
     return s
+
+
+def _fan_local_undo(stack: "LayerStack", s_plain: np.ndarray, E, ds, ms: float, carries, rec: dict) -> None:
+    """LAD-cfd-tmp31: the faces between layer cells measured as built; where one is past FAN_FACE_MAX and a column of
+    its two cells stands higher than the pre-tmp27 rules let it (s_plain), those columns step back down to that height
+    - there alone, a pass at a time. Recorded: the nodes stepped down, the faces past before and after, and where."""
+    undone = np.zeros(len(stack.s), bool)
+    ang, who, _side, _skw = cell_angles(stack) if stack.layered.any() else (np.zeros(0), None, None, None)
+    bad = ang > FAN_FACE_MAX
+    first = left = int(bad.sum())
+    for _ in range(FAN_UNDO_PASSES):
+        if not left:
+            break
+        nodes = np.unique(who[bad].ravel())
+        nodes = nodes[stack.s[nodes] > s_plain[nodes] + 1e-12]
+        if not len(nodes):
+            break
+        keep_s, keep_lay = stack.s.copy(), stack.layered.copy()
+        stack.s[nodes] = s_plain[nodes]
+        stack.s[stack.s < ms] = 0.0
+        stack.s = _ratio_limit(stack.s, E, ds, stack.stepped)
+        stack.s[stack.s < ms] = 0.0
+        if stack.stepped:
+            stack.s = stepped_snap(stack.H, stack.s, E)
+        stack.layered = carries(stack.s)
+        ang2, who2, _side, _skw = cell_angles(stack) if stack.layered.any() else (np.zeros(0), None, None, None)
+        bad2 = ang2 > FAN_FACE_MAX
+        if int(bad2.sum()) >= left:
+            # a face skewed already on the wall itself: stepping down does not square it - the pass is taken back
+            stack.s, stack.layered = keep_s, keep_lay
+            break
+        undone[nodes] = True
+        ang, who, bad, left = ang2, who2, bad2, int(bad2.sum())
+    rec["fan_rule"] = RULE_FAN_LOCAL
+    rec["fan_undo_nodes"] = int(undone.sum())
+    rec["fan_faces_past_before"] = int(first or 0)
+    rec["fan_faces_past_after"] = left
+    if undone.any():
+        # where: the stepped-down nodes grouped on a coarse grid (a twentieth of the wall's size), the biggest groups
+        P = stack.V[undone]
+        cell = max(float(np.ptp(stack.V, axis=0).max()) / 20.0, 1e-9)
+        key, inv, cnt = np.unique(np.floor(P / cell).astype(np.int64), axis=0, return_inverse=True, return_counts=True)
+        top = np.argsort(-cnt)[:8]
+        rec["fan_undo_at_mm"] = [{"at": P[inv.ravel() == g].mean(axis=0).round(2).tolist(), "nodes": int(cnt[g])}
+                                 for g in top]
 
 
 def _wrinkle(V, T, D, s, H) -> float:
@@ -1615,7 +1672,14 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     ds =(SLOPE_MAX * np.linalg.norm(V[E[:, 1]] - V[E[:, 0]], axis=1) / total) if total > 0 and SLOPE_MAX else None
     s = _ratio_limit(s, E, ds, stepped)
     s[s < ms] = 0.0
+    s_in = s.copy()
     s = _shape_heights(V, T, D, s, H, E, rec, ds, table, stepped=stepped, ms=ms)
+    # LAD-cfd-tmp31: the heights the shape rules gave before tmp27 - what a column steps back down to where tmp27's
+    # stack breaks the limit
+    s_plain = None
+    if FAN_LOCAL_UNDO and n > 0 and (SHAPE_NEVER_ZERO or (FAN_OUT_TOP and table is None and not stepped)):
+        s_plain = _shape_heights(V, T, D, s_in, H, E, {}, ds, table, stepped=stepped, ms=ms, plain=True)
+    del s_in
     forced = np.zeros(len(T), bool)                  # triangles made bare: a stair-step is left there
 
     def carries(s_):
@@ -1697,6 +1761,8 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         stack.layered = carries(stack.s)
     rec["nodes_lowered_cell_angle"] = int(lowered)
     del faces_now
+    if s_plain is not None:
+        _fan_local_undo(stack, s_plain, E, ds, ms, carries, rec)
     _PAIRS_LAST[:] = [None, None]
     stack.bands = step_bands(stack, rec)
     # the filler surface may not cross itself: where it does (two layer tops meeting across a slot, a top through a
