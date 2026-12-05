@@ -328,9 +328,10 @@ def test_the_aorta_stl_is_offered_every_internal_engine_once_they_take_surfaces(
     from meshpipeline.pipeline import engine_fallback as lad
     st = _state("snappy", "internal", "surface", input_kind="fluid-domain")
     assert not get_spec("snappy").admit(lad._declared_evidence(st, "snappy"))
-    # Netgen late: its tetrahedra are not the hex-dominant mesh snappy was approved for; hex core last on a triangle
-    # file (weak there: no CAD faces, INT-tmp1)
-    assert [r.engine for r in lad.ladder(st)] == ["snappy", "cfmesh", "vmtk", "gmsh", "netgen", "bodyfit"]
+    # Netgen late: its tetrahedra are not the hex-dominant mesh snappy was approved for; the hex core is no rung on a
+    # triangle file (weak there: no CAD faces and no delivered evidence, INT-tmp1) - never moved to on its own (INT-tmp29)
+    assert [r.engine for r in lad.ladder(st)] == ["snappy", "cfmesh", "vmtk", "gmsh", "netgen"]
+    assert lad.turf_holds_back("bodyfit", st)
 
 
 def test_a_future_engine_is_offered_from_its_spec_alone():
