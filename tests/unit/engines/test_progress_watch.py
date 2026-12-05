@@ -271,6 +271,29 @@ def test_hung_child_is_stopped_with_its_whole_process_group(tmp_path):
 
 
 @posix_only
+def test_a_helper_the_child_started_in_its_own_session_is_stopped_too(tmp_path):
+    pidfile = tmp_path / "helper.pid"
+    code = ("import subprocess,sys,time\n"
+            "p=subprocess.Popen(['sleep','300'], start_new_session=True)\n"
+            "open(sys.argv[1],'w').write(str(p.pid))\n"
+            "time.sleep(300)\n")
+    proc = subprocess.Popen([sys.executable, "-c", code, str(pidfile)], **pw.new_group())
+    try:
+        deadline = time.monotonic() + 10
+        while not (pidfile.exists() and pidfile.read_text().strip()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        helper = int(pidfile.read_text().strip())
+        assert pw.kill_group(proc, grace_s=1, sleep=time.sleep) == "process group"
+        deadline = time.monotonic() + 5
+        while _alive(helper) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not _alive(helper), "a helper in its own session outlived the stop"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+
+@posix_only
 def test_kill_group_never_signals_the_callers_own_group():
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])   # same group as us
     try:

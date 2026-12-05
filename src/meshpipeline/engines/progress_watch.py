@@ -486,13 +486,30 @@ def kill_group(proc: subprocess.Popen, *, grace_s: float = 10.0,
         return ""
     what = "process"
     pgid = None
+    own = None
     if os.name == "posix":
         try:
+            own = os.getpgid(0)
             pgid = os.getpgid(proc.pid)
-            if pgid == os.getpgid(0):
+            if pgid == own:
                 pgid = None
         except OSError:
             pgid = None
+    # EVERYTHING IT STARTED, read before the stop: a tool it started in a session of its own (a nested watched
+    # run, an mpirun helper) is not in its group and would outlive it (as sandbox/safe_exec._kill_process_group)
+    below_groups: set[int] = set()
+    if pgid is not None:
+        try:
+            from meshpipeline.sandbox.liveness import descendants
+            for pid in descendants(proc.pid):
+                try:
+                    g = os.getpgid(pid)
+                except OSError:
+                    continue
+                if g not in (pgid, own):
+                    below_groups.add(g)
+        except Exception:  # noqa: BLE001, S110 - the group stop below still runs
+            pass
 
     def _send(sig: int) -> None:
         try:
@@ -502,6 +519,11 @@ def kill_group(proc: subprocess.Popen, *, grace_s: float = 10.0,
                 proc.send_signal(sig)
         except (OSError, ProcessLookupError):
             pass
+        for g in below_groups:
+            try:
+                os.killpg(g, sig)
+            except (OSError, ProcessLookupError):
+                pass
 
     if pgid is not None:
         what = "process group"
