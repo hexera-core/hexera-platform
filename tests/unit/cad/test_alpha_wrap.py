@@ -236,3 +236,26 @@ def test_the_wrap_sentence_counts_the_skins():
     three = WD.delivered_words({"reason": "loose", "wall_pieces": 3})
     assert "one closed skin laid over it" in one
     assert "3 closed skins, one over each separate part of it, laid over it" in three
+
+
+def test_open_sheets_wrapped_on_both_sides_are_kept_at_their_size_never_escalated(tmp_path, monkeypatch):
+    # WALL-tmp20: a file of open sheets (most edges open) - the wrap that goes inside is the sheets wrapped on both
+    # sides, kept at its size and said; a closed body that leaks still escalates
+    V, F = box(n=4)
+    assert WR.open_edge_share(F) == 0.0
+    sheet = np.array([[0, 1, 2], [0, 2, 3]])
+    assert WR.open_edge_share(sheet) == pytest.approx(0.8)
+    calls: list[float] = []
+
+    def fake_wrap(soup, out, alpha, offset, *, timeout, exe=None):
+        calls.append(alpha)
+        O.write_stl(out, V, F)
+        return {"ok": True, "seconds": 0.1, "faces": len(F)}
+    monkeypatch.setattr(WR, "run_alphawrap", fake_wrap)
+    monkeypatch.setattr(WR, "hollow_share", lambda V_, F_, off: {"hollow": True, "share_under_limit": 0.6})
+    w = WR.wrap_outside(tmp_path / "soup.stl", tmp_path, 1000.0, timeout=60, alpha=5.0, sheets=True)
+    assert calls == [5.0]
+    assert w.record["sheets"]["rule"] == "WALL-tmp20" and w.record["sheets"]["thickness_mm"] == pytest.approx(1.0)
+    from meshpipeline.cad.alpha_wrap.words import delivered_words
+    said = delivered_words({"reason": "not_closed", "sheets": w.record["sheets"], "sealed_gap_mm": 10.0})
+    assert "wraps each one on both sides" in said and "sealed over" not in said

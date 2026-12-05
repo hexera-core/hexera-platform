@@ -86,9 +86,16 @@ def cad_patches(T: np.ndarray, sharp_deg: float = SHARP_DEG) -> np.ndarray:
     return lab.astype(np.int64)
 
 
+#: WALL-tmp21: a patch of at most this many triangles is searched whole, all such patches at once (a faceted triangle
+#: file is thousands of two-triangle patches: lab 063, 8,069 of them - one distance structure and one search each took
+#: 400 of the edges' 509 s)
+SMALL_PATCH = 24
+_CHUNK = 40_000
+
+
 class _Patches:
-    """The closest point on one patch of the file, with that face's normal; one distance structure per patch, built
-    when first asked."""
+    """The closest point on one patch of the file, with that face's normal; small patches searched whole together,
+    each larger one by its own distance structure, built when first asked."""
 
     def __init__(self, T: np.ndarray, lab: np.ndarray, spacing: float) -> None:
         self.T, self.lab, self.spacing = T, lab, float(spacing)
@@ -99,13 +106,44 @@ class _Patches:
         self.sd: dict = {}
         N = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
         self.N = N / np.maximum(np.linalg.norm(N, axis=1), 1e-300)[:, None]
+        # every small patch's triangles in one padded table (-1 past its end)
+        nlab = int(lab.max()) + 1 if len(lab) else 0
+        size = np.bincount(lab, minlength=nlab) if nlab else np.zeros(0, np.int64)
+        self.small = size <= SMALL_PATCH
+        k = int(size[self.small].max()) if self.small.any() else 0
+        self.pad = np.full((nlab, max(k, 1)), -1, np.int64)
+        for p, mem in self.members.items():
+            if self.small[p]:
+                self.pad[p, :len(mem)] = mem
+
+    def _closest_small(self, X: np.ndarray, L: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        from meshpipeline.cad.inside_space import _closest_on_triangles
+        Q, Nq = np.empty_like(X), np.empty_like(X)
+        K = self.pad.shape[1]
+        for s in range(0, len(X), _CHUNK):
+            x, tri = X[s:s + _CHUNK], self.pad[L[s:s + _CHUNK]]
+            m = len(x)
+            valid = tri >= 0
+            tt = np.where(valid, tri, tri[:, :1])
+            P = np.repeat(x, K, axis=0)
+            C = _closest_on_triangles(P, self.T[tt.ravel()])
+            d = np.linalg.norm(C - P, axis=1).reshape(m, K)
+            d[~valid] = np.inf
+            b = np.argmin(d, axis=1)
+            Q[s:s + m] = C.reshape(m, K, 3)[np.arange(m), b]
+            Nq[s:s + m] = self.N[tt[np.arange(m), b]]
+        return Q, Nq
 
     def closest(self, X: np.ndarray, L: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """(closest points, unit normals) of each X[i] on patch L[i]."""
         from meshpipeline.cad.inside_space import _closest_on_triangles
         from meshpipeline.cad.surface_wrap import SurfaceDistance
         Q, Nq = np.empty_like(X), np.empty_like(X)
-        for p in np.unique(L):
+        L = np.asarray(L, np.int64)
+        sm = self.small[L] if len(L) else np.zeros(0, bool)
+        if sm.any():
+            Q[sm], Nq[sm] = self._closest_small(X[sm], L[sm])
+        for p in np.unique(L[~sm]):
             i = np.flatnonzero(L == p)
             mem = self.members[int(p)]
             if int(p) not in self.sd:
@@ -216,17 +254,20 @@ SKIPPED_FACE_RULE = "WALL-tmp15"
 
 
 def recover(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, *, reach: float,
-            pinned: np.ndarray | None = None, sharp_deg: float = SHARP_DEG
+            pinned: np.ndarray | None = None, sharp_deg: float = SHARP_DEG, seconds: float | None = None
             ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
     """LAD-cfd-tmp18: (points, triangles, parent of each triangle in F, record) - the projected skin (V, F) with the
     file's sharp edges and junctions put back as rows of edges (see the module notes). `T_in[wet]`: the file's wetted
     triangles (mm); `reach`: how far a point may move (the wrap's rounding); `pinned`: points never moved or split
-    next to (a floor's cap)."""
+    next to (a floor's cap). `seconds` (WALL-tmp21): past it the skin is handed back as it came (record
+    "stopped_for_time"), or its put-backs end where they are."""
     from meshpipeline.cad.surface_wrap import SurfaceDistance
     from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
     t0 = time.monotonic()
+    stop = t0 + (float(seconds) if seconds is not None else float("inf"))
     V = np.asarray(V, np.float64)
     F = np.asarray(F, np.int64)
+    Vin, Fin = V, F
     T_in = np.asarray(T_in, np.float64).reshape(-1, 3, 3)
     Tw = T_in[np.asarray(wet, bool)]
     rec: dict = {"rule": RULE, "sharp_deg": sharp_deg, "reach_mm": round(float(reach), 4)}
@@ -295,6 +336,10 @@ def recover(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, *, 
             cross = E[(vlab[E[:, 0]] >= 0) & (vlab[E[:, 1]] >= 0) & (vlab[E[:, 0]] != vlab[E[:, 1]])]
             rec["crossing_edges"] = int(len(cross))
             X, found, mid, elen = meet(cross)
+    if time.monotonic() > stop:
+        # WALL-tmp21: out of its time - the skin as it came, said
+        rec.update(edge_points=0, stopped_for_time=True, seconds=round(time.monotonic() - t0, 1))
+        return Vin, Fin, np.arange(len(Fin)), rec
     rec["edge_points"] = int(found.sum())
     cross, X = cross[found], X[found]
     if not len(cross):
@@ -333,6 +378,9 @@ def recover(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, *, 
         put += int(len(back))
     crossing_rounds: list[int] = []
     for _ in range(CROSS_ROUNDS):
+        if crossing_rounds and time.monotonic() > stop:
+            rec["crossing_rounds_cut_for_time"] = True
+            break
         cr = wall_crossings(V1, F1)
         crossing_rounds.append(int(len(cr)))
         if not len(cr):
@@ -349,4 +397,115 @@ def recover(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, *, 
     return V1, F1, parent, rec
 
 
-__all__ = ["REACH_ALPHAS", "RULE", "SHARP_DEG", "cad_patches", "recover"]
+#: WALL-tmp22: INSIDE CORNERS ON THE MADE WALL. The wrap fills an inside corner (a fin's root on a hull, a step's foot)
+#: with a round of about its own size, and the re-meshed wall's triangles there run straight across from one face to the
+#: other: the corner comes out chamfered (lab vehicle, fin root: about 2 mm at three stations, 1.69 mm wrap). After the
+#: re-mesh, every wall edge whose two ends lie on two patches of the file that meet at an inside corner has its end
+#: nearer the line where they meet moved onto it (the meeting point found as LAD-cfd-tmp18 finds it), when that end is
+#: within CORNER_MOVE_SHARE of the edge of it; each point once, the nearest line taking it. Moves that fold or flatten a
+#: triangle or make the wall cross itself are undone. Inside corners only (each face lies on the other's flow side);
+#: outside edges are the traced rows' work
+CORNER_RULE = "WALL-tmp22"
+CORNER_MOVE_SHARE = 0.75
+
+
+def _point_normals(V: np.ndarray, F: np.ndarray) -> np.ndarray:
+    n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    vn = np.zeros_like(V)
+    for k in range(3):
+        np.add.at(vn, F[:, k], n)
+    return vn / np.maximum(np.linalg.norm(vn, axis=1), 1e-300)[:, None]
+
+
+def snap_corners(W: np.ndarray, WF: np.ndarray, T_in: np.ndarray, wet: np.ndarray, *, reach: float,
+                 pinned: np.ndarray | None = None, sharp_deg: float = SHARP_DEG, seconds: float = 120.0
+                 ) -> tuple[np.ndarray, dict]:
+    """WALL-tmp22: (points, record) - the made wall (W, WF; outward) with a point of every edge across an inside corner
+    of the file moved onto the corner's line (see CORNER_RULE's notes). Triangles never change; `reach`: how far a
+    wall point may lie from the file and still be read on a patch; `pinned`: points never moved."""
+    from meshpipeline.cad.surface_wrap import SurfaceDistance
+    from meshpipeline.engines.bodyfit.bodyfit_mesh import wall_crossings
+    t0 = time.monotonic()
+    W = np.asarray(W, np.float64)
+    F = np.asarray(WF, np.int64)
+    T_in = np.asarray(T_in, np.float64).reshape(-1, 3, 3)
+    Tw = T_in[np.asarray(wet, bool)]
+    rec: dict = {"rule": CORNER_RULE, "moved": 0}
+    if not len(Tw) or not len(F):
+        return W, rec
+    lab = cad_patches(Tw, sharp_deg)
+    spacing = max(float(reach), float(np.ptp(Tw.reshape(-1, 3), axis=0).max()) / 300.0)
+    d, j = SurfaceDistance(Tw, spacing).query(W)
+    vlab = np.where(d <= reach, lab[j], -1)
+    if pinned is not None:
+        vlab[np.asarray(pinned, bool)] = -1
+    E = _edges(F)
+    cross = E[(vlab[E[:, 0]] >= 0) & (vlab[E[:, 1]] >= 0) & (vlab[E[:, 0]] != vlab[E[:, 1]])]
+    rec["corner_edges"] = int(len(cross))
+    if not len(cross):
+        return W, rec
+    pa = _Patches(Tw, lab, spacing)
+    e0, e1 = cross[:, 0], cross[:, 1]
+    elen = np.linalg.norm(W[e1] - W[e0], axis=1)
+    mid = 0.5 * (W[e0] + W[e1])
+    A, B = vlab[e0], vlab[e1]
+    X, found = _meeting_points(pa, mid, A, B, CONVERGED_SHARE * elen, sharp_deg)
+    # inside corners only: each end's place on its own face lies on the other face's flow side (the wall's own outward
+    # normals - the file may be wound either way)
+    nw = _point_normals(W, F)
+    qa = pa.closest(W[e0], A)[0]
+    qb = pa.closest(W[e1], B)[0]
+    inside = (np.einsum("ij,ij->i", nw[e1], qa - X) > 0) & (np.einsum("ij,ij->i", nw[e0], qb - X) > 0)
+    rec["inside_corner_edges"] = int((found & inside).sum())
+    da = np.linalg.norm(W[e0] - X, axis=1)
+    db = np.linalg.norm(W[e1] - X, axis=1)
+    who = np.where(da <= db, e0, e1)
+    dist = np.minimum(da, db)
+    ok = found & inside & (dist <= CORNER_MOVE_SHARE * elen) & (dist > 0)
+    if not ok.any():
+        rec["seconds"] = round(time.monotonic() - t0, 1)
+        return W, rec
+    o = np.lexsort((dist[ok], who[ok]))
+    w_s, x_s = who[ok][o], X[ok][o]
+    first = np.r_[True, w_s[1:] != w_s[:-1]]
+    pts, to = w_s[first], x_s[first]
+    W1 = W.copy()
+    W1[pts] = to
+    moved = np.zeros(len(W), bool)
+    moved[pts] = True
+    n0 = np.cross(W[F[:, 1]] - W[F[:, 0]], W[F[:, 2]] - W[F[:, 0]])
+    a0 = np.linalg.norm(n0, axis=1)
+    for _ in range(20):
+        n1 = np.cross(W1[F[:, 1]] - W1[F[:, 0]], W1[F[:, 2]] - W1[F[:, 0]])
+        a1 = np.linalg.norm(n1, axis=1)
+        cosv = np.einsum("ij,ij->i", n0, n1) / np.maximum(a0 * a1, 1e-300)
+        bad = (cosv < np.cos(np.radians(FLIP_DEG))) | (a1 < 0.05 * a0)
+        back = np.unique(F[bad].ravel())
+        back = back[moved[back]]
+        if not len(back):
+            break
+        W1[back] = W[back]
+        moved[back] = False
+    before = set(np.asarray(wall_crossings(W, F), np.int64).tolist())
+    rounds: list[int] = []
+    for _ in range(CROSS_ROUNDS):
+        cr = np.asarray(wall_crossings(W1, F), np.int64)
+        new = cr[~np.isin(cr, list(before))] if before else cr
+        rounds.append(int(len(new)))
+        if not len(new) or time.monotonic() - t0 > float(seconds):
+            break
+        back = np.unique(F[new].ravel())
+        back = back[moved[back]]
+        if not len(back):
+            break
+        W1[back] = W[back]
+        moved[back] = False
+    if rounds and rounds[-1]:
+        # crossings of its making left (its time ran out): every move undone
+        W1, moved = W.copy(), np.zeros(len(W), bool)
+        rec["undone"] = True
+    rec.update(moved=int(moved.sum()), crossing_rounds=rounds, seconds=round(time.monotonic() - t0, 1))
+    return W1, rec
+
+
+__all__ = ["CORNER_RULE", "REACH_ALPHAS", "RULE", "SHARP_DEG", "cad_patches", "recover", "snap_corners"]

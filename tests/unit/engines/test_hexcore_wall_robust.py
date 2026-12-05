@@ -907,3 +907,119 @@ def test_a_wrapped_wall_s_panels_get_a_looser_bound_and_the_record_says_aimed_ag
     assert sa["by_reason"]["sharp_edge"]["aimed_p50_mm"] < sa["by_reason"]["panel"]["aimed_p50_mm"] <= 10.0
     _W, _G, rec2 = RM.remesh(V, F, tmp_path / "b", hmax=10.0, hmin=0.5, thin_floor=0.1, timeout=60, exe="mmgs")
     assert seen[-1][0] == pytest.approx(10.0 / 20.0) and "panel_hausdorff" not in rec2 and "size_aim" in rec2
+
+
+# ------------------------------------------ WALL-tmp19: sharp edges kept except at the spots that would cross ----
+def test_a_crossing_spot_takes_the_plain_wall_s_triangles_there_only_and_the_rest_keeps_the_edged_wall():
+    from meshpipeline.cad.alpha_wrap import graft as GR
+    from meshpipeline.cad.alpha_wrap import mend as MD
+    from meshpipeline.cad.alpha_wrap.gate import checks
+    # the edged wall: a 10 x 10 x 3 mm plate, one top point pushed through the bottom (a fold); the plain wall: the
+    # same plate meshed otherwise, clean
+    We, Fe = _box(n=8, size=10.0)
+    We[:, 2] *= 0.3
+    i = np.flatnonzero((np.abs(We[:, 2] - 3.0) < 1e-9) & (np.abs(We[:, 0] - 7.5) < 1e-9) & (np.abs(We[:, 1] - 7.5) < 1e-9))
+    We[i[0]] = [7.81, 7.33, -0.4]
+    assert len(MD.crossings(We, Fe)) > 0
+    Wp, Fp = _box(n=6, size=10.0)
+    Wp[:, 2] *= 0.3
+    W, F, rec = GR.graft(We, Fe, Wp, Fp)
+    assert rec["rule"] == "WALL-tmp19" and rec["passes"] and rec["places"] == 1 and rec["crossing_after"] == 0
+    ck = checks(W, F, several=True)
+    assert ck["open_edges"] == 0 and ck["shared_edges"] == 0 and ck["crossing_triangles"] == 0 and ck["pieces"] == 1
+    assert abs(ck["volume_mm3"] - 300.0) < 15.0
+    # far from the spot the edged wall is untouched
+    far = np.linalg.norm(We[:, :2] - [1.25, 1.25], axis=1) < 2.0
+    from scipy.spatial import cKDTree
+    d, _j = cKDTree(W).query(We[far])
+    assert np.all(d < 1e-12)
+    assert 0 < rec["plain_area_share"] < 0.5
+    assert GR.words(rec).startswith("Your part's sharp edges are kept on the wall except at 1 small spot")
+    # a wall that does not cross is handed back as it is
+    W2, F2, r2 = GR.graft(Wp, Fp, Wp, Fp)
+    assert r2["passes"] and r2["places"] == 0 and np.array_equal(F2, Fp) and GR.words(r2) == ""
+
+
+def test_the_stitched_wall_keeps_each_triangle_s_patch_and_says_where_the_spots_are():
+    from meshpipeline.cad.alpha_wrap import graft as GR
+    We, Fe = _box(n=8, size=10.0)
+    We[:, 2] *= 0.3
+    i = np.flatnonzero((np.abs(We[:, 2] - 3.0) < 1e-9) & (np.abs(We[:, 0] - 7.5) < 1e-9) & (np.abs(We[:, 1] - 7.5) < 1e-9))
+    We[i[0]] = [7.81, 7.33, -0.4]
+    Wp, Fp = _box(n=6, size=10.0)
+    Wp[:, 2] *= 0.3
+    W, F, rec = GR.graft(We, Fe, Wp, Fp, labels=np.full(len(Fe), 1), plabels=np.full(len(Fp), 2))
+    L = rec["labels"]
+    assert len(L) == len(F) and set(np.unique(L)) == {1, 2}
+    assert len(rec["spots"]) == 1 and np.linalg.norm(np.asarray(rec["spots"][0]["at_mm"])[:2] - [7.5, 7.5]) < 3.0
+    # said without traced edges: the laid surface at the spots
+    assert GR.words(rec, edges=False).startswith("At 1 small spot")
+
+
+def test_a_wrapped_fluid_wall_the_gate_cannot_clean_takes_the_staged_triangles_at_the_spot_only():
+    # WALL-tmp19 on the inside wrap's wall (internal flow): never refused for a few spots; patches carried
+    from meshpipeline.cad.alpha_wrap.gate import checks
+    from meshpipeline.engines.bodyfit import internal_mesh as IM
+    W2, WF2 = _box(n=8, size=10.0)
+    W2[:, 2] *= 0.3
+    i = np.flatnonzero((np.abs(W2[:, 2] - 3.0) < 1e-9) & (np.abs(W2[:, 0] - 7.5) < 1e-9) & (np.abs(W2[:, 1] - 7.5) < 1e-9))
+    W2[i[0]] = [7.81, 7.33, -0.4]
+    V, F = _box(n=6, size=10.0)
+    V[:, 2] *= 0.3
+    L = (V[F].mean(axis=1)[:, 0] < 1e-9).astype(np.int64)            # the x = 0 side is the opening
+    ck = checks(W2, WF2)
+    assert not ck["passes"]
+    rec: dict = {"gate": {"checks": ck}}
+    W3, WF3, ck3, ref = IM._graft_spots(rec, W2, WF2, np.zeros(len(WF2), np.int64), W2, WF2, ck, V, F, L, tol=0.01)
+    assert ck3["passes"] and rec["graft"]["passes"] and rec["graft"]["places"] == 1
+    assert len(ref[2]) == len(ref[1]) and "At 1 small spot" in rec["graft"]["words"]
+
+
+def _strip(xz, ny=6, width=10.0):
+    """A wall strip: the polyline xz (x, z) swept along y over `width`, wound so its normals face the flow side (the
+    left of the polyline's direction seen from +y)."""
+    xz = np.asarray(xz, float)
+    ys = np.linspace(0.0, width, ny)
+    V = np.array([[x, y, z] for y in ys for x, z in xz])
+    n = len(xz)
+    F = []
+    for j in range(ny - 1):
+        for i in range(n - 1):
+            a, b, c, d = j * n + i, j * n + i + 1, (j + 1) * n + i, (j + 1) * n + i + 1
+            F += [[a, b, c], [b, d, c]]
+    return V, np.asarray(F, np.int64)
+
+
+def test_an_inside_corner_the_wall_cut_across_is_put_back_on_the_corner_line_and_an_outside_edge_is_left():
+    from meshpipeline.cad.alpha_wrap import features as FE
+    # the file: a floor (z = 0, x up to 5) meeting a wall (x = 5) - an inside corner along x = 5, z = 0
+    Vf, Ff = _strip([(0.0, 0.0), (2.5, 0.0), (5.0, 0.0), (5.0, 5.0), (5.0, 10.0)])
+    T = Vf[Ff]
+    # the made wall: the corner chamfered from (4.5, 0) to (5, 1.5)
+    W, WF = _strip([(0.0, 0.0), (2.0, 0.0), (4.5, 0.0), (5.0, 1.5), (5.0, 5.0), (5.0, 10.0)])
+    n0 = np.cross(W[WF[:, 1]] - W[WF[:, 0]], W[WF[:, 2]] - W[WF[:, 0]])
+    assert (n0[:, 2] >= -1e-9).all()                                # faces the flow (up off the floor, -x off the wall)
+    W2, rec = FE.snap_corners(W, WF, T, np.ones(len(T), bool), reach=2.0)
+    assert rec["rule"] == "WALL-tmp22" and rec["moved"] == 6 and rec["inside_corner_edges"] >= 6
+    moved = np.linalg.norm(W2 - W, axis=1) > 1e-9
+    assert np.allclose(W2[moved][:, [0, 2]], [5.0, 0.0], atol=1e-6)   # onto the corner line
+    # an outside edge (the same shapes turned over: the corner faces away from the flow) is not touched
+    W3, rec3 = FE.snap_corners(W, WF[:, [0, 2, 1]], T, np.ones(len(T), bool), reach=2.0)
+    assert rec3["moved"] == 0 and np.array_equal(W3, W)
+
+
+def test_small_patches_are_searched_whole_together_and_find_the_same_closest_points(monkeypatch):
+    # WALL-tmp21: a faceted file's thousands of tiny patches, one search for all of them - the same answer as one
+    # distance structure per patch
+    from meshpipeline.cad.alpha_wrap import features as FE
+    rng = np.random.default_rng(3)
+    T = rng.uniform(0, 10, (60, 3, 3))
+    lab = np.repeat(np.arange(20), 3)
+    lab[-10:] = 19                                                  # one larger patch (12 triangles)
+    X = rng.uniform(-2, 12, (500, 3))
+    L = rng.integers(0, 20, 500)
+    q1, n1 = FE._Patches(T, lab, 1.0).closest(X, L)
+    monkeypatch.setattr(FE, "SMALL_PATCH", 0)
+    q0, n0 = FE._Patches(T, lab, 1.0).closest(X, L)
+    d1, d0 = np.linalg.norm(q1 - X, axis=1), np.linalg.norm(q0 - X, axis=1)
+    assert np.allclose(d1, d0, atol=1e-9)

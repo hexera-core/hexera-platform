@@ -258,11 +258,37 @@ def faces_for_price(seconds: float, soup_triangles: float) -> float:
     return max(float(PRICE_FACES_FLOOR), f)
 
 
+#: WALL-tmp20: OPEN SHEETS. A file whose edges are open on more than SHEET_OPEN_SHARE of them (at least SHEET_MIN_OPEN)
+#: is surfaces with no thickness (a stiffened panel structure drawn as sheets: lab 044, 47% open). When its wrap goes
+#: inside (the hollow
+#: guard), that is not a leak to seal: the flow sees both faces of every sheet. The wrap is kept at that size - each sheet
+#: wrapped on both sides, 2 offsets thick - never escalated to seal (044: escalated to 61 mm, the stiffeners bridged,
+#: 25% of the wall a cell off), at no finer than SHEET_CELL_SHARE of the plan's wall cell (the wrap rounds about 0.65 of
+#: its size: under one wall cell)
+SHEET_RULE = "WALL-tmp20"
+SHEET_OPEN_SHARE = 0.1
+SHEET_MIN_OPEN = 200
+SHEET_CELL_SHARE = 0.6
+
+
+def open_edge_share(F: np.ndarray, *, least: int = 0) -> float:
+    """The share of a welded triangle set's edges that only one triangle has (0 when fewer than `least` are: a
+    coarse closed body with one face missing is not a file of sheets)."""
+    F = np.asarray(F, np.int64)
+    if not len(F):
+        return 0.0
+    E = np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+    _u, cnt = np.unique(E, axis=0, return_counts=True)
+    n_open = int((cnt == 1).sum())
+    return float(n_open) / float(len(cnt)) if n_open >= int(least) else 0.0
+
+
 def first_size(soup_stl: Path, workdir: Path, diag_mm: float, area_mm2: float, *, seconds: float,
-               exe: str | None = None, soup_triangles: int | None = None) -> tuple[float, dict]:
+               exe: str | None = None, soup_triangles: int | None = None, sheets: bool = False) -> tuple[float, dict]:
     """WALL-tmp3: (the wrap size to start at, its record) - sizes()'s alpha, or coarser so the first wrap's priced time
     fits `seconds`. WALL-tmp14: given `soup_triangles`, priced by wrap_price from counts only (the probe's seconds are
-    recorded, never used)."""
+    recorded, never used). WALL-tmp20 (`sheets`): a probe that went inside does not set the size - it is priced as any
+    other (record "probe_hollow")."""
     alpha, _offset = sizes(diag_mm)
     counts = soup_triangles is not None
     allowed = faces_for_price(seconds, soup_triangles or 0) if counts else faces_for_seconds(seconds)
@@ -289,7 +315,9 @@ def first_size(soup_stl: Path, workdir: Path, diag_mm: float, area_mm2: float, *
         Vp, Fp, _kept = keep_main_outward(Vp, Fp)
         hollow = bool(len(Fp)) and bool(hollow_share(Vp, Fp, ap * OFFSET_SHARE)["hollow"])
     probe_stl.unlink(missing_ok=True)
-    if hollow:
+    if hollow and sheets:
+        rec["probe_hollow"] = True
+    elif hollow:
         rec["probe"] = {"alpha_mm": round(ap, 6), "faces": r.get("faces"), "hollow": True}
         a = min(ap, ALPHA_MAX_SHARE * float(diag_mm))
         rec.update(alpha_mm=round(a, 6), coarser=round(a / alpha, 3))
@@ -342,7 +370,7 @@ class Wrapped:
 
 
 def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: float, exe: str | None = None,
-                 alpha: float | None = None) -> Wrapped:
+                 alpha: float | None = None, sheets: bool = False) -> Wrapped:
     """THE WRAP THAT STAYS OUTSIDE: alpha from the diagonal (or `alpha`, WALL-tmp3's first size for the time, with the
     offset its OFFSET_SHARE - a wrap far coarser than its offset runs many times longer); when the hollow guard reads
     the skin as a double wall, alpha doubles (offset kept) up to ALPHA_MAX_SHARE of the diagonal. Raises WrapRefused
@@ -411,9 +439,13 @@ def wrap_outside(soup_stl: Path, workdir: Path, diag_mm: float, *, timeout: floa
         guard = hollow_share(V, F, offset)
         step.update(hollow_share=guard["share_under_limit"], pieces=kept.get("pieces"),
                     pieces_dropped=kept.get("pieces_dropped"))
-        if not guard["hollow"]:
+        if not guard["hollow"] or sheets:
             rec = {"rule": RULE, "alpha_mm": alpha, "offset_mm": offset, "steps": steps, "guard": guard,
                    "skin_triangles": int(len(F))}
+            if guard["hollow"]:
+                # WALL-tmp20: open sheets wrapped on both sides - kept, never escalated to seal
+                rec["sheets"] = {"rule": SHEET_RULE, "thickness_mm": round(2.0 * offset, 4),
+                                 "hollow_share": guard["share_under_limit"]}
             if len(steps) > 1:
                 rec["sealed_openings_up_to_mm"] = round(ALPHA_STEP * alpha, 4)
             if any(s.get("too_slow") for s in steps):

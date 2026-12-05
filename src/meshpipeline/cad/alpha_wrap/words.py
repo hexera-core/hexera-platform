@@ -68,6 +68,13 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
         parts.append(f"Your file's wetted surface lies within {_mm(d.get('file_to_wall_p95_mm'))} of the wall over 95% "
                      f"of it, {_mm(d.get('file_to_wall_max_mm'))} at the worst point.")
     seal = rec.get("sealed_gap_mm")
+    sh = rec.get("sheets")
+    if isinstance(sh, Mapping) and sh.get("thickness_mm"):
+        # WALL-tmp20: open sheets wrapped on both sides, nothing sealed
+        parts.append(f"Your file is open surfaces with no thickness, so the wall wraps each one on both sides (about "
+                     f"{_mm(sh.get('thickness_mm'))} thick): the flow sees both faces of every panel and stiffener, "
+                     "and the spaces between them stay open to it.")
+        seal = None
     if seal:
         parts.append(f"Gaps and openings narrower than about {_mm(seal)} were sealed over.")
         # LAD-cfd-tmp16: the smallest gap that closes the part, or why it was not tried smaller
@@ -83,6 +90,15 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
     if isinstance(loc, Mapping) and loc.get("words"):
         # WALL-tmp16: where it still would have, re-made there only
         parts.append(str(loc["words"]))
+    co = rec.get("corners")
+    if isinstance(co, Mapping) and int(co.get("moved") or 0) > 0:
+        # WALL-tmp22: inside corners put back sharp
+        parts.append(f"{int(co['moved']):,} points of the wall were set onto your part's inside corners (where one "
+                     "face meets another, such as a fin's root), so those corners are sharp rather than rounded off.")
+    gr = rec.get("graft")
+    if isinstance(gr, Mapping) and gr.get("passes") and gr.get("words"):
+        # WALL-tmp19: the sharp edges kept but for a few spots, where the plain wall was stitched in
+        parts.append(str(gr["words"]))
     enc = rec.get("enclosed")
     if isinstance(enc, Mapping) and enc.get("words"):
         # WALL-tmp12: pieces inside the body, out of the flow's reach, left out
@@ -97,6 +113,10 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
         # WALL-tmp6, the last rung: the wrapped skin itself, not re-meshed
         parts.append("The wall is the wrapped surface as laid, without its final re-meshing pass (that pass did not "
                      "finish on this surface), so its triangles are less even than usual.")
+    elif isinstance(feats, Mapping) and (feats.get("skipped_for_time") or feats.get("stopped_for_time")):
+        # WALL-tmp21: no time left in the stage to trace them
+        parts.append(f"The part's sharp edges were not traced on the wall within this run's time, so they are rounded "
+                     f"by up to about {_mm(rec.get('alpha_mm'))}.")
     elif isinstance(feats, Mapping) and feats.get("dropped_for") == "remesh":
         # WALL-tmp6: made again without the traced sharp edges
         parts.append("The part's sharp edges could not be traced on the wall (the re-meshing with them did not "
