@@ -492,7 +492,10 @@ def snap_corners(W: np.ndarray, WF: np.ndarray, T_in: np.ndarray, wet: np.ndarra
         cr = np.asarray(wall_crossings(W1, F), np.int64)
         new = cr[~np.isin(cr, list(before))] if before else cr
         rounds.append(int(len(new)))
-        if not len(new) or time.monotonic() - t0 > float(seconds):
+        if not len(new):
+            break
+        if time.monotonic() - t0 > float(seconds):
+            rec["stopped_for_time"] = True            # (the caller's safety stop: said as a trip)
             break
         back = np.unique(F[new].ravel())
         back = back[moved[back]]

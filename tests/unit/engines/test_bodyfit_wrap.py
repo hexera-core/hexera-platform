@@ -408,7 +408,7 @@ def test_a_clock_backstop_that_fires_is_said_in_the_result(tmp_path, monkeypatch
     assert best is not None and len(rec["wrap"]["rounds"]) == 2
     assert rec["wrap"]["clock_cuts"] == [f"bare round 2 of {WRP.BARE_ROUNDS}"]
     words = WRP.delivered(rec)["words"]
-    assert "Stopped by the time limit at bare round 2" in words and "may give a different mesh" in words
+    assert "slower than planned, so at bare round 2" in words and "machine" not in words
 
 
 def test_a_refusal_by_a_time_limit_says_so():
@@ -623,7 +623,9 @@ def test_no_sound_round_after_a_clock_cut_is_a_told_step_aside(tmp_path):
     assert best is None and rec["wrap"]["by_clock"]
     assert rec["wrap"]["retry_coarser"]["tried"] and not rec["wrap"]["retry_coarser"]["delivered"]
     assert "stopped by the time limit at route P round 0" in rec["wrap"]["refused"]
-    assert "a re-run on a faster or quieter machine may get further" in WRP.refused_output(rec)
+    said = WRP.refused_output(rec)
+    # (WALL-tmp21: never a CAD repair, never another machine, for a run that was slower than planned)
+    assert "this run was slower than planned" in said and "machine" not in said and "Repair the CAD" not in said
 
 
 def test_a_round_zero_past_the_ceiling_is_not_delivered(tmp_path):

@@ -60,12 +60,14 @@ def _sizes(V: np.ndarray, F: np.ndarray, hmin: float, hmax: float) -> np.ndarray
 
 def remake_round_crossings(W: np.ndarray, WF: np.ndarray, plain: tuple[np.ndarray, np.ndarray], workdir: Path, *,
                            hmin: float, hmax: float, hausd: float, timeout: float,
-                           ref: np.ndarray | None = None, keep: np.ndarray | None = None, exe: str | None = None
+                           ref: np.ndarray | None = None, keep: np.ndarray | None = None, exe: str | None = None,
+                           seconds: float | None = None
                            ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, dict]:
     """WALL-tmp16: (points, triangles, each triangle's reference or None, record) - the wall with the triangles round
     its crossings re-made from the plain laid skin `plain` (points, triangles), every other triangle held. `ref`: a
     reference per triangle carried through (a grounded wall's cap); `keep`: points never moved (their triangles held).
-    record["crossing_after"] is 0 when every crossing went."""
+    record["crossing_after"] is 0 when every crossing went. `seconds`: no round started past it (`timeout` bounds each
+    re-mesh)."""
     from scipy.spatial import cKDTree
 
     from meshpipeline.cad.alpha_wrap import mend as MD
@@ -90,6 +92,10 @@ def remake_round_crossings(W: np.ndarray, WF: np.ndarray, plain: tuple[np.ndarra
     keep_xyz = None if keep is None or not len(keep) else W[np.asarray(keep, np.int64)].copy()
     wide = 0
     for _round in range(LOCAL_ROUNDS):
+        if seconds is not None and time.monotonic() - t0 > float(seconds):
+            # WALL-tmp21: no round started past the stage's share for it
+            rec["stopped_for_time"] = True
+            break
         rings = LOCAL_RINGS[min(wide, len(LOCAL_RINGS) - 1)]
         seeds = np.unique(WF[c].ravel())
         fixed = np.zeros(len(W), bool)
@@ -131,6 +137,10 @@ def remake_round_crossings(W: np.ndarray, WF: np.ndarray, plain: tuple[np.ndarra
         except subprocess.TimeoutExpired:
             ok = False
             step["why"] = "the local re-mesh did not finish in its time"
+        except OSError:
+            # (no re-mesher on this machine: never a stop, the wall goes on down the ladder)
+            rec["rounds"].append({**step, "why": "the local re-mesher could not be run"})
+            break
         if not ok:
             step.setdefault("why", "the local re-mesh failed")
             rec["rounds"].append(step)

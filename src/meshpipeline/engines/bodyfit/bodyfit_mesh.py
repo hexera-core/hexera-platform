@@ -19,6 +19,7 @@ wrap     a file that is not one clean closed solid wrapped into one (cad/alpha_w
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -1182,6 +1183,30 @@ def _memory_room() -> float | None:
     return MEMORY_GUARD_SHARE * got[1] - got[0]
 
 
+#: WALL-tmp21: the wall's aim is planned from the memory the job's slot ALLOWS, never what other work uses at that
+#: moment (the same job on a quiet machine and a loaded one aims the same wall): the guard's share of the slot's limit
+#: less this allowance for the stage itself; on a machine without a slot limit, the measured room in whole steps of it
+PLAN_SELF_BYTES = 1024.0 ** 3
+
+
+def _memory_plan_room() -> float | None:
+    """WALL-tmp21: the bytes the wall's aim plans by (see PLAN_SELF_BYTES); None: unknown."""
+    from meshpipeline.sandbox.liveness import MEMORY_GUARD_SHARE, memory_in_use
+    got = memory_in_use()
+    if got is None or got[1] <= 0:
+        return None
+    host = 0
+    try:
+        for ln in Path("/proc/meminfo").read_text().splitlines():
+            if ln.startswith("MemTotal:"):
+                host = int(ln.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        host = 0
+    if host and got[1] < host:
+        return MEMORY_GUARD_SHARE * got[1] - PLAN_SELF_BYTES
+    return PLAN_SELF_BYTES * math.floor((MEMORY_GUARD_SHARE * got[1] - got[0]) / PLAN_SELF_BYTES)
+
+
 #: WALL-tmp4, ROUTE P FITS THE MACHINE BY THE FILL IT MAKES, THEN BY FEWER LAYERS: with the cube fill route P writes
 #: the layers and the band of tetrahedra round them (the cubes are joined after it), and the band measured 1.9-2.5
 #: cells per wall triangle on five wrapped walls (lab sweep, 4 Dec: 0.52-0.98 M triangles, 1.15-2.49 M band cells) -
@@ -1446,6 +1471,8 @@ def wrap(ws: Path, spec: dict, rec: dict) -> int:
                             direct=str(info.get("reason") or "") == "stl",
                             # WALL-tmp9: the retry one wrap size coarser after a wall that could not be meshed
                             alpha_min_mm=float(info.get("alpha_min_mm") or 0.0) or None,
+                            # WALL-tmp21: what this run really has - the safety stop only (`timeout_s` is the plan's)
+                            stop_s=float(info.get("stop_seconds") or 0.0) or None,
                             log=lambda line: print(line, flush=True))
     except WrapRefused as exc:
         rec.update(wrap=exc.record, why=exc.words)
@@ -1489,7 +1516,7 @@ def _fit_triangles(info: dict, spec: dict | None = None, room: float | None = No
         fits.append(fit_triangles(float(info["attempt_min"])))
     layers = int((spec or {}).get("layers") or 0)
     if spec is not None and layers > 0:
-        room = _memory_room() if room is None else room
+        room = _memory_plan_room() if room is None else room
         if room is not None:
             plan = max(float(spec.get("estimated_cells") or 0.0), 0.0)
             if spec.get("hexcore"):

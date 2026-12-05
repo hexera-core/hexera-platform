@@ -38,7 +38,7 @@ RECORD_FILE = "wrap_record.json"
 def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: float, timeout_s: float,
                   reason: str = "", budget: int | None = None, lift_target: bool = False, early=None,
                   floor: tuple[int, float, int] | None = None, direct: bool = False, log=print,
-                  fit: int | None = None, alpha_min_mm: float | None = None) -> dict:
+                  fit: int | None = None, alpha_min_mm: float | None = None, stop_s: float | None = None) -> dict:
     """The wall for a file that is not one clean closed solid. Returns the record (also written as wrap_record.json);
     raises WrapRefused (record attached) when no clean wall can be made. `floor` (axis, place mm, +1 when the air is on
     its + side): the body stands on the ground - the wall is cut at the floor and written open along the contact
@@ -47,7 +47,9 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     cad/alpha_wrap/direct); otherwise, or when that re-mesh cannot finish, it is wrapped - said either way. `fit`: the
     largest wall the caller's time can layer and fill (WALL-tmp2, remesh.remesh(fit=)), None when not held to it.
     `alpha_min_mm` (WALL-tmp9): the wrap is made no finer than this (the caller's retry one size coarser after a wall
-    that could not be meshed); the file's own surface is then not tried directly."""
+    that could not be meshed); the file's own surface is then not tried directly. `timeout_s`: the seconds the stage
+    PLANS by (a number from the job's stated time - every size, count and branch comes from it and the counts);
+    `stop_s`: what this run really has (WALL-tmp21: the safety stop only; `timeout_s` when not given)."""
     from meshpipeline.cad.alpha_wrap import caps as C
     from meshpipeline.cad.alpha_wrap import direct as DI
     from meshpipeline.cad.alpha_wrap import measure as M
@@ -58,7 +60,8 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
-    _CLOCK["stop"] = t0 + float(timeout_s)                # WALL-tmp21
+    # WALL-tmp21: the plan's seconds (a number) and this run's real stop (the safety stop only)
+    _CLOCK.update(plan=float(timeout_s), stop=t0 + float(stop_s if stop_s else timeout_s))
     rec: dict = {"reason": reason, "steps_s": {}}
 
     def step(name: str, since: float) -> float:
@@ -142,12 +145,15 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
         rec["first_size"]["alpha_min_mm"] = round(float(alpha_min_mm), 6)
     # WALL-tmp3: the wrap and the smallest-gap tries share one WRAP_SHARE of the stage's time
     wrap_by = time.monotonic() + WRAP_SHARE * float(timeout_s)
+    wk = dict(sk)
+    if stop_s:
+        wk["stop"] = _CLOCK["stop"] - STAGE_RESERVE_S        # (WALL-tmp21: the real stop, when the caller gave one)
     try:
         if coarser:
             wrapped = WR.wrap_outside(soup, workdir, diag, timeout=WRAP_SHARE * float(timeout_s), alpha=a_first,
-                                      **sk)
+                                      **wk)
         else:
-            wrapped = WR.wrap_outside(soup, workdir, diag, timeout=WRAP_SHARE * float(timeout_s), **sk)
+            wrapped = WR.wrap_outside(soup, workdir, diag, timeout=WRAP_SHARE * float(timeout_s), **wk)
     except WrapRefused as exc:
         refuse(exc.words, {"wrap": exc.record}, by_clock=bool(exc.record.get("by_clock")))
     t = step("wrap", t)
@@ -158,10 +164,15 @@ def run_wrap_wall(file_stl_m: Path, workdir: Path, *, hmax_mm: float, hmin_mm: f
         # close nothing)
         wrapped = WR.smallest_gap(soup, workdir, wrapped,
                                   floor_alpha=max(0.5 * float(hmin_mm), float(alpha_min_mm or 0.0)),
-                                  timeout=max(0.0, wrap_by - time.monotonic()),
+                                  timeout=max(0.0, min(wrap_by - time.monotonic(), _left())),
                                   seconds=GAP_PLAN_SHARE * float(timeout_s), soup=(Vc, Fc))
     rec["gap"] = wrapped.record.get("gap")
     rec["wrap"] = wrapped.record
+    # WALL-tmp21: the wrap's trips (a size too slow for its safety stop, the next planned size taken), said
+    if ((rec["first_size"].get("probe") or {}).get("by_clock") or wrapped.record.get("coarser_for_time")
+            or any("did not finish" in str((t_ or {}).get("failed") or "")
+                   for t_ in ((rec["gap"] or {}).get("tries") or []))):
+        rec.setdefault("clock_cuts", []).append("the wrap")
     alpha = wrapped.alpha
     # WALL-tmp3: a wrap started coarser for its time sits its own offset off the file
     offset = wrapped.offset
@@ -234,13 +245,16 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
         alpha = float(rec.get("alpha_mm") or offset / 0.1)
         plain = (Vp, WsF, lab)
         reach = FE.REACH_ALPHAS * alpha
-        if _left() >= EDGES_MIN_LEFT_SHARE * float(timeout_s):
+        if _left() >= 2.0 * PASS_MIN_S:
             Vf, Ff, parent, rec["features"] = FE.recover(Vp, WsF, Tc, wet, reach=reach, pinned=pin,
-                                                         seconds=FE_SHARE * _left())
+                                                         seconds=_cap(FE_SHARE * _CLOCK["plan"]))
+            if rec["features"].get("stopped_for_time") or rec["features"].get("crossing_rounds_cut_for_time"):
+                rec.setdefault("clock_cuts", []).append("tracing the sharp edges")
         else:
-            # WALL-tmp21: too little of the stage's time left to trace them and make the wall twice - said
+            # WALL-tmp21: a trip - this run has not the time to make the wall with them and again without; said
             Vf, Ff, parent = Vp, WsF, np.arange(len(WsF))
             rec["features"] = {"rule": FE.RULE, "edge_points": 0, "skipped_for_time": True}
+            rec.setdefault("clock_cuts", []).append("tracing the sharp edges")
         t = step("sharp edges", t)
         (workdir / GRAFT_FILE).unlink(missing_ok=True)       # (WALL-tmp19: only this wrap's edged wall is ever used)
         tries = 0
@@ -284,6 +298,15 @@ def _wall(rec: dict, workdir: Path, Ws: np.ndarray, WsF: np.ndarray, Vc: np.ndar
                                                            {"spots": int(len(spots)), "points_held": int(held.sum())}]
                 t = step("sharp edges", t)
         Vp, WsF, lab = plain if int(rec["features"].get("edge_points") or 0) == 0 or "dropped" in rec["features"]             else (Vf, Ff, None if lab is None else lab[parent])
+        if "dropped" in rec["features"] and not _pass_fits(rec):
+            # WALL-tmp21: a trip - this run has not the time to re-mesh the wall again without the edges: the next rung
+            # down, the laid skin itself (through the same gate), said
+            rec["raw_after_gate"] = "this run was slower than planned"
+            _clean_wall(rec, workdir, Vp, WsF, lab, Tc, wet, fl=fl, offset=offset, thin_floor=thin_floor,
+                        ridge_deg=ridge_deg, step=step, refuse=refuse, t=t, hmax=hmax, hmin=hmin, budget=budget,
+                        lift_target=lift_target, early=early, timeout_s=timeout_s, fit=fit, last=True, raw=True,
+                        skin=skin)
+            return
     # (WALL-tmp6's last rung is the wrapped skin; a clean file's own triangles that cannot be re-meshed are wrapped
     # instead, LAD-cfd-tmp15 - the caller does it on the refusal)
     _clean_wall(rec, workdir, Vp, WsF, lab, Tc, wet, fl=fl, offset=offset, thin_floor=thin_floor, ridge_deg=ridge_deg,
@@ -306,34 +329,58 @@ LOCAL_SHARE = 0.05
 #: stage's time: planned it is a few crossing checks of the wall)
 GRAFT_FILE = "edged_wall.npz"
 GRAFT_SHARE = 0.1
-#: WALL-tmp21: THE STAGE'S OWN CLOCK. The caller stops the stage at its time plus two minutes and refuses the wrap
-#: (joined rerun, 5 Dec: 13 parts "did not finish within 12-14 minutes" - a gate of 317-460 s, the sharp edges 299 s, a
-#: second re-mesh, each with its own share of the whole time, together past it). Every step after the wrap now takes
-#: at most a share of what is LEFT: the gate GATE_LEFT_SHARE (it hands on what it made by then - slivers left are said,
-#: never a stop), the re-mesh REMESH_LEFT_SHARE, the edges traced only with EDGES_MIN_LEFT_SHARE of the stage's time
-#: left; STAGE_RESERVE_S is kept for the measures and the writing
-GATE_LEFT_SHARE = 0.3
+#: WALL-tmp23: the last rung under the laid skin - the wrapped surface itself
+WRAPPED_WALL_RULE = "WALL-tmp23"
+#: WALL-tmp21: THE PLAN IS MADE ONCE, FROM COUNTS AND THE PLANNED SECONDS. `timeout_s` is a number the caller plans by
+#: (engines/bodyfit/wrapped_run: from the job's stated minutes, never from the time left) - the same deadline gives the
+#: same plan on any load (joined tree 2, 5 Dec: two runs of one part planned 673.65 s and 677.7 s from the time left,
+#: so two first wrap sizes and two walls). Every step's time limit is a fixed share of those planned seconds - a safety
+#: stop, never a size, a count or a branch; the real clock (`stop_s`, what this run really has) only caps them. A stop
+#: that fires is a TRIP, the one way two runs may differ: recorded (clock_cuts) and said ("built one step coarser than
+#: planned because this run was slower than planned"); a pass is begun only with PASS_MIN_S really left, else the
+#: next rung down the planned ladder is taken at once (the edged wall, the plain wall, the laid skin itself, the
+#: wrapped surface itself). Never a refusal for time. STAGE_RESERVE_S is kept for the measures and the writing
+GATE_SHARE = 0.3
 GATE_MIN_S = 20.0
-REMESH_LEFT_SHARE = 0.5
 REMESH_MIN_S = 60.0
-EDGES_MIN_LEFT_SHARE = 0.3
-FE_SHARE = 0.25
+FE_SHARE = 0.15
 STAGE_RESERVE_S = 30.0
-_CLOCK = {"stop": float("inf")}
+PASS_MIN_S = 120.0
+CORNER_SHARE = 0.1
+_CLOCK = {"stop": float("inf"), "plan": float("inf")}
 
 
 def _left() -> float:
-    """Seconds the stage has left (WALL-tmp21), the reserve for its measures taken off."""
+    """Seconds this run REALLY has left in the stage (WALL-tmp21's safety stop), the reserve taken off."""
     return _CLOCK["stop"] - STAGE_RESERVE_S - time.monotonic()
+
+
+def _cap(planned_s: float, floor: float = GATE_MIN_S) -> float:
+    """A step's safety stop: its planned seconds, cut to what is really left (never under `floor`)."""
+    return max(float(floor), min(float(planned_s), _left()))
+
+
+def _pass_fits(rec: dict) -> bool:
+    """WALL-tmp21: a pass of the wall may be begun (PASS_MIN_S really left); else a trip, said."""
+    if _left() >= PASS_MIN_S:
+        return True
+    rec.setdefault("clock_cuts", []).append("making the wall again")
+    return False
+
+
+def _trip_if(rec: dict, grec: dict, where: str = "the wall's clean-up") -> None:
+    """WALL-tmp21: a step's safety stop fired (its record says timed_out / stopped_for_time) - a trip, said."""
+    if grec.get("timed_out") or grec.get("stopped_for_time"):
+        rec.setdefault("clock_cuts", []).append(where)
 
 
 def _gate_s() -> float:
     from meshpipeline.cad.alpha_wrap import gate as G
-    return max(GATE_MIN_S, min(G.GATE_SECONDS, GATE_LEFT_SHARE * _left()))
+    return _cap(min(G.GATE_SECONDS, GATE_SHARE * _CLOCK["plan"]))
 
 
 def _remesh_s(timeout_s: float) -> float:
-    return max(REMESH_MIN_S, min(REMESH_SHARE * float(timeout_s), REMESH_LEFT_SHARE * _left()))
+    return _cap(REMESH_SHARE * float(timeout_s), REMESH_MIN_S)
 
 
 def _graft(rec: dict, path: Path, W, WF, ck: dict, *, tol: float, timeout_s: float, step, t: float):
@@ -345,9 +392,11 @@ def _graft(rec: dict, path: Path, W, WF, ck: dict, *, tol: float, timeout_s: flo
     from meshpipeline.cad.alpha_wrap.mesh_ops import float32_round
     z = np.load(path)
     Wg, WFg, grec = GR.graft(z["W"], z["F"], W, WF,
-                             seconds=min(GRAFT_SHARE * float(timeout_s), max(20.0, 0.2 * _left())))
+                             seconds=_cap(GRAFT_SHARE * float(timeout_s)))
+    _trip_if(rec, grec, "the stitching round the spots")
     if grec.get("passes") and grec.get("places"):
         Wg, WFg, lg = G.gate(Wg, WFg, tol=tol, target=None, seconds=_gate_s(), several=True)
+        _trip_if(rec, lg)
         Wg = float32_round(Wg)
         ckg = G.checks(Wg, WFg, several=True)
         grec["slivers"] = {"before": lg["before"]["slivers"], "after": int(lg["checks"].get("slivers") or 0)}
@@ -361,6 +410,8 @@ def _graft(rec: dict, path: Path, W, WF, ck: dict, *, tol: float, timeout_s: flo
                                                  "was_dropped": feats.get("dropped")}
             rec["gate"]["checks"] = ckg
             W, WF, ck = Wg, WFg, ckg
+    if isinstance(rec.get("graft"), dict):
+        grec["in_the_ladder"] = rec["graft"]          # what the try inside the wall's ladder found, kept
     rec["graft"] = grec
     return W, WF, ck, step("sharp edges kept round the spots", t)
 
@@ -377,11 +428,13 @@ def _graft_local(rec: dict, W, WF, ck: dict, sources: list, *, tol: float, timeo
     tries: list[dict] = []
     for Vs, Fs, name in sources:
         Wg, WFg, grec = GR.graft(W, WF, np.asarray(Vs, float), np.asarray(Fs, np.int64),
-                                 seconds=min(GRAFT_SHARE * float(timeout_s), max(20.0, 0.2 * _left())))
+                                 seconds=_cap(GRAFT_SHARE * float(timeout_s)))
+        _trip_if(rec, grec, "the stitching round the spots")
         grec.pop("labels", None)
         grec["source"] = name
         if grec.get("passes") and grec.get("places"):
             Wg, WFg, lg = G.gate(Wg, WFg, tol=tol, target=None, seconds=_gate_s(), several=True)
+            _trip_if(rec, lg)
             Wg = float32_round(Wg)
             ckg = G.checks(Wg, WFg, several=True)
             grec["slivers"] = {"before": lg["before"]["slivers"], "after": int(lg["checks"].get("slivers") or 0)}
@@ -441,7 +494,10 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
     except RuntimeError as exc:
         # mmgs failed, ran out of its time, or would make a wall past what it takes (RM.WallTooBig, RM.ClockStop)
         why = exc.words if isinstance(exc, RM.WallTooBig) else str(exc)
-        if not raw and not tight and not isinstance(exc, (RM.WallTooBig, RM.ClockStop)):
+        if isinstance(exc, RM.ClockStop):
+            rec.setdefault("clock_cuts", []).append("the wall's re-meshing")      # WALL-tmp21: a trip, said
+        if (not raw and not tight and not isinstance(exc, (RM.WallTooBig, RM.ClockStop))
+                and _pass_fits(rec)):
             # WALL-tmp18: the re-mesher failing at the looser panel bound is tried once at the plain bound (lab 002
             # and 044, 4 Dec: it stopped on their edged walls)
             rec["panel_tight_retry"] = {"rule": RM.RULE_PANEL, "remesh_failed": why}
@@ -459,6 +515,8 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
         rrec = {"rule": RM.RULE_RAW, "raw_skin": why, "triangles": int(len(WF)),
                 "patch_labels": None if lab is None else np.asarray(lab, np.int64).copy()}
     WL = rrec.pop("patch_labels", None)
+    if rrec.get("second_pass_failed") and "did not finish" in str(rrec["second_pass_failed"].get("why") or ""):
+        rec.setdefault("clock_cuts", []).append("the wall's re-meshing")          # WALL-tmp21: a trip, said
     rec["remesh"] = rrec
     t = step("remesh", t)
     if not raw and rec.get("projection") is not None and not rec.get("sheets") and not rrec.get("raw_skin"):
@@ -469,8 +527,9 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
             pin_c = np.zeros(len(W), bool)
             pin_c[np.unique(WF[np.asarray(WL) == FC.CAP])] = True
         W, crec = FE.snap_corners(W, WF, Tc, wet, reach=FE.REACH_ALPHAS * float(rec.get("alpha_mm") or 0.0),
-                                  pinned=pin_c, seconds=max(20.0, min(120.0, 0.1 * _left())))
+                                  pinned=pin_c, seconds=_cap(CORNER_SHARE * _CLOCK["plan"]))
         rec["corners"] = crec
+        _trip_if(rec, crec, "setting the inside corners")
         t = step("inside corners", t)
     if fl is not None and WL is not None:
         W, rec["floor_cut"]["after_remesh"] = FC.settle(W, WF, WL, fl)
@@ -536,14 +595,14 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
         refs = None if WL is None else np.asarray(WL, np.int64) - int(np.min(WL)) + 1
         W3, WF3, R3, lrec = LR.remake_round_crossings(
             W, WF, plain if plain is not None else (Vp, WsF), workdir / "local", hmin=hmin_mm, hmax=hmax_mm,
-            hausd=hz, timeout=min(LOCAL_SHARE * float(timeout_s), max(10.0, 0.1 * _left())), ref=refs,
-            keep=keep_now)
+            hausd=hz, timeout=_cap(LOCAL_SHARE * float(timeout_s), 10.0), ref=refs, keep=keep_now)
         WL3 = None if WL is None or R3 is None else R3 - 1 + int(np.min(WL))
         if int(lrec.get("crossing_after") or 0) == 0 and lrec.get("rounds"):
             # the re-made triangles through the gate's sliver pass (the re-mesher may leave a sliver where a re-made
             # patch meets the held triangles), the cap kept exactly as the gate keeps it
             keep3 = np.unique(WF3[WL3 == FC.CAP]) if fl is not None and WL3 is not None else None
             Wg, WFg, lg = G.gate(W3, WF3, tol=tol, target=None, seconds=_gate_s(), several=True, keep=keep3)
+            _trip_if(rec, lg)
             if fl is not None and WL3 is not None:
                 WL3 = FC.relabel(W3, WF3, WL3, Wg, WFg, fl, tol=0.0)
                 Wg, _settled = FC.settle(Wg, WFg, WL3, fl)
@@ -553,6 +612,8 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
         ckl = G.checks(W3, WF3, several=True)
         lrec["passes"] = bool(ckl["passes"]) and int(lrec.get("crossing_after") or 0) == 0
         rec["local"] = lrec
+        if any("in its time" in str(r.get("why") or "") for r in lrec.get("rounds") or []):
+            rec.setdefault("clock_cuts", []).append("the re-make round the crossings")   # WALL-tmp21: a trip
         if lrec["passes"]:
             W, WF, ck, WL = W3, WF3, ckl, WL3
             grec["checks"] = ckl
@@ -560,13 +621,16 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
             rec["local"]["words"] = LR.words(lrec, edges=bool(int(feats.get("edge_points") or 0))
                                              and "dropped" not in feats)
         t = step("local re-mesh", t)
-    if (not ck["passes"] and not raw and WL is None and not ck["open_edges"] and not ck.get("inward_pieces")
-            and not ck.get("nested_pieces") and (int(ck.get("crossing_triangles") or 0) or ck["shared_edges"])):
+    if (not ck["passes"] and (not raw or skin is not None) and WL is None and not ck["open_edges"]
+            and not ck.get("inward_pieces") and not ck.get("nested_pieces")
+            and (int(ck.get("crossing_triangles") or 0) or ck["shared_edges"])):
         # WALL-tmp19: still not clean - a patch round each spot cut out and the skin the wall was made from stitched
         # in there (the laid skin without traced edges, else the wrapped skin, which never crosses itself), the rest of
-        # the wall kept as made; never the whole wall for a few spots
-        srcs = [(plain[0], plain[1], "the laid skin without traced edges")] if plain is not None else []
-        srcs.append((Vp, WsF, "the laid skin"))
+        # the wall kept as made; never the whole wall for a few spots (the laid skin itself as the wall: the wrapped
+        # skin there)
+        srcs = [] if raw else [(plain[0], plain[1], "the laid skin without traced edges")] if plain is not None else []
+        if not raw:
+            srcs.append((Vp, WsF, "the laid skin"))
         if skin is not None:
             srcs.append((skin[0], skin[1], "the wrapped skin"))
         W, WF, ck, t = _graft_local(rec, W, WF, ck, srcs, tol=tol, timeout_s=timeout_s, step=step, t=t)
@@ -579,7 +643,8 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
                     and not ck.get("inward_pieces") and not ck.get("nested_pieces")):
                 # WALL-tmp19: the edged wall kept aside - the plain wall made next takes its place only round the spots
                 np.savez(workdir / GRAFT_FILE, W=np.asarray(W, np.float64), F=np.asarray(WF, np.int64))
-        if last and not raw and not tight and int(ck.get("crossing_triangles") or 0):
+        fits = raw or _pass_fits(rec)
+        if last and not raw and not tight and int(ck.get("crossing_triangles") or 0) and fits:
             # WALL-tmp18: a wall made at the looser panel bound that still crosses itself is made once more at the
             # plain bound (finer panels, as before) before the raw skin (lab 002, 4 Dec: 13 crossing triangles left)
             rec["panel_tight_retry"] = {"rule": RM.RULE_PANEL, "crossing_triangles": int(ck["crossing_triangles"])}
@@ -602,6 +667,19 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
                                ridge_deg=ridge_deg, step=step, refuse=refuse, t=t, hmax=hmax, hmin=hmin, budget=budget,
                                lift_target=lift_target, early=early, timeout_s=timeout_s, fit=fit, last=True, raw=True,
                                skin=skin)
+        if (last and raw and skin is not None and fl is None and not ck["open_edges"]
+                and len(skin[1]) == len(WsF) and not np.array_equal(np.asarray(skin[0]), np.asarray(Vp))):
+            # WALL-tmp23: the laid skin itself still crosses itself - the wrapped surface before it was laid onto the
+            # part is the wall (it never crosses itself: about one offset outside the part everywhere), said; never a
+            # stop (lab b001_012, 5 Dec: 1,807 crossing triangles left on the laid skin)
+            rec["wrapped_wall"] = {"rule": WRAPPED_WALL_RULE, "laid_skin_crossing": int(ck.get("crossing_triangles") or 0),
+                                   "offset_mm": round(float(offset), 4)}
+            for k in ("crossed_with_features", "mend", "local", "graft"):
+                rec.pop(k, None)
+            return _clean_wall(rec, workdir, skin[0], skin[1], lab, Tc, wet, fl=fl, offset=offset,
+                               thin_floor=thin_floor, ridge_deg=ridge_deg, step=step, refuse=refuse, t=t, hmax=hmax,
+                               hmin=hmin, budget=budget, lift_target=lift_target, early=early, timeout_s=timeout_s,
+                               fit=fit, last=True, raw=True, skin=None)
         refuse("the wrapped wall could not be made clean (" + ", ".join(
             s for s in (f"{ck['open_edges']} open edges" if ck["open_edges"] else "",
                         f"{ck['crossing_triangles']} crossing triangles" if ck["crossing_triangles"] else "",

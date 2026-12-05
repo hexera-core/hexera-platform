@@ -163,13 +163,18 @@ def _held_points(P: np.ndarray, nP: np.ndarray, T: np.ndarray, tree) -> np.ndarr
 
 def hold_crossings(W: np.ndarray, WF: np.ndarray, Vs: np.ndarray, Fs: np.ndarray, *,
                    keep: np.ndarray | None = None,
-                   wrap: tuple[np.ndarray, np.ndarray] | None = None) -> tuple[np.ndarray, dict]:
+                   wrap: tuple[np.ndarray, np.ndarray] | None = None,
+                   seconds: float | None = None) -> tuple[np.ndarray, dict]:
     """(points, record): the wall (W, WF) with the points round its crossing triangles put on the nearest point of the
     skin (Vs, Fs) it was remeshed from, one ring wider each round until none crosses (MEND_ROUNDS). `wrap` (WALL-tmp11):
     the wrapped surface before it was laid onto the file (which never crosses itself) - where the laid skin crosses
     itself too, the points still crossing are held on it instead, MEND_ROUNDS more. `keep`: points never moved (a
-    grounded wall's cap and contact). record["crossing_after"] is 0 when mended."""
+    grounded wall's cap and contact). record["crossing_after"] is 0 when mended. `seconds` (WALL-tmp21): no round
+    started past it (the stage's clock)."""
+    import time
+
     from scipy.spatial import cKDTree
+    stop = None if seconds is None else time.monotonic() + float(seconds)
     W = np.asarray(W, np.float64)
     WF = np.asarray(WF, np.int64)
     c = crossings(W, WF)
@@ -194,6 +199,9 @@ def hold_crossings(W: np.ndarray, WF: np.ndarray, Vs: np.ndarray, Fs: np.ndarray
         if which == "wrapped":
             rec["wrapped_skin"] = True
         for _k in range(MEND_ROUNDS):
+            if stop is not None and time.monotonic() > stop:
+                rec["stopped_for_time"] = True
+                break
             region = _ring(WF, region)
             move = region[~fixed[region]]
             new = move[~on[move]]
@@ -206,7 +214,7 @@ def hold_crossings(W: np.ndarray, WF: np.ndarray, Vs: np.ndarray, Fs: np.ndarray
                 break
             region = np.unique(np.concatenate([region, WF[c].ravel()]))
         held |= on
-        if not len(c):
+        if not len(c) or rec.get("stopped_for_time"):
             break
         region = np.unique(WF[c].ravel())
     dist = np.linalg.norm(W2 - W, axis=1)

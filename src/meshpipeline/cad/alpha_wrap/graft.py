@@ -144,40 +144,62 @@ def _patches(We, Fe, Wp, Fp, region_lab: np.ndarray, adj_p: np.ndarray) -> np.nd
 
 
 def _assemble(We, Fe, Wp, Fp, region: np.ndarray, adj_e: np.ndarray, adj_p: np.ndarray):
-    """(points, triangles, patch number per edged region place) of the edged wall with `region` cut out and the
-    plain wall's patches stitched in; None when a cut or a patch is not a simple disc."""
+    """(result, cut pieces, the cut pieces that are not simple discs): result = (points, triangles, cut piece number
+    per edged triangle, source per triangle) of the edged wall with `region` cut out and the plain wall's patches
+    stitched in, None while any cut or patch is not a simple disc - those pieces (one rim each, a patch with one rim,
+    no two cuts touching at a point) are named, so only they are cut wider."""
     region = _fill_holes(region, adj_e)
     comp = _components(region, adj_e)
     nq = int(comp.max(initial=-1)) + 1
     if nq == 0:
-        return None
-    keep = ~region
-    holes = _loops(Fe[keep])
-    if holes is None or len(holes) != nq:
-        return None
+        return None, comp, np.zeros(0, np.int64)
+    bad: set[int] = set()
+    rims: dict[int, np.ndarray] = {}
+    for q in range(nq):
+        lq = _loops(Fe[comp == q])
+        if lq is None or len(lq) != 1:
+            bad.add(q)
+        else:
+            rims[q] = lq[0]
+    # two cuts meeting at a point (the kept wall pinched there): both cut wider
+    owner = np.full(len(We), -1, np.int64)
+    for q, r in rims.items():
+        hit = owner[r] >= 0
+        if hit.any():
+            bad.update(int(x) for x in np.unique(owner[r][hit]))
+            bad.add(q)
+        owner[r] = q
     pl = _patches(We, Fe, Wp, Fp, comp, adj_p)
+    pats: dict[int, np.ndarray] = {}
+    for q in range(nq):
+        mq = pl == q
+        if not mq.any():
+            bad.add(q)
+            continue
+        Bl = _loops(Fp[mq])
+        if Bl is None or len(Bl) != 1:
+            bad.add(q)
+        else:
+            pats[q] = Bl[0]
+    if bad:
+        return None, comp, np.asarray(sorted(bad), np.int64)
+    keep = ~region
     P = np.vstack([We, Wp])
     off = len(We)
     parts = [Fe[keep]]
     # where each triangle came from: (0, edged triangle), (1, plain triangle), (2, -1) the stitching strip
     src = [np.stack([np.zeros(int(keep.sum()), np.int64), np.flatnonzero(keep)], axis=1)]
     for q in range(nq):
-        cut_pts = np.unique(Fe[comp == q].ravel())
-        A = [h for h in holes if np.isin(h, cut_pts).all()]
         mq = pl == q
-        if len(A) != 1 or not mq.any():
-            return None
-        Bl = _loops(Fp[mq])
-        if Bl is None or len(Bl) != 1:
-            return None
         parts.append(Fp[mq] + off)
         src.append(np.stack([np.ones(int(mq.sum()), np.int64), np.flatnonzero(mq)], axis=1))
-        Z = _zip(P, A[0][::-1], Bl[0] + off)
+        # the cut's rim as the cut winds it is the kept wall's hole rim run backwards
+        Z = _zip(P, rims[q], pats[q] + off)
         parts.append(Z)
         src.append(np.stack([np.full(len(Z), 2, np.int64), np.full(len(Z), -1, np.int64)], axis=1))
     F = np.vstack(parts)
     used, Fc = np.unique(F, return_inverse=True)
-    return P[used], Fc.reshape(-1, 3).astype(np.int64), comp, np.vstack(src)
+    return (P[used], Fc.reshape(-1, 3).astype(np.int64), comp, np.vstack(src)), comp, np.zeros(0, np.int64)
 
 
 def _bad(W: np.ndarray, F: np.ndarray) -> np.ndarray:
@@ -231,6 +253,7 @@ def graft(We: np.ndarray, Fe: np.ndarray, Wp: np.ndarray, Fp: np.ndarray, *, sec
     adj_e, _ = _edge_faces(Fe)
     adj_p, _ = _edge_faces(Fp)
     seeds = [np.unique(Fe[c[lab == q]].ravel()) for q in range(nq)]
+    seed_tris = [c[lab == q] for q in range(nq)]
     a0 = float(0.5 * np.linalg.norm(np.cross(We[Fe[:, 1]] - We[Fe[:, 0]], We[Fe[:, 2]] - We[Fe[:, 0]]), axis=1).sum())
     best = None
     while time.monotonic() - t0 < seconds:
@@ -240,14 +263,20 @@ def graft(We: np.ndarray, Fe: np.ndarray, Wp: np.ndarray, Fp: np.ndarray, *, sec
             for _ in range(GRAFT_RINGS[level[q]]):
                 pts = MD._ring(Fe, pts)
             region |= np.isin(Fe, pts).all(axis=1)
-        out = _assemble(We, Fe, Wp, Fp, region, adj_e, adj_p)
+        out, comp, not_disc = _assemble(We, Fe, Wp, Fp, region, adj_e, adj_p)
         step: dict = {"rings": [int(GRAFT_RINGS[k]) for k in level], "cut_triangles": int(region.sum())}
         if out is None:
+            # only the places whose cut or patch is not a simple disc are cut wider (every place, when none is named)
             step["why"] = "a cut or a patch was not a simple disc"
+            hit = (np.zeros(nq, bool) if len(not_disc) else np.ones(nq, bool))
+            for q in range(nq):
+                cq = comp[seed_tris[q]]
+                hit[q] |= bool(np.isin(cq[cq >= 0], not_disc).any())
+            step["not_disc"] = int(hit.sum())
             rec["tries"].append(step)
-            if (level >= len(GRAFT_RINGS) - 1).all():
+            if (level[hit] >= len(GRAFT_RINGS) - 1).all():
                 break
-            level = np.minimum(level + 1, len(GRAFT_RINGS) - 1)
+            level[hit] = np.minimum(level[hit] + 1, len(GRAFT_RINGS) - 1)
             continue
         W, F, comp, src = out
         c2 = _bad(W, F)
@@ -266,6 +295,8 @@ def graft(We: np.ndarray, Fe: np.ndarray, Wp: np.ndarray, Fp: np.ndarray, *, sec
             break
         level[bad] = np.minimum(level[bad] + 1, len(GRAFT_RINGS) - 1)
     rec["seconds"] = round(time.monotonic() - t0, 1)
+    if best is None and time.monotonic() - t0 >= seconds:
+        rec["stopped_for_time"] = True           # (the caller's safety stop fired: said as such)
     if best is None:
         rec.update(passes=False, crossing_after=int(rec["tries"][-1].get("crossing", -1)) if rec["tries"] else -1)
         return We, Fe, rec

@@ -403,14 +403,18 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
     info = dict(spec.get("wrap") or {})
     att_min, cap_min = attempt_minutes(budget, info)
     attempt_end = min(deadline, t0 + 60.0 * att_min)
-    info["seconds"] = min(WRAP_MAX_SECONDS, WRAP_TIME_SHARE * budget, max(60.0, attempt_end - time.monotonic()))
+    # WALL-tmp21: the wrap stage PLANS by a number - its share of the job's stated minutes (rounded to JOB_STEP_MIN), never
+    # the time left, so the same job gives the same plan on any load (joined tree 2, 5 Dec: 673.65 s and 677.7 s read
+    # off the clock, two first wrap sizes, two walls); what this run really has is its safety stop only
+    info["seconds"] = round(min(WRAP_MAX_SECONDS, WRAP_TIME_SHARE * 60.0 * job_minutes(budget)), 1)
+    info["stop_seconds"] = round(max(60.0, min(info["seconds"], attempt_end - time.monotonic())), 1)
     # for the check after mmgs's first pass, inside the wrap stage (early_check)
     info["attempt_min"], info["cap_min"] = round(att_min, 3), cap_min
     spec["wrap"] = info
     P.write_spec(ws, spec)
     import subprocess
     try:
-        rc, rec = stage(ws, "wrap", timeout=info["seconds"] + 120.0, threads=threads)
+        rc, rec = stage(ws, "wrap", timeout=info["stop_seconds"] + 120.0, threads=threads)
     except subprocess.TimeoutExpired as exc:
         # the memory guard, a stall or the stage's own time: the wrap is refused in those words, the ladder goes on
         memory = getattr(exc, "out_of_memory", False) or getattr(exc, "used_gib", None) is not None

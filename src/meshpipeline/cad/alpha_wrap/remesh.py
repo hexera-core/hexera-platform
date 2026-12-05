@@ -53,6 +53,9 @@ WALL_TARGET = 1_200_000
 
 #: the second budget pass's wall against the target, measured (the Camaro: 1,579,258 for 1,200,000)
 SECOND_PASS_FACTOR = 1.3
+#: WALL-tmp21: the coarser second pass is run only with at least this much of the re-mesh's time left (else the first
+#: pass's wall is kept, as when the second pass fails)
+SECOND_PASS_MIN_S = 20.0
 #: WALL-tmp2 (engines/bodyfit/wrapped_run.RULE_FIT): the second pass aims under the largest wall the caller's time can
 #: layer and fill - never a step-aside on size alone; a wall more than this many times coarser than mmgs's first pass
 #: (the plan's own coarsening limit, engines/bodyfit/plan.MAX_COARSEN) is said as much coarser than planned
@@ -511,11 +514,11 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
     # the ridge angle is handed on only when it is not mmgs's usual one here (the wrap's)
     kw = {} if ridge == RIDGE_DEG else {"ridge": ridge}
 
-    def run(sv_, bounds_, hmax_):
+    def run(sv_, bounds_, hmax_, timeout_=timeout):
         # with patches, the output triangles' references come back too (record["patch_labels"])
         if patch is None:
-            return (*_mmgs(exe, workdir, V, F, ref, sv_, bounds_, hmin=hmin, hmax=hmax_, timeout=timeout, **kw), None)
-        return _mmgs_refs(exe, workdir, V, F, ref, sv_, bounds_, hmin=hmin, hmax=hmax_, timeout=timeout, **kw)
+            return (*_mmgs(exe, workdir, V, F, ref, sv_, bounds_, hmin=hmin, hmax=hmax_, timeout=timeout_, **kw), None)
+        return _mmgs_refs(exe, workdir, V, F, ref, sv_, bounds_, hmin=hmin, hmax=hmax_, timeout=timeout_, **kw)
     W, G, gref = run(sv, bounds, hm)
     sv_used, scale_used = sv, f0
     rec["mmgs_seconds"] = round(time.monotonic() - t0, 1)
@@ -536,9 +539,14 @@ def remesh(V: np.ndarray, F: np.ndarray, workdir: Path, *, hmax: float, hmin: fl
         if said:
             raise StepAside(said, {**rec, "first_triangles": first_n, "predicted_wall": n_pred})
         scaled = [bounds[0] * f, *bounds[1:]]
+        # WALL-tmp21: the second pass has what is left of the re-mesh's time, not as much again (lab b001_002, 5 Dec:
+        # two passes of 258 s against a 270 s share)
+        left_s = float(timeout) - (time.monotonic() - t0)
         try:
+            if left_s < SECOND_PASS_MIN_S:
+                raise ClockStop("the coarser pass did not finish within the re-mesh's time (too little of it was left)")
             sv2 = np.clip(sv * f, hmin, hm * f)
-            W, G, gref = run(sv2, scaled, hm * f)
+            W, G, gref = run(sv2, scaled, hm * f, left_s)
             sv_used, scale_used = sv2, f0 * f
         except RuntimeError as exc:
             # WALL-tmp6: the coarser second pass failed or ran out of its time - the first pass's sound wall is kept
