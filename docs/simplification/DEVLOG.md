@@ -3870,3 +3870,18 @@ Kept, with reasons:
 - (raised as important) the engine fallback and the simplified part: the owner's question (the hundred-and-third).
 - The mesh-hints sidecar on a simplified run: it is the repair's deliverable for the STEP the repair hands back (the
   part as uploaded, `returned`), and describes that file - not the simplified one beside it.
+
+## 2026-12-06 - a hundred-and-fortieth review: a record that is no record is said as unread
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) a stored confirmation that is not UTF-8 was read again with waits (only a JSON parse error was "not a record"), and one that parses to no object (a list) read as "not asked" - a tick it held dropped without a word | a strict read raises `NotARecord` for JSON that is no object; the run start says unread at once for that, a parse error or a decode error; the approval reads all of them as unread too. The lenient read is as before. Tests |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- The engine fallback: the owner's question (the hundred-and-third).
+- The simplify lane's soft limit: the hundred-and-twenty-first.
+- The help's budget by replacing "under 0.1%": the help says the shipped budget, and its tests fail if the phrase
+  stops being replaced (the eighty-fifth's budget test and the UI's small-limit test).
+- The branch's size.

@@ -596,6 +596,10 @@ SIMPLIFY_SENTENCE = simplify_sentence(True)
 SIMPLIFY_SENTENCE_MARKED = simplify_sentence(True, own_load=True)
 
 
+class NotARecord(ValueError):
+    """A stored confirmation that was read but is not a record (a JSON list, a scalar): the same bytes every time."""
+
+
 def _confirmed_record(session_id: str, *, strict: bool = False) -> dict:
     """The stored confirmation, or {} when there is none or it cannot be read. `strict`: a store that FAILED (anything
     but "no such object") raises instead, so a caller that writes the answer down for good can tell "not confirmed"
@@ -615,7 +619,12 @@ def _confirmed_record(session_id: str, *, strict: bool = False) -> dict:
         if strict:
             raise
         return {}
-    return record if isinstance(record, dict) else {}
+    if not isinstance(record, dict):
+        if strict:
+            # never "not asked" for a record that cannot say what was asked: a tick it held would be dropped silently
+            raise NotARecord(f"the stored confirmation is a {type(record).__name__}, not a record")
+        return {}
+    return record
 
 
 def _simplify_of(record: dict) -> tuple[bool, dict]:

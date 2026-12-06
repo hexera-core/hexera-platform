@@ -1866,6 +1866,7 @@ async def _read_simplify_choice(session_id: str, *, dispute: bool = False) -> tu
     option the customer was never offered - nor hold up the start of every run. A DISPUTE run reads it the same way:
     it never passes the simplify nodes (it re-reviews or rebuilds a delivered mesh), and the choice only words its
     card - "meshed as uploaded, the choice unread" would be false of a mesh it redelivers."""
+    from meshpipeline.application.geometry_confirmation import NotARecord as _NotARecord
     from meshpipeline.application.geometry_confirmation import confirmed_simplify_choice
 
     if dispute or not _simplify_on():
@@ -1878,7 +1879,7 @@ async def _read_simplify_choice(session_id: str, *, dispute: bool = False) -> tu
     for wait in (*SIMPLIFY_CHOICE_RETRY_S, None):
         try:
             return await asyncio.to_thread(confirmed_simplify_choice, session_id, strict=True)
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError, _NotARecord) as exc:
             # READ BUT NOT A RECORD (a partial write): the same bytes every time - said as unread at once, never waited
             # on (the tick it may hold is not guessed either way). Only a body that does not parse: any other error
             # (a store client's own) is a read that failed, and is read again

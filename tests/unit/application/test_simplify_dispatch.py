@@ -87,6 +87,14 @@ def test_a_strict_read_tells_no_confirmation_from_a_store_that_failed(monkeypatc
         conf.confirmed_simplify_choice("s", strict=True)
     assert conf.confirmed_simplify_choice("s") == (False, {})                      # the lenient read as before
 
+    class _List:
+        def get_bytes(self, object_key):
+            return b'[1, 2]'
+    monkeypatch.setattr(object_storage, "get_object_store", lambda: _List())
+    with pytest.raises(conf.NotARecord):                                              # never "not asked" for it
+        conf.confirmed_simplify_choice("s", strict=True)
+    assert conf.confirmed_simplify_choice("s") == (False, {})
+
 
 def test_the_run_takes_the_dispatched_choice_not_the_sessions_current_one():
     # the source: the state is seeded from req.simplify; none carried is not asked (the approving API had the switch
@@ -245,6 +253,16 @@ def test_the_run_start_read_is_strict_tried_again_and_said_when_it_never_reads(m
         raise json.JSONDecodeError("Expecting value", '{"simplify": tr', 15)
     monkeypatch.setattr(conf, "confirmed_simplify_choice", torn)
     assert asyncio.run(pr._read_simplify_choice("s")) == (False, {"choice_unread": True}) and calls == [True]
+    # not UTF-8, or JSON that is no record: the same every time - said at once
+    for torn_err in (UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+                     conf.NotARecord("a list")):
+        calls.clear()
+
+        def again(sid, *, strict=False, err=torn_err):
+            calls.append(strict)
+            raise err
+        monkeypatch.setattr(conf, "confirmed_simplify_choice", again)
+        assert asyncio.run(pr._read_simplify_choice("s")) == (False, {"choice_unread": True}) and calls == [True]
     # any other ValueError (a store client's own) is a read that failed: read again
     calls.clear()
 
