@@ -573,3 +573,20 @@ async def test_a_tick_on_a_flow_stage_is_dropped_and_said(stage, monkeypatch):
     record = json.loads(store.objects[f"sessions/{SID}/geometry_check/confirmed.json"])
     assert record["simplify"] is False and record["simplify_declined"] == "not_structural"
     assert SIMPLIFY_DECLINED["not_structural"] in out["message"]
+
+
+@pytest.mark.asyncio
+async def test_hidden_marks_in_a_record_that_is_not_one_ask_to_be_marked_again(stage, monkeypatch):
+    # the same bytes every press: a 409 asking to mark again, never a 503 "confirm again" forever
+    from fastapi import HTTPException
+
+    import meshpipeline.settings.cad_simplify as scfg
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
+    session, store = stage(["stress testing"])
+    _cad(store)
+    await route.get_check(SID, "alice", "org-1")
+    store.objects[f"sessions/{SID}/geometry_check/confirmed.json"] = b'{"simplify": tr'
+    with pytest.raises(HTTPException) as err:
+        await route.confirm_check(SID, route.ConfirmIn(unit="mm", simplify=True, simplify_marks_lost=True), "alice",
+                                  "org-1")
+    assert err.value.status_code == 409 and err.value.detail == route.MARKS_UNREADABLE

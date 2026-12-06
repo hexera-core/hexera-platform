@@ -4066,3 +4066,14 @@ the screen margin (the owner's item), the branch's size.
 Everything raised was answered before: the deploy guard (the owner's item), the staging ladder's classification (the
 ninety-fourth, listed for the owner), the simplify lane's soft limit (the hundred-and-twenty-first), the branch's
 size.
+
+## 2026-12-06 - a hundred-and-fifty-fourth review: an unreadable record asks for the marks again
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the confirmation that keeps the marks the form could not show (`_hidden_marks_kept`) took a stored record that does not parse for a store that failed: 503 "confirm again" - the same bytes every press, so a ticked confirmation never went through | a store that fails is still 503; a record read but not one is 409 MARKS_UNREADABLE: "The faces you marked before can no longer be read, so nothing was confirmed. Mark them again, or untick the box to confirm without simplifying." - the marks cannot be kept unread. Test |
+
+No rescreen: what is removed is not changed.
+
+Kept: the resume's repaired CAD (the owner's item), the simplify lane's soft limit, "(.step)" on a .stp upload, the
+branch's size.

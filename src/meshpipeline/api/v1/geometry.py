@@ -77,6 +77,9 @@ class ConfirmedOpening(BaseModel):
 #: the confirmation refused because the marked faces could not be checked (the face map unreadable just now)
 MARKS_UNCHECKED = ("The faces you marked could not be checked just now, so nothing was confirmed. Please confirm "
                    "again; your marks are kept.")
+#: the marks the form could not show were stored in a confirmation that cannot be read back (not a record)
+MARKS_UNREADABLE = ("The faces you marked before can no longer be read, so nothing was confirmed. Mark them again, "
+                    "or untick the box to confirm without simplifying.")
 #: some marked faces are not on the session's face map (the check ran again while the form was open)
 MARKS_GONE = ("Some of the faces you marked are no longer on the model as checked now, so nothing was confirmed. "
               "Reload the part and mark them again, or confirm without marks.")
@@ -110,11 +113,18 @@ async def _hidden_marks_kept(session_id: str, body) -> dict:
     try:
         raw = await asyncio.to_thread(_stored_bytes, get_object_store(),
                                       check_object_key(str(session_id), "confirmed.json"))
-        stored = json.loads(raw) if raw else {}
     except Exception as exc:  # noqa: BLE001 - said, and nothing is stored: the customer confirms again
         logger.warning("geometry confirm: the marks confirmed before could not be read (%s) - refused, to be "
                        "confirmed again", type(exc).__name__)
         raise HTTPException(503, MARKS_UNCHECKED) from exc
+    try:
+        stored = json.loads(raw) if raw else {}
+    except (ValueError, TypeError) as exc:
+        # READ BUT NOT A RECORD: the same bytes every press - never "confirm again" (503) forever. The marks it held
+        # cannot be kept unread: the customer marks them again (or unticks to drop them)
+        logger.warning("geometry confirm: the stored confirmation is not a record (%s) - its marks cannot be kept",
+                       type(exc).__name__)
+        raise HTTPException(409, MARKS_UNREADABLE) from exc
     faces = stored.get("simplify_faces") if isinstance(stored, dict) and stored.get("simplify") is True else None
     if not isinstance(faces, dict) or not (faces.get("held") or faces.get("loaded")):
         return {}
