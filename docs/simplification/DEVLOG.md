@@ -3956,3 +3956,15 @@ The reviewer read the integration code line by line (the API's marks, offer and 
 delivery; approval and the dispatch contract; the four pipeline nodes; face maps and picks; the manifest and the
 reviewer's note; the graph, migrations, deploy and Dockerfile; the console's four modules) and found no bug - every
 candidate it raised was already handled. The one item kept is the branch's size (the split, above).
+
+## 2026-12-06 - a hundred-and-forty-sixth review: nothing new to fix
+
+Kept, with reasons:
+- (raised as important) a tick confirmed while the API had simplification on, then the API's switch turned off before
+  approval: the dispatch carries no key and the run says nothing of the tick. An API with the switch off reads no
+  stored choice at all, by design (production has it off and must not depend on that read, nor on what a stale
+  record says); the switch is set only in a personal environment, where turning it off between a confirmation and its
+  approval is the developer's own redeploy. A worker with it off says "not available" for a tick it is handed.
+- A fleet-only redeploy that turns the workers' switch off while the API keeps offering the box: the deploy guard,
+  the owner's item.
+- The branch's size.
