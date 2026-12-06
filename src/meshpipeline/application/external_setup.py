@@ -12,7 +12,9 @@ from meshpipeline.contracts.geometry_fields import (
     AXES,
     DEFAULT_UP,
     length_along,
+    long_up_axis,
     up_or_default,
+    up_settled_of,
 )
 
 #: Rule ids (docs/RULES.md, the SETUP family: placeholders until the rulebook numbers them).
@@ -45,21 +47,29 @@ def _letter_index(axis: str) -> int:
     return "xyz".index(axis[-1])
 
 
-def horizontal(size, up_axis: str) -> tuple[str, str]:
-    """The part's two horizontal axes, longer first (ties: the first): its LENGTH and its WIDTH."""
+def horizontal(size, up_axis: str, up_settled: bool = True) -> tuple[str, str]:
+    """The part's two horizontal axes, longer first (ties: the first): its LENGTH and its WIDTH. SETUP-tmp8
+    (geometry_fields.long_up_axis): a long or flat body drawn along an up axis nothing settled (`up_settled` False)
+    has its LENGTH along that axis, its WIDTH the longer of the other two."""
+    along_up = long_up_axis(size, up_axis, up_settled)
+    if along_up:
+        rest = sorted((i for i in range(3) if "xyz"[i] != along_up), key=lambda i: -float(size[i]))
+        return along_up, "xyz"[rest[0]]
     up = _letter_index(up_or_default(up_axis))
     flat = sorted((i for i in range(3) if i != up), key=lambda i: -float(size[i]))
     return "xyz"[flat[0]], "xyz"[flat[1]]
 
 
-def slender(size, up_axis: str) -> bool:
-    length, width = horizontal(size, up_axis)
+def slender(size, up_axis: str, up_settled: bool = True) -> bool:
+    length, width = horizontal(size, up_axis, up_settled)
     w = float(size[_letter_index(width)])
     return w > 0 and float(size[_letter_index(length)]) >= SLENDER * w
 
 
-def wing_like(size, up_axis: str) -> bool:
-    """SETUP-tmp7: thin along up, and much longer than wide in plan."""
+def wing_like(size, up_axis: str, up_settled: bool = True) -> bool:
+    """SETUP-tmp7: thin along up, and much longer than wide in plan (never a body whose length is its up axis)."""
+    if long_up_axis(size, up_axis, up_settled):
+        return False
     length, width = horizontal(size, up_axis)
     w = float(size[_letter_index(width)])
     tall = float(size[_letter_index(up_or_default(up_axis))])
@@ -105,7 +115,9 @@ def settle(proposal: dict, facts: dict, said: SetupWords) -> dict:
     out: dict = {}
     ground = _ground(proposal, facts, said)
     out.update(ground)
-    out.update(_direction(proposal, facts, said, size, up, grounded=ground["grounded"]))
+    # SETUP-tmp8: whether anything settled which way is up (a part on the ground has an up)
+    settled = up_settled_of({**proposal, "grounded": ground["grounded"]})
+    out.update(_direction(proposal, facts, said, size, up, grounded=ground["grounded"], up_settled=settled))
     out["reference_length_mm"] = round(length_along(size, out["flow_axis"]), 2)
     if said.yaw_deg is not None:
         out["yaw_deg"] = said.yaw_deg
@@ -133,8 +145,9 @@ def _ground(proposal: dict, facts: dict, said: SetupWords) -> dict:
 
 
 # ---------------------------------------------------------------------------- the direction ----
-def _direction(proposal: dict, facts: dict, said: SetupWords, size, up: str, *, grounded: bool) -> dict:
-    length, width = horizontal(size, up)
+def _direction(proposal: dict, facts: dict, said: SetupWords, size, up: str, *, grounded: bool,
+               up_settled: bool = True) -> dict:
+    length, width = horizontal(size, up, up_settled)
     axis = str(proposal.get("flow_axis") or "")
     axis = axis if axis in AXES else "+" + length
     sure = float(proposal.get("flow_axis_confidence") or 0.0)
@@ -167,7 +180,7 @@ def _direction(proposal: dict, facts: dict, said: SetupWords, size, up: str, *, 
 
     # 2. THE MEASURED SHAPE BY RULE (SETUP-2), 3. the pictures only give the sign (SETUP-3)
     by = BY_SHAPE
-    thin = slender(size, up)
+    thin = slender(size, up, up_settled)
     length_sure = LENGTH_ON_GROUND_CONFIDENCE if grounded else LENGTH_CONFIDENCE
     from_pictures = "picture" in why and "shape's own axis" not in why
     sym = symmetry_axis(facts)
@@ -176,7 +189,7 @@ def _direction(proposal: dict, facts: dict, said: SetupWords, size, up: str, *, 
         # SETUP-tmp6: the plane a half body was cut on holds the flow - the one axis neither it nor up takes
         axis, sure = along(left[0]), SYMMETRY_CONFIDENCE
         why = "the part was cut in half on a flat face, and the air flows along that face, never through it"
-    elif wing_like(size, up) and not grounded:
+    elif wing_like(size, up, up_settled) and not grounded:
         # SETUP-tmp7: a wing's length is its span; the air meets it across that, along its width
         axis, sure = along(width), LENGTH_CONFIDENCE
         why = "a thin flat part much longer than it is wide (a wing, a fin, a blade) meets the air along its width"
@@ -208,8 +221,9 @@ def _direction(proposal: dict, facts: dict, said: SetupWords, size, up: str, *, 
            "flow_axis_by": by, "flow_axis_check": check, "flow_axis_front_to_back": front_to_back,
            "flow_axis_guessed": bool(proposal.get("flow_axis_guessed")) or check or by == BY_PICTURES}
     if check:
-        out["flow_axis_question"] = direction_question(size, up, axis, float(proposal.get("scale_to_m") or facts.get("scale_to_m") or 0.001))
-        out["flow_axis_choices"] = direction_choices(size, up, axis)
+        out["flow_axis_question"] = direction_question(
+            size, up, axis, float(proposal.get("scale_to_m") or facts.get("scale_to_m") or 0.001), up_settled)
+        out["flow_axis_choices"] = direction_choices(size, up, axis, up_settled)
     return out
 
 
@@ -224,17 +238,17 @@ def _said_dir(axis: str, why: str, front_to_back: bool, up: str, grounded: bool)
     return out
 
 
-def direction_choices(size, up: str, axis: str) -> list[str]:
+def direction_choices(size, up: str, axis: str, up_settled: bool = True) -> list[str]:
     """The one-click answers to the direction question: along the length and across it."""
-    length, width = horizontal(size, up)
+    length, width = horizontal(size, up, up_settled)
     first = axis if axis[1] == length else "+" + length
     second = axis if axis[1] == width else "+" + width
     return [first, second]
 
 
-def direction_question(size, up: str, axis: str, scale_to_m: float = 0.001) -> str:
+def direction_question(size, up: str, axis: str, scale_to_m: float = 0.001, up_settled: bool = True) -> str:
     """ONE SHORT QUESTION (SETUP-5) when the direction is a guess."""
-    length, width = horizontal(size, up)
+    length, width = horizontal(size, up, up_settled)
     return (f"Which way does the air flow: along the {_length_words(size, length, scale_to_m)} length ({length}) "
             f"or across it, along the {_length_words(size, width, scale_to_m)} width ({width})?")
 
@@ -247,7 +261,7 @@ def direction_line(p: dict, scale_to_m: float = 0.001) -> str:
     if axis not in AXES:
         return "Which way the air flows is not settled - set it below."
     up = up_or_default(p.get("up_axis"))
-    length, width = horizontal(size, up)
+    length, width = horizontal(size, up, up_settled_of(p))
     span = _length_words(size, axis, scale_to_m)
     if axis[1] == length:
         lead = "Air flows front to back, along the" if p.get("flow_axis_front_to_back") else "Air flows along the"

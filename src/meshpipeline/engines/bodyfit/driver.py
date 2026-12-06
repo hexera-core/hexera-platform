@@ -82,6 +82,41 @@ def reference_length_words(ff: dict, bmin, bmax, ax: int) -> str:
 #: a reference length within this share of the body's own length along the flow is that length (our default)
 REF_SAME = 0.02
 
+#: SETUP-tmp8 in the run: a job that reaches the plan with no flow axis (no confirmed set-up) took +x, whatever the
+#: body's shape - a hull drawn along z was meshed with its flow across it. Now a long or flat body (geometry_fields.
+#: long_axis) flows along its length there; any other keeps +x. geometry_fields.LONG_AXIS_ON = [False]: +x as before.
+RULE_FLOW_LINE = "SETUP-tmp8"
+CHANGE_FLOW_WORDS = ("to change it, set the flow direction on the check card, or write \"flow along\" and an axis "
+                     "(for example \"flow along +x\") in your notes")
+
+
+def flow_axis_said(ff: dict, bmin, bmax, state=None) -> tuple[str, str]:
+    """SETUP-tmp8: (the flow axis the plan builds along, the one plain line that says which way and how to change it).
+    A declared axis is kept as declared (what the user confirmed or typed always wins); with none, a long or flat body
+    flows along its length (a ground declared under that axis keeps +x), anything else along +x."""
+    from meshpipeline.contracts import geometry_fields as GF
+    from meshpipeline.engines.bodyfit import plan as P
+    size = [float(b) - float(a) for a, b in zip(bmin, bmax, strict=True)]
+    declared = str(ff.get("flow_axis") or "").strip().lower()
+    if declared:
+        letter = declared[-1:]
+        ext = size["xyz".index(letter)] if letter in "xyz" else 0.0
+        return declared, (f"The flow runs along {declared} as set before the run (the body is {P._mm(ext)} along it); "
+                          f"{CHANGE_FLOW_WORDS}")
+    got = GF.long_axis(size) if GF.LONG_AXIS_ON[0] else None
+    if got:
+        from meshpipeline.engines.ground_plane import floor_of, ground_patch_name
+        if ground_patch_name((state or {}).get("intake_patches") or []):
+            floor = floor_of((state or {}).get("up_axis"))
+            if "xyz"[int(floor[0])] == got[0]:
+                got = None
+    if got:
+        axis = "+" + got[0]
+        kind = "long" if got[1] == "slender" else "flat"
+        return axis, (f"The flow was taken along {axis}, the body's {P._mm(size['xyz'.index(got[0])])} length: nothing "
+                      f"set a direction, and a {kind} body flows along its length; {CHANGE_FLOW_WORDS}")
+    return "+x", f"The flow was taken along +x: nothing set a direction; {CHANGE_FLOW_WORDS}"
+
 
 def _review_stl(ws: Path, tris, wall: str, far: str, dmin, dmax, ground: dict | None = None) -> None:
     """The reviewer's surface: the body under its wall name and the box under the far field's, its floor under the
@@ -188,7 +223,8 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     facts = S.surface_facts(tris)
     bmin, bmax = facts["bbox_min"], facts["bbox_max"]
     ff = read_far_field_request(ws)
-    flow_axis = ff.get("flow_axis")
+    # SETUP-tmp8: the flow axis declared, else the body's length when it has one (said in one line with the size)
+    flow_axis, flow_words = flow_axis_said(ff, bmin, bmax, state)
     ax, sign = FF.flow_axis_of(flow_axis)
     margins = FF.margins_from(None, ff.get("requested_extents"), read_request_txt(ws))
     ruler = FF.ruler_of(bmin, bmax, flow_axis, ff.get("reference_length_m"))
@@ -309,6 +345,7 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     waits = says_to_wait(" ".join(str((state or {}).get(k) or "") for k in ("request_txt", "user_notes", "notes")))
     plan = {"rule_size": P.RULE_SIZE, "rule_layers": P.RULE_LAYERS, "rule_routes": P.RULE_ROUTES,
             **names, "flow_axis": ax, "flow_sign": sign, "ruler_m": ruler, "margins": margins,
+            "flow_words": flow_words, "flow_declared": bool(ff.get("flow_axis")), "rule_flow_line": RULE_FLOW_LINE,
             "domain_min": list(dmin), "domain_max": list(dmax), "body_min": bmin, "body_max": bmax,
             "extent_m": facts["extent"], "wall_area_m2": facts["area"], "width_p5_m": width,
             "wall_m": h, "wall_why": why, "min_m": min(h_min, h), "far_m": far, "growth_rate": rate,

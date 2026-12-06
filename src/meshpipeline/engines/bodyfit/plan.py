@@ -743,8 +743,10 @@ def plan_words(plan: Mapping) -> str:
     # LAD-cfd-tmp3: "Hex core plan" only when the cubes are chosen for this plan (hexcore.choose); else what it builds
     from meshpipeline.engines import cell_census as CC
     from meshpipeline.engines.bodyfit import hexcore as HX
+    # SETUP-tmp8: the line that says which way the flow was taken and how to change it, beside the size line
+    flow = f". {plan['flow_words']}" if plan.get("flow_words") else ""
     return (f"{CC.plan_lead(HX.choose(plan)[0])}: wall cells {_mm(plan['wall_m'])} ({plan.get('wall_why')}), growing into the air "
-            f"to {_mm(plan['far_m'])}; {plan.get('layer_words')}; about {_cells(plan['estimated_cells'])} cells")
+            f"to {_mm(plan['far_m'])}; {plan.get('layer_words')}; about {_cells(plan['estimated_cells'])} cells{flow}")
 
 
 def write_spec(ws, plan: Mapping) -> dict:
