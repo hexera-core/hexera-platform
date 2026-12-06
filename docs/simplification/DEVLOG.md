@@ -3824,3 +3824,7 @@ Kept, with reasons:
 - The map before copied on a re-check: the ninety-ninth and hundred-and-second (no server-side copy; the first check
   spared).
 - The screen margin: the owner's item. The branch's size.
+
+Live, e532377dd (passes 134-135: a torn record read once, a cancel abandons the thread): own load simplified - 24
+fillets, "less than 0.001%", the check 114.8 s, the staging proof 2.5 s, both lines; marks: stale 409, ok 200, back
+with their map, gone 409; unticked: succeeded, no section; ticked: 24 fillets, 0.003%.
