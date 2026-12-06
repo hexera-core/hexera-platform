@@ -4121,3 +4121,10 @@ Kept, with reasons:
 - (raised as important) the staging ladder's classification: the ninety-fourth (listed for the owner).
 - Marking before the stage settles: the sixteenth and after.
 - The branch's size.
+
+## 2026-12-06 - a hundred-and-fifty-eighth review: no correctness bug
+
+The reviewer found no correctness bug and traced every new path failing safe: the choice, the marks and the noted
+faces at run start; the attempt's clocks, cancels, cleanup and proof; the lineage across repair, simplification and
+handback; the deliveries and manifest; the face map and the map before; the migrations. Kept: the deploy guard, the
+screen margin (the owner's items) and the branch's size.
