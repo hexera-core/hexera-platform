@@ -215,6 +215,10 @@ def facts(workspace) -> dict:
                       "micro": aside.get("micro_elements"),
                       "ftetwild_slivers": _m(aside.get("ftetwild_slivers")).get("elements")},
         "straightened": q.get("fea_straightened"),
+        # PLAN-fea-6 measured: how smoothly the size changes between neighbours (engines/fea_grading.py)
+        "size_jump": dict(_m(q.get("fea_size_jump"))) or None,
+        # LAD-fea-19: the flat elements mended in place, and where
+        "mended": [dict(r) for r in q.get("fea_mended") or [] if isinstance(r, Mapping)] or None,
         **({"assembly": assembly_checklist(fea.get("assembly"), plan, inp_faces,
                                            accounted=int(acc.get("accounted") or 0))}
            if fea.get("assembly") else {}),
@@ -331,6 +335,14 @@ def facts_text(workspace) -> str:
     if f["coarsened"]:
         lines.append(f"- The plan was coarsened to stay under {_n(f['limit'])} elements; short of a rule: "
                      + (", ".join(str(s) for s in f["resolution_short"][:8]) or "nothing listed") + ".")
+    if f.get("size_jump"):
+        from meshpipeline.engines.fea_grading import words as grading_words
+        lines.append("- Size grading (measured): " + grading_words(f["size_jump"]))
+    if f.get("mended"):
+        from meshpipeline.engines.fea_mend import words as mend_words
+        said = " ".join(w for w in (mend_words(r) for r in f["mended"]) if w)
+        if said:
+            lines.append("- Mended in place (LAD-fea-19): " + said)
     sa = f["set_aside"]
     if sa.get("elements"):
         lines.append(f"- Set aside from the quality floor: {_n(sa.get('elements'))} elements "

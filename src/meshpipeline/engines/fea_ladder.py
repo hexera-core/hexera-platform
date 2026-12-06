@@ -31,6 +31,10 @@ the FIRST trigger that holds pulls its lever, if that lever was not pulled alrea
              every part), its settings from the plan and the measured part (engines/fea_tetwild.py).
              Never before gmsh's options, never instead of them, never for our infrastructure (a guard
              trip, a worker too small) or a plan out of memory on the largest machine (LAD-fea-7).
+  LAD-fea-19 MEND, NEVER REDO: a pass whose mesh holds a few flat or inside-out elements is mended where
+             they are, inside that pass (engines/fea_mend.py), and counts as valid; only a mesh with such
+             elements spread through it (past fea_mend.MEND_MAX_SHARE) goes on to a new pass. The pass record
+             holds `mended` (how many, where) and, for an invalid pass, `retry_reason`.
 
 A VALID MESH is the only thing that fails an FEA run (Areen, 21 Oct): no degenerate or inverted
 element. Every other figure - the quality note floor included (SICN 0.1 straight, 0.01 curved) - is a note.
@@ -186,6 +190,15 @@ def pass_facts(n: int, rc, q: Mapping, plan: Mapping, log: str = "", killed: boo
     over_cap = next((r for r in ((q.get("requirements") or {}).get("rows") or []) if built
                      and r.get("field") == "max_edge" and r.get("met") is False), None)
     extra = {"over_cap": int(over_cap.get("outside") or 0), "longest_mm": over_cap.get("worst")} if over_cap else {}
+    # LAD-fea-19: the flat elements this pass mended in place (where), and - a pass still invalid - why the next
+    # pass starts again (a short plain reason; the progress lines are not changed here)
+    fixed = [r for r in (q.get("fea_mended") or []) if isinstance(r, Mapping)] if built else []
+    if fixed and sum(int(r.get("mended") or 0) for r in fixed):
+        extra["mended"] = {"elements": sum(int(r.get("mended") or 0) for r in fixed),
+                           "left": sum(int(r.get("left") or 0) for r in fixed),
+                           "places": [p for r in fixed for p in r.get("places") or []][:6]}
+    if not valid:
+        extra["retry_reason"] = retry_reason(rc, q if built else {}, fixed, killed=killed)
     return {**extra,"pass": n, "rc": rc, "built": built, "valid": bool(valid), "min_sicn": sicn, "cells": cells,
             "estimate": (plan.get("estimate") or {}).get("elements"), "limit": limit,
             "under_floor": int(q.get("elements_under_floor") or 0) if built else None,
@@ -198,6 +211,26 @@ def pass_facts(n: int, rc, q: Mapping, plan: Mapping, log: str = "", killed: boo
             "surfaces_total": int((plan.get("measure") or {}).get("faces") or 0),
             # LAD-fea-7: the mesher was killed by the job's memory limit
             "out_of_memory": bool(killed and not built)}
+
+
+def retry_reason(rc, q: Mapping, mended: list, *, killed: bool = False) -> str:
+    """LAD-fea-19: why an invalid pass is followed by a new one, in a few plain words (the pass record's
+    `retry_reason`)."""
+    if killed:
+        return "the mesher ran out of memory"
+    if not q:
+        return f"no mesh came back (exit {rc})"
+    spread = next((r for r in mended if r.get("widespread")), None)
+    if spread is not None:
+        return (f"{int(spread.get('elements') or 0):,} flat or inside-out elements spread through the mesh - "
+                "too many to mend in place")
+    left = sum(int(r.get("left") or 0) for r in mended)
+    if left:
+        return f"{left:,} flat or inside-out element(s) could not be mended in place"
+    fatal = [str(f) for f in q.get("fatal") or []]
+    if fatal:
+        return "; ".join(fatal)[:200]
+    return f"its worst element (SICN {q.get('min_sicn')}) is not above 0"
 
 
 def by_choice(plan: Mapping) -> bool:
