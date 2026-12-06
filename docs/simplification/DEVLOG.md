@@ -3949,3 +3949,10 @@ Kept, with reasons:
 No rescreen: what is removed is not changed.
 
 Kept: the resume's repaired CAD and the screen margin (the owner's items), the branch's size.
+
+## 2026-12-06 - a hundred-and-forty-fifth review: nothing found
+
+The reviewer read the integration code line by line (the API's marks, offer and declines; the run start and
+delivery; approval and the dispatch contract; the four pipeline nodes; face maps and picks; the manifest and the
+reviewer's note; the graph, migrations, deploy and Dockerfile; the console's four modules) and found no bug - every
+candidate it raised was already handled. The one item kept is the branch's size (the split, above).
