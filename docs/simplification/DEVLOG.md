@@ -4095,3 +4095,11 @@ Kept, with reasons:
   when the stage cannot open (one session, one form at a time), and clearing on a new form is the deliberate side (a
   mark never sent with another part's confirmation).
 - The screen margin: the owner's item. The branch's size.
+
+## 2026-12-06 - a hundred-and-fifty-sixth review: nothing new to fix
+
+Kept, with reasons:
+- The simplified STEP delivered without checking its file is on this worker: it is checked - every delivery here goes
+  through `_deliver_file`, which delivers nothing for a path that is not a file.
+- The resume's repaired CAD and the engine fallback: the owner's items.
+- The branch's size.
