@@ -3995,3 +3995,17 @@ Kept, with reasons:
   v5 beta, Decision 1); the posture gates only the operator's admin route. The drop holds everywhere.
 - A fleet-only redeploy that turns the workers' switch off: the deploy guard, the owner's item.
 - The branch's size.
+
+## 2026-12-06 - a hundred-and-forty-ninth review: a timeout from inside is a failure, not the clock
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the wait's `except TimeoutError` caught a TimeoutError raised INSIDE the simplification too (a store's or a helper's own, the builtin since 3.11): seconds in, the run was recorded as "the simplification exceeded 600s", a time limit noted, and the customer told it ran past its limit | when the deadline has not passed, it is the failure it is ("failed"); only the clock is the clock. Test (fails on the old code) |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- The staging ladder's classification: the ninety-fourth (listed for the owner).
+- The simplify lane's soft limit: the hundred-and-twenty-first.
+- The map before copied on a re-check: the ninety-ninth and hundred-and-second.
+- The branch's size.

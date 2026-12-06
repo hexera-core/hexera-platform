@@ -276,7 +276,15 @@ async def _attempt(state: PipelineState, *, started: list) -> dict:
         abandoned.set()
         destination.unlink(missing_ok=True)
         raise
-    except TimeoutError:
+    except TimeoutError as exc:
+        if time.monotonic() < deadline - 1.0:
+            # NOT THE CLOCK: a TimeoutError raised INSIDE the simplification (a store's or a helper's own) ended it
+            # well before its deadline - a failure of ours, never said as "ran past its time limit"
+            destination.unlink(missing_ok=True)
+            logger.warning("node_simplify_attempt: the simplification failed (%s inside it, not the clock) - "
+                           "continuing on the geometry it had - job_id=%s", type(exc).__name__, job_id)
+            return _declined(f"the simplification failed: {type(exc).__name__}", outcome="failed",
+                             status="inconclusive")
         # the thread runs on: told it is abandoned, it deletes its own file when it ends; one already ended left it here
         abandoned.set()
         destination.unlink(missing_ok=True)

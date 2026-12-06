@@ -558,3 +558,12 @@ def test_a_run_cancelled_while_its_file_is_hashed_leaves_no_file(tmp_path, simpl
     assert asyncio.run(run_then_cancel()) == "cancelled"
     time.sleep(0.4)
     assert not list(Path(simplifies[0][0]).parent.glob("*-simplified*"))
+
+
+def test_a_timeout_raised_inside_the_simplification_is_a_failure_not_the_clock(tmp_path, monkeypatch):
+    # a store's or a helper's own TimeoutError, long before the deadline: "failed", never "ran past its time limit"
+    def _raises(*a, **k):
+        raise TimeoutError("a socket timed out")
+    monkeypatch.setattr("meshpipeline.cad.simplify.simplify.simplify_step_file", _raises)
+    out = _run(_state(tmp_path))
+    assert out["simplify_attempt"]["outcome"] == "failed" and "TimeoutError" in out["simplify_attempt"]["reason"]
