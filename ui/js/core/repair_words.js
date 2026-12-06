@@ -93,15 +93,14 @@ export function plainOr(text, ownWords) {
 
 /* ---------- the choice ---------- */
 
-/** The three options of the geometry-check form, in order, default first. `key` is the dispatch's `repair_goal`;
- *  `short` is the one line the form shows under the option picked. */
+/** The three options of the geometry-check form, in order, default first. `key` is the dispatch's `repair_goal`. */
 export const CHOICES = [
   { key: "meshing", label: "Repair + mesh",
-    help: "We fix problems in your CAD, then mesh the repaired part.", short: "Fix the CAD, then mesh it." },
+    help: "We fix any problems in your CAD, then mesh it." },
   { key: "standalone", label: "Repair CAD only",
-    help: "We fix your CAD and give you back a repaired STEP file. No mesh.", short: "A repaired STEP file, no mesh." },
+    help: "You get a repaired STEP file back. No mesh." },
   { key: "off", label: "Mesh only",
-    help: "We mesh your CAD as it is, without repairing it.", short: "Mesh the file as it is." },
+    help: "We mesh your CAD exactly as it is." },
 ];
 
 /** A goal the backend or the intake set, as one of the three keys; anything else is the default. */

@@ -1635,18 +1635,14 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .gc-extents .gc-num{width:52px;height:28px}
 .gc-hint:empty{display:none}
 .gc-actions{margin-top:10px;padding-top:12px}
-/* the repair choice: one segmented row, one line under the option picked, the review box only when it can change */
-.rc-choice{margin-top:10px;padding-top:10px}
-.rc-choice>legend{margin-bottom:6px;color:var(--text-faint);font:400 var(--fs-sm)/1.3 var(--sans)}
-.rc-choice .rc-said{display:inline;margin:0 0 0 6px;color:var(--text-faint);font-size:var(--fs-xs)}
-.rc-choice .rc-opts{flex-direction:row;gap:0;border:1px solid var(--divider);border-radius:var(--r-md,8px);overflow:hidden}
-.rc-choice .rc-opt{position:relative;flex:1 1 0;justify-content:center;align-items:center;padding:7px 6px;border:0;
-  border-radius:0;font-size:var(--fs-sm);text-align:center}
-.rc-choice .rc-opt+.rc-opt{border-left:1px solid var(--divider)}
-.rc-choice .rc-opt input{position:absolute;opacity:0;width:1px;height:1px;margin:0}
-.rc-choice .rc-opt:has(input:focus-visible){outline:2px solid var(--accent-line,var(--accent));outline-offset:-2px}
-.rc-choice .rc-opt b{font-weight:500}
-.rc-choice .rc-opt:has(input:checked) b{font-weight:600}
-.rc-choice>.rc-opt-h{margin-top:6px}
-.rc-choice .rc-auto{align-items:center;gap:8px;margin-top:6px;padding:0;border:0;font-size:var(--fs-sm)}
-.rc-choice .rc-auto input{margin:0}
+/* the repair choice: three cards, one short line each; the picked card takes the accent edge */
+.rc-opts{gap:8px}
+.rc-opt{padding:10px 12px;border-radius:var(--r-md,8px);cursor:pointer;transition:border-color .12s,background .12s}
+.rc-opt:hover{border-color:var(--border-strong);background:var(--surface-2)}
+.rc-opt:has(input:checked){border-color:var(--accent-line,var(--accent));background:var(--surface-2)}
+.rc-opt-t b{font-size:var(--fs-md)}
+.rc-opt-h{line-height:1.4}
+.rc-auto{padding:8px 12px;border-radius:var(--r-md,8px)}
+.rc-said{margin:0 0 8px;color:var(--text-faint);font-size:var(--fs-sm)}
+@media (prefers-reduced-motion:reduce){.rc-opt{transition:none}}
+.gc-stage .rc-choice>legend.rc-k{width:100%}

@@ -119,9 +119,9 @@ def test_the_flow_panel_is_clean_and_keeps_every_control(live):
     assert out["extentLabels"] == ["ahead", "behind", "sides", "above"], out
     assert out["axisTag"] == "check", out
     assert out["unitHint"] == "file says metres", out
-    assert out["repair"] == 3 and out["auto"] is False and out["hint"] == "", out
+    assert out["repair"] == 3 and out["hint"] == "", out
     for gone in ("what Hexera sees", "Air flows along", "In free air", "Which way does the air flow",
                  "The flow is proposed", "Turn the part", "a guess - check it", "the part would be",
-                 "Accept repairs without asking", " m length"):
+                 "(skip review)", " m length"):
         assert gone not in out["text"], (gone, out["text"])
     assert_clean(live, "the cleaned check panel")

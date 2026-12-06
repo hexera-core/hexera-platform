@@ -22,34 +22,30 @@ export function choiceOf(p) {
   };
 }
 
-/** The choice as HTML: ONE COMPACT ROW of three options (titles only) with one short line under the one picked,
- *  and the auto-accept box - only where the user may change it: an organisation that keeps larger repairs for
- *  review shows no box at all (a box nobody can tick is clutter), and the run then never skips the review. */
+/** The choice as HTML: three radios, each with one short line of help, and the auto-accept box. */
 export function repairChoiceHtml(p) {
   const c = choiceOf(p), id = `rc-choice-${++_n}`;
   const opts = CHOICES.map((o) => {
     const oid = `${id}-${o.key}`;
-    return `<label class="rc-opt" for="${oid}" title="${esc(o.help)}"><input type="radio" id="${oid}" name="${id}"`
-      + ` value="${esc(o.key)}"${o.key === c.goal ? " checked" : ""} aria-describedby="${id}-help">`
-      + `<b>${esc(o.label)}</b></label>`;
+    return `<label class="rc-opt" for="${oid}"><input type="radio" id="${oid}" name="${id}" value="${esc(o.key)}"`
+      + `${o.key === c.goal ? " checked" : ""} aria-describedby="${oid}-help">`
+      + `<span class="rc-opt-t"><b>${esc(o.label)}</b><span class="rc-opt-h" id="${oid}-help">${esc(o.help)}</span></span></label>`;
   }).join("");
-  const said = c.fromChat ? `<span class="rc-said">from your message</span>` : "";
+  const said = c.fromChat ? `<p class="rc-said">Set from your message.</p>` : "";
   const off = c.goal === "off";
-  const auto = c.autoAcceptAllowed ? `<label class="rc-auto">
-        <input type="checkbox" class="rc-auto-box"${c.autoAccept ? " checked" : ""}${off ? " disabled" : ""}>
-        <span>Skip review of larger repairs</span></label>` : "";
   return `<fieldset class="rc-choice" data-start="${esc(c.goal)}">
-      <legend class="rc-k">CAD repair ${said}</legend>
-      <div class="rc-opts" role="radiogroup">${opts}</div>
-      <div class="rc-opt-h" id="${id}-help">${esc(shortOf(c.goal))}</div>
-      ${auto}
+      <legend class="rc-k">What should we do with your CAD?</legend>
+      ${said}
+      <div class="rc-opts">${opts}</div>
+      <label class="rc-auto"${c.autoAcceptAllowed ? "" : ' data-locked="1"'}>
+        <input type="checkbox" class="rc-auto-box" aria-describedby="${id}-auto-help"${c.autoAccept && c.autoAcceptAllowed ? " checked" : ""}`
+        + `${off || !c.autoAcceptAllowed ? " disabled" : ""}>
+        <span>Accept repairs without asking
+          <span class="rc-opt-h" id="${id}-auto-help">${c.autoAcceptAllowed
+            ? "Larger fixes, like closing a gap, are shown to you first unless this is on."
+            : "Your organisation reviews larger repairs. An admin can change this in Settings, Meshing."}</span></span>
+      </label>
     </fieldset>`;
-}
-
-/** The one line under the option picked. */
-function shortOf(goal) {
-  const o = CHOICES.find((x) => x.key === choiceKey(goal));
-  return o ? o.short || o.help : "";
 }
 
 /** What the form says: `{repair_goal, repair_auto_accept}`, or {} when the form has no choice on it. */
@@ -62,14 +58,12 @@ export function readRepairChoice(root) {
   return { repair_goal: goal, repair_auto_accept: goal !== "off" && !!(auto && auto.checked && !auto.disabled) };
 }
 
-/* "Mesh only" repairs nothing, so there is nothing to accept: the box and the one line follow the choice, in
- * every form at once. */
+/* "Mesh only" repairs nothing, so there is nothing to accept: the box follows the choice, in every form at once. */
 if (typeof document !== "undefined") {
   document.addEventListener("change", (e) => {
     const t = e.target;
     if (!t || !t.matches || !t.matches('.rc-choice input[type="radio"]')) return;
-    const fs = t.closest(".rc-choice"), box = fs.querySelector(".rc-auto-box"), help = fs.querySelector(".rc-opt-h");
-    if (box) box.disabled = t.value === "off";
-    if (help) help.textContent = shortOf(t.value);
+    const box = t.closest(".rc-choice").querySelector(".rc-auto-box");
+    if (box && !box.closest(".rc-auto").dataset.locked) box.disabled = t.value === "off";
   });
 }

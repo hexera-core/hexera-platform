@@ -89,26 +89,23 @@ def test_the_geometry_check_offers_three_choices_with_repair_and_mesh_first(live
       const host = document.createElement('div'); document.body.appendChild(host);
       host.innerHTML = formHtml({flow:'internal', input_kind:'fluid-domain', openings:[]});
       const opts = [...host.querySelectorAll('.rc-opt')].map(l => ({
-        label: l.querySelector('b').textContent, help: l.getAttribute('title'),
+        label: l.querySelector('b').textContent, help: l.querySelector('.rc-opt-h').textContent,
         checked: l.querySelector('input').checked, named: !!l.getAttribute('for')}));
-      const line = () => host.querySelector('.rc-choice > .rc-opt-h').textContent;
-      const first = readForm(host, {}), firstLine = line();
+      const first = readForm(host, {});
       host.querySelector('.rc-opt input[value="off"]').click();
       const auto = host.querySelector('.rc-auto-box');
-      const meshOnly = {body: readForm(host, {}), autoDisabled: auto.disabled, line: line()};
+      const meshOnly = {body: readForm(host, {}), autoDisabled: auto.disabled};
       host.querySelector('.rc-opt input[value="standalone"]').click();
       auto.click();
       const repairOnly = readForm(host, {});
       const legend = host.querySelector('.rc-choice legend').textContent;
       host.remove();
-      return {opts, first, firstLine, meshOnly, repairOnly, legend};
+      return {opts, first, meshOnly, repairOnly, legend};
     })()""")
     assert [o["label"] for o in out["opts"]] == ["Repair + mesh", "Repair CAD only", "Mesh only"]
     assert [o["checked"] for o in out["opts"]] == [True, False, False], "Repair + mesh is not the default"
-    assert all(o["help"] and o["named"] for o in out["opts"]), "every option keeps its help on hover and a label"
-    # one short line, under the option picked only
-    assert out["firstLine"] == "Fix the CAD, then mesh it." and out["meshOnly"]["line"] == "Mesh the file as it is."
-    assert out["legend"].strip() == "CAD repair"
+    assert all(o["help"] and o["named"] for o in out["opts"]), "every option has one line of help and a label"
+    assert out["legend"] == "What should we do with your CAD?"
     assert out["first"]["repair_goal"] == "meshing" and out["first"]["repair_auto_accept"] is False
     # Mesh only repairs nothing, so there is nothing to accept
     assert out["meshOnly"]["body"]["repair_goal"] == "off" and out["meshOnly"]["autoDisabled"] is True
@@ -129,7 +126,7 @@ def test_a_choice_the_chat_made_is_shown_on_the_form(live):
       return {cfd, fea};
     })()""")
     assert out["cfd"]["checked"] == "standalone"
-    assert out["cfd"]["said"] == "from your message"
+    assert "Set from your message" in out["cfd"]["said"]
     # the FEA form carries the same choice and sends it
     assert out["fea"]["checked"] == "off" and out["fea"]["body"]["repair_goal"] == "off"
 
@@ -751,16 +748,18 @@ def test_a_run_may_skip_review_only_when_the_organisation_allows_it(live):
       const { formHtml, readForm } = await import('/static/js/render/geometry_form.js');
       const host = document.createElement('div'); document.body.appendChild(host);
       host.innerHTML = formHtml({flow:'internal', openings:[], repair_auto_accept_allowed:false, repair_auto_accept:true});
-      // a box nobody here can tick is not drawn: the run never skips the review
-      const locked = {shown: !!host.querySelector('.rc-auto-box')};
+      const box = host.querySelector('.rc-auto-box');
+      const locked = {disabled: box.disabled, checked: box.checked, help: host.querySelector('.rc-auto .rc-opt-h').textContent};
       host.querySelector('.rc-opt input[value="standalone"]').click();
+      locked.afterPick = box.disabled;
       locked.body = readForm(host, {});
       host.innerHTML = formHtml({flow:'internal', openings:[], repair_auto_accept_allowed:true});
       const open = {disabled: host.querySelector('.rc-auto-box').disabled};
       host.remove();
       return {locked, open};
     })()""")
-    assert out["locked"]["shown"] is False
+    assert out["locked"]["disabled"] and not out["locked"]["checked"] and out["locked"]["afterPick"]
+    assert "An admin can change this" in out["locked"]["help"]
     assert out["locked"]["body"]["repair_auto_accept"] is False
     assert out["open"]["disabled"] is False
 
