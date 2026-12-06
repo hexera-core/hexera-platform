@@ -1376,11 +1376,15 @@ def _scout_exact(local_path: Path, work: Path, interp_ref, ref, on_skin=None) ->
     from meshpipeline.application import geometry_progress as gp
     from meshpipeline.cad.fluid_volume_check import wants_fluid_volume
     from meshpipeline.cad.normalise import occ_scale_transform
-    from meshpipeline.cad.scout import count_solids, read_cad, scout_cad, write_view_stl
+    from meshpipeline.cad.scout import EmptyCad, count_solids, read_cad, scout_cad, write_view_stl
 
     prepared, unit_note = _prepared_coordinates(local_path, interp_ref, ref)
     # read once: the scout and the view skin each work on their own scaled copy of it
-    shape = read_cad(local_path)
+    try:
+        shape = read_cad(local_path)
+    except EmptyCad as exc:
+        # a file with no faces in it: said in the user's words, with the way on - never the reader's crash
+        raise _Unsupported(str(exc)) from exc
     gp.mark(gp.MEASURING)
     interp = getattr(prepared, "interpretation", None)
     scale_to_m = float(interp.scale_to_metres) if interp is not None else 0.001

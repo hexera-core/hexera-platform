@@ -292,6 +292,49 @@ def _restaged(ws: Path, intake_patches) -> Surface | None:
     return got
 
 
+#: the hex core's fluid solid (engines/bodyfit/fluid_solid.BREP_FILE), in metres
+FLUID_SOLID_BREP = "bodyfit_fluid.brep"
+
+
+def _fluid_solid_surface(ws: Path, cell: float) -> Surface | None:
+    """The hex core's fluid solid (FLUID_SOLID_BREP) triangulated finely enough to hold a mesh to (a tenth of the
+    wall cell, at most 1/2000 of the solid's size); None when it is not on disk or cannot be read."""
+    f = ws / FLUID_SOLID_BREP
+    if not f.exists():
+        return None
+    import tempfile
+
+    try:
+        from OCP.BRep import BRep_Builder
+        from OCP.BRepMesh import BRepMesh_IncrementalMesh
+        from OCP.BRepTools import BRepTools
+        from OCP.StlAPI import StlAPI_Writer
+        from OCP.TopoDS import TopoDS_Shape
+
+        shape = TopoDS_Shape()
+        if not BRepTools.Read_s(shape, str(f), BRep_Builder()) or shape.IsNull():
+            return None
+        from OCP.Bnd import Bnd_Box
+        from OCP.BRepBndLib import BRepBndLib
+        box = Bnd_Box()
+        BRepBndLib.Add_s(shape, box)
+        lo, hi = np.array(box.CornerMin().Coord()), np.array(box.CornerMax().Coord())
+        size = float(np.linalg.norm(hi - lo))
+        lin = min(size / 2000.0, 0.1 * float(cell)) if cell > 0 else size / 2000.0
+        BRepMesh_IncrementalMesh(shape, max(lin, size * 1e-6), False, 0.2, True)
+        with tempfile.TemporaryDirectory(prefix="cad_fidelity_solid_") as tmp:
+            out = Path(tmp) / "fluid_solid.stl"
+            w = StlAPI_Writer()
+            w.ASCIIMode = False
+            if not w.Write(shape, str(out)):
+                return None
+            got = read_stl(out)
+        return got if got.n else None
+    except Exception:  # noqa: BLE001 - not read here: the next reading's turn
+        logger.info("fidelity: the hex core's fluid solid could not be read for the check", exc_info=True)
+        return None
+
+
 #: _restaged's results this process, by (input.stl's digest, the openings, the input kind)
 _RESTAGED: dict[tuple[str, str, str], Surface | None] = {}
 
@@ -393,6 +436,13 @@ def cad_reference(workspace, flow: str, intake_patches=None, cell: float = 0.0) 
                 [ws / "geom.stl"] if (ws / "geom.stl").exists() else [])
             if first:
                 return join([read_stl(q) for q in first]), "staged fluid boundary, the passage meshed", True
+            # INT-tmp16 on the hex core: the spaces with no inlet and outlet of their own were left out and told, and
+            # the fluid solid it meshed is the CAD kernel's (bodyfit_fluid.brep, metres) - the mesh is held to that
+            # solid, never to the whole staged boundary with the left-out space in it (b001_034: 49.8% "not reached",
+            # 28.2% "smaller" - exactly the space told left out)
+            held = _fluid_solid_surface(ws, cell)
+            if held is not None:
+                return held, "the fluid solid meshed (the spaces left out set aside)", True
         whole = [q for q in (ws / "_internal_stls" / "fluid_boundary.stl",
                              ws / "fluid_boundary.stl", ws / "geom.stl") if q.exists()]
         staged = read_stl(whole[0]) if whole else None
