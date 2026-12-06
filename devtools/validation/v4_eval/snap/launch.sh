@@ -453,7 +453,7 @@ push_and_run() { # name
     | grep -q started || { echo "driver-did-not-start" > "$RUN/outcome.$vm"; return 1; }
   # poll for this VM's own VMDONE, bounded by the reaper
   # (SSH, then the bucket: a VM under load drops SSH while its sync loop keeps copying out/)
-  local done_by=""
+  local done_by="" misses=0
   # THE POLL FOLLOWS THE VM's OWN LIFE (2026-11-29): it was a fixed 240 x 60 s = 4 h and cut the last waves short
   # while their VMs (MAX_RUN 6 h) were still working. Now it is MAX_RUN plus 30 min (the reaper deletes the VM at
   # MAX_RUN, after which there is nothing left to wait for); POLL_MAX_MIN overrides it.
@@ -464,8 +464,14 @@ push_and_run() { # name
     st=$(SSH "cd ~/snap/out 2>/dev/null && { ls $vm.VMDONE 2>/dev/null; cat $vm.ABORTED 2>/dev/null; }" | tr '\n' ' ')
     case "$st" in *VMDONE*) done_by=ssh; break;; esac
     in_bucket "$vm.VMDONE" && { done_by=gcs; break; }
-    gcloud compute instances describe "$vm" --zone "$z" --project $PROJECT --format='value(status)' >/dev/null 2>&1 \
-      || { echo "vm-vanished" > "$RUN/outcome.$vm"; return 1; }
+    # ONE FAILED DESCRIBE IS NOT A VANISHED VM (2026-12-04): a single API/network blip at the same second marked all
+    # four VMs of a standing run "vm-vanished" while they kept running. Only three misses in a row count.
+    if gcloud compute instances describe "$vm" --zone "$z" --project $PROJECT --format='value(status)' >/dev/null 2>&1; then
+      misses=0
+    else
+      misses=$(( ${misses:-0} + 1 ))
+      [ "$misses" -ge 3 ] && { echo "vm-vanished" > "$RUN/outcome.$vm"; return 1; }
+    fi
   done
   # VMDONE is DECIDED by SSH OR the bucket; only when NEITHER has it is the VM failed
   if [ -z "$done_by" ]; then

@@ -44,6 +44,9 @@ AUTO_ACCEPT_MM = 0.1
 #: and every opening goes to review.
 OPEN_GAP_SAG_MARGIN = 1.25
 OPEN_GAP_MIN_GAPS = 2.0
+#: owner 2026-12-04, `thicken_wall`: a material wall too thin for the check's facets is grown to at least this many
+#: times its measured thickness (and to the opening clearance where its faces' sag needs more)
+THICKEN_WALL_MIN_GAPS = 5.0
 
 
 def coincidence_tolerance(diagonal_mm: float) -> float:

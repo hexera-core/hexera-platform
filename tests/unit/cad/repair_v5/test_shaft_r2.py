@@ -382,13 +382,15 @@ def _lq_defect(**cause):
                   measurement={"alone": {"what": "body", "bodies": ["B7"], "h_mm": 34.77}})
 
 
-def test_tiny_edges_are_wanted_only_when_collapse_edge_has_nothing_to_aim_at():
+def test_tiny_edges_are_wanted_once_for_a_body_defect_with_collapse_edge_on_its_menu():
     from meshpipeline.cad.repair_v5 import quality as QL
     from meshpipeline.cad.repair_v5 import tournament as T
 
     assert T.wants_tiny_edges(_lq_defect(), QL.SLIVER_LADDER)
-    assert not T.wants_tiny_edges(_lq_defect(ends=["E5"]), QL.SLIVER_LADDER)
-    assert not T.wants_tiny_edges(_lq_defect(aim=["E5"]), QL.SLIVER_LADDER)
+    # lane B (e63710eae340): a cause that already aims something still gets its body's tiny edges looked for
+    assert T.wants_tiny_edges(_lq_defect(ends=["E5"]), QL.SLIVER_LADDER)
+    assert T.wants_tiny_edges(_lq_defect(aim=["E5"]), QL.SLIVER_LADDER)
+    assert not T.wants_tiny_edges(_lq_defect(tiny_edges=["E860"]), QL.SLIVER_LADDER)
     assert not T.wants_tiny_edges(_lq_defect(), (("merge_sliver",),))
     whole = dataclasses_replace(_lq_defect(), measurement={})
     assert not T.wants_tiny_edges(whole, QL.SLIVER_LADDER)
@@ -416,6 +418,24 @@ def test_the_housing_tiny_edges_become_collapse_edges_ends():
     assert targets == ["E860", "E1215"] and params["max_length_mm"] == pytest.approx(0.1992 * QL.SIZE_MARGIN)
     # the other rungs are aimed as before
     assert params_for("merge_sliver", aimed)[0] == ["F417", "F418"]
+
+
+def test_the_tiny_edges_join_what_the_cause_already_aims():
+    # e63710eae340 round 2: the sliver site's own ends (E103, 2.1 mm) and a small_edge site's aimed edge stay; the
+    # body's tiny edges go first; the size is the larger of the two
+    from meshpipeline.cad.repair_v4.seq import params_for
+    from meshpipeline.cad.repair_v5 import quality as QL
+    from meshpipeline.cad.repair_v5 import tournament as T
+
+    tiny = [QL.QualityFault("small_edge", sid, n / 4.371, "", faces=("F1",), measured={"length_mm": n})
+            for sid, n in (("E860", 0.0669), ("E1215", 0.1992))]
+    sliver = T.aim_tiny_edges(_lq_defect(ends=["E103"], max_length_mm=2.2), tiny)
+    targets, params = params_for("collapse_edge", sliver)
+    assert targets == ["E860", "E1215", "E103"] and params["max_length_mm"] == 2.2
+    edge = T.aim_tiny_edges(_lq_defect(kind="small_edge", aim=["E860"], max_length_mm=0.0703), tiny)
+    targets, params = params_for("collapse_edge", edge)
+    assert targets == ["E860", "E1215"]
+    assert params["max_length_mm"] == pytest.approx(0.1992 * QL.SIZE_MARGIN)
 
 
 def test_a_widened_defect_is_played_with_its_pure_splits_only():

@@ -152,6 +152,23 @@ def _candidates(facts: dict, reverse: dict, e: float) -> list[tuple[float, int, 
     return sorted(best.values(), key=lambda c: (-len(near[(c[2], c[3])]), c[0], c[1], c[3]))
 
 
+def _length(cands: list, sid: StableId) -> float:
+    return min(float(c[4]["length_mm"]) for c in cands if c[3] == sid)
+
+
+def _of_worst_size(edges: list[tuple[StableId, float]]) -> list[StableId]:
+    """The edges (stable id, length mm) of the SHORTEST one's size: at most `quality.RIDE_ALONG_OF_WORST` x its length,
+    in their order. collapse_edge is sized by the LONGEST aimed edge and refuses one over its limit, so one long rider
+    makes it a different repair: on the shaft housing (e63710eae340 and its six ABC copies, B7) the worst elements
+    sat by a 0.067 mm edge and the region aimed it with 1.1-1.2 mm edges; collapse_edge was sized 1.31 mm, moved the
+    part 1.24 mm and left the failure ("moved"), and the 0.13 mm-sized try refused itself on the 1.13 mm rider. The
+    same rule as `quality.attach_quality`'s ride-along. Pure."""
+    if not edges:
+        return []
+    shortest = min(length for _sid, length in edges)
+    return [sid for sid, length in edges if length <= QL.RIDE_ALONG_OF_WORST * max(shortest, 1e-12)]
+
+
 def region_of(facts: dict | None, reverse: dict, *, h_mm: float) -> Region | None:
     """The region at the worst elements, or None when nothing small or narrow is near them. Pure."""
     if not facts or not facts.get("points"):
@@ -167,6 +184,8 @@ def region_of(facts: dict | None, reverse: dict, *, h_mm: float) -> Region | Non
         if c[3] not in aim:
             aim.append(c[3])
     aim = aim[:QL.MAX_AIM]
+    if kind == "small_edge":
+        aim = _of_worst_size([(sid, _length(mine, sid)) for sid in aim])
     rows = [c[4] for c in mine if c[3] in aim]
     first = rows[0]
     d0 = cands[0][0]
@@ -184,6 +203,8 @@ def region_of(facts: dict | None, reverse: dict, *, h_mm: float) -> Region | Non
             params["feature_deg"] = QL.NO_PROTECTION_DEG
             # the short edges in the region ride along (collapse_edge aims the cause's edges)
             short = [c for c in cands if c[2] == "small_edge"][:QL.MAX_AIM]
+            keep = set(_of_worst_size([(c[3], float(c[4]["length_mm"])) for c in short]))
+            short = [c for c in short if c[3] in keep]
             if short:
                 aim = [*aim, *(c[3] for c in short)]
                 longest = max(float(c[4]["length_mm"]) for c in short)
@@ -199,6 +220,8 @@ def region_of(facts: dict | None, reverse: dict, *, h_mm: float) -> Region | Non
                 faces = {int(r["face"]) for r in rows if "face" in r}
                 ends = [(c[3], float(c[4]["length_mm"])) for c in cands
                         if c[2] == "small_edge" and faces & {int(f) for f in c[4].get("faces") or []}][:QL.MAX_AIM]
+                keep = set(_of_worst_size(ends))
+                ends = [(sid, length) for sid, length in ends if sid in keep]
                 if ends:
                     params["ends"] = list(dict.fromkeys(sid for sid, _ in ends))
                     params["max_length_mm"] = QL.SIZE_MARGIN * max(length for _, length in ends)

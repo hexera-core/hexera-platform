@@ -240,6 +240,7 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
     from meshpipeline.cad.repair_v4.verdict.assemble import (
         InconclusiveVerdict,
         adaptive_cheap_members,
+        bound_score,
         set_evidence_order,
     )
     from meshpipeline.cad.repair_v4.verdict.same_part import same_part
@@ -313,13 +314,15 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
         job_id = f"repair_v5:{digest[:12]}"
         searches: list[dict[str, Any]] = []
 
-        def fallback(best: Any, _verdict: Any, left_s: float) -> Any:
+        def fallback(best: Any, start_verdict: Any, left_s: float) -> Any:
             generators, proposer = S.arm_generators(
                 "search_ai", route=route, ledger=ledger, max_turns=MAX_TURNS, usd_ceiling=search_cap, file_id=digest,
                 job_id=job_id)
             sbudget = S.Budget(wall_s=left_s, ops=SEARCH_OPS, model_calls=MAX_TURNS, model_usd=search_cap)
+            # lane F: the start's verdict the loop already has, so the search does not mesh it again (later, and
+            # clipped harder: measured, an inconclusive re-judge there lost 5 of 7 files to `checker_failed`)
             result = S.search(pool, best, source, generators, sbudget, workers=_workers(), judge=judge, h_mm=h_mm,
-                              clock=clock)
+                              clock=clock, start_verdict=start_verdict)
             searches.append({"reason": getattr(result, "reason", None), "clean": bool(getattr(result, "clean", False)),
                              "model_unavailable": bool(proposer is not None and proposer.model_unavailable)})
             return result
@@ -327,16 +330,20 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
         agent = (AgentSource(pool=pool, ledger=ledger, file_id=digest, route=route, job_id=job_id,
                              file_cap_usd=search_cap, trace=trace) if rcfg.CRS_V5_AGENT else None)
         describe = FileDescriber(ledger, digest, route, search_cap)
+        reserve = deliver_reserve_s(took_in, scale)
+        wall.set_file_reserve(reserve)   # lane F: a full-limit re-run of a clipped member never takes the delivery's
         outcome = repair_v5(pool, start, source, judge=judge, sites_of=judge.sites, h_mm=h_mm,
                             wall_s=float(rcfg.CRS_V5_SEARCH_WALL_S) * scale,
                             fallback=fallback if rcfg.CRS_V5_FALLBACK else None, clock=clock, trace=trace,
                             sources=(*T.DEFAULT_SOURCES, *((agent,) if agent is not None else ())),
-                            ai_describe=describe, reserve_s=deliver_reserve_s(took_in, scale))
+                            ai_describe=describe, reserve_s=reserve)
         changed = outcome.best.brep_path != ws.brep_path
         EV.enter("deliver", changed=changed, **EV.NO_DEFECT)
         loss = check_loss(pool, ws.brep_path, outcome.best.brep_path, union=True) if changed else None
         stand_in: Any = SimpleNamespace(changed=changed, best=outcome.best, best_verdict=outcome.verdict)
-        delivered = S.deliverable(stand_in, v_in, loss=loss)
+        # lane F: the class loop may keep a state whose last verdict was inconclusive but strictly better on the
+        # members that finished; the gate ranks it by what it measured (`bound_score`), and the delivery re-judges it
+        delivered = S.deliverable(stand_in, v_in, loss=loss, score_fn=bound_score)
         out_v = v_in if delivered is None else judge.full(pool, delivered, source)
         # CRS rule 3: the metric half of "still the same part" on what is delivered (the verifier decides on top of
         # it); the destroyed-part signal is one of its metrics and no longer refuses the delivery
@@ -368,7 +375,8 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
                          history=outcome.seq.counters.history, matches=outcome.matches.records,
                          seconds=clock() - t0, spend_usd=spend, auto_accept_mm=auto_accept_mm,
                          gap_closed=delivered is not None and GC.closed_any(delivered.history),
-                         gap_opened=delivered is not None and GC.opened_any(delivered.history), same_part=sp,
+                         gap_opened=delivered is not None and GC.opened_any(delivered.history),
+                         wall_thickened=delivered is not None and GC.thickened_any(delivered.history), same_part=sp,
                          summary=judgment.customer_summary if judgment is not None else "",
                          changes_significant=bool(judgment is not None and judgment.changes_significant),
                          verifier_decided=bool(judgment is not None and judgment.decided_by == "verifier"),
@@ -395,6 +403,7 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
         raise V5Unavailable(f"the checker could not run ({type(exc).__name__}: {exc})") from exc
     finally:
         set_evidence_order(None)
+        wall.set_file_reserve(None)
 
 
 def _change_report(delivered: Any, out_v: Any, sp: Any, judgment: Any) -> dict[str, Any] | None:

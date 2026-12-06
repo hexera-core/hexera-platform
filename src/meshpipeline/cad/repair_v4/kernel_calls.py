@@ -81,6 +81,7 @@ from meshpipeline.cad.repair_v5 import conformal_kernel as _v5_conformal_kernel 
 from meshpipeline.cad.repair_v5 import crossing_kernel as _v5_crossing_kernel  # noqa: E402,F401
 from meshpipeline.cad.repair_v5 import diagnose_kernel as _v5_diagnose_kernel  # noqa: E402,F401
 from meshpipeline.cad.repair_v5 import facet_local_kernel as _v5_facet_local_kernel  # noqa: E402,F401
+from meshpipeline.cad.repair_v5 import mirror_kernel as _v5_mirror_kernel  # noqa: E402,F401
 from meshpipeline.cad.repair_v5 import narrow_kernel as _v5_narrow_kernel  # noqa: E402,F401
 from meshpipeline.cad.repair_v5 import open_shell_kernel as _v5_open_shell_kernel  # noqa: E402,F401
 from meshpipeline.cad.repair_v5 import overlap_kernel as _v5_overlap_kernel  # noqa: E402,F401

@@ -25,6 +25,7 @@ file wall).
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import time
 from collections.abc import Callable
@@ -35,7 +36,8 @@ from meshpipeline.cad.repair_v4 import limits as LIM
 from meshpipeline.cad.repair_v4 import seq as Q
 from meshpipeline.cad.repair_v4.local_verify import Defect
 from meshpipeline.cad.repair_v4.verdict import wall
-from meshpipeline.cad.repair_v4.verdict.assemble import PanelWallExhausted
+from meshpipeline.cad.repair_v4.verdict.assemble import InconclusiveVerdict, PanelWallExhausted, better_on_finished
+from meshpipeline.cad.repair_v4.verdict.valid import CheckerUnavailable
 from meshpipeline.cad.repair_v4.workspace import Workspace
 from meshpipeline.cad.repair_v5 import brep_faults as F
 from meshpipeline.cad.repair_v5 import conformal as C
@@ -668,11 +670,18 @@ def fallback_starts(judge: Any, start: Workspace, start_verdict: Any, best: Work
     than the start (0daa964f7139 had MORE panel passes, 3 against 1, and still lost), and of the 30 fallbacks run
     from a class-repaired state none was clean where search_ai was not. So: search_ai's OWN start first - the fallback
     is then search_ai, whole wall included - and the class-repaired state second with what that search leaves;
-    unless the class loop made a part VALID that was not (score key 0), where it goes first, as before."""
+    unless the class loop made a part VALID that was not (score key 0), where it goes first, as before.
+
+    LANE F: the class state also goes first when it is STRICTLY better than the start on the panel members it
+    finished (`assemble.better_on_finished`: more passes, no member that passed on the start failing, layer 1 no
+    worse). Measured (lane B, run subset-lane_b_cluster-202612040923-d067): on 5 files the class loop reached 3 of 4
+    members, the fallback spent its whole wall from the 1-of-4 start, and the 3-of-4 state never got a search."""
     if best is start or start_verdict is None:
         return [("class-repaired" if best is not start else "start", best, verdict)]
     ordered = [("start", start, start_verdict), ("class-repaired", best, verdict)]
-    return ordered[::-1] if _valid_key(judge, verdict) > _valid_key(judge, start_verdict) else ordered
+    first = (_valid_key(judge, verdict) > _valid_key(judge, start_verdict)
+             or better_on_finished(start_verdict, verdict))
+    return ordered[::-1] if first else ordered
 
 
 def _valid_key(judge: Any, verdict: Any) -> int:
@@ -681,9 +690,17 @@ def _valid_key(judge: Any, verdict: Any) -> int:
 
 
 def _score(judge: Any, verdict: Any) -> tuple | None:
+    """`judge.score`; for an INCONCLUSIVE verdict its lower bound (lane F: the members that did not finish counted as
+    not passing, so a state kept for being strictly better on the members that did is ranked by what it measured,
+    never above it); None when even that cannot be had (ranks below every measured one)."""
     try:
         return tuple(judge.score(verdict))
-    except Exception:  # noqa: BLE001 - an inconclusive verdict ranks below every measured one
+    except InconclusiveVerdict:
+        try:
+            return tuple(judge.score(dataclasses.replace(verdict, inconclusive=False)))
+        except Exception:  # noqa: BLE001 - not a dataclass verdict (a test's), or still unscorable
+            return None
+    except Exception:  # noqa: BLE001 - an unscorable verdict ranks below every measured one
         return None
 
 
@@ -703,6 +720,7 @@ def _run_fallback(fallback: Fallback, judge: Any, start: Workspace, start_verdic
     class loop's)."""
     starts = fallback_starts(judge, start, start_verdict, best, verdict)
     runs: list[tuple[str, float, Any]] = []
+    skipped: list[str] = []
     budget = left
     for k, (name, ws0, v0) in enumerate(starts):
         if k:
@@ -718,12 +736,22 @@ def _run_fallback(fallback: Fallback, judge: Any, start: Workspace, start_verdic
             # search measured nothing, the class loop's state stands
             cut = f"search_ai from the {name} state cut at its phase's end ({cut_by})"
             if not runs:
-                return None, best, verdict, False, cut + "; no better than the class loop"
+                return None, best, verdict, False, "; ".join([*skipped, cut]) + "; no better than the class loop"
             break
+        except (InconclusiveVerdict, CheckerUnavailable) as lost:
+            # LANE F: the checker could not judge something INSIDE the search (its start's panel, re-judged later
+            # and clipped harder). That is not the input and not the output: the file is not lost to it - the class
+            # loop's state stands, and the next start (if any) still runs. Measured: 5 of 7 files ended
+            # `checker_failed` here, every one holding a 3-of-4 state.
+            skipped.append(f"search_ai from the {name} state could not be judged ({type(lost).__name__}: {lost})")
+            budget -= clock() - t
+            continue
         runs.append((name, budget, got))
         budget -= clock() - t
         if bool(getattr(runs[-1][2], "clean", False)):
             break
+    if not runs:
+        return None, best, verdict, False, "; ".join(skipped) + "; no better than the class loop"
     kept, improved = runs[0][2], False
     for _name, _s, r in runs:
         if bool(getattr(r, "changed", False)) and _rank(judge, r.best_verdict) > _rank(judge, verdict):
@@ -731,7 +759,8 @@ def _run_fallback(fallback: Fallback, judge: Any, start: Workspace, start_verdic
     lines = [f"search_ai from the {name} state with {s:.0f} s: "
              f"{'clean' if getattr(r, 'clean', False) else 'not clean'} ({getattr(r, 'reason', '?')})"
              for name, s, r in runs]
-    if len(starts) > len(runs) and not bool(getattr(runs[-1][2], "clean", False)):
-        lines.append(f"the {starts[len(runs)][0]} start not run: {max(budget, 0.0):.0f} s left")
+    lines += skipped
+    if len(starts) > len(runs) + len(skipped) and not bool(getattr(runs[-1][2], "clean", False)):
+        lines.append(f"the {starts[len(runs) + len(skipped)][0]} start not run: {max(budget, 0.0):.0f} s left")
     why = "; ".join(lines) + ("; improved on the class loop" if improved else "; no better than the class loop")
     return kept, best, verdict, improved, why
