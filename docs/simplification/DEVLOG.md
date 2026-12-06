@@ -4027,3 +4027,21 @@ Kept, with reasons:
 - The proof's rungs with no floor: the eightieth, eighty-first and hundred-and-fourth.
 - An abandoned simplification thread beside the builder: the hundred-and-thirty-fourth (the owner's design question).
 - The branch's size.
+
+## 2026-12-06 - a hundred-and-fifty-first review: one clock for the node and the simplifier
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) the simplifier took its deadline from when its thread began, the node from before it handed the work over - "one clock" in the comments, two in fact: a thread that started late (a busy pool) spent the staging proof's reserve, and an accepted simplification could be lost as not proved, or to the outer wait | the node passes its start (`started_at`, the same process's monotonic clock) and the simplifier measures its deadline from it (from entry when not given, never later than now). Tests: the node passes its start; the removal's deadline is measured from it (fails on the old code) |
+
+No rescreen: the clock starts at most a thread's start-up sooner; what the check decides on a part is unchanged.
+
+Kept, with reasons:
+- The simplify lane's soft limit and the help's shipped budget when the proposal names none: the
+  hundred-and-twenty-first and the hundred-and-fortieth (a proposal without `simplify_budget_pct` is one from before
+  the field; the box is drawn from the proposal the same API serves).
+- The branch's size.
+
+The hundred-and-fifty-first's first suite failed one test of its own making: an exact-keyword assertion on what the
+node hands the simplifier, which now carries `started_at` - updated to expect it; the suite run again was green
+(11,520) before the commit.

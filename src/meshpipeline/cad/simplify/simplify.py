@@ -712,7 +712,8 @@ def _rows(chosen, skipped, failed, verdict) -> list[dict]:
 
 def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence[str] | None = None,
                        verifier: Callable | None = None, held_faces: Sequence[int] = (),
-                       loaded_faces: Sequence[int] = (), picks: Mapping | None = None) -> SimplifyReport:
+                       loaded_faces: Sequence[int] = (), picks: Mapping | None = None,
+                       started_at: float | None = None) -> SimplifyReport:
     """Simplify `source` into `destination`, or refuse. The input is never modified.
 
     Raises SimplifyUnavailable when simplification is switched off or the kernel or the solver is
@@ -737,11 +738,13 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         raise SimplifyRefused("the faces picked in the notes could not be read" if unread
                               else "a face picked in the notes could not be placed on the part",
                               measurements={"refusal": "noted_unread" if unread else "noted_lost"})
-    # THE ONE ABSOLUTE DEADLINE, taken at entry: the attempt node's wait_for started its clock
-    # before this call, and every solve below spends a slice of this.
+    # THE ONE ABSOLUTE DEADLINE, from the attempt node's own start (`started_at`, its monotonic clock - the same
+    # process): a thread that started late (a busy pool) never spends the staging proof's reserve; at entry when not
+    # given. Every solve below spends a slice of this.
     # (a quarter of a short clock at most: a deployment that sets one still gets a removal and a check)
     timeout = float(scfg.CAD_SIMPLIFY_TIMEOUT_S)
-    deadline = time.monotonic() + timeout - DEADLINE_MARGIN_S - min(STAGING_RESERVE_S, 0.25 * timeout)
+    began = time.monotonic() if started_at is None else min(float(started_at), time.monotonic())
+    deadline = began + timeout - DEADLINE_MARGIN_S - min(STAGING_RESERVE_S, 0.25 * timeout)
     _occ()
     src, dest = Path(source), Path(destination)
     if src.resolve() == dest.resolve():

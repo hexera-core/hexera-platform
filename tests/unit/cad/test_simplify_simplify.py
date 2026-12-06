@@ -1255,3 +1255,26 @@ def test_the_redo_of_a_partial_joint_removal_starts_no_call_past_the_clock(monke
                                              deadline=time.monotonic() + 0.05)
     assert calls == [["a1", "b1"]] and out is original and removed == []
     assert failed == {"a": S.REMOVE_LATE_WHY, "b": "the kernel left it in place"}
+
+
+def test_the_deadline_is_measured_from_the_callers_start(tmp_path, monkeypatch):
+    # started_at in the past (the node's clock began before this thread got going): every slice ends that much
+    # sooner - the removal's deadline is measured from it, never from entry
+    import time
+
+    from meshpipeline.cad.simplify import simplify as S
+    seen = []
+    real = S.remove_features
+
+    def spy(shape, feats, tol, deadline=None):
+        seen.append(deadline)
+        return real(shape, feats, tol, deadline=deadline)
+    monkeypatch.setattr(S, "remove_features", spy)
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_TIMEOUT_S", 200.0)
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_REMOVE_S", 1000.0)          # the attempt's deadline decides, not the slice
+    src = _write_plate(tmp_path / "part.step")
+    t0 = time.monotonic()
+    simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0, 2.0}, []), started_at=t0 - 120.0)
+    # from the caller's start: 200 s less the margin and the reserve, 120 s of them already gone - from entry it
+    # would end some 150 s from now
+    assert seen and seen[0] < t0 + 100.0

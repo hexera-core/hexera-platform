@@ -123,7 +123,8 @@ def test_an_accepted_simplification_is_what_gets_meshed(tmp_path, simplifies, lo
 def test_only_inspections_removable_candidates_are_offered_and_written_beside_the_geometry(tmp_path, simplifies):
     _run(_state(tmp_path))
     source, destination, kw = simplifies[0]
-    assert kw == {"feature_ids": ["hole0"], "picks": None}           # no faces marked: the standard test load
+    assert {k: v for k, v in kw.items() if k != "started_at"} == {"feature_ids": ["hole0"], "picks": None}
+    assert isinstance(kw["started_at"], float)                         # the node's clock (one clock, pass 151)
     # written under a name of this attempt's own, beside the source, and promoted from there - never moved onto a
     # name another attempt in the workspace could write
     name = destination.rsplit("/", 1)[1]
@@ -567,3 +568,12 @@ def test_a_timeout_raised_inside_the_simplification_is_a_failure_not_the_clock(t
     monkeypatch.setattr("meshpipeline.cad.simplify.simplify.simplify_step_file", _raises)
     out = _run(_state(tmp_path))
     assert out["simplify_attempt"]["outcome"] == "failed" and "TimeoutError" in out["simplify_attempt"]["reason"]
+
+
+def test_the_simplifier_measures_its_deadline_from_the_nodes_start(tmp_path, simplifies):
+    # one clock: a thread that starts late (a busy pool) never spends the staging proof's reserve
+    import time
+    before = time.monotonic()
+    _run(_state(tmp_path))
+    started = simplifies[0][2]["started_at"]
+    assert before <= started <= time.monotonic()

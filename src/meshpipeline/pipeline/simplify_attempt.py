@@ -268,7 +268,10 @@ async def _attempt(state: PipelineState, *, started: list) -> dict:
         simplified_report = await asyncio.wait_for(
             asyncio.to_thread(_simplify_into, destination, abandoned, simplify_step_file, source,
                               feature_ids=feature_ids,
-                              picks=dict(state.get("simplify_faces") or {}) or None),
+                              picks=dict(state.get("simplify_faces") or {}) or None,
+                              # ONE CLOCK: the simplifier's deadline is measured from this node's start, never from
+                              # when its thread got going
+                              started_at=t_simplify),
             timeout=scfg.CAD_SIMPLIFY_TIMEOUT_S)
     except asyncio.CancelledError:
         # THE RUN WAS CANCELLED (the job's cancel, a guard above): the thread is told it is abandoned, as on the clock -
