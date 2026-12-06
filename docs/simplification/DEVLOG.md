@@ -4061,6 +4061,10 @@ No rescreen: what is removed is not changed.
 Kept: the simplify lane's soft limit (the hundred-and-twenty-first), "(.step)" on a .stp upload (the ninety-second),
 the screen margin (the owner's item), the branch's size.
 
+Live, 56eefeda5 (passes 151-152: one clock, only a rung's own clock): own load simplified - 24 fillets, the check
+87.5 s, the staging proof 2.1 s, the three lines; marks: stale 409, ok 200, back with their map, gone 409; unticked:
+succeeded, no section; ticked: 24 fillets, 0.003%.
+
 ## 2026-12-06 - a hundred-and-fifty-third review: nothing new
 
 Everything raised was answered before: the deploy guard (the owner's item), the staging ladder's classification (the
@@ -4077,3 +4081,17 @@ No rescreen: what is removed is not changed.
 
 Kept: the resume's repaired CAD (the owner's item), the simplify lane's soft limit, "(.step)" on a .stp upload, the
 branch's size.
+
+## 2026-12-06 - a hundred-and-fifty-fifth review: a record that parses to no object is unreadable too
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit, beside the hundred-and-fifty-fourth) a stored confirmation that parses but is no object (a list) kept no hidden marks and said nothing - the confirmation went through with the tick and no faces, where the form had said they were kept | 409 MARKS_UNREADABLE, as for one that does not parse. Test: both kinds |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- (raised as important) marks cleared when another FEA form binds: the ninety-third - the chat card is drawn only
+  when the stage cannot open (one session, one form at a time), and clearing on a new form is the deliberate side (a
+  mark never sent with another part's confirmation).
+- The screen margin: the owner's item. The branch's size.

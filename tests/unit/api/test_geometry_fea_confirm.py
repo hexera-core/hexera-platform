@@ -585,8 +585,9 @@ async def test_hidden_marks_in_a_record_that_is_not_one_ask_to_be_marked_again(s
     session, store = stage(["stress testing"])
     _cad(store)
     await route.get_check(SID, "alice", "org-1")
-    store.objects[f"sessions/{SID}/geometry_check/confirmed.json"] = b'{"simplify": tr'
-    with pytest.raises(HTTPException) as err:
-        await route.confirm_check(SID, route.ConfirmIn(unit="mm", simplify=True, simplify_marks_lost=True), "alice",
-                                  "org-1")
-    assert err.value.status_code == 409 and err.value.detail == route.MARKS_UNREADABLE
+    for torn in (b'{"simplify": tr', b'[1, 2]'):                       # not JSON, or JSON that is no record
+        store.objects[f"sessions/{SID}/geometry_check/confirmed.json"] = torn
+        with pytest.raises(HTTPException) as err:
+            await route.confirm_check(SID, route.ConfirmIn(unit="mm", simplify=True, simplify_marks_lost=True),
+                                      "alice", "org-1")
+        assert err.value.status_code == 409 and err.value.detail == route.MARKS_UNREADABLE

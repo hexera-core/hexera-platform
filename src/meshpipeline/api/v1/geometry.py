@@ -125,7 +125,10 @@ async def _hidden_marks_kept(session_id: str, body) -> dict:
         logger.warning("geometry confirm: the stored confirmation is not a record (%s) - its marks cannot be kept",
                        type(exc).__name__)
         raise HTTPException(409, MARKS_UNREADABLE) from exc
-    faces = stored.get("simplify_faces") if isinstance(stored, dict) and stored.get("simplify") is True else None
+    if not isinstance(stored, dict):
+        # PARSED BUT NOT A RECORD (a list, a scalar): as unreadable as one that does not parse - never kept as none
+        raise HTTPException(409, MARKS_UNREADABLE)
+    faces = stored.get("simplify_faces") if stored.get("simplify") is True else None
     if not isinstance(faces, dict) or not (faces.get("held") or faces.get("loaded")):
         return {}
     return dict(faces)
