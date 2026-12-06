@@ -537,6 +537,20 @@ def mesh_wrap_caveat(quality: Mapping | None, *, executor_success: bool, failed_
             **{k: w.get(k) for k in MESH_WRAP_KEYS if w.get(k) not in (None, "")}}
 
 
+def fact_record(wrap: Mapping | None) -> dict | None:
+    """The rung's wrap (delivered(state)) in the shape the delivered mesh's quality record carries ({"wrapped": True,
+    ...}), so the run box notes it the same way as an engine's own wrap (contracts/narration.wrap_note). None for no
+    wrap report."""
+    rep = (wrap or {}).get("report") if isinstance((wrap or {}).get("report"), Mapping) else None
+    if not rep:
+        return None
+    far = rep.get("max_on_cad_m") if rep.get("max_on_cad_m") is not None else rep.get("max_m")
+    places = [{"face": s.get("patch")} for s in (rep.get("spots") or []) if isinstance(s, Mapping) and s.get("patch")]
+    return {"wrapped": True, "source": "rung",
+            **({"wall_to_file_max_mm": float(far) * 1000.0} if far is not None else {}),
+            **({"places": places} if places else {})}
+
+
 def _mesh_wrap_lines(c: Mapping) -> list[str]:
     """The short note for an engine's own wrap: that it was wrapped, then the engine's own sentence (why, what changed
     in mm, which spots); only when the engine said none, what changed from its numbers."""
@@ -620,7 +634,7 @@ WRAPPED_SURFACE_CLOSING = (
 
 __all__ = ["CAP_AFTER_NAMED_S", "DEGRADED_ENGINE", "RULE_CAP", "RULE_DISTANCE", "RULE_REPORT", "RULE_RUNG",
            "STATE_KEY", "WRAPPED_SURFACE", "WRAPPED_SURFACE_CLOSING", "WRAP_ENGINES", "cap_left_s", "capped",
-           "caveat_lines", "caveat_of", "mesh_wrap_caveat",
+           "caveat_lines", "caveat_of", "fact_record", "mesh_wrap_caveat",
            "delivered", "next_step", "node_cfd_wrap", "opening_note", "read_report", "read_request",
            "record", "rung_steps", "step_note", "tried", "wanted", "why_not", "wrap_engine",
            "write_request"]

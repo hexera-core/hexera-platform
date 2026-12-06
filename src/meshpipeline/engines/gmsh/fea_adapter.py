@@ -2339,6 +2339,7 @@ def _mesh(workspace) -> int:
                 from meshpipeline.engines import fea_grading as FG
                 at = _np.zeros(int(solid.node_ids.max()) + 1, dtype=_np.int64)
                 at[solid.node_ids] = _np.arange(len(solid.node_ids))
+                # the mesh is back in metres here (MESH-4's to_m above), so its places need no `scale`
                 size_jump = FG.size_jumps(solid.xyz, at[_np.asarray(solid.elements)[:, :4]],
                                           names_of=lambda pts: _faces_near(gmsh, pts, face_tags))
                 print(f"[GMSH-FEA] {FG.words(size_jump)}", file=sys.stderr)

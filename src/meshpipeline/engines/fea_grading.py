@@ -43,10 +43,13 @@ def node_sizes(xyz: np.ndarray, tets: np.ndarray) -> tuple[np.ndarray, np.ndarra
     return hs, e
 
 
-def size_jumps(xyz: np.ndarray, tets: np.ndarray, *, unit_mm: float = 1000.0, names_of=None) -> dict:
-    """The size-jump figures of a tetrahedral mesh (corner nodes, 0-based into `xyz`; `unit_mm`: mm per unit of
-    `xyz`). `names_of(points) -> list[str]`, when given: the CAD face nearest each place (points in `xyz`'s units), so
-    the note says where in the CAD's words. {} for no element."""
+def size_jumps(xyz: np.ndarray, tets: np.ndarray, *, unit_mm: float = 1000.0, names_of=None,
+               scale: float = 1.0) -> dict:
+    """The size-jump figures of a tetrahedral mesh (corner nodes, 0-based into `xyz`; `unit_mm`: mm per metre-unit
+    of `xyz`). `scale`: a model built `scale` times its metres (MESH-4, as engines/fea_mend.mend_model takes it) - its
+    places and sizes are divided back to millimetres. `names_of(points) -> list[str]`, when given: the CAD face
+    nearest each place (points in `xyz`'s own units), so the note says where in the CAD's words. {} for no
+    element."""
     tets = np.asarray(tets, dtype=np.int64)
     if not len(tets):
         return {}
@@ -64,6 +67,8 @@ def size_jumps(xyz: np.ndarray, tets: np.ndarray, *, unit_mm: float = 1000.0, na
            "max": round(float(jump.max()), 3), "over": int(len(over)),
            "over_share": round(float(len(over) / len(jump)), 6), "edges": int(len(jump)),
            "smooth": bool(p999 <= NOTE_AT)}
+    # mm per unit of `xyz`: a model built `scale` times its metres reads back in millimetres (MESH-4)
+    mm = float(unit_mm) / float(scale or 1.0)
     if len(over):
         worst = over[np.argsort(-jump[over], kind="stable")]
         mid = 0.5 * (p[e[worst, 0]] + p[e[worst, 1]])
@@ -74,8 +79,8 @@ def size_jumps(xyz: np.ndarray, tets: np.ndarray, *, unit_mm: float = 1000.0, na
             if any(np.linalg.norm(m - np.asarray(q["_at"])) < 3.0 * max(r, q["_r"]) for q in places):
                 continue
             places.append({"_at": m.tolist(), "_r": r, "jump": round(float(jump[k]), 2),
-                           "at_mm": [round(float(v) * unit_mm, 3) for v in m],
-                           "sizes_mm": [round(float(min(a[k], b[k])) * unit_mm, 4), round(r * unit_mm, 4)]})
+                           "at_mm": [round(float(v) * mm, 3) for v in m],
+                           "sizes_mm": [round(float(min(a[k], b[k])) * mm, 4), round(r * mm, 4)]})
             if len(places) >= PLACES:
                 break
         if names_of is not None and places:

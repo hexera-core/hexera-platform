@@ -96,3 +96,34 @@ def test_a_small_part_on_a_plate_fades_into_it_instead_of_stepping(g):
     faded = _two_parts(g, fade=True)
     assert faded["max"] < step["max"] and faded["p999"] < step["p999"]
     assert faded["over_share"] < step["over_share"]
+
+
+def _stepped_box(g):
+    g.model.occ.addBox(0, 0, 0, 0.1, 0.1, 0.02)
+    g.model.occ.synchronize()
+    g.option.setNumber("Mesh.MeshSizeMax", 0.008)
+    g.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
+    box = g.model.mesh.field.add("Box")
+    for k, v in (("VIn", 0.001), ("VOut", 0.008), ("XMin", -1), ("XMax", 0.025), ("YMin", -1), ("YMax", 1),
+                 ("ZMin", -1), ("ZMax", 1)):
+        g.model.mesh.field.setNumber(box, k, v)
+    g.model.mesh.field.setAsBackgroundMesh(box)
+    g.model.mesh.generate(3)
+    return _tets()
+
+
+def test_places_read_in_millimetres_for_a_model_in_metres_and_one_built_at_mm_scale(g):
+    # the same mesh, in metres (scale 1) and built 1000 times its metres (MESH-4, as fea_mend takes `scale`):
+    # both name the same places and sizes in millimetres - the step at x = 25 mm, sizes 1 mm beside 8 mm
+    xyz, tets = _stepped_box(g)
+    in_m = FG.size_jumps(xyz, tets)
+    in_mm = FG.size_jumps(xyz * 1000.0, tets, scale=1000.0)
+    assert in_m["places"] and abs(in_m["places"][0]["at_mm"][0] - 25.0) < 8.0
+    small, big = in_m["places"][0]["sizes_mm"]
+    assert 0.3 < small < 4.0 and 2.0 < big < 15.0
+    for q_m, q_mm in zip(in_m["places"], in_mm["places"], strict=True):
+        assert q_mm["at_mm"] == pytest.approx(q_m["at_mm"], abs=1e-2)
+        assert q_mm["sizes_mm"] == pytest.approx(q_m["sizes_mm"], rel=1e-3, abs=1e-3)
+    # without the scale, the mm-built model would read a thousand times too far (the bug this guards)
+    unscaled = FG.size_jumps(xyz * 1000.0, tets)
+    assert unscaled["places"][0]["at_mm"][0] > 1000.0

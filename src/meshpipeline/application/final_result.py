@@ -770,9 +770,9 @@ def _mesh_size_line(fr: FinalResult) -> str:
                 for c in fr.requirement_caveats or ())
     if wrap and (wrap.get("words") or wrap.get("first_cell_words")):
         # WRAP-6: never silent about wrapping, on every delivery of a wrapped mesh
-        said = (None if noted else wrap.get("words"), wrap.get("first_cell_words"))
-        if any(said):
-            line += "\n" + " ".join(str(x) for x in said if x)
+        wrap_said = (None if noted else wrap.get("words"), wrap.get("first_cell_words"))
+        if any(wrap_said):
+            line += "\n" + " ".join(str(x) for x in wrap_said if x)
     cen = s.get("cell_census") if isinstance(s.get("cell_census"), Mapping) else None
     if cen:
         # CFDREQ-908: what the mesh is made of, in one line (the hex core's prisms are its wall layers)
@@ -2654,14 +2654,16 @@ def review_outcome_of(fr: Mapping | None) -> str | None:
         asks = asks_of(fr)
         if asks and asks["missed"]:
             return "asks_not_met"
-        return "passed_with_notes" if measured.get("outcome") == "concerns" else "passed"
+        # WRAP-told: a mesh built on a wrapped surface is never a plain pass - it passes with its wrap note
+        return ("passed_with_notes" if measured.get("outcome") == "concerns" or WRAPPED_SURFACE in kinds
+                else "passed")
     if status == TerminalStatus.succeeded.value:
         if REVIEW_INCONCLUSIVE in kinds:
             return "review_inconclusive"
         if verdict == ReviewVerdict.failed.value or REVIEW_CONCERNS in kinds:
             return "delivered_with_concerns"
         if verdict == ReviewVerdict.passed.value:
-            return "passed"
+            return "passed_with_notes" if WRAPPED_SURFACE in kinds else "passed"
         return None
     if fr.get("failure_category") == FailureCategory.review_rejected.value:
         return "wrong_problem"

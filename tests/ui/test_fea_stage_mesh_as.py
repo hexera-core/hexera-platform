@@ -67,7 +67,9 @@ def _ready() -> dict:
 
 
 def _check(shell: dict | None) -> dict:
-    return {"status": "ready", "named": True, "skin": True, "pictures": [], "proposal": {
+    # the API names the stage once the user said the purpose (api/v1/geometry: fea_check.stage_route) - an FEA check
+    # always carries route "fea"; with none, the watch waits for the user's words and opens no stage
+    return {"status": "ready", "named": True, "skin": True, "route": "fea", "pictures": [], "proposal": {
         "part": "tube", "input_kind": "body-surface", "size_mm": [300.0, 100.0, 100.0], "unit": "mm",
         "unit_basis": "file", "notes": [], "openings": [], "faces": [], "holes": []},
         "fea": {"question": "Is this your part and are the units right?", "bodies": 1, "clean": True,
@@ -245,7 +247,9 @@ def test_the_watch_follows_the_shell_check_after_the_check_is_ready(live):
         const s = String(u);
         if (s.includes('/geometry/__S__/check/skin')) return json(SKIN);
         if (s.includes('/geometry/__S__/check/shell-surface')) return json(OVERLAY);
-        if (s.endsWith('/geometry/__S__/check')) { window.__polls++; return json(window.__polls >= window.__landAt ? READY : MEASURING); }
+        if (s.endsWith('/geometry/__S__/check')) { window.__polls++;
+          return json(window.__confirmed ? {...READY, confirmed: {fea_mesh_as: 'shell'}}
+            : window.__polls >= window.__landAt ? READY : MEASURING); }
         return real(u, o);
       };
       const { openGeometryStage } = await import('/static/js/viewer/geometry_stage.js');
@@ -273,6 +277,11 @@ def test_the_watch_follows_the_shell_check_after_the_check_is_ready(live):
     live.wait_for(f"window._vdbg['gstage:{sid}'].shell().shown", timeout=30, what="the mid-surface without a reload")
     s = _state(live, sid)
     assert not s["measuring"] and s["legend"] and s["legendText"] == "8 mm – 12 mm"
-    # drawn: the watch stops by itself
-    live.wait_for("window.__watchDone === true", timeout=20, what="the watch to stop once the surface is drawn")
+    # drawn, the watch still goes on until Proceed (feat/console-check-panel-clean: before Proceed the user may still
+    # say another analysis in the chat, and only a later poll can re-open the stage as that one) - then stops by itself
+    polls = live.evaluate("window.__polls")
+    live.wait_for(f"window.__polls >= {polls + 2}", timeout=20, what="the watch to keep going until Proceed")
+    assert not live.evaluate("!!window.__watchDone")
+    live.evaluate("window.__confirmed = true")
+    live.wait_for("window.__watchDone === true", timeout=20, what="the watch to stop once the check is confirmed")
     assert_clean(live, "the watch following the shell check")

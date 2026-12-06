@@ -528,6 +528,9 @@ def quality_facts(q: dict | None, *, worst_limit: float | None = None) -> list[d
         row("Wall layers", f"Wall layers on {cover:.0f}% of the walls")
     elif layers:
         row("Wall layers", f"{int(layers)} wall layers")
+    # the measured notes on a flow mesh too (a wrapped wall, said with where)
+    for t in review_notes(q):
+        row("Note", t)
     return rows
 
 
@@ -537,7 +540,8 @@ def review_notes(q: dict | None) -> list[str]:
     before the pictures."""
     q = q if isinstance(q, dict) else {}
     out: list[str] = []
-    fig = q.get("fea_size_jump") if isinstance(q.get("fea_size_jump"), dict) else {}
+    jump = q.get("fea_size_jump")
+    fig: dict = jump if isinstance(jump, dict) else {}
     lim, top = _num(fig.get("limit")), _num(fig.get("max"))
     if fig.get("smooth") is False and lim:
         line = plain(f"Element sizes change faster than {lim:g}x from one element to the next"
@@ -545,7 +549,31 @@ def review_notes(q: dict | None) -> list[str]:
                      + "; the mesh is valid")
         if line:
             out.append(line)
+    wrap = wrap_note(q.get("wrap"))
+    if wrap:
+        out.append(wrap)
     return out
+
+
+def wrap_note(w: dict | None) -> str:
+    """WRAP-told in the run box: a mesh built on a wrapped surface, said as a note with where it strays most from the
+    CAD (quality.json `wrap`: the hex core's wrapped wall, the inside wrap's fluid wall; the executor adds the rung's
+    own wrap in the same shape). '' for no wrap, or a clean file re-meshed from its own triangles."""
+    w = w if isinstance(w, dict) else {}
+    if not w.get("wrapped"):
+        return ""
+    far = _num(w.get("wall_to_file_max_mm"))
+    where = where_words(w.get("places"))
+    spots = int(_num(w.get("bare_spots")) or 0)
+    said = "Built on a wrapped surface laid over your CAD, not on your exact faces"
+    if far:
+        far_mm = f"{far:.0f}" if far >= 10 else f"{far:.2g}"
+        said += f"; it sits up to {far_mm} mm from your CAD at the worst point{where}"
+    elif where:
+        said += f"; it strays most from your CAD{where}"
+    if spots:
+        said += f"; {spots:,} small spot{'' if spots == 1 else 's'} left uncovered"
+    return plain(said) or ""
 
 
 #: The receipt the review's numbers travel in (stage executor -> the "Reviewing the mesh" row).
@@ -602,7 +630,7 @@ def pass_words(n: int, most: int) -> str:
 
 
 __all__ = ["ATTEMPTS_UNIT", "KINDS", "MAX_CHARS", "MENDED_UNIT", "QUALITY_TITLE", "amended", "atry", "mended_line",
-           "reason_words", "review_notes", "where_words", "quality_facts", "STAGES", "UNKNOWN_STAGE", "again_words", "asay", "astep", "count_noun", "leaks",
+           "reason_words", "review_notes", "where_words", "wrap_note", "quality_facts", "STAGES", "UNKNOWN_STAGE", "again_words", "asay", "astep", "count_noun", "leaks",
            "machine_words",
            "pass_words", "plain", "plan_lines", "quality_line", "retry_line", "review_line", "cfd_plan_lines",
            "grid_plan_lines", "length_words", "soften",

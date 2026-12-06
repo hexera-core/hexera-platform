@@ -267,7 +267,7 @@ CAP_FROM_PARENT = True
 PARENT_SLACK = 1e-7
 
 
-def _parent_floor(memo: "_CubeMemo", at: tuple, keys: np.ndarray) -> np.ndarray:
+def _parent_floor(memo: _CubeMemo, at: tuple, keys: np.ndarray) -> np.ndarray:
     """TIME-23: a floor on each cube's distance to a group from its parent cube's kept one: a distance moves no more
     than the point does, and a cube's centre is its half-diagonal from its parent's - so the parent's distance less
     that (a little less, for the floats). 0 where the parent's is not kept (or for a first-level cube)."""
@@ -677,7 +677,7 @@ class SizeField:
             hfi = None if hfs is None else hfs[idx]
             hs, ns = self._sizes_each(ps[idx], r, h[idx], need[idx], (g,), None if ks is None else ks[idx], at,
                                       None if cs is None else cs[idx], hfi)
-            if hfi is not None:
+            if hfi is not None and hfs is not None:
                 hfs[idx] = hfi
             h[idx] = hs
             need[idx] = ns

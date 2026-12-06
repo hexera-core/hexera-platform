@@ -127,3 +127,38 @@ def test_no_note_for_a_failed_mesh_or_an_unwrapped_one():
     assert FR.wrapped_surface_caveat(FR.RunOutcome(executor_success=False, quality=q)) is None
     assert FR.wrapped_surface_caveat(FR.RunOutcome(executor_success=True, quality=q, failed_gate="mesh_quality")) is None
     assert FR.wrapped_surface_caveat(FR.RunOutcome(executor_success=True, quality={"cells": 9})) is None
+
+
+# ------------------------------------------------------------------------------------ the run box ----
+
+def test_the_run_box_notes_the_wrap_with_where_on_every_path(tmp_path):
+    from meshpipeline.cad.surface_wrap import WRAP_REPORT_FILE
+    from meshpipeline.contracts import narration as N
+    # paths 2-4: the mesh's own quality record carries the wrap - a Note among the review's facts, with how far
+    q = {"cells": 1_200_000, "max_non_ortho": 61.0, "wrap": WRP.delivered(_hexcore_record())}
+    notes = [r["why"] for r in N.quality_facts(q) if r["label"] == "Note"]
+    assert len(notes) == 1 and "wrapped surface laid over your CAD" in notes[0] and "0.49 mm" in notes[0]
+    assert "9 small spots left uncovered" in notes[0]
+    # path 1: the rung's wrap, in the same shape, says where it strays most (the bridged spot's face)
+    rep = {"distance_m": 0.0002, "max_on_cad_m": 0.0004,
+           "spots": [{"centre_m": [0.1, 0.2, 0.3], "patch": "Part_1_Face_7", "max_m": 0.0011}]}
+    (tmp_path / WRAP_REPORT_FILE).write_text(json.dumps(rep))
+    st = {"cfd_wrap": {"tried": True, "engine": "snappy", "after": ["cfmesh"]}, "openfoam_workspace": str(tmp_path)}
+    rung = cw.fact_record(cw.delivered(st))
+    note = N.wrap_note(rung)
+    assert "0.4 mm from your CAD at the worst point near face 7" in note
+    # an unwrapped mesh, and a clean file re-meshed from its own triangles, carry no such note
+    assert not [r for r in N.quality_facts({"cells": 10, "max_non_ortho": 40.0}) if r["label"] == "Note"]
+    assert N.wrap_note({"wrapped": False, "direct": True}) == ""
+
+
+def test_a_wrapped_delivery_is_passed_with_notes_never_a_plain_pass():
+    wrap = {"kind": FR.WRAPPED_SURFACE, "source": "mesh", "words": "wrapped"}
+    base = {"status": FR.TerminalStatus.succeeded.value}
+    assert FR.review_outcome_of({**base, "reviewer_verdict": "passed", "requirement_caveats": [wrap]}) \
+        == "passed_with_notes"
+    measured = {"kind": FR.MEASURED_VERDICT, "outcome": "passed"}
+    assert FR.review_outcome_of({**base, "requirement_caveats": [measured, wrap]}) == "passed_with_notes"
+    # with no wrap, the same records stay a plain pass
+    assert FR.review_outcome_of({**base, "reviewer_verdict": "passed", "requirement_caveats": []}) == "passed"
+    assert FR.review_outcome_of({**base, "requirement_caveats": [measured]}) == "passed"

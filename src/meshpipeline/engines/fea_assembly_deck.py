@@ -365,7 +365,7 @@ def mend_open_ties(prep: Prepared, raw: list[Joint], index: np.ndarray, side: di
         prep.joints = old_joints
         return prep.mended
     by_name_new = {j.name: j for j in again}
-    for k, rec in tried:
+    for _k, rec in tried:
         name = rec["name"]
         new = by_name_new.get(name) or by_name_new.get(name.replace("Tie", "Bond", 1))
         if new is None or name in after or name.replace("Tie", "Bond", 1) in after:

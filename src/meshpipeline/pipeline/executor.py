@@ -725,7 +725,14 @@ async def node_executor(state: PipelineState) -> dict:
                         _lim = next((float(r["limit"]) for r in _fea_rows(_q)
                                      if r.get("key") == "fea_min_scaled_jacobian"
                                      and isinstance(r.get("limit"), (int, float))), None)
-                    _facts = _N.quality_facts(_q, worst_limit=_lim)
+                    _fq = _q
+                    if not isinstance(_q.get("wrap"), dict):
+                        # WRAP-told: a mesh built on the rung's wrap is noted in the run box like an engine's own wrap
+                        from meshpipeline.pipeline import cfd_wrap as _CW
+                        _rung = _CW.fact_record(_CW.delivered(state))
+                        if _rung:
+                            _fq = {**_q, "wrap": _rung}
+                    _facts = _N.quality_facts(_fq, worst_limit=_lim)
                     if _facts:
                         await _receipt(_N.QUALITY_TITLE, _facts, op_id=f"quality-facts:{_manifest_stamp(workspace)}")
                 except _ESE2:
