@@ -2358,6 +2358,7 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     rec["wall_full_built_share"] = full_built
     rec["wall_full_stack_share"] = full_built if int(n) >= n_asked else 0.0
     rec["wall_reduced_share"] = float(area[stack.layered & (smin < 0.999)].sum() / tot)
+    rec["layers_said"] = layers_said(stack, area, n_asked)
     rec["prisms"] = int(stack.prism_live().sum())
     # LAD-cfd-26 for the user and the first-cell judgement: where a slot thinned the layers or left them out, how
     # thin, and the widest gap that did it ("in gaps narrower than about N mm the layers are thinner")
@@ -2378,6 +2379,39 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     if stack.profile is not None:
         rec["top_profile"] = stack.profile.summary(V, T, stack.layered, stack.s)
     return stack
+
+
+#: LAY-tmp2, THE STACK SAID ONE WAY, BY COUNT AGAINST THE COUNT ASKED (the census's built_layers definition,
+#: LAY-tmp1): per wall triangle, the layers its prisms hold - the fewest of its corners' columns, 0 where it carries
+#: none; the share of the wall with at least half the asked count (half rounded up) and with every asked layer.
+RULE_LAYERS_SAID = "LAY-tmp2"
+
+
+def layers_said(stack: LayerStack, area: np.ndarray, asked: int) -> dict:
+    """LAY-tmp2: {asked, built (the count the builder was given), median_built (by wall area), half_of_asked,
+    covered_share (at least one layer), half_share, full_share, words} - shares of the wall's area, 0..1."""
+    n = int(stack.n)
+    want = max(int(asked or 0), n)
+    area = np.asarray(area, float)
+    tot = float(area.sum()) or 1.0
+    if n <= 0 or not len(stack.T):
+        cnt = np.zeros(len(stack.T), np.int64)
+    else:
+        cnt = np.where(stack.layered, stack.counts()[stack.T].min(axis=1), 0)
+    half = (want + 1) // 2 if want > 0 else 0
+    order = np.argsort(cnt, kind="stable")
+    acc = np.cumsum(area[order])
+    med = int(cnt[order][int(np.searchsorted(acc, 0.5 * acc[-1]))]) if len(acc) and acc[-1] > 0 else 0
+    covered = float(area[cnt >= 1].sum() / tot)
+    half_share = float(area[cnt >= half].sum() / tot) if want > 0 else 0.0
+    full_share = float(area[cnt >= want].sum() / tot) if want > 0 else 0.0
+    words = (f"{want} layers asked, {n} built; {100 * half_share:.0f}% of the wall has at least {half}, "
+             f"{100 * full_share:.0f}% has all {want}" if want > 0 else "no layers asked")
+    if want > 0 and covered < 0.999:
+        words += f"; {100 * (1 - covered):.0f}% of the wall has none"
+    return {"rule": RULE_LAYERS_SAID, "asked": want, "built": n, "median_built": med, "half_of_asked": half,
+            "covered_share": round(covered, 4), "half_share": round(half_share, 4),
+            "full_share": round(full_share, 4), "words": words}
 
 
 def fill_angles(Pall: np.ndarray, tets: np.ndarray, stack: LayerStack | None = None) -> np.ndarray:

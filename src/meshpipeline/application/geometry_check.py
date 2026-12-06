@@ -3874,7 +3874,7 @@ def _upright(proposal: dict, facts: dict, vision: dict | None, flow_axis, words:
     as said and shown as theirs; the measured rules fill only what they left open (SETUP-2..5,
     application/external_setup)."""
     from meshpipeline.application.setup_words import read_setup_words
-    from meshpipeline.contracts.geometry_fields import DEFAULT_UP, external_defaults
+    from meshpipeline.contracts.geometry_fields import DEFAULT_UP, external_defaults, up_settled_of
 
     said = read_setup_words(words)
     up = decide_up(proposal["flow"], facts.get("up_evidence"), vision)
@@ -3882,7 +3882,9 @@ def _upright(proposal: dict, facts: dict, vision: dict | None, flow_axis, words:
         up = {"up_axis": said.up_axis, "up_axis_confidence": 1.0, "up_axis_from": f"you said \"{said.up_said}\""}
     proposal.update(up)
     flow_axis, overruled = weigh_flow_axis(facts, vision, flow_axis, up["up_axis"])
-    proposal.update(external_defaults(facts, flow_axis, up["up_axis"]))
+    # SETUP-tmp8: a long body drawn along an up axis nothing settled flows along it (a part on the ground never does)
+    settled = up_settled_of({**up, "grounded": bool(facts.get("grounded")) or said.grounded is True})
+    proposal.update(external_defaults(facts, flow_axis, up["up_axis"], up_settled=settled))
     from_nose = proposal.get("flow_axis_guessed") is False and (vision or {}).get("flow_from") != "the user's words"
     if from_nose:
         proposal.update(nose_sureness(facts, proposal["flow_axis"], up["up_axis"]))

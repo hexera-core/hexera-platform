@@ -81,10 +81,80 @@ def up_or_default(up_axis) -> str:
     return up_axis if up_axis in UP_AXES else DEFAULT_UP
 
 
-def axis_of_longest_side(size_mm, up_axis: str = DEFAULT_UP) -> str:
+#: SETUP-tmp8, A LONG OR FLAT BODY FLOWS ALONG ITS LENGTH, WHICHEVER AXIS IT IS DRAWN ALONG. With nothing
+#: saying which way is up, up is +z as drawn, and the flow was only ever looked for across z: a streamlined
+#: hull drawn along z (0.86 m long, 0.13 m wide) got its flow across it, a reference length of 0.13 m, a
+#: laminar Reynolds number and a 15-layer resolved stack its wall could not hold, where along it the flow is
+#: turbulent with 3 wall-function layers. In the find set 12 of 29 external parts had the flow off their
+#: longest side. The measured rule, on the three sides sorted long L >= middle M >= short S:
+#: - SLENDER: L >= LONG_RATIO x M (a hull 6.6, a fuselage 8-10, a car 2.2-2.6, a rocket 10+; squat bluff
+#:   bodies and a cube are 1.0-1.5 and keep the old axis);
+#: - FLAT: S <= FLAT_RATIO x M and L >= FLAT_LONG x M (a plate, a board: the flow runs in its plane, along
+#:   its length, never through it; a square plate has no length and keeps the old axis).
+#: Applied only while up is NOT settled (nothing measured, seen or said it - the file's +z by default) and the
+#: long side is that up axis; a part on the ground never flows along its up axis. Said as a guess, with how
+#: to change it; what the user types always wins (application/external_setup). LONG_AXIS_ON = [False]: the
+#: old reading (the longest side across +z) exactly.
+RULE_LONG_AXIS = "SETUP-tmp8"
+LONG_AXIS_ON = [True]
+LONG_RATIO = 2.0
+FLAT_RATIO = 0.25
+FLAT_LONG = 1.3
+
+
+def long_axis(size_mm) -> tuple[str, str] | None:
+    """SETUP-tmp8: (the axis letter of the body's length, "slender" or "flat") when the sides say the body has a
+    length (see RULE_LONG_AXIS), else None. Ties: the first axis."""
+    try:
+        sz = [float(v) for v in size_mm]
+    except (TypeError, ValueError):
+        return None
+    if len(sz) != 3 or min(sz) < 0 or max(sz) <= 0:
+        return None
+    order = sorted(range(3), key=lambda i: -sz[i])           # stable: ties keep the first axis
+    L, M, S = (sz[i] for i in order)
+    if M > 0 and L >= LONG_RATIO * M:
+        return "xyz"[order[0]], "slender"
+    if M > 0 and S <= FLAT_RATIO * M and L >= FLAT_LONG * M:
+        return "xyz"[order[0]], "flat"
+    return None
+
+
+def long_up_axis(size_mm, up_axis: str = DEFAULT_UP, up_settled: bool = True) -> str | None:
+    """SETUP-tmp8: the up axis's letter when the body's length runs along it and nothing settled which way is up
+    (`up_settled` False) - the flow then goes along it; None otherwise, and always None with the switch off."""
+    if not LONG_AXIS_ON[0] or up_settled:
+        return None
+    got = long_axis(size_mm)
+    up = up_or_default(up_axis)[1]
+    return up if got and got[0] == up else None
+
+
+def up_settled_of(p: dict | None) -> bool:
+    """SETUP-tmp8: whether something settled which way is up for this proposal - a measured, seen or said up axis
+    (its confidence above 0, or an axis other than the default), or a part on the ground. A proposal that never
+    carried an up reading counts as settled (the old reading)."""
+    p = p if isinstance(p, dict) else {}
+    if p.get("grounded"):
+        return True
+    if "up_axis_confidence" not in p:
+        return True
+    if up_or_default(p.get("up_axis")) != DEFAULT_UP:
+        return True
+    try:
+        return float(p.get("up_axis_confidence") or 0.0) > 0.0
+    except (TypeError, ValueError):
+        return True
+
+
+def axis_of_longest_side(size_mm, up_axis: str = DEFAULT_UP, up_settled: bool = True) -> str:
     """The code's guess at where the flow goes for a body in a flow: along its longest horizontal
     side - the longer of the two axes across the one that points up - positive sign; the sign is
-    for the pictures and the user to settle."""
+    for the pictures and the user to settle. SETUP-tmp8: a long or flat body drawn along an up axis
+    nothing settled flows along that axis (long_up_axis)."""
+    along_up = long_up_axis(size_mm, up_axis, up_settled)
+    if along_up:
+        return "+" + along_up
     up = "xyz".index(up_or_default(up_axis)[1])
     k = max((i for i in range(3) if i != up), key=lambda i: float(size_mm[i]))   # ties: the first
     return "+" + "xyz"[k]
@@ -130,20 +200,27 @@ def length_of_another_axis(reference_length_mm, flow_axis, size_mm) -> tuple[flo
     return None if other is None else (sizes[k], "xyz"[other])
 
 
-def external_defaults(facts: dict, flow_axis: str | None, up_axis: str = DEFAULT_UP) -> dict:
+def external_defaults(facts: dict, flow_axis: str | None, up_axis: str = DEFAULT_UP,
+                      up_settled: bool = True) -> dict:
     """The external-flow facts a proposal carries, whatever the flow turns out to be: the axis the
     model chose when it is one of the six, else the code's guess across the up axis; the reference
     length along it; the default margins; whether the part stands on the ground when the
     measuring step could tell. The measuring step looks for the ground under the file's lowest z,
     so on a part drawn another way up it has nothing to say. Internal cases carry them too,
-    unused, so the form never meets a missing key."""
+    unused, so the form never meets a missing key. SETUP-tmp8 (`up_settled` False: nothing settled which
+    way is up): a long or flat body drawn along the up axis flows along it - ahead of the readings made
+    across that axis, which assumed it was really up."""
     size = facts.get("size_mm") or [0.0, 0.0, 0.0]
     upright = up_or_default(up_axis) == DEFAULT_UP
-    shaped, reading = axis_from_reading(facts.get("flow_axis_reading"), up_axis)
-    guess = shaped or (facts.get("flow_axis_guess") if upright else None) or axis_of_longest_side(size, up_axis)
+    along_up = long_up_axis(size, up_axis, up_settled)
+    shaped, reading = (None, {}) if along_up else axis_from_reading(facts.get("flow_axis_reading"), up_axis)
+    guess = shaped or (facts.get("flow_axis_guess") if upright and not along_up else None) \
+        or axis_of_longest_side(size, up_axis, up_settled)
     axis = flow_axis if flow_axis in AXES else guess
     if flow_axis in AXES:
         sure, why = 1.0, "chosen"
+    elif along_up:
+        sure, why = LONGEST_SIDE_CONFIDENCE, LONG_UP_WHY
     elif shaped:
         sure, why = float(reading.get("confidence") or 0.0), str(reading.get("reason") or "")
     else:
@@ -161,6 +238,8 @@ def external_defaults(facts: dict, flow_axis: str | None, up_axis: str = DEFAULT
 
 #: How sure the longest side is as the flow direction when the shape says nothing else.
 LONGEST_SIDE_CONFIDENCE = 0.3
+#: SETUP-tmp8: where the flow came from when the long-body rule set it (the card reads "longest side" as the plan rule)
+LONG_UP_WHY = "the longest side: a long or flat body flows along its length; nothing says which way is up"
 
 
 def axis_from_reading(readings, up_axis: str = DEFAULT_UP) -> tuple[str | None, dict]:
@@ -227,5 +306,6 @@ def external_declaration(body) -> list[str]:
 __all__ = ["AXES", "DEFAULT_EXTENTS", "LONGEST_SIDE_CONFIDENCE", "axis_from_reading", "DEFAULT_UP", "EXTERNAL_KEYS", "FIELD_KEYS", "FIELDS",
            "INPUT_KIND_OPTIONS", "GeometryField", "UP_AXES", "axis_of_longest_side",
            "external_declaration", "external_defaults", "form_spec", "length_along",
-           "length_of_another_axis", "same_length", "up_or_default"]
+           "length_of_another_axis", "LONG_AXIS_ON", "long_axis", "long_up_axis", "RULE_LONG_AXIS",
+           "same_length", "up_or_default", "up_settled_of"]
 _ = field  # dataclasses.field is imported for future registry entries with defaults

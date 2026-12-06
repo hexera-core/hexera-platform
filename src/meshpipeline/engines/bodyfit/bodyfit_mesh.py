@@ -2473,10 +2473,33 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
     # LAY-tmp1: the count asked before any fit lowered this route's count (a memory fit, a wrapped wall's count)
     fit_rec = rec.get("memory_fit") if isinstance(rec.get("memory_fit"), dict) else {}
     asked = int(fit_rec.get("layers_asked") or spec.get("layers_asked") or n)
+    before = set(rec)
+    gap_cache = (ws / GAP_CACHE_FILE) if HX.BAND_COUNTED_ON else None
     stack = PL.build(V, T, first=first, growth=growth, n=n, rec=rec, floor=floor_mm(spec), bare_nodes=bare,
                      plan_scale=plan, keep_first=keep is not None, first_floor=keep if keep is not None else 1.0,
                      stepped=stepped, keep_count=keep_count, room_cap=room, top_profile=top_profile_of(spec),
-                     gap_cache=(ws / GAP_CACHE_FILE) if HX.BAND_COUNTED_ON else None, asked=asked)
+                     gap_cache=gap_cache, asked=asked)
+    got_said = rec.get("layers_said")
+    said: dict = got_said if isinstance(got_said, dict) else {}
+    if FEWER_LAYERS_ON[0] and not stepped and n >= 2 and float(said.get("covered_share", 1.0)) < FEWER_TRY_BELOW:
+        # LAY-tmp3: the stack missed much of the wall whole (every asked layer or none at a spot): the same wall built
+        # again with each spot holding the asked layers it can (fewer, at their asked heights); kept when it covers more
+        rec2: dict = {}
+        g2, gfit = PL.fit_growth(V, T, first=first, growth=growth, n=n)
+        plan2 = (PL.local_plan_scale(V, T, first=first, growth=g2, n=n, stepped=True)
+                 if spec.get("wrapped") and not room else None)
+        stack2 = PL.build(V, T, first=first, growth=g2, n=n, rec=rec2, floor=floor_mm(spec), bare_nodes=bare,
+                          plan_scale=plan2, stepped=True, gap_cache=gap_cache, asked=asked)
+        take = prefer_fewer(said, rec2.get("layers_said") or {})
+        note = fewer_note(said, rec2.get("layers_said") or {}, take)
+        if take:
+            for k in set(rec) - before - set(rec2):
+                rec.pop(k, None)
+            rec.update(rec2)
+            if gfit:
+                rec["growth_fit"] = gfit
+            stack = stack2
+        rec["fewer_layers"] = note
     if spec.get("wrapped") and n > 0:
         rec["first_cells"] = PL.first_cells(stack, first)
         try:
@@ -2485,6 +2508,38 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
         except OSError:
             pass
     return stack
+
+
+#: LAY-tmp3, FEWER LAYERS AT A SPOT, NEVER NONE ON THE WALL: a stack that keeps every asked layer or none at each spot
+#: (scaled heights) and so leaves more than 1 - FEWER_TRY_BELOW of the wall bare is built again counted per spot - each
+#: spot the asked layers it holds at their asked heights (prism_layers.build(stepped=True)) - and that build is kept when
+#: it covers at least FEWER_GAIN more of the wall with layers; both are recorded (rec["fewer_layers"]) and the kept one
+#: is said by count against the asked (prism_layers.layers_said). FEWER_LAYERS_ON = [False]: one build, as before.
+RULE_FEWER = "LAY-tmp3"
+FEWER_LAYERS_ON = [True]
+FEWER_TRY_BELOW = 0.9
+FEWER_GAIN = 0.05
+
+
+def prefer_fewer(first: dict, second: dict) -> bool:
+    """LAY-tmp3: whether the per-spot build (`second`, its layers_said) is kept over the first: it covers at least
+    FEWER_GAIN more of the wall with layers, and keeps at least as much of the wall at half the asked count or more."""
+    a, b = first or {}, second or {}
+    ca, cb = float(a.get("covered_share") or 0.0), float(b.get("covered_share") or 0.0)
+    ha, hb = float(a.get("half_share") or 0.0), float(b.get("half_share") or 0.0)
+    return cb >= ca + FEWER_GAIN and hb >= ha - 1e-9
+
+
+def fewer_note(first: dict, second: dict, took: bool) -> dict:
+    """LAY-tmp3: what the per-spot build was against the first, and the plain words when it was kept."""
+    keep = second if took else first
+    out = {"rule": RULE_FEWER, "tried": True, "kept": "per_spot" if took else "first",
+           "first_covered_share": float((first or {}).get("covered_share") or 0.0),
+           "per_spot_covered_share": float((second or {}).get("covered_share") or 0.0)}
+    if took:
+        out["words"] = ("where the full stack did not fit, fewer layers were kept at their planned heights instead of "
+                        f"none: {keep.get('words')}")
+    return out
 
 
 def bare_mask(ws: Path, V: np.ndarray) -> np.ndarray | None:
