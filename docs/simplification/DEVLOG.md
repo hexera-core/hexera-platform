@@ -3908,3 +3908,14 @@ Kept, with reasons:
 - `meshed` on a run that then failed: the ninety-third and ninety-ninth (a failed run disputable is one whose mesh
   reached the reviewer - built from the simplified part).
 - The simplify lane's soft limit: the hundred-and-twenty-first.
+
+## 2026-12-06 - a hundred-and-forty-second review: nothing new to fix
+
+Kept, with reasons:
+- (raised as important, unconfirmed) a staging proof that does not honour its rung's share: checked - gmsh's ladder
+  does; netgen's staging is OCC's own tessellation in the process and accepts `stage_timeout_s` only to ignore it (its
+  docstring says so, as main's cad_tessellate does). The attempt's wait is bounded (`left`) either way; on netgen an
+  abandoned proof's thread ends when that tessellation ends. The repair's proof stages netgen the same way - an
+  engine's own clock is the engine's, not the simplification's.
+- `token_of` reading the map on a poll: the hundred-and-seventeenth.
+- The screen margin: the owner's item. The branch's size.
