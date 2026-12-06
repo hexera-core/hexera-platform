@@ -198,7 +198,9 @@ def options_and_plans(record: dict, surface, diag_m: float, *, ai: dict | None =
 def _options_and_plans(record: dict, surface, diag_m: float, *, ai: dict | None = None) -> tuple[dict, dict]:
     from meshpipeline.engines import fea_driver as FD
 
-    full_plan = FD.choose_plan(record, surface, diag_m, ai=ai)
+    # RUN-18: the full row is the full-accuracy mesh as it is, past the size built without asking too - its size is
+    # what the user sees to pick it (fea_driver.size_choice holds it when nothing is picked)
+    full_plan = FD.choose_plan(record, surface, diag_m, ai=ai, guard=False)
 
     def quicker() -> dict | None:
         # TIME-12: DECIDED BEFORE IT IS PAID FOR - a quicker mesh that cannot fit the standard machine even at every
@@ -288,9 +290,10 @@ def requirements_cost(record: dict, surface, diag_m: float, *, before: dict | No
     rec, after_plan, finer = requirements_plan(record, surface, diag_m, asked=asked, part_sizes=part_sizes, ai=ai,
                                                target=target, state=state, kept=kept, key=key)
     a = _costed(rec, after_plan, "after")
+    over = over_ask_words(a["elements"])
     if before is None:
         return {"before": None, "after": a, "factor": None, "bigger_machine": False,
-                "words": f"That puts the mesh at {_count_words(a['elements'])} elements, {_machine_words(a)}.",
+                "words": f"That puts the mesh at {_count_words(a['elements'])} elements, {_machine_words(a)}.{over}",
                 "finer": finer}
     b = dict(before) if "elements" in before else _costed(record, before, "before")
     factor = a["elements"] / b["elements"] if b.get("elements") else None
@@ -301,7 +304,19 @@ def requirements_cost(record: dict, surface, diag_m: float, *, before: dict | No
              f"{_machine_words(a)}, {when}." if _count_words(a["elements"]) != _count_words(b["elements"]) else
              f"That keeps the mesh at {_count_words(a['elements'])} elements, {_machine_words(a)}, {when}.")
     return {"before": b, "after": a, "factor": round(factor, 2) if factor else None, "bigger_machine": bool(bigger),
-            "words": words, "finer": finer}
+            "words": words + over, "finer": finer}
+
+
+def over_ask_words(elements: int) -> str:
+    """RUN-18, ASKED BEFORE THE RUN: the user's own sizes or count lead past the size built without asking - they win
+    (the run builds them), and the stage says so first, so pressing Proceed is the answer."""
+    from meshpipeline.engines import fea_driver as FD
+
+    limit = FD.ask_above()
+    if int(elements or 0) <= limit:
+        return ""
+    return (f" That is more than the {FD._millions(limit)} built without asking: press Proceed to build it, or type a "
+            "coarser size or a count.")
 
 
 # #

@@ -176,7 +176,8 @@ def test_the_stages_plans_are_reused_only_for_the_same_solid_and_code(monkeypatc
     the AI changed nothing); otherwise it plans itself."""
     calls: list = []
     _choose_stub(monkeypatch, _plan(25_000_000), _plan(3_000_000, ("round",)), calls)
-    kept = {"key": "same", "full": _plan(24_000_000), "quicker": _plan(2_900_000, ("round",))}
+    # (the kept full plan is under RUN-18's size built without asking: one past it is planned again, test_fea_ask_above)
+    kept = {"key": "same", "full": _plan(19_000_000), "quicker": _plan(2_900_000, ("round",))}
     plan, said = FD.size_choice({}, {"faces": {}}, None, 0.1, levers=[], ceiling_s=1.0, ai=None, kept=kept, key="same")
     assert calls == [] and plan["estimate"]["elements"] == 2_900_000 and said["inputs"]["reused_stage_plan"] is True
     plan, said = FD.size_choice({}, {"faces": {}}, None, 0.1, levers=[], ceiling_s=1.0, ai=None, kept=kept,
@@ -208,7 +209,7 @@ def test_a_count_or_sizes_the_user_named_set_the_mesh_over_the_size_choice(monke
         seen.append({"cap": cap, "target": target, "sizes": sizes, "correction": correction})
         return _plan(7_000_000)
     monkeypatch.setattr(FD, "choose_plan", choose)
-    kept = {"key": "same", "full": _plan(24_000_000), "quicker": _plan(2_900_000, ("round",))}
+    kept = {"key": "same", "full": _plan(19_000_000), "quicker": _plan(2_900_000, ("round",))}
     target = {"elements": 7_000_000, "mode": "about", "source": "ai"} if asked == "count" else None
     sizes = {"Part_1": 0.002} if asked == "sizes" else None
     plan, said = FD.size_choice({"fea_plan_choice": pick} if pick else {}, {"faces": {}}, None, 0.1, levers=[],
