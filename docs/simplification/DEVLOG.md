@@ -4135,3 +4135,11 @@ Everything raised was answered before: the simplify lane's soft limit (the hundr
 faces read at run start (the hundred-and-thirty-fourth; a shell tick is dropped at confirmation), marking before the
 stage settles (the sixteenth and after), "(.step)" on a .stp upload (the ninety-second), the map before copied on a
 re-check (the ninety-ninth), the branch's size.
+
+Live, 265163fdc (passes 156-157): marks: stale 409, ok 200, back with their map, gone 409; unticked: succeeded, no
+section; ticked: 24 fillets, 0.003%. The first own-load check after the deploy again could not pick its faces (the
+second time, as on a734dd1bb); run again minutes later it passed - Face_4 and Face_34 picked, simplified under the
+marked load ("less than 0.001%"), the check 114.5 s, the staging proof 2.2 s, the three lines. The cause is the
+harness, not the product: it waited at most 2 minutes for the session's face map before picking, and the first check
+after a deploy runs on cold instances. Its wait is now 5 minutes (a pick on a session with no face map yet is a 404,
+which the console reads as no face there - the same as before any check).
