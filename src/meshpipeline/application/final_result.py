@@ -765,9 +765,14 @@ def _mesh_size_line(fr: FinalResult) -> str:
         w = need_words(need)
         line += f" {w[0].upper()}{w[1:]}."
     wrap = s.get("wrap") if isinstance(s.get("wrap"), Mapping) else None
-    if wrap and wrap.get("words"):
+    # WRAP-told: when the wrapped-surface note carries the wrap's sentence, the size line does not say it twice
+    noted = any((c or {}).get("kind") == WRAPPED_SURFACE and (c or {}).get("source") == "mesh"
+                for c in fr.requirement_caveats or ())
+    if wrap and (wrap.get("words") or wrap.get("first_cell_words")):
         # WRAP-6: never silent about wrapping, on every delivery of a wrapped mesh
-        line += "\n" + " ".join(str(x) for x in (wrap.get("words"), wrap.get("first_cell_words")) if x)
+        said = (None if noted else wrap.get("words"), wrap.get("first_cell_words"))
+        if any(said):
+            line += "\n" + " ".join(str(x) for x in said if x)
     cen = s.get("cell_census") if isinstance(s.get("cell_census"), Mapping) else None
     if cen:
         # CFDREQ-908: what the mesh is made of, in one line (the hex core's prisms are its wall layers)
@@ -2151,11 +2156,14 @@ WRAPPED_SURFACE = "wrapped_surface"
 def wrapped_surface_caveat(outcome: RunOutcome) -> dict | None:
     """THE one predicate for the wrapped-surface note (pipeline/cfd_wrap.caveat_of), read at
     terminal assembly: None unless the executor validated a mesh built on the wrap. Like the size
-    note it never enters the graph state, so it can never start a retry."""
-    from meshpipeline.pipeline.cfd_wrap import caveat_of
+    note it never enters the graph state, so it can never start a retry. WRAP-told: a mesh an engine built on its
+    own wrapped wall (the hex core's, the inside wrap's) carries the same note, read off the delivered mesh's
+    quality record - before, it was said only inside the size line and the delivery read as a clean pass."""
+    from meshpipeline.pipeline.cfd_wrap import caveat_of, mesh_wrap_caveat
     wrap = outcome.cfd_wrap if isinstance(outcome.cfd_wrap, Mapping) else None
-    return caveat_of(wrap, executor_success=outcome.executor_success,
-                     failed_gate=outcome.failed_gate)
+    return (caveat_of(wrap, executor_success=outcome.executor_success, failed_gate=outcome.failed_gate)
+            or mesh_wrap_caveat(outcome.quality, executor_success=outcome.executor_success,
+                                failed_gate=outcome.failed_gate))
 
 
 #: The caveat kind a delivery carries when the mesh is not a believable size for what it is: the
