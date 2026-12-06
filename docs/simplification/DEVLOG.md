@@ -3811,3 +3811,16 @@ Kept, with reasons:
   every TICKED run: the deploy guard is the owner's item; since the hundred-and-thirty-second an unticked run carries
   no key and runs on such a fleet, and a rollback past a contract addition is the platform's general rule.
 - The resume's repaired CAD and the screen margin: the owner's items. The branch's size.
+
+## 2026-12-06 - a hundred-and-thirty-seventh review: nothing new
+
+Kept, with reasons:
+- (raised as important) an API on this branch with a fleet from before it refuses every ticked run (and one whose
+  choice could not be read): CAD_SIMPLIFY_ENABLED is on only in a personal environment - the deploy keys it off the
+  target, so shared dev and production never carry the key - and there the guard moves the API and the fleet
+  together; `_OPTIONAL_DISPATCH_DEFAULTS` fills keys a payload lacks, it cannot make an older worker take one it does
+  not know. An unticked run carries no key (the hundred-and-thirty-second).
+- `token_of`'s eviction: the hundred-and-seventeenth (it loads the map again itself, so the next click finds it).
+- The map before copied on a re-check: the ninety-ninth and hundred-and-second (no server-side copy; the first check
+  spared).
+- The screen margin: the owner's item. The branch's size.
