@@ -328,7 +328,7 @@ def _assemble(
     # (`clean_of`) to 60 s. A panel without the target (every search verdict, `portable` mode) is capped as before.
     has_target = any(getattr(m, "name", None) == TARGET_MEMBER for m in chosen)
     results, clipped, rerun = _mesh_members(pool, step, chosen, tier, cache, runner, panel_threads,
-                                            allow_cap=not has_target)
+                                            allow_cap=not has_target, rerun_clipped=not has_target)
     diag = _mesh_diagnostics(pool, step, diagnostics or (), tier, cache, runner, panel_threads)
 
     # Layer 3 is REPORTED, never a gate (`clean_of`), so it is measured on every row it can be measured on -
@@ -359,7 +359,11 @@ def _assemble(
     # or diagnostic that the pool lost says nothing about a file the target measured.
     deciding = [target] if target is not None else panel
     inconclusive = any(is_infrastructure_failure(r) for r in deciding)
-    if clipped:
+    if clipped and target is None:
+        # A TARGET'S TIMEOUT IS NEVER INCONCLUSIVE, clipped or not (`product_member`: "didn't mesh with Hexera yet";
+        # standing eval 202612061804-3d9f excluded 5 of 19 files when a wall-clipped OUTPUT pass was read as
+        # unmeasured). What follows is the four-member panel's rule (`portable`, and every panel without the target).
+        #
         # ONLY A MEMBER THE CLIPPED CLOCK ITSELF STOPPED is inconclusive. The first version of this made a clipped
         # panel inconclusive on ANY non-pass member, which was both wrong and catastrophic:
         #   * WRONG, against this module's own rule four functions up - "a mesher that overran its limit or
@@ -392,10 +396,12 @@ def _assemble(
 
 def _mesh_members(pool: WorkerPool, step: str, chosen: Sequence[Any], tier: Literal["cheap", "full"],
                   cache: VerdictCache | None, runner: PanelRunner, panel_threads: int | None, *,
-                  allow_cap: bool = True) -> tuple[list[Any], bool, set[str]]:
+                  allow_cap: bool = True, rerun_clipped: bool = True) -> tuple[list[Any], bool, set[str]]:
     """(results in `chosen`'s order, was the per-member clock clipped, the members re-run at the full limit): the
     panel meshing of `_assemble` - doomed cap, parallel members, the wall's clip, the verdict cache and lane F's
-    full-limit re-run. `allow_cap` False runs no doomed cap (a panel holding the target)."""
+    full-limit re-run. `allow_cap` False runs no doomed cap (a panel holding the target); `rerun_clipped` False runs
+    no lane F re-run (a panel holding the target, whose timeout is already an answer, and the diagnostics, which
+    decide nothing)."""
     sha = config = None
     panel: list[Any] | None = None
     # the doomed cap (lane C16), BOTH tiers, for a runner that takes it; a substituted runner (tests) runs as before.
@@ -483,7 +489,7 @@ def _mesh_members(pool: WorkerPool, step: str, chosen: Sequence[Any], tier: Lite
     # LANE F: a member the CLIPPED clock stopped is re-run once at its FULL limit before the verdict is decided, when
     # the file's wall (less the delivery's reserve) has room for it; only when it has not does it stay inconclusive.
     rerun: set[str] = set()
-    if clipped and tier == "full":
+    if clipped and tier == "full" and rerun_clipped:
         panel, rerun = _rerun_at_full_limit(pool, step, chosen, panel, runner, base_timeout,
                                             int(threads.get("panel_threads", 1)))
 
@@ -497,7 +503,7 @@ def _mesh_diagnostics(pool: WorkerPool, step: str, members: Sequence[Any], tier:
     if not members:
         return []
     try:
-        return _mesh_members(pool, step, members, tier, cache, runner, panel_threads)[0]
+        return _mesh_members(pool, step, members, tier, cache, runner, panel_threads, rerun_clipped=False)[0]
     except CheckerUnavailable as why:
         logger.info("diagnostic members not measured on %s (they decide nothing): %s", step, why)
         return []

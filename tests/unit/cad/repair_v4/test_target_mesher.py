@@ -160,6 +160,27 @@ def test_a_target_lost_to_the_pool_makes_the_final_verdict_inconclusive(monkeypa
     assert v.inconclusive and v.meshes_with_hexera is None and not v.clean
 
 
+@pytest.mark.parametrize("cause", ["product_timeout", "pool_timeout"])
+def test_a_target_timeout_on_a_wall_clipped_panel_is_an_answer_not_inconclusive(monkeypatch, cause) -> None:
+    # standing eval 202612061804-3d9f: 5 of 19 files were excluded because the OUTPUT's product pass timed out under
+    # a wall-clipped budget and the clipped-timeout rule read it as unmeasured. It is "didn't mesh with Hexera yet".
+    monkeypatch.setattr(assemble, "clip_member_timeout", lambda n, base, **k: (300.0, True))
+    reruns: list[object] = []
+    monkeypatch.setattr(assemble, "_rerun_at_full_limit", lambda *a, **k: reruns.append(a) or (a[3], set()))
+    late = MemberResult("product_fea", "timeout", "timeout", "", [], None, 0, 300.0, cause)  # type: ignore[arg-type]
+    v, _ = _final(monkeypatch, {"product_fea": late, "gmsh_prod": _r("gmsh_prod", "fail", None, "other")})
+    assert not v.inconclusive and not v.clean and v.meshes_with_hexera is False
+    assert reruns == []      # no lane F re-run of the target's panel: its timeout is already the answer
+
+
+def test_a_clipped_panel_without_the_target_keeps_the_four_member_rule(monkeypatch) -> None:
+    monkeypatch.setattr(assemble, "clip_member_timeout", lambda n, base, **k: (300.0, True))
+    monkeypatch.setattr(assemble, "_rerun_at_full_limit", lambda *a, **k: (a[3], set()))
+    late = MemberResult("gmsh_alt", "timeout", "timeout", "", [], None, 0, 300.0)  # type: ignore[arg-type]
+    v, _ = _final(monkeypatch, {"gmsh_prod": _r("gmsh_prod"), "gmsh_alt": late})
+    assert v.inconclusive
+
+
 def test_a_proxy_lost_to_the_pool_does_not_hide_the_targets_answer(monkeypatch) -> None:
     v, _ = _final(monkeypatch, {"product_fea": _r("product_fea"),
                                 "gmsh_prod": _r("gmsh_prod", "crashed", None, INFRASTRUCTURE_KIND)})
@@ -191,11 +212,11 @@ def test_a_refusal_is_a_fail_against_the_file(rec, kind) -> None:
     assert r.error_kind != INFRASTRUCTURE_KIND
 
 
-def test_its_own_clock_is_a_genuine_timeout_and_the_pools_is_infrastructure() -> None:
+def test_any_clock_stopping_the_pass_is_a_genuine_timeout_and_only_a_dead_worker_is_infrastructure() -> None:
     own = PM.member_result("product_fea", _call({"status": "timeout", "stage": "mesh"}))
     assert own.status == "timeout" and own.error_kind != INFRASTRUCTURE_KIND
     pool = PM.member_result("product_fea", _call(None, status="timeout"))
-    assert pool.status == "timeout" and pool.error_kind == INFRASTRUCTURE_KIND
+    assert pool.status == "timeout" and pool.error_kind != INFRASTRUCTURE_KIND and pool.cause == "pool_timeout"
     died = PM.member_result("product_fea", _call(None, status="crashed"))
     assert died.status == "crashed" and died.error_kind == INFRASTRUCTURE_KIND
 
@@ -212,7 +233,7 @@ def test_a_kernel_failure_is_the_checker_not_the_part() -> None:
         PM.member_result("product_fea", _call({"status": "something new"}))
 
 
-def test_the_member_asks_the_worker_for_one_pass_inside_its_budget() -> None:
+def test_the_member_asks_the_worker_for_one_pass_inside_its_budget(monkeypatch) -> None:
     seen: list[tuple[str, dict, float]] = []
 
     class Pool:
@@ -220,10 +241,18 @@ def test_the_member_asks_the_worker_for_one_pass_inside_its_budget() -> None:
             seen.append((fn_name, payload, timeout_s))
             return _call({"status": "pass", "quality": {"min_sicn": 0.2, "elements": 9}})
 
-    r = PM.ProductFEA().run(Pool(), "/w/part.step", timeout_s=900.0)  # type: ignore[arg-type]
+    from meshpipeline.cad.repair_v4.limits import PRODUCT_MESH_THREADS, PRODUCT_TIMEOUT_S
+
+    monkeypatch.setattr(PM, "member_scale", lambda: 1.5)
+    r = PM.ProductFEA().run(Pool(), "/w/part.step", timeout_s=900.0 * 1.5)  # type: ignore[arg-type]
     assert r.status == "pass" and len(seen) == 1              # no retry
     fn, payload, budget = seen[0]
-    assert fn == "mesh_product_fea" and budget == 900.0 and payload["timeout_s"] < 900.0
+    # the product's OWN budget (x the part's scale), not the gmsh members' 900 s, on a capped thread count
+    assert fn == "mesh_product_fea" and budget == PRODUCT_TIMEOUT_S * 1.5 and payload["timeout_s"] < budget
+    assert payload["threads"] == PRODUCT_MESH_THREADS
+    # a wall-clipped panel budget below it wins
+    PM.ProductFEA().run(Pool(), "/w/part.step", timeout_s=120.0)  # type: ignore[arg-type]
+    assert seen[1][2] == 120.0
     assert PM.ProductFEA().config["profile"] == "product_fea"
 
 
@@ -242,13 +271,13 @@ def test_the_kernel_function_runs_the_shared_pass(monkeypatch) -> None:
 
     got: dict = {}
 
-    def fake_run(src, *, to_metres, timeout_s):
-        got.update(src=str(src), to_metres=to_metres, timeout_s=timeout_s)
+    def fake_run(src, *, to_metres, timeout_s, threads=None):
+        got.update(src=str(src), to_metres=to_metres, timeout_s=timeout_s, threads=threads)
         return {"status": "pass"}
 
     monkeypatch.setattr(PM.PMC, "run", fake_run)
-    assert REGISTRY["mesh_product_fea"]({"step": "/w/p.step", "timeout_s": 870.0}) == {"status": "pass"}
-    assert got == {"src": "/w/p.step", "to_metres": 1e-3, "timeout_s": 870.0}
+    assert REGISTRY["mesh_product_fea"]({"step": "/w/p.step", "timeout_s": 870.0, "threads": 8}) == {"status": "pass"}
+    assert got == {"src": "/w/p.step", "to_metres": 1e-3, "timeout_s": 870.0, "threads": 8}
 
 
 # --------------------------------------------------------------------------- the engine's blind guard

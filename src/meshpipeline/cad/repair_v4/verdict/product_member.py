@@ -11,10 +11,15 @@ COST. One pass is a full product plan and mesh: seconds for a small part, up to 
 So this member is NEVER in the search's inner loop: the search ranks candidates with `gmsh_prod` as a cheap proxy, and
 this member judges only the input (is it already fine?) and the delivered output (`assemble.final_verdict`).
 
-NO RETRY. The gmsh and Netgen members re-run a timeout once at twice the budget; for this member that retry could cost
-an hour. Its own clock (the pass's `timeout_s`, inside the pool's) firing is the product not meshing the part within
-the time it was given - a genuine `timeout`, a vote against the file. The POOL's clock firing (the pass outlived even
-its own clock, or a phase cut it) or the worker dying says nothing about the part: infrastructure, inconclusive.
+NO RETRY, AND A FIXED BUDGET. The gmsh and Netgen members re-run a timeout once at twice the budget; for this member
+that retry could cost an hour. It gets `limits.PRODUCT_TIMEOUT_S` x the part's budget scale (less, when the file's
+wall has less left), on `limits.PRODUCT_MESH_THREADS` mesher threads.
+
+A TIMEOUT IS AN ANSWER. Whatever clock stops the pass - its own, the pool's, a phase cut or a wall-clipped budget - the
+answer to the customer's question is the same: the part did not mesh with Hexera in the time CRS had, "didn't mesh
+with Hexera yet". It is a conclusive `timeout` (`TIMEOUT_KIND`), never infrastructure: on the standing eval
+202612061804-3d9f, reading a clipped output pass as "unmeasured" excluded 5 of 19 files as inconclusive. Only the
+worker dying under the pass (a pool crash) is infrastructure.
 """
 
 from __future__ import annotations
@@ -23,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from meshpipeline.cad.repair_v4.kernel_calls import register
+from meshpipeline.cad.repair_v4.limits import PRODUCT_MESH_THREADS, PRODUCT_TIMEOUT_S
 from meshpipeline.cad.repair_v4.verdict.panel import (
     INFRASTRUCTURE_KIND,
     TIMEOUT_KIND,
@@ -31,6 +37,7 @@ from meshpipeline.cad.repair_v4.verdict.panel import (
     signal_verdict,
 )
 from meshpipeline.cad.repair_v4.verdict.valid import CheckerUnavailable
+from meshpipeline.cad.repair_v4.verdict.wall import member_scale
 from meshpipeline.cad.repair_v4.worker_pool import CallResult, WorkerPool
 from meshpipeline.engines import product_mesh_check as PMC
 
@@ -44,10 +51,11 @@ PLAN_FAILED_KIND = "product_plan_failed"
 
 @register("mesh_product_fea")
 def _mesh_product_fea(payload: dict) -> dict:
-    """payload: step, timeout_s (the pass's own clock), optional to_metres. The pass's record (`product_mesh_check.run`);
-    it never raises for anything the part does."""
+    """payload: step, timeout_s (the pass's own clock), optional to_metres and threads. The pass's record
+    (`product_mesh_check.run`); it never raises for anything the part does."""
+    threads = payload.get("threads")
     return PMC.run(Path(str(payload["step"])), to_metres=float(payload.get("to_metres") or PMC.DEFAULT_TO_METRES),
-                   timeout_s=float(payload["timeout_s"]))
+                   timeout_s=float(payload["timeout_s"]), threads=int(threads) if threads else None)
 
 
 def _message(rec: dict) -> str:
@@ -86,8 +94,10 @@ def member_result(name: str, call: CallResult) -> MemberResult:
     """The pool's answer for one product pass as the member's result (see the module docstring for whose fault each
     outcome is). A kernel call that failed for any other reason raises `CheckerUnavailable`, like every member."""
     if call.status == "timeout":
-        return MemberResult(name, "timeout", INFRASTRUCTURE_KIND, call.error or "", [], None, 0, call.seconds,
-                            "pool_timeout")
+        # the pool's clock or a phase cut stopped the pass: still "did not mesh with Hexera in the time CRS had"
+        return MemberResult(name, "timeout", TIMEOUT_KIND,
+                            f"the product mesh pass did not finish in its time ({call.error or 'stopped'})",
+                            [], None, 0, call.seconds, "pool_timeout")
     if call.status == "crashed":
         return MemberResult(name, "crashed", INFRASTRUCTURE_KIND, call.error or "", [], None, 0, call.seconds,
                             "pool_worker")
@@ -127,12 +137,22 @@ class ProductFEA:
         """Everything that decides this member's answer, for the verdict cache key: the pass's version, the unit it
         stages at and its fixed choices (no model, assemblies bonded, no retry)."""
         return {"profile": NAME, "check_version": PMC.CHECK_VERSION, "to_metres": PMC.DEFAULT_TO_METRES,
-                "ai": None, "assembly_connection": "bonded", "retries": 0,
+                "ai": None, "assembly_connection": "bonded", "retries": 0, "threads": PRODUCT_MESH_THREADS,
+                "budget_s": PRODUCT_TIMEOUT_S,
                 "pass_rule": "exit 0, quality.json written, no fatal, valid is not False"}
 
     def run(self, pool: WorkerPool, step_path: str, *, timeout_s: float) -> MemberResult:
-        payload = {"step": str(step_path), "timeout_s": inner_timeout_s(timeout_s), "to_metres": PMC.DEFAULT_TO_METRES}
+        """One pass within the SMALLER of the panel's (possibly wall-clipped) `timeout_s` and the product's own
+        budget (`product_timeout_s`)."""
+        timeout_s = min(float(timeout_s), product_timeout_s())
+        payload = {"step": str(step_path), "timeout_s": inner_timeout_s(timeout_s), "to_metres": PMC.DEFAULT_TO_METRES,
+                   "threads": PRODUCT_MESH_THREADS}
         return member_result(self.name, pool.call(self.fn_name, payload, timeout_s=timeout_s))
 
 
-__all__ = ["MESH_FAILED_KIND", "NAME", "PLAN_FAILED_KIND", "ProductFEA", "member_result"]
+def product_timeout_s() -> float:
+    """The product pass's budget for the current file: `limits.PRODUCT_TIMEOUT_S` x its budget scale."""
+    return PRODUCT_TIMEOUT_S * member_scale()
+
+
+__all__ = ["MESH_FAILED_KIND", "NAME", "PLAN_FAILED_KIND", "ProductFEA", "member_result", "product_timeout_s"]

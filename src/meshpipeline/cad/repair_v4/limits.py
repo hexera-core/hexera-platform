@@ -89,6 +89,19 @@ CHECKER_CALL_TIMEOUT_S = 1800.0
 DELIVER_RESERVE_FACTOR = 1.25
 #: raised by owner rule 2026-12-02 (was 240.0)
 DELIVER_RESERVE_MIN_S = 600.0
+#: THE PRODUCT PASS'S OWN BUDGET (owner decision 2026-12-05, product target; standing eval 202612061804-3d9f): the
+#: seconds Hexera's FEA mesh pass (`verdict.product_member`) gets on the input and on the delivered output, x the
+#: part's budget scale. It replaces the gmsh members' 900 s x scale for this one member: on that eval the product pass
+#: on a broken input burned 870-2196 s (the whole 900 x scale) before the search could start, while the passes that
+#: did succeed took 10-918 s (clean controls 10-46 s). A pass that does not finish inside it is "did not mesh with
+#: Hexera yet" - a conclusive answer, never an inconclusive one. Tune here, never in code.
+PRODUCT_TIMEOUT_S = 600.0
+#: the product pass's mesher threads (the plan's `mesh.threads`). Production gives the FEA mesher every core the job
+#: has; inside CRS the pass shares the machine with the panel members, the search's candidates and, on an eval VM,
+#: other files, and an every-core HXT fill there measured slower than its budget on parts of 7-90 faces.
+PRODUCT_MESH_THREADS = 8
+
+
 def deliver_reserve_s(input_verdict_s: float | None, scale: float = 1.0) -> float:
     """Seconds of the file wall kept for the delivery: max(factor x the input verdict's seconds, the floor x scale)."""
     return max(DELIVER_RESERVE_FACTOR * float(input_verdict_s or 0.0), DELIVER_RESERVE_MIN_S * max(1.0, scale))

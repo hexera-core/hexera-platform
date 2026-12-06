@@ -40,8 +40,9 @@ DEFAULT_TO_METRES = 1e-3
 QUALITY_KEYS = ("min_sicn", "fatal", "valid", "elements", "fea_algorithm3d", "min_sicn_curved", "notes")
 
 
-def plan(src: Path, ws: Path, to_metres: float) -> dict:
-    """Stage `src` into workspace `ws` and write the rules' own plan there, as the product's first pass does."""
+def plan(src: Path, ws: Path, to_metres: float, threads: int | None = None) -> dict:
+    """Stage `src` into workspace `ws` and write the rules' own plan there, as the product's first pass does.
+    `threads` (when given) caps the plan's mesher threads; None leaves the product's own choice (every core)."""
     from meshpipeline.engines import fea_driver as FD
     from meshpipeline.engines.fea_plan_options import stage_file
 
@@ -51,6 +52,8 @@ def plan(src: Path, ws: Path, to_metres: float) -> dict:
     if int(record.get("bodies") or 1) > 1:
         record = FD.prepare_assembly(ws, record, surface, connection="bonded", source_path=str(src))
     p = FD.choose_plan(record, surface, diag_m, ai=None)
+    if threads:
+        p.setdefault("mesh", {})["threads"] = int(threads)
     FD.write_plan(ws, p)
     return {"bodies": int(record.get("bodies") or 1), "diag_m": diag_m}
 
@@ -80,7 +83,7 @@ def _run_child(cmd: list[str], timeout_s: float) -> tuple[int | None, str, str, 
 
 
 def run(src: Path, *, to_metres: float = DEFAULT_TO_METRES, timeout_s: float = 1800.0, keep: bool = False,
-        python: str | None = None) -> dict:
+        python: str | None = None, threads: int | None = None) -> dict:
     """One product pass on `src` within `timeout_s` (planning and meshing together). A record, never raises:
     `status` is `pass`, `fail` (the adapter ran and the product would not accept the mesh), `plan_failed` (staging or
     planning failed), `timeout` (the pass did not finish inside `timeout_s`) or `crashed` (the adapter was killed by a
@@ -95,7 +98,8 @@ def run(src: Path, *, to_metres: float = DEFAULT_TO_METRES, timeout_s: float = 1
 
     try:
         rc, stdout, stderr, late = _run_child(
-            [exe, "-m", "meshpipeline.engines.product_mesh_check", "--plan-only", str(src), str(ws), str(to_metres)],
+            [exe, "-m", "meshpipeline.engines.product_mesh_check", "--plan-only", str(src), str(ws), str(to_metres)]
+            + ([str(int(threads))] if threads else []),
             timeout_s)
         if late:
             return done("timeout", stage="plan")
@@ -131,9 +135,10 @@ def main(argv: list[str]) -> int:
     """`--plan-only SRC WS TO_METRES`: the planning child (`run` starts it), printing its record as the last line."""
     if argv and argv[0] == "--plan-only":
         src, ws, scale = Path(argv[1]), Path(argv[2]), float(argv[3])
-        print(json.dumps(plan(src, ws, scale), default=str))
+        threads = int(argv[4]) if len(argv) > 4 else None
+        print(json.dumps(plan(src, ws, scale, threads), default=str))
         return 0
-    print("usage: python -m meshpipeline.engines.product_mesh_check --plan-only SRC WS TO_METRES", file=sys.stderr)
+    print("usage: python -m meshpipeline.engines.product_mesh_check --plan-only SRC WS TO_METRES [THREADS]", file=sys.stderr)
     return 2
 
 
