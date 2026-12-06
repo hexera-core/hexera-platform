@@ -490,3 +490,16 @@ def test_a_map_with_no_seal_is_read_only_while_it_agrees_with_its_record(store, 
     face_pick._seen.clear()
     assert face_pick.snapshot(SID) == (None, 1.0, "")
     assert face_pick.token_of(SID, stored["facts"]) == ""
+
+
+def test_the_map_before_is_read_when_no_map_is_in_force(store, monkeypatch, tmp_path):
+    # a re-check kept the map before, then failed to store its own: the record's map is still stored - as the map
+    # before - and loads under its token, never "no map" (every confirmation with marks refused MARKS_NO_MAP)
+    facts = _checked(store, monkeypatch, _plate_step(tmp_path))
+    token = facts[face_pick.FACT_KEY]["token"]
+    current = gc.check_object_key(SID, face_pick.OBJECT_NAME)
+    store.objects[gc.check_object_key(SID, face_pick.PREVIOUS_NAME)] = store.objects.pop(current)
+    face_pick._cache.clear()
+    face_pick._seen.clear()
+    fm, _, got = face_pick.snapshot(SID)
+    assert fm is not None and got == token

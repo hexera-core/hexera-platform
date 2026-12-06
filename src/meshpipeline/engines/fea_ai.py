@@ -30,7 +30,7 @@ The rules turn it into sizes (AI-fea-n, docs/RULES.md):
             rules' own plan, said in one line (and in the why record).
   AI-fea-7  a joint suggestion is shown for the user to confirm, never applied.
   AI-fea-8  after a failed pass the AI may pick one lever from the ones the ladder allows there.
-  AI-fea-10 a simplified part gets the decision made on the part as uploaded, carried by faces
+  AI-fea-10 a simplified part gets the decision made on the part before simplification, carried by faces
             (engines/fea_ai_simplified).
 """
 from __future__ import annotations

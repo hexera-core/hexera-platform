@@ -141,7 +141,14 @@ def _load(session_id: str, token: str, kept=None):
     try:
         data = get_object_store().get_bytes(object_key=object_key(session_id))
     except ObjectNotFound:
-        return None
+        # NO MAP IN FORCE (a re-check kept the map before, then failed to store its own): the map before, when the
+        # token is its - never "no map" while the one the record names is still stored
+        try:
+            data = get_object_store().get_bytes(object_key=object_key(session_id, PREVIOUS_NAME))
+        except ObjectNotFound:
+            return None
+        if _seal_of(data) != token:
+            return None
     sealed = _seal_of(data)
     if sealed is not None and sealed != token:
         # the map before, when the token is its: the record still names it (a re-check stored its map and failed, or

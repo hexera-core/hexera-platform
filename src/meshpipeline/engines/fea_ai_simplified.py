@@ -1,6 +1,6 @@
-# Responsibility: Give a simplified part the AI step's judgement on the part as uploaded (AI-fea-10): ask the AI about
-#                 the original - the same brief an unticked run would send, so the same decision cache answer - and
-#                 carry each zone choice onto the simplified part's zone with the same faces.
+# Responsibility: Give a simplified part the AI step's judgement on the part before simplification (AI-fea-10): ask
+#                 the AI about the original - the same brief an unticked run would send, so the same decision cache
+#                 answer - and carry each zone choice onto the simplified part's zone with the same faces.
 # Boundaries: it decides nothing itself and sizes nothing; engines/fea_ai checks the carried answer on the simplified
 #             part's own brief exactly as it checks the plan step's (NOTE-26). Anything missing - no original on this
 #             worker, an assembly, a measure that fails, no AI answer - is None, and the run asks its AI step as before.
@@ -36,7 +36,8 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 RULE = "AI-fea-10"
-SOURCE = "the part as uploaded"
+#: the geometry the simplification replaced: the part as uploaded, or as repaired when a repair came first
+SOURCE = "the part before simplification"
 #: the most the upload's staging and measuring may hold the run up. The stage card measured the same file, so this
 #: is normally a cache read; past it the run asks its own AI step, as before. The measure runs in a child process
 #: that is killed at the bound, so a slow one never goes on beside the run's own measuring and meshing.
@@ -304,7 +305,7 @@ def cite(got: Mapping) -> dict:
     return {"stage": "fea_plan", "decided": "AI judgement", "rule": RULE, "value": SOURCE,
             "inputs": {"key": got.get("key"), "carried": got.get("carried"), "dropped": dropped,
                        "faces_matched": got.get("faces_matched")},
-            "words": ("The AI's choices were made on the part as uploaded and kept for the simplified part"
+            "words": ("The AI's choices were made on the part before it was simplified and kept for the simplified part"
                       + (f" ({len(dropped)} on removed or changed features left at the standard size)." if dropped
                          else "."))}
 

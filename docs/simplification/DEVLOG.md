@@ -3919,3 +3919,18 @@ Kept, with reasons:
   engine's own clock is the engine's, not the simplification's.
 - `token_of` reading the map on a poll: the hundred-and-seventeenth.
 - The screen margin: the owner's item. The branch's size.
+
+## 2026-12-06 - a hundred-and-forty-third review: the map before read when none is in force; AI-fea-10's words
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) a re-check that kept the map before and then failed to store its own left no map in force: `_load` answered "no map" at once, though the record's map was stored as the map before - marks shown as lost, every confirmation with them refused (MARKS_NO_MAP) | with no map in force, the map before is read when the token is its. Test (fails on the old code) |
+| 2 | (nit) AI-fea-10 and the plan's words said the carried judgement was made "on the part as uploaded" - after a promoted repair it is made on the repaired part (the geometry the simplification replaced) | "the part before simplification" (the source, the plan's words, the rule and the comments): as uploaded, or as repaired when a repair came first |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- An abandoned staging proof's thread: the hundred-and-second and hundred-and-forty-second.
+- The noted faces read at run start with waits: the hundred-and-thirty-fourth; a run whose notes pick no face reads
+  no map at all (`noted_faces` returns before the read).
+- The branch's size.

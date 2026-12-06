@@ -3153,7 +3153,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # NOTE-26: the decision the AI made when the plan step costed these same words rides with the reading the user
     # saw (application/part_matches.for_run); checked on this part, it is this run's - so the count told then is
     # the count planned now
-    # AI-fea-10: a SIMPLIFIED part gets the judgement made on the part as uploaded (engines/fea_ai_simplified), its
+    # AI-fea-10: a SIMPLIFIED part gets the judgement made on the part before simplification (fea_ai_simplified), its
     # choices carried to the zones with the same faces - ticking simplify never re-draws the AI's answer. The plan
     # step's answer was made on the upload too, so on a simplified part it reaches this one only through that carry.
     kept_ai = plan_step_ai(state)
