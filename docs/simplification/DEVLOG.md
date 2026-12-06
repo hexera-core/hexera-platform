@@ -3968,3 +3968,8 @@ Kept, with reasons:
 - A fleet-only redeploy that turns the workers' switch off while the API keeps offering the box: the deploy guard,
   the owner's item.
 - The branch's size.
+
+Live, 33c4673b2 (passes 142-144: the map before when none is in force, AI-fea-10's words, the lineage decides an
+unreadable geometry, the lane before the size bound): own load simplified - 24 fillets, the check 108.1 s, the
+staging proof 2.2 s, the three lines; marks: stale 409, ok 200, back with their map, gone 409; unticked: succeeded,
+no section; ticked: 24 fillets, 0.003%, the three lines.
