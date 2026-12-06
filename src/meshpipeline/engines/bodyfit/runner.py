@@ -321,6 +321,11 @@ def _check_mended(ws: Path, *, bashrc: str) -> tuple[dict, dict]:
     if q.get("fatal") or not int(q.get("skew_faces") or 0):
         return q, {}
     from meshpipeline.engines.bodyfit import skew_mend as SM
+    skip = SM.gate(int(q.get("skew_faces") or 0), q.get("max_skewness"))
+    if skip:
+        # many faces, or far past the line: a small move squares few of them (lab: 10-40 min for a few percent) -
+        # nothing changed, nothing said beyond the check's own note
+        return q, {"rule": SM.RULE, "changed": False, "skipped": skip}
     t = time.monotonic()
     rec = SM.mend(ws)
     if rec.get("changed"):
@@ -539,7 +544,8 @@ def _route_once(ws: Path, route: str, spec: dict, *, bashrc: str, threads: int, 
                                           "nodes_bare_asked", "plan_scale_min", "plan_scale_p50",
                                           "filler_hxt_retries", "filler_crossings_not_the_stack", "memory_fit",
                                           "p_stitch_estimate_gb", "p_stitch_room_gb", "p_stitch_cells",
-                                          "fill_points_mm", "band_flat_lowered")
+                                          "fill_points_mm", "band_flat_lowered", "sharp_edge_nodes",
+                                          "sharp_edge_mm", "sharp_edge_places_mm", "sharp_edge_words")
                   if rec.get(k) is not None})
     pm = ws / "constant" / "polyMesh"
     if route in ("P", "P1"):
@@ -1206,6 +1212,9 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
         skew_words = _skew_words([(chosen or {}).get("skew_mend"), record.get("skew_mend_cut")])
         if skew_words:
             record["pick"]["skew_words"] = skew_words
+        if isinstance(chosen, dict) and chosen.get("sharp_edge_words"):
+            # LAD-cfd-tmp84: where the layers end before a sharp edge, said with the mesh
+            record["pick"]["sharp_edge_words"] = str(chosen["sharp_edge_words"])
         if spec.get("box_patches"):
             # LAD-cfd-912: the box's inlet, outlet, sides and top in place of the one far-field patch
             from meshpipeline.engines.bodyfit.box_patches import split_far_patch

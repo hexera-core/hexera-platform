@@ -63,6 +63,11 @@ STALL_SPOTS = 30
 #: face now and then: 00019952_000 squared 493 of its 12,746 in an hour)
 SHARE_AFTER = 100
 SHARE_MIN = 0.5
+#: the mend runs only on a mesh whose skewed faces are few and only just past the line: up to GATE_FACES faces, the
+#: worst no more than GATE_WORST (lab, 6 Dec: faces up to 1.13 x the line were all squared - 439 / 4,220 / 305 in
+#: 71 / 430 / 56 s; at 1.24 x and 1.56 x, 37 of 427 and 426 of 12,746 in 10 and 25-40 min)
+GATE_FACES = 1000
+GATE_WORST = 4.6
 #: the most moves one spot's search keeps (a spot that needs more is past a small mend: left as built)
 MAX_MOVES = 48
 #: candidate moves are measured together, up to this many face corners a batch (keeps the arrays to a few MB)
@@ -461,6 +466,17 @@ def mend_points(m: dict, bad, *, layer_cells: np.ndarray | None = None, limit: f
 # #
 # on a case
 # #
+
+def gate(faces: int, worst) -> str:
+    """Why the mend is not run on a mesh with `faces` skewed faces, the worst `worst` (checkMesh's): "" to run it."""
+    if faces > GATE_FACES:
+        return f"{faces} skewed faces, more than {GATE_FACES}"
+    try:
+        w = float(worst)
+    except (TypeError, ValueError):
+        return ""
+    return f"the worst skewness {w:.3g} is past {GATE_WORST}" if w > GATE_WORST else ""
+
 
 def skew_set(ws: Path) -> np.ndarray:
     """checkMesh's own skewFaces set beside the mesh (empty when it wrote none)."""

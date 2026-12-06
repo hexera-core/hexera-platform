@@ -647,9 +647,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         if pick.get("memory_words"):
             # WALL-tmp4: fewer wall layers were built so the machine's memory holds them
             lines.append(str(pick["memory_words"]))
-        for key in ("rung_words", "floor_mend_words", "rooms_words", "skew_words"):
+        for key in ("rung_words", "floor_mend_words", "rooms_words", "sharp_edge_words", "skew_words"):
             # LAD-cfd-tmp60 / tmp61 / tmp83: the last rung's plain tetrahedra, the wall faces taken out on the floor,
-            # the skewed faces squared up where they were
+            # the skewed faces squared up where they were; LAD-cfd-tmp84: the layers ending before a sharp edge
             if pick.get(key):
                 lines.append(str(pick[key]))
         refit =(rec.get("surface") or {}).get("wall_refit_words")
