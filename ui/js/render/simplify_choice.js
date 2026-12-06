@@ -15,7 +15,7 @@ export const SIMPLIFY_WORDS = {
   help: "Small holes and rounded outside edges that barely change the result may be removed before meshing (inside "
     + "fillets always stay: a sharp inside corner would spoil your stresses). Each one is checked "
     + "with a local simulation under a standard test load, or the supports and loads you mark below, and they are "
-    + "removed only if all of them together change stiffness by under 0.1%. "
+    + "removed only if all of them together change stiffness by under {budget}. "
     + "Loads you apply on or right next to a removed feature can move your result more. You get the simplified STEP too.",
   // the run routes past simplification when the file is meshed as uploaded (pipeline/graph.py), so the box stands aside
   asUploaded: "Not with “Mesh my file as uploaded”: your file is meshed exactly as you uploaded it.",
@@ -23,10 +23,12 @@ export const SIMPLIFY_WORDS = {
   repairOnly: "Not with “Repair CAD only”: nothing is meshed, so there is nothing to simplify for.",
 };
 
-/** The help in the deployment's own budget (the proposal's `simplify_budget_pct`); the shipped 0.1% otherwise. */
+/** The help in the deployment's own budget (the proposal's `simplify_budget_pct`); the shipped 0.1% otherwise. The
+ *  budget is a placeholder in the words ({budget}), never a phrase replaced - rewording the help cannot leave a number
+ *  the deployment does not run. */
 export function simplifyHelp(pct) {
   const ok = typeof pct === "number" && isFinite(pct) && pct > 0;
-  return ok ? SIMPLIFY_WORDS.help.replace("under 0.1%", `under ${+pct.toFixed(4)}%`) : SIMPLIFY_WORDS.help;
+  return SIMPLIFY_WORDS.help.replace("{budget}", ok ? `${+pct.toFixed(4)}%` : "0.1%");
 }
 
 /** The optional supports and loads, marked on the part for the check (render below, read with the box). */

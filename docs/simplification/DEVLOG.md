@@ -4187,3 +4187,13 @@ Kept, with reasons:
   kept until the owner decides it).
 - The shell check started before a marks refusal: the ninety-fourth (started once per session).
 - The branch's size.
+
+## 2026-12-06 - a hundred-and-sixty-third review: the help's budget a placeholder
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit, raised before and kept) the box's help named the budget by replacing the phrase "under 0.1%" - a rewording of the help would silently leave 0.1% beside a deployment that runs another | the budget is a placeholder in the words (`{budget}`), filled with the proposal's budget or the shipped 0.1% (both copies). UI test: a served budget, none served, and no placeholder left |
+
+No rescreen: what is removed is not changed.
+
+Kept: the simplify lane's soft limit (the hundred-and-twenty-first), the branch's size.

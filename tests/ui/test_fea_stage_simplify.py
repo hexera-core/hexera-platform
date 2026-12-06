@@ -283,3 +283,15 @@ def test_marks_it_could_not_show_are_dropped_by_an_untick_and_kept_through_the_o
               other: [afterOther.simplify, afterOther.simplify_marks_lost === true]};
     })()""")
     assert out == {"before": True, "untick": [True, False], "other": [True, True]}
+
+
+def test_the_help_says_the_budget_the_deployment_runs_from_a_placeholder(live):
+    # the budget is a placeholder in the words, never a phrase replaced: rewording the help cannot leave 0.1% beside a
+    # deployment that runs another; with none served, the shipped 0.1%
+    out = live.evaluate("""(async () => {
+      const sc = await import('/static/js/render/simplify_choice.js');
+      return {given: sc.simplifyHelp(0.2), none: sc.simplifyHelp(undefined), raw: sc.SIMPLIFY_WORDS.help};
+    })()""")
+    assert "together change stiffness by under 0.2%." in out["given"] and "0.1%" not in out["given"]
+    assert "under 0.1%." in out["none"]
+    assert "{budget}" in out["raw"] and "{budget}" not in out["given"] + out["none"]
