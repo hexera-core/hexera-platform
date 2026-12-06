@@ -2334,11 +2334,13 @@ def _mesh(workspace) -> int:
         size_jump: dict = {}
         try:
             if solid is not None and len(solid.elements):
-                from meshpipeline.engines import fea_grading as FG
                 import numpy as _np
+
+                from meshpipeline.engines import fea_grading as FG
                 at = _np.zeros(int(solid.node_ids.max()) + 1, dtype=_np.int64)
                 at[solid.node_ids] = _np.arange(len(solid.node_ids))
-                size_jump = FG.size_jumps(solid.xyz, at[_np.asarray(solid.elements)[:, :4]])
+                size_jump = FG.size_jumps(solid.xyz, at[_np.asarray(solid.elements)[:, :4]],
+                                          names_of=lambda pts: _faces_near(gmsh, pts, face_tags))
                 print(f"[GMSH-FEA] {FG.words(size_jump)}", file=sys.stderr)
         except Exception as exc:  # noqa: BLE001 - unmeasured is said as unmeasured
             print(f"[GMSH-FEA] the size grading was not measured: {exc}", file=sys.stderr)

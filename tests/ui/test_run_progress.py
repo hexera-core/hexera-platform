@@ -5,10 +5,16 @@
 # Boundaries: the console's own modules in the page; no network.
 from __future__ import annotations
 
+import re
+
 import pytest
 from conftest import assert_clean
 
 pytestmark = pytest.mark.ui
+
+#: the five steps "Creating the mesh" shows on every route (core/run_format.BUILD_STEPS)
+STEPS = ("Getting the machine ready", "Meshing the surface", "Filling the volume", "Boundary layers",
+         "Improving the elements", "Improving the cells")
 
 SETUP = """
   const { Stage } = await import('/static/js/render/stage.js');
@@ -17,8 +23,10 @@ SETUP = """
   let cur = null;
   const ev = (e) => { cur = dispatch(e, Stage, cur); };
   const MARKS = ['done', 'bad', 'back', 'warn', 'nomesh', 'skip', 'ended', 'active'];
-  // the live line is inside the row running now; the rows say what each one did
-  const line = () => { const l = [...document.querySelectorAll('.proc .rr-live')].find(e => !e.hidden);
+  // THE ONE CAPTION (core/run_format): inside the running step on "Creating the mesh", under the facts elsewhere;
+  // the rows say what each one did
+  const line = () => { const l = [...document.querySelectorAll('.proc .rr-live, .proc .rs-live')]
+      .find(e => !e.hidden && e.querySelector('.rr-now'));
     return { live: !!l, row: l ? l.closest('.tl-node').dataset.row : '',
       now: l ? l.querySelector('.rr-now').textContent : '', note: l?.querySelector('.rr-note')?.textContent || '',
       // the mesher's step running now, listed above the line (owner, 2026-12-01)
@@ -57,15 +65,18 @@ def test_the_run_line_follows_the_run_row_by_row(live):
     # the wait is said once, as the line itself (S03-10): never again as a note under it
     assert w["live"] and w["row"] == "engine" and "fleet wakes up" in w["now"] and not w["note"], w
     p = out["planning"]
-    assert p["row"] == "design" and p["now"] == "Designing the mesh…"
-    assert p["rows"][0] == "done:engine:snappyHexMesh - it did best in our lab on shapes like this one"
+    # every caption in the one format: "Still <doing> · <elapsed>" when nothing is counted
+    assert p["row"] == "design" and re.match(r"^Still designing the mesh · \d", p["now"]), p
+    # the engine's facts: the engine, then why
+    assert p["rows"][0] == "done:engine:snappyHexMeshWhy: it did best in our lab on shapes like this one.", p["rows"]
     m = out["meshing"]
-    assert m["row"] == "build" and m["now"] == "Meshing on the cloud mesher - adding wall layers…"
-    assert "done:design:Plan: about 2.1M cells, 5 wall layers, finer cells in the wake" in m["rows"]
+    assert m["row"] == "build" and m["step"] in STEPS and re.match(r"^Still [a-z].* · \d", m["now"]), m
+    assert any(r.startswith("done:design:Plan: about 2.1M cells, 5 wall layers, finer cells in the wake")
+               for r in m["rows"]), m["rows"]
     c = out["checking"]
-    assert c["row"] == "review" and c["now"] == "Checking the mesh…"
-    assert "done:build:Mesh built: 2,081,224 cells." in c["rows"]
-    assert out["reviewing"]["now"] == "Reviewing the mesh against your brief…"
+    assert c["row"] == "review" and re.match(r"^Still running the checks · \d", c["now"]), c
+    assert any(r.startswith("done:build:") and r.endswith("Mesh built: 2,081,224 cells.") for r in c["rows"]), c["rows"]
+    assert re.match(r"^Still reviewing the mesh against your brief · \d", out["reviewing"]["now"]), out["reviewing"]
     d = out["done"]
     assert not d["live"] and d["title"] == "Mesh ready" and out["clock"] == "7 min 12 s"
     assert all(r.startswith("done:") for r in d["rows"]), d["rows"]
@@ -88,8 +99,13 @@ def test_a_rebuild_runs_the_rows_again_and_a_failed_run_stops_where_it_was(live)
       return {second, ended: line()};
     })()""", timeout=60)
     s = out["second"]
-    assert s["row"] == "build" and s["now"] == "Attempt 2: Meshing on the cloud mesher…"
-    assert s["rows"][0] == "skip:engine:" or s["rows"][0] == "done:engine:Engine: cfmesh", s["rows"]
+    # the new attempt: one line with the reason, its own heading, and its steps from the first
+    assert s["row"] == "build" and s["step"] == "Getting the machine ready", s
+    assert re.match(r"^Still getting the machine ready · \d", s["now"]), s
+    build = next(r for r in s["rows"] if ":build:" in r)
+    assert "The last try stopped: the review asked for changes · building it again" in build and "Attempt 2" in build
+    # a pinned engine is named by its plain label, never its id
+    assert s["rows"][0] in ("skip:engine:", "done:engine:Cube mesh (even layer along the wall)"), s["rows"]
     assert any(r.startswith("back:review:") for r in s["rows"]), s["rows"]
     e = out["ended"]
     assert not e["live"] and e["title"] == "Run failed"
@@ -117,8 +133,9 @@ def test_a_mesh_far_past_its_usual_time_says_so(live):
 
 def test_a_count_with_an_estimate_draws_a_bar_under_the_words_and_a_count_alone_draws_none(live):
     out = live.evaluate("(async () => {" + SETUP + """
-      const bar = () => { const i = document.querySelector('.rr-live:not([hidden]) .rr-bar > i');
-        return i ? {width: i.style.width, hidden: i.parentElement.getAttribute('aria-hidden')} : null; };
+      const bar = () => { const i = document.querySelector('.proc .rs-live .rr-bar > i, .rr-live:not([hidden]) .rr-bar > i');
+        return i ? {width: i.style.width, moving: i.parentElement.classList.contains('moving'),
+                    hidden: i.parentElement.getAttribute('aria-hidden')} : null; };
       ev({type:'stage', stage:'builder'});
       ev({type:'meshing', stage:'builder', engine:'cfmesh', budget_s:1800});
       ev({type:'narrate', stage:'builder', kind:'fill', text:'Filling the volume', n:1220000, unit:'cells'});
@@ -131,13 +148,15 @@ def test_a_count_with_an_estimate_draws_a_bar_under_the_words_and_a_count_alone_
       ev({type:'meshed', stage:'builder', cells:1900000});
       return {countOnly, both, beating, afterMesh: bar()};
     })()""", timeout=60)
-    # the step is listed above the line (render/stage.js _buildStep); the line under it says the count
-    assert out["countOnly"]["step"] == "Filling the volume" and out["countOnly"]["now"] == "1.2M cells so far"
-    assert out["countOnly"]["bar"] is None                      # an estimate nobody sent is not 0%
-    assert out["both"]["now"] == "1.2M of about 1.9M cells"
-    assert out["both"]["bar"] == {"width": "64.2%", "hidden": "true"}
+    # the step is one of the five; its caption says the count only against a total - a count alone is "Still ..."
+    assert out["countOnly"]["step"] == "Filling the volume", out["countOnly"]
+    assert re.match(r"^Still filling the volume · \d", out["countOnly"]["now"]), out["countOnly"]
+    assert out["countOnly"]["bar"]["moving"] and not out["countOnly"]["bar"]["width"]   # never 0% of nothing
+    assert re.match(r"^Filling the volume · 1\.2M of about 1\.9M cells · \d", out["both"]["now"]), out["both"]
+    assert out["both"]["bar"] == {"width": "64.2%", "moving": False, "hidden": "true"}
     assert out["beating"]["bar"]["width"] == "64.2%"            # a heartbeat moves nothing
-    assert out["afterMesh"] is None                             # the mesh is done; no bar on a done line
+    # the mesh is counted out: the one bar no longer claims a fraction while the build hands over
+    assert out["afterMesh"] is None or (out["afterMesh"]["moving"] and not out["afterMesh"]["width"]), out["afterMesh"]
     assert_clean(live, "the live line with a count and an estimate")
 
 
@@ -168,7 +187,7 @@ def test_the_bar_caps_at_full_and_never_walks_backwards(live):
 
 def test_passing_the_estimate_holds_the_bar_at_full_and_the_next_mesh_starts_with_none(live):
     out = live.evaluate("(async () => {" + SETUP + """
-      const bar = () => { const i = document.querySelector('.rr-live:not([hidden]) .rr-bar > i');
+      const bar = () => { const i = document.querySelector('.proc .rs-live .rr-bar > i, .rr-live:not([hidden]) .rr-bar > i');
         return i ? i.style.width : null; };
       const say = (n, of) => ev({type:'narrate', stage:'builder', kind:'fill',
                                  text:'Filling the volume', n, of, unit:'cells'});
@@ -192,11 +211,14 @@ def test_passing_the_estimate_holds_the_bar_at_full_and_the_next_mesh_starts_wit
       say(300000, undefined);
       return {nearly, past, quiet, rebuilt, countOnlyRebuild: bar()};
     })()""", timeout=60)
-    assert out["nearly"]["now"] == "1.8M of about 1.9M cells"
+    assert re.match(r"^Filling the volume · 1\.8M of about 1\.9M cells · \d", out["nearly"]["now"]), out["nearly"]
     assert out["nearly"]["bar"] == "94.7%"
-    assert out["past"]["now"] == "2.9M cells so far"
-    assert out["past"]["bar"] == "100%"                   # held at full, not taken away
-    assert out["quiet"]["step"] == "Finishing up" and out["quiet"]["now"] == "" and out["quiet"]["bar"] == "100%"
-    assert out["rebuilt"]["now"] == "Attempt 2: Meshing on the cloud mesher…"
-    assert out["rebuilt"]["bar"] is None                  # a new mesh inherits no fraction
-    assert out["countOnlyRebuild"] is None                # and a count alone still draws nothing
+    # PAST THE ESTIMATE the count claims no total: the one bar keeps moving, never a fraction past its track
+    assert re.match(r"^Still filling the volume · \d", out["past"]["now"]) and out["past"]["bar"] == "", out["past"]
+    # a stage that counts nothing moves the build to its next step, still one bar
+    assert out["quiet"]["step"] == "Improving the cells" and out["quiet"]["bar"] == "", out["quiet"]
+    assert re.match(r"^Still finishing up · \d", out["quiet"]["now"]), out["quiet"]
+    # the rebuild starts its steps again, its bar moving: a new mesh inherits no fraction
+    assert re.match(r"^Still getting the machine ready · \d", out["rebuilt"]["now"]), out["rebuilt"]
+    assert out["rebuilt"]["bar"] == ""
+    assert out["countOnlyRebuild"] == ""                  # and a count alone draws no fraction

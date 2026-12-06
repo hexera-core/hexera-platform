@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 from conftest import assert_clean
@@ -17,7 +18,8 @@ PLAY = """
   const ev = (e) => { cur = dispatch(e, Stage, cur); };
   const rows = () => [...document.querySelectorAll('#tl .tl-node')].map(n => ({
     name: n.querySelector('.nm').textContent,
-    said: [...n.querySelectorAll('.rr-said .rr-line')].map(p => p.textContent),
+    // the row's facts in view (render/stage _factsHtml) and any line of its own
+    said: [...n.querySelectorAll('.rr-said .rr-facts li:not(.rr-count):not(.rr-more), .rr-said .rr-line')].map(p => p.textContent),
     open: n.classList.contains('open'), mark: [...n.querySelector('.tl-dot').classList].filter(c => c !== 'tl-dot').join(' ') }));
   Stage.ensureProc();
   ev({type:'stage', stage:'engine_select'});
@@ -46,17 +48,17 @@ def test_the_repair_check_is_a_line_of_the_engine_row(live):
     # the rows sit inside the run's own card, under its "Generating mesh" header
     assert out["inCard"], out
     engine = out["rows"][0]
-    # the engine and the repair check, each one line in sight with the row folded
-    assert engine["said"] == ["cfMesh - the usual engine for this kind of run",
-                              "Repaired 3 defects: closed 2 gaps, flipped 1 face"], engine
+    # the engine, why, and the repair check - the engine row's three facts, in sight with the row folded
+    assert engine["said"] == ["cfMesh", "Why: the usual engine for this kind of run.",
+                              "CAD check: Repaired 3 defects: closed 2 gaps, flipped 1 face."], engine
     assert not engine["open"] and "done" in engine["mark"], engine
     # while it runs, the live line in the row says what it is doing
-    assert out["checking"] == "Checking your part for repair…", out
+    assert re.match(r"^Still checking your part for repair · \d", out["checking"]), out
     assert_clean(live, "the run with a repair check")
 
 
 def test_defects_left_for_an_engineer_mark_the_row_with_a_warning(live):
     out = _play(live, "2 defects need an engineer's look; meshing your original file", "warn")
     engine = out["rows"][0]
-    assert engine["said"][1].startswith("2 defects need an engineer"), engine
+    assert engine["said"][2].startswith("CAD check: 2 defects need an engineer"), engine
     assert "warn" in engine["mark"], engine

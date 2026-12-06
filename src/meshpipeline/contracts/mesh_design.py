@@ -162,14 +162,20 @@ def _notes_rows(workspace: Any) -> list[dict]:
     return [_row("Your notes", said)] if has_notes else []
 
 
-def design_rows(job_id: str, workspace: Any, planned: tuple | None = None) -> list[dict]:
-    """The design receipt's rows for this run, in reading order: the planned size, the decisions,
-    then the notes. [] when there is nothing on record. Never raises."""
+def design_rows(job_id: str, workspace: Any, planned: tuple | None = None,
+                extra: list[tuple[str, str]] | None = None) -> list[dict]:
+    """The design receipt's rows for this run, in reading order: the planned size, the engine's own design facts
+    (`extra`: (label, words) - the element type and base size a route says itself), the decisions, then the notes.
+    [] when there is nothing on record. Never raises."""
     rows: list[dict] = []
     try:
         size = _size_row(planned)
         if size:
             rows.append(size)
+        for label, words in extra or ():
+            said = _plain(words)
+            if said:
+                rows.append(_row(str(label), said))
         rows += _decision_rows(job_id) if job_id else []
         rows += _notes_rows(workspace)
     except Exception:  # noqa: BLE001 - the design receipt is a courtesy, never a reason to fail
@@ -178,7 +184,7 @@ def design_rows(job_id: str, workspace: Any, planned: tuple | None = None) -> li
 
 
 async def apublish(publish: Any, *, job_id: str, workspace: Any, planned: tuple | None = None,
-                   attempt: int = 0, unsaid_only: bool = False) -> bool:
+                   attempt: int = 0, unsaid_only: bool = False, extra: list[tuple[str, str]] | None = None) -> bool:
     """Publish the design receipt (once per distinct content per attempt). `planned` is the
     engine's own (count, noun) for the case, when it recorded one; `unsaid_only` is the builder
     attempt's catch-all, which says nothing when the engine's own path already said the design
@@ -191,7 +197,7 @@ async def apublish(publish: Any, *, job_id: str, workspace: Any, planned: tuple 
         await run_clock.asay_plan(publish, workspace)
     if send is None or (unsaid_only and _SAID.get(str(job_id))):
         return False
-    rows = design_rows(job_id, workspace, planned)
+    rows = design_rows(job_id, workspace, planned, extra)
     if not rows:
         return False
     digest = hashlib.sha1(json.dumps(rows, sort_keys=True).encode()).hexdigest()[:10]

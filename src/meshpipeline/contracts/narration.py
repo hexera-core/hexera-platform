@@ -242,13 +242,71 @@ def plan_lines(decisions: list[dict] | None, *, limit: int = 3) -> list[str]:
     return out
 
 
-def retry_line(n: int, lever: dict | None) -> str:
-    """Why the next attempt runs, and what it does: "The last try missed a quality check · trying again: <the lever's
-    own sentence>" when it reads plainly, else the plain fact. No attempt numbers: the run box numbers its attempts."""
+def retry_line(n: int, lever: dict | None, reason: str = "") -> str:
+    """Why the next attempt runs, and what it does: "<why the last try was thrown away> · trying again: <the lever's own
+    sentence>" - the pass record's own reason (engines/fea_ladder.retry_reason) when it has one, else "The last try
+    missed a quality check". No attempt numbers: the run box numbers its attempts."""
+    why = reason_words(reason) or "The last try missed a quality check"
     words = plain(soften(str((lever or {}).get("words") or "")))
     if words:
-        return f"The last try missed a quality check · trying again: {words[:1].lower()}{words[1:]}"
-    return "The last try missed a quality check · trying again with smaller sizes where it fell short"
+        return f"{why} · trying again: {words[:1].lower()}{words[1:].rstrip('.')}"
+    return f"{why} · trying again with smaller sizes where it fell short"
+
+
+def reason_words(reason: str | None) -> str:
+    """A pass record's `retry_reason` as the run box says it: one plain clause, capitalised - no exit code, no measure's
+    name ("its worst element (SICN -0.02) is not above 0" reads "An element came out flat or inside-out"). '' when
+    there is none, or it does not read plainly."""
+    r = " ".join(str(reason or "").split())
+    if not r:
+        return ""
+    r = re.sub(r"\s*\(exit [^)]*\)", "", r)
+    if re.match(r"^its worst element\b", r, re.I):
+        r = "an element came out flat or inside-out"
+    r = r.replace("element(s)", "elements").replace(" - too many", ", too many")
+    r = re.sub(r"^1 flat or inside-out elements\b", "1 flat or inside-out element", r)
+    line = plain(soften(r))
+    return f"{line[:1].upper()}{line[1:]}".rstrip(".") if line else ""
+
+
+def _face_words(name: Any) -> str:
+    """A CAD face name as a person reads it: "Part_2_Face_14" -> "face 14", "inlet_wall" -> "inlet wall"."""
+    t = re.sub(r"^part_?\d+_", "", str(name or "").strip(), flags=re.I)
+    m = re.match(r"^face_?(\d+)$", t, re.I)
+    return f"face {m.group(1)}" if m else t.replace("_", " ").strip()
+
+
+def where_words(places: Iterable[Any] | None) -> str:
+    """WHERE ON THE PART, in plain words: " near face 14", " near face 14 and 2 other places" - from places that carry
+    the CAD face nearest them (`face`); '' when none does."""
+    faces = list(dict.fromkeys(w for w in (_face_words(p.get("face")) for p in (places or [])
+                                            if isinstance(p, dict) and p.get("face")) if w))
+    if not faces:
+        return ""
+    rest = len(faces) - 1
+    return f" near {faces[0]}" + (f" and {rest} other place{'s' if rest > 1 else ''}" if rest else "")
+
+
+def mended_line(mended: dict | None) -> str:
+    """LAD-fea-19's mend in one line: "Mended 113 elements in place near face 14". '' when nothing was mended."""
+    m = mended if isinstance(mended, dict) else {}
+    k = int(_num(m.get("elements")) or 0)
+    if k <= 0:
+        return ""
+    return plain(f"Mended {k:,} element{'' if k == 1 else 's'} in place{where_words(m.get('places'))}") or ""
+
+
+#: A build line that says a pass was mended in place, not thrown away: the run box shows it under the attempt's steps.
+MENDED_UNIT = "mended"
+
+
+async def amended(publish: Any, mended: dict | None, *, op_id: str = "") -> bool:
+    """Say that a pass's few flat elements were mended where they were (one line under the attempt's steps)."""
+    line = mended_line(mended)
+    if not line:
+        return False
+    return await astep(publish, "say", line, n=int(_num((mended or {}).get("elements")) or 0), unit=MENDED_UNIT,
+                       op_id=op_id)
 
 
 #: THE NEW-ATTEMPT SIGNAL inside one build: a "plan" step counted in this unit. The run box reads it as "Attempt N",
@@ -452,6 +510,9 @@ def quality_facts(q: dict | None, *, worst_limit: float | None = None) -> list[d
         if tw is not None:
             row("Thinnest wall", f"Thinnest wall {max(1, floor(tw)) if tw >= 1 else round(tw, 1):g} "
                                  f"element{'' if 0 < tw < 2 else 's'} thick")
+        # the measured notes, each saying where (the run box lists them under "The reviewer noted")
+        for t in review_notes(q):
+            row("Note", t)
         return rows
     if cells:
         row("Count", f"{cells:,} cells")
@@ -468,6 +529,23 @@ def quality_facts(q: dict | None, *, worst_limit: float | None = None) -> list[d
     elif layers:
         row("Wall layers", f"{int(layers)} wall layers")
     return rows
+
+
+def review_notes(q: dict | None) -> list[str]:
+    """THE MEASURED NOTES of a mesh, each saying where on the part (owner, 6 Dec: "notes say where"): the size grading
+    past its limit (engines/fea_grading, quality.json `fea_size_jump`). The run box shows them with the review's notes,
+    before the pictures."""
+    q = q if isinstance(q, dict) else {}
+    out: list[str] = []
+    fig = q.get("fea_size_jump") if isinstance(q.get("fea_size_jump"), dict) else {}
+    lim, top = _num(fig.get("limit")), _num(fig.get("max"))
+    if fig.get("smooth") is False and lim:
+        line = plain(f"Element sizes change faster than {lim:g}x from one element to the next"
+                     f"{where_words(fig.get('places'))}" + (f" (at most {top:.1f}x)" if top else "")
+                     + "; the mesh is valid")
+        if line:
+            out.append(line)
+    return out
 
 
 #: The receipt the review's numbers travel in (stage executor -> the "Reviewing the mesh" row).
@@ -523,7 +601,8 @@ def pass_words(n: int, most: int) -> str:
     return f"Pass {int(n)} of up to {int(most)}"
 
 
-__all__ = ["ATTEMPTS_UNIT", "KINDS", "MAX_CHARS", "QUALITY_TITLE", "atry", "quality_facts", "STAGES", "UNKNOWN_STAGE", "again_words", "asay", "astep", "count_noun", "leaks",
+__all__ = ["ATTEMPTS_UNIT", "KINDS", "MAX_CHARS", "MENDED_UNIT", "QUALITY_TITLE", "amended", "atry", "mended_line",
+           "reason_words", "review_notes", "where_words", "quality_facts", "STAGES", "UNKNOWN_STAGE", "again_words", "asay", "astep", "count_noun", "leaks",
            "machine_words",
            "pass_words", "plain", "plan_lines", "quality_line", "retry_line", "review_line", "cfd_plan_lines",
            "grid_plan_lines", "length_words", "soften",

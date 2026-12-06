@@ -31,7 +31,7 @@ import { bindFeaPanel, feaPanelHtml, followAssembly, followClean, followMeasure,
 // the run box's live line: what the running row is doing now, in plain words
 import { createRunProgress } from "./run_progress.js";
 // THE ONE FORMAT: the five build steps, the one caption under the one bar, each section's fixed facts
-import { BUILD_KEYS, RUNNING, attemptHeading, caption, designFacts, elapsedWords, engineFacts, isNewTry, stepOf,
+import { BUILD_KEYS, RUNNING, attemptHeading, caption, designFacts, elapsedWords, engineFacts, engineLabel, isMended, isNewTry, stepOf,
   stepTitle, verdictWords } from "../core/run_format.js";
 // the repair lane's words: every line it shows is built there, from the typed event
 import { foundWords, headlineOf, meshersLine, progressLine, statusOf } from "../core/repair_words.js";
@@ -172,7 +172,7 @@ export const Stage = {
     // one still counted as open).
     this._att=null;this._attSep=null;this._built=new Set();this._seq=0;this.meshBar=null;this._ended=false;
     // the build's attempts (each with its steps), the machine sentence and a switch of engine waiting for its attempt
-    this._tries=[];this._machine='';this._switchWhy='';this._noun='';
+    this._tries=[];this._triesOf=0;this._machine='';this._switchWhy='';this._noun='';
     // ...and so did the stopped clock and the last event's time
     this.finished=false;this._evt=0;this._t1=0;this._shownMax=0;Run.reset();
     // the repair lane and a repair-only run's shape are the run's own
@@ -930,11 +930,12 @@ export const Stage = {
     // the mesh rows start once the repair is over: its lane closes as the first of them opens
     if(this._rr&&this._rr.state==='active'&&key!=='engine')this._repairClose();
     if(row.state!=='active'){
-      Object.assign(row,{state:'active',t0:this.now(),tEnd:null,skipped:false,seq:++this._seq});
+      // the lane is known before the caption is drawn: "Reviewing the mesh against your brief" from its first frame
+      Object.assign(row,{state:'active',t0:this.now(),tEnd:null,skipped:false,seq:++this._seq,lane:agent||row.lane});
       if(row.mark==='back')row.mark=null;
       row.dot.className='tl-dot active';this._activeKey=key;
       if(key!=='build')Run.lane(agent||key,this.now());this.drawLive();}
-    else if(agent&&agent!==row.lane&&key!=='build'){Run.lane(agent,this.now());this.drawLive();}
+    else if(agent&&agent!==row.lane&&key!=='build'){row.lane=agent;Run.lane(agent,this.now());this.drawLive();}
     row.lane=agent||row.lane;
     return row;},
   _close(r){if(!r||r.state!=='active')return;
@@ -1011,7 +1012,9 @@ export const Stage = {
     const on=r.state==='active'&&!this._ended&&!!r.now;
     if(!on){el.hidden=true;el.innerHTML='';return;}
     // the same one bar and caption as every other section: "<doing> · 3 of 12 problems · 40 s"
-    const cap=caption({doing:r.now,n:r.total?Math.min(r.index||0,r.total):null,of:r.total,unit:'problems',
+    // ...the count said once, in the caption: "Repairing a thin gap · 3 of 12 problems", never "problem 3 of 12" twice
+    const cap=caption({doing:String(r.now).replace(/\s+—\s+problem \d+ of \d+$/,''),
+      n:r.total?Math.min(r.index||0,r.total):null,of:r.total,unit:'problems',
       elapsed:(this.serverNow()-(r.t0||this.serverNow()))/1000});
     el.hidden=false;
     el.innerHTML=`<span class="rr-bar${cap.frac==null?' moving':''}" role="progressbar" aria-label="Problems worked through"${r.total?` aria-valuemin="0" aria-valuemax="${r.total}" aria-valuenow="${Math.min(r.index||0,r.total)}"`:''}><i style="width:${cap.frac==null?'':barWidth(cap.frac)}"></i></span>`
@@ -1081,6 +1084,8 @@ export const Stage = {
   /* THE FACTS OF A FINISHED SECTION: at most four lines, always the same kinds in the same order; anything else opens
      with the row under "and N more" (core/run_format.js decides which is which). */
   _factsHtml(row,facts,more){
+    // a section none of whose lines is one of its fixed facts shows its own first lines, never a lone "and N more"
+    if(!facts.length){facts=more.slice(0,4);more=more.slice(4);}
     const items=facts.slice(0,4).map(t=>`<li>${esc(t)}</li>`).concat(more.map(t=>`<li class="rr-more">${esc(t)}</li>`));
     row.hasMore=more.length>0;if(row.hasMore)row.chev.hidden=false;
     return items.length?`<ul class="rr-dec rr-facts">${items.join('')}`
@@ -1096,8 +1101,10 @@ export const Stage = {
     const was=this._try(),last=was.steps[was.steps.length-1],now=this.now();
     if(last&&last.t1==null){last.t1=now;last.failed=true;}
     was.t1=now;
-    this._tries.push({k:was.k+1,of:Number(of)>0?Number(of):null,why:String(why||'').trim(),steps:[],t0:now});
-    this._fold(row,attemptHeading(was.k+1,of));
+    // THE MOST ATTEMPTS THIS BUILD MAY MAKE, once known, heads every attempt ("Attempt 2 of 3")
+    if(Number(of)>0)this._triesOf=Math.max(Number(of),was.k+1);
+    this._tries.push({k:was.k+1,of:this._triesOf||null,why:String(why||'').trim(),steps:[],t0:now});
+    this._fold(row,attemptHeading(was.k+1,this._triesOf));
     this._drawSaid(row);},
   _buildStep(row,ev){
     const t=String(ev.text||'').trim(),tr=this._try(),now=this.now(),key=stepOf(ev);
@@ -1120,9 +1127,10 @@ export const Stage = {
     const tries=this._tries;if(!tries.length&&row.state!=='active')return '';
     const noun=this.noun(),cfd=noun==='cells',out=[],live=row.state==='active'&&!this._ended;
     const cur=tries.length?tries[tries.length-1]:{k:1,steps:[],why:''};
-    tries.slice(0,-1).forEach(tr=>out.push(`<p class="rr-try-old">${esc(attemptHeading(tr.k))} · ${esc(elapsedWords(((tr.t1||this.now())-tr.t0)/1000))}</p>`));
+    const of=this._triesOf||cur.of;
+    tries.slice(0,-1).forEach(tr=>out.push(`<p class="rr-try-old">${esc(attemptHeading(tr.k,of))} · ${esc(elapsedWords(((tr.t1||this.now())-tr.t0)/1000))}</p>`));
     if(cur.why)out.push(`<p class="rr-try-why">${esc(cur.why)}</p>`);
-    if(tries.length>1)out.push(`<p class="rr-try-h">${esc(attemptHeading(cur.k,cur.of))}</p>`);
+    if(tries.length>1)out.push(`<p class="rr-try-h">${esc(attemptHeading(cur.k,of))}</p>`);
     const steps=cur.steps.length||!live?cur.steps:[{key:'ready',t0:row.t0||this.now(),t1:null}];
     const li=steps.map(s=>s.t1==null&&live
       ?`<li class="now" data-step="${s.key}"><span class="rs-t">${esc(stepTitle(s.key,noun))}</span><span class="rs-live"></span></li>`
@@ -1132,6 +1140,8 @@ export const Stage = {
     if(cfd&&!live&&has('volume')&&!has('layers')&&this._built.size)
       li.splice(steps.findIndex(s=>s.key==='volume')+1,0,`<li class="skip" data-step="layers"><span class="rs-t">${esc(stepTitle('layers',noun))}</span><span class="rs-d">not needed</span></li>`);
     if(li.length)out.push(`<ul class="rr-steps">${li.join('')}</ul>`);
+    // A PASS MENDED IN PLACE, not thrown away: one line under its steps ("Mended 113 elements in place near face 14")
+    if(cur.mended)out.push(`<p class="rr-try-why rr-mended">${esc(cur.mended)}</p>`);
     return out.join('');},
   // a step under the row, folded away: the row's name opens them
   _step(row,html){this.bump(row);const r=document.createElement('div');r.className='row';r.innerHTML=html;
@@ -1171,7 +1181,8 @@ export const Stage = {
       else{
         const s=r.now&&r.state==='active'&&r.now.t0>=(r.t0||0)?r.now:null;
         const doing=v.state==='queued'?(String(v.current||'').replace(/…$/,'')||'Waiting for a mesh machine')
-          :s?s.doing:k==='review'&&r.lane==='reviewer'?'Reviewing the mesh against your brief':RUNNING[k];
+          :s?s.doing:k==='review'&&r.lane==='reviewer'?'Reviewing the mesh against your brief'
+          :k==='engine'&&r.lane==='repair'?'Checking your part for repair':RUNNING[k];
         cap=caption({doing,n:s&&s.n,of:s&&s.of,unit:s&&s.unit,noun,elapsed:(t-((s&&s.t0)||r.t0||this.t0||t))/1000});}
       const sig=JSON.stringify([cap.text,cap.frac==null]);
       host.hidden=false;
@@ -1185,8 +1196,10 @@ export const Stage = {
     n.built=true;this._built.add(this._att||1);
     // a pinned engine opens no engine lane: the engine row still names the engine that ran
     const e=this.rows.engine;
-    if(engine&&(!e.lines.has('engine')||this._tries.length>1&&engineFacts(e.lines.get('engine'))[0]!==String(engine))){
-      this._line(e,'engine',String(engine)+(this._switchFor&&e.lines.has('engine')?` - ${this._switchFor}`:''));this.paint(e);}
+    // ...in its plain label: the event carries the engine's id ("gmsh", "bodyfit"), never shown as it is
+    const label=engineLabel(engine);
+    if(label&&(!e.lines.has('engine')||this._tries.length>1&&engineFacts(e.lines.get('engine'))[0]!==label)){
+      this._line(e,'engine',label+(this._switchFor&&e.lines.has('engine')?` - ${this._switchFor}`:''));this.paint(e);}
     if(this.meshBar)return;
     this.meshBar={t0:this.now(),engine};
     Run.meshing(engine,budget,history,this.now());this.drawLive();},
@@ -1196,10 +1209,12 @@ export const Stage = {
   // folded step and the live line
   narrate(agent,ev){if(!ev||!ev.text)return;
     const row=this.node(agent),t=String(ev.text).trim();
-    if(ev.unit)this._unit=String(ev.unit);
+    if(/^(cells|elements|shell elements)$/.test(String(ev.unit||'')))this._unit=String(ev.unit);
     if(/^(cells|elements)$/.test(String(ev.unit||''))&&!this._noun)this._noun=String(ev.unit);
     // A NEW ATTEMPT INSIDE THE BUILD (contracts/narration.atry): its words are the reason and what happens next
     if(row.key==='build'&&isNewTry(ev)){this._newTry(row,t,ev.of);Run.narrate({...ev,kind:'say'},this.now());this.drawLive();return;}
+    // ...and a pass mended in place (contracts/narration.amended): said once, under the attempt's steps
+    if(row.key==='build'&&isMended(ev)){this._try().mended=t;this._drawSaid(row);Run.narrate(ev,this.now());this.drawLive();return;}
     // the machine the mesh runs on joins the design's planned count
     if(ev.kind==='machine'&&/^Meshing on /.test(t)&&this._machine!==t){this._machine=t;this._drawSaid(this.rows.design);}
     // WHAT A SECTION OTHER THAN THE BUILD IS DOING NOW, for its caption ("Measuring your part · 120 of 925 faces")
@@ -1210,7 +1225,10 @@ export const Stage = {
       if(!/^Still /.test(t)){if(row.lastStep!==t){row.lastStep=t;}this._buildStep(row,{...ev,text:t});}
       Run.narrate(ev,this.now());this.drawLive();return;}
     // the build's commentary is folded: its steps and its attempts' reasons are what it shows
-    if(row.key==='build'&&ev.kind==='say'){this._fold(row,t);Run.narrate(ev,this.now());this.drawLive();return;}
+    // ...and a line another row already shows is not folded under it again (WORD-tmp3, S09-15)
+    if(row.key==='build'&&ev.kind==='say'){
+      if(!(this.rows&&ROW_KEYS.some(k=>this.rows[k]!==row&&[...this.rows[k].lines.values()].includes(t))))this._fold(row,t);
+      Run.narrate(ev,this.now());this.drawLive();return;}
     if(ev.kind==='say'){
       // WORD-tmp3: a line another row already shows is not said again under this one (S09-15: the design's "From
       // your flow conditions: y+ of about 50..." repeated under Creating)
@@ -1296,7 +1314,8 @@ export const Stage = {
   attempt(n,of){
     if(this._att===n)return;
     this.ensureProc();
-    const prev=this._att;
+    // a run that said no first attempt still had one once anything was built
+    const prev=this._att??(this._built.size||this._tries.length?1:null);
     if(prev!=null&&n>prev){
       const rv=this.rows.review,b=this.rows.build;
       const why=rv.verdict==='FAIL'?'the review asked for changes'
@@ -1348,6 +1367,8 @@ export const Stage = {
     if(was){n.checks.bad=n.checks.bad.filter(t=>t!==was.said);}else n.checks.n++;
     seen.set(st,{ok:!!ok,said});
     if(!ok){n.worst=2;n.checks.bad.push(said);}
+    // the review's caption counts the checks said so far against the total the run gave ("Running the checks · 6 of 11")
+    if(n.now&&n.now.unit==='checks'&&Number(n.now.of)>0)n.now.n=Math.min(Number(n.now.of),Math.max(Number(n.now.n)||0,n.checks.n));
     if(!was)this._step(n,`<div class="e-check${ok?'':' bad'}"><span class="ic">${ok?'✓':'✕'}</span><span class="ct">${esc(st)}</span></div>`);
     this._drawSaid(n);this.paint(n);},
   // `tone` is the note's own (info | warn | error): an error marks its row failed, a warning marks it

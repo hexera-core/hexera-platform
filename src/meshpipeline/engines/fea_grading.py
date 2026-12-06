@@ -43,9 +43,10 @@ def node_sizes(xyz: np.ndarray, tets: np.ndarray) -> tuple[np.ndarray, np.ndarra
     return hs, e
 
 
-def size_jumps(xyz: np.ndarray, tets: np.ndarray, *, unit_mm: float = 1000.0) -> dict:
+def size_jumps(xyz: np.ndarray, tets: np.ndarray, *, unit_mm: float = 1000.0, names_of=None) -> dict:
     """The size-jump figures of a tetrahedral mesh (corner nodes, 0-based into `xyz`; `unit_mm`: mm per unit of
-    `xyz`). {} for no element."""
+    `xyz`). `names_of(points) -> list[str]`, when given: the CAD face nearest each place (points in `xyz`'s units), so
+    the note says where in the CAD's words. {} for no element."""
     tets = np.asarray(tets, dtype=np.int64)
     if not len(tets):
         return {}
@@ -77,6 +78,14 @@ def size_jumps(xyz: np.ndarray, tets: np.ndarray, *, unit_mm: float = 1000.0) ->
                            "sizes_mm": [round(float(min(a[k], b[k])) * unit_mm, 4), round(r * unit_mm, 4)]})
             if len(places) >= PLACES:
                 break
+        if names_of is not None and places:
+            # WHERE, in the CAD's words: the face nearest each place - a name that cannot be read leaves the place as is
+            try:
+                for q, name in zip(places, names_of([q["_at"] for q in places]), strict=False):
+                    if name:
+                        q["face"] = str(name)
+            except Exception:  # noqa: BLE001 - the figure stands without its face names
+                pass
         out["places"] = [{k: v for k, v in q.items() if not k.startswith("_")} for q in places]
     return out
 

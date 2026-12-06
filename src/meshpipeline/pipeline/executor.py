@@ -553,6 +553,26 @@ async def node_executor(state: PipelineState) -> dict:
             _gate_results.append((key, ok))
             if not ok and _rp.is_note_gate(key):
                 _noted.append((key, _fb))
+            # THE REVIEW'S COUNT (owner, 6 Dec: one caption format): "Running the checks · 6 of 11", said from the
+            # gates' thread onto the run's loop - a count that cannot be said never touches a gate
+            try:
+                asyncio.run_coroutine_threadsafe(_say_checks(len(_gate_results)), _loop)
+            except Exception:  # noqa: BLE001 - the count is a courtesy
+                pass
+
+        _loop = asyncio.get_running_loop()
+        _n_gates = len(_spec.gates or ())
+
+        async def _say_checks(k: int) -> None:
+            from meshpipeline.contracts import narration as _NC
+            try:
+                await _NC.astep(_pub, "check", "Running the checks", n=k, of=_n_gates or None, unit="checks",
+                               op_id=f"checks:{k}:{_manifest_stamp(workspace)}")
+            except Exception:  # noqa: BLE001 - the count is a courtesy, never a run failed
+                logger.debug("executor: the checks' count not said", exc_info=True)
+
+        if _n_gates:
+            await _say_checks(0)
 
         # off the event loop: a gate may measure the mesh for a minute (engines/cad_fidelity),
         # and the worker's drain and cancellation checks must keep running meanwhile

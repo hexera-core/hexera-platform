@@ -149,7 +149,7 @@ def test_the_plans_group_names_are_not_said_twice_plural():
 
 def test_a_retry_says_why_and_never_a_leaky_reason():
     assert N.retry_line(2, {"words": "a degenerate element, so the next pass grows sizes more gently."}) == \
-        "The last try missed a quality check · trying again: a degenerate element, so the next pass grows sizes more gently."
+        "The last try missed a quality check · trying again: a degenerate element, so the next pass grows sizes more gently"
     line = N.retry_line(3, {"words": "the next pass uses gmsh's other 3D algorithm (HXT)."})
     assert line.startswith("The last try missed a quality check") and not N.leaks(line)
 
@@ -242,3 +242,35 @@ def test_an_fea_pass_says_its_plan_its_machine_and_starts_the_mesh():
                                  machine={"where": "cloud_run", "memory_gib": 32}, budget_s=3600))
     assert rec2.said[0]["kind"] == "plan" and rec2.said[0]["text"].startswith("The last try missed a quality check")
     assert not any(N.leaks(s["text"]) for s in rec.said + rec2.said)
+
+
+def test_a_retry_says_the_pass_records_own_reason_in_plain_words():
+    from meshpipeline.contracts import narration as N
+    line = N.retry_line(2, {"words": "Smaller elements where 40 elements in the ribs fell short."},
+                        "5 flat or inside-out element(s) could not be mended in place")
+    assert line == ("5 flat or inside-out elements could not be mended in place · trying again: smaller elements "
+                    "where 40 elements in the ribs fell short")
+    # no measure's name, no exit code; no reason keeps the plain fact
+    assert N.reason_words("its worst element (SICN -0.01) is not above 0") == "An element came out flat or inside-out"
+    assert N.reason_words("no mesh came back (exit 3)") == "No mesh came back"
+    assert N.retry_line(2, None).startswith("The last try missed a quality check · trying again")
+
+
+def test_a_mended_pass_says_how_many_and_where():
+    from meshpipeline.contracts import narration as N
+    m = {"elements": 113, "left": 0, "places": [{"face": "Part_1_Face_14", "elements": 100},
+                                                {"face": "rib_top", "elements": 13}, {"at_mm": [1, 2, 3]}]}
+    assert N.mended_line(m) == "Mended 113 elements in place near face 14 and 1 other place"
+    assert N.mended_line({"elements": 1, "places": []}) == "Mended 1 element in place"
+    assert N.mended_line({"elements": 0}) == ""
+
+
+def test_the_size_jump_note_says_where_and_rides_with_the_reviews_numbers():
+    from meshpipeline.contracts import narration as N
+    q = {"cells": 1204331, "min_sicn": 0.21, "fea": {"through_wall_min": 3},
+         "fea_size_jump": {"smooth": False, "limit": 1.3, "max": 1.84, "places": [{"face": "Face_4"}]}}
+    rows = N.quality_facts(q, worst_limit=0.1)
+    assert [r["label"] for r in rows] == ["Count", "Worst element", "Thinnest wall", "Note"]
+    assert rows[-1]["why"] == ("Element sizes change faster than 1.3x from one element to the next near face 4 "
+                               "(at most 1.8x); the mesh is valid")
+    assert N.review_notes({"fea_size_jump": {"smooth": True, "limit": 1.3}}) == []

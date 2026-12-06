@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import struct
 
 import pytest
@@ -49,12 +50,17 @@ SETUP = """
     ev({type:'narrate', stage:'builder', kind, text, ...(extra || {})}); };
   const settle = (ms) => new Promise((r) => setTimeout(r, ms));
   const shown = (li) => getComputedStyle(li).display !== 'none';
-  const view = () => { const l = [...document.querySelectorAll('.proc .rr-live')].find(e => !e.hidden);
+  // THE ONE CAPTION (core/run_format): inside the running step on "Creating the mesh", under the facts elsewhere
+  const view = () => { const l = [...document.querySelectorAll('.proc .rr-live, .proc .rs-live')]
+      .find(e => !e.hidden && e.querySelector('.rr-now'));
     const lis = [...document.querySelectorAll('[data-row=build] .rr-steps li')];
     return { now: l ? l.querySelector('.rr-now').textContent : '', row: l ? l.closest('.tl-node').dataset.row : '',
       design: document.querySelector('[data-row=design]').className,
       shown: lis.filter(shown).map(li => (li.querySelector('.rs-t') || li).textContent),
-      all: lis.filter(li => li.querySelector('.rs-t')).length }; };
+      all: lis.filter(li => li.querySelector('.rs-t')).length,
+      // the mesher's own words, folded under the row (they open with it)
+      folded: [...document.querySelectorAll('[data-row=build] .tl-inner .e-info')].map(e => e.textContent.trim()),
+      card: [...document.querySelectorAll('[data-row=build] .rr-said')].map(e => e.textContent).join('') }; };
 """
 
 
@@ -74,7 +80,7 @@ def test_a_shell_run_says_its_steps_under_creating_the_mesh(live):
       step('sizing', 'refine', 'Setting the element sizes: about 9,400 elements planned');
       step('shell_faces', 'refine', 'Meshing the faces', {n:140, of:227, unit:'faces'});
       const faces = view();
-      step('shell_first', 'fill', 'First mesh done: 9,412 elements, 96% quads');
+      step('shell_first', 'refine', 'First mesh done: 9,412 elements, 96% quads');
       step('shell_more', 'check', 'Using the time left for more quality passes (until about 40 min into creating the mesh)');
       step('shell_quality', 'check', 'Quality pass 1: worst warpage 18.2°, 99.6% of elements within 15°');
       step('shell_quality', 'check', 'Quality pass 4: worst warpage 14.1°, 99.8% of elements within 15°');
@@ -86,18 +92,22 @@ def test_a_shell_run_says_its_steps_under_creating_the_mesh(live):
     assert out["designing"]["row"] == "design"
     f = out["faces"]
     assert f["row"] == "build"
-    assert f["now"] == "140 of 227 faces", f
-    assert f["shown"][-1] == "Meshing the faces"
+    # the faces counted against their total, an exact count (no "about"), under the step it belongs to
+    assert re.match(r"^Meshing the faces · 140 of 227 faces · \d", f["now"]), f
+    assert f["shown"] == ["Getting the machine ready", "Meshing the surface"], f
     long = out["long"]
-    # a long run shows its newest four steps and how many are folded above them; WORD-tmp3: the quality passes are ONE
-    # line, moved on in place (pass 4 replaces pass 1), never a line per pass
-    assert long["all"] == 7
-    assert long["shown"] == ["3 earlier steps", "Meshing the faces", "First mesh done: 9,412 elements, 96% quads",
-                             "Using the time left for more quality passes (until about 40 min into creating the mesh)",
-                             "Quality pass 4: worst warpage 14.1°, 99.8% of elements within 15°"], long
-    # opened, every step is there in order, and the fold line is not
-    o = out["opened"]["shown"]
-    assert o[0] == "Meshing on this machine (8 cores)" and len(o) == 7 and "3 earlier steps" not in o, o
+    # a long run shows the same five steps as every route, as far as it went - never a line per mesher step
+    assert long["all"] == 3
+    assert long["shown"] == ["Getting the machine ready", "Meshing the surface", "Improving the elements"], long
+    # WORD-tmp3: the quality passes are ONE caption, moved on in place (pass 4 replaces pass 1)
+    assert re.match(r"^Quality pass 4: worst warpage 14\.1°, 99\.8% of elements within 15° · \d", long["now"]), long
+    assert "Quality pass 1" not in long["card"] and "uality pass 1" not in long["now"], long
+    # opened, the mesher's own words are there in order, each once
+    o = out["opened"]
+    assert o["shown"] == long["shown"], o
+    assert o["folded"][:3] == ["Meshing on this machine (8 cores)", "Making the mid-surface",
+                               "Setting the element sizes: about 9,400 elements planned"], o["folded"]
+    assert "First mesh done: 9,412 elements, 96% quads" in o["folded"] and len(o["folded"]) == len(set(o["folded"]))
     assert_clean(live, "a shell run's steps")
 
 
@@ -108,7 +118,8 @@ def test_an_estimate_still_reads_about(live):
       ev({type:'narrate', stage:'builder', kind:'fill', text:'Filling the volume', n:1230000, of:1900000, unit:'cells'});
       return view();
     """), timeout=60)
-    assert out["now"] == "1.2M of about 1.9M cells", out
+    # a planned count is an estimate, and says so
+    assert re.match(r"^Filling the volume · 1\.2M of about 1\.9M cells · \d", out["now"]), out
 
 
 def test_a_shell_frame_draws_as_a_mesh_being_built(live):

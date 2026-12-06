@@ -112,7 +112,10 @@ export function reviewHtml(row) {
   // THE ONE FORMAT (core/run_format): the verdict in a word or three, then the same four numbers on every route - the
   // count, the worst element against its limit, the thinnest wall, the time - then the notes, then the pictures
   if (row.verdictWord) out.push(p(row.verdictWord, " rr-verdict-h"));
-  const nums = (row.facts || []).map((r) => String(r.why || r.value || "").trim()).filter(Boolean).slice(0, 3);
+  const words = (r) => String(r.why || r.value || "").trim();
+  const nums = (row.facts || []).filter((r) => r.label !== "Note").map(words).filter(Boolean).slice(0, 3);
+  // the measured notes (contracts/narration.review_notes), each saying where on the part: listed with the reviewer's
+  const measured = (row.facts || []).filter((r) => r.label === "Note").map(words).filter(Boolean);
   if (row.tookWords) nums.push(row.tookWords);
   if (nums.length) out.push(`<ul class="rr-dec rr-facts rr-nums">${nums.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`);
   if (c.n) {
@@ -134,10 +137,12 @@ export function reviewHtml(row) {
   // the measured quality said as a sentence is the numbers above, said once
   const sentence = ([, t]) => nums.length && /^(Quality looks good|The mesh is (valid|built))\b/.test(t);
   lines.filter((e) => !own(e) && !sentence(e)).forEach(([, t]) => out.push(p(t)));
+  // WHAT WAS NOTED, BEFORE THE PICTURES (owner, 6 Dec): the measured notes and, once the run ended, the reviewer's own
+  const noted = [...new Set([...measured, ...(end ? end.noted : [])])];
+  if (noted.length) { out.push(p("The reviewer noted:", " rr-sub") + list(noted)); more = more || noted.length > REVIEW_SHOWN; }
   out.push(row.numbersOnly ? p(NUMBERS_ONLY) : PICS_SLOT);
   if (!end) lines.filter(own).forEach(([, t]) => out.push(p(t)));
   else {
-    if (end.noted.length) { out.push(p("The reviewer noted:", " rr-sub") + list(end.noted)); more = more || end.noted.length > REVIEW_SHOWN; }
     if (end.rebuildSkipped) out.push(p(REBUILD_NOT_RUN));
     if (end.verdict && !row.verdictWord) out.push(p(end.verdict, " rr-verdict"));
   }

@@ -36,6 +36,9 @@ export function isNewTry(ev) {
   return !!ev && ev.type !== "attempt" && String(ev.unit || "") === "attempts" && Number(ev.n) >= 2;
 }
 
+/** A PASS MENDED IN PLACE (contracts/narration.amended): a build line in this unit, said under the attempt's steps. */
+export function isMended(ev) { return !!ev && String(ev.unit || "") === "mended"; }
+
 /** The heading of an attempt: "Attempt 2 of 3", or "Attempt 2" when the run does not know how many it may make. */
 export function attemptHeading(k, of) {
   const t = Number(of);
@@ -63,7 +66,7 @@ export function unitWords(unit, noun = "elements") {
 const lower = (t) => t.charAt(0).toLowerCase() + t.slice(1);
 const clean = (t) => String(t || "").trim().replace(/[.…]+$/, "").replace(/\s+·\s+\d+\s*min$/, "");
 
-/** THE ONE CAPTION under the one bar: `<doing> · <n> of <total> <unit> · <elapsed>` with a filling bar when both
+/** THE ONE CAPTION under the one bar: `<doing> · <n> of [about] <total> <unit> · <elapsed>` with a filling bar when both
  *  numbers are known and the count is within its total; otherwise `Still <doing> · <elapsed>` over a moving bar.
  *  {text, frac} - `frac` null for the moving bar. */
 export function caption({ doing, n, of, unit, noun, elapsed }) {
@@ -71,9 +74,15 @@ export function caption({ doing, n, of, unit, noun, elapsed }) {
   const t = elapsedWords(elapsed);
   const k = Number(n), tot = Number(of);
   if (n != null && Number.isFinite(k) && k >= 0 && Number.isFinite(tot) && tot > 0 && k <= tot) {
-    return { text: `${what} · ${countWords(k)} of ${countWords(tot)} ${unitWords(unit, noun)} · ${t}`, frac: k / tot };
+    // a mesh's own count is measured against its plan, an estimate: "of about 1.9M cells"; anything else is exact
+    const about = /^(cells|elements|shell elements)$/.test(String(unit || "").trim()) ? "about " : "";
+    return { text: `${what} · ${countWords(k)} of ${about}${countWords(tot)} ${unitWords(unit, noun)} · ${t}`,
+             frac: k / tot };
   }
-  return { text: `Still ${lower(what.replace(/^Still\s+/i, ""))} · ${t}`, frac: null };
+  // "Still" goes before work being done ("Still filling the volume"), never before a result ("First mesh done: ...")
+  const act = what.replace(/^Still\s+/i, "");
+  if (!/^[A-Z][a-z]+ing\b/.test(act)) return { text: `${act} · ${t}`, frac: null };
+  return { text: `Still ${lower(act)} · ${t}`, frac: null };
 }
 
 /** What each section says while it runs, when the run has not said something more exact. */
@@ -133,6 +142,23 @@ export function designFacts(rows, said, machine) {
   const facts = DESIGN_SLOTS.map((s) => slot[s.key]).filter(Boolean);
   const more = lines.filter((_, i) => !used.has(i)).map((l) => l.t).filter((t) => !facts.includes(t));
   return { facts, more };
+}
+
+/* THE ENGINES' PLAIN LABELS, by the id a "meshing" event carries - the same words as contracts/display_names
+ * (ENGINE_LABELS), so an id never reaches the card. */
+const ENGINE_LABELS = {
+  bodyfit: "CAD-fitted mesh (wall layers + cube core)", cfmesh: "Cube mesh (even layer along the wall)",
+  gmsh: "Tetrahedral or shell mesh", ftetwild: "Tetrahedral or shell mesh", netgen: "Tetrahedral mesh with wall layers",
+  snappy: "Cube mesh (cut and snapped to the wall)", snappyhexmesh: "Cube mesh (cut and snapped to the wall)",
+  snappy_multiregion: "Cube mesh, one per region", snapgrid: "Cube mesh, one per part (thermal model)",
+};
+
+/** An engine as the card names it: its plain label for a known id, a label already in words ("Cube mesh ...") as it
+ *  is, else "" - an id or an internal name ("hex core") is never shown. */
+export function engineLabel(engine) {
+  const t = String(engine || "").trim();
+  if (ENGINE_LABELS[t.toLowerCase()]) return ENGINE_LABELS[t.toLowerCase()];
+  return /^[A-Z]/.test(t) && /\s/.test(t) ? t : "";
 }
 
 /** THE ENGINE SECTION'S FACTS: the engine in plain words, why (one sentence), and the CAD check's result.

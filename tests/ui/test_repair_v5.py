@@ -143,7 +143,7 @@ LANE = """
     const live = n.querySelector('.rr-live');
     return {name: n.querySelector('.nm').textContent, count: n.querySelector('.ct').textContent,
             said: [...n.querySelectorAll('.rr-said .rr-line')].map(p => p.textContent),
-            live: live.hidden ? '' : live.textContent,
+            live: live.hidden ? '' : live.querySelector('.rr-now').textContent,
             bar: (live.querySelector('.rr-bar > i') || {style:{}}).style.width || '',
             mark: [...n.querySelector('.tl-dot').classList].filter(c => c !== 'tl-dot').join(' '),
             first: n === document.querySelector('#tl').firstElementChild}; };
@@ -173,12 +173,13 @@ def test_the_repair_lane_reads_in_plain_words_with_a_count(live):
       return seen;
     })()""", timeout=60)
     assert out["checking"]["name"] == "Repairing your CAD" and out["checking"]["first"]
-    assert out["checking"]["live"] == "Checking your CAD…"
+    # the one caption format under the one bar: "Still <doing> · <elapsed>", or "<doing> · n of total · <elapsed>"
+    assert re.match(r"^Still checking your CAD · \d", out["checking"]["live"]), out["checking"]
     assert out["found"]["said"] == ["Found 12 problems to fix"]
-    assert out["third"]["live"] == "Repairing a thin gap — problem 3 of 12…"
+    assert re.match(r"^Repairing a thin gap · 3 of 12 problems · \d", out["third"]["live"]), out["third"]
     assert out["third"]["count"] == "3 of 12" and out["third"]["bar"] == "25%"
-    assert out["broader"]["live"] == "Trying a broader repair…"
-    assert out["verify"]["live"] == "Checking the repaired part…"
+    assert re.match(r"^Trying a broader repair · 9 of 12 problems · \d", out["broader"]["live"]), out["broader"]
+    assert re.match(r"^Checking the repaired part · 12 of 12 problems · \d", out["verify"]["live"]), out["verify"]
     assert out["done"]["said"] == ["Found 12 problems to fix", "Repair finished: 10 of 12 fixed"]
     assert out["done"]["count"] == "10 of 12 fixed" and out["done"]["live"] == ""
     # two problems left over: the lane finished with a warning, never a plain tick

@@ -127,7 +127,8 @@ def test_the_review_row_tells_one_story_that_agrees_with_the_runs_verdict(live):
       return readRow();
     }})()""", timeout=60)
     said = out["said"]
-    assert said[0] == "2 of 3 checks passed.", said
+    # the run's verdict in a word or three leads (core/run_format.verdictWords), then what was checked
+    assert said[:2] == ["Passed with notes", "2 of 3 checks passed."], said
     assert "The 10-layer boundary-layer stack stands on 26% of the wall" in out["items"], out["items"]
     assert "Worst face non-orthogonality: measured 77.1, limit at most 70 (97 faces past it)" in out["items"]
     # the reviewer's own finding, never the canned failure title it contradicts (dev-areen tee, 3 Dec)
@@ -136,12 +137,13 @@ def test_the_review_row_tells_one_story_that_agrees_with_the_runs_verdict(live):
     assert "Cells degrade at sharp edges or where the layers meet the fill" in out["items"], "a note with no finding"
     assert "are missing" not in out["all"] and "evidence" not in out["all"] and "v-003" not in out["all"]
     assert "It asked for one more pass; none was run, so this mesh was delivered." in said
-    assert said[-1] == "Delivered with notes.", said
+    # what was noted comes before the pictures (owner, 6 Dec)
+    assert out["all"].index("The reviewer noted:") < out["all"].index("CAD vs mesh, whole body"), out["all"]
     assert out["mark"] == "warn", out["mark"]
     # nothing internal, nothing twice
     for word in ("layer_stack", "rubric", "Finalized review findings", "tool call", "the builder", "I need to"):
         assert word not in out["all"], word
-    assert out["all"].count("Delivered with notes.") == 1
+    assert out["all"].count("Passed with notes") == 1 and "Delivered with notes." not in out["all"]
     assert out["all"].count("stands on 26% of the wall") == 1, out["all"]
 
 
@@ -153,7 +155,7 @@ def test_a_review_that_asked_for_no_rebuild_says_no_rebuild_line(live):
       return readRow();
     }})()""", timeout=60)
     assert not any("one more pass" in s for s in out["said"]), out["said"]
-    assert out["said"][-1] == "Delivered with notes." and out["mark"] == "warn", out
+    assert out["said"][0] == "Passed with notes" and out["mark"] == "warn", out
 
 
 def test_a_relaunched_run_counts_its_checks_once(live):

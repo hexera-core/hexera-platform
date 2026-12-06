@@ -2392,7 +2392,8 @@ def _cite(job_id: str, entries: list[dict]) -> None:
 
 
 async def _narrate_pass(publish, *, n: int, first: bool, plan: dict, levers: list[dict], machine: dict,
-                        budget_s: int, job_id: str = "", ws: Path | None = None) -> None:
+                        budget_s: int, job_id: str = "", ws: Path | None = None, reason: str = "",
+                        of: int | None = None) -> None:
     """Say a pass out loud before it meshes: on the first pass the plan's own decisions (their
     words, through the leak guard), on a later one why it runs again (the lever's words); the whole
     design as one receipt (contracts/mesh_design); then the machine it runs on, and the mesh start
@@ -2405,7 +2406,9 @@ async def _narrate_pass(publish, *, n: int, first: bool, plan: dict, levers: lis
             await N.asay(publish, line, op_id=f"fea:plan:{n}:{i}")
     else:
         # a new attempt in the run box ("Attempt 2"), with why and what this pass does differently
-        await N.atry(publish, N.retry_line(n, levers[-1] if levers else None), n=n, op_id=f"fea:retry:{n}")
+        # ...the reason the pass record gives (fea_ladder.retry_reason), and the most passes this build may make
+        await N.atry(publish, N.retry_line(n, levers[-1] if levers else None, reason), n=n, of=of,
+                     op_id=f"fea:retry:{n}")
     await mesh_design.apublish(publish, job_id=job_id, workspace=ws, attempt=n,
                                planned=(int((plan.get("estimate") or {}).get("elements") or 0), "elements"))
     await N.astep(publish, "machine", N.machine_words(machine), op_id=f"fea:machine:{n}")
@@ -2903,8 +2906,10 @@ async def _last_rung(ws: Path, record: dict, diag_m: float, first_plan: dict, pa
         await run.fence("start native mesh")
         t0 = time.monotonic()
         from meshpipeline.contracts import narration as _N
-        await _N.atry(publish, "The first way could not meet every check · trying again a different way", n=n,
-                      op_id=f"fea:rung:{n}")
+        # the reason the last pass was thrown away (fea_ladder.retry_reason), else the plain fact
+        _why = _N.reason_words(str(((ran or passes or [{}])[-1]).get("retry_reason") or ""))
+        await _N.atry(publish, f"{_why or 'The first way could not meet every check'} · trying again a different way",
+                      n=n, of=len(passes) + TW.MAX_RUNG_PASSES, op_id=f"fea:rung:{n}")
         await _N.astep(publish, "machine", _N.machine_words(machine), op_id=f"fea:rung:machine:{n}")
         result, machine, work = await _native(ws, machine, work, job_id, n, run, publish=publish,
                                               of=int(elements) or None)
@@ -2926,6 +2931,9 @@ async def _last_rung(ws: Path, record: dict, diag_m: float, first_plan: dict, pa
             ran.append(facts)
             break
         ran.append(facts)
+        if facts.get("valid") and facts.get("mended"):
+            # LAD-fea-19: mended in place, not thrown away - one line under the attempt's steps
+            await _N.amended(publish, facts["mended"], op_id=f"fea:mended:{n}")
         _keep_pass_log(ws, n)
         _cite(job_id, [{"stage": "fea_ladder", "decided": "last rung pass", "value": bool(facts["valid"]),
                         "rule": "LAD-fea-9", "inputs": {"pass": n, "rung": rung, "cells": facts["cells"],
@@ -3650,7 +3658,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             # mesher's own stages as it reports them. This path used to say nothing here, so a run
             # meshing for an hour on a VM still read "Planning the mesh..." on the page.
             await _narrate_pass(publish, n=n, first=n == n0 + 1, plan=plan, levers=levers,
-                                machine=machine, budget_s=int(work["ceiling_s"]), job_id=job_id, ws=ws)
+                                machine=machine, budget_s=int(work["ceiling_s"]), job_id=job_id, ws=ws,
+                                reason=str((passes[-1] if passes else {}).get("retry_reason") or ""),
+                                of=n0 + L.MAX_PASSES)
             native_t0 = time.monotonic()
             runs_here = 0
             while True:
@@ -3776,6 +3786,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                     switched = []
                 if switched:
                     passes[-1]["switched"] = switched
+            elif passes[-1].get("mended"):
+                # LAD-fea-19: mended in place, not thrown away - one line under the attempt's steps
+                await _N.amended(publish, passes[-1]["mended"], op_id=f"fea:mended:{n}")
             _keep_pass_log(ws, n)
             if made:
                 _keep_pass(ws, n)

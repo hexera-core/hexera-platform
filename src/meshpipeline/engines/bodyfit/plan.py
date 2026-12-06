@@ -749,6 +749,24 @@ def plan_words(plan: Mapping) -> str:
             f"to {_mm(plan['far_m'])}; {plan.get('layer_words')}; about {_cells(plan['estimated_cells'])} cells{flow}")
 
 
+def design_facts(plan: Mapping) -> list[tuple[str, str]]:
+    """THE DESIGN'S FACTS the run box shows on every route (owner, 6 Dec): the element type and the base size, from the
+    plan as it stands - (label, words) rows for contracts/mesh_design. Words only: nothing here changes the mesh."""
+    from meshpipeline.contracts.narration import length_words as L
+    out: list[tuple[str, str]] = [("Element", "Hexahedral cells: a cube core, with wall layers on every wall.")]
+    try:
+        far = float(plan.get("far_m") or plan.get("h_max_m") or 0)
+        wall = float(plan.get("wall_m") or plan.get("h_narrow_m") or 0)
+    except (TypeError, ValueError):
+        return out
+    where = "at the walls" if plan.get("wall_m") else "in the narrowest passage"
+    if far > 0 and 0 < wall < far:
+        out.append(("Base size", f"Base cells {L(far)} across, refined down to {L(wall)} {where}."))
+    elif far > 0:
+        out.append(("Base size", f"Base cells {L(far)} across."))
+    return out
+
+
 def write_spec(ws, plan: Mapping) -> dict:
     p = Path(ws) / SPEC_FILE
     p.write_text(json.dumps(dict(plan), indent=1, sort_keys=True, default=float))

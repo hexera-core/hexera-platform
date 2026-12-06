@@ -1382,7 +1382,8 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     await run.fence("start native mesh")
     from meshpipeline.contracts import mesh_design
     await mesh_design.apublish(publish, job_id=job_id, workspace=ws,
-                               planned=(int(plan.get("estimated_cells") or 0), "cells"), attempt=1)
+                               planned=(int(plan.get("estimated_cells") or 0), "cells"), attempt=1,
+                               extra=P.design_facts(plan))
     meshing = getattr(publish, "ameshing", None)
     if meshing is not None:
         await meshing("bodyfit", 0, None, op_id="meshing:bodyfit:1")
