@@ -532,3 +532,29 @@ def test_candidates_none_of_them_removable_are_nothing_to_remove(tmp_path, simpl
     state = {**_state(tmp_path), "simplify_report": {"report": {"candidates": [{"id": "hole0", "removable": False}]}}}
     out = _run(state)
     assert out["simplify_attempt"]["outcome"] == "no_candidates" and simplifies == []
+
+
+def test_a_run_cancelled_while_its_file_is_hashed_leaves_no_file(tmp_path, simplifies, monkeypatch):
+    # the cancel reaches the hash of the simplified STEP (before the proof): the file is deleted, the cancel goes on
+    import time
+
+    from meshpipeline.pipeline import simplify_attempt as SA
+    real = SA._derived_source
+
+    def slow(*a, **k):
+        time.sleep(0.3)
+        return real(*a, **k)
+    monkeypatch.setattr(SA, "_derived_source", slow)
+
+    async def run_then_cancel():
+        task = asyncio.ensure_future(node_simplify_attempt(_state(tmp_path)))
+        await asyncio.sleep(0.15)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            return "cancelled"
+        return "finished"
+    assert asyncio.run(run_then_cancel()) == "cancelled"
+    time.sleep(0.4)
+    assert not list(Path(simplifies[0][0]).parent.glob("*-simplified*"))

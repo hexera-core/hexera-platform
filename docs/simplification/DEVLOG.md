@@ -3885,3 +3885,26 @@ Kept, with reasons:
 - The help's budget by replacing "under 0.1%": the help says the shipped budget, and its tests fail if the phrase
   stops being replaced (the eighty-fifth's budget test and the UI's small-limit test).
 - The branch's size.
+
+Live, a734dd1bb (passes 138-139): unticked succeeded, no section; ticked: 24 fillets, 0.003%. The first own-load
+check could not pick its faces (both picks null, "the marks were not made: no run started") and the marks check
+after it timed out - run again on the same deploy minutes later, both passed: the faces picked (Face_4, Face_34), the
+run simplified under the marked load ("less than 0.001%"), marks stale 409, ok 200, back with their map. A stage not
+yet ready right after the rollout, not the change (pass 139 touched only the help of a form with no part to click).
+
+## 2026-12-06 - a hundred-and-forty-first review: a cancel during the hash leaves no file
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) a run cancelled while the simplified STEP was hashed (before the proof) left the file in the workspace - the outer handler caught Exception, and a cancel is not one | a cancel anywhere before promotion deletes the file and goes on up. Test (fails on the old code) |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- (raised as important) the engine fallback: the fallback node re-ranks engines for the run's geometry and never
+  touches a promoted geometry - a repair's or a simplification's - so the gap is the platform's, the owner's question
+  (the hundred-and-third).
+- The resume's repaired CAD: the owner's item.
+- `meshed` on a run that then failed: the ninety-third and ninety-ninth (a failed run disputable is one whose mesh
+  reached the reviewer - built from the simplified part).
+- The simplify lane's soft limit: the hundred-and-twenty-first.
