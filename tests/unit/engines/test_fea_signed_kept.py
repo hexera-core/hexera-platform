@@ -40,10 +40,10 @@ def _sizing(surf, passes, monkeypatch) -> tuple[list[SF.Histogram], int, int]:
     measured = [0]
     on = SF.SizeField._on
 
-    def counted(self, pool, what, p, r):
+    def counted(self, pool, what, p, r, *rest):
         if what == "signed":
             measured[0] += len(p)
-        return on(self, pool, what, p, r)
+        return on(self, pool, what, p, r, *rest)
 
     monkeypatch.setattr(SF.SizeField, "_on", counted)
     with SF.sizing():
