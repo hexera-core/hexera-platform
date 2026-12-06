@@ -602,14 +602,27 @@ def _run_after_core(tmp_path, *, wall: int, hexcore: dict, routes: list, budget_
     return best, record
 
 
-def test_no_cube_fill_on_a_big_wall_steps_aside_before_the_tetrahedra(tmp_path):
+def test_no_cube_fill_on_a_big_wall_steps_aside_before_the_tetrahedra(tmp_path, monkeypatch):
     # no cube fill: the graded tetrahedra are priced per wall triangle; past the ceiling they are never started
+    # (the old step aside, kept behind LAD-cfd-tmp82's switch)
+    monkeypatch.setattr(WRP, "TETS_PAST_CEILING_ASKS", [False])
     best, rec = _run_after_core(tmp_path, wall=400_000, routes=[], ceiling=5_000_000,
                                 hexcore={"ok": False, "why": "the cut stayed pinched after 30 rounds (8 faces)"})
     assert best is None
     why = rec["wrap"]["refused"]
     assert "the cube fill could not be built on the wrapped wall (the cut stayed pinched" in why
     assert "about 6,000,000 cells, past the 5,000,000 built without asking" in why
+
+
+def test_no_cube_fill_past_the_ceiling_asks_the_user(tmp_path):
+    # LAD-cfd-tmp82: past the cells built without asking the product asks, in plain words with the numbers
+    best, rec = _run_after_core(tmp_path, wall=400_000, routes=[], ceiling=5_000_000,
+                                hexcore={"ok": False, "why": "the cut stayed pinched after 30 rounds (8 faces)"})
+    assert best is None
+    w = rec["wrap"]
+    assert w["ask_user"] is True and w["ask_rule"] == WRP.RULE_TETS_ASK and w["ask_cells"] == 6_000_000
+    assert "about 6,000,000 cells, past the 5,000,000 built without asking" in w["words"]
+    assert "Say if it should be built" in w["words"] and "pinched" not in w["words"]
 
 
 def test_no_cube_fill_goes_on_with_tetrahedra_whatever_their_minutes(tmp_path):

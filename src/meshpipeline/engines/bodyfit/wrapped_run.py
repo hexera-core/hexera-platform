@@ -279,6 +279,10 @@ def layers_for_by_plan(wall_triangles: int, layers: int, planned_min: float, rea
 #: never a silent coarsening. The predicted minutes stay in the record, for information only. With the WALL-tmp34 count
 #: rule the walls are about 3x bigger and the old minutes plan (LAD-cfd-30's step-aside "its layers and fill would take
 #: about N minutes") cut or refused them. TIME_LAYERS: the old minutes plan's switch, default OFF.
+#: LAD-cfd-tmp82: no cube fill and a tetrahedra fill past the cells built without asking - the product asks (the part
+#: decides up to that ceiling, past it the user); [False] restores the old step aside to the other meshers
+TETS_PAST_CEILING_ASKS = [True]
+RULE_TETS_ASK = "LAD-cfd-tmp82"
 RULE_LAYERS_COUNT = "WALL-tmp35"
 TIME_LAYERS = [False]
 
@@ -750,6 +754,16 @@ def _run_once(ws: Path, spec: dict, record: dict, *, stage: Callable, route: Cal
         cells = int(TETS_CELLS_PER_WALL_TRIANGLE * tris)
         need = HEXCORE_MIN * m + 1.0 + TETS_ROUND_MIN * m + TAIL_MIN + TAIL_MIN_M * m
         record["wrap"]["clock"].update(tets_cells_predicted=cells, tets_predicted_min=round(need, 1))
+        if cells > ceiling and TETS_PAST_CEILING_ASKS[0]:
+            # LAD-cfd-tmp82: past the cells built without asking the product asks (never a silent step aside); the
+            # other meshers try the file meanwhile, as for a typed layer count past the ceiling (WALL-tmp35)
+            said = (f"the cube fill could not be built on the wrapped wall, and filling it with tetrahedra would make "
+                    f"about {cells:,} cells, past the {ceiling:,} built without asking")
+            record["wrap"].update(refused=said, ask_user=True, ask_rule=RULE_TETS_ASK, ask_cells=cells,
+                                  words=f"The hex core mesh was not built: {said}. Say if it should be built at that "
+                                        "size. Meanwhile the other meshers try the file as drawn.")
+            log_lines.append(f"[bodyfit] wrapped wall: {said} - asking")
+            return None
         if cells > ceiling:
             said = (f"the cube fill could not be built on the wrapped wall ({str(hx.get('why') or 'it stopped')}); "
                     f"filling with tetrahedra from the wall's cells would make about {cells:,} cells, past the "

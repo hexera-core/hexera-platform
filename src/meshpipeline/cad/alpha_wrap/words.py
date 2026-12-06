@@ -136,6 +136,10 @@ def delivered_words(rec: Mapping, *, bare_spots: int | None = None, bare_share: 
     if isinstance(gr, Mapping) and gr.get("passes") and gr.get("words"):
         # WALL-tmp19: the sharp edges kept but for a few spots, where the plain wall was stitched in
         parts.append(str(gr["words"]))
+    rc = rec.get("reclose")
+    if isinstance(rc, Mapping) and rc.get("mended") and rc.get("words"):
+        # WALL-join2: the wall cut out and closed again round its last crossings, placed
+        parts.append(str(rc["words"]))
     fh = rec.get("folds_handed_on")
     if isinstance(fh, Mapping) and fh.get("words"):
         # WALL-join1: flat folds or needles handed on to the fill's mend, placed

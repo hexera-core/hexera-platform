@@ -300,6 +300,12 @@ def cut_and_repair(m: dict, removed: np.ndarray, body_cells: np.ndarray, *, roun
         n = start[pts + 1] - start[pts]
         around = cells[np.repeat(start[pts], n) + np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)]
         removed[around] = True
+    if LOCAL_FALLBACK[0] and fix and fix[-1] > 0:
+        # LAD-cfd-tmp80: still pinched - the region round each pinch left goes to the band's tetrahedra, the rest of
+        # the core kept (before, the whole core was dropped for a few spots)
+        removed, fb = fall_back_round_pinches(m, removed, open_ok)
+        fix.extend(fb.pop("pinch_rounds"))
+        rec["fallback"] = fb
     rec["pinch_rounds"] = fix
     rec["pinch_given_up"] = int(kept_by_cut - (~removed).sum())
     rec["pinch_given_up_share"] = round(rec["pinch_given_up"] / max(kept_by_cut, 1), 5)
@@ -319,6 +325,114 @@ def cut_and_repair(m: dict, removed: np.ndarray, body_cells: np.ndarray, *, roun
         rec["islands_kept"] = int(big.sum())
     rec["removed_cells"] = int(removed.sum())
     return removed, rec
+
+
+#: LAD-cfd-tmp80, A CUT STILL PINCHED GIVES WAY LOCALLY, NEVER THE WHOLE CORE: after every round of the pinch repair, the
+#: cubes round each pinch still left (within FALLBACK_REACH x the largest cube touching it, box distance from its pinched
+#: points, growing step by step) are handed to the band, whose tetrahedra fill there; the repair's rounds then run again
+#: round what that leaves. Only a cut still pinched after every step is the stop it was (no valid join can be closed on
+#: it). The cubes given up are priced at TETS_PER_CUBE tetrahedra each (a Delaunay fill makes about 6 per point, one
+#: point per cube's room) against the cells built without asking (plan.cell_ceiling: the part decides up to it, past it
+#: the product asks) - in place of the old PINCH_GIVE_UP_SHARE stop. LOCAL_FALLBACK = [False] restores the old stops.
+RULE_LOCAL_FALLBACK = "LAD-cfd-tmp80"
+LOCAL_FALLBACK = [True]
+FALLBACK_REACH = (1.0, 2.0, 4.0, 8.0)
+TETS_PER_CUBE = 6.0
+FALLBACK_PLACES = 20
+
+
+def _face_points(m: dict, faces: np.ndarray) -> np.ndarray:
+    sz = m["size"][faces]
+    return np.unique(m["verts"][np.repeat(m["start"][faces], sz) + np.arange(int(sz.sum()))
+                                - np.repeat(np.cumsum(sz) - sz, sz)])
+
+
+def _cells_round(cells_of: tuple[np.ndarray, np.ndarray], pts: np.ndarray) -> np.ndarray:
+    cells, start = cells_of
+    n = start[pts + 1] - start[pts]
+    return cells[np.repeat(start[pts], n) + np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)]
+
+
+def pinch_places(xyz: np.ndarray, h: float, most: int = FALLBACK_PLACES) -> tuple[list[list[float]], int]:
+    """The places of a set of pinch points (metres): points within boxes of 4 x `h` are one place; (up to `most` place
+    centres in mm, the biggest first, then by position - the same input, the same list; the number of places)."""
+    xyz = np.asarray(xyz, float).reshape(-1, 3)
+    if not len(xyz):
+        return [], 0
+    key = np.floor(xyz / max(4.0 * float(h), 1e-12)).astype(np.int64)
+    uq, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+    inv = np.asarray(inv).ravel()
+    cen = np.zeros((len(uq), 3))
+    np.add.at(cen, inv, xyz)
+    cen /= cnt[:, None]
+    order = np.lexsort((cen[:, 2], cen[:, 1], cen[:, 0], -cnt))
+    return [[round(float(v) * MM, 3) for v in cen[i]] for i in order[:most]], int(len(uq))
+
+
+def fall_back_round_pinches(m: dict, removed: np.ndarray, open_ok: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
+    """RULE_LOCAL_FALLBACK on a cut still pinched: (removed, record {rule, places_mm, places, steps, pinch_rounds (the
+    last is what is left), cubes_given_up})."""
+    from scipy.spatial import cKDTree
+    own, nei = m["owner"], m["neighbour"]
+    removed = removed.copy()
+    centre, edge = cell_boxes(m)
+    cells_of = point_cells(m)
+    rec: dict = {"rule": RULE_LOCAL_FALLBACK, "steps": [], "pinch_rounds": []}
+    kept0 = int((~removed).sum())
+
+    def pinched() -> tuple[np.ndarray, np.ndarray]:
+        f, _kept = interface(own, nei, removed)
+        return f, pinched_faces(m["verts"], m["start"], m["size"], f, open_ok)
+    for reach in FALLBACK_REACH:
+        f, bad = pinched()
+        if not bad.any():
+            break
+        pts = _face_points(m, f[bad])
+        xyz = m["points"][pts]
+        h = float(edge[_cells_round(cells_of, pts)].max())
+        if "places_mm" not in rec:
+            rec["places_mm"], rec["places"] = pinch_places(xyz, h)
+        kept = np.where(~removed)[0]
+        d, _i = cKDTree(xyz).query(centre[kept], k=1, p=np.inf, distance_upper_bound=reach * h * (1.0 + 1e-9))
+        take = kept[np.isfinite(d)]
+        removed[take] = True
+        rec["steps"].append({"reach_m": round(reach * h, 9), "cubes": int(len(take))})
+        for _r in range(PINCH_ROUNDS):
+            f, bad = pinched()
+            if not bad.any():
+                break
+            removed[_cells_round(cells_of, _face_points(m, f[bad]))] = True
+    _f, bad = pinched()
+    rec["pinch_rounds"].append(int(bad.sum()))
+    rec["cubes_given_up"] = kept0 - int((~removed).sum())
+    return removed, rec
+
+
+def price_fallback(cut: dict, spec: dict) -> tuple[dict, str, str]:
+    """RULE_LOCAL_FALLBACK's cells: the cubes the repair gave up as tetrahedra (TETS_PER_CUBE each) on top of the
+    plan's cells, against plan.cell_ceiling. (record, why, words) - why/words "" when they fit."""
+    from meshpipeline.engines.bodyfit import plan as P
+    extra = int(TETS_PER_CUBE * int(cut.get("pinch_given_up") or 0))
+    planned = int(float(spec.get("estimated_cells") or 0.0))
+    ceiling = int(P.cell_ceiling(spec))
+    rec = {"rule": RULE_LOCAL_FALLBACK, "extra_tets": extra, "planned": planned, "ceiling": ceiling}
+    if planned + extra <= ceiling:
+        return rec, "", ""
+    return rec, (f"the pinch repair gave up {int(cut.get('pinch_given_up') or 0)} cubes; their tetrahedra would bring "
+                 f"the mesh to about {planned + extra:,} cells, past {ceiling:,}"), (
+        f"the cube edge round the body could not be made clean without about {planned + extra:,} cells, past the "
+        f"{ceiling:,} built without asking, so plain tetrahedra fill the air")
+
+
+def fallback_words(fb: dict) -> str:
+    """The plain sentence for RULE_LOCAL_FALLBACK's places ("" when none)."""
+    n = int(fb.get("places") or 0)
+    if not n:
+        return ""
+    at = "; ".join(", ".join(f"{v:g}" for v in p) for p in (fb.get("places_mm") or [])[:3])
+    return (f"At {n} spot{'' if n == 1 else 's'} the edge of the cubes round the body would not come out clean, so "
+            f"tetrahedra fill the space there instead of cubes (near {at} mm"
+            + (f" and {n - 3} more" if n > 3 else "") + "); the rest of the air keeps its cubes.")
 
 
 #: INT-tmp23: a group of cubes the room rule takes out is named as a passage in the record when it has this many
@@ -950,11 +1064,18 @@ def cut_core(m: dict, centre: np.ndarray, edge: np.ndarray, dist: np.ndarray, sp
         # 30 rounds, 1,000 -> 100 pinched faces, 15 negative-volume and 51 flat tetrahedra on cube planes)
         return removed, rec, (f"the cut stayed pinched after {len(cut['pinch_rounds'])} rounds "
                               f"({cut['pinch_rounds'][-1]} faces)"), _UNCLEAN
-    if cut["pinch_given_up_share"] > PINCH_GIVE_UP_SHARE:
+    if cut["pinch_given_up_share"] > PINCH_GIVE_UP_SHARE and not LOCAL_FALLBACK[0]:
         # the repair gives way locally; a cut that had to give up more of the core than this is not a local mend
         return removed, rec, (f"the pinch repair gave up {cut['pinch_given_up']} cubes "
                               f"({100 * cut['pinch_given_up_share']:.1f}% of the core, at most "
                               f"{100 * PINCH_GIVE_UP_SHARE:g}%)"), _UNCLEAN
+    if LOCAL_FALLBACK[0] and (cut.get("fallback") or cut["pinch_given_up_share"] > PINCH_GIVE_UP_SHARE):
+        # LAD-cfd-tmp80: the cubes given up are tetrahedra in the band - held to the cells built without asking
+        rec["fallback_cells"], why, words = price_fallback(cut, spec)
+        if why:
+            return removed, rec, why, words
+        if cut.get("fallback"):
+            rec["fallback_words"] = fallback_words(cut["fallback"])
     ground_name = str(spec["ground"]["name"]) if floor is not None else ""
     box_cells = owners({p["name"] for p in patches if p["name"] not in (HX.BODY_PATCH, ground_name)})
     if removed[box_cells].any():
@@ -1162,10 +1283,62 @@ PIN_FAR_FACTOR = 2.0
 RULE_PIN_FAR = "LAD-cfd-tmp64"
 
 
-def pin_targets(moved: np.ndarray, truth: np.ndarray, cap: float, far: dict | None = None) -> tuple[np.ndarray, np.ndarray]:
+#: LAD-cfd-tmp81, A JOIN POINT THE DISTANCE CANNOT PLACE IS PLACED BY ITS NEIGHBOURS: a band join point slid too far
+#: (or onto a point another claims) is matched through the join's faces - the cubes' join point that is a neighbour of
+#: the images of all its placed neighbours, and the only unclaimed one - round by round until none is left or no
+#: round places one more. Only the spot round such a point is touched (its band cells are checked for any turned
+#: inside out after the put-back, pin_join); a point no neighbour can place is the stop it was (the route with
+#: tetrahedra). PIN_BY_FACES = [False] restores the old stop on the first such point.
+PIN_BY_FACES = [True]
+RULE_PIN_FACES = "LAD-cfd-tmp81"
+
+
+def _neighbours(faces: list[np.ndarray] | np.ndarray, n: int) -> list[set[int]]:
+    out: list[set[int]] = [set() for _ in range(n)]
+    for f in faces:
+        f = [int(x) for x in f]
+        for a, b in zip(f, f[1:] + f[:1], strict=True):
+            out[a].add(b)
+            out[b].add(a)
+    return out
+
+
+def _place_by_faces(idx: np.ndarray, ok: np.ndarray, moved_faces, truth_tris, n: int) -> np.ndarray:
+    """RULE_PIN_FACES: the points not `ok` placed through the faces round them (idx updated, ok marks the placed)."""
+    nb_m = _neighbours(moved_faces, n)
+    nb_t = _neighbours(np.asarray(truth_tris, np.int64).reshape(-1, 3), n)
+    claimed = {int(idx[i]) for i in np.where(ok)[0]}
+    todo = sorted(int(i) for i in np.where(~ok)[0])
+    while todo:
+        left = []
+        for p in todo:
+            images = [int(idx[q]) for q in sorted(nb_m[p]) if ok[q]]
+            if not images:
+                left.append(p)
+                continue
+            cand = set(nb_t[images[0]])
+            for t in images[1:]:
+                cand &= nb_t[t]
+            cand -= claimed
+            if len(cand) == 1:
+                idx[p] = cand.pop()
+                ok[p] = True
+                claimed.add(int(idx[p]))
+            else:
+                left.append(p)
+        if len(left) == len(todo):
+            break
+        todo = left
+    return idx
+
+
+def pin_targets(moved: np.ndarray, truth: np.ndarray, cap: float, far: dict | None = None, *,
+                moved_faces=None, truth_tris=None) -> tuple[np.ndarray, np.ndarray]:
     """For each slid join point of the band, the cubes' join point it came from: the nearest, when nearer than
     `cap` (or, LAD-cfd-tmp64, nearer than PIN_FAR_FACTOR x `cap` and unmistakable) and claimed by no other point.
-    Returns (index into `truth`, shift); raises ValueError otherwise. `far` gets the count put back past `cap`."""
+    Returns (index into `truth`, shift); raises ValueError otherwise. `far` gets the count put back past `cap`.
+    LAD-cfd-tmp81 (PIN_BY_FACES, `moved_faces` - the band's join faces over `moved`'s rows - and `truth_tris` given):
+    a point that is neither is placed by its neighbours; `far` gets them as "by_faces" (their rows)."""
     from scipy.spatial import cKDTree
     moved, truth = np.asarray(moved, float).reshape(-1, 3), np.asarray(truth, float).reshape(-1, 3)
     if len(moved) != len(truth):
@@ -1175,6 +1348,31 @@ def pin_targets(moved: np.ndarray, truth: np.ndarray, cap: float, far: dict | No
     dd, ii = dd.reshape(len(moved), k), ii.reshape(len(moved), k)
     d, idx = dd[:, 0], ii[:, 0]
     past = d >= cap
+    by_faces = PIN_BY_FACES[0] and moved_faces is not None and truth_tris is not None
+    if by_faces:
+        sure = (d < PIN_FAR_FACTOR * cap) & ((dd[:, -1] > 2.0 * d) if k == 2 else True)
+        ok = ~past | sure
+        # a cube point claimed twice: neither claim stands on distance alone
+        u, cnt = np.unique(idx[ok], return_counts=True)
+        ok &= ~np.isin(idx, u[cnt > 1])
+        if not ok.all():
+            idx = idx.copy()
+            was = ~ok
+            idx = _place_by_faces(idx, ok, moved_faces, truth_tris, len(moved))
+            if not ok.all():
+                bad = ~ok
+                raise ValueError(f"{int(bad.sum())} join point{'' if bad.sum() == 1 else 's'} could be placed neither by "
+                                 f"distance (up to {float(d[bad].max()) * MM:.3g} mm slid) nor by the faces round them")
+            d = np.linalg.norm(moved - truth[idx], axis=1)
+            if far is not None:
+                far["by_faces"] = {"rule": RULE_PIN_FACES, "points": int(was.sum()),
+                                   "rows": [int(x) for x in np.where(was)[0]],
+                                   "shift_max_mm": round(float(d[was].max()) * MM, 4)}
+        if past.any() and far is not None:
+            far.update(rule=RULE_PIN_FAR, points=int(past.sum()), shift_max_mm=round(float(d.max()) * MM, 4))
+        if len(np.unique(idx)) != len(idx):
+            raise ValueError("two join points slid onto one point of the cubes")
+        return idx, d
     if past.any():
         sure = (d < PIN_FAR_FACTOR * cap) & ((dd[:, -1] > 2.0 * d) if k == 2 else True)
         if not sure[past].all():
@@ -1188,6 +1386,47 @@ def pin_targets(moved: np.ndarray, truth: np.ndarray, cap: float, far: dict | No
     return idx, d
 
 
+def turned_cells(m: dict, pts: np.ndarray, cells: np.ndarray | None = None) -> np.ndarray:
+    """The cells round points `pts` (or the `cells` given) of a read polyMesh with a face pyramid of no volume or
+    turned inside out (apex at the cell's mean point; faces point out of their owner) - checkMesh's negative volume."""
+    if cells is None:
+        cells = np.unique(_cells_round(point_cells(m), np.asarray(pts, np.int64)))
+    cells = np.asarray(cells, np.int64)
+    if not len(cells):
+        return cells
+    own, nei, size, start, verts, P = m["owner"], m["neighbour"], m["size"], m["start"], m["verts"], m["points"]
+    nf = len(size)
+    fid = np.arange(nf)
+    on = np.isin(own, cells) | np.isin(np.concatenate([nei, np.full(nf - len(nei), -1)]), cells)
+    fs = fid[on]
+    sz = size[fs]
+    loc = np.arange(int(sz.sum())) - np.repeat(np.cumsum(sz) - sz, sz)
+    vv = verts[np.repeat(start[fs], sz) + loc]
+    X = P[vv]
+    row = np.repeat(np.arange(len(fs)), sz)
+    fc = np.zeros((len(fs), 3))
+    np.add.at(fc, row, X)
+    fc /= sz[:, None]
+    nxt = np.where(loc + 1 < np.repeat(sz, sz), np.arange(len(vv)) + 1, np.repeat(np.cumsum(sz) - sz, sz))
+    av = np.zeros((len(fs), 3))
+    np.add.at(av, row, 0.5 * np.cross(X - fc[row], P[vv[nxt]] - fc[row]))
+    # each cell's mean point over its faces' points
+    cell_sum = np.zeros((int(m["n_cells"]), 3))
+    cell_n = np.zeros(int(m["n_cells"]))
+    inner = fs < len(nei)
+    np.add.at(cell_sum, own[fs], fc)
+    np.add.at(cell_n, own[fs], 1.0)
+    np.add.at(cell_sum, nei[fs[inner]], fc[inner])
+    np.add.at(cell_n, nei[fs[inner]], 1.0)
+    cc = cell_sum / np.maximum(cell_n, 1.0)[:, None]
+    bad = np.zeros(int(m["n_cells"]), bool)
+    vo = np.einsum("ij,ij->i", av, fc - cc[own[fs]])
+    bad[own[fs][vo <= 0]] = True
+    vn =np.einsum("ij,ij->i", av[inner], fc[inner] - cc[nei[fs[inner]]])
+    bad[nei[fs[inner]][vn >= 0]] = True
+    return cells[bad[cells]]
+
+
 def write_points(pm: Path, pts: np.ndarray) -> None:
     for ext in ("", ".gz"):
         (pm / f"points{ext}").unlink(missing_ok=True)
@@ -1195,6 +1434,15 @@ def write_points(pm: Path, pts: np.ndarray) -> None:
         fh.write(_HDR.format(cls="vectorField", extra='location "constant/polyMesh"; ', obj="points"))
         fh.write(f"{len(pts)}\n(\n" + "\n".join(f"({x:.{WRITE_PRECISION}g} {y:.{WRITE_PRECISION}g} "
                                                f"{z:.{WRITE_PRECISION}g})" for x, y, z in pts) + "\n)\n")
+
+
+def join_words(n: int, places_mm: list) -> str:
+    """LAD-cfd-tmp81's plain sentence: how many join points were put back by their neighbours, and near where."""
+    near = f" (near {', '.join(f'{v:g}' for v in places_mm[0])} mm)" if places_mm else ""
+    one = n == 1
+    return (f"{n} point{'' if one else 's'} where the band of tetrahedra meets the cubes slid too far in the layer "
+            f"step and {'was' if one else 'were'} put back by the points round {'it' if one else 'them'}{near}; "
+            "every cell there was checked to be the right way out.")
 
 
 def pin_join(ws: Path, spec: dict) -> dict:
@@ -1211,16 +1459,37 @@ def pin_join(ws: Path, spec: dict) -> dict:
         raise ValueError("the band has no join")
     f0, f1 = jp["startFace"], jp["startFace"] + jp["nFaces"] - 1        # a patch's faces are one run
     ids = np.unique(m["verts"][m["start"][f0]:m["start"][f1] + m["size"][f1]])
-    truth, _ = join_surface(ws / HX.CORE_DIR / "core" / "constant" / "polyMesh", HX.JOIN_CORE)
+    truth, truth_tri = join_surface(ws / HX.CORE_DIR / "core" / "constant" / "polyMesh", HX.JOIN_CORE)
     cap = HX.PIN_SHARE * float(spec[HX.SPEC_KEY]["cube_min_m"])
     far: dict = {}
-    idx, d = pin_targets(m["points"][ids], truth, cap, far)
+    try:
+        idx, d = pin_targets(m["points"][ids], truth, cap, far)
+    except ValueError:
+        if not PIN_BY_FACES[0]:
+            raise
+        # LAD-cfd-tmp81: the band's join faces over the rows of `ids`, for the points the distance cannot place
+        far = {}
+        faces = [np.searchsorted(ids, m["verts"][m["start"][f]:m["start"][f] + m["size"][f]]) for f in range(f0, f1 + 1)]
+        idx, d = pin_targets(m["points"][ids], truth, cap, far, moved_faces=faces, truth_tris=truth_tri)
     pts = np.array(m["points"], dtype=float)
     pts[ids] = truth[idx]
+    bf = far.get("by_faces") if far else None
+    if bf:
+        # only the spot round each point placed by its faces is touched: its band cells must stay right side out
+        moved_ids = ids[np.asarray(bf["rows"], np.int64)]
+        turned = turned_cells({**m, "points": pts}, moved_ids)
+        if len(turned):
+            raise ValueError(f"{len(turned)} band cell{'' if len(turned) == 1 else 's'} would turn inside out where "
+                             "a join point was put back by its neighbours")
+        bf["places_mm"] = [[round(float(v) * MM, 3) for v in p] for p in pts[moved_ids][:FALLBACK_PLACES]]
+        bf.pop("rows", None)
     write_points(pm, pts)
     out: dict = {"join_points_put_back": int((d > 1e-12).sum()), "join_shift_max_mm": round(float(d.max()) * MM, 4)}
     if far:
         out["join_put_back_far"] = far
+    if bf:
+        n = int(bf["points"])
+        out["join_words"] = join_words(n, bf["places_mm"])
     return out
 
 
@@ -1503,6 +1772,12 @@ def filler_record(record: dict, built: dict | None) -> dict:
             if entry.get(k) is not None:
                 out[k] = entry[k]
     out["sentence"] = HX.filler_words(out)
+    told = [str(w) for w in (core.get("fallback_words") if core.get("ok") else "",
+                             entry.get("join_words") if out["filler"] == HX.CUBES else "") if w]
+    if told:
+        # LAD-cfd-tmp80 / tmp81: where the cubes gave way locally, said with the fill's sentence
+        out["local_words"] = " ".join(told)
+        out["sentence"] = " ".join(x for x in (out["sentence"], out["local_words"]) if x)
     return out
 
 

@@ -313,6 +313,7 @@ def test_a_pinch_still_there_after_the_planned_rounds_goes_on_giving_way_locally
 def test_a_pinch_that_would_eat_the_core_is_still_the_stop(monkeypatch):
     m, removed, body = _slanted_plate()
     monkeypatch.setattr(HB, "PINCH_GIVE_UP_SHARE", -1.0)          # no room at all to give way
+    monkeypatch.setattr(HB, "LOCAL_FALLBACK", [False])            # (LAD-cfd-tmp80 off: the old stop)
     _out, rec = HB.cut_and_repair(m, removed, body, rounds=0)
     assert rec["pinch_rounds"][-1] > 0 and "pinch_extra_rounds" not in rec
 

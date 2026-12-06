@@ -474,8 +474,20 @@ def _left() -> float:
     return _CLOCK["stop"] - STAGE_RESERVE_S - time.monotonic()
 
 
+#: WALL-join3, NO STEP OF THE WALL IS HANDED A CLOCK UNDER THE WATCH: under the progress watch (wrap.WATCHED) every
+#: step's `seconds` / `timeout` is infinite - each step already ran stall-only there (the gate, the corners, the stitch,
+#: the re-meshers and the wrap program read their bound only with the watch off), now no planned share is even passed.
+#: STEP_CLOCKS = [True] restores the planned shares (still unread by the watched steps).
+STEP_CLOCKS = [False]
+RULE_NO_STEP_CLOCK = "WALL-join3"
+
+
 def _cap(planned_s: float, floor: float = GATE_MIN_S) -> float:
-    """A step's safety stop: its planned seconds, cut to what is really left (never under `floor`)."""
+    """A step's safety stop: its planned seconds, cut to what is really left (never under `floor`). WALL-join3: none
+    under the progress watch."""
+    from meshpipeline.cad.alpha_wrap import wrap as _WR
+    if _WR.WATCHED[0] and not STEP_CLOCKS[0]:
+        return float("inf")
     return max(float(floor), min(float(planned_s), _left()))
 
 
@@ -866,11 +878,25 @@ def _clean_wall(rec: dict, workdir: Path, Vp, WsF, lab, Tc, wet, *, fl, offset: 
                                thin_floor=thin_floor, ridge_deg=ridge_deg, step=step, refuse=refuse, t=t, hmax=hmax,
                                hmin=hmin, budget=budget, lift_target=lift_target, early=early, timeout_s=timeout_s,
                                fit=fit, cap=cap, last=True, raw=True, skin=None, edge_scale=edge_scale)
-        if not G.handed_on(ck):
+        from meshpipeline.cad.alpha_wrap import reclose as RC
+        if (RC.RECLOSE[0] and WL is None and int(ck.get("crossing_triangles") or 0) and not ck["open_edges"]
+                and not ck["shared_edges"] and not ck.get("inward_pieces") and not ck.get("nested_pieces")):
+            # WALL-join2: still crossing after every rung - cut out round each crossing and closed again there when
+            # the crossing is local (reclose.LOCAL_MAX_SHARE / LOCAL_MAX_AREA_SHARE), placed and told
+            W2, WF2, rrc, mended = RC.reclose(W, WF)
+            rec["reclose"] = {k: v for k, v in rrc.items() if k != "checks"}
+            if mended:
+                W, WF, ck = W2, WF2, rrc["checks"]
+                grec["checks"] = ck
+            t = step("closing the wall again round its crossings", t)
+        if ck["passes"]:
+            pass
+        elif not G.handed_on(ck):
             refuse("the wrapped wall could not be made clean (" + _faults(ck) + ")")
-        # WALL-join1: only flat folds or needles are left - the wall is handed on, placed and told; the fill's fold
-        # mend (LAD-cfd-tmp76) takes them where they are, never the whole run for a few spots
-        rec["folds_handed_on"] = _folds_handed_on(ck)
+        else:
+            # WALL-join1: only flat folds or needles are left - the wall is handed on, placed and told; the fill's
+            # fold mend (LAD-cfd-tmp76) takes them where they are, never the whole run for a few spots
+            rec["folds_handed_on"] = _folds_handed_on(ck)
     edged = workdir / GRAFT_FILE
     if edged.is_file():
         if last and not raw and WL is None and ck["passes"]:
