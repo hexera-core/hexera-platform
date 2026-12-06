@@ -146,8 +146,11 @@ def _load(session_id: str, token: str, kept=None):
         try:
             data = get_object_store().get_bytes(object_key=object_key(session_id, PREVIOUS_NAME))
         except ObjectNotFound:
-            return None
-        if _seal_of(data) != token:
+            data = b""
+        if not data or _seal_of(data) != token:
+            with _lock:                     # no map: never remembered as loaded (token_of answers from what it remembers)
+                _seen.pop(key, None)
+                _cache.pop(key, None)
             return None
     sealed = _seal_of(data)
     if sealed is not None and sealed != token:
@@ -393,14 +396,21 @@ def noted_faces(session_id: str, notes) -> tuple[list[dict], float, int]:
     (cad/simplify/simplify.pick_boxes): a face asked to be meshed finely is never removed first. Each once, in the
     order picked, with how many picks could NOT be placed (no map: every one) - the caller refuses the simplification
     over any, rather than run with a picked face unprotected. ([], 0.0, 0) with none picked."""
+    import json
+
     from meshpipeline.cad import face_map as FM
     from meshpipeline.contracts.user_notes import own_notes
 
     picked: list[tuple[str, object]] = []
+    seen: set[tuple[str, str]] = set()
     for n in own_notes(notes):
         for f in n.get("faces") or ():
             fid = str(f.get("id") or "") if isinstance(f, dict) else ""
-            if fid and all(fid != p for p, _ in picked):
+            # ONCE PER FACE PICKED, by its id AND what was stored of it: two notes either side of a re-check can name
+            # two faces by the same id (the map numbered anew) - each is placed, never the later one dropped unseen
+            key = (fid, json.dumps(f.get("sig"), sort_keys=True, default=str)) if fid else None
+            if key and key not in seen:
+                seen.add(key)
                 picked.append((fid, f.get("sig")))
     if not picked:
         return [], 0.0, 0

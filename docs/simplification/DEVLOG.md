@@ -3987,6 +3987,10 @@ Kept, with reasons:
   main's behaviour, kept as is until the owner decides it; only the words that rest on the repair are corrected.
 - The branch's size.
 
+Live, b802df5c5 (passes 145-147: a repair counts only when the simplification replaced it): own load simplified - 24
+fillets, the check 88.6 s, the staging proof 2.2 s, the three lines; marks: stale 409, ok 200, back with their map,
+gone 409; unticked: succeeded, no section; ticked: 24 fillets, 0.003%.
+
 ## 2026-12-06 - a hundred-and-forty-eighth review: nothing to fix
 
 Kept, with reasons:
@@ -4008,4 +4012,18 @@ Kept, with reasons:
 - The staging ladder's classification: the ninety-fourth (listed for the owner).
 - The simplify lane's soft limit: the hundred-and-twenty-first.
 - The map before copied on a re-check: the ninety-ninth and hundred-and-second.
+- The branch's size.
+
+## 2026-12-06 - a hundred-and-fiftieth review: notes naming two faces by one id; the map-before path forgets
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (raised as important) the noted picks were kept once per face id across every note: two notes either side of a re-check that named two faces by the same id (the map numbered anew) kept only the first - the later face neither placed nor counted lost, so a feature on it could be removed with nothing said | once per id AND what was stored of it: each is placed (or counted lost). Test: both faces placed (fails on the old code) |
+| 2 | (nit, the hundred-and-forty-third's path) with no map in force and the map before not this token's, `_load` returned without forgetting the token as loaded - `token_of` went on offering marks it could no longer confirm for up to a minute | that path forgets it too, as every other no-map path does |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- The proof's rungs with no floor: the eightieth, eighty-first and hundred-and-fourth.
+- An abandoned simplification thread beside the builder: the hundred-and-thirty-fourth (the owner's design question).
 - The branch's size.

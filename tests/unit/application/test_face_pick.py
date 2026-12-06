@@ -503,3 +503,24 @@ def test_the_map_before_is_read_when_no_map_is_in_force(store, monkeypatch, tmp_
     face_pick._seen.clear()
     fm, _, got = face_pick.snapshot(SID)
     assert fm is not None and got == token
+
+
+def test_two_notes_naming_two_faces_by_one_id_place_both(store, monkeypatch):
+    # a re-check between two notes numbered the faces anew: both name "Face_5", each a different face - the later one is
+    # placed too (or counted lost), never dropped unseen with its face left unprotected
+    from meshpipeline.cad import face_map as FM
+
+    class _Map:
+        xyz = [[0.0, 0.0, 0.0]]
+        names = ["Face_5", "Face_9"]
+    monkeypatch.setattr(face_pick, "current", lambda sid: (_Map(), 1.0))
+    boss, bore = {"area_m2": 1e-4, "centroid_m": [0, 0, 0]}, {"area_m2": 3e-5, "centroid_m": [0.1, 0, 0]}
+    monkeypatch.setattr(FM, "same_face", lambda fm, fid, sig, *, scale=1.0: sig is boss)
+    monkeypatch.setattr(FM, "find_face",
+                        lambda fm, fid, sig, *, scale=1.0, taken=frozenset(): "Face_5" if sig is boss else "Face_9")
+    monkeypatch.setattr(FM, "signature", lambda fm, k, *, scale=1.0: {"k": k})
+    monkeypatch.setattr(face_pick, "diag_on", lambda fm, scale: 0.1)
+    notes = [{"text": "fine on the boss", "faces": [{"id": "Face_5", "sig": boss}]},
+             {"text": "fine in the bore", "faces": [{"id": "Face_5", "sig": bore}]}]
+    faces, _, lost = face_pick.noted_faces(SID, notes)
+    assert lost == 0 and [f["id"] for f in faces] == ["Face_5", "Face_9"]
