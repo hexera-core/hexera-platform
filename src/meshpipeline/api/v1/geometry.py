@@ -1313,11 +1313,14 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     # the intake reads the form's repair choice, its simplification choice and the marks - in the words a later change
     # of unit makes again from the stored record (geometry_confirmation.choice_sentences)
     from meshpipeline.application.geometry_confirmation import choice_sentences
-    simplify_faces = (await _marked_faces(str(session_id), body)
-                      or await _hidden_marks_kept(str(session_id), body))
+    simplify_faces = await _marked_faces(str(session_id), body)
+    _faces_kept = False             # the marks are ones the form could not show (made on a map since replaced)
+    if not simplify_faces:
+        simplify_faces = await _hidden_marks_kept(str(session_id), body)
+        _faces_kept = bool(simplify_faces)
     _choices = choice_sentences({"repair_goal": body.repair_goal, "repair_auto_accept": body.repair_auto_accept,
                                  "simplify": body.simplify, "simplify_faces": simplify_faces,
-                                 "simplify_declined": _simplify_declined})
+                                 "simplify_faces_kept": _faces_kept, "simplify_declined": _simplify_declined})
     if _choices:
         message = f"{message} {_choices}"
     patches = patches_from(body)
@@ -1332,7 +1335,8 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     # re-read into - so a later change of unit re-reads it from that, never from a guess
     record = {"confirmed_at": time.time(), "owner_id": owner_id, "message": message,
               "patches": patches, **body.model_dump(), "scale_to_m": float(scale),
-              "simplify_faces": simplify_faces, "simplify_declined": _simplify_declined}
+              "simplify_faces": simplify_faces, "simplify_faces_kept": _faces_kept,
+              "simplify_declined": _simplify_declined}
     ours = json.dumps(record).encode()
     _put_bytes(store, key, ours)
 

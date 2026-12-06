@@ -527,6 +527,10 @@ async def test_marks_the_form_could_not_show_are_kept_when_the_tick_is_confirmed
     record = json.loads(store.objects[key])
     assert record["simplify"] is True
     assert record["simplify_faces"] == (marks if kept else {})
+    # marks kept from before a re-check are said as looked for, never as found (KEPT_MARKS_SENTENCE)
+    from meshpipeline.application.geometry_confirmation import KEPT_MARKS_SENTENCE
+    assert record["simplify_faces_kept"] is kept
+    assert (KEPT_MARKS_SENTENCE in record["message"]) is kept
     # unticked: dropped, whatever the form showed
     store.objects[key] = json.dumps({"simplify": True, "simplify_faces": marks}).encode()
     await route.confirm_check(SID, route.ConfirmIn(unit="mm", simplify=False, simplify_marks_lost=True), "alice",

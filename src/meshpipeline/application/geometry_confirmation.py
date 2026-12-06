@@ -564,11 +564,19 @@ def choice_sentences(record: Mapping) -> str:
             simplify_sentence(asked, own_load=bool(faces.get("held") and faces.get("loaded")))]
     if asked and (faces.get("held") or faces.get("loaded")):
         said.append(marked_faces_sentence(dict(faces)))
+        if record.get("simplify_faces_kept") is True:
+            # made on a face map since replaced: never stated as found - the run looks for them, and says so
+            said.append(KEPT_MARKS_SENTENCE)
     declined = SIMPLIFY_DECLINED.get(str(record.get("simplify_declined") or "")) if not asked else None
     if declined:
         # ticked, then dropped at confirmation (api/v1/geometry.py): never silent
         said.append(declined)
     return " ".join(x for x in said if x)
+
+
+#: marks confirmed again from before a re-check (api/v1/geometry._hidden_marks_kept): looked for, not yet found
+KEPT_MARKS_SENTENCE = ("They were marked before the part was checked again: the check looks for each on the part by "
+                       "its size and place, and the result says if one was not found.")
 
 
 def simplify_budget_pct() -> float:

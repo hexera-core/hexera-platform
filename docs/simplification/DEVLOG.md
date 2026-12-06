@@ -4143,3 +4143,16 @@ marked load ("less than 0.001%"), the check 114.5 s, the staging proof 2.2 s, th
 harness, not the product: it waited at most 2 minutes for the session's face map before picking, and the first check
 after a deploy runs on cold instances. Its wait is now 5 minutes (a pick on a session with no face map yet is a 404,
 which the console reads as no face there - the same as before any check).
+
+## 2026-12-06 - a hundred-and-sixtieth review: marks kept from before a re-check said as looked for
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) marks the form could not show, kept on a confirmation (`_hidden_marks_kept`), were declared as the faces the check solves under - stated as fact, though they were made on a face map since replaced and the worker may not find them | the confirmation records that they were kept (`simplify_faces_kept`), and the declaration adds: "They were marked before the part was checked again: the check looks for each on the part by its size and place, and the result says if one was not found." A change of unit re-reads it the same way. Test |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- "Not carried" beside an AI step that had no time: the result says both - the step's own "no time" note and why
+  the plan was its own (the hundred-and-fifteenth's test pairs them).
+- The map before copied on a re-check, the simplify lane's soft limit: answered before.
