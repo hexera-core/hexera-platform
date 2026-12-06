@@ -166,6 +166,45 @@ def spaces_count(fluid: dict) -> int:
         return 1
 
 
+#: INT-tmp16 (where): the inlet's space under this share of the largest space's volume is a pocket, not the passage
+SMALL_SPACE_SHARE = 0.05
+
+
+def _cm3(v_m3: float) -> str:
+    v = float(v_m3) * 1e6
+    return f"{v:.2g}" if v < 10 else f"{v:,.0f}"
+
+
+def inlet_space_where(spaces: list[dict], inlet: str) -> tuple[str, dict]:
+    """INT-tmp16 (where): the space the inlet opens into, in one plain sentence - its volume and a point in it
+    (millimetres) - and, when it is under SMALL_SPACE_SHARE of the largest space, that it is a small pocket the inlet
+    may be marked on by mistake. ('', {}) when the spaces carry no volume (the wording stays as it was)."""
+    import numpy as np
+    try:
+        vols = [float(sp.get("volume_m3") or 0.0) for sp in spaces]
+    except (TypeError, ValueError):
+        return "", {}
+    k = next((i for i, sp in enumerate(spaces) if inlet in (sp.get("openings") or [])), None)
+    if k is None or not vols[k] > 0.0:
+        return "", {}
+    facts: dict = {"inlet_space_cm3": round(vols[k] * 1e6, 4)}
+    words = f"The space {inlet} opens into holds about {_cm3(vols[k])} cm3"
+    pt = spaces[k].get("point")
+    try:
+        p = np.asarray(pt, float).reshape(3) * 1000.0
+        if np.isfinite(p).all():
+            facts["inlet_space_at_mm"] = [round(float(v), 1) for v in p]
+            words += " near (" + ", ".join(f"{float(v):.0f}" for v in p) + ") mm"
+    except (TypeError, ValueError):
+        pass
+    big = max(vols)
+    if big > 0.0 and vols[k] < SMALL_SPACE_SHARE * big:
+        facts["largest_space_cm3"] = round(big * 1e6, 4)
+        words += (f", far less than the largest space inside your part ({_cm3(big)} cm3), so {inlet} may be marked "
+                  "on a face that does not open into the passage")
+    return words, facts
+
+
 def unfed_spaces(fluid: dict, rec: dict) -> dict | None:
     """INT-tmp16 on the staged wall's and the inside wrap's passages (as fluid_solid does on the CAD kernel's spaces):
     the fluid is separate spaces and NONE holds an inlet and an outlet, so no flow passes and no mesh of it can be a
@@ -188,9 +227,17 @@ def unfed_spaces(fluid: dict, rec: dict) -> dict | None:
     kw = {"inlet": inlet, "outlets": " or ".join(cut_off) or "the other openings", "n": len(spaces),
           "groups": "; ".join(" + ".join(names) or "no opening" for names in held)}
     why = FS.why_words("two_fluids", **kw)
-    return {"code": "two_fluids", "words": FS.aside_words("two_fluids", **kw),
-            "problem": FS.problem_of("two_fluids", why[:1].upper() + why[1:] + ".",
-                                     {"inlet": inlet, "not_reached": cut_off, "spaces": held}),
+    where, where_facts = inlet_space_where(spaces, inlet)
+    words = FS.aside_words("two_fluids", **kw)
+    problem_words = why[:1].upper() + why[1:] + "."
+    if where:
+        # INT-tmp16 (where): the space the inlet opens into, its size and place - the stage shows it, the user sees
+        # at once whether the inlet is marked on the passage or on a pocket beside it
+        words = f"{FS.ASIDE_LEAD}{why}. {where}. {FS.ASIDE_TAIL}"
+        problem_words = f"{problem_words} {where}."
+    return {"code": "two_fluids", "words": words,
+            "problem": FS.problem_of("two_fluids", problem_words,
+                                     {"inlet": inlet, "not_reached": cut_off, "spaces": held, **where_facts}),
             "choices": [dict(c) for c in STOP_WAYS["two_fluids"]["choices"]],
             OC.WAY_KEY: dict(STOP_WAYS["two_fluids"])}
 
