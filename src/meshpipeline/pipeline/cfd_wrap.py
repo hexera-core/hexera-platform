@@ -517,6 +517,46 @@ def caveat_of(wrap: Mapping | None, *, executor_success: bool, failed_gate: str)
             **{k: rep.get(k) for k in keep if rep.get(k) is not None}}
 
 
+#: WRAP-told: where a wrap the ENGINE made itself is read - the delivered mesh's quality record. The hex core's wrapped
+#: wall (engines/bodyfit/wrapped_run.delivered, WRAP-6) and the inside wrap's fluid wall (cad/alpha_wrap/inside_stage,
+#: WRAP-8) both write {"wrap": {"wrapped": True, ...}} there. A wall re-meshed from a clean triangle file
+#: (wrap.direct, LAD-cfd-tmp15) is no wrap and carries no note.
+MESH_WRAP_KEYS = ("rule", "reason", "inside", "sealed_gap_mm", "wall_to_file_p95_mm", "wall_to_file_max_mm",
+                  "file_to_wall_max_mm", "sharp_edges_max_mm", "bare_spots", "words")
+
+
+def mesh_wrap_caveat(quality: Mapping | None, *, executor_success: bool, failed_gate: str) -> dict | None:
+    """The SAME note as the rung's (caveat_of) for a mesh an engine built on its own wrapped wall: never a wrapped
+    delivery without it. None unless the executor validated the mesh and its quality record says it was wrapped."""
+    if not executor_success or failed_gate or not isinstance(quality, Mapping):
+        return None
+    w = quality.get("wrap")
+    if not isinstance(w, Mapping) or not w.get("wrapped"):
+        return None
+    return {"kind": WRAPPED_SURFACE, "source": "mesh",
+            **{k: w.get(k) for k in MESH_WRAP_KEYS if w.get(k) not in (None, "")}}
+
+
+def _mesh_wrap_lines(c: Mapping) -> list[str]:
+    """The short note for an engine's own wrap: that it was wrapped, then the engine's own sentence (why, what changed
+    in mm, which spots); only when the engine said none, what changed from its numbers."""
+    lines = ["  - The mesh was built on a wrapped surface laid over your CAD, not on your exact faces."]
+    words = str(c.get("words") or "").strip()
+    if words:
+        return [*lines, f"    {words}"]
+    changed = []
+    if c.get("sealed_gap_mm"):
+        changed.append(f"gaps narrower than about {_mm(float(c['sealed_gap_mm']) / 1000.0)} were closed")
+    if c.get("sharp_edges_max_mm"):
+        changed.append(f"sharp edges were rounded by up to {_mm(float(c['sharp_edges_max_mm']) / 1000.0)}")
+    if c.get("wall_to_file_max_mm"):
+        changed.append(f"the wall sits up to {_mm(float(c['wall_to_file_max_mm']) / 1000.0)} from your CAD at the "
+                       "worst point")
+    if changed:
+        lines.append(f"    What changed: {'; '.join(changed)}.")
+    return lines
+
+
 def _mm(m: Any) -> str:
     from meshpipeline.cad.surface_wrap import _mm as mm
     try:
@@ -527,6 +567,8 @@ def _mm(m: Any) -> str:
 
 def caveat_lines(c: Mapping) -> list[str]:
     """The delivery's lines for a mesh built on the wrapped surface, in plain words."""
+    if c.get("source") == "mesh":
+        return _mesh_wrap_lines(c)
     from meshpipeline.pipeline import engine_fallback as lad
     words = str(c.get("words") or "").strip() or "Meshed on a wrapped surface"
     lines = [f"  - {words[0].upper()}{words[1:]}."]
@@ -578,7 +620,7 @@ WRAPPED_SURFACE_CLOSING = (
 
 __all__ = ["CAP_AFTER_NAMED_S", "DEGRADED_ENGINE", "RULE_CAP", "RULE_DISTANCE", "RULE_REPORT", "RULE_RUNG",
            "STATE_KEY", "WRAPPED_SURFACE", "WRAPPED_SURFACE_CLOSING", "WRAP_ENGINES", "cap_left_s", "capped",
-           "caveat_lines", "caveat_of",
+           "caveat_lines", "caveat_of", "mesh_wrap_caveat",
            "delivered", "next_step", "node_cfd_wrap", "opening_note", "read_report", "read_request",
            "record", "rung_steps", "step_note", "tried", "wanted", "why_not", "wrap_engine",
            "write_request"]
