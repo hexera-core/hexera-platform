@@ -429,7 +429,18 @@ def noted_faces(session_id: str, notes) -> tuple[list[dict], float, int]:
         # never guessed between, and a pick still on the part counted lost (the simplification then refused)
         exact = frozenset(fid for fid, sig in picked
                           if isinstance(sig, dict) and FM.same_face(fm, fid, sig, scale=scale))
+
+        def _where(sig) -> str:
+            # what was stored of a picked face: two picks that stored the same are ONE face picked twice (under two
+            # numbers, either side of a re-check) - never told apart by elimination onto a neighbour that also fits
+            return json.dumps({"a": (sig or {}).get("area_m2"), "c": (sig or {}).get("centroid_m")}, sort_keys=True,
+                              default=str) if isinstance(sig, dict) else ""
+        exact_where = {_where(sig) for fid, sig in picked if fid in exact}
+        placed_where: set[str] = set()
         for fid, sig in picked:
+            here = _where(sig)
+            if fid not in exact and here and (here in exact_where or here in placed_where):
+                continue        # the same face as a pick already placed (or still on its own number): kept once
             placed = frozenset(f["id"] for f in faces)
             now = _still_there(fm, fid, sig, scale, placed | (exact - {fid}))
             if now is None:
@@ -443,6 +454,8 @@ def noted_faces(session_id: str, notes) -> tuple[list[dict], float, int]:
                 # an earlier pick, renumbered, already is this face (find_face's own-id match does not look at `taken`)
                 continue
             faces.append({"id": now, "sig": FM.signature(fm, fm.names.index(now), scale=scale)})
+            if here:
+                placed_where.add(here)
         diag = diag_on(fm, scale)
     except Exception as exc:  # noqa: BLE001 - every pick unplaced: the simplification refuses, as for a lost face
         logger.warning("face pick: the %d face(s) picked with notes could not be placed on the face map (%s)",

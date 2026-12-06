@@ -175,11 +175,14 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     from meshpipeline.contracts.execution_guard import StaleWorkerFenced
 
     started: list = []
+    made: list = []                 # the simplified file this attempt writes: deleted when the attempt breaks
     try:
-        out = await _attempt(state, started=started)
+        out = await _attempt(state, started=started, made=made)
     except (StaleExecutionPublish, StaleWorkerFenced):
         raise                       # a newer generation owns the run: this worker stops, it does not decline
     except Exception as exc:  # noqa: BLE001 - a simplification that breaks is never the run's end (a malformed record)
+        for path in made:
+            path.unlink(missing_ok=True)    # nothing reads a file of an attempt that broke: never left in the workspace
         logger.warning("node_simplify_attempt: the simplification failed before it ran (%s) - continuing on the "
                        "geometry it had - job_id=%s", type(exc).__name__, state.get("job_id", "unknown"))
         out = _declined(f"the simplification failed: {type(exc).__name__}", outcome="failed", status="inconclusive")
@@ -190,7 +193,7 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
     return out
 
 
-async def _attempt(state: PipelineState, *, started: list) -> dict:
+async def _attempt(state: PipelineState, *, started: list, made: list) -> dict:
     """OFF TOUCHES NOTHING: with CAD_SIMPLIFY_ENABLED off this records the decline and returns before
     any kernel import. simplify_step_file checks the same switch again before its first kernel call.
     """
@@ -243,6 +246,7 @@ async def _attempt(state: PipelineState, *, started: list) -> dict:
     import uuid
 
     destination = source.with_name(f"{source.stem}-simplified.{uuid.uuid4().hex[:12]}{source.suffix}")
+    made.append(destination)
 
     import threading
     import time

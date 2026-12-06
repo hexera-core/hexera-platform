@@ -4096,10 +4096,28 @@ Kept, with reasons:
   mark never sent with another part's confirmation).
 - The screen margin: the owner's item. The branch's size.
 
+Live, 5c137a0fc (passes 153-155: an unreadable record asks for the marks again): own load simplified - 24 fillets,
+the check 91.7 s, the staging proof 2.2 s, the three lines; marks: stale 409, ok 200, back with their map, gone 409;
+unticked: succeeded, no section; ticked: 24 fillets, 0.003%.
+
 ## 2026-12-06 - a hundred-and-fifty-sixth review: nothing new to fix
 
 Kept, with reasons:
 - The simplified STEP delivered without checking its file is on this worker: it is checked - every delivery here goes
   through `_deliver_file`, which delivers nothing for a path that is not a file.
 - The resume's repaired CAD and the engine fallback: the owner's items.
+- The branch's size.
+
+## 2026-12-06 - a hundred-and-fifty-seventh review: one face picked twice kept once; a broken attempt's file deleted
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (raised as important, against the hundred-and-eighteenth) the noted picks still on their own numbers are taken first and never offered to another - so ONE face picked twice under two numbers (two notes either side of a re-check, the same stored area and centre) had its old-numbered pick searched for with the face itself taken, and placed by elimination on a neighbour that also fits (the other half of a split bore): a face nobody picked | a pick that stored the same area and centre as one already placed, or one still on its own number, is that face picked again: kept once, never searched for. Test (fails on the old code); the hundred-and-eighteenth's two halves now store what two faces would (the test had given both one record) |
+| 2 | (nit) a break after the simplified file was written and outside the attempt's own handlers (reading what it returned, the record after the promotion) declined the run as failed but left the file in the workspace | the node remembers the file the attempt makes and deletes it when the attempt breaks. Test: a break after the promotion leaves no file (fails on the old code) |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- (raised as important) the staging ladder's classification: the ninety-fourth (listed for the owner).
+- Marking before the stage settles: the sixteenth and after.
 - The branch's size.

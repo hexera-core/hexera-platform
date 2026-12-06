@@ -458,8 +458,9 @@ def test_a_renumbered_noted_pick_is_placed_beside_one_still_on_its_own_number(st
     monkeypatch.setattr(FM, "find_face", find)
     monkeypatch.setattr(FM, "signature", lambda fm, k, *, scale=1.0: {"k": k})
     monkeypatch.setattr(face_pick, "diag_on", lambda fm, scale: 0.1)
-    sig = {"area_m2": 1e-5, "centroid_m": [0, 0, 0]}
-    notes = [{"text": "fine", "faces": [{"id": "Face_5", "sig": sig}, {"id": "Face_9", "sig": sig}]}]
+    # two halves: near enough to both fit either, but two faces - what each pick stored differs
+    sig5, sig9 = {"area_m2": 1e-5, "centroid_m": [0, 0, 0]}, {"area_m2": 1e-5, "centroid_m": [0, 0, 1e-6]}
+    notes = [{"text": "fine", "faces": [{"id": "Face_5", "sig": sig5}, {"id": "Face_9", "sig": sig9}]}]
     faces, diag, lost = face_pick.noted_faces(SID, notes)
     assert lost == 0 and [f["id"] for f in faces] == ["Face_12", "Face_9"]
     # the same face picked twice (renumbered onto one still on its number): one face, never a lost pick
@@ -524,3 +525,30 @@ def test_two_notes_naming_two_faces_by_one_id_place_both(store, monkeypatch):
              {"text": "fine in the bore", "faces": [{"id": "Face_5", "sig": bore}]}]
     faces, _, lost = face_pick.noted_faces(SID, notes)
     assert lost == 0 and [f["id"] for f in faces] == ["Face_5", "Face_9"]
+
+
+def test_one_face_picked_twice_under_two_numbers_is_kept_once_never_matched_to_its_neighbour(store, monkeypatch):
+    # the same half of a split bore picked in two notes either side of a re-check: one pick still on its number
+    # (Face_9), the other under its old one (Face_5) - both stored the same area and centre. Searched for with Face_9
+    # taken, the old one would fit only the sibling half (Face_12) and be placed there: a face nobody picked
+    from meshpipeline.cad import face_map as FM
+
+    class _Map:
+        xyz = [[0.0, 0.0, 0.0]]
+        names = ["Face_9", "Face_12"]
+    monkeypatch.setattr(face_pick, "current", lambda sid: (_Map(), 1.0))
+    monkeypatch.setattr(FM, "same_face", lambda fm, fid, sig, *, scale=1.0: fid == "Face_9")
+
+    def find(fm, fid, sig, *, scale=1.0, taken=frozenset()):
+        if fid == "Face_9":
+            return "Face_9"                                              # its own number first, as find_face does
+        fits = [n for n in ("Face_9", "Face_12") if n not in taken and n != fid]
+        return fits[0] if len(fits) == 1 else None
+    monkeypatch.setattr(FM, "find_face", find)
+    monkeypatch.setattr(FM, "signature", lambda fm, k, *, scale=1.0: {"k": k})
+    monkeypatch.setattr(face_pick, "diag_on", lambda fm, scale: 0.1)
+    half = {"area_m2": 2e-5, "centroid_m": [0.01, 0.0, 0.0]}
+    notes = [{"text": "fine here", "faces": [{"id": "Face_5", "sig": dict(half)}]},
+             {"text": "and here", "faces": [{"id": "Face_9", "sig": dict(half)}]}]
+    faces, _, lost = face_pick.noted_faces(SID, notes)
+    assert [f["id"] for f in faces] == ["Face_9"] and lost == 0          # never Face_12

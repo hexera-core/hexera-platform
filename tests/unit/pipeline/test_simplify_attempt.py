@@ -577,3 +577,16 @@ def test_the_simplifier_measures_its_deadline_from_the_nodes_start(tmp_path, sim
     _run(_state(tmp_path))
     started = simplifies[0][2]["started_at"]
     assert before <= started <= time.monotonic()
+
+
+def test_an_attempt_that_breaks_after_its_file_was_written_leaves_no_file(tmp_path, simplifies, monkeypatch):
+    # the simplifier returned (its file written) and the attempt then broke reading what it returned: declined as
+    # failed, and the file is deleted - never left in the workspace
+    from meshpipeline.pipeline import simplify_attempt as SA
+
+    def broken(*a, **k):
+        raise TypeError("a record of another shape")
+    monkeypatch.setattr(SA, "_log", broken)                 # after the promotion: the record of what was done
+    out = _run(_state(tmp_path))
+    assert out["simplify_attempt"]["outcome"] == "failed" and "geometry" not in out
+    assert not list(Path(simplifies[0][0]).parent.glob("*-simplified*"))
