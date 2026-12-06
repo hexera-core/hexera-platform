@@ -149,9 +149,9 @@ def test_the_plans_group_names_are_not_said_twice_plural():
 
 def test_a_retry_says_why_and_never_a_leaky_reason():
     assert N.retry_line(2, {"words": "a degenerate element, so the next pass grows sizes more gently."}) == \
-        "Pass 1 did not pass every check. A degenerate element, so the next pass grows sizes more gently."
+        "The last try missed a quality check · trying again: a degenerate element, so the next pass grows sizes more gently."
     line = N.retry_line(3, {"words": "the next pass uses gmsh's other 3D algorithm (HXT)."})
-    assert line.startswith("Pass 2 did not pass every check") and not N.leaks(line)
+    assert line.startswith("The last try missed a quality check") and not N.leaks(line)
 
 
 def test_astep_publishes_only_plain_lines_of_a_known_kind():
@@ -240,5 +240,5 @@ def test_an_fea_pass_says_its_plan_its_machine_and_starts_the_mesh():
     rec2 = _Rec()
     asyncio.run(FD._narrate_pass(rec2, n=2, first=False, plan=plan, levers=[{"words": "the sizes grow more gently."}],
                                  machine={"where": "cloud_run", "memory_gib": 32}, budget_s=3600))
-    assert rec2.said[0]["text"].startswith("Pass 1 did not pass every check.")
+    assert rec2.said[0]["kind"] == "plan" and rec2.said[0]["text"].startswith("The last try missed a quality check")
     assert not any(N.leaks(s["text"]) for s in rec.said + rec2.said)

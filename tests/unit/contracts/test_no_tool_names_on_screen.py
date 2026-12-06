@@ -71,8 +71,7 @@ def test_three_whole_sentences_read_right():
         "I'd mesh this with a snapped cube mesh. An even-layer cube mesh would also work."
     fail = lad.Failure(kind="ENGINE", cause="engine_crashed", reason="it stopped before it finished the mesh")
     assert lad.switch_note("bodyfit", "snappy", fail) == (
-        "Hex core could not mesh this shape: it stopped before it finished the mesh. Trying a snapped cube mesh next "
-        "- same boundaries, same units, same settings you approved.")
+        "Hex core could not mesh this shape: it stopped before it finished the mesh · trying a snapped cube mesh next")
     rec = {"attempts": [{"attempt": 1, "engine": "vmtk", "reason": fail.reason},
                         {"attempt": 2, "engine": "cfmesh", "kind": "passed"}],
            "switches": [{"from": "vmtk", "to": "cfmesh", "reason": fail.reason, "changes": []}], "delivered_by": "cfmesh"}

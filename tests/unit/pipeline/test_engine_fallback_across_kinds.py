@@ -102,7 +102,7 @@ def test_the_switch_is_said_with_what_changes_and_recorded_under_its_rule():
 def test_a_same_kind_switch_still_says_nothing_changes():
     from meshpipeline.pipeline.engine_fallback import Failure
     note = lad.switch_note("cfmesh", "snappy", Failure(lad.ENGINE, "mesh_quality", "it broke"))
-    assert note.endswith("same boundaries, same units, same settings you approved.")
+    assert ", but " not in note and " · trying " in note
 
 
 def test_the_pick_record_names_the_rule_the_recommendation_used():

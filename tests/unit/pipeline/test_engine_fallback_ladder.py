@@ -180,7 +180,7 @@ def test_an_engine_that_cannot_mesh_the_shape_moves_to_the_same_contract_engine(
     assert out["builder_noop_count"] == 0
     sw = out["engine_ladder"]["switches"]
     assert sw == [sw[0]] and sw[0]["from"] == "cfmesh" and sw[0]["to"] == "snappy"
-    assert said and "Trying a snapped cube mesh next" in said[0] and "same boundaries" in said[0]
+    assert said and "trying a snapped cube mesh next" in said[0]
     assert events[0]["source"] == "fallback" and events[0]["chosen"] == "snappy"
     attempt = int(st["retry_count"]) + 1
     assert events[0]["from"] == "cfmesh"
@@ -819,7 +819,7 @@ def test_a_broken_mesh_moves_to_the_next_engine_even_with_attempts_to_spare(quie
     switch = out["engine_ladder"]["switches"][0]
     assert switch["why"] == "this engine's mesh of this shape came out broken"
     said, _ = quiet
-    assert any("negative-volume cells" in s and "Trying a snapped cube mesh" in s for s in said), said
+    assert any("negative-volume cells" in s and "trying a snapped cube mesh" in s for s in said), said
 
 
 def test_a_broken_mesh_on_a_user_named_engine_stays_and_is_offered_the_other(quiet):

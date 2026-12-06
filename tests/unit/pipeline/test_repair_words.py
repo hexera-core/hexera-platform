@@ -194,8 +194,8 @@ def test_a_clean_part_with_only_small_details_is_called_clean_not_defective(tmp_
     state = _state(tmp_path, *details, repair_status="clean")
     off = {"repair_attempt": {"attempted": False, "outcome": "off", "route": ""}}
     line = W.repair_check_words(state, off)
-    assert "defect" not in line and line.startswith("The repair check found nothing to fix; the part has") and "clean" not in line
-    assert "36 tiny edges and 6 sliver faces" in line and line.endswith("meshing your original file")
+    assert "defect" not in line and line.startswith("The repair check found nothing to fix; ") and "clean" not in line
+    assert "36 tiny edges and 6 sliver faces" in line and line.endswith("meshed as they are")
 
 
 def test_a_real_defect_is_still_said_as_one(tmp_path):
