@@ -3909,6 +3909,10 @@ Kept, with reasons:
   reached the reviewer - built from the simplified part).
 - The simplify lane's soft limit: the hundred-and-twenty-first.
 
+Live, 873d46e78 (passes 140-141: a record that is no record, a cancel during the hash): own load simplified - 24
+fillets, the check 93.2 s, the staging proof 2.2 s, the three lines; marks: stale 409, ok 200, back with their map,
+gone 409; unticked: succeeded, no section; ticked: 24 fillets, 0.003%.
+
 ## 2026-12-06 - a hundred-and-forty-second review: nothing new to fix
 
 Kept, with reasons:
@@ -3934,3 +3938,14 @@ Kept, with reasons:
 - The noted faces read at run start with waits: the hundred-and-thirty-fourth; a run whose notes pick no face reads
   no map at all (`noted_faces` returns before the read).
 - The branch's size.
+
+## 2026-12-06 - a hundred-and-forty-fourth review: two small ones fixed, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) a geometry state that cannot be read made `simplified_part_in_use` answer no - "resumed on the upload", the reviewer's note dropped, the simplified STEP not handed back - though its docstring says the lineage decides when there is nothing to compare | it does: an unreadable geometry leaves the lineage to decide. Test |
+| 2 | (nit) a file over the inspection's size bound returned before the inspection's opening line, so the feed showed the attempt's ending with no start | the lane opens before the size bound. Test |
+
+No rescreen: what is removed is not changed.
+
+Kept: the resume's repaired CAD and the screen margin (the owner's items), the branch's size.

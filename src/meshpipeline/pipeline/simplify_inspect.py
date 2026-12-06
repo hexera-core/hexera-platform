@@ -61,6 +61,12 @@ async def _inspect_node(state: PipelineState) -> dict:
     if Path(geometry.path).suffix.lower() not in _SIMPLIFIABLE_SUFFIXES:
         return {}  # a file the attempt never rewrites: it declines it as `format`, without this read
 
+    # THE LANE OPENS HERE, with a line of its own - before the size bound too, since a file over it still ends with
+    # the attempt's line: the inspection is the simplification's first step (up to CAD_SIMPLIFY_INSPECT_TIMEOUT_S), so
+    # the run box times it by the simplification's own limit, never the engine row's minute (run_progress LANE_SOFT_MS)
+    from meshpipeline.pipeline.simplify_attempt import _progress
+    await _progress(str(job_id), "Looking for small holes and fillets that could be removed…", op="inspecting")
+
     size = Path(geometry.path).stat().st_size
     if size > scfg.CAD_SIMPLIFY_INSPECT_MAX_BYTES:
         logger.info("node_simplify_inspect: %d bytes is over the inspection size bound - not "
@@ -70,12 +76,6 @@ async def _inspect_node(state: PipelineState) -> dict:
             "simplify_report": {"service_failure": "not_inspected_too_large", "size_bytes": size,
                                 "limit_bytes": scfg.CAD_SIMPLIFY_INSPECT_MAX_BYTES},
         }
-
-    # THE LANE OPENS HERE, with a line of its own: the inspection is the simplification's first step (up to
-    # CAD_SIMPLIFY_INSPECT_TIMEOUT_S), so the run box times it by the simplification's own limit, never the engine
-    # row's minute (render/run_progress LANE_SOFT_MS)
-    from meshpipeline.pipeline.simplify_attempt import _progress
-    await _progress(str(job_id), "Looking for small holes and fillets that could be removed…", op="inspecting")
 
     def _inspect():
         # imported inside the guard: a dependency that fails to import must not fail the mesh run

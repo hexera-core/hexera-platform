@@ -170,3 +170,12 @@ def test_the_inspection_opens_the_simplification_lane_with_a_line(tmp_path, monk
     SAID.clear()
     _run({"job_id": "t", "engine": "gmsh", "geometry": geometry_state(tmp_path)}, requested=False)
     assert SAID == []
+
+
+def test_a_file_over_the_size_bound_still_opens_the_lane(tmp_path, monkeypatch):
+    # its report is "not inspected", and the attempt then says its ending: the opening line is said first
+    import meshpipeline.settings.cad_simplify as scfg
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_INSPECT_MAX_BYTES", 1)
+    out = _run({"job_id": "t", "engine": "gmsh", "geometry": geometry_state(tmp_path)})
+    assert out["simplify_report"]["service_failure"] == "not_inspected_too_large"
+    assert [op for op, _ in SAID] == ["inspecting"]

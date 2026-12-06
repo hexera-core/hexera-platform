@@ -168,8 +168,8 @@ def simplified_part_in_use(state) -> bool:
     simp = (state or {}).get("simplify_lineage") or {}
     if not simp:
         return False
-    if not simp.get("simplified") or not (state or {}).get("geometry"):
-        return True
+    if not simp.get("simplified") or not (state or {}).get("geometry") or _meshed_identity(state) is None:
+        return True                     # nothing to compare (no geometry, or one that cannot be read): the lineage decides
     return simplified_cad_is_meshed(state) or handback_repair_in_use(state)
 
 

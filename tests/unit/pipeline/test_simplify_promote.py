@@ -455,3 +455,12 @@ def test_a_proof_given_no_time_is_not_proved_never_staged_unbounded(tmp_path, st
     with pytest.raises(simplify_promote.ProofOutOfTime):
         simplify_promote.promote(state, simplified=_simplified(tmp_path, original), budget_s=0.0)
     assert floors == []                                                     # stages_for never called
+
+
+def test_a_geometry_that_cannot_be_read_leaves_the_lineage_to_decide(tmp_path):
+    # never "resumed on the upload" for a geometry state nobody can compare: the lineage says it was simplified
+    from meshpipeline.pipeline.simplify_promote import simplified_part_in_use
+    upload, simplified = (_geo(tmp_path, n) for n in ("upload", "simplified"))
+    state, *_ = _lineages(upload, None, simplified)
+    state["geometry"] = {"not": "a geometry"}
+    assert simplified_part_in_use(state) is True
