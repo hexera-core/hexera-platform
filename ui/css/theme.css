@@ -1619,3 +1619,30 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 #workbench>.rr-tabs:has(+ .viewer[hidden] + .viewer[hidden]){display:none}
 /* a narrow canvas keeps its switches and legends; the mouse hint gives way */
 @container (max-width:760px){.rpv-hint{display:none}}
+
+/* ------------------------------------------------- the check panel, cleaned (5 Dec) ---- */
+/* one label and one control a row; short tags, never sentences; the file name as uploaded */
+.gc-lead b.gc-file::first-letter{text-transform:none}
+.gc-file{overflow-wrap:anywhere}
+.gc-tip{margin:4px 0 0;color:var(--text-faint);font-size:var(--fs-sm)}
+.gc-stage .rc-k{width:96px}
+.gc-unit-hint,.gc-stage .gc-unit-hint{display:inline;margin:0 0 0 8px;color:var(--text-faint);font-size:var(--fs-sm)}
+.gc-unit-hint[data-check="1"]{color:var(--warn)}
+.gc-unit-hint:empty{display:none}
+.gc-guess.gc-muted{color:var(--text-faint)}
+.gc-extents{display:flex;flex-wrap:nowrap;gap:8px}
+.gc-extents label{display:inline-flex;flex-direction:column;align-items:flex-start;gap:2px;font-size:var(--fs-xs)}
+.gc-extents .gc-num{width:52px;height:28px}
+.gc-hint:empty{display:none}
+.gc-actions{margin-top:10px;padding-top:12px}
+/* the repair choice: three cards, one short line each; the picked card takes the accent edge */
+.rc-opts{gap:8px}
+.rc-opt{padding:10px 12px;border-radius:var(--r-md,8px);cursor:pointer;transition:border-color .12s,background .12s}
+.rc-opt:hover{border-color:var(--border-strong);background:var(--surface-2)}
+.rc-opt:has(input:checked){border-color:var(--accent-line,var(--accent));background:var(--surface-2)}
+.rc-opt-t b{font-size:var(--fs-md)}
+.rc-opt-h{line-height:1.4}
+.rc-auto{padding:8px 12px;border-radius:var(--r-md,8px)}
+.rc-said{margin:0 0 8px;color:var(--text-faint);font-size:var(--fs-sm)}
+@media (prefers-reduced-motion:reduce){.rc-opt{transition:none}}
+.gc-stage .rc-choice>legend.rc-k{width:100%}

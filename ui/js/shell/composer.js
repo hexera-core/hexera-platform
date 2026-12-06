@@ -263,7 +263,7 @@ export async function watchGeometryCheck(sessionId) {
   const retryFn = async (step) => { const d = await retryGeometryCheck(sessionId, step); told = ""; return d; };
   // THE LIVE LINE'S OWN "Try again": the step the check last reported, run again, and the line
   // follows the fresh check at once rather than at the next poll
-  let retryAs = null, misses = 0, readySeen = false, confirmedSeen = false, fullDone = false;
+  let retryAs = null, misses = 0, readySeen = false, confirmedSeen = false, fullDone = false, askedOnce = "";
   // SHSTAGE-2: THE SHELL CHECK runs on its own and lands after the check: the stage is told each time its view moves
   // (and the choice settled at Proceed), and only then
   // (WORD-tmp2: the size line too - "Sizing the mesh..." lands as sizes after the check is ready)
@@ -402,6 +402,11 @@ export async function watchGeometryCheck(sessionId) {
       }
       if (stage) safeUpdate(stage, d);       // the banner: waiting on the chat, the unit, or the naming
       else if (stageFailed) deps.geometryCard(d);   // the card's Proceed follows the unit, in place
+    } else if (status === "ready" && d.named !== false && !stage && !stageFailed && !(d.thermal || d.route)) {
+      // NAMED BEFORE THE PURPOSE WAS SAID: the stage waits for the user's words, as it does on a scouted check. It
+      // used to open here anyway - as the flow form, whatever the user then said ("fea" in the chat, 5 Dec: the
+      // chat said "an FEA mesh" beside the fluid, far field and flow rows) - and the watch then stopped, so no
+      // later poll could turn it into the FEA stage
     } else if (status === "ready" && d.named !== false) {
       // NAMED ON THE PREVIEW (a big file whose full reading is still running): the watch goes on
       // until that reading lands, and the stage is handed the check once more when it does - not
@@ -411,6 +416,7 @@ export async function watchGeometryCheck(sessionId) {
         // THE SHELL CHECK LANDS AFTER THE CHECK IS READY (it starts with the FEA naming): the stage is told
         // only when the shell view moves, never the whole check on every poll
         followShell(d);
+        if (!stage && stageFailed) deps.geometryCard(d);   // the card follows a changed analysis too
       } else if (!readySeen || !waitingFull) {
         _checkState = "ready";
         if (stage) safeUpdate(stage, d);
@@ -420,20 +426,21 @@ export async function watchGeometryCheck(sessionId) {
       }
       // THROUGH OR AROUND, still undecided once the part is named (FLOW-4): the server asked its one question,
       // drawn here with its two buttons beside the stage; a press sets the stage's form (sendText)
-      if (d.ask && d.ask.reply) { deps.chat("assistant", d.ask.reply); deps.choices(d.ask.choices || [], sendText); }
-      readySeen = true;
-      if (!waitingFull) {
-        if (!fullDone) { fullDone = true; shellSig = shellSigOf(d); }
-        // the check is done, but an FEA stage still waits on its shell check (dev, 7 Nov: ready on the worker in
-        // 10 s, the panel still "measuring the walls…" 18 minutes later - the watch had stopped here)
-        // ...and on its size line (WORD-tmp2: "Sizing the mesh..." stood for good once the watch stopped here)
-        if (!(stage && ((stage.awaitsShell && stage.awaitsShell()) || (stage.awaitsPlan && stage.awaitsPlan())))) return;
+      // (asked once: the watch goes on below, and the same question is never said twice)
+      if (d.ask && d.ask.reply && d.ask.reply !== askedOnce) {
+        askedOnce = d.ask.reply; deps.chat("assistant", d.ask.reply); deps.choices(d.ask.choices || [], sendText);
       }
+      readySeen = true;
+      if (!waitingFull && !fullDone) { fullDone = true; shellSig = shellSigOf(d); }
+      // THE WATCH GOES ON UNTIL PROCEED. An FEA stage waits on its shell check and its size line (dev, 7 Nov; WORD-
+      // tmp2) - and any open stage can still be the wrong analysis: the user may say "fea" (or "CFD") in the chat
+      // before Proceed, and only a later poll re-opens the stage as that one (above). A confirmed check ends it.
     }
     await new Promise((r) => setTimeout(r, CHECK_POLL_MS));
   }
-  // the watch gave up: the line says so and stops, instead of counting up for good
-  if (getState.sessionId() === sessionId) deps.checkProgress(null, { ended: true });
+  // the watch gave up: the line says so and stops, instead of counting up for good - unless the check was done and
+  // the watch was only keeping the open stage on the analysis the user said
+  if (getState.sessionId() === sessionId && !fullDone) deps.checkProgress(null, { ended: true });
 }
 
 /* AFTER A RUN ENDS THE CONVERSATION GOES ON. The next message starts another run on the same

@@ -22,7 +22,7 @@
 import { getGeometrySkin, getShellSurface } from "../api/endpoints.js";
 import { esc } from "../core/format.js";
 import { applyFlow, bindAxis, bindUnit, changedAnswers, editsLine, extentAlong, followSuggestion, followUnit, formHtml,
-  markConfirmed, noteDrawn, readExternal, readForm, rowHtml, servedProposal, shown, tableHead, unitChoiceHint,
+  markConfirmed, noteDrawn, readExternal, readForm, rowHtml, servedProposal, shown, sizeWords, tableHead, unitChoiceHint,
   unitChoiceNeeded, unitOf } from "../render/geometry_form.js";
 import { bindFeaPanel, bindMeasure, effectiveMeshAs, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan, settlePlan, interfaceMarks,
   lightSpotRow, shellLegendHtml, shellMarks, showsShell, wallColour } from "../render/fea_form.js";
@@ -171,11 +171,13 @@ function bindStageTools(box, sessionId, s) {
   return tb;
 }
 
+/** The panel's header: the file as it was uploaded (the part's name when the server has no file name), its size
+ *  in one sensible unit, and - only when the part carries stickers - one short muted hint. */
 function leadHtml(p) {
-  const size = (p.size_mm || []).map((v) => shown(v, p)).join(" x ");
-  return `<div class="gc-part"><b>${esc(p.part || "the part")}</b>${size ? `<span class="gc-size">${esc(size)} <span class="gc-u">${unitOf(p)}</span></span>` : ""}</div>
-    <p>Turn the part and click a sticker to select its row. Fix any name or role, add or remove a
-    sticker, then proceed: the questions that follow skip everything confirmed here.</p>`;
+  const size = sizeWords(p);
+  const tip = (p.openings || []).length ? `<p class="gc-tip">Click a sticker on the part to edit it.</p>` : "";
+  return `<div class="gc-part"><b class="gc-file">${esc(p.file || p.part || "the part")}</b>`
+    + `${size ? `<span class="gc-size">${esc(size)}</span>` : ""}</div>${tip}`;
 }
 
 /** Open the check as a stage. `d` is the check the API served (its `proposal` is what is shown;
@@ -199,7 +201,7 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
   document.getElementById(id)?.remove();
   const box = document.createElement("div"); box.className = "viewer gc-stage"; box.id = id;
   box.innerHTML = `<div class="v-bar gc-panel">
-      <div class="v-row v-titlerow"><b class="v-title">Geometry check</b><span class="v-meta">what Hexera sees</span></div>
+      <div class="v-row v-titlerow"><b class="v-title">Geometry check</b></div>
       <div class="gc-banner" hidden><span class="gc-spin" aria-hidden="true"></span><span class="gc-banner-text"></span><span class="gc-banner-act"></span></div>
       <div class="gc-lead">${leadHtml(p)}</div>
       <div class="gc-form">${formHtml(p)}</div>

@@ -759,7 +759,7 @@ def test_a_run_may_skip_review_only_when_the_organisation_allows_it(live):
       return {locked, open};
     })()""")
     assert out["locked"]["disabled"] and not out["locked"]["checked"] and out["locked"]["afterPick"]
-    assert "An admin can allow skipping it" in out["locked"]["help"]
+    assert "An admin can change this" in out["locked"]["help"]
     assert out["locked"]["body"]["repair_auto_accept"] is False
     assert out["open"]["disabled"] is False
 

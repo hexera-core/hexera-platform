@@ -21,7 +21,7 @@ import { attemptsLabel, reasoningHeader } from "../core/events.js";
 // the run box's four rows and which backend stage feeds which: the one table, for every route
 import { DESIGNS_IN, ROWS, ROW_KEYS, STAGE_ROW, engineWords, rowDef, rowFor, startsBuild } from "../core/run_rows.js";
 import { applyFlow, bindAxis, bindUnit, displayText, followAxis, followSuggestion, followUnit, formHtml, markConfirmed,
-  readForm, shown, unitChoiceHint, unitChoiceNeeded, unitOf } from "./geometry_form.js";
+  readForm, shown, sizeWords, unitChoiceHint, unitChoiceNeeded, unitOf } from "./geometry_form.js";
 // the card keeps the user's answers through a re-draw and says back what they changed
 import { changedAnswers, editsLine, noteDrawn, servedProposal } from "./geometry_form.js";
 // a thermal model (an ECXML upload) has its own panel, card or stage alike
@@ -694,10 +694,11 @@ export const Stage = {
     const hero=pics.find(x=>x.name==='iso')||pics.find(x=>x.name!=='overview')||pics[0];
     const thumbs=pics.filter(x=>x!==hero&&x.name!=='overview').slice(0,8).map(x=>
       `<img class="gc-thumb" src="${x.url}" alt="${esc(x.name)}" title="${esc(x.name)}" loading="lazy">`).join('');
-    const size=(p.size_mm||[]).map(v=>shown(v,p)).join(' x ');
-    const html=`<div class="who">Geometry check · what Hexera sees</div>
+    // the file as uploaded and its size in one sensible unit (the unit box below keeps the size in step)
+    const size=sizeWords(p);
+    const html=`<div class="who">Geometry check</div>
       <div class="req-card gc-card">
-        <div class="rc-h">${esc(p.part||'the part')}${size?` · ${esc(size)} <span class="gc-u">${unitOf(p)}</span>`:''}</div>
+        <div class="rc-h"><span class="gc-file">${esc(p.file||p.part||'the part')}</span>${size?` · <span class="gc-size">${esc(size)}</span>`:''}</div>
         ${hero?`<img class="gc-overview" src="${hero.url}" alt="the part, with a numbered sticker on each opening" title="click to enlarge">`:''}
         ${thumbs?`<div class="gc-thumbs">${thumbs}</div>`:''}
         ${formHtml(p)}

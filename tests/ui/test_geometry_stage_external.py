@@ -226,30 +226,28 @@ def _unsure_check() -> dict:
     return check
 
 
-def test_the_setup_is_said_in_plain_lines_and_one_pick_answers_the_question(live):
+def test_the_setup_is_the_form_itself_with_one_check_tag_where_the_axis_is_a_guess(live):
+    # the server's plain lines and its direction question only repeated the rows below them (cleaned 5 Dec): the
+    # "Flow along" row carries the one "check" tag, and turning it is the answer
     _open_stage(live, _unsure_check())
     state = live.evaluate(f"""(() => {{
       const root = document.getElementById('gstage-{SESSION}');
-      const lines = [...root.querySelectorAll('.gc-setup-line')].map(l => l.textContent.trim());
-      const ask = root.querySelector('.gc-ask');
-      const picks = [...root.querySelectorAll('.gc-pick-axis')].map(b => b.textContent.trim());
-      const shown = {{lines, ask: ask.textContent.trim(), askHidden: ask.hidden, picks}};
-      root.querySelector('.gc-pick-axis[data-axis="+y"]').click();
-      return {{shown, axis: root.querySelector('.gc-axis').value, ref: root.querySelector('.gc-ref').value,
-               askHidden: ask.hidden, line: root.querySelector('.gc-setup-line[data-k="flow_axis"]').textContent.trim(),
+      const axis = root.querySelector('.gc-axis');
+      const shown = {{lines: root.querySelectorAll('.gc-setup-line, .gc-pick-axis').length,
+                     tag: (axis.parentElement.querySelector('.gc-guess') || {{}}).textContent,
+                     text: root.querySelector('.gc-panel').innerText}};
+      axis.value = '+y'; axis.dispatchEvent(new Event('change', {{bubbles: true}}));
+      return {{shown, axis: axis.value, ref: root.querySelector('.gc-ref').value,
                box: window._vdbg['gstage:{SESSION}'].external().box}};
     }})()""")
     shown = state["shown"]
-    assert shown["lines"] == ["Air flows along the 4.2 m length (+x) please check", "In free air measured",
-                              "Far field: 5 lengths ahead, 10 behind, 5 to each side, 5 above and below our default"], shown
-    assert shown["ask"].startswith("Which way does the air flow") and shown["askHidden"] is False
-    assert shown["picks"] == ["along the length (+x)", "across it (+y)"]
-    # the pick turns the select: the reference length follows it, the question goes, the line is the user's
-    assert state["axis"] == "+y" and state["ref"] == "1800" and state["askHidden"] is True, state
-    assert state["line"] == "Air flows along +y your choice" and state["box"] is True
+    assert shown["lines"] == 0 and shown["tag"] == "check", shown
+    assert "Which way does the air flow" not in shown["text"] and "Air flows along" not in shown["text"], shown
+    # the select turned: the reference length follows it
+    assert state["axis"] == "+y" and state["ref"] == "1800" and state["box"] is True, state
     body = _proceed(live)
     assert body["flow_axis"] == "+y" and body["reference_length_mm"] == 1800 and body["reference_length_typed"] is False
-    assert_clean(live, "the external set-up lines")
+    assert_clean(live, "the external set-up rows")
 
 
 def test_the_plan_card_says_each_boundary_once_in_plain_words(live):

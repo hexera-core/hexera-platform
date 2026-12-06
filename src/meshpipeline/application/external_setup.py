@@ -98,10 +98,13 @@ def _vehicle_nose(facts: dict) -> str | None:
     return nose if nose in AXES else None
 
 
-def _length_words(size, axis: str, scale_to_m: float) -> str:
+def _length_words(size, axis: str) -> str:
+    """The part's length along `axis` in words. The proposal's `size_mm` is already real millimetres under the
+    unit in effect (the scale was applied when it was read), so it is never scaled again: a 0.182 m plate drawn
+    in metres was said to be "182 m" long when it was (2026-12-05)."""
     from meshpipeline.contracts.unit_plausibility import length_words
 
-    return length_words(length_along(size, axis) * 0.001 * (float(scale_to_m or 0.001) / 0.001))
+    return length_words(length_along(size, axis) * 0.001)
 
 
 def _flip(axis: str) -> str:
@@ -221,8 +224,7 @@ def _direction(proposal: dict, facts: dict, said: SetupWords, size, up: str, *, 
            "flow_axis_by": by, "flow_axis_check": check, "flow_axis_front_to_back": front_to_back,
            "flow_axis_guessed": bool(proposal.get("flow_axis_guessed")) or check or by == BY_PICTURES}
     if check:
-        out["flow_axis_question"] = direction_question(
-            size, up, axis, float(proposal.get("scale_to_m") or facts.get("scale_to_m") or 0.001), up_settled)
+        out["flow_axis_question"] = direction_question(size, up, axis, up_settled)
         out["flow_axis_choices"] = direction_choices(size, up, axis, up_settled)
     return out
 
@@ -246,15 +248,15 @@ def direction_choices(size, up: str, axis: str, up_settled: bool = True) -> list
     return [first, second]
 
 
-def direction_question(size, up: str, axis: str, scale_to_m: float = 0.001, up_settled: bool = True) -> str:
+def direction_question(size, up: str, axis: str, up_settled: bool = True) -> str:
     """ONE SHORT QUESTION (SETUP-5) when the direction is a guess."""
     length, width = horizontal(size, up, up_settled)
-    return (f"Which way does the air flow: along the {_length_words(size, length, scale_to_m)} length ({length}) "
-            f"or across it, along the {_length_words(size, width, scale_to_m)} width ({width})?")
+    return (f"Which way does the air flow: along the {_length_words(size, length)} length ({length}) "
+            f"or across it, along the {_length_words(size, width)} width ({width})?")
 
 
 # ------------------------------------------------------------------------------ the card ----
-def direction_line(p: dict, scale_to_m: float = 0.001) -> str:
+def direction_line(p: dict) -> str:
     """"Air flows front to back, along the 1.05 m length (+x)" - one plain line."""
     size = p.get("size_mm") or [0.0, 0.0, 0.0]
     axis = str(p.get("flow_axis") or "")
@@ -262,7 +264,7 @@ def direction_line(p: dict, scale_to_m: float = 0.001) -> str:
         return "Which way the air flows is not settled - set it below."
     up = up_or_default(p.get("up_axis"))
     length, width = horizontal(size, up, up_settled_of(p))
-    span = _length_words(size, axis, scale_to_m)
+    span = _length_words(size, axis)
     if axis[1] == length:
         lead = "Air flows front to back, along the" if p.get("flow_axis_front_to_back") else "Air flows along the"
         text = f"{lead} {span} length ({axis})"
@@ -299,8 +301,7 @@ def _source(by: str, why: str, check: bool) -> str:
 def setup_lines(p: dict, facts: dict | None = None) -> list[dict]:
     """The two lines the card shows over the set-up fields, each with where it came from and
     whether the user should check it: [{key, text, source, check}]."""
-    scale = float(p.get("scale_to_m") or (facts or {}).get("scale_to_m") or 0.001)
-    lines = [{"key": "flow_axis", "text": direction_line(p, scale),
+    lines = [{"key": "flow_axis", "text": direction_line(p),
               "source": _source(str(p.get("flow_axis_by") or ""), str(p.get("flow_axis_from") or ""),
                                 bool(p.get("flow_axis_check"))),
               "check": bool(p.get("flow_axis_check"))},

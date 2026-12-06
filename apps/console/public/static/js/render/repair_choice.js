@@ -31,7 +31,7 @@ export function repairChoiceHtml(p) {
       + `${o.key === c.goal ? " checked" : ""} aria-describedby="${oid}-help">`
       + `<span class="rc-opt-t"><b>${esc(o.label)}</b><span class="rc-opt-h" id="${oid}-help">${esc(o.help)}</span></span></label>`;
   }).join("");
-  const said = c.fromChat ? `<p class="rc-said">Set from your message. Change it here if you like.</p>` : "";
+  const said = c.fromChat ? `<p class="rc-said">Set from your message.</p>` : "";
   const off = c.goal === "off";
   return `<fieldset class="rc-choice" data-start="${esc(c.goal)}">
       <legend class="rc-k">What should we do with your CAD?</legend>
@@ -40,10 +40,10 @@ export function repairChoiceHtml(p) {
       <label class="rc-auto"${c.autoAcceptAllowed ? "" : ' data-locked="1"'}>
         <input type="checkbox" class="rc-auto-box" aria-describedby="${id}-auto-help"${c.autoAccept && c.autoAcceptAllowed ? " checked" : ""}`
         + `${off || !c.autoAcceptAllowed ? " disabled" : ""}>
-        <span>Accept repairs without asking (skip review)
+        <span>Accept repairs without asking
           <span class="rc-opt-h" id="${id}-auto-help">${c.autoAcceptAllowed
-            ? "Larger changes, like closing a gap, are normally shown to you before they are kept."
-            : "Your organisation shows larger repairs for review. An admin can allow skipping it in Settings, Meshing."}</span></span>
+            ? "Larger fixes, like closing a gap, are shown to you first unless this is on."
+            : "Your organisation reviews larger repairs. An admin can change this in Settings, Meshing."}</span></span>
       </label>
     </fieldset>`;
 }

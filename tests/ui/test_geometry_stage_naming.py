@@ -306,8 +306,9 @@ def test_a_file_with_no_unit_waits_on_the_chat_for_that_alone_and_a_failed_namin
                lead: root.querySelector('.gc-lead').textContent}};
     }})()""")
     assert waiting["proceedOn"] is True and "unit" in waiting["banner"] and waiting["nameOn"] is True, waiting
-    assert waiting["unit"] == "mm" and "1 m long" in waiting["hint"] and waiting["symbols"] == ["mm"], waiting
-    assert "1000 x 500 x 500 mm" in waiting["lead"], waiting
+    # the unit box carries one short tag; the header says the size in one sensible unit (1000 mm = 1 m)
+    assert waiting["unit"] == "mm" and waiting["hint"] == "check" and waiting["symbols"] == ["mm"], waiting
+    assert "1 × 0.5 × 0.5 m" in waiting["lead"], waiting
     # the user says the file is in metres: every size follows, and so does the length in words
     chosen = live.evaluate(f"""(() => {{
       const root = document.getElementById('gstage-{SESSION}-unit'), sel = root.querySelector('.gc-unit');
@@ -315,8 +316,8 @@ def test_a_file_with_no_unit_waits_on_the_chat_for_that_alone_and_a_failed_namin
       return {{hint: root.querySelector('.gc-unit-hint').textContent, symbols: [...new Set([...root.querySelectorAll('.gc-u')].map(e => e.textContent))],
                size: root.querySelector('.gc-table tbody tr .gc-dim').textContent, lead: root.querySelector('.gc-lead').textContent}};
     }})()""")
-    assert "1 km long" in chosen["hint"] and "your choice" in chosen["hint"] and chosen["symbols"] == ["m"], chosen
-    assert chosen["size"] == "400 m across" and "1000 x 500 x 500 m" in chosen["lead"], chosen
+    assert chosen["hint"] == "" and chosen["symbols"] == ["m"], chosen          # the user's own pick needs no tag
+    assert chosen["size"] == "400 m across" and "1 × 0.5 × 0.5 km" in chosen["lead"], chosen
     # the chat settled it meanwhile (centimetres): a box the user has set keeps the user's word
     opened = live.evaluate(f"""(() => {{
       window.__stage5.update(__SCOUTED__);
@@ -366,8 +367,7 @@ def test_a_unit_settled_in_the_chat_reaches_an_untouched_unit_box(live):
       return {{unit: root.querySelector('.gc-unit').value, hint: root.querySelector('.gc-unit-hint').textContent,
                symbols: [...new Set([...root.querySelectorAll('.gc-u')].map(e => e.textContent))]}};
     }})()""".replace("__SETTLED__", json.dumps(settled)))
-    assert followed["unit"] == "in" and followed["symbols"] == ["in"] and "confirmed" in followed["hint"], followed
-    assert "25.4 m long" in followed["hint"], followed                   # 1000 inches
+    assert followed["unit"] == "in" and followed["symbols"] == ["in"] and followed["hint"] == "", followed
     # THE NAMING RE-READ THE FACTS in metres and served them a thousand times larger: the stage
     # keeps the scout's own numbers (its scene was drawn from them), the unit box says metres,
     # and every size reads right - "400 m across", not 0.4 - with the model's names taken
@@ -381,8 +381,8 @@ def test_a_unit_settled_in_the_chat_reaches_an_untouched_unit_box(live):
                sizes: [...root.querySelectorAll('.gc-table tbody tr .gc-dim:not(.gc-pos)')].map(e => e.textContent.trim()),
                names: [...root.querySelectorAll('.gc-name')].map(i => i.value), lead: root.querySelector('.gc-lead').textContent}};
     }})()""".replace("__READY__", json.dumps(ready)))
-    assert reread["unit"] == "m" and "1 km long" in reread["hint"], reread
-    assert reread["sizes"] == ["400 m across", "400 m across"] and "1000 x 500 x 500 m" in reread["lead"], reread
+    assert reread["unit"] == "m", reread
+    assert reread["sizes"] == ["400 m across", "400 m across"] and "1 × 0.5 × 0.5 km" in reread["lead"], reread
     assert reread["names"] == ["water_in", "air_out"], reread
     live.evaluate("window.__stage6.release()")
     assert_clean(live, "the geometry stage following the chat's unit")

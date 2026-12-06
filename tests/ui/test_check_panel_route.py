@@ -1,0 +1,127 @@
+# Responsibility: Verify the geometry check opens on the stage of the analysis the user said - an FEA job never shows
+# the flow form (fluid, far field, flow direction) - and that the cleaned-up flow panel keeps every control while it
+# drops the summary lines, the direction question and the long notes.
+# Boundaries: the page the user is served, with its own composer and stage; only the network is stood in for.
+from __future__ import annotations
+
+import json
+
+import pytest
+from conftest import assert_clean
+
+pytestmark = pytest.mark.ui
+
+
+def _skin() -> dict:
+    from meshpipeline.cad.stl_io import _box_triangles
+    from meshpipeline.render.viewer_pack import stl_response
+    resp = stl_response({"skin": _box_triangles((0.0, 0.0, 0.0), (0.182, 0.182, 0.0254))}, {}, "m")
+    resp.update(is_mesh=False, cell_count=0)
+    return resp
+
+
+#: the plate of the 5 Dec screenshot: 0.182 x 0.182 x 0.0254 m, drawn in metres, its file name as uploaded
+PROPOSAL = {"part": "Abc 00000007 b33a step 000", "file": "abc_00000007_b33a_step_000.step",
+            "input_kind": "solid-body", "flow": "external", "openings": [], "size_mm": [182.1, 182.0, 25.4],
+            "seed_point_mm": None, "flow_axis": "+x", "flow_axis_guessed": True, "flow_axis_check": True,
+            "reference_length_mm": 182.1, "extents": {"upstream": 5, "downstream": 10, "lateral": 5, "vertical": 5},
+            "grounded": False, "unit": "m", "unit_basis": "file_declared", "scale_to_m": 1.0,
+            "repair_auto_accept_allowed": False,
+            "notes": ["The flow is proposed along +x: the part is longest along x. Please confirm it on the picture."],
+            "setup_lines": [{"key": "flow_axis", "text": "Air flows along the 18.2 cm length (+x)", "source": "",
+                             "check": True}, {"key": "grounded", "text": "In free air", "source": "", "check": False}],
+            "setup_question": "Which way does the air flow: along the 18.2 cm length (x) or across it?",
+            "flow_axis_choices": ["+x", "+y"]}
+
+FEA = {"question": "Is this your part and are the units right?", "bodies": 1, "clean": True,
+       "clean_summary": "watertight", "single_part_only": "", "can_proceed": True}
+
+
+def _check(route: str) -> dict:
+    out = {"status": "ready", "named": True, "skin": True, "pictures": [], "route": route, "proposal": PROPOSAL}
+    if route == "fea":
+        out["fea"] = FEA
+    return out
+
+
+def _watch(live, sid: str, routes: list[str]) -> None:
+    """The watch over a stood-in check whose route moves through `routes`, one poll each (the last one stays)."""
+    live.evaluate("""(async () => {
+      const SKIN = __SKIN__, CHECKS = __CHECKS__;
+      const json = (v) => Promise.resolve(new Response(JSON.stringify(v), {status: 200, headers: {'Content-Type': 'application/json'}}));
+      const real = window.fetch.bind(window);
+      window.__polls = 0;
+      window.fetch = (u, o) => {
+        const url = String(u);
+        if (url.includes('/geometry/__S__/check/skin')) return json(SKIN);
+        if (url.includes('/geometry/__S__/check')) {
+          const c = CHECKS[Math.min(window.__polls, CHECKS.length - 1)]; window.__polls += 1; return json(c); }
+        return real(u, o);
+      };
+      const { set } = await import('/static/js/core/state.js');
+      set.sessionId('__S__');
+      const C = await import('/static/js/shell/composer.js');
+      C.watchGeometryCheck('__S__');
+    })()""".replace("__SKIN__", json.dumps(_skin())).replace("__CHECKS__", json.dumps([_check(r) for r in routes]))
+       .replace("__S__", sid), timeout=60)
+
+
+def test_a_check_ready_before_the_purpose_is_said_waits_and_then_opens_as_fea(live):
+    # the check was named before the user said what the mesh is for; the user then typed "fea": the stage must never
+    # have opened as the flow form, and it opens as the FEA stage once the words settle it
+    sid = "route-wait-fea"
+    _watch(live, sid, ["", "", "fea"])
+    live.wait_for(f"document.querySelector('#gstage-{sid}.fea-stage')", timeout=90, what="the FEA stage to open")
+    out = live.evaluate(f"""(() => {{
+      const root = document.getElementById('gstage-{sid}');
+      return {{flowForm: !!root.querySelector('.gc-flow, .gc-axis, .gc-extents'), polls: window.__polls}};
+    }})()""")
+    assert out["flowForm"] is False, out
+    assert out["polls"] >= 3, out
+    assert_clean(live, "the FEA stage after a late purpose")
+
+
+def test_an_open_flow_stage_turns_into_the_fea_stage_when_the_user_says_fea(live):
+    # the flow stage was open and unconfirmed when the user typed "fea": the watch kept going, so the stage follows
+    sid = "route-flow-to-fea"
+    _watch(live, sid, ["flow", "flow", "flow", "fea"])
+    live.wait_for(f"document.querySelector('#gstage-{sid}.fea-stage')", timeout=90,
+                  what="the flow stage to be replaced by the FEA stage")
+    flow_left = live.evaluate(f"!!document.querySelector('#gstage-{sid} .gc-flow')")
+    assert flow_left is False
+    assert_clean(live, "the flow stage turned to FEA")
+
+
+def test_the_flow_panel_is_clean_and_keeps_every_control(live):
+    sid = "panel-clean"
+    _watch(live, sid, ["flow"])
+    live.wait_for(f"window._vdbg && window._vdbg['gstage:{sid}']", timeout=90, what="the geometry stage to open")
+    out = live.evaluate(f"""(() => {{
+      const root = document.getElementById('gstage-{sid}');
+      const panel = root.querySelector('.gc-panel');
+      return {{title: panel.querySelector('.v-titlerow').textContent.trim(),
+               file: panel.querySelector('.gc-file').textContent, size: panel.querySelector('.gc-size').textContent,
+               text: panel.innerText,
+               controls: ['.gc-kind', '.gc-unit', '.gc-flow', '.gc-axis', '.gc-ref', '.gc-ground', '.gc-proceed']
+                 .filter(s => !panel.querySelector(s)),
+               extents: [...panel.querySelectorAll('.gc-extents input[data-k]')].map(i => i.dataset.k),
+               extentLabels: [...panel.querySelectorAll('.gc-extents label')].map(l => l.textContent.trim()),
+               axisTag: (panel.querySelector('.gc-axis').parentElement.querySelector('.gc-guess') || {{}}).textContent,
+               unitHint: panel.querySelector('.gc-unit-hint').textContent,
+               repair: [...panel.querySelectorAll('.rc-choice input[type=radio]')].length,
+               auto: !!panel.querySelector('.rc-auto'), hint: panel.querySelector('.gc-hint').textContent}};
+    }})()""")
+    assert out["title"] == "Geometry check", out
+    assert out["file"] == "abc_00000007_b33a_step_000.step", out
+    assert out["size"] == "182 × 182 × 25 mm", out
+    assert out["controls"] == [], out
+    assert out["extents"] == ["upstream", "downstream", "lateral", "vertical"], out
+    assert out["extentLabels"] == ["ahead", "behind", "sides", "above"], out
+    assert out["axisTag"] == "check", out
+    assert out["unitHint"] == "file says metres", out
+    assert out["repair"] == 3 and out["hint"] == "", out
+    for gone in ("what Hexera sees", "Air flows along", "In free air", "Which way does the air flow",
+                 "The flow is proposed", "Turn the part", "a guess - check it", "the part would be",
+                 "(skip review)", " m length"):
+        assert gone not in out["text"], (gone, out["text"])
+    assert_clean(live, "the cleaned check panel")

@@ -115,15 +115,22 @@ export function sentence(text) {
   return t ? t.charAt(0).toUpperCase() + t.slice(1) + "." : "";
 }
 
-export const KIND = [["body-surface", "the part's wall, hollow inside for the fluid"],
-                     ["fluid-domain", "the fluid volume itself"],
-                     ["solid-body", "a solid body the fluid flows around"],
-                     ["solid-assembly", "an assembly of solid parts, each its own region"]];
+export const KIND = [["body-surface", "hollow wall, fluid inside"],
+                     ["fluid-domain", "fluid volume"],
+                     ["solid-body", "solid body"],
+                     ["solid-assembly", "assembly of solids"]];
 export const ROLES = [["inlet", "inlet"], ["outlet", "outlet"], ["not_an_opening", "not an opening"]];
 export const AXES = [["+x", "+x"], ["-x", "-x"], ["+y", "+y"], ["-y", "-y"], ["+z", "+z"], ["-z", "-z"],
                      ["unknown", "not sure"]];
 const EXTENTS = [["upstream", "upstream"], ["downstream", "downstream"], ["lateral", "to each side"],
                  ["vertical", "above"]];
+// the far-field boxes' own labels, one word each
+const SHORT_EXTENT = { upstream: "ahead", downstream: "behind", lateral: "sides", vertical: "above" };
+/* how the check's direction note begins (application/geometry_check.direction_note): the form's
+   "Flow along" row says the same with its "check" tag, so the panel leaves the note out */
+const DIRECTION_NOTE_LEAD = "The flow is proposed along";
+/** One short muted tag beside a control - "check" where the user must look - never a sentence. */
+const tag = (t, cls = "") => `<span class="gc-guess${cls ? " " + cls : ""}">${esc(t)}</span>`;
 // a blank box is a box the user has not answered, never a zero
 const num = (v, d) => (v == null || v === "" || isNaN(v)) ? d : Number(v);
 
@@ -163,16 +170,27 @@ export function unitChoiceNeeded(p) {
  *  is - and, when the size makes that unit doubtful, how long it would be in the other one. A unit
  *  the upload's converter fixed (an ECXML model's millimetres) says so, and is never doubted. */
 export function unitHint(p) {
-  const longest = Math.max(0, ...(p.size_mm || []).map((v) => raw(v, p)));
-  const basis = p.unit_fixed ? "fixed by the file's conversion"
-    : { file_declared: "the file says so", user_confirmed: "confirmed", chosen: "your choice" }[p.unit_basis]
-    || "the file does not say - check the size";
-  if (longest > 0 && unitChoiceNeeded(p)) {
-    const s = p.unit_suggestion;
-    return `${basis}, but ${s.why || "the size looks wrong"} · ${readingOf(p, unitOf(p))} long`
-      + ` - or ${readingOf(p, s.unit)} if the file is in ${UNIT_WORDS[s.unit]}. Pick one.`;
-  }
-  return longest > 0 ? `${basis} · the part would be ${lengthWords(longest * SCALE[unitOf(p)])} long` : basis;
+  // ONE SHORT TAG, never a sentence: the part's size in words is in the panel's header, and the two
+  // readings to pick from are buttons beside the box
+  if (p.unit_fixed) return "set by the file";
+  if (unitChoiceNeeded(p)) return "pick one";
+  if (p.unit_basis === "file_declared") return `file says ${UNIT_WORDS[unitOf(p)]}`;
+  if (p.unit_basis === "user_confirmed" || p.unit_basis === "chosen") return "";
+  return "check";
+}
+/** Whether the unit hint asks the user to look (a guessed or doubtful unit). */
+const unitNeedsLook = (p) => !p.unit_fixed && (unitChoiceNeeded(p)
+  || !["file_declared", "user_confirmed", "chosen"].includes(p.unit_basis));
+
+/** The part's size as a person reads it, in one sensible unit under the unit in effect:
+ *  "182 × 182 × 25 mm", "1.05 × 0.43 × 0.34 m". "" with no size. */
+export function sizeWords(p) {
+  const metres = (p && p.size_mm || []).map((v) => raw(Number(v), p) * SCALE[unitOf(p)]);
+  if (metres.length !== 3 || !metres.every((v) => Number.isFinite(v))) return "";
+  const longest = Math.max(...metres.map(Math.abs));
+  const [k, u] = longest >= 1000 ? [0.001, "km"] : longest >= 1 ? [1, "m"] : [1000, "mm"];
+  const one = (v) => { const x = v * k; return Math.abs(x) >= 10 ? String(Math.round(x)) : fmt3(x); };
+  return `${metres.map(one).join(" × ")} ${u}`;
 }
 /** The part's length under one unit: the server's words for the two readings it compared ("117 mm",
  *  "117 m"), else this form's own. */
@@ -212,7 +230,7 @@ export function unitBoxHtml(p) {
   // (Camaro STL, 2026-11-12)
   const box = unitChoiceNeeded(p) ? sel("gc-sel gc-unit", [["", "pick the unit…"], ...UNITS], "", p.unit_fixed)
     : sel("gc-sel gc-unit", UNITS, unitOf(p), p.unit_fixed);
-  return `${box}${pickHtml(p)}<span class="gc-unit-hint">${esc(unitHint(p))}</span>`;
+  return `${box}${pickHtml(p)}<span class="gc-unit-hint"${unitNeedsLook(p) ? ' data-check="1"' : ""}>${esc(unitHint(p))}</span>`;
 }
 
 /** One row of the openings table. An opening the user added off any measured face has no size
@@ -289,22 +307,27 @@ export function airRegionHtml(p) {
  *  one action. Every row carries its opening id so the reader can find it again. */
 export function formHtml(p) {
   const rows = (p.openings || []).map((o) => rowHtml(o, p)).join("");
-  const notes = (p.notes || []).map((n) => `<div class="gc-note">${esc(n)}</div>`).join("");
+  // the direction's own note says what the "Flow along" row and its "check" tag already say
+  const notes = (p.notes || []).filter((n) => !String(n).startsWith(DIRECTION_NOTE_LEAD))
+    .map((n) => `<div class="gc-note">${esc(n)}</div>`).join("");
   const ext = p.extents || {};
+  const row = (k, v) => `<div class="rc-row"><div class="rc-k">${k}</div><div class="rc-v">${v}</div></div>`;
   // A BODY IN A FLOW: which way the fluid travels, the part's length along it, how far the far
   // field reaches in those lengths, and whether it stands on the ground. Shown only when the
-  // flow is around the part; the openings table only when it is through.
+  // flow is around the part; the openings table only when it is through. One label and one
+  // control a row; a short "check" tag only where the user must look.
   const external = `<div class="gc-ext"${p.flow === "external" ? "" : " hidden"}>
       ${setupHtml(p)}
-      <div class="rc-row"><div class="rc-k">The fluid travels along</div><div class="rc-v">${sel("gc-sel gc-axis", AXES, p.flow_axis || "unknown")}${p.flow_axis_guessed ? '<span class="gc-guess">a guess - check it</span>' : ""}</div></div>
-      <div class="rc-row"><div class="rc-k">Reference length</div><div class="rc-v"><input class="gc-num gc-ref" type="number" min="0" step="any" value="${p.reference_length_mm == null ? 0 : exact(raw(num(p.reference_length_mm, 0), p))}" aria-label="reference length"> ${sym(p)} along the flow</div></div>
-      <div class="rc-row"><div class="rc-k">Far field, in lengths</div><div class="rc-v gc-extents">${EXTENTS.map(([k, l]) =>
-        `<label>${esc(l)} <input class="gc-num gc-ext-${k}" data-k="${k}" type="number" min="0.5" step="0.5" value="${num(ext[k], 5)}"></label>`).join("")}</div></div>
-      <div class="rc-row"><div class="rc-k">On the ground</div><div class="rc-v"><label><input class="gc-ground" type="checkbox"${p.grounded ? " checked" : ""}> the part stands on the ground</label></div></div>
+      ${row("Flow along", `${sel("gc-sel gc-axis", AXES, p.flow_axis || "unknown")}${p.flow_axis_guessed || p.flow_axis_check ? tag("check") : ""}`)}
+      ${row("Ref. length", `<input class="gc-num gc-ref" type="number" min="0" step="any" value="${p.reference_length_mm == null ? 0 : exact(raw(num(p.reference_length_mm, 0), p))}" aria-label="reference length along the flow"> ${sym(p)}`)}
+      <div class="rc-row"><div class="rc-k" title="in part lengths">Far field</div><div class="rc-v gc-extents">${EXTENTS.map(([k, l]) =>
+        `<label>${esc(SHORT_EXTENT[k])}<input class="gc-num gc-ext-${k}" data-k="${k}" type="number" min="0.5" step="0.5" value="${num(ext[k], 5)}" aria-label="${attr(l)}, in part lengths"></label>`).join("")}</div></div>
+      ${row("On the ground", `<input class="gc-ground" type="checkbox"${p.grounded ? " checked" : ""} aria-label="the part stands on the ground">`)}
+      ${p.yaw_deg != null && !isNaN(p.yaw_deg) ? row("Yaw", `${esc(String(Number(p.yaw_deg)))}° ${tag("set in your solver", "gc-muted")}`) : ""}
     </div>`;
-  return `<div class="rc-row"><div class="rc-k">The file is</div><div class="rc-v">${sel("gc-sel gc-kind", KIND, p.input_kind)}</div></div>
-    <div class="rc-row"><div class="rc-k">The file's unit</div><div class="rc-v">${unitBoxHtml(p)}</div></div>
-    <div class="rc-row"><div class="rc-k">The fluid flows</div><div class="rc-v">${sel("gc-sel gc-flow", [["internal", "through the part"], ["external", "around the part"]], p.flow)}</div></div>
+  return `${row("File", sel("gc-sel gc-kind", KIND, p.input_kind))}
+    ${row("Unit", unitBoxHtml(p))}
+    ${row("Flow", sel("gc-sel gc-flow", [["internal", "through the part"], ["external", "around the part"]], p.flow))}
     ${perforatedHtml(p)}
     ${airRegionHtml(p)}
     <div class="gc-int"${p.flow === "external" ? " hidden" : ""}>
@@ -321,7 +344,7 @@ export function formHtml(p) {
     ${notes}
     ${repairChoiceHtml(p)}
     <div class="gc-actions"><button class="gc-proceed" type="button">Proceed</button>
-      <span class="gc-hint">Fix any name or role first. The questions that follow skip everything confirmed here.</span></div>`;
+      <span class="gc-hint" aria-live="polite"></span></div>`;
 }
 
 /** What the user confirmed, read from a rendered form: the body the confirm endpoint takes. A
@@ -363,7 +386,10 @@ function showUnit(root, p) {
     // panel): only a guessed or doubtful unit keeps its hint
     const sure = !unitChoiceNeeded(p) && (p.unit_fixed || ["file_declared", "user_confirmed", "chosen"].includes(p.unit_basis));
     hint.dataset.sure = sure ? "1" : "";
+    hint.dataset.check = unitNeedsLook(p) ? "1" : "";
   }
+  // the header's size in words follows the unit: the same numbers, read in the unit now chosen
+  root.querySelectorAll(".gc-size").forEach((el) => { el.textContent = sizeWords(p); });
   const pick = root.querySelector(".gc-unit-pick");
   if (pick) {
     const html = pickHtml(p), box = document.createElement("span"); box.innerHTML = html;
@@ -441,56 +467,22 @@ export function followAxis(root, p, axis) {
   if (refEl) refEl.value = exact(raw(along, p));
 }
 
-/* THE SET-UP IN TWO PLAIN LINES (SETUP-5): which way the air flows and whether the part is on the
-   ground, each with where it came from - "from your words", "measured", or "please check" for a
-   guess - and, when the check is unsure, one short question answered in one click. The lines are
-   the server's until the user changes a field; then they say "your choice". */
-const SOURCE_SHORT = (l) => (l.check ? "please check" : /^from your words/.test(l.source || "") ? "from your words"
-  : /^measured/.test(l.source || "") ? "measured" : /^our default/.test(l.source || "") ? "our default" : "");
-
-function setupLineHtml(l) {
-  const src = SOURCE_SHORT(l);
-  return `<div class="gc-setup-line" data-k="${attr(l.key)}">${esc(l.text)}${src
-    ? ` <span class="gc-from${l.check ? " gc-check" : ""}" title="${attr(l.source || "")}">${esc(src)}</span>` : ""}</div>`;
-}
-
+/* THE SET-UP IS THE FORM ITSELF (SETUP-5, cleaned 5 Dec). The server's plain lines ("Air flows along
+   ...", "In free air", "Far field: ...") and its direction question only repeated the rows below them -
+   "Flow along" with its "check" tag, the far-field boxes, the ground box - so the panel draws neither.
+   What stays is a disagreement in the user's own words (`setup_conflicts`: "along +z, but the part is
+   on the ground"), which no row can show: one short line, kept until the words are settled. */
 export function setupHtml(p) {
-  const lines = (p && p.setup_lines) || [];
-  if (!lines.length) return "";
-  const picks = (p.flow_axis_choices || []).map((a, i) =>
-    `<button class="gc-pick-axis v-btn" type="button" data-axis="${attr(a)}">${i === 0 ? "along the length" : "across it"} (${esc(a)})</button>`).join(" ");
-  const ask = p.setup_question ? `<div class="gc-ask">${esc(p.setup_question)}${picks ? ` <span class="gc-picks">${picks}</span>` : ""}</div>` : "";
-  return `<div class="gc-setup">${lines.map(setupLineHtml).join("")}${ask}</div>`;
+  const ask = p && (p.setup_conflicts || []).length && p.setup_question;
+  return ask ? `<div class="gc-ask">${esc(p.setup_question)}</div>` : "";
 }
 
-/** A set-up line the user has changed: theirs from now on. */
-function ownLine(root, key, text) {
-  const el = root.querySelector(`.gc-setup-line[data-k="${key}"]`);
-  if (el) el.innerHTML = `${esc(text)} <span class="gc-from" title="you set it on this form">your choice</span>`;
-}
-
-function bindSetup(root, p, axisEl) {
+function bindSetup(root) {
   // CHECK-2: the roles question is answered by setting a role in the table
   root.addEventListener("change", (e) => {
     if (!e.target.classList || !e.target.classList.contains("gc-role")) return;
     const q = root.querySelector(".gc-roles-ask"); if (q) q.hidden = true;
   });
-  const ask = root.querySelector(".gc-ext .gc-ask");
-  const answered = () => { if (ask && !(p.setup_conflicts || []).length) ask.hidden = true; };
-  if (axisEl) axisEl.addEventListener("change", () => { ownLine(root, "flow_axis", `Air flows along ${axisEl.value}`); answered(); });
-  root.querySelectorAll(".gc-pick-axis").forEach((b) => {
-    // the pick is the select turned: the same change event redraws the arrow and the box on the stage
-    b.onclick = () => {
-      if (!axisEl) { followAxis(root, p, b.dataset.axis); ownLine(root, "flow_axis", `Air flows along ${b.dataset.axis}`); answered(); return; }
-      axisEl.value = b.dataset.axis; axisEl.dispatchEvent(new Event("change", { bubbles: true }));
-    };
-  });
-  const g = root.querySelector(".gc-ground");
-  if (g) g.addEventListener("change", () => ownLine(root, "grounded", g.checked ? "On the ground" : "In free air"));
-  root.querySelectorAll(".gc-extents input[data-k]").forEach((el) => el.addEventListener("change", () => {
-    const v = (k) => { const e = root.querySelector(`.gc-extents input[data-k="${k}"]`); return e ? num(e.value, 5) : 5; };
-    ownLine(root, "extents", `Far field: ${v("upstream")} lengths ahead, ${v("downstream")} behind, ${v("lateral")} to each side, ${v("vertical")} above`);
-  }));
 }
 
 /** Keep the reference length in step with the axis select, and mark it the user's once they
@@ -498,7 +490,7 @@ function bindSetup(root, p, axisEl) {
 export function bindAxis(root, p) {
   const axisEl = root.querySelector(".gc-axis"), refEl = root.querySelector(".gc-ref");
   if (axisEl) axisEl.addEventListener("change", () => followAxis(root, p, axisEl.value));
-  bindSetup(root, p, axisEl);
+  bindSetup(root);
   if (!refEl) return;
   refEl.addEventListener("input", () => {
     const v = num(refEl.value, 0);
@@ -666,5 +658,5 @@ export function editsLine(served, body, p) {
 export function markConfirmed(root) {
   root.querySelectorAll("input,select").forEach((el) => { el.disabled = true; });
   const acts = root.querySelector(".gc-actions");
-  if (acts) acts.innerHTML = '<span class="gc-done">✓ Confirmed. The questions that follow will skip all of this.</span>';
+  if (acts) acts.innerHTML = '<span class="gc-done">✓ Confirmed</span>';
 }
