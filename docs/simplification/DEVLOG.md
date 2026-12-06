@@ -3986,3 +3986,12 @@ Kept, with reasons:
 - The repaired CAD handed back after a resume (the upload, in this case too): the owner's item - the delivery is
   main's behaviour, kept as is until the owner decides it; only the words that rest on the repair are corrected.
 - The branch's size.
+
+## 2026-12-06 - a hundred-and-forty-eighth review: nothing to fix
+
+Kept, with reasons:
+- The tick dropped for "as uploaded" or "CAD only" on a deployment whose repair-goal posture is off: the customer's
+  goal is not behind the posture - `repair_goal.from_state` honours a validated, stored goal on every deployment (CRS
+  v5 beta, Decision 1); the posture gates only the operator's admin route. The drop holds everywhere.
+- A fleet-only redeploy that turns the workers' switch off: the deploy guard, the owner's item.
+- The branch's size.
