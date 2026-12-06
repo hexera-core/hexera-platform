@@ -3973,3 +3973,16 @@ Live, 33c4673b2 (passes 142-144: the map before when none is in force, AI-fea-10
 unreadable geometry, the lane before the size bound): own load simplified - 24 fillets, the check 108.1 s, the
 staging proof 2.2 s, the three lines; marks: stale 409, ok 200, back with their map, gone 409; unticked: succeeded,
 no section; ticked: 24 fillets, 0.003%, the three lines.
+
+## 2026-12-06 - a hundred-and-forty-seventh review: a repair counts only when the simplification replaced it
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (raised as important, against the hundred-and-thirty-eighth) a run that resumed BETWEEN its repair's promotion and its simplification simplified the upload (the resume's refresh), yet `repair_in_use` answered yes - it took any simplified part on a repaired run for the repaired part simplified - so the card and the last line said "the repaired part" | the repair counts as what the simplified part was made of only when the simplification replaced the repaired file (`simplify_lineage.original` is `repair_lineage.repaired`). Test: the resume between the two is not the repaired part (fails on the old code) |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- The repaired CAD handed back after a resume (the upload, in this case too): the owner's item - the delivery is
+  main's behaviour, kept as is until the owner decides it; only the words that rest on the repair are corrected.
+- The branch's size.

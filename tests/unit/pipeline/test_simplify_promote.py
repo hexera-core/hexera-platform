@@ -444,6 +444,10 @@ def test_a_repair_is_in_use_until_a_resume_fetches_the_upload_again(tmp_path):
     assert repair_in_use(state) is True
     resumed = {**alone, "geometry": upload.to_state()}                     # the resume's refresh
     assert repair_in_use(resumed) is False
+    # a resume BETWEEN the repair and the simplification: the upload was simplified, not the repaired part
+    between, *_ = _lineages(upload, None, simplified)
+    between["repair_lineage"] = {"original": upload.ref.identity(), "repaired": repaired.ref.identity()}
+    assert repair_in_use(between) is False
     said = "No small holes or fillets were found that could be removed, so the part was meshed as uploaded."
     assert _as_meshed(said, alone).endswith("so the repaired part was meshed without simplification.")
     assert _as_meshed(said, resumed) == said

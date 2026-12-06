@@ -134,8 +134,11 @@ def repair_in_use(state) -> bool:
         return True
     if meshed == repaired:
         return True
-    # the simplified part a repair came before is the repaired part simplified: the repair is still what it was made of
-    return simplified_cad_is_meshed(state) and not repair_followed_simplification(state)
+    # the simplified part a repair came before is the repaired part simplified: the repair is still what it was made of -
+    # only when the simplification replaced the REPAIRED file (a resume between the two simplified the upload instead)
+    simp = (state or {}).get("simplify_lineage") or {}
+    return (simplified_cad_is_meshed(state) and not repair_followed_simplification(state)
+            and simp.get("original") == repaired)
 
 
 def handback_repair_in_use(state) -> bool:
