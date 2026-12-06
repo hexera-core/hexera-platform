@@ -304,6 +304,11 @@ def changed_line(changes: list[str], *, since_run: bool = False) -> str:
     return f"Changed from the {'last run' if since_run else 'last summary'}: {'; '.join(changes)}."
 
 
+def _is_fea(purpose) -> bool:
+    from meshpipeline.engines.fea_review import is_fea
+    return is_fea(purpose)
+
+
 def builder_payload(approval: dict) -> dict:
     return dict(approval.get("payload") or {})
 
@@ -519,7 +524,12 @@ def _build_dispatch_payload(*, job_id, owner_id: str, session_id, session, snaps
              # THE SIMPLIFICATION CHOICE as confirmed now: carried for a tick (or a choice that could not be read);
              # none for a run nobody ticked or a deployment without it - the run reads none as not asked, and never
              # reads the session later, so a re-confirmation cannot reach it either way
-             **({"simplify": dict(simplify)} if simplify is not None else {})}
+             # ...and a choice that could not be read only for an FEA run: a flow or thermal run never simplifies,
+             # and the worker reads it as not asked without reading the store - so it carries the key for nothing, and
+             # a fleet from before the key would refuse it
+             **({"simplify": dict(simplify)}
+                if simplify is not None and not (simplify.get("unread") and not _is_fea(approved.get("purpose")))
+                else {})}
     return build_dispatch(**extra, **{
         "job_id": str(job_id),
         "geometry_source": source_ref.to_payload(),

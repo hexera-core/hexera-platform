@@ -4157,6 +4157,10 @@ Kept, with reasons:
   the plan was its own (the hundred-and-fifteenth's test pairs them).
 - The map before copied on a re-check, the simplify lane's soft limit: answered before.
 
+Live, 35a85c3d2 (passes 158-160: kept marks said as looked for): own load simplified at the first attempt (the
+harness's 5-minute face-map wait) - 24 fillets, the check 97.4 s, the staging proof 2.2 s, the three lines; marks:
+stale 409, ok 200, back with their map, gone 409; unticked: succeeded, no section; ticked: 24 fillets, 0.003%.
+
 ## 2026-12-06 - a hundred-and-sixty-first review: the route's label names where the run goes
 
 | # | defect | fix |
@@ -4169,3 +4173,17 @@ Kept, with reasons:
 - The noted picks read against the map in force at run start, not frozen at approval: the hundred-and-thirty-fourth
   (they are placed on the map the run meshes with; one the map no longer holds is said, never guessed).
 - The double read and recognise: the open speed item. The simplify lane's soft limit. The branch's size.
+
+## 2026-12-06 - a hundred-and-sixty-second review: an unread choice carried only where it is read
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (raised as important; the hundred-and-thirty-third kept the unread case) a choice the approval could not read was carried on EVERY run - a flow or thermal one too, which never simplifies and reads no choice at start - so a store failure at approval made a fleet from before the key refuse a CFD run | carried only on an FEA run (where the worker reads the stored choice at start); a tick is carried on any. Test |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- The resume's repaired CAD and its native copy: the owner's item (the two decisions are main's resume behaviour,
+  kept until the owner decides it).
+- The shell check started before a marks refusal: the ninety-fourth (started once per session).
+- The branch's size.

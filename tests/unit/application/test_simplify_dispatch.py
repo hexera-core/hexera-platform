@@ -310,3 +310,29 @@ def test_a_dispute_reads_the_choice_once_and_says_nothing_of_a_store_error(monke
     disputed = section({"simplify_requested": False, "simplify_faces": {"choice_unread": True},
                         "user_dispute": {"flags": [1]}})
     assert not disputed or disputed.get("outcome") != "choice_unread"
+
+
+def test_a_choice_that_could_not_be_read_is_carried_only_on_an_fea_run(monkeypatch):
+    # a flow or thermal run never simplifies and reads no choice at start: the unread key would only make a fleet from
+    # before it refuse the run. An FEA run carries it (the worker reads the stored choice at start); a tick, always
+    from types import SimpleNamespace
+
+    import meshpipeline.application.dispatch_contract as dc
+    from meshpipeline.agents.intake import approval as ap
+    from meshpipeline.engines.fea_review import FEA_PURPOSE
+
+    captured: dict = {}
+    monkeypatch.setattr(dc, "build", lambda **f: captured.setdefault("f", f))
+    ref = SimpleNamespace(to_payload=lambda: {})
+    session = SimpleNamespace(llm_metadata=[], user_notes=None)
+    unread = {"requested": False, "faces": {}, "unread": True}
+
+    def built(purpose, simplify):
+        captured.clear()
+        snapshot = {"id": "a1", "payload": {"patches": [], "purpose": purpose}}
+        ap._build_dispatch_payload(job_id="j", owner_id="u", session_id="s", session=session, snapshot=snapshot,
+                                   source_ref=ref, interp_ref=ref, simplify=simplify)
+        return captured["f"]
+    assert "simplify" not in built("cfd_external", unread)
+    assert built(FEA_PURPOSE, unread)["simplify"] == unread
+    assert built("cfd_external", {"requested": True, "faces": {}})["simplify"] == {"requested": True, "faces": {}}
