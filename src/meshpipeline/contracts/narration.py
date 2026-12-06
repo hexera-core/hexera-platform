@@ -19,25 +19,29 @@ KINDS = ("read", "measure", "plan", "refine", "layer", "fill", "check", "export"
 
 #: What the running mesher is doing, by the stage key engines/mesher_stage and runtime/mesh_runner report.
 #: The user reads THESE words, never the mesher's own label: those name tools and phases ("castellating").
+#: THE KIND IS THE STEP (owner, 6 Dec: one format on every route): "Creating the mesh" shows the same five steps for
+#: every mesher, and the kind says which one a stage is part of (ui/js/core/run_format.KIND_STEP): machine = getting
+#: the machine ready, read/measure/refine = meshing the surface, fill = filling the volume, layer = boundary layers,
+#: check/export = improving the elements. A mesher that fills before it snaps (snappy) keeps its snap in the fill.
 STAGES: dict[str, tuple[str, str]] = {
     "uploading":    ("machine", "Sending your part to the mesh machine"),
     "starting":     ("machine", "Getting the mesher ready"),
-    "background":   ("refine",  "Laying out the starting cells"),
+    "background":   ("fill",    "Laying out the starting cells"),
     "features":     ("measure", "Finding the sharp edges"),
-    "castellating": ("refine",  "Refining the cells around your part"),
-    "octree":       ("refine",  "Sizing the cells around your part"),
+    "castellating": ("fill",    "Refining the cells around your part"),
+    "octree":       ("fill",    "Sizing the cells around your part"),
     "sizing":       ("refine",  "Setting the element sizes"),
-    "snapping":     ("refine",  "Fitting the cells to your surfaces"),
+    "snapping":     ("fill",    "Fitting the cells to your surfaces"),
     "surface":      ("refine",  "Meshing the surfaces"),
     "layers":       ("layer",   "Building boundary layers"),
     "cells":        ("fill",    "Filling the volume"),
     "volume":       ("fill",    "Filling the volume"),
     "optimising":   ("check",   "Improving the elements"),
     "improving":    ("check",   "Improving cell quality"),
-    "curving":      ("refine",  "Curving the elements onto the surface"),
+    "curving":      ("check",   "Curving the elements onto the surface"),
     "balancing":    ("check",   "Finishing up"),
     "splitting":    ("machine", "Splitting the work across processors"),
-    "joining":      ("machine", "Joining the pieces back together"),
+    "joining":      ("check",   "Joining the pieces back together"),
     # RUN-10: the faster machine could not be started, so the run went to the standard one (cloud_run_client)
     "machine_fallback": ("machine", "The faster machine was not available, so it meshes on the standard one"),
     # RUN-10: the fastest machine could not be started, so the run went to the next fast one (cloud_run_client)
@@ -48,11 +52,11 @@ STAGES: dict[str, tuple[str, str]] = {
     # the FEA ladder's last rung (engines/fea_tetwild): its fill, its improvement rounds, its face names
     "ftetwild":           ("fill",   "Filling the volume a second way"),
     "ftetwild_improving": ("check",  "Improving the elements, round by round"),
-    "ftetwild_sizing":    ("refine", "Refining the elements to the sizes asked for"),
+    "ftetwild_sizing":    ("check",  "Refining the elements to the sizes asked for"),
     "ftetwild_faces":     ("export", "Naming the faces after your CAD"),
     # the hex core's own steps, which it notes itself (engines/mesher_stage.note; engines/bodyfit/runner)
     "wall":         ("refine",  "Meshing the wall"),
-    "wall_mend":    ("check",   "Mending the wall"),
+    "wall_mend":    ("refine",  "Mending the wall"),
     "wrap":         ("refine",  "Wrapping the part in a clean wall"),
     "cubes":        ("fill",    "Filling the core with cubes"),
     "fill_again":   ("fill",    "Filling again, with the layers eased where they stopped"),
@@ -63,7 +67,7 @@ STAGES: dict[str, tuple[str, str]] = {
     # own numbers carries its own line ("First mesh done: 9,412 elements, 96% quads"); these are the words without
     "midsurface":    ("measure", "Making the mid-surface"),
     "shell_faces":   ("refine",  "Meshing the faces"),
-    "shell_first":   ("fill",    "First mesh done"),
+    "shell_first":   ("refine",  "First mesh done"),
     "shell_trying":  ("refine",  "Trying other ways to mesh the faces"),
     "shell_better":  ("check",   "A better mesh is kept"),
     "shell_more":    ("check",   "Using the time left for more quality passes"),
@@ -239,11 +243,25 @@ def plan_lines(decisions: list[dict] | None, *, limit: int = 3) -> list[str]:
 
 
 def retry_line(n: int, lever: dict | None) -> str:
-    """Why pass `n` runs: the lever's own sentence when it reads plainly, else the plain fact."""
+    """Why the next attempt runs, and what it does: "The last try missed a quality check · trying again: <the lever's
+    own sentence>" when it reads plainly, else the plain fact. No attempt numbers: the run box numbers its attempts."""
     words = plain(soften(str((lever or {}).get("words") or "")))
     if words:
-        return f"Pass {n - 1} did not pass every check. {words[:1].upper()}{words[1:]}"
-    return f"Pass {n - 1} did not pass every check, so pass {n} changes the sizes where it fell short."
+        return f"The last try missed a quality check · trying again: {words[:1].lower()}{words[1:]}"
+    return "The last try missed a quality check · trying again with smaller sizes where it fell short"
+
+
+#: THE NEW-ATTEMPT SIGNAL inside one build: a "plan" step counted in this unit. The run box reads it as "Attempt N",
+#: with its words as the one line saying why and what happens next (ui/js/core/run_format.isNewTry).
+ATTEMPTS_UNIT = "attempts"
+
+
+async def atry(publish: Any, why: str, *, n: int, of: int | None = None, op_id: str = "") -> bool:
+    """Say that a new attempt starts inside this build, why, and what it does next - one short plain line ("The first
+    way could not meet every check · trying again a different way"). `n` is the attempt starting (2 or more), `of` how
+    many the build may make when it knows."""
+    return await astep(publish, "plan", why, n=max(2, int(n)), of=int(of) if of else None, unit=ATTEMPTS_UNIT,
+                       op_id=op_id)
 
 
 def length_words(m: float) -> str:
@@ -406,6 +424,56 @@ def quality_line(q: dict | None, past_limits: list[str] | None = None) -> str | 
     return plain(f"Quality looks good: {', '.join(bits)}.")
 
 
+def quality_facts(q: dict | None, *, worst_limit: float | None = None) -> list[dict]:
+    """THE REVIEW'S NUMBERS, the same kinds on every route (owner, 6 Dec): the count, the worst element against its
+    limit, and the thinnest wall in elements (FEA, shells) or the wall layers (CFD) - receipt rows {label, value, why}
+    the run box shows as its "Reviewing the mesh" facts. From the executor's own record only; [] when it has none."""
+    from math import floor
+
+    q = q if isinstance(q, dict) else {}
+    fea: dict = q["fea"] if isinstance(q.get("fea"), dict) else {}
+    cells = int(_num(q.get("cells")) or 0)
+    rows: list[dict] = []
+
+    def row(label: str, why: str) -> None:
+        line = plain(why)
+        if line:
+            rows.append({"label": label, "value": "", "why": line})
+
+    if _num(q.get("min_sicn")) is not None or fea:
+        if cells:
+            row("Count", f"{cells:,} {'shell ' if fea.get('shell') else ''}elements")
+        worst = _num(q.get("fea_min_scaled_jacobian"))
+        worst = worst if worst is not None else _num(q.get("min_sicn"))
+        if worst is not None:
+            row("Worst element", f"Worst element {worst:.2g}" + (f" (limit {worst_limit:.2g}; 1 is perfect)"
+                                                                  if worst_limit else " (1 is perfect)"))
+        tw = _num(fea.get("through_wall_min"))
+        if tw is not None:
+            row("Thinnest wall", f"Thinnest wall {max(1, floor(tw)) if tw >= 1 else round(tw, 1):g} "
+                                 f"element{'' if 0 < tw < 2 else 's'} thick")
+        return rows
+    if cells:
+        row("Count", f"{cells:,} cells")
+    no = _num(q.get("max_non_ortho"))
+    if no is not None:
+        row("Worst element", f"Worst cell angle {no:.0f}° (limit {NON_ORTHO_LIMIT:.0f}°)")
+    layers = _num(q.get("layer_built") if not isinstance(q.get("layer_built"), bool) else None) \
+        or _num(q.get("layers")) or _num(q.get("layer_count"))
+    cover = _num(q.get("layer_coverage_pct"))
+    if layers and cover is not None:
+        row("Wall layers", f"{int(layers)} wall layers on {cover:.0f}% of the walls")
+    elif cover is not None:
+        row("Wall layers", f"Wall layers on {cover:.0f}% of the walls")
+    elif layers:
+        row("Wall layers", f"{int(layers)} wall layers")
+    return rows
+
+
+#: The receipt the review's numbers travel in (stage executor -> the "Reviewing the mesh" row).
+QUALITY_TITLE = "The mesh"
+
+
 #: WORD-tmp7: figures past a limit when the line is not told which
 SOME_PAST = "Some figures are past a limit; the result lists them."
 
@@ -455,7 +523,7 @@ def pass_words(n: int, most: int) -> str:
     return f"Pass {int(n)} of up to {int(most)}"
 
 
-__all__ = ["KINDS", "MAX_CHARS", "STAGES", "UNKNOWN_STAGE", "again_words", "asay", "astep", "count_noun", "leaks",
+__all__ = ["ATTEMPTS_UNIT", "KINDS", "MAX_CHARS", "QUALITY_TITLE", "atry", "quality_facts", "STAGES", "UNKNOWN_STAGE", "again_words", "asay", "astep", "count_noun", "leaks",
            "machine_words",
            "pass_words", "plain", "plan_lines", "quality_line", "retry_line", "review_line", "cfd_plan_lines",
            "grid_plan_lines", "length_words", "soften",

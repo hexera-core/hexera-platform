@@ -1598,13 +1598,14 @@ def with_switch(record: Mapping, *, attempt: int, frm: str, to: str, failure: Fa
 
 
 def switch_note(frm: str, to: str, failure: Failure, changes: tuple[str, ...] = ()) -> str:
+    """The run box's one line for a new attempt on another engine (owner, 6 Dec): why, and what happens next. The
+    settings the user approved stay the same, so that is not said - only what changes is."""
     if changes:
         # SW-16: another kind of mesh - said plainly, before it is built
-        return (f"{engine_label(frm, start=True, article='the')} could not mesh this shape: {failure.reason}. Trying "
-                f"{engine_label(to, article='a')} next - same boundaries, same units and the same settings you "
-                f"approved, but {'; '.join(_unyou(c) for c in changes)}.")
-    return (f"{engine_label(frm, start=True, article='the')} could not mesh this shape: {failure.reason}. Trying "
-            f"{engine_label(to, article='a')} next - same boundaries, same units, same settings you approved.")
+        return (f"{engine_label(frm, start=True, article='the')} could not mesh this shape: {failure.reason} · trying "
+                f"{engine_label(to, article='a')} next, but {'; '.join(_unyou(c) for c in changes)}")
+    return (f"{engine_label(frm, start=True, article='the')} could not mesh this shape: {failure.reason} · trying "
+            f"{engine_label(to, article='a')} next")
 
 
 def _unyou(change: str) -> str:

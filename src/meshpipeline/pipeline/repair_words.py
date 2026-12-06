@@ -139,8 +139,8 @@ def clean_with_details(state: Mapping, report: Mapping) -> str:
     details = _small_details(report)
     if not total or sum(details.values()) != total:
         return ""
-    return (f"The repair check found nothing to fix; the part has {_details_words(details)}, "
-            f"which may need small cells there - {_ORIGINAL}")
+    # one short fact for the run box's "Choosing the engine" (owner, 6 Dec): what was found, and that it is meshed as is
+    return f"The repair check found nothing to fix; {_details_words(details)}, meshed as they are"
 
 
 def _judgement_count(report: Mapping) -> int:

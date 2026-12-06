@@ -693,6 +693,25 @@ async def node_executor(state: PipelineState) -> dict:
             _line = _N.quality_line(_q, past_limits=_past)
             if _line:
                 await _N.asay(_pub, _line, op_id=f"quality:{_manifest_stamp(workspace)}")
+            # THE REVIEW'S NUMBERS, the same kinds on every route (contracts/narration.quality_facts): the count, the
+            # worst element against its limit, the thinnest wall - the run box's "Reviewing the mesh" facts
+            _receipt = getattr(_pub, "areceipt", None)
+            if _receipt is not None and isinstance(_q, dict):
+                from meshpipeline.contracts.event_stream import EventStreamError as _ESE2
+                try:
+                    _lim = None
+                    if _q.get("fea") or _q.get("min_sicn") is not None:
+                        from meshpipeline.engines.verdict_limits import fea_limits as _fea_rows
+                        _lim = next((float(r["limit"]) for r in _fea_rows(_q)
+                                     if r.get("key") == "fea_min_scaled_jacobian"
+                                     and isinstance(r.get("limit"), (int, float))), None)
+                    _facts = _N.quality_facts(_q, worst_limit=_lim)
+                    if _facts:
+                        await _receipt(_N.QUALITY_TITLE, _facts, op_id=f"quality-facts:{_manifest_stamp(workspace)}")
+                except _ESE2:
+                    raise
+                except Exception:  # noqa: BLE001 - the numbers are a courtesy, never a run failed
+                    logger.debug("executor: the mesh's numbers not said", exc_info=True)
             _domain_check_failed = False
             from meshpipeline.engines.domain_extent_gate import far_field_exists
             # the far-field extent is judged only where a far field exists: never on an internal

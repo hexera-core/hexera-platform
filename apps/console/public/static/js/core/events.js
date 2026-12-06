@@ -65,7 +65,7 @@ function resolveStage(ev, cursor) {
  *  separate literal inventories. This registry is the whole inventory; there is no second
  *  list of type names anywhere, so none can fall out of step with it. */
 const HANDLERS = {
-  attempt:     (ev, r) => r.attempt(ev.n),
+  attempt:     (ev, r) => r.attempt(ev.n, ev.of),
   stage:       (ev, r, st) => r.node(ev.stage || st),
   // `detail`, when sent: what a check that did not pass measured, in the user's words with its number
   check:       (ev, r, st) => r.check(st, ev.statement, ev.ok, ev.detail || ""),

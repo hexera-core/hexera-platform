@@ -1729,6 +1729,12 @@ async def _build_snappy_deterministic(workspace: Path, state: PipelineState, *, 
                         + (f" - made coarser because the last pass {_why_coarser}: "
                            f"{_coarsened}" if _coarsened else ""),
                 op_id=f"snappy:pass-open:{attempt}")
+        if attempt > 1:
+            # a new attempt in the run box ("Attempt 2 of 4"), with why and what this pass does differently
+            from meshpipeline.contracts import narration as _NT
+            await _NT.atry(publish, ("The last pass " + _why_coarser + " · trying again with coarser cells")
+                            if _coarsened else "The last pass did not pass every check · trying again a different way",
+                            n=attempt, of=max_attempts, op_id=f"snappy:try:{attempt}")
         try:
             # CONFIGURE (deterministic)
             # Clamp the planner's budget to the compute ceiling (safety net - the planner is told
@@ -3244,6 +3250,13 @@ async def _build_internal_deterministic(workspace: Path, state: PipelineState, *
                      + (f" - made coarser because the last pass ran out of time: {_coarsened}"
                         if _coarsened else ""),
                 op_id=f"internal:pass-open:{attempt}")
+        if attempt > 1:
+            # a new attempt in the run box ("Attempt 2 of 4"), with why and what this pass does differently
+            from meshpipeline.contracts import narration as _NT
+            await _NT.atry(publish, "The last pass ran out of time · trying again with coarser cells" if _coarsened
+                            else "The last pass had too few cells across the narrowest passage · trying again finer"
+                            if _refined else "The last pass did not pass every check · trying again a different way",
+                            n=attempt, of=max_attempts, op_id=f"internal:try:{attempt}")
         try:
             await _op_end(publish, _mem, "author_configuration", {"stage": "plan"}, True)
             await run.fence("author mesh specification")

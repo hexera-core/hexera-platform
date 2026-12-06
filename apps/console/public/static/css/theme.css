@@ -1646,3 +1646,27 @@ button.rp-kind:focus-visible{outline:2px solid var(--accent-line,var(--accent));
 .rc-said{margin:0 0 8px;color:var(--text-faint);font-size:var(--fs-sm)}
 @media (prefers-reduced-motion:reduce){.rc-opt{transition:none}}
 .gc-stage .rc-choice>legend.rc-k{width:100%}
+
+/* THE ONE FORMAT (core/run_format.js, 6 Dec): every running section carries exactly one bar and one caption, the same
+   on every route - a filling bar when the count and its total are known, a moving bar ("Still ...") when they are not.
+   Stone, the running state's colour: a red bar read as an error. */
+.rr-bar>i{background:var(--live)}
+.rr-repair .rr-bar>i{background:var(--live)}
+.rr-bar.moving{position:relative}
+.rr-bar.moving>i{width:28%!important;animation:rr-move 1.6s ease-in-out infinite;transition:none}
+@keyframes rr-move{0%{transform:translateX(-100%)}100%{transform:translateX(360%)}}
+@media (prefers-reduced-motion:reduce){.rr-bar.moving>i{animation:none;width:100%!important;opacity:.45}}
+.rr-steps li.now{flex-wrap:wrap}
+.rr-steps .rs-live{flex-basis:100%;display:flex;flex-direction:column;gap:4px;margin:4px 0 2px}
+.rr-steps .rs-live .rr-bar{flex:none;width:100%;height:2px}
+.rr-steps .rs-live:empty{display:none}
+.rr-steps .rs-live .rr-now{font-size:var(--fs-xs);color:var(--text-muted);font-variant-numeric:tabular-nums}
+.rr-steps li.bad::before{content:'×';left:1px;top:0;color:var(--text-faint);font-size:var(--fs-xs)}
+.rr-steps li.skip{color:var(--text-faint)}
+.rr-steps li.skip::before{content:'–';left:1px;top:0;color:var(--text-faint)}
+.rr-live .rr-now{font-size:var(--fs-xs);color:var(--text-muted);font-variant-numeric:tabular-nums}
+.rr-try-old{margin:2px 0;font:var(--fs-xs)/1.5 var(--sans);color:var(--text-faint)}
+.rr-try-why{margin:4px 0 2px;font:var(--fs-sm)/1.5 var(--sans);color:var(--text-muted)}
+.rr-try-h{margin:6px 0 2px;font:500 var(--fs-xs)/1.4 var(--sans);letter-spacing:.04em;color:var(--text)}
+.rr-verdict-h{margin:2px 0;font:500 var(--fs-sm)/1.5 var(--sans);color:var(--text)}
+.rr-nums li{font-variant-numeric:tabular-nums}

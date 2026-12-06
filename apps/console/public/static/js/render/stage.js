@@ -30,6 +30,9 @@ import { bindThermalPanel, thermalPanelHtml } from "./thermal_form.js";
 import { bindFeaPanel, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan } from "./fea_form.js";
 // the run box's live line: what the running row is doing now, in plain words
 import { createRunProgress } from "./run_progress.js";
+// THE ONE FORMAT: the five build steps, the one caption under the one bar, each section's fixed facts
+import { BUILD_KEYS, RUNNING, attemptHeading, caption, designFacts, elapsedWords, engineFacts, isNewTry, stepOf,
+  stepTitle, verdictWords } from "../core/run_format.js";
 // the repair lane's words: every line it shows is built there, from the typed event
 import { foundWords, headlineOf, meshersLine, progressLine, statusOf } from "../core/repair_words.js";
 // the lane's last line for a repair parked for a person: the API's own words (pipeline/repair_attempt._WAITING_LINE)
@@ -168,6 +171,8 @@ export const Stage = {
     // run's "Attempt 1" header went missing and its mesh bar never appeared (the old, detached
     // one still counted as open).
     this._att=null;this._attSep=null;this._built=new Set();this._seq=0;this.meshBar=null;this._ended=false;
+    // the build's attempts (each with its steps), the machine sentence and a switch of engine waiting for its attempt
+    this._tries=[];this._machine='';this._switchWhy='';this._noun='';
     // ...and so did the stopped clock and the last event's time
     this.finished=false;this._evt=0;this._t1=0;this._shownMax=0;Run.reset();
     // the repair lane and a repair-only run's shape are the run's own
@@ -839,7 +844,8 @@ export const Stage = {
       const c=p.querySelector('.proc-clock');
       if(c&&!this.finished)c.textContent=fmtDur(this._shownMs(this.serverNow()-this.t0));
       Object.values(this.rows||{}).concat(this._rr?[this._rr]:[]).forEach(r=>{if(r.state==='active')r.dur.textContent=fmtDur(this._capped(r.spent+Math.max(0,this.serverNow()-r.t0)));});
-      if(!this.finished&&(this._lineTick=(this._lineTick||0)+1)%2===0)this.drawLive();
+      if(!this.finished&&(this._lineTick=(this._lineTick||0)+1)%2===0){this.drawLive();
+        if(this._rr&&this._rr.state==='active')this._drawRepairLive();}
     },500);
     this.drawLive();
     // the box appears where the run started: in view, whatever the reader was looking at
@@ -1004,10 +1010,12 @@ export const Stage = {
   _drawRepairLive(){const r=this._rr;if(!r)return;const el=r.liveEl;
     const on=r.state==='active'&&!this._ended&&!!r.now;
     if(!on){el.hidden=true;el.innerHTML='';return;}
-    const w=r.total?Math.round(100*Math.max(0,Math.min(r.index||0,r.total))/r.total)+'%':'';
+    // the same one bar and caption as every other section: "<doing> · 3 of 12 problems · 40 s"
+    const cap=caption({doing:r.now,n:r.total?Math.min(r.index||0,r.total):null,of:r.total,unit:'problems',
+      elapsed:(this.serverNow()-(r.t0||this.serverNow()))/1000});
     el.hidden=false;
-    el.innerHTML=`<span class="rr-now" role="status">${esc(r.now)}…</span>`
-      +(w?`<span class="rr-bar" role="progressbar" aria-label="Problems worked through" aria-valuemin="0" aria-valuemax="${r.total}" aria-valuenow="${Math.min(r.index||0,r.total)}"><i style="width:${w}"></i></span>`:'');},
+    el.innerHTML=`<span class="rr-bar${cap.frac==null?' moving':''}" role="progressbar" aria-label="Problems worked through"${r.total?` aria-valuemin="0" aria-valuemax="${r.total}" aria-valuenow="${Math.min(r.index||0,r.total)}"`:''}><i style="width:${cap.frac==null?'':barWidth(cap.frac)}"></i></span>`
+      +`<span class="rr-now" role="status">${esc(cap.text)}</span>`;},
   /* A REPAIR-ONLY RUN ("Repair CAD only"): no mesh is built, so the box is the repair's lane alone, under a header
      that says so. Said by the job's own choice (main.js, from the status poll or the result). */
   repairOnly(){this.ensureProc();if(this._repairOnly)return;this._repairOnly=true;
@@ -1038,31 +1046,20 @@ export const Stage = {
     const lines=[...row.lines.values()];
     let html='';
     if(row.key==='design'){
-      // THE DESIGN'S DECISIONS: what the run said about its design as it decided, then the rows of its
-      // design receipt (contracts/mesh_design) it did not already say. The one-line plan is shown only
-      // when nothing else says the design: it is the same plan, said shorter.
+      // THE DESIGN'S FOUR FACTS (core/run_format.designFacts): element type, base size, finest size and where, the
+      // planned count and machine - from the design receipt's rows and the design's own lines; the rest (the notes,
+      // other decisions) open with "and N more". Nothing is said while the design is still being made.
       const rec=(row.receipt&&row.receipt.rows)||[];
       const says=[...row.lines.entries()].filter(([k])=>k!=='plan').map(([,t])=>t);
-      const seen=new Set(says);
-      // what was done with the user's own notes leads: it is the line they look for
-      const li=r=>`<li title="${esc(r.label)}">${esc(r.why||r.value)}</li>`,fresh=rec.filter(r=>!seen.has(r.why||r.value));
-      // ...and the planned count is never folded away (live walk 3 Dec: "planned about 915k" hid under "and 7 more")
-      const planned=t=>/\bplanned\b/i.test(t);
-      const items=fresh.filter(r=>r.label==='Your notes').map(li).concat(says.filter(planned).map(t=>`<li>${esc(t)}</li>`),
-        says.filter(t=>!planned(t)).map(t=>`<li>${esc(t)}</li>`),fresh.filter(r=>r.label!=='Your notes').map(li));
-      if(!items.length&&row.lines.has('plan'))items.push(`<li>${esc(row.lines.get('plan'))}</li>`);
-      // the first few in view; the rest open with the row, like its steps - or with "and N more" itself, a button
-      const more=items.length-DESIGN_SHOWN;
-      if(items.length)html+=`<ul class="rr-dec">${items.map((h,i)=>i<DESIGN_SHOWN?h:h.replace('<li','<li class="rr-more"')).join('')}`
-        +(more>0?`<li class="rr-count"><button type="button" class="rr-open">and ${more} more</button></li>`:'')+`</ul>`;
-      row.hasMore=more>0;if(row.hasMore)row.chev.hidden=false;}
+      if(!rec.length&&!says.length&&row.lines.has('plan'))says.push(row.lines.get('plan'));
+      if(row.state!=='active'||rec.length){const f=designFacts(rec,says,this._machine);html+=this._factsHtml(row,f.facts,f.more);}}
+    else if(row.key==='engine'){
+      // THE ENGINE'S THREE FACTS: the engine in plain words, why, and what the CAD check found; a warning opens below
+      const f=engineFacts(row.lines.get('engine'),row.lines.get('repair'));
+      const rest=[...row.lines.entries()].filter(([k])=>k!=='engine'&&k!=='repair').map(([,t])=>t);
+      html+=this._factsHtml(row,f,rest);}
     else{
-      if(row.key==='build'&&row.steps&&row.steps.length){
-        const older=Math.max(0,row.steps.length-BUILD_SHOWN),fold=i=>i<older?' rr-more':'';
-        html+=`<ul class="rr-steps">${older?`<li class="rr-count">${older} earlier step${older===1?'':'s'}</li>`:''}${row.steps.map((s,i)=>s.t1==null
-          ?`<li class="now${fold(i)}"><span class="rs-t">${esc(s.text)}</span></li>`
-          :`<li class="done${fold(i)}"><span class="rs-t">${esc(s.text)}</span><span class="rs-d">${fmtDur(s.t1-s.t0)}</span></li>`).join('')}</ul>`;
-        if(older){row.hasMore=true;row.chev.hidden=false;}}
+      if(row.key==='build')html+=this._buildHtml(row);
       html+=lines.map(t=>`<p class="rr-line">${esc(t)}</p>`).join('');}
     if(!html&&row.state==='done'&&(this._ended||row.skipped||row.key==='design')){
       const d=row.key==='repair'?{none:''}:rowDef(row.key),none=row.worked&&d.quiet?d.quiet:d.none;
@@ -1081,6 +1078,61 @@ export const Stage = {
     if(r.more){row.hasMore=true;row.chev.hidden=false;}
     const slot=row.saidEl.querySelector('.rr-pics-slot');
     if(slot){if(row.gallery)slot.replaceWith(row.gallery.el);else slot.remove();}},
+  /* THE FACTS OF A FINISHED SECTION: at most four lines, always the same kinds in the same order; anything else opens
+     with the row under "and N more" (core/run_format.js decides which is which). */
+  _factsHtml(row,facts,more){
+    const items=facts.slice(0,4).map(t=>`<li>${esc(t)}</li>`).concat(more.map(t=>`<li class="rr-more">${esc(t)}</li>`));
+    row.hasMore=more.length>0;if(row.hasMore)row.chev.hidden=false;
+    return items.length?`<ul class="rr-dec rr-facts">${items.join('')}`
+      +(more.length?`<li class="rr-count"><button type="button" class="rr-open">and ${more.length} more</button></li>`:'')+'</ul>':'';},
+  // the route's word for one: a flow mesh counts cells, every other mesh elements
+  noun(){return this._noun||(/^(cells)$/.test(this._unit||'')?'cells':'elements');},
+  _learnNoun(text){const m=String(text||'').match(/\b(cells|elements)\b/);if(m&&!this._noun)this._noun=m[1];},
+  /* THE BUILD'S ATTEMPTS. Every attempt has the same five steps (core/run_format BUILD_STEPS); a new one says in one line
+     why the last did not do and what happens next, and its steps start again under "Attempt N" - a count never resets
+     silently. */
+  _try(){if(!this._tries.length)this._tries.push({k:1,of:null,why:'',steps:[],t0:this.now()});return this._tries[this._tries.length-1];},
+  _newTry(row,why,of){
+    const was=this._try(),last=was.steps[was.steps.length-1],now=this.now();
+    if(last&&last.t1==null){last.t1=now;last.failed=true;}
+    was.t1=now;
+    this._tries.push({k:was.k+1,of:Number(of)>0?Number(of):null,why:String(why||'').trim(),steps:[],t0:now});
+    this._fold(row,attemptHeading(was.k+1,of));
+    this._drawSaid(row);},
+  _buildStep(row,ev){
+    const t=String(ev.text||'').trim(),tr=this._try(),now=this.now(),key=stepOf(ev);
+    let cur=tr.steps[tr.steps.length-1];
+    // THE STEPS ONLY GO FORWARD: work that belongs to an earlier step (the hex core fills again after its layers) is
+    // what the running step is doing, said in its caption
+    if(key&&(!cur||BUILD_KEYS.indexOf(key)>BUILD_KEYS.indexOf(cur.key))){
+      if(cur&&cur.t1==null)cur.t1=now;
+      cur={key,t0:now,t1:null};tr.steps.push(cur);}
+    if(!cur){cur={key:'ready',t0:now,t1:null};tr.steps.push(cur);}
+    const fresh=cur.doing!==t;
+    if(fresh){cur.n=null;cur.of=null;cur.unit='';this._fold(row,t);}
+    Object.assign(cur,{doing:t,n:ev.n??cur.n,of:ev.of??(ev.n!=null?null:cur.of),unit:ev.unit||cur.unit||''});
+    if(fresh)this._drawSaid(row);},
+  _endBuildSteps(row){
+    const tr=this._tries[this._tries.length-1],last=tr&&tr.steps[tr.steps.length-1];
+    if(last&&last.t1==null){last.t1=this.now();if(tr)tr.t1=last.t1;if(row)this._drawSaid(row);}},
+  // the build row's lines in view: earlier attempts in one line each, the reason for this one, its heading and steps
+  _buildHtml(row){
+    const tries=this._tries;if(!tries.length&&row.state!=='active')return '';
+    const noun=this.noun(),cfd=noun==='cells',out=[],live=row.state==='active'&&!this._ended;
+    const cur=tries.length?tries[tries.length-1]:{k:1,steps:[],why:''};
+    tries.slice(0,-1).forEach(tr=>out.push(`<p class="rr-try-old">${esc(attemptHeading(tr.k))} · ${esc(elapsedWords(((tr.t1||this.now())-tr.t0)/1000))}</p>`));
+    if(cur.why)out.push(`<p class="rr-try-why">${esc(cur.why)}</p>`);
+    if(tries.length>1)out.push(`<p class="rr-try-h">${esc(attemptHeading(cur.k,cur.of))}</p>`);
+    const steps=cur.steps.length||!live?cur.steps:[{key:'ready',t0:row.t0||this.now(),t1:null}];
+    const li=steps.map(s=>s.t1==null&&live
+      ?`<li class="now" data-step="${s.key}"><span class="rs-t">${esc(stepTitle(s.key,noun))}</span><span class="rs-live"></span></li>`
+      :`<li class="${s.failed?'bad':'done'}" data-step="${s.key}"><span class="rs-t">${esc(stepTitle(s.key,noun))}</span><span class="rs-d">${esc(elapsedWords(((s.t1||this.now())-s.t0)/1000))}</span></li>`);
+    // a flow mesh that built no boundary layers says so once its volume is done; no other route has the step
+    const has=k=>steps.some(s=>s.key===k);
+    if(cfd&&!live&&has('volume')&&!has('layers')&&this._built.size)
+      li.splice(steps.findIndex(s=>s.key==='volume')+1,0,`<li class="skip" data-step="layers"><span class="rs-t">${esc(stepTitle('layers',noun))}</span><span class="rs-d">not needed</span></li>`);
+    if(li.length)out.push(`<ul class="rr-steps">${li.join('')}</ul>`);
+    return out.join('');},
   // a step under the row, folded away: the row's name opens them
   _step(row,html){this.bump(row);const r=document.createElement('div');r.className='row';r.innerHTML=html;
     row.body.appendChild(r);this.scroll(row);return r;},
@@ -1104,27 +1156,37 @@ export const Stage = {
     if(!ended&&v.live)key=this._activeKey&&this.rows[this._activeKey].state==='active'
       &&!this.rows[this._activeKey].reviewed?this._activeKey
       :(v.state==='queued'?(ROW_KEYS.find(k=>this.rows[k].state==='todo')||null):null);
+    // THE ONE BAR: while a section runs it carries exactly one bar and one caption, the same on every route
+    // (core/run_format.caption) - inside the running step for the build, under the section's facts for the others
+    const t=this.serverNow(),noun=this.noun();
     ROW_KEYS.forEach(k=>{const r=this.rows[k],el=r.liveEl;
-      if(k!==key){if(!el.hidden){el.hidden=true;el.innerHTML='';el.dataset.sig='';}return;}
-      const w=barWidth(v.progress);
-      // the build's steps are listed above it (`_buildStep`): the line then says only what they do not - the count
-      const listed=k==='build'&&!!r.steps&&r.steps.some(s=>s.t1==null);
-      const now=listed?(v.detail||''):(v.current||'');
-      if(listed&&!now&&!v.note&&!w){if(!el.hidden){el.hidden=true;el.innerHTML='';el.dataset.sig='';}return;}
-      const sig=JSON.stringify([now,v.note,!!w]);
-      el.hidden=false;
-      if(el.dataset.sig!==sig){el.dataset.sig=sig;
-        el.innerHTML=`<span class="rr-now" role="status">${esc(now)}</span>`
-          +(v.note?`<span class="rr-note">${esc(v.note)}</span>`:'')
-          +(w?`<span class="rr-bar" aria-hidden="true"><i style="width:${w}"></i></span>`:'');}
-      else if(w){const f=el.querySelector('.rr-bar > i');if(f)f.style.width=w;}});},
+      const off=()=>{if(!el.hidden){el.hidden=true;el.innerHTML='';el.dataset.sig='';}};
+      if(k!==key){off();return;}
+      let cap,host=el;
+      if(k==='build'&&v.state!=='queued'){
+        const tr=this._try(),st=tr.steps[tr.steps.length-1]||{key:'ready',t0:r.t0||t};
+        if(!r.saidEl.querySelector('.rs-live'))this._drawSaid(r);
+        host=r.saidEl.querySelector('.rs-live')||el;if(host!==el)off();
+        cap=caption({doing:st.doing||stepTitle(st.key,noun),n:st.n,of:st.of,unit:st.unit,noun,elapsed:(t-st.t0)/1000});}
+      else{
+        const s=r.now&&r.state==='active'&&r.now.t0>=(r.t0||0)?r.now:null;
+        const doing=v.state==='queued'?(String(v.current||'').replace(/…$/,'')||'Waiting for a mesh machine')
+          :s?s.doing:k==='review'&&r.lane==='reviewer'?'Reviewing the mesh against your brief':RUNNING[k];
+        cap=caption({doing,n:s&&s.n,of:s&&s.of,unit:s&&s.unit,noun,elapsed:(t-((s&&s.t0)||r.t0||this.t0||t))/1000});}
+      const sig=JSON.stringify([cap.text,cap.frac==null]);
+      host.hidden=false;
+      if(host.dataset.sig!==sig){host.dataset.sig=sig;
+        host.innerHTML=`<span class="rr-bar${cap.frac==null?' moving':''}" aria-hidden="true"><i style="width:${cap.frac==null?'':barWidth(cap.frac)}"></i></span>`
+          +`<span class="rr-now" role="status">${esc(cap.text)}</span>`;}});},
 
   // MESH RUN: the mesher started, in this attempt. What the row's mark and the attempt count are about.
   startMesh(engine,budget,history){
     const n=this.node('builder');
     n.built=true;this._built.add(this._att||1);
     // a pinned engine opens no engine lane: the engine row still names the engine that ran
-    const e=this.rows.engine;if(!e.lines.size&&engine){this._line(e,'engine',`Engine: ${engine}`);this.paint(e);}
+    const e=this.rows.engine;
+    if(engine&&(!e.lines.has('engine')||this._tries.length>1&&engineFacts(e.lines.get('engine'))[0]!==String(engine))){
+      this._line(e,'engine',String(engine)+(this._switchFor&&e.lines.has('engine')?` - ${this._switchFor}`:''));this.paint(e);}
     if(this.meshBar)return;
     this.meshBar={t0:this.now(),engine};
     Run.meshing(engine,budget,history,this.now());this.drawLive();},
@@ -1135,6 +1197,20 @@ export const Stage = {
   narrate(agent,ev){if(!ev||!ev.text)return;
     const row=this.node(agent),t=String(ev.text).trim();
     if(ev.unit)this._unit=String(ev.unit);
+    if(/^(cells|elements)$/.test(String(ev.unit||''))&&!this._noun)this._noun=String(ev.unit);
+    // A NEW ATTEMPT INSIDE THE BUILD (contracts/narration.atry): its words are the reason and what happens next
+    if(row.key==='build'&&isNewTry(ev)){this._newTry(row,t,ev.of);Run.narrate({...ev,kind:'say'},this.now());this.drawLive();return;}
+    // the machine the mesh runs on joins the design's planned count
+    if(ev.kind==='machine'&&/^Meshing on /.test(t)&&this._machine!==t){this._machine=t;this._drawSaid(this.rows.design);}
+    // WHAT A SECTION OTHER THAN THE BUILD IS DOING NOW, for its caption ("Measuring your part · 120 of 925 faces")
+    if(row.key!=='build'&&ev.kind!=='say'&&!/^Still /.test(t)){
+      const was=row.now&&row.now.doing===t;
+      row.now={doing:t,n:ev.n,of:ev.of,unit:ev.unit||'',t0:was?row.now.t0:this.now()};}
+    if(row.key==='build'&&ev.kind!=='say'){
+      if(!/^Still /.test(t)){if(row.lastStep!==t){row.lastStep=t;}this._buildStep(row,{...ev,text:t});}
+      Run.narrate(ev,this.now());this.drawLive();return;}
+    // the build's commentary is folded: its steps and its attempts' reasons are what it shows
+    if(row.key==='build'&&ev.kind==='say'){this._fold(row,t);Run.narrate(ev,this.now());this.drawLive();return;}
     if(ev.kind==='say'){
       // WORD-tmp3: a line another row already shows is not said again under this one (S09-15: the design's "From
       // your flow conditions: y+ of about 50..." repeated under Creating)
@@ -1153,21 +1229,6 @@ export const Stage = {
      mesher…" for the whole build): each new step the mesher reports (contracts/narration's words) is a line under the
      row, like the design's bullets - a step that ended ticked with its own time, the one running now marked. A count
      moving inside a step stays on the live line under them. */
-  _buildStep(row,text){
-    const s=row.steps||(row.steps=[]),last=s[s.length-1];
-    if(last&&last.text===text&&last.t1==null)return;
-    // WORD-tmp3: ONE LINE PER STEP, UPDATED IN PLACE (S05-02: "Quality pass 5 ... 13" stacked nine lines): a numbered
-    // step of the same kind as the one before it ("Quality pass 4:" after "Quality pass 1:") moves that line on, its
-    // time counted from the first
-    const kind=stepKind(text);
-    if(last&&kind&&stepKind(last.text)===kind){last.text=text;last.t1=null;this._drawSaid(row);return;}
-    const now=this.now();
-    if(last&&last.t1==null)last.t1=now;
-    s.push({text,t0:now,t1:null});
-    this._drawSaid(row);},
-  _endBuildSteps(row){
-    const last=row&&row.steps&&row.steps[row.steps.length-1];
-    if(last&&last.t1==null){last.t1=this.now();this._drawSaid(row);}},
   // A FRAME OF THE MESH-SO-FAR was published: a pointer, never geometry - handed on to whoever draws it.
   meshPartial(phase,key){onMeshPartial(phase,key);},
   // THE RECEIPT a phase published: deterministic rows. The design's is the row's decisions (in view);
@@ -1177,7 +1238,10 @@ export const Stage = {
     const rows=(ev.rows||[]).filter(r=>r&&typeof r==='object').slice(0,12)
       .map(r=>({label:String(r.label??''),value:String(r.value??''),why:String(r.why??'')}));
     if(rows.length){
+      rows.forEach(r=>this._learnNoun(r.why||r.value));
       if(row.key==='design'){row.receipt={title:String(ev.title||''),rows};this._drawSaid(row);}
+      // THE MESH'S NUMBERS (pipeline/executor, contracts/narration.quality_facts): the review's four numbers
+      else if(row.key==='review'){row.facts=rows;this._drawSaid(row);}
       else this._step(row,`<div class="e-rc"><div class="e-rc-h">${esc(String(ev.title||''))}</div>${rows.map(r=>
         `<div class="e-rc-r"><span class="rr-k">${esc(r.label)}</span>${esc([r.value,r.why].filter(Boolean).join(' - '))}</div>`).join('')}</div>`);}
     Run.receipt({...ev,stage:ev.stage||agent},this.now());this.drawLive();},
@@ -1185,7 +1249,7 @@ export const Stage = {
   plan(agent,summary){const row=this.node(agent);
     if(summary)this._line(row,'plan','Plan: '+summary);
     Run.plan(summary,this.now());this.drawLive();},
-  endMesh(cells,unit){this.ensureProc();
+  endMesh(cells,unit){this.ensureProc();this._learnNoun(unit);
     const n=Number(cells);
     // the count in the route's own word for one (a shell mesh: "shell elements"); a step's count ("0 of 5 faces")
     // never names what the mesh is made of
@@ -1229,7 +1293,7 @@ export const Stage = {
   // A REBUILD runs the design, the build and the review again. The rows stay the same four: their times
   // add up, the build row says in one line why it is building again, and the steps of each attempt are
   // set apart under a small "Attempt N" in the fold.
-  attempt(n){
+  attempt(n,of){
     if(this._att===n)return;
     this.ensureProc();
     const prev=this._att;
@@ -1238,6 +1302,8 @@ export const Stage = {
       const why=rv.verdict==='FAIL'?'the review asked for changes'
         :rv.checks.bad.length?'the mesh did not pass its checks'
           :!this._built.has(prev)?'nothing was built':'the last attempt did not finish';
+      // THE SAME LINE AS EVERY OTHER NEW ATTEMPT: why, and what happens next; a switch of engine says its own reason
+      const said=this._switchWhy||`The last try stopped: ${why} · building it again`;this._switchWhy='';
       // THE ROW THAT SENT THE RUN BACK - the review, or the build when the run never got that far
       const last=rv.state!=='todo'&&rv.seq>b.seq?rv:b;
       ['design','build','review'].forEach(k=>{const r=this.rows[k];this._close(r);
@@ -1247,10 +1313,13 @@ export const Stage = {
           r.numbersOnly='';
           if(r.gallery){r.gallery.el.remove();r.gallery=null;r.shots=null;}}
         if(k==='build'){r.lines.delete('built');r.lines.delete('say');r.built=false;r.steps=[];}
+        if(k==='design'){r.receipt=null;r.lines.clear();}
         const sep=document.createElement('div');sep.className='tl-att';sep.textContent=`Attempt ${n}`;
         r.body.appendChild(sep);});
       last.mark='back';
-      this._line(b,'attempt',`Attempt ${n}: ${why} in attempt ${prev}, so it is built again.`);
+      // the build's attempts go on counting: the one that ended is one line, the new one starts its steps again
+      if(this._tries.length||this._built.has(prev))this._newTry(b,said,Number(of)>=n?of:null);
+      else this._tries=[{k:1,of:null,why:said,steps:[],t0:this.now()}];
       ['design','build','review'].forEach(k=>{this.paint(this.rows[k]);this._drawSaid(this.rows[k]);});}
     this._att=n;this._building=false;
     Run.attempt(n,this.now());this.drawLive();},
@@ -1289,7 +1358,13 @@ export const Stage = {
     const t=String(text||'').trim();
     // A REVIEW THAT LOOKED AT NO PICTURE says so where its pictures would be (render/review_row), never folded away
     if(agent==='reviewer'&&t===NUMBERS_ONLY&&!n.gallery){n.numbersOnly=t;this._drawSaid(n);this.paint(n);return;}
-    if(agent==='engine_select'){Run.engine(t,this.now());this._line(n,'engine',engineWords(t));}
+    // A SWITCH OF ENGINE after a mesh was tried is the next attempt's reason, said on the build; the engine fact
+    // follows the engine that meshes next
+    if(agent==='engine_select'&&!/^Mesh engine:/.test(t)&&(this._built.size||this._att>1)){
+      // ...and the next engine's "why" is what the first could not do
+      this._switchWhy=t;this._switchFor=t.split(' · ')[0].replace(/^./,c=>c.toLowerCase());
+      this.paint(n);this.drawLive();return;}
+    if(agent==='engine_select'){Run.engine(t,this.now());this._line(n,'engine',t);}
     else if(agent==='repair')this._line(n,'repair',t);
     else if(warn||tone==='error')this._line(n,'warn:'+t,t);
     if(agent!=='repair'&&agent!=='engine_select')this._fold(n,t,warn?' warn':'');
@@ -1479,6 +1554,10 @@ export const Stage = {
     // amber mark when anything fell short or the result carries notes, else a tick; never a cross on a delivered mesh
     const rv=this.rows&&this.rows.review;
     if(rv&&rv.state!=='todo'&&(rv.end=reviewEnd(data,rv)))rv.mark=reviewMark(rv.end,rv);
+    // THE REVIEW'S VERDICT AND ITS TIME, said the same way on every route (core/run_format.verdictWords)
+    if(rv&&rv.state!=='todo'&&!cancelled){rv.verdictWord=verdictWords(data);
+      const t0=Date.parse(data.createdAt||''),t1=Date.parse(data.endedAt||'');
+      if(t0>0&&t1>t0)rv.tookWords=`Took ${elapsedWords((t1-t0)/1000)} in all`;}
     // a mesh still running when the run ended stops where it is
     this.meshBar=null;
     // the open rows close when the job ended, and the run's clock stops there

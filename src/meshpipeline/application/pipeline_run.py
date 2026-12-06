@@ -874,7 +874,10 @@ async def _run_async(req: JobRequest) -> dict:
                     _shown = name
                 # the engine is picked for the user now (2026-11-13), so the line names it and claims nothing - but
                 # an engine chosen for the user's own ask says that ask (ENG-asks, below)
-                await _e.anote(_engine_why or f"Mesh engine: {_shown}", op_id="pinned")
+                # ...and why, in one plain clause (contracts/display_names.MESH_ENGINE_WHY): the engine row's second fact
+                from meshpipeline.contracts.display_names import MESH_ENGINE_WHY as _why_of
+                _why = _why_of.get(str(name or "").strip(), "")
+                await _e.anote(_engine_why or f"Mesh engine: {_shown}" + (f" - {_why}" if _why else ""), op_id="pinned")
 
         # ENG-asks: AN ENGINE THAT CAN SET WHAT THE NOTES ASK. The engine is picked for the user; when the notes the
         # card already read (NOTES-CFD-1: no model call here), or a wall treatment the user chose, ask what that engine

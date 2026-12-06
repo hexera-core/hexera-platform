@@ -40,6 +40,19 @@ MESH_ENGINE_BUILDS: Final[dict[str, str]] = {
     "vmtk":               "Tube mesh",
 }
 
+#: WHY THIS ENGINE, in one short plain clause - the run box's "Choosing the engine" says it beside the engine on every
+#: route (owner, 6 Dec: engine, why, CAD check). What the engine is good at, never a claim about the user's part.
+MESH_ENGINE_WHY: Final[dict[str, str]] = {
+    "bodyfit":            "its cells follow your CAD closely, with wall layers on every wall",
+    "cfmesh":             "it lays one even layer of cells along every wall",
+    "gmsh":               "it meshes any solid or thin-walled part and keeps its curved surfaces",
+    "netgen":             "it adds wall layers to a tetrahedral mesh",
+    "snappy":             "it copes with complex shapes and keeps their sharp edges",
+    "snappy_multiregion": "it meshes every region of your model in one go",
+    "snapgrid":           "it meshes every part of a thermal model and the gaps between them",
+    "vmtk":               "it follows the centre line of tubes and vessels",
+}
+
 #: WORD-tmp9: the tool names no user-facing engine word may carry (the hygiene test). A file FORMAT the user asked for
 #: (an OpenFOAM mesh, a Fluent .msh, an Abaqus deck) is not a tool name and stays.
 TOOL_NAMES: Final[tuple[str, ...]] = ("snappyHexMesh", "snappy", "cfMesh", "cartesianMesh", "Gmsh", "Netgen", "VMTK",

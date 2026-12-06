@@ -2345,8 +2345,9 @@ async def _narrate_pass(publish, *, n: int, first: bool, plan: dict, levers: lis
     if first:
         for i, line in enumerate(N.plan_lines(plan.get("decisions"))):
             await N.asay(publish, line, op_id=f"fea:plan:{n}:{i}")
-    elif levers:
-        await N.asay(publish, N.retry_line(n, levers[-1]), op_id=f"fea:retry:{n}")
+    else:
+        # a new attempt in the run box ("Attempt 2"), with why and what this pass does differently
+        await N.atry(publish, N.retry_line(n, levers[-1] if levers else None), n=n, op_id=f"fea:retry:{n}")
     await mesh_design.apublish(publish, job_id=job_id, workspace=ws, attempt=n,
                                planned=(int((plan.get("estimate") or {}).get("elements") or 0), "elements"))
     await N.astep(publish, "machine", N.machine_words(machine), op_id=f"fea:machine:{n}")
@@ -2844,7 +2845,7 @@ async def _last_rung(ws: Path, record: dict, diag_m: float, first_plan: dict, pa
         await run.fence("start native mesh")
         t0 = time.monotonic()
         from meshpipeline.contracts import narration as _N
-        await _N.asay(publish, "The usual mesher could not meet every check, so a second mesher tries this part.",
+        await _N.atry(publish, "The first way could not meet every check · trying again a different way", n=n,
                       op_id=f"fea:rung:{n}")
         await _N.astep(publish, "machine", _N.machine_words(machine), op_id=f"fea:rung:machine:{n}")
         result, machine, work = await _native(ws, machine, work, job_id, n, run, publish=publish,
@@ -3459,8 +3460,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     kept: dict | None = None
     while True:
         for n in range(n0 + 1, n0 + L.MAX_PASSES + 1):
-            await _N.astep(publish, "plan", f"Planning the mesh · {_N.pass_words(n - n0, L.MAX_PASSES)}"
-                           if n > n0 + 1 else "Planning the mesh", op_id=f"fea:planning:{n}")
+            if n == n0 + 1:
+                # a later pass is a new attempt, said with its reason as it starts (_narrate_pass)
+                await _N.astep(publish, "plan", "Planning the mesh", op_id=f"fea:planning:{n}")
             if n == n0 + 1:
                 # PLAN-fea-8: the rules' own plan, coarsened to fit under the limit when it must - never a
                 # stop before meshing
