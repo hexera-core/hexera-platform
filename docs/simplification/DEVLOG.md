@@ -4045,3 +4045,18 @@ Kept, with reasons:
 The hundred-and-fifty-first's first suite failed one test of its own making: an exact-keyword assertion on what the
 node hands the simplifier, which now carries `started_at` - updated to expect it; the suite run again was green
 (11,520) before the commit.
+
+Live, d58e4e3a8 (passes 148-150: an inner timeout a failure, two notes by one id): own load simplified - 24 fillets,
+the check 88.9 s, the staging proof 2.1 s, the three lines; marks: stale 409, ok 200, back with their map, gone 409;
+unticked: succeeded, no section; ticked: 24 fillets, 0.003%.
+
+## 2026-12-06 - a hundred-and-fifty-second review: only a rung's own clock is the proof's clock
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit, against the hundred-and-thirteenth) `_clock_stopped` took ANY TimeoutError in the chain for the proof's clock: a store's or a socket's under the staging was recorded `not_proved` ("ran past its time") | only a rung's own: gmsh's `clock_cut`, or an engine's staging child stopped by its timeout (subprocess's TimeoutExpired). A plain TimeoutError is a failure. Test |
+
+No rescreen: what is removed is not changed.
+
+Kept: the simplify lane's soft limit (the hundred-and-twenty-first), "(.step)" on a .stp upload (the ninety-second),
+the screen margin (the owner's item), the branch's size.

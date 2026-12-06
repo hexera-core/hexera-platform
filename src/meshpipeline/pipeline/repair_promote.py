@@ -44,14 +44,15 @@ def derived_interpretation(original, *, source_id: str):
 
 
 def _clock_stopped(exc: BaseException) -> bool:
-    """Whether a clock, not the part, stopped the staging: gmsh's ladder says so (`clock_cut`), and any engine's
-    timeout is one - a TimeoutError or a subprocess's TimeoutExpired, the exception or one it was raised from."""
+    """Whether a rung's own clock, not the part, stopped the staging: gmsh's ladder says so (`clock_cut`), and
+    another engine's staging child stopped by its timeout raises subprocess's TimeoutExpired (the exception or one it
+    was raised from). Never a plain TimeoutError - a socket's or a store's is a failure, not the proof's clock."""
     import subprocess
     seen: BaseException | None = exc
     for _ in range(8):
         if seen is None:
             return False
-        if getattr(seen, "clock_cut", False) or isinstance(seen, (TimeoutError, subprocess.TimeoutExpired)):
+        if getattr(seen, "clock_cut", False) or isinstance(seen, subprocess.TimeoutExpired):
             return True
         seen = seen.__cause__ or seen.__context__
     return False

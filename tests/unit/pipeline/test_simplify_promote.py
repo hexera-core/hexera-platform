@@ -468,3 +468,17 @@ def test_a_geometry_that_cannot_be_read_leaves_the_lineage_to_decide(tmp_path):
     state, *_ = _lineages(upload, None, simplified)
     state["geometry"] = {"not": "a geometry"}
     assert simplified_part_in_use(state) is True
+
+
+def test_a_sockets_timeout_in_the_staging_is_not_the_proofs_clock(monkeypatch):
+    # a store or socket TimeoutError under the staging is a failure - never said as "ran past its time"
+    from meshpipeline.pipeline import repair_promote
+
+    def store_down(geometry, out, *, engine, stage_timeout_s=None):
+        try:
+            raise TimeoutError("the store timed out")
+        except TimeoutError as exc:
+            raise RuntimeError("the geometry could not be read") from exc
+    monkeypatch.setattr("meshpipeline.cad.staging.prepare_surface", store_down)
+    ok, why = repair_promote.stages_for(object(), engine="gmsh", budget_s=9.0, min_attempt_s=0.0, say_clock=True)
+    assert not ok and "ran past" not in why
