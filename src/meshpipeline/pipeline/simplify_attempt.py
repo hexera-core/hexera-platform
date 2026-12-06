@@ -162,7 +162,8 @@ def _ended_line(out: dict, state=None) -> str:
         n = len(rec.get("features_kept") or [])
         return (f"Simplified: {n} small feature{'s' if n != 1 else ''} removed; the run goes on with the simplified "
                 "part.")
-    part = "the repaired part" if (state or {}).get("repair_lineage") else "the part as uploaded"
+    from meshpipeline.pipeline.simplify_promote import repair_in_use
+    part = "the repaired part" if repair_in_use(state or {}) else "the part as uploaded"
     return f"Not simplified: the run goes on with {part} (the result's Simplification section says why)."
 
 
@@ -182,7 +183,9 @@ async def node_simplify_attempt(state: PipelineState) -> dict:
         logger.warning("node_simplify_attempt: the simplification failed before it ran (%s) - continuing on the "
                        "geometry it had - job_id=%s", type(exc).__name__, state.get("job_id", "unknown"))
         out = _declined(f"the simplification failed: {type(exc).__name__}", outcome="failed", status="inconclusive")
-    if started:
+    # the ending is said whenever the lane was opened: by the removal, or by the inspection before it (its own line,
+    # simplify_inspect) - never a feed that stops on "Looking for small holes..." with no word of how it ended
+    if started or (state.get("simplify_requested") is True and state.get("simplify_report")):
         await _progress(str(state.get("job_id", "unknown")), _ended_line(out, state), op="ended")
     return out
 

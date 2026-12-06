@@ -305,7 +305,9 @@ def _unmeshed(said: str) -> str:
 def _as_meshed(said: str, state: Mapping) -> str:
     """Every reason a part was not simplified ends "meshed as uploaded"; on a run whose repair was promoted the part
     meshed is the repaired one (simplification runs after repair), so the ending says that instead."""
-    if not state.get("repair_lineage"):
+    from meshpipeline.pipeline.simplify_promote import repair_in_use
+    if not repair_in_use(state):
+        # no repair, or a resume fetched the upload again: what was meshed is the part as uploaded
         return said
     return (said.replace("so the part was meshed as uploaded.", "so the repaired part was meshed without simplification.")
                 .replace("so it was meshed as uploaded.", "so the repaired part was meshed without simplification.")

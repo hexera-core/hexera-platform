@@ -509,3 +509,19 @@ def test_a_malformed_record_declines_never_ends_the_run(tmp_path, simplifies):
     state = {**_state(tmp_path), "simplify_report": {"report": ["not", "a", "mapping"]}}
     out = _run(state)
     assert out["simplify_attempt"]["outcome"] == "failed" and "geometry" not in out
+
+
+def test_the_ending_is_said_when_the_inspection_opened_the_lane(tmp_path, simplifies, monkeypatch):
+    # the inspection said "Looking for small holes..." and the attempt declined before any removal: its ending is
+    # still said, never a feed that stops on the inspection's line
+    from meshpipeline.pipeline import simplify_attempt as SA
+    said: list = []
+
+    async def say(job_id, line, *, op):
+        said.append(op)
+    monkeypatch.setattr(SA, "_progress", say)
+    _run({**_state(tmp_path), "simplify_status": "none"})                  # no candidates: declined, inspected
+    assert said == ["ended"]
+    said.clear()
+    _run({**_state(tmp_path), "simplify_requested": False})               # not asked: nothing opened, nothing said
+    assert said == []

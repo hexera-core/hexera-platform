@@ -74,6 +74,9 @@ def promote(state, *, simplified, engine: str = "", attempt: int = 0,
     # third, and any floor past the share outlives the wait - the abandoned proof then staging on beside the builder's
     # own meshing. A rung that runs out of its share is `not_proved` (ProofOutOfTime)
     budget = float(scfg.CAD_SIMPLIFY_TIMEOUT_S if budget_s is None else budget_s)
+    if budget <= 0:
+        # NO TIME AT ALL: stages_for caps its rungs only for a positive budget - never a proof staged without a bound
+        raise ProofOutOfTime("no time was given for the staging proof")
     staged, why = stages_for(simplified, engine=engine, budget_s=budget, min_attempt_s=0.0, say_clock=True)
     if not staged and _OUT_OF_TIME in why:
         raise ProofOutOfTime(f"the staging proof ran out of time: {why}")
@@ -114,6 +117,25 @@ def repair_followed_simplification(state) -> bool:
     lineage's original is then the simplified file. A repair before it is what the simplification replaced."""
     simp, rep = state.get("simplify_lineage") or {}, state.get("repair_lineage") or {}
     return bool(simp) and bool(rep) and rep.get("original") == simp.get("simplified")
+
+
+def repair_in_use(state) -> bool:
+    """Whether a promoted repair (before the simplification, or a handback's after it) is what the run meshes: its
+    `repaired` file is the run's geometry - not after a resume fetched the upload again. With no geometry or identity to
+    compare, the lineage decides."""
+    rep = (state or {}).get("repair_lineage") or {}
+    if not rep:
+        return False
+    repaired = rep.get("repaired")
+    if not repaired or not (state or {}).get("geometry"):
+        return True
+    meshed = _meshed_identity(state)
+    if meshed is None:
+        return True
+    if meshed == repaired:
+        return True
+    # the simplified part a repair came before is the repaired part simplified: the repair is still what it was made of
+    return simplified_cad_is_meshed(state) and not repair_followed_simplification(state)
 
 
 def handback_repair_in_use(state) -> bool:

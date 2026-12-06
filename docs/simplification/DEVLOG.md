@@ -3828,3 +3828,24 @@ Kept, with reasons:
 Live, e532377dd (passes 134-135: a torn record read once, a cancel abandons the thread): own load simplified - 24
 fillets, "less than 0.001%", the check 114.8 s, the staging proof 2.5 s, both lines; marks: stale 409, ok 200, back
 with their map, gone 409; unticked: succeeded, no section; ticked: 24 fillets, 0.003%.
+
+## 2026-12-06 - a hundred-and-thirty-eighth review: three small ones fixed, four kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) "the repaired part was meshed without simplification" (the card) and "the run goes on with the repaired part" (the last line) rested on the repair lineage alone - after a resume that fetched the upload again, the upload was meshed | both ask `repair_in_use`: the repaired file, or the part simplified from it, is the run's geometry. Tests |
+| 2 | (nit) a staging proof given no time (a budget of 0 or less) was staged with no bound at all - stages_for caps its rungs only for a positive budget | not proved at once, never staged. Test |
+| 3 | (nit) the inspection's line opens the lane, but the attempt said its ending only after a removal started: a run declined before it (no candidates, inspection inconclusive) left the feed on "Looking for small holes..." | the ending is said whenever the lane was opened, by the inspection or the removal. Test |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- (raised as important) "when only some features pass, the part delivered is never measured": it is - the package
+  check solves the trimmed original with ONLY the accepted features removed (`_check_package` / `_write_package`:
+  "package.brep, the trimmed original with only the accepted features removed"), and the delivered file is that
+  subset, rebuilt and then corner- and T0-checked.
+- (raised as important) an engine fallback meshes the simplified part the proof staged for another engine: the
+  owner's question (the hundred-and-third).
+- A CRS limit "inline" (the staging rung's 60 s floor as `stages_for`'s default): the value and its place are main's
+  (`max(60.0, ...)` there); the simplification passes its own share, and no CRS limit changed.
+- The resume's repaired CAD: the owner's item.

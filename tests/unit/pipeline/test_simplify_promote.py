@@ -428,3 +428,30 @@ def test_any_engines_timeout_is_said_as_the_clock_to_the_simplification(monkeypa
     assert not ok and "ran past" in why
     ok, why = repair_promote.stages_for(object(), engine="vmtk", budget_s=9.0)       # the repair's: as it was
     assert not ok and "ran past" not in why
+
+
+def test_a_repair_is_in_use_until_a_resume_fetches_the_upload_again(tmp_path):
+    # what the card's "the repaired part was meshed" and the run's last line rest on: the repaired file, or the part
+    # simplified from it, is the run's geometry - not after a resume fetched the upload again
+    from meshpipeline.pipeline.simplify_promote import repair_in_use
+    from meshpipeline.pipeline.simplify_result import _as_meshed
+    upload, repaired, simplified = (_geo(tmp_path, n) for n in ("upload", "repaired", "simplified"))
+    assert repair_in_use({}) is False
+    alone = {"geometry": repaired.to_state(),
+             "repair_lineage": {"original": upload.ref.identity(), "repaired": repaired.ref.identity()}}
+    assert repair_in_use(alone) is True
+    state, *_ = _lineages(upload, repaired, simplified)                    # repaired, then simplified (in use)
+    assert repair_in_use(state) is True
+    resumed = {**alone, "geometry": upload.to_state()}                     # the resume's refresh
+    assert repair_in_use(resumed) is False
+    said = "No small holes or fillets were found that could be removed, so the part was meshed as uploaded."
+    assert _as_meshed(said, alone).endswith("so the repaired part was meshed without simplification.")
+    assert _as_meshed(said, resumed) == said
+
+
+def test_a_proof_given_no_time_is_not_proved_never_staged_unbounded(tmp_path, staging):
+    from meshpipeline.pipeline import simplify_promote
+    state, original = _original(tmp_path)
+    with pytest.raises(simplify_promote.ProofOutOfTime):
+        simplify_promote.promote(state, simplified=_simplified(tmp_path, original), budget_s=0.0)
+    assert floors == []                                                     # stages_for never called
