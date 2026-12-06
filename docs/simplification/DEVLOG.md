@@ -4128,3 +4128,10 @@ The reviewer found no correctness bug and traced every new path failing safe: th
 faces at run start; the attempt's clocks, cancels, cleanup and proof; the lineage across repair, simplification and
 handback; the deliveries and manifest; the face map and the map before; the migrations. Kept: the deploy guard, the
 screen margin (the owner's items) and the branch's size.
+
+## 2026-12-06 - a hundred-and-fifty-ninth review: nothing new
+
+Everything raised was answered before: the simplify lane's soft limit (the hundred-and-twenty-first), the noted
+faces read at run start (the hundred-and-thirty-fourth; a shell tick is dropped at confirmation), marking before the
+stage settles (the sixteenth and after), "(.step)" on a .stp upload (the ninety-second), the map before copied on a
+re-check (the ninety-ninth), the branch's size.
