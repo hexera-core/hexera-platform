@@ -142,15 +142,15 @@ def test_a_count_over_many_small_zones_is_quick(monkeypatch):
     looked = [0, 0]
     each = SF.SizeField._sizes_each
 
-    def counted(self, p, r, h=None, need=None, groups=None):
+    def counted(self, p, r, h=None, need=None, groups=None, *rest):
         looked[0] += len(p) * (len(self.groups) if groups is None else len(groups))
-        return each(self, p, r, h, need, groups)
+        return each(self, p, r, h, need, groups, *rest)
 
     tiled = SF.SizeField._sizes_tiled
 
-    def every(self, p, r):
+    def every(self, p, r, *rest):
         looked[1] += len(p) * len(self.groups)
-        return tiled(self, p, r)
+        return tiled(self, p, r, *rest)
 
     monkeypatch.setattr(SF.SizeField, "_sizes_each", counted)
     monkeypatch.setattr(SF.SizeField, "_sizes_tiled", every)
