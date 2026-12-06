@@ -231,6 +231,10 @@ async def _attempt(state: PipelineState, *, started: list) -> dict:
 
     candidates = (report.get("report") or {}).get("candidates") or []
     feature_ids = [str(c.get("id")) for c in candidates if isinstance(c, dict) and c.get("removable")]
+    if not feature_ids:
+        # CANDIDATES, NONE REMOVABLE: said as nothing to remove - never handed on as an empty set, which the simplifier
+        # refuses as `no_candidates` in words that blame inside fillets, the load's zones or marked faces
+        return _declined("inspection found no feature a simplification could remove", outcome="no_candidates")
     engine = str(state.get("engine", "") or "")
     # beside the geometry it replaces, in the job's own workspace, so it survives for the builder - UNDER A NAME OF
     # THIS ATTEMPT'S OWN, written there and promoted from there, never moved onto a name another attempt in the

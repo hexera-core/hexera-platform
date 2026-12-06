@@ -123,7 +123,12 @@ export function bindSimplifyChoice(root, { sessionId = "" } = {}) {
   const hint = set.querySelector(".sc-hint");
   // NO PART TO CLICK (a chat card, off any stage): no marking buttons that could only fail - or mark another part
   // still bound. Marks confirmed before still come back, and can still be dropped
-  if (!sessionId) for (const el of set.querySelectorAll(".sc-mark, .sc-intro, .sc-hint")) el.hidden = true;
+  if (!sessionId) {
+    for (const el of set.querySelectorAll(".sc-mark, .sc-intro, .sc-hint")) el.hidden = true;
+    // ...nor a help that sends the customer to marking below, when there is none here
+    const help = set.querySelector("#sc-help");
+    if (help) help.textContent = help.textContent.replace(", or the supports and loads you mark below,", ",");
+  }
   for (const [role, name] of Object.entries(ROLE_BOX)) {
     const row = set.querySelector(`.sc-row[data-role="${role}"]`);
     if (row) chips.mount(name, row);

@@ -241,15 +241,18 @@ def test_a_card_with_no_part_to_click_offers_no_marking(live):
       document.body.appendChild(d);
       sc.bindSimplifyChoice(d);
       const off = [...d.querySelectorAll('.sc-mark')].every((b) => b.hidden);
+      const help = d.querySelector('#sc-help').textContent;
       const on = document.createElement('div');
       on.innerHTML = sc.simplifyChoiceHtml({simplify_available: true, simplify: true});
       document.body.appendChild(on);
       sc.bindSimplifyChoice(on, {sessionId: 'abc'});
       const shown = [...on.querySelectorAll('.sc-mark')].every((b) => !b.hidden);
       sc.clearSimplifyMarks(); d.remove(); on.remove();
-      return {off, shown};
+      return {off, shown, help};
     })()""")
-    assert out == {"off": True, "shown": True}
+    assert out["off"] is True and out["shown"] is True
+    # nor a help sending the customer to marking below that is not there
+    assert "mark below" not in out["help"] and "under a standard test load, and they are" in out["help"]
 
 
 def test_marks_it_could_not_show_are_dropped_by_an_untick_and_kept_through_the_other_choice(live):

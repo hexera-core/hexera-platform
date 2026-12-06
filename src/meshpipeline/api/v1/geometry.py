@@ -314,7 +314,8 @@ class ConfirmIn(BaseModel):
     #: run from the stored confirmation (application/geometry_confirmation.confirmed_simplify_choice).
     simplify: bool = False
     #: WHERE THE PART IS HELD AND LOADED, marked on the stage for simplification only (NOTE-17 picks): the check
-    #: solves under them and never removes a feature on them. Both or neither; re-read against the face map.
+    #: solves under them and never removes a feature on them. Both, or one role alone (its faces are kept, under the
+    #: standard load); re-read against the face map.
     simplify_held: list[MarkRef] = Field(default_factory=list, max_length=MAX_FACES)
     simplify_loaded: list[MarkRef] = Field(default_factory=list, max_length=MAX_FACES)
     #: the form showed the confirmed marks as ones it could not show again (the proposal's `simplify_marks_lost`): sent

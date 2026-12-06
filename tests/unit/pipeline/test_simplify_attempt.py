@@ -525,3 +525,10 @@ def test_the_ending_is_said_when_the_inspection_opened_the_lane(tmp_path, simpli
     said.clear()
     _run({**_state(tmp_path), "simplify_requested": False})               # not asked: nothing opened, nothing said
     assert said == []
+
+
+def test_candidates_none_of_them_removable_are_nothing_to_remove(tmp_path, simplifies):
+    # never an empty set handed to the simplifier, which refuses it in words that blame fillets, zones or marks
+    state = {**_state(tmp_path), "simplify_report": {"report": {"candidates": [{"id": "hole0", "removable": False}]}}}
+    out = _run(state)
+    assert out["simplify_attempt"]["outcome"] == "no_candidates" and simplifies == []

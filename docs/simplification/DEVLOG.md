@@ -3829,6 +3829,12 @@ Live, e532377dd (passes 134-135: a torn record read once, a cancel abandons the 
 fillets, "less than 0.001%", the check 114.8 s, the staging proof 2.5 s, both lines; marks: stale 409, ok 200, back
 with their map, gone 409; unticked: succeeded, no section; ticked: 24 fillets, 0.003%.
 
+Live, 0a6b9b788 (passes 136-137: the inspection opens the lane): own load simplified - 24 fillets, "less than
+0.001%", the check 109.9 s, the staging proof 2.2 s; THE THREE LINES on the page, in order: "Looking for small holes
+and fillets that could be removed…", "Simplifying the part: ...", "Simplified: 24 small features removed; the run
+goes on with the simplified part."; marks: stale 409, ok 200, back with their map, gone 409; unticked: succeeded, no
+section; ticked: 24 fillets, 0.003%.
+
 ## 2026-12-06 - a hundred-and-thirty-eighth review: three small ones fixed, four kept
 
 | # | defect | fix |
@@ -3849,3 +3855,18 @@ Kept, with reasons:
 - A CRS limit "inline" (the staging rung's 60 s floor as `stages_for`'s default): the value and its place are main's
   (`max(60.0, ...)` there); the simplification passes its own share, and no CRS limit changed.
 - The resume's repaired CAD: the owner's item.
+
+## 2026-12-06 - a hundred-and-thirty-ninth review: three small ones fixed, two kept
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) an inspection with candidates none of which was removable handed the simplifier an empty set; it refused as `no_candidates` in words blaming inside fillets, the load's zones or marked faces | declined in the node as nothing to remove ("No small holes or fillets were found that could be removed"). Test |
+| 2 | (nit) the chat card hides every marking control (no part to click) but its help still sent the customer to "the supports and loads you mark below" | the help drops that clause where there is no marking (both copies). UI test |
+| 3 | (nit) the confirmation body's comment said marks are "both or neither"; one role alone is accepted (its faces kept, under the standard load) | the comment says so |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- (raised as important) the engine fallback and the simplified part: the owner's question (the hundred-and-third).
+- The mesh-hints sidecar on a simplified run: it is the repair's deliverable for the STEP the repair hands back (the
+  part as uploaded, `returned`), and describes that file - not the simplified one beside it.
