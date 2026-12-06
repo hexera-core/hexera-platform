@@ -263,8 +263,9 @@ def route_after_engine_select(
 
 def route_after_repair_attempt(
     state: PipelineState,
-) -> Literal["node_repair_deliver", "node_geometry_admission", "__end__"]:
-    """A STANDALONE repair job ends with the repair; every other run goes on to be meshed - unless
+) -> Literal["node_repair_deliver", "node_simplify_inspect", "__end__"]:
+    """A STANDALONE repair job ends with the repair; every other run goes on to be meshed (by way of the
+    simplification's inspection, then the admission gate: the label names where the run goes) - unless
     the repair WAITS FOR A PERSON (CRS v5 beta): a change past the auto-accept threshold, with no
     review bypass on the run, ends the run here so the terminal path parks it in pending_review
     with the changes as review items (pipeline/repair_attempt.py sets `repair_review_wait`).
@@ -294,7 +295,7 @@ def route_after_repair_attempt(
         logger.info("route_after_repair_attempt: standalone repair job → deliver the repair, no "
                     "mesher - job_id=%s", state.get("job_id"))
         return "node_repair_deliver"
-    return "node_geometry_admission"
+    return "node_simplify_inspect"
 
 
 def route_after_geometry_admission(
@@ -846,7 +847,7 @@ def build_graph(checkpointer):
         route_after_repair_attempt,
         {"node_repair_deliver": "node_repair_deliver",
          # the meshing path: simplification inspection first, then the admission gate
-         "node_geometry_admission": "node_simplify_inspect",
+         "node_simplify_inspect": "node_simplify_inspect",
          # a repair past the auto-accept threshold waits for a person: the run parks
          END: END},
     )

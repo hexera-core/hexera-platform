@@ -79,7 +79,7 @@ def test_build_graph_calls_all_required_nodes():
     assert "node_repair_deliver" not in recorder.cond_edges
     # the meshing branch passes simplification inspection first: evidence, one unconditional edge,
     # so the admission gate still judges whatever geometry reaches it
-    assert targets["node_geometry_admission"] == "node_simplify_inspect"
+    assert targets["node_simplify_inspect"] == "node_simplify_inspect"     # its label names where the run goes
     assert "node_simplify_inspect" not in recorder.cond_edges
     # and the attempt refuses rather than ending a run, as the repair attempt does
     assert "node_simplify_attempt" not in recorder.cond_edges

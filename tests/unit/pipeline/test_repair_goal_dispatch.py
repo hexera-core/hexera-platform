@@ -300,7 +300,7 @@ def test_standalone_skips_the_mesher(live):
     {"repair_goal": {"goal": "benchmark"}},
 ])
 def test_meshing_goal_keeps_todays_edge(live, state):
-    assert route_after_repair_attempt(state) == "node_geometry_admission"
+    assert route_after_repair_attempt(state) == "node_simplify_inspect"     # the meshing path, by its first node
 
 
 def test_a_standalone_choice_ends_with_the_repair_with_the_posture_off(monkeypatch):

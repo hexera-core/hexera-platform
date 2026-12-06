@@ -4156,3 +4156,16 @@ Kept, with reasons:
 - "Not carried" beside an AI step that had no time: the result says both - the step's own "no time" note and why
   the plan was its own (the hundred-and-fifteenth's test pairs them).
 - The map before copied on a re-check, the simplify lane's soft limit: answered before.
+
+## 2026-12-06 - a hundred-and-sixty-first review: the route's label names where the run goes
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) `route_after_repair_attempt` returned and declared "node_geometry_admission", which the path map sent to `node_simplify_inspect`: a later branch returning that label to mean "straight to the gate" (as route_after_engine_select's mesh-only one does) would silently run the simplification | the label is "node_simplify_inspect", in the return, its Literal, the docstring and the path map. Tests updated (the graph's map, the dispatch route) |
+
+No rescreen: what is removed is not changed.
+
+Kept, with reasons:
+- The noted picks read against the map in force at run start, not frozen at approval: the hundred-and-thirty-fourth
+  (they are placed on the map the run meshes with; one the map no longer holds is said, never guessed).
+- The double read and recognise: the open speed item. The simplify lane's soft limit. The branch's size.
