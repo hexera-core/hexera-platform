@@ -555,7 +555,7 @@ def put_back(W: np.ndarray, WF: np.ndarray, V: np.ndarray, F: np.ndarray, reach:
     V = np.asarray(V, float)
     F = np.asarray(F, np.int64)
     # PUT-1: undone round flat overlaps too - the wall gate refuses them as crossings and cannot part them (b001_017,
-    # a fan: 5,389 "crossing" triangles after the put-back, none a true crossing; the run ended at the wall)
+    # a fan: the put-back's own test read 0 crossings, the gate's 5,389; the run ended at the wall)
     W2, prec = project_back(W, WF, V[F], np.ones(len(F), bool), float(reach), reach_offsets=1.0, overlaps=True)
     prec["rule"] = PUT_BACK_RULE
     return W2, prec
