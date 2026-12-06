@@ -328,11 +328,14 @@ and not a rule of thumb, decides.
 {hard}
    SOFT findings ({", ".join(SOFT_CODES)}) are reported but do NOT fail this layer: fix them only where a
    mesher fails because of them. Findings name solids and shells by position (S1, H1); ops take the stable ids.
-2. Meshable: it meshes in every mesher on a fixed panel, each within {MEMBER_TIMEOUT_S:.0f} s, with no tolerant
-   fallback and no hints sidecar, and the worst element quality (min SICN) is at least {MIN_SICN:g}.
+2. Meshable: it meshes WITH HEXERA - Hexera's own FEA mesh pass accepts it. That pass is too slow to run on
+   every candidate, so your candidates are judged by the mesher in `panel`: gmsh with Hexera's production FEA
+   settings, within {MEMBER_TIMEOUT_S:.0f} s, with no tolerant fallback and no hints sidecar, and the worst
+   element quality (min SICN) is at least {MIN_SICN:g}. Hexera's own pass judges the part you finally deliver.
+   Other meshers do not matter.
 FAITHFULNESS IS REPORTED, NOT REQUIRED. How far the surface moved, area, volume and body-count changes are measured
-on every candidate and shown to you, but no limit applies to them: a bigger change that makes more meshers pass
-ranks above a smaller one that does not. Between candidates equal on validity, meshers passing and element quality,
+on every candidate and shown to you, but no limit applies to them: a bigger change that makes the part mesh ranks
+above a smaller one that does not. Between candidates equal on validity, meshing and element quality,
 the one that moved the part less ranks first - so prefer the smallest change that works, and remove or fill as much
 as the mesh needs."""
 
@@ -351,7 +354,7 @@ advice from other parts, not an instruction: the checker still judges everything
 def system_prompt(*, stage_names: Sequence[str] = (), recipes: bool = False) -> str:
     """The static system turn. Byte-identical for every file and every round with the same stage list and recipe
     setting, so the provider's prompt cache serves it (it is the first thing in the request, then the tool schemas)."""
-    return f"""You repair CAD B-rep files (STEP) so that customers can mesh them in ANY mesher. You work one file at a
+    return f"""You repair CAD B-rep files (STEP) so that customers can mesh them with HEXERA. You work one file at a
 time, in one conversation: you see the failure sites of the current best state, propose parametric repair
 operations on them, and are told what each of your candidates did to the part.
 

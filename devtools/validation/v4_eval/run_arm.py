@@ -784,8 +784,32 @@ def _events() -> Any:
     return events
 
 
+#: owner decision 2026-12-05: the eval measures the four-mesher panel's other three members on every FINAL verdict
+#: (input and delivered output) as DIAGNOSTICS beside the target (`assemble.diagnostic_members`), so a row keeps the
+#: "all 4 panel members pass" column. An operator's explicit CRS_PANEL_DIAGNOSTICS=0 still wins.
+PANEL_DIAGNOSTICS_ENV = "CRS_PANEL_DIAGNOSTICS"
+
+
+def enable_panel_diagnostics() -> dict[str, Any]:
+    """Turn the diagnostics on unless the environment already says otherwise; returns what the shard runs with (for
+    PROVENANCE): the target mode and whether the diagnostics are measured."""
+    import os
+
+    if PANEL_DIAGNOSTICS_ENV not in os.environ:
+        os.environ[PANEL_DIAGNOSTICS_ENV] = "1"
+        _PRIOR_ENV.setdefault(PANEL_DIAGNOSTICS_ENV, None)   # `restore_cache_env` takes it back off at the shard's end
+    try:
+        from meshpipeline.settings.cad_repair import crs_panel_diagnostics, crs_target_mesher
+
+        return {"target_mesher": crs_target_mesher(), "panel_diagnostics": crs_panel_diagnostics()}
+    except Exception as exc:  # noqa: BLE001 - a bad setting is refused by the engine itself; provenance records it
+        return {"target_mesher": None, "panel_diagnostics": None,
+                "target_setting_error": f"{type(exc).__name__}: {exc}"}
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    target = enable_panel_diagnostics()   # before any judge exists: the verdicts read it at call time
     # the verdict cache, recipe memory and the wave ledger reach gs:// through contracts/gcs_buckets.py
     from meshpipeline.adapters.mesh_execution.gcs_exchange import bind_gcs_buckets
 
@@ -801,7 +825,10 @@ def main(argv: list[str] | None = None) -> int:
                   "check_valid_timeout_s": float(_checker_call_wall()), "started_at": _now(),
                   # file_timeout_s and every arm's search wall are BASE values: a large part's are multiplied by
                   # its row's `budget_scale`, made by this rule
-                  "budget_scale_rule": _budget_scale_rule()}
+                  "budget_scale_rule": _budget_scale_rule(),
+                  # 2026-12-05: which mesher decided `clean` on this shard's rows, and whether the panel's other
+                  # members were measured as diagnostics
+                  **target}
     t0, code = time.monotonic(), 3
     ledger = None
     _events().startup(mode=args.mode, shard_arg=args.shard, arms=getattr(args, "arms", None), out=str(out))

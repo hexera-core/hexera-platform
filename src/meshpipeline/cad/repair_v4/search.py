@@ -136,6 +136,7 @@ from meshpipeline.cad.repair_v4.verdict.assemble import (
     cheap_verdict,
     clean_of,
     delivery_rank,
+    final_verdict,
     score,
     verdict,
     with_brep_orientation,
@@ -236,6 +237,15 @@ class Judge:
     sites: Callable[[Any, Workspace, Any], list[Site]]
     #: `cheap` with explicit members (`assemble.adaptive_cheap_members`); None for a judge that cannot (a test's)
     cheap_with: Callable[[Any, Workspace, str, Any], Any] | None = None
+    #: the FINAL verdict (`assemble.final_verdict`): the input's and the delivered output's, the one that decides for
+    #: the customer. `product` mode: Hexera's own mesh pass decides; never asked inside the search. None for a judge
+    #: that has none (a test's): `final_of` then falls back to `full`.
+    final: Callable[[Any, Workspace, str], Any] | None = None
+
+
+def final_of(judge: Any) -> Callable[[Any, Workspace, str], Any]:
+    """`judge.final`, or `judge.full` for a judge without one."""
+    return getattr(judge, "final", None) or judge.full
 
 
 def adaptive_cheap(judge: Judge, start_verdict: Any) -> Callable[[Any, Workspace, str], Any]:
@@ -265,7 +275,8 @@ def _clean_with(v: Verdict, faithful: FaithfulReport | None) -> bool:
     to False forever. Layer 3 gates nothing now, so stage keep/rollback and search ranking agree without the local
     exemption that `stages._judge` carried (deleted with the gate that needed it)."""
     return clean_of(
-        tier=v.tier, inconclusive=v.inconclusive, valid=v.valid, panel=v.panel, faithful=faithful
+        tier=v.tier, inconclusive=v.inconclusive, valid=v.valid, panel=v.panel, faithful=faithful,
+        target=getattr(v, "target", None),
     )
 
 
@@ -429,6 +440,7 @@ def default_judge(*, h_mm: float, cache: VerdictCache | None = None) -> Judge:
         sites=lambda pool, ws, v: find_sites(pool, ws, v, h_mm=h_mm),
         cheap_with=lambda pool, ws, original, members: _judged(cheap_verdict, pool, ws, original, cache,
                                                                members=members),
+        final=lambda pool, ws, original: _judged(final_verdict, pool, ws, original, cache),
     )
 
 
@@ -2926,6 +2938,13 @@ def deliverable(
     below. `loss` is accepted for callers that still pass it and is not read.
 
     The REST of layer 3 is not consulted either: "still the same part" is `verdict.same_part` plus the verifier.
+
+    THE TARGET MESHER (owner decision 2026-12-05). In `product` mode both scores are the PROXY's (`gmsh_prod`, the
+    only member in `Verdict.panel`), so this gate compares like with like for every candidate the search ranked.
+    Hexera's own mesh pass (`Verdict.target`) is compared on the input's FINAL verdict: a target-clean input is
+    never replaced (`input_verdict.clean` is the target's answer), so every state this lets through starts from an
+    input the target refused and can only stay at or above it on the target; the delivered output's final verdict
+    then says whether it now meshes with Hexera.
     """
     if not result.changed or input_verdict.clean:
         return None

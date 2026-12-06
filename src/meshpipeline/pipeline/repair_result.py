@@ -372,9 +372,22 @@ def _v3_section(attempt: Mapping) -> dict:
     counts = ({"found": kept + remaining, "fixed": kept, "not_fixed": remaining, "left_as_is": 0}
               if attempt.get("attempted") else {})
     return {"engine": "v3", "outcome": outcome, "problems": [], "counts": counts,
-            "meshers_passing": None, "meshers_total": None, "max_change_mm": None,
+            "meshers_passing": None, "meshers_total": None, "meshes_with_hexera": None, "max_change_mm": None,
             "allowed_change_mm": None, "volume_ratio": None, "size_ratio": None, "flags": [],
             "seconds": None, "spend_usd": None}
+
+
+def meshes_with_hexera(result: Mapping) -> bool | None:
+    """Does the repaired part mesh with Hexera (`RepairResultV5.meshes_with_hexera`)? A result stored before the field
+    existed answers from its panel counts - every member passing, which included Hexera's own gmsh settings - so a
+    historic job still reads sensibly; None when neither says."""
+    got = result.get("meshes_with_hexera")
+    if isinstance(got, bool):
+        return got
+    passing, total = _count(result.get("meshers_passing")), _count(result.get("meshers_total"))
+    if total:
+        return passing == total
+    return None
 
 
 def section(state: Mapping, *, choice: str) -> dict:
@@ -450,8 +463,11 @@ def _section(state: Mapping, *, choice: str) -> dict:
         # list from v5 is a clean part); its v3 fallback lists none, and "0 found" from it would
         # say "nothing needed fixing" about a part v3 refused (found on the personal slug)
         "counts": _counts(problems) if problems or engine == "v5" else {},
+        # DEPRECATED (owner decision 2026-12-05): the four-mesher panel's counts, carried only by results stored
+        # before; `meshes_with_hexera` is what the customer reads
         "meshers_passing": _count(result.get("meshers_passing")),
         "meshers_total": _count(result.get("meshers_total")),
+        "meshes_with_hexera": meshes_with_hexera(result),
         "max_change_mm": _num(result.get("max_change_mm")),
         "allowed_change_mm": allowed,
         "review_threshold_mm": review_threshold_mm(attempt, allowed),

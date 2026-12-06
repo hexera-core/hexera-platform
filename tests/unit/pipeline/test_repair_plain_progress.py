@@ -160,7 +160,7 @@ def test_the_section_carries_the_contract_fields():
     sec = RR.section(_state(_result(), auto_accepted=True, review_bypass=True),
                      choice="meshing")
     for key in ("engine", "choice", "outcome", "problems", "meshers_passing", "meshers_total",
-                "max_change_mm", "allowed_change_mm", "volume_ratio", "size_ratio", "flags",
+                "meshes_with_hexera", "max_change_mm", "allowed_change_mm", "volume_ratio", "size_ratio", "flags",
                 "seconds", "spend_usd", "needs_review", "auto_accepted"):
         assert key in sec, key
     assert sec["auto_accepted"] and sec["needs_review"] and sec["choice"] == "meshing"
@@ -527,3 +527,28 @@ def test_with_review_on_a_change_past_the_threshold_still_waits(monkeypatch):
     monkeypatch.setattr(rcfg, "CAD_REPAIR_REVIEW_ENABLED", True)
     got = _review_decision({"repair_goal": {"goal": "meshing"}, "repair_directives": []}, _result(), ())
     assert not got["applied"] and got["waiting_for_review"] and not got["applied_without_review"]
+
+
+@pytest.mark.parametrize("fields, want", [
+    ({"meshes_with_hexera": True}, True),
+    ({"meshes_with_hexera": False, "meshers_passing": 4, "meshers_total": 4}, False),   # the new field wins
+    ({"meshers_passing": 4, "meshers_total": 4}, True),     # a result stored before the field: its panel counts
+    ({"meshers_passing": 3, "meshers_total": 4}, False),
+    ({"meshers_passing": None, "meshers_total": None}, None),
+])
+def test_meshes_with_hexera_reads_new_and_old_results(fields, want):
+    """Owner decision 2026-12-05: the customer reads one answer - does it mesh with Hexera."""
+    result = {k: v for k, v in _result().items() if k not in ("meshers_passing", "meshers_total")}
+    sec = RR.section(_state({**result, **fields}), choice="meshing")
+    assert sec["meshes_with_hexera"] is want
+
+
+def test_the_report_says_meshes_with_hexera_and_never_counts_meshers():
+    from meshpipeline.render.repair_report import key_rows
+
+    for value, words in ((True, "Yes"), (False, "Not yet")):
+        rows = dict(key_rows({"choice": "meshing", "outcome": "repaired", "meshes_with_hexera": value,
+                              "meshers_passing": 3, "meshers_total": 4}))
+        assert rows["Meshes with Hexera"] == words
+        assert "Meshers passing" not in rows
+    assert "Meshes with Hexera" not in dict(key_rows({"choice": "meshing", "outcome": "repaired"}))

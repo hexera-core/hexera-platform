@@ -7,11 +7,20 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from meshpipeline.cad.repair_v4.verdict import assemble
 from meshpipeline.cad.repair_v4.verdict.assemble import Declared, clean_of, default_members
 from meshpipeline.cad.repair_v4.verdict.faithful import FaithfulReport
 from meshpipeline.cad.repair_v4.verdict.panel import MemberResult
 from meshpipeline.cad.repair_v4.verdict.valid import ValidReport
+
+
+@pytest.fixture(autouse=True)
+def _portable_panel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests pin the FOUR-MESHER PANEL, which is `portable` mode since the owner decision of 2026-12-05 (the
+    `product` mode's members are pinned by test_target_mesher.py)."""
+    monkeypatch.setenv("CRS_TARGET_MESHER", "portable")
 
 
 def test_the_cheap_tier_meshes_gmsh_default_and_gmsh_prod():

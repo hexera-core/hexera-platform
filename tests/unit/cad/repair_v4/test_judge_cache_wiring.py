@@ -31,6 +31,13 @@ from meshpipeline.cad.repair_v4.verdict.valid import CheckerUnavailable, ValidRe
 from meshpipeline.cad.repair_v4.worker_pool import CallResult
 from meshpipeline.cad.repair_v4.workspace import Workspace
 
+
+@pytest.fixture(autouse=True)
+def _portable_panel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests pin the FOUR-MESHER PANEL, which is `portable` mode since the owner decision of 2026-12-05 (the
+    `product` mode's members are pinned by test_target_mesher.py)."""
+    monkeypatch.setenv("CRS_TARGET_MESHER", "portable")
+
 BIG = Budget(wall_s=1e9, ops=10**6, model_calls=0, model_usd=0.0)
 
 

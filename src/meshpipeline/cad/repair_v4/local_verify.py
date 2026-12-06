@@ -283,12 +283,10 @@ def _brep_key(path: str) -> tuple:
 
 
 def _member(name: str) -> Any:
-    from meshpipeline.cad.repair_v4.verdict.assemble import default_members
+    """The panel member a defect names, whatever the target mode (`assemble.member_named`)."""
+    from meshpipeline.cad.repair_v4.verdict.assemble import member_named
 
-    for member in default_members("full"):
-        if member.name == name:
-            return member
-    raise ValueError(f"no panel member named {name!r}")
+    return member_named(name)
 
 
 def _mesh_region(pool: WorkerPool, brep: str, member: str) -> Any:

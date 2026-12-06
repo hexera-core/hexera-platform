@@ -217,34 +217,47 @@ export const LEGEND = [
   { key: "left_as_is", label: "Left as is" },
 ];
 
-/** Whether every meshing tool that checked the repaired part accepts it: true, false, or null when none checked. */
-export function meshersAllPass(r) {
-  const mp = num((r || {}).meshers_passing), mt = num((r || {}).meshers_total);
+/** Whether the repaired part meshes with Hexera's own mesher: true, false, or null when not known.
+ *
+ *  THE PRODUCT MESHER IS THE JUDGE (owner, 5 Dec 2026): a repair is judged against Hexera's own mesher, carried as
+ *  `meshes_with_hexera`. A result stored before then has no such field but counts from a panel of meshing tools
+ *  (`meshers_passing` / `meshers_total`, now deprecated and null on new results): it passes only when every tool
+ *  passed, so a historic job still reads sensibly - in the new words. */
+export function meshesWithHexera(r) {
+  const res = r || {};
+  if (typeof res.meshes_with_hexera === "boolean") return res.meshes_with_hexera;
+  const mp = num(res.meshers_passing), mt = num(res.meshers_total);
   return mp == null || !mt ? null : mp >= mt;
 }
 
-/** How many meshing tools accept the part, when not all do: "1 of 4 meshing tools accept it", else "". */
-function meshersWords(r) {
-  if (meshersAllPass(r) !== false) return "";
-  return `${num(r.meshers_passing)} of ${num(r.meshers_total)} meshing tools accept it`;
+export const MESHES_WORDS = "Meshes with Hexera";
+export const NOT_MESHED_WORDS = "Didn't mesh with Hexera yet";
+
+/** "Meshes with Hexera", "Didn't mesh with Hexera yet", or "" when nothing is known. When a mesh was in fact built
+ *  from the repaired part (`meshed`, a repair-and-mesh run that passed) it meshes - never "didn't mesh" under a mesh
+ *  that is ready; a repair-only run builds no mesh, whatever its `meshed` says. */
+function meshesWords(r, { meshed = null } = {}) {
+  if (meshed === true && (r || {}).choice !== "standalone") return MESHES_WORDS;
+  const ok = meshesWithHexera(r);
+  return ok === true ? MESHES_WORDS : ok === false ? NOT_MESHED_WORDS : "";
 }
 
-/** The lane's closing word on meshing when not every meshing tool accepts the repaired part, else "". When a mesh
- *  was in fact built from it (`meshed`, a repair-and-mesh run that passed) only the count is said - never "may still
- *  fail to mesh" under a mesh that is ready. */
+/** The lane's closing word on meshing: "Meshes with Hexera." or "Didn't mesh with Hexera yet.", else "". A repair
+ *  waiting for review or not applied says nothing about meshing: the customer still has their original file. */
 export function meshersLine(r, { meshed = false } = {}) {
-  const m = meshersWords(r);
-  if (!m) return "";
-  return meshed && (r || {}).choice !== "standalone" ? `${m.replace(/ it$/, " the repaired part")}.`
-    : `The part may still fail to mesh: ${m}.`;
+  const res = r || {};
+  if (res.waiting_for_review || res.applied === false) return "";
+  const m = meshesWords(res, { meshed });
+  return m ? `${m}.` : "";
 }
 
 /** The result's headline: {cls: pass|warn|fail|info, head, sub}, from the outcome and the choice.
  *
- *  THE TICK IS EARNED (prod, 0057_00578564: a green tick beside "CAD partly repaired. 3 of 5 problems fixed" with 1 of
- *  4 meshing tools passing). `pass` - the only class drawn with a tick - is the outcome `repaired` with nothing left
- *  unfixed and no meshing tool refusing the part. Partly repaired, problems left, or a part some meshing tools still
- *  refuse is `warn`; nothing to repair is `info` (neutral, no tick); a repair that could not be done is `fail`. */
+ *  THE TICK IS EARNED (prod, 0057_00578564: a green tick beside "CAD partly repaired. 3 of 5 problems fixed" on a part
+ *  that did not mesh). `pass` - the only class drawn with a tick - is the outcome `repaired` with nothing left unfixed
+ *  and the part not refused by Hexera's mesher (meshesWithHexera). Partly repaired, problems left, or a part that
+ *  didn't mesh with Hexera is `warn`; nothing to repair is `info` (neutral, no tick); a repair that could not be done
+ *  is `fail`. */
 export function headlineOf(r, { hasFile = null, meshed = null } = {}) {
   const res = r || {}, probs = res.problems || [];
   // THE CUSTOMER SKIPPED REPAIR ("mesh my file as uploaded"): nothing was checked or changed, and the words say so
@@ -253,13 +266,13 @@ export function headlineOf(r, { hasFile = null, meshed = null } = {}) {
   const only = res.choice === "standalone";
   // WHAT THE HEADLINE MAY CLAIM (slug crsv5ui, 26 Nov: a failed repair-only job said "Your repaired STEP file is
   // ready" with no file): a file only when one was delivered, a mesh only when the run passed
+  // WHETHER IT MESHES WITH HEXERA, said after the count ("Meshes with Hexera." / "Didn't mesh with Hexera yet."),
+  // nothing when not known; a part that didn't mesh never also claims a mesh was built from it
+  const m = meshesWords(res, { meshed });
   const after = only ? (hasFile === false ? "No repaired file was kept." : "Your repaired STEP file is ready.")
-    : (meshed === false ? "" : "The mesh was built from the repaired part.");
-  // WHEN THE PART MAY STILL NOT MESH, said beside the count: "may still fail" unless a mesh was in fact built (a
-  // repair-only run builds none, whatever its `meshed` says - the caller passes the run's pass there)
-  const m = meshersWords(res);
-  const meshing = !m ? "" : !only && meshed === true ? ` (${m})` : ` — the part may still fail to mesh (${m})`;
-  const sentence = (s) => `${s}${meshing}.${after ? ` ${after}` : ""}`;
+    : (meshed === false || m === NOT_MESHED_WORDS ? "" : "The mesh was built from the repaired part.");
+  const tail = `${m ? ` ${m}.` : ""}${after ? ` ${after}` : ""}`;
+  const sentence = (s) => `${s}.${tail}`;
   // A REPAIR NOT APPLIED IS NOT A REPAIRED PART (slug crsv5ux, 29 Nov: a green tick and "CAD repaired. All 4 problems
   // fixed" over a change parked for review, with no file kept). Waiting for a person, or not applied at all: no tick,
   // and the words say the original is what the customer has.
@@ -281,9 +294,9 @@ export function headlineOf(r, { hasFile = null, meshed = null } = {}) {
   }
   switch (res.outcome) {
     case "repaired": {
-      const clear = fixed === total && meshersAllPass(res) !== false;
+      const clear = fixed === total && m !== NOT_MESHED_WORDS;
       return { cls: clear ? "pass" : "warn", head: "CAD repaired.",
-        sub: total ? sentence(`All ${problems(total)} fixed`) : m ? `${meshersLine(res)}${after ? ` ${after}` : ""}` : after };
+        sub: total ? sentence(`All ${problems(total)} fixed`) : tail.trim() };
     }
     case "partly_repaired":
       return { cls: "warn", head: "CAD partly repaired.", sub: sentence(`${fixed} of ${total} problems fixed`) };
@@ -350,9 +363,6 @@ export function repairKeyNumbers(r) {
   const res = r || {}, probs = res.problems || [], out = [];
   const fixed = probs.filter((p) => statusOf(p) === "fixed").length;
   out.push({ k: "Problems fixed", v: `${fixed} of ${probs.length}`, bad: fixed < probs.length });
-  const mp = num(res.meshers_passing), mt = num(res.meshers_total);
-  if (mp != null && mt) out.push({ k: "Meshers passing", v: `${mp} of ${mt}`, bad: mp < mt,
-    sub: "meshing tools that accept the part" });
   // THE REVIEW THRESHOLD, NOT A CAP (owner, 29 Nov: the rigid movement limit is gone - any change that makes the
   // part clean may be delivered, and a change past the auto-accept threshold goes to a person). Not "bad" either.
   const mx = num(res.max_change_mm), rt = reviewThresholdMm(res);
@@ -376,7 +386,7 @@ const FLAG_WORDS = {
   bodies_merged: "Two touching parts were joined into one so the part could be meshed. Check it before you use it.",
   changes_significant: "Changes may be significant. Check the repaired part against your design before you use it.",
   change_over_allowed: "At least one face moved more than we accept without your review.",
-  meshers_failing: "Not every meshing tool accepts the repaired part.",
+  meshers_failing: "The repaired part didn't mesh with Hexera yet.",
   spend_capped: "The repair stopped early to stay within its time and cost limit.",
 };
 export function flagLines(r) {

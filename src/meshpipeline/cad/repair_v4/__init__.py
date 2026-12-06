@@ -98,6 +98,9 @@ def _summarise(verdict: Any) -> dict:
         "tier": getattr(verdict, "tier", None),
         "valid": bool(verdict.valid.ok),
         "panel": {str(m.name): str(m.status) for m in getattr(verdict, "panel", ())},
+        # `product` mode, final verdicts: Hexera's own mesh pass (which decided `clean`) and the diagnostics
+        "target": None if getattr(verdict, "target", None) is None else str(verdict.target.status),
+        "diagnostics": {str(m.name): str(m.status) for m in getattr(verdict, "diagnostics", None) or ()},
         "faithful": None if faithful is None else bool(faithful.ok),
     }
 
@@ -228,7 +231,7 @@ def _run_search(source: str, dest: str, *, budget: Budget, deadline_s: float) ->
     upload's own bytes (a passthrough, `delivered=False`). Anything that stops the engine from
     MEASURING the file raises `SearchUnavailable` (ours, never a verdict on the file) and writes
     nothing: a file that was never measured has not failed."""
-    from meshpipeline.cad.repair_v4.search import deliverable
+    from meshpipeline.cad.repair_v4.search import deliverable, final_of
     from meshpipeline.cad.repair_v4.verdict.assemble import InconclusiveVerdict
     from meshpipeline.cad.repair_v4.verdict.valid import CheckerUnavailable
     from meshpipeline.cad.repair_v4.worker_pool import WorkerPool
@@ -279,7 +282,7 @@ def _run_search(source: str, dest: str, *, budget: Budget, deadline_s: float) ->
                 raise SearchUnavailable(f"the v4 engine could not index the part: {exc}") from exc
             try:
                 judge = _make_judge(pool, start)
-                input_verdict = judge.full(pool, start, source)
+                input_verdict = final_of(judge)(pool, start, source)   # `product` mode: Hexera's mesh pass decides
                 if getattr(input_verdict, "inconclusive", False):
                     raise InconclusiveVerdict("the input could not be measured")
                 if ARM in VERDICT_ONLY_ARMS:
@@ -320,9 +323,15 @@ def _run_search(source: str, dest: str, *, budget: Budget, deadline_s: float) ->
             if not written.ok:
                 raise SearchUnavailable(
                     f"the v4 engine could not write the repaired STEP ({written.status}: {written.error})")
+            # the delivered output's FINAL verdict (`product` mode: does it mesh with Hexera?); the search's own verdict
+            # on it is the proxy's. A final verdict that cannot be had leaves the search's, which is still a measurement
+            try:
+                out_v = final_of(judge)(pool, best, source)
+            except infra:
+                out_v = result.best_verdict
             shutil.move(staging, dest)
-            summary["delivered"] = _summarise(result.best_verdict)
-            summary["status"] = "clean" if result.best_verdict.clean else "improved"
+            summary["delivered"] = _summarise(out_v)
+            summary["status"] = "clean" if out_v.clean else "improved"
             return V4Result(trace_path=trace_path, verdict_summary=summary, delivered=True)
     finally:
         pool.close()

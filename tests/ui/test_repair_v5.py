@@ -40,7 +40,8 @@ def _repair(**over) -> dict:
                       _problem(3, "open_shell_volume", "not_fixed",
                                reason="The hole is too large to close without changing the part's shape"),
                       _problem(4, "closed_periodic_face", "left_as_is", reason="It does not stop meshing")],
-         "meshers_passing": 3, "meshers_total": 4, "max_change_mm": 0.04, "allowed_change_mm": 0.1,
+         "meshes_with_hexera": False, "meshers_passing": None, "meshers_total": None,
+         "max_change_mm": 0.04, "allowed_change_mm": 0.1,
          "volume_ratio": 1.0004, "size_ratio": 1.0, "flags": [], "seconds": 250, "spend_usd": 0.4,
          "needs_review": False, "auto_accepted": False}
     r.update(over)
@@ -201,8 +202,8 @@ def test_the_repair_lane_reads_in_plain_words_with_a_count(live):
 
 def test_the_lanes_count_grows_with_a_later_check_and_ends_as_the_result_says(live):
     # prod, 0057_00578564: the lane read "Found 1 problem to fix" under "3 of 5 fixed", and a repair-only run that left
-    # problems (1 of 4 meshing tools accepting the part) ended under a green "Repair finished"
-    result = _repair(choice="standalone", meshers_passing=1, meshers_total=4,
+    # problems (a part that didn't mesh) ended under a green "Repair finished"
+    result = _repair(choice="standalone", meshes_with_hexera=False,
                      problems=[_problem(1, "close_faces", "fixed"), _problem(2, "close_faces", "fixed"),
                                _problem(3, "low_quality", "fixed"), _problem(4, "open_shell_volume", "not_fixed"),
                                _problem(5, "closed_periodic_face", "left_as_is")])
@@ -228,7 +229,7 @@ def test_the_lanes_count_grows_with_a_later_check_and_ends_as_the_result_says(li
     assert "Found 4 more problems" in out["steps"], out["steps"]
     assert out["done"]["said"] == ["Found 5 problems to fix — 4 of them on a later check",
                                    "Repair finished: 3 of 5 fixed",
-                                   "The part may still fail to mesh: 1 of 4 meshing tools accept it."]
+                                   "Didn't mesh with Hexera yet."]
     assert out["done"]["count"] == "3 of 5 fixed"
     assert "warn" in out["done"]["mark"], out["done"]
     # the header is not green and does not call a partial repair finished-and-fine
@@ -238,22 +239,22 @@ def test_the_lanes_count_grows_with_a_later_check_and_ends_as_the_result_says(li
 
 
 def test_a_mesh_that_was_built_is_never_told_it_may_fail_to_mesh(live):
-    result = _repair(choice="meshing", meshers_passing=1, meshers_total=4)
+    result = _repair(choice="meshing", meshes_with_hexera=False)
     out = live.evaluate("(async () => {" + LANE + """
       ev({type:'repair_progress', stage:'repair', step:'checking', problem_total:4});
       ev({type:'repair_progress', stage:'repair', step:'done', problem_total:4, problems_fixed:2});
       Stage.final({pass:true, attempts:1, repair: __RESULT__});
       return lane();
     })()""".replace("__RESULT__", json.dumps(result)), timeout=60)
-    assert "1 of 4 meshing tools accept the repaired part." in out["said"], out["said"]
-    assert not any("may still fail" in s for s in out["said"]), out["said"]
+    assert "Meshes with Hexera." in out["said"], out["said"]
+    assert not any("Didn't mesh" in s or "meshing tools" in s for s in out["said"]), out["said"]
     assert "warn" in out["mark"]
 
 
 def test_a_repair_parked_for_review_is_never_a_tick_and_its_lane_says_so(live):
     # slug crsv5ux, 29 Nov (job 2c1f0981): all 4 fixed by a change of 0.921 mm, parked for review, no file kept - the
     # panel showed a green tick and "CAD repaired", the lane "Repair finished: 4 of 4 fixed"
-    parked = _repair(choice="standalone", outcome="repaired", meshers_passing=4, meshers_total=4,
+    parked = _repair(choice="standalone", outcome="repaired", meshes_with_hexera=True,
                      max_change_mm=0.921, review_threshold_mm=0.1, waiting_for_review=True, applied=False,
                      problems=[_problem(n, "close_faces", "fixed") for n in (1, 2, 3, 4)])
     _open_result(live, {"pass": False, "repair": parked, "files": [], "sessionId": SESSION})
@@ -274,10 +275,10 @@ def test_a_repair_parked_for_review_is_never_a_tick_and_its_lane_says_so(live):
 
 
 def test_the_result_headline_earns_its_tick(live):
-    # prod, 0057_00578564: a green tick beside "CAD partly repaired. 3 of 5 problems fixed" with 1 of 4 meshers passing
-    partly = _repair(choice="standalone", meshers_passing=1, meshers_total=4)
+    # prod, 0057_00578564: a green tick beside "CAD partly repaired. 3 of 5 problems fixed" on a part that did not mesh
+    partly = _repair(choice="standalone", meshes_with_hexera=False)
     _open_result(live, {"pass": True, "repair": partly, "files": FILES, "sessionId": SESSION})
-    clean = _repair(outcome="repaired", meshers_passing=4, meshers_total=4,
+    clean = _repair(outcome="repaired", meshes_with_hexera=True,
                     problems=[_problem(1, "close_faces", "fixed")])
     out = live.evaluate("""(async () => {
       const { repairResultHtml } = await import('/static/js/render/repair.js');
@@ -293,8 +294,8 @@ def test_the_result_headline_earns_its_tick(live):
               okColour: (() => { document.body.appendChild(host); const x = getComputedStyle(c.querySelector('.rp-vm')).color; host.remove(); return x; })()};
     })()""".replace("__JOB__", JOB).replace("__CLEAN__", json.dumps(clean)))
     assert "warn" in out["cls"] and "pass" not in out["cls"] and "notes" not in out["cls"], out["cls"]
-    assert ("2 of 4 problems fixed — the part may still fail to mesh (1 of 4 meshing tools accept it)."
-            in out["text"]), out["text"]
+    assert "2 of 4 problems fixed. Didn't mesh with Hexera yet." in out["text"], out["text"]
+    assert "meshing tools" not in out["text"] and "of 4 mesh" not in out["text"], out["text"]
     assert "pass" in out["cleanCls"]
     # the tick is the pass's alone, and the warning is not drawn in the pass's colour
     assert out["mark"] != out["cleanMark"]
@@ -362,7 +363,7 @@ def test_the_repair_result_shows_numbers_trace_files_and_the_part(live):
     })()""".replace("__JOB__", JOB))
     assert out["head"].startswith("CAD partly repaired.") and "2 of 4 problems fixed" in out["head"]
     keys = dict(out["keys"])
-    assert keys["Problems fixed"] == "2 of 4" and keys["Meshers passing"].startswith("3 of 4")
+    assert keys["Problems fixed"] == "2 of 4" and "Meshers passing" not in keys
     # the threshold is the review's, never a cap the repair may not pass (owner, 29 Nov)
     assert keys["Largest change"].startswith("0.04 mm")
     assert "changes over 0.1 mm need your review" in keys["Largest change"]

@@ -59,7 +59,9 @@ def test_staged_runs_the_healers_only_and_delivers_through_the_gate(
 
     monkeypatch.setattr(v4, "_make_judge", lambda pool, ws: SimpleNamespace(full=full))
     result = _run(files)
-    assert len(staged) == 1 and seen == ["/w/in.brep", "/w/staged.brep"]
+    # input, staged state, then the delivered output's FINAL verdict (owner decision 2026-12-05: in `product` mode
+    # the search's verdict on it is the proxy's; the fake judge has no `final`, so `full` stands in)
+    assert len(staged) == 1 and seen == ["/w/in.brep", "/w/staged.brep", "/w/staged.brep"]
     assert result.delivered is True and result.verdict_summary["search"]["reason"] == "staged"
     assert result.verdict_summary["search"]["changed"] is True
     (_, payload) = [c for c in FakePool.instances[0].calls if c[0] == "write_step_xcaf"][0]

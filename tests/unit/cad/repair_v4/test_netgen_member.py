@@ -20,6 +20,13 @@ from meshpipeline.cad.repair_v4.verdict.netgen_member import NETGEN_PIN, NetgenO
 from meshpipeline.cad.repair_v4.verdict.panel import INFRASTRUCTURE_KIND, inconclusive_tally, run_panel
 from meshpipeline.cad.repair_v4.worker_pool import CallResult
 
+
+@pytest.fixture(autouse=True)
+def _portable_panel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests pin the FOUR-MESHER PANEL, which is `portable` mode since the owner decision of 2026-12-05 (the
+    `product` mode's members are pinned by test_target_mesher.py)."""
+    monkeypatch.setenv("CRS_TARGET_MESHER", "portable")
+
 PASS = {"ok": True, "tets": 10, "min_sicn": 0.3, "solids": 1}
 STAGE_TIMEOUT = {"ok": False, "stage": "timeout", "error": "Netgen exceeded 1s"}
 SIGKILLED = {"ok": False, "stage": "crash", "returncode": -9, "error": "killed"}

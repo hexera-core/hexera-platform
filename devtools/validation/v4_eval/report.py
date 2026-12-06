@@ -15,7 +15,8 @@
 THE ROW. One `ArmRow` per (file, arm): the INPUT's clean flag and panel passes, and the OUTPUT's `valid`,
 `faithful_ok` and `panel_passes` of `panel_size`, judged at the FULL tier, plus model dollars and wall
 seconds. Clean is DERIVED here (`valid AND every panel member passes`, the verdict's
-definition); a row whose stored `clean` disagrees is refused, so a harness cannot hand over a verdict the
+definition - or, on a row that carries the TARGET (owner decision 2026-12-05, `out_target`), `valid AND Hexera's own
+mesh pass accepts it`, labelled "meshes with Hexera", with the four-mesher panel as a secondary column); a row whose stored `clean` disagrees is refused, so a harness cannot hand over a verdict the
 parts do not support. A row the checker could not judge (a CheckerUnavailable, a pool death, a missing
 mesher) is `inconclusive`: it carries no verdict and counts as NEITHER a pass NOR a failure, anywhere.
 
@@ -242,18 +243,64 @@ class ArmRow:
     #: (rows written before PR D2, or a verifier that could not run): a `fail` is not the same part, and an
     #: `unreliable` one is counted PROVISIONALLY and listed under `awaiting_verifier`, so older runs stay comparable.
     verifier: dict | None = None
+    #: THE TARGET MESHER (owner decision 2026-12-05). `target_mode` is the mode the row ran in (`product`: Hexera's
+    #: own mesh pass decides clean; `portable`: all four panel members). `in_target` / `out_target` are the
+    #: `product_fea` member's status on the input's and the delivered output's FINAL verdicts ("pass" |
+    #: "<status>/<error_kind>"), None in `portable` mode and on rows written before it; when present it DECIDES
+    #: `in_clean` / `out_clean` (`assemble.clean_of`), and `panel` holds only the proxy `gmsh_prod`.
+    #: `*_meshes_with_hexera` is the verdict's own `meshes_with_hexera` (None = inconclusive). The four-mesher panel is
+    #: the SECONDARY column: `*_diagnostics` holds the non-deciding members (CRS_PANEL_DIAGNOSTICS), and
+    #: `*_panel4_pass` is "valid and all 4 panel members pass" over panel + diagnostics, None when not all four were
+    #: measured.
+    target_mode: str | None = None
+    in_target: str | None = None
+    out_target: str | None = None
+    in_meshes_with_hexera: bool | None = None
+    out_meshes_with_hexera: bool | None = None
+    in_diagnostics: dict | None = None
+    out_diagnostics: dict | None = None
+    in_panel4_pass: bool | None = None
+    out_panel4_pass: bool | None = None
     #: keys a row carried that this schema does not declare, kept rather than refusing the row (`_row_from_dict`):
     #: four waves lost every v5 row to one undeclared bookkeeping key each. `report` lists them in `warnings`.
     extra: dict | None = None
 
     @property
     def clean(self) -> bool:
-        """The verdict's definition, derived: valid AND the whole panel passes.
+        """The verdict's definition, derived: valid AND the deciding mesher(s) pass - Hexera's own mesh pass when the
+        row carries a target (`out_target`, owner decision 2026-12-05: "meshes with Hexera"), else the whole panel.
 
         OWNER DECISION 2026-11-24: layer 3 does not gate. `out_faithful_ok` is still carried and reported, and a
         clean output that moved the part is FLAGGED (`gaming_flags`), never demoted."""
+        if self.out_target is not None:
+            return bool(self.out_valid and self.out_target == "pass")
         return bool(self.out_valid
                     and self.out_panel_passes is not None and self.out_panel_passes == self.panel_size)
+
+    @property
+    def has_target(self) -> bool:
+        """The row's clean was decided by Hexera's own mesh pass (both final verdicts carry it)."""
+        return self.out_target is not None
+
+    @property
+    def out_all4(self) -> bool | None:
+        """SECONDARY: the output is valid and all 4 panel members pass. The row's own `out_panel4_pass` when it was
+        written with one; a row WITHOUT a target (portable mode, older rows) has the four in its panel, so it is the
+        clean rule itself; None when the four were not measured (product mode without diagnostics)."""
+        if self.out_panel4_pass is not None:
+            return bool(self.out_panel4_pass)
+        if self.out_target is None and self.panel_size == 4:
+            return self.clean
+        return None
+
+    @property
+    def in_all4(self) -> bool | None:
+        """SECONDARY: the input is valid and all 4 panel members pass (as `out_all4`)."""
+        if self.in_panel4_pass is not None:
+            return bool(self.in_panel4_pass)
+        if self.in_target is None and self.panel_size == 4 and self.in_clean is not None:
+            return bool(self.in_clean)
+        return None
 
     @property
     def gaming_flagged(self) -> bool:
@@ -429,12 +476,21 @@ def _row_from_dict(d: Mapping[str, Any]) -> ArmRow:
             or not 0 <= row.in_panel_passes <= row.panel_size:
         raise ReportRefused(f"{where}: panel passes {row.in_panel_passes}->{row.out_panel_passes} of "
                             f"{row.panel_size} is impossible")
-    if row.in_clean and row.in_panel_passes != row.panel_size:
+    if (row.in_target is None) != (row.out_target is None):
+        raise ReportRefused(f"{where}: target on one final verdict only (input {row.in_target!r}, output "
+                            f"{row.out_target!r}): the input and the output are judged by the same rule")
+    if row.in_target is not None:
+        # 2026-12-05: Hexera's own mesh pass decided the input; the proxy in `panel` may disagree with it either way
+        if row.in_valid is not None and bool(row.in_clean) != bool(row.in_valid and row.in_target == "pass"):
+            raise ReportRefused(f"{where}: input clean={row.in_clean} but valid={row.in_valid} and the target "
+                                f"{row.in_target!r} make it {bool(row.in_valid and row.in_target == 'pass')}")
+    elif row.in_clean and row.in_panel_passes != row.panel_size:
         raise ReportRefused(f"{where}: input clean but only {row.in_panel_passes}/{row.panel_size} panel passes")
     if bool(row.out_clean) != row.clean:
         raise ReportRefused(f"{where}: stored clean={row.out_clean} but valid={row.out_valid}, "
-                            f"faithful_ok={row.out_faithful_ok}, panel {row.out_panel_passes}/{row.panel_size} "
-                            f"make it {row.clean}")
+                            f"faithful_ok={row.out_faithful_ok}, panel {row.out_panel_passes}/{row.panel_size}"
+                            + (f", target {row.out_target!r}" if row.out_target is not None else "")
+                            + f" make it {row.clean}")
     return row
 
 
@@ -807,6 +863,9 @@ def _arm_block(arm: str, rows: list[ArmRow], kinds: Mapping[str, str], n_files: 
                             "clean_rate_without_them": only(_rate(sum(r.clean for r in conclusive
                                                                       if not r.stopped_on_wall),
                                                                   len(conclusive) - len(walled)))},
+        # 2026-12-05: `clean_*` below are by this rule; the four-mesher panel is the secondary `panel4` block
+        "decided_by": decided_by(conclusive),
+        "panel4": only(panel4_block(conclusive)),
         "clean_in": only(clean_in), "clean_out": only(clean_out),
         "clean_rate": only(_rate(clean_out, len(conclusive))),
         "clean_gain": only(clean_out - clean_in),
@@ -1024,6 +1083,41 @@ def same_part_lines(label: str, lists: Mapping[str, Any]) -> list[str]:
     return out
 
 
+#: what decides `clean` on a row (owner decision 2026-12-05), as the report labels it
+DECIDED_BY_TARGET = "meshes with Hexera (valid + Hexera's own mesh pass, product_fea)"
+DECIDED_BY_PANEL = "all 4 panel members (valid + every panel member passes)"
+
+
+def decided_by(rows: Iterable[ArmRow]) -> str:
+    """The label of the rule the rows' `clean` was decided by: the target when every row carries one, the panel when
+    none does, and both named when a wave mixes them (rows from before and after the target was introduced)."""
+    flags = {r.has_target for r in rows}
+    if flags == {True}:
+        return DECIDED_BY_TARGET
+    if flags == {True, False}:
+        return f"MIXED: {DECIDED_BY_TARGET} on rows with a target, {DECIDED_BY_PANEL} on the rest"
+    return DECIDED_BY_PANEL
+
+
+def panel4_block(conclusive: Sequence[ArmRow]) -> dict[str, Any]:
+    """THE SECONDARY COLUMNS (owner decision 2026-12-05): the four-mesher panel beside the target headline, over one
+    arm's conclusive rows. They decide nothing when a target is present. `rows_measured` is how many rows had all four
+    measured (panel + diagnostics); every count is over those rows only, and None when there are none."""
+    measured = [r for r in conclusive if r.out_all4 is not None]
+    broken = [r for r in measured if not r.in_clean]
+    if not measured:
+        return {"rows_measured": 0, "in_all4": None, "out_all4": None, "repaired_all4": None,
+                "clean_not_all4": None, "all4_not_clean": None}
+    return {"rows_measured": len(measured),
+            "in_all4": sum(1 for r in measured if r.in_all4),
+            "out_all4": sum(1 for r in measured if r.out_all4),
+            # broken (by the headline rule) and now valid + all four pass + the same part
+            "repaired_all4": sum(1 for r in broken if r.out_all4 and r.same_part_final),
+            # where the two rules disagree on the output
+            "clean_not_all4": sum(1 for r in measured if r.clean and not r.out_all4),
+            "all4_not_clean": sum(1 for r in measured if r.out_all4 and not r.clean)}
+
+
 def repaired_block(conclusive: Sequence[ArmRow]) -> dict[str, Any]:
     """Repaired of broken, over one arm's conclusive rows: the headline count under the NEW rule (CRS rules 2-3:
     clean AND the same part), the old rule's count beside it, the clean-but-not-the-same-part files (never hidden),
@@ -1037,9 +1131,14 @@ def repaired_block(conclusive: Sequence[ArmRow]) -> dict[str, Any]:
         buckets[f"<= {hi:g}"] = sum(1 for d in devs if lo < d <= hi)
         lo = hi
     buckets[f"> {DEVIATION_BUCKETS_MM[-1]:g}"] = sum(1 for d in devs if d > DEVIATION_BUCKETS_MM[-1])
+    p4 = panel4_block(conclusive)
     return {
         "headline": f"repaired {len(rep)} of {len(broken)} broken",
         "repaired": len(rep), "broken": len(broken),
+        # 2026-12-05: what `clean` meant in this count ("meshes with Hexera" when the rows carry the target)
+        "decided_by": decided_by(conclusive),
+        # SECONDARY: the same files under "all 4 panel members pass" (None when the four were not measured)
+        "repaired_all4": p4["repaired_all4"], "all4_rows_measured": p4["rows_measured"],
         "repaired_old_rule": sum(1 for r in broken if r.repaired_v0),
         # CHANGE AND REPORT (owner 2026-12-04): clean, not the same part, DELIVERED with the change reported - its own
         # line beside the headline, never folded into it (`clean_but_not_same_part` is the same count, older name)
@@ -1399,14 +1498,20 @@ def render_text(rep: dict[str, Any]) -> str:
         out += ["", "!!! DO NOT READ THE NUMBERS BELOW WITHOUT THESE !!!"] + [f"  - {w}" for w in rep["warnings"]]
     heads = {a: b.get("repaired") for a, b in rep["arms"].items()}
     if any(heads.values()):
-        out += ["", "REPAIRED OF BROKEN (the headline, CRS rules 2-3, owner 2026-12-02: broken input -> valid + every "
-                    "mesher passes + still the same part (the verifier decides, an unreliable metric verdict included; a row "
-                    "with no verifier verdict counts an unreliable one provisionally and lists it as awaiting the verifier)). "
-                    "Clean-on-input files are not in it. The old rule (not gaming-flagged) is shown beside it."]
+        rules = sorted({h.get("decided_by") or DECIDED_BY_PANEL for h in heads.values() if h})
+        out += ["", "REPAIRED OF BROKEN (the headline, CRS rules 2-3, owner 2026-12-02: broken input -> clean + still "
+                    "the same part (the verifier decides, an unreliable metric verdict included; a row with no verifier "
+                    "verdict counts an unreliable one provisionally and lists it as awaiting the verifier)). CLEAN HERE "
+                    f"MEANS: {'; '.join(rules)} (owner 2026-12-05: the target mesher decides when the rows carry it). "
+                    "Clean-on-input files are not in it. The old rule (not gaming-flagged) is shown beside it, and the "
+                    "secondary 'all 4 panel members pass' count after it (n/a when the four were not measured)."]
         for a, h in heads.items():
             if h:
                 dev = h["deviation_mm"]
-                out.append(f"  - {a}: {h['headline']} (old rule {h['repaired_old_rule']}); delivered with reported "
+                all4 = ("n/a" if h.get("repaired_all4") is None
+                        else f"{h['repaired_all4']} (over {h.get('all4_rows_measured')} rows measured)")
+                out.append(f"  - {a}: {h['headline']} (old rule {h['repaired_old_rule']}; all 4 panel members "
+                           f"pass {all4}); delivered with reported "
                            f"change (clean, same-part failed, verifier did not rescue) "
                            f"{h['delivered_with_reported_change']}; "
                            f"would need review (> {h['review_above_mm']:g} mm) {h['needs_review']}; deviation "
@@ -1423,10 +1528,17 @@ def render_text(rep: dict[str, Any]) -> str:
                 f"other. Only the PAIRED columns (the {ps['n_files']} of {ps['of']} files every measured arm "
                 f"judged conclusively; arms: {', '.join(ps['arms']) or 'none'}) support arm-to-arm comparison.",
             "",
+            "'clean' in this table is the arm's `decided_by` rule (meshes with Hexera when the rows carry the target); "
+            "'all 4 pass (in->out)' is the SECONDARY four-mesher panel column, over the rows that measured all four.",
+            "",
             "| arm | measured | inconclusive (n) | inconclusive rate | PER-ARM clean rate (own files; not for comparison) "
-            "| PER-ARM gain | PAIRED clean rate (shared files) | PAIRED gain | regress (c->u / fewer panel) | $ total | wall/file s |",
-            "|---|---|---|---|---|---|---|---|---|---|---|"]
+            "| PER-ARM gain | PAIRED clean rate (shared files) | PAIRED gain | regress (c->u / fewer panel) "
+            "| all 4 pass (in->out / rows) | $ total | wall/file s |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for a, b in rep["arms"].items():
+        p4 = b.get("panel4")
+        all4 = ("withheld" if p4 is None else "n/a" if not p4["rows_measured"]
+                else f"{p4['in_all4']}->{p4['out_all4']} / {p4['rows_measured']}")
         gain = "withheld" if b["clean_gain"] is None else f"{b['clean_gain']:+d}"
         pg = "withheld" if b["paired"]["clean_gain"] is None else f"{b['paired']['clean_gain']:+d}"
         reg = b["regressions"]
@@ -1434,7 +1546,7 @@ def render_text(rep: dict[str, Any]) -> str:
         usd = f"{b['model_usd']['total']:.2f}" if b["spend_metered"] else "not metered (calls a model; spend is v3's own)"
         out.append(f"| {a} | {'yes' if b['measured'] else 'NOT MEASURED'} | {b['inconclusive']}/{b['files']} "
                    f"| {b['inconclusive_rate']:.1%} | {_pct(b['clean_rate'])} | {gain} | "
-                   f"{_pct(b['paired']['clean_rate'])} (n={b['paired']['n']}) | {pg} | {regs} | "
+                   f"{_pct(b['paired']['clean_rate'])} (n={b['paired']['n']}) | {pg} | {regs} | {all4} | "
                    f"{usd} | {b['wall_s']['per_file_mean']:.1f} |")
     walled = {a: b.get("stopped_on_wall") or {} for a, b in rep["arms"].items()}
     if any(w.get("conclusive_rows") for w in walled.values()):

@@ -1,8 +1,21 @@
 # Responsibility: The one checker. Verdict assembles the three layers; `score` orders states by it.
-# Owns: Declared, Verdict, `verdict`, `cheap_verdict`, `score`.
+# Owns: Declared, Verdict, `verdict`, `cheap_verdict`, `final_verdict`, `score`, and WHICH mesher decides clean
+#       (`target_mode`, `default_members`, `final_members`, `clean_of`).
 # Boundaries: no OCCT. Layer 1 is valid.py, layer 2 is the panel (panel.py, Tasks 3/4), layer 3 is
 #             faithful.py. Nothing here meshes: members are injected or come from gmsh_members.
 """`verdict` is the search's reward, the delivery gate and the benchmark scoreboard at once.
+
+THE TARGET MESHER (owner decision 2026-12-05, `settings.cad_repair.crs_target_mesher`). In `product` mode (the
+default) a repair is judged against HEXERA'S OWN FEA mesh pass, the `product_fea` member (`product_member`): the
+customer who repairs and meshes with Hexera needs "meshes with Hexera", and a failure of some other mesher is not
+their problem. That pass costs up to tens of minutes, so it judges only the FINAL verdicts - the input (is it already
+fine?) and the delivered output (`final_verdict`) - and rides on `Verdict.target`, never in `Verdict.panel`. The
+search and the staged healer rank with `gmsh_prod` alone (`default_members`), the cheap proxy closest to the product
+(Hexera's production FEA settings, without the product's sizing of every wall, retries or refill); it is the only
+member in `Verdict.panel`, so everything that reads the panel - score, sites, defects, the customer's problems - sees
+the proxy and never a mesher that does not decide. The other panel members (gmsh defaults, gmsh alt, Netgen) run on a
+final verdict only as DIAGNOSTICS (`Verdict.diagnostics`, `settings.cad_repair.crs_panel_diagnostics`): reported, and
+they decide nothing. In `portable` mode every one of the four panel members must pass, as before 2026-12-05.
 
 An infrastructure failure is NOT a verdict. `CheckerUnavailable` (layer 1 or 3 could not be
 measured) propagates out of `verdict` rather than becoming an unclean Verdict, so a flaky worker is
@@ -37,6 +50,11 @@ from meshpipeline.cad.repair_v4.verdict.wall import (  # noqa: F401
 from meshpipeline.cad.repair_v4.worker_pool import WorkerPool
 
 logger = logging.getLogger(__name__)
+#: the member whose answer is the customer's question in `product` mode (`product_member.NAME`)
+TARGET_MEMBER = "product_fea"
+#: the cheap member the search ranks with in `product` mode: Hexera's production FEA settings in gmsh
+PROXY_MEMBER = "gmsh_prod"
+PRODUCT, PORTABLE = "product", "portable"
 #: raised 3x by owner rule 2026-12-02 (was 300.0)
 MEMBER_TIMEOUT_S = 900.0
 #: lane C16: the doomed cap of BOTH tiers (`panel.run_panel`). Once a member fails the file cannot be clean, so the rest
@@ -137,10 +155,23 @@ class Verdict:
     # True when a panel member failed for pool reasons: the verdict says nothing about the file.
     # Not clean, not unclean: the scoreboard must exclude it and `score` refuses it.
     inconclusive: bool = False
+    #: `product` mode, FINAL verdicts only (`final_verdict`): the `product_fea` member's result - the ONE answer that
+    #: decides `clean` (`clean_of`). None on every search/cheap verdict and in `portable` mode.
+    target: Any = None
+    #: panel members that were meshed and DECIDE NOTHING (`product` mode, `crs_panel_diagnostics`): reported for
+    #: triage and the eval's secondary columns; no score, site, defect or customer text reads them.
+    diagnostics: list[Any] = field(default_factory=list)
 
     @property
     def counts_for_scoreboard(self) -> bool:
         return not self.inconclusive
+
+    @property
+    def meshes_with_hexera(self) -> bool | None:
+        """What the customer reads (`RepairResultV5.meshes_with_hexera`): None when the verdict says nothing about
+        the file (inconclusive), else `clean` - which in `product` mode IS "valid and Hexera's own mesh pass accepts
+        it" on a final verdict (`clean_of`)."""
+        return None if self.inconclusive else bool(self.clean)
 
     @property
     def out_of_scope(self) -> bool:
@@ -157,10 +188,58 @@ def _panel_module() -> Any:
     return importlib.import_module("meshpipeline.cad.repair_v4.verdict.panel")
 
 
+def target_mode() -> str:
+    """`product` (Hexera's own mesh pass decides clean) or `portable` (all four panel members must pass):
+    `settings.cad_repair.crs_target_mesher`, read at call time."""
+    from meshpipeline.settings.cad_repair import crs_target_mesher
+
+    return crs_target_mesher()
+
+
+def final_members() -> list[Any]:
+    """The members of a FINAL verdict (the input's and the delivered output's, `final_verdict`). `product` mode: the
+    target (`ProductFEA`) and the proxy (`GmshProd`, so the input can still start a search ranked by it). `portable`
+    mode: the full panel, exactly as `verdict`."""
+    if target_mode() != PRODUCT:
+        return default_members("full")
+    product = importlib.import_module("meshpipeline.cad.repair_v4.verdict.product_member")
+    members = importlib.import_module("meshpipeline.cad.repair_v4.verdict.gmsh_members")
+    return [product.ProductFEA(), members.GmshProd()]
+
+
+def diagnostic_members() -> list[Any]:
+    """The panel members a FINAL verdict also meshes as diagnostics: in `product` mode with
+    `crs_panel_diagnostics` on, every member of the four-mesher panel but the proxy; otherwise none."""
+    from meshpipeline.settings.cad_repair import crs_panel_diagnostics
+
+    if target_mode() != PRODUCT or not crs_panel_diagnostics():
+        return []
+    return [m for m in _portable_panel() if m.name != PROXY_MEMBER]
+
+
+def _portable_panel() -> list[Any]:
+    members = importlib.import_module("meshpipeline.cad.repair_v4.verdict.gmsh_members")
+    netgen = importlib.import_module("meshpipeline.cad.repair_v4.verdict.netgen_member")
+    return [members.GmshProd(), members.GmshDefault(), members.GmshAlt(), netgen.NetgenOCC()]
+
+
+def member_named(name: str) -> Any:
+    """The panel member called `name` - any of the four, whatever the mode - for a local re-run of the member a defect
+    names (`local_verify`, `per_body`). The target (`product_fea`) is never one: it opens no defect."""
+    for member in _portable_panel():
+        if member.name == name:
+            return member
+    raise ValueError(f"no panel member named {name!r}")
+
+
 def default_members(tier: Literal["cheap", "full"]) -> list[Any]:
-    """Cheap: GmshDefault and GmshProd. Full: the four-mesher panel the clean-STEP definition names - gmsh prod FEA,
-    gmsh defaults, gmsh alt and Netgen-via-OCC. Netgen is the only non-gmsh member, so it is what makes a full verdict
-    mesher-agnostic.
+    """THE SEARCH'S MEMBERS. `product` mode (the default, owner decision 2026-12-05): `GmshProd` alone on both tiers -
+    the cheap proxy for Hexera's own mesh pass, which judges only final verdicts (`final_members`). A full search
+    verdict is then "valid + the proxy passes": it tells the search when to stop and what to deliver, and the final
+    verdict on the delivered output says whether Hexera meshes it.
+
+    `portable` mode, as before 2026-12-05 - cheap: GmshDefault and GmshProd. Full: the four-mesher panel - gmsh prod
+    FEA, gmsh defaults, gmsh alt and Netgen-via-OCC. Netgen is the only non-gmsh member.
 
     WHY GmshProd IS IN THE CHEAP TIER (lane B8). The cheap tier ranks search states and judges each staged-healer
     transaction. With GmshDefault alone it was blind to the member that failed most: in snapshot v1, 11 of 11 search
@@ -172,10 +251,11 @@ def default_members(tier: Literal["cheap", "full"]) -> list[Any]:
     worst on those states, against ~0.3 s for GmshDefault and ~4.7 s for the four members of a full verdict.
     The members are the FULL panel's own, configured identically, so a cheap failure is always a full failure."""
     members = importlib.import_module("meshpipeline.cad.repair_v4.verdict.gmsh_members")
+    if target_mode() == PRODUCT:
+        return [members.GmshProd()]
     if tier == "cheap":
         return [members.GmshDefault(), members.GmshProd()]
-    netgen = importlib.import_module("meshpipeline.cad.repair_v4.verdict.netgen_member")
-    return [members.GmshProd(), members.GmshDefault(), members.GmshAlt(), netgen.NetgenOCC()]
+    return _portable_panel()
 
 
 def adaptive_cheap_members(start: Any) -> list[Any]:
@@ -193,9 +273,15 @@ def adaptive_cheap_members(start: Any) -> list[Any]:
 
 
 def clean_of(
-    *, tier: str, inconclusive: bool, valid: Any, panel: Sequence[Any], faithful: FaithfulReport | None
+    *, tier: str, inconclusive: bool, valid: Any, panel: Sequence[Any], faithful: FaithfulReport | None,
+    target: Any = None,
 ) -> bool:
-    """The ONE rule for `Verdict.clean`: layer 1 VALID and layer 2 PANEL, and nothing else.
+    """The ONE rule for `Verdict.clean`: layer 1 VALID and layer 2, and nothing else.
+
+    LAYER 2 IS THE TARGET WHEN THERE IS ONE (owner decision 2026-12-05). A final verdict in `product` mode carries the
+    `product_fea` result as `target`: clean = valid + Hexera's own mesh pass accepts it, whatever the proxy in `panel`
+    said. Without a target (every search verdict; `portable` mode) clean = valid + every member in `panel` passes -
+    the proxy alone in `product` mode, the four-mesher panel in `portable` mode.
 
     OWNER DECISION 2026-11-24 (supersedes design section 7 items 1-3): clean = valid + panel. Layer 3 (faithful)
     is still measured and reported on every row - deviation, area and volume ratios, bbox ratio, body counts - and
@@ -205,13 +291,11 @@ def clean_of(
     A cheap verdict ran a partial panel, so it can never certify a file clean; an inconclusive one is neither
     clean nor unclean. A clean output that moved the part a long way is flagged for the owner by report.py
     (`gaming_flags`), not refused here."""
-    return (
-        tier == "full"
-        and not inconclusive
-        and bool(valid.ok)
-        and bool(panel)
-        and all(r.status == "pass" for r in panel)
-    )
+    if tier != "full" or inconclusive or not bool(valid.ok):
+        return False
+    if target is not None:
+        return str(getattr(target, "status", "")) == "pass"
+    return bool(panel) and all(r.status == "pass" for r in panel)
 
 
 def _assemble(
@@ -226,6 +310,7 @@ def _assemble(
     original_units: str | None,
     valid_report: ValidReport | None = None,
     panel_threads: int | None = None,
+    diagnostics: Sequence[Any] | None = None,
 ) -> Verdict:
     t = time.monotonic()
     if valid_report is not None:  # C18 P1: the caller PROVED layer 1's answer is the standing state's (`stages`)
@@ -239,13 +324,85 @@ def _assemble(
 
     chosen = list(members) if members is not None else default_members(tier)
     runner = run_panel or _panel_module().run_panel
+    # the TARGET is never doomed-capped: once any other member failed, the cap would cut the one answer that decides
+    # (`clean_of`) to 60 s. A panel without the target (every search verdict, `portable` mode) is capped as before.
+    has_target = any(getattr(m, "name", None) == TARGET_MEMBER for m in chosen)
+    results, clipped, rerun = _mesh_members(pool, step, chosen, tier, cache, runner, panel_threads,
+                                            allow_cap=not has_target)
+    diag = _mesh_diagnostics(pool, step, diagnostics or (), tier, cache, runner, panel_threads)
+
+    # Layer 3 is REPORTED, never a gate (`clean_of`), so it is measured on every row it can be measured on -
+    # including one that failed layer 1, where the fidelity numbers still say what the repair did to the part.
+    # It can also be unmeasurable (an unreadable or extent-less shape); that is not an error and not a verdict.
+    #
+    # B23, THE ONE EXCEPTION, and it changes no decision: on the CHEAP tier - the search's inner loop, hundreds
+    # of candidates per file - an INVALID state's layer 3 is read by nobody. `score` zeroes keys 3 and 4 while
+    # layer 1 fails (see its docstring: that zeroing is lane A's frontier fix), `clean_of` is already False, and
+    # no row ever carries a cheap verdict's fidelity numbers - a row carries the delivered state's FULL verdict.
+    # So the measurement is computed and discarded. It is skipped here and counted as skipped.
+    faithful: FaithfulReport | None = None
+    if tier == "cheap" and not valid.ok:
+        _phase("faithful_skipped")
+    else:
+        t = time.monotonic()
+        try:
+            faithful = check_faithful_steps(
+                pool, original, step, declared_added=declared.added, declared_removed=declared.removed
+            )
+        except (CheckerUnavailable, DeclaredIdError, ValueError) as why:
+            logger.info("layer 3 not measured for %s (reported as unmeasured, it gates nothing): %s", step, why)
+        _phase("faithful", time.monotonic() - t)
+
+    target = next((r for r in results if getattr(r, "name", None) == TARGET_MEMBER), None)
+    panel = [r for r in results if getattr(r, "name", None) != TARGET_MEMBER]
+    # what DECIDES is what can make the verdict inconclusive: the target when there is one, else the panel. A proxy
+    # or diagnostic that the pool lost says nothing about a file the target measured.
+    deciding = [target] if target is not None else panel
+    inconclusive = any(is_infrastructure_failure(r) for r in deciding)
+    if clipped:
+        # ONLY A MEMBER THE CLIPPED CLOCK ITSELF STOPPED is inconclusive. The first version of this made a clipped
+        # panel inconclusive on ANY non-pass member, which was both wrong and catastrophic:
+        #   * WRONG, against this module's own rule four functions up - "a mesher that overran its limit or
+        #     segfaulted on the geometry is the FILE failing the definition, not this" - so a member that FINISHED
+        #     inside its clipped slot and reported a geometric failure is a fail, not an absence of a verdict.
+        #   * CATASTROPHIC, because on the fast loop's own walls every input panel is clipped: 1200 s of file wall
+        #     against a (4 + 2) x 300 s = 1800 s worst case. The dev population is SELECTED for failing members,
+        #     so every dev file's input verdict became inconclusive, which raises InconclusiveVerdict, which
+        #     `_run_search` turns into SearchUnavailable - no verdict at all, on every file. Measured on two dev
+        #     parts that had run all day: 2 of 2 "the file was never measured".
+        # A timeout under a clipped limit is still not the part's fault, which is the original concern and all that
+        # survives of it: the clock I shortened is what stopped that member.
+        #
+        # WHAT WAS AND WAS NOT AFFECTED, measured by LEAD-3 on the live wave rather than inferred: NO WAVE WAS
+        # AFFECTED AND NO PUBLISHED RESULT NEEDS RE-READING. Only `repair_v4`'s own entry point sets the file
+        # deadline (`__init__.py`); `devtools/validation/v4_eval/arms.py` dispatches `search` /
+        # `repair_sequentially` directly and sets none, so the wall module is INERT in the eval harness by design -
+        # nothing clips there and this clause could not fire. Wave 202611242110 was checked live while the blanket
+        # version was on the tip: 6 rows, inconclusive false on all 6, zero "ran CLIPPED" and zero
+        # SearchUnavailable in any dev log. The blast radius was the ENGINE ENTRY POINT - the held-out run and
+        # production-shaped callers - which is worse than a wave in one way (it cannot be re-run) and better in
+        # another (today's numbers stand).
+        # Lane F: a member re-run at its full limit is judged by the unclipped rule above, like any unclipped member.
+        inconclusive = inconclusive or any(getattr(r, "status", "pass") == "timeout"
+                                           and getattr(r, "name", None) not in rerun for r in deciding)
+
+    clean = clean_of(tier=tier, inconclusive=inconclusive, valid=valid, panel=panel, faithful=faithful, target=target)
+    return Verdict(valid, panel, faithful, clean, tier, inconclusive, target, diag)
+
+
+def _mesh_members(pool: WorkerPool, step: str, chosen: Sequence[Any], tier: Literal["cheap", "full"],
+                  cache: VerdictCache | None, runner: PanelRunner, panel_threads: int | None, *,
+                  allow_cap: bool = True) -> tuple[list[Any], bool, set[str]]:
+    """(results in `chosen`'s order, was the per-member clock clipped, the members re-run at the full limit): the
+    panel meshing of `_assemble` - doomed cap, parallel members, the wall's clip, the verdict cache and lane F's
+    full-limit re-run. `allow_cap` False runs no doomed cap (a panel holding the target)."""
     sha = config = None
     panel: list[Any] | None = None
     # the doomed cap (lane C16), BOTH tiers, for a runner that takes it; a substituted runner (tests) runs as before.
     # The cheap tier too: the staged healer and the search judge with every member the start fails (adaptive), and
     # without the cap one hanging member cost 300 s + its 600 s retry on EVERY stage of a panel already doomed in
     # seconds (695d74ca7fa6: 2,575 of 2,636 staged s). On the stored cheap-only panels the cap loses 0 passes.
-    takes_cap = "doomed_cap_s" in inspect.signature(runner).parameters
+    takes_cap = allow_cap and "doomed_cap_s" in inspect.signature(runner).parameters
     cap: dict[str, Any] = {"doomed_cap_s": DOOMED_CAP_S} if takes_cap else {}
     # lane C22: once the file's INPUT has been judged, later panels run in the input's EVIDENCE order (fast
     # failures first, input hangs last), so the doomed cap lands on the hang. It changes who is capped, so it is in
@@ -330,58 +487,20 @@ def _assemble(
         panel, rerun = _rerun_at_full_limit(pool, step, chosen, panel, runner, base_timeout,
                                             int(threads.get("panel_threads", 1)))
 
-    # Layer 3 is REPORTED, never a gate (`clean_of`), so it is measured on every row it can be measured on -
-    # including one that failed layer 1, where the fidelity numbers still say what the repair did to the part.
-    # It can also be unmeasurable (an unreadable or extent-less shape); that is not an error and not a verdict.
-    #
-    # B23, THE ONE EXCEPTION, and it changes no decision: on the CHEAP tier - the search's inner loop, hundreds
-    # of candidates per file - an INVALID state's layer 3 is read by nobody. `score` zeroes keys 3 and 4 while
-    # layer 1 fails (see its docstring: that zeroing is lane A's frontier fix), `clean_of` is already False, and
-    # no row ever carries a cheap verdict's fidelity numbers - a row carries the delivered state's FULL verdict.
-    # So the measurement is computed and discarded. It is skipped here and counted as skipped.
-    faithful: FaithfulReport | None = None
-    if tier == "cheap" and not valid.ok:
-        _phase("faithful_skipped")
-    else:
-        t = time.monotonic()
-        try:
-            faithful = check_faithful_steps(
-                pool, original, step, declared_added=declared.added, declared_removed=declared.removed
-            )
-        except (CheckerUnavailable, DeclaredIdError, ValueError) as why:
-            logger.info("layer 3 not measured for %s (reported as unmeasured, it gates nothing): %s", step, why)
-        _phase("faithful", time.monotonic() - t)
+    return panel, clipped, rerun
 
-    inconclusive = any(is_infrastructure_failure(r) for r in panel)
-    if clipped:
-        # ONLY A MEMBER THE CLIPPED CLOCK ITSELF STOPPED is inconclusive. The first version of this made a clipped
-        # panel inconclusive on ANY non-pass member, which was both wrong and catastrophic:
-        #   * WRONG, against this module's own rule four functions up - "a mesher that overran its limit or
-        #     segfaulted on the geometry is the FILE failing the definition, not this" - so a member that FINISHED
-        #     inside its clipped slot and reported a geometric failure is a fail, not an absence of a verdict.
-        #   * CATASTROPHIC, because on the fast loop's own walls every input panel is clipped: 1200 s of file wall
-        #     against a (4 + 2) x 300 s = 1800 s worst case. The dev population is SELECTED for failing members,
-        #     so every dev file's input verdict became inconclusive, which raises InconclusiveVerdict, which
-        #     `_run_search` turns into SearchUnavailable - no verdict at all, on every file. Measured on two dev
-        #     parts that had run all day: 2 of 2 "the file was never measured".
-        # A timeout under a clipped limit is still not the part's fault, which is the original concern and all that
-        # survives of it: the clock I shortened is what stopped that member.
-        #
-        # WHAT WAS AND WAS NOT AFFECTED, measured by LEAD-3 on the live wave rather than inferred: NO WAVE WAS
-        # AFFECTED AND NO PUBLISHED RESULT NEEDS RE-READING. Only `repair_v4`'s own entry point sets the file
-        # deadline (`__init__.py`); `devtools/validation/v4_eval/arms.py` dispatches `search` /
-        # `repair_sequentially` directly and sets none, so the wall module is INERT in the eval harness by design -
-        # nothing clips there and this clause could not fire. Wave 202611242110 was checked live while the blanket
-        # version was on the tip: 6 rows, inconclusive false on all 6, zero "ran CLIPPED" and zero
-        # SearchUnavailable in any dev log. The blast radius was the ENGINE ENTRY POINT - the held-out run and
-        # production-shaped callers - which is worse than a wave in one way (it cannot be re-run) and better in
-        # another (today's numbers stand).
-        # Lane F: a member re-run at its full limit is judged by the unclipped rule above, like any unclipped member.
-        inconclusive = inconclusive or any(getattr(r, "status", "pass") == "timeout"
-                                           and getattr(r, "name", None) not in rerun for r in panel)
 
-    clean = clean_of(tier=tier, inconclusive=inconclusive, valid=valid, panel=panel, faithful=faithful)
-    return Verdict(valid, panel, faithful, clean, tier, inconclusive)
+def _mesh_diagnostics(pool: WorkerPool, step: str, members: Sequence[Any], tier: Literal["cheap", "full"],
+                      cache: VerdictCache | None, runner: PanelRunner, panel_threads: int | None) -> list[Any]:
+    """The diagnostic members' results (`Verdict.diagnostics`), doomed-capped like any panel without the target.
+    They decide nothing, so anything that stops them - the wall, a dead checker - costs only the diagnostics."""
+    if not members:
+        return []
+    try:
+        return _mesh_members(pool, step, members, tier, cache, runner, panel_threads)[0]
+    except CheckerUnavailable as why:
+        logger.info("diagnostic members not measured on %s (they decide nothing): %s", step, why)
+        return []
 
 
 def _rerun_at_full_limit(pool: WorkerPool, step: str, chosen: Sequence[Any], panel: list[Any],
@@ -505,6 +624,28 @@ def verdict(
     injected benchmark file the DAMAGED input, never the clean source)."""
     return _phase_cut(lambda: _assemble(pool, step, original, declared or Declared(), "full", members, cache,
                                         run_panel, original_units))
+
+
+def final_verdict(
+    pool: WorkerPool,
+    step: str,
+    original: str,
+    *,
+    declared: Declared | None = None,
+    members: Sequence[Any] | None = None,
+    cache: VerdictCache | None = None,
+    run_panel: PanelRunner | None = None,
+    original_units: str | None = None,
+    diagnostics: Sequence[Any] | None = None,
+) -> Verdict:
+    """The verdict that DECIDES for the customer: on the input (already fine? then it passes through untouched) and on
+    the delivered output. `product` mode: `final_members` - Hexera's own mesh pass as `Verdict.target`, which decides
+    `clean`, and the proxy in `panel` - plus `diagnostic_members` when they are switched on. `portable` mode: exactly
+    `verdict`. Never in the search's inner loop: the product pass costs up to tens of minutes."""
+    chosen = list(members) if members is not None else final_members()
+    extra = list(diagnostics) if diagnostics is not None else diagnostic_members()
+    return _phase_cut(lambda: _assemble(pool, step, original, declared or Declared(), "full", chosen, cache,
+                                        run_panel, original_units, diagnostics=extra))
 
 
 def _phase_cut(measure: Callable[[], Verdict]) -> Verdict:

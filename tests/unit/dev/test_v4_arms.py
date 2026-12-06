@@ -367,13 +367,24 @@ def test_search_triage_records_each_evaluated_candidates_verdict_delta() -> None
     assert len(s["deltas"]) == run_arm.arms_mod.TRIAGE_MAX_DELTAS and s["deltas_total"] == 13
 
 
-def test_cheap_full_cells_reads_the_confirm_events() -> None:
-    # a cheap PASS is every cheap member passing: 2 of 2 since lane B8 added gmsh_prod to the cheap tier
+def test_cheap_full_cells_reads_the_confirm_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    # a cheap PASS is every cheap member passing: 2 of 2 since lane B8 added gmsh_prod to the cheap tier (portable mode)
+    monkeypatch.setenv("CRS_TARGET_MESHER", "portable")
     cells = run_arm.arms_mod.cheap_full_cells([
         {"cheap_score": [1, 2, 0.3, 0.0, 0], "clean": True}, {"cheap_score": [1, 2, 0.3, 0.0, 0], "clean": False},
         {"cheap_score": [0, 2, 0.3, 0.0, 0], "clean": True}, {"cheap_score": [1, 1, 0.0, 0.0, 0], "clean": False},
         {"cheap_score": None, "clean": True}])
     assert cells == {"cheap_pass_full_pass": 1, "cheap_pass_full_fail": 1, "cheap_fail_full_pass": 1,
+                     "cheap_fail_full_fail": 1}
+
+
+def test_cheap_full_cells_in_product_mode_count_the_single_proxy_member(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 2026-12-05: in `product` mode the cheap tier is gmsh_prod alone, so a cheap pass is valid + 1 of 1
+    monkeypatch.setenv("CRS_TARGET_MESHER", "product")
+    cells = run_arm.arms_mod.cheap_full_cells([
+        {"cheap_score": [1, 1, 0.3, 0.0, 0], "clean": True}, {"cheap_score": [1, 0, 0.0, 0.0, 0], "clean": False},
+        {"cheap_score": [0, 1, 0.3, 0.0, 0], "clean": True}])
+    assert cells == {"cheap_pass_full_pass": 1, "cheap_pass_full_fail": 0, "cheap_fail_full_pass": 1,
                      "cheap_fail_full_fail": 1}
 
 
@@ -1083,3 +1094,104 @@ def test_the_sequential_arms_headline_is_FULL_CHECKS_PER_FILE() -> None:
     plain = report._row_from_dict({**base, "arm": "search_det", "name": "c.step", "sha256": "c" * 64,
                                    "out_panel_passes": 4, "out_clean": True})
     assert report._arm_block("search_det", [plain], {"c" * 64: "face_delete"}, 1)["sequential"] is None
+
+
+# ------------------------------------------------------------------ the target mesher (owner decision 2026-12-05)
+
+def _member(name: str, status: str = "pass", error_kind: str | None = None) -> Any:
+    return SimpleNamespace(name=name, status=status, error_kind=error_kind)
+
+
+def _final(*, target: str | None, panel: list, diagnostics: list, clean: bool) -> Any:
+    return SimpleNamespace(valid=SimpleNamespace(ok=True, hard=[]), panel=panel, faithful=None, clean=clean,
+                           tier="full", inconclusive=False, meshes_with_hexera=clean, diagnostics=diagnostics,
+                           target=None if target is None else _member("product_fea", target,
+                                                                      None if target == "pass" else "mesh_failed"))
+
+
+def _target_row(fields: dict) -> Any:
+    return report._row_from_dict({"name": "p.step", "sha256": SHA, "source": "abc", "arm": "staged",
+                                  "inconclusive": False, "model_usd": 0.0, "wall_s": 1.0, **fields})
+
+
+def test_a_row_from_final_verdicts_reports_the_target_as_headline_and_the_four_panel_members_as_secondary() -> None:
+    # the input: Hexera's own mesh pass fails (so the input is broken) while the proxy passes - the target decides
+    v_in = _final(target="fail", panel=[_member("gmsh_prod")], clean=False,
+                  diagnostics=[_member("gmsh_default"), _member("gmsh_alt"), _member("netgen_occ", "fail", "plc")])
+    # the output: the target passes, the proxy FAILS, netgen still fails - clean by the target, not all 4
+    v_out = _final(target="pass", panel=[_member("gmsh_prod", "fail", "sicn")], clean=True,
+                   diagnostics=[_member("gmsh_default"), _member("gmsh_alt"), _member("netgen_occ", "fail", "plc")])
+    fields = run_arm.arms_mod._verdict_fields(v_in, v_out)
+    assert fields["in_target"] == "fail/mesh_failed" and fields["out_target"] == "pass"
+    assert fields["in_meshes_with_hexera"] is False and fields["out_meshes_with_hexera"] is True
+    assert fields["out_clean"] is True and fields["out_panel_passes"] == 0 and fields["panel_size"] == 1
+    assert fields["out_diagnostics"] == {"gmsh_default": "pass", "gmsh_alt": "pass", "netgen_occ": "fail/plc"}
+    assert fields["in_panel4_pass"] is False and fields["out_panel4_pass"] is False
+
+    row = _target_row(fields)   # a stored clean the proxy alone contradicts is NOT refused: the target decided it
+    assert row.has_target and row.clean and not row.in_clean
+    assert row.out_all4 is False and row.in_all4 is False
+    rep = report.repaired_block([row])
+    assert rep["decided_by"] == report.DECIDED_BY_TARGET
+    assert rep["repaired"] == 1 and rep["repaired_all4"] == 0 and rep["all4_rows_measured"] == 1
+    p4 = report.panel4_block([row])
+    assert p4["clean_not_all4"] == 1 and p4["out_all4"] == 0
+
+
+def test_without_diagnostics_the_four_panel_column_is_not_measured() -> None:
+    v_in = _final(target="fail", panel=[_member("gmsh_prod")], diagnostics=[], clean=False)
+    v_out = _final(target="pass", panel=[_member("gmsh_prod")], diagnostics=[], clean=True)
+    fields = run_arm.arms_mod._verdict_fields(v_in, v_out)
+    assert fields["out_panel4_pass"] is None and fields["out_diagnostics"] is None
+    row = _target_row(fields)
+    assert row.clean and row.out_all4 is None
+    assert report.panel4_block([row])["repaired_all4"] is None
+
+
+def test_an_old_row_without_a_target_is_still_decided_by_the_whole_panel() -> None:
+    row = _target_row({"in_clean": False, "in_panel_passes": 2, "in_valid": True, "in_faithful_ok": True,
+                       "out_valid": True, "out_faithful_ok": True, "out_panel_passes": 4, "panel_size": 4,
+                       "out_tier": "full", "out_clean": True})
+    assert not row.has_target and row.clean and row.out_all4 is True and row.in_all4 is False
+    assert report.repaired_block([row])["decided_by"] == report.DECIDED_BY_PANEL
+
+
+class TargetEngine(FakeEngine):
+    """A judge with a FINAL verdict (`Judge.final`): the full verdict plus a target that always fails."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.final_calls: list[str] = []
+
+    def judge(self, h_mm: float | None) -> Any:
+        import dataclasses
+
+        j = self.world.judge()
+
+        def final(pool: Any, ws: Any, original: str) -> Any:
+            self.final_calls.append(ws.brep_path)
+            v = j.full(pool, ws, original)
+            return dataclasses.replace(v, clean=False, target=_member("product_fea", "fail", "mesh_failed"))
+
+        return dataclasses.replace(j, final=final)
+
+
+def test_the_input_and_the_delivered_output_are_judged_by_the_final_verdict(shard: Any) -> None:
+    engine = TargetEngine()
+    rows, excluded = go(shard, "input_only,staged", None, engine)
+    assert excluded == []
+    by = {r["arm"]: r for r in rows}
+    # input_only: the input's final verdict only; staged: the input's, then the shipped (healed, q=1) state's
+    assert by["staged"]["in_panel_passes"] == 0 and by["staged"]["out_panel_passes"] == 1
+    assert len(engine.final_calls) == 3
+    for r in rows:
+        assert r["in_target"] == "fail/mesh_failed" and r["in_meshes_with_hexera"] is False
+        assert r["out_target"] == "fail/mesh_failed" and r["out_clean"] is False
+        assert report._row_from_dict(r).clean is False
+
+
+def test_a_target_on_only_one_final_verdict_is_refused() -> None:
+    v = _final(target="pass", panel=[_member("gmsh_prod")], diagnostics=[], clean=True)
+    fields = {**run_arm.arms_mod._verdict_fields(v, v), "in_target": None}
+    with pytest.raises(report.ReportRefused, match="target on one final verdict only"):
+        _target_row(fields)
