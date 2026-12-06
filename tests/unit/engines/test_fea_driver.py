@@ -350,7 +350,8 @@ def test_the_rules_own_plan_is_meshed_when_it_fits(tmp_path):
     record, surface, diag = FD.measure_staged(ws)
     plan = FD.choose_plan(record, surface, diag)
     assert plan["fits"] and not plan.get("coarsened") and "resolution_short" not in plan
-    assert plan["limit"]["elements"] == FD.memory_elements(FD._ceiling_gib())
+    # RUN-18: the rules' own plan is held to the size built without asking (engines/fea_driver.ask_above)
+    assert plan["limit"]["elements"] == min(FD.memory_elements(FD._ceiling_gib()), FD.ask_above())
 
 
 def test_over_the_limit_the_finest_zones_are_coarsened_and_what_is_short_is_named(tmp_path, monkeypatch):

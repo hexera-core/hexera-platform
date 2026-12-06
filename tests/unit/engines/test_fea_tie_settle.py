@@ -272,3 +272,55 @@ def test_a_tie_that_ties_nothing_blocks_no_other():
     assert len(t1.tied) == 0 and t1.left_out["twice"] == len(ab.sides[0].nodes)
     assert set(t2.tied.tolist()) == set(ac.sides[0].nodes.tolist())
     assert t3.parts == (2, 4) and len(t3.tied) and t3.left_out["chain"] == 0
+
+
+# PLAN-fea-21 MENDED (engines/fea_assembly_deck.mend_open_ties): an open tie is joined before delivery - its reach
+# widened to the gap the mesh really has, never past TIE_MEND_SHARE of an element edge - and said how
+
+def _prep(m: _Mesh, joints, faces):
+    els = np.asarray(m.elements, dtype=np.int64)
+    xyz = np.asarray(m.xyz, dtype=float) * 1e-3
+    ids = np.arange(1, len(xyz) + 1)
+    index = np.zeros(len(ids) + 1, dtype=np.int64)
+    index[ids] = np.arange(len(ids))
+    part = np.asarray(m.part)
+    side = {p: part == p for p in sorted(set(m.part))}
+    raw = list(joints)
+    settled = AD.settle_ties(joints, els, xyz, index, side)
+    parts = [{"n": p, "id": f"Part_{p}", "name": "", "first": int(np.flatnonzero(part == p)[0]) + 1,
+              "last": int(np.flatnonzero(part == p)[-1]) + 1} for p in sorted(side)]
+    prep = AD.Prepared(node_ids=ids, xyz=xyz, elements=els, element_part=part, parts=parts, faces=faces,
+                       joints=settled)
+    return prep, raw, index, side
+
+
+def _gap_pair(gap: float):
+    """Part_1's face x = 1 and Part_2's face x = 1 + gap (mm), meshed 2 x 2 (edge 0.5 mm); the tie's reach 0.08 mm."""
+    m = _Mesh()
+    m.box(1, (0, 0, 0), (1, 1, 1), (2, 2, 2))
+    m.box(2, (1 + gap, 0, 0), (2 + gap, 1, 1), (2, 2, 2))
+    a, b = m.face("Part_1_Face_2", 1, 0, 1.0), m.face("Part_2_Face_1", 2, 0, 1 + gap)
+    tie = AD.Joint(name="Tie_1", kind="tie", parts=(1, 2), sides=(a, b), reach=0.08e-3, pair="Part_1|Part_2",
+                   faces=(("Part_1_Face_2",), ("Part_2_Face_1",)))
+    return m, tie, [a, b]
+
+
+def test_an_open_tie_is_joined_with_its_reach_widened_to_the_gap_the_mesh_has():
+    m, tie, faces = _gap_pair(0.1)
+    prep, raw, index, side = _prep(m, [tie], faces)
+    assert AD.open_joints(prep)["open"], "open as settled: the mesh's gap (0.1 mm) is past the reach (0.08 mm)"
+    mended = AD.mend_open_ties(prep, raw, index, side)
+    assert not AD.open_joints(prep)["open"]
+    (rec,) = mended
+    assert rec["name"] == "Tie_1" and rec["reach_mm"][0] == pytest.approx(0.08) and 0.1 < rec["reach_mm"][1] <= 0.11
+    assert "reach widened from 0.08 mm" in rec["words"] and "joined" in rec["words"]
+    (j,) = prep.joints
+    assert j.tolerance == pytest.approx(rec["reach_mm"][1] * 1e-3) and len(j.tied) == len(faces[0].nodes)
+
+
+def test_a_gap_past_half_an_element_edge_stays_open_and_named():
+    m, tie, faces = _gap_pair(0.4)
+    prep, raw, index, side = _prep(m, [tie], faces)
+    before = [j.tolerance for j in prep.joints]
+    assert AD.mend_open_ties(prep, raw, index, side) == []
+    assert AD.open_joints(prep)["open"] and [j.tolerance for j in prep.joints] == before

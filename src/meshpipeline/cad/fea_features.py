@@ -203,6 +203,15 @@ MAX_HOPS = 4
 #: and a 961 GiB machine (job bf863215, 26 Oct). Faces with no measured deflection (a triangle file)
 #: keep the floor alone. The band is THIS PAIR's, so a thin wall anywhere else is read as before.
 COINCIDENT_BAND = 1.0
+#: A FACE'S OWN TESSELLATION FOLDED ON ITSELF: a ray that leaves the material through the SAME face it started from,
+#: closer than that face's own tessellation error (its triangulation's measured deflection, times this), is the
+#: triangles folding over where the mesher could not follow the CAD surface - not a wall - and it goes on through,
+#: as the floor does. A clean 77 mm drill-like part (abc_00018066_015, 6 Dec) has two ruled C0 B-spline flutes
+#: OpenCASCADE tessellates 1.8 mm off their CAD (every other face 0.005 mm; 1.6% of their triangles flipped): their
+#: rays met their own folded triangles 0.0008 mm away, a "thin spot" that asked for 0.0004 mm elements and a plan
+#: of 622M elements. A face that is tessellated well has a deflection of about the chord asked (a 3000th of the
+#: part), so only readings under that are passed through there.
+SELF_BAND = 1.0
 #: A ray that ends on a face meeting its own at an ACUTE CONVEX EDGE (the material between them
 #: narrower than TAPER_DEG) is reading a TAPER: the wedge's thickness runs to nothing at that edge
 #: however fine the mesh, so it is a sharp edge, not a wall. A flat strip beside a round read 0.08
@@ -322,6 +331,7 @@ def _walk(s: Surface, rays: _Rays, origins: np.ndarray, dirs: np.ndarray, labels
     floor0 = FLOOR_FRACTION * s.diag
     no_tol = np.zeros(len(s.names))
     tol = s.tol_mm if s.tol_mm is not None else no_tol
+    defl = np.asarray(s.defl_mm, dtype=float) if s.defl_mm is not None else None
     travelled = np.zeros(n)
     out = np.full(n, np.nan)
     if exit_label is not None:
@@ -345,6 +355,9 @@ def _walk(s: Surface, rays: _Rays, origins: np.ndarray, dirs: np.ndarray, labels
         if band is not None and len(band[0]):
             at = np.clip(np.searchsorted(band[0], key), 0, len(band[0]) - 1)
             floor = np.where(band[0][at] == key, np.maximum(floor, band[1][at]), floor)
+        if defl is not None:
+            # SELF_BAND: a ray that leaves through its OWN face closer than that face's tessellation error
+            floor = np.where(hit == labels[live], np.maximum(floor, SELF_BAND * defl[hit]), floor)
         through = foreign | (total < floor)
         cos = np.einsum("ij,ij->i", dirs[live], s.normals[cell])
         taper = np.isin(key, wedges)

@@ -1073,18 +1073,21 @@ def size_choice(state, record: dict, surface, diag_m: float, *, levers, ceiling_
     from meshpipeline.engines import control_appliers as CA
     reuse = kept if (unchanged and not levers and not CA.asked(record.get(CA.RECORD_KEY))) else None
 
-    def plan_of(which: str) -> dict:
+    def plan_of(which: str, guard: bool = True) -> dict:
         got = PO.kept_plan(reuse, key, which)
-        if got is not None:
+        # RUN-18: the stage's full row is the full-accuracy mesh as it is (so it can be picked); unpicked, a kept plan
+        # past the size built without asking is planned again under it
+        if got is not None and (not guard or int((got.get("estimate") or {}).get("elements") or 0) <= ask_above()):
             if _used(ai) is not None:
                 got = {**got, "ai": {**(ai or {}), "applied": applied}}      # said, though it changed no size
             return _restate(record, got)
         cap = PO.standard_elements() if which == PO.QUICKER else None
-        return choose_plan(record, surface, diag_m, levers=levers, ceiling_s=ceiling_s, ai=ai, cap=cap)
+        return choose_plan(record, surface, diag_m, levers=levers, ceiling_s=ceiling_s, ai=ai, cap=cap, guard=guard)
 
     reused = bool(PO.kept_plan(reuse, key, PO.FULL) or PO.kept_plan(reuse, key, PO.QUICKER))
     if pick in (PO.FULL, PO.QUICKER):
-        plan = plan_of(pick)
+        # RUN-18: the full-accuracy mesh PICKED on the stage, its size shown there, is the user's answer - not held
+        plan = plan_of(pick, guard=pick != PO.FULL)
         words = ("You picked the quicker mesh: it is sized to the standard machine, the low-stress zones coarsened "
                  "first." if pick == PO.QUICKER else "You picked the full-accuracy mesh: every zone at its full-accuracy size.")
         entry = {"stage": "fea_plan", "decided": "size choice", "value": pick, "rule": "PLAN-fea-22",
@@ -1853,25 +1856,63 @@ def target_plan(record: dict, surface, diag_m: float, *, levers: list[dict], ai:
 
 def choose_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | None = None,
                 ceiling_s: float | None = None, ai: dict | None = None, target: dict | None = None,
-                sizes: dict | None = None, correction: float | None = None, cap: int | None = None) -> dict:
+                sizes: dict | None = None, correction: float | None = None, cap: int | None = None,
+                guard: bool = True) -> dict:
     """_choose_plan, its passes sharing the counting processes and the surface distances (TIME-12)."""
     from meshpipeline.engines import fea_size_field as SF
 
     with SF.sizing():
         return _choose_plan(record, surface, diag_m, levers=levers, ceiling_s=ceiling_s, ai=ai, target=target,
-                            sizes=sizes, correction=correction, cap=cap)
+                            sizes=sizes, correction=correction, cap=cap, guard=guard)
+
+
+#: RUN-18 FOR FEA (Areen, 30 Nov: "the part decides, build up to 20 M without asking, ask first above"): the gate a
+#: plan's pre-flight stop is said under when even the coarsest valid plan needs more than that
+ASK_GATE = "fea_plan"
+
+
+def ask_above() -> int:
+    """RUN-18: the elements an FEA mesh is built to with no question (settings/policy.CELL_BUILD_WITHOUT_ASKING, the
+    one number every route shares)."""
+    from meshpipeline.engines.cell_need import build_without_asking
+    return int(build_without_asking())
+
+
+def _millions(n: float) -> str:
+    m = float(n) / 1e6
+    return f"{m:.0f} million" if m >= 10 else f"{m:.1f} million"
+
+
+def held_words(needed: int, built: int, limit: int) -> str:
+    """RUN-18's line for a plan held under the size built without asking: what the full mesh needs, what is built, the
+    way to go finer."""
+    return (f"The full-accuracy mesh needs about {_millions(needed)} elements, more than the {_millions(limit)} built "
+            f"without asking, so this mesh is about {_millions(built)}. To build the full one, type an element count "
+            "or pick the full-accuracy mesh.")
+
+
+def ask_words(needed: int, limit: int) -> str:
+    """RUN-18's question when even the coarsest valid plan is past the size built without asking: nothing is meshed."""
+    return (f"This part needs about {_millions(needed)} elements even at the coarsest sizes that keep every element "
+            f"valid. That is more than the {_millions(limit)} built without asking, so nothing was meshed. To go "
+            "ahead, type an element count, or a coarser element size for the whole part.")
 
 
 def _choose_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | None = None,
                  ceiling_s: float | None = None, ai: dict | None = None, target: dict | None = None,
-                 sizes: dict | None = None, correction: float | None = None, cap: int | None = None) -> dict:
+                 sizes: dict | None = None, correction: float | None = None, cap: int | None = None,
+                 guard: bool = True) -> dict:
     """PLAN-fea-8, NEVER A STOP BEFORE MESHING (Areen, 21 Oct): the rules' own plan when it fits under
     the limit; else the finest zones coarsened until it fits, never past what keeps elements valid,
     what that leaves short named (resolution_short); else - every zone at its validity minimum and
     still over - meshed so anyway. The returned plan always meshes.
     `target`: the element count the user named (element_target): PLAN-fea-27 scales the whole plan to it,
     both ways, inside the minimums and the largest machine; only a scaled plan that still does not fit the
-    machine goes on to PLAN-fea-8's coarsening, as any plan over its limit does."""
+    machine goes on to PLAN-fea-8's coarsening, as any plan over its limit does.
+    `guard` (RUN-18): with no count or sizes typed and no cap, the plan is held to ask_above() - the next-best plan
+    under it by the same coarsening, said (`held`); when even every zone at its validity minimum is past it, the plan
+    carries `ask` and the run asks instead of meshing. Off only for the full-accuracy mesh the user picked (and the
+    stage's own full row, which shows that mesh's size so it can be picked)."""
     levers = list(levers or [])
     limit, why = element_limit(record, ceiling_s)
     if cap is not None and int(cap) < limit:
@@ -1879,6 +1920,13 @@ def _choose_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | N
         # coarsened first (COARSEN_ORDER)
         limit, why = int(cap), (f"the quicker mesh you picked: what the standard machine holds "
                                 f"({MESH_JOB_MEMORY_GIB:g} GiB)")
+    held = 0
+    user_led = bool(target and not target.get("unread")) or bool(sizes)
+    if guard and cap is None and not user_led and ask_above() < limit:
+        # RUN-18: THE PART DECIDES UP TO THE SIZE BUILT WITHOUT ASKING - past it, the next-best plan under it (the
+        # low-stress zones coarsened first, COARSEN_ORDER), said; a count or sizes the user typed win over it
+        held = ask_above()
+        limit, why = held, f"the {_millions(held)} elements built without asking"
     set_aside: list[str] = []
     if target and not target.get("unread"):
         # NOTE-xx: a whole part asked finer or coarser with no number is the count's to size - the count says how fine
@@ -1980,6 +2028,13 @@ def _choose_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | N
         best["target_missed"] = missed
     if unread:
         best["target_unread"] = True
+    if held:
+        built = int(best["estimate"]["elements"])
+        best["held"] = {"rule": "RUN-18", "limit": held, "needed": needed, "elements": built,
+                        "words": held_words(needed, built, held)}
+        if at_minimums:
+            # EVEN THE COARSEST VALID PLAN IS PAST IT: never a silent huge run - the run asks (drive)
+            best["ask"] = {"rule": "RUN-18", "limit": held, "elements": built, "words": ask_words(built, held)}
     return _restate(record, best)
 
 
@@ -2056,6 +2111,9 @@ def _restate(record: dict, plan: dict) -> dict:
         plan["words"] = [*plan["words"], *MR.words(plan["requirements"])]
     if plan.get("by_choice_failed"):
         plan["words"] = [*plan["words"], BY_CHOICE_WORDS[str(plan["by_choice_failed"])]]
+    said = (plan.get("ask") or plan.get("held") or {}).get("words")
+    if said:
+        plan["words"] = [*plan["words"], said]           # RUN-18: held under the size built without asking, or asked
     return plan
 
 
@@ -3486,12 +3544,25 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 if by_choice_failed:
                     plan["by_choice_failed"] = by_choice_failed
                 plan = _restate(record, plan)
+                if plan.get("ask"):
+                    # RUN-18: EVEN THE COARSEST VALID PLAN IS PAST THE SIZE BUILT WITHOUT ASKING - never a silent huge
+                    # run: stopped before meshing, with the question (a count or sizes typed answer it)
+                    write_plan(ws, plan)
+                    _cite(job_id, [{"stage": "fea_plan", "decided": "ask first", "value": plan["ask"]["elements"],
+                                    "rule": "RUN-18", "inputs": {"limit": plan["ask"]["limit"]},
+                                    "words": plan["ask"]["words"]}])
+                    _refuse(ws, cause=FailureCause.NOT_BUILT.value, text=plan["ask"]["words"],
+                            ask=plan["ask"]["words"], elements=plan["ask"]["elements"], limit=plan["ask"]["limit"])
+                    await run.fence("deliver builder outcome")
+                    outcome = run.outcome(produced_deliverable=False, failure_marker=BUILD_FAILED)
+                    return False, BUILD_FAILED, outcome
                 chosen = {"limit": plan["limit"], "zone_floor_m": plan.get("zone_floor_m"),
                           "zone_floors": plan.get("zone_floors_m"), "coarsened": plan.get("coarsened"),
                           # PLAN-fea-27: every later pass keeps the factor the user's count gave
                           "scale": plan.get("scale"), "beyond": plan.get("beyond"), "target": plan.get("target"),
                           "sizes": sizes or None, "by_choice_failed": by_choice_failed,
-                          "target_missed": plan.get("target_missed"), "target_unread": plan.get("target_unread")}
+                          "target_missed": plan.get("target_missed"), "target_unread": plan.get("target_unread"),
+                          "held": plan.get("held")}
                 first_plan = plan
                 # PLAN-fea-27: what was done with the count the notes named, for the result's line (and the design's)
                 tell_count(ws, P.target_remark(plan))
@@ -3519,7 +3590,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                     plan["requirements"] = asked
                 if chosen.get("by_choice_failed"):
                     plan["by_choice_failed"] = chosen["by_choice_failed"]
-                for key in ("target", "target_missed", "target_unread"):
+                for key in ("target", "target_missed", "target_unread", "held"):
                     if chosen.get(key):
                         plan[key] = chosen[key]
                 if chosen.get("coarsened"):

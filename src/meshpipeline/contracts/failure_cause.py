@@ -615,6 +615,9 @@ def _describe(cause: object, facts: Mapping | None = None, *,
                 "complete mesh to check. This is usually on our side, not your geometry's.",
                 f"You can run it again: {_RUN_AGAIN}.")
     if c is FailureCause.NOT_BUILT:
+        if isinstance(f.get("ask"), str) and f.get("ask"):
+            # RUN-18: a plan past the size built without asking - a question, not a fault (engines/fea_driver.ask_words)
+            return str(f["ask"]), "Running it again unchanged would stop the same way."
         who = engine_who(f, engine, "the engine", article="the")
         reason = clean_reason(f.get("reason"))
         if f.get("setup") and reason:

@@ -309,6 +309,11 @@ def single_skin_notes(ws: Path) -> tuple[dict[int, int], list[str], list[dict]]:
     return retag, notes, pairs
 
 
+#: PLAN-fea-6 at a part's edge: an assembly part sized finer than the base fades into its neighbours at the plan's
+#: growth (a Threshold off its surfaces); [False] only to measure the step it replaces
+PART_FADE = [True]
+
+
 def size_fields(gmsh, plan: dict, surfaces: set[int], face_tags: dict[str, list[int]] | None = None,
                 part_volumes: dict[str, list[int]] | None = None,
                 whole: set[tuple[int, int]] | None = None, short: dict | None = None) -> int | None:
@@ -380,6 +385,24 @@ def size_fields(gmsh, plan: dict, surfaces: set[int], face_tags: dict[str, list[
                 gmsh.model.mesh.field.setNumber(const, "IncludeBoundary", 1)
                 ids.append(const)
                 bounds.append({"field": const, "constant": size, "volumes": vols})
+                # PLAN-fea-6 AT A PART'S EDGE: the part's own size FADES into what it touches at the plan's growth,
+                # never a step to the neighbour's size in one element layer (a small part bonded on a plate left a
+                # rectangle of fine elements in the plate with a hard edge round it, 6 Dec): a Threshold off the
+                # part's surfaces, out to where it reaches the base
+                own = sorted({abs(int(t)) for v in vols for _d, t in
+                              gmsh.model.getBoundary([(3, int(v))], oriented=False)})
+                fade = PART_FADE[0] and size < base / max(1.0 + g1, 1.0) and own
+                for part_tags, n in (sampled_parts(gmsh, own, size) if fade else []):
+                    dist = gmsh.model.mesh.field.add("Distance")
+                    gmsh.model.mesh.field.setNumbers(dist, "SurfacesList", part_tags)
+                    gmsh.model.mesh.field.setNumber(dist, "Sampling", n)
+                    th = gmsh.model.mesh.field.add("Threshold")
+                    for key, val in (("InField", dist), ("SizeMin", size), ("SizeMax", base), ("DistMin", 0.0),
+                                     ("DistMax", (base - size) / max(g1, 1e-6))):
+                        gmsh.model.mesh.field.setNumber(th, key, float(val))
+                    ids.append(th)
+                    bounds.append({"field": th, "dim": 2, "tags": list(part_tags), "size": size, "reach": 0.0,
+                                   "dist_max": (base - size) / max(g1, 1e-6), "sampling": int(n)})
         dists = []
         if g["edge"]:
             curves = sorted({c for a, b in (fs for fs in g["edges"] if len(fs) == 2)
@@ -1107,6 +1130,29 @@ def surfaces_named(text: str) -> list[int]:
 #: invalid too (fc_glass_frames' pane: flat tets of SICN 1.5e-5, no inverted one, and no surface named
 #: for LAD-fea-6 in any of four passes).
 DEGENERATE_SICN = 5e-5
+
+
+def _faces_near(gmsh, points, face_tags: dict | None) -> list[str | None]:
+    """LAD-fea-19's places in the CAD's words: the face (Part_k_Face_j, or Face_k by its tag) whose surface mesh
+    node is nearest each point (model units)."""
+    import numpy as np
+    from scipy.spatial import cKDTree
+
+    pts, owner = [], []
+    for _d, s in gmsh.model.getEntities(2):
+        _t, c, _p = gmsh.model.mesh.getNodes(2, s, includeBoundary=True)
+        if len(c):
+            pts.append(np.asarray(c, dtype=float).reshape(-1, 3))
+            owner.append(np.full(len(pts[-1]), int(s)))
+    if not pts or not len(points):
+        return [None] * len(points)
+    _dist, k = cKDTree(np.vstack(pts)).query(np.asarray(points, dtype=float))
+    tags = np.concatenate(owner)[np.atleast_1d(k)]
+    by_tag: dict[int, str] = {}
+    for name, ts in (face_tags or {}).items():
+        for t in ts:
+            by_tag.setdefault(int(t), str(name))
+    return [by_tag.get(int(t), f"Face_{int(t)}") for t in tags]
 
 
 def bad_surfaces(gmsh, tags, qualities, *, floor: float = 0.0, skip=()) -> list[int]:
@@ -2106,6 +2152,21 @@ def _mesh(workspace) -> int:
         improving: list[dict] = [{"stage": "optimising", "name": "smoothing and swapping",
                                   "changed": ("a volume it made worse was put back as filled" if optimised else
                                               "the elements reshaped in place")}]
+        # LAD-fea-19: MEND, NEVER REDO - a flat or inside-out element gmsh left (a thin pane's flat tets) is mended
+        # where it is, before the elements are curved: never a whole new pass for a few elements
+        mended_gmsh: list[dict] = []
+        if meshed:
+            from meshpipeline.engines import fea_mend as MEND
+
+            try:
+                mended_gmsh = MEND.mend_model(gmsh, built.get("gmsh_volumes") or vols, scale=scale,
+                                              names_of=lambda pts: _faces_near(gmsh, pts, face_tags))
+            except Exception as exc:  # noqa: BLE001 - a mend that cannot run leaves the mesh as the pass made it
+                print(f"[GMSH-FEA] the flat elements were not mended ({MEND.RULE}): {exc}", file=sys.stderr)
+            for rec in mended_gmsh:
+                print(f"[GMSH-FEA] volume {rec['volume']}: {rec['elements']} flat or inside-out element(s) - "
+                      + (f"{rec['mended']} mended in place, {rec['left']} left ({MEND.RULE})"
+                         if not rec.get("widespread") else f"not mended: {rec['why']} ({MEND.RULE})"), file=sys.stderr)
         # MESH-mmg-1: MMG improves the inside of a volume that still holds an element the limits would
         # note, its surface frozen - kept only when better, before the elements are curved
         mmg: dict = {}
@@ -2269,6 +2330,18 @@ def _mesh(workspace) -> int:
             shape = fea_quality.measure(solid, set_aside=sorted(aside))
         except Exception as exc:  # noqa: BLE001 - evidence; an unmeasured row decides as unmeasured
             print(f"[GMSH-FEA] plan rules or element quality not measured: {exc}", file=sys.stderr)
+        # PLAN-fea-6 MEASURED: how smoothly the size changes between neighbours (a figure, and a note past the limit)
+        size_jump: dict = {}
+        try:
+            if solid is not None and len(solid.elements):
+                from meshpipeline.engines import fea_grading as FG
+                import numpy as _np
+                at = _np.zeros(int(solid.node_ids.max()) + 1, dtype=_np.int64)
+                at[solid.node_ids] = _np.arange(len(solid.node_ids))
+                size_jump = FG.size_jumps(solid.xyz, at[_np.asarray(solid.elements)[:, :4]])
+                print(f"[GMSH-FEA] {FG.words(size_jump)}", file=sys.stderr)
+        except Exception as exc:  # noqa: BLE001 - unmeasured is said as unmeasured
+            print(f"[GMSH-FEA] the size grading was not measured: {exc}", file=sys.stderr)
         # PLAN-fea-34: THE USER'S OWN REQUIREMENTS (read from their notes, kept in the workspace), asked against
         # delivered on this mesh; nothing with no requirement
         asked_report = None
@@ -2323,6 +2396,10 @@ def _mesh(workspace) -> int:
                               "places_mm": [[round(v * 1000.0, 2) for v in p] for p in settled["cusp_places_m"]],
                               "micro": [_micro_place(plan["micro"][i]) for i in settled["micro_used"]],
                               **({"ftetwild_slivers": ftw_aside} if ftw_aside else {})},
+            # LAD-fea-19: the flat or inside-out elements mended in place (gmsh's volumes, fTetWild's parts), and where
+            **({"fea_mended": [*mended_gmsh, *((ftw or {}).get("mended") or [])]}
+               if mended_gmsh or (ftw or {}).get("mended") else {}),
+            **({"fea_size_jump": size_jump} if size_jump else {}),
             "sicn_low_fraction": round(low / n_elem, 6) if n_elem else 1.0,
             "fatal": fatal, "size_h": base, "quality_bar": "fea", "sicn_floor": note_floor,
             "elements_under_floor": low,

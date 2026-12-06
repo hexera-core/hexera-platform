@@ -158,7 +158,7 @@ def test_a_real_part_is_scaled_to_the_count_both_ways_with_its_words_and_why(tmp
 
     ws = _stage(fx.plate_with_hole(), tmp_path / "plate")
     record, surface, diag = FD.measure_staged(ws)
-    rules = FD.choose_plan(record, surface, diag)
+    rules = FD.choose_plan(record, surface, diag, guard=False)     # RUN-18: a typed count is never held either
     n0 = rules["estimate"]["elements"]
     finer = FD.choose_plan(record, surface, diag, target={"elements": 4 * n0, "mode": "about", "source": "notes",
                                                           "quote": "x elements"})

@@ -1537,6 +1537,19 @@ def mesh_into(gmsh, ws: Path, plan: Mapping, staged: Path, volumes: list[int], *
         if peeled:
             print(f"[FTETWILD] {m['key']}: {peeled} flat sliver(s) on the surface taken off ({FLAT_RULE})",
                   file=sys.stderr)
+        # LAD-fea-19: MEND, NEVER REDO - the flat or inside-out elements left (inside the part, where the peel cannot
+        # take them) are mended where they are: the part's surface stays as fTetWild made it, the rest of the mesh
+        # too. Only when they are spread through the mesh is the pass left invalid (a new pass is then the way)
+        from meshpipeline.engines import fea_mend as MEND
+
+        mxyz, tets, mended = MEND.mend(r["xyz"], tets, gmsh=gmsh)
+        if mended:
+            r = {**r, "xyz": mxyz}
+            m["mended"] = mended
+            print(f"[FTETWILD] {m['key']}: {mended['elements']} flat or inside-out element(s) inside the part - "
+                  + (f"{mended['mended']} mended in place, {mended['left']} left ({MEND.RULE})"
+                     if not mended.get("widespread") else f"not mended: {mended['why']} ({MEND.RULE})"),
+                  file=sys.stderr, flush=True)
         tris = boundary(tets)
         if order > 1:
             xyz10, tet10, tri6 = quadratic(r["xyz"], tets, tris)
@@ -1547,6 +1560,12 @@ def mesh_into(gmsh, ws: Path, plan: Mapping, staged: Path, volumes: list[int], *
         # EVERY BOUNDARY TRIANGLE ON ITS NEAREST CAD FACE (by its centroid), and how far the surface is
         spacing = max(m["edge"] / 4.0, m["eps"])
         to_cad = Nearest(m["xyz"], m["tris"], m["label"], spacing)
+        if (m.get("mended") or {}).get("places"):
+            # LAD-fea-19: each mended place named by the CAD face nearest it
+            at = np.asarray([[v / 1000.0 for v in p["at_mm"]] for p in m["mended"]["places"]])
+            near_face, _d = to_cad.query(at)
+            for p, k in zip(m["mended"]["places"], near_face.tolist(), strict=True):
+                p["face"] = names[int(k)]
         cent = r["xyz"][tris].mean(axis=1)
         tri_face, _ = to_cad.query(cent)
         bverts = np.unique(tris)
@@ -1611,6 +1630,7 @@ def mesh_into(gmsh, ws: Path, plan: Mapping, staged: Path, volumes: list[int], *
                           **({"reused": True} if r.get("reused") else {}),
                           **({"flat_slivers_dropped": peeled, "flat_rule": FLAT_RULE} if peeled else {}),
                           **({"flat_inside": flat_left} if flat_left else {}),
+                          **({"mended": m["mended"]} if m.get("mended") else {}),
                           "command": r.get("command"), "threads": r.get("threads"), "rounds": r.get("rounds"),
                           "energy": r.get("energy"), "uninserted": r.get("uninserted"),
                           "stopped": bool(r.get("stopped")), "phases_s": r.get("phases_s"),
@@ -1629,6 +1649,9 @@ def mesh_into(gmsh, ws: Path, plan: Mapping, staged: Path, volumes: list[int], *
             "stopped": [p["part"] for p in out_parts if p.get("stopped")],
             "budget": timed,
             "tied": bool(settings.get("tied")),
+            # LAD-fea-19: the flat elements mended in place, part by part (where, and how many were left)
+            **({"mended": [{"part": p["part"], **p["mended"]} for p in out_parts if p.get("mended")]}
+               if any(p.get("mended") for p in out_parts) else {}),
             # LAD-fea-12: the slivers set aside (the adapter holds the floor without them, the delivery names them)
             **({"set_aside": {"rule": FLAT_RULE, "elements": len(aside_tags), "slivers": aside_slivers,
                               "tags": aside_tags}} if aside_tags else {})}
