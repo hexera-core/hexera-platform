@@ -6,6 +6,7 @@ with the same histograms, plans and estimates to the bit.
   far fewer points;
 - the same on counting processes (each cube goes to the same worker every pass), and with the cap hit;
 - a capped corner's kept "farther than that" answers only a search no farther than the one that found it;
+- a cube's need capped by its parent's face size, and a parent's distance as a floor, give the same histograms;
 - the plan and its estimate on real parts are the same with the kept distances off.
 """
 from __future__ import annotations
@@ -57,7 +58,7 @@ def test_a_sizings_passes_read_the_kept_group_distances_with_the_same_histograms
     every, per_every = _sizing(surf, passes, monkeypatch)
     for a, b in zip(kept, every, strict=True):
         _same(a, b)
-    assert per_kept[0] == per_every[0] > 0
+    assert 0 < per_kept[0] <= per_every[0]          # (the first pass too measures less: the parent cap)
     assert sum(per_kept[1:]) < 0.5 * sum(per_every[1:]), (per_kept, per_every)
 
 
@@ -104,3 +105,31 @@ def test_the_plan_and_its_estimate_are_the_same_with_the_kept_group_distances_of
     monkeypatch.setattr(SF, "GROUP_KEEP_CUBES", 0)
     every = FD.choose_plan(record, surface, diag, cap=cap)
     assert kept == every
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_a_cubes_need_capped_by_its_parents_gives_the_same_histograms_and_measures_less(workers, monkeypatch):
+    """TIME-23: a cube's need is no more than its parent's face size plus (growth - 1) x their centres' distance, so
+    groups whose floor is past that are left out - the same histograms, fewer points measured."""
+    surf, zones = _many(6)
+    passes = _passes(zones)
+    monkeypatch.setattr(SF, "PARALLEL_MIN_POINTS", 2000)
+    capped, per_capped = _sizing(surf, passes, monkeypatch, workers=workers)
+    monkeypatch.setattr(SF, "CAP_FROM_PARENT", False)
+    plain, per_plain = _sizing(surf, passes, monkeypatch, workers=workers)
+    for a, b in zip(capped, plain, strict=True):
+        _same(a, b)
+    if workers == 1:
+        assert per_capped[0] < 0.8 * per_plain[0], (per_capped, per_plain)
+
+
+def test_with_the_parents_floors_kept_the_histograms_are_the_same(monkeypatch):
+    surf, zones = _many(6)
+    passes = _passes(zones)
+    monkeypatch.setattr(SF, "KEEP_FLOORS", True)
+    kept, _ = _sizing(surf, passes, monkeypatch)
+    monkeypatch.setattr(SF, "KEEP_FLOORS", False)
+    monkeypatch.setattr(SF, "CAP_FROM_PARENT", False)
+    plain, _ = _sizing(surf, passes, monkeypatch)
+    for a, b in zip(kept, plain, strict=True):
+        _same(a, b)
