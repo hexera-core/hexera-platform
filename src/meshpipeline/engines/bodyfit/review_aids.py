@@ -1,25 +1,23 @@
 # Responsibility: Build what a body-fitted review opens, on the machine that still has the mesh.
-# Owns: this route's region set for the review surface, and what the report records about it.
+# Owns: this route's region set for the review surface, its own interior export, the path that export leaves, and what the report records about both.
 # Boundaries: it converts and records. It judges no mesh (gates.py), measures none (measure.py) and renders no frame.
-"""The review surface, built out of the boundary index the run has already written.
+"""The two things a body-fitted review opens: the delivered boundary, and the coolant's cells.
 
-WHY THIS EXISTS AT ALL, and it is not a nicety. `_shared._RENDER_ARTIFACTS` declares
+WHY THE SURFACE EXISTS AT ALL, and it is not a nicety. `_shared._RENDER_ARTIFACTS` declares
 `mesh_paths.surface` `required=True`, and `engines/manifest._published_surface` publishes
 `mesh.msh` or states its absence - so a run that writes no mesh.msh is refused EVIDENCE_MISSING at
 the review before any renderer starts, after the hours the mesh cost. Nothing in this package
-wrote one. The cut-cell route learned the same thing expensively on job 57b613d7: 283,410,955
-cells, every gating criterion passed, and the reviewer refused for "required artifact
+wrote one. The cut-cell route learned the identical lesson expensively on job 57b613d7:
+283,410,955 cells, every gating criterion passed, and the reviewer refused for "required artifact
 'mesh_paths.surface' does not exist".
 
-WHAT IT IS BUILT FROM, and this is the half that matters at plate size. The boundary index is
-already written beside the delivered mesh - `runner._run_bodyfit_local` calls
+WHAT THE SURFACE IS BUILT FROM, and this is the half that matters at plate size. The boundary
+index is already written beside the delivered mesh - `runner._run_bodyfit_local` calls
 `boundary_index.write_index` once per region, after the mappedWall retype so the stamp matches the
-`boundary` file on disk - and `engines/review_surface` reads exactly that. On this route
-the index is not a fallback: the chain runs no `foamToVTK` at all, so it is the only source there
-is, and that is the right way round. The file it writes is sized by the triangle budget rather
-than by the mesh (about 125 MB at 1 M delivered faces and 1.4% SMALLER at 16 M, measured under
-`review_surface.REVIEW_MAX_TRIANGLES`), which is what makes a 61.5 M-cell delivery reviewable at
-all.
+`boundary` file on disk - and `engines/review_surface` reads exactly that. The file it writes is
+sized by the triangle budget rather than by the mesh (about 125 MB at 1 M delivered faces and 1.4%
+SMALLER at 16 M, measured under `review_surface.REVIEW_MAX_TRIANGLES`), which is what makes a
+61.5 M-cell delivery reviewable at all.
 
 AND IT IS NOT BUILT FROM THE STAGED CAD, which is the trap next door.
 `snappy_multiregion/multiregion_runner.py` builds its review msh out of
@@ -29,31 +27,59 @@ sits ON the CAD, so drawing the CAD and labelling it the delivered boundary make
 mesh and a staircased one identical - and telling those two apart is the entire reason
 `finalize.quality_of` publishes a wall position at all.
 
-WHY IT READS A SHARED BUILDER rather than carrying a copy. `engines/review_surface.py` is a
-boundary-index reader, a triangle budget, a face ceiling, a price and a gmsh write, and every
-number in it was measured on a real plate: REVIEW_MAX_TRIANGLES against a 100.631 um channel comb,
-REFUSE_ABOVE_FACES, SURFACE_SECONDS_PER_FACE at 2.0 us a face, INTERFACE_SHARE_OF_BUDGET. Not one
-of them is about which engine built the mesh. The only thing in it that WAS - the hardcoded
-{fluid, solid} pair - is `review_surface.ReviewRegions`, which now has no default at all, so
-every caller states its own set and `cfmesh_conjugate/review_regions.CONJUGATE_PAIR` is where the
-cut-cell route states its. That builder sat inside the cut-cell engine's package until this route
-needed it and is now a peer beside the bundles, which is the same thing that happened to the two
-other modules this package reads: `bodyfit/driver.py` reads `engines/cad_staging` and
-`bodyfit/viewer.py` reads `engines/polymesh_surface`.
+THE SURFACE IS BUILT FIRST, AND THAT IS THE OPPOSITE ORDER TO THE CUT-CELL ROUTE'S, now that this
+one exports an interior too. There it has to come second, because its surface is converted from
+the .vtp tree the export writes - "the surface needs the same export too" (native.py) - so an
+export that does not happen takes the required artifact with it. Here the two are independent: the
+surface comes from the index and the interior from `foamToVTK`. `review_surface.build_region_msh`
+prefers a .vtp tree over the index when BOTH are on disk ("THE EXPORT STILL WINS WHEN IT IS
+THERE"), so building the surface first is also what keeps the delivered boundary, rather than
+foamToVTK's copy of it, the thing the review opens on a first run. The REQUIRED artifact therefore
+goes first and cannot be lost to the optional one running out of budget, which is the whole
+benefit of their being independent and is worth spending the two lines of ordering on.
 
-WHAT IS STILL MISSING AFTER THIS, said here because a reader of `report["review"]` will look for
-it: the INTERIOR. `spec.review_requires_the_interior` is True and `_INSPECTION_TARGETS` declares
-`region:*` required, so the region obligation stands and `render_adapter.expand_region_targets`
-offers a region only when a volume resolved or a cut frame came home that a cell is countable in.
-This route exports neither yet, so `volume` and `cuts` below are empty on purpose and with their
-reasons attached - an absence that is stated, which is what `manifest._published_volume` and
-`_published_cuts` both insist on, rather than a dangling path. A bodyfit review therefore reaches
-the renderer and refuses on the interior instead of refusing before it starts. That is a smaller
-gap than the one this closes and it is the next one.
+WHY THE INTERIOR IS EXPORTED ON EVERY SUCCESSFUL RUN AT ANY SIZE. `spec.review_requires_the_
+interior` is True, and it is true for a measured reason: outside the channel a snapped mesh and a
+staircased one deliver identical patch areas, identical cell counts and identical checkMesh
+numbers, so the only place they differ is inside. `render_adapter.expand_region_targets` offers a
+region when a volume resolved or a cut frame came home that a cell is countable in, and
+`base.expected_target_obligations` never waives the region obligation for an engine that declares
+the interior - so a run with no interior is a run that cannot reach a verdict about the one thing
+this route adds. Switching the export off by size would make every large body-fitted mesh an
+inconclusive review by construction. What is bounded instead is TIME (what is left of the run's
+budget, from which the machine's own life is derived) and DISK (the unread regions' copies are
+given back as soon as they are written).
+
+A REFUSED MESH OVER `VOLUME_SKIP_ABOVE_CELLS` IS THE ONE CASE THAT DOES NOT EXPORT: a refused mesh
+gets no review, so the slices it would feed are slices nobody asks for, and a 336,666,582-cell
+export had to be killed by hand once to stop it taking its box with it. The SURFACE is still built
+on that path here, which is the part that differs from the cut-cell route - it comes from the
+index, not from the export - so a reader of a refusal over this size still gets a picture of what
+was refused.
+
+WHY THE EXPORT IS THIS PACKAGE'S OWN AND NOT THE CUT-CELL ENGINE'S, which is a deliberate refusal
+to borrow. `cfmesh_conjugate/foam_exec.export_volume_vtk` is most of a rank-merging export:
+`processor_dirs`, `_volume_from_ranks`, `export_workers`, `RANK_VTK_DIRNAME`,
+`RANK_EXPORT_PEAK_BYTES`, a merge and a `.vtm` written afterwards, all of it there because THAT
+engine "delivers the regions across N ranks with no reconstructParMesh" (its own words). This
+chain runs every stage serially - `native.stages` emits `blockMesh`, `snappyHexMesh -overwrite`,
+`topoSet`, `splitMeshRegions -cellZonesOnly -overwrite`, `checkMesh -region <name>` and nothing
+with an `mpirun` in front of it - so `constant/<region>/polyMesh` always has its `points`, and the
+serial command below is the whole of what this route needs. Borrowing the other engine's function
+would import a decomposed-delivery policy this route does not have, and the module it lives in
+reaches into `cfmesh_conjugate.pinch`, so it could not become a shared peer without taking that
+bundle with it. What IS shared is the pair of numbers that bound any foamToVTK export, and those
+are `engines/foam_export_times.py`, the peer that already names that tool's output layout.
+
+THE CUTS ARE STILL EMPTY, and that is a stated absence rather than an oversight. The frames the
+cut-cell route draws on the mesher (`native._render_cuts`) are how a 10.4 GB interior is reviewed
+without travelling, and nothing here draws one yet - so at plate size the interior exported above
+is the artifact, and `return_scope` is what decides whether it comes home.
 """
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -62,29 +88,61 @@ logger = logging.getLogger(__name__)
 #: to know whose builder ran.
 WHO = "bodyfit review"
 
-#: The phase this pass is watched under (`engines/dispatch.PHASE_LOG` writes `<phase>.log` in the
-#: workspace). THE SAME STRING the cut-cell route uses for the same pass, deliberately: the name
-#: is what an operator and the liveness watch read, the two engines never share a workspace, and
-#: declaring it here rather than importing `cfmesh_conjugate.native.SURFACE_PHASE` keeps a 2,500
-#: line module out of the import graph for one word.
+#: The phase the SURFACE pass is watched under (`engines/dispatch.PHASE_LOG` writes `<phase>.log`
+#: in the workspace). THE SAME STRING the cut-cell route uses for the same pass, deliberately: the
+#: name is what an operator and the liveness watch read, the two engines never share a workspace,
+#: and declaring it here rather than importing `cfmesh_conjugate.native.SURFACE_PHASE` keeps a
+#: 2,500 line module out of the import graph for one word.
 SURFACE_PHASE = "review_surface"
 
-#: Why there is no interior artifact. Carried in the report rather than left as a bare None,
-#: because `finalize` publishes these two keys straight into the manifest and an absence with no
-#: reason beside it reads as a bug in the export that was never attempted.
-NO_VOLUME_WHY = (
-    "this route runs no foamToVTK, so no region's cells were exported: the review surface comes "
-    "out of the boundary index instead. The coolant of the delivered plate is 48.7M cells of a "
-    "61.5M mesh and sandbox/backend._load_volume reads a volume whole into a worker capped at "
-    "16 GiB, so shipping it home was never available - the cut has to be taken where the mesh is")
+#: The region whose cells the review actually opens, named and never globbed. The merged root
+#: export `VTK/<case>_<n>/internal.vtu` is the whole block as one body, which is the very thing a
+#: review of a split has to be able to tell a real split apart from - and with both on disk a glob
+#: returns the coolant's only by alphabetical luck. Every OTHER region's copy is a second copy of
+#: every cell that nothing reads, and is given back below.
+READ_VOLUME_REGION = "fluid"
+
+#: Where foamToVTK puts a region's cells, and the log the export's own output goes to. The log name
+#: follows this package's `log.<stage>` convention so it sits beside the chain's own logs, and it
+#: is the only record of why an export that landed nothing landed nothing.
+_INTERNAL = "internal.vtu"
+VOLUME_LOG = "log.foamToVTK"
+
+#: The serial export, and every flag on it is load-bearing:
+#:
+#:   -constant     the MESH time. `-noZero` on top excludes the blank field time the solver case
+#:                 carries, which is what killed a cut-cell export outright: foamToVTK exits 1 on
+#:                 <<HEXERA_FILL_THIS_IN>> values and leaves a time directory with no .vtm beside
+#:                 it (foam_exec.NO_FIELD_TIME has the four-row measurement).
+#:   -noFaceZones  this chain tags cell zones to split on and the zones are not evidence.
+#:   -allRegions   WITHOUT IT the serial command reads the UNSPLIT root mesh that
+#:                 `splitMeshRegions -overwrite` leaves on disk - the merged block, the one thing a
+#:                 review of a split must not be handed. The serial command takes no -region, so
+#:                 -allRegions is how a per-region tree is got at all, and READ_VOLUME_REGION then
+#:                 picks which file comes back.
+VOLUME_ARGV = ("foamToVTK", "-constant", "-noZero", "-noFaceZones", "-allRegions")
+
+#: Said when no OpenFOAM environment was named. The export is the one thing in this module that
+#: needs a tool on PATH, and a run reaches here with `bashrc` from `_run_bodyfit_local`; every
+#: caller OUTSIDE the pipeline (the tests, a reader of a finished workspace) has no environment to
+#: give and must not be handed a bash syntax error dressed up as a failed export.
+NO_BASHRC_WHY = (
+    "no OpenFOAM environment was named, so the interior export was not attempted: foamToVTK is "
+    "only on PATH once an etc/bashrc has been sourced (native.BASHRC is the one the chain uses), "
+    "and this call was made without one")
+
+#: Why there are no cut FRAMES, carried in the report rather than left as a bare empty list,
+#: because `finalize` publishes this key straight into the manifest and an absence with no reason
+#: beside it reads as a renderer that failed.
 NO_CUTS_WHY = (
-    "no cut was drawn, because drawing one needs the interior this route does not export "
-    "(see volume_why). The frames are not published with empty windows either: "
+    "no cut was drawn on the mesher, so the interior exported above is the artifact a region is "
+    "inspected through. The frames are not published with empty windows either: "
     "manifest._published_cuts drops a frame whose picture is not on disk, and "
-    "render_adapter.expand_region_targets offers a region only for a frame a cell is countable in")
+    "render_adapter.expand_region_targets offers a region for a volume that resolved or a frame a "
+    "cell is countable in")
 
 
-def review_regions(found, *, fluid: str = "fluid"):
+def review_regions(found, *, fluid: str = READ_VOLUME_REGION):
     """The regions one review surface carries, FLUID FIRST, off what is actually on disk.
 
     THE ORDER IS LOAD-BEARING, twice over. `ReviewRegions` keeps the EARLIER region's side of each
@@ -105,40 +163,82 @@ def review_regions(found, *, fluid: str = "fluid"):
     return ReviewRegions(names=tuple(names), who=WHO, model="bodyfit")
 
 
-def review_aids(workspace, found, *, budget_left_s: float | None = None) -> dict:
-    """`report["review"]` - the surface this run published, and why there is no interior.
+def review_volume(workspace, *, region: str = READ_VOLUME_REGION) -> str | None:
+    """THIS route's coolant cells, as a workspace-relative path, or None.
 
-    NON-FATAL IN EVERY BRANCH. A mesh that cost hours is never lost over a picture of it, which is
-    the rule the builder itself follows (`build_region_msh` returns `({}, None)` rather than
-    raising on anything it cannot convert) and the rule `finalize` depends on: it reads these keys
-    and publishes what is there.
+    ITS OWN AND NOT THE CUT-CELL ENGINE'S. `cfmesh_conjugate/review_regions.review_volume` answers
+    the same question, and that module's own docstring says why it stays there: it is built around
+    `conjugate.FLUID_REGION`, this engine's region names are its own
+    (`runner.FLUID_REGION`/`SOLID_REGION`/`CHIP_REGION`), and "a `region=` parameter with a default
+    would re-open exactly what its docstring refuses - that the coolant is named and never
+    globbed". So the question is answered twice, three lines each, rather than one bundle reaching
+    into another for a path join. `engines/snapgrid/native.py` is the third.
 
-    `budget_left_s` is what remains of the run's whole budget. The builder prices the conversion
-    off the delivered boundary table at `SURFACE_SECONDS_PER_FACE` and does not START a pass it
-    cannot finish inside what is left - a pass killed with the machine leaves a part-written msh
-    and nothing to say why. None means "unbounded by the run".
+    WHAT IS SHARED IS `newest_time`, which is the part that was ever hard: foamToVTK names a time
+    directory `<case>_<n>` rather than `<n>`, and a time directory with no `.vtm` beside it is an
+    export that died partway and reads as a mesh. Both facts are foamToVTK's, both are measured in
+    `engines/foam_export_times.py`, and both bit a real run before they were.
     """
+    from meshpipeline.engines.foam_export_times import newest_time
+
+    ws = Path(workspace)
+    region_dir = ws / "VTK" / region
+    if not region_dir.is_dir():
+        return None
+    latest = newest_time(region_dir)
+    if latest is None:
+        return None
+    hit = latest / _INTERNAL
+    return hit.relative_to(ws).as_posix() if hit.is_file() else None
+
+
+def export_volume(workspace, *, bashrc: str, timeout: float | None = None) -> str | None:
+    """Run the serial export and answer with the coolant's file, or None.
+
+    THROUGH THIS PACKAGE'S OWN `runner._run`, which is the whole reason this is three lines: that
+    helper already hands `run_guarded` a FILE handle rather than a pipe, so the stall watch
+    resolves the log it reads off the handle (`safe_exec._log_of`) and a foamToVTK that HANGS is
+    stopped after STALL_WINDOW_S instead of sitting on the rest of the run's budget. Those are the
+    two halves of `contracts/native_time`, and the chain's stages already get both.
+
+    NEVER RAISES AND NEVER READS THE EXIT CODE. It globs for what landed, the same way the cut-cell
+    route's export does, because an export stopped by ENOSPC and one stopped by anything else
+    arrive looking identical - so what is reported is the file, or its absence.
+    """
+    # the import is deferred because `runner` imports this module back, at the point it writes
+    # report["review"]; both edges are inside functions, so neither is a cycle at import time.
+    from meshpipeline.engines.bodyfit.runner import _run
+
+    ws = Path(workspace)
+    rc, _text = _run(ws, VOLUME_ARGV, VOLUME_LOG, bashrc=bashrc,
+                     timeout=None if timeout is None else int(timeout))
+    if rc != 0:
+        logger.warning("%s: %s exited %d; %s has what it printed", WHO, VOLUME_ARGV[0], rc,
+                       VOLUME_LOG)
+    return review_volume(ws)
+
+
+def _surface(ws: Path, found, *, budget_left_s: float | None, out: dict) -> None:
+    """`mesh.msh`, the required artifact, out of the boundary index beside the mesh."""
     from meshpipeline.engines.review_surface import (
         REVIEW_MSH,
         build_region_msh,
     )
 
-    ws = Path(workspace)
-    out: dict = {"surface": None, "groups": {}, "bbox": None,
-                 "volume": None, "volume_why": NO_VOLUME_WHY,
-                 "cuts": [], "cuts_why": NO_CUTS_WHY}
     regions = review_regions(found)
     out["surface_regions"] = list(regions.names)
     if not regions.names:
         out["surface_why"] = ("the split delivered no region directory, so there is no delivered "
                               "boundary to convert")
         logger.error("%s: %s", WHO, out["surface_why"])
-        return out
+        return
 
     # WATCHED, for the same reason the boundary index is. This is an index read followed by a gmsh
     # write and neither prints a line into the workspace, so without this the run goes dark for
     # the length of it and `dispatch` cannot tell a working conversion from a stalled one - which
-    # on this route is the difference between a delivered mesh and a lease lost to silence.
+    # on this route is the difference between a delivered mesh and a lease lost to silence. The
+    # EXPORT below needs none of this: it is a child process writing its own log, which is the
+    # sign of life `runtime/mesh_runner._output_mark` already reads.
     from meshpipeline.engines.dispatch import watching_progress
 
     try:
@@ -164,8 +264,157 @@ def review_aids(workspace, found, *, budget_left_s: float | None = None) -> dict
     except Exception:                        # noqa: BLE001 - a built mesh is never lost to this
         out["surface_why"] = "the review surface raised; see the log"
         logger.warning("%s: the review surface failed (non-fatal)", WHO, exc_info=True)
+
+
+def _drop_unread_volumes(ws: Path, found, out: dict) -> None:
+    """Give back every region's copy of its cells except the one the review opens.
+
+    `foamToVTK -allRegions` writes an `internal.vtu` per region - a second copy of every cell,
+    every time - and only the coolant's is ever read. On a cold plate the metal is most of the
+    mesh, so this is the larger half of the export. It is not a new policy:
+    `engines/return_scope.OPTIONAL_GLOBS` is ("VTK/**/internal.vtu",) and already gives them up
+    largest-first when the archive will not fit. This drops them on the DISK instead, which is
+    where a run can die, and before the return has to compress every byte of them to decide.
+
+    WHAT IT DOES NOT DO is lower the PEAK: the files exist while foamToVTK is writing them.
+    """
+    freed = 0
+    for region in sorted(set(found) - {READ_VOLUME_REGION}):
+        for p in sorted((ws / "VTK" / region).glob(f"*/{_INTERNAL}")):
+            try:
+                if p.is_file():
+                    freed += p.stat().st_size
+                    p.unlink()
+            except OSError:
+                logger.warning("%s: could not drop %s after the export", WHO, p, exc_info=True)
+    if freed:
+        out["volume_dropped_bytes"] = int(freed)
+        out["volume_dropped"] = (
+            f"every region but {READ_VOLUME_REGION} had its cells exported and then dropped "
+            f"({freed / 2**30:.2f} GiB): the review opens the coolant's volume and only the "
+            "coolant's, and return_scope already gives these files up first on the way home")
+        logger.info("%s: %s", WHO, out["volume_dropped"])
+
+
+def _volume(ws: Path, found, *, bashrc: str, refused: bool, cells: int,
+            budget_left_s: float | None, out: dict) -> None:
+    """The coolant's cells, so the region obligation this engine never waives can be met."""
+    from meshpipeline.engines.foam_export_times import (
+        EXPORT_TIMEOUT_S,
+        VOLUME_SKIP_ABOVE_CELLS,
+    )
+
+    if READ_VOLUME_REGION not in set(found):
+        out["volume_why"] = (
+            f"this delivery has no {READ_VOLUME_REGION} region "
+            f"({', '.join(sorted(found)) or 'none'}), so there is no coolant interior to export - "
+            "the review opens the coolant's volume and only the coolant's")
+        logger.warning("%s: %s", WHO, out["volume_why"])
+        return
+    if refused and int(cells) > VOLUME_SKIP_ABOVE_CELLS:
+        out["volume_why"] = (
+            f"the mesh was refused and has {int(cells):,} cells, over the "
+            f"{VOLUME_SKIP_ABOVE_CELLS:,} this will export, so the interior - a second copy of "
+            "every cell - is not written: no review will open it, and at this size it is "
+            "hundreds of gigabytes of disk. The review SURFACE above is still built, because on "
+            "this route it comes from the boundary index and not from this export")
+        logger.warning("%s: %s", WHO, out["volume_why"])
+        return
+    if not bashrc:
+        out["volume_why"] = NO_BASHRC_WHY
+        logger.warning("%s: %s", WHO, out["volume_why"])
+        return
+    allow = (EXPORT_TIMEOUT_S if budget_left_s is None
+             else min(EXPORT_TIMEOUT_S, float(budget_left_s)))
+    if allow <= 0.0:
+        # THE BUDGET WAS ALREADY SPENT. Said as the resource it is, not as an export that failed:
+        # the mesh is on disk and what ran out is the run's time, which a reader has to be able
+        # to tell apart from a foamToVTK that broke.
+        out["volume_why"] = (
+            "the run's budget was spent before the interior export could start, so it was not "
+            "attempted (the engine's run_timeout is the budget, and the machine's life is "
+            "derived from it)")
+        logger.error("%s: %s", WHO, out["volume_why"])
+        return
+
+    # HOW MUCH ROOM THERE WAS, recorded before the export rather than inferred after it. Running
+    # out of disk is what forced a 336 M-cell export to be killed by hand, and the export does not
+    # look at foamToVTK's exit code to decide what it got - it globs for what landed - so an
+    # export stopped by ENOSPC and one stopped by anything else arrive here looking identical.
+    # This is the one number that tells them apart.
+    try:
+        import shutil
+
+        out["disk_free_bytes_before_export"] = int(shutil.disk_usage(ws).free)
+    except OSError:
+        logger.warning("%s: could not read the free disk before the export", WHO, exc_info=True)
+
+    try:
+        out["volume"] = export_volume(ws, bashrc=bashrc, timeout=allow)
+    except Exception:                        # noqa: BLE001 - a built mesh is never lost to this
+        logger.warning("%s: the interior export failed (non-fatal)", WHO, exc_info=True)
+    if out.get("volume"):
+        out["volume_bytes"] = sum(
+            p.stat().st_size
+            for p in (ws / "VTK" / READ_VOLUME_REGION).glob(f"*/{_INTERNAL}") if p.is_file())
+    else:
+        # OUTSIDE THE `if`, like the drop below. `review_volume` rejects a time directory with no
+        # `.vtm` beside it (`foam_export_times.prefer_finished`), so a falsy answer is EXACTLY the
+        # case where foamToVTK was killed partway and left bytes nothing can read on the disk that
+        # the archive will then compress every one of.
+        out.setdefault("volume_why", (
+            "foamToVTK landed no readable interior for the coolant: it was killed partway, or it "
+            f"ran out of disk - see {VOLUME_LOG} beside the mesh, and "
+            "disk_free_bytes_before_export above"))
+        logger.error("%s: %s", WHO, out["volume_why"])
+        # ...and whatever a part-written export did leave is still named, so a reader knows the
+        # path in the report is not a file.
+        partial = sorted((ws / "VTK" / READ_VOLUME_REGION).glob(f"*/{_INTERNAL}"))
+        if partial:
+            out["volume_partial"] = [p.relative_to(ws).as_posix() for p in partial]
+    _drop_unread_volumes(ws, found, out)
+
+
+def review_aids(workspace, found, *, bashrc: str = "", refused: bool = False, cells: int = 0,
+                budget_left_s: float | None = None) -> dict:
+    """`report["review"]` - the surface and the interior this run published, or why not.
+
+    NON-FATAL IN EVERY BRANCH. A mesh that cost hours is never lost over a picture of it, which is
+    the rule the builder itself follows (`build_region_msh` returns `({}, None)` rather than
+    raising on anything it cannot convert) and the rule `finalize` depends on: it reads these keys
+    and publishes what is there.
+
+    `budget_left_s` is what remains of the run's whole budget, and both passes are bounded by it
+    rather than by a ceiling of their own on top of it: the machine's life is derived from that
+    same budget, so a pass allowed its own 7,200 s after a chain that had already spent the budget
+    is a pass that finishes after the VM has been deleted. It is recomputed between the two,
+    because the first may have spent most of it. None means "unbounded by the run", which is what
+    every caller outside the pipeline wants.
+
+    `refused` and `cells` are the mesh's own verdict and size, and they decide one thing only: a
+    refused mesh over `VOLUME_SKIP_ABOVE_CELLS` does not get an interior export.
+
+    `bashrc` is the OpenFOAM environment the export needs and nothing else here does, so a call
+    without one still builds the surface and states NO_BASHRC_WHY for the interior.
+
+    THE CUTS ARE STILL EMPTY, and that is a stated absence rather than an oversight. The frames
+    the cut-cell route draws on the mesher (`native._render_cuts`) are how a 10.4 GB interior is
+    reviewed without travelling, and nothing here draws one yet - so at plate size the interior
+    exported above is the artifact, and `return_scope` is what decides whether it comes home.
+    """
+    ws = Path(workspace)
+    started = time.monotonic()
+    out: dict = {"surface": None, "groups": {}, "bbox": None, "volume": None,
+                 "cuts": [], "cuts_why": NO_CUTS_WHY}
+    found = list(found or ())
+
+    _surface(ws, found, budget_left_s=budget_left_s, out=out)
+    left = (None if budget_left_s is None
+            else max(0.0, float(budget_left_s) - (time.monotonic() - started)))
+    _volume(ws, found, bashrc=bashrc, refused=refused, cells=int(cells or 0),
+            budget_left_s=left, out=out)
     return out
 
 
-__all__ = ["NO_CUTS_WHY", "NO_VOLUME_WHY", "SURFACE_PHASE", "WHO", "review_aids",
-           "review_regions"]
+__all__ = ["NO_BASHRC_WHY", "NO_CUTS_WHY", "READ_VOLUME_REGION", "SURFACE_PHASE", "VOLUME_ARGV",
+           "VOLUME_LOG", "WHO", "export_volume", "review_aids", "review_regions", "review_volume"]

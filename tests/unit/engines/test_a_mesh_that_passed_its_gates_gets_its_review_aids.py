@@ -55,7 +55,9 @@ def test_the_success_rule_the_sizes_guard_states_is_the_one_applied():
     """`VOLUME_ALWAYS_ON_SUCCESS` says "the mesh passed its own gates, so the volume export is
     written at any size". It was never reached for a 283M-cell mesh that did pass them."""
     assert "passed its own gates" in N.VOLUME_ALWAYS_ON_SUCCESS
-    assert N.VOLUME_SKIP_ABOVE_CELLS == 40_000_000
+    from meshpipeline.engines.foam_export_times import VOLUME_SKIP_ABOVE_CELLS
+
+    assert VOLUME_SKIP_ABOVE_CELLS == 40_000_000
 
 
 def test_a_mesh_with_a_fatal_class_is_still_refused():

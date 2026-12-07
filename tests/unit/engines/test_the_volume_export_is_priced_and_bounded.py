@@ -11,7 +11,7 @@ against that and are not:
   * 336,666,582 cells, killed by hand to stop it taking the box with it - but that mesh had
     ALREADY been refused by its own coolant_pieces gate, which is exactly what the skip catches;
   * 102,630,992 cells, gave up at 301 s leaving both VTK directories empty - against a 300 s
-    ceiling since raised 24x (foam_exec.EXPORT_TIMEOUT_S).
+    ceiling since raised 24x (foam_export_times.EXPORT_TIMEOUT_S).
 
 Neither is evidence that a clean export of this size fails. And the reviewer NEEDS it: this engine
 declares `review_requires_the_interior=True`, and the required surface is converted from the same
@@ -101,7 +101,7 @@ def test_the_export_is_bounded_by_what_is_left_of_the_run(tmp_path, monkeypatch,
 
 def test_a_run_with_time_to_spare_keeps_the_export_s_own_ceiling(tmp_path, monkeypatch,
                                                                  no_surface):
-    from meshpipeline.engines.cfmesh_conjugate.foam_exec import EXPORT_TIMEOUT_S
+    from meshpipeline.engines.foam_export_times import EXPORT_TIMEOUT_S
 
     seen: list = []
     monkeypatch.setattr(
@@ -127,7 +127,7 @@ def test_a_spent_budget_does_not_start_the_export_and_says_which_it_was(tmp_path
 
 def test_no_budget_given_means_unbounded_by_the_run(tmp_path, monkeypatch, no_surface):
     """Every caller outside the pipeline - the CLI and the tests - keeps what it had."""
-    from meshpipeline.engines.cfmesh_conjugate.foam_exec import EXPORT_TIMEOUT_S
+    from meshpipeline.engines.foam_export_times import EXPORT_TIMEOUT_S
 
     seen: list = []
     monkeypatch.setattr(

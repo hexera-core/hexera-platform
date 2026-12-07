@@ -36,7 +36,13 @@ def test_the_bar_is_both_refused_and_big():
 
 
 def test_the_size_is_named_rather_than_written_into_the_condition():
-    assert N.VOLUME_SKIP_ABOVE_CELLS == 40_000_000
+    """The bar is `engines/foam_export_times`' now, because the body-fitted route
+    exports an interior too and skips on the same one."""
+    from meshpipeline.engines.foam_export_times import VOLUME_SKIP_ABOVE_CELLS
+
+    assert VOLUME_SKIP_ABOVE_CELLS == 40_000_000
+    assert not hasattr(N, "VOLUME_SKIP_ABOVE_CELLS"), (
+        "the old home kept a re-export, which is what this repository bans")
 
 
 @pytest.mark.parametrize("refused, cells, skips", [

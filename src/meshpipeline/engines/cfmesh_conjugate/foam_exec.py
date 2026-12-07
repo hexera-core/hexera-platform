@@ -14,7 +14,11 @@ from pathlib import Path
 import meshpipeline.settings.runtime as rtcfg
 from meshpipeline.contracts.native_time import STALL_WINDOW_S
 from meshpipeline.engines.determinism import job_cpus
-from meshpipeline.engines.foam_export_times import VTM_SUFFIX, prefer_finished
+from meshpipeline.engines.foam_export_times import (
+    EXPORT_TIMEOUT_S,
+    VTM_SUFFIX,
+    prefer_finished,
+)
 from meshpipeline.render.boundary_quality import CHECKMESH_WRITE_FIELDS
 from meshpipeline.sandbox.liveness import memory_in_use
 from meshpipeline.sandbox.safe_exec import run_guarded
@@ -787,18 +791,10 @@ def parse_check_mesh(out: str) -> dict:
     return q
 
 
-#: How long foamToVTK may take to WRITE a mesh out. It was 300 s, a fixed ceiling from when
-#: meshes were small, and it is the same mistake CHECK_TIMEOUT_S above already records: foamToVTK
-#: walks every cell and writes every one of them to disk, so its cost follows the cell count and
-#: not the clock. Measured on the first real customer mesh (102,630,992 cells, 2026-10-28): the
-#: VTK directories were created at 21:05:37 and the run gave up at 21:10:38 - 301 s - leaving
-#: `VTK/fluid` and `VTK/solid` empty.
-#:
-#: THAT IS NOT A LOST PICTURE, IT IS A LOST RUN. review_surface.build_region_msh converts this
-#: export into the msh that `mesh_paths.surface` names, and that artifact is required=True
-#: (_shared._RENDER_ARTIFACTS). No export, no surface, no review, and a mesh that took 1.75 hours
-#: to build cannot reach `succeeded` - because a picture of it timed out.
-EXPORT_TIMEOUT_S = 7200.0
+#: THE CEILING THIS EXPORT RUNS UNDER IS `engines/foam_export_times.EXPORT_TIMEOUT_S`, not
+#: this module's any more: the body-fitted route exports an interior of its own and bounds it
+#: by the same number. The measurement that set it (301 s on a 102,630,992-cell mesh), and
+#: what a timed-out export costs on each of the two routes, are stated there.
 
 
 #: EXCLUDE THE FIELD TIME. The delivered case has two times: `constant`, which is the mesh, and

@@ -19,14 +19,26 @@ THE CONTROL IS EXECUTED, NOT DESCRIBED. `test_without_the_aids_the_product_itsel
 the same delivered workspace, skips the new pass, and asks the product's own publisher - the one
 test here that would still pass if every other assertion were deleted.
 
-WHAT IS STILL MISSING AFTER THIS, asserted rather than left for a reader to discover: the
-INTERIOR. `spec.review_requires_the_interior` is True, so the region obligation never waives, and
+AND THE INTERIOR, WHICH WAS THE GAP THIS FILE USED TO RECORD AS THE NEXT ONE.
+`spec.review_requires_the_interior` is True, so the region obligation never waives, and
 `render_adapter.expand_region_targets` offers a region only when a volume resolved or a cut frame
-came home that a cell is countable in. This route exports neither yet. A bodyfit review therefore
-now REACHES the renderer and refuses on the interior, instead of refusing before it starts - and
-the two absences are published with their reasons attached (`review_aids.NO_VOLUME_WHY`,
-`NO_CUTS_WHY`) rather than as dangling paths, which is what `manifest._published_volume` insists
-on in those words: "Absence is a real, stated state; a stand-in path is not."
+came home that a cell is countable in - so a route that exported neither could reach the renderer
+and then refuse on the interior. This package now runs its OWN serial `foamToVTK` and publishes
+the coolant's cells.
+
+ITS OWN, AND THAT IS HALF OF WHAT IS ASSERTED HERE. The obvious move was to call
+`cfmesh_conjugate/foam_exec.export_volume_vtk`, and that is a cross-engine edge
+`architecture/test_engine_contract_layers` forbids - KNOWN_CROSS_ENGINE_EDGES is empty and "can
+only shrink". It is also wrong on the merits: that function is most of a rank-merging export,
+there because that engine delivers its regions decomposed, and it reads `cfmesh_conjugate.pinch`
+to find the ranks. This chain has no ranks. What the two routes DO share is the pair of numbers
+that bound any foamToVTK export, and those are `engines/foam_export_times.py`, the peer that
+already names that tool's output layout.
+
+WHAT IS STILL MISSING AFTER THIS is the cut FRAMES, published as a stated absence
+(`review_aids.NO_CUTS_WHY`) rather than a dangling path, which is what
+`manifest._published_volume` insists on in those words: "Absence is a real, stated state; a
+stand-in path is not."
 """
 from __future__ import annotations
 
@@ -212,17 +224,20 @@ def test_finalize_publishes_the_surface_and_its_groups(tmp_path):
     assert m["patches"]["wall"] == []
 
 
-def test_finalize_states_the_two_absences_instead_of_promising_them(tmp_path):
+def test_finalize_states_an_absence_instead_of_promising_it(tmp_path):
     """`manifest._published_volume`: "Absence is a real, stated state; a stand-in path is not."
     A dangling volume path cost job 0ff6f9e5 its review - the interior had been UNLINKED to get
-    the archive under its ceiling and the manifest still promised three cuts through it."""
+    the archive under its ceiling and the manifest still promised three cuts through it.
+
+    ASKED WITH NO OPENFOAM ENVIRONMENT, which is every caller outside the pipeline: there is no
+    foamToVTK on PATH to export with, so the volume is absent and says which absence it is."""
     ws = _delivered(tmp_path)
     report = _report()
     report["review"] = RA.review_aids(ws, list(REGIONS))
     assert report["review"]["volume"] is None
     assert report["review"]["cuts"] == []
-    assert "no foamToVTK" in report["review"]["volume_why"]
-    assert "interior this route does not export" in report["review"]["cuts_why"]
+    assert report["review"]["volume_why"] == RA.NO_BASHRC_WHY
+    assert "no cut was drawn" in report["review"]["cuts_why"]
     (ws / "bodyfit_report.json").write_text(json.dumps(report))
 
     F.finalize(ws, [], "bodyfit")
@@ -262,3 +277,178 @@ def test_the_run_builds_it_after_the_index_and_before_it_reports(tmp_path):
         "the report is written straight after mesh_ok, so the review key has to be set before it")
     assert "budget_left_s=left" in src, (
         "a pass killed with the machine leaves a part-written msh and nothing to say why")
+    assert "bashrc=bashrc" in src.split("review_aids(ws, found")[1][:200], (
+        "the interior export needs the chain's own OpenFOAM environment, and without one it "
+        "states NO_BASHRC_WHY instead of exporting")
+    # the mesh's own verdict and size are worked out BEFORE the pass, because `mesh_ok` below is
+    # set after it - and they decide whether a refused mesh gets an interior at all.
+    assert src.index("delivered_ok = ") < src.index("review_aids(ws, found")
+    assert src.index("cells = sum(") < src.index("review_aids(ws, found")
+
+
+# #
+# the interior: this package's own export, and the path it leaves
+# #
+def _vtk(ws: Path, region: str, time_name: str, *, finished: bool = True,
+         body: str = "<VTKFile/>") -> Path:
+    """One foamToVTK time directory, closed with its .vtm unless asked otherwise.
+
+    `<case>_<n>/` with `<case>_<n>.vtm` BESIDE it is foamToVTK's own layout, and the marker is
+    what tells a finished export from one that died partway - both facts measured in
+    `engines/foam_export_times.py`, both on a real run before they were.
+    """
+    d = ws / "VTK" / region / time_name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "internal.vtu").write_text(body)
+    if finished:
+        d.with_suffix(".vtm").write_text("<VTKFile/>")
+    return d
+
+
+def test_the_interior_reaches_into_no_other_engine(tmp_path):
+    """THE RULE THIS WHOLE SHAPE EXISTS FOR, executed on the module rather than described.
+    `architecture/test_engine_contract_layers.KNOWN_CROSS_ENGINE_EDGES` is empty and its comment
+    says it can only shrink, so the export had to be this package's own. Asserted here too
+    because this is the file that would have reached, and the obvious edge is one import away."""
+    import ast
+
+    src = Path(RA.__file__).read_text(encoding="utf-8")
+    bundles = {"cfmesh", "cfmesh_conjugate", "snappy", "snappy_multiregion", "snapgrid"}
+    reached = []
+    for n in ast.walk(ast.parse(src)):
+        mods = []
+        if isinstance(n, ast.ImportFrom):
+            mods = [n.module or ""]
+        elif isinstance(n, ast.Import):
+            mods = [a.name for a in n.names]
+        for mod in mods:
+            reached += [f"{mod} at line {n.lineno}" for b in bundles
+                        if mod.startswith(f"meshpipeline.engines.{b}.")]
+    assert not reached, f"bodyfit/review_aids.py imports another engine's internals: {reached}"
+
+
+def test_the_two_bounds_are_the_shared_peer_s_and_not_a_second_copy():
+    """Both numbers are the ones the cut-cell route already runs its export under, and neither is
+    restated here - a 7,200 and a 40,000,000 that can drift apart is the whole reason they moved
+    to a peer rather than being copied into this package."""
+    from meshpipeline.engines import foam_export_times as FXT
+
+    assert FXT.EXPORT_TIMEOUT_S == 7200.0
+    assert FXT.VOLUME_SKIP_ABOVE_CELLS == 40_000_000
+    src = Path(RA.__file__).read_text(encoding="utf-8")
+    assert "7200" not in src and "40_000_000" not in src, (
+        "a bound was written into this module instead of being read from the peer")
+
+
+def test_the_coolant_s_cells_are_the_volume_and_the_merged_block_never_is(tmp_path):
+    """`splitMeshRegions -overwrite` leaves the UNSPLIT root mesh on disk, so a serial foamToVTK
+    writes `VTK/<case>_<n>/internal.vtu` as well - the whole block as one body, which is the very
+    thing a review of a split has to be able to tell a real split apart from. With both on disk a
+    glob returns the coolant's only by alphabetical luck, so the region is named."""
+    ws = _delivered(tmp_path)
+    _vtk(ws, "fluid", "case_0")
+    _vtk(ws, "fluid", "case_1")            # the newest FINISHED time, and _10 would sort after _9
+    _vtk(ws, "solid", "case_1")
+    (ws / "VTK" / "case_1").mkdir(parents=True)
+    (ws / "VTK" / "case_1" / "internal.vtu").write_text("the merged block")
+    (ws / "VTK" / "case_1.vtm").write_text("<VTKFile/>")
+
+    assert RA.review_volume(ws) == "VTK/fluid/case_1/internal.vtu"
+    assert RA.review_volume(ws, region="solid") == "VTK/solid/case_1/internal.vtu"
+
+
+def test_a_truncated_export_is_not_believed(tmp_path):
+    """A time directory with no `.vtm` beside it is an export that died partway, and it reads as a
+    mesh. Measured on a live run: the newest time was 65,539 bytes stopping mid-base64, pv.read
+    raised, and the review opened with no coolant at all on a mesh whose fluid was correct."""
+    ws = _delivered(tmp_path)
+    _vtk(ws, "fluid", "case_0")
+    _vtk(ws, "fluid", "case_1", finished=False)
+    assert RA.review_volume(ws) == "VTK/fluid/case_0/internal.vtu", (
+        "the unmarked newer time is a truncated export and the finished older one is the mesh")
+
+
+def test_a_workspace_with_no_export_says_none_rather_than_a_path(tmp_path):
+    ws = _delivered(tmp_path)
+    assert RA.review_volume(ws) is None
+    (ws / "VTK" / "fluid" / "case_0").mkdir(parents=True)
+    assert RA.review_volume(ws) is None, "a time directory with no internal.vtu is not a volume"
+
+
+def test_the_export_runs_publishes_the_coolant_and_gives_the_metal_s_copy_back(tmp_path):
+    """THE WIRING, EXECUTED. `bashrc=/dev/null` is a real `_run` through `run_guarded` with no
+    foamToVTK on PATH - the same way this repository exercises the cut-cell export - so what is
+    asserted is the resolution and the reclaim around it, on a tree staged where the export would
+    have written one. The metal's copy is a second copy of every cell that nothing reads; on a
+    cold plate it is the larger half of the export, and `return_scope.OPTIONAL_GLOBS` already
+    gives these files up first on the way home."""
+    ws = _delivered(tmp_path)
+    _vtk(ws, "fluid", "case_1", body="x" * 11)
+    _vtk(ws, "solid", "case_1", body="y" * 2222)
+
+    out = RA.review_aids(ws, list(REGIONS), bashrc="/dev/null")
+
+    assert out["volume"] == "VTK/fluid/case_1/internal.vtu", out.get("volume_why")
+    assert out["volume_bytes"] == 11
+    assert (ws / "VTK" / "fluid" / "case_1" / "internal.vtu").is_file()
+    assert not (ws / "VTK" / "solid" / "case_1" / "internal.vtu").exists(), (
+        "every region but the coolant's is given back on the disk, where a run can die")
+    assert out["volume_dropped_bytes"] == 2222
+    assert "disk_free_bytes_before_export" in out, (
+        "an export stopped by ENOSPC and one stopped by anything else arrive looking identical")
+    # ...and the REQUIRED artifact still came out of the index, not out of this tree
+    assert out["surface"] == "mesh.msh", out.get("surface_why")
+
+
+def test_a_refused_mesh_over_the_shared_bar_keeps_its_surface_and_skips_its_interior(tmp_path):
+    """The one case that does not export, and the one place this route differs from the cut-cell
+    route's skip: there the surface is converted from the very .vtp tree being skipped, so a
+    refusal over this size is delivered with no picture of itself at all. Here the surface comes
+    from the boundary index, so a reader of a refusal still sees what was refused."""
+    from meshpipeline.engines.foam_export_times import VOLUME_SKIP_ABOVE_CELLS
+
+    ws = _delivered(tmp_path)
+    out = RA.review_aids(ws, list(REGIONS), bashrc="/dev/null", refused=True,
+                         cells=336_666_582)
+    assert out["volume"] is None
+    assert f"{VOLUME_SKIP_ABOVE_CELLS:,}" in out["volume_why"]
+    assert not (ws / "VTK").exists(), "nothing was exported at all"
+    assert out["surface"] == "mesh.msh", out.get("surface_why")
+
+    # and a SMALL refusal still exports, because a reviewer may yet be asked about it
+    small = RA.review_aids(_delivered(tmp_path / "b"), list(REGIONS), bashrc="/dev/null",
+                           refused=True, cells=VOLUME_SKIP_ABOVE_CELLS)
+    assert "over the" not in (small.get("volume_why") or "")
+
+
+def test_a_spent_budget_does_not_start_the_export_and_says_which_it_was(tmp_path):
+    """Said as the resource it is: the mesh is on disk and the run's TIME ran out, which a reader
+    has to be able to tell apart from a foamToVTK that broke. The machine's own life is derived
+    from that same budget, so a pass allowed its own 7,200 s on top of it finishes after the VM
+    has been deleted."""
+    ws = _delivered(tmp_path)
+    out = RA.review_aids(ws, list(REGIONS), bashrc="/dev/null", budget_left_s=0.0)
+    assert out["volume"] is None
+    assert "budget was spent" in out["volume_why"]
+    assert not (ws / "VTK").exists()
+
+
+def test_a_delivery_with_no_coolant_region_says_so(tmp_path):
+    ws = _delivered(tmp_path, regions=("solid",))
+    out = RA.review_aids(ws, ["solid"], bashrc="/dev/null")
+    assert out["volume"] is None
+    assert "no fluid region" in out["volume_why"]
+    assert out["surface"] == "mesh.msh", "the metal alone is still a delivered boundary"
+
+
+def test_the_required_artifact_is_built_before_the_optional_export(tmp_path):
+    """THE ORDER, and it is load-bearing twice. The surface is the REQUIRED artifact, so it cannot
+    be lost to the export running out of budget; and `review_surface.build_region_msh` prefers a
+    .vtp tree over the boundary index when BOTH are on disk, so building it first is what keeps
+    the DELIVERED boundary - rather than foamToVTK's copy of it - the thing a first run opens."""
+    import inspect
+
+    src = inspect.getsource(RA.review_aids)
+    assert src.index("_surface(ws, found") < src.index("_volume(ws, found")
+    assert "max(0.0, float(budget_left_s) - (time.monotonic() - started))" in src, (
+        "the remaining budget is recomputed between the two, because the first may have spent it")

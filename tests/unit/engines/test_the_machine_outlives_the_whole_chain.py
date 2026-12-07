@@ -8,7 +8,7 @@ finish.
     spec.run_policy.run_timeout   min(CONJUGATE_RUN_TIMEOUT_S 21600,
                                       OPENFOAM_COMMAND_TIMEOUT 1500 x 6)  =  9,000 s
     conjugate._foam               that number PER STAGE, and the parallel chain is eight stages
-    foam_exec.EXPORT_TIMEOUT_S    another 7,200 s after it
+    foam_export_times.EXPORT_TIMEOUT_S   another 7,200 s after it
     gce_vm maxRunDuration         that number ONCE: timeout + LIFETIME_MARGIN_S  =  12,600 s
 
 So one stage's allowance was 71% of the machine's entire life and the export's alone was 57% of
@@ -115,7 +115,7 @@ def _the_whole_container_half() -> float:
     """
     from meshpipeline.engines import review_surface as RS
     from meshpipeline.engines.cfmesh_conjugate import native as N
-    from meshpipeline.engines.cfmesh_conjugate.foam_exec import EXPORT_TIMEOUT_S
+    from meshpipeline.engines.foam_export_times import EXPORT_TIMEOUT_S
 
     return (CHAIN_S + CHECKMESH_S + EXPORT_TIMEOUT_S
             + PLATE_FACES * RS.SURFACE_SECONDS_PER_FACE

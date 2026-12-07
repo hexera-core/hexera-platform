@@ -12,9 +12,14 @@ dictionaries (`conjugate.py`). So it is stated here, once, beside the code that 
 
 `review_volume` STAYS HERE TOO, and that is the existing shape rather than a new one.
 `engines/snapgrid/native.py` defines its own `review_volume` with a different implementation, and
-the body-fitted route writes no volume at all and carries `review_aids.NO_VOLUME_WHY` as a stated
-absence. There is no second caller to share with, and a `region=` parameter with a default would
-re-open exactly what its docstring refuses - that the coolant is named and never globbed.
+`engines/bodyfit/review_aids.py` now defines a third - that route exports an interior of its own,
+and its region names are its own (`runner.FLUID_REGION`/`SOLID_REGION`/`CHIP_REGION`). A shared
+one would need a `region=` parameter with a default, which re-opens exactly what this function's
+own docstring refuses - that the coolant is named and never globbed - so the question is answered
+three lines at a time in three places rather than once with a default that can be got wrong. What
+IS shared is the part that was ever hard: `foam_export_times.newest_time`, which knows that
+foamToVTK names a time directory `<case>_<n>` and that one without a `.vtm` beside it is an export
+that died partway.
 """
 from __future__ import annotations
 

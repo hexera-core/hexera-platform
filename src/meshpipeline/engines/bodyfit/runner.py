@@ -410,8 +410,10 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     # (`_shared._RENDER_ARTIFACTS`) and `manifest._published_surface` publishes `mesh.msh` or
     # states its absence, so until this ran a body-fitted run meshed for hours and was then
     # refused EVIDENCE_MISSING before any renderer started. It reads the boundary index written
-    # just above, which is why it comes AFTER that block and not before: the index is the only
-    # source there is here, because this chain runs no foamToVTK.
+    # just above, which is why it comes AFTER that block and not before: on a first run the
+    # index is the only source the SURFACE has, and `build_region_msh` prefers a .vtp tree over
+    # the index when both are on disk - so the surface is built before the interior export
+    # below writes one.
     #
     # NON-FATAL, and `review_aids` is non-fatal in every branch for the same reason the index is:
     # a mesh that cost hours is not lost over a picture of it.
@@ -425,10 +427,19 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
                        "surface is not bounded by it", exc_info=True)
         budget = 0.0
     left = max(0.0, budget - (time.monotonic() - t0)) if budget else None
-    report["review"] = review_aids(ws, found, budget_left_s=left)
-
-    report["mesh_ok"] = all(r.get("checkmesh_ok") for r in report["regions"].values()) and \
+    # THE MESH'S OWN VERDICT AND SIZE, worked out BEFORE this pass rather than read back from
+    # the `mesh_ok` key below - which is set after it on purpose, because the report is written
+    # straight afterwards. They decide one thing only: a refused mesh over
+    # `foam_export_times.VOLUME_SKIP_ABOVE_CELLS` gets no interior export, because a refused mesh
+    # gets no review and the interior is a second copy of every cell. The cell count is the one
+    # `finalize` publishes, out of the zone counts the split's own log carries.
+    delivered_ok = all(r.get("checkmesh_ok") for r in report["regions"].values()) and \
         sorted(found) == expected
+    cells = sum(v for v in (report.get("zones") or {}).values() if isinstance(v, int))
+    report["review"] = review_aids(ws, found, bashrc=bashrc, refused=not delivered_ok,
+                                   cells=cells, budget_left_s=left)
+
+    report["mesh_ok"] = delivered_ok
     write_report(ws, report)
     tail = "\n".join((logs.get("splitMeshRegions") or "").splitlines()[-20:])
     # THE SHARED SEAM on the way out too, for the same reason: every consumer of a mesher result
