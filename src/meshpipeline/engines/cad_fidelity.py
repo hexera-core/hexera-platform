@@ -306,10 +306,11 @@ def _fluid_solid_surface(ws: Path, cell: float) -> Surface | None:
 
     try:
         from OCP.BRep import BRep_Builder
-        from OCP.BRepMesh import BRepMesh_IncrementalMesh
         from OCP.BRepTools import BRepTools
         from OCP.StlAPI import StlAPI_Writer
         from OCP.TopoDS import TopoDS_Shape
+
+        from meshpipeline.cad.occ_box import incremental_mesh
 
         shape = TopoDS_Shape()
         if not BRepTools.Read_s(shape, str(f), BRep_Builder()) or shape.IsNull():
@@ -321,7 +322,7 @@ def _fluid_solid_surface(ws: Path, cell: float) -> Surface | None:
         lo, hi = np.array(box.CornerMin().Coord()), np.array(box.CornerMax().Coord())
         size = float(np.linalg.norm(hi - lo))
         lin = min(size / 2000.0, 0.1 * float(cell)) if cell > 0 else size / 2000.0
-        BRepMesh_IncrementalMesh(shape, max(lin, size * 1e-6), False, 0.2, True)
+        incremental_mesh(shape, max(lin, size * 1e-6), 0.2)
         with tempfile.TemporaryDirectory(prefix="cad_fidelity_solid_") as tmp:
             out = Path(tmp) / "fluid_solid.stl"
             w = StlAPI_Writer()
