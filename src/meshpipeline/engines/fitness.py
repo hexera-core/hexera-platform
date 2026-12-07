@@ -564,9 +564,9 @@ def facts_of(traits: ShapeTraits, brief: Mapping | None = None) -> dict:
 def brief_facts(*, request_txt: str = "", review_brief_txt: str = "", patches=None,
                 cell_budget=None, region_count=None, coolant_inside=None) -> dict:
     """The turf facts a brief carries: whether it asks for near-wall layers (the fallback ladder's
-    own reading), whether an external body stands on a declared ground wall, the cell budget, the
-    region count, and whether the fluid is the space found INSIDE the parts. Only what can be read
-    is returned.
+    own reading), the wall fit it requires, whether an external body stands on a declared ground
+    wall, the cell budget, the region count, and whether the fluid is the space found INSIDE the
+    parts. Only what can be read is returned.
 
     `coolant_inside` IS THE ONE FACT THAT SEPARATES THE THREE MULTI-REGION ENGINES, and it is not
     measurable off the triangles the way the rest of these are: it is the extraction's own answer,
@@ -578,8 +578,11 @@ def brief_facts(*, request_txt: str = "", review_brief_txt: str = "", patches=No
     if coolant_inside is not None:
         out["coolant_inside"] = bool(coolant_inside)
     if (request_txt or "").strip() or (review_brief_txt or "").strip():
-        from meshpipeline.pipeline.engine_fallback import layer_request
+        from meshpipeline.pipeline.engine_fallback import layer_request, wall_fit_request
         out["layers_requested"] = bool(layer_request(request_txt or "", review_brief_txt or "").requested)
+        fit = wall_fit_request(request_txt or "", review_brief_txt or "")
+        if fit:
+            out["walls_requested"] = fit
     if patches:
         try:
             from meshpipeline.engines.ground_plane import ground_patch_name
@@ -834,6 +837,7 @@ def recommend(traits: ShapeTraits, engines: Sequence[str], *, table: Table | Non
     detail = detail_of(traits)
     facts = facts_of(traits, brief)
     wants_layers = bool(facts.get("layers_requested"))
+    wants_fit = str(facts.get("walls_requested") or "")
     scored: list[_Scored] = []
     for name in dict.fromkeys(engines):
         ev = evidence_for(tab, name, flow=traits.flow, cls=cls, form=traits.form, detail=detail)
@@ -845,6 +849,13 @@ def recommend(traits: ShapeTraits, engines: Sequence[str], *, table: Table | Non
             held = v.outside or v.weak_spots or v.strengths
             turf = v.severity if held else ""
             words = tuple(r.words for r in held)
+        # ENG-1 from the engine's OWN declaration: a brief that requires a body-fitted wall puts
+        # an engine that declares a staircased one outside, whatever its record says. Read off
+        # spec.delivered_mesh.walls rather than declared again per engine, so it cannot drift from
+        # the fit the engine actually ships.
+        short = _wall_fit_short(spec, wants_fit)
+        if short:
+            turf, words = "outside", (short, *words)
         layers = _delivers_layers(spec)
         score = ev.lower * (NO_LAYERS_VALUE if wants_layers and not layers else 1.0)
         ladder = getattr(spec, "ladder_rank", 100) if spec is not None else 100
@@ -916,6 +927,24 @@ def recommend(traits: ShapeTraits, engines: Sequence[str], *, table: Table | Non
             fits = tuple(replace(f, reason=reason) if f is top else f for f in fits)
     return Recommendation(engine=best, reason=reason, fits=fits, shape=shape_words(traits),
                           traits=traits.as_dict(), table_version=tab.version)
+
+
+def _wall_fit_short(spec, wants_fit: str) -> str:
+    """Why this engine cannot meet a required wall fit, in its own declared words - "" when it
+    can, when nothing was required, or when either fit is not one this system knows.
+
+    The comparison is WALL_FITS' own order (staircased, then body-fitted), the same order
+    engine_fallback._changes uses to refuse a silent downgrade after approval. This is that refusal
+    moved to where the engine is chosen, so a requirement is not met by a mesh nobody may switch
+    to."""
+    from meshpipeline.engines.base import WALL_FITS
+    dm = getattr(spec, "delivered_mesh", None) if spec is not None else None
+    have = str(getattr(dm, "walls", "") or "")
+    if not wants_fit or not have or wants_fit not in WALL_FITS or have not in WALL_FITS:
+        return ""
+    if WALL_FITS.index(have) >= WALL_FITS.index(wants_fit):
+        return ""
+    return (f"it delivers a {have} wall and this case requires a {wants_fit} one")
 
 
 @dataclass

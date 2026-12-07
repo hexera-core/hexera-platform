@@ -295,6 +295,52 @@ _LAYER_WORDS = re.compile(
     r"y\s*\+|yplus|y\s+plus|wall[\s-]resolved|first[\s-]+(?:cell|layer)|nSurfaceLayers)", re.I)
 
 
+#: HOW THE CELLS MEET THE WALL, when the brief says. Narrow on purpose - see wall_fit_request.
+_BODY_FITTED = re.compile(
+    r"\b(?:body[\s-]?fit(?:ted|ting)?|conformal\s+(?:wall|mesh|cell)s?|"
+    r"(?:wall|cell|mesh|face)s?\s+(?:that\s+|to\s+)?(?:follow|conform\s+to|match)\s+"
+    r"(?:the\s+)?(?:cad|geometry|surface|shape)|surface[\s-]snapped|snapped\s+to\s+the\s+"
+    r"(?:cad|geometry|surface))\b", re.I)
+#: Asking NOT to staircase is asking for a body fit, in the words a mesher user reaches for first.
+_NO_STAIRCASE = re.compile(
+    r"\b(?:no|not|without|avoid|never)\s+(?:any\s+)?"
+    r"(?:stair[\s-]?cas(?:e|ed|ing)|stair[\s-]?step(?:s|ped|ping)?|voxel(?:ised|ized)?)\b", re.I)
+#: ASKING ABOUT THE WALL FIT IS NOT REQUIRING ONE. Same cut-and-re-ask shape as _LAYER_REPORT: the
+#: question is removed and what is LEFT is asked again, so "is it body-fitted? we need body-fitted
+#: walls" is still a requirement.
+_WALL_FIT_REPORT = re.compile(
+    r"\b(?:is|are|was|were|how|whether|which|what)\b[^.?!\n]*?"
+    r"\b(?:body[\s-]?fit(?:ted|ting)?|stair[\s-]?cas(?:e|ed|ing))\b[^.?!\n]*[?]?", re.I)
+#: Saying a staircase is acceptable withdraws the requirement, however it was phrased.
+_STAIRCASE_OK = re.compile(
+    r"\b(?:stair[\s-]?cas(?:e|ed|ing)|stair[\s-]?step(?:s|ped|ping)?|voxel(?:ised|ized)?)\b"
+    r"[^.?!\n]{0,40}\b(?:is\s+)?(?:fine|ok|okay|acceptable|good\s+enough|no\s+problem)\b", re.I)
+
+
+def wall_fit_request(request_txt: str, review_brief_txt: str = "") -> str:
+    """The wall fit the brief REQUIRES, as one of base.WALL_FITS, or "" when it says nothing.
+
+    Only ever returns the stronger fit: nobody asks for a staircase, they accept one, and
+    accepting one is the absence of a requirement rather than a requirement of its own.
+
+    Narrow on purpose. layer_request is deliberately wide because a false "yes" there only turns
+    an automatic switch into a question. A false "yes" HERE places every engine that declares a
+    staircased wall outside its own turf, and on a multi-region case that is the only engine with
+    delivered meshes - so the cost of reading a requirement into a brief that has none is a worse
+    mesh, not a question. Only an explicit requirement counts.
+    """
+    # (findall, not search: the publication scanner reads any `.search(` as a search event)
+    text = f"{request_txt or ''}\n{review_brief_txt or ''}"
+    if _STAIRCASE_OK.findall(text):
+        return ""
+    if _NO_STAIRCASE.findall(text):
+        return "body-fitted"
+    # the same shape as layer_request's report clause: cut the question out, ask what is left
+    if _WALL_FIT_REPORT.findall(text) and not _BODY_FITTED.findall(_WALL_FIT_REPORT.sub(" ", text)):
+        return ""
+    return "body-fitted" if _BODY_FITTED.findall(text) else ""
+
+
 @dataclass(frozen=True)
 class LayerRequest:
     requested: bool

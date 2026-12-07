@@ -67,6 +67,11 @@ TURF_FACTS: dict[str, TurfFact] = {
         "cells across the narrowest passage a uniform mesh within the budget would give"),
     "layers_requested": TurfFact("bool", "pipeline.engine_fallback.layer_request(brief).requested",
                                  "the brief asks for near-wall prism layers"),
+    #: No engine declares a row on this one. It is read centrally in fitness.recommend, against
+    #: each engine's own delivered_mesh.walls, because a row per engine would copy that field into
+    #: eight specs and let them drift from the fit the engine actually ships.
+    "walls_requested": TurfFact("str", "pipeline.engine_fallback.wall_fit_request(brief)",
+                                "the wall fit the brief requires, of base.WALL_FITS"),
     "ground": TurfFact("bool", "engines.ground_plane.ground_patch_name(declared patches)",
                        "an external body standing on a ground wall"),
     "cell_budget": TurfFact("number", _BRIEF, "the cell budget the brief allows"),
