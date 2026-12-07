@@ -14,7 +14,7 @@ cells, every gating criterion passed, and the reviewer refused for "required art
 WHAT IT IS BUILT FROM, and this is the half that matters at plate size. The boundary index is
 already written beside the delivered mesh - `runner._run_bodyfit_local` calls
 `boundary_index.write_index` once per region, after the mappedWall retype so the stamp matches the
-`boundary` file on disk - and `cfmesh_conjugate.review_surface` reads exactly that. On this route
+`boundary` file on disk - and `engines/review_surface` reads exactly that. On this route
 the index is not a fallback: the chain runs no `foamToVTK` at all, so it is the only source there
 is, and that is the right way round. The file it writes is sized by the triangle budget rather
 than by the mesh (about 125 MB at 1 M delivered faces and 1.4% SMALLER at 16 M, measured under
@@ -29,13 +29,17 @@ sits ON the CAD, so drawing the CAD and labelling it the delivered boundary make
 mesh and a staircased one identical - and telling those two apart is the entire reason
 `finalize.quality_of` publishes a wall position at all.
 
-WHY IT BORROWS THE CUT-CELL ENGINE'S BUILDER rather than carrying a copy. That module is a
+WHY IT READS A SHARED BUILDER rather than carrying a copy. `engines/review_surface.py` is a
 boundary-index reader, a triangle budget, a face ceiling, a price and a gmsh write, and every
 number in it was measured on a real plate: REVIEW_MAX_TRIANGLES against a 100.631 um channel comb,
 REFUSE_ABOVE_FACES, SURFACE_SECONDS_PER_FACE at 2.0 us a face, INTERFACE_SHARE_OF_BUDGET. Not one
 of them is about which engine built the mesh. The only thing in it that WAS - the hardcoded
-{fluid, solid} pair - is now `review_surface.ReviewRegions` and is the caller's to state.
-`bodyfit/driver.py` and `bodyfit/viewer.py` already read that package, for the same reason.
+{fluid, solid} pair - is `review_surface.ReviewRegions`, which now has no default at all, so
+every caller states its own set and `cfmesh_conjugate/review_regions.CONJUGATE_PAIR` is where the
+cut-cell route states its. That builder sat inside the cut-cell engine's package until this route
+needed it and is now a peer beside the bundles, which is the same thing that happened to the two
+other modules this package reads: `bodyfit/driver.py` reads `engines/cad_staging` and
+`bodyfit/viewer.py` reads `engines/polymesh_surface`.
 
 WHAT IS STILL MISSING AFTER THIS, said here because a reader of `report["review"]` will look for
 it: the INTERIOR. `spec.review_requires_the_interior` is True and `_INSPECTION_TARGETS` declares
@@ -55,7 +59,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 #: What the log lines call this pass, so an operator reading a body-fitted run's log does not have
-#: to know the builder lives in the cut-cell engine's package.
+#: to know whose builder ran.
 WHO = "bodyfit review"
 
 #: The phase this pass is watched under (`engines/dispatch.PHASE_LOG` writes `<phase>.log` in the
@@ -94,7 +98,7 @@ def review_regions(found, *, fluid: str = "fluid"):
     `split_verdict` answers how many regions came out and does not name them, and a case with the
     right count and the wrong names is exactly what the region gate exists for.
     """
-    from meshpipeline.engines.cfmesh_conjugate.review_surface import ReviewRegions
+    from meshpipeline.engines.review_surface import ReviewRegions
 
     names = [n for n in ([fluid] if fluid in found else []) if n] + \
             sorted(n for n in found if n != fluid)
@@ -114,7 +118,7 @@ def review_aids(workspace, found, *, budget_left_s: float | None = None) -> dict
     cannot finish inside what is left - a pass killed with the machine leaves a part-written msh
     and nothing to say why. None means "unbounded by the run".
     """
-    from meshpipeline.engines.cfmesh_conjugate.review_surface import (
+    from meshpipeline.engines.review_surface import (
         REVIEW_MSH,
         build_region_msh,
     )

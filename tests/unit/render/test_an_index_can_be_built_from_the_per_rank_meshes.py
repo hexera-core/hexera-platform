@@ -45,7 +45,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from foam_fixtures import write_decomposed_row_of_hexes, write_row_of_hexes
 from meshpipeline.engines.cfmesh_conjugate.conjugate import _publish_decomposed_boundaries
-from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import (
+from meshpipeline.engines.polymesh_surface import (
     decomposed_region_boundary,
     processor_dirs,
     read_boundary_patches,
@@ -370,7 +370,7 @@ def test_a_rank_carrying_a_patch_the_regions_own_table_does_not_have_is_refused(
         return [dict(r) for r in real(c, region) if r["name"] != "wall"]
 
     monkeypatch.setattr(
-        "meshpipeline.engines.cfmesh_conjugate.polymesh_surface.decomposed_region_boundary",
+        "meshpipeline.engines.polymesh_surface.decomposed_region_boundary",
         without_the_wall)
     with pytest.raises(IndexUnavailable, match="wall"):
         write_index_decomposed(case, region="fluid")
@@ -391,7 +391,7 @@ def test_a_patch_that_does_not_assemble_to_its_declared_count_is_refused(tmp_pat
         return rows
 
     monkeypatch.setattr(
-        "meshpipeline.engines.cfmesh_conjugate.polymesh_surface.decomposed_region_boundary",
+        "meshpipeline.engines.polymesh_surface.decomposed_region_boundary",
         one_too_many)
     with pytest.raises(IndexUnavailable, match="declare"):
         write_index_decomposed(case, region="fluid")

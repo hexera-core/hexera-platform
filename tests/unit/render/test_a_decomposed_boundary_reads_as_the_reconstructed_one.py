@@ -31,7 +31,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from foam_fixtures import write_decomposed_row_of_hexes
-from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import (
+from meshpipeline.engines.polymesh_surface import (
     DecomposedBoundaryError,
     decomposed_region_boundary,
     processor_dirs,

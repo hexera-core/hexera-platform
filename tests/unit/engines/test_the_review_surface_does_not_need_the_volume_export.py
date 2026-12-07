@@ -40,7 +40,9 @@ from pathlib import Path
 
 import pytest
 
-from meshpipeline.engines.cfmesh_conjugate import review_surface as RS
+from meshpipeline.engines import review_surface as RS
+from meshpipeline.engines.cfmesh_conjugate.conjugate import SOLID_TO_FLUID
+from meshpipeline.engines.cfmesh_conjugate.review_regions import CONJUGATE_PAIR
 
 
 def _body(fn) -> str:
@@ -114,8 +116,8 @@ def test_the_interface_is_left_out_of_the_solid_side_here_too(monkeypatch):
 
     import meshpipeline.render.index_surface as IS
     monkeypatch.setattr(IS, "surface_from_index", _surface_from_index)
-    RS._patches_from_index(Path("/nowhere"), "solid")
-    assert seen["skip_names"] == (RS.SOLID_TO_FLUID,), (
+    RS._patches_from_index(Path("/nowhere"), "solid", skip=CONJUGATE_PAIR.skip)
+    assert seen["skip_names"] == (SOLID_TO_FLUID,), (
         "the solid side of the interface is the fluid side's own surface and must not be read "
         f"twice; this asked for {seen.get('skip_names')!r} to be skipped")
 
@@ -135,7 +137,7 @@ def test_the_names_are_prefixed_once():
 def test_a_workspace_with_neither_still_converts_nothing(tmp_path, caplog):
     caplog.set_level(logging.INFO, logger=RS.logger.name)
     ws = _ws(tmp_path, index_for=())
-    groups, box = RS.build_region_msh(ws)
+    groups, box = RS.build_region_msh(ws, regions=CONJUGATE_PAIR)
     assert (groups, box) == ({}, None)
     assert "nothing to convert" in caplog.text
 
@@ -151,11 +153,11 @@ def test_a_workspace_with_an_index_and_no_export_reaches_the_index(tmp_path, mon
         # index is never reached - which is the failure this very test exists to catch, arriving
         # as a crash rather than as a verdict.
         asked.append(region)
-        assert skip == RS.CONJUGATE_PAIR.skip, skip
+        assert skip == CONJUGATE_PAIR.skip, skip
         return []
 
     monkeypatch.setattr(RS, "_patches_from_index", _from_index)
-    groups, box = RS.build_region_msh(ws)
+    groups, box = RS.build_region_msh(ws, regions=CONJUGATE_PAIR)
     assert asked == ["fluid", "solid"], (
         "with no export and an index present, both regions must be asked of the index")
     # nothing came back, so nothing is published - but it was ASKED, which is the regression
@@ -169,7 +171,7 @@ def test_an_export_that_exists_is_still_what_is_read(tmp_path, monkeypatch):
     monkeypatch.setattr(RS, "_patches_from_index",
                         lambda *a, **k: pytest.fail("the export was there and was not read"))
     monkeypatch.setattr(RS, "_read_patch", lambda *a, **k: None)
-    RS.build_region_msh(ws)
+    RS.build_region_msh(ws, regions=CONJUGATE_PAIR)
 
 
 def test_half_an_export_is_not_topped_up_from_the_index(tmp_path, monkeypatch):
@@ -180,7 +182,7 @@ def test_half_an_export_is_not_topped_up_from_the_index(tmp_path, monkeypatch):
     monkeypatch.setattr(RS, "_patches_from_index",
                         lambda *a, **k: pytest.fail("one region's export is still an export"))
     monkeypatch.setattr(RS, "_read_patch", lambda *a, **k: None)
-    RS.build_region_msh(ws)
+    RS.build_region_msh(ws, regions=CONJUGATE_PAIR)
 
 
 # --------------------------------------------------------------------------- it is never fatal
@@ -195,7 +197,7 @@ def test_an_unreadable_sidecar_is_an_empty_list_and_not_a_raise(tmp_path, monkey
         raise RuntimeError("stale change stamp")
 
     monkeypatch.setattr("meshpipeline.render.index_surface.surface_from_index", _boom)
-    assert RS._patches_from_index(ws, "fluid") == []
+    assert RS._patches_from_index(ws, "fluid", skip=CONJUGATE_PAIR.skip) == []
 
 
 def test_an_empty_patch_is_dropped(tmp_path, monkeypatch):
@@ -204,14 +206,14 @@ def test_an_empty_patch_is_dropped(tmp_path, monkeypatch):
         "meshpipeline.render.index_surface.surface_from_index",
         lambda *a, **k: ([{"name": "fluid/a", "face_count": 0},
                           {"name": "fluid/b", "face_count": 7}], None))
-    got = RS._patches_from_index(ws, "fluid")
+    got = RS._patches_from_index(ws, "fluid", skip=CONJUGATE_PAIR.skip)
     assert [p["name"] for p in got] == ["fluid/b"]
 
 
 def test_an_index_that_yields_nothing_says_so_and_publishes_nothing(tmp_path, monkeypatch, caplog):
     ws = _ws(tmp_path)
     monkeypatch.setattr(RS, "_patches_from_index", lambda *a, **k: [])
-    groups, box = RS.build_region_msh(ws)
+    groups, box = RS.build_region_msh(ws, regions=CONJUGATE_PAIR)
     assert (groups, box) == ({}, None)
     assert "boundary index" in caplog.text
 

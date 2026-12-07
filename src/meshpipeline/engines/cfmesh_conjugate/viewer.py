@@ -1,6 +1,6 @@
 # Responsibility: Draw the delivered conjugate case in the viewer - the coolant and the metal, each patch under its own region.
 # Boundaries: presentation only. It reads the two region meshes and judges nothing.
-# Collaborates with: cfmesh_conjugate/polymesh_surface.py (reads), render/viewer_pack.py (packs), application/viewer_payload.py (calls it through the spec).
+# Collaborates with: engines/polymesh_surface.py (reads), render/viewer_pack.py (packs), application/viewer_payload.py (calls it through the spec).
 from __future__ import annotations
 
 import logging
@@ -131,7 +131,7 @@ def conjugate_viewer(workspace, *, roles: dict, units: str,
     root, which is the fluid's 128 plus the solid's 404), so a viewer pointed there draws a mesh
     that was never delivered and shows no split at all.
     """
-    from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import boundary_surface
+    from meshpipeline.engines.polymesh_surface import boundary_surface
     from meshpipeline.render.exact_surface import exact_surface
     from meshpipeline.render.index_surface import surface_from_index
     from meshpipeline.render.viewer_pack import polymesh_response

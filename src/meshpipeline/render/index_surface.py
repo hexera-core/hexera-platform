@@ -1,5 +1,5 @@
 # Responsibility: Hand `render.polymesh_budget.fit_to_budget` the same patch dicts
-# `cfmesh_conjugate.polymesh_surface.boundary_surface` hands it, built from the boundaryIndex
+# `engines.polymesh_surface.boundary_surface` hands it, built from the boundaryIndex
 # sidecar instead of from a polyMesh parse.
 # Boundaries: it reads one region's sidecar and nothing else. It judges no mesh, changes no file,
 # and reports no figure it did not measure.

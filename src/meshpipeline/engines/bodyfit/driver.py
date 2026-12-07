@@ -136,13 +136,14 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     from meshpipeline.engines.bodyfit import geometry as GEO
     from meshpipeline.engines.bodyfit import preflight as PF
     from meshpipeline.engines.bodyfit import runner as R
-    # THE CAD STAGING IS SHARED WITH THE CUT-CELL ROUTE AND IS NOT CLONED. `find_source`,
-    # `cad_scale` and `skin_bounds` answer "which uploaded file is the part", "what makes its
-    # coordinates metres" and "how big is its skin" - none of which has anything to do with how the
-    # part is then meshed. `cad_scale` in particular is load-bearing and easy to get wrong:
-    # OpenCASCADE hands back millimetres whatever the file declared, and a route that forgot it
-    # asked for micron cells across a 170 mm plate and burned 250 of 251 GiB before being killed.
-    from meshpipeline.engines.cfmesh_conjugate.driver import cad_scale, find_source, skin_bounds
+    # THE CAD STAGING IS A PEER AND IS NOT CLONED. `find_source`, `cad_scale` and `skin_bounds`
+    # answer "which uploaded file is the part", "what makes its coordinates metres" and "how big
+    # is its skin" - none of which has anything to do with how the part is then meshed, which is
+    # why they sit at `engines/cad_staging.py` beside the bundles instead of inside the cut-cell
+    # one. `cad_scale` in particular is load-bearing and easy to get wrong: OpenCASCADE hands back
+    # millimetres whatever the file declared, and a route that forgot it asked for micron cells
+    # across a 170 mm plate and burned 250 of 251 GiB before being killed.
+    from meshpipeline.engines.cad_staging import cad_scale, find_source, skin_bounds
 
     ws = Path(workspace)
     src = find_source(ws, source_path)

@@ -487,7 +487,7 @@ def write_quality_decomposed(case, *, region: str = "") -> dict:
     """
     import numpy as np
 
-    from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import (
+    from meshpipeline.engines.polymesh_surface import (
         DecomposedBoundaryError,
         decomposed_rank_spans,
         rank_of,

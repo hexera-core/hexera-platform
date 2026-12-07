@@ -52,7 +52,7 @@ from meshpipeline.engines.cfmesh_conjugate.foam_exec import (
     check_mesh,
     scan_case_dicts,
 )
-from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import read_boundary_patches
+from meshpipeline.engines.polymesh_surface import read_boundary_patches
 from meshpipeline.sandbox.safe_exec import run_guarded
 
 logger = logging.getLogger(__name__)
@@ -1766,9 +1766,12 @@ def read_region(quality: dict, name: str) -> RegionReport:
 def boundary_patches(polymesh) -> dict[str, int]:
     """Every patch in a region's polyMesh, with its face count.
 
-    `polymesh_surface.read_boundary_patches` already reads this file, in this package, for
-    engines/passage and engines/passage_flow. What is wanted here is the same answer in a shape
-    convenient for asking about one patch, so this narrows it rather than re-reading the file.
+    `engines/polymesh_surface.read_boundary_patches` already reads this file, from beside the
+    bundles, for this engine and for `render/boundary_index`. What is wanted here is the same
+    answer in a shape convenient for asking about one patch, so this narrows it rather than
+    re-reading the file. (`engines/passage` and `engines/passage_flow` read
+    `engines/cfmesh/polymesh_surface`, a per-bundle copy of the same parse, and always did - this
+    docstring named them for years and was wrong about which copy.)
 
     The face COUNT is what matters after a split: the question is not "does this patch exist" but
     "which of the block's faces did this region end up owning, and with how many faces each". A
@@ -2161,7 +2164,7 @@ def _publish_decomposed_boundaries(ws) -> list[str]:
     will refuse by name a few lines later, which is a better error than an exception from a
     helper, and a run that DID reconstruct cannot be harmed by this failing at all.
     """
-    from meshpipeline.engines.cfmesh_conjugate import polymesh_surface as _ps
+    from meshpipeline.engines import polymesh_surface as _ps
 
     written: list[str] = []
     ranks = _ps.processor_dirs(ws)

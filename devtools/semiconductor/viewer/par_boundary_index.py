@@ -55,7 +55,7 @@ import numpy as np
 
 sys.path.insert(0, os.environ.get("MP_SRC") or "/opt/mp/src")
 
-from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import read_boundary_patches  # noqa: E402
+from meshpipeline.engines.polymesh_surface import read_boundary_patches  # noqa: E402
 from meshpipeline.render.boundary_index import (  # noqa: E402
     INDEX_VERSION,
     NO_PATCH,

@@ -40,7 +40,7 @@ import numpy as np
 
 sys.path.insert(0, "/opt/mp/src")
 
-from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import read_boundary_patches  # noqa: E402
+from meshpipeline.engines.polymesh_surface import read_boundary_patches  # noqa: E402
 from meshpipeline.render.boundary_quality import QUALITY_VERSION, _internal_field  # noqa: E402
 
 #: WHERE IT READS AND WRITES. Three literals, the box this was written on, which meant the script

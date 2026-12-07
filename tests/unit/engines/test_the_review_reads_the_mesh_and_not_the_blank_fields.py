@@ -25,8 +25,10 @@ import logging
 
 import pytest
 
+from meshpipeline.engines import foam_export_times as FXT
+from meshpipeline.engines import review_surface as RS
 from meshpipeline.engines.cfmesh_conjugate import foam_exec as FE
-from meshpipeline.engines.cfmesh_conjugate import review_surface as RS
+from meshpipeline.engines.cfmesh_conjugate.review_regions import CONJUGATE_PAIR
 
 #: The two fluid times a real run left on disk, with their real sizes. `_0` is `constant` and
 #: complete; `_1` is `0` and stops mid-base64.
@@ -62,21 +64,21 @@ def test_the_export_does_not_ask_for_the_field_time():
 def test_a_time_directory_without_its_vtm_is_not_finished(tmp_path):
     """foamToVTK writes <case>_<n>.vtm only once that time is fully written."""
     region = _lay_out_the_run(tmp_path)
-    assert FE.finished_export(region / COMPLETE)
-    assert not FE.finished_export(region / TRUNCATED)
+    assert FXT.finished_export(region / COMPLETE)
+    assert not FXT.finished_export(region / TRUNCATED)
 
 
 def test_a_missing_directory_is_not_finished_either(tmp_path):
     """A .vtm with no directory beside it is not an export, and neither is nothing at all."""
-    assert not FE.finished_export(tmp_path / "nope_0")
+    assert not FXT.finished_export(tmp_path / "nope_0")
     (tmp_path / "ghost_0.vtm").write_text("x")
-    assert not FE.finished_export(tmp_path / "ghost_0")
+    assert not FXT.finished_export(tmp_path / "ghost_0")
 
 
 def test_the_reader_skips_the_truncated_newest_and_takes_the_mesh(tmp_path):
     """THE BUG. _1 sorts after _0 and is the one that cannot be parsed."""
     region = _lay_out_the_run(tmp_path)
-    assert RS._newest_time(region) == region / COMPLETE
+    assert FXT.newest_time(region) == region / COMPLETE
 
 
 def test_with_nothing_finished_the_rule_gets_out_of_the_way(tmp_path):
@@ -89,7 +91,7 @@ def test_with_nothing_finished_the_rule_gets_out_of_the_way(tmp_path):
     region = tmp_path / "VTK" / "fluid"
     (region / TRUNCATED / "boundary").mkdir(parents=True)
     (region / TRUNCATED / "boundary" / "inlet.vtp").write_text("<VTKFile>")
-    assert RS._newest_time(region) == region / TRUNCATED
+    assert FXT.newest_time(region) == region / TRUNCATED
     assert FE.prefer_finished([region / TRUNCATED]) == [region / TRUNCATED]
 
 
@@ -111,13 +113,13 @@ def test_the_newest_finished_time_still_wins(tmp_path):
     for n in (9, 10):
         (region / f"{CASE}_{n}" / "boundary").mkdir(parents=True)
         (region / f"{CASE}_{n}.vtm").write_text("x")
-    assert RS._newest_time(region) == region / f"{CASE}_10"
+    assert FXT.newest_time(region) == region / f"{CASE}_10"
 
 
 def test_the_patches_come_from_the_mesh_time(tmp_path):
     """What the review actually opens: three fluid patches, from constant, none from time 0."""
     region = _lay_out_the_run(tmp_path)
-    got = RS._patch_files(tmp_path, "fluid")
+    got = RS._patch_files(tmp_path, "fluid", skip=CONJUGATE_PAIR.skip)
     assert [p.name for p in got] == ["fluid_to_solid.vtp", "inlet.vtp", "outlet.vtp"]
     assert all(p.parent.parent.name == COMPLETE for p in got), "time 0 is not the mesh"
     assert not any(p.parent.parent.name == TRUNCATED for p in got)
@@ -152,7 +154,7 @@ def test_a_region_that_contributes_nothing_says_so_in_words(tmp_path, caplog):
         (tmp_path / "VTK" / region / f"{CASE}.vtm").write_text("<VTKFile/>")
 
     with caplog.at_level(logging.ERROR, logger=RS.logger.name):
-        groups, bbox = RS.build_region_msh(tmp_path)
+        groups, bbox = RS.build_region_msh(tmp_path, regions=CONJUGATE_PAIR)
 
     assert groups == {} and bbox is None
     said = caplog.text
@@ -171,4 +173,4 @@ def test_the_two_fixes_are_not_the_same_fix():
     """
     assert "{NO_FIELD_TIME}" in inspect.getsource(FE.export_volume_vtk), (
         "the flag goes on the command foamToVTK is given")
-    assert "prefer_finished" in inspect.getsource(RS._newest_time)
+    assert "prefer_finished" in inspect.getsource(FXT.newest_time)

@@ -33,6 +33,7 @@ from pathlib import Path
 
 import pytest
 
+from meshpipeline.engines import foam_export_times as FXT
 from meshpipeline.engines.cfmesh_conjugate import foam_exec as FE
 
 REGION = "fluid"
@@ -241,7 +242,7 @@ def test_the_merged_export_carries_the_finished_marker(tmp_path, monkeypatch, pv
     monkeypatch.setattr(FE, "run_guarded", _foam_that_writes())
     out = FE.export_volume_vtk(ws, all_regions=True, region=REGION)
     time_dir = (ws / out).parent
-    assert FE.finished_export(time_dir), "prefer_finished would otherwise fall back blindly"
+    assert FXT.finished_export(time_dir), "prefer_finished would otherwise fall back blindly"
     assert FE.prefer_finished([time_dir]) == [time_dir]
     assert "internal.vtu" in time_dir.with_suffix(FE.VTM_SUFFIX).read_text(encoding="utf-8")
 
@@ -449,17 +450,15 @@ def test_nothing_rewrites_the_published_patch_table(tmp_path, monkeypatch, pv_pa
 
 
 def test_the_name_the_merge_writes_scores_as_a_time_directory():
-    from meshpipeline.engines.cfmesh_conjugate import review_surface as RS
-
-    assert RS._time_index(FE.MERGED_TIME_DIRNAME) == 0, (
-        f"{FE.MERGED_TIME_DIRNAME!r} does not read as a time directory, so _newest_time would "
+    assert FXT.time_index(FE.MERGED_TIME_DIRNAME) == 0, (
+        f"{FE.MERGED_TIME_DIRNAME!r} does not read as a time directory, so newest_time would "
         "rank it below any numeric export beside it")
 
 
 def test_the_review_reads_back_exactly_the_path_the_export_returned(tmp_path, monkeypatch,
                                                                     pv_patched):
     """The one test that spans the seam: write a merged interior, then ask the review for it."""
-    from meshpipeline.engines.cfmesh_conjugate import review_surface as RS
+    from meshpipeline.engines.cfmesh_conjugate import review_regions as RS
 
     ws = _lay_out_a_decomposed_delivery(tmp_path)
     monkeypatch.setattr(FE, "run_guarded", _foam_that_writes())
@@ -472,7 +471,7 @@ def test_the_review_reads_back_exactly_the_path_the_export_returned(tmp_path, mo
 def test_a_merged_export_with_no_marker_is_still_read(tmp_path, monkeypatch, pv_patched):
     """`prefer_finished` prefers and does not require: a missing marker may not cost a readable
     interior. This is the half of the naming accident that is documented as deliberate."""
-    from meshpipeline.engines.cfmesh_conjugate import review_surface as RS
+    from meshpipeline.engines.cfmesh_conjugate import review_regions as RS
 
     ws = _lay_out_a_decomposed_delivery(tmp_path)
     monkeypatch.setattr(FE, "run_guarded", _foam_that_writes())

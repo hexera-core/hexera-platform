@@ -14,6 +14,7 @@ from pathlib import Path
 import meshpipeline.settings.runtime as rtcfg
 from meshpipeline.contracts.native_time import STALL_WINDOW_S
 from meshpipeline.engines.determinism import job_cpus
+from meshpipeline.engines.foam_export_times import VTM_SUFFIX, prefer_finished
 from meshpipeline.render.boundary_quality import CHECKMESH_WRITE_FIELDS
 from meshpipeline.sandbox.liveness import memory_in_use
 from meshpipeline.sandbox.safe_exec import run_guarded
@@ -345,7 +346,7 @@ def _boundaries_to_measure(ws: Path, *, region: str, ranks: int) -> list[Path]:
     if int(ranks) <= 1:
         one = ws / "constant" / region / "polyMesh" / "boundary"
         return [one] if one.is_file() else []
-    from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import processor_dirs
+    from meshpipeline.engines.polymesh_surface import processor_dirs
 
     return [p for p in ((d / "constant" / region / "polyMesh" / "boundary")
                         for d in processor_dirs(ws)) if p.is_file()]
@@ -820,33 +821,6 @@ NO_FIELD_TIME = "-noZero"
 #: Where foamToVTK's own output is written AS IT RUNS - the export's sign of life for the run's
 #: progress channel, and the only record of why one that landed nothing landed nothing.
 EXPORT_LOG = "foamToVTK.log"
-#: foamToVTK writes "<case>_<n>.vtm" beside "<case>_<n>/" only once that time is fully written, so
-#: a time directory WITHOUT its .vtm is an export that died partway. This is the general guard
-#: behind NO_FIELD_TIME: whatever kills an export mid-write leaves this same signature, and a
-#: reviewer has to be able to tell a finished export from a truncated one.
-VTM_SUFFIX = ".vtm"
-
-
-def finished_export(time_dir) -> bool:
-    """True when foamToVTK finished writing this time directory - see VTM_SUFFIX."""
-    d = Path(time_dir)
-    return d.is_dir() and d.with_suffix(VTM_SUFFIX).is_file()
-
-
-def prefer_finished(time_dirs: list) -> list:
-    """The finished exports, or all of them when none is finished.
-
-    A PREFERENCE AND NOT A PRECONDITION, deliberately. The .vtm's job is to break the tie between
-    a complete export and a half-written one, which is the case that was actually delivered. Made
-    a hard requirement it does the opposite of its purpose: a readable internal.vtu whose marker
-    is missing for any reason at all would leave the review with no surface where today it has
-    one. Falling back costs nothing, because the per-file read is already inside a try/except and
-    a region that ends up with nothing now says so by name.
-    """
-    finished = [d for d in time_dirs if finished_export(d)]
-    return finished or list(time_dirs)
-
-
 #: WHERE A DECOMPOSED DELIVERY KEEPS ITS CELLS, and the one shape of case the serial export
 #: below cannot read. This engine delivers the regions across N ranks with no
 #: `reconstructParMesh` - driver.py says so in the run's own log, "the regions will be delivered
@@ -933,8 +907,8 @@ def export_workers(n_ranks: int) -> int:
 
 #: WHAT THE MERGED EXPORT IS CALLED. The trailing `_0` is load-bearing and not decoration:
 #: `export_volume_vtk.newest` reads the index off `name.rpartition("_")` to sort `_10` after `_9`,
-#: and a name without one sorts to -1. Dot-free, because `finished_export` finds the marker beside
-#: it with `Path.with_suffix`.
+#: and a name without one sorts to -1. Dot-free, because `foam_export_times.finished_export`
+#: finds the marker beside it with `Path.with_suffix`.
 MERGED_TIME_DIRNAME = "decomposed_0"
 
 #: NO FIELDS AND NO BOUNDARY on the per-rank exports, and both are about what the cuts need. The
@@ -949,10 +923,11 @@ RANK_EXPORT_FLAGS = "-no-boundary -no-fields"
 def _merged_vtm(time_dir: Path) -> None:
     """foamToVTK's own finished-export marker, written beside a merged time directory.
 
-    `finished_export` reads this file and nothing else to tell a complete export from one that
-    died partway - see VTM_SUFFIX, and the live run whose last .vtp stopped mid-base64. A merged
-    export has exactly the same failure mode and earns the marker exactly the same way: written
-    only once internal.vtu is closed, so `prefer_finished` goes on meaning what it means.
+    `foam_export_times.finished_export` reads this file and nothing else to tell a complete
+    export from one that died partway - see VTM_SUFFIX, and the live run whose last .vtp stopped
+    mid-base64. A merged export has exactly the same failure mode and earns the marker exactly the
+    same way: written only once internal.vtu is closed, so `prefer_finished` goes on meaning what
+    it means.
     """
     time_dir.with_suffix(VTM_SUFFIX).write_text(
         '<?xml version="1.0"?>\n'

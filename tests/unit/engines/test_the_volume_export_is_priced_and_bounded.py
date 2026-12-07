@@ -45,7 +45,7 @@ def _exported(ws: Path, *, regions=("fluid", "solid"), mb: int = 1) -> None:
 def no_surface(monkeypatch):
     """The surface builder stubbed out: these tests are about the volume."""
     monkeypatch.setattr(
-        "meshpipeline.engines.cfmesh_conjugate.review_surface.build_region_msh",
+        "meshpipeline.engines.review_surface.build_region_msh",
         lambda ws, **k: ({}, None))
 
 

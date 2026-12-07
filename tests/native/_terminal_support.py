@@ -122,17 +122,15 @@ def author_and_mesh(engine: str, ws: Path) -> dict:
 
         from meshpipeline.cad.fluid_volume import surface_bounded
         from meshpipeline.contracts.geometry_units import LengthUnit
+        from meshpipeline.engines.cad_staging import cad_scale, find_source, skin_bounds
         from meshpipeline.engines.cfmesh_conjugate import budget as B
         from meshpipeline.engines.cfmesh_conjugate import conjugate as C
         from meshpipeline.engines.cfmesh_conjugate import plan as PL
         from meshpipeline.engines.cfmesh_conjugate.adapter import ENGINE as CONJUGATE
         from meshpipeline.engines.cfmesh_conjugate.case_scaffold import write_case_skeleton
         from meshpipeline.engines.cfmesh_conjugate.driver import (
-            cad_scale,
             coolant_sits_inside,
             declared_port_names,
-            find_source,
-            skin_bounds,
         )
         from meshpipeline.engines.cfmesh_conjugate.finalize import finalize
 

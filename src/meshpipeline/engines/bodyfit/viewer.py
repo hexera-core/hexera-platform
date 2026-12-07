@@ -120,11 +120,12 @@ def _region_surface(region: str, polymesh: Path, *, skip: tuple[str, ...]):
     except Exception:                        # noqa: BLE001 - the parse is the fallback
         logger.info("bodyfit viewer: no usable boundary index for %s; parsing the polyMesh",
                     region, exc_info=True)
-    # THE PARSE, AND THE IMPORT IS DELIBERATE. `cfmesh_conjugate/polymesh_surface.boundary_surface`
-    # is a polyMesh boundary reader with nothing conjugate about it: it takes a polyMesh path and
-    # returns its patches' triangles. Cloning it here would be a second reader of the same file
+    # THE PARSE. `engines/polymesh_surface.boundary_surface` takes a polyMesh path and returns
+    # its patches' triangles, and not one line of it is about which mesher wrote the file - which
+    # is why it sits beside the bundles rather than inside one, and why reading it here is no
+    # longer a reach into another engine. Cloning it would be a second reader of the same file
     # format, and the one that falls behind is the one that draws a mesh nobody delivered.
-    from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import boundary_surface
+    from meshpipeline.engines.polymesh_surface import boundary_surface
 
     patches, stats = boundary_surface(polymesh, skip_names=skip)
     return patches, {"from": "polyMesh parse", "cell_stats": stats}

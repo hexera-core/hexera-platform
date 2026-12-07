@@ -83,6 +83,17 @@ def test_the_declaration_hub_no_longer_depends_on_its_composer():
 # and the standard meshQualityControls bar apply to any mesh a solver receives - so moved
 #: them to `engines/openfoam_criteria.py`, which all three bundles now import as peers. The
 #: mechanism stays: an edge that reappears here has to be justified, and the set can only shrink.
+#:
+#: THE THIRD TIME, and the three edges were `bodyfit` reading into `cfmesh_conjugate`:
+#: `driver.py` for `find_source`/`cad_scale`/`skin_bounds`, `review_aids.py` for the review-surface
+#: builder, and `viewer.py` for the polyMesh boundary reader. All three were resolved the same way
+#: this pin's own comment describes, by the same ENGINE-NEUTRALITY test: CAD staging answers which
+#: uploaded file is the part and what makes its coordinates metres, the msh builder is a budget and
+#: a gmsh write with no region names left in it, and the boundary reader parses an ascii foam file.
+#: None of the three is about how a mesh is made, so they are now `engines/cad_staging.py`,
+#: `engines/review_surface.py` and `engines/polymesh_surface.py`, with foamToVTK's export-time
+#: layout split out beside them as `engines/foam_export_times.py` so the builder did not have to
+#: keep importing the cut-cell engine's `foam_exec` to pick a time directory.
 KNOWN_CROSS_ENGINE_EDGES: set[str] = set()
 
 #: For an edge that cannot be removed yet, the exact SYMBOLS it is permitted to carry.
@@ -209,6 +220,34 @@ def test_the_shared_openfoam_table_stays_narrow():
     # one, and it is the only gating entry in this table.
     assert oc.MIN_FACE_WEIGHT.gating is False, "the interpolation-weight advisory became gating"
     assert oc.MIN_VOL_RATIO.gating is False, "the volume-ratio advisory became gating"
+
+
+#: The top-level modules that sit BESIDE the bundles because more than one engine reads them.
+#: Every bundle test above filters to DIRECTORIES, which is exactly what makes a peer the fix for a
+#: cross-engine edge - and exactly why a peer needs its own pin. Unpinned, nothing notices:
+#: `engines/passage.py` has imported `engines/cfmesh/polymesh_surface` from top level for as long
+#: as it has existed and no test has ever said so. The membership criterion is the one
+#: KNOWN_CROSS_ENGINE_EDGES states, ENGINE-NEUTRALITY, and this is the half of it a test can check.
+SHARED_ENGINE_PEERS = ("cad_staging.py", "foam_export_times.py", "openfoam_criteria.py",
+                       "polymesh_surface.py", "review_surface.py", "snappy_hexmesh.py")
+
+
+def test_a_shared_peer_imports_no_engine_bundle():
+    bundles = {p.name for p in ENGINES.iterdir() if p.is_dir() and (p / "__init__.py").exists()}
+    assert len(bundles) >= 5, f"expected the engine bundles, found {len(bundles)}"
+    offenders = []
+    for peer in SHARED_ENGINE_PEERS:
+        path = ENGINES / peer
+        assert path.exists(), f"engines/{peer} is gone - update SHARED_ENGINE_PEERS"
+        for mod, ln, ctx in _imports(path):
+            for bundle in bundles:
+                if mod == f"meshpipeline.engines.{bundle}" or mod.startswith(
+                        f"meshpipeline.engines.{bundle}."):
+                    offenders.append(f"engines/{peer}:{ln} -> {mod} ({ctx})")
+    assert not offenders, (
+        "a shared peer reaches into an engine bundle, which is the edge it exists to remove - a "
+        "peer that imports one engine is that engine's module wearing a shared address: "
+        + "; ".join(sorted(offenders)))
 
 
 def test_the_shared_openfoam_table_imports_no_engine():

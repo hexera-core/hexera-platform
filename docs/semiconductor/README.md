@@ -428,7 +428,7 @@ declarations and hooks the pipeline reads, in `src/meshpipeline/engines/cfmesh_c
 | file | what it does |
 |---|---|
 | `adapter.py` | binds the bundle to the runtime seam; keeps the B-rep in the workspace, because the coolant is cut out of the CAD and not out of a triangle file |
-| `driver.py` | the whole build, with no model in the loop: read the CAD's unit, cut the coolant out, choose the resolution, name the ports, write the plan, run |
+| `driver.py` | the whole build, with no model in the loop: cut the coolant out, choose the resolution, name the ports, write the plan, run (the CAD's unit and the staged file are the peer `engines/cad_staging.py`) |
 | `budget.py` | how fine, from the fidelity asked for and the cell limit |
 | `plan.py` | the seam: every number the container needs, chosen on the host |
 | `finalize.py` | the report as the manifest, the gates and the review read it |
@@ -436,7 +436,7 @@ declarations and hooks the pipeline reads, in `src/meshpipeline/engines/cfmesh_c
 | `criteria.py` | the measurable bars and the four review axes |
 | `slices.py` | the three cuts a cold plate is looked at through |
 | `viewer.py` | both regions drawn, each patch under the region that owns it |
-| `review_surface.py` | the two named bodies the reviewer opens |
+| `review_regions.py` | which two regions the reviewer opens, and where the coolant's cells are (the msh builder itself is the peer `engines/review_surface.py`) |
 | `pack.py`, `builder_guidance.py`, `case_scaffold.py` | the builder's prompt, briefing and case skeleton |
 
 ### One run, from a customer's CAD
@@ -655,8 +655,10 @@ Three readers inside the engine went the same way:
   could disagree with the first about what `checkMesh` said. It was split out of `check_mesh` so it
   can be called with a string and tested, which it never could before. `Total volume` was added to
   it, since that is the field the conjugate path needed and every other caller can use.
-- `conjugate` no longer parses `polyMesh/boundary`. `polymesh_surface.read_boundary_patches` does,
-  in the same package, for `engines/passage` and `engines/passage_flow`.
+- `conjugate` no longer parses `polyMesh/boundary`.
+  `engines/polymesh_surface.read_boundary_patches` does, from beside the bundles, for this engine
+  and for `render/boundary_index`. (`engines/passage` and `engines/passage_flow` read
+  `engines/cfmesh/polymesh_surface`, a per-bundle copy of the same parse, and always did.)
 - Going through `check_mesh` also means the conjugate path now runs `scan_case_dicts` before
   measuring, which every other cfMesh path already did and this one was quietly skipping.
 

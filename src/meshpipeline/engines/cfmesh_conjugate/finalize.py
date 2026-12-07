@@ -71,7 +71,7 @@ def _region_boundary(ws: Path, region: str) -> tuple[list[dict], str]:
     on the first customer plate - so a patch table with nothing in it is a file that was opened
     and told us nothing, not a mesh with no boundary.
     """
-    from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import read_boundary_patches
+    from meshpipeline.engines.polymesh_surface import read_boundary_patches
 
     polymesh = ws / "constant" / region / "polyMesh"
     if not (polymesh / "boundary").is_file():
@@ -946,7 +946,7 @@ def finalize(workspace_dir, intake_patches: list, engine: str, domain: str = "",
     q = quality_of(ws, report)
     patch_types = delivered_boundary_types(ws, intake_patches)
     review = report.get("review") or {}
-    # THE TWO NAMED BODIES the reviewer opens the surface by (cfmesh_conjugate/review_surface):
+    # THE TWO NAMED BODIES the reviewer opens the surface by (engines/review_surface):
     # the coolant and the metal, each one physical group. Published beside the patch names so the
     # manifest's entity map covers everything the renderer can be asked for.
     entities = {str(k): list(v) for k, v in (review.get("groups") or {}).items()}

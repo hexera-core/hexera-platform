@@ -113,8 +113,8 @@ def _the_whole_container_half() -> float:
     at 2.0. It is what the builder itself now refuses against, and this prices the plate off the
     same constant rather than off a number that could drift away from it.
     """
+    from meshpipeline.engines import review_surface as RS
     from meshpipeline.engines.cfmesh_conjugate import native as N
-    from meshpipeline.engines.cfmesh_conjugate import review_surface as RS
     from meshpipeline.engines.cfmesh_conjugate.foam_exec import EXPORT_TIMEOUT_S
 
     return (CHAIN_S + CHECKMESH_S + EXPORT_TIMEOUT_S

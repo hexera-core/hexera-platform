@@ -207,9 +207,16 @@ Two rules follow, and both are load-bearing:
    spec. There is **no manual registration anywhere**, criteria, rubric, authoring
    palette, gates and any workspace scaffold load lazily from `spec.py`.
 3. **Implementation libraries**: machinery used by ONE engine lives in the folder;
-   machinery shared by several sits beside the folders as a named module
-   (`engines/openfoam_criteria.py` states a solver limit once for both OpenFOAM-family
-   engines). No engine imports another engine's package.
+   machinery shared by several sits beside the folders as a named module. The test of
+   membership is ENGINE NEUTRALITY, not convenience: `engines/openfoam_criteria.py`
+   states a solver limit once for both OpenFOAM-family engines,
+   `engines/snappy_hexmesh.py` holds the snappyHexMesh mechanics the snappy family
+   shares, and `engines/cad_staging.py`, `engines/polymesh_surface.py`,
+   `engines/review_surface.py` and `engines/foam_export_times.py` answer which uploaded
+   file is the part, how an ascii polyMesh boundary parses, how a review msh is built
+   inside a triangle budget, and how a finished foamToVTK export is told from a
+   truncated one. No engine imports another engine's package, and a peer imports no
+   engine package at all (`test_engine_contract_layers.SHARED_ENGINE_PEERS`).
 4. **The lego rule**: the LLM chooses *strategy values* or authors a *declarative,
    re-runnable spec*; a deterministic renderer emits the engine dict. The model NEVER
    hand-writes engine syntax. LLM-written code is allowed only in the `run_python` jail,

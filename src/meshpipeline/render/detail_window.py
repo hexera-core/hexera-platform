@@ -3,7 +3,7 @@
 # Boundaries: it reads a delivered workspace and packs faces. It judges no mesh, changes no file,
 # and refuses rather than guess when the source is bigger than it will read.
 # Collaborates with: render/polymesh_budget.py (whose merging is the reason this exists),
-# engines/cfmesh_conjugate/polymesh_surface.py (the same reader the main view uses).
+# engines/polymesh_surface.py (the same reader the main view uses).
 """The full-resolution detail of one place in a mesh that is drawn merged.
 
 WHY THIS EXISTS. `polymesh_budget.fit_to_budget` clusters cells so a delivered mesh fits what a
@@ -145,7 +145,7 @@ def _parsed(polymesh: str, _stamp: tuple):
     """
     import numpy as np
 
-    from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import (
+    from meshpipeline.engines.polymesh_surface import (
         read_boundary_faces,
         read_boundary_patches,
         read_points,
@@ -264,7 +264,7 @@ def detail_at(workspace, *, centre, radius: float, skip_names: tuple[str, ...] =
     """
     import numpy as np
 
-    from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import read_boundary_patches
+    from meshpipeline.engines.polymesh_surface import read_boundary_patches
 
     ws = Path(workspace)
     c = np.asarray([float(v) for v in centre], dtype=np.float64)
@@ -446,7 +446,7 @@ def detail_box(workspace, *, lo, hi, skip_names: tuple[str, ...] = (),
     """
     import numpy as np
 
-    from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import read_boundary_patches
+    from meshpipeline.engines.polymesh_surface import read_boundary_patches
 
     ws = Path(workspace)
     a = np.asarray([float(v) for v in lo], dtype=np.float64)
