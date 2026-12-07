@@ -4184,6 +4184,9 @@ _COUNT_ASKED: list[bool] = [False]
 
 #: SHMESH-141: the feature strips were planned in this part's run / are off for the rest of it (the whole route
 #: failed with them and was made again without)
+#: SHMESH-141: the feature mesh is checked against the mesh made exactly as before (a second mesh) and kept only
+#: where it stands as well on the user's criteria
+FEATURE_GUARD = True
 _FEAT_TRIED: list = [False]
 _SLOT_WHY: list = [{}]
 _FEAT_OFF_NOW: list = [False]
@@ -4204,7 +4207,7 @@ def _feature_plan(gmsh, faces, size_of: dict, aside: set, sizing: dict | None, m
         # periodic face's evaluation left a darted bend unmeshable by the quad mesher after)
         P = (SQQ._forked(lambda: SF.plan(gmsh, faces_, size_of, fmin=fmin, high=high_, rings=aside, held=held),
                          SF.PLAN_S) if SF.STRIPS else SF.Plan())
-        _FEAT_TRIED[0] = True
+        _FEAT_TRIED[0] = _FEAT_TRIED[0] or bool(P.mapped) or bool(aside)
         P.rings = bool(SF.RINGS)
         return P
     except Exception as exc:  # noqa: BLE001 - no plan: the part is meshed as before
@@ -4938,6 +4941,29 @@ def _guarded_path(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, l
                 # were meshed again as triangles, the part is meshed as before - the last resort, recorded
                 raise _WholeRefused({"why": {"its delivered mesh was invalid after the triangle repair": 1},
                                      "past": int(_past(got_w[1])[1]), "valid": q_w.get("valid")})
+            if FEATURE_GUARD and _FEAT_TRIED[0] and not _FEAT_OFF_NOW[0] and requirements:
+                # SHMESH-141: never worse than today's mesh - the part is meshed again exactly as before (no feature
+                # steps) and the feature mesh is kept unless that one stands better on the user's criteria
+                _FEAT_OFF_NOW[0] = True
+                try:
+                    got_p = _guarded_path(brep, record, mm_per_unit=mm_per_unit, log=log, target=target,
+                                          correction=correction, requirements=requirements)
+                except Exception as exc_p:  # noqa: BLE001 - no plain mesh: the feature mesh stands
+                    got_p = None
+                    why_p = f"the mesh without them failed ({type(exc_p).__name__})"
+                if got_p is not None:
+                    s_f = _standing(got_w[1], got_w[2], got_p[1], requirements)
+                    s_p = _standing(got_p[1], got_p[2], got_w[1], requirements)
+                    if s_p < s_f:
+                        why_p = next((nm for nm, a_, b_ in zip(STANDING_WORDS, s_p, s_f, strict=False) if a_ != b_),
+                                     "")
+                        cf_p = got_p[1].setdefault("quality", {}).setdefault("structure", {}).setdefault(
+                            "clean_free", {})
+                        cf_p["features_off"] = f"the mesh without the feature steps stands better ({why_p})"
+                        return got_p
+                    why_p = "the feature mesh stands as well or better on your criteria"
+                cf_w = got_w[1].setdefault("quality", {}).setdefault("structure", {}).setdefault("clean_free", {})
+                cf_w["feature_guard"] = why_p
             return got_w
         except Exception as refused:  # noqa: BLE001 - the whole route never costs the mesh: today's path, guarded
             if not isinstance(refused, _WholeRefused):
@@ -7229,6 +7255,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                             feat_.slot_rows.add(int(x["annulus"]))
                             feat_.hold.update({int(c): int(n) for c, n in x["counts"].items()})
                             feat_.steps[int(x["annulus"])] = "slot washer: one row of quads"
+                        _FEAT_TRIED[0] = True
                         feat_.steps.update({-1 - i: f"slot without a ring: {w_}" for i, (w_, n_) in enumerate(
                             sorted(_SLOT_WHY[0].items())) for _ in range(int(n_))})
 
