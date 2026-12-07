@@ -77,15 +77,15 @@ def test_the_box_is_offered_only_on_the_fea_stage_with_the_deployment_switch_on(
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", True)
     assert route.simplify_offer(fea_check.STAGE_FEA, {}) == {"simplify_available": True, "simplify": False,
                                                              "simplify_budget_pct": 0.1, "simplify_marks": {"held": [], "loaded": []},
-                                                "simplify_marks_lost": False}
+                                                "simplify_marks_lost": False, "simplify_can_mark": True}
     assert route.simplify_offer(fea_check.STAGE_FEA, {"simplify": True}) == {"simplify_available": True,
                                                                              "simplify": True,
                                                                              "simplify_budget_pct": 0.1, "simplify_marks": {"held": [], "loaded": []},
-                                                "simplify_marks_lost": False}
+                                                "simplify_marks_lost": False, "simplify_can_mark": True}
     assert route.simplify_offer("cfd", {})["simplify_available"] is False
     assert route.simplify_offer(None, None) == {"simplify_available": False, "simplify": False,
                                                 "simplify_budget_pct": 0.1, "simplify_marks": {"held": [], "loaded": []},
-                                                "simplify_marks_lost": False}
+                                                "simplify_marks_lost": False, "simplify_can_mark": True}
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_ENABLED", False)
     assert route.simplify_offer(fea_check.STAGE_FEA, {"simplify": True})["simplify_available"] is False
 
@@ -387,6 +387,28 @@ def test_the_check_shows_marks_again_only_on_the_map_they_were_made_on(monkeypat
     # from the record as stored, kept before the payload's facts are popped (behaviour: test_geometry_fea_confirm
     # test_confirmed_marks_come_back_on_the_map_they_were_made_on)
     assert "_has_face_map(str(session_id), mine, stored_facts)" in inspect.getsource(route)
+
+
+def test_faces_can_be_marked_only_where_a_face_map_loads(monkeypatch):
+    # no face map (not kept yet, or never): a "Mark where it's held" button could only fail on every click
+    import asyncio
+    import inspect
+
+    from meshpipeline.application import face_pick
+    seen = []
+    monkeypatch.setattr(face_pick, "token_of", lambda sid, facts: seen.append(facts) or "t1")
+    assert asyncio.run(route._can_mark(SID, {"face_map": {"token": "t1"}})) is True
+    assert seen == [{"face_map": {"token": "t1"}}]
+    monkeypatch.setattr(face_pick, "token_of", lambda sid, facts: "")
+    assert asyncio.run(route._can_mark(SID, None)) is False
+
+    def _down(sid, facts):
+        raise OSError("store")
+    monkeypatch.setattr(face_pick, "token_of", _down)
+    assert asyncio.run(route._can_mark(SID, {})) is True                          # unknown: offered, as before
+    # asked only where the box is offered (no store read on a flow part's poll), from the facts as stored
+    src = inspect.getsource(route)
+    assert 'if offer["simplify_available"]:\n            offer["simplify_can_mark"] = await _can_mark(str(session_id), stored_facts)' in src
 
 
 def test_the_map_s_token_is_read_from_the_facts_already_read(monkeypatch):

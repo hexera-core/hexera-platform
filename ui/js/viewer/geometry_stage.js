@@ -27,6 +27,7 @@ import { applyFlow, bindAxis, bindUnit, changedAnswers, editsLine, extentAlong, 
 import { bindFeaPanel, bindMeasure, effectiveMeshAs, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan, interfaceMarks,
   lightSpotRow, shellLegendHtml, shellMarks, showsShell, wallColour } from "../render/fea_form.js";
 import { bindThermalPanel, partDetails, thermalPanelHtml, watts } from "../render/thermal_form.js";
+import { followSimplifyChoice } from "../render/simplify_choice.js";
 import { circleThrough, clickIndex, firstHit, snapAt } from "./open_ends.js";
 import { attachView, bindStage, hitOn, isClick, pickAt, ready as facePickReady } from "./face_pick.js";
 import { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
@@ -1270,6 +1271,8 @@ async function openFeaStage(sessionId, d, confirm, opts) {
       // SHSTAGE-2: the shell check lands minutes after the stage opened (or a shell is asked for later) - the
       // shell row and its marks follow
       const movedS = !!(d2 && d2.fea && d2.fea.shell) && follow(() => followMeshAs(panel, d2.fea.shell, meshAsChanged));
+      // the face map is kept as the part is named: the simplification box's marking buttons follow it
+      if (d2 && d2.proposal) follow(() => followSimplifyChoice(panel, d2.proposal));
       const moved = (!!m && follow(() => followMeasure(panel, m, p, null))) || movedA || movedS;
       if (moved) {
         p.hot_spots = marks();

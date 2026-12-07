@@ -662,9 +662,12 @@ async def get_check(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
             repair_goal_source="form" if mine.get("repair_goal") else "default",
             repair_auto_accept=bool(mine.get("repair_auto_accept")) and allowed,
             repair_auto_accept_allowed=allowed)
-        payload["proposal"].update(simplify_offer(payload.get("route"), mine,
-                                                  has_faces=await _has_face_map(str(session_id), mine, stored_facts),
-                                                  source_format=(stored_facts or {}).get("source_format")))
+        offer = simplify_offer(payload.get("route"), mine,
+                               has_faces=await _has_face_map(str(session_id), mine, stored_facts),
+                               source_format=(stored_facts or {}).get("source_format"))
+        if offer["simplify_available"]:
+            offer["simplify_can_mark"] = await _can_mark(str(session_id), stored_facts)
+        payload["proposal"].update(offer)
     return payload
 
 
@@ -686,6 +689,18 @@ async def _has_face_map(session_id: str, confirmed: dict, facts: dict | None = N
     except Exception:  # noqa: BLE001 - unknown is shown as before; the confirmation's own read decides
         return True
     return bool(now) and now == made_on
+
+
+async def _can_mark(session_id: str, facts: dict | None) -> bool:
+    """Whether faces can be marked on the part for simplification's check: the check kept a face map that loads
+    (face_pick.token_of, from the facts the caller read). Without one - not kept yet (the stage opens while the part is
+    still being named; the form follows each poll) or never (no map was kept) - every click would fail, so the form shows
+    no marking buttons. A store that fails to read is unknown: the buttons stay, as before (a pick then fails and says so)."""
+    from meshpipeline.application import face_pick
+    try:
+        return bool(await asyncio.to_thread(face_pick.token_of, session_id, facts or {}))
+    except Exception:  # noqa: BLE001 - unknown: the marking stays offered
+        return True
 
 
 #: the uploads a simplification rewrites (pipeline/simplify_attempt: STEP only). Not IGES: the repair writes it as STEP
@@ -716,7 +731,10 @@ def simplify_offer(route, confirmed: dict, *, has_faces: bool = True, source_for
             "simplify_marks": _confirmed_marks(confirmed) if on and has_faces else {"held": [], "loaded": []},
             # ...and when marks were confirmed but are not shown (their map is no longer the one in force), the form
             # says so: the tick alone would otherwise protect nothing, without a word
-            "simplify_marks_lost": bool(on and not has_faces and any(_confirmed_marks(confirmed).values()))}
+            "simplify_marks_lost": bool(on and not has_faces and any(_confirmed_marks(confirmed).values())),
+            # whether faces can be marked (a face map to click on): answered by the check's endpoint (_can_mark) where
+            # the box is offered - True here, so a caller that does not ask never hides the marking
+            "simplify_can_mark": True}
 
 
 def _confirmed_marks(confirmed: dict) -> dict:

@@ -255,6 +255,51 @@ def test_a_card_with_no_part_to_click_offers_no_marking(live):
     assert "mark below" not in out["help"] and "under a standard test load, and they are" in out["help"]
 
 
+def test_no_marking_buttons_without_a_face_map_until_one_lands(live):
+    # the check kept no face map (yet): every click could only fail, so no buttons - and back once the map lands
+    out = live.evaluate("""(async () => {
+      const sc = await import('/static/js/render/simplify_choice.js');
+      const d = document.createElement('div');
+      d.innerHTML = sc.simplifyChoiceHtml({simplify_available: true, simplify: true, simplify_can_mark: false});
+      document.body.appendChild(d);
+      sc.bindSimplifyChoice(d, {sessionId: 'nomap'});
+      const hidden = () => [...d.querySelectorAll('.sc-mark, .sc-intro, .sc-hint')].every((b) => b.hidden);
+      const before = hidden(), helpBefore = d.querySelector('#sc-help').textContent;
+      const same = sc.followSimplifyChoice(d, {simplify_can_mark: false});
+      const landed = sc.followSimplifyChoice(d, {simplify_can_mark: true});
+      const after = [...d.querySelectorAll('.sc-mark, .sc-intro, .sc-hint')].every((b) => !b.hidden);
+      const helpAfter = d.querySelector('#sc-help').textContent;
+      d.querySelector('.sc-mark').click();
+      const pressed = d.querySelector('.sc-mark').getAttribute('aria-pressed');
+      const gone = sc.followSimplifyChoice(d, {simplify_can_mark: false});
+      const ended = d.querySelector('.sc-mark').getAttribute('aria-pressed');
+      const unsaid = sc.followSimplifyChoice(d, {});
+      sc.clearSimplifyMarks(); d.remove();
+      return {before, helpBefore, same, landed, after, helpAfter, pressed, gone, ended, hiddenAgain: hidden(), unsaid};
+    })()""")
+    assert out["before"] is True and "mark below" not in out["helpBefore"]
+    assert out["same"] is False and out["landed"] is True and out["after"] is True
+    assert "the supports and loads you mark below" in out["helpAfter"]
+    # a map gone while marking: the marking ends with the buttons
+    assert out["pressed"] == "true" and out["gone"] is True and out["ended"] == "false" and out["hiddenAgain"] is True
+    assert out["unsaid"] is False                      # a proposal that does not say leaves the buttons as they are
+
+
+def test_the_stage_brings_the_marking_buttons_once_its_face_map_lands(live):
+    # the stage opens while the part is still being named, before its face map is kept: the poll that brings the map
+    # brings the buttons (geometry_stage's update follows `simplify_can_mark`)
+    import json
+    sid = "feasimpmap"
+    _open(live, sid, _skin(_tube(R_OUT, R_IN)), _check(simplify_available=True, simplify=True, simplify_can_mark=False))
+    shown = f"""(() => [...document.querySelectorAll('#gstage-{sid} .sc-mark')].map((b) => !b.hidden))()"""
+    assert live.evaluate(shown) == [False, False]
+    assert "mark below" not in _box(live, sid)["text"]
+    live.evaluate(f"window.__stages['{sid}'].update({json.dumps(_check(simplify_available=True, simplify=True, simplify_can_mark=True))})")
+    assert live.evaluate(shown) == [True, True]
+    assert "the supports and loads you mark below" in _box(live, sid)["text"]
+    assert_clean(live, "the marking buttons following the face map")
+
+
 def test_marks_it_could_not_show_are_dropped_by_an_untick_and_kept_through_the_other_choice(live):
     # the line says "untick the box to drop them": unticked by the user and ticked again, the form no longer says it
     # hid marks (so the server does not keep them); a moment on "Mesh my file as uploaded" is not the user's untick

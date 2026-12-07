@@ -66,7 +66,9 @@ export function simplifyChoiceHtml(p) {
   if (!c.offered) return "";
   const marks = (p || {}).simplify_marks || {};
   // an attribute: esc() leaves double quotes, which would end it
-  return `<fieldset class="sc-choice" data-marks="${esc(JSON.stringify(marks)).replace(/"/g, "&quot;")}">
+  // NO FACE MAP TO CLICK ON (`simplify_can_mark` false): not kept yet, or never - followed on each poll
+  const can = (p || {}).simplify_can_mark === false ? "0" : "1";
+  return `<fieldset class="sc-choice" data-can-mark="${can}" data-marks="${esc(JSON.stringify(marks)).replace(/"/g, "&quot;")}">
       <legend class="rc-k">Simplification</legend>
       <label class="rc-auto sc-opt">
         <input type="checkbox" class="sc-box" name="fea-simplify" aria-describedby="sc-help"${c.on ? " checked" : ""}>
@@ -104,6 +106,34 @@ export function clearSimplifyMarks() {
   for (const name of MARK_BOXES) chips.clear(name, { silent: false });
 }
 
+/** The marking buttons shown or hidden: none where there is no part to click (a chat card, off any stage) or no face
+ *  map to click on (the check kept none, or not yet) - buttons that could only fail, or mark another part still bound.
+ *  Marks confirmed before still come back, and can still be dropped. Hidden, the help no longer sends the customer to
+ *  marking below; a marking under way on this form ends. */
+function showMarking(set) {
+  const can = set.dataset.part === "1" && set.dataset.canMark !== "0";
+  for (const el of set.querySelectorAll(".sc-mark, .sc-intro, .sc-hint")) el.hidden = !can;
+  if (!can && set.querySelector('.sc-mark[aria-pressed="true"]')) endMarking(set);
+  const help = set.querySelector("#sc-help");
+  if (help) {
+    if (!help.dataset.full) help.dataset.full = help.textContent;
+    help.textContent = can ? help.dataset.full
+      : help.dataset.full.replace(", or the supports and loads you mark below,", ",");
+  }
+}
+
+/** A face map landing after the form was drawn (the stage opens while the part is still being named), or one gone:
+ *  the marking buttons follow the proposal's `simplify_can_mark`. True when they changed. */
+export function followSimplifyChoice(root, p) {
+  const set = root && root.querySelector ? root.querySelector(".sc-choice") : null;
+  if (!set || !p || typeof p.simplify_can_mark !== "boolean") return false;
+  const can = p.simplify_can_mark ? "1" : "0";
+  if (set.dataset.canMark === can) return false;
+  set.dataset.canMark = can;
+  showMarking(set);
+  return true;
+}
+
 let _markedFor = null;   // the stage whose faces the marks are on: its id, or the form's element when it has none
 
 /** Wire the box: ticking it shows the marking, each role's button turns picking on the part on for that role (and
@@ -123,14 +153,8 @@ export function bindSimplifyChoice(root, { sessionId = "" } = {}) {
   if (key !== _markedFor) { clearSimplifyMarks(); _markedFor = key; }
   const box = set.querySelector('input[name="fea-simplify"]'), marks = set.querySelector(".sc-marks");
   const hint = set.querySelector(".sc-hint");
-  // NO PART TO CLICK (a chat card, off any stage): no marking buttons that could only fail - or mark another part
-  // still bound. Marks confirmed before still come back, and can still be dropped
-  if (!sessionId) {
-    for (const el of set.querySelectorAll(".sc-mark, .sc-intro, .sc-hint")) el.hidden = true;
-    // ...nor a help that sends the customer to marking below, when there is none here
-    const help = set.querySelector("#sc-help");
-    if (help) help.textContent = help.textContent.replace(", or the supports and loads you mark below,", ",");
-  }
+  set.dataset.part = sessionId ? "1" : "0";
+  showMarking(set);
   for (const [role, name] of Object.entries(ROLE_BOX)) {
     const row = set.querySelector(`.sc-row[data-role="${role}"]`);
     if (row) chips.mount(name, row);

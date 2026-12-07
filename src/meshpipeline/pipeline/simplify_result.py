@@ -71,6 +71,9 @@ REFUSAL_WORDS = {
     "inside_corner": ("Removing the features would leave sharp inside corners, which spoil stress results, so the part "
                       "was meshed as uploaded."),
     "removal_failed": "The features could not be removed cleanly, so the part was meshed as uploaded.",
+    # the removal's clock ran out (cad/simplify/simplify.py), its count of features unsaid - the trim's clock can run out
+    # before any feature was tried: the same words as a counted one without its limit (section)
+    "late": "The features could not be removed within its time limit, so the part was meshed as uploaded.",
     "shape": "Removing the features did not leave a valid solid, so the part was meshed as uploaded.",
     # the part's own volume read as nothing (an inside-out solid): the material moved cannot be bounded - never said to
     # be the simplified part's fault (cad/simplify/simplify.t0_checks)
@@ -361,7 +364,7 @@ def _section(state: Mapping) -> dict:
                 out["seconds"] = timed
             if checked["refusal"] in AFTER_CHECK_WORDS and checked["accepted_count"]:
                 out["said"] = _after_check_said(checked)
-            elif checked["remove_late"] and not checked["checked_count"]:
+            elif (checked["remove_late"] or checked["refusal"] == "late") and not checked["checked_count"]:
                 limit = f"its {checked['remove_s']:.0f} s limit" if checked.get("remove_s") else "its time limit"
                 if isinstance(m, Mapping) and m.get("refusal") == "inside_corner":
                     # THE CORNERS ARE THE CAUSE: the late ones were only put back for the redo the corners forced

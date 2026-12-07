@@ -399,6 +399,16 @@ def test_every_refusal_sentence_ends_as_the_repaired_and_unmeshed_rewrites_read_
         assert "as uploaded" not in R._unmeshed(said), kind
 
 
+def test_a_late_refusal_with_no_count_still_names_the_removal_s_clock():
+    # the trim's clock can run out before any feature was tried (cad/simplify/simplify.py): no out-of-time count, and
+    # never the generic "could not be removed safely"
+    m = {"budget": 0.001, "refusal": "late", "remove_out_of_time": 0, "remove_s": 60.0, "operations": []}
+    s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
+                                                                    "detail": {"measurements": m}}})
+    assert s["said"] == "The features could not be removed within its 60 s limit, so the part was meshed as uploaded."
+    assert s["refusal"] == "late"
+
+
 def test_a_refusal_made_before_anything_was_measured_says_why_and_claims_no_estimate():
     from meshpipeline.pipeline.simplify_result import REFUSAL_WORDS
     for kind in REFUSAL_WORDS:

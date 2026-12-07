@@ -4197,3 +4197,27 @@ Kept, with reasons:
 No rescreen: what is removed is not changed.
 
 Kept: the simplify lane's soft limit (the hundred-and-twenty-first), the branch's size.
+
+Live, a53df9159 (passes 161-162: the repair route's label, an unread choice carried only where it is read): own load
+simplified - 24 fillets, under the marked supports and loads less than 0.001% (limit 0.10%), the check 101 s, the
+staging proof 2.2 s; the three progress lines on the page; marks: stale 409, ok 200; unticked: succeeded, no
+simplification section; ticked: succeeded, 24 fillets at 0.003% under the standard load.
+
+## 2026-12-06 - a hundred-and-sixty-fourth review: no marking buttons without a face map
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (important) the box's "Mark where it's held/loaded" buttons were drawn whatever the check kept: a part with no face map (none kept, or not yet - the stage opens while the part is still being named) showed buttons every click of which failed, and a help sending the customer to them | the offer says whether faces can be marked (`simplify_can_mark`, from the face map's token where the box is offered - `_can_mark`; a store that fails to read leaves them offered); without a map the buttons, their intro and hint are hidden and the help drops "the supports and loads you mark below", as on a chat card. The stage's poll follows it (`followSimplifyChoice`): a map that lands brings the buttons back, one gone ends a marking under way |
+| 2 | (nit) a "late" refusal with no out-of-time count - the trim's clock can run out before any feature is tried - fell to the generic "could not be removed safely" | the result's late branch is keyed on the refusal too, naming the removal's limit; `REFUSAL_WORDS["late"]` for one without its limit |
+
+Kept: switching the deployment's simplification off after a tick drops the tick silently (the hundred-and-forty-sixth).
+
+No rescreen: what is removed is not changed.
+
+## 2026-12-06 - a hundred-and-sixty-fifth review: the stage's follow tested where it runs
+
+No defect. Nits taken: the new UI test followed a detached form, so the stage's own update line - the fix for a map
+that lands after the stage opened - could be deleted with every test passing; a stage test now opens it without a map
+and polls one in (it fails with that line removed). Kept: the extra face-map read while a part waiting on its shell
+check is polled (one a minute per session, as `_has_face_map` already reads for confirmed marks); the endpoint's wiring
+checked by its source (as the face map's other checks are).
