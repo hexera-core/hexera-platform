@@ -1,0 +1,146 @@
+"""SHMESH-141: feature-aligned shell meshing - the detail-at-features level read from the notes, the size plan's
+floor at features, the rows across a fillet, and a strip meshed as mapped rows between its long sides' nodes."""
+from __future__ import annotations
+
+import json
+import math
+
+import numpy as np
+import pytest
+from tests.unit.engines.test_mesh_requirements import CRITERIA, criteria_answer
+
+from meshpipeline.engines import mesh_requirements as MR
+from meshpipeline.engines import shell_requirements as SR
+from meshpipeline.engines.gmsh import shell_features as SF
+
+
+def _req(level_words: str | None = None, level: str | None = None, *, typed: bool = True,
+         local: list | None = None) -> dict:
+    notes = CRITERIA
+    answer = criteria_answer()
+    if not typed:
+        answer["sizes"] = [s for s in answer["sizes"] if s["what"] == "global"]
+    if level_words:
+        notes += "\n" + level_words
+        answer["element_kind"] = [{"what": f"features_{level}", "value": 0, "quote": level_words}]
+    if local:
+        answer["local"] = local
+    req, dropped, _na = MR.check(json.dumps(answer), notes)
+    assert dropped == []
+    return req
+
+
+@pytest.mark.parametrize(("words", "level", "fraction"), [
+    ("Strict at features", "strict", 0.5), ("Slightly finer at holes and bends", "low", 0.4),
+    ("Finer at holes and edges", "medium", 0.3), ("Much finer at holes and fillets", "high", 0.2)])
+def test_the_level_said_in_the_notes_is_the_one_in_force(words, level, fraction):
+    req = _req(words, level)
+    assert req["kind"]["feature_detail"] == level
+    fd = SR.feature_detail(req)
+    assert fd == {"level": level, "fraction": fraction, "said": "said"}
+    row = next(r for r in req["rows"] if r["field"] == f"features_{level}")
+    assert "detail at features" in row["asked"]
+
+
+def test_with_no_level_said_typed_edges_mean_strict_and_a_global_size_alone_medium():
+    assert SR.feature_detail(_req())["level"] == "strict"
+    fd = SR.feature_detail(_req(typed=False))
+    assert fd["level"] == "medium" and fd["said"] == "default"
+    assert SR.feature_detail(MR.empty()) is None          # no global size: our own rules size the shell
+
+
+def test_a_finer_size_asked_at_a_feature_class_reads_as_medium():
+    line = CRITERIA.split("\n")[0]
+    local = [{"where": "the holes", "what": "finer", "value": 0, "unit": "none", "quote": line}]
+    req = _req(local=local)
+    if req.get("local"):
+        fd = SR.feature_detail(req)
+        assert fd["level"] == "medium" and fd["said"].startswith("from a finer size")
+
+
+def test_a_later_level_replaces_an_earlier_one():
+    notes = CRITERIA + "\nStrict at features\nMuch finer at holes"
+    answer = criteria_answer()
+    answer["element_kind"] = [{"what": "features_strict", "value": 0, "quote": "Strict at features"},
+                              {"what": "features_high", "value": 0, "quote": "Much finer at holes"}]
+    req, _dropped, _na = MR.check(json.dumps(answer), notes)
+    assert req["kind"]["feature_detail"] == "high"
+    assert [r["field"] for r in req["rows"] if r["field"].startswith("features_")] == ["features_high"]
+
+
+def test_the_size_plan_lets_features_go_down_to_the_level_only():
+    rows = lambda: [{"face": 1, "mid": "Mid_1", "wall_mm": 1.0, "size_mm": 3.0, "rule": "SHMESH-4",  # noqa: E731
+                     "floored": False, "curve_mm": 0.5, "curve_rule": "SHMESH-3"}]
+    strict = SR.size_plan(rows(), _req(), [400.0], planned_max=1.5e6, curved=[(2.0, 3.0)])
+    high = SR.size_plan(rows(), _req("Much finer at holes", "high"), [400.0], planned_max=1.5e6, curved=[(2.0, 3.0)])
+    assert strict["low_mm"] == pytest.approx(5.0)              # the typed 0.5 x 10 mm: today's plan
+    assert strict["feature_detail"]["level"] == "strict"
+    assert high["low_mm"] == pytest.approx(2.0)                # 0.2 x 10 mm at features
+    assert high["floor_mm"] < strict["floor_mm"]
+
+
+@pytest.mark.parametrize(("width", "turn", "fmin", "rows"), [
+    (6.28, math.pi / 2, 2.5, 2),     # a 90 degree bend r 4 at 5 mm, strict: two rows of 3.1 mm
+    (4.71, math.pi / 2, 2.5, 1),     # r 3: two rows would be 2.4 mm, under the strict minimum
+    (4.71, math.pi / 2, 1.0, 2),     # the same at high: two rows (45 degrees each)
+    (2.0, math.pi / 2, 1.5, 1),      # narrower than the minimum itself: one row, never none
+    (12.0, 0.05, 2.5, 2),            # a nearly flat strip: rows of about the size
+    (20.0, 0.0, 2.5, 4)])            # flat, 20 mm: 4 rows of 5 mm
+def test_rows_across_a_fillet_follow_its_turn_within_the_level(width, turn, fmin, rows):
+    assert SF.rows_across(width, turn, size=5.0, fmin=fmin, high=7.5) == rows
+
+
+def test_rows_across_never_leave_an_element_over_the_longest_edge():
+    assert 14.0 / SF.rows_across(14.0, 0.0, size=20.0, fmin=2.5, high=7.5) <= 7.5
+
+
+def _bracket(gmsh):
+    """An L bracket's mid-surface: base 60 x 80, a 90 degree bend r 4, a flange 40 high (one gmsh model)."""
+    occ = gmsh.model.occ
+    p = [occ.addPoint(0, 0, 0), occ.addPoint(56, 0, 0), occ.addPoint(56, 0, 4), occ.addPoint(60, 0, 4),
+         occ.addPoint(60, 0, 40)]
+    curves = [occ.addLine(p[0], p[1]), occ.addCircleArc(p[1], p[2], p[3]), occ.addLine(p[3], p[4])]
+    faces = []
+    for c in curves:
+        faces += [t for d, t in occ.extrude([(1, c)], 0, 80, 0) if d == 2]
+    occ.removeAllDuplicates()                 # (sewn: the faces share their curves, as a mid-surface's do)
+    occ.synchronize()
+    faces = [t for _d, t in gmsh.model.getEntities(2)]
+    return faces
+
+
+def test_a_bend_is_planned_as_a_mapped_strip_and_meshed_as_rows_between_its_sides():
+    gmsh = pytest.importorskip("gmsh")
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        faces = _bracket(gmsh)
+        P = SF.plan(gmsh, faces, {t: 5.0 for t in faces}, fmin=2.5, high=7.5)
+        bend = [t for t in faces if gmsh.model.getType(2, t) != "Plane"]
+        assert list(P.mapped) == bend and P.steps[bend[0]] == "fillet/bend: mapped rows"
+        assert all(P.steps[t] == "flat: quad mesher" for t in faces if t not in bend)
+        sides, r = P.mapped[bend[0]]
+        assert r == 2
+        # the long sides are shared with the flats: held, even; the ends are free: exact, meshed after
+        assert set(P.hold) == {sides[0][0], sides[2][0]} and all(k % 2 == 0 for k in P.hold.values())
+        assert P.exact == {sides[1][0]: 2, sides[3][0]: 2}
+        # the long sides meshed (as the quad mesher would), then the ends and the strip
+        for c, k in P.hold.items():
+            gmsh.model.mesh.setTransfiniteCurve(c, k + 1)
+        gmsh.model.mesh.generate(1)
+        for c, k in P.exact.items():
+            SF.mesh_curve(gmsh, c, k)
+        assert SF.mesh_strip(gmsh, bend[0], sides, r) is None
+        ty, _et, en = gmsh.model.mesh.getElements(2, bend[0])
+        assert list(ty) == [3]
+        n = next(iter(P.hold.values()))
+        assert len(en[0]) // 4 == n * r                   # n along x r across, all quads
+        # every quad's corners lie on the bend (radius 4 about its axis)
+        tags, xyz, _ = gmsh.model.mesh.getNodes(2, bend[0], includeBoundary=True)
+        X = np.asarray(xyz).reshape(-1, 3)
+        rad = np.hypot(X[:, 0] - 56.0, X[:, 2] - 4.0)
+        assert np.allclose(rad, 4.0, atol=1e-6)
+        assert SF.mesh_strip(gmsh, bend[0], [sides[0], sides[1], sides[2], sides[3]], r + 1) is not None
+    finally:
+        gmsh.finalize()
+

@@ -159,8 +159,8 @@ FEATURE_DEFAULT_TYPED = "strict"
 FEATURE_DEFAULT = "medium"
 #: ... a size or "finer" asked in a named place that is a feature class ("finer at the holes", "refine the fillets")
 #: reads as medium when no level is said
-_FEATURE_PLACE = re.compile(r"(holes?|slots?|fillets?|bends?|radii|radius|edges?|features?|flanges?|beads?|"
-                            r"cut-?outs?|openings?)", re.I)
+_FEATURE_PLACE = re.compile(r"\b(holes?|slots?|fillets?|bends?|radii|radius|edges?|features?|flanges?|beads?|"
+                            r"cut-?outs?|openings?)\b", re.I)
 
 
 def feature_detail(req: Mapping | None) -> dict | None:

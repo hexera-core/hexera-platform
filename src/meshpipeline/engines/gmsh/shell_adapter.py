@@ -7183,14 +7183,28 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     high_w = (sizing or {}).get("high_mm")
                     low_w = (sizing or {}).get("low_mm")
                     feat_ = _feature_plan(gmsh, clean_faces, fsize_w, ann_ | set(small_), sizing, mm, hold_n)
-                    clean_done = SQQ.whole_model(gmsh, clean_faces, hold_n, ann_, budget_s=budget_w, small=small_,
-                                                 soft=rims_, ceiling=float(high_w) / mm if high_w is not None else None,
-                                                 low=float(low_w) / mm if low_w is not None else None,
-                                                 face_size=fsize_w,
-                                                 as_tri={t for t in clean_faces if tag_of.get(t) in _TRI_FACES[0]},
-                                                 place=placed_, features=feat_)
+
+                    def whole_(features, budget):
+                        return SQQ.whole_model(gmsh, clean_faces, hold_n, ann_, budget_s=budget, small=small_,
+                                               soft=rims_, ceiling=float(high_w) / mm if high_w is not None else None,
+                                               low=float(low_w) / mm if low_w is not None else None,
+                                               face_size=fsize_w,
+                                               as_tri={t for t in clean_faces if tag_of.get(t) in _TRI_FACES[0]},
+                                               place=placed_, features=features)
+                    feat_off = None
+                    try:
+                        clean_done = whole_(feat_, budget_w)
+                    except Exception as exc_f:
+                        if feat_ is None:
+                            raise
+                        # SHMESH-141: the feature steps never cost the part its quad mesh - the route again
+                        # without them, and why is told
+                        feat_off = f"{type(exc_f).__name__}: {str(exc_f)[:120]}"
+                        clean_done = whole_(None, _whole_left(time.monotonic() - t_whole))
                     if feat_ is not None:
                         clean_done["feature_steps"] = _feature_steps(feat_, tag_of, owners, rings)
+                        if feat_off:
+                            clean_done["feature_steps"]["off"] = f"the quad route failed with them ({feat_off})"
                 except Exception as exc:
                     raise _WholeRefused({"why": {f"the quad re-mesh failed ({type(exc).__name__})": 1}}) from exc
             elif SQQ.REGION:

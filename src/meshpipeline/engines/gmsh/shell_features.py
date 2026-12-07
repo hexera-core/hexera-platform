@@ -56,15 +56,26 @@ def _tangent(gmsh, c: int, at_end: bool) -> np.ndarray:
 
 def _sides(gmsh, t: int) -> list[list[int]] | None:
     """The face's one loop as sides: runs of curves joined smoothly (under SMOOTH_DEG); None with holes or no loop."""
+    # (the model's own oriented boundary, read only: the OCC kernel's curve loops are not asked - asking them left a
+    # beaded sheet unmeshable by the quad mesher after)
     try:
-        loops, curves = gmsh.model.occ.getCurveLoops(t)
+        oriented = [int(c) for _d, c in gmsh.model.getBoundary([(2, int(t))], combined=False, oriented=True)]
     except Exception:  # noqa: BLE001
         return None
-    if len(loops) != 1:
+    if not oriented:
         return None
-    oriented = [int(c) for c in curves[0]]
-    if len(oriented) < 3:
-        return None
+
+    def ends(c: int) -> tuple[int, int]:
+        b = [abs(int(p)) for _d, p in gmsh.model.getBoundary([(1, abs(c))], oriented=True)]
+        if len(b) < 2:
+            return (b[0], b[0]) if b else (-1, -2)
+        return (b[0], b[-1]) if c > 0 else (b[-1], b[0])
+
+    ee = [ends(c) for c in oriented]
+    if any(ee[i][1] != ee[(i + 1) % len(ee)][0] for i in range(len(ee))):
+        return None                       # (more than one loop - a hole - or a loop that does not close)
+    if len(oriented) < 3 or len({abs(c) for c in oriented}) != len(oriented):
+        return None                       # (a seam: a periodic face is left to the quad mesher)
     turns = []
     for i, c in enumerate(oriented):
         nxt = oriented[(i + 1) % len(oriented)]
@@ -161,6 +172,7 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
     held = dict(held or {})
     fset = {int(t) for t in faces}
     want: dict[int, tuple[list[list[int]], int, int]] = {}
+    corner_ok: set[int] = set()     # narrow curved faces that are no strip (a bead's end, a corner of two fillets)
     for t in sorted(fset - set(rings)):
         try:
             kind = gmsh.model.getType(2, t)
@@ -179,6 +191,7 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
         sides = _sides(gmsh, t)
         if sides is None:
             P.steps[t] = "feature not four-sided: quad mesher"
+            corner_ok.add(t)
             continue
         ln = [_length(gmsh, s) for s in sides]
         # the long pair and the ends
@@ -211,7 +224,7 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
         # the curves the quad mesher meshes (shared with a face it fills) need an even count each
         def shown(c: int) -> bool:
             return any(int(s) in fset and int(s) != t and int(s) not in want and int(s) not in rings
-                       for s in gmsh.model.getAdjacencies(1, c)[0])
+                       and int(s) not in corner_ok for s in gmsh.model.getAdjacencies(1, c)[0])
         plan_c: dict[int, int] = {}
         ok = True
         for s, k in ((a, n), (b, n), (e1, r), (e2, r)):
@@ -243,19 +256,32 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
         P.steps[t] = "fillet/bend: mapped rows"
     # a strip whose odd-counted curve now meets a face the quad mesher fills (a neighbour strip fell back) falls
     # back too, until none does
+    def corners_now() -> set[int]:
+        # (a corner face beside a mapped strip is kept out with it and meshed after it by Frontal quads)
+        near: set[int] = set()
+        for t_ in P.mapped:
+            for _d, c in gmsh.model.getBoundary([(2, t_)], oriented=False):
+                near |= {int(s) for s in gmsh.model.getAdjacencies(1, abs(int(c)))[0] if int(s) in corner_ok}
+        return near
+
     changed = True
     while changed:
         changed = False
+        P.corner = corners_now()
+        P.hide = set(P.mapped) | P.corner
         for t in sorted(P.mapped):
             for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False):
                 c = abs(int(c))
                 if count.get(c, 0) % 2 and any(int(s) in fset and int(s) not in P.hide and int(s) not in rings
                                                for s in gmsh.model.getAdjacencies(1, c)[0]):
                     del P.mapped[t]
-                    P.hide.discard(t)
                     P.steps[t] = "one row across meets a quad-mesher face (odd count): quad mesher"
                     changed = True
                     break
+            if changed:
+                break
+    for t in sorted(P.corner):
+        P.steps[t] = "feature corner: Frontal quads after the strips"
     # the curves of the kept-out faces: shown ones held (even), the rest meshed after at their own counts
     for t in sorted(P.mapped):
         for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False):
@@ -316,11 +342,13 @@ def _side_nodes(gmsh, curves: list[int], start_xyz: np.ndarray) -> tuple[list[in
         n0, x0 = _point_node(gmsh, p0)
         n1, x1 = _point_node(gmsh, p1)
         inner = [i for i, tg in enumerate(tags.tolist()) if tg not in (n0, n1)]
-        lo, hi = gmsh.model.getParametrizationBounds(1, int(c))
-        par = np.asarray(par, dtype=float)
-        if len(par) != len(tags):
-            return None
-        order = sorted(inner, key=lambda i: par[i])
+        # (ordered by their place along the curve from its first end: each node's parameter found again)
+        par = (np.asarray(gmsh.model.getParametrization(1, int(c), X[inner].ravel().tolist()), dtype=float)
+               if inner else np.zeros(0))
+        u0 = float(gmsh.model.getParametrization(1, int(c), x0.tolist())[0])
+        u1 = float(gmsh.model.getParametrization(1, int(c), x1.tolist())[0])
+        key = dict(zip(inner, (par - u0) * (1.0 if u1 >= u0 else -1.0), strict=True))
+        order = sorted(inner, key=lambda i: key[i])
         pieces.append(([n0, *[int(tags[i]) for i in order], n1], np.vstack([x0, *[X[i] for i in order], x1])))
     # chain the pieces end to end, from the end nearest start_xyz
     rest = list(pieces)
