@@ -246,6 +246,31 @@ def _drive(mod, monkeypatch, case: Path, *, pitch_m: float | None,
     monkeypatch.setattr(M, "cells_across", cells_across)
     monkeypatch.setattr(M, "conformality", conformality)
     monkeypatch.setattr(M, "patch_geometry", lambda *a, **k: _Patch(band_mid), raising=False)
+
+    # THE LAST READ OF THE CUSTOMER CAD, and the one this fixture was missing. The driver's
+    # `lattice` stage calls `M.surface_lattice(FLUID, ...)` with FLUID being the literal
+    # /home/rehaan/corintis_fitted/fluid.stl, so until this fake existed every test in this file
+    # and in test_a_stage_that_starts_reports_that_it_ended opened the real 52,334-triangle
+    # customer part off a developer's disk. Two consequences, both measured in CI run 47786558043:
+    # all 35 of those tests failed with FileNotFoundError on a machine that is not this laptop,
+    # which is 35 of that run's 51 failures from one unfaked call, and a unit suite was reading
+    # licensed customer geometry to decide whether a stage printed its end line.
+    #
+    # THE NUMBERS ARE THE REAL ONES, measured on that STL on 2026-12-07 rather than invented, so
+    # the behaviour these tests were written against is the behaviour they still get: the part's z
+    # features sit on an exact 100 um lattice, all 12 planes are inliers, they carry all of that
+    # axis's area, and the worst residual is 2.9 nm. `test_a_parts_feature_pitch_is_measured_or_
+    # refused.py` is what owns whether `surface_lattice` reads a real part correctly, and it skips
+    # itself when the CAD is absent. This file owns the driver's stage reporting, which does not
+    # depend on the part at all.
+    def surface_lattice(path, axis, *, band=None, depth_axis=None, **kw):
+        return {"pitch_m": 1.0000000083158626e-04, "phase_m": 9.598671268165604e-06,
+                "residual_m": 2.9036323970763923e-09, "residual_all_m": 2.9036323970763923e-09,
+                "n_planes": 12, "inlier_planes": 12, "outlier_planes": 0, "outliers": [],
+                "area_share": 1.0, "span_m": 0.04999999701976776, "triangles": 52334,
+                "tol_m": 1.0000000083158626e-06, "why": ""}
+
+    monkeypatch.setattr(M, "surface_lattice", surface_lattice)
     # THE DRIVER'S OWN READER, not a name on `measure`. `measure` has no `_read_stl` -
     # `grep -c "_read_stl" src/meshpipeline/engines/bodyfit/measure.py` returns 0 - so patching one
     # there turned on a branch that no run of the driver can reach, and the reader the run DOES use
