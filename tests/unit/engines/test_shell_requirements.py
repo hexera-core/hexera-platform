@@ -195,7 +195,10 @@ def test_a_global_size_alone_means_about_that_size():
     only = MR.check(json.dumps({"stated_unit": "none", "element_kind": [], "limits": [], "other": [], "sizes": [
         {"what": "global", "value": 8, "unit": "mm", "quote": "elements around 8 mm"}]}), "elements around 8 mm")[0]
     sizing = SR.size_plan(_rows(), only, [20000.0, 5000.0], planned_max=1.5e6)
-    assert (sizing["low_mm"], sizing["high_mm"]) == (SR.BAND[0] * 8.0, SR.BAND[1] * 8.0) and sizing["stretch"] is None
+    # (SHMESH-141: no edge typed - the detail at features is medium, features may go down to 0.3 x the size)
+    assert sizing["feature_detail"]["level"] == "medium"
+    assert (sizing["low_mm"], sizing["high_mm"]) == (pytest.approx(0.3 * 8.0), SR.BAND[1] * 8.0)
+    assert sizing["stretch"] is None
 
 
 def test_a_longest_or_shortest_edge_alone_holds_the_rules_own_sizes():
