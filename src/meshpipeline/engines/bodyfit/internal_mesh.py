@@ -569,9 +569,10 @@ NOT_PUT_BACK_WORDS = ("the wall's triangles could not all be laid back exactly o
 def _not_put_back(W, WF, WL, law, hmin: float, hmax: float, rr: dict, rec: dict):
     """PUT-2: (points, triangles, labels, checks) of the remeshed wall gated as the remesher laid it, or None when that
     does not come clean either. Recorded (rec["put_back_skipped"], with the words told on the delivered mesh)."""
+    from scipy.spatial import cKDTree
+
     from meshpipeline.cad.alpha_wrap import gate as G
     from meshpipeline.cad.alpha_wrap.mesh_ops import float32_round
-    from scipy.spatial import cKDTree
     t0 = time.monotonic()
     tol = 0.5 * float((rr.get("hausdorff_mm") or [hmax / 20.0])[0])
     W3, WF3, _g = G.gate(W, WF, tol=tol, target=np.clip(law.many(W), hmin, hmax))

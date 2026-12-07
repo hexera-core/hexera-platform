@@ -1903,12 +1903,12 @@ def recorded_review_verdict(outcome: RunOutcome) -> str:
 
 
 #: the rule that keeps a review's FAIL on a run delivered with a check's concern (docs/RULES.md)
-VER_GATE_CONCERN_KEEPS_FAIL = "VER-new1"
+VER_GATE_CONCERN_KEEPS_FAIL = "VER-new4"
 
 
 def recorded_review_rule(outcome: RunOutcome) -> str:
     """The rule the recorded review verdict follows when it is not simply the review's own: VER-6 when the measured
-    PASS replaced the model's call, VER-new1 when a run delivered with a check's concern kept the review's FAIL,
+    PASS replaced the model's call, VER-new4 when a run delivered with a check's concern kept the review's FAIL,
     "" otherwise."""
     raw, recorded = str(outcome.reviewer_verdict or ""), recorded_review_verdict(outcome)
     if recorded != raw:

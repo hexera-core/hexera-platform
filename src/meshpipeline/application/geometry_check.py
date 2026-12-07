@@ -1881,7 +1881,7 @@ def _thick_parts(imap, pid: int, points: dict[int, list]) -> dict[int, int | Non
 
     labels = imap.pocket_labels.get(pid) or []
     if len(labels) != 1:
-        return {k: None for k in points}
+        return dict.fromkeys(points)
     shape = tuple(int(v) for v in imap.shape)
     mask = (imap.labels == int(labels[0])).reshape(shape)
     idx = np.argwhere(mask)
