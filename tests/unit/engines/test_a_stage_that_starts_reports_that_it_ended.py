@@ -162,7 +162,7 @@ def _root_headers(case: Path, *, total: int, boundary: int) -> None:
         + "    }\n)\n", encoding="utf-8")
 
 
-def _clean(engine, monkeypatch, tmp_path, *, root: bool = False, **kw):
+def _clean(engine, monkeypatch, tmp_path, *, root: bool = False, **kw):  # noqa: F811
     """A complete clean case, measured. Every gate passes, so nothing below is vacuous.
 
     `root=True` adds the plate's own root-mesh HEADERS, which is what the pitch stage prices itself
@@ -189,7 +189,7 @@ def _clean(engine, monkeypatch, tmp_path, *, root: bool = False, **kw):
 
 
 # ----------------------------------------------- ONE: every start has an end
-def test_every_stage_that_starts_reports_that_it_ended(engine, monkeypatch, tmp_path, capsys):
+def test_every_stage_that_starts_reports_that_it_ended(engine, monkeypatch, tmp_path, capsys):  # noqa: F811
     rc = _clean(engine, monkeypatch, tmp_path)
     out = capsys.readouterr().out
     assert rc == 0, f"the clean fixture no longer passes, so this test is vacuous:\n{out}"
@@ -208,7 +208,7 @@ def test_every_stage_that_starts_reports_that_it_ended(engine, monkeypatch, tmp_
             f"which is what cost 45 minutes on 2026-12-02:\n" + "\n".join(lines))
 
 
-def test_the_wall_stage_is_the_one_this_was_written_for(engine, monkeypatch, tmp_path, capsys):
+def test_the_wall_stage_is_the_one_this_was_written_for(engine, monkeypatch, tmp_path, capsys):  # noqa: F811
     """The exact line that was left dangling, pinned on its own.
 
     Without this, "every stage pairs up" could be satisfied by a driver that stopped printing the
@@ -408,7 +408,7 @@ def test_the_timing_lives_in_one_helper_and_not_at_every_call_site():
 
 
 # ----------------------------------------------- TWO: the clock is monotonic
-def test_the_elapsed_figure_comes_from_a_monotonic_clock(engine, monkeypatch, tmp_path, capsys):
+def test_the_elapsed_figure_comes_from_a_monotonic_clock(engine, monkeypatch, tmp_path, capsys):  # noqa: F811
     """Driven: the clock the stages read is the one this test moves.
 
     `_now` is the driver's only clock. Replaced with a counter that adds exactly 7.5 s per call,
@@ -451,7 +451,7 @@ def test_the_only_clock_in_the_driver_is_the_monotonic_one():
 
 
 # ----------------------------------------------- THREE: a stage that raises still ends
-def test_a_stage_that_raises_still_reports_that_it_ended(engine, monkeypatch, tmp_path, capsys):
+def test_a_stage_that_raises_still_reports_that_it_ended(engine, monkeypatch, tmp_path, capsys):  # noqa: F811
     """A traceback under a dangling start line reads exactly like a stall, which is the defect.
 
     `cell_from_patch_areas` is the one measurement the shared fake leaves real, so making it raise
@@ -477,7 +477,7 @@ def test_a_stage_that_raises_still_reports_that_it_ended(engine, monkeypatch, tm
 
 
 # ----------------------------------------------- FOUR: the start line says what it will cost
-def test_the_root_mesh_stage_says_what_makes_it_expensive(engine, monkeypatch, tmp_path, capsys):
+def test_the_root_mesh_stage_says_what_makes_it_expensive(engine, monkeypatch, tmp_path, capsys):  # noqa: F811
     """THE LINE WHOSE ABSENCE CAUSED THE CONFUSION, so it carries the cost before paying it.
 
     TWO FACTS, and they are not the two this line used to carry. The stage is still SINGLE-THREADED
@@ -513,7 +513,7 @@ def test_the_root_mesh_stage_says_what_makes_it_expensive(engine, monkeypatch, t
 
 
 def test_a_root_mesh_whose_face_count_cannot_be_read_still_says_it_is_single_threaded(
-        engine, monkeypatch, tmp_path, capsys):
+        engine, monkeypatch, tmp_path, capsys):  # noqa: F811
     # The fixture case has no root mesh at all. A count it cannot read is not a reason to go quiet:
     # the expensive, single-threaded fact is still the one the reader needs.
     _clean(engine, monkeypatch, tmp_path)
@@ -525,7 +525,7 @@ def test_a_root_mesh_whose_face_count_cannot_be_read_still_says_it_is_single_thr
         f"the start line neither quotes a face count nor says why it has none: {pitch[0]!r}")
 
 
-def test_the_stage_lines_stay_in_the_files_own_two_column_format(engine, monkeypatch, tmp_path,
+def test_the_stage_lines_stay_in_the_files_own_two_column_format(engine, monkeypatch, tmp_path,  # noqa: F811
                                                                  capsys):
     # Not a second output format. The label sits in the same ten-character column every other line
     # in this driver uses, so one `cut -c1-10` reads the whole run.
@@ -541,7 +541,7 @@ def test_the_stage_lines_stay_in_the_files_own_two_column_format(engine, monkeyp
 
 
 # ----------------------------------------------- FIVE: a pool that did not run says so
-def test_the_wall_stage_says_its_pool_did_not_run(engine, monkeypatch, tmp_path, capsys):
+def test_the_wall_stage_says_its_pool_did_not_run(engine, monkeypatch, tmp_path, capsys):  # noqa: F811
     """A fallback from the pool to one core is reported, not left to be read off the load average.
 
     Reading it off the load average is what was done on 2026-12-02 and it was wrong twice over: the
@@ -567,7 +567,7 @@ def test_the_wall_stage_says_its_pool_did_not_run(engine, monkeypatch, tmp_path,
     assert "16" in said[0], f"the finding does not say how many workers were asked for: {said[0]!r}"
 
 
-def test_a_wall_stage_that_did_reach_its_pool_is_not_reported_as_serial(engine, monkeypatch,
+def test_a_wall_stage_that_did_reach_its_pool_is_not_reported_as_serial(engine, monkeypatch,  # noqa: F811
                                                                         tmp_path, capsys):
     # The other side, or "say SERIAL" could be implemented as "always say SERIAL" and the test
     # above would still pass. 100 s of child CPU over a 7.5 s stage is a pool that ran.
@@ -585,7 +585,7 @@ def test_a_wall_stage_that_did_reach_its_pool_is_not_reported_as_serial(engine, 
         f"the finding does not carry the evidence it was reached on: {said[0]!r}")
 
 
-def test_a_stage_too_short_to_judge_claims_nothing_about_its_pool(engine, monkeypatch, tmp_path,
+def test_a_stage_too_short_to_judge_claims_nothing_about_its_pool(engine, monkeypatch, tmp_path,  # noqa: F811
                                                                   capsys):
     # The fakes return instantly, so the real run of this stage is microseconds. A microsecond
     # stage says nothing about whether a worker was scheduled, and claiming SERIAL off it would be
@@ -599,7 +599,7 @@ def test_a_stage_too_short_to_judge_claims_nothing_about_its_pool(engine, monkey
     assert "too short" in said[0], said[0]
 
 
-def test_the_measurements_own_fallback_reason_wins_over_the_arithmetic(engine, monkeypatch):
+def test_the_measurements_own_fallback_reason_wins_over_the_arithmetic(engine, monkeypatch):  # noqa: F811
     """`measure.last_parallel_fallback` is the authority when it has a reading, and it is read.
 
     Only it can tell "no fork" from "no /dev/shm in the container" from "one chunk, so a pool was
@@ -627,7 +627,7 @@ def test_the_measurements_own_fallback_reason_wins_over_the_arithmetic(engine, m
         f"ran: {quiet!r}")
 
 
-def test_a_measure_without_the_reader_still_reports_the_fallback_it_can_measure(engine,
+def test_a_measure_without_the_reader_still_reports_the_fallback_it_can_measure(engine,  # noqa: F811
                                                                                 monkeypatch):
     # The driver has to keep running against a `measure` that predates the reader, and the whole
     # point of the finding is that it works on the run in front of you. 0.0 s of child CPU over a
@@ -642,7 +642,7 @@ def test_a_measure_without_the_reader_still_reports_the_fallback_it_can_measure(
 
 
 # ----------------------------------------------- SIX: the end line's rate is a rate, or absent
-def test_a_stage_too_short_to_time_reports_its_count_and_not_a_rate(engine, monkeypatch, capsys):
+def test_a_stage_too_short_to_time_reports_its_count_and_not_a_rate(engine, monkeypatch, capsys):  # noqa: F811
     """MEASURED on the engine's own 4-face fixture patch: dividing 21,708,529 interface faces by a
     32 microsecond stage printed `668,983,950,555 faces/s`, which is not a number anybody can use.
 
@@ -664,7 +664,7 @@ def test_a_stage_too_short_to_time_reports_its_count_and_not_a_rate(engine, monk
         f"a 32 microsecond stage quoted a rate off a clock that cannot resolve it: {end[0]!r}")
 
 
-def test_a_stage_long_enough_to_time_does_quote_its_rate(engine, monkeypatch, capsys):
+def test_a_stage_long_enough_to_time_does_quote_its_rate(engine, monkeypatch, capsys):  # noqa: F811
     # The other side, or the floor above could be satisfied by never printing a rate at all, which
     # loses the figure that makes a long stage readable. 10.0 s is a hundred times RATE_MIN_S, so
     # the figure is the clock's answer and not its resolution.
@@ -681,7 +681,7 @@ def test_a_stage_long_enough_to_time_does_quote_its_rate(engine, monkeypatch, ca
 
 
 # ----------------------------------------------- SEVEN: a rate is a claim about work done
-def test_a_pitch_stage_whose_reader_refused_prints_no_rate(engine, monkeypatch, tmp_path, capsys):
+def test_a_pitch_stage_whose_reader_refused_prints_no_rate(engine, monkeypatch, tmp_path, capsys):  # noqa: F811
     """A RATE IS A CLAIM ABOUT WORK DONE, and this one was made whatever the reader did.
 
     Measured: driven with `cell_pitch` returning its own refusal and the clock advancing 7.5 s a
@@ -714,7 +714,7 @@ def test_a_pitch_stage_whose_reader_refused_prints_no_rate(engine, monkeypatch, 
         f"processed: {pitch[1]!r}")
 
 
-def test_a_pitch_stage_that_did_walk_the_mesh_does_report_a_rate(engine, monkeypatch, tmp_path,
+def test_a_pitch_stage_that_did_walk_the_mesh_does_report_a_rate(engine, monkeypatch, tmp_path,  # noqa: F811
                                                                  capsys):
     # The other side, or "print no rate" could be implemented as "never print a rate" and the test
     # above would still pass. Same clock, same headers; the only change is that the reader answers.
@@ -732,7 +732,7 @@ def test_a_pitch_stage_that_did_walk_the_mesh_does_report_a_rate(engine, monkeyp
         f"the rate is printed without saying the count came from the header: {pitch[1]!r}")
 
 
-def test_the_elapsed_figure_gets_a_readable_form_once_seconds_stop_being_one(engine):
+def test_the_elapsed_figure_gets_a_readable_form_once_seconds_stop_being_one(engine):  # noqa: F811
     """`_secs`'s two long-form branches, neither of which had a test.
 
     The seconds come FIRST on every line, so one shape reads the elapsed figure out of all of them;
@@ -749,7 +749,7 @@ def test_the_elapsed_figure_gets_a_readable_form_once_seconds_stop_being_one(eng
 
 
 # ----------------------------------------------- EIGHT: the numbers these lines are made of
-def test_the_engine_under_test_is_the_file_this_test_points_at(engine):
+def test_the_engine_under_test_is_the_file_this_test_points_at(engine):  # noqa: F811
     """WHICH FILE was imported, printed from inside the pytest process.
 
     A conftest in this tier imports `meshpipeline` before any test file's own `sys.path` insert
@@ -764,7 +764,7 @@ def test_the_engine_under_test_is_the_file_this_test_points_at(engine):
         f"the driver under test is {engine.__file__}, not {ENGINE}")
 
 
-def test_the_fallback_reader_names_a_real_attribute_of_measure(engine):
+def test_the_fallback_reader_names_a_real_attribute_of_measure(engine):  # noqa: F811
     """THE ONE WIRE between this driver and `measure`'s pool, and a typo in it is silent.
 
     Measured: with `FALLBACK_READER` set to `"last_paralell_fallback"` - one transposition - both
@@ -787,7 +787,7 @@ def test_the_fallback_reader_names_a_real_attribute_of_measure(engine):
         f"{engine.FALLBACK_READER!r} exists on {M.__name__} but is not callable")
 
 
-def test_the_driver_probes_no_name_measure_does_not_have(engine):
+def test_the_driver_probes_no_name_measure_does_not_have(engine):  # noqa: F811
     """A `hasattr` guard around a name `measure` lacks is not a fallback, it is a dead branch.
 
     Measured: `grep -c "_read_stl" src/meshpipeline/engines/bodyfit/measure.py` returns 0, so
@@ -817,7 +817,7 @@ def test_the_driver_probes_no_name_measure_does_not_have(engine):
         f"guard that is always False is dead code that only a monkeypatch can reach")
 
 
-def test_the_parse_peak_constant_is_the_measurement_it_cites(engine):
+def test_the_parse_peak_constant_is_the_measurement_it_cites(engine):  # noqa: F811
     """The ratio must come out of `measure.py`'s own recorded peak, read from the file.
 
     AN EARLIER VERSION OF THIS TEST PINNED A FIGURE THAT IS NOWHERE IN THE TREE. It asserted
@@ -838,7 +838,7 @@ def test_the_parse_peak_constant_is_the_measurement_it_cites(engine):
         f"{peak_mib:,} MiB over 594,126,062 bytes gives {measured:.4f}")
 
 
-def test_the_memory_estimate_agrees_with_the_99_gb_this_tree_already_quotes(engine):
+def test_the_memory_estimate_agrees_with_the_99_gb_this_tree_already_quotes(engine):  # noqa: F811
     """Two places in this tree say the root mesh costs about 99 GB to read, and the start line now
     derives its figure from a ratio instead. They have to be the same claim.
 
@@ -859,7 +859,7 @@ def test_the_memory_estimate_agrees_with_the_99_gb_this_tree_already_quotes(engi
         f"measure.py no longer says {PLATE_PEAK_GB_PROSE} GB, so this agreement is with nothing")
 
 
-def test_the_rate_the_start_line_quotes_is_recorded_in_this_tree(engine):
+def test_the_rate_the_start_line_quotes_is_recorded_in_this_tree(engine):  # noqa: F811
     """Derived from a rate this tree measured, not invented for the line.
 
     `measure.FACE_BLOCK`'s sweep records the rate for every block size it tried and marks the one
@@ -905,7 +905,7 @@ def test_the_rate_the_start_line_quotes_is_recorded_in_this_tree(engine):
 
 
 # ----------------------------------------------- NINE: whose fallback reading gets printed
-def test_the_fallback_the_measurement_returned_beats_the_module_global(engine, monkeypatch):
+def test_the_fallback_the_measurement_returned_beats_the_module_global(engine, monkeypatch):  # noqa: F811
     """THE PER-CALL TRUTH WINS. The measurement reads its own record immediately after the call it
     describes, and returns it as `parallel_fallback`; the module global is the same record a few
     calls later, which is a second source of truth and the weaker one.
@@ -928,7 +928,7 @@ def test_the_fallback_the_measurement_returned_beats_the_module_global(engine, m
         f"the record the measurement returned was not printed: {fell!r}")
 
 
-def test_a_return_without_the_key_falls_back_to_the_module_global(engine, monkeypatch):
+def test_a_return_without_the_key_falls_back_to_the_module_global(engine, monkeypatch):  # noqa: F811
     # The global is not dead: a `measure` whose return does not carry `parallel_fallback` at all -
     # the no-faces-in-the-band early return does not - is exactly what it is for. A key that is
     # present and None is an ANSWER and must not reach the global; that is the test above.
@@ -941,7 +941,7 @@ def test_a_return_without_the_key_falls_back_to_the_module_global(engine, monkey
     assert "SERIAL" in got and "the process pool raised" in got, got
 
 
-def test_the_child_cpu_bar_admits_a_pool_that_really_ran(engine, monkeypatch):
+def test_the_child_cpu_bar_admits_a_pool_that_really_ran(engine, monkeypatch):  # noqa: F811
     """The bar is a quarter of the wall, and `workers x wall` was never the measurement.
 
     MEASURED on a real 16-worker run: 13.87 s of child CPU over 4.68 s of wall, which is 2.97x and
@@ -1128,7 +1128,7 @@ def test_the_exit_gate_refuses_a_dead_building_stage_and_reports_a_failed_check(
 
 
 # ------------------------------- TEN: the rate floor is bounded at both ends
-def test_a_stage_of_one_second_still_quotes_its_rate(engine, monkeypatch, capsys):
+def test_a_stage_of_one_second_still_quotes_its_rate(engine, monkeypatch, capsys):  # noqa: F811
     """Closes the gap between the 32 us floor and the 10.0 s ceiling the other two tests pin.
 
     THE HOLE. One test drives 32 us and requires no rate; another drives 10.0 s and requires one.
@@ -1150,7 +1150,7 @@ def test_a_stage_of_one_second_still_quotes_its_rate(engine, monkeypatch, capsys
         f"the rate floor has been raised above a duration real stages take: {end[0]!r}")
 
 
-def test_the_rate_floor_sits_between_the_two_measurements_that_bound_it(engine):
+def test_the_rate_floor_sits_between_the_two_measurements_that_bound_it(engine):  # noqa: F811
     """Both ends, stated as the measurements rather than as the value.
 
     ABOVE 32 us because that is the measured stage - the engine's own 4-face fixture patch - whose
@@ -1219,7 +1219,7 @@ def test_a_dead_building_stage_stops_the_chain_only_when_both_instruments_agree(
         f"reporting failed checks from killing the chain")
 
 
-def test_a_stage_log_is_read_for_an_END_LINE_and_not_for_the_word(engine, tmp_path):
+def test_a_stage_log_is_read_for_an_END_LINE_and_not_for_the_word(engine, tmp_path):  # noqa: F811
     """`End` at the start of a line, not the word anywhere in the file.
 
     Anchoring matters: snappyHexMesh prints plenty of prose, and a stage that merely MENTIONS an
@@ -1252,7 +1252,7 @@ def test_a_stage_log_is_read_for_an_END_LINE_and_not_for_the_word(engine, tmp_pa
 
 
 # ------------------------------- TWELVE: a verdict's reason reaches stdout whole
-def test_a_long_roster_verdict_is_wrapped_and_not_cut(engine, capsys):
+def test_a_long_roster_verdict_is_wrapped_and_not_cut(engine, capsys):  # noqa: F811
     """Every character of a gate's reason is printed, however long the reason is.
 
     MEASURED on the 500-division run, which is where this was found. `print(line[:200])` ended the

@@ -57,7 +57,7 @@ def test_the_gate_exists_and_is_in_the_row():
     assert "way in and a way out" in _gate().proves
 
 
-def test_a_plumbed_coolant_passes(case):
+def test_a_plumbed_coolant_passes(case):  # noqa: F811
     q = F.quality_of(case, _with_ports(128, 128))
     assert q["coolant_ports_declared"] is True
     assert q["coolant_inlet_faces"] == 128 and q["coolant_outlet_faces"] == 128
@@ -72,7 +72,7 @@ def test_a_plumbed_coolant_passes(case):
     (128, 0, "no outlet"),
     (0, 0, "no inlet and no outlet"),
 ])
-def test_a_named_port_with_nothing_behind_it_is_refused(case, inlet, outlet, words):
+def test_a_named_port_with_nothing_behind_it_is_refused(case, inlet, outlet, words):  # noqa: F811
     q = F.quality_of(case, _with_ports(inlet, outlet))
     assert q["coolant_flowable"] is False
     man = {**_manifest(case), "quality": q}
@@ -82,7 +82,7 @@ def test_a_named_port_with_nothing_behind_it_is_refused(case, inlet, outlet, wor
     assert "pressure" in said, "the refusal should say why it cannot be solved, not just that"
 
 
-def test_a_part_that_never_asked_for_ports_is_not_refused(case):
+def test_a_part_that_never_asked_for_ports_is_not_refused(case):  # noqa: F811
     """The sealed Murray tree is a deliberate test article, not a defect."""
     q = F.quality_of(case, _with_ports(0, 0, declared=False))
     assert q["coolant_ports_declared"] is False
@@ -91,7 +91,7 @@ def test_a_part_that_never_asked_for_ports_is_not_refused(case):
     assert ok, said
 
 
-def test_the_customer_case_is_refused_by_this_gate_and_not_by_a_patch_name(case):
+def test_the_customer_case_is_refused_by_this_gate_and_not_by_a_patch_name(case):  # noqa: F811
     """THE WHOLE POINT. Their fluid region carries one patch and no port, and until now the row
     said their patch names were wrong."""
     report = json.loads(json.dumps(REPORT))
@@ -107,7 +107,7 @@ def test_the_customer_case_is_refused_by_this_gate_and_not_by_a_patch_name(case)
     assert _gate().cause.name == "REGION_SPLIT"
 
 
-def test_the_counts_reach_the_manifest_so_a_reader_can_see_them(case):
+def test_the_counts_reach_the_manifest_so_a_reader_can_see_them(case):  # noqa: F811
     """A gate that refuses without leaving the numbers behind makes the next person measure
     again."""
     q = F.quality_of(case, _with_ports(0, 44))

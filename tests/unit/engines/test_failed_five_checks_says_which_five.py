@@ -45,7 +45,7 @@ def _report(**per_region) -> dict:
     return rep
 
 
-def test_the_named_checks_reach_the_manifest_region_prefixed(case):
+def test_the_named_checks_reach_the_manifest_region_prefixed(case):  # noqa: F811
     """The defect. Five checks failed and the only thing published was that something had."""
     q = F.quality_of(case, _report(
         **{FLUID_REGION: {"checkmesh_verdict": "failed", "checkmesh_failed_checks": 2,
@@ -62,7 +62,7 @@ def test_the_named_checks_reach_the_manifest_region_prefixed(case):
     assert q["checkmesh_verdict"] == "failed"
 
 
-def test_a_mesh_every_region_judged_clean_publishes_an_empty_list_not_an_absent_key(case):
+def test_a_mesh_every_region_judged_clean_publishes_an_empty_list_not_an_absent_key(case):  # noqa: F811
     """`[]` is a reading: every region was judged and named nothing. It must survive."""
     q = F.quality_of(case, _report(
         **{FLUID_REGION: {"checkmesh_verdict": "ok", "checkmesh_failed_checks": 0,
@@ -73,7 +73,7 @@ def test_a_mesh_every_region_judged_clean_publishes_an_empty_list_not_an_absent_
     assert q["checkmesh_verdict"] == "ok"
 
 
-def test_one_region_with_no_verdict_makes_the_key_absent_rather_than_empty(case):
+def test_one_region_with_no_verdict_makes_the_key_absent_rather_than_empty(case):  # noqa: F811
     """THE GUARD. An earlier version of this change published `[]` here, and `_LINE_METRICS` lets
     a reader take `[]` as a clean pass - so a mesh half of which nobody judged would have read
     exactly like a mesh that was judged and passed."""
@@ -88,14 +88,14 @@ def test_one_region_with_no_verdict_makes_the_key_absent_rather_than_empty(case)
     assert "checkmesh_verdict" not in q
 
 
-def test_neither_region_judged_is_also_absent(case):
+def test_neither_region_judged_is_also_absent(case):  # noqa: F811
     q = F.quality_of(case, _report(
         **{FLUID_REGION: {"checkmesh_verdict": "", "checkmesh_errors": None},
            SOLID_REGION: {"checkmesh_verdict": "", "checkmesh_errors": None}}))
     assert "checkmesh_failed_names" not in q and "checkmesh_verdict" not in q
 
 
-def test_the_names_survive_into_the_panel_payload(case):
+def test_the_names_survive_into_the_panel_payload(case):  # noqa: F811
     """The second, independent stop. mesh_facts is a closed allowlist: a figure absent from it is
     computed, carried, written to the manifest and still never seen."""
     q = F.quality_of(case, _report(
@@ -112,7 +112,7 @@ def test_the_names_survive_into_the_panel_payload(case):
     assert payload.get("checkmesh_verdict") == "failed"
 
 
-def test_the_payload_keeps_an_empty_list_and_drops_an_absent_one(case):
+def test_the_payload_keeps_an_empty_list_and_drops_an_absent_one(case):  # noqa: F811
     """The three states have to survive the payload too, or the guard above buys nothing."""
     clean = MF.quality({"mesh_units": "m",
                         "quality": {"checkmesh_failed_names": [],
@@ -123,7 +123,7 @@ def test_the_payload_keeps_an_empty_list_and_drops_an_absent_one(case):
     assert "checkmesh_verdict" not in unjudged
 
 
-def test_the_mesh_wide_list_is_not_published_under_the_count_s_name(case):
+def test_the_mesh_wide_list_is_not_published_under_the_count_s_name(case):  # noqa: F811
     """`checkmesh_failed_checks` is the COUNT on a region dict and the LIST to foam_exec - a
     collision conjugate.py:1581-1594 records as having already misled a reader. The mesh-wide list
     must not take that spelling."""

@@ -135,7 +135,7 @@ def _report_with_poor_sets(fluid_faces: int, solid_faces: int) -> dict:
     return r
 
 
-def test_a_region_with_poor_sets_publishes_them(case):
+def test_a_region_with_poor_sets_publishes_them(case):  # noqa: F811
     """End to end through quality_of, with the proportion this part actually shows: on the 336M
     plate the metal held 27,932 of the 28,132 poor cells, and a reader needs to see which half."""
     q = F.quality_of(case, _report_with_poor_sets(200, 27932))
@@ -147,14 +147,14 @@ def test_a_region_with_poor_sets_publishes_them(case):
     assert by_region[SOLID_REGION]["faces"] > by_region[FLUID_REGION]["faces"]
 
 
-def test_the_near_wall_reading_travels_with_it(case):
+def test_the_near_wall_reading_travels_with_it(case):  # noqa: F811
     """The other dead reading, through the same call: the plan's fine surface is where the wall is."""
     q = F.quality_of(case, _report_with_poor_sets(1, 1))
     assert q.get("near_wall_levels") == 4, q.get("near_wall_levels")
     assert abs(q.get("near_wall_cell_m") - BG / 16.0) < 1e-12, q.get("near_wall_cell_m")
 
 
-def test_no_poor_sets_is_still_an_empty_list_and_not_a_crash(case):
+def test_no_poor_sets_is_still_an_empty_list_and_not_a_crash(case):  # noqa: F811
     """A mesh that passes writes no sets at all, which is correct and must stay quiet."""
     q = F.quality_of(case, REPORT)
     assert q.get("poor_cell_sets") == []
