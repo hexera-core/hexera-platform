@@ -421,7 +421,13 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     from meshpipeline.engines.registry import get_spec
 
     try:
-        budget = float(get_spec("bodyfit").run_policy.run_timeout())
+        # A spec may declare no run policy at all (RunPolicy | None), and reading through it was
+        # only ever survivable because the except below catches the AttributeError. Say it in the
+        # branch instead, down the SAME stated path, so the warning still names what was missing.
+        policy = get_spec("bodyfit").run_policy
+        if policy is None:
+            raise ValueError("the engine declares no run policy")
+        budget = float(policy.run_timeout())
     except Exception:                        # noqa: BLE001 - an unreadable policy is "unbounded"
         logger.warning("bodyfit: the run policy's budget could not be read, so the review "
                        "surface is not bounded by it", exc_info=True)

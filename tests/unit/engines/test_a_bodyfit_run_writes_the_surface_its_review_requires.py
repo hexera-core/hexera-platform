@@ -46,10 +46,8 @@ import json
 import sys
 from pathlib import Path
 
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from foam_fixtures import write_row_of_hexes  # noqa: E402
-
 from meshpipeline.engines.bodyfit import finalize as F  # noqa: E402
 from meshpipeline.engines.bodyfit import review_aids as RA  # noqa: E402
 from meshpipeline.engines.manifest import _published_surface, renderable_entities  # noqa: E402
@@ -89,7 +87,7 @@ def _report(regions=REGIONS) -> dict:
                         "patches": {"inlet": 1, "outlet": 1, "wall": 12},
                         "wall_patch": "wall", "wall_faces": 12}
                     for r in regions},
-        "zones": {r: 3 for r in regions},
+        "zones": dict.fromkeys(regions, 3),
         "regions_found": list(regions),
         "regions_expected": sorted(regions),
         "mesh_ok": True,

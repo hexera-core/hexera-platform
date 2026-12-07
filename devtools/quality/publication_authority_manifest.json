@@ -3707,9 +3707,9 @@
   "roots": []
  },
  {
-  "context": "engines/bodyfit/review_aids.py::review_aids::error#1|NotAPublisher|not-a-publisher|",
+  "context": "engines/bodyfit/review_aids.py::_surface::error#1|NotAPublisher|not-a-publisher|",
   "path": "engines/bodyfit/review_aids.py",
-  "qualname": "review_aids",
+  "qualname": "_surface",
   "semantic": "error",
   "method": "error",
   "ordinal": 1,
@@ -3720,9 +3720,35 @@
   "roots": []
  },
  {
-  "context": "engines/bodyfit/review_aids.py::review_aids::error#2|NotAPublisher|not-a-publisher|",
+  "context": "engines/bodyfit/review_aids.py::_surface::error#2|NotAPublisher|not-a-publisher|",
   "path": "engines/bodyfit/review_aids.py",
-  "qualname": "review_aids",
+  "qualname": "_surface",
+  "semantic": "error",
+  "method": "error",
+  "ordinal": 2,
+  "receiver": "logger",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": []
+ },
+ {
+  "context": "engines/bodyfit/review_aids.py::_volume::error#1|NotAPublisher|not-a-publisher|",
+  "path": "engines/bodyfit/review_aids.py",
+  "qualname": "_volume",
+  "semantic": "error",
+  "method": "error",
+  "ordinal": 1,
+  "receiver": "logger",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": []
+ },
+ {
+  "context": "engines/bodyfit/review_aids.py::_volume::error#2|NotAPublisher|not-a-publisher|",
+  "path": "engines/bodyfit/review_aids.py",
+  "qualname": "_volume",
   "semantic": "error",
   "method": "error",
   "ordinal": 2,

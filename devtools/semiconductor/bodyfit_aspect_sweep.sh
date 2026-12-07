@@ -1,3 +1,4 @@
+#!/bin/bash
 set -u
 RUN=/home/rehaan/hexera-platform-semi/devtools/semiconductor/bodyfit_probe.py
 PY=/home/rehaan/hexera-platform-semi/.venv/bin/python3
