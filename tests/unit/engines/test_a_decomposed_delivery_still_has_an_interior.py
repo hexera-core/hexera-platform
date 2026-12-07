@@ -440,7 +440,7 @@ def test_nothing_rewrites_the_published_patch_table(tmp_path, monkeypatch, pv_pa
 # ---------------------------------------------------------------------------------------------
 # THE CONSUMER SIDE. Everything above is about the writer. The merged file is only worth writing
 # if the code that draws the reviewer's interior cuts opens it, and that code does not take the
-# path it is handed on trust: `review_surface.review_volume` re-derives one by CONVENTION, from
+# path it is handed on trust: `review_regions.review_volume` re-derives one by CONVENTION, from
 # the time directories it finds in VTK/<region>. `decomposed_0` satisfies that convention by two
 # properties of its NAME which nothing on the consumer side states - it ends in "_<n>", so
 # `_time_index` scores it 0 rather than -1, and it is dot-free, so `with_suffix` turns it into

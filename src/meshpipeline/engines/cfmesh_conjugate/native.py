@@ -313,31 +313,12 @@ def _run_conjugate_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
     return _result(RC_OK, output=tail, cells=int(report.fluid.cells + report.solid.cells))
 
 
-#: THE VOLUME EXPORT IS SKIPPED ABOVE THIS, when the mesh was refused. foamToVTK writes a second
-#: copy of every cell, and on a mesh this size that copy is hundreds of gigabytes - measured on
-#: 2026-10-29, where a 336,666,582-cell mesh whose own gate had ALREADY refused it (the coolant
-#: came out in 5 pieces) was still being exported with 168 GB left on the disk, and the export had
-#: to be killed by hand to stop it taking the box with it.
-#:
-#: A refused mesh gets no review, so the slices it would feed are slices nobody asks for.
-#:
-#: AND NEITHER IS THE SURFACE, WHICH THIS LINE USED TO DENY. It read "The surface is still built:
-#: it is small, it is a required render artifact, and a reader of a refusal wants to SEE what was
-#: refused" - and that cannot be true on this path. `review_surface.build_region_msh` converts the
-#: boundary .vtp tree that foamToVTK writes, which is the very export being skipped, so with no
-#: export there is no tree, `_patch_files` finds no region directory and the builder returns
-#: ({}, None) having logged "no VTK boundary beside the mesh, nothing to convert". The note three
-#: lines below (VOLUME_ALWAYS_ON_SUCCESS) had already worked this out for the success path and
-#: says it: "The surface needs the same export too." So a refusal over this size is delivered with
-#: no picture of itself at all - which is the honest cost of not writing hundreds of gigabytes for
-#: a mesh its own gate has already thrown away, and is worth knowing rather than being told the
-#: opposite.
-#:
-#: ...and only above this size, because the always-export rule is deliberate and right at the
-#: sizes it was written for. native.py's own note: "ALWAYS, on every run, and that is deliberate
-#: ... the way the region slices actually materialise is by the volume being THERE." A 10M-cell
-#: refusal exports in seconds and a reviewer may yet be asked about it; a 300M one cannot.
-VOLUME_SKIP_ABOVE_CELLS = 40_000_000
+#: THE SIZE A REFUSED MESH IS NO LONGER EXPORTED ABOVE is
+#: `engines/foam_export_times.VOLUME_SKIP_ABOVE_CELLS`, with the 336,666,582-cell export that
+#: had to be killed by hand and the rest of the reasoning. It moved out because the
+#: body-fitted route exports an interior too and skips on the same bar; what a skip COSTS
+#: differs between the two routes, and that difference is recorded there as well, because on
+#: THIS route the review surface is converted from the very .vtp tree being skipped.
 
 #: WHY THE SUCCESS PATH STILL EXPORTS AT ANY SIZE, decided 2026-11-12 and written down because it
 #: looks like an oversight and is not.
@@ -349,7 +330,7 @@ VOLUME_SKIP_ABOVE_CELLS = 40_000_000
 #:     own coolant_pieces gate - which is exactly the case VOLUME_SKIP_ABOVE_CELLS above now
 #:     catches, and it was never going to be reviewed;
 #:   * the 102,630,992-cell export that gave up at 301 s leaving both VTK directories empty ran
-#:     against a 300 s ceiling that has since been raised 24x (foam_exec.EXPORT_TIMEOUT_S).
+#:     against a 300 s ceiling that has since been raised 24x (foam_export_times.EXPORT_TIMEOUT_S).
 #:
 #: AND THE REVIEWER NEEDS IT. mesh_paths.volume is how the review inspects the interior - a
 #: conformal two-region split and one merged block agree on every number the gates print and
@@ -381,7 +362,7 @@ VOLUME_ALWAYS_ON_SUCCESS = (
 #: The region whose cells NOTHING reads once the export has finished.
 #:
 #: `foamToVTK -allRegions` writes an internal.vtu per region - a second copy of every cell, both
-#: times - and `review_surface.review_volume` returns the FLUID region's and only ever the
+#: times - and `review_regions.review_volume` returns the FLUID region's and only ever the
 #: fluid's, by name, deliberately ("that merged file is the whole block as one body, which is the
 #: very thing a conjugate review has to be able to tell a real split apart from"). So the metal's
 #: copy is written and then read by nobody: on the Corintis plate's margined 333,869,285 cells the
@@ -2084,11 +2065,12 @@ def _review_aids(ws: Path, *, bashrc: str, refused: bool = False, cells: int = 0
     because the export may have spent most of it.
     """
     from meshpipeline.engines.cfmesh_conjugate.conjugate import FLUID_REGION
-    from meshpipeline.engines.cfmesh_conjugate.foam_exec import (
-        EXPORT_TIMEOUT_S,
-        export_volume_vtk,
-    )
+    from meshpipeline.engines.cfmesh_conjugate.foam_exec import export_volume_vtk
     from meshpipeline.engines.cfmesh_conjugate.review_regions import CONJUGATE_PAIR
+    from meshpipeline.engines.foam_export_times import (
+        EXPORT_TIMEOUT_S,
+        VOLUME_SKIP_ABOVE_CELLS,
+    )
     from meshpipeline.engines.review_surface import REVIEW_MSH, build_region_msh
 
     out: dict = {"volume": None, "surface": None, "groups": {}, "bbox": None, "why": ""}

@@ -52,9 +52,31 @@ def _imports(path: Path) -> list[tuple[str, int, str]]:
             if n.level:
                 # a relative import resolves inside meshpipeline.engines for these modules
                 mod = "meshpipeline.engines." + mod if mod else "meshpipeline.engines"
-            out.append((mod, n.lineno, context(n)))
+            out.append((mod, n.lineno, context(n), [a.name for a in n.names]))
         elif isinstance(n, ast.Import):
-            out += [(a.name, n.lineno, context(n)) for a in n.names]
+            # `import a.b.c` already carries the whole dotted path, so there is no name to resolve.
+            out += [(a.name, n.lineno, context(n), []) for a in n.names]
+    return out
+
+
+def _import_targets(path):
+    """Every module path an import can REACH, the imported names resolved.
+
+    `_imports` reports the module alone, which is all most of these tests need and is not enough to
+    see a bundle named as an imported NAME rather than as part of the module path. Both of these
+    reach another engine, and both arrive wearing a module that no trailing-dot prefix can match:
+
+        from meshpipeline.engines.cfmesh_conjugate import conjugate  -> "meshpipeline.engines.cfmesh_conjugate"
+        from meshpipeline.engines import cfmesh_conjugate            -> "meshpipeline.engines"
+
+    So each import also yields `<module>.<name>` per name it binds. For an ordinary symbol import
+    the extra candidate is inert: it can only match a bundle test if a symbol is spelled exactly
+    like another bundle sitting directly under `meshpipeline.engines`, and that IS that bundle.
+    """
+    out = []
+    for mod, ln, ctx, names in _imports(path):
+        out.append((mod, ln, ctx))
+        out += [(f"{mod}.{name}", ln, ctx) for name in names]
     return out
 
 
@@ -63,14 +85,14 @@ def test_a_contract_module_never_imports_above_its_layer(module):
     path = ENGINES / module
     assert path.exists(), f"{module} does not exist - the layer it defines is gone"
     offenders = [f"{mod} at line {ln} ({ctx})"
-                 for mod, ln, ctx in _imports(path)
+                 for mod, ln, ctx, _nm in _imports(path)
                  for banned in FORBIDDEN[module]
                  if mod == banned or mod.startswith(banned + ".")]
     assert not offenders, f"engines/{module} imports above its layer: {offenders}"
 
 
 def test_the_declaration_hub_no_longer_depends_on_its_composer():
-    mods = {m for m, _l, _c in _imports(ENGINES / "base.py")}
+    mods = {m for m, _l, _c, _n in _imports(ENGINES / "base.py")}
     assert "meshpipeline.engines.registry" not in mods, (
         "engines/base.py imports engines.registry again - the contract hub depends on the module "
         "that composes it, and a deferred import only hides the cycle")
@@ -133,9 +155,17 @@ def test_no_new_engine_bundle_imports_another_engines_internals():
     found = set()
     for bundle in bundles:
         for py in bundle.rglob("*.py"):
-            for mod, _ln, _ctx in _imports(py):
+            # EVERY FORM, not only the dotted prefix. A trailing-dot-only match let through the
+            # two most natural ways to write the very edge this pin exists to forbid:
+            # `from meshpipeline.engines.cfmesh_conjugate import conjugate` arrives with no trailing
+            # dot, and `from meshpipeline.engines import cfmesh_conjugate` arrives as the package.
+            # Both were invisible here while test_a_shared_peer_imports_no_engine_bundle - written
+            # later, to protect what this one protects - already matched the exact form. Proved by
+            # injecting each form into engines/bodyfit/gates.py: the old matcher passed on both.
+            for mod, _ln, _ctx in _import_targets(py):
                 for other in names - {bundle.name}:
-                    if mod.startswith(f"meshpipeline.engines.{other}."):
+                    if mod == f"meshpipeline.engines.{other}" or mod.startswith(
+                            f"meshpipeline.engines.{other}."):
                         found.add(f"{py.relative_to(SRC).as_posix()} -> {mod}")
     new_edges = sorted(found - KNOWN_CROSS_ENGINE_EDGES)
     assert not new_edges, "NEW cross-engine internal imports: " + "; ".join(new_edges)
@@ -148,7 +178,7 @@ def test_no_new_engine_bundle_imports_another_engines_internals():
 def test_the_moved_contracts_introduced_no_cross_engine_edge():
     for bundle in sorted(p for p in ENGINES.iterdir() if p.is_dir()):
         for py in bundle.rglob("*.py"):
-            for mod, ln, _ctx in _imports(py):
+            for mod, ln, _ctx, _nm in _imports(py):
                 assert not (mod.startswith("meshpipeline.engines.") and mod.endswith(
                     (".gates", ".review_types")) and mod.count(".") > 3), (
                     f"{py.relative_to(SRC)}:{ln} imports {mod} - a per-engine copy of a shared "
@@ -239,7 +269,7 @@ def test_a_shared_peer_imports_no_engine_bundle():
     for peer in SHARED_ENGINE_PEERS:
         path = ENGINES / peer
         assert path.exists(), f"engines/{peer} is gone - update SHARED_ENGINE_PEERS"
-        for mod, ln, ctx in _imports(path):
+        for mod, ln, ctx, _nm in _imports(path):
             for bundle in bundles:
                 if mod == f"meshpipeline.engines.{bundle}" or mod.startswith(
                         f"meshpipeline.engines.{bundle}."):
@@ -251,7 +281,7 @@ def test_a_shared_peer_imports_no_engine_bundle():
 
 
 def test_the_shared_openfoam_table_imports_no_engine():
-    mods = {m for m, _l, _c in _imports(ENGINES / "openfoam_criteria.py")}
+    mods = {m for m, _l, _c, _n in _imports(ENGINES / "openfoam_criteria.py")}
     offenders = sorted(m for m in mods
                        if m.startswith("meshpipeline.engines.")
                        and m != "meshpipeline.engines.review_types")
