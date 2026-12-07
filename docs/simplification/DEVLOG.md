@@ -4229,3 +4229,19 @@ checked by its source (as the face map's other checks are).
 | 1 | (nit) `REFUSAL_WORDS["late"]` could never be said - the widened late branch takes every late refusal first - and its "within its time limit" had no clear "its" | the late branch says it when no limit was recorded ("within the removal's time limit"); one recorded is still named |
 
 No rescreen: what is removed is not changed.
+
+## 2026-12-07 - a hundred-and-sixty-seventh review (the worker's path, fresh): a measured feature is the volume
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit, reproduced) the volume cap's trim, when nothing fit, was called "late" whenever the clock had passed by its end - a part whose every feature was measured and each alone over the cap, measured one at a time past the 60 s slice, was told the removal ran out of time, its rows `not_verified` | the trim says why it kept nothing (`why_none`): "late" only for a feature the clock left unmeasured, counted as such; the rows keep the cap's reason |
+
+Kept: a corner refusal whose causes are mixed with a kernel failure names one of them (rare; the part is meshed as
+uploaded either way, and the result says so).
+
+No rescreen: what is removed is not changed.
+
+Live, bbd151f98 (passes 164-165: no marking buttons without a face map): own load simplified - 24 fillets under the
+marked supports and loads, less than 0.001% (limit 0.10%), the check 136 s, staging 3.3 s; the buttons shown on a part
+with its map and the picks made; the three progress lines; marks: stale 409, ok 200; unticked: succeeded, no section;
+ticked: succeeded, 24 fillets at 0.003% under the standard load (check 38 s).

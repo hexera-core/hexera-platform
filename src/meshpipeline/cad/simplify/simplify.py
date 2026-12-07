@@ -428,11 +428,13 @@ def _t0_kind(exc: SimplifyRefused) -> str:
 
 
 def _within_volume_cap(shape, removed: Sequence[str], sigs: dict, tol: float, t0: dict,
-                       deadline: float | None = None):
+                       deadline: float | None = None, why_none: dict | None = None):
     """The removed set cut down to fit the volume cap: each feature's own volume change measured on the original, the
     smallest kept while their sum stays inside the cap (one large functional bore must not sink every small fillet),
     then removed together again. (shape, kept ids, {id: why not}) or None when nothing fits - and (None, [], {id: why
-    not}) when the set that fits could not be removed: the kernel's failure, never said as the volume."""
+    not}) when the set that fits could not be removed: the kernel's failure, never said as the volume. `why_none`, when
+    given, is filled with why each feature was not kept when nothing fits: the removal's clock (REMOVE_LATE_WHY) only
+    for one it left unmeasured - a feature measured over the cap is the volume, however long its measuring took."""
     from meshpipeline.cad.simplify.verify import volume
 
     v0 = float(t0.get("volume_before") or volume(shape))
@@ -458,6 +460,8 @@ def _within_volume_cap(shape, removed: Sequence[str], sigs: dict, tol: float, t0
             total += own[fid]
     too_much = {fid: why_not.get(fid, VOLUME_CAP_WHY) for fid in removed if fid not in keep}
     if not keep:
+        if why_none is not None:
+            why_none.update(too_much)
         return None
     out, done, failed = remove_features(shape, [(fid, sigs[fid]) for fid in keep], tol, deadline=deadline)
     too_much.update(failed)
@@ -851,15 +855,19 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         # THE TRIM'S OWN SLICE of the removal clock, inside the attempt's: the first removal may have spent all of its
         # own (one kernel call per feature when the joint call fails), and a smaller set must still be tried
         trim_deadline = min(deadline, time.monotonic() + float(scfg.CAD_SIMPLIFY_REMOVE_S))
-        trimmed = (_within_volume_cap(shape, removed, sigs, tol, exc.measurements, deadline=trim_deadline)
+        why_none: dict[str, str] = {}
+        trimmed = (_within_volume_cap(shape, removed, sigs, tol, exc.measurements, deadline=trim_deadline,
+                                      why_none=why_none)
                    if _only_volume(exc) else None)
         if trimmed is None:
-            # ...and when its clock, not the volume, stopped it, the refusal says so - never "too much volume"
-            late = _only_volume(exc) and time.monotonic() >= trim_deadline
+            # ...and when its clock, not the volume, stopped it - a feature left unmeasured - the refusal says so:
+            # never "too much volume". One measured over the cap is the volume, however late its measuring ended
+            failed.update(why_none)
+            late = sum(1 for w in why_none.values() if w == REMOVE_LATE_WHY)
             measurements.update(t0=exc.measurements, operations=_rows(chosen, skipped, failed, None),
                                 refusal="late" if late else _t0_kind(exc))
             if late:
-                measurements.update(remove_out_of_time=len(removed), remove_s=float(scfg.CAD_SIMPLIFY_REMOVE_S))
+                measurements.update(remove_out_of_time=late, remove_s=float(scfg.CAD_SIMPLIFY_REMOVE_S))
                 raise SimplifyRefused(f"the features that fit the volume cap could not be removed within the "
                                       f"{scfg.CAD_SIMPLIFY_REMOVE_S:.0f} s removal limit",
                                       measurements=measurements) from None

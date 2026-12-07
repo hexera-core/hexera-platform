@@ -167,7 +167,7 @@ def test_a_trimmed_set_the_kernel_will_not_remove_is_refused_as_a_failed_removal
     from meshpipeline.cad.simplify import simplify as S
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_VOLUME_CHANGE", 0.003)
     monkeypatch.setattr(S, "_within_volume_cap",
-                        lambda shape, removed, sigs, tol, t0, deadline=None:
+                        lambda shape, removed, sigs, tol, t0, deadline=None, why_none=None:
                         (None, [], dict.fromkeys(removed, "the kernel refused it")))
     src = _write_plate(tmp_path / "part.step")
     with pytest.raises(SimplifyRefused) as err:
@@ -205,6 +205,30 @@ def test_a_trim_its_clock_stopped_is_refused_as_late_not_as_too_much_volume(tmp_
         simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0, 2.0}, []))
     m = caught.value.measurements
     assert m["refusal"] == "late" and m["remove_out_of_time"] == 2
+
+
+def test_features_measured_over_the_cap_are_the_volume_however_late_their_measuring_ended(tmp_path, monkeypatch):
+    # every hole alone is over the cap, and measuring them one at a time ended past the trim's clock: each WAS measured,
+    # so the refusal is the volume - never "could not be removed within the removal limit" - and the rows say the cap
+    import time
+
+    from meshpipeline.cad.simplify import simplify as S
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_VOLUME_CHANGE", 1e-6)
+    monkeypatch.setattr(scfg, "CAD_SIMPLIFY_REMOVE_S", 1.0)
+    real = S.remove_features
+
+    def slow_single(shape, features, tol, deadline=None):
+        got = real(shape, features, tol, deadline=deadline)
+        if len(features) == 1:
+            time.sleep(0.6)                    # one kernel call per feature on a big part
+        return got
+    monkeypatch.setattr(S, "remove_features", slow_single)
+    src = _write_plate(tmp_path / "part.step")
+    with pytest.raises(SimplifyRefused) as caught:
+        simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0, 2.0}, []))
+    m = caught.value.measurements
+    assert m["refusal"] == "volume" and "remove_out_of_time" not in m
+    assert {o.get("reason") for o in m["operations"]} == {VOLUME_CAP_WHY}
 
 
 def test_a_check_that_cannot_run_here_is_unavailable_not_a_refusal(tmp_path):
