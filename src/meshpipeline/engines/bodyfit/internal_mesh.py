@@ -554,9 +554,43 @@ def put_back(W: np.ndarray, WF: np.ndarray, V: np.ndarray, F: np.ndarray, reach:
     from meshpipeline.cad.alpha_wrap.project import project_back
     V = np.asarray(V, float)
     F = np.asarray(F, np.int64)
-    W2, prec = project_back(W, WF, V[F], np.ones(len(F), bool), float(reach), reach_offsets=1.0)
+    # PUT-1: undone round flat overlaps too - the wall gate refuses them as crossings and cannot part them (b001_017,
+    # a fan: the put-back's own test read 0 crossings, the gate's 5,389; the run ended at the wall)
+    W2, prec = project_back(W, WF, V[F], np.ones(len(F), bool), float(reach), reach_offsets=1.0, overlaps=True)
     prec["rule"] = PUT_BACK_RULE
     return W2, prec
+
+
+#: PUT-2: the user's words when the wall is meshed as the remesher laid it, not put back on the CAD
+NOT_PUT_BACK_WORDS = ("the wall's triangles could not all be laid back exactly on your CAD without crossing each other, "
+                      "so the wall was meshed as the remesher drew it: within about {off:.3g} mm of your CAD surface")
+
+
+def _not_put_back(W, WF, WL, law, hmin: float, hmax: float, rr: dict, rec: dict):
+    """PUT-2: (points, triangles, labels, checks) of the remeshed wall gated as the remesher laid it, or None when that
+    does not come clean either. Recorded (rec["put_back_skipped"], with the words told on the delivered mesh)."""
+    from meshpipeline.cad.alpha_wrap import gate as G
+    from meshpipeline.cad.alpha_wrap.mesh_ops import float32_round
+    from scipy.spatial import cKDTree
+    t0 = time.monotonic()
+    tol = 0.5 * float((rr.get("hausdorff_mm") or [hmax / 20.0])[0])
+    W3, WF3, _g = G.gate(W, WF, tol=tol, target=np.clip(law.many(W), hmin, hmax))
+    W3 = float32_round(W3)
+    ck3 = G.checks(W3, WF3)
+    ok = bool(ck3["passes"] or G.handed_on(ck3))
+    off = float((rr.get("hausdorff_mm") or [hmax / 20.0])[0])
+    rec["put_back_skipped"] = {"rule": "PUT-2", "passes": ok, "crossing_triangles": ck3.get("crossing_triangles"),
+                               "seconds": round(time.monotonic() - t0, 1),
+                               **({"words": NOT_PUT_BACK_WORDS.format(off=off)} if ok else {})}
+    if not ok:
+        return None
+    rec["gate"]["checks"] = ck3
+    if len(WF3) == len(WF) and np.array_equal(WF3, WF):
+        L3 = np.asarray(WL, np.int64)
+    else:
+        _d, j = cKDTree(np.asarray(W)[WF].mean(axis=1)).query(W3[WF3].mean(axis=1))
+        L3 = np.asarray(WL, np.int64)[j]
+    return W3, WF3, L3, ck3
 
 
 def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
@@ -620,6 +654,7 @@ def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
     rec["remesh_s"] = round(time.monotonic() - t0, 1)
     assert W is not None and WF is not None and WL is not None
     WL = np.asarray(WL, np.int64)
+    W_remeshed = np.asarray(W, float).copy()      # PUT-2: the wall as the remesher laid it, kept for the last try
     W, rec["put_back"] = put_back(W, WF, V, F, PUT_BACK_REACH_CELLS * hmax)
     target = np.clip(law.many(W), hmin, hmax)
     W2, WF2, grec = G.gate(W, WF, tol=0.5 * float((rr.get("hausdorff_mm") or [hmax / 20.0])[0]), target=target)
@@ -649,6 +684,13 @@ def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
                 W2, WF2, L2, ck = W3, WF3, L3, ck3
                 rec["gate"]["checks"] = ck
                 rec["pieces_dropped"] = dropped
+    if not ck["passes"] and not G.handed_on(ck):
+        # PUT-2, ONE BAD SPOT NEVER ENDS THE RUN: the put-back wall would not come clean, nor its spots grafted - the
+        # wall as the remesher laid it (on a smooth surface through the staged points, never more than its own
+        # Hausdorff bound off them) is gated instead, and the user told the wall was not put back on the CAD
+        got = _not_put_back(W_remeshed, WF, WL, law, hmin, hmax, rr, rec)
+        if got is not None:
+            W2, WF2, L2, ck = got
     if G.handed_on(ck):
         # WALL-join1: only flat folds or needles left (WALL-tmp37) - the rim clean below and the fill's fold mend take
         # them where they are; placed in the record

@@ -994,6 +994,10 @@ async def tell_local_fixes(ws: Path, result: dict, publish) -> None:
         said = str((s.get("pieces_dropped") or {}).get("words") or "")
         if said:
             await _tell(publish, said[:1].upper() + said[1:] + ".", "bodyfit:pieces-dropped")
+        said = str((s.get("put_back_skipped") or {}).get("words") or "")
+        if said:
+            # PUT-2: the wall meshed as the remesher laid it (internal_mesh._not_put_back)
+            await _tell(publish, said[:1].upper() + said[1:] + ".", "bodyfit:wall-not-put-back")
     gone = rep.get("spaces_not_meshed") or []
     if gone:
         from meshpipeline.cad.internal_surface import leave_as_wall
@@ -1397,16 +1401,23 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     await run.fence("accept native mesh output")
     ok = result.get("rc") == 0
     surf = (result.get("bodyfit") or {}).get("surface") or {}
-    if not ok and rec.get("source") != "inside_wrap" and surf and not surf.get("ok"):
+    # INS-54b: the CAD faces' wall WAS made but no route filled it with a single cell (b001_022, a fan: HXT, Delaunay
+    # and the frontal filler all made nothing on it) - the same one try of the inside wrap's wall, never the end
+    tried = [r for r in (result.get("bodyfit") or {}).get("routes") or [] if isinstance(r, dict)]
+    unfilled = bool(surf.get("ok")) and bool(tried) and not any(int(r.get("cells") or 0) for r in tried)
+    if not ok and rec.get("source") != "inside_wrap" and surf and (not surf.get("ok") or unfilled):
         # INS-54, ONE TRY: the CAD fluid was built but its faces could not be meshed (gmsh "Impossible to mesh periodic
         # surface" on closed faces: 145189, 147264's finer wall) - the inside wrap's wall is triangles remeshed by mmgs,
         # so gmsh never meshes those CAD faces; the hex core meshes that before it steps aside
-        why_s = " ".join(str(surf.get("why") or "the surface step stopped").split())[:200]
+        why_s = ("no route filled the wall" if unfilled
+                 else " ".join(str(surf.get("why") or "the surface step stopped").split())[:200])
         logger.warning("bodyfit internal: the fluid's CAD faces could not be meshed (%s) - trying the inside wrap's "
                        "wall (INS-54) - job_id=%s", why_s, job_id)
         try:
             got = await asyncio.to_thread(_inside_wrap_staging, ws, state,
-                                          "the faces of the fluid built from your CAD could not be meshed")
+                                          "the wall built from your CAD's fluid faces could not be filled with cells"
+                                          if unfilled else "the faces of the fluid built from your CAD could not be "
+                                                           "meshed")
         except Exception:  # noqa: BLE001 - no wrap: the failure below stands as it was
             logger.info("bodyfit internal: the inside wrap did not build the wall", exc_info=True)
             got = None
@@ -1425,8 +1436,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         if plan2 is not None:
             plan2 = P.write_spec(ws, {**plan2, "routes_alone": engine_named(state)})
             note_native_payload(ws, [m for m in [*PAYLOAD, *space_files(plan2)] if (ws / m).exists()])
-            await _tell(publish, "The fluid's own faces could not be meshed, so the hex core meshes the wall built by "
-                                 "wrapping your part's inside instead.", "bodyfit:inside-wrap")
+            await _tell(publish, ("The wall built from the fluid's own faces could not be filled with cells"
+                                  if unfilled else "The fluid's own faces could not be meshed")
+                        + ", so the hex core meshes the wall built by wrapping your part's inside instead.",
+                        "bodyfit:inside-wrap")
             with mesh_progress.relayed(publish, ws, 2, of=int(plan2.get("estimated_cells") or 0) or None,
                                        unit="cells"):
                 result = await asyncio.to_thread(
