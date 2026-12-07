@@ -1485,6 +1485,9 @@ def _scout_exact_rest(facts: dict, skin: Path, local_path: Path, work: Path, int
             perforated_openings(facts, shape, prepared)
         # FLOW-9: a part read as a body the map finds a way through is asked, with that way's mouths proposed
         through_part_openings(facts)
+        # INS-55: whatever proposed them, the openings are held to where fluid can actually get in
+        reach_openings(facts, skin_map(skin, facts))
+    _SKIN_MAP.clear()
     settle_flow_kind(facts)
     return facts, skin
 
@@ -1740,6 +1743,291 @@ def vet_by_map(facts: dict, imap) -> None:
     kept = [o for o in facts.get("openings") or [] if o.get("role") in ("inlet", "outlet")]
     if kept and not any(o.get("role") == "inlet" for o in kept):
         max(kept, key=lambda o: float(o.get("area_mm2") or 0.0))["role"] = "inlet"
+
+
+#: docs/RULES.md: an opening is proposed only where fluid can get in - a passage behind it that reaches another
+#: proposed opening, or a part read as the fluid itself - never solid metal, a blind hole or the open air round it
+REACH_RULE = "INS-55"
+#: how far behind a proposed opening its map is read, in the map's cubes (past the cap, into what it opens)
+REACH_BEHIND = (1.5, 2.5, 3.5, 5.0)
+
+#: the last skin's inside-space map (skin_holes reads it; reach_openings reads it again at the scout's end)
+_SKIN_MAP: dict = {}
+
+
+def _skin_key(skin) -> tuple | None:
+    try:
+        st = Path(skin).stat()
+        return str(skin), st.st_size, st.st_mtime_ns
+    except OSError:
+        return None
+
+
+def _remember_map(skin, imap) -> None:
+    _SKIN_MAP.clear()
+    key = _skin_key(skin)
+    if key is not None and imap is not None:
+        _SKIN_MAP[key] = imap
+
+
+def skin_map(skin, facts: dict | None = None):
+    """The inside-space map of the skin the stage draws (the one skin_holes read, kept), else read now - with the
+    surface's leaks closed when the check proposes closing them (INS-8), as the triangle scout reads it. None when
+    it cannot be read."""
+    key = _skin_key(skin)
+    if key is not None and key in _SKIN_MAP:
+        return _SKIN_MAP[key]
+    try:
+        import numpy as np
+
+        from meshpipeline.cad.inside_space import read_leaks
+        from meshpipeline.cad.open_ends import inside_map, surface
+        from meshpipeline.cad.stl_io import read_stl_triangles
+
+        mesh = surface(np.asarray(read_stl_triangles(Path(skin)), dtype=float).reshape(-1, 3, 3))
+        imap = inside_map(mesh) if mesh is not None else None
+        if imap is not None and facts is not None and proposed_leak_closing(facts):
+            imap = read_leaks(mesh, plain=imap) or imap
+    except Exception as exc:  # noqa: BLE001 - no map: the openings stand as read
+        logger.warning("geometry check: the skin's map could not be read (%s: %s)", type(exc).__name__, str(exc)[:200])
+        return None
+    _remember_map(skin, imap)
+    return imap
+
+
+def _pocket_at(imap, p) -> int | None:
+    import numpy as np
+
+    shape = np.asarray(imap.shape)
+    ijk = np.floor((np.asarray(p, dtype=float) - imap.origin) / imap.h).astype(np.int64)
+    if np.any(ijk < 0) or np.any(ijk >= shape):
+        return None
+    g = int(imap.labels[(ijk[0] * shape[1] + ijk[1]) * shape[2] + ijk[2]])
+    return next((pid for pid, gs in imap.pocket_labels.items() if g in gs), None)
+
+
+def space_behind(imap, o: dict) -> tuple[str, int | None]:
+    """What lies behind a proposed opening, read on the part's inside-space map a few cubes in from it (against the
+    way the fluid leaves by it): ("passage", pocket id) - space inside the part that is one of its passages;
+    ("blind", id) - a pocket too small to be a passage (a bolt hole's bore, a dimple); ("material", None) - inside a
+    closed shell (metal, or a body that is the fluid); ("outside", None) - the open air round the part; or ("", None)
+    when the map cannot tell (an opening narrower than its cubes see, off the grid, only walls)."""
+    import numpy as np
+
+    from meshpipeline.cad.inside_space import MIN_ACROSS
+    c, n = o.get("centroid_m"), o.get("normal")
+    if not c or not n or getattr(imap, "labels", None) is None:
+        return "", None
+    c, n = np.asarray(c, dtype=float), np.asarray(n, dtype=float)
+    if c.shape != (3,) or n.shape != (3,) or float(np.linalg.norm(n)) <= 0.0:
+        return "", None
+    n = n / float(np.linalg.norm(n))
+    d = float(o.get("diameter_mm") or 0.0) / 1000.0 or 2.0 * math.sqrt(max(float(o.get("area_m2") or 0.0), 0.0) / math.pi)
+    # ONE OF THE MAP'S OWN MOUTHS (about where it is, facing about its way): what the map read behind it stands - a
+    # hole into a slanted or curved face whose bore does not run along the face's normal is still that bore
+    for m in getattr(imap, "mouths", None) or []:
+        if float(np.dot(n, m.normal)) >= 0.5 and \
+                float(np.linalg.norm(c - m.centroid)) <= 0.5 * max(d, m.diameter, 2.0 * imap.h):
+            pocket = imap.passage_of(m.id)
+            if pocket is not None:
+                return "passage", pocket.id
+            if m.pockets:
+                return "blind", int(m.pockets[0])
+    if d < MIN_ACROSS * imap.h:
+        return "", None
+    pts = [c - k * imap.h * n for k in REACH_BEHIND]
+    for p, w in zip(pts, imap.where(pts)):
+        if w == "shell":
+            return "material", None
+        if w == "out":
+            return "outside", None
+        if w == "pocket":
+            pid = _pocket_at(imap, p)
+            if pid is None:
+                return "", None
+            return ("passage" if imap.pockets[pid].passage else "blind"), pid
+    return "", None
+
+
+def _pockets_near(imap, o: dict) -> set[int]:
+    """The pockets a few cubes behind an opening the map cannot judge (narrower than its cubes): every pocket a cube
+    beside its axis, from its own plane to five cubes in, lies in - the passages it may open into."""
+    import numpy as np
+
+    c, n = o.get("centroid_m"), o.get("normal")
+    if not c or not n or getattr(imap, "labels", None) is None:
+        return set()
+    c, n = np.asarray(c, dtype=float), np.asarray(n, dtype=float)
+    if c.shape != (3,) or n.shape != (3,) or float(np.linalg.norm(n)) <= 0.0:
+        return set()
+    n = n / float(np.linalg.norm(n))
+    off = np.array([(i, j, k) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)], dtype=float) * imap.h
+    found: set[int] = set()
+    for t in (0.5, 1.5, 2.5, 3.5, 5.0):
+        for p in c - t * imap.h * n + off:
+            pid = _pocket_at(imap, p)
+            if pid is not None:
+                found.add(pid)
+    return found
+
+
+def _thick_parts(imap, pid: int, points: dict[int, list]) -> dict[int, int | None]:
+    """Which piece of a passage each opening opens into once the passage is thinned by one cube all round: a seam
+    one or two cubes thin between parts (twelve bolt holes reaching the gap behind a base plate) parts the passage,
+    a way the fluid flows does not. A passage the map joined across a throat its cubes cannot see (one lining, INS-2)
+    is never parted. `points` are each opening's samples behind it; None where none lies in the thinned passage."""
+    import numpy as np
+    from scipy import ndimage
+
+    labels = imap.pocket_labels.get(pid) or []
+    if len(labels) != 1:
+        return {k: None for k in points}
+    shape = tuple(int(v) for v in imap.shape)
+    mask = (imap.labels == int(labels[0])).reshape(shape)
+    idx = np.argwhere(mask)
+    lo, hi = np.maximum(idx.min(axis=0) - 1, 0), np.minimum(idx.max(axis=0) + 2, shape)
+    sub = mask[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]]
+    st = ndimage.generate_binary_structure(3, 1)
+    lab, _n = ndimage.label(ndimage.binary_erosion(sub, structure=st), structure=st)
+    out: dict[int, int | None] = {}
+    for k, pts in points.items():
+        out[k] = None
+        for p in pts:
+            ijk = np.floor((np.asarray(p, dtype=float) - imap.origin) / imap.h).astype(np.int64) - lo
+            if np.all(ijk >= 0) and np.all(ijk < np.asarray(sub.shape)) and lab[tuple(ijk)] > 0:
+                out[k] = int(lab[tuple(ijk)])
+                break
+    return out
+
+
+def _behind_points(imap, o: dict) -> list:
+    import numpy as np
+
+    c, n = np.asarray(o["centroid_m"], dtype=float), np.asarray(o["normal"], dtype=float)
+    n = n / float(np.linalg.norm(n))
+    return [c - k * imap.h * n for k in (*REACH_BEHIND, 7.0, 9.0)]
+
+
+_REACH_WHY = {
+    "material": "solid material is behind it, so no fluid can get in there",
+    "blind": "it is a blind hole (a bolt hole, a dimple): the space behind it leads nowhere",
+    "outside": "behind it is the open air round the part, not a passage inside it",
+    "alone": "the space behind it reaches no other opening, so fluid could not flow through",
+    "seam": "the space behind it reaches the other openings only through a seam between parts a few cubes thin",
+}
+
+
+def reach_openings(facts: dict, imap) -> None:
+    """INS-55, AN OPENING IS PROPOSED ONLY WHERE FLUID CAN GET IN. Every opening the check proposes (whatever read it:
+    the faces, the map's mouths, a flat face's hole) is held to the part's inside-space map: behind it must be one of
+    the part's passages, and that passage must reach another proposed opening - or, for a part read as the fluid
+    itself, its own body. Solid metal behind it (a knob's dish, a fin's top, a tube that ends blind in a solid
+    fitting), a blind hole (a bolt hole), the open air (a big flat outside face), or a passage that leads to no other
+    opening: proposed as not an opening, with the reason in the notes; the user can still make it one. When no pair
+    is left the flow kind reads it (facts["reach"], application/flow_kind): flow around the part - or, for a part
+    that is hollow with one opening, the one question. An opening the map cannot judge (narrower than its cubes) is
+    left as it is, and so is a part whose map could not be read. Never fails the scout."""
+    try:
+        _reach_openings(facts, imap)
+        r = facts.get("reach") or {}
+        if r.get("dropped") and not r.get("pair") and (facts.get("inside") or {}).get("has_inside"):
+            # the map finds a way through the part all the same: its mouths are proposed (INS-2), held to it too
+            before = facts.get("openings")
+            map_openings(facts)
+            if facts.get("openings") is not before:
+                _reach_openings(facts, imap)
+                again = facts.get("reach") or {}
+                facts["reach"] = {**again, "dropped": [*r["dropped"], *(again.get("dropped") or [])],
+                                  "from_map": True, "judged_first": r.get("judged")}
+    except Exception as exc:  # noqa: BLE001 - the openings as read stand
+        logger.warning("geometry check: the openings could not be held to the map (%s: %s)", type(exc).__name__,
+                       str(exc)[:200])
+
+
+def _reach_openings(facts: dict, imap) -> None:
+    if imap is None or getattr(imap, "labels", None) is None:
+        return
+    if facts.get("check_mode") == "thermal" or facts.get("input_kind") == "solid-assembly":
+        return                                   # the file declares its openings
+    if (facts.get("perforated") or {}).get("proposed") or (facts.get("air_region") or {}).get("found"):
+        return                                   # a perforated plate's sides, the air round a part: not holes
+    ports = [o for o in facts.get("openings") or []
+             if isinstance(o, dict) and o.get("role") in ("inlet", "outlet") and not o.get("declared_by")]
+    if not ports:
+        return
+    fluid_body = str(facts.get("input_kind") or "") == "fluid-domain"
+    seen = {id(o): space_behind(imap, o) for o in ports}
+    # an opening the map cannot judge may still be the other end of a passage: the pockets right behind it
+    near: set[int] = set()
+    for o in ports:
+        if not seen[id(o)][0]:
+            near |= _pockets_near(imap, o)
+    # which piece of its passage each opening opens into, the passage thinned by a cube (a seam is no way through)
+    piece: dict[int, tuple] = {}
+    for pid in {p for w, p in seen.values() if w == "passage" and p is not None}:
+        mine = [o for o in ports if seen[id(o)] == ("passage", pid)]
+        if len(mine) < 2:
+            piece.update({id(o): (pid, None) for o in mine})
+            continue
+        parts = _thick_parts(imap, pid, {id(o): _behind_points(imap, o) for o in mine})
+        piece.update({k: (pid, v) for k, v in parts.items()})
+    why: dict[int, str] = {}
+    # AN ASSEMBLY'S FLUID SPLIT FROM ITS SOLIDS (cad/fluid_volume_check) closes the gaps between parts the skin's map
+    # floods through, and says which of its spaces each opening opens into: there the space it names decides - an
+    # opening needs another into the same space - and the map only says where solid material is behind one
+    spaced = facts.get("openings_from") == "fluid_volume"
+    in_space: dict[int, int] = {}
+    for o in ports:
+        if spaced and isinstance(o.get("space"), int):
+            in_space[o["space"]] = in_space.get(o["space"], 0) + 1
+    for o in ports:
+        what, pid = seen[id(o)]
+        if spaced and isinstance(o.get("space"), int):
+            if what == "material" and not fluid_body:
+                why[id(o)] = "material"
+            elif in_space[o["space"]] < 2:
+                why[id(o)] = "alone"
+            continue
+        if what == "material" and not fluid_body:
+            why[id(o)] = "material"
+        elif what in ("blind", "outside"):
+            why[id(o)] = what
+        elif what == "passage":
+            p, part = piece[id(o)]
+            # its partners: the other openings into the same passage - into the same piece of it, where both are
+            # known - or an opening the map cannot judge right behind which that passage lies
+            mates = [q for q in ports if q is not o and seen[id(q)] == ("passage", p)
+                     and (part is None or piece[id(q)][1] is None or piece[id(q)][1] == part)]
+            if not mates and p not in near:
+                why[id(o)] = "seam" if any(seen[id(q)] == ("passage", p) for q in ports if q is not o) else "alone"
+    record = {"rule": REACH_RULE, "judged": {str(o.get("id")): seen[id(o)][0] or "unknown" for o in ports},
+              "dropped": [o.get("id") for o in ports if id(o) in why]}
+    if not why:
+        facts["reach"] = {**record, "pair": True}
+        return
+    lines = []
+    for o in ports:
+        if id(o) in why:
+            o["role"] = "not_an_opening"
+            o["not_opening_reason"] = _REACH_WHY[why[id(o)]]
+            lines.append(f"{o.get('id')} ({o.get('name')}): {_REACH_WHY[why[id(o)]]}")
+    kept = [o for o in ports if id(o) not in why]
+    facts.setdefault("notes", []).append(
+        f"{len(lines)} opening(s) proposed as not openings, since fluid could not get in there - " + "; ".join(lines[:6])
+        + (f"; and {len(lines) - 6} more" if len(lines) > 6 else "") + f" ({REACH_RULE})")
+    pair = len(kept) >= 2
+    if pair and not any(o.get("role") == "inlet" for o in kept):
+        max(kept, key=lambda o: float(o.get("area_mm2") or 0.0))["role"] = "inlet"
+    if pair and not any(o.get("role") == "outlet" for o in kept):
+        min(kept, key=lambda o: float(o.get("area_mm2") or 0.0))["role"] = "outlet"
+    # A PART HOLLOW WITH ONE OPENING (an open box, a cup): fluid could fill it, but nothing flows through it
+    hollow = [imap.pockets[pid] for pid in {p for w, p in seen.values() if w in ("passage",) and p is not None}]
+    one_mouth = any(len(p.mouths) == 1 and p.passage for p in hollow)
+    facts["reach"] = {**record, "pair": pair, "hollow_one_opening": bool(not pair and one_mouth)}
+    if not pair:
+        for o in kept:                           # an opening alone is no way through
+            o["role"] = "not_an_opening"
+            o.setdefault("not_opening_reason", _REACH_WHY["alone"])
 
 
 #: INS-13: a passage's mouth is moved out to the flat face's hole of the same bore when that hole lies
@@ -2105,6 +2393,7 @@ def skin_holes(skin: Path, facts: dict | None = None) -> list[dict]:
                     f"bare, not holes in the part, and are not proposed as openings ({TESSELLATION_GAP_RULE})")
         if facts is not None:
             imap = inside_map(mesh) if mesh is not None else None
+            _remember_map(skin, imap)
             facts["inside"] = imap.facts() if imap is not None else {"rule": "INS-1", "mapped": False}
             if mesh is not None:
                 from meshpipeline.cad.scout_mesh import surface_health
@@ -2184,6 +2473,9 @@ def _scout_triangles(local_path: Path, work: Path, interp_ref, ref,
                 sewn = None
             if sewn is not None:
                 perforated_openings(facts, sewn)
+        # INS-55: whatever proposed them, the openings are held to where fluid can actually get in
+        reach_openings(facts, skin_map(skin, facts))
+        _SKIN_MAP.clear()
     settle_flow_kind(facts)
     return facts, skin
 
