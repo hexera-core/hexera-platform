@@ -71,9 +71,9 @@ REFUSAL_WORDS = {
     "inside_corner": ("Removing the features would leave sharp inside corners, which spoil stress results, so the part "
                       "was meshed as uploaded."),
     "removal_failed": "The features could not be removed cleanly, so the part was meshed as uploaded.",
-    # the removal's clock ran out (cad/simplify/simplify.py), its count of features unsaid - the trim's clock can run out
-    # before any feature was tried: the same words as a counted one without its limit (section)
-    "late": "The features could not be removed within its time limit, so the part was meshed as uploaded.",
+    # the removal's clock ran out (cad/simplify/simplify.py) and its limit was not recorded: said by section's late branch,
+    # which names the limit when it was
+    "late": "The features could not be removed within the removal's time limit, so the part was meshed as uploaded.",
     "shape": "Removing the features did not leave a valid solid, so the part was meshed as uploaded.",
     # the part's own volume read as nothing (an inside-out solid): the material moved cannot be bounded - never said to
     # be the simplified part's fault (cad/simplify/simplify.t0_checks)
@@ -373,9 +373,11 @@ def _section(state: Mapping) -> dict:
                                    f"results, and the rest could not be removed again within {limit}, so the part was "
                                    "meshed as uploaded.")
                     out["refusal"] = "inside_corner"
-                else:
+                elif checked.get("remove_s"):
                     out["said"] = (f"The features could not be removed within {limit}, so the part was meshed as "
                                    "uploaded.")
+                else:
+                    out["said"] = REFUSAL_WORDS["late"]
             elif checked["stopped"] or (checked["out_of_time"] and not checked["checked_count"]):
                 out["said"] = _out_of_time_said(checked)
             elif checked["abstained"]:

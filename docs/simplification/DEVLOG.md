@@ -4221,3 +4221,11 @@ that lands after the stage opened - could be deleted with every test passing; a 
 and polls one in (it fails with that line removed). Kept: the extra face-map read while a part waiting on its shell
 check is polled (one a minute per session, as `_has_face_map` already reads for confirmed marks); the endpoint's wiring
 checked by its source (as the face map's other checks are).
+
+## 2026-12-07 - a hundred-and-sixty-sixth review (passes 161-165 together): one wording for a late refusal
+
+| # | defect | fix |
+|---|---|---|
+| 1 | (nit) `REFUSAL_WORDS["late"]` could never be said - the widened late branch takes every late refusal first - and its "within its time limit" had no clear "its" | the late branch says it when no limit was recorded ("within the removal's time limit"); one recorded is still named |
+
+No rescreen: what is removed is not changed.
