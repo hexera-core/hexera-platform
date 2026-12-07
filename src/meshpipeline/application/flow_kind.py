@@ -220,6 +220,15 @@ def _geometry(facts: dict) -> Reading:
     if air.get("found"):
         return Reading(EXTERNAL, SURE["body"],
                        "the file is the air round a part: the fluid flows around the part", "air_region")
+    # INS-55: THE OPENINGS PROPOSED WERE WHERE NO FLUID GETS IN (application/geometry_check.reach_openings) and no
+    # inlet-outlet pair is left: nothing flows through it - a body in a flow, or, hollow with one opening, asked
+    reach: dict = facts["reach"] if isinstance(facts.get("reach"), dict) else {}
+    if reach.get("dropped") and reach.get("pair") is False and n < 2:
+        if reach.get("hollow_one_opening"):
+            return Reading(UNDECIDED, 0.5, "it is hollow with one opening: fluid could fill it, but no opening leads "
+                                           "through it to another", "one_opening")
+        return Reading(EXTERNAL, SURE["body"], "none of its openings lets fluid into a passage that leads to another "
+                                               "opening: a body in a flow", "no_way_in")
     if scout == INTERNAL and (facts.get("openings_from") == "fluid_volume" or body == "assembly_cavity"):
         return Reading(INTERNAL, SURE["cavity"], f"the parts close off a space inside them at {n} openings", "cavity")
     if body == "rotor" or overruled == "rotor":
