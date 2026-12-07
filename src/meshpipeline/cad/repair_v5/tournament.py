@@ -21,9 +21,12 @@ ties. An entrant a source REJECTS (an agent proposal off the class menu) is logg
 HEATS, per candidate, on its own copy (ops never mutate the state they are given):
   (a) apply: dropped when it does not apply (the op's or the parameter rule's reason) or a safety guard trips
       (`loss_guard`: catastrophic loss against the ORIGINAL input, or an output that is inside out);
+  (a2) the CHEAP SAME-PART CHECK from the op record (`edit_check`, lenient-rules plan section 5): dropped only when
+      it clearly FAILS; an "unreliable" answer keeps the candidate (the verifier judges the delivered file);
   (b) local validity on the touched bodies: dropped when the defect's code remains or a new hard code appears;
   (c) local mesh with the failing member on the touched bodies (mesher defects; `verify_local` does b and c).
-RANK: defect gone > no new failures > least geometric deviation > least volume change > rule seed > cheapest.
+RANK: defect gone > no new failures > same-part check (pass before unreliable) > least geometric deviation > least
+volume change > rule seed > cheapest.
 MOVED (CRS v5 fix #2): a candidate whose local check says the failure only MOVED (`loop.moving`: the worst element
 left with a better min SICN, the member still failing) is kept as progress only when nothing repaired the defect
 (best SICN first): the round's full check keeps or reverts it, the next round re-diagnoses the element where it went,
@@ -52,9 +55,11 @@ from meshpipeline.cad.repair_v4.local_verify import Defect, LocalResult
 from meshpipeline.cad.repair_v4.ops import REGISTRY, OpFailed
 from meshpipeline.cad.repair_v4.types import StableId
 from meshpipeline.cad.repair_v4.verdict import wall
-from meshpipeline.cad.repair_v4.verdict.assemble import PanelWallExhausted
+from meshpipeline.cad.repair_v4.verdict.assemble import PanelWallExhausted, same_part_rank
 from meshpipeline.cad.repair_v4.workspace import Workspace
+from meshpipeline.cad.repair_v5 import edit_check as EC
 from meshpipeline.cad.repair_v5 import events as EV
+from meshpipeline.cad.repair_v5 import mirror as MR
 
 Repair = Q.Repair
 Pair = tuple[StableId, StableId]
@@ -165,6 +170,8 @@ VARIANT_STEPS: dict[str, tuple[str, tuple[float, ...]]] = {
     "split_angle": ("max_deg", _SPLIT_ANGLES),
     # round 2 fix G: the fine angular split, one step either side of the measured angle
     "split_turn": ("max_deg", (5, 10, 15, 22.5, 30, 45, 90)),     # divisors of 90 (`facet_local.snap_turn`)
+    # lane G: the mirror break's cut share, one step either side (0.3 cleared 985's gmsh_alt locally, 0.37 left 0.0095)
+    "split_mirror": ("at", (0.25, 0.3, 0.37)),
     "tighten_tolerances": ("target_rel", (1e-6, 1e-5, 1e-4)),
     "trim_unbounded": ("pad_fraction", _TRIM_PADS),
     # v5 step 8: the sliver threshold, a decade either side of the default share of the part's volume
@@ -217,6 +224,10 @@ class Guarded:
     #: CRS rule 3: the destroyed-part SIGNAL (`loss.LossReport.reason`), never a refusal. A destroyed candidate ranks
     #: below every intact one in its heat (`_rank`); None = intact or not measured
     destroyed: str | None = None
+    #: the plain output / input volume ratio and the common volume's share of the input (`loss.LossReport`), for the
+    #: cheap same-part check (`edit_check`); None when not measured
+    volume_ratio: float | None = None
+    part_kept: float | None = None
 
 
 Guard = Callable[[Any, Workspace, Workspace], Guarded]
@@ -232,14 +243,16 @@ def loss_guard(pool: Any, before: Workspace, after: Workspace) -> Guarded:
 
     report = check_loss(pool, after.original, after.brep_path)
     change = abs(1.0 - float(report.volume_ratio)) if report.volume_ratio is not None else None
+    ratio, kept = report.volume_ratio, report.part_kept
     destroyed = (f"{report.reason} (part kept {report.part_kept}, lost bodies {list(report.lost_bodies)})"
                  if report.destroyed else None)
     inv = report.detail.get("inverted") or {}
     worse = int(inv.get("output") or 0) > int(inv.get("input") or 0) or int(inv.get("unorientable_output") or 0) > len(
         inv.get("unorientable_input") or ())
     if worse:
-        return Guarded(f"inside_out: the output has more inverted solids than the input ({inv})", change, destroyed)
-    return Guarded(None, change, destroyed)
+        return Guarded(f"inside_out: the output has more inverted solids than the input ({inv})", change, destroyed,
+                       ratio, kept)
+    return Guarded(None, change, destroyed, ratio, kept)
 
 
 #: keys under `Diff.params["measured"]` that are a geometric deviation in mm (faces.py `_two_way`, rebuild_face's
@@ -294,6 +307,8 @@ class Match:
     mesh_result: str | None = None
     #: which tournament of the run this candidate was in (1, 2, ...; 0 = not a tournament, e.g. the conformal pass)
     tournament: int = 0
+    #: the cheap same-part check's answer (`edit_check`: pass / fail / unreliable; None: not reached)
+    same_part: str | None = None
 
     def line(self) -> str:
         params = "; ".join(", ".join(f"{k}={Q._short(v)}" for k, v in sorted(p.items())) for p in self.params if p)
@@ -593,9 +608,18 @@ def find_siblings(pool: Any, ws: Workspace, defect: Defect) -> Defect | None:
 # (none): collapse_edge was "unaimable: aims at edges; the defect carries faces" in every round. The body's four
 # edges of 0.067 and 0.199 mm (two mirrored pairs, 1/65 and 1/22 of e) were never aimed. Lab 2026-12-01: collapsing
 # them (0.2 mm moved) took gmsh_prod on the WHOLE part from SICN 0.0051 to a pass (panel 1/4 -> 2/4).
-# So: a low_quality mesher defect a body fails alone, whose menu has collapse_edge and whose cause gives it nothing
-# to aim at, gets the body's edges under `TINY_EDGE_OF_E` x e as collapse_edge's ends. Only collapse_edge reads them;
-# its candidate is verified like every other.
+# So: a low_quality mesher defect a body fails alone, whose menu has collapse_edge, gets the body's edges under
+# `TINY_EDGE_OF_E` x e as collapse_edge's ends. Only collapse_edge reads them; its candidate is verified like every
+# other.
+# CRS v5 lane B (e63710eae340 and its six ABC copies of that part, standing set 2026-12-03): the gate used to be
+# "nothing else to aim at", and in that run the cause ALWAYS had something: the gmsh_prod site was a sliver region whose
+# 4.1 mm face carried its own short ends (collapse_edge: no_fit on every one), the gmsh_default site a small_edge region
+# that aimed one 0.067 mm edge with 1.1 mm riders (moved the part 1.24 mm, "moved"). The tiny edges, 14 mm from the
+# gmsh_prod worst element (past the narrow detector's 3 e reach), were never collapsed, and every low_quality
+# tournament on the housing came back unrepaired. Measured (local, 2026-12-04): the round-1 state of that run with the
+# housing's tiny edges collapsed (6 of 8; two 0.086 mm edges on a seam declined) took gmsh_prod 0.0051 -> pass and
+# gmsh_default 0.0026 -> pass on the WHOLE part. So the body's tiny edges now JOIN whatever the cause already aims
+# (`aim_tiny_edges`): the ends keep theirs, the size is the larger, and collapse_edge leaves any edge it cannot remove.
 
 #: an edge this many times under e (the defect's own) is tiny: a mesher cannot resolve it at that element size
 TINY_EDGE_OF_E = 0.05
@@ -604,15 +628,14 @@ MAX_TINY_EDGES = 8
 
 
 def wants_tiny_edges(defect: Defect, menu: Sequence[Repair]) -> bool:
-    """A low_quality MESHER defect a body fails alone, with collapse_edge on its menu and nothing for it to aim at
-    (no edge in its aim, no ends). Pure."""
+    """A low_quality MESHER defect a body fails alone, with collapse_edge on its menu, whose body's tiny edges were
+    not looked for yet. Pure."""
     from meshpipeline.cad.repair_v5 import quality as QL
 
     alone = (defect.measurement or {}).get("alone") or {}
     cause = defect.cause or {}
     return (defect.cls == QL.LOW_QUALITY and defect.kind == "mesher" and alone.get("what") == "body"
             and len(alone.get("bodies") or ()) == 1 and ("collapse_edge",) in tuple(menu)
-            and not cause.get("ends") and not any(str(e)[:1] == "E" for e in cause.get("aim") or ())
             and not cause.get("tiny_edges"))
 
 
@@ -625,12 +648,17 @@ def tiny_edges(faults: list, faces: set, e_mm: float) -> list:
 
 
 def aim_tiny_edges(defect: Defect, edges: list) -> Defect:
-    """`defect` with collapse_edge's ends and size set to `edges` (small_edge faults). Pure."""
+    """`defect` with `edges` (small_edge faults, its body's tiny edges) JOINED to collapse_edge's ends, first: the
+    ends it already had stay, and the size is the larger of its own and the tiny edges' (each collapse moves the part
+    no more than its own edge is long; the size only refuses a longer one). Pure."""
     from meshpipeline.cad.repair_v5 import quality as QL
 
+    old = dict(defect.cause or {})
     longest = max(float(f.measured["length_mm"]) for f in edges)
-    cause = {**(defect.cause or {}), "ends": [f.entity for f in edges], "max_length_mm": QL.SIZE_MARGIN * longest,
-             "tiny_edges": [f.entity for f in edges]}
+    tiny = [f.entity for f in edges]
+    size = max(QL.SIZE_MARGIN * longest, float(old.get("max_length_mm") or 0.0))
+    cause = {**old, "ends": list(dict.fromkeys([*tiny, *(old.get("ends") or [])])), "max_length_mm": size,
+             "tiny_edges": tiny}
     return dataclasses.replace(defect, cause=cause,
                                rule=f"{defect.rule}; + {len(edges)} tiny edge(s) of its body for collapse_edge "
                                     f"(<= {longest:.3g} mm)")
@@ -674,13 +702,14 @@ class _Run:
     partial: bool = False                # fix #2: moved, not repaired
     cleared: bool = False                # moved because the crossing is gone (`crossing_cleared`): carry-on progress
     sicn: float | None = None            # the member's min SICN on the region after it (a moved candidate's rank)
+    same_part: str | None = None         # the cheap same-part check's answer (`edit_check`)
 
 
 def _take(run: _Run, done: _Run) -> None:
     """Copy a finished heat (run on a private copy) back onto the run the tournament logs."""
     run.match, run.ws, run.gone, run.new_hard = done.match, done.ws, done.gone, done.new_hard
     run.checked, run.local_s, run.partial, run.sicn = done.checked, done.local_s, done.partial, done.sicn
-    run.cleared = done.cleared
+    run.cleared, run.same_part = done.cleared, done.same_part
 
 
 def pairs_by_volume(defect: Defect) -> list[Pair]:
@@ -728,6 +757,10 @@ class Tournament:
     sibling_finder: Callable[[Any, Workspace, Defect], Defect | None] = find_siblings
     #: (pool, state, defect) -> the defect with collapse_edge aimed at its body's tiny edges, or None
     tiny_edge_finder: Callable[[Any, Workspace, Defect], Defect | None] = find_tiny_edges
+    #: (pool, state, defect) -> the defect with split_mirror aimed at its bodies' mirror pairs, or None (`mirror`)
+    mirror_finder: Callable[[Any, Workspace, Defect], Defect | None] = MR.find_mirror
+    #: the CHEAP SAME-PART CHECK each heat runs from the op record (lenient-rules plan section 5); None: not run
+    same_part: EC.CheapSamePart | None = EC.cheap_check
 
     def _deadline(self) -> float | None:
         return None if self.deadline is None else self.deadline + self._credit
@@ -780,6 +813,16 @@ class Tournament:
                 step(f"{Q.defect_line(defect)} -> collapse_edge aimed at the body's tiny edges: "
                      f"{aimed.cause['tiny_edges']}")
                 defect = aimed
+        if MR.wants_mirror(defect) and self._loop_left() > MIN_SLICE_S:
+            try:
+                mirrored = self.mirror_finder(search, ws, defect)
+            except Exception as failed:  # noqa: BLE001 - a measurement that failed leaves the defect as diagnosed
+                step(f"{Q.defect_line(defect)} -> mirror pairs not measured: {type(failed).__name__}: {failed}")
+                mirrored = None
+            if mirrored is not None:
+                step(f"{Q.defect_line(defect)} -> split_mirror aimed at {len(mirrored.cause['mirror_faces'])} "
+                     f"mirror pair(s) of its bodies: {mirrored.cause['mirror_faces']}")
+                defect = mirrored
         wide = None
         if wants_siblings(defect) and self._loop_left() > MIN_SLICE_S:
             try:
@@ -874,7 +917,7 @@ class Tournament:
         """(the winner's state, "") or (None, why nothing won). Every candidate is logged. `last_cleared` says
         whether a MOVED winner moved because its crossing is gone (`crossing_cleared`)."""
         self.last_cleared = False
-        brief = Brief(defect, tuple(sibling_menu(defect, self.menu_of(defect))), ws, pair)
+        brief = Brief(defect, MR.mirror_menu(defect, sibling_menu(defect, self.menu_of(defect))), ws, pair)
         head = Q.defect_line(defect, pair=pair)
         unrepairable = (defect.cause or {}).get("unrepairable")
         if unrepairable:
@@ -1146,6 +1189,14 @@ class Tournament:
                       heat="guard", result="guard_refused")
             m.wall_s = round(self.clock() - t0, 3)
             return run
+        if self.same_part is not None:
+            same = self.same_part(ws, applied.ws, list(applied.diffs),
+                                  volume_ratio=getattr(guarded, "volume_ratio", None),
+                                  part_kept=getattr(guarded, "part_kept", None))
+            # a clear fail is NOT dropped (#593: the verifier, not the cheap check, has the last word on same-part):
+            # it plays on and `_rank` puts it below every pass and unreliable candidate, so it wins only when
+            # nothing better survives
+            m.same_part = run.same_part = EC.rank_verdict(same)
         local_timeout = self._local_timeout()
         if local_timeout < min(MIN_LOCAL_S, self.local_timeout_s):
             self._set(run, applied=True, key=SLICE, heat="validity", result="not_checked",
@@ -1202,11 +1253,15 @@ class Tournament:
 
     @staticmethod
     def _rank(run: _Run, index: int) -> tuple:
-        """Gone first; then (fix #2) a moved candidate by its member's min SICN, best first; then least change."""
+        """Gone first; then (fix #2) a moved candidate by its member's min SICN, best first; then the cheap same-part
+        check (a pass before an unreliable answer, a clear fail last - ranked, never dropped); then least change."""
         m = run.match
         sicn = -(getattr(run, "sicn", None) or 0.0) if getattr(run, "partial", False) else 0.0
         # CRS rule 3: a destroyed part (`Guarded.destroyed`) is a strong fail signal - it wins a heat only when no
-        # intact candidate is left (it used to be refused outright)
+        # intact candidate that ALSO repairs the defect is left (it used to be refused outright). CHANGE AND REPORT
+        # (owner, 2026-12-04): a repair that removes the defect beats one that does not, destroyed or not; the
+        # signal is reported on the delivered part, never a reason to keep the defect
         destroyed = getattr(m, "destroyed", None) is not None
-        return (destroyed, not run.gone, run.new_hard, sicn, round((m.deviation_mm or 0.0) / DEVIATION_TIE_MM),
+        return (not run.gone, destroyed, run.new_hard, sicn, -same_part_rank(getattr(run, "same_part", None)),
+                round((m.deviation_mm or 0.0) / DEVIATION_TIE_MM),
                 round((m.volume_change or 0.0) / VOLUME_TIE), not run.entrant.seed, len(run.entrant.repair), index)

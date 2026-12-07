@@ -296,7 +296,8 @@ def test_acceptances_are_read_never_played():
     (False, False, True, False, True, False),   # default: waits for a person
     (True, False, True, True, False, True),     # the run's bypass: applied, auto-accepted
     (False, True, True, True, False, False),    # a person accepted it on the re-run
-    (False, False, False, False, False, False),  # no review screen here: not applied at all
+    # no review screen here (the default): APPLIED and reported (owner 2026-12-04, change and report)
+    (False, False, False, True, False, False),
 ])
 def test_the_review_decision(monkeypatch, bypass, accepted, review_on, applied, waiting, auto):
     import meshpipeline.settings.cad_repair as rcfg
@@ -489,3 +490,40 @@ def test_a_run_with_nothing_to_repair_opens_no_repair_lane(monkeypatch, enabled)
     state = {"job_id": "job-off", "repair_report": {"defects": [{"code": "gap"}]} if enabled else {}}
     asyncio.run(RA.node_repair_attempt(state))
     assert said == [], said
+
+
+def test_with_review_off_a_change_past_the_threshold_is_applied_reported_and_flagged(monkeypatch):
+    """CHANGE AND REPORT (owner 2026-12-04): no review screen here, no bypass - the change is applied (never the
+    original handed back), the section says so, and the customer sees a flag and the report's review row."""
+    import meshpipeline.settings.cad_repair as rcfg
+    from meshpipeline.pipeline.repair_attempt import _review_decision
+    from meshpipeline.render.repair_report import key_rows, repair_report_html
+    monkeypatch.setattr(rcfg, "CAD_REPAIR_REVIEW_ENABLED", False)
+    got = _review_decision({"repair_goal": {"goal": "meshing"}, "repair_directives": []}, _result(), ())
+    assert got["needs_review"] and got["applied"] and got["applied_without_review"]
+    assert not got["waiting_for_review"] and not got["auto_accepted"]
+    sec = dict(RR.section(_state(_result(), applied=True, applied_without_review=True, needs_review=True),
+                          choice="meshing"))
+    assert sec["applied"] and sec["applied_without_review"]
+    assert any("more than we apply automatically" in f for f in sec["flags"])
+    assert ("Review", "Applied without review (review isn't available here): check the changes below") \
+        in key_rows(sec)
+    assert "more than we apply automatically" in repair_report_html(sec)
+
+
+@pytest.mark.parametrize("review_on", [True, False])
+def test_a_change_the_person_left_on_the_review_is_never_applied(monkeypatch, review_on):
+    import meshpipeline.settings.cad_repair as rcfg
+    from meshpipeline.pipeline.repair_attempt import _review_decision
+    monkeypatch.setattr(rcfg, "CAD_REPAIR_REVIEW_ENABLED", review_on)
+    monkeypatch.setattr(RR, "left_by_person", lambda directives: True)
+    got = _review_decision({"repair_goal": {"goal": "meshing"}, "repair_directives": []}, _result(), ())
+    assert not got["applied"] and not got["waiting_for_review"] and not got["applied_without_review"]
+
+
+def test_with_review_on_a_change_past_the_threshold_still_waits(monkeypatch):
+    import meshpipeline.settings.cad_repair as rcfg
+    from meshpipeline.pipeline.repair_attempt import _review_decision
+    monkeypatch.setattr(rcfg, "CAD_REPAIR_REVIEW_ENABLED", True)
+    got = _review_decision({"repair_goal": {"goal": "meshing"}, "repair_directives": []}, _result(), ())
+    assert not got["applied"] and got["waiting_for_review"] and not got["applied_without_review"]

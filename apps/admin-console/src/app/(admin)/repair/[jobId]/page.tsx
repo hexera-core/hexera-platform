@@ -1,10 +1,12 @@
 import Link from "next/link";
 
 import { Alert, EmptyState, Panel, StatRow } from "@/app/_components/panel";
+import { VerifierPanel } from "@/app/_components/verifier-panel";
 import {
   compactDate,
   describeDefectSize,
   formatPoint,
+  readJobRunLog,
   readRepairJob,
   repairDecisionLabel,
   repairRouteLabel,
@@ -13,6 +15,7 @@ import {
   type RepairAttemptRow,
   type RepairDecisionRow,
 } from "@/lib/admin/read";
+import { verifierVerdicts } from "@/lib/admin/run-log";
 
 import { RepairClaimForm, RepairDecisionForm } from "../forms";
 
@@ -109,6 +112,23 @@ function DecisionHistory({ decisions }: { decisions: readonly RepairDecisionRow[
   );
 }
 
+// The verifier writes at the END of a repair, so a long run's verdict can sit past the first page of its log: read
+// every page (following `last_seq`), up to a bound, and keep only the verdicts.
+const MAX_LOG_PAGES = 25;
+
+async function readVerdicts(simulationJobId: string) {
+  const out = [];
+  let after = 0;
+  for (let page = 0; page < MAX_LOG_PAGES; page++) {
+    const read = await readJobRunLog(simulationJobId, after);
+    if (!read.data) break;
+    out.push(...verifierVerdicts(read.data.records));
+    if (!read.data.more || read.data.last_seq <= after) break;
+    after = read.data.last_seq;
+  }
+  return out;
+}
+
 export default async function RepairJobPage({
   params,
 }: {
@@ -128,6 +148,9 @@ export default async function RepairJobPage({
 
   const { attempts, available_decisions: available, decisions, job, recommendation } =
     detail.data;
+  // THE VERIFIER'S VERDICT lives in the run's log (`v5_verifier`); a run with no log (expired, or before the
+  // verifier) simply shows no panel
+  const verdicts = job.simulation_job_id ? await readVerdicts(job.simulation_job_id) : [];
 
   return (
     <>
@@ -261,6 +284,8 @@ export default async function RepairJobPage({
           </div>
         )}
       </Panel>
+
+      <VerifierPanel verdicts={verdicts} />
 
       <Panel title="CAD Repair System evidence" heading={`${attempts.length} attempt(s)`}>
         {attempts.length === 0 ? (

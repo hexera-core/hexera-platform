@@ -34,14 +34,19 @@ def test_a_destroyed_candidate_ranks_below_every_intact_one() -> None:
         return SimpleNamespace(gone=gone, new_hard=False, entrant=SimpleNamespace(seed=False, repair=("op",)),
                                match=SimpleNamespace(deviation_mm=0.0, volume_change=0.0, destroyed=destroyed))
 
+    # CHANGE AND REPORT (owner 2026-12-04): a repair that clears the defect beats one that does not, destroyed or not
     ranked = sorted([(run("part_volume_lost", True), 0), (run(None, False), 1)], key=lambda x: T.Tournament._rank(*x))
-    assert ranked[0][1] == 1     # the intact candidate that did not clear the defect still outranks the fragment
+    assert ranked[0][1] == 0
+    # between two candidates that both clear it, the intact one still wins
+    ranked = sorted([(run("part_volume_lost", True), 0), (run(None, True), 1)], key=lambda x: T.Tournament._rank(*x))
+    assert ranked[0][1] == 1
 
 
-def test_a_delivered_destroyed_part_is_flagged_for_review() -> None:
+def test_a_delivered_destroyed_part_is_flagged_and_delivered_not_held() -> None:
     lost = LS.LossReport(measured=True, part_kept=0.01, volume_ratio=0.01)
     sp = same_part(None, lost, [{"op": "defeature", "params": {}}])
     v = SimpleNamespace(clean=True, panel=(), faithful=None)
     out = R.from_v5(choice="meshing", input_verdict=SimpleNamespace(clean=False, panel=()), final_verdict=v,
                     delivered=True, history=(), matches=(), seconds=1.0, spend_usd=0.0, same_part=sp)
-    assert {R.SAME_PART_FAIL, R.PART_DESTROYED} <= set(out.flags) and out.needs_review
+    # CHANGE AND REPORT (owner 2026-12-04): flagged and reported, never held back for review by the flags alone
+    assert {R.SAME_PART_FAIL, R.PART_DESTROYED} <= set(out.flags) and not out.needs_review

@@ -551,7 +551,10 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0915 - one linear sc
                     procs[k] = start(k)
                     continue
             rcs[k] = v.returncode
-            if v.returncode != 0:
+            # A side that FINISHED its wave with some units non-zero (a refused file, a budget ceiling) still collected
+            # everything it ran; stopping the other side then throws away a whole measurement for one refused row.
+            finished_wave = "FINISHED WITH" in out or "collected into" in out
+            if v.returncode != 0 and not finished_wave:
                 for other, w in procs.items():
                     if other not in rcs and w.poll() is None:
                         print(f"{k} exited {v.returncode}: stopping {other} (its VMs are deleted on the way out)")

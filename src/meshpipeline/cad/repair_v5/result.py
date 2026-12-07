@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -122,6 +122,18 @@ class RepairResultV5:
     spend_usd: float = 0.0
     needs_review: bool = False
     auto_accepted: bool = False
+    #: the verifier's ONE plain paragraph for the customer: what changed and why it is still their part (CRS v5 plan
+    #: 2026-12-02 section 4). Empty when nothing was delivered or the verifier did not run.
+    summary: str = ""
+    #: CHANGE AND REPORT (owner, 2026-12-04): what the delivered output changed, one plain line each (features removed,
+    #: thickened or merged and their sizes; the part's size, volume and body-count deltas), from
+    #: `change_report.plain_lines`. Empty when nothing was delivered.
+    changes: tuple[str, ...] = ()
+    #: the final same-part check in plain words (`change_report.plain_check`): still your part, or "changes may be
+    #: significant" - the part is delivered either way. "" when nothing was delivered.
+    check: str = ""
+    #: the verifier's reasons a customer may read (`change_report.plain_reasons`), at most three
+    check_reasons: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         out = asdict(self)
@@ -130,6 +142,8 @@ class RepairResultV5:
                                                       "points": [list(x) for x in p.location.points]}}
                            for p in self.problems]
         out["flags"] = list(self.flags)
+        out["changes"] = list(self.changes)
+        out["check_reasons"] = list(self.check_reasons)
         return out
 
     @classmethod
@@ -143,8 +157,11 @@ class RepairResultV5:
                                                    for x in p["location"].get("points") or ())),
                     status=str(p["status"]), reason_text=str(p["reason_text"]), change_mm=p.get("change_mm"))
             for p in d.get("problems") or ())
-        return cls(**{**{k: v for k, v in d.items() if k not in ("problems", "flags")},
-                      "problems": problems, "flags": tuple(d.get("flags") or ())})
+        lists = ("problems", "flags", "changes", "check_reasons")
+        return cls(**{**{k: v for k, v in d.items() if k not in lists},
+                      "problems": problems, "flags": tuple(d.get("flags") or ()),
+                      "changes": tuple(str(x) for x in d.get("changes") or ()),
+                      "check_reasons": tuple(str(x) for x in d.get("check_reasons") or ())})
 
     @property
     def fixed(self) -> int:
@@ -249,10 +266,21 @@ GAP_CLOSED = "gap_closed"
 #: than its input (a fuse: the body count changed) are reviewed too
 GAP_OPENED = "gap_opened"
 BODIES_MERGED = "bodies_merged"
+#: owner 2026-12-04: a delivered part whose thin wall was thickened (`thicken_wall`) is reviewed
+WALL_THICKENED = "wall_thickened"
 #: CRS rule 3: the delivered part's metric check (`verdict.same_part`) failed - reviewed, never refused ...
 SAME_PART_FAIL = "same_part_fail"
 #: ... and, as its own flag, the destroyed-part signal (the old catastrophic-loss thresholds) fired
 PART_DESTROYED = "part_destroyed"
+#: the verifier said the delivered output is NOT the same part: it is still delivered (the best valid output the
+#: search found), flagged so (owner, 2026-12-02 decision 5). The flag alone does not hold the part for review.
+CHANGES_SIGNIFICANT = "changes_significant"
+#: flags that are said to the customer but never, by themselves, hold a delivered part for review. CHANGE AND REPORT
+#: (owner, 2026-12-04): a failed same-part check - the metrics' (`same_part_fail`, `part_destroyed`) or the
+#: verifier's (`changes_significant`) - never by itself keeps the customer's original: the clean output is delivered
+#: and the change reported (`RepairResultV5.changes` / `check`). A change past the auto-accept threshold still waits
+#: for review as before (`review_of`).
+NO_REVIEW_FLAGS = frozenset({CHANGES_SIGNIFICANT, SAME_PART_FAIL, PART_DESTROYED})
 
 
 def flags_of(volume_ratio: float | None, size_ratio: float | None) -> tuple[str, ...]:
@@ -279,7 +307,7 @@ def review_of(*, delivered: bool, max_change_mm: float | None, threshold_mm: flo
     if not delivered:
         return False, False
     beyond = (max_change_mm is not None and threshold_mm is not None and max_change_mm > threshold_mm)
-    needs = bool(beyond or flags)
+    needs = bool(beyond or any(f not in NO_REVIEW_FLAGS for f in flags))
     return needs, not needs
 
 
@@ -293,14 +321,22 @@ def _opt(x: Any) -> float | None:
 def from_v5(*, choice: str, input_verdict: Any, final_verdict: Any, delivered: bool, history: Iterable[dict],
             matches: Iterable[Any], seconds: float, spend_usd: float,
             auto_accept_mm: float | None = None, gap_closed: bool = False,
-            gap_opened: bool = False, same_part: Any = None) -> RepairResultV5:
+            gap_opened: bool = False, wall_thickened: bool = False, same_part: Any = None, summary: str = "",
+            changes_significant: bool = False, verifier_decided: bool = False,
+            change_report: Mapping[str, Any] | None = None) -> RepairResultV5:
     """The contract for a v5 run. `final_verdict` is the delivered part's full verdict (the input's when nothing was
     delivered). `gap_closed`: the delivered part's history closes a gap (`gap_close.closed_any`) - CLOSE AIR GAPS
     (owner 2026-11-30): every closure goes to review, whatever the deviation layer 3 measures for it. `gap_opened`:
     it opens a contact (`gap_close.opened_any`); a delivered part with fewer bodies than the input (layer 3's
     counts) is flagged `bodies_merged` - both reviewed (contact repair, 2026-11-30). `same_part`: the delivered part's
     `verdict.same_part.SamePartResult`; a fail is flagged `same_part_fail` (and `part_destroyed` when the destroyed-part
-    signal fired) and goes to review (CRS rule 3)."""
+    signal fired) and goes to review (CRS rule 3) - UNLESS the verifier decided (`verifier_decided`): its verdict wins
+    over the metrics, so then only its own "not the same part" is flagged (`changes_significant`, delivered without
+    holding the part for review). `summary`: the verifier's customer paragraph, kept only when it is plain.
+    `change_report`: `change_report.build`'s record of the delivered output; its plain lines become `changes`,
+    `check` and `check_reasons` (CHANGE AND REPORT, owner 2026-12-04)."""
+    from meshpipeline.cad.repair_v5 import change_report as CR
+
     clean = bool(getattr(final_verdict, "clean", False))
     problems = problems_from(history, matches=matches, delivered=delivered, clean=clean)
     panel = list(getattr(final_verdict, "panel", None) or ())
@@ -311,9 +347,13 @@ def from_v5(*, choice: str, input_verdict: Any, final_verdict: Any, delivered: b
     before, after = getattr(faithful, "bodies_before", None), getattr(faithful, "bodies_after", None)
     merged = isinstance(before, int) and isinstance(after, int) and after < before
     flags = (flags_of(volume_ratio, size_ratio) + ((GAP_CLOSED,) if delivered and gap_closed else ())
-             + ((GAP_OPENED,) if delivered and gap_opened else ()) + ((BODIES_MERGED,) if delivered and merged else ())
-             + ((SAME_PART_FAIL,) if delivered and getattr(same_part, "verdict", None) == "fail" else ())
-             + ((PART_DESTROYED,) if delivered and bool(getattr(same_part, "destroyed", False)) else ()))
+             + ((GAP_OPENED,) if delivered and gap_opened else ())
+             + ((WALL_THICKENED,) if delivered and wall_thickened else ()) + ((BODIES_MERGED,) if delivered and merged else ())
+             + ((SAME_PART_FAIL,) if delivered and not verifier_decided
+                and getattr(same_part, "verdict", None) == "fail" else ())
+             + ((PART_DESTROYED,) if delivered and not verifier_decided
+                and bool(getattr(same_part, "destroyed", False)) else ())
+             + ((CHANGES_SIGNIFICANT,) if delivered and changes_significant else ()))
     # NO RIGID MOVEMENT LIMIT (owner, 2026-11-29): the only line is the review one - the run's declared threshold, else
     # the product's default (`limits.AUTO_ACCEPT_MM`). It used to fall back to layer 3's bound.
     threshold = auto_accept_mm if auto_accept_mm is not None else AUTO_ACCEPT_MM
@@ -328,7 +368,11 @@ def from_v5(*, choice: str, input_verdict: Any, final_verdict: Any, delivered: b
         meshers_total=len(panel) if panel else None,
         max_change_mm=max_change, allowed_change_mm=threshold, volume_ratio=volume_ratio, size_ratio=size_ratio,
         flags=flags, seconds=round(float(seconds), 1), spend_usd=round(float(spend_usd), 4),
-        needs_review=needs_review, auto_accepted=auto_accepted)
+        needs_review=needs_review, auto_accepted=auto_accepted,
+        summary=" ".join(summary.split()) if delivered and summary and is_plain(summary) else "",
+        changes=CR.plain_lines(change_report) if delivered and change_report else (),
+        check=CR.plain_check(change_report) if delivered and change_report else "",
+        check_reasons=CR.plain_reasons(change_report) if delivered and change_report else ())
 
 
 def from_v3(*, choice: str, delivered: bool, seconds: float, max_change_mm: float | None = None,
@@ -456,7 +500,7 @@ class ProgressMapper:
                                len(self.numbers) if index else None, ptype=ptype)
         if event == "phase" and phase == "fallback":
             return self._event("broader_repair", "Trying a broader repair")
-        if event == "phase" and phase in ("round_panel", "deliver"):
+        if event == "phase" and phase in ("round_panel", "deliver", "verify"):
             return self._event("verifying", "Checking the repaired part")
         if event == "v5_done":
             fixed, total = int(rec.get("fixed") or 0), int(rec.get("total") or 0)

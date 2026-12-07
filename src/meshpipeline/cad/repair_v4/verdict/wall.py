@@ -1,6 +1,7 @@
 # Responsibility: ONE answer to "how much of this file's wall is left", and what a call may therefore ask for.
 # Owns: `set_file_deadline`, `remaining_s`, `panel_worst_case_s`, `clip_member_timeout`, `TooLateToStart`, the
-#       file's budget scale (`set_member_scale` / `member_scale`, CRS v5 step 4) and the current PHASE's end
+#       delivery's reserve and the full-limit re-run's room (`set_file_reserve`, `full_limit_room_s`,
+#       `beyond_phase`: lane F), the file's budget scale (`set_member_scale` / `member_scale`, CRS v5 step 4) and the current PHASE's end
 #       (`phase`, `phase_deadline`: CRS v5 hard phase limits).
 # Boundaries: it holds no policy about what to do when time runs out - a caller decides whether to clip, skip, or
 #             refuse. It never reads a clock the caller cannot see: everything is `time.monotonic`.
@@ -20,6 +21,7 @@ handles one file, which is the lifetime this value has.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import math
 import threading
 import time
@@ -45,6 +47,14 @@ PANEL_OVERHEAD_S = 10.0
 #: CRS v5 step 4: the current file's budget scale (`limits.budget_scale`), applied to the per-member timeout by
 #: `assemble`. Module-level for the same reason as the deadline (panel threads do not inherit a ContextVar).
 _member_scale: float = 1.0
+#: the seconds of the FILE wall kept for the delivery's full panel (`set_file_reserve`), which a full-limit re-run
+#: (`full_limit_room_s`) must leave untouched. Module-level, cleared with the deadline.
+_reserve_s: float = 0.0
+#: lane F: inside `beyond_phase`, the phase end THIS context's calls see instead of the module's (a ContextVar on
+#: purpose: only the full-limit re-run that asked is lifted; every other thread keeps its phase). A one-tuple so a
+#: lifted value of None (no end) differs from "not lifted".
+_phase_lift: contextvars.ContextVar[tuple[float | None] | None] = contextvars.ContextVar("wall_phase_lift",
+                                                                                         default=None)
 
 
 class TooLateToStart(RuntimeError):
@@ -55,23 +65,60 @@ class TooLateToStart(RuntimeError):
 def set_file_deadline(deadline: float | None) -> None:
     """Set (or clear, with None) the monotonic deadline for the file being repaired. Called once per file. Clearing
     it also resets the budget scale: the next file in this process must inherit neither."""
-    global _deadline, _member_scale, _phase_end
+    global _deadline, _member_scale, _phase_end, _reserve_s
     with _lock:
         _deadline = deadline
         if deadline is None:
             _member_scale = 1.0
             _phase_end = None
+            _reserve_s = 0.0
 
 
 def file_deadline() -> float | None:
     return _deadline
 
 
+def set_file_reserve(seconds: float | None) -> None:
+    """Set (or clear, with None) the seconds of the file wall the delivery keeps (`loop.deliver_reserve_s`). Read
+    only by `full_limit_room_s`; cleared with the deadline."""
+    global _reserve_s
+    with _lock:
+        _reserve_s = 0.0 if seconds is None or not seconds > 0 else float(seconds)
+
+
+def full_limit_room_s() -> float | None:
+    """Seconds a FULL-LIMIT re-run of a member the clipped clock stopped may use (lane F): what is left of the FILE
+    wall less the delivery's reserve, past the current phase's end (the re-run is the file's own measurement, the
+    phase only split the time). With no file deadline, the phase's remainder (`remaining_s`); None: no bound."""
+    d = _deadline
+    if d is None:
+        return remaining_s()
+    return max(0.0, d - time.monotonic() - _reserve_s)
+
+
+def _phase_now() -> float | None:
+    lifted = _phase_lift.get()
+    return _phase_end if lifted is None else lifted[0]
+
+
+@contextlib.contextmanager
+def beyond_phase() -> Iterator[None]:
+    """Inside, THIS context's phase end is the file wall less the delivery's reserve (`full_limit_room_s`), not the
+    phase's: the full-limit re-run of a clipped member (lane F) runs past the phase it started in and still ends
+    before the delivery's reserve. Other threads and contexts keep the phase."""
+    d = _deadline
+    token = _phase_lift.set((d - _reserve_s,) if d is not None else (_phase_end,))
+    try:
+        yield
+    finally:
+        _phase_lift.reset(token)
+
+
 def remaining_s() -> float | None:
     """Seconds left of the file's wall - or of the current phase (`phase`), whichever ends first - or None when
     neither is set. Never negative. Every panel, local mesh and tournament op reads its time from here, so inside a
     phase they all end by the phase's end."""
-    ends = [t for t in (_deadline, _phase_end) if t is not None]
+    ends = [t for t in (_deadline, _phase_now()) if t is not None]
     return None if not ends else max(0.0, min(ends) - time.monotonic())
 
 
@@ -83,8 +130,8 @@ def file_remaining_s() -> float | None:
 
 def phase_deadline() -> float | None:
     """The current phase's end (`time.monotonic`), or None outside a phase. `worker_pool` cuts a kernel call still
-    running at it."""
-    return _phase_end
+    running at it. Inside `beyond_phase`, this context's lifted end."""
+    return _phase_now()
 
 
 def phase_left_s() -> float | None:

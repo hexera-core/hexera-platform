@@ -429,7 +429,10 @@ def _section(state: Mapping, *, choice: str) -> dict:
                            "applied": bool(record.get("applied", True)),
                            "accepted_by_person": bool(record.get("accepted_by_person")),
                            # the person kept their original on the review: nothing was applied
-                           "declined_by_person": bool(record.get("declined_by_person"))}
+                           "declined_by_person": bool(record.get("declined_by_person")),
+                           # CHANGE AND REPORT (owner 2026-12-04): past the auto-accept threshold with
+                           # no review screen here - applied, reported and flagged, never withheld
+                           "applied_without_review": bool(record.get("applied_without_review"))}
     if not result:
         return {**out, **_v3_section(attempt)}
     allowed = _num(result.get("allowed_change_mm"))
@@ -454,11 +457,49 @@ def _section(state: Mapping, *, choice: str) -> dict:
         "review_threshold_mm": review_threshold_mm(attempt, allowed),
         "volume_ratio": _num(result.get("volume_ratio")),
         "size_ratio": _num(result.get("size_ratio")),
-        "flags": _flags(result.get("flags") or (), problems, _num(result.get("volume_ratio"))),
+        "flags": _flags([*(result.get("flags") or ()),
+                         *((APPLIED_WITHOUT_REVIEW,) if out["applied_without_review"] else ())],
+                        problems, _num(result.get("volume_ratio"))),
         "seconds": _num(result.get("seconds")),
         "spend_usd": _num(result.get("spend_usd")),
+        # the verifier's one paragraph: what changed and why it is still the customer's part (CRS v5 plan
+        # 2026-12-02 section 4), shown only when it passes the plain-words guard
+        "summary": _summary(result.get("summary")),
+        "changes_significant": "changes_significant" in (result.get("flags") or ()),
+        # CHANGE AND REPORT (owner, 2026-12-04): what the delivered part changed, one plain line each, and the
+        # final same-part check with the reasons a customer may read - every line through the plain-words guard
+        "changes": _plain_lines(result.get("changes")),
+        "check": _plain_lines([result.get("check")])[0] if _plain_lines([result.get("check")]) else "",
+        "check_reasons": _plain_lines(result.get("check_reasons")),
     })
     return out
+
+
+#: the flag a customer reads on a change applied past the auto-accept threshold with no review here
+APPLIED_WITHOUT_REVIEW = "applied_without_review"
+
+#: the most plain change lines a customer reads
+MAX_CHANGE_LINES = 12
+
+
+def _plain_lines(values: Any) -> list[str]:
+    """Each value as one tidy line, kept only when it passes the guard (and is no longer than a paragraph)."""
+    out: list[str] = []
+    for v in values or ():
+        line = " ".join(str(v or "").split())
+        if line and len(line) <= SUMMARY_MAX_CHARS and not leaks(line):
+            out.append(line)
+    return out[:MAX_CHANGE_LINES]
+
+
+#: the most characters of the verifier's paragraph a customer reads
+SUMMARY_MAX_CHARS = 900
+
+
+def _summary(value: Any) -> str:
+    """The verifier's customer paragraph as one paragraph, or "" when it is missing, too long or not plain."""
+    text = " ".join(str(value or "").split())
+    return text if text and len(text) <= SUMMARY_MAX_CHARS and not leaks(text) else ""
 
 
 def summary_text(sec: Mapping) -> str:
