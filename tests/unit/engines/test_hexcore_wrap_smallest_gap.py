@@ -12,6 +12,13 @@ import pytest
 from meshpipeline.cad.alpha_wrap import wrap as WR
 from meshpipeline.cad.alpha_wrap.mesh_ops import write_stl
 
+
+@pytest.fixture(autouse=True)
+def _priced_wrap_size(monkeypatch):
+    """These tests hold the time price of the wrap's size (WALL-tmp3/14), off by default since WRAP-SIZE-1."""
+    from meshpipeline.cad.alpha_wrap import wrap as _WR
+    monkeypatch.setattr(_WR, "PRICED_SIZE", [True])
+
 _CUBE_F = np.array([[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4],
                     [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]], np.int64)
 
@@ -191,3 +198,22 @@ def test_the_delivered_words_tell_the_gap_used():
 
 # LAD-cfd-tmp21's fixed first-wrap limit was replaced by WALL-tmp3 in the merge (the probe sizes the first wrap; the
 # clock is the backstop): tests/unit/engines/test_hexcore_wall_robust.py
+
+
+def test_wrap_size_is_the_parts_rule_not_a_time_price(tmp_path, monkeypatch):
+    """WRAP-SIZE-1: with the price off (the default) a part whose rule size the price would coarsen is wrapped at the
+    rule size, its counted faces the plan WALL-tmp29 holds it to; the finer gap wrap gets no time bound."""
+    monkeypatch.setattr(WR, "PRICED_SIZE", [False])
+    diag, area = 458.0, 4.0e5
+
+    def probe(soup, out, alpha, offset, *, timeout, exe=None, **_k):
+        return {"ok": True, "faces": int(1.0 * area / alpha ** 2), "seconds": 16.0}
+    monkeypatch.setattr(WR, "run_alphawrap", probe)
+    a, rec = WR.first_size(tmp_path / "s.stl", tmp_path, diag, area, seconds=202.5, soup_triangles=773_585)
+    assert a == pytest.approx(WR.sizes(diag)[0])
+    assert rec["coarser"] == 1.0 and rec["size_rule"] == "WRAP-SIZE-1"
+    assert rec["faces_allowed"] >= rec["faces_predicted"] > 1_000_000
+    # the same call priced (the old rule) is many times coarser
+    monkeypatch.setattr(WR, "PRICED_SIZE", [True])
+    a_priced, _r = WR.first_size(tmp_path / "s.stl", tmp_path, diag, area, seconds=202.5, soup_triangles=773_585)
+    assert a_priced > 4 * a
