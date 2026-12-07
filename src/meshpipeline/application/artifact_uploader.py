@@ -1,11 +1,10 @@
 # Responsibility: Move a finished run's artifacts into durable storage and bind them to the job.
 # Owns: the contract checks, upload, the delivery record, conflict detection and orphan reporting.
 # Boundaries: it delivers what the engine declared.
-# Collaborates with: contracts/object_storage.py, application/execution_fence.py and the artifact repository.
+# Collaborates with: contracts/object_storage.py, contracts/delivery_errors.py (the three errors it raises), engines/bundled_delivery.py (the bundle writer's verifier and gzip level), application/execution_fence.py and the artifact repository.
 from __future__ import annotations
 
 import asyncio
-import fnmatch
 import hashlib
 import json
 import logging
@@ -18,7 +17,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
+from meshpipeline.contracts.delivery_errors import (
+    ArtifactDeliveryConflict,
+    BundleContractError,
+    RequiredArtifactDeliveryError,
+)
 from meshpipeline.contracts.object_storage import get_object_store
+from meshpipeline.engines.bundled_delivery import BUNDLE_ARCHIVE_LEVEL, verify_archive
 from meshpipeline.persistence.models import ArtifactType, FailedReason
 from meshpipeline.persistence.repositories.artifact_repository import (
     ArtifactRepository,
@@ -30,27 +35,15 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class OrphanObject:
+    """The concrete `contracts.delivery_errors.Orphan`. It stays here, with its persistence enum,
+    and satisfies that Protocol structurally - the error only ever reads `object_key`."""
+
     object_key: str
     checksum: str | None
     size_bytes: int
     logical_key: str
     artifact_type: ArtifactType
     delivery_attempt: int
-
-
-class RequiredArtifactDeliveryError(RuntimeError):
-
-    def __init__(self, message: str, *, orphans: list[OrphanObject] | None = None) -> None:
-        super().__init__(message)
-        self.orphans = list(orphans or [])
-
-    @property
-    def orphaned_objects(self) -> list[str]:
-        return [o.object_key for o in self.orphans]
-
-
-class ArtifactDeliveryConflict(RequiredArtifactDeliveryError):
-    pass
 
 
 @dataclass(frozen=True)
@@ -106,10 +99,6 @@ def _verify_integrity(stored, local_path: Path) -> str | None:
         if ck != _md5_hex(local_path):
             return "checksum mismatch - the stored object does not match the delivered bytes"
     return None
-
-
-class BundleContractError(RequiredArtifactDeliveryError):
-    pass
 
 
 def resolve_engine(workspace: Path, declared_engine: str):
@@ -189,54 +178,6 @@ def verify_workspace_contract(workspace: Path, spec) -> None:
             f"{spec.name}: deliverable contract not satisfied - " + "; ".join(problems))
 
 
-def verify_archive(path: Path, spec) -> list[str]:
-    """...and RETURNS the member names it had to read anyway.
-
-    WHY IT RETURNS THEM. Listing a gzip member is a whole decompression pass, and a caller that
-    wants the names has no way to know this call already made one. `engines/bundled_delivery`
-    did not know, opened the finished bundle a second time and inflated all 123 GB of its
-    contents again - about 300 s on the delivered plate, for a list this function already held.
-    Returning it costs nothing and is ignored safely by every caller that does not want it.
-    """
-    d = spec.deliverable
-    if not path.exists() or path.stat().st_size == 0:
-        raise BundleContractError(f"{spec.name}: archive is empty")
-    with tarfile.open(path) as tf:
-        names = tf.getnames()
-        for ti in tf.getmembers():
-            if ti.name.startswith("/") or ".." in Path(ti.name).parts:
-                raise BundleContractError(f"{spec.name}: archive member escapes root: {ti.name}")
-            if ti.issym() or ti.islnk():
-                raise BundleContractError(f"{spec.name}: archive contains a link: {ti.name}")
-            if not ti.name.startswith(f"{d.prefix}/"):
-                raise BundleContractError(
-                    f"{spec.name}: archive member outside the declared prefix: {ti.name}")
-    present = set(names)
-    missing = [m.path for m in d.members if m.required and not m.is_glob
-               and f"{d.prefix}/{m.path}" not in present]
-    # A REQUIRED GLOB NEEDS A MATCH, not an exact name: `processor*` is satisfied by
-    # processor0..N and by nothing else, and the count is per-run.
-    missing += [m.path for m in d.members if m.required and m.is_glob
-                and not fnmatch.filter(present, f"{d.prefix}/{m.path}")]
-    if missing:
-        raise BundleContractError(
-            f"{spec.name}: archive is missing required member(s): {', '.join(missing)}")
-    # ...AND WHAT IT HAS TO HAVE INSIDE IT. The member list is about paths and says nothing
-    # about content: job b8f09ae9 shipped an "OpenFOAM case" whose `constant` and `system`
-    # both existed and which contained no points, faces, owner or neighbour for either
-    # region - 1.99 GB of viewer sidecars and a decimated surface. This is the engine's own
-    # statement of what its format must carry (Deliverable.must_contain).
-    hollow = [pat for pat in d.must_contain
-              if not fnmatch.filter(present, f"{d.prefix}/{pat}")]
-    if hollow:
-        raise BundleContractError(
-            f"{spec.name}: the archive carries no {', '.join(hollow)} - it has the shape of "
-            f"a {d.label} and no mesh inside it")
-    if f"{d.prefix}/{d.marker}" not in present:
-        raise BundleContractError(f"{spec.name}: archive does not carry the declared marker")
-    return names
-
-
 def is_fea_workspace(workspace: Path) -> bool:
     """Whether the delivered mesh is an FEA plan's - read as the verdict reads it (the manifest's
     quality.fea.plan), not by a file a workspace may merely carry."""
@@ -284,25 +225,6 @@ def fea_export_plan(job_id: uuid.UUID, workspace: Path) -> list[_Planned]:
             out.append(_Planned(ArtifactType.mesh, logical, export_key(str(job_id), file_name),
                                 "text/plain", src, required=False))
     return out
-
-
-#: HOW THE DELIVERED BUNDLE IS COMPRESSED. Six, which is zlib's own default and the number
-#: gcs_exchange.RESULT_ARCHIVE_LEVEL reached independently on the return archive - not Python's
-#: `gzip` default of nine, which is what this used and what _build_plan's own note now records the
-#: cost of.
-#:
-#: WHY SIX AND NOT THE FASTEST. On one thread the measured table in _build_plan would argue for
-#: two: 98.0 MB/s against level 6's 26.8, for 4.27x against 5.82x. But the archive is no longer
-#: written on one thread - `parallel_gzip` spreads it over every core the job has - so the lever
-#: that was costing hours is the THREAD COUNT, and once it is pulled, level 6 buys 36% smaller
-#: bundles for time the cores now absorb. 66.6 GB at 26.8 MB/s a core is about five minutes on
-#: eight. The customer downloads this file and we store it; the smaller one is the better one as
-#: soon as writing it is no longer the thing that loses the run.
-#:
-#: NOT the same name as gcs_exchange's, and not imported from it: that constant is for the archive
-#: a MESH VM sends home and this one is for the bundle a CUSTOMER is handed. They agree today, and
-#: a reason to move one is not automatically a reason to move the other.
-BUNDLE_ARCHIVE_LEVEL = 6
 
 
 def _build_plan(job_id: uuid.UUID, workspace: Path, scratch: list[Path],

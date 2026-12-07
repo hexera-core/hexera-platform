@@ -1,7 +1,7 @@
 # Responsibility: Build the engine's delivered bundle where the mesh already is, record what went into it, and let the parts only the bundle needed stay behind.
 # Owns: the bundle writer shared by the mesher and the uploader, the record beside it, and the question "were this region's cells delivered".
 # Boundaries: it packs, records and narrows; it never decides what a bundle must contain (engines/base.Deliverable) and it never touches the mesh's quality record or anything a gate reads other than through the record it writes.
-# Collaborates with: engines/dispatch.run_engine_local (builds it on the mesher, before return_scope), application/artifact_uploader (delivers the file it finds rather than building a second one), engines/cfmesh_conjugate/gates.meshed_regions (reads the record when the ranks are not there), adapters/mesh_execution/gcs_exchange (archives the narrowed workspace).
+# Collaborates with: engines/dispatch.run_engine_local (builds it on the mesher, before return_scope), application/artifact_uploader (imports verify_archive and BUNDLE_ARCHIVE_LEVEL from here and delivers the file it finds rather than building a second one), contracts/delivery_errors.BundleContractError (the one error both sides raise), engines/cfmesh_conjugate/gates.meshed_regions (reads the record when the ranks are not there), adapters/mesh_execution/gcs_exchange (archives the narrowed workspace).
 """WHERE THE BUNDLE IS BUILT, AND WHY IT IS NOT AT HOME.
 
 MEASURED, job 606af55e (2026-11-27), the first run of this plate to pass every gate, at 2:15:39.
@@ -66,12 +66,15 @@ this module is inert for it.
 """
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import logging
 import shutil
 import tarfile
 from pathlib import Path
+
+from meshpipeline.contracts.delivery_errors import BundleContractError
 
 logger = logging.getLogger(__name__)
 
@@ -172,12 +175,11 @@ def build_bundle(workspace, spec) -> dict | None:
     if out.exists():
         return bundle_record(workspace)
 
-    # THE SAME WRITER THE UPLOADER USES, reached through it rather than copied, because the bundle's
-    # checksum is part of its identity and a second implementation would be a second answer. The
-    # uploader imports the persistence layer at module level; measured, that import is 0.24 s in an
-    # environment with no database, no storage and no settings at all, so the mesher pays nothing
-    # for reaching through it.
-    from meshpipeline.application.artifact_uploader import BUNDLE_ARCHIVE_LEVEL, verify_archive
+    # ONE WRITER AND ONE VERIFIER, shared with the uploader, because the bundle's checksum is part
+    # of its identity and a second implementation would be a second answer. They used to be reached
+    # by importing the uploader from here, which is engines/ reaching up into application/; they now
+    # live in this module and the uploader imports them, which is the direction the layering allows
+    # and the one engines/registry.py already runs.
     from meshpipeline.engines.determinism import job_cpus
     from meshpipeline.parallel_gzip import ParallelGzipWriter, workers
 
@@ -328,3 +330,77 @@ def cells_delivered(workspace) -> dict[str, list[str]] | None:
 
 __all__ = ["BUNDLE_RECORD", "CELLS_FILE", "build_bundle", "bundle_record", "bundled_file",
            "cells_delivered", "cells_in_archive", "narrow", "record_path"]
+
+
+# #
+# the verification, and the level it is written at
+# #
+# BOTH SIDES OF A DELIVERY USE THESE: the mesher, just above, where the bundle is written, and
+# application/artifact_uploader, which delivers whatever it finds without building a second one.
+# They sit here, below the application, because the mesher may not import it.
+
+#: HOW THE DELIVERED BUNDLE IS COMPRESSED. Six, which is zlib's own default and the number
+#: gcs_exchange.RESULT_ARCHIVE_LEVEL reached independently on the return archive - not Python's
+#: `gzip` default of nine, which is what this used and what _build_plan's own note now records the
+#: cost of.
+#:
+#: WHY SIX AND NOT THE FASTEST. On one thread the measured table in _build_plan would argue for
+#: two: 98.0 MB/s against level 6's 26.8, for 4.27x against 5.82x. But the archive is no longer
+#: written on one thread - `parallel_gzip` spreads it over every core the job has - so the lever
+#: that was costing hours is the THREAD COUNT, and once it is pulled, level 6 buys 36% smaller
+#: bundles for time the cores now absorb. 66.6 GB at 26.8 MB/s a core is about five minutes on
+#: eight. The customer downloads this file and we store it; the smaller one is the better one as
+#: soon as writing it is no longer the thing that loses the run.
+#:
+#: NOT the same name as gcs_exchange's, and not imported from it: that constant is for the archive
+#: a MESH VM sends home and this one is for the bundle a CUSTOMER is handed. They agree today, and
+#: a reason to move one is not automatically a reason to move the other.
+BUNDLE_ARCHIVE_LEVEL = 6
+
+
+def verify_archive(path: Path, spec) -> list[str]:
+    """...and RETURNS the member names it had to read anyway.
+
+    WHY IT RETURNS THEM. Listing a gzip member is a whole decompression pass, and a caller that
+    wants the names has no way to know this call already made one. `engines/bundled_delivery`
+    did not know, opened the finished bundle a second time and inflated all 123 GB of its
+    contents again - about 300 s on the delivered plate, for a list this function already held.
+    Returning it costs nothing and is ignored safely by every caller that does not want it.
+    """
+    d = spec.deliverable
+    if not path.exists() or path.stat().st_size == 0:
+        raise BundleContractError(f"{spec.name}: archive is empty")
+    with tarfile.open(path) as tf:
+        names = tf.getnames()
+        for ti in tf.getmembers():
+            if ti.name.startswith("/") or ".." in Path(ti.name).parts:
+                raise BundleContractError(f"{spec.name}: archive member escapes root: {ti.name}")
+            if ti.issym() or ti.islnk():
+                raise BundleContractError(f"{spec.name}: archive contains a link: {ti.name}")
+            if not ti.name.startswith(f"{d.prefix}/"):
+                raise BundleContractError(
+                    f"{spec.name}: archive member outside the declared prefix: {ti.name}")
+    present = set(names)
+    missing = [m.path for m in d.members if m.required and not m.is_glob
+               and f"{d.prefix}/{m.path}" not in present]
+    # A REQUIRED GLOB NEEDS A MATCH, not an exact name: `processor*` is satisfied by
+    # processor0..N and by nothing else, and the count is per-run.
+    missing += [m.path for m in d.members if m.required and m.is_glob
+                and not fnmatch.filter(present, f"{d.prefix}/{m.path}")]
+    if missing:
+        raise BundleContractError(
+            f"{spec.name}: archive is missing required member(s): {', '.join(missing)}")
+    # ...AND WHAT IT HAS TO HAVE INSIDE IT. The member list is about paths and says nothing
+    # about content: job b8f09ae9 shipped an "OpenFOAM case" whose `constant` and `system`
+    # both existed and which contained no points, faces, owner or neighbour for either
+    # region - 1.99 GB of viewer sidecars and a decimated surface. This is the engine's own
+    # statement of what its format must carry (Deliverable.must_contain).
+    hollow = [pat for pat in d.must_contain
+              if not fnmatch.filter(present, f"{d.prefix}/{pat}")]
+    if hollow:
+        raise BundleContractError(
+            f"{spec.name}: the archive carries no {', '.join(hollow)} - it has the shape of "
+            f"a {d.label} and no mesh inside it")
+    if f"{d.prefix}/{d.marker}" not in present:
+        raise BundleContractError(f"{spec.name}: archive does not carry the declared marker")
+    return names
