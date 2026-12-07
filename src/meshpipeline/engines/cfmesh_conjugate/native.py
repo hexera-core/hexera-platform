@@ -760,7 +760,7 @@ def _field_dirs(polymesh: Path, *, case: Path | None, region: str) -> list[Path]
     """
     if case is None:
         return [Path(polymesh).parent]
-    from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import processor_dirs
+    from meshpipeline.engines.polymesh_surface import processor_dirs
 
     return [(d / "constant" / region) if region else (d / "constant")
             for d in processor_dirs(Path(case))]
@@ -768,7 +768,7 @@ def _field_dirs(polymesh: Path, *, case: Path | None, region: str) -> list[Path]
 
 def _patch_rows(polymesh: Path) -> list[dict]:
     """This region's boundary patch table, for the size check above."""
-    from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import read_boundary_patches
+    from meshpipeline.engines.polymesh_surface import read_boundary_patches
 
     return read_boundary_patches(polymesh)
 
@@ -2088,7 +2088,8 @@ def _review_aids(ws: Path, *, bashrc: str, refused: bool = False, cells: int = 0
         EXPORT_TIMEOUT_S,
         export_volume_vtk,
     )
-    from meshpipeline.engines.cfmesh_conjugate.review_surface import REVIEW_MSH, build_region_msh
+    from meshpipeline.engines.cfmesh_conjugate.review_regions import CONJUGATE_PAIR
+    from meshpipeline.engines.review_surface import REVIEW_MSH, build_region_msh
 
     out: dict = {"volume": None, "surface": None, "groups": {}, "bbox": None, "why": ""}
     started = time.monotonic()
@@ -2158,7 +2159,8 @@ def _review_aids(ws: Path, *, bashrc: str, refused: bool = False, cells: int = 0
     try:
         fit: dict = {}
         with watching_progress(ws, phase=SURFACE_PHASE, watch_paths=(str(ws / REVIEW_MSH),)):
-            groups, bbox = build_region_msh(ws, into=fit, budget_left_s=left)
+            groups, bbox = build_region_msh(ws, into=fit, budget_left_s=left,
+                                            regions=CONJUGATE_PAIR)
         out.update(fit)
         if groups:
             out["surface"] = REVIEW_MSH

@@ -3,7 +3,7 @@
 # Boundaries: it reads a polyMesh and writes a sidecar directory. It judges no mesh, changes no
 # mesh file, and never reports a figure it did not measure.
 # Collaborates with: render/detail_window.py (the reader this exists for),
-# engines/cfmesh_conjugate/polymesh_surface.py (whose parse this replaces at scale).
+# engines/polymesh_surface.py (whose parse this replaces at scale).
 """An index of a delivered boundary, so detail at any mesh size costs the same.
 
 WHY THIS EXISTS. `detail_window` says it plainly: "The read is the whole boundary - points, the
@@ -443,7 +443,7 @@ def write_index(polymesh, *, region: str = "", skip_names: tuple[str, ...] = ())
     """
     import numpy as np
 
-    from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import read_boundary_patches
+    from meshpipeline.engines.polymesh_surface import read_boundary_patches
 
     pm = Path(polymesh)
     rows = [p for p in read_boundary_patches(pm) if p["name"] not in skip_names]
@@ -550,7 +550,7 @@ def index_is_decomposed(case, polymesh) -> bool:
     reconstruct has finished - so "are there ranks" is true in both and says nothing. The file the
     index actually reads is the one worth asking about.
     """
-    from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import processor_dirs
+    from meshpipeline.engines.polymesh_surface import processor_dirs
 
     if (Path(polymesh) / "faces").is_file():
         return False
@@ -604,7 +604,7 @@ def write_index_decomposed(case, *, region: str = "") -> dict:
     """
     import numpy as np
 
-    from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import (
+    from meshpipeline.engines.polymesh_surface import (
         DecomposedBoundaryError,
         decomposed_rank_spans,
         decomposed_region_boundary,
@@ -1090,7 +1090,7 @@ def open_index(polymesh) -> BoundaryIndex:
     # between a self-contained index and a surface it was not built from.
     bnd = Path(polymesh) / "boundary"
     if bnd.is_file():
-        from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import read_boundary_patches
+        from meshpipeline.engines.polymesh_surface import read_boundary_patches
         try:
             live = {str(p["name"]): int(p["n_faces"]) for p in read_boundary_patches(Path(polymesh))}
         except Exception as exc:  # noqa: BLE001 - an unreadable boundary is not a usable index

@@ -78,7 +78,7 @@ def _build_driver():
 
 
 #: What the renderer draws for this engine, and therefore what a PATCH obligation can name. The
-#: conjugate surface is ONE physical group per REGION (cfmesh_conjugate/review_surface) rather
+#: conjugate surface is ONE physical group per REGION (engines/review_surface) rather
 #: than one per boundary patch, so the renderable entities are the region names themselves - the
 #: coolant and the metal - and `patch:<region>` is the id a toggle of one of them covers.
 def _region_names(manifest) -> list[str]:

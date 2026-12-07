@@ -43,7 +43,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from meshpipeline.engines.cfmesh_conjugate import review_surface as RS
+from meshpipeline.engines import review_surface as RS
+from meshpipeline.engines.cfmesh_conjugate.review_regions import CONJUGATE_PAIR
 
 #: THE COMMIT THIS WORK WAS MEASURED AGAINST, pinned rather than spelled `HEAD`.
 #:
@@ -108,7 +109,7 @@ def test_a_small_boundary_keeps_every_face_it_had(tmp_path):
     80,000 triangles against REVIEW_MAX_TRIANGLES' 2,000,000."""
     ws = _workspace(tmp_path, per_patch=10_000)
     into: dict = {}
-    groups, bbox = RS.build_region_msh(ws, into=into)
+    groups, bbox = RS.build_region_msh(ws, into=into, regions=CONJUGATE_PAIR)
 
     assert sorted(groups) == ["fluid", "solid"]
     assert bbox is not None
@@ -120,7 +121,7 @@ def test_the_small_surface_still_opens_and_names_both_regions(tmp_path):
     from meshpipeline.sandbox.mesh_reader import read_mesh
 
     ws = _workspace(tmp_path, per_patch=10_000)
-    RS.build_region_msh(ws)
+    RS.build_region_msh(ws, regions=CONJUGATE_PAIR)
     loaded = read_mesh(str(ws / RS.REVIEW_MSH), "m")
     assert sorted(n for _d, _t, n, _g in loaded.physical_groups) == ["fluid", "solid"]
     assert sorted(loaded.entity_tags_by_name) == ["fluid", "solid"]
@@ -133,7 +134,7 @@ def test_every_element_is_a_triangle(tmp_path):
     import gmsh
 
     ws = _workspace(tmp_path, per_patch=10_000)
-    RS.build_region_msh(ws)
+    RS.build_region_msh(ws, regions=CONJUGATE_PAIR)
     gmsh.initialize(interruptible=False)
     try:
         gmsh.option.setNumber("General.Terminal", 0)
@@ -152,7 +153,7 @@ def test_a_large_boundary_is_fitted_into_the_budget(tmp_path):
     """4 x 600,000 faces is 4,800,000 triangles against REVIEW_MAX_TRIANGLES' 2,000,000."""
     ws = _workspace(tmp_path, per_patch=600_000)
     into: dict = {}
-    groups, _bbox = RS.build_region_msh(ws, into=into)
+    groups, _bbox = RS.build_region_msh(ws, into=into, regions=CONJUGATE_PAIR)
 
     assert sorted(groups) == ["fluid", "solid"], "both regions must still be carried"
     note = into.get("surface_reduced")
@@ -176,7 +177,7 @@ def test_the_fitted_surface_is_small_enough_to_open(tmp_path):
     from meshpipeline.sandbox.mesh_reader import read_mesh
 
     ws = _workspace(tmp_path, per_patch=600_000)
-    RS.build_region_msh(ws)
+    RS.build_region_msh(ws, regions=CONJUGATE_PAIR)
     size = (ws / RS.REVIEW_MSH).stat().st_size
     assert size < 80 * RS._budget(), (size, "63 B a triangle measured, with room")
     # AND IT OPENS. A bound on the bytes is only worth having if the reader can still take them.
@@ -188,7 +189,7 @@ def test_the_fitted_surface_still_names_both_regions(tmp_path):
     from meshpipeline.sandbox.mesh_reader import read_mesh
 
     ws = _workspace(tmp_path, per_patch=600_000)
-    RS.build_region_msh(ws)
+    RS.build_region_msh(ws, regions=CONJUGATE_PAIR)
     loaded = read_mesh(str(ws / RS.REVIEW_MSH), "m")
     assert sorted(n for _d, _t, n, _g in loaded.physical_groups) == ["fluid", "solid"]
 
@@ -198,8 +199,8 @@ def test_the_same_boundary_twice_is_the_same_file(tmp_path):
     fixed seed (engines/determinism), so two builds of one boundary are one file."""
     first = _workspace(tmp_path / "a", per_patch=600_000)
     second = _workspace(tmp_path / "b", per_patch=600_000)
-    RS.build_region_msh(first)
-    RS.build_region_msh(second)
+    RS.build_region_msh(first, regions=CONJUGATE_PAIR)
+    RS.build_region_msh(second, regions=CONJUGATE_PAIR)
     assert (first / RS.REVIEW_MSH).read_bytes() == (second / RS.REVIEW_MSH).read_bytes()
 
 
@@ -213,7 +214,7 @@ def test_a_boundary_past_the_ceiling_is_refused_and_says_so(tmp_path, monkeypatc
     ws = _workspace(tmp_path, per_patch=10_000)
     monkeypatch.setattr(RS, "REFUSE_ABOVE_FACES", 1_000)
     into: dict = {}
-    groups, bbox = RS.build_region_msh(ws, into=into)
+    groups, bbox = RS.build_region_msh(ws, into=into, regions=CONJUGATE_PAIR)
 
     assert groups == {}
     assert bbox is None
@@ -244,7 +245,7 @@ def test_the_ceiling_refuses_before_a_single_vtp_is_READ(tmp_path, monkeypatch):
 
     monkeypatch.setattr(RS, "_read_patch", never)
     into: dict = {}
-    groups, bbox = RS.build_region_msh(ws, into=into)
+    groups, bbox = RS.build_region_msh(ws, into=into, regions=CONJUGATE_PAIR)
 
     assert groups == {} and bbox is None
     assert "180,000,000 boundary faces is over" in into.get("surface_refused", "")
@@ -260,14 +261,14 @@ def test_the_declared_count_leaves_out_the_side_of_the_interface_the_file_drops(
         "solid_to_fluid { type mappedWall; nFaces 93600; startFace 7; }\n)\n")
     (ws / "constant" / "fluid" / "polyMesh" / "boundary").write_text(
         "1\n(\nfluid_to_solid { type mappedWall; nFaces 93600; startFace 0; }\n)\n")
-    assert RS._declared_faces(ws) == 93_600 + 7
+    assert RS._declared_faces(ws, skip=CONJUGATE_PAIR.skip) == 93_600 + 7
 
 
 def test_a_workspace_with_no_boundary_table_declares_nothing(tmp_path):
     """Every unit fixture that fakes a VTK tree without a polyMesh: the cheap gate says nothing
     about it and the gate after the read is what covers it."""
     (tmp_path / "VTK" / "fluid" / "case_0" / "boundary").mkdir(parents=True)
-    assert RS._declared_faces(tmp_path) == 0
+    assert RS._declared_faces(tmp_path, skip=CONJUGATE_PAIR.skip) == 0
 
 
 def test_the_ceiling_is_the_same_figure_the_boundary_index_uses():
@@ -293,7 +294,7 @@ def test_a_region_with_no_export_still_blocks_the_surface(tmp_path):
     import shutil
 
     shutil.rmtree(ws / "VTK" / "fluid")
-    groups, bbox = RS.build_region_msh(ws)
+    groups, bbox = RS.build_region_msh(ws, regions=CONJUGATE_PAIR)
     assert groups == {}
     assert bbox is None
 
@@ -429,7 +430,8 @@ def test_the_plates_interface_is_now_fitted_inside_the_h_the_comb_survives(monke
     # the plate's two groups, at the plate's face counts: the shares are all `_fit` reads
     RS._fit([{"name": "fluid/fluid_to_solid", "face_count": INTERFACE_FACES,
               "points": b"", "polys": b""},
-             {"name": "solid/walls", "face_count": SIDE_FACES, "points": b"", "polys": b""}])
+             {"name": "solid/walls", "face_count": SIDE_FACES, "points": b"", "polys": b""}],
+            interface=CONJUGATE_PAIR.interface)
 
     allow = next(m for names, m in seen if "fluid/fluid_to_solid" in names)
     assert allow == int(RS._budget() * RS.INTERFACE_SHARE_OF_BUDGET)
@@ -506,7 +508,8 @@ def test_a_boundary_with_no_interface_patch_is_fitted_in_one_call(monkeypatch):
 
     monkeypatch.setattr(PB, "fit_to_budget", spy)
     RS._fit([{"name": "solid/walls", "face_count": 10, "points": b"", "polys": b""},
-             {"name": "solid/ports", "face_count": 10, "points": b"", "polys": b""}])
+             {"name": "solid/ports", "face_count": 10, "points": b"", "polys": b""}],
+            interface=CONJUGATE_PAIR.interface)
     assert calls == [RS._budget()]
 
 
@@ -531,7 +534,7 @@ def test_the_merged_note_counts_every_patch_and_not_only_the_reduced_group(tmp_p
         (pm / "boundary").write_text("1\n(\nwalls { type wall; nFaces 1; startFace 0; }\n)\n")
 
     into: dict = {}
-    groups, _bbox = RS.build_region_msh(tmp_path, into=into)
+    groups, _bbox = RS.build_region_msh(tmp_path, into=into, regions=CONJUGATE_PAIR)
     assert sorted(groups) == ["fluid", "solid"]
     note = into["surface_reduced"]
     # every patch's delivered faces, not just the group that was cut
@@ -603,7 +606,7 @@ def test_a_surface_the_budget_cannot_pay_for_is_not_started(tmp_path, monkeypatc
 
     monkeypatch.setattr(RS, "_read_patch", never)
     into: dict = {}
-    groups, bbox = RS.build_region_msh(ws, into=into, budget_left_s=1.0)
+    groups, bbox = RS.build_region_msh(ws, into=into, budget_left_s=1.0, regions=CONJUGATE_PAIR)
 
     assert groups == {} and bbox is None
     assert not (ws / RS.REVIEW_MSH).exists()
@@ -620,7 +623,7 @@ def test_the_same_boundary_with_the_budget_absent_is_built_THE_CONTROL(tmp_path)
     test that passes with and without it would be measuring the ceiling instead."""
     ws = _workspace(tmp_path, per_patch=10_000)
     _declare(ws, 20_000_000)
-    groups, bbox = RS.build_region_msh(ws, budget_left_s=None)
+    groups, bbox = RS.build_region_msh(ws, budget_left_s=None, regions=CONJUGATE_PAIR)
 
     assert sorted(groups) == ["fluid", "solid"], groups
     assert bbox is not None
@@ -632,7 +635,7 @@ def test_a_budget_that_can_afford_it_builds_it(tmp_path):
     ws = _workspace(tmp_path, per_patch=10_000)
     _declare(ws, 20_000_000)
     into: dict = {}
-    groups, _bbox = RS.build_region_msh(ws, into=into, budget_left_s=600.0)
+    groups, _bbox = RS.build_region_msh(ws, into=into, budget_left_s=600.0, regions=CONJUGATE_PAIR)
 
     assert sorted(groups) == ["fluid", "solid"], groups
     assert "surface_refused" not in into
@@ -647,6 +650,10 @@ def test_at_head_this_builder_could_not_be_given_a_budget_at_all_THE_CONTROL():
     import sys
 
     repo = Path(__file__).resolve().parents[3]
+    # THE OLD PATH, ON PURPOSE. This reads the file out of PRE_FIX, where it still lived inside
+    # the cut-cell bundle; it moved to `engines/review_surface.py` later. Repointing this string
+    # makes `git show` fail, and the except below turns that into a SKIP - a control that stops
+    # proving anything without ever going red.
     path = "src/meshpipeline/engines/cfmesh_conjugate/review_surface.py"
     try:
         src = subprocess.run(["git", "show", PRE_FIX + ":" + path], cwd=str(repo),
@@ -699,12 +706,12 @@ def test_the_review_aids_hand_the_surface_what_the_export_left_of_the_budget(tmp
         "meshpipeline.engines.cfmesh_conjugate.foam_exec.export_volume_vtk", spent)
     real = RS.build_region_msh
 
-    def watched(ws_, *, into=None, budget_left_s=None):
+    def watched(ws_, *, regions, into=None, budget_left_s=None):
         seen.append(("surface", budget_left_s))
-        return real(ws_, into=into, budget_left_s=budget_left_s)
+        return real(ws_, regions=regions, into=into, budget_left_s=budget_left_s)
 
     monkeypatch.setattr(
-        "meshpipeline.engines.cfmesh_conjugate.review_surface.build_region_msh", watched)
+        "meshpipeline.engines.review_surface.build_region_msh", watched)
 
     out = N._review_aids(ws, bashrc="/dev/null", cells=1, budget_left_s=5.0)
 
@@ -736,8 +743,8 @@ def test_the_file_is_the_size_of_the_BUDGET_and_not_of_the_MESH(tmp_path):
     # writes 75,782,034 B - which is the mesh, not the budget.
     a = _workspace(tmp_path / "a", per_patch=300_000)      # 1,200,000 faces, 2.4 M triangles
     b = _workspace(tmp_path / "b", per_patch=1_200_000)    # 4,800,000 faces, 9.6 M triangles
-    RS.build_region_msh(a)
-    RS.build_region_msh(b)
+    RS.build_region_msh(a, regions=CONJUGATE_PAIR)
+    RS.build_region_msh(b, regions=CONJUGATE_PAIR)
     small = (a / RS.REVIEW_MSH).stat().st_size
     large = (b / RS.REVIEW_MSH).stat().st_size
 

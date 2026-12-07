@@ -39,8 +39,8 @@ of claim that is wrong:
     on the mesher, inside the engine's deadline (native._boundary_indexes);
   * `render/detail_window.delivered_regions` globs `constant/*` and never looks at `processor*`,
     which `conjugate.py` says where it publishes the patch tables;
-  * `engines/cfmesh_conjugate/pinch`, `polymesh_surface` and `conjugate` read the ranks, and all
-    three run on the mesher;
+  * `engines/cfmesh_conjugate/pinch` and `conjugate`, and the peer `engines/polymesh_surface`,
+    read the ranks, and all three run on the mesher;
   * `engines/determinism` skips any path with `processor` in it by name (_SKIP_PARTS).
 ONE home-side reader was found, and it is the reason this module writes a record at all:
 `gates.meshed_regions` proves a region's cells exist by looking for

@@ -1810,7 +1810,7 @@ def surface_bounded(source, out_path, *, scale: float | None = None, kind: str =
     docstrings, and every `_m` key in the record it returns, say metres. A caller that simply
     forgot it got a surface a thousand times too big with no complaint anywhere, and then a mesher
     asked for micron cells across a 170 mm plate: 877,659,515 octree boxes and 250 of 251 GiB
-    before it was killed, twice. `engines/cfmesh_conjugate/driver.cad_scale` is the factor; pass it.
+    before it was killed, twice. `engines/cad_staging.cad_scale` is the factor; pass it.
     `cad/cad_tessellate._occ_to_metres` already refuses the same way for the same reason.
     """
     from pathlib import Path
@@ -1818,7 +1818,7 @@ def surface_bounded(source, out_path, *, scale: float | None = None, kind: str =
     if scale is None:
         raise ExtractionError(
             "surface_bounded needs the scale that makes this CAD's coordinates metres - "
-            "engines/cfmesh_conjugate/driver.cad_scale(source) - because OpenCASCADE returns "
+            "engines/cad_staging.cad_scale(source) - because OpenCASCADE returns "
             "millimetres whatever the file declares, and every _m key of the record this returns "
             "is labelled metres")
     out_path = Path(out_path)

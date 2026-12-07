@@ -35,12 +35,9 @@ from meshpipeline.engines.cfmesh_conjugate._shared import (
     _RENDER_ARTIFACTS,
 )
 from meshpipeline.engines.cfmesh_conjugate.conjugate import FLUID_REGION, SOLID_REGION
-from meshpipeline.engines.cfmesh_conjugate.review_surface import (
-    REVIEW_MSH,
-    _time_index,
-    build_region_msh,
-    review_volume,
-)
+from meshpipeline.engines.cfmesh_conjugate.review_regions import CONJUGATE_PAIR, review_volume
+from meshpipeline.engines.foam_export_times import time_index as _time_index
+from meshpipeline.engines.review_surface import REVIEW_MSH, build_region_msh
 
 
 def _square(path: Path, z: float = 0.0) -> None:
@@ -97,7 +94,7 @@ def test_ten_sorts_after_nine():
 # the msh both regions open from
 # #
 def test_both_regions_become_one_named_group_each(case):
-    groups, box = build_region_msh(case)
+    groups, box = build_region_msh(case, regions=CONJUGATE_PAIR)
     assert set(groups) == {FLUID_REGION, SOLID_REGION}, groups
     assert box is not None and len(box) == 6
 
@@ -106,7 +103,7 @@ def test_the_reviewers_own_reader_opens_it(case):
     """The assertion that matters: not that a file was written, but that the reader the review
     scene calls can load it and see the two bodies."""
     from meshpipeline.sandbox.mesh_reader import read_mesh
-    build_region_msh(case)
+    build_region_msh(case, regions=CONJUGATE_PAIR)
     msh = case / REVIEW_MSH
     assert msh.is_file() and msh.stat().st_size > 0
     loaded = read_mesh(str(msh), "m")
@@ -120,23 +117,23 @@ def test_a_quadrangle_is_split_rather_than_written_as_one(case):
     review never opens. Measured: the mixed file is 28,781,401 bytes and FAILS to read; all
     triangles is 35,655,089 and loads in 3.3 s."""
     from meshpipeline.sandbox.mesh_reader import read_mesh
-    build_region_msh(case)
+    build_region_msh(case, regions=CONJUGATE_PAIR)
     read_mesh(str(case / REVIEW_MSH), "m")       # the quad patch is in the fixture
 
 
 def test_the_solid_side_of_the_interface_is_not_carried_twice(case):
     """It is the same surface as the fluid side - measured at 93,600 faces on both - so carrying
     both doubles the interface geometry for a view the reviewer already has."""
-    from meshpipeline.engines.cfmesh_conjugate.review_surface import _patch_files
-    solid = [p.stem for p in _patch_files(case, SOLID_REGION)]
+    from meshpipeline.engines.review_surface import _patch_files
+    solid = [p.stem for p in _patch_files(case, SOLID_REGION, skip=CONJUGATE_PAIR.skip)]
     assert "solid_to_fluid" not in solid, solid
-    fluid = [p.stem for p in _patch_files(case, FLUID_REGION)]
+    fluid = [p.stem for p in _patch_files(case, FLUID_REGION, skip=CONJUGATE_PAIR.skip)]
     assert "fluid_to_solid" in fluid, "the coolant's side of the interface IS carried"
 
 
 def test_no_vtk_at_all_is_not_a_failure(tmp_path):
     # A review aid never fails a mesh.
-    assert build_region_msh(tmp_path) == ({}, None)
+    assert build_region_msh(tmp_path, regions=CONJUGATE_PAIR) == ({}, None)
     assert not (tmp_path / REVIEW_MSH).exists()
 
 

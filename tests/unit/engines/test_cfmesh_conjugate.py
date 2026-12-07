@@ -140,7 +140,7 @@ def test_region_parse_reads_what_checkmesh_prints():
 
 
 def test_interface_faces_are_read_per_side(tmp_path):
-    # Read through polymesh_surface, which engines/passage and engines/passage_flow already use.
+    # Read through engines/polymesh_surface, the peer every delivered boundary is read by.
     polymesh = tmp_path / "polyMesh"
     polymesh.mkdir()
     (polymesh / "boundary").write_text("""FoamFile { format ascii; }

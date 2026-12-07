@@ -134,7 +134,7 @@ def test_a_boundary_file_that_names_no_patches_is_the_same_absence(case):
 def test_a_boundary_file_that_raises_on_the_way_in_is_the_same_absence(case, monkeypatch):
     """The third branch: the file is there and reading it throws. It was swallowed to a warning
     and an empty list, which is the one outcome that reads as a clean mesh."""
-    from meshpipeline.engines.cfmesh_conjugate import polymesh_surface as PS
+    from meshpipeline.engines import polymesh_surface as PS
 
     def _boom(_polymesh):
         raise ValueError("boundary: could not locate list start in header")

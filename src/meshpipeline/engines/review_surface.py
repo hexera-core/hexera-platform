@@ -1,20 +1,41 @@
-# Responsibility: Build the two things a conjugate review opens - one msh carrying both regions' boundaries, and the coolant region's volume.
-# Boundaries: conversion only. It reads what the run left on disk and writes a review aid; it never fails a mesh.
-# Collaborates with: cfmesh_conjugate/finalize.py (which calls both) and sandbox/mesh_reader.py (which reads the msh).
+# Responsibility: Build the msh a multi-region review opens - every delivered boundary as one file, one physical group per region, inside a triangle budget.
+# Boundaries: conversion only. It reads what the run left on disk and writes a review aid. It never fails a mesh, and it names no region itself.
+# Collaborates with: engines/cfmesh_conjugate/review_regions.py and engines/bodyfit/review_aids.py (which each state their own regions), engines/polymesh_surface.py and render/index_surface.py (the two ways in), and sandbox/mesh_reader.py (which reads the msh).
+"""The review-surface builder, beside the engine bundles rather than inside one.
+
+WHY IT IS A PEER. `ReviewRegions` below already made the argument before this module moved: the
+builder is a boundary-index reader, a budget and a gmsh write, and not one line of it is about
+how many regions there are or which mesher made them. Every number in it was measured on a real
+plate - REVIEW_MAX_TRIANGLES against a 100.631 um channel comb, REFUSE_ABOVE_FACES,
+SURFACE_SECONDS_PER_FACE at 2.0 us a face, INTERFACE_SHARE_OF_BUDGET - and not one of those
+measurements is about the mesher either. It lived in `engines/cfmesh_conjugate/` and
+`engines/bodyfit/review_aids.py` imported it from there, which is a bundle reaching into another
+bundle: the edge `tests/unit/architecture/test_engine_contract_layers.py` forbids.
+
+WHAT CHANGED TO MAKE IT NEUTRAL, because the address was not enough. The one thing in here that
+WAS engine-specific was the hardcoded {fluid, solid} pair, carried as the DEFAULT of
+`ReviewRegions` and of six helpers below. Those defaults are gone: `names`, `who`, `model`,
+`skip`, `interface` and `regions` are now required, so a caller states its regions or gets a
+TypeError. The cut-cell engine's pair is stated where it is true, at
+`engines/cfmesh_conjugate/review_regions.CONJUGATE_PAIR`, and checked there against that engine's
+own interface constants at import. A neutral DEFAULT was refused rather than overlooked: an empty
+skip set would have carried `solid_to_fluid` into every conjugate review and an empty `names`
+would have returned an empty surface, both silently, where a missing argument says what is
+missing.
+
+THE NEIGHBOUR IT SITS BESIDE, so the next reader is not caught out: `engines/surface_deliverable.py`
+is the same shape for the SINGLE-region engines - a time index, a patch walk, a gmsh write - and
+`render/detail_window.py` exports a `delivered_regions` of its own that returns tuples where this
+one returns names. Same words, different functions.
+"""
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-from meshpipeline.engines.cfmesh_conjugate.conjugate import (
-    FLUID_REGION,
-    FLUID_TO_SOLID,
-    SOLID_REGION,
-    SOLID_TO_FLUID,
-)
-from meshpipeline.engines.cfmesh_conjugate.foam_exec import prefer_finished
-from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import read_boundary_patches
+from meshpipeline.engines.foam_export_times import newest_time
+from meshpipeline.engines.polymesh_surface import read_boundary_patches
 
 logger = logging.getLogger(__name__)
 
@@ -22,9 +43,8 @@ logger = logging.getLogger(__name__)
 #: so a run that does not write it raises EVIDENCE_MISSING at the review before any renderer
 #: starts - which a live two-solid multi-region run hit after passing every executor gate.
 REVIEW_MSH = "mesh.msh"
-#: Where foamToVTK puts a region's boundary patches and its cells.
+#: Where foamToVTK puts a region's boundary patches.
 _BOUNDARY_GLOB = "boundary/*.vtp"
-_INTERNAL = "internal.vtu"
 
 
 @dataclass(frozen=True)
@@ -42,9 +62,13 @@ class ReviewRegions:
     required artifact - so it reads this builder rather than carrying a second copy of the
     measurements in it.
 
-    THE DEFAULT IS TODAY'S BEHAVIOUR AND IS CHECKED, NOT ASSERTED: `_assert_default_is_the_pair`
-    below compares the derived sets against the two constants the module used literally, at
-    import, so a change to either cannot drift the engine that was here first.
+    THERE IS NO DEFAULT, AND REMOVING IT IS WHAT MADE THIS MODULE SHARED. The set used to
+    default to the cut-cell engine's own {fluid, solid} pair, which is the one thing in this file
+    that knew an engine. That pair is now stated where it is true, at
+    `engines/cfmesh_conjugate/review_regions.CONJUGATE_PAIR`, and
+    `review_regions._assert_the_pair_is_the_engines_own` compares its derived sets against that
+    engine's two interface constants at import - so the behaviour is still CHECKED rather than
+    claimed, and a change to either cannot drift the engine that was here first.
 
     `keep`/`skip` ARE DERIVED FROM THE ORDER, because that is the rule the single engine already
     followed: `_patch_files` dropped `solid_to_fluid` on the stated grounds that it is "the same
@@ -54,13 +78,13 @@ class ReviewRegions:
     look at, and `_fit` gives the interface patches first claim on the triangle budget.
     """
 
-    names: tuple[str, ...] = (FLUID_REGION, SOLID_REGION)
+    names: tuple[str, ...]
     #: What the log lines call this pass. An operator reading a body-fitted run's log should not
-    #: have to know that the builder lives in the cut-cell engine's package.
-    who: str = "conjugate review"
+    #: have to know whose builder ran.
+    who: str
     #: The gmsh model name. `sandbox/mesh_reader.read_mesh` reads the PHYSICAL GROUPS, which are
     #: the region names, and never this - it is what a human sees in the file.
-    model: str = "conjugate"
+    model: str
 
     @property
     def interface(self) -> frozenset[str]:
@@ -74,24 +98,6 @@ class ReviewRegions:
         return frozenset(f"{a}_to_{b}" for a in self.names for b in self.names
                          if a != b and order[a] > order[b])
 
-
-#: The pair, as the engine this module was written for delivers it. Every default below is this.
-CONJUGATE_PAIR = ReviewRegions()
-
-
-def _assert_default_is_the_pair() -> None:
-    """The default's derived sets ARE the two constants, checked rather than claimed."""
-    if CONJUGATE_PAIR.interface != frozenset({FLUID_TO_SOLID, SOLID_TO_FLUID}):
-        raise AssertionError(
-            f"the default interface set {sorted(CONJUGATE_PAIR.interface)} is not the engine's "
-            f"own pair {sorted((FLUID_TO_SOLID, SOLID_TO_FLUID))}")
-    if CONJUGATE_PAIR.skip != frozenset({SOLID_TO_FLUID}):
-        raise AssertionError(
-            f"the default skips {sorted(CONJUGATE_PAIR.skip)} and this module has always skipped "
-            f"exactly {SOLID_TO_FLUID!r}")
-
-
-_assert_default_is_the_pair()
 
 #: THE TRIANGLE BUDGET FOR THE REVIEW SURFACE, AND IT IS THIS FILE'S OWN, NOT THE VIEWER'S.
 #:
@@ -293,43 +299,6 @@ def _budget() -> int:
     return int(REVIEW_MAX_TRIANGLES)
 
 
-def _time_index(case_dir_name: str) -> int:
-    """foamToVTK names a time directory "<case>_<n>", not "<n>".
-
-    Measured: a run in runs/review wrote VTK/fluid/review_0/, so parsing the whole name as a
-    number found no time directory at all and both builders returned empty on a mesh that was
-    there. The index is sorted numerically so _10 lands after _9 rather than before it. Same
-    reading as engines/surface_deliverable._time_index, which this had got wrong.
-    """
-    _, _, tail = case_dir_name.rpartition("_")
-    try:
-        return int(tail)
-    except ValueError:
-        return -1
-
-
-def _newest_time(region_dir: Path) -> Path | None:
-    """The latest FINISHED time directory foamToVTK wrote for a region.
-
-    Only one time describes the mesh as delivered. Globbing across the tree would collect every
-    step it wrote, and since patches are named by file stem the same patch would be added twice
-    under one region - a surface with the boundary laid on top of itself.
-
-    FINISHED, because "the newest" on its own read a truncated export as the mesh. A live run
-    delivered two fluid times: constant (the mesh, 70,361-byte inlet.vtp, complete) and 0 (the
-    blank solver fields, 65,539 bytes, stopping mid-base64 with no closing tag). This picked the
-    second, pv.read raised "Error parsing input file", the loop in build_region_msh logged it and
-    moved on, and the review opened with patches: ['solid'] - no coolant at all - on a mesh whose
-    fluid was there and correct. foam_exec.NO_FIELD_TIME stops that export being attempted;
-    prefer_finished is what stops a half-written one being believed, whatever wrote it - and it
-    prefers rather than requires, so a missing marker can never cost a surface that is readable.
-    """
-    times = prefer_finished([p for p in region_dir.iterdir() if p.is_dir()])
-    if not times:
-        return None
-    return max(times, key=lambda d: (_time_index(d.name), d.name))
-
-
 def delivered_regions(ws: Path) -> list[str]:
     """The regions the MESH has, read off the delivered polyMesh rather than the VTK export.
 
@@ -341,24 +310,26 @@ def delivered_regions(ws: Path) -> list[str]:
             if d.is_dir() and d.name != "polyMesh" and (d / "polyMesh" / "boundary").is_file()]
 
 
-def _patch_files(ws: Path, region: str, *, skip: frozenset[str] | None = None) -> list[Path]:
+def _patch_files(ws: Path, region: str, *, skip: frozenset[str]) -> list[Path]:
     """Every boundary patch of one region, in a stable order.
 
-    SOLID_TO_FLUID is skipped on purpose. It is the same surface as the fluid side's interface -
-    measured at 93,600 faces on both - so carrying both doubles the interface geometry in the file
-    for a view the reviewer already has from the coolant's side.
+    ONE SIDE OF EACH INTERFACE PAIR IS SKIPPED ON PURPOSE, and `regions.skip` is which side.
+    The later region's `<a>_to_<b>` is the same surface as the earlier region's - measured at
+    93,600 faces on both sides of the cut-cell plate - so carrying both doubles the interface
+    geometry in the file for a view the reviewer already has from the first region's side. On the
+    conjugate route that is `solid_to_fluid`.
 
-    `skip` is that rule as a set rather than as that one name; None is the pair's own, so a caller
-    that does not pass it gets the behaviour this docstring describes, unchanged.
+    `skip` is that rule as a set rather than as that one name, and it is REQUIRED: the pair's
+    own set is `review_regions.CONJUGATE_PAIR.skip`, which is what the conjugate route passes and
+    what keeps the behaviour this docstring describes, unchanged.
     """
     region_dir = ws / "VTK" / region
     if not region_dir.is_dir():
         return []
-    latest = _newest_time(region_dir)
+    latest = newest_time(region_dir)
     if latest is None:
         return []
-    drop = CONJUGATE_PAIR.skip if skip is None else skip
-    return sorted(p for p in latest.glob(_BOUNDARY_GLOB) if p.stem not in drop)
+    return sorted(p for p in latest.glob(_BOUNDARY_GLOB) if p.stem not in skip)
 
 
 def _read_patch(path, name: str) -> dict | None:
@@ -397,14 +368,14 @@ def _read_patch(path, name: str) -> dict | None:
             "polys": np.asarray(mesh.faces, dtype=np.uint32).tobytes()}
 
 
-def _declared_faces(ws: Path, *, skip: frozenset[str] | None = None) -> int:
+def _declared_faces(ws: Path, *, skip: frozenset[str]) -> int:
     """How many boundary faces the DELIVERED mesh says it has, over the patches this file would
-    carry - `SOLID_TO_FLUID` left out, exactly as `_patch_files` leaves it out.
+    carry - the skipped side of each interface pair left out, exactly as `_patch_files` leaves
+    it out.
 
     0 when no region's boundary table can be read, which is every unit fixture that fakes a VTK
     tree without a polyMesh and is why the gate below is a pre-check rather than the only check.
     """
-    drop = CONJUGATE_PAIR.skip if skip is None else skip
     total = 0
     for region in delivered_regions(ws):
         polymesh = ws / "constant" / region / "polyMesh"
@@ -414,11 +385,11 @@ def _declared_faces(ws: Path, *, skip: frozenset[str] | None = None) -> int:
             logger.warning("conjugate review: %s has no readable boundary table", region)
             continue
         total += sum(int(r.get("n_faces") or 0) for r in rows
-                     if str(r.get("name")) not in drop)
+                     if str(r.get("name")) not in skip)
     return total
 
 
-def _refuse(faces: int, into: dict | None, *, who: str = CONJUGATE_PAIR.who) -> None:
+def _refuse(faces: int, into: dict | None, *, who: str) -> None:
     """Say, loudly and in the payload, that the boundary is past the ceiling.
 
     A REFUSAL IS THE POINT, and the key it writes is `surface_refused` rather than `refused`: the
@@ -434,15 +405,15 @@ def _refuse(faces: int, into: dict | None, *, who: str = CONJUGATE_PAIR.who) -> 
                                    f"{REFUSE_ABOVE_FACES:,} this builds in a mesh job")
 
 
-def _is_interface(patch: dict, *, interface: frozenset[str] | None = None) -> bool:
+def _is_interface(patch: dict, *, interface: frozenset[str]) -> bool:
     """Whether this patch is the surface between the coolant and the metal - the one the review
     opens this file to look at. The name is "<region>/<patch>" (see _read_patch)."""
     stem = str(patch.get("name") or "").rpartition("/")[2]
-    return stem in (CONJUGATE_PAIR.interface if interface is None else interface)
+    return stem in interface
 
 
 def _fit(patches: list[dict], *,
-         interface: frozenset[str] | None = None) -> tuple[list[dict], dict | None]:
+         interface: frozenset[str]) -> tuple[list[dict], dict | None]:
     """Every patch fitted into REVIEW_MAX_TRIANGLES, the interface first.
 
     THE REDUCER IS THE VIEWER'S, unchanged: this decides only how much of the budget each GROUP of
@@ -492,7 +463,7 @@ def _index_dir(ws: Path, region: str) -> Path:
 
 
 def _patches_from_index(ws: Path, region: str, *,
-                        skip: frozenset[str] | None = None) -> list[dict]:
+                        skip: frozenset[str]) -> list[dict]:
     """One region's boundary as the same patch dicts `_read_patch` returns, out of its sidecar.
 
     `surface_from_index` is documented as returning "`boundary_surface`'s own two return values"
@@ -512,7 +483,7 @@ def _patches_from_index(ws: Path, region: str, *,
     try:
         patches, _stats = surface_from_index(
             ws / "constant" / region / "polyMesh", region=region,
-            skip_names=tuple(sorted(CONJUGATE_PAIR.skip if skip is None else skip)),
+            skip_names=tuple(sorted(skip)),
             with_area=False)
     except Exception as exc:  # noqa: BLE001 - any trouble with the sidecar is "no surface here"
         logger.warning("conjugate review: %s has no usable boundary index (%s)", region, exc)
@@ -520,9 +491,9 @@ def _patches_from_index(ws: Path, region: str, *,
     return [p for p in patches if int(p.get("face_count") or 0) > 0]
 
 
-def build_region_msh(workspace, *, into: dict | None = None,
+def build_region_msh(workspace, *, regions: ReviewRegions,
+                     into: dict | None = None,
                      budget_left_s: float | None = None,
-                     regions: ReviewRegions = CONJUGATE_PAIR,
                      ) -> tuple[dict[str, list[int]], tuple | None]:
     """Both regions' delivered boundaries as one msh, a physical group per REGION.
 
@@ -626,14 +597,14 @@ def build_region_msh(workspace, *, into: dict | None = None,
     VTK boundary to convert - a non-fatal state, as everywhere else in this module.
     """
     ws = Path(workspace)
-    # THE REGIONS ARE THE CALLER'S AND DEFAULT TO THE PAIR - which is one of three ideas this
-    # engine holds about how many regions a conjugate case has. `conjugate.build` refuses anything
-    # but exactly {fluid, solid}, and `cfmesh_conjugate/viewer.py` was deliberately written for
-    # the coupled plate-and-chip case that delivers THREE and says so in its own comment. The gap
-    # is noted at conjugate.build's own assertion, which is where it bites first; closing it is
-    # one decision about the coupled case taken in all three places at once, and THIS IS NOT IT.
-    # `ReviewRegions` says what it is instead: who may hand this builder a different set, and why
-    # the body-fitted route is the one that does.
+    # THE REGIONS ARE THE CALLER'S AND THERE IS NO DEFAULT - which leaves one of three ideas
+    # the cut-cell engine holds about how many regions a conjugate case has. `conjugate.build`
+    # refuses anything but exactly {fluid, solid}, and `cfmesh_conjugate/viewer.py` was
+    # deliberately written for the coupled plate-and-chip case that delivers THREE and says so in
+    # its own comment. The gap is noted at conjugate.build's own assertion, which is where it
+    # bites first; closing it is one decision about the coupled case taken in all three places at
+    # once, and THIS IS NOT IT. `ReviewRegions` says what it is instead: every caller states its
+    # own set, and `review_regions.CONJUGATE_PAIR` is where the cut-cell pair is stated.
     who, skip, interface = regions.who, regions.skip, regions.interface
     per_region = {r: _patch_files(ws, r, skip=skip) for r in regions.names}
     # THE SIDECAR IS THE OTHER WAY IN, and it is the reason a run that writes no volume export can
@@ -857,25 +828,6 @@ def _as_arrays(patch: dict, base: int):
     # because VTK writes these points as float32 and gmsh stores doubles.
     coords = np.ascontiguousarray(pts.reshape(-1), dtype=np.float64)
     return coords, np.ascontiguousarray((tri + (base + 1)).reshape(-1), dtype=np.uintp)
-
-
-def review_volume(workspace) -> str | None:
-    """The COOLANT region's cells, as a workspace-relative path, or None.
-
-    The fluid region explicitly, never VTK/case_0/internal.vtu. That merged file is the whole
-    block as one body, which is the very thing a conjugate review has to be able to tell a real
-    split apart from - and with both exports on disk a glob returns the fluid's only by
-    alphabetical luck.
-    """
-    ws = Path(workspace)
-    region_dir = ws / "VTK" / FLUID_REGION
-    if not region_dir.is_dir():
-        return None
-    latest = _newest_time(region_dir)
-    if latest is None:
-        return None
-    hit = latest / _INTERNAL
-    return hit.relative_to(ws).as_posix() if hit.is_file() else None
 
 
 def _pin_gmsh(gmsh) -> None:

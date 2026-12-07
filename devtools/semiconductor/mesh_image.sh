@@ -82,12 +82,13 @@ print('case blank:', BLANK)
 # WHAT THIS COMMIT ADDED, not only that the package imports. A tag is a promise about the source
 # and the only way to keep it is to look for something that was not there before.
 import sys
-from meshpipeline.engines.cfmesh_conjugate import foam_exec as FE, review_surface as RS
+from meshpipeline.engines.cfmesh_conjugate import foam_exec as FE
+from meshpipeline.engines import foam_export_times as FXT
 from meshpipeline.adapters.mesh_execution import cloud_run_client as CRC
 import inspect
 checks = {
   'export excludes the field time': 'NO_FIELD_TIME' in inspect.getsource(FE.export_volume_vtk),
-  'a truncated export is not believed': 'prefer_finished' in inspect.getsource(RS._newest_time),
+  'a truncated export is not believed': 'prefer_finished' in inspect.getsource(FXT.newest_time),
   'the reported cell count raises the ceiling': CRC.result_extraction_limits(
       {'cells': 6582471}).max_archive_bytes > 900_000_000,
   'the tail goes parallel': 'RECONSTRUCT_REGIONS' in dir(

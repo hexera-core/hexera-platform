@@ -1,5 +1,5 @@
 # Responsibility: a region the engine obliges is offered, or the volume that covers for it is kept.
-# Boundaries: `render_adapter.expand_region_targets` and `review_surface.review_volume`.
+# Boundaries: `render_adapter.expand_region_targets` and `review_regions.review_volume`.
 # Collaborates with: cfmesh_conjugate/native._drop_cut_volume, which may delete that volume.
 """Why four delivered meshes were never judged, measured off job 40e4e578's own workspace.
 
@@ -127,7 +127,7 @@ def test_review_volume_reads_the_exact_path_the_slab_replaces(tmp_path: Path):
     slab lands on the interior's own filename. `review_volume` returns a path only when that
     filename `is_file()`. If either side moved, the slab would be written where nothing looks and
     this whole class of refusal would come back silently."""
-    from meshpipeline.engines.cfmesh_conjugate.review_surface import review_volume
+    from meshpipeline.engines.cfmesh_conjugate.review_regions import review_volume
 
     d = tmp_path / "VTK" / "fluid" / "decomposed_0"
     d.mkdir(parents=True)
@@ -140,7 +140,7 @@ def test_review_volume_reads_the_exact_path_the_slab_replaces(tmp_path: Path):
 
 
 def test_no_vtk_directory_is_no_volume(tmp_path: Path):
-    from meshpipeline.engines.cfmesh_conjugate.review_surface import review_volume
+    from meshpipeline.engines.cfmesh_conjugate.review_regions import review_volume
 
     assert review_volume(tmp_path) is None
 

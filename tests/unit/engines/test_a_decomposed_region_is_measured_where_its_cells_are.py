@@ -37,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from foam_fixtures import write_decomposed_row_of_hexes, write_row_of_hexes
 from meshpipeline.engines.cfmesh_conjugate import foam_exec, native
 from meshpipeline.engines.cfmesh_conjugate.conjugate import _publish_decomposed_boundaries
-from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import rank_of
+from meshpipeline.engines.polymesh_surface import rank_of
 
 MAPPED = """FoamFile
 {
@@ -418,14 +418,15 @@ def test_the_run_walks_whatever_order_it_is_given():
 def test_the_review_surface_really_does_come_out_of_the_sidecar(tmp_path):
     """Not an assertion about the source - the surface itself, built from a decomposed index with
     no VTK tree anywhere in the workspace."""
-    from meshpipeline.engines.cfmesh_conjugate.review_surface import _patches_from_index
+    from meshpipeline.engines.cfmesh_conjugate.review_regions import CONJUGATE_PAIR
+    from meshpipeline.engines.review_surface import _patches_from_index
 
     case = tmp_path / "ws"
     write_decomposed_row_of_hexes(case, ranks=3, n_cells=6, region="fluid")
     assert _publish_decomposed_boundaries(case) == ["fluid"]
     assert native._boundary_indexes(case)["regions"]["fluid"]["ok"] is True
     assert not list(case.rglob("*.vtp")), "there is no export here and there cannot be one"
-    patches = _patches_from_index(case, "fluid")
+    patches = _patches_from_index(case, "fluid", skip=CONJUGATE_PAIR.skip)
     assert [p["name"] for p in patches] == ["fluid/inlet", "fluid/outlet", "fluid/wall"]
     assert sum(int(p["face_count"]) for p in patches) == 26
 

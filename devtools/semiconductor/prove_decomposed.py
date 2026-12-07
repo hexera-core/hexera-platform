@@ -33,7 +33,7 @@ import semi  # noqa: E402
 
 from meshpipeline.engines.cfmesh_conjugate import conjugate as C  # noqa: E402
 from meshpipeline.engines.cfmesh_conjugate import native  # noqa: E402
-from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import (  # noqa: E402
+from meshpipeline.engines.polymesh_surface import (  # noqa: E402
     decomposed_region_boundary,
     processor_dirs,
 )
@@ -139,11 +139,12 @@ print()
 print("=" * 78)
 print("THE SURFACE THE REVIEWER OPENS")
 print("=" * 78)
-from meshpipeline.engines.cfmesh_conjugate.review_surface import (  # noqa: E402
+from meshpipeline.engines.cfmesh_conjugate.review_regions import CONJUGATE_PAIR  # noqa: E402
+from meshpipeline.engines.review_surface import (  # noqa: E402
     _patches_from_index,
 )
 for region in ("fluid", "solid"):
-    pts = _patches_from_index(ws, region)
+    pts = _patches_from_index(ws, region, skip=CONJUGATE_PAIR.skip)
     n = sum(int(p.get("face_count") or 0) for p in pts)
     print(f"  {region:<8} {len(pts)} patches, {n:,} faces  "
           f"{[p['name'] for p in pts][:6]}")

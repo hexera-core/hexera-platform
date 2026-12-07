@@ -34,7 +34,8 @@ from pathlib import Path
 
 import pytest
 
-from meshpipeline.engines.cfmesh_conjugate import review_surface as RS
+from meshpipeline.engines import review_surface as RS
+from meshpipeline.engines.cfmesh_conjugate.review_regions import CONJUGATE_PAIR
 
 FLUID, SOLID = "fluid", "solid"
 
@@ -94,7 +95,7 @@ def test_a_surface_missing_a_region_is_refused_in_words(tmp_path, caplog):
     (tmp_path / "VTK" / SOLID / "case_0.vtm").write_text("<VTKFile/>")
 
     with caplog.at_level(logging.ERROR, logger=RS.logger.name):
-        groups, bbox = RS.build_region_msh(tmp_path)
+        groups, bbox = RS.build_region_msh(tmp_path, regions=CONJUGATE_PAIR)
 
     assert groups == {} and bbox is None
     assert not (tmp_path / RS.REVIEW_MSH).exists(), "nothing half-written is left behind"
@@ -121,7 +122,7 @@ def test_the_refusal_is_the_state_finalize_already_handles(tmp_path, monkeypatch
         "meshpipeline.engines.cfmesh_conjugate.foam_exec.export_volume_vtk",
         lambda *a, **k: "VTK/fluid/case_0/internal.vtu")
     monkeypatch.setattr(
-        "meshpipeline.engines.cfmesh_conjugate.review_surface.build_region_msh",
+        "meshpipeline.engines.review_surface.build_region_msh",
         lambda ws, **k: ({}, None))
 
     out = N._review_aids(tmp_path, bashrc="/dev/null")
@@ -150,7 +151,7 @@ def test_a_surface_the_builder_refused_is_carried_under_its_OWN_key(tmp_path, mo
         return {}, None
 
     monkeypatch.setattr(
-        "meshpipeline.engines.cfmesh_conjugate.review_surface.build_region_msh", refuse)
+        "meshpipeline.engines.review_surface.build_region_msh", refuse)
 
     out = N._review_aids(tmp_path, bashrc="/dev/null")
     assert out["surface_refused"].startswith("180,000,000")

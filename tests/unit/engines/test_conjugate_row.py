@@ -469,7 +469,7 @@ def test_a_degenerate_block_promises_nothing():
 # the driver's own two decisions
 # #
 def test_the_coolant_is_cut_out_of_the_brep_not_the_skin(tmp_path):
-    from meshpipeline.engines.cfmesh_conjugate.driver import find_source
+    from meshpipeline.engines.cad_staging import find_source
     (tmp_path / "input.stl").write_text("solid x\nendsolid x\n")
     assert find_source(tmp_path) is None, "a triangle file has no faces to ask"
     (tmp_path / "geometry.step").write_text("ISO-10303-21;\n")

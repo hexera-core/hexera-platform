@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from meshpipeline.engines.cfmesh_conjugate.polymesh_surface import boundary_surface
+from meshpipeline.engines.polymesh_surface import boundary_surface
 from meshpipeline.render.boundary_index import write_index
 from meshpipeline.render.index_surface import _ragged_arange, surface_from_index
 from tests.foam_fixtures import write_row_of_hexes

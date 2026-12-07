@@ -1,5 +1,30 @@
-# Responsibility: Extract the renderable boundary surface from a cfMesh polyMesh.
-# Boundaries: geometry extraction for viewing and review.
+# Responsibility: Extract the renderable boundary surface from an ascii OpenFOAM polyMesh.
+# Boundaries: geometry extraction for viewing and review. It parses a file format and knows no mesher.
+# Collaborates with: render/boundary_index.py (which replaces this parse at scale) and every route whose viewer draws a delivered boundary.
+"""A polyMesh boundary reader, beside the engine bundles rather than inside one.
+
+WHY IT IS A PEER. Every line below is about the FORMAT: `boundary` is an ascii foam dictionary
+of patch blocks, `faces` and `points` are counted lists, and a patch is a run of faces between
+`startFace` and `startFace + nFaces`. Nothing in it is about which mesher filled the case. The
+header used to say "a cfMesh polyMesh" and the identical code sat under `snappy/` saying "a
+snappyHexMesh polyMesh", which is the proof: the same parse was being described by whichever
+bundle happened to hold a copy. It was moved out of `engines/cfmesh_conjugate/` because
+`bodyfit/viewer.py` had to read it to draw its own delivered boundary, and a bundle reaching into
+another bundle is the edge `tests/unit/architecture/test_engine_contract_layers.py` forbids.
+
+WHICH COPY IS CANONICAL FOR WHOM, because the basename is not unique and that is a trap.
+`engines/cfmesh/polymesh_surface.py`, `engines/snappy/polymesh_surface.py` and
+`engines/snappy_multiregion/polymesh_surface.py` each still carry a 173-line subset of this file
+(no decomposed-mesh reader, and a `boundary_surface` that omits the `area_m2` key). They are read
+only by their own bundle's viewer, plus `engines/passage` and `engines/passage_flow`, which read
+cfmesh's. Repointing those at this module would change three viewers' payloads, so they were left
+alone: this module is canonical for `cfmesh_conjugate`, `bodyfit` and `render/`, and for nothing
+else yet.
+
+THE DECOMPOSED HALF IS WHY THIS COPY IS THE LONGER ONE: a delivery that was never
+`reconstructParMesh`-ed keeps its cells under `processor*`, and reading it back is a per-rank
+loop that has to agree with itself about what the patches are (DecomposedBoundaryError).
+"""
 from __future__ import annotations
 
 import logging

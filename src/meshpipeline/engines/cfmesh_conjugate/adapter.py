@@ -75,7 +75,7 @@ class ENGINE:
 
     def export_volume_vtk(self, workspace) -> str | None:
         # written by the run, per region, never as the merged block
-        from meshpipeline.engines.cfmesh_conjugate.review_surface import review_volume
+        from meshpipeline.engines.cfmesh_conjugate.review_regions import review_volume
         return review_volume(workspace)
 
     def build_review_msh(self, workspace, patches_tris: dict):

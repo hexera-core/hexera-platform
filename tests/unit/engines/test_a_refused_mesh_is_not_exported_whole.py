@@ -59,7 +59,7 @@ def test_which_runs_skip_it(tmp_path, refused, cells, skips, monkeypatch):
     monkeypatch.setattr(
         "meshpipeline.engines.cfmesh_conjugate.foam_exec.export_volume_vtk", _no_export)
     monkeypatch.setattr(
-        "meshpipeline.engines.cfmesh_conjugate.review_surface.build_region_msh",
+        "meshpipeline.engines.review_surface.build_region_msh",
         lambda ws: ({}, None))
 
     out = N._review_aids(tmp_path, bashrc="/dev/null", refused=refused, cells=cells)
@@ -75,7 +75,7 @@ def test_which_runs_skip_it(tmp_path, refused, cells, skips, monkeypatch):
 
 def test_the_skip_is_said_and_says_why(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        "meshpipeline.engines.cfmesh_conjugate.review_surface.build_region_msh",
+        "meshpipeline.engines.review_surface.build_region_msh",
         lambda ws: ({}, None))
     out = N._review_aids(tmp_path, bashrc="/dev/null", refused=True, cells=336_666_582)
     said = out["volume_skipped"]
@@ -89,7 +89,7 @@ def test_a_skipped_export_is_not_reported_as_a_failed_one(tmp_path, monkeypatch)
     "no VTK boundary was written" of an export nobody asked for sends a reader to look for a
     bug."""
     monkeypatch.setattr(
-        "meshpipeline.engines.cfmesh_conjugate.review_surface.build_region_msh",
+        "meshpipeline.engines.review_surface.build_region_msh",
         lambda ws: ({}, None))
     out = N._review_aids(tmp_path, bashrc="/dev/null", refused=True, cells=336_666_582)
     assert out["surface"] is None
