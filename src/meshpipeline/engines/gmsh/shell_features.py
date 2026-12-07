@@ -28,6 +28,10 @@ ALIKE = 2.25
 #: rows across a fillet: CURVE_PER_QUARTER elements a quarter-turn wanted (45 degrees each), never under the
 #: level's smallest element nor over the longest edge
 CURVE_PER_QUARTER = 2
+#: corner faces (narrow curved faces with no four sides) kept out beside their strips and meshed after them by
+#: Frontal quads. OFF: a pan's torus corner meshed after the quad mesher failed ("Impossible to mesh periodic
+#: surface", 5 of 18 lab parts lost their strips for it); the quad mesher fills them with the flats
+CORNERS = False
 #: a strip's rows go up by one to an even count (the quad mesher holds every curve it shares even) only while each
 #: row stays at least this share of the level's smallest element; else the strip falls back
 EVEN_ROWS_FLOOR = 0.5
@@ -157,6 +161,21 @@ def _turn_across(gmsh, t: int, a: list[int], b: list[int]) -> float:
         return 0.0
 
 
+def _first_count(gmsh, curves: list[int]) -> int:
+    """The segments the model's present (first) mesh has along these curves; 0 where one has none."""
+    total = 0
+    for c in curves:
+        try:
+            _ty, _tags, en = gmsh.model.mesh.getElements(1, int(c))
+        except Exception:  # noqa: BLE001
+            return 0
+        k = int(sum(len(x) for x in en) // 2) if en else 0
+        if k == 0:
+            return 0
+        total += k
+    return total
+
+
 def rows_across(width: float, turn: float, *, size: float, fmin: float, high: float | None) -> int:
     """SHMESH-141: rows of quads across a strip `width` wide turning `turn` radians: CURVE_PER_QUARTER a
     quarter-turn wanted, each element held between the level's smallest `fmin` and `size` (and the longest edge
@@ -219,7 +238,7 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
         sides = _sides(gmsh, t)
         if sides is None:
             P.steps[t] = "feature not four-sided: quad mesher"
-            if _loop(gmsh, t) is not None:
+            if CORNERS and _loop(gmsh, t) is not None:
                 corner_ok.add(t)          # (one plain loop: it may be kept out beside a strip, meshed after it)
             continue
         ln = [_length(gmsh, s) for s in sides]
@@ -235,6 +254,11 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
         w = 0.5 * (le1 + le2)
         r = rows_across(w, _turn_across(gmsh, t, a, b), size=size, fmin=fmin, high=high)
         n = max(2, 2 * int(round(0.5 * (la + lb) / 2.0 / size)))
+        # (along: the first mesh's own count on its long sides where it has one - the faces beside them were sized
+        # with it, so the quad mesher's rows there need not bend to a new count)
+        first = [_first_count(gmsh, side) for side in (a, b)]
+        if all(first):
+            n = max(2, max(first) + max(first) % 2)
         want[t] = ([a, e1, b, e2], r, n, le1, le2)
     # a curve shared by two strips takes one count: the first strip (by tag) sets it, the next adopts it
     count: dict[int, int] = {}
@@ -332,6 +356,46 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
             else:
                 P.exact[c] = count[c]
     return P
+
+
+# ------------------------------------------------------------------ the guard's structure measure
+
+def irregular_per100(mesh) -> float:
+    """Inside nodes (on no free edge) that do not have exactly four quads round them, per 100 elements."""
+    Q = np.asarray(mesh.quads, dtype=np.int64).reshape(-1, 4)
+    T = np.asarray(mesh.trias, dtype=np.int64).reshape(-1, 3)
+    n = len(mesh.xyz)
+    if not (len(Q) + len(T)):
+        return 0.0
+    raw = [np.stack([E, np.roll(E, -1, axis=1)], axis=2).reshape(-1, 2) for E in (Q, T) if len(E)]
+    pairs, counts = np.unique(np.sort(np.vstack(raw), axis=1), axis=0, return_counts=True)
+    free = np.zeros(n, dtype=bool)
+    free[pairs[counts == 1].ravel()] = True
+    qv = np.bincount(Q.ravel(), minlength=n) if len(Q) else np.zeros(n, dtype=np.int64)
+    tv = np.bincount(T.ravel(), minlength=n) if len(T) else np.zeros(n, dtype=np.int64)
+    used = (qv + tv) > 0
+    irr = used & ~free & ~((qv == 4) & (tv == 0))
+    return 100.0 * float(irr.sum()) / float(len(Q) + len(T))
+
+
+#: the guard keeps the feature mesh only with its irregular inside nodes per 100 elements at most GUARD_IRR times the
+#: plain mesh's (plus GUARD_IRR_ADD) and its triangle share at most GUARD_TRIA over it (the irregular count already
+#: takes in every inside node a triangle touches: this only catches a large swing to triangles)
+GUARD_IRR = 1.05
+GUARD_IRR_ADD = 0.3
+GUARD_TRIA = 0.015
+
+
+def guard_words(feat_mesh, plain_mesh) -> str | None:
+    """Why the feature mesh is less structured than the plain one (None: it is not)."""
+    i_f, i_p = irregular_per100(feat_mesh), irregular_per100(plain_mesh)
+    t_f = len(feat_mesh.trias) / max(feat_mesh.n_elements, 1)
+    t_p = len(plain_mesh.trias) / max(plain_mesh.n_elements, 1)
+    if i_f > GUARD_IRR * i_p + GUARD_IRR_ADD:
+        return f"more irregular nodes ({i_f:.1f} against {i_p:.1f} per 100 elements)"
+    if t_f > t_p + GUARD_TRIA:
+        return f"more triangles ({100 * t_f:.1f}% against {100 * t_p:.1f}%)"
+    return None
 
 
 # ------------------------------------------------------------------ applied in the quad route's child process

@@ -196,3 +196,27 @@ def test_a_slot_too_close_to_an_edge_keeps_no_ring_and_says_why():
         assert made == [] and why == {"too close to an edge or another hole": 1}
     finally:
         gmsh.finalize()
+
+
+def _grid(split: bool = False):
+    from meshpipeline.engines.shell_mesh import ShellMesh
+
+    xyz = np.array([[x, y, 0.0] for y in range(4) for x in range(4)], dtype=float)
+    quads = [[y * 4 + x, y * 4 + x + 1, (y + 1) * 4 + x + 1, (y + 1) * 4 + x] for y in range(3) for x in range(3)]
+    trias = []
+    if split:
+        q = quads.pop(4)                         # the middle quad as two triangles
+        trias = [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]
+    n = len(quads) + len(trias)
+    return ShellMesh(xyz=xyz, quads=np.array(quads, dtype=np.int64).reshape(-1, 4),
+                     trias=np.array(trias, dtype=np.int64).reshape(-1, 3), wall=np.ones(n), mid=["Mid_1"] * n,
+                     part=["Part_1"] * n)
+
+
+def test_the_guard_reads_irregular_nodes_and_triangles():
+    plain, split = _grid(), _grid(split=True)
+    assert SF.irregular_per100(plain) == 0.0                      # 4 inside nodes, each with four quads
+    assert SF.irregular_per100(split) == pytest.approx(100.0 * 4 / 10)
+    assert SF.guard_words(plain, plain) is None
+    assert "irregular" in SF.guard_words(split, plain)
+    assert SF.guard_words(plain, split) is None

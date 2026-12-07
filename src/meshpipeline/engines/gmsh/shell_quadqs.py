@@ -2068,6 +2068,9 @@ IN_MODEL_TRI_NEUTRAL = True
 #: (a narrow ring among them - a face between two closed curves, narrower than its size - is one row of quads
 #: instead: its two curves held at one count, node paired with node across; its triangles could only be needles)
 IN_MODEL_ROWS = True
+#: SHMESH-141: at most this many faces the quad mesher could not mesh beside kept-out strips are cured by sending
+#: those strips back to it; past that every strip goes back
+STRIPS_RELEASE_MAX = 8
 #: SHMESH-138: a closed curve held in the quad mesher keeps at least this many (it doubles them: 8 round a hole, the
 #: hole rule's floor)
 IN_MODEL_RIM_MIN = 4
@@ -3119,6 +3122,32 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                     local.discard(named[-1])
                     out.setdefault("as_triangles_refused", []).append(named[-1])
                     continue
+                if f_mapped and features is not None and named and named[-1] not in hidden and                         len(out.get("strips_released", [])) < STRIPS_RELEASE_MAX:
+                    # SHMESH-141: the quad mesher could not mesh a face beside kept-out strips - those strips (and any
+                    # strip sharing an end with them) go back to the quad mesher, the rest stay; the try made again
+                    face_c = {abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, named[-1])], oriented=False)}
+                    free_ = {t for t in f_mapped
+                             if face_c & {abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False)}}
+                    grow_ = True
+                    while grow_:
+                        grow_ = False
+                        ends_ = {c for t in free_ for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False)
+                                 if abs(int(c)) in f_exact}
+                        ends_ = {abs(int(c)) for c in ends_}
+                        for t in list(f_mapped):
+                            if t not in free_ and ends_ & {abs(int(c)) for _d, c in
+                                                           gmsh.model.getBoundary([(2, t)], oriented=False)}:
+                                free_.add(t)
+                                grow_ = True
+                    if free_:
+                        for t in free_:
+                            for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False):
+                                f_exact.pop(abs(int(c)), None)
+                            f_mapped.pop(t, None)
+                            hidden.discard(t)
+                            zip_rows.discard(t)
+                        out.setdefault("strips_released", []).append([int(named[-1]), len(free_)])
+                        continue
                 if (f_mapped or f_exact) and features is not None:
                     # SHMESH-141: the try failed with the feature strips kept out - again without them (the washers'
                     # rows stay), and why is told
@@ -3293,6 +3322,8 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
     # delivered mesh is checked whole - shell_adapter)
     # in: the model's whole mesh replaced by the forked process's, entity by entity (the same tags)
     _put_ents(gmsh, res["ents"])
+    if features is not None:
+        out["strips_made"] = len({int(t) for t in res.get("zipped") or []} & set(f_mapped))   # (SHMESH-141)
     out["kept"] = len(fset)
     out["faces"] = list(fset)
     out["biggest_faces"] = sorted(([int(t), int(res["count"].get(t, 0))] for t in fset), key=lambda x: -x[1])[:4]

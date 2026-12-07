@@ -4899,7 +4899,7 @@ def _tri_rounds(got_w: tuple, brep, record: dict, **kw) -> tuple:
                            "seconds": round(time.monotonic() - t_r, 1)})
             cf_ = ((got_n[1].get("quality") or {}).get("structure") or {}).get("clean_free") or {}
             for k_ in ("as_triangles_faces", "as_rows_faces", "rows_zipped", "as_triangles_refused",
-                       "as_triangles_detail", "rows_not_zipped", "features", "feature_steps", "features_off"):
+                       "as_triangles_detail", "rows_not_zipped", "features", "feature_steps", "features_off", "strips_released", "strips_made"):
                 if cf_.get(k_):
                     rounds[-1][k_] = cf_[k_]
             if after < before:
@@ -4954,9 +4954,10 @@ def _guarded_path(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, l
                 if got_p is not None:
                     s_f = _standing(got_w[1], got_w[2], got_p[1], requirements)
                     s_p = _standing(got_p[1], got_p[2], got_w[1], requirements)
-                    if s_p < s_f:
-                        why_p = next((nm for nm, a_, b_ in zip(STANDING_WORDS, s_p, s_f, strict=False) if a_ != b_),
-                                     "")
+                    worse_ = None if s_p < s_f else SF.guard_words(got_w[0], got_p[0])
+                    if s_p < s_f or worse_:
+                        why_p = worse_ or next((nm for nm, a_, b_ in zip(STANDING_WORDS, s_p, s_f, strict=False)
+                                                if a_ != b_), "")
                         cf_p = got_p[1].setdefault("quality", {}).setdefault("structure", {}).setdefault(
                             "clean_free", {})
                         cf_p["features_off"] = f"the mesh without the feature steps stands better ({why_p})"
@@ -8806,7 +8807,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     "counts", "long", "detail", "route", "tries", "measures", "first", "settled", "small_faces", "redo_past", "repaired",
                     "stops", "stops_s", "curves_off", "topology_optimisation", "vt_chains", "vt_curves", "aside_faces",
                     "biggest_faces", "as_triangles_faces", "as_rows_faces", "rows_zipped", "as_triangles_refused",
-                    "as_triangles_detail", "rows_not_zipped", "features", "feature_steps", "features_off")
+                    "as_triangles_detail", "rows_not_zipped", "features", "feature_steps", "features_off", "strips_released", "strips_made")
                  if clean_done.get(k_) is not None})
             quality["structure"]["clean_free"]["switches"] = {"region": True, "whole": whole_clean, "washers": bool(whole_clean and SQQ.WHOLE_WASHERS),
                                                               "topo": SQQ.REGION_TOPO,
