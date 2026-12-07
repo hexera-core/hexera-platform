@@ -133,11 +133,23 @@ def test_an_engine_whose_interior_is_a_view_still_waives_it(engine):
 def test_the_declaration_is_declared_and_not_derived_from_the_targets():
     """Every region engine declares `region:*` required, so deriving the flag from the targets
     would delete the waiver for all of them at once - the failure the waiver was added for."""
+    region = [n for n in engine_names()
+              if any(t.kind is TargetKind.REGION for t in get_spec(n).inspection_targets)]
     assert all(any(t.kind is TargetKind.REGION and t.required
                    for t in get_spec(n).inspection_targets)
-               for n in engine_names()
-               if any(t.kind is TargetKind.REGION for t in get_spec(n).inspection_targets))
-    assert sum(get_spec(n).review_requires_the_interior for n in engine_names()) == 1
+               for n in region)
+    # NOT A COUNT OF ENGINES. This read `== 1` while cfmesh_conjugate was the only engine whose
+    # product is its interior. bodyfit is the second one - its snapped wall and a staircase are
+    # identical from the outside - and a roster count reads a second honest declaration as a
+    # regression. What has to hold is that the flag is not a FUNCTION of the targets: every engine
+    # in `region` above declares `region:*` required, so a derived flag would be True for all of
+    # them at once. So the engines that require the interior stay a STRICT SUBSET: non-empty, so
+    # the strict half still has an engine in it, and short of the whole list, so the waiver lives.
+    interior = [n for n in engine_names() if get_spec(n).review_requires_the_interior]
+    assert interior, "no engine requires the interior - has the strict half been dropped?"
+    assert set(interior) < set(region), (
+        "derived, not declared: the interior is required by every region engine "
+        f"{sorted(interior)}")
 
 
 # #

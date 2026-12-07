@@ -68,11 +68,24 @@ def test_the_prompt_note_ranks_every_engine_and_tells_the_model_to_propose_the_r
     assert mc.prompt_block(None, settled=False) == ""
 
 
-def test_a_gap_rule_over_the_cell_limit_is_put_to_the_user_with_the_question():
+def test_a_gap_rule_over_the_cell_limit_is_put_to_the_user_with_the_question(monkeypatch):
     """THE CELL BUDGET, UP FRONT (engines/gap_sizing): when 13 cells across every measured gap
     needs more than one job may build, the engine question says so with the choices - before any
     mesh is paid for. Within the limit the question is unchanged."""
     import dataclasses
+
+    # THE CELL LIMIT THIS ROW'S NUMBERS WERE CHOSEN AGAINST, pinned rather than inherited, the
+    # same pin tests/unit/engines/test_gap_sizing.py puts on its retry row. `gap_sizing` reads
+    # `polcfg.CELL_HARD_LIMIT` at CALL time and `settings/env.py` loads the repository .env into
+    # the process, so this checkout supplies 400,000,000 - the configuration that meshes a real
+    # customer part. `gap_cells` below only means OVER THE LIMIT against the shipped 8,000,000:
+    # at 400 M a 57.5 M mesh is comfortably inside it, the question correctly says nothing, and
+    # the row went red for being configured rather than for being wrong. Pinning is what keeps
+    # the over-limit branch this row exists for actually exercised.
+    import meshpipeline.settings.policy as _polcfg
+
+    monkeypatch.setattr(_polcfg, "CELL_HARD_LIMIT", 8_000_000)
+
     rec = _rec()
     assert "Cell sizing" not in mc.statement(rec, "snappy")
     over = dataclasses.replace(rec, traits={**rec.traits, "gap_cells": 5.0e7,

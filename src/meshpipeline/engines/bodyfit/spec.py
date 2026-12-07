@@ -110,7 +110,16 @@ def _cuts_that_can_be_shown(manifest) -> list[str]:
         name = str(c.get("name") or c.get("id") or "").strip()
         if name and c.get("shows_structure") is not False:
             out.append(name)
-    return sorted(dict.fromkeys(out))
+    # THE MANIFEST'S OWN ORDER, deduped and not sorted. Every other region engine names the
+    # cuts in the order `inspection_regions` published them: cfmesh_conjugate appends and returns,
+    # and the four flow engines read the list straight. The reviewer is TOLD them in that order
+    # (agents/reviewer/context.py joins `inspection_regions` for the INTERNAL SLICES block) and
+    # `eligibility._check_obligation` walks `exact_ids` in order when it says which cut is still
+    # outstanding, so sorting here re-ordered the roster against both of its own readers. This
+    # package already treats a published region order as load-bearing - `review_aids.review_regions`
+    # puts the coolant first and says why - and `dict.fromkeys` keeps the dedupe, which is all the
+    # sort was doing. It fires the moment this route publishes a volume or one cut image.
+    return list(dict.fromkeys(out))
 
 
 def _target_obligations(manifest, engine_params, purpose):
