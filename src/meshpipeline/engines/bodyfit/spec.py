@@ -1,0 +1,356 @@
+# Responsibility: Declare the body-fitted mesher: capabilities, input, deliverable, gates and review needs.
+# Boundaries: the single declaration the pipeline reads for this engine.
+# Collaborates with: engines/base.py for the shape, and the modules in this package that fill each hook in.
+from __future__ import annotations
+
+import meshpipeline.settings.runtime as rtcfg
+from meshpipeline.contracts.review_evidence import TargetKind
+from meshpipeline.engines.base import (
+    Deliverable,
+    DeliveredMesh,
+    DownstreamTarget,
+    EngineSpec,
+    FlowSupport,
+    InputContract,
+    MeshCapability,
+    RunPolicy,
+    TurfRow,
+)
+from meshpipeline.engines.base import (
+    DeliverableMember as M,
+)
+from meshpipeline.engines.base import (
+    ValidationAxis as _VA,
+)
+from meshpipeline.engines.base import (
+    ValidationCoverage as _VC,
+)
+from meshpipeline.engines.bodyfit._shared import (
+    _INSPECTION_TARGETS,
+    _RENDER_ARTIFACTS,
+)
+from meshpipeline.engines.bodyfit.builder_guidance import BRIEFING
+
+
+def _prompt() -> str:
+    from meshpipeline.engines.bodyfit.pack import BODYFIT_SYSTEM
+    return BODYFIT_SYSTEM
+
+
+def _tools() -> set[str]:
+    from meshpipeline.engines.bodyfit.pack import BODYFIT_TOOL_NAMES
+    return BODYFIT_TOOL_NAMES
+
+
+def _gates() -> tuple:
+    from meshpipeline.engines.bodyfit.gate_chain import BODYFIT_GATES
+    return BODYFIT_GATES
+
+
+def _review_rubric():
+    from meshpipeline.engines.bodyfit.criteria import REVIEW_AXES
+    return REVIEW_AXES
+
+
+def _criteria():
+    from meshpipeline.engines.bodyfit.criteria import CRITERIA_ROWS
+    return CRITERIA_ROWS
+
+
+def _workspace_scaffold():
+    from meshpipeline.engines.bodyfit.case_scaffold import write_case_skeleton
+    return write_case_skeleton
+
+
+def _review_renderer():
+    from meshpipeline.engines.bodyfit.review_renderer import RENDERER
+    return RENDERER
+
+
+def _viewer_surface():
+    from meshpipeline.engines.bodyfit.viewer import bodyfit_viewer
+    return bodyfit_viewer
+
+
+def _build_driver():
+    from meshpipeline.engines.bodyfit.driver import drive
+    return drive
+
+
+def _region_names(manifest) -> list[str]:
+    """The regions the DELIVERED mesh has, off the quality block finalize wrote.
+
+    Trusted job data, as every obligation resolver must be: the export is the thing that fails, so
+    reading the regions off the measurement (taken on `constant/<region>/polyMesh`) keeps the
+    obligation independent of whatever the review surface managed to carry.
+    """
+    q = (manifest or {}).get("quality") or {}
+    names = [str(r.get("name")).strip() for r in (q.get("regions") or [])
+             if isinstance(r, dict) and str(r.get("name") or "").strip()]
+    return sorted(dict.fromkeys(names))
+
+
+def _cuts_that_can_be_shown(manifest) -> list[str]:
+    """The drawn cuts whose own pictures can discharge them.
+
+    A CUT IS NAMED AS AN OBLIGATION ONLY IF ITS PICTURES CAN DISCHARGE IT, which is a different
+    question from whether the pictures are worth publishing. `inspection_regions` carries every cut
+    that was drawn, the refused ones included - publishing a picture WITH `shows_structure: false`
+    is strictly stronger than hiding it, because the reviewer gets the picture and the figure that
+    refused it. Naming a refused cut as an obligation is the part that does not follow: an
+    `exact_ids` obligation demands every id be PRODUCED, and the render adapter will not offer a
+    region with no frame a cell is countable in - so the review would end with no verdict on a mesh
+    that passed every gate.
+    """
+    cuts = (manifest or {}).get("inspection_regions") or []
+    out: list[str] = []
+    for c in cuts:
+        if not isinstance(c, dict):
+            continue
+        name = str(c.get("name") or c.get("id") or "").strip()
+        if name and c.get("shows_structure") is not False:
+            out.append(name)
+    return sorted(dict.fromkeys(out))
+
+
+def _target_obligations(manifest, engine_params, purpose):
+    """The RESOLVED obligations a given body-fitted job must satisfy.
+
+    EXACT IDS WHERE THEY ARE KNOWN, so PARTIAL loss cannot slip through: with three regions
+    expected and one discovered, a kind-only obligation is satisfied by the one. The region ids
+    come from the cuts that can actually be discharged when the mesher drew any, and from the
+    delivered region roster otherwise.
+    """
+    from meshpipeline.contracts.evidence_ledger import TargetObligation
+
+    obs: list = [TargetObligation(kind=TargetKind.PATCH,
+                                  provenance="patch:* (declared required)")]
+    cuts = _cuts_that_can_be_shown(manifest)
+    regions = _region_names(manifest)
+    if cuts:
+        obs.append(TargetObligation(
+            kind=TargetKind.REGION, exact_ids=tuple(f"region:{n}" for n in cuts),
+            provenance=f"the cuts drawn where the mesh was built: {', '.join(cuts)}"))
+    elif regions:
+        obs.append(TargetObligation(
+            kind=TargetKind.REGION, min_count=len(regions),
+            provenance=f"the {len(regions)} delivered region(s): {', '.join(regions)}"))
+    else:
+        obs.append(TargetObligation(kind=TargetKind.REGION,
+                                    provenance="region:* (declared required)"))
+    return tuple(obs)
+
+
+#: WHERE THIS ENGINE IS AT HOME, as conditions a case can be measured against. Every row's words
+#: are the measurement that set it, on the real Corintis plate unless it says otherwise.
+HOME_TURF = (
+    # THE REASON THIS ROUTE EXISTS, stated as the one thing a case can be measured for. When a
+    # uniform mesh inside the budget cannot put enough cells across the narrowest passage, no
+    # amount of that budget fixes it - the cell has to be sized per axis from the passage, which
+    # is what the block stack does. Measured on the real plate, wall to wall from the customer
+    # STL: 13.00 cells across the median 100.635 um passage. THAT MEASUREMENT BELONGS TO THE
+    # STAIRCASE PLATE (59,415,000 cells, 233,000 polyhedra, ACCEPTANCE.md section 3), NOT to
+    # this route. The body-fitted build is 61,512,000 cells, 100% hexahedra, and shares the same
+    # 7.7390 um width cell, so the count carries by arithmetic - but nobody has measured
+    # cells-across on the snapped plate. Do not restate it as measured here. Taking a number
+    # from one mesh and a cell count from another is how a wrong figure reaches a customer.
+    TurfRow(fact="cells_across_at_budget", op="<", value=12, severity="home",
+            flow="multi-region",
+            words="A mesh of one cell size inside your budget would put fewer than 12 cells "
+                  "across the narrowest passage, which is too few to resolve the flow in it. "
+                  "This route sizes the cell per axis from the passage itself, so the channel "
+                  "is resolved without paying for it across the whole part."),
+    TurfRow(fact="layers_requested", op="is", value=True, severity="home",
+            flow="multi-region",
+            words="A wall-resolved solve needs the wall ON the body. This route snaps it there - "
+                  "measured, the wetted wall moves from 1.86 um off the CAD to 0.0023 um on the "
+                  "same part - and a cut-cell mesh of the same part cannot, by construction."),
+    TurfRow(fact="scale_ratio", op=">", value=100.0, severity="home",
+            flow="multi-region",
+            words="The passages are far narrower than the part, which is what this route is "
+                  "built for: a 100 um channel in a 170 mm plate costs cells only where the "
+                  "channel is."),
+    # WEAK, AND THE NUMBER IS THE MEASURED ONE. The plate's 61,512,000 cells took 28.34 h, and
+    # the snap and the smoother are serial passes over the whole wetted area, so the cost curve
+    # is already hours at this size rather than at some far-off ceiling.
+    TurfRow(fact="cell_budget", op=">", value=100_000_000, severity="weak",
+            flow="multi-region",
+            words="Above about 100M cells this route gets slow rather than impossible: the "
+                  "snap is a serial pass over the whole wetted area, so a build of this size "
+                  "is hours, not minutes. Measured: 61,512,000 cells in 28.34 h."),
+)
+
+SPEC = EngineSpec(
+    name="bodyfit",
+    validation_notes=(
+        "solid-assembly->multiregion-volume with body-fitted walls: the first real customer cold "
+        "plate (Corintis, 100.4 x 1499.8 um full-height slots on a 201.7 um pitch through a 170 mm "
+        "plate) built end to end on the shipped image on 2026-12-06, 61,512,000 cells in "
+        "28.34 h - 63,638,038 points, 186,654,298 faces, 100% hexahedra and zero polyhedra, zero "
+        "level refusals, a conformal interface of 2,749,185 faces on both sides, 13 cells across "
+        "the channel width from the measured 100.4 um and 14.00 through its height. The wetted "
+        "wall sits 0.0023 um from the CAD at the median against the cut-cell route's 2.0951 um on "
+        "the same part, and the one-region energy transport on it closes to -0.000652%, tighter "
+        "than a 12,240-cell hand-built control mesh's -0.001033%. WHAT IS NOT EVIDENCED: this "
+        "bundle's intake, its reviewer pass and its viewer payload have not been exercised on a "
+        "customer job - the mesh above was built by driving this package's own plan, dicts and "
+        "stage chain directly, which is the half of the route that is measured."),
+    descriptor=(
+        "Body-fitted meshing for ONE solid with coolant passages through it, when the walls have "
+        "to sit on the part rather than on the nearest cell face: a wall-resolved cold plate, a "
+        "water block whose pressure drop matters, a cooled package whose film coefficient is the "
+        "answer. The coolant is not a body in the file - it is the space inside the part - and "
+        "this engine finds it, measures it and meshes it. The background cell is ANISOTROPIC and "
+        "sized per axis from the measured passage: the channel width divided by the cells across "
+        "it, the channel height divided by the cells through it, and the part's own feature pitch "
+        "along it. One block per measured depth band, so a coarse axis lands on a real geometric "
+        "plane; one axis refined at a time; then snappyHexMesh snaps the channel walls onto the "
+        "CAD surface. The delivered wall position and the cells across the channel are MEASURED "
+        "off the mesh and gated. PRODUCES a coupled OpenFOAM case: each region its own polyMesh, "
+        "with regionProperties and a mapped interface."
+    ),
+    _load_prompt=_prompt,
+    _load_tools=_tools,
+    implemented=True,
+    export_formats=("openfoam_polymesh_multiregion",),
+    intake_guidance=(
+        "Confirm the run is a conjugate (cooled-solid) mesh of ONE part whose passages carry the "
+        "coolant, and ask what to call the inlet and the outlet. Everything else is measured: "
+        "which faces the ports are, which way the passages run, how wide and how tall they are, "
+        "and what the part's own feature pitch along them is. Ask nothing about the coolant and "
+        "nothing about axes - a part whose geometry does not say which way its passages run is "
+        "refused with both readings rather than meshed across their length."
+    ),
+    intake_advisories=(
+        "This route costs more than the cut-cell one and buys one thing: the channel walls sit on "
+        "the CAD instead of on the cell lattice. If the answer you need is a pressure drop, a "
+        "wall shear or a film coefficient, that is the thing you need. If you need a bulk "
+        "temperature rise, the cut-cell route delivers it for a fraction of the build.",
+        "The coolant is found inside the part: the part must be a closed solid, and its passages "
+        "must reach the outside at two places or more. A part with open-topped grooves and no lid "
+        "has no enclosed coolant to find - send it with its lid on.",
+        "The snap does not reach every face. Where a feature runs diagonally across the cell "
+        "lattice the worst wall faces stay about half a streamwise cell out, so the wall error "
+        "has a long tail even on a good mesh. Both the area-weighted figure and the tail are "
+        "reported with the mesh.",
+        "The regions are always called fluid and solid, with chip for a die where the part has "
+        "one, and the surface between them is written by the split rather than authored.",
+    ),
+    capabilities=(MeshCapability("solid-assembly", "multiregion-volume"),),
+    accepts=(FlowSupport("multi-region", ("cad",)),),
+    # ABOVE THE CUT-CELL CONJUGATE ROUTE (65) AND BELOW THE TETS. The ladder is "most robust input
+    # handling first, then the body-fitted hex meshers": this one handles the same input as
+    # cfmesh_conjugate and delivers strictly more, so it is reached after it rather than before.
+    ladder_rank=70,
+    input_contract=InputContract(
+        dimensionalities=("3D",),
+        input_kind="solid",
+        min_thickness_ratio=0.0,
+        rationale="A cooled solid is a 3D part whose passages are deliberately much smaller than "
+                  "it is; the cell is sized per axis from the passage, so thinness relative to "
+                  "the part is the normal case rather than a limit. The real floor is the SNAP's: "
+                  "below about 6.5 cells across a passage the snap stops working - measured, at "
+                  "3.23 across it reported 25 illegal faces and exited 0 - and that is a plan "
+                  "refusal (engines/bodyfit/preflight.py), not an input one.",
+    ),
+    supports_multiple_wall_patches=True,
+    patch_names_from_source=False,
+    validation_coverage=(
+        _VC(_VA.INTEGRITY, "checkMesh per region, by name, plus the snap's own final verdict",
+            "every region is checked with `checkMesh -region <name>`, which cannot fall back to "
+            "the pre-split block the way `-allRegions` does; and `Finished meshing with N illegal "
+            "faces` is read off the snap log, because snappyHexMesh reports illegal faces AND "
+            "EXITS 0"),
+        _VC(_VA.QUALITY, "the measured channel width distribution and per-region checkMesh numbers",
+            "the cells are snapped hexes, so distortion appears where a wall falls across the "
+            "lattice; the widths are scanned off the delivered wall face rows, and a count is "
+            "only meaningful with its distribution beside it"),
+        _VC(_VA.SOLVABILITY, "cells across the channel, and a coupled case a solver can open",
+            "a wall-resolved solve needs the profile across the passage resolved, which is the "
+            "cells_across gate; and the delivered directory has to carry regionProperties and a "
+            "mapped interface or the regions cannot be coupled at all, which is the coupled_case "
+            "gate"),
+        _VC(_VA.CONFORMANCE, "the wetted wall's exact distance to the CAD, and interface identity",
+            "the one way this mesh can be wrong without being broken is a wall that did not snap, "
+            "so the distance from every wall face centre to the nearest CAD triangle is measured "
+            "exactly and area-weighted (wall_position); and the two sides of the interface are "
+            "compared by count, by area and by nearest-neighbour position rather than by hash, "
+            "because the two sides' centroids come from the same vertices in opposite winding and "
+            "differ in the last bit"),
+    ),
+    review_rationale=(
+        "visual, and on a CUT rather than the outside. What this engine adds is that the channel "
+        "walls SIT ON THE PART, and from outside a snapped mesh and a staircased one deliver "
+        "identical patch areas, identical cell counts and identical checkMesh numbers. The "
+        "distance is measured and gated; what only looking catches is a wall that snapped to the "
+        "wrong feature, cells bunched against one side of a channel, a web meshed away into "
+        "coolant, or snap damage along a straight stretch of wall rather than at a feature edge."
+    ),
+    _load_gates=_gates,
+    _load_review_rubric=_review_rubric,
+    _load_criteria=_criteria,
+    _load_workspace_scaffold=_workspace_scaffold,
+    _load_review_renderer=_review_renderer,
+    _load_build_driver=_build_driver,
+    _load_viewer_surface=_viewer_surface,
+    render_artifacts=_RENDER_ARTIFACTS,
+    inspection_targets=_INSPECTION_TARGETS,
+    # THE MESH IS ITS INTERIOR ON THIS ROUTE, more than on any other. A run with no volume and no
+    # cut has not produced reviewable evidence of the one property it exists to deliver, so the
+    # region obligation stands and is refused as missing evidence rather than waived into a PASS.
+    review_requires_the_interior=True,
+    _load_target_obligations=lambda: _target_obligations,
+    home_turf=HOME_TURF,
+    #: The shape classes this engine is the home engine for. EMPTY, deliberately: the measured
+    #: record is one part, and the thing that makes this route the right choice is the ANSWER the
+    #: customer needs (a wall-resolved one), not a shape the fitness traits can see. It is ranked
+    #: on its turf rows and its record.
+    home_classes=(),
+    briefing=BRIEFING,
+    deliverable=Deliverable(
+        marker="constant/regionProperties",
+        bundle="openfoam_bodyfit_case.tar.gz", prefix="openfoam_bodyfit_case",
+        label="OpenFOAM case (conjugate, body-fitted walls)",
+        members=(
+            M("constant", kind="dir"),
+            M("system", kind="dir"),
+            M("0", kind="dir", required=False),
+            M("bodyfit_report.json"),
+            M("bodyfit_plan.json"),
+        ),
+        must_contain=("*/polyMesh/points", "*/polyMesh/faces",
+                      "*/polyMesh/owner", "*/polyMesh/neighbour"),
+    ),
+    downstream=DownstreamTarget(
+        solvers=("chtMultiRegionSimpleFoam (steady conjugate heat transfer)",),
+    ),
+    # THE DECLARATION THE FALLBACK LADDER READS, and the reason this row exists at all: an engine
+    # is only switched to silently when it delivers at least what the approved one would, and
+    # `walls` is ordered (base.WALL_FITS: staircased, then body-fitted). So a run approved on this
+    # engine is never quietly moved to a cut-cell one.
+    delivered_mesh=DeliveredMesh(cells="hex-dominant", walls="body-fitted", prism_layers=True),
+    run_policy=RunPolicy(
+        required_files=("bodyfit_plan.json", "constant/triSurface/fluid.stl"),
+        # AN ESTIMATE, NOT A CAP. The run is WATCHED (`watched=True`, contracts/native_time): it is
+        # stopped only after the stall window with no sign of life, or at the machine's wall. The
+        # measured plate took 28.34 h, which is past any cap that would be sane to write here, and
+        # a guessed limit on this route kills finished meshes - see the 13 h run that died with the
+        # mesh already on disk.
+        run_timeout=lambda: min(72_000, rtcfg.OPENFOAM_COMMAND_TIMEOUT * 20),
+        watched=True,
+        timeout_hint=("A build that makes no progress for the stall window is stuck, not slow. "
+                      "Ask for a coarser mesh fidelity (draft) and run again - the lever on this "
+                      "route is the cells across the channel, which is what the whole plan is "
+                      "sized from."),
+        ok_guidance="Every region is meshed and checked, the wall position and the cells across "
+                    "the channel are measured, and the interface is conformal - call submit_mesh.",
+        fail_label="body-fitted meshing failed",
+        fail_hint=("bodyfit_report.json names the stage that stopped and its exit, and the stage "
+                   "logs sit beside it. The usual causes: no enclosed coolant in the part, a "
+                   "coolant surface that does not close, a plan refused for resolution or memory "
+                   "before the mesher started, or the snap finishing with illegal faces."),
+        submit_marker="constant/regionProperties",
+        submit_ok_key="regions",
+        submit_hint="No body-fitted case built yet - run_mesh builds it.",
+    ),
+)

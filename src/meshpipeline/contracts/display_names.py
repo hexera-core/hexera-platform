@@ -13,6 +13,7 @@ MESH_ENGINES: Final[dict[str, str]] = {
     "snappy_multiregion": "snappyHexMesh multi-region",
     "snapgrid":           "Snap-grid multi-region (ECXML)",
     "cfmesh_conjugate":   "Conjugate (coolant + metal)",
+    "bodyfit":            "Conjugate, body-fitted walls (coolant + metal)",
     "vmtk":               "VMTK",
 }
 

@@ -67,11 +67,20 @@ def read_stage(workspace) -> dict | None:
     written most recently; None when there is no log yet, or none this knows."""
     try:
         ws = Path(workspace)
-        logs = [p for p in [*ws.glob("*.log"), *ws.glob("*/*.log")] if p.is_file()]
+        logs = [p for p in [*ws.glob("*.log"), *ws.glob("*/*.log"),
+                            *ws.glob("log.*"), *ws.glob("*/log.*")] if p.is_file()]
         if not logs:
             return None
         newest = max(logs, key=lambda p: p.stat().st_mtime)
-        tool = newest.stem.split("_")[0]
+        # TWO CONVENTIONS, because engines/bodyfit writes OpenFOAM's own `log.<stage>`
+        # (bodyfit/native.Stage.log_name) and not this repository's `<tool>.log`. There the tool
+        # is the first dotted field AFTER "log" and never the stem: `Path("log.snappyHexMesh")`
+        # has stem "log" and suffix ".snappyHexMesh", so the stem names nothing. Read that way,
+        # `log.snappyHexMesh` is snappyHexMesh and `log.checkMesh.fluid` is checkMesh - the three
+        # longest stages of that chain - while `log.split` and `log.topoSet.zones` stay unknown,
+        # which is a clock and not a wrong line.
+        named = newest.name.split(".", 2)[1] if newest.name.startswith("log.") else newest.stem
+        tool = named.split("_")[0]
         if tool == "snappyHexMesh":
             found = _last_of(_tail(newest), _SNAPPY)
             key, label = found or ("snappy", "starting snappyHexMesh")

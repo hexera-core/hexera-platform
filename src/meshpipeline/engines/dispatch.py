@@ -128,6 +128,7 @@ def watching_progress(workspace: Any, *, phase: str, watch_paths: Any = (),
 
 
 def engine_runners() -> dict:
+    from meshpipeline.engines.bodyfit.runner import _run_bodyfit_local
     from meshpipeline.engines.cfmesh.native import _run_cartesian_mesh_local
     from meshpipeline.engines.cfmesh_conjugate.native import _run_conjugate_local
     from meshpipeline.engines.gmsh.gmsh_runner import _run_gmsh_local
@@ -141,6 +142,14 @@ def engine_runners() -> dict:
         "snappy":             _run_snappy_local,
         "snappy_multiregion": _run_snappy_multiregion_local,
         "snapgrid":           _run_snapgrid_local,
+        # BODY-FITTED IS AN OPENFOAM ENGINE AND IS DELIBERATELY NOT IN _OPENFOAM_ENGINES.
+        # That set is the engines whose case dicts an LLM authored and which therefore have
+        # to be scanned before execution. This route's dicts come out of
+        # engines/bodyfit/dicts.py with every non-default value justified where it is
+        # written and no model in the loop - the same shape as snapgrid, which is also
+        # OpenFOAM and also absent from that set. It IS in the foam_version branch of
+        # _run_stamped below, because the reproducibility stamp records what it ran against.
+        "bodyfit":            _run_bodyfit_local,
         "gmsh":               _run_gmsh_local,
         "vmtk":               _run_vmtk_local,
     }
@@ -171,7 +180,7 @@ def _run_stamped(runner, workspace: Any, *, engine: str, bashrc: str, timeout: i
                                 budget_s=float(timeout))
         try:
             foam = ""
-            if engine in _OPENFOAM_ENGINES or engine == "snapgrid":
+            if engine in _OPENFOAM_ENGINES or engine in ("snapgrid", "bodyfit"):
                 from meshpipeline.engines.snappy.native import _foam_version
                 foam = _foam_version(bashrc)
             stamp = det.stamp(engine, record=rec, hashes=hashes, foam_version=foam,

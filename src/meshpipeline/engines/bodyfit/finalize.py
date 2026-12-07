@@ -1,0 +1,284 @@
+# Responsibility: Turn what a body-fitted run wrote into the manifest the pipeline and the reviewer read.
+# Owns: the quality dict for this route, the delivered boundary types, and the executor's finalize contract.
+# Boundaries: it reports; it judges nothing (engines/bodyfit/gate_chain.py and gates.py do), and it measures nothing the run did not already measure.
+"""The manifest, built only from numbers the run measured.
+
+NOTHING HERE IS RE-DERIVED. Every figure comes out of `bodyfit_report.json`, which the runner wrote
+on the machine that had the mesh. That is not tidiness: an unmeasured non-orthogonality carried as
+0.0 reads as a perfect mesh to every gate that compares it against a bar, and a wall position
+re-measured at home would need the 61.5M-cell mesh to have come home, which it has not and will
+not.
+
+WHAT THIS ROUTE PUBLISHES THAT THE CUT-CELL ROUTE CANNOT. Three numbers, and they are the reason
+the route exists at all:
+
+    quality.wall_position   how far the wetted wall sits from the CAD, area-weighted, per axis
+    quality.cells_across    the measured count across the channel, by chord scan
+    quality.conformal       whether the two sides of the interface SHARE their faces
+
+A cut-cell mesh of the same part answers the first with half a cell by construction. Publishing
+them is what lets a reviewer and a customer tell the two apart, because outside the channel the two
+meshes print identical patch areas and identical cell counts.
+"""
+from __future__ import annotations
+
+import logging
+import re
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+#: The sentence a region whose boundary file could not be opened contributes to `empty_patches`.
+#: Its own sentence, and not an absence, for the reason cfmesh_conjugate's gate gives: an
+#: unreadable boundary file and a patch with no faces are both "this name has no surface behind
+#: it", and the reader's next move is different for each.
+BOUNDARY_UNREADABLE = "the boundary file of region {region} could not be read: {why}"
+
+_PATCH_BLOCK = re.compile(r"([^\s(){};]+)\s*\{([^{}]*)\}")
+
+
+def _strip_header(text: str) -> str:
+    i = text.find("FoamFile")
+    if i < 0:
+        return text
+    j = text.find("}", i)
+    return text[j + 1:] if j > 0 else text
+
+
+def region_patch_types(polymesh: Path) -> dict[str, str]:
+    """Patch name -> the type the DELIVERED boundary file gives it, for one region.
+
+    `measure.read_boundary` answers (nFaces, startFace) and deliberately says nothing about type;
+    this is the other question. Both read the same file and neither is the other's fallback.
+    """
+    p = Path(polymesh) / "boundary"
+    out: dict[str, str] = {}
+    for m in _PATCH_BLOCK.finditer(_strip_header(p.read_text(errors="replace"))):
+        t = re.search(r"\btype\s+(\w+);", m.group(2))
+        if t:
+            out[m.group(1)] = t.group(1)
+    return out
+
+
+def delivered_boundary_types(ws: Path, intake_patches: list | None = None) -> dict[str, str]:
+    """Every patch the delivered mesh carries, across every region, with its type.
+
+    ONE MAP ACROSS REGIONS, which is what the pipeline's `patch_types` is. The interface patches
+    appear under both their names (`fluid_to_solid` and `solid_to_fluid`) because they are two
+    patches on two meshes, and collapsing them would hide the case where only one side was
+    retyped.
+    """
+    out: dict[str, str] = {}
+    root = ws / "constant"
+    if not root.is_dir():
+        return out
+    for d in sorted(root.iterdir()):
+        if not (d / "polyMesh" / "boundary").exists():
+            continue
+        try:
+            out.update(region_patch_types(d / "polyMesh"))
+        except OSError as exc:
+            logger.warning("bodyfit: region %s boundary not readable: %s", d.name, exc)
+    return out
+
+
+def _empty_patches(report: dict) -> list[str]:
+    """The named patches the delivered mesh has no faces behind, region-prefixed.
+
+    READ PER REGION, never off a merged table. The pre-split mesh survives the split at the root
+    with every patch carrying the regions' faces added together, so a check there sees every patch
+    populated even when the coolant never reaches the face the customer named as its inlet.
+    """
+    out: list[str] = []
+    for name, r in sorted((report.get("regions") or {}).items()):
+        if not isinstance(r, dict):
+            continue
+        if r.get("why") and not r.get("patches"):
+            out.append(BOUNDARY_UNREADABLE.format(region=name, why=r["why"]))
+            continue
+        for patch, faces in sorted((r.get("patches") or {}).items()):
+            if int(faces or 0) <= 0:
+                out.append(f"{name}:{patch} has no faces")
+    return out
+
+
+def unreadable_boundaries(empty: list) -> list[str]:
+    """The entries of `empty_patches` that are an unreadable region rather than an empty patch."""
+    head = BOUNDARY_UNREADABLE.split("{", 1)[0]
+    return [str(x) for x in (empty or []) if str(x).startswith(head)]
+
+
+def quality_of(ws: Path, report: dict) -> dict:
+    """The manifest's quality dict for a body-fitted case."""
+    regions = report.get("regions") or {}
+    rows: list[dict] = []
+    fatal: list[str] = []
+    cm_judged = cm_failed = 0
+    for name in sorted(regions):
+        r = regions[name]
+        if not isinstance(r, dict):
+            continue
+        if r.get("checkmesh_ok") is not None:
+            cm_judged += 1
+            if not r.get("checkmesh_ok"):
+                cm_failed += 1
+                fatal.append(f"{name}:{r.get('checkmesh_why') or 'checkMesh refused this region'}")
+        cell = r.get("cell") or {}
+        across = r.get("across") or {}
+        pos = r.get("position") or {}
+        rows.append({
+            "name": name,
+            "type": r.get("type") or "solid",
+            # CELLS AND FACES COME OFF THE PATCH TABLE AND THE SPLIT, never off a guess. A region
+            # this run could not measure reports None here rather than 0: zero cells is a claim.
+            "cells": report.get("zones", {}).get(name),
+            "mesh_ok": bool(r.get("checkmesh_ok")),
+            "checkmesh_verdict": ("passed" if r.get("checkmesh_ok") else
+                                  ("failed" if r.get("checkmesh_ok") is False else "")),
+            "checkmesh_why": r.get("checkmesh_why") or "",
+            "patches": dict(r.get("patches") or {}),
+            "wall_patch": r.get("wall_patch") or "",
+            "wall_faces": r.get("wall_faces"),
+            # THE THREE THIS ROUTE EXISTS FOR, per region, because only the fluid has them
+            "cell_m": cell.get("cell_m"),
+            "cell_why": cell.get("why") or "",
+            "cells_across": across.get("across"),
+            "width_median_m": across.get("median_m"),
+            "width_cv": across.get("cv"),
+            "wall_position": {k: pos.get(k) for k in
+                              ("faces", "mean_m", "p50_m", "p99_m", "max_m", "area_share",
+                                "per_axis", "why")} if pos else {},
+        })
+    q: dict = {
+        "regions": rows,
+        "fatal": fatal,
+        "mesh_ok": bool(report.get("mesh_ok")),
+        "checkmesh_regions_judged": cm_judged,
+        "checkmesh_regions_failed": cm_failed,
+        "empty_patches": _empty_patches(report),
+        # THE CHAIN'S OWN RECORD, carried so the gates read one source
+        "stage_exits": dict(report.get("exits") or {}),
+        # THE ROWS `gates.gate_stage_exits` ACTUALLY READS: (stage name, argv[0], returncode). The
+        # map above is for a human reading the manifest; the gate needs argv[0], because that is
+        # how it tells a checkMesh (reported, not gated) from a stage that built the mesh.
+        "stage_rows": [[str(s.get("name")), str((s.get("argv") or [""])[0]), int(s.get("rc", -1))]
+                       for s in (report.get("stages") or []) if isinstance(s, dict)],
+        "snap": dict(report.get("snap") or {}),
+        "split": dict(report.get("split") or {}),
+        "zones": dict(report.get("zones") or {}),
+        "layers": dict(report.get("layers") or {}),
+        "conformal": dict(report.get("conformal") or {}),
+        "coupled": dict(report.get("coupled") or {}),
+        "regions_found": list(report.get("regions_found") or []),
+        "regions_expected": list(report.get("regions_expected") or []),
+        "plan": dict((report.get("plan") or {}).get("facts") or {}),
+        "geometry": dict(report.get("geometry") or {}),
+    }
+    fluid = next((r for r in rows if r["type"] == "fluid"), None)
+    if fluid:
+        # THE HEADLINE NUMBERS, hoisted so a consumer that reads only the top of the quality dict
+        # still sees what this route delivered. The per-region rows above stay authoritative.
+        q["cells_across"] = fluid.get("cells_across")
+        q["wall_position_mean_m"] = (fluid.get("wall_position") or {}).get("mean_m")
+        q["wall_position_p99_m"] = (fluid.get("wall_position") or {}).get("p99_m")
+        q["channel_width_cv"] = fluid.get("width_cv")
+    cells = [r["cells"] for r in rows if isinstance(r.get("cells"), int)]
+    # THE DELIVERED TOTAL UNDER THE NAME EVERY CONSUMER READS. `engines/manifest` line 417 writes
+    # the manifest's top-level `cell_count` from `quality["cells"]`, and
+    # `render/mesh_facts._INT_METRICS` names `cells` too - so published as `cell_count` alone this
+    # number reached NOTHING: the manifest said 0 cells and the panel said none. `cell_count`
+    # inside quality has no reader anywhere in src/, and is kept only so a manifest already
+    # written still parses. NOT to be confused with `plan.facts["cells"]`, which travels under
+    # `quality["plan"]` and is the estimate, not the delivery.
+    q["cells"] = q["cell_count"] = sum(cells) if cells else None
+    return q
+
+
+def _block(ws: Path, report: dict) -> tuple[tuple, tuple]:
+    """The domain the mesh was built in, off the plan the run was given."""
+    dom = ((report.get("plan") or {}).get("domain") or {})
+    lo, hi = dom.get("lo"), dom.get("hi")
+    if lo and hi:
+        return tuple(float(v) for v in lo), tuple(float(v) for v in hi)
+    raise ValueError("the report carries no domain box, so the manifest has no bounds to publish")
+
+
+def _said(q: dict) -> str:
+    """What the builder is told, in the numbers this route is judged on."""
+    bits = [f"{len(q['regions'])} region(s): "
+            + ", ".join(f"{r['name']} {r['cells']:,}" if isinstance(r.get("cells"), int)
+                        else f"{r['name']} (cells not measured)" for r in q["regions"])]
+    if q.get("cells_across") is not None:
+        bits.append(f"{q['cells_across']:.2f} cells across the channel")
+    p99 = q.get("wall_position_p99_m")
+    if p99 is not None:
+        bits.append(f"wall p99 {float(p99) * 1e6:.4f} um from the CAD")
+    conf = q.get("conformal") or {}
+    if conf.get("conformal") is not None:
+        bits.append("interface conformal" if conf.get("conformal") else "interface NOT conformal")
+    if q.get("fatal"):
+        bits.append("checkMesh refused: " + "; ".join(q["fatal"][:2]))
+    return "[BODYFIT] " + " | ".join(bits)
+
+
+def finalize(workspace_dir, intake_patches: list, engine: str, domain: str = "",
+             internal_flow: bool = False, engine_params: dict | None = None,
+             flow_topology: str = "") -> dict:
+    """The manifest for a delivered body-fitted case, or a failure the executor can read.
+
+    The seven positional arguments and the `success` key are the executor's contract, not this
+    engine's.
+
+    SUCCESS IS "A MESH CAME OUT", NOT "THE MESH IS GOOD". `pipeline/executor.py` wraps the declared
+    gates in `if executor_success:`, so returning `mesh_ok` here would answer the gates' question
+    before it was asked - and on the cut-cell engine that is exactly what happened: a 99M-cell mesh
+    whose coolant came out in 367 pieces set mesh_ok False and NOT ONE of its eight gates ran. They
+    did not fail; they never executed. Every conjunct of mesh_ok has its own gate in
+    `engines/bodyfit/gate_chain.py`, so this loses nothing.
+    """
+    from meshpipeline.contracts.mesh_units import COMPLETED_MESH_UNIT
+    from meshpipeline.engines.bodyfit.runner import REPORT_NAME, read_report
+    from meshpipeline.engines.manifest import write_manifest
+
+    ws = Path(workspace_dir)
+    report = read_report(ws)
+    if not report:
+        return {"success": False, "stdout": "", "stderr": "",
+                "output": f"[BODYFIT] no readable {REPORT_NAME} - the mesher did not finish"}
+    if report.get("failed_stage"):
+        return {"success": False, "stdout": "", "stderr": "",
+                "output": f"[BODYFIT] the chain stopped at {report['failed_stage']} "
+                          f"(exit {report.get('exits', {}).get(report['failed_stage'])})"}
+    if not report.get("regions"):
+        return {"success": False, "stdout": "", "stderr": "",
+                "output": "[BODYFIT] the report carries no region measurements - checkMesh never "
+                          "read this mesh, and it cannot be delivered unchecked"}
+
+    q = quality_of(ws, report)
+    patch_types = delivered_boundary_types(ws, intake_patches)
+    lo, hi = _block(ws, report)
+    write_manifest(
+        ws,
+        patch_types=patch_types,
+        patch_entities={n: [] for n in patch_types},
+        bbox=(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]),
+        quality=q,
+        domain=domain or "conjugate heat transfer with body-fitted channel walls",
+        body_bbox=(tuple(lo), tuple(hi)),
+        mesh_bounds=(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]),
+        # THE COOLANT'S CELLS, never the merged block: that export is the one thing a review of
+        # this route has to tell a real split apart from. Absent when the cut was taken on the
+        # mesher instead, which at production size it is.
+        volume_path=(report.get("review") or {}).get("volume") or None,
+        mesh_units=COMPLETED_MESH_UNIT.value,
+        mesh_mode="bodyfit",
+        flow_topology=flow_topology,
+        engine_params={**(engine_params or {}),
+                       "_regions": [{"name": r["name"], "type": r["type"]} for r in q["regions"]]},
+        inspection_regions=(report.get("review") or {}).get("cuts") or None,
+    )
+    return {"success": True, "stdout": "", "stderr": "", "output": _said(q)}
+
+
+__all__ = ["BOUNDARY_UNREADABLE", "delivered_boundary_types", "finalize", "quality_of",
+           "region_patch_types", "unreadable_boundaries"]

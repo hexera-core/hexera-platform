@@ -8,7 +8,7 @@ def test_implemented_roster():
     import pytest
     assert set(ec.engine_names()) == {"cfmesh", "cfmesh_conjugate", "snappy", "gmsh",
                                       "snappy_multiregion", "vmtk",
-                                      "snapgrid"}
+                                      "snapgrid", "bodyfit"}
     assert ec.default_engine() == "cfmesh"
     assert ec.get_spec("").name == "cfmesh"              # UNSET → default
     with pytest.raises(ec.UnknownEngineError):           # UNKNOWN → raises, never substituted

@@ -16,7 +16,7 @@ from meshpipeline.engines.registry import (
 )
 
 ENGINES = sorted(engine_names())
-EXPECTED_ENGINES = ["cfmesh", "cfmesh_conjugate", "gmsh", "snapgrid", "snappy",
+EXPECTED_ENGINES = ["bodyfit", "cfmesh", "cfmesh_conjugate", "gmsh", "snapgrid", "snappy",
                     "snappy_multiregion", "vmtk"]
 
 

@@ -47,6 +47,10 @@ EXPECTED: dict[tuple[str, str], set[str]] = {
     # the cooled solid: one part with coolant passages, and the coolant is cut out of the
     # solid's own faces, so a triangle file has nothing to cut
     ("cfmesh_conjugate", "multi-region"): {"cad"},
+    # the same cooled solid, with the wall snapped onto the body instead of staircased
+    # through it. `cad` only, and for the same reason: the coolant is cut out of the
+    # solid's own faces, which a triangle file does not carry.
+    ("bodyfit", "multi-region"): {"cad"},
 }
 
 FILE_OF = {"cad": "part.step", "surface": "part.stl"}

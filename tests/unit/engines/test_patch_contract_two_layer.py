@@ -5,7 +5,7 @@ from meshpipeline.engines.registry import all_engine_names, get_spec
 
 # Named for the five it began with; it is the WHOLE roster and the assertion below says so.
 FIVE_ENGINES = {"cfmesh", "cfmesh_conjugate", "snappy", "gmsh", "snappy_multiregion", "vmtk",
-                "snapgrid"}
+                "snapgrid", "bodyfit"}
 
 
 def test_all_five_engines_still_declare_a_patch_contract_gate():

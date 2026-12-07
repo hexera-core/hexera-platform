@@ -34,7 +34,15 @@ def _output_mark(ws: str) -> tuple:
     from pathlib import Path
     root = Path(ws)
     out = []
-    for p in sorted([*root.glob("*.log"), *root.glob("*/*.log"), *root.glob("fea_stage.json")]):
+    # TWO LOG CONVENTIONS, because engines/bodyfit writes OpenFOAM's own `log.<stage>`
+    # (engines/bodyfit/native.Stage.log_name) rather than this repository's `<tool>.log`. None of
+    # that chain's 29 logs ends in ".log", so without the `log.*` globs the whole run read as a
+    # mesher whose output never moved: `progress_at` froze at this beacon's start, the waiting
+    # worker touched its clock once, and the deadline could never be moved on by progress.
+    found = {*root.glob("*.log"), *root.glob("*/*.log"),
+             *root.glob("log.*"), *root.glob("*/log.*"),
+             *root.glob("fea_stage.json")}
+    for p in sorted(found):
         try:
             st = p.stat()
             out.append((p.name, st.st_size, st.st_mtime_ns))

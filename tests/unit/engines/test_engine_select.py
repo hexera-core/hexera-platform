@@ -26,7 +26,7 @@ def test_catalog_basics_unchanged():
     import pytest
     assert set(cat.engine_names()) == {"cfmesh", "cfmesh_conjugate", "snappy", "gmsh",
                                        "snappy_multiregion", "vmtk",
-                                       "snapgrid"}
+                                       "snapgrid", "bodyfit"}
     assert cat.default_engine() == "cfmesh"
     assert cat.get_spec("").name == "cfmesh"             # UNSET → default
     with pytest.raises(cat.UnknownEngineError):          # UNKNOWN → raises

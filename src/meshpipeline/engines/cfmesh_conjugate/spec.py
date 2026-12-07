@@ -541,7 +541,7 @@ SPEC = EngineSpec(
         # So the claim stays False and the comment stops contradicting the module next door.
         # Making it True would need a third state - a predicate the ladder can ask, keyed on
         # CONJUGATE_LAYERS and plan.ranks - not a bare flip.
-        delivered_mesh=DeliveredMesh(cells="hex-dominant", walls="body-fitted",
+        delivered_mesh=DeliveredMesh(cells="hex-dominant", walls="staircased",
                                      prism_layers=False),
         run_policy=RunPolicy(
             required_files=("conjugate_plan.json", "constant/triSurface/block.stl",

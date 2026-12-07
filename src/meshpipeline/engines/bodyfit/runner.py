@@ -1,0 +1,504 @@
+# Responsibility: Run the body-fitted chain on a staged workspace and write down what it delivered.
+# Owns: the workspace layout (bodyfit_plan.json, log.<stage>, bodyfit_report.json), the stage loop, and the measurement of the DELIVERED mesh.
+# Boundaries: it decides no gate (engines/bodyfit/gates.py), sizes no plan (geometry.py/plan.py) and renders no dict (dicts.py).
+"""The chain, run where OpenFOAM is, and the measurements that are only possible afterwards.
+
+WHAT THIS DOES NOT DO, said first because it is the whole reason the module is thin. Every number
+it reports is produced by `engines/bodyfit/measure.py` and judged by `engines/bodyfit/gates.py`,
+both of which were written and measured before any of this existed. This runs the stages in order,
+stops at the first one that fails, and then measures the mesh that came out.
+
+THE TWO THINGS IT HAS TO GET RIGHT ABOUT COST.
+
+  MEASURE THE REGION, NEVER THE ROOT. `measure.cell_pitch` counts internal face planes over the
+  whole mesh and needs about 99 GB of parse peak on the delivered plate; `cell_from_patch_areas`
+  reads one patch and answers exactly, which is why the measurement below reads patches.
+
+  BAND THE WALL MEASUREMENT. `wall_position_error` is an exact point-to-triangle distance for every
+  face centre, and on the plate's full coolant wall the dense prefilter did not finish in 2 h 26 m.
+  It is called on the fin band with the tree path and a worker pool, and whether the pool was
+  actually got is recorded (`measure.last_parallel_fallback`) because one core is a 4.5 hour answer
+  against a 17 minute one.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import subprocess
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+#: The plan the driver chose, as this module writes and reads it back.
+PLAN_NAME = "bodyfit_plan.json"
+#: What the run wrote: every stage's exit, every verdict, and the delivered measurements.
+REPORT_NAME = "bodyfit_report.json"
+#: Where the surfaces live, which is where `dicts` expects to find them.
+SURFACE_DIR = "constant/triSurface"
+#: The regions this route delivers, and which OpenFOAM type each is.
+FLUID_REGION = "fluid"
+SOLID_REGION = "solid"
+CHIP_REGION = "chip"
+REGION_TYPE = {FLUID_REGION: "fluid", SOLID_REGION: "solid", CHIP_REGION: "solid"}
+
+#: How many cores the wall measurement asks for. Bounded rather than "all of them": the pool
+#: forks the triangle array per worker, and the plate's coolant surface is 52,334 triangles.
+WALL_WORKERS = 8
+
+
+def plan_to_dict(composed) -> dict:
+    """A composed plan as JSON, with every field the chain is rebuilt from.
+
+    THE PLAN AND NOT THE MEASUREMENTS THAT MADE IT. `geometry.compose` reads the CAD, which is a
+    minutes-long OpenCASCADE pass that cannot run on the mesher's image; the mesher gets the
+    ANSWER. The measurements ride along under `facts` so the report can say where each number came
+    from without re-deriving it.
+    """
+    p = composed.plan
+    return {
+        "domain": {"name": p.domain.name, "lo": list(p.domain.lo), "hi": list(p.domain.hi)},
+        "fine": {"name": p.fine.name, "lo": list(p.fine.lo), "hi": list(p.fine.hi)},
+        "axes": [{"name": a.name, "target_m": a.target_m, "halvings": a.halvings} for a in p.axes],
+        "extra": [{"box": {"name": r.box.name, "lo": list(r.box.lo), "hi": list(r.box.hi)},
+                   "halvings": list(r.halvings)} for r in p.extra],
+        "surface_levels": int(p.surface_levels),
+        "across_axis": int(p.across_axis), "depth_axis": int(p.depth_axis),
+        "depth_planes": [float(x) for x in p.depth_planes],
+        "notes": list(p.notes),
+        "across_passage_m": float(composed.across_passage_m),
+        "depth_m": float(composed.depth_m),
+        "along_pitch_m": composed.along_pitch_m,
+        "along_axis": int(composed.along_axis),
+        "facts": dict(composed.facts),
+    }
+
+
+def plan_from_dict(d: dict):
+    from meshpipeline.engines.bodyfit.plan import Axis, Box, Plan, Refined
+
+    dom, fine = d["domain"], d["fine"]
+    return Plan(
+        domain=Box(dom.get("name") or "domain", tuple(dom["lo"]), tuple(dom["hi"])),
+        axes=tuple(Axis(a["name"], float(a["target_m"]), int(a["halvings"]))
+                   for a in d["axes"]),
+        fine=Box(fine.get("name") or "fine", tuple(fine["lo"]), tuple(fine["hi"])),
+        surface_levels=int(d.get("surface_levels") or 0),
+        across_axis=int(d.get("across_axis") or 0),
+        depth_axis=int(d.get("depth_axis") or 1),
+        extra=tuple(Refined(Box(r["box"].get("name") or "extra", tuple(r["box"]["lo"]),
+                                tuple(r["box"]["hi"])), tuple(int(h) for h in r["halvings"]))
+                    for r in (d.get("extra") or ())),
+        depth_planes=tuple(float(x) for x in (d.get("depth_planes") or ())),
+        notes=tuple(str(x) for x in (d.get("notes") or ())),
+    )
+
+
+def write_plan(workspace, payload: dict) -> Path:
+    p = Path(workspace) / PLAN_NAME
+    p.write_text(json.dumps(payload, indent=2, sort_keys=True))
+    return p
+
+
+def read_plan(workspace) -> dict | None:
+    p = Path(workspace) / PLAN_NAME
+    if not p.exists():
+        return None
+    try:
+        return json.loads(p.read_text()) or None
+    except (OSError, ValueError):
+        logger.warning("bodyfit: %s is not readable JSON", p)
+        return None
+
+
+def read_report(workspace) -> dict:
+    p = Path(workspace) / REPORT_NAME
+    if not p.exists():
+        return {}
+    try:
+        return json.loads(p.read_text()) or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _run(case: Path, argv: tuple[str, ...], log: str, *, bashrc: str,
+         timeout: int | None) -> tuple[int, str]:
+    """One stage, in a guarded child process, with its output on disk under its own log name.
+
+    THE LOG IS A FILE AND NOT A PIPE, and the handle is what `run_guarded` is given - which is how
+    the stall watch resolves the file it reads (`safe_exec._log_of` takes the path off the handle).
+    Two things follow, and both are measured elsewhere in this repository: a stage that HANGS is
+    stopped after STALL_WINDOW_S of no sign of life instead of sitting on the rest of the run's
+    budget, and `runtime/mesh_runner._output_mark` reads `*.log` growth under the workspace as the
+    run's only sign of progress, so a stage whose output is held in a pipe looks silent for its
+    whole duration.
+    """
+    from meshpipeline.contracts.native_time import STALL_WINDOW_S
+    from meshpipeline.sandbox.safe_exec import run_guarded, scrubbed_subprocess_env
+
+    out = case / log
+    cmd = f". {bashrc} >/dev/null 2>&1; " + " ".join(argv)
+    try:
+        with out.open("w", encoding="utf-8") as fh:
+            p = run_guarded(["bash", "-lc", cmd], cwd=str(case), env=scrubbed_subprocess_env(),
+                            stdout=fh, stderr=subprocess.STDOUT,
+                            timeout=None if timeout is None else float(timeout),
+                            stall_s=STALL_WINDOW_S)
+        rc = int(p.returncode)
+    except Exception as exc:                 # noqa: BLE001 - the stop types vary by caller
+        stalled = bool(getattr(exc, "stalled", False))
+        logger.warning("bodyfit: %s was stopped - %s", argv[0],
+                       f"no sign of life for {STALL_WINDOW_S:.0f} s" if stalled
+                       else f"it did not finish within {timeout} s")
+        return (-8 if stalled else -9), out.read_text(errors="replace") if out.exists() else ""
+    return rc, out.read_text(errors="replace") if out.exists() else ""
+
+
+def outside_point(plan, fluid_tri) -> tuple[tuple[float, float, float], dict]:
+    """A point in the metal, measured rather than assumed: the domain corner furthest from the
+    coolant.
+
+    `dicts.snappy` needs `locationInMesh` in the material that is NOT a named zone, and
+    `dicts.surface_to_cell_zones` needs an `outsidePoints` that is outside the coolant surface -
+    the same requirement twice. Put it in the fluid and the solid is deleted: measured 11,648 cells
+    kept against 1,352.
+
+    A CORNER IS NOT ENOUGH ON ITS OWN. The coolant can reach a face of the box (the plate's ports
+    are capped flush with the lid), so the eight candidates are ranked by their exact distance to
+    the coolant surface and the furthest wins. One distance query of eight points.
+    """
+    from meshpipeline.engines.bodyfit.measure import distance_to_surface
+
+    bg = plan.background_m
+    cands = []
+    for cx in (0, 1):
+        for cy in (0, 1):
+            for cz in (0, 1):
+                c = []
+                for i, s in enumerate((cx, cy, cz)):
+                    lo, hi = plan.domain.lo[i], plan.domain.hi[i]
+                    c.append(lo + 0.5 * bg[i] if s == 0 else hi - 0.5 * bg[i])
+                cands.append(tuple(c))
+    d = distance_to_surface(cands, fluid_tri)
+    best = max(range(len(cands)), key=lambda i: float(d[i]))
+    return cands[best], {"outside_point_m": [round(v, 12) for v in cands[best]],
+                         "outside_clearance_m": round(float(d[best]), 12),
+                         "outside_candidates": len(cands)}
+
+
+def _measure_region(case: Path, region: str, *, plan, fluid_tri, across_passage_m: float,
+                    band, depth_axis: int, across_axis: int, other: str) -> dict:
+    """Everything this route is judged on, read off ONE delivered region.
+
+    Which patch is the wetted wall is not guessed: the interface patch `splitMeshRegions` writes is
+    `<region>_to_<other>`, and that IS the wall between the coolant and the metal. The other
+    patches of the fluid region are its openings and whatever face of the box it reaches.
+    """
+    from meshpipeline.engines.bodyfit import measure as MS
+
+    pm = case / "constant" / region / "polyMesh"
+    out: dict = {"region": region, "polymesh": str(pm)}
+    if not (pm / "owner").exists():
+        out["why"] = f"{region} has no polyMesh/owner, so it was never written"
+        return out
+    bounds = MS.read_boundary(pm)
+    # read_boundary answers (nFaces, startFace), so the FACE COUNT is v[0]. v[1] is where
+    # the patch starts in the face list, which as a face count is nonsense that grows with
+    # the patch order.
+    out["patches"] = {k: int(v[0]) for k, v in bounds.items()}
+    wall = f"{region}_to_{other}"
+    if wall not in bounds:
+        out["why"] = (f"{region} has no {wall} patch, so the interface this route is judged on was "
+                      f"not written. Its patches are {sorted(bounds)}")
+        return out
+    p = MS.patch_geometry(pm, wall)
+    out["wall_patch"] = wall
+    out["wall_faces"] = len(p)
+    cell = MS.cell_from_patch_areas(p)
+    out["cell"] = cell
+    out["across"] = MS.cells_across(p, across_axis, across_passage_m, band=band,
+                                    depth_axis=depth_axis)
+    out["position"] = MS.wall_position_error(p, fluid_tri, band=band, depth_axis=depth_axis,
+                                             workers=WALL_WORKERS)
+    out["parallel_fallback"] = MS.last_parallel_fallback()
+    return out
+
+
+def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
+    """Build the body-fitted case the staged plan asks for, measure it, and report.
+
+    Returns the dispatch contract's dict: `rc`, `timed_out`, `log_tail`, plus `report`.
+    """
+    from meshpipeline.engines.bodyfit import dicts as D
+    from meshpipeline.engines.bodyfit import gates as G
+    from meshpipeline.engines.bodyfit import native as N
+    from meshpipeline.engines.bodyfit.measure import _stl_triangles, conformality
+
+    ws = Path(workspace)
+    staged = read_plan(ws)
+    if not staged:
+        return {"rc": -3, "timed_out": False,
+                "log_tail": f"[BODYFIT] no {PLAN_NAME} in the workspace - the driver writes it "
+                            "before the mesher runs, so there is nothing here to build"}
+    plan = plan_from_dict(staged)
+    zoned = tuple((str(s), str(z)) for s, z in (staged.get("zoned") or ()))
+    if not zoned:
+        return {"rc": -3, "timed_out": False,
+                "log_tail": "[BODYFIT] the plan names no (surface, zone) pair, so nothing would "
+                            "be tagged and the split would produce one region"}
+    solid_zone = str(staged.get("solid_zone") or SOLID_REGION)
+    layers = int(staged.get("layers") or 0)
+    layer_zones = tuple(str(z) for z in (staged.get("layer_zones") or ()))
+    report: dict = {"plan": staged, "stages": [], "exits": {}, "regions": {}}
+
+    # the case's own dictionaries, then the surfaces the plan names must actually be there
+    from meshpipeline.engines.bodyfit.case_scaffold import write_case_skeleton
+    write_case_skeleton(ws)
+    sdir = ws / SURFACE_DIR
+    missing = [s for s, _z in zoned if not (sdir / s).exists()]
+    if missing:
+        return {"rc": -3, "timed_out": False,
+                "log_tail": f"[BODYFIT] the plan names {missing} under {SURFACE_DIR}/ and they "
+                            "are not staged, so there is no surface to snap to"}
+    fluid_tri = _stl_triangles(sdir / zoned[0][0])
+    point, point_facts = outside_point(plan, fluid_tri)
+    report["geometry"] = point_facts
+
+    chain = N.stages(plan, solid_zone=solid_zone, inside_solid=point, zoned=zoned,
+                     depth_planes=plan.depth_planes or None,
+                     castellate=bool(staged.get("castellate") or False),
+                     layers=layers, layer_zones=layer_zones)
+    # THE ZONE DICT THE CHAIN NEEDS WHEN CASTELLATION IS OFF, written with the measured point.
+    # `native.stages` renders it from `dicts.surface_to_cell_zones`, so nothing is authored here.
+    logs: dict[str, str] = {}
+    for st in chain:
+        if st.dict_name:
+            # A LAYER PASS'S DICT LIVES UNDER system/<region>/ (native.stages names it
+            # "<zone>/snappyHexMeshDict", with no -dict flag, because OpenFOAM resolves a region's
+            # dicts there). So the parent has to exist, and it does not after write_case_skeleton.
+            target = ws / "system" / st.dict_name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(st.dict_text)
+        rc, text = _run(ws, st.argv, st.log_name(), bashrc=bashrc, timeout=timeout)
+        logs[st.name] = text
+        report["stages"].append({"name": st.name, "argv": list(st.argv), "rc": rc,
+                                 "log": st.log_name()})
+        report["exits"][st.name] = rc
+        # checkMesh IS REPORTED AND NOT GATED HERE (gates.EXIT_REPORTED_NOT_GATED). It exits
+        # non-zero on a mesh with a failed check, and that mesh still exists and is still worth
+        # judging - `gate_check_mesh` reads its log and decides, and `gate_stage_exits` reports the
+        # exit without blocking on it. Aborting the chain here would throw away a built mesh over a
+        # verdict the gates are the ones to reach.
+        if rc != 0 and not st.name.startswith("checkMesh"):
+            tail = "\n".join(text.splitlines()[-40:])
+            report["failed_stage"] = st.name
+            write_report(ws, report)
+            # THE SHARED SEAM, so a stopped stage is classified the way every other engine's is.
+            # Hand-building this dict left out `outcome`, `signal`, `command` and `stage`, which
+            # are what the pipeline reads to tell a kill from a timeout from an ordinary failure.
+            # `_run` returns -8 for a stall and -9 for the wall and BOTH are a timeout here: left
+            # to the default, a negative rc is classified `signalled`, and a stall would have read
+            # as an ordinary exit and been retried into hanging again.
+            from meshpipeline.sandbox.safe_exec import NativeOutcome, describe_native_result
+            res = describe_native_result(
+                returncode=rc, args=list(st.argv), stage=st.name,
+                output=f"[BODYFIT] {st.name} exited {rc}\n{tail}",
+                outcome=NativeOutcome.timed_out if rc in (-8, -9) else None)
+            res["report"] = report
+            return res
+
+    # the verdicts the chain's own logs carry
+    report["snap"] = N.snappy_verdict(logs.get("snappyHexMesh", ""))
+    report["split"] = N.split_verdict(logs.get("splitMeshRegions", ""))
+    report["zones"] = N.cell_zones(logs.get("zones", ""))
+    if layers:
+        added, why = N.layers_were_added(logs.get("snappyHexMesh", ""))
+        report["layers"] = {"requested": layers, "added": added, "why": why,
+                            "zones": list(layer_zones)}
+
+    # WHICH REGIONS EXIST IS READ OFF THE DISK, never off the split's count. `split_verdict`
+    # answers "how many regions came out", which is the number the split gate compares against what
+    # was asked for; it does not name them, and a case with the right COUNT and the wrong names is
+    # exactly the failure the region gate exists for.
+    found = sorted(d.name for d in (ws / "constant").iterdir()
+                   if d.is_dir() and (d / "polyMesh" / "owner").exists())
+    report["regions_found"] = found
+    expected = sorted({z for _s, z in zoned} | {solid_zone})
+    report["regions_expected"] = expected
+
+    # checkMesh per region, which needs no regionProperties and cannot fall back to the root mesh
+    for region in found:
+        name = f"checkMesh.{region}"
+        text = logs.get(name)
+        if text is None:
+            # the chain renders one checkMesh stage per region it was told to expect; a region on
+            # disk that was not in that list is still checked, because an unchecked region is not
+            # a clean one (gates.gate_check_mesh says so in those words)
+            rc, text = _run(ws, ("checkMesh", "-region", region, "-constant"),
+                            f"log.{name}", bashrc=bashrc, timeout=timeout)
+            report["exits"][name] = rc
+        v = G.gate_check_mesh(region, text)
+        report["regions"].setdefault(region, {})
+        report["regions"][region].update({
+            "type": REGION_TYPE.get(region, "solid"),
+            "checkmesh_rc": report["exits"].get(name),
+            "checkmesh_ok": bool(v.passed), "checkmesh_why": v.why,
+            "log": f"log.{name}"})
+
+    # the delivered measurements, on the fluid region only: it is the one with a wetted wall
+    band = None
+    if plan.fine is not None:
+        band = (plan.fine.lo[plan.depth_axis], plan.fine.hi[plan.depth_axis])
+    other = solid_zone
+    if FLUID_REGION in found:
+        report["regions"].setdefault(FLUID_REGION, {})
+        report["regions"][FLUID_REGION].update(_measure_region(
+            ws, FLUID_REGION, plan=plan, fluid_tri=fluid_tri,
+            across_passage_m=float(staged.get("across_passage_m") or 0.0),
+            band=band, depth_axis=plan.depth_axis, across_axis=plan.across_axis, other=other))
+        try:
+            report["conformal"] = conformality(ws, FLUID_REGION, other)
+        except Exception as exc:                 # noqa: BLE001 - a measurement, reported as absent
+            logger.warning("bodyfit: the interface could not be measured", exc_info=True)
+            report["conformal"] = {"why": f"{type(exc).__name__}: {str(exc)[:200]}"}
+
+    # THE CASE A SOLVER CAN OPEN, written AFTER checkMesh and not before.
+    #
+    # Both halves of this are load-bearing and the ORDER is the measured part. `regionProperties`
+    # is what makes the delivered directory a multi-region OpenFOAM case at all - it is this
+    # engine's deliverable marker, and without it `chtMultiRegionSimpleFoam` has nothing to read.
+    # The interface patches have to be `mappedWall` for the solver to couple across them, and
+    # `checkMesh` FAILS on a mappedWall patch whose sample region it cannot resolve the way the
+    # solver does - so retyping before the check would fail a correct mesh, and retyping after it
+    # delivers a case that is both checked and runnable.
+    try:
+        report["coupled"] = write_coupled_case(ws, found, solid_zone=solid_zone)
+    except Exception as exc:                 # noqa: BLE001 - a built mesh is never lost to this
+        logger.warning("bodyfit: the coupled-case files could not be written", exc_info=True)
+        report["coupled"] = {"why": f"{type(exc).__name__}: {str(exc)[:200]}"}
+
+    # THE BOUNDARY INDEX, AFTER THE RETYPE AND NEVER BEFORE. `write_coupled_case` above rewrites
+    # each region's `boundary` file, and `boundary_index._source_stamp` carries that file's own
+    # sha256 - so an index written earlier is refused by `open_index` on every read ("the mesh's
+    # boundary changed since this index was written") and `viewer._region_surface` falls back to
+    # the full polyMesh parse, which does not survive the delivered plate's 63,638,038 points and
+    # 186,654,298 faces. NON-FATAL: a built mesh is never lost to a sidecar.
+    from meshpipeline.render.boundary_index import write_index
+    from meshpipeline.render.detail_window import delivered_regions
+
+    report["boundary_index"] = {}
+    for name, polymesh in delivered_regions(ws):
+        try:
+            meta = write_index(polymesh, region=name)
+            report["boundary_index"][name] = {"ok": True, "faces": int(meta["n_faces"]),
+                                              "points": int(meta["n_points"]),
+                                              "buckets": int(meta["grid"]["n_buckets"])}
+        except Exception as exc:             # noqa: BLE001 - a region with no index is named
+            logger.warning("bodyfit: the boundary index failed for %s (non-fatal)", name,
+                           exc_info=True)
+            report["boundary_index"][name] = {"ok": False, "why": str(exc)}
+
+    report["mesh_ok"] = all(r.get("checkmesh_ok") for r in report["regions"].values()) and \
+        sorted(found) == expected
+    write_report(ws, report)
+    tail = "\n".join((logs.get("splitMeshRegions") or "").splitlines()[-20:])
+    # THE SHARED SEAM on the way out too, for the same reason: every consumer of a mesher result
+    # reads the same keys whichever engine produced it. `rc` 0 here means A MESH CAME OUT, never
+    # that the mesh is good - `report["mesh_ok"]` and the gates are what judge it.
+    from meshpipeline.sandbox.safe_exec import describe_native_result
+    res = describe_native_result(
+        returncode=0, args=list(chain[-1].argv) if chain else ["bodyfit"], stage="bodyfit",
+        output=f"[BODYFIT] {len(chain)} stages, regions {found}\n{tail}")
+    res["report"] = report
+    return res
+
+
+_REGION_PROPERTIES = """FoamFile
+{{
+    version 2.0; format ascii; class dictionary;
+    location "constant"; object regionProperties;
+}}
+
+regions
+(
+{rows});
+"""
+
+
+def write_coupled_case(workspace, regions, *, solid_zone: str = SOLID_REGION) -> dict:
+    """`constant/regionProperties` and the mapped interface, so the delivered case couples.
+
+    THE GROUPING IS BY TYPE AND NOT ONE ENTRY PER REGION. OpenFOAM reads
+    `regions ( fluid ( fluid ) solid ( chip solid ) );` - one parenthesised list per region TYPE -
+    and a file with one group per region name is read as types nothing solves.
+
+    THE INTERFACE TYPE IS `mappedWall`, and each side names the other side's patch. The pair
+    `splitMeshRegions` writes is `<a>_to_<b>` and `<b>_to_<a>`, which is what makes `samplePatch`
+    derivable rather than declared.
+    """
+    ws = Path(workspace)
+    names = [str(r) for r in regions]
+    groups: dict[str, list[str]] = {}
+    for n in names:
+        groups.setdefault(REGION_TYPE.get(n, "solid"), []).append(n)
+    rows = "".join(f"    {t} ( {' '.join(sorted(v))} )\n"
+                   for t, v in sorted(groups.items()))
+    (ws / "constant").mkdir(parents=True, exist_ok=True)
+    (ws / "constant" / "regionProperties").write_text(_REGION_PROPERTIES.format(rows=rows))
+    mapped: list[str] = []
+    for a in names:
+        b_list = [b for b in names if b != a]
+        path = ws / "constant" / a / "polyMesh" / "boundary"
+        if not path.exists():
+            continue
+        text = path.read_text(errors="replace")
+        before = text
+        for b in b_list:
+            patch = f"{a}_to_{b}"
+            if patch not in text:
+                continue
+            text = _retype_patch(text, patch, b, f"{b}_to_{a}")
+            mapped.append(f"{a}:{patch}")
+        if text != before:
+            path.write_text(text)
+    return {"regions": sorted(names), "groups": {k: sorted(v) for k, v in groups.items()},
+            "mapped_patches": sorted(mapped)}
+
+
+def _retype_patch(text: str, patch: str, sample_region: str, sample_patch: str) -> str:
+    """Retype one named patch block to mappedWall, keeping every other key it carries.
+
+    TEXT AND NOT A PARSE, deliberately: the boundary file this chain delivers is ASCII written by
+    OpenFOAM itself, the block is `<name>\n{ ... }`, and a reader that rewrote the whole file would
+    have to reproduce every key `splitMeshRegions` put there. This replaces the `type` line inside
+    the one named block and appends the three keys a mapped patch needs, so an nFaces or startFace
+    this code has never heard of survives untouched.
+    """
+    i = text.find(f"\n    {patch}\n")
+    if i < 0:
+        return text
+    j = text.find("{", i)
+    k = text.find("}", j)
+    if j < 0 or k < 0:
+        return text
+    block = text[j:k]
+    import re as _re
+    block = _re.sub(r"type\s+\w+;",
+                    "type            mappedWall;", block, count=1)
+    if "sampleMode" not in block:
+        block = block.rstrip() + (
+            f"\n        sampleMode      nearestPatchFace;"
+            f"\n        sampleRegion    {sample_region};"
+            f"\n        samplePatch     {sample_patch};\n    ")
+    return text[:j] + block + text[k:]
+
+
+def write_report(workspace, report: dict) -> Path:
+    p = Path(workspace) / REPORT_NAME
+    p.write_text(json.dumps(report, indent=2, sort_keys=True, default=str))
+    return p
+
+
+__all__ = ["CHIP_REGION", "FLUID_REGION", "PLAN_NAME", "REGION_TYPE", "REPORT_NAME",
+           "SOLID_REGION", "_run_bodyfit_local", "outside_point", "plan_from_dict",
+           "plan_to_dict", "read_plan", "read_report", "write_coupled_case", "write_plan",
+           "write_report"]
