@@ -2779,6 +2779,8 @@ def mesh_shell(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log:
     valid one (the ValueError as before)."""
     _step_reset()
     _WHOLE_OFF_NOW[0] = False           # (SHMESH-116: a refused whole route stays off for the rest of one part's run)
+    _FEAT_TRIED[0] = False
+    _FEAT_OFF_NOW[0] = False            # (SHMESH-141: per part run)
     _WHOLE_WHY[0] = None
     import multiprocessing as mp
     import tempfile
@@ -4179,6 +4181,12 @@ COUNT_TODAY_WORDS = ("today's mesh: the clean layout does not hold an element co
 _COUNT_ASKED: list[bool] = [False]
 
 
+#: SHMESH-141: the feature strips were planned in this part's run / are off for the rest of it (the whole route
+#: failed with them and was made again without)
+_FEAT_TRIED: list = [False]
+_FEAT_OFF_NOW: list = [False]
+
+
 def _feature_plan(gmsh, faces, size_of: dict, aside: set, sizing: dict | None, mm: float, held: dict):
     """SHMESH-141: the feature strips' plan for the whole-part quad route (engines/gmsh/shell_features), or None when
     the shell is not sized by the user (no detail-at-features level) or the steps are off. Never raises."""
@@ -4188,9 +4196,14 @@ def _feature_plan(gmsh, faces, size_of: dict, aside: set, sizing: dict | None, m
     try:
         fmin = float(fd["fraction"]) * float(sizing["global_mm"]) / mm
         high = (sizing or {}).get("high_mm")
-        P = (SF.plan(gmsh, [t for t in faces if t not in aside], size_of, fmin=fmin,
-                     high=float(high) / mm if high is not None else None, rings=aside, held=held)
-             if SF.STRIPS else SF.Plan())
+        faces_ = [t for t in faces if t not in aside]
+        high_ = float(high) / mm if high is not None else None
+        # (planned in a forked process: the geometry queries it makes cannot touch this model - asked here, a
+        # periodic face's evaluation left a darted bend unmeshable by the quad mesher after)
+        strips = SF.STRIPS and not _FEAT_OFF_NOW[0]
+        P = (SQQ._forked(lambda: SF.plan(gmsh, faces_, size_of, fmin=fmin, high=high_, rings=aside, held=held),
+                         SF.PLAN_S) if strips else SF.Plan())
+        _FEAT_TRIED[0] = _FEAT_TRIED[0] or bool(P.mapped)
         P.rings = bool(SF.RINGS)
         return P
     except Exception as exc:  # noqa: BLE001 - no plan: the part is meshed as before
@@ -4882,7 +4895,7 @@ def _tri_rounds(got_w: tuple, brep, record: dict, **kw) -> tuple:
                            "seconds": round(time.monotonic() - t_r, 1)})
             cf_ = ((got_n[1].get("quality") or {}).get("structure") or {}).get("clean_free") or {}
             for k_ in ("as_triangles_faces", "as_rows_faces", "rows_zipped", "as_triangles_refused",
-                       "as_triangles_detail", "rows_not_zipped", "features", "feature_steps"):
+                       "as_triangles_detail", "rows_not_zipped", "features", "feature_steps", "features_off"):
                 if cf_.get(k_):
                     rounds[-1][k_] = cf_[k_]
             if after < before:
@@ -4928,6 +4941,16 @@ def _guarded_path(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, l
         except Exception as refused:  # noqa: BLE001 - the whole route never costs the mesh: today's path, guarded
             if not isinstance(refused, _WholeRefused):
                 refused = _WholeRefused({"why": {f"the whole route failed ({type(refused).__name__})": 1}})
+            if _FEAT_TRIED[0] and not _FEAT_OFF_NOW[0]:
+                # SHMESH-141: the feature strips never cost the part its quad mesh - the whole route again without
+                # them (the washers' rows stay), the reason recorded
+                _FEAT_OFF_NOW[0] = True
+                why_f = json.dumps((refused.args[0] if refused.args else {}).get("why") or {})[:200]
+                got_f = _guarded_path(brep, record, mm_per_unit=mm_per_unit, log=log, target=target,
+                                      correction=correction, requirements=requirements)
+                cf_f = got_f[1].setdefault("quality", {}).setdefault("structure", {}).setdefault("clean_free", {})
+                cf_f["features_off"] = f"the whole route failed with the feature strips ({why_f}): made without them"
+                return got_f
             _WHOLE_OFF_NOW[0] = True
             _WHOLE_WHY[0] = {"kept": False, **(refused.args[0] if refused.args else {})}
             mesh, applied, past_n = _guarded_path(brep, record, mm_per_unit=mm_per_unit, log=log, target=target,
@@ -8731,7 +8754,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     "counts", "long", "detail", "route", "tries", "measures", "first", "settled", "small_faces", "redo_past", "repaired",
                     "stops", "stops_s", "curves_off", "topology_optimisation", "vt_chains", "vt_curves", "aside_faces",
                     "biggest_faces", "as_triangles_faces", "as_rows_faces", "rows_zipped", "as_triangles_refused",
-                    "as_triangles_detail", "rows_not_zipped", "features", "feature_steps")
+                    "as_triangles_detail", "rows_not_zipped", "features", "feature_steps", "features_off")
                  if clean_done.get(k_) is not None})
             quality["structure"]["clean_free"]["switches"] = {"region": True, "whole": whole_clean, "washers": bool(whole_clean and SQQ.WHOLE_WASHERS),
                                                               "topo": SQQ.REGION_TOPO,

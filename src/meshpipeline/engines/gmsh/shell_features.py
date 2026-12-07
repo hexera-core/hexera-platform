@@ -28,6 +28,8 @@ ALIKE = 2.25
 #: rows across a fillet: CURVE_PER_QUARTER elements a quarter-turn wanted (45 degrees each), never under the
 #: level's smallest element nor over the longest edge
 CURVE_PER_QUARTER = 2
+#: the plan is made in a forked process, given at most this many seconds (none: the part is meshed as before)
+PLAN_S = 120.0
 
 
 @dataclass
@@ -54,26 +56,48 @@ def _tangent(gmsh, c: int, at_end: bool) -> np.ndarray:
     return d / n if n > 0 else d
 
 
-def _sides(gmsh, t: int) -> list[list[int]] | None:
-    """The face's one loop as sides: runs of curves joined smoothly (under SMOOTH_DEG); None with holes or no loop."""
-    # (the model's own oriented boundary, read only: the OCC kernel's curve loops are not asked - asking them left a
-    # beaded sheet unmeshable by the quad mesher after)
+def _loop(gmsh, t: int) -> list[int] | None:
+    """The face's boundary as ONE closed loop of signed curves (each curve once: no seam), chained end to end from
+    the model's own boundary (read only: the OCC kernel's curve loops are not asked - asking them left a beaded
+    sheet unmeshable by the quad mesher after); None with holes, seams or a loop that does not close."""
     try:
-        oriented = [int(c) for _d, c in gmsh.model.getBoundary([(2, int(t))], combined=False, oriented=True)]
+        cs = sorted({abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, int(t))], combined=False, oriented=False)})
+        raw = [int(c) for _d, c in gmsh.model.getBoundary([(2, int(t))], combined=False, oriented=True)]
     except Exception:  # noqa: BLE001
         return None
-    if not oriented:
+    if not cs or len(raw) != len(cs):
+        return None                       # (a seam: a periodic face is left to the quad mesher)
+    pts = {}
+    for c in cs:
+        b = [abs(int(p)) for _d, p in gmsh.model.getBoundary([(1, c)], oriented=True)]
+        if len(b) != 2 or b[0] == b[1]:
+            return None                   # (a closed curve: a round hole's rim or a ring)
+        pts[c] = (b[0], b[1])
+    first = abs(raw[0])
+    loop = [first if raw[0] > 0 else -first]
+    at = pts[first][1] if raw[0] > 0 else pts[first][0]
+    start = pts[first][0] if raw[0] > 0 else pts[first][1]
+    left = set(cs) - {first}
+    while left:
+        nxt = [c for c in left if at in pts[c]]
+        if len(nxt) != 1:
+            return None
+        c = nxt[0]
+        left.discard(c)
+        if pts[c][0] == at:
+            loop.append(c)
+            at = pts[c][1]
+        else:
+            loop.append(-c)
+            at = pts[c][0]
+    return loop if at == start else None
+
+
+def _sides(gmsh, t: int) -> list[list[int]] | None:
+    """The face's one loop as sides: runs of curves joined smoothly (under SMOOTH_DEG); None with holes or no loop."""
+    oriented = _loop(gmsh, t)
+    if oriented is None:
         return None
-
-    def ends(c: int) -> tuple[int, int]:
-        b = [abs(int(p)) for _d, p in gmsh.model.getBoundary([(1, abs(c))], oriented=True)]
-        if len(b) < 2:
-            return (b[0], b[0]) if b else (-1, -2)
-        return (b[0], b[-1]) if c > 0 else (b[-1], b[0])
-
-    ee = [ends(c) for c in oriented]
-    if any(ee[i][1] != ee[(i + 1) % len(ee)][0] for i in range(len(ee))):
-        return None                       # (more than one loop - a hole - or a loop that does not close)
     if len(oriented) < 3 or len({abs(c) for c in oriented}) != len(oriented):
         return None                       # (a seam: a periodic face is left to the quad mesher)
     turns = []
@@ -191,7 +215,8 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
         sides = _sides(gmsh, t)
         if sides is None:
             P.steps[t] = "feature not four-sided: quad mesher"
-            corner_ok.add(t)
+            if _loop(gmsh, t) is not None:
+                corner_ok.add(t)          # (one plain loop: it may be kept out beside a strip, meshed after it)
             continue
         ln = [_length(gmsh, s) for s in sides]
         # the long pair and the ends

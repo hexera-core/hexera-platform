@@ -2253,6 +2253,14 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
             zipped.append(int(t))
     if hidden:
         gmsh.model.setVisibility([(2, int(t)) for t in sorted(hidden)], 1)
+        only_vis = 0
+        if exact or mapped:
+            # (SHMESH-141: with feature strips kept out, only the kept-out faces are meshed after: a face the quad
+            # mesher left empty is the quad route's own to mend, as without them)
+            rest_vis = [(2, int(t)) for _d, t in gmsh.model.getEntities(2) if int(t) not in hidden]
+            if rest_vis:
+                gmsh.model.setVisibility(rest_vis, 0)
+            only_vis = 1
         if exact or mapped:
             # (SHMESH-141: the strips' own ends meshed at their counts, then each strip as mapped rows of quads
             # between the nodes the quad mesher put on its long sides; a strip that cannot is meshed below by
@@ -2272,7 +2280,7 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
                         zipped.append(int(t))
                     else:
                         zip_why[int(t)] = f"strip: {why_}"[:80]
-        gmsh.option.setNumber("Mesh.MeshOnlyVisible", 0)
+        gmsh.option.setNumber("Mesh.MeshOnlyVisible", only_vis)
         gmsh.option.setNumber("Mesh.MeshOnlyEmpty", 1)
         gmsh.option.setNumber("Mesh.Algorithm", IN_MODEL_AFTER_ALGO)
         # (SHMESH-132: the faces meshed after at the same scale as the rest - the factor the count was aimed by)
@@ -2293,7 +2301,7 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
             print("Info    : SHMESH-136 meshing the faces made triangles", flush=True)
             gmsh.model.mesh.generate(2)
             gmsh.model.setVisibility([(2, int(t)) for t in sorted(hidden - tri_now)], 1)
-            gmsh.option.setNumber("Mesh.MeshOnlyVisible", 0)
+            gmsh.option.setNumber("Mesh.MeshOnlyVisible", only_vis)
             gmsh.option.setNumber("Mesh.MeshSizeFactor",
                                   base_f * (factor * IN_MODEL_SHRINK / IN_MODEL_FIRST_SHRINK if IN_MODEL_AFTER_SCALED
                                             else 1.0))
@@ -2318,7 +2326,7 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
             gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", ext_)
             if rest_:
                 gmsh.model.setVisibility([(2, int(t)) for t in sorted(rest_)], 1)
-                gmsh.option.setNumber("Mesh.MeshOnlyVisible", 0)
+                gmsh.option.setNumber("Mesh.MeshOnlyVisible", only_vis)
             gmsh.option.setNumber("Mesh.MeshSizeFactor", f_now)
         print("Info    : SHMESH-120 meshing the kept-out faces", flush=True)
         gmsh.model.mesh.generate(2)
@@ -2962,6 +2970,7 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
     rings_in = set(hidden)
     f_exact: dict[int, int] = {}
     f_mapped: dict[int, tuple] = {}
+    hold_plain = dict(hold)
     if features is not None:
         # SHMESH-141: the feature strips kept out of the quad mesher, their shown curves held, their ends exact
         hidden |= {int(t) for t in features.hide}
@@ -3098,6 +3107,17 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                 no(f"the quad mesher failed ({str(exc)[:300]})")
                 break
             tries += 1
+            empty_f = [t for t in fset if not res["count"].get(t)] if (f_mapped or f_exact) else []
+            if empty_f and features is not None:
+                # SHMESH-141: the quad mesher left faces empty with the strips kept out - the route again without
+                # them (the washers' rows stay), and why is told; never the part's quad mesh lost for a strip
+                out["features_off"] = f"{len(empty_f)} face(s) left empty with the feature strips kept out"
+                hidden.difference_update({int(t) for t in features.hide} - rings_in)
+                hold = dict(hold_plain)
+                f_exact.clear()
+                f_mapped.clear()
+                tries -= 1
+                continue
             n_new = sum(int(res["count"].get(t, 0)) for t in fset)
             out["tries"].append([round(factor, 4), n_new, round(time.monotonic() - t0, 1)])
             off = abs(math.log(max(n_new, 1) / max(first_count, 1)))
