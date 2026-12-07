@@ -150,6 +150,39 @@ def kind_of(req: Mapping | None) -> str | None:
 QUADS_PREFERRED = True
 
 
+#: SHMESH-141: DETAIL AT FEATURES - a feature's (a fillet's, a bend's, a hole's) smallest element as a share of the
+#: global size. strict keeps every element inside the usual 0.5 x / 1.5 x band; the others let features go finer.
+FEATURE_FRACTION = {"strict": 0.5, "low": 0.4, "medium": 0.3, "high": 0.2}
+#: ... the level when the notes name none: strict when they type a shortest or longest edge (their band holds),
+#: else medium
+FEATURE_DEFAULT_TYPED = "strict"
+FEATURE_DEFAULT = "medium"
+#: ... a size or "finer" asked in a named place that is a feature class ("finer at the holes", "refine the fillets")
+#: reads as medium when no level is said
+_FEATURE_PLACE = re.compile(r"(holes?|slots?|fillets?|bends?|radii|radius|edges?|features?|flanges?|beads?|"
+                            r"cut-?outs?|openings?)", re.I)
+
+
+def feature_detail(req: Mapping | None) -> dict | None:
+    """SHMESH-141: the detail at features in force with a global size: {"level", "fraction", "said"} - the level
+    the notes name (one slot), else one read from a "finer" asked at a feature class, else the default (strict
+    when a shortest or longest edge is typed, else medium). None with no global size (our own rules size it)."""
+    s = (req or {}).get("sizes") or {}
+    if s.get("global_mm") is None:
+        return None
+    lv = ((req or {}).get("kind") or {}).get("feature_detail")
+    said = "said" if lv else None
+    if lv is None:
+        for loc in (req or {}).get("local") or []:
+            if loc.get("what") in ("finer", "size") and _FEATURE_PLACE.search(str(loc.get("where") or "")):
+                lv, said = "medium", "from a finer size asked at a feature"
+                break
+    if lv is None:
+        typed = s.get("min_edge_mm") is not None or s.get("max_edge_mm") is not None
+        lv, said = (FEATURE_DEFAULT_TYPED if typed else FEATURE_DEFAULT), "default"
+    return {"level": lv, "fraction": FEATURE_FRACTION[lv], "said": said}
+
+
 def structure_of(req: Mapping | None) -> str | None:
     """SHMESH-43: the user's word on the mesh's pattern (NOTE-7's element kind): "free" (a free mesh: no washers, no
     mapped faces), "no_washers", "structured" (asked for what is done anyway), or None (not said: structured)."""
@@ -202,13 +235,18 @@ def size_plan(rows: list[dict], req: Mapping | None, areas_mm2: list[float], *, 
     if G is not None:
         lo = BAND[0] * G if lo is None else lo
         hi = BAND[1] * G if hi is None else hi
+    fd = feature_detail(req)
+    if fd is not None and G is not None and fd["fraction"] * G < lo * (1 - 1e-9):
+        # SHMESH-141: features may go finer than the band's shortest edge, down to the level's share of G
+        lo = fd["fraction"] * G
     floor = MIN_MARGIN * lo if lo is not None else None
     if floor is not None and G is not None:
         floor = min(floor, G)
     rules_planned = sum(a / r["size_mm"] ** 2 for a, r in zip(areas_mm2, rows, strict=True))
     out: dict = {"global_mm": G, "low_mm": lo, "high_mm": hi, "floor_mm": _r(floor) if floor is not None else None,
                  "growth": growth, "stretch": ASPECT_SHARE * aspect if aspect is not None else None,
-                 "rules_planned": int(round(rules_planned)), "held": False, "low_typed": lo_typed}
+                 "rules_planned": int(round(rules_planned)), "held": False, "low_typed": lo_typed,
+                 **({"feature_detail": fd} if fd is not None else {})}
     if G is None and lo is None and hi is None:
         out["planned"] = out["rules_planned"]
         return out
@@ -801,6 +839,12 @@ def report(mesh, req: Mapping | None, sizing: Mapping | None = None, *, places: 
                 "free_mesh": "a free mesh: no washers, no mapped faces",
                 "no_washers": "no washers round holes; faces with four sides are still mapped",
                 "structured": "washers round the round holes and mapped quads on faces that allow them"}[field]}
+        elif field in MR.FEATURE_LEVELS:
+            # SHMESH-141: the detail at features is a setting of the mesher, applied as asked
+            lv = MR.FEATURE_LEVELS[field]
+            got = {"applied": True, "met": None,
+                   "delivered": f"elements at fillets, bends and holes kept at or over {_g(FEATURE_FRACTION[lv])} x "
+                                "the global size, the rows and rings laid along them"}
         else:  # quadratic
             got = {"applied": False, "met": None, "delivered": "not applied - shell elements are made as 4-node quads "
                                                                "and 3-node triangles"}

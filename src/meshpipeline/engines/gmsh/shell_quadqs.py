@@ -2185,7 +2185,8 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
                     small: set[int] | frozenset = frozenset(), sizes: np.ndarray | None = None,
                     topo: int | None = None, chains: list | None = None,
                     tri: set[int] | frozenset = frozenset(), chain_caps: list[float] | None = None,
-                    rows: set[int] | frozenset = frozenset(), place: set[int] | frozenset = frozenset()) -> dict:
+                    rows: set[int] | frozenset = frozenset(), place: set[int] | frozenset = frozenset(),
+                    exact: dict[int, int] | None = None, mapped: dict[int, tuple] | None = None) -> dict:
     """In the forked process: the model's mesh cleared, the held curves at half their counts, the hidden faces kept
     out, everything else meshed by the quasi-structured quad mesher; then the hidden faces meshed by Frontal quads from
     the curves it made. Returns every entity's nodes and elements ({(dim, tag): (node tags, xyz, params, types, element
@@ -2207,12 +2208,18 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
         for ch in chains:
             gmsh.model.mesh.setCompound(1, [int(c) for c, _s in ch])
     hidden = set(hidden) | set(small)
+    exact = dict(exact or {})
+    for c, k in sorted(exact.items()):
+        # (SHMESH-141: a feature strip's own curves - its ends - meshed after the quad mesher at their own counts)
+        gmsh.model.mesh.setTransfiniteCurve(int(c), int(k) + 1)
     for t in sorted(small):
         gmsh.model.mesh.setAlgorithm(2, int(t), IN_MODEL_SMALL_ALGO)    # (SHMESH-123: meshed after, Frontal-Delaunay)
     for t in sorted(set(tri) & set(small)):
         gmsh.model.mesh.setAlgorithm(2, int(t), IN_MODEL_TRI_ALGO)      # (SHMESH-133/136: as triangles)
     if hidden:
         gmsh.model.setVisibility([(2, int(t)) for t in sorted(hidden)], 0)
+        if exact:
+            gmsh.model.setVisibility([(1, int(c)) for c in sorted(exact)], 0)
         gmsh.option.setNumber("Mesh.MeshOnlyVisible", 1)
     gmsh.option.setNumber("Mesh.Algorithm", 11)
     gmsh.option.setNumber("Mesh.RecombineAll", 1)
@@ -2246,6 +2253,25 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
             zipped.append(int(t))
     if hidden:
         gmsh.model.setVisibility([(2, int(t)) for t in sorted(hidden)], 1)
+        if exact or mapped:
+            # (SHMESH-141: the strips' own ends meshed at their counts, then each strip as mapped rows of quads
+            # between the nodes the quad mesher put on its long sides; a strip that cannot is meshed below by
+            # Frontal quads, and why is told)
+            from meshpipeline.engines.gmsh import shell_features as SF_
+            if exact:
+                gmsh.model.setVisibility([(1, int(c)) for c in sorted(exact)], 1)
+            for c, k in sorted(exact.items()):
+                try:
+                    SF_.mesh_curve(gmsh, int(c), int(k))
+                except Exception as exc:  # noqa: BLE001
+                    zip_why[f"curve {int(c)}"] = f"end curve: {type(exc).__name__}"[:80]
+            for t, (sides_, r_) in sorted((mapped or {}).items()):
+                if int(t) in hidden:
+                    why_ = SF_.mesh_strip(gmsh, int(t), sides_, int(r_))
+                    if why_ is None:
+                        zipped.append(int(t))
+                    else:
+                        zip_why[int(t)] = f"strip: {why_}"[:80]
         gmsh.option.setNumber("Mesh.MeshOnlyVisible", 0)
         gmsh.option.setNumber("Mesh.MeshOnlyEmpty", 1)
         gmsh.option.setNumber("Mesh.Algorithm", IN_MODEL_AFTER_ALGO)
@@ -2907,7 +2933,7 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                 soft: set[int] | frozenset = frozenset(), ceiling: float | None = None,
                 low: float | None = None, face_size: dict[int, float] | None = None,
                 keep: set[int] | frozenset = frozenset(), as_tri: set[int] | frozenset = frozenset(),
-                place: set[int] | frozenset = frozenset()) -> dict:
+                place: set[int] | frozenset = frozenset(), features=None) -> dict:
     """SHMESH-120: the whole part meshed again in the model by the quasi-structured quad mesher (module notes): the
     curves in `hold` are given their counts ({curve: segments}, each even), the faces in `hide` (washers' rings) are
     meshed after it from its curves. The element count is aimed at the first mesh's (`first_count`, else the model's
@@ -2933,6 +2959,16 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
             _ty, et, _en = gmsh.model.mesh.getElements(2, t)
             first_count += int(sum(len(x) for x in et))
     hidden = {int(t) for t in hide}
+    rings_in = set(hidden)
+    f_exact: dict[int, int] = {}
+    f_mapped: dict[int, tuple] = {}
+    if features is not None:
+        # SHMESH-141: the feature strips kept out of the quad mesher, their shown curves held, their ends exact
+        hidden |= {int(t) for t in features.hide}
+        hold = {**dict(hold), **{int(c): int(k) for c, k in features.hold.items()}}
+        f_exact = {int(c): int(k) for c, k in features.exact.items()}
+        f_mapped = {int(t): v for t, v in features.mapped.items()}
+        out["features"] = features.record()
     if IN_MODEL_ASIDE and face_size:
         aside = _aside_faces(gmsh, [t for t in fset if t not in hidden], hidden, face_size)
         if aside:
@@ -2973,6 +3009,10 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
             hold.update(ks)
     if forced_rows:
         out["as_rows_faces"] = len(forced_rows)
+    zip_rows = set(forced_rows)
+    if features is not None and getattr(features, "rings", False):
+        # SHMESH-141: every washer ring as one row of quads, node to node round its hole
+        zip_rows |= {t for t in rings_in if _ring_sides(gmsh, t)}
     for t in sorted(forced_tri - forced_rows):
         # (what each face made triangles is: its curves - closed or not - and how narrow against its size)
         cs_ = sorted({abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, int(t))], oriented=False)})
@@ -3014,7 +3054,8 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
         if long_ and out["tries"]:
             lim = max(try_s, 1.5 * max(float(x[2]) for x in out["tries"]))
         return _forked(lambda: _in_model_child(gmsh, hold, hidden, f_, log, local | set(crash) | extra, sizes, topo[0],
-                                               chains, set(tri) | forced_tri, caps, forced_rows, placed),
+                                               chains, set(tri) | forced_tri, caps, zip_rows, placed,
+                                               f_exact, f_mapped),
                        min(lim, t_end - time.monotonic()))
 
     try:

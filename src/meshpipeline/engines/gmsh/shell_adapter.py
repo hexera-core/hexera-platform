@@ -27,6 +27,7 @@ from meshpipeline.engines import shell_plan as plan_rules
 from meshpipeline.engines import shell_progress as PROG
 from meshpipeline.engines import shell_requirements as SR
 from meshpipeline.engines import shell_structure as SSM
+from meshpipeline.engines.gmsh import shell_features as SF
 from meshpipeline.engines.gmsh import shell_quadqs as SQQ
 from meshpipeline.engines.gmsh import shell_structured as ST
 from meshpipeline.engines.shell_mesh import ShellMesh, edge_census, orient
@@ -4178,6 +4179,38 @@ COUNT_TODAY_WORDS = ("today's mesh: the clean layout does not hold an element co
 _COUNT_ASKED: list[bool] = [False]
 
 
+def _feature_plan(gmsh, faces, size_of: dict, aside: set, sizing: dict | None, mm: float, held: dict):
+    """SHMESH-141: the feature strips' plan for the whole-part quad route (engines/gmsh/shell_features), or None when
+    the shell is not sized by the user (no detail-at-features level) or the steps are off. Never raises."""
+    fd = (sizing or {}).get("feature_detail")
+    if not fd or not (SF.STRIPS or SF.RINGS) or not (sizing or {}).get("global_mm"):
+        return None
+    try:
+        fmin = float(fd["fraction"]) * float(sizing["global_mm"]) / mm
+        high = (sizing or {}).get("high_mm")
+        P = (SF.plan(gmsh, [t for t in faces if t not in aside], size_of, fmin=fmin,
+                     high=float(high) / mm if high is not None else None, rings=aside, held=held)
+             if SF.STRIPS else SF.Plan())
+        P.rings = bool(SF.RINGS)
+        return P
+    except Exception as exc:  # noqa: BLE001 - no plan: the part is meshed as before
+        logger.warning("feature plan failed: %s", exc)
+        return None
+
+
+def _feature_steps(P, tag_of: dict, owners: list, rings) -> dict:
+    """SHMESH-141: which step meshes each face ({face name: step}) and the count of each step."""
+    from collections import Counter
+
+    name = {t: (owners[k] if 0 <= k < len(owners) else str(k)) for t, k in tag_of.items()}
+    steps = {name.get(t, str(t)): v for t, v in sorted(P.steps.items())}
+    for w in rings:
+        steps[f"ring {name.get(getattr(w, 'face', -1), '')}#{w.annulus}"] = (
+            "washer: one row of quads" if P.rings else "washer: Frontal quads after the mesher")
+    return {"per_face": dict(list(steps.items())[:400]), "counts": dict(sorted(Counter(steps.values()).items())),
+            "level": None}
+
+
 def _whole_clean(requirements: dict | None) -> bool:
     """SHMESH-116: the whole part is meshed as quasi-structured quads (shell_quadqs.WHOLE): the user said nothing of
     the mesh's pattern and asked for no triangle mesh (and this pass is not the fall-back after a refusal)."""
@@ -4849,7 +4882,7 @@ def _tri_rounds(got_w: tuple, brep, record: dict, **kw) -> tuple:
                            "seconds": round(time.monotonic() - t_r, 1)})
             cf_ = ((got_n[1].get("quality") or {}).get("structure") or {}).get("clean_free") or {}
             for k_ in ("as_triangles_faces", "as_rows_faces", "rows_zipped", "as_triangles_refused",
-                       "as_triangles_detail", "rows_not_zipped"):
+                       "as_triangles_detail", "rows_not_zipped", "features", "feature_steps"):
                 if cf_.get(k_):
                     rounds[-1][k_] = cf_[k_]
             if after < before:
@@ -7149,12 +7182,15 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                               if SQQ.IN_MODEL_SMALL else set())
                     high_w = (sizing or {}).get("high_mm")
                     low_w = (sizing or {}).get("low_mm")
+                    feat_ = _feature_plan(gmsh, clean_faces, fsize_w, ann_ | set(small_), sizing, mm, hold_n)
                     clean_done = SQQ.whole_model(gmsh, clean_faces, hold_n, ann_, budget_s=budget_w, small=small_,
                                                  soft=rims_, ceiling=float(high_w) / mm if high_w is not None else None,
                                                  low=float(low_w) / mm if low_w is not None else None,
                                                  face_size=fsize_w,
                                                  as_tri={t for t in clean_faces if tag_of.get(t) in _TRI_FACES[0]},
-                                                 place=placed_)
+                                                 place=placed_, features=feat_)
+                    if feat_ is not None:
+                        clean_done["feature_steps"] = _feature_steps(feat_, tag_of, owners, rings)
                 except Exception as exc:
                     raise _WholeRefused({"why": {f"the quad re-mesh failed ({type(exc).__name__})": 1}}) from exc
             elif SQQ.REGION:
@@ -8681,7 +8717,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     "counts", "long", "detail", "route", "tries", "measures", "first", "settled", "small_faces", "redo_past", "repaired",
                     "stops", "stops_s", "curves_off", "topology_optimisation", "vt_chains", "vt_curves", "aside_faces",
                     "biggest_faces", "as_triangles_faces", "as_rows_faces", "rows_zipped", "as_triangles_refused",
-                    "as_triangles_detail", "rows_not_zipped")
+                    "as_triangles_detail", "rows_not_zipped", "features", "feature_steps")
                  if clean_done.get(k_) is not None})
             quality["structure"]["clean_free"]["switches"] = {"region": True, "whole": whole_clean, "washers": bool(whole_clean and SQQ.WHOLE_WASHERS),
                                                               "topo": SQQ.REGION_TOPO,
