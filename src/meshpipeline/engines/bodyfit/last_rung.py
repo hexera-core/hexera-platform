@@ -135,6 +135,9 @@ def run(ws: Path, spec: dict, record: dict, *, route_fn: Callable[..., dict], ba
                            words=words(why, mended_all))
                 return r
             pts = r.get("fill_points_mm") or []
+            if not pts and r.get("fatal") and "mesh_ok" in r and not r.get("stopped"):
+                # FLOOR-1: a fill that made its cells but broken ones - where checkMesh put them is the place named
+                pts = broken_places_mm(ws)
             if r.get("stopped") or not pts or mends >= MEND_TRIES:
                 break
             # the wall mended where the fill stopped, then the same fill once more on the changed wall
@@ -152,5 +155,15 @@ def run(ws: Path, spec: dict, record: dict, *, route_fn: Callable[..., dict], ba
     return None
 
 
-__all__ = ["FILL_CELLS_PER_S", "FIXED_S", "MEND_TRIES", "ROUTES", "RULE", "WRAP_TRIANGLES_PLAN", "floor_words",
+def broken_places_mm(ws: Path) -> list:
+    """FLOOR-1: the places (mm) of the cells and faces checkMesh put in its sets beside the last mesh ([] when none)."""
+    try:
+        from meshpipeline.engines.bodyfit.bad_cells import bad_places
+        places, _counts = bad_places(ws)
+    except (OSError, ValueError):
+        return []
+    return (places * 1000.0).round(5).tolist() if len(places) else []
+
+
+__all__ = ["broken_places_mm", "FILL_CELLS_PER_S", "FIXED_S", "MEND_TRIES", "ROUTES", "RULE", "WRAP_TRIANGLES_PLAN", "floor_words",
            "reserve_seconds", "run", "sound", "words"]

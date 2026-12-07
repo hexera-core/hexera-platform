@@ -83,10 +83,128 @@ def mend(ws: Path, spec: dict, points_mm: list) -> dict:
     got = floor_contact(ws, spec)
     if got.get("changed"):
         return {**got, "spots": max(1, len(points_mm or [])), "moved_max_mm": 0.0}
+    wedge = floor_wedge(ws, spec, points_mm)
+    if wedge.get("changed"):
+        return {**wedge, "spots": int(wedge.get("spots") or 1), "triangles_taken_out": int(wedge.get("taken_out") or 0)}
     folds = fold_mend(ws, spec)
     if folds.get("changed"):
         return {**folds, "spots": int(folds.get("mended") or 0), "triangles_taken_out": int(folds.get("taken_out") or 0)}
     return {"rule": RULE, "changed": False, "spots": 0, "why": got.get("why") or "nothing at the named places to mend"}
+
+
+#: FLOOR-1, A WRAPPED WALL THAT MEETS THE FLOOR AT A GRAZING ANGLE IS MENDED THERE: where a wrapped body touches the
+#: ground (a wheel, a fin tip) the floor cut leaves the wall leaving the floor at a few degrees - the fill makes cells of
+#: no thickness in that wedge (b001_070, a truck: HXT stopped at the contact, Delaunay's tetrahedra there had negative
+#: volume; b001_060 the same with points left out). Near the places the fill or checkMesh named, each wall point next to
+#: the contact that rises less than tan(FLOOR_WEDGE_DEG) of its edge to it is laid in the floor (the contact patch made
+#: that much wider, as a tyre's contact patch is drawn), ring by ring, at most FLOOR_WEDGE_RINGS rings and never more
+#: than FLOOR_WEDGE_MAX_MM above the floor; triangles then lying in the floor are contact and taken out; the box's floor
+#: is laid again round the new contact. Kept only when every changed triangle keeps its area and its facing and the
+#: contact stays simple loops; otherwise the wall is left as it was.
+RULE_WEDGE = "FLOOR-1"
+FLOOR_WEDGE_DEG = 12.0
+FLOOR_WEDGE_RINGS = 4
+#: the named places' reach: wall points this many local edges from a named place (and within FLOOR_REACH_MM)
+FLOOR_REACH_EDGES = 6.0
+#: a named place counts as at the contact when it is within this many local edges of the floor
+FLOOR_NEAR_EDGES = 3.0
+
+
+def floor_wedge(ws: Path, spec: dict, points_mm) -> dict:
+    """FLOOR-1 on a wrapped wall on the ground at the named places (mm). {} when it does not apply."""
+    from scipy.spatial import cKDTree
+
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    from meshpipeline.engines.bodyfit.hexcore_band import boundary_edges, chain_loops
+    fl = BM.floor_mm(spec)
+    pts = np.asarray(points_mm or [], float).reshape(-1, 3)
+    if fl is None or not spec.get("wrapped") or not len(pts) or not (ws / BM.SURFACE_STL).exists():
+        return {}
+    ax, at, up = fl
+    V, T = BM._read_wall(ws)
+    at32 = float(np.float32(at))
+    span = float(np.ptp(V, axis=0).max()) or 1.0
+    h = (V[:, ax] - at32) * up
+    on = np.abs(h) <= FLOOR_TOL * span
+    if not on.any():
+        return {}
+    E = np.unique(np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1), axis=0)
+    elen = np.linalg.norm(V[E[:, 0]] - V[E[:, 1]], axis=1)
+    edge = np.full(len(V), np.inf)
+    np.minimum.at(edge, E[:, 0], elen)
+    np.minimum.at(edge, E[:, 1], elen)
+    edge = np.where(np.isfinite(edge), edge, float(np.median(elen)))
+    # the named places at the contact: near the floor, near a floor point
+    tree = cKDTree(V)
+    d, vi = tree.query(pts)
+    near = np.abs((pts[:, ax] - at32) * up) <= FLOOR_NEAR_EDGES * edge[vi]
+    if not near.any():
+        return {"rule": RULE_WEDGE, "changed": False, "why": "no named place at the floor contact"}
+    region = np.zeros(len(V), bool)
+    for p, k in zip(pts[near], vi[near]):
+        region[tree.query_ball_point(p, FLOOR_REACH_EDGES * float(edge[k]))] = True
+    tan = float(np.tan(np.radians(FLOOR_WEDGE_DEG)))
+    V2 = V.copy()
+    laid = np.zeros(len(V), bool)
+    flat = on.copy()
+    for _ in range(FLOOR_WEDGE_RINGS):
+        a, b = E[:, 0], E[:, 1]
+        # an edge from a floor point to a point above it, in the region
+        rise = np.zeros(len(V), bool)
+        for x, y in ((a, b), (b, a)):
+            sel = flat[x] & ~flat[y] & region[y]
+            dx = V2[y[sel]] - V2[x[sel]]
+            run = np.sqrt(np.maximum((dx ** 2).sum(axis=1) - dx[:, ax] ** 2, 0.0))
+            hy = (V2[y[sel], ax] - at32) * up
+            low = (hy > 0) & (hy <= tan * run)
+            rise[y[sel][low]] = True
+        if not rise.any():
+            break
+        V2[rise, ax] = at32
+        laid |= rise
+        flat |= rise
+    if not laid.any():
+        return {"rule": RULE_WEDGE, "changed": False, "why": "the wall leaves the floor steeply at the named places"}
+    in_floor = flat[T].all(axis=1)
+    keep = ~in_floor
+    T2 = T[keep]
+    # every kept triangle keeps its area and its facing
+    def _n(X, F):
+        return np.cross(X[F[:, 1]] - X[F[:, 0]], X[F[:, 2]] - X[F[:, 0]])
+    n0, n1 = _n(V, T2), _n(V2, T2)
+    a0, a1 = np.linalg.norm(n0, axis=1), np.linalg.norm(n1, axis=1)
+    touched = laid[T2].any(axis=1)
+    bad = touched & ((a1 <= 1e-6 * np.maximum(a0, 1e-300)) | ((n0 * n1).sum(axis=1) <= 0.0))
+    out: dict = {"rule": RULE_WEDGE, "laid": int(laid.sum()), "taken_out": int(in_floor.sum()),
+                 "moved_max_mm": round(float(np.abs(V2[laid, ax] - V[laid, ax]).max()), 5),
+                 "at_mm": pts[near][:8].round(3).tolist(), "spots": int(near.sum())}
+    if bad.any():
+        return {**out, "changed": False, "why": f"{int(bad.sum())} wall triangles would fold or lose their area"}
+    try:
+        chain_loops(boundary_edges(T2))
+    except ValueError:
+        return {**out, "changed": False, "why": "the widened contact would not be simple loops"}
+    stash = ws / "_floor_wedge"
+    shutil.rmtree(stash, ignore_errors=True)
+    stash.mkdir()
+    for name in (BM.SURFACE_STL, BM.BOX_FILE):
+        if (ws / name).exists():
+            shutil.copy2(ws / name, stash / name)
+    try:
+        BM._write_stl(ws / BM.SURFACE_STL, V2[T2])
+        from meshpipeline.engines.bodyfit.wrap_floor import box_round_wall
+        rec: dict = {}
+        if box_round_wall(ws, spec, rec):
+            raise ValueError(str(rec.get("why") or "the floor could not be laid again"))
+        out["changed"] = True
+    except Exception as exc:  # noqa: BLE001 - a mend that cannot finish leaves the wall and its box as they were
+        for name in (BM.SURFACE_STL, BM.BOX_FILE):
+            if (stash / name).exists():
+                shutil.copy2(stash / name, ws / name)
+        out.update(changed=False, why=str(exc)[:200])
+    finally:
+        shutil.rmtree(stash, ignore_errors=True)
+    return out
 
 
 #: LAD-cfd-tmp76, A FOLDED OR FLAT WALL TRIANGLE IS MENDED WHERE IT IS: two wall triangles on one edge folded flat onto
