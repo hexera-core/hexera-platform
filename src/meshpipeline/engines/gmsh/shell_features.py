@@ -28,6 +28,9 @@ ALIKE = 2.25
 #: rows across a fillet: CURVE_PER_QUARTER elements a quarter-turn wanted (45 degrees each), never under the
 #: level's smallest element nor over the longest edge
 CURVE_PER_QUARTER = 2
+#: a strip's rows go up by one to an even count (the quad mesher holds every curve it shares even) only while each
+#: row stays at least this share of the level's smallest element; else the strip falls back
+EVEN_ROWS_FLOOR = 0.5
 #: the plan is made in a forked process, given at most this many seconds (none: the part is meshed as before)
 PLAN_S = 120.0
 
@@ -41,6 +44,7 @@ class Plan:
     corner: set[int] = field(default_factory=set)           # feature faces meshed after by Frontal quads
     steps: dict[int, str] = field(default_factory=dict)     # face -> the step that meshes it, or why not
     rings: bool = False                                     # washer rings zipped as one row of quads
+    slot_rows: set[int] = field(default_factory=set)        # slot washers' annuli, zipped as one row of quads
 
     def record(self) -> dict:
         from collections import Counter
@@ -231,11 +235,11 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
         w = 0.5 * (le1 + le2)
         r = rows_across(w, _turn_across(gmsh, t, a, b), size=size, fmin=fmin, high=high)
         n = max(2, 2 * int(round(0.5 * (la + lb) / 2.0 / size)))
-        want[t] = ([a, e1, b, e2], r, n)
+        want[t] = ([a, e1, b, e2], r, n, le1, le2)
     # a curve shared by two strips takes one count: the first strip (by tag) sets it, the next adopts it
     count: dict[int, int] = {}
     side_counts: dict[int, tuple[list[int], list[int]]] = {}
-    for t, (sides, r, n) in sorted(want.items()):
+    for t, (sides, r, n, le1, le2) in sorted(want.items()):
         a, e1, b, e2 = sides
         cs = {c for s in sides for c in s}
         # a side already counted by another strip fixes this strip's count along / across
@@ -250,22 +254,30 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
         def shown(c: int) -> bool:
             return any(int(s) in fset and int(s) != t and int(s) not in want and int(s) not in rings
                        and int(s) not in corner_ok for s in gmsh.model.getAdjacencies(1, c)[0])
-        plan_c: dict[int, int] = {}
-        ok = True
-        for s, k in ((a, n), (b, n), (e1, r), (e2, r)):
-            ev = any(shown(c) for c in s)
-            if all(c in count for c in s):
-                plan_c.update({c: count[c] for c in s})
-                continue
-            if ev and k % 2:
-                ok = False
-                break
-            ks = _spread(k, [float(gmsh.model.occ.getMass(1, c)) for c in s], even=ev)
-            if sum(ks) != k:
-                ok = False
-                break
-            plan_c.update(dict(zip(s, ks, strict=True)))
-        if not ok:
+        def counts_for(r_: int) -> dict[int, int] | None:
+            plan_: dict[int, int] = {}
+            for s_, k_ in ((a, n), (b, n), (e1, r_), (e2, r_)):
+                ev = any(shown(c) for c in s_)
+                if all(c in count for c in s_):
+                    plan_.update({c: count[c] for c in s_})
+                    continue
+                if ev and k_ % 2:
+                    return None
+                ks = _spread(k_, [float(gmsh.model.occ.getMass(1, c)) for c in s_], even=ev)
+                if sum(ks) != k_:
+                    return None
+                plan_.update(dict(zip(s_, ks, strict=True)))
+            return plan_
+
+        plan_c = counts_for(r)
+        two = False
+        if plan_c is None and r % 2 and not got_r and 0.5 * (le1 + le2) / (r + 1) >= EVEN_ROWS_FLOOR * fmin:
+            # an odd count of rows against a face the quad mesher fills (it holds every curve even): one row more,
+            # never under EVEN_ROWS_FLOOR of the level's smallest element (told: a row under it is said)
+            plan_c = counts_for(r + 1)
+            if plan_c is not None:
+                r, two = r + 1, True
+        if plan_c is None:
             P.steps[t] = "one row across meets a quad-mesher face (odd count): quad mesher"
             continue
         if any(c in held and held[c] != plan_c[c] for c in cs):
@@ -278,7 +290,8 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
         side_counts[t] = (a, b)
         P.mapped[t] = ([list(a), list(e1), list(b), list(e2)], int(r))
         P.hide.add(t)
-        P.steps[t] = "fillet/bend: mapped rows"
+        P.steps[t] = ("fillet/bend: mapped rows (one more row: an even count against the quad mesher)" if two
+                      else "fillet/bend: mapped rows")
     # a strip whose odd-counted curve now meets a face the quad mesher fills (a neighbour strip fell back) falls
     # back too, until none does
     def corners_now() -> set[int]:
@@ -473,4 +486,222 @@ def mesh_strip(gmsh, t: int, sides: list[list[int]], r: int) -> str | None:
     return None
 
 
-__all__ = ["Plan", "plan", "rows_across", "mesh_curve", "mesh_strip", "STRIPS", "RINGS"]
+# ------------------------------------------------------------------ slot washers (drawn before the first mesh)
+
+#: SHMESH-141: a slot (two straight sides, two half-circle ends) in a flat face gets a washer too - one row of quads
+#: round it, its ring drawn at a constant offset, every piece of the ring carrying its hole piece's count
+SLOTS = True
+#: the ring's width: about the end radius, never over the face's size nor under the shortest edge
+SLOT_WIDTH_R = 1.0
+#: room: the ring stays this share of its width clear of every other edge of its face
+SLOT_ROOM = 0.5
+
+
+def _arc_centre(P: np.ndarray) -> tuple[np.ndarray, float]:
+    """The circle through the first, middle and last of these points (a plane arc): its centre and radius."""
+    a, b, c = P[0], P[len(P) // 2], P[-1]
+    ab, ac = b - a, c - a
+    n = np.cross(ab, ac)
+    nn = float(n @ n)
+    if nn <= 0:
+        raise ValueError("arc points in a line")
+    cen = a + (np.cross(n, ab) * float(ac @ ac) + np.cross(ac, n) * float(ab @ ab)) / (2.0 * nn)
+    return cen, float(np.linalg.norm(a - cen))
+
+
+def _samples(gmsh, c: int, n: int = 9) -> np.ndarray:
+    lo, hi = gmsh.model.getParametrizationBounds(1, int(c))
+    u = np.linspace(float(lo[0]), float(hi[0]), n)
+    return np.asarray(gmsh.model.getValue(1, int(c), u.tolist()), dtype=float).reshape(-1, 3)
+
+
+def _slot_shape(gmsh, cl: list[int]):
+    """A slot (an obround hole): two straight sides alike and parallel, the rest arcs (circle or ellipse pieces, one
+    end or both in several pieces) round the two ends' centres at one radius. (lines, [(arc, centre, radius,
+    samples)], r, centre 1, centre 2) or None."""
+    lines = [c for c in cl if gmsh.model.getType(1, c) == "Line"]
+    rest = [c for c in cl if c not in lines]
+    if len(lines) != 2 or not rest:
+        return None
+    E = [_samples(gmsh, c, 3)[[0, -1]] for c in lines]
+    d0 = E[0][1] - E[0][0]
+    d1 = E[1][1] - E[1][0]
+    l0, l1 = float(np.linalg.norm(d0)), float(np.linalg.norm(d1))
+    if l0 <= 0 or l1 <= 0 or abs(l0 - l1) > 0.02 * max(l0, l1) or abs(abs(float(d0 @ d1)) / (l0 * l1) - 1) > 1e-3:
+        return None
+    # the two ends: each line end paired with the other line's nearest end; a centre midway, the radius half across
+    ends = []
+    for p in E[0]:
+        q = E[1][int(np.argmin(np.linalg.norm(E[1] - p, axis=1)))]
+        ends.append((0.5 * (p + q), 0.5 * float(np.linalg.norm(p - q))))
+    (c1, r1), (c2, r2) = ends
+    r = min(r1, r2)
+    if r <= 0 or abs(r1 - r2) > 0.02 * r:
+        return None
+    geo = []
+    for c in rest:
+        P = _samples(gmsh, c)
+        cen = c1 if np.linalg.norm(P.mean(axis=0) - c1) < np.linalg.norm(P.mean(axis=0) - c2) else c2
+        if float(np.abs(np.linalg.norm(P - cen, axis=1) - r).max()) > 0.02 * r:
+            return None
+        geo.append((c, cen, r, P))
+    return lines, geo, r, c1, c2
+
+
+def _even(x: float, least: int) -> int:
+    return max(least, 2 * int(round(x / 2.0)))
+
+
+def imprint_slots(gmsh, tag_of: dict[int, int], size_of: dict[int, float], *, low: float | None,
+                  high: float | None, skip: set[int] | frozenset = frozenset()) -> tuple[list[dict], dict[str, int]]:
+    """SHMESH-141: every slot of a flat face (one inner loop of two lines and two half-circles, shared with no other
+    face) gets its washer ring drawn: the face is cut along the ring (a copy tried first), `tag_of` follows. Returns
+    ([{"annulus", "hole", "ring", "counts": {curve: segments}}], {why a slot has none: count}). Never raises: a face
+    that fails keeps no slot ring."""
+    from meshpipeline.engines.gmsh import shell_structured as ST_
+
+    occ = gmsh.model.occ
+    made: list[dict] = []
+    why: dict[str, int] = {}
+
+    def no(w: str) -> None:
+        why[w] = why.get(w, 0) + 1
+
+    done_c: set[int] = set()        # curves of a slot ringed, or of a ring drawn: never ringed again
+    tried: set[tuple] = set()
+    for _pass in range(64):
+        n_before = len(made) + sum(why.values())
+        _imprint_pass(gmsh, tag_of, size_of, low, high, skip, made, no, done_c, tried)
+        if len(made) + sum(why.values()) == n_before:
+            break
+    return made, why
+
+
+def _imprint_pass(gmsh, tag_of, size_of, low, high, skip, made, no, done_c, tried) -> None:
+    """One pass over the faces: at most one slot ring drawn per face (its tag changes with the cut)."""
+    from meshpipeline.engines.gmsh import shell_structured as ST_
+
+    occ = gmsh.model.occ
+    for t, k in sorted(tag_of.items()):
+        if t in skip:
+            continue
+        try:
+            if not ST_._flat(gmsh, t):
+                continue
+            _l, loops = ST_._curve_loops(gmsh, t)
+            loops = [[abs(int(c)) for c in cl] for cl in loops if len(cl)]
+            if len(loops) < 2:
+                continue
+            length = [sum(float(occ.getMass(1, c)) for c in cl) for cl in loops]
+            outer = int(np.argmax(length))
+            others = [c for j, cl in enumerate(loops) for c in cl]
+            h = float(size_of.get(t, 0.0))
+            for j, cl in enumerate(loops):
+                if j == outer or set(cl) & done_c:
+                    continue
+                shape = _slot_shape(gmsh, cl)
+                if shape is None:
+                    continue
+                key = tuple(sorted(cl))
+                if key in tried:
+                    continue
+                tried.add(key)
+                if any(len(gmsh.model.getAdjacencies(1, c)[0]) != 1 for c in cl):
+                    no("shared with another face")
+                    continue
+                lines, geo, r, c1, c2 = shape
+                width = min(h, max(float(low or 0.0), SLOT_WIDTH_R * r))
+                if high is not None:
+                    width = min(width, float(high))
+                # room: every other edge of the face clear of the ring by SLOT_ROOM of its width
+                seg = c2 - c1
+                L2 = max(float(seg @ seg), 1e-300)
+                gap = math.inf
+                for c in others:
+                    if c in cl:
+                        continue
+                    Q = _samples(gmsh, c, 64)
+                    tt = np.clip(((Q - c1) @ seg) / L2, 0.0, 1.0)
+                    d = np.linalg.norm(Q - (c1 + tt[:, None] * seg), axis=1) - r
+                    gap = min(gap, float(d.min()))
+                if gap < width * (1.0 + SLOT_ROOM):
+                    no("too close to an edge or another hole")
+                    continue
+                R = r + width
+                along = max(float(low or 0.0), min(width, h))
+                k_a = _even(math.pi * r / along, 4)
+                k_l = _even(float(np.mean([occ.getMass(1, c) for c in lines])) / along, 2)
+                # (an end drawn as several arcs: its count spread over them by length, each piece even)
+                per_arc: dict[int, int] = {}
+                for cen_ in (c1, c2):
+                    end = [g for g in geo if float(np.linalg.norm(g[1] - cen_)) <= 1e-6 + 0.02 * r]
+                    lens = [float(occ.getMass(1, g[0])) for g in end]
+                    per_arc.update(dict(zip([g[0] for g in end], _spread(k_a, lens, even=True), strict=True)))
+
+                def off(p: np.ndarray) -> list[float]:
+                    g = min(geo, key=lambda g_: abs(float(np.linalg.norm(p - g_[1])) - g_[2]))
+                    return (g[1] + (p - g[1]) * (R / g[2])).tolist()
+
+                def tools() -> list[tuple[int, int]]:
+                    out = []
+                    for c in lines:
+                        P = _samples(gmsh, c, 3)
+                        out.append((1, occ.addLine(occ.addPoint(*off(P[0])), occ.addPoint(*off(P[-1])))))
+                    for _c, cen, _r, P in geo:
+                        out.append((1, occ.addCircleArc(occ.addPoint(*off(P[0])), occ.addPoint(*off(P[len(P) // 2])),
+                                                        occ.addPoint(*off(P[-1])), center=False)))
+                    return out
+
+                # a copy first: the ring must cut the face in exactly two
+                copy = occ.copy([(2, t)])
+                _o, cmap = occ.fragment(copy, tools())
+                occ.synchronize()
+                cells = [x for d, x in cmap[0] if d == 2]
+                occ.remove([(2, x) for x in cells], recursive=True)
+                occ.synchronize()
+                ST_._remove_loose(gmsh, {c for got in cmap[1:] for d, c in got if d == 1})
+                if len(cells) != 2:
+                    no("its ring would cut another edge of its face")
+                    continue
+                _o, omap = occ.fragment([(2, t)], tools())
+                occ.synchronize()
+                kk = tag_of.pop(t)
+                new = [x for d, x in omap[0] if d == 2]
+                for x in new:
+                    tag_of[x] = kk
+                ring = sorted({c for got in omap[1:] for d, c in got if d == 1})
+                ann = None
+                for x in new:
+                    bnd = {abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, x)], oriented=False)}
+                    if set(ring) <= bnd and len(bnd) > len(ring):
+                        ann = (x, sorted(bnd - set(ring)))
+                done_c.update(ring)
+                if ann is None:
+                    no("its ring did not close round it")
+                    break                        # (the face is cut: its other slots wait for the next pass)
+                done_c.update(ann[1])
+                # each piece's count: a line's k_l; an arc piece the count of the hole arc it lies beside (its own, or
+                # the one its centre's direction is nearest)
+                counts = {}
+                hole_dir = {g[0]: (g[3][len(g[3]) // 2] - g[1]) for g in geo}     # (sampled before the cut)
+                for c in [*ann[1], *ring]:
+                    if gmsh.model.getType(1, c) == "Line":
+                        counts[c] = k_l
+                        continue
+                    if c in per_arc:
+                        counts[c] = per_arc[c]
+                        continue
+                    m_ = _samples(gmsh, c, 3)[1]
+                    best = min(geo, key=lambda g: float(np.linalg.norm(
+                        (m_ - g[1]) / max(float(np.linalg.norm(m_ - g[1])), 1e-300)
+                        - hole_dir[g[0]] / max(float(np.linalg.norm(hole_dir[g[0]])), 1e-300))) +
+                        (0.0 if float(np.linalg.norm(m_ - g[1])) < 1.5 * R else 10.0))
+                    counts[c] = per_arc.get(best[0], k_a)
+                made.append({"annulus": ann[0], "hole": ann[1], "ring": ring, "counts": counts,
+                             "width": width, "r": r})
+                break                            # (one slot a face a pass: the face's tag has changed)
+        except Exception as exc:  # noqa: BLE001 - a slot ring never costs the mesh
+            no(f"its ring failed ({type(exc).__name__}: {str(exc)[:80]})")
+
+
+__all__ = ["Plan", "plan", "rows_across", "mesh_curve", "mesh_strip", "imprint_slots", "STRIPS", "RINGS", "SLOTS"]

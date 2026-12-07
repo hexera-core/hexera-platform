@@ -144,3 +144,55 @@ def test_a_bend_is_planned_as_a_mapped_strip_and_meshed_as_rows_between_its_side
     finally:
         gmsh.finalize()
 
+
+
+def _plate_with_slot(gmsh, y: float):
+    """An 80 x 50 plate with a 6 x 18 slot along x centred at (40, y): its hole two lines and two half-circles."""
+    occ = gmsh.model.occ
+    pt = occ.addPoint
+    a, b, c, d = pt(34, y - 3, 0), pt(46, y - 3, 0), pt(46, y + 3, 0), pt(34, y + 3, 0)
+    e1, e2 = pt(49, y, 0), pt(31, y, 0)
+    hole = [occ.addLine(a, b), occ.addCircleArc(b, e1, c, center=False), occ.addLine(c, d),
+            occ.addCircleArc(d, e2, a, center=False)]
+    q = [pt(0, 0, 0), pt(80, 0, 0), pt(80, 50, 0), pt(0, 50, 0)]
+    outer = [occ.addLine(q[i], q[(i + 1) % 4]) for i in range(4)]
+    occ.addPlaneSurface([occ.addCurveLoop(outer), occ.addCurveLoop(hole)])
+    occ.synchronize()
+    return [t for _d, t in gmsh.model.getEntities(2)]
+
+
+def test_a_slot_in_a_flat_plate_gets_a_ring_with_every_piece_counted_like_its_hole_piece():
+    gmsh = pytest.importorskip("gmsh")
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        faces = _plate_with_slot(gmsh, 25.0)
+        tag_of = {faces[0]: 0}
+        made, why = SF.imprint_slots(gmsh, tag_of, {faces[0]: 5.0}, low=2.5, high=7.5)
+        assert len(made) == 1 and why == {}
+        ring = made[0]
+        assert len(tag_of) == 2 and ring["annulus"] in tag_of
+        assert ring["width"] == pytest.approx(3.0)                  # the end radius, inside 2.5 .. 5
+        # every ring piece carries the count of the hole piece it lies beside (lines with lines, arcs with arcs)
+        kinds = {c: gmsh.model.getType(1, c) for c in ring["counts"]}
+        for kind in ("Line", "Circle"):
+            assert len({ring["counts"][c] for c in ring["counts"] if kinds[c] == kind}) == 1
+        assert all(v % 2 == 0 for v in ring["counts"].values())
+        assert sum(ring["counts"][c] for c in ring["hole"]) == sum(ring["counts"][c] for c in ring["ring"])
+        # a second pass draws nothing more (the ring itself is never ringed again)
+        again, _w = SF.imprint_slots(gmsh, tag_of, {t: 5.0 for t in tag_of}, low=2.5, high=7.5)
+        assert again == []
+    finally:
+        gmsh.finalize()
+
+
+def test_a_slot_too_close_to_an_edge_keeps_no_ring_and_says_why():
+    gmsh = pytest.importorskip("gmsh")
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        faces = _plate_with_slot(gmsh, 4.5)
+        made, why = SF.imprint_slots(gmsh, {faces[0]: 0}, {faces[0]: 5.0}, low=2.5, high=7.5)
+        assert made == [] and why == {"too close to an edge or another hole": 1}
+    finally:
+        gmsh.finalize()

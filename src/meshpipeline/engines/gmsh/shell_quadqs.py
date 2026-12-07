@@ -2280,6 +2280,12 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
                         zipped.append(int(t))
                     else:
                         zip_why[int(t)] = f"strip: {why_}"[:80]
+            # (the faces made here - strips and washer rows - are kept out of the meshing below: gmsh reads a face
+            # whose nodes all lie on its curves as empty and would mesh it again)
+            made_ = {int(t) for t in zipped}
+            if made_:
+                gmsh.model.setVisibility([(2, t) for t in sorted(made_)], 0)
+                hidden = set(hidden) - made_
         gmsh.option.setNumber("Mesh.MeshOnlyVisible", only_vis)
         gmsh.option.setNumber("Mesh.MeshOnlyEmpty", 1)
         gmsh.option.setNumber("Mesh.Algorithm", IN_MODEL_AFTER_ALGO)
@@ -2979,7 +2985,9 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
         f_mapped = {int(t): v for t, v in features.mapped.items()}
         out["features"] = features.record()
     if IN_MODEL_ASIDE and face_size:
-        aside = _aside_faces(gmsh, [t for t in fset if t not in hidden], hidden, face_size)
+        aside = _aside_faces(gmsh, [t for t in fset if t not in hidden], rings_in, face_size)
+        # (SHMESH-141: beside the washers' rings only - a narrow face beside a kept-out strip stays in the quad
+        # mesher; set aside, a periodic one could not be meshed after it)
         if aside:
             out["aside_faces"] = len(aside)
             hidden |= aside
@@ -3022,6 +3030,8 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
     if features is not None and getattr(features, "rings", False):
         # SHMESH-141: every washer ring as one row of quads, node to node round its hole
         zip_rows |= {t for t in rings_in if _ring_sides(gmsh, t)}
+    if features is not None and getattr(features, "slot_rows", None):
+        zip_rows |= {int(t) for t in features.slot_rows}
     for t in sorted(forced_tri - forced_rows):
         # (what each face made triangles is: its curves - closed or not - and how narrow against its size)
         cs_ = sorted({abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, int(t))], oriented=False)})
@@ -3045,7 +3055,12 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
     chains: list = []
     if IN_MODEL_VT and face_size:
         try:
-            chains = vt_chains(gmsh, fset, face_size, {int(c) for c in hold if int(c) not in soft} | set(keep))
+            # (SHMESH-141: a kept-out strip's curves are never chained into a compound - its ends are meshed after
+            # at their own counts, its long sides held)
+            strip_c = {abs(int(c)) for t in (features.hide if features is not None else ())
+                       for _d, c in gmsh.model.getBoundary([(2, int(t))], oriented=False)}
+            chains = vt_chains(gmsh, fset, face_size,
+                               {int(c) for c in hold if int(c) not in soft} | set(keep) | strip_c)
         except Exception as exc:  # noqa: BLE001 - no chains: the points pin the mesh as before
             no(f"short curves could not be chained ({type(exc).__name__})")
         if chains:
@@ -3104,6 +3119,16 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                     local.discard(named[-1])
                     out.setdefault("as_triangles_refused", []).append(named[-1])
                     continue
+                if (f_mapped or f_exact) and features is not None:
+                    # SHMESH-141: the try failed with the feature strips kept out - again without them (the washers'
+                    # rows stay), and why is told
+                    out["features_off"] = f"the quad mesher failed with the feature strips ({str(exc)[:160]})"
+                    hidden.difference_update({int(t) for t in features.hide} - rings_in)
+                    hold = dict(hold_plain)
+                    f_exact.clear()
+                    f_mapped.clear()
+                    zip_rows.intersection_update(forced_rows)   # (exactly as without SHMESH-141)
+                    continue
                 no(f"the quad mesher failed ({str(exc)[:300]})")
                 break
             tries += 1
@@ -3116,6 +3141,7 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                 hold = dict(hold_plain)
                 f_exact.clear()
                 f_mapped.clear()
+                zip_rows.intersection_update(forced_rows)
                 tries -= 1
                 continue
             n_new = sum(int(res["count"].get(t, 0)) for t in fset)

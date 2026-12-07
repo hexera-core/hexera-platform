@@ -2781,6 +2781,7 @@ def mesh_shell(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log:
     _WHOLE_OFF_NOW[0] = False           # (SHMESH-116: a refused whole route stays off for the rest of one part's run)
     _FEAT_TRIED[0] = False
     _FEAT_OFF_NOW[0] = False            # (SHMESH-141: per part run)
+    _SLOT_WHY[0] = {}
     _WHOLE_WHY[0] = None
     import multiprocessing as mp
     import tempfile
@@ -4184,6 +4185,7 @@ _COUNT_ASKED: list[bool] = [False]
 #: SHMESH-141: the feature strips were planned in this part's run / are off for the rest of it (the whole route
 #: failed with them and was made again without)
 _FEAT_TRIED: list = [False]
+_SLOT_WHY: list = [{}]
 _FEAT_OFF_NOW: list = [False]
 
 
@@ -4191,8 +4193,8 @@ def _feature_plan(gmsh, faces, size_of: dict, aside: set, sizing: dict | None, m
     """SHMESH-141: the feature strips' plan for the whole-part quad route (engines/gmsh/shell_features), or None when
     the shell is not sized by the user (no detail-at-features level) or the steps are off. Never raises."""
     fd = (sizing or {}).get("feature_detail")
-    if not fd or not (SF.STRIPS or SF.RINGS) or not (sizing or {}).get("global_mm"):
-        return None
+    if not fd or not (SF.STRIPS or SF.RINGS) or not (sizing or {}).get("global_mm") or _FEAT_OFF_NOW[0]:
+        return None             # (off after a failure with them: the part is meshed exactly as before)
     try:
         fmin = float(fd["fraction"]) * float(sizing["global_mm"]) / mm
         high = (sizing or {}).get("high_mm")
@@ -4200,10 +4202,9 @@ def _feature_plan(gmsh, faces, size_of: dict, aside: set, sizing: dict | None, m
         high_ = float(high) / mm if high is not None else None
         # (planned in a forked process: the geometry queries it makes cannot touch this model - asked here, a
         # periodic face's evaluation left a darted bend unmeshable by the quad mesher after)
-        strips = SF.STRIPS and not _FEAT_OFF_NOW[0]
         P = (SQQ._forked(lambda: SF.plan(gmsh, faces_, size_of, fmin=fmin, high=high_, rings=aside, held=held),
-                         SF.PLAN_S) if strips else SF.Plan())
-        _FEAT_TRIED[0] = _FEAT_TRIED[0] or bool(P.mapped)
+                         SF.PLAN_S) if SF.STRIPS else SF.Plan())
+        _FEAT_TRIED[0] = True
         P.rings = bool(SF.RINGS)
         return P
     except Exception as exc:  # noqa: BLE001 - no plan: the part is meshed as before
@@ -6594,6 +6595,18 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             for w in drawn:
                 w.info.setdefault("kind", "ring in a free face")
             rings = [w for w in drawn if not w.corners] + boxed
+        slot_rings: list[dict] = []
+        if (SF.SLOTS and SF.RINGS and whole_clean and SQQ.IN_MODEL and kind != "triangles"
+                and structure not in ("free", "no_washers") and (sizing or {}).get("feature_detail")
+                and not _FEAT_OFF_NOW[0]):
+            # SHMESH-141: slots get a washer ring too (drawn now, one row of quads round them on the quad route)
+            low_s, high_s = (sizing or {}).get("low_mm"), (sizing or {}).get("high_mm")
+            slot_rings, slot_why = SF.imprint_slots(
+                gmsh, tag_of, {t: float(rows[k]["size_mm"]) / mm for t, k in tag_of.items()},
+                low=float(low_s) / mm if low_s is not None else None,
+                high=float(high_s) / mm if high_s is not None else None,
+                skip={w.annulus for w in rings} | {w.box for w in rings if w.box})
+            _SLOT_WHY[0] = dict(slot_why)
         washer_holes = {c for w in rings for c in w.hole_after} | block_holes
         # SHMESH-1/2: a constant size per face; SHMESH-3/4/6: curves sized by curvature, grown at GROWTH
         fields = []
@@ -7205,7 +7218,19 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                               if SQQ.IN_MODEL_SMALL else set())
                     high_w = (sizing or {}).get("high_mm")
                     low_w = (sizing or {}).get("low_mm")
-                    feat_ = _feature_plan(gmsh, clean_faces, fsize_w, ann_ | set(small_), sizing, mm, hold_n)
+                    slot_ann = {int(x["annulus"]) for x in slot_rings}
+                    # (the rims' and narrow ends' first-mesh counts are soft: a strip's own rows win there)
+                    feat_ = _feature_plan(gmsh, clean_faces, fsize_w, ann_ | set(small_) | slot_ann, sizing, mm,
+                                          {c: k for c, k in hold_n.items() if c not in rims_})
+                    if feat_ is not None and slot_rings:
+                        # SHMESH-141: the slots' rings kept out with the strips, their curves held at their counts
+                        for x in slot_rings:
+                            feat_.hide.add(int(x["annulus"]))
+                            feat_.slot_rows.add(int(x["annulus"]))
+                            feat_.hold.update({int(c): int(n) for c, n in x["counts"].items()})
+                            feat_.steps[int(x["annulus"])] = "slot washer: one row of quads"
+                        feat_.steps.update({-1 - i: f"slot without a ring: {w_}" for i, (w_, n_) in enumerate(
+                            sorted(_SLOT_WHY[0].items())) for _ in range(int(n_))})
 
                     def whole_(features, budget):
                         return SQQ.whole_model(gmsh, clean_faces, hold_n, ann_, budget_s=budget, small=small_,
