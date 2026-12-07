@@ -121,10 +121,47 @@ def _target_obligations(manifest, engine_params, purpose):
     come from the cuts that can actually be discharged when the mesher drew any, and from the
     delivered region roster otherwise.
     """
-    from meshpipeline.contracts.evidence_ledger import TargetObligation
+    from meshpipeline.contracts.evidence_ledger import (
+        PATCH_INSPECTION_FLOOR,
+        TargetObligation,
+    )
 
-    obs: list = [TargetObligation(kind=TargetKind.PATCH,
-                                  provenance="patch:* (declared required)")]
+    # ONE PATCH IS NOT EVERY PATCH, AND ON A TWO-REGION MESH IT IS HALF THE MESH.
+    # This was `TargetObligation(kind=PATCH)` - kind-only, min_count falling through to 1 - under
+    # the provenance "patch:* (declared required)", which is the exact shape
+    # `tests/unit/agents/reviewer/test_the_patch_floor_is_what_the_budget_affords.py` exists to
+    # eliminate, and this engine shipped carrying it. One inspection of one entity discharged it.
+    # Measured on the cut-cell route's job 575f76e6, which is the same renderer and the same
+    # obligation: the review surface carried the solid alone ("patches: ['solid']"), the reviewer
+    # toggled it, the obligation was satisfied, and the coolant boundary being absent from the
+    # file went unremarked all the way to verdict=passed concerns=[].
+    #
+    # EXACT IDS, ONE PER REGION, because this engine's renderable entities ARE its regions:
+    # `review_surface.build_region_msh` writes one physical group per region and
+    # `bodyfit/finalize` publishes those groups as the manifest's `patches` map, so `patch:fluid`
+    # and `patch:solid` are the ids a toggle covers. The names come from the DELIVERED mesh
+    # (`_region_names`, off the quality block) rather than from discovery, so a surface that lost
+    # a region cannot satisfy the obligation by not offering it: discovery comes up short and
+    # `eligibility.missing_target_obligations` refuses before the model is asked.
+    regions_now = _region_names(manifest)
+    if regions_now:
+        obs: list = [TargetObligation(
+            kind=TargetKind.PATCH,
+            exact_ids=tuple(f"patch:{r}" for r in regions_now),
+            # The shared floor (TargetObligation.PATCH_INSPECTION_FLOOR). On two or three regions
+            # this engine is already under it and nothing about it changes; passed rather than
+            # left at 0 so one rule covers every engine instead of a second quieter rule that
+            # happens to agree - which is how the conjugate obligation and the other four drifted
+            # apart in the first place.
+            inspect_at_least=PATCH_INSPECTION_FLOOR,
+            provenance="each delivered region's own boundary - the coolant's, the metal's, and "
+                       "the die's if the part has one")]
+    else:
+        # No measured region rows: a manifest this engine did not write, or a fixture. Fall back
+        # to the kind-only floor rather than inventing names, and say that is what happened.
+        obs = [TargetObligation(kind=TargetKind.PATCH,
+                                provenance="a renderable boundary (no per-region rows in the "
+                                           "manifest to name)")]
     cuts = _cuts_that_can_be_shown(manifest)
     regions = _region_names(manifest)
     if cuts:
@@ -147,37 +184,62 @@ HOME_TURF = (
     # THE REASON THIS ROUTE EXISTS, stated as the one thing a case can be measured for. When a
     # uniform mesh inside the budget cannot put enough cells across the narrowest passage, no
     # amount of that budget fixes it - the cell has to be sized per axis from the passage, which
-    # is what the block stack does. Measured on the real plate, wall to wall from the customer
-    # STL: 13.00 cells across the median 100.635 um passage. THAT MEASUREMENT BELONGS TO THE
-    # STAIRCASE PLATE (59,415,000 cells, 233,000 polyhedra, ACCEPTANCE.md section 3), NOT to
-    # this route. The body-fitted build is 61,512,000 cells, 100% hexahedra, and shares the same
-    # 7.7390 um width cell, so the count carries by arithmetic - but nobody has measured
-    # cells-across on the snapped plate. Do not restate it as measured here. Taking a number
-    # from one mesh and a cell count from another is how a wrong figure reaches a customer.
+    # is what the block stack does.
+    #
+    # THIS ROW IS SILENT ON THE PART IT DESCRIBES BEST, and that is worth stating so nobody
+    # chases it. `fitness.facts_of` only sets `cells_across_at_budget` when
+    # `traits.narrow_vs_volume` is truthy, and the measured traits of a cold plate leave that
+    # None, so the fact is absent and the row says nothing. `scale_ratio` below is what actually
+    # carries this engine on a real cold plate. Kept because it is the honest statement of why
+    # the route exists and it does fire on parts whose narrow_vs_volume is measured.
+    #
+    # The 13.00 cells across the median 100.635 um passage in ACCEPTANCE.md belongs to the
+    # STAIRCASE plate (59,415,000 cells, 233,000 polyhedra), not to this route. The body-fitted
+    # build is 61,512,000 cells, 100% hexahedra, and shares the same 7.7390 um width cell, so
+    # the count carries by arithmetic - but nobody has measured cells-across on the snapped
+    # plate. Taking a measurement from one mesh and a cell count from another is how a wrong
+    # figure reaches a customer.
     TurfRow(fact="cells_across_at_budget", op="<", value=12, severity="home",
             flow="multi-region",
             words="A mesh of one cell size inside your budget would put fewer than 12 cells "
                   "across the narrowest passage, which is too few to resolve the flow in it. "
                   "This route sizes the cell per axis from the passage itself, so the channel "
                   "is resolved without paying for it across the whole part."),
+    # KEYED ON A LAYER REQUEST BUT IT DOES NOT PROMISE LAYERS, and the words have to say so.
+    # Asking for layers is the clearest signal a customer cares about near-wall accuracy, which is
+    # what this route buys by putting the wall on the body. It is NOT a promise of a prism stack:
+    # measured, the layer pass puts 0.139 of 4 layers on a snapped wall (see delivered_mesh below),
+    # so a customer who read this row as "layers included" would be misled by placement even
+    # though every clause in it is true.
     TurfRow(fact="layers_requested", op="is", value=True, severity="home",
             flow="multi-region",
             words="A wall-resolved solve needs the wall ON the body. This route snaps it there - "
                   "measured, the wetted wall moves from 1.86 um off the CAD to 0.0023 um on the "
-                  "same part - and a cut-cell mesh of the same part cannot, by construction."),
+                  "same part - and a cut-cell mesh of the same part cannot, by construction. To "
+                  "be clear about the limit: it puts the wall in the right place, it does not "
+                  "grow a prism stack on it. Measured, the layer pass adds 0.139 of 4 layers "
+                  "once the wall is snapped, so near-wall cells come from the mesh being fine "
+                  "there, not from inflation layers."),
+    # THE ROW THAT ACTUALLY CARRIES THIS ENGINE on a real cold plate: `scale_ratio` is
+    # `part diagonal / 5th-percentile fluid chord`, so a 100 um passage in a 180 mm plate reads
+    # about 1,800 and this fires with room to spare. The cost sentence lives here, in a row that
+    # fires, rather than in a `weak` row of its own - see the note below on why.
     TurfRow(fact="scale_ratio", op=">", value=100.0, severity="home",
             flow="multi-region",
             words="The passages are far narrower than the part, which is what this route is "
                   "built for: a 100 um channel in a 170 mm plate costs cells only where the "
-                  "channel is."),
-    # WEAK, AND THE NUMBER IS THE MEASURED ONE. The plate's 61,512,000 cells took 28.34 h, and
-    # the snap and the smoother are serial passes over the whole wetted area, so the cost curve
-    # is already hours at this size rather than at some far-off ceiling.
-    TurfRow(fact="cell_budget", op=">", value=100_000_000, severity="weak",
-            flow="multi-region",
-            words="Above about 100M cells this route gets slow rather than impossible: the "
-                  "snap is a serial pass over the whole wetted area, so a build of this size "
-                  "is hours, not minutes. Measured: 61,512,000 cells in 28.34 h."),
+                  "channel is. It is the slow route, and honestly so: the snap is a serial "
+                  "pass over the whole wetted area, so a build this size is hours, not "
+                  "minutes. Measured on the real plate: 61,512,000 cells in 28.34 h."),
+    # THERE IS NO `cell_budget` WEAK ROW, DELIBERATELY. There was one, weak, above 100M cells.
+    # `home_turf.verdict` returns weak when ANY weak row holds, however many home rows hold, so
+    # that row said: the larger the budget, the worse this engine scores - when a budget above
+    # 100M is precisely the case a per-axis route is the only answer to. On the Corintis plate it
+    # put bodyfit at `weak` while snapgrid, which declares no rows at all, came out `home`.
+    # cfmesh_conjugate removed its `closed` row for exactly this reason and its spec says why:
+    # weak is the heaviest instrument in the file, and one weak row beats every home row. The
+    # cost is still told to the customer, in the scale_ratio words above. The real guards on a
+    # build that is too big are the run-time refusals and the gates, not the ladder.
 )
 
 SPEC = EngineSpec(
@@ -328,7 +390,29 @@ SPEC = EngineSpec(
     # is only switched to silently when it delivers at least what the approved one would, and
     # `walls` is ordered (base.WALL_FITS: staircased, then body-fitted). So a run approved on this
     # engine is never quietly moved to a cut-cell one.
-    delivered_mesh=DeliveredMesh(cells="hex-dominant", walls="body-fitted", prism_layers=True),
+    # `prism_layers=False` AND IT IS NOT A TYPO. base.py defines the field as "can deliver the
+    # near-wall prism layers a brief asks for, RELIABLY" - a static capability claim the fallback
+    # ladder reads. The chain HAS a layers-only pass (dicts.add_layers_only, post-split by
+    # necessity), and on a mesh that was never snapped the research sweep measured it working: 4
+    # graded layers, 100% extrusion, Mesh OK. On a SNAPPED wall it does not. dicts.py's own table,
+    # 4-pitch window, post-split:
+    #
+    #     finalLayerThickness   layers delivered of 4   extrusion
+    #     0.25                  0.000                   0% at iteration 0
+    #     0.50 (the shipped default)   0.139            80.1% -> 3.48%
+    #     1.00                  1.93                    86.4% -> 65.9%
+    #
+    # 0.139 of 4 is 3.5% of the stack. The cause is stated beside FINAL_LAYER_FRACTION: a very
+    # flat cell against a snapped, stepped wall has its face normal far off the line between cell
+    # centres, so snappy's own quality control removes the extrusion - and a thinner stack is MORE
+    # non-orthogonal, not less, so the obvious lever runs the wrong way. The delivered full plate
+    # shipped with `addLayers false` (ACCEPTANCE.md section 4.2: "no layers").
+    #
+    # cfmesh_conjugate gets 2.00 of 3 layers at 90.7% coverage and declares False for the same
+    # reason. 0.139 of 4 cannot be True. Note also that `gates.gate_layers` fails only a pass that
+    # added NOTHING, so it reads 0.139 layers as a pass: the gate cannot be cited as evidence here.
+    # Flipping this to True needs a measured layer stack on a snapped mesh, not a better argument.
+    delivered_mesh=DeliveredMesh(cells="hex-dominant", walls="body-fitted", prism_layers=False),
     run_policy=RunPolicy(
         required_files=("bodyfit_plan.json", "constant/triSurface/fluid.stl"),
         # AN ESTIMATE, NOT A CAP. The run is WATCHED (`watched=True`, contracts/native_time): it is

@@ -256,11 +256,23 @@ def finalize(workspace_dir, intake_patches: list, engine: str, domain: str = "",
 
     q = quality_of(ws, report)
     patch_types = delivered_boundary_types(ws, intake_patches)
+    # THE REVIEW SURFACE'S OWN GROUPS, AND WITHOUT THEM NOTHING COULD BE SHOWN AT ALL.
+    # `manifest.renderable_entities` returns the names whose tag list is NON-EMPTY - "a name with
+    # an empty one is a boundary the mesh HAS that this engine's review surface does not carry" -
+    # and this call passed `{n: [] for n in patch_types}`, every list empty. So the manifest said
+    # the mesh had thirteen boundaries and that none of them could be drawn, the patch obligation
+    # had nothing to discharge against, and discovery came up empty. The groups are one per REGION
+    # (`review_surface.build_region_msh` writes one physical group per region, not per patch),
+    # which is the same shape the cut-cell route publishes and the reason the comment in
+    # `renderable_entities` singles the region engines out: they have checkMesh's per-region rows
+    # as an independent count to compare against.
+    entities = {str(k): list(v) for k, v in
+                ((report.get("review") or {}).get("groups") or {}).items()}
     lo, hi = _block(ws, report)
     write_manifest(
         ws,
         patch_types=patch_types,
-        patch_entities={n: [] for n in patch_types},
+        patch_entities={**{n: [] for n in patch_types}, **entities},
         bbox=(lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]),
         quality=q,
         domain=domain or "conjugate heat transfer with body-fitted channel walls",

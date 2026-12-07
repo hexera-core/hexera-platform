@@ -85,6 +85,13 @@ ROUTE_CONSUMERS: dict[str, tuple[str, ...]] = {
 }
 #: Each implemented engine (engines/registry.engine_names), and the build step that reads them.
 ENGINE_CONSUMERS: dict[str, tuple[str, ...]] = {
+    # NOTHING BEYOND THE COMMON FOUR, for the same reason as cfmesh_conjugate and the snap grid:
+    # this engine declares `_load_build_driver`, so builder.invoke._driver_for returns its
+    # deterministic driver (engines/bodyfit/driver.py) and no builder model runs, so there is no
+    # model to hand the notes to. They still reach the run through COMMON_CONSUMERS - the
+    # user_notes.txt the driver reads in the workspace, and the reviewer's context - and what the
+    # user says shapes the run through the intake declaration, the port names and the fidelity.
+    "bodyfit": ("intake",),
     "cfmesh": ("builder_model",),
     # NOTHING BEYOND THE COMMON FOUR, for the same reason as the snap grid below: this engine's
     # build is deterministic (engines/cfmesh_conjugate/driver.py drives it with no model in the

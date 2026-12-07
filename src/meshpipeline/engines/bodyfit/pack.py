@@ -6,8 +6,9 @@ BODYFIT_SYSTEM = """You are the builder for the body-fitted mesher. It takes ONE
 
 WHY THIS IS A SEPARATE ROUTE FROM THE CUT-CELL ONE. cfMesh tags cells inside the coolant and splits them off, so every wall lands on a cell boundary of the background lattice: measured on the first customer plate, the delivered mesh had min cell volume exactly equal to max cell volume, which is the proof that nothing was ever snapped. That mesh is correct and it conserves energy, but its wall is up to half a cell off the CAD and a solver cannot resolve a boundary layer on it. This route snaps.
 
-HOW IT GETS A BODY-FITTED WALL. snappyHexMesh does the snapping, and it refuses to run on a mesh with local refinement in it (hexRef8 aborts on dangling cells, with no dict control), so the fine cell cannot come from castellation. It comes from the BACKGROUND instead:
+HOW IT GETS A BODY-FITTED WALL. snappyHexMesh does the snapping, and it refuses to run on a mesh with local refinement in it (hexRef8 aborts on dangling cells, with no dict control), so the fine cell cannot come from castellation. It comes from the BACKGROUND instead.
 
+WORKFLOW (deterministic - nothing to author):
   1. the background cell is ANISOTROPIC and sized per axis from the measured passage: the across
      axis gets the channel width divided by the cells asked across it, the depth axis the channel
      height divided by the cells through it, the along axis the part's own feature pitch

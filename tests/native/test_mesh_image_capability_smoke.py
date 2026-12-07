@@ -40,7 +40,7 @@ def _foam(cmd: str, timeout: int = 60) -> subprocess.CompletedProcess:
 
 def test_dispatch_registry_resolves_every_supported_engine(canonical_provenance):
     expected = {"cfmesh", "cfmesh_conjugate", "snappy", "snappy_multiregion", "gmsh", "vmtk",
-                "snapgrid"}
+                "snapgrid", "bodyfit"}
     assert set(engine_names()) == expected
     runners = engine_runners()
     assert set(runners) == expected

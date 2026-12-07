@@ -29,8 +29,15 @@ _ONE_REGION = ("snappy", "cfmesh", "gmsh", "vmtk")
 #: the engines whose internal meshes the resolution floor measures (engines/passage_flow)
 _PASSAGE_MEASURED = ("snappy", "cfmesh", "gmsh", "vmtk")
 #: every flow engine
+# EVERY FLOW ENGINE, and the two limits keyed on it are the ones no engine should escape:
+# `requirement_near_misses` and `size_concerns`. bodyfit was missing, so a body-fitted mesh was
+# silently exempt from both - it could miss a stated requirement or come out an implausible size
+# and the verdict would not say so. bodyfit belongs in THIS tuple and in none of the others, which
+# is exactly where cfmesh_conjugate sits: not in _OPENFOAM_HEX (the convention leaves the
+# multi-region conjugate routes out of the 70-degree hex bar), not in _ONE_REGION (that limit is
+# `regions <= 1` and this engine delivers three), not in _PASSAGE_MEASURED.
 _ALL = ("snappy", "cfmesh", "cfmesh_conjugate", "snappy_multiregion", "snapgrid",
-        "gmsh", "vmtk")
+        "gmsh", "vmtk", "bodyfit")
 _CFD = ("external", "internal")
 
 _CHECKMESH = "https://doc.cfd.direct/openfoam/user-guide-v12/mesh-description (checkMesh warns above 70 degrees)"

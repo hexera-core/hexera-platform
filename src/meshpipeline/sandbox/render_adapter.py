@@ -81,11 +81,12 @@ MAX_PATCHES = 512
 #: same ground. The cost of being wrong in this direction is the worker dying, which loses the
 #: job and the mesh delivery with it.
 #:
-#: AND FOR FOUR OF THE SEVEN ENGINES THERE IS NO PREPARED CUT TO FALL BACK ON. THAT IS A NAMED
+#: AND FOR FOUR OF THE EIGHT ENGINES THERE IS NO PREPARED CUT TO FALL BACK ON. THAT IS A NAMED
 #: REGRESSION OF LOWERING THIS NUMBER FROM 4 GiB, NOT AN OVERSIGHT.
 #:
-#: MEASURED off the registry, 2026-11-17, not read off a report. Seven engines render for review
-#: and all seven reach the interior through THIS function - the blast radius is not the modules
+#: MEASURED off the registry - 2026-11-17, and again 2026-12-06 when bodyfit was registered - not
+#: read off a report. Eight engines render for review and all eight reach the interior through
+#: THIS function - the blast radius is not the modules
 #: that import this constant (one file uses it; `backend.py` and
 #: `engines/cfmesh_conjugate/native.py` only mention it in comments) but the single `build_backend`
 #: every review renderer shares:

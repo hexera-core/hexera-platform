@@ -510,11 +510,24 @@ def test_the_reader_and_the_producer_measure_a_picture_with_the_same_code(tmp_pa
 def test_the_lowered_volume_ceiling_leaves_four_engines_with_no_fallback():
     """THE BLAST RADIUS, DERIVED FROM THE REGISTRY rather than from a count of importers.
 
-    Seven engines render for review and all seven reach the interior through
-    `render_adapter.build_backend`; the constant itself is used in exactly one place. Five declare
+    Eight engines render for review and all eight reach the interior through
+    `render_adapter.build_backend`; the constant itself is used in exactly one place. Six declare
     `mesh_paths.volume`, and only cfmesh_conjugate publishes prepared frames to fall back on - so
-    for the other four a volume between 1.2 GiB and the old 4 GiB has no live cut and no
-    replacement, and the review becomes reviewer_evidence_missing where it used to get a verdict.
+    for the four that publish a volume and no frames, one between 1.2 GiB and the old 4 GiB has no
+    live cut and no replacement, and the review becomes reviewer_evidence_missing where it used to
+    get a verdict.
+
+    bodyfit IS THE SIXTH DECLARATION AND NOT A FIFTH REGRESSION, and that is the one judgement in
+    this test. It declares the key for cfmesh_conjugate's reason and in cfmesh_conjugate's words
+    (`engines/bodyfit/_shared.py`: optional as an artifact, required as evidence), and it publishes
+    no prepared frames - the only producer of those in this tree is
+    `engines/cfmesh_conjugate/slices.py`. But it never publishes a VOLUME either:
+    `engines/bodyfit/adapter.ENGINE.export_volume_vtk` returns None by design and
+    `engines/bodyfit/finalize.py` takes `volume_path` off a `review` block nothing on that route
+    writes, so `engines/manifest.py` publishes it no `inspection_regions` at all. Lowering this
+    ceiling costs it nothing: its interior evidence is absent at every size rather than between two
+    of them. That absence is real and it is that engine's own - its `validation_notes` say the
+    reviewer pass has not been exercised - not a cost of this constant.
     """
     from meshpipeline.engines.registry import all_engine_names, get_spec
 
@@ -523,14 +536,22 @@ def test_the_lowered_volume_ceiling_leaves_four_engines_with_no_fallback():
         spec = get_spec(name)
         if any(a.artifact_key == VOLUME_KEY for a in (spec.render_artifacts or ())):
             with_volume.add(name)
-    assert with_volume == {"cfmesh", "cfmesh_conjugate", "snapgrid", "snappy",
+    assert with_volume == {"bodyfit", "cfmesh", "cfmesh_conjugate", "snapgrid", "snappy",
                            "snappy_multiregion"}, with_volume
     # gmsh declares no volume at all, and vmtk's lumen rides under a DIFFERENT key, so this
     # ceiling never sees it - an existing gap in that engine's declaration, not this one's.
     assert "vmtk" not in with_volume and "gmsh" not in with_volume
-    assert with_volume - {"cfmesh_conjugate"} == {"cfmesh", "snapgrid", "snappy",
+    # FIVE NOW, AND BODYFIT IS ONE OF THEM. That is not an exemption refused, it is a measured
+    # fact about what the engine publishes today. cfmesh_conjugate is the only name out of this
+    # group because it publishes prepared frames to fall back on. bodyfit's own declaration
+    # (engines/bodyfit/_shared.py:29) says "the cut is taken where the mesh was built and the
+    # frames travel" - but nothing writes them: engines/bodyfit/finalize.py:272 and :278 READ
+    # report["review"]["volume"] and report["review"]["cuts"], and no module in the package
+    # assigns report["review"], so both resolve to None. So bodyfit regresses in exactly the way
+    # the other four do, and it belongs in this list until it publishes a cut.
+    assert with_volume - {"cfmesh_conjugate"} == {"bodyfit", "cfmesh", "snapgrid", "snappy",
                                                   "snappy_multiregion"}, (
-        "these four regress when the ceiling drops, and the constant's comment names them")
+        "these five regress when the ceiling drops, and the constant's comment names them")
 
 
 def test_a_volume_between_the_old_and_the_new_ceiling_is_not_cut_and_not_replaced(tmp_path,

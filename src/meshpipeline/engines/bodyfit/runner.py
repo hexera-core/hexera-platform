@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+import time
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -234,6 +235,12 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     from meshpipeline.engines.bodyfit.measure import _stl_triangles, conformality
 
     ws = Path(workspace)
+    # WHEN THIS RUN STARTED, because two passes after the mesh have to be able to decline. The
+    # review surface is priced off the delivered boundary table and is not STARTED if it cannot
+    # finish inside what is left of the run's budget - a pass killed with the machine leaves a
+    # part-written artifact and nothing to say why. The budget itself is the engine's own
+    # (spec.run_policy.run_timeout), never this function's per-stage `timeout`.
+    t0 = time.monotonic()
     staged = read_plan(ws)
     if not staged:
         return {"rc": -3, "timed_out": False,
@@ -396,6 +403,29 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
             logger.warning("bodyfit: the boundary index failed for %s (non-fatal)", name,
                            exc_info=True)
             report["boundary_index"][name] = {"ok": False, "why": str(exc)}
+
+    # WHAT THE REVIEW OPENS, built here and nowhere else - this is the side with the mesh.
+    #
+    # `mesh_paths.surface` is `required=True` in this engine's own render bundle
+    # (`_shared._RENDER_ARTIFACTS`) and `manifest._published_surface` publishes `mesh.msh` or
+    # states its absence, so until this ran a body-fitted run meshed for hours and was then
+    # refused EVIDENCE_MISSING before any renderer started. It reads the boundary index written
+    # just above, which is why it comes AFTER that block and not before: the index is the only
+    # source there is here, because this chain runs no foamToVTK.
+    #
+    # NON-FATAL, and `review_aids` is non-fatal in every branch for the same reason the index is:
+    # a mesh that cost hours is not lost over a picture of it.
+    from meshpipeline.engines.bodyfit.review_aids import review_aids
+    from meshpipeline.engines.registry import get_spec
+
+    try:
+        budget = float(get_spec("bodyfit").run_policy.run_timeout())
+    except Exception:                        # noqa: BLE001 - an unreadable policy is "unbounded"
+        logger.warning("bodyfit: the run policy's budget could not be read, so the review "
+                       "surface is not bounded by it", exc_info=True)
+        budget = 0.0
+    left = max(0.0, budget - (time.monotonic() - t0)) if budget else None
+    report["review"] = review_aids(ws, found, budget_left_s=left)
 
     report["mesh_ok"] = all(r.get("checkmesh_ok") for r in report["regions"].values()) and \
         sorted(found) == expected

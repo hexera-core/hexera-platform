@@ -96,11 +96,28 @@ def test_it_reads_the_sidecar_and_not_the_polymesh():
     assert "with_area=False" in body, "area is a pass over every face, and nothing here reads it"
 
 
-def test_the_interface_is_left_out_of_the_solid_side_here_too():
+def test_the_interface_is_left_out_of_the_solid_side_here_too(monkeypatch):
     """`_patch_files` drops SOLID_TO_FLUID because it is the same surface as the fluid side's.
-    A second source that kept it would double the interface geometry in the file."""
-    src = inspect.getsource(RS._patches_from_index)
-    assert "SOLID_TO_FLUID" in src
+    A second source that kept it would double the interface geometry in the file.
+
+    ASKED OF WHAT THE FUNCTION PASSES, not of whether its source mentions the constant. This used
+    to be `assert "SOLID_TO_FLUID" in inspect.getsource(...)`, which the region parameterisation
+    broke while leaving the property it names exactly true: the name became `CONJUGATE_PAIR.skip`,
+    a set whose only member is that constant. A source grep cannot tell those two apart, and it
+    would also pass on a function that merely imported the name and dropped nothing.
+    """
+    seen: dict = {}
+
+    def _surface_from_index(polymesh, *, region, skip_names, with_area):
+        seen["skip_names"] = tuple(skip_names)
+        return [], {}
+
+    import meshpipeline.render.index_surface as IS
+    monkeypatch.setattr(IS, "surface_from_index", _surface_from_index)
+    RS._patches_from_index(Path("/nowhere"), "solid")
+    assert seen["skip_names"] == (RS.SOLID_TO_FLUID,), (
+        "the solid side of the interface is the fluid side's own surface and must not be read "
+        f"twice; this asked for {seen.get('skip_names')!r} to be skipped")
 
 
 def test_the_names_are_prefixed_once():
@@ -128,8 +145,13 @@ def test_a_workspace_with_an_index_and_no_export_reaches_the_index(tmp_path, mon
     ws = _ws(tmp_path)
     asked: list[str] = []
 
-    def _from_index(_ws, region):
+    def _from_index(_ws, region, *, skip=None):
+        # `skip=` IS PART OF THE SEAM NOW. `build_region_msh` passes the region set's own skip
+        # set, so a fake that takes only the two positional arguments raises TypeError and the
+        # index is never reached - which is the failure this very test exists to catch, arriving
+        # as a crash rather than as a verdict.
         asked.append(region)
+        assert skip == RS.CONJUGATE_PAIR.skip, skip
         return []
 
     monkeypatch.setattr(RS, "_patches_from_index", _from_index)

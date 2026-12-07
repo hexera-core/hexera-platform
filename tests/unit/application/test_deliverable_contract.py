@@ -21,12 +21,17 @@ def test_the_marker_collision_is_real_so_guessing_could_not_have_worked():
         if spec.implemented and spec.deliverable:
             by_marker.setdefault(spec.deliverable.marker, []).append(name)
     shared = {m: e for m, e in by_marker.items() if len(e) > 1}
-    # three engines deliver a case marked by its regionProperties
+    # four engines deliver a case marked by its regionProperties
     assert shared == {"constant/polyMesh/owner": ["cfmesh", "snappy"],
-                      # three engines now, for the same reason two did: the marker says
-                      # "a coupled case", never which engine wrote it
-                      "constant/regionProperties": ["cfmesh_conjugate", "snapgrid",
-                                                   "snappy_multiregion"]}, shared
+                      # four engines now, for the same reason two did: the marker says
+                      # "a coupled case", never which engine wrote it. bodyfit is the fourth and
+                      # declares the same marker deliberately - constant/regionProperties is what
+                      # makes an OpenFOAM case coupled, so every multi-region engine writes it.
+                      # Its identity rides on the execution's engine and the manifest's mesh_mode
+                      # (resolve_engine) and on its own bundle prefix openfoam_bodyfit_case; the
+                      # marker never carried identity for any of them.
+                      "constant/regionProperties": ["bodyfit", "cfmesh_conjugate", "snapgrid",
+                                                    "snappy_multiregion"]}, shared
 
 
 def test_a_snappy_workspace_is_never_classified_as_cfmesh(tmp_path):

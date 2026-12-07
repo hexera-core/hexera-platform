@@ -39,7 +39,16 @@ from meshpipeline.engines.registry import engine_names, get_spec
 
 #: Every engine whose review surface is drawn patch by patch - the four that were left on the
 #: kind-only obligation, plus the conjugate one that was fixed first. All five read one rule now.
-PATCH_ENGINES = ("cfmesh", "snappy", "snappy_multiregion", "snapgrid", "cfmesh_conjugate")
+#:
+#: SIX NOW. `bodyfit` shipped with the kind-only obligation this file was written to eliminate
+#: ("patch:* (declared required)", min_count falling through to one), which the catch-all at the
+#: bottom of this file found rather than any rule up here - because the catch-all is the only
+#: thing that looks at an engine nobody added to this tuple. Its renderable entities are its
+#: REGIONS, like the conjugate engine's: `review_surface.build_region_msh` writes one physical
+#: group per region and `bodyfit/finalize` publishes them as the manifest's `patches` map. So it
+#: reads the same rule, and the parametrized tests below are what hold it to it.
+PATCH_ENGINES = ("cfmesh", "snappy", "snappy_multiregion", "snapgrid", "cfmesh_conjugate",
+                 "bodyfit")
 
 #: A board far past the inspection floor and still under the renderer's own MAX_PATCHES
 #: truncation, so these tests measure the floor and not the cap (which has its own test below).
