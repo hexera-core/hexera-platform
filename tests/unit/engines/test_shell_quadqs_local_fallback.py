@@ -143,6 +143,17 @@ def test_a_hole_meshed_over_sets_only_its_faces_aside(monkeypatch):
     assert any("meshed apart" in n for n in got[0].notes)
 
 
+def test_no_round_past_the_clock(monkeypatch):
+    # (a round that would not leave time for today's mesh is not started - the refusal still has its time)
+    bad = (_mesh([[0, 1, 2, 3]]), {"quality": {"valid": False, "rims": {"lost": 1, "lost_faces": [3]}}}, 0)
+    monkeypatch.setattr(SA, "_mesh_path", lambda *_a, **_k: pytest.fail("not asked"))
+    monkeypatch.setattr(SA, "_limit", lambda: 300.0)
+    monkeypatch.setitem(SA._RUN, "first_s", 175.0)
+    got = SA._aside_rounds(bad, "x.brep", {}, price=200.0)
+    assert got is bad and "no time left" in got[1]["quality"]["structure"]["clean_aside"]["rounds"][0]["why"]
+    assert SA._ASIDE_FACES[0] == set()
+
+
 def test_no_lost_rim_no_round(monkeypatch):
     plain = (_mesh([[0, 1, 2, 3]]), {"quality": {"valid": False, "rims": {"lost": 0}}}, 0)
     monkeypatch.setattr(SA, "_mesh_path", lambda *_a, **_k: pytest.fail("not asked"))

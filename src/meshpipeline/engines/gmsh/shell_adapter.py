@@ -5041,10 +5041,12 @@ def _lost_rim_faces(got: tuple) -> set[int]:
     return {int(k) for k in ((q.get("rims") or {}).get("lost_faces") or [])}
 
 
-def _aside_rounds(got_w: tuple, brep, record: dict, **kw) -> tuple:
+def _aside_rounds(got_w: tuple, brep, record: dict, price: float = 0.0, **kw) -> tuple:
     """SHMESH-150: a whole-route mesh invalid for a hole meshed over is made again with the faces round the lost rims
     kept out of the quad mesher (meshed after it, as small faces), round after round (WHOLE_ASIDE_ROUNDS) while rims
-    are still lost; the first valid mesh is kept, else the last one (and the caller refuses it as before)."""
+    are still lost; the first valid mesh is kept, else the last one (and the caller refuses it as before). A round
+    starts only when it fits in the clock (priced at the whole route's own time, `price`) with today's mesh (the
+    first mesh's time) still kept in hand for the refusal: s21 (a dome) ran past its 15 minutes with no mesh."""
     rounds: list[dict] = []
     try:
         for _r in range(WHOLE_ASIDE_ROUNDS):
@@ -5053,6 +5055,9 @@ def _aside_rounds(got_w: tuple, brep, record: dict, **kw) -> tuple:
                 break
             new = _lost_rim_faces(got_w) - _ASIDE_FACES[0]
             if not new:
+                break
+            if not _affords(GUARD_TIME * float(price or 0.0) + float(_RUN.get("first_s") or 0.0)):
+                rounds.append({"faces": len(new), "why": "not tried: no time left for another whole mesh"})
                 break
             _ASIDE_FACES[0] |= new
             t_r = time.monotonic()
@@ -5102,8 +5107,8 @@ def _guarded_path(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, l
                                     correction=correction, requirements=requirements)
             q_w = (got_w[1].get("quality") or {}) if isinstance(got_w[1], dict) else {}
             if SQQ.IN_MODEL and q_w.get("valid") is False and WHOLE_ASIDE_ROUNDS:
-                got_w = _aside_rounds(got_w, brep, record, mm_per_unit=mm_per_unit, log=log, target=target,
-                                      correction=correction, requirements=requirements)
+                got_w = _aside_rounds(got_w, brep, record, price=time.monotonic() - t_w0, mm_per_unit=mm_per_unit,
+                                      log=log, target=target, correction=correction, requirements=requirements)
                 q_w = (got_w[1].get("quality") or {}) if isinstance(got_w[1], dict) else {}
             if SQQ.IN_MODEL and q_w.get("valid") is False:
                 # SHMESH-120/127/136: the whole route's mesh is delivered only valid; still invalid after its faces
