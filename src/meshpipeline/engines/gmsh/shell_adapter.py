@@ -4187,6 +4187,9 @@ _COUNT_ASKED: list[bool] = [False]
 #: SHMESH-141: the feature mesh is checked against the mesh made exactly as before (a second mesh) and kept only
 #: where it stands as well on the user's criteria
 FEATURE_GUARD = True
+#: ... only when the time left in the part's limit covers GUARD_TIME times what the feature mesh took (a second mesh
+#: must never cost the part its mesh: three slow lab parts ran past the 15 minutes with it)
+GUARD_TIME = 1.3
 _FEAT_TRIED: list = [False]
 _SLOT_WHY: list = [{}]
 _FEAT_OFF_NOW: list = [False]
@@ -4929,6 +4932,7 @@ def _guarded_path(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, l
     off for the rest of the part's run, and the part is meshed here again as before, guarded, the refusal recorded
     (quality.structure.clean_free_whole)."""
     if _whole_clean(requirements):
+        t_w0 = time.monotonic()
         try:
             got_w = _mesh_path(brep, record, mm_per_unit=mm_per_unit, log=log, target=target, correction=correction,
                                requirements=requirements)
@@ -4941,7 +4945,12 @@ def _guarded_path(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, l
                 # were meshed again as triangles, the part is meshed as before - the last resort, recorded
                 raise _WholeRefused({"why": {"its delivered mesh was invalid after the triangle repair": 1},
                                      "past": int(_past(got_w[1])[1]), "valid": q_w.get("valid")})
-            if FEATURE_GUARD and _FEAT_TRIED[0] and not _FEAT_OFF_NOW[0] and requirements:
+            guard_time = _affords(GUARD_TIME * (time.monotonic() - t_w0))
+            if FEATURE_GUARD and _FEAT_TRIED[0] and not _FEAT_OFF_NOW[0] and requirements and not guard_time:
+                # (SHMESH-141: no time left for the second mesh in the part's limit - the feature mesh stands, said)
+                got_w[1].setdefault("quality", {}).setdefault("structure", {}).setdefault("clean_free", {})[
+                    "feature_guard"] = "not checked against today's mesh: no time left for a second mesh"
+            if FEATURE_GUARD and _FEAT_TRIED[0] and not _FEAT_OFF_NOW[0] and requirements and guard_time:
                 # SHMESH-141: never worse than today's mesh - the part is meshed again exactly as before (no feature
                 # steps) and the feature mesh is kept unless that one stands better on the user's criteria
                 _FEAT_OFF_NOW[0] = True
