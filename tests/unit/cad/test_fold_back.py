@@ -31,14 +31,16 @@ def _facts(shape):
 
 def test_a_fold_is_a_warning_on_the_stage_and_names_its_faces():
     """MESH-1: a readable solid is meshed, never stopped. The fold is still measured and named (the FEA engine reads
-    it), but the stage's warnings are the CAD check's - the repair's own inspection (application/intake_cad_check)."""
-    from meshpipeline.application.fea_check import blocker, fold_back_message, warnings
+    it), and the stage warns of it beside the CAD check's own findings: the repair's inspection finds nothing in a
+    knife edge (valid CAD), so the fold is said from our measure (fea_check._suspects)."""
+    from meshpipeline.application.fea_check import TRY_ANYWAY, blocker, fold_back_message, warnings
 
     facts = _facts(fx.wedge(0.2))
     assert blocker(facts) == ("", "", "")
     said, _ = fold_back_message(facts)
     assert "paper-thin fold" in said and "Face_" in said
-    assert warnings(facts) == []
+    warned = warnings(facts)
+    assert any("paper-thin fold" in w and "Face_" in w for w in warned) and warned[-1] == TRY_ANYWAY
     assert fold_back_message(_facts(fx.wedge(20.0))) == ("", "")
 
 
