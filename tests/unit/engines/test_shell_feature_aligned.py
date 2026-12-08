@@ -220,3 +220,14 @@ def test_the_guard_reads_irregular_nodes_and_triangles():
     assert SF.guard_words(plain, plain) is None
     assert "irregular" in SF.guard_words(split, plain)
     assert SF.guard_words(plain, split) is None
+
+
+def test_the_plain_reading_is_exactly_the_baseline_one():
+    req = _req("Much finer at holes", "high", typed=False)
+    assert SR.feature_detail(req)["level"] == "high"
+    assert SR.feature_detail(SR.plain(req)) is None
+    rows = lambda: [{"face": 1, "mid": "Mid_1", "wall_mm": 1.0, "size_mm": 3.0, "rule": "SHMESH-4",  # noqa: E731
+                     "floored": False, "curve_mm": 0.5, "curve_rule": "SHMESH-3"}]
+    plain = SR.size_plan(rows(), SR.plain(req), [400.0], planned_max=1.5e6, curved=[(2.0, 3.0)])
+    assert plain["low_mm"] == pytest.approx(SR.BAND[0] * 10.0) and "feature_detail" not in plain
+    assert SR.plain(None) is None

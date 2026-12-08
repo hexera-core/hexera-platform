@@ -163,12 +163,22 @@ _FEATURE_PLACE = re.compile(r"\b(holes?|slots?|fillets?|bends?|radii|radius|edge
                             r"cut-?outs?|openings?)\b", re.I)
 
 
+#: SHMESH-141: a requirements set carrying this key is meshed exactly as before (no level, no feature step): the
+#: shell's fallback and the guard's mesh
+FEATURES_OFF = "_features_off"
+
+
+def plain(req: Mapping | None) -> dict | None:
+    """SHMESH-141: the same requirements, read exactly as before the detail-at-features level existed."""
+    return None if req is None else {**dict(req), FEATURES_OFF: True}
+
+
 def feature_detail(req: Mapping | None) -> dict | None:
     """SHMESH-141: the detail at features in force with a global size: {"level", "fraction", "said"} - the level
     the notes name (one slot), else one read from a "finer" asked at a feature class, else the default (strict
     when a shortest or longest edge is typed, else medium). None with no global size (our own rules size it)."""
     s = (req or {}).get("sizes") or {}
-    if s.get("global_mm") is None:
+    if s.get("global_mm") is None or (req or {}).get(FEATURES_OFF):
         return None
     lv = ((req or {}).get("kind") or {}).get("feature_detail")
     said = "said" if lv else None

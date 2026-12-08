@@ -4956,7 +4956,7 @@ def _guarded_path(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, l
                 _FEAT_OFF_NOW[0] = True
                 try:
                     got_p = _guarded_path(brep, record, mm_per_unit=mm_per_unit, log=log, target=target,
-                                          correction=correction, requirements=requirements)
+                                          correction=correction, requirements=SR.plain(requirements))
                 except Exception as exc_p:  # noqa: BLE001 - no plain mesh: the feature mesh stands
                     got_p = None
                     why_p = f"the mesh without them failed ({type(exc_p).__name__})"
@@ -4984,7 +4984,7 @@ def _guarded_path(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, l
                 _FEAT_OFF_NOW[0] = True
                 why_f = json.dumps((refused.args[0] if refused.args else {}).get("why") or {})[:200]
                 got_f = _guarded_path(brep, record, mm_per_unit=mm_per_unit, log=log, target=target,
-                                      correction=correction, requirements=requirements)
+                                      correction=correction, requirements=SR.plain(requirements))
                 cf_f = got_f[1].setdefault("quality", {}).setdefault("structure", {}).setdefault("clean_free", {})
                 cf_f["features_off"] = f"the whole route failed with the feature strips ({why_f}): made without them"
                 return got_f
