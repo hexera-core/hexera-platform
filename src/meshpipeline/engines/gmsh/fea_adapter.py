@@ -1377,6 +1377,10 @@ def scaled_plan(plan: dict, k: float) -> dict:
             z["at_m"] = [float(v) * k for v in z["at_m"]]
         zones.append(z)
     out["zones"] = zones
+    # the cusps where MESH-24 reads them (in the model's units)
+    if plan.get("cusps"):
+        out["cusps"] = [{**c, "at_m": [float(v) * k for v in c["at_m"]]} if c.get("at_m") is not None else dict(c)
+                        for c in plan["cusps"]]
     return out
 
 
@@ -1820,11 +1824,11 @@ def _build(gmsh, ws: Path, plan: dict, geom: Path, asm: dict | None, sidecar: di
             **({"short": short} if short.get("edges") else {})}
 
 
-def _short_record(short: dict, scale: float) -> dict:
-    """quality.json's MESH-24 record (engines/gmsh/fea_short.record)."""
+def _short_record(short: dict, scale: float, face_tags: dict[str, list[int]] | None = None) -> dict:
+    """quality.json's MESH-24 record (engines/gmsh/fea_short.record), its narrow faces named."""
     from meshpipeline.engines.gmsh import fea_short as SHORT
 
-    return SHORT.record(short, scale)
+    return SHORT.record(short, scale, lambda t: ", ".join(face_names_of([t], face_tags)) or f"Face_{t}")
 
 
 def _tiny_failed(exc: FillFailed, whole: set[tuple[int, int]] | None) -> FillFailed:
@@ -2456,7 +2460,7 @@ def _mesh(workspace) -> int:
                 "fea_micro_curves_one_segment": len(built.get("micro_curves") or [])}
                if scale != 1.0 else {}),
             # MESH-24: the short edges and narrow faces sized at their own size
-            **({"fea_short_edges": _short_record(built["short"], scale)} if built.get("short") else {}),
+            **({"fea_short_edges": _short_record(built["short"], scale, face_tags)} if built.get("short") else {}),
             # MESH-9: the tiny faces meshed as part of a neighbour, and into which named face each went
             **({"fea_tiny": tiny_out} if tiny_out else {}),
             # MESH-mmg-1: what the MMG post-pass did, volume by volume
