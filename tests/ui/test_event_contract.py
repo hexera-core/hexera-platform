@@ -121,8 +121,11 @@ def test_the_browser_can_render_everything_the_backend_publishes(live, event_voc
     })()""".replace("__VOCABULARY__", json.dumps([list(types), list(stages)])))
 
     # `closing` is held by the stream for the result card rather than drawn; `stage` opens a
-    # lane. Everything else must put something on screen.
-    silent = [t for t, n in out["rendered"].items() if n == 0 and t not in ("closing", "stage")]
+    # lane; `mesh_partial` (an older run's frame of its mesh so far) is ignored on purpose - the
+    # viewer shows a mesh only once it is delivered (2026-12-07). Everything else must put
+    # something on screen.
+    silent = [t for t, n in out["rendered"].items()
+              if n == 0 and t not in ("closing", "stage", "mesh_partial")]
     assert not silent, (
         f"the backend publishes {sorted(silent)} and the browser draws nothing for them - "
         f"a user would see their run stall")
