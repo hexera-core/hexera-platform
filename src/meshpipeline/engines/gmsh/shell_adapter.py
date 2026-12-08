@@ -4013,7 +4013,7 @@ _WHOLE_WHY: list[dict | None] = [None]
 #: last resort, only for a mesh still invalid after that (recorded: quality.structure.clean_free_whole).
 WHOLE_TRI_ROUNDS = 3
 _TRI_FACES: list[set[int]] = [set()]
-#: SHMESH-150: ONE FACE NEVER COSTS THE PART ITS CLEAN LAYOUT. A whole-route mesh still invalid after the triangle
+#: SHMESH-153: ONE FACE NEVER COSTS THE PART ITS CLEAN LAYOUT. A whole-route mesh still invalid after the triangle
 #: repair because the quad mesher meshed over a hole (a rim lost, SHMESH-146) is made again with the faces round that
 #: rim kept out of the quad mesher and meshed after it from its curves (Frontal-Delaunay quads, as a small face) -
 #: the rest of the part keeps its quasi-structured rows - at most WHOLE_ASIDE_ROUNDS times; told in the record
@@ -5010,7 +5010,7 @@ def _tri_rounds(got_w: tuple, brep, record: dict, **kw) -> tuple:
     return got_w
 
 
-#: SHMESH-151: THE CLEANER LAYOUT WINS A TIE ON THE LIMITS. The feature guard (SHMESH-149) keeps today's plain mesh
+#: SHMESH-154: THE CLEANER LAYOUT WINS A TIE ON THE LIMITS. The feature guard (SHMESH-149) keeps today's plain mesh
 #: when it "stands better" on the user's criteria - and before, that included meeting more lines strictly (no element
 #: in a line's allowed band). The customer's lines are aims with a 1% band, not pass/fail: when both meshes have no
 #: element past the solver's own limits, none past any outer limit and no line worse, and the feature mesh has at
@@ -5024,7 +5024,7 @@ CLEAN_TIE_COUNT = 1.3
 
 
 def _cleaner_ties(s_f: tuple, s_p: tuple, mesh_f: ShellMesh, mesh_p: ShellMesh) -> bool:
-    """SHMESH-151: the feature mesh (standing s_f) and the plain one (s_p) are inside the same limits - nothing past the
+    """SHMESH-154: the feature mesh (standing s_f) and the plain one (s_p) are inside the same limits - nothing past the
     solver's own, no line worse, nothing past an outer limit, both - and the feature mesh is the cleaner layout."""
     if not CLEAN_TIE or len(s_f) < 3 or len(s_p) < 3:
         return False
@@ -5036,13 +5036,13 @@ def _cleaner_ties(s_f: tuple, s_p: tuple, mesh_f: ShellMesh, mesh_p: ShellMesh) 
 
 
 def _lost_rim_faces(got: tuple) -> set[int]:
-    """SHMESH-150: the faces (sewn-face index) round the rims a mesh lost (holes meshed over), from its record."""
+    """SHMESH-153: the faces (sewn-face index) round the rims a mesh lost (holes meshed over), from its record."""
     q = (got[1].get("quality") or {}) if isinstance(got[1], dict) else {}
     return {int(k) for k in ((q.get("rims") or {}).get("lost_faces") or [])}
 
 
 def _aside_rounds(got_w: tuple, brep, record: dict, price: float = 0.0, **kw) -> tuple:
-    """SHMESH-150: a whole-route mesh invalid for a hole meshed over is made again with the faces round the lost rims
+    """SHMESH-153: a whole-route mesh invalid for a hole meshed over is made again with the faces round the lost rims
     kept out of the quad mesher (meshed after it, as small faces), round after round (WHOLE_ASIDE_ROUNDS) while rims
     are still lost; the first valid mesh is kept, else the last one (and the caller refuses it as before). A round
     starts only when it fits in the clock (priced at the whole route's own time, `price`) with today's mesh (the
@@ -5081,7 +5081,7 @@ def _aside_rounds(got_w: tuple, brep, record: dict, price: float = 0.0, **kw) ->
     if rounds:
         q_w = (got_w[1].get("quality") or {}) if isinstance(got_w[1], dict) else {}
         got_w[1].setdefault("quality", {}).setdefault("structure", {})["clean_aside"] = {
-            "rule": "SHMESH-150", "faces": sorted(aside), "rounds": rounds}
+            "rule": "SHMESH-153", "faces": sorted(aside), "rounds": rounds}
         if q_w.get("valid") is not False:
             got_w[0].notes.append(f"{len(aside)} face(s) round a small hole were meshed apart from the clean quad "
                                   "layout (the quad mesher had meshed over the hole); the rest keeps its rows.")
@@ -5135,7 +5135,7 @@ def _guarded_path(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, l
                     s_p = _standing(got_p[1], got_p[2], got_w[1], requirements)
                     worse_ = None if s_p < s_f else SF.guard_words(got_w[0], got_p[0])
                     if s_p < s_f and _cleaner_ties(s_f, s_p, got_w[0], got_p[0]):
-                        # SHMESH-151: inside the same limits, the cleaner layout stands (the lines met are aims)
+                        # SHMESH-154: inside the same limits, the cleaner layout stands (the lines met are aims)
                         s_p = s_f
                         worse_ = SF.guard_words(got_w[0], got_p[0])
                     if s_p < s_f or worse_:
@@ -7456,7 +7456,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                                               {t: float(rows[tag_of[t]]["size_mm"]) / mm for t in clean_faces})
                               if SQQ.IN_MODEL_SMALL else set())
                     if _ASIDE_FACES[0]:
-                        # SHMESH-150: the faces round a hole the quad mesher meshed over, meshed after it
+                        # SHMESH-153: the faces round a hole the quad mesher meshed over, meshed after it
                         small_ = set(small_) | {t for t in clean_faces
                                                 if tag_of.get(t) in _ASIDE_FACES[0] and t not in ann_}
                     high_w = (sizing or {}).get("high_mm")
@@ -8930,7 +8930,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         # SHMESH-146: a hole meshed over is a wrong part, never a pass: the mesh is invalid (SHMESH-45/116 make it
         # again another way and keep the valid one) and the user is told where
         at_ = [[round(float(x_), 1) for x_ in np.asarray(rims_kept[i_]["points"]).mean(axis=0)] for i_ in lost_rims]
-        # (SHMESH-150: the faces round them, by sewn-face index - the whole route meshes them apart next time)
+        # (SHMESH-153: the faces round them, by sewn-face index - the whole route meshes them apart next time)
         quality["rims"]["lost_faces"] = sorted({int(tag_of[int(t_)]) for i_ in lost_rims
                                                 for t_ in rims_kept[i_]["faces"] if int(t_) in tag_of})
         quality["rims"]["lost_at_mm"] = at_[:20]

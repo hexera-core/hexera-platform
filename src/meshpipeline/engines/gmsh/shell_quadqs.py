@@ -2297,19 +2297,19 @@ def _thin_view(V: np.ndarray, n: int) -> np.ndarray:
     return V[np.sort(order[keep])]
 
 
-#: SHMESH-150: A HOLE CUT INTO ARCS KEEPS ITS RING. A free loop of the part (a hole's rim) made of several curves - a
+#: SHMESH-153: A HOLE CUT INTO ARCS KEEPS ITS RING. A free loop of the part (a hole's rim) made of several curves - a
 #: hole across a cylinder's seam is two half circles - is held, all its curves together, at no fewer than
 #: IN_MODEL_RIM_MIN segments in the quad mesher (each curve at least its share). Before, only a rim of ONE closed curve
 #: was: a 5 mm hole on a boss's seam, two arcs held at one segment each (four after the mesher's split), was meshed
 #: over by the quad mesher's patterns and the part lost its clean layout (SHMESH-146 refused it)
 IN_MODEL_RIM_LOOPS = True
-#: SHMESH-150: a face meshed after the quad mesher (small, crashed, set aside) that gmsh will not mesh that way goes
+#: SHMESH-153: a face meshed after the quad mesher (small, crashed, set aside) that gmsh will not mesh that way goes
 #: back to the quad mesher, the try made again (each face once)
 IN_MODEL_PERIODIC_BACK = True
 
 
 def _rim_floor(gmsh, curves: list[int]) -> dict[int, int]:
-    """SHMESH-150: {curve: the fewest segments it is held at in the quad mesher} for the curves among `curves` that
+    """SHMESH-153: {curve: the fewest segments it is held at in the quad mesher} for the curves among `curves` that
     make a free loop of two or more curves (each on one face only, not a seam its face runs twice): the loop's
     IN_MODEL_RIM_MIN shared out over its curves."""
     free: list[int] = []
@@ -2377,7 +2377,7 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
             # (SHMESH-138: a closed curve - a hole's rim - never under IN_MODEL_RIM_MIN there: halved to 2 its two
             # segments lie on each other and gmsh's patterns lay a plain grid over the hole)
             lo = IN_MODEL_RIM_MIN if len({int(x) for x in gmsh.model.getAdjacencies(1, int(c))[1]}) <= 1 else 1
-            # (SHMESH-150: ... nor a hole whose rim is several curves - its loop together)
+            # (SHMESH-153: ... nor a hole whose rim is several curves - its loop together)
             lo = max(lo, int(rim_lo.get(int(c), 1)))
             gmsh.model.mesh.setTransfiniteCurve(int(c), max(lo, int(k) // 2) + 1)
     if chains and IN_MODEL_VT_COMPOUND:
@@ -3325,7 +3325,7 @@ def _turn(gmsh, dim: int, tag: int) -> float:
         return 0.0
 
 
-#: SHMESH-152: A SLIVER OF A SMOOTH WALL IS NO BEND. A strip candidate (SHMESH-141) that turns less than
+#: SHMESH-155: A SLIVER OF A SMOOTH WALL IS NO BEND. A strip candidate (SHMESH-141) that turns less than
 #: IN_MODEL_SLIVER_TURN degrees across its width, joined smoothly (normals within IN_MODEL_SLIVER_TANGENT degrees) on
 #: both long sides to faces that are no strips themselves, is a thin piece of a larger smooth wall - a split line, a
 #: 2 degree sliver, a 1 mm band - not a bend: it is left to the quad mesher, whose rows then run straight on across it.
@@ -3349,7 +3349,7 @@ def _normal_at(gmsh, t: int, p) -> np.ndarray | None:
 
 
 def _smooth_sliver(gmsh, t: int, long_pair, strips: set[int]) -> bool:
-    """SHMESH-152: is the strip candidate `t` (its long sides `long_pair`) a sliver of a smooth wall - turning under
+    """SHMESH-155: is the strip candidate `t` (its long sides `long_pair`) a sliver of a smooth wall - turning under
     IN_MODEL_SLIVER_TURN across, each long side joined smoothly to faces that are not strip candidates (`strips`)."""
     normals = []
     for side in long_pair:
@@ -3417,7 +3417,7 @@ def _strips(gmsh, faces: list[int], face_size: dict[int, float], hold: dict[int,
             continue
         found[int(t)] = (corners, (sides[long_[0]], sides[long_[1]]), (sides[short_[0]], sides[short_[1]]))
     if IN_MODEL_SLIVERS_FREE:
-        # SHMESH-152: a sliver of a smooth wall is no bend - left to the quad mesher, its rows run on across it
+        # SHMESH-155: a sliver of a smooth wall is no bend - left to the quad mesher, its rows run on across it
         cand = set(found)
         for t in [t for t, (_co, lp, _sp) in found.items() if _smooth_sliver(gmsh, t, lp, cand - {t})]:
             del found[t]
@@ -4085,7 +4085,7 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                            and (named[-1] in local or named[-1] in crash
                                 or (named[-1] in hidden and named[-1] in aside_set)))
                 if back_ok:
-                    # SHMESH-150: a face set to be meshed after the quad mesher that gmsh will not mesh that way ("Impossible
+                    # SHMESH-153: a face set to be meshed after the quad mesher that gmsh will not mesh that way ("Impossible
                     # to mesh periodic surface N": a closed face whose seam the quad mesher's curves do not suit) goes
                     # back to the quad mesher, the try made again - one face never costs the part its quad layout
                     periodic_back.add(named[-1])

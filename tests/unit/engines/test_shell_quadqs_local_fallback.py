@@ -1,4 +1,4 @@
-"""SHMESH-150/151: the quasi-structured quad layout survives one bad face - a hole cut into arcs keeps its ring, a face
+"""SHMESH-153/154: the quasi-structured quad layout survives one bad face - a hole cut into arcs keeps its ring, a face
 gmsh will not mesh after the quad mesher goes back to it, a hole meshed over sets only its faces aside - and the
 cleaner layout wins a tie on the user's limits."""
 from __future__ import annotations
