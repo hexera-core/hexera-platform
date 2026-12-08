@@ -1,0 +1,560 @@
+# Responsibility: Build the ANALYSIS MODEL a model spec asks for from an assembly's CAD: each body meshed as its
+# treatment says (a projected plate shell, a swept hex solid, tetrahedra, or left out), the bolt joints found and
+# made (a spider each side, a zero-length CBUSH between), the constraints placed (SPC at each bolt of a bolt circle,
+# or one RBE2 from all of them to a central node), the gravity load cases set - then every deck written.
+# Boundaries: runs the shell quad mesher and gmsh in this process (one body at a time); writes into the work folder.
+# One bad spot never fails the run: a body that cannot be swept is meshed with tetrahedra, a joint whose spider
+# finds no nodes is left out - each said in the record.
+# Collaborates with: engines/model_spec.py, engines/plate_prism.py, engines/plate_sweep.py,
+# engines/plate_fallback.py, engines/bolt_joints.py, engines/model_deck.py, engines/model_check.py.
+"""BUILD THE MODEL.
+
+Treatment by default (the spec decides when it names one): a body read as a prism stack whose height is under
+PLATE_SHARE of its width is a plate - a SHELL; any other body is a SOLID (tetrahedra). A fastener body is left out
+(its joint replaces it). `solid_hex` sweeps (engines/plate_sweep.py) and falls back to tetrahedra where it cannot.
+
+Why the plate shell is PROJECTED from the prism reading and not taken from the mid-surface route
+(cad/midsurface + the shell mesher on it): on the look-alike's 12 mm milled top plate the mid-surface route took
+533 s and its shell weighed 11% more than the plate (mid_volume_ratio 1.113: the full-height lands and the 3 mm
+floors overlap at their steps); the projected shell carries each column's own material (thickness = occupied
+height, ZOFFS to its middle), so its mass is the plate's exactly, from one quad mesh of the plate's arrangement.
+A body that is not a prism stack is not projected: it is meshed solid, said.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from meshpipeline.engines import bolt_joints as bj
+from meshpipeline.engines import model_deck as md
+from meshpipeline.engines import model_spec as msp
+from meshpipeline.engines import plate_prism as pp
+from meshpipeline.engines import plate_sweep as ps
+
+logger = logging.getLogger(__name__)
+
+#: a prism stack no taller than this share of its width is a plate (a shell by default)
+PLATE_SHARE = 0.15
+#: default element size: the largest plate's width over SIZE_DIVISIONS, at least SIZE_FLOOR mm
+SIZE_DIVISIONS = 60
+SIZE_FLOOR = 2.0
+#: a fastener body is no wider across its axis than this many times its shank diameter
+FASTENER_ACROSS = 4.0
+
+
+@dataclass
+class Body:
+    name: str
+    solid: object
+    prism: pp.Prism | None = None
+    treatment: str = "solid"
+    size: float = 10.0
+    order: int = 1
+    ids: np.ndarray | None = None          # its nodes' global ids
+    xyz: np.ndarray | None = None          # their coordinates
+    kind: str = ""                          # shell | solid | none
+    holes: list = field(default_factory=list)
+    record: dict = field(default_factory=dict)
+
+
+def _names(n: int, names: list[str] | None) -> list[str]:
+    got = list(names or [])
+    return [got[k] if k < len(got) and got[k] else f"Part_{k + 1}" for k in range(n)]
+
+
+def _fastener(solid) -> tuple | None:
+    """(point, axis, shank radius) when the body is a fastener: every cylinder face convex and coaxial, and the body
+    no wider across that axis than FASTENER_ACROSS shank diameters."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cylinder
+
+    holes = pp.holes_of(solid)
+    if holes:
+        return None
+    cyls = []
+    for f in pp.faces_of(solid):
+        s = BRepAdaptor_Surface(f)
+        if s.GetType() == GeomAbs_Cylinder:
+            c = s.Cylinder()
+            cyls.append((pp._v(c.Axis().Location()), pp._v(c.Axis().Direction()), float(c.Radius()), True))
+    got = bj.fastener_axis(cyls)
+    if got is None:
+        return None
+    p, a, r = got
+    lo, hi = pp.bbox(solid)
+    corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+    d = corners - p
+    across = float(np.linalg.norm(d - np.outer(d @ a, a), axis=1).max())
+    return got if across <= FASTENER_ACROSS * 2 * r * 1.5 else None
+
+
+def read_bodies(step: Path | str, names: list[str] | None, spec: msp.ModelSpec) -> tuple[list[Body], dict]:
+    from meshpipeline.cad.scout import read_cad
+
+    solids = pp.solids_of(read_cad(step))
+    nm = _names(len(solids), names)
+    bodies, fasteners = [], {}
+    for k, (s, name) in enumerate(zip(solids, nm, strict=True)):
+        b = Body(name=name, solid=s)
+        bs = spec.bodies.get(name) or spec.bodies.get(f"Part_{k + 1}") or msp.BodySpec()
+        b.order = int(bs.element_order or 1)
+        fa = _fastener(s) if bs.treatment is None else None
+        if fa is not None:
+            fasteners[name] = fa
+            b.treatment = "leave_out"
+            b.record["why"] = "a fastener body: left out, its joint replaces it"
+            bodies.append(b)
+            continue
+        b.prism = pp.read(s)
+        if bs.treatment:
+            b.treatment = bs.treatment
+        else:
+            w = max(np.ptp([c @ b.prism.e1 for c in b.prism.cell_points]) if b.prism.cells else 0.0, 1e-9)
+            b.treatment = "shell" if b.prism.sweepable and b.prism.height <= PLATE_SHARE * w else "solid"
+        b.record.update(treatment=b.treatment, treatment_from="spec" if bs.treatment else "rule",
+                        volume_mm3=round(b.prism.volume_mm3, 3), sweep_axis=[round(float(v), 6) for v in
+                                                                               b.prism.axis],
+                        levels_mm=[round(z, 4) for z in b.prism.levels], prism_notes=b.prism.notes,
+                        not_prismatic=b.prism.not_prismatic)
+        if bs.size_mm:
+            b.size = float(bs.size_mm)
+        b.record["spec_size_mm"] = bs.size_mm
+        bodies.append(b)
+    # default size: the widest plate over SIZE_DIVISIONS
+    widths = []
+    for b in bodies:
+        if b.prism is not None and b.prism.cells:
+            pts = np.array(b.prism.cell_points)
+            widths.append(float(max(np.ptp(pts @ b.prism.e1), np.ptp(pts @ b.prism.e2))))
+    default = max(round(max(widths, default=100.0) / SIZE_DIVISIONS, 1), SIZE_FLOOR)
+    for b in bodies:
+        if not b.record.get("spec_size_mm"):
+            b.size = default
+        b.record["size_mm"] = b.size
+    return bodies, fasteners
+
+
+# ---------------------------------------------------------------------------------------------------- meshing
+
+def _mesh_body(m: md.Model, b: Body, work: Path) -> None:
+    from meshpipeline.engines import plate_fallback as pf
+
+    t0 = time.time()
+    pr = b.prism
+    if b.treatment == "shell":
+        if pr is None or not pr.sweepable:
+            b.record["shell_not_projected"] = ("the body is not a prism stack ("
+                                               + "; ".join((pr.not_prismatic if pr else [])[:2]) + "): meshed solid")
+            b.treatment = "solid"
+        else:
+            mid = (pr.levels[0] + pr.levels[-1]) / 2
+            flat = ps.mesh_flat(pr, work / b.name, size_mm=b.size, level=mid, part=b.name)
+            sh = ps.plate_shell(pr, flat)
+            ids = m.add_nodes(sh.xyz)
+            m.shell_nodes.update(int(i) for i in ids)
+            nq = len(sh.quads)
+            for kind, conn, sl in (("CQUAD4", sh.quads, slice(0, nq)), ("CTRIA3", sh.trias, slice(nq, None))):
+                if not len(conn):
+                    continue
+                t = sh.thickness[sl]
+                z = sh.zoffs[sl]
+                for tv in sorted(set(np.round(t, 6))):
+                    sel = np.flatnonzero(np.round(t, 6) == tv)
+                    if tv <= 0:
+                        b.record.setdefault("notes", []).append(f"{len(sel)} {kind} in no cell: left out")
+                        continue
+                    pid = next((p for p, v in m.props.items() if v.get("body") == b.name and v["kind"] == "PSHELL"
+                                and abs(v["t"] - tv) < 1e-9), None) or m.new_pid(
+                        {"kind": "PSHELL", "t": float(tv), "body": b.name, "label": f"{b.name} shell t={tv:g} mm"})
+                    m.blocks.append(md.Block(kind, ids[conn[sel]], pid, b.name, zoffs=z[sel]))
+            b.ids, b.xyz, b.kind = ids, sh.xyz, "shell"
+            b.record.update(mesh="projected plate shell", quads=int(nq), trias=int(len(sh.trias)),
+                            thickness_mm=sorted({float(v) for v in np.round(sh.thickness, 4)}),
+                            zoffs_mm=sorted({float(v) for v in np.round(sh.zoffs, 4)}), flat_notes=flat.notes[:5])
+    if b.treatment == "solid_hex":
+        if pr is not None and pr.sweepable:
+            flat = ps.mesh_flat(pr, work / b.name, size_mm=b.size, part=b.name)
+            sw = ps.sweep(pr, flat, b.size)
+            ids = m.add_nodes(sw.xyz)
+            pid = m.new_pid({"kind": "PSOLID", "body": b.name, "label": f"{b.name} solid"})
+            if len(sw.hexa):
+                m.blocks.append(md.Block("CHEXA", ids[sw.hexa], pid, b.name))
+            if len(sw.penta):
+                m.blocks.append(md.Block("CPENTA", ids[sw.penta], pid, b.name))
+            b.ids, b.xyz, b.kind = ids, sw.xyz, "solid"
+            b.record.update(mesh="swept hexahedra", hexa=int(len(sw.hexa)), penta=int(len(sw.penta)),
+                            hex_share=round(sw.hex_share, 4), layers=sw.layers, sweep_notes=sw.notes,
+                            flat_notes=flat.notes[:5])
+        else:
+            got = pf.mesh_mixed(b.solid, pr, work / b.name, size_mm=b.size)
+            _add_solid(m, b, got)
+            b.record.update(mesh="swept hexahedra with a local tetrahedra fallback", **got.record)
+    if b.treatment == "solid":
+        got = pf.mesh_tets(b.solid, work / b.name, size_mm=b.size, order=1)
+        _add_solid(m, b, got)
+        b.record.update(mesh="tetrahedra", **got.record)
+    b.record["mesh_s"] = round(time.time() - t0, 1)
+
+
+def _add_solid(m: md.Model, b: Body, got) -> None:
+    ids = m.add_nodes(got.xyz)
+    pid = m.new_pid({"kind": "PSOLID", "body": b.name, "label": f"{b.name} solid"})
+    for kind, conn in got.blocks.items():
+        if len(conn):
+            m.blocks.append(md.Block(kind, ids[conn], pid, b.name))
+    b.ids, b.xyz, b.kind = ids, got.xyz, "solid"
+
+
+# ------------------------------------------------------------------------------------------------------ spiders
+
+def _spider_nodes(b: Body, h: bj.BodyHole, point: np.ndarray, inward: np.ndarray, *, rim: bool) -> tuple:
+    """Body b's nodes a spider at hole h takes: the hole's rim at `point` (solid), its wall (a shell plate's hole),
+    or, for a hole across the plate (a tapped hole in a shell's edge, or filled in a sweep), the nodes round its
+    engaged length. Returns (local indices, how)."""
+    x = b.xyz
+    tol = max(0.02 * h.radius, 1e-3 * b.size, 1e-4)
+    along = b.prism is not None and abs(float(h.axis @ b.prism.axis)) > 1 - 1e-6
+    if along:
+        if b.kind == "shell":
+            got = bj.rim_nodes(x, h, None, tol=tol)
+            how = "hole wall nodes on the shell"
+        else:
+            t = float((point - h.centre) @ h.axis) if rim else None
+            got = bj.rim_nodes(x, h, t, tol=tol)
+            how = "hole rim nodes on the contact face" if rim else "hole wall nodes"
+        if len(got) >= 3 and bj.spread(x[got]):
+            return got, how
+    reach = max(3.0 * h.radius, 1.1 * b.size)
+    p1 = point + inward * (h.hi - h.lo)
+    for _ in range(4):
+        got = bj.near_segment(x, point, p1, reach)
+        if len(got) >= 3 and bj.spread(x[got]):
+            return got, f"nodes within {reach:.3g} mm of the bolt's engaged length"
+        reach *= 1.5
+    return np.zeros(0, int), "no nodes found"
+
+
+def _spider(m: md.Model, b: Body, nodes: np.ndarray, centre: int, kind: str, name: str) -> None:
+    gids = b.ids[nodes]
+    if kind == "RBE3":
+        m.rigids.append(md.Rigid("RBE3", centre, gids, "123456", name, shell=b.kind == "shell"))
+    else:
+        m.rigids.append(md.Rigid("RBE2", centre, gids, "123456" if b.kind == "shell" else "123", name,
+                                 shell=b.kind == "shell"))
+
+
+def make_bolts(m: md.Model, bodies: dict[str, Body], joints: list[bj.Joint], spec: msp.ModelSpec) -> dict:
+    conn_of: dict[frozenset, msp.Connection] = {}
+    for c in spec.connections:
+        if c.kind == "bolt" and len(c.between) == 2:
+            conn_of[frozenset(c.between)] = c
+    default = next((c for c in spec.connections if c.kind == "bolt" and not c.between), msp.Connection())
+    pids: dict[str, int] = {}
+    made, skipped = [], []
+    for k, j in enumerate(joints, 1):
+        ba, bb = bodies.get(j.a.body), bodies.get(j.b.body)
+        if ba is None or bb is None or ba.ids is None or bb.ids is None:
+            skipped.append({"bolt": k, "why": "a body of the joint is left out", "bodies": [j.a.body, j.b.body]})
+            continue
+        c = conn_of.get(frozenset((j.a.body, j.b.body)), default)
+        stiff, source = bj.stiffness(c.stiffness)
+        key = json.dumps(stiff, sort_keys=True)
+        if key not in pids:
+            pids[key] = m.new_pid({"kind": "PBUSH", "k": stiff, "label": f"bolt joint ({source})"})
+        na, how_a = _spider_nodes(ba, j.a, j.point, -j.axis, rim=True)
+        nb, how_b = _spider_nodes(bb, j.b, j.point, j.axis, rim=True)
+        if not len(na) or not len(nb):
+            skipped.append({"bolt": k, "why": "no mesh nodes round a hole", "bodies": [j.a.body, j.b.body],
+                            "at": [round(float(v), 3) for v in j.point]})
+            continue
+        ca, cb = m.add_node(j.point), m.add_node(j.point)
+        _spider(m, ba, na, ca, c.spider, f"bolt {k} {ba.name} side ({how_a})")
+        _spider(m, bb, nb, cb, c.spider, f"bolt {k} {bb.name} side ({how_b})")
+        x, y, _z = bj.bolt_frame(j.axis)
+        cid = m.coord_for(x, y)
+        m.bushes.append(md.Bush(ca, cb, pids[key], cid, f"bolt {k}: {ba.name} - {bb.name} at "
+                                + ", ".join(f"{v:.2f}" for v in j.point)))
+        made.append({"bolt": k, "between": [ba.name, bb.name], "at": [round(float(v), 3) for v in j.point],
+                     "axis": [round(float(v), 6) for v in j.axis], "spider": c.spider,
+                     "nodes": [int(len(na)), int(len(nb))], "how": [how_a, how_b], "kind": j.kind,
+                     "fastener": j.fastener})
+    return {"made": made, "skipped": skipped,
+            "stiffness": [{"pid": p, **m.props[p]["k"], "source": m.props[p]["label"]} for p in pids.values()]}
+
+
+# --------------------------------------------------------------------------------------------------------- bonds
+
+#: connection kinds read as a bonded join (the bodies glued where they touch)
+BOND_KINDS = ("bonded", "bond", "glue", "glued", "tie", "tied")
+
+
+def _surface(m: md.Model, b: Body) -> tuple[list[np.ndarray], np.ndarray]:
+    """Body b's outside as faces (node ids) and each face's reach (how far its material stands off its nodes:
+    half the wall plus the offset on a shell, nothing on a solid)."""
+    from meshpipeline.engines import plate_fallback as pf
+
+    faces, reach = [], []
+    solid: dict[str, list] = {}
+    for bl in m.blocks:
+        if bl.body != b.name:
+            continue
+        if bl.kind in ("CQUAD4", "CTRIA3"):
+            t = float(m.props[bl.pid].get("t", 0.0))
+            z = np.zeros(len(bl.conn)) if bl.zoffs is None else np.abs(bl.zoffs)
+            faces += [np.asarray(c, int) for c in bl.conn]
+            reach += list(t / 2 + z)
+        else:
+            solid.setdefault(bl.kind, []).append(bl.conn)
+    if solid:
+        got = pf.free_faces({k: np.vstack(v) for k, v in solid.items()})
+        faces += [np.asarray(f, int) for f in got]
+        reach += [0.0] * len(got)
+    return faces, np.asarray(reach, float)
+
+
+def _distance_to_face(p: np.ndarray, q: np.ndarray) -> float:
+    """Distance from p to the polygon q (3 or 4 corners, split in triangles), or inf where p does not stand over it."""
+    best = np.inf
+    for tri in ((0, 1, 2),) if len(q) == 3 else ((0, 1, 2), (0, 2, 3)):
+        a, b, c = q[list(tri)]
+        n = np.cross(b - a, c - a)
+        ln = np.linalg.norm(n)
+        if ln < 1e-12:
+            continue
+        n = n / ln
+        h = float((p - a) @ n)
+        f = p - h * n
+        ok = all(np.cross(v - u, f - u) @ n >= -1e-9 * ln for u, v in ((a, b), (b, c), (c, a)))
+        if ok:
+            best = min(best, abs(h))
+    return best
+
+
+def make_bonds(m: md.Model, bodies: dict[str, Body], spec: msp.ModelSpec) -> dict:
+    """Bodies the spec says are bonded are glued where they touch: each node of the dependent side (the shell of a
+    shell-solid pair, else the body with more nodes) within reach of the other body's outside is tied to that face's
+    nodes by an RBE3 (its translations the weighted mean of theirs). Nodes already held by a spider or an SPC are
+    left to that."""
+    conns = [c for c in spec.connections if c.kind in BOND_KINDS]
+    if not conns:
+        return {"made": 0, "pairs": []}
+    meshed = [b for b in bodies.values() if b.kind in ("shell", "solid") and b.ids is not None]
+    pairs: list[tuple[Body, Body]] = []
+    for c in conns:
+        if len(c.between) == 2 and all(n in bodies for n in c.between):
+            pairs.append((bodies[c.between[0]], bodies[c.between[1]]))
+        elif not c.between:
+            pairs += [(a, b) for i, a in enumerate(meshed) for b in meshed[i + 1:]]
+    dep: set[int] = set(m.spc)
+    for r in m.rigids:
+        dep |= {int(r.centre)} if r.kind == "RBE3" else {int(x) for x in r.nodes}
+    indep: set[int] = set()
+    xyz = m.nodes
+    out = []
+    from scipy.spatial import cKDTree
+
+    for a, b in pairs:
+        if a.kind != b.kind:
+            a, b = (a, b) if a.kind == "shell" else (b, a)
+        elif len(b.ids) > len(a.ids):
+            a, b = b, a
+        fa, ra = _surface(m, a)
+        fb, rb = _surface(m, b)
+        if not fa or not fb:
+            continue
+        node_reach: dict[int, float] = {}
+        for f, r in zip(fa, ra):
+            for n in f:
+                node_reach[int(n)] = max(node_reach.get(int(n), 0.0), float(r))
+        tol = 0.05 * min(a.size, b.size) + 0.1
+        cent = np.array([xyz[f - 1].mean(axis=0) for f in fb])
+        span = max(float(np.linalg.norm(xyz[f - 1] - xyz[f - 1].mean(axis=0), axis=1).max()) for f in fb)
+        tree = cKDTree(cent)
+        made = 0
+        for n, rn in node_reach.items():
+            if n in dep or n in indep:
+                continue
+            p = xyz[n - 1]
+            reach = rn + float(rb.max()) + tol
+            best, face = np.inf, None
+            for k in tree.query_ball_point(p, span + reach):
+                gap = rn + float(rb[k]) + tol
+                dist = _distance_to_face(p, xyz[fb[k] - 1])
+                if dist <= gap and dist < best:
+                    best, face = dist, fb[k]
+            if face is None or any(int(x) in dep for x in face):
+                continue
+            # a shell node takes the face's rotation too (an edge standing on a face would hinge otherwise)
+            m.rigids.append(md.Rigid("RBE3", n, np.asarray(face, int), "123456" if a.kind == "shell" else "123",
+                                     f"bond {a.name} - {b.name}", shell=a.kind == "shell"))
+            dep.add(n)
+            indep |= {int(x) for x in face}
+            made += 1
+        out.append({"dependent": a.name, "independent": b.name, "nodes_tied": made})
+    return {"made": sum(o["nodes_tied"] for o in out), "pairs": out,
+            "how": "RBE3: each touching node of the dependent body follows the face of the other body it lies on "
+                   "(a shell node its rotations too, so a wall standing on a face does not hinge)"}
+
+
+# --------------------------------------------------------------------------------------------------- constraints
+
+def _circle_for(feature: str, circles: list[bj.BoltCircle]) -> bj.BoltCircle | None:
+    f = feature.strip().lower()
+    for c in circles:
+        if f in (c.name.lower(), c.body.lower(), "bolt_circle", "interface", "circular_interface"):
+            return c
+    if f.endswith(".bolt_circle") or f.endswith(".interface"):
+        body = f.rsplit(".", 1)[0]
+        return next((c for c in circles if c.body.lower() == body), None)
+    return None
+
+
+def make_constraints(m: md.Model, bodies: dict[str, Body], circles: list[bj.BoltCircle], spec: msp.ModelSpec,
+                     centroid: np.ndarray) -> dict:
+    cons = list(spec.constraints)
+    said = []
+    if not cons and circles:
+        cons = [msp.Constraint(at=f"bolts_of:{circles[0].name}")]
+        said.append(f"no constraint in the spec: SPC 123456 at each bolt of {circles[0].name} (the bolt circle found)")
+    out = []
+    for c in cons:
+        how, feature = msp.target(c.at)
+        circle = _circle_for(feature, circles)
+        if how == "face" or circle is None:
+            out.append({"at": c.at, "made": False,
+                        "why": "no bolt circle found for it" if how != "face" else
+                        "a constraint on a named face is not built by this route yet"})
+            continue
+        b = bodies.get(circle.body)
+        if b is None or b.ids is None:
+            out.append({"at": c.at, "made": False, "why": f"{circle.body} is left out"})
+            continue
+        single = how == "central_node_of" or (c.via or "") == "rbe2"
+        rims, centres = [], []
+        for h in circle.holes:
+            ends = [h.at(h.lo), h.at(h.hi)]
+            outer = max(ends, key=lambda p: float(np.linalg.norm(p - centroid)))
+            inward = h.axis if np.allclose(outer, h.at(h.lo)) else -h.axis
+            nodes, _how = _spider_nodes(b, h, outer, inward, rim=True)
+            if len(nodes):
+                rims.append(nodes)
+                centres.append(outer)
+        if not rims:
+            out.append({"at": c.at, "made": False, "why": "no mesh nodes at the bolt circle's holes"})
+            continue
+        if single:
+            plane = float(np.mean([p @ circle.axis for p in centres]))
+            ctr = circle.centre + circle.axis * (plane - float(circle.centre @ circle.axis))
+            cn = m.add_node(ctr)
+            _spider(m, b, np.unique(np.concatenate(rims)), cn, "RBE2", f"{circle.name}: one RBE2, all bolts")
+            m.spc[cn] = c.dofs
+            out.append({"at": c.at, "made": True, "how": "one RBE2 from every bolt's rim to a central node, SPC there",
+                        "holes": len(rims), "central_node": cn, "dofs": c.dofs,
+                        "centre_mm": [round(float(v), 3) for v in ctr]})
+        else:
+            for k, (nodes, p) in enumerate(zip(rims, centres, strict=True), 1):
+                cn = m.add_node(p)
+                _spider(m, b, nodes, cn, "RBE2", f"{circle.name} bolt {k}")
+                m.spc[cn] = c.dofs
+            out.append({"at": c.at, "made": True, "how": "SPC at each bolt (an RBE2 spider from its rim)",
+                        "holes": len(rims), "dofs": c.dofs})
+    return {"constraints": out, "said": said}
+
+
+# ---------------------------------------------------------------------------------------------------- the build
+
+def build(step: Path | str, work: Path | str, *, names: list[str] | None = None, spec_raw: dict | None = None,
+          title: str = "Hexera model") -> tuple[md.Model, dict]:
+    work = Path(work)
+    work.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    spec = msp.read_spec(spec_raw)
+    bodies, fasteners = read_bodies(step, names, spec)
+    by = {b.name: b for b in bodies}
+    rec: dict = {"units": md.UNITS, "spec": spec_raw or {}, "spec_extra": spec.extra, "bodies": {}}
+    # joints from the CAD (before meshing: the holes are the CAD's)
+    holes = {}
+    for b in bodies:
+        if b.prism is not None:
+            b.holes = bj.merge_holes(b.name, list(b.prism.holes) + list(b.prism.cross_holes))
+            holes[b.name] = b.holes
+    pairs = {frozenset(c.between) for c in spec.connections if c.kind == "bolt" and len(c.between) == 2}
+    joints = bj.find_joints(holes, pairs=pairs or None)
+    fj, used = bj.fastener_joints(fasteners, holes)
+    joints += fj
+    circles = bj.bolt_circles(holes, joints)
+    rec["joints_found"] = len(joints)
+    rec["fasteners_replaced"] = used
+    rec["bolt_circles"] = [{"name": c.name, "holes": len(c.holes), "radius_mm": round(c.radius, 3),
+                            "centre_mm": [round(float(v), 3) for v in c.centre],
+                            "fit_mm": round(c.residual, 6)} for c in circles]
+    m = md.Model(title=title)
+    for b in bodies:
+        if b.treatment == "leave_out":
+            b.kind = "none"
+        else:
+            try:
+                _mesh_body(m, b, work / "bodies")
+            except Exception as exc:  # noqa: BLE001 - one body never fails the model: meshed with tetrahedra
+                logger.warning("model build: %s not meshed as %s (%s)", b.name, b.treatment, exc)
+                from meshpipeline.engines import plate_fallback as pf
+
+                b.record["fallback"] = f"{b.treatment} failed ({type(exc).__name__}: {str(exc)[:200]}): tetrahedra"
+                got = pf.mesh_tets(b.solid, work / "bodies" / b.name, size_mm=b.size, order=1)
+                _add_solid(m, b, got)
+        rec["bodies"][b.name] = b.record
+    lo = np.min([pp.bbox(b.solid)[0] for b in bodies], axis=0)
+    hi = np.max([pp.bbox(b.solid)[1] for b in bodies], axis=0)
+    centroid = (lo + hi) / 2
+    rec["bolts"] = make_bolts(m, by, joints, spec)
+    rec["bonds"] = make_bonds(m, by, spec)
+    rec["constraints"] = make_constraints(m, by, circles, spec, centroid)
+    loads = [ld for ld in spec.loads if ld.kind == "grav"] or [msp.Load()]
+    for ld in loads:
+        for a in ld.axes:
+            v = {"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}.get(a)
+            if v is not None:
+                m.grav.append((f"{ld.g:g} g along {a.upper()}", np.array(v, float) * ld.g))
+    m.g = md.G_MM_S2
+    cad_volume = float(sum(b.prism.volume_mm3 if b.prism else pp.volume(b.solid) for b in bodies
+                           if b.treatment != "leave_out" and b.kind != "none"))
+    filled = float(sum(b.prism.filled_mm3 for b in bodies if b.prism and b.kind in ("shell", "solid")
+                       and b.record.get("mesh") in ("projected plate shell", "swept hexahedra")))
+    rec.update(cad_volume_mm3=round(cad_volume, 3), filled_cross_holes_mm3=round(filled, 3),
+               counts=m.count(), nodes=len(m.xyz), seconds=round(time.time() - t0, 1),
+               analysis=list(spec.analysis))
+    m.notes += ["Bodies: " + ", ".join(f"{b.name} {b.record.get('mesh', b.treatment)}" for b in bodies) + ".",
+                f"Bolts: {len(rec['bolts']['made'])} CBUSH, spiders "
+                + ("RBE3" if any(c.spider == "RBE3" for c in spec.connections) else "RBE2") + "; stiffness "
+                + (rec["bolts"]["stiffness"][0]["source"] if rec["bolts"]["stiffness"] else "-") + "."]
+    return m, rec
+
+
+def write_decks(m: md.Model, rec: dict, out: Path | str) -> dict:
+    """Every deck the spec's analyses ask for, named by analysis, in `out`."""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    files = {}
+    an = set(rec.get("analysis") or ("modal", "static"))
+    if "static" in an:
+        files["nastran_sol101"] = ("sol101_static_grav.bdf", md.write_sol101(out / "sol101_static_grav.bdf", m))
+        files["calculix_static"] = ("ccx_static_grav.inp", md.write_inp(out / "ccx_static_grav.inp", m,
+                                                                         analysis="static"))
+        files["abaqus_static"] = ("abaqus_static_grav.inp", md.write_inp(out / "abaqus_static_grav.inp", m,
+                                                                          analysis="static", dialect="abaqus"))
+    if "modal" in an:
+        files["nastran_sol103"] = ("sol103_modal.bdf", md.write_sol103(out / "sol103_modal.bdf", m))
+        files["calculix_modal"] = ("ccx_modal.inp", md.write_inp(out / "ccx_modal.inp", m, analysis="modal"))
+        files["abaqus_modal"] = ("abaqus_modal.inp", md.write_inp(out / "abaqus_modal.inp", m, analysis="modal",
+                                                                  dialect="abaqus"))
+    files["calculix_free_free"] = ("ccx_free_free.inp", md.write_inp(out / "ccx_free_free.inp", m, analysis="modal",
+                                                                     free=True, modes=12))
+    return {k: {"file": f, **v} for k, (f, v) in files.items()}
+
+
+__all__ = ["BOND_KINDS", "Body", "PLATE_SHARE", "build", "make_bolts", "make_bonds", "make_constraints", "read_bodies", "write_decks"]
