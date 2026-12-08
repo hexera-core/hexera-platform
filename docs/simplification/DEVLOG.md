@@ -4296,3 +4296,8 @@ Live, f02f94258 (the removal bounded): own load simplified - 24 fillets under th
 24 fillets at 0.003% (check 31 s). The heat block whose removal ran past 20 min on the bench: removal stopped at 75.1 s,
 the simplification 81.7 s, meshed as uploaded. Its sentence read "within its 60 s limit" - no clear "its"; now "within
 the 60 s removal limit", as the corner sentence and the refusals say.
+
+Bench, every part whose removal overran or hung in the screen (50), again with the bound: the simplification 409 min
+in all before, 71 after; the longest 215 s (over 20 min before); none lost - the one simplified stayed simplified
+(149 s to 122 s) and one more simplified (its removal 55 s, inside the clock this time); the 9 killed refused.
+Live 28da7809c: the heat block "could not be removed within the 60 s removal limit", removal 75.1 s.
