@@ -5451,6 +5451,17 @@ def _mesh_path_made(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0,
         # SHMESH-144: runs of edges the CAD cut where nothing else meets (a point joining two edges of the same faces,
         # the line running on smoothly) made one edge each - the mesh need not stop at those points
         join_rec: dict = {}
+        merge_rec: dict = {}
+        if SJ.MERGE:
+            # SHMESH-150: faces on one surface meeting along edges only they share (a flank cut into pieces, a sliver
+            # between them) made one face first - the mesh runs straight through the CAD's own cuts
+            merged_p = Path(tmp) / "merged.brep"
+            try:
+                own_m, merge_rec = SJ.merge_same_surface(Path(brep), owners, merged_p)
+            except Exception as exc:  # noqa: BLE001 - the model as it was
+                own_m, merge_rec = None, {"merged": 0, "why": f"{type(exc).__name__}: {str(exc)[:80]}"}
+            if own_m is not None:
+                brep, owners = merged_p, own_m
         if SJ.JOIN:
             joined_p = Path(tmp) / "joined.brep"
             try:
@@ -6005,6 +6016,8 @@ def _mesh_path_made(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0,
                 mesh.notes.append(f"{split_note[0].upper()}{split_note[1:]} (SHMESH-11d).")
             if join_rec:
                 applied["quality"]["structure"]["edges_joined"] = dict(join_rec)
+            if merge_rec:
+                applied["quality"]["structure"]["faces_merged"] = dict(merge_rec)
             if resplined:
                 mesh.notes.append(f"{resplined} face(s) gmsh could not mesh (a periodic surface, or a boundary it "
                                   "could not recover) were re-made as B-splines (the same surface) and meshed "

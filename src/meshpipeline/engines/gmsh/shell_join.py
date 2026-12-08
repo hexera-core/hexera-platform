@@ -423,3 +423,93 @@ def join_smooth_edges(src: Path | str, out: Path | str) -> dict:
     rec.update(joined=sum(len(o) - 1 for _e, o in good), runs=len(good), edges=[n_e, emap2.Extent()])
     rec["gap_mm"] = float(f"{max(devs, default=0.0):.4f}")
     return rec
+
+
+# --- SHMESH-150: faces on one surface made one face ------------------------------------------------------------------
+
+#: on/off: faces lying on the same surface (one plane, one cylinder, one cone, one torus, one sphere, one B-spline)
+#: and meeting along edges only they share are made one face before the shell is meshed (virtual topology for the
+#: CAD's own cuts: a flank cut into several faces and a sliver between them meshes as the one wall it is)
+MERGE = True
+#: (the faces' total area is kept to this share of itself)
+MERGE_AREA_TOL = 1e-4
+#: (the sewing tolerance before the merge, model units: edges this close are one edge)
+MERGE_SEW = 1e-4
+
+
+def merge_same_surface(src: Path | str, owners: list, out: Path | str) -> tuple[list | None, dict]:
+    """SHMESH-150: the model in `src` (BREP) with the faces on one surface that meet along edges only they share made
+    one face each (OpenCASCADE's ShapeUpgrade_UnifySameDomain, faces and edges, no internal edges kept), written to
+    `out`. `owners` is the sewn face of each face in order; each made face takes the owner of its largest piece.
+    Returns (the new owners, record) - (None, record) when nothing was merged or the result failed a check (valid
+    shape, every face owned, the area kept): the model is then meshed as it was."""
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepGProp import BRepGProp
+    from OCP.BRepTools import BRepTools
+    from OCP.GProp import GProp_GProps
+    from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS, TopoDS_Shape
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    rec: dict = {"merged": 0}
+    shape = TopoDS_Shape()
+    if not BRepTools.Read_s(shape, str(src), BRep_Builder()):
+        rec["why"] = "not read"
+        return None, rec
+
+    def faces_of(s):
+        m = TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(s, TopAbs_FACE, m)
+        return m, [TopoDS.Face_s(m.FindKey(i)) for i in range(1, m.Extent() + 1)]
+
+    def area(f) -> float:
+        g = GProp_GProps()
+        BRepGProp.SurfaceProperties_s(f, g)
+        return float(g.Mass())
+
+    _m0, faces = faces_of(shape)
+    if len(faces) != len(owners):
+        rec["why"] = f"{len(faces)} faces against {len(owners)} owners"
+        return None, rec
+    # (sewn first, to MERGE_SEW: faces read from a file or made apart may carry each its own copy of an edge they
+    # share, and the merge sees only edges that are one)
+    sw = BRepBuilderAPI_Sewing(MERGE_SEW)
+    sw.Add(shape)
+    sw.Perform()
+    sewn = sw.SewedShape()
+    u = ShapeUpgrade_UnifySameDomain(sewn, True, True, False)
+    u.AllowInternalEdges(False)
+    u.Build()
+    res = u.Shape()
+    nmap, new = faces_of(res)
+    rec["faces"] = [len(faces), len(new)]
+    if len(new) >= len(faces):
+        rec["why"] = "no two faces on one surface"
+        return None, rec
+    hist = u.History()
+    best: dict[int, tuple[float, object]] = {}
+    for f, own in zip(faces, owners, strict=True):
+        f_s = TopoDS.Face_s(sw.ModifiedSubShape(f)) if sw.IsModifiedSubShape(f) else f
+        imgs = [TopoDS.Face_s(x) for x in hist.Modified(f_s)] or ([] if hist.IsRemoved(f_s) else [f_s])
+        a = area(f)
+        for g in imgs:
+            j = nmap.FindIndex(g) - 1
+            if j >= 0 and (j not in best or a > best[j][0]):
+                best[j] = (a, own)
+    if len(best) != len(new):
+        rec["why"] = f"{len(new) - len(best)} made face(s) with no piece found"
+        return None, rec
+    a0, a1 = sum(area(f) for f in faces), sum(area(f) for f in new)
+    if abs(a1 - a0) > MERGE_AREA_TOL * max(a0, 1e-30):
+        rec["why"] = f"the area moved ({a0:.6g} to {a1:.6g})"
+        return None, rec
+    if not BRepCheck_Analyzer(res).IsValid():
+        rec["why"] = "the merged model is not valid"
+        return None, rec
+    BRepTools.Write_s(res, str(out))
+    rec["merged"] = len(faces) - len(new)
+    return [best[j][1] for j in range(len(new))], rec
