@@ -277,6 +277,7 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
     if outcome.status is msg.MessageStatus.not_found:
         raise HTTPException(404, "Session not found")
     if outcome.status is msg.MessageStatus.approve:
+        await _model_read_before_run(outcome.session, owner_id)
         return await _confirm_pending_approval(outcome.session, session_repo, owner_id,
                                                session_id,
                                                organization_id=organization_id)
@@ -441,6 +442,18 @@ _APPROVAL_STATUS: dict[ap.ConfirmStatus, int] = {
     ap.ConfirmStatus.inconsistent:      500,
     ap.ConfirmStatus.dispatch_failed:   500,
 }
+
+
+async def _model_read_before_run(session, owner_id: str) -> None:
+    """NOTE-spec2: the user's model read from every word said before the run starts - a word said just before "go"
+    is in it (unchanged words are not read again). Best effort: the run goes with the last reading otherwise."""
+    import asyncio
+
+    from meshpipeline.application import model_spec as SPEC
+    try:
+        await asyncio.wait_for(asyncio.to_thread(SPEC.read_now, session, owner_id=owner_id), timeout=90)
+    except Exception as exc:  # noqa: BLE001 - the last reading stands
+        logger.info("model spec: not read again before the run (%s)", type(exc).__name__)
 
 
 async def _confirm_pending_approval(session, session_repo, owner_id: str,

@@ -27,6 +27,7 @@ import { applyFlow, bindAxis, bindUnit, changedAnswers, editsLine, extentAlong, 
 import { bindFeaPanel, bindMeasure, effectiveMeshAs, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan, settlePlan, interfaceMarks,
   lightSpotRow, shellLegendHtml, shellMarks, showsShell, wallColour } from "../render/fea_form.js";
 import { bindThermalPanel, partDetails, thermalPanelHtml, watts } from "../render/thermal_form.js";
+import { modelWaits, mountModelCard, refreshModel } from "../render/model_panel.js";
 import { circleThrough, clickIndex, firstHit, snapAt } from "./open_ends.js";
 import { attachView, bindStage, hitOn, isClick, pickAt, ready as facePickReady } from "./face_pick.js";
 import { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
@@ -1182,8 +1183,19 @@ function initScene(sessionId, box, surf, p) {
   };
   return {
     stop: () => { detachPick(); watch.disconnect(); marks.stop(); overlay.stop(); canvas.ro.disconnect(); clearDecor(); clearMeasure(); document.removeEventListener("keydown", onKey); delete window._vdbg["gstage:" + sessionId]; },
-    rebind, refresh: refreshExternal, setSpots, setShell, showShell,
+    rebind, refresh: refreshExternal, setSpots, setShell, showShell, pointAt,
   };
+  /** NOTE-spec1: the place a "Your model" row is about, marked on the part while the row is pointed at (none: gone). */
+  function pointAt(atMm, name) {
+    marks.remove("m:here");
+    if (atMm && atMm.length === 3) {
+      const el = document.createElement("div");
+      el.className = "fea-spot ms-here";
+      el.innerHTML = `<span class="vm-l">${esc(String(name || ""))}</span>`;
+      marks.add({ id: "m:here", el, at: atMm.map((v) => v / 1000) });
+    }
+    rw.render();
+  }
 }
 
 /* ======================================================================================
@@ -1211,10 +1223,13 @@ async function openFeaStage(sessionId, d, confirm, opts) {
       <div class="v-loading" id="gs-load-${sessionId}"><div>Loading the part…</div></div>
       ${stageToolsHtml(sessionId, savedUp("session", sessionId) || (isUpAxis(p.up_axis) ? p.up_axis : "+z"), { measure: true })}
       <div class="iv-shell-note" role="status" hidden></div>
+      <aside class="ms-card" aria-label="Your model" hidden></aside>
     </div>`;
   let scene = null, closed = false;
   // THE INTAKE'S ONE VIEWER: answered, the panel goes and the part stays until the run starts
   const taken = takeOver(box, opts.anchorEl);
+  // NOTE-spec1: "Your model" sits on the part, beside the panel and after it - the words said after Proceed land here
+  mountModelCard(sessionId, box.querySelector(".ms-card"));
   const stopAll = () => { if (scene) scene.stop(); taken(); };
   holdIntake(box, stopAll);
   const release = () => { if (intakeBox() === box) endIntake(); else stopAll(); };
@@ -1246,7 +1261,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
   }
   bindFeaPanel(panel, f, p, {
     confirm: (body, edits) => confirm(body, edits),
-    done: () => { closed = true; settleIntake(box); drawNote(); },
+    done: () => { closed = true; settleIntake(box); drawNote(); refreshModel(sessionId, { read: true }); },
   });
   try {
     await loadVtk();
@@ -1255,6 +1270,13 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     scene = initScene(sessionId, box, surf, p);
     document.getElementById("gs-load-" + sessionId)?.remove();
     loadOverlay();
+    // NOTE-spec1: a "Your model" row pointed at marks its place on the part
+    const onHover = (e) => {
+      if (!box.isConnected) { window.removeEventListener("hexera:model-hover", onHover); return; }
+      const d = (e && e.detail) || {};
+      if (scene && scene.pointAt) scene.pointAt(d.at_mm || null, d.name || "");
+    };
+    window.addEventListener("hexera:model-hover", onHover);
   } catch (e) {
     console.warn("FEA stage unavailable, showing the card instead:", e && e.message);
     release();
@@ -1297,6 +1319,8 @@ async function openFeaStage(sessionId, d, confirm, opts) {
         if (scene) scene.setSpots(p.hot_spots);
       }
       if (movedS) { loadOverlay(); meshAsChanged(); } else if (settledAs !== was) meshAsChanged();
+      // NOTE-spec1: the card waits on the parts' measurement (or a newer reading of the words): read once it lands
+      if (modelWaits(sessionId)) refreshModel(sessionId, { read: true });
     },
     isNaming: () => false,
     /** Whether the watch should go on once the check itself is done: a shell asked for, its check still at work (or

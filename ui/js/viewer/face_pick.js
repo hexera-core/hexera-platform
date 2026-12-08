@@ -149,6 +149,8 @@ export async function pickAt(hit) {
   const label = String(f.label || f.id).slice(0, 80);
   const key = chips.add(box, { kind: "face", label, title: label, value: { id: f.id, label }, onRemove: (it) => unlight(it.key) });
   light(key, box, f);
+  // NOTE-spec1: the "Your model" card lights the body this face is of
+  try { window.dispatchEvent(new CustomEvent("hexera:face-picked", { detail: { id: f.id } })); } catch { /* no window */ }
   return { picked: f.id };
 }
 

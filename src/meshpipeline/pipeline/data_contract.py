@@ -528,6 +528,11 @@ STATE_FIELDS: dict[str, str] = {
     "fea_mesh_as":           "an FEA part meshed as a shell (its mid-surface, plate elements) only when the user's "
                              "words asked for one, else a solid, as settled at Proceed (SHSTAGE-5); 'mixed' only "
                              "from a confirmation stored before it left the stage; 'solid' when nothing says",
+    "model_spec":            "NOTE-spec1: the model spec the user saw and edited on the 'Your model' panel (contracts/"
+                             "model_spec): per body shell / solid / hex / left out with thickness, material, order and "
+                             "size, per face sizes, connections, constraints, loads and analyses, every ask told; the "
+                             "route obeys it and the deck writer reads its copy (model_spec.json); None when it says "
+                             "nothing - the run as before",
     "fea_shell_elements":    "a shell's elements as the user clicked them on the stage's shell line (SHSTAGE-8): "
                              "'quads' or 'triangles', the last word on that one field (STD-4); '' when the control "
                              "was left as it started - the notes and settings then decide",

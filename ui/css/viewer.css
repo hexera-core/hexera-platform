@@ -136,6 +136,67 @@
   border-radius:var(--r-md);background:var(--toolbar-bg);color:var(--text-faint);font-size:var(--fs-sm);pointer-events:none}
 .iv-shell-note[hidden]{display:none}
 .iv-shell-note .fea-shell-legend{margin:0}
+/* NOTE-spec1 "Your model": what each body will be and what the deck carries, on the part's right, editable */
+.ms-card{position:absolute;top:52px;right:14px;z-index:7;width:316px;max-height:calc(100% - 160px);overflow:auto;
+  padding:10px 12px 8px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--toolbar-bg);
+  -webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);font-size:var(--fs-sm);color:var(--text)}
+.ms-card[hidden]{display:none}
+.ms-head{display:flex;align-items:baseline;gap:8px}
+.ms-title{font-size:var(--fs-md);font-weight:600}
+.ms-busy{margin-left:auto;color:var(--text-faint)}
+.ms-sub{margin:2px 0 8px;color:var(--text-faint)}
+.ms-bodies{display:flex;flex-direction:column;gap:6px;padding-bottom:8px;border-bottom:1px solid var(--divider)}
+.ms-body{padding:4px 6px;border-radius:var(--r-sm);border-left:2px solid transparent}
+.ms-body.lit{border-left-color:var(--accent);background:var(--hover)}
+.ms-name{margin-bottom:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-muted)}
+.ms-ctrls{display:flex;flex-wrap:nowrap;gap:4px;align-items:center}
+.ms-card .gc-sel,.ms-card .gc-num{width:auto;flex:0 0 auto;height:26px;font-size:var(--fs-sm)}
+.ms-card .gc-sel{padding:0 20px 0 7px;background-position:right 6px center}
+.ms-wall{display:inline-flex;align-items:center;gap:3px;color:var(--text-faint)}
+.ms-wall .gc-num{width:58px;padding:0 6px}
+.ms-card{width:372px;overflow-x:hidden}
+.ms-row{display:grid;grid-template-columns:70px minmax(0,1fr);gap:8px;padding:6px 0 0;align-items:start}
+.ms-k{color:var(--text-faint)}
+.ms-v{min-width:0}
+.ms-list{margin:0;padding:0;list-style:none}
+.ms-item{display:flex;align-items:baseline;gap:6px;line-height:1.4}
+.ms-x{margin-left:auto;padding:0 4px;border:0;background:none;color:var(--text-faint);cursor:pointer;font:inherit}
+.ms-x:hover{color:var(--text)}
+.ms-seg{display:inline-flex;margin-top:4px;border:1px solid var(--border);border-radius:var(--r-sm);overflow:hidden}
+.ms-seg button{padding:2px 8px;border:0;background:none;color:var(--text-muted);font:inherit;cursor:pointer}
+.ms-seg button+button{border-left:1px solid var(--border)}
+.ms-seg button{color:var(--text-faint)}
+.ms-seg button.on{background:var(--overlay-bg);color:var(--text-bright);box-shadow:inset 0 -2px 0 var(--accent)}
+.ms-fold{margin-top:8px;color:var(--text-muted)}
+.ms-fold summary{cursor:pointer;color:var(--text-faint)}
+.ms-fold .ms-list{margin-top:4px}
+.ms-deck li{font-family:var(--mono, monospace);font-size:var(--fs-xs);line-height:1.5}
+.ms-said li{padding:3px 0;border-top:1px solid var(--divider)}
+.ms-said .ms-q{display:block;color:var(--text-faint)}
+.ms-said .ms-a{display:block}
+.ms-said .ms-s-next_best .ms-a,.ms-said .ms-s-not_possible .ms-a{color:var(--warn)}
+.ms-err{margin-top:6px;color:var(--warn)}
+.ms-err[hidden]{display:none}
+/* NOTE-spec5: the requirement rows, grouped by what they are about */
+.ms-group{padding:6px 0;border-top:1px solid var(--divider)}
+.ms-gname{margin-bottom:3px;color:var(--text-faint);font-size:var(--fs-xs);letter-spacing:.02em;text-transform:uppercase}
+.ms-req{padding:3px 6px;border-left:2px solid transparent;border-radius:var(--r-sm)}
+.ms-req:hover,.ms-req.lit{background:var(--hover)}
+.ms-req.lit{border-left-color:var(--accent)}
+.ms-line{display:flex;align-items:center;gap:6px;line-height:1.4;min-height:26px}
+.ms-what{min-width:0}
+.ms-tag{flex:none;margin-left:auto;color:var(--text-faint);font-size:var(--fs-xs)}
+.ms-line .ms-x{margin-left:0}
+.ms-ctls{display:flex;gap:4px;margin:3px 0 1px}
+.ms-num{width:64px;padding:0 6px}
+.ms-why{margin-top:2px;color:var(--text-faint);font-size:var(--fs-xs);line-height:1.4}
+.ms-st-next_best .ms-why b{color:var(--warn);font-weight:500}
+.ms-st-not_possible .ms-why b{color:var(--text-muted);font-weight:500}
+.ms-st-not_possible .ms-what{color:var(--text-muted)}
+.ms-src-proposed .ms-what{color:var(--text-muted)}
+.ms-sub2{margin:8px 0 2px;color:var(--text-faint);font-size:var(--fs-xs);letter-spacing:.02em;text-transform:uppercase}
+.ms-more>summary{margin-top:4px}
+.fea-spot.ms-here .vm-l{border-color:var(--accent)}
 .gc-banner{display:flex;align-items:center}
 .gc-banner[hidden]{display:none}
 .gc-spin{width:12px;height:12px;border-radius:50%;border:2px solid var(--border-strong);border-top-color:var(--live);animation:vspin .9s linear infinite;flex:none}

@@ -815,6 +815,56 @@ async def pick_check_parts(session_id: uuid.UUID, body: PartPickIn, owner_id: st
     return got
 
 
+class ModelEdit(BaseModel):
+    #: one field of the model spec by its dotted path ("bodies.Part_2.treatment"), and its new value (null: Auto, or
+    #: the row removed)
+    path: str = Field(min_length=1, max_length=200)
+    value: bool | int | float | str | list | dict | None = None
+
+
+class ModelEditIn(BaseModel):
+    edits: list[ModelEdit] = Field(min_length=1, max_length=50)
+
+
+@router.get("/{session_id}/check/model")
+async def get_check_model(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
+                          organization_id: str = Depends(org_dep)) -> dict:
+    """NOTE-spec1: the "Your model" panel as it stands - each body's shell / solid / hex, thickness, material and
+    order, the connections, constraints, loads and analyses, what the deck will carry, and every ask told back.
+    {"status": "none"} off the FEA route, "waiting" until the parts are measured."""
+    session = await _owned_session(session_id, owner_id, organization_id)
+    from meshpipeline.application import model_spec as SPEC
+    return await asyncio.to_thread(SPEC.view, session)
+
+
+@router.post("/{session_id}/check/model/read")
+async def read_check_model(session_id: uuid.UUID, owner_id: str = Depends(owner_dep),
+                           organization_id: str = Depends(org_dep)) -> dict:
+    """NOTE-spec1: the user's words as they stand read into the spec (once per change of the words), answered as the
+    panel; `ask`: the one short question the words leave, the first time it comes up. Once the run started the panel
+    is answered as it stands."""
+    session = await _owned_session(session_id, owner_id, organization_id)
+    from meshpipeline.application import model_spec as SPEC
+    if session.job_id is not None:
+        return await asyncio.to_thread(SPEC.view, session)
+    return await asyncio.to_thread(lambda: SPEC.read_now(session, owner_id=owner_id))
+
+
+@router.post("/{session_id}/check/model")
+async def edit_check_model(session_id: uuid.UUID, body: ModelEditIn, owner_id: str = Depends(owner_dep),
+                           organization_id: str = Depends(org_dep)) -> dict:
+    """NOTE-spec3: the user's edits on the panel, kept on top of the reading of their words for the run."""
+    session = await _owned_session(session_id, owner_id, organization_id)
+    if session.job_id is not None:
+        raise HTTPException(409, "The run has already started, so its model cannot change. "
+                                 "Change it before you approve the next run.")
+    from meshpipeline.application import model_spec as SPEC
+    got = await asyncio.to_thread(SPEC.edit, session, [e.model_dump() for e in body.edits])
+    if got is None:
+        raise HTTPException(422, "That is not something the model panel can set.")
+    return got
+
+
 class FaceAtIn(BaseModel):
     #: where the viewer's ray met the part's skin (metres, the skin's own coordinates), and the skin's normal there
     point_m: list[float] = Field(min_length=3, max_length=3)

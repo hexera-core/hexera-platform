@@ -182,6 +182,7 @@ class PipelineState(TypedDict):
     fea_mesh_as:        str            # an FEA part: "shell" only when the user's words asked for one, else "solid" (SHSTAGE-5); "mixed" from older confirmations
     fea_shell_elements: str            # a shell's elements clicked on the stage: "quads" | "triangles" | "" (no click: notes and settings decide, STD-4)
     fea_shell_thickness_mm: float | None   # a surface file's wall thickness (mm) as settled on the stage from the user's words (SURF-4); None = none given
+    model_spec:         dict | None    # NOTE-spec1: the model spec from the user's words, clicks and panel edits (contracts/model_spec); None = nothing said
     mesh_manifest:      dict
     reviewer_result:         str
     reviewer_verdict:        str
