@@ -4013,6 +4013,14 @@ _WHOLE_WHY: list[dict | None] = [None]
 #: last resort, only for a mesh still invalid after that (recorded: quality.structure.clean_free_whole).
 WHOLE_TRI_ROUNDS = 3
 _TRI_FACES: list[set[int]] = [set()]
+#: SHMESH-150: ONE FACE NEVER COSTS THE PART ITS CLEAN LAYOUT. A whole-route mesh still invalid after the triangle
+#: repair because the quad mesher meshed over a hole (a rim lost, SHMESH-146) is made again with the faces round that
+#: rim kept out of the quad mesher and meshed after it from its curves (Frontal-Delaunay quads, as a small face) -
+#: the rest of the part keeps its quasi-structured rows - at most WHOLE_ASIDE_ROUNDS times; told in the record
+#: (quality.structure.clean_aside) and a note. Before, the whole part fell back to today's mesh: on a boss in an
+#: annular groove a 5 mm hole in the boss's wall cost the part its clean groove (irregular nodes 17.9 per 100 elements)
+WHOLE_ASIDE_ROUNDS = 2
+_ASIDE_FACES: list[set[int]] = [set()]
 #: SHMESH-116: a part with more round holes than this keeps today's mesh (rings round its holes): on a perforated
 #: plate the whole route lost the rings (690 of 693) and doubled the elements
 WHOLE_MAX_HOLES = 40
@@ -5002,6 +5010,79 @@ def _tri_rounds(got_w: tuple, brep, record: dict, **kw) -> tuple:
     return got_w
 
 
+#: SHMESH-151: THE CLEANER LAYOUT WINS A TIE ON THE LIMITS. The feature guard (SHMESH-149) keeps today's plain mesh
+#: when it "stands better" on the user's criteria - and before, that included meeting more lines strictly (no element
+#: in a line's allowed band). The customer's lines are aims with a 1% band, not pass/fail: when both meshes have no
+#: element past the solver's own limits, none past any outer limit and no line worse, and the feature mesh has at
+#: most CLEAN_TIE_SHARE of the plain one's irregular inside nodes, the feature mesh stands (unless guard_words finds it
+#: less structured). Why: on a curved beaded panel the feature route's rows (9.6 irregular nodes per 100 elements)
+#: lost to today's paired triangles (10.9, its fillets fanned) for meeting one more line strictly
+CLEAN_TIE = True
+CLEAN_TIE_SHARE = 0.9
+#: ... and its element count at most this many times the plain one's (never bought with many more elements)
+CLEAN_TIE_COUNT = 1.3
+
+
+def _cleaner_ties(s_f: tuple, s_p: tuple, mesh_f: ShellMesh, mesh_p: ShellMesh) -> bool:
+    """SHMESH-151: the feature mesh (standing s_f) and the plain one (s_p) are inside the same limits - nothing past the
+    solver's own, no line worse, nothing past an outer limit, both - and the feature mesh is the cleaner layout."""
+    if not CLEAN_TIE or len(s_f) < 3 or len(s_p) < 3:
+        return False
+    if any(int(x) != 0 for x in s_f[:3]) or any(int(x) != 0 for x in s_p[:3]):
+        return False
+    if int(mesh_f.n_elements) > CLEAN_TIE_COUNT * max(int(mesh_p.n_elements), 1):
+        return False                    # (never bought with many more elements)
+    return SF.irregular_per100(mesh_f) <= CLEAN_TIE_SHARE * SF.irregular_per100(mesh_p)
+
+
+def _lost_rim_faces(got: tuple) -> set[int]:
+    """SHMESH-150: the faces (sewn-face index) round the rims a mesh lost (holes meshed over), from its record."""
+    q = (got[1].get("quality") or {}) if isinstance(got[1], dict) else {}
+    return {int(k) for k in ((q.get("rims") or {}).get("lost_faces") or [])}
+
+
+def _aside_rounds(got_w: tuple, brep, record: dict, **kw) -> tuple:
+    """SHMESH-150: a whole-route mesh invalid for a hole meshed over is made again with the faces round the lost rims
+    kept out of the quad mesher (meshed after it, as small faces), round after round (WHOLE_ASIDE_ROUNDS) while rims
+    are still lost; the first valid mesh is kept, else the last one (and the caller refuses it as before)."""
+    rounds: list[dict] = []
+    try:
+        for _r in range(WHOLE_ASIDE_ROUNDS):
+            q_ = (got_w[1].get("quality") or {}) if isinstance(got_w[1], dict) else {}
+            if q_.get("valid") is not False:
+                break
+            new = _lost_rim_faces(got_w) - _ASIDE_FACES[0]
+            if not new:
+                break
+            _ASIDE_FACES[0] |= new
+            t_r = time.monotonic()
+            try:
+                got_n = _mesh_path(brep, record, **kw)
+                if WHOLE_TRI_ROUNDS:
+                    got_n = _tri_rounds(got_n, brep, record, **kw)
+            except _WholeRefused:
+                raise
+            except Exception as exc:  # noqa: BLE001 - this round's mesh failed: the last one stands
+                rounds.append({"faces": len(new), "why": f"{type(exc).__name__}: {str(exc)[:160]}"})
+                break
+            q_n = (got_n[1].get("quality") or {}) if isinstance(got_n[1], dict) else {}
+            rounds.append({"faces": len(new), "valid": q_n.get("valid"),
+                           "rims_lost": int((q_n.get("rims") or {}).get("lost") or 0),
+                           "seconds": round(time.monotonic() - t_r, 1)})
+            got_w = got_n
+    finally:
+        aside = set(_ASIDE_FACES[0])
+        _ASIDE_FACES[0] = set()
+    if rounds:
+        q_w = (got_w[1].get("quality") or {}) if isinstance(got_w[1], dict) else {}
+        got_w[1].setdefault("quality", {}).setdefault("structure", {})["clean_aside"] = {
+            "rule": "SHMESH-150", "faces": sorted(aside), "rounds": rounds}
+        if q_w.get("valid") is not False:
+            got_w[0].notes.append(f"{len(aside)} face(s) round a small hole were meshed apart from the clean quad "
+                                  "layout (the quad mesher had meshed over the hole); the rest keeps its rows.")
+    return got_w
+
+
 def _guarded_path(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log: list | None = None,
                   target: dict | None = None, correction: float = 1.0,
                   requirements: dict | None = None) -> tuple[ShellMesh, dict, int]:
@@ -5020,6 +5101,10 @@ def _guarded_path(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, l
                 got_w = _tri_rounds(got_w, brep, record, mm_per_unit=mm_per_unit, log=log, target=target,
                                     correction=correction, requirements=requirements)
             q_w = (got_w[1].get("quality") or {}) if isinstance(got_w[1], dict) else {}
+            if SQQ.IN_MODEL and q_w.get("valid") is False and WHOLE_ASIDE_ROUNDS:
+                got_w = _aside_rounds(got_w, brep, record, mm_per_unit=mm_per_unit, log=log, target=target,
+                                      correction=correction, requirements=requirements)
+                q_w = (got_w[1].get("quality") or {}) if isinstance(got_w[1], dict) else {}
             if SQQ.IN_MODEL and q_w.get("valid") is False:
                 # SHMESH-120/127/136: the whole route's mesh is delivered only valid; still invalid after its faces
                 # were meshed again as triangles, the part is meshed as before - the last resort, recorded
@@ -5044,6 +5129,10 @@ def _guarded_path(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, l
                     s_f = _standing(got_w[1], got_w[2], got_p[1], requirements)
                     s_p = _standing(got_p[1], got_p[2], got_w[1], requirements)
                     worse_ = None if s_p < s_f else SF.guard_words(got_w[0], got_p[0])
+                    if s_p < s_f and _cleaner_ties(s_f, s_p, got_w[0], got_p[0]):
+                        # SHMESH-151: inside the same limits, the cleaner layout stands (the lines met are aims)
+                        s_p = s_f
+                        worse_ = SF.guard_words(got_w[0], got_p[0])
                     if s_p < s_f or worse_:
                         why_p = worse_ or next((nm for nm, a_, b_ in zip(STANDING_WORDS, s_p, s_f, strict=False)
                                                 if a_ != b_), "")
@@ -7348,6 +7437,10 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     small_ = (SQQ.small_faces(gmsh, [t for t in clean_faces if t not in ann_],
                                               {t: float(rows[tag_of[t]]["size_mm"]) / mm for t in clean_faces})
                               if SQQ.IN_MODEL_SMALL else set())
+                    if _ASIDE_FACES[0]:
+                        # SHMESH-150: the faces round a hole the quad mesher meshed over, meshed after it
+                        small_ = set(small_) | {t for t in clean_faces
+                                                if tag_of.get(t) in _ASIDE_FACES[0] and t not in ann_}
                     high_w = (sizing or {}).get("high_mm")
                     low_w = (sizing or {}).get("low_mm")
                     slot_ann = {int(x["annulus"]) for x in slot_rings}
@@ -8819,6 +8912,9 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         # SHMESH-146: a hole meshed over is a wrong part, never a pass: the mesh is invalid (SHMESH-45/116 make it
         # again another way and keep the valid one) and the user is told where
         at_ = [[round(float(x_), 1) for x_ in np.asarray(rims_kept[i_]["points"]).mean(axis=0)] for i_ in lost_rims]
+        # (SHMESH-150: the faces round them, by sewn-face index - the whole route meshes them apart next time)
+        quality["rims"]["lost_faces"] = sorted({int(tag_of[int(t_)]) for i_ in lost_rims
+                                                for t_ in rims_kept[i_]["faces"] if int(t_) in tag_of})
         quality["rims"]["lost_at_mm"] = at_[:20]
         quality["valid"] = False
         quality["within_nastran"] = False
