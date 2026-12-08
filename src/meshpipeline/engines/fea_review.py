@@ -221,6 +221,8 @@ def facts(workspace) -> dict:
         "mended": [dict(r) for r in q.get("fea_mended") or [] if isinstance(r, Mapping)] or None,
         # LAD-fea-20: the stretched elements reshaped in place, and where any could not be
         "shape_mended": [dict(r) for r in q.get("fea_shape_mended") or [] if isinstance(r, Mapping)] or None,
+        # MESH-24: the narrow CAD faces given elements of their own width, by name
+        "narrow_sized": dict(_m(q.get("fea_short_edges"))) or None,
         **({"assembly": assembly_checklist(fea.get("assembly"), plan, inp_faces,
                                            accounted=int(acc.get("accounted") or 0))}
            if fea.get("assembly") else {}),
@@ -350,6 +352,11 @@ def facts_text(workspace) -> str:
         said = " ".join(w for w in (shape_words(r) for r in f["shape_mended"]) if w)
         if said:
             lines.append("- Stretched elements reshaped in place (LAD-fea-20): " + said)
+    if f.get("narrow_sized"):
+        from meshpipeline.engines.gmsh.fea_short import words as narrow_words
+        said = narrow_words(f["narrow_sized"])
+        if said:
+            lines.append("- Narrow faces (MESH-24): " + said)
     sa = f["set_aside"]
     if sa.get("elements"):
         lines.append(f"- Set aside from the quality floor: {_n(sa.get('elements'))} elements "
