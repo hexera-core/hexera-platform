@@ -2297,6 +2297,62 @@ def _thin_view(V: np.ndarray, n: int) -> np.ndarray:
     return V[np.sort(order[keep])]
 
 
+#: SHMESH-150: A HOLE CUT INTO ARCS KEEPS ITS RING. A free loop of the part (a hole's rim) made of several curves - a
+#: hole across a cylinder's seam is two half circles - is held, all its curves together, at no fewer than
+#: IN_MODEL_RIM_MIN segments in the quad mesher (each curve at least its share). Before, only a rim of ONE closed curve
+#: was: a 5 mm hole on a boss's seam, two arcs held at one segment each (four after the mesher's split), was meshed
+#: over by the quad mesher's patterns and the part lost its clean layout (SHMESH-146 refused it)
+IN_MODEL_RIM_LOOPS = True
+#: SHMESH-150: a face meshed after the quad mesher (small, crashed, set aside) that gmsh will not mesh that way goes
+#: back to the quad mesher, the try made again (each face once)
+IN_MODEL_PERIODIC_BACK = True
+
+
+def _rim_floor(gmsh, curves: list[int]) -> dict[int, int]:
+    """SHMESH-150: {curve: the fewest segments it is held at in the quad mesher} for the curves among `curves` that
+    make a free loop of two or more curves (each on one face only, not a seam its face runs twice): the loop's
+    IN_MODEL_RIM_MIN shared out over its curves."""
+    free: list[int] = []
+    for c in curves:
+        try:
+            up = [int(x) for x in gmsh.model.getAdjacencies(1, int(c))[0]]
+            if len(up) != 1:
+                continue
+            runs = [abs(int(x)) for _d, x in gmsh.model.getBoundary([(2, up[0])], combined=False, oriented=True)]
+        except Exception:  # noqa: BLE001 - a curve not read: no floor for it
+            continue
+        if runs.count(int(c)) == 1:
+            free.append(int(c))
+    parent = {c: c for c in free}
+
+    def root(c: int) -> int:
+        while parent[c] != c:
+            parent[c] = parent[parent[c]]
+            c = parent[c]
+        return c
+
+    at: dict[int, list[int]] = {}
+    for c in free:
+        for p in gmsh.model.getAdjacencies(1, c)[1]:
+            at.setdefault(int(p), []).append(c)
+    for cs in at.values():
+        for c in cs[1:]:
+            parent[root(c)] = root(cs[0])
+    loops: dict[int, list[int]] = {}
+    for c in free:
+        loops.setdefault(root(c), []).append(c)
+    out: dict[int, int] = {}
+    for cs in loops.values():
+        pts = [p for c in cs for p in gmsh.model.getAdjacencies(1, c)[1]]
+        # (a loop: every point of it shared by exactly two of its curves)
+        if len(cs) < 2 or any(pts.count(p) != 2 for p in pts):
+            continue
+        share = -(-IN_MODEL_RIM_MIN // len(cs))
+        for c in cs:
+            out[c] = share
+    return out
+
+
 def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float, log: str,
                     small: set[int] | frozenset = frozenset(), sizes: np.ndarray | None = None,
                     topo: int | None = None, chains: list | None = None,
@@ -2315,11 +2371,14 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
     gmsh.option.setNumber("General.Verbosity", 4)
     gmsh.model.mesh.clear()
     in_chain = {int(c) for ch in (chains or []) for c, _s in ch}
+    rim_lo = _rim_floor(gmsh, [int(c) for c in hold]) if IN_MODEL_RIM_LOOPS else {}
     for c, k in sorted(hold.items()):
         if int(c) not in in_chain:
             # (SHMESH-138: a closed curve - a hole's rim - never under IN_MODEL_RIM_MIN there: halved to 2 its two
             # segments lie on each other and gmsh's patterns lay a plain grid over the hole)
             lo = IN_MODEL_RIM_MIN if len({int(x) for x in gmsh.model.getAdjacencies(1, int(c))[1]}) <= 1 else 1
+            # (SHMESH-150: ... nor a hole whose rim is several curves - its loop together)
+            lo = max(lo, int(rim_lo.get(int(c), 1)))
             gmsh.model.mesh.setTransfiniteCurve(int(c), max(lo, int(k) // 2) + 1)
     if chains and IN_MODEL_VT_COMPOUND:
         for ch in chains:
@@ -3266,6 +3325,54 @@ def _turn(gmsh, dim: int, tag: int) -> float:
         return 0.0
 
 
+#: SHMESH-152: A SLIVER OF A SMOOTH WALL IS NO BEND. A strip candidate (SHMESH-141) that turns less than
+#: IN_MODEL_SLIVER_TURN degrees across its width, joined smoothly (normals within IN_MODEL_SLIVER_TANGENT degrees) on
+#: both long sides to faces that are no strips themselves, is a thin piece of a larger smooth wall - a split line, a
+#: 2 degree sliver, a 1 mm band - not a bend: it is left to the quad mesher, whose rows then run straight on across it.
+#: Kept out as a strip, its fixed rows met the quad mesher's along a seam of triangles and turned nodes: a half
+#: cylinder of 15 tangent faces with a 2 degree sliver and a 1 mm band came out 8.8 irregular nodes per 100 elements and
+#: 60 triangles; left in, 1.7 and 12. Fillets and bends turn across (a 90 degree fillet), narrow walls between bends
+#: join strips: both stay strips
+IN_MODEL_SLIVERS_FREE = True
+IN_MODEL_SLIVER_TURN = 10.0
+IN_MODEL_SLIVER_TANGENT = 5.0
+
+
+def _normal_at(gmsh, t: int, p) -> np.ndarray | None:
+    try:
+        uv = gmsh.model.getParametrization(2, int(t), list(map(float, p)))
+        n = np.asarray(gmsh.model.getNormal(int(t), uv), dtype=float)[:3]
+    except Exception:  # noqa: BLE001 - no normal read
+        return None
+    k = float(np.linalg.norm(n))
+    return n / k if k > 0 else None
+
+
+def _smooth_sliver(gmsh, t: int, long_pair, strips: set[int]) -> bool:
+    """SHMESH-152: is the strip candidate `t` (its long sides `long_pair`) a sliver of a smooth wall - turning under
+    IN_MODEL_SLIVER_TURN across, each long side joined smoothly to faces that are not strip candidates (`strips`)."""
+    normals = []
+    for side in long_pair:
+        cs = [int(c) for c, _a, _b in side]
+        if not cs:
+            return False
+        c = max(cs, key=lambda x: float(gmsh.model.occ.getMass(1, x)))
+        lo, hi = gmsh.model.getParametrizationBounds(1, c)
+        p = gmsh.model.getValue(1, c, [0.5 * (float(lo[0]) + float(hi[0]))])
+        n_t = _normal_at(gmsh, t, p)
+        if n_t is None:
+            return False
+        others = [int(u) for u in gmsh.model.getAdjacencies(1, c)[0] if int(u) != int(t)]
+        if not others or any(u in strips for u in others):
+            return False            # (a free edge - a lip - or beside another strip: a bend's run)
+        for u in others:
+            n_u = _normal_at(gmsh, u, p)
+            if n_u is None or abs(float(n_t @ n_u)) < math.cos(math.radians(IN_MODEL_SLIVER_TANGENT)):
+                return False        # (a crease: a real edge, not a smooth seam)
+        normals.append(n_t)
+    return abs(float(normals[0] @ normals[1])) >= math.cos(math.radians(IN_MODEL_SLIVER_TURN))
+
+
 def _strips(gmsh, faces: list[int], face_size: dict[int, float], hold: dict[int, int]) -> dict:
     """SHMESH-141: the strips among `faces` ({face: (corners, long pair, short pair)} - each side a list of (curve,
     from, to)) and the counts their curves are held at ({curve: segments}, each even)."""
@@ -3309,6 +3416,12 @@ def _strips(gmsh, faces: list[int], face_size: dict[int, float], hold: dict[int,
             nope("sides uneven")
             continue
         found[int(t)] = (corners, (sides[long_[0]], sides[long_[1]]), (sides[short_[0]], sides[short_[1]]))
+    if IN_MODEL_SLIVERS_FREE:
+        # SHMESH-152: a sliver of a smooth wall is no bend - left to the quad mesher, its rows run on across it
+        cand = set(found)
+        for t in [t for t, (_co, lp, _sp) in found.items() if _smooth_sliver(gmsh, t, lp, cand - {t})]:
+            del found[t]
+            nope("a sliver of a smooth wall")
     if not found:
         return {"strips": {}, "hold": {}, "seen": seen}
 
@@ -3780,8 +3893,11 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
         f_exact = {int(c): int(k) for c, k in features.exact.items()}
         f_mapped = {int(t): v for t, v in features.mapped.items()}
         out["features"] = features.record()
+    aside_set: set[int] = set()
+    periodic_back: set[int] = set()
     if IN_MODEL_ASIDE and face_size:
         aside = _aside_faces(gmsh, [t for t in fset if t not in hidden], rings_in, face_size)
+        aside_set = {int(t) for t in aside}
         # (SHMESH-149: beside the washers' rings only - a narrow face beside a kept-out strip stays in the quad
         # mesher; set aside, a periodic one could not be meshed after it)
         if aside:
@@ -3962,6 +4078,22 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                     forced_rows.discard(named[-1])
                     local.discard(named[-1])
                     out.setdefault("as_triangles_refused", []).append(named[-1])
+                    continue
+                back_ok = (named and IN_MODEL_PERIODIC_BACK and named[-1] not in periodic_back
+                           and named[-1] not in rings_in and named[-1] not in strip_set
+                           and named[-1] not in placed
+                           and (named[-1] in local or named[-1] in crash
+                                or (named[-1] in hidden and named[-1] in aside_set)))
+                if back_ok:
+                    # SHMESH-150: a face set to be meshed after the quad mesher that gmsh will not mesh that way ("Impossible
+                    # to mesh periodic surface N": a closed face whose seam the quad mesher's curves do not suit) goes
+                    # back to the quad mesher, the try made again - one face never costs the part its quad layout
+                    periodic_back.add(named[-1])
+                    local.discard(named[-1])
+                    if named[-1] in crash:
+                        crash.remove(named[-1])
+                    hidden.discard(named[-1])
+                    out.setdefault("periodic_back", []).append(named[-1])
                     continue
                 if f_mapped and features is not None and named and (named[-1] not in hidden or named[-1] in f_mapped) and len(out.get("strips_released", [])) < STRIPS_RELEASE_MAX:
                     # SHMESH-149: the quad mesher could not mesh a face beside kept-out strips - those strips (and any
