@@ -2196,6 +2196,34 @@ def _mesh(workspace) -> int:
             if fea_mmg.words(mmg):
                 print(f"[GMSH-FEA] {fea_mmg.words(mmg)}", file=sys.stderr)
             improving.append({"stage": "quality_pass", "name": "the quality pass", "changed": fea_mmg.changed(mmg)})
+        # LAD-fea-20: a STRETCHED element still left (valid, but past the aspect or dihedral limits) that is not at a
+        # needle point or micro detail of the CAD is reshaped where it is - the nodes round it moved (on the surface
+        # only along the CAD face), or the few elements round it made again - never delivered past the limits when
+        # a local mend can do better
+        shaped: list[dict] = []
+        import os as _os
+        if meshed and _os.environ.get("FEA_SHAPE_MEND", "on").strip().lower() not in ("off", "0", "false", "no"):
+            try:
+                shaped = MEND.mend_shapes_model(
+                    gmsh, built.get("gmsh_volumes") or vols, cusps_m=[c["at_m"] for c in plan.get("cusps") or []],
+                    micro=plan.get("micro") or [], targets=(mmg_targets or None) if not rung else None, scale=scale,
+                    names_of=lambda pts: _faces_near(gmsh, pts, face_tags),
+                    face_name=lambda t: ", ".join(face_names_of([t], face_tags)) or f"Face_{t}")
+            except Exception as exc:  # noqa: BLE001 - a mend that cannot run leaves the mesh as it was
+                print(f"[GMSH-FEA] the stretched elements were not reshaped ({MEND.SHAPE_RULE}): {exc}", file=sys.stderr)
+            # what the CAD forces (elements on a CAD face far narrower than the elements there) is a micro detail the
+            # plan's own filter let through: set aside and named by PLAN-fea-12 below, like the plan's own
+            for rec in shaped:
+                for p in rec.get("forced") or []:
+                    plan.setdefault("micro", []).append({"kind": "face", "size_mm": p["width_mm"], "faces": [p["face"]],
+                                                         "points_m": p.pop("points_m")})
+            for rec in shaped:
+                said = MEND.shape_words(rec) or rec.get("why") or ""
+                print(f"[GMSH-FEA] volume {rec['volume']}: {rec['elements']} stretched element(s) - {said} "
+                      f"({MEND.SHAPE_RULE})", file=sys.stderr)
+            if any(r.get("mended") for r in shaped):
+                improving.append({"stage": "quality_pass", "name": "reshaping stretched elements",
+                                  "changed": f"{sum(int(r.get('mended') or 0) for r in shaped)} reshaped in place"})
         TIMES.log(ws, "detail", improving=improving)
         order = int((plan.get("element") or {}).get("order") or 2)
         settled: dict = {"straightened": 0, "set_aside": [], "cusp_places_m": [], "cusp_elements": 0,
@@ -2402,6 +2430,8 @@ def _mesh(workspace) -> int:
             # LAD-fea-19: the flat or inside-out elements mended in place (gmsh's volumes, fTetWild's parts), and where
             **({"fea_mended": [*mended_gmsh, *((ftw or {}).get("mended") or [])]}
                if mended_gmsh or (ftw or {}).get("mended") else {}),
+            # LAD-fea-20: the stretched elements reshaped in place, and where any could not be
+            **({"fea_shape_mended": shaped} if shaped else {}),
             **({"fea_size_jump": size_jump} if size_jump else {}),
             "sicn_low_fraction": round(low / n_elem, 6) if n_elem else 1.0,
             "fatal": fatal, "size_h": base, "quality_bar": "fea", "sicn_floor": note_floor,
