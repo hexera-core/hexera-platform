@@ -146,13 +146,13 @@ def test_the_card_groups_the_requirements_and_sends_each_edit(live):
     assert [r["what"] for r in model][:4] == ["Modal analysis (SOL 103)", "Static analysis (SOL 101)",
                                              "First 20 modes", "Gravity 1 g in X, Y, Z, 3 subcases"]
     assert all(r["tag"] == "said" for r in model[:4])
-    hexed = _row(c, "3D solid, hex asked")
-    assert hexed["why"].startswith("Next best:") and "10-node tetrahedra" in hexed["why"] and hexed["ctl"] == "solid_hex"
+    hexed = _row(c, "3D solid, hex (swept bricks)")
+    assert not hexed["why"] and hexed["ctl"] == "solid_hex"            # swept by the model route (NOTE-spec4)
     mass = _row(c, "Also add non-structural mass of 2 kg")
     assert mass["why"].startswith("Not possible yet:")                  # shown, never hidden, never faked
     assert "Held (all 6 DOF) at one centre node" in c["text"]
     # the proposed defaults, each part and the deck: under More, closed
-    assert not c["moreOpen"] and c["moreHead"].startswith("More (") and "10-node tetrahedra" in c["more"]
+    assert not c["moreOpen"] and c["moreHead"].startswith("More (") and "8-node bricks (CHEXA)" in c["more"]
     assert "EIGRL: the first 20 modes" in c["more"] and c["bodies"] == 6
     _shot(live, "02_your_model_rows.png")
     if SHOTS:
@@ -195,7 +195,7 @@ def test_the_card_groups_the_requirements_and_sends_each_edit(live):
     # a face picked on the part lights its body's rows
     live.evaluate("window.dispatchEvent(new CustomEvent('hexera:face-picked', {detail: {id: 'Part_3_Face_2'}}))")
     lit = {r["what"] for g in _card(live, sid)["groups"] for r in g["rows"] if r["lit"]}
-    assert {"Aluminium", "Shell (mid-surface)", "1st-order elements"} <= lit and "3D solid, hex asked" not in lit
+    assert {"Aluminium", "Shell (mid-surface)", "1st-order elements"} <= lit and "3D solid, hex (swept bricks)" not in lit
     # Proceed: the panel goes, the card stays (words said after it land there) and the words are read again
     reads = live.evaluate("window.__reads")
     live.evaluate(f"document.querySelector('#gstage-{sid} .gc-proceed').click()")

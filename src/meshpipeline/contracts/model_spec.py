@@ -593,6 +593,8 @@ def deck_lines(spec: Mapping, names: Mapping[str, str] | None = None) -> list[st
 
 
 HEX_NEXT_BEST = "meshed with 10-node tetrahedra - an all-hex mesh of a milled body is not built yet"
+#: NOTE-spec4: a hex body is swept by the model route (engines/model_route) - bricks, first order
+HEX_ORDER_NEXT_BEST = "swept as 8-node bricks (CHEXA) - the hex mesh is first order"
 SHELL_ORDER_NEXT_BEST = "written as first-order shells (CQUAD4 / CTRIA3) - second-order shells are not written yet"
 SOLID_ORDER_NEXT_BEST = "meshed with 10-node tetrahedra - 4-node ones are too stiff to trust"
 LEAVE_OUT_ON_SOLID = "a solid mesh keeps every body - it is meshed with the rest"
@@ -605,14 +607,17 @@ def _without(rows: list, drop: Iterable[int]) -> list:
 
 def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping[str, str] | None = None,
                  edited: Iterable[str] = (), centres: Mapping[str, list] | None = None,
-                 boxes: Mapping[str, list] | None = None) -> list[dict]:
+                 boxes: Mapping[str, list] | None = None, outcome: Mapping | None = None) -> list[dict]:
     """NOTE-spec5: the card's REQUIREMENT ROWS - every setting the spec holds, each as {target: {kind: model | body |
     bodies | face | feature, ids, name}, what (plain words), status (applied | next_best | not_possible) and why,
     source (said | clicked | proposed), key (the action), edit (how the card changes it), remove (the field without it),
     at_mm (where it is on the part), key_row (shown first; proposed rows go under More)}. A body setting shared by
     several bodies is one row. An ask the spec has no field for is a row too, "not possible yet", with its reason -
     never hidden. `edited`: the paths the user set on the card; `centres`: target id -> a point on it (mm); `boxes`:
-    target id -> its box [lo, hi] (mm), outlined on the part while the row is pointed at."""
+    target id -> its box [lo, hi] (mm), outlined on the part while the row is pointed at. `outcome`: what a run made
+    of the asks (model_spec_outcome.json "rows": {"bodies": {id: {"treatment", "status", "why"}}}) - a body's row
+    then says what was made, not what was planned."""
+    made = dict((outcome or {}).get("bodies") or {})
     bodies_spec = spec.get("bodies") or {}
     order = [str(p.get("id")) for p in parts if p.get("id") and not str(p.get("id")).startswith("Feature_")]
     order += sorted((k for k in bodies_spec if k not in order), key=_order)
@@ -702,7 +707,7 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
     shared: dict[tuple, dict] = {}
 
     def body(pid, key, what, value, *, status="applied", why="", source="said", edit=None):
-        k = (key, json.dumps(value, sort_keys=True, default=str), status, source)
+        k = (key, json.dumps(value, sort_keys=True, default=str), what, status, source)
         if k not in shared:
             shared[k] = {"ids": [], "what": what, "key": key, "status": status, "why": why, "source": source,
                          "edit": edit, "value": value}
@@ -714,9 +719,13 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
         def own(f: str, pid: str = pid) -> str:
             return "clicked" if f"bodies.{pid}.{f}" in edits else "said"
         if t:
-            status, why = ("next_best", HEX_NEXT_BEST) if t == "solid_hex" else \
-                ("next_best", LEAVE_OUT_ON_SOLID) if t == "leave_out" and route == "solid" else ("applied", "")
-            what = {"shell": "Shell (mid-surface)", "solid": "3D solid", "solid_hex": "3D solid, hex asked",
+            # NOTE-spec4: hex is swept by the model route; a run that could not sweep says so in its outcome
+            status, why = (("next_best", LEAVE_OUT_ON_SOLID) if t == "leave_out" and route == "solid"
+                           else ("applied", ""))
+            got = made.get(pid) or {}
+            if got.get("status") in STATUSES and got.get("treatment") == t:
+                status, why = str(got["status"]), str(got.get("why") or "")
+            what = {"shell": "Shell (mid-surface)", "solid": "3D solid", "solid_hex": "3D solid, hex (swept bricks)",
                     "leave_out": "Left out of the mesh"}[t]
             body(pid, "treatment", what, t, status=status, why=why, source=own("treatment"),
                  edit={"kind": "treatment"})
@@ -733,14 +742,17 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
         o = b.get("element_order")
         if o in (1, 2):
             status, why = (("next_best", SHELL_ORDER_NEXT_BEST) if eff == "shell" and o == 2 else
-                           ("next_best", SOLID_ORDER_NEXT_BEST) if eff in ("solid", "solid_hex") and o == 1 else
+                           ("next_best", HEX_ORDER_NEXT_BEST) if eff == "solid_hex" and o == 2 else
+                           ("next_best", SOLID_ORDER_NEXT_BEST) if eff == "solid" and o == 1 else
                            ("applied", ""))
             body(pid, "element_order", "1st-order elements" if o == 1 else "2nd-order elements", o, status=status,
                  why=why, source=own("element_order"), edit={"kind": "order"})
         elif eff == "shell":
             body(pid, "element_order", "1st-order shells (CQUAD4 / CTRIA3)", 1, source="proposed",
                  edit={"kind": "order"})
-        elif eff in ("solid", "solid_hex"):
+        elif eff == "solid_hex":
+            body(pid, "element_order", "8-node bricks (CHEXA)", 1, source="proposed", edit={"kind": "order"})
+        elif eff == "solid":
             body(pid, "element_order", "10-node tetrahedra", 2, source="proposed", edit={"kind": "order"})
         if b.get("size_mm") is not None:
             body(pid, "size", f"Elements {_mm(b['size_mm'])}", b["size_mm"], source=own("size_mm"),
@@ -780,7 +792,7 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
 
 def view(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping[str, str] | None = None,
          edited: Iterable[str] = (), centres: Mapping[str, list] | None = None,
-         boxes: Mapping[str, list] | None = None) -> dict:
+         boxes: Mapping[str, list] | None = None, outcome: Mapping | None = None) -> dict:
     """The panel's rows. `parts`: the model's bodies in order ({"id", "name"}) - every body is listed, said or not, so
     the user sees what each will be."""
     bodies = spec.get("bodies") or {}
@@ -801,7 +813,8 @@ def view(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping[str, st
                      "line": body_line(pid, b)})
     nm: dict[str, str] = {str(r["id"]): str(r["name"]) for r in rows}
     nm.update(names or {})
-    return {"rows": requirements(spec, parts=parts, names=names, edited=edited, centres=centres, boxes=boxes),
+    return {"rows": requirements(spec, parts=parts, names=names, edited=edited, centres=centres, boxes=boxes,
+                                 outcome=outcome),
             "bodies": rows,
             "faces": [{"id": k, **v} for k, v in (spec.get("faces") or {}).items()],
             "shell_elements": spec.get("shell_elements"),

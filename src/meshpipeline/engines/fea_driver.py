@@ -676,17 +676,14 @@ def keep_spec(ws: Path, state) -> bool:
 
 def solid_route_told(spec, kind: str) -> list[str]:
     """NOTE-spec2: what a solid run cannot do of the user's model, said as the next best it does (the shell route says
-    its own, engines/body_treatment): a hex asked is 10-node tetrahedra, a body to leave out is meshed with the rest."""
+    its own, engines/body_treatment): a body to leave out is meshed with the rest."""
     from meshpipeline.contracts import model_spec as SPEC
     if kind != "solid" or not spec:
         return []
     t = SPEC.treatments(spec)
     names = {k: str((v or {}).get("name") or k) for k, v in (spec.get("bodies") or {}).items()}
     out = []
-    hexed = [names.get(k, k) for k, v in t.items() if v == "solid_hex"]
-    if hexed:
-        out.append(f"Hex was asked for {', '.join(hexed)}: it is meshed with 10-node tetrahedra instead - an all-hex "
-                   "mesh of a milled body is not built yet.")
+    # (a hex asked goes to the model route, engines/model_route: mesh_as_of)
     gone = [names.get(k, k) for k, v in t.items() if v == "leave_out"]
     if gone:
         out.append(f"{', '.join(gone)} could not be left out of a solid mesh: {'it is' if len(gone) == 1 else 'they are'}"

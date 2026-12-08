@@ -457,14 +457,19 @@ def _arrange(pr: Prism, tol: float) -> None:
             b.AddArgument(f)
     if not moved:
         return
-    b.SetFuzzyValue(tol)
-    b.SetRunParallel(False)
-    b.SetNonDestructive(True)
-    b.Perform()
-    if b.HasErrors():
-        pr.not_prismatic.append("the slabs' sections could not be laid over each other")
-        return
-    cells = faces_of(b.Shape())
+    single = [f for _s, m in moved for f in faces_of(m)]
+    if len(single) == 1:
+        # one flat slab of one face (a plain plate): the face is the one cell (the builder wants two arguments)
+        cells = single
+    else:
+        b.SetFuzzyValue(tol)
+        b.SetRunParallel(False)
+        b.SetNonDestructive(True)
+        b.Perform()
+        if b.HasErrors():
+            pr.not_prismatic.append("the slabs' sections could not be laid over each other")
+            return
+        cells = faces_of(b.Shape())
     pts = np.array([interior_point(c) for c in cells])
     areas = np.array([area(c) for c in cells])
     occ = np.zeros((len(cells), len(pr.slabs)), dtype=bool)

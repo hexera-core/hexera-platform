@@ -142,15 +142,22 @@ def outcome(spec: Mapping, rec: Mapping) -> tuple[dict, list[str]]:
         out["connections"] = {"status": "applied" if made and not skipped else "next_best" if made else "not_possible",
                               "made": made, "skipped": skipped,
                               "why": "" if not skipped else f"{skipped} joint(s) found no mesh nodes round a hole"}
-        told.append(f"{made} bolts as zero-length CBUSH between two RBE2 spiders"
-                    + (f" ({skipped} left out: no mesh nodes round the hole)" if skipped else "") + ".")
+        if made:
+            told.append(f"{made} bolts as zero-length CBUSH between two RBE2 spiders"
+                        + (f" ({skipped} left out: no mesh nodes round the hole)" if skipped else "") + ".")
+        else:
+            out["connections"]["why"] = "no coaxial holes where the bodies meet"
+            told.append("No bolt joint found: no coaxial holes where the bodies meet - the bodies are not joined.")
     cons = (rec.get("constraints") or {}).get("constraints") or []
     if spec.get("constraints"):
         out["constraints"] = [{"at": c.get("at"), "status": "applied" if c.get("made") else "not_possible",
                                "why": c.get("why") or "", "how": c.get("how") or ""} for c in cons]
+        places = spec.get("places") or {}
         for c in cons:
-            told.append((f"Held at {c.get('at')}: {c.get('how')} ({c.get('holes')} holes)." if c.get("made")
-                         else f"Not held at {c.get('at')}: {c.get('why')}."))
+            feature = str(c.get("at") or "").split(":", 1)[-1]
+            where = str((places.get(feature) or {}).get("name") or feature)
+            told.append(f"Held at {where}: {c.get('how')} ({c.get('holes')} holes)." if c.get("made")
+                        else f"Not held at {where}: {c.get('why')}.")
     if spec.get("loads"):
         out["loads"] = {"status": "applied", "cases": len(rec.get("grav_cases") or [])}
     return out, told

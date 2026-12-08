@@ -213,8 +213,6 @@ def _part_of(face_id: str) -> str:
 # the rules' draft
 # #
 
-#: the next best for a hex asked (NOTE-spec2): said on the card from the start
-HEX_WHY = "meshed with 10-node tetrahedra - an all-hex mesh of a milled body is not built yet"
 
 
 def _said(text: str, applied: str, status: str = "applied", why: str = "") -> dict:
@@ -288,7 +286,9 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
             exc_ids = B.named(exc, faces) if exc else []
             named_any = bool(B.named(ask, faces))
             wants_hex = bool(_HEX.search(ask))
-            shell_w, solid_w = bool(_SHELL.search(head)), bool(_SOLID.search(head)) or wants_hex
+            # the general clause's own words: "shell everything except the bottom plate, keep it hex" - the hex is
+            # the exception's, the head is shells
+            shell_w, solid_w = bool(_SHELL.search(head)), bool(_SOLID.search(head)) or (wants_hex and not exc)
             if re.search(r"\b(?:bottom|base|top|lid|side|this|that|these|those)\b", low) and not named_any \
                     and (shell_w or solid_w or _LEAVE.search(ask)):
                 question = question or ("Which part do you mean by \"" + _text_of(ask) + "\"? Click it on the model "
@@ -407,10 +407,8 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
             for key, value, told in MS.read_options(ask):
                 spec.setdefault("options", {})[key] = value
                 done.append(told)
-            if done and _HEX.search(ask) and any(v == "solid_hex" for v in MS.treatments(spec).values()):
-                # NOTE-spec2: no all-hex mesher yet - the next best is said now, not only after the run
-                spec["said"].append(_said(ask, "; ".join(done), "next_best", HEX_WHY))
-            elif done:
+            if done:
+                # (NOTE-spec4: a hex body is swept by the model route; where a spot will not sweep, the run says so)
                 spec["said"].append(_said(ask, "; ".join(done)))
             elif _asks_something(ask):
                 spec["said"].append(_said(ask, "", "not_possible",

@@ -1,0 +1,82 @@
+# Responsibility: Verify NOTE-spec4's model route in small pieces: which specs it takes (bolts, supports, loads, hex),
+# the intake's keys read by the builder's adapter (options, places, names, gravity = a static deck too), what each ask
+# became (applied, or the next best with why), and the viewer's mesh file (one group per body, metres).
+# Boundaries: no CAD and no mesher - the model is built by hand here; the whole route runs in test_body_treatment.
+from __future__ import annotations
+
+import numpy as np
+
+from meshpipeline.contracts import model_spec as MS
+from meshpipeline.engines import model_route as MR
+from meshpipeline.engines import model_spec as SA
+
+
+def _spec(**bodies) -> dict:
+    spec = MS.empty()
+    spec["bodies"] = {k: {"treatment": v} for k, v in bodies.items()}
+    return spec
+
+
+def test_the_route_takes_what_only_the_builder_makes():
+    assert not MR.wanted(None) and not MR.wanted(_spec(Part_1="shell", Part_2="solid"))
+    assert MR.wanted(_spec(Part_1="solid_hex"))
+    for key, val in (("connections", [{"kind": "bolt"}]), ("constraints", [{"kind": "spc"}]),
+                     ("loads", [{"kind": "grav"}])):
+        assert MR.wanted({**_spec(Part_1="shell"), key: val})
+
+
+def test_the_adapter_reads_the_intakes_keys():
+    raw = {**_spec(Part_1="solid_hex", Part_2="shell"), "analysis": ["modal"], "options": {"modes": 20},
+           "loads": [{"kind": "grav", "g": 1.0, "axes": ["x", "y", "z"], "separate_subcases": True}],
+           "places": {"Feature_1": {"name": "24 holes", "part": "Part_1", "ring": True, "ring_diameter_mm": 400.0,
+                                    "centre_mm": [7.5, 300.0, 300.0], "count": 24}}}
+    raw["bodies"]["Part_1"]["name"] = "Bottom plate"
+    spec = SA.read_spec(raw)
+    assert spec.analysis == ("modal", "static")                 # gravity asked: its cases are a static deck
+    assert spec.modes == 20 and spec.fmax_hz is None
+    assert spec.places["Feature_1"]["part"] == "Part_1"
+    assert spec.bodies["Part_1"].name == "Bottom plate"
+
+
+def test_the_outcome_says_each_next_best():
+    spec = _spec(Part_1="solid_hex", Part_2="shell", Part_3="solid_hex")
+    rec = {"labels": {"Part_1": "Bottom plate"}, "bodies": {
+        "Part_1": {"mesh": "swept hexahedra", "hexa": 1200, "penta": 40, "hex_share": 0.97},
+        "Part_2": {"mesh": "projected shells", "shell_not_projected": "the body is not a prism stack"},
+        "Part_3": {"mesh": "swept hexahedra with a local tetrahedra fallback", "hexa": 800, "tetra": 300,
+                   "pyramids": 20}}}
+    out, told = MR.outcome(spec, rec)
+    assert out["bodies"]["Part_1"]["status"] == "applied"
+    assert out["bodies"]["Part_2"]["status"] == "next_best" and "prism" in out["bodies"]["Part_2"]["why"]
+    assert out["bodies"]["Part_3"]["status"] == "next_best" and "tetrahedra" in out["bodies"]["Part_3"]["why"]
+    assert told[0].startswith("Bottom plate: swept hexahedra (1,200 bricks")
+    # the card's rows then say what was made
+    rows = MS.requirements(spec, parts=[{"id": f"Part_{k}"} for k in (1, 2, 3)], outcome=out)
+    hexed = [r for r in rows if r["what"] == "3D solid, hex (swept bricks)"]
+    assert sorted(r["status"] for r in hexed) == ["applied", "next_best"]
+
+
+class _Block:
+    def __init__(self, body, kind, pid, conn):
+        self.body, self.kind, self.pid, self.conn = body, kind, pid, np.array(conn)
+
+
+class _Model:
+    def __init__(self):
+        g = [(i, j, k) for k in (0, 1) for j in (0, 1) for i in (0, 1)]
+        self.nodes = np.array([[i * 10.0, j * 10.0, k * 10.0] for i, j, k in g] + [[0, 0, 50.0], [10, 0, 50.0],
+                                                                                     [10, 10, 50.0], [0, 10, 50.0]])
+        self.blocks = [_Block("Part_1", "CHEXA", 1, [[1, 2, 4, 3, 5, 6, 8, 7]]),
+                       _Block("Part_2", "CQUAD4", 2, [[9, 10, 11, 12]])]
+        self.props = {1: {"kind": "solid"}, 2: {"kind": "shell", "t": 2.0}}
+
+
+def test_the_viewer_mesh_is_one_group_per_body(tmp_path):
+    faces = MR.write_msh(tmp_path / "shell.msh", _Model(), {"Part_1": "Bottom plate"})
+    assert [f["part"] for f in faces] == ["Part_1", "Part_2"]
+    assert faces[0]["solid"] is True and faces[0]["elements"] == 1 and faces[0]["part_name"] == "Bottom plate"
+    assert faces[1]["wall_mm"] == 2.0 and "solid" not in faces[1]
+    text = (tmp_path / "shell.msh").read_text()
+    assert text.startswith("$MeshFormat\n2.2 0 8") and " 0.05\n" in text           # metres
+    n_el = int(text.split("$Elements\n")[1].split("\n")[0])
+    assert n_el == 6 + 1                                                         # the brick's 6 skin faces + 1 quad

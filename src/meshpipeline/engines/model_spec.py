@@ -132,6 +132,11 @@ def read_spec(raw: dict | None) -> ModelSpec:
     elif isinstance(an, (list, tuple)) and _get(raw, "loads"):
         # nothing said of the analysis but loads were: the static run they ask for, and the modes
         spec.analysis = ("modal", "static")
+    loads = _get(raw, "loads")
+    if isinstance(loads, list) and any(isinstance(ld, dict) and str(ld.get("kind") or "").lower() == "grav"
+                                       for ld in loads) and "static" not in spec.analysis:
+        # gravity asked ("modal ... + 1g GRAV each axis"): its cases are static ones - the SOL 101 deck too
+        spec.analysis = (*spec.analysis, "static")
     opt = _get(raw, "options") or {}
     if isinstance(opt, dict):
         md_ = _num(_get(opt, "modes"))
