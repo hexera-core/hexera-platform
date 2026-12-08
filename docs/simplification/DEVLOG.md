@@ -4245,3 +4245,48 @@ Live, bbd151f98 (passes 164-165: no marking buttons without a face map): own loa
 marked supports and loads, less than 0.001% (limit 0.10%), the check 136 s, staging 3.3 s; the buttons shown on a part
 with its map and the picks made; the three progress lines; marks: stale 409, ok 200; unticked: succeeded, no section;
 ticked: succeeded, 24 fillets at 0.003% under the standard load (check 38 s).
+
+## 2026-12-07 - a 487-part breadth screen, and a removal call that never ran past its clock
+
+A colleague's complex_cad set (487 STEP parts: ABC/Onshape, FreeCAD, KiCad, NIST, SO-ARM and others; kept off the
+repo, the ABC licence is internal testing only) run through `simplify_step_file` at 9839cb097 on the bench, four
+slots each pinned to two physical cores (the e2-standard-4 worker), product settings. Also main's snappy wall bill
+(analysis + wall_price) before and after each simplification.
+
+| outcome | parts |
+|---|---|
+| simplified | 34 (7%): check mesh -8% median, -36% to -55% at best; 155 blends, 66 holes |
+| too large for the check (500k tets) | 134 (28%) |
+| nothing removable | 107 (22%) |
+| the check's 120 s clock ran out | 79 (16%) - 21 of them would have cut the check mesh by 20% or more |
+| the removal's 60 s clock | 37 (8%) |
+| nothing within the budget | 38 (8%) |
+| the kernel removed nothing | 24 (5%) |
+| killed by the screen at 20 min | 9 |
+
+**The defect: a removal kernel call ran on past its clock.** The removal's clock only stopped new calls: on 41 parts
+one `BRepAlgoAPI_Defeaturing` call ran past 60 s - 28 past 2 min, 17 past 5, 7 past 10, and the 9 killed past 20
+(two probed: stuck in `verify.defeature` from `remove_features`). In the worker that is the attempt's whole 600 s spent
+and its thread left holding a core - about 3% of parts - for a refusal. Fix: each removal call runs in a pooled child
+(`verify.defeature_in_child`, kind `defeature` in ChildPool: the part out and back as BREP, as every job of the module)
+killed `REMOVE_GRACE_S` (15 s) past the removal's clock; a stopped call leaves its features late, the refusal and its
+words unchanged. The grace: the one simplified part whose removal overran 60 s took 64.8 s. Bench, the four worst
+(18 to over 20 min before): 77-83 s each, refused late, as before. A kernel crash in the call now fails the call, not
+the worker. The check's own Booleans (pieces, the bound's groups, the package) stay in-process, bounded by the
+attempt's clock.
+
+**CFD: the FEA simplification does nothing for snappy** - main's wall estimate moved +0.2% median on the 34. The
+feature-edge band is 54% of the wall median, and on 435 of 478 parts main's +2 cap already holds the edge level below
+what min_feature asks. One edge level less: -44% wall median (estimate). Real snappyHexMesh on main's own written cases
+(8 parts): -22% to -40% cells; filling small holes -2% to -45% (only where they set the level). Flow checks
+(cfd_harness, laminar Re 500, edge s+2 vs s+1, 6 parts): cells -8% to -55%, drag and pressure drop -0.1% to -0.5%
+against a 0.03-0.23% mesh-noise floor (a small consistent low bias). The turbulent repeat is running.
+
+Kept: the check's clock is the next limit (79 parts, the costliest originals: the bound must solve the original, then
+keeps back 1.5 of that solve for the package); the check's mesh is no proxy for the delivered one (PVC elbow -9% in the
+check, +0.1% delivered; tee_dn50 +2%, -12%), so no "no gain" gate is built on it.
+
+Live breadth (10 parts, ticked against unticked, delivered elements): SK08 -34%, heat sink -16%, KFL08 -15%, tee_dn50
+-12%, tee_reducing -10%, PVC elbow +0.1% (said "to make the mesh smaller"); refused: holeplate_r2 and nist_ctc_05 (the
+check's clock), lbracket_a (budget), Nema-17 bracket (corners). A spot preemption mid-run (nist_ctc_05) was re-run by
+main's reaper 35 min later.

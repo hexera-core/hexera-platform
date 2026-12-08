@@ -667,6 +667,78 @@ def test_one_at_a_time_removal_starts_no_kernel_call_past_its_deadline(tmp_path,
     assert failed == {fid: REMOVE_LATE_WHY for fid, _ in feats}
 
 
+class _Kids:
+    """A stand-in for simplify_step_file's kernel children: each call answers `answer` and records its budget."""
+
+    def __init__(self, answer):
+        self.answer, self.budgets = answer, []
+
+    def call(self, shape, sigs, tol, budget_s):
+        self.budgets.append(budget_s)
+        return self.answer(shape, sigs, tol)
+
+
+def test_a_removal_call_the_clock_stopped_leaves_its_features_late_never_failed(tmp_path):
+    import time
+
+    from meshpipeline.cad.simplify import simplify as S
+    shape, feats, tol = _plate_features(tmp_path)
+    kids = _Kids(lambda shape, sigs, tol: (None, "timed out", True))
+    token = S._KERNEL.set(kids)
+    try:
+        out, removed, failed = S.remove_features(shape, feats, tol, deadline=time.monotonic() + 10.0)
+    finally:
+        S._KERNEL.reset(token)
+    assert out is shape and removed == []
+    # every call was stopped: each feature it held is late (the clock's words), never "the kernel refused it"
+    assert failed == {fid: S.REMOVE_LATE_WHY for fid, _ in feats}
+    # each call may run REMOVE_GRACE_S past the removal's clock, never further
+    assert kids.budgets and all(10.0 + S.REMOVE_GRACE_S - 1.0 < b <= 10.0 + S.REMOVE_GRACE_S for b in kids.budgets)
+
+
+def test_a_removal_call_in_a_child_keeps_what_the_child_removed(tmp_path):
+    from meshpipeline.cad.simplify import simplify as S
+    shape, feats, tol = _plate_features(tmp_path)
+
+    def in_process(shape, sigs, tol):
+        faces = V.find_faces(shape, sigs, tol)
+        out, why = V.defeature(shape, faces)
+        return out, why, False
+    kids = _Kids(in_process)
+    token = S._KERNEL.set(kids)
+    try:
+        out, removed, failed = S.remove_features(shape, feats, tol)
+    finally:
+        S._KERNEL.reset(token)
+    assert sorted(removed) == sorted(f for f, _ in feats) and failed == {}
+    assert kids.budgets == [float(scfg.CAD_SIMPLIFY_REMOVE_S) + S.REMOVE_GRACE_S]   # no clock: one removal clock
+
+
+def test_simplify_step_file_removes_in_a_child_and_closes_it_whatever_happens(tmp_path, monkeypatch):
+    from meshpipeline.cad.simplify import simplify as S
+    calls, closed = [], []
+    real_call, real_close = S._KernelChildren.call, S._KernelChildren.close
+
+    def call(self, *a, **k):
+        calls.append(1)
+        return real_call(self, *a, **k)
+
+    def close(self):
+        closed.append(self._pool is not None)
+        real_close(self)
+    monkeypatch.setattr(S._KernelChildren, "call", call)
+    monkeypatch.setattr(S._KernelChildren, "close", close)
+    src = _write_plate(tmp_path / "part.step")
+    simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0, 2.0}))
+    assert _holes_in(tmp_path / "out.step") == []          # the holes came off, in the child
+    assert calls and closed == [True] and S._KERNEL.get() is None
+    # a refusal before any removal starts no child, and still closes
+    with pytest.raises(SimplifyRefused):
+        simplify_step_file(src, tmp_path / "none.step", feature_ids=["nothing-of-this-part"],
+                           verifier=_verifier({4.0}))
+    assert closed == [True, False] and S._KERNEL.get() is None
+
+
 def test_without_a_deadline_each_feature_is_removed_alone_after_the_combined_call_fails(tmp_path, monkeypatch):
     from meshpipeline.cad.simplify.simplify import remove_features
     shape, feats, tol = _plate_features(tmp_path)

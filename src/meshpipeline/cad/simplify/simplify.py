@@ -25,11 +25,14 @@ accepted ones, and that is what is written.
 """
 from __future__ import annotations
 
+import contextvars
+import functools
 import logging
 import math
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -101,6 +104,74 @@ def eligible(candidates: Sequence[FeatureCandidate], lc, diag: float, *,
 
 #: why a feature the removal's clock did not reach stays in the part
 REMOVE_LATE_WHY = "not tried: the removal reached its time limit"
+#: how far past the removal's clock a kernel call that started inside it may run before its child is killed: of the
+#: 487 complex_cad parts (7 Dec) the one simplified part whose removal overran the 60 s clock took 64.8 s; the 41
+#: whose calls ran on past it (65 s to over 20 minutes) never simplified
+REMOVE_GRACE_S = 15.0
+
+
+class _KernelChildren:
+    """The removal's kernel calls in children (verify.defeature_in_child), for one simplify_step_file: the pool and its
+    work directory are made at the first call - a refusal before any removal starts no child - and closed after."""
+
+    def __init__(self) -> None:
+        self._pool: Any = None          # verify.ChildPool, made at the first call
+        self._root: Path | None = None
+        self._n = 0
+
+    def call(self, shape, sigs, tol: float, budget_s: float):
+        import tempfile
+
+        from meshpipeline.cad.simplify import verify as V
+        if self._pool is None:
+            self._pool = V.ChildPool()
+            self._root = Path(tempfile.mkdtemp(prefix="simplify-remove-"))
+        self._n += 1
+        assert self._root is not None
+        return V.defeature_in_child(shape, sigs, tol, budget_s=budget_s, runner=self._pool.run,
+                                    work=self._root / f"call{self._n}")
+
+    def close(self) -> None:
+        import shutil
+        if self._pool is not None:
+            self._pool.close()
+        if self._root is not None:
+            shutil.rmtree(self._root, ignore_errors=True)
+
+
+#: the children of the simplify_step_file running in this thread (asyncio.to_thread runs it in a copy of the context);
+#: None - a direct call of remove_features, as the tests make - makes each kernel call in this process
+_KERNEL: contextvars.ContextVar[_KernelChildren | None] = contextvars.ContextVar("simplify_kernel", default=None)
+
+
+def _defeature(shape, faces, sigs, tol: float, deadline: float | None):
+    """One removal kernel call (verify.defeature), BOUNDED when simplify_step_file runs: in a child killed
+    REMOVE_GRACE_S past `deadline` (a call never runs on past the removal's clock), its feature then late
+    (REMOVE_LATE_WHY). (result or None, why)."""
+    from meshpipeline.cad.simplify.verify import defeature
+    kids = _KERNEL.get()
+    if kids is None:
+        return defeature(shape, faces)
+    left = (deadline - time.monotonic()) if deadline is not None else float(scfg.CAD_SIMPLIFY_REMOVE_S)
+    out, why, stopped = kids.call(shape, sigs, tol, max(left, 0.0) + REMOVE_GRACE_S)
+    if stopped:
+        logger.info("simplify: a defeaturing call ran past the removal's clock and was stopped")
+        return None, REMOVE_LATE_WHY
+    return out, why
+
+
+def _kernel_in_children(fn):
+    """simplify_step_file's removal kernel calls each in a child (_KERNEL), closed when it returns or raises."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        kids = _KernelChildren()
+        token = _KERNEL.set(kids)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _KERNEL.reset(token)
+            kids.close()
+    return wrapper
 
 
 def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
@@ -111,7 +182,7 @@ def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
     so afterwards each feature counts as removed only when none of its faces is still there. When that call fails,
     one at a time - each a kernel call on the whole part (10 s each on nist_ftc_07) - and none started after
     `deadline` (time.monotonic()): a feature not tried stays in the part."""
-    from meshpipeline.cad.simplify.verify import defeature, face_sigs, find_faces
+    from meshpipeline.cad.simplify.verify import face_sigs, find_faces
 
     index = face_sigs(shape)
     located = []
@@ -130,7 +201,8 @@ def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
         failed.update(dict.fromkeys((fid for fid, _, _ in located), REMOVE_LATE_WHY))
         return shape, [], failed
 
-    out, why = defeature(shape, [f for _, _, faces in located for f in faces])
+    out, why = _defeature(shape, [f for _, _, faces in located for f in faces],
+                          [s for _, sigs, _ in located for s in sigs], tol, deadline)
     if out is not None:
         after = face_sigs(out)
         removed = []
@@ -171,7 +243,7 @@ def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
         if faces is None:
             failed[fid] = "its faces were not found after an earlier removal"
             continue
-        nxt, why_one = defeature(cur, faces)
+        nxt, why_one = _defeature(cur, faces, sigs, tol, deadline)
         if nxt is None:
             failed[fid] = why_one
         elif any(find_faces(nxt, [s], tol) is not None for s in sigs):
@@ -714,6 +786,7 @@ def _rows(chosen, skipped, failed, verdict) -> list[dict]:
     return rows
 
 
+@_kernel_in_children
 def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence[str] | None = None,
                        verifier: Callable | None = None, held_faces: Sequence[int] = (),
                        loaded_faces: Sequence[int] = (), picks: Mapping | None = None,
@@ -821,7 +894,8 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     sigs = {c.id: tuple(all_sigs[i - 1] for i in c.faces) for c in chosen}
     tol = 1e-5 * diag
 
-    # THE REMOVAL'S OWN CLOCK (CAD_SIMPLIFY_REMOVE_S): kernel calls cannot be stopped, but no new one starts after it
+    # THE REMOVAL'S OWN CLOCK (CAD_SIMPLIFY_REMOVE_S): no kernel call starts after it, and one running is stopped
+    # REMOVE_GRACE_S past it (its child killed: _defeature)
     t_remove = time.monotonic()
     removal_deadline = min(deadline, t_remove + float(scfg.CAD_SIMPLIFY_REMOVE_S))
     simplified, removed, failed = remove_features(shape, [(c.id, sigs[c.id]) for c in chosen], tol,

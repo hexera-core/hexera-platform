@@ -909,6 +909,54 @@ def test_a_pooled_child_out_of_time_is_killed_and_never_reused(tmp_path):
         pool.close()
 
 
+def _plate_with_hole():
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    plate = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(100, 40, 8)).Shape()
+    hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(50, 20, -1), gp_Dir(0, 0, 1)), 3.0, 10.0).Shape()
+    shape = BRepAlgoAPI_Cut(plate, hole).Shape()
+    wall = [s for s, _ in V.face_sigs(shape) if s.kind == "cyl"]
+    assert wall
+    return shape, wall
+
+
+def test_a_removal_kernel_call_runs_in_a_pooled_child_and_comes_back_as_a_shape(tmp_path):
+    shape, wall = _plate_with_hole()
+    pool = V.ChildPool()
+    try:
+        out, why, stopped = V.defeature_in_child(shape, wall, 1e-4, budget_s=120.0, runner=pool.run,
+                                                 work=tmp_path / "c1")
+        assert len(pool._idle) == 1                       # pooled, as a piece is: the start is paid once
+        again, _, _ = V.defeature_in_child(shape, wall, 1e-4, budget_s=120.0, runner=pool.run, work=tmp_path / "c2")
+    finally:
+        pool.close()
+    assert why == "" and stopped is False and out is not None and again is not None
+    assert not [s for s, _ in V.face_sigs(out) if s.kind == "cyl"]       # the hole is gone
+    assert V.volume(out) == pytest.approx(100 * 40 * 8, rel=1e-6)
+    assert not list((tmp_path / "c1").glob("*.brep"))                         # the part's copies are not left behind
+
+
+def test_a_removal_kernel_call_the_clock_stopped_says_so(tmp_path):
+    shape, wall = _plate_with_hole()
+    seen = []
+    out, why, stopped = V.defeature_in_child(
+        shape, wall, 1e-4, budget_s=7.5, work=tmp_path / "c",
+        runner=lambda spec, budget_s: seen.append((spec["kind"], budget_s)) or {"ok": False, "why": "timed out",
+                                                                                  "timed_out": True})
+    assert (out, stopped) == (None, True) and V.out_of_time(why) and seen == [(V.DEFEATURE, 7.5)]
+
+
+def test_a_removal_kernel_call_whose_faces_are_not_in_the_part_fails_with_why(tmp_path):
+    shape, wall = _plate_with_hole()
+    elsewhere = [V.FaceSig("cyl", wall[0].area, (999.0, 999.0, 999.0))]
+    V.write_brep(shape, tmp_path / "p.brep")
+    answer = V.defeature_job({"brep": str(tmp_path / "p.brep"), "out": str(tmp_path / "o.brep"), "tol": 1e-4,
+                              "sigs": [s.to_dict() for s in elsewhere]})
+    assert answer == {"ok": False, "why": "its faces were not found in the part"}
+    assert not (tmp_path / "o.brep").exists()
+
+
 def test_a_whole_part_solve_never_goes_to_a_pooled_child(tmp_path, monkeypatch):
     fresh: list = []
     monkeypatch.setattr(V, "run_job_in_child", lambda spec, budget_s: fresh.append(spec["kind"]) or {"ok": True})

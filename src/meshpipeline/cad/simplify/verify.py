@@ -216,6 +216,10 @@ def out_of_time(answer) -> bool:
 
 DRIVER = "driver"
 PIECE = "piece"
+#: one BRepAlgoAPI_Defeaturing call of the removal, in a child (defeature_in_child): a kernel call cannot be stopped in
+#: the worker's own process, and on 41 of the 487 complex_cad parts one ran past the removal's 60 s clock - 7 for over
+#: 10 minutes, 9 for over 20 (7 Dec) - the attempt's whole clock spent, and a worker core held, for nothing kept
+DEFEATURE = "defeature"
 
 
 class VerifyUnavailable(RuntimeError):
@@ -537,6 +541,16 @@ def write_brep(shape, path: Path) -> None:
     BRepTools.Write_s(shape, str(path))
 
 
+def read_brep(path: Path):
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepTools import BRepTools
+    from OCP.TopoDS import TopoDS_Shape
+    shape = TopoDS_Shape()
+    if not BRepTools.Read_s(shape, str(path), BRep_Builder()) or shape.IsNull():
+        raise OSError(f"no shape could be read from {Path(path).name}")
+    return shape
+
+
 @dataclass(frozen=True, slots=True)
 class FaceSig:
     """A face named by what it IS, so it can be found again in another shape that contains it
@@ -609,6 +623,47 @@ def defeature(shape, faces) -> tuple[Any | None, str]:
     if _face_count(out) == _face_count(shape) and abs(volume(out) - v0) <= 1e-9 * abs(v0):
         return None, "defeaturing left the shape unchanged"
     return out, ""
+
+
+def defeature_job(spec: Mapping) -> dict:
+    """The child's side of defeature_in_child: read the part, find the faces by what they are, make the one call, write
+    what it made. {"ok": True} with the result at spec["out"], or {"ok": False, "why"} - defeature's own reasons."""
+    shape = read_brep(Path(spec["brep"]))
+    sigs = []
+    for s in spec["sigs"]:
+        cx, cy, cz = (float(v) for v in s["centroid"])
+        sigs.append(FaceSig(str(s["kind"]), float(s["area"]), (cx, cy, cz)))
+    faces = find_faces(shape, sigs, float(spec["tol"]))
+    if faces is None:
+        return {"ok": False, "why": "its faces were not found in the part"}
+    out, why = defeature(shape, faces)
+    if out is None:
+        return {"ok": False, "why": why}
+    write_brep(out, Path(spec["out"]))
+    return {"ok": True}
+
+
+def defeature_in_child(shape, sigs: Sequence[FaceSig], tol: float, *, budget_s: float, runner: Callable,
+                       work: Path) -> tuple[Any | None, str, bool]:
+    """defeature(shape, the faces of `sigs`), made in a child `runner(spec, budget_s)` runs and kills at `budget_s`
+    (ChildPool.run): (result or None, why not, whether the clock stopped it). The part goes to the child and back as
+    BREP, as every job of this module's does; a child that crashes in the kernel fails this call, never the worker."""
+    work.mkdir(parents=True, exist_ok=True)
+    src, out = work / "part.brep", work / "out.brep"
+    try:
+        write_brep(shape, src)
+        spec = {"kind": DEFEATURE, "brep": str(src), "out": str(out), "tol": float(tol), "work": str(work),
+                "sigs": [s.to_dict() for s in sigs]}
+        answer = runner(spec, max(float(budget_s), 0.0))
+        if not answer.get("ok"):
+            return None, str(answer.get("why") or "defeaturing failed"), out_of_time(answer)
+        try:
+            return read_brep(out), "", False
+        except OSError as exc:
+            return None, f"the defeatured shape could not be read back: {exc}", False
+    finally:
+        for p in (src, out):
+            p.unlink(missing_ok=True)
 
 
 def wall_thickness(shape, diag: float, *, percentile: float = 10.0, max_rays: int = 3000) -> float | None:
@@ -1135,8 +1190,9 @@ class ChildPool:
         self._stopping = False                          # kill_whole was called: no whole-part solve is wanted now
 
     def run(self, spec: Mapping, budget_s: float) -> dict:
-        """The runner: a piece in a pooled child, anything else in a fresh one. NEVER raises."""
-        if spec.get("kind") != PIECE:
+        """The runner: a piece or a removal's kernel call in a pooled child, anything else in a fresh one. NEVER
+        raises."""
+        if spec.get("kind") not in (PIECE, DEFEATURE):
             with self._lock:
                 if self._stopping or self._closed:
                     return {"ok": False, "why": "the whole-part solve was no longer wanted"}
@@ -1292,7 +1348,7 @@ def _run_spec(spec_path: Path) -> None:
         from meshpipeline.cad.simplify import fe_solve
         fe_solve.THREADS = int(spec["threads"])   # the row slabs and element batches of this child's solve
     try:
-        res = run_job(spec, deadline=deadline)
+        res = defeature_job(spec) if spec.get("kind") == DEFEATURE else run_job(spec, deadline=deadline)
     except Exception as exc:  # noqa: BLE001 - one bad job is a failed row, not a dead parent
         res = {"ok": False, "why": f"{type(exc).__name__}: {exc}"[:300]}
     Path(spec["answer"]).write_text(json.dumps(res, default=float))
