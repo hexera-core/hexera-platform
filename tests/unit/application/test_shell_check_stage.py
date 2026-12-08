@@ -294,6 +294,94 @@ def test_the_confirmed_choice_is_read_into_the_run(store):
     assert sc.confirmed_mesh_as(SID, [{"text": "mesh it as a shell"}]) == "solid"
 
 
+def _tiny_stl(path: Path) -> Path:
+    """A closed tetrahedron as an ASCII STL: a triangle file, no faces to find a mid-surface on."""
+    v = [(0, 0, 0), (10, 0, 0), (0, 10, 0), (0, 0, 10)]
+    tris = [(0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3)]
+    rows = ["solid tiny"]
+    for a, b, c in tris:
+        rows += ["facet normal 0 0 0", "outer loop", *(f"vertex {x} {y} {z}" for x, y, z in (v[a], v[b], v[c])),
+                 "endloop", "endfacet"]
+    path.write_text("\n".join([*rows, "endsolid tiny", ""]))
+    return path
+
+
+def _stl_facts(tmp_path: Path) -> dict:
+    """The upload's facts as the geometry check reads a triangle file (cad/regions), as stored in scout.json."""
+    from meshpipeline.cad.regions import regions_of
+
+    facts = regions_of(_tiny_stl(tmp_path / "part.stl")).as_facts()
+    assert facts["source_format"] == "stl"
+    return {**facts, "validity": {"kind": "triangles"}}
+
+
+def _proceeded_solid(store, facts: dict | None) -> None:
+    """Proceed pressed with nothing shell-related picked on the stage (a solid, no shell asked)."""
+    store.objects[f"sessions/{SID}/geometry_check/confirmed.json"] = json.dumps(
+        {"fea_mesh_as": "solid", "fea_mesh_as_picked": ""}).encode()
+    if facts is not None:
+        store.objects[f"sessions/{SID}/geometry_check/scout.json"] = json.dumps(
+            {"status": "ready", "facts": facts}).encode()
+
+
+def test_a_shell_asked_in_a_note_after_proceed_on_a_triangle_file_is_a_solid_and_said(store, tmp_path):
+    """The note-after-Proceed path on an STL: the triangles check is taken before the run, so the part never goes to
+    the shell run (which has no faces to work on) - it is a solid, with the stage's own sentence for the result."""
+    _proceeded_solid(store, _stl_facts(tmp_path))
+    note = [{"text": "mesh it as a shell"}]
+    assert sc.confirmed_choice(SID, note) == ("solid", sc.TRIANGLES_WHY)
+    assert sc.confirmed_mesh_as(SID, note) == "solid"
+    # no shell asked: nothing to say
+    assert sc.confirmed_choice(SID, [{"text": "40k elements"}]) == ("solid", "")
+    assert sc.confirmed_choice(SID) == ("solid", "")
+    # a CAD file asked the same way is still a shell, as before
+    _proceeded_solid(store, CAD)
+    assert sc.confirmed_choice(SID, note) == ("shell", "")
+    # facts that cannot be read: the note's shell stands, as before (the shell run says what it could not make)
+    store.objects.pop(f"sessions/{SID}/geometry_check/scout.json")
+    assert sc.confirmed_choice(SID, note) == ("shell", "")
+
+
+def test_the_triangles_sentence_reaches_the_result_words(store, tmp_path, monkeypatch):
+    """The sentence settled before the run is said where the run's result words go: the FEA driver keeps it as a
+    remark (the mesh design's notes row reads it), and the result's "From your notes" lines carry it - once - even
+    when no driver kept it."""
+    from meshpipeline.application.pipeline_run import _notes_remarks
+    from meshpipeline.contracts.user_notes import read_remarks
+    from meshpipeline.engines import fea_driver as FD
+
+    _proceeded_solid(store, _stl_facts(tmp_path))
+    notes = [{"text": "please mesh it as a shell"}]
+    mesh_as, why = sc.confirmed_choice(SID, notes)
+    state = {"fea_mesh_as": mesh_as, "fea_mesh_as_why": why, "user_notes": notes}
+    assert FD.mesh_as_of(state) == "solid"
+    # whichever driver ran, the result says it
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    final = {**state, "openfoam_workspace": str(ws)}
+    assert sc.TRIANGLES_WHY in _notes_remarks(final)
+    # the FEA driver keeps it as a remark and cites it, and the result says it once
+    cited: list = []
+    monkeypatch.setattr(FD, "_cite", lambda job_id, entries: cited.extend(entries))
+    assert FD.tell_mesh_as(ws, state, job_id="j") == sc.TRIANGLES_WHY
+    assert read_remarks(ws) == [sc.TRIANGLES_WHY]
+    assert cited and cited[0]["words"] == sc.TRIANGLES_WHY
+    assert _notes_remarks(final).count(sc.TRIANGLES_WHY) == 1
+    # the result message the user reads carries it
+    from meshpipeline.application import final_result as fr
+    base = fr.build_final_result(
+        job_id="j", owner_id="u", status=fr.TerminalStatus.succeeded, engine="gmsh",
+        purpose="fea_solid", dimensionality="3D", approved_snapshot_id="", executor_success=True,
+        reviewer_verdict="PASS", failed_gate="", api_failure="", attempts=1, attempts_max=3,
+        required_ready=True, delivered_types=["mesh"], optional_warnings=[])
+    assert sc.TRIANGLES_WHY in fr.render_message(fr.with_notes_remarks(base, _notes_remarks(final)))
+    # nothing to say: nothing kept
+    other = tmp_path / "ws2"
+    other.mkdir()
+    assert FD.tell_mesh_as(other, {"fea_mesh_as": "solid"}, job_id="j") == ""
+    assert read_remarks(other) == []
+
+
 @pytest.mark.parametrize("settled,row", [("shell", "Shell (mid-surface, plate elements)"),
                                          ("mixed", "Shell + solid (thin walls shell, thick regions solid)"),
                                          ("solid", None)])

@@ -1,4 +1,4 @@
-# Responsibility: FEATURE-ALIGNED SHELL MESHING (SHMESH-141) on the whole-part quad route (SHMESH-120): the part's
+# Responsibility: FEATURE-ALIGNED SHELL MESHING (SHMESH-149) on the whole-part quad route (SHMESH-120): the part's
 # features are meshed first, as an engineer lays them out by hand - every fillet or bend (a narrow curved strip with
 # four sides) as mapped rows of quads along its length, its rows across set from its width and curvature within the
 # detail-at-features level, and every washer ring as one row of quads round its hole - and the quad mesher fills the
@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-#: SHMESH-141 switches: fillet / bend strips as mapped rows; washer rings as one zipped row of quads
+#: SHMESH-149 switches: fillet / bend strips as mapped rows; washer rings as one zipped row of quads
 STRIPS = True
 RINGS = True
 #: a curved face is a strip when twice its area over its boundary's length (its mean width) is under NARROW times
@@ -177,7 +177,7 @@ def _first_count(gmsh, curves: list[int]) -> int:
 
 
 def rows_across(width: float, turn: float, *, size: float, fmin: float, high: float | None) -> int:
-    """SHMESH-141: rows of quads across a strip `width` wide turning `turn` radians: CURVE_PER_QUARTER a
+    """SHMESH-149: rows of quads across a strip `width` wide turning `turn` radians: CURVE_PER_QUARTER a
     quarter-turn wanted, each element held between the level's smallest `fmin` and `size` (and the longest edge
     `high`); at least one."""
     want = size
@@ -212,7 +212,7 @@ def _spread(total: int, lengths: list[float], even: bool) -> list[int]:
 
 def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high: float | None,
          rings: set[int] | frozenset = frozenset(), held: dict[int, int] | None = None) -> Plan:
-    """SHMESH-141: which faces are feature strips (mapped rows), their counts, and what is kept out of the quad
+    """SHMESH-149: which faces are feature strips (mapped rows), their counts, and what is kept out of the quad
     mesher. `size_of`, `fmin`, `high` in model units; `rings`: the washer annuli (kept out already); `held`: curve
     counts another step set (kept: a strip that needs another count there falls back)."""
     P = Plan()
@@ -472,7 +472,7 @@ def _side_nodes(gmsh, curves: list[int], start_xyz: np.ndarray) -> tuple[list[in
 
 
 def mesh_strip(gmsh, t: int, sides: list[list[int]], r: int) -> str | None:
-    """SHMESH-141: a strip as `r` rows of quads between the nodes its two long sides carry (Coons blend of its four
+    """SHMESH-149: a strip as `r` rows of quads between the nodes its two long sides carry (Coons blend of its four
     sides, set onto the face); None when made, else why not (the face is then meshed after by Frontal quads)."""
     a, e1, b, e2 = sides
     try:
@@ -552,7 +552,7 @@ def mesh_strip(gmsh, t: int, sides: list[list[int]], r: int) -> str | None:
 
 # ------------------------------------------------------------------ slot washers (drawn before the first mesh)
 
-#: SHMESH-141: a slot (two straight sides, two half-circle ends) in a flat face gets a washer too - one row of quads
+#: SHMESH-149: a slot (two straight sides, two half-circle ends) in a flat face gets a washer too - one row of quads
 #: round it, its ring drawn at a constant offset, every piece of the ring carrying its hole piece's count
 SLOTS = True
 #: the ring's width: about the end radius, never over the face's size nor under the shortest edge
@@ -618,7 +618,7 @@ def _even(x: float, least: int) -> int:
 
 def imprint_slots(gmsh, tag_of: dict[int, int], size_of: dict[int, float], *, low: float | None,
                   high: float | None, skip: set[int] | frozenset = frozenset()) -> tuple[list[dict], dict[str, int]]:
-    """SHMESH-141: every slot of a flat face (one inner loop of two lines and two half-circles, shared with no other
+    """SHMESH-149: every slot of a flat face (one inner loop of two lines and two half-circles, shared with no other
     face) gets its washer ring drawn: the face is cut along the ring (a copy tried first), `tag_of` follows. Returns
     ([{"annulus", "hole", "ring", "counts": {curve: segments}}], {why a slot has none: count}). Never raises: a face
     that fails keeps no slot ring."""

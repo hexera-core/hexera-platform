@@ -542,8 +542,12 @@ from meshpipeline.application.dispatch_types import register_run_entry  # noqa: 
 def _notes_remarks(final_state) -> list:
     """The 'From your notes' lines the delivered attempt's steps left (contracts/user_notes), then a line for each
     spot marked for a second look that no step spoke of (VER-18, engines/marked_spots); [] for a run with neither.
-    Never raises: a remark is never worth a run."""
+    Never raises: a remark is never worth a run. A shell asked for that was meshed as a solid before any shell run (a
+    triangle file: fea_mesh_as_why) is always one of them, whichever driver ran."""
     said = _remarks_of_notes(final_state)
+    why = str(final_state.get("fea_mesh_as_why") or "").strip()
+    if why and why not in said:
+        said = [why, *said]
     try:
         from meshpipeline.engines.marked_spots import result_lines
         return [*said, *result_lines(final_state, said)]
@@ -948,9 +952,10 @@ async def _run_async(req: JobRequest) -> dict:
             _part_matches, str(session_id or ""), req.user_notes, request_txt)
         # SHSTAGE-5: SHELL OR SOLID, as settled on the stage at Proceed (solid when nothing says) - or a shell the
         # user asked for in a note on the request card after it
-        from meshpipeline.application.shell_check import confirmed_mesh_as
-        initial_state["fea_mesh_as"] = await asyncio.to_thread(confirmed_mesh_as, str(session_id or ""),
-                                                               req.user_notes)
+        # (a shell asked in a note on a triangle file is a solid, with the sentence the result says: fea_mesh_as_why)
+        from meshpipeline.application.shell_check import confirmed_choice
+        initial_state["fea_mesh_as"], initial_state["fea_mesh_as_why"] = await asyncio.to_thread(
+            confirmed_choice, str(session_id or ""), req.user_notes)
         # SHSTAGE-8: a shell's elements as the user clicked them on the stage ("" when they left the control as it
         # started: the notes and settings decide, STD-4)
         from meshpipeline.application.shell_elements import confirmed as _confirmed_elements

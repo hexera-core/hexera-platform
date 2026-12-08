@@ -27,7 +27,7 @@ and the rules turn it into the set every route reads (`requirements`):
     {"sizes": {"global_mm", "min_edge_mm", "max_edge_mm", "growth", "thickness_mm", "near_wall_mm"},  # None: not asked
      "kind": {"shell": "quads" | "triangles" | None, "tria_percent_max": None | p, "order": None | "linear" | "quadratic",
               "structure": "free" | "no_washers" | "structured" (only when said),
-              "feature_detail": "strict" | "low" | "medium" | "high" (only when said, SHMESH-141)},
+              "feature_detail": "strict" | "low" | "medium" | "high" (only when said, SHMESH-149)},
      "cells": {"target", "ceiling", "floor"},                                              # a cell or element count
      "layers": {"count", "first_mm", "total_mm", "growth", "y_plus"},                      # the boundary layers
      "local": [{"id", "where", "what", "mm", "quote"}],                                    # sizes in one named place
@@ -100,12 +100,12 @@ KINDS = ("quads_only", "triangles_only", "max_triangle_percent", "linear", "quad
 #: SHMESH-43: the mesh's PATTERN (a shell's): "free_mesh" (no washers, no mapped faces), "no_washers", "structured"
 #: (washers and mapped quads: what the shell mesh does anyway) - one slot, kind["structure"]
 PATTERNS = {"free_mesh": "free", "no_washers": "no_washers", "structured": "structured"}
-#: SHMESH-141: what each level is, in plain words (the feature's smallest element as a share of the global size)
+#: SHMESH-149: what each level is, in plain words (the feature's smallest element as a share of the global size)
 FEATURE_WORDS = {"strict": "detail at features: strict - every element between your shortest and longest edge",
                  "low": "detail at features: low - elements at fillets and holes down to 0.4 x the global size",
                  "medium": "detail at features: medium - elements at fillets and holes down to 0.3 x the global size",
                  "high": "detail at features: high - elements at fillets and holes down to 0.2 x the global size"}
-#: SHMESH-141: the shell's DETAIL AT FEATURES (fillets, bends, holes, slots) - how far under the global size a
+#: SHMESH-149: the shell's DETAIL AT FEATURES (fillets, bends, holes, slots) - how far under the global size a
 #: feature's elements may go - one slot, kind["feature_detail"]
 FEATURE_LEVELS = {"features_strict": "strict", "features_low": "low", "features_medium": "medium",
                   "features_high": "high"}
@@ -1670,7 +1670,7 @@ def _check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str]
                 k["shell"] = want
                 row(what, quote, kind_words(want, quote))
         elif what in FEATURE_LEVELS:
-            # SHMESH-141: the detail at features - the one written later
+            # SHMESH-149: the detail at features - the one written later
             if k.get("feature_detail") not in (None, FEATURE_LEVELS[what]):
                 _later(next((r["quote"] for r in out["rows"] if r["field"] in FEATURE_LEVELS), ""), quote)
                 unrow(*FEATURE_LEVELS)

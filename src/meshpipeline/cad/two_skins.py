@@ -101,6 +101,9 @@ class Skins:
     no_mid: list[int] = field(default_factory=list)          # pairs (their index) that gave no mid-face
     spare: list[int] = field(default_factory=list)           # ... of those, pairs whose faces are both met by others
     holes_rounded: int = 0                                    # holes on a slope rounded out (ROUND_HOLES)
+    cut_to_both: list[int] = field(default_factory=list)     # pairs whose mid-faces were cut to both skins
+    past_skin: list[int] = field(default_factory=list)       # ... pairs whose mid-faces still run past a skin
+    past_skin_mm: float = 0.0                                 # ... the farthest any of them runs past, mm
     seconds: float = 0.0
 
     def summary(self) -> dict:
@@ -114,6 +117,11 @@ class Skins:
                 "area_mm2": round(self.area_mm2, 1), "mid_faces": len(self.mids),
                 "pairs_without_mid": len(self.no_mid), "spare_pairs": len(self.spare),
                 "holes_rounded": self.holes_rounded,
+                "mids_cut_to_both_skins": len(self.cut_to_both),
+                "pairs_past_a_skin": len(self.past_skin),
+                "past_skin_faces": sorted({f"Face_{k + 1}" for i in self.past_skin if i < len(self.pairs)
+                                           for k in (self.pairs[i].a, self.pairs[i].b)})[:50],
+                "past_skin_mm": round(self.past_skin_mm, 3),
                 "seconds": round(self.seconds, 1)}
 
 
@@ -368,10 +376,11 @@ def detect(faces: list, *, mm_per_unit: float) -> Skins:
     return got
 
 
-def _mid_of(fa, fb, t_u: float) -> list:
+def _mid_of(fa, fb, t_u: float, told: dict | None = None) -> list:
     """One pair's mid-faces (the file's units), by the solid route's own makers in its own order: the offset of one
     free-form skin (SHELL-50), the half-offsets where they overlap (SHELL-1), a mid-face fitted through the
-    midpoints (SHELL-9)."""
+    midpoints (SHELL-9); then kept only where both skins are (OVERLAP_TRIM). `told`, when given, gets what that did:
+    "cut" (True when the mid-faces were cut back) and "past" (how far they still run past a skin, own units)."""
     from meshpipeline.cad import midsurface as ms
 
     fuzzy = 1e-4 * t_u
@@ -397,7 +406,12 @@ def _mid_of(fa, fb, t_u: float) -> list:
             got = []
     if not got:
         got = _half_offset_whole(small, big, t_u)
-    return list(got or [])
+    got = list(got or [])
+    if OVERLAP_TRIM and got:
+        got, cut, past = _over_both(got, fa, fb, t_u)
+        if told is not None:
+            told.update(cut=cut, past=past)
+    return got
 
 
 #: a half-offset whose middle lies within this share of half the wall from the other face is on the right side
@@ -487,6 +501,148 @@ def _half_offset_whole(small, big, t_u: float) -> list:
     return out
 
 
+# ---------------------------------------------------------------- mid-faces only where both skins are ----
+#: SURF-20, A MID-FACE LIES ONLY WHERE BOTH SKINS ARE. A pair's two skins need not end in the same place: at a rim
+#: or a corner one skin can stop short of the other (an edge face cut on a slant, a corner rounded on one side
+#: only), and a mid-face made from one skin's outline there runs on past the other skin, out of the metal. Measured
+#: on a real two-skin part, each mid-face against both skins of its pair: 0.001 mm off half the wall at the median
+#: and 0.008 mm at p95, but at one rim corner the mid-face ran 2.6 mm past the end of one skin (4.6 mm from it,
+#: against half the wall's 2.07). So every pair's mid-faces are read at points along their edges
+#: (OVER_EDGE_SAMPLES an edge) and over them (MID_SAMPLES a side): how far each point lies past each skin's edge,
+#: seen along the skin's normal (its nearest place on the skin against its foot on the skin's surface carried on).
+#: Past either skin by more than OVER_WALLS of the wall anywhere, the mid-faces are cut to where both skins are:
+#: each skin thickened OVER_SLAB walls to each side (its edges swept along its normals) and the mid-faces kept where
+#: they lie inside both. The cut is kept when it leaves mid-faces with no point past either skin; else the
+#: mid-faces are kept as made and the pair is told as running past a skin, with how far (`Skins.past_skin`).
+OVERLAP_TRIM = True
+OVER_WALLS = 0.05
+OVER_EDGE_SAMPLES = 8
+OVER_SLAB = 0.75
+
+
+def _over_points(face) -> np.ndarray:
+    """Points of a mid-face to read it by (its own units): along its edges, and a MID_SAMPLES grid over it."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepTools import BRepTools
+    from OCP.BRepTopAdaptor import BRepTopAdaptor_FClass2d
+    from OCP.gp import gp_Pnt2d
+    from OCP.TopAbs import TopAbs_IN
+
+    pts = [_rim_points(face, OVER_EDGE_SAMPLES)]
+    try:
+        u0, u1, v0, v1 = BRepTools.UVBounds_s(face)
+        srf = BRepAdaptor_Surface(face)
+        cls = BRepTopAdaptor_FClass2d(face, 1e-9)
+        inner = []
+        for i in range(1, MID_SAMPLES + 1):
+            for j in range(1, MID_SAMPLES + 1):
+                u = u0 + (u1 - u0) * i / (MID_SAMPLES + 1)
+                v = v0 + (v1 - v0) * j / (MID_SAMPLES + 1)
+                if cls.Perform(gp_Pnt2d(u, v)) == TopAbs_IN:
+                    q = srf.Value(u, v)
+                    inner.append((q.X(), q.Y(), q.Z()))
+        if inner:
+            pts.append(np.array(inner))
+    except Exception:  # noqa: BLE001 - read along its edges only
+        pass
+    pts = [p for p in pts if len(p)]
+    return np.vstack(pts) if pts else np.zeros((0, 3))
+
+
+def _past(points: np.ndarray, skin, half: float) -> np.ndarray:
+    """How far each point lies past the skin's edge, seen along its normal (own units): the point's distance to the
+    skin and its distance to the skin's surface carried on are two sides of a right angle, and how far past is the
+    third. A point with no foot on the surface is read against `half` (half the wall) instead."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
+    from OCP.gp import gp_Pnt
+
+    surf = BRep_Tool.Surface_s(skin)
+    out = np.zeros(len(points))
+    for i, p in enumerate(points):
+        q = gp_Pnt(*map(float, p))
+        d = BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(q).Vertex(), skin)
+        if not (d.IsDone() and d.NbSolution()):
+            out[i] = math.inf
+            continue
+        to_face = float(d.Value())
+        try:
+            proj = GeomAPI_ProjectPointOnSurf(q, surf)
+            to_surf = float(proj.LowerDistance()) if proj.NbPoints() else half
+        except Exception:  # noqa: BLE001 - read against half the wall
+            to_surf = half
+        out[i] = math.sqrt(max(to_face * to_face - min(to_surf, to_face) ** 2, 0.0))
+    return out
+
+
+def _worst_past(faces: list, fa, fb, t_u: float) -> float:
+    """The farthest any point of the mid-faces lies past either skin (own units)."""
+    worst = 0.0
+    for f in faces:
+        pts = _over_points(f)
+        if len(pts):
+            worst = max(worst, float(_past(pts, fa, 0.5 * t_u).max()), float(_past(pts, fb, 0.5 * t_u).max()))
+    return worst
+
+
+def _slabs(skin, reach: float) -> list:
+    """The skin thickened `reach` (own units) to each side: two solids whose side walls are its edges swept along
+    its normals, each turned outside out (the offset builds them either way round: inside out, a Boolean common
+    keeps the whole face)."""
+    from OCP.BRepLib import BRepLib
+    from OCP.BRepOffset import BRepOffset_MakeSimpleOffset
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopoDS import TopoDS
+
+    out = []
+    for sign in (1.0, -1.0):
+        mk = BRepOffset_MakeSimpleOffset(skin, sign * reach)
+        mk.SetBuildSolidFlag(True)
+        mk.Perform()
+        shape = mk.GetResultShape() if mk.IsDone() else None
+        if shape is None or shape.IsNull() or shape.ShapeType() != TopAbs_SOLID:
+            raise ValueError("the skin could not be thickened")
+        solid = TopoDS.Solid_s(shape)
+        BRepLib.OrientClosedSolid_s(solid)
+        out.append(solid)
+    return out
+
+
+def _inside(faces: list, slabs: list, fuzzy: float) -> list:
+    """The parts of the faces that lie inside either slab."""
+    return [g for f in faces for slab in slabs for g in _boolean("common", f, slab, fuzzy)]
+
+
+def _over_both(made: list, fa, fb, t_u: float) -> tuple[list, bool, float]:
+    """OVERLAP_TRIM: (the mid-faces, whether they were cut back, how far they still run past a skin in own units)."""
+    from meshpipeline.cad import midsurface as ms
+
+    try:
+        worst = _worst_past(made, fa, fb, t_u)
+    except Exception as exc:  # noqa: BLE001 - not read: kept as made
+        logger.debug("two skins: the mid-faces were not read against both skins (%s)", exc)
+        return made, False, 0.0
+    if worst <= OVER_WALLS * t_u:
+        return made, False, 0.0
+    fuzzy = 1e-4 * t_u
+    try:
+        cut = _inside(_inside(made, _slabs(fa, OVER_SLAB * t_u), fuzzy), _slabs(fb, OVER_SLAB * t_u), fuzzy)
+        cut = [g for g in cut if ms._area(g) > 1e-6 * t_u * t_u]
+        after = _worst_past(cut, fa, fb, t_u) if cut else math.inf
+    except Exception as exc:  # noqa: BLE001 - not cut: kept as made, and told
+        logger.debug("two skins: the mid-faces could not be cut to both skins (%s)", exc)
+        cut, after = [], math.inf
+    if cut and after <= OVER_WALLS * t_u and sum(ms._area(g) for g in cut) <= 1.001 * sum(ms._area(f) for f in made):
+        logger.info("two skins: a mid-face ran %.3g past a skin's edge (%.2f walls): cut to where both skins are",
+                    worst, worst / t_u)
+        return cut, True, 0.0
+    logger.warning("two skins: a mid-face runs %.3g past a skin's edge (%.2f walls) and could not be cut back to "
+                   "where both skins are: kept as made, and told", worst, worst / t_u)
+    return made, False, worst
+
+
 def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: float = 600.0) -> Skins:
     """The mid-faces of every pair (in place on `got`). A pair that gives none has its faces told left."""
     mm = float(mm_per_unit)
@@ -495,10 +651,16 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
         if time.time() - started > deadline_s:
             got.no_mid.extend(range(i, len(got.pairs)))
             break
-        made = _mid_of(faces[p.a], faces[p.b], p.thickness_mm / mm)
+        told: dict = {}
+        made = _mid_of(faces[p.a], faces[p.b], p.thickness_mm / mm, told)
         if not made:
             got.no_mid.append(i)
             continue
+        if told.get("cut"):
+            got.cut_to_both.append(i)
+        if told.get("past"):
+            got.past_skin.append(i)
+            got.past_skin_mm = max(got.past_skin_mm, float(told["past"]) * mm)
         got.mids += made
         got.mid_t_mm += [p.thickness_mm] * len(made)
         got.mid_pair += [i] * len(made)

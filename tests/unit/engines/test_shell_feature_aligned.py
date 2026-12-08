@@ -1,4 +1,4 @@
-"""SHMESH-141: feature-aligned shell meshing - the detail-at-features level read from the notes, the size plan's
+"""SHMESH-149: feature-aligned shell meshing - the detail-at-features level read from the notes, the size plan's
 floor at features, the rows across a fillet, and a strip meshed as mapped rows between its long sides' nodes."""
 from __future__ import annotations
 

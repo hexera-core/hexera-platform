@@ -528,6 +528,9 @@ STATE_FIELDS: dict[str, str] = {
     "fea_mesh_as":           "an FEA part meshed as a shell (its mid-surface, plate elements) only when the user's "
                              "words asked for one, else a solid, as settled at Proceed (SHSTAGE-5); 'mixed' only "
                              "from a confirmation stored before it left the stage; 'solid' when nothing says",
+    "fea_mesh_as_why":       "the one plain sentence the result says when a shell the user asked for is meshed as a "
+                             "solid (a shell asked in a note after Proceed on a triangle file: shell_check."
+                             "TRIANGLES_WHY); '' when there is none",
     "fea_shell_elements":    "a shell's elements as the user clicked them on the stage's shell line (SHSTAGE-8): "
                              "'quads' or 'triangles', the last word on that one field (STD-4); '' when the control "
                              "was left as it started - the notes and settings then decide",

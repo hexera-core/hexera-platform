@@ -150,7 +150,7 @@ def kind_of(req: Mapping | None) -> str | None:
 QUADS_PREFERRED = True
 
 
-#: SHMESH-141: DETAIL AT FEATURES - a feature's (a fillet's, a bend's, a hole's) smallest element as a share of the
+#: SHMESH-149: DETAIL AT FEATURES - a feature's (a fillet's, a bend's, a hole's) smallest element as a share of the
 #: global size. strict keeps every element inside the usual 0.5 x / 1.5 x band; the others let features go finer.
 FEATURE_FRACTION = {"strict": 0.5, "low": 0.4, "medium": 0.3, "high": 0.2}
 #: ... the level when the notes name none: strict when they type a shortest or longest edge (their band holds),
@@ -163,18 +163,18 @@ _FEATURE_PLACE = re.compile(r"\b(holes?|slots?|fillets?|bends?|radii|radius|edge
                             r"cut-?outs?|openings?)\b", re.I)
 
 
-#: SHMESH-141: a requirements set carrying this key is meshed exactly as before (no level, no feature step): the
+#: SHMESH-149: a requirements set carrying this key is meshed exactly as before (no level, no feature step): the
 #: shell's fallback and the guard's mesh
 FEATURES_OFF = "_features_off"
 
 
 def plain(req: Mapping | None) -> dict | None:
-    """SHMESH-141: the same requirements, read exactly as before the detail-at-features level existed."""
+    """SHMESH-149: the same requirements, read exactly as before the detail-at-features level existed."""
     return None if req is None else {**dict(req), FEATURES_OFF: True}
 
 
 def feature_detail(req: Mapping | None) -> dict | None:
-    """SHMESH-141: the detail at features in force with a global size: {"level", "fraction", "said"} - the level
+    """SHMESH-149: the detail at features in force with a global size: {"level", "fraction", "said"} - the level
     the notes name (one slot), else one read from a "finer" asked at a feature class, else the default (strict
     when a shortest or longest edge is typed, else medium). None with no global size (our own rules size it)."""
     s = (req or {}).get("sizes") or {}
@@ -247,7 +247,7 @@ def size_plan(rows: list[dict], req: Mapping | None, areas_mm2: list[float], *, 
         hi = BAND[1] * G if hi is None else hi
     fd = feature_detail(req)
     if fd is not None and G is not None and fd["fraction"] * G < lo * (1 - 1e-9):
-        # SHMESH-141: features may go finer than the band's shortest edge, down to the level's share of G
+        # SHMESH-149: features may go finer than the band's shortest edge, down to the level's share of G
         lo = fd["fraction"] * G
     floor = MIN_MARGIN * lo if lo is not None else None
     if floor is not None and G is not None:
@@ -850,7 +850,7 @@ def report(mesh, req: Mapping | None, sizing: Mapping | None = None, *, places: 
                 "no_washers": "no washers round holes; faces with four sides are still mapped",
                 "structured": "washers round the round holes and mapped quads on faces that allow them"}[field]}
         elif field in MR.FEATURE_LEVELS:
-            # SHMESH-141: the detail at features is a setting of the mesher, applied as asked
+            # SHMESH-149: the detail at features is a setting of the mesher, applied as asked
             lv = MR.FEATURE_LEVELS[field]
             got = {"applied": True, "met": None,
                    "delivered": f"elements at fillets, bends and holes kept at or over {_g(FEATURE_FRACTION[lv])} x "
