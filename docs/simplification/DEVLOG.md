@@ -4290,3 +4290,9 @@ Live breadth (10 parts, ticked against unticked, delivered elements): SK08 -34%,
 -12%, tee_reducing -10%, PVC elbow +0.1% (said "to make the mesh smaller"); refused: holeplate_r2 and nist_ctc_05 (the
 check's clock), lbracket_a (budget), Nema-17 bracket (corners). A spot preemption mid-run (nist_ctc_05) was re-run by
 main's reaper 35 min later.
+
+Live, f02f94258 (the removal bounded): own load simplified - 24 fillets under the marked supports and loads, less than
+0.001% (check 101 s, staging 2.2 s); the three progress lines; marks: stale 409, ok 200; unticked: succeeded; ticked:
+24 fillets at 0.003% (check 31 s). The heat block whose removal ran past 20 min on the bench: removal stopped at 75.1 s,
+the simplification 81.7 s, meshed as uploaded. Its sentence read "within its 60 s limit" - no clear "its"; now "within
+the 60 s removal limit", as the corner sentence and the refusals say.

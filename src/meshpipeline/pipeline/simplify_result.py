@@ -365,7 +365,8 @@ def _section(state: Mapping) -> dict:
             if checked["refusal"] in AFTER_CHECK_WORDS and checked["accepted_count"]:
                 out["said"] = _after_check_said(checked)
             elif (checked["remove_late"] or checked["refusal"] == "late") and not checked["checked_count"]:
-                limit = f"its {checked['remove_s']:.0f} s limit" if checked.get("remove_s") else "its time limit"
+                limit = (f"the {checked['remove_s']:.0f} s removal limit" if checked.get("remove_s")
+                         else "the removal's time limit")
                 if isinstance(m, Mapping) and m.get("refusal") == "inside_corner":
                     # THE CORNERS ARE THE CAUSE: the late ones were only put back for the redo the corners forced
                     # (simplify_step_file) - never said as a removal that merely ran out of time

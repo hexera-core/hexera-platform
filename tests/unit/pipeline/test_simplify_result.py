@@ -230,7 +230,7 @@ def test_a_removal_its_clock_stopped_says_so():
         {"feature": "blend31", "kind": "blend", "status": "not_removed", "reason": "not tried: the removal reached its time limit"}]}
     s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
                                                                  "detail": {"measurements": m}}})
-    assert s["said"] == "The features could not be removed within its 60 s limit, so the part was meshed as uploaded."
+    assert s["said"] == "The features could not be removed within the 60 s removal limit, so the part was meshed as uploaded."
 
 
 def test_corners_that_forced_a_redo_past_the_clock_are_said_as_the_cause():
@@ -243,7 +243,7 @@ def test_corners_that_forced_a_redo_past_the_clock_are_said_as_the_cause():
     s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
                                                                  "detail": {"measurements": m}}})
     assert s["said"] == ("Removing some of the features would leave sharp inside corners, which spoil stress results, "
-                         "and the rest could not be removed again within its 60 s limit, so the part was meshed as "
+                         "and the rest could not be removed again within the 60 s removal limit, so the part was meshed as "
                          "uploaded.")
     assert s["refusal"] == "inside_corner"
 
@@ -405,7 +405,7 @@ def test_a_late_refusal_with_no_count_still_names_the_removal_s_clock():
     m = {"budget": 0.001, "refusal": "late", "remove_out_of_time": 0, "remove_s": 60.0, "operations": []}
     s = section({"simplify_requested": True, "simplify_attempt": {"attempted": False, "outcome": "refused",
                                                                     "detail": {"measurements": m}}})
-    assert s["said"] == "The features could not be removed within its 60 s limit, so the part was meshed as uploaded."
+    assert s["said"] == "The features could not be removed within the 60 s removal limit, so the part was meshed as uploaded."
     assert s["refusal"] == "late"
 
 
