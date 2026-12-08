@@ -109,7 +109,8 @@ def test_the_flow_panel_is_clean_and_keeps_every_control(live):
                axisTag: (panel.querySelector('.gc-axis').parentElement.querySelector('.gc-guess') || {{}}).textContent,
                unitHint: panel.querySelector('.gc-unit-hint').textContent,
                repair: [...panel.querySelectorAll('.rc-choice input[type=radio]')].length,
-               auto: !!panel.querySelector('.rc-auto'), hint: panel.querySelector('.gc-hint').textContent}};
+               asIs: !!panel.querySelector('.rc-choice .rc-asis-box'),
+               auto:!!panel.querySelector('.rc-auto'), hint: panel.querySelector('.gc-hint').textContent}};
     }})()""")
     assert out["title"] == "Geometry check", out
     assert out["file"] == "abc_00000007_b33a_step_000.step", out
@@ -119,7 +120,8 @@ def test_the_flow_panel_is_clean_and_keeps_every_control(live):
     assert out["extentLabels"] == ["ahead", "behind", "sides", "above"], out
     assert out["axisTag"] == "check", out
     assert out["unitHint"] == "file says metres", out
-    assert out["repair"] == 3 and out["hint"] == "", out
+    # two repair cards plus main's "mesh my file as uploaded" box (#597), which is the old third card
+    assert out["repair"] == 2 and out["asIs"] and out["hint"] == "", out
     for gone in ("what Hexera sees", "Air flows along", "In free air", "Which way does the air flow",
                  "The flow is proposed", "Turn the part", "a guess - check it", "the part would be",
                  "(skip review)", " m length"):
