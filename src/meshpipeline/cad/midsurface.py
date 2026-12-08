@@ -30,12 +30,15 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import time
 from pathlib import Path
 
 import numpy as np
 
 from meshpipeline.cad import shell_pairs as sp
+from meshpipeline.cad.fea_measure import listed as _listed
+from meshpipeline.cad.fork_map import LATE, fork_map
 from meshpipeline.cad.shell_words import num as _num
 from meshpipeline.cad.shell_words import short_wall_words
 
@@ -181,10 +184,104 @@ def _compound(shapes):
 
 
 def _dist(a, b) -> float:
+    if DIST_FAST:
+        got = _point_face_dist(a, b)
+        if got is not None:
+            return got
     from OCP.BRepExtrema import BRepExtrema_DistShapeShape
 
     d = BRepExtrema_DistShapeShape(a, b)
     return float(d.Value()) if d.IsDone() else float("inf")
+
+
+#: A POINT'S DISTANCE TO A PLANE OR CYLINDER FACE, READ STRAIGHT: the extraction reads tens of thousands of point to
+#: face distances (the checks, the joins, the edge census), each a general BRepExtrema search over the face, its edges
+#: and its vertices - a sixth of a milled box's extraction. On a plane or a cylinder the nearest point of the whole
+#: surface is known in closed form (the foot of the perpendicular; the foot along the radius); when that foot lies IN
+#: the face (OpenCASCADE's own face classifier, clear of every edge by the face's tolerance) it is the nearest point
+#: of the face too, and its distance is the answer BRepExtrema gives. Any other case - a foot on or past an edge, a
+#: point on a cylinder's axis, any other surface, a shape that is not a point and a face - is read by BRepExtrema,
+#: as before.
+DIST_FAST = True
+_FAST_FACES: dict[int, tuple] = {}
+FAST_FACES_KEPT = 65536
+
+
+def _fast_face(face):
+    """(face, kind, data, (u0, u1), tol, adaptor) of a plane or cylinder face, kept per face; kind None for other
+    faces."""
+    key = hash(face)
+    got = _FAST_FACES.get(key)
+    if got is not None and got[0].IsSame(face):
+        return got
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepTools import BRepTools
+    from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Plane
+
+    s = BRepAdaptor_Surface(face, False)
+    kind, data = None, None
+    if s.GetType() == GeomAbs_Plane:
+        kind, data = "plane", s.Plane()
+    elif s.GetType() == GeomAbs_Cylinder:
+        kind, data = "cylinder", s.Cylinder()
+    u0, u1, _v0, _v1 = BRepTools.UVBounds_s(face) if kind == "cylinder" else (0.0, 0.0, 0.0, 0.0)
+    out = (face, kind, data, (u0, u1), max(BRep_Tool.Tolerance_s(face), 1e-7), s)
+    if len(_FAST_FACES) >= FAST_FACES_KEPT:
+        _FAST_FACES.clear()
+    _FAST_FACES[key] = out
+    return out
+
+
+def _point_face_dist(a, b) -> float | None:
+    """DIST_FAST: the distance from a vertex to a plane or cylinder face (either way round) when the surface's nearest
+    point lies inside the face; None when BRepExtrema must read it."""
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_VERTEX
+
+    ta, tb = a.ShapeType(), b.ShapeType()
+    if ta == TopAbs_VERTEX and tb == TopAbs_FACE:
+        v, f = a, b
+    elif ta == TopAbs_FACE and tb == TopAbs_VERTEX:
+        v, f = b, a
+    else:
+        return None
+    from OCP.BRep import BRep_Tool
+    from OCP.TopoDS import TopoDS
+
+    face, kind, data, (u0, _u1), tol, adaptor = _fast_face(TopoDS.Face_s(f))
+    if kind is None:
+        return None
+    from OCP.BRepClass import BRepClass_FaceClassifier
+    from OCP.ElSLib import ElSLib
+    from OCP.gp import gp_Pnt2d
+    from OCP.TopAbs import TopAbs_IN
+
+    p = BRep_Tool.Pnt_s(TopoDS.Vertex_s(v))
+    if kind == "plane":
+        u, w = ElSLib.Parameters_s(data, p)
+        foot = ElSLib.Value_s(u, w, data)
+        d = p.Distance(foot)
+        tol_uv = tol
+    else:
+        ax = data.Axis()
+        o, z = ax.Location(), ax.Direction()
+        r = data.Radius()
+        dx, dy, dz = p.X() - o.X(), p.Y() - o.Y(), p.Z() - o.Z()
+        along = dx * z.X() + dy * z.Y() + dz * z.Z()
+        rho = math.sqrt(max(dx * dx + dy * dy + dz * dz - along * along, 0.0))
+        if rho <= 1e-6 * max(r, 1e-12):
+            return None                     # on the axis: every point of a circle is nearest
+        u, w = ElSLib.Parameters_s(data, p)
+        u = u0 + (u - u0) % (2.0 * math.pi)
+        d = abs(rho - r)
+        tol_uv = min(tol, tol / r) if r > 0 else tol
+    if BRepClass_FaceClassifier(face, gp_Pnt2d(u, w), tol_uv).State() != TopAbs_IN:
+        return None
+    # the face's own surface at those parameters must be the foot (its parameters are the analytic surface's)
+    q = adaptor.Value(u, w)
+    if abs(p.Distance(q) - d) > 1e-9 * max(1.0, d, abs(p.X()) + abs(p.Y()) + abs(p.Z())):
+        return None
+    return float(d)
 
 
 def _vertex(p):
@@ -235,7 +332,7 @@ def union_width(faces: list) -> float:
     per = 0.0
     for i in range(1, m.Extent() + 1):
         seen = TopTools_IndexedMapOfShape()
-        for f in m.FindFromIndex(i):
+        for f in _listed(m.FindFromIndex(i)):
             seen.Add(f)
         if seen.Extent() == 1:
             per += _length(m.FindKey(i))
@@ -1507,9 +1604,8 @@ def inscribed_width(face) -> float:
     return 2.0 * max(best, 0.0)
 
 
-def metal_share(face, solid: _Solid, k: int = PLATE_METAL_SAMPLES) -> float:
-    """SHELL-23: the share of the points read on a mid-face (a k x k grid over its parameters, PLATE_METAL_SAMPLES
-    unless told, the ones inside it; its inner point when the grid misses it) that lie in the body's metal."""
+def _metal_grid(face, k: int) -> list:
+    """metal_share's points: a k x k grid over the face's parameters, the ones inside it."""
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.BRepClass import BRepClass_FaceClassifier
     from OCP.gp import gp_Pnt2d
@@ -1524,6 +1620,14 @@ def metal_share(face, solid: _Solid, k: int = PLATE_METAL_SAMPLES) -> float:
                 u, v = u0 + (u1 - u0) * (i + 0.5) / k, v0 + (v1 - v0) * (j + 0.5) / k
                 if BRepClass_FaceClassifier(face, gp_Pnt2d(u, v), 1e-9).State() == TopAbs_IN:
                     pts.append(_np(a.Value(u, v)))
+    return pts
+
+
+def metal_share(face, solid: _Solid, k: int = PLATE_METAL_SAMPLES, grid: list | None = None) -> float:
+    """SHELL-23: the share of the points read on a mid-face (a k x k grid over its parameters, PLATE_METAL_SAMPLES
+    unless told, the ones inside it; its inner point when the grid misses it) that lie in the body's metal. `grid`:
+    those grid points when already read (_metal_grid)."""
+    pts = list(grid) if grid is not None else _metal_grid(face, k)
     if len(pts) < 3:
         q = _inner_point(face)
         if q is not None:
@@ -1543,16 +1647,25 @@ def across_hollow(pairs: list, mids: list, metal_of) -> list[int]:
             for k in (pr.a, pr.b):
                 thinnest[k] = min(thinnest.get(k, math.inf), pr.thickness)
     dropped: list[int] = []
+
+    def read(pr) -> bool:
+        return pr.shell and any(thinnest.get(k, math.inf) * PAD_STEP_WALLS < pr.thickness * (1.0 - sp.EVEN_SHARE)
+                                for k in (pr.a, pr.b))
+
+    # the mid-faces' grid points, read ahead on several cores (FORK MAP: each exactly as metal_share reads them)
+    ahead = [mids[k].face for pr in pairs if read(pr) for k in pr.mids]
+    grids = {id(f): g for f, g in zip(ahead, fork_map(lambda f: _metal_grid(f, HOLLOW_SAMPLES), ahead,
+                                                      what="mid-face grids"), strict=True)}
     for i, pr in enumerate(pairs):
-        if not pr.shell or not any(thinnest.get(k, math.inf) * PAD_STEP_WALLS < pr.thickness * (1.0 - sp.EVEN_SHARE)
-                                   for k in (pr.a, pr.b)):
+        if not read(pr):
             continue
         faces_i = [mids[k].face for k in pr.mids]
         area_i = sum(_area(f) for f in faces_i)
         if area_i <= 0:
             continue
         solid = metal_of(pr)
-        if sum(_area(f) * metal_share(f, solid, HOLLOW_SAMPLES) for f in faces_i) >= PLATE_METAL_SHARE * area_i:
+        share = sum(_area(f) * metal_share(f, solid, HOLLOW_SAMPLES, grids.get(id(f))) for f in faces_i)
+        if share >= PLATE_METAL_SHARE * area_i:
             continue
         pr.shell, pr.why = False, HOLLOW_WHY
         dropped.append(i)
@@ -1920,14 +2033,87 @@ def _outward(face, p0, p1, n, step) -> np.ndarray | None:
     return d
 
 
-def _target(m: _Mid, p0, p1, d, mids: list[_Mid], solid: _Solid) -> tuple[_Mid, float] | None:
+#: THE STRAIGHT JOIN'S CHEAP TESTS, A WHOLE BODY AT ONCE: extend reads every straight edge of every planar mid-face
+#: against every other mid-face of its body (three samples an edge), one by one in Python - on a milled plate of 746
+#: mid-faces, millions of plane and box tests, a tenth of its extraction. _MidIndex holds the body's planes, walls and
+#: boxes as arrays and drops, for a whole sample at once, every mid-face that a cheap test (parallel, out of reach, off
+#: its box) would drop - with a margin, so it drops only what the one-by-one tests drop. What is left is read one by
+#: one, in the same order, by the very same tests as before: the same answer.
+MID_INDEX = True
+_SLACK = 1e-7
+
+
+class _MidIndex:
+    """The mid-faces of one join as arrays (see MID_INDEX)."""
+
+    def __init__(self, mids: list[_Mid]):
+        self.mids = mids
+        self.at = {id(o): i for i, o in enumerate(mids)}
+        self.body = np.array([o.body for o in mids])
+        self.t = np.array([float(o.t) for o in mids])
+        self.planar = np.array([o.plane is not None for o in mids])
+        self.origin = np.array([o.plane[0] if o.plane is not None else np.zeros(3) for o in mids], float).reshape(-1, 3)
+        self.normal = np.array([o.plane[1] if o.plane is not None else np.zeros(3) for o in mids], float).reshape(-1, 3)
+        self.lo = np.array([o.box[0] for o in mids], float).reshape(-1, 3)
+        self.hi = np.array([o.box[1] for o in mids], float).reshape(-1, 3)
+        self.face_lo = np.array([o.face_box[0] for o in mids], float).reshape(-1, 3)
+        self.face_hi = np.array([o.face_box[1] for o in mids], float).reshape(-1, 3)
+
+    def moved(self, m: _Mid) -> None:
+        """m's (extended) face box changed."""
+        i = self.at.get(id(m))
+        if i is not None:
+            self.face_lo[i], self.face_hi[i] = m.face_box
+
+    def targets(self, m: _Mid, p, d) -> list[_Mid]:
+        """The planar mid-faces of m's body (not m) that _target's cheap tests may keep for sample p, direction d, in
+        `mids` order."""
+        p = np.asarray(p, float)
+        d = np.asarray(d, float)
+        keep = self.planar & (self.body == m.body)
+        i = self.at.get(id(m))
+        if i is not None:
+            keep[i] = False
+        if not keep.any():
+            return []
+        nn = self.normal
+        par = np.abs(nn @ np.asarray(m.plane[1], float))
+        cos = nn @ d
+        keep &= par <= math.cos(math.radians(NOT_PARALLEL_DEG)) + _SLACK
+        keep &= np.abs(cos) >= 1e-6 * (1.0 - _SLACK)
+        safe = np.where(np.abs(cos) > 0, cos, 1.0)
+        s = np.einsum("ij,ij->i", self.origin - p, nn) / safe
+        reach = 0.5 * self.t + EXTEND_WALLS * np.maximum(float(m.t), self.t)
+        slack = _SLACK * (np.abs(reach) + np.abs(s) + 1.0)
+        keep &= (s > 1e-9 * reach - slack) & (s <= reach + slack)
+        q = p[None, :] + d[None, :] * s[:, None]
+        r = (reach + slack)[:, None]
+        keep &= np.all((q >= self.lo - r) & (q <= self.hi + r), axis=1)
+        return [self.mids[j] for j in np.flatnonzero(keep)]
+
+    def joined_candidates(self, m: _Mid, p, fuzzy: float) -> list[_Mid]:
+        """The mid-faces of m's body (not m) whose face box p may lie within extend's joined reach of, in order."""
+        p = np.asarray(p, float)
+        keep = self.body == m.body
+        i = self.at.get(id(m))
+        if i is not None:
+            keep[i] = False
+        reach = JOINED_SHARE * np.maximum(float(m.t), self.t) + fuzzy
+        r = (reach + _SLACK * (np.abs(reach) + 1.0))[:, None]
+        keep &= np.all((p[None, :] >= self.face_lo - r) & (p[None, :] <= self.face_hi + r), axis=1)
+        return [self.mids[j] for j in np.flatnonzero(keep)]
+
+
+def _target(m: _Mid, p0, p1, d, mids: list[_Mid], solid: _Solid,
+            index: _MidIndex | None = None) -> tuple[_Mid, float] | None:
     """The planar mid-face whose plane every sample of the edge p0-p1 meets, moving along d, inside the
-    material and within the reach; and the farthest such distance. None when the samples do not agree."""
+    material and within the reach; and the farthest such distance. None when the samples do not agree. `index`
+    (MID_INDEX): `mids` as arrays, which drops at once what the cheap tests below would drop one by one."""
     found = []
     for f in EXTEND_SAMPLES:
         p = p0 + (p1 - p0) * f
         best = None
-        for o in mids:
+        for o in (mids if index is None else index.targets(m, p, d)):
             if o is m or o.plane is None or o.body != m.body:
                 continue
             on, nn = o.plane[0], o.plane[1]
@@ -1989,7 +2175,7 @@ def _foot(x, line):
     return p + u * float(np.dot(x - p, u))
 
 
-def extend(m: _Mid, mids: list[_Mid], solid: _Solid, fuzzy: float) -> None:
+def extend(m: _Mid, mids: list[_Mid], solid: _Solid, fuzzy: float, index: _MidIndex | None = None) -> None:
     """SHELL-3: carry m's straight edges on to the mid-planes they run into (see EXTEND_*). m.face is
     replaced by the extended face; m.extended says which edges went where. An edge already meeting another
     mid-face (JOINED_SHARE) stays. A face that cannot be rebuilt keeps its own shape."""
@@ -2021,10 +2207,11 @@ def extend(m: _Mid, mids: list[_Mid], solid: _Solid, fuzzy: float) -> None:
             item = {"edge": e, "line": _is_line(e), "p0": to2(p0), "p1": to2(p1), "new": None}
             if item["line"]:
                 mid3 = 0.5 * (p0 + p1)
+                near = others if index is None else index.joined_candidates(m, mid3, fuzzy)
                 joined = any(_near_box(mid3, o.face_box, JOINED_SHARE * max(m.t, o.t) + fuzzy)
-                             and _dist(_vertex(mid3), o.face) <= JOINED_SHARE * max(m.t, o.t) + fuzzy for o in others)
+                             and _dist(_vertex(mid3), o.face) <= JOINED_SHARE * max(m.t, o.t) + fuzzy for o in near)
                 d = None if joined else _outward(face, p0, p1, nm, 0.01 * m.t)
-                hit = _target(m, p0, p1, d, mids, solid) if d is not None else None
+                hit = _target(m, p0, p1, d, mids, solid, index) if d is not None else None
                 if hit is not None:
                     o, s = hit
                     item["new"] = _meet_line(m, o)
@@ -2095,6 +2282,8 @@ def extend(m: _Mid, mids: list[_Mid], solid: _Solid, fuzzy: float) -> None:
         return
     m.face = new
     m.face_box = _box(new)
+    if index is not None:
+        index.moved(m)
     for items in new_wires:
         for it in items:
             if it["new"] is not None:
@@ -2145,7 +2334,7 @@ def _fuse(faces: list, fuzzy: float):
         raise ValueError("the mid-faces could not be sewn")
     images = []
     for f in faces:
-        mod = list(b.Modified(f))
+        mod = _listed(b.Modified(f))
         images.append(mod if mod else ([] if b.IsDeleted(f) else [f]))
     return b.Shape(), images
 
@@ -2522,7 +2711,7 @@ def edge_census(fused, owner_t: dict, solid: _Solid | None, *, scale: float, thi
     in_wall = below_floor = bulk = rim = 0
     adjacency: dict[int, set[int]] = {}
     for i in range(1, e2f.Extent() + 1):
-        ks = {fmap.FindIndex(f) for f in e2f.FindFromIndex(i)} - {0}
+        ks = {fmap.FindIndex(f) for f in _listed(e2f.FindFromIndex(i))} - {0}
         for k in ks:
             adjacency.setdefault(k, set()).update(ks - {k})
     # each face's connected surface, read once (one set shared by every face in it)
@@ -2540,7 +2729,7 @@ def edge_census(fused, owner_t: dict, solid: _Solid | None, *, scale: float, thi
         if BRep_Tool.Degenerated_s(e):
             continue
         faces = []
-        for f in e2f.FindFromIndex(i):
+        for f in _listed(e2f.FindFromIndex(i)):
             k = fmap.FindIndex(f)
             if k not in faces:
                 faces.append(k)
@@ -3207,13 +3396,17 @@ def join_body(mine: list[_Mid], body_faces: list, solid: _Solid, *, t_max: float
     # skin piece of a fan housing's extruded B-spline walls for a point took minutes); a piece any mid-face or grown
     # tile may share is read by geometry, as below
     def pieces_of(f) -> list[int]:
-        mod = list(b.Modified(f))
+        mod = _listed(b.Modified(f))
         got = mod if mod else ([] if b.IsDeleted(f) else [f])
         return [k for k in (fmap.FindIndex(x) for x in got) if k > 0]
 
     of_skin = {k for f in body_faces for k in pieces_of(f)}
     of_mids = {k for m in mine for k in pieces_of(m.original)}
     of_mids |= {k for g in grown if g is not None for tile in _faces(g) for k in pieces_of(tile)}
+    # MID_INDEX: the sources' boxes as arrays - a piece is read only against the sources whose box it lies near (with
+    # a margin), in the same order: the box test below drops the rest anyway
+    src_lo = np.array([box[0] for _i, _w, _f, box in sources], float).reshape(-1, 3)
+    src_hi = np.array([box[1] for _i, _w, _f, box in sources], float).reshape(-1, 3)
     for k in range(1, n + 1):
         if k in of_skin and k not in of_mids:
             skin[k] = True
@@ -3221,7 +3414,13 @@ def join_body(mine: list[_Mid], body_faces: list, solid: _Solid, *, t_max: float
         q = _inner_point(_T.Face_s(fmap.FindKey(k)))
         if q is None:
             continue
-        for i, what, f, box in sources:
+        if MID_INDEX:
+            r = tol + _SLACK * (tol + 1.0)
+            near = np.flatnonzero(np.all((q >= src_lo - r) & (q <= src_hi + r), axis=1))
+            near_sources = [sources[j] for j in near]
+        else:
+            near_sources = sources
+        for i, what, f, box in near_sources:
             if not _near_box(q, box, tol) or not _in_face(f, q, IN_FACE_SHARE * tol) or _dist(_vertex(q), f) > tol:
                 continue
             if what == "skin":
@@ -3233,7 +3432,7 @@ def join_body(mine: list[_Mid], body_faces: list, solid: _Solid, *, t_max: float
     # ... and by the fuse's own history too, for the mid-faces themselves: a piece of a mid-face whose inner point
     # cannot be read (an offset B-spline piece the mesher will not triangulate) is still that mid-face, never lost
     for i, m in enumerate(mine):
-        pieces = list(b.Modified(m.original))
+        pieces = _listed(b.Modified(m.original))
         if not pieces and not b.IsDeleted(m.original):
             pieces = [m.original]
         for piece in pieces:
@@ -3246,7 +3445,7 @@ def join_body(mine: list[_Mid], body_faces: list, solid: _Solid, *, t_max: float
     face_edges: list[list[int]] = [[] for _ in range(n + 1)]
     edge_faces: list[list[int]] = [[]]
     for ei in range(1, e2f.Extent() + 1):
-        fs = sorted({fmap.FindIndex(f) for f in e2f.FindFromIndex(ei)} - {0})
+        fs = sorted({fmap.FindIndex(f) for f in _listed(e2f.FindFromIndex(ei))} - {0})
         edge_faces.append(fs)
         for k in fs:
             face_edges[k].append(ei)
@@ -3353,7 +3552,7 @@ def _neighbours(shape, faces_map) -> list[set[int]]:
     TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, e2f)
     out: list[set[int]] = [set() for _ in range(faces_map.Extent())]
     for i in range(1, e2f.Extent() + 1):
-        ks = {faces_map.FindIndex(f) - 1 for f in e2f.FindFromIndex(i)} - {-1}
+        ks = {faces_map.FindIndex(f) - 1 for f in _listed(e2f.FindFromIndex(i))} - {-1}
         for a in ks:
             out[a] |= ks - {a}
     return out
@@ -3465,10 +3664,13 @@ def _box_gap_to(points: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarra
     return np.linalg.norm(np.maximum(np.maximum(lo - points, 0.0), points - hi), axis=1)
 
 
-def _thick_measure(solid, regions: list[list], walls: list[tuple], *, mm: float, work: list[int]) -> list[dict]:
+def _thick_measure(solid, regions: list[list], walls: list[tuple], *, mm: float, work: list[int],
+                   quick: _QuickInside | None = None) -> list[dict]:
     """SHELL-60 for one body: [{"size_mm", "volume_mm3"}] per region (a list of the body's CAD faces); `walls` the
     body's sewn mid-faces as (face, wall) in the shape's units. `work`: [the exact readings left to the part], spent
-    here; "volume_mm3" is None for every region when it runs out."""
+    here; "volume_mm3" is None for every region when it runs out. `quick`: the body's quick inside test (built for
+    its joins): a point it tells clear of the skin is not read again by the exact classifier - the same answer, read
+    in a fraction of a millisecond instead of up to tens."""
     from OCP.BRepClass3d import BRepClass3d_SolidClassifier
     from OCP.gp import gp_Pnt
     from OCP.TopAbs import TopAbs_IN
@@ -3505,8 +3707,11 @@ def _thick_measure(solid, regions: list[list], walls: list[tuple], *, mm: float,
         work[0] -= 1
         if work[0] < 0:
             return out
-        clf.Perform(gp_Pnt(*map(float, p)), tol)
-        if clf.State() != TopAbs_IN:
+        told = quick.state(p) if quick is not None else None
+        if told is None:
+            clf.Perform(gp_Pnt(*map(float, p)), tol)
+            told = clf.State() == TopAbs_IN
+        if not told:
             continue
         inside += 1
         gap = np.linalg.norm(np.maximum(np.maximum(wall_lo - p, 0.0), p - wall_hi), axis=1)
@@ -3605,9 +3810,11 @@ def _drop_bare(bodies: list[dict], pairs: list, body_of: list[int], body_names: 
 
 
 def _measure_left_out(bodies: list[dict], solids: list, faces: list, names: list[str], body_names: list[str],
-                      surface_faces: list, surface_owner: list[int], mids: list, mm: float) -> None:
+                      surface_faces: list, surface_owner: list[int], mids: list, mm: float,
+                      quick_of=None) -> None:
     """SHELL-60 on the body rows (in place): each kept thick region's "size_mm" and "volume_mm3", and each body with
-    no shell its "size_mm" - only on a part some body of which is a shell (else no shell mesh is made)."""
+    no shell its "size_mm" - only on a part some body of which is a shell (else no shell mesh is made). `quick_of`:
+    body index -> that body's quick inside test (the one its joins used), or None."""
     if not any(r.get("verdict") in ("shell", "mixed") for r in bodies):
         return
     work = [THICK_WORK]
@@ -3624,7 +3831,7 @@ def _measure_left_out(bodies: list[dict], solids: list, faces: list, names: list
             b_ = body_names.index(row["body"])
             walls = [(f, mids[k].t) for f, k in zip(surface_faces, surface_owner, strict=True) if mids[k].body == b_]
             got = _thick_measure(solids[b_], [[faces[index[n]] for n in g["faces"] if n in index] for g in regs],
-                                 walls, mm=mm, work=work)
+                                 walls, mm=mm, work=work, quick=quick_of(b_) if quick_of is not None else None)
             for g, m in zip(regs, got, strict=True):
                 g.update(m)
         except Exception as exc:  # noqa: BLE001 - reporting only: the words then say the region's surface alone
@@ -3714,6 +3921,25 @@ JOIN_DEADLINE_S = 300.0
 #: body keeps its straight join (no check there).
 EXTRACT_BUDGET_S = 1500.0
 EXTRACT_DEADLINE_S = 1800.0
+#: BODY BY BODY AT THE BUDGET'S END: the bodies of a part of several that are still being joined when the work budget
+#: runs out are given back unshelled (verdict solid, "out_of_time"); every body joined by then keeps its shell. A
+#: 10-plate assembly whose bodies were joined one after another ran past the deadline and the whole part went solid.
+OUT_OF_TIME_WHY = "its mid-surface ran out of time ({m:.0f} min)"
+
+
+def out_of_time_words(late: list[str], done: int, minutes: float) -> str:
+    """The plain sentence for the bodies the work budget ran out on: "Plate_3 and Plate_7 ran out of time for the
+    mid-surface (25 min) and are not shelled; the other 8 are shells." """
+    named = late[0] if len(late) == 1 else ", ".join(late[:-1]) + " and " + late[-1]
+    rest = ("the other body is a shell" if done == 1 else f"the other {done} are shells") if done else "no body is a shell"
+    return (f"{named} ran out of time for the mid-surface ({minutes:.0f} min) and "
+            f"{'is' if len(late) == 1 else 'are'} not shelled; {rest}.")
+
+
+def whole_part_out_of_time(limit_s: float) -> str:
+    """The plain words for a part the extraction's deadline stopped whole."""
+    took = f"{limit_s / 60.0:.0f} min" if limit_s >= 60.0 else f"{limit_s:.0f} s"
+    return f"the mid-surface ran out of time ({took}); meshing the part as solid instead"
 JOIN_RESERVE_S = 60.0
 JOIN_MIN_S = 30.0
 #: SHELL-61 (TIME-1): False - a general join is started whenever it is called for and stopped only at its own
@@ -3847,9 +4073,17 @@ def _on_own_surface(face, m, t_min: float) -> bool:
         return False
 
 
+#: what the clocks decided while one body was joined (FORK MAP: a body joined in a child has them said in the parent)
+_CLOCK_SEEN: list = [None]
+#: the memory each body's join is planned to need in its own child, MB (the fuse of a 2,000-face plate's general join)
+JOIN_WORKER_MB = 900.0
+
+
 def _clock_decided(decision: str, **facts) -> None:
     """SHELL-61: a clock changed what the extraction made - recorded in the run (engines/determinism, the stamp's
     `time_limited`), as well as said in the record's notes. Never raises."""
+    if _CLOCK_SEEN[0] is not None:
+        _CLOCK_SEEN[0].append((decision, facts))
     try:
         from meshpipeline.engines.determinism import note_time_limit
 
@@ -4138,7 +4372,7 @@ def close_strips(fused, images: list[list], mine: list[_Mid], solid: _Solid, fuz
         e = TopoDS.Edge_s(e2f.FindKey(n))
         if _length(e) <= tol:
             continue
-        ks = {fmap.FindIndex(f) for f in e2f.FindFromIndex(n)} - {0}
+        ks = {fmap.FindIndex(f) for f in _listed(e2f.FindFromIndex(n))} - {0}
         own = {owner[k] for k in ks if k in owner}
         if own:
             edges.append((e, own, len(ks) == 1))
@@ -4325,7 +4559,7 @@ def close_gaps(fused, images: list[list], mine: list[_Mid], solid: _Solid, fuzzy
     strips: list[tuple[int, int, object]] = []
     for n in range(1, e2f.Extent() + 1):
         e = TopoDS.Edge_s(e2f.FindKey(n))
-        ks = sorted({fmap.FindIndex(f) for f in e2f.FindFromIndex(n)} - {0})
+        ks = sorted({fmap.FindIndex(f) for f in _listed(e2f.FindFromIndex(n))} - {0})
         if len(ks) != 1 or ks[0] not in owner or _length(e) <= tol or not any(_dist(q, e) <= tol for q in points):
             continue
         k0 = ks[0]
@@ -4724,7 +4958,7 @@ def carry_on(fused, images: list[list], mine: list[_Mid], solid: _Solid, fuzzy: 
 
     for n in range(1, e2f.Extent() + 1):
         e = TopoDS.Edge_s(e2f.FindKey(n))
-        ks = sorted({fmap.FindIndex(f) for f in e2f.FindFromIndex(n)} - {0})
+        ks = sorted({fmap.FindIndex(f) for f in _listed(e2f.FindFromIndex(n))} - {0})
         length = _length(e)
         if len(ks) != 1 or ks[0] not in owner or length <= tol or not any(_dist(q, e) <= tol for q in points):
             continue
@@ -4890,10 +5124,11 @@ def _sew_safe(faces: list, fuzzy: float):
 
 def _join_straight(mine: list[_Mid], solid: _Solid, fuzzy: float, notes: list[str], body: str):
     """The straight-edge extension (extend) and a plain sew: (fused shape, each mid-face's faces in it)."""
+    index = _MidIndex(mine) if MID_INDEX else None
     for m in mine:
         m.face = m.original
         try:
-            extend(m, mine, solid, fuzzy)
+            extend(m, mine, solid, fuzzy, index)
         except Exception as exc:  # noqa: BLE001 - a mid-face that cannot be extended keeps its shape
             logger.debug("shell: Mid_%d could not be extended (%s)", m.k + 1, exc)
     if len(mine) == 1:
@@ -5176,7 +5411,7 @@ def _volumes_of(loose: list, tol: float) -> list:
     origin: dict[int, list] = {}
     images = TopTools_IndexedMapOfShape()
     for f in loose:
-        got = list(mv.Modified(f)) or ([] if mv.IsDeleted(f) else [f])
+        got = _listed(mv.Modified(f)) or ([] if mv.IsDeleted(f) else [f])
         for g in got:
             k = images.Add(g)
             origin.setdefault(k, []).append(f)
@@ -5606,7 +5841,7 @@ def _groups_by_angle(loose: list, tol: float, probe: float) -> list[list] | None
     inter.Load(_compound(loose), 1e-9)
     crowded, twins = 0, []
     for i in range(1, owners.Extent() + 1):
-        ids = sorted({fmap.FindIndex(f) - 1 for f in owners.FindFromIndex(i)})
+        ids = sorted({fmap.FindIndex(f) - 1 for f in _listed(owners.FindFromIndex(i))})
         if len(ids) == 2:
             join(*ids)
         if len(ids) <= 2:
@@ -6120,8 +6355,73 @@ def extract(shape, *, mm_per_unit: float, names: list[str] | None = None,
     whose coordinates are `mm_per_unit` millimetres each. Never raises for a part it cannot shell: the record
     says what was not shelled and why. SHELL-61: run with OpenCASCADE's thread pool held to one thread."""
     with _OneThread():
-        return _extract_passes(shape, mm_per_unit=mm_per_unit, names=names, budget_s=budget_s, plates=plates,
-                               slivers=slivers)
+        shape, _PLACED[0] = _unplaced(shape)
+        try:
+            return _extract_passes(shape, mm_per_unit=mm_per_unit, names=names, budget_s=budget_s, plates=plates,
+                                   slivers=slivers)
+        finally:
+            _PLACED[0] = False
+
+
+#: FORK MAP: a part whose placements could not be taken into its geometry (_unplaced) keeps them; its mid-faces and
+#: joins are then made here, one after another, as before (shapes read back from a worker carry copies of the
+#: placements, which OpenCASCADE no longer cancels against the originals - the same numbers, written otherwise)
+_PLACED = [False]
+
+
+def _unplaced(shape) -> tuple[object, bool]:
+    """FORK MAP: the shape with each body's placement (an assembly's location) taken into its geometry, and whether
+    a placement was left. A placement that moves nothing (a STEP product's identity placement) is dropped - exactly
+    the same numbers; one that moves is applied to the body's geometry once. Face order is kept; a shape this would
+    change otherwise (faces shared by placed bodies) is returned as it was, with True."""
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.TopAbs import TopAbs_COMPOUND, TopAbs_COMPSOLID, TopAbs_FACE
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopoDS import TopoDS_Compound, TopoDS_Iterator
+
+    def placed(s) -> bool:
+        if not s.Location().IsIdentity():
+            return True
+        if s.ShapeType() not in (TopAbs_COMPOUND, TopAbs_COMPSOLID):
+            return False
+        it = TopoDS_Iterator(s, False, False)
+        while it.More():
+            if placed(it.Value()):
+                return True
+            it.Next()
+        return False
+
+    def bare(s):
+        if s.ShapeType() in (TopAbs_COMPOUND, TopAbs_COMPSOLID):
+            out = TopoDS_Compound()
+            b = BRep_Builder()
+            b.MakeCompound(out)
+            it = TopoDS_Iterator(s, True, True)
+            while it.More():
+                b.Add(out, bare(it.Value()))
+                it.Next()
+            return out
+        loc = s.Location()
+        if loc.IsIdentity():
+            return s
+        trsf = loc.Transformation()
+        flat = s.Located(TopLoc_Location())
+        m = [trsf.Value(r, c) for r in (1, 2, 3) for c in (1, 2, 3, 4)]
+        if m == [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]:
+            return flat
+        return BRepBuilderAPI_Transform(flat, trsf, True).Shape()
+
+    try:
+        if not placed(shape):
+            return shape, False
+        got = bare(shape)
+        if _map(got, TopAbs_FACE).Extent() != _map(shape, TopAbs_FACE).Extent():
+            return shape, True
+        return got, False
+    except Exception as exc:  # noqa: BLE001 - read as it is, its placements kept
+        logger.info("shell: the part's placements could not be taken into its geometry (%s)", type(exc).__name__)
+        return shape, True
 
 
 def _extract_passes(shape, *, mm_per_unit: float, names: list[str] | None = None,
@@ -6223,9 +6523,10 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
     # SHELL-1: the even wall pairs, confirmed on the exact faces (read from the smaller face)
     pairs: list[sp.Pair] = []
     facing_even: dict[int, bool] = {}        # SHELL-55: a tapered pair that reads even where its faces face
-    for (a, b), rays in partners.items():
-        if body_of[a] != body_of[b] or body_of[a] < 0:
-            continue
+
+    def read_pair(item) -> tuple[sp.Pair, bool | None]:
+        # one pair's reading (FORK MAP: the pairs are read on several cores, each exactly as here)
+        (a, b), rays = item
         clock.check("reading the wall pairs")
         small, big = (a, b) if _area(faces[a]) <= _area(faces[b]) else (b, a)
         try:
@@ -6237,6 +6538,7 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
             # SHELL-51: given back by the rays, but on the exact faces they lie on each other: no wall
             ok, why = False, "the faces lie on each other"
         pair = sp.Pair(a=a, b=b, thickness=t, spread=spread, rays=rays, even=ok, why=why)
+        facing = None
         # SHELL-9: a wall that is not even but turns little is a TAPERED wall, judged at its thickest point
         if not ok and ("not parallel" in why or "not even" in why):
             try:
@@ -6249,7 +6551,13 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
                 pair.why = f"a tapered wall, {lo:.3g} to {hi:.3g} mm"
                 # SHELL-55: read where the two faces face each other, the wall is even (made so below, when the
                 # taper's fitted mid-face cannot be made)
-                facing_even[len(pairs)] = hi <= lo * (1.0 + sp.EVEN_SHARE) and _turn <= sp.PAIR_DEG
+                facing = hi <= lo * (1.0 + sp.EVEN_SHARE) and _turn <= sp.PAIR_DEG
+        return pair, facing
+
+    readable = [((a, b), rays) for (a, b), rays in partners.items() if body_of[a] == body_of[b] and body_of[a] >= 0]
+    for pair, facing in fork_map(read_pair, readable, what="wall pairs"):
+        if facing is not None:
+            facing_even[len(pairs)] = facing
         pairs.append(pair)
 
     # SHELL-2b: each even or tapered pair's WALL - the pairs of one thickness whose faces meet (as a sheet, before
@@ -6270,9 +6578,11 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
                 wall_width[i] = w
     # the mid-faces of every even or tapered pair, and each pair's width and verdict (SHELL-2)
     mids: list[_Mid] = []
-    for i, p in enumerate(pairs):
-        if not p.even and not p.tapered:
-            continue
+
+    def make_mid(i: int) -> tuple:
+        # one pair's mid-faces (FORK MAP: made on several cores, each exactly as here): (the pair as it then reads,
+        # its mid-faces or None for none, fitted, thinnest, thickest, mean, flat datum, wall - own units)
+        p = pairs[i]
         clock.check("making the mid-faces")
         t_u = p.thickness / mm
         got: list = []
@@ -6352,10 +6662,18 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
             if not got:
                 p.why = "the two faces do not overlap" if p.even else f"{p.why}; no mid-surface: {why_f}"
                 p.tapered = False
-                continue
+                return p, None, fitted, lo_u, hi_u, mean_u, flat_datum, t_u
             if p.tapered:
                 p.t_min, p.t_max, p.thickness = lo_u * mm, hi_u * mm, hi_u * mm
                 p.why = f"a tapered wall, {p.t_min:.3g} to {p.t_max:.3g} mm"
+        return p, got, fitted, lo_u, hi_u, mean_u, flat_datum, t_u
+
+    walled = [i for i, p in enumerate(pairs) if p.even or p.tapered]
+    for i, (p, got, fitted, lo_u, hi_u, mean_u, flat_datum, t_u) in zip(
+            walled, fork_map(make_mid, walled, what="mid-faces", n_workers=1 if _PLACED[0] else None), strict=True):
+        pairs[i] = p
+        if got is None:
+            continue
         for f in got:
             p.mids.append(len(mids))
             m = _Mid(len(mids), f, i, body_of[p.a], mean_u if fitted or flat_datum is not None else t_u)
@@ -6364,18 +6682,24 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
             m.flat = flat_datum
             mids.append(m)
     # each face's own width, radius and developed width (the roles below, and SHELL-23's tight rings)
-    widths, radii, arcs = [], [], []
-    for k, f in enumerate(faces):
+    def face_sizes(k: int) -> tuple:
+        # (FORK MAP: read on several cores, each exactly as here)
+        f = faces[k]
         try:
-            widths.append(strip_width(f) * mm)
+            width = strip_width(f) * mm
         except Exception:  # noqa: BLE001
-            widths.append(float("inf"))
+            width = float("inf")
         per = _length(f)
         # a cylinder or cone that closes round its axis is a boss, a pin or a bore - never a fillet, whose arc runs
         # across it: a 6 mm stand-off of radius 3 on a 3 mm wall read as a blend by its developed width
-        arcs.append(float("inf") if kinds[k] in ("cylinder", "cone") and _full_turn(f)
-                    else 2.0 * _area(f) / per * mm if per > 0 else float("inf"))
-        radii.append(None if kinds[k] == "plane" else fm.face_radius(f, mm))
+        arc = (float("inf") if kinds[k] in ("cylinder", "cone") and _full_turn(f)
+               else 2.0 * _area(f) / per * mm if per > 0 else float("inf"))
+        return width, arc, None if kinds[k] == "plane" else fm.face_radius(f, mm)
+
+    sizes = fork_map(face_sizes, list(range(len(faces))), what="face sizes")
+    widths = [s[0] for s in sizes]
+    arcs = [s[1] for s in sizes]
+    radii = [s[2] for s in sizes]
 
     def tight(pr: sp.Pair) -> bool:
         # SHELL-23: a wall round a radius under PLATE_CURVE_WALLS of its thickness (read at its middle)
@@ -6443,6 +6767,35 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
                     wall_of[k] = min(wall_of.get(k, math.inf), pr.thickness)
         admitted: dict[int, list[int]] = {}          # per body, the pairs SHELL-23 made shell
         rows_of: dict[int, list[dict]] = {}
+        # each face's widest place, read ahead on several cores for the sheets that will ask for it (FORK MAP; a
+        # face asked for and not read ahead is read where it is asked for, as before)
+        ahead: list = []
+        for t, _s, group, _z, own_width, sheet_faces, _w in thick_sheets:
+            left = [i for i in group if not pairs[i].shell]
+            if (not left or body_names[body_of[pairs[left[0]].a]] in no_plate
+                    or t > sp.PLATE_WIDTH_RATIO * own_width * (1.0 + 1e-9)):
+                continue
+            sides = [k for i in left for k in (pairs[i].a, pairs[i].b)]
+            ahead += list(sheet_faces) + [faces[k] for k in sorted({k for k in sides if sides.count(k) > 1})]
+
+        def widest_of(f) -> tuple[bool, float | str]:
+            try:
+                return True, inscribed_width(f)
+            except Exception as exc:  # noqa: BLE001 - raised again where it is asked for
+                return False, f"{type(exc).__name__}: {exc}"
+
+        read_ahead = {id(f): got for f, got in zip(ahead, fork_map(widest_of, ahead, what="widest places"),
+                                                   strict=True)}
+
+        def widest_place(f) -> float:
+            # the read-ahead answer, else read here
+            got = read_ahead.get(id(f))
+            if got is None:
+                return inscribed_width(f)
+            if not got[0]:
+                raise ValueError(got[1])
+            return got[1]
+
         for t, s_i, group, size, own_width, sheet_faces, cad_width in sorted(thick_sheets, key=lambda x: (x[0], x[1])):
             group = [i for i in group if not pairs[i].shell]
             if not group:
@@ -6457,13 +6810,13 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
                 # wide by its outline: and at its widest place? (a flange ring is as wide as its metal, not its hole)
                 clock.check("reading the plates")
                 try:
-                    widest = max(inscribed_width(f) for f in sheet_faces) * mm
+                    widest = max(widest_place(f) for f in sheet_faces) * mm
                     # a plate split by a wall standing on it (a beam's flange, its two halves either side of the
                     # web) is as wide as the face its pairs share, read with its CAD faces as one region (SHELL-2b)
                     sides = [k for i in group for k in (pairs[i].a, pairs[i].b)]
                     shared = sorted({k for k in sides if sides.count(k) > 1})
                     if shared:
-                        widest = max(widest, min(cad_width, max(inscribed_width(faces[k]) for k in shared) * mm))
+                        widest = max(widest, min(cad_width, max(widest_place(faces[k]) for k in shared) * mm))
                     own_width = min(own_width, widest)
                 except Exception as exc:  # noqa: BLE001 - the outline's width stands
                     logger.debug("shell: a sheet's widest place could not be read (%s)", exc)
@@ -6567,17 +6920,25 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
     surface_owner: list[int] = []
     seen = TopTools_IndexedMapOfShape()
     sewn_rows = []
-    for b, sol in enumerate(solids):
+    quick_of: dict[int, _QuickInside | None] = {}   # each body's quick inside test, kept for SHELL-60's measure
+    quick_wall: dict[int, float] = {}           # ... and the wall it was made for, to make it again where it is not
+
+    def join_one(b: int) -> dict:
+        # ONE BODY'S JOINS (FORK MAP: the bodies are joined on several cores at once, each exactly as here): its sewn
+        # faces, census and notes, and its mid-faces as the joins left them
+        sol = solids[b]
         mine = [m for m in mids if m.body == b and pairs[m.pair].shell]
-        if not mine:
-            continue
+        notes: list[str] = []                   # this body's notes (put after the part's, in body order, below)
+        _CLOCK_SEEN[0] = []
         # SHELL-18c: no check here - out of budget while joining, a body keeps its straight join (no general join is
         # started, below) instead of the whole part being thrown back solid
         t_min = min(m.t for m in mine)
         fuzzy = min(max(SEW_SHARE * t_min, SEW_TOL_FACTOR * max(_max_tol(m.original) for m in mine)),
                     SEW_SHARE_MAX * t_min)
-        solid = _Solid(sol, 1e-3 * t_min, wall=t_min,
-                       quick=quick_triangles(surface, body_faces_of[b], t_min * mm) <= QUICK_MAX_TRIANGLES)
+        quick = quick_triangles(surface, body_faces_of[b], t_min * mm) <= QUICK_MAX_TRIANGLES
+        solid = _Solid(sol, 1e-3 * t_min, wall=t_min, quick=quick)
+        if solid.quick is not None and solid.quick.ok:
+            quick_of[b] = solid.quick
         body_faces = [faces[k] for k in range(len(faces)) if body_of[k] == b]
         t_max = max(pairs[i].thickness for i in range(len(pairs))
                     if (pairs[i].even or pairs[i].tapered) and body_of[pairs[i].a] == b and pairs[i].shell) / mm
@@ -6788,8 +7149,37 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
         census["body"] = body_names[b]
         census["join"] = method
         census.pop(OPEN_ALL_KEY, None)
-        sewn_rows.append(census)
-        for m, imgs in zip(mine, images, strict=True):
+        seen_clock, _CLOCK_SEEN[0] = _CLOCK_SEEN[0], None
+        return {"census": census, "images": images, "notes": notes, "mids": [dict(m.__dict__) for m in mine],
+                "clock": seen_clock or [], "pid": os.getpid()}
+
+    joined_bodies = []
+    for b in range(len(solids)):
+        if any(m.body == b and pairs[m.pair].shell for m in mids):
+            joined_bodies.append(b)
+            quick_wall[b] = min(m.t for m in mids if m.body == b and pairs[m.pair].shell)
+    # BODY BY BODY AT THE BUDGET'S END: the bodies still joining when the work budget runs out are given back
+    # unshelled, and every body joined by then keeps its shell (one body alone runs as before: the part is it)
+    join_by = (clock.started + clock.budget if clock.budget > 0 and len(joined_bodies) > 1 and not _PLACED[0]
+               else None)
+    late_bodies: list[int] = []
+    for b, got in zip(joined_bodies, fork_map(join_one, joined_bodies, what="bodies", min_items=2,
+                                              worker_mb=JOIN_WORKER_MB, n_workers=1 if _PLACED[0] else None,
+                                              deadline=join_by),
+                      strict=True):
+        if got is LATE:
+            late_bodies.append(b)
+            continue
+        mine = [m for m in mids if m.body == b and pairs[m.pair].shell]
+        if got["pid"] != os.getpid():
+            # joined in a child: its mid-faces as it left them, and what its clocks decided, said here
+            for m, state in zip(mine, got["mids"], strict=True):
+                m.__dict__.update(state)
+            for decision, facts in got["clock"]:
+                _clock_decided(decision, **facts)
+        notes.extend(got["notes"])
+        sewn_rows.append(got["census"])
+        for m, imgs in zip(mine, got["images"], strict=True):
             for f in imgs:
                 # a face once only: a join can hand back one face twice, turned both ways (sh0011's cyclone),
                 # and the surface written would hold fewer faces than the record names
@@ -6798,27 +7188,49 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
                 seen.Add(f)
                 surface_faces.append(f)
                 surface_owner.append(m.k)
+    if late_bodies:
+        minutes = clock.budget / 60.0
+        for b in late_bodies:
+            for pr in pairs:
+                if pr.shell and body_of[pr.a] == b:
+                    pr.shell, pr.why = False, OUT_OF_TIME_WHY.format(m=minutes)
+            bodies[b].update(verdict="solid", why=OUT_OF_TIME_WHY.format(m=minutes), out_of_time=True)
+            bodies[b].pop("solid_regions", None)
+            shell_bodies.discard(b)
+        late_names = [body_names[b] for b in late_bodies]
+        notes.append(out_of_time_words(late_names, sum(1 for r in bodies if r["verdict"] in ("shell", "mixed")),
+                                       minutes))
+        _clock_decided("bodies still joining at the end of the work budget were given back unshelled",
+                       bodies=len(late_bodies), budget_s=clock.budget)
 
     # SHELL-5: the checks
     mid_rows = []
     worst_rel = 0.0
-    for m in mids:
+
+    def read_mid(k: int) -> tuple:
+        # each mid-face's fidelity and wall samples (FORK MAP: read on several cores, each exactly as here)
+        m = mids[k]
         p = pairs[m.pair]
         if m.fitted:
             # SHELL-9: as far from one face as from the other, within FIDELITY_SHARE of the wall there
             err, rel, npts, _lo, _hi = fitted_fidelity(m.true_face, faces[p.a], faces[p.b])
-            worst_rel = max(worst_rel, rel)
         elif m.flat is not None:
             # SHELL-24: half its (mean) wall inside its datum face, everywhere
             err, npts = flat_fidelity(m.true_face, faces[m.flat], m.t)
-            worst_rel = max(worst_rel, err / m.t if m.t > 0 else 0.0)
+            rel = err / m.t if m.t > 0 else 0.0
         else:
             err, npts = fidelity(m.true_face, faces[p.a], faces[p.b], m.t)
-            worst_rel = max(worst_rel, err / m.t if m.t > 0 else 0.0)
+            rel = err / m.t if m.t > 0 else 0.0
         # SHELL-9b: a fitted mid-face's wall where it varies, read at points over it (for the mesh's nodes)
         samples = []
         if m.fitted and m.t_max > m.t_min * (1.0 + WALL_VARIES):
             samples = [[_r(c * mm) for c in row] for row in wall_samples(m.true_face, faces[p.a], faces[p.b])]
+        return err, rel, npts, samples
+
+    for m, (err, rel, npts, samples) in zip(mids, fork_map(read_mid, list(range(len(mids))), what="mid-face checks"),
+                                            strict=True):
+        p = pairs[m.pair]
+        worst_rel = max(worst_rel, rel)
         t_lo, t_hi = p.span()
         flat_true = m.flat is not None and FLAT_TAPER_WALL == "true" and t_hi > t_lo * (1.0 + WALL_VARIES)
         if m.flat is not None and flat_true:
@@ -6871,7 +7283,21 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
     if SPECK_FLOOR:
         _drop_specks(bodies, pairs, body_of, body_names, names, neighbours)
     if THICK_MEASURE:
-        _measure_left_out(bodies, solids, faces, names, body_names, surface_faces, surface_owner, mids, mm)
+        def quick_for(b: int):
+            # the body's quick inside test as its joins made it - made again here when it was joined in a child
+            if b not in quick_of and b in quick_wall:
+                t = quick_wall[b]
+                made = None
+                if quick_triangles(surface, body_faces_of[b], t * mm) <= QUICK_MAX_TRIANGLES:
+                    try:
+                        made = _QuickInside(solids[b], QUICK_DEFLECTION * t, 1e-3 * t)
+                    except Exception as exc:  # noqa: BLE001 - the exact classifier alone, as the joins had
+                        logger.debug("shell: no quick inside test for a body (%s)", exc)
+                quick_of[b] = made if made is not None and made.ok else None
+            return quick_of.get(b)
+
+        _measure_left_out(bodies, solids, faces, names, body_names, surface_faces, surface_owner, mids, mm,
+                          quick_of=quick_for)
         if BARE_FLOOR:
             _drop_bare(bodies, pairs, body_of, body_names, names, neighbours)
     record = {"version": VERSION, "unit": "mm", "ratio": sp.SHELL_RATIO, "diag_mm": _r(diag_mm),
@@ -6928,7 +7354,7 @@ def extract_file(path: Path | str, out_dir: Path | str | None = None, *, mm_per_
             return got
         from meshpipeline.cad.scout import read_cad
 
-        why = (f"the mid-surface extraction ran past {limit:.0f} s and was stopped" if status == "timeout"
+        why = (whole_part_out_of_time(limit) if status == "timeout"
                else f"the mid-surface could not be extracted ({str(got).split(':')[0]})")
         logger.warning("shell: %s; the part is meshed solid", why)
         record = solid_record(read_cad(Path(path)), why)

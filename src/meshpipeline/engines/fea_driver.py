@@ -1293,6 +1293,28 @@ def walls_of(record: dict) -> dict[str, float]:
     return out
 
 
+def shell_fallback_floor(ws: Path, record: dict) -> float | None:
+    """fea_plan SHELL_FALLBACK_KEY: the shell route's floor (engines/shell_plan FLOOR_WALLS of the plates' wall), in
+    metres, for the solid made when an asked-for shell was not: the thinnest shell wall the extraction read, else the
+    part's typical measured wall (the median face's - sliver faces are few against a plate's faces); None when
+    neither is known."""
+    from meshpipeline.cad import midsurface as ms
+    from meshpipeline.engines import shell_run
+    from meshpipeline.engines.shell_plan import FLOOR_WALLS
+
+    walls: list[float] = []
+    try:
+        shell = json.loads((ws / shell_run.FOLDER / ms.RECORD_FILE).read_text())
+        walls = [float(p["thickness_mm"]) * 1e-3 for p in shell.get("pairs") or []
+                 if p.get("shell") and float(p.get("thickness_mm") or 0.0) > 0]
+    except (OSError, ValueError, TypeError, KeyError):
+        walls = []
+    if walls:
+        return FLOOR_WALLS * min(walls)
+    measured = sorted(walls_of(record).values())
+    return FLOOR_WALLS * measured[len(measured) // 2] if measured else None
+
+
 def _histogram(surface, zone_list: list[dict], levers: list[dict], diag_m: float, *, limit: float | None = None,
                recount: bool = True, scale: float = 1.0, walls: dict[str, float] | None = None,
                base_m: float | None = None, fits_only: bool = False):
@@ -1339,6 +1361,11 @@ def make_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | None
     levers = list(levers or [])
     zone_list, applied = FA.apply_zones(P.zones(record, tighten=L.tightened(levers)), _used(ai), record,
                                         diag_m=diag_m)
+    fallback = record.get(P.SHELL_FALLBACK_KEY) or {}
+    aside: list[dict] = []
+    if fallback.get("floor_m"):
+        # a shell asked for and not made: the solid is sized with the shell's own floor (SHELL_FALLBACK_KEY)
+        zone_list, aside = P.fallback_floor(zone_list, float(fallback["floor_m"]))
     s, u = float(scale or 1.0), float(beyond or 1.0)
     # NOTE-13: THE CONTROLS the user's words set (contracts/mesh_controls), applied at this one seam by the
     # registry's appliers (the measurement record carries the set into every plan of the run)
@@ -1381,6 +1408,12 @@ def make_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | None
                     scale=s, beyond=u, base_m=base_m)
     if controls:
         plan["controls"] = controls
+    if fallback.get("floor_m"):
+        said = P.fallback_words(aside, float(fallback["floor_m"]))
+        plan[P.SHELL_FALLBACK_KEY] = {"floor_m": float(fallback["floor_m"]), "set_aside": len(aside),
+                                      "why": str(fallback.get("why") or ""), "words": said}
+        if said:
+            plan["words"] = [said, *(plan.get("words") or [])]
     if eased and eased != 1.0:
         plan["eased"] = round(float(eased), 4)           # NOTE-xx: the user's no-number places, eased for the count
     if sizes:
@@ -3461,6 +3494,12 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             await run.fence("deliver builder outcome")
             outcome = run.outcome(produced_deliverable=True, exhausted=False, failure_marker="")
             return outcome.produced_deliverable, (outcome.terminal_value or BUILD_FAILED), outcome
+    if mesh_as_of(state) == "shell" and shelled is not None and not shelled.get("made"):
+        # a shell asked for and not made: the solid delivered instead is sized with the shell's own floor, so its
+        # slivers, tiny edges and small rounds set no size (fea_plan SHELL_FALLBACK_KEY), said in the plan's words
+        floor_m = shell_fallback_floor(ws, record)
+        if floor_m:
+            record[P.SHELL_FALLBACK_KEY] = {"floor_m": float(floor_m), "why": str(shelled.get("why") or "")}
     # AI-fea-9 / PLAN-fea-29: the element sizes the user asked for, part by part, tied to the parts by the vision
     # model from the parts' facts and pictures, checked by the rules; nothing applied when it cannot be read
     part_sizes = (read_early if read_early is not None else
