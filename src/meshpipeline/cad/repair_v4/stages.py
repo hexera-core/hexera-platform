@@ -75,7 +75,8 @@ from meshpipeline.cad.repair_v4.verdict.valid import CheckerUnavailable
 from meshpipeline.cad.repair_v4.worker_pool import WorkerPool
 from meshpipeline.cad.repair_v4.workspace import Diff, Workspace
 
-DEFAULT_OP_TIMEOUT_S = 300.0
+#: raised 3x by owner rule 2026-12-02 (was 300.0)
+DEFAULT_OP_TIMEOUT_S = 900.0
 #: how many times a judgement that came back inconclusive is attempted before giving up on it
 JUDGE_ATTEMPTS = 2
 
@@ -547,9 +548,8 @@ def layer1_gate(pool: WorkerPool, brep: str) -> str | None:
 
 
 #: one `layer1_gate` call: a key per solid and two counts, far cheaper than the check it saves
-CALL_GATE_TIMEOUT_S = 120.0
-
-
+#: raised 3x by owner rule 2026-12-02 (was 120.0)
+CALL_GATE_TIMEOUT_S = 360.0
 def _judge(pool: WorkerPool, ws: Workspace, cheap_members: Any = None, reuse: Any = None) -> Scored:
     """`score(cheap_verdict(...))` of `ws` against the lineage's original. Raises
     `InconclusiveVerdict` / `CheckerUnavailable` when the checker could not say.

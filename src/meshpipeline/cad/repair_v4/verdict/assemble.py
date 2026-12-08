@@ -26,15 +26,19 @@ from meshpipeline.cad.repair_v4.verdict.faithful import DeclaredIdError, Faithfu
 from meshpipeline.cad.repair_v4.verdict.valid import CheckerUnavailable, ValidReport, check_valid
 from meshpipeline.cad.repair_v4.verdict.wall import (  # noqa: F401
     TooLateToStart,
+    beyond_phase,
     clip_member_timeout,
+    full_limit_room_s,
     member_scale,
+    panel_worst_case_s,
     phase_deadline,
     remaining_s,
 )
 from meshpipeline.cad.repair_v4.worker_pool import WorkerPool
 
 logger = logging.getLogger(__name__)
-MEMBER_TIMEOUT_S = 300.0
+#: raised 3x by owner rule 2026-12-02 (was 300.0)
+MEMBER_TIMEOUT_S = 900.0
 #: lane C16: the doomed cap of BOTH tiers (`panel.run_panel`). Once a member fails the file cannot be clean, so the rest
 #: get this budget and no retry. The slowest PASS on any of v4's 150 all-pass (clean) panels was 68.5 s (netgen), and
 #: an all-pass panel is never doomed, so this changes no clean verdict; it bounds what a doomed panel can spend.
@@ -319,6 +323,12 @@ def _assemble(
         if clipped:
             logger.info("panel on %s ran CLIPPED at %.1f s per member (%.1f s of wall left) and is NOT cached",
                         step, member_timeout, remaining_s() or -1.0)
+    # LANE F: a member the CLIPPED clock stopped is re-run once at its FULL limit before the verdict is decided, when
+    # the file's wall (less the delivery's reserve) has room for it; only when it has not does it stay inconclusive.
+    rerun: set[str] = set()
+    if clipped and tier == "full":
+        panel, rerun = _rerun_at_full_limit(pool, step, chosen, panel, runner, base_timeout,
+                                            int(threads.get("panel_threads", 1)))
 
     # Layer 3 is REPORTED, never a gate (`clean_of`), so it is measured on every row it can be measured on -
     # including one that failed layer 1, where the fidelity numbers still say what the repair did to the part.
@@ -366,10 +376,62 @@ def _assemble(
         # SearchUnavailable in any dev log. The blast radius was the ENGINE ENTRY POINT - the held-out run and
         # production-shaped callers - which is worse than a wave in one way (it cannot be re-run) and better in
         # another (today's numbers stand).
-        inconclusive = inconclusive or any(getattr(r, "status", "pass") == "timeout" for r in panel)
+        # Lane F: a member re-run at its full limit is judged by the unclipped rule above, like any unclipped member.
+        inconclusive = inconclusive or any(getattr(r, "status", "pass") == "timeout"
+                                           and getattr(r, "name", None) not in rerun for r in panel)
 
     clean = clean_of(tier=tier, inconclusive=inconclusive, valid=valid, panel=panel, faithful=faithful)
     return Verdict(valid, panel, faithful, clean, tier, inconclusive)
+
+
+def _rerun_at_full_limit(pool: WorkerPool, step: str, chosen: Sequence[Any], panel: list[Any],
+                         runner: PanelRunner, full_timeout: float, threads: int) -> tuple[list[Any], set[str]]:
+    """(the panel, the names re-run) after re-running, ONCE and at `full_timeout` (the product limit), every member of
+    a CLIPPED panel that timed out (lane F).
+
+    MEASURED (lane B, PR #610, run subset-lane_b_cluster-202612040923-d067): a round reached 3 of 4 members passing,
+    gmsh_alt timed out under the clipped limit, the verdict was inconclusive, the round's state was dropped and two
+    files delivered 1 of 4. A timeout under a limit I shortened says nothing about the part; the measurement the
+    product would make is the member at its own limit, so that is made when it fits.
+
+    WITHIN THE FILE'S WALL: the re-run runs past the current phase (`wall.beyond_phase`) but its whole worst case must
+    fit what is left of the FILE wall less the delivery's reserve (`wall.full_limit_room_s`). With room for the
+    product's retry (T then 2T) it gets it, so a member that hangs at its full limit twice is the file's, exactly as
+    in an unclipped panel; with room only for T it runs once without a retry; with less it is not re-run and stays
+    inconclusive. Results replace the clipped ones by name, in the panel's order."""
+    late = [r for r in panel if getattr(r, "status", "pass") == "timeout"]
+    if not late:
+        return panel, set()
+    names = {getattr(r, "name", None) for r in late}
+    members = [m for m in chosen if getattr(m, "name", None) in names]
+    if not members:
+        return panel, set()
+    room = full_limit_room_s()
+    p = max(1, min(threads, len(members)))
+    retries = None
+    for k in (1, 0):
+        if room is None or panel_worst_case_s(len(members), full_timeout, threads=p,
+                                              retry_slots=2 * k) <= room:
+            retries = k
+            break
+    if retries is None:
+        logger.info("clipped timeout(s) %s on %s NOT re-run at the full %.0f s limit: %.0f s of file wall left",
+                    sorted(n for n in names if n), step, full_timeout, room or 0.0)
+        return panel, set()
+    params = inspect.signature(runner).parameters
+    kw: dict[str, Any] = {}
+    if "retries" in params:
+        kw["retries"] = retries
+    if p > 1 and "panel_threads" in params:
+        kw["panel_threads"] = p
+    t = time.monotonic()
+    with beyond_phase():
+        again = list(runner(pool, step, members, timeout_s=full_timeout, **kw))
+    _phase("panel_full_limit_rerun", time.monotonic() - t)
+    logger.info("re-ran clipped timeout(s) on %s at the full %.0f s limit (retries %d): %s", step, full_timeout,
+                retries, ", ".join(f"{getattr(r, 'name', '?')}={getattr(r, 'status', '?')}" for r in again))
+    by_name = {getattr(r, "name", None): r for r in again}
+    return [by_name.get(getattr(r, "name", None), r) for r in panel], {str(n) for n in by_name if n in names}
 
 
 #: lane C22: the current file's evidence order (`panel.evidence_order` of its INPUT verdict), set by the caller that
@@ -535,16 +597,31 @@ def least_change(v: Any) -> tuple[float, float, float]:
             num(getattr(f, "bbox_ratio", None), 1.0))
 
 
-def delivery_rank(v: Any, s: Sequence[Any] | None) -> tuple:
-    """The order a DELIVERY is chosen by, larger is better: a clean state beats every unclean one; between two CLEAN
-    states the one that changed the part least wins (`least_change`, then `score`); between two unclean states,
-    `score` alone, exactly as before. `s` is `score(v)` (None when it could not be had: ranks below any score).
+#: the cheap same-part check's answers (`repair_v5.edit_check`) as a rank, larger is better. None (not checked) ranks
+#: with "unreliable": an unchecked state is neither preferred nor penalised against a checked one that could not tell
+SAME_PART_RANK = {"pass": 2, "unreliable": 1, None: 1, "fail": 0}
+
+
+def same_part_rank(verdict: str | None) -> int:
+    """`SAME_PART_RANK` of a cheap same-part answer (an unknown answer ranks as unreliable)."""
+    return SAME_PART_RANK.get(verdict, 1)
+
+
+def delivery_rank(v: Any, s: Sequence[Any] | None, same_part: str | None = None) -> tuple:
+    """The order a DELIVERY is chosen by, larger is better (CRS v5 lenient rules, plan section 5): VALID first, then
+    PANEL PASSES, then the CHEAP SAME-PART CHECK (`same_part`: pass > unreliable or unchecked > fail), then LEAST
+    CHANGE. A clean state (valid, every member passing) beats every unclean one; between two clean states the
+    same-part answer decides, then `least_change`, then the rest of `score`; between two unclean states valid and
+    panel passes (`score` keys 0 and 1), then the same-part answer, then the rest of `score`. `s` is `score(v)`
+    (None when it could not be had: ranks below any score).
 
     Used by the search's best-state rule and v5's choice between the class repairs and the fallback, so neither
-    delivers the FIRST clean result when a clean result that moved the part less was in hand (owner, 2026-11-29)."""
+    delivers the FIRST clean result when a clean result that moved the part less was in hand (owner, 2026-11-29),
+    nor a clean state the cheap check failed when one it passed was in hand."""
     clean = bool(getattr(v, "clean", False))
     change = tuple(-c for c in least_change(v)) if clean else ()
-    return (clean, change, s is not None, tuple(s) if s is not None else ())
+    head, tail = (tuple(s[:2]), tuple(s[2:])) if s is not None else ((), ())
+    return (clean, s is not None, head, same_part_rank(same_part), change, tail)
 
 
 def score(v: Verdict) -> tuple[int, int, float, float, int]:
@@ -583,3 +660,41 @@ def score(v: Verdict) -> tuple[int, int, float, float, int]:
         -dev if valid_ok else 0.0,
         -churn if valid_ok else 0,
     )
+
+
+def bound_score(v: Any) -> tuple[int, int, float, float, int]:
+    """`score`, and for an INCONCLUSIVE verdict its LOWER BOUND (lane F): every member that did not finish counted as
+    not passing (`score` already counts a timeout or crash as a non-pass; only its refusal is lifted). A state ranked
+    by it is never ranked above what it measured. Used where a state that is strictly better on the members that
+    DID finish must not be thrown away (the class loop's best, the delivery gate), never to certify anything: an
+    inconclusive verdict is still not clean."""
+    if not getattr(v, "inconclusive", False):
+        return score(v)
+    return score(replace(v, inconclusive=False))
+
+
+def _finished(r: Any) -> bool:
+    """Did this member reach an answer about the file? A timeout or a pool failure did not."""
+    return getattr(r, "status", "pass") != "timeout" and not is_infrastructure_failure(r)
+
+
+def better_on_finished(old: Any, new: Any) -> bool:
+    """Is `new` STRICTLY better than `old` on the members `new` finished (lane F): layer 1 no worse, no member that
+    passed on `old` newly failing (a member that did not finish on `new` is not counted against it), and more
+    members passing than `old` passed. Pure. True means the state must not be thrown away for its verdict being
+    inconclusive; it does not make the verdict conclusive."""
+    if old is None or new is None:
+        return False
+    if int(bool(getattr(getattr(new, "valid", None), "ok", False))) < int(
+            bool(getattr(getattr(old, "valid", None), "ok", False))):
+        return False
+    before = {getattr(r, "name", None): getattr(r, "status", None) for r in getattr(old, "panel", None) or ()}
+    passes = 0
+    for r in getattr(new, "panel", None) or ():
+        if not _finished(r):
+            continue
+        if r.status == "pass":
+            passes += 1
+        elif before.get(getattr(r, "name", None)) == "pass":
+            return False                     # a member that passed before newly fails
+    return passes > sum(1 for s in before.values() if s == "pass")

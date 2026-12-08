@@ -5366,6 +5366,21 @@
   "roots": []
  },
  {
+  "context": "cad/repair_v4/site_renders.py::_draw::screenshot#1|NotAPublisher|not-a-publisher|cad/repair_v4/site_renders.py::result of pv.Plotter(off_screen=True, window_size=[px, px])",
+  "path": "cad/repair_v4/site_renders.py",
+  "qualname": "_draw",
+  "semantic": "screenshot",
+  "method": "screenshot",
+  "ordinal": 1,
+  "receiver": "plotter",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": [
+   "cad/repair_v4/site_renders.py::result of pv.Plotter(off_screen=True, window_size=[px, px])"
+  ]
+ },
+ {
   "context": "cad/repair_v4/verdict/netgen_occ_script.py::_named_face::search#1|NotAPublisher|not-a-publisher|",
   "path": "cad/repair_v4/verdict/netgen_occ_script.py",
   "qualname": "_named_face",
@@ -5412,6 +5427,34 @@
   "method": "search",
   "ordinal": 1,
   "receiver": "INTERNAL_WORDS",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": []
+ },
+ {
+  "context": "cad/repair_v5/verifier.py::customer_problems::search#1|NotAPublisher|not-a-publisher|cad/repair_v5/verifier.py::re.Pattern[str]",
+  "path": "cad/repair_v5/verifier.py",
+  "qualname": "customer_problems",
+  "semantic": "search",
+  "method": "search",
+  "ordinal": 1,
+  "receiver": "_forbidden_re(internal_terms)",
+  "authority": "NotAPublisher",
+  "lifecycle": "not-a-publisher",
+  "gated_required": false,
+  "roots": [
+   "cad/repair_v5/verifier.py::re.Pattern[str]"
+  ]
+ },
+ {
+  "context": "cad/repair_v5/verifier.py::customer_problems::search#2|NotAPublisher|not-a-publisher|",
+  "path": "cad/repair_v5/verifier.py",
+  "qualname": "customer_problems",
+  "semantic": "search",
+  "method": "search",
+  "ordinal": 2,
+  "receiver": "_PERCENT",
   "authority": "NotAPublisher",
   "lifecycle": "not-a-publisher",
   "gated_required": false,

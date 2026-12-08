@@ -249,3 +249,73 @@ def test_split_turn_takes_a_closed_turn_angle() -> None:
     props = REGISTRY["split_turn"].params_schema["properties"]
     assert props["closed_deg"]["minimum"] >= 2 and props["closed_deg"]["maximum"] >= FL.CLOSED_TURN_DEG
     assert "closed_deg" not in REGISTRY["split_turn"].params_schema["required"]
+
+
+_PIPE = {"type": "Cylinder", "closed": False, "min_radius_mm": 2.54, "deg_per_h": 900.0, "span_deg": 180.0,
+         "width_mm": 5.4}
+
+
+def _joint(a: str, b: str, member: str = "gmsh_default", n: int = 1) -> dict:
+    return {"a": a, "b": b, "relation": "adjacent", "edge_angle_deg": 1.0, "by_member": {member: n}}
+
+
+def test_split_turn_is_widened_to_every_crossed_curved_face_of_the_body() -> None:
+    """f3819472cf82 B1: gmsh_default stops at its FIRST crossing, so 7 identical pipe joints report one site; split at
+    that joint alone, the next joint failed every time (13 still_there). The body-scope measurement adds the other
+    joints' curved faces (the failing member's only), the site's first, at the finest angle any needs."""
+    site = FL.local_cause([_joint("F50", "F51")], {"F50": _PIPE, "F51": _PIPE}, h_mm=18.6, member="gmsh_default",
+                          diag_mm=400.0)
+    assert site is not None and site["turn_faces"] == ["F50", "F51"]
+    body_rows = [_joint("F50", "F51"), _joint("F40", "F41"), _joint("F62", "F63"),
+                 _joint("F70", "F71", member="gmsh_alt", n=5),                    # another member's: not widened to
+                 {**_joint("F80", "F81"), "relation": "apart"}]                    # close_faces', not this class's
+    fine = {**_PIPE, "min_radius_mm": 1.0, "width_mm": 0.2}                       # a narrow strip: a finer angle
+    faces = dict.fromkeys(("F40", "F41", "F62", "F70", "F71", "F80", "F81"), _PIPE) | {"F63": fine}
+    got = FL.widen_to_body(site, body_rows, faces, member="gmsh_default")
+    assert got["turn_faces"][:2] == ["F50", "F51"]
+    assert sorted(got["turn_faces"][2:]) == ["F40", "F41", "F62", "F63"]
+    assert got["op_targets"]["split_turn"] == got["turn_faces"] and got["body_turn_faces"] == 4
+    assert got["op_params"]["split_turn"]["max_deg"] == FL.turn_deg(fine) < site["op_params"]["split_turn"]["max_deg"]
+    assert set(got["turn_faces"]) <= set(got["watch"])
+    d = _mesher(FL.CLASS, **got)
+    assert seq.params_for("split_turn", d)[0] == got["turn_faces"]
+    # nothing more in the body: the cause is returned as it was
+    assert FL.widen_to_body(site, [_joint("F50", "F51")], faces, member="gmsh_default") is site
+    # capped at MAX_TURN_FACES (the op's schema takes at most 32)
+    many = [_joint(f"F{100 + 2 * k}", f"F{101 + 2 * k}") for k in range(30)]
+    wide = FL.widen_to_body(site, many, {f"F{k}": _PIPE for k in range(100, 160)}, member="gmsh_default")
+    assert len(wide["turn_faces"]) == FL.MAX_TURN_FACES
+
+
+def test_attach_local_measures_the_body_scope_once_the_site_names_a_turn() -> None:
+    from types import SimpleNamespace
+
+    from meshpipeline.cad.repair_v4.worker_pool import CallResult
+
+    FL._CACHE.clear()
+    payloads: list[dict] = []
+    site = {"faces": {"50": _PIPE, "51": _PIPE}, "members": ["gmsh_default"], "scope": "faces",
+            "pairs": [{**_joint(50, 51), "a": 50, "b": 51}]}
+    body = {"faces": {"50": _PIPE, "51": _PIPE, "40": _PIPE, "41": _PIPE}, "members": ["gmsh_default"],
+            "scope": "solids", "pairs": [{**_joint(50, 51), "a": 50, "b": 51}, {**_joint(40, 41), "a": 40, "b": 41}]}
+
+    class Pool:
+        def call(self, fn: str, payload: dict, *, timeout_s: float) -> CallResult:
+            payloads.append(payload)
+            return CallResult(ok=True, value=body if payload.get("whole_solids") else site, error=None, status="ok",
+                              seconds=0.1)
+
+    ids = {f"F{k}": "fp" for k in (40, 41, 50, 51)}
+    ws = SimpleNamespace(brep_path=f"/tmp/widen-{id(payloads)}.brep", indices={f"F{k}": k for k in (40, 41, 50, 51)},
+                         ids=ids, part_diag_mm=400.0)
+    d = Defect("S@F50", "mesher", "overlapping_facets", ("F50",), member="gmsh_default", cls="surface_crossing",
+               cause={}, rule="r")
+    [got] = FL.attach_local(Pool(), ws, [d], {"S@F50": ["F50", "F51"]}, h_mm=18.6)
+    assert [bool(p.get("whole_solids")) for p in payloads] == [False, True]
+    assert payloads[1]["faces"] == [50, 51] and payloads[1]["max_fact_faces"] == FL.BODY_FACT_FACES
+    assert got.cls == FL.CLASS and got.cause["turn_faces"] == ["F50", "F51", "F40", "F41"]
+    # a body answer the kernel could not widen (the body over max_faces: scope "faces") changes nothing
+    FL._CACHE.clear()
+    body["scope"] = "faces"
+    [same] = FL.attach_local(Pool(), ws, [d], {"S@F50": ["F50", "F51"]}, h_mm=18.6)
+    assert same.cause["turn_faces"] == ["F50", "F51"]

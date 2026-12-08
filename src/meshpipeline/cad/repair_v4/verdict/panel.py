@@ -308,7 +308,7 @@ def doomed_result(result: MemberResult, cap_s: float) -> MemberResult:
 
 
 def _run_parallel(pool: WorkerPool, step_path: str, members: Sequence[PanelMember], timeout_s: float,
-                  doomed_cap_s: float | None, threads: int) -> list[MemberResult]:
+                  doomed_cap_s: float | None, threads: int, retries: int = 1) -> list[MemberResult]:
     """The PARALLEL path (D23.2, per lane C16's contract above). Up to `threads` members mesh at once, each in its own
     thread with its own pool worker. With a doomed cap, the moment the first non-pass result arrives (t_doom) the
     file's remaining retry is withdrawn and every member still running has its deadline cut to t_doom + cap (the
@@ -324,7 +324,7 @@ def _run_parallel(pool: WorkerPool, step_path: str, members: Sequence[PanelMembe
     clock = Deadline()
     got: dict[int, MemberResult] = {}
     after_doom: set[int] = set()
-    with retry_budget() as budget:
+    with retry_budget(retries) as budget:
         def one(i: int) -> MemberResult:
             CALL_DEADLINE.set(clock)
             return check_result(members[i].run(pool, step_path, timeout_s=timeout_s))
@@ -363,6 +363,7 @@ def _emit_members(step_path: str, results: Sequence[MemberResult]) -> None:
 def run_panel(
     pool: WorkerPool, step_path: str, members: Sequence[PanelMember], *, timeout_s: float,
     doomed_cap_s: float | None = None, panel_threads: int = 1, order: Sequence[str] | None = None,
+    retries: int = 1,
 ) -> list[MemberResult]:
     """Run every member on `step_path`, one result each, in the caller's order. A member that times out or
     crashes is a result like any other; the next member runs on a replaced worker. The file gets ONE
@@ -381,11 +382,14 @@ def run_panel(
       * PARALLEL (A15): the order does not matter. At the moment the first non-pass result arrives (t_doom), every
         member still running has its deadline cut to t_doom + doomed_cap_s with no retry, and one cut there is killed.
       * Both convert through `doomed_result`, use CAPPED_KIND and return results in the CALLER's order. An all-pass
-        panel is never doomed in either path, so no clean verdict can depend on which path ran."""
+        panel is never doomed in either path, so no clean verdict can depend on which path ran.
+
+    `retries` is the file's timeout-retry budget for this call (default: the one retry). Lane F's full-limit re-run
+    (`assemble`) asks for 0 when the retry's 2x slot does not fit the wall."""
     if panel_threads > 1 and len(members) > 1:
-        results = _run_parallel(pool, step_path, members, timeout_s, doomed_cap_s, panel_threads)
+        results = _run_parallel(pool, step_path, members, timeout_s, doomed_cap_s, panel_threads, retries)
     elif doomed_cap_s is None:
-        with retry_budget():
+        with retry_budget(retries):
             results = [check_result(member.run(pool, step_path, timeout_s=timeout_s)) for member in members]
     else:
         # the caller's order when it has one (`evidence_order`, from the input's own panel), else DOOM_ORDER
@@ -393,7 +397,7 @@ def run_panel(
         seq = sorted(range(len(members)), key=lambda i: (rank.get(getattr(members[i], "name", ""), len(rank)), i))
         got: dict[int, MemberResult] = {}
         doomed = False
-        with retry_budget():
+        with retry_budget(retries):
             for i in seq:
                 if not doomed:
                     r = check_result(members[i].run(pool, step_path, timeout_s=timeout_s))

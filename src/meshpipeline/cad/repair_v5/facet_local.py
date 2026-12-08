@@ -467,7 +467,8 @@ def classify_local(defect: Defect, cause: dict | None) -> Defect:
 # --- the drivers (pool calls; no OCCT in this module) -------------------------------------------------------------
 
 #: the predictor's share of one call (the pool's kernel call times out at 120 s)
-PREDICT_BUDGET_S = 90.0
+#: raised 3x by owner rule 2026-12-02 (was 90.0)
+PREDICT_BUDGET_S = 270.0
 #: a site naming more faces than this is measured on these many (its first), a whole-part scan on at most this many
 MAX_SITE_FACES = 24
 MAX_WHOLE_FACES = 1500
@@ -480,18 +481,24 @@ def _faces_for(defect: Defect, site_faces: list[str]) -> list[str]:
     return list(dict.fromkeys([*named, *site_faces]))[:MAX_SITE_FACES]
 
 
-def _call_local(pool: Any, ws: Any, faces: list[int], *, h_mm: float) -> dict | None:
+def _call_local(pool: Any, ws: Any, faces: list[int], *, h_mm: float, whole_solids: bool = False) -> dict | None:
     from meshpipeline.cad.repair_v4.sites import _call
 
-    key = (ws.brep_path, tuple(sorted(faces)))
-    if key not in _CACHE:
+    key = (ws.brep_path, tuple(sorted(faces)), *(("solids",) if whole_solids else ()))
+    if key in _CACHE:
+        return _CACHE[key]
+    extra = {"whole_solids": True, "max_fact_faces": BODY_FACT_FACES} if whole_solids else {}
+    got = _call(pool, "v5_local_cross", {
+        "brep_path": ws.brep_path, "faces": faces, "h_mm": h_mm, "budget_s": PREDICT_BUDGET_S,
+        "max_faces": MAX_WHOLE_FACES, "tol_mm": fidelity_mm(getattr(ws, "part_diag_mm", None)),
+        "fit_tol_mm": fidelity_mm(getattr(ws, "part_diag_mm", None)), **extra})
+    if got is not None:
+        # only an ANSWER is cached: a call cut short by a caller's clipped pool (the sibling search's share of a slice,
+        # review of PR #589) or a failed one must not stand in for the state's real answer later
         if len(_CACHE) >= _CACHE_MAX:
             _CACHE.pop(next(iter(_CACHE)))
-        _CACHE[key] = _call(pool, "v5_local_cross", {
-            "brep_path": ws.brep_path, "faces": faces, "h_mm": h_mm, "budget_s": PREDICT_BUDGET_S,
-            "max_faces": MAX_WHOLE_FACES, "tol_mm": fidelity_mm(getattr(ws, "part_diag_mm", None)),
-            "fit_tol_mm": fidelity_mm(getattr(ws, "part_diag_mm", None))})
-    return _CACHE[key]
+        _CACHE[key] = got
+    return got
 
 
 def translate(answer: dict | None, reverse: dict, *, h_mm: float = 0.0) -> tuple[list[dict], dict]:
@@ -536,8 +543,44 @@ def attach_local(pool: Any, ws: Any, defects: list[Defect], site_faces: dict[str
         cause = local_cause(rows, facts, h_mm=h_mm, member=d.member, diag_mm=getattr(ws, "part_diag_mm", None))
         if cause is not None:
             cause["located_by"] = "site faces" if faces else "whole-part 2D mesh"
+            if faces and cause.get("turn_faces"):
+                body = _call_local(pool, ws, [ws.indices[f] for f in faces], h_mm=h_mm, whole_solids=True)
+                if body is not None and body.get("scope") == "solids":
+                    cause = widen_to_body(cause, *translate(body, reverse, h_mm=h_mm), member=d.member)
         out.append(classify_local(d, cause))
     return out
+
+
+#: the BODY scope's facts cap (the kernel's default, `MAX_FACT_FACES`, is 16: a body with more crossed curved faces
+#: than that would leave the rest without a radius, and `turn_faces` skips a face it cannot size)
+BODY_FACT_FACES = 32
+
+
+def widen_to_body(cause: dict, rows: list[dict], faces: dict[Any, dict], *, member: str | None) -> dict:
+    """`cause` with split_turn aimed at EVERY curved face whose facets cross in the defect's BODY (`rows`/`faces`: the
+    body-scope measurement), not only at the site's: the site's pairs first, then the body's, at most
+    `MAX_TURN_FACES`, at the finest angle any of them needs. Why: a mesher stops at its FIRST crossing, so a body with
+    the same coarse-curvature joint repeated reports one site; split at that joint alone, the next joint fails
+    (f3819472cf82 B1, 7 pipe joints: split_turn on the site's 4 faces left gmsh_default overlapping at the next joint
+    every time; on the body's 15 crossed cylinders all three gmsh members passed). Rows at the failing `member` only
+    (any member when none). Pure; unchanged when the body adds nothing."""
+    local = [r for r in rows if r.get("relation") in ("same_face", "adjacent", "touching")
+             and _member_count(r, member)]
+    more = [f for f in turn_faces(local, faces, chain=cause.get("kind") == "closed_face")
+            if f not in (cause.get("turn_faces") or [])]
+    if not more:
+        return cause
+    turning = [*(cause.get("turn_faces") or []), *more][:MAX_TURN_FACES]
+    sized = {**faces, **(cause.get("faces") or {})}
+    degs = [float(turn_deg(sized[f]) or TURN_DEG_MAX) for f in turning if f in sized]
+    params = dict(cause.get("op_params") or {})
+    turn = dict(params.get("split_turn") or {})
+    turn["max_deg"] = min([*degs, *([float(turn["max_deg"])] if turn.get("max_deg") else [])])
+    params["split_turn"] = turn
+    return {**cause, "turn_faces": turning, "op_params": params,
+            "op_targets": {**(cause.get("op_targets") or {}), "split_turn": list(turning)},
+            "watch": list(dict.fromkeys([*(cause.get("watch") or []), *turning])),
+            "body_turn_faces": len(more)}
 
 
 def measure_first(pool: Any, ws: Any, defects: list[Defect], site_faces: dict[str, list[str]], *, h_mm: float) -> int:

@@ -54,7 +54,10 @@ def test_a_surface_still_being_read_waits_with_no_dead_end(live):
     assert not s["blocked"] and s["off"]
     assert s["hint"] == surface_check.PENDING_WORDS
     assert s["sum"].strip() == "reading the surface…"
-    assert "coming" not in s["panel"] and "proceed now" not in s["panel"] and "upload" not in s["panel"].lower()
+    # No dead end: nothing tells the user to wait for "coming" work, proceed early or upload again. The
+    # repair-choice box "Mesh my file as uploaded (skip CAD repair)" (#597) is a choice, not an instruction to upload.
+    panel = s["panel"].replace("Mesh my file as uploaded (skip CAD repair)", "")
+    assert "coming" not in panel and "proceed now" not in panel and "upload" not in panel.lower()
     # the reading lands: the same panel follows in place
     live.evaluate(f"window.__stages['{sid}'].update({json.dumps(_check(False))})")
     live.wait_for(f"!document.querySelector('#gstage-{sid} .gc-proceed').disabled", timeout=20,

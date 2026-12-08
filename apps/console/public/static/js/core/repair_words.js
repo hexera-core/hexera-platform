@@ -78,9 +78,9 @@ const CODE_SHAPED = [
 ];
 
 /** True when `text` is safe to put in front of the customer as written. */
-export function isPlain(text) {
+export function isPlain(text, maxLen = 240) {
   const t = String(text || "").trim();
-  if (!t || t.length > 240) return false;
+  if (!t || t.length > maxLen) return false;
   const low = t.toLowerCase();
   if (FORBIDDEN_TERMS.some((w) => new RegExp(`(^|[^a-z])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z]|$)`).test(low))) return false;
   return !CODE_SHAPED.some((re) => re.test(t));
@@ -102,6 +102,15 @@ export const CHOICES = [
   { key: "off", label: "Mesh only",
     help: "We mesh your CAD exactly as it is." },
 ];
+
+/** The form's "skip repair" box: ticked, the run's `repair_goal` is "off" (no repair check, no repair). */
+export const AS_UPLOADED = {
+  label: "Mesh my file as uploaded (skip CAD repair)",
+  help: "We will not check or change your CAD. If it has defects, meshing may fail.",
+};
+
+/** What a run that skipped repair says, in the lane, the report and the job's repair section. */
+export const SKIPPED_LINE = "Repair skipped at your request; meshing your file as uploaded.";
 
 /** A goal the backend or the intake set, as one of the three keys; anything else is the default. */
 export function choiceKey(goal) {
@@ -238,6 +247,8 @@ export function meshersLine(r, { meshed = false } = {}) {
  *  refuse is `warn`; nothing to repair is `info` (neutral, no tick); a repair that could not be done is `fail`. */
 export function headlineOf(r, { hasFile = null, meshed = null } = {}) {
   const res = r || {}, probs = res.problems || [];
+  // THE CUSTOMER SKIPPED REPAIR ("mesh my file as uploaded"): nothing was checked or changed, and the words say so
+  if (res.choice === "off") return { cls: "info", head: "Repair skipped.", sub: SKIPPED_LINE };
   const total = probs.length, fixed = probs.filter((p) => statusOf(p) === "fixed").length;
   const only = res.choice === "standalone";
   // WHAT THE HEADLINE MAY CLAIM (slug crsv5ui, 26 Nov: a failed repair-only job said "Your repaired STEP file is
@@ -363,6 +374,7 @@ const FLAG_WORDS = {
   gap_closed: "A gap between two surfaces was closed so the part could be meshed. Check it before you use it.",
   gap_opened: "Two surfaces that almost touched were moved apart so the part could be meshed. Check it before you use it.",
   bodies_merged: "Two touching parts were joined into one so the part could be meshed. Check it before you use it.",
+  changes_significant: "Changes may be significant. Check the repaired part against your design before you use it.",
   change_over_allowed: "At least one face moved more than we accept without your review.",
   meshers_failing: "Not every meshing tool accepts the repaired part.",
   spend_capped: "The repair stopped early to stay within its time and cost limit.",
@@ -380,6 +392,14 @@ export function flagLines(r) {
   // WHICH REPAIR FINISHED THE JOB is the admin's to read (owner default 2026-11-26): a customer is not told
   // that a second method took over, and no flag for it is ever said here
   return out;
+}
+
+/** The repair's one-paragraph summary of what changed and why it is still the customer's part, or "" when there is
+ *  none or it is not plain words. */
+export function summaryParagraph(r) {
+  const text = String((r || {}).summary || "").split(/\s+/).filter(Boolean).join(" ");
+  // the paragraph's own limit (the server's, pipeline/repair_result.SUMMARY_MAX_CHARS), not a line's 240
+  return isPlain(text, 900) ? text : "";
 }
 
 /** What we did for one problem, from its status, its change and its plain reason. */

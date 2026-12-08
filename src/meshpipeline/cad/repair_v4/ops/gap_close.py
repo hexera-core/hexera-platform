@@ -74,6 +74,13 @@ EDGE_SAMPLES = 12
 #: a slab narrower than this many gaps across is a LINE contact (a near-tangent cylinder on a plane): its
 #: fill would be a sliver fin, worse for a mesher than the gap - declined (`line_contact`)
 LINE_WIDTH_GAPS = 4.0
+#: thicken_wall: a face is on the wall's grown side when it lies within this many wall thicknesses of the other face;
+#: the outward slab may lie this share inside the body (its rim, where the wall meets the rest of the part); the
+#: new boundary must have moved at least this share of the thickening
+WALL_SIDE_GAPS = 1.5
+WALL_SIDE_DEG = 30.0
+MAX_INSIDE_SHARE = 0.25
+THICKENED_SHARE = 0.8
 
 Pt = tuple[float, float, float]
 
@@ -124,7 +131,28 @@ class OpenGap(FillGap):
     }
 
 
-OPS: tuple[Any, ...] = (FillGap(), OpenGap())
+class ThickenWall(FillGap):
+    """THE SAME KERNEL, A THIRD DIRECTION (owner 2026-12-04: a thin wall MAY be thickened; past the same-part limits
+    the verifier decides): a MATERIAL WALL - the pair's two faces with the body's material between them - thinner than
+    the check's meshers can facet without crossing is grown OUTWARD from the first face's side to `thickness_mm`. The
+    side is every face of the body that lies across the wall from the second face (a wall continues over several
+    faces); it is offset as one shell (`BRepOffsetAPI_MakeThickSolid`, simple offset: the slab follows a curved wall,
+    which fill_gap's box cannot) away from the material, cut by every other solid and fused into the body. The
+    boundary moves `thickness_mm - gap`, bounded by `max_mm`. Aimed only by v5's close_faces wall rows
+    (`repair_v5.gap_close`); every thickened part goes to review (`result.WALL_THICKENED`)."""
+
+    name = "thicken_wall"
+    params_schema: dict = {
+        "type": "object",
+        "x-targets": {"kind": "face", "min": 2, "max": 2},   # the wall's two faces: the first's side grows
+        "properties": {"thickness_mm": {"type": "number", "minimum": 1e-7},
+                       "max_mm": {"type": "number", "minimum": 1e-7}},
+        "required": ["thickness_mm", "max_mm"],
+        "additionalProperties": False,
+    }
+
+
+OPS: tuple[Any, ...] = (FillGap(), OpenGap(), ThickenWall())
 
 
 # --- kernel ---------------------------------------------------------------------------------------------------------
@@ -490,6 +518,116 @@ def _open(payload: dict, old: Any, start: float, *, fa: Any, fb: Any, shrink: An
                          params={**payload["params"], "measured": measured}, start=start))
 
 
+def _wall_side(body: Any, fa: Any, fb: Any, gap: float) -> list[Any]:
+    """The faces of `body` across the wall from `fb`: `fa` and every face within WALL_SIDE_GAPS x the wall's thickness
+    of `fb` that FACES it - closest points interior to both faces, normals within WALL_SIDE_DEG of parallel. fb's own
+    neighbours share an edge with it (distance 0), and a face meeting the wall square-on (a pocket's side) is close
+    only at its edge: neither is part of the wall's side."""
+    from meshpipeline.cad.repair_v4.verdict.faithful_kernel import _faces
+    from meshpipeline.cad.repair_v5.conformal_kernel import closest
+
+    out = [fa]
+    for f in _faces(body):
+        if f.IsSame(fa) or f.IsSame(fb):
+            continue
+        facts = closest(f, fb)
+        d, angle = facts["gap_mm"], facts["normal_angle_deg"]
+        if d is not None and CONTACT_MM < d <= WALL_SIDE_GAPS * gap and angle is not None and angle <= WALL_SIDE_DEG:
+            out.append(f)
+            if len(out) >= MAX_SIDE_FACES:
+                break
+    return out
+
+
+def _outward_slab(side: list[Any], body: Any, depth: float) -> tuple[Any | None, float]:
+    """(the solid `depth` thick grown off `side` AWAY from `body`'s material, the share of it inside the body): both
+    directions of a simple offset are built and the one overlapping the body least is kept (a face's orientation does
+    not say which side its material is once it is out of its shell)."""
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeThickSolid
+    from OCP.TopoDS import TopoDS_Shell
+
+    from meshpipeline.cad.repair_v4.body_kernel import _volume
+
+    if len(side) == 1:
+        sheet: Any = side[0]
+    else:
+        sheet = TopoDS_Shell()
+        b = BRep_Builder()
+        b.MakeShell(sheet)
+        for f in side:
+            b.Add(sheet, f)
+    best: tuple[Any | None, float] = (None, math.inf)
+    # both sides of both orientations: the simple offset builds an INSIDE-OUT solid (negative volume) when the sheet's
+    # normal points into the slab, and Booleans read one as a void (turning it in place did not survive the cut by
+    # the other solids: the fuse added nothing on 0061_00619937) - only a well-oriented slab is kept
+    for oriented in (sheet, sheet.Reversed()):
+        for sign in (1.0, -1.0):
+            try:
+                mk = BRepOffsetAPI_MakeThickSolid()
+                mk.MakeThickSolidBySimple(oriented, sign * depth)
+                mk.Build()
+                if not mk.IsDone():
+                    continue
+                slab = mk.Shape()
+                vol = _volume(slab)
+                if vol <= 0:
+                    continue
+                inside = abs(_volume(BRepAlgoAPI_Common(body, slab).Shape())) / vol
+            except Exception:  # noqa: BLE001, S112 - an offset OCCT cannot build is no slab
+                continue
+            if inside < best[1]:
+                best = (slab, inside)
+    return best
+
+
+def _thicken(payload: dict, old: Any, start: float, *, fa: Any, fb: Any, body: Any, gap: float, thickness: float,
+             max_mm: float, measured: dict[str, Any]) -> dict:
+    """thicken_wall's half: grow the wall's `fa` side outward by `thickness - gap` (see `ThickenWall`). Declined when no
+    outward slab can be built (`no_outside`), the fuse splits the body, or the new boundary lies farther than
+    `max_mm` from the old one or nearer than the thickening needs (`not_thickened`)."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+    from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+
+    from meshpipeline.cad.repair_v4.body_kernel import _finish, _volume
+
+    depth = thickness - gap
+    side = _wall_side(body, fa, fb, gap)
+    slab, inside = _outward_slab(side, body, depth)
+    if slab is None or inside > MAX_INSIDE_SHARE:
+        return _decline("no_outside", detail=f"no slab grows the wall's {len(side)} faces away from its material",
+                        inside_share=inside if slab is not None else -1.0)
+    others = [s for s in _solids_of(old) if not s.IsSame(body)]
+    try:
+        slab = _boolean(BRepAlgoAPI_Cut, [slab], others).Shape() if others else slab
+        fuse = _boolean(BRepAlgoAPI_Fuse, [body], [slab])
+    except Exception as why:  # noqa: BLE001 - a kernel refusal is a decline
+        return _decline("boolean_failed", detail=f"{type(why).__name__}: {why}")
+    unify = ShapeUpgrade_UnifySameDomain(fuse.Shape(), True, True, False)
+    unify.Build()
+    pieces = _solids_of(unify.Shape())
+    if len(pieces) != 1:
+        return _decline("split_failed", detail=f"the thickening left {len(pieces)} solids where one was")
+    grown = pieces[0]
+    dev = _new_face_deviation(grown, body)
+    if dev is None:
+        return _decline("unmeasured", detail="the thickened wall's new boundary could not be sampled")
+    if dev > DEVIATION_SLACK * max_mm:
+        return _decline("deviation_over_bound", deviation_mm=dev, max_mm=max_mm,
+                        detail="the thickened wall's new boundary lies farther than the thickening needs")
+    if dev < THICKENED_SHARE * depth:
+        return _decline("not_thickened", deviation_mm=dev, depth_mm=depth,
+                        detail="the slab moved the wall's boundary less than the thickening needs")
+    stages = [(_solid_lineage([body], [grown], [grown]), None), (fuse.History(), body), (unify.History(), None)]
+    added = abs(_volume(grown)) - abs(_volume(body))
+    measured.update(moved_mm=dev, thickness_before_mm=gap, thickness_mm=thickness, method="thicken",
+                    side_faces=len(side), slab_inside_share=inside, volume_added_mm3=added,
+                    volume_added_share_of_body=added / max(abs(_volume(body)), 1e-12))
+    return _done(_finish(payload, old, stages, [body], [grown], op="thicken_wall",
+                         params={**payload["params"], "measured": measured}, start=start))
+
+
 @register_kernel_fn("op_fill_gap")
 def _fill_gap(payload: dict) -> dict:
     """`_fill_gap_on`, with an OCCT exception (Standard_DomainError on a degenerate frame, ...) a decline: a geometry
@@ -524,6 +662,9 @@ def _fill_gap_on(payload: dict) -> dict:  # noqa: PLR0911 - one decline per meas
     # open_gap: the same pair, patch and checks; the slab is cut from the smaller body instead of fused to it
     clearance = payload["params"].get("clearance_mm")
     opening = clearance is not None
+    # thicken_wall: the same pair, measured as a wall; its side grows outward instead
+    thickness = payload["params"].get("thickness_mm")
+    thickening = thickness is not None
     reach = float(clearance) if opening else max_mm
     owners_a, owners_b = _owner(old, fa), _owner(old, fb)
     if len(owners_a) != 1 or len(owners_b) != 1:
@@ -537,8 +678,14 @@ def _fill_gap_on(payload: dict) -> dict:  # noqa: PLR0911 - one decline per meas
         return _decline("touching", gap_mm=gap)
     if opening and gap >= float(clearance):
         return _decline("already_clear", gap_mm=gap, clearance_mm=float(clearance))
-    if not opening and gap > max_mm:
+    if thickening and gap >= float(thickness):
+        return _decline("already_thick", gap_mm=gap, thickness_mm=float(thickness))
+    if thickening and not sa.IsSame(sb):
+        return _decline("two_bodies", detail="a wall is two faces of one body")
+    if not opening and not thickening and gap > max_mm:
         return _decline("gap_over_bound", gap_mm=gap, max_mm=max_mm)
+    if thickening:
+        reach = WALL_SIDE_GAPS * gap
     pa, pb = facts["point_a"], facts["point_b"]
     two = not sa.IsSame(sb)
     zero = zero_volume_mm3(part_diagonal(payload, old))
@@ -557,6 +704,12 @@ def _fill_gap_on(payload: dict) -> dict:  # noqa: PLR0911 - one decline per meas
                       if math.dist(p, q) > CONTACT_MM]
     bodies = [sa, sb] if two else [sa]
     before = _states(bodies, mids)
+    if thickening:
+        if before["in"] <= before["out"]:
+            return _decline("not_a_wall", detail=f"the pair's midpoints are not inside the body ({before}): air "
+                                                 "between them is a gap, not a wall", gap_mm=gap)
+        return _thicken(payload, old, start, fa=fa, fb=fb, body=sa, gap=gap, thickness=float(thickness),
+                        max_mm=max_mm, measured=measured)
     if before["out"] <= before["in"]:
         return _decline("material_between", detail=f"the gap's midpoints are inside a body ({before}): the faces "
                                                     "bound material (a thin wall), not a gap", gap_mm=gap)
@@ -632,4 +785,4 @@ def _fill_gap_on(payload: dict) -> dict:  # noqa: PLR0911 - one decline per meas
                          params={**payload["params"], "measured": measured}, start=start, require_shared=two))
 
 
-__all__ = ["OPS", "FillGap"]
+__all__ = ["OPS", "FillGap", "OpenGap", "ThickenWall"]

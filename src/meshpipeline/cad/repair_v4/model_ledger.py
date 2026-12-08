@@ -7,7 +7,7 @@
 THE BOUND, AND WHAT IT RESTS ON. A wave runs as N shards on SEPARATE HOSTS, so no host-local lock (flock, a
 thread lock) can make one wave cap bind across them, and GCS FUSE has no flock at all. This module therefore
 guarantees a bound that needs NO shared state: each shard owns a static slice, `WaveLedger.for_shard(wave,
-wave_id=, n_shards=, shard_index=, path=, markers=)`, whose cap is `WAVE_CAPS_USD[wave] / n_shards`. Shards cannot overspend each other's slice, so
+wave_id=, n_shards=, shard_index=, path=, markers=)`, whose cap is `wave_cap_usd(wave, n_files) / n_shards`. Shards cannot overspend each other's slice, so
 the wave total is at most the wave's cap however the shards are placed, restarted or requeued - at the price of idle
 budget in a shard that finishes early. Within a shard, all files share the slice through the locked log below
 (`flock` is correct between the processes of ONE host, which is all a shard is).
@@ -70,9 +70,29 @@ _MICRO = 1_000_000
 _FACTORY = object()      # the private key to the constructor; only for_shard and for_test hold it
 
 WaveType = Literal["normal", "checkpoint", "held_out"]
-#: The owner's wave limits in USD: $50 a normal wave, $300 a checkpoint wave (at most 3), $250 the held-out wave (once).
-WAVE_CAPS_USD: dict[str, float] = {"normal": 50.0, "checkpoint": 300.0, "held_out": 250.0}
-MAX_WAVE_CAP_USD = max(WAVE_CAPS_USD.values())
+#: The owner's wave limits in USD: $300 a checkpoint wave (at most 3), $250 the held-out wave (once). A NORMAL wave's
+#: cap scales with its files (owner, 2026-12-02: the per-file model budget is $2-5): `WAVE_USD_PER_FILE` x the wave's
+#: files x (1 + `WAVE_USD_MARGIN`) - about $150 for the 24-file standing set, $714 for the 119-file blockers run. It was
+#: a fixed $50. None in this table means "scales with the files"; read a cap with `wave_cap_usd`, never from here.
+WAVE_CAPS_USD: dict[str, float | None] = {"normal": None, "checkpoint": 300.0, "held_out": 250.0}
+WAVE_USD_PER_FILE = 5.0
+WAVE_USD_MARGIN = 0.20
+#: the raw constructor's (and for_test's) ceiling: the largest FIXED wave limit. for_shard prices from the table.
+MAX_WAVE_CAP_USD = max(v for v in WAVE_CAPS_USD.values() if v is not None)
+
+
+def wave_cap_usd(wave: str, n_files: int | None = None) -> float:
+    """The owner's cap for a wave of this TYPE. A normal wave's scales with `n_files` (the files the wave runs), which
+    it then requires; a fixed-cap type ignores it. A type the table does not price is an error, never "no cap"."""
+    if wave not in WAVE_CAPS_USD:
+        raise ValueError(f"unknown wave type {wave!r}; the wave types are {sorted(WAVE_CAPS_USD)}")
+    fixed = WAVE_CAPS_USD[wave]
+    if fixed is not None:
+        return float(fixed)
+    if n_files is None or int(n_files) < 1:
+        raise ValueError(f"a {wave} wave's cap is ${WAVE_USD_PER_FILE:g} x its files + {WAVE_USD_MARGIN:.0%}: it needs "
+                         f"the wave's file count (got {n_files!r})")
+    return round(WAVE_USD_PER_FILE * int(n_files) * (1.0 + WAVE_USD_MARGIN), 2)
 
 
 class LostShardLog(RuntimeError):
@@ -305,13 +325,13 @@ class FileStore:
 
 class WaveLedger:
     def __init__(self, cap_usd: float, path: str | Path | None = None, *,
-                 store: LedgerStore | None = None, _factory: object = None) -> None:
+                 store: LedgerStore | None = None, _factory: object = None, _priced: bool = False) -> None:
         if _factory is not _FACTORY:
             raise TypeError("a WaveLedger is built with WaveLedger.for_shard (production) or for_test (tests); "
                             "the raw constructor would skip the marker, log and wave-type checks")
         if not math.isfinite(cap_usd) or cap_usd <= 0:
             raise ValueError(f"a wave cap must be a finite, positive number of dollars, got {cap_usd!r}")
-        if cap_usd > MAX_WAVE_CAP_USD:
+        if cap_usd > MAX_WAVE_CAP_USD and not _priced:
             raise ValueError(f"a wave cap of ${cap_usd:,.2f} exceeds the largest wave limit "
                              f"(${MAX_WAVE_CAP_USD:,.0f}); use for_shard with a named wave type")
         self._cap = _micro(cap_usd)
@@ -349,15 +369,16 @@ class WaveLedger:
 
     @classmethod
     def for_shard(cls, wave: WaveType, *, wave_id: str, n_shards: int, shard_index: int,
-                  path: str | Path, markers: MarkerStore) -> WaveLedger:
-        """This shard's slice of a wave: `WAVE_CAPS_USD[wave] / n_shards`, in a log at `path` (durable local
-        disk). Refuses (LostShardLog / ShardArithmeticError) rather than start at an unknown or inconsistent
-        spend; see the module docstring."""
-        if wave not in WAVE_CAPS_USD:
-            raise ValueError(f"unknown wave type {wave!r}; the wave types are {sorted(WAVE_CAPS_USD)}")
+                  path: str | Path, markers: MarkerStore, n_files: int | None = None) -> WaveLedger:
+        """This shard's slice of a wave: `wave_cap_usd(wave, n_files) / n_shards`, in a log at `path` (durable local
+        disk). A normal wave needs `n_files`, the WAVE's file count (its cap scales with it). Refuses (LostShardLog /
+        ShardArithmeticError) rather than start at an unknown or inconsistent spend; see the module docstring."""
+        cap = wave_cap_usd(wave, n_files)
         if n_shards < 1 or not 0 <= shard_index < n_shards:
             raise ValueError(f"shard {shard_index} of {n_shards} is not a valid shard")
-        identity = {"wave_id": wave_id, "wave": wave, "n_shards": n_shards}
+        identity: dict[str, Any] = {"wave_id": wave_id, "wave": wave, "n_shards": n_shards}
+        if WAVE_CAPS_USD[wave] is None:
+            identity["n_files"] = int(n_files or 0)   # every shard of the wave must price it from the same count
         wave_marker = json.dumps(identity, sort_keys=True)
         if not markers.create(f"{wave_id}/wave", wave_marker):
             existing = markers.get(f"{wave_id}/wave")
@@ -375,7 +396,7 @@ class WaveLedger:
                 f"shard {shard_index} of wave {wave_id!r} has started before (marker {shard_key}) but its "
                 f"local log {path} is missing, so what it already spent is unknown. Refusing to start it at "
                 "$0; restore the log, or abandon this shard's slice and launch a replacement wave.")
-        ledger = cls(WAVE_CAPS_USD[wave] / n_shards, path, _factory=_FACTORY)
+        ledger = cls(cap / n_shards, path, _factory=_FACTORY, _priced=True)
         me = {**identity, "shard_index": shard_index}
 
         def check(rows, append):
@@ -464,7 +485,11 @@ class WaveLedger:
     def settle(self, reservation: str, *, file_id: str, job_id: str, provider: str, model: str,
                input_tokens: int, cached_input_tokens: int, output_tokens: int, cost_usd: float,
                kind: str = "repair_v4_propose", cache_write_tokens: int = 0,
-               cache_write_30m_tokens: int = 0) -> None:
+               cache_write_30m_tokens: int = 0, images: int = 0, image_tokens_est: int = 0) -> None:
+        """Replace `reservation` with the call's real cost. `images` is how many images the call sent and
+        `image_tokens_est` the caller's upper-bound estimate of their tokens (`model_route.image_token_bound`): the
+        provider bills image tokens inside `input_tokens` without breaking them out, so these two say how much of
+        that input was pictures. Both are bookkeeping only; the money is `cost_usd`."""
         cost = _micro(cost_usd)
 
         def go(rows, append):
@@ -475,7 +500,8 @@ class WaveLedger:
             append({"t": "settle", "id": reservation, "file": file_id, "job": job_id, "provider": provider,
                     "model": model, "in": int(input_tokens), "cached": int(cached_input_tokens),
                     "out": int(output_tokens), "cw": int(cache_write_tokens),
-                    "cw30": int(cache_write_30m_tokens), "u": cost, "kind": kind, "at": time.time()})
+                    "cw30": int(cache_write_30m_tokens), "img": int(images), "imgtok": int(image_tokens_est),
+                    "u": cost, "kind": kind, "at": time.time()})
         self._transact(go)
         if self._markers is not None:
             # the spend marker lets a restart notice a log that now shows LESS than was spent
@@ -532,6 +558,7 @@ class WaveLedger:
             return [{"file_id": r["file"], "job_id": r["job"], "provider": r["provider"],
                      "model": r["model"], "input_tokens": r["in"], "cached_input_tokens": r["cached"],
                      "output_tokens": r["out"],
-                     "cache_write_tokens": r.get("cw", 0), "cache_write_30m_tokens": r.get("cw30", 0), "usd": r["u"] / _MICRO, "kind": r["kind"], "at": r["at"]}
+                     "cache_write_tokens": r.get("cw", 0), "cache_write_30m_tokens": r.get("cw30", 0),
+                     "images": r.get("img", 0), "image_tokens_est": r.get("imgtok", 0), "usd": r["u"] / _MICRO, "kind": r["kind"], "at": r["at"]}
                     for r in rows if r["t"] == "settle"]
         return self._transact(go)
