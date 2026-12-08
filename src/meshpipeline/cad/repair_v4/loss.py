@@ -1,8 +1,16 @@
-# Responsibility: CATASTROPHIC LOSS - the one fidelity rule that REFUSES (owner ruling 2026-11-24, lane B22).
+# Responsibility: the DESTROYED-PART SIGNAL (lane B22's catastrophic-loss measurement; a signal since CRS rule 3).
 # Owns: LossReport, the thresholds, and `check_loss` (the parent side of the `v4_volume_loss` kernel call).
-# Boundaries: no OCCT here; the measurement is the kernel call (loss_kernel). The delivery gate and the
-#             search's ranking read `LossReport.catastrophic` and nothing else.
+# Boundaries: no OCCT here; the measurement is the kernel call (loss_kernel). `verdict.same_part` turns
+#             `LossReport.destroyed` into a strong FAIL signal; the search ranks a destroyed state below every intact
+#             one; NOTHING refuses on it alone any more.
 """Did the repair still deliver the customer's part, or a fragment of it?
+
+A SIGNAL, NOT A REFUSAL (owner, CRS rules 2026-12-01 / 2026-12-02, rule 3; plan 2026-12-02 section 3). Until then
+the rules below REFUSED a delivery on their own. Now `destroyed` (the same thresholds, unchanged) is metric 5 of
+`verdict.same_part`: a strong fail signal the verifier agent sees and may overrule. The search still prefers any
+intact state to a destroyed one (`search.py`, `tournament.py`), and a destroyed output that is delivered is flagged
+for review. The only hard floor left at delivery is a mesh-invalid output. Everything below that says "refuses"
+describes when the signal FIRES.
 
 Everything else layer 3 measures (deviation, area, volume and bbox ratios, the 25%/10% gaming limits) is
 REPORTED and gates nothing. This one refuses, because the states it describes are not repairs: v4's
@@ -41,13 +49,45 @@ WHICH IS WHY A FUSE IS NOT A LOSS, and why the rule is not written on the body C
 bodies into 4 leaves every input body's volume exactly where it was, so every body keeps ~1.0 and nothing
 is refused. A body is lost when its volume is GONE, not when its identity was merged into a neighbour.
 
-A solid-less input (loose faces, a shell) has no volume to keep and cannot trip this rule: a correct heal
-that makes it a solid must never be refused for it (the same exemption `faithful_kernel` makes).
+A solid-less input (loose faces, a shell) has no volume to keep and cannot trip the VOLUME rule: a correct
+heal that makes it a solid must never be refused for it (the same exemption `faithful_kernel` makes).
+
+THE SURFACE FALLBACK (CRS v5 round 2, item loss). That exemption was a hole: a rule with nothing to measure refused
+nothing, whatever the output kept. So WHEN THE VOLUME RULE CANNOT SPEAK - a solid-less input, or a volume
+measurement that produced nothing (a failed call, every body's Boolean failed, an output solid that cannot be
+oriented) - two cruder measurements of the same question stand in, against the same ORIGINAL input:
+
+3. the surface: the output may not keep under `AREA_KEEP_FRACTION` (25%) of the input's total face area;
+4. the extent: the output's bounding box may not collapse - its diagonal, or any axis that is a real extent of the
+   input (at least `AXIS_MIN_SHARE` of its diagonal), under `BBOX_KEEP_FRACTION` (10%) of the input's - unless the
+   output still keeps `DEBRIS_AREA_FRACTION` (90%) of the input's area.
+
+They cannot refuse a legitimate repair, which is why the thresholds are where they are:
+- a heal that turns loose faces or a shell into a solid KEEPS its faces (sewing, closing and orienting move no
+  material) and ADDS the hole fills: area kept >= ~1.0 (3e727f1145e0, solid-less and repaired: 1.41), box the same;
+- sliver, small-face and small-feature removals remove a few percent of the area at most;
+- the largest legitimate area drops are de-duplication: an input that stores every face twice (two coincident
+  copies of a shell or of a body), or a fuse of two coincident bodies when the volume call failed, keeps 0.5 of its
+  area, and three coincident copies keep 0.33. 25% is under every one of those; 782680a42964's ~0.11 is under it;
+- a box collapses legitimately only when stray DEBRIS far from the part is removed, and debris is by definition a
+  small share of the surface: the 90% exemption keeps that repair, and an extent rule that also took 10% of the
+  area would already be refusing a part that lost most of its box. Axes the input barely has (a flat sheet's
+  thickness, under 1% of the diagonal) are not compared: their ratio is noise.
+- ONE FACE THAT OUTWEIGHS ALL THE OTHERS TOGETHER (over half a shape's area) is left out of that shape's area and
+  box, on both sides (`loss_kernel._area_box`). The case that prompted this fallback, 782680a42964, was reported as
+  "delivered keeping 0.8% of the volume, 11% of the area", but its output BREP keeps every face (area 1.0): the
+  numbers compare the delivered STEP against the input as READ, whose offset face F590 is a broken surface of
+  649,000 mm2 (90% of the read area, a mesh spanning 2.8 m on a 0.17 m part) that the STEP writer re-encodes sanely.
+  Counted, that one face would make a repair that FIXED it read "kept 11%" and a collapsed box, and be refused.
+  Left out, such a fix reads ~1.0, while a fragment that keeps only a dominant face still reads ~0 (its own
+  dominant face is left out too). A single face that is truly most of a part (a sphere, a one-face sheet) leaves
+  nothing to compare and fails open; the volume rule still covers every input that has a volume.
+These rules only run where the volume rule cannot: a measured volume decides on its own, exactly as before.
 
 FAIL-OPEN, DELIBERATELY. Anything that stops the measurement - a failed Boolean, a timeout, a dead pool,
-more bodies than the cap - leaves `measured` False and refuses NOTHING. A refusal is a claim about the
-part, so it is made only on evidence; an unmeasured state is delivered exactly as it was before this rule
-existed, and the row says the measurement did not happen.
+more bodies than the cap - leaves `measured` False and refuses NOTHING unless the surface fallback measured a
+loss. A refusal is a claim about the part, so it is made only on evidence; a state neither measurement could
+read is delivered exactly as it was before this rule existed, and the row says the measurement did not happen.
 """
 
 from __future__ import annotations
@@ -63,7 +103,21 @@ KEEP_FRACTION = 0.10
 MAX_BODIES = 64
 #: One measurement's wall. It is a bounded number of Booleans (one per body, plus the part), but on a big
 #: assembly each is seconds, and a timeout must never cost the search its state - it only stops the claim.
-CALL_TIMEOUT_S = 300.0
+#: raised 3x by owner rule 2026-12-02 (was 300.0)
+CALL_TIMEOUT_S = 900.0
+#: The surface fallback's floors (the module docstring justifies each): output face area over input face area;
+#: output box diagonal / real axis extent over the input's; the area share that marks what was removed as debris.
+AREA_KEEP_FRACTION = 0.25
+BBOX_KEEP_FRACTION = 0.10
+DEBRIS_AREA_FRACTION = 0.90
+#: an input axis shorter than this share of the input's box diagonal is not a real extent (a sheet's thickness)
+AXIS_MIN_SHARE = 0.01
+#: the stand-alone surface call's wall (a parent whose volume call failed asks only for areas and boxes)
+#: raised 3x by owner rule 2026-12-02 (was 60.0)
+SURFACE_TIMEOUT_S = 180.0
+#: CRS rule 3: the union-volume call's wall (`check_loss(union=True)`, at delivery only). A per-call hang limit: a
+#: timeout leaves the union unmeasured and costs nothing else
+UNION_TIMEOUT_S = 180.0
 
 
 @dataclass(frozen=True)
@@ -89,32 +143,58 @@ class LossReport:
     unmeasured_why: str | None = None
     #: per-body kept fractions, for the row and the trace, and what had to be re-oriented (`inverted`)
     detail: dict[str, Any] = field(default_factory=dict)
+    #: THE SURFACE FALLBACK (rules 3 and 4), measured only where the volume rule cannot speak. None = not measured.
+    #: output face area over input face area
+    area_kept: float | None = None
+    #: output box diagonal over input box diagonal
+    bbox_kept: float | None = None
+    #: the smallest output/input extent over the input's real axes (`AXIS_MIN_SHARE`)
+    axis_kept_min: float | None = None
+
+    @property
+    def volume_applies(self) -> bool:
+        """The volume rule (1, 2) speaks: it measured, and the input has volume. Otherwise the surface fallback does."""
+        return self.measured and not self.solidless
+
+    @property
+    def destroyed(self) -> bool:
+        """The destroyed-part SIGNAL: True only on MEASURED evidence that a rule was broken (1 or 2 when the volume was
+        measured, else 3 or 4). A strong fail signal for `verdict.same_part`, never a refusal on its own."""
+        return self.reason is not None
 
     @property
     def catastrophic(self) -> bool:
-        """True only on MEASURED evidence that rule 1 or rule 2 was broken."""
-        if not self.measured or self.solidless:
-            return False
-        if self.part_kept is not None and self.part_kept < KEEP_FRACTION:
-            return True
-        return bool(self.lost_bodies)
+        """The old name of `destroyed`, kept for rows and readers written before CRS rule 3. Refuses nothing."""
+        return self.destroyed
 
     @property
     def reason(self) -> str | None:
-        """Which rule refused: `part_volume_lost`, `body_lost`, or None."""
-        if not self.catastrophic:
-            return None
-        if self.part_kept is not None and self.part_kept < KEEP_FRACTION:
-            return "part_volume_lost"
-        return "body_lost"
+        """Which rule refused: `part_volume_lost`, `body_lost`, `part_area_lost`, `bbox_collapsed`, or None."""
+        if self.volume_applies:
+            if self.part_kept is not None and self.part_kept < KEEP_FRACTION:
+                return "part_volume_lost"
+            return "body_lost" if self.lost_bodies else None
+        if self.area_kept is None:
+            return None                       # nothing measured at all: fail open, as before
+        if self.area_kept < AREA_KEEP_FRACTION:
+            return "part_area_lost"
+        collapsed = any(k is not None and k < BBOX_KEEP_FRACTION for k in (self.bbox_kept, self.axis_kept_min))
+        if collapsed and self.area_kept < DEBRIS_AREA_FRACTION:
+            return "bbox_collapsed"
+        return None
 
     def row(self) -> dict[str, Any]:
         """The fields a row carries, so `report.py` can count refusals and show what was kept."""
-        return {"measured": self.measured, "catastrophic": self.catastrophic, "reason": self.reason,
+        # `catastrophic` stays in the row for older readers; since CRS rule 3 it means `destroyed` (a signal) and the
+        # delivery gate no longer refuses on it
+        return {"measured": self.measured, "destroyed": self.destroyed, "catastrophic": self.destroyed,
+                "reason": self.reason,
                 "part_kept": self.part_kept, "volume_ratio": self.volume_ratio,
                 "lost_bodies": list(self.lost_bodies), "kept_min": self.kept_min,
                 "bodies_total": self.bodies_total, "bodies_measured": self.bodies_measured,
-                "solidless": self.solidless, "unmeasured_why": self.unmeasured_why}
+                "solidless": self.solidless, "unmeasured_why": self.unmeasured_why,
+                "area_kept": self.area_kept, "bbox_kept": self.bbox_kept, "axis_kept_min": self.axis_kept_min,
+                "union_volume_ratio": self.detail.get("union_volume_ratio")}
 
 
 UNMEASURED = LossReport(measured=False, unmeasured_why="not_measured")
@@ -125,20 +205,124 @@ def _unmeasured(why: str) -> LossReport:
 
 
 def check_loss(pool: Any, original_brep: str, repaired_brep: str, *,
-               timeout_s: float = CALL_TIMEOUT_S, keep_fraction: float = KEEP_FRACTION) -> LossReport:
+               timeout_s: float = CALL_TIMEOUT_S, keep_fraction: float = KEEP_FRACTION,
+               union: bool = False) -> LossReport:
     """How much of the input BREP the output BREP still keeps (`v4_volume_loss`). NEVER raises: every failure
-    comes back as an unmeasured report, which refuses nothing."""
+    comes back as an unmeasured report, which refuses nothing. `union` (at delivery, CRS rule 3) also measures both
+    sides' union volume, overlaps counted once (`v4_union_volume`), into `detail["union_volume_ratio"]` for
+    `verdict.same_part`; a failed union call leaves it out and changes nothing else."""
     import time
 
     from meshpipeline.cad.repair_v5 import events as EV
 
     t0 = time.monotonic()
     report = _check_loss(pool, original_brep, repaired_brep, timeout_s=timeout_s, keep_fraction=keep_fraction)
+    if (not report.volume_applies and report.area_kept is None and report.detail.get("surface") is None
+            and not str(report.unmeasured_why or "").startswith("timeout")):
+        # the volume rule cannot speak and the payload brought no surface numbers (the call itself failed): ask for
+        # only those, so a failed volume measurement is not by itself a pass. Not after a TIMEOUT: that call ran out
+        # of its phase's time (every unmeasured row of the round-1 wave was "deadline has passed" / "cut at its
+        # phase's deadline"), and a second call would only spend more of a deadline already gone.
+        report = with_surface(report, _surface_call(pool, original_brep, repaired_brep,
+                                                    timeout_s=min(SURFACE_TIMEOUT_S, timeout_s)))
+    if union and not report.solidless:
+        report = with_union(report, _union_call(pool, original_brep, repaired_brep,
+                                                timeout_s=min(UNION_TIMEOUT_S, timeout_s)))
     EV.emit("loss_check", severity="WARNING" if report.catastrophic else "INFO", original=str(original_brep),
             repaired=str(repaired_brep), keep_fraction=keep_fraction, **report.row(),
             inverted=report.detail.get("inverted"), seconds=round(time.monotonic() - t0, 3),
-            screened=len(report.detail.get("screened") or ()), bodies=report.detail.get("bodies"))
+            screened=len(report.detail.get("screened") or ()), bodies=report.detail.get("bodies"),
+            surface=report.detail.get("surface"))
     return report
+
+
+def _surface_call(pool: Any, original_brep: str, repaired_brep: str, *, timeout_s: float) -> dict:
+    """`v4_volume_loss` with `surface_only`: the surface fallback's raw numbers, or `{"error": ...}` (which refuses
+    nothing)."""
+    try:
+        got = pool.call("v4_volume_loss", {"original": str(original_brep), "repaired": str(repaired_brep),
+                                           "surface_only": True}, timeout_s=timeout_s)
+    except Exception as exc:  # noqa: BLE001 - unmeasured, as before this fallback existed
+        return {"error": f"{type(exc).__name__}: {exc}"}
+    if not got.ok or got.value is None:
+        return {"error": f"{got.status}: {got.error}"}
+    return dict(got.value.get("surface") or {"error": "no surface in the reply"})
+
+
+def _union_call(pool: Any, original_brep: str, repaired_brep: str, *, timeout_s: float) -> dict:
+    """`v4_union_volume`: both sides' union volume, or `{"error": ...}`."""
+    try:
+        got = pool.call("v4_union_volume", {"original": str(original_brep), "repaired": str(repaired_brep)},
+                        timeout_s=timeout_s)
+    except Exception as exc:  # noqa: BLE001 - unmeasured
+        return {"error": f"{type(exc).__name__}: {exc}"}
+    if not got.ok or got.value is None:
+        return {"error": f"{got.status}: {got.error}"}
+    return dict(got.value)
+
+
+def with_union(report: LossReport, union: dict) -> LossReport:
+    """`report` with the union measurement in `detail["union"]`, and its ratio in `detail["union_volume_ratio"]`
+    when both sides were measured."""
+    from dataclasses import replace
+
+    detail = {**report.detail, "union": union}
+    ratio = union.get("union_volume_ratio")
+    if isinstance(ratio, (int, float)) and ratio > 0.0:
+        detail["union_volume_ratio"] = float(ratio)
+    return replace(report, detail=detail)
+
+
+def surface_kept(surface: dict | None) -> dict[str, float | None]:
+    """`area_kept`, `bbox_kept`, `axis_kept_min` from the kernel's surface numbers (`loss_kernel._surface`). Pure.
+    Anything missing, non-positive on the input side or errored is None: UNMEASURED, never a zero."""
+    none: dict[str, float | None] = {"area_kept": None, "bbox_kept": None, "axis_kept_min": None}
+    if not surface or surface.get("error"):
+        return none
+    try:
+        area_in, area_out = float(surface["area_in"]), float(surface["area_out"])
+        box_in, box_out = [float(v) for v in surface.get("box_in") or ()], [float(v) for v in surface.get("box_out") or ()]
+    except (KeyError, TypeError, ValueError):
+        return none
+    if area_in <= 0.0:
+        return none
+    out: dict[str, float | None] = {**none, "area_kept": max(0.0, area_out) / area_in}
+    if int(surface.get("dominant_in") or 0) != int(surface.get("dominant_out") or 0):
+        # the SET of left-out dominant faces changed between the sides (review, PR #589): a face merge can make an
+        # output face dominant (an open sheet of two equal faces unified into one leaves nothing to measure), and a
+        # broken dominant face can be repaired away. The filtered numbers then compare different things, so a
+        # refusal needs the RAW areas to agree that the area went, and the box (filtered) is unmeasured.
+        try:
+            raw_in, raw_out = float(surface["raw_area_in"]), float(surface["raw_area_out"])
+        except (KeyError, TypeError, ValueError):
+            return none
+        if raw_in <= 0.0:
+            return none
+        out["area_kept"] = max(float(out["area_kept"] or 0.0), max(0.0, raw_out) / raw_in)
+        return out
+    if len(box_in) != 6:
+        return out
+    ext_in = [box_in[k + 3] - box_in[k] for k in range(3)]
+    diag_in = sum(e * e for e in ext_in) ** 0.5
+    if diag_in <= 0.0:
+        return out
+    if len(box_out) != 6:
+        # the output has no extent at all (an empty shape): its box kept nothing
+        return {**out, "bbox_kept": 0.0, "axis_kept_min": 0.0}
+    ext_out = [max(0.0, box_out[k + 3] - box_out[k]) for k in range(3)]
+    out["bbox_kept"] = sum(e * e for e in ext_out) ** 0.5 / diag_in
+    axes = [eo / ei for ei, eo in zip(ext_in, ext_out, strict=True) if ei >= AXIS_MIN_SHARE * diag_in]
+    out["axis_kept_min"] = min(axes) if axes else None
+    return out
+
+
+def with_surface(report: LossReport, surface: dict | None) -> LossReport:
+    """`report` with the surface fallback's numbers (and the raw ones in `detail["surface"]`) filled in."""
+    from dataclasses import replace
+
+    got = surface_kept(surface)
+    return replace(report, area_kept=got["area_kept"], bbox_kept=got["bbox_kept"], axis_kept_min=got["axis_kept_min"],
+                   detail={**report.detail, "surface": surface})
 
 
 def _check_loss(pool: Any, original_brep: str, repaired_brep: str, *, timeout_s: float,
@@ -207,6 +391,12 @@ def _measure_deferred(pool: Any, payload: dict, first: dict, *, timeout_s: float
 def from_kernel(value: dict, *, keep_fraction: float = KEEP_FRACTION) -> LossReport:
     """A `v4_volume_loss` payload as a `LossReport`. The THRESHOLD IS APPLIED HERE, not in the worker: the
     kernel measures and this file decides, so the rule lives in one place."""
+    report = _from_kernel(value, keep_fraction=keep_fraction)
+    surface = value.get("surface")
+    return report if surface is None else with_surface(report, surface)
+
+
+def _from_kernel(value: dict, *, keep_fraction: float) -> LossReport:
     if value.get("solidless"):
         return LossReport(measured=True, solidless=True, bodies_total=int(value.get("bodies_total") or 0),
                           volume_ratio=value.get("volume_ratio"), detail={"bodies": {}})
@@ -251,4 +441,6 @@ def _body_index(name: str) -> tuple[int, str]:
         return 1 << 30, name
 
 
-__all__ = ["CALL_TIMEOUT_S", "KEEP_FRACTION", "MAX_BODIES", "LossReport", "check_loss", "from_kernel"]
+__all__ = ["AREA_KEEP_FRACTION", "BBOX_KEEP_FRACTION", "CALL_TIMEOUT_S", "DEBRIS_AREA_FRACTION", "KEEP_FRACTION",
+           "MAX_BODIES", "UNION_TIMEOUT_S", "LossReport", "check_loss", "from_kernel", "surface_kept", "with_surface",
+           "with_union"]

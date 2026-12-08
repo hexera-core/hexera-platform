@@ -24,7 +24,8 @@ from meshpipeline.cad.repair_v4.kernel_calls import register
 from meshpipeline.cad.repair_v4.ws_kernel import _maps, read_brep
 
 #: Wall budget inside one call, under the pool's timeout so a partial answer beats a kill.
-CALL_BUDGET_S = 60.0
+#: raised 3x by owner rule 2026-12-02 (was 60.0)
+CALL_BUDGET_S = 180.0
 MAX_CANDIDATE_PAIRS = 3000
 MAX_GRAPH_NODES = 40
 MAX_GRAPH_EDGES = 80

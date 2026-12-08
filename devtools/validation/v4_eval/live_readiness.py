@@ -39,7 +39,7 @@ PROBE_CEILING_USD = 1.50
 def lane_ledger(out: Path) -> Any:
     from meshpipeline.cad.repair_v4.model_ledger import FileMarkerStore, WaveLedger
     return WaveLedger.for_shard("normal", wave_id=WAVE_ID, n_shards=1, shard_index=0, path=out / "ledger.jsonl",
-                                markers=FileMarkerStore(out / "markers"))
+                                markers=FileMarkerStore(out / "markers"), n_files=1)
 
 
 def _strip_images(obj: Any) -> Any:

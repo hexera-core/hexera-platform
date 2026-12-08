@@ -96,7 +96,8 @@ def test_the_delivery_reserve_is_data_in_limits_with_a_floor() -> None:
     assert loop.deliver_reserve_s is limits.deliver_reserve_s
     assert limits.deliver_reserve_s(None) == limits.DELIVER_RESERVE_MIN_S        # untimed input: the floor
     assert limits.deliver_reserve_s(10.0) == limits.DELIVER_RESERVE_MIN_S        # a cached input panel under-reads
-    assert limits.deliver_reserve_s(400.0) == limits.DELIVER_RESERVE_FACTOR * 400.0
+    assert limits.DELIVER_RESERVE_MIN_S == 600.0                                   # 3x by owner rule 2026-12-02
+    assert limits.deliver_reserve_s(800.0) == limits.DELIVER_RESERVE_FACTOR * 800.0
     assert limits.deliver_reserve_s(None, 2.0) == 2.0 * limits.DELIVER_RESERVE_MIN_S   # large parts keep more
 
 
@@ -245,7 +246,7 @@ def test_a_fallback_whose_start_check_is_cut_leaves_the_class_state(pool: Worker
         raise PanelWallExhausted("cut at its phase's deadline")
 
     with _patched(_recording(1, [])):
-        out = _run(pool, _Judge(), wall_s=1000.0, fallback=fallback)
+        out = _run(pool, _Judge(), wall_s=1000.0, fallback=fallback, max_rounds=3)   # unclean after 3 rounds
     assert out.fallback is None and "cut at its phase's end" in out.fallback_why
 
 

@@ -140,8 +140,9 @@ def _split_aligned(payload: dict) -> dict:
             return {"declined": "no_change: no coaxial cylinders or cones come near each other"}
     else:
         groups = [list(payload["faces"])]
-    tools = TopTools_ListOfShape()
-    n_edges = 0
+    # one entry per FACE, sectioned in its group's frame (the group's first axis), so any subset of a group stays
+    # aligned: a face dropped by `_valid_parts` leaves the others split at the same absolute angles
+    per_group: list[list[tuple[int, Any, int]]] = []
     for group in groups:
         faces = [TopoDS.Face_s(faces_map.FindKey(i)) for i in group]
         axes = [_axis_of(f) for f in faces]
@@ -150,10 +151,92 @@ def _split_aligned(payload: dict) -> dict:
         ref = axes[0]
         if not all(_coaxial(a, ref, diag) for a in axes[1:]):
             return {"declined": "not_coaxial: the target faces do not share one axis"}
-        n_edges += _section_edges(faces, ref, segments, 2.0 * diag, tools)
-    if n_edges < 0:
-        return {"declined": "split_failed: a section of a target face did not complete"}
-    return _imprint(old, tools, n_edges, payload, segments, start, groups)
+        entries = []
+        for i, face in zip(group, faces, strict=True):
+            face_tools = TopTools_ListOfShape()
+            n = _section_edges([face], ref, segments, 2.0 * diag, face_tools)
+            if n < 0:
+                return {"declined": "split_failed: a section of a target face did not complete"}
+            entries.append((i, face_tools, n))
+        per_group.append(entries)
+    if not any(n for entries in per_group for _, _, n in entries):
+        return {"declined": "no_change: no half-plane crossed the target faces"}
+    kept = _valid_parts(old, per_group)
+    if not kept:
+        return {"declined": "invalidated: the result is not BRepCheck-valid (each coaxial group and face tried alone)"}
+    tools = TopTools_ListOfShape()
+    for _, face_tools, _ in kept:
+        for edge in face_tools:
+            tools.Append(edge)
+    kept_ids = {i for i, _, _ in kept}
+    kept_groups = [[i for i in g if i in kept_ids] for g in groups]
+    left_out = sum(len(g) for g in groups) - len(kept_ids)
+    return _imprint(old, tools, sum(n for _, _, n in kept), payload, segments, start,
+                    [g for g in kept_groups if g], left_out=left_out)
+
+
+#: the most splitter runs `_valid_parts` spends looking for a valid subset (each is one splitter run over the part)
+MAX_SUBSET_TRIES = 16
+
+_Entry = tuple[int, Any, int]
+
+
+def _valid_parts(old: Any, per_group: list[list[_Entry]]) -> list[_Entry]:
+    """The faces whose aligned splits, imprinted TOGETHER, keep `old` valid (`split.guard`): every face when that
+    already holds; else greedily, group by group in order, each group kept whole if the kept splits plus it still pass,
+    and a group that does not pass whole is tried face by face. At most `MAX_SUBSET_TRIES` splitter runs.
+
+    Measured on trj4_s1-ug-214 (11 bodies): splitting its tube body B2's r73/r74 cylinders leaves the adjacent BSpline
+    elbow face unorientable (BRepCheck), which declined every split_aligned on the part - part-wide and aimed at the
+    diagnosed pair alone. Left out, the rest of the split (B2's r19-21 group) takes B2 meshed alone from gmsh_default
+    edge_through_face / gmsh_prod HXT failure to a mesh on both."""
+    from meshpipeline.cad.repair_v4.ops.split import guard
+
+    tries = [0]
+
+    def ok(chosen: list[_Entry]) -> bool:
+        tries[0] += 1
+        built = _split_with(old, [t for _, t, _ in chosen])
+        return built is not None and guard(old, built) is None
+
+    every = [e for entries in per_group for e in entries]
+    if ok(every):
+        return every
+    kept: list[_Entry] = []
+    for entries in per_group:
+        live = [e for e in entries if e[2]]
+        if not live or tries[0] >= MAX_SUBSET_TRIES:
+            continue
+        if len(per_group) > 1 and ok([*kept, *live]):
+            kept.extend(live)
+            continue
+        if len(live) == 1:
+            continue                      # that one face was just tried (with the kept ones, or as the whole call)
+        for e in live:
+            if tries[0] >= MAX_SUBSET_TRIES:
+                break
+            if ok([*kept, e]):
+                kept.append(e)
+    return kept
+
+
+def _split_with(old: Any, tool_lists: list[Any]) -> Any | None:
+    """`old` split by every edge of `tool_lists` (one BRepAlgoAPI_Splitter, as `_imprint`), or None when it failed."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
+    from OCP.TopTools import TopTools_ListOfShape
+
+    arguments, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
+    arguments.Append(old)
+    for group_tools in tool_lists:
+        for edge in group_tools:
+            tools.Append(edge)
+    if tools.Extent() == 0:
+        return None
+    splitter = BRepAlgoAPI_Splitter()
+    splitter.SetArguments(arguments)
+    splitter.SetTools(tools)
+    splitter.Build()
+    return splitter.Shape() if splitter.IsDone() else None
 
 
 def _section_edges(faces: list, ref: Any, segments: int, reach: float, tools: Any) -> int:
@@ -187,7 +270,8 @@ def _section_edges(faces: list, ref: Any, segments: int, reach: float, tools: An
     return n_edges
 
 
-def _imprint(old: Any, tools: Any, n_edges: int, payload: dict, segments: int, start: float, groups: list) -> dict:
+def _imprint(old: Any, tools: Any, n_edges: int, payload: dict, segments: int, start: float, groups: list, *,
+             left_out: int = 0) -> dict:
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
     from OCP.TopTools import TopTools_ListOfShape
 
@@ -201,7 +285,10 @@ def _imprint(old: Any, tools: Any, n_edges: int, payload: dict, segments: int, s
     splitter.Build()
     if not splitter.IsDone():
         return {"declined": "split_failed: the splitter did not complete"}
-    params = {"segments": segments, "groups": len(groups), "faces": sum(len(g) for g in groups)}
+    params: dict[str, Any] = {"segments": segments, "groups": len(groups), "faces": sum(len(g) for g in groups)}
+    if left_out:
+        # the target faces whose split would have invalidated the part (`_valid_parts`), left unsplit
+        params["faces_left_out"] = left_out
     return _finish(old, splitter.Shape(), splitter.History(), payload, op="split_aligned", params=params, start=start)
 
 

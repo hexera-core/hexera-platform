@@ -259,21 +259,44 @@ def attach_quality(defects: list[Defect], faults: list[QualityFault], sites: dic
         code = next((c for c, kinds in SOFT_KINDS.items() if f.kind in kinds and soft.get(f.entity) == c), None)
         if code is None or f.entity in taken or per_code.get(code, 0) >= MAX_SOFT_PER_KIND:
             continue
+        # the same rule as a mesher defect's above: a soft short edge that bounds a flagged face is a SYMPTOM of
+        # that face, and the face is the cause (its sliver ladder; collapse_edge still gets its short ends)
+        cause_f, of = _face_of_edge(f, faults), ""
+        if cause_f is not None:
+            if cause_f.entity in taken:
+                taken.add(f.entity)        # the face's other end: that face is already a defect of its own
+                continue
+            of = f"layer-1 soft {code} {f.entity} bounds a flagged {cause_f.kind}; "
+            f = cause_f
         per_code[code] = per_code.get(code, 0) + 1
         taken.add(f.entity)
+        taken.update(f.params.get("ends") or ())
         measurement = {"diagonal_mm": diagonal_mm} if diagonal_mm else {}
         # ONLY the measured entity: when an earlier repair in the round removes it, relocation finds nothing and
         # the loop re-checks it (gone -> resolved by the earlier repair), instead of aiming at a dead id (VM)
         out.append(Defect(id=f"{SOFT_ID}{f.kind}:{f.entity}", kind="validity", code=code, entities=(f.entity,),
                           measurement=measurement, cls=LOW_QUALITY,
-                          rule=f"layer-1 soft {code}, measured {f.kind}: {f.why}", cause=_cause(f)))
+                          rule=f"{of or f'layer-1 soft {code}, '}measured {f.kind}: {f.why}", cause=_cause(f)))
     return out
 
 
+def _face_of_edge(edge: QualityFault, faults: list[QualityFault]) -> QualityFault | None:
+    """The worst flagged sliver/small face `edge` (a small_edge fault) bounds, or None. Pure.
+
+    WHY (CRS v5 lane C, 2026-12-04): layer 1's soft small edges came two by two - the two short ENDS of one narrow
+    strip face (de9ad40118a4: E113/E115 0.0023 mm, both on the 0.0023 mm-wide F47; the same pairs on d45c51096902,
+    0e8e2236c74f, 01413e3ff099). Each end was its own defect with collapse_edge as its only aimable entrant: the first
+    end collapsed, the second then folded the strip onto itself (`new_defect: self_intersection`) and was left - and
+    the face the edges belonged to was never aimed. The face's own ladder (merge, remove, defeature, collapse its ends)
+    is the repair; the edge is only how layer 1 saw it."""
+    if edge.kind != "small_edge":
+        return None
+    return next((f for f in faults if f.kind in ("sliver", "small_face") and f.entity in edge.faces), None)
+
+
 #: the detectors' share of one diagnosis
-FACTS_BUDGET_S = 30.0
-
-
+#: raised 3x by owner rule 2026-12-02 (was 30.0)
+FACTS_BUDGET_S = 90.0
 def measure(pool: Any, ws: Any, *, h_mm: float, faces: list[int] | None = None) -> dict | None:
     """One `v5_quality_facts` call on `ws` at e = `E_OF_H` x `h_mm`; None when the kernel gave no answer (a
     measurement that failed degrades the causes, never loses a defect)."""
@@ -323,9 +346,8 @@ STRIP_WIDTH_OF_H = 1.0
 #: schema range [30, 60]
 STRIP_SPLIT_SHARE = 0.75
 STRIP_DEG_RANGE = (30.0, 60.0)
-STRIP_BUDGET_S = 20.0
-
-
+#: raised 3x by owner rule 2026-12-02 (was 20.0)
+STRIP_BUDGET_S = 60.0
 def strip_points(sites: Any, member: str | None, first: list, panel: Any = ()) -> list[tuple[float, float, float]]:
     """The defect's own worst points first, then every other site's points of the SAME member, then the full check's
     own located worst elements of that member (`panel`: the verdict's members), deduplicated: the mesher's worst

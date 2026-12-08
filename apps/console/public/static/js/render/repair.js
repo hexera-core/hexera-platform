@@ -8,8 +8,8 @@
 import { getGeometrySkin, getJob, getRepairReport, getRepairSurfaces } from "../api/endpoints.js";
 import { repairOf } from "../realtime/stream.js";
 import { esc, fmtBytes } from "../core/format.js";
-import { LEGEND, flagLines, headlineOf, repairFiles, repairKeyNumbers, reviewThresholdMm, reviewWords, traceRows,
-  traceSentence } from "../core/repair_words.js";
+import { LEGEND, flagLines, headlineOf, repairFiles, repairKeyNumbers, reviewThresholdMm, reviewWords, summaryParagraph,
+  traceRows, traceSentence } from "../core/repair_words.js";
 import { keyNumbersHtml, verdictHtml } from "../viewer/result_panel.js";
 import { bindFreshDownloads, downloadAttrs } from "./download.js";
 
@@ -158,6 +158,7 @@ export function repairResultHtml(job, data) {
         <p class="rr-eyebrow">CAD repair</p>
         ${verdictHtml(headlineOf(r, { hasFile: !!main, meshed: !!data.pass }))}
         <div class="rp-keys-host">${keyNumbersHtml(top)}</div>
+        ${summaryParagraph(r) ? `<p class="rr-summary">${esc(summaryParagraph(r))}</p>` : ""}
         ${flagsHtml(r)}
         ${main ? `<div class="v-dl rr-main">${downloadsHtml(job, [main])}</div>` : ""}
       </div>

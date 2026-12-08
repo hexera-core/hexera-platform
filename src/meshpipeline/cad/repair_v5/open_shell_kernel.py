@@ -28,7 +28,8 @@ from typing import Any
 
 from meshpipeline.cad.repair_v4.kernel_calls import register
 
-CALL_BUDGET_S = 60.0
+#: raised 3x by owner rule 2026-12-02 (was 60.0)
+CALL_BUDGET_S = 180.0
 #: free edges whose gap is measured (the rest are counted)
 MAX_FREE_EDGES = 1500
 MAX_LOOPS = 32

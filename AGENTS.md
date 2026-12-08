@@ -117,6 +117,39 @@ path is an untested change. For merged work, the claim is not complete until the
 has also been checked in shared dev, or until you state exactly why shared-dev verification is out
 of scope for this change.
 
+## CRS rules (owner, 2026-12-01 / 2026-12-02)
+
+These govern the CAD repair service (CRS). The plan behind them is
+[2026-12-02-crs-v5-lenient-rules-plan.md](docs/superpowers/specs/2026-12-02-crs-v5-lenient-rules-plan.md).
+
+1. Be generous with time. Budgets and op caps are 3x what they were on 2026-11-30, in the product and in
+   evals alike (file wall 5400 s, search wall 1800 s, 180 ops, 5 rounds, 6 alternatives per defect).
+   One diagnosis costs about 400 s, so a file must have room for several rounds. Per-call timeouts stay,
+   sized generously: they catch hangs and are not budgets. Change limits only in `repair_v4/limits.py`,
+   `settings/cad_repair.py` and `v4_eval/evalspec.py`, never inline.
+2. CRS edits the geometry. Defeaturing small fillets, slivers, notches and fins, merging or reshaping faces,
+   and fusing overlaps are normal repairs. Success is "clean (valid + the four shipped meshers) AND still
+   the same part".
+3. "Same part" is judged by metrics plus a verifier agent, and the verifier wins. Metrics: body count after
+   intended fuses and drops; each real bbox axis within ±20% (or 2 mm); union volume within 30%; each removed
+   feature under max(2 mm, 1% of the diagonal). A metric may be "unreliable" (e.g. volume on broken input
+   faces). The verifier runs on every delivered file, sees targeted before/after views of each repaired
+   site, and can rescue a metric fail or veto a pass. The only hard floor is a mesh-invalid output.
+   Verifier verdicts are cached per output file (output STEP hash + verifier version), so reruns reuse them.
+4. The verifier uses the same model route as the rest of CRS (never a local model), with images. The
+   per-file model budget scales from $2 to $5 with part complexity (body, face and defect counts), shared by
+   the search and the verifier, with a reserved slice so the verifier always runs. It writes an internal
+   verdict to the run log (admin page) and a one-paragraph customer summary without internal details for
+   the delivery report. If it says "not the same part", the customer still gets the best valid output,
+   flagged "changes may be significant".
+5. Prefer geometry repair over tuning the check. Meshers run with their shipped settings.
+6. Iterate on the standing set (`subsets/standing.json` + `smoke_clean_5`, 19 + 5 = 24 files), paired
+   branch against main under the same limits and machine type. The standing set rotates: swap a few files
+   partway through to avoid overfitting, and note each swap in the results table. Run the full
+   blockers_109 + clean_control_10 only before merge.
+7. Every results table reports repair gains, rule-flips, verifier rescues and verifier vetoes separately.
+   Clean-control regressions must be 0.
+
 ## Change size
 
 Prefer small, reviewable changes. Explain verification clearly.

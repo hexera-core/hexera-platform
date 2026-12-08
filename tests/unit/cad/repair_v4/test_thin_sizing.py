@@ -202,3 +202,34 @@ def test_the_check_and_the_product_mesher_size_from_curvature_alike() -> None:
     for profile in ("prod", "default", "alt"):
         _scale, options = mesh_child._profile(profile, 1.0)
         assert options["Mesh.MeshSizeFromCurvature"] == fea_mesh_config.CURVATURE_POINTS
+
+
+def test_a_measuring_timeout_is_never_memoised_and_an_old_one_is_measured_again(tmp_path, monkeypatch) -> None:
+    """A timeout says how busy the machine was, not what the file is: the next call measures again (a run on an
+    overloaded host once left a file unsized for every later panel on it)."""
+    import json
+    import subprocess
+
+    monkeypatch.setattr(TS, "_memo_dir", lambda: tmp_path)
+    step = tmp_path / "part.step"
+    step.write_text("ISO-10303-21;")
+    calls: list = []
+
+    def slow(argv, **kw):
+        calls.append("slow")
+        raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+    monkeypatch.setattr(TS.subprocess, "run", slow)
+    plan = TS.plan_for(str(step), timeout_s=1.0)
+    assert TS.timed_out(plan) and not list(tmp_path.glob("*.json"))
+
+    def measures(argv, **kw):
+        calls.append("ok")
+        with open(argv[-1], "w") as fh:
+            json.dump({"status": "measured", "walls": [{"t_mm": 0.05}], "capped": False, "scale": 1.0}, fh)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    monkeypatch.setattr(TS.subprocess, "run", measures)
+    assert TS.plan_for(str(step))["status"] == "measured" and calls == ["slow", "ok"]
+    assert TS.plan_for(str(step))["status"] == "measured" and calls == ["slow", "ok"]      # a measurement is reused
+    memo = next(tmp_path.glob("*.json"))
+    memo.write_text(json.dumps(TS.unmeasured("measure exceeded 120s")))                   # written before the rule
+    assert TS.plan_for(str(step))["status"] == "measured" and calls == ["slow", "ok", "ok"]

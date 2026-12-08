@@ -204,7 +204,9 @@ def face_facts(face: Any, h_mm: float, *, canonical_tol_mm: float) -> dict:
 @register("v5_local_cross")
 def v5_local_cross(payload: dict) -> dict:
     """`{"pairs": [{a, b, relation, by_member: {member: n}, point, edge_angle_deg?, gap_mm?}], "faces": {index: facts},
-    "members": [measured], "triangles": {member: n}, "scope": "faces"|"whole", "truncated"}` (kernel face indices)."""
+    "members": [measured], "triangles": {member: n}, "scope": "faces"|"solids"|"whole", "truncated"}` (kernel face
+    indices). `whole_solids` widens named faces to every face of their solids; `max_fact_faces` raises
+    `MAX_FACT_FACES`."""
     from OCP.BRep import BRep_Builder
     from OCP.BRepExtrema import BRepExtrema_DistShapeShape
     from OCP.BRepTools import BRepTools
@@ -225,6 +227,15 @@ def v5_local_cross(payload: dict) -> dict:
     members = {m: p for m, p in CF.PREDICTED_MEMBERS.items() if not payload.get("members") or m in payload["members"]}
     named = [int(i) for i in payload.get("faces") or [] if 1 <= int(i) <= n]
     face_edges, face_vertices, vertex_faces = _incidence(shape, faces, maps["edge"])
+    solids = _solids_of(maps)
+    scope_name = "faces"
+    if named and payload.get("whole_solids"):
+        # the BODY scope (`facet_local.widen_to_body`): every face of the solids holding the named faces, when they
+        # fit under `max_faces` (else the named faces as asked)
+        held = {s for g in named for s in solids.get(g, ())}
+        body = sorted(f for f, ss in solids.items() if ss & held)
+        if body and len(body) <= int(payload.get("max_faces") or 1500):
+            named, scope_name = body, "solids"
     if named:
         ring = sorted({f for g in named for v in face_vertices[g] for f in vertex_faces.get(v, ())} - set(named))
         order = [*named, *ring[:MAX_RING]]
@@ -234,7 +245,7 @@ def v5_local_cross(payload: dict) -> dict:
             builder.Add(compound, faces.FindKey(i))
         brep = os.path.join(tempfile.mkdtemp(prefix="v5_local_"), "faces.brep")
         BRepTools.Write_s(compound, brep)
-        scope = "faces"
+        scope = scope_name
     else:
         if n > int(payload.get("max_faces") or 1500):
             return {"pairs": [], "faces": {}, "members": [], "scope": "whole", "truncated": True,
@@ -253,7 +264,6 @@ def v5_local_cross(payload: dict) -> dict:
     edges = maps["edge"]
     # facets of two DIFFERENT bodies crossing fail no per-volume mesher (step 7: shaft_in_bore meshes clean), so a
     # pair whose faces share no solid is counted aside, never a row
-    solids = _solids_of(maps)
     other_body = 0
     for key in list(rows):
         a, b = key
@@ -285,7 +295,7 @@ def v5_local_cross(payload: dict) -> dict:
         crossed[b] = crossed.get(b, 0) + total
     facts = {}
     efmap = None
-    for i in sorted(crossed, key=lambda k: -crossed[k])[:MAX_FACT_FACES]:
+    for i in sorted(crossed, key=lambda k: -crossed[k])[:int(payload.get("max_fact_faces") or MAX_FACT_FACES)]:
         try:
             face = TopoDS.Face_s(faces.FindKey(i))
             facts[str(i)] = face_facts(face, h_mm, canonical_tol_mm=float(payload.get("fit_tol_mm") or 0.025))

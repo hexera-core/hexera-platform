@@ -64,7 +64,8 @@ MAX_TOTAL_VCPU = 100
 #:   - THE COST OF THE RAISE: 335 -> 400 vCPU-h, 54.8 -> 68.5 VM-h, $20.7 -> $25.8 (96 shards, LPT, $0.377/VM-h).
 #:     Per shard the worst case a single pathological file can burn doubles, from 900 s to 1800 s - about 7.4% of
 #:     a 6.7 h shard instead of 4.8% of a 5.2 h one. That is what the wall is for and the price of widening it.
-DEFAULT_FILE_TIMEOUT_S = 1800.0
+#: raised 3x by owner rule 2026-12-02 (was 1800.0)
+DEFAULT_FILE_TIMEOUT_S = 5400.0
 #: CRS v5 step 4 (owner decision 2026-11-24): DEFAULT_FILE_TIMEOUT_S and `Budget.wall_s` are BASE walls. A large part's
 #: are multiplied by `meshpipeline.cad.repair_v4.limits.budget_scale` (in [1, BUDGET_SCALE_MAX]) once the part is read
 #: (`arms.FileBudget`), so one file can hold a shard for up to this many seconds. Restated here (this file stays
@@ -282,13 +283,15 @@ def _model_ledger() -> Any:
     return model_ledger
 
 
-def wave_cap_usd(wave_type: str) -> float:
-    """The owner's cap for a wave TYPE. A type the ledger does not price is an error, never "no cap"."""
+def wave_cap_usd(wave_type: str, n_files: int | None = None) -> float:
+    """The owner's cap for a wave TYPE. A type the ledger does not price is an error, never "no cap". A normal wave's
+    cap scales with its files (`model_ledger.wave_cap_usd`: $5 x files + 20%, owner 2026-12-02), so it needs
+    `n_files`; the fixed types ignore it."""
     caps = _model_ledger().WAVE_CAPS_USD
     if wave_type not in caps:
         raise ValueError(f"unknown wave type {wave_type!r}: it would get no spending cap; the wave types "
                          f"are {sorted(caps)}")
-    cap = float(caps[wave_type])
+    cap = float(_model_ledger().wave_cap_usd(wave_type, n_files))
     if not math.isfinite(cap) or cap <= 0:
         raise ValueError(f"wave type {wave_type!r} has cap {cap!r}: a cap must be finite and positive")
     return cap
@@ -313,8 +316,9 @@ class Budget:
     applied (`search.Budget`, Task 53), so neither arm can buy a chain of geometry work for one budget
     unit by routing through a multi-op stage."""
 
-    wall_s: float = 600.0
-    ops: int = 60
+    #: raised 3x by owner rule 2026-12-02 (was 600.0 s and 60 ops)
+    wall_s: float = 1800.0
+    ops: int = 180
     model_usd: float = 0.0
 
     def __post_init__(self) -> None:
@@ -364,10 +368,12 @@ ARMS: dict[str, Arm] = {a.name: a for a in (
     Arm("search_seq_ai", "sequential defect repair with the AI picking where the table cannot decide",
         Budget(SHARED_BUDGET.wall_s, SHARED_BUDGET.ops, model_usd=1.00), True),
     # CRS v5 (owner-approved redesign, 2026-11-24): diagnose into defect classes, the class's dedicated repairs with
-    # local checks, then v4's search_ai from the best state if not clean and time remains. Same wall and op cap;
-    # the model ceiling is the owner's $1.00 per file (spent by the fallback).
-    Arm("v5", "defect-class repair, then search_ai as the fallback",
-        Budget(SHARED_BUDGET.wall_s, SHARED_BUDGET.ops, model_usd=1.00), True),
+    # local checks, then v4's search_ai from the best state if not clean and time remains. Same wall and op cap.
+    # The model ceiling is $5.00 per file (owner, 2026-12-02: $2-5 by part complexity, product and eval alike, shared
+    # by the search and the verifier); the arm sizes each file's budget under it (`repair_v5.verifier.file_budget_usd`)
+    # and `--file-usd-cap` still lowers it.
+    Arm("v5", "defect-class repair, then search_ai as the fallback, then the verifier",
+        Budget(SHARED_BUDGET.wall_s, SHARED_BUDGET.ops, model_usd=5.00), True),
     Arm("v3_meshability_pass_ai", "v3 as it ships (meshability pass + AI), run once for comparison",
         SHARED_BUDGET, False, spend_metered=False),  # calls a model; its spend is v3's, not this ledger's
 )}
@@ -397,7 +403,8 @@ class WaveDef:
     arms: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        wave_cap_usd(self.wave_type)
+        if self.wave_type not in _model_ledger().WAVE_CAPS_USD:
+            wave_cap_usd(self.wave_type)   # raises, naming the known types
         if self.split not in SPLITS:
             raise ValueError(f"wave {self.name!r}: unknown split {self.split!r}; the splits are {SPLITS}")
         if not self.arms or len(set(self.arms)) != len(self.arms):
@@ -409,7 +416,16 @@ class WaveDef:
 
     @property
     def cap_usd(self) -> float:
+        """The cap of a FIXED-cap wave type; a normal wave's needs its files (`cap_for`) and raises here."""
         return wave_cap_usd(self.wave_type)
+
+    def cap_for(self, n_files: int | None) -> float:
+        return wave_cap_usd(self.wave_type, n_files)
+
+    def cap_or_none(self, n_files: int | None) -> float | None:
+        """`cap_for`, or None for a normal wave with no files (nothing to price; a report of an empty wave)."""
+        per_file = _model_ledger().WAVE_CAPS_USD.get(self.wave_type, 0.0) is None
+        return None if per_file and not n_files else wave_cap_usd(self.wave_type, n_files)
 
     @property
     def has_model_arm(self) -> bool:
@@ -520,6 +536,8 @@ class WavePlan:
     cap_usd: float
     slot: str | None
     _key: object = None
+    #: the wave's file count, which prices a normal wave (None for a fixed-cap type planned without it)
+    n_files: int | None = None
 
     def __post_init__(self) -> None:
         if self._key is not _TOKEN:
@@ -530,10 +548,10 @@ class WavePlan:
         return self.cap_usd / self.n_shards
 
     def open_ledger(self, shard_index: int, path: Any, markers: Any) -> Any:
-        """This shard's WaveLedger (WaveLedger.for_shard: cap = WAVE_CAPS_USD[type] / n_shards)."""
+        """This shard's WaveLedger (WaveLedger.for_shard: cap = wave_cap_usd(type, n_files) / n_shards)."""
         return _model_ledger().WaveLedger.for_shard(
             self.wave.wave_type, wave_id=self.wave_id, n_shards=self.n_shards, shard_index=shard_index,
-            path=path, markers=markers)
+            path=path, markers=markers, n_files=self.n_files)
 
     def shard_argv(self, shard_index: int, *, ledger_path: str | None = None,
                    marker_bucket: str | None = None, split_file: str | None = None,
@@ -558,12 +576,15 @@ class WavePlan:
             argv += ["--split-file", split_file]
         if h_mm is not None:
             argv += ["--h-mm", str(h_mm)]
+        if self.n_files is not None:
+            argv += ["--wave-files", str(self.n_files)]
         return argv
 
     def provenance(self) -> dict[str, Any]:
         return {"wave": self.wave.name, "wave_id": self.wave_id, "wave_type": self.wave.wave_type,
                 "split": self.wave.split, "arms": list(self.wave.arms), "n_shards": self.n_shards,
-                "wave_cap_usd": self.cap_usd, "shard_cap_usd": self.shard_cap_usd, "slot": self.slot}
+                "wave_cap_usd": self.cap_usd, "shard_cap_usd": self.shard_cap_usd, "slot": self.slot,
+                **({"n_files": self.n_files} if self.n_files is not None else {})}
 
     def provenance_argv(self) -> list[str]:
         """`--plan-provenance <json>`: what a shard copies into its PROVENANCE.json. Every shard of one plan gets the
@@ -571,14 +592,14 @@ class WavePlan:
         return ["--plan-provenance", json.dumps(self.provenance(), sort_keys=True)]
 
 
-def plan_wave(w: WaveDef, *, wave_id: str, n_shards: int, markers: Any) -> WavePlan:
+def plan_wave(w: WaveDef, *, wave_id: str, n_shards: int, markers: Any, n_files: int | None = None) -> WavePlan:
     if not wave_id.strip():
         raise ValueError("a wave needs a wave_id")
     if n_shards < 1:
         raise ValueError(f"n_shards must be >= 1, got {n_shards}")
-    cap = w.cap_usd  # raises for a type the ledger does not price
+    cap = w.cap_for(n_files)  # raises for a type the ledger does not price, or a normal wave with no file count
     slot = claim_wave_slot(w, wave_id, markers)
-    return WavePlan(w, wave_id, n_shards, cap, slot, _TOKEN)
+    return WavePlan(w, wave_id, n_shards, cap, slot, _TOKEN, n_files)
 
 
 # ------------------------------------------------------------------ the held-out firewall

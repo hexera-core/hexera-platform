@@ -49,7 +49,8 @@ FIT_POINTS_PER_EDGE = 15
 #: tolerance is given), unless the faces round the short edge already had one: a collapse that only meets within a grown tolerance has hidden the edge, not removed it
 MAX_NEW_TOLERANCE_MM = 2e-2
 #: one plate (one child process) may take this long (s) before it is killed and the candidate dropped
-PLATE_TIMEOUT_S = 60.0
+#: raised 3x by owner rule 2026-12-02 (was 60.0)
+PLATE_TIMEOUT_S = 180.0
 #: rounds of alternating projection for the point common to the faces round the short edge
 COMMON_ROUNDS = 40
 #: the plate starts from the face's own surface over its (u, v) box grown by this share on each side

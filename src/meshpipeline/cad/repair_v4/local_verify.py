@@ -46,9 +46,8 @@ from meshpipeline.cad.repair_v4.workspace import Workspace
 Box = tuple[float, float, float, float, float, float]
 
 #: how long one local kernel call may take (s); the arm's own wall bounds the sum
-CALL_TIMEOUT_S = 600.0
-
-
+#: raised 3x by owner rule 2026-12-02 (was 600.0)
+CALL_TIMEOUT_S = 1800.0
 @dataclass(frozen=True)
 class Defect:
     """One defect the loop repairs, as diagnosed on some state. Built by `seq.defects_of` from a `Site`; v5's
