@@ -72,6 +72,9 @@ REFUSAL_WORDS = {
                       "where the check holds or loads the part, or is on a face you marked or picked), so the part was meshed as "
                       "uploaded."),
     "too_large": ABSTAINED_WORDS,
+    # the load case's end trim did not finish (cad/simplify/verify.TRIM_TIMEOUT_S) or failed: nothing was measured
+    "check_trim": ("The simplification check could not prepare the part for its test load in time, so it was meshed "
+                   "as uploaded."),
     "inside_corner": ("Removing the features would leave sharp inside corners, which spoil stress results, so the part "
                       "was meshed as uploaded."),
     "removal_failed": "The features could not be removed cleanly, so the part was meshed as uploaded.",
@@ -111,6 +114,9 @@ ABSTAINED_BY_WHY = (
     ("the standard test load could not be placed",
      "The simplification check could not place its standard test load on this part, so it was meshed as uploaded. "
      "Marking where the part is held and where it is loaded lets the check use your load instead."),
+    ("the driver solve failed: the load does not strain the part",
+     "The simplification check's test load does not pass through this part (where it is held and where it is "
+     "loaded are not joined through material), so it was meshed as uploaded."),
     ("the driver solve failed",
      "The simplification check's own simulation of the part failed, so it was meshed as uploaded."),
 )

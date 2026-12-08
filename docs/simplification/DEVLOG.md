@@ -4351,3 +4351,61 @@ verified, 179 inside, 121 over the cap. Two parts lost their simplification on t
 to 17x less - the chamfers changed the driver's shape, so its mesh; the whole-part package's jitter near the budget is
 the existing check's, not the chamfers'. Three parts near the 120 s clock simplified this run without a chamfer
 (nist_ctc_05 among them): the clock's edge moves run to run.
+
+## 2026-12-08 - option 1 (a coarser check mesh) measured against references: not shipped; and a load that strains nothing
+
+**References.** Every package the 1.0, 1.5 and 2.0 screens delivered (35, 57, 54) was solved again with no clock, the
+trimmed original beside the trimmed package, at the product's mesh size x 1.0 and x 0.8 (bench, 3 at a time, 8 solver
+threads each). The two reference meshes agree to 0.013% median, 0.126% at the 90th percentile, so a package over the
+0.1% budget on both is over it, and one over on one only is the reference's own noise.
+
+| screen | delivered | over 0.1% at x0.8 | over on both references |
+|---|---|---|---|
+| 1.0 (today) | 35 | 3 | 1 (abc_00017571_016: -0.140%, -0.090%) |
+| 1.5 | 56 read | 8 | 5 (one of them -146%: below) |
+| 2.0 | 54 | 5 | 3 |
+
+**Verdict: option 1 stays out.** It simplifies 18 (1.5) or 22 (2.0) more parts, but delivers three to five times the
+real overruns, flips verdicts on the parts the 1.0 screen already judged (9 and 4 at 1.5, 6 and 5 at 2.0), and its
+larger parts run the check's in-process Booleans past the clock (abc_00017797_003 1066 s, abc_00012734_000 372 s), which
+nothing can interrupt. Revisit only once the check's own cuts run in a bounded child, as the removals do.
+
+**A load that strains nothing (verify._unstrained, DRIVER_ENERGY_FLOOR).** abc_00013845_009 delivered at 1.5 read
+-146% and +100% in the references. It is two solids; the standard load holds one and moves the other, which translates
+as a rigid body: the driver's strain energy was -2.5e-11 (roundoff, below zero), the bound's ratio of two such numbers
+said +41%, the clusters said 0, and the check accepted two blends with "spent 0". A reaction check existed, but only for
+an exactly zero reaction. Now the driver is refused when its energy is not above 1e-12 of E x delta^2 x L (a square bar
+300 times longer than thick stores 1.5e-11 of it). Across the 194 parts any screen solved a driver for, the ratio is
+either at or below 1e-15 (18 parts, 9%) or at least 1e-9: six empty decades either side of the floor. The other 17
+were refused already, after their whole check clock; they now abstain after the driver solve, and the customer reads that
+the test load does not pass through the part. On the bench the new code refuses abc_00013845_009 (-8e-16 of its scale)
+and solves abc_00013626_001 and abc_00000113_005 as before.
+
+## 2026-12-08 - every whole-part Boolean of the check in a child its clock can stop
+
+The removal's kernel calls went into killable children on 7 Dec. The check still made its whole-part Booleans in the
+worker's own process, where nothing can stop them, and three of them ran far past any clock on the bench:
+
+| call | part | in the worker's process |
+|---|---|---|
+| the load case's end trim, before any removal (too_large_to_check) | abc_00016055_000 | 15 minutes, then "too large" (1081-1090 s per attempt) |
+| the bound's one-signed test (_contained: part against package) | abc_00012734_000 at 2x mesh | 5.5 minutes, check 447 s against 120 |
+| each feature's region cut (_cut_pieces) | abc_00017797_003 at 1.5x mesh | check 1066 s against 240 |
+
+Now each is a job in a pooled child (verify: TRIM, CONTAIN, CUT; the bound's group removals and the package's removal
+use DEFEATURE, as the removal does), given what is left of the clock and killed at its end. The end trim before any
+removal runs in the removal's children with at most TRIM_TIMEOUT_S (60 s, a hang-catcher, inside the attempt's
+deadline); one that does not finish refuses the part ("check_trim": the check could not prepare the part for its test
+load in time). The part goes to a child once per check as BREP; the cut child keeps it between cuts. A child's piece is
+the in-process piece to 1e-16 of its volume, with the same faces and tets (nist_ctc_01, abc_00000179_009, every feature).
+
+**Bench, the 127 chamfered parts, old and new code run at once on one machine (two rounds):** the same outcome and
+accepted set on 126 and 122 parts; simplified 10/11 old against 11/10 new; check seconds median +0.0 and +0.1. The parts
+that move are the clock's and the whole-part package's edge cases, both ways (abc_00016029_003 changes every round); old
+against itself moved 1, new against itself 5 (the trims now made on a BREP copy order the meshes a little differently).
+abc_00016055_000 is refused in 65 s, abc_00012734_000 at 2x stops at 118 s, and the longest attempt of the 127 is 178 s
+where it was 1090 s.
+
+The bench came back from its stop on a host about 1.2x slower (driver meshing, solving, the removal and main's CFD
+wall estimate alike): a first comparison against the 6 Dec rows lost 6 simplifications that, run old and new side by
+side, both codes lost. A comparison across machines is not one.

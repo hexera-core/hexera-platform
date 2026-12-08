@@ -454,6 +454,8 @@ def test_an_inconclusive_inspection_is_said_as_such_in_the_section():
 @pytest.mark.parametrize("why, words", [
     ("the standard test load could not be placed: the part has no faces at its trimmed ends", "standard test load"),
     ("the driver solve failed: gmsh: no elements", "own simulation of the part failed"),
+    ("the driver solve failed: the load does not strain the part (strain energy -3.74e-11, about -8e-16 of its "
+     "scale): the held and moved faces are not joined through material", "not joined through material"),
     ("the part needs about 927005 tets at 0.586, more than this check solves (200000)", "too large"),
 ])
 def test_an_abstention_says_its_own_reason_never_size_for_all(why, words):

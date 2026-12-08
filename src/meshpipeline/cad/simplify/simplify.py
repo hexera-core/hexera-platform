@@ -132,6 +132,17 @@ class _KernelChildren:
         return V.defeature_in_child(shape, sigs, tol, budget_s=budget_s, runner=self._pool.run,
                                     work=self._root / f"call{self._n}")
 
+    def trim(self, shape, lc, diag: float, budget_s: float):
+        """The load case's end trim of `shape` in a child (verify.trim_in_child): (trimmed or None, why, late)."""
+        import tempfile
+
+        from meshpipeline.cad.simplify import verify as V
+        if self._pool is None:
+            self._pool = V.ChildPool()
+            self._root = Path(tempfile.mkdtemp(prefix="simplify-remove-"))
+        assert self._root is not None
+        return V.trim_in_child(shape, lc, diag, runner=self._pool.run, budget_s=budget_s, work=self._root / "trim")
+
     def close(self) -> None:
         import shutil
         if self._pool is not None:
@@ -941,7 +952,18 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         raise SimplifyRefused("no candidate feature may be removed from this part", measurements=measurements)
     # A PART THE CHECK CAN NEVER SOLVE IS REFUSED BEFORE ANY REMOVAL (verify.too_large_to_check): the removal's own
     # clock would otherwise be spent first. Geometry only, so it holds whatever check is plugged in
-    too_large = V.too_large_to_check(shape, lc, int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS))
+    # ITS END TRIM IS A BOOLEAN OF THE WHOLE PART, made in a child when the kernel runs in children: abc_00016055_000's
+    # ran 15 minutes before the part was refused as too large (8 Dec)
+    kids = _KERNEL.get()
+    trimmed = None
+    if kids is not None:
+        trimmed, why, late = kids.trim(shape, lc, diag, max(0.0, min(V.TRIM_TIMEOUT_S, deadline - time.monotonic())))
+        if trimmed is None:
+            measurements["operations"] = _rows(chosen, skipped, {}, None)
+            measurements["refusal"] = "check_trim"
+            raise SimplifyRefused(why if late else f"the part could not be trimmed for the test load: {why}",
+                                  measurements=measurements)
+    too_large = V.too_large_to_check(shape, lc, int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS), trimmed=trimmed)
     if too_large:
         measurements["operations"] = _rows(chosen, skipped, {}, None)
         measurements["refusal"] = "too_large"

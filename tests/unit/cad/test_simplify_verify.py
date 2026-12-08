@@ -132,6 +132,32 @@ def test_the_driver_clamps_one_end_and_displaces_the_other_along_the_bend(tmp_pa
     assert seen[0]["want_field"] and np.load(out["field"])["u"].shape == (10, 3)
 
 
+def test_a_driver_whose_load_strains_nothing_is_refused_and_a_slender_one_is_not(tmp_path):
+    # held and moved ends on two solids that do not touch: the moved one translates, its energy is
+    # roundoff (here negative, as abc_00013845_009 read), and no relative reading means anything
+    lc = V.load_case((0, 0, 0, 200, 60, 10))
+    delta, span = 1e-3 * (lc.hi - lc.lo), lc.hi - lc.lo
+    scale = V.E_MPA * delta * delta * span
+
+    def run(energy, tag):
+        return V.run_job({"kind": V.DRIVER, "brep": "x.brep", "h": 1.0, "lc": lc.to_dict(),
+                          "work": str(tmp_path / tag), "field": str(tmp_path / tag / "f.npz")},
+                         mesher=lambda *a: _mesh({"NFIX": [1, 2], "NLOAD": [9, 10]}),
+                         solver=_solver([], energy=energy))
+    for energy in (-1.4e-11, 0.0, 1e-15 * scale):
+        out = run(energy, "x")
+        assert not out["ok"] and "does not strain the part" in out["why"]
+    # a square bar 300 x longer than thick, bent at its end: 3EI/L^3 * delta^2 / 2 of the scale
+    assert run(3 / (12 * 300 ** 4) / 2 * scale, "slender")["ok"]
+
+    named = V.UserLoadCase(((0, 0, 0, 0, 60, 10),), ((200, 0, 0, 200, 60, 10),), (-1.0, 0.0, 0.0), 200.0)
+    out = V.run_job({"kind": V.DRIVER, "brep": "x.brep", "h": 1.0, "lc": named.to_dict(),
+                     "work": str(tmp_path / "n"), "field": str(tmp_path / "n" / "f.npz")},
+                    mesher=lambda *a: _mesh({"NFIX": [1, 2], "NLOAD": [9, 10]}),
+                    solver=_solver([], energy=-1e-11, planes={"NLOAD": [-3.0, 0.0, 0.0]}))
+    assert not out["ok"] and "does not strain the part" in out["why"]
+
+
 def test_a_piece_drives_every_cut_and_trimmed_face_from_the_driver_and_reads_only_the_cuts(tmp_path):
     lc = V.load_case((0, 0, 0, 200, 60, 10))
     xs = np.linspace(-5.0, 15.0, 21)
@@ -200,7 +226,13 @@ class _Runner:
         self.driver = driver or {}
 
     def __call__(self, spec, budget_s):
+        if spec["kind"] == V.TRIM:
+            return V.trim_job(spec)                 # the end trims: geometry before any solve, not a job counted here
         self.specs.append(dict(spec))
+        if spec["kind"] in (V.CUT, V.CONTAIN, V.DEFEATURE, V.TRIM):
+            # the geometry is real: made here, as the pooled child would
+            return {V.CUT: V.cut_job, V.CONTAIN: V.contain_job, V.DEFEATURE: V.defeature_job,
+                    V.TRIM: V.trim_job}[spec["kind"]](spec)
         if spec["kind"] == V.DRIVER:
             if self.driver:
                 return dict(self.driver)
@@ -232,7 +264,8 @@ def test_the_pieces_leave_the_package_check_its_time():
     slow = _TimedRunner(solve_s=60.0)              # the package check needs ~150 s and only 120 s are left
     pv = V.verify_package(plate, simplified, feats, budget=0.001, margin=0.5,
                           deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=slow, jobs=1)
-    assert [s["kind"] for s in slow.specs] == [V.DRIVER] and pv.accepted == ()
+    # the regions are cut while the driver solves (CUT jobs, beside it in time); no piece is solved
+    assert [s["kind"] for s in slow.specs if s["kind"] != V.CUT] == [V.DRIVER] and pv.accepted == ()
     fast = _TimedRunner(solve_s=1.0)
     pv = V.verify_package(plate, simplified, feats, budget=0.001, margin=0.5,
                           deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=fast, jobs=1)
@@ -245,7 +278,8 @@ def test_one_driver_solve_then_two_pieces_per_feature_cut_from_the_original():
     pv = V.verify_package(plate, simplified, feats, budget=0.001, margin=0.5,
                           deadline=time.monotonic() + 120, max_tets=10 ** 6, runner=runner, jobs=1)
     kinds = [s["kind"] for s in runner.specs]
-    assert kinds == [V.DRIVER] + [V.PIECE] * (2 * len(feats))
+    assert [k for k in kinds if k != V.CUT] == [V.DRIVER] + [V.PIECE] * (2 * len(feats))
+    assert kinds.count(V.CUT) == len(feats)          # each region cut once, in its child, beside the driver
     assert len(feats) == 2 and not pv.abstained
     for e in pv.estimates:
         # the defeatured piece holds exactly one filled hole more than the original piece
@@ -330,7 +364,7 @@ class _PackageRunner(_Runner):
         if spec["kind"] != V.DRIVER:
             return out
         from pathlib import Path
-        name = Path(spec["brep"]).stem
+        name = Path(spec.get("brep", "")).stem
         self.volumes[name] = V._brep_volume(spec["brep"])     # read now: the check's directory goes with it
         if name == "package_original" and self.fail_original:
             return {"ok": False, "why": "worker died"}
@@ -473,7 +507,7 @@ class _VolumeRunner(_Runner):
         out = super().__call__(spec, budget_s)
         if spec["kind"] != V.DRIVER:
             return out
-        name = Path(spec["brep"]).stem
+        name = Path(spec.get("brep", "")).stem
         self.volumes[name] = V._brep_volume(spec["brep"])
         return {**out, "energy": self.volumes[name]}
 
@@ -492,7 +526,7 @@ class _MeetingRunner(_VolumeRunner):
         self.met: bool | None = None
 
     def __call__(self, spec, budget_s):
-        name = Path(spec["brep"]).stem
+        name = Path(spec.get("brep", "")).stem
         if spec["kind"] == V.DRIVER and name == "package_original":
             self.original_started.set()
         elif spec["kind"] == V.DRIVER and name == "driver":
@@ -625,7 +659,7 @@ class _SlowOriginalRunner(_VolumeRunner):
     def __call__(self, spec, budget_s):
         out = super().__call__(spec, budget_s)
         if spec["kind"] == V.DRIVER:
-            out.update(mesh_s=0.0, solve_s=40.0 if Path(spec["brep"]).stem == "package_original" else 10.0)
+            out.update(mesh_s=0.0, solve_s=40.0 if Path(spec.get("brep", "")).stem == "package_original" else 10.0)
         return out
 
 
@@ -1034,7 +1068,7 @@ class _NoisyRunner(_Runner):
             return out
         self.h0 = self.h0 or spec["h"]
         scale = round(spec["h"] / self.h0, 4)
-        name = Path(spec["brep"]).stem
+        name = Path(spec.get("brep", "")).stem
         self.scales.append((name, scale))
         w = 1.0e8 if name == "package_original" else 1.0e8 * (1.0 - self.changes[scale])
         return {**out, "energy": w, "mesh_s": 0.0, "solve_s": self.solve_s}
@@ -1249,7 +1283,8 @@ def test_overlapping_features_are_measured_together_in_one_piece_beside_the_whol
     assert pv.package["whole"]["change"] == pytest.approx(0.0)
     assert pv.package["change"] == pytest.approx(both / V.CLUSTER_READS, rel=1e-3)
     assert pv.estimated_change == pytest.approx(pv.package["change"])
-    assert sum("/clusters/" in s["work"] for s in runner.specs) == 2
+    assert sum("/clusters/" in s["work"] and s["kind"] != V.CUT for s in runner.specs) == 2   # its two pieces
+    assert sum("/clusters/" in s["work"] and s["kind"] == V.CUT for s in runner.specs) == 1   # cut once, in a child
 
 
 def test_lone_features_are_summed_without_a_cluster_piece():
@@ -1300,7 +1335,7 @@ def test_the_clusters_solve_beside_the_whole_part_package_on_half_its_threads():
         def __call__(self, spec, budget_s):
             if "/clusters/" in str(spec.get("work", "")):
                 self.cluster_started.set()
-            elif spec["kind"] == V.DRIVER and Path(spec["brep"]).stem == "package_original":
+            elif spec["kind"] == V.DRIVER and Path(spec.get("brep", "")).stem == "package_original":
                 self.met = self.cluster_started.wait(timeout=10)
             return super().__call__(spec, budget_s)
     runner = Meeting()
@@ -1385,7 +1420,7 @@ def test_a_feature_whose_piece_reads_the_impossible_way_is_never_accepted():
     class Backwards(_VolumeRunner):
         def __call__(self, spec, budget_s):
             out = super().__call__(spec, budget_s)
-            if spec["kind"] == V.PIECE and Path(spec["brep"]).stem == "simp":
+            if spec["kind"] == V.PIECE and Path(spec.get("brep", "")).stem == "simp":
                 out = {**out, "energy": out["energy"] - 2 * 502.65}   # the filled piece reads LESS than the original
             return out
     # a bound over the budget sends the holes to their pieces
@@ -1438,8 +1473,9 @@ def test_the_check_trims_copies_never_the_parts_it_was_handed(monkeypatch):
     monkeypatch.setattr(V, "trim", trim)
     with pytest.raises(_Stop):
         V.verify_package(original, simplified, [], budget=0.001, margin=0.5, deadline=time.monotonic() + 60,
-                         max_tets=10_000, runner=lambda spec, budget_s: {})
-    assert len(handed) == 2
+                         max_tets=10_000, runner=lambda spec, budget_s: V.trim_job(spec) if spec["kind"] == V.TRIM
+                         else {})
+    assert len(handed) == 2                         # each trimmed in its child, from a copy written for it
     assert not handed[0].IsSame(original) and not handed[1].IsSame(simplified)
     assert V.volume(handed[0]) == pytest.approx(V.volume(original))
 
@@ -1555,7 +1591,9 @@ class _DriverFailsPool(V.ChildPool):
         self.killed = threading.Event()
 
     def run(self, spec, budget_s):
-        if Path(spec["brep"]).stem == "package_original":
+        if spec["kind"] == V.TRIM:
+            return V.trim_job(spec)
+        if Path(spec.get("brep", "")).stem == "package_original":
             self.killed.wait(timeout=30)
             return {"ok": False, "why": "the solver process died: killed"}
         return {"ok": False, "why": "the mesher failed"}
@@ -1624,3 +1662,83 @@ def test_a_whole_part_solve_starting_as_the_pool_kills_is_killed_too(tmp_path, m
     after = pool.run({"kind": V.DRIVER, "work": str(tmp_path / "e")}, 60.0)
     assert after == {"ok": False, "why": "the whole-part solve was no longer wanted"}
     pool.close()
+
+
+# THE REGION CUTS IN CHILDREN (CUT): the clock can stop them
+
+def test_a_pooled_child_cuts_the_same_piece_as_this_process(tmp_path):
+    plate = _plate_with_holes()
+    _, feats = _features(plate)
+    bb = V.bbox_of(plate)
+    diag = math.dist(bb[:3], bb[3:])
+    here, _ = V._cut_pieces(plate, feats, bb=bb, diag=diag, h=20.0, max_tets=10 ** 6, tol=1e-4, root=tmp_path / "a")
+    pool = V.ChildPool()
+    try:
+        there, failed = V._cut_pieces(plate, feats, bb=bb, diag=diag, h=20.0, max_tets=10 ** 6, tol=1e-4,
+                                      root=tmp_path / "b", runner=pool.run, left=lambda: 60.0)
+    finally:
+        pool.close()
+    assert not failed and [c[0].id for c in there] == [c[0].id for c in here]
+    for (_, r1, wd1, t1), (_, r2, wd2, t2) in zip(here, there, strict=True):
+        assert r1 == r2 and t1 == t2
+        for name in ("orig.brep", "simp.brep"):
+            assert V._brep_volume(str(wd2 / name)) == pytest.approx(V._brep_volume(str(wd1 / name)), rel=1e-9)
+    assert not (tmp_path / "b" / "cut_source.brep").exists()          # the part sent to the child is not left
+
+
+def test_a_cut_the_clock_stops_is_out_of_time_and_the_part_is_written_once(tmp_path):
+    plate = _plate_with_holes()
+    _, feats = _features(plate)
+    assert len(feats) >= 2
+    bb = V.bbox_of(plate)
+    seen: list = []
+
+    def hung(spec, budget_s):
+        seen.append((spec["kind"], spec["brep"], budget_s))
+        return {"ok": False, "why": "timed out", "timed_out": True}     # what ChildPool.run says of a killed child
+
+    cuts, failed = V._cut_pieces(plate, feats, bb=bb, diag=1.0, h=2.0, max_tets=10 ** 6, tol=1e-4, root=tmp_path,
+                                 runner=hung, left=lambda: 42.0)
+    assert cuts == [] and set(failed) == {f.id for f in feats}
+    assert all(e.why == "out of time while its region was cut" and V.out_of_time(e.why) for e in failed.values())
+    assert {k for k, _, _ in seen} == {V.CUT} and len({b for _, b, _ in seen}) == 1   # one copy of the part
+    assert all(b == 42.0 for _, _, b in seen)                       # each given what is left of the clock
+
+    def wrote_nothing(spec, budget_s):
+        return {"ok": True, "tets": 10}
+    cuts, failed = V._cut_pieces(plate, feats[:1], bb=bb, diag=1.0, h=2.0, max_tets=10 ** 6, tol=1e-4,
+                                 root=tmp_path / "n", runner=wrote_nothing, left=lambda: 42.0)
+    assert cuts == [] and failed[feats[0].id].why == "the region cut wrote no piece"
+
+
+# THE BOUND'S AND THE PACKAGE'S WHOLE-PART BOOLEANS IN CHILDREN (CONTAIN, DEFEATURE): the clock can stop them
+
+def test_a_pooled_child_says_what_this_process_says_of_containment(tmp_path):
+    plate, simplified, _ = _package()                  # the holes filled: the package holds the original
+    pool = V.ChildPool()
+    try:
+        for shape, adds in ((simplified, True), (simplified, False), (plate, True)):
+            here = V._contained(plate, shape, adds)
+            there = V._contained(plate, shape, adds, runner=pool.run, left=lambda: 60.0, work=tmp_path / "c")
+            assert there == here
+    finally:
+        pool.close()
+    assert V._contained(plate, simplified, True) == "" and "takes away" not in V._contained(plate, simplified, True)
+    assert V._contained(plate, simplified, False) != ""                 # filled holes do not lie inside it
+    assert not list((tmp_path / "c").glob("*.brep"))                    # the copies sent to the child are not left
+
+
+def test_a_whole_part_boolean_the_clock_stops_is_out_of_time(tmp_path):
+    plate, simplified, feats = _package()
+    seen: list = []
+
+    def hung(spec, budget_s):
+        seen.append((spec["kind"], budget_s))
+        return {"ok": False, "why": "timed out", "timed_out": True}     # what ChildPool.run says of a killed child
+
+    why = V._contained(plate, simplified, True, runner=hung, left=lambda: 7.0, work=tmp_path / "c")
+    assert V.out_of_time(why) and seen == [(V.CONTAIN, 7.0)]
+    seen.clear()
+    assert V._write_package(plate, feats[:1], every=False, root=tmp_path / "p", tol=1e-4, runner=hung,
+                            left=lambda: 5.0) == "out of time"
+    assert seen == [(V.DEFEATURE, 5.0)] and not (tmp_path / "p" / "package.brep").exists()

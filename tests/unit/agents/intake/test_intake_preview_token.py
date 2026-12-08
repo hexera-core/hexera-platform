@@ -6,6 +6,8 @@ import json
 import time
 from unittest.mock import patch
 
+import pytest
+
 import meshpipeline.agents.intake.admission_token as at
 import meshpipeline.agents.intake.agent as intake
 import meshpipeline.agents.intake.approval as ap
@@ -25,6 +27,13 @@ def _sel(engine="gmsh", sid="s", oid="u"):
 
 
 _SEL = _sel()
+
+
+@pytest.fixture(autouse=True)
+def _selection_still_confirmed():
+    """_SEL is built once, at import, and a confirmed selection lasts CONFIRMED_TTL_S (an hour): a
+    test the suite reaches later than that would read it expired. Each test starts it fresh."""
+    _SEL["expires_at"] = time.time() + es.CONFIRMED_TTL_S
 
 
 def _tok(selection=None, **over):

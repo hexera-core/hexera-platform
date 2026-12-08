@@ -82,6 +82,12 @@ logger = logging.getLogger(__name__)
 #: steel; the problem is linear and displacement-controlled, so material and magnitude cancel from
 #: every relative figure - these only make the deck a physical one
 E_MPA, NU = 210_000.0, 0.3
+#: THE DRIVER MUST STRAIN THE PART: its strain energy is at least this fraction of E * delta^2 * L
+#: (delta the prescribed move, L the load's length). A square bar 300 times longer than it is thick,
+#: bent at its end, stores about 1.5e-11 of it; a held end and a moved end on two solids that do not
+#: touch through material store nothing but roundoff (abc_00013845_009: -1e-11 mJ, about 1e-15 of
+#: the scale), and every relative reading built on that energy is noise.
+DRIVER_ENERGY_FLOOR = 1e-12
 #: the load case trims this fraction off each end of the longest axis (harness.prepare)
 TRIM_FRACTION = 0.03
 #: the driver's background size is the diagonal over this, capped at half the thinnest wall
@@ -220,6 +226,23 @@ PIECE = "piece"
 #: the worker's own process, and on 41 of the 487 complex_cad parts one ran past the removal's 60 s clock - 7 for over
 #: 10 minutes, 9 for over 20 (7 Dec) - the attempt's whole clock spent, and a worker core held, for nothing kept
 DEFEATURE = "defeature"
+#: one feature's region cut from the trimmed part and the feature removed there (cut_job), in a pooled child: in this
+#: process a cut is an uninterruptible kernel call on the whole part - nist_ctc_04's took 138 s in all, and at 1.5x the
+#: mesh size abc_00017797_003's ran its check to 1066 s against a 240 s clock (8 Dec) - where a child is killed when
+#: the check's clock runs out
+CUT = "cut"
+#: the volumes of two shapes and of their common part (contain_job), in a pooled child: the bound's one-signed test
+#: (_contained) is a Boolean on the whole part, and at 2x the mesh size abc_00012734_000's ran 5.5 minutes in this
+#: process, its check to 447 s against a 120 s clock (8 Dec)
+CONTAIN = "contain"
+#: the load case's end trim of a whole part (trim_job), in a pooled child: a Boolean of the part against a box, and
+#: abc_00016055_000's ran 15 minutes in the worker's process before the part was refused as too large (8 Dec)
+TRIM = "trim"
+#: how long an end trim may run before the part is given up: a hang-catcher, not a budget (the attempt's own deadline
+#: bounds it as well)
+TRIM_TIMEOUT_S = 60.0
+#: why a part is given up when its end trim did not finish (TRIM_TIMEOUT_S)
+TRIM_LATE_WHY = "the part could not be trimmed for the test load in time"
 
 
 class VerifyUnavailable(RuntimeError):
@@ -629,11 +652,7 @@ def defeature_job(spec: Mapping) -> dict:
     """The child's side of defeature_in_child: read the part, find the faces by what they are, make the one call, write
     what it made. {"ok": True} with the result at spec["out"], or {"ok": False, "why"} - defeature's own reasons."""
     shape = read_brep(Path(spec["brep"]))
-    sigs = []
-    for s in spec["sigs"]:
-        cx, cy, cz = (float(v) for v in s["centroid"])
-        sigs.append(FaceSig(str(s["kind"]), float(s["area"]), (cx, cy, cz)))
-    faces = find_faces(shape, sigs, float(spec["tol"]))
+    faces = find_faces(shape, _sigs_of(spec["sigs"]), float(spec["tol"]))
     if faces is None:
         return {"ok": False, "why": "its faces were not found in the part"}
     out, why = defeature(shape, faces)
@@ -641,6 +660,97 @@ def defeature_job(spec: Mapping) -> dict:
         return {"ok": False, "why": why}
     write_brep(out, Path(spec["out"]))
     return {"ok": True}
+
+
+def _sigs_of(rows: Sequence[Mapping]) -> list[FaceSig]:
+    """FaceSigs back from their to_dict() rows (a child's spec)."""
+    out = []
+    for s in rows:
+        cx, cy, cz = (float(v) for v in s["centroid"])
+        out.append(FaceSig(str(s["kind"]), float(s["area"]), (cx, cy, cz)))
+    return out
+
+
+def cut_region(t_orig, region: Sequence[float], sigs: Sequence[FaceSig], tol: float, h_loc: float, max_tets: int,
+               wd: Path) -> tuple[int | None, str]:
+    """One feature's piece: `region` cut from `t_orig`, the feature (its faces, `sigs`) found again inside it and
+    removed THERE, both written to `wd` (orig.brep, simp.brep). (the piece's tets at `h_loc`, "") or (None, why not)."""
+    piece = common(t_orig, _box(tuple(region[:3]), tuple(region[3:])))
+    if piece is None:
+        return None, "the region cut failed"
+    faces = find_faces(piece, sigs, tol)
+    if faces is None:
+        return None, "the feature is not whole inside its region"
+    piece_s, why = defeature(piece, faces)
+    if piece_s is None:
+        return None, f"in its region: {why}"
+    est_p = estimated_tets(volume(piece), h_loc)
+    if est_p > max_tets:
+        return None, f"its region needs about {est_p} tets"
+    wd.mkdir(parents=True, exist_ok=True)
+    write_brep(piece, wd / "orig.brep")
+    write_brep(piece_s, wd / "simp.brep")
+    # the pieces' memory (TetBudget) by mesh_tets: nist_ctc_05's fifteen pieces meshed to 0.78-1.05x of it and to
+    # 0.9-1.8x of the volume alone (3 Dec); the volume still decides which regions are too large to cut
+    return max(est_p, mesh_tets(piece, h_loc)), ""
+
+
+#: the trimmed part a pooled child cuts from, read once per check: {path and mtime: shape}, one entry
+_CUT_SOURCE: dict[str, Any] = {}
+
+
+def cut_job(spec: Mapping) -> dict:
+    """The child's side of a CUT: cut_region on the part at spec["brep"] (kept between the jobs of one check).
+    {"ok": True, "tets"} with the piece written to spec["work"], or {"ok": False, "why"}."""
+    src = str(spec["brep"])
+    key = f"{src}:{os.stat(src).st_mtime_ns}"
+    if key not in _CUT_SOURCE:
+        _CUT_SOURCE.clear()
+        _CUT_SOURCE[key] = read_brep(Path(src))
+    tets, why = cut_region(_CUT_SOURCE[key], [float(v) for v in spec["region"]], _sigs_of(spec["sigs"]),
+                           float(spec["tol"]), float(spec["h"]), int(spec["max_tets"]), Path(spec["work"]))
+    return {"ok": True, "tets": tets} if tets is not None else {"ok": False, "why": why}
+
+
+def trim_job(spec: Mapping) -> dict:
+    """The child's side of trim_in_child: the part at spec["brep"] trimmed for spec["lc"], written to spec["out"]."""
+    out = trim(read_brep(Path(spec["brep"])), load_case_from_dict(spec["lc"]), float(spec["diag"]))
+    write_brep(out, Path(spec["out"]))
+    return {"ok": True}
+
+
+def trim_in_child(shape, lc: AnyLoadCase, diag: float, *, runner: Callable, budget_s: float,
+                  work: Path) -> tuple[Any | None, str, bool]:
+    """trim(shape, lc, diag) made in a child `runner` kills at `budget_s`: (the trimmed part or None, why not, whether
+    the clock stopped it). A customer's own load trims nothing, so needs no child."""
+    if isinstance(lc, UserLoadCase):
+        return shape, "", False
+    work.mkdir(parents=True, exist_ok=True)
+    src, out = work / "part.brep", work / "trimmed.brep"
+    try:
+        write_brep(shape, src)
+        answer = runner({"kind": TRIM, "brep": str(src), "out": str(out), "lc": lc.to_dict(), "diag": float(diag),
+                         "work": str(work)}, max(float(budget_s), 0.0))
+        if not answer.get("ok"):
+            late = out_of_time(answer)
+            return None, TRIM_LATE_WHY if late else str(answer.get("why") or "the end trim failed"), late
+        try:
+            return read_brep(out), "", False
+        except OSError as exc:
+            return None, f"the trimmed part could not be read back: {exc}", False
+    finally:
+        for q in (src, out):
+            q.unlink(missing_ok=True)
+
+
+def contain_job(spec: Mapping) -> dict:
+    """The child's side of _contained: the volumes of spec["a"], spec["b"] and their common part.
+    {"ok": True, "v_a", "v_b", "v_common"} or {"ok": False, "why"}."""
+    a, b = read_brep(Path(spec["a"])), read_brep(Path(spec["b"]))
+    both = common(a, b)
+    if both is None:
+        return {"ok": False, "why": "the Boolean against the original failed"}
+    return {"ok": True, "v_a": volume(a), "v_b": volume(b), "v_common": volume(both)}
 
 
 def defeature_in_child(shape, sigs: Sequence[FaceSig], tol: float, *, budget_s: float, runner: Callable,
@@ -1055,6 +1165,8 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve, deadline: float | 
             return {**out, **r, "ok": False}
         if not r["reactions"]["NLOAD"][lc.bend_dir]:
             return {**out, "ok": False, "why": "no reaction at the displaced end"}
+        if slack := _unstrained(r["energy"], delta, lc.hi - lc.lo):
+            return {**out, "ok": False, "why": slack}
         _save_field(spec["field"], m.xyz, r["u"])
         return {**out, "ok": True, "energy": r["energy"], "solve_s": r.get("solve_s", 0.0),
                 "reaction": r["reactions"]["NLOAD"], "field": str(spec["field"]), "solver": r.get("solver")}
@@ -1072,6 +1184,15 @@ def run_job(spec: Mapping, *, mesher=mesh_brep, solver=solve, deadline: float | 
         return {**out, **r, "ok": False}
     return {**out, "ok": True, "energy": r["energy"], "solve_s": r.get("solve_s", 0.0),
             "planes": r["reactions"], "solver": r.get("solver")}
+
+
+def _unstrained(energy, delta: float, length: float) -> str:
+    """Why the driver's solution cannot be read, or "" when it strains the part (DRIVER_ENERGY_FLOOR)."""
+    scale = E_MPA * delta * delta * abs(length)
+    if float(energy) > DRIVER_ENERGY_FLOOR * scale:
+        return ""
+    return (f"the load does not strain the part (strain energy {float(energy):.3g}, about {float(energy) / scale:.1g} "
+            f"of its scale): the held and moved faces are not joined through material")
 
 
 def _save_field(path, xyz: np.ndarray, u: np.ndarray) -> None:
@@ -1098,6 +1219,8 @@ def _user_driver(m, lc: UserLoadCase, work: Path, spec: Mapping, out: dict, solv
         return {**out, **r, "ok": False}
     if not float(np.dot(np.asarray(r["reactions"]["NLOAD"], dtype=float), d)):
         return {**out, "ok": False, "why": "no reaction at the loaded faces"}
+    if slack := _unstrained(r["energy"], delta, lc.length):
+        return {**out, "ok": False, "why": slack}
     _save_field(spec["field"], m.xyz, r["u"])
     return {**out, "ok": True, "energy": r["energy"], "solve_s": r.get("solve_s", 0.0),
             "reaction": r["reactions"]["NLOAD"], "field": str(spec["field"]), "solver": r.get("solver")}
@@ -1192,7 +1315,7 @@ class ChildPool:
     def run(self, spec: Mapping, budget_s: float) -> dict:
         """The runner: a piece or a removal's kernel call in a pooled child, anything else in a fresh one. NEVER
         raises."""
-        if spec.get("kind") not in (PIECE, DEFEATURE):
+        if spec.get("kind") not in (PIECE, DEFEATURE, CUT, CONTAIN, TRIM):
             with self._lock:
                 if self._stopping or self._closed:
                     return {"ok": False, "why": "the whole-part solve was no longer wanted"}
@@ -1348,7 +1471,10 @@ def _run_spec(spec_path: Path) -> None:
         from meshpipeline.cad.simplify import fe_solve
         fe_solve.THREADS = int(spec["threads"])   # the row slabs and element batches of this child's solve
     try:
-        res = defeature_job(spec) if spec.get("kind") == DEFEATURE else run_job(spec, deadline=deadline)
+        kind = spec.get("kind")
+        res = (defeature_job(spec) if kind == DEFEATURE else cut_job(spec) if kind == CUT
+               else contain_job(spec) if kind == CONTAIN else trim_job(spec) if kind == TRIM
+               else run_job(spec, deadline=deadline))
     except Exception as exc:  # noqa: BLE001 - one bad job is a failed row, not a dead parent
         res = {"ok": False, "why": f"{type(exc).__name__}: {exc}"[:300]}
     Path(spec["answer"]).write_text(json.dumps(res, default=float))
@@ -1515,18 +1641,18 @@ def _copy(shape):
     return BRepBuilderAPI_Copy(shape, True, False).Shape()
 
 
-def too_large_to_check(original, lc: AnyLoadCase, max_tets: int) -> str:
+def too_large_to_check(original, lc: AnyLoadCase, max_tets: int, *, trimmed=None) -> str:
     """Why the check would abstain on the ORIGINAL's size alone, or '' - known before any feature is removed, so a
     part it can never solve is not first put through the removal (nist_ftc_07: 60 s of removal clock, then the check
     refused a 1.6M-tet original). The same estimates and words as verify_package's own gates.
 
     On a COPY: an OpenCASCADE Boolean may widen its argument's tolerances, and the part everything after this meshes
     must be the one uploaded (trimming the original itself here moved KFL08's meshes by a few dozen tets and its bound
-    reading from -0.039% to -0.115%, 3 Dec)."""
+    reading from -0.039% to -0.115%, 3 Dec). `trimmed`: the part already trimmed for `lc` (trim_in_child, a copy)."""
     original = _copy(original)
     bb = bbox_of(original)
     diag = math.dist(bb[:3], bb[3:])
-    t = trim(original, lc, diag)
+    t = trimmed if trimmed is not None else trim(original, lc, diag)
     h = mesh_size(diag, wall_thickness(t, diag))
     est = estimated_tets(volume(t), h)
     if est > max_tets:
@@ -1566,7 +1692,20 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
     # ON COPIES, as too_large_to_check: a Boolean may widen its arguments' tolerances, and the caller writes
     # `simplified` as the delivered STEP and rebuilds, corner-checks and T0-checks on `original` after this - with a
     # marked load the trim is the part itself, and the clusters' removals below run on it
-    t_orig, t_simp = trim(_copy(original), lc, diag), trim(_copy(simplified), lc, diag)
+    if isinstance(lc, UserLoadCase):
+        t_orig, t_simp = _copy(original), _copy(simplified)
+    else:
+        # EACH TRIM IS A BOOLEAN OF THE WHOLE PART, made in a child the check's clock stops (trim_in_child)
+        with tempfile.TemporaryDirectory(prefix="simplify-trim-") as td:
+            trimmed = []
+            for name, shape in (("original", original), ("simplified", simplified)):
+                t, why, _ = trim_in_child(shape, lc, diag, runner=runner, work=Path(td) / name,
+                                          budget_s=min(TRIM_TIMEOUT_S, deadline - time.monotonic() - CHILD_MARGIN_S))
+                if t is None:
+                    return _abstain(features, f"the {name} part: {why}", budget=budget, margin=margin,
+                                    driver={"diag": diag, "load_case": lc.to_dict()})
+                trimmed.append(t)
+        t_orig, t_simp = trimmed
     wall = wall_thickness(t_orig, diag)
     h = mesh_size(diag, wall)
     driver_info: dict = {"h": h, "wall": wall, "diag": diag, "load_case": lc.to_dict()}
@@ -1625,7 +1764,7 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                 return False
             return not (driving.done() and not driving.result()[0].get("ok"))
         cuts, results = _cut_pieces(t_orig, features, bb=bb, diag=diag, h=h, max_tets=max_tets, tol=tol, root=root,
-                                    go_on=go_on)
+                                    go_on=go_on, runner=runner, left=left)
         drv, mode = driving.result()
         ho, alg3d = MESH_MODES[mode]
         driver_info.update({k: drv.get(k) for k in ("elements", "nodes", "mesh_s", "solve_s", "energy", "solver")},
@@ -1777,7 +1916,7 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             together = [_cluster_feature(n, g) for n, g in enumerate(g for g in groups if len(g) > 1)]
             (root / "clusters").mkdir(exist_ok=True)
             ccuts, cfailed = _cut_pieces(t_orig, together, bb=bb, diag=diag, h=h, max_tets=max_tets, tol=tol,
-                                         root=root / "clusters", go_on=lambda: left() > 0)
+                                         root=root / "clusters", go_on=lambda: left() > 0, runner=runner, left=left)
             return groups, together, ccuts, cfailed
 
         def by_clusters(cut: tuple) -> dict | None:
@@ -1824,7 +1963,7 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
             # writing the package is a whole-part defeature, and meshing it more: never started past the clock
             package = {"ok": False, "why": "out of time"}
         else:
-            why_not = _write_package(t_orig, kept, every=every, root=root, tol=tol)
+            why_not = _write_package(t_orig, kept, every=every, root=root, tol=tol, runner=runner, left=left)
             if why_not:
                 # refused before any solve: the clusters (uninterruptible kernel cuts) are not cut for nothing
                 package = {"ok": False, "why": why_not}
@@ -1896,14 +2035,19 @@ def _drive(runner, root: Path, *, h: float, lc: AnyLoadCase, max_tets: int,
 
 def _cut_pieces(t_orig, features: Sequence[FeatureToVerify], *, bb: Sequence[float], diag: float, h: float,
                 max_tets: int, tol: float, root: Path, go_on: Callable[[], bool] = lambda: True,
+                runner: Callable | None = None, left: Callable[[], float] | None = None,
                 ) -> tuple[list[tuple[FeatureToVerify, tuple, Path, int]], dict[str, FeatureEstimate]]:
     """Each feature's local region cut from the trimmed original, the feature found again inside it and removed
     THERE, both written as BREPs: [(feature, region, its directory, estimated tets)], and the features that could not
     be cut, with why. Geometry only - nothing here needs the driver - so it runs while the whole-part solves do.
-    `go_on()` is read before each feature; once it is false the rest are out of time, never cut."""
+    `go_on()` is read before each feature; once it is false the rest are out of time, never cut.
+
+    With a `runner` each cut is a CUT job in its child, given what `left()` says is left of the check's clock and
+    killed at its end (the part goes to the child once, as BREP); without one, in this process (a test's)."""
     h_loc = h / REFINE
     cuts: list[tuple[FeatureToVerify, tuple, Path, int]] = []
     failed: dict[str, FeatureEstimate] = {}
+    src: Path | None = None
     for f in features:
         if not go_on():
             failed[f.id] = FeatureEstimate(f.id, False, why="out of time before its region was cut")
@@ -1915,29 +2059,29 @@ def _cut_pieces(t_orig, features: Sequence[FeatureToVerify], *, bb: Sequence[flo
         if all(region[i] <= bb[i] and region[i + 3] >= bb[i + 3] for i in range(3)):
             failed[f.id] = FeatureEstimate(f.id, False, why="its region covers the whole part")
             continue
-        piece = common(t_orig, _box(region[:3], region[3:]))
-        if piece is None:
-            failed[f.id] = FeatureEstimate(f.id, False, why="the region cut failed")
-            continue
-        faces = find_faces(piece, f.faces, tol)
-        if faces is None:
-            failed[f.id] = FeatureEstimate(f.id, False, why="the feature is not whole inside its region")
-            continue
-        piece_s, why = defeature(piece, faces)
-        if piece_s is None:
-            failed[f.id] = FeatureEstimate(f.id, False, why=f"in its region: {why}")
-            continue
-        est_p = estimated_tets(volume(piece), h_loc)
-        if est_p > max_tets:
-            failed[f.id] = FeatureEstimate(f.id, False, why=f"its region needs about {est_p} tets")
-            continue
         wd = root / f.id
-        wd.mkdir()
-        write_brep(piece, wd / "orig.brep")
-        write_brep(piece_s, wd / "simp.brep")
-        # the pieces' memory (TetBudget) by mesh_tets: nist_ctc_05's fifteen pieces meshed to 0.78-1.05x of it and to
-        # 0.9-1.8x of the volume alone (3 Dec); the volume still decides which regions are too large to cut
-        cuts.append((f, region, wd, max(est_p, mesh_tets(piece, h_loc))))
+        if runner is None:
+            tets, why = cut_region(t_orig, region, f.faces, tol, h_loc, max_tets, wd)
+        else:
+            if src is None:
+                root.mkdir(parents=True, exist_ok=True)
+                src = root / "cut_source.brep"
+                write_brep(t_orig, src)
+            answer = runner({"kind": CUT, "brep": str(src), "region": list(region),
+                             "sigs": [g.to_dict() for g in f.faces], "tol": float(tol), "h": h_loc,
+                             "max_tets": int(max_tets), "work": str(wd)},
+                            max(left() if left is not None else 3600.0, 0.0))
+            tets = answer.get("tets") if answer.get("ok") else None
+            why = ("out of time while its region was cut" if out_of_time(answer)
+                   else str(answer.get("why") or "the region cut failed"))
+            if tets is not None and not ((wd / "orig.brep").is_file() and (wd / "simp.brep").is_file()):
+                tets, why = None, "the region cut wrote no piece"
+        if tets is None:
+            failed[f.id] = FeatureEstimate(f.id, False, why=why)
+            continue
+        cuts.append((f, region, wd, int(tets)))
+    if src is not None:
+        src.unlink(missing_ok=True)
     return cuts, failed
 
 
@@ -2115,13 +2259,31 @@ def _solve_original(t_orig, runner, root: Path, mode: int, **kw) -> tuple[dict, 
     return orig, m
 
 
-def _contained(t_orig, shape, adds: bool) -> str:
+def _contained(t_orig, shape, adds: bool, *, runner: Callable | None = None, left: Callable[[], float] | None = None,
+               work: Path | None = None) -> str:
     """'' when `shape` holds the trimmed original (adds) or lies inside it (not adds), to CONTAIN_TOL of the
-    volume between them; else why not."""
-    both = common(shape, t_orig)
-    if both is None:
-        return "the Boolean against the original failed"
-    v_o, v_g, v_c = volume(t_orig), volume(shape), volume(both)
+    volume between them; else why not. With a `runner` the Boolean is a CONTAIN job in its child under `work`, given
+    what `left()` says is left of the check's clock and killed at its end; without one, in this process (a test's)."""
+    if runner is None or work is None:
+        both = common(shape, t_orig)
+        if both is None:
+            return "the Boolean against the original failed"
+        v_o, v_g, v_c = volume(t_orig), volume(shape), volume(both)
+    else:
+        work.mkdir(parents=True, exist_ok=True)
+        a, b = work / "shape.brep", work / "original.brep"
+        try:
+            write_brep(shape, a)
+            write_brep(t_orig, b)
+            answer = runner({"kind": CONTAIN, "a": str(a), "b": str(b), "work": str(work)},
+                            max(left() if left is not None else 3600.0, 0.0))
+        finally:
+            for q in (a, b):
+                q.unlink(missing_ok=True)
+        if not answer.get("ok"):
+            return ("out of time while it was compared with the original" if out_of_time(answer)
+                    else str(answer.get("why") or "the Boolean against the original failed"))
+        v_g, v_o, v_c = (float(answer[k]) for k in ("v_a", "v_b", "v_common"))
     outside = (v_o - v_c) if adds else (v_g - v_c)
     if outside > CONTAIN_TOL * abs(v_g - v_o) + 1e-9 * abs(v_o):
         return (f"{'removing them takes away' if adds else 'removing them adds'} {outside:.4g} of material as well"
@@ -2163,7 +2325,8 @@ def _bound_package(t_orig, t_simp, features: Sequence[FeatureToVerify], *, w_all
     if not groups[True] or not groups[False]:
         # one-signed: the package is the bound - once the Booleans agree that it is one-signed (the labels come
         # from the recogniser's convexity, and a wrong one would make the bound no bound)
-        not_one_signed = _contained(t_orig, t_simp, bool(groups[True]))
+        not_one_signed = _contained(t_orig, t_simp, bool(groups[True]), runner=runner, left=left,
+                                    work=root / "contain_package")
         if not_one_signed:
             return {**out, "ok": False, "why": f"the package: {not_one_signed}"}
         sides[bool(groups[True])] = change
@@ -2175,13 +2338,14 @@ def _bound_package(t_orig, t_simp, features: Sequence[FeatureToVerify], *, w_all
             if left() <= 0:
                 # the group's Booleans are uninterruptible kernel calls on the whole part: never started late
                 return {**out, "ok": False, "why": "out of time"}
-            faces = find_faces(t_orig, [s for f in group for s in f.faces], tol)
-            if faces is None:
-                return {**out, "ok": False, "why": f"the {key} group's features were not found again"}
-            shape, why = defeature(t_orig, faces)
+            # in a child, as the removal's own calls: the clock stops it (defeature_in_child)
+            shape, why, late = defeature_in_child(t_orig, [s for f in group for s in f.faces], tol,
+                                                  budget_s=left(), runner=runner, work=root / f"bound_{key}_cut")
             if shape is None:
-                return {**out, "ok": False, "why": f"the {key} group could not be removed together: {why}"}
-            not_one_signed = _contained(t_orig, shape, adds)
+                return {**out, "ok": False, "why": "out of time" if late else
+                        f"the {key} group could not be removed together: {why}"}
+            not_one_signed = _contained(t_orig, shape, adds, runner=runner, left=left,
+                                        work=root / f"contain_{key}")
             if not_one_signed:
                 return {**out, "ok": False, "why": f"the {key} group: {not_one_signed}"}
             name = f"bound_{key}"
@@ -2198,20 +2362,28 @@ def _bound_package(t_orig, t_simp, features: Sequence[FeatureToVerify], *, w_all
             "reused_driver": m == mode, "ho": ho, "alg3d": alg3d}
 
 
-def _write_package(t_orig, accepted: Sequence[FeatureToVerify], *, every: bool, root: Path, tol: float) -> str:
+def _write_package(t_orig, accepted: Sequence[FeatureToVerify], *, every: bool, root: Path, tol: float,
+                   runner: Callable | None = None, left: Callable[[], float] | None = None) -> str:
     """The geometry _check_package solves, written: root/package.brep (the trimmed original with only the accepted
     features removed; not when they are every feature - the driver's part) and root/package_original.brep. '' or
-    why not."""
+    why not. With a `runner` the removal is made in a child the check's clock (`left()`) stops."""
     if not (root / "package_original.brep").exists():
         write_brep(t_orig, root / "package_original.brep")
     if every:
         return ""
-    faces = find_faces(t_orig, [s for f in accepted for s in f.faces], tol)
-    if faces is None:
-        return "the accepted features were not found again"
-    package_shape, why = defeature(t_orig, faces)
-    if package_shape is None:
-        return f"the accepted features could not be removed together: {why}"
+    sigs = [s for f in accepted for s in f.faces]
+    if runner is not None:
+        package_shape, why, late = defeature_in_child(t_orig, sigs, tol, runner=runner, work=root / "package_cut",
+                                                      budget_s=max(left() if left is not None else 3600.0, 0.0))
+        if package_shape is None:
+            return "out of time" if late else f"the accepted features could not be removed together: {why}"
+    else:
+        faces = find_faces(t_orig, sigs, tol)
+        if faces is None:
+            return "the accepted features were not found again"
+        package_shape, why = defeature(t_orig, faces)
+        if package_shape is None:
+            return f"the accepted features could not be removed together: {why}"
     write_brep(package_shape, root / "package.brep")
     return ""
 
@@ -2231,7 +2403,7 @@ def _check_package(t_orig, accepted: Sequence[FeatureToVerify], *, every: bool, 
     written (_write_package), so this touches no geometry and may run beside the thread that does; `threads` the
     solver threads of each solve (None: WHOLE_THREADS)."""
     if not written:
-        why = _write_package(t_orig, accepted, every=every, root=root, tol=tol)
+        why = _write_package(t_orig, accepted, every=every, root=root, tol=tol, runner=runner, left=left)
         if why:
             return {"ok": False, "why": why}
     kw: dict[str, Any] = {"h": h, "lc": lc, "max_tets": max_tets, "left": left, "threads": threads}

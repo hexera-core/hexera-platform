@@ -1439,3 +1439,46 @@ def test_the_deadline_is_measured_from_the_callers_start(tmp_path, monkeypatch):
     # from the caller's start: 200 s less the margin and the reserve, 120 s of them already gone - from entry it
     # would end some 150 s from now
     assert seen and seen[0] < t0 + 100.0
+
+
+# THE END TRIM BEFORE ANY REMOVAL, IN A CHILD (verify.trim_in_child): a part whose trim hangs is given up on time
+
+
+def test_a_part_whose_end_trim_does_not_finish_is_refused_before_any_removal(tmp_path, monkeypatch):
+    from meshpipeline.cad.simplify import simplify as S
+    src = _write_plate(tmp_path / "part.step")
+    asked: list = []
+
+    def late(self, shape, lc, diag, budget_s):
+        asked.append(budget_s)
+        return None, V.TRIM_LATE_WHY, True
+
+    monkeypatch.setattr(S._KernelChildren, "trim", late)
+    monkeypatch.setattr(S, "remove_features", lambda *a, **k: (_ for _ in ()).throw(AssertionError("removed")))
+    with pytest.raises(SimplifyRefused) as caught:
+        simplify_step_file(src, tmp_path / "out.step", verifier=_verifier({4.0, 2.0}))
+    assert caught.value.measurements["refusal"] == "check_trim" and str(caught.value) == V.TRIM_LATE_WHY
+    assert len(asked) == 1 and 0.0 < asked[0] <= V.TRIM_TIMEOUT_S
+    assert not (tmp_path / "out.step").exists()
+
+
+def test_the_end_trim_made_in_a_child_is_the_trim_made_here(tmp_path):
+    src = _write_plate(tmp_path / "part.step")
+    from meshpipeline.cad.repair.brep import _read_shape
+    part = _read_shape(src)
+    bb = V.bbox_of(part)
+    diag = float(np.linalg.norm(np.subtract(bb[3:], bb[:3])))
+    lc = V.load_case(V.tight_bbox_of(part))
+    pool = V.ChildPool()
+    try:
+        there, why, late = V.trim_in_child(part, lc, diag, runner=pool.run, budget_s=60.0, work=tmp_path / "t")
+    finally:
+        pool.close()
+    assert why == "" and not late
+    assert V.volume(there) == pytest.approx(V.volume(V.trim(V._copy(part), lc, diag)), rel=1e-12)
+    assert V.too_large_to_check(part, lc, 10 ** 9, trimmed=there) == ""
+    hung, why, late = V.trim_in_child(part, lc, diag, work=tmp_path / "h", budget_s=1.0,
+                                      runner=lambda spec, budget_s: {"ok": False, "why": "timed out",
+                                                                     "timed_out": True})
+    assert hung is None and late and why == V.TRIM_LATE_WHY
+    assert not list((tmp_path / "t").glob("*.brep")) and not list((tmp_path / "h").glob("*.brep"))
