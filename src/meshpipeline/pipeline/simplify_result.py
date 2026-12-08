@@ -12,7 +12,9 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 #: what each feature kind is called on the page
-KIND_WORDS = {"hole": "hole", "blend": "fillet", "slot_end": "slot end"}
+KIND_WORDS = {"hole": "hole", "blend": "fillet", "chamfer": "chamfer", "slot_end": "slot end"}
+#: the kinds a sentence counts by name, in this order ("2 holes, 1 fillet and 3 chamfers"); any other is "other"
+COUNTED = ("hole", "fillet", "chamfer")
 
 #: why a run that asked did not simplify, for the outcomes a customer can act on or should know; the rest say only that
 #: the part was meshed as uploaded
@@ -25,8 +27,10 @@ OUTCOME_WORDS = {
     "not_requested": "",
     "no_report": "The part was meshed as uploaded.",
     # inspection fell over, ran out of time, or the file was no solid it could read: nothing is said of the part
-    "inspection_inconclusive": "The part could not be inspected for small holes or fillets, so it was meshed as uploaded.",
-    "no_candidates": "No small holes or fillets were found that could be removed, so the part was meshed as uploaded.",
+    "inspection_inconclusive": ("The part could not be inspected for small holes, fillets or chamfers, so it was meshed "
+                                "as uploaded."),
+    "no_candidates": ("No small holes, fillets or chamfers were found that could be removed, so the part was meshed as "
+                      "uploaded."),
     "no_geometry": "The part was meshed as uploaded.",
     "format": "Only STEP files can be simplified, so the part was meshed as uploaded.",
     # the attempt's whole clock (reading, recognising, the removal and the check - simplify_attempt): never said to be
@@ -401,10 +405,10 @@ def _section(state: Mapping) -> dict:
                for r in rows if r.get("status") == "kept"]
     t0_raw = attempt.get("t0")
     t0: Mapping[str, Any] = t0_raw if isinstance(t0_raw, Mapping) else {}
-    count = {k: sum(1 for r in removed if r["kind"] == k) for k in ("hole", "fillet")}
+    count = {k: sum(1 for r in removed if r["kind"] == k) for k in COUNTED}
     load = "user" if attempt.get("load_source") == "user" else "standard"
     out.update(ran=True, outcome="simplified", removed=removed, removed_count=len(removed), load_source=load,
-               holes=count["hole"], fillets=count["fillet"],
+               holes=count["hole"], fillets=count["fillet"], chamfers=count["chamfer"],
                estimated_change_pct=_pct(verification.get("estimated_change")),
                budget_pct=_pct(verification.get("budget")),
                volume_change_pct=(None if t0.get("volume_change") is None
@@ -418,13 +422,14 @@ def _section(state: Mapping) -> dict:
 
 
 def _what(n: int, count: dict) -> str:
-    parts = [f"{count['hole']} hole{'s' if count['hole'] != 1 else ''}" if count["hole"] else "",
-             f"{count['fillet']} fillet{'s' if count['fillet'] != 1 else ''}" if count["fillet"] else ""]
-    if parts[0] or parts[1]:
-        rest = n - count["hole"] - count["fillet"]
-        parts.append(f"{rest} other feature{'s' if rest != 1 else ''}" if rest > 0 else "")
-        return " and ".join(p for p in parts if p)
-    return f"{n} feature{'s' if n != 1 else ''}"
+    named = sum(count.get(k, 0) for k in COUNTED)
+    if not named:
+        return f"{n} feature{'s' if n != 1 else ''}"
+    parts = [f"{count[k]} {k}{'s' if count[k] != 1 else ''}" for k in COUNTED if count.get(k)]
+    rest = n - named
+    if rest > 0:
+        parts.append(f"{rest} other feature{'s' if rest != 1 else ''}")
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
 
 
 #: why the customer's marked faces did not become the load case (cad/simplify/simplify.py NOTE_*). "Matched", not
@@ -519,7 +524,7 @@ def _checked(attempt: Mapping) -> dict:
 
 def _refused_said(c: dict) -> str:
     rows, budget, n = c["checked"], c["budget_pct"], c["checked_count"]
-    count = {k: sum(1 for r in rows if r["kind"] == k) for k in ("hole", "fillet")}
+    count = {k: sum(1 for r in rows if r["kind"] == k) for k in COUNTED}
     smallest = min(r["estimated_change_pct"] for r in rows)
     limit = f" (limit {_limit(budget)})" if budget is not None else ""
     # the features the package was of: those under the limit alone (one over it on its own was never in it)

@@ -167,7 +167,7 @@ def test_a_trimmed_set_the_kernel_will_not_remove_is_refused_as_a_failed_removal
     from meshpipeline.cad.simplify import simplify as S
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_VOLUME_CHANGE", 0.003)
     monkeypatch.setattr(S, "_within_volume_cap",
-                        lambda shape, removed, sigs, tol, t0, deadline=None, why_none=None:
+                        lambda shape, removed, sigs, tol, t0, deadline=None, why_none=None, bounds=None:
                         (None, [], dict.fromkeys(removed, "the kernel refused it")))
     src = _write_plate(tmp_path / "part.step")
     with pytest.raises(SimplifyRefused) as err:
@@ -217,7 +217,7 @@ def test_features_measured_over_the_cap_are_the_volume_however_late_their_measur
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_REMOVE_S", 1.0)
     real = S.remove_features
 
-    def slow_single(shape, features, tol, deadline=None):
+    def slow_single(shape, features, tol, deadline=None, bounds=None):
         got = real(shape, features, tol, deadline=deadline)
         if len(features) == 1:
             time.sleep(0.6)                    # one kernel call per feature on a big part
@@ -762,7 +762,7 @@ def test_the_refusal_names_the_corners_when_the_late_ones_were_their_redo(tmp_pa
     holes = [c.id for c in recognise(_read_shape(src))[0] if c.kind is FeatureKind.hole][:2]
     by = dict(zip(("a", "b"), holes))
 
-    def removed_then_put_back(shape, simplified, removed, by_cid, sigs, tol, failed, deadline=None):
+    def removed_then_put_back(shape, simplified, removed, by_cid, sigs, tol, failed, deadline=None, bounds=None):
         failed.update({by[k]: words[v] for k, v in whys.items()})
         return shape, []
     monkeypatch.setattr(S, "_without_new_corners", removed_then_put_back)
@@ -869,7 +869,7 @@ def test_new_corners_are_checked_again_after_every_put_back(monkeypatch):
     # removing a and b together leaves a corner at a; removing b alone then leaves one at b
     corners = {frozenset("ab"): ["a"], frozenset("b"): ["b"], frozenset(): []}
     monkeypatch.setattr(S, "corner_making", lambda original, shape, feats: corners[frozenset(shape)])
-    monkeypatch.setattr(S, "remove_features", lambda shape, feats, tol, deadline=None: (frozenset(f for f, _ in feats),
+    monkeypatch.setattr(S, "remove_features", lambda shape, feats, tol, deadline=None, bounds=None: (frozenset(f for f, _ in feats),
                                                                                        [f for f, _ in feats], {}))
     failed: dict = {}
     shape, removed = S._without_new_corners("orig", frozenset("ab"), ["a", "b"], {"a": "A", "b": "B"},
@@ -1054,7 +1054,7 @@ def test_the_volume_cap_names_what_it_did_not_measure_by_its_own_reason(monkeypa
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_VOLUME_CHANGE", 0.01)
     removed_alone = {"small": 1.001, "big": 1.5}      # volume after removing each alone, against 1.0
 
-    def remove(shape, feats, tol, deadline=None):
+    def remove(shape, feats, tol, deadline=None, bounds=None):
         ids = [f for f, _ in feats]
         if ids == ["stuck"]:
             return shape, [], {"stuck": "the kernel refused it"}
@@ -1078,7 +1078,7 @@ def test_a_set_inside_the_volume_cap_the_kernel_will_not_remove_is_never_said_as
     from meshpipeline.cad.simplify import simplify as S
     monkeypatch.setattr(scfg, "CAD_SIMPLIFY_MAX_VOLUME_CHANGE", 0.01)
 
-    def remove(shape, feats, tol, deadline=None):
+    def remove(shape, feats, tol, deadline=None, bounds=None):
         ids = [f for f, _ in feats]
         if len(ids) > 1:
             return shape, [], dict.fromkeys(ids, "the kernel refused them together")
@@ -1096,7 +1096,7 @@ def test_every_removal_after_the_first_keeps_to_a_clock(monkeypatch):
     from meshpipeline.cad.simplify import simplify as S
     seen = []
 
-    def remove(shape, feats, tol, deadline=None):
+    def remove(shape, feats, tol, deadline=None, bounds=None):
         seen.append(deadline)
         return frozenset(f for f, _ in feats), [f for f, _ in feats], {}
     monkeypatch.setattr(S, "remove_features", remove)
@@ -1116,7 +1116,7 @@ def test_a_rebuild_its_clock_stopped_is_refused_as_late(tmp_path, monkeypatch):
     src = _write_plate(tmp_path / "part.step")
     real, checked = S.remove_features, []
 
-    def remove(shape, feats, tol, deadline=None):
+    def remove(shape, feats, tol, deadline=None, bounds=None):
         assert deadline is not None
         if checked:                                   # the rebuild after the check: its clock has run out
             return shape, [], {f: S.REMOVE_LATE_WHY for f, _ in feats}
@@ -1279,6 +1279,71 @@ def test_a_set_the_kernel_left_whole_is_tried_one_at_a_time(monkeypatch):
     assert calls == [["a1", "b1"], ["a1"], ["b1"]]
 
 
+def _fake_kernel(monkeypatch, defeature, sizes):
+    """remove_features over frozensets of face names: `sizes` gives each name's volume (the body's, a feature's own
+    material, or what a bad kernel call cut away), so V.volume is their sum."""
+    from meshpipeline.cad.simplify import verify as V
+    monkeypatch.setattr(V, "defeature", defeature)
+    monkeypatch.setattr(V, "face_sigs", lambda shape: shape)
+    monkeypatch.setattr(V, "find_faces",
+                        lambda shape, sigs, tol, index=None: list(sigs) if all(s in shape for s in sigs) else None)
+    monkeypatch.setattr(V, "volume", lambda shape: float(sum(sizes.get(f, 0.0) for f in shape)))
+
+
+def test_a_removal_that_took_material_away_where_it_can_only_add_is_not_taken(monkeypatch):
+    # the corpus (8 Dec): the kernel called 25 chamfer removals done that took material AWAY - abc_00015106_002's 2.2%
+    # of the part. Together, the set is then tried one at a time; alone, the culprit stays and says why
+    from meshpipeline.cad.simplify import simplify as S
+    original = frozenset({"a1", "b1", "body"})
+    sizes = {"body": 1000.0, "filled_a": 1.0, "filled_b": 1.0, "cut": -50.0}
+
+    def defeature(shape, faces):
+        out = set(shape) - set(faces)
+        out |= {"filled_a"} if "a1" in faces else set()
+        out |= {"filled_b", "cut"} if "b1" in faces else set()       # b's removal also cut 50 away
+        return frozenset(out), ""
+    _fake_kernel(monkeypatch, defeature, sizes)
+    bounds = {"a": (True, None), "b": (True, None)}
+    out, removed, failed = S.remove_features(original, [("a", ["a1"]), ("b", ["b1"])], 1e-6, bounds=bounds)
+    assert removed == ["a"] and out == frozenset({"b1", "body", "filled_a"})
+    assert failed == {"b": "removing it took material away (-49), where it can only add"}
+    # without bounds (as before): the joint shape is taken, the check left to find it
+    out, removed, failed = S.remove_features(original, [("a", ["a1"]), ("b", ["b1"])], 1e-6)
+    assert removed == ["a", "b"] and "cut" in out
+
+
+def test_a_chamfer_removal_that_added_more_than_the_chamfer_holds_is_not_taken(monkeypatch):
+    from meshpipeline.cad.simplify import simplify as S
+    original = frozenset({"c1", "body"})
+    _fake_kernel(monkeypatch, lambda shape, faces: (frozenset({"body", "filled", "bulge"}), ""),
+                 {"body": 1000.0, "filled": 0.1, "bulge": 5.0})
+    out, removed, failed = S.remove_features(original, [("c", ["c1"])], 1e-6, bounds={"c": (True, 0.2)})
+    assert out is original and removed == []
+    assert failed == {"c": "removing it moved 5.1 of material, more than it holds (0.2)"}
+    # inside its bound, and the kernel's noise the wrong way, are removals
+    _fake_kernel(monkeypatch, lambda shape, faces: (frozenset({"body", "filled"}), ""), {"body": 1000.0, "filled": 0.1})
+    assert S.remove_features(original, [("c", ["c1"])], 1e-6, bounds={"c": (True, 0.2)})[1] == ["c"]
+    _fake_kernel(monkeypatch, lambda shape, faces: (frozenset({"body", "noise"}), ""),
+                 {"body": 1000.0, "noise": -1e-4})
+    assert S.remove_features(original, [("c", ["c1"])], 1e-6, bounds={"c": (True, 0.2)})[1] == ["c"]
+
+
+def test_material_bounds_by_kind():
+    from meshpipeline.cad.simplify.contracts import FeatureCandidate, FeatureKind
+    from meshpipeline.cad.simplify.simplify import CHAMFER_FILL, material_bound
+
+    def cand(kind, concave, radius=1.0, area=10.0):
+        return FeatureCandidate(id="x", kind=kind, faces=(1,), radius=radius, radius_ratio=0.01, concave=concave,
+                                area=area, centroid=(0, 0, 0), bbox=(0, 0, 0, 1, 1, 1), feature_size=0.5,
+                                est_surface_cells=10)
+    assert material_bound(cand(FeatureKind.hole, True)) == (True, None)
+    assert material_bound(cand(FeatureKind.blend, False)) == (True, None)
+    assert material_bound(cand(FeatureKind.blend, True)) == (False, None)
+    # an outside chamfer w = 1.4 over 10 mm2 gives back at most w x area / 4 = 3.5: twice that is allowed
+    assert material_bound(cand(FeatureKind.chamfer, False, 1.4, 10.0)) == (True, pytest.approx(CHAMFER_FILL * 14.0))
+    assert material_bound(cand(FeatureKind.slot_end, True)) == (None, None)
+
+
 def test_a_part_whose_volume_cannot_be_measured_is_refused_not_passed(monkeypatch):
     from meshpipeline.cad.simplify import simplify as S
     from meshpipeline.cad.simplify import verify as V
@@ -1326,7 +1391,7 @@ def test_a_part_whose_only_features_are_inside_fillets_has_nothing_to_simplify()
     outside = _candidate("blend3", FeatureKind.blend, 30, concave=False)
     hole = _candidate("hole4", FeatureKind.hole, 20)
     assert status_from_candidates([*inside, outside]) is SimplifyStatus.candidates
-    assert _summary([*inside, outside, hole]).startswith("2 removable features (1 holes, 1 blends)")
+    assert _summary([*inside, outside, hole]).startswith("2 removable features (1 holes, 1 blends, 0 chamfers)")
 
 
 def test_the_redo_of_a_partial_joint_removal_starts_no_call_past_the_clock(monkeypatch):
@@ -1362,7 +1427,7 @@ def test_the_deadline_is_measured_from_the_callers_start(tmp_path, monkeypatch):
     seen = []
     real = S.remove_features
 
-    def spy(shape, feats, tol, deadline=None):
+    def spy(shape, feats, tol, deadline=None, bounds=None):
         seen.append(deadline)
         return real(shape, feats, tol, deadline=deadline)
     monkeypatch.setattr(S, "remove_features", spy)

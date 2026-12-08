@@ -4312,3 +4312,42 @@ clock buys a worthwhile saving on 4 of 79 (1% of the corpus) for up to 2 more mi
 is not the lever. What holds these parts is the bound itself (the whole original solved, then 1.5 of that kept back
 for the package), and the 134 too large to check refuse for the same reason. Kept for the owner: the check's rigour on
 large parts (a coarser bound solve, or a cheaper bound for large originals), not its clock.
+
+## 2026-12-08 - where the simplification stops generalising, a chamfer recogniser, and a removal held to what it can move
+
+**The 487-part screen as a funnel.** 18,745 features recognised, 222 kept (1.2%): never eligible as inside fillets
+6,037 (32% - over half the fillets found), as slot ends or holes over the size limit 942 (5%); near the standard load's
+held and loaded ends 3,968 (21%); over the 24-feature cap 3,211 (17%); removal failed or ran out of time 1,047 (6%); not
+verified - the check's clock or the part's size - 3,065 (16%); rejected on measurement 128 (1%). The recogniser knew
+three kinds (holes, fillets, slot ends): no chamfers, steps, bosses, pockets, text, threads or slivers. On the 34 parts
+that simplified, main's snappy wall estimate moved +0.2% median: what the FEA check removes is not what CFD pays for.
+
+**Chamfers (recognise.py).** A narrow flat or conical strip (under 3% of the diagonal wide) whose two long sides each
+meet a neighbour at a bevel (10-80 degrees), the same way on both: convex (an outside edge cut off) or concave (an inside
+corner filled). Not a chamfer: a strip whose long-side neighbour is itself such a strip (a hexagonal bar's flats), and a
+sloped step (convex at the top, concave at the foot). A seed is 2.5x as long as wide with its long sides holding 70% of
+its edges; it grows over touching strips of its kind and over the small corner patches where three chamfers meet
+(left out, the kernel squared a chamfered block's edges and left its corners cut: 10.7 mm3 short of 80,000). Its size
+is its width; an inside chamfer is `inside_corner`, as an inside fillet; an outside one adds material when removed.
+Built shapes: a block's chamfered edges (one run of 20 faces, removed to the block exactly), a shaft's conical end
+chamfers, an L's inside chamfer (concave, never offered), a hexagonal bar and a step (nothing). Corpus: 854 outside and
+244 inside chamfers on 127 of 487 parts; recognition 0.09 s median per part (1.9 s worst).
+
+**A removal held to what it can move (simplify.remove_features `bounds`, material_bound).** The kernel called 25
+chamfer removals done that took material AWAY: abc_00015106_002's three-face conical chamfer cut 448 mm3 (2.2% of the
+part; a free-form neighbour extended the wrong way), abc_00012095_002's 0.35 mm chamfer 2.05 mm3 where it can give back
+at most 0.13. The check would refuse such a package, after spending its clock on it. Now each removal is held to its
+kind: a hole or an outside fillet or chamfer only adds material, an inside fillet only takes it away (to 1e-6 of the
+part, the kernel's noise), and an outside chamfer adds at most 0.5 x width x area (the 45-degree prism, w x area / 4,
+twice over). Outside that, together the set is tried one at a time; alone the feature stays, its row saying why. On the
+127 chamfered parts: 663 of 818 chamfers removed; refused by the bound 25 (15 the wrong way, 10 over what they hold - up
+to 862 mm3); the kernel left 91 in place, 35 unchanged, 4 invalid.
+
+**The pipeline with chamfers, the 127 chamfered parts (bench, CHECK_S 120):** 16 simplified against 5 before; 18
+chamfers kept on 12 parts, 6 of them parts with no removable feature before. Check mesh -13% (nist_ctc_01) to +2%, most
+within 1%; main's snappy wall estimate -0% to -2.5%. Where the chamfers go: 333 near the standard load's ends, 278 not
+verified, 179 inside, 121 over the cap. Two parts lost their simplification on the same holes and fillets as before
+(abc_00011498_014, fc_LinearSlide_MGN15x_Block): the whole-part package read 0.103% and -0.147% where it had read up
+to 17x less - the chamfers changed the driver's shape, so its mesh; the whole-part package's jitter near the budget is
+the existing check's, not the chamfers'. Three parts near the 120 s clock simplified this run without a chamfer
+(nist_ctc_05 among them): the clock's edge moves run to run.

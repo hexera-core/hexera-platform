@@ -1,7 +1,7 @@
-# Responsibility: Find the features of a B-rep solid that a simplification could remove - holes, blends, slot ends - and price each by the mesh size the FEA plan would spend on it.
+# Responsibility: Find the features of a B-rep solid that a simplification could remove - holes, blends, chamfers, slot ends - and price each by the mesh size the FEA plan would spend on it.
 # Boundaries: geometry only, deterministic, no model; it reads a shape and returns candidates, and never edits, writes or stages anything.
 # Collaborates with: cad/simplify/inspect.py (the entry point), devtools/simplify/harness.py (the bench this was measured on), engines/fea_plan (PLAN-fea-4, the hot-spot sizing rule the cost estimate uses).
-"""HOLES, BLENDS AND SLOT ENDS, FROM THE B-REP.
+"""HOLES, BLENDS, CHAMFERS AND SLOT ENDS, FROM THE B-REP.
 
 A HOLE grows from a concave cylinder over the coaxial cylinders and cones touching it (a chamfer or
 countersink at its mouth belongs to the hole), and is a hole only when its same-radius cylinders turn
@@ -10,6 +10,14 @@ a full circle; a hole of radius HOLE_RATIO of the diagonal or more is reported a
 BLEND_RATIO of the diagonal, grown over the blends of the same concavity touching it - one fillet run
 along an edge loop is one feature. A concave cylinder spanning a half turn or more but not a full one
 is a SLOT END, reported and never removable.
+
+A CHAMFER is a flat or conical strip (not already part of a hole) under CHAMFER_RATIO of the diagonal wide whose
+two long sides each meet a neighbour at a bevel - the neighbour's surface turning between CHAMFER_TURN degrees from
+the strip's, the same way on both sides: convex (an outside edge cut off) or concave (an inside corner filled). A
+strip whose long-side neighbour is itself such a strip is not a chamfer: the flats of a hexagonal bar each pass the
+test against the next. A seed must also be CHAMFER_ASPECT times as long as wide with its two long sides holding
+CHAMFER_SIDES of its edges; it grows over the bevel strips of the same concavity touching it, and over the small
+corner patches where chamfers meet (CORNER_PATCH) - one chamfer run round an edge loop, as a blend grows.
 
 Measured on the NIST MBE PMI corpus (docs/simplification/DEVLOG.md): the slot-end class exists because
 OpenCASCADE's BRepAlgoAPI_Defeaturing cannot remove a 180-degree concave round and returns the input
@@ -22,6 +30,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -36,6 +45,19 @@ BLEND_RATIO = 0.03
 HOLE_RATIO = 0.08
 #: PLAN-fea-4: a hot spot gets 6 elements per quarter-turn of its arc
 ELEMENTS_PER_QUARTER_TURN = 6
+#: a chamfer is a strip under this fraction of the part diagonal wide (the blend bound)
+CHAMFER_RATIO = BLEND_RATIO
+#: each long-side neighbour's surface turns from the strip's by more than this and less than that, in degrees: a
+#: neighbour nearly tangent is the strip's own surface continued, one at a right angle a step or a wall
+CHAMFER_TURN = (10.0, 80.0)
+#: a seed strip is at least this many times as long as it is wide...
+CHAMFER_ASPECT = 2.5
+#: ...and its two long-side neighbours share at least this fraction of its edges (an equilateral triangle: 2/3)
+CHAMFER_SIDES = 0.7
+#: a face touching only chamfers of one kind, of area under this many squared widths of the widest, is a corner patch
+CORNER_PATCH = 4.0
+#: a chamfer's mesh cost: this many elements across its width
+CHAMFER_ELEMENTS_ACROSS = 2
 
 
 @dataclass
@@ -156,6 +178,143 @@ def _removable(kind: FeatureKind, radius: float, diag: float) -> bool:
     return not (kind is FeatureKind.hole and radius >= HOLE_RATIO * diag)
 
 
+@dataclass
+class _Bevel:
+    width: float
+    concave: bool
+    sides: tuple[int, int]
+    seed: bool
+
+
+def _unit_normal(face, pnt) -> np.ndarray | None:
+    """The outward unit normal of `face` (its orientation honoured) at the point of its surface nearest `pnt`."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepGProp import BRepGProp_Face
+    from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
+    from OCP.gp import gp_Pnt, gp_Vec
+    proj = GeomAPI_ProjectPointOnSurf(pnt, BRep_Tool.Surface_s(face))
+    if not proj.IsDone() or proj.NbPoints() == 0:
+        return None
+    u, v = proj.LowerDistanceParameters()
+    p, n = gp_Pnt(), gp_Vec()
+    BRepGProp_Face(face).Normal(u, v, p, n)
+    nv = np.array([n.X(), n.Y(), n.Z()])
+    norm = float(np.linalg.norm(nv))
+    return nv / norm if norm > 0 else None
+
+
+def _into(face, pnt, across: np.ndarray, step: float) -> np.ndarray | None:
+    """The unit direction from `pnt` on an edge of `face` into the face: whichever of +-`across` (perpendicular to
+    the edge, in the face's tangent plane) a point `step` along lands inside the face; None when neither or both."""
+    from OCP.BRepClass import BRepClass_FaceClassifier
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_IN
+    norm = float(np.linalg.norm(across))
+    if norm <= 0 or step <= 0:
+        return None
+    unit = across / norm
+    inside = []
+    for sign in (1.0, -1.0):
+        q = np.array([pnt.X(), pnt.Y(), pnt.Z()]) + sign * step * unit
+        cls = BRepClass_FaceClassifier(face, gp_Pnt(*(float(v) for v in q)), 0.1 * step)
+        inside.append(cls.State() == TopAbs_IN)
+    if inside[0] == inside[1]:
+        return None
+    return unit if inside[0] else -unit
+
+
+def _strip_size(face, f: _Face) -> tuple[float, float] | None:
+    """(width, length) of a flat or conical face read as a strip, or None when it is not one: a cone's width is its
+    slant (the generatrix span), a plane's the short side of the rectangle of its area and perimeter."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepTools import BRepTools
+    from OCP.GCPnts import GCPnts_AbscissaPoint
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    if f.area <= 0:
+        return None
+    if f.kind == "cone":
+        _u0, _u1, v0, v1 = BRepTools.UVBounds_s(face)
+        width = abs(v1 - v0)
+        return (width, f.area / width) if width > 0 else None
+    perimeter = 0.0
+    ex = TopExp_Explorer(face, TopAbs_EDGE)
+    while ex.More():
+        perimeter += GCPnts_AbscissaPoint.Length_s(BRepAdaptor_Curve(TopoDS.Edge_s(ex.Current())))
+        ex.Next()
+    disc = perimeter * perimeter / 16.0 - f.area
+    if disc < 0:
+        return None
+    width = perimeter / 4.0 - math.sqrt(disc)
+    return (width, f.area / width) if width > 0 else None
+
+
+def _bevels(shape, faces, info: list[_Face], used: set[int], diag: float) -> dict[int, _Bevel]:
+    """Every flat or conical face not yet in a feature that is a narrow strip bevelled the same way on both long
+    sides (module docstring): {face index: _Bevel}."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.GCPnts import GCPnts_AbscissaPoint
+    from OCP.gp import gp_Pnt, gp_Vec
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+    from OCP.TopExp import TopExp, TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape, TopTools_IndexedMapOfShape
+    fmap = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_FACE, fmap)
+    em = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, em)
+    lo, hi = (math.sin(math.radians(a)) for a in CHAMFER_TURN)
+    out: dict[int, _Bevel] = {}
+    for i, f in enumerate(info):
+        if i in used or f.kind not in ("plane", "cone"):
+            continue
+        size = _strip_size(faces[i], f)
+        if size is None or size[0] >= CHAMFER_RATIO * diag:
+            continue
+        width, length = size
+        # each neighbour's shared edge length, and the longest edge it shares (where the bevel is read)
+        shared: dict[int, float] = {}
+        longest: dict[int, tuple[float, Any]] = {}
+        perimeter = 0.0
+        ex = TopExp_Explorer(faces[i], TopAbs_EDGE)
+        while ex.More():
+            edge = TopoDS.Edge_s(ex.Current())
+            ex.Next()
+            others = {fmap.FindIndex(g) - 1 for g in em.FindFromKey(edge)} - {i}
+            if not others:
+                continue                    # a seam: the face meets itself
+            length_e = GCPnts_AbscissaPoint.Length_s(BRepAdaptor_Curve(edge))
+            perimeter += length_e
+            for k in others:
+                shared[k] = shared.get(k, 0.0) + length_e
+                if length_e > longest.get(k, (0.0, None))[0]:
+                    longest[k] = (length_e, edge)
+        if len(shared) < 2 or perimeter <= 0:
+            continue
+        a, b = sorted(shared, key=lambda k: -shared[k])[:2]
+        signs = []
+        for k in (a, b):
+            curve = BRepAdaptor_Curve(longest[k][1])
+            p, d1 = gp_Pnt(), gp_Vec()
+            curve.D1(0.5 * (curve.FirstParameter() + curve.LastParameter()), p, d1)
+            n_c, n_k = _unit_normal(faces[i], p), _unit_normal(faces[k], p)
+            if n_c is None or n_k is None or float(n_k @ n_c) <= 0:
+                break
+            into = _into(faces[i], p, np.cross(n_c, np.array([d1.X(), d1.Y(), d1.Z()])), 0.25 * width)
+            if into is None:
+                break
+            turn = float(n_k @ into)
+            if not lo < abs(turn) < hi:
+                break
+            signs.append(turn > 0)
+        if len(signs) != 2 or signs[0] != signs[1]:
+            continue
+        seed = length >= CHAMFER_ASPECT * width and (shared[a] + shared[b]) >= CHAMFER_SIDES * perimeter
+        out[i] = _Bevel(width=float(width), concave=signs[0], sides=(a, b), seed=seed)
+    return out
+
+
 def recognise(shape) -> tuple[list[FeatureCandidate], float]:
     """Candidates and the part diagonal they are scaled against."""
     faces, fmap = _faces(shape)
@@ -204,6 +363,33 @@ def recognise(shape) -> tuple[list[FeatureCandidate], float]:
         used |= group
         groups.append((FeatureKind.blend, group, fi))
 
+    bevels = _bevels(shape, faces, info, used, diag)
+    chamfers = {i: b for i, b in bevels.items() if not any(k in bevels for k in b.sides)}
+    # A CORNER PATCH - the small face where three chamfers meet at a block's corner - is part of the run: left out,
+    # the kernel squares the edges and leaves the corner cut (a chamfered block came back 10.7 mm3 short of 80000)
+    side: dict[int, bool] = {i: b.concave for i, b in chamfers.items()}
+    for i in range(len(info)):
+        if i in used or i in chamfers or not adj[i] or not all(k in chamfers for k in adj[i]):
+            continue
+        kinds = {chamfers[k].concave for k in adj[i]}
+        if len(kinds) == 1 and info[i].area <= CORNER_PATCH * max(chamfers[k].width for k in adj[i]) ** 2:
+            side[i] = kinds.pop()
+    widths: dict[int, float] = {}
+    for i, b in sorted(chamfers.items()):
+        if i in used or not b.seed:
+            continue
+        group, stack = {i}, [i]
+        while stack:
+            j = stack.pop()
+            for k in adj[j]:
+                if k not in group and k not in used and side.get(k) is b.concave:
+                    group.add(k)
+                    stack.append(k)
+        used |= group
+        n = len(groups)
+        groups.append((FeatureKind.chamfer, group, info[i]))
+        widths[n] = max(chamfers[j].width for j in group if j in chamfers)
+
     out: list[FeatureCandidate] = []
     for n, (kind, group, seed) in enumerate(groups):
         ids = sorted(group)
@@ -213,7 +399,13 @@ def recognise(shape) -> tuple[list[FeatureCandidate], float]:
                                                    weights=areas if area > 0 else None))
         centroid = (cx, cy, cz)
         radius = max(info[j].radius for j in ids) if kind is FeatureKind.blend else seed.radius
-        h = feature_size(radius)
+        concave = bool(seed.concave)
+        if kind is FeatureKind.chamfer:
+            # its size is its width - the pad round it, the region its check solves, its mesh cost - and its
+            # concavity the bevel's (a conical strip's own axis concavity says nothing about the edge it cuts)
+            radius = widths[n]
+            concave = next(chamfers[j].concave for j in ids if j in chamfers)
+        h = feature_size(radius) if kind is not FeatureKind.chamfer else radius / CHAMFER_ELEMENTS_ACROSS
         if kind is FeatureKind.hole:
             # A STEPPED HOLE (a counterbore, a bearing seat over a smaller bore) is one feature, and its size is its
             # widest cylinder - whichever one seeded it: the size limit (HOLE_RATIO) and the protection pad read it.
@@ -221,7 +413,7 @@ def recognise(shape) -> tuple[list[FeatureCandidate], float]:
             radius = max([info[j].radius for j in ids if info[j].kind == "cyl"] or [seed.radius])
         out.append(FeatureCandidate(
             id=f"{kind.value}{n}", kind=kind, faces=tuple(j + 1 for j in ids), radius=float(radius),
-            radius_ratio=float(radius / diag) if diag else 0.0, concave=bool(seed.concave), area=area,
+            radius_ratio=float(radius / diag) if diag else 0.0, concave=concave, area=area,
             centroid=centroid, bbox=_bbox([faces[j] for j in ids]), feature_size=h,
             est_surface_cells=surface_cells(area, h), removable=_removable(kind, radius, diag)))
     return out, diag

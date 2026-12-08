@@ -78,7 +78,7 @@ DECLARED_EXCLUSIONS: dict[str, str] = {
         "operation is refused the auto tier at ANY threshold (cad/repair/review_tier)."),
     "simplify": (
         "The customer's CAD simplification tick and the faces they marked as held and loaded, read at "
-        "approval from the stage's confirmation. It may remove small holes and fillets before meshing, so it "
+        "approval from the stage's confirmation. It may remove small holes, fillets and chamfers before meshing, so it "
         "does change the meshed geometry - only ever through a promoted, staged and checked simplification "
         "recorded in `simplify_lineage`. MITIGATION: it is written only by the owner-scoped confirmation "
         "route; it is inert unless the deployment's CAD_SIMPLIFY_ENABLED is on; every removal is checked by a "

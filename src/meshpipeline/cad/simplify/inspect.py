@@ -26,8 +26,9 @@ def _summary(candidates) -> str:
         return "No feature a simplification could remove."
     holes = sum(c.kind.value == "hole" for c in removable)
     blends = sum(c.kind.value == "blend" for c in removable)
+    chamfers = sum(c.kind.value == "chamfer" for c in removable)
     cells = sum(c.est_surface_cells for c in removable)
-    return (f"{len(removable)} removable features ({holes} holes, {blends} blends), about {cells} surface "
+    return (f"{len(removable)} removable features ({holes} holes, {blends} blends, {chamfers} chamfers), about {cells} surface "
             f"cells between them. Nothing was changed.")
 
 

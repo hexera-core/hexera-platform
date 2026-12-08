@@ -63,6 +63,11 @@ def ask(monkeypatch):
         fake = FakeAsk(*replies)
         monkeypatch.setattr(ma, "_ask", fake)
         monkeypatch.setattr(ma, "_configured", lambda: True)
+        # select_author consults the tournament and investigator postures BEFORE the one-shot
+        # author's, and a router is configured here: pin both off, so a posture another test left
+        # in the settings module cannot pick an author these tests are not about.
+        monkeypatch.setattr(rcfg, "CAD_REPAIR_TOURNAMENT", "off", raising=False)
+        monkeypatch.setattr(rcfg, "CAD_REPAIR_INVESTIGATOR", "off", raising=False)
         return fake
     return install
 

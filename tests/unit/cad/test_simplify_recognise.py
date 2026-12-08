@@ -1,4 +1,4 @@
-# Responsibility: Verify CAD simplification inspection finds the features a part was built with - a through hole, edge fillets, the round ends of a slot - classifies each, and never offers a slot end for removal.
+# Responsibility: Verify CAD simplification inspection finds the features a part was built with - a through hole, edge fillets, chamfers outside and inside, the round ends of a slot - classifies each, and never offers a slot end or an inside chamfer for removal.
 from __future__ import annotations
 
 from pathlib import Path
@@ -180,3 +180,113 @@ def test_a_triangle_surface_is_inconclusive_not_clean(tmp_path):
 
     assert result.status is SimplifyStatus.inconclusive
     assert result.report.diagnostics["not_inspected"] == "not_a_cad_solid"
+
+
+def _edges(shape):
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    out, ex = [], TopExp_Explorer(shape, TopAbs_EDGE)
+    while ex.More():
+        out.append(TopoDS.Edge_s(ex.Current()))
+        ex.Next()
+    return out
+
+
+def _chamfered(shape, d: float, pick=lambda mid: True):
+    """`shape` with every edge whose midpoint `pick` accepts chamfered by `d` (equal distances)."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer
+    ch = BRepFilletAPI_MakeChamfer(shape)
+    for e in _edges(shape):
+        c = BRepAdaptor_Curve(e)
+        p = c.Value(0.5 * (c.FirstParameter() + c.LastParameter()))
+        if pick((p.X(), p.Y(), p.Z())):
+            ch.Add(d, e)
+    ch.Build()
+    return ch.Shape()
+
+
+def _kinds(shape):
+    from meshpipeline.cad.simplify.recognise import recognise
+    found, _ = recognise(shape)
+    return [c for c in found if c.kind.value == "chamfer"], found
+
+
+def test_an_outside_chamfer_is_found_as_wide_as_it_is_and_removable():
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+
+    from meshpipeline.cad.simplify.contracts import could_remove
+    from meshpipeline.cad.simplify.simplify import adds_material
+    box = BRepPrimAPI_MakeBox(100.0, 40.0, 20.0).Shape()
+    # the four long top and bottom edges (along x), 1 mm each way: a strip 1.414 wide, 100 long
+    chamfers, found = _kinds(_chamfered(box, 1.0, lambda m: 1.0 < m[0] < 99.0))
+    assert len(chamfers) == 4 and len(found) == 4, [c.to_dict() for c in found]
+    assert all(c.radius == pytest.approx(2 ** 0.5, rel=1e-3) and not c.concave for c in chamfers)
+    assert all(could_remove(c) and adds_material(c) is True for c in chamfers)
+
+
+def test_every_edge_of_a_block_chamfered_is_one_run_the_kernel_removes_corners_and_all():
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+
+    from meshpipeline.cad.simplify.recognise import _faces
+    from meshpipeline.cad.simplify.verify import defeature, volume
+    shape = _chamfered(BRepPrimAPI_MakeBox(100.0, 40.0, 20.0).Shape(), 1.0)
+    chamfers, _ = _kinds(shape)
+    # one run: the twelve edge strips and the eight corner triangles where three of them meet
+    assert len(chamfers) == 1 and len(chamfers[0].faces) == 20
+    faces, _ = _faces(shape)
+    out, why = defeature(shape, [faces[j - 1] for c in chamfers for j in c.faces])
+    assert out is not None, why
+    assert volume(out) == pytest.approx(100.0 * 40.0 * 20.0, rel=1e-9)     # the block again, corners and all
+
+
+def test_a_chamfer_round_a_shaft_end_is_a_conical_one():
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
+    chamfers, found = _kinds(_chamfered(BRepPrimAPI_MakeCylinder(10.0, 200.0).Shape(), 1.0))
+    assert len(chamfers) == 2 and len(found) == 2
+    assert all(len(c.faces) == 1 and not c.concave and c.radius == pytest.approx(2 ** 0.5, rel=1e-3)
+               for c in chamfers)
+
+
+def test_an_inside_chamfer_is_found_concave_and_never_offered():
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+
+    from meshpipeline.cad.simplify.contracts import could_remove
+    from meshpipeline.cad.simplify.simplify import adds_material
+    # an L: a 100 x 40 x 10 foot and a 10 x 40 x 60 upright, the inside edge along y at x = z = 10 chamfered 2 mm
+    ell = BRepAlgoAPI_Fuse(BRepPrimAPI_MakeBox(100.0, 40.0, 10.0).Shape(),
+                           BRepPrimAPI_MakeBox(10.0, 40.0, 60.0).Shape()).Shape()
+    chamfers, _ = _kinds(_chamfered(ell, 2.0, lambda m: abs(m[0] - 10.0) < 1e-6 and abs(m[2] - 10.0) < 1e-6))
+    assert len(chamfers) == 1 and chamfers[0].concave
+    # removing it leaves a sharp inside corner, as an inside fillet would (simplify.eligible: inside_corner)
+    assert not could_remove(chamfers[0]) and adds_material(chamfers[0]) is False
+
+
+def test_the_flats_of_a_hexagonal_bar_are_not_chamfers():
+    import math
+
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.gp import gp_Pnt, gp_Vec
+    poly = BRepBuilderAPI_MakePolygon()
+    for k in range(6):
+        poly.Add(gp_Pnt(5 * math.cos(k * math.pi / 3), 5 * math.sin(k * math.pi / 3), 0))
+    poly.Close()
+    bar = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(poly.Wire()).Face(), gp_Vec(0, 0, 300)).Shape()
+    # each flat is a narrow strip meeting the next at 60 degrees - but its neighbours are such strips too
+    assert _kinds(bar)[1] == []
+
+
+def test_a_step_is_not_a_chamfer():
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.gp import gp_Pnt, gp_Vec
+    # a narrow sloped face between two levels is convex at its top edge and concave at its foot: no bevel
+    poly = BRepBuilderAPI_MakePolygon()
+    for x, z in ((0, 0), (100, 0), (100, 10), (51, 10), (49, 12), (0, 12)):
+        poly.Add(gp_Pnt(x, 0, z))
+    poly.Close()
+    stepped = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(poly.Wire()).Face(), gp_Vec(0, 40, 0)).Shape()
+    assert _kinds(stepped)[0] == []

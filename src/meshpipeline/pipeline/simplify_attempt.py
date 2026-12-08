@@ -259,7 +259,7 @@ async def _attempt(state: PipelineState, *, started: list, made: list) -> dict:
 
     abandoned = threading.Event()
     started.append(True)
-    await _progress(job_id, "Simplifying the part: small holes and fillets that barely change the result are "
+    await _progress(job_id, "Simplifying the part: small holes, fillets and chamfers that barely change the result are "
                             "removed, each checked first with a local simulation (up to "
                             f"{max(1, round(scfg.CAD_SIMPLIFY_TIMEOUT_S / 60))} minutes).", op="started")
     t_simplify = time.monotonic()

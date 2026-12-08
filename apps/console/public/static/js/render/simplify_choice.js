@@ -12,8 +12,8 @@ import { MARK_BOXES, markingRole, restoreMark, setMarking } from "../viewer/face
 /** The words, kept in one place so the stage and its tests say the same thing. */
 export const SIMPLIFY_WORDS = {
   label: "Simplify for faster solves",
-  help: "Small holes and rounded outside edges that barely change the result may be removed before meshing (inside "
-    + "fillets always stay: a sharp inside corner would spoil your stresses). Each one is checked "
+  help: "Small holes and rounded or chamfered outside edges that barely change the result may be removed before "
+    + "meshing (inside fillets and chamfers always stay: a sharp inside corner would spoil your stresses). Each one is checked "
     + "with a local simulation under a standard test load, or the supports and loads you mark below, and they are "
     + "removed only if all of them together change stiffness by under {budget}. "
     + "Loads you apply on or right next to a removed feature can move your result more. You get the simplified STEP too.",

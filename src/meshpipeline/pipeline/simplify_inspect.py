@@ -65,7 +65,7 @@ async def _inspect_node(state: PipelineState) -> dict:
     # the attempt's line: the inspection is the simplification's first step (up to CAD_SIMPLIFY_INSPECT_TIMEOUT_S), so
     # the run box times it by the simplification's own limit, never the engine row's minute (run_progress LANE_SOFT_MS)
     from meshpipeline.pipeline.simplify_attempt import _progress
-    await _progress(str(job_id), "Looking for small holes and fillets that could be removed…", op="inspecting")
+    await _progress(str(job_id), "Looking for small holes, fillets and chamfers that could be removed…", op="inspecting")
 
     size = Path(geometry.path).stat().st_size
     if size > scfg.CAD_SIMPLIFY_INSPECT_MAX_BYTES:

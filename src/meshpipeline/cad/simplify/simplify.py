@@ -88,7 +88,8 @@ def eligible(candidates: Sequence[FeatureCandidate], lc, diag: float, *,
     for c in candidates:
         if c.kind is FeatureKind.slot_end or not c.removable:
             skipped.append({"feature": c.id, "reason": "not_removable"})
-        elif c.kind is FeatureKind.blend and c.concave:
+        elif c.kind in (FeatureKind.blend, FeatureKind.chamfer) and c.concave:
+            # an inside fillet or an inside chamfer: removing either leaves a sharp inside corner
             skipped.append({"feature": c.id, "reason": "inside_corner"})
         elif near_ends(c.bbox, lc, zone_pad(c.radius, diag)):
             skipped.append({"feature": c.id, "reason": "near_boundary_condition"})
@@ -175,13 +176,19 @@ def _kernel_in_children(fn):
 
 
 def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
-                    deadline: float | None = None) -> tuple[object, list[str], dict[str, str]]:
+                    deadline: float | None = None,
+                    bounds: Mapping[str, tuple[bool | None, float | None]] | None = None,
+                    ) -> tuple[object, list[str], dict[str, str]]:
     """Remove each (id, face signatures) from `shape`. Returns (shape, removed ids, {id: why not}).
 
     One call first. The kernel can report success for a set in which some features did not move,
     so afterwards each feature counts as removed only when none of its faces is still there. When that call fails,
     one at a time - each a kernel call on the whole part (10 s each on nist_ftc_07) - and none started after
-    `deadline` (time.monotonic()): a feature not tried stays in the part."""
+    `deadline` (time.monotonic()): a feature not tried stays in the part.
+
+    `bounds` ({id: material_bound}) are the ways each removal may move material: a result outside them is the kernel
+    having done something other than remove the feature (_moved_wrong), and is not taken - together, it is tried
+    one at a time; alone, the feature stays."""
     from meshpipeline.cad.simplify.verify import face_sigs, find_faces
 
     index = face_sigs(shape)
@@ -217,16 +224,26 @@ def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
             # the original - a smaller set each time, so this ends
             keep = set(removed)
             again, done, more = remove_features(shape, [(fid, sigs) for fid, sigs, _ in located if fid in keep], tol,
-                                                deadline=deadline)
+                                                deadline=deadline, bounds=bounds)
             failed.update(more)
             return again, done, failed
-        if removed or len(located) == 1:
+        wrong = _moved_wrong(shape, out, removed, bounds) if removed else ""
+        if wrong and len(located) == 1:
+            failed[located[0][0]] = wrong
+            return shape, [], failed
+        if wrong:
+            # TOGETHER THEY MOVED MATERIAL NO REMOVAL OF THEM CAN: which one did it is not known, so one at a time
+            for fid, _, _ in located:
+                failed.pop(fid, None)
+            why = wrong
+        elif removed or len(located) == 1:
             return out if removed else shape, removed, failed
-        # NOTHING CAME OFF TOGETHER: the kernel's output is never taken (it may have reshaped what it left), and a
-        # set can fail together where its features come off one at a time - so one at a time, as for a failed call
-        for fid, _, _ in located:
-            failed.pop(fid, None)
-        why = "it removed none of them"
+        else:
+            # NOTHING CAME OFF TOGETHER: the kernel's output is never taken (it may have reshaped what it left), and a
+            # set can fail together where its features come off one at a time - so one at a time, as for a failed call
+            for fid, _, _ in located:
+                failed.pop(fid, None)
+            why = "it removed none of them"
     elif len(located) == 1:
         # one feature: one at a time is this same call again (about 10 s on a large part), with the same answer
         failed[located[0][0]] = why
@@ -250,10 +267,50 @@ def remove_features(shape, features: Sequence[tuple[str, Sequence]], tol: float,
             # the same test as the one call's: success with the feature still there is not a removal, and its output
             # (possibly reshaped around it) is not taken
             failed[fid] = "the kernel left it in place"
+        elif wrong_one := _moved_wrong(cur, nxt, [fid], bounds):
+            failed[fid] = wrong_one
         else:
             cur = nxt
             removed.append(fid)
     return cur, removed, failed
+
+
+#: a removal's volume change may read the wrong way by this fraction of the part's volume - the kernel's own noise
+#: (a 7 mm chamfer on abc_00000056_005: -2.5e-8) - before it counts as the kernel having done something else
+VOLUME_SIGN_TOL = 1e-6
+#: an outside chamfer of width w gives back at most the triangular prism under it, w x area / 4 (a 45-degree bevel; any
+#: other angle less): its removal may add this many times w x area. On the 487-part corpus (8 Dec) 25 chamfer removals
+#: the kernel called done took material AWAY - abc_00015106_002's three-face conical chamfer 448 mm3, 2.2% of the part,
+#: a free-form neighbour extended the wrong way; abc_00012095_002's 0.35 mm chamfer 2.05 mm3 against at most 0.13
+CHAMFER_FILL = 0.5
+
+
+def material_bound(c) -> tuple[bool | None, float | None]:
+    """How removing the candidate may move material: (adds - adds_material - and the most volume it may move, or
+    None when only its sign is known)."""
+    most = CHAMFER_FILL * c.radius * c.area if c.kind == FeatureKind.chamfer and not c.concave else None
+    return adds_material(c), most
+
+
+def _moved_wrong(before, after, fids: Sequence[str], bounds) -> str:
+    """'' when removing `fids` from `before` to give `after` moved material as their bounds allow (or a bound is not
+    known), else why not, in the words of the feature rows."""
+    from meshpipeline.cad.simplify.verify import volume
+    if not bounds or not fids or any(bounds.get(f) is None for f in fids):
+        return ""
+    v0 = volume(before)
+    dv = volume(after) - v0
+    tol = VOLUME_SIGN_TOL * abs(v0)
+    signs = {bounds[f][0] for f in fids}
+    it = "removing it" if len(fids) == 1 else "removing them"
+    if signs == {True} and dv < -tol:
+        return f"{it} took material away ({dv:+.4g}), where it can only add"
+    if signs == {False} and dv > tol:
+        return f"{it} added material ({dv:+.4g}), where it can only take away"
+    most = [bounds[f][1] for f in fids]
+    if signs == {True} and all(m is not None for m in most) and dv > sum(most) + tol:
+        return f"{it} moved {dv:.4g} of material, more than it holds ({sum(most):.4g})"
+    return ""
 
 
 def _solids_closed(shape) -> tuple[int, bool]:
@@ -500,7 +557,7 @@ def _t0_kind(exc: SimplifyRefused) -> str:
 
 
 def _within_volume_cap(shape, removed: Sequence[str], sigs: dict, tol: float, t0: dict,
-                       deadline: float | None = None, why_none: dict | None = None):
+                       deadline: float | None = None, why_none: dict | None = None, bounds: Mapping | None = None):
     """The removed set cut down to fit the volume cap: each feature's own volume change measured on the original, the
     smallest kept while their sum stays inside the cap (one large functional bore must not sink every small fillet),
     then removed together again. (shape, kept ids, {id: why not}) or None when nothing fits - and (None, [], {id: why
@@ -518,7 +575,7 @@ def _within_volume_cap(shape, removed: Sequence[str], sigs: dict, tol: float, t0
         if deadline is not None and time.monotonic() >= deadline:
             why_not[fid] = REMOVE_LATE_WHY         # not measured, so not kept: the removal's clock
             continue
-        one, done, alone = remove_features(shape, [(fid, sigs[fid])], tol, deadline=deadline)
+        one, done, alone = remove_features(shape, [(fid, sigs[fid])], tol, deadline=deadline, bounds=bounds)
         if done:
             own[fid] = (volume(one) - v0) / v0
         else:
@@ -535,7 +592,8 @@ def _within_volume_cap(shape, removed: Sequence[str], sigs: dict, tol: float, t0
         if why_none is not None:
             why_none.update(too_much)
         return None
-    out, done, failed = remove_features(shape, [(fid, sigs[fid]) for fid in keep], tol, deadline=deadline)
+    out, done, failed = remove_features(shape, [(fid, sigs[fid]) for fid in keep], tol, deadline=deadline,
+                                        bounds=bounds)
     too_much.update(failed)
     if not done:
         return None, [], too_much
@@ -721,7 +779,8 @@ CORNER_WHY = "removing it leaves a sharp inside corner"
 
 
 def _without_new_corners(shape, simplified, removed: list[str], by_id: Mapping, sigs: Mapping, tol: float,
-                         failed: dict, deadline: float | None = None) -> tuple[object, list[str]]:
+                         failed: dict, deadline: float | None = None,
+                         bounds: Mapping | None = None) -> tuple[object, list[str]]:
     """NO NEW INSIDE CORNER: the features whose removal leaves one are put back and the rest removed again from the
     original, until no removal does (a smaller set extends its faces differently, so each round is checked again).
     Each round puts back at least one feature, so it ends. Each removal again keeps to `deadline`: a feature not tried
@@ -733,19 +792,19 @@ def _without_new_corners(shape, simplified, removed: list[str], by_id: Mapping, 
         failed.update(dict.fromkeys(making, CORNER_WHY))
         rest = [fid for fid in removed if fid not in making]
         simplified, removed, refailed = (remove_features(shape, [(fid, sigs[fid]) for fid in rest], tol,
-                                                         deadline=deadline)
+                                                         deadline=deadline, bounds=bounds)
                                          if rest else (shape, [], {}))
         failed.update(refailed)
     return simplified, list(removed)
 
 
 def adds_material(c) -> bool | None:
-    """Whether removing the candidate adds material: a hole is filled, a convex round is squared off (True); a
-    concave fillet's corner is cut away (False). None for anything else. The check's bound rests on it and checks
+    """Whether removing the candidate adds material: a hole is filled, a convex round or chamfer is squared off (True);
+    a concave fillet's or chamfer's corner is cut away (False). None for anything else. The check's bound rests on it and checks
     it by Booleans (verify._bound_package)."""
     if c.kind == FeatureKind.hole:
         return True
-    if c.kind == FeatureKind.blend:
+    if c.kind in (FeatureKind.blend, FeatureKind.chamfer):
         return not c.concave
     return None
 
@@ -898,13 +957,14 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     # REMOVE_GRACE_S past it (its child killed: _defeature)
     t_remove = time.monotonic()
     removal_deadline = min(deadline, t_remove + float(scfg.CAD_SIMPLIFY_REMOVE_S))
+    bounds = {c.id: material_bound(c) for c in chosen}
     simplified, removed, failed = remove_features(shape, [(c.id, sigs[c.id]) for c in chosen], tol,
-                                                  deadline=removal_deadline)
+                                                  deadline=removal_deadline, bounds=bounds)
     # where the attempt's time went, for the run's record (pipeline/simplify_result: `seconds`)
     measurements["seconds"] = {"remove": round(time.monotonic() - t_remove, 1)}
     by_cid = {c.id: c for c in chosen}
     simplified, removed = _without_new_corners(shape, simplified, removed, by_cid, sigs, tol, failed,
-                                               deadline=removal_deadline)
+                                               deadline=removal_deadline, bounds=bounds)
     if not removed:
         measurements["operations"] = _rows(chosen, skipped, failed, None)
         corner = CORNER_WHY
@@ -931,7 +991,7 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         trim_deadline = min(deadline, time.monotonic() + float(scfg.CAD_SIMPLIFY_REMOVE_S))
         why_none: dict[str, str] = {}
         trimmed = (_within_volume_cap(shape, removed, sigs, tol, exc.measurements, deadline=trim_deadline,
-                                      why_none=why_none)
+                                      why_none=why_none, bounds=bounds)
                    if _only_volume(exc) else None)
         if trimmed is None:
             # ...and when its clock, not the volume, stopped it - a feature left unmeasured - the refusal says so:
@@ -962,7 +1022,7 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
                                   measurements=measurements) from None
         # the cut-down set was removed again from the original: its own corners are checked
         simplified, removed = _without_new_corners(shape, simplified, removed, by_cid, sigs, tol, failed,
-                                                   deadline=trim_deadline)
+                                                   deadline=trim_deadline, bounds=bounds)
         if not removed:
             measurements["operations"] = _rows(chosen, skipped, failed, None)
             if time.monotonic() >= trim_deadline:
@@ -1017,7 +1077,7 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
         # ...on a removal slice of its own inside the attempt's deadline: the check may have spent its whole clock
         rebuild_deadline = min(deadline, time.monotonic() + float(scfg.CAD_SIMPLIFY_REMOVE_S))
         simplified, rebuilt, refailed = remove_features(shape, [(fid, sigs[fid]) for fid in accepted], tol,
-                                                        deadline=rebuild_deadline)
+                                                        deadline=rebuild_deadline, bounds=bounds)
         if set(rebuilt) != set(accepted):
             measurements["rebuild_failed"] = dict(refailed)
             late = sum(1 for w in refailed.values() if w == REMOVE_LATE_WHY)
@@ -1064,8 +1124,9 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
 def _summary(kept, verdict, t0: dict) -> str:
     holes = sum(c.kind is FeatureKind.hole for c in kept)
     blends = sum(c.kind is FeatureKind.blend for c in kept)
+    chamfers = sum(c.kind is FeatureKind.chamfer for c in kept)
     share = verdict.spent / verdict.budget if verdict.budget else 0.0
-    return (f"Removed {len(kept)} features ({holes} holes, {blends} blends); the local simulation "
+    return (f"Removed {len(kept)} features ({holes} holes, {blends} blends, {chamfers} chamfers); the local simulation "
             f"check estimates the stiffness answer moves by {abs(verdict.estimated_change):.3%} "
             f"({share:.0%} of the {verdict.budget:.2%} budget). Volume changed by "
             f"{t0.get('volume_change', 0.0):+.3%}.")

@@ -51,6 +51,9 @@ class FeatureKind(str, Enum):
     hole = "hole"
     #: a torus, or a cylinder spanning less than a half turn, under the blend size bound
     blend = "blend"
+    #: a narrow flat or conical strip bevelled the same way on both long sides (recognise.py): an outside
+    #: edge cut off (convex) or an inside corner filled (concave)
+    chamfer = "chamfer"
     #: a concave cylinder spanning a half turn or more but less than a full one: the round end of a
     #: slot or pocket. Reported so a reader sees it, never a removal candidate - measured on the NIST
     #: corpus, OpenCASCADE's defeaturing cannot remove one and hands the shape back unchanged
@@ -140,10 +143,10 @@ class SimplifyResult:
 
 
 def could_remove(c: FeatureCandidate) -> bool:
-    """Whether the attempt could ever remove `c`: removable, and not an inside fillet (simplify.eligible skips those
-    as `inside_corner` - removing one leaves a sharp inside corner). Inspection counts only these, so a part with
+    """Whether the attempt could ever remove `c`: removable, and not an inside fillet or chamfer (simplify.eligible
+    skips those as `inside_corner` - removing one leaves a sharp inside corner). Inspection counts only these, so a part with
     nothing else is "none" and its attempt is never run to refuse."""
-    return bool(c.removable) and not (c.kind is FeatureKind.blend and c.concave)
+    return bool(c.removable) and not (c.kind in (FeatureKind.blend, FeatureKind.chamfer) and c.concave)
 
 
 def status_from_candidates(candidates: Sequence[FeatureCandidate]) -> SimplifyStatus:

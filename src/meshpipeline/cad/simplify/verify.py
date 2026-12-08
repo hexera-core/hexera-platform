@@ -1682,7 +1682,7 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                 for adds, key in ((True, "adds"), (False, "removes")):
                     if bound.get(key) is not None and abs(float(bound[key])) <= budget and key not in wrong_way:
                         group_change = float(bound[key])
-                        detail = (f"inside the bound of its group ({'holes and rounds' if adds else 'fillets'}"
+                        detail = (f"inside the bound of its group ({'holes, rounds and chamfers' if adds else 'inside fillets and chamfers'}"
                                   f" removed together: {group_change:+.4%})")
                         grouped = {f.id: FeatureVerdict(f.id, True, "accepted", None, detail)
                                    for f in features if f.adds == adds}

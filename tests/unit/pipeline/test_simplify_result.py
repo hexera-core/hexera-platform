@@ -168,6 +168,18 @@ def test_a_simplified_run_lists_what_was_removed_against_the_budget():
                          "0.10%); loads on or next to a removed feature can move your result more.")
 
 
+def test_removed_chamfers_are_counted_and_said_by_name():
+    from meshpipeline.pipeline.simplify_result import _what
+    rows = [*SIMPLIFIED["operations"], {"feature": "chamfer7", "kind": "chamfer", "status": "kept", "estimate": 0.0001}]
+    s = section({"simplify_requested": True, "simplify_attempt": {**SIMPLIFIED, "operations": rows}})
+    assert s["removed"][-1]["kind"] == "chamfer"
+    assert (s["removed_count"], s["holes"], s["fillets"], s["chamfers"]) == (4, 2, 1, 1)
+    assert s["said"].startswith("Removed 2 holes, 1 fillet and 1 chamfer to make the mesh smaller")
+    assert _what(3, {"hole": 0, "fillet": 0, "chamfer": 3}) == "3 chamfers"
+    assert _what(4, {"hole": 1, "fillet": 0, "chamfer": 2}) == "1 hole, 2 chamfers and 1 other feature"
+    assert _what(2, {"hole": 0, "fillet": 0, "chamfer": 0}) == "2 features"
+
+
 def test_a_change_that_rounds_to_nothing_is_said_as_less_than_a_thousandth():
     # live (63c3e5de, the heat sink under its marked load): "changes by 0.000%" read as a missing number
     from meshpipeline.pipeline.simplify_result import _amount
