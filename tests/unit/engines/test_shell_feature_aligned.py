@@ -231,3 +231,25 @@ def test_the_plain_reading_is_exactly_the_baseline_one():
     plain = SR.size_plan(rows(), SR.plain(req), [400.0], planned_max=1.5e6, curved=[(2.0, 3.0)])
     assert plain["low_mm"] == pytest.approx(SR.BAND[0] * 10.0) and "feature_detail" not in plain
     assert SR.plain(None) is None
+
+
+def test_strips_given_back_are_the_nearest_to_the_failing_face():
+    # three plates in a row: the strip two faces away from the failing face is found through the one between
+    import gmsh
+
+    from meshpipeline.engines.gmsh import shell_quadqs as SQQ
+
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        r = [gmsh.model.occ.addRectangle(10.0 * k, 0, 0, 10, 10) for k in range(3)]
+        gmsh.model.occ.fragment([(2, r[0])], [(2, r[1]), (2, r[2])])
+        gmsh.model.occ.synchronize()
+        faces = sorted(t for _d, t in gmsh.model.getEntities(2))
+        by_x = sorted(faces, key=lambda t: gmsh.model.getBoundingBox(2, t)[0])
+        a, b, c = by_x
+        assert SQQ._strips_near(gmsh, c, {a: None}) == {a}
+        assert SQQ._strips_near(gmsh, c, {b: None, a: None}) == {b}
+        assert SQQ._strips_near(gmsh, a, {a: None}) == {a}
+    finally:
+        gmsh.finalize()

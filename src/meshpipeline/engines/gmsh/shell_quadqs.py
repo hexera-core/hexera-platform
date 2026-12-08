@@ -2071,6 +2071,31 @@ IN_MODEL_ROWS = True
 #: SHMESH-141: at most this many faces the quad mesher could not mesh beside kept-out strips are cured by sending
 #: those strips back to it; past that every strip goes back
 STRIPS_RELEASE_MAX = 8
+#: (how many rings of faces out from the face the quad mesher failed on are searched for strips to give back)
+STRIPS_RELEASE_RINGS = 3
+
+
+def _strips_near(gmsh, f: int, mapped) -> set[int]:
+    """SHMESH-141: the kept-out strips nearest the face the quad mesher failed on - those sharing a curve or a corner
+    point with it, else with the ring of faces round it, out to STRIPS_RELEASE_RINGS rings (a periodic face meets
+    the strips only across a corner face often)."""
+    def pts(t):
+        return {abs(int(p)) for _d, p in gmsh.model.getBoundary([(2, t)], oriented=False, recursive=True)}
+
+    def curves(t):
+        return {abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False)}
+
+    if f in mapped:
+        return {f}
+    reach = {f}
+    for _ring in range(STRIPS_RELEASE_RINGS):
+        c_ = set().union(*(curves(t) for t in reach))
+        p_ = set().union(*(pts(t) for t in reach))
+        got = {t for t in mapped if t not in reach and (curves(t) & c_ or pts(t) & p_)}
+        if got:
+            return got
+        reach |= {int(t) for c in c_ for t in gmsh.model.getAdjacencies(1, c)[0]}
+    return set()
 #: SHMESH-138: a closed curve held in the quad mesher keeps at least this many (it doubles them: 8 round a hole, the
 #: hole rule's floor)
 IN_MODEL_RIM_MIN = 4
@@ -3122,12 +3147,10 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                     local.discard(named[-1])
                     out.setdefault("as_triangles_refused", []).append(named[-1])
                     continue
-                if f_mapped and features is not None and named and named[-1] not in hidden and                         len(out.get("strips_released", [])) < STRIPS_RELEASE_MAX:
+                if f_mapped and features is not None and named and (named[-1] not in hidden or named[-1] in f_mapped) and len(out.get("strips_released", [])) < STRIPS_RELEASE_MAX:
                     # SHMESH-141: the quad mesher could not mesh a face beside kept-out strips - those strips (and any
                     # strip sharing an end with them) go back to the quad mesher, the rest stay; the try made again
-                    face_c = {abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, named[-1])], oriented=False)}
-                    free_ = {t for t in f_mapped
-                             if face_c & {abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False)}}
+                    free_ = _strips_near(gmsh, int(named[-1]), f_mapped)
                     grow_ = True
                     while grow_:
                         grow_ = False
