@@ -4280,7 +4280,10 @@ feature-edge band is 54% of the wall median, and on 435 of 478 parts main's +2 c
 what min_feature asks. One edge level less: -44% wall median (estimate). Real snappyHexMesh on main's own written cases
 (8 parts): -22% to -40% cells; filling small holes -2% to -45% (only where they set the level). Flow checks
 (cfd_harness, laminar Re 500, edge s+2 vs s+1, 6 parts): cells -8% to -55%, drag and pressure drop -0.1% to -0.5%
-against a 0.03-0.23% mesh-noise floor (a small consistent low bias). The turbulent repeat is running.
+against a 0.03-0.23% mesh-noise floor (a small consistent low bias). Turbulent (k-omega SST, same parts, 2000 iterations): inconclusive - no case
+converged, no prism layers, and the two largest timed out at 3 h on the finer level; noise floors 1.6-9.5% (Ahmed body
+-45% cells, drag +0.54% against a 1.6% floor; hpr2 pressure drop +11.1% against 9.5%). So one edge level less is not
+proposed as a default until it is run on the customer's own turbulent case (their dicts, layers, converged).
 
 Kept: the check's clock is the next limit (79 parts, the costliest originals: the bound must solve the original, then
 keeps back 1.5 of that solve for the package); the check's mesh is no proxy for the delivered one (PVC elbow -9% in the
@@ -4301,3 +4304,11 @@ Bench, every part whose removal overran or hung in the screen (50), again with t
 in all before, 71 after; the longest 215 s (over 20 min before); none lost - the one simplified stayed simplified
 (149 s to 122 s) and one more simplified (its removal 55 s, inside the clock this time); the 9 killed refused.
 Live 28da7809c: the heat block "could not be removed within the 60 s removal limit", removal 75.1 s.
+
+Bench, the 79 parts refused for the check's clock, again with the clock at 240 s (an experiment; the product stays at
+120 s): 12 simplified, 67 refused - 46 still out of time at 240 s, 16 accepted no removed feature, 5 other. Check-mesh
+change of the 12: -54%, -26%, -19%, -17%, then -8% to +4%; their checks took 71-236 s (median 152 s). So doubling the
+clock buys a worthwhile saving on 4 of 79 (1% of the corpus) for up to 2 more minutes per attempt; the check's clock
+is not the lever. What holds these parts is the bound itself (the whole original solved, then 1.5 of that kept back
+for the package), and the 134 too large to check refuse for the same reason. Kept for the owner: the check's rigour on
+large parts (a coarser bound solve, or a cheaper bound for large originals), not its clock.
