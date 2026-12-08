@@ -593,7 +593,7 @@ function initScene(sessionId, box, surf, p) {
     return rowsShown;
   }
   const marks = makeMarks(canvas, overlay, {
-    diag, shown: (key) => key.startsWith("o:") || (panel.isConnected && shownRows().has(key.slice(2))) });
+    diag, shown: (key) => key.startsWith("o:") || key.startsWith("m:") || (panel.isConnected && shownRows().has(key.slice(2))) });
   // a fold opened or closed, a list drawn again, the panel gone after Proceed: the marks follow
   const watch = new MutationObserver(() => { rowsShown = null; marks.bump(); });
   watch.observe(panel, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
@@ -1180,14 +1180,43 @@ function initScene(sessionId, box, surf, p) {
     render: () => rw.render(), tools: tb, dir: () => cam.getDirectionOfProjection().slice(),
     material: () => { const pp = skins[0].actor.getProperty(); return { color: pp.getDiffuseColor().slice(), ambient: pp.getAmbient(), specular: pp.getSpecular() }; },
     background: () => ren.getBackground().slice(),
+    here: () => hereActors.length,
   };
+  let hereActors = [];               // the row pointed at: its tint and outline (pointAt, below)
   return {
     stop: () => { detachPick(); watch.disconnect(); marks.stop(); overlay.stop(); canvas.ro.disconnect(); clearDecor(); clearMeasure(); document.removeEventListener("keydown", onKey); delete window._vdbg["gstage:" + sessionId]; },
     rebind, refresh: refreshExternal, setSpots, setShell, showShell, pointAt,
   };
-  /** NOTE-spec1: the place a "Your model" row is about, marked on the part while the row is pointed at (none: gone). */
-  function pointAt(atMm, name) {
+  /** NOTE-spec1: the place a "Your model" row is about, while the row is pointed at (none: gone) - each box it is
+   *  about tinted in the accent with a clear accent outline, and its name in an accent tag. */
+  function pointAt(atMm, name, boxesMm) {
     marks.remove("m:here");
+    hereActors.forEach((a) => ren.removeActor(a)); hereActors = [];
+    const boxes = (boxesMm || []).filter((b) => Array.isArray(b) && b.length === 2 && b[0].length === 3 && b[1].length === 3);
+    if (boxes.length) {
+      const acc = themeRgb("--accent", [0.886, 0.173, 0.173]);
+      const pad = diag * 0.004;          // just proud of the part, so the outline never sinks into its faces
+      const pts = [], quads = [], lines = [];
+      for (const [lo, hi] of boxes) {
+        const a = lo.map((v) => v / 1000 - pad), b = hi.map((v) => v / 1000 + pad), o = pts.length / 3;
+        for (let k = 0; k < 8; k++) pts.push(k & 1 ? b[0] : a[0], k & 2 ? b[1] : a[1], k & 4 ? b[2] : a[2]);
+        [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]]
+          .forEach((f) => quads.push(4, ...f.map((i) => o + i)));
+        [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]]
+          .forEach((e) => lines.push(2, o + e[0], o + e[1]));
+      }
+      const draw = (cells, isLine) => {
+        const pd = vtk.Common.DataModel.vtkPolyData.newInstance();
+        pd.getPoints().setData(Float32Array.from(pts), 3);
+        (isLine ? pd.getLines() : pd.getPolys()).setData(Uint32Array.from(cells));
+        const mp = vtk.Rendering.Core.vtkMapper.newInstance(); mp.setInputData(pd);
+        const ac = vtk.Rendering.Core.vtkActor.newInstance(); ac.setMapper(mp); ac.setPickable(false);
+        const pr = ac.getProperty(); pr.setColor(...acc); pr.setLighting(false);
+        if (isLine) pr.setLineWidth(2); else pr.setOpacity(0.18);
+        ren.addActor(ac); hereActors.push(ac);
+      };
+      draw(quads, false); draw(lines, true);
+    }
     if (atMm && atMm.length === 3) {
       const el = document.createElement("div");
       el.className = "fea-spot ms-here";
@@ -1274,7 +1303,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     const onHover = (e) => {
       if (!box.isConnected) { window.removeEventListener("hexera:model-hover", onHover); return; }
       const d = (e && e.detail) || {};
-      if (scene && scene.pointAt) scene.pointAt(d.at_mm || null, d.name || "");
+      if (scene && scene.pointAt) scene.pointAt(d.at_mm || null, d.name || "", d.boxes_mm || []);
     };
     window.addEventListener("hexera:model-hover", onHover);
   } catch (e) {

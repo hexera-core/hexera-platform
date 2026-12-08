@@ -46,12 +46,13 @@ def _view(said: bool = True) -> dict:
     from tests.unit.agents.intake.test_model_spec_reader import SATELLITE, satellite_facts
 
     from meshpipeline.agents.intake import model_spec_reader as R
-    from meshpipeline.application.model_spec import centres_of
+    from meshpipeline.application.model_spec import boxes_of, centres_of
     from meshpipeline.contracts import model_spec as MS
 
     facts = satellite_facts()
     spec = R.rules_read([{"text": SATELLITE + EXTRA}], facts) if said else MS.empty()
-    v = MS.view(spec, parts=[{"id": b["id"]} for b in facts["bodies"]], centres=centres_of(facts))
+    v = MS.view(spec, parts=[{"id": b["id"]} for b in facts["bodies"]], centres=centres_of(facts),
+                boxes=boxes_of(facts))
     return json.loads(json.dumps({"status": "ready", **v, "said_anything": MS.said_anything(spec), "by": "rules"}))
 
 
@@ -107,7 +108,9 @@ def _card(live, sid: str) -> dict:
       return {{hidden: c.hidden, text: c.textContent, groups, moreOpen: more.open,
                more: more.textContent, moreHead: more.querySelector('summary').textContent,
                visible: c.getBoundingClientRect().width > 200, bodies: c.querySelectorAll('.ms-body').length,
-               marks: [...document.querySelectorAll('#gstage-{sid} .ms-here')].map((m) => m.textContent)}}; }})()""")
+               marks: [...document.querySelectorAll('#gstage-{sid} .ms-here')].map((m) => m.textContent),
+               markShown: [...document.querySelectorAll('#gstage-{sid} .ms-here .vm-l')]
+                 .map((m) => m.getBoundingClientRect().width > 20)}}; }})()""")
 
 
 def _shot(live, name: str) -> None:
@@ -181,11 +184,14 @@ def test_the_card_groups_the_requirements_and_sends_each_edit(live):
     live.evaluate(f"""document.querySelector('#gstage-{sid} [data-row="{hexed['id']}"]')
       .dispatchEvent(new MouseEvent('mouseover', {{bubbles: true}}))""")
     live.wait_for(f"document.querySelectorAll('#gstage-{sid} .ms-here').length === 1", timeout=10, what="the mark")
-    assert _card(live, sid)["marks"] == ["Bottom plate"]
+    shown = _card(live, sid)
+    assert shown["marks"] == ["Bottom plate"] and shown["markShown"] == [True]     # its name in sight, not on hover only
+    assert live.evaluate(f"window._vdbg['gstage:{sid}'].here()") == 2              # the body tinted and outlined
     _shot(live, "03_row_points_at_the_part.png")
     live.evaluate(f"""document.querySelector('#gstage-{sid} .ms-card')
       .dispatchEvent(new MouseEvent('mouseleave'))""")
     live.wait_for(f"document.querySelectorAll('#gstage-{sid} .ms-here').length === 0", timeout=10, what="mark gone")
+    assert live.evaluate(f"window._vdbg['gstage:{sid}'].here()") == 0
     # a face picked on the part lights its body's rows
     live.evaluate("window.dispatchEvent(new CustomEvent('hexera:face-picked', {detail: {id: 'Part_3_Face_2'}}))")
     lit = {r["what"] for g in _card(live, sid)["groups"] for r in g["rows"] if r["lit"]}

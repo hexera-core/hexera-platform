@@ -196,7 +196,7 @@
 .ms-src-proposed .ms-what{color:var(--text-muted)}
 .ms-sub2{margin:8px 0 2px;color:var(--text-faint);font-size:var(--fs-xs);letter-spacing:.02em;text-transform:uppercase}
 .ms-more>summary{margin-top:4px}
-.fea-spot.ms-here .vm-l{border-color:var(--accent)}
+.fea-spot.ms-here .vm-l{display:block;border-color:var(--accent);background:var(--accent);color:#fff;font-weight:600}
 .gc-banner{display:flex;align-items:center}
 .gc-banner[hidden]{display:none}
 .gc-spin{width:12px;height:12px;border-radius:50%;border:2px solid var(--border-strong);border-top-color:var(--live);animation:vspin .9s linear infinite;flex:none}

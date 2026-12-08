@@ -256,11 +256,29 @@ def centres_of(facts: Mapping | None) -> dict[str, list[float]]:
     return out
 
 
+def boxes_of(facts: Mapping | None) -> dict[str, list[list[float]]]:
+    """Each body's box and each hole group's (its holes' centres, widened by a hole's radius), mm - outlined on the
+    part while the card's row about it is pointed at."""
+    out: dict[str, list[list[float]]] = {}
+    for b in (facts or {}).get("bodies") or []:
+        box = b.get("box_mm")
+        if isinstance(box, list) and len(box) == 2:
+            out[str(b["id"])] = [[float(v) for v in box[0]], [float(v) for v in box[1]]]
+        for h in b.get("holes") or []:
+            cs = [c for c in h.get("centres_mm") or [] if isinstance(c, list) and len(c) == 3]
+            if cs and h.get("id"):
+                r = float(h.get("diameter_mm") or 0.0) / 2
+                out[str(h["id"])] = [[round(min(c[i] for c in cs) - r, 3) for i in range(3)],
+                                     [round(max(c[i] for c in cs) + r, 3) for i in range(3)]]
+    return out
+
+
 def _view(record: Mapping, facts: Mapping | None, *, status: str) -> dict:
     spec = spec_of(record, facts)
     parts = [{"id": b["id"], "name": b.get("name") or ""} for b in (facts or {}).get("bodies") or []]
     edited = [str(e.get("path") or "") for e in record.get("edits") or [] if isinstance(e, Mapping)]
-    out = {"status": status, **MS.view(spec, parts=parts, edited=edited, centres=centres_of(facts)),
+    out = {"status": status, **MS.view(spec, parts=parts, edited=edited, centres=centres_of(facts),
+                                               boxes=boxes_of(facts)),
            "said_anything": MS.said_anything(spec),
            "by": str((record.get("read") or {}).get("by") or "")}
     return out
