@@ -37,8 +37,9 @@ field - the same mesh, to the byte.
 from __future__ import annotations
 
 import math
-import os
 from typing import Any
+
+from meshpipeline.settings.env import optional_env
 
 #: MESH-24: an edge shorter than this share of the smallest planned element beside it is short (an aspect
 #: of about 1 / SHORT_SHARE pinned to its end nodes; the production limit is 20)
@@ -280,7 +281,7 @@ def plan_short(gmsh, plan: dict, *, face_tags: dict[str, list[int]] | None = Non
     cusps = [[float(v) for v in c["at_m"]] for c in plan.get("cusps") or [] if c.get("at_m") is not None]
     for (d, t), (feature, extent, faces) in sorted(cand.items()):
         local = min(floor.get((2, f), base) for f in faces)
-        if (feature >= SHORT_SHARE * local and d == 2 and os.environ.get("FEA_SHORT_ALONG", "on") != "off"
+        if (feature >= SHORT_SHARE * local and d == 2 and (optional_env("FEA_SHORT_ALONG", "on") or "on") != "off"
                 and not runs_to_cusp(gmsh, t, cusps, extent)):
             # the box floor is the finest zone whose BOX comes near: along a long strip that is often a fine zone
             # millimetres away. Held instead against the size planned ALONG the strip itself (Dec 2026), read out
