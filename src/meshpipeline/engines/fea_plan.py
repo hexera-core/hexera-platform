@@ -341,6 +341,14 @@ def round_walls(record: Mapping) -> list[dict]:
 SLOW_RATIO = 300.0
 
 
+def size_at(faces, zone_list: list[dict], base_m: float) -> float:
+    """PLAN-fea-12: the element size the plan asks for at these CAD faces (metres): the finest zone naming one of
+    them, else the base."""
+    names = {str(f) for f in faces or ()}
+    return min([float(z["size_m"]) for z in zone_list if _f(z.get("size_m")) and names & {str(f) for f in z.get("faces") or []}]
+               + [float(base_m)])
+
+
 def slow_ratio(zone_list: list[dict], base_m: float) -> dict | None:
     """PLAN-fea-26: the plan's size spread (base over finest zone) when it is over SLOW_RATIO, else None."""
     sized = [z for z in zone_list if _f(z.get("size_m"))]
@@ -827,12 +835,13 @@ def finish(record: Mapping, zone_list: list[dict], hist: Histogram, *, diag_m: f
     # PLAN-fea-17: an assembly's parts, its staged file and how they are joined (the driver's)
     if record.get("assembly_plan"):
         plan["assembly"] = dict(record["assembly_plan"])
-    # PLAN-fea-12: the micro details far below the finest element this plan asks for
-    finest_mm = min([float(z["size_m"]) for z in zone_list] + [float(base)]) / _MM
+    # PLAN-fea-12: the micro details far below the element this plan asks for AT them - the finest zone that names
+    # one of the detail's faces, else the base. It was the finest element anywhere on the part, so a 0.013 mm strip
+    # under 0.85 mm elements was dropped because a hole elsewhere asked for 0.108 mm (abc_00014702_015, Dec 2026)
     plan["micro"] = [{"kind": m.get("kind"), "size_mm": m.get("size_mm"), "faces": list(m.get("faces") or []),
                       "points_m": [[_r(float(v) * _MM) for v in p] for p in m.get("points_mm") or []]}
                      for m in record.get("micro") or []
-                     if float(m.get("size_mm") or 0.0) < MICRO_KEEP * finest_mm]
+                     if float(m.get("size_mm") or 0.0) < MICRO_KEEP * size_at(m.get("faces") or [], zone_list, base) / _MM]
     rounds = micro_rounds(record)
     if rounds:
         plan["micro_rounds"] = rounds          # PLAN-fea-12 (absent when there is none: the plan is as before)
