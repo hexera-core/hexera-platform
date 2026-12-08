@@ -81,6 +81,7 @@ def test_hex_and_bolts_go_to_the_model_route(tmp_path, monkeypatch):
     assert json.loads((ws / BT.OUTCOME_FILE).read_text())["rows"]["bodies"]["Part_1"]["status"] == "applied"
     assert "From your model:" in (ws / "user_notes_remarks.json").read_text()
     assert {f["part"] for f in rec["faces"]} == {"Part_1", "Part_2", "Part_3"}
+    assert not (ws / "_model").exists()                                 # the builder's folder is not kept
 
 
 def test_a_bonded_solid_body_is_tied_to_the_shells(tmp_path, monkeypatch):

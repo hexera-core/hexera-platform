@@ -254,6 +254,10 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
             (ws / SR.RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=_plain))
         except Exception as exc:  # noqa: BLE001 - the model is delivered; the check is said missing
             rec["checks"] = {"why": f"not checked ({type(exc).__name__})"}
+    if rec.get("made"):
+        # the decks are in the workspace and the checks' numbers in the record: the builder's folder and the solver's
+        # results (a few hundred MB on a 40k-element model) are not kept
+        shutil.rmtree(out, ignore_errors=True)
     return rec
 
 
