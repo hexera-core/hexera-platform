@@ -36,10 +36,15 @@ def test_the_repairs_problems_are_counted_in_one_line_and_their_words_open_under
     assert v["clean_summary"]                                # the long words are still served whole
 
 
-def test_the_old_suspects_no_longer_speak_on_the_stage():
-    sus = [{"kind": "self_overlap", "body": 1, "faces": ["Face_1"]}, {"kind": "fold", "body": 3, "faces": ["Face_2"]}]
+def test_an_unconfirmed_crossing_stays_quiet_and_a_fold_is_still_said():
+    # one measure's crossing was the old check's false alarm; a fold (a knife edge) is a measured angle the
+    # repair finds nothing in, so the stage still says it (fea_check._suspects)
+    sus = [{"kind": "self_overlap", "body": 1, "faces": ["Face_1"]}]
     v = F.fea_view(_asm(3, sus))
     assert v["clean_short"] == "Clean" and v["clean_details"] == []
+    v = F.fea_view(_asm(3, sus + [{"kind": "fold", "body": 3, "faces": ["Face_2"]}]))
+    assert "paper-thin fold" in v["clean_short"] and "self-crossing" not in v["clean_short"]
+    assert v["clean_details"] and not any("Part_1" in d or "Face_1" in d for d in v["clean_details"])
 
 
 def test_a_part_the_check_could_not_judge_says_so():

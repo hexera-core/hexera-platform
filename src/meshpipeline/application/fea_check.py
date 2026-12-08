@@ -85,7 +85,16 @@ def clean_words(facts: dict | None) -> tuple[bool | None, str]:
     inspection (application/intake_cad_check), so the stage and the repair never disagree about what is wrong."""
     from meshpipeline.application import intake_cad_check as ICC
 
-    v = (facts or {}).get(ICC.FACT_KEY) or {}
+    f = facts or {}
+    if ICC.FACT_KEY not in f:
+        # A CHECK MADE BEFORE THE REPAIR'S INSPECTION JOINED IT (a stored or reused check, Dec 2026) has no
+        # `cad_check`: its own clean check (cad/validity, #224) still says what it found - never "not checked"
+        v = f.get("validity") or {}
+        clean, summary = v.get("clean"), str(v.get("summary") or "").strip()
+        if v.get("kind") in ("unchecked", "check_failed") or clean not in (True, False):
+            return None, summary or ICC.UNCHECKED_SUMMARY
+        return clean, summary or (ICC.CLEAN_SUMMARY if clean else "The geometry is not clean.")
+    v = f.get(ICC.FACT_KEY) or {}
     clean = v.get("clean")
     summary = str(v.get("summary") or "").strip()
     if clean not in (True, False):
@@ -275,13 +284,34 @@ TRY_ANYWAY = ("The mesh will be tried anyway: if it fails at that spot, the part
 def warnings(facts: dict | None) -> list[str]:
     """MESH-1: what the CAD check found on a part a closed solid can be read from - each a WARNING the user can go
     on past, never a stop: every problem the CAD repair's own inspection reports (application/intake_cad_check),
-    in its words, with where it is."""
+    in its words, with where it is - and what our own measure finds that valid CAD can still hold and a mesh
+    cannot (a face crossing another of its body, a paper-thin fold or knife edge: cad/suspect_defects, confirmed
+    only when two independent measures agree). The repair finds no defect in those, so they are said here."""
     from meshpipeline.application import intake_cad_check as ICC
+    from meshpipeline.cad import suspect_defects as SD
 
     f = facts or {}
     if not has_solid(f):
         return []
     out = ICC.problem_lines(f)
+    names, many = _part_names(f), (body_count(f) or 0) > 1
+    seen: set = set()
+    for sus in _suspects(f):
+        key = (sus.get("kind"), int(sus.get("body") or 0), tuple(sorted(sus.get("faces") or [])))
+        if key in seen:
+            continue
+        seen.add(key)
+        pid = f"Part_{int(sus.get('body') or 0)}"
+        out.append(SD.words(sus, _part_label(pid, names.get(pid, "")) if many and sus.get("body") else "The part"))
+    if ICC.FACT_KEY not in f:
+        # an older stored check (no repair inspection): its own clean check's findings, as they were said
+        v = f.get("validity") or {}
+        found = {str(r.get("code")) for r in v.get("reasons") or []
+                 if isinstance(r, dict) and str(r.get("severity") or "error") == "error"}
+        said = [words for code, words in NOT_SOLID_REASONS if code in found
+                and not (code == "bodies_overlap" and many)]
+        if said:
+            out.append(f"The clean check says {' and '.join(said[:2])}, though a solid can be read from the file.")
     if out:
         out.append(TRY_ANYWAY)
     return out
@@ -323,6 +353,32 @@ def blocker(facts: dict | None, messages=None, *, live: bool = True) -> tuple[st
     return "", "", ""
 
 
+#: What a suspect is, in the clean check's one line on the stage.
+_SUSPECT_SHORT = {"fold": "a paper-thin fold", "self_overlap": "self-crossing faces"}
+
+
+def _suspects(facts: dict) -> list[dict]:
+    """What the stage still says from cad/suspect_defects (the FEA measure's `suspects`) beside the repair's own
+    inspection: a paper-thin fold or knife edge (a measured angle between two faces - valid CAD the repair finds
+    nothing in, and one no mesh resolves), and faces crossing that two independent measures CONFIRM. A crossing
+    one measure alone suspects stays off the stage: those were the old check's false alarms."""
+    from meshpipeline.cad.fea_measure import FACT_KEY
+
+    raw = facts.get(FACT_KEY)
+    return [s for s in (raw.get("suspects") or [] if isinstance(raw, dict) else [])
+            if isinstance(s, dict) and (s.get("kind") == "fold" or s.get("confirmed"))]
+
+
+def _part_names(facts: dict) -> dict[str, str]:
+    """Each assembly part's id and its name from the file (cad/fea_assembly's record)."""
+    from meshpipeline.cad.fea_assembly import FACT_KEY as ASM_KEY
+    from meshpipeline.cad.fea_measure import FACT_KEY
+
+    raw = facts.get(FACT_KEY)
+    rec = raw.get(ASM_KEY) if isinstance(raw, dict) else None
+    return {str(p.get("id")): str(p.get("name") or "") for p in (rec or {}).get("parts") or [] if isinstance(p, dict)}
+
+
 def clean_line(facts: dict | None, clean: bool | None, blocked: str, found: list[str] | None = None) -> str:
     """The CAD check in ONE short line for the stage ("Clean", "2 problems - we'll still try", "Not a closed
     solid"); the full words open under it (fea_view's clean_details)."""
@@ -330,6 +386,19 @@ def clean_line(facts: dict | None, clean: bool | None, blocked: str, found: list
 
     if blocked:
         return "Not a closed solid"
+    f = facts or {}
+    names, many = _part_names(f), (body_count(f) or 0) > 1
+    whos: dict[str, set] = {}
+    for sus in _suspects(f):
+        pid = f"Part_{int(sus.get('body') or 0)}"
+        who = (names.get(pid) or pid) if many and sus.get("body") else ("A part" if many else "The part")
+        whos.setdefault(who, set()).add(str(sus.get("kind") or "self_overlap"))
+    if whos and not int((f.get(ICC.FACT_KEY) or {}).get("count") or 0):
+        # what our measure found on valid CAD (a fold, a knife edge, faces crossing), the repair having nothing
+        kinds = set().union(*whos.values())
+        what = _SUSPECT_SHORT.get(next(iter(kinds)), "faces to check") if len(kinds) == 1 else "faces to check"
+        who = next(iter(whos)) if len(whos) == 1 else f"{len(whos)} parts"
+        return f"{who} may have {what} - we'll still try"
     if clean is True and not (warnings(facts) if found is None else found):
         return "Clean"
     if clean is None:
