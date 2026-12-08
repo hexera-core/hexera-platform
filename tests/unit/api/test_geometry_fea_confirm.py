@@ -80,7 +80,8 @@ def stage(monkeypatch):
         monkeypatch.setattr(chatmod, "chat_message", _turn)
         scout = {"status": "scouted", "named": False, "skin_key": "k", "facts": {
             "size_mm": [200.0, 100.0, 5.0], "scale_to_m": 0.001, "solids": solids, "unit_assumed": False,
-            "validity": {"clean": True, "kind": "brep", "summary": "The geometry is clean."}},
+            "validity": {"clean": True, "kind": "brep", "summary": "The geometry is clean."},
+            "cad_check": {"clean": True, "status": "clean", "summary": "The geometry is clean."}},
             "proposal": {"openings": [], "size_mm": [200.0, 100.0, 5.0], "up_axis": "+z"}}
         store = _Store({"scout.json": scout})
         monkeypatch.setattr(object_storage, "get_object_store", lambda: store)
