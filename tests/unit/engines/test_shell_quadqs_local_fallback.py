@@ -206,3 +206,61 @@ def test_a_fillet_between_two_flats_stays_a_strip(gm):
     assert not got["seen"].get("a sliver of a smooth wall")
     assert fil in got["strips"]
     assert not SQQ._smooth_sliver(gm, fil, got["strips"][fil][1], set())
+
+
+def test_a_hole_near_an_edge_is_held_finer_and_one_far_off_is_not(gm, monkeypatch):
+    # (SHMESH-156: a 12 mm hole 2 mm from the plate edge, its rim at 8 segments of 4.7 mm - held at 16; a hole in the
+    # open plate as it was; the outer edge never)
+    occ = gm.model.occ
+    r = occ.addRectangle(0, 0, 0, 100, 16)
+    occ.cut([(2, r)], [(2, occ.addDisk(20, 8, 0, 6, 6)), (2, occ.addDisk(70, 8, 0, 2, 2))])
+    occ.synchronize()
+    (t,) = [t_ for _d, t_ in gm.model.getEntities(2)]
+    curves = [abs(int(c)) for _d, c in gm.model.getBoundary([(2, t)], oriented=False)]
+    ln = {c: occ.getMass(1, c) for c in curves}
+    near = next(c for c in curves if abs(ln[c] - 2 * np.pi * 6) < 1e-6)
+    hold = {c: 8 if c == near else 4 for c in curves}
+    assert SQQ._neck_floor(gm, hold) == {near: 8}     # (16 after the quad mesher's split: 8 is its half)
+    monkeypatch.setattr(SQQ, "IN_MODEL_NECK", None)
+    assert SQQ._neck_floor(gm, hold) == {}
+
+
+def _boss_top(gmsh):
+    """A boss top: a flat disc r 20 inside a quarter-round fillet (r 3) made of two half tori."""
+    import math
+
+    occ = gmsh.model.occ
+    top = occ.addDisk(0, 0, 10, 20, 20)
+    halves = []
+    for k in range(2):
+        tor = occ.addTorus(0, 0, 7, 20, 3, angle=math.pi)
+        occ.rotate([(3, tor)], 0, 0, 0, 0, 0, 1, k * math.pi)
+        occ.synchronize()
+        halves += [s for _d, s in gmsh.model.getBoundary([(3, tor)], oriented=False)
+                   if gmsh.model.getType(2, s) == "Torus"]
+        occ.remove([(3, tor)])
+    occ.remove([(2, s) for _d, s in occ.getEntities(2) if s not in halves and s != top], recursive=True)
+    occ.synchronize()
+    box = occ.addBox(-30, -30, 7, 60, 60, 10)
+    keep_ = occ.cut([(3, box)], [(3, occ.addCylinder(0, 0, 0, 0, 0, 20, 20))])[0]
+    out, _m = occ.intersect([(2, s) for s in halves], keep_, removeTool=True)
+    occ.fragment([(2, top)], out)
+    occ.removeAllDuplicates()
+    occ.synchronize()
+    return [t for _d, t in gmsh.model.getEntities(2)]
+
+
+def test_a_fillet_round_a_flat_top_is_counted_at_the_top_size(gm, monkeypatch):
+    # (SHMESH-158: the first mesh fine at the fillet - 74 segments round each half - set the top's rim, and its quads
+    # grow as that count squared; held at the top's own 5 mm, 14)
+    from meshpipeline.engines.gmsh import shell_features as SF
+
+    faces = _boss_top(gm)
+    size = {t: (5.0 if gm.model.getType(2, t) == "Plane" else 2.5) for t in faces}
+    gm.option.setNumber("Mesh.MeshSizeMax", 1.0)
+    gm.model.mesh.generate(1)
+    P = SF.plan(gm, faces, size, fmin=0.5, high=None)
+    assert len(P.mapped) == 2 and set(P.hold.values()) == {14}
+    monkeypatch.setattr(SF, "STRIP_ALONG_NEIGHBOUR", False)
+    P = SF.plan(gm, faces, size, fmin=0.5, high=None)
+    assert set(P.hold.values()) == {74}

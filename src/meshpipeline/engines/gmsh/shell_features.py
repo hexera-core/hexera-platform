@@ -28,6 +28,13 @@ ALIKE = 2.25
 #: rows across a fillet: CURVE_PER_QUARTER elements a quarter-turn wanted (45 degrees each), never under the
 #: level's smallest element nor over the longest edge
 CURVE_PER_QUARTER = 2
+#: SHMESH-158: A STRIP IS FINE ACROSS, NOT ALONG ROUND A FACE IT ENCLOSES. A fillet whose long side is the whole
+#: boundary of a face the quad mesher fills (a boss's flat top) holds its count along at that face's size (or its own,
+#: where coarser), not the first mesh's: made fine at the features, the first mesh put 52 segments round lv_boss's top
+#: fillet and the quad mesher filled the top inside with 585 quads of 1.6 mm (an enclosed face's quads grow as its rim
+#: count squared; lv_boss came to 1.37x today's count). Other strips keep their counts: cut everywhere, lv_boss's
+#: groove strips lost their rows (9.9 irregular nodes per 100 against 4.7). Rows across are as before.
+STRIP_ALONG_NEIGHBOUR = True
 #: corner faces (narrow curved faces with no four sides) kept out beside their strips and meshed after them by
 #: Frontal quads. OFF: a pan's torus corner meshed after the quad mesher failed ("Impossible to mesh periodic
 #: surface", 5 of 18 lab parts lost their strips for it); the quad mesher fills them with the flats
@@ -260,6 +267,23 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
         if all(first):
             n = max(2, max(first) + max(first) % 2)
         want[t] = ([a, e1, b, e2], r, n, le1, le2)
+    if STRIP_ALONG_NEIGHBOUR and want:
+        # (SHMESH-158: a face held inside the strips' long sides alone - a boss's flat top inside its fillet, the
+        # fillet in two halves - sets their count along, never finer than its own size needs)
+        long_of = {t: {abs(int(c)) for c in v[0][0]} | {abs(int(c)) for c in v[0][2]} for t, v in want.items()}
+        all_long = set().union(*long_of.values())
+        for s_ in sorted(fset - set(want) - set(rings)):
+            h_s = float(size_of.get(s_, 0.0) or 0.0)
+            bnd = {abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, s_)], oriented=False)}
+            if h_s <= 0 or not bnd or not bnd <= all_long:
+                continue
+            for t, cs in long_of.items():
+                if not cs & bnd:
+                    continue
+                sides, r, n, le1, le2 = want[t]
+                la, lb = _length(gmsh, sides[0]), _length(gmsh, sides[2])
+                h_nb = max(float(size_of.get(t, 0.0) or 0.0), h_s)
+                want[t] = (sides, r, min(n, max(2, 2 * int(round(0.5 * (la + lb) / 2.0 / h_nb)))), le1, le2)
     # a curve shared by two strips takes one count: the first strip (by tag) sets it, the next adopts it
     count: dict[int, int] = {}
     side_counts: dict[int, tuple[list[int], list[int]]] = {}

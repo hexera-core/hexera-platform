@@ -2353,6 +2353,70 @@ def _rim_floor(gmsh, curves: list[int]) -> dict[int, int]:
     return out
 
 
+#: SHMESH-156: A HOLE NEAR AN EDGE GETS A RING OF QUADS. A hole's rim (a loop of curves on one face, not its outer
+#: loop) held with segments longer than IN_MODEL_NECK times the narrowest gap from it to the face's other curves (a bolt
+#: hole 2 mm from a groove's fillet, its rim at 4.3 mm segments) is held finer in the quad mesher: segments about that
+#: gap long, at most IN_MODEL_NECK_MAX times its count. The quad mesher then lays one row of quads through the neck; with
+#: the coarse rim it could only fill it with triangles (lv_boss: triangles at every bolt hole, today and before).
+IN_MODEL_NECK: float | None = 1.5
+IN_MODEL_NECK_MAX = 2.0
+IN_MODEL_NECK_SAMPLES = 48
+
+
+def _pts(gmsh, c: int, n: int) -> np.ndarray:
+    lo, hi = gmsh.model.getParametrizationBounds(1, int(c))
+    ts = np.linspace(lo[0], hi[0], n + 1)
+    return np.asarray(gmsh.model.getValue(1, int(c), ts.tolist()), dtype=float).reshape(-1, 3)
+
+
+def _neck_floor(gmsh, hold: dict[int, int]) -> dict[int, int]:
+    """SHMESH-156: {curve: the fewest segments it is held at in the quad mesher (after its halving)} for the held
+    curves of the hole rims that sit close to another curve of their face (module notes)."""
+    if not IN_MODEL_NECK:
+        return {}
+    out: dict[int, int] = {}
+    faces: set[int] = set()
+    for c in hold:
+        try:
+            up = [int(x) for x in gmsh.model.getAdjacencies(1, int(c))[0]]
+        except Exception:  # noqa: BLE001
+            continue
+        if len(up) == 1:
+            faces.add(up[0])
+    for t in sorted(faces):
+        try:
+            loops = [[abs(int(x)) for x in cl] for cl in gmsh.model.occ.getCurveLoops(int(t))[1] if len(cl)]
+        except Exception:  # noqa: BLE001 - a face gmsh cannot loop: as before
+            continue
+        if len(loops) < 2:
+            continue
+        length = [sum(float(gmsh.model.occ.getMass(1, c)) for c in cl) for cl in loops]
+        outer = int(np.argmax(length))
+        for j, cl in enumerate(loops):
+            if j == outer or not all(c in hold for c in cl):
+                continue
+            if any(len(gmsh.model.getAdjacencies(1, c)[0]) != 1 for c in cl):
+                continue
+            others = sorted({c for jj, o in enumerate(loops) if jj != j for c in o} - set(cl))
+            if not others:
+                continue
+            try:
+                R = np.vstack([_pts(gmsh, c, IN_MODEL_NECK_SAMPLES) for c in cl])
+                O = np.vstack([_pts(gmsh, c, IN_MODEL_NECK_SAMPLES) for c in others])
+            except Exception:  # noqa: BLE001
+                continue
+            gap = float(np.sqrt(((R[:, None, :] - O[None, :, :]) ** 2).sum(-1)).min())
+            L = length[j]
+            k_now = sum(int(hold[c]) for c in cl)
+            if k_now <= 0 or gap <= 0 or L / k_now <= IN_MODEL_NECK * gap:
+                continue
+            k_new = min(int(math.ceil(L / gap)), int(IN_MODEL_NECK_MAX * k_now))
+            for c in cl:
+                share = int(math.ceil(0.5 * k_new * float(gmsh.model.occ.getMass(1, c)) / max(L, 1e-300)))
+                out[c] = max(out.get(c, 1), share)
+    return out
+
+
 def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float, log: str,
                     small: set[int] | frozenset = frozenset(), sizes: np.ndarray | None = None,
                     topo: int | None = None, chains: list | None = None,
@@ -2372,6 +2436,10 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
     gmsh.model.mesh.clear()
     in_chain = {int(c) for ch in (chains or []) for c, _s in ch}
     rim_lo = _rim_floor(gmsh, [int(c) for c in hold]) if IN_MODEL_RIM_LOOPS else {}
+    try:
+        neck_lo = _neck_floor(gmsh, {int(c): int(k) for c, k in hold.items()})
+    except Exception:  # noqa: BLE001 - the rims as held
+        neck_lo = {}
     for c, k in sorted(hold.items()):
         if int(c) not in in_chain:
             # (SHMESH-138: a closed curve - a hole's rim - never under IN_MODEL_RIM_MIN there: halved to 2 its two
@@ -2379,6 +2447,8 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
             lo = IN_MODEL_RIM_MIN if len({int(x) for x in gmsh.model.getAdjacencies(1, int(c))[1]}) <= 1 else 1
             # (SHMESH-153: ... nor a hole whose rim is several curves - its loop together)
             lo = max(lo, int(rim_lo.get(int(c), 1)))
+            # (SHMESH-156: ... nor a hole's rim coarse against the neck beside it)
+            lo = max(lo, int(neck_lo.get(int(c), 1)))
             gmsh.model.mesh.setTransfiniteCurve(int(c), max(lo, int(k) // 2) + 1)
     if chains and IN_MODEL_VT_COMPOUND:
         for ch in chains:
