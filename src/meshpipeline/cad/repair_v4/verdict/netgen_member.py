@@ -3,7 +3,8 @@
 #       (netgen_occ_script.py); the quality floor is measured here, in gmsh, like every other member.
 # Boundaries: the panel contract (PanelMember, MemberResult) is verdict/panel.py; the Netgen
 #             interpreter is the mesh image's /opt/netgen-env, pinned by requirements/netgen.txt.
-"""A clean file is mesher-agnostic, so the panel needs a member that is not gmsh.
+"""In `portable` mode a clean file must mesh beyond gmsh, so the panel needs a member that is not gmsh. In `product` mode
+(owner decision 2026-12-05) it is a diagnostic only: Hexera's own mesh pass decides (`product_member`).
 
 Netgen reads the B-rep through its own OpenCASCADE (netgen-occt), which cannot share an interpreter
 with the app's OCP and numpy, so the member runs it as a subprocess from inside a worker kernel

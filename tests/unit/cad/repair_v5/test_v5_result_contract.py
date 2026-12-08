@@ -14,7 +14,8 @@ from meshpipeline.cad.repair_v5 import result as R
 
 CONTRACT_FIELDS = {"engine", "choice", "outcome", "problems", "meshers_passing", "meshers_total", "max_change_mm",
                    "allowed_change_mm", "volume_ratio", "size_ratio", "flags", "seconds", "spend_usd",
-                   "needs_review", "auto_accepted", "summary", "changes", "check", "check_reasons"}
+                   "needs_review", "auto_accepted", "summary", "changes", "check", "check_reasons",
+                   "meshes_with_hexera"}
 PROBLEM_FIELDS = {"id", "type", "location", "status", "reason_text", "change_mm"}
 
 
@@ -71,7 +72,9 @@ def test_a_partly_repaired_run_maps_statuses_and_carries_every_field():
         ("thin_gap", "fixed"), ("tiny_feature", "left_as_is"), ("intersecting_surfaces", "not_fixed")]
     assert d["problems"][0]["change_mm"] == 0.02
     assert d["problems"][0]["location"] == {"faces": ["F3"], "bodies": ["B1"], "points": [[1.0, 2.0, 3.0]]}
-    assert (d["meshers_passing"], d["meshers_total"]) == (3, 4)
+    # owner decision 2026-12-05: the customer reads whether it meshes with Hexera, never a count of meshers
+    assert (d["meshers_passing"], d["meshers_total"]) == (None, None)
+    assert d["meshes_with_hexera"] is False
     # no rigid movement limit (owner, 2026-11-29): `allowed_change_mm` is the auto-accept threshold used, never
     # layer 3's reported `bound_mm` (0.5 here)
     assert d["max_change_mm"] == 0.01 and d["allowed_change_mm"] == 0.1
@@ -264,3 +267,26 @@ def test_counters_still_pickle_as_plain_counts():
     c.skipped_why["wall"] += 2
     assert copy.deepcopy(c.skipped_why) == {"wall": 2}
     assert dataclasses.asdict(c)["skipped_why"] == {"wall": 2}
+
+
+def test_meshes_with_hexera_is_the_final_verdicts_answer_and_never_a_panel_count():
+    yes = R.from_v5(choice="meshing", input_verdict=_verdict(False), final_verdict=_verdict(True, passes=1),
+                    delivered=True, history=(), matches=(), seconds=1.0, spend_usd=0.0)
+    assert yes.meshes_with_hexera is True and yes.meshers_passing is None and yes.meshers_total is None
+    unknown = SimpleNamespace(**{**vars(_verdict(False)), "inconclusive": True})
+    assert R.meshes_with_hexera(unknown) is None
+    assert R.meshes_with_hexera(None) is None
+    assert R.from_v3(choice="meshing", delivered=True, seconds=1.0).meshes_with_hexera is None
+
+
+def test_a_part_hexera_refuses_with_no_located_problem_says_so_once():
+    """`product` mode: Hexera's mesh pass names no place, and when the proxy found nothing either the loop has no
+    defect - the result must not read "nothing was wrong"."""
+    out = R.from_v5(choice="meshing", input_verdict=_verdict(False), final_verdict=_verdict(False, passes=4),
+                    delivered=False, history=(), matches=(), seconds=1.0, spend_usd=0.0)
+    assert out.meshes_with_hexera is False and out.outcome == "unrepairable"
+    assert [(p.type, p.status) for p in out.problems] == [("unidentified", "left_as_is")]
+    assert R.is_plain(out.problems[0].reason_text)
+    already = R.from_v5(choice="meshing", input_verdict=_verdict(True), final_verdict=_verdict(True),
+                        delivered=False, history=(), matches=(), seconds=1.0, spend_usd=0.0)
+    assert already.problems == () and already.outcome == "unchanged"

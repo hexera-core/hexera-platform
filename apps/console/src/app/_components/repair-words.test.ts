@@ -1,6 +1,6 @@
 // Responsibility: Pin the console's repair words (public/static/js/core/repair_words.js) on the two honesty bugs
 //                 the owner saw in prod on 0057_00578564: the lane's problem count must be the result's, and the
-//                 result's tick is earned only by a part repaired outright that every meshing tool accepts.
+//                 result's tick is earned only by a part repaired outright that meshes with Hexera's own mesher.
 // Boundaries: pure functions only - the module is plain ESM with no DOM; the browser tier (tests/ui) draws them.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -24,40 +24,83 @@ const load = async (): Promise<Words> =>
 
 const problem = (n: number, status: string) => ({ id: `p${n}`, type: "close_faces", status });
 const prodRun = {
-  choice: "standalone", outcome: "partly_repaired", meshers_passing: 1, meshers_total: 4,
+  choice: "standalone", outcome: "partly_repaired", meshes_with_hexera: false, meshers_passing: null,
+  meshers_total: null,
   problems: [problem(1, "fixed"), problem(2, "fixed"), problem(3, "fixed"), problem(4, "not_fixed"),
     problem(5, "left_as_is")],
 };
 
-test("a partly repaired part that most meshers refuse is a warning that says it may not mesh", async () => {
+test("a partly repaired part that didn't mesh with Hexera is a warning that says so", async () => {
   const W = await load();
   const h = W.headlineOf(prodRun, { hasFile: true, meshed: null });
   assert.equal(h.cls, "warn");
   assert.equal(h.head, "CAD partly repaired.");
-  assert.ok(h.sub.startsWith(
-    "3 of 5 problems fixed — the part may still fail to mesh (1 of 4 meshing tools accept it)."), h.sub);
-  assert.equal(W.meshersLine(prodRun), "The part may still fail to mesh: 1 of 4 meshing tools accept it.");
+  assert.equal(h.sub, "3 of 5 problems fixed. Didn't mesh with Hexera yet. Your repaired STEP file is ready.");
+  assert.equal(W.meshersLine(prodRun), "Didn't mesh with Hexera yet.");
   assert.ok(W.isPlain(h.sub) && W.isPlain(W.meshersLine(prodRun)));
 });
 
-test("only a part repaired outright, that every mesher accepts, earns the tick", async () => {
+test("only a part repaired outright, that meshes with Hexera, earns the tick", async () => {
   const W = await load();
-  const clean = { outcome: "repaired", meshers_passing: 4, meshers_total: 4, problems: [problem(1, "fixed")] };
-  assert.equal(W.headlineOf(clean).cls, "pass");
-  assert.equal(W.headlineOf({ ...clean, meshers_passing: 3 }).cls, "warn");
+  const clean = { outcome: "repaired", choice: "standalone", meshes_with_hexera: true,
+    problems: [problem(1, "fixed")] };
+  const h = W.headlineOf(clean, { hasFile: true });
+  assert.equal(h.cls, "pass");
+  assert.equal(h.sub, "All 1 problem fixed. Meshes with Hexera. Your repaired STEP file is ready.");
+  assert.equal(W.meshersLine(clean), "Meshes with Hexera.");
+  const refused = W.headlineOf({ ...clean, meshes_with_hexera: false });
+  assert.equal(refused.cls, "warn");
+  assert.ok(refused.sub.includes("Didn't mesh with Hexera yet."), refused.sub);
   assert.equal(W.headlineOf({ ...clean, problems: [problem(1, "fixed"), problem(2, "left_as_is")] }).cls, "warn");
   assert.equal(W.headlineOf({ outcome: "unchanged", problems: [] }).cls, "info");
   assert.equal(W.headlineOf({ outcome: "unchanged", problems: [problem(1, "left_as_is")] }).cls, "warn");
   assert.equal(W.headlineOf({ outcome: "unrepairable", problems: [problem(1, "not_fixed")] }).cls, "fail");
-  // a mesh was in fact built: the count of meshers is said, never "may still fail to mesh"
-  const built = W.headlineOf({ ...prodRun, choice: "meshing" }, { meshed: true });
-  assert.ok(built.sub.includes("(1 of 4 meshing tools accept it)") && !built.sub.includes("may still fail"));
-  // ...and the lane's closing line agrees with the headline under a mesh that is ready
+  // a mesh was in fact built: it meshes with Hexera, never "didn't mesh" under a mesh that is ready
   const meshing = { ...prodRun, choice: "meshing" };
-  assert.equal(W.meshersLine(meshing, { meshed: true }), "1 of 4 meshing tools accept the repaired part.");
-  assert.equal(W.meshersLine(meshing), "The part may still fail to mesh: 1 of 4 meshing tools accept it.");
+  const built = W.headlineOf(meshing, { meshed: true });
+  assert.ok(built.sub.includes("Meshes with Hexera.") && !built.sub.includes("Didn't mesh"), built.sub);
+  assert.equal(W.meshersLine(meshing, { meshed: true }), "Meshes with Hexera.");
+  assert.equal(W.meshersLine(meshing), "Didn't mesh with Hexera yet.");
+  // ...and a part that didn't mesh never also claims a mesh was built from it
+  assert.ok(!W.headlineOf(meshing).sub.includes("The mesh was built"), W.headlineOf(meshing).sub);
   // a repair-only run built no mesh, whatever its pass says
-  assert.ok(W.meshersLine(prodRun, { meshed: true }).startsWith("The part may still fail to mesh"));
+  assert.equal(W.meshersLine(prodRun, { meshed: true }), "Didn't mesh with Hexera yet.");
+});
+
+test("a result stored before the Hexera mesher judged it still reads in the new words", async () => {
+  const W = await load();
+  // no meshes_with_hexera: every tool of the old panel passing counts as meshing
+  const old = { choice: "standalone", outcome: "repaired", meshers_passing: 4, meshers_total: 4,
+    problems: [problem(1, "fixed")] };
+  const h = W.headlineOf(old, { hasFile: true });
+  assert.equal(h.cls, "pass");
+  assert.ok(h.sub.includes("Meshes with Hexera."), h.sub);
+  assert.equal(W.meshersLine(old), "Meshes with Hexera.");
+  const oldRefused = { ...old, meshers_passing: 1 };
+  assert.equal(W.headlineOf(oldRefused).cls, "warn");
+  assert.equal(W.meshersLine(oldRefused), "Didn't mesh with Hexera yet.");
+  // nothing known about meshing: nothing is said about it
+  const unknown = { choice: "standalone", outcome: "repaired", problems: [problem(1, "fixed")] };
+  assert.equal(W.meshersLine(unknown), "");
+  assert.ok(!/mesh/i.test(W.headlineOf(unknown, { hasFile: true }).sub), W.headlineOf(unknown).sub);
+});
+
+test("no repair words ever count meshing tools", async () => {
+  const W = (await load()) as Words & {
+    repairKeyNumbers: (r: unknown) => { k: string; v: string; sub?: string; bad?: boolean }[];
+  };
+  const runs = [prodRun, { ...prodRun, choice: "meshing" }, { ...prodRun, meshes_with_hexera: true },
+    { ...prodRun, meshes_with_hexera: undefined, meshers_passing: 1, meshers_total: 4 },
+    { ...prodRun, meshes_with_hexera: undefined, meshers_passing: 4, meshers_total: 4, outcome: "repaired" },
+    { ...prodRun, flags: ["meshers_failing"] }];
+  for (const r of runs) {
+    const said = [
+      ...[true, false, null].flatMap((meshed) => Object.values(W.headlineOf(r, { meshed, hasFile: true }))),
+      W.meshersLine(r), W.meshersLine(r, { meshed: true }), ...W.flagLines(r),
+      ...W.repairKeyNumbers(r).flatMap((x) => [x.k, x.v, x.sub ?? ""]),
+    ].join(" | ");
+    assert.ok(!/meshing tools?|of 4|meshers passing|every mesher|any mesher/i.test(said), said);
+  }
 });
 
 test("a repair waiting for review, or not applied, is never a tick", async () => {

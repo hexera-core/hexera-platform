@@ -274,7 +274,9 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
         judge = S.default_judge(h_mm=h_mm)
         EV.enter("input_verdict")
         t_in = clock()
-        v_in = judge.full(pool, ws, source)
+        # the FINAL verdict (`search.final_of`): in `product` mode Hexera's own mesh pass decides whether the input is
+        # already fine (then it passes through untouched); the search later ranks with the cheap proxy only
+        v_in = S.final_of(judge)(pool, ws, source)
         took_in = clock() - t_in
         if getattr(v_in, "inconclusive", False):
             raise InconclusiveVerdict("the input could not be measured")
@@ -295,6 +297,9 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
     try:
         if v_in.clean:
             return passthrough("the input is already clean: nothing to repair")
+        if target_blind(v_in):
+            return passthrough("Hexera's mesh pass refuses the input but the cheap checks the repair ranks with pass "
+                               "it and layer 1 finds nothing: nothing to aim a repair at")
         file_wall = max(0.0, deadline_s - t0)
         if getattr(v_in, "out_of_scope", False):
             start = ws                    # an unbounded input skips the staged healer (repair_v4 lane C9)
@@ -344,7 +349,7 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
         # lane F: the class loop may keep a state whose last verdict was inconclusive but strictly better on the
         # members that finished; the gate ranks it by what it measured (`bound_score`), and the delivery re-judges it
         delivered = S.deliverable(stand_in, v_in, loss=loss, score_fn=bound_score)
-        out_v = v_in if delivered is None else judge.full(pool, delivered, source)
+        out_v = v_in if delivered is None else S.final_of(judge)(pool, delivered, source)
         # CRS rule 3: the metric half of "still the same part" on what is delivered (the verifier decides on top of
         # it); the destroyed-part signal is one of its metrics and no longer refuses the delivery
         sp = (same_part(getattr(out_v, "faithful", None), loss, delivered.history,
@@ -404,6 +409,19 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
     finally:
         set_evidence_order(None)
         wall.set_file_reserve(None)
+
+
+def target_blind(v_in: Any) -> bool:
+    """`product` mode: the input's FINAL verdict says Hexera's mesh pass refuses it (`Verdict.target` did not pass),
+    while layer 1 finds it valid and every member the search ranks with (`Verdict.panel`, the proxy) passes. The search
+    and the class repairs would then have no signal at all: every candidate already "passes", so the first change
+    anything proposed would be called clean and delivered without having been aimed at what the product refuses. Such
+    an input is passed through untouched (its result says it did not mesh with Hexera). Pure."""
+    target = getattr(v_in, "target", None)
+    panel = list(getattr(v_in, "panel", None) or ())
+    return (target is not None and str(getattr(target, "status", "")) != "pass"
+            and bool(getattr(getattr(v_in, "valid", None), "ok", False))
+            and bool(panel) and all(str(getattr(m, "status", "")) == "pass" for m in panel))
 
 
 def _change_report(delivered: Any, out_v: Any, sp: Any, judgment: Any) -> dict[str, Any] | None:

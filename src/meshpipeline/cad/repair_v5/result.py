@@ -66,6 +66,8 @@ NOT_REACHED_TEXT = "Left as is: there wasn't enough time to repair this one"
 NOT_KEPT_TEXT = ("We found a repair for this, but the repaired part as a whole didn't pass our final check, "
                  "so your original is kept")
 UNCHECKED_REPAIR_TEXT = "Left as is: we couldn't identify this problem precisely enough to repair it"
+#: the one problem a part that does not mesh with Hexera reports when no check could say where or why (`from_v5`)
+UNLOCATED_TEXT = "Left as is: Hexera couldn't mesh this part, and we couldn't pin down where the problem is"
 
 #: words the user may NEVER read in any text this module builds (the spec's hard rule), on top of
 #: `contracts.narration.leaks` (paths, snake_case keys, meshers, models)
@@ -107,8 +109,14 @@ class RepairResultV5:
     choice: str
     outcome: str
     problems: tuple[Problem, ...] = ()
+    #: DEPRECATED (owner decision 2026-12-05): the four-mesher panel's counts. New results leave both None; results
+    #: stored before carry numbers, and the console still reads them for those (`meshes_with_hexera` absent).
     meshers_passing: int | None = None
     meshers_total: int | None = None
+    #: THE customer's mesher answer (owner decision 2026-12-05): does the delivered part (the input, when nothing was
+    #: delivered) mesh with HEXERA - valid, and Hexera's own FEA mesh pass accepts it (`assemble.Verdict.target`).
+    #: None when it was not measured (a v3 run, an inconclusive check). It says nothing about any other mesher.
+    meshes_with_hexera: bool | None = None
     max_change_mm: float | None = None
     #: NO RIGID MOVEMENT LIMIT (owner, 2026-11-29): nothing caps how far a repair may move the part. This is the
     #: AUTO-ACCEPT THRESHOLD the run used (mm): a change up to it was applied without review, a change past it needs
@@ -338,8 +346,14 @@ def from_v5(*, choice: str, input_verdict: Any, final_verdict: Any, delivered: b
     from meshpipeline.cad.repair_v5 import change_report as CR
 
     clean = bool(getattr(final_verdict, "clean", False))
+    meshes = meshes_with_hexera(final_verdict)
     problems = problems_from(history, matches=matches, delivered=delivered, clean=clean)
-    panel = list(getattr(final_verdict, "panel", None) or ())
+    if not problems and meshes is False and not bool(getattr(input_verdict, "clean", False)):
+        # the part does not mesh with Hexera and no check located why (`product` mode: Hexera's mesh pass names no
+        # place, and the cheap checks the repair aims with passed): ONE whole-part problem says so, rather than an
+        # empty list that reads as "nothing was wrong"
+        problems = (Problem(id="p1", type=UNKNOWN_TYPE[0], location=Location(), status="left_as_is",
+                            reason_text=UNLOCATED_TEXT),)
     faithful = getattr(final_verdict, "faithful", None) if delivered else None
     max_change = _opt(getattr(faithful, "max_dev_mm", None))
     volume_ratio = _opt(getattr(faithful, "volume_ratio", None))
@@ -364,8 +378,7 @@ def from_v5(*, choice: str, input_verdict: Any, final_verdict: Any, delivered: b
         outcome=outcome_of(delivered=delivered, clean=clean, problems=problems,
                            input_clean=bool(getattr(input_verdict, "clean", False))),
         problems=problems,
-        meshers_passing=sum(1 for m in panel if getattr(m, "status", None) == "pass") if panel else None,
-        meshers_total=len(panel) if panel else None,
+        meshes_with_hexera=meshes,
         max_change_mm=max_change, allowed_change_mm=threshold, volume_ratio=volume_ratio, size_ratio=size_ratio,
         flags=flags, seconds=round(float(seconds), 1), spend_usd=round(float(spend_usd), 4),
         needs_review=needs_review, auto_accepted=auto_accepted,
@@ -373,6 +386,16 @@ def from_v5(*, choice: str, input_verdict: Any, final_verdict: Any, delivered: b
         changes=CR.plain_lines(change_report) if delivered and change_report else (),
         check=CR.plain_check(change_report) if delivered and change_report else "",
         check_reasons=CR.plain_reasons(change_report) if delivered and change_report else ())
+
+
+def meshes_with_hexera(verdict: Any) -> bool | None:
+    """The customer's mesher answer from a final verdict (`assemble.Verdict.meshes_with_hexera`): None when it says
+    nothing about the file (absent, inconclusive), else whether it is clean - which a final verdict decides by Hexera's
+    own mesh pass."""
+    if verdict is None or bool(getattr(verdict, "inconclusive", False)):
+        return None
+    got = getattr(verdict, "meshes_with_hexera", None)
+    return bool(got) if got is not None else bool(getattr(verdict, "clean", False))
 
 
 def from_v3(*, choice: str, delivered: bool, seconds: float, max_change_mm: float | None = None,

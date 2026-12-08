@@ -93,7 +93,9 @@ class JobStatus_(BaseModel):
     # THE REPAIR, AS FULLY AS THE MESH (CRS v5 beta, Decision 2; pipeline/repair_result.section):
     # `choice` (meshing | standalone | off), `ran`, `engine`, `outcome`, `problems` (each {id,
     # type, type_text, location {faces, bodies, points}, status, reason_text, change_mm,
-    # over_allowed}), `counts`, `meshers_passing`/`meshers_total`, `max_change_mm`,
+    # over_allowed}), `counts`, `meshes_with_hexera` (does the part mesh with Hexera's own FEA
+    # mesh pass: true/false/null), `meshers_passing`/`meshers_total` (DEPRECATED: the old
+    # four-mesher panel counts, null on new results), `max_change_mm`,
     # `allowed_change_mm`, `review_threshold_mm` (where review starts - a threshold, not a cap),
     # `volume_ratio`, `size_ratio`, `flags`, `seconds`, `spend_usd`,
     # `needs_review`, `auto_accepted`, `review_bypass`, `waiting_for_review`, `applied`,

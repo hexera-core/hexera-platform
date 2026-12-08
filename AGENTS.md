@@ -128,8 +128,11 @@ These govern the CAD repair service (CRS). The plan behind them is
    sized generously: they catch hangs and are not budgets. Change limits only in `repair_v4/limits.py`,
    `settings/cad_repair.py` and `v4_eval/evalspec.py`, never inline.
 2. CRS edits the geometry. Defeaturing small fillets, slivers, notches and fins, merging or reshaping faces,
-   and fusing overlaps are normal repairs. Success is "clean (valid + the four shipped meshers) AND still
-   the same part".
+   and fusing overlaps are normal repairs. Success is "clean (valid + it meshes with Hexera) AND still
+   the same part". Owner decision 2026-12-05: clean is judged by Hexera's own FEA mesh pass (the
+   `product_fea` member, `CRS_TARGET_MESHER=product`); the search ranks with `gmsh_prod` as its cheap proxy,
+   and gmsh defaults, gmsh alt and Netgen are diagnostics only. `CRS_TARGET_MESHER=portable` restores the
+   all-four-meshers rule.
 3. "Same part" is judged by metrics plus a verifier agent, and the verifier wins. Metrics: body count after
    intended fuses and drops; each real bbox axis within ±20% (or 2 mm); union volume within 30%; each removed
    feature under max(2 mm, 1% of the diagonal). A metric may be "unreliable" (e.g. volume on broken input

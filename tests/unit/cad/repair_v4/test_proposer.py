@@ -487,9 +487,11 @@ def test_the_cache_key_changes_when_the_prefix_does():
 def test_the_system_prompt_states_the_contract():
     text = P.system_prompt(stage_names=())
     low = text.lower()
-    for must in ("clean", "round trip", "every mesher", "reported, not required", "overlap", "hole", "missing face",
+    for must in ("clean", "round trip", "with hexera", "reported, not required", "overlap", "hole", "missing face",
                  "budget", "order", "stop", "declare_unfixable", "malformed", "costs nothing but a turn"):
         assert must in low, must
+    # owner decision 2026-12-05: the target is Hexera's own mesher; no claim about every/any mesher
+    assert "every mesher" not in low and "any mesher" not in low
     assert "split_angle" in text                                   # the op catalogue is part of the prefix
 
 
