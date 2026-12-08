@@ -21,7 +21,7 @@ import { beginRun, get as getState, isTerminalStatus, set as setState, waitingCo
 import { CheckProgress } from "./render/check_progress.js";
 import { Notice } from "./render/notice.js";
 import { openRepairPanel, openRepairResult } from "./render/repair.js";
-import { Stage, closeLightbox, openLightbox, setCancelHandler, setMeshPartialHandler, setResultHandler }
+import { Stage, closeLightbox, openLightbox, setCancelHandler, setResultHandler }
   from "./render/stage.js";
 import { configure as configureStream, lastSeq, replay, start as startStream, terminalResult }
   from "./realtime/stream.js";
@@ -39,7 +39,6 @@ import { mountPartsView } from "./viewer/parts_view.js";
 import { keepMarks } from "./viewer/face_pick.js";
 import { savedUp } from "./viewer/view_controls.js";
 import { openViewer } from "./viewer/viewer.js";
-import { dropMeshPartial, showMeshPartial } from "./viewer/mesh_partial.js";
 
 /* the HTTP layer's two shared failures, given a voice */
 setNotifier({
@@ -176,27 +175,10 @@ function parkedRun(job) {
   openParked(id, Stage.col(), opts).then((el) => { el?.querySelector("button")?.click(); });
 }
 
-/* THE MESH WHILE IT IS STILL BEING BUILT. The run published a pointer to a frame of its own
-   mesh-so-far; the viewer reads that one frame and shows it where the user is already looking,
-   without moving the camera and without claiming anything about the delivered mesh. It is a
-   progress nicety: when the route has nothing, the screen keeps what it had. */
-setMeshPartialHandler((phase, key) => {
-  // A REVISION KEEPS THE MESH IT REVISES ON SCREEN until its own is delivered
-  if (revisionOf(getState.jobId())) return;
-  // A FINISHED RUN REPLAYED (a reload, a link) has its delivered mesh coming: a frame of the mesh-so-far is long
-  // tidied away, and asking for it was a 404 on every result page (S03-20)
-  if (isTerminalStatus(getState.jobStatus())) return;
-  showMeshPartial(getState.jobId(), phase, key,
-    { anchorEl: Stage.col(), sessionId: getState.sessionId() });
-});
-
 /* what "a run finished" means: attach the viewer, or do not */
 setResultHandler((data, anchor) => {
   const job = data.job || getState.jobId();
   if (!job) return;
-  // THE DELIVERED MESH WINS. Whatever frame of the mesh-so-far is on screen is dropped before the
-  // terminal surface opens, and a frame still in flight can no longer land over it.
-  dropMeshPartial(job);
   const surface = resultSurface(data);
   // A REVISION'S MESH TAKES THE REVISED ONE'S PLACE, on its camera; a revision that delivered no
   // mesh leaves the revised one where it is, usable again

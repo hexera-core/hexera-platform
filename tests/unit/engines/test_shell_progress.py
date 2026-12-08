@@ -1,19 +1,16 @@
 # Responsibility: Verify a shell or surface run says what it is doing while it runs - its steps in plain words with
-#                 their numbers, a frame of its mesh so far - and that the worker waiting on it carries both to the
-#                 run's stream: the build's start, a line per step, a stored frame and its pointer.
+#                 their numbers - and that the worker waiting on it carries them to the run's stream: the build's
+#                 start and a line per step. No frame of the mesh so far is written, stored or pointed to.
 from __future__ import annotations
 
 import asyncio
-import base64
-import json
 import time
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from meshpipeline import artifact_keys as K
-from meshpipeline.contracts import mesh_partial, mesh_progress
+from meshpipeline.contracts import mesh_progress
 from meshpipeline.engines import mesher_stage
 from meshpipeline.engines import shell_progress as P
 
@@ -54,7 +51,7 @@ def test_a_process_that_is_not_a_run_writes_nothing(tmp_path):
     P.step("midsurface")
     P.first_mesh(_grid())
     P.quality_pass(1, _grid(), [], [])
-    assert not any((tmp_path / f).exists() for f in (mesher_stage.STEPS_FILE, mesher_stage.STAGE_FILE, P.PREVIEW_FILE))
+    assert not any((tmp_path / f).exists() for f in (mesher_stage.STEPS_FILE, mesher_stage.STAGE_FILE))
     assert not P.active()
 
 
@@ -99,12 +96,14 @@ def test_mesh_words_say_elements_and_the_quad_share():
     assert P.mesh_words(SimpleNamespace(n_elements=0, quads=[])) == "no elements"
 
 
-def test_the_first_mesh_is_said_and_its_frame_written(tmp_path):
+def test_the_first_mesh_is_said_and_no_picture_of_it_is_written(tmp_path):
+    # the viewer shows a mesh only once it is delivered (2026-12-07): no frame of the mesh so far, ever
     P.start(tmp_path)
     P.first_mesh(_grid())
-    assert _steps(tmp_path)[-1]["words"] == "First mesh done: 12 elements, 100% quads"
-    frame = json.loads((tmp_path / P.PREVIEW_FILE).read_text())
-    assert frame["partial"] is True and frame["is_mesh"] is False and frame["stage"] == "shell"
+    P.mesh_made(_grid(), 2, kept=True)
+    assert _steps(tmp_path)[0]["words"] == "First mesh done: 12 elements, 100% quads"
+    assert not (tmp_path / "mesh_preview.json").exists()
+    assert not any(hasattr(P, name) for name in ("preview", "frame_payload", "PREVIEW_FILE"))
 
 
 def test_a_better_mesh_is_said_and_a_mesh_tried_only_moves_the_count(tmp_path):
@@ -164,57 +163,9 @@ def test_a_pass_that_reads_as_the_last_one_said_is_not_said_again(tmp_path, monk
     assert [w.split(":")[0] for w in said] == ["Quality pass 1", "Quality pass 2", "Quality pass 5"], said
 
 
-# # the frame of the mesh so far
-
-def _decoded(frame: dict):
-    patch = frame["patches"][0]
-    pts = np.frombuffer(base64.b64decode(patch["points_b64"]), dtype=np.float32).reshape(-1, 3)
-    polys = np.frombuffer(base64.b64decode(patch["polys_b64"]), dtype=np.uint32)
-    return pts, polys
-
-
-def _sizes(polys) -> list[int]:
-    k, sizes = 0, []
-    while k < len(polys):
-        sizes.append(int(polys[k]))
-        k += int(polys[k]) + 1
-    return sizes
-
-
-def test_a_frame_carries_the_mesh_own_quads_and_triangles_in_metres():
-    frame = P.frame_payload(_grid(4, 3, trias=1))
-    pts, polys = _decoded(frame)
-    assert frame["kind"] == "polymesh" and frame["mesh_units"] == "m"
-    assert float(pts[:, 0].max()) == pytest.approx(0.04)
-    assert sorted(_sizes(polys)) == [3, 3] + [4] * 11
-
-
-def test_a_big_mesh_frame_is_its_skin_drawn_coarser(monkeypatch):
-    monkeypatch.setattr(P, "PREVIEW_MAX_ELEMENTS", 50)
-    frame = P.frame_payload(_grid(20, 20))
-    _pts, polys = _decoded(frame)
-    assert 0 < frame["patches"][0]["face_count"] <= 50
-    assert set(_sizes(polys)) == {3}
-
-
-def test_frames_are_written_at_most_once_a_minute_unless_forced(tmp_path):
-    P.start(tmp_path)
-    assert P.preview(_grid(), force=True)
-    assert not P.preview(_grid())
-    assert P.preview(_grid(), force=True)
-
-
-def test_no_frame_when_frames_are_off(tmp_path, monkeypatch):
-    monkeypatch.setattr(P, "PREVIEWS", False)
-    P.start(tmp_path)
-    P.first_mesh(_grid())
-    assert not (tmp_path / P.PREVIEW_FILE).exists()
-    assert _steps(tmp_path)[-1]["key"] == "shell_first"
-
-
 # # the waiting side
 
-def test_the_relay_reports_each_step_once_in_order_and_each_new_frame(tmp_path):
+def test_the_relay_reports_each_step_once_in_order(tmp_path):
     (tmp_path / mesher_stage.STEPS_FILE).write_text('{"key": "stale"}\n')     # an earlier run's notes
     relay = P.Relay(tmp_path)
     got: list[dict] = []
@@ -227,8 +178,8 @@ def test_the_relay_reports_each_step_once_in_order_and_each_new_frame(tmp_path):
         P.first_mesh(_grid())
         relay.poll()
         relay.poll()
-    keys = [g.get("key") or ("frame" if g.get("preview_path") else "?") for g in got]
-    assert keys == ["midsurface", "shell_faces", "shell_first", "frame"]
+    keys = [g.get("key") or "?" for g in got]
+    assert keys == ["midsurface", "shell_faces", "shell_first"]
     assert got[1]["n"] == 93
 
 
@@ -237,12 +188,6 @@ def test_coalesced_keeps_the_newest_count_of_a_run_and_every_line():
              {"key": "q", "words": "Quality pass 2"}, {"key": "f", "n": 9}]
     assert P.coalesced(steps) == [{"key": "a"}, {"key": "f", "n": 5}, {"key": "q", "words": "Quality pass 1"},
                                   {"key": "q", "words": "Quality pass 2"}, {"key": "f", "n": 9}]
-
-
-def test_a_run_id_is_a_digest_of_the_job_and_its_attempt(tmp_path):
-    a, b = P.run_id("job", tmp_path / "attempt_1"), P.run_id("job", tmp_path / "attempt_2")
-    assert len(a) == 64 and a != b
-    assert K.is_shell_frame_key(K.shell_frame_key(a, 1))
 
 
 class _Pub:
@@ -262,11 +207,7 @@ class _Pub:
         self.events.append(("meshing", engine, budget_s))
 
 
-def test_watched_starts_the_build_says_each_step_and_publishes_each_frame(tmp_path, monkeypatch):
-    stored: dict[str, bytes] = {}
-    dropped: list[str] = []
-    monkeypatch.setattr(mesh_partial, "_writer", lambda k, d: stored.__setitem__(k, d) or True, raising=False)
-    monkeypatch.setattr(mesh_partial, "_deleter", dropped.append, raising=False)
+def test_watched_starts_the_build_says_each_step_and_points_to_no_frame(tmp_path):
     pub = _Pub()
     frame = tmp_path / "frame.json"
 
@@ -293,12 +234,8 @@ def test_watched_starts_the_build_says_each_step_and_publishes_each_frame(tmp_pa
     assert said == ["Making the mid-surface", "Meshing the faces", "First mesh done: 9,412 elements, 96% quads"]
     faces = next(e for e in ev if e[0] == "narrate" and e[2] == "Meshing the faces")
     assert faces[3:] == (140, 227, "faces")
-    parts = [e for e in ev if e[0] == "partial"]
-    assert [p[1] for p in parts] == ["shell", "shell"]
-    assert all(K.is_shell_frame_key(p[2]) for p in parts) and parts[0][2] != parts[1][2]
-    assert set(stored) == {p[2] for p in parts}
-    # the frame before the newest is dropped when the newest lands, and the newest when the run ends
-    assert dropped == [parts[0][2], parts[1][2]]
+    # a frame an older run still writes is not published: the mesh is shown only once delivered
+    assert not [e for e in ev if e[0] == "partial"], ev
 
 
 def test_watched_without_a_publisher_is_only_the_block(tmp_path):
@@ -308,22 +245,3 @@ def test_watched_without_a_publisher_is_only_the_block(tmp_path):
 
     asyncio.run(_go())
 
-
-def test_the_frame_writer_takes_only_shell_frame_keys(monkeypatch):
-    stored: dict[str, bytes] = {}
-    monkeypatch.setattr(mesh_partial, "_writer", lambda k, d: stored.__setitem__(k, d) or True, raising=False)
-    assert not mesh_partial.write_frame("jobs/x/result.json", b"{}")
-    assert mesh_partial.write_frame(K.shell_frame_key("c" * 64, 1), b"{}")
-    assert list(stored) == [K.shell_frame_key("c" * 64, 1)]
-
-
-def test_shell_frame_keys_are_derived_never_named():
-    with pytest.raises(ValueError):
-        K.shell_frame_key("not-hex", 1)
-    with pytest.raises(ValueError):
-        K.shell_frame_key("d" * 64, 0)
-    key = K.shell_frame_key("d" * 64, 12)
-    assert key == "jobs/" + "d" * 64 + "/partial-shell-12.json"
-    assert K.is_partial_key(key) and K.is_shell_frame_key(key)
-    assert not K.is_shell_frame_key("jobs/" + "d" * 64 + "/partial-shell-0.json")
-    assert not K.is_shell_frame_key("jobs/" + "d" * 64 + "/../partial-shell-1.json")

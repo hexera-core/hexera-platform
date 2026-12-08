@@ -67,12 +67,6 @@ export function setResultHandler(fn) { onResult = fn || (() => {}); }
 let onCancel = () => {};
 export function setCancelHandler(fn) { onCancel = fn || (() => {}); }
 
-/* Installed by the entrypoint. A frame of the mesh-so-far exists: the stage says so and hands the
-   pointer on. Reading the bytes and drawing them is the application's (viewer/mesh_partial.js) -
-   this module renders and does not fetch. */
-let onMeshPartial = () => {};
-export function setMeshPartialHandler(fn) { onMeshPartial = fn || (() => {}); }
-
 /* What each lane mark means, in words: the dot's title and its name for a screen reader. The
    marks themselves are drawn by css/theme.css; `Stage.markOf` decides which one a lane earns. */
 /* how many design decisions the design row shows folded: the rest open with the row */
@@ -1247,8 +1241,6 @@ export const Stage = {
      mesher…" for the whole build): each new step the mesher reports (contracts/narration's words) is a line under the
      row, like the design's bullets - a step that ended ticked with its own time, the one running now marked. A count
      moving inside a step stays on the live line under them. */
-  // A FRAME OF THE MESH-SO-FAR was published: a pointer, never geometry - handed on to whoever draws it.
-  meshPartial(phase,key){onMeshPartial(phase,key);},
   // THE RECEIPT a phase published: deterministic rows. The design's is the row's decisions (in view);
   // any other row's is a folded step.
   receipt(agent,ev){if(!ev)return;

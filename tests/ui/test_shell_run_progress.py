@@ -1,15 +1,13 @@
 # Responsibility: Verify a shell run seen in a real browser: "Creating the mesh" starts when the mesher starts, its
 #                 steps read in plain words with their own numbers, a long run shows only its newest steps (the older
-#                 ones open with the row), a count of known things reads exact ("140 of 227 faces"), and a frame of
-#                 the mesh so far draws as a mesh being built.
-# Boundaries: the console's own modules in the page, fed through the one event dispatch; only the partial route is
-#             stood in for (engines/shell_progress publishes the events and frames this replays).
+#                 ones open with the row), a count of known things reads exact ("140 of 227 faces"), and a
+#                 `mesh_partial` event (an older run's log) draws nothing: the mesh shows only once delivered.
+# Boundaries: the console's own modules in the page, fed through the one event dispatch; fetch is only watched
+#             (engines/shell_progress publishes the events this replays).
 from __future__ import annotations
 
-import base64
 import json
 import re
-import struct
 
 import pytest
 from conftest import assert_clean
@@ -20,29 +18,16 @@ JOB = "shell-job"
 KEY = "jobs/" + "a" * 64 + "/partial-shell-1.json"
 
 
-def _frame() -> dict:
-    """A frame as engines/shell_progress.frame_payload writes it: a flat 2 x 1 quad shell, in metres."""
-    pts = [(x * 0.1, y * 0.1, 0.0) for y in (0, 1) for x in (0, 1, 2)]
-    flat = [c for p in pts for c in p]
-    polys = [4, 0, 1, 4, 3, 4, 1, 2, 5, 4]
-    return {"kind": "polymesh", "mesh_units": "m", "cell_stats": None, "is_mesh": False, "partial": True,
-            "stage": "shell",
-            "patches": [{"name": "shell", "type": "wall", "face_count": 2,
-                         "points_b64": base64.b64encode(struct.pack(f"<{len(flat)}f", *flat)).decode(),
-                         "polys_b64": base64.b64encode(struct.pack(f"<{len(polys)}I", *polys)).decode()}]}
-
-
 SETUP = """
   const { Stage } = await import('/static/js/render/stage.js');
   const { dispatch } = await import('/static/js/core/events.js');
   const { set: setState } = await import('/static/js/core/state.js');
   Stage.mount(); Stage.ensureProc();
   setState.jobId(__JOB__);
-  const FRAME = __FRAME__;
+  // every request the page makes while the run is on, watched (never answered differently)
+  window.__asked = [];
   const real = window.fetch.bind(window);
-  window.fetch = (u, o) => String(u).includes('/mesh/partial')
-    ? Promise.resolve(new Response(JSON.stringify(FRAME), {status: 200, headers: {'Content-Type': 'application/json'}}))
-    : real(u, o);
+  window.fetch = (u, o) => { window.__asked.push(String(u)); return real(u, o); };
   let cur = null;
   const ev = (e) => { cur = dispatch(e, Stage, cur); };
   // what engines/shell_progress.watched publishes for one noted step: the mesher's stage and its line
@@ -66,7 +51,7 @@ SETUP = """
 
 def _script(body: str) -> str:
     return ("(async () => {" + SETUP + body + "})()").replace("__JOB__", json.dumps(JOB)).replace(
-        "__FRAME__", json.dumps(_frame())).replace("__KEY__", json.dumps(KEY))
+        "__KEY__", json.dumps(KEY))
 
 
 def test_a_shell_run_says_its_steps_under_creating_the_mesh(live):
@@ -122,20 +107,32 @@ def test_an_estimate_still_reads_about(live):
     assert re.match(r"^Filling the volume · 1\.2M of about 1\.9M cells · \d", out["now"]), out
 
 
-def test_a_shell_frame_draws_as_a_mesh_being_built(live):
+def test_mesh_partial_events_show_no_mesh_until_delivery(live):
+    # The owner's call (2026-12-07): no half-built mesh on screen. A run (or an older run's replayed log) that
+    # emits `mesh_partial` events changes nothing in the viewer: nothing is fetched, nothing is drawn, the run
+    # is not finished, and the page throws nothing. The finished mesh appears only at delivery.
     out = live.evaluate(_script("""
+      const canvases = () => document.querySelectorAll('canvas').length;
+      const before = canvases();
       ev({type:'stage', stage:'builder'});
       ev({type:'narrate', stage:'builder', kind:'machine', text:'Meshing on this machine (8 cores)'});
       ev({type:'meshing', stage:'builder', engine:'gmsh', budget_s:2400});
       ev({type:'mesh_partial', stage:'builder', phase:'shell', object_key:__KEY__});
-      await settle(2500);
-      const box = document.getElementById('mesh-partial-' + __JOB__);
-      return {panel: !!box, caption: box ? box.querySelector('.v-count').textContent : '',
-              downloads: box ? box.querySelectorAll('.v-dl,.v-dlbtn,.rp-dl').length : -1};
+      step('shell_first', 'refine', 'First mesh done: 9,412 elements, 96% quads');
+      ev({type:'mesh_partial', stage:'builder', phase:'shell', object_key:__KEY__.replace('-1.json', '-2.json')});
+      ev({type:'mesh_partial', stage:'builder', phase:'castellated', object_key:'jobs/op-1/partial-castellated.json'});
+      await settle(1500);
+      return {asked: window.__asked.filter(u => u.includes('/mesh/partial')).length,
+              partial: document.querySelectorAll('[id^="mesh-partial-"], .mp-view').length,
+              viewer: !!document.getElementById('viewer-' + __JOB__),
+              canvases: canvases() - before, finished: !!Stage.finished,
+              hook: typeof Stage.meshPartial, now: view().now};
     """.replace("__JOB__", json.dumps(JOB))), timeout=120)
-    assert out["panel"] and out["downloads"] == 0, out
-    assert out["caption"] == "Mesh being built · not the finished mesh", out
-    assert_clean(live, "a shell run's frame")
+    assert out["asked"] == 0 and out["partial"] == 0 and out["viewer"] is False, out
+    assert out["canvases"] == 0 and out["finished"] is False and out["hook"] == "undefined", out
+    # the run's own line carries on as if the events were never there
+    assert out["now"].startswith("First mesh done: 9,412 elements, 96% quads"), out
+    assert_clean(live, "a run that emits mesh_partial events")
 
 
 def test_a_line_another_row_says_is_not_said_again_under_creating(live):

@@ -2596,13 +2596,11 @@ def _once(name: str) -> bool:
 
 def _said_made(mesh: ShellMesh, n: int, *, kept: bool) -> None:
     """The run's live line for whole mesh `n` of this shell mesh (_so_far): the first mesh, when its path's first mesh
-    was not said already (_first_said); a better or another mesh after it; the first path's own mesh: its frame."""
+    was not said already (_first_said); a better or another mesh after it."""
     if _once("first"):
         PROG.first_mesh(mesh)
     elif n > 1:
         PROG.mesh_made(mesh, n, kept=kept)
-    elif kept:
-        PROG.preview(mesh)
 
 
 def _first_said(mesh: ShellMesh) -> None:

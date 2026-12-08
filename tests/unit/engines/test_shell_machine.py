@@ -316,39 +316,3 @@ def test_the_steps_on_the_last_beacon_are_said_before_the_result_and_waited_for(
     assert by_then == ["Getting the mesher ready", "Making the mid-surface",
                        "Setting the element sizes: about 1,194 elements planned", "Meshing the faces"], by_then
 
-
-def test_the_shell_frames_watcher_publishes_each_new_frame_and_tidies(tmp_path, monkeypatch):
-    from meshpipeline.adapters.mesh_execution import gcs_exchange
-    from meshpipeline.artifact_keys import is_shell_frame_key
-    from meshpipeline.engines.shell_progress import PREVIEW_FILE
-    from meshpipeline.runtime import mesh_runner
-
-    up: list[tuple] = []
-    gone: list[str] = []
-    monkeypatch.setattr(gcs_exchange, "upload_shell_frame",
-                        lambda uri, k, data: up.append((k, data)) or gcs_exchange.shell_frame_beside(uri, k)[1])
-    monkeypatch.setattr(gcs_exchange, "delete_exchange_object", lambda key, bucket="": gone.append(key))
-    partial: dict = {}
-    stop = threading.Event()
-    uri = "gs://bkt/jobs/" + "e" * 64 + "/output.tar.gz"
-    t = threading.Thread(target=mesh_runner._shell_frames_watch, args=(str(tmp_path), uri, stop, partial),
-                         kwargs={"every_s": 0.02})
-    t.start()
-    try:
-        (tmp_path / PREVIEW_FILE).write_text('{"n": 1}')
-        deadline = time.time() + 5
-        while time.time() < deadline and len(up) < 1:
-            time.sleep(0.02)
-        time.sleep(0.05)
-        (tmp_path / PREVIEW_FILE).write_text('{"n": 2, "more": true}')
-        while time.time() < deadline and len(up) < 2:
-            time.sleep(0.02)
-    finally:
-        stop.set()
-        t.join(2)
-    assert [k for k, _d in up] == [1, 2]
-    assert is_shell_frame_key(partial["partial_key"]) and partial["partial_stage"] == "shell"
-    assert partial["partial_key"].endswith("/partial-shell-2.json") and ("e" * 64) in partial["partial_key"]
-    # the first frame dropped when the second landed, the second when the run was done
-    assert gone == [partial["partial_key"].replace("-2.json", "-1.json"), partial["partial_key"]]
-
