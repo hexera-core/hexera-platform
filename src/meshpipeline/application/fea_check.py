@@ -81,14 +81,17 @@ def piece_count(facts: dict | None) -> int | None:
 
 
 def clean_words(facts: dict | None) -> tuple[bool | None, str]:
-    """The clean check (cad/validity, #224) in plain words: (clean yes/no/unknown, one sentence)."""
-    v = (facts or {}).get("validity") or {}
+    """The CAD check in plain words: (clean yes/no/unknown, one sentence). The verdict is the CAD repair's own
+    inspection (application/intake_cad_check), so the stage and the repair never disagree about what is wrong."""
+    from meshpipeline.application import intake_cad_check as ICC
+
+    v = (facts or {}).get(ICC.FACT_KEY) or {}
     clean = v.get("clean")
     summary = str(v.get("summary") or "").strip()
-    if v.get("kind") in ("unchecked", "check_failed") or clean not in (True, False):
-        return None, summary or "The clean check did not run on this file."
+    if clean not in (True, False):
+        return None, summary or ICC.UNCHECKED_SUMMARY
     if clean is True:
-        return True, summary or "The geometry is clean."
+        return True, summary or ICC.CLEAN_SUMMARY
     return False, summary or "The geometry is not clean."
 
 
@@ -270,41 +273,15 @@ TRY_ANYWAY = ("The mesh will be tried anyway: if it fails at that spot, the part
 
 
 def warnings(facts: dict | None) -> list[str]:
-    """MESH-1: what the broken-CAD checks found on a part a closed solid can be read from - each a
-    WARNING the user can go on past, never a stop: a face crossing another of its body, a paper-thin
-    fold, and what the clean check calls not closed or not valid. Confirmed only when two independent
-    measures agree (cad/suspect_defects)."""
-    from meshpipeline.cad import suspect_defects as SD
-    from meshpipeline.cad.fea_assembly import FACT_KEY as ASM_KEY
-    from meshpipeline.cad.fea_measure import FACT_KEY
+    """MESH-1: what the CAD check found on a part a closed solid can be read from - each a WARNING the user can go
+    on past, never a stop: every problem the CAD repair's own inspection reports (application/intake_cad_check),
+    in its words, with where it is."""
+    from meshpipeline.application import intake_cad_check as ICC
 
     f = facts or {}
     if not has_solid(f):
         return []
-    raw = f.get(FACT_KEY)
-    measured: dict = raw if isinstance(raw, dict) else {}
-    rec = measured.get(ASM_KEY) if isinstance(measured, dict) else None
-    names = {str(p.get("id")): str(p.get("name") or "") for p in (rec or {}).get("parts") or [] if isinstance(p, dict)}
-    many = (body_count(f) or 0) > 1
-    out: list[str] = []
-    seen: set = set()
-    for sus in (measured or {}).get("suspects") or []:
-        if not isinstance(sus, dict):
-            continue
-        key = (sus.get("kind"), int(sus.get("body") or 0), tuple(sorted(sus.get("faces") or [])))
-        if key in seen:
-            continue
-        seen.add(key)
-        who = (_part_label(f"Part_{int(sus.get('body') or 0)}", names.get(f"Part_{int(sus.get('body') or 0)}", ""))
-               if many and sus.get("body") else "The part")
-        out.append(SD.words(sus, who))
-    v = f.get("validity") or {}
-    found = {str(r.get("code")) for r in v.get("reasons") or []
-             if isinstance(r, dict) and str(r.get("severity") or "error") == "error"}
-    said = [words for code, words in NOT_SOLID_REASONS if code in found
-            and not (code == "bodies_overlap" and many)]
-    if said:
-        out.append(f"The clean check says {' and '.join(said[:2])}, though a solid can be read from the file.")
+    out = ICC.problem_lines(f)
     if out:
         out.append(TRY_ANYWAY)
     return out
@@ -346,41 +323,19 @@ def blocker(facts: dict | None, messages=None, *, live: bool = True) -> tuple[st
     return "", "", ""
 
 
-#: What a suspect is, in the clean check's one line on the stage.
-_SUSPECT_SHORT = {"fold": "a paper-thin fold", "self_overlap": "self-crossing faces"}
-
-
 def clean_line(facts: dict | None, clean: bool | None, blocked: str, found: list[str] | None = None) -> str:
-    """The clean check in ONE short line for the stage ("Clean", "Part_7 may have self-crossing faces - we'll still
-    try", "Not a closed solid"); the full words open under it (fea_view's clean_details)."""
-    from meshpipeline.cad.fea_assembly import FACT_KEY as ASM_KEY
-    from meshpipeline.cad.fea_measure import FACT_KEY
+    """The CAD check in ONE short line for the stage ("Clean", "2 problems - we'll still try", "Not a closed
+    solid"); the full words open under it (fea_view's clean_details)."""
+    from meshpipeline.application import intake_cad_check as ICC
 
     if blocked:
         return "Not a closed solid"
-    f = facts or {}
-    raw = f.get(FACT_KEY)
-    measured: dict = raw if isinstance(raw, dict) else {}
-    rec = measured.get(ASM_KEY)
-    names = {str(p.get("id")): str(p.get("name") or "") for p in (rec or {}).get("parts") or [] if isinstance(p, dict)}
-    many = (body_count(f) or 0) > 1
-    whos: dict[str, set] = {}
-    for sus in measured.get("suspects") or []:
-        if not isinstance(sus, dict):
-            continue
-        pid = f"Part_{int(sus.get('body') or 0)}"
-        who = (names.get(pid) or pid) if many and sus.get("body") else ("A part" if many else "The part")
-        whos.setdefault(who, set()).add(str(sus.get("kind") or "self_overlap"))
-    if whos:
-        kinds = set().union(*whos.values())
-        what = _SUSPECT_SHORT.get(next(iter(kinds)), "faces to check") if len(kinds) == 1 else "faces to check"
-        who = next(iter(whos)) if len(whos) == 1 else f"{len(whos)} parts"
-        return f"{who} may have {what} - we'll still try"
     if clean is True and not (warnings(facts) if found is None else found):
         return "Clean"
     if clean is None:
         return "Not checked"
-    return "Not clean - we'll still try"
+    n = int(((facts or {}).get(ICC.FACT_KEY) or {}).get("count") or 0)
+    return f"{n} problem{'s' if n != 1 else ''} - we'll still try" if n else "Not clean - we'll still try"
 
 
 def clean_details(said: str, clean: bool | None, found: list[str]) -> list[str]:

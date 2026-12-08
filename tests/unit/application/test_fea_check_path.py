@@ -28,12 +28,12 @@ def test_the_stage_waits_for_the_purpose_then_opens_on_the_right_path():
 
 
 def test_the_view_says_the_bodies_and_the_clean_check_in_plain_words():
-    clean = {"solids": 1, "validity": {"clean": True, "kind": "brep", "summary": "The geometry is clean."}}
+    clean = {"solids": 1, "cad_check": {"clean": True, "summary": "The geometry is clean."}}
     view = fea_check.fea_view(clean)
     assert view["bodies"] == 1 and view["clean"] is True and "assembly" not in view
     assert view["question"] == "Is this your part and are the units right?"
-    dirty = {"solids": 1, "validity": {"clean": False, "kind": "brep",
-                                       "summary": "The geometry is not clean: 2 faces overlap"}}
+    dirty = {"solids": 1, "cad_check": {"clean": False, "count": 2,
+                                        "summary": "The geometry is not clean: 2 faces overlap"}}
     assert fea_check.fea_view(dirty)["clean_summary"].startswith("The geometry is not clean")
     assert fea_check.fea_view({"solids": 1})["clean"] is None
 
@@ -41,13 +41,13 @@ def test_the_view_says_the_bodies_and_the_clean_check_in_plain_words():
 def test_the_declared_clean_check_says_what_the_stage_said():
     # the Confirmed card read "Not clean - we'll still try" for a part the stage never checked, and for a
     # part the stage called clean the declaration could still say clean where the stage had flagged faces
-    clean = {"solids": 1, "validity": {"clean": True, "kind": "brep", "summary": "The geometry is clean."}}
+    clean = {"solids": 1, "cad_check": {"clean": True, "summary": "The geometry is clean."}}
     assert fea_check.declared_clean(clean) == "The geometry is clean."
-    unchecked = {"solids": 1, "validity": {"kind": "unchecked", "summary": "The geometry was not checked."}}
+    unchecked = {"solids": 1, "cad_check": {"clean": None, "summary": "Not checked: the CAD check did not run."}}
     assert fea_check.fea_view(unchecked)["clean_short"] == "Not checked"
     assert fea_check.declared_clean(unchecked).startswith("Not checked")
-    dirty = {"solids": 1, "validity": {"clean": False, "kind": "brep",
-                                       "summary": "The geometry is not clean: 2 faces overlap"}}
+    dirty = {"solids": 1, "cad_check": {"clean": False, "count": 2,
+                                        "summary": "The geometry is not clean: 2 faces overlap"}}
     short = fea_check.fea_view(dirty)["clean_short"]
     assert fea_check.declared_clean(dirty).startswith(short)
 

@@ -532,9 +532,11 @@ def test_a_part_that_overlaps_itself_is_a_warning_named_and_the_mesh_is_tried():
     assert fea_check.blocker(facts) == ("", "", "")
     view = fea_check.fea_view(facts)
     assert view["can_proceed"] is True and view["single_part_only"] == ""
-    said = " ".join(view["warnings"])
-    assert "Part Housing (Part_1) may have faces crossing each other at Part_1_Face_" in said
-    assert fea_check.TRY_ANYWAY in said and fea_check.TRY_ANYWAY in view["clean_summary"]
+    # the self-overlap is still measured for the FEA engine, but the stage's warnings are the CAD check's - the
+    # repair's own inspection (application/intake_cad_check), not the old suspects
+    from meshpipeline.cad.fea_measure import FACT_KEY
+    assert any(s.get("faces") for s in facts[FACT_KEY].get("suspects") or [])
+    assert view["warnings"] == []
 
 
 def test_a_single_part_that_overlaps_itself_is_a_warning_too():
@@ -542,8 +544,7 @@ def test_a_single_part_that_overlaps_itself_is_a_warning_too():
 
     facts = _stage_facts(_self_crossing_solid())
     assert fea_check.blocker(facts) == ("", "", "")
-    said = fea_check.warnings(facts)
-    assert said and said[0].startswith("The part may have faces crossing each other at Face_")
+    assert fea_check.warnings(facts) == []      # the stage speaks the CAD check's words, not the suspects
 
 
 def test_parts_that_pass_into_each_other_are_no_stop_and_nothing_is_healed():

@@ -806,6 +806,14 @@ def _scout(*, session_id: str, owner_id: str, source: dict, interpretation: dict
         early_verdict = _start_clean_verdict(fetched, canonical, work)
         if early_verdict is not None:
             children.callback(early_verdict.close)      # a scout that stops takes its children with it
+        # THE CAD CHECK - WHAT IS WRONG WITH THE FILE - IS THE REPAIR'S OWN INSPECTION (application/intake_cad_check):
+        # the call the build's repair step makes, on the same file, beside the scout on another core
+        from meshpipeline.application import intake_cad_check
+
+        cad_task = intake_cad_check.task_for(ref, canonical.path, interpretation)
+        cad_check = intake_cad_check.start(cad_task, work)
+        if cad_check is not None:
+            children.callback(cad_check.close)
         # A WHOLE THERMAL MODEL (ECXML) IS SHOWN AS ONE: the file names every part, its material
         # and power, the fans, the vents and the room air, so nothing is pictured, named, turned
         # upright, measured from triangles or given an opening role - the thermal view is built
@@ -814,6 +822,8 @@ def _scout(*, session_id: str, owner_id: str, source: dict, interpretation: dict
         if thermal_sidecar is not None and check_mode_of(canonical.source_format) == THERMAL_CHECK:
             if early_verdict is not None:
                 early_verdict.close()
+            if cad_check is not None:
+                cad_check.close()
             return _scout_thermal(session_id, ref, fetched, canonical, thermal_sidecar)
         placed = bool(canonical.physics.get("placed_parts"))
         # AIR-tmp1..5: A FILE THAT IS THE AIR ROUND A PART (or big sheets round a small one) is read as the part
@@ -843,6 +853,7 @@ def _scout(*, session_id: str, owner_id: str, source: dict, interpretation: dict
         # whether the upload is CLEAN (cad/validity): the contract a mesh is promised on
         facts["validity"] = clean_verdict(fetched, canonical, started=early_verdict)
         _publish_validity(session_id, ref, facts["validity"])
+        facts[intake_cad_check.FACT_KEY] = intake_cad_check.collect(cad_check, cad_task)
         # THE PART'S NAME FROM THE FILE (cad/part_name): a STEP's own product name, else the upload's
         # file name - what every stage shows when no model names the part (an FEA part never asks one)
         from meshpipeline.cad.part_name import file_stem_name, part_name, upload_name
@@ -852,9 +863,10 @@ def _scout(*, session_id: str, owner_id: str, source: dict, interpretation: dict
         facts["file_name"] = file_stem_name(ref.original_filename)
         # ...and as it was uploaded, for the check panel's header: never re-cased or re-spaced
         facts["upload_name"] = upload_name(ref.original_filename)
-        if facts["validity"].get("clean") is not True and (facts["validity"].get("kind") != "unchecked"
-                                                          or facts["validity"].get("rule") == CLEAN_CHECK_RULE):
-            facts["notes"].append(facts["validity"]["summary"])
+        # what is wrong with the file, as the repair says it - one note, only when something is
+        said = facts[intake_cad_check.FACT_KEY]
+        if said.get("clean") is False:
+            facts["notes"].append(said["summary"])
         # a thermal model's physics (ECXML: materials, powers, fans, vents...), kept whole beside
         # the session's check so a later solver step - or the user - has all of it
         thermal = thermal_sidecar

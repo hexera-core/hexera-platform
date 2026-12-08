@@ -1,43 +1,45 @@
-# Responsibility: Verify the few words the FEA stage's sleek panel shows in one line: the clean check ("Clean", a part
-# that may have self-crossing faces "- we'll still try", "Not a closed solid") with its full words kept for the
-# fold under it, the panel's title (an assembly is named after its file, never after its first body), and what a
-# shell leaves out in a few words (the full sentence kept for the tooltip).
+# Responsibility: Verify the few words the FEA stage's sleek panel shows in one line: the CAD check ("Clean", "2 problems
+# - we'll still try", "Not a closed solid") - the CAD repair's own inspection (application/intake_cad_check) - with its
+# full words kept for the fold under it, the panel's title (an assembly is named after its file, never after its
+# first body), and what a shell leaves out in a few words (the full sentence kept for the tooltip).
 # Boundaries: pure over facts and summaries built here; nothing is stored, no CAD is read.
 from __future__ import annotations
 
 from meshpipeline.application import fea_check as F
+from meshpipeline.application import intake_cad_check as ICC
 from meshpipeline.application import shell_check as SC
 from meshpipeline.cad.fea_assembly import FACT_KEY as ASM_KEY
 from meshpipeline.cad.fea_measure import FACT_KEY
 
 CLEAN = {"clean": True, "summary": "The geometry is clean."}
+CHECKED_CLEAN = ICC.view({"status": "clean", "defects": []})
 
 
 def _asm(n: int = 3, suspects: list | None = None, **extra) -> dict:
     parts = [{"id": f"Part_{k}", "name": f"Bracket {k}"} for k in range(1, n + 1)]
-    return {"solids": n, "source_format": "step", "validity": dict(CLEAN),
+    return {"solids": n, "source_format": "step", "validity": dict(CLEAN), ICC.FACT_KEY: dict(CHECKED_CLEAN),
             FACT_KEY: {ASM_KEY: {"parts": parts, "interfaces": []}, "suspects": suspects or []}, **extra}
 
 
 def test_a_clean_part_is_one_word_with_nothing_to_open():
-    v = F.fea_view({"solids": 1, "source_format": "step", "validity": dict(CLEAN)})
+    v = F.fea_view({"solids": 1, "source_format": "step", "validity": dict(CLEAN), ICC.FACT_KEY: dict(CHECKED_CLEAN)})
     assert v["clean_short"] == "Clean" and v["clean_details"] == []
 
 
-def test_a_suspect_part_is_named_in_one_line_and_its_words_open_under_it():
-    v = F.fea_view(_asm(3, [{"kind": "self_overlap", "body": 2, "faces": ["Face_4", "Face_9"], "confirmed": True}]))
-    assert v["clean_short"] == "Bracket 2 may have self-crossing faces - we'll still try"
-    assert any("Face_4" in d for d in v["clean_details"])
+def test_the_repairs_problems_are_counted_in_one_line_and_their_words_open_under_it():
+    found = ICC.view({"status": "repairable", "defects": [
+        {"code": "self_intersection", "severity": "error", "count": 2, "entities": ["face:4", "face:9"]}]})
+    v = F.fea_view({**_asm(3), ICC.FACT_KEY: found})
+    assert v["clean_short"] == "2 problems - we'll still try"
+    assert any("faces 4 and 9" in d for d in v["clean_details"])
     assert F.TRY_ANYWAY not in v["clean_details"]           # the line already says we'll still try
     assert v["clean_summary"]                                # the long words are still served whole
 
 
-def test_several_suspect_parts_are_counted_and_a_fold_is_said_as_one():
-    sus = [{"kind": "self_overlap", "body": 1, "faces": ["Face_1"]}, {"kind": "self_overlap", "body": 3, "faces": ["Face_2"]}]
-    assert F.fea_view(_asm(3, sus))["clean_short"] == "2 parts may have self-crossing faces - we'll still try"
-    one = F.fea_view({"solids": 1, "source_format": "step", "validity": dict(CLEAN),
-                      FACT_KEY: {"suspects": [{"kind": "fold", "body": 1, "faces": ["Face_1", "Face_2"]}]}})
-    assert one["clean_short"] == "The part may have a paper-thin fold - we'll still try"
+def test_the_old_suspects_no_longer_speak_on_the_stage():
+    sus = [{"kind": "self_overlap", "body": 1, "faces": ["Face_1"]}, {"kind": "fold", "body": 3, "faces": ["Face_2"]}]
+    v = F.fea_view(_asm(3, sus))
+    assert v["clean_short"] == "Clean" and v["clean_details"] == []
 
 
 def test_a_part_the_check_could_not_judge_says_so():
