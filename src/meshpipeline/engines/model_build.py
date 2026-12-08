@@ -58,6 +58,9 @@ class Body:
     ids: np.ndarray | None = None          # its nodes' global ids
     xyz: np.ndarray | None = None          # their coordinates
     kind: str = ""                          # shell | solid | none
+    material: str = "aluminium"             # a key of model_deck.MATERIALS
+    thickness: float | None = None          # a shell's wall the spec sets (mm), else the plate's own
+    label: str = ""                         # the body's plain name
     holes: list = field(default_factory=list)
     record: dict = field(default_factory=dict)
 
@@ -93,16 +96,41 @@ def _fastener(solid) -> tuple | None:
     return got if across <= FASTENER_ACROSS * 2 * r * 1.5 else None
 
 
-def read_bodies(step: Path | str, names: list[str] | None, spec: msp.ModelSpec) -> tuple[list[Body], dict]:
-    from meshpipeline.cad.scout import read_cad
+def scaled(shapes: list, factor: float) -> list:
+    """Shapes scaled about the origin (a staged file in metres to the builder's millimetres)."""
+    if abs(float(factor) - 1.0) < 1e-12:
+        return list(shapes)
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.gp import gp_Pnt, gp_Trsf
 
-    solids = pp.solids_of(read_cad(step))
+    tr = gp_Trsf()
+    tr.SetScale(gp_Pnt(0, 0, 0), float(factor))
+    return [BRepBuilderAPI_Transform(s, tr, True).Shape() for s in shapes]
+
+
+def read_bodies(step: Path | str | None, names: list[str] | None, spec: msp.ModelSpec, *,
+                solids: list | None = None) -> tuple[list[Body], dict]:
+    """The bodies, read from `step` (millimetres) or given as `solids` (millimetres, in the order the spec names
+    them Part_1..Part_N)."""
+    if solids is None:
+        from meshpipeline.cad.scout import read_cad
+
+        solids = pp.solids_of(read_cad(step))
     nm = _names(len(solids), names)
     bodies, fasteners = [], {}
     for k, (s, name) in enumerate(zip(solids, nm, strict=True)):
         b = Body(name=name, solid=s)
         bs = spec.bodies.get(name) or spec.bodies.get(f"Part_{k + 1}") or msp.BodySpec()
         b.order = int(bs.element_order or 1)
+        b.label = bs.name or name
+        if bs.material:
+            if str(bs.material) in md.MATERIALS:
+                b.material = str(bs.material)
+            else:
+                b.record["material_not_known"] = (f"{bs.material} is not in the deck's material table: aluminium "
+                                                  "is written for it")
+        b.record["material"] = b.material
+        b.thickness = bs.thickness_mm
         fa = _fastener(s) if bs.treatment is None else None
         if fa is not None:
             fasteners[name] = fa
@@ -168,11 +196,18 @@ def _mesh_body(m: md.Model, b: Body, work: Path) -> None:
                     if tv <= 0:
                         b.record.setdefault("notes", []).append(f"{len(sel)} {kind} in no cell: left out")
                         continue
+                    zs = z[sel]
+                    if b.thickness:
+                        # the wall the spec sets: one thickness, on the plate's middle
+                        tv, zs = float(b.thickness), np.zeros(len(sel))
                     pid = next((p for p, v in m.props.items() if v.get("body") == b.name and v["kind"] == "PSHELL"
                                 and abs(v["t"] - tv) < 1e-9), None) or m.new_pid(
-                        {"kind": "PSHELL", "t": float(tv), "body": b.name, "label": f"{b.name} shell t={tv:g} mm"})
-                    m.blocks.append(md.Block(kind, ids[conn[sel]], pid, b.name, zoffs=z[sel]))
+                        {"kind": "PSHELL", "t": float(tv), "body": b.name, "mat": b.material,
+                         "label": f"{b.label} shell t={tv:g} mm"})
+                    m.blocks.append(md.Block(kind, ids[conn[sel]], pid, b.name, zoffs=zs))
             b.ids, b.xyz, b.kind = ids, sh.xyz, "shell"
+            if b.thickness:
+                b.record["thickness_set_mm"] = float(b.thickness)
             b.record.update(mesh="projected plate shell", quads=int(nq), trias=int(len(sh.trias)),
                             thickness_mm=sorted({float(v) for v in np.round(sh.thickness, 4)}),
                             zoffs_mm=sorted({float(v) for v in np.round(sh.zoffs, 4)}), flat_notes=flat.notes[:5])
@@ -181,7 +216,7 @@ def _mesh_body(m: md.Model, b: Body, work: Path) -> None:
             flat = ps.mesh_flat(pr, work / b.name, size_mm=b.size, part=b.name)
             sw = ps.sweep(pr, flat, b.size)
             ids = m.add_nodes(sw.xyz)
-            pid = m.new_pid({"kind": "PSOLID", "body": b.name, "label": f"{b.name} solid"})
+            pid = m.new_pid({"kind": "PSOLID", "body": b.name, "mat": b.material, "label": f"{b.label} solid"})
             if len(sw.hexa):
                 m.blocks.append(md.Block("CHEXA", ids[sw.hexa], pid, b.name))
             if len(sw.penta):
@@ -203,7 +238,7 @@ def _mesh_body(m: md.Model, b: Body, work: Path) -> None:
 
 def _add_solid(m: md.Model, b: Body, got) -> None:
     ids = m.add_nodes(got.xyz)
-    pid = m.new_pid({"kind": "PSOLID", "body": b.name, "label": f"{b.name} solid"})
+    pid = m.new_pid({"kind": "PSOLID", "body": b.name, "mat": b.material, "label": f"{b.label} solid"})
     for kind, conn in got.blocks.items():
         if len(conn):
             m.blocks.append(md.Block(kind, ids[conn], pid, b.name))
@@ -403,7 +438,25 @@ def make_bonds(m: md.Model, bodies: dict[str, Body], spec: msp.ModelSpec) -> dic
 
 # --------------------------------------------------------------------------------------------------- constraints
 
-def _circle_for(feature: str, circles: list[bj.BoltCircle]) -> bj.BoltCircle | None:
+def _circle_for(feature: str, circles: list[bj.BoltCircle], places: dict | None = None,
+                holes: dict[str, list] | None = None) -> bj.BoltCircle | None:
+    """The bolt circle a constraint names: a hole group of the intake (`places`, by its id: the circle found on its
+    body nearest its ring, else its own holes as one), a circle's name, or its body."""
+    place = (places or {}).get(feature.strip())
+    if place:
+        part = str(place.get("part") or "")
+        ring_r = float(place["ring_diameter_mm"]) / 2 if place.get("ring_diameter_mm") else None
+        centre = np.asarray(place["centre_mm"], float) if place.get("centre_mm") else None
+        on = [c for c in circles if c.body == part] or ([] if part else list(circles))
+        if on:
+            def far(c: bj.BoltCircle) -> float:
+                return ((abs(c.radius - ring_r) if ring_r else 0.0)
+                        + (float(np.linalg.norm(c.centre - centre)) if centre is not None and len(centre) == 3
+                           else 0.0) + (abs(len(c.holes) - int(place.get("count") or len(c.holes)))))
+            return min(on, key=far)
+        own = _place_holes(place, (holes or {}).get(part) or [])
+        if own is not None:
+            return own
     f = feature.strip().lower()
     for c in circles:
         if f in (c.name.lower(), c.body.lower(), "bolt_circle", "interface", "circular_interface"):
@@ -412,6 +465,29 @@ def _circle_for(feature: str, circles: list[bj.BoltCircle]) -> bj.BoltCircle | N
         body = f.rsplit(".", 1)[0]
         return next((c for c in circles if c.body.lower() == body), None)
     return None
+
+
+def _place_holes(place: dict, holes: list) -> bj.BoltCircle | None:
+    """A hole group the intake measured that stands on no fitted circle: its own holes (the body's holes within a
+    radius of the group's centres) as one group, its middle as the centre."""
+    cs = [np.asarray(c, float) for c in place.get("centres_mm") or [] if len(c) == 3]
+    if not cs or not holes:
+        return None
+    got = []
+    for h in holes:
+        line = [h.at(h.lo), h.at(h.hi)]
+        for c in cs:
+            # distance from the group's centre point to the hole's axis segment
+            a, b = line
+            t = float(np.clip((c - a) @ (b - a) / max(float((b - a) @ (b - a)), 1e-12), 0, 1))
+            if float(np.linalg.norm(a + t * (b - a) - c)) <= max(1.0, 0.6 * h.radius):
+                got.append(h)
+                break
+    if not got:
+        return None
+    ctr = np.mean([h.centre for h in got], axis=0)
+    r = float(np.mean([np.linalg.norm(h.centre - ctr) for h in got]))
+    return bj.BoltCircle(body=got[0].body, centre=ctr, axis=got[0].axis, radius=r, holes=got, residual=float("nan"))
 
 
 def make_constraints(m: md.Model, bodies: dict[str, Body], circles: list[bj.BoltCircle], spec: msp.ModelSpec,
@@ -424,7 +500,7 @@ def make_constraints(m: md.Model, bodies: dict[str, Body], circles: list[bj.Bolt
     out = []
     for c in cons:
         how, feature = msp.target(c.at)
-        circle = _circle_for(feature, circles)
+        circle = _circle_for(feature, circles, spec.places, {k: b.holes for k, b in bodies.items()})
         if how == "face" or circle is None:
             out.append({"at": c.at, "made": False,
                         "why": "no bolt circle found for it" if how != "face" else
@@ -468,13 +544,15 @@ def make_constraints(m: md.Model, bodies: dict[str, Body], circles: list[bj.Bolt
 
 # ---------------------------------------------------------------------------------------------------- the build
 
-def build(step: Path | str, work: Path | str, *, names: list[str] | None = None, spec_raw: dict | None = None,
-          title: str = "Hexera model") -> tuple[md.Model, dict]:
+def build(step: Path | str | None, work: Path | str, *, names: list[str] | None = None,
+          spec_raw: dict | None = None, title: str = "Hexera model", solids: list | None = None
+          ) -> tuple[md.Model, dict]:
+    """The model the spec asks for. `step` in millimetres, or `solids` (millimetres, Part_1..Part_N in order)."""
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     spec = msp.read_spec(spec_raw)
-    bodies, fasteners = read_bodies(step, names, spec)
+    bodies, fasteners = read_bodies(step, names, spec, solids=solids)
     by = {b.name: b for b in bodies}
     rec: dict = {"units": md.UNITS, "spec": spec_raw or {}, "spec_extra": spec.extra, "bodies": {}}
     # joints from the CAD (before meshing: the holes are the CAD's)
@@ -525,9 +603,17 @@ def build(step: Path | str, work: Path | str, *, names: list[str] | None = None,
                            if b.treatment != "leave_out" and b.kind != "none"))
     filled = float(sum(b.prism.filled_mm3 for b in bodies if b.prism and b.kind in ("shell", "solid")
                        and b.record.get("mesh") in ("projected plate shell", "swept hexahedra")))
-    rec.update(cad_volume_mm3=round(cad_volume, 3), filled_cross_holes_mm3=round(filled, 3),
-               counts=m.count(), nodes=len(m.xyz), seconds=round(time.time() - t0, 1),
-               analysis=list(spec.analysis))
+    def rho(b: Body) -> float:
+        return float(md.MATERIALS.get(b.material, md.ALUMINIUM)["rho"])
+
+    cad_mass = float(sum((b.prism.volume_mm3 if b.prism else pp.volume(b.solid)) * rho(b) for b in bodies
+                         if b.treatment != "leave_out" and b.kind != "none"))
+    filled_mass = float(sum(b.prism.filled_mm3 * rho(b) for b in bodies if b.prism and b.kind in ("shell", "solid")
+                            and b.record.get("mesh") in ("projected plate shell", "swept hexahedra")))
+    rec.update(cad_volume_mm3=round(cad_volume, 3), filled_cross_holes_mm3=round(filled, 3), cad_mass_t=cad_mass,
+               filled_mass_t=filled_mass, counts=m.count(), nodes=len(m.xyz), seconds=round(time.time() - t0, 1),
+               analysis=list(spec.analysis), modes=int(spec.modes or md.MODES), fmax_hz=spec.fmax_hz,
+               labels={b.name: b.label for b in bodies})
     m.notes += ["Bodies: " + ", ".join(f"{b.name} {b.record.get('mesh', b.treatment)}" for b in bodies) + ".",
                 f"Bolts: {len(rec['bolts']['made'])} CBUSH, spiders "
                 + ("RBE3" if any(c.spider == "RBE3" for c in spec.connections) else "RBE2") + "; stiffness "
@@ -548,13 +634,17 @@ def write_decks(m: md.Model, rec: dict, out: Path | str) -> dict:
         files["abaqus_static"] = ("abaqus_static_grav.inp", md.write_inp(out / "abaqus_static_grav.inp", m,
                                                                           analysis="static", dialect="abaqus"))
     if "modal" in an:
-        files["nastran_sol103"] = ("sol103_modal.bdf", md.write_sol103(out / "sol103_modal.bdf", m))
-        files["calculix_modal"] = ("ccx_modal.inp", md.write_inp(out / "ccx_modal.inp", m, analysis="modal"))
+        n, fmax = int(rec.get("modes") or md.MODES), rec.get("fmax_hz")
+        files["nastran_sol103"] = ("sol103_modal.bdf", md.write_sol103(out / "sol103_modal.bdf", m, modes=n,
+                                                                       fmax=fmax))
+        files["calculix_modal"] = ("ccx_modal.inp", md.write_inp(out / "ccx_modal.inp", m, analysis="modal",
+                                                                 modes=n, fmax=fmax))
         files["abaqus_modal"] = ("abaqus_modal.inp", md.write_inp(out / "abaqus_modal.inp", m, analysis="modal",
-                                                                  dialect="abaqus"))
+                                                                  dialect="abaqus", modes=n, fmax=fmax))
     files["calculix_free_free"] = ("ccx_free_free.inp", md.write_inp(out / "ccx_free_free.inp", m, analysis="modal",
                                                                      free=True, modes=12))
     return {k: {"file": f, **v} for k, (f, v) in files.items()}
 
 
-__all__ = ["BOND_KINDS", "Body", "PLATE_SHARE", "build", "make_bolts", "make_bonds", "make_constraints", "read_bodies", "write_decks"]
+__all__ = ["BOND_KINDS", "Body", "PLATE_SHARE", "build", "make_bolts", "make_bonds", "make_constraints", "read_bodies",
+           "scaled", "write_decks"]

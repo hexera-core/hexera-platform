@@ -216,8 +216,10 @@ def check(m: md.Model, rec: dict, decks: dict, out: Path | str, *, run: bool = T
     out = Path(out)
     rho = float(m.material["rho"])
     mass = m.mass()
-    cad = float(rec.get("cad_volume_mm3") or 0.0) * rho
-    filled = float(rec.get("filled_cross_holes_mm3") or 0.0) * rho
+    # (each body's own material when the build gave them: rec cad_mass_t / filled_mass_t)
+    cad = float(rec["cad_mass_t"]) if rec.get("cad_mass_t") else float(rec.get("cad_volume_mm3") or 0.0) * rho
+    filled = (float(rec["filled_mass_t"]) if rec.get("filled_mass_t") is not None
+              else float(rec.get("filled_cross_holes_mm3") or 0.0) * rho)
     res: dict = {"mass_t": mass, "mass_kg": mass * 1000.0, "cad_mass_t": cad,
                  "mass_vs_cad": (mass - cad) / cad if cad else None,
                  "mass_vs_cad_less_filled_holes": (mass - filled - cad) / cad if cad else None,

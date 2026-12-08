@@ -5,7 +5,7 @@
 # Collaborates with: engines/model_deck.py (the one reader of ModelSpec), the intake's model spec (provisional keys).
 """THE MODEL SPEC, AS THE DECK BUILDER READS IT.
 
-Provisional intake keys (December 2026):
+The intake's keys (contracts/model_spec.py on feat/intake-model-spec, version 1):
   analysis: ["modal", "static"]
   bodies.<id>: {treatment: shell | solid | solid_hex | leave_out, thickness_mm, material, element_order, size_mm}
   connections: [{kind: bolt | bonded | contact, between: [a, b], at: holes, element: CBUSH | RBE2, stiffness,
@@ -13,6 +13,9 @@ Provisional intake keys (December 2026):
   constraints: [{kind: spc, at: bolts_of:<feature> | central_node_of:<feature> | <face>, dofs: "123456",
                  via: rbe2 | null}]
   loads: [{kind: grav, g: 1.0, axes: [x, y, z], separate_subcases: true}]
+  options: {modes: 20, freq_max_hz: 2000.0}
+  places.<Feature_k>: {name, part, count, diameter_mm, ring, ring_diameter_mm, centre_mm, centres_mm, faces}
+  bodies.<id>.name: the body's plain name (said back in the record)
 A body id is a body's name (the CAD product name, or the name the caller gives) or Part_k (the k-th solid, 1-based).
 """
 from __future__ import annotations
@@ -42,6 +45,11 @@ KEYS = {
     "g": "g",
     "axes": "axes",
     "separate": "separate_subcases",
+    "options": "options",
+    "modes": "modes",
+    "fmax": "freq_max_hz",
+    "places": "places",
+    "name": "name",
 }
 #: the treatment words the intake may send, and what the builder does with each
 TREATMENTS = {"shell": "shell", "solid": "solid", "solid_hex": "solid_hex", "hex": "solid_hex",
@@ -55,6 +63,7 @@ class BodySpec:
     material: str | None = None
     element_order: int | None = None
     size_mm: float | None = None
+    name: str = ""
 
 
 @dataclass
@@ -90,6 +99,9 @@ class ModelSpec:
     connections: list[Connection] = field(default_factory=list)
     constraints: list[Constraint] = field(default_factory=list)
     loads: list[Load] = field(default_factory=list)
+    modes: int | None = None                           # options.modes: SOL 103 / *FREQUENCY mode count
+    fmax_hz: float | None = None                       # options.freq_max_hz: the modes up to this frequency
+    places: dict = field(default_factory=dict)         # hole groups by id: {part, centre_mm, ring_diameter_mm, ...}
     extra: dict = field(default_factory=dict)          # keys the builder does not read, kept and said
 
     def body(self, name: str) -> BodySpec:
@@ -110,13 +122,23 @@ def _num(v) -> float | None:
 def read_spec(raw: dict | None) -> ModelSpec:
     """The intake's model spec as a ModelSpec. Missing parts take the builder's defaults; nothing raises."""
     raw = raw if isinstance(raw, dict) else {}
-    known = {KEYS[k] for k in ("analysis", "bodies", "connections", "constraints", "loads")}
+    known = {KEYS[k] for k in ("analysis", "bodies", "connections", "constraints", "loads", "options", "places")}
     spec = ModelSpec(extra={k: v for k, v in raw.items() if k not in known})
     an = _get(raw, "analysis")
     if isinstance(an, (list, tuple)) and an:
         spec.analysis = tuple(str(a).lower() for a in an)
-    elif isinstance(an, str):
+    elif isinstance(an, str) and an:
         spec.analysis = (an.lower(),)
+    elif isinstance(an, (list, tuple)) and _get(raw, "loads"):
+        # nothing said of the analysis but loads were: the static run they ask for, and the modes
+        spec.analysis = ("modal", "static")
+    opt = _get(raw, "options") or {}
+    if isinstance(opt, dict):
+        md_ = _num(_get(opt, "modes"))
+        spec.modes = int(md_) if md_ and md_ >= 1 else None
+        spec.fmax_hz = _num(_get(opt, "fmax"))
+    pl = _get(raw, "places") or {}
+    spec.places = {str(k): dict(v) for k, v in pl.items() if isinstance(v, dict)} if isinstance(pl, dict) else {}
     for name, b in (_get(raw, "bodies") or {}).items():
         b = b if isinstance(b, dict) else {}
         tr = _get(b, "treatment")
@@ -124,7 +146,8 @@ def read_spec(raw: dict | None) -> ModelSpec:
         spec.bodies[str(name)] = BodySpec(
             treatment=TREATMENTS.get(str(tr).lower()) if tr is not None else None,
             thickness_mm=_num(_get(b, "thickness")), material=_get(b, "material"),
-            element_order=int(order) if order else None, size_mm=_num(_get(b, "size")))
+            element_order=int(order) if order else None, size_mm=_num(_get(b, "size")),
+            name=str(_get(b, "name") or ""))
     for c in _get(raw, "connections") or []:
         if not isinstance(c, dict):
             continue

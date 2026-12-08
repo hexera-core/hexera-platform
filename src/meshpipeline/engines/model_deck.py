@@ -33,6 +33,15 @@ import numpy as np
 
 #: aluminium, mm-t-s
 ALUMINIUM = {"name": "AL_7075_LIKE", "E": 70000.0, "nu": 0.33, "rho": 2.7e-9}
+#: the materials a body may name (the intake's words: contracts/model_spec.MATERIAL_WORDS), typical handbook values in
+#: mm-t-s (E MPa, rho t/mm^3); a body naming none is aluminium
+MATERIALS = {
+    "aluminium": ALUMINIUM,
+    "steel": {"name": "STEEL", "E": 210000.0, "nu": 0.30, "rho": 7.85e-9},
+    "stainless_steel": {"name": "STAINLESS", "E": 193000.0, "nu": 0.29, "rho": 8.0e-9},
+    "titanium": {"name": "TI_6AL_4V_LIKE", "E": 114000.0, "nu": 0.34, "rho": 4.43e-9},
+    "copper": {"name": "COPPER", "E": 117000.0, "nu": 0.34, "rho": 8.96e-9},
+}
 G_MM_S2 = 9810.0
 UNITS = "mm-t-s: length mm, mass t, time s, force N, stress MPa, density t/mm3, g = 9810 mm/s2"
 #: CalculiX decks: a held DOF is grounded through a spring this stiff (N/mm, N.mm/rad), so its reaction is reported
@@ -103,6 +112,23 @@ class Model:
         self.props[pid] = prop
         return pid
 
+    def mat_of(self, pid: int) -> dict:
+        """The material of property pid (its "mat" key, MATERIALS), else the model's own."""
+        return MATERIALS.get(str(self.props.get(pid, {}).get("mat") or ""), self.material)
+
+    def materials(self) -> list[dict]:
+        """The materials the properties use, in first-use order (MID 1, 2, ...)."""
+        out: list[dict] = []
+        for pid in sorted(self.props):
+            if self.props[pid]["kind"] in ("PSHELL", "PSOLID"):
+                mt = self.mat_of(pid)
+                if mt not in out:
+                    out.append(mt)
+        return out or [self.material]
+
+    def mid_of(self, pid: int) -> int:
+        return self.materials().index(self.mat_of(pid)) + 1
+
     def coord_for(self, x: np.ndarray, y: np.ndarray) -> int:
         """The coordinate system with this x and y (one per bolt axis direction), made when new."""
         for cid, (_o, cx, cy) in self.coords.items():
@@ -143,7 +169,8 @@ class Model:
         return out
 
     def mass(self) -> float:
-        return float(sum(v.sum() for v in self.element_volumes().values())) * float(self.material["rho"])
+        return float(sum(v.sum() * float(self.mat_of(self.blocks[i].pid)["rho"])
+                         for i, v in self.element_volumes().items()))
 
 
 _TETS = {"CHEXA": ((0, 1, 3, 4), (1, 2, 3, 6), (1, 4, 5, 6), (3, 4, 6, 7), (1, 3, 4, 6)),
@@ -263,16 +290,17 @@ def _card(name: str, fields: list) -> list[str]:
 def _bulk(m: Model) -> tuple[list[str], dict]:
     """The bulk data every Nastran deck of the model shares, and the ids it gave."""
     L: list[str] = []
-    mat = m.material
-    L += [f"$ material {mat['name']} ({UNITS})"]
-    L += _card("MAT1", [1, mat["E"], None, mat["nu"], mat["rho"]])
+    for mid, mat in enumerate(m.materials(), 1):
+        L += [f"$ material {mat['name']} ({UNITS})"]
+        L += _card("MAT1", [mid, mat["E"], None, mat["nu"], mat["rho"]])
     for pid in sorted(m.props):
         p = m.props[pid]
         L.append(f"$ property {pid}: {p.get('label', '')}")
         if p["kind"] == "PSHELL":
-            L += _card("PSHELL", [pid, 1, float(p["t"]), 1, None, 1])
+            mid = m.mid_of(pid)
+            L += _card("PSHELL", [pid, mid, float(p["t"]), mid, None, mid])
         elif p["kind"] == "PSOLID":
-            L += _card("PSOLID", [pid, 1])
+            L += _card("PSOLID", [pid, m.mid_of(pid)])
         elif p["kind"] == "PBUSH":
             k = p["k"]
             L += _card("PBUSH", [pid, "K", *[float(k[f"K{i}"]) for i in range(1, 7)]])
@@ -362,17 +390,19 @@ def write_sol101(path: Path | str, m: Model, notes: list[str] = ()) -> dict:
     return {"subcases": len(m.grav), **_sizes(m)}
 
 
-def write_sol103(path: Path | str, m: Model, notes: list[str] = (), modes: int = MODES) -> dict:
-    """SOL 103 normal modes: EIGRL for the first `modes`, effective mass printed."""
+def write_sol103(path: Path | str, m: Model, notes: list[str] = (), modes: int = MODES,
+                 fmax: float | None = None) -> dict:
+    """SOL 103 normal modes: EIGRL for the first `modes` (below `fmax` Hz when given), effective mass printed."""
     bulk, _ids = _bulk(m)
-    L = _header(m, f"SOL 103 normal modes: the first {modes} (EIGRL, Lanczos)", list(notes))
+    upto = f" up to {fmax:g} Hz" if fmax else ""
+    L = _header(m, f"SOL 103 normal modes: the first {modes}{upto} (EIGRL, Lanczos)", list(notes))
     L += ["SOL 103", "CEND", f"TITLE = {m.title[:60]}", "ECHO = NONE", "METHOD = 100", "SPC = 1",
           "DISPLACEMENT(PLOT) = ALL", "MEFFMASS(PRINT) = YES", "BEGIN BULK", "PARAM,POST,-1", "PARAM,AUTOSPC,YES",
           "PARAM,GRDPNT,0"]
-    L += _card("EIGRL", [100, None, None, modes])
+    L += _card("EIGRL", [100, None, float(fmax) if fmax else None, modes])
     L += bulk + ["ENDDATA"]
     Path(path).write_text("\n".join(L) + "\n")
-    return {"modes": modes, **_sizes(m)}
+    return {"modes": modes, "fmax_hz": fmax, **_sizes(m)}
 
 
 def _sizes(m: Model) -> dict:
@@ -402,7 +432,7 @@ def _lines(ids, per: int = 16) -> list[str]:
 
 
 def write_inp(path: Path | str, m: Model, *, analysis: str, dialect: str = "calculix", free: bool = False,
-              modes: int = MODES, notes: list[str] = ()) -> dict:
+              modes: int = MODES, notes: list[str] = (), fmax: float | None = None) -> dict:
     """A CalculiX (or Abaqus, dialect="abaqus") deck of the model: analysis "static" (one *STATIC step per gravity
     axis) or "modal" (*FREQUENCY). free=True: no constraint (a free-free modal check: six rigid modes, no more)."""
     abq = dialect == "abaqus"
@@ -437,7 +467,8 @@ def write_inp(path: Path | str, m: Model, *, analysis: str, dialect: str = "calc
                 for k in ks:
                     eid += 1
                     L.append(f"{eid}, " + ", ".join(str(int(n)) for n in conn[k]))
-                sections += [f"*SHELL SECTION, ELSET={name}, MATERIAL=AL" + (f", OFFSET={off:.6g}" if off else ""),
+                sections += [f"*SHELL SECTION, ELSET={name}, MATERIAL=M{m.mid_of(b.pid)}"
+                             + (f", OFFSET={off:.6g}" if off else ""),
                              _r(t)]
         else:
             name = f"E{bi + 1}"
@@ -446,11 +477,11 @@ def write_inp(path: Path | str, m: Model, *, analysis: str, dialect: str = "calc
             for c in conn:
                 eid += 1
                 L.append(f"{eid}, " + ", ".join(str(int(n)) for n in c))
-            sections += [f"*SOLID SECTION, ELSET={name}, MATERIAL=AL"]
+            sections += [f"*SOLID SECTION, ELSET={name}, MATERIAL=M{m.mid_of(b.pid)}"]
     L.append("*ELSET, ELSET=EALL")
     L += [", ".join(elsets[k:k + 8]) for k in range(0, len(elsets), 8)]
-    L += ["*MATERIAL, NAME=AL", "*ELASTIC", f"{_r(m.material['E'])}, {_r(m.material['nu'])}", "*DENSITY",
-          _r(m.material["rho"])]
+    for mid, mat in enumerate(m.materials(), 1):
+        L += [f"*MATERIAL, NAME=M{mid}", "*ELASTIC", f"{_r(mat['E'])}, {_r(mat['nu'])}", "*DENSITY", _r(mat["rho"])]
     L += sections
     # spiders
     rot: dict[int, int] = {}
@@ -572,12 +603,13 @@ def write_inp(path: Path | str, m: Model, *, analysis: str, dialect: str = "calc
             L.append("*END STEP")
     else:
         L += ["*STEP", "*FREQUENCY" + (", EIGENSOLVER=LANCZOS" if abq else ""),
-              f"{modes}" + (", -1." if free and not abq else "")]
+              f"{modes}" + (", -1." if free and not abq else f", 0., {_r(fmax)}" if fmax and not abq
+                             else f", , {_r(fmax)}" if fmax else "")]
         L += ["*NODE FILE", "U"] if not abq else ["*OUTPUT, FIELD", "*NODE OUTPUT", "U"]
         L.append("*END STEP")
     Path(path).write_text("\n".join(L) + "\n")
     return {"dialect": dialect, "analysis": analysis, "free": free, "nodes": next_node - 1, "said": said}
 
 
-__all__ = ["ALUMINIUM", "G_MM_S2", "MODES", "UNITS", "Block", "Bush", "Model", "Rigid", "solid_volumes",
+__all__ = ["ALUMINIUM", "G_MM_S2", "MATERIALS", "MODES", "UNITS", "Block", "Bush", "Model", "Rigid", "solid_volumes",
            "write_inp", "write_sol101", "write_sol103"]

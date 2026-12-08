@@ -723,6 +723,11 @@ def spec_sizes(part_sizes: dict | None, state) -> dict | None:
 def mesh_as_of(state) -> str:
     """SHSTAGE-5: "shell" when the user's words asked for a shell (settled at Proceed), "mixed" from a confirmation
     stored before shell + solid left the stage (MIXED-4), else "solid" (state fea_mesh_as)."""
+    from meshpipeline.engines import model_route as MR
+    if MR.wanted((state or {}).get("model_spec")):
+        # NOTE-spec4: a model with bolts, supports, loads or a hex body is built in the shell run's process
+        # (engines/shell_run.run hands it to engines/model_route), whatever its bodies' treatments
+        return "shell"
     got = str((state or {}).get("fea_mesh_as") or "").strip().lower()
     return got if got in ("shell", "mixed") else "solid"
 
