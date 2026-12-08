@@ -160,7 +160,8 @@ function valueOf(kind, raw) {
 /** NOTE-spec1: a row pointed at says where it is: the stage marks that place on the part. */
 function point(r) {
   window.dispatchEvent(new CustomEvent("hexera:model-hover", {
-    detail: r ? { ids: r.target.ids, name: r.target.name, at_mm: r.at_mm || null } : { ids: [] } }));
+    detail: r ? { ids: r.target.ids, name: r.target.name, at_mm: r.at_mm || null, boxes_mm: r.boxes_mm || [] }
+      : { ids: [] } }));
 }
 
 function bind(sessionId, el) {

@@ -604,13 +604,15 @@ def _without(rows: list, drop: Iterable[int]) -> list:
 
 
 def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping[str, str] | None = None,
-                 edited: Iterable[str] = (), centres: Mapping[str, list] | None = None) -> list[dict]:
+                 edited: Iterable[str] = (), centres: Mapping[str, list] | None = None,
+                 boxes: Mapping[str, list] | None = None) -> list[dict]:
     """NOTE-spec5: the card's REQUIREMENT ROWS - every setting the spec holds, each as {target: {kind: model | body |
     bodies | face | feature, ids, name}, what (plain words), status (applied | next_best | not_possible) and why,
     source (said | clicked | proposed), key (the action), edit (how the card changes it), remove (the field without it),
     at_mm (where it is on the part), key_row (shown first; proposed rows go under More)}. A body setting shared by
     several bodies is one row. An ask the spec has no field for is a row too, "not possible yet", with its reason -
-    never hidden. `edited`: the paths the user set on the card; `centres`: target id -> a point on it (mm)."""
+    never hidden. `edited`: the paths the user set on the card; `centres`: target id -> a point on it (mm); `boxes`:
+    target id -> its box [lo, hi] (mm), outlined on the part while the row is pointed at."""
     bodies_spec = spec.get("bodies") or {}
     order = [str(p.get("id")) for p in parts if p.get("id") and not str(p.get("id")).startswith("Feature_")]
     order += sorted((k for k in bodies_spec if k not in order), key=_order)
@@ -619,6 +621,7 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
     edits = {str(p) for p in edited}
     tops = {p.split(".", 1)[0] for p in edits}
     at = dict(centres or {})
+    box = dict(boxes or {})
     rows: list[dict] = []
 
     def add(kind, ids, what, key, *, status="applied", why="", source="said", edit=None, remove=None, name=None):
@@ -635,6 +638,7 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
                                 "name": label},
                      "what": what, "status": status, "why": why, "source": source, "key": key, "edit": edit,
                      "remove": remove, "at_mm": next((at[i] for i in ids if i in at), None),
+                     "boxes_mm": [box[i] for i in ids if i in box],
                      "key_row": source != "proposed" or status != "applied"})
 
     def src(top: str) -> str:
@@ -775,7 +779,8 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
 
 
 def view(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping[str, str] | None = None,
-         edited: Iterable[str] = (), centres: Mapping[str, list] | None = None) -> dict:
+         edited: Iterable[str] = (), centres: Mapping[str, list] | None = None,
+         boxes: Mapping[str, list] | None = None) -> dict:
     """The panel's rows. `parts`: the model's bodies in order ({"id", "name"}) - every body is listed, said or not, so
     the user sees what each will be."""
     bodies = spec.get("bodies") or {}
@@ -796,7 +801,7 @@ def view(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping[str, st
                      "line": body_line(pid, b)})
     nm: dict[str, str] = {str(r["id"]): str(r["name"]) for r in rows}
     nm.update(names or {})
-    return {"rows": requirements(spec, parts=parts, names=names, edited=edited, centres=centres),
+    return {"rows": requirements(spec, parts=parts, names=names, edited=edited, centres=centres, boxes=boxes),
             "bodies": rows,
             "faces": [{"id": k, **v} for k, v in (spec.get("faces") or {}).items()],
             "shell_elements": spec.get("shell_elements"),

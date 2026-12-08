@@ -161,13 +161,16 @@ def test_edits_win_until_newer_words_change_the_same_field():
 def test_requirement_rows_group_by_target_and_never_hide_an_ask():
     """NOTE-spec5: the card's rows - grouped by target, shared body settings once, the hex as the next best, an ask with
     no field shown as not possible yet, proposed defaults out of the key rows, the user's edits marked as theirs."""
-    from meshpipeline.application.model_spec import centres_of
+    from meshpipeline.application.model_spec import boxes_of, centres_of
 
     facts = satellite_facts()
     words = SATELLITE + "\nWe need the first 20 modes. Also add non-structural mass of 2 kg."
     spec = R.rules_read([{"text": words}], facts)
     parts = [{"id": b["id"]} for b in facts["bodies"]]
-    rows = MS.requirements(spec, parts=parts, centres=centres_of(facts))
+    rows = MS.requirements(spec, parts=parts, centres=centres_of(facts), boxes=boxes_of(facts))
+    bottom = next(b for b in facts["bodies"] if b["id"] == "Part_1")
+    assert next(r for r in rows if r["what"] == "3D solid, hex asked")["boxes_mm"] == [[
+        [float(v) for v in bottom["box_mm"][0]], [float(v) for v in bottom["box_mm"][1]]]]   # outlined on the part
     by = {(r["target"]["name"], r["what"]): r for r in rows}
     assert rows[0]["target"]["kind"] == "model" and rows[0]["what"] == "Modal analysis (SOL 103)"
     assert by[("Whole model", "First 20 modes")]["source"] == "said"               # a registry kind, read generically
