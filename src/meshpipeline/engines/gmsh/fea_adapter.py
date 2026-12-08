@@ -2205,8 +2205,8 @@ def _mesh(workspace) -> int:
         # only along the CAD face), or the few elements round it made again - never delivered past the limits when
         # a local mend can do better
         shaped: list[dict] = []
-        import os as _os
-        if meshed and _os.environ.get("FEA_SHAPE_MEND", "on").strip().lower() not in ("off", "0", "false", "no"):
+        from meshpipeline.settings.env import optional_env
+        if meshed and (optional_env("FEA_SHAPE_MEND", "on") or "on").strip().lower() not in ("off", "0", "false", "no"):
             try:
                 shaped = MEND.mend_shapes_model(
                     gmsh, built.get("gmsh_volumes") or vols, cusps_m=[c["at_m"] for c in plan.get("cusps") or []],
