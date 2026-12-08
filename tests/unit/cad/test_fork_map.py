@@ -78,6 +78,37 @@ def test_a_worker_that_dies_has_its_pieces_made_here():
     assert fmod.fork_map(dies, list(range(30)), n_workers=4) == [-x for x in range(30)]
 
 
+def _tilted_face(i: int):
+    # a plane face on a slanted, unrounded direction (reading such a shape back moves the last bit of some numbers)
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
+
+    pln = gp_Pln(gp_Pnt(0.1 * i, 1.0 / 3.0, 2.0 / 7.0), gp_Dir(0.3 + 0.01 * i, 0.7, 0.2 / 3.0))
+    return BRepBuilderAPI_MakeFace(pln, -1.0 / 3.0, 5.0 / 7.0, -2.0 / 9.0, 3.0 / 11.0).Face()
+
+
+def _text(face, path) -> str:
+    from OCP.BRepTools import BRepTools
+
+    BRepTools.Write_s(face, str(path))
+    return path.read_text()
+
+
+def test_the_answer_is_the_same_to_the_last_bit_on_one_core_or_many(monkeypatch, tmp_path):
+    parent = os.getpid()
+
+    def made(i):
+        if i == 5 and os.getpid() != parent:
+            raise RuntimeError("made again in the parent")
+        return {"face": _tilted_face(i)}
+
+    many = fmod.fork_map(made, list(range(30)), n_workers=3)
+    monkeypatch.setenv(fmod.WORKERS_ENV, "1")
+    one = fmod.fork_map(made, list(range(30)))
+    for i, (a, b) in enumerate(zip(many, one, strict=True)):
+        assert _text(a["face"], tmp_path / f"a{i}.brep") == _text(b["face"], tmp_path / f"b{i}.brep")
+
+
 def test_one_worker_or_few_pieces_make_everything_here(monkeypatch):
     monkeypatch.setenv(fmod.WORKERS_ENV, "1")
     assert fmod.workers(1000) == 1

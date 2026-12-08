@@ -141,6 +141,23 @@ def _read_shapes(path: str) -> list:
     return out
 
 
+def _handed_back(v: Any, path: str) -> Any:
+    # a piece made here, handed back exactly as a child hands it back: its shapes through one binary BRep file. Reading
+    # a shape back renormalises its directions (the last bit of a few numbers moves), so without this a piece made
+    # here and one made in a child would differ in their last bits - and the answer with the cores and the memory free
+    shapes: list = []
+    packed = _pack(v, shapes)
+    if not shapes:
+        return v
+    _write_shapes(shapes, path)
+    return _unpack(packed, _read_shapes(path))
+
+
+def _here(fn: Callable, items: list, idx: list[int], out: list, tmp: str) -> None:
+    for i in idx:
+        out[i] = _handed_back(fn(items[i]), os.path.join(tmp, f"here_{i}.brep"))
+
+
 _FAILED = object()
 #: what fork_map gives for a piece its deadline passed before (the piece is not made here: there is no time left)
 LATE = object()
@@ -180,17 +197,27 @@ def _stop(p) -> None:
 def fork_map(fn: Callable[[Any], Any], items: list, *, n_workers: int | None = None, what: str = "pieces",
              min_items: int = MIN_ITEMS, worker_mb: float = WORKER_MB, deadline: float | None = None) -> list:
     """[fn(x) for x in items], the items shared among forked children (see the module). `n_workers`: the children
-    (default `workers`); 1 makes everything here, as before. `deadline` (time.monotonic()): the pieces still unmade
-    then are given as LATE - the pieces made by then are kept - and the workers are stopped; with a deadline the
-    pieces are made in at least one child (so it can be stopped) wherever the system can fork."""
+    (default `workers`); 1 makes everything here, as before (each piece's shapes as they were made), and so do
+    fewer pieces than `min_items` (on every machine alike). Pieces made here for the machine's sake (one core, little
+    memory free, a child that failed) are handed back through the same files as a child's, so the answer never
+    depends on the cores or the memory free. `deadline` (time.monotonic()): the pieces still unmade then are given as
+    LATE - the pieces made by then are kept - and the workers are stopped; with a deadline the pieces are made in at
+    least one child (so it can be stopped) wherever the system can fork."""
     import multiprocessing as mp
     import time
 
     items = list(items)
     w = workers(len(items), min_items, worker_mb) if n_workers is None else max(1, min(int(n_workers), len(items)))
     forkable = "fork" in mp.get_all_start_methods()
-    if w <= 1 and not (deadline is not None and forkable and items):
+    pinned = n_workers is not None and int(n_workers) <= 1
+    few = n_workers is None and len(items) < max(2, min_items)
+    if (pinned or few) and deadline is None:
         return [fn(x) for x in items]
+    if w <= 1 and not (deadline is not None and forkable and items):
+        here: list = [None] * len(items)
+        with tempfile.TemporaryDirectory(prefix="shell_here_") as tmp:
+            _here(fn, items, list(range(len(items))), here, tmp)
+        return here
     ctx = mp.get_context("fork")
     out: list = [_FAILED] * len(items)
     late = False
@@ -232,9 +259,13 @@ def fork_map(fn: Callable[[Any], Any], items: list, *, n_workers: int | None = N
                     out[i] = _unpack(v, shapes)
                 else:
                     logger.info("shell: one of the %s failed in a worker (%s); it is made here", what, v)
-    for i, v in enumerate(out):
-        if v is _FAILED:
-            out[i] = LATE if late else fn(items[i])
+    redo = [i for i, v in enumerate(out) if v is _FAILED]
+    if redo and late:
+        for i in redo:
+            out[i] = LATE
+    elif redo:
+        with tempfile.TemporaryDirectory(prefix="shell_here_") as tmp:
+            _here(fn, items, redo, out, tmp)
     if late:
         logger.warning("shell: %d of the %s were not made by their deadline", sum(1 for v in out if v is LATE), what)
     return out

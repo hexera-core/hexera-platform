@@ -39,6 +39,7 @@ import numpy as np
 from meshpipeline.cad import shell_pairs as sp
 from meshpipeline.cad.fea_measure import listed as _listed
 from meshpipeline.cad.fork_map import LATE, fork_map
+from meshpipeline.cad.fork_map import workers as fork_workers
 from meshpipeline.cad.shell_words import num as _num
 from meshpipeline.cad.shell_words import short_wall_words
 
@@ -3657,6 +3658,8 @@ def _drop_specks(bodies: list[dict], pairs: list, body_of: list[int], body_names
 THICK_MEASURE = True
 THICK_POINTS = 6000
 THICK_WORK = 60000
+#: FORK MAP: the points read ahead in one piece (on one core) by the SHELL-60 measure
+THICK_SPAN = 400
 
 
 def _box_gap_to(points: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
@@ -3664,13 +3667,12 @@ def _box_gap_to(points: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarra
     return np.linalg.norm(np.maximum(np.maximum(lo - points, 0.0), points - hi), axis=1)
 
 
-def _thick_measure(solid, regions: list[list], walls: list[tuple], *, mm: float, work: list[int],
-                   quick: _QuickInside | None = None) -> list[dict]:
+def _thick_measure(solid, regions: list[list], walls: list[tuple], *, mm: float, work: list[int]) -> list[dict]:
     """SHELL-60 for one body: [{"size_mm", "volume_mm3"}] per region (a list of the body's CAD faces); `walls` the
     body's sewn mid-faces as (face, wall) in the shape's units. `work`: [the exact readings left to the part], spent
-    here; "volume_mm3" is None for every region when it runs out. `quick`: the body's quick inside test (built for
-    its joins): a point it tells clear of the skin is not read again by the exact classifier - the same answer, read
-    in a fraction of a millisecond instead of up to tens."""
+    here; "volume_mm3" is None for every region when it runs out. The exact classifier reads every point (the quick
+    inside test's answers differ near the skin and change the volume): the points the work can reach are read ahead
+    on several cores instead."""
     from OCP.BRepClass3d import BRepClass3d_SolidClassifier
     from OCP.gp import gp_Pnt
     from OCP.TopAbs import TopAbs_IN
@@ -3703,12 +3705,29 @@ def _thick_measure(solid, regions: list[list], walls: list[tuple], *, mm: float,
     inside = 0
     metal_lo = [np.full(3, np.inf) for _ in regions]
     metal_hi = [np.full(3, -np.inf) for _ in regions]
-    for p, k in zip(pts, owner, strict=True):
+
+    def told_of(span: tuple[int, int]) -> list[bool]:
+        # each point's reading, as the loop below reads it (FORK MAP: read ahead on several cores, in spans)
+        c = BRepClass3d_SolidClassifier(solid)
+        got = []
+        for q in pts[span[0]:span[1]]:
+            c.Perform(gp_Pnt(*map(float, q)), tol)
+            got.append(c.State() == TopAbs_IN)
+        return got
+
+    # only the points the work left can reach are read ahead (each costs at least one reading)
+    reach = min(len(pts), max(0, work[0]))
+    spans = [(a, min(a + THICK_SPAN, reach)) for a in range(0, reach, THICK_SPAN)]
+    # (on one core nothing is read ahead: the loop reads each point as before, and stops where the work ends)
+    ahead = ([t for got in fork_map(told_of, spans, what="metal points", min_items=2) for t in got]
+             if fork_workers(len(spans), 2) > 1 else [])
+    for n_p, (p, k) in enumerate(zip(pts, owner, strict=True)):
         work[0] -= 1
         if work[0] < 0:
             return out
-        told = quick.state(p) if quick is not None else None
-        if told is None:
+        if n_p < len(ahead):
+            told = ahead[n_p]
+        else:
             clf.Perform(gp_Pnt(*map(float, p)), tol)
             told = clf.State() == TopAbs_IN
         if not told:
@@ -3810,11 +3829,9 @@ def _drop_bare(bodies: list[dict], pairs: list, body_of: list[int], body_names: 
 
 
 def _measure_left_out(bodies: list[dict], solids: list, faces: list, names: list[str], body_names: list[str],
-                      surface_faces: list, surface_owner: list[int], mids: list, mm: float,
-                      quick_of=None) -> None:
+                      surface_faces: list, surface_owner: list[int], mids: list, mm: float) -> None:
     """SHELL-60 on the body rows (in place): each kept thick region's "size_mm" and "volume_mm3", and each body with
-    no shell its "size_mm" - only on a part some body of which is a shell (else no shell mesh is made). `quick_of`:
-    body index -> that body's quick inside test (the one its joins used), or None."""
+    no shell its "size_mm" - only on a part some body of which is a shell (else no shell mesh is made)."""
     if not any(r.get("verdict") in ("shell", "mixed") for r in bodies):
         return
     work = [THICK_WORK]
@@ -3831,7 +3848,7 @@ def _measure_left_out(bodies: list[dict], solids: list, faces: list, names: list
             b_ = body_names.index(row["body"])
             walls = [(f, mids[k].t) for f, k in zip(surface_faces, surface_owner, strict=True) if mids[k].body == b_]
             got = _thick_measure(solids[b_], [[faces[index[n]] for n in g["faces"] if n in index] for g in regs],
-                                 walls, mm=mm, work=work, quick=quick_of(b_) if quick_of is not None else None)
+                                 walls, mm=mm, work=work)
             for g, m in zip(regs, got, strict=True):
                 g.update(m)
         except Exception as exc:  # noqa: BLE001 - reporting only: the words then say the region's surface alone
@@ -6920,8 +6937,6 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
     surface_owner: list[int] = []
     seen = TopTools_IndexedMapOfShape()
     sewn_rows = []
-    quick_of: dict[int, _QuickInside | None] = {}   # each body's quick inside test, kept for SHELL-60's measure
-    quick_wall: dict[int, float] = {}           # ... and the wall it was made for, to make it again where it is not
 
     def join_one(b: int) -> dict:
         # ONE BODY'S JOINS (FORK MAP: the bodies are joined on several cores at once, each exactly as here): its sewn
@@ -6937,8 +6952,6 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
                     SEW_SHARE_MAX * t_min)
         quick = quick_triangles(surface, body_faces_of[b], t_min * mm) <= QUICK_MAX_TRIANGLES
         solid = _Solid(sol, 1e-3 * t_min, wall=t_min, quick=quick)
-        if solid.quick is not None and solid.quick.ok:
-            quick_of[b] = solid.quick
         body_faces = [faces[k] for k in range(len(faces)) if body_of[k] == b]
         t_max = max(pairs[i].thickness for i in range(len(pairs))
                     if (pairs[i].even or pairs[i].tapered) and body_of[pairs[i].a] == b and pairs[i].shell) / mm
@@ -7157,7 +7170,6 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
     for b in range(len(solids)):
         if any(m.body == b and pairs[m.pair].shell for m in mids):
             joined_bodies.append(b)
-            quick_wall[b] = min(m.t for m in mids if m.body == b and pairs[m.pair].shell)
     # BODY BY BODY AT THE BUDGET'S END: the bodies still joining when the work budget runs out are given back
     # unshelled, and every body joined by then keeps its shell (one body alone runs as before: the part is it)
     join_by = (clock.started + clock.budget if clock.budget > 0 and len(joined_bodies) > 1 and not _PLACED[0]
@@ -7171,10 +7183,11 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
             late_bodies.append(b)
             continue
         mine = [m for m in mids if m.body == b and pairs[m.pair].shell]
+        # its mid-faces as the joins left them (handed back with the images: the same shapes), wherever it was joined
+        for m, state in zip(mine, got["mids"], strict=True):
+            m.__dict__.update(state)
         if got["pid"] != os.getpid():
-            # joined in a child: its mid-faces as it left them, and what its clocks decided, said here
-            for m, state in zip(mine, got["mids"], strict=True):
-                m.__dict__.update(state)
+            # joined in a child: what its clocks decided, said here
             for decision, facts in got["clock"]:
                 _clock_decided(decision, **facts)
         notes.extend(got["notes"])
@@ -7283,21 +7296,7 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
     if SPECK_FLOOR:
         _drop_specks(bodies, pairs, body_of, body_names, names, neighbours)
     if THICK_MEASURE:
-        def quick_for(b: int):
-            # the body's quick inside test as its joins made it - made again here when it was joined in a child
-            if b not in quick_of and b in quick_wall:
-                t = quick_wall[b]
-                made = None
-                if quick_triangles(surface, body_faces_of[b], t * mm) <= QUICK_MAX_TRIANGLES:
-                    try:
-                        made = _QuickInside(solids[b], QUICK_DEFLECTION * t, 1e-3 * t)
-                    except Exception as exc:  # noqa: BLE001 - the exact classifier alone, as the joins had
-                        logger.debug("shell: no quick inside test for a body (%s)", exc)
-                quick_of[b] = made if made is not None and made.ok else None
-            return quick_of.get(b)
-
-        _measure_left_out(bodies, solids, faces, names, body_names, surface_faces, surface_owner, mids, mm,
-                          quick_of=quick_for)
+        _measure_left_out(bodies, solids, faces, names, body_names, surface_faces, surface_owner, mids, mm)
         if BARE_FLOOR:
             _drop_bare(bodies, pairs, body_of, body_names, names, neighbours)
     record = {"version": VERSION, "unit": "mm", "ratio": sp.SHELL_RATIO, "diag_mm": _r(diag_mm),
