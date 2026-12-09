@@ -12,7 +12,10 @@ def write_case_skeleton(workspace) -> None:
     (system_dir / "controlDict").write_text(
         "FoamFile\n{\n    version 2.0; format ascii; class dictionary;\n"
         "    location system; object controlDict;\n}\n"
-        "application simpleFoam;\n"
+        # The solver THIS engine declares (spec.downstream), not the single-region default
+        # this was copied from: a multiregion deliverable whose controlDict says simpleFoam
+        # describes a case that cannot read the regions it ships.
+        "application chtMultiRegionFoam;\n"
         "startFrom startTime; startTime 0; stopAt endTime; endTime 1;\n"
         "deltaT 1; writeControl timeStep; writeInterval 1;\n"
         # Force ASCII polyMesh so the solvability gate can parse owner/neighbour

@@ -170,3 +170,59 @@ def test_every_identifier_a_user_can_see_has_a_declared_name():
         assert set(VOCABULARIES[name]) == keys, (
             f"{name}: named {sorted(set(VOCABULARIES[name]) - keys)} that do not exist; "
             f"missing names for {sorted(keys - set(VOCABULARIES[name]))}")
+
+
+#: A declaration that names no particular solver claims nothing a reader can be misled by, so a
+#: scaffold under one is not held to a name.
+_GENERIC_SOLVERS = {"openfoam"}
+
+#: NOT a delivered solver case. `snappy_hexmesh.py`'s controlDict runs the MESHER for the
+#: mesh-quality trial, so `application snappyHexMesh;` is exactly right there and names no solver.
+_NOT_A_SOLVER_CASE = ("snappy_hexmesh.py",)
+
+
+def test_a_scaffold_names_a_solver_ITS_OWN_ENGINE_DECLARES():
+    """The controlDict a customer opens must name the solver the engine says the case is for.
+
+    Two engines shipped a case labelled conjugate whose controlDict said `simpleFoam`, copied
+    from the single-region scaffold next door. Nothing in the pipeline reads the key, so only the
+    reader of the bundle paid - which is the whole cost of a deliverable, and is why this is
+    checked across the registry rather than per engine: both copies were the same mistake, and a
+    third scaffold would have made it again.
+    """
+    import re
+    from pathlib import Path
+
+    from meshpipeline.engines.registry import engine_names, get_spec
+
+    engines = Path(__file__).resolve().parents[3] / "src" / "meshpipeline" / "engines"
+    assert engines.is_dir(), engines
+    known = set(engine_names())
+    offenders = []
+    checked = 0
+    for py in sorted(engines.rglob("*.py")):
+        if "__pycache__" in py.parts or py.name in _NOT_A_SOLVER_CASE:
+            continue
+        found = re.findall(r"application[^0-9a-zA-Z]+([A-Za-z][A-Za-z0-9_]*)[^0-9a-zA-Z]*;",
+                           py.read_text(errors="replace"))
+        if not found:
+            continue
+        written = found[0]
+        # `application none;` is OpenFOAM's way of saying there is no application - vmtk's
+        # checkMesh-only dict writes it - so it claims no solver and names none wrongly.
+        if written.lower() == "none":
+            continue
+        owner = next((p for p in py.parts if p in known), "")
+        if not owner:
+            continue
+        declared = list(getattr(get_spec(owner).downstream, "solvers", ()) or ())
+        if not declared or all(d.strip().lower() in _GENERIC_SOLVERS for d in declared):
+            continue
+        checked += 1
+        if not any(written in d for d in declared):
+            offenders.append(f"{owner} writes 'application {written};' in "
+                             f"{py.relative_to(engines)} but declares {declared}")
+    assert checked >= 2, f"this guard checked only {checked} scaffolds - has the key moved?"
+    assert not offenders, (
+        "a delivered controlDict names a solver its engine does not declare: "
+        + "; ".join(offenders))

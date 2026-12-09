@@ -72,7 +72,13 @@ def case_skeleton() -> dict[str, str]:
     """
     return {
         "controlDict": HEAD.format(cls="dictionary", loc="system", obj="controlDict") +
-        "application simpleFoam;\n"
+        # THE SOLVER THIS ENGINE DECLARES, which is not simpleFoam. The deliverable ships
+        # system/ as a required member and is labelled "OpenFOAM case (conjugate,
+        # body-fitted walls)", so a customer who opened this controlDict was told the case
+        # was a single-region incompressible flow case. The binary is in the mesh image and
+        # is the one the solver work was measured on (docs/semiconductor/SOLVER_STATE.md,
+        # row 1: the 12,000-cell control closes its energy balance to -0.001033%).
+        "application chtMultiRegionSimpleFoam;\n"
         "startFrom startTime; startTime 0; stopAt endTime; endTime 1;\n"
         "deltaT 1; writeControl timeStep; writeInterval 1;\n"
         f"writeFormat ascii; writeCompression off; writePrecision {WRITE_PRECISION};\n",
