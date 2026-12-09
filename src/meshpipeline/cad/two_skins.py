@@ -624,10 +624,54 @@ def fork_call(fn, limit: float, what: str = "a model step", skip=None):
 _CKPT_PATH: list = [None]             # (in a _bounded child: where its checkpoints' faces are written)
 
 
-def _faces_to(faces, path: str) -> None:
+def shape_to(shape, path: str) -> None:
+    """SURF-21b: a shape handed back from a forked child. Binary BRep (every number exact), read back here first: the
+    binary reader rebuilds each surface through its checking constructor, and an offset of a B-spline with a C0 knot
+    (made by BRepOffset without that check - IGES B-splines often have one) is refused on reading ("EXCEPTION in
+    BinTools_SurfaceSet::ReadSurface"): the step's whole result was lost. Such a shape is written as BRep text, which
+    reads it back. Written beside `path` and moved there whole."""
     import os
 
     from OCP.BinTools import BinTools
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepTools import BRepTools
+    from OCP.TopoDS import TopoDS_Shape
+
+    tmp = path + ".tmp"
+    BinTools.Write_s(shape, tmp)
+    try:
+        ok = BinTools.Read_s(TopoDS_Shape(), tmp)
+    except Exception:  # noqa: BLE001 - refused on reading: text below
+        ok = False
+    if not ok:
+        BRepTools.Write_s(shape, tmp)
+        try:
+            ok = BRepTools.Read_s(TopoDS_Shape(), tmp, BRep_Builder())
+        except Exception:  # noqa: BLE001
+            ok = False
+        if not ok:
+            raise ValueError("the shape could not be written so that it reads back")
+    os.replace(tmp, path)
+
+
+def shape_from(shape, path: str) -> bool:
+    """The shape shape_to wrote: binary BRep, else BRep text."""
+    from OCP.BinTools import BinTools
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepTools import BRepTools
+
+    try:
+        if BinTools.Read_s(shape, path):
+            return True
+    except Exception:  # noqa: BLE001 - not binary: the text reader
+        pass
+    try:
+        return bool(BRepTools.Read_s(shape, path, BRep_Builder()))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _faces_to(faces, path: str) -> None:
     from OCP.BRep import BRep_Builder
     from OCP.TopoDS import TopoDS_Compound
 
@@ -636,18 +680,16 @@ def _faces_to(faces, path: str) -> None:
     b.MakeCompound(comp)
     for f in faces:
         b.Add(comp, f)
-    BinTools.Write_s(comp, path + ".tmp")
-    os.replace(path + ".tmp", path)
+    shape_to(comp, path)
 
 
 def _faces_from(path: str, n: int) -> list:
-    from OCP.BinTools import BinTools
     from OCP.TopAbs import TopAbs_FACE
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS, TopoDS_Shape
 
     comp = TopoDS_Shape()
-    if not BinTools.Read_s(comp, path):
+    if not shape_from(comp, path):
         raise ValueError("the faces could not be read back")
     out = []
     ex = TopExp_Explorer(comp, TopAbs_FACE)

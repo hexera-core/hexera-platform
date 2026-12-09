@@ -3752,9 +3752,10 @@ def _closed_first(straight, census: dict, mine: list, solid, fuzzy: float, *, mm
 
     if "fork" not in mp.get_all_start_methods():
         return None
-    from OCP.BinTools import BinTools
     from OCP.TopAbs import TopAbs_FACE, TopAbs_Orientation
     from OCP.TopoDS import TopoDS, TopoDS_Shape
+
+    from meshpipeline.cad.two_skins import shape_from, shape_to
 
     with tempfile.TemporaryDirectory(prefix="shell_close_") as tmp:
         path = os.path.join(tmp, "closed.bin")
@@ -3767,7 +3768,7 @@ def _closed_first(straight, census: dict, mine: list, solid, fuzzy: float, *, mm
                                              census_of=census_of, notes=first_notes, body=body, t_min=t_min,
                                              clock=clock)
                 clean = _closed_clean(f, imgs, c, mine, verdict, volume, t_min)
-                BinTools.Write_s(f, path)
+                shape_to(f, path)
                 fmap = _map(f, TopAbs_FACE)
                 send.send(("clean" if clean else "unclean",
                            ([[(fmap.FindIndex(x), int(x.Orientation())) for x in im] for im in imgs],
@@ -3797,7 +3798,7 @@ def _closed_first(straight, census: dict, mine: list, solid, fuzzy: float, *, mm
         if status not in ("clean", "unclean"):
             return None
         fused = TopoDS_Shape()
-        if not BinTools.Read_s(fused, path):
+        if not shape_from(fused, path):
             return None
     images, c, first_notes, ext = got
     fmap = _map(fused, TopAbs_FACE)
@@ -3907,7 +3908,7 @@ def _join_general_bounded(mine: list[_Mid], body_faces: list, solid: _Solid, *, 
                           remake: bool, patch_alone: bool, deadline_s: float | None = None,
                           tol_cap: float | None = None):
     """_join_general, run in a forked child stopped after `deadline_s` seconds (TimeoutError). The child hands back
-    the fused shape (a binary BRep file: every number exact), each mid-face's faces as indices into it with their orientation, and the
+    the fused shape (a binary BRep file: every number exact; BRep text where binary would not read back), each mid-face's faces as indices into it with their orientation, and the
     extensions each mid-face kept. Without fork (not Linux), the join runs here, unbounded."""
     import multiprocessing as mp
     import os
@@ -3917,9 +3918,10 @@ def _join_general_bounded(mine: list[_Mid], body_faces: list, solid: _Solid, *, 
     if "fork" not in mp.get_all_start_methods() or limit <= 0:
         return _join_general(mine, body_faces, solid, t_max=t_max, fuzzy=fuzzy, remake=remake,
                              patch_alone=patch_alone, tol_cap=tol_cap)
-    from OCP.BinTools import BinTools
     from OCP.TopAbs import TopAbs_FACE
     from OCP.TopoDS import TopoDS, TopoDS_Shape
+
+    from meshpipeline.cad.two_skins import shape_from, shape_to
 
     with tempfile.TemporaryDirectory(prefix="shell_join_") as tmp:
         path = os.path.join(tmp, "fused.bin")
@@ -3929,7 +3931,7 @@ def _join_general_bounded(mine: list[_Mid], body_faces: list, solid: _Solid, *, 
             try:
                 fused, images = _join_general(mine, body_faces, solid, t_max=t_max, fuzzy=fuzzy, remake=remake,
                                               patch_alone=patch_alone, tol_cap=tol_cap)
-                BinTools.Write_s(fused, path)
+                shape_to(fused, path)
                 fmap = _map(fused, TopAbs_FACE)
                 send.send(("ok", [[(fmap.FindIndex(f), int(f.Orientation())) for f in imgs] for imgs in images],
                            [list(m.extended) for m in mine]))
@@ -3954,7 +3956,7 @@ def _join_general_bounded(mine: list[_Mid], body_faces: list, solid: _Solid, *, 
         if status != "ok":
             raise ValueError(images)
         fused = TopoDS_Shape()
-        if not BinTools.Read_s(fused, path):
+        if not shape_from(fused, path):
             raise ValueError("the general join's result could not be read back")
     fmap = _map(fused, TopAbs_FACE)
     for m, ext in zip(mine, extended, strict=True):

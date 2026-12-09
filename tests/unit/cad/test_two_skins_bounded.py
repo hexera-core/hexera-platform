@@ -25,6 +25,48 @@ def test_faces_come_back_from_the_child_in_order():
     assert BRepTools.UVBounds_s(faces[1])[0] == pytest.approx(5.0)
 
 
+def _offset_of_c0_bspline():
+    """A half-offset of a B-spline with a C0 knot, made as BRepOffset makes it (no C1 check): fine in memory, refused
+    by the binary reader's checking constructor (IGES B-splines often carry such a knot)."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.Geom import Geom_BSplineSurface, Geom_OffsetSurface
+    from OCP.gp import gp_Pnt
+    from OCP.TColgp import TColgp_Array2OfPnt
+    from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal
+
+    def arr(vals, cls=TColStd_Array1OfReal):
+        a = cls(1, len(vals))
+        for i, v in enumerate(vals, 1):
+            a.SetValue(i, v)
+        return a
+
+    pp = TColgp_Array2OfPnt(1, 5, 1, 4)
+    for i in range(1, 6):
+        for j in range(1, 5):
+            pp.SetValue(i, j, gp_Pnt(i * 10.0, j * 10.0, ((i % 3) - 1) * 2.0))
+    c0 = Geom_BSplineSurface(pp, arr([0.0, 0.5, 1.0]), arr([0.0, 1.0]), arr([3, 2, 3], TColStd_Array1OfInteger),
+                             arr([4, 4], TColStd_Array1OfInteger), 2, 3)
+    return BRepBuilderAPI_MakeFace(Geom_OffsetSurface(c0, 2.1, True), 1e-7).Face()
+
+
+def test_surf21b_a_face_the_binary_reader_refuses_still_comes_back_from_the_child():
+    from OCP.BinTools import BinTools
+    from OCP.BRep import BRep_Tool
+    from OCP.TopoDS import TopoDS_Shape
+
+    face = _offset_of_c0_bspline()
+    with pytest.raises(Exception, match="ReadSurface"):        # the failure this is about, as the real part had it
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            BinTools.Write_s(face, os.path.join(tmp, "f.bin"))
+            BinTools.Read_s(TopoDS_Shape(), os.path.join(tmp, "f.bin"))
+    faces, extra = TS._bounded(lambda: ([_square(0.0), face], 2), 30.0)
+    assert extra == 2 and len(faces) == 2
+    assert BRep_Tool.Surface_s(faces[1]).DynamicType().Name() == "Geom_OffsetSurface"
+
+
 def _spin(seconds: float = 600.0):
     """Busy for `seconds` of CPU (a model step that never returns spins: an OCC loop, not a sleep)."""
     t0 = time.process_time()
