@@ -266,3 +266,28 @@ def test_surf20_a_thin_tapering_strip_past_a_slanted_rim_is_cut_off_whole(d):
     assert after <= TS.OVER_WALLS * t and len(pieces) == 1
     strip = 0.5 * (d * t / r) * (r + t / 2) * 20.0                     # the tapering strip's area
     assert abs(ms._area(pieces[0])) == pytest.approx(abs(ms._area(m)) - strip, rel=2e-3)
+
+
+def test_surf22_a_loop_whose_patch_fails_is_filled_by_a_fan_with_shared_spokes():
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.BRepTools import BRepTools
+    from OCP.gp import gp_Pnt
+
+    from meshpipeline.cad import midsurface as ms
+
+    holed = _holed(BRepPrimAPI_MakeBox(gp_Pnt(10.0, 14.0, -1.0), 3.0, 2.0, 2.0).Shape())    # a 3 x 2 notch
+    hole = BRepTools.OuterWire_s(holed)
+    from OCP.TopAbs import TopAbs_WIRE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    ex = TopExp_Explorer(holed, TopAbs_WIRE)
+    while ex.More():
+        w = TopoDS.Wire_s(ex.Current())
+        if not w.IsSame(hole):
+            hole = w
+            break
+        ex.Next()
+    fan = TS._fan(hole, 4.0)
+    assert len(fan) == 4 and sum(abs(ms._area(f)) for f in fan) == pytest.approx(6.0, rel=0.02)
+    assert _joined_edges([holed, *fan]) == 8                          # (4 rim edges + 4 shared spokes)
