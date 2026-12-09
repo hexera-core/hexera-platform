@@ -26,12 +26,14 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: the most children at once (a fork of a large extraction costs memory as the children write to it)
-MAX_WORKERS = 8
-#: the memory each child is planned to need on top of the parent's, MB (a 2,000-face plate's children: 150 to 300 MB)
-WORKER_MB = 400.0
-#: memory kept free for the rest of the machine, MB
-KEEP_FREE_MB = 1024.0
+#: the most children at once. Measured (Dec 2026, 19 parts at 1-32 workers, same answer at every count): the time
+#: stops falling at 8-16 children; 32 helps only 20-body assemblies a little (51 -> 48 s)
+MAX_WORKERS = 16
+#: the memory each child is planned to need on top of the parent's, MB: the largest child measured (a 4,000-face
+#: plate) peaked at 1.24 GB, most at 0.2-0.7 GB. With KEEP_FREE_MB a 16 GB machine gets about 8 children, 32 GB 16
+WORKER_MB = 1300.0
+#: memory kept free for the parent (peaks at ~1.2 GB) and the rest of the machine, MB
+KEEP_FREE_MB = 2048.0
 #: fewer pieces than this are made here (a fork and its files cost more than a few pieces)
 MIN_ITEMS = 24
 #: the environment variable that sets the children (0 or 1: none, everything here, as before)

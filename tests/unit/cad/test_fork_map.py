@@ -114,3 +114,11 @@ def test_one_worker_or_few_pieces_make_everything_here(monkeypatch):
     assert fmod.workers(1000) == 1
     monkeypatch.delenv(fmod.WORKERS_ENV)
     assert fmod.workers(fmod.MIN_ITEMS - 1) == 1
+
+
+@pytest.mark.parametrize(("free_gb", "cores", "want"), [(30.0, 32, 16), (30.0, 12, 12), (13.0, 16, 8), (2.0, 16, 1)])
+def test_up_to_16_children_as_the_free_memory_allows(monkeypatch, free_gb, cores, want):
+    monkeypatch.delenv(fmod.WORKERS_ENV, raising=False)
+    monkeypatch.setattr(fmod, "_available_mb", lambda: free_gb * 1024.0)
+    monkeypatch.setattr(fmod.os, "cpu_count", lambda: cores)
+    assert fmod.workers(1000) == want                       # a 16 GB machine (~13 GB free): about 8
