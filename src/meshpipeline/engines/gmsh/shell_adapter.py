@@ -5551,15 +5551,30 @@ def _mesh_path_made(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0,
             # between them) made one face first - the mesh runs straight through the CAD's own cuts
             merged_p = Path(tmp) / "merged.brep"
             try:
-                own_m, merge_rec = SJ.merge_same_surface(Path(brep), owners, merged_p)
+                own_m, merge_rec = SJ.bounded(SJ.merge_same_surface, Path(brep), owners, merged_p)
             except Exception as exc:  # noqa: BLE001 - the model as it was
                 own_m, merge_rec = None, {"merged": 0, "why": f"{type(exc).__name__}: {str(exc)[:80]}"}
             if own_m is not None:
                 brep, owners = merged_p, own_m
+        sliver_rec: dict = {}
+        if SJ.SLIVER:
+            # SHMESH-151: a sliver or narrow band tangent to the face beside it (any surfaces, B-splines too) taken
+            # into that face, on its surface extended - the CAD file itself is never changed
+            slv_p = Path(tmp) / "slivers.brep"
+            try:
+                pairs_w = {p_["id"]: p_.get("thickness_mm") for p_ in record.get("pairs", [])}
+                walls_w = {m_["id"]: pairs_w.get(m_.get("pair")) for m_ in record.get("mids", [])}
+                g_w = ((requirements or {}).get("sizes") or {}).get("global_mm")
+                own_s, sliver_rec = SJ.bounded(SJ.absorb_slivers, Path(brep), owners, slv_p, size_mm=g_w,
+                                               walls=walls_w, mm=float(mm_per_unit))
+            except Exception as exc:  # noqa: BLE001 - the model as it was
+                own_s, sliver_rec = None, {"absorbed": {}, "why": {f"{type(exc).__name__}: {str(exc)[:80]}": 1}}
+            if own_s is not None:
+                brep, owners = slv_p, own_s
         if SJ.JOIN:
             joined_p = Path(tmp) / "joined.brep"
             try:
-                join_rec = SJ.join_smooth_edges(Path(brep), joined_p)
+                join_rec = SJ.bounded(SJ.join_smooth_edges, Path(brep), joined_p)
             except Exception as exc:  # noqa: BLE001 - the model as it was
                 join_rec = {"joined": 0, "why": f"{type(exc).__name__}: {str(exc)[:80]}"}
             if join_rec.get("joined"):
@@ -6112,6 +6127,8 @@ def _mesh_path_made(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0,
                 applied["quality"]["structure"]["edges_joined"] = dict(join_rec)
             if merge_rec:
                 applied["quality"]["structure"]["faces_merged"] = dict(merge_rec)
+            if sliver_rec:
+                applied["quality"]["structure"]["slivers_absorbed"] = dict(sliver_rec)
             if resplined:
                 mesh.notes.append(f"{resplined} face(s) gmsh could not mesh (a periodic surface, or a boundary it "
                                   "could not recover) were re-made as B-splines (the same surface) and meshed "

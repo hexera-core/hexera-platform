@@ -576,3 +576,387 @@ def merge_same_surface(src: Path | str, owners: list, out: Path | str) -> tuple[
     BRepTools.Write_s(res, str(out))
     rec["merged"] = len(faces) - len(new)
     return [best[j][1] for j in range(len(new))], rec
+
+
+#: SHMESH-151: A SLIVER IS TAKEN INTO THE FACE BESIDE IT BEFORE MESHING. A face narrower than SLIVER_SHARE x the
+#: element size asked (without one, SLIVER_WALLS x its wall), whose normal turns less than SLIVER_TURN degrees across
+#: it (not a fillet or a bend), is made part of the neighbour it shares the most edge length with, when that
+#: neighbour is larger, of the same wall and tangent to it along those edges (within SLIVER_TURN): the neighbour's
+#: surface is extended over the sliver and bounded by the two faces' outline. Kept only when every point of the
+#: sliver lies within max(SLIVER_DEV_WALL x wall, SLIVER_DEV_MM) of the extended surface, the area is kept, and
+#: the model stays valid; otherwise that face stays as it was. The made face keeps the larger neighbour's owner.
+#: Why: SHMESH-150 joins only faces on one surface; on a part whose every face is its own B-spline (as many
+#: customer files come) a 2 mm sliver and a 1 mm band down a smooth flank were meshed as strips 0.5 mm across,
+#: and their spacing spread round them (915 of 1735 elements with an edge under 0.5 G on the look-alike)
+SLIVER = True
+SLIVER_SHARE = 0.5
+SLIVER_WALLS = 1.0
+SLIVER_TURN = 15.0
+SLIVER_DEV_WALL = 0.1
+SLIVER_DEV_MM = 0.05
+SLIVER_AREA_TOL = 0.02
+SLIVER_ROUNDS = 200
+
+
+def _occ():
+    """The OpenCASCADE names absorb_slivers uses, imported once on first use."""
+    import OCP.BRep as _b
+    import OCP.BRepAdaptor as _ba
+    import OCP.BRepBuilderAPI as _bb
+    import OCP.BRepCheck as _bc
+    import OCP.BRepClass as _bcl
+    import OCP.BRepGProp as _bg
+    import OCP.BRepLib as _bl
+    import OCP.BRepTools as _bt
+    import OCP.GeomAPI as _ga
+    import OCP.GeomLProp as _gl
+    import OCP.GProp as _gp
+    import OCP.gp as _g
+    import OCP.ShapeAnalysis as _sa
+    import OCP.ShapeBuild as _sb
+    import OCP.ShapeFix as _sf
+    import OCP.TopAbs as _ta
+    import OCP.TopExp as _te
+    import OCP.TopoDS as _td
+    import OCP.TopTools as _tt
+    return {m.__name__.split(".")[-1]: m for m in (_b, _ba, _bb, _bc, _bcl, _bg, _bl, _bt, _ga, _gl, _gp, _g, _sa, _sb,
+                                                     _sf, _ta, _te, _td, _tt)}
+
+
+def _sub(shape, kind) -> list:
+    o = _occ()
+    m = o["TopTools"].TopTools_IndexedMapOfShape()
+    o["TopExp"].TopExp.MapShapes_s(shape, kind, m)
+    return [m.FindKey(i) for i in range(1, m.Extent() + 1)]
+
+
+def _area(f) -> float:
+    o = _occ()
+    g = o["GProp"].GProp_GProps()
+    o["BRepGProp"].BRepGProp.SurfaceProperties_s(f, g)
+    return float(g.Mass())
+
+
+def _length(e) -> float:
+    o = _occ()
+    g = o["GProp"].GProp_GProps()
+    o["BRepGProp"].BRepGProp.LinearProperties_s(e, g)
+    return float(g.Mass())
+
+
+def _normal_at(surf, p) -> np.ndarray | None:
+    """The unit normal of `surf` at the point of it nearest `p` (None: no point found or no normal there)."""
+    o = _occ()
+    pr = o["GeomAPI"].GeomAPI_ProjectPointOnSurf(p, surf)
+    if pr.NbPoints() == 0:
+        return None
+    u, v = pr.LowerDistanceParameters()
+    pp = o["GeomLProp"].GeomLProp_SLProps(surf, u, v, 1, 1e-9)
+    if not pp.IsNormalDefined():
+        return None
+    n = pp.Normal()
+    return np.array([n.X(), n.Y(), n.Z()])
+
+
+def _face_points(f, n: int = 7) -> list:
+    """Points of face `f`: an n x n grid of its parameter box kept where inside it, and n along each of its edges."""
+    o = _occ()
+    TopAbs = o["TopAbs"]
+    pts = []
+    u0, u1, v0, v1 = o["BRepTools"].BRepTools.UVBounds_s(f)
+    s = o["BRepAdaptor"].BRepAdaptor_Surface(f)
+    cl = o["BRepClass"].BRepClass_FaceClassifier()
+    for i in range(n):
+        for j in range(n):
+            u = u0 + (u1 - u0) * (i + 0.5) / n
+            v = v0 + (v1 - v0) * (j + 0.5) / n
+            cl.Perform(f, o["gp"].gp_Pnt2d(u, v), 1e-9)
+            if cl.State() == TopAbs.TopAbs_IN:
+                pts.append(s.Value(u, v))
+    for e in _sub(f, TopAbs.TopAbs_EDGE):
+        c = o["BRepAdaptor"].BRepAdaptor_Curve(o["TopoDS"].TopoDS.Edge_s(e))
+        a, b = c.FirstParameter(), c.LastParameter()
+        pts += [c.Value(a + (b - a) * k / (n - 1)) for k in range(n)]
+    return pts
+
+
+def _absorb_one(shape, s_face, pairs: list, walls: dict, tol: float, rec_why) -> tuple | None:
+    """One sliver into its neighbour: (the new shape, its (face, owner) pairs, the neighbour's owner, the largest
+    distance) or None (why counted in rec_why)."""
+    o = _occ()
+    TopAbs, TopoDS = o["TopAbs"], o["TopoDS"].TopoDS
+    BRep_Tool = o["BRep"].BRep_Tool
+    own_s = next(w for g, w in pairs if g.IsSame(s_face))
+    if len(_sub(s_face, TopAbs.TopAbs_WIRE)) != 1:
+        rec_why["a hole in it"] += 1
+        return None
+    s_f = TopoDS.Face_s(s_face)
+    surf_s = BRep_Tool.Surface_s(s_f)
+    pts = _face_points(s_f)
+    # (how far its normal turns across it, at most: its width x its largest curvature - along a long band on a
+    # cylinder the normal turns, across it hardly; across a fillet a quarter turn)
+    width = 2.0 * _area(s_f) / max(sum(_length(e) for e in _sub(s_f, TopAbs.TopAbs_EDGE)), 1e-300)
+    kmax = 0.0
+    for p in pts:
+        pr = o["GeomAPI"].GeomAPI_ProjectPointOnSurf(p, surf_s)
+        if pr.NbPoints() == 0:
+            continue
+        u, v = pr.LowerDistanceParameters()
+        pp = o["GeomLProp"].GeomLProp_SLProps(surf_s, u, v, 2, 1e-9)
+        if pp.IsCurvatureDefined():
+            kmax = max(kmax, abs(float(pp.MaxCurvature())), abs(float(pp.MinCurvature())))
+    if math.degrees(width * kmax) > SLIVER_TURN:
+        rec_why["it turns (a fillet or bend)"] += 1
+        return None
+    e2f = o["TopTools"].TopTools_IndexedDataMapOfShapeListOfShape()
+    o["TopExp"].TopExp.MapShapesAndAncestors_s(shape, TopAbs.TopAbs_EDGE, TopAbs.TopAbs_FACE, e2f)
+    share: dict[int, float] = {}
+    shared: dict[int, list] = {}
+    for e in _sub(s_face, TopAbs.TopAbs_EDGE):
+        lst = e2f.FindFromKey(e)
+        for g in list(lst):
+            if g.IsSame(s_face):
+                continue
+            j = next((i for i, (h, _w) in enumerate(pairs) if h.IsSame(g)), None)
+            if j is None:
+                continue
+            share[j] = share.get(j, 0.0) + _length(e)
+            shared.setdefault(j, []).append(e)
+    a_s = _area(s_face)
+    for j in sorted(share, key=lambda j_: -share[j_]):
+        a_face, own_a = pairs[j]
+        if _area(a_face) <= a_s:
+            rec_why["its neighbours are smaller"] += 1
+            continue
+        w_a, w_s = walls.get(own_a), walls.get(own_s)
+        if w_a is not None and w_s is not None and abs(float(w_a) - float(w_s)) > 0.01 * max(float(w_s), 1e-12):
+            rec_why["another wall"] += 1
+            continue
+        surf_a = BRep_Tool.Surface_s(TopoDS.Face_s(a_face))
+        tangent = True
+        for e in shared[j]:
+            c = o["BRepAdaptor"].BRepAdaptor_Curve(TopoDS.Edge_s(e))
+            for k in range(3):
+                p = c.Value(c.FirstParameter() + (c.LastParameter() - c.FirstParameter()) * (0.1 + 0.4 * k))
+                n1, n2 = _normal_at(surf_s, p), _normal_at(surf_a, p)
+                if n1 is None or n2 is None or \
+                        float(np.degrees(np.arccos(min(1.0, abs(float(n1 @ n2)))))) > SLIVER_TURN:
+                    tangent = False
+        if not tangent:
+            rec_why["not tangent"] += 1
+            continue
+        got = _merge_into(shape, a_face, s_face, shared[j], pts, tol, rec_why)
+        if got is None:
+            continue
+        new_shape, new_face, dev, rs, sw = got
+        out = []
+        for g, w in pairs:
+            if g.IsSame(s_face):
+                continue
+            h = new_face if g.IsSame(a_face) else rs.Value(g)
+            if sw.IsModifiedSubShape(h):
+                h = sw.ModifiedSubShape(h)
+            out.append((h, w))
+        faces_now = _sub(new_shape, TopAbs.TopAbs_FACE)
+        if len(faces_now) != len(out) or not all(any(h.IsSame(x) for x in faces_now) for h, _w in out):
+            rec_why["the faces lost their owners"] += 1
+            continue
+        return new_shape, out, own_a, dev
+    return None
+
+
+def _merge_into(shape, a_face, s_face, shared: list, pts: list, tol: float, rec_why):
+    """`s_face` made part of `a_face` on `a_face`'s surface extended: (shape, made face, largest distance, reshape,
+    sewing) or None."""
+    o = _occ()
+    TopAbs, TopoDS = o["TopAbs"], o["TopoDS"].TopoDS
+    BRep_Tool = o["BRep"].BRep_Tool
+    a_f, s_f = TopoDS.Face_s(a_face), TopoDS.Face_s(s_face)
+    width = 2.0 * _area(s_f) / max(sum(_length(e) for e in _sub(s_f, TopAbs.TopAbs_EDGE)), 1e-300)
+    ext = o["TopoDS"].TopoDS_Face()
+    try:
+        o["BRepLib"].BRepLib.ExtendFace_s(a_f, 3.0 * width, True, True, True, True, ext)
+    except Exception:  # noqa: BLE001
+        ext = o["TopoDS"].TopoDS_Face()
+    if ext.IsNull():
+        rec_why["the surface would not extend"] += 1
+        return None
+    surf = BRep_Tool.Surface_s(ext)
+    dev = 0.0
+    for p in pts:
+        pr = o["GeomAPI"].GeomAPI_ProjectPointOnSurf(p, surf)
+        if pr.NbPoints() == 0:
+            dev = math.inf
+            break
+        dev = max(dev, float(pr.LowerDistance()))
+    if dev > tol:
+        rec_why["the surface would move too far"] += 1
+        return None
+    outer_a = o["BRepTools"].BRepTools.OuterWire_s(a_f)
+    a_edges = _sub(outer_a, TopAbs.TopAbs_EDGE)
+    if not all(any(e.IsSame(x) for x in a_edges) for e in shared):
+        rec_why["inside a hole of its neighbour"] += 1
+        return None
+    seq = o["TopTools"].TopTools_HSequenceOfShape()
+    for e in a_edges + _sub(s_f, TopAbs.TopAbs_EDGE):
+        if not any(e.IsSame(x) for x in shared):
+            seq.Append(e)
+    wires = o["TopTools"].TopTools_HSequenceOfShape()
+    o["ShapeAnalysis"].ShapeAnalysis_FreeBounds.ConnectEdgesToWires_s(seq, 1e-7, True, wires)
+    if wires.Length() != 1:
+        rec_why["the outline is not one loop"] += 1
+        return None
+    def build(wire):
+        mk = o["BRepBuilderAPI"].BRepBuilderAPI_MakeFace(surf, wire, True)
+        if not mk.IsDone():
+            return None
+        for w in _sub(a_f, TopAbs.TopAbs_WIRE):
+            if not w.IsSame(outer_a):
+                mk.Add(TopoDS.Wire_s(w))
+        sf = o["ShapeFix"].ShapeFix_Face(mk.Face())
+        sf.Perform()
+        return sf.Face()
+
+    loop = TopoDS.Wire_s(wires.Value(1))
+    new_f = build(loop)
+    if new_f is not None and _area(new_f) < 0:
+        # (the loop came round the other way: the face would be all but it)
+        new_f = build(TopoDS.Wire_s(loop.Reversed()))
+    if new_f is None:
+        rec_why["the face would not build"] += 1
+        return None
+    a_new, a_old = _area(new_f), _area(a_f) + _area(s_f)
+    if abs(a_new - a_old) > SLIVER_AREA_TOL * _area(s_f) + 1e-9 * a_old:
+        rec_why["the area moved"] += 1
+        return None
+    # (the made face turned as its neighbour was)
+    c_a = pts[0] if pts else None
+    if c_a is not None:
+        n_old, n_new = _normal_at(BRep_Tool.Surface_s(a_f), c_a), _normal_at(surf, c_a)
+        flip_old = a_f.Orientation() == TopAbs.TopAbs_REVERSED
+        flip_new = new_f.Orientation() == TopAbs.TopAbs_REVERSED
+        if n_old is not None and n_new is not None and (float(n_old @ n_new) < 0) != (flip_old != flip_new):
+            new_f = TopoDS.Face_s(new_f.Reversed())
+    rs = o["ShapeBuild"].ShapeBuild_ReShape()
+    rs.Replace(a_f, new_f)
+    rs.Remove(s_f)
+    res = rs.Apply(shape)
+    sw = o["BRepBuilderAPI"].BRepBuilderAPI_Sewing(MERGE_SEW)
+    sw.Add(res)
+    sw.Perform()
+    res2 = sw.SewedShape()
+    if not o["BRepCheck"].BRepCheck_Analyzer(res2).IsValid():
+        rec_why["the model would not be valid"] += 1
+        return None
+    made = sw.ModifiedSubShape(new_f) if sw.IsModifiedSubShape(new_f) else new_f
+    return res2, made, dev, rs, sw
+
+
+def absorb_slivers(src: Path | str, owners: list, out: Path | str, *, size_mm: float | None, walls: dict,
+                   mm: float = 1.0) -> tuple[list | None, dict]:
+    """SHMESH-151 (notes above): the model in `src` (BREP) with each sliver taken into its tangent neighbour,
+    written to `out`. `owners`: the owner of each face in order; `walls`: owner -> wall (mm); `mm`: mm per model
+    unit. Returns (the new owners, record) - (None, record) when none was taken: the model is meshed as it was."""
+    from collections import Counter
+
+    o = _occ()
+    TopAbs = o["TopAbs"]
+    rec: dict = {"absorbed": {}, "tried": 0}
+    why: Counter = Counter()
+    shape = o["TopoDS"].TopoDS_Shape()
+    if not o["BRepTools"].BRepTools.Read_s(shape, str(src), o["BRep"].BRep_Builder()):
+        rec["why"] = {"not read": 1}
+        return None, rec
+    faces = _sub(shape, TopAbs.TopAbs_FACE)
+    if len(faces) != len(owners):
+        rec["why"] = {f"{len(faces)} faces against {len(owners)} owners": 1}
+        return None, rec
+    sw = o["BRepBuilderAPI"].BRepBuilderAPI_Sewing(MERGE_SEW)
+    sw.Add(shape)
+    sw.Perform()
+    shape = sw.SewedShape()
+    pairs = [(sw.ModifiedSubShape(f) if sw.IsModifiedSubShape(f) else f, w) for f, w in zip(faces, owners, strict=True)]
+    given_up: list = []
+    for _round in range(SLIVER_ROUNDS):
+        cand = []
+        for f, w in pairs:
+            if any(f.IsSame(g) for g in given_up):
+                continue
+            ff = o["TopoDS"].TopoDS.Face_s(f)
+            a = _area(ff)
+            per = sum(_length(e) for e in _sub(ff, TopAbs.TopAbs_EDGE))
+            width = 2.0 * a / max(per, 1e-300) * mm
+            wall = walls.get(w)
+            thr = SLIVER_SHARE * float(size_mm) if size_mm else (SLIVER_WALLS * float(wall) if wall else 0.0)
+            if width < thr:
+                cand.append((width, f, w))
+        if not cand:
+            break
+        _width, f, w = min(cand, key=lambda c: c[0])
+        given_up.append(f)
+        rec["tried"] += 1
+        wall = walls.get(w)
+        tol = max(SLIVER_DEV_WALL * float(wall), SLIVER_DEV_MM) if wall else SLIVER_DEV_MM
+        got = _absorb_one(shape, f, pairs, walls, tol / mm, why)
+        if got is None:
+            continue
+        shape, pairs, own_a, dev = got
+        rec["absorbed"].setdefault(str(w), {"into": str(own_a), "dev_mm": round(dev * mm, 4)})
+    rec["why"] = dict(sorted(why.items()))
+    if not rec["absorbed"]:
+        return None, rec
+    faces = _sub(shape, TopAbs.TopAbs_FACE)
+    own = []
+    for f in faces:
+        w = next((w_ for g, w_ in pairs if g.IsSame(f)), None)
+        if w is None:
+            rec["why"]["a face with no owner"] = 1
+            rec["absorbed"] = {}
+            return None, rec
+        own.append(w)
+    o["BRepTools"].BRepTools.Write_s(shape, str(out))
+    rec["faces"] = [len(owners), len(faces)]
+    return own, rec
+
+
+#: SURF-21: the model steps here (SHMESH-144, -150, -151: sewing, UnifySameDomain, surface extension, edge joins)
+#: run in a forked child stopped after BOUNDED_S seconds; stopped, the model is meshed as it was (the caller's
+#: exception path). Without fork (not Linux) they run here, unbounded
+BOUNDED_S = 180.0
+
+
+def bounded(fn, *args, limit: float | None = None, **kw):
+    """`fn(*args, **kw)` in a forked child (its result must pickle; files it writes stay), stopped after `limit`
+    (default BOUNDED_S) seconds with TimeoutError; its own exception comes back as ValueError."""
+    import multiprocessing as mp
+    import os
+
+    lim = BOUNDED_S if limit is None else float(limit)
+    if "fork" not in mp.get_all_start_methods() or lim <= 0:
+        return fn(*args, **kw)
+    recv, send = mp.get_context("fork").Pipe(duplex=False)
+
+    def child() -> None:
+        try:
+            send.send(("ok", fn(*args, **kw)))
+        except BaseException as exc:  # noqa: BLE001 - told to the parent
+            send.send(("error", f"{type(exc).__name__}: {exc}"))
+        finally:
+            send.close()
+            os._exit(0)
+
+    proc = mp.get_context("fork").Process(target=child, daemon=True)
+    proc.start()
+    send.close()
+    try:
+        if not recv.poll(lim):
+            raise TimeoutError(f"{getattr(fn, '__name__', 'a model step')} ran past {lim:.0f} s and was stopped")
+        status, got = recv.recv()
+    finally:
+        if proc.is_alive():
+            proc.kill()
+        proc.join()
+        recv.close()
+    if status != "ok":
+        raise ValueError(got)
+    return got
