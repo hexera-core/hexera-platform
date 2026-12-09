@@ -540,6 +540,17 @@ def run_pipeline(
 from meshpipeline.application.dispatch_types import register_run_entry  # noqa: E402
 
 
+def _asked_not_made(final_state, *, delivered: bool) -> list:
+    """SHSTAGE-7b: the result's first line when the mesh kind asked for (a shell) is not what was delivered; [] when
+    none. Never raises."""
+    try:
+        from meshpipeline.engines.shell_run import asked_not_made
+        line = asked_not_made(final_state.get("openfoam_workspace") or "", delivered=delivered)
+        return [line] if line else []
+    except Exception:  # noqa: BLE001 - best effort
+        return []
+
+
 def _notes_remarks(final_state) -> list:
     """The 'From your notes' lines the delivered attempt's steps left (contracts/user_notes), then a line for each
     spot marked for a second look that no step spoke of (VER-18, engines/marked_spots); [] for a run with neither.
@@ -1631,6 +1642,8 @@ async def _run_async(req: JobRequest) -> dict:
                 # what the steps that read the user's notes said they did with them
                 notes_remarks=_notes_remarks(final_state),
                 check_said=[str(x) for x in final_state.get("check_said") or [] if str(x).strip()],
+                # SHSTAGE-7b: a shell asked for and a solid delivered - why, said first
+                lead=_asked_not_made(final_state, delivered=final_status == JobStatus.succeeded),
                 pre_composed_message=str(final_state.get("outcome_message") or "").strip()),
             ownership=ownership, lease_repo=lease_repo, job_repo=job_repo, jlog=jlog)
         if _publication.fenced:

@@ -171,6 +171,18 @@ PRICE_FACTOR = 3.0
 #: Rulebook 85: once gmsh says its 2D mesh is done no face is on (FACE_PHASES) - the wait after it is no face's.
 #: A watched child only: an unwatched one is held to the floor's limit
 FACE_HELD_FLOOR_S = 300.0
+#: SHMESH-21h: A CLOCK NEVER STOPS A SHELL MESH THAT IS STILL MOVING (no artificial time limits). At its limit a watched
+#: shell mesh that showed progress within STALL_S - gmsh writing (its output grows) or our own steps moving (the
+#: child's beat: the step and the code it is in change) - goes on, a little at a time, up to BACKSTOP_FACTOR times the
+#: limit in force when it first ran past (never past the runner's hard cap); it is stopped on a stall or at that
+#: backstop, and the words say which step it was in. A 10-plate assembly (Dec 2026) had all 3,889 faces meshed and
+#: was stopped at 15 minutes in the steps after them, with nothing delivered. False: stopped at the limit, as before
+PROGRESS_PAST_LIMIT = True
+STALL_S = 300.0
+BACKSTOP_FACTOR = 4.0
+#: how often the watched child notes where it is (its beat), and how far the limit moves at a time while it moves
+BEAT_S = 5.0
+PAST_LIMIT_STEP_S = 30.0
 #: SHMESH-17: two triangles of a face that together make a quad inside Nastran's own limits are joined into it
 PAIR_TRIAS = True
 #: SHMESH-18: a triangle walked through at most WALK_DEPTH quads of its face to meet another (0: off)
@@ -2633,6 +2645,8 @@ def _faces_said(d: Path, seen: dict) -> None:
 
 
 def _step_reset() -> None:
+    _UNFINISHED.clear()
+    _STEP_NOW[0] = "meshing the faces"
     _STEP_FAILED.clear()
     _OPEN_STRIPS.clear()
     _OPEN_PASSES[0] = 0
@@ -2952,6 +2966,7 @@ def _shell_child_run(send, brep, record, kw: dict, watch_dir, state=None) -> Non
                     _o("General.Terminal", 1)
                     _o("General.Verbosity", 5)
             gmsh_mod.option.setNumber = set_number
+            _beat_start(watch_dir)              # (SHMESH-21h: where it is, for the parent's stall rule)
         got: list = []
         mesh, applied = _mesh_shell(brep, record, log=got, **kw)
         send.send(("ok", (mesh, applied), got))
@@ -2988,8 +3003,17 @@ def _mesh_shell_child(brep, record, *, mm_per_unit, target, correction, requirem
                 # SHMESH-21e: the child priced its work: the deadline moves out by what the clock gained
                 deadline += _clock_take(Path(watch_dir))
             left = deadline - (time.monotonic() - t0)
+            if watch_dir is not None:
+                _moved_note(Path(watch_dir), seen)      # (SHMESH-21h: when it last moved)
             if left <= 0:
-                raise _PastLimit(past_limit_words(float(_CLOCK.get("allowed") or deadline), _CLOCK))
+                more = _still_moving(Path(watch_dir), seen, deadline) if watch_dir is not None else 0.0
+                if more <= 0 and watch_dir is not None:
+                    more = _finish_now(Path(watch_dir), seen)
+                if more > 0:
+                    deadline += more
+                    continue
+                raise _PastLimit(past_limit_words(float(_CLOCK.get("allowed") or deadline), _CLOCK)
+                                 + _stopped_in_words(Path(watch_dir) if watch_dir is not None else None, seen))
             if recv.poll(min(left, FACE_WATCH_POLL) if watch_dir is not None else left):
                 if watch_dir is not None:
                     _clock_take(Path(watch_dir))        # (SHMESH-21e: the work it was priced on, for the record)
@@ -3258,6 +3282,199 @@ def _face_rate() -> float:
     if _CLOCK.get("rate_seen"):
         rates.append(float(_CLOCK["rate_seen"]))
     return max(1e-3, min(rates))
+
+
+#: SHMESH-21h: the step a watched child is in now, in plain words (said by _post_step; the beat carries it)
+_STEP_NOW: list[str] = ["meshing the faces"]
+BEAT_FILE = "beat.json"
+
+
+#: SHMESH-21i: the steps after the faces that a stop at the limit left out (told on the mesh delivered as it stands)
+_UNFINISHED: list[str] = []
+#: SHMESH-21i: the file the parent writes into a watched child's folder at the limit: finish the mesh as it stands
+FINISH_FILE = "finish_now"
+
+
+def _finishing() -> bool:
+    """SHMESH-21i: whether the parent asked this watched child to finish the mesh as it stands now; once asked, the
+    run's clock is spent here too (no optional pass or trial starts after it)."""
+    d = _WATCH_DIR[0]
+    if d is None or not (Path(d) / FINISH_FILE).exists():
+        return False
+    if _RUN.get("end") is not None:
+        _RUN.update(end=time.monotonic() - 1.0, cut=True)
+    return True
+
+
+def _post_step(words: str, key: str = "shell_quality", *, optional: bool = False) -> bool:
+    """SHMESH-21h: a step of the shell mesh after its faces are meshed starts: said on the run's live line (the step's
+    own words) and kept for the beat, so a run that is slow there names the step. SHMESH-21i: False for an `optional`
+    step once the parent asked for the mesh as it stands (the step is told as not finished). Never raises."""
+    if optional and _finishing():
+        if words not in _UNFINISHED:
+            _UNFINISHED.append(str(words))
+        return False
+    _STEP_NOW[0] = str(words)
+    try:
+        # (said on the live line while the first whole mesh is made; a later mesh's steps go to the beat alone)
+        if PROG.active() and _first_pending():
+            PROG.step(key, words[:1].upper() + words[1:])
+    except Exception:  # noqa: BLE001 - a line not said
+        pass
+    return True
+
+
+def unfinished_words(steps: list[str]) -> str:
+    """SHMESH-21i: the line a mesh delivered as it stands at the limit carries."""
+    return ("The shell mesh ran past its time limit after every face was meshed, so it is delivered as it stands; "
+            f"these clean-up steps were not finished: {', '.join(steps)} (SHMESH-21i).")
+
+
+def _beat_sig() -> tuple[str, list[str]]:
+    """(the step now, the shell code's functions the main thread is in - outermost first)."""
+    import sys
+    import threading
+
+    frame = sys._current_frames().get(threading.main_thread().ident)
+    names: list[str] = []
+    while frame is not None:
+        if "meshpipeline" in frame.f_code.co_filename:
+            names.append(frame.f_code.co_name)
+        frame = frame.f_back
+    return _STEP_NOW[0], names[::-1][-6:]
+
+
+def _beat_start(watch_dir) -> None:
+    """SHMESH-21h: in a watched child, a thread that writes where the shell mesh is every BEAT_S (BEAT_FILE): the step
+    and the functions it is in, and how long each step has run so far. The parent reads it to tell a mesh still moving
+    from a stalled one, and to name the slow step. Never raises."""
+    import os
+    import threading
+
+    path = Path(watch_dir) / BEAT_FILE
+    spent: dict[str, float] = {}
+
+    def run() -> None:
+        last = time.monotonic()
+        while True:
+            time.sleep(BEAT_S)
+            try:
+                step, names = _beat_sig()
+                now = time.monotonic()
+                spent[step] = spent.get(step, 0.0) + (now - last)
+                last = now
+                tmp = path.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"step": step, "in": names, "spent": spent}))
+                os.replace(tmp, path)
+            except Exception:  # noqa: BLE001 - a beat not written is a beat the parent does not see
+                pass
+
+    try:
+        threading.Thread(target=run, daemon=True, name="shell-beat").start()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _beat_read(watch_dir: Path | None) -> dict:
+    try:
+        got = json.loads((Path(watch_dir) / BEAT_FILE).read_text()) if watch_dir is not None else {}
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _moved_note(watch_dir: Path, seen: dict) -> None:
+    """SHMESH-21h: in the parent, when the watched child last moved - gmsh writing (its output grew) or the child's
+    beat showing another step or other code. Never raises."""
+    try:
+        size = (watch_dir / "gmsh.out").stat().st_size
+    except OSError:
+        size = None
+    beat = _beat_read(watch_dir)
+    sig = (beat.get("step"), tuple(beat.get("in") or ()))
+    now = time.monotonic()
+    if seen.get("moved_at") is None or size != seen.get("out_size") or sig != seen.get("beat_sig"):
+        seen.update(moved_at=now, out_size=size, beat_sig=sig)
+
+
+def _still_moving(watch_dir: Path, seen: dict, deadline: float) -> float:
+    """SHMESH-21h: in the parent, at the limit: the seconds the limit moves out because the shell mesh is still
+    moving (0: stop it now) - PAST_LIMIT_STEP_S at a time while it moved within STALL_S, up to BACKSTOP_FACTOR times
+    the limit it first ran past, never past the runner's hard cap; the runner is told (_clock_outer)."""
+    if not PROGRESS_PAST_LIMIT:
+        return 0.0
+    now = time.monotonic()
+    seen.setdefault("first_limit", float(deadline))
+    if now - float(seen.get("moved_at") or 0.0) > STALL_S:
+        seen["why_stopped"] = "stalled"
+        return 0.0
+    extra_max = (BACKSTOP_FACTOR - 1.0) * float(seen["first_limit"])
+    room = extra_max - float(seen.get("extra") or 0.0)
+    cap = _env_end(SHELL_CAP_ENV)
+    if cap is not None:
+        room = min(room, cap - time.time() - END_MARGIN_S)
+    if room <= 1.0:
+        seen["why_stopped"] = "backstop"
+        return 0.0
+    more = min(PAST_LIMIT_STEP_S, room)
+    if not seen.get("extra"):
+        logger.info("shell mesh: at its limit and still moving (%s); it goes on while it moves (SHMESH-21h)",
+                    _beat_read(watch_dir).get("step") or "?")
+    seen["extra"] = float(seen.get("extra") or 0.0) + more
+    if _CLOCK.get("allowed") is not None:
+        _CLOCK["allowed"] = float(_CLOCK["allowed"]) + more
+        _CLOCK["past_moving_s"] = round(float(seen["extra"]), 1)
+        _clock_outer()
+    return more
+
+
+#: SHMESH-21i: the seconds a child asked to finish its mesh as it stands is given to hand it back
+FINISH_GRACE_S = 300.0
+
+
+def _finish_now(watch_dir: Path, seen: dict) -> float:
+    """SHMESH-21i: in the parent, at the stop: a child past its faces (its beat names a later step) is asked once to
+    finish the mesh as it stands (FINISH_FILE) and given FINISH_GRACE_S (never past the hard cap) to hand it back with
+    the steps it left told; 0 when it was asked before or is still meshing its faces."""
+    if seen.get("finish_asked"):
+        return 0.0
+    step = str(_beat_read(watch_dir).get("step") or "")
+    if not step or step == "meshing the faces":
+        return 0.0
+    room = FINISH_GRACE_S
+    cap = _env_end(SHELL_CAP_ENV)
+    if cap is not None:
+        room = min(room, cap - time.time() - END_MARGIN_S)
+    if room <= 1.0:
+        return 0.0
+    try:
+        (watch_dir / FINISH_FILE).touch()
+    except OSError:
+        return 0.0
+    seen["finish_asked"] = True
+    logger.info("shell mesh: at its stop while %s; asked to finish the mesh as it stands (SHMESH-21i)", step)
+    if _CLOCK.get("allowed") is not None:
+        _CLOCK["allowed"] = float(_CLOCK["allowed"]) + room
+        _clock_outer()
+    return room
+
+
+def _stopped_in_words(watch_dir: Path | None, seen: dict) -> str:
+    """SHMESH-21h: what the stop adds to past_limit_words - the step the mesh was in, and why it was stopped then
+    (nothing moved for STALL_S, or the backstop); the step that took the longest when it was another."""
+    beat = _beat_read(watch_dir)
+    step = str(beat.get("step") or "")
+    if not step:
+        return ""
+    why = seen.get("why_stopped")
+    how = (f" - nothing moved there for {_minutes(STALL_S)}" if why == "stalled"
+           else f" - still moving when it reached the longest it may run ({BACKSTOP_FACTOR:g} times its usual limit)"
+           if why == "backstop" else "")
+    spent = beat.get("spent") if isinstance(beat.get("spent"), dict) else {}
+    slow = max(spent, key=lambda k: float(spent[k] or 0.0)) if spent else ""
+    longest = (f"; the longest step was {slow} ({_minutes(float(spent[slow]))})"
+               if slow and slow != step and float(spent[slow]) >= 60 else "")
+    return f"; it was stopped while {step}{how}{longest}"
 
 
 def run_env(base_s: float, cap_s: float, now: float | None = None) -> dict[str, str]:
@@ -4044,6 +4261,56 @@ WHOLE_FALLBACK_X = 3.0
 #: round, and the plain mesh after a refusal is not yet measured - a one-face crowned panel ended at 735 s of 900)
 WHOLE_SHARE = 0.35
 WHOLE_MIN_S = 60.0
+#: SHMESH-139b: THE SIZE TYPED HOLDS ON THE CLEAN ROUTE. With a global size the user typed, the clean layout's mesh is
+#: kept only when its median edge is at least SIZE_HOLD_SHARE of the first mesh's (today's, made at the size asked);
+#: finer, the part is meshed by today's route at the size asked - holes and curves finer only where they need it,
+#: said - and the record says why (quality.structure.clean_free_whole). Why: the clean layout aims at the first mesh's
+#: COUNT, and its quad mesher spends that count where it likes - a boss in a groove asked 5 mm (lv_boss, dev-areen
+#: 8 Dec) came out at a 2.1 mm median, 1.4 mm on its groove floor, where today's route holds 5.1 mm. False: kept as made
+SIZE_HOLDS = True
+SIZE_HOLD_SHARE = 0.6
+#: ... judged face by face: refused when the faces whose median edge came out under SIZE_HOLD_SHARE of both the first
+#: mesh's there and the size asked hold more than SIZE_HOLD_ELEMENTS of the clean layout's elements
+SIZE_HOLD_ELEMENTS = 0.15
+
+
+def _face_medians(gmsh, faces) -> dict[int, tuple[float, int]]:
+    """SHMESH-139b: {face: (its median element edge now, model units; its elements)} for the meshed faces."""
+    return {int(t): got for t in faces if (got := _median_edge(gmsh, [t], count=True))[1]}
+
+
+def _size_drop(first: dict, clean: dict, asked: float) -> tuple[float, list[int]]:
+    """SHMESH-139b: (the share of the clean layout's elements on faces it made far finer than both the first mesh there
+    and the size asked, those faces)."""
+    total = sum(n for _m, n in clean.values()) or 1
+    fine = [t for t, (m, _n) in clean.items() if t in first and 0 < m < SIZE_HOLD_SHARE * min(first[t][0], asked)]
+    return sum(clean[t][1] for t in fine) / total, fine
+
+
+def _median_edge(gmsh, faces, *, count: bool = False):
+    """SHMESH-139b: the median element edge on `faces` of the model's mesh now (model units); 0.0 with none. `count`:
+    (that median, the elements)."""
+    tags, coords, _p = gmsh.model.mesh.getNodes()
+    if not len(tags):
+        return (0.0, 0) if count else 0.0
+    tags = np.asarray(tags, dtype=np.int64)
+    n_el = 0
+    at = np.full(int(tags.max()) + 1, -1, dtype=np.int64)
+    at[tags] = np.arange(len(tags))
+    xyz = np.asarray(coords, dtype=float).reshape(-1, 3)
+    lengths: list[np.ndarray] = []
+    for t in faces:
+        types, _et, conns = gmsh.model.mesh.getElements(2, int(t))
+        for ty, conn in zip(types, conns, strict=False):
+            k = 4 if int(ty) in (3, 16) else 3
+            el = at[np.asarray(conn, dtype=np.int64).reshape(-1, {2: 3, 3: 4, 9: 6, 16: 8, 10: 9}.get(int(ty), k))[:, :k]]
+            if not len(el) or (el < 0).any():
+                continue
+            n_el += len(el)
+            p = xyz[el]
+            lengths.append(np.linalg.norm(p - np.roll(p, -1, axis=1), axis=2).ravel())
+    med = float(np.median(np.concatenate(lengths))) if lengths else 0.0
+    return (med, n_el) if count else med
 WHOLE_SHARE_IN_MODEL = 0.5
 WHOLE_FALLBACK_X_IN_MODEL = 1.0
 WHOLE_PROBE_SHARE = 0.15
@@ -7147,6 +7414,9 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                               if SQQ.IN_MODEL_SMALL else set())
                     high_w = (sizing or {}).get("high_mm")
                     low_w = (sizing or {}).get("low_mm")
+                    # SHMESH-139b: the first mesh's median edge, made at the size typed, for the clean layout's check
+                    typed_g = (sizing or {}).get("global_mm") if SIZE_HOLDS else None
+                    first_med = _face_medians(gmsh, clean_faces) if typed_g is not None else {}
                     clean_done = SQQ.whole_model(gmsh, clean_faces, hold_n, ann_, budget_s=budget_w, small=small_,
                                                  soft=rims_, ceiling=float(high_w) / mm if high_w is not None else None,
                                                  low=float(low_w) / mm if low_w is not None else None,
@@ -7155,6 +7425,19 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                                                  place=placed_)
                 except Exception as exc:
                     raise _WholeRefused({"why": {f"the quad re-mesh failed ({type(exc).__name__})": 1}}) from exc
+                if typed_g is not None and first_med:
+                    clean_med = _face_medians(gmsh, clean_faces)
+                    share_f, fine_f = _size_drop(first_med, clean_med, float(typed_g) / mm)
+                    logger.info("shell mesh: the clean layout made %d face(s) far finer than %g mm asked, %.0f%% of its "
+                                "elements (SHMESH-139b)", len(fine_f), float(typed_g), 100 * share_f)
+                    if share_f > SIZE_HOLD_ELEMENTS:
+                        # SHMESH-139b: the clean layout went finer than the size typed - today's mesh, at that size
+                        raise _WholeRefused({"why": {"the clean layout came out finer than the size asked: today's "
+                                                     "mesh kept at that size": 1},
+                                             "size_held": {"rule": "SHMESH-139b", "asked_mm": float(typed_g),
+                                                           "share": round(share_f, 3), "faces": [
+                                                               [int(t), round(first_med[t][0] * mm, 3),
+                                                                round(clean_med[t][0] * mm, 3)] for t in fine_f]}})
             elif SQQ.REGION:
                 low_c = (sizing or {}).get("low_mm")
                 high_c = (sizing or {}).get("high_mm")
@@ -7708,6 +7991,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     T = np.vstack(trias) if trias else np.zeros((0, 3), dtype=np.int64)
     # SHMESH-80: an element gmsh wrote twice (two faces' meshes folded onto each other) is left once or not at all
     Q, T, q_face, t_face, _twins = shell_quality.drop_twins(Q, T, q_face, t_face)
+    # SHMESH-21h: every face is meshed; the steps after it say where they are (the live line, the parent's beat)
+    _post_step("joining the faces' meshes")
     narrow_closed: list[int] = []
     if close_pairs:
         # SHMESH-60: the strips narrower than the user's shortest edge closed to their middle lines; the nodes made
@@ -7784,7 +8069,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         low_r = float((sizing or {})["low_mm"])
         lim_relax = shell_quality.InForce(hard=lim.hard, aims=tuple(lim.aims) + (
             ("quad", "min_edge", ">=", low_r, None, 0.0), ("tria", "min_edge", ">=", low_r, None, 0.0)))
-    if RELAX_ROUNDS:
+    if RELAX_ROUNDS and _post_step("easing the nodes into place", optional=True):
         # the neighbours' middle first; then also where each quad round a node would be a parallelogram (SHMESH-14b),
         # for what the middle left past a limit (tried at once, the parallelogram moves mended a quad and left a
         # sliver triangle beside it that the middle had mended)
@@ -7796,6 +8081,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             relaxed += again
     split = 0
     if SPLIT_PAST:
+        _post_step("fixing elements past the solver's limits")
         # SHMESH-83: a quad past Nastran's own limits is repaired first where a repair leaves no line worse
         xyz, Q, T, q_face, t_face, got_r = shell_repair.repair_quads(
             xyz, Q, T, q_face, t_face, movable, pinned, shell_repair.Lines(lim), stage="past", project=project,
@@ -7828,7 +8114,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         # SHMESH-80: two quads round a node only they share, cut along the same diagonal, write one triangle twice
         Q, T, q_face, t_face, _twins = shell_quality.drop_twins(Q, T, q_face, t_face)
     aimed = 0
-    if lim.aims and kind != "quads" and len(Q):
+    if lim.aims and kind != "quads" and len(Q) and _post_step("cutting quads outside your limits", optional=True):
         # SHMESH-25: a quad past one of the USER's limits is cut only when both triangles are inside every limit,
         # and only as far as the share the user allows needs (never when they asked for quads); SHMESH-83: repaired
         # first where a repair leaves no line worse
@@ -7844,17 +8130,18 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             Q, q_face = Q[keep], qf[keep].tolist()
             aimed = len(came) // 2
     flipped = 0
-    if FLIP_PAST and len(T):
+    if FLIP_PAST and len(T) and _post_step("turning triangle edges", optional=True):
         # SHMESH-13: a triangle past a limit swaps its longest edge with its neighbour's when both come out better
         T, flipped = shell_quality.flip_past_trias(xyz, T, t_face, limits=lim)
-    if RELAX_ROUNDS and (split or aimed) and len(T):
+    if RELAX_ROUNDS and (split or aimed) and len(T) and _post_step("easing the nodes again", optional=True):
         # SHMESH-14 once more, after the cut, for the triangles it left past a limit; no quad may come out past one
         # (a quad past a limit outweighs every triangle round a node)
         xyz, again = shell_quality.relax_past(xyz, Q, T, movable, rounds=RELAX_ROUNDS, weights=(64, 1),
                                               project=project, limits=lim)
         relaxed += again
     paired = 0
-    if PAIR_TRIAS and len(T) > 1 and kind != "triangles":
+    if PAIR_TRIAS and len(T) > 1 and kind != "triangles" and _post_step("pairing triangles into quads",
+                                                                        optional=True):
         # SHMESH-17: two triangles of a face that make a quad inside Nastran's limits become that quad
         new_q, kept, came = shell_quality.pair_trias(xyz, Q, T, t_face, lim)
         if len(new_q):
@@ -7864,12 +8151,13 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             T, t_face = T[kept], tf[kept].tolist()
             paired = len(new_q)
     walked = 0
-    if WALK_DEPTH and len(T) > 1 and kind != "triangles":
+    if WALK_DEPTH and len(T) > 1 and kind != "triangles" and _post_step("walking triangles into quads",
+                                                                        optional=True):
         # SHMESH-18: a triangle walked through its face's quads to the nearest other triangle, the two made one quad
         Q, T, q_face, t_face, walked = shell_quality.walk_trias(xyz, Q, T, q_face, t_face, depth=WALK_DEPTH,
                                                                 limits=lim)
     capped = 0
-    if ABSORB_CAPS and len(T):
+    if ABSORB_CAPS and len(T) and _post_step("taking in flat triangles at the edges", optional=True):
         # SHMESH-22: a cap left past a limit (all its corners on CAD edges) taken into the element across its longest
         # edge and cut again inside the limits, or dropped from a free edge
         face_wall = np.array([float(r["wall_mm"]) for r in rows])
@@ -7877,7 +8165,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                                                                  quads_too=kind != "triangles")
     mended = {"merged": 0, "recut": 0, "moved": 0}
     short_mended = None
-    if MEND and lim.aims:
+    if MEND and lim.aims and _post_step("mending elements outside the limits", optional=True):
         # SHMESH-28: what is still past a hard limit or outside one of the user's limits is mended by merging a
         # node away or cutting two neighbours' outline again; the nodes round a change relax once more, and what
         # that opens is mended again
@@ -7906,6 +8194,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             # a triangle's corner, a re-cut, a move); the mend after that weighs the user's lines alone, so a quad is
             # not turned into a triangle for an edge under the shortest edge
             for _ in range(MEND_CYCLES):
+                if not _post_step("mending short edges first", optional=True):
+                    break
                 xyz, Q, T, q_face, t_face, got = shell_quality.mend(
                     xyz, Q, T, q_face, t_face, kinds_short, node_edge, vertex_edges, limits=lim, quads_too=True,
                     triangles_too=False, edges=(ignore, (sizing or {}).get("high_mm") if MEND_LONG else None),
@@ -7921,6 +8211,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             short_cost = False
         t_mend = time.monotonic()
         for _ in range(MEND_CYCLES):
+            if not _post_step("mending elements outside the limits", optional=True):
+                break
             xyz, Q, T, q_face, t_face, got = shell_quality.mend(
                 xyz, Q, T, q_face, t_face, kinds_short if (short_cost and not asked_ignore) else node_kind,
                 node_edge, vertex_edges, limits=lim,
@@ -7938,13 +8230,15 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                                                       project=project, limits=lim_relax)
                 relaxed += again
         t_mend = time.monotonic() - t_mend
-        if SHORT_MEND and low_sm is not None and not ignore and kind != "triangles":
+        if SHORT_MEND and low_sm is not None and not ignore and kind != "triangles" \
+                and _post_step("mending edges under your shortest edge", optional=True):
             # SHMESH-28e: the short-edge mend, after the mend under the user's lines (its mesh is where this starts)
             xyz, Q, T, q_face, t_face, short_mended = _short_mend(
                 xyz, Q, T, q_face, t_face, node_kind, node_edge, vertex_edges, lim, low_sm,
                 (sizing or {}).get("high_mm") if MEND_LONG else None, forced_curves,
                 movable if MEND_MOVES else None, project, long_hard, t_mend, requirements, tri_ok=kind != "quads")
-        if REPAIR_AFTER_MEND and len(T) > 1 and kind != "triangles":
+        if REPAIR_AFTER_MEND and len(T) > 1 and kind != "triangles" \
+                and _post_step("pairing the triangles the mend left", optional=True):
             # SHMESH-64: the triangles the mend left (a quad that lost a corner to a merge) are paired and walked once
             # more, as SHMESH-17/18 pair gmsh's: two of a face into a quad no worse under every line
             new_q, kept, came = shell_quality.pair_trias(xyz, Q, T, t_face, lim)
@@ -7959,6 +8253,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                                                                     limits=lim)
                 walked += w_
     if BAND_GUARD and band_made is not None:
+        _post_step("checking the bands round the holes")
         # SHMESH-51l: a band was checked where it was made; a node of it the relaxing or mending moved goes back there
         # wherever a quad of the band now comes out past the solver's limits or over the user's longest edge (on the
         # real column a corner kite made at 14.4 mm came out 16.02 mm: its box's side node had moved 1.6 mm outward)
@@ -8774,6 +9069,10 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     if floored:
         mesh.notes.append(f"{len(floored)} face(s) asked for elements finer than half their wall; they are meshed at "
                           "half the wall (SHMESH-2).")
+    if _UNFINISHED:
+        # SHMESH-21i: stopped at the limit after every face was meshed: delivered as it stands, the steps left told
+        quality["unfinished"] = {"rule": "SHMESH-21i", "steps": list(_UNFINISHED)}
+        mesh.notes.append(unfinished_words(list(_UNFINISHED)))
     out = {"faces": rows, "quality": quality, "per_turn": PER_TURN, "growth": growth}
     if counted is not None:
         out["target"] = counted
@@ -11377,7 +11676,9 @@ def mesh_run(out_dir: Path | str, *, mm_per_unit: float = 1.0, target: dict | No
     except (ValueError, EOFError) as exc:
         # SHMESH-11e: the closed faces cut at their seams (SHMESH-11) and the mesh failed - meshed again with the
         # closed faces whole, once, where the failure came fast (the run's clock still holds the second try)
-        if not (WHOLE_RETRY and SPLIT_CLOSED and time.monotonic() - t_first < WHOLE_RETRY_S):
+        if isinstance(exc, _PastLimit) or not (WHOLE_RETRY and SPLIT_CLOSED
+                                               and time.monotonic() - t_first < WHOLE_RETRY_S):
+            # (SHMESH-21h: a stop by the clock is no failure of the cut faces - never a whole second mesh)
             raise
         logger.info("shell mesh: failed with the closed faces cut (%s); meshed again whole (SHMESH-11e)", exc)
         _WHOLE_NOW[0] = True
@@ -11395,7 +11696,8 @@ def mesh_run(out_dir: Path | str, *, mm_per_unit: float = 1.0, target: dict | No
     if set_aside:
         applied["count_set_aside"] = set_aside
     t = applied.get("target")
-    if t and ((applied.get("quality") or {}).get("time_limit") or {}).get("reached"):
+    if t and (((applied.get("quality") or {}).get("time_limit") or {}).get("reached")
+              or (applied.get("quality") or {}).get("unfinished")):
         # SHMESH-21b: a mesh delivered at the time limit is not aimed again - that would be a whole shell mesh more
         t["not_reaimed"] = "the shell mesh reached its time limit (SHMESH-21b)"
     elif t and not t.get("kept_rules") and not plan_rules.count_met(mesh.n_elements, target):

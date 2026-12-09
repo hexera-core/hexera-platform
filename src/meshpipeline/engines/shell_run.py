@@ -102,6 +102,12 @@ def words(rec: dict) -> str:
         said += f" The plates do not meet at {rec['open_edges']} edge(s): the shell has gaps there."
     if rec.get("advice"):
         said += f" {rec['advice']}"       # SHELL-23: walls short for their thickness
+    unfinished = ((rec.get("quality") or {}).get("unfinished") or {}).get("steps")
+    if unfinished:
+        # SHMESH-21i: delivered as it stands at the time limit, the clean-up steps it left named
+        from meshpipeline.engines.gmsh.shell_adapter import unfinished_words
+
+        said += " " + unfinished_words(list(unfinished)).replace(" (SHMESH-21i)", "")
     passes = ((rec.get("quality") or {}).get("quality_passes") or {}).get("words")
     if passes:
         said += f" {passes}"              # SHMESH-100: what the extra quality passes did with the time left
@@ -221,6 +227,19 @@ def parts_of(mesh, faces: list[dict]) -> list[dict]:
 SLIVERS_AGAIN = True
 SLIVERS_KEPT = ("The narrow strips the extraction would have dropped were kept: the surface sewn across them could not "
                 "be meshed.")
+
+
+def past_limit(exc: BaseException | None) -> bool:
+    """SHMESH-21: whether the mesher was stopped by its clock (its _PastLimit, or its words carried on) - no geometry
+    failure: SHELL-26 / SHELL-59 never read the part again for it (8 Dec: a 10-plate assembly's faces were all meshed
+    when its clock stopped it, and the part was read again twice, each time stopped by the same clock - 98 minutes)."""
+    from meshpipeline.engines.gmsh import shell_adapter as sa
+
+    while exc is not None:
+        if isinstance(exc, sa._PastLimit) or "(SHMESH-21)" in str(exc):
+            return True
+        exc = exc.__cause__
+    return False
 
 
 def _again(rec: dict, record: dict) -> None:
@@ -917,7 +936,7 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
             try:
                 mesh, applied = sa.mesh_run(out, mm_per_unit=mm_per_unit, target=target, requirements=requirements)
             except ValueError as exc:
-                if not (ms.has_plates(record) or (SLIVERS_AGAIN and ms.has_slivers(record))):
+                if past_limit(exc) or not (ms.has_plates(record) or (SLIVERS_AGAIN and ms.has_slivers(record))):
                     raise
                 again = None
                 plates = True
@@ -932,7 +951,7 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
                     try:
                         again = sa.mesh_run(out, mm_per_unit=mm_per_unit, target=target, requirements=requirements)
                     except ValueError as exc2:
-                        if not (SLIVERS_AGAIN and ms.has_slivers(record)):
+                        if past_limit(exc2) or not (SLIVERS_AGAIN and ms.has_slivers(record)):
                             raise
                         exc = exc2
                 if again is None:
@@ -1029,6 +1048,35 @@ def read(workspace: Path | str) -> dict:
         return got if isinstance(got, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def asked_not_made(workspace: Path | str | None, *, delivered: bool = True) -> str:
+    """SHSTAGE-7b: the result's FIRST line when a shell (or shell-and-solid) mesh was asked for and is not what the
+    run delivers - why, in plain words, and that a solid mesh is delivered instead (`delivered`: a mesh was delivered at
+    all); '' when no shell was asked or the shell is the result. 8 Dec: an 11.6M-element solid came back for a 4 mm
+    shell, and the shell run's words stayed in its own record. Never raises."""
+    try:
+        if not workspace or not Path(workspace).is_dir():
+            return ""
+        from meshpipeline.engines import mixed_run
+        from meshpipeline.engines.shell_delivery import is_shell_workspace
+
+        ws = Path(workspace)
+        if is_shell_workspace(ws):
+            return ""
+        for rec, what in ((read(ws), "shell"), (mixed_run.read(ws), "shell-and-solid")):
+            if not rec:
+                continue
+            if rec.get("made") and what != "shell":
+                return ""
+            why = str(rec.get("why") or "").strip().rstrip(".") if not rec.get("made") else \
+                "its solver files could not be delivered"
+            why = why or "it could not be made"
+            tail = " A solid mesh is delivered instead." if delivered else ""
+            return f"No {what} mesh was made: {why}.{tail}"
+    except Exception:  # noqa: BLE001 - the line is lost, nothing else
+        logger.warning("shell run: the asked-not-made line was not read", exc_info=True)
+    return ""
 
 
 def requirements_in(workspace: Path | str) -> dict | None:

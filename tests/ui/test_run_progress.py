@@ -222,3 +222,19 @@ def test_passing_the_estimate_holds_the_bar_at_full_and_the_next_mesh_starts_wit
     assert re.match(r"^Still getting the machine ready · \d", out["rebuilt"]["now"]), out["rebuilt"]
     assert out["rebuilt"]["bar"] == ""
     assert out["countOnlyRebuild"] == ""                  # and a count alone draws no fraction
+
+
+def test_a_shell_run_meshing_its_faces_says_so_never_getting_the_next_step_ready(live):
+    # 8 Dec: a shell run meshes its faces before any mesher event - the line read "Still getting the next step ready"
+    # for the whole 25 minutes the faces were meshed
+    out = live.evaluate("(async () => {" + SETUP + """
+      Stage.ensureProc();
+      ev({type:'stage', stage:'engine_select'});
+      ev({type:'stage', stage:'builder'});
+      ev({type:'plan', stage:'builder', summary:'a 4 mm shell'});
+      ev({type:'narrate', stage:'builder', kind:'refine', text:'Meshing the faces', n:140, of:3889, unit:'faces'});
+      return line();
+    })()""", timeout=60)
+    assert out["live"] and "next step ready" not in out["now"].lower(), out
+    assert "faces" in out["now"].lower(), out
+    assert_clean(live, "a shell run's faces on the live line")

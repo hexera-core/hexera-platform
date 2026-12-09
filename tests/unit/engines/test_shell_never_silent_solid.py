@@ -1,0 +1,255 @@
+# Responsibility: Verify that a shell asked for is never silently a solid (8 Dec, a 10-plate 1.5 m assembly asked as a
+# 4 mm shell came back as an 11.6M-element solid with no word why): the shell mesh's clock stops it only on a stall
+# or at a hard backstop while it is still moving (SHMESH-21h), asks a child past its faces to finish the mesh as it
+# stands (SHMESH-21i), a stop by the clock never reads the part again (SHELL-26/59 are for real refusals), and the
+# reason a solid was delivered is the first line of the closing message and of the Mesh report (SHSTAGE-7b); a shell
+# run is never told "Not applied (your settings): "Shell mesh."" (STD-5b).
+# Boundaries: no gmsh run except the one T-joint of the re-read test; the clock's helpers on a temp watch folder.
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+from meshpipeline.engines.gmsh import shell_adapter as sa
+
+
+def _watch(tmp_path: Path, step: str = "mending elements outside the limits") -> Path:
+    d = tmp_path / "watch"
+    d.mkdir()
+    (d / "gmsh.out").write_text("Info: Done meshing 2D\n")
+    (d / sa.BEAT_FILE).write_text(json.dumps({"step": step, "in": ["_mesh_path_made", "mend"],
+                                               "spent": {"meshing the faces": 600.0, step: 300.0}}))
+    return d
+
+
+def test_a_shell_mesh_still_moving_at_its_limit_goes_on_and_a_stalled_one_is_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr(sa, "_CLOCK", {**sa._CLOCK, "allowed": 900.0, "t0": time.monotonic(), "outer": None})
+    monkeypatch.delenv(sa.SHELL_CAP_ENV, raising=False)
+    d, seen = _watch(tmp_path), {}
+    sa._moved_note(d, seen)
+    more = sa._still_moving(d, seen, 900.0)
+    assert more == sa.PAST_LIMIT_STEP_S and sa._CLOCK["allowed"] == 900.0 + more
+    # nothing moved for longer than STALL_S: stopped, and the words name the step and why
+    seen["moved_at"] = time.monotonic() - sa.STALL_S - 1
+    assert sa._still_moving(d, seen, 900.0) == 0.0 and seen["why_stopped"] == "stalled"
+    words = sa._stopped_in_words(d, seen)
+    assert "mending elements outside the limits" in words and "nothing moved" in words
+    assert "the longest step was meshing the faces" in words
+
+
+def test_the_backstop_holds_a_mesh_that_never_stops_moving(tmp_path, monkeypatch):
+    monkeypatch.setattr(sa, "_CLOCK", {**sa._CLOCK, "allowed": 100.0, "t0": time.monotonic(), "outer": None})
+    monkeypatch.delenv(sa.SHELL_CAP_ENV, raising=False)
+    d, seen = _watch(tmp_path), {}
+    total = 0.0
+    for _ in range(1000):
+        sa._moved_note(d, seen)
+        seen["moved_at"] = time.monotonic()
+        got = sa._still_moving(d, seen, 100.0)
+        if got <= 0:
+            break
+        total += got
+    assert total == pytest.approx((sa.BACKSTOP_FACTOR - 1.0) * 100.0) and seen["why_stopped"] == "backstop"
+
+
+def test_a_child_past_its_faces_is_asked_once_to_finish_and_one_on_its_faces_is_not(tmp_path, monkeypatch):
+    monkeypatch.setattr(sa, "_CLOCK", {**sa._CLOCK, "allowed": 900.0, "t0": time.monotonic(), "outer": None})
+    monkeypatch.delenv(sa.SHELL_CAP_ENV, raising=False)
+    d, seen = _watch(tmp_path), {}
+    assert sa._finish_now(d, seen) == sa.FINISH_GRACE_S and (d / sa.FINISH_FILE).exists()
+    assert sa._finish_now(d, seen) == 0.0
+    (tmp_path / "f").mkdir()
+    faces = _watch(tmp_path / "f", "meshing the faces")
+    assert sa._finish_now(faces, {}) == 0.0 and not (faces / sa.FINISH_FILE).exists()
+
+
+def test_asked_to_finish_the_optional_steps_are_left_and_named(tmp_path, monkeypatch):
+    d = _watch(tmp_path)
+    monkeypatch.setattr(sa, "_WATCH_DIR", [str(d)])
+    monkeypatch.setattr(sa, "_RUN", {**sa._RUN, "end": time.monotonic() + 600, "cut": False})
+    sa._UNFINISHED.clear()
+    assert sa._post_step("pairing triangles into quads", optional=True) is True
+    (d / sa.FINISH_FILE).touch()
+    assert sa._post_step("walking triangles into quads", optional=True) is False
+    assert sa._post_step("checking the bands round the holes") is True      # (a step that keeps the mesh valid)
+    assert sa._UNFINISHED == ["walking triangles into quads"] and sa._RUN["cut"] is True
+    line = sa.unfinished_words(sa._UNFINISHED)
+    assert "delivered as it stands" in line and "walking triangles into quads" in line
+    sa._UNFINISHED.clear()
+
+
+def test_a_stop_by_the_clock_is_not_a_geometry_failure():
+    from meshpipeline.engines import shell_run as sr
+
+    stopped = sa._PastLimit(sa.past_limit_words(900.0, {"planned": 116324}))
+    assert sr.past_limit(stopped)
+    wrapped = ValueError("x")
+    wrapped.__cause__ = stopped
+    assert sr.past_limit(wrapped)
+    assert not sr.past_limit(ValueError("gmsh could not close the boundary of 5 faces in turn (SHMESH-11c)"))
+
+
+def test_a_shell_stopped_by_its_clock_is_not_read_again(tmp_path, monkeypatch):
+    pytest.importorskip("OCP.BRepPrimAPI")
+    pytest.importorskip("gmsh")
+    from tests import shell_fixtures as sf
+
+    from meshpipeline.cad import midsurface as ms
+    from meshpipeline.engines import shell_run as sr
+
+    step = sf.write_step(sf._fuse(sf._box(0, 0, 0, 200, 100, 3), sf._box(0, 0, 3, 5, 100, 20)), tmp_path / "p.step")
+    reads, real_extract = [], ms.extract_file
+
+    def counted(*a, **kw):
+        reads.append(kw)
+        return real_extract(*a, **kw)
+
+    def stopped(out, **kw):
+        raise sa._PastLimit(sa.past_limit_words(900.0, {"planned": 116324}))
+
+    monkeypatch.setattr(ms, "extract_file", counted)
+    monkeypatch.setattr(sa, "mesh_run", stopped)
+    rec = sr.run(tmp_path / "ws", step, mm_per_unit=1.0)
+    # read ONCE (the 8 Dec run read it three times, each stopped by the same clock)
+    assert len(reads) == 1 and rec["made"] is False and "plates_left_out" not in rec
+    assert rec["words"].startswith("No shell mesh was made: ") and "15 minutes" in rec["words"]
+
+
+def _shell_ws(tmp_path: Path, made: bool = False) -> Path:
+    ws = tmp_path / "job"
+    ws.mkdir()
+    why = ("the shell mesh (about 116,324 elements planned) ran for its 15 minutes and was stopped before it made a "
+           "whole mesh; a larger element size makes a smaller mesh that finishes sooner (SHMESH-21)")
+    (ws / "shell_run.json").write_text(json.dumps({"made": made, "why": why}))
+    return ws
+
+
+def test_a_said_shell_delivered_as_a_solid_says_why_first_in_the_message_and_the_report(tmp_path):
+    # SHSTAGE-7b: the reason is the FIRST line of the closing message (the chat says it) and of the Mesh report
+    from meshpipeline.application import final_result as FR
+    from meshpipeline.application.pipeline_run import _asked_not_made
+    from meshpipeline.render.mesh_report import mesh_report_html
+
+    ws = _shell_ws(tmp_path)
+    lead = _asked_not_made({"openfoam_workspace": str(ws)}, delivered=True)
+    assert lead and lead[0].startswith("No shell mesh was made: the shell mesh")
+    assert lead[0].endswith("A solid mesh is delivered instead.")
+    fr = FR.build_final_result(job_id="j", owner_id="o", status=FR.TerminalStatus.succeeded, engine="gmsh",
+                               purpose="fea_static", dimensionality="3d", approved_snapshot_id="s",
+                               executor_success=True, reviewer_verdict="PASS", failed_gate="", api_failure="",
+                               attempts=1, attempts_max=3, required_ready=True, delivered_types=["mesh"],
+                               optional_warnings=[])
+    fr = FR.with_lead(fr, lead)
+    assert FR.FinalResult.from_dict(fr.to_dict()).lead == lead
+    msg = FR.render_message(fr)
+    first = msg.splitlines()[0]
+    assert first.startswith("No shell mesh was made:") and "solid mesh is delivered instead" in first
+    assert "SHMESH" not in msg
+    html = mesh_report_html({"surface": {"fea": {"lead": lead[0], "summary": "11,600,000 tetrahedra, a solid mesh",
+                                                  "check": {"outcome": "pass"}}}})
+    head = html.split("<header>", 1)[1]
+    assert head.index("No shell mesh was made") < head.index('class="verdict pass"') and "SHMESH" not in head
+
+
+def test_nothing_is_said_first_when_no_shell_was_asked_or_the_shell_is_the_result(tmp_path):
+    from meshpipeline.application.pipeline_run import _asked_not_made
+    from meshpipeline.engines import shell_run as sr
+
+    assert _asked_not_made({"openfoam_workspace": str(tmp_path)}, delivered=True) == []
+    ws = _shell_ws(tmp_path, made=True)
+    (ws / "quality.json").write_text(json.dumps({"fea": {"shell": True}}))
+    assert sr.asked_not_made(ws) == ""
+    # no mesh at all: the reason, with no word of a solid
+    (ws / "quality.json").unlink()
+    (ws / "shell_run.json").write_text(json.dumps({"made": False, "why": "it could not be made"}))
+    assert sr.asked_not_made(ws, delivered=False) == "No shell mesh was made: it could not be made."
+
+
+@pytest.mark.parametrize(("quote", "here", "said"), [
+    ("Shell mesh.", "shell", True), ("Use shell elements", "mixed", True), ("shell mesh", "solid", False),
+    ("Solid tets", "solid", True), ("Shell mesh with 4 mm elements", "shell", False),
+    ("Shell mesh for the brackets", "shell", False)])
+def test_the_kind_of_mesh_the_run_is_is_never_told_as_not_applied(quote, here, said):
+    from meshpipeline.engines import meshing_standard as MS
+
+    assert MS.kind_said_here(quote, here) is said
+
+
+def test_a_shell_run_is_not_told_its_shell_setting_was_not_applied():
+    from meshpipeline.engines import mesh_requirements as MR
+    from meshpipeline.engines import meshing_standard as MS
+
+    settings = {**MR.section("used", requirements={"rows": []}), "elsewhere": ["Shell mesh."]}
+    notes = MR.section("none")
+    shell = MS.lines(settings, notes, {"rows": []}, here="shell")
+    solid = MS.lines(settings, notes, {"rows": []}, here="solid")
+    assert not any("Shell mesh." in w for w in shell)
+    assert any(w.startswith("Not applied (your settings)") and "Shell mesh." in w for w in solid)
+
+
+def test_a_clean_layout_far_finer_than_the_size_typed_is_refused_face_by_face():
+    # SHMESH-139b (lv_boss, 8 Dec: 5 mm asked, its groove floor came out at 1.4 mm on the clean layout where today's
+    # route holds 4.3 mm): the faces made far finer than both the first mesh and the size asked are counted
+    first = {1: (4.31, 80), 9: (5.1, 944), 3: (4.5, 112)}
+    clean = {1: (1.37, 585), 9: (5.2, 832), 3: (2.9, 299)}
+    share, fine = sa._size_drop(first, clean, 5.0)
+    assert fine == [1] and share == pytest.approx(585 / (585 + 832 + 299)) and share > sa.SIZE_HOLD_ELEMENTS
+    # a hole or bend that was already fine in the first mesh is no drop; nor a face near the size asked
+    share2, fine2 = sa._size_drop({1: (1.5, 80), 9: (5.1, 944)}, {1: (1.37, 585), 9: (4.0, 832)}, 5.0)
+    assert fine2 == [] and share2 == 0.0
+
+
+def test_the_median_edge_is_measured_on_the_model_mesh():
+    gmsh = pytest.importorskip("gmsh")
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("sq")
+        s = gmsh.model.occ.addRectangle(0, 0, 0, 20, 20)
+        gmsh.model.occ.synchronize()
+        gmsh.option.setNumber("Mesh.MeshSizeMin", 2.0)
+        gmsh.option.setNumber("Mesh.MeshSizeMax", 2.0)
+        gmsh.option.setNumber("Mesh.RecombineAll", 1)
+        gmsh.model.mesh.generate(2)
+        med, n = sa._median_edge(gmsh, [s], count=True)
+        assert 1.6 < med < 2.4 and n > 50
+        assert sa._face_medians(gmsh, [s])[s][1] == n
+    finally:
+        gmsh.finalize()
+
+
+def test_a_mesh_stalled_after_its_faces_is_delivered_as_it_stands_with_the_steps_left_named(tmp_path, monkeypatch):
+    # SHMESH-21h/21i end to end on a small T-joint: the clock runs out while the faces are meshed (still moving: it
+    # goes on), then a clean-up step after the faces stalls - the child is asked to finish, and the mesh is delivered
+    # as it stands, the steps it left named
+    pytest.importorskip("OCP.BRepPrimAPI")
+    pytest.importorskip("gmsh")
+    from tests import shell_fixtures as sf
+
+    from meshpipeline.cad import midsurface as ms
+    from meshpipeline.engines import shell_quality
+
+    out = tmp_path / "t"
+    ms.extract_file(sf.write_step(sf.t_joint(), tmp_path / "t.step"), out, mm_per_unit=1.0)
+    for k, v in (("MESH_DEADLINE_S", 1.0), ("PRICE_FACTOR", 1e-6), ("STALL_S", 3.0), ("BEAT_S", 0.2),
+                 ("PAST_LIMIT_STEP_S", 0.5), ("FACE_WATCH_POLL", 0.2), ("FINISH_GRACE_S", 60.0), ("BACKSTOP_FACTOR", 100.0),
+                 ("BEST_SO_FAR", False)):
+        monkeypatch.setattr(sa, k, v)
+    real, slept = shell_quality.relax_past, []
+
+    def slow(*a, **kw):
+        if not slept:
+            slept.append(1)
+            time.sleep(8.0)             # (a step after the faces that does not move)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(shell_quality, "relax_past", slow)
+    # (triangles asked: the steps after the relaxing - turning edges, taking in caps - are there to be left)
+    mesh, applied = sa.mesh_run(out, mm_per_unit=1.0, requirements={"sizes": {"global_mm": 5.0}, "limits": [],
+                                                                  "rows": [], "kind": {"shell": "triangles"}})
+    left = (applied.get("quality") or {}).get("unfinished") or {}
+    assert mesh.n_elements > 0 and left.get("rule") == "SHMESH-21i" and left.get("steps"), applied.get("quality")
+    assert any("delivered as it stands" in n for n in mesh.notes)

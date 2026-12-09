@@ -10,6 +10,7 @@ browser with no network and prints cleanly to PDF (light page, tables that do no
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping, Sequence
 from html import escape
 from typing import Any
@@ -417,6 +418,8 @@ def mesh_report_html(payload: Mapping[str, Any] | None) -> str:
     title = "FEA mesh" if fea else ("Thermal mesh" if thermal else "CFD mesh")
     keys = "".join(f"<div><dt>{_e(k)}</dt><dd>{_e(v)}</dd></div>" for k, v in _key_numbers(p))
     summary = str(fea.get("summary") or thermal.get("summary") or "")
+    # (a rule id never reaches the customer: "(SHMESH-21)" and its kind are taken out)
+    lead = re.sub(r"\s*\((?:[A-Z]+-[\w.-]+)(?:,\s*[A-Z]+-[\w.-]+)*\)", "", str(fea.get("lead") or "")).strip()
     sections = [
         ("units", "Units", f'<p class="units">{_e(_units(p))}</p>'),
         ("wrap", "Wrapped surface", _wrap(p)),
@@ -437,7 +440,9 @@ def mesh_report_html(payload: Mapping[str, Any] | None) -> str:
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
             f"<title>Mesh report · {_e(title)}</title><style>{_CSS}</style></head><body><main>"
             f"<header><div class=\"brand\">Hexera · Mesh report</div><h1>{_e(title)}</h1>"
-            f"<p class=\"verdict {_e(cls)}\">{_e(said)}</p>"
+            # SHSTAGE-7b: a shell asked for and a solid delivered - why, first
+            + (f"<p class=\"verdict concerns lead\">{_e(lead)}</p>" if lead else "")
+            + f"<p class=\"verdict {_e(cls)}\">{_e(said)}</p>"
             + (f"<p>{_e(summary)}</p>" if summary else "")
             + (f"<dl class=\"keys\">{keys}</dl>" if keys else "")
             + (f"<nav>{nav}</nav>" if nav else "") + "</header>"

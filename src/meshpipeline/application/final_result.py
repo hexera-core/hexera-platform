@@ -211,6 +211,10 @@ class FinalResult:
     # called it, what a fitting's flow region leaves out), said once on the result as "Checked before meshing: ...".
     # Added without a schema bump: it defaults to [] and an older reader ignores the key.
     check_said: list = field(default_factory=list)
+    # WHAT WAS ASKED AND NOT MADE, SAID FIRST (SHSTAGE-7b): a shell (or mixed) mesh asked for and a solid mesh delivered
+    # instead - the reason is the message's first line, the report's and the chat's (8 Dec: an 11.6M-element solid came
+    # back for a 4 mm shell with no word of why). Added without a schema bump: it defaults to [].
+    lead: list = field(default_factory=list)
 
     def __post_init__(self) -> None:
         # THE invariant, enforced at construction so no path can violate it.
@@ -275,7 +279,8 @@ class FinalResult:
             review_truncated=int(d.get("review_truncated", 0) or 0),
             notes_remarks=[str(r) for r in (d.get("notes_remarks") or []) if str(r).strip()],
             repair=(dict(d["repair"]) if isinstance(d.get("repair"), Mapping) else {}),
-            check_said=[str(r) for r in (d.get("check_said") or []) if str(r).strip()])
+            check_said=[str(r) for r in (d.get("check_said") or []) if str(r).strip()],
+            lead=[str(r) for r in (d.get("lead") or []) if str(r).strip()])
 
 
 # WHAT A CRASH STILL KNOWS.
@@ -840,6 +845,12 @@ def with_notes_remarks(fr: FinalResult, remarks: list | None) -> FinalResult:
     return dataclasses.replace(fr, notes_remarks=[str(r) for r in (remarks or []) if str(r).strip()])
 
 
+def with_lead(fr: FinalResult, lines: list | None) -> FinalResult:
+    """SHSTAGE-7b: what was asked and not made (a shell, a solid delivered instead), said first."""
+    import dataclasses
+    return dataclasses.replace(fr, lead=[str(r).strip() for r in (lines or []) if str(r).strip()])
+
+
 def with_check_said(fr: FinalResult, lines: list | None) -> FinalResult:
     """What the check told the user about the part and they went on with (CHECK-1, CHECK-3)."""
     import dataclasses
@@ -886,8 +897,10 @@ def _render_parked(count: int) -> str:
 def render_message(fr: FinalResult) -> str:
     """The closing message: the account of the outcome, then the fallback ladder's line - on a
     success that another engine built, which one and why; on a mesh failure, the one offer. No rule id
-    reaches it (RESULT-2): they stay in the record."""
-    return _plain_rule_ids(_render_message(fr))
+    reaches it (RESULT-2): they stay in the record. SHSTAGE-7b: what was asked and not made comes first."""
+    text = _render_message(fr)
+    lead = [x for x in (fr.lead or []) if str(x).strip()] if fr.status != TerminalStatus.cancelled else []
+    return _plain_rule_ids("\n".join([*lead, text]) if lead else text)
 
 
 def _render_message(fr: FinalResult) -> str:

@@ -330,6 +330,11 @@ def results(workspace) -> dict | None:
         extra["typical_size_mm"] = float(fea["typical_size_mm"])
     # FEAW-new1: 4-node tetrahedra when the user asked for linear elements - said as built, in every line
     tets = "4-node tetrahedra (linear)" if order == 1 else "quadratic tetrahedra (10-node)"
+    # SHSTAGE-7b: a shell asked for and this solid delivered instead - why, the report's first line
+    from meshpipeline.engines.shell_run import asked_not_made
+    lead = asked_not_made(ws)
+    if lead:
+        extra["lead"] = lead
     return {**extra,
         "title": "FEA mesh",
         "summary": (f"{cells:,} {tets}, a solid mesh"
