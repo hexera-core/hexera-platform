@@ -361,12 +361,15 @@ def _suspects(facts: dict) -> list[dict]:
     """What the stage still says from cad/suspect_defects (the FEA measure's `suspects`) beside the repair's own
     inspection: a paper-thin fold or knife edge (a measured angle between two faces - valid CAD the repair finds
     nothing in, and one no mesh resolves), and faces crossing that two independent measures CONFIRM. A crossing
-    one measure alone suspects stays off the stage: those were the old check's false alarms."""
+    one measure alone suspects stays off the stage: those were the old check's false alarms. When the repair's
+    inspection already names problems, a confirmed crossing is left to its words (the same place, said once)."""
+    from meshpipeline.application import intake_cad_check as ICC
     from meshpipeline.cad.fea_measure import FACT_KEY
 
     raw = facts.get(FACT_KEY)
+    repair_said = int((facts.get(ICC.FACT_KEY) or {}).get("count") or 0) > 0
     return [s for s in (raw.get("suspects") or [] if isinstance(raw, dict) else [])
-            if isinstance(s, dict) and (s.get("kind") == "fold" or s.get("confirmed"))]
+            if isinstance(s, dict) and (s.get("kind") == "fold" or (s.get("confirmed") and not repair_said))]
 
 
 def _part_names(facts: dict) -> dict[str, str]:
