@@ -107,6 +107,8 @@ class Skins:
     bridges: int = 0                                          # SURF-22: junctions bridged between pairs' mid-faces
     bridged_mm: float = 0.0                                   # ... their length, mm
     bridge_gap_mm: float = 0.0                                # ... the widest gap bridged, mm
+    bridge_kinds: dict = field(default_factory=dict)          # ... {slot / wedge / one against two / corner notch: n}
+    bridges_refused: dict = field(default_factory=dict)       # ... {why: n}
     seconds: float = 0.0
 
     def summary(self) -> dict:
@@ -126,6 +128,7 @@ class Skins:
                                            for k in (self.pairs[i].a, self.pairs[i].b)})[:50],
                 "past_skin_mm": round(self.past_skin_mm, 3),
                 "junctions_bridged": self.bridges, "bridged_mm": round(self.bridged_mm, 1),
+                "bridge_kinds": self.bridge_kinds, "bridges_refused": self.bridges_refused,
                 "bridge_gap_mm": round(self.bridge_gap_mm, 3),
                 "seconds": round(self.seconds, 1)}
 
@@ -779,24 +782,32 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
         except Exception as exc:  # noqa: BLE001 - the holes as the pairs cut them
             logger.warning("two skins: the holes on slopes were not rounded out (%s: %s)", type(exc).__name__,
                            str(exc)[:200])
-    if JUNCTIONS and len(got.mids) > 1:
+    if _junctions_on() and len(got.mids) > 1:
         t_u = got.thickness_mm / mm
         try:
-            made, extra = _bounded(lambda: _bridges(got.mids, t_u), JOIN_DEADLINE_S)
+            made, rec = _bounded(lambda: _bridges(got.mids, t_u), JOIN_DEADLINE_S)
         except Exception as exc:  # noqa: BLE001 - the junctions as the pairs left them, and told by the sewing
             logger.warning("two skins: the junctions between pairs were not bridged (%s: %s)", type(exc).__name__,
                            str(exc)[:200])
-            made, extra = [], []
-        for f, (k, length, gap) in zip(made, extra or [], strict=False):
+            made, rec = [], {}
+        rec = rec or {}
+        for f, (k, length, gap) in zip(made, rec.get("made") or [], strict=False):
             got.mids.append(f)
-            got.mid_t_mm.append(got.mid_t_mm[k])
-            got.mid_pair.append(got.mid_pair[k])
+            k_ = k if k >= 0 else 0
+            got.mid_t_mm.append(got.mid_t_mm[k_])
+            got.mid_pair.append(got.mid_pair[k_])
             got.bridges += 1
             got.bridged_mm += length * mm
             got.bridge_gap_mm = max(got.bridge_gap_mm, gap * mm)
-        if made:
-            logger.info("two skins: %d junction(s) between pairs bridged, %.0f mm, gaps up to %.2f mm", got.bridges,
-                        got.bridged_mm, got.bridge_gap_mm)
+        got.bridge_kinds = dict(rec.get("kinds") or {})
+        got.bridges_refused = dict(rec.get("refused") or {})
+        # (told always, made or not: the run's log says what the junctions got)
+        logger.warning("two skins: junctions bridged: %d (%s), %.0f mm, gaps up to %.2f mm; refused: %d (%s)",
+                       got.bridges, ", ".join(f"{v} {k}" for k, v in got.bridge_kinds.items()) or "none",
+                       got.bridged_mm, got.bridge_gap_mm, sum(got.bridges_refused.values()),
+                       "; ".join(f"{v} {k}" for k, v in got.bridges_refused.items()) or "none")
+    elif not _junctions_on():
+        logger.warning("two skins: junction bridges off (%s=0)", JOIN_ENV)
     got.seconds += time.time() - started
     return got
 
@@ -816,10 +827,20 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
 #: the gap, is not made (the gap is then told by the sewing as before). All in a forked child with JOIN_DEADLINE_S;
 #: past it, or failing, the mid-faces are kept as made and the run is told.
 JUNCTIONS = True
+JOIN_ENV = "HEXERA_SHELL_BRIDGES"            # (lab and support: "0" turns the bridges off for a run)
 JOIN_SAMPLES = 16
 JOIN_WALLS = 1.1
 JOIN_MIN = 0.02
+JOIN_TIP = 0.1                               # a wedge's end closer than this many walls is its tip (the sewing closes it)
+NOTCH_WALLS = 3.0                            # a corner notch spans at most this many walls
+NOTCH_TURN = 45.0                            # ... and turns by more than this at three corners at least
 JOIN_DEADLINE_S = 60.0
+
+
+def _junctions_on() -> bool:
+    import os
+
+    return JUNCTIONS and os.environ.get(JOIN_ENV, "1").strip().lower() not in ("0", "off", "false", "no")
 
 
 def _edge_samples(e, n: int):
@@ -833,84 +854,34 @@ def _edge_samples(e, n: int):
     return pts, ts
 
 
-def _bridges(mids: list, t_u: float) -> tuple[list, list]:
-    """SURF-22 (notes above): the bridge faces and, for each, (the mid-face it starts from, its length, its widest
-    gap) in own units. Only whole edges are bridged: two edges facing each other along all their length (each one's
-    points within JOIN_WALLS walls of the other, more than JOIN_MIN apart somewhere) - the bridge then shares both
-    edges as they are, and the sewing joins it exactly. A part of an edge is never bridged (tried: its ends left
-    triangles and the rest of the junction open)."""
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    from OCP.BRepCheck import BRepCheck_Analyzer
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-    from OCP.BRepFill import BRepFill
-    from OCP.gp import gp_Pnt
+def _sub_edge(e, t0: float, t1: float):
+    """The stretch of edge `e` between its parameters t0 < t1 (the edge itself when that is all of it)."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
 
-    from meshpipeline.cad import midsurface as ms
+    c = BRepAdaptor_Curve(e)
+    a, b = c.FirstParameter(), c.LastParameter()
+    tol = 1e-9 * max(1.0, abs(b - a))
+    if abs(t0 - a) <= tol and abs(t1 - b) <= tol:
+        return e
+    return BRepBuilderAPI_MakeEdge(c.Curve().Curve(), t0, t1).Edge() if c.Is3DCurve() else None
 
-    reach, floor = JOIN_WALLS * t_u, JOIN_MIN * t_u
-    edges = []                                    # (face index, edge, samples, box low, box high)
-    for i, f in enumerate(mids):
-        for e in _edges_of(f):
-            pts, _ts = _edge_samples(e, JOIN_SAMPLES)
-            edges.append((i, e, pts, pts.min(axis=0), pts.max(axis=0)))
 
-    def dists(pts, e) -> np.ndarray:
-        out_ = np.full(len(pts), np.inf)
-        for k, p in enumerate(pts):
-            d = BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, p))).Vertex(), e)
-            if d.IsDone() and d.NbSolution():
-                out_[k] = float(d.Value())
-        return out_
+def _run_back(e):
+    """Edge `e` on its curve run the other way (BRepFill rules its faces along each curve's own parameter, whatever
+    the edge's orientation: a pair turned by the flag alone came out a bow tie, half its area)."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+    from OCP.BRepLib import BRepLib
 
-    def off_faces(pa, pb, fa, fb) -> bool:
-        """The middle of each crossing lies off both faces (else they lie over each other: a step, not a gap)."""
-        for k in range(0, len(pa), max(1, len(pa) // 4)):
-            m = BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, 0.5 * (pa[k] + pb[k])))).Vertex()
-            gap = float(np.linalg.norm(pa[k] - pb[k]))
-            for g in (mids[fa], mids[fb]):
-                d = BRepExtrema_DistShapeShape(m, g)
-                if d.IsDone() and d.NbSolution() and d.Value() < 0.3 * gap:
-                    return False
-        return True
+    BRepLib.BuildCurves3d_s(e)
+    crv = BRep_Tool.Curve_s(e, 0.0, 0.0)
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
 
-    out, extra = [], []
-    used: set[int] = set()
-    for ia, (fa, ea, pa, lo_a, hi_a) in enumerate(edges):
-        if ia in used:
-            continue
-        for ib in range(ia + 1, len(edges)):
-            fb, eb, pb, lo_b, hi_b = edges[ib]
-            if ib in used or fb == fa or not (np.all(lo_b - reach <= hi_a) and np.all(lo_a - reach <= hi_b)):
-                continue
-            da = dists(pa, eb)
-            if not np.all(da <= reach) or da.max() <= floor:
-                continue
-            db = dists(pb, ea)
-            if not np.all(db <= reach):
-                continue
-            # (both ways round the same: the bridge's sides do not cross)
-            same = np.linalg.norm(pa[0] - pb[0]) + np.linalg.norm(pa[-1] - pb[-1])
-            flip = np.linalg.norm(pa[0] - pb[-1]) + np.linalg.norm(pa[-1] - pb[0])
-            pb_al = pb if same <= flip else pb[::-1]
-            if not off_faces(pa, pb_al, fa, fb):
-                continue
-            try:
-                face = BRepFill.Face_s(ea, eb if same <= flip else eb.Reversed())
-            except Exception as exc:  # noqa: BLE001 - this junction left as it was
-                logger.debug("two skins: a junction bridge was not made (%s)", exc)
-                continue
-            if face.IsNull() or not BRepCheck_Analyzer(face).IsValid():
-                continue
-            length = float(np.linalg.norm(np.diff(pa, axis=0), axis=1).sum())
-            gaps = np.linalg.norm(pa - pb_al, axis=1)
-            a = abs(ms._area(face))
-            if not (0.5 * length * float(gaps.mean()) <= a <= 1.5 * length * float(gaps.max()) + 1e-12):
-                continue
-            used.update((ia, ib))
-            out.append(face)
-            extra.append((fa, length, float(gaps.max())))
-            break
-    return out, extra
+    c = BRepAdaptor_Curve(e)
+    a, b = c.FirstParameter(), c.LastParameter()
+    back = crv.Reversed()
+    return BRepBuilderAPI_MakeEdge(back, crv.ReversedParameter(b), crv.ReversedParameter(a)).Edge()
 
 
 def _edges_of(f) -> list:
@@ -925,6 +896,294 @@ def _edges_of(f) -> list:
             out.append(e)
         ex.Next()
     return out
+
+
+def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
+    """SURF-22 (notes above): (the bridge faces, a record) in own units. The record: `made` [(the mid-face it starts
+    from, its length, its widest gap)], `kinds` {kind: count}, `refused` {why: count}."""
+    from collections import Counter
+
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.BRepFill import BRepFill
+    from OCP.gp import gp_Pnt
+
+    from meshpipeline.cad import midsurface as ms
+
+    reach, floor, tip = JOIN_WALLS * t_u, JOIN_MIN * t_u, JOIN_TIP * t_u
+    refused: Counter = Counter()
+    kinds: Counter = Counter()
+
+    def vx(p):
+        return BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, p))).Vertex()
+
+    def dist_to(p, shape) -> float:
+        d = BRepExtrema_DistShapeShape(vx(p), shape)
+        return float(d.Value()) if d.IsDone() and d.NbSolution() else math.inf
+
+    # every mid-face's own edges: a seam (a closed face's edge met twice) and a degenerate edge are not edges of the
+    # sheet; nor is an edge another mid-face already meets all along (within JOIN_MIN walls)
+    edges = []                                    # (face index, edge, samples, parameters, box low, box high)
+    for i, f in enumerate(mids):
+        for e in _edges_of(f):
+            if BRep_Tool.Degenerated_s(e) or BRep_Tool.IsClosed_s(e, f):
+                continue
+            pts, ts = _edge_samples(e, JOIN_SAMPLES)
+            edges.append((i, e, pts, ts, pts.min(axis=0), pts.max(axis=0)))
+
+    def near(ia, ib) -> bool:
+        return bool(np.all(edges[ib][4] - reach <= edges[ia][5]) and np.all(edges[ia][4] - reach <= edges[ib][5]))
+
+    dcache: dict = {}
+
+    def d_to(ia, ib) -> np.ndarray:
+        """Each sample of edge ia: its distance to edge ib."""
+        if (ia, ib) not in dcache:
+            dcache[(ia, ib)] = np.array([dist_to(p, edges[ib][1]) for p in edges[ia][2]])
+        return dcache[(ia, ib)]
+
+    joined: set[int] = set()
+    for ia in range(len(edges)):
+        best = np.full(JOIN_SAMPLES, math.inf)
+        for ib in range(len(edges)):
+            if edges[ib][0] != edges[ia][0] and near(ia, ib):
+                best = np.minimum(best, d_to(ia, ib))
+        if np.all(best <= floor):
+            joined.add(ia)
+    free = [k for k in range(len(edges)) if k not in joined]
+
+    def off_faces(pa, pb, fa, fb) -> bool:
+        """The middle of each crossing lies off both faces (else they lie over each other: a step, not a gap)."""
+        for k in range(0, len(pa), max(1, len(pa) // 4)):
+            gap = float(np.linalg.norm(pa[k] - pb[k]))
+            if gap <= tip:
+                continue
+            m = 0.5 * (pa[k] + pb[k])
+            if any(dist_to(m, mids[g]) < 0.3 * gap for g in (fa, fb)):
+                return False
+        return True
+
+    out, made = [], []
+
+    def bridge(ea, eb, fa, pa, pb, kind) -> bool:
+        """A ruled face between edge ea (samples pa) and eb (samples pb), turned to run the same way."""
+        same = np.linalg.norm(pa[0] - pb[0]) + np.linalg.norm(pa[-1] - pb[-1])
+        flip = np.linalg.norm(pa[0] - pb[-1]) + np.linalg.norm(pa[-1] - pb[0])
+        pb_al = pb if same <= flip else pb[::-1]
+        # (both ways round tried, the wider kept: which way BRepFill rules depends on the edges' curves and flags,
+        # and the wrong way is a bow tie of half the area)
+        from OCP.TopAbs import TopAbs_FORWARD
+        from OCP.TopoDS import TopoDS
+
+        ea_f, eb_f = TopoDS.Edge_s(ea.Oriented(TopAbs_FORWARD)), TopoDS.Edge_s(eb.Oriented(TopAbs_FORWARD))
+        face, best = None, -1.0
+        for eb_ in (eb_f, None):
+            try:
+                eb_ = eb_ if eb_ is not None else _run_back(eb_f)
+                f_ = BRepFill.Face_s(ea_f, eb_)
+            except Exception as exc:  # noqa: BLE001 - this way round not made
+                logger.debug("two skins: a junction bridge was not made (%s)", exc)
+                continue
+            if f_.IsNull() or not BRepCheck_Analyzer(f_).IsValid():
+                continue
+            a_ = abs(ms._area(f_))
+            if a_ > best:
+                face, best = f_, a_
+        if face is None:
+            refused["the ruled face could not be made"] += 1
+            return False
+        length = float(np.linalg.norm(np.diff(pa, axis=0), axis=1).sum())
+        gaps = np.linalg.norm(pa - pb_al, axis=1)
+        a = best
+        # (a bow tie - the two edges ruled against each other - has half the area: never let through)
+        if not (0.75 * length * float(gaps.mean()) <= a <= 1.5 * length * float(gaps.max()) + 1e-12):
+            logger.debug("two skins: a junction bridge of %.1f by %.2f-%.2f had area %.2f", length, float(gaps.min()),
+                         float(gaps.max()), a)
+            refused["its area was not its length times the gap"] += 1
+            return False
+        out.append(face)
+        made.append((fa, length, float(gaps.max())))
+        kinds[kind] += 1
+        return True
+
+    used: set[int] = set()
+    # 1. two whole edges facing each other (a slot; a wedge when one end meets)
+    for x, ia in enumerate(free):
+        if ia in used:
+            continue
+        fa, ea, pa = edges[ia][0], edges[ia][1], edges[ia][2]
+        for ib in free[x + 1:]:
+            fb, eb, pb = edges[ib][0], edges[ib][1], edges[ib][2]
+            if ib in used or fb == fa or not near(ia, ib):
+                continue
+            da = d_to(ia, ib)
+            if not np.all(da <= reach) or da.max() <= floor:
+                continue
+            if not np.all(d_to(ib, ia) <= reach):
+                continue
+            same = np.linalg.norm(pa[0] - pb[0]) + np.linalg.norm(pa[-1] - pb[-1])
+            flip = np.linalg.norm(pa[0] - pb[-1]) + np.linalg.norm(pa[-1] - pb[0])
+            pb_al = pb if same <= flip else pb[::-1]
+            if not off_faces(pa, pb_al, fa, fb):
+                refused["the faces lie over each other (a step)"] += 1
+                continue
+            ends = (np.linalg.norm(pa[0] - pb_al[0]), np.linalg.norm(pa[-1] - pb_al[-1]))
+            if bridge(ea, eb, fa, pa, pb, "wedge" if min(ends) <= tip else "slot"):
+                used.update((ia, ib))
+                break
+    # 2. one edge against two or more (the far side split at a vertex): the long edge cut at each of the far side's
+    # vertices and each piece bridged to its own edge
+    for ia in free:
+        if ia in used:
+            continue
+        fa, ea, pa, ta = edges[ia][0], edges[ia][1], edges[ia][2], edges[ia][3]
+        part = [ib for ib in free if ib not in used and edges[ib][0] != fa and near(ia, ib)
+                and np.all(d_to(ib, ia) <= reach) and d_to(ib, ia).max() > floor]
+        if len(part) < 2:
+            continue
+        D = np.array([d_to(ia, ib) for ib in part])
+        owner = D.argmin(axis=0)
+        if not np.all(D.min(axis=0) <= reach):
+            continue
+        from OCP.BRepAdaptor import BRepAdaptor_Curve
+        from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
+
+        ca = BRepAdaptor_Curve(ea)
+        if not ca.Is3DCurve():
+            continue
+        crv = ca.Curve().Curve()
+        pieces = []
+        for j, ib in enumerate(part):
+            if not np.any(owner == j):
+                continue
+            pb = edges[ib][2]
+            ps = []
+            for p in (pb[0], pb[-1]):
+                pr = GeomAPI_ProjectPointOnCurve(gp_Pnt(*map(float, p)), crv, ca.FirstParameter(), ca.LastParameter())
+                if pr.NbPoints():
+                    ps.append(pr.LowerDistanceParameter())
+            if len(ps) == 2:
+                pieces.append((min(ps), max(ps), ib))
+        if len(pieces) < 2:
+            continue
+        pieces.sort()
+        # (the pieces cover the long edge end to end, a break where the far side's two edges meet)
+        cuts = [ta[0]] + [0.5 * (pieces[k][1] + pieces[k + 1][0]) for k in range(len(pieces) - 1)] + [ta[-1]]
+        ok_all = True
+        new_faces = []
+        for k, (_t0, _t1, ib) in enumerate(pieces):
+            sa = _sub_edge(ea, cuts[k], cuts[k + 1])
+            if sa is None:
+                ok_all = False
+                break
+            ps_, _ = _edge_samples(sa, JOIN_SAMPLES)
+            n0 = len(out)
+            if not bridge(sa, edges[ib][1], fa, ps_, edges[ib][2], "one against two"):
+                ok_all = False
+                break
+            new_faces.append(n0)
+        if not ok_all:
+            for n0 in sorted(new_faces, reverse=True):     # (all of it or none: a half-bridged edge left triangles)
+                out.pop(n0)
+                made.pop(n0)
+                kinds["one against two"] -= 1
+            refused["one edge against two: a piece could not be bridged"] += 1
+            continue
+        used.add(ia)
+        used.update(p[2] for p in pieces)
+    kinds = Counter({k: v for k, v in kinds.items() if v > 0})
+    # 3. a corner notch: a small closed loop of free edges where three or more faces meet, turning at its corners,
+    # filled by a patch on its loop
+    notches, why_n = _notches([*mids, *out], t_u)
+    for f in notches:
+        out.append(f)
+        made.append((-1, 0.0, 0.0))
+        kinds["corner notch"] += 1
+    refused.update(why_n)
+    return out, {"made": made, "kinds": dict(kinds), "refused": dict(refused)}
+
+
+def _notches(faces: list, t_u: float) -> tuple[list, dict]:
+    """SURF-22: the patches for the corner notches of `faces` (sewn at JOIN_MIN walls), and why others were not
+    patched {why: count}."""
+    from collections import Counter
+
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeFilling
+    from OCP.GeomAbs import GeomAbs_C0
+    from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_WIRE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    refused: Counter = Counter()
+    sew = BRepBuilderAPI_Sewing(JOIN_MIN * t_u)
+    for f in faces:
+        sew.Add(f)
+    sew.Perform()
+    fb = ShapeAnalysis_FreeBounds(sew.SewedShape(), JOIN_MIN * t_u, False, False)
+    out = []
+    ex = TopExp_Explorer(fb.GetClosedWires(), TopAbs_WIRE)
+    while ex.More():
+        w = TopoDS.Wire_s(ex.Current())
+        ex.Next()
+        es = []
+        e_ex = TopExp_Explorer(w, TopAbs_EDGE)
+        while e_ex.More():
+            es.append(TopoDS.Edge_s(e_ex.Current()))
+            e_ex.Next()
+        pts = np.vstack([_edge_samples(e, 6)[0] for e in es])
+        span = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0)))
+        if span > NOTCH_WALLS * t_u:
+            continue                                   # (the sheet's rim, a hole: not a notch)
+        owners = set()
+        for e in es:
+            mid = _edge_samples(e, 3)[0][1]
+            from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+            from OCP.gp import gp_Pnt
+
+            v = BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, mid))).Vertex()
+            ds = []
+            for f in faces:
+                d = BRepExtrema_DistShapeShape(v, f)
+                ds.append(float(d.Value()) if d.IsDone() and d.NbSolution() else math.inf)
+            owners.add(int(np.argmin(ds)))
+        if len(owners) < 3:
+            refused["a small loop of free edges on fewer than three faces (a hole)"] += 1
+            continue
+        # (corners: where the loop turns by more than NOTCH_TURN between edges)
+        turns = 0
+        for k, e in enumerate(es):
+            p_, _ = _edge_samples(e, 4)
+            q_, _ = _edge_samples(es[(k + 1) % len(es)], 4)
+            a_ = p_[-1] - p_[-2]
+            b_ = q_[1] - q_[0]
+            if np.linalg.norm(p_[-1] - q_[0]) > np.linalg.norm(p_[-1] - q_[-1]):
+                b_ = q_[-2] - q_[-1]
+            na, nb = np.linalg.norm(a_), np.linalg.norm(b_)
+            if na > 0 and nb > 0 and math.degrees(math.acos(max(-1.0, min(1.0, a_ @ b_ / (na * nb))))) > NOTCH_TURN:
+                turns += 1
+        if turns < 3:
+            refused["a small loop of free edges with no corners (a hole)"] += 1
+            continue
+        try:
+            mk = BRepOffsetAPI_MakeFilling()
+            for e in es:
+                mk.Add(e, GeomAbs_C0)
+            mk.Build()
+            face = TopoDS.Face_s(mk.Shape()) if mk.IsDone() else None
+        except Exception as exc:  # noqa: BLE001 - this notch left as it was
+            logger.debug("two skins: a corner notch was not patched (%s)", exc)
+            face = None
+        if face is None or face.IsNull() or not BRepCheck_Analyzer(face).IsValid():
+            refused["a corner notch's patch could not be made"] += 1
+            continue
+        out.append(face)
+    return out, dict(refused)
 
 
 # ------------------------------------------------------------------------------- holes on their bores ----
