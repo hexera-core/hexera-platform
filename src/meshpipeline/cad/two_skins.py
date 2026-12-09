@@ -1206,6 +1206,19 @@ def _cut_at_rims(made: list, fa, fb, t_u: float) -> tuple[list, float]:
     return pieces, (_worst_past(pieces, fa, fb, t_u) if pieces else math.inf)
 
 
+def _gentle_cut(made: list, fa, fb, t_u: float) -> list | None:
+    """SURF-23: a put-back pair's mid-faces cut at the skins' rims, slivers only (_cut_at_rims: a piece at most
+    RIM_DROP_SHARE of its face, no wider than CUT_WIDE_PAST x the overrun), in a forked child; None when that cut is
+    not had, takes too much (_cut_took_too_much) or leaves it running farther past."""
+    worst = _worst_past(made, fa, fb, t_u)
+    if worst <= OVER_WALLS * t_u:
+        return None
+    cut, after = _bounded(lambda: _cut_at_rims(made, fa, fb, t_u), TRIM_DEADLINE_S)
+    if not cut or after >= worst or _cut_took_too_much(made, cut, worst, t_u) is not None:
+        return None
+    return list(cut)
+
+
 def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: float = 600.0) -> Skins:
     """The mid-faces of every pair (in place on `got`). A pair that gives none has its faces told left."""
     mm = float(mm_per_unit)
@@ -1296,7 +1309,9 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
         logger.warning("two skins: junction bridges off (%s=0)", JOIN_ENV)
     if KEPT and (made_of or tries_of):
         try:
-            _kept(got, made_of, snaps, got.thickness_mm / mm, mm=mm, tries=tries_of)
+            _kept(got, made_of, snaps, got.thickness_mm / mm, mm=mm, tries=tries_of,
+                  recut=lambda i, fs: _gentle_cut(fs, faces[got.pairs[i].a], faces[got.pairs[i].b],
+                                                  got.pairs[i].thickness_mm / mm))
         except Exception as exc:  # noqa: BLE001 - not checked: told
             logger.warning("two skins: the mid-faces were not checked against their makers' (%s: %s)",
                            type(exc).__name__, str(exc)[:200])
@@ -1390,7 +1405,8 @@ def _covered(P: np.ndarray, W: np.ndarray, faces: list, boxes: list, tol: float)
     return float(W[_hits(P, faces, boxes, tol)].sum() / W.sum())
 
 
-def _kept(got, made_of: dict, snaps: dict, t_u: float, mm: float = 1.0, tries: dict | None = None) -> None:
+def _kept(got, made_of: dict, snaps: dict, t_u: float, mm: float = 1.0, tries: dict | None = None,
+          recut=None) -> None:
     """KEPT (SURF-23): each pair's share of its maker's mid-face left in the model; a pair under KEPT_SHARE (or the
     pairs losing most, while the whole is under KEPT_TOTAL) put back to its maker's faces, told with the step; every
     pair's row logged."""
@@ -1456,10 +1472,28 @@ def _kept(got, made_of: dict, snaps: dict, t_u: float, mm: float = 1.0, tries: d
         logger.info("two skins: every pair keeps its mid-face (%.1f%% of the cut mid-faces' area in the model)",
                     100.0 * left / max(total, 1e-12))
         return
+    back: dict = {}
     for i in sorted(bad):
         got.restored[i] = by[i]
-        logger.warning("two skins: pair %d kept only %.0f%% of its mid-face (%.1f of %.1f mm2): put back as its maker "
-                       "made it; taken by %s", i, 100.0 * now[i], area[i] * now[i] * mm * mm, area[i] * mm * mm, by[i])
+        back[i] = list(made_of[i])
+        how = "as its maker made it"
+        # (a pair the cut to where both skins are took: as made, its overrun is back in and the neighbours will not
+        # sew there - the gentle cut first, slivers only, kept when the maker's face is still KEPT_SHARE in it)
+        if recut is not None and by[i] == next(iter(snaps), None):
+            try:
+                gentle = recut(i, made_of[i])
+            except Exception as exc:  # noqa: BLE001 - as made
+                logger.debug("two skins: pair %d's gentle cut failed (%s)", i, exc)
+                gentle = None
+            if gentle:
+                P, W = pts[i]
+                share = 1.0 if not len(P) or W.sum() <= 0 else \
+                    float(W[_hits(P, gentle, [ms._box(f) for f in gentle], tol)].sum() / W.sum())
+                if share >= KEPT_SHARE:
+                    back[i] = list(gentle)
+                    how = f"cut gently (slivers only, {100.0 * share:.0f}% kept)"
+        logger.warning("two skins: pair %d kept only %.0f%% of its mid-face (%.1f of %.1f mm2): put back %s; taken "
+                       "by %s", i, 100.0 * now[i], area[i] * now[i] * mm * mm, area[i] * mm * mm, how, by[i])
     # (the pair's own faces out - those still marked as its - and its maker's faces in)
     # (only the pieces of its maker's faces: a bridge or patch the junctions made and marked with the pair - most of
     # it off the maker's faces - stays, else putting the pair back opened the junctions round it)
@@ -1476,7 +1510,7 @@ def _kept(got, made_of: dict, snaps: dict, t_u: float, mm: float = 1.0, tries: d
     got.mid_t_mm = [got.mid_t_mm[k] for k in keep]
     got.mid_pair = [got.mid_pair[k] for k in keep]
     for i in sorted(bad):
-        for f in made_of[i]:
+        for f in back[i]:
             got.mids.append(f)
             got.mid_t_mm.append(t_of.get(i, got.pairs[i].thickness_mm))
             got.mid_pair.append(i)

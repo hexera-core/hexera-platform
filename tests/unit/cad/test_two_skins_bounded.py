@@ -551,3 +551,20 @@ def test_surf23_a_maker_face_under_an_element_is_not_put_back_alone():
     got.mids, got.mid_t_mm, got.mid_pair = [wide], [t], [0]
     TS._kept(got, {0: [wide], 1: [sliver]}, {}, t)
     assert got.restored == {} and len(got.mids) == 1
+
+
+def test_surf23_a_pair_the_cut_took_is_put_back_cut_gently_at_the_rim():
+    t = 4.15
+    # (skins 40 mm long, the maker's mid-face running 2 mm past both at x = 40; the cut took most of it)
+    fa, fb = _plate(0.0, 40.0, y1=30.0), _plate(0.0, 40.0, z=t, y1=30.0)
+    made = _plate(0.0, 42.0, z=t / 2, y1=30.0)
+    scrap = _plate(0.0, 8.0, z=t / 2, y1=30.0)
+    got = TS.Skins(thickness_mm=t)
+    got.pairs = [TS.Pair(0, 1, t, 0.0, 1)]
+    got.mids, got.mid_t_mm, got.mid_pair = [scrap], [t], [0]
+    snaps = {"the cut to where both skins are": ([scrap], [0])}
+    TS._kept(got, {0: [made]}, snaps, t, recut=lambda i, fs: TS._gentle_cut(fs, fa, fb, t))
+    from meshpipeline.cad import midsurface as ms
+
+    assert got.restored == {0: "the cut to where both skins are"}
+    assert sum(ms._area(f) for f in got.mids) == pytest.approx(40.0 * 30.0, rel=1e-3)   # (the 2 mm overrun left out)
