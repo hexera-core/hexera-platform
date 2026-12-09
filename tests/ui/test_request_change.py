@@ -63,6 +63,10 @@ PANEL = r"""((j) => {
           changing: v.classList.contains('v-changing'),
           pill: (v.querySelector('.v-changing-pill') || {}).textContent || '',
           procTitle: proc ? proc.textContent : '',
+          procCancel: (() => { const b = [...document.querySelectorAll('#cc .proc .proc-cancel')].pop();
+                               return b && !b.hidden ? b.textContent : ''; })(),
+          composer: document.getElementById('chat-input').placeholder,
+          head: v.querySelector('.rp-head').innerText,
           keys: document.getElementById('v-keys-' + j).innerText,
           markers: window._vdbg[j] ? window._vdbg[j].markers() : null,
           items: c ? c.items() : null, mode: c ? c.mode() : null, faces: c ? c.faces() : null,
@@ -173,8 +177,12 @@ def test_send_change_keeps_the_old_mesh_while_the_change_runs_and_shows_the_new_
     live.wait_for("document.querySelector('#cc .proc')", what="the new run's box")
     p = _panel(live, OLD)
     assert p["shown"] and p["markers"] == 1 and p["sendOff"] and p["changing"] and p["mode"] is None, p
-    assert p["send"] == "Applying your change…" and p["cancel"] == "Cancel change", p
+    # said twice only: the run's box (with the one Cancel) and the line on the mesh. Send just goes quiet, the
+    # panel has no second cancel, the chat box keeps its own words, and the numbers read as the mesh on screen
+    assert p["send"] == "Send change" and not p["cancel"] and p["procCancel"] == "Cancel change", p
     assert p["pill"].startswith("Applying your change") and p["procTitle"] == "Applying your change", p
+    assert "Applying" not in p["composer"] and "Generating" not in p["composer"], p
+    assert p["head"].startswith("Current mesh") and "Passed" not in p["head"], p
     assert not live.evaluate(f"!!document.getElementById('v-prog-{OLD}')"), "the old grey progress line is gone"
     assert not p["overlay"] and not p["modal"] and _panel(live, NEW) is None, p
     tools = live.evaluate(f"""(() => {{ const t = window._vdbg['{OLD}:tools'];
@@ -228,7 +236,7 @@ def test_a_failed_change_leaves_the_old_mesh_and_says_so(live, tmp_path):
     live.wait_for(f"!window._vdbg['{OLD}:changes'].busy()", what="the old mesh let go")
     p = _panel(live, OLD)
     assert p["shown"] and not p["changing"] and not p["pill"] and not p["sendOff"] and p["markers"] == 1, p
-    assert p["procTitle"] == "Change not made", p
+    assert p["procTitle"] == "Change not made" and "Current mesh" not in p["head"], p
     assert _panel(live, NEW) is None
 
 
@@ -300,11 +308,13 @@ def test_cancel_change_stops_the_run_and_leaves_the_old_mesh(live, tmp_path):
     _ask(live, 0, "finer")
     _send(live)
     live.wait_for(f"document.querySelector('#cc .proc') && window._vdbg['{OLD}:changes'].busy()", what="the run under way")
-    live.evaluate(f"document.getElementById('v-cancel-{OLD}').click()")
+    # the one cancel is the run box's, and it stops the change at once (no second question)
+    live.evaluate("[...document.querySelectorAll('#cc .proc .proc-cancel')].pop().click()")
+    assert not live.evaluate("!!document.querySelector('.v-modal')")
     live.wait_for(f"!window._vdbg['{OLD}:changes'].busy()", timeout=30, what="the change stopped")
     live.wait_for("[...document.querySelectorAll('#cc .proc .proc-title')].pop().textContent === 'Change cancelled'",
                   timeout=30, what="the run's box ended as a cancelled change")
     p = _panel(live, OLD)
     assert p["shown"] and not p["changing"] and p["markers"] == 1 and not p["sendOff"], p
-    assert "reason:" not in _chat(live)
+    assert "reason:" not in _chat(live) and "Not reached" not in _chat(live)
     assert _panel(live, NEW) is None

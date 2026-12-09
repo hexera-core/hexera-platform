@@ -16,6 +16,8 @@ import { getSurface } from "../api/endpoints.js";
 import { headers } from "../api/client.js";
 import { acceptMesh } from "./dispute.js";
 import { bindChanges, changesHtml, placeWords } from "./changes.js";
+// a boundary named in plain words, as a line starts: "The part", "The inlet" - never "wall" or "walls_3"
+const placeLine = (patch) => { const w = placeWords(patch); return w.charAt(0).toUpperCase() + w.slice(1); };
 import { VIEWER_FALLBACK } from "./config.js";
 // which conversation this run came from: the scope the way up is remembered against
 import { get as getState } from "../core/state.js";
@@ -1367,7 +1369,7 @@ function initViewer(job,surf,uiCfg){
         +S.list.map(a=>`<button class="v-area" type="button" data-index="${a.index}" aria-pressed="${a.index===selArea}" `
             +`title="Go to area ${a.index+1}">`
           +`<span class="ar-i">${a.index+1}</span>`
-          +`<span class="ar-b"><span class="ar-t"><span class="ar-p">${esc(a.patch)}</span>`
+          +`<span class="ar-b"><span class="ar-t"><span class="ar-p">${esc(placeLine(a.patch))}</span>`
             +(a.hint?`<span class="ar-w"> · ${esc(a.hint)}</span>`:'')+`</span>`
             +`<span class="ar-c">${count(a)}</span></span>`
           +`<span class="ar-v">${esc(fmtWorst(m,a.worst))}</span></button>`).join('')

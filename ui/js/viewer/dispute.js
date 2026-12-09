@@ -19,16 +19,14 @@ import { disputeReview, requestChange } from "../api/endpoints.js";
 let onRerun = () => {};
 let say = () => {};
 let tell = () => {};
-let stop = async () => {};
 /** Installed by the entrypoint: onRerun (newJobId, message, disputedJobId, sessionId?) -> void, say
- *  (text) -> void for Hexera's words in the chat, tell (text) -> void for the user's own words there,
- *  and stop (newJobId) -> Promise that ends a change run. The disputed run is named so the new one can
+ *  (text) -> void for Hexera's words in the chat, and tell (text) -> void for the user's own words there.
+ *  The disputed run is named so the new one can
  *  belong to the same conversation - not to whatever the page holds. */
-export function configureDispute({ onRerun: fn, say: s, tell: t, stop: st } = {}) {
+export function configureDispute({ onRerun: fn, say: s, tell: t } = {}) {
   onRerun = fn || (() => {});
   say = s || (() => {});
   tell = t || (() => {});
-  stop = st || (async () => {});
 }
 
 function modal(html) {
@@ -85,12 +83,6 @@ export function revisionMarks(job) { const r = revisions.get(job); return r ? r.
 
 /** Kept for the entrypoint's event path: the step now lives in the run's one progress box only. */
 export function revisionStep() {}
-
-/** Cancel the change run that revises `from`: the old mesh stays as it was, marks and words and all. */
-export async function cancelChange(from) {
-  for (const [id, r] of revisions) if (r.from === from) { await stop(id); return true; }
-  return false;
-}
 
 /** The new run ended. A delivered mesh has already taken the old view's place; otherwise the old
  *  view is free again, its marks and words where they were. */

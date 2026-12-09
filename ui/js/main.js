@@ -27,7 +27,7 @@ import { configure as configureStream, lastSeq, replay, start as startStream, te
   from "./realtime/stream.js";
 import { confirmCancel } from "./shell/cancel.js";
 import { configureComposer, continueSession, disableInput, enableInput, holdForRun, mountComposer,
-  CHANGE_GOING, REPAIR_GOING, REVIEW_WAITING, RUN_GOING, offerNewRun, promptForRun, resumeSession, say, setPlaceholder, showRunFile }
+  REPAIR_GOING, REVIEW_WAITING, RUN_GOING, offerNewRun, promptForRun, resumeSession, say, setPlaceholder, showRunFile }
   from "./shell/composer.js";
 import { intakeOrder, runOrder } from "./core/conversation.js";
 import { refreshHealth } from "./shell/settings.js";
@@ -117,7 +117,7 @@ configureStream({
     // ...and the closed chat box says what is going on: a repair, never "Generating the mesh…"; a run waiting for
     // review is not generating anything; and a run answered and running on says so again
     if (job.status === "pending_review") runPrompt(REVIEW_WAITING);
-    else if (LIVE.includes(job.status)) runPrompt(repairOnly ? REPAIR_GOING : Stage.isChangeRun() ? CHANGE_GOING : RUN_GOING);
+    else if (LIVE.includes(job.status)) runPrompt(repairOnly ? REPAIR_GOING : RUN_GOING);
     parkedRun(job);
   },
   onPollTrouble: () => Notice.hold("poll",
@@ -136,8 +136,8 @@ configureStream({
 
 /* A FINISHED RUN'S CONVERSATION TAKES THE NEXT WORD: a question about the mesh, a change, or the same run again. One
    wording, live and reopened alike (R-01: a finished run opened by link read "Upload a geometry file to begin…"). */
-const NEXT_PROMPT = "Run it again, or tell me what to change…";
-const NEW_SESSION_PROMPT = "Upload a geometry file to start a new session…";
+const NEXT_PROMPT = "Ask for a change, or upload a new part";
+const NEW_SESSION_PROMPT = "Upload a new part to start again";
 function openForNext() {
   enableInput();
   setPlaceholder(NEXT_PROMPT);
@@ -242,7 +242,7 @@ function attachJob(id, { replayHistory = false, message = "", origin = getState.
   // THE CONVERSATION STAYS: the box joins it, under the message that started the run
   openBox(id, { sessionId: origin });
   // A CHANGE TO A DELIVERED MESH: its one progress box says that is what it is building
-  if (change) { Stage.changeRun(); promptForRun(CHANGE_GOING); }
+  if (change) Stage.changeRun();
   // WHERE THE RUN LIVES IN THE URL. The console routes runs at /runs/<id>; ui/index.html has no
   // routes and keeps the query string it has always used. Neither global set means the second
   // branch, which is today's behaviour byte for byte.
@@ -252,7 +252,8 @@ function attachJob(id, { replayHistory = false, message = "", origin = getState.
       routed ? "/runs/" + id : location.pathname + "?job=" + id);
   } catch { /* ignore */ }
   Stage.showCancel();
-  holdForRun();
+  // a change keeps the chat box's own words: the run's box and the line on the mesh already say what is going on
+  holdForRun({ keepPrompt: change });
   startStream(replayHistory ? 0 : undefined);
 }
 
@@ -334,14 +335,24 @@ configureDispute({
   say: (text) => Stage.chat("assistant", text),
   // what the user asked, in the chat as their own message
   tell: (text) => Stage.chat("user", text),
-  // "Cancel change": the change run stops at once (the user pressed it on purpose; no second question)
-  stop: (id) => cancelJob(id, ""),
 });
 
 /* what "stop this run" means: ask first, then the API. The ending arrives through the stream and
    the poller like every other, so a cancelled run renders through the one terminal path. */
-setCancelHandler(() => confirmCancel(getState.jobId(),
+setCancelHandler(() => Stage.isChangeRun() ? stopChange() : confirmCancel(getState.jobId(),
   { onError: (msg) => Stage.chat("assistant", msg) }));
+
+/* A CHANGE TO A DELIVERED MESH stops at once from its box's one "Cancel change": nothing is lost (the mesh it changes
+   is still on screen, as it was, with the marks), so there is no second question. */
+async function stopChange() {
+  const b = document.getElementById("proc-cancel");
+  if (b) { b.disabled = true; b.textContent = "Cancelling…"; }
+  try { await cancelJob(getState.jobId(), ""); }
+  catch {
+    Stage.chat("assistant", "I couldn't stop the change just now. Please try again in a moment.");
+    if (b) { b.disabled = false; b.textContent = "Cancel change"; }
+  }
+}
 
 /* global keyboard affordances */
 document.addEventListener("keydown", (e) => {

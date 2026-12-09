@@ -26,6 +26,24 @@
 #app.wb>header{position:absolute;z-index:20;inset:0;height:auto;padding:10px 12px;
   border-bottom:0;background:transparent;pointer-events:none}
 #app.wb>header .chip{pointer-events:auto}
+/* THE STATUS CHIP NEVER SITS ON TEXT: when it has something to say (the connection is down or cannot be told) it leaves
+   the floating layer. With the conversation open it takes a thin row of its own at the top of the conversation column
+   (the viewer keeps its full height); with the conversation folded it rides the viewer's top-left corner, clear of the
+   toolbar (centred) and the result panel (right). */
+@media(min-width:901px){
+  #app.wb:not(.wb-collapsed):has(>header .chip-status:is([data-state="down"],[data-state="unknown"])){
+    grid-template-rows:auto auto auto minmax(0,1fr) auto;
+    grid-template-areas:"notice notice" "status wb" "upload wb" "stage wb" "input wb"}
+  #app.wb:not(.wb-collapsed)>header:has(.chip-status:is([data-state="down"],[data-state="unknown"])){position:static;
+    grid-area:status;height:36px;padding:0 12px;align-items:center;border-right:1px solid var(--border);
+    border-bottom:1px solid var(--border);background:var(--background)}
+  #app.wb.wb-collapsed>header:has(.chip-status:is([data-state="down"],[data-state="unknown"])){bottom:auto;
+    justify-content:flex-start;align-items:flex-start}
+  #app.wb.wb-collapsed>header:has(.chip-status:is([data-state="down"],[data-state="unknown"])) .h-spacer{display:none}
+  /* nothing floats at the top now, so a notice needs no room kept above it */
+  #app.wb:not(.wb-collapsed):has(>header .chip-status:is([data-state="down"],[data-state="unknown"]))>#notice.show{margin-top:0}
+}
+
 #app.wb>header .brand{display:none}
 /* THE FOLD IS AN EDGE TAB, not a chip: a slim vertical pull on the drawer's edge, kept wholly
    inside the drawer column while it is open so no click meant for the canvas can land on it

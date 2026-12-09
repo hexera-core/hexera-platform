@@ -9,7 +9,7 @@ import { esc } from "../core/format.js";
 import { faceOnMesh, getSurface } from "../api/endpoints.js";
 import { lightOn } from "./face_pick.js";
 import { b64f32, b64u32 } from "./scene/vtk_load.js";
-import { cancelChange, sendChange } from "./dispute.js";
+import { sendChange } from "./dispute.js";
 
 /* WHAT THE USER SEES. Two ways to point: "Pick faces" (hover lights the face under the pointer, a click picks it, a
  * second click drops it) and "Mark a spot" (a round mark). Each picked face or spot is one row beside Send: its number,
@@ -310,7 +310,7 @@ export function bindChanges(ctx) {
     const open = items.findIndex((it) => !askOf(it));
     const ready = !busy && (items.length ? open < 0 || !!comment : !!comment);
     sendBtn.disabled = !ready;
-    cancelBtn.hidden = !busy && !items.length && !comment;
+    cancelBtn.hidden = busy || (!items.length && !comment);
     if (!busy && items.length && open >= 0 && !comment && items.some((it) => askOf(it))) say(`Say what to do at mark ${open + 1}.`);
     else if (noteEl.textContent.startsWith("Say what to do")) say("");
   }
@@ -324,8 +324,16 @@ export function bindChanges(ctx) {
     ctx.box.classList.toggle("v-changing", busy);
     askEl.disabled = busy; faceBtn.disabled = busy; spotBtn.disabled = busy;
     listEl.querySelectorAll("button,input").forEach((x) => { x.disabled = busy; });
-    sendBtn.textContent = busy ? "Applying your change…" : "Send change";
-    cancelBtn.textContent = busy ? "Cancel change" : "Cancel";
+    // one cancel while it runs: the progress box's own "Cancel change"; this one only drops a change being written
+    cancelBtn.textContent = "Cancel";
+    // the numbers at the top are the mesh on screen, not the change: they must not read as the change having passed
+    const head = ctx.box.querySelector(".rp-head");
+    if (head) {
+      head.classList.toggle("rp-current", busy);
+      let cur = head.querySelector(".rp-current-h");
+      if (busy && !cur) { cur = document.createElement("p"); cur.className = "rp-current-h"; cur.textContent = "Current mesh"; head.prepend(cur); }
+      else if (!busy && cur) cur.remove();
+    }
     if (busy && !pill) {
       pill = document.createElement("div"); pill.className = "v-changing-pill"; pill.setAttribute("role", "status");
       pill.textContent = BUSY_LINE; host.appendChild(pill);
@@ -343,12 +351,7 @@ export function bindChanges(ctx) {
     say("");
     sendChange(job, flags, comment, { said: saidOf(items, comment), marks, busy: (on) => setBusy(on) });
   };
-  cancelBtn.onclick = async () => {
-    if (!busy) { setMode(null); clearAll(); return; }
-    cancelBtn.disabled = true; cancelBtn.textContent = "Cancelling…";
-    try { await cancelChange(job); } catch { say("I couldn't cancel it just now. Try again in a moment."); }
-    finally { cancelBtn.disabled = false; if (busy) cancelBtn.textContent = "Cancel change"; }
-  };
+  cancelBtn.onclick = () => { if (!busy) { setMode(null); clearAll(); } };
 
   /** Escape: a pointing mode stops first; then, from inside the box, the change being written is dropped. */
   function escape(e) {

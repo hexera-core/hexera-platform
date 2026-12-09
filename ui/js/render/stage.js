@@ -1027,7 +1027,8 @@ export const Stage = {
      the user's change being applied - never a bare "Generating mesh" that reads as starting over. */
   isChangeRun(){return !!this._changeRun;},
   changeRun(){this.ensureProc();this._changeRun=true;
-    const t=this.proc.querySelector('.proc-title');if(t&&!this._ended)t.textContent=CHANGE_TITLE;},
+    const t=this.proc.querySelector('.proc-title');if(t&&!this._ended)t.textContent=CHANGE_TITLE;
+    const cb=this.proc.querySelector('#proc-cancel');if(cb)cb.textContent='Cancel change';},
   /* A RUN WAITING FOR YOUR REVIEW (status pending_review): the repair stopped for an approval. The header says so - never
      "Repair failed", never a running title - and the clock holds, because nothing runs while it waits. `on` false is the
      review answered: the same job runs on, under its running title again, and `live` gives Cancel run back to it. */
@@ -1622,6 +1623,8 @@ export const Stage = {
         :this._changeRun?(cancelled?'Change cancelled':'Change not made'):cancelled?'Run cancelled':'Run failed';
       this.proc.querySelector('#proc-sub').textContent=cancelled&&data.cancelReason?`reason: ${data.cancelReason}`:'';
       this.proc.dataset.attempts=att;
+      // a cancelled change is said in its one line: nothing ran, so no step rows each saying "Not reached."
+      if(this._changeRun&&cancelled&&this.tl){this.tl.style.display='none';this.proc.classList.add('proc-oneline');}
       const cb=this.proc.querySelector('#proc-cancel');if(cb)cb.hidden=true;}
     this.drawLive();
     if(opened)data={...data,attempts:this._built.size};    // the viewer says the same number
