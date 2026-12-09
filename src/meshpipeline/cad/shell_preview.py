@@ -175,10 +175,10 @@ def run(path: Path | str, out_dir: Path | str, *, mm_per_unit: float) -> dict:
     names = face_names(shape)
     # SHELL CACHE: the same geometry extracted before (a check again, the run, a rerun) is reused; the names are the
     # extraction's own (face_names), so the key is the run's too
-    key = got = None
+    key = got = alias = finger = None
     try:
-        key = SC.cache_key(shape, mm_per_unit=mm_per_unit)
-        got = SC.lookup(key, out)
+        key, alias, finger = SC.keys_of(shape, mm_per_unit=mm_per_unit)
+        got = SC.lookup(key, out, alias=alias)
     except Exception as exc:  # noqa: BLE001 - a miss: extracted as before
         logger.info("shell check: the shell cache was not read (%s)", type(exc).__name__)
     if got is not None:
@@ -198,8 +198,8 @@ def run(path: Path | str, out_dir: Path | str, *, mm_per_unit: float) -> dict:
             surface = ms._compound([])
         BRepTools.Write_s(surface, str(out / ms.SURFACE_FILE))
         (out / ms.RECORD_FILE).write_text(json.dumps(record, indent=1, sort_keys=True))
-        if key is not None and made and SC.remember(key, out / ms.RECORD_FILE, out / ms.SURFACE_FILE):
-            (out / SC.KEY_FILE).write_text(key)
+        if key is not None and made and SC.remember(key, out / ms.RECORD_FILE, out / ms.SURFACE_FILE, alias=alias):
+            SC.write_keys(out, key, alias, finger)
     diag = float(record.get("diag_mm") or 0.0)
     if diag <= 0:
         from OCP.Bnd import Bnd_Box

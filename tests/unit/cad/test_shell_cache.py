@@ -1,8 +1,11 @@
 # Responsibility: Verify THE SHELL CACHE (cad/shell_cache): the same geometry with the same settings and code is
-# extracted once - a check, a preview, the run (in its bounded child, or seeded from the owner's kept copy) and a rerun reuse it,
+# extracted once - a check, a preview, the run (in its bounded child, or seeded from the owner's kept copy) and a
+# rerun reuse it,
 # to the byte - while other settings, other geometry or a result a clock changed are never reused.
 # Boundaries: parts built in the test (tests/shell_fixtures.py), written as STEP; a cache folder of the test's own.
 from __future__ import annotations
+
+import json
 
 import pytest
 
@@ -41,7 +44,7 @@ def test_the_key_is_the_geometry_and_the_settings_not_the_file(tmp_path, cache):
 def test_a_rerun_reuses_the_extraction_to_the_byte(tmp_path, cache, monkeypatch):
     step = sf.write_step(sf.l_angle(), tmp_path / "l.step")
     first = ms.extract_file(step, tmp_path / "one", mm_per_unit=1.0, deadline_s=0)
-    assert not first.get(SC.REUSED_KEY) and len(list(cache.iterdir())) == 1
+    assert not first.get(SC.REUSED_KEY) and len(list(cache.iterdir())) == 2      # (its key and its second)
 
     def never(*_a, **_k):
         raise AssertionError("extracted again")
@@ -128,3 +131,57 @@ def test_off_keeps_and_reuses_nothing(tmp_path, monkeypatch):
     ms.extract_file(step, tmp_path / "one", mm_per_unit=1.0, deadline_s=0)
     assert not ms.extract_file(step, tmp_path / "two", mm_per_unit=1.0, deadline_s=0).get(SC.REUSED_KEY)
     assert not (tmp_path / "one" / SC.KEY_FILE).exists()
+
+
+def test_the_run_reuses_the_checks_extraction_of_the_staged_copy(tmp_path, cache, monkeypatch):
+    # the stage's check reads the upload (mm); the run reads the staged copy - put into metres and back - whose bytes
+    # are not the upload's: the second key (the faces, to a thousandth of a mm) finds the check's extraction
+    from OCP.BRepTools import BRepTools
+
+    from meshpipeline.cad import shell_preview
+    from meshpipeline.cad.fea_assembly import _scaled
+
+    step = sf.write_step(sf.t_joint(), tmp_path / "t.step")
+    shell_preview.run(step, tmp_path / "check", mm_per_unit=1.0)
+    staged = tmp_path / "staged_mm.brep"
+    BRepTools.Write_s(_scaled(_scaled(read_cad(step), 1e-3), 1e3), str(staged))
+    assert SC.geometry_digest(read_cad(staged)) != SC.geometry_digest(read_cad(step))
+    assert SC.fingerprint(read_cad(staged), 1.0) == SC.fingerprint(read_cad(step), 1.0)
+    monkeypatch.setattr(ms, "extract", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("extracted again")))
+    got = ms.extract_file(staged, tmp_path / "run", mm_per_unit=1.0, deadline_s=0)
+    assert got.get(SC.REUSED_KEY)
+    assert _without_reuse(got) == _without_reuse(json.loads((tmp_path / "check" / ms.RECORD_FILE).read_text()))
+    # another part (a thicker plate) is not that one
+    other = sf.write_step(sf.t_joint(tp=6.0), tmp_path / "t6.step")
+    assert SC.fingerprint(read_cad(other), 1.0) != SC.fingerprint(read_cad(step), 1.0)
+
+
+def test_the_checks_copy_is_the_owners_and_the_run_fetches_it(tmp_path, cache, monkeypatch):
+    from meshpipeline.application import shell_check
+    from meshpipeline.cad import shell_preview
+    from meshpipeline.contracts import object_storage
+    from meshpipeline.engines import fea_driver as FD
+
+    store = _Store()
+    monkeypatch.setattr(object_storage, "get_object_store", lambda: store)
+    step = sf.write_step(sf.t_joint(), tmp_path / "t.step")
+    out = tmp_path / "check"
+    shell_preview.run(step, out, mm_per_unit=1.0)
+    shell_check._keep_for_run(store, "owner-1", out)
+    # the run's machine: its own empty cache; the part staged (metres), the owner's copy found by its faces and
+    # reused by the shell run's extraction of its millimetre copy (engines/shell_run.in_millimetres)
+    from meshpipeline.engines import fea_plan_options as PO
+    from meshpipeline.engines import shell_run
+
+    monkeypatch.setenv(SC.CACHE_ENV, str(tmp_path / "run_machine"))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    PO.stage_file(step, ws, to_metres=1e-3)
+    staged = FD.staged_solid(ws)
+    assert FD.fetch_kept_shell(ws, {"user_id": "owner-1"}, staged)
+    assert SC.seed(ws / SC.SEED_FOLDER)
+    mm_copy = shell_run.in_millimetres(ws, staged, FD.staged_mm_per_unit(staged))
+    monkeypatch.setattr(ms, "extract", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("extracted again")))
+    got = ms.extract_file(mm_copy, ws / shell_run.FOLDER, mm_per_unit=1.0, deadline_s=0)
+    assert got.get(SC.REUSED_KEY)
+    assert _without_reuse(got) == _without_reuse(json.loads((out / ms.RECORD_FILE).read_text()))

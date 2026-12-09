@@ -6373,7 +6373,15 @@ def extract(shape, *, mm_per_unit: float, names: list[str] | None = None,
     whose coordinates are `mm_per_unit` millimetres each. Never raises for a part it cannot shell: the record
     says what was not shelled and why. SHELL-61: run with OpenCASCADE's thread pool held to one thread."""
     with _OneThread():
-        shape, _PLACED[0] = _unplaced(shape)
+        unplaced = _RR.get("unplaced") if _rr_on() else None
+        if unplaced is not None and unplaced[0] is shape:
+            shape, _PLACED[0] = unplaced[1], unplaced[2]        # RE-READ: the same shape as before, placed alike
+        else:
+            source = shape
+            shape, _PLACED[0] = _unplaced(shape)
+            if _rr_on():
+                _RR.clear()
+                _RR["unplaced"] = (source, shape, _PLACED[0])
         _CLOCK_HITS[0] = 0
         try:
             record, surface = _extract_passes(shape, mm_per_unit=mm_per_unit, names=names, budget_s=budget_s,
@@ -6383,6 +6391,7 @@ def extract(shape, *, mm_per_unit: float, names: list[str] | None = None,
         if _CLOCK_HITS[0]:
             # SHELL CACHE: a clock changed what was made (the machine's speed did): never kept for reuse
             record["clock_limited"] = True
+            _RR.pop("stages", None)         # RE-READ: nor its stages
         return record, surface
 
 
@@ -6449,6 +6458,93 @@ def _unplaced(shape) -> tuple[object, bool]:
     except Exception as exc:  # noqa: BLE001 - read as it is, its placements kept
         logger.info("shell: the part's placements could not be taken into its geometry (%s)", type(exc).__name__)
         return shape, True
+
+
+#: RE-READ (shell_run: the mesher turned the shell down, and the part is read again without its short plates, then
+#: with its slivers kept - a customer part's whole extraction again, about 30 minutes, each time): in the extraction's
+#: warm process (warm_extractions, run_warm) every stage the changed setting does not reach is kept from the reading
+#: before and used again as it was - the file read, the faces, the surface and its rays, the wall pairs, each face's
+#: sizes and widest place, the mid-faces (made again only where a body's plates are now read otherwise), each body's
+#: joins before its slivers are dropped (made again for a body whose mid-faces or roles changed) and each mid-face's
+#: checks. A stage's answer is the same as made again: plain values are the same numbers, shapes the same shapes. On
+#: only in that process (REREAD_ENV, set by run_warm): a long-lived process never holds a part. A reading a clock
+#: decided keeps nothing.
+REREAD_ENV = "HEXERA_SHELL_REREAD"
+#: (the stages kept, for the shape being read: {"key", "shape", "stages": {stage: {key: (reference, answer)}}})
+_RR: dict = {}
+#: (the file read last, in the warm process: {"key": (path, size, mtime), "shape"})
+_READ_ONCE: dict = {}
+
+
+def _rr_on() -> bool:
+    return os.environ.get(REREAD_ENV) == "1"
+
+
+def _rr_begin(shape, mm: float, names) -> None:
+    """RE-READ: the stages kept are this shape's (the same object), at this scale, with these names - else none."""
+    if not _rr_on():
+        _RR.clear()
+        return
+    key = (id(shape), float(mm), tuple(names) if names else None)
+    if _RR.get("key") != key or _RR.get("shape") is not shape:
+        unplaced = _RR.get("unplaced")
+        _RR.clear()
+        _RR.update(key=key, shape=shape, stages={})
+        if unplaced is not None:
+            _RR["unplaced"] = unplaced
+
+
+def _rr_stage(name: str) -> dict | None:
+    """RE-READ: one stage's kept answers (None when nothing is kept)."""
+    if not _rr_on() or "stages" not in _RR:
+        return None
+    return _RR["stages"].setdefault(name, {})
+
+
+def _rr_map(stage: str, fn, items: list, keys: list, *, refs: list | None = None, copy=None, **kw) -> list:
+    """RE-READ: fork_map(fn, items, **kw) for a stage whose answers are plain values (the same numbers wherever they
+    are made): the items kept (by `keys`; `refs`: a shape each, the same shape, IsSame) are used again, the others
+    made. `copy`: an answer handed out as a copy (the caller may change it)."""
+    memo = _rr_stage(stage)
+    if memo is None:
+        return fork_map(fn, items, **kw)
+
+    def kept(i: int) -> bool:
+        got = memo.get(keys[i])
+        return got is not None and (refs is None or got[0].IsSame(refs[i]))
+
+    todo = [i for i in range(len(items)) if not kept(i)]
+    if todo:
+        for i, got in zip(todo, fork_map(fn, [items[i] for i in todo], **kw), strict=True):
+            memo[keys[i]] = (None if refs is None else refs[i], got if copy is None else copy(got))
+    out = [memo[keys[i]][1] for i in range(len(items))]
+    return out if copy is None else [copy(x) for x in out]
+
+
+def _rr_pair(got: tuple) -> tuple:
+    import dataclasses
+
+    pair, facing = got
+    return dataclasses.replace(pair, mids=list(pair.mids)), facing
+
+
+def _rr_state(m) -> dict:
+    return {k: (list(v) if isinstance(v, list) else v) for k, v in m.__dict__.items()}
+
+
+def _read_once(path: str):
+    """RE-READ: the file read, once for its re-reads (the same object: every stage kept is that object's)."""
+    from meshpipeline.cad.scout import read_cad
+
+    if not _rr_on():
+        return read_cad(Path(path))
+    st = os.stat(path)
+    key = (os.path.realpath(path), st.st_size, st.st_mtime_ns)
+    if _READ_ONCE.get("key") != key:
+        _READ_ONCE.clear()
+        _RR.clear()
+        _READ_ONCE.update(key=key, shape=read_cad(Path(path)))
+    return _READ_ONCE["shape"]
 
 
 def _extract_passes(shape, *, mm_per_unit: float, names: list[str] | None = None,
@@ -6524,26 +6620,41 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
 
     started = time.time()
     mm = float(mm_per_unit)
-    # SHELL-15: an IGES file's loose surfaces sewn into solids first
-    shape, sew_notes = solidify(shape, mm)
-    fmap = _map(shape, TopAbs_FACE)
-    faces = _faces(shape)
-    body_of, solids = _face_bodies(shape, fmap)
-    if names is None:
-        if len(solids) > 1:
-            from meshpipeline.cad.fea_assembly import global_face_names
+    _rr_begin(shape, mm, names)
+    reading = _rr_stage("reading")
+    if reading:
+        shape, sew_notes, fmap, faces, body_of, solids, names = reading["v"]     # RE-READ
+    else:
+        # SHELL-15: an IGES file's loose surfaces sewn into solids first
+        shape, sew_notes = solidify(shape, mm)
+        fmap = _map(shape, TopAbs_FACE)
+        faces = _faces(shape)
+        body_of, solids = _face_bodies(shape, fmap)
+        if names is None:
+            if len(solids) > 1:
+                from meshpipeline.cad.fea_assembly import global_face_names
 
-            names = global_face_names(shape)
-        else:
-            names = [f"Face_{k}" for k in range(1, len(faces) + 1)]
+                names = global_face_names(shape)
+            else:
+                names = [f"Face_{k}" for k in range(1, len(faces) + 1)]
+        if reading is not None:
+            reading["v"] = (shape, sew_notes, fmap, faces, body_of, solids, names)
     body_names = [f"Part_{b + 1}" for b in range(len(solids))] or ["Part_1"]
     if ALL_BODIES in no_plate:
         no_plate = dict.fromkeys(body_names, no_plate[ALL_BODIES])
     notes: list[str] = list(sew_notes)
-    surface, _f, kinds = fm._brep_surface(shape, mm)
-    restored: set[tuple[int, int]] = set()
+    rays_kept = _rr_stage("surface")
+    if rays_kept:
+        surface, kinds, kept_restored, kept_partners = rays_kept["v"]                # RE-READ
+        restored: set[tuple[int, int]] = set(kept_restored)
+        partners = dict(kept_partners)
+    else:
+        surface, _f, kinds = fm._brep_surface(shape, mm)
+        restored = set()
+        partners = sp.ray_partners(surface, restored)
+        if rays_kept is not None:
+            rays_kept["v"] = (surface, kinds, frozenset(restored), dict(partners))
     body_faces_of = [[k for k in range(len(faces)) if body_of[k] == b] for b in range(len(solids))]
-    partners = sp.ray_partners(surface, restored)
     diag_mm = float(surface.diag)
     lying_floor_mm = sp.LYING_FLOOR_FRACTION * diag_mm
 
@@ -6582,14 +6693,21 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
         return pair, facing
 
     readable = [((a, b), rays) for (a, b), rays in partners.items() if body_of[a] == body_of[b] and body_of[a] >= 0]
-    for pair, facing in fork_map(read_pair, readable, what="wall pairs"):
+    for pair, facing in _rr_map("pairs", read_pair, readable, [(a, b, rays) for (a, b), rays in readable],
+                                copy=_rr_pair, what="wall pairs"):
         if facing is not None:
             facing_even[len(pairs)] = facing
         pairs.append(pair)
 
     # SHELL-2b: each even or tapered pair's WALL - the pairs of one thickness whose faces meet (as a sheet, before
     # any mid-face is made) - and that wall's width, its CAD faces taken as one region
-    neighbours = _neighbours(shape, fmap)
+    kept_neighbours = _rr_stage("neighbours")
+    if kept_neighbours:
+        neighbours = kept_neighbours["v"]                                            # RE-READ
+    else:
+        neighbours = _neighbours(shape, fmap)
+        if kept_neighbours is not None:
+            kept_neighbours["v"] = neighbours
     wall_width: dict[int, float] = {}
     if WALL_WIDTH:
         for group in sp.sheets(pairs, neighbours, body_of, need_mids=False):
@@ -6696,8 +6814,25 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
         return p, got, fitted, lo_u, hi_u, mean_u, flat_datum, t_u
 
     walled = [i for i, p in enumerate(pairs) if p.even or p.tapered]
-    for i, (p, got, fitted, lo_u, hi_u, mean_u, flat_datum, t_u) in zip(
-            walled, fork_map(make_mid, walled, what="mid-faces", n_workers=1 if _PLACED[0] else None), strict=True):
+    # RE-READ: the mid-faces are shapes: kept only all together (made again all together when one pair now reads
+    # otherwise - a tapered pair of a body whose plates are now read otherwise, SHELL-24)
+    kept_mids = _rr_stage("mids")
+    mid_key = tuple((i, pairs[i].a, pairs[i].b, bool(pairs[i].tapered and FLAT_TAPER
+                                                     and body_names[body_of[pairs[i].a]] in no_plate))
+                    for i in walled)
+    if kept_mids is None or mid_key not in kept_mids:
+        made_mids = fork_map(make_mid, walled, what="mid-faces", n_workers=1 if _PLACED[0] else None)
+        if kept_mids is not None:
+            import dataclasses
+
+            kept_mids[mid_key] = [(dataclasses.replace(g[0], mids=list(g[0].mids)),
+                                   None if g[1] is None else list(g[1]), *g[2:]) for g in made_mids]
+    if kept_mids is not None:
+        import dataclasses
+
+        made_mids = [(dataclasses.replace(g[0], mids=list(g[0].mids)), None if g[1] is None else list(g[1]), *g[2:])
+                     for g in kept_mids[mid_key]]
+    for i, (p, got, fitted, lo_u, hi_u, mean_u, flat_datum, t_u) in zip(walled, made_mids, strict=True):
         pairs[i] = p
         if got is None:
             continue
@@ -6723,7 +6858,7 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
                else 2.0 * _area(f) / per * mm if per > 0 else float("inf"))
         return width, arc, None if kinds[k] == "plane" else fm.face_radius(f, mm)
 
-    sizes = fork_map(face_sizes, list(range(len(faces))), what="face sizes")
+    sizes = _rr_map("sizes", face_sizes, list(range(len(faces))), list(range(len(faces))), what="face sizes")
     widths = [s[0] for s in sizes]
     arcs = [s[1] for s in sizes]
     radii = [s[2] for s in sizes]
@@ -6811,7 +6946,8 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
             except Exception as exc:  # noqa: BLE001 - raised again where it is asked for
                 return False, f"{type(exc).__name__}: {exc}"
 
-        read_ahead = {id(f): got for f, got in zip(ahead, fork_map(widest_of, ahead, what="widest places"),
+        read_ahead = {id(f): got for f, got in zip(ahead, _rr_map("widest", widest_of, ahead, [hash(f) for f in ahead],
+                                                                  refs=ahead, what="widest places"),
                                                    strict=True)}
 
         def widest_place(f) -> float:
@@ -6955,6 +7091,8 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
         mine = [m for m in mids if m.body == b and pairs[m.pair].shell]
         notes: list[str] = []                   # this body's notes (put after the part's, in body order, below)
         _CLOCK_SEEN[0] = []
+        mid_refs = [m.face for m in mine]       # (RE-READ: the mid-faces as made, before the joins change them)
+        mid_ids = [(m.k, m.pair, hash(m.face), m.t, m.fitted, m.flat) for m in mine]
         # SHELL-18c: no check here - out of budget while joining, a body keeps its straight join (no general join is
         # started, below) instead of the whole part being thrown back solid
         t_min = min(m.t for m in mine)
@@ -7007,151 +7145,168 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
         # slotted sheets of the corpus) and the general join (grow, cut, keep: any surfaces - a tube on a plate,
         # a cylinder into a cone, a relief-cut flange). The one leaving fewer open edges is kept; on a tie, the
         # straight one. Deterministic: each is.
-        _FUSE_FAILED[0] = False
-        straight = _join_straight(mine, solid, fuzzy, notes, body_names[b])
-        census = census_of(*straight)
-        chosen, method, ext_straight = straight, "straight", [list(m.extended) for m in mine]
-        # JOIN_CLOSE_FIRST (candidate, measured on the board before it is turned on): the straight join's closing passes
-        # are made first, and a straight join they leave with nothing unjoined is kept without a general join
-        closed_first = None          # the straight join closed by its passes in a child (JOIN_CLOSE_FIRST)
-        clean = False
-        if JOIN_CLOSE_FIRST and _unjoined(census):
-            got_first = _closed_first(straight, census, mine, solid, fuzzy, mm=mm, census_of=census_of,
-                                      body=body_names[b], t_min=t_min, clock=clock,
-                                      verdict=bodies[b]["verdict"], volume=_volume(sol))
-            if got_first is not None:
-                closed_first, clean = got_first
-        if _unjoined(census) and not clean:
-            for m in mine:
-                m.extended = []
-            # the general join, and - when a mid-face is an offset surface, re-made as a B-spline to be grown past its
-            # own ends - the same without that re-making: the better of the two is kept, as between the joins
-            from OCP.BRep import BRep_Tool
-            from OCP.Geom import Geom_OffsetSurface
-
-            offsets = any(m.remade or isinstance(BRep_Tool.Surface_s(m.original), Geom_OffsetSurface) for m in mine)
-            # a free-form mid-face's grown patch goes in alone (a twisted strap's wall was there twice with both),
-            # and also with the mid-face beside it, as alone can leave a re-made offset wall's junctions open that
-            # both close (a cyclone): the one leaving fewer open edges is kept, on a tie the alone one
-            free = any(isinstance(BRep_Tool.Surface_s(m.original), FREE_FORM) for m in mine)
-            core = sum(_area(m.true_face) for m in mine)
-            ext_general: list = []
-            stopped = ""
-            wide_remake: set = set()
-            for remake, alone in [(r, a) for r in ((True, False) if offsets else (True,))
-                                  for a in ((True, False) if free else (True,))]:
-                if method == "general" and _unjoined(census) == 0:
-                    break
-                if stopped:
-                    # SHELL-63: a general join whose fuse failed is not tried again another way
-                    notes.append(f"{body_names[b]}: the general join was not tried another way: {stopped} (SHELL-63).")
-                    break
-                if remake in wide_remake:
-                    # SHELL-63: a way turned down by a check is not tried again with the same walls (re-made offsets or
-                    # not); the other walls are (a hat rail's third way, offsets not re-made, was kept)
-                    notes.append(f"{body_names[b]}: the general join was not tried again with the same walls: a way "
-                                 "with them was turned down (SHELL-63).")
-                    continue
-                # a variant joins differently only near the walls it treats differently: with the mid-faces in
-                # beside their patches, the free-form walls; without the re-making, the offset walls. It is tried
-                # only when an open edge left is within a grown patch's reach of such a wall - measured to the
-                # wall itself, its box first (a fan housing's free-form wall spans the whole body, so its box
-                # held every open edge: 3 joins of 1 to 2 minutes each, none closing an edge)
-                if not (remake and alone):
-                    reach = 0.5 * t_max + GROW_WALLS * max(m.t for m in mine)
-                    listed = census["open_edges"] <= len(_open_points(census))
-                    walls = [m for m in mine
-                             if (alone or isinstance(BRep_Tool.Surface_s(m.original), FREE_FORM))
-                             and (remake or m.remade or isinstance(BRep_Tool.Surface_s(m.original), Geom_OffsetSurface))]
-                    if listed and not any(_near_box(q, m.box, reach) and _dist(_vertex(q), m.original) <= reach
-                                          for q in (np.asarray(x, float) / mm for x in _open_points(census))
-                                          for m in walls):
-                        continue
-                deadline = JOIN_DEADLINE_S
-                if JOIN_TIMED:
-                    left = clock.left() - JOIN_RESERVE_S
-                    if left < JOIN_MIN_S:
-                        notes.append(f"{body_names[b]}: the work budget ({clock.budget:.0f} s) left no time for the "
-                                     "general join; the straight join stands (SHELL-18).")
-                        break
-                    deadline = min(JOIN_DEADLINE_S, left)
+        # RE-READ: this body's joins before its slivers are dropped, kept when its mid-faces (the same shapes), their
+        # pairs' walls and its faces' roles are as they were: the joins are made from nothing else
+        kept_joins = _rr_stage("joins")
+        join_key = (b, tuple(mid_ids), tuple(sorted(no_plate.items())),
+                    tuple(roles[k]["role"] for k in range(len(faces)) if body_of[k] == b))
+        pre = kept_joins.get(join_key) if kept_joins is not None else None
+        if pre is not None and all(x.IsSame(y) for x, y in zip(pre[0], mid_refs, strict=True)):
+            fused, images, census, method, pre_notes, pre_state, _FUSE_FAILED[0] = pre[1]
+            census = dict(census)
+            notes.extend(pre_notes)
+            for m, st in zip(mine, pre_state, strict=True):
+                m.__dict__.update({k: (list(v) if isinstance(v, list) else v) for k, v in st.items()})
+        else:
+            notes_before = len(notes)
+            _FUSE_FAILED[0] = False
+            straight = _join_straight(mine, solid, fuzzy, notes, body_names[b])
+            census = census_of(*straight)
+            chosen, method, ext_straight = straight, "straight", [list(m.extended) for m in mine]
+            # JOIN_CLOSE_FIRST (candidate, measured on the board before it is turned on): the straight join's closing passes
+            # are made first, and a straight join they leave with nothing unjoined is kept without a general join
+            closed_first = None          # the straight join closed by its passes in a child (JOIN_CLOSE_FIRST)
+            clean = False
+            if JOIN_CLOSE_FIRST and _unjoined(census):
+                got_first = _closed_first(straight, census, mine, solid, fuzzy, mm=mm, census_of=census_of,
+                                          body=body_names[b], t_min=t_min, clock=clock,
+                                          verdict=bodies[b]["verdict"], volume=_volume(sol))
+                if got_first is not None:
+                    closed_first, clean = got_first
+            if _unjoined(census) and not clean:
                 for m in mine:
                     m.extended = []
-                try:
-                    general = _join_general_bounded(mine, body_faces, solid, t_max=t_max, fuzzy=fuzzy, remake=remake,
-                                                    patch_alone=alone, deadline_s=deadline,
-                                                    tol_cap=JOIN_TOL_WALLS * t_min if JOIN_EARLY_TOL else None)
-                    census_g = census_of(*general)
-                except TimeoutError as exc:
-                    notes.append(f"{body_names[b]}: {exc} (SHELL-11); the joins already made stand.")
-                    _clock_decided("the general join was stopped; the joins already made stand", body=body_names[b],
-                                   limit_s=deadline)
-                    break
-                except Exception as exc:  # noqa: BLE001 - the straight join stands
-                    logger.debug("shell: the general join failed on %s (%s)", body_names[b], exc)
-                    wide_tol = _join_tolerance(exc)
-                    if wide_tol is not None:
-                        # SHELL-63: stopped after its fuse, before its re-sew - what SHELL-12 would have turned down
-                        notes.append(f"{body_names[b]}: a general join left a tolerance of {wide_tol * mm:.3g} mm (over "
-                                     f"{JOIN_TOL_WALLS:g} of the thinnest wall) and was not used (SHELL-12).")
-                        if JOIN_STOP_AFTER:
-                            wide_remake.add(remake)
+                # the general join, and - when a mid-face is an offset surface, re-made as a B-spline to be grown past its
+                # own ends - the same without that re-making: the better of the two is kept, as between the joins
+                from OCP.BRep import BRep_Tool
+                from OCP.Geom import Geom_OffsetSurface
+
+                offsets = any(m.remade or isinstance(BRep_Tool.Surface_s(m.original), Geom_OffsetSurface) for m in mine)
+                # a free-form mid-face's grown patch goes in alone (a twisted strap's wall was there twice with both),
+                # and also with the mid-face beside it, as alone can leave a re-made offset wall's junctions open that
+                # both close (a cyclone): the one leaving fewer open edges is kept, on a tie the alone one
+                free = any(isinstance(BRep_Tool.Surface_s(m.original), FREE_FORM) for m in mine)
+                core = sum(_area(m.true_face) for m in mine)
+                ext_general: list = []
+                stopped = ""
+                wide_remake: set = set()
+                for remake, alone in [(r, a) for r in ((True, False) if offsets else (True,))
+                                      for a in ((True, False) if free else (True,))]:
+                    if method == "general" and _unjoined(census) == 0:
+                        break
+                    if stopped:
+                        # SHELL-63: a general join whose fuse failed is not tried again another way
+                        notes.append(f"{body_names[b]}: the general join was not tried another way: {stopped} (SHELL-63).")
+                        break
+                    if remake in wide_remake:
+                        # SHELL-63: a way turned down by a check is not tried again with the same walls (re-made offsets or
+                        # not); the other walls are (a hat rail's third way, offsets not re-made, was kept)
+                        notes.append(f"{body_names[b]}: the general join was not tried again with the same walls: a way "
+                                     "with them was turned down (SHELL-63).")
                         continue
-                    # SHELL-61: never silent - a join that could not be made (its process died, OCC raised) is said
-                    notes.append(f"{body_names[b]}: a general join could not be made ({_join_failure(exc)}); the "
-                                 "joins already made stand (SHELL-11).")
-                    stopped = stopped or ("a way could not be made" if JOIN_STOP_AFTER else "")
-                    continue
-                # a join must keep every mid-face whole: one that dropped mid-faces (a cyclone funnel's whole
-                # surface once came back empty, and so with no open edge) is no join
-                kept = sum(_area(f) for imgs in general[1] for f in imgs)
-                turned_down = True
-                if kept < (1.0 - JOIN_KEEP_SHARE) * core:
-                    notes.append(f"{body_names[b]}: a general join lost {100 * (1 - kept / core):.0f}% of the "
-                                 "mid-faces' area and was not used.")
-                elif _max_tol(general[0]) > JOIN_TOL_WALLS * t_min:
-                    notes.append(f"{body_names[b]}: a general join left a tolerance of {_max_tol(general[0]) * mm:.3g} "
-                                 f"mm (over {JOIN_TOL_WALLS:g} of the thinnest wall) and was not used (SHELL-12).")
-                elif JOIN_SOUND and unsound_faces(general[1]):
-                    notes.append(f"{body_names[b]}: a general join left {unsound_faces(general[1])} face(s) whose "
-                                 "boundary does not close and was not used (SHELL-31).")
-                elif JOIN_METAL_MAX and bodies[b]["verdict"] == "shell" and _overfilled(general[1], straight[1], mine,
-                                                                                   _volume(sol)):
-                    # SHELL-17: a join must not hold more metal than the part has: its sewn faces times their walls
-                    # over JOIN_METAL_MAX of the body's volume, and JOIN_METAL_ADDED of it more than the straight join
-                    # holds, kept grown pieces that are no wall (a ring frame on a curved skin held 5.8 times the
-                    # metal; a saddle 1.27 - gmsh then could not close their loops)
-                    notes.append(f"{body_names[b]}: a general join held more metal than the body has and was not "
-                                 "used (SHELL-17).")
-                elif _unjoined(census_g) < _unjoined(census):
-                    chosen, method, census = general, "general", census_g
-                    ext_general = [list(m.extended) for m in mine]
-                    turned_down = False
-                else:
-                    turned_down = False
-                if turned_down and JOIN_STOP_AFTER:
-                    wide_remake.add(remake)
+                    # a variant joins differently only near the walls it treats differently: with the mid-faces in
+                    # beside their patches, the free-form walls; without the re-making, the offset walls. It is tried
+                    # only when an open edge left is within a grown patch's reach of such a wall - measured to the
+                    # wall itself, its box first (a fan housing's free-form wall spans the whole body, so its box
+                    # held every open edge: 3 joins of 1 to 2 minutes each, none closing an edge)
+                    if not (remake and alone):
+                        reach = 0.5 * t_max + GROW_WALLS * max(m.t for m in mine)
+                        listed = census["open_edges"] <= len(_open_points(census))
+                        walls = [m for m in mine
+                                 if (alone or isinstance(BRep_Tool.Surface_s(m.original), FREE_FORM))
+                                 and (remake or m.remade or isinstance(BRep_Tool.Surface_s(m.original), Geom_OffsetSurface))]
+                        if listed and not any(_near_box(q, m.box, reach) and _dist(_vertex(q), m.original) <= reach
+                                              for q in (np.asarray(x, float) / mm for x in _open_points(census))
+                                              for m in walls):
+                            continue
+                    deadline = JOIN_DEADLINE_S
+                    if JOIN_TIMED:
+                        left = clock.left() - JOIN_RESERVE_S
+                        if left < JOIN_MIN_S:
+                            notes.append(f"{body_names[b]}: the work budget ({clock.budget:.0f} s) left no time for the "
+                                         "general join; the straight join stands (SHELL-18).")
+                            break
+                        deadline = min(JOIN_DEADLINE_S, left)
+                    for m in mine:
+                        m.extended = []
+                    try:
+                        general = _join_general_bounded(mine, body_faces, solid, t_max=t_max, fuzzy=fuzzy, remake=remake,
+                                                        patch_alone=alone, deadline_s=deadline,
+                                                        tol_cap=JOIN_TOL_WALLS * t_min if JOIN_EARLY_TOL else None)
+                        census_g = census_of(*general)
+                    except TimeoutError as exc:
+                        notes.append(f"{body_names[b]}: {exc} (SHELL-11); the joins already made stand.")
+                        _clock_decided("the general join was stopped; the joins already made stand", body=body_names[b],
+                                       limit_s=deadline)
+                        break
+                    except Exception as exc:  # noqa: BLE001 - the straight join stands
+                        logger.debug("shell: the general join failed on %s (%s)", body_names[b], exc)
+                        wide_tol = _join_tolerance(exc)
+                        if wide_tol is not None:
+                            # SHELL-63: stopped after its fuse, before its re-sew - what SHELL-12 would have turned down
+                            notes.append(f"{body_names[b]}: a general join left a tolerance of {wide_tol * mm:.3g} mm (over "
+                                         f"{JOIN_TOL_WALLS:g} of the thinnest wall) and was not used (SHELL-12).")
+                            if JOIN_STOP_AFTER:
+                                wide_remake.add(remake)
+                            continue
+                        # SHELL-61: never silent - a join that could not be made (its process died, OCC raised) is said
+                        notes.append(f"{body_names[b]}: a general join could not be made ({_join_failure(exc)}); the "
+                                     "joins already made stand (SHELL-11).")
+                        stopped = stopped or ("a way could not be made" if JOIN_STOP_AFTER else "")
+                        continue
+                    # a join must keep every mid-face whole: one that dropped mid-faces (a cyclone funnel's whole
+                    # surface once came back empty, and so with no open edge) is no join
+                    kept = sum(_area(f) for imgs in general[1] for f in imgs)
+                    turned_down = True
+                    if kept < (1.0 - JOIN_KEEP_SHARE) * core:
+                        notes.append(f"{body_names[b]}: a general join lost {100 * (1 - kept / core):.0f}% of the "
+                                     "mid-faces' area and was not used.")
+                    elif _max_tol(general[0]) > JOIN_TOL_WALLS * t_min:
+                        notes.append(f"{body_names[b]}: a general join left a tolerance of {_max_tol(general[0]) * mm:.3g} "
+                                     f"mm (over {JOIN_TOL_WALLS:g} of the thinnest wall) and was not used (SHELL-12).")
+                    elif JOIN_SOUND and unsound_faces(general[1]):
+                        notes.append(f"{body_names[b]}: a general join left {unsound_faces(general[1])} face(s) whose "
+                                     "boundary does not close and was not used (SHELL-31).")
+                    elif JOIN_METAL_MAX and bodies[b]["verdict"] == "shell" and _overfilled(general[1], straight[1], mine,
+                                                                                       _volume(sol)):
+                        # SHELL-17: a join must not hold more metal than the part has: its sewn faces times their walls
+                        # over JOIN_METAL_MAX of the body's volume, and JOIN_METAL_ADDED of it more than the straight join
+                        # holds, kept grown pieces that are no wall (a ring frame on a curved skin held 5.8 times the
+                        # metal; a saddle 1.27 - gmsh then could not close their loops)
+                        notes.append(f"{body_names[b]}: a general join held more metal than the body has and was not "
+                                     "used (SHELL-17).")
+                    elif _unjoined(census_g) < _unjoined(census):
+                        chosen, method, census = general, "general", census_g
+                        ext_general = [list(m.extended) for m in mine]
+                        turned_down = False
+                    else:
+                        turned_down = False
+                    if turned_down and JOIN_STOP_AFTER:
+                        wide_remake.add(remake)
+                if method == "general":
+                    for m, ext in zip(mine, ext_general, strict=True):
+                        m.extended = ext
+                if method == "straight":
+                    for m, ext in zip(mine, ext_straight, strict=True):
+                        m.extended = ext
+            fused, images = chosen
             if method == "general":
-                for m, ext in zip(mine, ext_general, strict=True):
-                    m.extended = ext
-            if method == "straight":
-                for m, ext in zip(mine, ext_straight, strict=True):
-                    m.extended = ext
-        fused, images = chosen
-        if method == "general":
-            _FUSE_FAILED[0] = False         # SHELL-34's shortcut is for the straight join's surface only
-        if closed_first is not None and method == "straight":
-            # JOIN_CLOSE_FIRST: the straight join closed by its passes in a child, read back here - kept clean without
-            # a general join, or kept because no general join beat it: its passes are not made again
-            fused, images, census, first_notes, ext = closed_first
-            notes.extend(first_notes)
-            for m, e in zip(mine, ext, strict=True):
-                m.extended = list(e)
-        else:
-            # SHELL-35: the passes that close what the joins left open, square corners first
-            fused, images, census = _closing_passes(fused, images, census, mine, solid, fuzzy, mm=mm,
-                                                    census_of=census_of, notes=notes, body=body_names[b], t_min=t_min,
-                                                    clock=clock)
+                _FUSE_FAILED[0] = False         # SHELL-34's shortcut is for the straight join's surface only
+            if closed_first is not None and method == "straight":
+                # JOIN_CLOSE_FIRST: the straight join closed by its passes in a child, read back here - kept clean without
+                # a general join, or kept because no general join beat it: its passes are not made again
+                fused, images, census, first_notes, ext = closed_first
+                notes.extend(first_notes)
+                for m, e in zip(mine, ext, strict=True):
+                    m.extended = list(e)
+            else:
+                # SHELL-35: the passes that close what the joins left open, square corners first
+                fused, images, census = _closing_passes(fused, images, census, mine, solid, fuzzy, mm=mm,
+                                                        census_of=census_of, notes=notes, body=body_names[b], t_min=t_min,
+                                                        clock=clock)
+            if kept_joins is not None:
+                kept_joins[join_key] = (mid_refs, (fused, images, dict(census), method, notes[notes_before:],
+                                                   [_rr_state(m) for m in mine], _FUSE_FAILED[0]))
         if SLIVERS and slivers:
             try:
                 cut = drop_slivers(fused, images, [m.t for m in mine])
@@ -7250,7 +7405,11 @@ def _extract(shape, *, mm_per_unit: float, names: list[str] | None, clock: _Cloc
             samples = [[_r(c * mm) for c in row] for row in wall_samples(m.true_face, faces[p.a], faces[p.b])]
         return err, rel, npts, samples
 
-    for m, (err, rel, npts, samples) in zip(mids, fork_map(read_mid, list(range(len(mids))), what="mid-face checks"),
+    check_keys = [(hash(m.true_face), pairs[m.pair].a, pairs[m.pair].b, m.t, m.fitted, m.flat, m.t_min, m.t_max)
+                  for m in mids]
+    for m, (err, rel, npts, samples) in zip(mids, _rr_map("checks", read_mid, list(range(len(mids))), check_keys,
+                                                          refs=[m.true_face for m in mids],
+                                                          what="mid-face checks"),
                                             strict=True):
         p = pairs[m.pair]
         worst_rel = max(worst_rel, rel)
@@ -7356,9 +7515,11 @@ def extract_file(path: Path | str, out_dir: Path | str | None = None, *, mm_per_
                             **({} if slivers else {"slivers": False}))
     with tempfile.TemporaryDirectory(prefix="shell_x_") as tmp:
         out = Path(out_dir) if out_dir is not None else Path(tmp)
-        status, got = run_bounded(EXTRACT_ENTRY, {"path": str(path), "out_dir": str(out), "mm_per_unit": mm_per_unit,
-                                                  "budget_s": budget_s, "plates": bool(plates),
-                                                  **({} if slivers else {"slivers": False})}, limit)
+        # (RE-READ: in the warm process when the caller keeps one - its re-reads use what it read before)
+        run = run_warm if _WARM else run_bounded
+        status, got = run(EXTRACT_ENTRY, {"path": str(path), "out_dir": str(out), "mm_per_unit": mm_per_unit,
+                                          "budget_s": budget_s, "plates": bool(plates),
+                                          **({} if slivers else {"slivers": False})}, limit)
         if status == "ok" and isinstance(got, dict):
             return got
         from meshpipeline.cad.scout import read_cad
@@ -7377,13 +7538,14 @@ def extract_path(path: str, out_dir: str | None, mm_per_unit: float, budget_s: f
     import tempfile
 
     from meshpipeline.cad import shell_cache as SC
-    from meshpipeline.cad.scout import read_cad
 
-    shape = read_cad(Path(path))
+    shape = _read_once(path)
     key = None
+    alias = finger = None
     try:
-        key = SC.cache_key(shape, mm_per_unit=mm_per_unit, budget_s=budget_s, plates=plates, slivers=slivers)
-        got = SC.lookup(key, out_dir)
+        key, alias, finger = SC.keys_of(shape, mm_per_unit=mm_per_unit, budget_s=budget_s, plates=plates,
+                                        slivers=slivers)
+        got = SC.lookup(key, out_dir, alias=alias)
         if got is not None:
             logger.info("shell: the mid-surface of this geometry was extracted before; reused (%s)", key[:12])
             return got[0]
@@ -7393,8 +7555,9 @@ def extract_path(path: str, out_dir: str | None, mm_per_unit: float, budget_s: f
         out = out_dir if out_dir is not None else tmp
         record, made = _extract_and_write(shape, out, mm_per_unit=mm_per_unit, budget_s=budget_s, plates=plates,
                                           slivers=slivers)
-        if key is not None and made and SC.remember(key, Path(out) / RECORD_FILE, Path(out) / SURFACE_FILE):
-            (Path(out) / SC.KEY_FILE).write_text(key)
+        if key is not None and made and SC.remember(key, Path(out) / RECORD_FILE, Path(out) / SURFACE_FILE,
+                                                    alias=alias):
+            SC.write_keys(out, key, alias, finger)
     return record
 
 
@@ -7495,6 +7658,115 @@ def run_bounded(entry: str, kwargs: dict, deadline_s: float) -> tuple[str, objec
         except (OSError, ValueError):
             return "error", f"ChildExit: the extraction process ended ({proc.returncode}) without a result"
         return str(got["status"]), got["value"]
+
+
+#: RE-READ: the warm extraction process of the caller that keeps one (warm_extractions): {"proc", "dir", "n"}
+_WARM: dict = {}
+
+_WARM_CHILD = """
+import importlib, json, os, sys
+os.environ["HEXERA_SHELL_REREAD"] = "1"
+mod, fn = sys.argv[1].split(":")
+first = True
+for line in sys.stdin:
+    args, res = line.rstrip("\\n").split("\\t")
+    with open(args) as fh:
+        kw = json.load(fh)
+    path = kw.pop("_import_path")
+    if first:
+        sys.path[:0] = [p for p in path if p not in sys.path]
+        first = False
+    try:
+        out = {"status": "ok", "value": getattr(importlib.import_module(mod), fn)(**kw)}
+    except BaseException as exc:
+        out = {"status": "error", "value": type(exc).__name__ + ": " + str(exc)}
+    with open(res + ".part", "w") as fh:
+        json.dump(out, fh)
+    os.replace(res + ".part", res)
+"""
+
+
+class warm_extractions:  # noqa: N801 - used as a context manager, like a function
+    """RE-READ: `with warm_extractions():` - the bounded extractions made inside (extract_file) run one after another in
+    ONE process kept warm between them, stopped at each's deadline as run_bounded stops its own, so a re-read of the
+    same file (shell_run's plates=False, slivers=False) reuses every stage its changed setting does not reach. The
+    process ends with the block (or with this one, which it reads from)."""
+
+    def __enter__(self):
+        _WARM["on"] = True
+        return self
+
+    def __exit__(self, *exc):
+        _warm_stop()
+        _WARM.clear()
+        return False
+
+
+def _warm_stop() -> None:
+    proc = _WARM.pop("proc", None)
+    if proc is not None:
+        try:
+            proc.stdin.close()
+            proc.wait(timeout=30)
+        except Exception:  # noqa: BLE001 - it is stopped instead
+            _warm_kill(proc)
+    tmp = _WARM.pop("dir", None)
+    if tmp is not None:
+        tmp.cleanup()
+
+
+def _warm_kill(proc) -> None:
+    for pid in _descendants(proc.pid):
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+    proc.kill()
+    proc.wait()
+
+
+def run_warm(entry: str, kwargs: dict, deadline_s: float) -> tuple[str, object]:
+    """RE-READ: run_bounded's call, made in the warm process (started on the first call, kept for the next ones): the
+    same answers, the same stop at `deadline_s` (the process and every process it forked; the next call starts a new
+    one)."""
+    import subprocess
+    import sys
+    import tempfile
+
+    proc = _WARM.get("proc")
+    if proc is None or proc.poll() is not None:
+        _warm_stop()
+        _WARM["dir"] = tempfile.TemporaryDirectory(prefix="shell_warm_")
+        proc = subprocess.Popen([sys.executable, "-c", _WARM_CHILD, entry], stdin=subprocess.PIPE,
+                                stdout=subprocess.DEVNULL, env=child_environment(), text=True)
+        _WARM.update(proc=proc, n=0)
+    _WARM["n"] = _WARM.get("n", 0) + 1
+    tmp = _WARM["dir"].name
+    args, res = os.path.join(tmp, f"args{_WARM['n']}.json"), os.path.join(tmp, f"result{_WARM['n']}.json")
+    with open(args, "w") as fh:
+        json.dump({**kwargs, "_import_path": [p for p in sys.path if p]}, fh)
+    try:
+        proc.stdin.write(f"{args}\t{res}\n")
+        proc.stdin.flush()
+    except OSError:
+        _warm_stop()
+        return "error", "ChildExit: the extraction process ended without a result"
+    end = time.monotonic() + float(deadline_s)
+    while not os.path.exists(res):
+        if proc.poll() is not None:
+            _warm_stop()
+            return "error", f"ChildExit: the extraction process ended ({proc.returncode}) without a result"
+        if time.monotonic() >= end:
+            _warm_kill(proc)
+            _warm_stop()
+            return "timeout", None
+        time.sleep(0.05)
+    try:
+        with open(res) as fh:
+            got = json.load(fh)
+    except (OSError, ValueError):
+        return "error", "ChildExit: the extraction process gave no result"
+    return str(got["status"]), got["value"]
 
 
 def _descendants(pid: int) -> list[int]:

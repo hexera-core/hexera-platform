@@ -2815,7 +2815,9 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
         try:
             from meshpipeline.application import shell_check
 
-            if shell_check.wants_shell(facts):
+            # BACKGROUND MID-SURFACE: started for every FEA part (shell_check.BACKGROUND_ON_FEA), unseen unless
+            # a shell is said; stopped quietly if the part goes solid
+            if shell_check.wants_shell(facts) or shell_check.BACKGROUND_ON_FEA:
                 shell_check.start(session_id, owner_id, facts=facts, interpretation=interpretation)
         except Exception as exc:  # noqa: BLE001 - no shell check: the run still makes a said shell
             logger.warning("geometry naming: the shell check was not started (%s)", type(exc).__name__)
@@ -2828,6 +2830,13 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
         if sizing and landed.get("status") == STATUS_READY:
             size_fea_plan(session_id, stored, interpretation, token=sizing, started=started, record=facts[FACT_KEY])
         return landed
+    # BACKGROUND MID-SURFACE: the part is not FEA now (named for a flow): a mid-surface started for it stops, quietly
+    try:
+        from meshpipeline.application import shell_check
+
+        shell_check.cancel_quietly(session_id)
+    except Exception as exc:  # noqa: BLE001 - not stopped: it ends by itself, unseen
+        logger.info("geometry naming: the background mid-surface was not stopped (%s)", type(exc).__name__)
 
     with tempfile.TemporaryDirectory(prefix=f"geometry_naming_{session_id[:8]}_") as tmp:
         store = get_object_store()

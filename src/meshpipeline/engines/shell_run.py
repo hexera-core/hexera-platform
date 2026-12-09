@@ -1110,8 +1110,12 @@ def main(argv: list[str] | None = None) -> int:
             step, mm = str(in_millimetres(Path(args[0]), Path(args[1]), mm)), 1.0
         except Exception as exc:  # noqa: BLE001 - meshed in the staged unit, as before
             logger.warning("shell run: the staged solid was not put in millimetres (%s)", type(exc).__name__)
-    run(args[0], step, mm_per_unit=mm, source=Path(args[1]).name, target=target,
-        requirements=with_places(args[0], requirements_in(args[0])))
+    from meshpipeline.cad import midsurface as ms
+
+    # (RE-READ: the extraction's process kept warm through the run, for the re-reads the mesher may call for)
+    with ms.warm_extractions():
+        run(args[0], step, mm_per_unit=mm, source=Path(args[1]).name, target=target,
+            requirements=with_places(args[0], requirements_in(args[0])))
     return 0
 
 

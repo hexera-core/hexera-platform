@@ -945,84 +945,53 @@ def pairs_of(state) -> dict:
     return FP.clean_overrides((state or {}).get("fea_pairs") or {})
 
 
-#: SHELL CACHE: where a run keeps its extraction for the owner's next run of the same part (object store); the folder
-#: under it is the owner's, then the staged solid's geometry digest (only a locator - the run's own key, kept with
-#: the files, still decides whether they are reused)
-SHELL_KEEP_PREFIX = "shell_cache/"
-
-
 def kept_shell_prefix(state, step: Path) -> str:
-    """SHELL CACHE: where this owner's extraction of this staged solid is kept; "" without an owner or a cache."""
-    import re
-
+    """SHELL CACHE: where this owner's extraction of this part is kept (cad/shell_cache remote_prefix: the folder of
+    the part's faces, in millimetres - the stage's check keeps its own there too); "" without an owner or a cache."""
     from meshpipeline.cad import shell_cache as SC
     from meshpipeline.cad.scout import read_cad
 
     owner = str((state or {}).get("user_id") or "")
-    if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,128}", owner) or SC.cache_dir() is None:
+    if not owner or SC.cache_dir() is None:
         return ""
-    return f"{SHELL_KEEP_PREFIX}{owner}/{SC.geometry_digest(read_cad(Path(step)))}/"
+    return SC.remote_prefix(owner, SC.fingerprint(read_cad(Path(step)), staged_mm_per_unit(Path(step))))
 
 
 def fetch_kept_shell(ws: Path, state, step: Path) -> str:
-    """SHELL CACHE: the owner's kept extraction of this part copied into the run's folder (cad/shell_cache
-    SEED_FOLDER), where the shell run - here or on the mesh machine - reuses it when its key is the run's own (the
-    same geometry, settings and code). Returns where it is kept ("" when nowhere); never raises."""
+    """SHELL CACHE: the owner's kept extraction of this part (the stage's check's, or a run's before) copied into the
+    run's folder (cad/shell_cache SEED_FOLDER), where the shell run - here or on the mesh machine - reuses it when its
+    key is the run's own (the same faces, settings and code). Returns where it is kept ("" when nowhere); never
+    raises."""
     from meshpipeline.cad import shell_cache as SC
 
     try:
         prefix = kept_shell_prefix(state, step)
+        if prefix:
+            from meshpipeline.contracts.object_storage import get_object_store
+
+            SC.fetch_remote(get_object_store(), prefix, Path(ws) / SC.SEED_FOLDER)
+        return prefix
     except Exception as exc:  # noqa: BLE001 - not looked for: the run extracts it itself, as before
         logger.info("shell: the kept extraction was not looked for (%s)", type(exc).__name__)
         return ""
-    if not prefix:
-        return ""
-    dest = Path(ws) / SC.SEED_FOLDER
-    try:
-        from meshpipeline.contracts.object_storage import get_object_store
-
-        store = get_object_store()
-        if store.exists(object_key=prefix + SC.KEY_FILE):
-            key = store.get_bytes(object_key=prefix + SC.KEY_FILE).decode().strip()
-            dest.mkdir(parents=True, exist_ok=True)
-            for name in (SC.RECORD_FILE, SC.SURFACE_FILE):
-                store.download_file(object_key=f"{prefix}{key}/{name}", destination=dest / name)
-            # (the key last: a seed whose files did not all arrive has none, and SC.seed passes it by)
-            (dest / SC.KEY_FILE).write_text(key)
-    except Exception as exc:  # noqa: BLE001 - none reused: the run extracts it itself, as before
-        logger.info("shell: the kept extraction was not reused (%s)", type(exc).__name__)
-    return prefix
 
 
 def keep_shell(ws: Path, prefix: str) -> bool:
-    """SHELL CACHE: the run's extraction kept where fetch_kept_shell looks - only one cad/shell_cache kept itself
-    (finished, never decided by a clock, not a reuse: its KEY_FILE is there). Never raises."""
+    """SHELL CACHE: the run's own extraction kept where fetch_kept_shell looks (cad/shell_cache keep_remote: only one
+    finished, never decided by a clock, not a reuse). Never raises."""
     if not prefix:
         return False
     from meshpipeline.cad import shell_cache as SC
     from meshpipeline.engines import mixed_run, shell_run
 
-    for folder in (shell_run.FOLDER, mixed_run.FOLDER):
-        out = Path(ws) / folder
-        if not (out / SC.KEY_FILE).is_file():
-            continue
-        try:
-            from meshpipeline.contracts.object_storage import get_object_store
+    try:
+        from meshpipeline.contracts.object_storage import get_object_store
 
-            if json.loads((out / SC.RECORD_FILE).read_text()).get(SC.REUSED_KEY):
-                return False                # (reused: kept already)
-            store = get_object_store()
-            key = (out / SC.KEY_FILE).read_text().strip()
-            # (each key's files under it, never written over by another's; the pointer last: a copy half kept is
-            # never fetched)
-            for name in (SC.RECORD_FILE, SC.SURFACE_FILE):
-                store.upload_file(local_path=out / name, object_key=f"{prefix}{key}/{name}")
-            store.upload_file(local_path=out / SC.KEY_FILE, object_key=prefix + SC.KEY_FILE)
-            return True
-        except Exception as exc:  # noqa: BLE001 - not kept: the next run extracts it again
-            logger.info("shell: the extraction was not kept (%s)", type(exc).__name__)
-            return False
-    return False
+        store = get_object_store()
+    except Exception as exc:  # noqa: BLE001 - not kept: the next run extracts it again
+        logger.info("shell: the extraction was not kept (%s)", type(exc).__name__)
+        return False
+    return any(SC.keep_remote(store, prefix, Path(ws) / folder) for folder in (shell_run.FOLDER, mixed_run.FOLDER))
 
 
 def kept_plans(state) -> dict | None:

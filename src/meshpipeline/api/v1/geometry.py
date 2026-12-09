@@ -986,6 +986,9 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
                 logger.warning("geometry confirm: the shell check was not started (%s)", type(exc).__name__)
             _view = await asyncio.to_thread(shell_check.view_for, str(session_id), facts, session.messages)
         _settled = shell_check.settle(_view)
+        if _settled["mesh_as"] == "solid":
+            # BACKGROUND MID-SURFACE: settled solid - the mid-surface started when FEA was picked stops, quietly
+            await asyncio.to_thread(shell_check.cancel_quietly, str(session_id))
         # SHSTAGE-8: the shell's elements - the user's click is the last word for this run; a control left where it
         # started is no pick (the notes and settings decide as the run reads them)
         from meshpipeline.application import shell_elements

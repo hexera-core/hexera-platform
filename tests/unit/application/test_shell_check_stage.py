@@ -264,15 +264,18 @@ def test_the_check_starts_only_when_a_shell_was_asked_for(store):
         seam.set_shell_check_enqueuer(None)
 
 
-def test_the_naming_starts_the_check_only_for_a_said_shell():
-    """The FEA naming's call site: shell_check.start only behind wants_shell (geometry_check)."""
+def test_the_naming_starts_the_check_for_a_said_shell_or_any_fea_part(store):
+    """The FEA naming's call site: shell_check.start behind wants_shell - or, the BACKGROUND MID-SURFACE (8 Dec), for
+    every FEA part (BACKGROUND_ON_FEA), unseen unless a shell is said (view_for) and stopped if it goes solid."""
     import inspect
 
     from meshpipeline.application import geometry_check as gc
 
     src = inspect.getsource(gc)
     i = src.index("shell_check.start(session_id, owner_id")
-    assert "if shell_check.wants_shell(facts):" in src[i - 200:i]
+    assert "if shell_check.wants_shell(facts) or shell_check.BACKGROUND_ON_FEA:" in src[i - 200:i]
+    assert sc.BACKGROUND_ON_FEA
+    assert sc.view_for(SID, {}, []) is None                # (nothing on the stage for a part no shell was said for)
 
 
 def test_the_confirmed_choice_is_read_into_the_run(store):
