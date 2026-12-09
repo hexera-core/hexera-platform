@@ -891,6 +891,14 @@ def _deliver_kept(ws: Path, joined, sub: dict, record: dict, rec: dict, *, sourc
         rec["why"] = "the solver files could not all be written"
 
 
+def _seed(ws: Path) -> None:
+    # SHELL CACHE: the stage's extraction, copied into this run's folder (engines/fea_driver.fetch_kept_shell), kept
+    # where extract_file finds it - reused only when its key is this run's own
+    from meshpipeline.cad import shell_cache as SC
+
+    SC.seed(Path(ws) / SC.SEED_FOLDER)
+
+
 def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "",
         target: dict | None = None, requirements: dict | None = None) -> dict:
     """Extract, mesh and write the shell of `step` (coordinates `mm_per_unit` mm each) into `workspace`. `target`: the
@@ -915,6 +923,7 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
         out = ws / FOLDER
         out.mkdir(parents=True, exist_ok=True)
         PROG.step("midsurface")
+        _seed(ws)
         record = ms.extract_file(step, out, mm_per_unit=mm_per_unit)
         rec.update(extract_s=round(time.time() - started, 1), advice=str(record.get("advice") or ""))
         _again(rec, record)

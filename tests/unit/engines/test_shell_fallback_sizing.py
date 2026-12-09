@@ -47,6 +47,12 @@ def test_the_floor_is_half_the_thinnest_shell_wall_else_the_typical_measured_wal
     record = {"faces": {f"Face_{k}": {"thickness_wall_mm": 10.0} for k in range(1, 20)}
               | {"Face_99": {"thickness_wall_mm": 0.01}}}
     assert abs(FD.shell_fallback_floor(tmp_path, record) - FLOOR_WALLS * 0.010) < 1e-12   # no shell record: measured
+    # with areas: the thinnest wall a real share of the area has - milled 6 mm plates' many small faces, their 2 mm
+    # pocket floors (most of the area) and a sliver (next to none): the floors set it, never the sliver or the median
+    milled = {"faces": {f"Side_{k}": {"thickness_wall_mm": 6.0 + 0.01 * k, "area_mm2": 20.0} for k in range(200)}
+              | {f"Floor_{k}": {"thickness_wall_mm": 2.0, "area_mm2": 20000.0} for k in range(10)}
+              | {"Sliver": {"thickness_wall_mm": 0.15, "area_mm2": 3.0}}}
+    assert abs(FD.shell_fallback_floor(tmp_path, milled) - FLOOR_WALLS * 0.002) < 1e-12
     folder = tmp_path / shell_run.FOLDER
     folder.mkdir()
     (folder / ms.RECORD_FILE).write_text(json.dumps({"pairs": [

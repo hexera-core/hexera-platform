@@ -4099,6 +4099,7 @@ JOIN_WORKER_MB = 900.0
 def _clock_decided(decision: str, **facts) -> None:
     """SHELL-61: a clock changed what the extraction made - recorded in the run (engines/determinism, the stamp's
     `time_limited`), as well as said in the record's notes. Never raises."""
+    _CLOCK_HITS[0] += 1
     if _CLOCK_SEEN[0] is not None:
         _CLOCK_SEEN[0].append((decision, facts))
     try:
@@ -6373,11 +6374,20 @@ def extract(shape, *, mm_per_unit: float, names: list[str] | None = None,
     says what was not shelled and why. SHELL-61: run with OpenCASCADE's thread pool held to one thread."""
     with _OneThread():
         shape, _PLACED[0] = _unplaced(shape)
+        _CLOCK_HITS[0] = 0
         try:
-            return _extract_passes(shape, mm_per_unit=mm_per_unit, names=names, budget_s=budget_s, plates=plates,
-                                   slivers=slivers)
+            record, surface = _extract_passes(shape, mm_per_unit=mm_per_unit, names=names, budget_s=budget_s,
+                                              plates=plates, slivers=slivers)
         finally:
             _PLACED[0] = False
+        if _CLOCK_HITS[0]:
+            # SHELL CACHE: a clock changed what was made (the machine's speed did): never kept for reuse
+            record["clock_limited"] = True
+        return record, surface
+
+
+#: SHELL CACHE: the clock decisions (_clock_decided) of the extraction running, a worker's told here included
+_CLOCK_HITS = [0]
 
 
 #: FORK MAP: a part whose placements could not be taken into its geometry (_unplaced) keeps them; its mid-faces and
@@ -7364,10 +7374,28 @@ def extract_file(path: Path | str, out_dir: Path | str | None = None, *, mm_per_
 def extract_path(path: str, out_dir: str | None, mm_per_unit: float, budget_s: float | None,
                  plates: bool = True, slivers: bool = True) -> dict:
     """SHELL-18: read the file and extract it here (the work of extract_file's bounded child)."""
+    import tempfile
+
+    from meshpipeline.cad import shell_cache as SC
     from meshpipeline.cad.scout import read_cad
 
-    return _extract_and_write(read_cad(Path(path)), out_dir, mm_per_unit=mm_per_unit, budget_s=budget_s,
-                              plates=plates, **({} if slivers else {"slivers": False}))
+    shape = read_cad(Path(path))
+    key = None
+    try:
+        key = SC.cache_key(shape, mm_per_unit=mm_per_unit, budget_s=budget_s, plates=plates, slivers=slivers)
+        got = SC.lookup(key, out_dir)
+        if got is not None:
+            logger.info("shell: the mid-surface of this geometry was extracted before; reused (%s)", key[:12])
+            return got[0]
+    except Exception as exc:  # noqa: BLE001 - SHELL CACHE: no key is a miss; the extraction runs as before
+        logger.info("shell: the shell cache was not read (%s)", type(exc).__name__)
+    with tempfile.TemporaryDirectory(prefix="shell_out_") as tmp:
+        out = out_dir if out_dir is not None else tmp
+        record, made = _extract_and_write(shape, out, mm_per_unit=mm_per_unit, budget_s=budget_s, plates=plates,
+                                          slivers=slivers)
+        if key is not None and made and SC.remember(key, Path(out) / RECORD_FILE, Path(out) / SURFACE_FILE):
+            (Path(out) / SC.KEY_FILE).write_text(key)
+    return record
 
 
 #: SHELL-18d: what the bounded child runs
@@ -7401,9 +7429,12 @@ def _write(record: dict, surface, out_dir) -> None:
 
 
 def _extract_and_write(shape, out_dir, *, mm_per_unit: float, budget_s: float | None, plates: bool = True,
-                       slivers: bool = True) -> dict:
+                       slivers: bool = True) -> tuple[dict, bool]:
+    """(the record, whether the extraction finished: False for the solid kept when it failed or ran out)."""
+    made = False
     try:
         record, surface = extract(shape, mm_per_unit=mm_per_unit, budget_s=budget_s, plates=plates, slivers=slivers)
+        made = True
     except OutOfBudget as exc:  # SHELL-18: told in numbers, the solid mesh delivered
         logger.warning("shell: %s; the part is meshed solid", exc)
         record, surface = solid_record(shape, str(exc)), _compound([])
@@ -7412,7 +7443,7 @@ def _extract_and_write(shape, out_dir, *, mm_per_unit: float, budget_s: float | 
         record, surface = solid_record(shape, f"the mid-surface could not be extracted ({type(exc).__name__})"), \
             _compound([])
     _write(record, surface, out_dir)
-    return record
+    return record, made
 
 
 #: SHELL-61: numpy's BLAS / OpenMP pools start 15 worker threads during the wall pairing (16-core machine), so the

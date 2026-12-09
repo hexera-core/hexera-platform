@@ -798,6 +798,7 @@ async def shell_pass(ws: Path, state, *, job_id: str, run=None, target: dict | N
 
     step = staged_solid(ws)
     limit, cap = shell_run_limits(run)
+    kept = await asyncio.to_thread(fetch_kept_shell, ws, state, step)
     try:
         argv = [sys.executable, "-m", mod.__name__, str(ws), str(step), "staged"]
         if kind == "shell" and target and int(target.get("elements") or 0) > 0:
@@ -814,6 +815,7 @@ async def shell_pass(ws: Path, state, *, job_id: str, run=None, target: dict | N
         rec = {"made": False, "why": sa.run_stopped_words(float(exc.timeout or limit), ws)}
     except Exception as exc:  # noqa: BLE001 - the solid mesh is still delivered
         rec = {"made": False, "why": f"it could not be started ({type(exc).__name__})"}
+    await asyncio.to_thread(keep_shell, ws, kept)
     if not rec.get("words"):
         rec["words"] = mod.words(rec)
         (ws / mod.RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=float))
@@ -941,6 +943,86 @@ def pairs_of(state) -> dict:
     from meshpipeline.cad import fea_pairs as FP
 
     return FP.clean_overrides((state or {}).get("fea_pairs") or {})
+
+
+#: SHELL CACHE: where a run keeps its extraction for the owner's next run of the same part (object store); the folder
+#: under it is the owner's, then the staged solid's geometry digest (only a locator - the run's own key, kept with
+#: the files, still decides whether they are reused)
+SHELL_KEEP_PREFIX = "shell_cache/"
+
+
+def kept_shell_prefix(state, step: Path) -> str:
+    """SHELL CACHE: where this owner's extraction of this staged solid is kept; "" without an owner or a cache."""
+    import re
+
+    from meshpipeline.cad import shell_cache as SC
+    from meshpipeline.cad.scout import read_cad
+
+    owner = str((state or {}).get("user_id") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,128}", owner) or SC.cache_dir() is None:
+        return ""
+    return f"{SHELL_KEEP_PREFIX}{owner}/{SC.geometry_digest(read_cad(Path(step)))}/"
+
+
+def fetch_kept_shell(ws: Path, state, step: Path) -> str:
+    """SHELL CACHE: the owner's kept extraction of this part copied into the run's folder (cad/shell_cache
+    SEED_FOLDER), where the shell run - here or on the mesh machine - reuses it when its key is the run's own (the
+    same geometry, settings and code). Returns where it is kept ("" when nowhere); never raises."""
+    from meshpipeline.cad import shell_cache as SC
+
+    try:
+        prefix = kept_shell_prefix(state, step)
+    except Exception as exc:  # noqa: BLE001 - not looked for: the run extracts it itself, as before
+        logger.info("shell: the kept extraction was not looked for (%s)", type(exc).__name__)
+        return ""
+    if not prefix:
+        return ""
+    dest = Path(ws) / SC.SEED_FOLDER
+    try:
+        from meshpipeline.contracts.object_storage import get_object_store
+
+        store = get_object_store()
+        if store.exists(object_key=prefix + SC.KEY_FILE):
+            key = store.get_bytes(object_key=prefix + SC.KEY_FILE).decode().strip()
+            dest.mkdir(parents=True, exist_ok=True)
+            for name in (SC.RECORD_FILE, SC.SURFACE_FILE):
+                store.download_file(object_key=f"{prefix}{key}/{name}", destination=dest / name)
+            # (the key last: a seed whose files did not all arrive has none, and SC.seed passes it by)
+            (dest / SC.KEY_FILE).write_text(key)
+    except Exception as exc:  # noqa: BLE001 - none reused: the run extracts it itself, as before
+        logger.info("shell: the kept extraction was not reused (%s)", type(exc).__name__)
+    return prefix
+
+
+def keep_shell(ws: Path, prefix: str) -> bool:
+    """SHELL CACHE: the run's extraction kept where fetch_kept_shell looks - only one cad/shell_cache kept itself
+    (finished, never decided by a clock, not a reuse: its KEY_FILE is there). Never raises."""
+    if not prefix:
+        return False
+    from meshpipeline.cad import shell_cache as SC
+    from meshpipeline.engines import mixed_run, shell_run
+
+    for folder in (shell_run.FOLDER, mixed_run.FOLDER):
+        out = Path(ws) / folder
+        if not (out / SC.KEY_FILE).is_file():
+            continue
+        try:
+            from meshpipeline.contracts.object_storage import get_object_store
+
+            if json.loads((out / SC.RECORD_FILE).read_text()).get(SC.REUSED_KEY):
+                return False                # (reused: kept already)
+            store = get_object_store()
+            key = (out / SC.KEY_FILE).read_text().strip()
+            # (each key's files under it, never written over by another's; the pointer last: a copy half kept is
+            # never fetched)
+            for name in (SC.RECORD_FILE, SC.SURFACE_FILE):
+                store.upload_file(local_path=out / name, object_key=f"{prefix}{key}/{name}")
+            store.upload_file(local_path=out / SC.KEY_FILE, object_key=prefix + SC.KEY_FILE)
+            return True
+        except Exception as exc:  # noqa: BLE001 - not kept: the next run extracts it again
+            logger.info("shell: the extraction was not kept (%s)", type(exc).__name__)
+            return False
+    return False
 
 
 def kept_plans(state) -> dict | None:
@@ -1296,8 +1378,9 @@ def walls_of(record: dict) -> dict[str, float]:
 def shell_fallback_floor(ws: Path, record: dict) -> float | None:
     """fea_plan SHELL_FALLBACK_KEY: the shell route's floor (engines/shell_plan FLOOR_WALLS of the plates' wall), in
     metres, for the solid made when an asked-for shell was not: the thinnest shell wall the extraction read, else the
-    part's typical measured wall (the median face's - sliver faces are few against a plate's faces); None when
-    neither is known."""
+    thinnest wall a real share of the part's area has (FALLBACK_WALL_SHARE: slivers, tiny faces and small rounds are
+    next to no area; a thin pocket floor is much of it - the median FACE's wall read 6.8 mm on milled 6 mm plates
+    with 2 mm pocket floors, and set those floors aside); None when neither is known."""
     from meshpipeline.cad import midsurface as ms
     from meshpipeline.engines import shell_run
     from meshpipeline.engines.shell_plan import FLOOR_WALLS
@@ -1311,8 +1394,23 @@ def shell_fallback_floor(ws: Path, record: dict) -> float | None:
         walls = []
     if walls:
         return FLOOR_WALLS * min(walls)
-    measured = sorted(walls_of(record).values())
-    return FLOOR_WALLS * measured[len(measured) // 2] if measured else None
+    walls_m = walls_of(record)
+    rows = record.get("faces") or {}
+    weighted = sorted((t, float((rows.get(n) or {}).get("area_mm2") or 0.0)) for n, t in walls_m.items())
+    total = sum(a for _t, a in weighted)
+    if total <= 0:
+        measured = sorted(walls_m.values())
+        return FLOOR_WALLS * measured[len(measured) // 2] if measured else None
+    seen = 0.0
+    for t, a in weighted:
+        seen += a
+        if seen >= FALLBACK_WALL_SHARE * total:
+            return FLOOR_WALLS * t
+    return FLOOR_WALLS * weighted[-1][0]
+
+
+#: the share of the measured area under the wall the solid fallback's floor is read from (shell_fallback_floor)
+FALLBACK_WALL_SHARE = 0.1
 
 
 def _histogram(surface, zone_list: list[dict], levers: list[dict], diag_m: float, *, limit: float | None = None,

@@ -315,6 +315,9 @@ def build(step: Path | str, out: Path, *, mm_per_unit: float, rec: dict, require
     started = time.time()
     out.mkdir(parents=True, exist_ok=True)
     if record is None:
+        from meshpipeline.cad import shell_cache as SC
+
+        SC.seed(Path(out).parent / SC.SEED_FOLDER)      # SHELL CACHE: the stage's extraction (engines/shell_run._seed)
         record = ms.extract_file(step, out, mm_per_unit=mm_per_unit)
     ok, why = recommend(record)
     rec.update(extract_s=round(time.time() - started, 1), thin_share=round(thin_share(record), 4),
