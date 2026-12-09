@@ -757,14 +757,16 @@ def _change_facts(flags: list[dict], comment: str, *, session_id: str, payload: 
     from meshpipeline.application import mark_asks as MA
 
     asks = MA.for_flags(flags, comment) if flags else []
-    # VER-mark1: a mark that asks something is acted on at the mark even on no CAD face (its centre and radius are the
-    # place); nothing is asked again unless no mark is on the part AND none can be placed
-    placed = any(CR._point(f) is not None for f in flags)
-    kind = CR.KIND_ASK if flags and not faces and not marks_lost and not placed else CR.KIND_CHANGE
+    # marks on no face of the part start nothing: the reply asks for the spot (VER-10)
+    kind = CR.KIND_ASK if flags and not faces and not marks_lost else CR.KIND_CHANGE
     flow = str(payload.get("purpose") or "") != FEA_PURPOSE
+    # VER-mark1: the reply goes mark by mark only when the marks ask different things or carry words or a button of
+    # their own; one shared ask over every mark keeps the one sentence for all of them
+    own = any(isinstance(f, dict) and (f.get("note") or f.get("ask") or f.get("size_mm")) for f in flags)
+    differ = len({MA.plain(a) for a in asks if a is not None}) > 1
     each = [{"mark": m.ordinal, "asked": MA.plain(a),
              "where": ", ".join(str(f.get("label") or f.get("id")) for f in m.faces[:3])}
-            for m, a in zip(marks, asks, strict=False) if a is not None]
+            for m, a in zip(marks, asks, strict=False) if a is not None] if (own or differ) else []
     facts = CR.ChangeFacts(each_mark=each,
         kind=kind, words=" ".join(str(comment or "").split())[:600], faces=faces, marks=len(flags),
         untied=[m.ordinal for m in marks if not m.tied] if faces else [],
