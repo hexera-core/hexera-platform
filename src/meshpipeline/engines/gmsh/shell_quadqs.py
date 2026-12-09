@@ -2454,10 +2454,15 @@ def _neck_floor(gmsh, hold: dict[int, int], skip: set[int] | None = None) -> dic
 #: SHMESH-166: THE QUAD MESHER'S RUNS GET ONE COUNT FROM US. gmsh's quasi-structured mesher (Algorithm 11) makes runs of
 #: four-sided faces transfinite and gives every curve across a run the mean of their counts - held curves included
 #: (probe, gmsh 4.15.2: three faces in a row held at 8/10/12/14 came out 14/14/14/14; Algorithms 8 and 6 keep 8/12/16/8).
-#: A washer's or a strip's held count was then lost where it met such a run. Each run is given one count before it
-#: meshes: the count of the curves on kept-out faces (rings, strips: meshed with their own counts), else of the held
-#: curves when they agree, else the largest held. A run whose kept-out curves disagree is left to gmsh.
-IN_MODEL_RUN_COUNTS = True
+#: A washer's or a strip's held count was then lost where it met such a run. A run that touches a kept-out face (a
+#: ring, a strip: meshed after with its own counts) is given that face's count before it meshes; a run whose kept-out
+#: curves disagree, or that touches none, is left to gmsh. Faces join a run only across sides of like length (within
+#: IN_MODEL_RUN_RATIO): with every four-sided face joined and the largest held count spread, a fan of annular strips
+#: took its outer arcs' count on its inner ones (triangles 0.65 -> 7.3% on a fan with strips). OFF: measured on the
+#: shell-look set (20 parts) the first form also cost a ligament plate (4.2 -> 7.4% triangles) and a boss in a groove
+#: (0.96 -> 2.3%) and won nowhere by eye; the narrowed form above is not yet measured on the set.
+IN_MODEL_RUN_COUNTS = False
+IN_MODEL_RUN_RATIO = 1.5
 
 
 def runs_of(opp: dict[int, dict[int, int]]) -> list[set[int]]:
@@ -2485,18 +2490,16 @@ def runs_of(opp: dict[int, dict[int, int]]) -> list[set[int]]:
 
 def run_count(run: set[int], given: dict[int, int], fixed: set[int], locked: set[int] = frozenset()) -> int | None:
     """SHMESH-166: the one count a run takes (None: leave it to gmsh) - see IN_MODEL_RUN_COUNTS. `fixed`: curves of
-    kept-out faces (their count wins); `locked`: curves whose count is not ours to read (a joined chain's)."""
+    kept-out faces (their one count is the run's); `locked`: curves whose count is not ours to read (a joined chain's)."""
     if run & set(locked):
         return None
     held = {c: int(given[c]) for c in run if c in given}
     if not held:
         return None
     kept = {held[c] for c in held if c in fixed}
-    if len(kept) > 1:
+    if len(kept) != 1:
         return None
-    if kept:
-        return kept.pop()
-    return max(held.values())
+    return kept.pop()
 
 
 def run_counts(gmsh, given: dict[int, int], hidden: set[int], locked: set[int] = frozenset()) -> dict[int, int]:
@@ -2510,7 +2513,11 @@ def run_counts(gmsh, given: dict[int, int], hidden: set[int], locked: set[int] =
             continue
         o = _opposite(gmsh, int(t))
         if o is not None:
-            opp[int(t)] = o
+            L = {c: float(gmsh.model.occ.getMass(1, int(c))) for c in o}
+            o = {a: b for a, b in o.items()
+                 if max(L[a], L[b]) <= IN_MODEL_RUN_RATIO * max(min(L[a], L[b]), 1e-300)}
+            if o:
+                opp[int(t)] = o
     out: dict[int, int] = {}
     for run in runs_of(opp):
         n = run_count(run, given, fixed, locked)
