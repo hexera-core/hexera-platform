@@ -239,6 +239,19 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     payload["solid_zone"] = R.SOLID_REGION
     payload["castellate"] = False
     payload["fidelity"] = fidelity
+    # NO LAYER PASS IS ASKED FOR, AND THAT IS A DECISION WITH A MEASUREMENT BEHIND IT rather than
+    # a key nobody set. `runner` reads `layers` off this payload and the layers gate answers N/A
+    # when it is zero, so the absence used to be indistinguishable from an oversight - and it was
+    # read as one.
+    #
+    # What a layer pass buys here was measured and came back far smaller than it was claimed to
+    # be: the research sweep's "6 points of Nusselt" was refuted at 1.27. What it costs is real -
+    # it is a second serial snappyHexMesh pass per zone, post-split (it cannot run in the snap
+    # pass: one patch and empty faceZones), on a route whose build already does not fit in one
+    # job. So this path does not request one. The stages, the reader and the gate all work and
+    # are exercised; set this key to turn them on for a run that wants them.
+    payload["layers"] = 0
+    payload["layer_zones"] = []
     R.write_plan(ws, payload)
     run.note_authoring()
     note_native_pass(ws, 1)

@@ -160,6 +160,9 @@ def quality_of(ws: Path, report: dict) -> dict:
             # was thrown away at this line, which is the one boundary no test crossed.
             # `area_share_over` has to come through too: the tail arm is the only one that can
             # refuse a coarse axis whose lattice missed a plane the part has.
+            # THE ANGLE, beside the distance, because one gate judges both and a reader
+            # comparing two shares needs the box and the tolerance they were measured in.
+            "offaxis": dict(r.get("offaxis") or {}),
             "wall_position": {k: pos.get(k) for k in
                               ("faces", "area_weighted_mean_m", "median_m", "p95_m", "p99_m",
                                "max_m", "area_share", "area_share_over", "per_axis",

@@ -132,8 +132,26 @@ def _gate_position(ctx: GateCtx) -> tuple[bool, str]:
             "shows the walls were snapped onto the part rather than left on the cell lattice - "
             "which is the one thing this route delivers that the cut-cell route does not. "
             + str(pos.get("why") or ""), FailureCause.MESH_QUALITY)
-    v = G.gate_position(pos, row.get("cell_m"))
-    ok, why = _verdicts(v)
+    # BOTH MEASUREMENTS, ONE GATE. The angled-wall verdict is NOT its own GateSpec: on a part
+    # whose window is axis-parallel `gate_angle` answers N/A, and `gates.judge` returns False for
+    # a roster of nothing but N/A, so a lone gate would refuse every such delivery. Beside the
+    # distance it is an extra arm that can only refuse a mesh that flattened a real angle.
+    #
+    # APPENDED ONLY WHEN MEASURED, and said out loud when it was not. Feeding an absent share to
+    # `gate_angle` lands in `_unreadable`, which REFUSES, and that would make a CAD this route
+    # could not read into a failed delivery on a path no run has exercised. The measurement's own
+    # refusal is carried into the feedback instead, so it is visible without being fatal.
+    off = row.get("offaxis") or {}
+    _v = [G.gate_position(pos, row.get("cell_m"))]
+    if off.get("mesh_pct") is not None and off.get("cad_pct") is not None:
+        _v.append(G.gate_angle(float(off["mesh_pct"]), float(off["cad_pct"]),
+                               axis_tol_deg=float(off.get("axis_tol_deg")
+                                                  or G.ANGLE_AXIS_TOL_DEG)))
+    ok, why = _verdicts(*_v)
+    if not ok and off.get("mesh_pct") is None:
+        _no = off.get("why") or "no reason recorded"
+        why += ("; the angled wall was not measured here (" + str(_no) + "), so nothing "
+                "judged whether a real angle was flattened")
     return ok, ("" if ok else refuse(f"[GEOMETRY] {why}", FailureCause.MESH_QUALITY))
 
 

@@ -231,6 +231,12 @@ def _measure_region(case: Path, region: str, *, plan, fluid_tri, across_passage_
         out["across"]["across"] = float(out["across"]["median_m"]) / float(_pitch[across_axis])
     out["position"] = MS.wall_position_error(p, fluid_tri, band=band, depth_axis=depth_axis,
                                              workers=WALL_WORKERS)
+    # THE ANGLE, HERE, because this is the only place `p` and the CAD are both in hand and the
+    # patch is already read. `measure.offaxis_share` and `gates.gate_angle` were both written and
+    # both tested and NEITHER was ever called by the product, so the one failure an area-weighted
+    # distance cannot see went unjudged: a snap that followed the axis-parallel walls and
+    # flattened the 22 to 26 degree segments. It costs one pass over faces already in memory.
+    out["offaxis"] = MS.offaxis_pair(p, fluid_tri, band=band, depth_axis=depth_axis)
     out["parallel_fallback"] = MS.last_parallel_fallback()
     return out
 
@@ -378,9 +384,35 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     # file reader and produced {} forever.
     report.setdefault("zones", {})
     if layers:
-        added, why = N.layers_were_added(logs.get("snappyHexMesh", ""))
-        report["layers"] = {"requested": layers, "added": added, "why": why,
-                            "zones": list(layer_zones)}
+        # EACH LAYER PASS'S OWN LOG, READ WITH THE READER WRITTEN FOR IT.
+        #
+        # This read the SNAP stage's log with `layers_were_added`, and neither half of that could
+        # ever be right. `native.stages` says in its own comment that layers cannot be added in
+        # the snap pass - "NO LAYERS IN THIS PASS, AND THAT IS NOT A CHOICE ... exited 0 with
+        # 211,328 cells in and 211,328 out" - so the snap log never carries a
+        # `Layer mesh : cells:` line; and the `addLayers.<zone>` log that does carry one has no
+        # `Snapped mesh : cells:` line to compare it against, because the pass runs with
+        # `snap false`.
+        #
+        # So a post-split pass that extruded 211,328 -> 255,104 cells came back added=False with
+        # "the log has no 'Layer mesh : cells:' line, so no layer pass ran", and the BLOCKING
+        # layers gate refused the delivery for MESH_QUALITY. `native.layers_only_verdict` exists
+        # for exactly this - its docstring names the two lines and why - and had no caller
+        # anywhere in src/ or tests/.
+        zones = list(layer_zones) or [FLUID_REGION]
+        seen = {z: N.layers_only_verdict(logs.get(f"addLayers.{z}", "")) for z in zones}
+        bad = [(z, w) for z, (ok, w) in seen.items() if not ok]
+        report["layers"] = {
+            "requested": layers,
+            "added": not bad,
+            # THE FAILING ZONE'S REASON, because that is the one a reader has to act on.
+            # `_gate_layers` takes one `added`/`why` for the whole run and uses `zones` only to
+            # name them, so folding here is what that gate reads; the per-zone rows are published
+            # beside it so a multi-zone run does not lose the detail.
+            "why": bad[0][1] if bad else seen[zones[0]][1],
+            "zones": zones,
+            "by_zone": {z: {"added": ok, "why": w} for z, (ok, w) in seen.items()},
+        }
 
     # WHICH REGIONS EXIST IS READ OFF THE DISK, never off the split's count. `split_verdict`
     # answers "how many regions came out", which is the number the split gate compares against what
@@ -532,8 +564,15 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     delivered_ok = all(r.get("checkmesh_ok") for r in report["regions"].values()) and \
         sorted(found) == expected
     cells = sum(v for v in (report.get("zones") or {}).values() if isinstance(v, int))
+    # THE STREAMWISE AXIS IS WHICHEVER ONE across_axis AND depth_axis LEAVE, and the review slab
+    # has to be thin along it: thin across the flow, the cut shows the channel array in
+    # cross-section - every channel's width and the fin between them, which is what `cells_across`
+    # is gated on. Thin the other way it shows one channel's length and answers nothing. The plan
+    # is the only thing that knows, so it is passed rather than inferred there.
+    _left_over = {0, 1, 2} - {int(plan.across_axis), int(plan.depth_axis)}
     report["review"] = review_aids(ws, found, bashrc=bashrc, refused=not delivered_ok,
-                                   cells=cells, budget_left_s=left)
+                                   cells=cells, budget_left_s=left,
+                                   thin_axis=(_left_over.pop() if len(_left_over) == 1 else None))
 
     report["mesh_ok"] = delivered_ok
     write_report(ws, report)

@@ -1975,6 +1975,63 @@ def _point_triangle(p, A, B, C):
     return np.where(inside, perp, np.minimum(np.minimum(edge(A, B), edge(B, C)), edge(C, A)))
 
 
+def offaxis_pair(p: Patch, tri, *, band: tuple[float, float] | None = None,
+                 depth_axis: int = 1, axis_tol_deg: float = AXIS_TOL_DEG) -> dict:
+    """The mesh's off-axis area share and the CAD's, ONE instrument, ONE box.
+
+    `offaxis_share` had no caller in the product. It and `gates.gate_angle` were written together,
+    tested together, and never reached: the one failure `wall_position` cannot see - a snap that
+    followed the axis-parallel walls and flattened the 22 to 26 degree segments - was measured by
+    nothing. An area-weighted mean is a scalar over the whole patch, and a flattened minority of
+    angled wall moves it by less than the axis-parallel majority's own scatter.
+
+    THE BOX IS THE MESH'S, which is `offaxis_share`'s own instruction and the reason the published
+    pair (mesh 97.71%, CAD 12.51%) was nonsense: a window of mesh against a whole band of CAD read
+    as keeping 781% of the angled wall. Here the mesh faces are taken in the same band
+    `wall_position_error` uses, their bounding box is formed, and only the CAD triangles whose
+    centroid falls inside it are measured.
+
+    THE CAD NORMALS COME FROM THE WINDING, NOT FROM THE FILE. Every one of the 52,334 facets of
+    the first customer STL stores (0, 0, 0) as its normal, so reading them would have reported
+    0.0000% off-axis for any part - a CAD with no angled wall, which `gate_angle` answers N/A. The
+    cross product of two edges gives both the direction and twice the area, which is the only
+    source either number should come from.
+
+    `axis_tol_deg` is RETURNED so the gate compares at the tolerance the measurement used. Both
+    constants read 10.0 today; carrying it means they cannot drift apart silently.
+    """
+    import numpy as np
+
+    keep = np.ones(len(p), dtype=bool)
+    if band is not None:
+        keep = ((p.centre[:, depth_axis] >= band[0]) & (p.centre[:, depth_axis] <= band[1]))
+    c, a, u = p.centre[keep], p.area[keep], p.normal[keep]
+    out: dict = {"faces": int(len(c)), "axis_tol_deg": float(axis_tol_deg), "why": ""}
+    if not len(c):
+        out["why"] = "no faces in the band, so no angle was measured"
+        return out
+    out["mesh_pct"] = float(offaxis_share(u, a, axis_tol_deg=axis_tol_deg))
+    lo, hi = c.min(axis=0), c.max(axis=0)
+    out["box"] = [[float(x) for x in lo], [float(x) for x in hi]]
+    t = np.asarray(tri, dtype=float) if tri is not None else np.zeros((0, 3, 3))
+    if t.ndim != 3 or t.shape[1:] != (3, 3) or not len(t):
+        out["why"] = ("the CAD surface was not readable here, so the mesh's own share stands "
+                      "alone and there is nothing to compare it against")
+        return out
+    mid = t.mean(axis=1)
+    inside = np.all((mid >= lo) & (mid <= hi), axis=1)
+    v = t[inside]
+    out["cad_tris"] = int(len(v))
+    if not len(v):
+        out["why"] = ("no CAD triangle has its centroid inside this patch's own bounding box, so "
+                      "the two sides would not be the same geometry")
+        return out
+    cr = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+    out["cad_pct"] = float(offaxis_share(cr, 0.5 * np.linalg.norm(cr, axis=1),
+                                         axis_tol_deg=axis_tol_deg))
+    return out
+
+
 def wall_position_error(p: Patch, tri, *, band: tuple[float, float] | None = None,
                         depth_axis: int = 1, workers: int = 1) -> dict:
     """How far this patch sits from the CAD, area-weighted, as a distribution, AND PER AXIS.
