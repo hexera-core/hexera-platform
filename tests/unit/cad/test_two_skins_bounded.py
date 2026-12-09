@@ -25,17 +25,59 @@ def test_faces_come_back_from_the_child_in_order():
     assert BRepTools.UVBounds_s(faces[1])[0] == pytest.approx(5.0)
 
 
+def _spin(seconds: float = 600.0):
+    """Busy for `seconds` of CPU (a model step that never returns spins: an OCC loop, not a sleep)."""
+    t0 = time.process_time()
+    while time.process_time() - t0 < seconds:
+        pass
+
+
 def test_a_step_that_never_returns_is_stopped():
     t0 = time.time()
     with pytest.raises(TimeoutError):
-        TS._bounded(lambda: (time.sleep(60), None), 1.0)
+        TS._bounded(lambda: (_spin(), None), 1.0)
     assert time.time() - t0 < 20.0
+
+
+def test_surf21b_a_step_that_does_no_work_is_stopped_after_the_stall_wait(monkeypatch):
+    monkeypatch.setattr(TS, "STALL_WALL_S", 2.0)
+    t0 = time.time()
+    with pytest.raises(TimeoutError):
+        TS._bounded(lambda: (time.sleep(600), None), 1.0)
+    assert time.time() - t0 < 20.0
+
+
+def test_surf21b_waiting_on_the_wall_clock_is_not_work():
+    # (a loaded machine: the child waits 3 s for the CPU yet works well under its 1 s limit - not stopped)
+    faces, extra = TS._bounded(lambda: (time.sleep(3.0), [_square(0.0)])[1:] + ("done",), 1.0)
+    assert len(faces) == 1 and extra == "done"
+
+
+def test_surf21b_a_unit_that_stalls_is_passed_over_and_the_work_before_it_kept():
+    def step():
+        made = []
+        for k in range(4):
+            if TS._unit(f"unit {k}"):
+                continue
+            if k == 2:
+                _spin()
+            made.append(_square(2.0 * k))
+            TS._checkpoint(made, k)
+        return made, "all"
+
+    with pytest.raises(TS.Stalled) as info:
+        TS._bounded(step, 1.0)
+    assert info.value.unit == 2 and info.value.label == "unit 2"
+    faces, extra = info.value.partial
+    assert len(faces) == 2 and extra == 1                     # (units 0 and 1 kept)
+    faces, extra = TS._bounded(step, 1.0, skip={2})
+    assert len(faces) == 3 and extra == "all"                # (unit 2 passed over, unit 3 done)
 
 
 def test_a_trim_that_never_returns_keeps_the_mid_faces_as_made(monkeypatch):
     made = [_square(0.0)]
     monkeypatch.setattr(TS, "_worst_past", lambda faces, fa, fb, t_u: 0.5 * t_u)
-    monkeypatch.setattr(TS, "_slabs", lambda skin, reach: time.sleep(60))
+    monkeypatch.setattr(TS, "_slabs", lambda skin, reach: _spin())
     monkeypatch.setattr(TS, "TRIM_DEADLINE_S", 1.0)
     got, cut, past = TS._over_both(made, made[0], made[0], 1.0)
     assert got is made and not cut and past == pytest.approx(0.5)
@@ -122,3 +164,60 @@ def test_surf22_faces_that_only_share_an_edge_are_not_cut():
 
     faces, _src, n = TS._cut_overlaps([_plate(0.0, 10.0), _plate(10.0, 20.0)], 4.0, Counter())
     assert n == 0 and len(faces) == 2
+
+
+def _holed(tool):
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    cut = BRepAlgoAPI_Cut(_plate(0.0, 30.0, y1=30.0), tool).Shape()
+    return TopoDS.Face_s(TopExp_Explorer(cut, TopAbs_FACE).Current())
+
+
+def test_surf22_a_narrow_loop_that_is_not_round_is_patched_a_round_or_wide_one_is_not():
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    slot = _holed(BRepPrimAPI_MakeBox(gp_Pnt(10.0, 14.0, -1.0), 8.0, 2.0, 2.0).Shape())      # 8 x 2, wall 4
+    made, why = TS._notches([slot], 4.0)
+    assert len(made) == 1, why
+    hole = _holed(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(15.0, 15.0, -1.0), gp_Dir(0, 0, 1)), 1.5, 2.0).Shape())
+    made, why = TS._notches([hole], 4.0)
+    assert made == [] and "a small round loop of free edges (a hole)" in why
+    wide = _holed(BRepPrimAPI_MakeBox(gp_Pnt(10.0, 12.0, -1.0), 8.0, 6.0, 2.0).Shape())      # 6 across: over a wall
+    made, why = TS._notches([wide], 4.0)
+    assert made == []
+
+
+def test_surf22_a_corner_knot_of_small_faces_round_a_notch_patch_is_made_one_patch():
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+
+    from meshpipeline.cad import midsurface as ms
+
+    frame = _holed(BRepPrimAPI_MakeBox(gp_Pnt(12.0, 12.0, -1.0), 6.0, 6.0, 2.0).Shape())    # a 6 x 6 hole; wall 4
+    quads = [_plate(x, x + 3.0, y0=y, y1=y + 3.0) for x in (12.0, 15.0) for y in (12.0, 15.0)]
+    taken, patches, why = TS._corner_patches([frame, *quads], [1], 4.0)
+    assert taken == {1, 2, 3, 4} and len(patches) == 1, why          # the big frame is not taken
+    assert abs(ms._area(patches[0])) == pytest.approx(36.0, rel=0.02)
+    halves = [_plate(12.0, 15.0, y0=12.0, y1=18.0), _plate(15.0, 18.0, y0=12.0, y1=18.0)]
+    taken, patches, _why = TS._corner_patches([frame, *halves], [1], 4.0)
+    assert taken == set() and patches == []                           # a patch and one neighbour: left
+
+
+def test_surf20_a_thin_overrun_is_cut_at_the_skins_rims_with_no_offset_of_a_skin(monkeypatch):
+    from meshpipeline.cad import midsurface as ms
+
+    a, b, mid = _plate(0.0, 10.0), _plate(0.0, 9.6, z=4.0), _plate(0.0, 10.0, z=2.0)   # wall 4: 0.1 walls past b
+    pieces, after = TS._cut_at_rims([mid], a, b, 4.0)
+    assert after <= TS.OVER_WALLS * 4.0
+    assert sum(abs(ms._area(g)) for g in pieces) == pytest.approx(96.0, rel=1e-3)
+
+    def no_slab(skin, reach):
+        raise ValueError("the skin could not be thickened")
+
+    monkeypatch.setattr(TS, "_slabs", no_slab)                       # (a bend tighter than the slab: no offset)
+    got, cut, past = TS._over_both([mid], a, b, 4.0)
+    assert cut and past == 0.0 and sum(abs(ms._area(g)) for g in got) == pytest.approx(96.0, rel=1e-3)
