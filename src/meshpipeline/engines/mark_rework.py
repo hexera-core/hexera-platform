@@ -259,6 +259,75 @@ def held_points(m: dict, sel: np.ndarray) -> np.ndarray:
     return held
 
 
+def _ring(m: dict, sel: np.ndarray) -> np.ndarray:
+    """Per cell: outside `sel` and sharing a point with a cell in it."""
+    n = int(m["n_cells"])
+    size = np.asarray(m["size"], np.int64)
+    fid = np.repeat(np.arange(len(size)), size)
+    verts = np.asarray(m["verts"], np.int64)
+    own, nei = np.asarray(m["owner"], np.int64), np.asarray(m["neighbour"], np.int64)
+    on = np.zeros(len(m["points"]), bool)
+    f_sel = sel[own].copy()
+    f_sel[: len(nei)] |= sel[nei]
+    on[verts[f_sel[fid]]] = True
+    f_touch = np.zeros(len(size), bool)
+    np.logical_or.at(f_touch, fid, on[verts])
+    out = np.zeros(n, bool)
+    out[own[f_touch]] = True
+    out[nei[f_touch[: len(nei)]]] = True
+    return out & ~sel
+
+
+def _submesh(m: dict, keep: np.ndarray, held_sub: np.ndarray, case: Path) -> tuple[np.ndarray, np.ndarray]:
+    """The cells `keep` as a polyMesh of their own in `case` (every face that leaves them one patch, `markfixRim`):
+    (the sub-mesh's points as indices of the whole mesh's, the sub-mesh's held cells). Internal faces in upper-triangular
+    order, a face turned where its owner changes, as OpenFOAM reads it."""
+    size = np.asarray(m["size"], np.int64)
+    start = np.asarray(m["start"], np.int64)
+    verts = np.asarray(m["verts"], np.int64)
+    own, nei = np.asarray(m["owner"], np.int64), np.asarray(m["neighbour"], np.int64)
+    new_cell = np.full(len(keep), -1, np.int64)
+    new_cell[keep] = np.arange(int(keep.sum()))
+    nb = np.full(len(own), -1, np.int64)
+    nb[: len(nei)] = nei
+    a = new_cell[own]
+    b = np.where(nb >= 0, new_cell[np.maximum(nb, 0)], -1)
+    internal = np.flatnonzero((a >= 0) & (b >= 0))
+    rim = np.flatnonzero((a >= 0) ^ (b >= 0))
+    lo, hi = np.minimum(a[internal], b[internal]), np.maximum(a[internal], b[internal])
+    flip_i = a[internal] > b[internal]
+    order = np.lexsort((hi, lo))
+    internal, lo, hi, flip_i = internal[order], lo[order], hi[order], flip_i[order]
+    inside = np.where(a[rim] >= 0, a[rim], b[rim])
+    flip_r = a[rim] < 0
+    faces = np.concatenate([internal, rim])
+    flips = np.concatenate([flip_i, flip_r])
+    used = np.unique(np.concatenate([verts[start[f]: start[f] + size[f]] for f in faces])) if len(faces) else \
+        np.zeros(0, np.int64)
+    new_pt = np.full(len(m["points"]), -1, np.int64)
+    new_pt[used] = np.arange(len(used))
+    pm = _poly(case)
+    pm.mkdir(parents=True, exist_ok=True)
+    head = "FoamFile\n{{\n    version 2.0;\n    format ascii;\n    class {c};\n    object {o};\n}}\n\n"
+    lines = []
+    for f, fl in zip(faces, flips, strict=True):
+        v = new_pt[verts[start[f]: start[f] + size[f]]]
+        if fl:
+            v = np.concatenate([v[:1], v[1:][::-1]])
+        lines.append(f"{len(v)}({' '.join(map(str, v))})")
+    (pm / "faces").write_text(head.format(c="faceList", o="faces") + f"{len(faces)}\n(\n" + "\n".join(lines) + "\n)\n")
+    owner = np.concatenate([lo, inside])
+    (pm / "owner").write_text(head.format(c="labelList", o="owner") + f"{len(owner)}\n(\n"
+                              + "\n".join(map(str, owner)) + "\n)\n")
+    (pm / "neighbour").write_text(head.format(c="labelList", o="neighbour") + f"{len(hi)}\n(\n"
+                                  + "\n".join(map(str, hi)) + "\n)\n")
+    (pm / "boundary").write_text(head.format(c="polyBoundaryMesh", o="boundary")
+                                 + f"1\n(\n    markfixRim\n    {{\n        type wall;\n        nFaces {len(rim)};\n"
+                                 f"        startFace {len(internal)};\n    }}\n)\n")
+    _write_points(case, np.asarray(m["points"], float)[used])
+    return used, np.asarray(held_sub, bool)
+
+
 def _write_points(case: Path, pts: np.ndarray) -> None:
     """The polyMesh points as an ascii vectorField, at full precision."""
     import io
@@ -277,23 +346,28 @@ def _improve(case: Path, sel: np.ndarray, m: dict, fig: dict, metric: str, bashr
     ok0, failed0 = _checks(case, bashrc)
     tmp = _scratch(case)
     try:
-        _cellset(tmp, "markfixHeld", ~sel)
-        rc = _run(tmp, f"improveMeshQuality -constrainedCellsSet markfixHeld -nIterations {ITERS} -nLoops {LOOPS} "
+        # the smoothing runs on a small mesh of the cells at the mark and one ring round them (the ring held), never
+        # on the whole mesh: a mark on a large external mesh is minutes, not hours
+        ring = _ring(m, sel)
+        sub = tmp / "sub"
+        pmap, sub_held = _submesh(m, sel | ring, ring[sel | ring], sub)
+        shutil.copytree(Path(case) / "system", sub / "system")
+        _cellset(sub, "markfixHeld", sub_held)
+        rc = _run(sub, f"improveMeshQuality -constrainedCellsSet markfixHeld -nIterations {ITERS} -nLoops {LOOPS} "
                        "-nSurfaceIterations 0", bashrc, "log.improveMeshQuality")
-        m2 = CM.read(tmp)
-        if rc != 0 or m2 is None or not _same_topology(m, m2):
+        ms = CM.read(sub)
+        if rc != 0 or ms is None or len(ms["points"]) != len(pmap):
             return {"kept": False, "why": "the cells there could not be improved without changing the mesh around them"}
         held = held_points(m, sel)
-        if (np.linalg.norm(m2["points"] - m["points"], axis=1)[held] > 0).any():
-            # the tool moved points it was told to hold (a wall point, a point of a cell outside the mark): those go
-            # back exactly where they were, and only the moves inside the mark are judged
-            pts = np.array(m2["points"], dtype=float)
-            pts[held] = np.asarray(m["points"], dtype=float)[held]
-            _write_points(tmp, pts)
-            m2 = CM.read(tmp)
-            if m2 is None or not _same_topology(m, m2):
-                return {"kept": False, "why": "the cells there could not be improved without changing the mesh "
-                                              "around them"}
+        pts = np.array(m["points"], dtype=float)
+        pts[pmap] = ms["points"]
+        # a point the tool moved that it was told to hold (a wall point, a point of a cell outside the mark) goes back
+        # exactly where it was; only the moves inside the mark are judged
+        pts[held] = np.asarray(m["points"], dtype=float)[held]
+        _write_points(tmp, pts)
+        m2 = CM.read(tmp)
+        if m2 is None or not _same_topology(m, m2):
+            return {"kept": False, "why": "the cells there could not be improved without changing the mesh around them"}
         moved = np.linalg.norm(m2["points"] - m["points"], axis=1) > 0
         if (moved & held).any():
             return {"kept": False, "why": "the change would have moved points outside the spot you marked"}

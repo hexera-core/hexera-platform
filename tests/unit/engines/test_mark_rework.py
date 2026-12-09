@@ -141,6 +141,25 @@ def test_only_points_inside_the_mark_may_move_and_written_points_read_back_exact
     assert np.array_equal(CM.read(tmp_path)["points"], pts)
 
 
+def test_the_smoothing_runs_on_a_small_mesh_of_the_mark_and_its_ring(tmp_path):
+    _box(tmp_path / "whole", n=5)
+    from meshpipeline.engines import cfd_cell_measures as CM
+    m = CM.read(tmp_path / "whole")
+    vol, cc = CM.volumes_and_centres(m)
+    sel = np.all(np.abs(cc - 2.5) < 0.6, axis=1)                 # the centre cell
+    ring = MRW._ring(m, sel)
+    assert sel.sum() == 1 and ring.sum() == 26                     # every cell touching it, corners included
+    keep = sel | ring
+    pmap, held = MRW._submesh(m, keep, ring[keep], tmp_path / "sub")
+    s = CM.read(tmp_path / "sub")
+    assert s["n_cells"] == 27 and len(pmap) == len(s["points"]) == 64
+    v2, _c2 = CM.volumes_and_centres(s)
+    assert np.all(v2 > 0) and np.isclose(v2.sum(), vol[keep].sum())   # every cell the right way out
+    assert np.array_equal(s["points"], m["points"][pmap]) and held.sum() == 26
+    nei = s["neighbour"]
+    assert np.all(s["owner"][: len(nei)] < nei)                    # upper-triangular, as OpenFOAM reads it
+
+
 def test_limits_and_better_are_judged_both_ways():
     st = {"skewness": {"worst": 5.0, "p95": 1.0}, "determinant": {"worst": 0.0001, "p95": 0.5}}
     assert set(MRW._past(st)) == {"skewness", "determinant"}
