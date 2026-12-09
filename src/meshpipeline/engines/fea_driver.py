@@ -813,6 +813,7 @@ async def shell_pass(ws: Path, state, *, job_id: str, run=None, target: dict | N
 
     step = staged_solid(ws)
     limit, cap = shell_run_limits(run)
+    kept = await asyncio.to_thread(fetch_kept_shell, ws, state, step)
     try:
         argv = [sys.executable, "-m", mod.__name__, str(ws), str(step), "staged"]
         if kind == "shell" and target and int(target.get("elements") or 0) > 0:
@@ -829,6 +830,7 @@ async def shell_pass(ws: Path, state, *, job_id: str, run=None, target: dict | N
         rec = {"made": False, "why": sa.run_stopped_words(float(exc.timeout or limit), ws)}
     except Exception as exc:  # noqa: BLE001 - the solid mesh is still delivered
         rec = {"made": False, "why": f"it could not be started ({type(exc).__name__})"}
+    await asyncio.to_thread(keep_shell, ws, kept)
     if not rec.get("words"):
         rec["words"] = mod.words(rec)
         (ws / mod.RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=float))
@@ -961,6 +963,55 @@ def pairs_of(state) -> dict:
     from meshpipeline.cad import fea_pairs as FP
 
     return FP.clean_overrides((state or {}).get("fea_pairs") or {})
+
+
+def kept_shell_prefix(state, step: Path) -> str:
+    """SHELL CACHE: where this owner's extraction of this part is kept (cad/shell_cache remote_prefix: the folder of
+    the part's faces, in millimetres - the stage's check keeps its own there too); "" without an owner or a cache."""
+    from meshpipeline.cad import shell_cache as SC
+    from meshpipeline.cad.scout import read_cad
+
+    owner = str((state or {}).get("user_id") or "")
+    if not owner or SC.cache_dir() is None:
+        return ""
+    return SC.remote_prefix(owner, SC.fingerprint(read_cad(Path(step)), staged_mm_per_unit(Path(step))))
+
+
+def fetch_kept_shell(ws: Path, state, step: Path) -> str:
+    """SHELL CACHE: the owner's kept extraction of this part (the stage's check's, or a run's before) copied into the
+    run's folder (cad/shell_cache SEED_FOLDER), where the shell run - here or on the mesh machine - reuses it when its
+    key is the run's own (the same faces, settings and code). Returns where it is kept ("" when nowhere); never
+    raises."""
+    from meshpipeline.cad import shell_cache as SC
+
+    try:
+        prefix = kept_shell_prefix(state, step)
+        if prefix:
+            from meshpipeline.contracts.object_storage import get_object_store
+
+            SC.fetch_remote(get_object_store(), prefix, Path(ws) / SC.SEED_FOLDER)
+        return prefix
+    except Exception as exc:  # noqa: BLE001 - not looked for: the run extracts it itself, as before
+        logger.info("shell: the kept extraction was not looked for (%s)", type(exc).__name__)
+        return ""
+
+
+def keep_shell(ws: Path, prefix: str) -> bool:
+    """SHELL CACHE: the run's own extraction kept where fetch_kept_shell looks (cad/shell_cache keep_remote: only one
+    finished, never decided by a clock, not a reuse). Never raises."""
+    if not prefix:
+        return False
+    from meshpipeline.cad import shell_cache as SC
+    from meshpipeline.engines import mixed_run, shell_run
+
+    try:
+        from meshpipeline.contracts.object_storage import get_object_store
+
+        store = get_object_store()
+    except Exception as exc:  # noqa: BLE001 - not kept: the next run extracts it again
+        logger.info("shell: the extraction was not kept (%s)", type(exc).__name__)
+        return False
+    return any(SC.keep_remote(store, prefix, Path(ws) / folder) for folder in (shell_run.FOLDER, mixed_run.FOLDER))
 
 
 def kept_plans(state) -> dict | None:
@@ -1313,6 +1364,44 @@ def walls_of(record: dict) -> dict[str, float]:
     return out
 
 
+def shell_fallback_floor(ws: Path, record: dict) -> float | None:
+    """fea_plan SHELL_FALLBACK_KEY: the shell route's floor (engines/shell_plan FLOOR_WALLS of the plates' wall), in
+    metres, for the solid made when an asked-for shell was not: the thinnest shell wall the extraction read, else the
+    thinnest wall a real share of the part's area has (FALLBACK_WALL_SHARE: slivers, tiny faces and small rounds are
+    next to no area; a thin pocket floor is much of it - the median FACE's wall read 6.8 mm on milled 6 mm plates
+    with 2 mm pocket floors, and set those floors aside); None when neither is known."""
+    from meshpipeline.cad import midsurface as ms
+    from meshpipeline.engines import shell_run
+    from meshpipeline.engines.shell_plan import FLOOR_WALLS
+
+    walls: list[float] = []
+    try:
+        shell = json.loads((ws / shell_run.FOLDER / ms.RECORD_FILE).read_text())
+        walls = [float(p["thickness_mm"]) * 1e-3 for p in shell.get("pairs") or []
+                 if p.get("shell") and float(p.get("thickness_mm") or 0.0) > 0]
+    except (OSError, ValueError, TypeError, KeyError):
+        walls = []
+    if walls:
+        return FLOOR_WALLS * min(walls)
+    walls_m = walls_of(record)
+    rows = record.get("faces") or {}
+    weighted = sorted((t, float((rows.get(n) or {}).get("area_mm2") or 0.0)) for n, t in walls_m.items())
+    total = sum(a for _t, a in weighted)
+    if total <= 0:
+        measured = sorted(walls_m.values())
+        return FLOOR_WALLS * measured[len(measured) // 2] if measured else None
+    seen = 0.0
+    for t, a in weighted:
+        seen += a
+        if seen >= FALLBACK_WALL_SHARE * total:
+            return FLOOR_WALLS * t
+    return FLOOR_WALLS * weighted[-1][0]
+
+
+#: the share of the measured area under the wall the solid fallback's floor is read from (shell_fallback_floor)
+FALLBACK_WALL_SHARE = 0.1
+
+
 def _histogram(surface, zone_list: list[dict], levers: list[dict], diag_m: float, *, limit: float | None = None,
                recount: bool = True, scale: float = 1.0, walls: dict[str, float] | None = None,
                base_m: float | None = None, fits_only: bool = False):
@@ -1359,6 +1448,11 @@ def make_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | None
     levers = list(levers or [])
     zone_list, applied = FA.apply_zones(P.zones(record, tighten=L.tightened(levers)), _used(ai), record,
                                         diag_m=diag_m)
+    fallback = record.get(P.SHELL_FALLBACK_KEY) or {}
+    aside: list[dict] = []
+    if fallback.get("floor_m"):
+        # a shell asked for and not made: the solid is sized with the shell's own floor (SHELL_FALLBACK_KEY)
+        zone_list, aside = P.fallback_floor(zone_list, float(fallback["floor_m"]))
     s, u = float(scale or 1.0), float(beyond or 1.0)
     # NOTE-13: THE CONTROLS the user's words set (contracts/mesh_controls), applied at this one seam by the
     # registry's appliers (the measurement record carries the set into every plan of the run)
@@ -1401,6 +1495,12 @@ def make_plan(record: dict, surface, diag_m: float, *, levers: list[dict] | None
                     scale=s, beyond=u, base_m=base_m)
     if controls:
         plan["controls"] = controls
+    if fallback.get("floor_m"):
+        said = P.fallback_words(aside, float(fallback["floor_m"]))
+        plan[P.SHELL_FALLBACK_KEY] = {"floor_m": float(fallback["floor_m"]), "set_aside": len(aside),
+                                      "why": str(fallback.get("why") or ""), "words": said}
+        if said:
+            plan["words"] = [said, *(plan.get("words") or [])]
     if eased and eased != 1.0:
         plan["eased"] = round(float(eased), 4)           # NOTE-xx: the user's no-number places, eased for the count
     if sizes:
@@ -3482,6 +3582,12 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             await run.fence("deliver builder outcome")
             outcome = run.outcome(produced_deliverable=True, exhausted=False, failure_marker="")
             return outcome.produced_deliverable, (outcome.terminal_value or BUILD_FAILED), outcome
+    if mesh_as_of(state) == "shell" and shelled is not None and not shelled.get("made"):
+        # a shell asked for and not made: the solid delivered instead is sized with the shell's own floor, so its
+        # slivers, tiny edges and small rounds set no size (fea_plan SHELL_FALLBACK_KEY), said in the plan's words
+        floor_m = shell_fallback_floor(ws, record)
+        if floor_m:
+            record[P.SHELL_FALLBACK_KEY] = {"floor_m": float(floor_m), "why": str(shelled.get("why") or "")}
     # AI-fea-9 / PLAN-fea-29: the element sizes the user asked for, part by part, tied to the parts by the vision
     # model from the parts' facts and pictures, checked by the rules; nothing applied when it cannot be read
     part_sizes = (read_early if read_early is not None else

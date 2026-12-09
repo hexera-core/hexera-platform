@@ -460,6 +460,40 @@ def floored(zone_list: list[dict], floor_m: float, through: float = KEEP_THROUGH
     return out
 
 
+#: A SHELL THAT FELL BACK TO SOLID IS SIZED LIKE THE SHELL: when the user asked for a shell and none could be made
+#: (its mid-surface ran out of time, or could not be made), the solid mesh delivered instead is planned with the shell
+#: route's own floor (engines/shell_plan SHMESH-2: nothing finer than half the plates' wall - its slivers merged,
+#: SHMESH-12): a detail finer than that (a sliver face, a tiny edge, a sub-millimetre round) sets no element size. A
+#: 10-plate milled assembly, 1,546 mm across, fell back and was sized down to 0.098 mm by its 1,946 sliver faces and
+#: rounds: 10.3 M elements and over an hour of volume fill. The record carries the floor under this key.
+SHELL_FALLBACK_KEY = "shell_fallback"
+#: the zone kinds such a floor sets aside (the parts' own base, an area the user picked and the edges they asked finer
+#: are never set aside: what the user asked wins)
+FALLBACK_DETAIL_KINDS = ("wall", "wall_spot", "hole", "fillet", "notch", "corner", "round", "relief")
+
+
+def fallback_floor(zone_list: list[dict], floor_m: float) -> tuple[list[dict], list[dict]]:
+    """The shell's floor on a solid fallback (SHELL_FALLBACK_KEY): (the zones kept, the detail zones finer than
+    `floor_m` set aside - they size nothing)."""
+    kept, aside = [], []
+    for z in zone_list:
+        if z.get("kind") in FALLBACK_DETAIL_KINDS and float(z.get("size_m") or 0.0) < float(floor_m):
+            aside.append(z)
+        else:
+            kept.append(z)
+    return kept, aside
+
+
+def fallback_words(aside: list[dict], floor_m: float) -> str:
+    """The plain sentence for what the shell's floor set aside on a solid fallback ("" for nothing)."""
+    if not aside:
+        return ""
+    kinds = sorted({KIND_WORDS.get(str(z.get("kind")), str(z.get("kind"))) for z in aside})
+    return (f"The shell could not be made, so the part is meshed solid at the shell's own sizes: {len(aside):,} "
+            f"detail{'s' if len(aside) != 1 else ''} finer than {_mm(floor_m / _MM)} ({', '.join(kinds)}; slivers, "
+            "tiny edges and small rounds) set no element size.")
+
+
 def base_size(diag_m: float, scale: float = 1.0, beyond: float = 1.0) -> float:
     """The base size: PLAN-fea-14's tenth of the part, times PLAN-fea-27's factor, never coarser than
     PLAN-fea-28's fifth of the part; past the accuracy minimums (`beyond` > 1, PLAN-fea-30) times that too,

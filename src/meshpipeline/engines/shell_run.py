@@ -64,8 +64,10 @@ def no_shell_why(record: dict) -> str:
 def words(rec: dict) -> str:
     """What the shell run made, in plain words, for the decision record and the result."""
     if not rec.get("made"):
-        return (f"No shell mesh was made: {rec.get('why') or 'it could not be made'}. A solid mesh is delivered "
-                "instead.")
+        why = str(rec.get("why") or "it could not be made")
+        if why.endswith("as solid instead"):
+            return f"No shell mesh was made: {why}."     # (the extraction's deadline: its own words say the solid)
+        return f"No shell mesh was made: {why}. A solid mesh is delivered instead."
     n, q, t = int(rec.get("elements") or 0), int(rec.get("quads") or 0), int(rec.get("trias") or 0)
     said = f"Shell mesh: {n:,} elements ({q:,} quads, {t:,} triangles) on the mid-surface"
     kept = rec.get("kept_solid") or {}
@@ -74,6 +76,10 @@ def words(rec: dict) -> str:
         c = kept.get("counts") or {}
         said = (f"Shell and solid mesh: {n:,} elements ({q:,} quads, {t:,} triangles on the mid-surface; "
                 f"{int(c.get('solid_elements') or 0):,} 10-node tetrahedra in the thick regions)")
+    late = rec.get("out_of_time") or {}
+    if late.get("bodies"):
+        # the bodies the extraction's work budget ran out on, said first (their shells were not made)
+        said = f"{late['words']} {said}"
     gone = ((rec.get("quality") or {}).get("face_watch") or {}).get("words")
     if gone:
         said = f"{gone} {said}"      # SHMESH-74: faces left out are said first
@@ -254,6 +260,16 @@ def _again(rec: dict, record: dict) -> None:
                solid_bodies=int(verdicts.get("solid", 0)) + sum(len(b.get("solid_regions") or [])
                                                                 for b in record.get("bodies") or []),
                left_out=left_out(record))
+    late = [str(b.get("body")) for b in record.get("bodies") or [] if b.get("out_of_time")]
+    if late:
+        from meshpipeline.cad import midsurface as ms
+
+        shells = int(verdicts.get("shell", 0)) + int(verdicts.get("mixed", 0))
+        said = ms.out_of_time_words(late, shells, ms.EXTRACT_BUDGET_S / 60.0)
+        rec["out_of_time"] = {"bodies": late, "words": said.replace("are not shelled", "are not in this shell mesh")
+                              .replace("is not shelled", "is not in this shell mesh")}
+    else:
+        rec.pop("out_of_time", None)
 
 
 #: MIXED-12, A SHELL KEEPS ITS THICK REGIONS AS SOLID: when the user asks for a shell, what can be shelled is shell and
@@ -896,6 +912,14 @@ def _deliver_kept(ws: Path, joined, sub: dict, record: dict, rec: dict, *, sourc
         rec["why"] = "the solver files could not all be written"
 
 
+def _seed(ws: Path) -> None:
+    # SHELL CACHE: the stage's extraction, copied into this run's folder (engines/fea_driver.fetch_kept_shell), kept
+    # where extract_file finds it - reused only when its key is this run's own
+    from meshpipeline.cad import shell_cache as SC
+
+    SC.seed(Path(ws) / SC.SEED_FOLDER)
+
+
 def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "",
         target: dict | None = None, requirements: dict | None = None) -> dict:
     """Extract, mesh and write the shell of `step` (coordinates `mm_per_unit` mm each) into `workspace`. `target`: the
@@ -920,6 +944,7 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
         out = ws / FOLDER
         out.mkdir(parents=True, exist_ok=True)
         PROG.step("midsurface")
+        _seed(ws)
         record = ms.extract_file(step, out, mm_per_unit=mm_per_unit)
         rec.update(extract_s=round(time.time() - started, 1), advice=str(record.get("advice") or ""))
         _again(rec, record)
@@ -1135,8 +1160,12 @@ def main(argv: list[str] | None = None) -> int:
             step, mm = str(in_millimetres(Path(args[0]), Path(args[1]), mm)), 1.0
         except Exception as exc:  # noqa: BLE001 - meshed in the staged unit, as before
             logger.warning("shell run: the staged solid was not put in millimetres (%s)", type(exc).__name__)
-    run(args[0], step, mm_per_unit=mm, source=Path(args[1]).name, target=target,
-        requirements=with_places(args[0], requirements_in(args[0])))
+    from meshpipeline.cad import midsurface as ms
+
+    # (RE-READ: the extraction's process kept warm through the run, for the re-reads the mesher may call for)
+    with ms.warm_extractions():
+        run(args[0], step, mm_per_unit=mm, source=Path(args[1]).name, target=target,
+            requirements=with_places(args[0], requirements_in(args[0])))
     return 0
 
 

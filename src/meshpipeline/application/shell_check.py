@@ -39,6 +39,17 @@ PLAN_FILE = "shell/plan_inputs.json"
 PLAN_INPUTS = "plan_inputs.json"
 #: Its states.
 MEASURING, READY, UNAVAILABLE = "measuring", "ready", "unavailable"
+#: BACKGROUND MID-SURFACE (the cofounder's call, 8 Dec): the extraction starts as soon as the user picks FEA - not at
+#: upload - or says shell / mid-surface, in the background: nothing new on the stage (view_for shows a check only for
+#: a said shell), the steps that need it just finish sooner - the check, the preview and the run reuse the one result
+#: (cad/shell_cache: the same faces and settings). A part that then goes CFD or solid stops it quietly (cancel_quietly).
+BACKGROUND_ON_FEA = True
+#: the status of a check stopped that way (as if never started: a shell said later starts it again)
+CANCELLED = "cancelled"
+#: a stop asked for: {"run": the check's run token}; the worker reads it while the extraction runs
+CANCEL_FILE = "shell/cancel.json"
+#: how often the worker reads it, seconds
+CANCEL_POLL_S = 2.0
 #: SHSTAGE-2: the shell check's own time limit, seconds. The extraction takes up to about ten minutes on the
 #: biggest parts of the training corpus (sh0020/21: 528 s); past this the stage says the mid-surface could not be
 #: drawn, and the run still makes the shell itself.
@@ -104,10 +115,12 @@ def start(session_id: str, owner_id: str, *, facts: dict | None, interpretation:
         _store_json(key(session_id, STATUS_FILE), {"status": UNAVAILABLE, "reason": "triangles",
                                                    "written_at": time.time()})
         return False
+    import uuid
+
     from meshpipeline.contracts import geometry_check as seam
 
     _store_json(key(session_id, STATUS_FILE), {"status": MEASURING, "started_at": time.time(),
-                                               "written_at": time.time()})
+                                               "written_at": time.time(), "run": uuid.uuid4().hex})
     if not seam.enqueue_shell_check(session_id=session_id, owner_id=owner_id, interpretation=interpretation):
         _store_json(key(session_id, STATUS_FILE), {"status": UNAVAILABLE, "reason": "the shell check is not set up "
                                                    "on this deployment", "written_at": time.time()})
@@ -123,15 +136,18 @@ def run_shell_check(*, session_id: str, owner_id: str = "", interpretation: dict
     from meshpipeline.contracts.object_storage import get_object_store
 
     started = time.time()
+    run_token = str((_status_of(session_id) or {}).get("run") or "")
     try:
         stored = gc.read_check(session_id) or {}
         with tempfile.TemporaryDirectory(prefix="shell_check_") as tmp:
             work = Path(tmp)
             cad, mm_per_unit = _cad_of(stored, interpretation, work)
             out = work / "out"
-            proc = subprocess.run([sys.executable, "-m", "meshpipeline.cad.shell_preview", str(cad), str(out),
-                                   repr(float(mm_per_unit))], capture_output=True, text=True,
-                                  timeout=SHELL_CHECK_LIMIT_S, check=False)
+            proc = _preview(cad, out, mm_per_unit, session_id, run_token)
+            if proc is None:
+                # BACKGROUND MID-SURFACE: stopped quietly (the part went CFD or solid); its status already says so
+                logger.info("shell check stopped (the part is not a shell now) - session=%s", session_id)
+                return {"status": CANCELLED}
             if proc.returncode != 0 or not (out / "shell.json").exists():
                 raise RuntimeError(f"the shell check stopped (exit {proc.returncode}): {proc.stderr[-300:]}")
             record = json.loads((out / "shell.json").read_text())
@@ -140,6 +156,7 @@ def run_shell_check(*, session_id: str, owner_id: str = "", interpretation: dict
             store.upload_file(local_path=out / "shell.json", object_key=key(session_id, RECORD_FILE))
             store.upload_file(local_path=out / "midsurface.brep", object_key=key(session_id, SURFACE_FILE))
             store.upload_file(local_path=out / "overlay.json", object_key=key(session_id, OVERLAY_FILE))
+            _keep_for_run(store, owner_id, out)
             # SHSTAGE-n (card size): the shell plan's inputs, kept for a size typed later; its count with nothing typed in the
             # summary the stage reads
             inputs = _read_json_file(out / PLAN_INPUTS)
@@ -159,6 +176,67 @@ def run_shell_check(*, session_id: str, owner_id: str = "", interpretation: dict
     _store_json(key(session_id, STATUS_FILE), status)
     logger.info("shell check %s - session=%s in %.1fs", status["status"], session_id, time.time() - started)
     return {"status": status["status"]}
+
+
+def _preview(cad: Path, out: Path, mm_per_unit: float, session_id: str, run_token: str):
+    """cad/shell_preview in a child, stopped at SHELL_CHECK_LIMIT_S (subprocess.TimeoutExpired, as before) or - None -
+    when this check is cancelled (cancel_quietly) while it runs."""
+    proc = subprocess.Popen([sys.executable, "-m", "meshpipeline.cad.shell_preview", str(cad), str(out),
+                             repr(float(mm_per_unit))], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    end = time.monotonic() + SHELL_CHECK_LIMIT_S
+    try:
+        while True:
+            try:
+                stdout, stderr = proc.communicate(timeout=CANCEL_POLL_S)
+                return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+            except subprocess.TimeoutExpired:
+                pass
+            if run_token and _cancelled(session_id, run_token):
+                return None
+            if time.monotonic() >= end:
+                raise subprocess.TimeoutExpired(proc.args, SHELL_CHECK_LIMIT_S)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+
+
+def _cancelled(session_id: str, run_token: str) -> bool:
+    try:
+        from meshpipeline.contracts.object_storage import get_object_store
+
+        got = json.loads(get_object_store().get_bytes(object_key=key(session_id, CANCEL_FILE)))
+    except Exception:  # noqa: BLE001 - none asked for (or unreadable): it runs on
+        return False
+    return isinstance(got, dict) and str(got.get("run") or "") == run_token
+
+
+def cancel_quietly(session_id: str) -> bool:
+    """BACKGROUND MID-SURFACE: the part went CFD or solid - a check still measuring is stopped (its worker reads the
+    stop within CANCEL_POLL_S) and its status set CANCELLED, as if never started. Nothing is said. True when one was
+    stopped; never raises."""
+    try:
+        status = _status_of(session_id) or {}
+        if status.get("status") != MEASURING:
+            return False
+        _store_json(key(session_id, CANCEL_FILE), {"run": str(status.get("run") or ""), "written_at": time.time()})
+        _store_json(key(session_id, STATUS_FILE), {"status": CANCELLED, "written_at": time.time()})
+        return True
+    except Exception as exc:  # noqa: BLE001 - not stopped: it ends by itself, unseen
+        logger.info("shell check: not stopped (%s)", type(exc).__name__)
+        return False
+
+
+def _keep_for_run(store, owner_id: str, out: Path) -> None:
+    """BACKGROUND MID-SURFACE: the check's extraction kept as the owner's copy (cad/shell_cache keep_remote), where the
+    run finds it by the part's faces (engines/fea_driver.fetch_kept_shell). Never raises."""
+    from meshpipeline.cad import shell_cache as SC
+
+    try:
+        finger = (out / SC.LOCATOR_FILE).read_text().strip()
+    except OSError:
+        return
+    SC.keep_remote(store, SC.remote_prefix(owner_id, finger), out)
 
 
 def _read_json_file(path: Path) -> dict | None:
@@ -617,7 +695,7 @@ def start_if_asked(session_id: str, owner_id: str, *, facts: dict | None, messag
 
     if not isinstance((facts or {}).get(MESH_AS_KEY), dict) or not wants_shell(facts, messages):
         return False
-    if _status_of(session_id) is not None:
+    if (_status_of(session_id) or {}).get("status", CANCELLED) != CANCELLED:
         return False
     return start(session_id, owner_id, facts=facts, interpretation=interpretation)
 

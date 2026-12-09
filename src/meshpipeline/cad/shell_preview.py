@@ -169,16 +169,37 @@ def run(path: Path | str, out_dir: Path | str, *, mm_per_unit: float) -> dict:
     started = time.time()
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    from meshpipeline.cad import shell_cache as SC
+
     shape = read_cad(Path(path))
     names = face_names(shape)
+    # SHELL CACHE: the same geometry extracted before (a check again, the run, a rerun) is reused; the names are the
+    # extraction's own (face_names), so the key is the run's too
+    key = got = alias = finger = None
     try:
-        record, surface = ms.extract(shape, mm_per_unit=mm_per_unit, names=names)
-    except Exception as exc:  # noqa: BLE001 - SHELL-6: never fail; the part is meshed solid, with the reason
-        logger.warning("shell check: the extraction failed (%s)", exc)
-        record = ms.solid_record(shape, f"the mid-surface could not be extracted ({type(exc).__name__})")
-        surface = ms._compound([])
-    BRepTools.Write_s(surface, str(out / ms.SURFACE_FILE))
-    (out / ms.RECORD_FILE).write_text(json.dumps(record, indent=1, sort_keys=True))
+        key, alias, finger = SC.keys_of(shape, mm_per_unit=mm_per_unit)
+        got = SC.lookup(key, out, alias=alias)
+    except Exception as exc:  # noqa: BLE001 - a miss: extracted as before
+        logger.info("shell check: the shell cache was not read (%s)", type(exc).__name__)
+    if got is not None:
+        from OCP.BRep import BRep_Builder
+        from OCP.TopoDS import TopoDS_Shape
+
+        record, surface = got[0], TopoDS_Shape()
+        BRepTools.Read_s(surface, str(got[1]), BRep_Builder())
+    else:
+        made = False
+        try:
+            record, surface = ms.extract(shape, mm_per_unit=mm_per_unit, names=names)
+            made = True
+        except Exception as exc:  # noqa: BLE001 - SHELL-6: never fail; the part is meshed solid, with the reason
+            logger.warning("shell check: the extraction failed (%s)", exc)
+            record = ms.solid_record(shape, f"the mid-surface could not be extracted ({type(exc).__name__})")
+            surface = ms._compound([])
+        BRepTools.Write_s(surface, str(out / ms.SURFACE_FILE))
+        (out / ms.RECORD_FILE).write_text(json.dumps(record, indent=1, sort_keys=True))
+        if key is not None and made and SC.remember(key, out / ms.RECORD_FILE, out / ms.SURFACE_FILE, alias=alias):
+            SC.write_keys(out, key, alias, finger)
     diag = float(record.get("diag_mm") or 0.0)
     if diag <= 0:
         from OCP.Bnd import Bnd_Box
