@@ -12,6 +12,11 @@ each child writes its answers to a file - plain values pickled, OpenCASCADE shap
 parent reads them back in item order. A forked child sees the parent's memory as it was (copy on write), so `fn` may
 read anything the parent built. It must not rely on changing it: a child's changes stay in the child.
 
+THE MACHINE AS A CONTAINER SEES IT (`limits`): the CPUs and memory come from the process's cgroup (v2 cpu.max /
+memory.max less memory.current; v1 the cfs quota / limit_in_bytes less usage_in_bytes) and its CPU affinity, never from
+/proc/meminfo or the cpu count alone - inside a container those can be the host's. Where no limit can be read and none
+is stated (MEMORY_ENV), no pool is made. A child killed from outside turns the pool off for the rest of the process.
+
 SHELL-61: OpenCASCADE's thread pool is held to its calling thread while the extraction runs, so a fork copies no
 worker thread's locks; numpy's BLAS pools run on one thread in the extraction's process (child_environment).
 """
@@ -29,15 +34,31 @@ logger = logging.getLogger(__name__)
 #: the most children at once. Measured (Dec 2026, 19 parts at 1-32 workers, same answer at every count): the time
 #: stops falling at 8-16 children; 32 helps only 20-body assemblies a little (51 -> 48 s)
 MAX_WORKERS = 16
-#: the memory each child is planned to need on top of the parent's, MB: the largest child measured (a 4,000-face
-#: plate) peaked at 1.24 GB, most at 0.2-0.7 GB. With KEEP_FREE_MB a 16 GB machine gets about 8 children, 32 GB 16
-WORKER_MB = 1300.0
-#: memory kept free for the parent (peaks at ~1.2 GB) and the rest of the machine, MB
+#: the least memory each child is planned to need on top of the parent's, MB. A child is planned at the PARENT'S OWN
+#: SIZE when that is more: it is forked from a parent holding the whole model, and the copy-on-write pages it touches
+#: become its own. Measured on satbox.step (6 plates; the whole process tree's PSS, sampled every 0.1 s): parent 0.3 GB;
+#: tree peak 0.41 / 0.46 / 0.51 / 0.53 GB at 1 / 2 / 4 / 8 workers - about 20 MB more per child. The largest child seen
+#: on the benchmark (a 4,000-face plate, parent 1.2 GB) reached 1.24 GB resident - its parent's size
+WORKER_MB = 400.0
+#: memory kept free for the parent's own growth (under 0.1 GB over its size on satbox) and the machine, MB
 KEEP_FREE_MB = 2048.0
 #: fewer pieces than this are made here (a fork and its files cost more than a few pieces)
 MIN_ITEMS = 24
 #: the environment variable that sets the children (0 or 1: none, everything here, as before)
 WORKERS_ENV = "HEXERA_SHELL_WORKERS"
+#: the environment variable that states the memory this run may use, MB - for a machine whose own files cannot say it
+#: (a sandbox with no readable cgroup). The children are planned in it, less what this process already holds
+MEMORY_ENV = "HEXERA_SHELL_MEMORY_MB"
+#: the children when no limit can be read (no cgroup file, no MEMORY_ENV): none - every piece made here, as this route
+#: did before the pool. A container's /proc/meminfo and cpu count can be the HOST's, so they alone never size a pool
+UNKNOWN_LIMIT_WORKERS = 1
+#: where the cgroup files are
+CGROUP_ROOT = "/sys/fs/cgroup"
+#: a cgroup v1 "no limit" reads as a number near 2**63
+_V1_NO_LIMIT = 1 << 60
+#: set when a child was killed from outside (SIGKILL: the memory killer, most likely): from then on this process makes
+#: its pieces here - a second attempt never forks again
+_POOL_OFF = {"off": False}
 
 
 class _Shape:
@@ -60,13 +81,156 @@ def _available_mb() -> float:
     return 0.0
 
 
+def _read(path: str) -> str | None:
+    try:
+        with open(path) as fh:
+            return fh.read().strip()
+    except OSError:
+        return None
+
+
+def _cgroup_dirs(controller: str) -> list[str]:
+    """This process's cgroup folders for `controller` (v2: the unified tree, controller ""), its own first, then each
+    parent up to the root - the folders that exist. [] when /proc/self/cgroup cannot be read."""
+    text = _read("/proc/self/cgroup")
+    if text is None:
+        return []
+    dirs: list[str] = []
+    for line in text.splitlines():
+        parts = line.split(":", 2)
+        if len(parts) != 3:
+            continue
+        hid, ctrls, path = parts
+        if controller == "" and not (hid == "0" and ctrls == ""):
+            continue
+        if controller and controller not in ctrls.split(","):
+            continue
+        base = CGROUP_ROOT if controller == "" else os.path.join(CGROUP_ROOT, ctrls)
+        if controller and not os.path.isdir(base):
+            base = os.path.join(CGROUP_ROOT, controller)
+        rel = path.strip("/")
+        while True:
+            d = os.path.join(base, rel) if rel else base
+            if os.path.isdir(d) and d not in dirs:
+                dirs.append(d)
+            if not rel:
+                break
+            rel = os.path.dirname(rel)
+    return dirs
+
+
+def _cgroup_memory_mb() -> float | None:
+    """The memory this process's cgroups still allow, MB (limit less use, the tightest level); inf when the cgroup is
+    readable and sets no limit; None when no cgroup memory file can be read (unknown)."""
+    free, known = float("inf"), False
+    for d in _cgroup_dirs(""):                                           # v2
+        cap, used = _read(os.path.join(d, "memory.max")), _read(os.path.join(d, "memory.current"))
+        if cap is None and used is None:
+            continue
+        known = True
+        if cap and cap != "max" and used is not None:
+            try:
+                free = min(free, (float(cap) - float(used)) / 2**20)
+            except ValueError:
+                pass
+    for d in _cgroup_dirs("memory"):                                     # v1
+        cap, used = _read(os.path.join(d, "memory.limit_in_bytes")), _read(os.path.join(d, "memory.usage_in_bytes"))
+        if cap is None:
+            continue
+        known = True
+        try:
+            if float(cap) < _V1_NO_LIMIT and used is not None:
+                free = min(free, (float(cap) - float(used)) / 2**20)
+        except ValueError:
+            pass
+    return max(0.0, free) if known else None
+
+
+def _cgroup_cpus() -> float | None:
+    """The CPUs this process's cgroups allow (quota / period, the tightest level); inf when readable with no quota;
+    None when no cgroup CPU file can be read."""
+    cpus, known = float("inf"), False
+    for d in _cgroup_dirs(""):                                           # v2: "max 100000" or "200000 100000"
+        text = _read(os.path.join(d, "cpu.max"))
+        if text is None:
+            continue
+        known = True
+        q = text.split()
+        if len(q) == 2 and q[0] != "max":
+            try:
+                cpus = min(cpus, float(q[0]) / float(q[1]))
+            except (ValueError, ZeroDivisionError):
+                pass
+    for d in _cgroup_dirs("cpu"):                                        # v1
+        quota, period = _read(os.path.join(d, "cpu.cfs_quota_us")), _read(os.path.join(d, "cpu.cfs_period_us"))
+        if quota is None:
+            continue
+        known = True
+        try:
+            if float(quota) > 0 and period:
+                cpus = min(cpus, float(quota) / float(period))
+        except (ValueError, ZeroDivisionError):
+            pass
+    return cpus if known else None
+
+
+def _own_mb() -> float:
+    """This process's resident memory, MB."""
+    for line in (_read("/proc/self/status") or "").splitlines():
+        if line.startswith("VmRSS:"):
+            return float(line.split()[1]) / 1024.0
+    return 0.0
+
+
+def _cores() -> int:
+    try:
+        n = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        n = os.cpu_count() or 1
+    return max(1, n)
+
+
+def limits() -> dict:
+    """What this machine lets the pool use, read as a container sees it: `cpus` (the CPUs this process may run on, cut
+    to the cgroup's quota), `free_mb` (MemAvailable, cut to the cgroup's limit less its use and to MEMORY_ENV less this
+    process), and `known` - False when neither a cgroup file nor MEMORY_ENV says a limit (a sandbox: /proc/meminfo and
+    the cpu count may be the host's)."""
+    cpus: float = float(_cores())
+    quota = _cgroup_cpus()
+    if quota is not None:
+        cpus = min(cpus, max(1.0, quota))
+    free = _available_mb() or float("inf")
+    cg = _cgroup_memory_mb()
+    if cg is not None:
+        free = min(free, cg)
+    env = os.environ.get(MEMORY_ENV, "").strip()
+    stated = None
+    if env:
+        try:
+            stated = float(env)
+        except ValueError:
+            stated = None
+    if stated is not None and stated > 0:
+        free = min(free, max(0.0, stated - _own_mb()))
+    return {"cpus": max(1, int(cpus)), "free_mb": free,
+            "known": cg is not None or quota is not None or (stated is not None and stated > 0)}
+
+
+def pool_off() -> bool:
+    """True once a child of this process was killed from outside: the pieces are made here from then on."""
+    return _POOL_OFF["off"]
+
+
 def workers(n_items: int, min_items: int = MIN_ITEMS, worker_mb: float = WORKER_MB) -> int:
-    """How many children to share `n_items` pieces among: the cores, the memory free (WORKER_MB each, KEEP_FREE_MB
-    kept), MAX_WORKERS and the pieces themselves; WORKERS_ENV overrides the cores and MAX_WORKERS. 1: no child."""
+    """How many children to share `n_items` pieces among: the CPUs and the memory this process may use as a container
+    sees them (`limits`: each child planned at `worker_mb` or this process's own size, the larger; KEEP_FREE_MB kept),
+    MAX_WORKERS and the pieces themselves; WORKERS_ENV overrides the CPUs and MAX_WORKERS, never the memory. No limit readable (no cgroup, no MEMORY_ENV): UNKNOWN_LIMIT_
+    WORKERS unless WORKERS_ENV says. After a child was killed (pool_off): 1. 1: no child."""
     import multiprocessing as mp
 
-    if n_items < max(2, min_items) or "fork" not in mp.get_all_start_methods():
+    if n_items < max(2, min_items) or "fork" not in mp.get_all_start_methods() or pool_off():
         return 1
+    lim = limits()
     env = os.environ.get(WORKERS_ENV, "").strip()
     if env:
         try:
@@ -75,9 +239,13 @@ def workers(n_items: int, min_items: int = MIN_ITEMS, worker_mb: float = WORKER_
             want = 0
         if want <= 1:
             return 1
+    elif not lim["known"]:
+        want = min(UNKNOWN_LIMIT_WORKERS, lim["cpus"])
     else:
-        want = min(MAX_WORKERS, os.cpu_count() or 1)
-    by_memory = int(max(0.0, _available_mb() - KEEP_FREE_MB) // max(worker_mb, 1.0))
+        want = min(MAX_WORKERS, lim["cpus"])
+    free = lim["free_mb"]
+    plan = max(worker_mb, _own_mb(), 1.0)          # a child may come to hold what its parent holds
+    by_memory = MAX_WORKERS if free == float("inf") else int(max(0.0, free - KEEP_FREE_MB) // plan)
     return max(1, min(want, by_memory, n_items))
 
 
@@ -210,6 +378,8 @@ def fork_map(fn: Callable[[Any], Any], items: list, *, n_workers: int | None = N
 
     items = list(items)
     w = workers(len(items), min_items, worker_mb) if n_workers is None else max(1, min(int(n_workers), len(items)))
+    if pool_off():
+        w = 1                                       # a child was killed here before: no pool again
     forkable = "fork" in mp.get_all_start_methods()
     pinned = n_workers is not None and int(n_workers) <= 1
     few = n_workers is None and len(items) < max(2, min_items)
@@ -239,11 +409,18 @@ def fork_map(fn: Callable[[Any], Any], items: list, *, n_workers: int | None = N
             p = ctx.Process(target=run, daemon=False)      # (a body's worker forks its general join)
             p.start()
             procs.append(p)
+        killed = 0
         for p in procs:
             p.join(None if deadline is None else max(0.0, deadline - time.monotonic()))
             if p.is_alive():
                 late = True
                 _stop(p)
+            elif (p.exitcode or 0) < 0:
+                killed += 1                         # killed from outside (SIGKILL: the memory killer, most likely)
+        if killed:
+            _POOL_OFF["off"] = True
+            logger.warning("shell: %d of %d workers making the %s were killed (memory, most likely); their pieces are "
+                           "made here, and this run uses no more workers", killed, w, what)
         for k in range(w):
             base = os.path.join(tmp, f"w{k}")
             for i in range(len(items)):

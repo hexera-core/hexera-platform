@@ -116,9 +116,91 @@ def test_one_worker_or_few_pieces_make_everything_here(monkeypatch):
     assert fmod.workers(fmod.MIN_ITEMS - 1) == 1
 
 
-@pytest.mark.parametrize(("free_gb", "cores", "want"), [(30.0, 32, 16), (30.0, 12, 12), (13.0, 16, 8), (2.0, 16, 1)])
-def test_up_to_16_children_as_the_free_memory_allows(monkeypatch, free_gb, cores, want):
+@pytest.fixture(autouse=True)
+def _pool_on(monkeypatch):
+    monkeypatch.setattr(fmod, "_POOL_OFF", {"off": False})
+
+
+GIB = 2**30
+
+
+def _container(monkeypatch, tmp_path, *, cpus: float | None, mem_gib: float | None, used_gib: float = 0.5,
+               parent_mb: float = 300.0, version: int = 2):
+    """A fake container: the host has 32 cores and 128 GB (what /proc says inside one); its cgroup files - or none -
+    in tmp_path."""
+    real = fmod._read
     monkeypatch.delenv(fmod.WORKERS_ENV, raising=False)
-    monkeypatch.setattr(fmod, "_available_mb", lambda: free_gb * 1024.0)
-    monkeypatch.setattr(fmod.os, "cpu_count", lambda: cores)
-    assert fmod.workers(1000) == want                       # a 16 GB machine (~13 GB free): about 8
+    monkeypatch.delenv(fmod.MEMORY_ENV, raising=False)
+    monkeypatch.setattr(fmod, "CGROUP_ROOT", str(tmp_path))
+    monkeypatch.setattr(fmod, "_available_mb", lambda: 128 * 1024.0)
+    monkeypatch.setattr(fmod, "_cores", lambda: 32)
+    monkeypatch.setattr(fmod, "_own_mb", lambda: parent_mb)
+    if cpus is None and mem_gib is None:
+        own = None                                                    # a sandbox: no cgroup file at all
+    elif version == 2:
+        own = "0::/"
+        (tmp_path / "cpu.max").write_text(f"{int(cpus * 100000)} 100000\n" if cpus else "max 100000\n")
+        (tmp_path / "memory.max").write_text(f"{int(mem_gib * GIB)}\n" if mem_gib else "max\n")
+        (tmp_path / "memory.current").write_text(f"{int(used_gib * GIB)}\n")
+    else:
+        own = "5:memory:/\n4:cpu,cpuacct:/"
+        (tmp_path / "memory").mkdir()
+        (tmp_path / "cpu,cpuacct").mkdir()
+        (tmp_path / "memory" / "memory.limit_in_bytes").write_text(f"{int(mem_gib * GIB) if mem_gib else 2**63 - 4096}")
+        (tmp_path / "memory" / "memory.usage_in_bytes").write_text(f"{int(used_gib * GIB)}")
+        (tmp_path / "cpu,cpuacct" / "cpu.cfs_quota_us").write_text(f"{int(cpus * 100000) if cpus else -1}")
+        (tmp_path / "cpu,cpuacct" / "cpu.cfs_period_us").write_text("100000")
+    monkeypatch.setattr(fmod, "_read", lambda p: own if p == "/proc/self/cgroup" else real(p))
+
+
+@pytest.mark.parametrize(("cpus", "mem_gib", "want"), [(2, 4, 2), (4, 8, 4), (8, 32, 8)])
+@pytest.mark.parametrize("version", [2, 1])
+def test_the_pool_is_sized_by_the_containers_limits_not_the_hosts(monkeypatch, tmp_path, cpus, mem_gib, want, version):
+    _container(monkeypatch, tmp_path, cpus=cpus, mem_gib=mem_gib, version=version)
+    assert fmod.limits()["cpus"] == cpus
+    assert fmod.limits()["free_mb"] == pytest.approx((mem_gib - 0.5) * 1024)
+    assert fmod.workers(1000) == want                   # the host's 32 cores / 128 GB never count
+
+
+@pytest.mark.parametrize(("cpus", "mem_gib", "want"), [(2, 4, 1), (4, 8, 4), (8, 32, 8)])
+def test_a_parent_holding_a_big_model_plans_each_child_at_its_own_size(monkeypatch, tmp_path, cpus, mem_gib, want):
+    _container(monkeypatch, tmp_path, cpus=cpus, mem_gib=mem_gib, parent_mb=1200.0)
+    assert fmod.workers(1000) == want                   # 4 GB: (3.5 GB - 2 GB) / 1.2 GB = 1
+
+
+def test_no_cgroup_and_no_stated_memory_makes_no_pool(monkeypatch, tmp_path):
+    _container(monkeypatch, tmp_path, cpus=None, mem_gib=None)
+    assert not fmod.limits()["known"]
+    assert fmod.workers(1000) == fmod.UNKNOWN_LIMIT_WORKERS == 1
+
+
+def test_a_stated_memory_sizes_the_pool_where_no_cgroup_can_be_read(monkeypatch, tmp_path):
+    _container(monkeypatch, tmp_path, cpus=None, mem_gib=None)
+    monkeypatch.setenv(fmod.MEMORY_ENV, "4096")
+    assert fmod.limits()["known"]
+    assert fmod.workers(1000) == 4                      # (4096 - 300 MB held - 2048 kept) / 400
+
+
+def test_a_cgroup_with_no_limit_leaves_the_machine_to_say(monkeypatch, tmp_path):
+    _container(monkeypatch, tmp_path, cpus=0, mem_gib=0)  # "max" in both: a VM, nothing set
+    assert fmod.limits()["known"]
+    assert fmod.workers(1000) == fmod.MAX_WORKERS
+
+
+def test_a_pool_whose_children_are_all_killed_still_gives_the_answer_and_forks_no_more():
+    import signal
+
+    parent = os.getpid()
+
+    def killed(x):
+        if os.getpid() != parent:
+            os.kill(os.getpid(), signal.SIGKILL)       # as the memory killer does
+        return (x, os.getpid())
+
+    got = fmod.fork_map(killed, list(range(30)), n_workers=4)
+    assert [v for v, _pid in got] == list(range(30))
+    assert {pid for _v, pid in got} == {parent}        # every piece made here
+    assert fmod.pool_off()
+    assert fmod.workers(1000) == 1
+    again = fmod.fork_map(lambda x: (x, os.getpid()), list(range(30)), n_workers=4)
+    assert again == [(x, parent) for x in range(30)]   # the second attempt: no pool, no fork
