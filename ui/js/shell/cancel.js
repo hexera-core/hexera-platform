@@ -45,7 +45,14 @@ export function confirmCancel(jobId, { onError } = {}) {
     } catch (e) {
       go.disabled = false;
       go.textContent = "Cancel run";
-      (onError || ((msg) => alert(msg)))("Could not cancel the run: " + e.message);
+      // said in plain words, in the dialog itself when no one else takes it: never a browser alert or a raw error
+      const msg = "I couldn't stop the run just now. Please try again in a moment.";
+      if (onError) onError(msg);
+      else {
+        let err = m.querySelector(".v-acc-err");
+        if (!err) { err = document.createElement("p"); err.className = "v-acc-err"; err.setAttribute("role", "alert"); m.querySelector(".row2").before(err); }
+        err.textContent = msg;
+      }
     }
   };
 }
