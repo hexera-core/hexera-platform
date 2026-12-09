@@ -148,6 +148,77 @@ def _seg_dist(P: np.ndarray, A: np.ndarray, B: np.ndarray) -> np.ndarray:
     return np.linalg.norm(P[:, None, :] - near, axis=2).min(axis=1)
 
 
+#: SHMESH-168: NO HOLE CHANGES ITS SHAPE OR SIZE. A rim found (SHMESH-146) may still be off its CAD line - a ring cut
+#: by an edge left a hole 6 mm across 8 mm off and others dented, and passed. The mesh's free edges along a rim are
+#: the ones whose two nodes lie on it (within RIM_TRUE_SPAN of the rim's span); every point of the rim must lie within
+#: that much plus the edge's own sag (a chord of length L across a rim of span D lies L^2 / (4 D) inside it) of one of
+#: them. A rim with over RIM_TRUE_MISS of its points further off is a wrong part, as a lost one is
+RIM_TRUE = True
+RIM_TRUE_SPAN = 0.03
+RIM_TRUE_MISS = 0.02
+
+
+def _seg_near(P: np.ndarray, A: np.ndarray, B: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(distance from each point to the nearest of the segments A[i]-B[i], that segment's length)."""
+    d = B - A
+    L2 = np.maximum(np.einsum("ij,ij->i", d, d), 1e-300)
+    t = np.clip(np.einsum("pij,ij->pi", P[:, None, :] - A[None], d) / L2, 0.0, 1.0)
+    near = A[None] + t[..., None] * d[None]
+    dist = np.linalg.norm(P[:, None, :] - near, axis=2)
+    k = dist.argmin(axis=1)
+    return dist[np.arange(len(P)), k], np.sqrt(L2[k])
+
+
+def _near_chunks(P: np.ndarray, A: np.ndarray, B: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    dist, seg = np.empty(len(P)), np.empty(len(P))
+    step = max(1, 2_000_000 // max(len(A), 1))
+    for s in range(0, len(P), step):
+        dist[s:s + step], seg[s:s + step] = _seg_near(P[s:s + step], A, B)
+    return dist, seg
+
+
+def rims_off(mesh: ShellMesh, rims: list[list[np.ndarray]], skip: set[int] | frozenset = frozenset()
+             ) -> list[tuple[int, float]]:
+    """SHMESH-168: the rims (each a list of (m, 3) point runs, mm, one per CAD curve, dense along it; `skip`: indices
+    already lost or pinholes) the mesh keeps open but not on their CAD line and size. Returns [(index, the share of
+    the rim off)]."""
+    if not rims or not RIM_TRUE:
+        return []
+    users = edge_users(mesh)
+    free = np.array([k for k, u in users.items() if len(u) == 1], dtype=np.int64).reshape(-1, 2)
+    if not len(free):
+        return []
+    A, B = mesh.xyz[free[:, 0]], mesh.xyz[free[:, 1]]
+    lo_e, hi_e = np.minimum(A, B), np.maximum(A, B)
+    out: list[tuple[int, float]] = []
+    for i, runs in enumerate(rims):
+        runs = [np.asarray(r, dtype=float).reshape(-1, 3) for r in runs if len(r)]
+        if i in skip or not runs:
+            continue
+        P = np.vstack(runs)
+        span = float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
+        if span <= 0:
+            continue
+        tol = RIM_TRUE_SPAN * span
+        near = np.flatnonzero(((lo_e <= P.max(axis=0) + tol) & (hi_e >= P.min(axis=0) - tol)).all(axis=1))
+        on = np.zeros(0, dtype=np.int64)
+        if len(near):
+            # (the rim's own line: its runs as segments)
+            SA_ = np.vstack([r[:-1] for r in runs if len(r) > 1])
+            SB_ = np.vstack([r[1:] for r in runs if len(r) > 1])
+            da, _l = _near_chunks(A[near], SA_, SB_)
+            db, _l = _near_chunks(B[near], SA_, SB_)
+            on = near[(da <= tol) & (db <= tol)]
+        if not len(on):
+            out.append((i, 1.0))
+            continue
+        dist, seg = _near_chunks(P, A[on], B[on])
+        miss = float((dist > tol + seg ** 2 / (4.0 * span)).mean())
+        if miss > RIM_TRUE_MISS:
+            out.append((i, round(miss, 3)))
+    return out
+
+
 def rims_lost(mesh: ShellMesh, rims: list[np.ndarray], pinholes: list[int] | None = None) -> list[int]:
     """SHMESH-146: the rims (each an (n, 3) array of points along one free loop of the mid-surface, mm) the mesh has
     no free edges along - holes meshed over. Returns their indices."""

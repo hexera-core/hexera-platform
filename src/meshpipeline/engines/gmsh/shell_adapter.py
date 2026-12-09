@@ -4131,6 +4131,9 @@ RIM_CHECK = True
 RIM_SAMPLES_MIN = 4
 RIM_SAMPLES_MAX = 24
 RIM_SAMPLES_PER_MM = 1.0
+#: (SHMESH-168: each free curve's points for the check of a rim's line and size)
+RIM_TRUE_SAMPLES_MIN = 33
+RIM_TRUE_SAMPLES_MAX = 400
 
 
 def _stated(mesh: ShellMesh, rows: list[dict], facts: list[dict], mm: float) -> dict:
@@ -4216,10 +4219,14 @@ def _rim_loops(gmsh, mm: float) -> list[dict]:
         n = int(min(RIM_SAMPLES_MAX, max(RIM_SAMPLES_MIN, math.ceil(length * RIM_SAMPLES_PER_MM))))
         us = float(lo[0]) + (float(hi[0]) - float(lo[0])) * (np.arange(n) + 0.5) / n
         pts = np.asarray(gmsh.model.getValue(1, c, us.tolist()), dtype=float).reshape(-1, 3) * mm
-        got = loops.setdefault(root(c), {"points": [], "faces": set()})
+        got = loops.setdefault(root(c), {"points": [], "faces": set(), "runs": []})
         got["points"].append(pts)
+        # (SHMESH-168: and densely, end to end, for the check of its line and size)
+        m_ = int(min(RIM_TRUE_SAMPLES_MAX, max(RIM_TRUE_SAMPLES_MIN, math.ceil(length * RIM_SAMPLES_PER_MM * 4))))
+        u2 = np.linspace(float(lo[0]), float(hi[0]), m_)
+        got["runs"].append(np.asarray(gmsh.model.getValue(1, c, u2.tolist()), dtype=float).reshape(-1, 3) * mm)
         got["faces"].update(int(t) for t in gmsh.model.getAdjacencies(1, c)[0])
-    return [{"points": np.vstack(v["points"]), "faces": sorted(v["faces"])} for v in loops.values()]
+    return [{"points": np.vstack(v["points"]), "faces": sorted(v["faces"]), "runs": v["runs"]} for v in loops.values()]
 
 
 def _hole_counts(gmsh, tag_of: dict[int, int], rows: list[dict], mm: float, low_mm: float | None,
@@ -9066,6 +9073,12 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     if pin_:
         # (SHMESH-161: loops far smaller than an element - faces meeting a hair apart - sewn shut, not holes)
         quality["rims"]["pinholes_closed"] = len(pin_)
+    # SHMESH-168: a hole kept open but off its CAD line or size is a wrong part too - counted with the lost ones
+    off_rims = shell_mesh.rims_off(mesh, [r_["runs"] for r_ in rims_kept], set(lost_rims) | set(pin_))
+    if off_rims:
+        quality["rims"]["off"] = len(off_rims)
+        quality["rims"]["off_share"] = [d_ for _i, d_ in off_rims[:20]]
+        lost_rims = sorted(set(lost_rims) | {i_ for i_, _d in off_rims})
     if lost_rims:
         # SHMESH-146: a hole meshed over is a wrong part, never a pass: the mesh is invalid (SHMESH-45/116 make it
         # again another way and keep the valid one) and the user is told where
@@ -9077,7 +9090,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         quality["valid"] = False
         quality["within_nastran"] = False
         mesh.notes.insert(0, f"{len(lost_rims)} hole(s) or edge(s) of the mid-surface have no free edge in the mesh "
-                             f"(meshed over) - at {', '.join(str(a_) for a_ in at_[:5])} mm (SHMESH-146).")
+                             f"(meshed over) or one off their CAD line and size - at "
+                             f"{', '.join(str(a_) for a_ in at_[:5])} mm (SHMESH-146/168).")
     quality["per_face"] = shell_quality.per_face(mesh, (sizing or {}).get("low_mm"), (sizing or {}).get("high_mm"),
                                                  aims=lim.aims)
     tria_told = _trias_told(mesh, lim, node_why)
