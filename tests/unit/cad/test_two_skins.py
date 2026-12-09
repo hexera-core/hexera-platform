@@ -410,3 +410,19 @@ def test_a_mid_face_the_slabs_cannot_cut_is_cut_along_the_skins_rims(monkeypatch
     assert got is not None and got.mids
     told = got.summary()
     assert told["pairs_past_a_skin"] == 0 and told["mids_cut_to_both_skins"] == 1
+
+
+def test_a_mid_face_that_does_not_cover_its_pair_gives_way_to_the_next_maker(monkeypatch):
+    def lens(small, big, *_a, **_k):
+        # (a groove floor with two bolt holes: the offset maker gave a 5.8 mm2 lens for a 2,468 mm2 floor)
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+        from OCP.gp import gp_Pln, gp_Pnt
+
+        return [BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, 0), gp_Pln().Axis().Direction()), 0, 1, 0, 1).Face()], None
+
+    monkeypatch.setattr(ms, "offset_mid", lens)
+    monkeypatch.setattr(ms, "offset_skins", lambda *_a: True)
+    monkeypatch.setattr(ms, "fitted_mid_refined", lens)
+    got = ts.read(slanted_rim(), mm_per_unit=1.0)
+    assert got is not None and got.mids
+    assert sum(ms._area(f) for f in got.mids) == pytest.approx(_overlap_area("slanted_rim"), rel=2e-3)
