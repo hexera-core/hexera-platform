@@ -66,7 +66,13 @@ export function tookWords(from, to) {
 /* THREE FIGURES, AS THE CHAT SAYS THEM (S05-04: the panel read 0.582, the chat 0.583 for one value): the server
    writes a measure to four figures (verdict_limits.words, ":.4g") and the chat rounds that to three, so the panel
    rounds the same way - through four figures - and both say 0.583 */
-const three = (v) => Number(Number(Number(v).toPrecision(4)).toPrecision(3)).toString();
+// three significant figures, in plain digits: a figure too small to matter reads 0, never "1.35e-10"
+const three = (v) => {
+  const n = Number(Number(Number(v).toPrecision(4)).toPrecision(3));
+  if (!Number.isFinite(n)) return String(v);
+  if (Math.abs(n) < 1e-4) return "0";
+  return Math.abs(n) >= 1e21 ? n.toString() : n.toLocaleString("en-US", { maximumSignificantDigits: 3, useGrouping: false });
+};
 
 /** What the mesh is made of, in the route's own word (the run box's, contracts/narration.count_noun): a shell's
  *  "shell elements", an FEA mesh's "elements", a flow mesh's "cells". */

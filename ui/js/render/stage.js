@@ -47,6 +47,8 @@ import { returnUploadButton, seatUploadButton } from "./dropzone.js";
 // the plan card's mesh rows in plain words, and the checks a user can act on
 import { cardChecks, planRows } from "./plan_card.js";
 const Run = createRunProgress();
+/* the progress box's header while a change to a delivered mesh is applied (Stage.changeRun) */
+export const CHANGE_TITLE = "Applying your change";
 
 /* The lightbox is its own DOM region (#lb) but too small to be its own module. */
 export function openLightbox(src) {
@@ -170,7 +172,9 @@ export const Stage = {
     // ...and so did the stopped clock and the last event's time
     this.finished=false;this._evt=0;this._t1=0;this._shownMax=0;Run.reset();
     // the repair lane and a repair-only run's shape are the run's own
-    this._rr=null;this._repairOnly=false;},
+    this._rr=null;this._repairOnly=false;
+    // a change to a delivered mesh names its box so (changeRun)
+    this._changeRun=false;},
   // Fill the empty state's format line from the SERVER's capability description. Advisory and
   // best-effort: when capabilities are unavailable the line stays empty and the neutral lead
   // sentence still invites an upload, because the server is the authority on what it accepts.
@@ -1019,6 +1023,11 @@ export const Stage = {
     this._repairRow();
     ROW_KEYS.forEach(k=>{this.rows[k].el.hidden=true;});
     const t=this.proc.querySelector('.proc-title');if(t&&!this._ended)t.textContent='Repairing your CAD';},
+  /* A CHANGE TO A DELIVERED MESH (Send change on the result): the same one progress box, under a header that says it is
+     the user's change being applied - never a bare "Generating mesh" that reads as starting over. */
+  isChangeRun(){return !!this._changeRun;},
+  changeRun(){this.ensureProc();this._changeRun=true;
+    const t=this.proc.querySelector('.proc-title');if(t&&!this._ended)t.textContent=CHANGE_TITLE;},
   /* A RUN WAITING FOR YOUR REVIEW (status pending_review): the repair stopped for an approval. The header says so - never
      "Repair failed", never a running title - and the clock holds, because nothing runs while it waits. `on` false is the
      review answered: the same job runs on, under its running title again, and `live` gives Cancel run back to it. */
@@ -1027,7 +1036,7 @@ export const Stage = {
     this.ensureProc();if(!this.proc||this._ended)return;
     this.proc.classList.toggle('r-review',!!on);
     const t=this.proc.querySelector('.proc-title');
-    if(t)t.textContent=on?'Waiting for your review':this._repairOnly?'Repairing your CAD':'Generating mesh';
+    if(t)t.textContent=on?'Waiting for your review':this._repairOnly?'Repairing your CAD':this._changeRun?CHANGE_TITLE:'Generating mesh';
     const s=this.proc.querySelector('#proc-sub');if(s)s.textContent='';
     const cb=this.proc.querySelector('#proc-cancel');if(cb&&(on||live))cb.hidden=!!on;
     this.finished=!!on;
@@ -1608,7 +1617,9 @@ export const Stage = {
       if(orb)orb.innerHTML='<circle class="end-ring" cx="12" cy="12" r="10"/>'+(END_GLYPH[end]||END_GLYPH.pass);
       // ONE STATEMENT OF THE ENDING: the title says it; the clock beside it is the run's one total time
       this.proc.querySelector('.proc-title').textContent=this._repairOnly?(data.pass?repairTitle:cancelled?'Run cancelled':'Repair failed')
-        :concerns?'Mesh ready, with concerns':asks?`Mesh ready, but ${missed}`:notes?'Mesh ready, with notes':data.pass?'Mesh ready':cancelled?'Run cancelled':'Run failed';
+        :concerns?'Mesh ready, with concerns':asks?`Mesh ready, but ${missed}`:notes?'Mesh ready, with notes':data.pass?'Mesh ready'
+        // a change to a delivered mesh that did not come through: that mesh is still there, as it was
+        :this._changeRun?(cancelled?'Change cancelled':'Change not made'):cancelled?'Run cancelled':'Run failed';
       this.proc.querySelector('#proc-sub').textContent=cancelled&&data.cancelReason?`reason: ${data.cancelReason}`:'';
       this.proc.dataset.attempts=att;
       const cb=this.proc.querySelector('#proc-cancel');if(cb)cb.hidden=true;}

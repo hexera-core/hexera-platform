@@ -252,6 +252,18 @@ export async function requestChange(jobId, { flags = [], comment = "" } = {}) {
            session_id: d.session_id || null };
 }
 
+/** The CAD face under a click on a FINISHED run's mesh: {id, label, sig, highlight} as the intake's face finder
+ *  answers, null when the click is on no face, or {unavailable: true} when the part has no face map (404: an ECXML
+ *  model, say) - there only a round mark can say where. `point` and `normal` are the hit in metres. */
+export async function faceOnMesh(jobId, point, normal) {
+  const r = await apiFetch(`/api/v1/simulation/${jobId}/faces/at`,
+    { method: "POST", headers: headers(), body: JSON.stringify({ point_m: point, normal: normal || null }) });
+  if (r.status === 404) return { unavailable: true };
+  if (!r.ok) throw await readError(r);
+  const d = await r.json();
+  return d && d.id ? d : null;
+}
+
 /** Flag findings, or accept an unreviewed mesh against a stated bar. `mode` distinguishes
  *  them; both re-review the same mesh and return the new job. */
 export async function disputeReview(jobId, { flags = [], comment = "", mode } = {}) {

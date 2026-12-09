@@ -1,0 +1,485 @@
+// Responsibility: The Changes box on a delivered mesh - the faces picked and the spots marked, what to do at each
+// (one click, or the user's own words), Send and Cancel, the mesh held as "being changed" while the change runs, and,
+// on the mesh a change delivered, each changed region ringed with what was done there and a way back to "before".
+// Owns: the marks' and picked faces' drawing on the mesh, and the panel rows that name them.
+// Boundaries: the scene (renderer, picking, camera) is viewer.js's, handed in as `ctx`; sending and cancelling are
+// dispute.js's; which CAD face is under a click is the server's (endpoints.faceOnMesh).
+
+import { esc } from "../core/format.js";
+import { faceOnMesh, getSurface } from "../api/endpoints.js";
+import { lightOn } from "./face_pick.js";
+import { b64f32, b64u32 } from "./scene/vtk_load.js";
+import { cancelChange, sendChange } from "./dispute.js";
+
+/* WHAT THE USER SEES. Two ways to point: "Pick faces" (hover lights the face under the pointer, a click picks it, a
+ * second click drops it) and "Mark a spot" (a round mark). Each picked face or spot is one row beside Send: its number,
+ * its name in plain words, three one-click asks and a line for their own words. The box under the rows is optional
+ * ("anything else"). Send puts their ask in the chat as their message, switches pointing off and holds this mesh as
+ * "being changed" - the run's one progress box in the chat is the only progress. Cancel stops that run and leaves this
+ * mesh as it was. The new mesh opens with each changed place ringed, a plain sentence of what was done there, a Show
+ * that flies to it and Before / After. */
+
+export const ASKS = [["finer", "Finer here"], ["coarser", "Coarser here"], ["quality", "Fix the quality here"]];
+const ASK_WORDS = Object.fromEntries(ASKS);
+const COLS = ["#e8613c", "#f2c744", "#3fa650", "#3f7fd9", "#b455c8", "#38c2c2"];
+const HOVER_RGB = [0.98, 0.62, 0.52];
+
+export const FACE_HINT = "Click a face to pick it · Click it again to drop it · Esc to stop";
+export const SPOT_HINT = "Click the mesh to mark a spot · Drag still rotates · Esc to stop";
+export const NO_FACES = "Faces can't be picked on this part. Mark a spot instead.";
+export const OFF_FACE = "That click wasn't on a face of the part. Try again.";
+export const FACE_FAILED = "I couldn't read that face just now. Try again, or mark a spot.";
+export const BUSY_LINE = "Applying your change. This mesh stays here until the new one is ready.";
+const ASK_PLACEHOLDER = "What should change?";
+const MORE_PLACEHOLDER = "Anything else? (optional)";
+
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const rgbOf = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
+
+/** Where a boundary is, in plain words, from its name - never the name itself. */
+export function placeWords(patch) {
+  const n = String(patch || "").toLowerCase();
+  if (/inlet|intake|inflow/.test(n)) return "the inlet";
+  if (/outlet|exhaust|outflow/.test(n)) return "the outlet";
+  if (/symm/.test(n)) return "the symmetry plane";
+  if (/far.?field|free.?stream|tunnel|domain|ground|floor|^sides?$|^top$|^bottom$/.test(n)) return "the outer boundary";
+  return "the part";
+}
+
+/** A picked face's name in plain words: the server's "Face 12 · round Ø15 mm" reads "Round Ø15 mm face"; a bare id
+ *  ("Face 12", "Region_3") reads "A face" - the row's number tells two apart. */
+export function faceWords(label) {
+  const s = String(label || "").replace(/\s+/g, " ").trim();
+  const m = s.match(/^(?:face|region)[\s_#-]*\d+\s*[·:,-]\s*(.+)$/i);
+  if (m) { const rest = m[1].trim(); return cap(/\b(face|hole|wall|surface|fillet|edge|pipe)\b/i.test(rest) ? rest : rest + " face"); }
+  if (!s || /^(?:face|region)[\s_#-]*\d+$/i.test(s) || /_\d+$/.test(s)) return "A face";
+  return cap(s);
+}
+
+/** What a row asks, in words: its own words win, else the button's. */
+function askOf(it) { return it.note || (it.ask ? ASK_WORDS[it.ask] : ""); }
+
+/** The user's own message for the chat: one line per mark, then the words for everything. */
+export function saidOf(items, comment) {
+  const lines = items.map((it, i) => {
+    const a = askOf(it);
+    return `${i + 1}. ${it.label}${a ? ": " + a : ""}`;
+  });
+  if (comment) lines.push(items.length ? `Anything else: ${comment}` : comment);
+  return lines.join("\n");
+}
+
+/** The Changes section's markup (inside the result panel). `faces`: picking faces is offered. */
+export function changesHtml(job, { faces = true } = {}) {
+  return `<div class="v-sec v-done" id="v-done-${job}" hidden></div>
+    <div class="v-sec v-review" id="v-review-${job}">
+      <div class="v-sec-h">Changes</div>
+      <div class="v-row v-pick" role="group" aria-label="Point at the mesh">
+        <button type="button" class="v-btn" id="v-facebtn-${job}" aria-pressed="false"${faces ? "" : " hidden"}>Pick faces</button>
+        <button type="button" class="v-btn" id="v-selbtn-${job}" aria-pressed="false">Mark a spot</button>
+        <span class="v-brush" id="v-brushrow-${job}" title="How big a marked spot is: it follows your zoom" hidden>Spot size
+          <input type="range" id="v-brush-${job}" min="2" max="30" value="8" aria-label="Spot size">
+          <span id="v-brushlbl-${job}"></span></span>
+      </div>
+      <div class="v-flags" id="v-flags-${job}" hidden></div>
+      <textarea class="v-ask" id="v-ask-${job}" rows="2" maxlength="2000" placeholder="${ASK_PLACEHOLDER}" aria-label="${ASK_PLACEHOLDER}"></textarea>
+      <p class="v-cnote" id="v-cnote-${job}" role="status" hidden></p>
+      <div class="v-row v-act">
+        <button type="button" class="v-btn primary" id="v-submit-${job}" disabled>Send change</button>
+        <button type="button" class="v-btn v-quiet" id="v-cancel-${job}" hidden>Cancel</button>
+      </div>
+    </div>`;
+}
+
+/**
+ * Wire the Changes section to the view. `ctx`: {job, box, host, ren, rw, cam, overlay, entries, pickCell(e, cb),
+ * cellCenter(en, cid), cellNormal(en, cid), ringPd(c, n, r), spherePd(x, y, z, r), worldR(), fmtR(r), units,
+ * maxFlags, spanF, hint(text|null), onArm(), settle(), buildBefore(surf) -> actors, opts}.
+ * Returns {mode, stop, addSpot, count, owns, escape}.
+ */
+export function bindChanges(ctx) {
+  const { job, host, ren, rw, cam } = ctx;
+  const $ = (id) => document.getElementById(id + job);
+  const faceBtn = $("v-facebtn-"), spotBtn = $("v-selbtn-"), brushRow = $("v-brushrow-"), sizeEl = $("v-brush-"),
+    sizeLbl = $("v-brushlbl-"), listEl = $("v-flags-"), askEl = $("v-ask-"), noteEl = $("v-cnote-"),
+    sendBtn = $("v-submit-"), cancelBtn = $("v-cancel-");
+  const toM = /^mm$/i.test(ctx.units || "") ? 1e-3 : 1;       // the mesh's own unit -> metres, for the server
+  const items = [];
+  let mode = null, busy = false, faces = !faceBtn.hidden && !ctx.noFaces, lastR = 0;
+  if (ctx.noFaces) faceBtn.hidden = true;
+  // each mark its own colour: the first one no mark on screen has, so a dropped mark's colour comes back
+  const nextCol = () => COLS.find((c) => !items.some((it) => it.col === c)) || COLS[items.length % COLS.length];
+
+  /* ---------- pointing: which mode ---------- */
+  function setMode(m) {
+    if (m === "face" && !faces) m = null;
+    if (m && busy) return;
+    if (m) ctx.onArm();
+    mode = m;
+    faceBtn.classList.toggle("armed", m === "face"); faceBtn.setAttribute("aria-pressed", String(m === "face"));
+    spotBtn.classList.toggle("armed", m === "spot"); spotBtn.setAttribute("aria-pressed", String(m === "spot"));
+    brushRow.hidden = m !== "spot";
+    host.style.cursor = m ? "crosshair" : "";
+    if (m !== "face") clearHover();
+    ctx.hint(m === "face" ? FACE_HINT : m === "spot" ? SPOT_HINT : null);
+  }
+  faceBtn.onclick = () => setMode(mode === "face" ? null : "face");
+  spotBtn.onclick = () => setMode(mode === "spot" ? null : "spot");
+  sizeEl.oninput = () => { sizeLbl.textContent = ctx.fmtR(ctx.worldR()); };
+
+  function facesOff() {
+    faces = false; faceBtn.hidden = true;
+    if (mode === "face") setMode("spot");
+    say(NO_FACES);
+  }
+  function say(text) { noteEl.textContent = text || ""; noteEl.hidden = !text; }
+
+  /* ---------- a picked face or a marked spot: one item ---------- */
+  function pin(it) {
+    const el = document.createElement("div"); el.className = "v-pin"; el.style.background = it.col;
+    el.onclick = (ev) => { ev.stopPropagation(); listEl.querySelector(`[data-i="${items.indexOf(it)}"] .f-words`)?.focus(); };
+    host.appendChild(el);
+    it.el = el;
+    it.off = ctx.overlay.anchor(el, () => [it.x, it.y, it.z], { normal: () => it.nrm || null });
+  }
+  function full() {
+    if (items.length < ctx.maxFlags) return false;
+    say(`${ctx.maxFlags} marks is the most. Remove one to add another.`);
+    return true;
+  }
+  function addSpot(en, cid) {
+    if (busy || full()) return null;
+    const r = ctx.worldR(), c = ctx.cellCenter(en, cid), nrm = ctx.cellNormal(en, cid);
+    const col = nextCol(), rgb = rgbOf(col), actors = [];
+    [ctx.ringPd(c, nrm, r), ctx.spherePd(c[0], c[1], c[2], r * 0.09)].forEach((pd) => {
+      const mp = vtk.Rendering.Core.vtkMapper.newInstance(); mp.setInputData(pd);
+      const ac = vtk.Rendering.Core.vtkActor.newInstance(); ac.setMapper(mp); ac.setPickable(false);
+      const pp = ac.getProperty(); pp.setColor(...rgb); pp.setAmbient(1); pp.setDiffuse(0); pp.setLighting(false);
+      ren.addActor(ac); actors.push(ac);
+    });
+    const it = { kind: "spot", x: c[0], y: c[1], z: c[2], nrm, r, span: r * ctx.spanF, patch: en.patch, col, actors,
+      label: `Spot on ${placeWords(en.patch)}`, ask: "", note: "" };
+    pin(it); items.push(it);
+    rw.render(); render();
+    return it;
+  }
+  function addFace(f, hit, light) {
+    if (busy || full()) return null;
+    const col = nextCol();
+    // the face lit in a paler shade of its mark's colour, so the numbered pin on it still stands out
+    const actors = lightOn(ctx.entries.map((e) => e.pd), light.pts, light.tris, rgbOf(col).map((v) => v * 0.62 + 0.3));
+    actors.forEach((a) => ren.addActor(a));
+    const it = { kind: "face", x: hit.c[0], y: hit.c[1], z: hit.c[2], nrm: hit.nrm, r: light.r, span: light.r * ctx.spanF,
+      patch: hit.patch, col, actors, faces: [{ id: f.id, label: String(f.label || "").slice(0, 120) }],
+      light, label: faceWords(f.label), ask: "", note: "" };
+    pin(it); items.push(it);
+    rw.render(); render();
+    return it;
+  }
+  function drop(it) {
+    it.actors.forEach((a) => ren.removeActor(a));
+    if (it.off) it.off();
+    if (it.el) it.el.remove();
+    items.splice(items.indexOf(it), 1);
+  }
+  function clearAll() {
+    [...items].forEach(drop);
+    askEl.value = ""; say("");
+    rw.render(); render();
+  }
+
+  /* ---------- faces: the server names the face, the skin's own triangles light it ---------- */
+  const faceCache = new Map();          // face id -> {f, light}
+  const cellFace = new Map();           // "entry:cell" -> face id | null (asked already)
+  let hover = null, hoverTimer = 0, asking = false;
+
+  function lightOf(f) {
+    const h = (f && f.highlight) || {};
+    if (!h.points_b64 || !h.tris_b64) return null;
+    const ptsM = b64f32(h.points_b64), pts = new Float32Array(ptsM.length);
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < ptsM.length; i++) {
+      const v = ptsM[i] / toM; pts[i] = v; const k = i % 3;
+      if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v;
+    }
+    return { pts, tris: b64u32(h.tris_b64), r: Math.max(Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2, 1e-9) };
+  }
+  /** The face under a cell of the mesh: from memory, or asked of the server once. */
+  async function faceUnder(en, cid) {
+    const key = ctx.entries.indexOf(en) + ":" + cid;
+    if (cellFace.has(key)) { const id = cellFace.get(key); return id ? faceCache.get(id) : null; }
+    const c = ctx.cellCenter(en, cid), nrm = ctx.cellNormal(en, cid);
+    const f = await faceOnMesh(job, c.map((v) => v * toM), nrm);
+    if (f && f.unavailable) { facesOff(); return null; }
+    if (!f) { cellFace.set(key, null); return null; }
+    let got = faceCache.get(f.id);
+    if (!got) { got = { f, light: lightOf(f) }; faceCache.set(f.id, got); }
+    cellFace.set(key, f.id);
+    return got;
+  }
+  function picked(id) { return items.find((it) => it.kind === "face" && it.faces[0].id === id) || null; }
+  function clearHover() {
+    clearTimeout(hoverTimer);
+    if (hover) { hover.actors.forEach((a) => ren.removeActor(a)); hover = null; rw.render(); }
+  }
+  function showHover(got) {
+    if (hover && got && hover.id === got.f.id) return;
+    clearHover();
+    if (!got || !got.light || picked(got.f.id) || mode !== "face") return;
+    const actors = lightOn(ctx.entries.map((e) => e.pd), got.light.pts, got.light.tris, HOVER_RGB);
+    actors.forEach((a) => ren.addActor(a));
+    hover = { id: got.f.id, actors };
+    rw.render();
+  }
+  host.addEventListener("pointermove", (e) => {
+    if (mode !== "face" || e.buttons) return;
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(() => {
+      if (asking || mode !== "face") return;
+      ctx.pickCell(e, async (en, cid) => {
+        asking = true;
+        try { showHover(await faceUnder(en, cid)); } catch { /* a hover that could not be read shows nothing */ }
+        finally { asking = false; }
+      });
+    }, 110);
+  });
+  host.addEventListener("pointerleave", () => { if (mode === "face") clearHover(); });
+
+  async function pickFace(en, cid) {
+    let got = null;
+    try { got = await faceUnder(en, cid); } catch { say(FACE_FAILED); return null; }
+    if (!faces) return null;
+    if (!got) { say(OFF_FACE); return null; }
+    say("");
+    const had = picked(got.f.id);
+    if (had) { drop(had); rw.render(); render(); return { dropped: got.f.id }; }
+    if (!got.light) { say(FACE_FAILED); return null; }
+    clearHover();
+    addFace(got.f, { c: ctx.cellCenter(en, cid), nrm: ctx.cellNormal(en, cid), patch: en.patch }, got.light);
+    return { picked: got.f.id };
+  }
+
+  /* a click (not a drag) while pointing: capture phase, as vtk's interactor stops the bubble */
+  let down = null;
+  host.addEventListener("pointerdown", (e) => { down = [e.clientX, e.clientY]; }, true);
+  host.addEventListener("pointerup", (e) => {
+    if (!mode || !down || e.button > 0) return;
+    if (e.target && e.target.closest && e.target.closest(ctx.ignore)) return;
+    if (Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6) return;
+    if (mode === "spot") ctx.pickCell(e, addSpot);
+    else ctx.pickCell(e, (en, cid) => { pickFace(en, cid); });
+  }, true);
+
+  /* ---------- the rows beside Send ---------- */
+  function render() {
+    listEl.hidden = !items.length;
+    listEl.innerHTML = "";
+    items.forEach((it, i) => {
+      if (it.el) { it.el.textContent = String(i + 1); it.el.title = it.label; }
+      const d = document.createElement("div"); d.className = "v-flag"; d.dataset.i = String(i);
+      d.innerHTML = `<span class="v-chip" style="background:${it.col}">${i + 1}</span>`
+        + `<div class="f-body"><div class="f-title">${esc(it.label)}</div>`
+        + (it.kind === "spot" ? `<div class="f-meta">about ${esc(ctx.fmtR(it.r * 2))} across</div>` : "")
+        + `<div class="f-asks" role="group" aria-label="What to do here">${ASKS.map(([k, t]) =>
+          `<button type="button" class="f-ask${it.ask === k ? " on" : ""}" data-ask="${k}" aria-pressed="${it.ask === k}">${t}</button>`).join("")}</div>`
+        + `<input class="f-words" type="text" maxlength="480" placeholder="Or say it in your words" aria-label="Your words for mark ${i + 1}" value="${esc(it.note)}">`
+        + `</div><button type="button" class="fx fx-del" title="Remove" aria-label="Remove mark ${i + 1}">✕</button>`;
+      d.querySelectorAll(".f-ask").forEach((b) => {
+        b.onclick = () => {
+          if (busy) return;
+          it.ask = it.ask === b.dataset.ask ? "" : b.dataset.ask;
+          d.querySelectorAll(".f-ask").forEach((x) => {
+            const on = x.dataset.ask === it.ask; x.classList.toggle("on", on); x.setAttribute("aria-pressed", String(on));
+          });
+          sync();
+        };
+      });
+      const w = d.querySelector(".f-words");
+      w.addEventListener("input", () => { it.note = w.value.trim().slice(0, 480); sync(); });
+      w.disabled = busy;
+      d.querySelector(".fx-del").onclick = () => { if (busy) return; drop(it); rw.render(); render(); };
+      listEl.appendChild(d);
+    });
+    askEl.placeholder = items.length ? MORE_PLACEHOLDER : ASK_PLACEHOLDER;
+    askEl.setAttribute("aria-label", askEl.placeholder);
+    sync();
+  }
+
+  function sync() {
+    const comment = askEl.value.trim();
+    const open = items.findIndex((it) => !askOf(it));
+    const ready = !busy && (items.length ? open < 0 || !!comment : !!comment);
+    sendBtn.disabled = !ready;
+    cancelBtn.hidden = !busy && !items.length && !comment;
+    if (!busy && items.length && open >= 0 && !comment && items.some((it) => askOf(it))) say(`Say what to do at mark ${open + 1}.`);
+    else if (noteEl.textContent.startsWith("Say what to do")) say("");
+  }
+  askEl.addEventListener("input", sync);
+
+  /* ---------- send, the wait, and cancel ---------- */
+  let pill = null;
+  function setBusy(on) {
+    busy = !!on;
+    if (busy) setMode(null);
+    ctx.box.classList.toggle("v-changing", busy);
+    askEl.disabled = busy; faceBtn.disabled = busy; spotBtn.disabled = busy;
+    listEl.querySelectorAll("button,input").forEach((x) => { x.disabled = busy; });
+    sendBtn.textContent = busy ? "Applying your change…" : "Send change";
+    cancelBtn.textContent = busy ? "Cancel change" : "Cancel";
+    if (busy && !pill) {
+      pill = document.createElement("div"); pill.className = "v-changing-pill"; pill.setAttribute("role", "status");
+      pill.textContent = BUSY_LINE; host.appendChild(pill);
+    } else if (!busy && pill) { pill.remove(); pill = null; }
+    sync();
+  }
+  sendBtn.onclick = () => {
+    if (sendBtn.disabled) return;
+    const comment = askEl.value.trim();
+    const flags = items.map((it) => ({ x: it.x, y: it.y, z: it.z, span: it.span, patch: it.patch,
+      ...(it.nrm ? { normal: Array.from(it.nrm) } : {}), ...(it.ask ? { ask: it.ask } : {}), ...(it.note ? { note: it.note } : {}),
+      ...(it.kind === "face" ? { faces: it.faces } : {}) }));
+    const marks = items.map((it, i) => ({ n: i + 1, kind: it.kind, x: it.x, y: it.y, z: it.z, r: it.r, nrm: it.nrm ? Array.from(it.nrm) : null,
+      label: it.label, ask: it.ask, note: it.note, col: it.col, light: it.light || null }));
+    say("");
+    sendChange(job, flags, comment, { said: saidOf(items, comment), marks, busy: (on) => setBusy(on) });
+  };
+  cancelBtn.onclick = async () => {
+    if (!busy) { setMode(null); clearAll(); return; }
+    cancelBtn.disabled = true; cancelBtn.textContent = "Cancelling…";
+    try { await cancelChange(job); } catch { say("I couldn't cancel it just now. Try again in a moment."); }
+    finally { cancelBtn.disabled = false; if (busy) cancelBtn.textContent = "Cancel change"; }
+  };
+
+  /** Escape: a pointing mode stops first; then, from inside the box, the change being written is dropped. */
+  function escape(e) {
+    if (mode) { setMode(null); return true; }
+    const inBox = e && e.target && e.target.closest && e.target.closest("#v-review-" + job);
+    if (inBox && !busy && (items.length || askEl.value.trim())) { clearAll(); return true; }
+    return false;
+  }
+
+  /* the size readout follows the zoom */
+  ctx.overlay.each(() => {
+    const r = ctx.worldR();
+    if (!lastR || Math.abs(r - lastR) > lastR * 0.02) { lastR = r; sizeLbl.textContent = ctx.fmtR(r); }
+  });
+
+  /* ---------- the mesh a change delivered: what changed, where ---------- */
+  showDone(ctx, { flyTo });
+
+  function flyTo(c, r) {
+    const f = cam.getFocalPoint(), p = cam.getPosition();
+    const v = [p[0] - f[0], p[1] - f[1], p[2] - f[2]], L = Math.hypot(...v) || 1;
+    const half = Math.max(r, 1e-9) * 2.5, d = half / Math.tan(cam.getViewAngle() * Math.PI / 360);
+    const to = [c[0] + v[0] / L * d, c[1] + v[1] / L * d, c[2] + v[2] / L * d];
+    const from = { f: f.slice(), p: p.slice(), s: cam.getParallelScale() };
+    const t0 = performance.now(), T = 450;
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / T), e = k * k * (3 - 2 * k);
+      const mix = (a, b) => a.map((x, i) => x + (b[i] - x) * e);
+      cam.setFocalPoint(...mix(from.f, c)); cam.setPosition(...mix(from.p, to));
+      if (cam.getParallelProjection()) cam.setParallelScale(from.s + (half - from.s) * e);
+      ctx.settle();
+      if (k < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
+  window._vdbg = window._vdbg || {};
+  window._vdbg[job + ":changes"] = {
+    mode: () => mode, items: () => items.map((it) => ({ kind: it.kind, label: it.label, ask: it.ask, note: it.note })),
+    spotAt: (entry, cid) => addSpot(ctx.entries[entry], cid),
+    faceAt: (entry, cid) => pickFace(ctx.entries[entry], cid),
+    hoverAt: async (entry, cid) => { setMode("face"); showHover(await faceUnder(ctx.entries[entry], cid)); return hover ? hover.id : null; },
+    faces: () => faces, busy: () => busy,
+  };
+
+  return {
+    mode: () => mode, stop: () => setMode(null), addSpot, count: () => items.length,
+    owns: (a) => items.some((it) => it.actors.includes(a)) || !!(hover && hover.actors.includes(a)), escape,
+  };
+}
+
+/* THE CHANGED PLACES on the mesh a change delivered: each one ringed (a face lit quietly) with its number, and a row
+ * saying in plain words what was done there - the server's own sentence (mark_results) when it sent one, else what was
+ * asked. A place that could not be changed says so, in the same row. Show flies there; Before / After swaps the old
+ * mesh in, on the same camera, when it can still be read. */
+function showDone(ctx, { flyTo }) {
+  const { job, ren, rw, opts } = ctx;
+  const marks = (opts && opts.changes) || [];
+  const results = (opts && Array.isArray(opts.markResults)) ? opts.markResults : [];
+  const sec = document.getElementById("v-done-" + job);
+  if (!sec || (!marks.length && !results.length)) return;
+  const toMesh = /^mm$/i.test(ctx.units || "") ? 1e3 : 1;
+  const rows = [];
+  const n = Math.max(marks.length, results.length);
+  for (let i = 0; i < n; i++) {
+    const m = marks[i] || null, r = results.find((x) => Number(x.ordinal) === i + 1) || results[i] || null;
+    const where = (r && r.where) || {};
+    const c = m ? [m.x, m.y, m.z] : Array.isArray(where.center_m) ? where.center_m.map((v) => v * toMesh) : null;
+    const rad = m ? m.r : Number(where.radius_m) * toMesh || 0;
+    const label = m ? m.label : (where.faces && where.faces.length ? faceWords(where.faces[0].label) : "The place you marked");
+    const asked = m ? (m.note || ASK_WORDS[m.ask] || "") : ((r && r.asked && (r.asked.words || ASK_WORDS[r.asked.kind])) || "");
+    rows.push({ n: i + 1, c, rad, nrm: m && m.nrm, light: m && m.light, col: (m && m.col) || COLS[i % COLS.length], label, asked, r });
+  }
+  const actors = [], pins = [];
+  rows.forEach((row) => {
+    if (!row.c) return;
+    const rgb = rgbOf(row.col);
+    // a quiet tint: the new cells on the face must still read through it
+    if (row.light) lightOn(ctx.entries.map((e) => e.pd), row.light.pts, row.light.tris, rgb.map((v) => v * 0.35 + 0.45))
+      .forEach((a) => { ren.addActor(a); actors.push(a); });
+    else if (row.rad > 0) {
+      const mp = vtk.Rendering.Core.vtkMapper.newInstance(); mp.setInputData(ctx.ringPd(row.c, row.nrm || [0, 0, 1], row.rad));
+      const ac = vtk.Rendering.Core.vtkActor.newInstance(); ac.setMapper(mp); ac.setPickable(false);
+      const pp = ac.getProperty(); pp.setColor(...rgb); pp.setAmbient(1); pp.setDiffuse(0); pp.setLighting(false);
+      ren.addActor(ac); actors.push(ac);
+    }
+    const el = document.createElement("div"); el.className = "v-pin v-pin-done"; el.style.background = row.col;
+    el.textContent = String(row.n); el.title = row.label; ctx.host.appendChild(el);
+    pins.push(ctx.overlay.anchor(el, () => row.c, { normal: () => row.nrm || null }));
+  });
+  rw.render();
+  const line = (row) => {
+    const r = row.r;
+    if (!r) return `<p class="d-said">${row.asked ? "You asked: " + esc(cap(row.asked)) + "." : "Changed as you asked."}</p>`;
+    const st = String(r.status || "");
+    const lead = st === "not_done" ? "Not done. " : st === "partly" ? "Partly done. " : "";
+    const why = st !== "done" && r.why_not ? ` ${esc(r.why_not)}` : "";
+    return `<p class="d-said ${st === "not_done" ? "d-no" : st === "partly" ? "d-part" : ""}">${esc(lead)}${esc(r.said || "")}${why}</p>`;
+  };
+  sec.innerHTML = `<div class="v-sec-h d-head"><span>Your change</span>${opts.replaces
+      ? `<span class="d-ba" role="group" aria-label="Before or after"><button type="button" class="d-b" data-ba="before" aria-pressed="false">Before</button><button type="button" class="d-b on" data-ba="after" aria-pressed="true">After</button></span>` : ""}</div>`
+    + rows.map((row) => `<div class="d-row"><span class="v-chip" style="background:${row.col}">${row.n}</span>
+        <div class="d-body"><div class="f-title">${esc(row.label)}</div>${line(row)}</div>
+        ${row.c ? `<button type="button" class="v-btn v-quiet d-show" data-n="${row.n}">Show</button>` : ""}</div>`).join("");
+  sec.hidden = false;
+  sec.querySelectorAll(".d-show").forEach((b) => {
+    b.onclick = () => { const row = rows[Number(b.dataset.n) - 1]; flyTo(row.c, Math.max(row.rad, 1e-6)); };
+  });
+  /* BEFORE / AFTER: the old mesh's surface read again (it is the server's, unchanged) and drawn in this view on the same
+     camera, the new one set aside while Before is on. Read once, on the first press. */
+  let before = null, loading = false;
+  sec.querySelectorAll(".d-b").forEach((b) => {
+    b.onclick = async () => {
+      const want = b.dataset.ba === "before";
+      if (want && !before) {
+        if (loading) return;
+        loading = true; b.textContent = "Loading…";
+        try { before = ctx.buildBefore(await getSurface(opts.replaces)); before.forEach((a) => { a.setVisibility(false); ren.addActor(a); }); }
+        catch { b.textContent = "Before"; b.disabled = true; b.title = "The earlier mesh can't be shown any more."; loading = false; return; }
+        loading = false; b.textContent = "Before";
+      }
+      ctx.entries.forEach((e) => { if (e._shown === undefined) e._shown = e.actor.getVisibility(); });
+      ctx.entries.forEach((e) => e.actor.setVisibility(want ? false : e._shown));
+      if (!want) ctx.entries.forEach((e) => { delete e._shown; });
+      (before || []).forEach((a) => a.setVisibility(want));
+      sec.querySelectorAll(".d-b").forEach((x) => { const on = (x.dataset.ba === "before") === want; x.classList.toggle("on", on); x.setAttribute("aria-pressed", String(on)); });
+      ctx.box.classList.toggle("v-before", want);
+      rw.render();
+    };
+  });
+  window._vdbg = window._vdbg || {};
+  window._vdbg[job + ":done"] = { rows: () => rows.map((r) => ({ n: r.n, label: r.label, said: sec.querySelectorAll(".d-said")[r.n - 1]?.textContent || "" })),
+    rings: () => actors.length, pins: () => pins.length };
+}

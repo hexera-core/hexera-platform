@@ -281,6 +281,10 @@ export function terminalResult(job, outcomeText) {
     asks: job.review_asks || null,
     // the AI reviewer's notes, each labelled "Reviewer note" - shown, never a verdict
     notes: job.review_notes || [],
+    // A CHANGE RUN's answer per mark ({ordinal, where, asked, status, said, measured, why_not}): rung on the new mesh
+    // (viewer/changes.js). Read where the server serves it; null on every other run.
+    markResults: Array.isArray(job.mark_results) ? job.mark_results
+      : (job.result && Array.isArray(job.result.mark_results) ? job.result.mark_results : null),
     // THE CAD REPAIR, typed (contract RepairResultV5): shown whenever a repair ran, beside the mesh or as the result
     repair: repairOf(job),
     // the conversation the run came from: its checked part is what the repair view draws when it has nothing newer

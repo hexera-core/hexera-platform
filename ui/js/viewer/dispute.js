@@ -18,12 +18,17 @@ import { disputeReview, requestChange } from "../api/endpoints.js";
 
 let onRerun = () => {};
 let say = () => {};
-/** Installed by the entrypoint: onRerun (newJobId, message, disputedJobId, sessionId?) -> void, and say
- *  (text) -> void for Hexera's words in the chat. The disputed run is named so the new one can
+let tell = () => {};
+let stop = async () => {};
+/** Installed by the entrypoint: onRerun (newJobId, message, disputedJobId, sessionId?) -> void, say
+ *  (text) -> void for Hexera's words in the chat, tell (text) -> void for the user's own words there,
+ *  and stop (newJobId) -> Promise that ends a change run. The disputed run is named so the new one can
  *  belong to the same conversation - not to whatever the page holds. */
-export function configureDispute({ onRerun: fn, say: s } = {}) {
+export function configureDispute({ onRerun: fn, say: s, tell: t, stop: st } = {}) {
   onRerun = fn || (() => {});
   say = s || (() => {});
+  tell = t || (() => {});
+  stop = st || (async () => {});
 }
 
 function modal(html) {
@@ -40,49 +45,51 @@ function modal(html) {
 }
 
 /** CASE A - SEND CHANGE: the marks and the words, sent from the result panel as they stand.
- *  The back end answers in words, which the chat shows as Hexera's; when it started a new run,
- *  this mesh stays on screen and usable with a slim progress line, until that run ends: its mesh
- *  then takes this one's place (the entrypoint's result handler), or, if it failed or was
- *  stopped, this mesh simply stays. When no run started (a question back, a mark it could not
- *  place), the marks and the words stay so the person can adjust and send again. */
-export async function sendChange(job, flags, comment, { busy = () => {} } = {}) {
+ *  What the user asked goes into the chat as their own message (`said`), and the back end answers in
+ *  words, which the chat shows as Hexera's. When it started a new run, this mesh stays on screen with
+ *  its marks, held as "being changed", and the run's one progress box (in the chat) is the only
+ *  progress; its mesh then takes this one's place (the entrypoint's result handler), or, if it failed
+ *  or was stopped, this mesh simply stays, free again. When no run started (a question back, a mark
+ *  it could not place), the marks and the words stay so the person can adjust and send again.
+ *  `marks` is what the new mesh rings when it arrives (viewer/changes.js). */
+export async function sendChange(job, flags, comment, { busy = () => {}, said = "", marks = [] } = {}) {
   busy(true);
+  if (said) tell(said);
   let d;
   try {
     d = await requestChange(job, { flags, comment });
-  } catch (e) {
+  } catch {
     busy(false);
-    say("I could not send that change: " + e.message);
+    say(SEND_FAILED);
     return;
   }
   // a second look at the same mesh comes back without words of its own: one plain line stands in
   say(d.reply || (d.job_id ? LOOK_AGAIN : ""));
   if (!d.job_id) { busy(false); return; }
-  revisions.set(d.job_id, { from: job, busy });
-  progress(job, PROGRESS);
+  revisions.set(d.job_id, { from: job, busy, marks });
+  busy(true, d.job_id);
   onRerun(d.job_id, "", job, d.session_id);
 }
 
 const LOOK_AGAIN = "I'll look again at the spots you marked, then rebuild the mesh.";
+export const SEND_FAILED = "I couldn't send that change just now. Your marks and words are still here, so you can send it again.";
 
-const PROGRESS = "Rebuilding with your change...";
-/* the new run's id -> the view it revises */
+/* the new run's id -> the view it revises, its busy switch and the marks it was asked about */
 const revisions = new Map();
-
-function progress(job, text) {
-  const el = document.getElementById("v-prog-" + job);
-  if (!el) return;
-  el.hidden = !text;
-  el.textContent = text || "";
-}
 
 /** The job a running revision revises, or null. */
 export function revisionOf(job) { const r = revisions.get(job); return r ? r.from : null; }
 
-/** The new run's current step, on the old view's progress line. */
-export function revisionStep(job, step) {
-  const r = revisions.get(job);
-  if (r) progress(r.from, step ? `${PROGRESS} ${step}` : PROGRESS);
+/** The marks a running revision was asked about (to ring on its mesh), or []. */
+export function revisionMarks(job) { const r = revisions.get(job); return r ? r.marks || [] : []; }
+
+/** Kept for the entrypoint's event path: the step now lives in the run's one progress box only. */
+export function revisionStep() {}
+
+/** Cancel the change run that revises `from`: the old mesh stays as it was, marks and words and all. */
+export async function cancelChange(from) {
+  for (const [id, r] of revisions) if (r.from === from) { await stop(id); return true; }
+  return false;
 }
 
 /** The new run ended. A delivered mesh has already taken the old view's place; otherwise the old
@@ -91,7 +98,6 @@ export function revisionEnded(job) {
   const r = revisions.get(job);
   if (!r) return;
   revisions.delete(job);
-  progress(r.from, "");
   r.busy(false);
 }
 
@@ -99,14 +105,14 @@ export function revisionEnded(job) {
  *  The SAME mesh is re-reviewed; validity is never overridden and it can still fail. */
 export function acceptMesh(job, findings) {
   const { el: m, close } = modal(`<div class="box">
-    <h3>Is this mesh acceptable for your study?</h3>
-    <div>The reviewer held it back on ${findings.length ? "<b>" + findings.map(esc).join("</b>, <b>") + "</b>" : "quality"}.
-      Every validity gate passed. Say what is acceptable and why - this becomes part of the
-      acceptance criteria, the mesh is re-reviewed against it, and if it clears that bar it is
-      delivered. It can still fail.</div>
-    <textarea id="v-acc-note" placeholder="e.g. 44% prism-layer coverage at the wing-body junction is fine - this is a pressure-distribution study, not a boundary-layer one."></textarea>
+    <h3>Is this mesh good enough for your study?</h3>
+    <div>It was held back on ${findings.length ? "<b>" + findings.map(esc).join("</b>, <b>") + "</b>" : "quality"}.
+      Everything a solver needs to run it passed. Say why it is good enough for you: I'll check it
+      again against what you say and deliver it if it holds up. It can still be held back.</div>
+    <textarea id="v-acc-note" placeholder="e.g. Thinner layers at the wing root are fine: I only need the pressure on the surface."></textarea>
+    <p class="v-acc-err" role="status" hidden></p>
     <div class="row2"><button class="v-btn" id="v-acc-cancel">Cancel</button>
-      <button class="v-btn primary" id="v-acc-go" disabled>Re-review against my bar</button></div></div>`);
+      <button class="v-btn primary" id="v-acc-go" disabled>Check it against my reason</button></div></div>`);
 
   const ta = m.querySelector("#v-acc-note"), go = m.querySelector("#v-acc-go");
   ta.addEventListener("input", () => { go.disabled = !ta.value.trim(); });
@@ -118,11 +124,13 @@ export function acceptMesh(job, findings) {
       close();
       document.getElementById("viewer-" + job)?.remove();
       onRerun(d.job_id,
-        "Understood - I'll re-review the same mesh against the bar you just set, and deliver it if it clears.",
+        "Understood. I'll check the same mesh again against what you said, and deliver it if it holds up.",
         job);
-    } catch (e) {
+    } catch {
       go.disabled = false;
-      alert("Could not start the re-review: " + e.message);
+      const err = m.querySelector(".v-acc-err");
+      err.textContent = "That didn't go through. Please try again in a moment.";
+      err.hidden = false;
     }
   };
 }

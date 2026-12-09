@@ -77,8 +77,6 @@
 #workbench .viewer .v-canvas{grid-column:1;grid-row:1/3;height:auto;min-height:0}
 #workbench .viewer .v-bar{grid-column:2;grid-row:1;min-height:0;overflow-y:auto;
   border-bottom:0;border-left:1px solid var(--border);padding-bottom:18px}
-#workbench .viewer .v-flags{grid-column:2;grid-row:2;max-height:38vh;overflow-y:auto;
-  border-left:1px solid var(--border)}
 /* "Send change" held in sight (F-14): with Notes and Hot spots open the panel runs far past a short window, and
    the Changes box at its end went out of sight. It is pinned to the panel's foot while the lists scroll above it
    (as the FEA stage's foot is), on a window tall enough to give it the room */
@@ -101,7 +99,6 @@
   #workbench .viewer{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto auto}
   #workbench .viewer .v-canvas{grid-column:1;grid-row:1;min-height:52vh}
   #workbench .viewer .v-bar{grid-column:1;grid-row:2;border-left:0;border-top:1px solid var(--border);max-height:40vh}
-  #workbench .viewer .v-flags{grid-column:1;grid-row:3;border-left:0}
 }
 
 /* the geometry stage's panel holds a form, so it gets a little more room than a parts list -
