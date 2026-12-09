@@ -2051,20 +2051,89 @@ def _notches(faces: list, t_u: float) -> tuple[list, dict]:
             else:
                 refused["a small loop of free edges with no corners, wider than a wall (a hole)"] += 1
             continue
-        try:
-            mk = BRepOffsetAPI_MakeFilling()
-            for e in es:
-                mk.Add(e, GeomAbs_C0)
-            mk.Build()
-            face = TopoDS.Face_s(mk.Shape()) if mk.IsDone() else None
-        except Exception as exc:  # noqa: BLE001 - this notch left as it was
-            logger.debug("two skins: a corner notch was not patched (%s)", exc)
+        # (one patch on the loop; again with the loop's own gaps allowed - its edges are joined at JOIN_MIN walls,
+        # past the plate's own 1e-4; else a fan of small patches from the loop's middle, never left open)
+        why = ""
+        face = None
+        for tol3d in (1e-4, JOIN_MIN * t_u):
+            try:
+                mk = BRepOffsetAPI_MakeFilling(3, 15, 2, False, 1e-5, tol3d, 1e-2, 0.1, 8, 9)
+                for e in es:
+                    mk.Add(e, GeomAbs_C0)
+                mk.Build()
+                face = TopoDS.Face_s(mk.Shape()) if mk.IsDone() else None
+                why = "" if mk.IsDone() else "the plate did not build"
+            except Exception as exc:  # noqa: BLE001 - tried again, then a fan
+                why = f"{type(exc).__name__}: {str(exc)[:60]}"
+                face = None
+            if face is not None and not face.IsNull() and BRepCheck_Analyzer(face).IsValid():
+                break
+            why = why or "the patch was not a valid face"
             face = None
-        if face is None or face.IsNull() or not BRepCheck_Analyzer(face).IsValid():
-            refused["a corner notch's patch could not be made"] += 1
+        if face is not None:
+            out.append(face)
             continue
-        out.append(face)
+        fan = _fan(w, t_u)
+        if fan:
+            logger.info("two skins: a corner notch's one patch failed (%s): filled by a fan of %d", why, len(fan))
+            refused[f"a corner notch's one patch failed ({why}): a fan instead"] += 1
+            out.extend(fan)
+            continue
+        refused[f"a corner notch's patch could not be made ({why}), nor a fan"] += 1
     return out, dict(refused)
+
+
+def _fan(w, t_u: float) -> list:
+    """SURF-22: a loop of free edges filled by a fan - one small patch an edge, each from the edge to the loop's
+    middle, the spokes shared - [] when any piece fails."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeVertex
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeFilling
+    from OCP.BRepTools import BRepTools_WireExplorer
+    from OCP.GeomAbs import GeomAbs_C0
+    from OCP.gp import gp_Pnt
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS
+
+    es, vs = [], []
+    w_ex = BRepTools_WireExplorer(w)
+    while w_ex.More():
+        es.append(TopoDS.Edge_s(w_ex.Current()))
+        vs.append(w_ex.CurrentVertex())
+        w_ex.Next()
+    if len(es) < 2:
+        return []
+    pts = np.vstack([_edge_samples(e, 13)[0][:-1] for e in es])
+    vc = BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, pts.mean(axis=0)))).Vertex()
+    spokes = {}
+    out = []
+    try:
+        for e in es:
+            ends = [TopExp.FirstVertex_s(e), TopExp.LastVertex_s(e)]
+            if ends[0].IsSame(ends[1]):
+                return []                            # (a closed edge alone: no fan)
+            for v in ends:
+                key = next((k for k in spokes if k.IsSame(v)), None)
+                if key is None:
+                    if BRep_Tool.Pnt_s(v).Distance(BRep_Tool.Pnt_s(vc)) <= 1e-6 * t_u:
+                        return []
+                    spokes[v] = BRepBuilderAPI_MakeEdge(vc, v).Edge()
+            mk = BRepOffsetAPI_MakeFilling(3, 15, 2, False, 1e-5, 0.5 * JOIN_MIN * t_u, 1e-2, 0.1, 8, 9)
+            mk.Add(e, GeomAbs_C0)
+            for v in ends:
+                mk.Add(spokes[next(k for k in spokes if k.IsSame(v))], GeomAbs_C0)
+            mk.Build()
+            if not mk.IsDone():
+                return []
+            f = TopoDS.Face_s(mk.Shape())
+            if f.IsNull() or not BRepCheck_Analyzer(f).IsValid():
+                return []
+            out.append(f)
+    except Exception as exc:  # noqa: BLE001 - no fan: told by the caller
+        logger.debug("two skins: a fan was not made (%s)", exc)
+        return []
+    return out
 
 
 # ------------------------------------------------------------------------------- holes on their bores ----
