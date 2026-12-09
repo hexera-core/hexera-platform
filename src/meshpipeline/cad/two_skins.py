@@ -930,6 +930,9 @@ def _over_both(made: list, fa, fb, t_u: float) -> tuple[list, bool, float]:
             whys.append(f"{name}: still {after / t_u:.2f} walls past")
         elif sum(ms._area(g) for g in cut) > 1.001 * a_made:
             whys.append(f"{name}: the cut grew the area")
+        elif (much := _cut_took_too_much(made, cut, worst, t_u)) is not None:
+            logger.info("two skins: a cut to both skins was undone (%s): %s", name, much)
+            whys.append(f"{name}: undone, {much}")
         else:
             logger.info("two skins: a mid-face ran %.3g past a skin's edge (%.2f walls): cut to where both skins are "
                         "(%s)", worst, worst / t_u, name)
@@ -1002,6 +1005,63 @@ def _rim_walls(skin, reach: float, only=None) -> list:
 
 
 RIM_PAST_MIDDLE = 0.002
+#: SURF-20, THE CUT TAKES ONLY A SLIVER (hard rule). A piece the rim cut leaves out must be small and thin: at most
+#: RIM_DROP_SHARE of its mid-face's area, no wider (twice its area over its outline) than CUT_WIDE_PAST times the
+#: overrun measured on the pair. And the whole cut (either way) is undone
+#: when it takes more area than CUT_AREA_PAST times (the overrun x the mid-faces' outline), or leaves a mid-face out
+#: whole. Why: on the customer part (5a9e4dd72) the cut judged by the triangles' middles took whole narrow
+#: mid-faces - the band of faces round the big opening over two thirds of its loop, the groove's fillet strip along
+#: the groove, a ring beside a bolt hole - whose two skins end a little apart, so the whole narrow face read as past:
+#: free edges 217 -> 482, open length 274 -> 667 mm
+RIM_DROP_SHARE = 0.2
+CUT_WIDE_PAST = 1.5
+CUT_AREA_PAST = 1.5
+
+
+def _outline(faces: list) -> float:
+    """The length of the faces' edges (own units)."""
+    from OCP.BRep import BRep_Tool
+
+    total = 0.0
+    for f in faces:
+        for e in _edges_of(f):
+            if BRep_Tool.Degenerated_s(e):
+                continue
+            q, _ = _edge_samples(e, 17)
+            total += float(np.linalg.norm(np.diff(q, axis=0), axis=1).sum())
+    return total
+
+
+def _cut_took_too_much(made: list, cut: list, worst: float, t_u: float) -> str | None:
+    """Why the cut of the mid-faces `made` to `cut` is to be undone (None when it may stand): it took more area than
+    the overrun can hold, or more than RIM_DROP_SHARE of any one mid-face (one left out whole among them)."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+
+    from meshpipeline.cad import midsurface as ms
+
+    a_made = sum(abs(ms._area(f)) for f in made)
+    a_cut = sum(abs(ms._area(f)) for f in cut)
+    allowed = CUT_AREA_PAST * worst * _outline(made)
+    if a_made - a_cut > allowed + 1e-9 * a_made:
+        return f"it took {a_made - a_cut:.3g} of {a_made:.3g} (the overrun holds {allowed:.3g})"
+    # (each piece is of the mid-face it lies on: a point inside it on that face)
+    kept = [0.0] * len(made)
+    for g in cut:
+        pts = _over_points(g)
+        if not len(pts):
+            continue
+        p = pts[len(pts) // 2] if len(pts) > 2 * OVER_EDGE_SAMPLES else pts.mean(axis=0)
+        v = BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, p))).Vertex()
+        d = [float(BRepExtrema_DistShapeShape(v, f).Value()) for f in made]
+        kept[int(np.argmin(d))] += abs(ms._area(g))
+    for f, a_k in zip(made, kept, strict=True):
+        a_f = abs(ms._area(f))
+        if a_k < (1.0 - RIM_DROP_SHARE) * a_f:
+            return "it left a mid-face out whole" if a_k <= 1e-9 * a_f else \
+                f"it took {1 - a_k / a_f:.0%} of a mid-face"
+    return None
 
 
 def _middles_past(face, skin, t_u: float) -> float:
@@ -1037,6 +1097,7 @@ def _cut_at_rims(made: list, fa, fb, t_u: float) -> tuple[list, float]:
 
     reach = OVER_SLAB * t_u
     pieces = list(made)
+    worst = _worst_past(made, fa, fb, t_u)
     for skin in (fa, fb):
         walls = _rim_walls(skin, reach)
         out = []
@@ -1067,9 +1128,16 @@ def _cut_at_rims(made: list, fa, fb, t_u: float) -> tuple[list, float]:
             # (a piece is past the skin when the middles of its own small triangles lie past it, most of them: a
             # thin strip touches the rim all along its cut side, so its edge points read nought - its triangles'
             # middles all lie inside it, past the rim)
+            # (and only a sliver goes: small against its mid-face, and thin - never a whole face, never a strip
+            # wider than the overrun measured)
+            a_m = abs(ms._area(m))
             keep = []
             for s_ in subs:
-                if _middles_past(s_, skin, t_u) <= RIM_PAST_MIDDLE * t_u:
+                a_s = abs(ms._area(s_))
+                wide = 2.0 * a_s / max(_outline([s_]), 1e-12)
+                sliver = (len(subs) > 1 and a_s <= RIM_DROP_SHARE * a_m
+                          and wide <= CUT_WIDE_PAST * worst)
+                if not sliver or _middles_past(s_, skin, t_u) <= RIM_PAST_MIDDLE * t_u:
                     keep.append(s_)
             out.extend(keep if keep else [m])
         pieces = [g for g in out if ms._area(g) > 1e-6 * t_u * t_u]

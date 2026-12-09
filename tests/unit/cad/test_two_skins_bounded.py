@@ -358,3 +358,26 @@ def test_surf22_a_loop_whose_patch_fails_is_filled_by_a_fan_with_shared_spokes()
     fan = TS._fan(hole, 4.0)
     assert len(fan) == 4 and sum(abs(ms._area(f)) for f in fan) == pytest.approx(6.0, rel=0.02)
     assert _joined_edges([holed, *fan]) == 8                          # (4 rim edges + 4 shared spokes)
+
+
+@pytest.mark.parametrize("short", [0.05, 0.1, 0.2])
+def test_surf20_a_narrow_strip_whose_skins_end_apart_is_never_cut_away(short):
+    from meshpipeline.cad import midsurface as ms
+
+    t = 4.15
+    # (a groove's 1.5 mm fillet strip: one skin ends that many walls before the other along its long side - cutting
+    # the overrun off would take a quarter of the strip and more; whole strips went on the customer part)
+    a = _plate(0.0, 40.0, z=0.0, y0=0.0, y1=1.5)
+    b = _plate(0.0, 40.0, z=t, y0=0.0, y1=1.5 - short * t)
+    mid = _plate(0.0, 40.0, z=t / 2, y0=0.0, y1=1.5)
+    got, _cut, _past = TS._over_both([mid], a, b, t)
+    kept = sum(abs(ms._area(g)) for g in got)
+    assert kept >= (1.0 - TS.RIM_DROP_SHARE) * 60.0 - 1e-6, kept
+
+
+def test_surf20_the_cut_is_undone_when_it_takes_a_whole_mid_face(monkeypatch):
+    t = 4.15
+    a, b = _plate(0.0, 40.0), _plate(0.0, 39.0, z=t)
+    mids = [_plate(0.0, 40.0, z=t / 2, y1=5.0), _plate(0.0, 40.0, z=t / 2, y0=5.0, y1=10.0)]
+    assert TS._cut_took_too_much(mids, [mids[0]], 0.25 * t, t) is not None     # (one left out whole)
+    assert TS._cut_took_too_much(mids, mids, 0.25 * t, t) is None
