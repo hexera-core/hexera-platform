@@ -99,7 +99,14 @@ def _targets(xyz: np.ndarray, Q: np.ndarray, lim: SQ.InForce, stage: str, n_elem
         return np.zeros(0, dtype=np.int64)
     if stage == "aimed":
         _keep, _cut, came = SQ.split_aimed_quads(xyz, Q, n_elements, lim)
-        return np.unique(came)
+        out = np.unique(came)
+        if SQ.AIMED_BAND_KEPT and lim.aims:
+            # (SHMESH-164: a quad in a band is no longer cut - it is still repaired where a repair makes it cleaner,
+            # a quad either way)
+            m = SQ.quad_measures(xyz, Q, extra=True)
+            band = SQ.aim_score(m, "quad", lim, len(Q)) > 0
+            out = np.union1d(out, np.flatnonzero(band & ~SQ._quad_past(m, lim)))
+        return out
     return np.flatnonzero(SQ._quad_past(SQ.quad_measures(xyz, Q), lim))
 
 
