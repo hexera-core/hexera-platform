@@ -39,3 +39,40 @@ def test_a_trim_that_never_returns_keeps_the_mid_faces_as_made(monkeypatch):
     monkeypatch.setattr(TS, "TRIM_DEADLINE_S", 1.0)
     got, cut, past = TS._over_both(made, made[0], made[0], 1.0)
     assert got is made and not cut and past == pytest.approx(0.5)
+
+
+def _plate(x0: float, x1: float, z: float = 0.0):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.gp import gp_Pln, gp_Pnt
+
+    return BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0.0, 0.0, z), gp_Pln().Axis().Direction()), x0, x1, 0.0, 10.0).Face()
+
+
+def _joined_edges(faces) -> int:
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
+
+    sew = BRepBuilderAPI_Sewing(1e-3)
+    for f in faces:
+        sew.Add(f)
+    sew.Perform()
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape
+
+    m = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(sew.SewedShape(), TopAbs_EDGE, TopAbs_FACE, m)
+    return sum(m.FindFromIndex(i).Size() == 2 for i in range(1, m.Extent() + 1))
+
+
+def test_surf22_mid_faces_a_wall_apart_are_bridged_and_sew_into_one():
+    mids = [_plate(0.0, 10.0), _plate(12.0, 22.0)]  # 2 apart, wall 4
+    made, extra = TS._bridges(mids, 4.0)
+    assert len(made) == 1
+    k, length, gap = extra[0]
+    assert length == pytest.approx(10.0, rel=1e-3) and gap == pytest.approx(2.0, rel=1e-3)
+    assert _joined_edges(mids) == 0 and _joined_edges([*mids, made[0]]) == 2  # the bridge sewn to both sides
+
+
+def test_surf22_a_gap_wider_than_a_wall_or_faces_over_each_other_are_left():
+    assert TS._bridges([_plate(0.0, 10.0), _plate(16.0, 26.0)], 4.0)[0] == []  # 6 apart, wall 4
+    assert TS._bridges([_plate(0.0, 10.0), _plate(5.0, 15.0, z=2.0)], 4.0)[0] == []  # a step: one over the other
