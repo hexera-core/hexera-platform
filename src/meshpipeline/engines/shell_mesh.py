@@ -134,6 +134,9 @@ def edge_census(mesh: ShellMesh) -> dict:
 RIM_TOL_EDGE = 0.5
 RIM_TOL_SPAN = 0.25
 RIM_FOUND = 0.5
+#: SHMESH-161: a free loop smaller across than this share of the mesh's typical edge is a pinhole no mesh at that size
+#: can keep open (three faces meeting a quarter millimetre apart at a corner, la_air_sk): not checked as a rim
+RIM_PINHOLE = 0.1
 
 
 def _seg_dist(P: np.ndarray, A: np.ndarray, B: np.ndarray) -> np.ndarray:
@@ -145,7 +148,7 @@ def _seg_dist(P: np.ndarray, A: np.ndarray, B: np.ndarray) -> np.ndarray:
     return np.linalg.norm(P[:, None, :] - near, axis=2).min(axis=1)
 
 
-def rims_lost(mesh: ShellMesh, rims: list[np.ndarray]) -> list[int]:
+def rims_lost(mesh: ShellMesh, rims: list[np.ndarray], pinholes: list[int] | None = None) -> list[int]:
     """SHMESH-146: the rims (each an (n, 3) array of points along one free loop of the mid-surface, mm) the mesh has
     no free edges along - holes meshed over. Returns their indices."""
     if not rims:
@@ -165,6 +168,10 @@ def rims_lost(mesh: ShellMesh, rims: list[np.ndarray]) -> list[int]:
         if not len(P):
             continue
         span = float(np.linalg.norm(P.max(axis=0) - P.min(axis=0)))
+        if span < RIM_PINHOLE * h:
+            if pinholes is not None:
+                pinholes.append(i)
+            continue
         tol = max(min(RIM_TOL_EDGE * h, RIM_TOL_SPAN * span if span > 0 else RIM_TOL_EDGE * h), 1e-9)
         near = np.flatnonzero(((lo_e <= P.max(axis=0) + tol) & (hi_e >= P.min(axis=0) - tol)).all(axis=1))
         if not len(near):

@@ -8959,8 +8959,12 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     quality = shell_quality.measure(mesh, aims=bool(lim.aims))
     shut_set = set(narrow_closed)
     rims_kept = [r_ for r_ in rim_loops if not (set(r_["faces"]) & shut_set)]
-    lost_rims = shell_mesh.rims_lost(mesh, [r_["points"] for r_ in rims_kept])
+    pin_: list[int] = []
+    lost_rims = shell_mesh.rims_lost(mesh, [r_["points"] for r_ in rims_kept], pin_)
     quality["rims"] = {"loops": len(rim_loops), "checked": len(rims_kept), "lost": len(lost_rims)}
+    if pin_:
+        # (SHMESH-161: loops far smaller than an element - faces meeting a hair apart - sewn shut, not holes)
+        quality["rims"]["pinholes_closed"] = len(pin_)
     if lost_rims:
         # SHMESH-146: a hole meshed over is a wrong part, never a pass: the mesh is invalid (SHMESH-45/116 make it
         # again another way and keep the valid one) and the user is told where

@@ -127,3 +127,10 @@ def test_a_free_chain_that_does_not_close_is_no_rim():
         assert len(SA._rim_loops(G, 1.0)) == 3
     finally:
         SA.RIM_OPEN_CHAINS = False
+
+
+def test_a_pinhole_far_smaller_than_an_element_is_no_lost_hole():
+    # (SHMESH-161: a loop 0.05 mm across in a 1 mm mesh - faces meeting a hair apart - is sewn shut, not a hole lost)
+    pins: list[int] = []
+    rims = [_square(5.0, 5.05, 3), _square(4.0, 8.0)]
+    assert rims_lost(_grid(12, None), rims, pins) == [1] and pins == [0]
