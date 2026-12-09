@@ -441,17 +441,82 @@ TRIM_DEADLINE_S = 30.0
 BOOL_DEADLINE_S = 30.0
 #: (set in a child: what it runs is not forked again)
 _CHILD = [False]
+#: SURF-21b, A BOUND IS WORK, NOT THE WALL CLOCK. Every bounded step's limit is counted in the child's own CPU seconds
+#: (Linux /proc), not seconds on the wall: on a machine loaded by other work (a real part run beside six test runs) the
+#: wall-clock bound stopped the junctions' step at 60 s and threw away every bridge it had made - a loaded machine gave
+#: another model than an idle one. A step that reports its units of work (_unit) is bounded per unit: the limit is
+#: the CPU spent since the last unit began, so a long run of quick units is never stopped. A child that uses no CPU at
+#: all for STALL_WALL_S on the wall (blocked, not working) is stopped too. Where /proc cannot be read, the wall clock.
+STALL_WALL_S = 900.0
+_FEED: list = [None]                  # (in a child: the pipe to the parent, for units begun and checkpoints)
+_SKIP: set = set()                    # (in a child: the units to pass over - they stalled on an earlier try)
+_UNITS = [0]
 
 
-def fork_call(fn, limit: float, what: str = "a model step"):
-    """`fn()` in a plain forked child, its result (which must pickle) back through a pipe; TimeoutError past `limit`
-    seconds (the child killed), ValueError for its own exception. A plain fork, not multiprocessing: the shell mesh
-    runs in a daemonic process, which multiprocessing does not let have children - there the bounded steps all
-    failed at once ("daemonic processes are not allowed to have children") and the faces were never merged."""
+class Stalled(TimeoutError):
+    """A bounded step stopped: `unit` (the number of the unit of work it stalled in, None when it reported none),
+    `label` (what that unit was), `ckpt` (the last checkpoint it sent, None if none)."""
+
+    def __init__(self, msg: str, unit=None, label: str = "", ckpt=None):
+        super().__init__(msg)
+        self.unit, self.label, self.ckpt = unit, label, ckpt
+        self.partial = None
+
+
+def _send(msg) -> None:
+    import pickle
+    import struct
+
+    fh = _FEED[0]
+    if fh is None:
+        return
+    data = pickle.dumps(msg)
+    fh.write(struct.pack("<Q", len(data)) + data)
+    fh.flush()
+
+
+def _unit(label: str = "") -> bool:
+    """SURF-21b: a unit of work begins (numbered in order: a deterministic step numbers its units the same each run).
+    True when this unit is to be passed over - it stalled on an earlier try."""
+    n = _UNITS[0]
+    _UNITS[0] += 1
+    if _FEED[0] is not None:
+        _send(("unit", n, label))
+    return n in _SKIP
+
+
+def _work_s() -> float:
+    """SURF-21b: the CPU seconds this process and its children that have ended have used."""
+    import os
+
+    t = os.times()
+    return t.user + t.system + t.children_user + t.children_system
+
+
+def _cpu_s(pid: int) -> float | None:
+    """The CPU seconds (user + system, all threads) process `pid` has used; None when /proc cannot tell."""
+    import os
+
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            raw = fh.read().decode("ascii", "replace")
+        fields = raw[raw.rindex(")") + 2:].split()
+        return (int(fields[11]) + int(fields[12])) / float(os.sysconf("SC_CLK_TCK"))
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def fork_call(fn, limit: float, what: str = "a model step", skip=None):
+    """`fn()` in a plain forked child, its result (which must pickle) back through a pipe; Stalled (a TimeoutError)
+    past `limit` CPU seconds in one unit of work (SURF-21b; the child killed), ValueError for its own exception. A
+    plain fork, not multiprocessing: the shell mesh runs in a daemonic process, which multiprocessing does not let
+    have children - there the bounded steps all failed at once ("daemonic processes are not allowed to have
+    children") and the faces were never merged. `skip`: units the child passes over."""
     import os
     import pickle
     import select
     import signal
+    import struct
 
     if not hasattr(os, "fork") or limit <= 0 or _CHILD[0]:
         return fn()
@@ -461,74 +526,105 @@ def fork_call(fn, limit: float, what: str = "a model step"):
         os.close(r_fd)
         try:
             _CHILD[0] = True
-            try:
-                data = pickle.dumps(("ok", fn()))
-            except BaseException as exc:  # noqa: BLE001 - told to the parent, which raises it there
-                data = pickle.dumps(("error", f"{type(exc).__name__}: {exc}"))
+            _SKIP.clear()
+            _SKIP.update(skip or ())
+            _UNITS[0] = 0
             with os.fdopen(w_fd, "wb") as fh:
-                fh.write(data)
+                _FEED[0] = fh
+                try:
+                    msg = ("ok", fn())
+                    pickle.dumps(msg)
+                except BaseException as exc:  # noqa: BLE001 - told to the parent, which raises it there
+                    msg = ("error", f"{type(exc).__name__}: {exc}")
+                _send(msg)
         finally:
             os._exit(0)
     os.close(w_fd)
-    chunks: list[bytes] = []
+    buf = b""
+    result = None
+    unit, label, ckpt = None, "", None
     try:
-        deadline = time.monotonic() + limit
         with os.fdopen(r_fd, "rb", buffering=0) as fh:
-            while True:
-                left = deadline - time.monotonic()
-                if left <= 0 or not select.select([fh], [], [], left)[0]:
-                    raise TimeoutError(f"{what} ran past {limit:.0f} s and was stopped")
-                chunk = fh.read(1 << 20)
-                if not chunk:
-                    break
-                chunks.append(chunk)
+            cpu0 = _cpu_s(pid)
+            wall0 = time.monotonic()
+            cpu_seen, cpu_seen_at = cpu0, wall0
+            eof = False
+            while not eof and result is None:
+                if select.select([fh], [], [], 0.5)[0]:
+                    chunk = fh.read(1 << 20)
+                    eof = not chunk
+                    buf += chunk
+                    while len(buf) >= 8:
+                        size = struct.unpack("<Q", buf[:8])[0]
+                        if len(buf) < 8 + size:
+                            break
+                        msg = pickle.loads(buf[8:8 + size])  # noqa: S301 - our own forked child, our own pipe
+                        buf = buf[8 + size:]
+                        if msg[0] == "unit":
+                            unit, label = msg[1], msg[2]
+                            cpu0, wall0 = _cpu_s(pid), time.monotonic()
+                        elif msg[0] == "ckpt":
+                            ckpt = msg[1]
+                        else:
+                            result = msg
+                    if result is not None or eof:
+                        break
+                now = time.monotonic()
+                cpu = _cpu_s(pid)
+                if cpu is None or cpu0 is None:
+                    spent = now - wall0                       # (no /proc: the wall clock, as before)
+                    stuck = False
+                else:
+                    spent = cpu - cpu0
+                    if cpu_seen is None or cpu > cpu_seen + 1e-6:
+                        cpu_seen, cpu_seen_at = cpu, now
+                    stuck = now - cpu_seen_at > STALL_WALL_S
+                if spent > limit or stuck:
+                    where = f" (in {label})" if label else ""
+                    why = f"used no CPU for {STALL_WALL_S:.0f} s" if stuck else f"ran past {limit:.0f} CPU s"
+                    raise Stalled(f"{what} {why}{where} and was stopped", unit, label, ckpt)
     finally:
         try:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         os.waitpid(pid, 0)
-    if not chunks:
+    if result is None:
         raise ValueError(f"{what} ended without an answer")
-    status, out = pickle.loads(b"".join(chunks))  # noqa: S301 - our own forked child's answer, through our own pipe
+    status, out = result
     if status != "ok":
         raise ValueError(out)
     return out
 
 
-def _bounded(fn, limit: float) -> tuple[list, object]:
-    """`fn()` -> (faces, extra) run in a forked child stopped after `limit` seconds (TimeoutError); `extra` must
-    pickle. The faces come back in order with their orientation (a binary BRep)."""
-    import os
-    import tempfile
+_CKPT_PATH: list = [None]             # (in a _bounded child: where its checkpoints' faces are written)
 
-    if not hasattr(os, "fork") or limit <= 0 or _CHILD[0]:
-        faces, extra = fn()
-        return list(faces or []), extra
+
+def _faces_to(faces, path: str) -> None:
+    import os
+
     from OCP.BinTools import BinTools
     from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Compound
+
+    comp = TopoDS_Compound()
+    b = BRep_Builder()
+    b.MakeCompound(comp)
+    for f in faces:
+        b.Add(comp, f)
+    BinTools.Write_s(comp, path + ".tmp")
+    os.replace(path + ".tmp", path)
+
+
+def _faces_from(path: str, n: int) -> list:
+    from OCP.BinTools import BinTools
     from OCP.TopAbs import TopAbs_FACE
     from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Shape
+    from OCP.TopoDS import TopoDS, TopoDS_Shape
 
-    with tempfile.TemporaryDirectory(prefix="two_skins_") as tmp:
-        path = os.path.join(tmp, "faces.bin")
-
-        def child():
-            faces, extra = fn()
-            faces = list(faces or [])
-            comp = TopoDS_Compound()
-            b = BRep_Builder()
-            b.MakeCompound(comp)
-            for f in faces:
-                b.Add(comp, f)
-            BinTools.Write_s(comp, path)
-            return len(faces), extra
-
-        n, extra = fork_call(child, limit)
-        comp = TopoDS_Shape()
-        if not BinTools.Read_s(comp, path):
-            raise ValueError("the faces could not be read back")
+    comp = TopoDS_Shape()
+    if not BinTools.Read_s(comp, path):
+        raise ValueError("the faces could not be read back")
     out = []
     ex = TopExp_Explorer(comp, TopAbs_FACE)
     while ex.More():
@@ -536,7 +632,49 @@ def _bounded(fn, limit: float) -> tuple[list, object]:
         ex.Next()
     if len(out) != n:
         raise ValueError(f"{len(out)} faces read back of {n}")
-    return out, extra
+    return out
+
+
+def _checkpoint(faces, extra) -> None:
+    """SURF-21b: in a _bounded child, the work finished so far (faces, extra as the step would hand them back): kept
+    by the parent when a later unit stalls."""
+    if _CKPT_PATH[0] is None or _FEED[0] is None:
+        return
+    faces = list(faces)
+    _faces_to(faces, _CKPT_PATH[0])
+    _send(("ckpt", (len(faces), extra)))
+
+
+def _bounded(fn, limit: float, skip=None) -> tuple[list, object]:
+    """`fn()` -> (faces, extra) run in a forked child stopped after `limit` CPU seconds in one unit of work (Stalled,
+    with `partial` the last checkpoint's (faces, extra) when one was sent); `extra` must pickle. The faces come back
+    in order with their orientation (a binary BRep)."""
+    import os
+    import tempfile
+
+    if not hasattr(os, "fork") or limit <= 0 or _CHILD[0]:
+        faces, extra = fn()
+        return list(faces or []), extra
+    with tempfile.TemporaryDirectory(prefix="two_skins_") as tmp:
+        path = os.path.join(tmp, "faces.bin")
+
+        def child():
+            _CKPT_PATH[0] = path + ".ckpt"
+            faces, extra = fn()
+            faces = list(faces or [])
+            _faces_to(faces, path)
+            return len(faces), extra
+
+        try:
+            n, extra = fork_call(child, limit, skip=skip)
+        except Stalled as exc:
+            if exc.ckpt is not None:
+                try:
+                    exc.partial = (_faces_from(path + ".ckpt", exc.ckpt[0]), exc.ckpt[1])
+                except Exception as exc2:  # noqa: BLE001 - nothing kept from the stalled step
+                    logger.debug("two skins: a checkpoint was not read back (%s)", exc2)
+            raise
+        return _faces_from(path, n), extra
 
 
 #: a half-offset whose middle lies within this share of half the wall from the other face is on the right side
@@ -758,28 +896,146 @@ def _over_both(made: list, fa, fb, t_u: float) -> tuple[list, bool, float]:
         cut_ = [g for g in cut_ if ms._area(g) > 1e-6 * t_u * t_u]
         return cut_, (_worst_past(cut_, fa, fb, t_u) if cut_ else math.inf)
 
-    try:
-        # (SURF-21: the skins' thickening and the Booleans in a forked child with TRIM_DEADLINE_S - an offset of a
-        # B-spline skin that never returned held a customer part for over an hour)
-        cut, after = _bounded(trim, TRIM_DEADLINE_S)
-    except Exception as exc:  # noqa: BLE001 - not cut: kept as made, and told
-        logger.info("two skins: the mid-faces could not be cut to both skins (%s: %s)", type(exc).__name__, exc)
-        cut, after = [], math.inf
-    if cut and after <= OVER_WALLS * t_u and sum(ms._area(g) for g in cut) <= 1.001 * sum(ms._area(f) for f in made):
-        logger.info("two skins: a mid-face ran %.3g past a skin's edge (%.2f walls): cut to where both skins are",
-                    worst, worst / t_u)
-        return cut, True, 0.0
+    a_made = sum(ms._area(f) for f in made)
+    whys = []
+    for name, fn in (("slabs", trim), ("rims", lambda: _cut_at_rims(made, fa, fb, t_u))):
+        try:
+            # (SURF-21: the skins' thickening and the Booleans in a forked child with TRIM_DEADLINE_S - an offset of
+            # a B-spline skin that never returned held a customer part for over an hour)
+            cut, after = _bounded(fn, TRIM_DEADLINE_S)
+        except Exception as exc:  # noqa: BLE001 - not cut this way: the next, else kept as made, and told
+            logger.info("two skins: the mid-faces could not be cut to both skins by %s (%s: %s)", name,
+                        type(exc).__name__, exc)
+            whys.append(f"{name}: {type(exc).__name__}: {str(exc)[:80]}")
+            continue
+        if not cut:
+            whys.append(f"{name}: nothing left")
+        elif after > OVER_WALLS * t_u:
+            whys.append(f"{name}: still {after / t_u:.2f} walls past")
+        elif sum(ms._area(g) for g in cut) > 1.001 * a_made:
+            whys.append(f"{name}: the cut grew the area")
+        else:
+            logger.info("two skins: a mid-face ran %.3g past a skin's edge (%.2f walls): cut to where both skins are "
+                        "(%s)", worst, worst / t_u, name)
+            return cut, True, 0.0
     logger.warning("two skins: a mid-face runs %.3g past a skin's edge (%.2f walls) and could not be cut back to "
-                   "where both skins are: kept as made, and told", worst, worst / t_u)
+                   "where both skins are: kept as made, and told (%s)", worst, worst / t_u, "; ".join(whys))
     return made, False, worst
+
+
+def _rim_walls(skin, reach: float) -> list:
+    """The skin's edges swept along its normals `reach` to each side: one ruled face an edge (the side walls of the
+    skin thickened, made without offsetting the skin itself)."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Curve2d, BRepAdaptor_Surface
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepFill import BRepFill
+    from OCP.BRepLProp import BRepLProp_SLProps
+    from OCP.GeomAPI import GeomAPI_PointsToBSpline
+    from OCP.gp import gp_Pnt
+    from OCP.TColgp import TColgp_Array1OfPnt
+    from OCP.TopAbs import TopAbs_REVERSED
+
+    srf = BRepAdaptor_Surface(skin)
+    flip = -1.0 if skin.Orientation() == TopAbs_REVERSED else 1.0
+    walls = []
+    for e in _edges_of(skin):
+        if BRep_Tool.Degenerated_s(e):
+            continue
+        c3, c2 = BRepAdaptor_Curve(e), BRepAdaptor_Curve2d(e, skin)
+        n = 17
+        lo_, hi_ = TColgp_Array1OfPnt(1, n), TColgp_Array1OfPnt(1, n)
+        for k, t in enumerate(np.linspace(c3.FirstParameter(), c3.LastParameter(), n)):
+            uv = c2.Value(float(t))
+            pr = BRepLProp_SLProps(srf, uv.X(), uv.Y(), 1, 1e-9)
+            if not pr.IsNormalDefined():
+                break
+            nn = pr.Normal()
+            p = c3.Value(float(t))
+            q = np.array([p.X(), p.Y(), p.Z()])
+            d = flip * reach * np.array([nn.X(), nn.Y(), nn.Z()])
+            lo_.SetValue(k + 1, gp_Pnt(*map(float, q - d)))
+            hi_.SetValue(k + 1, gp_Pnt(*map(float, q + d)))
+        else:
+            try:
+                a = BRepBuilderAPI_MakeEdge(GeomAPI_PointsToBSpline(lo_).Curve()).Edge()
+                b = BRepBuilderAPI_MakeEdge(GeomAPI_PointsToBSpline(hi_).Curve()).Edge()
+                w = BRepFill.Face_s(a, b)
+            except Exception as exc:  # noqa: BLE001 - this edge's wall not made
+                logger.debug("two skins: a skin edge's wall was not made (%s)", exc)
+                continue
+            if not w.IsNull() and BRepCheck_Analyzer(w).IsValid():
+                walls.append(w)
+    return walls
+
+
+RIM_PAST_SHARE = 0.3
+
+
+def _cut_at_rims(made: list, fa, fb, t_u: float) -> tuple[list, float]:
+    """OVERLAP_TRIM's second way, with no offset of a skin (one past its bend's radius fails): each skin's edges
+    swept along its normals (_rim_walls) split the mid-faces; the pieces past that skin are left out. (the pieces,
+    how far they still run past a skin)."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    from OCP.TopTools import TopTools_ListOfShape
+
+    from meshpipeline.cad import midsurface as ms
+
+    reach = OVER_SLAB * t_u
+    pieces = list(made)
+    for skin in (fa, fb):
+        walls = _rim_walls(skin, reach)
+        out = []
+        for m in pieces:
+            lo, hi = ms._box(m)
+            near = []
+            for w in walls:
+                wl, wh = ms._box(w)
+                if np.all(wh >= lo - reach) and np.all(wl <= hi + reach):
+                    near.append(w)
+            if not near:
+                out.append(m)
+                continue
+            sp = BRepAlgoAPI_Splitter()
+            args, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
+            args.Append(m)
+            for w in near:
+                tools.Append(w)
+            sp.SetArguments(args)
+            sp.SetTools(tools)
+            sp.SetFuzzyValue(1e-4 * t_u)
+            sp.Build()
+            subs = []
+            ex = TopExp_Explorer(sp.Shape(), TopAbs_FACE)
+            while ex.More():
+                subs.append(TopoDS.Face_s(ex.Current()))
+                ex.Next()
+            # (a piece is past the skin when it reaches past it and RIM_PAST_SHARE of its points lie past it at all:
+            # the strip a thin overrun leaves touches the rim all along its cut side, so its median reads nought)
+            keep = []
+            for s in subs:
+                pts = _over_points(s)
+                past = _past(pts, skin, 0.5 * t_u) if len(pts) else np.zeros(1)
+                if float(past.max()) <= OVER_WALLS * t_u or float(np.mean(past > 0.002 * t_u)) < RIM_PAST_SHARE:
+                    keep.append(s)
+            out.extend(keep if keep else [m])
+        pieces = [g for g in out if ms._area(g) > 1e-6 * t_u * t_u]
+    return pieces, (_worst_past(pieces, fa, fb, t_u) if pieces else math.inf)
 
 
 def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: float = 600.0) -> Skins:
     """The mid-faces of every pair (in place on `got`). A pair that gives none has its faces told left."""
     mm = float(mm_per_unit)
     started = time.time()
+    cpu0 = _work_s()
     for i, p in enumerate(got.pairs):
-        if time.time() - started > deadline_s:
+        # (SURF-21b: the CPU this process and its finished children spent, not the wall clock - a loaded machine
+        # must give the same mid-faces as an idle one)
+        if _work_s() - cpu0 > deadline_s:
             got.no_mid.extend(range(i, len(got.pairs)))
             break
         told: dict = {}
@@ -816,7 +1072,7 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
     if _junctions_on() and len(got.mids) > 1:
         t_u = got.thickness_mm / mm
         try:
-            made, rec = _bounded(lambda: _bridges(got.mids, t_u), JOIN_DEADLINE_S)
+            made, rec = _bridges_kept(got.mids, t_u)
         except Exception as exc:  # noqa: BLE001 - the junctions as the pairs left them, and told by the sewing
             logger.warning("two skins: the junctions between pairs were not bridged (%s: %s)", type(exc).__name__,
                            str(exc)[:200])
@@ -837,6 +1093,9 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
             got.bridge_gap_mm = max(got.bridge_gap_mm, gap * mm)
         got.bridge_kinds = dict(rec.get("kinds") or {})
         got.bridges_refused = dict(rec.get("refused") or {})
+        if rec.get("slow"):
+            logger.warning("two skins: %d junction step(s) ran past %.0f CPU s and were passed over, the rest kept: %s",
+                           len(rec["slow"]), JOIN_DEADLINE_S, "; ".join(rec["slow"])[:400])
         # (told always, made or not: the run's log says what the junctions got)
         logger.warning("two skins: junctions bridged: %d (%s), %.0f mm, gaps up to %.2f mm; refused: %d (%s)",
                        got.bridges, ", ".join(f"{v} {k}" for k, v in got.bridge_kinds.items()) or "none",
@@ -870,7 +1129,16 @@ JOIN_MIN = 0.05                              # (closer than this the sewing join
 JOIN_TIP = 0.1                               # a wedge's end closer than this many walls is its tip (the sewing closes it)
 NOTCH_WALLS = 3.0                            # a corner notch spans at most this many walls
 NOTCH_TURN = 45.0                            # ... and turns by more than this at three corners at least
-JOIN_DEADLINE_S = 60.0
+NOTCH_ROUND = 0.08                           # a loop whose radius varies less than this share is round: a hole
+#: A corner where three bends meet is left as a knot of small faces - the corner's own mid-face, the bridges and the
+#: notch patch round it - each meshed alone: a fan of slivers at every corner of a tray (78 triangles on 4 corners).
+#: So the small faces joined to a notch patch (each and all of them within NOTCH_WALLS walls) are made one patch:
+#: filled on their outer loop through points of the faces themselves, kept only when valid, within CORNER_DEV walls
+#: of the faces it stands for and of about their area (CORNER_AREA). Else the faces are kept as they were.
+CORNER_ONE = True
+CORNER_DEV = 0.25
+CORNER_AREA = (0.9, 1.2)
+JOIN_DEADLINE_S = 60.0                       # (SURF-21b: CPU seconds in one unit of the junctions work)
 
 
 def _junctions_on() -> bool:
@@ -976,6 +1244,8 @@ def _cut_overlaps(mids: list, t_u: float, refused) -> tuple[list, list[int], int
         for e in _edges_of(a):
             if BRep_Tool.Degenerated_s(e) or BRep_Tool.IsClosed_s(e, a):
                 continue
+            if _unit(f"an overlap at mid-face {k}"):
+                continue
             pts, _ = _edge_samples(e, JOIN_SAMPLES)
             for j in range(len(faces)):
                 if j == k:
@@ -1055,8 +1325,19 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
     refused: Counter = Counter()
     kinds: Counter = Counter()
     n_cut, src = 0, None
+    out, made, kind_of = [], [], []
+
+    def pack():
+        """(the faces, the record) as handed back for the work done so far."""
+        k_ = Counter({k: v for k, v in kinds.items() if v > 0})
+        if n_cut > 0:
+            k_["overlap cut back"] = n_cut
+        return [*(mids if n_cut else []), *out], {"made": list(made), "kinds": dict(k_), "refused": dict(refused),
+                                                  "mids_from": src if n_cut else None}
+
     if OVERLAP_CUT:
         mids, src, n_cut = _cut_overlaps(list(mids), t_u, refused)
+    _checkpoint(*pack())
 
     def vx(p):
         return BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, p))).Vertex()
@@ -1088,6 +1369,9 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
 
     joined: set[int] = set()
     for ia in range(len(edges)):
+        if _unit(f"reading mid-face {edges[ia][0]}'s edges"):
+            joined.add(ia)                         # (passed over: this edge is not bridged)
+            continue
         best = np.full(JOIN_SAMPLES, math.inf)
         for ib in range(len(edges)):
             if edges[ib][0] != edges[ia][0] and near(ia, ib):
@@ -1106,8 +1390,6 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
             if any(dist_to(m, mids[g]) < 0.3 * gap for g in (fa, fb)):
                 return False
         return True
-
-    out, made = [], []
 
     def bridge(ea, eb, fa, pa, pb, kind) -> bool:
         """A ruled face between edge ea (samples pa) and eb (samples pb), turned to run the same way."""
@@ -1147,13 +1429,15 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
             return False
         out.append(face)
         made.append((fa, length, float(gaps.max())))
+        kind_of.append(kind)
         kinds[kind] += 1
+        _checkpoint(*pack())
         return True
 
     used: set[int] = set()
     # 1. two whole edges facing each other (a slot; a wedge when one end meets)
     for x, ia in enumerate(free):
-        if ia in used:
+        if ia in used or _unit(f"a junction at mid-face {edges[ia][0]}"):
             continue
         fa, ea, pa = edges[ia][0], edges[ia][1], edges[ia][2]
         for ib in free[x + 1:]:
@@ -1178,7 +1462,7 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
     # 2. one edge against two or more (the far side split at a vertex): the long edge cut at each of the far side's
     # vertices and each piece bridged to its own edge
     for ia in free:
-        if ia in used:
+        if ia in used or _unit(f"one edge against two at mid-face {edges[ia][0]}"):
             continue
         fa, ea, pa, ta = edges[ia][0], edges[ia][1], edges[ia][2], edges[ia][3]
         part = [ib for ib in free if ib not in used and edges[ib][0] != fa and near(ia, ib)
@@ -1230,25 +1514,248 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
             for n0 in sorted(new_faces, reverse=True):     # (all of it or none: a half-bridged edge left triangles)
                 out.pop(n0)
                 made.pop(n0)
+                kind_of.pop(n0)
                 kinds["one against two"] -= 1
             refused["one edge against two: a piece could not be bridged"] += 1
             continue
         used.add(ia)
         used.update(p[2] for p in pieces)
     kinds = Counter({k: v for k, v in kinds.items() if v > 0})
+    _checkpoint(*pack())
     # 3. a corner notch: a small closed loop of free edges where three or more faces meet, turning at its corners,
     # filled by a patch on its loop
     notches, why_n = _notches([*mids, *out], t_u)
     for f in notches:
         out.append(f)
         made.append((-1, 0.0, 0.0))
+        kind_of.append("corner notch")
         kinds["corner notch"] += 1
     refused.update(why_n)
-    # (the mid-faces as cut lead the faces handed back when any was cut: the caller swaps them in)
-    if n_cut:
-        kinds["overlap cut back"] = n_cut
-    return [*(mids if n_cut else []), *out], {"made": made, "kinds": dict(kinds), "refused": dict(refused),
-                                              "mids_from": src if n_cut else None}
+    _checkpoint(*pack())
+    # 4. each corner's knot of small faces round a notch patch made one patch
+    n_mid = len(mids)
+    if CORNER_ONE and notches:
+        drop, patches, why_c = _corner_patches([*mids, *out], range(len(out) - len(notches) + n_mid,
+                                                                         len(out) + n_mid), t_u)
+        refused.update(why_c)
+        if drop:
+            keep_m = [i for i in range(n_mid) if i not in drop]
+            at = {old: new for new, old in enumerate(keep_m)}
+            mids_ = [mids[i] for i in keep_m]
+            centres = [_centre(m) for m in mids_]
+
+            def nearest_kept(face) -> int:
+                c = _centre(face)
+                return int(np.argmin([np.linalg.norm(c - x) for x in centres])) if centres else -1
+
+            out_, made_, kind_ = [], [], []
+            for j, (f, m, k) in enumerate(zip(out, made, kind_of, strict=True)):
+                if j + n_mid in drop:
+                    continue
+                fa = m[0]
+                out_.append(f)
+                made_.append((at[fa] if fa in at else (nearest_kept(f) if fa >= 0 else -1), m[1], m[2]))
+                kind_.append(k)
+            for p in patches:
+                out_.append(p)
+                made_.append((nearest_kept(p), 0.0, 0.0))
+                kind_.append("corner made one patch")
+            src = [src[i] for i in keep_m] if n_cut else keep_m
+            mids, out, made, kind_of = mids_, out_, made_, kind_
+            n_cut = n_cut or -1                  # (the mid-faces handed back: some were taken into a corner patch)
+            kinds = Counter(kind_of)
+    # (the mid-faces as cut lead the faces handed back when any was cut or taken: the caller swaps them in)
+    return pack()
+
+
+#: SURF-21b for the junctions: a unit of their work (one edge read, one junction tried, one loop, one corner) that
+#: runs past JOIN_DEADLINE_S CPU seconds is passed over and the step run again without it (deterministic: the same
+#: units in the same order), up to JOIN_SKIPS times; past that, the bridges made up to the stall are kept
+JOIN_SKIPS = 4
+
+
+def _bridges_kept(mids: list, t_u: float) -> tuple[list, dict]:
+    """SURF-22 in its forked child (SURF-21b): (faces, record) as _bridges, the record's "slow" naming every unit
+    passed over."""
+    skip: set = set()
+    slow: list[str] = []
+    while True:
+        try:
+            made, rec = _bounded(lambda: _bridges(mids, t_u), JOIN_DEADLINE_S, skip=skip)
+            break
+        except Stalled as exc:
+            slow.append(exc.label or "the junctions' step")
+            if exc.unit is None or exc.unit in skip or len(skip) >= JOIN_SKIPS:
+                if exc.partial is None:
+                    raise
+                made, rec = exc.partial              # (the bridges made up to the stall: kept)
+                break
+            skip.add(exc.unit)
+    rec = dict(rec or {})
+    rec["slow"] = slow
+    return made, rec
+
+
+def _centre(f) -> np.ndarray:
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+
+    b = Bnd_Box()
+    BRepBndLib.Add_s(f, b)
+    x0, y0, z0, x1, y1, z1 = b.Get()
+    return np.array([(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2])
+
+
+def _corner_patches(faces: list, seeds, t_u: float) -> tuple[set, list, dict]:
+    """SURF-22 (CORNER_ONE): (the indices of `faces` taken into corner patches, the patches, why others were not
+    made {why: count}). Each seed (a notch patch) and the small faces joined to it, edge to edge, become one patch."""
+    from collections import Counter
+
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex, BRepBuilderAPI_Sewing
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeFilling
+    from OCP.GeomAbs import GeomAbs_C0
+    from OCP.gp import gp_Pnt
+    from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_WIRE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopoDS import TopoDS
+
+    from meshpipeline.cad import midsurface as ms
+
+    refused: Counter = Counter()
+    lim, floor = NOTCH_WALLS * t_u, JOIN_MIN * t_u
+    seeds = list(seeds)
+    boxes = []
+    for f in faces:
+        from OCP.Bnd import Bnd_Box
+        from OCP.BRepBndLib import BRepBndLib
+
+        b = Bnd_Box()
+        BRepBndLib.Add_s(f, b)
+        x0, y0, z0, x1, y1, z1 = b.Get()
+        boxes.append((np.array([x0, y0, z0]), np.array([x1, y1, z1])))
+    small = [bool(np.linalg.norm(hi - lo) <= lim) for lo, hi in boxes]
+
+    def vx(p):
+        return BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, p))).Vertex()
+
+    samples: dict = {}
+
+    def edge_pts(i):
+        if i not in samples:
+            samples[i] = [_edge_samples(e, 5)[0] for e in _edges_of(faces[i])
+                          if not BRep_Tool.Degenerated_s(e)]
+        return samples[i]
+
+    def touch(i, j) -> bool:
+        """Faces i and j share an edge: one of i's edges lies on j's boundary all along (within JOIN_MIN walls)."""
+        if not (np.all(boxes[j][0] - floor <= boxes[i][1]) and np.all(boxes[i][0] - floor <= boxes[j][1])):
+            return False
+        for pts in edge_pts(i):
+            if all(min(float(BRepExtrema_DistShapeShape(vx(p), e).Value()) for e in _edges_of(faces[j])) <= floor
+                   for p in pts):
+                return True
+        return False
+
+    taken: set = set()
+    patches = []
+    for s in seeds:
+        if s in taken or not small[s] or _unit("a corner's small faces"):
+            continue
+        group, todo = {s}, [s]
+        while todo:
+            i = todo.pop()
+            for j in range(len(faces)):
+                if j not in group and j not in taken and small[j] and (touch(i, j) or touch(j, i)):
+                    group.add(j)
+                    todo.append(j)
+        if len(group) < 3:
+            continue                                   # (a notch patch with one or two neighbours: nothing to join)
+        grp = [faces[i] for i in sorted(group)]
+        sew = BRepBuilderAPI_Sewing(floor)
+        for f in grp:
+            sew.Add(f)
+        sew.Perform()
+        fb = ShapeAnalysis_FreeBounds(sew.SewedShape(), floor, False, False)
+        wires = []
+        ex = TopExp_Explorer(fb.GetClosedWires(), TopAbs_WIRE)
+        while ex.More():
+            wires.append(TopoDS.Wire_s(ex.Current()))
+            ex.Next()
+        if len(wires) != 1 or not fb.GetOpenWires().IsNull() and TopExp_Explorer(fb.GetOpenWires(), TopAbs_EDGE).More():
+            refused["a corner's small faces do not close round one loop"] += 1
+            continue
+        es = []
+        e_ex = TopExp_Explorer(wires[0], TopAbs_EDGE)
+        while e_ex.More():
+            es.append(TopoDS.Edge_s(e_ex.Current()))
+            e_ex.Next()
+        rim = np.vstack([_edge_samples(e, 40)[0] for e in es])
+        if float(np.linalg.norm(rim.max(axis=0) - rim.min(axis=0))) > lim:
+            refused["a corner's small faces span more than a notch"] += 1
+            continue
+        # (points of the faces themselves, off the rim, hold the patch to the corner: a plate on the loop alone
+        # bulged 1.2 walls off it)
+        inner = []
+        for f in grp:
+            BRepMesh_IncrementalMesh(f, 0.08 * t_u, False, 0.3)
+            tri = BRep_Tool.Triangulation_s(f, TopLoc_Location())
+            if tri is not None:
+                inner.extend([tri.Node(k).X(), tri.Node(k).Y(), tri.Node(k).Z()] for k in range(1, tri.NbNodes() + 1))
+        pts = np.array(inner).reshape(-1, 3)
+        if len(pts):
+            d_rim = np.min(np.linalg.norm(pts[:, None, :] - rim[None, :, :], axis=2), axis=1)
+            pts = pts[d_rim > 0.15 * t_u]
+            _, ui = np.unique(np.round(pts / (0.01 * t_u)), axis=0, return_index=True)
+            pts = pts[np.sort(ui)]
+            pts = pts[:: max(1, len(pts) // 40)]
+        try:
+            mk = BRepOffsetAPI_MakeFilling(3, 15, 2, False, 1e-5, 1e-4, 1e-2, 0.1, 8, 9)
+            for p in pts:
+                mk.Add(gp_Pnt(*map(float, p)))
+            for e in es:
+                mk.Add(e, GeomAbs_C0)
+            mk.Build()
+            patch = TopoDS.Face_s(mk.Shape()) if mk.IsDone() else None
+        except Exception as exc:  # noqa: BLE001 - this corner left as its faces
+            logger.debug("two skins: a corner was not made one patch (%s)", exc)
+            patch = None
+        if patch is None or patch.IsNull() or not BRepCheck_Analyzer(patch).IsValid():
+            refused["a corner's one patch could not be made"] += 1
+            continue
+        a_new, a_old = abs(ms._area(patch)), sum(abs(ms._area(f)) for f in grp)
+        BRepMesh_IncrementalMesh(patch, 0.08 * t_u, False, 0.3)
+        tri = BRep_Tool.Triangulation_s(patch, TopLoc_Location())
+        dev = 0.0
+        if tri is not None:
+            for k in range(1, tri.NbNodes() + 1):
+                v = BRepBuilderAPI_MakeVertex(tri.Node(k)).Vertex()
+                dev = max(dev, min(float(BRepExtrema_DistShapeShape(v, f).Value()) for f in grp))
+        if not (CORNER_AREA[0] * a_old <= a_new <= CORNER_AREA[1] * a_old) or dev > CORNER_DEV * t_u:
+            logger.debug("two skins: a corner's one patch strayed (area %.2f for %.2f, %.2f off)", a_new, a_old, dev)
+            refused["a corner's one patch strayed from its faces"] += 1
+            continue
+        taken |= group
+        patches.append(patch)
+    return taken, patches, dict(refused)
+
+
+def _loop_shape(pts: np.ndarray) -> tuple[float, bool]:
+    """(how wide a closed loop is - across its narrower way in its own plane, own units; whether it is round: its
+    points within NOTCH_ROUND of one radius from their middle)."""
+    c = pts.mean(axis=0)
+    q = pts - c
+    _u, _s, vt = np.linalg.svd(q, full_matrices=False)
+    uv = q @ vt[:2].T                                   # (the loop laid in its own plane)
+    width = float(np.ptp(uv[:, 1]))
+    r = np.linalg.norm(uv, axis=1)
+    round_ = bool(r.mean() > 0 and r.std() <= NOTCH_ROUND * r.mean())
+    return width, round_
 
 
 def _notches(faces: list, t_u: float) -> tuple[list, dict]:
@@ -1262,7 +1769,7 @@ def _notches(faces: list, t_u: float) -> tuple[list, dict]:
     from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeFilling
     from OCP.GeomAbs import GeomAbs_C0
     from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_WIRE
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_WIRE
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS
 
@@ -1271,18 +1778,30 @@ def _notches(faces: list, t_u: float) -> tuple[list, dict]:
     for f in faces:
         sew.Add(f)
     sew.Perform()
-    fb = ShapeAnalysis_FreeBounds(sew.SewedShape(), JOIN_MIN * t_u, False, False)
+    sewn = sew.SewedShape()
+    if sewn.ShapeType() == TopAbs_FACE:
+        # (one face alone: the free bounds are read off a shell)
+        from OCP.BRep import BRep_Builder
+        from OCP.TopoDS import TopoDS_Shell
+
+        sh = TopoDS_Shell()
+        BRep_Builder().MakeShell(sh)
+        BRep_Builder().Add(sh, sewn)
+        sewn = sh
+    fb = ShapeAnalysis_FreeBounds(sewn, JOIN_MIN * t_u, False, False)
     out = []
     ex = TopExp_Explorer(fb.GetClosedWires(), TopAbs_WIRE)
     while ex.More():
         w = TopoDS.Wire_s(ex.Current())
         ex.Next()
+        if _unit("a small loop of free edges"):
+            continue
         es = []
         e_ex = TopExp_Explorer(w, TopAbs_EDGE)
         while e_ex.More():
             es.append(TopoDS.Edge_s(e_ex.Current()))
             e_ex.Next()
-        pts = np.vstack([_edge_samples(e, 6)[0] for e in es])
+        pts = np.vstack([_edge_samples(e, 13)[0][:-1] for e in es])   # (each end once: the middle unbiased)
         span = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0)))
         if span > NOTCH_WALLS * t_u:
             continue                                   # (the sheet's rim, a hole: not a notch)
@@ -1298,10 +1817,8 @@ def _notches(faces: list, t_u: float) -> tuple[list, dict]:
                 d = BRepExtrema_DistShapeShape(v, f)
                 ds.append(float(d.Value()) if d.IsDone() and d.NbSolution() else math.inf)
             owners.add(int(np.argmin(ds)))
-        if len(owners) < 3:
-            refused["a small loop of free edges on fewer than three faces (a hole)"] += 1
-            continue
-        # (corners: where the loop turns by more than NOTCH_TURN between edges)
+        # (a notch: on three faces or more and turning at three corners or more - a corner patch missing; or narrow,
+        # at most JOIN_WALLS walls across, and not round - a slot left between pairs. A hole is round, or wider)
         turns = 0
         for k, e in enumerate(es):
             p_, _ = _edge_samples(e, 4)
@@ -1313,8 +1830,16 @@ def _notches(faces: list, t_u: float) -> tuple[list, dict]:
             na, nb = np.linalg.norm(a_), np.linalg.norm(b_)
             if na > 0 and nb > 0 and math.degrees(math.acos(max(-1.0, min(1.0, a_ @ b_ / (na * nb))))) > NOTCH_TURN:
                 turns += 1
-        if turns < 3:
-            refused["a small loop of free edges with no corners (a hole)"] += 1
+        width, round_ = _loop_shape(pts)
+        corner = len(owners) >= 3 and turns >= 3
+        narrow = width <= JOIN_WALLS * t_u and not round_
+        if not (corner or narrow):
+            if round_:
+                refused["a small round loop of free edges (a hole)"] += 1
+            elif len(owners) < 3:
+                refused["a small loop of free edges on fewer than three faces, wider than a wall (a hole)"] += 1
+            else:
+                refused["a small loop of free edges with no corners, wider than a wall (a hole)"] += 1
             continue
         try:
             mk = BRepOffsetAPI_MakeFilling()
