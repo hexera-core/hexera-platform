@@ -103,3 +103,22 @@ def test_surf22_the_switch_turns_the_bridges_off(monkeypatch):
     assert not TS._junctions_on()
     monkeypatch.setenv(TS.JOIN_ENV, "1")
     assert TS._junctions_on()
+
+
+def test_surf22_a_mid_face_lying_over_another_is_cut_back_to_its_edge():
+    from collections import Counter
+
+    from meshpipeline.cad import midsurface as ms
+
+    a, b = _plate(0.0, 10.0), _plate(6.0, 20.0, z=0.3)      # 4 mm of b over a, 0.3 apart; wall 4
+    faces, src, n = TS._cut_overlaps([a, b], 4.0, Counter())
+    assert n == 1 and src == [0, 1] and len(faces) == 2
+    lo, hi = ms._box(faces[1])
+    assert lo[0] == pytest.approx(10.0, abs=1e-6) and hi[0] == pytest.approx(20.0, abs=1e-6)
+
+
+def test_surf22_faces_that_only_share_an_edge_are_not_cut():
+    from collections import Counter
+
+    faces, _src, n = TS._cut_overlaps([_plate(0.0, 10.0), _plate(10.0, 20.0)], 4.0, Counter())
+    assert n == 0 and len(faces) == 2

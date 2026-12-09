@@ -822,6 +822,11 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
                            str(exc)[:200])
             made, rec = [], {}
         rec = rec or {}
+        src = rec.get("mids_from")
+        if src is not None:                # (mid-faces lying over each other were cut back: those come first)
+            got.mids, made = made[:len(src)], made[len(src):]
+            got.mid_t_mm = [got.mid_t_mm[i] for i in src]
+            got.mid_pair = [got.mid_pair[i] for i in src]
         for f, (k, length, gap) in zip(made, rec.get("made") or [], strict=False):
             got.mids.append(f)
             k_ = k if k >= 0 else 0
@@ -861,7 +866,7 @@ JUNCTIONS = True
 JOIN_ENV = "HEXERA_SHELL_BRIDGES"            # (lab and support: "0" turns the bridges off for a run)
 JOIN_SAMPLES = 16
 JOIN_WALLS = 1.1
-JOIN_MIN = 0.02
+JOIN_MIN = 0.05                              # (closer than this the sewing joins them: 0.21 mm at 4.15)
 JOIN_TIP = 0.1                               # a wedge's end closer than this many walls is its tip (the sewing closes it)
 NOTCH_WALLS = 3.0                            # a corner notch spans at most this many walls
 NOTCH_TURN = 45.0                            # ... and turns by more than this at three corners at least
@@ -929,6 +934,109 @@ def _edges_of(f) -> list:
     return out
 
 
+#: SURF-22, MID-FACES THAT LIE OVER EACH OTHER ARE CUT BACK. One skin face paired with two partners (a B-spline
+#: skin whose flat and bend are one face, the other skin's split elsewhere) gives two mid-faces that both cover the
+#: strip between the two splits, a fraction of a wall apart: their free edges meet at one end and open along the
+#: junction (a customer part: wedges 15 to 153 mm long opening to 0.7 to 3.8 mm, most of its open length), and the
+#: sewing cannot join them. So a mid-face's free edge that lies on another mid-face (within OVERLAP_ON walls all
+#: along, off that face's own edges) is laid onto it and cuts it there; the piece of it lying over the first face is
+#: left out. What is left meets the first face's edge within the sewing's reach. In the junctions' forked child.
+OVERLAP_CUT = True
+OVERLAP_ON = 0.15
+
+
+def _cut_overlaps(mids: list, t_u: float, refused) -> tuple[list, list[int], int]:
+    """SURF-22 (notes above): (the mid-faces with the overlapping strips cut away, for each the index of the mid-face
+    it came from). `refused`: a Counter told why a strip was left."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_NormalProjection
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    from OCP.TopTools import TopTools_ListOfShape
+
+    from meshpipeline.cad import midsurface as ms
+
+    on = OVERLAP_ON * t_u
+    faces, src = list(mids), list(range(len(mids)))
+
+    def dist(p, shape) -> float:
+        d = BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, p))).Vertex(), shape)
+        return float(d.Value()) if d.IsDone() and d.NbSolution() else math.inf
+
+    k, n_cut = 0, 0
+    while k < len(faces):
+        a = faces[k]
+        cut_any = False
+        for e in _edges_of(a):
+            if BRep_Tool.Degenerated_s(e) or BRep_Tool.IsClosed_s(e, a):
+                continue
+            pts, _ = _edge_samples(e, JOIN_SAMPLES)
+            for j in range(len(faces)):
+                if j == k:
+                    continue
+                b = faces[j]
+                lo, hi = ms._box(b)
+                if np.any(pts.min(axis=0) > hi + on) or np.any(pts.max(axis=0) < lo - on):
+                    continue
+                d_face = np.array([dist(p, b) for p in pts])
+                if not np.all(d_face <= on):
+                    continue
+                # (off b's own edges in the middle: an edge both faces share is not an overlap)
+                rim = _edges_of(b)
+                inner = pts[len(pts) // 4: 3 * len(pts) // 4]
+                if not all(min(dist(p, r) for r in rim) > 2.0 * on for p in inner):
+                    continue
+                try:
+                    pj = BRepOffsetAPI_NormalProjection(b)
+                    pj.Add(e)
+                    pj.Build()
+                    if not pj.IsDone():
+                        raise ValueError("not projected")
+                    sp = BRepAlgoAPI_Splitter()
+                    args = TopTools_ListOfShape()
+                    args.Append(b)
+                    sp.SetArguments(args)
+                    tools = TopTools_ListOfShape()
+                    tools.Append(pj.Projection())
+                    sp.SetTools(tools)
+                    sp.Build()
+                    pieces = []
+                    ex = TopExp_Explorer(sp.Shape(), TopAbs_FACE)
+                    while ex.More():
+                        pieces.append(TopoDS.Face_s(ex.Current()))
+                        ex.Next()
+                except Exception as exc:  # noqa: BLE001 - this overlap left as it was
+                    logger.debug("two skins: an overlap was not cut (%s)", exc)
+                    refused["an overlap could not be cut"] += 1
+                    continue
+                if len(pieces) < 2:
+                    refused["an overlap's edge did not cut across the face under it"] += 1
+                    continue
+                over = [np.median([dist(p, a) for p in _over_points(pc)]) <= 2.0 * on for pc in pieces]
+                keep = [pc for pc, o in zip(pieces, over, strict=True) if not o]
+                if not keep or len(keep) == len(pieces) or not all(BRepCheck_Analyzer(pc).IsValid() for pc in keep):
+                    refused["an overlap's cut left no clear piece to take away"] += 1
+                    continue
+                faces[j:j + 1] = keep
+                src[j:j + 1] = [src[j]] * len(keep)
+                if j < k:
+                    k += len(keep) - 1
+                cut_any = True
+                n_cut += 1
+                break
+            if cut_any:
+                break
+        if not cut_any:
+            k += 1
+    return faces, src, n_cut
+
+
 def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
     """SURF-22 (notes above): (the bridge faces, a record) in own units. The record: `made` [(the mid-face it starts
     from, its length, its widest gap)], `kinds` {kind: count}, `refused` {why: count}."""
@@ -946,6 +1054,9 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
     reach, floor, tip = JOIN_WALLS * t_u, JOIN_MIN * t_u, JOIN_TIP * t_u
     refused: Counter = Counter()
     kinds: Counter = Counter()
+    n_cut, src = 0, None
+    if OVERLAP_CUT:
+        mids, src, n_cut = _cut_overlaps(list(mids), t_u, refused)
 
     def vx(p):
         return BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, p))).Vertex()
@@ -1133,7 +1244,11 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
         made.append((-1, 0.0, 0.0))
         kinds["corner notch"] += 1
     refused.update(why_n)
-    return out, {"made": made, "kinds": dict(kinds), "refused": dict(refused)}
+    # (the mid-faces as cut lead the faces handed back when any was cut: the caller swaps them in)
+    if n_cut:
+        kinds["overlap cut back"] = n_cut
+    return [*(mids if n_cut else []), *out], {"made": made, "kinds": dict(kinds), "refused": dict(refused),
+                                              "mids_from": src if n_cut else None}
 
 
 def _notches(faces: list, t_u: float) -> tuple[list, dict]:
