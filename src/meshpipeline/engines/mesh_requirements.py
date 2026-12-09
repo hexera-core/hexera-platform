@@ -26,7 +26,8 @@ and the rules turn it into the set every route reads (`requirements`):
 
     {"sizes": {"global_mm", "min_edge_mm", "max_edge_mm", "growth", "thickness_mm", "near_wall_mm"},  # None: not asked
      "kind": {"shell": "quads" | "triangles" | None, "tria_percent_max": None | p, "order": None | "linear" | "quadratic",
-              "structure": "free" | "no_washers" | "structured" (only when said)},
+              "structure": "free" | "no_washers" | "structured" (only when said),
+              "feature_detail": "strict" | "low" | "medium" | "high" (only when said, SHMESH-149)},
      "cells": {"target", "ceiling", "floor"},                                              # a cell or element count
      "layers": {"count", "first_mm", "total_mm", "growth", "y_plus"},                      # the boundary layers
      "local": [{"id", "where", "what", "mm", "quote"}],                                    # sizes in one named place
@@ -95,10 +96,19 @@ UNITS_MM = {"mm": 1.0, "cm": 10.0, "m": 1000.0, "in": 25.4, "um": 1e-3}
 SIZE_UNITS = (*UNITS_MM, "x_global", "none")
 SIZES = ("global", "min_edge", "max_edge", "growth", "thickness", "near_wall")
 KINDS = ("quads_only", "triangles_only", "max_triangle_percent", "linear", "quadratic", "free_mesh", "no_washers",
-         "structured")
+         "structured", "features_strict", "features_low", "features_medium", "features_high")
 #: SHMESH-43: the mesh's PATTERN (a shell's): "free_mesh" (no washers, no mapped faces), "no_washers", "structured"
 #: (washers and mapped quads: what the shell mesh does anyway) - one slot, kind["structure"]
 PATTERNS = {"free_mesh": "free", "no_washers": "no_washers", "structured": "structured"}
+#: SHMESH-149: what each level is, in plain words (the feature's smallest element as a share of the global size)
+FEATURE_WORDS = {"strict": "detail at features: strict - every element between your shortest and longest edge",
+                 "low": "detail at features: low - elements at fillets and holes down to 0.4 x the global size",
+                 "medium": "detail at features: medium - elements at fillets and holes down to 0.3 x the global size",
+                 "high": "detail at features: high - elements at fillets and holes down to 0.2 x the global size"}
+#: SHMESH-149: the shell's DETAIL AT FEATURES (fillets, bends, holes, slots) - how far under the global size a
+#: feature's elements may go - one slot, kind["feature_detail"]
+FEATURE_LEVELS = {"features_strict": "strict", "features_low": "low", "features_medium": "medium",
+                  "features_high": "high"}
 SHAPES = ("quad", "tria", "tet", "cell", "any")
 OTHER_KINDS = ("mesh", "elsewhere", "not_mesh")
 #: NOTE-10: the flow (CFD) fields - a cell count, the boundary layers, and sizes in a named place
@@ -248,7 +258,12 @@ words for it, copied exactly (one line or phrase, as short as holds the whole re
   that only allow some triangles), max_triangle_percent ("at most 5% trias" -> value 5), linear ("first order", "linear elements", "tet4"),
   quadratic ("second order", "tet10", "mid-side nodes"), free_mesh ("free mesh", "paved mesh", "no mapped mesh",
   "unstructured quads"), no_washers ("no washers", "no rings round the holes"), structured ("washers round holes",
-  "mapped mesh", "structured quads", "rings of quads round bolt holes"). value 0 unless it is max_triangle_percent.
+  "mapped mesh", "structured quads", "rings of quads round bolt holes"). The DETAIL AT FEATURES of a shell (fillets,
+  bends, holes, slots, edges): features_strict ("strict", "keep every element inside the min and max length, even at
+  features", "no smaller elements at holes"), features_low ("slightly finer at holes and bends", "a little more detail
+  at features"), features_medium ("finer at holes and edges", "finer at fillets", "more detail at features"),
+  features_high ("much finer at holes and fillets", "fine detail at every feature", "capture fillets and holes
+  closely"). value 0 unless it is max_triangle_percent.
   "shell", "solid", "mid-surface" (what to mesh the part AS) is "elsewhere". A solver's element name at the head of
   a quality line ("QUAD4: skew angle > 30", "CTRIA3 min angle 20") only names the elements the limit is for (its
   shape): it asks for no element kind or order.
@@ -1654,6 +1669,13 @@ def _check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str]
                     unrow("quads_only", "triangles_only")
                 k["shell"] = want
                 row(what, quote, kind_words(want, quote))
+        elif what in FEATURE_LEVELS:
+            # SHMESH-149: the detail at features - the one written later
+            if k.get("feature_detail") not in (None, FEATURE_LEVELS[what]):
+                _later(next((r["quote"] for r in out["rows"] if r["field"] in FEATURE_LEVELS), ""), quote)
+                unrow(*FEATURE_LEVELS)
+            k["feature_detail"] = FEATURE_LEVELS[what]
+            row(what, quote, FEATURE_WORDS[FEATURE_LEVELS[what]])
         elif what in PATTERNS:
             # SHMESH-43: the pattern - the one written later; "no washers" beside a free mesh is part of it
             if k.get("structure") == "free" and PATTERNS[what] == "no_washers":

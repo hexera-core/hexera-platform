@@ -368,3 +368,73 @@ def test_all_faces_meshed_still_moving_at_the_runs_hard_cap_the_shell_is_deliver
     assert rec["made"] is True and rec["elements"] > 0, rec.get("why")
     assert "taking in flat triangles at the edges" in left.get("steps", []) and left.get("rule") == "SHMESH-21i"
     assert "taking in flat triangles at the edges" in rec["words"] and time.monotonic() - t0 < 100.0
+
+
+def test_the_runner_follows_a_bodys_clock_two_levels_down(tmp_path):
+    # SHMESH-21k: an assembly's bodies are meshed in <ws>/<surface folder>/body_<n>/ - their clocks are read there
+    started = time.time()
+    body = tmp_path / "shell" / "body_3"
+    body.mkdir(parents=True)
+    (body / sa.CLOCK_FILE).write_text(json.dumps({"end": started + 500.0}))
+    assert body / sa.CLOCK_FILE in sa.clock_files(tmp_path)
+    end = sa.outer_end(started, 100.0, 1000.0, tmp_path)
+    assert end == pytest.approx(started + 500.0 + sa.END_MARGIN_S)
+
+
+def _surface_moving(tmp_path, monkeypatch, *, moving_s: float, cap_room):
+    """The surface route (surface_run.run, as said_shell sends a surface file) on a small bracket, its flat-triangle
+    step kept moving for `moving_s` in the mesh's own child, with the mesh's clock at 1 s."""
+    import os
+
+    from tests import surface_fixtures as sx
+
+    from meshpipeline.engines import shell_quality, surface_run
+
+    for k, v in (("MESH_DEADLINE_S", 1.0), ("PRICE_FACTOR", 1e-6), ("BEAT_S", 0.2), ("PAST_LIMIT_STEP_S", 0.5),
+                 ("FACE_WATCH_POLL", 0.2), ("FINISH_GRACE_S", 10.0), ("BEST_SO_FAR", False), ("END_MARGIN_S", 0.0)):
+        monkeypatch.setattr(sa, k, v)
+    here, real = os.getpid(), shell_quality.absorb_caps
+    in_step = tmp_path / "in_step"
+
+    def moving(*a, **kw):
+        if os.getpid() == here:                     # (the surface run's own pass after the mesh: as it is)
+            return real(*a, **kw)
+        in_step.touch()
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < moving_s:     # (moving all the while: its work count keeps rising)
+            shell_quality.TICK[0] += 1
+            time.sleep(0.01)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(shell_quality, "absorb_caps", moving)
+    monkeypatch.setattr(sa, "_cap_room", lambda: cap_room(in_step))
+    ws = tmp_path / "surface"
+    ws.mkdir()
+    # (triangles asked: the flat-triangle step has triangles to work on)
+    return surface_run.run(ws, sx.write_step(sx.bracket(), ws / "part.step"), mm_per_unit=1.0, thickness_mm=1.2,
+                           said_shell=True, requirements={"sizes": {"global_mm": 5.0}, "limits": [], "rows": [],
+                                                          "kind": {"shell": "triangles"}})
+
+
+def test_the_surface_route_never_stops_a_moving_mesh_at_its_clock(tmp_path, monkeypatch):
+    # the air spring (9 Dec): a surface run lost its whole mesh to the shell mesh's 15-minute clock on a loaded
+    # machine - on the surface route too, a mesh still moving past its clock goes on to the end of its step
+    pytest.importorskip("OCP.BRepPrimAPI")
+    pytest.importorskip("gmsh")
+    t0 = time.monotonic()
+    rec = _surface_moving(tmp_path, monkeypatch, moving_s=8.0, cap_room=lambda _p: 1e6)
+    assert rec["made"] is True and rec["elements"] > 0, rec.get("why")
+    assert time.monotonic() - t0 > 8.0                  # (the step ran its whole 8 s, eight times the clock)
+    assert not (rec.get("quality") or {}).get("unfinished")
+
+
+def test_the_surface_route_delivers_the_mesh_as_it_stands_at_the_runs_hard_cap(tmp_path, monkeypatch):
+    pytest.importorskip("OCP.BRepPrimAPI")
+    pytest.importorskip("gmsh")
+    t0 = time.monotonic()
+    rec = _surface_moving(tmp_path, monkeypatch, moving_s=120.0,
+                          cap_room=lambda p: 11.0 if p.exists() else 1e6)
+    left = (rec.get("quality") or {}).get("unfinished") or {}
+    assert rec["made"] is True and rec["elements"] > 0, rec.get("why")
+    assert "taking in flat triangles at the edges" in left.get("steps", []) and left.get("rule") == "SHMESH-21i"
+    assert time.monotonic() - t0 < 100.0

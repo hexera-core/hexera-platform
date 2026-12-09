@@ -265,3 +265,134 @@ def test_stage_says_both_sides():
     assert view["label"] == ("This file is both sides of a 3 mm sheet, so its mid-surface is meshed as a shell, "
                              "3 mm thick.")
     assert view["reason"] == ""
+
+
+# ------------------------------------------------------------------ mid-faces only where both skins are ----
+EDGE_X, EDGE_X0, EDGE_X1, DEPTH = 58.0, 59.5, 56.0, 40.0     # the slanted rim: upper skin's end, lower skin's two ends
+RM, ARC_W = 20.0, 60.0                                        # the curved panel: its mid radius and width
+
+
+def slanted_rim():
+    """A flat sheet T thick whose two skins end apart at its rim: the upper skin ends square at x = EDGE_X, the lower
+    runs 1.5 mm past it at one corner (y = 0) and stops 2 mm short at the other (y = DEPTH); its rim face is cut on
+    a slant between them. Written as its loose faces."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakePolygon
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
+
+    h = T / 2.0
+    lower = BRepBuilderAPI_MakePolygon(sx._pnt((0, 0, -h)), sx._pnt((EDGE_X0, 0, -h)), sx._pnt((EDGE_X1, DEPTH, -h)),
+                                       sx._pnt((0, DEPTH, -h)), True).Wire()
+    upper = BRepBuilderAPI_MakePolygon(sx._pnt((0, 0, h)), sx._pnt((EDGE_X, 0, h)), sx._pnt((EDGE_X, DEPTH, h)),
+                                       sx._pnt((0, DEPTH, h)), True).Wire()
+    mk = BRepOffsetAPI_ThruSections(True, True)
+    mk.AddWire(lower)
+    mk.AddWire(upper)
+    mk.Build()
+    return sx.compound(sx.faces_of(mk.Shape()))
+
+
+def _on_arc(r: float, deg: float):
+    a = math.radians(deg)
+    return (r * math.cos(a), 0.0, r * math.sin(a))
+
+
+def curved_panel():
+    """A curved sheet T thick about the y axis (mid radius RM) whose skins span different arcs: the inner one 0 to 80
+    degrees, the outer one 5 to 85; its two rim faces join them on a slant. Written as its loose faces."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
+    from OCP.gp import gp_Vec
+
+    ri, ro = RM - T / 2.0, RM + T / 2.0
+    mk = BRepBuilderAPI_MakeWire()
+    for e in (_arc(_on_arc(ri, 0), _on_arc(ri, 40), _on_arc(ri, 80)), _line(_on_arc(ri, 80), _on_arc(ro, 85)),
+              _arc(_on_arc(ro, 85), _on_arc(ro, 45), _on_arc(ro, 5)), _line(_on_arc(ro, 5), _on_arc(ri, 0))):
+        mk.Add(e)
+    solid = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(mk.Wire()).Face(), gp_Vec(0, ARC_W, 0)).Shape()
+    return sx.compound(sx.faces_of(solid))
+
+
+def _overlap_area(kind: str) -> float:
+    """The mid-surface where both skins are: the slanted rim's, under the upper skin's end and the lower's slant;
+    the curved panel's, 5 to 80 degrees at the mid radius."""
+    if kind == "slanted_rim":
+        y0 = (EDGE_X0 - EDGE_X) * DEPTH / (EDGE_X0 - EDGE_X1)        # where the slant crosses the upper skin's end
+        slope = (EDGE_X0 - EDGE_X1) / DEPTH
+        return EDGE_X * y0 + EDGE_X0 * (DEPTH - y0) - 0.5 * slope * (DEPTH ** 2 - y0 ** 2)
+    return RM * math.radians(75.0) * ARC_W
+
+
+def _within_both(kind: str, pts) -> bool:
+    """Does every point lie where both skins are, seen along their normals (a hair's slack)?"""
+    import numpy as np
+
+    eps = 1e-3
+    if kind == "slanted_rim":
+        lower_end = EDGE_X0 - (EDGE_X0 - EDGE_X1) * pts[:, 1] / DEPTH
+        return bool(((pts[:, 0] <= EDGE_X + eps) & (pts[:, 0] <= lower_end + eps)).all())
+    ang = np.degrees(np.arctan2(pts[:, 2], pts[:, 0]))
+    return bool(((ang >= 5.0 - 0.01) & (ang <= 80.0 + 0.01)).all())
+
+
+def _off_half_wall(got, shape) -> float:
+    """The farthest any sampled point of the mid-faces lies from half the wall, to either skin of its pair."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    faces = ms._faces(shape)
+    off = 0.0
+    for f, i in zip(got.mids, got.mid_pair, strict=True):
+        p = got.pairs[i]
+        for q in ts._over_points(f):
+            v = BRepBuilderAPI_MakeVertex(sx._pnt(tuple(map(float, q)))).Vertex()
+            for k in (p.a, p.b):
+                off = max(off, abs(BRepExtrema_DistShapeShape(v, faces[k]).Value() - T / 2.0))
+    return off
+
+
+def _only_the_last_maker(monkeypatch):
+    """Only the last mid-face maker left (the smaller skin moved half the wall towards the other): it takes its
+    outline from one skin, so where that skin runs past the other its mid-face would too."""
+    def off(*_a, **_k):
+        raise ValueError("off")
+
+    monkeypatch.setattr(ms, "overlap", lambda *_a, **_k: [])
+    monkeypatch.setattr(ms, "fitted_mid_refined", off)
+
+
+@pytest.mark.parametrize("kind", ["slanted_rim", "curved_panel"])
+@pytest.mark.parametrize("last_maker", [False, True])
+def test_a_mid_face_lies_only_where_both_skins_are(monkeypatch, kind, last_maker):
+    import numpy as np
+
+    shape = {"slanted_rim": slanted_rim, "curved_panel": curved_panel}[kind]
+    if last_maker:
+        _only_the_last_maker(monkeypatch)
+        monkeypatch.setattr(ts, "OVERLAP_TRIM", False)
+        before = ts.read(shape(), mm_per_unit=1.0)
+        assert before is not None and not _within_both(kind, np.vstack([ts._over_points(f) for f in before.mids]))
+        monkeypatch.setattr(ts, "OVERLAP_TRIM", True)
+    got = ts.read(shape(), mm_per_unit=1.0)
+    assert got is not None and len(got.pairs) == 1 and got.mids
+    assert _off_half_wall(got, shape()) <= 0.01 * T
+    assert _within_both(kind, np.vstack([ts._over_points(f) for f in got.mids]))
+    assert sum(ms._area(f) for f in got.mids) == pytest.approx(_overlap_area(kind), rel=2e-3)
+    assert got.summary()["pairs_past_a_skin"] == 0
+    assert got.summary()["mids_cut_to_both_skins"] == (1 if last_maker else 0)
+
+
+def test_a_mid_face_that_cannot_be_cut_back_is_told(monkeypatch):
+    _only_the_last_maker(monkeypatch)
+
+    def no_slab(*_a, **_k):
+        raise ValueError("no slab")
+
+    monkeypatch.setattr(ts, "_slabs", no_slab)
+    got = ts.read(slanted_rim(), mm_per_unit=1.0)
+    assert got is not None and got.mids
+    told = got.summary()
+    assert told["pairs_past_a_skin"] == 1 and told["mids_cut_to_both_skins"] == 0
+    assert told["past_skin_mm"] == pytest.approx(EDGE_X0 - EDGE_X, abs=0.01)
+    assert len(told["past_skin_faces"]) == 2
+    words = surface_run.skins_words({"two_skins": dict(told, route=surface_run.ROUTE_MIDS)})
+    assert any("do not end together" in w and "past the shorter side" in w for w in words), words

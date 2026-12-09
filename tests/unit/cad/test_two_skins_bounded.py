@@ -1,0 +1,124 @@
+"""SURF-21: a mid-face step that never returns is stopped, and the run goes on."""
+from __future__ import annotations
+
+import time
+
+import pytest
+
+pytest.importorskip("OCP")
+
+from meshpipeline.cad import two_skins as TS  # noqa: E402
+
+
+def _square(x0: float):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.gp import gp_Pln
+
+    return BRepBuilderAPI_MakeFace(gp_Pln(), x0, x0 + 1.0, 0.0, 1.0).Face()
+
+
+def test_faces_come_back_from_the_child_in_order():
+    faces, extra = TS._bounded(lambda: ([_square(0.0), _square(5.0)], 1.5), 30.0)
+    from OCP.BRepTools import BRepTools
+
+    assert extra == 1.5 and len(faces) == 2
+    assert BRepTools.UVBounds_s(faces[1])[0] == pytest.approx(5.0)
+
+
+def test_a_step_that_never_returns_is_stopped():
+    t0 = time.time()
+    with pytest.raises(TimeoutError):
+        TS._bounded(lambda: (time.sleep(60), None), 1.0)
+    assert time.time() - t0 < 20.0
+
+
+def test_a_trim_that_never_returns_keeps_the_mid_faces_as_made(monkeypatch):
+    made = [_square(0.0)]
+    monkeypatch.setattr(TS, "_worst_past", lambda faces, fa, fb, t_u: 0.5 * t_u)
+    monkeypatch.setattr(TS, "_slabs", lambda skin, reach: time.sleep(60))
+    monkeypatch.setattr(TS, "TRIM_DEADLINE_S", 1.0)
+    got, cut, past = TS._over_both(made, made[0], made[0], 1.0)
+    assert got is made and not cut and past == pytest.approx(0.5)
+
+
+def _plate(x0: float, x1: float, z: float = 0.0, y0: float = 0.0, y1: float = 10.0):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.gp import gp_Pln, gp_Pnt
+
+    return BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0.0, 0.0, z), gp_Pln().Axis().Direction()), x0, x1, y0, y1).Face()
+
+
+def _joined_edges(faces) -> int:
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
+
+    sew = BRepBuilderAPI_Sewing(1e-3)
+    for f in faces:
+        sew.Add(f)
+    sew.Perform()
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape
+
+    m = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(sew.SewedShape(), TopAbs_EDGE, TopAbs_FACE, m)
+    return sum(m.FindFromIndex(i).Size() == 2 for i in range(1, m.Extent() + 1))
+
+
+def test_surf22_mid_faces_a_wall_apart_are_bridged_and_sew_into_one():
+    mids = [_plate(0.0, 10.0), _plate(12.0, 22.0)]  # 2 apart, wall 4
+    made, rec = TS._bridges(mids, 4.0)
+    assert len(made) == 1 and rec["kinds"] == {"slot": 1}
+    k, length, gap = rec["made"][0]
+    assert length == pytest.approx(10.0, rel=1e-3) and gap == pytest.approx(2.0, rel=1e-3)
+    assert _joined_edges(mids) == 0 and _joined_edges([*mids, made[0]]) == 2  # the bridge sewn to both sides
+
+
+def test_surf22_a_gap_wider_than_a_wall_or_faces_over_each_other_are_left():
+    assert TS._bridges([_plate(0.0, 10.0), _plate(16.0, 26.0)], 4.0)[0] == []  # 6 apart, wall 4
+    assert TS._bridges([_plate(0.0, 10.0), _plate(5.0, 15.0, z=2.0)], 4.0)[0] == []  # a step: one over the other
+
+
+def test_surf22_one_edge_against_two_is_cut_at_the_far_vertex_and_bridged_both_ways():
+    mids = [_plate(0.0, 10.0, y1=20.0), _plate(12.0, 22.0, y1=10.0), _plate(12.0, 22.0, y0=10.0, y1=20.0)]
+    made, rec = TS._bridges(mids, 4.0)
+    assert rec["kinds"] == {"one against two": 2} and len(made) == 2
+    assert sum(m[1] for m in rec["made"]) == pytest.approx(20.0, rel=1e-3)
+    assert _joined_edges([*mids, *made]) >= 4                   # each bridge sewn to both sides
+
+
+def test_surf22_a_bridge_is_never_a_bow_tie_whichever_way_the_edges_run():
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.TopoDS import TopoDS
+
+    from meshpipeline.cad import midsurface as ms
+
+    a, b = _plate(0.0, 10.0), _plate(12.0, 22.0)
+    made, _rec = TS._bridges([a, TopoDS.Face_s(b.Reversed())], 4.0)
+    assert len(made) == 1 and BRepCheck_Analyzer(made[0]).IsValid()
+    assert abs(ms._area(made[0])) == pytest.approx(20.0, rel=0.02)   # 10 long, 2 across - not half of it
+
+
+def test_surf22_the_switch_turns_the_bridges_off(monkeypatch):
+    monkeypatch.setenv(TS.JOIN_ENV, "0")
+    assert not TS._junctions_on()
+    monkeypatch.setenv(TS.JOIN_ENV, "1")
+    assert TS._junctions_on()
+
+
+def test_surf22_a_mid_face_lying_over_another_is_cut_back_to_its_edge():
+    from collections import Counter
+
+    from meshpipeline.cad import midsurface as ms
+
+    a, b = _plate(0.0, 10.0), _plate(6.0, 20.0, z=0.3)      # 4 mm of b over a, 0.3 apart; wall 4
+    faces, src, n = TS._cut_overlaps([a, b], 4.0, Counter())
+    assert n == 1 and src == [0, 1] and len(faces) == 2
+    lo, hi = ms._box(faces[1])
+    assert lo[0] == pytest.approx(10.0, abs=1e-6) and hi[0] == pytest.approx(20.0, abs=1e-6)
+
+
+def test_surf22_faces_that_only_share_an_edge_are_not_cut():
+    from collections import Counter
+
+    faces, _src, n = TS._cut_overlaps([_plate(0.0, 10.0), _plate(10.0, 20.0)], 4.0, Counter())
+    assert n == 0 and len(faces) == 2

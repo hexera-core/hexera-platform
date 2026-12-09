@@ -233,8 +233,25 @@ def test_passes_go_on_past_six_while_each_is_kept(monkeypatch):
     monkeypatch.setattr(QP._Sweep, "sweep", sweep)
     monkeypatch.setattr(QP, "kept", lambda old, new, lines: True)
     monkeypatch.setattr(QP, "GAIN_SHARE", None)      # (the stop on small gains is its own test below)
+    monkeypatch.setattr(QP, "SAME_RUN", None)        # (and the stop on no change shown, SHMESH-100b)
     _got, _a, rec = QP.run(mesh, _applied(mesh), None, deadline=None)
     assert rec["kept"] == 9 and rec["tried"] == 10 and rec["stopped"] == "nothing more to improve"
+
+
+def test_passes_stop_after_two_that_change_nothing_shown(monkeypatch):
+    # (SHMESH-100b: each pass moves a node by a millionth and is kept - no worst figure changes to a tenth)
+    mesh = _grid(push=(4.0, 3.0))
+
+    def sweep(self, past_cols, deadline, clock):
+        self.X[6, 0] += 1e-6
+        self.moved += 1
+        return True
+
+    monkeypatch.setattr(QP._Sweep, "sweep", sweep)
+    monkeypatch.setattr(QP, "kept", lambda old, new, lines: True)
+    monkeypatch.setattr(QP, "GAIN_SHARE", None)
+    _got, _a, rec = QP.run(mesh, _applied(mesh), None, deadline=None)
+    assert rec["tried"] == QP.SAME_RUN and rec["stopped"] == f"no change in {QP.SAME_RUN} passes"
 
 
 def test_passes_stop_once_they_no_longer_help(monkeypatch):
@@ -251,6 +268,7 @@ def test_passes_stop_once_they_no_longer_help(monkeypatch):
     monkeypatch.setattr(QP._Sweep, "sweep", sweep)
     monkeypatch.setattr(QP, "kept", lambda old, new, lines: True)
     monkeypatch.setattr(QP, "_pass_helps", lambda first, prev, now, lines: calls["n"] < 3)
+    monkeypatch.setattr(QP, "SAME_RUN", None)        # (SHMESH-100b's stop is its own test above)
     _got, _a, rec = QP.run(mesh, _applied(mesh), None, deadline=None)
     assert rec["tried"] == 2 + QP.GAIN_RUN and rec["kept"] == rec["tried"]
     assert rec["stopped"].startswith(f"gains under {QP.GAIN_SHARE:.0%}") and rec["gain_stop"] == rec["tried"]

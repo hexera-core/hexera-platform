@@ -157,6 +157,22 @@ def test_a_shell_run_that_stops_is_said_and_the_solid_goes_on(tmp_path, monkeypa
     rec = asyncio.run(FD.shell_pass(ws, {"fea_mesh_as": "shell"}, job_id="j", run=_Run()))
     assert rec["made"] is False and cited[0]["decided"] == "no shell mesh"
     assert json.loads((ws / shell_run.RECORD).read_text())["made"] is False
+    # ... and said where the result's words go (the "From your notes" remarks), never only in the record
+    from meshpipeline.contracts.user_notes import read_remarks
+
+    assert read_remarks(ws) == [rec["words"]] and rec["words"].startswith("No shell mesh was made")
+
+
+def test_a_shell_with_no_staged_solid_is_said_and_the_solid_goes_on(tmp_path, monkeypatch):
+    """No staged solid to take a mid-surface from (staged_solid None): no shell, said on the result."""
+    monkeypatch.setattr(FD, "_cite", lambda job_id, entries: None)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    rec = asyncio.run(FD.shell_pass(ws, {"fea_mesh_as": "shell"}, job_id="j", run=_Run()))
+    from meshpipeline.contracts.user_notes import read_remarks
+
+    assert rec["made"] is False and read_remarks(ws) == [rec["words"]]
+    assert rec["words"].endswith("A solid mesh is delivered instead.")
 
 
 def test_a_shell_asked_for_as_2d_keeps_the_fea_driver():

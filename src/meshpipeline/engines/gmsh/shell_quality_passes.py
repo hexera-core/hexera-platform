@@ -109,6 +109,10 @@ STALL_MAX = 3
 GAIN_SHARE: float | None = 0.05
 GAIN_OF = "gained"
 GAIN_RUN = 4
+#: SHMESH-100b: the passes also stop after SAME_RUN passes in a row that leave every line as the run's line would say
+#: it (its worst figure, the share within its limit). Why: on a pan passes 4 to 13 each showed "worst warpage 30.3°"
+#: again - 2 min 48 s for nothing a user could see. The line said for a pass is the first one it changed. None: off
+SAME_RUN: int | None = 2
 #: SHMESH-100: on the CAD, a node's candidates are judged first in its tangent plane (along its curve's tangent); only
 #: the PROJECT_MAX best that pass the guard there are put on the CAD and judged again (a node with none costs no CAD)
 PROJECT_MAX = 4
@@ -349,6 +353,13 @@ def _gap(worst: Any, ln: Mapping) -> float:
         return 0.0
     b = float(ln["bound"])
     return max(0.0, b - float(worst)) if ln["op"] == ">=" else max(0.0, float(worst) - b)
+
+
+def _shown(summ: list[dict], lines: list[dict], elements: int) -> list[tuple]:
+    """SHMESH-100b: each line as the run's line would say it (shell_progress.pass_words: its worst figure and the
+    share of elements within its limit, as read) - past or not."""
+    return [(bool(s["past"]), PROG.pass_words(0, ln, s, elements) if s["past"] else None)
+            for ln, s in zip(lines, summ, strict=True)]
 
 
 def _pass_helps(first: list[dict], prev: list[dict], now: list[dict], lines: list[dict]) -> bool:
@@ -1784,6 +1795,7 @@ def run(mesh: ShellMesh, applied: Mapping, requirements: Mapping | None, *, dead
         best: tuple[ShellMesh, dict, int, int] | None = None
         stall = 0
         slow = 0                # (SHMESH-100 stop rule: passes in a row that did not help)
+        same = 0                # (SHMESH-100b: passes in a row that left every line's worst as it was)
         rec.update(set_aside=0, probes=0, stalled=0)
         moved_n = turned_n = 0
         for _pass in range(PASS_MAX):
@@ -1842,7 +1854,8 @@ def run(mesh: ShellMesh, applied: Mapping, requirements: Mapping | None, *, dead
             summ = _summary(kept_state, lines)
             if ok:
                 PROG.quality_pass(int(rec["kept"]), kept_mesh, lines,           # (the run's live line and frame)
-                                  [{**_told(kept_state, ln, s), "past": s["past"]} for ln, s in zip(lines, summ, strict=True)])
+                                  [{**_told(kept_state, ln, s), "past": s["past"]} for ln, s in zip(lines, summ, strict=True)],
+                                  prev_summ)
             past_cols = [j for j, s in enumerate(summ) if s["past"]]
             if not past_cols:
                 rec["stopped"] = "every figure inside its limit"
@@ -1850,6 +1863,14 @@ def run(mesh: ShellMesh, applied: Mapping, requirements: Mapping | None, *, dead
             if not finished:
                 rec["stopped"] = f"their share of the time left ({PASS_SHARE:.0%})"
                 break
+            if SAME_RUN:
+                # (SHMESH-100b: a pass that left every line's worst figure as the run shows it)
+                n_el = int(kept_mesh.n_elements)
+                same = same + 1 if _shown(summ, lines, n_el) == _shown(prev_summ, lines, n_el) else 0
+                if same >= SAME_RUN and rec["kept"]:
+                    rec["stopped"] = f"no change in {same} passes"
+                    rec["same_stop"] = rec["tried"]
+                    break
             if GAIN_SHARE is not None:
                 # (the stop rule: a pass that took away under GAIN_SHARE of what counts on every line)
                 slow = 0 if (ok and _pass_helps(before, prev_summ, summ, lines)) else slow + 1
