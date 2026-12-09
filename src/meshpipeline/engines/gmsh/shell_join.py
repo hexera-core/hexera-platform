@@ -526,6 +526,7 @@ def merge_same_surface(src: Path | str, owners: list, out: Path | str) -> tuple[
 #: customer files come) a 2 mm sliver and a 1 mm band down a smooth flank were meshed as strips 0.5 mm across,
 #: and their spacing spread round them (915 of 1735 elements with an edge under 0.5 G on the look-alike)
 SLIVER = True
+SLIVER_ENV = "HEXERA_SHELL_SLIVERS"         # (lab and support: "0" turns the absorb off for a run)
 SLIVER_SHARE = 0.5
 SLIVER_WALLS = 1.0
 SLIVER_TURN = 15.0
@@ -547,8 +548,8 @@ def _occ():
     import OCP.BRepTools as _bt
     import OCP.GeomAPI as _ga
     import OCP.GeomLProp as _gl
-    import OCP.GProp as _gp
     import OCP.gp as _g
+    import OCP.GProp as _gp
     import OCP.ShapeAnalysis as _sa
     import OCP.ShapeBuild as _sb
     import OCP.ShapeFix as _sf
@@ -787,6 +788,13 @@ def _merge_into(shape, a_face, s_face, shared: list, pts: list, tol: float, rec_
         return None
     made = sw.ModifiedSubShape(new_f) if sw.IsModifiedSubShape(new_f) else new_f
     return res2, made, dev, rs, sw
+
+
+def sliver_on() -> bool:
+    """SHMESH-151 on for this run: SLIVER, and not turned off by SLIVER_ENV."""
+    import os
+
+    return SLIVER and os.environ.get(SLIVER_ENV, "1").strip().lower() not in ("0", "off", "false", "no")
 
 
 def absorb_slivers(src: Path | str, owners: list, out: Path | str, *, size_mm: float | None, walls: dict,

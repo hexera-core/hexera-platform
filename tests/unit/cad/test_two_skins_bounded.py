@@ -41,11 +41,11 @@ def test_a_trim_that_never_returns_keeps_the_mid_faces_as_made(monkeypatch):
     assert got is made and not cut and past == pytest.approx(0.5)
 
 
-def _plate(x0: float, x1: float, z: float = 0.0):
+def _plate(x0: float, x1: float, z: float = 0.0, y0: float = 0.0, y1: float = 10.0):
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
     from OCP.gp import gp_Pln, gp_Pnt
 
-    return BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0.0, 0.0, z), gp_Pln().Axis().Direction()), x0, x1, 0.0, 10.0).Face()
+    return BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0.0, 0.0, z), gp_Pln().Axis().Direction()), x0, x1, y0, y1).Face()
 
 
 def _joined_edges(faces) -> int:
@@ -66,9 +66,9 @@ def _joined_edges(faces) -> int:
 
 def test_surf22_mid_faces_a_wall_apart_are_bridged_and_sew_into_one():
     mids = [_plate(0.0, 10.0), _plate(12.0, 22.0)]  # 2 apart, wall 4
-    made, extra = TS._bridges(mids, 4.0)
-    assert len(made) == 1
-    k, length, gap = extra[0]
+    made, rec = TS._bridges(mids, 4.0)
+    assert len(made) == 1 and rec["kinds"] == {"slot": 1}
+    k, length, gap = rec["made"][0]
     assert length == pytest.approx(10.0, rel=1e-3) and gap == pytest.approx(2.0, rel=1e-3)
     assert _joined_edges(mids) == 0 and _joined_edges([*mids, made[0]]) == 2  # the bridge sewn to both sides
 
@@ -76,3 +76,30 @@ def test_surf22_mid_faces_a_wall_apart_are_bridged_and_sew_into_one():
 def test_surf22_a_gap_wider_than_a_wall_or_faces_over_each_other_are_left():
     assert TS._bridges([_plate(0.0, 10.0), _plate(16.0, 26.0)], 4.0)[0] == []  # 6 apart, wall 4
     assert TS._bridges([_plate(0.0, 10.0), _plate(5.0, 15.0, z=2.0)], 4.0)[0] == []  # a step: one over the other
+
+
+def test_surf22_one_edge_against_two_is_cut_at_the_far_vertex_and_bridged_both_ways():
+    mids = [_plate(0.0, 10.0, y1=20.0), _plate(12.0, 22.0, y1=10.0), _plate(12.0, 22.0, y0=10.0, y1=20.0)]
+    made, rec = TS._bridges(mids, 4.0)
+    assert rec["kinds"] == {"one against two": 2} and len(made) == 2
+    assert sum(m[1] for m in rec["made"]) == pytest.approx(20.0, rel=1e-3)
+    assert _joined_edges([*mids, *made]) >= 4                   # each bridge sewn to both sides
+
+
+def test_surf22_a_bridge_is_never_a_bow_tie_whichever_way_the_edges_run():
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.TopoDS import TopoDS
+
+    from meshpipeline.cad import midsurface as ms
+
+    a, b = _plate(0.0, 10.0), _plate(12.0, 22.0)
+    made, _rec = TS._bridges([a, TopoDS.Face_s(b.Reversed())], 4.0)
+    assert len(made) == 1 and BRepCheck_Analyzer(made[0]).IsValid()
+    assert abs(ms._area(made[0])) == pytest.approx(20.0, rel=0.02)   # 10 long, 2 across - not half of it
+
+
+def test_surf22_the_switch_turns_the_bridges_off(monkeypatch):
+    monkeypatch.setenv(TS.JOIN_ENV, "0")
+    assert not TS._junctions_on()
+    monkeypatch.setenv(TS.JOIN_ENV, "1")
+    assert TS._junctions_on()

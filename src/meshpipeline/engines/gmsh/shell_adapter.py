@@ -5463,7 +5463,7 @@ def _mesh_path_made(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0,
             if own_m is not None:
                 brep, owners = merged_p, own_m
         sliver_rec: dict = {}
-        if SJ.SLIVER:
+        if SJ.sliver_on():
             # SHMESH-151: a sliver or narrow band tangent to the face beside it (any surfaces, B-splines too) taken
             # into that face, on its surface extended - the CAD file itself is never changed
             slv_p = Path(tmp) / "slivers.brep"
