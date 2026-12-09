@@ -94,3 +94,25 @@ def test_a_model_step_that_never_returns_is_stopped():
     with pytest.raises(TimeoutError):
         SJ.bounded(time.sleep, 60, limit=1.0)
     assert SJ.bounded(sum, [1, 2, 3], limit=30.0) == 6
+
+
+def test_a_bounded_step_runs_inside_a_daemonic_process_too():
+    """The shell mesh runs in a daemonic process: a multiprocessing child there is refused, and every bounded step
+    (the face merge, the sliver absorb, the joins) failed at once."""
+    import multiprocessing as mp
+
+    ctx = mp.get_context("fork")
+    recv, send = ctx.Pipe(duplex=False)
+
+    def run() -> None:
+        try:
+            send.send(SJ.bounded(sum, [1, 2, 3], limit=30.0))
+        except BaseException as exc:  # noqa: BLE001 - told to the test
+            send.send(f"{type(exc).__name__}: {exc}")
+
+    p = ctx.Process(target=run, daemon=True)
+    p.start()
+    assert recv.poll(60.0)
+    got = recv.recv()
+    p.join(10.0)
+    assert got == 6
