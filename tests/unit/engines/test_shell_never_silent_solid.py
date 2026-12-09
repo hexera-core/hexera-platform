@@ -40,7 +40,8 @@ def test_a_shell_mesh_still_moving_at_its_limit_goes_on_and_a_stalled_one_is_sto
     assert "the longest step was meshing the faces" in words
 
 
-def test_the_backstop_holds_a_mesh_that_never_stops_moving(tmp_path, monkeypatch):
+def test_no_clock_stops_a_mesh_that_keeps_moving_only_the_runs_hard_cap_does(tmp_path, monkeypatch):
+    # SHMESH-21h/21j (9 Dec: a 4-times backstop threw away a 5,111-face mesh still moving at 65 minutes): no backstop
     monkeypatch.setattr(sa, "_CLOCK", {**sa._CLOCK, "allowed": 100.0, "t0": time.monotonic(), "outer": None})
     monkeypatch.delenv(sa.SHELL_CAP_ENV, raising=False)
     d, seen = _watch(tmp_path), {}
@@ -49,10 +50,84 @@ def test_the_backstop_holds_a_mesh_that_never_stops_moving(tmp_path, monkeypatch
         sa._moved_note(d, seen)
         seen["moved_at"] = time.monotonic()
         got = sa._still_moving(d, seen, 100.0)
-        if got <= 0:
-            break
+        assert got > 0
         total += got
-    assert total == pytest.approx((sa.BACKSTOP_FACTOR - 1.0) * 100.0) and seen["why_stopped"] == "backstop"
+    assert total == pytest.approx(1000 * sa.PAST_LIMIT_STEP_S) and "why_stopped" not in seen
+    # the runner's hard cap: past the faces, FINISH_GRACE_S of it is kept for the mesh as it stands
+    monkeypatch.setenv(sa.SHELL_CAP_ENV, f"{time.time() + sa.END_MARGIN_S + sa.FINISH_GRACE_S + 0.5:.3f}")
+    assert sa._still_moving(d, seen, 100.0) == 0.0 and seen["why_stopped"] == "cap"
+    assert "most time it can give" in sa._stopped_in_words(d, seen)
+
+
+def test_a_crawl_is_progress_far_under_its_own_earlier_pace_for_several_windows(tmp_path, monkeypatch):
+    n = sa.CRAWL_WINDOWS
+    assert not sa.crawling([100.0] * 5)
+    assert sa.crawling([100.0, 80.0] + [1.0] * n)
+    assert not sa.crawling([100.0, 80.0] + [1.0] * (n - 1) + [20.0])      # (it picked up again)
+    assert not sa.crawling([0.0] * (n + 2))                                # (nothing earlier: a stall, not a crawl)
+    state: dict = {}
+    t = 0.0
+    for c in [0, 100, 200, 300, 301, 302, 303]:
+        crawl = sa._rate_note(state, c, t)
+        t += sa.CRAWL_WINDOW_S
+    assert crawl and state["windows"][:3] == [100.0, 100.0, 100.0]
+    # in the parent: a crawling step is stopped, said
+    monkeypatch.setattr(sa, "_CLOCK", {**sa._CLOCK, "allowed": 900.0, "t0": time.monotonic(), "outer": None})
+    monkeypatch.delenv(sa.SHELL_CAP_ENV, raising=False)
+    d, seen = _watch(tmp_path), {}
+    sa._moved_note(d, seen)
+    seen["crawling"] = True
+    assert sa._still_moving(d, seen, 900.0) == 0.0 and seen["why_stopped"] == "crawled"
+    assert "earlier pace" in sa._stopped_in_words(d, seen)
+
+
+@pytest.mark.parametrize("why", ["finish", "stalled"])
+def test_a_running_optional_step_is_stopped_where_it_is_and_named(tmp_path, monkeypatch, why):
+    # SHMESH-21i/21j: the step the mesh is in is stopped AT ONCE (9 Dec: the run's stop came while a single long
+    # clean-up step ran, which never looked at the ask to finish - the whole mesh was thrown away)
+    import signal
+    import threading
+
+    from meshpipeline.engines import shell_quality
+
+    d = _watch(tmp_path)
+    monkeypatch.setattr(sa, "_WATCH_DIR", [str(d)])
+    monkeypatch.setattr(sa, "_RUN", {**sa._RUN, "end": None, "cut": False})
+    monkeypatch.setattr(sa, "STALL_S", 0.5)
+    old = signal.signal(signal.SIGUSR1, sa._on_cut)
+    monkeypatch.setitem(sa._GOV, "handler", True)
+    sa._step_reset()
+    try:
+        assert sa._post_step("taking in flat triangles at the edges", optional=True)
+        if why == "finish":
+            (d / sa.FINISH_FILE).touch()
+
+        def beat() -> None:
+            for _ in range(40):
+                time.sleep(0.1)
+                sa._govern(time.monotonic())
+
+        threading.Thread(target=beat, daemon=True).start()
+        t0 = time.monotonic()
+
+        def long_step() -> str:
+            while time.monotonic() - t0 < 20.0:
+                if why == "finish":
+                    shell_quality.TICK[0] += 1      # (still moving: only the ask to finish stops it)
+                time.sleep(0.01)
+            return "finished"
+
+        assert sa._opt_call(long_step) is None and time.monotonic() - t0 < 10.0
+        assert sa._opt_call(lambda: "never") is None        # (the rest of the step is not run)
+        assert sa._UNFINISHED == ["taking in flat triangles at the edges"]
+        line = sa.unfinished_words(sa._UNFINISHED, sa._UNFINISHED_WHY)
+        assert ("delivered as it stands" in line) is (why == "finish")
+        assert ("nearly stopped making progress" in line) is (why == "stalled")
+        # the next step goes on as usual
+        assert sa._post_step("checking the bands round the holes") and sa._opt_call(lambda: 7) == 7
+    finally:
+        signal.signal(signal.SIGUSR1, old)
+        sa._step_reset()
 
 
 def test_a_child_past_its_faces_is_asked_once_to_finish_and_one_on_its_faces_is_not(tmp_path, monkeypatch):
@@ -235,21 +310,61 @@ def test_a_mesh_stalled_after_its_faces_is_delivered_as_it_stands_with_the_steps
     out = tmp_path / "t"
     ms.extract_file(sf.write_step(sf.t_joint(), tmp_path / "t.step"), out, mm_per_unit=1.0)
     for k, v in (("MESH_DEADLINE_S", 1.0), ("PRICE_FACTOR", 1e-6), ("STALL_S", 3.0), ("BEAT_S", 0.2),
-                 ("PAST_LIMIT_STEP_S", 0.5), ("FACE_WATCH_POLL", 0.2), ("FINISH_GRACE_S", 60.0), ("BACKSTOP_FACTOR", 100.0),
+                 ("PAST_LIMIT_STEP_S", 0.5), ("FACE_WATCH_POLL", 0.2), ("FINISH_GRACE_S", 60.0),
                  ("BEST_SO_FAR", False)):
         monkeypatch.setattr(sa, k, v)
+    monkeypatch.delenv(sa.SHELL_CAP_ENV, raising=False)
     real, slept = shell_quality.relax_past, []
 
     def slow(*a, **kw):
         if not slept:
             slept.append(1)
-            time.sleep(8.0)             # (a step after the faces that does not move)
+            time.sleep(30.0)            # (a step after the faces that does not move)
         return real(*a, **kw)
 
     monkeypatch.setattr(shell_quality, "relax_past", slow)
+    t0 = time.monotonic()
     # (triangles asked: the steps after the relaxing - turning edges, taking in caps - are there to be left)
     mesh, applied = sa.mesh_run(out, mm_per_unit=1.0, requirements={"sizes": {"global_mm": 5.0}, "limits": [],
                                                                   "rows": [], "kind": {"shell": "triangles"}})
     left = (applied.get("quality") or {}).get("unfinished") or {}
-    assert mesh.n_elements > 0 and left.get("rule") == "SHMESH-21i" and left.get("steps"), applied.get("quality")
-    assert any("delivered as it stands" in n for n in mesh.notes)
+    assert mesh.n_elements > 0 and "easing the nodes into place" in (left.get("steps") or []), applied.get("quality")
+    assert left.get("rule") in ("SHMESH-21i", "SHMESH-21j") and time.monotonic() - t0 < 30.0
+    assert any("delivered as it stands" in n or "nearly stopped making progress" in n for n in mesh.notes)
+    assert (applied.get("quality") or {}).get("step_s", {}).get("meshing the faces") is not None
+
+
+def test_all_faces_meshed_still_moving_at_the_runs_hard_cap_the_shell_is_delivered(tmp_path, monkeypatch):
+    # The 9 Dec case exactly: 5,111 of 5,111 faces meshed, a single long clean-up step (taking in flat triangles at the
+    # edges) still moving when the run's stop came - the shell is delivered as it stands (made), the steps left named
+    pytest.importorskip("OCP.BRepPrimAPI")
+    pytest.importorskip("gmsh")
+    from tests import shell_fixtures as sf
+
+    from meshpipeline.engines import shell_quality
+    from meshpipeline.engines import shell_run as sr
+
+    step = sf.write_step(sf.t_joint(), tmp_path / "t.step")
+    for k, v in (("MESH_DEADLINE_S", 1.0), ("PRICE_FACTOR", 1e-6), ("BEAT_S", 0.2), ("PAST_LIMIT_STEP_S", 0.5),
+                 ("FACE_WATCH_POLL", 0.2), ("FINISH_GRACE_S", 10.0), ("BEST_SO_FAR", False), ("END_MARGIN_S", 0.0)):
+        monkeypatch.setattr(sa, k, v)
+    in_step = tmp_path / "in_step"
+
+    def still_moving(*a, **kw):
+        in_step.touch()
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 120.0:       # (moving all the while: its work count keeps rising)
+            shell_quality.TICK[0] += 1
+            time.sleep(0.01)
+        raise AssertionError("the step was not stopped")
+
+    monkeypatch.setattr(shell_quality, "absorb_caps", still_moving)
+    # the run's hard cap comes while that step runs (room for the mesh as it stands, then no more)
+    monkeypatch.setattr(sa, "_cap_room", lambda: 11.0 if in_step.exists() else 1e6)
+    t0 = time.monotonic()
+    rec = sr.run(tmp_path / "ws", step, mm_per_unit=1.0,
+                 requirements={"sizes": {"global_mm": 5.0}, "limits": [], "rows": [], "kind": {"shell": "triangles"}})
+    left = (rec.get("quality") or {}).get("unfinished") or {}
+    assert rec["made"] is True and rec["elements"] > 0, rec.get("why")
+    assert "taking in flat triangles at the edges" in left.get("steps", []) and left.get("rule") == "SHMESH-21i"
+    assert "taking in flat triangles at the edges" in rec["words"] and time.monotonic() - t0 < 100.0

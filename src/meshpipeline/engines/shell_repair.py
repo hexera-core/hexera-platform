@@ -154,6 +154,7 @@ def repair_quads(xyz: np.ndarray, Q: np.ndarray, T: np.ndarray, q_face: list[int
         new_conn: dict[int, tuple[int, ...]] = {}
         changed = 0
         for qi in targets.tolist():
+            SQ.TICK[0] += 1                 # (SHMESH-21j: the work done, for the shell mesh's beat)
             if qi in used:
                 continue
             if qi in failed and not any(e in changed_last for v in conn[qi] for e in at_node[v]):

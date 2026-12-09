@@ -102,12 +102,14 @@ def words(rec: dict) -> str:
         said += f" The plates do not meet at {rec['open_edges']} edge(s): the shell has gaps there."
     if rec.get("advice"):
         said += f" {rec['advice']}"       # SHELL-23: walls short for their thickness
-    unfinished = ((rec.get("quality") or {}).get("unfinished") or {}).get("steps")
-    if unfinished:
-        # SHMESH-21i: delivered as it stands at the time limit, the clean-up steps it left named
+    left = (rec.get("quality") or {}).get("unfinished") or {}
+    if left.get("steps"):
+        # SHMESH-21i/21j: delivered as it stands at the time limit (or with a crawling step stopped), the clean-up
+        # steps it left named
         from meshpipeline.engines.gmsh.shell_adapter import unfinished_words
 
-        said += " " + unfinished_words(list(unfinished)).replace(" (SHMESH-21i)", "")
+        said += " " + unfinished_words(list(left["steps"]), left.get("why")).replace(
+            " (SHMESH-21i)", "").replace(" (SHMESH-21j)", "")
     passes = ((rec.get("quality") or {}).get("quality_passes") or {}).get("words")
     if passes:
         said += f" {passes}"              # SHMESH-100: what the extra quality passes did with the time left
