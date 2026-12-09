@@ -626,8 +626,21 @@ def _describe(cause: object, facts: Mapping | None = None, *,
                 + (f": {_num(int(cells))} cells, over the {_num(int(limit))}-cell limit"
                    if isinstance(cells, (int, float)) and isinstance(limit, (int, float))
                    else "") + ".")
-        return what, (f"You can run it again ({_RUN_AGAIN}), or ask for less detail - for "
-                      "example 'standard' instead of 'max'.")
+        # ONLY A RUNG BELOW THE ONE IN FORCE. Measured on the first run of the real cold plate
+        # through the product, 9 December: this said "'standard' instead of 'max'" to a run that
+        # WAS standard, so the only action offered changed nothing and the sentence read as though
+        # the customer had asked for 'max'. The rung names come from the engine, which owns its
+        # own ladder - this layer cannot import one - and with none the advice stays general
+        # rather than naming a setting that may not exist.
+        now, down = str(f.get("fidelity") or ""), str(f.get("coarser_fidelity") or "")
+        if now and down:
+            return what, (f"You can run it again ({_RUN_AGAIN}), or ask for less detail: "
+                          f"'{down}' instead of '{now}'.")
+        if now:
+            return what, (f"You can run it again ({_RUN_AGAIN}). It already ran at the least "
+                          f"detail we offer ('{now}'), so there is nothing to turn down: a part "
+                          "this size needs more memory than one job is given.")
+        return what, f"You can run it again ({_RUN_AGAIN}), or ask for less detail."
     if c is FailureCause.DOMAIN_EXTENT:
         return _domain(f)
     if c is FailureCause.NOT_SOLVABLE:

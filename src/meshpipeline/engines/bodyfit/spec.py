@@ -251,6 +251,21 @@ HOME_TURF = (
     # build that is too big are the run-time refusals and the gates, not the ladder.
 )
 
+#: 40 h, the floor under this route's run_timeout.
+#:
+#: WHAT THIS NUMBER REALLY SETS IS THE WALL, not a patience limit. On the VM path the box
+#: self-deletes at `run_timeout + gce_vm.LIFETIME_MARGIN_S`, so the lever below decides how long a
+#: plate is allowed to EXIST, and `validation_notes` records the only plate-size build this engine
+#: has ever finished at 28.34 h. That build survived because it was driven by hand on a box with
+#: no lifetime; dispatched through the product under this deployment's OPENFOAM_COMMAND_TIMEOUT of
+#: 1500 s the whole expression read 30,000 s, and the plate would have been deleted at 9.33 h with
+#: the mesh unfinished and nothing to show for the hours.
+#:
+#: So it is a FLOOR, not a ceiling: 40 h clears the measured 28.34 h with room for a part larger
+#: than that one, and the environment may lengthen it for an even slower build but can no longer
+#: shorten it below a run this engine has already measured itself doing.
+PLATE_RUN_S = 144_000
+
 SPEC = EngineSpec(
     name="bodyfit",
     validation_notes=(
@@ -429,7 +444,12 @@ SPEC = EngineSpec(
         # measured plate took 28.34 h, which is past any cap that would be sane to write here, and
         # a guessed limit on this route kills finished meshes - see the 13 h run that died with the
         # mesh already on disk.
-        run_timeout=lambda: min(72_000, rtcfg.OPENFOAM_COMMAND_TIMEOUT * 20),
+        #
+        # `max`, NOT `min`, AND NOT 72_000 - see PLATE_RUN_S above. The old expression capped this
+        # route at 20 h in principle and at 9.33 h in this deployment, below the 28.34 h its own
+        # validation_notes cite. The comment above already said a cap here is unsafe; the code
+        # wrote one anyway.
+        run_timeout=lambda: max(PLATE_RUN_S, rtcfg.OPENFOAM_COMMAND_TIMEOUT * 20),
         watched=True,
         timeout_hint=("A build that makes no progress for the stall window is stuck, not slow. "
                       "Ask for a coarser mesh fidelity (draft) and run again - the lever on this "

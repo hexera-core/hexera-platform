@@ -243,3 +243,53 @@ def test_the_note_names_every_engine_the_requirement_cost():
         label = fit._label(name).lower()
         assert label in reason, (
             f"{name} was ruled out by the requirement and the reason does not say so: {rec.reason}")
+
+
+# #
+# and a customer who says NOTHING is told what they are getting
+# #
+#
+# The note above only fires when the brief required a fit, so on its own the disclosure reached
+# exactly the customers who already knew the word "staircased". Measured on the real plate: a
+# quiet brief answered cfmesh_conjugate with "no lab results yet for shapes like this; no
+# reliable near-wall layers", and nothing in it said the cells would meet the wall in steps. On a
+# microchannel cold plate that is the most consequential property of the mesh.
+
+
+def test_a_quiet_brief_is_told_the_walls_will_be_staircased():
+    rec = _plate("please mesh this cold plate for a conjugate run")
+    assert rec is not None and rec.engine == "cfmesh_conjugate"
+    reason = (rec.reason or "").lower()
+    assert "staircased" in reason, rec.reason
+    # in words that do not assume the term
+    assert "steps" in reason and "cad" in reason, rec.reason
+    # and it says the customer can ask for the other thing
+    assert "say so if you need" in reason, rec.reason
+
+
+def test_the_disclosure_is_not_made_when_the_engine_meets_the_better_fit():
+    """bodyfit declares the best fit any engine declares, so there is nothing to disclose. A note
+    on every recommendation would be noise and would train customers to skip the reason."""
+    traits = ShapeTraits(flow=FLOW_MULTI_REGION, input_kind="solid-assembly", form="cad")
+    rec = recommend(traits, ["bodyfit", "snappy_multiregion"],
+                    brief=brief_facts(request_txt="please mesh this cold plate",
+                                      coolant_inside=True))
+    assert rec is not None
+    assert "meet the wall in steps" not in (rec.reason or ""), rec.reason
+
+
+def test_the_disclosure_reads_the_declarations_rather_than_naming_a_fit():
+    """_weaker_wall_fit returns a fit only when some engine declares a better one, taken from
+    WALL_FITS order. A third fit added later orders itself."""
+    from meshpipeline.engines.fitness import _weaker_wall_fit
+    best = WALL_FITS[-1]
+    seen = {}
+    for name in engine_names():
+        spec = get_spec(name)
+        have = str(getattr(getattr(spec, "delivered_mesh", None), "walls", "") or "")
+        if not have:
+            continue
+        seen[name] = have
+        assert _weaker_wall_fit(spec) == ("" if have == best else have), (
+            f"{name} declares {have!r} and the rule said {_weaker_wall_fit(spec)!r}")
+    assert set(seen.values()) == set(WALL_FITS), seen

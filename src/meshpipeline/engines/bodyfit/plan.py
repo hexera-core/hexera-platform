@@ -130,6 +130,28 @@ GRID_FIT_BAR = 0.001
 #: either way it does not fit a 13 GB laptop and needs a box that does not exist yet.
 PEAK_BYTES_PER_CELL = 1610.0
 
+#: WHAT THE CELL ESTIMATE LEAVES OUT, as a multiplier on the peak: refineMesh's polyhedral
+#: transition cells at the boundary of each refined set (2.2% on a small probe) and the snap's own
+#: point and face growth. Named rather than left as a keyword default because `refuse_for_memory`
+#: and the machine choice in `driver` must price with the SAME margin: a machine chosen on a
+#: smaller one is a machine the gate then refuses, and a machine chosen on a larger one buys
+#: memory to be told it is not needed. One number, read by both.
+MEMORY_MARGIN = 1.25
+
+#: WHAT THE FINISHED MESH OCCUPIES ON DISK, which is what sizes a VM's disk (the Cloud Run job
+#: holds it in memory instead, which is why `mesh_machine.choose` adds it there and not on a VM).
+#: 909 bytes a cell measured on a finished OpenFOAM mesh (devtools/semiconductor), doubled because
+#: this chain writes the whole block AND the regions it is cut into. It is the MESH and only the
+#: mesh: foamToVTK's second copy, the boundary .vtp tree and the review surface are not counted
+#: here but where they are spent, on the VM's disk share
+#: (adapters/mesh_execution/gce_vm.DISK_PER_WORKSPACE_GIB multiplies this).
+#:
+#: Declared here rather than imported from cfmesh_conjugate's budget, which carries the same two
+#: numbers for the same reason: an engine bundle reaching into another engine's internals is what
+#: tests/unit/architecture/test_engine_contract_layers forbids, and the figure is a property of
+#: the polyMesh format rather than of either engine.
+WRITTEN_BYTES_PER_CELL = 1818.0
+
 #: `gmshToFoam`'s own figure, measured at 970 B/cell on an 8,028,776-cell mesh in 52.22 s, serial.
 #: It does NOT apply to this route, which writes polyMesh directly. It is here so nobody reaches
 #: for the wrong constant when the Gmsh route comes back as v2.
@@ -980,7 +1002,8 @@ def refuse_for_surface_coverage(domain: Box, bounds: dict,
             "metal for hours.")
 
 
-def refuse_for_memory(plan: Plan, available_bytes: float, *, margin: float = 1.25) -> str:
+def refuse_for_memory(plan: Plan, available_bytes: float, *,
+                      margin: float = MEMORY_MARGIN) -> str:
     """Why this plan cannot run on this machine, or "" when it can.
 
     The margin covers two measured things the cell estimate leaves out: refineMesh's polyhedral

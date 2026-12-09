@@ -43,7 +43,7 @@ REFUSAL_GATE = "bodyfit_plan"
 
 
 def check_plan(plan: Plan, *, passage_m: float, available_bytes: float,
-               workspace=None):
+               workspace=None, fidelity: str = "", coarser_fidelity: str = ""):
     """The refusal this plan earns, or None.
 
     Writes the record into `workspace` when one is given, which is the only thing that crosses
@@ -74,7 +74,12 @@ def check_plan(plan: Plan, *, passage_m: float, available_bytes: float,
                  "available_gb": round(available_bytes / 1e9, 2),
                  "bytes_per_cell": PEAK_BYTES_PER_CELL,
                  # A size refusal prices the mesh against a limit of OURS, not a fault in the file.
-                 "ours_not_theirs": True}
+                 "ours_not_theirs": True,
+                 # WHAT THE CUSTOMER COULD ACTUALLY TURN DOWN. contracts/failure_cause renders the
+                 # advice and cannot import an engine, so the rung names come from here or not at
+                 # all. Empty when the caller did not say, which keeps the generic wording.
+                 "fidelity": str(fidelity or ""),
+                 "coarser_fidelity": str(coarser_fidelity or "")}
     if not why:
         return None
     refusal = PreflightRefusal(gate=REFUSAL_GATE, cause=cause,

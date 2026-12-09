@@ -910,6 +910,16 @@ def recommend(traits: ShapeTraits, engines: Sequence[str], *, table: Table | Non
         # recommendation read "no lab results yet for shapes like this; no reliable near-wall
         # layers", which is true and is not why, and the requirement appeared only in the row of
         # the engine it ruled out.
+        # WHAT THE CUSTOMER GETS IF THEY SAY NOTHING. The note below only fires when they
+        # asked, so without this the disclosure reaches only the people who already knew the
+        # word "staircased". On a microchannel cold plate the wall fit is the most consequential
+        # property of the mesh, so an engine that delivers the weaker one has to say so
+        # unprompted, in words that do not assume the term.
+        if not wants_fit:
+            weak = _weaker_wall_fit(_spec(top.engine))
+            if weak:
+                notes += [f"its walls are {weak}: the cells meet the wall in steps rather than "
+                          "following the CAD. Say so if you need the walls to follow the CAD"]
         if wants_fit and short_fit:
             notes += [f"this case requires a {wants_fit} wall, which rules out "
                       + ", ".join(f"{_label(n)} (it delivers a {have} one)"
@@ -940,6 +950,17 @@ def recommend(traits: ShapeTraits, engines: Sequence[str], *, table: Table | Non
             fits = tuple(replace(f, reason=reason) if f is top else f for f in fits)
     return Recommendation(engine=best, reason=reason, fits=fits, shape=shape_words(traits),
                           traits=traits.as_dict(), table_version=tab.version)
+
+
+def _weaker_wall_fit(spec) -> str:
+    """The fit this engine declares, when it is not the best fit any engine declares ("" when it
+    is the best, or declares none). Read off WALL_FITS so a third fit added later orders itself
+    rather than needing this rewritten."""
+    from meshpipeline.engines.base import WALL_FITS
+    have = _declared_wall_fit(spec)
+    if not have or have not in WALL_FITS or WALL_FITS.index(have) >= len(WALL_FITS) - 1:
+        return ""
+    return have
 
 
 def _declared_wall_fit(spec) -> str:

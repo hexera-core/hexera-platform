@@ -77,6 +77,20 @@ def _finer(fidelity: str) -> str:
     return FIDELITY_ORDER[i + 1] if i + 1 < len(FIDELITY_ORDER) else ""
 
 
+def _coarser(fidelity: str) -> str:
+    """The next fidelity DOWN, or "" when there is none left to give up.
+
+    `_finer` has always existed, for a review that asks for more. Nothing could say what there was
+    less of, which is why a size refusal could only offer a rung by name and offered the wrong
+    one.
+    """
+    try:
+        i = FIDELITY_ORDER.index(fidelity or DEFAULT_FIDELITY)
+    except ValueError:
+        return ""
+    return FIDELITY_ORDER[i - 1] if i > 0 else ""
+
+
 def cells_across_for(fidelity: str) -> int:
     return FIDELITY_ACROSS.get(fidelity or DEFAULT_FIDELITY, FIDELITY_ACROSS[DEFAULT_FIDELITY])
 
@@ -188,8 +202,26 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
         return False, GEOMETRY_UNREADABLE, run.outcome(
             produced_deliverable=False, exhausted=True, failure_marker=GEOMETRY_UNREADABLE)
 
+    # WHERE IT RUNS (RUN-1, contracts/mesh_machine): a bigger machine replaces shrinking a mesh
+    # to fit. `available_bytes` above READS this decision and nothing was writing one for this
+    # engine, so every body-fitted plan was priced against the Cloud Run job's 28.8 GiB share.
+    # Measured on the first run of the real cold plate through the product: 69,704,256 cells,
+    # "needs about 140.3 GB ... against 30.9 GB available" - the plan was the right answer and the
+    # machine was the wrong question. The decision travels in the workspace and the executor reads
+    # it at dispatch; this runs in the pre-flight, which is before that.
+    from meshpipeline.contracts import mesh_machine as MM
+
+    machine = MM.choose(
+        process_gib=composed.plan.peak_bytes() * PLAN.MEMORY_MARGIN / (1024.0 ** 3),
+        workspace_gib=composed.plan.total_cells() * PLAN.WRITTEN_BYTES_PER_CELL / (1024.0 ** 3),
+        why=f"body-fitted plan at {cells_across_for(fidelity)} cells across the passage")
+    MM.write(ws, machine)
+    if machine.get("where") == "gce":
+        logger.info("bodyfit: %s - job_id=%s", machine.get("words"), job_id)
+
     refusal = PF.check_plan(composed.plan, passage_m=composed.across_passage_m,
-                            available_bytes=available_bytes(ws), workspace=ws)
+                            available_bytes=available_bytes(ws), workspace=ws,
+                            fidelity=fidelity, coarser_fidelity=_coarser(fidelity))
     if refusal is not None:
         logger.warning("bodyfit: the plan was refused before meshing - %s - job_id=%s",
                        refusal.facts.get("reason"), job_id)
