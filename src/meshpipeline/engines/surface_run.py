@@ -580,6 +580,22 @@ JUNCTION_REACH = 0.75
 SPLIT_ONCE = True
 
 
+def _faces_in(brep: Path) -> int:
+    """SURF-25: the faces in a written surface (-1 unread)."""
+    try:
+        from OCP.BRep import BRep_Builder
+        from OCP.BRepTools import BRepTools
+        from OCP.TopoDS import TopoDS_Shape
+
+        from meshpipeline.cad import midsurface as ms
+
+        shp = TopoDS_Shape()
+        BRepTools.Read_s(shp, str(brep), BRep_Builder())
+        return len(ms._faces(shp))
+    except Exception:  # noqa: BLE001 - said as unread
+        return -1
+
+
 def _split_once(out: Path, record: dict) -> None:
     """SPLIT_ONCE on the surface written in `out`: midsurface.brep replaced by the split one, shell.json written again
     with its owners as surface_faces (`record` itself is left as it was: written again with the surface as sewn, the
@@ -898,8 +914,13 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, thicknes
                                         given=dict.fromkeys(walls, given))
             out = ws / shell_run.FOLDER
             sm.write(record, surface, out)
+            n_read = _faces_in(out / ms.SURFACE_FILE)
             if skins is not None and SPLIT_ONCE:
                 _split_once(out, record)
+            if skins is not None:
+                # (SURF-25: the two-skin model's faces, then as read and sewn, then as handed to the mesher)
+                logger.warning("surface run: faces - the two-skin model %d, read and sewn %d, handed to the mesher %d",
+                               len(skins.mids), n_read, _faces_in(out / ms.SURFACE_FILE))
             rec.update(bodies={"shell": len(sheets)}, extract_s=round(time.time() - started, 1), solid_bodies=0,
                        open_edges=int(sum(int(r.get("open_edges") or 0) for r in record["sewn"])),
                        free_edges=int(sum(s["free_edges"] for s in sheets)))

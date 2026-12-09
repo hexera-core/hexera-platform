@@ -99,6 +99,8 @@ class Skins:
     mids: list = field(default_factory=list)
     mid_t_mm: list[float] = field(default_factory=list)
     mid_pair: list[int] = field(default_factory=list)          # the pair each mid-face is of
+    mid_why: list[str] = field(default_factory=list)          # SURF-25: why each mid-face is a face of its own
+    counts: list = field(default_factory=list)                # SURF-25: [(step, faces after it)]
     no_mid: list[int] = field(default_factory=list)          # pairs (their index) that gave no mid-face
     spare: list[int] = field(default_factory=list)           # ... of those, pairs whose faces are both met by others
     holes_rounded: int = 0                                    # holes on a slope rounded out (ROUND_HOLES)
@@ -124,7 +126,7 @@ class Skins:
                 "thickness_hi_mm": round(self.thickness_hi_mm, 4), "paired_share": round(self.paired_share, 4),
                 "area_mm2": round(self.area_mm2, 1), "mid_faces": len(self.mids),
                 "pairs_without_mid": len(self.no_mid), "spare_pairs": len(self.spare),
-                "holes_rounded": self.holes_rounded,
+                "holes_rounded": self.holes_rounded, "faces_by_step": [[k, n] for k, n in self.counts],
                 "mids_cut_to_both_skins": len(self.cut_to_both),
                 "pairs_past_a_skin": len(self.past_skin),
                 "past_skin_faces": sorted({f"Face_{k + 1}" for i in self.past_skin if i < len(self.pairs)
@@ -1255,6 +1257,7 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
     started = time.time()
     cpu0 = _work_s()
     made_of: dict[int, list] = {}                 # (SURF-23: each pair's mid-faces as its maker gave them)
+    made_n = 0                                    # (SURF-25: the makers' faces, before any cut)
     tries_of: dict[int, list] = {}                # (SURF-23: each pair's makers, as tried)
     for i, p in enumerate(got.pairs):
         # (SURF-21b: the CPU this process and its finished children spent, not the wall clock - a loaded machine
@@ -1275,6 +1278,13 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
             got.no_mid.append(i)
             continue
         made_of[i] = told.get("made") or list(made)
+        n_made = len(made_of[i])
+        maker = next((n_ for n_, _a, w in reversed(told.get("tries") or []) if str(w).startswith("kept")), "a maker")
+        made_n += n_made
+        if len(made) == n_made:
+            why_ = [f"{maker}'s face {k + 1} of {n_made}" for k in range(n_made)]
+        else:
+            why_ = [f"{maker}'s {n_made} face(s), {len(made)} pieces after the cut to both skins"] * len(made)
         if told.get("cut"):
             got.cut_to_both.append(i)
         if told.get("past"):
@@ -1283,6 +1293,7 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
         got.mids += made
         got.mid_t_mm += [p.thickness_mm] * len(made)
         got.mid_pair += [i] * len(made)
+        got.mid_why += why_
     if got.no_mid:
         with_mid = {k for i, p in enumerate(got.pairs) if i not in set(got.no_mid) for k in (p.a, p.b)}
         # a pair both of whose faces have their mid-face by another pair is a SPARE: the rays of a small face at a
@@ -1296,6 +1307,7 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
 
         got.left_area_mm2 += sum(ms._area(faces[k]) for k in lost) * mm * mm
     snaps = {"the cut to where both skins are": (list(got.mids), list(got.mid_pair))}
+    got.counts = [("makers", made_n), ("cut to both skins", len(got.mids))]
     if ROUND_HOLES and got.mids:
         try:
             round_holes(faces, got, mm_per_unit=mm)
@@ -1303,6 +1315,9 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
             logger.warning("two skins: the holes on slopes were not rounded out (%s: %s)", type(exc).__name__,
                            str(exc)[:200])
     snaps["rounding the holes on slopes"] = (list(got.mids), list(got.mid_pair))
+    if len(got.mid_why) != len(got.mids):         # (the holes re-made faces: each said as of its pair)
+        got.mid_why = [f"re-made by the holes' rounding (pair {i})" for i in got.mid_pair]
+    got.counts.append(("holes rounded", len(got.mids)))
 
     def guard(put_back: bool, when: str) -> set:
         if not (KEPT and (made_of or tries_of)):
@@ -1331,8 +1346,13 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
                 got.mids, made = made[:len(src)], made[len(src):]
                 got.mid_t_mm = [got.mid_t_mm[i] for i in src]
                 got.mid_pair = [got.mid_pair[i] for i in src]
-            for f, (k, length, gap) in zip(made, rec.get("made") or [], strict=False):
+                many = Counter(src)
+                got.mid_why = [got.mid_why[i] + (f"; one of {many[i]} pieces the junctions cut it into"
+                                                  if many[i] > 1 else "") for i in src]
+            kinds_ = list(rec.get("kind_of") or [])
+            for j, (f, (k, length, gap)) in enumerate(zip(made, rec.get("made") or [], strict=False)):
                 got.mids.append(f)
+                got.mid_why.append(f"a junction's own face ({kinds_[j] if j < len(kinds_) else 'bridge'})")
                 k_ = k if k >= 0 else 0
                 got.mid_t_mm.append(got.mid_t_mm[k_])
                 got.mid_pair.append(got.mid_pair[k_])
@@ -1341,6 +1361,7 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
                 got.bridge_gap_mm = max(got.bridge_gap_mm, gap * mm)
             got.bridge_kinds = dict(Counter(got.bridge_kinds) + Counter(rec.get("kinds") or {}))  # (both runs)
             got.bridges_refused = dict(rec.get("refused") or {})
+            got.counts += [(f"junctions: {k}", n) for k, n in rec.get("counts") or []]
             if rec.get("slow"):
                 logger.warning("two skins: %d junction step(s) ran past %.0f CPU s and were passed over, the rest kept: %s",
                                len(rec["slow"]), JOIN_DEADLINE_S, "; ".join(rec["slow"])[:400])
@@ -1363,6 +1384,8 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
     if guard(True, "after the junctions"):
         junctions()
         guard(False, "after the junctions again")
+    got.counts.append(("the model's end", len(got.mids)))
+    _faces_table(got, made_n, mm)
     got.seconds += time.time() - started
     return got
 
@@ -1595,6 +1618,7 @@ def _kept(got, made_of: dict, snaps: dict, t_u: float, mm: float = 1.0, tries: d
             got.mids.append(f)
             got.mid_t_mm.append(t_of.get(i, got.pairs[i].thickness_mm))
             got.mid_pair.append(i)
+            got.mid_why.append(f"put back from its maker (SURF-23, taken by {by.get(i, '?')})")
     return bad
 
 
@@ -1645,6 +1669,34 @@ def _put_back_checked(i: int, faces: list, made_area: float, mids: list, pairs: 
             continue
         out.append(f)
     return out
+
+
+#: SURF-25, EVERY FACE SAID: the two-skin model's face count after each step (makers, cut, holes, each junction step,
+#: the end) and per final face its pair, area, narrowest width and why it is a face of its own - in the log at
+#: WARNING. Why: on the customer part the model handed the mesher 221 faces for the makers' 86 (median 4 elements a
+#: face, the band round the opening cut into segments with thin patches between): where they came from was unread
+FACES_TABLE = True
+
+
+def _faces_table(got, made_n: int, mm: float) -> None:
+    from meshpipeline.cad import midsurface as ms
+
+    if not FACES_TABLE:
+        return
+    n = len(got.mids)
+    logger.warning("two skins: faces by step - %s (%.2f x the makers')",
+                   " | ".join(f"{k} {v}" for k, v in got.counts), n / max(made_n, 1))
+    rows = []
+    for k, f in enumerate(got.mids):
+        try:
+            w = ms.strip_width(f) * mm
+        except Exception:  # noqa: BLE001 - unread: said
+            w = float("nan")
+        why = got.mid_why[k] if k < len(got.mid_why) else "?"
+        pair = got.mid_pair[k] if k < len(got.mid_pair) else -1
+        rows.append(f"{k:4d} | {pair:4d} | {abs(ms._area(f)) * mm * mm:9.1f} | {w:7.2f} | {why}")
+    logger.warning("two skins: the model's faces - face | pair | area mm2 | narrowest mm | why its own face; %d "
+                   "faces\n%s", n, "\n".join(rows))
 
 
 def _pair_table(got, made_of: dict, tries: dict, area: dict, cut_area: dict, end_area: dict, now: dict, by: dict,
@@ -2652,6 +2704,10 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
     n_cut, src = 0, None
     n_ov = n_step = n_snap = 0
     out, made, kind_of = [], [], []
+    counts: list = []                             # (SURF-25: faces after each step)
+
+    def count(step: str) -> None:
+        counts.append((step, len(mids) + len(out)))
 
     def pack():
         """(the faces, the record) as handed back for the work done so far."""
@@ -2663,16 +2719,19 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
         if n_snap > 0:
             k_["seam made one"] = n_snap
         return [*(mids if n_cut else []), *out], {"made": list(made), "kinds": dict(k_), "refused": dict(refused),
-                                                  "mids_from": src if n_cut else None}
+                                                  "mids_from": src if n_cut else None, "kind_of": list(kind_of),
+                                                  "counts": list(counts)}
 
     if OVERLAP_CUT:
         mids, src, n_ov = _cut_overlaps(list(mids), t_u, refused)
         n_cut = n_ov
+    count("overlaps cut back")
     if STEP_CUT:
         mids, src_s, n_step = _cut_steps(list(mids), t_u, refused)
         if n_step:
             src = [(src[i] if src is not None else i) for i in src_s]
             n_cut += n_step
+    count("steps cut back")
     _checkpoint(*pack())
 
     def vx(p):
@@ -2815,6 +2874,7 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
             if bridge(ea, eb, fa, pa, pb, "wedge" if min(ends) <= tip else "slot"):
                 used.update((ia, ib))
                 break
+    count("slots and wedges")
     # 2. one edge against two or more (the far side split at a vertex): the long edge cut at each of the far side's
     # vertices and each piece bridged to its own edge
     for ia in free:
@@ -2876,6 +2936,7 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
             continue
         used.add(ia)
         used.update(p[2] for p in pieces)
+    count("one against two")
     # 2b. side by side: two mid-faces whose free edges run along each other, each side split into edges at its own
     # places - the runs of edges chained, and a ruled strip laid between the two runs
     if SIDE and os.environ.get(SIDE_ENV, "1").strip().lower() not in ("0", "off") and not _unit("side by side"):
@@ -2884,6 +2945,7 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
         if ia not in used or ib not in used:
             refused["the edges lie side by side, not facing (the gap runs along a face)"] += 1
     kinds = Counter({k: v for k, v in kinds.items() if v > 0})
+    count("side by side")
     _checkpoint(*pack())
     # 3. a corner notch: a small closed loop of free edges where three or more faces meet, turning at its corners,
     # filled by a patch on its loop
@@ -2894,6 +2956,7 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
         kind_of.append("corner notch")
         kinds["corner notch"] += 1
     refused.update(why_n)
+    count("corner notches")
     _checkpoint(*pack())
     # 4. each corner's knot of small faces round a notch patch made one patch
     n_mid = len(mids)
@@ -2928,6 +2991,7 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
             mids, out, made, kind_of = mids_, out_, made_, kind_
             n_cut = n_cut or -1                  # (the mid-faces handed back: some were taken into a corner patch)
             kinds = Counter(kind_of)
+    count("corner and band patches")
     # 5. near-coincident seams made one (SNAP)
     if SNAP and os.environ.get(SNAP_ENV, "1").strip().lower() not in ("0", "off") and not _unit("seams made one"):
         snapped = _snap([*mids, *out], t_u)
@@ -2937,6 +3001,7 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
                 mids, out = faces_[:len(mids)], faces_[len(mids):]
                 n_cut = n_cut or -1                  # (the mid-faces handed back: their seams are shared now)
                 n_snap = n_seams
+    count("seams made one")
     # (the mid-faces as cut lead the faces handed back when any was cut or taken: the caller swaps them in)
     return pack()
 

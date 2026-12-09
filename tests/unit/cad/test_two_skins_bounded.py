@@ -659,3 +659,35 @@ def test_surf23_a_pair_the_junctions_took_is_put_back_and_the_junctions_run_agai
     TS.mid_surface(faces, got, mm_per_unit=1.0)
     assert set(got.restored) == {1}
     assert len(seen) == 2 and seen[1] == 2 and sorted(got.mid_pair) == [0, 1]
+
+
+def test_surf25_the_model_says_its_faces_after_each_step_and_why_each_is_its_own(monkeypatch, caplog):
+    import logging
+
+    t = 4.0
+    faces = [_plate(0.0, 40.0, y1=30.0), _plate(0.0, 40.0, z=t, y1=30.0),
+             _plate(40.0, 80.0, y1=30.0), _plate(40.0, 80.0, z=t, y1=30.0)]
+    got = TS.Skins(thickness_mm=t)
+    got.pairs = [TS.Pair(0, 1, t, 0.0, 1), TS.Pair(2, 3, t, 0.0, 1)]
+    bridge = _plate(80.0, 81.0, z=t / 2, y1=30.0)
+
+    def junctions(mids, t_u):
+        # (the first mid-face cut in two by the junctions, one bridge made)
+        a, b = _plate(0.0, 20.0, z=t / 2, y1=30.0), _plate(20.0, 40.0, z=t / 2, y1=30.0)
+        return [a, b, mids[1], bridge], {"mids_from": [0, 0, 1], "made": [(1, 30.0, 1.0)], "kinds": {"slot": 1},
+                                         "kind_of": ["slot"], "counts": [("steps cut back", 3), ("slots and wedges", 4)]}
+
+    monkeypatch.setattr(TS, "_CHILD", [True])
+    monkeypatch.setattr(TS, "ROUND_HOLES", False)
+    monkeypatch.setattr(TS, "_bridges_kept", junctions)
+    monkeypatch.setattr(TS, "_junctions_on", lambda: True)
+    with caplog.at_level(logging.WARNING, logger=TS.logger.name):
+        TS.mid_surface(faces, got, mm_per_unit=1.0)
+    steps = dict(got.counts)
+    assert steps["makers"] == 2 and steps["junctions: slots and wedges"] == 4 and steps["the model's end"] == 4
+    assert len(got.mid_why) == 4
+    assert "one of 2 pieces the junctions cut it into" in got.mid_why[0]
+    assert got.mid_why[3] == "a junction's own face (slot)"
+    text = caplog.text
+    assert "faces by step - makers 2" in text and "(2.00 x the makers')" in text
+    assert "the model's faces - face | pair | area mm2 | narrowest mm | why its own face; 4 faces" in text
