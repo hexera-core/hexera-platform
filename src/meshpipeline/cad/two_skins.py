@@ -104,6 +104,9 @@ class Skins:
     cut_to_both: list[int] = field(default_factory=list)     # pairs whose mid-faces were cut to both skins
     past_skin: list[int] = field(default_factory=list)       # ... pairs whose mid-faces still run past a skin
     past_skin_mm: float = 0.0                                 # ... the farthest any of them runs past, mm
+    bridges: int = 0                                          # SURF-22: junctions bridged between pairs' mid-faces
+    bridged_mm: float = 0.0                                   # ... their length, mm
+    bridge_gap_mm: float = 0.0                                # ... the widest gap bridged, mm
     seconds: float = 0.0
 
     def summary(self) -> dict:
@@ -122,6 +125,8 @@ class Skins:
                 "past_skin_faces": sorted({f"Face_{k + 1}" for i in self.past_skin if i < len(self.pairs)
                                            for k in (self.pairs[i].a, self.pairs[i].b)})[:50],
                 "past_skin_mm": round(self.past_skin_mm, 3),
+                "junctions_bridged": self.bridges, "bridged_mm": round(self.bridged_mm, 1),
+                "bridge_gap_mm": round(self.bridge_gap_mm, 3),
                 "seconds": round(self.seconds, 1)}
 
 
@@ -774,8 +779,152 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
         except Exception as exc:  # noqa: BLE001 - the holes as the pairs cut them
             logger.warning("two skins: the holes on slopes were not rounded out (%s: %s)", type(exc).__name__,
                            str(exc)[:200])
+    if JUNCTIONS and len(got.mids) > 1:
+        t_u = got.thickness_mm / mm
+        try:
+            made, extra = _bounded(lambda: _bridges(got.mids, t_u), JOIN_DEADLINE_S)
+        except Exception as exc:  # noqa: BLE001 - the junctions as the pairs left them, and told by the sewing
+            logger.warning("two skins: the junctions between pairs were not bridged (%s: %s)", type(exc).__name__,
+                           str(exc)[:200])
+            made, extra = [], []
+        for f, (k, length, gap) in zip(made, extra or [], strict=False):
+            got.mids.append(f)
+            got.mid_t_mm.append(got.mid_t_mm[k])
+            got.mid_pair.append(got.mid_pair[k])
+            got.bridges += 1
+            got.bridged_mm += length * mm
+            got.bridge_gap_mm = max(got.bridge_gap_mm, gap * mm)
+        if made:
+            logger.info("two skins: %d junction(s) between pairs bridged, %.0f mm, gaps up to %.2f mm", got.bridges,
+                        got.bridged_mm, got.bridge_gap_mm)
     got.seconds += time.time() - started
     return got
+
+
+# ------------------------------------------------------------------------------ junctions between pairs ----
+#: SURF-22, THE MID-FACES OF ADJOINING PAIRS MEET. Each pair's mid-face ends where its two skins both end, so at a
+#: bend or a step whose skins split at different places (an inner corner sharp, the outer one rounded; a fillet
+#: on one side only) the mid-faces of the pairs either side stop short of each other - half a wall to a wall apart.
+#: The sewing then leaves them apart and each side is meshed alone, with no nodes shared: free edges inside the sheet
+#: and knots of irregular nodes along them (a customer part: 12 such gaps of 1.5 to 4.2 mm, 261 mm open, 202 free
+#: edges). So the mid-faces' edges are read at JOIN_SAMPLES points each; two edges of different mid-faces that face
+#: each other along all their length - each one's points within JOIN_WALLS walls of the other, more than JOIN_MIN
+#: walls apart somewhere, the middle of the gap on neither face - are bridged by a ruled face between the two edges.
+#: The bridge holds both edges as they are, so the sewing joins it to both sides exactly and the mesher runs its rows
+#: straight across. Only whole edges are bridged: bridging part of an edge was tried and left triangles at its ends
+#: and the rest of the junction still open. A bridge that is not valid, or whose area is not about its length times
+#: the gap, is not made (the gap is then told by the sewing as before). All in a forked child with JOIN_DEADLINE_S;
+#: past it, or failing, the mid-faces are kept as made and the run is told.
+JUNCTIONS = True
+JOIN_SAMPLES = 16
+JOIN_WALLS = 1.1
+JOIN_MIN = 0.02
+JOIN_DEADLINE_S = 60.0
+
+
+def _edge_samples(e, n: int):
+    """(points (n, 3), parameters (n,)) along edge `e`, ends included."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+
+    c = BRepAdaptor_Curve(e)
+    a, b = c.FirstParameter(), c.LastParameter()
+    ts = np.linspace(a, b, n)
+    pts = np.array([[c.Value(t).X(), c.Value(t).Y(), c.Value(t).Z()] for t in ts])
+    return pts, ts
+
+
+def _bridges(mids: list, t_u: float) -> tuple[list, list]:
+    """SURF-22 (notes above): the bridge faces and, for each, (the mid-face it starts from, its length, its widest
+    gap) in own units. Only whole edges are bridged: two edges facing each other along all their length (each one's
+    points within JOIN_WALLS walls of the other, more than JOIN_MIN apart somewhere) - the bridge then shares both
+    edges as they are, and the sewing joins it exactly. A part of an edge is never bridged (tried: its ends left
+    triangles and the rest of the junction open)."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.BRepFill import BRepFill
+    from OCP.gp import gp_Pnt
+
+    from meshpipeline.cad import midsurface as ms
+
+    reach, floor = JOIN_WALLS * t_u, JOIN_MIN * t_u
+    edges = []                                    # (face index, edge, samples, box low, box high)
+    for i, f in enumerate(mids):
+        for e in _edges_of(f):
+            pts, _ts = _edge_samples(e, JOIN_SAMPLES)
+            edges.append((i, e, pts, pts.min(axis=0), pts.max(axis=0)))
+
+    def dists(pts, e) -> np.ndarray:
+        out_ = np.full(len(pts), np.inf)
+        for k, p in enumerate(pts):
+            d = BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, p))).Vertex(), e)
+            if d.IsDone() and d.NbSolution():
+                out_[k] = float(d.Value())
+        return out_
+
+    def off_faces(pa, pb, fa, fb) -> bool:
+        """The middle of each crossing lies off both faces (else they lie over each other: a step, not a gap)."""
+        for k in range(0, len(pa), max(1, len(pa) // 4)):
+            m = BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, 0.5 * (pa[k] + pb[k])))).Vertex()
+            gap = float(np.linalg.norm(pa[k] - pb[k]))
+            for g in (mids[fa], mids[fb]):
+                d = BRepExtrema_DistShapeShape(m, g)
+                if d.IsDone() and d.NbSolution() and d.Value() < 0.3 * gap:
+                    return False
+        return True
+
+    out, extra = [], []
+    used: set[int] = set()
+    for ia, (fa, ea, pa, lo_a, hi_a) in enumerate(edges):
+        if ia in used:
+            continue
+        for ib in range(ia + 1, len(edges)):
+            fb, eb, pb, lo_b, hi_b = edges[ib]
+            if ib in used or fb == fa or not (np.all(lo_b - reach <= hi_a) and np.all(lo_a - reach <= hi_b)):
+                continue
+            da = dists(pa, eb)
+            if not np.all(da <= reach) or da.max() <= floor:
+                continue
+            db = dists(pb, ea)
+            if not np.all(db <= reach):
+                continue
+            # (both ways round the same: the bridge's sides do not cross)
+            same = np.linalg.norm(pa[0] - pb[0]) + np.linalg.norm(pa[-1] - pb[-1])
+            flip = np.linalg.norm(pa[0] - pb[-1]) + np.linalg.norm(pa[-1] - pb[0])
+            pb_al = pb if same <= flip else pb[::-1]
+            if not off_faces(pa, pb_al, fa, fb):
+                continue
+            try:
+                face = BRepFill.Face_s(ea, eb if same <= flip else eb.Reversed())
+            except Exception as exc:  # noqa: BLE001 - this junction left as it was
+                logger.debug("two skins: a junction bridge was not made (%s)", exc)
+                continue
+            if face.IsNull() or not BRepCheck_Analyzer(face).IsValid():
+                continue
+            length = float(np.linalg.norm(np.diff(pa, axis=0), axis=1).sum())
+            gaps = np.linalg.norm(pa - pb_al, axis=1)
+            a = abs(ms._area(face))
+            if not (0.5 * length * float(gaps.mean()) <= a <= 1.5 * length * float(gaps.max()) + 1e-12):
+                continue
+            used.update((ia, ib))
+            out.append(face)
+            extra.append((fa, length, float(gaps.max())))
+            break
+    return out, extra
+
+
+def _edges_of(f) -> list:
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    out, ex = [], TopExp_Explorer(f, TopAbs_EDGE)
+    while ex.More():
+        e = TopoDS.Edge_s(ex.Current())
+        if not any(e.IsSame(x) for x in out):
+            out.append(e)
+        ex.Next()
+    return out
 
 
 # ------------------------------------------------------------------------------- holes on their bores ----
