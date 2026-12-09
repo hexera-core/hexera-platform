@@ -796,7 +796,7 @@ def _mesh_size_line(fr: FinalResult) -> str:
 
 
 def _engine_line(fr: FinalResult) -> str:
-    """The engine as what it builds ("CAD-fitted mesh (wall layers + cube core)", "Cube mesh (snappyHexMesh)" -
+    """The engine as what it builds ("Hex core (wall layers + cube core)", "Cube mesh (snappyHexMesh)" -
     WORD-tmp5, contracts/display_names.engine_builds), never the key. CFDREQ-908: the hex core's name says cubes; a
     delivery with none (or too few to name, cell_census.CUBES_SHARE_MIN) says what it is instead."""
     from meshpipeline.contracts.display_names import engine_builds

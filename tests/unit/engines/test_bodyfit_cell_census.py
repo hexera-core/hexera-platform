@@ -84,12 +84,12 @@ def test_the_engine_line_says_when_a_hex_core_mesh_has_no_cubes():
     fr, r = _result("bodyfit", CAR)
     assert fr._engine_line(r) == "Engine: wall-layer prisms and tetrahedra (no cube core in this mesh)"
     fr, r = _result("bodyfit", SAENOTCH)
-    assert fr._engine_line(r) == "Engine: CAD-fitted mesh (wall layers + cube core)"
+    assert fr._engine_line(r) == "Engine: Hex core (wall layers + cube core)"
     fr, r = _result("snappy", WINDSOR_GROUNDED)
     assert fr._engine_line(r) == "Engine: Cube mesh (cut and snapped to the wall)"
     fr, r = _result("bodyfit", None)
     # the delivered line says what the hex core built (WORD-tmp5 build name) when its cube core is there
-    assert fr._engine_line(r) == "Engine: CAD-fitted mesh (wall layers + cube core)"
+    assert fr._engine_line(r) == "Engine: Hex core (wall layers + cube core)"
 
 
 def test_the_cube_core_is_judged_on_the_cells_outside_the_layers():

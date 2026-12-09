@@ -147,7 +147,7 @@ export function designFacts(rows, said, machine) {
 /* THE ENGINES' PLAIN LABELS, by the id a "meshing" event carries - the same words as contracts/display_names
  * (ENGINE_LABELS), so an id never reaches the card. */
 const ENGINE_LABELS = {
-  bodyfit: "CAD-fitted mesh (wall layers + cube core)", cfmesh: "Cube mesh (even layer along the wall)",
+  bodyfit: "Hex core (wall layers + cube core)", cfmesh: "Cube mesh (even layer along the wall)",
   gmsh: "Tetrahedral or shell mesh", ftetwild: "Tetrahedral or shell mesh", netgen: "Tetrahedral mesh with wall layers",
   snappy: "Cube mesh (cut and snapped to the wall)", snappyhexmesh: "Cube mesh (cut and snapped to the wall)",
   snappy_multiregion: "Cube mesh, one per region", snapgrid: "Cube mesh, one per part (thermal model)",
