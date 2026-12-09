@@ -393,31 +393,42 @@ def _mid_of(fa, fb, t_u: float, told: dict | None = None) -> list:
 
     fuzzy = 1e-4 * t_u
     small, big = (fa, fb) if ms._area(fa) <= ms._area(fb) else (fb, fa)
+    want = abs(ms._area(small))
+
+    def whole(faces_) -> list:
+        """The maker's faces when they cover the pair (MAKER_AREA of the smaller skin, at least), else []."""
+        faces_ = list(faces_ or [])
+        have = sum(abs(ms._area(f)) for f in faces_)
+        if faces_ and have < MAKER_AREA * want:
+            logger.info("two skins: a mid-face maker gave %.1f of a pair's %.1f: the next one tried", have, want)
+            return []
+        return faces_
+
     got: list = []
     # (SURF-21: each maker in a forked child with MAKER_DEADLINE_S - one that never returns gives way to the next)
     if ms.offset_skins(fa, fb):
         try:
-            got = _bounded(lambda: (ms.offset_mid(small, big, t_u, fuzzy)[0], None), MAKER_DEADLINE_S)[0]
+            got = whole(_bounded(lambda: (ms.offset_mid(small, big, t_u, fuzzy)[0], None), MAKER_DEADLINE_S)[0])
         except Exception as exc:  # noqa: BLE001 - the next maker is tried
             logger.debug("two skins: offset mid-face failed (%s)", exc)
             got = []
     if not got:
         try:
-            got = _bounded(lambda: (ms.overlap(_toward(fa, fb, 0.5 * t_u), _toward(fb, fa, 0.5 * t_u), fuzzy), None),
-                           MAKER_DEADLINE_S)[0]
+            got = whole(_bounded(lambda: (ms.overlap(_toward(fa, fb, 0.5 * t_u), _toward(fb, fa, 0.5 * t_u), fuzzy),
+                                          None), MAKER_DEADLINE_S)[0])
         except Exception as exc:  # noqa: BLE001
             logger.debug("two skins: half-offset mid-face failed (%s)", exc)
             got = []
     if not got:
         try:
-            got = _bounded(lambda: (ms.fitted_mid_refined(small, big, t_u, fuzzy, wall_wide=True)[0], None),
-                           MAKER_DEADLINE_S)[0]
+            got = whole(_bounded(lambda: (ms.fitted_mid_refined(small, big, t_u, fuzzy, wall_wide=True)[0], None),
+                                 MAKER_DEADLINE_S)[0])
         except Exception as exc:  # noqa: BLE001
             logger.debug("two skins: fitted mid-face failed (%s)", exc)
             got = []
     if not got:
         try:
-            got = _bounded(lambda: (_half_offset_whole(small, big, t_u), None), MAKER_DEADLINE_S)[0]
+            got = whole(_bounded(lambda: (_half_offset_whole(small, big, t_u), None), MAKER_DEADLINE_S)[0])
         except Exception as exc:  # noqa: BLE001
             logger.warning("two skins: the last mid-face maker failed (%s: %s)", type(exc).__name__, str(exc)[:200])
             got = []
@@ -436,6 +447,11 @@ def _mid_of(fa, fb, t_u: float, told: dict | None = None) -> list:
 #: returned - the run sat silent for over an hour three times. The faces come back as a binary BRep (every number
 #: exact). Without fork (not Linux) each runs here, unbounded
 MAKER_DEADLINE_S = 90.0
+#: SURF-20, A MID-FACE COVERS ITS PAIR. A maker's mid-faces are kept only when their area is at least MAKER_AREA of the
+#: pair's smaller skin; less, and the next maker is tried. A groove floor with two bolt holes (a B-spline skin of three
+#: wires): the offset and the fitted makers both gave a lens of 5.8 mm2 for a 2,468 mm2 floor, taken as made - the
+#: floor was missing from the mid-surface, the holes with it. The last maker gave 2,449 mm2
+MAKER_AREA = 0.5
 TRIM_DEADLINE_S = 30.0
 #: (a hole's Boolean cut, ROUND_HOLES: stopped, that hole stays as the pairs cut it)
 BOOL_DEADLINE_S = 30.0
