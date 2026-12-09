@@ -72,7 +72,7 @@ def test_the_held_counts_of_a_split_hole_are_raised_in_the_quad_mesher(gm):
     faces = _plate_with_split_hole(gm)
     arcs = [int(c) for _d, c in gm.model.getEntities(1) if gm.model.getType(1, c) == "Circle"
             and len(gm.model.getAdjacencies(1, c)[1]) == 2]
-    hold = {c: 2 for c in arcs}          # (one segment each once halved: four round a 6 mm hole after the split)
+    hold = dict.fromkeys(arcs, 2)          # (one segment each once halved: four round a 6 mm hole after the split)
     res = SQQ._forked(lambda: SQQ._in_model_child(gm, hold, set(), 1.0 / SQQ.IN_MODEL_SHRINK, "/dev/null"), 120.0)
     for c in arcs:
         types = res["ents"][(1, c)][3]
@@ -180,7 +180,7 @@ def test_a_sliver_of_a_smooth_wall_is_left_to_the_quad_mesher(gm):
     faces = _split_cylinder(gm)
     assert len(faces) == 3
     band = min(faces, key=lambda t: gm.model.occ.getMass(2, t))
-    sizes = {t: 5.0 for t in faces}
+    sizes = dict.fromkeys(faces, 5.0)
     got = SQQ._strips(gm, faces, sizes, {})
     assert band not in got["strips"]
     assert got["seen"].get("a sliver of a smooth wall") == 1
@@ -202,7 +202,7 @@ def test_a_fillet_between_two_flats_stays_a_strip(gm):
     occ.synchronize()
     fil = next(t for _d, t in gm.model.getEntities(2) if gm.model.getType(2, t) == "Cylinder")
     faces = [t for _d, t in gm.model.getEntities(2)]
-    got = SQQ._strips(gm, faces, {t: 5.0 for t in faces}, {})
+    got = SQQ._strips(gm, faces, dict.fromkeys(faces, 5.0), {})
     assert not got["seen"].get("a sliver of a smooth wall")
     assert fil in got["strips"]
     assert not SQQ._smooth_sliver(gm, fil, got["strips"][fil][1], set())

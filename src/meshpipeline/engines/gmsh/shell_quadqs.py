@@ -2319,7 +2319,7 @@ def _rim_floor(gmsh, curves: list[int]) -> dict[int, int]:
             if len(up) != 1:
                 continue
             runs = [abs(int(x)) for _d, x in gmsh.model.getBoundary([(2, up[0])], combined=False, oriented=True)]
-        except Exception:  # noqa: BLE001 - a curve not read: no floor for it
+        except Exception:  # noqa: BLE001, S112 - a curve not read: no floor for it
             continue
         if runs.count(int(c)) == 1:
             free.append(int(c))
@@ -2385,14 +2385,14 @@ def _neck_floor(gmsh, hold: dict[int, int], skip: set[int] | None = None) -> dic
     for c in hold:
         try:
             up = [int(x) for x in gmsh.model.getAdjacencies(1, int(c))[0]]
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S112 - a curve not read: no neck for it
             continue
         if len(up) == 1 and up[0] not in skip:
             faces.add(up[0])
     for t in sorted(faces):
         try:
             loops = [[abs(int(x)) for x in cl] for cl in gmsh.model.occ.getCurveLoops(int(t))[1] if len(cl)]
-        except Exception:  # noqa: BLE001 - a face gmsh cannot loop: as before
+        except Exception:  # noqa: BLE001, S112 - a face gmsh cannot loop: as before
             continue
         if len(loops) < 2:
             continue
@@ -2409,7 +2409,7 @@ def _neck_floor(gmsh, hold: dict[int, int], skip: set[int] | None = None) -> dic
             try:
                 R = np.vstack([_pts(gmsh, c, IN_MODEL_NECK_SAMPLES) for c in cl])
                 O = np.vstack([_pts(gmsh, c, IN_MODEL_NECK_SAMPLES) for c in others])
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S112 - a rim not sampled: as held
                 continue
             near_ = np.sqrt(((R[:, None, :] - O[None, :, :]) ** 2).sum(-1)).min(axis=1)
             gap = float(near_.min())
@@ -2662,7 +2662,7 @@ def _canonical(ents: dict) -> dict:
             out[key] = (nt, nx, npar, types, etags, enodes)
     for key, (nt, nx, npar, types, etags, enodes) in out.items():
         e2, n2 = [], []
-        for ty, et, en in zip(types, etags, enodes, strict=True):
+        for _ty, et, en in zip(types, etags, enodes, strict=True):
             k = len(en) // len(et) if len(et) else 0
             if not k:
                 e2.append(et)
@@ -2828,7 +2828,7 @@ def _untangle(gmsh, res: dict, faces: list[int], until: float) -> dict:
         side = float(np.sign(np.sum(np.einsum("ij,ij->i", np.cross(P[:, 2] - P[:, 0], P[:, 3] - P[:, 1]), N))) or 1.0)
         N = side * N
 
-        def jq(k: int, q=None) -> float:
+        def jq(k: int, q=None, quads=quads, N=N) -> float:
             q = quads[k] if q is None else q
             return float(_jacs(np.asarray([[xyz[v] for v in q]], dtype=float), N[k:k + 1])[0])
 

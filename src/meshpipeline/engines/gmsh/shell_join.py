@@ -469,7 +469,7 @@ def _ring_edges(sewn, sw, faces: list, u, nmap, new: list) -> list:
     keep = []
     for ps in rings:
         for i in range(1, anc.Extent() + 1):
-            owners_ = [x for x in anc.FindFromIndex(i)]
+            owners_ = list(anc.FindFromIndex(i))
             if len(owners_) >= 2 and all(any(o.IsSame(p_) for p_ in ps) for o in owners_):
                 keep.append(anc.FindKey(i))
     return keep

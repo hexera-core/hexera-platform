@@ -235,7 +235,7 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
     for t in sorted(fset - set(rings)):
         try:
             kind = gmsh.model.getType(2, t)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001, S112 - a face gmsh cannot read: left to the quad mesher
             continue
         if kind == "Plane":
             P.steps[t] = "flat: quad mesher"
@@ -321,10 +321,10 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
         n = got_n.pop() if got_n else n
         r = got_r.pop() if got_r else r
         # the curves the quad mesher meshes (shared with a face it fills) need an even count each
-        def shown(c: int) -> bool:
+        def shown(c: int, t: int = t) -> bool:
             return any(int(s) in fset and int(s) != t and int(s) not in want and int(s) not in rings
                        and int(s) not in corner_ok for s in gmsh.model.getAdjacencies(1, c)[0])
-        def counts_for(r_: int) -> dict[int, int] | None:
+        def counts_for(r_: int, a=a, b=b, n=n, e1=e1, e2=e2) -> dict[int, int] | None:
             plan_: dict[int, int] = {}
             for s_, k_ in ((a, n), (b, n), (e1, r_), (e2, r_)):
                 ev = any(shown(c) for c in s_)
@@ -770,9 +770,6 @@ def imprint_slots(gmsh, tag_of: dict[int, int], size_of: dict[int, float], *, lo
     face) gets its washer ring drawn: the face is cut along the ring (a copy tried first), `tag_of` follows. Returns
     ([{"annulus", "hole", "ring", "counts": {curve: segments}}], {why a slot has none: count}). Never raises: a face
     that fails keeps no slot ring."""
-    from meshpipeline.engines.gmsh import shell_structured as ST_
-
-    occ = gmsh.model.occ
     made: list[dict] = []
     why: dict[str, int] = {}
 
@@ -794,7 +791,7 @@ def _imprint_pass(gmsh, tag_of, size_of, low, high, skip, made, no, done_c, trie
     from meshpipeline.engines.gmsh import shell_structured as ST_
 
     occ = gmsh.model.occ
-    for t, k in sorted(tag_of.items()):
+    for t, _k in sorted(tag_of.items()):
         if t in skip:
             continue
         try:
@@ -850,16 +847,16 @@ def _imprint_pass(gmsh, tag_of, size_of, low, high, skip, made, no, done_c, trie
                     lens = [float(occ.getMass(1, g[0])) for g in end]
                     per_arc.update(dict(zip([g[0] for g in end], _spread(k_a, lens, even=True), strict=True)))
 
-                def off(p: np.ndarray) -> list[float]:
+                def off(p: np.ndarray, geo=geo, R=R) -> list[float]:
                     g = min(geo, key=lambda g_: abs(float(np.linalg.norm(p - g_[1])) - g_[2]))
                     return (g[1] + (p - g[1]) * (R / g[2])).tolist()
 
-                def tools() -> list[tuple[int, int]]:
+                def tools(lines=lines, geo=geo) -> list[tuple[int, int]]:
                     out = []
                     for c in lines:
                         P = _samples(gmsh, c, 3)
                         out.append((1, occ.addLine(occ.addPoint(*off(P[0])), occ.addPoint(*off(P[-1])))))
-                    for _c, cen, _r, P in geo:
+                    for _c, _cen, _r, P in geo:
                         out.append((1, occ.addCircleArc(occ.addPoint(*off(P[0])), occ.addPoint(*off(P[len(P) // 2])),
                                                         occ.addPoint(*off(P[-1])), center=False)))
                     return out
