@@ -235,6 +235,11 @@ def _measure_region(case: Path, region: str, *, plan, fluid_tri, across_passage_
     return out
 
 
+#: The stage that writes `constant/polyMesh/cellZones`, named once because the cell count is read
+#: off that file during the loop and nothing later can re-read it.
+ZONES_STAGE = "zones"
+
+
 #: The two phases after the last checkMesh that write no stage log of their own. A phase that
 #: writes nothing under the workspace for longer than `pipeline_budget.PROGRESS_GRACE_S`
 #: (900 + 120 s) is a SILENT WINDOW: the job stops counting it as progress and the lease is lost
@@ -311,6 +316,24 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
             target.write_text(st.dict_text)
         rc, text = _run(ws, st.argv, st.log_name(), bashrc=bashrc, timeout=timeout)
         logs[st.name] = text
+        if st.name == ZONES_STAGE:
+            # READ THE FILE, NOT THE LOG, AND READ IT HERE.
+            #
+            # `native.cell_zones` parses a `cellZones` FILE - its own docstring says so, and warns
+            # that the `names 2 ( a b )` header is present and correct while both zones are empty,
+            # which cost one wrong read already. It was being handed this stage's LOG, so
+            # `report["zones"]` was {} on every single run. Two things read it and both went
+            # quiet: `finalize` publishes the delivered cell count out of it, so every delivery
+            # said None, and the review's interior-export guard prices the mesh with it, so
+            # `cells` was 0 and a refused mesh of ANY size still exported a second copy of every
+            # cell.
+            #
+            # It has to be read at this point in the chain rather than with the other verdicts:
+            # `splitMeshRegions -overwrite` runs later and takes the root polyMesh with it, so by
+            # then there is no file to read.
+            zf = ws / "constant" / "polyMesh" / "cellZones"
+            report["zones"] = (N.cell_zones(zf.read_text(errors="replace")) if zf.exists()
+                               else {"why": "the zones stage wrote no constant/polyMesh/cellZones"})
         report["stages"].append({"name": st.name, "argv": list(st.argv), "rc": rc,
                                  "log": st.log_name()})
         report["exits"][st.name] = rc
@@ -350,7 +373,10 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     # the verdicts the chain's own logs carry
     report["snap"] = N.snappy_verdict(logs.get("snappyHexMesh", ""))
     report["split"] = N.split_verdict(logs.get("splitMeshRegions", ""))
-    report["zones"] = N.cell_zones(logs.get("zones", ""))
+    # `report["zones"]` is NOT set here: it is read off `constant/polyMesh/cellZones` in the stage
+    # loop above, while that file still exists. This line used to parse the topoSet LOG with the
+    # file reader and produced {} forever.
+    report.setdefault("zones", {})
     if layers:
         added, why = N.layers_were_added(logs.get("snappyHexMesh", ""))
         report["layers"] = {"requested": layers, "added": added, "why": why,
@@ -470,6 +496,7 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     # NON-FATAL, and `review_aids` is non-fatal in every branch for the same reason the index is:
     # a mesh that cost hours is not lost over a picture of it.
     from meshpipeline.engines.bodyfit.review_aids import review_aids
+    from meshpipeline.contracts import native_time as NT
     from meshpipeline.engines.registry import get_spec
 
     try:
@@ -479,7 +506,18 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
         policy = get_spec("bodyfit").run_policy
         if policy is None:
             raise ValueError("the engine declares no run policy")
-        budget = float(policy.run_timeout())
+        # THE WALL THIS RUN ACTUALLY RAN UNDER, not the engine's own estimate of how long it
+        # might take. `run_policy.run_timeout` is declared in the spec as "AN ESTIMATE, NOT A
+        # CAP" and sets the VM's lifetime; what stops the run is
+        # `native_time.wall_for(workspace)`, read off the machine decision in the workspace.
+        # Priced against the estimate, a build that ran longer than it arrived here with `left`
+        # at 0.0, and BOTH review passes were skipped on a mesh already on disk - including
+        # `mesh_paths.surface`, which `_shared._RENDER_ARTIFACTS` declares required=True, so the
+        # reviewer refused EVIDENCE_MISSING after the hours the mesh cost. That is the cut-cell
+        # route's job 57b613d7 (283,410,955 cells, every gate passed, refused for a missing
+        # surface) reached by a different road. The wall is the honest number: a pass that cannot
+        # finish before the machine goes away genuinely cannot finish.
+        budget = float(NT.wall_for(ws))
     except Exception:                        # noqa: BLE001 - an unreadable policy is "unbounded"
         logger.warning("bodyfit: the run policy's budget could not be read, so the review "
                        "surface is not bounded by it", exc_info=True)
