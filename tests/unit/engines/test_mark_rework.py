@@ -127,6 +127,20 @@ def test_one_marks_failure_leaves_the_others_running(tmp_path, monkeypatch):
     assert rows[0]["error"] == "RuntimeError"
 
 
+def test_only_points_inside_the_mark_may_move_and_written_points_read_back_exactly(tmp_path):
+    _box(tmp_path)
+    from meshpipeline.engines import cfd_cell_measures as CM
+    m = CM.read(tmp_path)
+    _vol, cc = CM.volumes_and_centres(m)
+    sel = np.all((cc > 1.0) & (cc < 3.0), axis=1)            # the middle 2 x 2 x 2 cells
+    held = MRW.held_points(m, sel)
+    free = np.flatnonzero(~held)
+    assert len(free) == 1 and np.allclose(m["points"][free[0]], [2, 2, 2])
+    pts = np.asarray(m["points"], float) + 1e-3 / 3
+    MRW._write_points(tmp_path, pts)
+    assert np.array_equal(CM.read(tmp_path)["points"], pts)
+
+
 def test_limits_and_better_are_judged_both_ways():
     st = {"skewness": {"worst": 5.0, "p95": 1.0}, "determinant": {"worst": 0.0001, "p95": 0.5}}
     assert set(MRW._past(st)) == {"skewness", "determinant"}

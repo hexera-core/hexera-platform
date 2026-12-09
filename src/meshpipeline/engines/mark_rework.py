@@ -247,6 +247,28 @@ def _adopt(case: Path, tmp: Path, files: tuple[str, ...]) -> None:
 # the operations
 # #
 
+def held_points(m: dict, sel: np.ndarray) -> np.ndarray:
+    """Per point: held where it is. A point is free only when every face it is on lies between two cells at the mark
+    (never a wall, never a face of a cell outside the mark)."""
+    own, nei = m["owner"], m["neighbour"]
+    free_face = np.zeros(len(own), bool)
+    free_face[: len(nei)] = sel[own[: len(nei)]] & sel[nei]
+    fid = np.repeat(np.arange(len(own)), np.asarray(m["size"], np.int64))
+    held = np.zeros(len(m["points"]), bool)
+    held[np.asarray(m["verts"], np.int64)[~free_face[fid]]] = True
+    return held
+
+
+def _write_points(case: Path, pts: np.ndarray) -> None:
+    """The polyMesh points as an ascii vectorField, at full precision."""
+    import io
+    buf = io.StringIO()
+    np.savetxt(buf, pts, fmt="(%.17g %.17g %.17g)")
+    (_poly(case) / "points").write_text(
+        "FoamFile\n{\n    version 2.0;\n    format ascii;\n    class vectorField;\n    location \"constant/polyMesh\";"
+        f"\n    object points;\n}}\n\n{len(pts)}\n(\n{buf.getvalue()})\n")
+
+
 def _improve(case: Path, sel: np.ndarray, m: dict, fig: dict, metric: str, bashrc: str) -> dict:
     """VER-mark8: improveMeshQuality with every cell outside the mark held and no boundary point moved; kept only when
     the topology is untouched, every point outside the mark is where it was, the checks pass as before and the
@@ -261,15 +283,18 @@ def _improve(case: Path, sel: np.ndarray, m: dict, fig: dict, metric: str, bashr
         m2 = CM.read(tmp)
         if rc != 0 or m2 is None or not _same_topology(m, m2):
             return {"kept": False, "why": "the cells there could not be improved without changing the mesh around them"}
+        held = held_points(m, sel)
+        if (np.linalg.norm(m2["points"] - m["points"], axis=1)[held] > 0).any():
+            # the tool moved points it was told to hold (a wall point, a point of a cell outside the mark): those go
+            # back exactly where they were, and only the moves inside the mark are judged
+            pts = np.array(m2["points"], dtype=float)
+            pts[held] = np.asarray(m["points"], dtype=float)[held]
+            _write_points(tmp, pts)
+            m2 = CM.read(tmp)
+            if m2 is None or not _same_topology(m, m2):
+                return {"kept": False, "why": "the cells there could not be improved without changing the mesh "
+                                              "around them"}
         moved = np.linalg.norm(m2["points"] - m["points"], axis=1) > 0
-        own, nei = m["owner"], m["neighbour"]
-        # a point is free only when every face it is on lies between two cells at the mark (never a wall, never a
-        # face of a cell outside the mark)
-        free_face = np.zeros(len(own), bool)
-        free_face[: len(nei)] = sel[own[: len(nei)]] & sel[nei]
-        fid = np.repeat(np.arange(len(own)), np.asarray(m["size"], np.int64))
-        held = np.zeros(len(m["points"]), bool)
-        held[np.asarray(m["verts"], np.int64)[~free_face[fid]]] = True
         if (moved & held).any():
             return {"kept": False, "why": "the change would have moved points outside the spot you marked"}
         if not moved.any():
@@ -355,8 +380,16 @@ def _layers(case: Path, sel: np.ndarray, m: dict, cc: np.ndarray, ask: Mapping, 
         ok1, failed1 = _checks(tmp, bashrc)
         if failed1 > failed0 or (ok0 and not ok1):
             return {"kept": False, "why": "the extra layers there failed a check the mesh passed", "before": before}
-        after = {"first_layer_m": _first_layer(tmp, cur_m, cc_cur, cur_sel, walls),
+        # the walls as the split mesh numbers its faces (the split moves every patch's first face)
+        walls2 = [b for b in _boundary(tmp) if b["type"] == "wall"]
+        after = {"first_layer_m": _first_layer(tmp, cur_m, cc_cur, cur_sel, walls2),
                  "layers": (have + k_done) if have else None, "cells": int(cur_sel.sum())}
+        if (ask.get("first_mm") or ask.get("first_factor")) and not (
+                before.get("first_layer_m") and after.get("first_layer_m")
+                and after["first_layer_m"] < before["first_layer_m"]):
+            # VER-mark10: never said to be done when the numbers do not show it
+            return {"kept": False, "why": "splitting the wall's first cells there did not make the first layer "
+                                          "thinner", "before": before, "tried": after}
         _adopt(case, tmp, ("points", "faces", "owner", "neighbour", "boundary", "cellZones", "faceZones",
                            "pointZones"))
         out = {"kept": True, "before": before, "after": after, "splits": k_done}
