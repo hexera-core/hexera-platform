@@ -51,6 +51,40 @@ def test_an_even_skin_pair_whose_fit_is_off_the_middle_has_the_offset_of_one_as_
     assert n >= 9 and rel <= ms.FIDELITY_SHARE
 
 
+def _creased_skin(dz: float, crease: float):
+    """A degree-2 B-spline skin 80 x 30 with a knot of full multiplicity at x = 40 (C0, as IGES writes), its slope
+    changing by `crease` there, lifted `dz`."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.Geom import Geom_BSplineSurface
+    from OCP.gp import gp_Pnt
+    from OCP.TColgp import TColgp_Array2OfPnt
+    from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal
+
+    def arr(vals, cls=TColStd_Array1OfReal):
+        a = cls(1, len(vals))
+        for i, v in enumerate(vals, 1):
+            a.SetValue(i, v)
+        return a
+
+    pp = TColgp_Array2OfPnt(1, 5, 1, 2)
+    for i, (x, z) in enumerate(zip([0.0, 20.0, 40.0, 60.0, 80.0], [0.0, 0.0, 0.0, 20.0 * crease, 40.0 * crease]), 1):
+        for j, y in enumerate((0.0, 30.0), 1):
+            pp.SetValue(i, j, gp_Pnt(x, y, z + dz))
+    s = Geom_BSplineSurface(pp, arr([0.0, 0.5, 1.0]), arr([0.0, 1.0]), arr([3, 2, 3], TColStd_Array1OfInteger),
+                            arr([2, 2], TColStd_Array1OfInteger), 2, 1)
+    return BRepBuilderAPI_MakeFace(s, 1e-7).Face()
+
+
+@pytest.mark.parametrize("crease", [0.001, 0.05])
+def test_shell50d_a_skin_with_a_creased_c0_knot_is_offset_in_pieces(crease):
+    t = 4.15
+    a, b = _creased_skin(0.0, crease), _creased_skin(t, crease)
+    faces, _lo, _hi, mean, why = ms.offset_mid(a, b, t, 1e-4 * t)
+    assert len(faces) == 2, why                       # (refused outright before: "Offset with no C1 Surface")
+    assert sum(ms._area(f) for f in faces) == pytest.approx(ms._area(a), rel=1e-3)
+    assert mean == pytest.approx(t, rel=0.01)
+
+
 def test_a_wall_that_varies_past_the_limit_has_no_offset_mid_face():
     # the same panel through a 6 mm grid: the skins wave 0.79 to 1.01 mm apart, 28% - no one offset is its middle
     a, b = _skins(sf.stamped_skins(step=6.0))

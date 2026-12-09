@@ -1332,7 +1332,10 @@ def offset_mid(fa, fb, t_hint: float, fuzzy: float) -> tuple[list, float, float,
     if abs(sum(side)) < len(side):
         return [], 0.0, 0.0, 0.0, "the other face lies on both sides of it"
     half = 0.5 * float(np.mean(walls))
-    surf = Geom_OffsetSurface(_unit_params(base, box), side[0] * half)
+    try:
+        surf = Geom_OffsetSurface(_unit_params(base, box), side[0] * half)
+    except Exception:  # noqa: BLE001 - OCC: "Offset with no C1 Surface" (a C0 knot with a crease at it)
+        return _offset_mid_c1(fa, fb, t_hint, fuzzy)
     wires_a = _curves_of_a(fa, box)
     if _covers(fb, fa):
         region = _region_on(surf, wires_a)
@@ -1356,6 +1359,49 @@ def offset_mid(fa, fb, t_hint: float, fuzzy: float) -> tuple[list, float, float,
     if worst_rel > OFFSET_OFF_MIDDLE:
         return [], 0.0, 0.0, 0.0, f"the offset mid-surface is off the middle by {100 * worst_rel:.1f}% of the wall"
     return faces, float(lo), float(hi), float(np.mean(walls)), ""
+
+
+#: SHELL-50d, A SKIN WITH A C0 KNOT IS OFFSET IN PIECES. OCC offsets only a surface that is C1 everywhere; a B-spline
+#: skin with a knot of full multiplicity and the least crease at it (IGES writes many) was refused outright ("Offset
+#: with no C1 Surface") and the pair went to the half-offsets' overlap, whose mid-face the cut to where both skins are
+#: then took 20 to 76% of (a customer part: 3 of the 4 mid-faces put back). So skin A is divided at its C0 knots
+#: (ShapeUpgrade_ShapeDivideContinuity to C1) and each piece is offset as one skin, against the same B; the pieces'
+#: mid-faces meet across each crease within half the wall times the crease's angle (the sewing and the junctions close
+#: that). Any piece refused: the whole pair refused, as before.
+OFFSET_C0_PIECES = True
+
+
+def _offset_mid_c1(fa, fb, t_hint: float, fuzzy: float) -> tuple[list, float, float, float, str]:
+    """SHELL-50d: offset_mid of skin A divided at its C0 knots, piece by piece (same return)."""
+    from OCP.GeomAbs import GeomAbs_C1
+    from OCP.ShapeUpgrade import ShapeUpgrade_ShapeDivideContinuity
+
+    refused = (([], 0.0, 0.0, 0.0, "the skin is not C1 (a crease at a knot) and could not be offset in pieces"))
+    if not OFFSET_C0_PIECES:
+        return refused
+    div = ShapeUpgrade_ShapeDivideContinuity(fa)
+    div.SetBoundaryCriterion(GeomAbs_C1)
+    div.SetPCurveCriterion(GeomAbs_C1)
+    div.SetSurfaceCriterion(GeomAbs_C1)
+    if not div.Perform():
+        return refused
+    pieces = _faces(div.Result())
+    if len(pieces) < 2:
+        return refused
+    out: list = []
+    lo, hi, means, areas = math.inf, 0.0, [], []
+    for p in pieces:
+        base = open_bspline(p)
+        if base is None or int(base.Continuity().value) < int(GeomAbs_C1.value):
+            return refused
+        got, plo, phi, mean, why = offset_mid(p, fb, t_hint, fuzzy)
+        if not got:
+            return [], 0.0, 0.0, 0.0, f"a piece of the skin between its creases: {why}"
+        out += got
+        lo, hi = min(lo, plo), max(hi, phi)
+        means.append(mean)
+        areas.append(abs(_area(p)))
+    return out, float(lo), float(hi), float(np.average(means, weights=areas)), ""
 
 
 # ----------------------------------------------------------------- every plate is a shell ----
