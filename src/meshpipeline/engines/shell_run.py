@@ -136,14 +136,15 @@ def words(rec: dict) -> str:
 MSH = "shell.msh"
 
 
-def write_msh(path: Path, mesh, solid=None) -> list[dict]:
+def write_msh(path: Path, mesh, solid=None, solid_part: str | None = None) -> list[dict]:
     """The shell mesh as a gmsh MSH 2.2 ASCII file in metres: 4-node quads and 3-node triangles, each mid-face its own
     surface entity and physical group (k, named Mid_k), so the viewer draws one part per mid-face. Returns the faces:
     [{"tag", "name", "wall_mm", "elements", "part", "part_name"}] in tag order - SHWRITE-1: "part" the body the
     mid-face belongs to (Part_k) and "part_name" its name as the solver files write it (the CAD's, else Part_k).
     `solid`: MIXED-14, the thick regions kept solid (engines/mixed_mesh.SolidPart, mm) - drawn by their outer skin
     (the 10-node tetrahedra's boundary faces, as 3-node triangles) in one more group, SOLID_GROUP, listed last with
-    "solid": True and "elements" its tetrahedra."""
+    "solid": True and "elements" its tetrahedra. `solid_part`: the body the solid is (NOTE-spec4: a body kept solid
+    beside the shells); None: the shell's own first body (a thick region of a shelled body, MIXED-14)."""
     import numpy as np
 
     from meshpipeline.engines.shell_writers import part_labels
@@ -188,7 +189,7 @@ def write_msh(path: Path, mesh, solid=None) -> list[dict]:
               "wall_mm": round(float(np.median(walls[m])), 4) if walls.get(m) else None,
               "part": part_of[m], "part_name": labels.get(part_of[m], part_of[m])} for m in mids]
     if len(skin):
-        p0 = str(mesh.part[0]) if len(mesh.part) else ""
+        p0 = solid_part if solid_part else (str(mesh.part[0]) if len(mesh.part) else "")
         faces.append({"tag": s_tag, "name": SOLID_GROUP, "elements": int(len(solid.tets)), "wall_mm": None,
                       "part": p0, "part_name": labels.get(p0, p0), "solid": True})
     return faces
@@ -934,6 +935,14 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
     from meshpipeline.engines.gmsh import shell_adapter as sa
 
     ws = Path(workspace)
+    from meshpipeline.contracts import model_spec as SPEC
+    spec = SPEC.read(ws)
+    if spec is not None and (SPEC.kept_solid(spec) or SPEC.left_out(spec)):
+        # NOTE-spec4: the user's model keeps some bodies 3D or leaves some out: the shells and the solid bodies in one
+        # model (engines/body_treatment); a spec that says neither leaves this run as it is
+        from meshpipeline.engines import body_treatment as BT
+        return BT.run(ws, step, mm_per_unit=mm_per_unit, source=source, target=target, requirements=requirements,
+                      spec=spec)
     started = time.time()
     PROG.start(ws)                  # (its steps, said on the run's live line while it works)
     rec: dict = {"made": False, "mm_per_unit": float(mm_per_unit)}
@@ -992,6 +1001,10 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
                     again = sa.mesh_run(out, mm_per_unit=mm_per_unit, target=target, requirements=requirements)
                 mesh, applied = again
             rec["mesh_s"] = round(time.time() - t1, 1)
+            if spec is not None:
+                # NOTE-spec1: a thickness the user's model gives a body is its wall in every file
+                from meshpipeline.engines.body_treatment import apply_thickness
+                rec["thickness_set"] = apply_thickness(mesh, spec)
             name_parts(mesh, ws)
             from meshpipeline.cad.shell_words import left_out_lines
 

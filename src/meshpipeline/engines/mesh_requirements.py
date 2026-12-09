@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import copy
 import hashlib
 import json
 import logging
@@ -1939,6 +1940,64 @@ def section(status: str, *, requirements: Mapping | None = None, dropped=None, n
     return {"status": status, "requirements": dict(requirements) if requirements else empty(),
             "dropped": list(dropped or []), "not_applied": list(not_applied or []), "note": note, "key": key,
             "source": source}
+
+
+def with_spec(sec: Mapping | None, state: Mapping | None, *, route: str = "") -> dict | None:
+    """NOTE-spec6: THE MESH ASKS OF THE MODEL SPEC (the brief read from what the user gave - an attached document
+    included, which the notes do not hold) put in the run's reading where it left the same field unset: the size for
+    the whole mesh, boundary layers and the first layer's height (flow), elements through each wall (solid FEA), cells
+    across a passage (flow). The notes' own value always stands; each value taken gets a row quoting the brief's
+    words, so it is told like any other. The section as given when the spec asks none of these. Pure."""
+    from meshpipeline.contracts import model_spec as SPEC
+
+    spec = (state or {}).get("model_spec")
+    if not isinstance(spec, Mapping):
+        return dict(sec) if isinstance(sec, Mapping) else sec
+    opts = SPEC.clean(spec).get("options")
+    if not opts:
+        return dict(sec) if isinstance(sec, Mapping) else sec
+    flow = route == FLOW
+    quotes = {str(s.get("path")): str(r.get("quote") or "") for r in (spec.get("brief") or []) if isinstance(r, Mapping)
+              for s in r.get("set") or [] if isinstance(s, Mapping)}
+    base = dict(sec) if isinstance(sec, Mapping) else section("none")
+    req = copy.deepcopy(dict(base.get("requirements") or empty()))
+    for k, v in empty().items():
+        req.setdefault(k, copy.deepcopy(v))
+    rows = req.setdefault("rows", [])
+    taken = 0
+
+    def add(field: str, key: str, asked: str) -> str:
+        nonlocal taken
+        taken += 1
+        rid = f"spec{taken}"
+        rows.append({"id": rid, "field": field, "quote": quotes.get(f"options.{key}") or "(Your model)", "asked": asked})
+        return rid
+
+    if opts.get("global_size_mm") is not None and req["sizes"].get("global_mm") is None:
+        req["sizes"]["global_mm"] = float(opts["global_size_mm"])
+        add("size:global", "global_size_mm", f"elements about {_g(float(opts['global_size_mm']))} mm")
+    if flow and opts.get("layers") is not None and req["layers"].get("count") is None:
+        req["layers"]["count"] = int(opts["layers"])
+        add("layers:count", "layers", f"{int(opts['layers'])} boundary layers")
+    if flow and opts.get("first_layer_mm") is not None and req["layers"].get("first_mm") is None:
+        req["layers"]["first_mm"] = float(opts["first_layer_mm"])
+        add("layers:first_height", "first_layer_mm", f"first layer {_g(float(opts['first_layer_mm']))} mm")
+    controls = dict(req.get("controls") or {})
+    for key, on in (("wall_elements", not flow), ("cells_across", flow)):
+        if on and opts.get(key) is not None and key not in controls:
+            c = _MC.CONTROLS[key]
+            words = _MC.asked_words(c, value=opts[key])
+            controls[key] = {"value": int(opts[key]), "quote": quotes.get(f"options.{key}") or "(Your model)",
+                             "strict": False, "id": add(f"control:{key}", key, words)}
+    if controls:
+        req["controls"] = controls
+    if not taken:
+        return dict(sec) if isinstance(sec, Mapping) else sec
+    out = dict(base)
+    out["requirements"] = req
+    if out.get("status") != "used":
+        out.update(status="used", source=str(out.get("source") or "model spec"))
+    return out
 
 
 def with_typed_count(sec: Mapping | None, state: Mapping | None, *, cells: bool = True) -> dict | None:

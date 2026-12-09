@@ -290,10 +290,20 @@ async def call_planner_model(
 
 async def call_intake_model(
     messages: Conversation, job_id: str = "", user_id: str = "", name: str = "Intake",
-    tools: list[ToolDefinition] | None = None,
+    tools: list[ToolDefinition] | None = None, max_tokens: int | None = None,
 ) -> ModelRoundResult:
-    return await _r().call_intake_model(
-        messages=messages, job_id=job_id, user_id=user_id, name=name, tools=tools)
+    """`max_tokens`: an answer allowance above the intake's short default, for a caller whose answer is known to
+    be long (the brief reader). A router that takes no allowance is asked the way it always was."""
+    router = _r()
+    extra: dict[str, Any] = {}
+    if max_tokens:
+        try:
+            if "max_tokens" in inspect.signature(router.call_intake_model).parameters:
+                extra["max_tokens"] = int(max_tokens)
+        except (TypeError, ValueError):
+            pass
+    return await router.call_intake_model(
+        messages=messages, job_id=job_id, user_id=user_id, name=name, tools=tools, **extra)
 
 
 def accepts_tools(call: Callable[..., Any]) -> bool:

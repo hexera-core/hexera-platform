@@ -219,6 +219,9 @@ def test_the_served_routes_are_exactly_the_supported_set():
         ("GET", "/api/v1/geometry/{session_id}/check/parts/{name}.png"),  # the checklist card's pictures
         ("GET", "/api/v1/geometry/{session_id}/check/parts/model"),  # the checklist's model, turned in 3D
         ("POST", "/api/v1/geometry/{session_id}/check/parts/finalize"),  # Finalize notes: read the parts they name
+        ("GET", "/api/v1/geometry/{session_id}/check/model"),     # the "Your model" panel (NOTE-spec1)
+        ("POST", "/api/v1/geometry/{session_id}/check/model"),    # the user's edits on it (NOTE-spec3)
+        ("POST", "/api/v1/geometry/{session_id}/check/model/read"),  # the user's words read into it
         ("POST", "/api/v1/geometry/{session_id}/check/faces/at"),  # NOTE-17: the face under a click on the stage
         ("GET", "/api/v1/geometry/{session_id}/check/shell-surface"),  # SHSTAGE-4: the mid-surface over the part
         ("POST", "/api/v1/geometry/{session_id}/check/retry"),    # run the scout or the naming again

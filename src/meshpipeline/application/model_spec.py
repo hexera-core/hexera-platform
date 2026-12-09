@@ -1,0 +1,396 @@
+# Responsibility: THE MODEL SPEC OF A SESSION (NOTE-spec1..3): gather the user's words (every message and note, with the
+# faces each picked) and the model's measured facts (its bodies' boxes and thin axis, their holes and bolt circles,
+# which bodies sit side by side), have them read into the spec (agents/intake/model_spec_reader), keep the reading and
+# the user's panel edits beside the geometry check, serve the "Your model" panel, and hand the spec to the run.
+# Boundaries: reads and writes the check's own objects only (sessions/<id>/geometry_check/model_spec.json). The model
+# is asked only by read_now (a request the console makes after the user's words change), never by a view. Nothing here
+# fails a check, a turn or a run: no facts, no words or no reading is "nothing said" (NOTE-9).
+# Collaborates with: application/part_matches.py (the parts table and the parts model it keeps), application/fea_check
+# (the route), api/v1/geometry.py (the panel's routes), application/pipeline_run.py (for_run), contracts/model_spec.py.
+"""THE MODEL SPEC OF A SESSION.
+
+Stored beside the check: {"key": <words + facts hash>, "read": <the reading of the words>, "edits": [{"path", "value",
+"at"}], "asked": [<questions already asked>], "at": <time>}. The spec the user sees and the run obeys is the reading
+with the edits on top (contracts/model_spec.with_edits).
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import logging
+import math
+import re
+import time
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from meshpipeline.contracts import model_spec as MS
+
+logger = logging.getLogger(__name__)
+
+RULE = MS.RULE_SPEC
+SPEC_FILE = "model_spec.json"
+#: the most edits one session keeps (the oldest go first)
+MAX_EDITS = 400
+
+
+def _key(session_id: str) -> str:
+    from meshpipeline.application.geometry_check import check_object_key
+    return check_object_key(session_id, SPEC_FILE)
+
+
+def load(session_id: str) -> dict:
+    from meshpipeline.contracts.object_storage import get_object_store
+    try:
+        got = json.loads(get_object_store().get_bytes(object_key=_key(session_id)))
+    except Exception:  # noqa: BLE001 - none yet
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def save(session_id: str, record: Mapping) -> None:
+    from meshpipeline.application.geometry_check import _store_json
+    _store_json(_key(session_id), dict(record))
+
+
+# #
+# the words
+# #
+
+def words_of(session: Any) -> list[dict]:
+    """The user's own words, in order: every message they typed (with the faces it picked) and every note from the
+    console's box. The application's own turns are never the user's."""
+    from meshpipeline.contracts.user_notes import SOURCE_CONSOLE, carried, clean, system_written
+    out: list[dict] = []
+    docs: set[str] = set()
+
+    def documents(row: Mapping) -> None:
+        # NOTE-spec6: a document the user attached (PDF, Word, email, text) is information from them about their part
+        for a in carried(row).get("attachments") or []:
+            text = str(a.get("text") or "")
+            key = str(a.get("id") or "") or text[:200]
+            if text.strip() and key not in docs:
+                docs.add(key)
+                out.append({"text": text, "source": f"document: {a.get('name') or 'attached file'}"})
+
+    for m in getattr(session, "messages", None) or []:
+        if not isinstance(m, Mapping) or m.get("_synthetic") or m.get("role") != "user":
+            continue
+        text = str(m.get("content") or "")
+        if system_written(text):
+            continue
+        faces = carried(m).get("faces") or []
+        if text.strip() or faces:
+            out.append({"text": text, **({"faces": faces} if faces else {})})
+        documents(m)
+    seen = {w["text"].strip() for w in out}
+    for n in clean(getattr(session, "user_notes", None)):
+        if n.get("source") != SOURCE_CONSOLE or str(n.get("text") or "").strip() in seen:
+            documents(n)
+            continue
+        faces = carried(n).get("faces") or []
+        out.append({"text": str(n.get("text") or ""), **({"faces": faces} if faces else {})})
+        documents(n)
+    return out
+
+
+# #
+# the facts
+# #
+
+def _decode(b64: str, dtype: str, width: int):
+    import numpy as np
+    a = np.frombuffer(base64.b64decode(b64 or ""), dtype=dtype)
+    return a.reshape(-1, width) if width > 1 else a
+
+
+def _boxes(model: Mapping) -> tuple[dict[str, list], dict[str, list]]:
+    """From the parts model: each part's box (its triangles' points), and each area's spots (centre, radius)."""
+    import numpy as np
+    order = list(model.get("order") or [])
+    pts = _decode(model.get("points_b64", ""), "<f4", 3).astype(float)
+    tris = _decode(model.get("tris_b64", ""), "<u4", 3).astype(np.int64)
+    part = _decode(model.get("part_b64", ""), "<u2", 1).astype(np.int64)
+    boxes: dict[str, list] = {}
+    if len(tris) and len(part) == len(tris):
+        for k, pid in enumerate(order):
+            sel = tris[part == k + 1]
+            if len(sel):
+                p = pts[np.unique(sel)]
+                boxes[str(pid)] = [p.min(axis=0).tolist(), p.max(axis=0).tolist()]
+    spots: dict[str, list] = {}
+    for s in model.get("spots") or []:
+        spots.setdefault(str(s.get("part")), []).append(s)
+    return boxes, spots
+
+
+def _ring(centres: list[list[float]]) -> float | None:
+    """The diameter of the circle the centres stand on, or None when they are not on one (3 or more, each within 3% of
+    the mean radius, spread round it)."""
+    if len(centres) < 3:
+        return None
+    import numpy as np
+    c = np.asarray(centres, dtype=float)
+    mid = c.mean(axis=0)
+    r = np.linalg.norm(c - mid, axis=1)
+    if r.mean() <= 1e-9 or r.std() > 0.03 * r.mean():
+        return None
+    return float(2 * r.mean())
+
+
+_DIAM = re.compile(r"(\d+(?:\.\d+)?)\s*mm across")
+
+
+def facts_of(check: Mapping | None, model: Mapping | None = None) -> dict | None:
+    """The model's facts for the reading: each body's id, CAD name, size, box and thin axis, its hole groups (count,
+    diameter, centres, a bolt circle), which bodies sit side by side, and which way is up. None when the check has not
+    measured the parts."""
+    from meshpipeline.application.part_matches import parts_seen
+    seen = parts_seen(check)
+    if seen is None:
+        prop = (check or {}).get("proposal") or {}
+        size = [float(v) for v in prop.get("size_mm") or [] if isinstance(v, (int, float))]
+        if len(size) != 3:
+            return None
+        body = {"id": "Part_1", "name": str(prop.get("part") or ""), "size_mm": sorted(size, reverse=True)}
+        return {"bodies": [body], "neighbours": [], "up": str(prop.get("up_axis") or "z").lower()[-1:] or "z"}
+    table = list(seen.get("table") or [])
+    boxes, spots = _boxes(model or {})
+    bodies: list[dict] = []
+    by_id: dict[str, dict] = {}
+    for r in table:
+        if r.get("feature"):
+            continue
+        b = {"id": str(r["id"]), "name": str(r.get("name") or ""), "size_mm": r.get("size_mm"),
+             "thickness_mm": r.get("typical_wall_mm") or (r.get("size_mm") or [None])[-1]}
+        box = boxes.get(b["id"])
+        if box:
+            ext = [box[1][i] - box[0][i] for i in range(3)]
+            b["box_mm"] = [[round(v, 3) for v in box[0]], [round(v, 3) for v in box[1]]]
+            k = min(range(3), key=lambda i: ext[i])
+            rest = sorted(ext)[1]
+            if rest > 0 and ext[k] < 0.25 * rest:
+                b["thin_axis"] = "xyz"[k]
+        if r.get("bore_diameters_mm"):
+            b["bore_diameters_mm"] = r["bore_diameters_mm"]
+        b["holes"] = []
+        bodies.append(b)
+        by_id[b["id"]] = b
+    for r in table:
+        if not r.get("feature") or str(r.get("kind") or "") not in ("hole", "hole group", "bore"):
+            continue
+        owner = by_id.get(str(r.get("in_part") or ""))
+        if owner is None:
+            continue
+        h: dict[str, Any] = {"id": str(r["id"]), "name": str(r.get("name") or ""), "count": int(r.get("count") or 1)}
+        m = _DIAM.search(h["name"])
+        if m:
+            h["diameter_mm"] = float(m.group(1))
+        cs = [[round(float(v), 3) for v in s.get("c") or []] for s in spots.get(h["id"]) or [] if s.get("c")]
+        if cs:
+            h["centres_mm"] = cs[:200]
+            ring = _ring(cs)
+            if ring:
+                h.update(ring=True, ring_diameter_mm=round(ring, 2),
+                         centre_mm=[round(sum(c[i] for c in cs) / len(cs), 3) for i in range(3)])
+        owner["holes"].append(h)
+    confirmed_up = str(((check or {}).get("proposal") or {}).get("up_axis") or "z").lower()[-1:]
+    return {"bodies": bodies, "neighbours": neighbours(bodies), "up": confirmed_up if confirmed_up in "xyz" else "z"}
+
+
+def neighbours(bodies: Sequence[Mapping]) -> list[list[str]]:
+    """Bodies whose boxes touch or stand within a small gap (bolted plates often stand a fraction of a millimetre apart):
+    within 3 mm or 1% of the model's size, whichever is more."""
+    boxed = [b for b in bodies if b.get("box_mm")]
+    if len(boxed) < 2:
+        return []
+    lo = [min(b["box_mm"][0][i] for b in boxed) for i in range(3)]
+    hi = [max(b["box_mm"][1][i] for b in boxed) for i in range(3)]
+    tol = max(3.0, 0.01 * math.dist(lo, hi))
+    out = []
+    for i, a in enumerate(boxed):
+        for b in boxed[i + 1:]:
+            gap = max(max(0.0, a["box_mm"][0][k] - b["box_mm"][1][k], b["box_mm"][0][k] - a["box_mm"][1][k])
+                      for k in range(3))
+            if gap <= tol:
+                out.append([str(a["id"]), str(b["id"])])
+    return out
+
+
+def _facts(session_id: str) -> dict | None:
+    from meshpipeline.application.geometry_check import read_check
+    from meshpipeline.application.part_matches import model_bytes
+    check = read_check(session_id)
+    raw = model_bytes(session_id)
+    model = None
+    if raw:
+        try:
+            model = json.loads(raw)
+        except ValueError:
+            model = None
+    return facts_of(check, model)
+
+
+def _fea(session: Any, check: Mapping | None) -> bool:
+    from meshpipeline.application import fea_check
+    return fea_check.stage_route(dict(check or {}), getattr(session, "messages", None)) == fea_check.STAGE_FEA
+
+
+def key_of(words: list[dict], facts: Mapping | None) -> str:
+    return hashlib.sha256(json.dumps({"w": words, "f": facts}, sort_keys=True, default=str).encode()).hexdigest()[:20]
+
+
+# #
+# the spec as it stands, the panel, the edits
+# #
+
+def _ids(facts: Mapping | None) -> list[str]:
+    return [str(b["id"]) for b in (facts or {}).get("bodies") or []]
+
+
+def spec_of(record: Mapping, facts: Mapping | None = None) -> dict:
+    """The reading with the user's edits on top (NOTE-spec3), checked."""
+    return MS.with_edits(record.get("read") or MS.empty(), record.get("edits") or [],
+                         bodies=_ids(facts) if facts else None)
+
+
+def centres_of(facts: Mapping | None) -> dict[str, list[float]]:
+    """A point on each body (its box's middle) and each hole group (its holes' middle), mm - where the card's row
+    points on the part when it is hovered."""
+    out: dict[str, list[float]] = {}
+    for b in (facts or {}).get("bodies") or []:
+        box = b.get("box_mm")
+        if isinstance(box, list) and len(box) == 2:
+            out[str(b["id"])] = [round((float(lo) + float(hi)) / 2, 3) for lo, hi in zip(box[0], box[1], strict=False)]
+        for h in b.get("holes") or []:
+            cs = [c for c in h.get("centres_mm") or [] if isinstance(c, list) and len(c) == 3]
+            if cs and h.get("id"):
+                out[str(h["id"])] = [round(sum(c[i] for c in cs) / len(cs), 3) for i in range(3)]
+    return out
+
+
+def boxes_of(facts: Mapping | None) -> dict[str, list[list[float]]]:
+    """Each body's box and each hole group's (its holes' centres, widened by a hole's radius), mm - outlined on the
+    part while the card's row about it is pointed at."""
+    out: dict[str, list[list[float]]] = {}
+    for b in (facts or {}).get("bodies") or []:
+        box = b.get("box_mm")
+        if isinstance(box, list) and len(box) == 2:
+            out[str(b["id"])] = [[float(v) for v in box[0]], [float(v) for v in box[1]]]
+        for h in b.get("holes") or []:
+            cs = [c for c in h.get("centres_mm") or [] if isinstance(c, list) and len(c) == 3]
+            if cs and h.get("id"):
+                r = float(h.get("diameter_mm") or 0.0) / 2
+                out[str(h["id"])] = [[round(min(c[i] for c in cs) - r, 3) for i in range(3)],
+                                     [round(max(c[i] for c in cs) + r, 3) for i in range(3)]]
+    return out
+
+
+def _view(record: Mapping, facts: Mapping | None, *, status: str) -> dict:
+    spec = spec_of(record, facts)
+    parts = [{"id": b["id"], "name": b.get("name") or ""} for b in (facts or {}).get("bodies") or []]
+    edited = [str(e.get("path") or "") for e in record.get("edits") or [] if isinstance(e, Mapping)]
+    out = {"status": status, **MS.view(spec, parts=parts, edited=edited, centres=centres_of(facts),
+                                               boxes=boxes_of(facts)),
+           "said_anything": MS.said_anything(spec),
+           "by": str((record.get("read") or {}).get("by") or ""),
+           "by_why": str((record.get("read") or {}).get("by_why") or "")}
+    return out
+
+
+def view(session: Any) -> dict:
+    """The "Your model" panel as it stands (no model call): {"status": "none"} off the FEA route; "waiting" until the
+    parts are measured; else "ready" with the rows. Never raises."""
+    try:
+        from meshpipeline.application.geometry_check import read_check
+        sid = str(getattr(session, "id", "") or "")
+        check = read_check(sid)
+        if not _fea(session, check):
+            return {"status": "none"}
+        facts = _facts(sid)
+        if facts is None:
+            return {"status": "waiting"}
+        record = load(sid)
+        stale = record.get("key") != key_of(words_of(session), facts)
+        return _view(record, facts, status="stale" if stale and words_of(session) else "ready")
+    except Exception as exc:  # noqa: BLE001 - the panel is drawn without its rows
+        logger.warning("model spec: the panel was not drawn (%s: %s)", type(exc).__name__, str(exc)[:200])
+        return {"status": "none"}
+
+
+def read_now(session: Any, *, owner_id: str = "", use_model: bool | None = None) -> dict:
+    """Read the user's words as they stand into the spec (the model once per change of the words or the facts), drop
+    the edits the newer words overtook (NOTE-spec3), keep it, and answer the panel - with `ask`: the one question, the
+    first time it comes up. Blocking (call it off the event loop). Never raises."""
+    from meshpipeline.agents.intake import model_spec_reader as R
+    from meshpipeline.application.geometry_check import read_check
+    sid = str(getattr(session, "id", "") or "")
+    try:
+        check = read_check(sid)
+        if not _fea(session, check):
+            return {"status": "none"}
+        facts = _facts(sid)
+        if facts is None:
+            return {"status": "waiting"}
+        words = words_of(session)
+        key = key_of(words, facts)
+        record = load(sid)
+        if record.get("key") == key:
+            return _view(record, facts, status="ready")
+        if use_model is None:
+            from meshpipeline.engines.fea_ai import FEA_AI
+            use_model = bool(FEA_AI)
+        got = R.read_sync(words, facts, session_id=sid, owner_id=owner_id or str(getattr(session, "owner_id", "")),
+                          use_model=use_model)
+        edits = MS.edits_overtaken(record.get("edits") or [], record.get("read"), got)
+        asked = list(record.get("asked") or [])
+        question = str(got.get("question") or "")
+        ask = question if question and question not in asked else ""
+        if ask:
+            asked.append(ask)
+        record = {"key": key, "read": got, "edits": edits, "asked": asked[-20:], "at": time.time()}
+        save(sid, record)
+        out = _view(record, facts, status="ready")
+        return {**out, **({"ask": ask} if ask else {})}
+    except Exception as exc:  # noqa: BLE001 - nothing read; the panel shows what it had
+        logger.warning("model spec: the words were not read (%s: %s) - session=%s", type(exc).__name__,
+                       str(exc)[:200], sid)
+        return {"status": "none"}
+
+
+def _edit_ok(path: str, value: Any) -> bool:
+    """The fields the panel may set, and what each takes (one definition: contracts/model_spec.edit_ok)."""
+    return MS.edit_ok(path, value)
+
+
+def edit(session: Any, edits: list[Mapping]) -> dict | None:
+    """The user's edits on the panel, kept on top of the reading (NOTE-spec3); None when one names nothing the panel
+    may set. Answers the panel."""
+    sid = str(getattr(session, "id", "") or "")
+    rows = [{"path": str(e.get("path") or ""), "value": e.get("value"), "at": time.time()} for e in edits or ()
+            if isinstance(e, Mapping)]
+    if not rows or not all(r["path"] and _edit_ok(str(r["path"]), r["value"]) for r in rows):
+        return None
+    record = load(sid)
+    record["edits"] = [*(record.get("edits") or []), *rows][-MAX_EDITS:]
+    record.setdefault("read", MS.empty())
+    save(sid, record)
+    return view(session)
+
+
+def for_run(session_id: str) -> dict | None:
+    """The spec the run obeys: the reading with the edits on top, or None when it says nothing (NOTE-9). Never raises."""
+    try:
+        record = load(session_id)
+        if not record:
+            return None
+        spec = spec_of(record, _facts(session_id))
+        return spec if MS.said_anything(spec) else None
+    except Exception as exc:  # noqa: BLE001 - the run as before
+        logger.warning("model spec: not handed to the run (%s) - session=%s", type(exc).__name__, session_id)
+        return None
+
+
+__all__ = ["RULE", "SPEC_FILE", "edit", "facts_of", "for_run", "key_of", "load", "neighbours", "read_now", "save",
+           "spec_of", "view", "words_of"]

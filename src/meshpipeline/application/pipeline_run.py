@@ -975,6 +975,19 @@ async def _run_async(req: JobRequest) -> dict:
         # SURF-4: a surface file's wall thickness, as the stage read it from the user's words at Proceed
         from meshpipeline.application.surface_check import confirmed_thickness
         initial_state["fea_shell_thickness_mm"] = await asyncio.to_thread(confirmed_thickness, str(session_id or ""))
+        # NOTE-spec1: THE MODEL SPEC the user saw and edited on the "Your model" panel - per body shell / solid / hex,
+        # sizes, connections, constraints, loads, analyses - obeyed by the route and carried to the deck. A spec that
+        # names how the bodies are meshed settles shell or solid (its words are the user's, and the latest); one that
+        # says nothing leaves the run exactly as before (NOTE-9)
+        from meshpipeline.application.model_spec import for_run as _spec_for_run
+        from meshpipeline.contracts import model_spec as _MS
+        _spec = await asyncio.to_thread(_spec_for_run, str(session_id or ""))
+        if _spec is not None:
+            initial_state["model_spec"] = _spec
+            if _MS.mesh_as(_spec):
+                initial_state["fea_mesh_as"] = _MS.mesh_as(_spec)
+            if _spec.get("shell_elements") and not initial_state.get("fea_shell_elements"):
+                initial_state["fea_shell_elements"] = str(_spec["shell_elements"])
 
         initial_state["repair_directives"] = list(req.repair_directives)
         # THE GOAL, EXACTLY AS `repair_directives` TRAVELS. Validated at the request; re-read by

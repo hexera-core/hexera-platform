@@ -672,6 +672,69 @@ def tell_mesh_as(ws: Path, state, *, job_id: str) -> str:
     return why
 
 
+def keep_spec(ws: Path, state) -> bool:
+    """NOTE-spec1: the run's model spec (state model_spec) written into the workspace for the shell run and the deck
+    writer; nothing when it says nothing. Never raises."""
+    from meshpipeline.contracts import model_spec as SPEC
+    spec = (state or {}).get("model_spec")
+    try:
+        kept = SPEC.write(ws, spec)
+        told = solid_route_told(spec, mesh_as_of(state))
+        if kept and told:
+            from meshpipeline.contracts.user_notes import record_remark
+            record_remark(ws, "From your model: " + " ".join(told), by="model_spec", whole=True)
+        return kept
+    except Exception as exc:  # noqa: BLE001 - the run as before, said in the log
+        logger.warning("fea driver: the model spec was not kept in the workspace (%s)", type(exc).__name__)
+        return False
+
+
+def solid_route_told(spec, kind: str) -> list[str]:
+    """NOTE-spec2: what a solid run cannot do of the user's model, said as the next best it does (the shell route says
+    its own, engines/body_treatment): a hex asked is 10-node tetrahedra, a body to leave out is meshed with the rest."""
+    from meshpipeline.contracts import model_spec as SPEC
+    if kind != "solid" or not spec:
+        return []
+    t = SPEC.treatments(spec)
+    names = {k: str((v or {}).get("name") or k) for k, v in (spec.get("bodies") or {}).items()}
+    out = []
+    hexed = [names.get(k, k) for k, v in t.items() if v == "solid_hex"]
+    if hexed:
+        out.append(f"Hex was asked for {', '.join(hexed)}: it is meshed with 10-node tetrahedra instead - an all-hex "
+                   "mesh of a milled body is not built yet.")
+    gone = [names.get(k, k) for k, v in t.items() if v == "leave_out"]
+    if gone:
+        out.append(f"{', '.join(gone)} could not be left out of a solid mesh: {'it is' if len(gone) == 1 else 'they are'}"
+                   " meshed with the rest.")
+    return out
+
+
+def spec_sizes(part_sizes: dict | None, state) -> dict | None:
+    """NOTE-spec1: the element sizes the model spec gives a body or a picked face, added to the parts reading as sized
+    entries (a body by its id, a face as an area of its own) - the spec's own, so they stand before a size the notes'
+    reading gave the same place (the panel is where the user saw and set them). None or the reading as it was when the
+    spec sizes nothing."""
+    from meshpipeline.contracts import model_spec as SPEC
+    spec = (state or {}).get("model_spec")
+    bodies = SPEC.per_body(spec, "size_mm")
+    faces = SPEC.face_sizes(spec)
+    if not bodies and not faces:
+        return part_sizes
+    got = dict(part_sizes or {})
+    entries = [{"parts": [pid], "ask": "size", "min_mm": float(v), "max_mm": float(v), "rest_parts": [],
+                "quote": f"{float(v):g} mm (Your model)"} for pid, v in bodies.items()]
+    features = dict(got.get("features") or {})
+    for k, (fid, v) in enumerate(sorted(faces.items()), start=1):
+        area = f"Spec_Face_{k}"
+        features[area] = [fid]
+        entries.append({"parts": [area], "ask": "size", "min_mm": float(v), "max_mm": float(v), "rest_parts": [],
+                        "quote": f"{float(v):g} mm on {fid} (Your model)"})
+    taken = {p for e in entries for p in e["parts"]}
+    kept = [e for e in got.get("entries") or [] if not (set(e.get("parts") or []) & taken)]
+    got.update(status="used", entries=[*entries, *kept], features=features)
+    return got
+
+
 def mesh_as_of(state) -> str:
     """SHSTAGE-5: "shell" when the user's words asked for a shell (settled at Proceed), "mixed" from a confirmation
     stored before shell + solid left the stage (MIXED-4), else "solid" (state fea_mesh_as)."""
@@ -3288,6 +3351,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     ws = Path(workspace)
     # RUN-11: where the run's time goes, step by step (engines/fea_times)
     TIMES.start(ws)
+    # NOTE-spec1: the model spec in the workspace - the shell run (its own process) and the deck writer read this copy;
+    # with nothing said, nothing is written (NOTE-9)
+    keep_spec(ws, state)
     if staged_solid(ws) is None:
         logger.warning("fea driver: no staged solid in %s - job_id=%s", ws, job_id)
         await run.fence("deliver builder outcome")
@@ -3592,6 +3658,8 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # model from the parts' facts and pictures, checked by the rules; nothing applied when it cannot be read
     part_sizes = (read_early if read_early is not None else
                   await PS.decide(ws, record, surface, state or {}, job_id=job_id, run=run, wait_s=ai_wait_s(run)))
+    # NOTE-spec1: the sizes the model spec gives a body or a picked face hold there, as a sized part or area does
+    part_sizes = spec_sizes(part_sizes, state)
     # THE PLANNER'S INPUTS FROM THE REQUIREMENTS, as the plan step's cost takes them (requirement_inputs, NOTE-26).
     # NOTE-17: a size typed with faces picked on the model sizes those faces (re-checked on this surface) - here
     # unless the shell's early reading applied them. VER-18: a spot marked for a second look is made finer there,

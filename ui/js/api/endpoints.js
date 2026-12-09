@@ -154,6 +154,31 @@ export async function faceAt(sessionId, point, normal) {
   return r.json();
 }
 
+/** NOTE-spec1: the "Your model" card - what each body will be, the joints, supports, loads and analysis read from the
+ *  user's words and edits ({status: "none" | "waiting" | "stale" | "ready", bodies, connections, ...}). */
+export async function getModelSpec(sessionId) {
+  const r = await apiFetch(`/api/v1/geometry/${sessionId}/check/model`, { headers: headers() });
+  if (!r.ok) throw await readError(r);
+  return r.json();
+}
+
+/** Read the user's words as they stand into the model (after a message, after Proceed); `ask` is the one question,
+ *  the first time it comes up. */
+export async function readModelSpec(sessionId) {
+  const r = await apiFetch(`/api/v1/geometry/${sessionId}/check/model/read`, { method: "POST", headers: headers() });
+  if (!r.ok) throw await readError(r);
+  return r.json();
+}
+
+/** NOTE-spec3: the user's edits on the card ([{path: "bodies.Part_1.treatment", value: "solid"}]); resolves to the
+ *  card as it now stands. */
+export async function editModelSpec(sessionId, edits) {
+  const r = await apiFetch(`/api/v1/geometry/${sessionId}/check/model`,
+    { method: "POST", headers: headers(), body: JSON.stringify({ edits }) });
+  if (!r.ok) throw await readError(r);
+  return r.json();
+}
+
 /** The parts checklist under the notes: which parts the notes mean ({status: "none" | "waiting" | "reading" |
  *  "done", rows, unsure, parts, picture}). */
 export async function getPartMatches(sessionId) {
