@@ -2451,6 +2451,77 @@ def _neck_floor(gmsh, hold: dict[int, int], skip: set[int] | None = None) -> dic
     return out
 
 
+#: SHMESH-166: THE QUAD MESHER'S RUNS GET ONE COUNT FROM US. gmsh's quasi-structured mesher (Algorithm 11) makes runs of
+#: four-sided faces transfinite and gives every curve across a run the mean of their counts - held curves included
+#: (probe, gmsh 4.15.2: three faces in a row held at 8/10/12/14 came out 14/14/14/14; Algorithms 8 and 6 keep 8/12/16/8).
+#: A washer's or a strip's held count was then lost where it met such a run. Each run is given one count before it
+#: meshes: the count of the curves on kept-out faces (rings, strips: meshed with their own counts), else of the held
+#: curves when they agree, else the largest held. A run whose kept-out curves disagree is left to gmsh.
+IN_MODEL_RUN_COUNTS = True
+
+
+def runs_of(opp: dict[int, dict[int, int]]) -> list[set[int]]:
+    """SHMESH-166: the runs ("chords") of four-sided faces: {face: {curve: the curve across from it}} -> the sets of
+    curves joined through faces as opposite sides."""
+    parent: dict[int, int] = {}
+
+    def root(c: int) -> int:
+        parent.setdefault(c, c)
+        while parent[c] != c:
+            parent[c] = parent[parent[c]]
+            c = parent[c]
+        return c
+
+    for o in opp.values():
+        for a, b in o.items():
+            ra, rb = root(int(a)), root(int(b))
+            if ra != rb:
+                parent[max(ra, rb)] = min(ra, rb)
+    out: dict[int, set[int]] = {}
+    for c in list(parent):
+        out.setdefault(root(c), set()).add(c)
+    return [out[k] for k in sorted(out)]
+
+
+def run_count(run: set[int], given: dict[int, int], fixed: set[int], locked: set[int] = frozenset()) -> int | None:
+    """SHMESH-166: the one count a run takes (None: leave it to gmsh) - see IN_MODEL_RUN_COUNTS. `fixed`: curves of
+    kept-out faces (their count wins); `locked`: curves whose count is not ours to read (a joined chain's)."""
+    if run & set(locked):
+        return None
+    held = {c: int(given[c]) for c in run if c in given}
+    if not held:
+        return None
+    kept = {held[c] for c in held if c in fixed}
+    if len(kept) > 1:
+        return None
+    if kept:
+        return kept.pop()
+    return max(held.values())
+
+
+def run_counts(gmsh, given: dict[int, int], hidden: set[int], locked: set[int] = frozenset()) -> dict[int, int]:
+    """SHMESH-166: {curve: segments} to set so every run of visible four-sided faces carries one count. `given`: the
+    segments already set on held curves (as the quad mesher reads them); `hidden`: faces kept out of it."""
+    opp: dict[int, dict[int, int]] = {}
+    fixed: set[int] = set()
+    for _d, t in gmsh.model.getEntities(2):
+        if int(t) in hidden:
+            fixed |= {abs(int(c)) for _dd, c in gmsh.model.getBoundary([(2, int(t))], oriented=False)}
+            continue
+        o = _opposite(gmsh, int(t))
+        if o is not None:
+            opp[int(t)] = o
+    out: dict[int, int] = {}
+    for run in runs_of(opp):
+        n = run_count(run, given, fixed, locked)
+        if n is None:
+            continue
+        for c in sorted(run):
+            if c not in fixed and given.get(c) != n:
+                out[c] = n
+    return out
+
+
 def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float, log: str,
                     small: set[int] | frozenset = frozenset(), sizes: np.ndarray | None = None,
                     topo: int | None = None, chains: list | None = None,
@@ -2476,6 +2547,7 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
                               {int(x) for x in hidden} | {int(x) for x in small})
     except Exception:  # noqa: BLE001 - the rims as held
         neck_lo = {}
+    given: dict[int, int] = {}
     for c, k in sorted(hold.items()):
         if int(c) not in in_chain:
             # (SHMESH-138: a closed curve - a hole's rim - never under IN_MODEL_RIM_MIN there: halved to 2 its two
@@ -2487,7 +2559,13 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
             lo = max(lo, int(neck_lo.get(int(c), 1)))
             if int(c) in pins:
                 lo = 1          # (SHMESH-162: a cut ring's curves at its own counts - the loop pairs node to node)
-            gmsh.model.mesh.setTransfiniteCurve(int(c), max(lo, int(k) // 2) + 1)
+            given[int(c)] = max(lo, int(k) // 2)
+            gmsh.model.mesh.setTransfiniteCurve(int(c), given[int(c)] + 1)
+    if IN_MODEL_RUN_COUNTS and given:
+        # SHMESH-166: each run of four-sided faces the quad mesher will average its counts over takes one count here
+        # first, so what was held there is what it keeps
+        for c, n in sorted(run_counts(gmsh, given, set(hidden) | set(small), in_chain | set(pins)).items()):
+            gmsh.model.mesh.setTransfiniteCurve(int(c), int(n) + 1)
     if pins and IN_MODEL_PIN_RUNS:
         pin_given = _pin_runs(gmsh, {int(c): max(1, int(hold[c]) // 2) for c in hold if int(c) in pins}, in_chain)
         hold = dict(hold)
