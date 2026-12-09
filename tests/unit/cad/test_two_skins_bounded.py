@@ -381,3 +381,16 @@ def test_surf20_the_cut_is_undone_when_it_takes_a_whole_mid_face(monkeypatch):
     mids = [_plate(0.0, 40.0, z=t / 2, y1=5.0), _plate(0.0, 40.0, z=t / 2, y0=5.0, y1=10.0)]
     assert TS._cut_took_too_much(mids, [mids[0]], 0.25 * t, t) is not None     # (one left out whole)
     assert TS._cut_took_too_much(mids, mids, 0.25 * t, t) is None
+
+
+@pytest.mark.parametrize(("gap0", "gap1"), [(0.05, 0.05), (0.1, 0.1), (0.2, 0.2), (0.0, 0.2)])
+def test_surf22_a_near_coincident_seam_is_made_one(gap0, gap1):
+    t = 4.15
+    # (two mid-faces of different pairs meeting along 100 mm, their edges gap0 to gap1 mm apart: more than the
+    # part's sewing tolerance, so never sewn - the customer part had about 1,100 mm of such seams)
+    a = _poly([(0, 0, 0), (50, 0, 0), (50, 100, 0), (0, 100, 0)])
+    b = _poly([(50 + gap0, 0, 0), (100, 0, 0), (100, 100, 0), (50 + gap1, 100, 0)])
+    assert _free_edges([a, b], 0.042) == 8
+    made, rec = TS._bridges([a, b], t)
+    assert rec["kinds"].get("seam made one") == 1 and len(made) == 2, rec
+    assert _free_edges(made, 1e-4 * t) == 6                         # (one seam, shared: only the outline free)
