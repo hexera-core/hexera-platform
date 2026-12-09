@@ -394,3 +394,45 @@ def test_surf22_a_near_coincident_seam_is_made_one(gap0, gap1):
     made, rec = TS._bridges([a, b], t)
     assert rec["kinds"].get("seam made one") == 1 and len(made) == 2, rec
     assert _free_edges(made, 1e-4 * t) == 6                         # (one seam, shared: only the outline free)
+
+
+def test_surf22_side_by_side_runs_split_at_different_places_get_one_strip(monkeypatch):
+    monkeypatch.setattr(TS, "SIDE", True)
+    t = 4.15
+    # (a floor's mid-face and a wall's meeting round a corner 2 mm apart each way, the floor split at y = 40 and the
+    # wall at y = 70: no edge faces one whole edge of the other - the look-alike's 240 mm wall-to-floor slit)
+    floor = [_poly([(0, 0, 0), (50, 0, 0), (50, 40, 0), (0, 40, 0)]),
+             _poly([(0, 40, 0), (50, 40, 0), (50, 100, 0), (0, 100, 0)])]
+    wall = [_poly([(52, 0, 2), (52, 70, 2), (52, 70, 50), (52, 0, 50)]),
+            _poly([(52, 70, 2), (52, 100, 2), (52, 100, 50), (52, 70, 50)])]
+    made, rec = TS._bridges([*floor, *wall], t)
+    assert rec["kinds"].get("side by side") == 1, rec
+    floor_ = TS.JOIN_MIN * t
+    assert TS._free_length(made, floor_) < TS._free_length([*floor, *wall], floor_) - 180.0
+
+
+def test_surf23_a_pair_that_lost_its_mid_face_goes_back_to_its_makers_and_says_which_step():
+    t = 4.15
+    # (two pairs' mid-faces as their makers gave them; the model then lost all of the second - a narrow strip - and
+    # kept the first)
+    wide = _plate(0.0, 40.0, z=t / 2, y1=30.0)
+    strip = _plate(40.0, 41.5, z=t / 2, y1=30.0)
+    got = TS.Skins(thickness_mm=t)
+    got.pairs = [TS.Pair(0, 1, t, 0.0, 1), TS.Pair(2, 3, t, 0.0, 1)]
+    got.mids, got.mid_t_mm, got.mid_pair = [wide], [t], [0]
+    snaps = {"the cut to where both skins are": ([wide], [0])}
+    TS._kept(got, {0: [wide], 1: [strip]}, snaps, t)
+    assert got.restored == {1: "the cut to where both skins are"}
+    assert got.mid_pair.count(1) == 1 and len(got.mids) == 2
+    assert got.summary()["mids_put_back"] == 1
+
+
+def test_surf23_a_pair_that_kept_its_mid_face_is_left_as_it_is():
+    t = 4.15
+    wide = _plate(0.0, 40.0, z=t / 2, y1=30.0)
+    got = TS.Skins(thickness_mm=t)
+    got.pairs = [TS.Pair(0, 1, t, 0.0, 1)]
+    halves = [_plate(0.0, 20.0, z=t / 2, y1=30.0), _plate(20.0, 40.0, z=t / 2, y1=30.0)]
+    got.mids, got.mid_t_mm, got.mid_pair = list(halves), [t, t], [0, 0]
+    TS._kept(got, {0: [wide]}, {}, t)
+    assert got.restored == {} and len(got.mids) == 2

@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 import math
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -109,6 +110,7 @@ class Skins:
     bridge_gap_mm: float = 0.0                                # ... the widest gap bridged, mm
     bridge_kinds: dict = field(default_factory=dict)          # ... {slot / wedge / one against two / corner notch: n}
     bridges_refused: dict = field(default_factory=dict)       # ... {why: n}
+    restored: dict = field(default_factory=dict)              # SURF-23: {pair: the step that took its mid-face}
     seconds: float = 0.0
 
     def summary(self) -> dict:
@@ -130,6 +132,8 @@ class Skins:
                 "junctions_bridged": self.bridges, "bridged_mm": round(self.bridged_mm, 1),
                 "bridge_kinds": self.bridge_kinds, "bridges_refused": self.bridges_refused,
                 "bridge_gap_mm": round(self.bridge_gap_mm, 3),
+                "mids_put_back": len(self.restored),
+                "mids_put_back_by": dict(sorted(Counter(self.restored.values()).items())),
                 "seconds": round(self.seconds, 1)}
 
 
@@ -433,6 +437,8 @@ def _mid_of(fa, fb, t_u: float, told: dict | None = None) -> list:
             logger.warning("two skins: the last mid-face maker failed (%s: %s)", type(exc).__name__, str(exc)[:200])
             got = []
     got = list(got or [])
+    if told is not None:
+        told["made"] = list(got)                  # (the maker's faces, before any cut: KEPT's reference)
     if OVERLAP_TRIM and got:
         got, cut, past = _over_both(got, fa, fb, t_u)
         if told is not None:
@@ -1151,6 +1157,7 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
     mm = float(mm_per_unit)
     started = time.time()
     cpu0 = _work_s()
+    made_of: dict[int, list] = {}                 # (SURF-23: each pair's mid-faces as its maker gave them)
     for i, p in enumerate(got.pairs):
         # (SURF-21b: the CPU this process and its finished children spent, not the wall clock - a loaded machine
         # must give the same mid-faces as an idle one)
@@ -1162,6 +1169,7 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
         if not made:
             got.no_mid.append(i)
             continue
+        made_of[i] = told.get("made") or list(made)
         if told.get("cut"):
             got.cut_to_both.append(i)
         if told.get("past"):
@@ -1182,12 +1190,14 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
         from meshpipeline.cad import midsurface as ms
 
         got.left_area_mm2 += sum(ms._area(faces[k]) for k in lost) * mm * mm
+    snaps = {"the cut to where both skins are": (list(got.mids), list(got.mid_pair))}
     if ROUND_HOLES and got.mids:
         try:
             round_holes(faces, got, mm_per_unit=mm)
         except Exception as exc:  # noqa: BLE001 - the holes as the pairs cut them
             logger.warning("two skins: the holes on slopes were not rounded out (%s: %s)", type(exc).__name__,
                            str(exc)[:200])
+    snaps["rounding the holes on slopes"] = (list(got.mids), list(got.mid_pair))
     if _junctions_on() and len(got.mids) > 1:
         t_u = got.thickness_mm / mm
         try:
@@ -1222,8 +1232,135 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
                        "; ".join(f"{v} {k}" for k, v in got.bridges_refused.items()) or "none")
     elif not _junctions_on():
         logger.warning("two skins: junction bridges off (%s=0)", JOIN_ENV)
+    if KEPT and made_of and got.mids:
+        try:
+            _kept(got, made_of, snaps, got.thickness_mm / mm)
+        except Exception as exc:  # noqa: BLE001 - not checked: told
+            logger.warning("two skins: the mid-faces were not checked against their makers' (%s: %s)",
+                           type(exc).__name__, str(exc)[:200])
     got.seconds += time.time() - started
     return got
+
+
+#: SURF-23, NO PAIR LOSES ITS MID-FACE (hard rule). At the end of the two-skin model stage - after the cut to where
+#: both skins are, the holes rounded out, the junctions' cuts, bridges, patches and seams - every pair that had a
+#: mid-face from its maker still has at least KEPT_SHARE of that area in the model (each of the maker's faces' points
+#: within KEPT_WALLS walls of a face of the model, area-weighted), and the whole mid-surface at least KEPT_TOTAL of the
+#: makers' area. A pair that fails goes back to its maker's faces (as made, uncut) and the log names the step that
+#: took it (the first step after which it was under KEPT_SHARE). Why: on the customer part a round of cut and junction
+#: changes left whole narrow mid-faces out - the band round the big opening, the groove's fillet strip, the face by a
+#: bolt hole: open length 274 -> 669 mm - and no guard on any one step fired.
+KEPT = True
+KEPT_SHARE = 0.8
+KEPT_TOTAL = 0.98
+KEPT_WALLS = 0.1
+KEPT_POINTS = 160                                # (points per pair, at most)
+
+
+def _kept_points(faces: list, t_u: float) -> tuple[np.ndarray, np.ndarray]:
+    """(points, their areas) on `faces`: the centroids of OCC's own triangles (on copies), at most KEPT_POINTS."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopoDS import TopoDS
+
+    pts, ws = [], []
+    for f in faces:
+        g = TopoDS.Face_s(BRepBuilderAPI_Copy(f).Shape())
+        BRepMesh_IncrementalMesh(g, 0.1 * t_u, False, 0.3)
+        loc = TopLoc_Location()
+        tri = BRep_Tool.Triangulation_s(g, loc)
+        if tri is None:
+            continue
+        tr = loc.Transformation()
+        for k in range(1, tri.NbTriangles() + 1):
+            a, b, c = (np.array(tri.Node(x).Transformed(tr).Coord()) for x in tri.Triangle(k).Get())
+            pts.append((a + b + c) / 3.0)
+            ws.append(0.5 * float(np.linalg.norm(np.cross(b - a, c - a))))
+    if not pts:
+        return np.zeros((0, 3)), np.zeros(0)
+    P, W = np.array(pts), np.array(ws)
+    if len(P) > KEPT_POINTS:
+        pick = np.random.default_rng(0).choice(len(P), KEPT_POINTS, replace=False, p=W / W.sum())
+        P, W = P[pick], np.full(KEPT_POINTS, W.sum() / KEPT_POINTS)
+    return P, W
+
+
+def _covered(P: np.ndarray, W: np.ndarray, faces: list, boxes: list, tol: float) -> float:
+    """The area-weighted share of points P (weights W) lying within tol of one of `faces`."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+
+    if not len(P) or W.sum() <= 0:
+        return 1.0
+    hit = 0.0
+    for p, w in zip(P, W, strict=True):
+        v = None
+        for f, (lo, hi) in zip(faces, boxes, strict=True):
+            if np.any(p < lo - tol) or np.any(p > hi + tol):
+                continue
+            v = v or BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, p))).Vertex()
+            d = BRepExtrema_DistShapeShape(v, f)
+            if d.IsDone() and d.NbSolution() and d.Value() <= tol:
+                hit += w
+                break
+    return hit / float(W.sum())
+
+
+def _kept(got, made_of: dict, snaps: dict, t_u: float) -> None:
+    """KEPT (SURF-23): each pair's share of its maker's mid-face left in the model; a pair under KEPT_SHARE (or the
+    pairs losing most, while the whole is under KEPT_TOTAL) put back to its maker's faces, told with the step."""
+    from meshpipeline.cad import midsurface as ms
+
+    tol = KEPT_WALLS * t_u
+    pts = {i: _kept_points(fs, t_u) for i, fs in made_of.items()}
+    area = {i: float(sum(abs(ms._area(f)) for f in fs)) for i, fs in made_of.items()}
+
+    def shares(mids_: list) -> dict:
+        boxes = [ms._box(f) for f in mids_]
+        return {i: _covered(*pts[i], mids_, boxes, tol) for i in made_of}
+
+    now = shares(got.mids)
+    # (the whole held to what the cut to where both skins are left - that cut takes the overruns, by its own census
+    # guard; each pair to its maker's area)
+    first = next(iter(snaps.values()), None)
+    base = shares(first[0]) if first is not None else dict.fromkeys(made_of, 1.0)
+    total = sum(area[i] * base[i] for i in made_of)
+    left = sum(area[i] * min(now[i], base[i]) for i in made_of)
+    bad = {i for i in made_of if now[i] < KEPT_SHARE}
+    for i in sorted(made_of, key=lambda i_: -area[i_] * (base[i_] - min(now[i_], base[i_]))):
+        if left + sum(area[j] * (base[j] - min(now[j], base[j])) for j in bad) >= KEPT_TOTAL * total:
+            break
+        bad.add(i)
+    if not bad:
+        logger.info("two skins: every pair keeps its mid-face (%.1f%% of the cut mid-faces' area in the model)",
+                    100.0 * left / max(total, 1e-12))
+        return
+    # (the step that took it: the first snapshot after which the pair was under its share)
+    steps = list(snaps.items())
+    for i in sorted(bad):
+        by = "the junctions' cuts, patches and seams"
+        for name, (mids_s, _pair_s) in steps:
+            if _covered(*pts[i], mids_s, [ms._box(f) for f in mids_s], tol) < KEPT_SHARE:
+                by = name
+                break
+        got.restored[i] = by
+        logger.warning("two skins: pair %d kept only %.0f%% of its mid-face (%.1f of %.1f mm2, own units): put back as "
+                       "its maker made it; taken by %s", i, 100.0 * now[i], area[i] * now[i], area[i], by)
+    # (the pair's own faces out - those still marked as its - and its maker's faces in)
+    keep = [k for k, pr in enumerate(got.mid_pair) if pr not in bad or k >= len(got.mids)]
+    keep = [k for k in keep if got.mid_pair[k] not in bad]
+    t_of = {pr: got.mid_t_mm[k] for k, pr in enumerate(got.mid_pair)}
+    got.mids = [got.mids[k] for k in keep]
+    got.mid_t_mm = [got.mid_t_mm[k] for k in keep]
+    got.mid_pair = [got.mid_pair[k] for k in keep]
+    for i in sorted(bad):
+        for f in made_of[i]:
+            got.mids.append(f)
+            got.mid_t_mm.append(t_of.get(i, got.pairs[i].thickness_mm))
+            got.mid_pair.append(i)
 
 
 # ------------------------------------------------------------------------------ junctions between pairs ----
@@ -1782,6 +1919,406 @@ def _snap(faces: list, t_u: float):
     return got, seams
 
 
+#: SURF-22, SIDE BY SIDE. Two mid-faces whose free edges run along each other 0.05 to 1.1 walls apart, each side
+#: split into edges at its own places (two skins split at different places give that): no edge faces one whole edge
+#: of the other, so the edge-to-edge bridges refused them ("side by side"). Each face's free edges lying along the
+#: other's are chained into runs; a run and the one run facing it, about the same length (SIDE_RATIO), are ruled into
+#: a strip (one face per edge pair of the loft). Kept only when the strip is valid and meshes, its area is its length
+#: times the gap, its middle lies off both faces (not folded over one), and it closes most of both runs (the pair's
+#: free length drops by at least SIDE_CLOSES of the two runs). On the air-spring look-alike (la_air_open): 8 refused
+#: side by side, between a wall's mid-face and the floor's round a 240 mm corner.
+SIDE = False                                  # (off until la_air_open meshes better with it: trias 24 -> 40)
+SIDE_ENV = "HEXERA_SHELL_SIDE"               # (lab and support: "0" turns the side-by-side strips off for a run)
+SIDE_RATIO = 0.6
+SIDE_CLOSES = 0.75
+SIDE_OFF = 0.2                                # (the strip's middle: at least this share of its gap off either face)
+
+
+def _side_strips(mids, edges, free, used, near, d_to, reach, floor, t_u, out, made, kind_of, kinds, refused) -> None:
+    """SIDE: ruled strips between facing runs of free edges of two mid-faces; appended to out / made / kind_of, the
+    edges taken added to `used`, each refusal counted in `refused`."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepTools import BRepTools
+    from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
+    from OCP.TopoDS import TopoDS
+    from OCP.TopTools import TopTools_HSequenceOfShape
+
+    from meshpipeline.cad import midsurface as ms
+
+    def rest() -> list:
+        return [k for k in free if k not in used]
+
+    def to_run(ia, run) -> np.ndarray:
+        """Each sample of edge ia: its distance to the nearest edge of `run`."""
+        ds = [d_to(ia, ib) for ib in run if near(ia, ib)]
+        return np.min(ds, axis=0) if ds else np.full(len(edges[ia][2]), np.inf)
+
+    def runs(ks) -> list[list]:
+        """ks chained: edges whose ends meet (within the sewing's reach) in one run."""
+        parent = {k: k for k in ks}
+
+        def root(k):
+            while parent[k] != k:
+                parent[k] = parent[parent[k]]
+                k = parent[k]
+            return k
+
+        def tiny(k) -> bool:
+            return float(np.linalg.norm(np.diff(edges[k][2], axis=0), axis=1).sum()) <= floor
+
+        def degree(p) -> int:
+            """How many edges of the run (longer than the sewing's reach) end at point p."""
+            return sum(1 for k in ks if not tiny(k)
+                       and min(np.linalg.norm(edges[k][2][0] - p), np.linalg.norm(edges[k][2][-1] - p)) <= floor)
+
+        # (joined only where exactly two edges meet: a run never forks - three edges at a point, a small face's loop
+        # meeting a long edge, start runs of their own)
+        for x, a in enumerate(ks):
+            for b in ks[x + 1:]:
+                pa, pb = edges[a][2], edges[b][2]
+                for i in (0, -1):
+                    for j in (0, -1):
+                        if np.linalg.norm(pa[i] - pb[j]) <= floor and degree(pa[i]) <= 2:
+                            parent[root(a)] = root(b)
+        grp: dict = {}
+        for k in ks:
+            grp.setdefault(root(k), []).append(k)
+        return list(grp.values())
+
+    def wire_of(es):
+        seq = TopTools_HSequenceOfShape()
+        for e in es:
+            seq.Append(e)
+        got = TopTools_HSequenceOfShape()
+        ShapeAnalysis_FreeBounds.ConnectEdgesToWires_s(seq, floor, False, got)
+        return TopoDS.Wire_s(got.Value(1)) if got.Length() == 1 else None
+
+    def ends(ks) -> list:
+        """A run's two free ends (the end points no other edge of it meets); [] for a closed run."""
+        pts = [edges[k][2][i] for k in ks for i in (0, -1)
+               if float(np.linalg.norm(np.diff(edges[k][2], axis=0), axis=1).sum()) > floor]
+        lone = [p for x, p in enumerate(pts) if not any(np.linalg.norm(p - q) <= floor
+                                                        for y, q in enumerate(pts) if y != x)]
+        return lone if len(lone) == 2 else []
+
+    def trimmed(ks, at: list) -> list:
+        """A run's edges with each end cut back to the foot of the nearest point of `at` (the far run's ends) on the
+        edge it ends with - only that edge, and only when the foot lies inside it by more than the sewing's reach;
+        its own edges when `at` is empty."""
+        es = {k: (edges[k][1], edges[k][3][0], edges[k][3][-1]) for k in ks}
+        if not at:
+            return [v[0] for v in es.values()]
+        for r in ends(ks):
+            p = min(at, key=lambda a_: float(np.linalg.norm(a_ - r)))
+            # (the edge the run ends with at r; which of its ends is r)
+            k = min(ks, key=lambda k_: min(float(np.linalg.norm(edges[k_][2][0] - r)),
+                                           float(np.linalg.norm(edges[k_][2][-1] - r))))
+            at0 = float(np.linalg.norm(edges[k][2][0] - r)) <= float(np.linalg.norm(edges[k][2][-1] - r))
+            e, t0, t1 = es[k]
+            # (the foot by the edge's own dense points: the curve's projection could land on a far stretch of an
+            # edge running round the part)
+            qd, td = _edge_samples(e, 400)
+            x_ = int(np.argmin(np.linalg.norm(qd - p, axis=1)))
+            tp, foot_ = float(td[x_]), qd[x_]
+            a_, b_ = (tp, t1) if at0 else (t0, tp)
+            if b_ - a_ <= 1e-9:
+                continue
+            try:
+                piece = _sub_edge(e, a_, b_)
+            except Exception:  # noqa: BLE001 - left whole
+                piece = None
+            if piece is None:
+                continue
+            cut_off = float(np.linalg.norm(foot_ - r))
+            if cut_off <= floor or float(np.linalg.norm(np.diff(_edge_samples(piece, 5)[0], axis=0),
+                                                        axis=1).sum()) <= floor:
+                continue
+            es[k] = (piece, a_, b_)
+        return [v[0] for v in es.values()]
+
+    def ordered(es):
+        """A run's edges in order along it: [(edge, its samples along the run, their parameters)], or None when they
+        do not chain end to end (edges shorter than the sewing's reach are points of the run)."""
+        parts = []
+        for e in es:
+            q, ts_ = _edge_samples(e, 9)
+            n_ = int(min(400, max(33, math.ceil(float(np.linalg.norm(np.diff(q, axis=0), axis=1).sum())
+                                                / (0.1 * t_u)))))
+            q, ts_ = _edge_samples(e, n_)
+            if float(np.linalg.norm(np.diff(q, axis=0), axis=1).sum()) > floor:
+                parts.append((e, q, np.asarray(ts_, dtype=float)))
+        if not parts:
+            return None
+        ends_ = [(k, i) for k in range(len(parts)) for i in (0, -1)]
+
+        def lone(k, i) -> bool:
+            p = parts[k][1][i]
+            return not any(np.linalg.norm(p - parts[j][1][m]) <= floor for j, m in ends_ if j != k)
+
+        start = next(((k, i) for k, i in ends_ if lone(k, i)), None)
+        if start is None:
+            return None
+        k, i = start
+        seq = [(parts[k][0], parts[k][1][::(1 if i == 0 else -1)], parts[k][2][::(1 if i == 0 else -1)])]
+        left_ = [j for j in range(len(parts)) if j != k]
+        while left_:
+            tail = seq[-1][1][-1]
+            j = min(left_, key=lambda j_: min(np.linalg.norm(parts[j_][1][0] - tail),
+                                              np.linalg.norm(parts[j_][1][-1] - tail)))
+            if np.linalg.norm(parts[j][1][0] - tail) <= floor:
+                seq.append(parts[j])
+            elif np.linalg.norm(parts[j][1][-1] - tail) <= floor:
+                seq.append((parts[j][0], parts[j][1][::-1], parts[j][2][::-1]))
+            else:
+                logger.debug("two skins: a side-by-side run breaks at %s", np.round(tail, 2).tolist())
+                return None
+            left_.remove(j)
+        return seq
+
+    def at_share(seq, f: float):
+        """The point a share f of the way along an ordered run: (its edge's place in the run, its parameter)."""
+        lens = [float(np.linalg.norm(np.diff(q, axis=0), axis=1).sum()) for _e, q, _t in seq]
+        x = f * sum(lens)
+        for k, (_e, q, ts_) in enumerate(seq):
+            if x <= lens[k] + 1e-12 or k == len(seq) - 1:
+                cum = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))])
+                return k, float(np.interp(min(x, cum[-1]), cum, ts_))
+            x -= lens[k]
+        return len(seq) - 1, float(seq[-1][2][-1])
+
+    def ruled_pieces(ea_, eb_) -> list:
+        """The strip between two runs as ruled faces between their own edges' pieces: both runs cut at each other's
+        vertices (by share of length along them) so each piece faces one piece - the faces sew to the runs edge
+        to edge. [] when not made."""
+        from OCP.BRepFill import BRepFill
+        from OCP.TopAbs import TopAbs_FORWARD
+
+        sa, sb = ordered(ea_), ordered(eb_)
+        if sa is None or sb is None:
+            return []
+        if (np.linalg.norm(sa[0][1][0] - sb[0][1][0]) + np.linalg.norm(sa[-1][1][-1] - sb[-1][1][-1])
+                > np.linalg.norm(sa[0][1][0] - sb[-1][1][-1]) + np.linalg.norm(sa[-1][1][-1] - sb[0][1][0])):
+            sb = [(e, q[::-1], t_[::-1]) for e, q, t_ in reversed(sb)]
+
+        def line(seq):
+            """The run as one polyline: its points and the share of the run's length at each."""
+            pts_ = np.vstack([q for _e, q, _t in seq])
+            cum = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts_, axis=0), axis=1))])
+            return pts_, cum / max(cum[-1], 1e-12), cum[-1]
+
+        def corners(seq) -> list:
+            """The shares where the run's edges meet."""
+            lens = [float(np.linalg.norm(np.diff(q, axis=0), axis=1).sum()) for _e, q, _t in seq]
+            return list(np.cumsum(lens)[:-1] / sum(lens))
+
+        pa_, sha, ta_ = line(sa)
+        pb_, shb, tb_ = line(sb)
+
+        def foot(p, pts_, sh) -> float:
+            return float(sh[int(np.argmin(np.linalg.norm(pts_ - p, axis=1)))])
+
+        # (each run's corners with their feet on the other: the pieces face each other by place, not by share of
+        # length - a run going round a corner the other cuts across would twist the strip)
+        pairs_ = [(0.0, 0.0), (1.0, 1.0)]
+        for f in corners(sa):
+            pairs_.append((f, foot(pa_[int(np.argmin(np.abs(sha - f)))], pb_, shb)))
+        for f in corners(sb):
+            pairs_.append((foot(pb_[int(np.argmin(np.abs(shb - f)))], pa_, sha), f))
+        pairs_.sort()
+        step_a, step_b = floor / max(ta_, 1e-12), floor / max(tb_, 1e-12)
+        keep_ = [pairs_[0]]
+        for fa_, fb_ in pairs_[1:-1]:
+            if fa_ - keep_[-1][0] > step_a and fb_ - keep_[-1][1] > step_b and 1.0 - fa_ > step_a \
+                    and 1.0 - fb_ > step_b:
+                keep_.append((fa_, fb_))
+        keep_.append((1.0, 1.0))
+        faces_ = []
+        for (a0, b0), (a1, b1) in zip(keep_, keep_[1:], strict=False):
+            pcs = []
+            for seq, f0, f1 in ((sa, a0, a1), (sb, b0, b1)):
+                m = 0.5 * (f0 + f1)
+                k, _ = at_share(seq, m)
+                k0, p0 = at_share(seq, f0)
+                k1, p1 = at_share(seq, f1)
+                e = seq[k][0]
+                ts_ = seq[k][2]
+                p0 = p0 if k0 == k else float(ts_[0])
+                p1 = p1 if k1 == k else float(ts_[-1])
+                try:
+                    sub = _sub_edge(e, min(p0, p1), max(p0, p1)) if abs(p1 - p0) > 1e-12 else None
+                except Exception as exc:  # noqa: BLE001 - not made: no strip
+                    logger.debug("two skins: a side-by-side piece's edge was not made (%s)", exc)
+                    sub = None
+                if sub is None:
+                    return []
+                pcs.append(TopoDS.Edge_s(sub.Oriented(TopAbs_FORWARD)))
+            # (ruled start to start along each curve's own parameter: the far piece turned so its start lies by this
+            # piece's start - the wider of the two ways round is a long piece ruled corner to corner)
+            best_, face_ = math.inf, None
+            qa_ = _edge_samples(pcs[0], 2)[0]
+            for b_ in (pcs[1], _run_back(pcs[1])):
+                qb_ = _edge_samples(b_, 2)[0]
+                miss_ = float(np.linalg.norm(qa_[0] - qb_[0]) + np.linalg.norm(qa_[-1] - qb_[-1]))
+                if miss_ >= best_:
+                    continue
+                try:
+                    f_ = BRepFill.Face_s(pcs[0], b_)
+                except Exception as exc:  # noqa: BLE001 - this way round not made
+                    logger.debug("two skins: a side-by-side piece was not made (%s)", exc)
+                    continue
+                if f_.IsNull() or not BRepCheck_Analyzer(f_).IsValid():
+                    continue
+                face_, best_ = f_, miss_
+            if face_ is None:
+                return []
+            faces_.append(face_)
+        return faces_
+
+    def e_length(es) -> float:
+        return float(sum(np.linalg.norm(np.diff(_edge_samples(e, 9)[0], axis=0), axis=1).sum() for e in es))
+
+    def length(ks) -> float:
+        return float(sum(np.linalg.norm(np.diff(edges[k][2], axis=0), axis=1).sum() for k in ks))
+
+    def middle_off(strip, fs_a, fs_b) -> float:
+        """The share of the strip's inner points lying off both sides' faces (each at least SIDE_OFF of its gap
+        away)."""
+        n_ok = n = 0
+        for f in strip:
+            u0, u1, v0, v1 = BRepTools.UVBounds_s(f)
+            srf = BRepAdaptor_Surface(f)
+            for u in (0.2, 0.35, 0.5, 0.65, 0.8):
+                for v in (0.35, 0.5, 0.65):
+                    q = srf.Value(u0 + u * (u1 - u0), v0 + v * (v1 - v0))
+                    p = np.array([q.X(), q.Y(), q.Z()])
+                    da = min(dist_to(p, mids[g]) for g in fs_a)
+                    db = min(dist_to(p, mids[g]) for g in fs_b)
+                    if da + db <= floor:
+                        continue
+                    n += 1
+                    n_ok += min(da, db) >= SIDE_OFF * 0.5 * (da + db)
+        return n_ok / n if n else 0.0
+
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+
+    def dist_to(p, shape) -> float:
+        return float(BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, p))).Vertex(),
+                                                shape).Value())
+
+    # the free edges lying along another face's free edges all their length (not already joined), chained into runs
+    # across faces (each skin split at its own places: a run crosses from face to face)
+    cand = []
+    for ia in rest():
+        d = to_run(ia, [ib for ib in rest() if edges[ib][0] != edges[ia][0]])
+        if np.all(d <= reach) and d.max() > floor:
+            cand.append(ia)
+    logger.debug("two skins: side by side: %d free edges lie along another face's, in %d runs", len(cand), len(runs(cand)))
+    def jobs():
+        """(a run, the run of other faces' edges lying along it): each run against each far run in turn, the
+        longest first."""
+        for ra in sorted(runs(cand), key=length, reverse=True):
+            ra = [k for k in ra if k not in used]
+            if not ra or _unit(f"side by side at mid-face {edges[ra[0]][0]}"):
+                continue
+            fs_a = {edges[k][0] for k in ra}
+            # (the far side: the free edges of other faces lying along this run all their length, in runs; then
+            # the part of this run lying along each)
+            far = [ib for ib in cand if edges[ib][0] not in fs_a and np.all(to_run(ib, ra) <= reach)]
+            for gb in sorted(runs(far), key=length, reverse=True):
+                gb = [k for k in gb if k not in used]
+                ga = [ia for ia in ra if ia not in used and np.all(to_run(ia, gb) <= reach)] if gb else []
+                if not ga:
+                    continue
+                gas, gbs = runs(ga), runs(gb)
+                if len(gas) != 1 or len(gbs) != 1:
+                    refused["side by side: a side is not one run of edges"] += 1
+                    logger.debug("two skins: side by side at mid-face %d: runs of %s and %s edges",
+                                 edges[ra[0]][0], [len(g) for g in gas], [len(g) for g in gbs])
+                    continue
+                yield gas[0], gbs[0]
+
+    for ga, gb in jobs():
+        if any(k in used for k in (*ga, *gb)):
+            continue
+        fs_a, fs_b = {edges[k][0] for k in ga}, {edges[k][0] for k in gb}
+        fa, fb = min(fs_a), min(fs_b)
+        # (each run cut back to where the other ends: a run reaching past the far run's end twisted the strip)
+        ea, eb = trimmed(ga, ends(gb)), trimmed(gb, ends(ga))
+        la, lb = e_length(ea), e_length(eb)
+        if min(la, lb) < SIDE_RATIO * max(la, lb):
+            refused["side by side: the two runs differ in length"] += 1
+            logger.debug("two skins: side by side at mid-faces %d and %d: runs %.1f and %.1f long", fa, fb, la, lb)
+            if logger.isEnabledFor(logging.DEBUG):
+                for nm_, es_, ks_ in (("a", ea, ga), ("b", eb, gb)):
+                    for e_ in es_:
+                        q_ = _edge_samples(e_, 3)[0]
+                        logger.debug("two skins:   run %s edge %s -> %s -> %s", nm_, *(np.round(x_, 1).tolist() for x_ in q_))
+                    for k_ in ks_:
+                        q_ = edges[k_][2]
+                        logger.debug("two skins:   run %s untrimmed (face %d) %s -> %s", nm_, edges[k_][0],
+                                     np.round(q_[0], 1).tolist(), np.round(q_[-1], 1).tolist())
+            continue
+        # (each run one edge, the two ruled into one face - both ways round tried, the wider kept: the wrong way is a
+        # bow tie)
+        strip = ruled_pieces(ea, eb)
+        if not strip or not all(BRepCheck_Analyzer(f).IsValid() for f in strip):
+            refused["side by side: the strip could not be made"] += 1
+            logger.debug("two skins: side by side at mid-faces %d and %d: no strip (%d faces) between runs of %d and %d "
+                         "edges, %.1f and %.1f mm", fa, fb, len(strip), len(ga), len(gb), la, lb)
+            continue
+        gaps = np.concatenate([to_run(k, gb) for k in ga])
+        ln = 0.5 * (la + lb)
+        area = float(sum(abs(ms._area(f)) for f in strip))
+        if not (0.5 * ln * float(gaps.mean()) <= area <= 1.5 * ln * float(gaps.max()) + 1e-12):
+            refused["side by side: its area was not its length times the gap"] += 1
+            logger.debug("two skins: side by side at mid-faces %d and %d: %.1f long, gaps %.2f-%.2f, area %.1f",
+                         fa, fb, ln, float(gaps.min()), float(gaps.max()), area)
+            if logger.isEnabledFor(logging.DEBUG):
+                for nm_, es_ in (("a", ea), ("b", eb)):
+                    for e_ in es_:
+                        q_ = _edge_samples(e_, 3)[0]
+                        logger.debug("two skins:   run %s edge %s -> %s -> %s", nm_, *(np.round(x_, 1).tolist() for x_ in q_))
+                for f_ in strip:
+                    logger.debug("two skins:   piece area %.1f edges %s", abs(ms._area(f_)),
+                                 [round(e_length([x_]), 1) for x_ in _edges_of(f_)])
+            continue
+        off = middle_off(strip, fs_a, fs_b)
+        if off < 2.0 / 3.0:
+            refused["side by side: the strip folds over a face"] += 1
+            logger.debug("two skins: side by side at mid-faces %d and %d: %.0f%% of its middle off the faces",
+                         fa, fb, 100 * off)
+            continue
+        if not all(_meshes(f, t_u) for f in strip):
+            refused["side by side: the strip did not mesh"] += 1
+            logger.debug("two skins: side by side at mid-faces %d and %d: the strip did not mesh (%d faces, %.1f and %.1f "
+                         "long, area %.1f; the faces not meshed: %s)", fa, fb, len(strip), la, lb, area,
+                         [(k_, round(abs(ms._area(f_)), 2), [round(e_length([e_]), 2) for e_ in _edges_of(f_)])
+                          for k_, f_ in enumerate(strip) if not _meshes(f_, t_u)])
+            continue
+        near_fs = [mids[g] for g in sorted(fs_a | fs_b)]
+        before = _free_length(near_fs, floor)
+        after = _free_length([*near_fs, *strip], floor)
+        # (the strip's two ends stay free: up to the widest gap each)
+        if before - after < SIDE_CLOSES * (la + lb) - 2.0 * float(gaps.max()):
+            refused["side by side: the strip did not sew to both runs"] += 1
+            logger.debug("two skins: side by side at mid-faces %d and %d: free %.1f -> %.1f for runs %.1f + %.1f; the runs "
+                         "off the strip by up to %s", fa, fb, before, after, la, lb,
+                         [round(max(dist_to(q_, strip[0]) for q_ in _edge_samples(e_, 9)[0]), 3) for e_ in (*ea, *eb)])
+            continue
+        for f in strip:
+            out.append(f)
+            made.append((fa, ln / len(strip), float(gaps.max())))
+            kind_of.append("side by side")
+        kinds["side by side"] += 1
+        used.update(ga)
+        used.update(gb)
+        logger.debug("two skins: side by side at mid-faces %d and %d: a strip %.1f long, %.2f-%.2f wide, %d faces",
+                     fa, fb, ln, float(gaps.min()), float(gaps.max()), len(strip))
+
+
 def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
     """SURF-22 (notes above): (the bridge faces, a record) in own units. The record: `made` [(the mid-face it starts
     from, its length, its widest gap)], `kinds` {kind: count}, `refused` {why: count}."""
@@ -1922,6 +2459,7 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
         return True
 
     used: set[int] = set()
+    side_left: list = []
     # 1. two whole edges facing each other (a slot; a wedge when one end meets)
     for x, ia in enumerate(free):
         if ia in used or _unit(f"a junction at mid-face {edges[ia][0]}"):
@@ -1943,13 +2481,23 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
                 # (a step when an edge lies over the other face - else the two edges lie side by side, the crossing
                 # running along one face: told apart, so a run says which it met)
                 lap = max(float(np.mean(_over(pa, mids[fb], t_u))), float(np.mean(_over(pb, mids[fa], t_u))))
-                refused["the faces lie over each other (a step)" if lap >= STEP_SHARE else
-                        "the edges lie side by side, not facing (the gap runs along a face)"] += 1
-                logger.debug("two skins: a step: mid-faces %d and %d, edges %.1f and %.1f long, %.2f to %.2f apart",
-                             fa, fb, float(np.sum(np.linalg.norm(np.diff(pa, axis=0), axis=1))),
-                             float(np.sum(np.linalg.norm(np.diff(pb, axis=0), axis=1))),
-                             float(np.min(np.linalg.norm(pa - pb_al, axis=1))),
-                             float(np.max(np.linalg.norm(pa - pb_al, axis=1))))
+                if lap >= STEP_SHARE:
+                    refused["the faces lie over each other (a step)"] += 1
+                else:
+                    side_left.append((ia, ib))      # (counted after the chains' strips: they may close it)
+                if logger.isEnabledFor(logging.DEBUG):
+                    k_ = len(pa) // 2
+                    m_ = 0.5 * (pa[k_] + pb_al[k_])
+                    logger.debug("two skins: %s: mid-faces %d and %d, edges %.1f and %.1f long, %.2f to %.2f apart; "
+                                 "the crossing's middle %.2f / %.2f off the faces; over %.2f / %.2f; at %s",
+                                 "a step" if lap >= STEP_SHARE else "side by side", fa, fb,
+                                 float(np.sum(np.linalg.norm(np.diff(pa, axis=0), axis=1))),
+                                 float(np.sum(np.linalg.norm(np.diff(pb, axis=0), axis=1))),
+                                 float(np.min(np.linalg.norm(pa - pb_al, axis=1))),
+                                 float(np.max(np.linalg.norm(pa - pb_al, axis=1))),
+                                 dist_to(m_, mids[fa]), dist_to(m_, mids[fb]),
+                                 float(np.mean(_over(pa, mids[fb], t_u))), float(np.mean(_over(pb, mids[fa], t_u))),
+                                 np.round(pa[k_], 1).tolist())
                 continue
             ends = (np.linalg.norm(pa[0] - pb_al[0]), np.linalg.norm(pa[-1] - pb_al[-1]))
             if bridge(ea, eb, fa, pa, pb, "wedge" if min(ends) <= tip else "slot"):
@@ -2016,6 +2564,13 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
             continue
         used.add(ia)
         used.update(p[2] for p in pieces)
+    # 2b. side by side: two mid-faces whose free edges run along each other, each side split into edges at its own
+    # places - the runs of edges chained, and a ruled strip laid between the two runs
+    if SIDE and os.environ.get(SIDE_ENV, "1").strip().lower() not in ("0", "off") and not _unit("side by side"):
+        _side_strips(mids, edges, free, used, near, d_to, reach, floor, t_u, out, made, kind_of, kinds, refused)
+    for ia, ib in side_left:
+        if ia not in used or ib not in used:
+            refused["the edges lie side by side, not facing (the gap runs along a face)"] += 1
     kinds = Counter({k: v for k, v in kinds.items() if v > 0})
     _checkpoint(*pack())
     # 3. a corner notch: a small closed loop of free edges where three or more faces meet, turning at its corners,
@@ -2033,7 +2588,7 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
     if CORNER_ONE and notches:
         drop, patches, why_c, p_kinds = _knot_patches(
             [*mids, *out], range(len(out) - len(notches) + n_mid, len(out) + n_mid), t_u, n_mid=n_mid,
-            slots=[n_mid + j for j, k in enumerate(kind_of) if k in ("slot", "wedge")])
+            slots=[n_mid + j for j, k in enumerate(kind_of) if k in ("slot", "wedge", "side by side")])
         refused.update(why_c)
         if drop:
             keep_m = [i for i in range(n_mid) if i not in drop]
