@@ -2783,6 +2783,7 @@ def mesh_shell(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log:
     _FEAT_TRIED[0] = False
     _FEAT_OFF_NOW[0] = False            # (SHMESH-149: per part run)
     _SLOT_WHY[0] = {}
+    _CUT_WHY[0] = {}
     _WHOLE_WHY[0] = None
     import multiprocessing as mp
     import tempfile
@@ -4296,10 +4297,12 @@ FEATURE_GUARD = True
 GUARD_TIME = 1.3
 _FEAT_TRIED: list = [False]
 _SLOT_WHY: list = [{}]
+_CUT_WHY: list = [{}]                   # (SHMESH-162: the rings cut by an edge - how many, of what kind, why not)
 _FEAT_OFF_NOW: list = [False]
 
 
-def _feature_plan(gmsh, faces, size_of: dict, aside: set, sizing: dict | None, mm: float, held: dict):
+def _feature_plan(gmsh, faces, size_of: dict, aside: set, sizing: dict | None, mm: float, held: dict,
+                  pinned: set | frozenset = frozenset()):
     """SHMESH-149: the feature strips' plan for the whole-part quad route (engines/gmsh/shell_features), or None when
     the shell is not sized by the user (no detail-at-features level) or the steps are off. Never raises."""
     fd = (sizing or {}).get("feature_detail")
@@ -4312,7 +4315,8 @@ def _feature_plan(gmsh, faces, size_of: dict, aside: set, sizing: dict | None, m
         high_ = float(high) / mm if high is not None else None
         # (planned in a forked process: the geometry queries it makes cannot touch this model - asked here, a
         # periodic face's evaluation left a darted bend unmeshable by the quad mesher after)
-        P = (SQQ._forked(lambda: SF.plan(gmsh, faces_, size_of, fmin=fmin, high=high_, rings=aside, held=held),
+        P = (SQQ._forked(lambda: SF.plan(gmsh, faces_, size_of, fmin=fmin, high=high_, rings=aside, held=held,
+                                                 pinned=pinned),
                          SF.PLAN_S) if SF.STRIPS else SF.Plan())
         _FEAT_TRIED[0] = _FEAT_TRIED[0] or bool(P.mapped) or bool(aside)
         P.rings = bool(SF.RINGS)
@@ -6881,6 +6885,28 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 high=float(high_s) / mm if high_s is not None else None,
                 skip={w.annulus for w in rings} | {w.box for w in rings if w.box})
             _SLOT_WHY[0] = dict(slot_why)
+        cut_rings: list[dict] = []
+        if (SF.CUT_RINGS and whole_clean and SQQ.IN_MODEL and kind != "triangles"
+                and structure not in ("free", "no_washers")):
+            # SHMESH-162: a round hole too close to an edge for a whole ring - the washer step refused it - takes a
+            # ring cut by that edge (its outer row there the edge itself, the strip beside it meeting it node to node)
+            low_r, high_r = (sizing or {}).get("low_mm"), (sizing or {}).get("high_mm")
+            try:
+                cut_rings, cut_why = SF.imprint_cut_rings(
+                    gmsh, tag_of, {t: float(rows[k]["size_mm"]) / mm for t, k in tag_of.items()},
+                    low=float(low_r) / mm if low_r is not None else None,
+                    high=float(high_r) / mm if high_r is not None else None,
+                    skip={w.annulus for w in rings} | {w.box for w in rings if w.box}
+                    | {int(x["annulus"]) for x in slot_rings},
+                    ringed={int(c) for w in rings for c in w.hole_after} | set(block_holes)
+                    | {int(c) for x in slot_rings for c in x["hole"]})
+            except Exception as exc_c:  # noqa: BLE001 - a cut ring never costs the mesh
+                cut_rings, cut_why = [], {f"failed ({type(exc_c).__name__})": 1}
+            kinds_c: dict[str, int] = {}
+            for x in cut_rings:
+                kinds_c[str(x["kind"])] = kinds_c.get(str(x["kind"]), 0) + 1
+            _CUT_WHY[0] = {"made": len(cut_rings), "kinds": kinds_c, "why": dict(cut_why),
+                           "nodes": [int(sum(x["counts"][c] for c in x["hole"])) for x in cut_rings]}
         washer_holes = {c for w in rings for c in w.hole_after} | block_holes
         # SHMESH-1/2: a constant size per face; SHMESH-3/4/6: curves sized by curvature, grown at GROWTH
         fields = []
@@ -7331,6 +7357,17 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         held_counts: set[int] = set()        # SHMESH-120: curves whose counts a step set (SHMESH-119's rims)
         in_model = bool(whole_clean and SQQ.IN_MODEL)     # (SHMESH-120: the whole part's quad mesh in the model)
         washer_curves = ST.set_counts(gmsh, rings, even=in_model)
+        cut_counts: dict[int, int] = {}
+        if cut_rings:
+            # (SHMESH-162: a cut ring's curves at its counts, held like a washer's - the strip beside it meets them)
+            have_c = {int(c) for _d, c in gmsh.model.getEntities(1)}
+            for x in cut_rings:
+                for c, k in x["counts"].items():
+                    if int(c) in have_c:
+                        cut_counts[int(c)] = int(k)
+                        gmsh.model.mesh.setTransfiniteCurve(int(c), int(k) + 1)
+            washer_curves = set(washer_curves) | set(cut_counts)
+        cut_ann = {int(x["annulus"]) for x in cut_rings}
         band_of: dict[int, ST.Band] = {}
         for bd in bands:
             if bd.face in tag_of and bd.face not in grids and ST.band_counts(
@@ -7367,7 +7404,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 if whole_clean:
                     # SHMESH-116: every face, the narrow strips too, but a washer's ring and box (their curves pinned);
                     # only the curves gmsh asked finer and the washers' stay pinned
-                    ring_faces_c = {w.annulus for w in rings} | {w.box for w in rings if w.box}
+                    ring_faces_c = {w.annulus for w in rings} | {w.box for w in rings if w.box} | cut_ann
                     clean_cand = sorted(t for t in tag_of if t not in ring_faces_c)
                     clean_pinned = set(fine_curves) | set(washer_curves)
                 elif SQQ.REGION:
@@ -7443,6 +7480,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     k_h = int(sum(len(x) for x in n_h) // 2) if n_h else 0
                     if k_h:
                         hold_n[c_h] = k_h
+                hold_n.update(cut_counts)       # (SHMESH-162: as planned, whatever the first mesh made)
                 rims_: set[int] = set()
                 if SQQ.IN_MODEL_HOLD_RIMS:
                     # SHMESH-125: the part's free rims keep the first mesh's counts (evened): a bend's ends carry the
@@ -7486,7 +7524,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 if budget_w < WHOLE_MIN_S:
                     raise _WholeRefused({"why": {"no time left for the quad re-mesh": 1}})
                 try:
-                    ann_ = {w.annulus for w in rings}
+                    ann_ = {w.annulus for w in rings} | cut_ann
                     small_ = (SQQ.small_faces(gmsh, [t for t in clean_faces if t not in ann_],
                                               {t: float(rows[tag_of[t]]["size_mm"]) / mm for t in clean_faces})
                               if SQQ.IN_MODEL_SMALL else set())
@@ -7499,7 +7537,24 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     slot_ann = {int(x["annulus"]) for x in slot_rings}
                     # (the rims' and narrow ends' first-mesh counts are soft: a strip's own rows win there)
                     feat_ = _feature_plan(gmsh, clean_faces, fsize_w, ann_ | set(small_) | slot_ann, sizing, mm,
-                                          {c: k for c, k in hold_n.items() if c not in rims_})
+                                          {c: k for c, k in hold_n.items() if c not in rims_}, pinned=set(cut_counts))
+                    if feat_ is not None and cut_rings:
+                        # SHMESH-162: the cut rings kept out and zipped as one row, their curves held at their counts
+                        for x in cut_rings:
+                            feat_.hide.add(int(x["annulus"]))
+                            feat_.slot_rows.add(int(x["annulus"]))
+                            feat_.steps[int(x["annulus"])] = f"ring cut by an edge ({x['kind']}): one row of quads"
+                            if SF.CUT_KEEP_PIECES:
+                                # (the cut face's other pieces kept out with it: the strips beside them take their
+                                # counts through them, whatever the quad mesher laid along its runs)
+                                for c_c in x["ring"]:
+                                    for f_c in gmsh.model.getAdjacencies(1, int(c_c))[0]:
+                                        if int(f_c) not in cut_ann and int(f_c) in set(clean_faces):
+                                            feat_.hide.add(int(f_c))
+                                            feat_.steps.setdefault(int(f_c), "beside a cut ring: meshed after it")
+                        for c_c, k_c in cut_counts.items():
+                            feat_.hold[c_c] = k_c
+                            feat_.exact.pop(c_c, None)
                     if feat_ is not None and slot_rings:
                         # SHMESH-149: the slots' rings kept out with the strips, their curves held at their counts
                         for x in slot_rings:
@@ -7517,7 +7572,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                                                low=float(low_w) / mm if low_w is not None else None,
                                                face_size=fsize_w,
                                                as_tri={t for t in clean_faces if tag_of.get(t) in _TRI_FACES[0]},
-                                               place=placed_, features=features)
+                                               place=placed_, features=features, rows_kept=cut_ann,
+                                               pinned=set(cut_counts))
                     feat_off = None
                     try:
                         clean_done = whole_(feat_, budget_w)
@@ -7528,6 +7584,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                         # without them, and why is told
                         feat_off = f"{type(exc_f).__name__}: {str(exc_f)[:120]}"
                         clean_done = whole_(None, _whole_left(time.monotonic() - t_whole))
+                    if _CUT_WHY[0]:
+                        clean_done["cut_rings"] = dict(_CUT_WHY[0])
                     if feat_ is not None:
                         clean_done["feature_steps"] = _feature_steps(feat_, tag_of, owners, rings)
                         if feat_off:
@@ -9080,7 +9138,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     "biggest_faces", "as_triangles_faces", "as_rows_faces", "rows_zipped", "as_triangles_refused",
                     "as_triangles_detail", "rows_not_zipped", "strip_faces", "strip_seen", "strip_detail",
                     "strip_not_triangles", "count_from_size", "strips_meshed", "strips_not_meshed",
-                    "features", "feature_steps", "features_off", "strips_released", "strips_made", "untangled")
+                    "features", "feature_steps", "features_off", "strips_released", "strips_made", "untangled",
+                    "cut_rings", "ring_curves_early", "sliver_ends")
                  if clean_done.get(k_) is not None})
             quality["structure"]["clean_free"]["switches"] = {"region": True, "whole": whole_clean, "washers": bool(whole_clean and SQQ.WHOLE_WASHERS),
                                                               "topo": SQQ.REGION_TOPO,
