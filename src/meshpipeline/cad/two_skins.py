@@ -945,19 +945,34 @@ def _rim_walls(skin, reach: float) -> list:
             continue
         c3, c2 = BRepAdaptor_Curve(e), BRepAdaptor_Curve2d(e, skin)
         n = 17
-        lo_, hi_ = TColgp_Array1OfPnt(1, n), TColgp_Array1OfPnt(1, n)
-        for k, t in enumerate(np.linspace(c3.FirstParameter(), c3.LastParameter(), n)):
+        qs, ds = [], []
+        for t in np.linspace(c3.FirstParameter(), c3.LastParameter(), n):
             uv = c2.Value(float(t))
             pr = BRepLProp_SLProps(srf, uv.X(), uv.Y(), 1, 1e-9)
             if not pr.IsNormalDefined():
                 break
             nn = pr.Normal()
             p = c3.Value(float(t))
-            q = np.array([p.X(), p.Y(), p.Z()])
-            d = flip * reach * np.array([nn.X(), nn.Y(), nn.Z()])
-            lo_.SetValue(k + 1, gp_Pnt(*map(float, q - d)))
-            hi_.SetValue(k + 1, gp_Pnt(*map(float, q + d)))
+            qs.append(np.array([p.X(), p.Y(), p.Z()]))
+            ds.append(flip * reach * np.array([nn.X(), nn.Y(), nn.Z()]))
         else:
+            # (each wall carried on past its edge's ends by the reach, along the edge: the walls of two edges meeting at
+            # a corner of the rim overlap there, so a thin strip past the corner is cut off whole)
+            for at, nxt in ((0, 1), (-1, -2)):
+                tg = qs[at] - qs[nxt]
+                ln_ = float(np.linalg.norm(tg))
+                if ln_ > 0:
+                    q_end = qs[at] + reach * tg / ln_
+                    if at == 0:
+                        qs.insert(0, q_end)
+                        ds.insert(0, ds[0])
+                    else:
+                        qs.append(q_end)
+                        ds.append(ds[-1])
+            lo_, hi_ = TColgp_Array1OfPnt(1, len(qs)), TColgp_Array1OfPnt(1, len(qs))
+            for k, (q, d) in enumerate(zip(qs, ds, strict=True)):
+                lo_.SetValue(k + 1, gp_Pnt(*map(float, q - d)))
+                hi_.SetValue(k + 1, gp_Pnt(*map(float, q + d)))
             try:
                 a = BRepBuilderAPI_MakeEdge(GeomAPI_PointsToBSpline(lo_).Curve()).Edge()
                 b = BRepBuilderAPI_MakeEdge(GeomAPI_PointsToBSpline(hi_).Curve()).Edge()
@@ -970,7 +985,26 @@ def _rim_walls(skin, reach: float) -> list:
     return walls
 
 
-RIM_PAST_SHARE = 0.3
+RIM_PAST_MIDDLE = 0.002
+
+
+def _middles_past(face, skin, t_u: float) -> float:
+    """How far past the skin the middles of the face's own triangles lie, at the median (own units)."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.TopLoc import TopLoc_Location
+
+    BRepMesh_IncrementalMesh(face, 0.05 * t_u, False, 0.3)
+    tri = BRep_Tool.Triangulation_s(face, TopLoc_Location())
+    if tri is None or tri.NbTriangles() == 0:
+        return 0.0
+    mids = []
+    for k in range(1, tri.NbTriangles() + 1):
+        a, b, c = tri.Triangle(k).Get()
+        p = [tri.Node(x) for x in (a, b, c)]
+        mids.append([sum(q.X() for q in p) / 3, sum(q.Y() for q in p) / 3, sum(q.Z() for q in p) / 3])
+    mids = np.array(mids)[:: max(1, len(mids) // 60)]
+    return float(np.median(_past(mids, skin, 0.5 * t_u)))
 
 
 def _cut_at_rims(made: list, fa, fb, t_u: float) -> tuple[list, float]:
@@ -1014,14 +1048,13 @@ def _cut_at_rims(made: list, fa, fb, t_u: float) -> tuple[list, float]:
             while ex.More():
                 subs.append(TopoDS.Face_s(ex.Current()))
                 ex.Next()
-            # (a piece is past the skin when it reaches past it and RIM_PAST_SHARE of its points lie past it at all:
-            # the strip a thin overrun leaves touches the rim all along its cut side, so its median reads nought)
+            # (a piece is past the skin when the middles of its own small triangles lie past it, most of them: a
+            # thin strip touches the rim all along its cut side, so its edge points read nought - its triangles'
+            # middles all lie inside it, past the rim)
             keep = []
-            for s in subs:
-                pts = _over_points(s)
-                past = _past(pts, skin, 0.5 * t_u) if len(pts) else np.zeros(1)
-                if float(past.max()) <= OVER_WALLS * t_u or float(np.mean(past > 0.002 * t_u)) < RIM_PAST_SHARE:
-                    keep.append(s)
+            for s_ in subs:
+                if _middles_past(s_, skin, t_u) <= RIM_PAST_MIDDLE * t_u:
+                    keep.append(s_)
             out.extend(keep if keep else [m])
         pieces = [g for g in out if ms._area(g) > 1e-6 * t_u * t_u]
     return pieces, (_worst_past(pieces, fa, fb, t_u) if pieces else math.inf)
