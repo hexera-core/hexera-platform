@@ -741,6 +741,25 @@ def _report(outcomes: list[Outcome]) -> None:
         elif o.sc.must_refuse and o.approved:
             print("LEAKED", o.sc.label, o.sc.must_refuse, o.sc.patches)
 
+def _takes_no_boundary_declaration(engine: str, purpose: str) -> bool:
+    """True when the engine's OWN limits admit no boundary of any role for this purpose.
+
+    bodyfit is the first such engine, and it is not a gap in it: `snappyHexMesh` on this route
+    writes the whole outer boundary as ONE patch, and nothing downstream can split or rename it,
+    so a declaration is undeliverable by construction. It used to be accepted anyway - the limits
+    loop skipped `role == "wall"` and the wall-arity rule sits behind `len(walls) > 1`, so a
+    single declared wall passed every check - and the customer who answered intake's own naming
+    question got a mesh built for hours and then refused by the blocking `patch_contract` gate.
+
+    Read off the spec rather than listed by name here, so a second engine of this shape is covered
+    the day it is registered.
+    """
+    from meshpipeline.engines.purposes import topology_of
+    from meshpipeline.engines.registry import get_spec
+
+    limits = get_spec(engine).boundary_limits_for(topology_of(purpose or ""))
+    return bool(limits) and all(int(n) == 0 for n in limits.values())
+
 
 def test_what_the_user_approves_is_what_every_engine_delivers(world):
     outcomes = [walk(world, sc, world.root / f"case_{i}" / "attempt_1")
@@ -764,6 +783,20 @@ def test_what_the_user_approves_is_what_every_engine_delivers(world):
     # feature the fixes cover was delivered at least once
     delivered = {(o.sc.engine, o.sc.purpose) for o in outcomes if o.approved}
     for engine, purpose, _ik, _dim in _combos():
+        if _takes_no_boundary_declaration(engine, purpose):
+            # NOT VACUOUS EITHER, and the opposite assertion. An engine that admits no boundary
+            # cannot deliver one, so "delivered something" is the wrong bar: what has to hold is
+            # that every scenario was REFUSED, and the `silent` check above already holds all of
+            # them to saying why. A pair that quietly delivered some and refused others would be
+            # the real defect, and this is what catches it.
+            mine = [o for o in outcomes
+                    if o.sc.engine == engine and o.sc.purpose == purpose]
+            assert mine, f"no {engine}/{purpose} scenario was generated, so nothing was tested"
+            leaked_here = [o.sc.label for o in mine if o.approved]
+            assert not leaked_here, (
+                f"{engine}/{purpose} admits no boundary of any role, yet these declarations were "
+                f"approved: {leaked_here[:6]}")
+            continue
         assert (engine, purpose) in delivered, f"no {engine}/{purpose} declaration was approved"
     for feature in ("reserved", "ground", "multi_wall", "symmetry", "meet_after_cleaning"):
         assert any(o.approved and feature in o.sc.features for o in outcomes), \
