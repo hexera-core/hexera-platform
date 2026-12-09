@@ -1145,7 +1145,7 @@ def _middles_past(face, skin, t_u: float) -> float:
     return float(np.median(_past(mids, skin, 0.5 * t_u)))
 
 
-def _cut_at_rims(made: list, fa, fb, t_u: float) -> tuple[list, float]:
+def _cut_at_rims(made: list, fa, fb, t_u: float, overrun_only: bool = False) -> tuple[list, float]:
     """OVERLAP_TRIM's second way, with no offset of a skin (one past its bend's radius fails): each skin's edges
     swept along its normals (_rim_walls) split the mid-faces; the pieces past that skin are left out. (the pieces,
     how far they still run past a skin)."""
@@ -1194,11 +1194,17 @@ def _cut_at_rims(made: list, fa, fb, t_u: float) -> tuple[list, float]:
             # wider than the overrun measured)
             a_m = abs(ms._area(m))
             keep = []
+            body = max(subs, key=lambda x: abs(ms._area(x))) if subs else None
             for s_ in subs:
                 a_s = abs(ms._area(s_))
                 wide = 2.0 * a_s / max(_outline([s_]), 1e-12)
-                sliver = (len(subs) > 1 and a_s <= RIM_DROP_SHARE * a_m
-                          and wide <= CUT_WIDE_PAST * worst)
+                if overrun_only:
+                    # (SURF-23's put-back: any piece past the skin goes, whatever its size - but never the body, the
+                    # largest piece of the face)
+                    sliver = len(subs) > 1 and s_ is not body
+                else:
+                    sliver = (len(subs) > 1 and a_s <= RIM_DROP_SHARE * a_m
+                              and wide <= CUT_WIDE_PAST * worst)
                 if not sliver or _middles_past(s_, skin, t_u) <= RIM_PAST_MIDDLE * t_u:
                     keep.append(s_)
             out.extend(keep if keep else [m])
@@ -1206,17 +1212,41 @@ def _cut_at_rims(made: list, fa, fb, t_u: float) -> tuple[list, float]:
     return pieces, (_worst_past(pieces, fa, fb, t_u) if pieces else math.inf)
 
 
-def _gentle_cut(made: list, fa, fb, t_u: float) -> list | None:
-    """SURF-23: a put-back pair's mid-faces cut at the skins' rims, slivers only (_cut_at_rims: a piece at most
-    RIM_DROP_SHARE of its face, no wider than CUT_WIDE_PAST x the overrun), in a forked child; None when that cut is
-    not had, takes too much (_cut_took_too_much) or leaves it running farther past."""
+def _gentle_cut(made: list, fa, fb, t_u: float) -> tuple[list | None, str]:
+    """SURF-23: a put-back pair's mid-faces cut at the skins' rims, in a forked child - first slivers only
+    (_cut_at_rims: a piece at most RIM_DROP_SHARE of its face, no wider than CUT_WIDE_PAST x the overrun), then the
+    overrun only (every piece past a skin but the face's body, its largest piece). A cut is had only when it takes no
+    more than the overrun can hold (CUT_AREA_PAST x the overrun x the outline) and leaves it running less far past.
+    (the faces or None, what was done or why not)."""
     worst = _worst_past(made, fa, fb, t_u)
     if worst <= OVER_WALLS * t_u:
-        return None
-    cut, after = _bounded(lambda: _cut_at_rims(made, fa, fb, t_u), TRIM_DEADLINE_S)
-    if not cut or after >= worst or _cut_took_too_much(made, cut, worst, t_u) is not None:
-        return None
-    return list(cut)
+        return None, "it does not run past a skin"
+    a_made = sum(abs(_area_of(f)) for f in made)
+    allowed = CUT_AREA_PAST * worst * _outline(made)
+    whys = []
+    for name, only in (("slivers only", False), ("the overrun only", True)):
+        try:
+            cut, after = _bounded(lambda only_=only: _cut_at_rims(made, fa, fb, t_u, overrun_only=only_),
+                                  TRIM_DEADLINE_S)
+        except Exception as exc:  # noqa: BLE001 - the next way
+            whys.append(f"{name}: {type(exc).__name__}")
+            continue
+        taken = a_made - sum(abs(_area_of(f)) for f in cut)
+        if not cut:
+            whys.append(f"{name}: nothing left")
+        elif after >= worst:
+            whys.append(f"{name}: still {after / t_u:.2f} walls past")
+        elif taken > allowed + 1e-9 * a_made:
+            whys.append(f"{name}: it took {taken:.3g} of {a_made:.3g} (the overrun holds {allowed:.3g})")
+        else:
+            return list(cut), f"{name}, {taken:.3g} of {a_made:.3g} taken, {after / t_u:.2f} walls past after"
+    return None, "; ".join(whys)
+
+
+def _area_of(f) -> float:
+    from meshpipeline.cad import midsurface as ms
+
+    return float(ms._area(f))
 
 
 def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: float = 600.0) -> Skins:
@@ -1481,17 +1511,17 @@ def _kept(got, made_of: dict, snaps: dict, t_u: float, mm: float = 1.0, tries: d
         # sew there - the gentle cut first, slivers only, kept when the maker's face is still KEPT_SHARE in it)
         if recut is not None and by[i] == next(iter(snaps), None):
             try:
-                gentle = recut(i, made_of[i])
+                gentle, why = recut(i, made_of[i])
             except Exception as exc:  # noqa: BLE001 - as made
-                logger.debug("two skins: pair %d's gentle cut failed (%s)", i, exc)
-                gentle = None
+                gentle, why = None, f"{type(exc).__name__}: {str(exc)[:80]}"
             if gentle:
+                back[i] = list(gentle)
                 P, W = pts[i]
                 share = 1.0 if not len(P) or W.sum() <= 0 else \
                     float(W[_hits(P, gentle, [ms._box(f) for f in gentle], tol)].sum() / W.sum())
-                if share >= KEPT_SHARE:
-                    back[i] = list(gentle)
-                    how = f"cut gently (slivers only, {100.0 * share:.0f}% kept)"
+                how = f"cut gently ({why}; {100.0 * share:.0f}% of the maker's face covered)"
+            else:
+                how = f"as its maker made it (no gentle cut: {why})"
         logger.warning("two skins: pair %d kept only %.0f%% of its mid-face (%.1f of %.1f mm2): put back %s; taken "
                        "by %s", i, 100.0 * now[i], area[i] * now[i] * mm * mm, area[i] * mm * mm, how, by[i])
     # (the pair's own faces out - those still marked as its - and its maker's faces in)
@@ -1509,11 +1539,61 @@ def _kept(got, made_of: dict, snaps: dict, t_u: float, mm: float = 1.0, tries: d
     got.mids = [got.mids[k] for k in keep]
     got.mid_t_mm = [got.mid_t_mm[k] for k in keep]
     got.mid_pair = [got.mid_pair[k] for k in keep]
+    rest_boxes = [ms._box(f) for f in got.mids]
     for i in sorted(bad):
-        for f in back[i]:
+        for f in _put_back_checked(i, back[i], area[i], got.mids, got.mid_pair, rest_boxes, t_u, mm):
             got.mids.append(f)
             got.mid_t_mm.append(t_of.get(i, got.pairs[i].thickness_mm))
             got.mid_pair.append(i)
+
+
+#: SURF-23: a put-back face whose nearest other mid-face is farther than this share of the wall shares no edge with
+#: the rest - it floats
+KEPT_FLOAT_WALLS = 0.01
+
+
+def _put_back_checked(i: int, faces: list, made_area: float, mids: list, pairs: list, boxes: list, t_u: float,
+                      mm: float) -> list:
+    """SURF-23: a put-back pair's faces, checked against the model left: each one's area lying over another pair's
+    mid-face (within OVERLAP_ON walls, inside it) is measured and told; a piece that shares no edge with the rest (no
+    other mid-face within KEPT_FLOAT_WALLS walls) is dropped when it is a sliver (at most RIM_DROP_SHARE of the
+    pair's maker area), else kept and told. The faces to put in."""
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+
+    from meshpipeline.cad import midsurface as ms
+
+    out = []
+    a2 = mm * mm
+    for f in faces:
+        a_f = abs(ms._area(f))
+        others = [k for k, pr in enumerate(pairs) if pr != i]
+        P, W = _kept_points([f], t_u)
+        over = 0.0
+        if len(P) and W.sum() > 0 and others:
+            hit = _hits(P, [mids[k] for k in others], [boxes[k] for k in others], OVERLAP_ON * t_u)
+            over = a_f * float(W[hit].sum() / W.sum())
+        lo, hi = ms._box(f)
+        gap = math.inf
+        for k, g in enumerate(mids):
+            glo, ghi = boxes[k]
+            if np.any(glo > hi + t_u) or np.any(ghi < lo - t_u):
+                continue
+            d = BRepExtrema_DistShapeShape(f, g)
+            if d.IsDone() and d.NbSolution():
+                gap = min(gap, float(d.Value()))
+                if gap <= KEPT_FLOAT_WALLS * t_u:
+                    break
+        floats = gap > KEPT_FLOAT_WALLS * t_u
+        if over > 0.0 or floats:
+            logger.warning("two skins: pair %d put back: a face of %.1f mm2 lies %.1f mm2 over other pairs' mid-faces%s",
+                           i, a_f * a2, over * a2,
+                           "" if not floats else (f" and shares no edge with the rest ({gap * mm:.2f} mm off): "
+                                                  + ("dropped (a sliver)" if a_f <= RIM_DROP_SHARE * made_area
+                                                     else "kept")))
+        if floats and a_f <= RIM_DROP_SHARE * made_area:
+            continue
+        out.append(f)
+    return out
 
 
 def _pair_table(got, made_of: dict, tries: dict, area: dict, cut_area: dict, end_area: dict, now: dict, by: dict,

@@ -568,3 +568,26 @@ def test_surf23_a_pair_the_cut_took_is_put_back_cut_gently_at_the_rim():
 
     assert got.restored == {0: "the cut to where both skins are"}
     assert sum(ms._area(f) for f in got.mids) == pytest.approx(40.0 * 30.0, rel=1e-3)   # (the 2 mm overrun left out)
+
+
+def test_surf23_a_put_back_cut_takes_the_whole_overrun_but_never_the_body():
+    from meshpipeline.cad import midsurface as ms
+
+    t = 4.15
+    # (the maker's face runs 15 mm past both skins - more than a sliver: the overrun goes, the 40 mm body stays)
+    fa, fb = _plate(0.0, 40.0, y1=30.0), _plate(0.0, 40.0, z=t, y1=30.0)
+    made = _plate(0.0, 55.0, z=t / 2, y1=30.0)
+    cut, why = TS._gentle_cut([made], fa, fb, t)
+    assert cut is not None and why.startswith("the overrun only"), why
+    assert sum(ms._area(f) for f in cut) == pytest.approx(40.0 * 30.0, rel=1e-3)
+
+
+def test_surf23_a_put_back_piece_that_shares_no_edge_is_dropped_when_a_sliver():
+    from meshpipeline.cad import midsurface as ms
+
+    t = 4.15
+    # (a pair put back as a body joined to its neighbour and a 60 mm2 scrap 10 mm off anything: the scrap goes)
+    wide = _plate(0.0, 40.0, z=t / 2, y1=30.0)
+    body, scrap = _plate(40.0, 60.0, z=t / 2, y1=30.0), _plate(70.0, 72.0, z=t / 2, y1=30.0)
+    got = TS._put_back_checked(1, [body, scrap], 660.0, [wide], [0], [ms._box(wide)], t, 1.0)
+    assert len(got) == 1 and got[0].IsSame(body)
