@@ -1303,48 +1303,66 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
             logger.warning("two skins: the holes on slopes were not rounded out (%s: %s)", type(exc).__name__,
                            str(exc)[:200])
     snaps["rounding the holes on slopes"] = (list(got.mids), list(got.mid_pair))
-    if _junctions_on() and len(got.mids) > 1:
-        t_u = got.thickness_mm / mm
+
+    def guard(put_back: bool, when: str) -> set:
+        if not (KEPT and (made_of or tries_of)):
+            return set()
         try:
-            made, rec = _bridges_kept(got.mids, t_u)
-        except Exception as exc:  # noqa: BLE001 - the junctions as the pairs left them, and told by the sewing
-            logger.warning("two skins: the junctions between pairs were not bridged (%s: %s)", type(exc).__name__,
-                           str(exc)[:200])
-            made, rec = [], {}
-        rec = rec or {}
-        src = rec.get("mids_from")
-        if src is not None:                # (mid-faces lying over each other were cut back: those come first)
-            got.mids, made = made[:len(src)], made[len(src):]
-            got.mid_t_mm = [got.mid_t_mm[i] for i in src]
-            got.mid_pair = [got.mid_pair[i] for i in src]
-        for f, (k, length, gap) in zip(made, rec.get("made") or [], strict=False):
-            got.mids.append(f)
-            k_ = k if k >= 0 else 0
-            got.mid_t_mm.append(got.mid_t_mm[k_])
-            got.mid_pair.append(got.mid_pair[k_])
-            got.bridges += 1
-            got.bridged_mm += length * mm
-            got.bridge_gap_mm = max(got.bridge_gap_mm, gap * mm)
-        got.bridge_kinds = dict(rec.get("kinds") or {})
-        got.bridges_refused = dict(rec.get("refused") or {})
-        if rec.get("slow"):
-            logger.warning("two skins: %d junction step(s) ran past %.0f CPU s and were passed over, the rest kept: %s",
-                           len(rec["slow"]), JOIN_DEADLINE_S, "; ".join(rec["slow"])[:400])
-        # (told always, made or not: the run's log says what the junctions got)
-        logger.warning("two skins: junctions bridged: %d (%s), %.0f mm, gaps up to %.2f mm; refused: %d (%s)",
-                       got.bridges, ", ".join(f"{v} {k}" for k, v in got.bridge_kinds.items()) or "none",
-                       got.bridged_mm, got.bridge_gap_mm, sum(got.bridges_refused.values()),
-                       "; ".join(f"{v} {k}" for k, v in got.bridges_refused.items()) or "none")
-    elif not _junctions_on():
-        logger.warning("two skins: junction bridges off (%s=0)", JOIN_ENV)
-    if KEPT and (made_of or tries_of):
-        try:
-            _kept(got, made_of, snaps, got.thickness_mm / mm, mm=mm, tries=tries_of,
-                  recut=lambda i, fs: _gentle_cut(fs, faces[got.pairs[i].a], faces[got.pairs[i].b],
-                                                  got.pairs[i].thickness_mm / mm))
+            return _kept(got, made_of, snaps, got.thickness_mm / mm, mm=mm, tries=tries_of, put_back=put_back,
+                         when=when, recut=lambda i, fs: _gentle_cut(fs, faces[got.pairs[i].a], faces[got.pairs[i].b],
+                                                                    got.pairs[i].thickness_mm / mm))
         except Exception as exc:  # noqa: BLE001 - not checked: told
             logger.warning("two skins: the mid-faces were not checked against their makers' (%s: %s)",
                            type(exc).__name__, str(exc)[:200])
+            return set()
+
+    def junctions() -> None:
+        if _junctions_on() and len(got.mids) > 1:
+            t_u = got.thickness_mm / mm
+            try:
+                made, rec = _bridges_kept(got.mids, t_u)
+            except Exception as exc:  # noqa: BLE001 - the junctions as the pairs left them, and told by the sewing
+                logger.warning("two skins: the junctions between pairs were not bridged (%s: %s)", type(exc).__name__,
+                               str(exc)[:200])
+                made, rec = [], {}
+            rec = rec or {}
+            src = rec.get("mids_from")
+            if src is not None:                # (mid-faces lying over each other were cut back: those come first)
+                got.mids, made = made[:len(src)], made[len(src):]
+                got.mid_t_mm = [got.mid_t_mm[i] for i in src]
+                got.mid_pair = [got.mid_pair[i] for i in src]
+            for f, (k, length, gap) in zip(made, rec.get("made") or [], strict=False):
+                got.mids.append(f)
+                k_ = k if k >= 0 else 0
+                got.mid_t_mm.append(got.mid_t_mm[k_])
+                got.mid_pair.append(got.mid_pair[k_])
+                got.bridges += 1
+                got.bridged_mm += length * mm
+                got.bridge_gap_mm = max(got.bridge_gap_mm, gap * mm)
+            got.bridge_kinds = dict(Counter(got.bridge_kinds) + Counter(rec.get("kinds") or {}))  # (both runs)
+            got.bridges_refused = dict(rec.get("refused") or {})
+            if rec.get("slow"):
+                logger.warning("two skins: %d junction step(s) ran past %.0f CPU s and were passed over, the rest kept: %s",
+                               len(rec["slow"]), JOIN_DEADLINE_S, "; ".join(rec["slow"])[:400])
+            # (told always, made or not: the run's log says what the junctions got)
+            logger.warning("two skins: junctions bridged: %d (%s), %.0f mm, gaps up to %.2f mm; refused: %d (%s)",
+                           got.bridges, ", ".join(f"{v} {k}" for k, v in got.bridge_kinds.items()) or "none",
+                           got.bridged_mm, got.bridge_gap_mm, sum(got.bridges_refused.values()),
+                           "; ".join(f"{v} {k}" for k, v in got.bridges_refused.items()) or "none")
+        elif not _junctions_on():
+            logger.warning("two skins: junction bridges off (%s=0)", JOIN_ENV)
+
+    # SURF-23: a pair the cut or the holes took is put back BEFORE the junctions, which then split, snap, cut back and
+    # bridge it like any other (put back after them, a maker's face of the same area as the cut one broke a band: the
+    # junctions' work on its edges - split at the neighbours' corners, seams made one, overlaps cut back - was gone)
+    if guard(True, "before the junctions"):
+        snaps = {k: (list(got.mids), list(got.mid_pair)) for k in snaps}
+    junctions()
+    # (one the junctions took is put back after them, and the junctions are run once more over the whole, so it
+    # joins its neighbours as the others do; then told only)
+    if guard(True, "after the junctions"):
+        junctions()
+        guard(False, "after the junctions again")
     got.seconds += time.time() - started
     return got
 
@@ -1466,7 +1484,7 @@ def _covered(P: np.ndarray, W: np.ndarray, faces: list, boxes: list, tol: float)
 
 
 def _kept(got, made_of: dict, snaps: dict, t_u: float, mm: float = 1.0, tries: dict | None = None,
-          recut=None) -> None:
+          recut=None, put_back: bool = True, when: str = "at the end") -> set:
     """KEPT (SURF-23): each pair's share of its maker's mid-face left in the model; a pair under KEPT_SHARE (or the
     pairs losing most, while the whole is under KEPT_TOTAL) put back to its maker's faces, told with the step; every
     pair's row logged."""
@@ -1527,11 +1545,13 @@ def _kept(got, made_of: dict, snaps: dict, t_u: float, mm: float = 1.0, tries: d
                 break
     cut_area = own_area(*first) if first is not None else {}
     end_area = own_area(got.mids, got.mid_pair)
-    _pair_table(got, made_of, tries, area, cut_area, end_area, now, by, bad, mm, small)
+    if not put_back:
+        bad = set()
+    _pair_table(got, made_of, tries, area, cut_area, end_area, now, by, bad, mm, small, when)
     if not bad:
         logger.info("two skins: every pair keeps its mid-face (%.1f%% of the cut mid-faces' area in the model)",
                     100.0 * left / max(total, 1e-12))
-        return
+        return set()
     back: dict = {}
     for i in sorted(bad):
         got.restored[i] = by[i]
@@ -1575,6 +1595,7 @@ def _kept(got, made_of: dict, snaps: dict, t_u: float, mm: float = 1.0, tries: d
             got.mids.append(f)
             got.mid_t_mm.append(t_of.get(i, got.pairs[i].thickness_mm))
             got.mid_pair.append(i)
+    return bad
 
 
 #: SURF-23: a put-back face whose nearest other mid-face is farther than this share of the wall shares no edge with
@@ -1627,7 +1648,7 @@ def _put_back_checked(i: int, faces: list, made_area: float, mids: list, pairs: 
 
 
 def _pair_table(got, made_of: dict, tries: dict, area: dict, cut_area: dict, end_area: dict, now: dict, by: dict,
-                bad: set, mm: float, small: set = frozenset()) -> None:
+                bad: set, mm: float, small: set = frozenset(), when: str = "at the end") -> None:
     """SURF-23: one WARNING table, a row per pair: each maker tried (its area, or why it gave none), the area its
     maker gave, after the cut to where both skins are, at the end (the pair's own faces), the share of the maker's
     faces still in the model, the step that took it, and what was done. Areas in mm2."""
@@ -1648,7 +1669,7 @@ def _pair_table(got, made_of: dict, tries: dict, area: dict, cut_area: dict, end
         else:
             why = "spare (both faces have a mid-face by another pair)" if i in set(got.spare) else "NO MID-FACE"
             rows.append(f"  {i:4d} | {'-':>9s} | {'-':>9s} | {'-':>9s} |    - | {why} | {tried}")
-    logger.warning("two skins: mid-faces by pair (mm2) - pair | maker gave | after the cut | at the end | kept | "
+    logger.warning(f"two skins: mid-faces by pair, {when} (mm2) - pair | maker gave | after the cut | now | kept | "
                    "done | taken by | makers tried; %d pairs, %d with a mid-face, %.1f made, %.1f at the end, %d put "
                    "back, %d with none\n%s", len(got.pairs), len(made_of), sum_made * a2, sum_end * a2, len(bad),
                    len(got.no_mid), "\n".join(rows))

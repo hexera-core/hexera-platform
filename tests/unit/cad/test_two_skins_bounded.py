@@ -603,3 +603,59 @@ def test_surf23_the_share_kept_reads_the_area_kept(x1):
     P, W = TS._kept_points([made], t)
     share = W[TS._hits(P, [cut], [ms._box(cut)], TS.KEPT_WALLS * t)].sum() / W.sum()
     assert share == pytest.approx(x1 / 100.0, abs=0.05)
+
+
+def test_surf23_a_pair_the_holes_took_is_put_back_before_the_junctions_join_it(monkeypatch):
+    t = 4.0
+    # (two pairs side by side; rounding the holes loses the second pair's mid-face. It must be back in the model
+    # when the junctions run, so they split, snap and bridge it like the rest - put back after them, its edges were
+    # not the ones its neighbours were joined to)
+    faces = [_plate(0.0, 40.0, y1=30.0), _plate(0.0, 40.0, z=t, y1=30.0),
+             _plate(40.0, 80.0, y1=30.0), _plate(40.0, 80.0, z=t, y1=30.0)]
+    got = TS.Skins(thickness_mm=t)
+    got.pairs = [TS.Pair(0, 1, t, 0.0, 1), TS.Pair(2, 3, t, 0.0, 1)]
+
+    def lose_second(_faces, g, mm_per_unit):
+        keep = [k for k, i in enumerate(g.mid_pair) if i != 1]
+        g.mids = [g.mids[k] for k in keep]
+        g.mid_t_mm = [g.mid_t_mm[k] for k in keep]
+        g.mid_pair = [g.mid_pair[k] for k in keep]
+        return 0
+
+    seen: list = []
+
+    def junctions(mids, t_u):
+        seen.append(len(mids))
+        return [], {}
+
+    monkeypatch.setattr(TS, "_CHILD", [True])
+    monkeypatch.setattr(TS, "round_holes", lose_second)
+    monkeypatch.setattr(TS, "_bridges_kept", junctions)
+    monkeypatch.setattr(TS, "_junctions_on", lambda: True)
+    TS.mid_surface(faces, got, mm_per_unit=1.0)
+    assert got.restored == {1: "rounding the holes on slopes"}
+    assert seen and seen[0] == len(got.mids) and 1 in got.mid_pair
+    assert len(seen) == 1                            # (nothing taken by the junctions: they ran once)
+
+
+def test_surf23_a_pair_the_junctions_took_is_put_back_and_the_junctions_run_again(monkeypatch):
+    t = 4.0
+    faces = [_plate(0.0, 40.0, y1=30.0), _plate(0.0, 40.0, z=t, y1=30.0),
+             _plate(40.0, 80.0, y1=30.0), _plate(40.0, 80.0, z=t, y1=30.0)]
+    got = TS.Skins(thickness_mm=t)
+    got.pairs = [TS.Pair(0, 1, t, 0.0, 1), TS.Pair(2, 3, t, 0.0, 1)]
+    seen: list = []
+
+    def junctions(mids, t_u):
+        seen.append(len(mids))
+        if len(seen) == 1:                           # (the first run cuts the second pair's face away whole)
+            return [mids[0]], {"mids_from": [0]}
+        return list(mids), {"mids_from": list(range(len(mids)))}
+
+    monkeypatch.setattr(TS, "_CHILD", [True])
+    monkeypatch.setattr(TS, "ROUND_HOLES", False)
+    monkeypatch.setattr(TS, "_bridges_kept", junctions)
+    monkeypatch.setattr(TS, "_junctions_on", lambda: True)
+    TS.mid_surface(faces, got, mm_per_unit=1.0)
+    assert set(got.restored) == {1}
+    assert len(seen) == 2 and seen[1] == 2 and sorted(got.mid_pair) == [0, 1]
