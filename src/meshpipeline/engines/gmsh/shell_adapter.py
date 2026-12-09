@@ -4138,10 +4138,17 @@ def _stated(mesh: ShellMesh, rows: list[dict], facts: list[dict], mm: float) -> 
     return out
 
 
+#: SHMESH-161: a chain of free curves that does not close (a crack the mesh sews shut) is checked as a rim too
+RIM_OPEN_CHAINS = False
+
+
 def _rim_loops(gmsh, mm: float) -> list[dict]:
     """SHMESH-146: the model's free loops - its curves on one face only, joined at shared points - each as
     {"points": (n, 3) mm along its curves, "faces": the faces its curves bound}. A seam (a curve its one face runs
-    twice: a cylinder's) and a curve of no length (a cone's apex) are no rims."""
+    twice: a cylinder's) and a curve of no length (a cone's apex) are no rims. SHMESH-161: nor a chain of free curves
+    that does not close on itself (RIM_OPEN_CHAINS off) - a crack between faces that touch, which the mesh sews shut
+    (la_air_sk: one such chain on its end wall made every mesh "lose a hole", and the whole clean quad route was refused
+    for it); a hole's rim and a sheet's edge always close."""
     free = []
     for _d, c in gmsh.model.getEntities(1):
         up = gmsh.model.getAdjacencies(1, c)[0]
@@ -4166,8 +4173,19 @@ def _rim_loops(gmsh, mm: float) -> list[dict]:
                 parent[root(c)] = root(at_point[p])
             else:
                 at_point[p] = c
+    ends: dict[int, dict[int, int]] = {}
+    for c in free:
+        pts_ = [int(p) for p in gmsh.model.getAdjacencies(1, c)[1]]
+        if len(pts_) == 1:
+            pts_ = pts_ * 2
+        for p in pts_:
+            e_ = ends.setdefault(root(c), {})
+            e_[p] = e_.get(p, 0) + 1
+    open_ = {r_ for r_, e_ in ends.items() if any(k_ % 2 for k_ in e_.values())} if not RIM_OPEN_CHAINS else set()
     loops: dict[int, dict] = {}
     for c in free:
+        if root(c) in open_:
+            continue
         lo, hi = gmsh.model.getParametrizationBounds(1, c)
         length = float(gmsh.model.occ.getMass(1, c)) * mm
         n = int(min(RIM_SAMPLES_MAX, max(RIM_SAMPLES_MIN, math.ceil(length * RIM_SAMPLES_PER_MM))))

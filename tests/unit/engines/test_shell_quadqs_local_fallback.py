@@ -317,3 +317,23 @@ def test_a_fold_on_the_edge_of_a_face_is_swapped_with_its_neighbour(gm):
     got = SQQ._untangle(gm, res, [1], until=1e18)
     assert got["swapped"] == 1 and got["folded_after"] == 0
     assert not SQQ._in_model_measure(gm, res, [1], set())["folded"]
+
+
+def test_a_flat_quad_with_no_node_to_move_and_no_swap_is_split_into_two_triangles(gm):
+    # (SHMESH-159: one quad alone on a small face, a corner flat at 180 degrees - no inside node, no neighbour - split
+    # across the diagonal that leaves both triangles sound; the face keeps every other element)
+    occ = gm.model.occ
+    occ.addRectangle(-1, -1, 0, 4, 3)
+    occ.synchronize()
+    h = np.asarray([[0, 0, 0], [1, 0, 0], [2, 0, 0], [1, 1, 0]], dtype=float)
+    tags = np.arange(1, 5)
+    quads = np.asarray([[1, 2, 3, 4]], dtype=np.uint64)
+    e0 = np.zeros(0)
+    res = {"ents": {(1, 99): (tags, h.ravel(), e0, [], [], []),
+                    (2, 1): (np.zeros(0, dtype=np.int64), e0, e0, [3], [np.asarray([7])], [quads.ravel()])},
+           "count": {1: 1}}
+    assert SQQ._in_model_measure(gm, res, [1], set())["folded"]
+    got = SQQ._untangle(gm, res, [1], until=1e18)
+    assert got["split"] == 1 and got["folded_after"] == 0
+    m = SQQ._in_model_measure(gm, res, [1], set())
+    assert not m["folded"] and m["trias"] == 2 and m["elements"] == 2 and res["count"][1] == 2

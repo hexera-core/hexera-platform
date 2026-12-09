@@ -2361,6 +2361,9 @@ def _rim_floor(gmsh, curves: list[int]) -> dict[int, int]:
 IN_MODEL_NECK: float | None = 1.5
 IN_MODEL_NECK_MAX = 2.0
 IN_MODEL_NECK_SAMPLES = 48
+#: (a band as wide all round - a washer's ring, its rim a ring width from its outer loop - is no neck: its two loops
+#: pair row by row as they are)
+IN_MODEL_NECK_EVEN = 1.5
 
 
 def _pts(gmsh, c: int, n: int) -> np.ndarray:
@@ -2369,11 +2372,14 @@ def _pts(gmsh, c: int, n: int) -> np.ndarray:
     return np.asarray(gmsh.model.getValue(1, int(c), ts.tolist()), dtype=float).reshape(-1, 3)
 
 
-def _neck_floor(gmsh, hold: dict[int, int]) -> dict[int, int]:
+def _neck_floor(gmsh, hold: dict[int, int], skip: set[int] | None = None) -> dict[int, int]:
     """SHMESH-156: {curve: the fewest segments it is held at in the quad mesher (after its halving)} for the held
-    curves of the hole rims that sit close to another curve of their face (module notes)."""
+    curves of the hole rims that sit close to another curve of their face (module notes). The faces in `skip` - kept
+    out of the quad mesher, a washer's ring among them - are left as planned: a ring's rim faces its own outer loop
+    a ring width away, and doubled there its two loops no longer matched (the ring was lost)."""
     if not IN_MODEL_NECK:
         return {}
+    skip = skip or set()
     out: dict[int, int] = {}
     faces: set[int] = set()
     for c in hold:
@@ -2381,7 +2387,7 @@ def _neck_floor(gmsh, hold: dict[int, int]) -> dict[int, int]:
             up = [int(x) for x in gmsh.model.getAdjacencies(1, int(c))[0]]
         except Exception:  # noqa: BLE001
             continue
-        if len(up) == 1:
+        if len(up) == 1 and up[0] not in skip:
             faces.add(up[0])
     for t in sorted(faces):
         try:
@@ -2405,7 +2411,10 @@ def _neck_floor(gmsh, hold: dict[int, int]) -> dict[int, int]:
                 O = np.vstack([_pts(gmsh, c, IN_MODEL_NECK_SAMPLES) for c in others])
             except Exception:  # noqa: BLE001
                 continue
-            gap = float(np.sqrt(((R[:, None, :] - O[None, :, :]) ** 2).sum(-1)).min())
+            near_ = np.sqrt(((R[:, None, :] - O[None, :, :]) ** 2).sum(-1)).min(axis=1)
+            gap = float(near_.min())
+            if float(near_.max()) <= IN_MODEL_NECK_EVEN * gap:
+                continue
             L = length[j]
             k_now = sum(int(hold[c]) for c in cl)
             if k_now <= 0 or gap <= 0 or L / k_now <= IN_MODEL_NECK * gap:
@@ -2437,7 +2446,8 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
     in_chain = {int(c) for ch in (chains or []) for c, _s in ch}
     rim_lo = _rim_floor(gmsh, [int(c) for c in hold]) if IN_MODEL_RIM_LOOPS else {}
     try:
-        neck_lo = _neck_floor(gmsh, {int(c): int(k) for c, k in hold.items()})
+        neck_lo = _neck_floor(gmsh, {int(c): int(k) for c, k in hold.items()},
+                              {int(x) for x in hidden} | {int(x) for x in small})
     except Exception:  # noqa: BLE001 - the rims as held
         neck_lo = {}
     for c, k in sorted(hold.items()):
@@ -2780,6 +2790,10 @@ IN_MODEL_SMOOTH = 6
 IN_MODEL_UNTANGLE = True
 IN_MODEL_UNTANGLE_ROUNDS = 30
 IN_MODEL_UNTANGLE_RINGS = 2
+#: (a fold neither move nor swap mended - a small face with every node on its curves, a corner where small fillets
+#: meet - is split into its two triangles across the diagonal that leaves both unfolded, each corner's sine at least
+#: this: two triangles where they lie, not the whole face meshed again)
+IN_MODEL_UNTANGLE_SPLIT = 0.26
 
 
 def _untangle(gmsh, res: dict, faces: list[int], until: float) -> dict:
@@ -2791,7 +2805,9 @@ def _untangle(gmsh, res: dict, faces: list[int], until: float) -> dict:
         X = nx.reshape(-1, 3)
         for i, v in enumerate(nt.tolist()):
             xyz[v] = X[i]
-    rec = {"faces": 0, "folded_before": 0, "folded_after": 0, "moved": 0, "swapped": 0}
+    rec = {"faces": 0, "folded_before": 0, "folded_after": 0, "moved": 0, "swapped": 0, "split": 0}
+    next_tag = [1 + max((int(np.max(np.asarray(e))) for (_d, _t), v in ents.items() for e in v[4] if len(e)),
+                        default=0)]
     for t in faces:
         if time.monotonic() > until:
             break
@@ -2913,11 +2929,58 @@ def _untangle(gmsh, res: dict, faces: list[int], until: float) -> dict:
                         edge_of[(min(a, b), max(a, b))].append(kk)
                 J[k], J[m] = jq(k), jq(m)
                 rec["swapped"] += 1
-        rec["folded_after"] += int((J < IN_MODEL_MIN_JAC).sum())
+        # a fold still there: split into two triangles where they lie
+        new_tri: list[tuple[int, int, int]] = []
+        gone: set[int] = set()
+        if IN_MODEL_UNTANGLE_SPLIT:
+            for k in [k for k in range(len(quads)) if J[k] < IN_MODEL_MIN_JAC]:
+                q = quads[k]
+                best_sp = None
+                for d in (0, 1):
+                    t1, t2 = (q[d], q[d + 1], q[(d + 2) % 4]), (q[(d + 2) % 4], q[(d + 3) % 4], q[d])
+                    w_ = min(_tri_sines([xyz[v] for v in t1], N[k]) + _tri_sines([xyz[v] for v in t2], N[k]))
+                    if w_ >= IN_MODEL_UNTANGLE_SPLIT and (best_sp is None or w_ > best_sp[0]):
+                        best_sp = (w_, t1, t2)
+                if best_sp is not None:
+                    gone.add(k)
+                    new_tri += [best_sp[1], best_sp[2]]
+                    rec["split"] += 1
+        rec["folded_after"] += int(sum(1 for k in range(len(quads)) if J[k] < IN_MODEL_MIN_JAC and k not in gone))
         enodes = list(enodes)
-        enodes[qi[0]] = np.asarray(quads, dtype=enodes[qi[0]].dtype).ravel()
-        ents[(2, int(t))] = (nt, X.ravel().copy(), U.ravel().copy() if U is not None else npar, types, etags, enodes)
+        etags = list(etags)
+        types = list(types)
+        keep_k = [k for k in range(len(quads)) if k not in gone]
+        q_tags = np.asarray(etags[qi[0]]).ravel()
+        enodes[qi[0]] = np.asarray([quads[k] for k in keep_k], dtype=enodes[qi[0]].dtype).reshape(-1)
+        etags[qi[0]] = q_tags[keep_k] if len(q_tags) == len(quads) else q_tags
+        if new_tri:
+            tags_ = np.arange(next_tag[0], next_tag[0] + len(new_tri), dtype=q_tags.dtype)
+            next_tag[0] += len(new_tri)
+            ti = [i for i, ty in enumerate(types) if int(ty) == 2]
+            T_ = np.asarray(new_tri, dtype=enodes[qi[0]].dtype).reshape(-1)
+            if ti:
+                enodes[ti[0]] = np.concatenate([np.asarray(enodes[ti[0]]).reshape(-1), T_])
+                etags[ti[0]] = np.concatenate([np.asarray(etags[ti[0]]).reshape(-1), tags_])
+            else:
+                types.append(2)
+                enodes.append(T_)
+                etags.append(tags_)
+            if res.get("count") is not None and res["count"].get(t) is not None:
+                res["count"][t] = int(res["count"][t]) + len(gone)
+        ents[(2, int(t))] = (nt, X.ravel().copy(), U.ravel().copy() if U is not None else npar,
+                             np.asarray(types) if not isinstance(got[3], list) else types, etags, enodes)
     return rec
+
+
+def _tri_sines(P: list, n: np.ndarray) -> list[float]:
+    """SHMESH-159: a triangle's three corner sines, signed by the face's normal `n` (under 0: turned over)."""
+    out = []
+    for i in range(3):
+        a, b, c = np.asarray(P[i]), np.asarray(P[(i + 1) % 3]), np.asarray(P[(i + 2) % 3])
+        e1, e2 = b - a, c - a
+        den = float(np.linalg.norm(e1) * np.linalg.norm(e2))
+        out.append(float(np.cross(e1, e2) @ n) / den if den > 0 else -1.0)
+    return out
 
 
 def _in_model_settle(gmsh, res: dict, faces: list[int], until: float) -> int:

@@ -390,6 +390,11 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
                 break
     for t in sorted(P.corner):
         P.steps[t] = "feature corner: Frontal quads after the strips"
+    if CORNER_PARITY and P.corner:
+        try:
+            _even_corners(gmsh, P, count, held)
+        except Exception:  # noqa: BLE001 - the counts as planned
+            pass
     # the curves of the kept-out faces: shown ones held (even), the rest meshed after at their own counts
     for t in sorted(P.mapped):
         for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False):
@@ -402,6 +407,103 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
             else:
                 P.exact[c] = count[c]
     return P
+
+
+#: SHMESH-160: A CORNER FACE BETWEEN STRIPS GETS AN EVEN COUNT ROUND IT. A feature corner (a small face where fillets
+#: meet, kept out beside the strips and meshed after them by Frontal quads) whose every curve is counted by the strips
+#: round it can be left with an odd number of segments all round: it keeps a triangle whatever the mesher does, and
+#: the evening pass cannot help (every curve is held). Before the counts are locked, one is added along a chain: a
+#: strip beside the corner takes one more along (or across), so the strip's opposite side takes one more too, and so
+#: on through the strips it meets, until the chain ends on a free rim (a curve on no other face) or on another odd
+#: corner (both evened). The chain never ends on a face the quad mesher fills (its curves are held even) or on a
+#: curve another step holds; with no such chain within CORNER_PARITY_HOPS strips the counts stay as planned.
+CORNER_PARITY = True
+CORNER_PARITY_HOPS = 8
+
+
+def _even_corners(gmsh, P: Plan, count: dict[int, int], held: dict[int, int]) -> None:
+    """SHMESH-160 (module notes): `count` and the strips' rows in P.mapped changed in place; P.steps says so."""
+    from collections import deque
+
+    def bnd(t: int) -> list[int]:
+        return sorted({abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, int(t))], oriented=False)})
+
+    def adj(c: int) -> list[int]:
+        return [int(x) for x in gmsh.model.getAdjacencies(1, int(c))[0]]
+
+    def counted(t: int) -> bool:
+        return all(c in count for c in bnd(t))
+
+    def odd(t: int) -> bool:
+        return counted(t) and sum(count[c] for c in bnd(t)) % 2 == 1
+
+    def opposite(t: int, c: int):
+        sides, _r = P.mapped[t]
+        for i, side in enumerate(sides):
+            if c in [abs(int(x)) for x in side]:
+                o = [abs(int(x)) for x in sides[(i + 2) % 4]]
+                return i, max(o, key=lambda x: float(gmsh.model.occ.getMass(1, x)))
+        return None
+
+    def chain(f0: int):
+        # (state: the strip entered and the curve it was entered by, already counted one more)
+        q = deque()
+        for c in bnd(f0):
+            if c in count and c not in held and len(adj(c)) == 2:
+                for t in adj(c):
+                    if t != f0 and t in P.mapped:
+                        q.append((t, c, [c], []))
+        while q:
+            t, c, curves, strips = q.popleft()
+            if len(strips) >= CORNER_PARITY_HOPS or t in [x for x, _i in strips]:
+                continue
+            got = opposite(t, c)
+            if got is None:
+                continue
+            i, c2 = got
+            if c2 in held or c2 in curves or c2 not in count:
+                continue
+            strips2, curves2 = strips + [(t, i)], curves + [c2]
+            nxt = [g for g in adj(c2) if g != t]
+            if not nxt:
+                return curves2, strips2, None           # (a free rim)
+            if len(nxt) > 1:
+                continue
+            g = nxt[0]
+            if g in P.mapped:
+                q.append((g, c2, curves2, strips2))
+            elif g in P.corner and counted(g):
+                if g != f0 and odd(g):
+                    return curves2, strips2, g          # (another odd corner: both evened)
+                for c3 in bnd(g):
+                    if c3 == c2 or c3 in curves2 or c3 not in count or c3 in held or len(adj(c3)) != 2:
+                        continue
+                    for t3 in adj(c3):
+                        if t3 != g and t3 in P.mapped:
+                            q.append((t3, c3, curves2 + [c3], strips2))
+        return None
+
+    done: set[int] = set()
+    for f0 in sorted(P.corner):
+        if f0 in done or not odd(f0):
+            continue
+        got = chain(f0)
+        if got is None:
+            P.steps[f0] = "feature corner: Frontal quads after the strips (odd count round it: no chain to even it)"
+            continue
+        curves, strips, end = got
+        for c in curves:
+            count[c] += 1
+        for t, i in strips:
+            if i % 2:        # (its ends: one more row across)
+                sides, r = P.mapped[t]
+                P.mapped[t] = (sides, int(r) + 1)
+        done.add(f0)
+        P.steps[f0] = (f"feature corner: Frontal quads after the strips (odd count round it evened along "
+                       f"{len(strips)} strip(s))")
+        if end is not None:
+            done.add(end)
+            P.steps[end] = P.steps[f0]
 
 
 # ------------------------------------------------------------------ the guard's structure measure
