@@ -838,6 +838,9 @@ def recommend(traits: ShapeTraits, engines: Sequence[str], *, table: Table | Non
     facts = facts_of(traits, brief)
     wants_layers = bool(facts.get("layers_requested"))
     wants_fit = str(facts.get("walls_requested") or "")
+    #: (engine, the wall fit it declares) for each engine this case's required fit ruled out -
+    #: the reason has to say so when it decided, and in the engine's own declared terms
+    short_fit: list[tuple[str, str]] = []
     scored: list[_Scored] = []
     for name in dict.fromkeys(engines):
         ev = evidence_for(tab, name, flow=traits.flow, cls=cls, form=traits.form, detail=detail)
@@ -856,6 +859,7 @@ def recommend(traits: ShapeTraits, engines: Sequence[str], *, table: Table | Non
         short = _wall_fit_short(spec, wants_fit)
         if short:
             turf, words = "outside", (short, *words)
+            short_fit.append((name, _declared_wall_fit(spec)))
         layers = _delivers_layers(spec)
         score = ev.lower * (NO_LAYERS_VALUE if wants_layers and not layers else 1.0)
         ladder = getattr(spec, "ladder_rank", 100) if spec is not None else 100
@@ -901,6 +905,15 @@ def recommend(traits: ShapeTraits, engines: Sequence[str], *, table: Table | Non
     reason = top.reason if top is not None else ""
     if top is not None:
         notes = []
+        # WHAT THE REQUIREMENT DECIDED, first, because when a wall fit was required it is the
+        # thing that moved the answer. Measured on the first customer's own brief: the
+        # recommendation read "no lab results yet for shapes like this; no reliable near-wall
+        # layers", which is true and is not why, and the requirement appeared only in the row of
+        # the engine it ruled out.
+        if wants_fit and short_fit:
+            notes += [f"this case requires a {wants_fit} wall, which rules out "
+                      + ", ".join(f"{_label(n)} (it delivers a {have} one)"
+                                  for n, have in short_fit)]
         if top.home:
             # SAY WHY the home engine leads engines whose records read higher: it is home, and
             # their records do not clearly beat its own (ENG-3)
@@ -929,6 +942,12 @@ def recommend(traits: ShapeTraits, engines: Sequence[str], *, table: Table | Non
                           traits=traits.as_dict(), table_version=tab.version)
 
 
+def _declared_wall_fit(spec) -> str:
+    """The wall fit this engine declares it delivers ("" when it declares none)."""
+    dm = getattr(spec, "delivered_mesh", None) if spec is not None else None
+    return str(getattr(dm, "walls", "") or "")
+
+
 def _wall_fit_short(spec, wants_fit: str) -> str:
     """Why this engine cannot meet a required wall fit, in its own declared words - "" when it
     can, when nothing was required, or when either fit is not one this system knows.
@@ -938,8 +957,7 @@ def _wall_fit_short(spec, wants_fit: str) -> str:
     moved to where the engine is chosen, so a requirement is not met by a mesh nobody may switch
     to."""
     from meshpipeline.engines.base import WALL_FITS
-    dm = getattr(spec, "delivered_mesh", None) if spec is not None else None
-    have = str(getattr(dm, "walls", "") or "")
+    have = _declared_wall_fit(spec)
     if not wants_fit or not have or wants_fit not in WALL_FITS or have not in WALL_FITS:
         return ""
     if WALL_FITS.index(have) >= WALL_FITS.index(wants_fit):

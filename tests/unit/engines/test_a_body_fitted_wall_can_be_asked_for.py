@@ -168,3 +168,78 @@ def test_the_rule_reads_each_engines_own_declaration():
     assert set(seen.values()) == set(WALL_FITS), (
         "both wall fits must be declared by some engine or this test cannot tell the two branches "
         f"apart: {seen}")
+
+
+# #
+# and the recommendation SAYS the requirement decided it
+# #
+#
+# Measured on the real customer file through the intake's own entry point, with the requirement
+# already wired and before these tests:
+#
+#   said:        "body-fitted walls and 12-15 cells across the channel"
+#   RECOMMENDED: bodyfit
+#   reason:      "no lab results yet for shapes like this; no reliable near-wall layers"
+#
+# True, and not why. The thing that moved the answer appeared only in the ruled-out engine's own
+# row, which a customer reading the recommendation does not have to open. The module already
+# explains an ENG-2 and an ENG-3 placement in that sentence, so this is the missing member of
+# that set rather than a new idea.
+
+
+def test_the_recommendation_says_the_requirement_is_what_ruled_the_others_out():
+    rec = _plate(CUSTOMER)
+    assert rec is not None and rec.engine == "bodyfit"
+    reason = (rec.reason or "").lower()
+    assert "requires a body-fitted wall" in reason, rec.reason
+    # and it names WHICH engine that cost, by its customer-facing label rather than its key
+    assert "conjugate" in reason, rec.reason
+    assert "cfmesh_conjugate" not in reason, (
+        f"the reason should name the engine as a customer sees it, not by key: {rec.reason}")
+    # ...and in the ruled-out engine's own declared terms
+    assert "staircased" in reason, rec.reason
+
+
+def test_the_requirement_is_not_mentioned_when_it_decided_nothing():
+    """A brief that says nothing about the wall must not grow the note, and neither must one whose
+    requirement every able engine already meets - there is nothing to explain in either case."""
+    quiet = _plate("please mesh this cold plate for a conjugate run")
+    assert quiet is not None
+    assert "requires a body-fitted wall" not in (quiet.reason or "")
+
+    traits = ShapeTraits(flow=FLOW_MULTI_REGION, input_kind="solid-assembly", form="cad")
+    brief = brief_facts(request_txt=CUSTOMER, coolant_inside=True)
+    met = recommend(traits, ["bodyfit", "snappy_multiregion"], brief=brief)
+    assert met is not None, "both of these declare a body-fitted wall"
+    assert "requires a body-fitted wall" not in (met.reason or ""), met.reason
+
+def test_the_note_names_every_engine_the_requirement_cost():
+    """With more than one engine short of the requirement the note names them all: a customer
+    reading one name would take the others to have been passed over for some other reason.
+
+    Today exactly one registered engine declares a staircased wall, so the case cannot be built
+    from the registry as it stands. The second one here IS a real engine with its declared wall
+    fit changed and nothing else, so the ranking it goes through is the shipped one."""
+    import dataclasses
+
+    from meshpipeline.engines import fitness as fit
+
+    real = get_spec("snappy_multiregion")
+    staircased = dataclasses.replace(
+        real, delivered_mesh=dataclasses.replace(real.delivered_mesh, walls="staircased"))
+    assert staircased.delivered_mesh.walls == "staircased"
+
+    def _spec(engine: str):
+        return staircased if engine == "snappy_multiregion" else get_spec(engine)
+
+    traits = ShapeTraits(flow=FLOW_MULTI_REGION, input_kind="solid-assembly", form="cad")
+    brief = brief_facts(request_txt=CUSTOMER, coolant_inside=True)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(fit, "_spec", _spec)
+        rec = fit.recommend(traits, list(ABLE), brief=brief)
+    assert rec is not None and rec.engine == "bodyfit"
+    reason = (rec.reason or "").lower()
+    for name in ("cfmesh_conjugate", "snappy_multiregion"):
+        label = fit._label(name).lower()
+        assert label in reason, (
+            f"{name} was ruled out by the requirement and the reason does not say so: {rec.reason}")
