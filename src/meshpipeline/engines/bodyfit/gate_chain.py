@@ -140,8 +140,12 @@ def _gate_position(ctx: GateCtx) -> tuple[bool, str]:
 def _gate_across(ctx: GateCtx) -> tuple[bool, str]:
     q = _q(ctx)
     row = _fluid_row(q)
+    # REBUILT WITH EVERY KEY `gates.gate_across` READS. It was three, so the quantisation arm
+    # saw no `modes` and refused every real run, and the `all_gaps_off` arm could not fire at all.
     across = {"across": row.get("cells_across"), "median_m": row.get("width_median_m"),
-              "cv": row.get("width_cv")}
+              "cv": row.get("width_cv"), "modes": row.get("width_modes"),
+              "all_gaps_off": bool(row.get("width_all_gaps_off")),
+              "why": row.get("width_why") or ""}
     cell = row.get("cell_m")
     plan = q.get("plan") or {}
     axis = plan.get("across_axis")
@@ -150,7 +154,11 @@ def _gate_across(ctx: GateCtx) -> tuple[bool, str]:
         across_cell = cell[axis]
     elif isinstance(cell, (list, tuple)) and cell:
         across_cell = min(float(c) for c in cell if c)
-    if row.get("cells_across") is None or across_cell is None:
+    # ONLY THE CELL IS A PRECONDITION. `gates.gate_across` computes the count itself from the
+    # median and the measured pitch (`n = med / across_cell_m`) and never reads `across["across"]`,
+    # so requiring that field here refused every run on a figure the gate does not use - and
+    # nothing in src/ ever filled it. The pitch it divides by genuinely has to be there.
+    if across_cell is None:
         return False, refuse(
             "[GEOMETRY] the cells across the channel were not measured, so there is no evidence "
             "the flow in it can be resolved. "

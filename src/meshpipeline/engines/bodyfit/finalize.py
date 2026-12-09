@@ -145,9 +145,25 @@ def quality_of(ws: Path, report: dict) -> dict:
             "cells_across": across.get("across"),
             "width_median_m": across.get("median_m"),
             "width_cv": across.get("cv"),
+            # THE POPULATIONS AND THE MEASUREMENT'S OWN REFUSALS, which stopped here.
+            # `gates.gate_across` has a quantisation arm that was deliberately made to FAIL on a
+            # missing `modes` key, and an `all_gaps_off` arm that refuses a mesh whose every gap
+            # is wrong rather than letting it escape to N/A. Neither could ever see its input.
+            "width_modes": across.get("modes"),
+            "width_all_gaps_off": bool(across.get("all_gaps_off")),
+            "width_why": across.get("why") or "",
+            # EVERY KEY HERE IS ONE `measure.wall_position_error` ACTUALLY RETURNS. It
+            # named "mean_m" and "p50_m", which that function has never published - the only
+            # `mean_m` it writes is inside each `per_axis` sub-dict - so the block reached
+            # `gates.gate_position` with `area_weighted_mean_m` absent and the gate refused at
+            # `_unreadable` before comparing any bar. A flawless 0.0004 um area-weighted wall
+            # was thrown away at this line, which is the one boundary no test crossed.
+            # `area_share_over` has to come through too: the tail arm is the only one that can
+            # refuse a coarse axis whose lattice missed a plane the part has.
             "wall_position": {k: pos.get(k) for k in
-                              ("faces", "mean_m", "p50_m", "p99_m", "max_m", "area_share",
-                                "per_axis", "why")} if pos else {},
+                              ("faces", "area_weighted_mean_m", "median_m", "p95_m", "p99_m",
+                               "max_m", "area_share", "area_share_over", "per_axis",
+                               "why")} if pos else {},
         })
     q: dict = {
         "regions": rows,
@@ -179,7 +195,12 @@ def quality_of(ws: Path, report: dict) -> dict:
         # THE HEADLINE NUMBERS, hoisted so a consumer that reads only the top of the quality dict
         # still sees what this route delivered. The per-region rows above stay authoritative.
         q["cells_across"] = fluid.get("cells_across")
-        q["wall_position_mean_m"] = (fluid.get("wall_position") or {}).get("mean_m")
+        # `area_weighted_mean_m`, not `mean_m`: area weighting is the whole point, since a
+        # million tiny faces on one feature would otherwise outvote the channel wall. This read
+        # the phantom key, so `criteria.py`'s non-gating `wall_position_mean_m` published None on
+        # every run and the number this route exists for never reached a manifest.
+        q["wall_position_mean_m"] = (fluid.get("wall_position")
+                                     or {}).get("area_weighted_mean_m")
         q["wall_position_p99_m"] = (fluid.get("wall_position") or {}).get("p99_m")
         q["channel_width_cv"] = fluid.get("width_cv")
     cells = [r["cells"] for r in rows if isinstance(r.get("cells"), int)]

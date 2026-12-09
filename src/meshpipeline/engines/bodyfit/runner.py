@@ -218,6 +218,17 @@ def _measure_region(case: Path, region: str, *, plan, fluid_tri, across_passage_
     out["cell"] = cell
     out["across"] = MS.cells_across(p, across_axis, across_passage_m, band=band,
                                     depth_axis=depth_axis)
+    # FILL THE COUNT, which `measure.cells_across` leaves as None with the comment "filled by the
+    # caller, which measures the mesh's own cell pitch". This was the only caller and it never
+    # did, so `quality["cells_across"]` and the reviewer's `cells_across` metric were None on
+    # every delivery. Divided by the pitch measured off the MESH, never one the plan chose: the
+    # same division against an asked-for cell answered 13.00 on a mesh that delivers 12.00.
+    # `gates.gate_across` recomputes this from the same two numbers and remains the authority;
+    # this is the figure a manifest and a reviewer read.
+    _pitch = (cell or {}).get("cell_m")
+    if (isinstance(_pitch, (list, tuple)) and 0 <= across_axis < len(_pitch)
+            and _pitch[across_axis] and out["across"].get("median_m") is not None):
+        out["across"]["across"] = float(out["across"]["median_m"]) / float(_pitch[across_axis])
     out["position"] = MS.wall_position_error(p, fluid_tri, band=band, depth_axis=depth_axis,
                                              workers=WALL_WORKERS)
     out["parallel_fallback"] = MS.last_parallel_fallback()

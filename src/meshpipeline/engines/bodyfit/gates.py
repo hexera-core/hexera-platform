@@ -258,6 +258,26 @@ def _axis_cells(cell) -> tuple[tuple[float, ...] | None, str]:
     return trip, ""
 
 
+def _share_over(over, bar: float):
+    """The area share beyond `bar`, found by VALUE rather than by key identity.
+
+    `measure.wall_position_error` keys `area_share_over` by the float bar itself, and
+    `GateCtx.manifest_or_load` reads the manifest back off disk - so json turns the key 5.0e-6
+    into the string "5e-06" and a plain `.get(POSITION_TAIL_BAR_M)` answers None. The same
+    position dict passed in memory and failed after a round trip, and the gate then refused the
+    mesh for carrying "no area share beyond 5.0 um" when it carried exactly that.
+    """
+    if not isinstance(over, dict):
+        return None
+    for k, v in over.items():
+        try:
+            if abs(float(k) - bar) <= bar * 1e-9:
+                return v
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
 def gate_position(error: dict, cell_m=None) -> Verdict:
     """Is the wall where the CAD says it is, PER AXIS, against that axis's own cell.
 
@@ -285,7 +305,7 @@ def gate_position(error: dict, cell_m=None) -> Verdict:
     if refused is not None:
         return refused
 
-    tail = (error.get("area_share_over") or {}).get(POSITION_TAIL_BAR_M)
+    tail = _share_over(error.get("area_share_over"), POSITION_TAIL_BAR_M)
     bad = []
     if tail is None:
         bad.append(f"the report carries no area share beyond {POSITION_TAIL_BAR_M * 1e6:.1f} um, "
