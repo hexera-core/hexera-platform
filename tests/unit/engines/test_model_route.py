@@ -56,6 +56,18 @@ def test_the_outcome_says_each_next_best():
     assert sorted(r["status"] for r in hexed) == ["applied", "next_best"]
 
 
+def test_a_shell_off_a_flat_plate_goes_on_its_mid_surface_and_solid_only_last():
+    spec = _spec(Part_1="shell", Part_2="shell")
+    rec = {"labels": {}, "bodies": {
+        "Part_1": {"mesh": "mid-surface shell", "mid_surface": "it is 60 mm tall across its 80 mm width"},
+        "Part_2": {"mesh": "swept hexahedra", "shell_not_projected": "its mid-surface could not be meshed"}}}
+    out, told = MR.outcome(spec, rec)
+    assert out["bodies"]["Part_1"]["status"] == "applied"
+    assert out["bodies"]["Part_2"]["status"] == "next_best"
+    assert any("meshed as a shell on its mid-surface" in t for t in told)
+    assert any("as a last fallback it is meshed as a solid" in t for t in told)
+
+
 class _Block:
     def __init__(self, body, kind, pid, conn):
         self.body, self.kind, self.pid, self.conn = body, kind, pid, np.array(conn)

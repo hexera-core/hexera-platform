@@ -39,7 +39,9 @@ HEX_MADE = "{name}: swept hexahedra ({hexa:,} bricks, {penta:,} wedges; {share:.
 HEX_LOCAL = ("{name}: hex where it sweeps ({hexa:,} bricks), {tets:,} tetrahedra joined by {pyr:,} pyramids "
              "round the spots that do not sweep.")
 HEX_TETS = ("{name}: hex was asked, but no part of it sweeps ({why}): meshed with tetrahedra instead.")
-SHELL_SOLID = ("{name}: a shell was asked, but it is not a plate of flat steps ({why}): meshed as a solid instead.")
+SHELL_SOLID = ("{name}: a shell was asked, but its mid-surface could not be meshed ({why}) - as a last fallback it "
+               "is meshed as a solid.")
+SHELL_MID = "{name}: not a plate of flat steps ({why}): meshed as a shell on its mid-surface."
 
 
 def wanted(spec: Mapping | None) -> bool:
@@ -131,6 +133,8 @@ def outcome(spec: Mapping, rec: Mapping) -> tuple[dict, list[str]]:
         elif t == "shell" and br.get("shell_not_projected"):
             row.update(status="next_best", why=str(br["shell_not_projected"]))
             told.append(SHELL_SOLID.format(name=name, why=str(br["shell_not_projected"])))
+        elif t == "shell" and br.get("mid_surface"):
+            told.append(SHELL_MID.format(name=name, why=str(br["mid_surface"])))
         elif t == "leave_out":
             row["made"] = "left out"
         if br.get("material_not_known"):
@@ -234,7 +238,8 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
                                                     "filled_cross_holes_mm3", "analysis", "modes", "fmax_hz")},
                    bodies_made={k: {kk: v.get(kk) for kk in ("treatment", "mesh", "hexa", "penta", "tetra",
                                                                "pyramids", "hex_share", "quads", "trias",
-                                                               "thickness_mm", "material", "fallback")
+                                                               "thickness_mm", "material", "fallback", "seeded",
+                                                               "mid_surface", "shell_not_projected")
                                     if v.get(kk) is not None} for k, v in built["bodies"].items()},
                    spec_outcome=result, treatments=_treatments(built), hexa=hexa)
         rec["words"] = words(rec, told)

@@ -33,6 +33,7 @@ import numpy as np
 from meshpipeline.engines import bolt_joints as bj
 from meshpipeline.engines import model_deck as md
 from meshpipeline.engines import model_spec as msp
+from meshpipeline.engines import plate_cells as pc
 from meshpipeline.engines import plate_prism as pp
 from meshpipeline.engines import plate_sweep as ps
 
@@ -63,6 +64,8 @@ class Body:
     label: str = ""                         # the body's plain name
     holes: list = field(default_factory=list)
     record: dict = field(default_factory=dict)
+    edge_bolts: list = field(default_factory=list)   # (bolt, point, hole radius, "edge" | "through") of its bolts
+    washers: list = field(default_factory=list)      # plate_cells.EdgeWasher made for them
 
 
 def _names(n: int, names: list[str] | None) -> list[str]:
@@ -175,13 +178,19 @@ def _mesh_body(m: md.Model, b: Body, work: Path) -> None:
     t0 = time.time()
     pr = b.prism
     if b.treatment == "shell":
-        if pr is None or not pr.sweepable:
-            b.record["shell_not_projected"] = ("the body is not a prism stack ("
-                                               + "; ".join((pr.not_prismatic if pr else [])[:2]) + "): meshed solid")
-            b.treatment = "solid"
+        why = _not_flat_plate(b)
+        if why:
+            # NOTE-spec4: not a plate of flat steps - the shell run's own mid-surface; solid only when that fails
+            try:
+                _mid_shell(m, b, work)
+                b.record["mid_surface"] = why
+            except Exception as exc:  # noqa: BLE001 - the last fallback: the body meshed solid, said
+                b.record["shell_not_projected"] = f"{why}; {type(exc).__name__}: {str(exc)[:120]}"
+                b.treatment = "solid"
         else:
             mid = (pr.levels[0] + pr.levels[-1]) / 2
-            flat = ps.mesh_flat(pr, work / b.name, size_mm=b.size, level=mid, part=b.name)
+            _seed(b, pr, bolts=b.edge_bolts)
+            flat = ps.mesh_flat(pr, work / b.name, size_mm=b.size, level=mid, part=b.name, washers=b.washers)
             sh = ps.plate_shell(pr, flat)
             ids = m.add_nodes(sh.xyz)
             m.shell_nodes.update(int(i) for i in ids)
@@ -213,7 +222,8 @@ def _mesh_body(m: md.Model, b: Body, work: Path) -> None:
                             zoffs_mm=sorted({float(v) for v in np.round(sh.zoffs, 4)}), flat_notes=flat.notes[:5])
     if b.treatment == "solid_hex":
         if pr is not None and pr.sweepable:
-            flat = ps.mesh_flat(pr, work / b.name, size_mm=b.size, part=b.name)
+            _seed(b, pr, bolts=b.edge_bolts)
+            flat = ps.mesh_flat(pr, work / b.name, size_mm=b.size, part=b.name, washers=b.washers)
             sw = ps.sweep(pr, flat, b.size)
             ids = m.add_nodes(sw.xyz)
             pid = m.new_pid({"kind": "PSOLID", "body": b.name, "mat": b.material, "label": f"{b.label} solid"})
@@ -236,6 +246,72 @@ def _mesh_body(m: md.Model, b: Body, work: Path) -> None:
     b.record["mesh_s"] = round(time.time() - t0, 1)
 
 
+def _not_flat_plate(b: Body) -> str:
+    """Why a body asked as a shell is not a plate of flat steps (projected onto its mid-plane); "" when it is."""
+    pr = b.prism
+    if pr is None or not pr.sweepable:
+        return "it is not a prism stack (" + "; ".join((pr.not_prismatic if pr else [])[:2]) + ")"
+    lo, hi = pp.bbox(b.solid)
+    corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+    width = min(float(np.ptp(corners @ pr.e1)), float(np.ptp(corners @ pr.e2)))
+    if pr.height > PLATE_SHARE * width:
+        return f"it is {pr.height:.3g} mm tall across its {width:.3g} mm width - not a flat plate"
+    return ""
+
+
+def _mid_shell(m: md.Model, b: Body, work: Path) -> None:
+    """A shell body that is not a plate of flat steps: its mid-surface (cad/midsurface) meshed by the shell run's own
+    mesher (engines/gmsh/shell_adapter), each element as thick as its wall and offset as the mesher says."""
+    from meshpipeline.cad import midsurface as ms
+    from meshpipeline.engines import body_treatment as BT
+    from meshpipeline.engines.gmsh import shell_adapter as sa
+
+    d = Path(work) / b.name / "mid"
+    d.mkdir(parents=True, exist_ok=True)
+    record = ms.extract_file(BT._write([b.solid], d / "body.brep"), d, mm_per_unit=1.0)
+    if not record.get("surface_faces"):
+        raise ValueError("no mid-surface was found")
+    mesh, _applied = sa.mesh_run(d, mm_per_unit=1.0, requirements={"sizes": {"global_mm": float(b.size)}})
+    if not mesh.n_elements:
+        raise ValueError("its mid-surface mesh is empty")
+    ids = m.add_nodes(mesh.xyz)
+    m.shell_nodes.update(int(i) for i in ids)
+    nq = len(mesh.quads)
+    wall = np.asarray(mesh.wall, float)
+    zo = np.zeros(mesh.n_elements) if mesh.zoffs is None else np.asarray(mesh.zoffs, float)
+    for kind, conn, sl in (("CQUAD4", mesh.quads, slice(0, nq)), ("CTRIA3", mesh.trias, slice(nq, None))):
+        if not len(conn):
+            continue
+        t = wall[sl] if not b.thickness else np.full(len(conn), float(b.thickness))
+        for tv in sorted(set(np.round(t, 6))):
+            sel = np.flatnonzero(np.round(t, 6) == tv)
+            if tv <= 0:
+                continue
+            pid = next((p for p, v in m.props.items() if v.get("body") == b.name and v["kind"] == "PSHELL"
+                        and abs(v["t"] - tv) < 1e-9), None) or m.new_pid(
+                {"kind": "PSHELL", "t": float(tv), "body": b.name, "mat": b.material,
+                 "label": f"{b.label} shell t={tv:g} mm"})
+            m.blocks.append(md.Block(kind, ids[np.asarray(conn)[sel]], pid, b.name,
+                                     zoffs=zo[sl][sel] if not b.thickness else np.zeros(len(sel))))
+    b.ids, b.xyz, b.kind = ids, np.asarray(mesh.xyz, float), "shell"
+    b.record.update(mesh="mid-surface shell", quads=int(nq), trias=int(len(mesh.trias)),
+                    thickness_mm=sorted({float(v) for v in np.round(wall, 4)})[:12])
+
+
+def _seed(b: Body, pr: pp.Prism, *, bolts) -> None:
+    """The plate's cells seeded for rows before they are meshed (engines/plate_cells): pockets as O-grids, a
+    half-washer at each bolt in a shell's edge."""
+    got = pc.seed(pr, size_mm=b.size, bolts=list(bolts))
+    b.washers = list(got["washers"])
+    b.record["seeded"] = {"pockets": got["pockets"], "edge_washers": sum(w.edge for w in b.washers),
+                          "hole_washers": sum(not w.edge for w in b.washers), "cells": got["cells"],
+                          "cells_before": got["cells_before"], "notes": got["notes"]}
+    # where the rings are (centre, inner and outer radius, the plate's normal): for checks, not for the report
+    n = pr.axis / np.linalg.norm(pr.axis)
+    b.record["washer_rings"] = [[*map(float, w.centre), float(w.r_in), float(w.r_out), *map(float, n)]
+                                for w in b.washers]
+
+
 def _add_solid(m: md.Model, b: Body, got) -> None:
     ids = m.add_nodes(got.xyz)
     pid = m.new_pid({"kind": "PSOLID", "body": b.name, "mat": b.material, "label": f"{b.label} solid"})
@@ -254,6 +330,18 @@ def _spider_nodes(b: Body, h: bj.BodyHole, point: np.ndarray, inward: np.ndarray
     x = b.xyz
     tol = max(0.02 * h.radius, 1e-3 * b.size, 1e-4)
     along = b.prism is not None and abs(float(h.axis @ b.prism.axis)) > 1 - 1e-6
+    if b.kind == "shell" and any(w.edge for w in b.washers) and not along:
+        # a bolt in the shell's edge: its half-washer's inner ring (engines/plate_cells), nothing further
+        n = b.prism.axis / np.linalg.norm(b.prism.axis)
+        def flat(v: np.ndarray) -> np.ndarray:
+            return v - np.outer(v @ n, n) if v.ndim == 2 else v - (v @ n) * n
+        w = min((w for w in b.washers if w.edge), key=lambda w: float(np.linalg.norm(flat(w.centre - point))))
+        if float(np.linalg.norm(flat(w.centre - point))) < 0.5 * w.r_in:
+            d = np.linalg.norm(flat(x - point), axis=1)
+            got = np.flatnonzero(np.abs(d - w.r_in) < max(0.03 * w.r_in, 1e-3))
+            # (the shell's nodes lie on its middle level: the rim's, in the plane)
+            if len(got) >= 3 and bj.spread(x[got]):
+                return got, "the half-washer's inner ring at the shell's edge"
     if along:
         if b.kind == "shell":
             got = bj.rim_nodes(x, h, None, tol=tol)
@@ -566,6 +654,16 @@ def build(step: Path | str | None, work: Path | str, *, names: list[str] | None 
     fj, used = bj.fastener_joints(fasteners, holes)
     joints += fj
     circles = bj.bolt_circles(holes, joints)
+    for k, j in enumerate(joints, 1):
+        for h in (j.a, j.b):
+            b = by.get(h.body)
+            if b is None or b.prism is None or b.treatment not in ("shell", "solid_hex"):
+                continue
+            c = abs(float(h.axis @ b.prism.axis))
+            if c > 1 - 1e-6:
+                b.edge_bolts.append((k, np.asarray(h.centre, float), float(h.radius), "through"))
+            elif c < 1e-6 and b.treatment == "shell":
+                b.edge_bolts.append((k, np.asarray(j.point, float), float(h.radius), "edge"))
     rec["joints_found"] = len(joints)
     rec["fasteners_replaced"] = used
     rec["bolt_circles"] = [{"name": c.name, "holes": len(c.holes), "radius_mm": round(c.radius, 3),

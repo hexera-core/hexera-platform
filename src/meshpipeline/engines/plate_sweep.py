@@ -93,14 +93,14 @@ QUADS = {"shell": "quads", "tria_percent_max": 0.0}
 
 
 def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | None = None,
-              part: str = "Part_1", quads: bool = True) -> Flat:
+              part: str = "Part_1", quads: bool = True, washers: list | None = None) -> Flat:
     """The shell mesher's quad mesh of the arrangement's cells, laid on `level` (the first level when None)."""
     from meshpipeline.engines.gmsh import shell_adapter as sa
 
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
     lev = pr.levels[0] if level is None else float(level)
-    key = f"{size_mm:.6g}|{lev:.9g}|{len(pr.cells)}|{float(pr.cell_areas.sum()):.6f}|{quads}"
+    key = f"{size_mm:.6g}|{lev:.9g}|{len(pr.cells)}|{float(pr.cell_areas.sum()):.6f}|{quads}|{len(washers or [])}"
     kept = work / "flat.npz"
     if kept.exists():
         try:
@@ -124,6 +124,11 @@ def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | 
                 trias=np.asarray(mesh.trias, int).reshape(-1, 3), cell=cell, level=lev,
                 notes=list(mesh.notes), applied=applied if isinstance(applied, dict) else {})
     _cells_by_point(pr, flat)
+    if washers:
+        # the washers' discs, left out of the mesher's plate, filled with rings of quads (engines/plate_cells)
+        from meshpipeline.engines import plate_cells as pc
+
+        pc.fill(pr, flat, list(washers))
     paired = pair_triangles(flat)
     if paired:
         flat.notes.append(f"{paired} pair(s) of triangles side by side in one cell joined into quads (each a brick "
