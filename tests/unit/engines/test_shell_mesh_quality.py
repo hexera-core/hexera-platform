@@ -395,7 +395,8 @@ def test_a_plan_past_the_element_cap_stops_before_gmsh_and_says_why(tmp_path, mo
 
 
 def test_a_mesh_that_hangs_is_stopped_at_the_deadline_and_says_why(tmp_path, monkeypatch):
-    # SHMESH-21: gmsh stuck in one 2D mesh (no way back to Python) is stopped by the clock, in words
+    # SHMESH-21: gmsh stuck in one 2D mesh (no way back to Python) is stopped, in words - SHMESH-21h/21j: not by the
+    # clock (a moving mesh is never stopped by it) but because nothing moved for STALL_S
     import time
 
     import gmsh
@@ -403,10 +404,14 @@ def test_a_mesh_that_hangs_is_stopped_at_the_deadline_and_says_why(tmp_path, mon
     from meshpipeline.engines.gmsh import shell_adapter as sa
 
     def generate(dim=3):
-        time.sleep(30)
+        time.sleep(60)
 
     monkeypatch.setattr(gmsh.model.mesh, "generate", generate)
-    monkeypatch.setattr(sa, "MESH_DEADLINE_S", 2.0)
+    # (SPAWN_WHEN_POISONED off: the stuck gmsh above makes the quad mesher's fork check read "poisoned", and a mesh
+    # started in a fresh process would not carry it - it would mesh for real)
+    for k, v in (("MESH_DEADLINE_S", 2.0), ("STALL_S", 4.0), ("BEAT_S", 0.5), ("FACE_WATCH_POLL", 0.5),
+                 ("PAST_LIMIT_STEP_S", 1.0), ("SPAWN_WHEN_POISONED", False)):
+        monkeypatch.setattr(sa, k, v)
     started = time.monotonic()
     with pytest.raises(ValueError, match="SHMESH-21"):
         sa.mesh_shell(_cylinder_piece(tmp_path), _ring_record())
