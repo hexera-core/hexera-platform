@@ -126,3 +126,18 @@ def test_a_re_make_that_loses_area_is_not_used(tmp_path, monkeypatch):
     monkeypatch.setattr(sa, "_rebuild", short)
     with pytest.raises(sa._NotRemade):
         sa.respline(cut, owners, k, tmp_path / "re.brep")
+
+
+def test_shmesh11j_a_fuse_back_that_crashes_natively_leaves_the_surface_as_sewn(tmp_path, monkeypatch):
+    import os
+    import signal
+
+    brep, owners = _surface(tmp_path, sf.tube_on_plate())
+
+    def crash(*_a, **_k):
+        os.kill(os.getpid(), signal.SIGSEGV)      # (OCC's general fuse died like this on a two-skin look-alike)
+
+    monkeypatch.setattr(sa, "_rebuild", crash)
+    with pytest.raises(ValueError, match="without an answer"):
+        sa.split_closed(brep, owners, tmp_path / "cut.brep")
+    assert not (tmp_path / "cut.brep").exists()

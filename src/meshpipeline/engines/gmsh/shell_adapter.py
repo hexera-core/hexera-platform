@@ -2179,7 +2179,16 @@ def split_closed(brep: Path, owners: list[str], out: Path) -> list[str]:
         got = ms._faces(tool.Result())
         return got if len(got) > 1 else ([remade] if remade is not None else None)
 
-    return _rebuild(brep, owners, out, cut)
+    # SHMESH-11j: in a forked child - the fuse back is OCC's general fuse of the whole surface, and on a two-skin
+    # look-alike's mid-surface (46 junction bridges) it crashed natively (a segfault; on another run "free(): invalid
+    # pointer"): the whole run died with no mesh. A child that dies or fails is a ValueError here, which every caller
+    # already reads as "meshed as sewn". Not bounded in time: only a child that uses no CPU at all is stopped.
+    from meshpipeline.cad import two_skins as ts
+
+    try:
+        return ts.fork_call(lambda: _rebuild(brep, owners, out, cut), float("inf"), what="the closed faces' split")
+    except ts.Stalled as exc:
+        raise ValueError(str(exc)) from exc
 
 
 def respline(brep: Path, owners: list[str], face: int, out: Path, *, kin: bool = False,

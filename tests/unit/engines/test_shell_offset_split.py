@@ -56,6 +56,10 @@ def converts(monkeypatch):
     # (both the package attribute and the module the mesher imports from at call time)
     for mod in {id(BB): BB, id(m_ := importlib.import_module("OCP.BRepBuilderAPI")): m_}.values():
         monkeypatch.setattr(mod, "BRepBuilderAPI_NurbsConvert", counting)
+    # (the split runs here, not in its forked child (SHMESH-11j): the count is kept in this process)
+    from meshpipeline.cad import two_skins as TS
+
+    monkeypatch.setitem(TS._CHILD, 0, True)
     return seen
 
 
