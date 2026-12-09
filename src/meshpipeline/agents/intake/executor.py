@@ -496,6 +496,50 @@ class IntakeToolExecutor:
                     f"and the user did not ask for it. "
                     f"Engines that can: {names}. Propose one of those instead; never ask the user to "
                     "change the geometry they confirmed to suit an engine they did not choose."))
+        if not chosen_by_user and recd is None:
+            # A WALL FIT THE USER REQUIRED HAS TO HOLD WHEN THE MEASUREMENT DOES NOT ARRIVE.
+            #
+            # `engine_fallback.wall_fit_request` reads the brief's REQUIRED wall fit, and it
+            # has exactly one reader: `fitness.brief_facts`, called only by
+            # `measured_choice.rank` and `engine_fallback.measure_order`. The second orders
+            # the fallback ladder, and `engine_select` consults its order only on the
+            # `_topology == "internal"` branch, while a conjugate case is multi-region. So at
+            # the point the engine is CHOSEN the requirement was carried by the ranking alone
+            # - and the ranking needs the geometry measured inside MEASURE_WAIT_S, 45.0 s.
+            #
+            # The first real customer assembly measures at 41.3 s and 42.7 s on two runs. A
+            # turn that misses it logs "nothing measured constrains the engine the model
+            # names", and the catalog prose the model then falls back on says to prefer "an
+            # engine that delivers a body-fitted wall with near-wall prism layers" - which on
+            # a multi-region case is snappyHexMesh multi-region alone, an engine whose own
+            # turf row declares it outside on a sealed-coolant plate. So "body-fitted walls
+            # and 12-15 cells across the channel" selected nothing at all: the state the
+            # commit that added this rule says it fixed.
+            #
+            # Prose is advice. This is the refusal, and it needs no measurement.
+            from meshpipeline.engines.fitness import _wall_fit_short
+            from meshpipeline.engines.registry import get_spec
+            from meshpipeline.pipeline.engine_fallback import wall_fit_request
+
+            said = "\n".join(str(t) for t in (st.user_texts or ()))
+            want = wall_fit_request(said)
+            short = _wall_fit_short(get_spec(eng), want) if want else ""
+            if short:
+                able = [e for e in self._engines
+                        if not _wall_fit_short(get_spec(e), want)]
+                shown = _vocab.to_display(_vocab.ENGINE, eng)
+                names = ", ".join(_vocab.to_display(_vocab.ENGINE, e) for e in able)
+                return IntakeToolResult(
+                    tool="propose_engine_selection", accepted=False,
+                    content=(f"Not proposed: {shown} - {short}, and the user did not ask for "
+                             f"it. They required a {want} wall in their own words, so an "
+                             "engine that cannot deliver one does not meet what they asked "
+                             "for."
+                             + (f" Engines that do: {names}. Propose one of those instead."
+                                if able else
+                                " No engine here delivers one, so propose none: tell the user"
+                                " plainly, in one or two sentences, that this is not something"
+                                " we can mesh the way they need it.")))
         # A NEW proposal invalidates the previous selection AND any admission preview or pending
         # canonical confirmation that the old selection authorized - including one obtained
         # EARLIER IN THIS SAME provider response.

@@ -117,20 +117,43 @@ def _tokens(engine: str, message: str, *, keep_engine: bool,
     # one token or nothing, "go ahead" becomes one word, and the idioms go. With keep_breaks,
     # each clause boundary is kept as a word of its own.
     text = re.sub(r"n['’]t\b", " not", str(message or "").casefold())
-    if keep_breaks:
-        text = text.replace("?", f" {_QUESTION_WORD} ")
-        text = _CLAUSE_BREAK.sub(f" {_BREAK_WORD} ", text)
-    text = re.sub(r"[^0-9a-z]+", " ", text)
+    # THE ENGINE'S OWN NAMES FIRST - BEFORE ANY PUNCTUATION IS READ AS A CLAUSE BREAK.
+    #
+    # A display name carries punctuation of its own. bodyfit's is "Conjugate, body-fitted
+    # walls (coolant + metal)". The clause-break pass used to run FIRST, so that label's
+    # comma and parentheses were substituted with the break word and the name could never
+    # survive as one contiguous token. `_chooses_in` then found no engine word,
+    # `choose_listed` and `user_chose` both answered None, the click fell through to the
+    # model, and `executor._do_propose_engine_selection` replaced the user's own pick with
+    # the measured recommendation because `chosen_by_user` was False.
+    #
+    # THREE of the eight engines have punctuated labels - bodyfit, cfmesh_conjugate and
+    # snapgrid - so the console's own buttons could not pick any of the three, in either
+    # direction, while the five with clean labels were confirmed on the spot. A customer who
+    # clicked "Use Conjugate, body-fitted walls (coolant + metal)" was answered with "the
+    # measured recommendation for this geometry is Conjugate (coolant + metal), so that is
+    # the engine proposed" - and shown that its walls are staircased.
+    #
+    # The pattern is built from the spelling's bare WORDS joined by a run of non-word
+    # characters, so the label matches however it is punctuated, and the word fences are the
+    # same two the previous version used. The question mark and the clause breaks are then
+    # read off what is LEFT, which no longer holds a label's own punctuation.
     # the engine's own names first, then a sibling's name that is the leading part of its own
     # ("snappyHexMesh" for "snappyHexMesh multi-region") - what a user shortens it to
     spellings = sorted({engine, engine_label(engine)}, key=len, reverse=True)
     for sibling in short_siblings(engine):
         spellings += sorted({sibling, engine_label(sibling)}, key=len, reverse=True)
     for spelling in spellings:
-        bare = re.sub(r"[^0-9a-z]+", " ", str(spelling or "").casefold()).strip()
-        if bare:
-            text = re.sub(rf"(?<![0-9a-z]){re.escape(bare)}(?![0-9a-z])",
-                          f" {_ENGINE_WORD} " if keep_engine else " ", text)
+        words = re.sub(r"[^0-9a-z]+", " ", str(spelling or "").casefold()).split()
+        if not words:
+            continue
+        pattern = r"[^0-9a-z]+".join(re.escape(w) for w in words)
+        text = re.sub(rf"(?<![0-9a-z]){pattern}(?![0-9a-z])",
+                      f" {_ENGINE_WORD} " if keep_engine else " ", text)
+    if keep_breaks:
+        text = text.replace("?", f" {_QUESTION_WORD} ")
+        text = _CLAUSE_BREAK.sub(f" {_BREAK_WORD} ", text)
+    text = re.sub(r"[^0-9a-z]+", " ", text)
     text = f" {text} "
     for idiom in _IDIOMS:
         text = text.replace(f" {idiom} ", " ")
