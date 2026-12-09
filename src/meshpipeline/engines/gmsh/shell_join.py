@@ -935,36 +935,9 @@ BOUNDED_S = 180.0
 
 def bounded(fn, *args, limit: float | None = None, **kw):
     """`fn(*args, **kw)` in a forked child (its result must pickle; files it writes stay), stopped after `limit`
-    (default BOUNDED_S) seconds with TimeoutError; its own exception comes back as ValueError."""
-    import multiprocessing as mp
-    import os
+    (default BOUNDED_S) seconds with TimeoutError; its own exception comes back as ValueError. A plain fork
+    (cad/two_skins.fork_call): the shell mesh runs in a daemonic process, where a multiprocessing child is refused."""
+    from meshpipeline.cad.two_skins import fork_call
 
     lim = BOUNDED_S if limit is None else float(limit)
-    if "fork" not in mp.get_all_start_methods() or lim <= 0:
-        return fn(*args, **kw)
-    recv, send = mp.get_context("fork").Pipe(duplex=False)
-
-    def child() -> None:
-        try:
-            send.send(("ok", fn(*args, **kw)))
-        except BaseException as exc:  # noqa: BLE001 - told to the parent
-            send.send(("error", f"{type(exc).__name__}: {exc}"))
-        finally:
-            send.close()
-            os._exit(0)
-
-    proc = mp.get_context("fork").Process(target=child, daemon=True)
-    proc.start()
-    send.close()
-    try:
-        if not recv.poll(lim):
-            raise TimeoutError(f"{getattr(fn, '__name__', 'a model step')} ran past {lim:.0f} s and was stopped")
-        status, got = recv.recv()
-    finally:
-        if proc.is_alive():
-            proc.kill()
-        proc.join()
-        recv.close()
-    if status != "ok":
-        raise ValueError(got)
-    return got
+    return fork_call(lambda: fn(*args, **kw), lim, getattr(fn, "__name__", "a model step"))

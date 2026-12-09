@@ -443,14 +443,66 @@ BOOL_DEADLINE_S = 30.0
 _CHILD = [False]
 
 
+def fork_call(fn, limit: float, what: str = "a model step"):
+    """`fn()` in a plain forked child, its result (which must pickle) back through a pipe; TimeoutError past `limit`
+    seconds (the child killed), ValueError for its own exception. A plain fork, not multiprocessing: the shell mesh
+    runs in a daemonic process, which multiprocessing does not let have children - there the bounded steps all
+    failed at once ("daemonic processes are not allowed to have children") and the faces were never merged."""
+    import os
+    import pickle
+    import select
+    import signal
+
+    if not hasattr(os, "fork") or limit <= 0 or _CHILD[0]:
+        return fn()
+    r_fd, w_fd = os.pipe()
+    pid = os.fork()
+    if pid == 0:                                        # the child: run, send, leave
+        os.close(r_fd)
+        try:
+            _CHILD[0] = True
+            try:
+                data = pickle.dumps(("ok", fn()))
+            except BaseException as exc:  # noqa: BLE001 - told to the parent, which raises it there
+                data = pickle.dumps(("error", f"{type(exc).__name__}: {exc}"))
+            with os.fdopen(w_fd, "wb") as fh:
+                fh.write(data)
+        finally:
+            os._exit(0)
+    os.close(w_fd)
+    chunks: list[bytes] = []
+    try:
+        deadline = time.monotonic() + limit
+        with os.fdopen(r_fd, "rb", buffering=0) as fh:
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0 or not select.select([fh], [], [], left)[0]:
+                    raise TimeoutError(f"{what} ran past {limit:.0f} s and was stopped")
+                chunk = fh.read(1 << 20)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+    finally:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        os.waitpid(pid, 0)
+    if not chunks:
+        raise ValueError(f"{what} ended without an answer")
+    status, out = pickle.loads(b"".join(chunks))  # noqa: S301 - our own forked child's answer, through our own pipe
+    if status != "ok":
+        raise ValueError(out)
+    return out
+
+
 def _bounded(fn, limit: float) -> tuple[list, object]:
     """`fn()` -> (faces, extra) run in a forked child stopped after `limit` seconds (TimeoutError); `extra` must
-    pickle. The faces come back in order with their orientation."""
-    import multiprocessing as mp
+    pickle. The faces come back in order with their orientation (a binary BRep)."""
     import os
     import tempfile
 
-    if "fork" not in mp.get_all_start_methods() or limit <= 0 or _CHILD[0]:
+    if not hasattr(os, "fork") or limit <= 0 or _CHILD[0]:
         faces, extra = fn()
         return list(faces or []), extra
     from OCP.BinTools import BinTools
@@ -461,40 +513,19 @@ def _bounded(fn, limit: float) -> tuple[list, object]:
 
     with tempfile.TemporaryDirectory(prefix="two_skins_") as tmp:
         path = os.path.join(tmp, "faces.bin")
-        recv, send = mp.get_context("fork").Pipe(duplex=False)
 
-        def child() -> None:
-            try:
-                _CHILD[0] = True
-                faces, extra = fn()
-                faces = list(faces or [])
-                comp = TopoDS_Compound()
-                b = BRep_Builder()
-                b.MakeCompound(comp)
-                for f in faces:
-                    b.Add(comp, f)
-                BinTools.Write_s(comp, path)
-                send.send(("ok", len(faces), extra))
-            except BaseException as exc:  # noqa: BLE001 - told to the parent
-                send.send(("error", f"{type(exc).__name__}: {exc}", None))
-            finally:
-                send.close()
-                os._exit(0)
+        def child():
+            faces, extra = fn()
+            faces = list(faces or [])
+            comp = TopoDS_Compound()
+            b = BRep_Builder()
+            b.MakeCompound(comp)
+            for f in faces:
+                b.Add(comp, f)
+            BinTools.Write_s(comp, path)
+            return len(faces), extra
 
-        proc = mp.get_context("fork").Process(target=child, daemon=True)
-        proc.start()
-        send.close()
-        try:
-            if not recv.poll(limit):
-                raise TimeoutError(f"ran past {limit:.0f} s and was stopped")
-            status, n, extra = recv.recv()
-        finally:
-            if proc.is_alive():
-                proc.kill()
-            proc.join()
-            recv.close()
-        if status != "ok":
-            raise ValueError(n)
+        n, extra = fork_call(child, limit)
         comp = TopoDS_Shape()
         if not BinTools.Read_s(comp, path):
             raise ValueError("the faces could not be read back")
