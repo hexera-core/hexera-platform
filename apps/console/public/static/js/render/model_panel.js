@@ -21,6 +21,7 @@ export const ORDERS = [["", "Order"], ["1", "1st"], ["2", "2nd"]];
 const SHELL_KINDS = [["quads", "Quad shells"], ["triangles", "Triangle shells"]];
 const EMPTY_HEAD = "Say what it is for, or set each part under More.";
 const SOURCE = { said: "said", clicked: "set by you", proposed: "proposed" };
+const WEIGHT = { stressed: "stressed", stated: "said", passing: "in passing" };
 const STATUS = { next_best: "Next best", not_possible: "Not possible yet" };
 
 function options(list, value) {
@@ -58,19 +59,25 @@ function rowHtml(r) {
   const ctl = controlHtml(r), kind = r.edit && r.edit.kind;
   // a choice is the row itself (its value shown in the box); a number sits beside the words; the two ways go below
   const inline = ctl && kind !== "ways";
-  const words = inline && !["thickness", "size", "order"].includes(kind)
+  // (a row read from the user's words keeps their point as its words, the control beside it)
+  const words = inline && !r.quote && !["thickness", "size", "order"].includes(kind)
     ? `<span class="ms-what ms-what-ctl" title="${attr(r.what)}">${ctl}</span>`
     : `<span class="ms-what">${esc(r.what)}</span>${inline ? ctl : ""}`;
-  return `<div class="ms-req ms-st-${attr(r.status)} ms-src-${attr(r.source)}" data-row="${attr(r.id)}">
-      <div class="ms-line">${words}<span class="ms-tag">${esc(SOURCE[r.source] || "")}</span>${x}</div>
-      ${ctl && !inline ? `<div class="ms-ctls">${ctl}</div>` : ""}${why}</div>`;
+  // NOTE-spec6: a row read from what the user gave says how much they weighed it, and shows their words on hover
+  const tag = r.weight && r.source === "said" ? WEIGHT[r.weight] || "said" : SOURCE[r.source] || "";
+  const quote = r.quote ? `<div class="ms-quote">“${esc(r.quote)}”${r.from ? ` <span>— ${esc(r.from)}</span>` : ""}</div>` : "";
+  const tip = r.quote ? ` title="${attr(`“${r.quote}”${r.from ? ` — ${r.from}` : ""}`)}"` : "";
+  const noted = r.status === "noted" ? `<span class="ms-noted">noted</span>` : "";
+  return `<div class="ms-req ms-st-${attr(r.status)} ms-src-${attr(r.source)}${r.weight ? ` ms-w-${attr(r.weight)}` : ""}" data-row="${attr(r.id)}"${tip}>
+      <div class="ms-line">${words}${noted}<span class="ms-tag">${esc(tag)}</span>${x}</div>
+      ${ctl && !inline ? `<div class="ms-ctls">${ctl}</div>` : ""}${why}${quote}</div>`;
 }
 
 /** Rows grouped by what they are about, in the server's order. */
 function groupsHtml(rows) {
   const groups = [];
   for (const r of rows) {
-    const key = r.target.kind + ":" + r.target.ids.join(",");
+    const key = r.target.name;
     let g = groups.find((x) => x.key === key);
     if (!g) { g = { key, target: r.target, rows: [] }; groups.push(g); }
     g.rows.push(r);
@@ -99,7 +106,10 @@ export function modelCardHtml(v) {
   if (!v || (v.status !== "ready" && v.status !== "stale") || !((v.bodies || []).length || (v.rows || []).length)) return "";
   const rows = v.rows || [];
   const key = rows.filter((r) => r.key_row), more = rows.filter((r) => !r.key_row);
-  const head = v.said_anything ? "What you asked, and what we propose. Change any line." : EMPTY_HEAD;
+  const told = rows.some((r) => r.quote);
+  const head = told ? "What you told us, and what we propose. Change any line."
+    : v.said_anything ? "What you asked, and what we propose. Change any line." : EMPTY_HEAD;
+  const passing = more.filter((r) => r.source !== "proposed"), proposed = more.filter((r) => r.source === "proposed");
   const parts = (v.bodies || []).length ? `<div class="ms-sub2">Each part</div><div class="ms-bodies">${v.bodies.map(bodyHtml).join("")}</div>` : "";
   const deck = (v.deck || []).length ? `<div class="ms-sub2">Written to the deck</div>
       <ul class="ms-list ms-deck">${v.deck.map((d) => `<li>${esc(d)}</li>`).join("")}</ul>` : "";
@@ -108,7 +118,8 @@ export function modelCardHtml(v) {
     <div class="ms-sub">${esc(head)}</div>
     ${groupsHtml(key)}
     <details class="ms-fold ms-more"><summary>More (${n})</summary>
-      ${more.length ? `<div class="ms-sub2">Proposed</div>${groupsHtml(more)}` : ""}${parts}${deck}</details>
+      ${passing.length ? `<div class="ms-sub2">Mentioned in passing</div>${groupsHtml(passing)}` : ""}
+      ${proposed.length ? `<div class="ms-sub2">Proposed</div>${groupsHtml(proposed)}` : ""}${parts}${deck}</details>
     <div class="ms-err" role="status" hidden></div>`;
 }
 

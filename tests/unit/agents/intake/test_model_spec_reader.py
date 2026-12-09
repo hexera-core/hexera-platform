@@ -116,25 +116,27 @@ def test_a_body_that_cannot_be_found_is_asked_once():
     assert any(s["status"] == "next_best" for s in spec["said"])
 
 
-def test_the_model_reading_is_checked_and_nothing_is_dropped():
+def test_the_models_settings_are_checked_like_any_spec():
+    """The model reads first (brief_reader, NOTE-spec6): its rows' settings go through the same checks."""
     facts = satellite_facts()
-    answer = {"analysis": ["modal", "nonsense"], "bodies": {"Part_1": {"treatment": "solid_hex"},
-                                                           "Part_99": {"treatment": "shell"},
-                                                           "Part_2": {"treatment": "shell", "thickness_mm": -3}},
-              "connections": [{"kind": "bolt", "between": ["Part_1", "Part_3"], "element": "cbush"}],
-              "loads": [{"kind": "grav", "axes": "x and z"}], "said": [], "question": ""}
+    rows = [{"about": {"kind": "model"}, "point": "Modal", "quote": "Modal analysis", "status": "applied",
+             "set": [{"path": "analysis", "value": ["modal", "nonsense"]}]},
+            {"about": {"kind": "part", "ids": ["Part_2"]}, "point": "shell", "quote": "first-order quad shells",
+             "status": "applied", "set": [{"path": "bodies.Part_2.treatment", "value": "shell"},
+                                          {"path": "bodies.Part_2.thickness_mm", "value": -3}]},
+            {"about": {"kind": "model"}, "point": "bolts", "quote": "CBUSH", "status": "applied",
+             "set": [{"path": "connections", "value": [{"kind": "bolt", "between": ["Part_1", "Part_3"],
+                                                        "element": "cbush"}]}]}]
 
     async def ask(_messages):
-        return "Here it is:\n" + json.dumps(answer)
+        return "Here it is:\n" + json.dumps({"rows": rows, "question": ""})
 
     spec = asyncio.run(R.read([{"text": SATELLITE}], facts, ask_fn=ask))
-    assert spec["by"] == "model"
-    assert spec["analysis"] == ["modal"] and "Part_99" not in spec["bodies"]
-    assert spec["bodies"]["Part_2"]["thickness_mm"] is None              # not a believable thickness: not kept
+    assert spec["by"] == "model" and spec["analysis"] == ["modal"]
+    assert spec["bodies"]["Part_2"]["treatment"] == "shell"
+    assert spec["bodies"]["Part_2"].get("thickness_mm") is None        # not a believable thickness: not kept
     assert spec["connections"][0]["element"] == "CBUSH"
-    assert spec["loads"][0]["axes"] == ["x", "z"]
-    assert any(s["status"] == "not_possible" and "Part_99" in s["text"] for s in spec["said"])
-    assert len([s for s in spec["said"] if s["status"] in ("applied", "next_best")]) >= 6   # the draft's asks, kept
+    assert spec["places"]                                                # the hole groups, for the deck writer
 
 
 def test_no_model_answer_leaves_the_rules_reading():

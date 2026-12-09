@@ -45,6 +45,7 @@ RULE_SPEC = "NOTE-spec1"        # one spec from words and clicks, shown and edit
 RULE_SAID = "NOTE-spec2"        # every ask recorded with what became of it; nothing said, nothing changes
 RULE_EDITS = "NOTE-spec3"       # the user's edits on the panel win over the reading, until newer words say otherwise
 RULE_ROWS = "NOTE-spec5"        # requirement rows (said, set, proposed; next best or not possible, with why); ACTIONS
+RULE_BRIEF = "NOTE-spec6"       # anything the user gives, read by the model into open rows quoting their words
 
 VERSION = 1
 #: the file every run's workspace gets (the deck writer reads it beside the mesh)
@@ -323,12 +324,119 @@ def clean(raw: Any, *, bodies: Iterable[str] | None = None, faces: Iterable[str]
         out["said"].append({"text": ", ".join(dropped[:8]), "applied_as": "", "status": "not_possible",
                             "why": "not a body or face of this model"})
     out["question"] = _text(r.get("question"), 240)
+    brief = brief_rows(r.get("brief"))
+    if brief:
+        out["brief"] = brief
     places = _places(r.get("places"))
     if places:
         out["places"] = places
     if r.get("by") in ("rules", "model"):
         out["by"] = r["by"]
     return out
+
+
+# #
+# THE BRIEF (NOTE-spec6): what the user told us about their part, as open rows the model picked out - never forced into
+# the typed fields. A row MAY carry settings (`set`, each a path the panel may set); the typed fields the routes act on
+# are folded from those, the stressed rows last so they win. A row with no setting is still a row: noted (a fact that
+# changes no mesh setting but matters to the user) or not possible yet (with why).
+# #
+
+BRIEF_KINDS = ("model", "part", "feature", "face", "general")
+WEIGHTS = ("stressed", "stated", "passing")
+BRIEF_STATUSES = ("applied", "next_best", "not_possible", "noted")
+MAX_BRIEF = 80
+#: the typed fields a brief folds into (everything else in a spec is kept as it is)
+FOLDED = ("analysis", "bodies", "faces", "shell_elements", "connections", "constraints", "loads", "options")
+NO_SETTING_WHY = "no setting for this in the model yet - kept with your notes"
+EDITABLE_BODY = {"treatment": TREATMENTS, "material": None, "thickness_mm": float, "element_order": (1, 2),
+                 "size_mm": float}
+
+
+def edit_ok(path: str, value: Any) -> bool:
+    """Whether one setting is one the panel (and a brief row) may set: its path names a field and its value is one
+    that field takes. Pure."""
+    p = _path(path)
+    if not p:
+        return False
+    if p[0] == "bodies" and len(p) == 3 and p[2] in EDITABLE_BODY:
+        allowed = EDITABLE_BODY[p[2]]
+        if value is None:
+            return True
+        if allowed is float:
+            return _num(value) is not None
+        if allowed is None:
+            return bool(str(value).strip())
+        return isinstance(allowed, tuple) and value in allowed
+    if p[0] == "faces" and len(p) in (2, 3):
+        return True
+    if p[0] in ("analysis", "loads", "connections", "constraints") and len(p) <= 3:
+        return True
+    if p[0] == "options" and len(p) == 2 and p[1] in OPTION_ACTIONS:
+        return value is None or OPTION_ACTIONS[p[1]][1]["check"](value) is not None
+    if p[0] == "brief" and len(p) == 2:
+        return value is None
+    return p[0] == "shell_elements" and len(p) == 1 and value in (None, *SHELL_ELEMENTS)
+
+
+def _brief_row(raw: Any, k: int) -> dict | None:
+    if not isinstance(raw, Mapping):
+        return None
+    point, quote = _text(raw.get("point"), 200), _text(raw.get("quote"), MAX_TEXT)
+    if not point or not quote:
+        return None                 # a row says what and where it came from, or it is no row
+    about: Mapping = raw["about"] if isinstance(raw.get("about"), Mapping) else {}
+    kind = _pick(about.get("kind"), BRIEF_KINDS) or "model"
+    ids = [str(i) for i in about.get("ids") or [] if str(i).strip()][:40] if kind in ("part", "feature", "face") else []
+    sets = [{"path": str(s["path"]), "value": copy.deepcopy(s.get("value"))}
+            for s in raw.get("set") or [] if isinstance(s, Mapping) and s.get("path")
+            and edit_ok(str(s["path"]), s.get("value")) and not str(s["path"]).startswith("brief")][:20]
+    status = _pick(raw.get("status"), BRIEF_STATUSES) or "noted"
+    return {"id": _text(raw.get("id"), 12) or f"B{k + 1}", "about": {"kind": kind, "ids": ids,
+                                                                     "name": _text(about.get("name"), 120)},
+            "point": point, "weight": _pick(raw.get("weight"), WEIGHTS) or "stated", "quote": quote,
+            "source": _text(raw.get("source"), 120), "status": status, "why": _text(raw.get("why")),
+            "set": sets if status in ("applied", "next_best") else []}
+
+
+def brief_rows(raw: Any) -> list[dict]:
+    """The brief's rows checked: each says what (point) and where it came from (quote) or it goes; settings only of
+    paths the panel may set; ids kept unique."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    for k, r in enumerate(raw or [] if isinstance(raw, (list, tuple)) else []):
+        row = _brief_row(r, k)
+        if row is None:
+            continue
+        while row["id"] in seen:
+            row["id"] = f"B{len(seen) + k + 1}"
+        seen.add(row["id"])
+        out.append(row)
+        if len(out) >= MAX_BRIEF:
+            break
+    return out
+
+
+def _same(a: Any, b: Any) -> bool:
+    return json.dumps(a, sort_keys=True, default=str) == json.dumps(b, sort_keys=True, default=str)
+
+
+def fold(rows: Iterable[Mapping], *, bodies: Iterable[str] | None = None) -> dict:
+    """NOTE-spec6: the typed fields the brief's settings make - lists joined (an analysis, a load, a connection, a
+    constraint each once), a single field set by the row that weighs most (stressed over stated over passing; the later
+    of two equal ones)."""
+    spec = empty()
+    rank = {w: i for i, w in enumerate(reversed(WEIGHTS))}       # passing 0, stated 1, stressed 2
+    for r in sorted((r for r in rows if isinstance(r, Mapping)), key=lambda r: rank.get(str(r.get("weight")), 1)):
+        for s in r.get("set") or []:
+            p, v = _path(str(s.get("path") or "")), copy.deepcopy(s.get("value"))
+            if p and p[0] in ("analysis", "connections", "constraints", "loads") and len(p) == 1:
+                for x in v if isinstance(v, list) else [v]:
+                    if x is not None and not any(_same(x, y) for y in spec[p[0]]):
+                        spec[p[0]].append(x)
+                continue
+            set_at(spec, str(s["path"]), v)
+    return clean(spec, bodies=bodies)
 
 
 #: what a place (a hole group the constraints and connections point at) keeps, for the deck writer
@@ -473,10 +581,17 @@ def get_at(spec: Mapping, path: str) -> Any:
 def with_edits(read: Mapping | None, edits: Iterable[Mapping], *, bodies: Iterable[str] | None = None,
                faces: Iterable[str] | None = None) -> dict:
     """NOTE-spec3: the spec the user sees - the reading of their words with each of their panel edits on top, in the
-    order made, checked again as a whole. An edit that names nothing settable is skipped."""
+    order made, checked again as a whole. An edit that names nothing settable is skipped. A brief's row removed
+    ("brief.<id>": None) takes its settings with it: the typed fields are folded again from the rows left (NOTE-spec6)."""
     spec = copy.deepcopy(dict(read or empty()))
-    for e in edits or ():
-        if isinstance(e, Mapping) and e.get("path"):
+    edits = [e for e in edits or () if isinstance(e, Mapping) and e.get("path")]
+    gone = {_path(str(e["path"]))[1] for e in edits if _path(str(e["path"]))[:1] == ["brief"]
+            and len(_path(str(e["path"]))) == 2 and e.get("value") is None}
+    if gone and spec.get("brief"):
+        spec["brief"] = [r for r in spec["brief"] if not (isinstance(r, Mapping) and r.get("id") in gone)]
+        spec.update({k: v for k, v in fold(spec["brief"], bodies=bodies).items() if k in FOLDED})
+    for e in edits:
+        if _path(str(e["path"]))[:1] != ["brief"]:
             set_at(spec, str(e["path"]), copy.deepcopy(e.get("value")))
     return clean(spec, bodies=bodies, faces=faces)
 
@@ -613,6 +728,8 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
     several bodies is one row. An ask the spec has no field for is a row too, "not possible yet", with its reason -
     never hidden. `edited`: the paths the user set on the card; `centres`: target id -> a point on it (mm); `boxes`:
     target id -> its box [lo, hi] (mm), outlined on the part while the row is pointed at."""
+    if spec.get("brief"):
+        return _brief_requirements(spec, parts=parts, names=names, edited=edited, centres=centres, boxes=boxes)
     bodies_spec = spec.get("bodies") or {}
     order = [str(p.get("id")) for p in parts if p.get("id") and not str(p.get("id")).startswith("Feature_")]
     order += sorted((k for k in bodies_spec if k not in order), key=_order)
@@ -773,6 +890,113 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
                              min((first.get(i, 10**6) for i in r["target"]["ids"]), default=0)
                              - (1000 if r["target"]["kind"] == "bodies" and len(r["target"]["ids"]) == len(order)
                                 else 0)))
+    for k, r in enumerate(rows):
+        r["id"] = f"R{k + 1}"
+    return rows
+
+
+_EDIT_KIND = {"treatment": "treatment", "material": "material", "thickness_mm": "thickness",
+              "element_order": "order", "size_mm": "size"}
+
+
+def _gap(spec: Mapping, sets: list[Mapping]) -> str:
+    """What the platform cannot do yet of a row's settings, in plain words ("" when it does all of them)."""
+    route = mesh_as(spec)
+    for s in sets:
+        p, v = _path(str(s.get("path") or "")), s.get("value")
+        if p[:1] == ["bodies"] and len(p) == 3:
+            t = (spec.get("bodies") or {}).get(p[1], {}).get("treatment") or route
+            if p[2] == "treatment" and v == "solid_hex":
+                return HEX_NEXT_BEST
+            if p[2] == "treatment" and v == "leave_out" and route == "solid":
+                return LEAVE_OUT_ON_SOLID
+            if p[2] == "element_order" and v == 2 and t == "shell":
+                return SHELL_ORDER_NEXT_BEST
+            if p[2] == "element_order" and v == 1 and t in ("solid", "solid_hex"):
+                return SOLID_ORDER_NEXT_BEST
+    return ""
+
+
+def _brief_edit(spec: Mapping, sets: list[Mapping]) -> dict | None:
+    """The control a brief row gets on the card: one per row, when its settings are one field of one or more bodies,
+    or the shell element shape."""
+    paths = [str(s.get("path") or "") for s in sets]
+    ps = [_path(p) for p in paths]
+    if ps and all(p[:1] == ["bodies"] and len(p) == 3 for p in ps) and len({p[2] for p in ps}) == 1 \
+            and ps[0][2] in _EDIT_KIND:
+        return {"kind": _EDIT_KIND[ps[0][2]], "paths": paths, "value": get_at(spec, paths[0])}
+    if paths == ["shell_elements"]:
+        return {"kind": "shell_elements", "paths": paths, "value": spec.get("shell_elements")}
+    return None
+
+
+def _brief_requirements(spec: Mapping, *, parts: Iterable[Mapping], names: Mapping[str, str] | None,
+                        edited: Iterable[str], centres: Mapping[str, list] | None,
+                        boxes: Mapping[str, list] | None) -> list[dict]:
+    """NOTE-spec6: the card's rows when the model read a brief - each of its rows (what it is about, the point, how much
+    the user weighed it, the words it came from, what became of it), then the user's own settings on the card and our
+    proposed defaults (the typed-field rows of NOTE-spec5 that are not the brief's)."""
+    parts = list(parts)
+    plain = {k: v for k, v in spec.items() if k not in ("brief", "said")}
+    edited = list(edited)
+    typed = requirements(plain, parts=parts, names=names, edited=edited, centres=centres, boxes=boxes)
+    brief = [r for r in spec.get("brief") or [] if isinstance(r, Mapping)]
+    from_brief = {str(s.get("path")) for r in brief for s in r.get("set") or []}
+    order = [str(p.get("id")) for p in parts if p.get("id")]
+    nm = {pid: name_of(pid, spec, names) for pid in order}
+    for pk, pv in (spec.get("places") or {}).items():
+        on = nm.get(str(pv.get("part") or ""), "")
+        nm[pk] = f"{pv.get('name') or pk}" + (f" on {on}" if on else "")
+    nm.update(names or {})
+    at, box = dict(centres or {}), dict(boxes or {})
+    rows: list[dict] = []
+    for r in brief:
+        about = r.get("about") or {}
+        kind, ids = str(about.get("kind") or "model"), [str(i) for i in about.get("ids") or []]
+        if kind == "part":
+            tkind = "body" if len(ids) == 1 else "bodies" if ids else "unplaced"
+        else:
+            tkind = {"model": "model", "general": "general", "feature": "feature", "face": "face"}.get(kind, "model")
+            if kind in ("feature", "face") and not ids:
+                tkind = "unplaced"
+        if tkind == "model":
+            name = "Whole model"
+        elif tkind == "general":
+            name = "General"
+        elif tkind == "unplaced":
+            name = f"Not found yet: {about.get('name') or 'a part you named'}"
+        elif order and tkind == "bodies" and set(ids) == set(order):
+            name = "All parts"
+        else:
+            name = ", ".join(nm.get(i, i.replace("_", " ")) for i in ids[:3]) + (
+                f" and {len(ids) - 3} more" if len(ids) > 3 else "")
+        status, why = str(r.get("status") or "noted"), str(r.get("why") or "")
+        sets = list(r.get("set") or [])
+        gap = _gap(spec, sets) if status == "applied" else ""
+        if gap:
+            status, why = "next_best", gap
+        if status == "applied" and not sets:
+            status, why = "not_possible", NO_SETTING_WHY        # said to be done, but nothing does it: never faked
+        if status in ("next_best", "not_possible") and not why:
+            why = NO_SETTING_WHY
+        rows.append({"target": {"kind": tkind, "ids": ids, "name": name}, "what": str(r.get("point") or ""),
+                     "status": status, "why": why, "source": "said", "weight": r.get("weight") or "stated",
+                     "quote": str(r.get("quote") or ""), "from": str(r.get("source") or ""),
+                     "key": (_path(str(sets[0]["path"]))[0] if sets else None), "edit": _brief_edit(spec, sets),
+                     "remove": {"edits": [{"path": f"brief.{r.get('id')}", "value": None}]},
+                     "at_mm": next((at[i] for i in ids if i in at), None), "boxes_mm": [box[i] for i in ids if i in box],
+                     "key_row": r.get("weight") != "passing", "brief": str(r.get("id") or "")})
+    # the user's own settings on the card (not a brief row's), and our proposed defaults
+    for t in typed:
+        paths = set((t.get("edit") or {}).get("paths") or [])
+        if t["source"] == "proposed" or (t["source"] == "clicked" and not paths & from_brief):
+            rows.append(t)
+    rank = {"model": 0, "general": 1, "feature": 2, "body": 3, "bodies": 3, "face": 4, "unplaced": 5}
+    weigh = {"stressed": 0, "stated": 1, "passing": 2}
+    first = {pid: i for i, pid in enumerate(order)}
+    rows.sort(key=lambda r: (rank.get(r["target"]["kind"], 9),
+                             min((first.get(i, 10**6) for i in r["target"]["ids"]), default=0),
+                             weigh.get(r.get("weight") or "stated", 1), r["source"] == "proposed"))
     for k, r in enumerate(rows):
         r["id"] = f"R{k + 1}"
     return rows

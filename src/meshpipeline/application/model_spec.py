@@ -63,6 +63,17 @@ def words_of(session: Any) -> list[dict]:
     console's box. The application's own turns are never the user's."""
     from meshpipeline.contracts.user_notes import SOURCE_CONSOLE, carried, clean, system_written
     out: list[dict] = []
+    docs: set[str] = set()
+
+    def documents(row: Mapping) -> None:
+        # NOTE-spec6: a document the user attached (PDF, Word, email, text) is information from them about their part
+        for a in carried(row).get("attachments") or []:
+            text = str(a.get("text") or "")
+            key = str(a.get("id") or "") or text[:200]
+            if text.strip() and key not in docs:
+                docs.add(key)
+                out.append({"text": text, "source": f"document: {a.get('name') or 'attached file'}"})
+
     for m in getattr(session, "messages", None) or []:
         if not isinstance(m, Mapping) or m.get("_synthetic") or m.get("role") != "user":
             continue
@@ -72,12 +83,15 @@ def words_of(session: Any) -> list[dict]:
         faces = carried(m).get("faces") or []
         if text.strip() or faces:
             out.append({"text": text, **({"faces": faces} if faces else {})})
+        documents(m)
     seen = {w["text"].strip() for w in out}
     for n in clean(getattr(session, "user_notes", None)):
         if n.get("source") != SOURCE_CONSOLE or str(n.get("text") or "").strip() in seen:
+            documents(n)
             continue
         faces = carried(n).get("faces") or []
         out.append({"text": str(n.get("text") or ""), **({"faces": faces} if faces else {})})
+        documents(n)
     return out
 
 
@@ -344,29 +358,9 @@ def read_now(session: Any, *, owner_id: str = "", use_model: bool | None = None)
         return {"status": "none"}
 
 
-#: the fields the panel may set, and what each takes
-EDITABLE = {"treatment": MS.TREATMENTS, "material": None, "thickness_mm": float, "element_order": (1, 2),
-            "size_mm": float}
-
-
 def _edit_ok(path: str, value: Any) -> bool:
-    p = path.split(".")
-    if p[0] == "bodies" and len(p) == 3 and p[2] in EDITABLE:
-        allowed = EDITABLE[p[2]]
-        if value is None:
-            return True
-        if allowed is float:
-            return MS._num(value) is not None
-        if allowed is None:
-            return bool(str(value).strip())
-        return isinstance(allowed, tuple) and value in allowed
-    if p[0] == "faces" and len(p) in (2, 3):
-        return True
-    if p[0] in ("analysis", "loads", "connections", "constraints") and len(p) <= 3:
-        return True
-    if p[0] == "options" and len(p) == 2 and p[1] in MS.OPTION_ACTIONS:
-        return value is None or MS.OPTION_ACTIONS[p[1]][1]["check"](value) is not None
-    return p[0] == "shell_elements" and value in (None, *MS.SHELL_ELEMENTS)
+    """The fields the panel may set, and what each takes (one definition: contracts/model_spec.edit_ok)."""
+    return MS.edit_ok(path, value)
 
 
 def edit(session: Any, edits: list[Mapping]) -> dict | None:

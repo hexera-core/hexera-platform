@@ -1,13 +1,11 @@
-# Responsibility: READ THE USER'S WORDS AND CLICKS INTO THE MODEL SPEC (NOTE-spec1, NOTE-spec2): "shell everything except
-# the bottom plate, keep it solid", "every bolt as a CBUSH", "SPC at the interface ring through an RBE2", "modal and 1g in
-# each axis" - tied to the model's real bodies and holes by their measured facts. Fixed word rules read a draft first
-# (always, no model needed); the intake's model then reads the words with the facts and the draft and answers the whole
-# spec, which is checked like any spec (contracts/model_spec.clean). Where the words leave one thing unclear, ONE short
-# question in plain words.
-# Boundaries: reads words, stores nothing. The model is asked through the neutral contract, once, with a time limit; no
-# answer, or an answer that does not read as a spec, leaves the rules' draft - never a guess, never a failed turn.
-# Collaborates with: contracts/model_spec.py (the shape and its checks), application/model_spec.py (gathers the words and
-# the facts, stores the reading), contracts/model_inference (the intake's model).
+# Responsibility: READ WHAT THE USER GAVE INTO THE MODEL SPEC (NOTE-spec1, NOTE-spec2, NOTE-spec6). The model reads it
+# first (agents/intake/brief_reader.py: open rows, each quoting the user's words, mapped to settings where one fits);
+# the fixed word rules here are the FALLBACK when the model gives no answer: "shell everything except the bottom
+# plate", "every bolt as a CBUSH", "SPC at the interface ring through an RBE2", "modal and 1g in each axis" - tied
+# to the model's real bodies and holes by their measured facts, with ONE short question where a body is not found.
+# Boundaries: reads words, stores nothing. Never a failed turn: no model answer leaves the rules' reading.
+# Collaborates with: agents/intake/brief_reader.py (the model's reading), contracts/model_spec.py (the shape and its
+# checks), application/model_spec.py (gathers the words, documents and facts, stores the reading).
 """THE MODEL SPEC FROM WORDS.
 
 facts = {"bodies": [{"id": "Part_1", "name": "", "size_mm": [600, 600, 12], "box_mm": [[x0, y0, z0], [x1, y1, z1]],
@@ -20,8 +18,6 @@ words = [{"text": "...", "faces": [{"id": "Part_2_Face_7", "label": "Face 7"}]},
 from __future__ import annotations
 
 import asyncio
-import copy
-import json
 import logging
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -32,9 +28,8 @@ from meshpipeline.contracts import model_spec as MS
 logger = logging.getLogger(__name__)
 
 RULE = MS.RULE_SPEC
-#: the model's time limit, seconds: the panel shows the rules' draft until it answers
-MODEL_TIMEOUT_S = 60.0
-MODEL_NAME = "ModelSpec"
+#: the model's time limit for one section, seconds
+MODEL_TIMEOUT_S = 90.0
 
 # #
 # the asks in the words
@@ -483,132 +478,31 @@ def _places(facts: Mapping, spec: Mapping) -> dict:
 
 
 # #
-# the model's reading
+# the reading: the model first, the rules when it gives none
 # #
-
-def _block_task() -> str:
-    return ("You turn an engineer's words about an FEA model into a MODEL SPEC (JSON). The engineer uploaded a CAD "
-            "model; its bodies, holes and neighbours are given as measured facts. The words may describe the job, ask "
-            "for shells or solids per body, element order and shape, materials, thicknesses, sizes, bolts and how "
-            "they are modelled, constraints, loads and the analyses. ")
-
-
-def _block_shape() -> str:
-    return ("Answer ONE JSON object and nothing else, with these keys: analysis (list of: modal, static, buckling, "
-            "frequency_response, random, thermal), bodies (object: body id -> {name, treatment: shell|solid|solid_hex|"
-            "leave_out|null, thickness_mm, material, element_order: 1|2|null, size_mm}), faces (object: face id -> "
-            "{size_mm, role}), shell_elements (quads|triangles|null), connections (list of {kind: bolt|bonded|contact, "
-            "between: [body id, body id], at: \"holes\" or a list of hole group ids, element: CBUSH|RBE2|RBE3|CBAR|"
-            "CELAS|null, stiffness: null}), constraints (list of {kind: spc, at: \"bolts_of:<hole group id>\" | "
-            "\"central_node_of:<hole group id>\" | a face id | a body id, dofs: \"123456\", via: rbe2|rbe3|null}), loads "
-            "(list of {kind: grav, g, axes: [x,y,z], separate_subcases: true|false}), options (object, only keys "
-            f"said: {', '.join(sorted(MS.OPTION_ACTIONS))}), said (list of {{text: the "
-            "engineer's ask quoted, applied_as: what you set, status: applied|next_best|not_possible, why}), question "
-            "(\"\" or ONE short plain question). ")
-
-
-def _block_rules() -> str:
-    return ("Rules: use only body ids and hole group ids from the facts. Set ONLY what the words say; leave every "
-            "other field null or empty - nothing said means nothing changes. 'Shell everything except X, keep X "
-            "solid' sets every other body shell and X solid. 'Ideally hex' is solid_hex. Bottom, top and side words "
-            "are found from the bodies' boxes and which axis is thin; a side named by an axis (side Y) is thin along "
-            "that axis, and the bottom and top are then the two plates across the remaining axis (bottom the lower "
-            "one, or the one with the bolt-circle interface ring). Bolts between plates are connections between "
-            "neighbouring bodies at their holes. Where the engineer offers two ways, pick one, say which in said, "
-            "and keep going. Every ask in the words gets a said row: applied, next_best (what you set instead, and "
-            "why), or not_possible (why) - never drop one. Ask a question only when a body named cannot be found or "
-            "two readings would build different models; otherwise question is \"\". The draft is a fixed-rules "
-            "reading: correct it, do not copy its mistakes. Words in pictures or files are the engineer's too.")
-
-
-MODEL_SPEC_PROMPT_BLOCKS = (
-    ("task", "what is being read: an engineer's words into the model spec", _block_task),
-    ("shape", "the one JSON object and its keys and allowed values", _block_shape),
-    ("rules", "only what is said; ids from the facts; every ask told; one question at most", _block_rules),
-)
-
-
-def compose_system() -> str:
-    return "".join(build() for _name, _purpose, build in MODEL_SPEC_PROMPT_BLOCKS)
-
-
-def messages_for(words: Sequence[Mapping], facts: Mapping, draft: Mapping) -> list[dict]:
-    body = {"facts": facts,
-            "words": [{"text": str(w.get("text") or "")[:4000],
-                       **({"picked_faces": [{"id": f.get("id"), "label": f.get("label")} for f in w.get("faces") or []]}
-                          if w.get("faces") else {})} for w in words][-30:],
-            "draft": {k: v for k, v in draft.items() if k not in ("places",)}}
-    return [{"role": "system", "content": compose_system()},
-            {"role": "user", "content": json.dumps(body, ensure_ascii=False, default=str)[:60_000]}]
-
-
-def answer_of(content: Any) -> dict | None:
-    """The model's reply as an object, or None when it is not one."""
-    raw = str(content or "").strip()
-    m = re.search(r"\{.*\}", raw, re.DOTALL)
-    if not m:
-        return None
-    try:
-        got = json.loads(m.group(0))
-    except ValueError:
-        return None
-    return got if isinstance(got, dict) else None
-
-
-async def _ask_model(messages: list[dict], *, session_id: str, owner_id: str) -> Any:
-    from meshpipeline.contracts import model_inference as llm_router
-
-    got = await llm_router.call_intake_model(messages=messages, job_id=f"spec-{session_id}", user_id=owner_id,
-                                             name=MODEL_NAME)
-    if not getattr(got, "ok", True):
-        raise RuntimeError(str(getattr(got, "failure_marker", "") or "no answer"))
-    return getattr(got, "assistant_text", "")
-
-
-def checked(answer: Mapping, facts: Mapping, draft: Mapping) -> dict:
-    """The model's spec checked as any spec is (contracts/model_spec.clean) against the bodies and faces the model has;
-    an ask the draft told and the model's said list left out is kept from the draft, so nothing is dropped unsaid."""
-    ids = [str(b.get("id")) for b in facts.get("bodies") or []]
-    holes = [str(h.get("id")) for b in facts.get("bodies") or [] for h in b.get("holes") or []]
-    spec = MS.clean(answer, bodies=ids)
-    if not spec["said"] and draft.get("said"):
-        spec["said"] = copy.deepcopy(list(draft["said"]))
-    told = {s["text"] for s in spec["said"]}
-    for s in draft.get("said") or []:
-        if s.get("text") not in told and not any(s.get("text", "") in t or t in s.get("text", "") for t in told):
-            spec["said"].append(dict(s))
-    for c in spec["constraints"]:
-        at = str(c.get("at") or "")
-        ref = at.split(":", 1)[1] if ":" in at else at
-        if ref and ref not in ids and ref not in holes and not ref.startswith("Part_"):
-            c["at"] = at        # a place in words: kept as said (the deck writer reads it), told on the panel
-    places = _places(facts, spec)
-    if places:
-        spec["places"] = places
-    return spec
-
 
 async def read(words: Sequence[Mapping], facts: Mapping, *, session_id: str = "", owner_id: str = "",
                use_model: bool = True, timeout_s: float = MODEL_TIMEOUT_S, ask_fn=None) -> dict:
-    """NOTE-spec1: the spec from the user's words (in order, with the faces each picked) and the model's facts - the
-    rules' draft, then the model's reading of the same words over it when it answers in time. Never raises."""
-    draft = rules_read(words, facts)
+    """NOTE-spec1, NOTE-spec6: the spec from what the user gave (their words in order with the faces each picked, and
+    the documents they attached) and the model's facts - the model reads it first, into open rows (brief_reader); the
+    fixed rules read it only when the model gives no answer. Never raises."""
+    if use_model and any(str(w.get("text") or "").strip() for w in words):
+        from meshpipeline.agents.intake import brief_reader as BR
+        try:
+            spec = await BR.read(words, facts, ask=ask_fn, session_id=session_id, owner_id=owner_id,
+                                 timeout_s=timeout_s)
+        except Exception as exc:  # noqa: BLE001 - never a failed turn over this: the rules read it instead
+            logger.warning("model spec: the brief was not read (%s) - the rules read it", type(exc).__name__)
+            spec = None
+        if spec is not None:
+            places = _places(facts, spec)
+            if places:
+                spec["places"] = places
+            return spec
+        logger.warning("model spec: the model gave no reading - the rules read the words")
+    draft = rules_read([w for w in words if not str(w.get("source") or "").startswith("document")] or words, facts)
     draft["by"] = "rules"
-    if not use_model or not any(str(w.get("text") or "").strip() for w in words):
-        return draft
-    ask = ask_fn or (lambda m: _ask_model(m, session_id=session_id, owner_id=owner_id))
-    try:
-        raw = await asyncio.wait_for(ask(messages_for(words, facts, draft)), timeout=timeout_s)
-    except Exception as exc:  # noqa: BLE001 - provider weather: the rules' draft stands, said in the log
-        logger.warning("model spec: the model did not answer (%s) - the rules' reading stands", type(exc).__name__)
-        return draft
-    got = answer_of(raw)
-    if got is None:
-        logger.warning("model spec: the model's answer was not a spec - the rules' reading stands")
-        return draft
-    spec = checked(got, facts, draft)
-    spec["by"] = "model"
-    return spec
+    return draft
 
 
 def read_sync(words: Sequence[Mapping], facts: Mapping, **kw) -> dict:
@@ -620,5 +514,4 @@ def read_sync(words: Sequence[Mapping], facts: Mapping, **kw) -> dict:
         return rules_read(words, facts)
 
 
-__all__ = ["MODEL_SPEC_PROMPT_BLOCKS", "MODEL_TIMEOUT_S", "Bodies", "answer_of", "asks_of", "checked",
-           "compose_system", "messages_for", "read", "read_sync", "rules_read", "up_axis"]
+__all__ = ["MODEL_TIMEOUT_S", "Bodies", "asks_of", "read", "read_sync", "rules_read", "up_axis"]

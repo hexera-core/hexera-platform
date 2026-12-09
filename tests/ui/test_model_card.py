@@ -66,7 +66,7 @@ def _check() -> dict:
                             "hot_spots": [], "counts": {}, "more": 0, "summary": "no hot spots", "notes": []}}}
 
 
-def _open(live, sid: str, view: dict) -> None:
+def _open(live, sid: str, view: dict, *, part: np.ndarray | None = None, check: dict | None = None) -> None:
     live.evaluate("""(async () => {
       const SKIN = __SKIN__, CHECK = __CHECK__;
       window.__view = __VIEW__; window.__edits = []; window.__reads = 0;
@@ -88,7 +88,8 @@ def _open(live, sid: str, view: dict) -> None:
       window.__stages['__S__'] = await openGeometryStage('__S__', CHECK,
         async (body) => { window.__confirmed['__S__'] = body; return {message: 'ok'}; },
         {anchorEl: document.getElementById('stage'), fallback: () => { window.__fellBack = true; }});
-    })()""".replace("__SKIN__", json.dumps(_skin(_satellite()))).replace("__CHECK__", json.dumps(_check()))
+    })()""".replace("__SKIN__", json.dumps(_skin(_satellite() if part is None else part)))
+                  .replace("__CHECK__", json.dumps(check or _check()))
                   .replace("__VIEW__", json.dumps(view)).replace("__S__", sid), timeout=60)
     live.wait_for(f"window._vdbg && window._vdbg['gstage:{sid}']", timeout=90, what="the FEA stage to initialise")
     live.wait_for(f"!document.querySelector('#gstage-{sid} .ms-card').hidden", timeout=20, what="the model card")
@@ -117,7 +118,7 @@ def _shot(live, name: str) -> None:
     if not SHOTS:
         return
     import base64
-    os.makedirs(SHOTS, exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.join(SHOTS, name)), exist_ok=True)
     data = live._send("Page.captureScreenshot", {"format": "png"})["data"]
     with open(os.path.join(SHOTS, name), "wb") as fh:
         fh.write(base64.b64decode(data))

@@ -189,6 +189,8 @@
 .ms-line .ms-x{margin-left:0}
 .ms-ctls{display:flex;gap:4px;margin:3px 0 1px}
 .ms-num{width:64px;padding:0 6px}
+.ms-line .ms-num,.ms-line .ms-num.gc-num{flex:none;width:64px}
+.ms-src-said .ms-line>.gc-sel{flex:none;max-width:132px}
 .ms-why{margin-top:2px;color:var(--text-faint);font-size:var(--fs-xs);line-height:1.4}
 .ms-st-next_best .ms-why b{color:var(--warn);font-weight:500}
 .ms-st-not_possible .ms-why b{color:var(--text-muted);font-weight:500}
@@ -196,6 +198,13 @@
 .ms-src-proposed .ms-what{color:var(--text-muted)}
 .ms-sub2{margin:8px 0 2px;color:var(--text-faint);font-size:var(--fs-xs);letter-spacing:.02em;text-transform:uppercase}
 .ms-more>summary{margin-top:4px}
+.ms-w-stressed .ms-tag{color:var(--accent);font-weight:500}
+.ms-noted+.ms-tag{margin-left:0}
+.ms-noted{flex:none;margin-left:auto;color:var(--text-faint);font-size:var(--fs-xs);font-style:italic}
+.ms-quote{display:none;margin-top:3px;padding-left:8px;border-left:2px solid var(--border-strong);color:var(--text-muted);
+  font-size:var(--fs-xs);line-height:1.4;font-style:italic}
+.ms-quote span{font-style:normal;color:var(--text-faint)}
+.ms-req:hover .ms-quote,.ms-req:focus-within .ms-quote,.ms-req.lit .ms-quote{display:block}
 .fea-spot.ms-here .vm-l{display:block;border-color:var(--accent);background:var(--accent);color:#fff;font-weight:600}
 .gc-banner{display:flex;align-items:center}
 .gc-banner[hidden]{display:none}
