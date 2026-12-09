@@ -111,6 +111,7 @@ class Skins:
     bridge_kinds: dict = field(default_factory=dict)          # ... {slot / wedge / one against two / corner notch: n}
     bridges_refused: dict = field(default_factory=dict)       # ... {why: n}
     restored: dict = field(default_factory=dict)              # SURF-23: {pair: the step that took its mid-face}
+    pair_skin: dict = field(default_factory=dict)             # SURF-23: {pair: its smaller skin's area, own units}
     seconds: float = 0.0
 
     def summary(self) -> dict:
@@ -449,6 +450,7 @@ def _mid_of(fa, fb, t_u: float, told: dict | None = None) -> list:
     if told is not None:
         told["made"] = list(got)                  # (the maker's faces, before any cut: KEPT's reference)
         told["tries"] = list(tries)
+        told["skin"] = want
     if OVERLAP_TRIM and got:
         got, cut, past = _over_both(got, fa, fb, t_u)
         if told is not None:
@@ -1224,6 +1226,8 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
         told: dict = {}
         made = _mid_of(faces[p.a], faces[p.b], p.thickness_mm / mm, told)
         tries_of[i] = told.get("tries") or []
+        if "skin" in told:
+            got.pair_skin[i] = float(told["skin"])
         if not made:
             got.no_mid.append(i)
             continue
@@ -1320,6 +1324,8 @@ KEPT_SHARE = 0.8
 KEPT_TOTAL = 0.98
 KEPT_WALLS = 0.1
 KEPT_POINTS = 160                                # (points per pair, at most)
+KEPT_MIN_WALLS2 = 1.0                            # (a maker's face smaller than this many walls squared: never put back alone)
+KEPT_PIECE = 0.9                                 # (a face of a put-back pair this much over its maker's faces: a piece of them)
 
 
 def _kept_points(faces: list, t_u: float) -> tuple[np.ndarray, np.ndarray]:
@@ -1424,8 +1430,11 @@ def _kept(got, made_of: dict, snaps: dict, t_u: float, mm: float = 1.0, tries: d
     base = shares(first[0], first[1], made_of) if first is not None else dict.fromkeys(made_of, 1.0)
     total = sum(area[i] * base[i] for i in made_of)
     left = sum(area[i] * min(now[i], base[i]) for i in made_of)
-    bad = {i for i in made_of if now[i] < KEPT_SHARE}
-    for i in sorted(made_of, key=lambda i_: -area[i_] * (base[i_] - min(now[i_], base[i_]))):
+    # (a maker's face under KEPT_MIN_WALLS2 of a wall squared is smaller than one element: the junctions' patches
+    # stand for it, and put back it would lie over them - counted in the whole, never put back alone)
+    small = {i for i in made_of if area[i] < KEPT_MIN_WALLS2 * t_u * t_u}
+    bad = {i for i in made_of if now[i] < KEPT_SHARE and i not in small}
+    for i in sorted(set(made_of) - small, key=lambda i_: -area[i_] * (base[i_] - min(now[i_], base[i_]))):
         if left + sum(area[j] * (base[j] - min(now[j], base[j])) for j in bad) >= KEPT_TOTAL * total:
             break
         bad.add(i)
@@ -1442,7 +1451,7 @@ def _kept(got, made_of: dict, snaps: dict, t_u: float, mm: float = 1.0, tries: d
                 break
     cut_area = own_area(*first) if first is not None else {}
     end_area = own_area(got.mids, got.mid_pair)
-    _pair_table(got, made_of, tries, area, cut_area, end_area, now, by, bad, mm)
+    _pair_table(got, made_of, tries, area, cut_area, end_area, now, by, bad, mm, small)
     if not bad:
         logger.info("two skins: every pair keeps its mid-face (%.1f%% of the cut mid-faces' area in the model)",
                     100.0 * left / max(total, 1e-12))
@@ -1452,7 +1461,16 @@ def _kept(got, made_of: dict, snaps: dict, t_u: float, mm: float = 1.0, tries: d
         logger.warning("two skins: pair %d kept only %.0f%% of its mid-face (%.1f of %.1f mm2): put back as its maker "
                        "made it; taken by %s", i, 100.0 * now[i], area[i] * now[i] * mm * mm, area[i] * mm * mm, by[i])
     # (the pair's own faces out - those still marked as its - and its maker's faces in)
-    keep = [k for k, pr in enumerate(got.mid_pair) if pr not in bad]
+    # (only the pieces of its maker's faces: a bridge or patch the junctions made and marked with the pair - most of
+    # it off the maker's faces - stays, else putting the pair back opened the junctions round it)
+    boxes_of = {i: [ms._box(f) for f in made_of[i]] for i in bad}
+    keep = []
+    for k, pr in enumerate(got.mid_pair):
+        if pr in bad:
+            P, W = _kept_points([got.mids[k]], t_u)
+            if not len(P) or W[_hits(P, made_of[pr], boxes_of[pr], tol)].sum() >= KEPT_PIECE * W.sum():
+                continue
+        keep.append(k)
     t_of = {pr: got.mid_t_mm[k] for k, pr in enumerate(got.mid_pair)}
     got.mids = [got.mids[k] for k in keep]
     got.mid_t_mm = [got.mid_t_mm[k] for k in keep]
@@ -1465,7 +1483,7 @@ def _kept(got, made_of: dict, snaps: dict, t_u: float, mm: float = 1.0, tries: d
 
 
 def _pair_table(got, made_of: dict, tries: dict, area: dict, cut_area: dict, end_area: dict, now: dict, by: dict,
-                bad: set, mm: float) -> None:
+                bad: set, mm: float, small: set = frozenset()) -> None:
     """SURF-23: one WARNING table, a row per pair: each maker tried (its area, or why it gave none), the area its
     maker gave, after the cut to where both skins are, at the end (the pair's own faces), the share of the maker's
     faces still in the model, the step that took it, and what was done. Areas in mm2."""
@@ -1474,10 +1492,12 @@ def _pair_table(got, made_of: dict, tries: dict, area: dict, cut_area: dict, end
     sum_made = sum_end = 0.0
     for i in range(len(got.pairs)):
         tried = "; ".join(f"{n} {'-' if a is None else f'{a * a2:.1f}'} {w}" for n, a, w in tries.get(i, []))
+        skin = getattr(got, "pair_skin", {}).get(i)
+        tried = (f"skin {skin * a2:.1f}; " if skin is not None else "") + tried
         if i in made_of:
             sum_made += area[i]
             sum_end += end_area.get(i, 0.0)
-            what = "PUT BACK" if i in bad else ("short" if i in by else "ok")
+            what = "PUT BACK" if i in bad else ("small" if i in by and i in small else ("short" if i in by else "ok"))
             rows.append(f"  {i:4d} | {area[i] * a2:9.1f} | {cut_area.get(i, 0.0) * a2:9.1f} | "
                         f"{end_area.get(i, 0.0) * a2:9.1f} | {100.0 * now[i]:4.0f}% | {what:8s} | {by.get(i, '-')} | "
                         f"{tried}")

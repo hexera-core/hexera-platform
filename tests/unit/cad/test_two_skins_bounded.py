@@ -526,3 +526,28 @@ def test_surf23_the_makers_bar_never_leaves_a_pair_with_nothing(monkeypatch):
     got = TS._mid_of(fa, fb, t, told)
     assert len(got) == 1 and ms._area(got[0]) == pytest.approx(10.0)
     assert [w.split(" ")[0] for _n, _a, w in told["tries"]] == ["under", "under", "failed", "kept"]
+
+
+def test_surf23_putting_a_pair_back_keeps_the_bridges_marked_with_it():
+    t = 4.15
+    # (pair 1's strip lost; a bridge the junctions made elsewhere carries pair 1's mark: it stays)
+    wide = _plate(0.0, 40.0, z=t / 2, y1=30.0)
+    strip = _plate(40.0, 41.5, z=t / 2, y1=30.0)
+    bridge = _plate(100.0, 110.0, z=t / 2, y1=30.0)
+    got = TS.Skins(thickness_mm=t)
+    got.pairs = [TS.Pair(0, 1, t, 0.0, 1), TS.Pair(2, 3, t, 0.0, 1)]
+    got.mids, got.mid_t_mm, got.mid_pair = [wide, bridge], [t, t], [0, 1]
+    TS._kept(got, {0: [wide], 1: [strip]}, {}, t)
+    assert set(got.restored) == {1}
+    assert got.mid_pair.count(1) == 2 and any(f.IsSame(bridge) for f in got.mids)
+
+
+def test_surf23_a_maker_face_under_an_element_is_not_put_back_alone():
+    t = 4.15
+    wide = _plate(0.0, 40.0, z=t / 2, y1=30.0)
+    sliver = _plate(40.0, 41.0, z=t / 2, y1=3.0)                      # (3 mm2: under a wall squared, 17 mm2)
+    got = TS.Skins(thickness_mm=t)
+    got.pairs = [TS.Pair(0, 1, t, 0.0, 1), TS.Pair(2, 3, t, 0.0, 1)]
+    got.mids, got.mid_t_mm, got.mid_pair = [wide], [t], [0]
+    TS._kept(got, {0: [wide], 1: [sliver]}, {}, t)
+    assert got.restored == {} and len(got.mids) == 1
