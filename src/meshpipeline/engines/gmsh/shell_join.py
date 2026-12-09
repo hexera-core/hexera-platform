@@ -815,7 +815,10 @@ def _merge_into(shape, a_face, s_face, shared: list, pts: list, tol: float, rec_
             if not w.IsSame(outer_a):
                 mk.Add(TopoDS.Wire_s(w))
         sf = o["ShapeFix"].ShapeFix_Face(mk.Face())
-        sf.Perform()
+        try:
+            sf.Perform()
+        except Exception:  # noqa: BLE001 - the face as made (judged by the checks after, as any)
+            return mk.Face()
         return sf.Face()
 
     loop = TopoDS.Wire_s(wires.Value(1))
@@ -905,7 +908,11 @@ def absorb_slivers(src: Path | str, owners: list, out: Path | str, *, size_mm: f
         rec["tried"] += 1
         wall = walls.get(w)
         tol = max(SLIVER_DEV_WALL * float(wall), SLIVER_DEV_MM) if wall else SLIVER_DEV_MM
-        got = _absorb_one(shape, f, pairs, walls, tol / mm, why)
+        try:
+            got = _absorb_one(shape, f, pairs, walls, tol / mm, why)
+        except Exception as exc:  # noqa: BLE001 - this sliver left as it was (local fix, never fatal)
+            why[f"OCC: {str(exc)[:60]}"] += 1
+            got = None
         if got is None:
             continue
         shape, pairs, own_a, dev = got
