@@ -503,6 +503,29 @@ class _Periodic(Exception):
         self.loop = loop    # gmsh read the face's 1D mesh as not a closed loop (SHMESH-11c)
 
 
+#: SHMESH-165: the quad route refused for a face gmsh "cannot mesh as a periodic surface" re-makes that face (and its
+#: surface's other faces) as B-splines and meshes the part again, instead of falling back to today's mesh for the part
+QUAD_PERIODIC_RESPLINE = True
+
+
+def _periodic_named(done: dict, tag_of: dict[int, int]) -> int | None:
+    """SHMESH-165: the sewn face (0-based) the quad route's record names as "Impossible to mesh periodic surface N"
+    (N a gmsh face of this model), else None."""
+    import json
+    import re
+
+    try:
+        text = json.dumps({k: done.get(k) for k in ("why", "detail", "crash_faces", "stops") if k in done},
+                          default=str)
+    except (TypeError, ValueError):
+        return None
+    for m in re.finditer(r"periodic surface (\d+)", text):
+        t = int(m.group(1))
+        if t in tag_of:
+            return int(tag_of[t])
+    return None
+
+
 class _UnderLow(Exception):
     """SHMESH-51o58: the face comparison of the rings under the shortest edge wants another mesh: keys to add to or
     take from the faces refused, and holes to send to one ring."""
@@ -7611,6 +7634,14 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             else:
                 clean_done = SQQ.remesh(gmsh, clean_faces, clean_sizes)
             if whole_clean and int(clean_done.get("kept") or 0) < WHOLE_KEEP * len(clean_faces):
+                named_p = _periodic_named(clean_done, tag_of) if QUAD_PERIODIC_RESPLINE else None
+                if named_p is not None:
+                    # SHMESH-165: the quad route stopped on a closed surface's face (a cylinder's or a revolved
+                    # fillet's half: its surface still periodic) - that face and every face on its surface are re-made
+                    # as B-splines (the same shape, no period) and the part meshed again on the quad route, as the
+                    # first mesh's own stop on such a face is (SHMESH-11); before, the whole part fell back to today's
+                    # mesh (a revolved flange: no washer round its wall holes, 4 nodes round a 5 mm hole)
+                    raise _Periodic(named_p, kin=True)
                 raise _WholeRefused({k_: clean_done.get(k_) for k_ in ("tried", "kept", "regions", "regions_kept",
                                                                        "why", "detail", "route", "tries", "measures",
                                                                        "first", "crash_faces", "curve_off", "stops", "stops_s", "untangled") if k_ in clean_done})
