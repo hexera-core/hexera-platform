@@ -200,6 +200,10 @@ class FinalResult:
     # and never a check (NOTE-3). Added without a schema bump: it defaults to [] and an older
     # reader ignores the key.
     notes_remarks: list = field(default_factory=list)
+    # VER-mark12: WHAT WAS DONE AT EACH MARK of a change sent back from a finished mesh (application/mark_results): one row
+    # per mark - where, what was asked, done / partly / not done, the plain line, the numbers there before and after.
+    # Added without a schema bump: it defaults to [] and an older reader ignores the key.
+    mark_results: list = field(default_factory=list)
     # THE REPAIR, AS THE CUSTOMER SEES IT (CRS v5 beta, pipeline/repair_result.section): the
     # three-way choice, the engine's result in plain words (problems, counts, largest change vs
     # allowed, meshers passing, volume and size change, flags, time), and whether it needed a
@@ -278,6 +282,7 @@ class FinalResult:
                          if isinstance(d.get("review_left"), Mapping) else {}),
             review_truncated=int(d.get("review_truncated", 0) or 0),
             notes_remarks=[str(r) for r in (d.get("notes_remarks") or []) if str(r).strip()],
+            mark_results=[dict(r) for r in (d.get("mark_results") or []) if isinstance(r, Mapping)],
             repair=(dict(d["repair"]) if isinstance(d.get("repair"), Mapping) else {}),
             check_said=[str(r) for r in (d.get("check_said") or []) if str(r).strip()],
             lead=[str(r) for r in (d.get("lead") or []) if str(r).strip()])
@@ -843,6 +848,12 @@ def with_notes_remarks(fr: FinalResult, remarks: list | None) -> FinalResult:
     """What the steps that read the user's notes said they did with them (best effort)."""
     import dataclasses
     return dataclasses.replace(fr, notes_remarks=[str(r) for r in (remarks or []) if str(r).strip()])
+
+
+def with_mark_results(fr: FinalResult, rows: list | None) -> FinalResult:
+    """VER-mark12: what was done at each mark (best effort)."""
+    import dataclasses
+    return dataclasses.replace(fr, mark_results=[dict(r) for r in (rows or []) if isinstance(r, Mapping)])
 
 
 def with_lead(fr: FinalResult, lines: list | None) -> FinalResult:

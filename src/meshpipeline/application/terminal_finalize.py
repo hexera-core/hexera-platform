@@ -251,6 +251,7 @@ class TerminalAssembly:
     review_left: dict = field(default_factory=dict)
     #: what the steps that read the user's own notes said they did with them (contracts/user_notes)
     notes_remarks: list = field(default_factory=list)
+    mark_results: list = field(default_factory=list)
     #: what the check told the user about the part and they went on with (CHECK-1, CHECK-3); [] = nothing
     check_said: list = field(default_factory=list)
     #: SHSTAGE-7b: what was asked and not made (a shell asked, a solid delivered), said first; [] = nothing
@@ -310,6 +311,7 @@ def build_terminal_result(assembly: TerminalAssembly, *, delivered_types: list) 
     result = _fr.with_repair_lineage(result, assembly.repair_lineage)
     result = _fr.with_repair(result, assembly.repair)
     result = _fr.with_notes_remarks(result, assembly.notes_remarks)
+    result = _fr.with_mark_results(result, assembly.mark_results)
     result = _fr.with_check_said(result, assembly.check_said)
     result = _fr.with_lead(result, assembly.lead)
     result = _fr.with_cad_fidelity(result, assembly.cad_fidelity)

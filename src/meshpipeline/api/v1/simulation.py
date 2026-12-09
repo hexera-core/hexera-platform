@@ -754,9 +754,18 @@ def _change_facts(flags: list[dict], comment: str, *, session_id: str, payload: 
             untied=[m.ordinal for m in marks if not m.tied] if not marks_lost else [],
             spots=CR.separate_spots(marks), last_run_minutes=CR.minutes_of(started, ended),
             marks_lost=marks_lost), marks
-    kind = CR.KIND_ASK if flags and not faces and not marks_lost else CR.KIND_CHANGE
+    from meshpipeline.application import mark_asks as MA
+
+    asks = MA.for_flags(flags, comment) if flags else []
+    # VER-mark1: a mark that asks something is acted on at the mark even on no CAD face (its centre and radius are the
+    # place); nothing is asked again unless no mark is on the part AND none can be placed
+    placed = any(CR._point(f) is not None for f in flags)
+    kind = CR.KIND_ASK if flags and not faces and not marks_lost and not placed else CR.KIND_CHANGE
     flow = str(payload.get("purpose") or "") != FEA_PURPOSE
-    facts = CR.ChangeFacts(
+    each = [{"mark": m.ordinal, "asked": MA.plain(a),
+             "where": ", ".join(str(f.get("label") or f.get("id")) for f in m.faces[:3])}
+            for m, a in zip(marks, asks, strict=False) if a is not None]
+    facts = CR.ChangeFacts(each_mark=each,
         kind=kind, words=" ".join(str(comment or "").split())[:600], faces=faces, marks=len(flags),
         untied=[m.ordinal for m in marks if not m.tied] if faces else [],
         spots=CR.separate_spots(marks), one_place=CR.one_place_words(comment),
@@ -853,9 +862,21 @@ async def _change_request(job_id: uuid.UUID, body: DisputeIn, *, owner_id: str, 
             # the same part at the same scale as the run the change was asked on (as a dispute child: never re-read)
             new_job.geometry_source_id = parent.geometry_source_id
             new_job.geometry_interpretation_id = parent.geometry_interpretation_id
-            note = CR.change_note(comment, facts.faces, of_job_id=str(job_id))
-            payload = CR.change_payload(parent_payload, job_id=str(new_job.id), note=note,
-                                        brief=CR.brief_line(comment, facts.faces, of_job_id=str(job_id)))
+            from meshpipeline.application import mark_asks as MA
+            if flags:
+                # VER-mark1 / VER-mark3: one note per mark, its own ask on its own faces; the shared words are a note of
+                # their own only when every mark had words or a button of its own (else they ARE those marks' asks)
+                notes = CR.mark_notes(flags, _marks, MA.for_flags(flags, comment), of_job_id=str(job_id),
+                                      span_factor=polcfg.VIEWER_FLAG_SPAN_FACTOR)
+                if comment.strip() and not MA.uses_shared(flags) and CR.is_change(comment):
+                    notes.append(CR.change_note(comment, [], of_job_id=str(job_id)))
+            else:
+                notes = [CR.change_note(comment, facts.faces, of_job_id=str(job_id))]
+            payload = CR.change_payload(parent_payload, job_id=str(new_job.id), notes=notes,
+                                        brief=CR.brief_line(comment or "; ".join(
+                                            f"mark {m['mark']}: {m['asked']}" for m in facts.each_mark),
+                                            facts.faces, of_job_id=str(job_id)),
+                                        engine=CR.delivered_engine(parent))
             await db.commit()
 
     if new_job is not None:
@@ -913,11 +934,23 @@ async def dispute_job(job_id: uuid.UUID, body: DisputeIn, owner_id: str = Depend
             **({"span": f.span} if f.span else {}),
             "patch": (f.patch or "")[:128],
             "note": (f.note or "")[:500],
+            # VER-mark1: the mark's normal, picked faces and one-click ask ride with it (they were dropped here before)
+            **({"normal": list(f.normal)} if f.normal else {}),
+            **({"faces": [{"id": p.id, "label": p.label} for p in f.faces]} if f.faces else {}),
+            **({"ask": f.ask} if f.ask else {}),
+            **({"size_mm": f.size_mm} if f.size_mm else {}),
         } for f in body.flags],
     }
     _operation = dispute_operation.operation_key(owner_id, job_id, user_dispute)
 
-    if _mode == "rebuild" and change_request.is_change(body.comment):
+    # VER-mark2: a mark's own ask (its button or its words) is a change at that mark. Marks that only ask for a look
+    # ("this looks wrong", a bare mark) keep the second look (VER-11), which now carries each mark's ask so the
+    # rebuild never answers words it did not get (no "finer" put in their place).
+    from meshpipeline.application import mark_asks as MA
+    _asks = MA.for_flags(user_dispute["flags"], body.comment)
+    user_dispute["asks"] = [a.as_dict() if a is not None else None for a in _asks]
+    _changes = any(a is not None and a.kind != "look" for a in _asks)
+    if _mode == "rebuild" and (change_request.is_change(body.comment) or _changes):
         # VER-9: words that ask for a change are a requirement of a NEW run - never a review of the old mesh
         out, said_by_them = await _change_request(job_id, body, owner_id=owner_id, plan=plan,
                                                   organization_id=organization_id, operation=_operation)
@@ -928,6 +961,48 @@ async def dispute_job(job_id: uuid.UUID, body: DisputeIn, owner_id: str = Depend
                                            organization_id=organization_id, operation=_operation)
     await _keep_in_chat(out, said_by_them, owner_id=owner_id)
     return out
+
+
+@router.post("/{job_id}/faces/at")
+async def finished_face_at(job_id: uuid.UUID, body: dict, owner_id: str = Depends(owner_dep),
+                           organization_id: str = Depends(org_dep)) -> dict:
+    """VER-mark5: the CAD face under a click on a FINISHED run's mesh - the same answer as the stage's pick (its engine
+    name, the chip's words, its signature, its triangles to highlight), so a face can be picked for "Send change".
+    The delivered mesh is in the part's own metres, as the stage's skin is. {"id": null} when the click is on no face;
+    404 when the run is not the caller's or its part kept no face map."""
+    import math as _math
+
+    from meshpipeline.application import face_pick
+    from meshpipeline.persistence.repositories.session_repository import SessionRepository
+
+    def _vec(v):
+        if v is None:
+            return None
+        if not isinstance(v, (list, tuple)) or len(v) != 3:
+            raise HTTPException(422, "point_m and normal are three numbers")
+        try:
+            out = [float(x) for x in v]
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(422, "point_m and normal are three numbers") from exc
+        if not all(_math.isfinite(x) for x in out):
+            raise HTTPException(422, "point_m and normal are three numbers")
+        return out
+
+    point, normal = _vec((body or {}).get("point_m")), _vec((body or {}).get("normal"))
+    if point is None:
+        raise HTTPException(422, "point_m is required")
+    async with get_db() as db:
+        parent = await svc.get_job(db, job_id, owner_id, organization_id=organization_id)
+        if not parent:
+            raise HTTPException(404, "Job not found")
+        payload = parent.dispatch_payload if isinstance(parent.dispatch_payload, dict) else {}
+        intake = _parent_intake(await SessionRepository().get_by_job_id(db, job_id), payload)
+    if not intake.session_id:
+        raise HTTPException(404, "Faces cannot be picked on this part.")
+    got = await asyncio.to_thread(face_pick.face_at, str(intake.session_id), point, normal)
+    if got is None:
+        raise HTTPException(404, "Faces cannot be picked on this part.")
+    return got
 
 
 async def _second_look(job_id: uuid.UUID, body: DisputeIn, user_dispute: dict, *, mode: str, owner_id: str, plan: str,

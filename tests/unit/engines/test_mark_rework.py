@@ -1,0 +1,138 @@
+"""VER-mark7..mark12: a size on a picked face on the body-fitted engine (mark_sizing), and the asks met on the built
+flow mesh at a mark (mark_rework): the cells at the mark only, kept only when better and still valid, one row per mark."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+
+from meshpipeline.application import mark_results as MRS
+from meshpipeline.contracts import user_notes as UN
+from meshpipeline.engines import mark_rework as MRW
+from meshpipeline.engines.bodyfit import mark_sizing as MKS
+
+
+def _grid(x0):
+    xs, ys = np.linspace(x0, x0 + 10, 11), np.linspace(0, 10, 11)
+    P = np.array([[x, y, 0.0] for y in ys for x in xs])
+    T = []
+    for j in range(10):
+        for i in range(10):
+            a = j * 11 + i
+            T += [[a, a + 1, a + 12], [a, a + 12, a + 11]]
+    return P, np.array(T)
+
+
+def _dense(x0):
+    g = np.mgrid[x0:x0 + 10:0.1, 0:10:0.1].reshape(2, -1).T
+    return np.c_[g, np.zeros(len(g))] / 1000.0
+
+
+def _two_faces():
+    P1, T1 = _grid(0)
+    P2, T2 = _grid(10)
+    X = np.vstack([np.zeros((1, 3)), P1, P2])
+    return X, {1: T1 + 1, 2: T2 + 1 + len(P1)}
+
+
+def test_the_picked_face_is_found_by_where_it_lies_and_its_neighbour_is_not():
+    X, per = _two_faces()
+    got = MKS.match([{"id": "r1", "what": "finer", "factor": 0.5, "pts_m": _dense(0).tolist()}], per, X, 1.0)
+    assert got[0]["surfaces"] == [1]
+    assert got[0]["before_mm"] > 0 and got[0]["target_mm"] == 0.5 * got[0]["before_mm"]
+    assert got[0]["kind"] == "finer"
+
+
+def test_finer_grows_back_and_coarser_grows_from_the_rim():
+    X, per = _two_faces()
+    got = MKS.match([{"id": "a", "what": "finer", "factor": 0.5, "pts_m": _dense(0).tolist()},
+                     {"id": "b", "what": "coarser", "factor": 2.0, "pts_m": _dense(10.05).tolist()}], per, X, 1.0)
+    s = MKS.Sizer(got, 0.3)
+    t_fine = got[0]["target_mm"]
+    assert abs(s(2, 1, 5, 5, 0, 1.0) - t_fine) < 1e-9            # on the finer face: the target
+    assert s(2, 3, 40, 5, 0, 1.0) == 1.0                         # far away: the engine's own size
+    assert s(2, 3, 25, 5, 0, 1.0) == 1.0                         # a face beside the coarser one: untouched
+    inside = s(2, 2, 15, 5, 0, 1.0)
+    assert inside > 1.0 and inside <= got[1]["target_mm"] + 1e-9    # inside the coarser face: coarser
+    assert s(2, 2, 10.0, 5, 0, 1.0) < 1.0                        # the shared edge: the finer side wins, graded
+
+
+def test_no_place_on_the_wall_sizes_nothing():
+    X, per = _two_faces()
+    got = MKS.match([{"id": "x", "what": "finer", "factor": 0.5, "pts_m": (_dense(0) + 1.0).tolist()}], per, X, 1.0)
+    assert got[0]["surfaces"] == [] and not MKS.Sizer(got, 0.3).active
+
+
+def _box(case: Path, n=4):
+    from tests.unit.engines.test_cfd_requirements import _box_mesh
+    _box_mesh(case, n=n)
+    internal, outer = 3 * n * n * (n - 1), 6 * n * n
+    (case / "constant" / "polyMesh" / "boundary").write_text(
+        "FoamFile\n{ version 2.0; format ascii; class polyBoundaryMesh; object boundary; }\n"
+        f"1\n(\n    walls\n    {{\n        type wall;\n        nFaces {outer};\n        startFace {internal};\n    }}\n)\n")
+
+
+def _note(kind, centre, radius, **ask):
+    return UN.make("words", source=UN.SOURCE_CONSOLE, change_of="p",
+                   mark={"ordinal": 1, "center_m": centre, "radius_m": radius, "ask": {"kind": kind, **ask}})
+
+
+def test_the_asks_are_kept_for_the_step_after_the_mesher(tmp_path):
+    got = MRW.write_asks(tmp_path, [_note("quality", [0, 0, 0], 0.5, metric="skewness"),
+                                    UN.make("no mark", source=UN.SOURCE_CHAT)])
+    assert len(got) == 1 and MRW.read_asks(tmp_path)[0]["ask"]["metric"] == "skewness"
+    assert MRW.write_asks(tmp_path, []) == [] and not (tmp_path / MRW.FILE).exists()
+
+
+def test_the_cells_at_a_mark_are_its_ring(tmp_path):
+    _box(tmp_path)
+    from meshpipeline.engines import cfd_cell_measures as CM
+    m = CM.read(tmp_path)
+    vol, cc = CM.volumes_and_centres(m)
+    sel = MRW.region(tmp_path, {"center_m": [0.5, 0.5, 0.5], "radius_m": 0.8}, m, cc, np.cbrt(np.abs(vol)))
+    assert sel.sum() == 1 and sel[0]
+
+
+def test_a_look_within_every_limit_changes_nothing_and_says_the_numbers(tmp_path):
+    _box(tmp_path)
+    MRW.write_asks(tmp_path, [_note("look", [1.5, 1.5, 1.5], 1.2)])
+    rows = MRW.rework(tmp_path, bashrc=str(tmp_path / "no-openfoam-here"))
+    assert len(rows) == 1 and rows[0]["status"] == "not_done"   # no OpenFOAM here: said, the mesh kept
+    (tmp_path / MRW.RESULTS).unlink()
+    real = tmp_path / "bashrc"
+    real.write_text("")
+    rows = MRW.rework(tmp_path, bashrc=str(real))
+    assert rows[0]["status"] == "done" and "within every limit" in rows[0]["said"]
+    assert MRW.rework(tmp_path, bashrc=str(real)) == rows           # once: a second call reads the record
+
+
+def test_limits_and_better_are_judged_both_ways():
+    st = {"skewness": {"worst": 5.0, "p95": 1.0}, "determinant": {"worst": 0.0001, "p95": 0.5}}
+    assert set(MRW._past(st)) == {"skewness", "determinant"}
+    assert MRW._better({"skewness": {"worst": 5.0, "p95": 1.0}}, {"skewness": {"worst": 3.0, "p95": 1.0}}, "skewness")
+    assert not MRW._better({"skewness": {"worst": 3.0, "p95": 1.0}}, {"skewness": {"worst": 3.5, "p95": 0.5}},
+                           "skewness")
+    assert MRW._better({"determinant": {"worst": 0.1, "p95": 0.5}}, {"determinant": {"worst": 0.2, "p95": 0.5}},
+                       "determinant")
+
+
+def test_the_result_has_one_row_per_mark_of_this_change(tmp_path):
+    old = UN.make("finer", source=UN.SOURCE_CONSOLE, change_of="first",
+                  mark={"ordinal": 1, "center_m": [0, 0, 0], "radius_m": 0.1, "ask": {"kind": "finer"}})
+    now = [UN.make("coarser here", source=UN.SOURCE_CONSOLE, change_of="second", faces=[{"id": "Face_2",
+                                                                                         "label": "Face 2"}],
+                   mark={"ordinal": 1, "center_m": [0, 0, 0], "radius_m": 0.1, "ask": {"kind": "coarser"}}),
+           UN.make("fix the skewness here", source=UN.SOURCE_CONSOLE, change_of="second",
+                   mark={"ordinal": 2, "center_m": [1, 0, 0], "radius_m": 0.1,
+                         "ask": {"kind": "quality", "metric": "skewness"}})]
+    (tmp_path / MRW.RESULTS).write_text(json.dumps([
+        {"ordinal": 2, "kind": "quality", "status": "done", "said": "skewness at the mark: worst 5 -> 3",
+         "measured": [{"what": "worst skewness", "before": 5, "after": 3, "unit": ""}]}]))
+    rows = MRS.rows({"user_notes": UN.clean([old, *now]), "openfoam_workspace": str(tmp_path)},
+                    remarks=["You asked for coarser elements at Face 2: the last mesh had about 2 mm there; this one "
+                             "has about 4 mm."])
+    assert [r["ordinal"] for r in rows] == [1, 2]
+    assert rows[0]["status"] == "done" and "coarser elements at Face 2" in rows[0]["said"]
+    assert rows[1]["status"] == "done" and rows[1]["measured"][0]["after"] == 3
+    assert rows[1]["asked"]["metric"] == "skewness"

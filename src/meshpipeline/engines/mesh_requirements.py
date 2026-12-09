@@ -1119,8 +1119,8 @@ _ONLY_THERE = re.compile(r"\b(?:no\s*where\s+else|not?\s+(?:any\s*where|elsewher
 def flow_sizes_picked_faces(engine: str) -> bool:
     """NOTE-17: whether a FLOW engine sizes a picked face on its own triangles - snappyHexMesh and cfMesh do
     (engines/cfd_requirements.snappy_picked / cfmesh_picked, CFDREQ-34); the others tell it with the next best
-    (VER-12 says so up front)."""
-    return str(engine or "").strip().lower() in ("snappy", "cfmesh")
+    (VER-12 says so up front). VER-mark7: the body-fitted / hex-core engine too (engines/bodyfit/mark_sizing)."""
+    return str(engine or "").strip().lower() in ("snappy", "cfmesh", "bodyfit")
 
 
 def says_whole_mesh(quote) -> bool:
@@ -1143,6 +1143,8 @@ def bind_picks(req: dict, notes, *, cells: bool = False) -> dict:
     bore"); a global size typed with a pick becomes a size on those faces, never the global size; words that say the
     whole mesh are left as written. Done in code from the note that carries the faces - the model is never asked which face "here" is.
     `notes`: the user's own notes (contracts/user_notes.own_notes), each with its `faces` [{id, label, sig}]."""
+    if isinstance(req, dict):
+        scope_marks(req, notes, cells=cells)
     carrying = _carrying(notes)
     if not carrying or not isinstance(req, dict):
         return req
@@ -1178,6 +1180,96 @@ def bind_picks(req: dict, notes, *, cells: bool = False) -> dict:
             sizes["global_mm"] = None
             req["local"].append(e)
             bind(e, faces)
+    return req
+
+
+#: VER-mark1 / VER-mark3: the words of a note made from ONE MARK speak to that mark only - a layer setting or a quality limit
+#: read from them is the mark's (engines/mark_rework acts on it there), never the whole mesh's; and a size ask the mark
+#: carries is always a place entry on the mark's faces, read or not by the model (the reading is a model; the mark's
+#: typed ask is the floor under it)
+RULE_MARK_SCOPE = "VER-mark3"
+#: where a mark-scoped requirement goes: kept off the whole-mesh fields, for the mark's own step
+MARK_LOCAL = "mark_local"
+_LAYER_KEYS = {"count": "count", "first_height": "first_mm", "total_thickness": "total_mm", "growth": "growth",
+               "y_plus": "y_plus"}
+
+
+def _marked(notes) -> list[tuple[str, dict, dict]]:
+    from meshpipeline.contracts.user_notes import mark_of, said
+    out = []
+    for n in notes or ():
+        m = mark_of(n) if isinstance(n, Mapping) else None
+        if m:
+            out.append((_squash(said(n)), dict(n), m))
+    return out
+
+
+def scope_marks(req: dict, notes, *, cells: bool = False) -> dict:
+    """VER-mark3: the requirements read from a mark's own note kept to that mark. A `layers:*` or `limit:*` row whose
+    quote is in a mark's words leaves the whole-mesh fields for `mark_local` ({id, field, quote, mark, faces, value |
+    limit}); a place entry read from a mark's words carries the mark (`mark`, its `factor`); a mark whose ask is finer,
+    coarser or a size and whose words the reading put in no place entry gets one (the mark's own ask, its words as
+    the quote). Changes `req` in place; returns it."""
+    marked = _marked(notes)
+    if not marked:
+        return req
+
+    def owner(quote) -> tuple[dict, dict] | None:
+        q = _squash(str(quote or ""))
+        if len(q) < 2:
+            return None
+        return next(((n, m) for text, n, m in marked if q in text), None)
+
+    req.setdefault("local", [])
+    scoped = req.setdefault(MARK_LOCAL, [])
+    rows = req.get("rows") or []
+    for r in rows:
+        field = str(r.get("field") or "")
+        if not (field.startswith("layers:") or field.startswith("limit:")):
+            continue
+        got = owner(r.get("quote"))
+        if got is None:
+            continue
+        n, m = got
+        e = {"id": r.get("id"), "field": field, "quote": r.get("quote"), "mark": int(m.get("ordinal") or 0),
+             "faces": [str(f.get("id")) for f in n.get("faces") or ()], "rule": RULE_MARK_SCOPE}
+        if field.startswith("layers:"):
+            key = _LAYER_KEYS.get(field.split(":", 1)[1])
+            lay = req.get("layers") or {}
+            if key and lay.get(key) is not None:
+                e["value"] = lay[key]
+                lay[key] = None
+        else:
+            lims = req.get("limits") or []
+            hit = next((x for x in lims if x.get("id") == r.get("id")), None)
+            if hit is not None:
+                e["limit"] = dict(hit)
+                req["limits"] = [x for x in lims if x is not hit]
+        r["field"] = MARK_LOCAL
+        scoped.append(e)
+    for e in req["local"]:
+        got = owner(e.get("quote"))
+        if got is not None:
+            _n, m = got
+            e["mark"] = int(m.get("ordinal") or 0)
+            f = (m.get("ask") or {}).get("factor")
+            if f and e.get("what") in ("finer", "coarser") and e.get("mm") is None:
+                e["factor"] = float(f)
+    have = {int(e.get("mark") or 0) for e in req["local"] if e.get("mark")}
+    for _text, n, m in marked:
+        ask, k = m.get("ask") or {}, int(m.get("ordinal") or 0)
+        kind = ask.get("kind")
+        if k in have or kind not in ("finer", "coarser", "size") or (kind == "size" and not ask.get("size_mm")):
+            continue
+        quote = str(n.get("text") or "")[:400]
+        mm = float(ask["size_mm"]) if kind == "size" else None
+        rid = f"mark_{k}"
+        e = {"id": rid, "where": "the spot you marked", "what": kind, "mm": mm, "quote": quote, "mark": k,
+             "rule": RULE_MARK_SCOPE, **({"factor": float(ask["factor"])} if ask.get("factor") and mm is None else {})}
+        req["local"].append(e)
+        rows.append({"id": rid, "field": "local", "quote": quote,
+                     "asked": _local_words(e["where"], kind, mm, "mm", mm or 0.0, cells=cells)})
+    req["rows"] = rows
     return req
 
 
@@ -2869,6 +2961,18 @@ def live_words(sec: Mapping | None, *, told_elsewhere: tuple[str, ...] = ()) -> 
 # asking
 # #
 
+class _Blank:
+    """A reading that read nothing (VER-mark3: the marks' own asks still stand on it)."""
+
+    class _Call:
+        name = TOOL
+        arguments = json.dumps({"stated_unit": "none", "sizes": [], "counts": [], "layers": [], "local": [],
+                                "physics": [], "element_kind": [], "limits": [], "other": [], "controls": [],
+                                "strictness": [], "applies_to": {"whole": [], "lines": []}})
+
+    tool_calls = (_Call(),)
+
+
 def _args_of(rr) -> str | None:
     for c in getattr(rr, "tool_calls", ()) or ():
         if getattr(c, "name", "") == TOOL:
@@ -2916,6 +3020,12 @@ async def decide(state: Mapping, *, route: str = "", job_id: str = "", run=None,
         if saved is not None:
             saved["note"] = f"The AI was not available just now ({why}); its saved reading of these same words was used."
             return saved
+        marked = answered(_Blank(), "marks")
+        got = requirements_of(marked) or {}
+        if marked is not None and (got.get("local") or got.get(MARK_LOCAL)):
+            # VER-mark3: a mark's typed ask (finer, coarser, a size there) is met even with no reading of the words
+            marked["note"] = f"The AI was not available just now ({why}); what each mark asked was still applied there."
+            return marked
         logger.warning("mesh requirements: no reading (%s) and none saved - nothing applied - job_id=%s", why, job_id)
         return section(status, key=key, source="rules (nothing saved)", note=UNREAD_WORDS)
 

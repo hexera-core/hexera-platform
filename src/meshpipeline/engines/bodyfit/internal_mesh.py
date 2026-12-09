@@ -369,7 +369,9 @@ def size_law(ws: Path, spec: dict, lo: list[float] | None = None):
 
     def cb(_dim, _tag, x, y, z, lc):
         return max(min(float(lc), law(x, y, z)), floor[0])
-    return cb
+    # VER-mark7: the faces picked on the model keep their asked sizes whenever the wall is sized again
+    from meshpipeline.engines.bodyfit import mark_sizing as MKS
+    return MKS.over(cb)
 
 
 def _threads() -> int:
@@ -830,6 +832,18 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
         gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", CURVATURE_POINTS)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
         _gate_generate(gmsh, rec, "wall")
+        marked: list[dict] = []
+        from meshpipeline.engines.bodyfit import mark_sizing as MKS
+        if spec.get(MKS.PLAN_KEY):
+            # VER-mark7: the picked faces found on this wall, and the wall meshed again with their sizes (on top of the
+            # growth law, which stays the size everywhere else)
+            walls = {s for s, r in role.items() if r == spec["wall_name"]}
+            marked = MKS.apply(gmsh, spec, MKS.triangles_of(gmsh, walls), float(spec.get("wall_m") or 0.0) * MM, rec,
+                               surfaces=walls, inner=size_law(ws, spec, floor))
+            if marked:
+                print("[surface] the marked faces sized as asked: meshing the wall again", flush=True)
+                gmsh.model.mesh.clear()
+                _gate_generate(gmsh, rec, "wall")
 
         def count() -> int:
             return int(sum(sum(len(x) for x in gmsh.model.mesh.getElements(2, s)[1]) for s, r in role.items() if r))
@@ -863,6 +877,9 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
             law = IP.SizeLaw(Ps * MM, Hs * MM, hmax, hold=IP.read_hold(ws / spec["size_file"]) * MM)
             hs = law.many(xyz.reshape(-1, 3))
             rec["face_size_mm"] = [float(hs.min()), float(np.median(hs)), float(hs.max())]
+        if marked:
+            rec["marks"] = MKS.built(marked, MKS.triangles_of(gmsh, {s for m in marked for s in m.get("surfaces") or ()}),
+                                     MKS.nodes(gmsh))
         for n in names:
             tags = [s for s, r in role.items() if r == n]
             gmsh.model.addPhysicalGroup(2, tags, name=n)

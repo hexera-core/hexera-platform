@@ -157,6 +157,14 @@ async def read_for_attempt(workspace, state, *, job_id: str = "", publish=None, 
     sec = MR.with_typed_count(sec, state, cells=True) or sec
     # CFDREQ-34: a size typed with faces picked on the model is for those faces, resolved to their own triangles
     _with_picks(ws, sec, state)
+    # VER-mark8..29: the asks at each mark met on the built mesh (better cells, a look, layers there) - kept for the step
+    # after the mesher (engines/mark_rework)
+    try:
+        from meshpipeline.engines import cfd_picked as CP
+        from meshpipeline.engines import mark_rework as MRW
+        MRW.write_asks(ws, (state or {}).get("user_notes") or [], CP.read(ws), sec.get("requirements"))
+    except Exception:  # noqa: BLE001 - the marks never fail a run; an ask not carried is told with the result
+        logger.warning("cfd requirements: the marks' asks were not kept", exc_info=True)
     MR.write(ws, sec)
     if MR.strictness_unnamed(sec):
         # NOTE-14: a note on how strict the limits are that names none the user set: one fixed plain line
@@ -592,7 +600,12 @@ class Ask:
         for r in self.req.get("rows") or []:
             if r["id"] in self.rows:
                 continue
-            if str(r["field"]).startswith("limit:"):
+            if str(r["field"]) == MR.MARK_LOCAL:
+                # VER-mark3 / VER-mark10: a mark's own layer or limit ask is met on the built mesh at the mark
+                self.rows[r["id"]] = {"status": "measured", "built": "done at the spot you marked, on the built mesh; "
+                                                                     "the result gives the numbers there before and "
+                                                                     "after"}
+            elif str(r["field"]).startswith("limit:"):
                 self.rows[r["id"]] = {"status": "measured", "built": f"{name} has no setting for it while meshing; "
                                                                      "it is measured on the mesh"}
             elif str(r["field"]).startswith("control:"):
@@ -3618,6 +3631,8 @@ STACK_ENGINES = frozenset({"snappy", "snappy_multiregion", "netgen"})
 CELL_GROWTH_ENGINES = frozenset({"snappy", "snappy_multiregion", "snapgrid"})
 #: a size in one named place - a face, a part, a region (snappy's surface levels, cfMesh's local refinement)
 PLACE_SIZE_ENGINES = frozenset({"snappy", "snappy_multiregion", "cfmesh"})
+#: VER-mark7: the engines that size FACES PICKED on the model (a place named in words only is not theirs)
+PICKED_SIZE_ENGINES = PLACE_SIZE_ENGINES | {"bodyfit"}
 #: the other fields one engine has no setting for
 NO_SETTING = {"gmsh": frozenset({"cells:target", "cells:ceiling", "cells:floor"}),
               "snapgrid": frozenset({"near_wall", "min_edge"})}
@@ -3675,6 +3690,9 @@ def _settable(engine: str, ask: Mapping, *, functions: bool, conditions_y_plus: 
     if ask["field"] == "layers:y_plus" and engine == "vmtk" and functions and not conditions_y_plus:
         # CFDREQ-13: VMTK sizes a wall-function stack itself (_vmtk_wall); only a resolved wall is past it
         return True
+    place = ask.get("place") if isinstance(ask.get("place"), Mapping) else None
+    if ask["field"] == "local" and place is not None and place.get("faces"):
+        return engine in PICKED_SIZE_ENGINES             # VER-mark7
     return not _cannot(engine, str(ask["field"]))
 
 

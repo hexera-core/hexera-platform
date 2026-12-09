@@ -131,6 +131,10 @@ def finalize(workspace_dir: str, intake_patches: list, engine: str, domain: str 
                               ". snappyHexMesh did not finish writing the mesh (a killed, "
                               "timed-out or cancelled run leaves a partial polyMesh); "
                               "re-run the mesh."))}
+    # VER-mark8..30: the asks at each mark that are met on the built mesh (better cells, a look, layers there) - before
+    # the mesh is checked, so every step after reads the mesh as delivered
+    from meshpipeline.engines.mark_rework import rework as _mark_rework
+    _mark_rework(ws)
     # EACH STEP TIMED: the steps after the mesher are minutes a customer waits too (as in the cfMesh
     # finalize)
     import time as _time

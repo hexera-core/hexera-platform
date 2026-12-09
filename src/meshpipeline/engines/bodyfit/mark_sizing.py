@@ -1,0 +1,272 @@
+# Responsibility: FINER, COARSER OR A SIZE ON A FACE PICKED ON THE FINISHED MESH, ON THE HEX-CORE / BODY-FITTED ENGINE (docs/RULES.md VER-mark7): the picked place carried in the plan (plan_marks), the wall's own CAD faces that lie on it found on the first wall mesh (match), and the wall meshed again with the size there - finer or a size by a size that grows back to the wall's own cells at the wall's rate, coarser by a size that grows from the neighbours' cells to the size asked inside the face (sizer) - every other face as it was.
+# Boundaries: pure numpy beside gmsh's own calls; it reads the picked places cfd_picked resolved (picked_<n>.stl, metres) and the plan; it chooses no engine and tells nothing itself - the driver's ask lines say what was planned and cfd_requirements' report measures what was built there (CFDREQ-35).
+# Collaborates with: engines/bodyfit/driver.py and internal.py (plan_marks), engines/bodyfit/bodyfit_mesh.surface and internal_mesh.surface (match + sizer), engines/cfd_picked (resolve / framed / measure).
+"""A SIZE ON A PICKED FACE, ON THE BODY-FITTED ENGINE (VER-mark7).
+
+The engine meshes the wall on the CAD's own faces (gmsh). A face picked on the finished mesh is found among them by
+where it lies: the first wall mesh's triangles on a gmsh face are tested against points spread over the picked
+triangles; a face whose triangles mostly lie on them is the picked face. The wall is then meshed again with a size
+callback on top of the engine's own sizes:
+
+- finer / a size under the face's cells: min(engine size, target + rate x distance to the picked place) - the target on
+  the face, growing back to the engine's cells at the wall's own rate (no jump at the face's edge);
+- coarser / a size over them: on the picked faces only, max(engine size, min(target, edge size + rate x distance to
+  the face's rim)) - the neighbours' cells at the rim, growing to the target inside; MeshSizeMax raised to it.
+
+A relative ask (finer, coarser) is a factor on the cells the face had on the first wall mesh (its median edge), so
+"finer" is always finer than it was there and "coarser" always coarser, whatever the curvature had made them.
+"""
+from __future__ import annotations
+
+import logging
+import math
+from collections.abc import Mapping
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+RULE = "VER-mark7"
+#: the plan's key
+PLAN_KEY = "marks"
+#: the most points one picked place is carried by in the plan
+MAX_POINTS = 20_000
+#: a gmsh face is the picked face when at least this share of its triangles' centres lie on the picked place
+COVER_SHARE = 0.6
+#: ...within this share of the wall cell of it (the CAD tessellation and the wall mesh differ by their chords)
+NEAR_SHARE = 0.25
+#: finer / coarser with no factor read
+FINER, COARSER = 0.5, 2.0
+
+
+def _mm(m: float) -> str:
+    return f"{m * 1000:.3g} mm"
+
+
+def plan_marks(ask, ws, box_m, wall_m: float) -> list[dict]:
+    """VER-mark7 on the plan: every place entry with picked faces resolved (cfd_picked.framed in the staged surface's
+    frame) as {id, what, mm, factor, file, pts_m}; each said on the ask's lines (planned; cfd_requirements.report
+    measures it on the built mesh). A place not found is told (not_here), never put elsewhere."""
+    from meshpipeline.engines import cfd_picked as CP
+
+    out: list[dict] = []
+    entries = [e for e in getattr(ask, "local", None) or () if e.get("faces")]
+    if not entries:
+        return out
+    got = CP.framed(ws, box_m)
+    for e in entries:
+        r = got.get(str(e["id"])) or {}
+        where = str(e.get("where") or "the faces you picked")
+        t = CP.triangles(ws, r["file"]) if r.get("file") else None
+        if t is None or not len(t):
+            ask.not_here(e["id"], r.get("gone") or f"{where} could not be found on this model")
+            continue
+        area = float(r.get("area_m2") or 0.0) or float(
+            0.5 * np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1).sum())
+        h = max(math.sqrt(max(area, 1e-30) / MAX_POINTS) * 1.5, float(wall_m) / 8.0)
+        pts = CP._samples(t, h)
+        while len(pts) > MAX_POINTS:
+            h *= 1.5
+            pts = CP._samples(t, h)
+        what = str(e.get("what") or "finer")
+        mm = float(e["mm"]) if what == "size" and e.get("mm") else None
+        factor = float(e.get("factor") or (FINER if what == "finer" else COARSER)) if mm is None else None
+        out.append({"id": str(e["id"]), "what": what, "mm": mm, "factor": factor, "file": r["file"],
+                    "pts_m": np.round(pts, 9).tolist()})
+        if mm is not None:
+            said = f"cells of {mm:g} mm on {where}, growing back to the wall's {_mm(wall_m)} cells around it"
+            ask.done(e["id"], said, built_m=mm * 1e-3, picked=r["file"], rule=RULE)
+        else:
+            said = (f"{what} cells on {where}: {factor:g} times the cells it had, "
+                    f"{'growing back to' if what == 'finer' else 'grown from'} the cells around it")
+            ask.done(e["id"], said, built_m=factor * float(wall_m), picked=r["file"], rule=RULE,
+                     before_m=float(wall_m))
+    return out
+
+
+def _tree(pts: np.ndarray):
+    try:
+        from scipy.spatial import cKDTree
+        return cKDTree(pts)
+    except ImportError:  # pragma: no cover - scipy is in the image
+        return None
+
+
+def _nearest(tree, pts: np.ndarray, q: np.ndarray) -> np.ndarray:
+    if tree is not None:
+        return tree.query(q, k=1)[0]
+    out = np.empty(len(q))
+    for i in range(0, len(q), 2048):
+        d = np.linalg.norm(q[i:i + 2048, None, :] - pts[None, :, :], axis=2)
+        out[i:i + 2048] = d.min(axis=1)
+    return out
+
+
+def _edges(X: np.ndarray, T: np.ndarray) -> np.ndarray:
+    return np.concatenate([np.linalg.norm(X[T[:, a]] - X[T[:, b]], axis=1) for a, b in ((0, 1), (1, 2), (2, 0))])
+
+
+def match(marks: list[dict], per: Mapping[int, np.ndarray], X: np.ndarray, h_mm: float, *,
+          surfaces: set[int] | None = None) -> list[dict]:
+    """The gmsh faces each picked place lies on, from the first wall mesh: `per` {surface: triangles (node tags)},
+    `X` node coordinates by tag (mm). Returns per mark {id, surfaces, before_mm (median edge on them), target_mm,
+    kind ("finer" | "coarser")} - kind from the target against the cells it had. `surfaces`: only these may match
+    (the internal route's wall faces)."""
+    out: list[dict] = []
+    for m in marks or ():
+        pts = np.asarray(m.get("pts_m") or [], float).reshape(-1, 3) * 1000.0
+        rec = {"id": m.get("id"), "surfaces": [], "what": m.get("what")}
+        if not len(pts):
+            out.append(rec)
+            continue
+        tree = _tree(pts)
+        tol = max(NEAR_SHARE * float(h_mm), 1e-9)
+        hit = []
+        for s, T in per.items():
+            if surfaces is not None and s not in surfaces:
+                continue
+            if not len(T):
+                continue
+            c = X[T].mean(axis=1)
+            if float((_nearest(tree, pts, c) <= tol).mean()) >= COVER_SHARE:
+                hit.append(int(s))
+        rec["surfaces"] = hit
+        if hit:
+            T = np.vstack([per[s] for s in hit])
+            before = float(np.median(_edges(X, T)))
+            rec["before_mm"] = before
+            if m.get("mm"):
+                target = float(m["mm"])
+            else:
+                target = float(m.get("factor") or (FINER if m.get("what") == "finer" else COARSER)) * before
+            rec["target_mm"] = target
+            rec["kind"] = "finer" if target < before else "coarser"
+            rec["pts_mm"] = pts
+            rim = []
+            for s in hit:
+                tt = per[s]
+                e = np.sort(np.vstack([tt[:, [0, 1]], tt[:, [1, 2]], tt[:, [2, 0]]]), axis=1)
+                u, cnt = np.unique(e, axis=0, return_counts=True)
+                rim.append(X[np.unique(u[cnt == 1])])
+            rec["rim_mm"] = np.vstack(rim) if rim else np.zeros((0, 3))
+        out.append(rec)
+    return out
+
+
+class Sizer:
+    """VER-mark7's size callback on top of the engine's own size `lc` (gmsh.model.mesh.setSizeCallback): see the module.
+    `inner` - the engine's own callback (the internal route's size law), applied first."""
+
+    def __init__(self, matched: list[dict], rate: float, inner=None):
+        self.rate = max(float(rate), 0.05)
+        self.inner = inner
+        self.fine = [(m["target_mm"], m["pts_mm"], _tree(m["pts_mm"])) for m in matched
+                     if m.get("surfaces") and m.get("kind") == "finer"]
+        self.coarse: dict[int, tuple[float, np.ndarray, object]] = {}
+        for m in matched:
+            if m.get("surfaces") and m.get("kind") == "coarser" and len(m.get("rim_mm", ())):
+                rim = np.asarray(m["rim_mm"], float)
+                for s in m["surfaces"]:
+                    self.coarse[int(s)] = (float(m["target_mm"]), rim, _tree(rim))
+
+    @property
+    def active(self) -> bool:
+        return bool(self.fine or self.coarse)
+
+    def largest(self) -> float:
+        return max([t for t, _r, _k in self.coarse.values()], default=0.0)
+
+    def __call__(self, dim, tag, x, y, z, lc):
+        lc = float(lc)
+        if self.inner is not None:
+            lc = float(self.inner(dim, tag, x, y, z, lc))
+        q = np.array([[x, y, z]], float)
+        for target, pts, tree in self.fine:
+            d = float(_nearest(tree, pts, q)[0])
+            lc = min(lc, target + self.rate * d)
+        if dim == 2 and int(tag) in self.coarse:
+            target, rim, tree = self.coarse[int(tag)]
+            d = float(_nearest(tree, rim, q)[0])
+            lc = max(lc, min(target, lc + self.rate * d))
+        return lc
+
+
+def nodes(gmsh) -> np.ndarray:
+    """The model's mesh node coordinates by tag (gmsh's units)."""
+    ntag, ncoord, _ = gmsh.model.mesh.getNodes()
+    X = np.zeros((int(ntag.max()) + 1, 3))
+    X[np.asarray(ntag, np.int64)] = np.asarray(ncoord, float).reshape(-1, 3)
+    return X
+
+
+def triangles_of(gmsh, surfaces) -> dict[int, np.ndarray]:
+    """{surface: its triangles (node tags)} as meshed."""
+    per = {}
+    for s in surfaces:
+        et, _t, en = gmsh.model.mesh.getElements(2, int(s))
+        tt = [np.asarray(en[i], np.int64).reshape(-1, 3) for i, t in enumerate(et) if t == 2]
+        per[int(s)] = np.vstack(tt) if tt else np.zeros((0, 3), np.int64)
+    return per
+
+
+def apply(gmsh, spec: Mapping, per: Mapping[int, np.ndarray], h_mm: float, rec: dict, *,
+          surfaces: set[int] | None = None, inner=None) -> list[dict]:
+    """VER-mark7 in a wall stage: the picked places (spec["marks"]) found on the wall as meshed (`per`), and their sizes
+    put on the wall as gmsh's size callback (Sizer, on top of `inner`, the stage's own callback) - MeshSizeMax raised
+    to a coarser size asked. Returns the matched places ([] when none lies on the wall's faces: the record says so,
+    the wall stays as it was). The caller meshes the wall again."""
+    from meshpipeline.engines.bodyfit import edge_sizing as ES
+    try:
+        X = nodes(gmsh)
+        matched = match(list(spec.get(PLAN_KEY) or []), per, X, h_mm, surfaces=surfaces)
+        sizer = Sizer(matched, ES.EDGE_RATE, inner=inner)
+    except Exception as exc:  # noqa: BLE001 - a place not sized keeps the wall as it was, said in the record
+        logger.warning("marked faces not sized", exc_info=True)
+        rec["marks_why"] = f"the marked faces were not sized ({type(exc).__name__})"
+        return []
+    rec["marks_found"] = [{"id": m.get("id"), "surfaces": m.get("surfaces"), "before_mm": m.get("before_mm"),
+                           "target_mm": m.get("target_mm")} for m in matched]
+    if not sizer.active:
+        ACTIVE[0] = None
+        return []
+    if sizer.largest() > 0:
+        gmsh.option.setNumber("Mesh.MeshSizeMax", max(float(gmsh.option.getNumber("Mesh.MeshSizeMax")),
+                                                      sizer.largest()))
+    gmsh.model.mesh.setSizeCallback(sizer)
+    ACTIVE[0] = sizer
+    return matched
+
+
+#: the stage's sizer once set (one stage per process): a stage that sets its own callback again (the internal wall's
+#: gate pass) keeps the marked sizes on top of it (over)
+ACTIVE: list = [None]
+
+
+def over(cb):
+    """`cb` with the stage's marked sizes on top (cb itself when none were set)."""
+    s = ACTIVE[0]
+    if s is None:
+        return cb
+    import copy
+    t = copy.copy(s)
+    t.inner = cb
+    return t
+
+
+def built(matched: list[dict], per: Mapping[int, np.ndarray], X: np.ndarray) -> list[dict]:
+    """The record of each picked place on the wall meshed again: its faces, the cells before and the cells built
+    there (median edge, mm) - the stage's own measure, beside the report's on the finished mesh."""
+    out = []
+    for m in matched:
+        r = {k: m.get(k) for k in ("id", "what", "surfaces", "before_mm", "target_mm", "kind")}
+        hit = [s for s in m.get("surfaces") or () if s in per and len(per[s])]
+        if hit:
+            r["built_mm"] = float(np.median(_edges(X, np.vstack([per[s] for s in hit]))))
+        else:
+            r["why"] = "the place was not found on the wall's faces"
+        out.append(r)
+    return out
+
+
+__all__ = ["COVER_SHARE", "FINER", "COARSER", "MAX_POINTS", "NEAR_SHARE", "PLAN_KEY", "RULE", "Sizer", "built",
+           "match", "plan_marks"]
