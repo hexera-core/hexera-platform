@@ -59,7 +59,7 @@ def converts(monkeypatch):
     # (the split runs here, not in its forked child (SHMESH-11j): the count is kept in this process)
     from meshpipeline.cad import two_skins as TS
 
-    monkeypatch.setitem(TS._CHILD, 0, True)
+    monkeypatch.setattr(TS, "_CHILD", [True])
     return seen
 
 

@@ -218,6 +218,7 @@ def test_the_mesher_finds_the_surface_split_already(tmp_path, monkeypatch):
             changing.append(n[0])
 
     monkeypatch.setattr(sa, "_rebuild", watch)
+    monkeypatch.setattr(ts, "_CHILD", [True])         # (the split here, not in its forked child: the count kept here)
     rec = _run(tmp_path, loose_skins())
     assert rec["made"] and rec["surface"]["two_skins"]["route"] == surface_run.ROUTE_MIDS
     shell = tmp_path / "ws" / "_shell"
