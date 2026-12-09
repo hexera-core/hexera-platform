@@ -231,3 +231,38 @@ def test_surf22_a_narrow_face_with_bridges_along_it_is_made_one_four_sided_face(
     taken, patches, why, kinds = TS._knot_patches([strip, below, above], [], 4.0, n_mid=1, slots=[1, 2])
     assert taken == {0, 1, 2} and kinds == ["band made one face"], why
     assert len(TS._edges_of(patches[0])) == 4 and abs(ms._area(patches[0])) == pytest.approx(210.0, rel=0.02)
+
+
+def _quad_on(srf, uv):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
+    from OCP.BRepLib import BRepLib
+    from OCP.GCE2d import GCE2d_MakeSegment
+    from OCP.gp import gp_Pnt2d
+
+    mw = BRepBuilderAPI_MakeWire()
+    for k in range(len(uv)):
+        a, b = uv[k], uv[(k + 1) % len(uv)]
+        mw.Add(BRepBuilderAPI_MakeEdge(GCE2d_MakeSegment(gp_Pnt2d(*a), gp_Pnt2d(*b)).Value(), srf).Edge())
+    f = BRepBuilderAPI_MakeFace(srf, mw.Wire(), True).Face()
+    BRepLib.BuildCurves3d_s(f)
+    return f
+
+
+@pytest.mark.parametrize("d", [0.05, 0.1])
+def test_surf20_a_thin_tapering_strip_past_a_slanted_rim_is_cut_off_whole(d):
+    from OCP.Geom import Geom_CylindricalSurface
+    from OCP.gp import gp_Ax3, gp_Dir, gp_Pnt
+
+    from meshpipeline.cad import midsurface as ms
+
+    t, r = 4.15, 30.0
+    ax = gp_Ax3(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1))
+    ca, cb, cm = (Geom_CylindricalSurface(ax, x) for x in (r + t, r, r + t / 2))
+    a = _quad_on(ca, [(0, 0), (1.0, 0), (1.0, 20), (0, 20)])
+    b = _quad_on(cb, [(d * t / r, 0), (1.0, 0), (1.0, 20), (0, 20)])     # its rim on a slant: 0 to d walls short
+    m = _quad_on(cm, [(0, 0), (1.0, 0), (1.0, 20), (0, 20)])
+    assert TS._worst_past([m], a, b, t) > 0.9 * d * t
+    pieces, after = TS._cut_at_rims([m], a, b, t)
+    assert after <= TS.OVER_WALLS * t and len(pieces) == 1
+    strip = 0.5 * (d * t / r) * (r + t / 2) * 20.0                     # the tapering strip's area
+    assert abs(ms._area(pieces[0])) == pytest.approx(abs(ms._area(m)) - strip, rel=2e-3)
