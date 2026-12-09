@@ -145,6 +145,7 @@
 .ms-title{font-size:var(--fs-md);font-weight:600}
 .ms-busy{margin-left:auto;color:var(--text-faint)}
 .ms-sub{margin:2px 0 8px;color:var(--text-faint)}
+.ms-simple{margin:4px 0 2px;padding:4px 8px;border-left:2px solid var(--accent, #b33);color:var(--text)}
 .ms-bodies{display:flex;flex-direction:column;gap:6px;padding-bottom:8px;border-bottom:1px solid var(--divider)}
 .ms-body{padding:4px 6px;border-radius:var(--r-sm);border-left:2px solid transparent}
 .ms-body.lit{border-left-color:var(--accent);background:var(--hover)}

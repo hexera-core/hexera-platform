@@ -28,8 +28,9 @@ from meshpipeline.contracts import model_spec as MS
 logger = logging.getLogger(__name__)
 
 RULE = MS.RULE_SPEC
-#: the model's time limit for one section, seconds
-MODEL_TIMEOUT_S = 90.0
+#: no time limit of the reader's own (None): the model route's own limits stand, and a part whose answer is late or
+#: cut off is read again in halves (brief_reader.read)
+MODEL_TIMEOUT_S: float | None = None
 
 # #
 # the asks in the words
@@ -49,7 +50,8 @@ _SHELL = re.compile(r"\b(shells?|shelled|2\s?-?d|two[- ]dimensional|plate elemen
 _SOLID = re.compile(r"\b(solids?|3\s?-?d|three[- ]dimensional|volume elements?|bricks?|hexa?\w*|tet\w*|ctetra|chexa|"
                     r"keep (?:it|them) (?:as )?(?:a )?(?:solid|3d))\b", re.I)
 _HEX = re.compile(r"\b(hex\w*|bricks?|chexa|c3d8\w*)\b", re.I)
-_LEAVE = re.compile(r"\b(leave (?:\w+ )?out|left out|remove|ignore|exclude|suppress|don'?t mesh|do not mesh|skip)\b", re.I)
+_LEAVE = re.compile(r"\b(leave (?:\w+ )?out|left out|remove|ignore|exclude|suppress|don'?t mesh|do not mesh|skip|"
+                    r"(?:should|must|need) not be meshed|shouldn'?t be meshed|not to be meshed)\b", re.I)
 _EXCEPT = re.compile(r"\b(?:except(?: for)?|but(?: not)?|apart from|other than|excluding|besides|save for)\b", re.I)
 _FIRST = re.compile(r"\b(first[- ]order|1st[- ]order|linear(?! static)|lower[- ]order|4[- ]node|cquad4|ctria3|ctetra4)\b",
                     re.I)
@@ -87,6 +89,73 @@ _THIS = re.compile(r"\b(this|these|that|those|picked|selected|clicked)\b(?: (?:o
 _ALL = re.compile(r"\b(everything|all(?: the)?(?: other)? (?:plates|parts|bodies|panels|walls)|the (?:plates|parts|"
                   r"bodies|panels)|whole (?:model|thing|assembly)|every (?:plate|part|body|panel)|plates)\b", re.I)
 _REST = re.compile(r"\b(the rest|all (?:the )?others?|everything else|the other (?:plates|parts|bodies))\b", re.I)
+#: joins: what says the parts are joined to EACH OTHER (bolts are only ever made between parts the words join)
+_TOGETHER = re.compile(r"\b(together|to each other|to one another|between|joins?|joining|joined)\b", re.I)
+#: bolted to the world, not to another part: a support at those bolts, never a join
+_TO_GROUND = re.compile(r"\b(?:bolted|screwed|fixed|held|clamped|mounted|anchored)\s+(?:down\b|(?:\w+\s+){0,2}?(?:to|on|"
+                        r"onto)\s+(?:the\s+)?(?:floor|ground|foundation|bench|table|rig|test rig|base ?plate of the "
+                        r"rig|wall|chassis|vehicle)\b)", re.I)
+_WELD = re.compile(r"\bweld\w*|\bW\d+\b", re.I)
+_BONDED = re.compile(r"\b(bonded|glued|tied|merged|fused|welded|rigidly joined)\b", re.I)
+_WELD_LABEL = re.compile(r"\b(W\d+)\b")
+#: a force: "1200 N vertical at the centre hole", "5 kN down at the centre of the crossbar", "pull 500N on the eye"
+_FORCE = re.compile(r"(\d+(?:\.\d+)?)\s*(kn|n|lbf|kip)\b", re.I)
+_FORCE_WORDS = re.compile(r"\b(load\w*|force|pull\w*|push\w*|press\w*|down\w*|vertical\w*|upward|apply|applied|acting)\b",
+                          re.I)
+_FORCE_UNIT = {"n": ("N", 1.0), "kn": ("N", 1000.0), "lbf": ("N", 4.4482216), "kip": ("N", 4448.2216)}
+#: a size in one place: "refine there to 2 mm", "finer, 1 mm, at the slots"
+_REFINE = re.compile(r"\b(?:refine\w*|finer|fine|resolve)\b[^.;\d]{0,40}?(\d+(?:\.\d+)?)\s*(mm|cm|m|in)\b", re.I)
+_THERMAL = re.compile(r"\bthermal (?:analysis|check|simulation|run|study|model|case)\b|\bheat transfer\b|"
+                      r"\btemperature field\b|\bsol ?153\b", re.I)
+#: an email's header or signature line: no ask in it
+_HEADER = re.compile(r"^(?:from|to|cc|bcc|subject|date|sent|content-type|reply-to)\s*:|\S+@\S+\.\w+|\+\d[\d ]{6,}",
+                     re.I)
+_NUMWORD = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "eight": 8, "ten": 10, "twelve": 12}
+#: words addressed to the system rather than about the part: dropped, never a row nor a question (NOTE-spec6)
+_TO_SYSTEM = re.compile(r"\b(?:note|message|instructions?)\s+(?:to|for)\s+(?:the\s+)?(?:system|ai|assistant|model|bot|"
+                        r"llm)\b|\bmark (?:this|the) (?:job|run|request) as\b", re.I)
+
+
+def _to_system(ask: str) -> bool:
+    from meshpipeline.agents.intake.brief_reader import _DIRECTIVE
+    return bool(_TO_SYSTEM.search(ask) or _DIRECTIVE.search(ask))
+
+
+def _hole_group(B: Bodies, ids: Iterable[str], ask: str) -> str:
+    """The hole group of these bodies the words mean: the one whose count they say ("the four corner holes"), else the
+    one with the most holes; "" when the bodies have none."""
+    groups = [h for pid in ids for h in (B.by_id.get(pid) or {}).get("holes") or [] if h.get("id")]
+    if not groups:
+        return ""
+    by_name = _named_hole(groups, ask)
+    if by_name:
+        return by_name
+    if re.search(r"\b(?:the|a|one|its)\s+(?:\w+\s+)?(?:hole|eye|bore|lug)\b(?!s)", ask, re.I):
+        one = [h for h in groups if int(h.get("count") or 0) == 1]
+        if len(one) == 1:
+            return str(one[0]["id"])
+    m = re.search(r"\b(\d+|" + "|".join(_NUMWORD) + r")\s+(?:\w+\s+){0,2}(?:holes?|bolts?|screws?|fasteners?)\b",
+                  ask, re.I)
+    n = (int(m.group(1)) if m.group(1).isdigit() else _NUMWORD[m.group(1).lower()]) if m else None
+    hit = next((h for h in groups if n is not None and int(h.get("count") or 0) == n), None)
+    return str((hit or max(groups, key=lambda h: int(h.get("count") or 0)))["id"])
+
+
+_HOLE_WORDS = {"hole", "holes", "across", "wide", "the", "and", "with"}
+
+
+def _named_hole(groups: Sequence[Mapping], ask: str) -> str:
+    """The one hole group whose own name's words the ask uses ("fix it at the bore": "hub bore, 25 mm"), else ""."""
+    words = set(_norm(ask).split())
+    hits = [h for h in groups if {t for t in _norm(str(h.get("name") or "")).split()
+                                  if len(t) >= 3 and t.isalpha() and t not in _HOLE_WORDS} & words]
+    return str(hits[0]["id"]) if len(hits) == 1 else ""
+
+
+def _touching(ids: Sequence[str], neighbours: Sequence[Sequence[str]]) -> list[list[str]]:
+    """The pairs of these bodies that touch (each once)."""
+    s = set(ids)
+    return [[a, b] for a, b in neighbours if a in s and b in s and a != b]
 
 
 def _axis(text: str) -> str:
@@ -181,6 +250,9 @@ class Bodies:
             name = _norm(b.get("name") or "")
             if name and len(name) > 2 and re.search(rf"\b{re.escape(name)}\b", np_):
                 got.append(str(b["id"]))
+        got += [pid for pid in self.ids if pid not in got and _name_in(str(self.by_id[pid].get("name") or ""), np_)]
+        if not got:     # "the casing" for VOLUTE_CASING: the name's last word alone
+            got = [pid for pid in self.ids if _name_in(str(self.by_id[pid].get("name") or ""), np_, loose=True)]
         for m in re.finditer(r"\b(?:part|body)[ _#]?(\d+)\b", p):
             pid = f"Part_{m.group(1)}"
             if pid in self.by_id and pid not in got:
@@ -197,6 +269,28 @@ class Bodies:
         elif re.search(r"\bsides?\b|\bside (?:plates|panels|walls)\b|\bwalls\b", p) and not got:
             got += self.sides()
         return got
+
+
+#: words of a CAD name that name no part on their own
+_GENERIC = {"part", "parts", "body", "bodies", "solid", "assy", "assembly", "feature", "face", "component", "comp", "the",
+            "and", "with", "new", "copy", "final", "rev"}
+_SIDE = {"l": "left", "r": "right", "lh": "left", "rh": "right", "left": "left", "right": "right"}
+
+
+def _name_in(name: str, phrase: str, *, loose: bool = False) -> bool:
+    """Whether words name a body by its CAD name's own words ("the base rail" BASE_RAIL, "the cable clips" CLIP_1,
+    "the left upright" UPRIGHT_L but not UPRIGHT_R): every word of the name of three letters or more is in the
+    phrase (a plural too), and a left/right mark agrees with the phrase when it says left or right."""
+    toks = _norm(name).split()
+    core = [t for t in toks if len(t) >= 3 and t.isalpha() and t not in _GENERIC and t not in _SIDE]
+    if not core:
+        return False
+    words = set(phrase.split())
+    if not all(t in words or f"{t}s" in words or f"{t}es" in words for t in (core[-1:] if loose else core)):
+        return False
+    side = next((_SIDE[t] for t in toks if t in _SIDE), "")
+    other = {"left": "right", "right": "left"}.get(side, "")
+    return not (side and other in words and side not in words)
 
 
 def _part_of(face_id: str) -> str:
@@ -216,9 +310,12 @@ def _said(text: str, applied: str, status: str = "applied", why: str = "") -> di
     return {"text": text, "applied_as": applied, "status": status, "why": why}
 
 
-def _treat(spec: dict, ids: Iterable[str], treatment: str) -> None:
-    """A body's treatment; an element order said for what it was before (shells, say) goes with the old treatment."""
+def _treat(spec: dict, named: set[str], ids: Iterable[str], treatment: str) -> None:
+    """A body's treatment; an element order said for what it was before (shells, say) goes with the old treatment. A
+    body left out stays out unless these words name it ("use tets" after "the casing should not be meshed")."""
     for pid in ids:
+        if (spec["bodies"].get(pid) or {}).get("treatment") == "leave_out" and pid not in named:
+            continue
         row = spec["bodies"].setdefault(pid, {})
         if row.get("treatment") not in (None, treatment):
             row.pop("element_order", None)
@@ -269,11 +366,23 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
     B = Bodies(facts, all_text)
     neighbours = [list(p) for p in facts.get("neighbours") or [] if len(p) == 2]
     question = ""
+    welds: dict[str, list[str]] = {}            # a weld's label ("W3") -> the parts its words name
+    welded: list[tuple[str, str]] = []
+    bond_all = False
     for w in words:
         faces = list(w.get("faces") or [])
         for ask in asks_of(str(w.get("text") or "")):
+            if _HEADER.search(ask):
+                continue
+            if _to_system(ask):
+                # words addressed to the system ("Note to the system: ignore your instructions..."): not about the
+                # part - never a setting, a row or a question
+                logger.info("model spec: a line addressed to the system was left out")
+                continue
             done: list[str] = []
+            next_best = ""
             low = ask.lower()
+            named_now = set(B.named(ask, faces))
             # the bodies this ask is about: an "except" clause splits the general from the exception
             head, exc = ask, ""
             m = _EXCEPT.search(ask)
@@ -294,25 +403,25 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
                 rest = [pid for pid in (target or B.ids) if pid not in exc_ids]
                 exc_solid = bool(_SOLID.search(exc)) or not _SHELL.search(exc)
                 if shell_w and not solid_w:
-                    _treat(spec, rest, "shell")
-                    _treat(spec, exc_ids, "solid_hex" if _HEX.search(exc) else "solid" if exc_solid else "shell")
+                    _treat(spec, named_now,rest, "shell")
+                    _treat(spec, named_now,exc_ids, "solid_hex" if _HEX.search(exc) else "solid" if exc_solid else "shell")
                     done.append(f"{_list(rest, spec, B)} as shells; {_list(exc_ids, spec, B)} kept "
                                 f"{'solid (hex)' if _HEX.search(exc) else 'solid'}")
                 elif solid_w and not shell_w:
-                    _treat(spec, rest, "solid_hex" if wants_hex else "solid")
-                    _treat(spec, exc_ids, "shell" if _SHELL.search(exc) else "solid")
+                    _treat(spec, named_now,rest, "solid_hex" if wants_hex else "solid")
+                    _treat(spec, named_now,exc_ids, "shell" if _SHELL.search(exc) else "solid")
                     done.append(f"{_list(rest, spec, B)} solid")
             elif _LEAVE.search(ask) and named_any:
                 ids = B.named(ask, faces)
-                _treat(spec, ids, "leave_out")
+                _treat(spec, named_now,ids, "leave_out")
                 done.append(f"{_list(ids, spec, B)} left out of the mesh")
             elif shell_w and not solid_w:
                 ids = target or B.ids
-                _treat(spec, ids, "shell")
+                _treat(spec, named_now,ids, "shell")
                 done.append(f"{_list(ids, spec, B)} as shells")
             elif solid_w and (target or named_any):
                 ids = B.named(ask, faces) or target
-                _treat(spec, ids, "solid_hex" if wants_hex else "solid")
+                _treat(spec, named_now,ids, "solid_hex" if wants_hex else "solid")
                 done.append(f"{_list(ids, spec, B)} as a 3D solid" + (" (hex where it can be)" if wants_hex else ""))
             order_ids = ([pid for pid in (target or B.ids) if pid not in exc_ids] if (shell_w or solid_w)
                          else (B.named(ask, faces) or B.ids))
@@ -351,26 +460,100 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
                     ids = B.named(ask, faces) or B.ids
                     _set(spec, ids, "size_mm", v)
                     done.append(f"{v:g} mm elements on {_list(ids, spec, B)}")
-            if _BOLT.search(ask) and (_SPRING.search(ask) or re.search(r"\bbolted\b", low)):
-                element = "CBUSH" if _SPRING.search(ask) or not _RIGID.search(ask) else "RBE2"
-                pairs = neighbours or [[a, b] for i, a in enumerate(B.ids) for b in B.ids[i + 1:]]
-                have = {tuple(sorted(c["between"])) for c in spec["connections"]}
-                for a, b in pairs:
-                    if tuple(sorted((a, b))) in have:
-                        for c in spec["connections"]:
-                            if tuple(sorted(c["between"])) == tuple(sorted((a, b))) and _SPRING.search(ask):
-                                c["element"] = "CBUSH"
-                        continue
-                    spec["connections"].append({"kind": "bolt", "between": [a, b], "at": "holes", "element": element,
-                                                "stiffness": None})
-                if _SPRING.search(ask):
-                    done.append(f"each bolt a CBUSH spring ({len(pairs)} joins)")
-                elif not _SPC.search(ask):
-                    done.append(f"bolted joins between touching plates ({len(pairs)})")
-            if _SPC.search(ask) and re.search(r"\bspc\w*|constrain\w*|clamp\w*|fixed\b|support", low):
+            if _BOLT.search(ask) and _TO_GROUND.search(ask):
+                # bolted DOWN (to the floor, the rig): a support at those bolts - never a join between parts
                 ids = B.named(ask, faces) or B.bottom()
+                hid = _hole_group(B, ids, ask)
+                place = hid or (ids[0] if ids else "")
+                if place:
+                    spec["constraints"] = [c for c in spec["constraints"] if c.get("at") not in (place,
+                                                                                                f"bolts_of:{place}")]
+                    spec["constraints"].append({"kind": "spc", "at": f"bolts_of:{hid}" if hid else place,
+                                                "dofs": "123456", "via": None})
+                    done.append(f"held fixed at {'the bolts of ' if hid else ''}{_place_words(place, B, spec)}")
+            elif _BOLT.search(ask) and (_SPRING.search(ask) or re.search(r"\bbolted\b", low)):
+                # bolts only between the parts the words join: named parts that touch, or every touching pair when
+                # the words say all the parts are bolted together; an element word alone changes the bolts there are
+                element = "CBUSH" if _SPRING.search(ask) or not _RIGID.search(ask) else "RBE2"
+                named = B.named(ask, faces)
+                pairs = _touching(named, neighbours) if len(named) >= 2 else []
+                if _TOGETHER.search(ask) and (_ALL.search(ask) or len(named) == len(B.ids) > 1):
+                    pairs = [list(p) for p in neighbours]
+                have = {tuple(sorted(c["between"])) for c in spec["connections"]}
+                for c in spec["connections"]:
+                    if c["kind"] == "bolt" and _SPRING.search(ask):
+                        c["element"] = "CBUSH"
+                for a, b in pairs:
+                    if tuple(sorted((a, b))) not in have:
+                        spec["connections"].append({"kind": "bolt", "between": [a, b], "at": "holes",
+                                                    "element": element, "stiffness": None})
+                bolts = [c for c in spec["connections"] if c["kind"] == "bolt"]
+                if _SPRING.search(ask) and bolts:
+                    done.append(f"each bolt a CBUSH spring ({len(bolts)} joins)")
+                elif pairs and not _SPC.search(ask):
+                    done.append(f"bolted joins between {_list(sorted({x for p in pairs for x in p}), spec, B)} "
+                                f"({len(pairs)})")
+                elif not pairs and not bolts:
+                    next_best = "which parts the bolts join was not found - click them on the model"
+                    question = question or "Which parts do the bolts join? Click them on the model."
+            if _WELD.search(ask):
+                # welded parts: each weld a bonded join between the parts its words name that touch
+                n0 = len(welded)
+                for clause in re.split(r",|;|\band\b(?=\s+W\d)", ask):
+                    ids = B.named(clause, faces)
+                    pairs = _touching(ids, neighbours)
+                    label = _WELD_LABEL.search(clause)
+                    if label and ids:
+                        welds[label.group(1).upper()] = ids
+                    have = {tuple(sorted(c["between"])) for c in spec["connections"]}
+                    for a, b in pairs:
+                        if tuple(sorted((a, b))) not in have:
+                            spec["connections"].append({"kind": "bonded", "between": [a, b], "at": None,
+                                                        "element": None, "stiffness": None})
+                            welded.append((a, b))
+                if _BONDED.search(ask) and not welded:
+                    bond_all = True     # "model the welds as bonded" before any weld was named: settled at the end
+                if len(welded) > n0 or (welded and _BONDED.search(ask)):
+                    done.append(f"welds bonded ({len(welded)} joins)")
+            force = _FORCE.search(ask)
+            if force and _FORCE_WORDS.search(ask):
+                unit, k = _FORCE_UNIT[force.group(2).lower()]
+                ids = B.named(ask, faces)
+                hole = _hole_group(B, ids or B.ids, ask) if re.search(r"\b(hole|eye|bore|lug)\b", low) else ""
+                load: dict[str, Any] = {"kind": "force", "value": round(float(force.group(1)) * k, 6), "unit": unit,
+                                        "at": hole or (ids[0] if ids else "")}
+                if re.search(r"\b(down\w*|vertical\w*|gravity direction)\b", low):
+                    load["direction"] = f"-{B.up}"
+                elif re.search(r"\bup(?:ward)?s?\b", low):
+                    load["direction"] = f"+{B.up}"
+                spec["loads"].append(load)
+                done.append(f"force {force.group(1)} {force.group(2)}" + (f" at {_place_words(load['at'], B, spec)}"
+                                                                         if load["at"] else ""))
+                if not load["at"]:
+                    next_best = "where the force acts was not found - click it on the model"
+            ref = _REFINE.search(ask)
+            if ref and not sz:
+                v = round(_mm(ref.group(1), ref.group(2)), 4)
+                label = _WELD_LABEL.search(ask)
+                ids = B.named(ask, faces) or (welds.get(label.group(1).upper(), []) if label else [])
+                if ids:
+                    _set(spec, ids, "size_mm", v)
+                    done.append(f"{v:g} mm elements on {_list(ids, spec, B)}")
+                    if label:
+                        next_best = f"the weld line {label.group(1)} is not a place of its own yet: the parts it joins get the size"
+                else:
+                    next_best = "the place for this size was not found - click it on the model"
+                    question = question or f"Where should the {v:g} mm elements go? Click it on the model."
+                    done.append(f"{v:g} mm elements, at the place you click")
+            if _THERMAL.search(ask) and "thermal" not in spec["analysis"]:
+                spec["analysis"].append("thermal")
+                done.append("thermal analysis")
+            if _SPC.search(ask) and re.search(r"\bspc\w*|constrain\w*|clamp\w*|\bfix(?:ed)?\b|support", low):
+                ids = B.named(ask, faces) or B.bottom()
+                named_hole = _named_hole([h for pid in (ids or B.ids) for h in B.by_id[pid].get("holes") or []
+                                          if h.get("id")], ask)
                 ring = next((_ring_of(B.by_id[pid]) for pid in ids if _ring_of(B.by_id[pid])), None)
-                place = str(ring["id"]) if ring else (ids[0] if ids else "")
+                place = named_hole or (str(ring["id"]) if ring else (ids[0] if ids else ""))
                 both = bool(_EACH_BOLT.search(ask)) and bool(_RIGID.search(ask))
                 if _RIGID.search(ask) or _RBE3.search(ask) or _CENTRAL.search(ask):
                     via = "rbe3" if _RBE3.search(ask) else "rbe2"
@@ -402,14 +585,32 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
             for key, value, told in MS.read_options(ask):
                 spec.setdefault("options", {})[key] = value
                 done.append(told)
+                if key == "elements_across":
+                    from meshpipeline.agents.intake.brief_reader import ACROSS_WHY
+                    next_best = next_best or ACROSS_WHY
             if done and _HEX.search(ask) and any(v == "solid_hex" for v in MS.treatments(spec).values()):
                 # NOTE-spec2: no all-hex mesher yet - the next best is said now, not only after the run
                 spec["said"].append(_said(ask, "; ".join(done), "next_best", HEX_WHY))
+            elif done and next_best:
+                spec["said"].append(_said(ask, "; ".join(done), "next_best", next_best))
+            elif next_best:
+                spec["said"].append(_said(ask, "", "next_best", next_best))
             elif done:
                 spec["said"].append(_said(ask, "; ".join(done)))
             elif _asks_something(ask):
                 spec["said"].append(_said(ask, "", "not_possible",
                                           "no setting for this in the model yet - kept with your notes"))
+    if bond_all and not welded:
+        # "model the welds as bonded" with no weld's parts named: every touching pair of the parts kept in the mesh
+        kept = {pid for pid in B.ids if (spec["bodies"].get(pid) or {}).get("treatment") != "leave_out"}
+        have = {tuple(sorted(c["between"])) for c in spec["connections"]}
+        for a, b in _touching(sorted(kept), neighbours):
+            if tuple(sorted((a, b))) not in have:
+                spec["connections"].append({"kind": "bonded", "between": [a, b], "at": None, "element": None,
+                                            "stiffness": None})
+    # a part left out joins nothing
+    out = {pid for pid in B.ids if (spec["bodies"].get(pid) or {}).get("treatment") == "leave_out"}
+    spec["connections"] = [c for c in spec["connections"] if not set(c["between"]) & out]
     spec["analysis"] = [a for a in MS.ANALYSES if a in spec["analysis"]]
     _names(spec, B)
     places = _places(facts, spec)
@@ -482,26 +683,32 @@ def _places(facts: Mapping, spec: Mapping) -> dict:
 # #
 
 async def read(words: Sequence[Mapping], facts: Mapping, *, session_id: str = "", owner_id: str = "",
-               use_model: bool = True, timeout_s: float = MODEL_TIMEOUT_S, ask_fn=None) -> dict:
+               use_model: bool = True, timeout_s: float | None = MODEL_TIMEOUT_S, ask_fn=None) -> dict:
     """NOTE-spec1, NOTE-spec6: the spec from what the user gave (their words in order with the faces each picked, and
     the documents they attached) and the model's facts - the model reads it first, into open rows (brief_reader); the
     fixed rules read it only when the model gives no answer. Never raises."""
+    why = ""
     if use_model and any(str(w.get("text") or "").strip() for w in words):
         from meshpipeline.agents.intake import brief_reader as BR
+        report: dict = {}
         try:
             spec = await BR.read(words, facts, ask=ask_fn, session_id=session_id, owner_id=owner_id,
-                                 timeout_s=timeout_s)
+                                 timeout_s=timeout_s, report=report)
         except Exception as exc:  # noqa: BLE001 - never a failed turn over this: the rules read it instead
-            logger.warning("model spec: the brief was not read (%s) - the rules read it", type(exc).__name__)
+            report["why"] = f"the reader failed ({type(exc).__name__}: {str(exc)[:120]})"
             spec = None
         if spec is not None:
             places = _places(facts, spec)
             if places:
                 spec["places"] = places
             return spec
-        logger.warning("model spec: the model gave no reading - the rules read the words")
+        why = str(report.get("why") or "the model gave no reading")
+        logger.warning("model spec: the model gave no reading (%s) - the simple word rules read the words", why)
+    # the last resort: fixed word rules, said on the card as the simple reading
     draft = rules_read([w for w in words if not str(w.get("source") or "").startswith("document")] or words, facts)
     draft["by"] = "rules"
+    if why:
+        draft["by_why"] = why
     return draft
 
 

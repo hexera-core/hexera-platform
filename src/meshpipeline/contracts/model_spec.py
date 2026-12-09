@@ -133,6 +133,47 @@ ACTIONS: dict[str, dict[str, Any]] = {
                     "check": _hz, "hook": "deck writer: EIGRL V2",
                     "row": lambda v: f"Modes up to {v:g} Hz", "deck": lambda v: f"EIGRL: modes up to {v:g} Hz",
                     "said": lambda v: f"modes up to {v:g} Hz"},
+    # mesh asks (NOTE-spec6): the run's mesh requirements take them where the notes' own reading left them unset
+    # (engines/mesh_requirements.with_spec, called by engines/meshing_standard.decide_and_base on every route)
+    "global_size_mm": {"field": "options.global_size_mm", "target": "model",
+                       "hint": r"\b(?:mesh|element)\s+size\b[^.;\d]{0,40}?(\d+(?:\.\d+)?)\s*mm\b|(\d+(?:\.\d+)?)\s*mm\b"
+                               r"[^.;\d]{0,24}\b(?:elsewhere|everywhere|overall|globally)\b|\b(?:elsewhere|everywhere|"
+                               r"overall|globally)\b[^.;\d]{0,24}?(\d+(?:\.\d+)?)\s*mm\b",
+                       "check": lambda v: _num(v), "hook": "engines/mesh_requirements.with_spec -> sizes.global_mm",
+                       "row": lambda v: f"Elements about {v:g} mm", "deck": lambda v: f"mesh: elements about {v:g} mm",
+                       "said": lambda v: f"elements about {v:g} mm"},
+    "wall_elements": {"field": "options.wall_elements", "target": "model",
+                      "hint": r"(\d{1,2})\s+(?:\w+\s+)?elements?\s+(?:through|across)\s+(?:the\s+|each\s+|every\s+|its\s+)?"
+                              r"(?:\w+\s+)?(?:walls?|thickness)\b",
+                      "check": _whole(1, 20), "hook": "engines/mesh_requirements.with_spec -> control wall_elements",
+                      "row": lambda v: f"At least {v} elements through the thickness",
+                      "deck": lambda v: f"mesh: at least {v} elements through each wall",
+                      "said": lambda v: f"at least {v} elements through the thickness"},
+    "elements_across": {"field": "options.elements_across", "target": "feature",
+                        "hint": r"(\d{1,2})\s+(?:\w+\s+)?elements?\s+across\s+(?:the\s+|each\s+|every\s+)?"
+                                r"(?!(?:\w+\s+)?(?:walls?|thickness)\b)",
+                        "check": _whole(1, 50), "hook": "model_spec.json only (no mesher lane for one feature yet)",
+                        "row": lambda v: f"At least {v} elements across the named feature",
+                        "deck": lambda v: f"mesh: at least {v} elements across the named feature (asked)",
+                        "said": lambda v: f"at least {v} elements across (kept; no per-feature count in the mesher yet)"},
+    "cells_across": {"field": "options.cells_across", "target": "model",
+                     "hint": r"(\d{1,3})\s+cells?\s+across\b",
+                     "check": _whole(4, 200), "hook": "engines/mesh_requirements.with_spec -> control cells_across",
+                     "row": lambda v: f"{v} cells across the passage", "deck": lambda v: f"mesh: {v} cells across",
+                     "said": lambda v: f"{v} cells across the passage"},
+    "layers": {"field": "options.layers", "target": "model",
+               "hint": r"(\d{1,2})\s+(?:boundary|prism|inflation)[- ]?layers?\b|\b(?:boundary|prism|inflation)[- ]?"
+                       r"layers?\s*[:=]?\s*(\d{1,2})\b(?!\s*(?:\.\d|mm|um|µm))",
+               "check": _whole(1, 60), "hook": "engines/mesh_requirements.with_spec -> layers.count",
+               "row": lambda v: f"{v} boundary layers", "deck": lambda v: f"mesh: {v} boundary layers",
+               "said": lambda v: f"{v} boundary layers"},
+    "first_layer_mm": {"field": "options.first_layer_mm", "target": "model",
+                       "hint": r"\bfirst\s+(?:cell|layer)(?:\s+(?:height|thickness))?\s*(?:of|=|:|at)?\s*(?:around|about|"
+                               r"~|approx\.?|roughly)?\s*(\d+(?:\.\d+)?)\s*mm\b",
+                       "check": lambda v: _num(v, 1e-5, 100.0),
+                       "hook": "engines/mesh_requirements.with_spec -> layers.first_mm",
+                       "row": lambda v: f"First layer {v:g} mm", "deck": lambda v: f"mesh: first layer {v:g} mm",
+                       "said": lambda v: f"first layer {v:g} mm"},
 }
 #: the generic kinds: option key -> its action
 OPTION_ACTIONS = {a["field"].split(".", 1)[1]: (k, a) for k, a in ACTIONS.items()
@@ -332,6 +373,9 @@ def clean(raw: Any, *, bodies: Iterable[str] | None = None, faces: Iterable[str]
         out["places"] = places
     if r.get("by") in ("rules", "model"):
         out["by"] = r["by"]
+    why = _text(r.get("by_why"))
+    if why:
+        out["by_why"] = why             # why the model's reading did not come through (in full), in plain words
     return out
 
 

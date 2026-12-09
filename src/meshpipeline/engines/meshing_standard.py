@@ -517,7 +517,8 @@ async def decide_and_base(state: Mapping, *, route: str = "", job_id: str = "", 
     std = standard_of(state)
     if std is None:
         got = await MR.decide(state, route=route, job_id=job_id, run=run, enabled=enabled, wait_s=wait_s)
-        return got, MR.section("none")
+        # NOTE-spec6: the brief's mesh asks (a document's too) where the notes left the field unset
+        return MR.with_spec(got, state, route=route) or got, MR.section("none")
     started = time.monotonic()
     user_id = str((state or {}).get("user_id") or "")
     here = here_of(state, route)
@@ -536,6 +537,7 @@ async def decide_and_base(state: Mapping, *, route: str = "", job_id: str = "", 
         settings = switched(settings, chosen)
     left = max(0.0, float(wait_s) - (time.monotonic() - started))
     notes = await MR.decide(state, route=route, job_id=job_id, run=run, enabled=enabled, wait_s=left)
+    notes = MR.with_spec(notes, state, route=route) or notes
     return (merge(settings, notes, route=route, here=here),
             merge(settings, MR.section("none"), route=route, here=here))
 

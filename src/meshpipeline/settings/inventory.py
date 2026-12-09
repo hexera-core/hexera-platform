@@ -765,6 +765,8 @@ INVENTORY: list[Group] = [
         EnvVar("INTAKE_TEMPERATURE", "1.0", kind="float", exposure="internal"),
         EnvVar("INTAKE_MIN_P", "0.05", kind="float", exposure="internal"),
         EnvVar("INTAKE_MAX_TOKENS", "2048", kind="int", exposure="internal"),
+        EnvVar("INTAKE_BRIEF_MAX_TOKENS", "12000", kind="int", exposure="internal",
+               help="answer allowance of one section of the brief reader; a cut-off answer is read again in halves"),
         EnvVar("PLANNER_TEMPERATURE", "0.3", kind="float", exposure="internal"),
         EnvVar("PLANNER_TOP_P", "0.95", kind="float", exposure="internal"),
         EnvVar("PLANNER_MIN_P", "0.05", kind="float", exposure="internal"),

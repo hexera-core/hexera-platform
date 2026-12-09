@@ -130,7 +130,22 @@ SYSTEM = (
     "only from the FACTS; resolve names like \"the bottom plate\" or \"the flange\" from the bodies' names, sizes and "
     "where they sit. A part or feature you cannot find: about.ids [] and ask ONE short plain question about it in "
     "`question` (else \"\"). One row per point: merge repeats (keep the strongest weight). Skip greetings, signatures, "
-    "pleasantries and filler. Keep numbers and units exactly as written.\n")
+    "pleasantries and filler. Keep numbers and units exactly as written.\n"
+    "A named face, hole, edge, bend or weld you cannot find in the FACTS is never \"not_possible\": give the row its "
+    "setting if one fits, status \"next_best\", about.ids [], and ask the user to click it in `question`.\n"
+    "Mesh asks are settings, not \"not_possible\": an element size (overall or \"elsewhere\" -> options.global_size_mm; "
+    "for one body -> bodies.<id>.size_mm), \"at least N elements through the thickness/wall\" -> "
+    "options.wall_elements, \"N elements across\" a bend, fillet, radius or slot -> options.elements_across, \"N cells "
+    "across\" a passage -> options.cells_across, boundary or prism layers -> options.layers (the count) and "
+    "options.first_layer_mm (the first cell or layer height). A CFD or flow brief is meshed on the flow route: its "
+    "analysis row is \"noted\" (the route is chosen from the words), and its layers, first cell height, cells across "
+    "and sizes are applied with those settings. Fixed or bolted down at a hole, bore or bolt pattern -> constraints "
+    "[{kind: \"fixed\", at: \"bolts_of:<hole group id>\"}] (the faces of those holes); a load or support you cannot "
+    "set exactly: the closest setting, \"next_best\", say what differs.\n"
+    "The solver and its version (\"Fluent 2024 R2\", \"Nastran\", \"nCode\"), a deadline or date, and a frequency or "
+    "harmonic to check against are each a \"noted\" row of their own.\n"
+    "Write the JSON compact (no indentation); at most 40 rows - if there are more points, keep the ones that matter "
+    "most.\n")
 
 
 def messages_for(items: Sequence[Mapping], facts: Mapping, *, section: str = "") -> list[dict]:
@@ -312,54 +327,193 @@ def merged(groups: Sequence[Sequence[Mapping]]) -> list[dict]:
     return MS.brief_rows(out)
 
 
-def _answer(content: Any) -> dict | None:
-    raw = str(content or "").strip()
-    m = re.search(r"\{.*\}", raw, re.DOTALL)
-    if not m:
-        return None
+# #
+# one answer: what came back, why it could not be read, and what is done about it
+# #
+
+class Reply:
+    """One answer of the model: its text, whether it stopped at its token allowance (cut off), the tokens it used."""
+
+    def __init__(self, text: str, cut: bool = False, tokens: int = 0):
+        self.text, self.cut, self.tokens = text, cut, tokens
+
+
+def reply_of(got: Any) -> Reply:
+    """A model round's result (or a plain string from a stand-in) as a Reply."""
+    text = getattr(got, "assistant_text", None)
+    if text is None:
+        text = got if isinstance(got, str) else str(got or "")
+    finish = str(getattr(got, "finish_reason", "") or "").lower()
+    return Reply(str(text or ""), finish in ("length", "max_tokens", "max_output_tokens"),
+                 int(getattr(got, "output_tokens", 0) or 0))
+
+
+class ModelFailed(RuntimeError):
+    """The model route gave no answer (its failure marker, e.g. "intake:timeout")."""
+
+
+def parse(text: str) -> tuple[dict | None, str]:
+    """(the answer, "") or (None, why it cannot be read, in plain words with where)."""
+    raw = str(text or "").strip()
+    if not raw:
+        return None, "the answer was empty"
+    raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw)
+    start = raw.find("{")
+    if start < 0:
+        return None, "the answer holds no JSON object"
     try:
-        got = json.loads(m.group(0))
-    except ValueError:
+        got, _end = json.JSONDecoder().raw_decode(raw[start:])
+    except json.JSONDecodeError as exc:
+        return None, f"the answer is not valid JSON at character {start + exc.pos} of {len(raw)} ({exc.msg})"
+    if not isinstance(got, dict):
+        return None, "the answer is JSON but not one object"
+    if not isinstance(got.get("rows"), list):
+        return None, "the answer has no \"rows\" list"
+    return got, ""
+
+
+def salvage(text: str) -> list[dict]:
+    """The rows that came through whole in an answer cut off part way (each row a complete JSON object)."""
+    raw = str(text or "")
+    m = re.search(r"\"rows\"\s*:\s*\[", raw)
+    if not m:
+        return []
+    dec, i = json.JSONDecoder(), m.end()
+    out: list[dict] = []
+    while True:
+        while i < len(raw) and raw[i] in " \t\r\n,":
+            i += 1
+        if i >= len(raw) or raw[i] != "{":
+            return out
+        try:
+            row, i = dec.raw_decode(raw, i)
+        except json.JSONDecodeError:
+            return out
+        if isinstance(row, dict):
+            out.append(row)
+
+
+#: the shortest text read again in halves when its answer is cut off or late
+MIN_SPLIT_CHARS = 400
+#: how many times a part is halved at most (a part of one ninth-thousand characters becomes quarters)
+MAX_SPLITS = 2
+
+
+def halves(sec: Sequence[Mapping]) -> list[list[dict]] | None:
+    """A section as two smaller ones (its items split, or one long text cut at the paragraph or sentence end nearest
+    its middle); None when it is too short to split."""
+    if len(sec) > 1:
+        m = len(sec) // 2
+        return [[dict(w) for w in sec[:m]], [dict(w) for w in sec[m:]]]
+    w = dict(sec[0])
+    text = str(w.get("text") or "")
+    if len(text) < MIN_SPLIT_CHARS:
         return None
-    return got if isinstance(got, dict) else None
+    mid = len(text) // 2
+    ends = [m.end() for m in re.finditer(r"\n\s*\n|(?<=[.!?])\s+|\n", text) if 0 < m.end() < len(text)]
+    cut = min(ends, key=lambda e: abs(e - mid)) if ends else mid
+    return [[{**w, "text": text[:cut]}], [{**w, "text": text[cut:]}]]
+
+
+RETRY = ("Your answer could not be read: {err}. Answer again with ONE JSON object and nothing else - "
+         "{{\"rows\": [...], \"question\": \"\"}} - every row complete.")
+
+
+def _allowance() -> int:
+    try:
+        from meshpipeline.agents.intake import settings as icfg
+        return int(icfg.INTAKE_BRIEF_MAX_TOKENS)
+    except Exception:  # noqa: BLE001 - the intake settings unread: the shipped default
+        return 12_000
 
 
 async def _ask_model(messages: list[dict], *, session_id: str, owner_id: str) -> Any:
     from meshpipeline.contracts import model_inference as llm_router
 
     got = await llm_router.call_intake_model(messages=messages, job_id=f"brief-{session_id}", user_id=owner_id,
-                                             name=MODEL_NAME)
+                                             name=MODEL_NAME, max_tokens=_allowance())
     if not getattr(got, "ok", True):
-        raise RuntimeError(str(getattr(got, "failure_marker", "") or "no answer"))
-    return getattr(got, "assistant_text", "")
+        raise ModelFailed(str(getattr(got, "failure_marker", "") or "no answer"))
+    return got
+
+
+def _failed_words(exc: BaseException, timeout_s: float | None) -> tuple[str, bool]:
+    """(why a call gave nothing, in plain words; whether a smaller part might do better)."""
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return f"no answer within {timeout_s:g} s", True
+    if isinstance(exc, ModelFailed):
+        marker = str(exc)
+        late = "timeout" in marker.lower() or "deadline" in marker.lower()
+        return (f"the model route timed out ({marker})" if late else f"the model route gave no answer ({marker})"), late
+    return f"the call failed ({type(exc).__name__}: {str(exc)[:120]})", False
 
 
 async def read(items: Sequence[Mapping], facts: Mapping, *, ask: Ask | None = None, session_id: str = "",
-               owner_id: str = "", timeout_s: float = 120.0) -> dict | None:
+               owner_id: str = "", timeout_s: float | None = None, report: dict | None = None) -> dict | None:
     """NOTE-spec6: the user's input read by the model into a spec - its open rows in `brief`, the typed fields folded
-    from their settings, one question at most. None when no section was answered (the caller's rules stand)."""
+    from their settings, one question at most. None when no part was read (the caller's rules stand); `report["why"]`
+    then says why in plain words. No time limit of its own unless `timeout_s` is given: the model route's own limits
+    stand, and a part whose answer is cut off at its token allowance (or is late) is read again in halves. An answer
+    that is not valid JSON is asked again once, with what was wrong."""
     items = [dict(w) for w in items if str(w.get("text") or "").strip() or w.get("faces")]
     if not items:
+        if report is not None:
+            report["why"] = "nothing to read"
         return None
     call = ask or (lambda m: _ask_model(m, session_id=session_id, owner_id=owner_id))
     sections = sections_of(items)
     gate = asyncio.Semaphore(PARALLEL)
+    done: list[dict] = []
+    whys: list[str] = []
 
-    async def one(k: int, sec: list[dict]) -> dict | None:
-        label = f"part {k + 1} of {len(sections)} of a longer text" if len(sections) > 1 else ""
+    async def asked(msgs: list[dict]) -> tuple[Reply | None, str, bool]:
         async with gate:
             try:
-                got = _answer(await asyncio.wait_for(call(messages_for(sec, facts, section=label)), timeout=timeout_s))
-            except Exception as exc:  # noqa: BLE001 - provider weather: this section unread, said in the log
-                logger.warning("brief reader: section %d not read (%s)", k + 1, type(exc).__name__)
-                return None
-        if got is None:
-            return None
-        rows, counts = checked_rows(got.get("rows"), sec, facts)
-        return {"rows": rows, "counts": counts, "question": str(got.get("question") or "").strip()}
+                got = call(msgs)
+                got = await (asyncio.wait_for(got, timeout=timeout_s) if timeout_s else got)
+            except Exception as exc:  # noqa: BLE001 - provider weather: this part unread, said in words
+                why, smaller = _failed_words(exc, timeout_s)
+                return None, why, smaller
+        return reply_of(got), "", False
 
-    answers = await asyncio.gather(*(one(k, s) for k, s in enumerate(sections)))
-    done = [a for a in answers if a is not None]
+    def keep(sec: Sequence[Mapping], got: Mapping) -> None:
+        rows, counts = checked_rows(got.get("rows"), sec, facts)
+        done.append({"rows": rows, "counts": counts, "question": str(got.get("question") or "").strip()})
+
+    async def one(sec: list[dict], label: str, depth: int) -> None:
+        msgs = messages_for(sec, facts, section=label)
+        reply, why, smaller = await asked(msgs)
+        if reply is not None and not reply.cut:
+            got, err = parse(reply.text)
+            if got is None:
+                logger.warning("brief reader: %s - %s; asked again once", label or "the text", err)
+                reply, why, smaller = await asked([*msgs, {"role": "assistant", "content": reply.text[:6000]},
+                                                   {"role": "user", "content": RETRY.format(err=err)}])
+                if reply is not None and not reply.cut:
+                    got, err2 = parse(reply.text)
+                    why = "" if got is not None else f"{err}; again after one retry: {err2}"
+            if got is not None:
+                keep(sec, got)
+                return
+        if reply is not None and reply.cut:
+            why, smaller = f"the answer was cut off at {reply.tokens or _allowance()} tokens", True
+        parts = halves(sec) if smaller and depth < MAX_SPLITS else None
+        if parts:
+            logger.warning("brief reader: %s - %s; read again in two halves", label or "the text", why)
+            await asyncio.gather(*(one(p, f"{label + ', ' if label else ''}half {i + 1} of 2 of a longer text",
+                                       depth + 1) for i, p in enumerate(parts)))
+            return
+        rescued = salvage(reply.text) if reply is not None and reply.cut else []
+        if rescued:
+            keep(sec, {"rows": rescued, "question": ""})
+            why += f" - the first {len(rescued)} points that came through whole are kept"
+        whys.append(f"{label or 'the text'}: {why}" if label else why)
+        logger.warning("brief reader: %s not read in full - %s", label or "the text", why)
+
+    await asyncio.gather(*(one(s, f"part {k + 1} of {len(sections)} of a longer text" if len(sections) > 1 else "", 0)
+                           for k, s in enumerate(sections)))
+    if report is not None:
+        report["why"] = "; ".join(whys)
     if not done:
         return None
     rows = merged([a["rows"] for a in done])
@@ -367,6 +521,7 @@ async def read(items: Sequence[Mapping], facts: Mapping, *, ask: Ask | None = No
     if counts["dropped_unquoted"]:
         logger.info("brief reader: %d row(s) dropped - their words are not in what the user gave",
                     counts["dropped_unquoted"])
+    rows = placed(rows)
     bodies = sorted(_ids_of(facts)[0])
     spec = MS.fold(rows, bodies=bodies)
     unplaced = [r for r in rows if r["about"]["kind"] in ("part", "feature", "face") and not r["about"]["ids"]]
@@ -376,9 +531,31 @@ async def read(items: Sequence[Mapping], facts: Mapping, *, ask: Ask | None = No
     spec.update(brief=rows, question=question[:240], by="model",
                 said=[{"text": r["quote"], "applied_as": r["point"] if r["status"] != "not_possible" else "",
                        "status": r["status"], "why": r["why"]} for r in rows if r["status"] != "noted"])
+    if whys:
+        spec["by_why"] = "; ".join(whys)
     spec["read_counts"] = {**counts, "sections": len(sections), "answered": len(done)}
     return spec
 
 
-__all__ = ["MODEL_NAME", "RULE", "SECTION_CHARS", "SYSTEM", "checked_rows", "facts_for_model", "found", "merged",
-           "messages_for", "read", "sections_of"]
+#: the next best for a place the facts do not name: the user clicks it (never "not possible")
+CLICK_WHY = "not found on the model by its name yet - click it on the model and it is set there"
+#: a count across one feature: kept and shown, no mesher lane places it yet
+ACROSS_WHY = ("kept in your model's settings; the mesher has no count for one feature yet, so the size there comes "
+              "from your other sizes")
+
+
+def placed(rows: list[dict]) -> list[dict]:
+    """The model's rows made consistent with what the platform can do (NOTE-spec6): a part, feature or face it could
+    not find is the next best - clicked on the model - never "not possible"; a count across one feature is the next
+    best, said why."""
+    for r in rows:
+        if r["about"]["kind"] in ("part", "feature", "face") and not r["about"]["ids"] and r["status"] == "not_possible":
+            r["status"], r["why"] = "next_best", CLICK_WHY
+        if any(str(s.get("path")) == "options.elements_across" for s in r.get("set") or []) and r["status"] == "applied":
+            r["status"], r["why"] = "next_best", ACROSS_WHY
+    return rows
+
+
+__all__ = ["ACROSS_WHY", "CLICK_WHY", "MODEL_NAME", "ModelFailed", "RULE", "Reply", "SECTION_CHARS", "SYSTEM",
+           "checked_rows", "facts_for_model", "found", "halves", "merged", "messages_for", "parse", "placed", "read",
+           "reply_of", "salvage", "sections_of"]

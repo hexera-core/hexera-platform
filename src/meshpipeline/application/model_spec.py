@@ -294,7 +294,8 @@ def _view(record: Mapping, facts: Mapping | None, *, status: str) -> dict:
     out = {"status": status, **MS.view(spec, parts=parts, edited=edited, centres=centres_of(facts),
                                                boxes=boxes_of(facts)),
            "said_anything": MS.said_anything(spec),
-           "by": str((record.get("read") or {}).get("by") or "")}
+           "by": str((record.get("read") or {}).get("by") or ""),
+           "by_why": str((record.get("read") or {}).get("by_why") or "")}
     return out
 
 

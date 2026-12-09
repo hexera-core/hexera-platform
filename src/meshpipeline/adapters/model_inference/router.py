@@ -206,13 +206,20 @@ async def call_reviewer_with_tools(messages: Conversation, tools: list[ToolDefin
 # intake (non-streaming)
 async def _run_chat(route, label, messages: Conversation, job_id: str,
                     user_id: str, tools: list[ToolDefinition] | None = None,
-                    parallel_tool_calls: ParallelToolCalls = None) -> ModelRoundResult:
+                    parallel_tool_calls: ParallelToolCalls = None,
+                    max_tokens: int | None = None) -> ModelRoundResult:
+    from dataclasses import replace
+
     from meshpipeline.adapters.model_inference.tracing import langfuse_kwargs
+
+    spec = spec_for(route.role)
+    if max_tokens:  # a caller whose answer is known to be long (the brief reader) asks for its own allowance
+        spec = replace(spec, max_tokens=max(1, int(max_tokens)))
 
     async def _invoke(target: RouteTarget):
         return await protocol_for(target.provider).invoke(
             target, messages, tools=tools, tool_choice="auto",
-            spec=spec_for(route.role), parallel_tool_calls=parallel_tool_calls,
+            spec=spec, parallel_tool_calls=parallel_tool_calls,
             on_reasoning=None, label=label,
             trace=langfuse_kwargs(session_id=job_id, user_id=user_id, name=label))
 
@@ -224,8 +231,10 @@ async def _run_chat(route, label, messages: Conversation, job_id: str,
 
 async def call_intake_model(messages: Conversation, job_id: str = "", user_id: str = "",
                             name: str = "Intake",
-                            tools: list[ToolDefinition] | None = None) -> ModelRoundResult:
-    return await _run_chat(icfg.INTAKE_ROUTE, name, messages, job_id, user_id, tools=tools)
+                            tools: list[ToolDefinition] | None = None,
+                            max_tokens: int | None = None) -> ModelRoundResult:
+    return await _run_chat(icfg.INTAKE_ROUTE, name, messages, job_id, user_id, tools=tools,
+                           max_tokens=max_tokens)
 
 
 # repair review (non-streaming): the proposer and the redirect interpreter, and the investigator's
