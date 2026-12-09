@@ -3660,6 +3660,167 @@ THICK_POINTS = 6000
 THICK_WORK = 60000
 #: FORK MAP: the points read ahead in one piece (on one core) by the SHELL-60 measure
 THICK_SPAN = 400
+#: SHELL-60 READ BY RUNS: the exact solid classifier reads every face of the body for every grid point (10 ms a point
+#: on a 400-face milled plate: a quarter of a 10-plate assembly's extraction, a third of a pocketed box's - only to
+#: say what was left out). But inside or outside changes only across the skin. So every grid segment between two
+#: neighbouring points that the skin may come near is marked, and points joined by unmarked segments along a grid
+#: line - no skin between them - are one RUN: the exact classifier reads one point of it for all. A point the skin
+#: comes near is a run of its own and read as before. Where the skin may be: each face's own box (from its geometry,
+#: never smaller than the face), grown by its tolerance and THICK_RUN_GROW deflections - or, finer, the boxes of the
+#: triangles of a COPY of the body meshed within THICK_RUN_DEFLECTION cells (the body itself is not touched), but only
+#: on a face whose triangles are CHECKED: their area within THICK_RUN_AREA of the face's own and every triangle's
+#: centre and corner within one deflection of the exact surface. A stamped part's faces were meshed up to 17% off
+#: their area and 0.48 mm off their surface (s09's runout): a mesh is not trusted unchecked. (Cutting each line with
+#: the skin by OpenCASCADE's line intersector was tried first: it missed crossings beside a fillet running along the
+#: line, 8 points of s09 wrong, and its answers changed with what had been read on the body before.)
+THICK_RUNS = True
+THICK_RUN_DEFLECTION = 0.03
+THICK_RUN_GROW = 3.0
+THICK_RUN_AREA = 0.005
+#: ... a face of any other surface (free-form, cone, sphere, torus) is checked the same way, its centres' gaps read
+#: one by one: up to this many triangles (past it, its box)
+THICK_RUN_FREE_MAX = 2000
+
+
+def _face_box_grown(f, grow: float) -> np.ndarray | None:
+    """THICK_RUNS: a face's box from its geometry, grown; None when it has none."""
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+
+    b = Bnd_Box()
+    BRepBndLib.Add_s(f, b, False)
+    if b.IsVoid():
+        return None
+    x0, y0, z0, x1, y1, z1 = b.Get()
+    return np.array([[[x0 - grow, y0 - grow, z0 - grow], [x1 + grow, y1 + grow, z1 + grow]]])
+
+
+def _checked_triangles(f, deflection: float) -> np.ndarray | None:
+    """THICK_RUNS: (triangles, 3, xyz) of a meshed face when its triangles hold the face's own area (THICK_RUN_AREA)
+    and every centre and corner lies within `deflection` of the exact surface; else None."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Plane
+    from OCP.TopLoc import TopLoc_Location
+
+    s = BRepAdaptor_Surface(f, True)
+    kind = s.GetType()
+    loc = TopLoc_Location()
+    tri = BRep_Tool.Triangulation_s(f, loc)
+    if tri is None or tri.NbTriangles() == 0:
+        return None
+    if kind not in (GeomAbs_Plane, GeomAbs_Cylinder) and tri.NbTriangles() > THICK_RUN_FREE_MAX:
+        return None
+    trsf = loc.Transformation()
+    nodes = np.array([tri.Node(i).Transformed(trsf).Coord() for i in range(1, tri.NbNodes() + 1)])
+    ids = np.array([tri.Triangle(i).Get() for i in range(1, tri.NbTriangles() + 1)]) - 1
+    corners = nodes[ids]
+    area = 0.5 * float(np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]),
+                                      axis=1).sum())
+    true = _area(f)
+    if true <= 0 or abs(area - true) > THICK_RUN_AREA * true:
+        return None
+    centres = np.vstack([corners.mean(axis=1), corners.reshape(-1, 3)])
+    if kind == GeomAbs_Plane:
+        pl = s.Plane()
+        off = np.abs((centres - np.array(pl.Location().Coord())) @ np.array(pl.Axis().Direction().Coord()))
+    elif kind == GeomAbs_Cylinder:
+        c = s.Cylinder()
+        o, z = np.array(c.Location().Coord()), np.array(c.Axis().Direction().Coord())
+        v = centres - o
+        off = np.abs(np.linalg.norm(v - np.outer(v @ z, z), axis=1) - c.Radius())
+    else:
+        # any other surface: each centre's gap to the point of the surface found for it - a point OF the surface, so
+        # never less than the true distance (a search that finds a farther point only turns the face's mesh down)
+        from OCP.gp import gp_Pnt
+        from OCP.ShapeAnalysis import ShapeAnalysis_Surface
+
+        sa = ShapeAnalysis_Surface(BRep_Tool.Surface_s(f))
+        centres = corners.mean(axis=1)                  # (the corners are the surface's own points, made from (u, v))
+        off = np.empty(len(centres))
+        for k, q in enumerate(centres):
+            sa.ValueOfUV(gp_Pnt(*map(float, q)), 1e-3 * deflection)
+            off[k] = sa.Gap()
+            if off[k] > deflection:
+                return None
+    return corners if float(off.max()) <= deflection else None
+
+
+def _skin_triangle_boxes(solid, deflection: float) -> np.ndarray | None:
+    """THICK_RUNS: (n, 2, 3) boxes the skin lies in: a checked face's triangles' boxes, every other face's own box;
+    each grown by THICK_RUN_GROW deflections and its face's tolerance. None when a face has no box."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+
+    copy = BRepBuilderAPI_Copy(solid, True, False).Shape()
+    BRepMesh_IncrementalMesh(copy, deflection, False, 0.5, False)
+    boxes = []
+    for f in _faces(copy):
+        grow = THICK_RUN_GROW * deflection + BRep_Tool.Tolerance_s(f)
+        corners = _checked_triangles(f, deflection)
+        if corners is None:
+            box = _face_box_grown(f, grow)
+            if box is None:
+                return None
+            boxes.append(box)
+            continue
+        boxes.append(np.stack([corners.min(axis=1) - grow, corners.max(axis=1) + grow], axis=1))
+    return np.concatenate(boxes) if boxes else None
+
+
+def _told_by_runs(solid, pts: np.ndarray, origin: np.ndarray, h: float, classify) -> list[bool] | None:
+    """THICK_RUNS: each grid point's inside reading (True: IN); `pts` = origin + (index + 0.5) h; `classify(points)`
+    the exact classifier's readings of those points (a list of indices, in order; read on several cores by the
+    caller). None (read every point as before) when a face of the body has no box."""
+    n = len(pts)
+    if n == 0:
+        return []
+    boxes = _skin_triangle_boxes(solid, THICK_RUN_DEFLECTION * h)
+    if boxes is None:
+        return None
+    idx = np.rint((pts - origin) / h - 0.5).astype(np.int64)
+    lo_i = idx.min(axis=0)
+    dims = idx.max(axis=0) - lo_i + 1
+    axis = int(np.argmax(dims))                             # (runs along the longest side: fewest lines)
+    b, c = [k for k in range(3) if k != axis]
+    # touched[j_b, j_c, j]: the segment from index j to j + 1 along the axis, on the line (j_b, j_c), meets a box
+    touched = np.zeros((dims[b], dims[c], max(int(dims[axis]) - 1, 1)), dtype=bool)
+    rel = (boxes - origin) / h - 0.5 - lo_i                 # (boxes in index units, relative to the grid's corner)
+    lb = np.ceil(rel[:, 0, b]).astype(np.int64)
+    hb = np.floor(rel[:, 1, b]).astype(np.int64)
+    lc = np.ceil(rel[:, 0, c]).astype(np.int64)
+    hc = np.floor(rel[:, 1, c]).astype(np.int64)
+    la = np.ceil(rel[:, 0, axis] - 1.0).astype(np.int64)     # (segment j spans index j to j + 1)
+    ha = np.floor(rel[:, 1, axis]).astype(np.int64)
+    keep = (hb >= 0) & (lb < dims[b]) & (hc >= 0) & (lc < dims[c]) & (ha >= 0) & (la < touched.shape[2])
+    for x0, x1, y0, y1, z0, z1 in zip(lb[keep], hb[keep], lc[keep], hc[keep], la[keep], ha[keep], strict=True):
+        touched[max(x0, 0):x1 + 1, max(y0, 0):y1 + 1, max(z0, 0):z1 + 1] = True
+    rel_idx = idx - lo_i
+    order = np.lexsort((rel_idx[:, axis], rel_idx[:, c], rel_idx[:, b]))
+    runs: list[list[int]] = []
+    prev = None
+    for i in order:
+        jb, jc, ja = int(rel_idx[i, b]), int(rel_idx[i, c]), int(rel_idx[i, axis])
+        joined = (prev is not None and int(rel_idx[prev, b]) == jb and int(rel_idx[prev, c]) == jc
+                  and int(rel_idx[prev, axis]) == ja - 1 and not touched[jb, jc, ja - 1])
+        if joined:
+            runs[-1].append(int(i))
+        else:
+            runs.append([int(i)])
+        prev = i
+    # each run's first and last point are read; a run whose two readings differ - the classifier itself slipped on
+    # one (a funnel: a point 1.4 mm clear of the skin read outside, the next inside) - is read point by point
+    ends = sorted({r[0] for r in runs} | {r[-1] for r in runs})
+    state = dict(zip(ends, (bool(x) for x in classify(ends)), strict=True))     # (in point order, as today)
+    split = sorted(i for r in runs if state[r[0]] != state[r[-1]] for i in r[1:-1])
+    if split:
+        state.update(zip(split, (bool(x) for x in classify(split)), strict=True))
+    out = [False] * n
+    for r in runs:
+        for i in r:
+            out[i] = state[i] if i in state else state[r[0]]
+    return out
 
 
 def _box_gap_to(points: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
@@ -3717,10 +3878,33 @@ def _thick_measure(solid, regions: list[list], walls: list[tuple], *, mm: float,
 
     # only the points the work left can reach are read ahead (each costs at least one reading)
     reach = min(len(pts), max(0, work[0]))
-    spans = [(a, min(a + THICK_SPAN, reach)) for a in range(0, reach, THICK_SPAN)]
-    # (on one core nothing is read ahead: the loop reads each point as before, and stops where the work ends)
-    ahead = ([t for got in fork_map(told_of, spans, what="metal points", min_items=2) for t in got]
-             if fork_workers(len(spans), 2) > 1 else [])
+    ahead: list[bool] = []
+    if THICK_RUNS:
+        def told_at(which: list[int]) -> list[bool]:
+            # these points' readings (FORK MAP: on several cores, in pieces of THICK_SPAN points)
+            c = BRepClass3d_SolidClassifier(solid)
+            got = []
+            for i in which:
+                c.Perform(gp_Pnt(*map(float, pts[i])), tol)
+                got.append(c.State() == TopAbs_IN)
+            return got
+
+        def exact(which: list[int]) -> list[bool]:
+            pieces = [which[a:a + THICK_SPAN] for a in range(0, len(which), THICK_SPAN)]
+            if fork_workers(len(pieces), 2) > 1:
+                return [t for got in fork_map(told_at, pieces, what="metal points", min_items=2) for t in got]
+            return told_at(which)
+
+        try:
+            ahead = _told_by_runs(solid, pts[:reach], origin, h, exact) or []
+        except Exception as exc:  # noqa: BLE001 - read point by point, as before
+            logger.debug("shell: the metal points were not read in runs (%s)", type(exc).__name__)
+            ahead = []
+    if not ahead:
+        spans = [(a, min(a + THICK_SPAN, reach)) for a in range(0, reach, THICK_SPAN)]
+        # (on one core nothing is read ahead: the loop reads each point as before, and stops where the work ends)
+        ahead = ([t for got in fork_map(told_of, spans, what="metal points", min_items=2) for t in got]
+                 if fork_workers(len(spans), 2) > 1 else [])
     for n_p, (p, k) in enumerate(zip(pts, owner, strict=True)):
         work[0] -= 1
         if work[0] < 0:
