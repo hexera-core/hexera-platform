@@ -151,11 +151,15 @@ def _seg_dist(P: np.ndarray, A: np.ndarray, B: np.ndarray) -> np.ndarray:
 #: SHMESH-168: NO HOLE CHANGES ITS SHAPE OR SIZE. A rim found (SHMESH-146) may still be off its CAD line - a ring cut
 #: by an edge left a hole 6 mm across 8 mm off and others dented, and passed. The mesh's free edges along a rim are
 #: the ones whose two nodes lie on it (within RIM_TRUE_SPAN of the rim's span); every point of the rim must lie within
-#: that much plus the edge's own sag (a chord of length L across a rim of span D lies L^2 / (4 D) inside it) of one of
-#: them. A rim with over RIM_TRUE_MISS of its points further off is a wrong part, as a lost one is
+#: that much plus RIM_TRUE_CHORD of the edge's length of one of them (a chord's own sag). A rim with over RIM_TRUE_MISS
+#: of its points further off - a stretch with no edge along it: meshed over, a slit, a node pulled off it - is a wrong
+#: part, as a lost one is
 RIM_TRUE = True
 RIM_TRUE_SPAN = 0.03
 RIM_TRUE_MISS = 0.02
+#: (a chord between two nodes on the rim covers the rim beside it within this share of its length: a coarse hole - a
+#: polygon of few sides, every node on its line - is no wrong part here; its count is the hole rule's)
+RIM_TRUE_CHORD = 0.3
 
 
 def _seg_near(P: np.ndarray, A: np.ndarray, B: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -213,7 +217,7 @@ def rims_off(mesh: ShellMesh, rims: list[list[np.ndarray]], skip: set[int] | fro
             out.append((i, 1.0))
             continue
         dist, seg = _near_chunks(P, A[on], B[on])
-        miss = float((dist > tol + seg ** 2 / (4.0 * span)).mean())
+        miss = float((dist > tol + RIM_TRUE_CHORD * seg).mean())
         if miss > RIM_TRUE_MISS:
             out.append((i, round(miss, 3)))
     return out
