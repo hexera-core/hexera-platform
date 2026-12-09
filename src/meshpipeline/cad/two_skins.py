@@ -100,6 +100,7 @@ class Skins:
     mid_t_mm: list[float] = field(default_factory=list)
     mid_pair: list[int] = field(default_factory=list)          # the pair each mid-face is of
     mid_why: list[str] = field(default_factory=list)          # SURF-25: why each mid-face is a face of its own
+    mid_src: list[int] = field(default_factory=list)          # SURF-25: the maker's face each came from (-1: none)
     counts: list = field(default_factory=list)                # SURF-25: [(step, faces after it)]
     no_mid: list[int] = field(default_factory=list)          # pairs (their index) that gave no mid-face
     spare: list[int] = field(default_factory=list)           # ... of those, pairs whose faces are both met by others
@@ -1294,6 +1295,8 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
         got.mid_t_mm += [p.thickness_mm] * len(made)
         got.mid_pair += [i] * len(made)
         got.mid_why += why_
+        got.mid_src += ([made_n - n_made + k for k in range(n_made)] if len(made) == n_made
+                        else [made_n - n_made] * len(made))
     if got.no_mid:
         with_mid = {k for i, p in enumerate(got.pairs) if i not in set(got.no_mid) for k in (p.a, p.b)}
         # a pair both of whose faces have their mid-face by another pair is a SPARE: the rays of a small face at a
@@ -1317,6 +1320,7 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
     snaps["rounding the holes on slopes"] = (list(got.mids), list(got.mid_pair))
     if len(got.mid_why) != len(got.mids):         # (the holes re-made faces: each said as of its pair)
         got.mid_why = [f"re-made by the holes' rounding (pair {i})" for i in got.mid_pair]
+        got.mid_src = [-1] * len(got.mids)
     got.counts.append(("holes rounded", len(got.mids)))
 
     def guard(put_back: bool, when: str) -> set:
@@ -1347,12 +1351,14 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
                 got.mid_t_mm = [got.mid_t_mm[i] for i in src]
                 got.mid_pair = [got.mid_pair[i] for i in src]
                 many = Counter(src)
+                got.mid_src = [got.mid_src[i] if i < len(got.mid_src) else -1 for i in src]
                 got.mid_why = [got.mid_why[i] + (f"; one of {many[i]} pieces the junctions cut it into"
                                                   if many[i] > 1 else "") for i in src]
             kinds_ = list(rec.get("kind_of") or [])
             for j, (f, (k, length, gap)) in enumerate(zip(made, rec.get("made") or [], strict=False)):
                 got.mids.append(f)
                 got.mid_why.append(f"a junction's own face ({kinds_[j] if j < len(kinds_) else 'bridge'})")
+                got.mid_src.append(-1)
                 k_ = k if k >= 0 else 0
                 got.mid_t_mm.append(got.mid_t_mm[k_])
                 got.mid_pair.append(got.mid_pair[k_])
@@ -1362,6 +1368,17 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
             got.bridge_kinds = dict(Counter(got.bridge_kinds) + Counter(rec.get("kinds") or {}))  # (both runs)
             got.bridges_refused = dict(rec.get("refused") or {})
             got.counts += [(f"junctions: {k}", n) for k, n in rec.get("counts") or []]
+            if MERGE_BACK:
+                try:
+                    n_m = _merge_back(got, t_u)
+                except Exception as exc:  # noqa: BLE001 - the pieces as they are, told
+                    logger.warning("two skins: pieces of one maker face were not made one again (%s: %s)",
+                                   type(exc).__name__, str(exc)[:200])
+                    n_m = 0
+                got.counts.append(("pieces of one maker face made one", len(got.mids)))
+                if n_m:
+                    logger.warning("two skins: %d maker face(s) cut into pieces by the junctions made one face again",
+                                   n_m)
             if rec.get("slow"):
                 logger.warning("two skins: %d junction step(s) ran past %.0f CPU s and were passed over, the rest kept: %s",
                                len(rec["slow"]), JOIN_DEADLINE_S, "; ".join(rec["slow"])[:400])
@@ -1612,6 +1629,8 @@ def _kept(got, made_of: dict, snaps: dict, t_u: float, mm: float = 1.0, tries: d
     got.mids = [got.mids[k] for k in keep]
     got.mid_t_mm = [got.mid_t_mm[k] for k in keep]
     got.mid_pair = [got.mid_pair[k] for k in keep]
+    got.mid_why = [got.mid_why[k] if k < len(got.mid_why) else "?" for k in keep]
+    got.mid_src = [got.mid_src[k] if k < len(got.mid_src) else -1 for k in keep]
     rest_boxes = [ms._box(f) for f in got.mids]
     for i in sorted(bad):
         for f in _put_back_checked(i, back[i], area[i], got.mids, got.mid_pair, rest_boxes, t_u, mm):
@@ -1619,6 +1638,7 @@ def _kept(got, made_of: dict, snaps: dict, t_u: float, mm: float = 1.0, tries: d
             got.mid_t_mm.append(t_of.get(i, got.pairs[i].thickness_mm))
             got.mid_pair.append(i)
             got.mid_why.append(f"put back from its maker (SURF-23, taken by {by.get(i, '?')})")
+            got.mid_src.append(-1)
     return bad
 
 
@@ -1676,6 +1696,106 @@ def _put_back_checked(i: int, faces: list, made_area: float, mids: list, pairs: 
 #: WARNING. Why: on the customer part the model handed the mesher 221 faces for the makers' 86 (median 4 elements a
 #: face, the band round the opening cut into segments with thin patches between): where they came from was unread
 FACES_TABLE = True
+#: SURF-25b, A SPLIT STAYS ONLY WHERE AN EDGE IS NEEDED. After the junctions, the pieces one maker face was cut into
+#: that still meet each other along an edge on the same surface are made one face again (OCC's unify-same-domain,
+#: faces only: the outline keeps every vertex a junction put on it). Not where another face meets that edge (a
+#: bridge or patch built to it): there the edge is a real boundary. Kept only when the merged faces are valid and
+#: hold the pieces' area (MERGE_AREA)
+MERGE_BACK = True
+MERGE_AREA = 1e-3
+
+
+def _merge_back(got, t_u: float) -> int:
+    """MERGE_BACK on `got` in place: how many maker faces' pieces were made one again."""
+    from collections import defaultdict
+
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+    from OCP.TopoDS import TopoDS_Shell
+
+    from meshpipeline.cad import midsurface as ms
+
+    if len(got.mid_src) != len(got.mids):
+        return 0
+    groups: dict = defaultdict(list)
+    for k, s_ in enumerate(got.mid_src):
+        if s_ >= 0:
+            groups[s_].append(k)
+    done = 0
+    swap: dict = {}
+    for _s, ks in sorted(groups.items()):
+        if len(ks) < 2:
+            continue
+        pieces = [got.mids[k] for k in ks]
+        # (an edge two pieces share that a face of another lies along is a real boundary: left as it is)
+        inner = []
+        for a_ in range(len(pieces)):
+            for b_ in range(a_ + 1, len(pieces)):
+                inner += [e for e in _edges_of(pieces[a_]) if any(e.IsSame(x) for x in _edges_of(pieces[b_]))]
+        if not inner:
+            continue
+        others = [f for k, f in enumerate(got.mids) if k not in set(ks)]
+        lo_hi = [ms._box(f) for f in others]
+        needed = False
+        for e in inner:
+            pts, _ = _edge_samples(e, 5)
+            for f, (lo, hi) in zip(others, lo_hi, strict=True):
+                if np.any(pts.min(axis=0) > hi + 1e-3 * t_u) or np.any(pts.max(axis=0) < lo - 1e-3 * t_u):
+                    continue
+                if any(float(e_d) <= 1e-3 * t_u for e_d in _edge_near(pts, f)):
+                    needed = True
+                    break
+            if needed:
+                break
+        if needed:
+            continue
+        shell = TopoDS_Shell()
+        bb = BRep_Builder()
+        bb.MakeShell(shell)
+        for f in pieces:
+            bb.Add(shell, f)
+        u = ShapeUpgrade_UnifySameDomain(shell, False, True, False)
+        u.Build()
+        merged = ms._faces(u.Shape())
+        if not merged or len(merged) >= len(pieces) or not all(BRepCheck_Analyzer(f).IsValid() for f in merged):
+            continue
+        a0, a1 = sum(abs(ms._area(f)) for f in pieces), sum(abs(ms._area(f)) for f in merged)
+        if abs(a1 - a0) > MERGE_AREA * max(a0, 1e-12):
+            continue
+        swap[ks[0]] = merged
+        for k in ks[1:]:
+            swap[k] = []
+        done += 1
+    if not swap:
+        return 0
+    mids, t_mm, pair, why, src = [], [], [], [], []
+    for k, f in enumerate(got.mids):
+        new = swap.get(k, [f])
+        for g in new:
+            mids.append(g)
+            t_mm.append(got.mid_t_mm[k])
+            pair.append(got.mid_pair[k])
+            why.append(got.mid_why[k].split("; one of")[0] + ("; made one again from the junctions' pieces"
+                                                                 if k in swap else "") if k < len(got.mid_why)
+                       else "?")
+            src.append(got.mid_src[k])
+    got.mids, got.mid_t_mm, got.mid_pair, got.mid_why, got.mid_src = mids, t_mm, pair, why, src
+    return done
+
+
+def _edge_near(pts: np.ndarray, face) -> list[float]:
+    """Each point's distance to the nearest of the face's edges (own units)."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+
+    out = []
+    es = list(_edges_of(face))
+    for p in pts:
+        v = BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, p))).Vertex()
+        out.append(min((float(BRepExtrema_DistShapeShape(v, e).Value()) for e in es), default=math.inf))
+    return out
 
 
 def _faces_table(got, made_n: int, mm: float) -> None:
@@ -1722,9 +1842,10 @@ def _pair_table(got, made_of: dict, tries: dict, area: dict, cut_area: dict, end
             why = "spare (both faces have a mid-face by another pair)" if i in set(got.spare) else "NO MID-FACE"
             rows.append(f"  {i:4d} | {'-':>9s} | {'-':>9s} | {'-':>9s} |    - | {why} | {tried}")
     logger.warning(f"two skins: mid-faces by pair, {when} (mm2) - pair | maker gave | after the cut | now | kept | "
-                   "done | taken by | makers tried; %d pairs, %d with a mid-face, %.1f made, %.1f at the end, %d put "
-                   "back, %d with none\n%s", len(got.pairs), len(made_of), sum_made * a2, sum_end * a2, len(bad),
-                   len(got.no_mid), "\n".join(rows))
+                   "done | taken by | makers tried; %d pairs, %d with a mid-face (%d faces from the makers, %d in the "
+                   "model now), %.1f made, %.1f at the end, %d put back, %d with none\n%s", len(got.pairs),
+                   len(made_of), sum(len(v) for v in made_of.values()), len(got.mids), sum_made * a2, sum_end * a2,
+                   len(bad), len(got.no_mid), "\n".join(rows))
 
 
 # ------------------------------------------------------------------------------ junctions between pairs ----
@@ -3460,6 +3581,13 @@ def _loop_shape(pts: np.ndarray) -> tuple[float, bool]:
     return width, round_
 
 
+#: SURF-22c, NO SLIVER OF A NOTCH IS A FACE. A corner notch narrower than the sliver rule (midsurface.SLIVER_WALLS of
+#: the wall) or under NOTCH_MIN_WALLS2 wall squared of area gets no patch: no face of zero area or of a few tenths of a
+#: mm2 is handed to the mesher (the customer part: 21 notch patches of 0.0 to 26.8 mm2, two of no area, each its own
+#: face). The mesh's own closing (SURF-13) shuts a gap that small
+NOTCH_MIN_WALLS2 = 0.1
+
+
 def _notches(faces: list, t_u: float) -> tuple[list, dict]:
     """SURF-22: the patches for the corner notches of `faces` (sewn at JOIN_MIN walls), and why others were not
     patched {why: count}."""
@@ -3533,6 +3661,11 @@ def _notches(faces: list, t_u: float) -> tuple[list, dict]:
             if na > 0 and nb > 0 and math.degrees(math.acos(max(-1.0, min(1.0, a_ @ b_ / (na * nb))))) > NOTCH_TURN:
                 turns += 1
         width, round_ = _loop_shape(pts)
+        from meshpipeline.cad import midsurface as ms_
+
+        if width < ms_.SLIVER_WALLS * t_u:
+            refused["a corner notch under the sliver rule: no patch (the mesh closes it)"] += 1
+            continue
         corner = len(owners) >= 3 and turns >= 3
         narrow = width <= JOIN_WALLS * t_u and not round_
         if not (corner or narrow):
@@ -3562,6 +3695,9 @@ def _notches(faces: list, t_u: float) -> tuple[list, dict]:
                 break
             why = why or "the patch was not a valid face"
             face = None
+        if face is not None and abs(ms_._area(face)) < NOTCH_MIN_WALLS2 * t_u * t_u:
+            refused["a corner notch under the sliver rule: no patch (the mesh closes it)"] += 1
+            continue
         if face is not None:
             out.append(face)
             continue

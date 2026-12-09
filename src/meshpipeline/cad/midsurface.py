@@ -1332,10 +1332,19 @@ def offset_mid(fa, fb, t_hint: float, fuzzy: float) -> tuple[list, float, float,
     if abs(sum(side)) < len(side):
         return [], 0.0, 0.0, 0.0, "the other face lies on both sides of it"
     half = 0.5 * float(np.mean(walls))
+    unit = _unit_params(base, box)
     try:
-        surf = Geom_OffsetSurface(_unit_params(base, box), side[0] * half)
-    except Exception:  # noqa: BLE001 - OCC: "Offset with no C1 Surface" (a C0 knot with a crease at it)
-        return _offset_mid_c1(fa, fb, t_hint, fuzzy)
+        surf = Geom_OffsetSurface(unit, side[0] * half)
+    except Exception:  # noqa: BLE001 - OCC: "Offset with no C1 Surface" (a C0 knot, a crease or none at it)
+        # SHELL-50e: the skin made C1 within OFFSET_SMOOTH_WALLS of itself, on the same parameters (its outline's
+        # curves still lie on it), and offset as ONE face
+        smooth = _c1_of(unit, OFFSET_SMOOTH_WALLS * t_hint)
+        try:
+            if smooth is None:
+                raise ValueError("not made C1")
+            surf = Geom_OffsetSurface(smooth, side[0] * half)
+        except Exception:  # noqa: BLE001 - a real crease: refused, the next maker tries (or pieces, when allowed)
+            return _offset_mid_c1(fa, fb, t_hint, fuzzy)
     wires_a = _curves_of_a(fa, box)
     if _covers(fb, fa):
         region = _region_on(surf, wires_a)
@@ -1368,7 +1377,32 @@ def offset_mid(fa, fb, t_hint: float, fuzzy: float) -> tuple[list, float, float,
 #: (ShapeUpgrade_ShapeDivideContinuity to C1) and each piece is offset as one skin, against the same B; the pieces'
 #: mid-faces meet across each crease within half the wall times the crease's angle (the sewing and the junctions close
 #: that). Any piece refused: the whole pair refused, as before.
-OFFSET_C0_PIECES = True
+OFFSET_C0_PIECES = False
+#: SHELL-50e, A SKIN WITH C0 KNOTS IS MADE C1, NEVER CUT AT THEM. CAD exports of fillets and lofts are often B-splines
+#: whose knots are C0 every millimetre or so, with no crease or the least one at them. Cut at every such knot
+#: (SHELL-50d), a 424 mm2 band came back as twelve and a half 1 mm strips - its own face each, each meshed as its own
+#: row (the customer part: 9 pairs, 117 faces under 50 mm2, the band round the opening stacked thin rows). So the skin
+#: is approximated by a C1 B-spline on the same parameters within OFFSET_SMOOTH_WALLS of the wall and offset whole;
+#: where that cannot be done (a real crease) the offset maker refuses the pair and the next maker makes it. SHELL-50d's
+#: pieces are off (OFFSET_C0_PIECES): a maker never returns pieces of one smooth face
+OFFSET_SMOOTH_WALLS = 0.01
+
+
+def _c1_of(surf, tol: float):
+    """A C1 B-spline within `tol` of `surf` on its own parameters, or None."""
+    from OCP.GeomAbs import GeomAbs_C1
+    from OCP.GeomConvert import GeomConvert_ApproxSurface
+
+    try:
+        ap = GeomConvert_ApproxSurface(surf, float(tol), GeomAbs_C1, GeomAbs_C1, 8, 8, 400, 1)
+    except Exception:  # noqa: BLE001 - not approximated
+        return None
+    if not ap.HasResult() or ap.MaxError() > tol:
+        return None
+    got = ap.Surface()
+    if int(got.Continuity().value) < int(GeomAbs_C1.value):
+        return None
+    return got
 
 
 def _offset_mid_c1(fa, fb, t_hint: float, fuzzy: float) -> tuple[list, float, float, float, str]:

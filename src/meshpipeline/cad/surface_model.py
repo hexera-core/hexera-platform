@@ -867,6 +867,7 @@ def read(shape, *, mm_per_unit: float, said_shell: bool = False, stitch: bool = 
     sheets = measure(sewn, mm_per_unit=mm_per_unit)
     kind, why, share = classify(sheets, said_shell=said_shell, closed_skin=closed_skin)
     unmet = sum(int(s["unmet_edges"]) for s in sheets)
+    steps = [("given", len(ms._faces(shape))), ("sewn", len(sewn.faces))]     # (SURF-25: faces after each step)
     if kind in ("surface", "gap") and unmet:
         # SURF-2: EDGES LEFT LYING ALONG A NEIGHBOUR may be a junction - a rib's foot on the line two plate faces
         # share, three faces at one edge, which the plain sewing leaves apart (it joins two faces at an edge). Sewn
@@ -885,6 +886,7 @@ def read(shape, *, mm_per_unit: float, said_shell: bool = False, stitch: bool = 
                 if sum(int(s["unmet_edges"]) for s in again) < unmet and _closed(again) <= _closed(sheets):
                     sewn, sheets = scored, again
         kind, why, share = classify(sheets, said_shell=said_shell, closed_skin=closed_skin)
+        steps.append(("junctions sewn, imprinted", len(sewn.faces)))
     cleaned: dict | None = None
     if kind == "surface":
         # SURF-8 / SURF-10: THE CLEAN-UP, only once the file is known to be a surface part (what kind of file it is
@@ -896,6 +898,7 @@ def read(shape, *, mm_per_unit: float, said_shell: bool = False, stitch: bool = 
                                              wall_mm=wall_mm)
         if loose:
             cleaned["loose"] = loose
+        steps.append(("debris left out", len(sewn.faces)))
         if stitch:
             first = len(open_places(sewn, mm_per_unit=mm_per_unit))
             if mend:
@@ -919,6 +922,7 @@ def read(shape, *, mm_per_unit: float, said_shell: bool = False, stitch: bool = 
                 cleaned["mend"] = mrec
                 if mended is not sewn and isinstance(mended, Sewn):
                     sewn = mended
+                steps.append(("mended", len(sewn.faces)))
             else:
                 cleaned["mend"] = {"off": True}
             try:
@@ -930,6 +934,9 @@ def read(shape, *, mm_per_unit: float, said_shell: bool = False, stitch: bool = 
             cleaned["places_before"] = first             # before anything was changed or stitched
             if tidy is not sewn and isinstance(tidy, Sewn):
                 sewn = tidy
+            steps.append(("cleaned", len(sewn.faces)))
+        if said_shell:
+            logger.warning("surface: faces by step - %s", " | ".join(f"{k} {v}" for k, v in steps))
             sheets = measure(sewn, mm_per_unit=mm_per_unit)
         else:
             cleaned.update(stitch="off")

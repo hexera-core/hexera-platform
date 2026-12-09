@@ -691,3 +691,54 @@ def test_surf25_the_model_says_its_faces_after_each_step_and_why_each_is_its_own
     text = caplog.text
     assert "faces by step - makers 2" in text and "(2.00 x the makers')" in text
     assert "the model's faces - face | pair | area mm2 | narrowest mm | why its own face; 4 faces" in text
+
+
+def _split_plate(x_cut: float = 20.0):
+    """A 40 x 30 plate cut in two at x = x_cut: two faces on one surface sharing that edge."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
+    from OCP.TopTools import TopTools_ListOfShape
+
+    plate = _plate(0.0, 40.0, z=2.0, y1=30.0)
+    wall = _poly([(x_cut, -5, -5), (x_cut, 35, -5), (x_cut, 35, 10), (x_cut, -5, 10)])
+    sp = BRepAlgoAPI_Splitter()
+    a, t_ = TopTools_ListOfShape(), TopTools_ListOfShape()
+    a.Append(plate)
+    t_.Append(wall)
+    sp.SetArguments(a)
+    sp.SetTools(t_)
+    sp.Build()
+    from meshpipeline.cad import midsurface as ms
+
+    return ms._faces(sp.Shape())
+
+
+def _got_of(faces, src):
+    got = TS.Skins(thickness_mm=4.0)
+    got.pairs = [TS.Pair(0, 1, 4.0, 0.0, 1)]
+    got.mids, got.mid_t_mm, got.mid_pair = list(faces), [4.0] * len(faces), [0] * len(faces)
+    got.mid_why, got.mid_src = ["piece"] * len(faces), list(src)
+    return got
+
+
+def test_surf25b_pieces_of_one_maker_face_are_made_one_again():
+    from meshpipeline.cad import midsurface as ms
+
+    pieces = _split_plate()
+    assert len(pieces) == 2
+    got = _got_of(pieces, [0, 0])
+    assert TS._merge_back(got, 4.0) == 1
+    assert len(got.mids) == 1 and ms._area(got.mids[0]) == pytest.approx(1200.0)
+    assert "made one again" in got.mid_why[0]
+
+
+def test_surf25b_pieces_stay_apart_where_another_face_is_built_to_their_edge():
+    pieces = _split_plate()
+    # (a bridge whose edge lies along the cut: x = 20, rising off the plate)
+    bridge = _poly([(20, 0, 2), (20, 30, 2), (20, 30, 8), (20, 0, 8)])
+    got = _got_of([*pieces, bridge], [0, 0, -1])
+    assert TS._merge_back(got, 4.0) == 0 and len(got.mids) == 3
+
+
+def test_surf25b_pieces_of_different_maker_faces_stay_apart():
+    got = _got_of(_split_plate(), [0, 1])
+    assert TS._merge_back(got, 4.0) == 0 and len(got.mids) == 2

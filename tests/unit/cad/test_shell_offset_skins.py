@@ -7,6 +7,8 @@
 # no model, no mesher.
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 
@@ -76,12 +78,65 @@ def _creased_skin(dz: float, crease: float):
 
 
 @pytest.mark.parametrize("crease", [0.001, 0.05])
-def test_shell50d_a_skin_with_a_creased_c0_knot_is_offset_in_pieces(crease):
+def test_shell50e_a_skin_with_a_c0_knot_is_offset_whole_never_in_pieces(crease):
     t = 4.15
     a, b = _creased_skin(0.0, crease), _creased_skin(t, crease)
     faces, _lo, _hi, mean, why = ms.offset_mid(a, b, t, 1e-4 * t)
-    assert len(faces) == 2, why                       # (refused outright before: "Offset with no C1 Surface")
-    assert sum(ms._area(f) for f in faces) == pytest.approx(ms._area(a), rel=1e-3)
+    assert len(faces) <= 1, why                       # (SHELL-50d cut it in two at the knot)
+    if crease < 0.01:
+        # (the least crease: made C1 within a hundredth of the wall and offset as one face)
+        assert len(faces) == 1, why
+        assert ms._area(faces[0]) == pytest.approx(ms._area(a), rel=1e-3)
+        assert mean == pytest.approx(t, rel=0.01)
+
+
+def band_skins(t: float = 4.15, r: float = 8.0, step: float = 1.0, kink: float = 0.0, length: float = 30.0):
+    """A fillet band's two skins as CAD exports them: quarter arcs of radius r and r + t, `length` long, each a
+    degree-2 B-spline of quadratic pieces about `step` mm along the arc, every knot of full multiplicity (C0), the
+    pieces' middle poles moved `kink` (share of the piece) off the tangents' meeting point - a crease at each knot."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    from OCP.Geom import Geom_BSplineSurface
+    from OCP.gp import gp_Pnt
+    from OCP.TColgp import TColgp_Array2OfPnt
+    from OCP.TColStd import TColStd_Array1OfInteger, TColStd_Array1OfReal
+
+    def arr(vals, cls=TColStd_Array1OfReal):
+        a_ = cls(1, len(vals))
+        for i, v in enumerate(vals, 1):
+            a_.SetValue(i, v)
+        return a_
+
+    def skin(rad):
+        n = max(2, round(rad * math.pi / 2.0 / step))
+        d = (math.pi / 2.0) / n
+        pts = []
+        for k in range(n):
+            a0 = k * d
+            pts.append((rad * math.cos(a0), rad * math.sin(a0)))
+            rm = rad / math.cos(d / 2.0) * (1.0 + kink * (1 if k % 2 else -1) * d)
+            pts.append((rm * math.cos(a0 + d / 2.0), rm * math.sin(a0 + d / 2.0)))
+        pts.append((0.0, rad))
+        pp = TColgp_Array2OfPnt(1, len(pts), 1, 2)
+        for i, (x, z) in enumerate(pts, 1):
+            for j, y in enumerate((0.0, length), 1):
+                pp.SetValue(i, j, gp_Pnt(x, y, z))
+        knots = [float(k) for k in range(n + 1)]
+        mults = [3] + [2] * (n - 1) + [3]
+        s_ = Geom_BSplineSurface(pp, arr(knots), arr([0.0, 1.0]), arr(mults, TColStd_Array1OfInteger),
+                                 arr([2, 2], TColStd_Array1OfInteger), 2, 1)
+        return BRepBuilderAPI_MakeFace(s_, 1e-7).Face()
+
+    return skin(r), skin(r + t)
+
+
+@pytest.mark.parametrize("kink", [0.0, 0.002])
+def test_shell50e_a_fillet_band_with_c0_knots_a_millimetre_apart_is_one_mid_face(kink):
+    t = 4.15
+    a, b = band_skins(t, kink=kink)
+    faces, _lo, _hi, mean, why = ms.offset_mid(a, b, t, 1e-4 * t)
+    assert len(faces) == 1, why                       # (SHELL-50d: 13 strips a millimetre wide)
+    want = (8.0 + t / 2.0) * math.pi / 2.0 * 30.0
+    assert ms._area(faces[0]) == pytest.approx(want, rel=0.01)
     assert mean == pytest.approx(t, rel=0.01)
 
 
