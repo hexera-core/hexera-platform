@@ -450,8 +450,10 @@ MAKER_DEADLINE_S = 90.0
 #: SURF-20, A MID-FACE COVERS ITS PAIR. A maker's mid-faces are kept only when their area is at least MAKER_AREA of the
 #: pair's smaller skin; less, and the next maker is tried. A groove floor with two bolt holes (a B-spline skin of three
 #: wires): the offset and the fitted makers both gave a lens of 5.8 mm2 for a 2,468 mm2 floor, taken as made - the
-#: floor was missing from the mid-surface, the holes with it. The last maker gave 2,449 mm2
-MAKER_AREA = 0.5
+#: floor was missing from the mid-surface, the holes with it. The last maker gave 2,449 mm2. (A tenth, not more: two
+#: skins split at different places pair faces that overlap only in part - a mid-face of a quarter of the smaller skin
+#: is right there)
+MAKER_AREA = 0.1
 TRIM_DEADLINE_S = 30.0
 #: (a hole's Boolean cut, ROUND_HOLES: stopped, that hole stays as the pairs cut it)
 BOOL_DEADLINE_S = 30.0
@@ -1683,9 +1685,107 @@ def _cut_steps(mids: list, t_u: float, refused) -> tuple[list, list[int], int]:
     return faces, src, n
 
 
+#: SURF-22, A NEAR-COINCIDENT SEAM IS MADE ONE. Two neighbouring mid-faces of different pairs whose edges run along
+#: each other a hair apart - more than the part's sewing tolerance, less than SNAP_WALLS of the wall - are sewn here at
+#: SNAP_WALLS, so they leave with one shared edge. On the customer part (its own overlap census): 161 edges lay on
+#: another mid-face along their whole length but 0.01 to 0.3 mm off (28 pairs of faces, about 1,100 mm of seam; the
+#: longest 128 mm at a constant 0.043 mm) against a sewing tolerance of 0.042 mm: never sewn, each a slit of free edges
+#: in the mesh - most of the "steps" the junctions refused. Kept only when every face comes back valid and fewer edges
+#: are left free.
+SNAP = True
+SNAP_WALLS = 0.06
+SNAP_ENV = "HEXERA_SHELL_SNAP"               # (lab and support: "0" turns the seams' snap off for a run)
+
+
+def _snap(faces: list, t_u: float):
+    """SNAP: (the faces with each near-coincident seam made one shared edge, in their order, how many seams), or None
+    when there is none or it could not be done (the faces then go as they were). A seam: an edge of one face and an
+    edge of another, each lying on the other all along (within SNAP_WALLS) and not already joined (more than 1e-4
+    walls apart somewhere). Only the faces of such seams are sewn, at SNAP_WALLS, and the sewing is kept only when it
+    joins exactly those edges (two free edges fewer a seam): a sewing that also joined edges meeting only in part put
+    new corners in the faces and triangles in the mesh."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex, BRepBuilderAPI_Sewing
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopoDS import TopoDS
+
+    tol, tight = SNAP_WALLS * t_u, 1e-4 * t_u
+
+    def far(pts, e) -> float:
+        return max(float(BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, p))).Vertex(),
+                                                    e).Value()) for p in pts)
+
+    es = []
+    for k, f in enumerate(faces):
+        for e in _edges_of(f):
+            if BRep_Tool.Degenerated_s(e) or BRep_Tool.IsClosed_s(e, f):
+                continue
+            pts, _ = _edge_samples(e, 9)
+            es.append((k, e, pts, pts.min(axis=0), pts.max(axis=0)))
+    seams, who = 0, set()
+    taken: set = set()
+    for x in range(len(es)):
+        if x in taken:
+            continue
+        kx, ex_, px, lx, hx = es[x]
+        for y in range(x + 1, len(es)):
+            ky, ey, py, ly, hy = es[y]
+            if y in taken or ky == kx or np.any(lx > hy + tol) or np.any(ly > hx + tol):
+                continue
+            d1 = far(px, ey)
+            if d1 > tol:
+                continue
+            d2 = far(py, ex_)
+            if d2 > tol or max(d1, d2) <= tight:
+                continue
+            seams += 1
+            who |= {kx, ky}
+            taken |= {x, y}
+            break
+    if not seams:
+        return None
+
+    def free_at(fs, tol_) -> int:
+        sw = BRepBuilderAPI_Sewing(tol_)
+        for f in fs:
+            sw.Add(f)
+        sw.Perform()
+        return sw.NbFreeEdges()
+
+    sub = sorted(who)
+    try:
+        sew = BRepBuilderAPI_Sewing(tol)
+        for k in sub:
+            sew.Add(faces[k])
+        sew.Perform()
+        got = list(faces)
+        for k in sub:
+            g = sew.Modified(faces[k]) if sew.IsModified(faces[k]) else faces[k]
+            if g.IsNull() or g.ShapeType() != TopAbs_FACE:
+                return None
+            g = TopoDS.Face_s(g)
+            if not BRepCheck_Analyzer(g).IsValid():
+                return None
+            got[k] = g
+    except Exception as exc:  # noqa: BLE001 - the faces as they were
+        logger.debug("two skins: the seams were not made one (%s)", exc)
+        return None
+    before, after = free_at([faces[k] for k in sub], tight), free_at([got[k] for k in sub], tight)
+    if before - after != 2 * seams:
+        logger.info("two skins: %d near-coincident seams not made one: the sewing joined %d free edges, not %d",
+                    seams, before - after, 2 * seams)
+        return None
+    logger.info("two skins: %d near-coincident seams made one", seams)
+    return got, seams
+
+
 def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
     """SURF-22 (notes above): (the bridge faces, a record) in own units. The record: `made` [(the mid-face it starts
     from, its length, its widest gap)], `kinds` {kind: count}, `refused` {why: count}."""
+    import os
     from collections import Counter
 
     from OCP.BRep import BRep_Tool
@@ -1701,7 +1801,7 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
     refused: Counter = Counter()
     kinds: Counter = Counter()
     n_cut, src = 0, None
-    n_ov = n_step = 0
+    n_ov = n_step = n_snap = 0
     out, made, kind_of = [], [], []
 
     def pack():
@@ -1711,6 +1811,8 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
             k_["overlap cut back"] = n_ov
         if n_step > 0:
             k_["step cut back"] = n_step
+        if n_snap > 0:
+            k_["seam made one"] = n_snap
         return [*(mids if n_cut else []), *out], {"made": list(made), "kinds": dict(k_), "refused": dict(refused),
                                                   "mids_from": src if n_cut else None}
 
@@ -1959,6 +2061,15 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
             mids, out, made, kind_of = mids_, out_, made_, kind_
             n_cut = n_cut or -1                  # (the mid-faces handed back: some were taken into a corner patch)
             kinds = Counter(kind_of)
+    # 5. near-coincident seams made one (SNAP)
+    if SNAP and os.environ.get(SNAP_ENV, "1").strip().lower() not in ("0", "off") and not _unit("seams made one"):
+        snapped = _snap([*mids, *out], t_u)
+        if snapped is not None:
+            faces_, n_seams = snapped
+            if n_seams > 0:
+                mids, out = faces_[:len(mids)], faces_[len(mids):]
+                n_cut = n_cut or -1                  # (the mid-faces handed back: their seams are shared now)
+                n_snap = n_seams
     # (the mid-faces as cut lead the faces handed back when any was cut or taken: the caller swaps them in)
     return pack()
 
