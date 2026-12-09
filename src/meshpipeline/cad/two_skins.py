@@ -386,32 +386,118 @@ def _mid_of(fa, fb, t_u: float, told: dict | None = None) -> list:
     fuzzy = 1e-4 * t_u
     small, big = (fa, fb) if ms._area(fa) <= ms._area(fb) else (fb, fa)
     got: list = []
+    # (SURF-21: each maker in a forked child with MAKER_DEADLINE_S - one that never returns gives way to the next)
     if ms.offset_skins(fa, fb):
         try:
-            got = ms.offset_mid(small, big, t_u, fuzzy)[0]
+            got = _bounded(lambda: (ms.offset_mid(small, big, t_u, fuzzy)[0], None), MAKER_DEADLINE_S)[0]
         except Exception as exc:  # noqa: BLE001 - the next maker is tried
             logger.debug("two skins: offset mid-face failed (%s)", exc)
             got = []
     if not got:
         try:
-            got = ms.overlap(_toward(fa, fb, 0.5 * t_u), _toward(fb, fa, 0.5 * t_u), fuzzy)
+            got = _bounded(lambda: (ms.overlap(_toward(fa, fb, 0.5 * t_u), _toward(fb, fa, 0.5 * t_u), fuzzy), None),
+                           MAKER_DEADLINE_S)[0]
         except Exception as exc:  # noqa: BLE001
             logger.debug("two skins: half-offset mid-face failed (%s)", exc)
             got = []
     if not got:
         try:
-            got = ms.fitted_mid_refined(small, big, t_u, fuzzy, wall_wide=True)[0]
+            got = _bounded(lambda: (ms.fitted_mid_refined(small, big, t_u, fuzzy, wall_wide=True)[0], None),
+                           MAKER_DEADLINE_S)[0]
         except Exception as exc:  # noqa: BLE001
             logger.debug("two skins: fitted mid-face failed (%s)", exc)
             got = []
     if not got:
-        got = _half_offset_whole(small, big, t_u)
+        try:
+            got = _bounded(lambda: (_half_offset_whole(small, big, t_u), None), MAKER_DEADLINE_S)[0]
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("two skins: the last mid-face maker failed (%s: %s)", type(exc).__name__, str(exc)[:200])
+            got = []
     got = list(got or [])
     if OVERLAP_TRIM and got:
         got, cut, past = _over_both(got, fa, fb, t_u)
         if told is not None:
             told.update(cut=cut, past=past)
     return got
+
+
+#: SURF-21, NO MID-FACE STEP HOLDS THE RUN. Each pair's mid-face makers and its cut to where both skins are
+#: (OVERLAP_TRIM) run in a forked child stopped after MAKER_DEADLINE_S / TRIM_DEADLINE_S seconds: a maker stopped
+#: gives way to the next, a cut stopped keeps the mid-faces as made and tells the pair (as a cut that failed does).
+#: Why: on a customer part the offset of one B-spline skin (OCC's simple offset, thickening it for the cut) never
+#: returned - the run sat silent for over an hour three times. The faces come back as a binary BRep (every number
+#: exact). Without fork (not Linux) each runs here, unbounded
+MAKER_DEADLINE_S = 90.0
+TRIM_DEADLINE_S = 30.0
+#: (a hole's Boolean cut, ROUND_HOLES: stopped, that hole stays as the pairs cut it)
+BOOL_DEADLINE_S = 30.0
+#: (set in a child: what it runs is not forked again)
+_CHILD = [False]
+
+
+def _bounded(fn, limit: float) -> tuple[list, object]:
+    """`fn()` -> (faces, extra) run in a forked child stopped after `limit` seconds (TimeoutError); `extra` must
+    pickle. The faces come back in order with their orientation."""
+    import multiprocessing as mp
+    import os
+    import tempfile
+
+    if "fork" not in mp.get_all_start_methods() or limit <= 0 or _CHILD[0]:
+        faces, extra = fn()
+        return list(faces or []), extra
+    from OCP.BinTools import BinTools
+    from OCP.BRep import BRep_Builder
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Shape
+
+    with tempfile.TemporaryDirectory(prefix="two_skins_") as tmp:
+        path = os.path.join(tmp, "faces.bin")
+        recv, send = mp.get_context("fork").Pipe(duplex=False)
+
+        def child() -> None:
+            try:
+                _CHILD[0] = True
+                faces, extra = fn()
+                faces = list(faces or [])
+                comp = TopoDS_Compound()
+                b = BRep_Builder()
+                b.MakeCompound(comp)
+                for f in faces:
+                    b.Add(comp, f)
+                BinTools.Write_s(comp, path)
+                send.send(("ok", len(faces), extra))
+            except BaseException as exc:  # noqa: BLE001 - told to the parent
+                send.send(("error", f"{type(exc).__name__}: {exc}", None))
+            finally:
+                send.close()
+                os._exit(0)
+
+        proc = mp.get_context("fork").Process(target=child, daemon=True)
+        proc.start()
+        send.close()
+        try:
+            if not recv.poll(limit):
+                raise TimeoutError(f"ran past {limit:.0f} s and was stopped")
+            status, n, extra = recv.recv()
+        finally:
+            if proc.is_alive():
+                proc.kill()
+            proc.join()
+            recv.close()
+        if status != "ok":
+            raise ValueError(n)
+        comp = TopoDS_Shape()
+        if not BinTools.Read_s(comp, path):
+            raise ValueError("the faces could not be read back")
+    out = []
+    ex = TopExp_Explorer(comp, TopAbs_FACE)
+    while ex.More():
+        out.append(TopoDS.Face_s(ex.Current()))
+        ex.Next()
+    if len(out) != n:
+        raise ValueError(f"{len(out)} faces read back of {n}")
+    return out, extra
 
 
 #: a half-offset whose middle lies within this share of half the wall from the other face is on the right side
@@ -627,12 +713,18 @@ def _over_both(made: list, fa, fb, t_u: float) -> tuple[list, bool, float]:
     if worst <= OVER_WALLS * t_u:
         return made, False, 0.0
     fuzzy = 1e-4 * t_u
+
+    def trim():
+        cut_ = _inside(_inside(made, _slabs(fa, OVER_SLAB * t_u), fuzzy), _slabs(fb, OVER_SLAB * t_u), fuzzy)
+        cut_ = [g for g in cut_ if ms._area(g) > 1e-6 * t_u * t_u]
+        return cut_, (_worst_past(cut_, fa, fb, t_u) if cut_ else math.inf)
+
     try:
-        cut = _inside(_inside(made, _slabs(fa, OVER_SLAB * t_u), fuzzy), _slabs(fb, OVER_SLAB * t_u), fuzzy)
-        cut = [g for g in cut if ms._area(g) > 1e-6 * t_u * t_u]
-        after = _worst_past(cut, fa, fb, t_u) if cut else math.inf
+        # (SURF-21: the skins' thickening and the Booleans in a forked child with TRIM_DEADLINE_S - an offset of a
+        # B-spline skin that never returned held a customer part for over an hour)
+        cut, after = _bounded(trim, TRIM_DEADLINE_S)
     except Exception as exc:  # noqa: BLE001 - not cut: kept as made, and told
-        logger.debug("two skins: the mid-faces could not be cut to both skins (%s)", exc)
+        logger.info("two skins: the mid-faces could not be cut to both skins (%s: %s)", type(exc).__name__, exc)
         cut, after = [], math.inf
     if cut and after <= OVER_WALLS * t_u and sum(ms._area(g) for g in cut) <= 1.001 * sum(ms._area(f) for f in made):
         logger.info("two skins: a mid-face ran %.3g past a skin's edge (%.2f walls): cut to where both skins are",
@@ -847,6 +939,14 @@ def _cyl_solid(c0: np.ndarray, d: np.ndarray, r: float, half: float):
 
 
 def _boolean(kind: str, a, b, fuzzy: float) -> list:
+    """The faces of `a` cut by / in common with `b` (SURF-21: in a forked child with BOOL_DEADLINE_S, unless this is
+    one already)."""
+    if not _CHILD[0]:
+        return _bounded(lambda: (_boolean_here(kind, a, b, fuzzy), None), BOOL_DEADLINE_S)[0]
+    return _boolean_here(kind, a, b, fuzzy)
+
+
+def _boolean_here(kind: str, a, b, fuzzy: float) -> list:
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut
     from OCP.TopTools import TopTools_ListOfShape
 
