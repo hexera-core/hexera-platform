@@ -1368,19 +1368,27 @@ KEPT = True
 KEPT_SHARE = 0.8
 KEPT_TOTAL = 0.98
 KEPT_WALLS = 0.1
-KEPT_POINTS = 160                                # (points per pair, at most)
+KEPT_POINTS = 240                                # (points per pair, at most)
+KEPT_STEP_WALLS = 0.5                            # (the points about this many walls apart)
+KEPT_SPLIT_MAX = 40                              # (a triangle split at most this many ways a side)
 KEPT_MIN_WALLS2 = 1.0                            # (a maker's face smaller than this many walls squared: never put back alone)
 KEPT_PIECE = 0.9                                 # (a face of a put-back pair this much over its maker's faces: a piece of them)
 
 
 def _kept_points(faces: list, t_u: float) -> tuple[np.ndarray, np.ndarray]:
-    """(points, their areas) on `faces`: the centroids of OCC's own triangles (on copies), at most KEPT_POINTS."""
+    """(points, their areas) on `faces`, spread evenly: each of OCC's own triangles (on copies) split into sub-
+    triangles about KEPT_STEP_WALLS walls across, each sub-triangle's middle taken ON the surface (by its parameters),
+    weighted by its area; at most KEPT_POINTS, drawn by area. (The triangles' own middles were the first measure: a
+    flat face of 4,855 mm2 read from 4 points, each a quarter of the face - a cut taking a 3 mm sliver read as a
+    quarter, a half or three quarters of the face lost, and the face was put back uncut.)"""
     from OCP.BRep import BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.TopLoc import TopLoc_Location
     from OCP.TopoDS import TopoDS
 
+    step = KEPT_STEP_WALLS * t_u
     pts, ws = [], []
     for f in faces:
         g = TopoDS.Face_s(BRepBuilderAPI_Copy(f).Shape())
@@ -1390,10 +1398,32 @@ def _kept_points(faces: list, t_u: float) -> tuple[np.ndarray, np.ndarray]:
         if tri is None:
             continue
         tr = loc.Transformation()
+        srf = BRepAdaptor_Surface(g) if tri.HasUVNodes() else None
         for k in range(1, tri.NbTriangles() + 1):
-            a, b, c = (np.array(tri.Node(x).Transformed(tr).Coord()) for x in tri.Triangle(k).Get())
-            pts.append((a + b + c) / 3.0)
-            ws.append(0.5 * float(np.linalg.norm(np.cross(b - a, c - a))))
+            ids = tri.Triangle(k).Get()
+            a, b, c = (np.array(tri.Node(x).Transformed(tr).Coord()) for x in ids)
+            area = 0.5 * float(np.linalg.norm(np.cross(b - a, c - a)))
+            if area <= 0.0:
+                continue
+            longest = max(float(np.linalg.norm(b - a)), float(np.linalg.norm(c - b)), float(np.linalg.norm(a - c)))
+            n = max(1, min(KEPT_SPLIT_MAX, math.ceil(longest / step)))
+            uv = [np.array(tri.UVNode(x).Coord()) for x in ids] if srf is not None else None
+            # (the n x n sub-triangles' middles, in barycentric terms)
+            for i in range(n):
+                for j in range(n - i):
+                    for up in ((0,) if i + j == n - 1 else (0, 1)):
+                        if up:
+                            l1, l2 = (i + 2.0 / 3.0) / n, (j + 2.0 / 3.0) / n
+                        else:
+                            l1, l2 = (i + 1.0 / 3.0) / n, (j + 1.0 / 3.0) / n
+                        l0 = 1.0 - l1 - l2
+                        if uv is not None:
+                            u, v = l0 * uv[0] + l1 * uv[1] + l2 * uv[2]
+                            q = srf.Value(float(u), float(v))
+                            pts.append(np.array([q.X(), q.Y(), q.Z()]))
+                        else:
+                            pts.append(l0 * a + l1 * b + l2 * c)
+                        ws.append(area / (n * n))
     if not pts:
         return np.zeros((0, 3)), np.zeros(0)
     P, W = np.array(pts), np.array(ws)

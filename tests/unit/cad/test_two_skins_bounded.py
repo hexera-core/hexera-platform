@@ -591,3 +591,15 @@ def test_surf23_a_put_back_piece_that_shares_no_edge_is_dropped_when_a_sliver():
     body, scrap = _plate(40.0, 60.0, z=t / 2, y1=30.0), _plate(70.0, 72.0, z=t / 2, y1=30.0)
     got = TS._put_back_checked(1, [body, scrap], 660.0, [wide], [0], [ms._box(wide)], t, 1.0)
     assert len(got) == 1 and got[0].IsSame(body)
+
+
+@pytest.mark.parametrize("x1", [96.0, 80.0, 50.0])
+def test_surf23_the_share_kept_reads_the_area_kept(x1):
+    from meshpipeline.cad import midsurface as ms
+
+    t = 4.15
+    # (a flat 100 x 40 face meshes as two triangles: read by their middles, a cut keeping 96% read as 100% or 50%)
+    made, cut = _plate(0.0, 100.0, y1=40.0), _plate(0.0, x1, y1=40.0)
+    P, W = TS._kept_points([made], t)
+    share = W[TS._hits(P, [cut], [ms._box(cut)], TS.KEPT_WALLS * t)].sum() / W.sum()
+    assert share == pytest.approx(x1 / 100.0, abs=0.05)
