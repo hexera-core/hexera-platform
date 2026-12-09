@@ -90,9 +90,19 @@ def test_a_sliver_of_another_wall_stays(tmp_path):
     assert own is None and rec["why"].get("another wall") == 1
 
 
+def _spin(seconds: float) -> None:
+    """Busy for `seconds` of CPU (a model step that never returns spins: an OCC loop, not a sleep - SURF-21b counts
+    a bound in the child's CPU seconds)."""
+    t0 = time.process_time()
+    while time.process_time() - t0 < seconds:
+        pass
+
+
 def test_a_model_step_that_never_returns_is_stopped():
+    t0 = time.time()
     with pytest.raises(TimeoutError):
-        SJ.bounded(time.sleep, 60, limit=1.0)
+        SJ.bounded(_spin, 600.0, limit=1.0)
+    assert time.time() - t0 < 20.0
     assert SJ.bounded(sum, [1, 2, 3], limit=30.0) == 6
 
 
