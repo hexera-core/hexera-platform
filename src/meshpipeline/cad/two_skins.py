@@ -399,46 +399,56 @@ def _mid_of(fa, fb, t_u: float, told: dict | None = None) -> list:
     small, big = (fa, fb) if ms._area(fa) <= ms._area(fb) else (fb, fa)
     want = abs(ms._area(small))
 
-    def whole(faces_) -> list:
+    tries: list = []                              # (SURF-23: each maker tried - name, area or None, what came of it)
+    barred: list = []                             # (area, faces) a maker gave under the bar
+
+    def whole(name: str, faces_) -> list:
         """The maker's faces when they cover the pair (MAKER_AREA of the smaller skin, at least), else []."""
         faces_ = list(faces_ or [])
         have = sum(abs(ms._area(f)) for f in faces_)
         if faces_ and have < MAKER_AREA * want:
             logger.info("two skins: a mid-face maker gave %.1f of a pair's %.1f: the next one tried", have, want)
+            tries.append((name, have, "under the bar"))
+            barred.append((have, faces_))
             return []
+        tries.append((name, have, "kept" if faces_ else "none"))
         return faces_
 
-    got: list = []
-    # (SURF-21: each maker in a forked child with MAKER_DEADLINE_S - one that never returns gives way to the next)
-    if ms.offset_skins(fa, fb):
+    def attempt(name: str, make) -> list:
+        # (SURF-21: each maker in a forked child with MAKER_DEADLINE_S - one that never returns gives way to the next)
         try:
-            got = whole(_bounded(lambda: (ms.offset_mid(small, big, t_u, fuzzy)[0], None), MAKER_DEADLINE_S)[0])
+            return whole(name, _bounded(lambda: (make(), None), MAKER_DEADLINE_S)[0])
+        except Stalled as exc:
+            tries.append((name, None, f"stopped ({str(exc)[:80]})"))
         except Exception as exc:  # noqa: BLE001 - the next maker is tried
-            logger.debug("two skins: offset mid-face failed (%s)", exc)
-            got = []
+            tries.append((name, None, f"failed ({type(exc).__name__}: {str(exc)[:80]})"))
+            logger.debug("two skins: %s mid-face failed (%s)", name, exc)
+        return []
+
+    got: list = []
+    if ms.offset_skins(fa, fb):
+        got = attempt("offset", lambda: ms.offset_mid(small, big, t_u, fuzzy)[0])
     if not got:
-        try:
-            got = whole(_bounded(lambda: (ms.overlap(_toward(fa, fb, 0.5 * t_u), _toward(fb, fa, 0.5 * t_u), fuzzy),
-                                          None), MAKER_DEADLINE_S)[0])
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("two skins: half-offset mid-face failed (%s)", exc)
-            got = []
+        got = attempt("half-offsets", lambda: ms.overlap(_toward(fa, fb, 0.5 * t_u), _toward(fb, fa, 0.5 * t_u),
+                                                          fuzzy))
     if not got:
-        try:
-            got = whole(_bounded(lambda: (ms.fitted_mid_refined(small, big, t_u, fuzzy, wall_wide=True)[0], None),
-                                 MAKER_DEADLINE_S)[0])
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("two skins: fitted mid-face failed (%s)", exc)
-            got = []
+        got = attempt("fitted", lambda: ms.fitted_mid_refined(small, big, t_u, fuzzy, wall_wide=True)[0])
     if not got:
-        try:
-            got = whole(_bounded(lambda: (_half_offset_whole(small, big, t_u), None), MAKER_DEADLINE_S)[0])
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("two skins: the last mid-face maker failed (%s: %s)", type(exc).__name__, str(exc)[:200])
-            got = []
+        got = attempt("half offset whole", lambda: _half_offset_whole(small, big, t_u))
+    if not got and barred:
+        # (SURF-23: the bar only ever hands the pair to a maker that covers more - never to nothing. Every maker under
+        # it, or failed: the most any gave, as the makers gave it before the bar)
+        have, got = max(barred, key=lambda x: x[0])
+        tries.append(("the most under the bar", have, "kept"))
+        logger.warning("two skins: no mid-face maker covered %.0f%% of a pair's %.1f; the most one gave (%.1f) kept",
+                       100.0 * MAKER_AREA, want, have)
+    if not got:
+        logger.warning("two skins: no mid-face maker gave a face for a pair (%s)",
+                       "; ".join(f"{n}: {w}" for n, _a, w in tries) or "none tried")
     got = list(got or [])
     if told is not None:
         told["made"] = list(got)                  # (the maker's faces, before any cut: KEPT's reference)
+        told["tries"] = list(tries)
     if OVERLAP_TRIM and got:
         got, cut, past = _over_both(got, fa, fb, t_u)
         if told is not None:
@@ -1200,14 +1210,20 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
     started = time.time()
     cpu0 = _work_s()
     made_of: dict[int, list] = {}                 # (SURF-23: each pair's mid-faces as its maker gave them)
+    tries_of: dict[int, list] = {}                # (SURF-23: each pair's makers, as tried)
     for i, p in enumerate(got.pairs):
         # (SURF-21b: the CPU this process and its finished children spent, not the wall clock - a loaded machine
         # must give the same mid-faces as an idle one)
         if _work_s() - cpu0 > deadline_s:
             got.no_mid.extend(range(i, len(got.pairs)))
+            for j in range(i, len(got.pairs)):
+                tries_of[j] = [("none tried", None, f"the stage's {deadline_s:.0f} CPU s ran out")]
+            logger.warning("two skins: the mid-face stage's %.0f CPU s ran out: %d pair(s) of %d got no mid-face",
+                           deadline_s, len(got.pairs) - i, len(got.pairs))
             break
         told: dict = {}
         made = _mid_of(faces[p.a], faces[p.b], p.thickness_mm / mm, told)
+        tries_of[i] = told.get("tries") or []
         if not made:
             got.no_mid.append(i)
             continue
@@ -1274,9 +1290,9 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
                        "; ".join(f"{v} {k}" for k, v in got.bridges_refused.items()) or "none")
     elif not _junctions_on():
         logger.warning("two skins: junction bridges off (%s=0)", JOIN_ENV)
-    if KEPT and made_of and got.mids:
+    if KEPT and (made_of or tries_of):
         try:
-            _kept(got, made_of, snaps, got.thickness_mm / mm)
+            _kept(got, made_of, snaps, got.thickness_mm / mm, mm=mm, tries=tries_of)
         except Exception as exc:  # noqa: BLE001 - not checked: told
             logger.warning("two skins: the mid-faces were not checked against their makers' (%s: %s)",
                            type(exc).__name__, str(exc)[:200])
@@ -1286,12 +1302,19 @@ def mid_surface(faces: list, got: Skins, *, mm_per_unit: float, deadline_s: floa
 
 #: SURF-23, NO PAIR LOSES ITS MID-FACE (hard rule). At the end of the two-skin model stage - after the cut to where
 #: both skins are, the holes rounded out, the junctions' cuts, bridges, patches and seams - every pair that had a
-#: mid-face from its maker still has at least KEPT_SHARE of that area in the model (each of the maker's faces' points
-#: within KEPT_WALLS walls of a face of the model, area-weighted), and the whole mid-surface at least KEPT_TOTAL of the
-#: makers' area. A pair that fails goes back to its maker's faces (as made, uncut) and the log names the step that
-#: took it (the first step after which it was under KEPT_SHARE). Why: on the customer part a round of cut and junction
-#: changes left whole narrow mid-faces out - the band round the big opening, the groove's fillet strip, the face by a
-#: bolt hole: open length 274 -> 669 mm - and no guard on any one step fired.
+#: mid-face from its maker still has at least KEPT_SHARE of that area in the model, and the whole mid-surface at least
+#: KEPT_TOTAL of the makers' area (held to what the cut to where both skins are left). A point of the maker's faces is
+#: kept when it lies over a face of the model: within KEPT_WALLS walls of one of the pair's own faces, or within
+#: OVERLAP_ON walls of another pair's face (where the junctions cut a mid-face back because it lay over that one) -
+#: and in both cases with its nearest point INSIDE that face, never on its edge (a neighbour beside a narrow strip
+#: reaches the strip's points only at its own edge: it does not keep them). A pair that fails goes back to its maker's
+#: faces (as made, uncut) and the log names the step that took it (the first step after which it was under
+#: KEPT_SHARE). The makers' bar never leaves a pair with nothing (_mid_of keeps the most any maker gave), and every
+#: pair's row - each maker tried with its area or why it gave none, the area after the cut, at the end, the share kept,
+#: the step - is logged at WARNING as one table. Why: on the customer part a round of cut and junction changes left
+#: whole narrow mid-faces out - the band round the big opening, the groove's fillet strip, the face by a bolt hole:
+#: open length 274 -> 669 mm - and no guard on any one step fired; the first guard then missed pairs no maker made at
+#: all and points a neighbour reached at its edge.
 KEPT = True
 KEPT_SHARE = 0.8
 KEPT_TOTAL = 0.98
@@ -1329,46 +1352,76 @@ def _kept_points(faces: list, t_u: float) -> tuple[np.ndarray, np.ndarray]:
     return P, W
 
 
-def _covered(P: np.ndarray, W: np.ndarray, faces: list, boxes: list, tol: float) -> float:
-    """The area-weighted share of points P (weights W) lying within tol of one of `faces`."""
+def _hits(P: np.ndarray, faces: list, boxes: list, tol: float, done=None) -> np.ndarray:
+    """SURF-23: which points of P lie over one of `faces` - within tol, the nearest point inside the face (not on its
+    edge or corner). `done`: points already kept (not looked at again)."""
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape, BRepExtrema_IsInFace
     from OCP.gp import gp_Pnt
 
-    if not len(P) or W.sum() <= 0:
-        return 1.0
-    hit = 0.0
-    for p, w in zip(P, W, strict=True):
+    hit = np.zeros(len(P), dtype=bool) if done is None else done.copy()
+    for k, p in enumerate(P):
+        if hit[k]:
+            continue
         v = None
         for f, (lo, hi) in zip(faces, boxes, strict=True):
             if np.any(p < lo - tol) or np.any(p > hi + tol):
                 continue
             v = v or BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, p))).Vertex()
             d = BRepExtrema_DistShapeShape(v, f)
-            if d.IsDone() and d.NbSolution() and d.Value() <= tol:
-                hit += w
+            if not (d.IsDone() and d.NbSolution()) or d.Value() > tol:
+                continue
+            if any(d.SupportTypeShape2(n) == BRepExtrema_IsInFace for n in range(1, d.NbSolution() + 1)):
+                hit[k] = True
                 break
-    return hit / float(W.sum())
+    return hit
 
 
-def _kept(got, made_of: dict, snaps: dict, t_u: float) -> None:
+def _covered(P: np.ndarray, W: np.ndarray, faces: list, boxes: list, tol: float) -> float:
+    """The area-weighted share of points P (weights W) lying over one of `faces` (_hits)."""
+    if not len(P) or W.sum() <= 0:
+        return 1.0
+    return float(W[_hits(P, faces, boxes, tol)].sum() / W.sum())
+
+
+def _kept(got, made_of: dict, snaps: dict, t_u: float, mm: float = 1.0, tries: dict | None = None) -> None:
     """KEPT (SURF-23): each pair's share of its maker's mid-face left in the model; a pair under KEPT_SHARE (or the
-    pairs losing most, while the whole is under KEPT_TOTAL) put back to its maker's faces, told with the step."""
+    pairs losing most, while the whole is under KEPT_TOTAL) put back to its maker's faces, told with the step; every
+    pair's row logged."""
     from meshpipeline.cad import midsurface as ms
 
-    tol = KEPT_WALLS * t_u
+    tries = tries or {}
+    tol, tol_other = KEPT_WALLS * t_u, max(KEPT_WALLS, OVERLAP_ON) * t_u
     pts = {i: _kept_points(fs, t_u) for i, fs in made_of.items()}
     area = {i: float(sum(abs(ms._area(f)) for f in fs)) for i, fs in made_of.items()}
 
-    def shares(mids_: list) -> dict:
+    def shares(mids_: list, pair_: list, which) -> dict:
         boxes = [ms._box(f) for f in mids_]
-        return {i: _covered(*pts[i], mids_, boxes, tol) for i in made_of}
+        out = {}
+        for i in which:
+            P, W = pts[i]
+            if not len(P) or W.sum() <= 0:
+                out[i] = 1.0
+                continue
+            own = [k for k, pr in enumerate(pair_) if pr == i]
+            hit = _hits(P, [mids_[k] for k in own], [boxes[k] for k in own], tol)
+            if W[hit].sum() < KEPT_SHARE * W.sum() or not hit.all():
+                other = [k for k, pr in enumerate(pair_) if pr != i]
+                hit = _hits(P, [mids_[k] for k in other], [boxes[k] for k in other], tol_other, done=hit)
+            out[i] = float(W[hit].sum() / W.sum())
+        return out
 
-    now = shares(got.mids)
+    def own_area(mids_: list, pair_: list) -> dict:
+        out: dict = {}
+        for f, pr in zip(mids_, pair_, strict=False):
+            out[pr] = out.get(pr, 0.0) + abs(ms._area(f))
+        return out
+
+    now = shares(got.mids, got.mid_pair, made_of)
     # (the whole held to what the cut to where both skins are left - that cut takes the overruns, by its own census
     # guard; each pair to its maker's area)
     first = next(iter(snaps.values()), None)
-    base = shares(first[0]) if first is not None else dict.fromkeys(made_of, 1.0)
+    base = shares(first[0], first[1], made_of) if first is not None else dict.fromkeys(made_of, 1.0)
     total = sum(area[i] * base[i] for i in made_of)
     left = sum(area[i] * min(now[i], base[i]) for i in made_of)
     bad = {i for i in made_of if now[i] < KEPT_SHARE}
@@ -1376,24 +1429,30 @@ def _kept(got, made_of: dict, snaps: dict, t_u: float) -> None:
         if left + sum(area[j] * (base[j] - min(now[j], base[j])) for j in bad) >= KEPT_TOTAL * total:
             break
         bad.add(i)
+    # (the step that took it: the first snapshot after which the pair was under its share)
+    steps = list(snaps.items())
+    by: dict = {}
+    for i in sorted(made_of):
+        if now[i] >= KEPT_SHARE and i not in bad:
+            continue
+        by[i] = "the junctions' cuts, patches and seams"
+        for name, (mids_s, pair_s) in steps:
+            if shares(mids_s, pair_s, [i])[i] < KEPT_SHARE:
+                by[i] = name
+                break
+    cut_area = own_area(*first) if first is not None else {}
+    end_area = own_area(got.mids, got.mid_pair)
+    _pair_table(got, made_of, tries, area, cut_area, end_area, now, by, bad, mm)
     if not bad:
         logger.info("two skins: every pair keeps its mid-face (%.1f%% of the cut mid-faces' area in the model)",
                     100.0 * left / max(total, 1e-12))
         return
-    # (the step that took it: the first snapshot after which the pair was under its share)
-    steps = list(snaps.items())
     for i in sorted(bad):
-        by = "the junctions' cuts, patches and seams"
-        for name, (mids_s, _pair_s) in steps:
-            if _covered(*pts[i], mids_s, [ms._box(f) for f in mids_s], tol) < KEPT_SHARE:
-                by = name
-                break
-        got.restored[i] = by
-        logger.warning("two skins: pair %d kept only %.0f%% of its mid-face (%.1f of %.1f mm2, own units): put back as "
-                       "its maker made it; taken by %s", i, 100.0 * now[i], area[i] * now[i], area[i], by)
+        got.restored[i] = by[i]
+        logger.warning("two skins: pair %d kept only %.0f%% of its mid-face (%.1f of %.1f mm2): put back as its maker "
+                       "made it; taken by %s", i, 100.0 * now[i], area[i] * now[i] * mm * mm, area[i] * mm * mm, by[i])
     # (the pair's own faces out - those still marked as its - and its maker's faces in)
-    keep = [k for k, pr in enumerate(got.mid_pair) if pr not in bad or k >= len(got.mids)]
-    keep = [k for k in keep if got.mid_pair[k] not in bad]
+    keep = [k for k, pr in enumerate(got.mid_pair) if pr not in bad]
     t_of = {pr: got.mid_t_mm[k] for k, pr in enumerate(got.mid_pair)}
     got.mids = [got.mids[k] for k in keep]
     got.mid_t_mm = [got.mid_t_mm[k] for k in keep]
@@ -1403,6 +1462,32 @@ def _kept(got, made_of: dict, snaps: dict, t_u: float) -> None:
             got.mids.append(f)
             got.mid_t_mm.append(t_of.get(i, got.pairs[i].thickness_mm))
             got.mid_pair.append(i)
+
+
+def _pair_table(got, made_of: dict, tries: dict, area: dict, cut_area: dict, end_area: dict, now: dict, by: dict,
+                bad: set, mm: float) -> None:
+    """SURF-23: one WARNING table, a row per pair: each maker tried (its area, or why it gave none), the area its
+    maker gave, after the cut to where both skins are, at the end (the pair's own faces), the share of the maker's
+    faces still in the model, the step that took it, and what was done. Areas in mm2."""
+    a2 = mm * mm
+    rows = []
+    sum_made = sum_end = 0.0
+    for i in range(len(got.pairs)):
+        tried = "; ".join(f"{n} {'-' if a is None else f'{a * a2:.1f}'} {w}" for n, a, w in tries.get(i, []))
+        if i in made_of:
+            sum_made += area[i]
+            sum_end += end_area.get(i, 0.0)
+            what = "PUT BACK" if i in bad else ("short" if i in by else "ok")
+            rows.append(f"  {i:4d} | {area[i] * a2:9.1f} | {cut_area.get(i, 0.0) * a2:9.1f} | "
+                        f"{end_area.get(i, 0.0) * a2:9.1f} | {100.0 * now[i]:4.0f}% | {what:8s} | {by.get(i, '-')} | "
+                        f"{tried}")
+        else:
+            why = "spare (both faces have a mid-face by another pair)" if i in set(got.spare) else "NO MID-FACE"
+            rows.append(f"  {i:4d} | {'-':>9s} | {'-':>9s} | {'-':>9s} |    - | {why} | {tried}")
+    logger.warning("two skins: mid-faces by pair (mm2) - pair | maker gave | after the cut | at the end | kept | "
+                   "done | taken by | makers tried; %d pairs, %d with a mid-face, %.1f made, %.1f at the end, %d put "
+                   "back, %d with none\n%s", len(got.pairs), len(made_of), sum_made * a2, sum_end * a2, len(bad),
+                   len(got.no_mid), "\n".join(rows))
 
 
 # ------------------------------------------------------------------------------ junctions between pairs ----

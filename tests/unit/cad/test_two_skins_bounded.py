@@ -478,3 +478,51 @@ def test_surf23_a_pair_that_kept_its_mid_face_is_left_as_it_is():
     got.mids, got.mid_t_mm, got.mid_pair = list(halves), [t, t], [0, 0]
     TS._kept(got, {0: [wide]}, {}, t)
     assert got.restored == {} and len(got.mids) == 2
+
+
+def test_surf23_a_narrow_strip_is_not_kept_by_the_neighbours_either_side_of_it():
+    t = 4.15
+    # (a 1 mm strip between two wide mid-faces, lost: every point of it lies within a tenth of a wall of a
+    # neighbour's EDGE - beside it, not over it)
+    left, strip, right = (_plate(0.0, 40.0, z=t / 2, y1=30.0), _plate(40.0, 41.0, z=t / 2, y1=30.0),
+                          _plate(41.0, 80.0, z=t / 2, y1=30.0))
+    got = TS.Skins(thickness_mm=t)
+    got.pairs = [TS.Pair(0, 1, t, 0.0, 1), TS.Pair(2, 3, t, 0.0, 1), TS.Pair(4, 5, t, 0.0, 1)]
+    got.mids, got.mid_t_mm, got.mid_pair = [left, right], [t, t], [0, 2]
+    TS._kept(got, {0: [left], 1: [strip], 2: [right]}, {}, t)
+    assert set(got.restored) == {1}
+    assert got.mid_pair.count(1) == 1
+
+
+def test_surf23_a_mid_face_cut_back_where_it_lay_over_another_pairs_is_kept():
+    t = 4.15
+    # (pair 1's mid-face lay 0.5 mm over pair 0's - the junctions cut it back there: nothing of the sheet is lost)
+    under = _plate(0.0, 40.0, z=t / 2, y1=30.0)
+    over = _plate(10.0, 30.0, z=t / 2 + 0.5, y1=30.0)
+    got = TS.Skins(thickness_mm=t)
+    got.pairs = [TS.Pair(0, 1, t, 0.0, 1), TS.Pair(2, 3, t, 0.0, 1)]
+    got.mids, got.mid_t_mm, got.mid_pair = [under], [t], [0]
+    TS._kept(got, {0: [under], 1: [over]}, {}, t)
+    assert got.restored == {} and len(got.mids) == 1
+
+
+def test_surf23_the_makers_bar_never_leaves_a_pair_with_nothing(monkeypatch):
+    from meshpipeline.cad import midsurface as ms
+
+    t = 4.15
+    fa, fb = _plate(0.0, 40.0, y1=30.0), _plate(0.0, 40.0, z=t, y1=30.0)
+    lens = _plate(10.0, 12.0, z=t / 2, y0=10.0, y1=12.0)              # (4 mm2 of a 1,200 mm2 pair: under the bar)
+    bigger = _plate(10.0, 15.0, z=t / 2, y0=10.0, y1=12.0)            # (10 mm2: still under it)
+    monkeypatch.setattr(TS, "OVERLAP_TRIM", False)
+    monkeypatch.setattr(ms, "offset_skins", lambda a, b: False)
+    monkeypatch.setattr(ms, "overlap", lambda a, b, fuzzy: [lens])
+    monkeypatch.setattr(ms, "fitted_mid_refined", lambda *a, **k: ([bigger], None))
+
+    def broken(*_a):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(TS, "_half_offset_whole", broken)
+    told: dict = {}
+    got = TS._mid_of(fa, fb, t, told)
+    assert len(got) == 1 and ms._area(got[0]) == pytest.approx(10.0)
+    assert [w.split(" ")[0] for _n, _a, w in told["tries"]] == ["under", "under", "failed", "kept"]
