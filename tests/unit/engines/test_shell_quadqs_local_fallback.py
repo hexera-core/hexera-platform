@@ -264,3 +264,56 @@ def test_a_fillet_round_a_flat_top_is_counted_at_the_top_size(gm, monkeypatch):
     monkeypatch.setattr(SF, "STRIP_ALONG_NEIGHBOUR", False)
     P = SF.plan(gm, faces, size, fmin=0.5, high=None)
     assert set(P.hold.values()) == {74}
+
+
+def _ents_of(gmsh):
+    out = {}
+    for d, t in gmsh.model.getEntities():
+        nt, nx, npar = gmsh.model.mesh.getNodes(d, t)
+        types, etags, enodes = gmsh.model.mesh.getElements(d, t)
+        out[(d, t)] = (np.asarray(nt), np.asarray(nx), np.asarray(npar), list(types), list(etags),
+                       [np.asarray(e) for e in enodes])
+    return out
+
+
+def test_a_folded_quad_is_mended_where_it_lies_by_moving_its_node(gm):
+    # (SHMESH-159: a 4 x 4 grid of quads, one inside node thrown past its neighbours - four quads folded - put back
+    # by moves alone, nothing meshed again)
+    occ = gm.model.occ
+    occ.addRectangle(0, 0, 0, 40, 40)
+    occ.synchronize()
+    for _d, c in gm.model.getEntities(1):
+        gm.model.mesh.setTransfiniteCurve(c, 5)
+    gm.model.mesh.setTransfiniteSurface(1)
+    gm.model.mesh.setRecombine(2, 1)
+    gm.model.mesh.generate(2)
+    res = {"ents": _ents_of(gm)}
+    nt, nx, npar, ty, et, en = res["ents"][(2, 1)]
+    X = nx.reshape(-1, 3).copy()
+    i = int(np.argmin(np.linalg.norm(X - [20, 20, 0], axis=1)))
+    X[i] = [31.0, 29.0, 0.0]
+    npar = npar.reshape(-1, 2).copy()
+    npar[i] = [31.0, 29.0]
+    res["ents"][(2, 1)] = (nt, X.ravel(), npar.ravel(), ty, et, en)
+    assert SQQ._in_model_measure(gm, res, [1], set())["folded"]
+    got = SQQ._untangle(gm, res, [1], until=1e18)
+    assert got["folded_before"] >= 1 and got["folded_after"] == 0 and got["moved"] >= 1
+    assert not SQQ._in_model_measure(gm, res, [1], set())["folded"]
+
+
+def test_a_fold_on_the_edge_of_a_face_is_swapped_with_its_neighbour(gm):
+    # (SHMESH-159: two quads of a hexagon split through its one reflex corner the wrong way - one folded, every node
+    # on the face's edge, none to move - split the other way)
+    occ = gm.model.occ
+    occ.addRectangle(-1, -1, 0, 4, 3)
+    occ.synchronize()
+    h = np.asarray([[0, 0, 0], [1, 0.6, 0], [2, 0, 0], [2, 1, 0], [1, 1, 0], [0, 1, 0]], dtype=float)
+    tags = np.arange(1, 7)
+    quads = np.asarray([[1, 2, 3, 4], [4, 5, 6, 1]], dtype=np.uint64)
+    e0 = np.zeros(0)
+    res = {"ents": {(1, 99): (tags, h.ravel(), e0, [], [], []),
+                    (2, 1): (np.zeros(0, dtype=np.int64), e0, e0, [3], [np.asarray([1, 2])], [quads.ravel()])}}
+    assert SQQ._in_model_measure(gm, res, [1], set())["folded"]
+    got = SQQ._untangle(gm, res, [1], until=1e18)
+    assert got["swapped"] == 1 and got["folded_after"] == 0
+    assert not SQQ._in_model_measure(gm, res, [1], set())["folded"]

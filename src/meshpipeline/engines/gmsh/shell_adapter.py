@@ -7520,7 +7520,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             if whole_clean and int(clean_done.get("kept") or 0) < WHOLE_KEEP * len(clean_faces):
                 raise _WholeRefused({k_: clean_done.get(k_) for k_ in ("tried", "kept", "regions", "regions_kept",
                                                                        "why", "detail", "route", "tries", "measures",
-                                                                       "first", "crash_faces", "curve_off", "stops", "stops_s") if k_ in clean_done})
+                                                                       "first", "crash_faces", "curve_off", "stops", "stops_s", "untangled") if k_ in clean_done})
         node_tags, coords, _p = gmsh.model.mesh.getNodes()
         tags = np.asarray(node_tags, dtype=np.int64)
         index = np.full(int(tags.max()) + 1 if len(tags) else 1, -1, dtype=np.int64)
@@ -9041,7 +9041,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     "biggest_faces", "as_triangles_faces", "as_rows_faces", "rows_zipped", "as_triangles_refused",
                     "as_triangles_detail", "rows_not_zipped", "strip_faces", "strip_seen", "strip_detail",
                     "strip_not_triangles", "count_from_size", "strips_meshed", "strips_not_meshed",
-                    "features", "feature_steps", "features_off", "strips_released", "strips_made")
+                    "features", "feature_steps", "features_off", "strips_released", "strips_made", "untangled")
                  if clean_done.get(k_) is not None})
             quality["structure"]["clean_free"]["switches"] = {"region": True, "whole": whole_clean, "washers": bool(whole_clean and SQQ.WHOLE_WASHERS),
                                                               "topo": SQQ.REGION_TOPO,

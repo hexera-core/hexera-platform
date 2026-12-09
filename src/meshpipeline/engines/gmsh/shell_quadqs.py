@@ -2768,6 +2768,158 @@ IN_MODEL_NEAR = True
 IN_MODEL_SMOOTH = 6
 
 
+#: SHMESH-159: A FOLDED QUAD IS MENDED WHERE IT LIES. After the quad mesher (and the settle), a face with a quad folded
+#: or flat (scaled Jacobian under IN_MODEL_MIN_JAC) is mended in place, nothing meshed again: its inside nodes near the
+#: fold are moved, round by round, to the middle of their neighbours (back onto the face), each move kept only where
+#: the worst quad round the node gets better; a fold still there is swapped with a quad beside it (the six nodes of the
+#: pair split the other way: the split with the best worst corner, kept only when it is better and unfolded). Every
+#: face, the strips' mapped rows and a face closed on itself too - gmsh will not mesh those again after the quad
+#: mesher. Only nodes inside a face move: a strip's mapped rows have none, so a fold there is left to the swap (on
+#: s05 with the wider floor count the corner strip's flat quads were not what lost the feature mesh - six long quads
+#: there, 8 to 1, past the aspect limit's outer line were; SHMESH-158's round gate stays).
+IN_MODEL_UNTANGLE = True
+IN_MODEL_UNTANGLE_ROUNDS = 30
+IN_MODEL_UNTANGLE_RINGS = 2
+
+
+def _untangle(gmsh, res: dict, faces: list[int], until: float) -> dict:
+    """SHMESH-159: the folded quads of `faces` mended in place in `res` (module notes). Returns
+    {"faces": n, "folded_before": k, "folded_after": k2, "moved": m, "swapped": w}."""
+    ents = res["ents"]
+    xyz: dict[int, np.ndarray] = {}
+    for (_d, _t), (nt, nx, _np, _ty, _et, _en) in ents.items():
+        X = nx.reshape(-1, 3)
+        for i, v in enumerate(nt.tolist()):
+            xyz[v] = X[i]
+    rec = {"faces": 0, "folded_before": 0, "folded_after": 0, "moved": 0, "swapped": 0}
+    for t in faces:
+        if time.monotonic() > until:
+            break
+        got = ents.get((2, int(t)))
+        if got is None:
+            continue
+        nt, nx, npar, types, etags, enodes = got
+        qi = [i for i, ty in enumerate(types) if int(ty) == 3]
+        if not qi:
+            continue
+        Qarr = enodes[qi[0]].reshape(-1, 4)
+        quads = [tuple(int(v) for v in q) for q in Qarr.tolist()]
+        own = nt.tolist()
+        uv_ = (dict(zip(own, np.asarray(npar, dtype=float).reshape(-1, 2).tolist(), strict=True))
+               if len(npar) == 2 * len(nt) else {})
+        N = _quad_normals(gmsh, int(t), quads, xyz, uv_)
+        P = np.asarray([[xyz[v] for v in q] for q in quads], dtype=float)
+        side = float(np.sign(np.sum(np.einsum("ij,ij->i", np.cross(P[:, 2] - P[:, 0], P[:, 3] - P[:, 1]), N))) or 1.0)
+        N = side * N
+
+        def jq(k: int, q=None) -> float:
+            q = quads[k] if q is None else q
+            return float(_jacs(np.asarray([[xyz[v] for v in q]], dtype=float), N[k:k + 1])[0])
+
+        J = np.asarray([jq(k) for k in range(len(quads))])
+        bad = [k for k in range(len(quads)) if J[k] < IN_MODEL_MIN_JAC]
+        if not bad:
+            continue
+        rec["faces"] += 1
+        rec["folded_before"] += len(bad)
+        inside = set(own)
+        quads_of: dict[int, list[int]] = defaultdict(list)
+        nbr: dict[int, set[int]] = defaultdict(set)
+        for k, q in enumerate(quads):
+            for i in range(4):
+                quads_of[q[i]].append(k)
+                nbr[q[i]].update((q[(i + 1) % 4], q[(i - 1) % 4]))
+        # (the inside nodes within IN_MODEL_UNTANGLE_RINGS rings of the folds)
+        near = {v for k in bad for v in quads[k]}
+        for _r in range(IN_MODEL_UNTANGLE_RINGS):
+            near |= {w for v in near for w in nbr[v]}
+        movable = sorted(v for v in near if v in inside)
+        pos = {v: i for i, v in enumerate(own)}
+        X = nx.reshape(-1, 3)
+        U = np.asarray(npar, dtype=float).reshape(-1, 2) if uv_ else None
+        for _round in range(IN_MODEL_UNTANGLE_ROUNDS):
+            if time.monotonic() > until:
+                break
+            moved = 0
+            for v in movable:
+                ks = quads_of[v]
+                before = min(J[k] for k in ks)
+                if before >= POOR_JACOBIAN:
+                    continue
+                target = np.mean([xyz[w] for w in nbr[v]], axis=0)
+                if U is not None:
+                    on_, uvn = _project_near(gmsh, int(t), U[pos[v]:pos[v] + 1], target[None, :])
+                    cand, cand_uv = on_[0], uvn[0]
+                else:
+                    on_, _uv = gmsh.model.getClosestPoint(2, int(t), target.tolist())
+                    cand, cand_uv = np.asarray(on_, dtype=float), None
+                old = xyz[v].copy()
+                xyz[v] = cand
+                newJ = {k: jq(k) for k in ks}
+                if min(newJ.values()) > before + 1e-9:
+                    for k, j_ in newJ.items():
+                        J[k] = j_
+                    X[pos[v]] = cand
+                    if U is not None and cand_uv is not None:
+                        U[pos[v]] = cand_uv
+                    moved += 1
+                else:
+                    xyz[v] = old
+            rec["moved"] += moved
+            if not moved or not any(J[k] < IN_MODEL_MIN_JAC for k in bad):
+                break
+        # a fold still there: swapped with a quad beside it
+        edge_of: dict[tuple[int, int], list[int]] = defaultdict(list)
+        for k, q in enumerate(quads):
+            for i in range(4):
+                a, b = q[i], q[(i + 1) % 4]
+                edge_of[(min(a, b), max(a, b))].append(k)
+        for k in [k for k in range(len(quads)) if J[k] < IN_MODEL_MIN_JAC]:
+            q = quads[k]
+            best_sw = None
+            for i in range(4):
+                a, b = q[i], q[(i + 1) % 4]
+                pair = [m for m in edge_of[(min(a, b), max(a, b))] if m != k]
+                if len(pair) != 1:
+                    continue
+                m = pair[0]
+                pq = list(quads[m])
+                j = pq.index(b)
+                if pq[(j + 1) % 4] != a:
+                    continue
+                # the hexagon: b, c, d, a from this quad, then e, f from the other
+                hexa = [q[(i + 1) % 4], q[(i + 2) % 4], q[(i + 3) % 4], q[i], pq[(j + 2) % 4], pq[(j + 3) % 4]]
+                if len(set(hexa)) != 6:
+                    continue
+                for s0 in (1, 2):
+                    q1 = (hexa[s0], hexa[s0 + 1], hexa[s0 + 2], hexa[(s0 + 3) % 6])
+                    q2 = (hexa[(s0 + 3) % 6], hexa[(s0 + 4) % 6], hexa[(s0 + 5) % 6], hexa[s0])
+                    worst = min(jq(k, q1), jq(m, q2))
+                    if worst > min(J[k], J[m]) and worst >= IN_MODEL_MIN_JAC:
+                        if best_sw is None or worst > best_sw[0]:
+                            best_sw = (worst, m, q1, q2)
+            if best_sw is not None:
+                worst, m, q1, q2 = best_sw
+                for kk in (k, m):
+                    for i in range(4):
+                        a, b = quads[kk][i], quads[kk][(i + 1) % 4]
+                        lst = edge_of[(min(a, b), max(a, b))]
+                        if kk in lst:
+                            lst.remove(kk)
+                quads[k], quads[m] = q1, q2
+                for kk in (k, m):
+                    for i in range(4):
+                        a, b = quads[kk][i], quads[kk][(i + 1) % 4]
+                        edge_of[(min(a, b), max(a, b))].append(kk)
+                J[k], J[m] = jq(k), jq(m)
+                rec["swapped"] += 1
+        rec["folded_after"] += int((J < IN_MODEL_MIN_JAC).sum())
+        enodes = list(enodes)
+        enodes[qi[0]] = np.asarray(quads, dtype=enodes[qi[0]].dtype).ravel()
+        ents[(2, int(t))] = (nt, X.ravel().copy(), U.ravel().copy() if U is not None else npar, types, etags, enodes)
+    return rec
+
+
 def _in_model_settle(gmsh, res: dict, faces: list[int], until: float) -> int:
     """SHMESH-120: the forked mesh's inside nodes of `faces` put onto their CAD face and evened, in `res` in place;
     returns how many nodes were settled."""
@@ -4339,6 +4491,14 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                                               t_end + JUDGE_GRACE_S)
         except Exception as exc:  # noqa: BLE001 - measures and moves only: the mesher's places stand
             no(f"its nodes could not be settled ({type(exc).__name__})")
+    if IN_MODEL_UNTANGLE:
+        try:
+            # SHMESH-159: folds mended in place, every face (strips and faces closed on themselves too)
+            unt = _untangle(gmsh, res, [t for t in fset if res["count"].get(t)], t_end + JUDGE_GRACE_S)
+            if unt.get("folded_before"):
+                out["untangled"] = unt
+        except Exception as exc:  # noqa: BLE001 - moves and swaps only: the mesh as made stands
+            out["untangled"] = {"why": f"{type(exc).__name__}: {str(exc)[:80]}"}
     empty = [t for t in fset if not res["count"].get(t)]
     if empty:
         no("a face came out with no elements")
