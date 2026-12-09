@@ -358,3 +358,39 @@ def test_surf22_a_loop_whose_patch_fails_is_filled_by_a_fan_with_shared_spokes()
     fan = TS._fan(hole, 4.0)
     assert len(fan) == 4 and sum(abs(ms._area(f)) for f in fan) == pytest.approx(6.0, rel=0.02)
     assert _joined_edges([holed, *fan]) == 8                          # (4 rim edges + 4 shared spokes)
+
+
+@pytest.mark.parametrize("short", [0.05, 0.1, 0.2])
+def test_surf20_a_narrow_strip_whose_skins_end_apart_is_never_cut_away(short):
+    from meshpipeline.cad import midsurface as ms
+
+    t = 4.15
+    # (a groove's 1.5 mm fillet strip: one skin ends that many walls before the other along its long side - cutting
+    # the overrun off would take a quarter of the strip and more; whole strips went on the customer part)
+    a = _plate(0.0, 40.0, z=0.0, y0=0.0, y1=1.5)
+    b = _plate(0.0, 40.0, z=t, y0=0.0, y1=1.5 - short * t)
+    mid = _plate(0.0, 40.0, z=t / 2, y0=0.0, y1=1.5)
+    got, _cut, _past = TS._over_both([mid], a, b, t)
+    kept = sum(abs(ms._area(g)) for g in got)
+    assert kept >= (1.0 - TS.RIM_DROP_SHARE) * 60.0 - 1e-6, kept
+
+
+def test_surf20_the_cut_is_undone_when_it_takes_a_whole_mid_face(monkeypatch):
+    t = 4.15
+    a, b = _plate(0.0, 40.0), _plate(0.0, 39.0, z=t)
+    mids = [_plate(0.0, 40.0, z=t / 2, y1=5.0), _plate(0.0, 40.0, z=t / 2, y0=5.0, y1=10.0)]
+    assert TS._cut_took_too_much(mids, [mids[0]], 0.25 * t, t) is not None     # (one left out whole)
+    assert TS._cut_took_too_much(mids, mids, 0.25 * t, t) is None
+
+
+@pytest.mark.parametrize(("gap0", "gap1"), [(0.05, 0.05), (0.1, 0.1), (0.2, 0.2), (0.0, 0.2)])
+def test_surf22_a_near_coincident_seam_is_made_one(gap0, gap1):
+    t = 4.15
+    # (two mid-faces of different pairs meeting along 100 mm, their edges gap0 to gap1 mm apart: more than the
+    # part's sewing tolerance, so never sewn - the customer part had about 1,100 mm of such seams)
+    a = _poly([(0, 0, 0), (50, 0, 0), (50, 100, 0), (0, 100, 0)])
+    b = _poly([(50 + gap0, 0, 0), (100, 0, 0), (100, 100, 0), (50 + gap1, 100, 0)])
+    assert _free_edges([a, b], 0.042) == 8
+    made, rec = TS._bridges([a, b], t)
+    assert rec["kinds"].get("seam made one") == 1 and len(made) == 2, rec
+    assert _free_edges(made, 1e-4 * t) == 6                         # (one seam, shared: only the outline free)
