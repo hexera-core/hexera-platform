@@ -235,6 +235,19 @@ def _measure_region(case: Path, region: str, *, plan, fluid_tri, across_passage_
     return out
 
 
+#: The two phases after the last checkMesh that write no stage log of their own. A phase that
+#: writes nothing under the workspace for longer than `pipeline_budget.PROGRESS_GRACE_S`
+#: (900 + 120 s) is a SILENT WINDOW: the job stops counting it as progress and the lease is lost
+#: under a run that is working perfectly. Both of these are provably multiples of that grace on a
+#: plate - the wall measurement alone is priced at about 17 minutes in `_measure_region`'s own
+#: docstring, and the index pass runs over the delivered plate's 186,654,298 faces, 2.5x the face
+#: count the peer engine measured at 999 s. Declared here rather than imported from
+#: cfmesh_conjugate because the engine contract forbids that reach; the strings match its log
+#: names on purpose, so an operator reads the same two files on either route.
+MEASURE_PHASE = "bodyfit_measure"
+INDEX_PHASE = "boundary_index"
+
+
 def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     """Build the body-fitted case the staged plan asks for, measure it, and report.
 
@@ -321,6 +334,16 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
                 returncode=rc, args=list(st.argv), stage=st.name,
                 output=f"[BODYFIT] {st.name} exited {rc}\n{tail}",
                 outcome=NativeOutcome.timed_out if rc in (-8, -9) else None)
+            # A STALL AND THE WALL ARE NOT THE SAME STOP. `describe_native_result` sets no
+            # `stalled` key, and `native_time.stopped_at_the_wall` is
+            # `timed_out and not result.get("stalled")` - so without this a HANG read as "still
+            # working at the Cloud Run wall", RUN-5 cited itself, and the byte-identical stuck
+            # case ran again on a VM whose wall is 20 h instead of 3.83 h. The builder was then
+            # coached about mesh size on a run that was never slow. `_run` returns -8 for a
+            # stall and -9 for the wall; every peer sets this flag (cfmesh_conjugate/native.py,
+            # snappy/native.py, snappy_multiregion/native.py, gmsh/gmsh_runner.py).
+            if rc == -8:
+                res["stalled"] = True
             res["report"] = report
             return res
 
@@ -362,37 +385,46 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
             "checkmesh_ok": bool(v.passed), "checkmesh_why": v.why,
             "log": f"log.{name}"})
 
-    # the delivered measurements, on the fluid region only: it is the one with a wetted wall
-    band = None
-    if plan.fine is not None:
-        band = (plan.fine.lo[plan.depth_axis], plan.fine.hi[plan.depth_axis])
-    other = solid_zone
-    if FLUID_REGION in found:
-        report["regions"].setdefault(FLUID_REGION, {})
-        report["regions"][FLUID_REGION].update(_measure_region(
-            ws, FLUID_REGION, plan=plan, fluid_tri=fluid_tri,
-            across_passage_m=float(staged.get("across_passage_m") or 0.0),
-            band=band, depth_axis=plan.depth_axis, across_axis=plan.across_axis, other=other))
-        try:
-            report["conformal"] = conformality(ws, FLUID_REGION, other)
-        except Exception as exc:                 # noqa: BLE001 - a measurement, reported as absent
-            logger.warning("bodyfit: the interface could not be measured", exc_info=True)
-            report["conformal"] = {"why": f"{type(exc).__name__}: {str(exc)[:200]}"}
+    # WATCHED, BECAUSE NOTHING IN HERE PRINTS. Everything from here to the end of the index
+    # loop below runs in this process and writes no stage log: the interface measurement over
+    # 2,749,185 faces, the wall position against the CAD, the conformality check and the coupled
+    # case. The watch relays this process's own CPU and memory into a workspace log so the job
+    # keeps counting a working run as working, and reports nothing at all for a pass that has
+    # hung (engines/dispatch.watching_progress).
+    from meshpipeline.engines.dispatch import watching_progress
 
-    # THE CASE A SOLVER CAN OPEN, written AFTER checkMesh and not before.
-    #
-    # Both halves of this are load-bearing and the ORDER is the measured part. `regionProperties`
-    # is what makes the delivered directory a multi-region OpenFOAM case at all - it is this
-    # engine's deliverable marker, and without it `chtMultiRegionSimpleFoam` has nothing to read.
-    # The interface patches have to be `mappedWall` for the solver to couple across them, and
-    # `checkMesh` FAILS on a mappedWall patch whose sample region it cannot resolve the way the
-    # solver does - so retyping before the check would fail a correct mesh, and retyping after it
-    # delivers a case that is both checked and runnable.
-    try:
-        report["coupled"] = write_coupled_case(ws, found, solid_zone=solid_zone)
-    except Exception as exc:                 # noqa: BLE001 - a built mesh is never lost to this
-        logger.warning("bodyfit: the coupled-case files could not be written", exc_info=True)
-        report["coupled"] = {"why": f"{type(exc).__name__}: {str(exc)[:200]}"}
+    with watching_progress(ws, phase=MEASURE_PHASE):
+        # the delivered measurements, on the fluid region only: it is the one with a wetted wall
+        band = None
+        if plan.fine is not None:
+            band = (plan.fine.lo[plan.depth_axis], plan.fine.hi[plan.depth_axis])
+        other = solid_zone
+        if FLUID_REGION in found:
+            report["regions"].setdefault(FLUID_REGION, {})
+            report["regions"][FLUID_REGION].update(_measure_region(
+                ws, FLUID_REGION, plan=plan, fluid_tri=fluid_tri,
+                across_passage_m=float(staged.get("across_passage_m") or 0.0),
+                band=band, depth_axis=plan.depth_axis, across_axis=plan.across_axis, other=other))
+            try:
+                report["conformal"] = conformality(ws, FLUID_REGION, other)
+            except Exception as exc:                 # noqa: BLE001 - a measurement, reported as absent
+                logger.warning("bodyfit: the interface could not be measured", exc_info=True)
+                report["conformal"] = {"why": f"{type(exc).__name__}: {str(exc)[:200]}"}
+
+        # THE CASE A SOLVER CAN OPEN, written AFTER checkMesh and not before.
+        #
+        # Both halves of this are load-bearing and the ORDER is the measured part. `regionProperties`
+        # is what makes the delivered directory a multi-region OpenFOAM case at all - it is this
+        # engine's deliverable marker, and without it `chtMultiRegionSimpleFoam` has nothing to read.
+        # The interface patches have to be `mappedWall` for the solver to couple across them, and
+        # `checkMesh` FAILS on a mappedWall patch whose sample region it cannot resolve the way the
+        # solver does - so retyping before the check would fail a correct mesh, and retyping after it
+        # delivers a case that is both checked and runnable.
+        try:
+            report["coupled"] = write_coupled_case(ws, found, solid_zone=solid_zone)
+        except Exception as exc:                 # noqa: BLE001 - a built mesh is never lost to this
+            logger.warning("bodyfit: the coupled-case files could not be written", exc_info=True)
+            report["coupled"] = {"why": f"{type(exc).__name__}: {str(exc)[:200]}"}
 
     # THE BOUNDARY INDEX, AFTER THE RETYPE AND NEVER BEFORE. `write_coupled_case` above rewrites
     # each region's `boundary` file, and `boundary_index._source_stamp` carries that file's own
@@ -403,17 +435,26 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     from meshpipeline.render.boundary_index import write_index
     from meshpipeline.render.detail_window import delivered_regions
 
-    report["boundary_index"] = {}
-    for name, polymesh in delivered_regions(ws):
-        try:
-            meta = write_index(polymesh, region=name)
-            report["boundary_index"][name] = {"ok": True, "faces": int(meta["n_faces"]),
-                                              "points": int(meta["n_points"]),
-                                              "buckets": int(meta["grid"]["n_buckets"])}
-        except Exception as exc:             # noqa: BLE001 - a region with no index is named
-            logger.warning("bodyfit: the boundary index failed for %s (non-fatal)", name,
-                           exc_info=True)
-            report["boundary_index"][name] = {"ok": False, "why": str(exc)}
+    # WATCHED TOO, AND WITH ITS OWN OUTPUT SIGN. `write_index` is one numpy pass that prints
+    # nothing and writes its sidecar only at the end, so the files appearing are the only sign
+    # this pass gives. Handing them to the watch as `watch_paths` is what makes a region
+    # finishing count as progress rather than just this process using CPU.
+    from meshpipeline.render.boundary_index import INDEX_DIRNAME
+
+    with watching_progress(ws, phase=INDEX_PHASE,
+                           watch_paths=(str(ws / "constant" / "*" / "polyMesh"
+                                            / INDEX_DIRNAME / "*"),)):
+        report["boundary_index"] = {}
+        for name, polymesh in delivered_regions(ws):
+            try:
+                meta = write_index(polymesh, region=name)
+                report["boundary_index"][name] = {"ok": True, "faces": int(meta["n_faces"]),
+                                                  "points": int(meta["n_points"]),
+                                                  "buckets": int(meta["grid"]["n_buckets"])}
+            except Exception as exc:             # noqa: BLE001 - a region with no index is named
+                logger.warning("bodyfit: the boundary index failed for %s (non-fatal)", name,
+                               exc_info=True)
+                report["boundary_index"][name] = {"ok": False, "why": str(exc)}
 
     # WHAT THE REVIEW OPENS, built here and nowhere else - this is the side with the mesh.
     #
