@@ -53,7 +53,18 @@ logger = logging.getLogger(__name__)
 #: leaves a cached answer for the next one - which is what the module docstring above describes
 #: and what makes a bounded wait safe at all. A wait LONGER than 120 s would make this side the
 #: one that waits for a dead child, and a two-minute chat turn besides.
-MEASURE_WAIT_S = 45.0
+#:
+#: 75 s, NOT 45. The three figures this constant was set against are 41.3 s, 42.7 s and
+#: "44 s end to end" - that last one is `measure_file_bounded`'s own docstring, on the same
+#: file, and it is the number THIS side waits for because it includes the child's start-up.
+#: A 45.0 s budget against a 44 s measurement is a ONE SECOND margin on the step that decides
+#: the engine, and when it misses, nothing measured constrains the model's pick: every turf
+#: row in the registry goes unconsulted, `snappy_multiregion`'s own `coolant_inside is True
+#: -> outside` row included, because `home_turf` will not declare an engine outside on a fact
+#: nobody measured. The cost of waiting is a slower first turn; the cost of missing is the
+#: wrong engine on the only customer assembly this product has. 75 s keeps a 1.7x margin over
+#: the 44 s and still leaves 45 s of the child's 120 s budget, so the invariant above holds.
+MEASURE_WAIT_S = 75.0
 
 
 def staged_upload(session_id: str, source_ref=None) -> str:
