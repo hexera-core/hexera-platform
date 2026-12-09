@@ -954,18 +954,25 @@ class EngineSpec:
         _counts: dict[str, list[str]] = {}
         for p in evidence.patches:
             _counts.setdefault(p.type, []).append(p.name)
+        # A topology of "" is not a word: `topology_of` returns it for every purpose that does
+        # not name one, conjugate_heat_transfer included, and "in  flow" is not a sentence.
+        _where = f"in {_topology} flow" if _topology else "on this route"
         for role, most in sorted(_limits.items()):
             names = _counts.get(role, [])
-            if role == "wall" or len(names) <= most:
+            # WALLS ARE COUNTED BY THE ARITY RULE BELOW, WHICH KNOWS THE GEOMETRY TOO - but that
+            # rule is behind `len(_walls) > 1`, so ONE declared wall passed every check even on an
+            # engine that cannot build a wall boundary at all. A limit of 0 is not an arity, it is
+            # an impossibility, so it binds here; a limit of 1 or more still defers to the rule.
+            if (role == "wall" and most != 0) or len(names) <= most:
                 continue
             if most == 0:
                 msg = (f"a '{role}' patch was declared ({', '.join(names)}), but {self.name} "
-                       f"cannot build a {role} boundary in {_topology} flow. Drop it, or use an "
+                       f"cannot build a {role} boundary {_where}. Drop it, or use an "
                        f"engine that builds one.")
                 hint = f"drop the '{role}' patch"
             else:
                 msg = (f"{len(names)} '{role}' patches were declared ({', '.join(names)}), but "
-                       f"{self.name} builds at most {most} in {_topology} flow - "
+                       f"{self.name} builds at most {most} {_where} - "
                        + ("its far field is one box around the body, so it is one patch. "
                           if role == "farfield" else "")
                        + f"Declare {'ONE' if most == 1 else most} '{role}' patch"
@@ -1035,7 +1042,9 @@ class EngineSpec:
         # so a one-region car with car + ground + farfield asks the geometry for ONE wall.
         _walls = [p.name for p in evidence.patches if p.type == "wall"
                   and not (_ground and is_ground(p.name, p.type))]
-        if len(_walls) > 1 and _supplies_fewer_regions(self, evidence, _walls):
+        # A wall limit of 0 is handled by the loop above, which states the impossibility. Two
+        # rejections for one declared pair, worded differently, reads as two separate problems.
+        if len(_walls) > 1 and _wall_limit(self, evidence) != 0                 and _supplies_fewer_regions(self, evidence, _walls):
             out.append(Rejection(
                 code="multiple_wall_patches_unsupported", phase="declared", field="patches",
                 actual=_walls,

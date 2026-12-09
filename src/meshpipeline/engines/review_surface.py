@@ -669,8 +669,14 @@ def build_region_msh(workspace, *, regions: ReviewRegions,
             into["surface_refused"] = (
                 f"{declared:,} boundary faces price at about {priced_s:.0f}s and the run's budget "
                 f"has {left_s:.0f}s left, so no review surface was built "
-                "(CONJUGATE_RUN_TIMEOUT_S is the budget, and the machine's life is derived "
-                "from it)")
+                # NO KNOB IS NAMED HERE. This said "CONJUGATE_RUN_TIMEOUT_S is the
+                # budget", which is cfmesh_conjugate's own env variable - read by nothing
+                # else - and this builder is a SHARED peer. An operator reading a bodyfit
+                # report went looking for a knob that does not govern that engine, while the
+                # one that does was somewhere else entirely. Each caller knows its own budget
+                # and says so; what belongs here is which RESOURCE ran out.
+                "(the run's own budget is what ran out, not the mesher: the caller prices "
+                "this pass against the time its machine has left)")
         return {}, None
 
     # EVERY PATCH IS READ BEFORE ANY IS WRITTEN, because the budget is shared out in proportion to

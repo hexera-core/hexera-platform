@@ -27,8 +27,10 @@ def _refused(spec, patches, facts=None) -> bool:
 # the engine's own declaration
 
 def test_an_engine_that_declares_it_cannot_is_refused():
-    # No engine ships False today, so the rule is exercised against a spec that declares it -
-    # the alternative is trusting a branch nothing runs.
+    # bodyfit ships False (its block is one patch and nothing renames it), but its own
+    # boundary_limits row refuses a declared wall before this rule is reached, so the rule itself
+    # is still exercised against a spec that declares it - the alternative is trusting a branch
+    # nothing runs.
     cannot = dataclasses.replace(get_spec("snappy"), supports_multiple_wall_patches=False,
                                  single_wall_patch_reason="declared for this test.")
     assert _refused(cannot, _TWO_WALLS)

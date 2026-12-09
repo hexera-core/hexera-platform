@@ -614,7 +614,11 @@ def test_a_surface_the_budget_cannot_pay_for_is_not_started(tmp_path, monkeypatc
     assert "40,000,000 boundary faces price at about 80s" in said, said
     assert "budget has 1s left" in said, said
     # said as the RESOURCE it is, not as a builder that broke
-    assert "CONJUGATE_RUN_TIMEOUT_S is the budget" in said, said
+    assert "the run's own budget is what ran out" in said, said
+    # ...and NOT as one engine's env knob. This builder is a shared peer; it used to name
+    # CONJUGATE_RUN_TIMEOUT_S, which governs cfmesh_conjugate alone, so a bodyfit operator was
+    # sent to a knob with no effect on their run.
+    assert "CONJUGATE_RUN_TIMEOUT_S" not in said, said
     assert "refused" not in into, "two keys called refused in one document is the defect"
 
 

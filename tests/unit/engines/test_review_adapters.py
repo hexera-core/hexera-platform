@@ -21,7 +21,13 @@ from meshpipeline.contracts.review_evidence import (
 )
 from meshpipeline.engines.registry import ENGINE_CATALOG
 
-VISUAL = ("snappy", "cfmesh", "snappy_multiregion")
+#: EVERY ENGINE THAT RENDERS FOR REVIEW, not the three this started with. The ~52 parametrized
+#: behaviours here are the only executing cover the review adapters have, and bodyfit and
+#: cfmesh_conjugate were outside all of them: not "the renderer opens", not "region capabilities
+#: come from validated declarations", not "the adapter reads no artifact path from the manifest",
+#: not "a missing volume removes volume-dependent capability". Measured with both
+#: `BodyfitReviewRenderer.open` and `bodyfit_viewer` replaced by a raise: 731 tests still passed.
+VISUAL = ("snappy", "cfmesh", "snappy_multiregion", "bodyfit", "cfmesh_conjugate")
 LATENT = ()  # every registered engine now exports a real review renderer (gmsh + vmtk are real)
 
 from _render_fakes import (  # noqa: E402  (tests/unit is on sys.path via conftest)

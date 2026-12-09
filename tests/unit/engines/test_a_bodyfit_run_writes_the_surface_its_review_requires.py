@@ -450,3 +450,35 @@ def test_the_required_artifact_is_built_before_the_optional_export(tmp_path):
     assert src.index("_surface(ws, found") < src.index("_volume(ws, found")
     assert "max(0.0, float(budget_left_s) - (time.monotonic() - started))" in src, (
         "the remaining budget is recomputed between the two, because the first may have spent it")
+
+
+def test_a_spent_budget_and_the_surface_THE_HALF_THAT_WAS_NEVER_PINNED(tmp_path):
+    """The same call, asserted on the artifact the review REQUIRES rather than the optional one.
+
+    The file next door pinned `budget_left_s=0.0` against the VOLUME only, and the volume is
+    declared optional as an artifact. `mesh_paths.surface` is declared required=True, and
+    `spec.review_requires_the_interior` is True so the region obligation never waives - so a
+    spent budget here is the difference between a mesh that can be reviewed and one that comes
+    back EVIDENCE_MISSING after the hours it cost. That is the configuration that shipped, and a
+    test shaped like this one would have caught it on day one.
+
+    What it asserts now is the behaviour, not a preference: at a budget of zero the surface IS
+    refused, and the refusal says which resource ran out and names no other engine's knob. The
+    product-side half is `_run_bodyfit_local` taking its budget from `native_time.wall_for` - the
+    machine's real wall - instead of from the engine's own estimate of how long a mesh might take.
+    """
+    ws = _delivered(tmp_path)
+    out = RA.review_aids(ws, list(REGIONS), bashrc="/dev/null", budget_left_s=0.0)
+    assert out["surface"] is None, "a zero budget somehow built a surface"
+    said = out.get("surface_refused") or out.get("surface_why") or ""
+    assert said, "the surface was refused with no reason recorded, which reads as a crash"
+    assert "budget" in said, said
+    assert "CONJUGATE_RUN_TIMEOUT_S" not in said, (
+        "a bodyfit report sends its reader to another engine's env knob: " + said)
+
+
+def test_the_same_delivery_with_the_budget_absent_builds_the_surface_THE_CONTROL(tmp_path):
+    """So the test above is about the budget and not about the fixture."""
+    ws = _delivered(tmp_path)
+    out = RA.review_aids(ws, list(REGIONS), bashrc="", budget_left_s=None)
+    assert out["surface"], out.get("surface_refused") or out.get("surface_why")

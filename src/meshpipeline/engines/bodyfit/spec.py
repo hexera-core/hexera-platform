@@ -108,6 +108,15 @@ def _cuts_that_can_be_shown(manifest) -> list[str]:
         if not isinstance(c, dict):
             continue
         name = str(c.get("name") or c.get("id") or "").strip()
+        # NOT KEYED ON A FRAME, and the attempt is worth recording. A volume over the review
+        # worker's read ceiling made `build_backend` decline it, so no region could be offered and
+        # these exact_ids ended the review as reviewer_evidence_missing. Requiring a frame here
+        # suppressed the obligation instead, which diverges this engine from every other region
+        # engine - `tests/unit/agents/reviewer/test_review_evidence_follows_the_run.py` holds all
+        # of them to naming the published cuts by exact id - and hides the gap rather than closing
+        # it. The cause is the unopenable volume, and `review_aids._slab` is what closes it: the
+        # coolant comes home as a 0.84 GiB slab, under the ceiling, so the adapter can offer these
+        # regions and the ids are dischargeable.
         if name and c.get("shows_structure") is not False:
             out.append(name)
     # THE MANIFEST'S OWN ORDER, deduped and not sorted. Every other region engine names the
@@ -301,11 +310,17 @@ SPEC = EngineSpec(
     export_formats=("openfoam_polymesh_multiregion",),
     intake_guidance=(
         "Confirm the run is a conjugate (cooled-solid) mesh of ONE part whose passages carry the "
-        "coolant, and ask what to call the inlet and the outlet. Everything else is measured: "
-        "which faces the ports are, which way the passages run, how wide and how tall they are, "
-        "and what the part's own feature pitch along them is. Ask nothing about the coolant and "
-        "nothing about axes - a part whose geometry does not say which way its passages run is "
-        "refused with both readings rather than meshed across their length."
+        "coolant, and DECLARE NO BOUNDARIES. This route delivers the whole outer boundary as a "
+        "single patch, on purpose: the faces of the background block all carry one name, and the "
+        "only other patches are the coupled interface pair the split makes. Whoever drives the "
+        "mesh cuts the inlet and the outlet out of that one patch afterwards, which is where "
+        "their names get decided. Asking for them here was an invitation to lose a finished "
+        "mesh, because the patch contract is a blocking gate: a name declared at intake refuses "
+        "the delivery after the build rather than before it. Everything else is measured: which "
+        "faces the ports are, which way the passages run, how wide and how tall they are, and "
+        "what the feature pitch of the part itself along them is. Ask nothing about the coolant "
+        "and nothing about axes - a part whose geometry does not say which way its passages run "
+        "is refused with both readings rather than meshed across their length."
     ),
     intake_advisories=(
         "This route costs more than the cut-cell one and buys one thing: the channel walls sit on "
@@ -339,7 +354,28 @@ SPEC = EngineSpec(
                   "3.23 across it reported 25 illegal faces and exited 0 - and that is a plan "
                   "refusal (engines/bodyfit/preflight.py), not an input one.",
     ),
-    supports_multiple_wall_patches=True,
+    # NOT PROVEN END TO END, and this field's own contract says to flip it only then. This
+    # bundle writes exactly one outer boundary name - `dicts.block_mesh`'s `patch="domain_box"`
+    # for a single block, `defaultPatch` for the stack - and the only other patches are the
+    # `<a>_to_<b>` pair `splitMeshRegions` creates. There is no renameBoundary, createPatch or
+    # port-naming stage anywhere in this package. The tool that cuts the ports out lives in
+    # devtools/semiconductor/split_ports.py, outside the chain, and its own test opens by saying
+    # so: the engine delivers a mesh whose whole outer boundary is one patch, on purpose.
+    supports_multiple_wall_patches=False,
+    single_wall_patch_reason=(
+        "the background block is one patch and nothing in this bundle renames or cuts it, so "
+        "every outer face of the delivered mesh carries the same name whatever the file called "
+        "its parts. The ports get cut out, and named, by whoever drives the mesh."),
+    # SO A DECLARED BOUNDARY IS REFUSED AT THE DECLARED PHASE, in seconds, instead of by the
+    # blocking patch_contract gate after the build. The key is the EMPTY STRING because
+    # `topology_of("conjugate_heat_transfer")` returns "" - it is not "multi-region" - and the
+    # roles are the seven that purpose allows, every one of which this bundle cannot build. A
+    # user who answered the old guidance's question arrived at the executor with
+    # intake_patches=[inlet, outlet], nothing refused it, the mesh built for hours, and
+    # _gate_patch_contract refused it with CONTRACT_MISMATCH: the same loss as the cut-cell
+    # route's 279,281,786-cell mesh refused over `wall` vs `wall_outer`.
+    boundary_limits=(("", (("inlet", 0), ("outlet", 0), ("opening", 0), ("wall", 0),
+                           ("external", 0), ("symmetry", 0), ("empty", 0))),),
     patch_names_from_source=False,
     validation_coverage=(
         _VC(_VA.INTEGRITY, "checkMesh per region, by name, plus the snap's own final verdict",

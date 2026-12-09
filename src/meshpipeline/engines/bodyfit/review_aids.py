@@ -142,6 +142,36 @@ NO_CUTS_WHY = (
     "cell is countable in")
 
 
+#: Bytes one exported interior cell takes in an `internal.vtu`, MEASURED and not guessed: job
+#: 0ff6f9e5's fluid interior was 10,366,611,525 B over 91,323,244 cells
+#: (cfmesh_conjugate/native.py:809), which is 113.52 B a cell.
+INTERNAL_BYTES_PER_CELL = 113.52
+
+#: How much of the home side's read ceiling a PUBLISHED interior may fill. The ceiling
+#: (`render_adapter.VOLUME_READ_CEILING_BYTES`, 1.20 GiB) is a hard refusal in `build_backend`,
+#: and the figure above is one mesh's average, so the slab is aimed well under it rather than at
+#: it. A slab that comes out over the ceiling is a slab nobody can open, which is the thing being
+#: fixed.
+SLAB_FILL = 0.70
+
+#: Where the slab goes. NOT under `VTK/<region>/` - `review_volume` resolves that tree through
+#: `foam_export_times.newest_time`, which expects foamToVTK's own `<case>_<n>` naming, and a
+#: hand-made directory in it would either be picked over a real export or ignored. This path is
+#: published directly instead.
+SLAB_DIR = "VTK/coolant_slab"
+
+#: Said when the coolant's interior is too big for the home side and a slab was published for it.
+#: Carried in the report because `finalize` publishes these keys and a swapped artifact with no
+#: reason beside it reads as an export that went wrong.
+SLAB_WHY = (
+    "the coolant's whole interior is past what the review worker can open "
+    "(sandbox/render_adapter.VOLUME_READ_CEILING_BYTES, and sandbox/backend reads a .vtu WHOLE "
+    "into a process capped at 16 GiB), so a slab of it was cut here - where the mesh and the "
+    "memory are - and published in its place. The slab's boundary IS a cross-section of the "
+    "coolant's interior, which is the one thing this route exists to show: whether the channel "
+    "wall was snapped onto the CAD or left on the cell lattice")
+
+
 def review_regions(found, *, fluid: str = READ_VOLUME_REGION):
     """The regions one review surface carries, FLUID FIRST, off what is actually on disk.
 
@@ -332,8 +362,9 @@ def _volume(ws: Path, found, *, bashrc: str, refused: bool, cells: int,
         # to tell apart from a foamToVTK that broke.
         out["volume_why"] = (
             "the run's budget was spent before the interior export could start, so it was not "
-            "attempted (the engine's run_timeout is the budget, and the machine's life is "
-            "derived from it)")
+            "attempted (the budget is the WALL of the machine this run was given, read by "
+            "native_time.wall_for - the engine's run_timeout is an estimate that sets the "
+            "machine's life, and is not what stops a run)")
         logger.error("%s: %s", WHO, out["volume_why"])
         return
 
@@ -375,7 +406,122 @@ def _volume(ws: Path, found, *, bashrc: str, refused: bool, cells: int,
     _drop_unread_volumes(ws, found, out)
 
 
+def _slab_budget_bytes() -> int:
+    """What a published interior may weigh, off the home side's own ceiling rather than a copy."""
+    from meshpipeline.sandbox.render_adapter import VOLUME_READ_CEILING_BYTES
+
+    return int(float(VOLUME_READ_CEILING_BYTES) * SLAB_FILL)
+
+
+def _thin_axis_of(bbox, thin_axis: int | None) -> tuple[int, str]:
+    """Which axis the slab is THIN along, and how that was decided.
+
+    THE CALLER KNOWS AND THIS MODULE DOES NOT. A slab thin along the streamwise axis shows the
+    channel array in cross-section - every channel's width and the fin between them, which is what
+    `cells_across` is gated on. A slab thin along the width axis shows one channel's length and
+    says nothing about how many cells are across it. The plan names `across_axis` and `depth_axis`,
+    so the streamwise one is whichever is left; `_run_bodyfit_local` passes it.
+
+    With no axis given, the longest extent is the honest fallback (a cold plate is longest along
+    its flow) and the report says that is what happened, so a reader never reads a guess as a
+    plan's decision.
+    """
+    if thin_axis in (0, 1, 2):
+        return int(thin_axis), "the plan's streamwise axis (the one across_axis and depth_axis leave)"
+    lo, hi = (bbox or {}).get("lo"), (bbox or {}).get("hi")
+    if lo and hi and len(lo) == 3 and len(hi) == 3:
+        spans = [float(hi[k]) - float(lo[k]) for k in range(3)]
+        return int(max(range(3), key=lambda k: spans[k])), (
+            "the longest extent of the mesh, because no streamwise axis was passed in")
+    return 0, "x, because neither an axis nor a bounding box was available"
+
+
+def _slab(ws: Path, out: dict, *, thin_axis: int | None) -> None:
+    """Publish a slab of the coolant's interior when the whole of it cannot be opened at home.
+
+    NON-FATAL IN EVERY BRANCH, like everything else here: a mesh that cost hours is never lost
+    over a picture of it, and the full interior stays on disk and stays named either way.
+
+    THE CUT IS MADE WITH pyvista AND NOT WITH subsetMesh, deliberately. `foamToVTK`'s serial form
+    takes no `-region` on this route (see VOLUME_ARGV, where that is why `-allRegions` is there),
+    so an OpenFOAM subset would have to be exported through a flag this bundle has measured as
+    unavailable. The .vtu is already on the disk of a machine with hundreds of gigabytes, a read
+    runs at about 250 MB/s (manifest._published_cuts has the measurement), and a clip is one call.
+    """
+    vol = out.get("volume")
+    size = out.get("volume_bytes")
+    if not vol or not isinstance(size, int) or size <= 0:
+        return
+    budget = _slab_budget_bytes()
+    if size <= budget:
+        return
+
+    out["volume_full"] = vol
+    out["volume_full_bytes"] = size
+    axis, axis_why = _thin_axis_of(out.get("bbox"), thin_axis)
+    out["volume_slab_axis"] = axis
+    out["volume_slab_axis_why"] = axis_why
+    try:
+        from meshpipeline.sandbox.backend import pv
+
+        src = ws / vol
+        got = pv.read(str(src))
+        cells = int(getattr(got, "n_cells", 0) or 0)
+        if cells <= 0:
+            out["volume_why"] = (
+                f"the coolant's interior is {size:,} B, past the {budget:,} B a review worker can "
+                f"open, and it could not be re-read here to cut a slab out of it ({vol} read as "
+                "no cells), so nothing was published in its place")
+            logger.error("%s: %s", WHO, out["volume_why"])
+            return
+
+        # HOW THICK, from the bytes rather than from a cell count: the file's own size over the
+        # budget is the exact factor it has to come down by, and it needs no estimate at all.
+        # The floor is what keeps the cut from being thinner than the cells it is cutting - a
+        # clip narrower than one cell returns an empty mesh, which is a picture of nothing.
+        keep = max(float(budget) / float(size), 2.0 / max(1.0, float(cells)) ** (1.0 / 3.0))
+        b = [float(v) for v in got.bounds]
+        lo, hi = b[2 * axis], b[2 * axis + 1]
+        span = hi - lo
+        half = max(span * keep, span * 1e-6) / 2.0
+        mid = (lo + hi) / 2.0
+        box = list(b)
+        box[2 * axis], box[2 * axis + 1] = mid - half, mid + half
+        slab = got.clip_box(box, invert=False)
+        slab_cells = int(getattr(slab, "n_cells", 0) or 0)
+        if slab_cells <= 0:
+            out["volume_why"] = (
+                f"the coolant's interior is {size:,} B, past the {budget:,} B a review worker can "
+                f"open, and the slab cut out of it along axis {axis} came back empty, so nothing "
+                "was published in its place")
+            logger.error("%s: %s", WHO, out["volume_why"])
+            return
+
+        dest = ws / SLAB_DIR / _INTERNAL
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        slab.save(str(dest))
+        out["volume"] = dest.relative_to(ws).as_posix()
+        out["volume_bytes"] = int(dest.stat().st_size)
+        out["volume_is_slab"] = True
+        out["volume_slab_cells"] = slab_cells
+        out["volume_slab_box"] = box
+        out["volume_why"] = (
+            f"{SLAB_WHY}. The whole interior is {size:,} B over {cells:,} cells and stays on disk "
+            f"as {vol}; the slab published here is {slab_cells:,} cells and "
+            f"{out['volume_bytes']:,} B, cut thin along axis {axis} ({axis_why}) through the "
+            "middle of the mesh")
+        logger.info("%s: published a %d-cell slab of the coolant (%d B) in place of the whole "
+                    "interior (%d B)", WHO, slab_cells, out["volume_bytes"], size)
+    except Exception:                        # noqa: BLE001 - a built mesh is never lost to this
+        out["volume_why"] = (
+            f"the coolant's interior is {size:,} B, past the {budget:,} B a review worker can "
+            "open, and cutting a slab out of it here failed - see the run's log. The whole "
+            f"interior is still on disk as {vol}")
+        logger.warning("%s: the interior slab failed (non-fatal)", WHO, exc_info=True)
+
+
 def review_aids(workspace, found, *, bashrc: str = "", refused: bool = False, cells: int = 0,
+               thin_axis: int | None = None,
                 budget_left_s: float | None = None) -> dict:
     """`report["review"]` - the surface and the interior this run published, or why not.
 
@@ -397,10 +543,17 @@ def review_aids(workspace, found, *, bashrc: str = "", refused: bool = False, ce
     `bashrc` is the OpenFOAM environment the export needs and nothing else here does, so a call
     without one still builds the surface and states NO_BASHRC_WHY for the interior.
 
-    THE CUTS ARE STILL EMPTY, and that is a stated absence rather than an oversight. The frames
-    the cut-cell route draws on the mesher (`native._render_cuts`) are how a 10.4 GB interior is
-    reviewed without travelling, and nothing here draws one yet - so at plate size the interior
-    exported above is the artifact, and `return_scope` is what decides whether it comes home.
+    THE CUTS ARE STILL EMPTY, and that is a stated absence rather than an oversight: nothing
+    here draws a frame yet, the way the cut-cell route does on the mesher
+    (`native._render_cuts`). What used to follow from that was the real defect - at plate size the
+    coolant's interior is about 5.15 GiB against a 1.20 GiB read ceiling, so the home side
+    declined it, `expand_region_targets` then offered NO region, and a delivery whose walls were
+    measured onto the CAD could not be inspected at all. `_slab` closes that: when the whole
+    interior is past the ceiling, a slab of it is cut HERE, where the mesh and the memory are, and
+    published in its place. `return_scope` still decides whether the whole one comes home.
+
+    `thin_axis` is which axis that slab is thin along, and the caller passes it because the plan
+    knows it and this module does not - see `_thin_axis_of`.
     """
     ws = Path(workspace)
     started = time.monotonic()
@@ -413,8 +566,12 @@ def review_aids(workspace, found, *, bashrc: str = "", refused: bool = False, ce
             else max(0.0, float(budget_left_s) - (time.monotonic() - started)))
     _volume(ws, found, bashrc=bashrc, refused=refused, cells=int(cells or 0),
             budget_left_s=left, out=out)
+    # AFTER the export and after `_drop_unread_volumes`, because it reads what the export actually
+    # landed (`volume` and `volume_bytes`) rather than what it was asked to land.
+    _slab(ws, out, thin_axis=thin_axis)
     return out
 
 
-__all__ = ["NO_BASHRC_WHY", "NO_CUTS_WHY", "READ_VOLUME_REGION", "SURFACE_PHASE", "VOLUME_ARGV",
-           "VOLUME_LOG", "WHO", "export_volume", "review_aids", "review_regions", "review_volume"]
+__all__ = ["INTERNAL_BYTES_PER_CELL", "NO_BASHRC_WHY", "NO_CUTS_WHY", "READ_VOLUME_REGION",
+           "SLAB_DIR", "SLAB_FILL", "SLAB_WHY", "SURFACE_PHASE", "VOLUME_ARGV", "VOLUME_LOG",
+           "WHO", "export_volume", "review_aids", "review_regions", "review_volume"]
