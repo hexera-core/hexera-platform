@@ -308,7 +308,28 @@ def write_region_system(case: Path) -> list[str]:
               "        tolerance       1e-7;\n        relTol          0.01;\n"
               "        smoother        GaussSeidel;\n    }\n}\n\n"
               "PIMPLE { momentumPredictor no; nCorrectors 2; nNonOrthogonalCorrectors 0; }\n\n"
-              "relaxationFactors { equations { \".*\" 1; } }\n", encoding="utf-8")
+              # NO EQUATION IS RELAXED, AND AN EMPTY BLOCK IS NOT A FACTOR OF 1.
+              #
+              # This read `equations { ".*" 1; }`, and `".*"` MATCHES `h`, so every
+              # conjugate case this scaffold wrote relaxed the energy equation. A factor of
+              # 1 looks like a no-op and is not. `fvMatrix<Type>::relax(alpha)`
+              # (OpenFOAM-2412 fvMatrix.C:1102) runs
+              # `D[celli] = max(mag(D[celli]), sumOff[celli])` to force diagonal dominance
+              # BEFORE `D /= alpha`, and then adds `(D - D0)*psi` to the source - so at
+              # alpha 1 the division is a no-op but the dominance fix-up is not, and it
+              # injects energy on every cell whose off-diagonal sum exceeds its diagonal.
+              # That is a function of SKEWNESS, not of size, which is why a 12k perfect-hex
+              # control closes while a 61.5M body-fitted plate with 323,240 skewed faces
+              # does not.
+              #
+              # The LOOKUP is the gate: `relax()` calls `relax(coeff)` only
+              # `if (psi_.mesh().relaxEquation(name, relaxCoeff))`, so with no matching
+              # entry nothing is relaxed and nothing is injected. Measured single-variable
+              # on one 121,500-cell mesh: with the key, -21.45% energy imbalance; without
+              # it, +0.002%. The name is `psi_.select(isFinalIteration())`, so `hFinal` has
+              # to be absent too, which an empty block also gives. Add a field here only
+              # with a measurement, and never under a pattern that can match `h`.
+              "relaxationFactors { equations { } }\n", encoding="utf-8")
         out += [f"system/{region}/fvSchemes", f"system/{region}/fvSolution"]
     return out
 
