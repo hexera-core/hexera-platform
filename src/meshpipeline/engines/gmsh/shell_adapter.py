@@ -2807,6 +2807,7 @@ def mesh_shell(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log:
     _FEAT_OFF_NOW[0] = False            # (SHMESH-149: per part run)
     _SLOT_WHY[0] = {}
     _CUT_WHY[0] = {}
+    _LIG_WHY[0] = {}
     _WHOLE_WHY[0] = None
     import multiprocessing as mp
     import tempfile
@@ -4321,6 +4322,7 @@ GUARD_TIME = 1.3
 _FEAT_TRIED: list = [False]
 _SLOT_WHY: list = [{}]
 _CUT_WHY: list = [{}]                   # (SHMESH-162: the rings cut by an edge - how many, of what kind, why not)
+_LIG_WHY: list = [{}]                   # (SHMESH-167: the ligaments cut out as strips - how many, why not)
 _FEAT_OFF_NOW: list = [False]
 
 
@@ -6755,6 +6757,14 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         grid_cells: set[int] = set()        # the cells SHMESH-41 cut faces into
         evened_curves: set[int] = set()     # SHMESH-51o47: the curves SHMESH-51o39/44/46 counted for a free cell
         hole_lines: list[dict] = []         # SHMESH-45c: one line per hole of a flat face, in the record
+        if (SF.LIGAMENTS and whole_clean and SQQ.IN_MODEL and kind != "triangles"
+                and structure not in ("free", "no_washers") and not _FEAT_OFF_NOW[0]):
+            # SHMESH-167: a ligament (a hole's straight side beside a straight edge, closer than two sizes) is cut out
+            # as a four-sided strip before any ring is planned: the strip step meshes it as rows, one count on both
+            # sides (a ring drawn first left a sliver of field between itself and the edge)
+            lig_made, lig_why = SF.imprint_ligaments(
+                gmsh, tag_of, {t: float(rows[k]["size_mm"]) / mm for t, k in tag_of.items()})
+            _LIG_WHY[0] = {"made": len(lig_made), "why": dict(lig_why)}
         if ST.WASHERS and kind != "triangles" and structure not in ("free", "no_washers"):
             mids_of = {m["id"]: m for m in record["mids"]}
             names = {k: (owners[k], str(mids_of.get(owners[k], {}).get("body", ""))) for k in set(tag_of.values())}
@@ -7609,6 +7619,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                         clean_done = whole_(None, _whole_left(time.monotonic() - t_whole))
                     if _CUT_WHY[0]:
                         clean_done["cut_rings"] = dict(_CUT_WHY[0])
+                    if _LIG_WHY[0]:
+                        clean_done["ligaments"] = dict(_LIG_WHY[0])
                     if feat_ is not None:
                         clean_done["feature_steps"] = _feature_steps(feat_, tag_of, owners, rings)
                         if feat_off:

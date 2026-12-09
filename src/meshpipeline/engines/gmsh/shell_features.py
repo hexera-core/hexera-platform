@@ -1362,6 +1362,166 @@ def _cut_one(gmsh, t, cl, rim, loops, j, outer, h, low, high, tag_of, done_c, no
             "turn": float(tot), "free_change": float(free_after - free_before)}
 
 
+# ------------------------------------------------------------------ ligaments (drawn before the first mesh)
+
+#: SHMESH-167: A LIGAMENT IS A STRIP. Where a straight side of a hole runs beside a straight edge of the same face (the
+#: plate's edge, or a straight side of another hole) closer than LIG_W element sizes, over at least LIG_LEN sizes, the
+#: stretch between them is cut out of the face as its own four-sided face (two short lines straight across, at the ends
+#: of the stretch). The strip step then meshes it as rows of quads with one count on both long sides, node facing node.
+#: Before, the stretch was part of the plate's face: the quad mesher paved it with its own counts on each side and a
+#: 4.5 mm strip between a slot and the plate's edge came out one row of zig-zag triangles (a slotted plate: 6.9%
+#: triangles, most of them in its ligaments). Only a cut that splits the face in exactly two, one of them the four-sided
+#: strip, is made; anything else leaves the face as it was.
+LIGAMENTS = True
+LIG_W = 2.0
+LIG_LEN = 2.0
+LIG_PARALLEL_DEG = 3.0
+
+
+def _line_ends(gmsh, c: int) -> tuple[np.ndarray, np.ndarray] | None:
+    if gmsh.model.getType(1, int(c)) != "Line":
+        return None
+    P = _samples(gmsh, int(c), 2)
+    return P[0], P[-1]
+
+
+def ligament_cut(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.ndarray, h: float
+                 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
+    """SHMESH-167: the strip between line a (a hole's side) and line b (an edge beside it): its four corners (a at
+    the start, b at the start, b at the end, a at the end of the shared stretch), or None when the lines are not
+    parallel, too far apart (LIG_W h) or share too short a stretch (LIG_LEN h)."""
+    u = b1 - b0
+    Lb = float(np.linalg.norm(u))
+    va = a1 - a0
+    La = float(np.linalg.norm(va))
+    if Lb < 1e-12 or La < 1e-12:
+        return None
+    u = u / Lb
+    if abs(float(va @ u)) / La < math.cos(math.radians(LIG_PARALLEL_DEG)):
+        return None
+    sa = sorted([float((a0 - b0) @ u), float((a1 - b0) @ u)])
+    s0, s1 = max(sa[0], 0.0), min(sa[1], Lb)
+    if s1 - s0 < LIG_LEN * h:
+        return None
+    foot = b0 + float((a0 - b0) @ u) * u
+    w = float(np.linalg.norm(a0 - foot))
+    if w < 1e-9 or w >= LIG_W * h:
+        return None
+    off = a0 - foot                                     # (from line b to line a)
+
+    def on_a(s: float) -> np.ndarray:
+        return b0 + s * u + off
+
+    def on_b(s: float) -> np.ndarray:
+        return b0 + s * u
+
+    return on_a(s0), on_b(s0), on_b(s1), on_a(s1)
+
+
+def imprint_ligaments(gmsh, tag_of: dict[int, int], size_of: dict[int, float],
+                      skip: set[int] | frozenset = frozenset()) -> tuple[list[int], dict[str, int]]:
+    """SHMESH-167: every ligament of a flat face cut out as its own four-sided face (LIGAMENTS); `tag_of` follows.
+    Returns (the ligament faces, {why a candidate was left: count}). Never raises."""
+    made: list[int] = []
+    why: dict[str, int] = {}
+    tried: set[tuple] = set()
+    for _pass in range(64):
+        n0 = len(made) + sum(why.values())
+        try:
+            _ligament_pass(gmsh, tag_of, size_of, skip, made, why, tried)
+        except Exception as exc:  # noqa: BLE001 - a ligament never costs the mesh
+            why[f"failed ({type(exc).__name__})"] = why.get(f"failed ({type(exc).__name__})", 0) + 1
+            break
+        if len(made) + sum(why.values()) == n0:
+            break
+    return made, why
+
+
+def _ligament_pass(gmsh, tag_of, size_of, skip, made, why, tried) -> None:
+    from meshpipeline.engines.gmsh import shell_structured as ST_
+
+    occ = gmsh.model.occ
+
+    def no(w: str) -> None:
+        why[w] = why.get(w, 0) + 1
+
+    for t, _k in sorted(tag_of.items()):
+        if t in skip or t in made or not ST_._flat(gmsh, t):
+            continue
+        _l, loops = ST_._curve_loops(gmsh, t)
+        loops = [[abs(int(c)) for c in cl] for cl in loops if len(cl)]
+        if len(loops) < 2:
+            continue
+        length = [sum(float(occ.getMass(1, c)) for c in cl) for cl in loops]
+        outer = int(np.argmax(length))
+        h = float(size_of.get(t, 0.0))
+        if h <= 0:
+            continue
+        ends = {c: _line_ends(gmsh, c) for cl in loops for c in cl}
+        best = None
+        for j, cl in enumerate(loops):
+            if j == outer:
+                continue
+            for ca in cl:
+                if ends[ca] is None:
+                    continue
+                for jj, cl2 in enumerate(loops):
+                    if jj == j:
+                        continue
+                    for cb in cl2:
+                        if ends[cb] is None:
+                            continue
+                        got = ligament_cut(*ends[ca], *ends[cb], h)
+                        if got is None:
+                            continue
+                        # (tried by place - curve tags change with every cut)
+                        key = tuple(np.round(np.concatenate(got) / max(h, 1e-12), 3).tolist())
+                        if key in tried:
+                            continue
+                        w = float(np.linalg.norm(got[0] - got[1]))
+                        if best is None or w < best[0]:
+                            best = (w, key, got)
+        if best is None:
+            continue
+        _w, key, (p0, q0, q1, p1) = best
+        tried.add(key)
+
+        def tools(p0=p0, q0=q0, q1=q1, p1=p1) -> list[tuple[int, int]]:
+            return [(1, occ.addLine(occ.addPoint(*p0.tolist()), occ.addPoint(*q0.tolist()))),
+                    (1, occ.addLine(occ.addPoint(*p1.tolist()), occ.addPoint(*q1.tolist())))]
+
+        # a copy first: the two lines must cut the face in exactly two, one of them four-sided
+        copy = occ.copy([(2, t)])
+        _o, cmap = occ.fragment(copy, tools())
+        occ.synchronize()
+        cells = [x for d, x in cmap[0] if d == 2]
+        area = float(np.linalg.norm(p0 - q0)) * float(np.linalg.norm(q1 - q0))
+        # (four-sided, and the stretch's own area: material between the two lines, not a hole crossed)
+        four = [x for x in cells
+                if len({abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, x)], oriented=False)}) == 4
+                and abs(float(occ.getMass(2, x)) - area) <= 0.05 * area]
+        occ.remove([(2, x) for x in cells], recursive=True)
+        occ.synchronize()
+        ST_._remove_loose(gmsh, {c for got in cmap[1:] for d, c in got if d == 1})
+        if len(cells) != 2 or len(four) != 1:
+            no("its cut would not leave one four-sided strip")
+            continue
+        _o, omap = occ.fragment([(2, t)], tools())
+        occ.synchronize()
+        kk = tag_of.pop(t)
+        new = [x for d, x in omap[0] if d == 2]
+        for x in new:
+            tag_of[x] = kk
+            size_of[x] = h                       # (the pieces keep the face's size: the next pass reads it)
+        strip = [x for x in new
+                 if len({abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, x)], oriented=False)}) == 4]
+        if len(strip) == 1:
+            made.append(int(strip[0]))
+        else:
+            no("its strip did not come out four-sided")
+        return                                   # (the face's tags changed: its other ligaments wait for the next pass)
+
+
 def _free_length(gmsh) -> float:
     """The length of the model's curves on one face only (the cut must leave it as it was)."""
     tot = 0.0
@@ -1372,4 +1532,4 @@ def _free_length(gmsh) -> float:
 
 
 __all__ = ["Plan", "plan", "rows_across", "mesh_curve", "mesh_strip", "imprint_slots", "imprint_cut_rings",
-           "STRIPS", "RINGS", "SLOTS", "CUT_RINGS"]
+           "imprint_ligaments", "ligament_cut", "STRIPS", "RINGS", "SLOTS", "CUT_RINGS", "LIGAMENTS"]
