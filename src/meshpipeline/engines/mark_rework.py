@@ -483,78 +483,88 @@ def rework(ws, *, bashrc: str | None = None, case=None) -> list[dict]:
     case = Path(case) if case else ws
     results: list[dict] = []
     try:
-        from meshpipeline.engines import cfd_cell_measures as CM
         rc = _bashrc(bashrc)
-        foam = Path(rc).exists()
         plan = _plan_layers(ws)
         for mk, a in jobs:
-            m = CM.read(case)
-            if m is None:
-                results.append({"ordinal": mk.get("ordinal"), "kind": a["kind"], "status": "not_done",
-                                "why": "the mesh is too large to change at the mark here"})
-                continue
-            fig = CM.measure_read(m) if a["kind"] in ("quality", "look") else {}
-            if fig is None:
-                results.append({"ordinal": mk.get("ordinal"), "kind": a["kind"], "status": "not_done",
-                                "said": "the mesh is too large to measure at the mark here; it was kept as it was"})
-                continue
-            vol, cc = CM.volumes_and_centres(m)
-            size = np.cbrt(np.abs(vol))
-            sel = region(case, mk, m, cc, size)
-            row: dict[str, Any] = {"ordinal": mk.get("ordinal"), "kind": a["kind"], "cells": int(sel.sum())}
-            if not sel.any():
-                row.update(status="not_done", why="no cell of the mesh lies at the spot you marked")
-                results.append(row)
-                continue
-            if a["kind"] in ("finer", "coarser", "size"):
-                got = _sized(ws, case, mk, a, m, sel)
-                row.update(got)
-                b, af = got["before"]["wall_cell_m"], got["after"]["wall_cell_m"]
-                row["measured"] = [{"what": "wall cell at the mark", "before": b * 1e3 if b else None,
-                                    "after": af * 1e3 if af else None, "unit": "mm"}]
-                results.append(row)
-                continue
-            if not foam:
-                row.update(status="not_done", said="the step that changes the cells at a mark did not run where this "
-                                                   "mesh was made; the mesh there was kept as it was")
-                results.append(row)
-                continue
-            if a["kind"] in ("quality", "look"):
-                st = _stats(fig, sel)
-                metric = METRIC_OF.get(str(a.get("metric") or ""), "skewness")
-                if a["kind"] == "look":
-                    past = _past(st)
-                    if not past:
-                        row.update(status="done", metric="", before=st, after=st,
-                                   said=("the cells there are within every limit: worst non-orthogonality "
-                                         f"{st.get('non_orthogonality', {}).get('worst', 0):.3g}, worst skewness "
-                                         f"{st.get('skewness', {}).get('worst', 0):.3g}; nothing was changed"))
-                        results.append(row)
-                        continue
-                    metric = past[0]
-                got = _improve(case, sel, m, fig, metric, rc)
-                row.update(metric=metric, rule=RULE_QUALITY if a["kind"] == "quality" else RULE_LOOK, **got)
-            else:
-                got = _layers(case, sel, m, cc, a, plan, rc)
-                row.update(rule=RULE_LAYERS, **got)
-            if row.get("kept"):
-                row["status"] = "partly" if row.get("short") else "done"
-                row["said"] = _words_of(row) + (f" ({row['short']})" if row.get("short") else "")
-            else:
-                row["status"] = "not_done"
-                row["said"] = (row.get("why") or "") + "; the mesh there was kept as it was"
-            row["measured"] = _measured(row)
+            # VER-mark11: one mark's step that fails leaves the mesh as it was there and the other marks still run
+            try:
+                row = _one(ws, case, mk, a, rc, plan)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("mark rework stopped at mark %s", mk.get("ordinal"), exc_info=True)
+                row = {"ordinal": mk.get("ordinal"), "kind": a.get("kind"), "status": "not_done",
+                       "why": "the change at this mark could not be made", "error": type(exc).__name__}
+            if not row.get("said"):
+                row["said"] = (row.get("why") or "the change at this mark was not made") + \
+                    "; the mesh there was kept as it was"
             results.append(row)
-    except Exception as exc:  # noqa: BLE001 - VER-mark11: the mesh as built is kept, said
-        logger.warning("mark rework stopped", exc_info=True)
-        results.append({"status": "not_done", "why": f"the change at the marks could not be made ({type(exc).__name__}); "
-                                                     "the mesh was kept as built"})
     finally:
         try:
             (ws / RESULTS).write_text(json.dumps(results, indent=1, default=float))
         except OSError:
             pass
     return results
+
+
+def _one(ws: Path, case: Path, mk: dict, a: dict, rc: str, plan: dict) -> dict:
+    """One mark's ask on the built mesh: the row mark_results.json keeps for it."""
+    from meshpipeline.engines import cfd_cell_measures as CM
+
+    row: dict[str, Any] = {"ordinal": mk.get("ordinal"), "kind": a["kind"]}
+    m = CM.read(case)
+    if m is None:
+        return {**row, "status": "not_done", "why": "the mesh is too large to change at the mark here"}
+    fig = CM.measure_read(m) if a["kind"] in ("quality", "look") else {}
+    if fig is None:
+        return {**row, "status": "not_done", "why": "the mesh is too large to measure at the mark here"}
+    vol, cc = CM.volumes_and_centres(m)
+    sel = region(case, mk, m, cc, np.cbrt(np.abs(vol)))
+    row["cells"] = int(sel.sum())
+    if not sel.any():
+        return {**row, "status": "not_done", "why": "no cell of the mesh lies at the spot you marked"}
+    if a["kind"] in ("finer", "coarser", "size"):
+        got = _sized(ws, case, mk, a, m, sel)
+        row.update(got)
+        b, af = got["before"]["wall_cell_m"], got["after"]["wall_cell_m"]
+        row["measured"] = [{"what": "wall cell at the mark", "before": b * 1e3 if b else None,
+                            "after": af * 1e3 if af else None, "unit": "mm"}]
+        return row
+    st = _stats(fig, sel) if a["kind"] in ("quality", "look") else {}
+    if a["kind"] in ("quality", "look"):
+        metric = METRIC_OF.get(str(a.get("metric") or ""), "skewness")
+        past = _past(st)
+        if a["kind"] == "look" and not past:
+            row.update(status="done", metric="", before=st, after=st,
+                       said=("the cells there are within every limit: worst non-orthogonality "
+                             f"{st.get('non_orthogonality', {}).get('worst', 0):.3g}, worst skewness "
+                             f"{st.get('skewness', {}).get('worst', 0):.3g}; nothing was changed"))
+            row["measured"] = _measured(row)
+            return row
+        if a["kind"] == "look":
+            metric = past[0]
+        row.update(metric=metric, before=st, after=st)
+    if not Path(rc).exists():
+        row.update(status="not_done", said="the step that changes the cells at a mark did not run where this mesh "
+                                           "was made; the mesh there was kept as it was")
+        row["measured"] = _measured(row)
+        return row
+    try:
+        if a["kind"] in ("quality", "look"):
+            got = _improve(case, sel, m, fig, row["metric"], rc)
+            row.update(rule=RULE_QUALITY if a["kind"] == "quality" else RULE_LOOK, **got)
+        else:
+            got = _layers(case, sel, m, cc, a, plan, rc)
+            row.update(rule=RULE_LAYERS, **got)
+    except Exception as exc:  # noqa: BLE001 - VER-mark11: the cells there stay as built; what was measured is said
+        logger.warning("mark rework step failed at mark %s", mk.get("ordinal"), exc_info=True)
+        row.update(kept=False, why="the change at this mark could not be made", error=type(exc).__name__)
+    if row.get("kept"):
+        row["status"] = "partly" if row.get("short") else "done"
+        row["said"] = _words_of(row) + (f" ({row['short']})" if row.get("short") else "")
+    else:
+        row["status"] = "not_done"
+        row["said"] = (row.get("why") or "") + "; the mesh there was kept as it was"
+    row["measured"] = _measured(row)
+    return row
 
 
 __all__ = ["FILE", "LIMITS", "RESULTS", "RULE_KEEP", "RULE_LAYERS", "RULE_LOOK", "RULE_QUALITY", "read_asks",

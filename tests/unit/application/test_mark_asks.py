@@ -130,6 +130,22 @@ def test_layers_typed_at_a_mark_are_the_marks_not_the_whole_mesh():
     assert req[MR.MARK_LOCAL][0]["value"] == 8 and req[MR.MARK_LOCAL][0]["faces"] == ["Face_3"]
 
 
+def test_a_limit_typed_at_a_mark_stays_one_the_solid_quality_pass_aims_at():
+    flags = [{"x": 0.0, "y": 0.0, "z": 0.0, "note": "aspect ratio under 5 here"}]
+    notes = CR.mark_notes(flags, [CR.MarkFaces(1, (_face("Face_3"),), 0.0)], MA.for_flags(flags, ""),
+                          of_job_id="j", span_factor=2.5)
+    raw = _reading(limits=[{"measure": "aspect_ratio", "shape": "any", "direction": "max", "target": 5,
+                            "allowed_percent": 0, "outer": 0, "has_outer": False,
+                            "quote": "aspect ratio under 5 here"}])
+    solid, _d, _n = MR.check(raw, notes[0]["text"], "solid")
+    n_before = len(solid.get("limits") or [])
+    solid = MR.bind_picks(solid, notes, cells=False)
+    assert len(solid.get("limits") or []) == n_before and not solid.get(MR.MARK_LOCAL)
+    flow, _d, _n = MR.check(raw, notes[0]["text"], "flow")
+    flow = MR.bind_picks(flow, notes, cells=True)
+    assert flow[MR.MARK_LOCAL] and not [x for x in flow.get("limits") or [] if "aspect" in str(x.get("measure"))]
+
+
 def test_the_change_run_starts_on_the_engine_that_delivered():
     from types import SimpleNamespace
 

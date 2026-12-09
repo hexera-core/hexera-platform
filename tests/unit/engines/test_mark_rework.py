@@ -98,13 +98,33 @@ def test_a_look_within_every_limit_changes_nothing_and_says_the_numbers(tmp_path
     _box(tmp_path)
     MRW.write_asks(tmp_path, [_note("look", [1.5, 1.5, 1.5], 1.2)])
     rows = MRW.rework(tmp_path, bashrc=str(tmp_path / "no-openfoam-here"))
-    assert len(rows) == 1 and rows[0]["status"] == "not_done"   # no OpenFOAM here: said, the mesh kept
-    (tmp_path / MRW.RESULTS).unlink()
+    assert rows[0]["status"] == "done" and "within every limit" in rows[0]["said"]   # measuring needs no OpenFOAM
+    assert rows[0]["measured"]
+    assert MRW.rework(tmp_path, bashrc=str(tmp_path / "x")) == rows      # once: a second call reads the record
+
+
+def test_a_quality_ask_with_no_openfoam_is_not_done_but_measured(tmp_path):
+    _box(tmp_path)
+    MRW.write_asks(tmp_path, [_note("quality", [1.5, 1.5, 1.5], 1.2, metric="skewness")])
+    rows = MRW.rework(tmp_path, bashrc=str(tmp_path / "no-openfoam-here"))
+    assert rows[0]["status"] == "not_done" and "kept as it was" in rows[0]["said"]
+    assert rows[0]["measured"] and rows[0]["measured"][0]["before"] == rows[0]["measured"][0]["after"]
+
+
+def test_one_marks_failure_leaves_the_others_running(tmp_path, monkeypatch):
+    _box(tmp_path)
+    MRW.write_asks(tmp_path, [_note("quality", [1.5, 1.5, 1.5], 1.2, metric="skewness"),
+                              {**_note("look", [1.5, 1.5, 1.5], 1.2)}])
     real = tmp_path / "bashrc"
     real.write_text("")
+
+    def boom(*_a, **_k):
+        raise RuntimeError("stub")
+    monkeypatch.setattr(MRW, "_improve", boom)
     rows = MRW.rework(tmp_path, bashrc=str(real))
-    assert rows[0]["status"] == "done" and "within every limit" in rows[0]["said"]
-    assert MRW.rework(tmp_path, bashrc=str(real)) == rows           # once: a second call reads the record
+    assert [r["status"] for r in rows] == ["not_done", "done"]
+    assert all(r["said"] for r in rows) and "RuntimeError" not in rows[0]["said"]
+    assert rows[0]["error"] == "RuntimeError"
 
 
 def test_limits_and_better_are_judged_both_ways():

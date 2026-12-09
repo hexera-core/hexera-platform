@@ -1225,7 +1225,9 @@ def scope_marks(req: dict, notes, *, cells: bool = False) -> dict:
     rows = req.get("rows") or []
     for r in rows:
         field = str(r.get("field") or "")
-        if not (field.startswith("layers:") or field.startswith("limit:")):
+        # a solid or shell mesh's quality pass (fea_mmg) works only around the elements past a limit, so a limit typed
+        # at a mark stays one it aims at; only the flow route's step after the mesher (mark_rework) reads mark_local
+        if not (field.startswith("layers:") or (cells and field.startswith("limit:"))):
             continue
         got = owner(r.get("quote"))
         if got is None:
