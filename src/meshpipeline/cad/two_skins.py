@@ -923,9 +923,9 @@ def _over_both(made: list, fa, fb, t_u: float) -> tuple[list, bool, float]:
     return made, False, worst
 
 
-def _rim_walls(skin, reach: float) -> list:
-    """The skin's edges swept along its normals `reach` to each side: one ruled face an edge (the side walls of the
-    skin thickened, made without offsetting the skin itself)."""
+def _rim_walls(skin, reach: float, only=None) -> list:
+    """The skin's edges (`only` those, when given) swept along its normals `reach` to each side: one ruled face an
+    edge (the side walls of the skin thickened, made without offsetting the skin itself)."""
     from OCP.BRep import BRep_Tool
     from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Curve2d, BRepAdaptor_Surface
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
@@ -941,7 +941,7 @@ def _rim_walls(skin, reach: float) -> list:
     flip = -1.0 if skin.Orientation() == TopAbs_REVERSED else 1.0
     walls = []
     for e in _edges_of(skin):
-        if BRep_Tool.Degenerated_s(e):
+        if BRep_Tool.Degenerated_s(e) or (only is not None and not any(e.IsSame(x) for x in only)):
             continue
         c3, c2 = BRepAdaptor_Curve(e), BRepAdaptor_Curve2d(e, skin)
         n = 17
@@ -1345,6 +1345,260 @@ def _cut_overlaps(mids: list, t_u: float, refused) -> tuple[list, list[int], int
     return faces, src, n_cut
 
 
+#: SURF-22, A STEP IS CUT BACK. Two neighbouring mid-faces that run over each other - each one's free edge lying over
+#: the other, a fraction of a wall to a wall apart, the two edges meeting at one end (the customer part: 11 of its
+#: junctions, overlaps of 0.7 to 3.8 mm over 15 to 150 mm) - were refused as "a step" and left open. The second
+#: face is cut at the first one's edge (that edge swept along the first face's normals, STEP_CUT) and the piece of
+#: it lying over the first face is left out: the two edges then face each other across the step, closed by the
+#: sewing or a bridge. Only where both edges lie over the other face (a face's edge landing on another's middle - a
+#: T - is no step).
+STEP_CUT = True
+STEP_OVER = 0.02                             # (walls: a point past a face's rim by no more than this lies over it)
+STEP_SHARE = 0.5                             # (... and this share of an edge's points over the other face)
+STEP_DEPTH = 0.1                             # (walls: and one of them lies this far in from its rim - else the two
+#                                              faces only cross at a shallow angle, a V, not a lap)
+
+
+def _depth_in(pts: np.ndarray, face, t_u: float) -> float:
+    """How far in from the face's rim, along the face, the deepest of the points lies (own units)."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+
+    rim = list(_edges_of(face))
+    best = 0.0
+    for p in pts:
+        v = BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, p))).Vertex()
+        d_f = BRepExtrema_DistShapeShape(v, face)
+        if not (d_f.IsDone() and d_f.NbSolution()):
+            continue
+        d_r = min(float(BRepExtrema_DistShapeShape(v, e).Value()) for e in rim) if rim else 0.0
+        best = max(best, math.sqrt(max(0.0, d_r * d_r - float(d_f.Value()) ** 2)))
+    return best
+
+
+def _over(pts: np.ndarray, face, t_u: float) -> np.ndarray:
+    """Each point: whether it lies over `face` - within JOIN_WALLS walls of it, its foot inside its rim."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+
+    out = np.zeros(len(pts), dtype=bool)
+    past = _past(pts, face, 0.5 * t_u)
+    for i, p in enumerate(pts):
+        if past[i] > STEP_OVER * t_u:
+            continue
+        d = BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, p))).Vertex(), face)
+        out[i] = bool(d.IsDone() and d.NbSolution() and d.Value() <= JOIN_WALLS * t_u)
+    return out
+
+
+def _middles_over(face, other, t_u: float) -> float:
+    """The share of the face's own triangles whose middles lie over `other`."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.TopLoc import TopLoc_Location
+
+    BRepMesh_IncrementalMesh(face, 0.05 * t_u, False, 0.3)
+    tri = BRep_Tool.Triangulation_s(face, TopLoc_Location())
+    if tri is None or tri.NbTriangles() == 0:
+        return 0.0
+    mids = []
+    for k in range(1, tri.NbTriangles() + 1):
+        a, b, c = tri.Triangle(k).Get()
+        p = [tri.Node(x) for x in (a, b, c)]
+        mids.append([sum(q.X() for q in p) / 3, sum(q.Y() for q in p) / 3, sum(q.Z() for q in p) / 3])
+    mids = np.array(mids)[:: max(1, len(mids) // 60)]
+    return float(np.mean(_over(mids, other, t_u)))
+
+
+#: (... and the cut face's new edge is then given up for the first face's own edge: the cut face remade as one patch
+#: on its other edges and that edge, through its own points - one seam, shared, where the two lie a fraction of a
+#: wall apart; the cut face kept as cut when the remade one strays, the two then bridged)
+STEP_ONTO = True
+
+
+def _onto_edge(piece, e, t_u: float):
+    """The face `piece` remade with its edges along the edge `e` (within JOIN_WALLS walls of it, all along) given up
+    for `e` itself - a short straight edge closing each end where they part - or None when it cannot be."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+    from OCP.GeomAbs import GeomAbs_C2
+    from OCP.GeomAPI import GeomAPI_PointsToBSpline
+    from OCP.gp import gp_Pnt
+    from OCP.TColgp import TColgp_Array1OfPnt
+    from OCP.TopAbs import TopAbs_VERTEX
+    from OCP.TopExp import TopExp, TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    reach = JOIN_WALLS * t_u
+    pe, _ = _edge_samples(e, 64)
+    rest, d_along = [], 0.0
+    n_along = 0
+    for x in _edges_of(piece):
+        if BRep_Tool.Degenerated_s(x):
+            continue
+        q, _ = _edge_samples(x, JOIN_SAMPLES)
+        d = float(np.max(np.min(np.linalg.norm(q[:, None, :] - pe[None, :, :], axis=2), axis=1)))
+        if d <= reach:
+            n_along += 1
+            d_along = max(d_along, d)
+        else:
+            rest.append(x)
+    if not n_along or not rest:
+        return None
+    verts = []
+    for x in rest:
+        ex = TopExp_Explorer(x, TopAbs_VERTEX)
+        while ex.More():
+            verts.append(TopoDS.Vertex_s(ex.Current()))
+            ex.Next()
+    ends = []
+    for v in verts:
+        if sum(1 for w in verts if w.IsSame(v)) == 1 and not any(w.IsSame(v) for w in ends):
+            ends.append(v)
+    if len(ends) != 2:
+        return None
+    pa = [np.array(BRep_Tool.Pnt_s(v).Coord()) for v in ends]
+    pb = [np.array(BRep_Tool.Pnt_s(v).Coord()) for v in (TopExp.FirstVertex_s(e), TopExp.LastVertex_s(e))]
+    if (np.linalg.norm(pa[0] - pb[0]) + np.linalg.norm(pa[1] - pb[1])
+            > np.linalg.norm(pa[0] - pb[1]) + np.linalg.norm(pa[1] - pb[0])):
+        pb = pb[::-1]
+    # (where the two part, the edge of the cut face running into that end is bent over its last few walls to meet
+    # `e`'s end - a short edge closing the gap left the plate no valid face)
+    for a_, b_, v in zip(pa, pb, ends, strict=True):
+        gap = float(np.linalg.norm(a_ - b_))
+        if gap > reach:
+            return None
+        if gap <= 1e-3 * t_u:
+            continue
+        i = next(i for i, x in enumerate(rest) if TopExp.FirstVertex_s(x).IsSame(v) or TopExp.LastVertex_s(x).IsSame(v))
+        q, _ = _edge_samples(rest[i], 41)
+        if np.linalg.norm(q[0] - a_) < np.linalg.norm(q[-1] - a_):
+            q = q[::-1]                                   # (from its far end to this one)
+        run = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(q, axis=0), axis=1))])
+        ramp = np.clip((run - (run[-1] - min(run[-1], 5.0 * t_u))) / max(min(run[-1], 5.0 * t_u), 1e-12), 0.0, 1.0)
+        q = q + (3 * ramp ** 2 - 2 * ramp ** 3)[:, None] * (b_ - a_)[None, :]
+        arr = TColgp_Array1OfPnt(1, len(q))
+        for k_, x in enumerate(q):
+            arr.SetValue(k_ + 1, gp_Pnt(*map(float, x)))
+        try:
+            rest[i] = BRepBuilderAPI_MakeEdge(GeomAPI_PointsToBSpline(arr, 3, 8, GeomAbs_C2, 1e-4 * t_u).Curve()).Edge()
+        except Exception as exc:  # noqa: BLE001 - not moved
+            logger.debug("two skins: a step's end was not bent (%s)", exc)
+            return None
+    es = [*rest, e]
+    # (the face's own points near the moved edge would pull the patch back to where the edge was: kept off it by a
+    # few times the move)
+    patch, why = _fill_patch(es, [piece], t_u, dev_max=max(CORNER_DEV * t_u, d_along + 0.05 * t_u),
+                             clear=0.15 + 4.0 * d_along / t_u)
+    if patch is None:
+        logger.debug("two skins: a step's cut face was not moved onto the edge (%s)", why)
+    return patch
+
+
+def _cut_steps(mids: list, t_u: float, refused) -> tuple[list, list[int], int]:
+    """SURF-22 (STEP_CUT): (the mid-faces with each step's overlap cut off the second face, for each the index of
+    the mid-face it came from, how many were cut)."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+    from OCP.TopTools import TopTools_ListOfShape
+
+    from meshpipeline.cad import midsurface as ms
+
+    reach = JOIN_WALLS * t_u
+    faces, src = list(mids), list(range(len(mids)))
+
+    def free_edges(f):
+        return [e for e in _edges_of(f) if not BRep_Tool.Degenerated_s(e) and not BRep_Tool.IsClosed_s(e, f)]
+
+    k, n = 0, 0
+    tried: set = set()
+    done: set = set()                        # (pairs of source mid-faces already cut: their seam is made)
+    while k < len(faces):
+        a = faces[k]
+        cut = False
+        for e in free_edges(a):
+            pts, _ = _edge_samples(e, JOIN_SAMPLES)
+            for j in range(len(faces)):
+                if j == k or frozenset((src[k], src[j])) in done:
+                    continue
+                b = faces[j]
+                lo, hi = ms._box(b)
+                if np.any(pts.min(axis=0) > hi + reach) or np.any(pts.max(axis=0) < lo - reach):
+                    continue
+                key = (id(a), id(b), tuple(np.round(pts[0], 6)), tuple(np.round(pts[-1], 6)))
+                if key in tried:
+                    continue
+                tried.add(key)
+                if _unit(f"a step between mid-faces {k} and {j}"):
+                    continue
+                if float(np.mean(_over(pts, b, t_u))) < STEP_SHARE:
+                    continue
+                # (a step, not a T: an edge of b lies over a too, beside e)
+                mutual = False
+                for eb in free_edges(b):
+                    qb, _ = _edge_samples(eb, JOIN_SAMPLES)
+                    near_e = min(float(np.min(np.linalg.norm(pts - q, axis=1))) for q in qb) <= reach
+                    if near_e and float(np.mean(_over(qb, a, t_u))) >= STEP_SHARE:
+                        mutual = True
+                        break
+                if not mutual or _depth_in(pts, b, t_u) < STEP_DEPTH * t_u:
+                    continue
+                try:
+                    walls = _rim_walls(a, reach, only=[e])
+                    if not walls:
+                        raise ValueError("no wall")
+                    sp = BRepAlgoAPI_Splitter()
+                    args, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
+                    args.Append(b)
+                    for w in walls:
+                        tools.Append(w)
+                    sp.SetArguments(args)
+                    sp.SetTools(tools)
+                    sp.SetFuzzyValue(1e-4 * t_u)
+                    sp.Build()
+                    pieces = []
+                    ex = TopExp_Explorer(sp.Shape(), TopAbs_FACE)
+                    while ex.More():
+                        pieces.append(TopoDS.Face_s(ex.Current()))
+                        ex.Next()
+                except Exception as exc:  # noqa: BLE001 - this step left as it was
+                    logger.debug("two skins: a step was not cut (%s)", exc)
+                    refused["a step could not be cut"] += 1
+                    continue
+                if len(pieces) < 2:
+                    continue                 # (the edge only touches b: nothing lies over it)
+                keep = [pc for pc in pieces if _middles_over(pc, a, t_u) < 0.5]
+                n_b = len([x for x in _edges_of(b) if not BRep_Tool.Degenerated_s(x)])
+                if not keep or len(keep) == len(pieces) or not all(BRepCheck_Analyzer(pc).IsValid() for pc in keep) \
+                        or any(len(_edges_of(pc)) > n_b + 2 for pc in keep):
+                    refused["a step's cut left no clear piece to take away"] += 1
+                    continue
+                if STEP_ONTO and len(keep) == 1:
+                    moved = _onto_edge(keep[0], e, t_u)
+                    if moved is not None and _fits(moved, [keep[0]], [f for f in faces if not f.IsSame(b)], t_u) \
+                            is None:
+                        keep = [moved]
+                done.add(frozenset((src[k], src[j])))
+                faces[j:j + 1] = keep
+                src[j:j + 1] = [src[j]] * len(keep)
+                if j < k:
+                    k += len(keep) - 1
+                cut = True
+                n += 1
+                break
+            if cut:
+                break
+        if not cut:
+            k += 1
+    return faces, src, n
+
+
 def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
     """SURF-22 (notes above): (the bridge faces, a record) in own units. The record: `made` [(the mid-face it starts
     from, its length, its widest gap)], `kinds` {kind: count}, `refused` {why: count}."""
@@ -1363,18 +1617,27 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
     refused: Counter = Counter()
     kinds: Counter = Counter()
     n_cut, src = 0, None
+    n_ov = n_step = 0
     out, made, kind_of = [], [], []
 
     def pack():
         """(the faces, the record) as handed back for the work done so far."""
         k_ = Counter({k: v for k, v in kinds.items() if v > 0})
-        if n_cut > 0:
-            k_["overlap cut back"] = n_cut
+        if n_ov > 0:
+            k_["overlap cut back"] = n_ov
+        if n_step > 0:
+            k_["step cut back"] = n_step
         return [*(mids if n_cut else []), *out], {"made": list(made), "kinds": dict(k_), "refused": dict(refused),
                                                   "mids_from": src if n_cut else None}
 
     if OVERLAP_CUT:
-        mids, src, n_cut = _cut_overlaps(list(mids), t_u, refused)
+        mids, src, n_ov = _cut_overlaps(list(mids), t_u, refused)
+        n_cut = n_ov
+    if STEP_CUT:
+        mids, src_s, n_step = _cut_steps(list(mids), t_u, refused)
+        if n_step:
+            src = [(src[i] if src is not None else i) for i in src_s]
+            n_cut += n_step
     _checkpoint(*pack())
 
     def vx(p):
@@ -1491,7 +1754,16 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
             flip = np.linalg.norm(pa[0] - pb[-1]) + np.linalg.norm(pa[-1] - pb[0])
             pb_al = pb if same <= flip else pb[::-1]
             if not off_faces(pa, pb_al, fa, fb):
-                refused["the faces lie over each other (a step)"] += 1
+                # (a step when an edge lies over the other face - else the two edges lie side by side, the crossing
+                # running along one face: told apart, so a run says which it met)
+                lap = max(float(np.mean(_over(pa, mids[fb], t_u))), float(np.mean(_over(pb, mids[fa], t_u))))
+                refused["the faces lie over each other (a step)" if lap >= STEP_SHARE else
+                        "the edges lie side by side, not facing (the gap runs along a face)"] += 1
+                logger.debug("two skins: a step: mid-faces %d and %d, edges %.1f and %.1f long, %.2f to %.2f apart",
+                             fa, fb, float(np.sum(np.linalg.norm(np.diff(pa, axis=0), axis=1))),
+                             float(np.sum(np.linalg.norm(np.diff(pb, axis=0), axis=1))),
+                             float(np.min(np.linalg.norm(pa - pb_al, axis=1))),
+                             float(np.max(np.linalg.norm(pa - pb_al, axis=1))))
                 continue
             ends = (np.linalg.norm(pa[0] - pb_al[0]), np.linalg.norm(pa[-1] - pb_al[-1]))
             if bridge(ea, eb, fa, pa, pb, "wedge" if min(ends) <= tip else "slot"):
@@ -1813,7 +2085,7 @@ def _knot_patches(faces: list, seeds, t_u: float, n_mid: int = 0, slots=()) -> t
             except Exception as exc:  # noqa: BLE001 - this end kept as its edges
                 logger.debug("two skins: a band's end was not made one curve (%s)", exc)
     # 4. the patches: corners first (their sides the new curves), a band then on its own sides
-    patches, kinds_out, done_c = [], [], {}
+    patches, kinds_out, done_c, groups_out = [], [], {}, []
     for ci, (group, es) in enumerate(corners):
         loop = list(es)
         for (cj, edge, chain) in joint.values():
@@ -1832,6 +2104,7 @@ def _knot_patches(faces: list, seeds, t_u: float, n_mid: int = 0, slots=()) -> t
             continue
         done_c[ci] = patch
         patches.append(patch)
+        groups_out.append(group)
         kinds_out.append("corner made one patch")
     for bi, (group, longs, ends) in enumerate(bands):
         loop = [longs[0], longs[1]]
@@ -1854,6 +2127,7 @@ def _knot_patches(faces: list, seeds, t_u: float, n_mid: int = 0, slots=()) -> t
                     if redo is None:
                         patches.pop(k_)
                         kinds_out.pop(k_)
+                        groups_out.pop(k_)
                         taken -= corners[ci][0]
                     else:
                         patches[k_] = redo
@@ -1862,8 +2136,97 @@ def _knot_patches(faces: list, seeds, t_u: float, n_mid: int = 0, slots=()) -> t
             taken -= group
             continue
         patches.append(patch)
+        groups_out.append(group)
         kinds_out.append("band made one face")
-    return taken, patches, dict(refused), kinds_out
+    # 5. the hard rule: a patch stands in for its faces only when it meshes and sews into their place
+    keep_p, keep_k = [], []
+    for patch, group, kind in zip(patches, groups_out, kinds_out, strict=True):
+        why = _fits(patch, [faces[k] for k in sorted(group)], faces, t_u)
+        if why is not None:
+            logger.info("two skins: a %s was not put in (%s): its %d faces kept", kind.split(" made")[0], why,
+                        len(group))
+            refused[f"a {kind.split(' made')[0]}'s patch was not put in ({why.split(' (')[0]}): its faces kept"] += 1
+            taken -= group
+            continue
+        keep_p.append(patch)
+        keep_k.append(kind)
+    return taken, keep_p, dict(refused), keep_k
+
+
+def _free_length(faces: list, floor: float) -> float:
+    """The length of the free edges of `faces` sewn at `floor` (own units)."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
+    from OCP.GCPnts import GCPnts_AbscissaPoint
+
+    sew = BRepBuilderAPI_Sewing(floor)
+    for f in faces:
+        sew.Add(f)
+    sew.Perform()
+    total = 0.0
+    for k in range(1, sew.NbFreeEdges() + 1):
+        try:
+            total += float(GCPnts_AbscissaPoint.Length_s(BRepAdaptor_Curve(sew.FreeEdge(k))))
+        except Exception as exc:  # noqa: BLE001 - a degenerate edge: no length
+            logger.debug("two skins: a free edge had no length (%s)", exc)
+    return total
+
+
+def _meshes(face, t_u: float) -> bool:
+    """The face meshes: OCC's own mesher covers it (its triangles' area within 3% of the face's own)."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.TopLoc import TopLoc_Location
+
+    from meshpipeline.cad import midsurface as ms
+
+    try:
+        BRepMesh_IncrementalMesh(face, 0.1 * t_u, False, 0.3)
+        tri = BRep_Tool.Triangulation_s(face, TopLoc_Location())
+    except Exception:  # noqa: BLE001 - not meshed
+        return False
+    if tri is None or tri.NbTriangles() == 0:
+        return False
+    got = 0.0
+    for k in range(1, tri.NbTriangles() + 1):
+        a, b, c = (np.array(tri.Node(x).Coord()) for x in tri.Triangle(k).Get())
+        got += 0.5 * float(np.linalg.norm(np.cross(b - a, c - a)))
+    want = abs(ms._area(face))
+    return want > 0 and abs(got - want) <= 0.03 * want
+
+
+#: SURF-22, A REPLACEMENT IS PUT IN OR NOTHING IS TAKEN (hard rule). Faces taken into a replacement (a corner's or a
+#: band's one patch, a step's cut face moved onto its neighbour's edge) leave only when the replacement is made, is
+#: meshed by OCC's own mesher over its whole area, and sews into their place: the free edges round it, with every
+#: face beside it, no longer than round the faces it replaces (JOIN_MIN walls of slack). Else the originals stay.
+#: (On the customer part a window showed an empty L-shaped cut-out of about 10 x 15 mm where a knot of small faces
+#: had been: free edges and open length both rose.)
+FIT_SLACK_WALLS = 0.5
+
+
+def _fits(patch, olds: list, faces: list, t_u: float) -> str | None:
+    """None when `patch` may stand in for the faces `olds` among `faces`; else why not."""
+    from meshpipeline.cad import midsurface as ms
+
+    floor = JOIN_MIN * t_u
+    if patch is None or patch.IsNull():
+        return "not made"
+    if not _meshes(patch, t_u):
+        return "it did not mesh"
+    lo = np.min([ms._box(f)[0] for f in olds], axis=0) - JOIN_WALLS * t_u
+    hi = np.max([ms._box(f)[1] for f in olds], axis=0) + JOIN_WALLS * t_u
+    near = []
+    for f in faces:
+        if any(f.IsSame(o) for o in olds):
+            continue
+        b_lo, b_hi = ms._box(f)
+        if np.all(b_lo <= hi) and np.all(lo <= b_hi):
+            near.append(f)
+    before = _free_length([*olds, *near], floor)
+    after = _free_length([patch, *near], floor)
+    if after > before + FIT_SLACK_WALLS * t_u:
+        return f"it did not sew in their place ({after - before:.2f} more free edge)"
+    return None
 
 
 def _loop_of(grp: list, floor: float) -> list | None:
@@ -1896,9 +2259,10 @@ def _loop_of(grp: list, floor: float) -> list | None:
     return es or None
 
 
-def _fill_patch(es: list, grp: list, t_u: float):
-    """(one filling patch on the loop `es` through points of the faces `grp`, None) or (None, why): kept only when
-    valid, within CORNER_DEV walls of the faces and within CORNER_AREA of their area."""
+def _fill_patch(es: list, grp: list, t_u: float, dev_max: float | None = None, clear: float = 0.15):
+    """(one filling patch on the loop `es` through points of the faces `grp` - those more than `clear` walls off the
+    loop - None) or (None, why): kept only when valid, within CORNER_DEV walls of the faces (`dev_max` own units, when
+    given) and within CORNER_AREA of their area."""
     from OCP.BRep import BRep_Tool
     from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
     from OCP.BRepCheck import BRepCheck_Analyzer
@@ -1924,7 +2288,7 @@ def _fill_patch(es: list, grp: list, t_u: float):
     pts = np.array(inner).reshape(-1, 3)
     if len(pts):
         d_rim = np.min(np.linalg.norm(pts[:, None, :] - rim[None, :, :], axis=2), axis=1)
-        pts = pts[d_rim > 0.15 * t_u]
+        pts = pts[d_rim > clear * t_u]
         _, ui = np.unique(np.round(pts / (0.01 * t_u)), axis=0, return_index=True)
         pts = pts[np.sort(ui)]
         pts = pts[:: max(1, len(pts) // 40)]
@@ -1949,7 +2313,8 @@ def _fill_patch(es: list, grp: list, t_u: float):
         for k in range(1, tri.NbNodes() + 1):
             v = BRepBuilderAPI_MakeVertex(tri.Node(k)).Vertex()
             dev = max(dev, min(float(BRepExtrema_DistShapeShape(v, f).Value()) for f in grp))
-    if not (CORNER_AREA[0] * a_old <= a_new <= CORNER_AREA[1] * a_old) or dev > CORNER_DEV * t_u:
+    lim = CORNER_DEV * t_u if dev_max is None else dev_max
+    if not (CORNER_AREA[0] * a_old <= a_new <= CORNER_AREA[1] * a_old) or dev > lim:
         logger.debug("two skins: a patch strayed (area %.2f for %.2f, %.2f off)", a_new, a_old, dev)
         return None, "one patch strayed from its faces"
     return patch, None

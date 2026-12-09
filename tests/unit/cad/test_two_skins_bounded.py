@@ -115,9 +115,76 @@ def test_surf22_mid_faces_a_wall_apart_are_bridged_and_sew_into_one():
     assert _joined_edges(mids) == 0 and _joined_edges([*mids, made[0]]) == 2  # the bridge sewn to both sides
 
 
-def test_surf22_a_gap_wider_than_a_wall_or_faces_over_each_other_are_left():
+def test_surf22_a_gap_wider_than_a_wall_is_left():
     assert TS._bridges([_plate(0.0, 10.0), _plate(16.0, 26.0)], 4.0)[0] == []  # 6 apart, wall 4
-    assert TS._bridges([_plate(0.0, 10.0), _plate(5.0, 15.0, z=2.0)], 4.0)[0] == []  # a step: one over the other
+
+
+def _poly(pts):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon
+    from OCP.gp import gp_Pnt
+
+    poly = BRepBuilderAPI_MakePolygon()
+    for p in pts:
+        poly.Add(gp_Pnt(*p))
+    poly.Close()
+    return BRepBuilderAPI_MakeFace(poly.Wire(), True).Face()
+
+
+def _free_edges(faces, tol) -> int:
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
+
+    sew = BRepBuilderAPI_Sewing(tol)
+    for f in faces:
+        sew.Add(f)
+    sew.Perform()
+    return sew.NbFreeEdges()
+
+
+@pytest.mark.parametrize(("length", "over", "h"), [(15.0, 0.7, 0.2), (50.0, 2.0, 0.6), (150.0, 3.8, 1.5)])
+def test_surf22_a_step_is_cut_back_and_shares_one_seam(length, over, h):
+    from meshpipeline.cad import midsurface as ms
+
+    t = 4.15
+    a = _poly([(0, 0, 0), (50, 0, 0), (50, length, 0), (0, length, 0)])
+    b = _poly([(50, 0, 0), (100, 0, 0), (100 - over, length, h), (50 - over, length, h)])   # over a by 0 to `over`
+    assert _free_edges([a, b], TS.JOIN_MIN * t) == 8                  # (as made: no seam)
+    made, rec = TS._bridges([a, b], t)
+    assert rec["kinds"] == {"step cut back": 1} and rec["mids_from"] == [0, 1] and len(made) == 2, rec
+    assert _free_edges(made, TS.JOIN_MIN * t) == 6                    # (one seam: only the sheet's own rim free)
+    assert abs(ms._area(made[1])) == pytest.approx(abs(ms._area(b)) - 0.5 * over * length, rel=0.03)
+
+
+def test_surf22_two_faces_crossing_at_a_shallow_angle_are_no_step():
+    a = _poly([(0, 0, 0), (50, 0, 0), (50, 30, 0), (0, 30, 0)])
+    b = _poly([(49.8, 0, 0.05), (100, 0, 8.0), (100, 30, 8.0), (49.8, 30, 0.05)])   # a V, 9 degrees: no lap
+    _made, rec = TS._bridges([a, b], 4.15)
+    assert "step cut back" not in rec["kinds"]
+
+
+def test_surf22_a_patch_that_does_not_sew_in_its_faces_place_leaves_them_all(monkeypatch):
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+
+    frame = _holed(BRepPrimAPI_MakeBox(gp_Pnt(12.0, 12.0, -1.0), 6.0, 6.0, 2.0).Shape())    # a 6 x 6 hole; wall 4
+    quads = [_plate(x, x + 3.0, y0=y, y1=y + 3.0) for x in (12.0, 15.0) for y in (12.0, 15.0)]
+    real = TS._fill_patch
+    # (a patch made, valid, but only over part of the knot: put in, it would leave an L-shaped hole)
+    monkeypatch.setattr(TS, "_fill_patch", lambda es, grp, t_u, **kw: (_plate(12.0, 15.0, y0=12.0, y1=18.0), None))
+    taken, patches, why, _k = TS._knot_patches([frame, *quads], [1], 4.0)
+    assert taken == set() and patches == [], why
+    assert any("its faces kept" in w for w in why)
+    monkeypatch.setattr(TS, "_fill_patch", real)
+    taken, patches, _why, _k = TS._knot_patches([frame, *quads], [1], 4.0)
+    assert taken == {1, 2, 3, 4} and len(patches) == 1                # (the right patch: put in)
+    assert _free_edges([frame, *patches], 1e-3) == 4                  # (sewn: only the frame's outer rim free)
+
+
+def test_surf22_a_patch_that_does_not_mesh_is_not_put_in(monkeypatch):
+    strip = _plate(0.0, 30.0, y0=10.0, y1=13.0)
+    below, above = _plate(0.0, 30.0, y0=8.0, y1=10.0), _plate(0.0, 30.0, y0=13.0, y1=15.0)
+    monkeypatch.setattr(TS, "_meshes", lambda face, t_u: False)
+    taken, patches, why, _k = TS._knot_patches([strip, below, above], [], 4.0, n_mid=1, slots=[1, 2])
+    assert taken == set() and patches == [] and any("did not mesh" in w for w in why), why
 
 
 def test_surf22_one_edge_against_two_is_cut_at_the_far_vertex_and_bridged_both_ways():
