@@ -1138,6 +1138,11 @@ NOTCH_ROUND = 0.08                           # a loop whose radius varies less t
 CORNER_ONE = True
 CORNER_DEV = 0.25
 CORNER_AREA = (0.9, 1.2)
+#: ... and a band - a narrow four-sided mid-face (at most NOTCH_WALLS walls across, STRIP_LONG_WALLS times as long)
+#: with the bridges along its long sides - is made one face the same way, its ends one curve each where they run
+#: along a corner patch: a bridge between two mid-faces counted apart (16 and 18 along 64 mm) was a row of triangles
+BAND_ONE = True
+STRIP_LONG_WALLS = 1.5
 JOIN_DEADLINE_S = 60.0                       # (SURF-21b: CPU seconds in one unit of the junctions work)
 
 
@@ -1535,8 +1540,9 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
     # 4. each corner's knot of small faces round a notch patch made one patch
     n_mid = len(mids)
     if CORNER_ONE and notches:
-        drop, patches, why_c = _corner_patches([*mids, *out], range(len(out) - len(notches) + n_mid,
-                                                                         len(out) + n_mid), t_u)
+        drop, patches, why_c, p_kinds = _knot_patches(
+            [*mids, *out], range(len(out) - len(notches) + n_mid, len(out) + n_mid), t_u, n_mid=n_mid,
+            slots=[n_mid + j for j, k in enumerate(kind_of) if k in ("slot", "wedge")])
         refused.update(why_c)
         if drop:
             keep_m = [i for i in range(n_mid) if i not in drop]
@@ -1556,10 +1562,10 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
                 out_.append(f)
                 made_.append((at[fa] if fa in at else (nearest_kept(f) if fa >= 0 else -1), m[1], m[2]))
                 kind_.append(k)
-            for p in patches:
+            for p, pk in zip(patches, p_kinds, strict=True):
                 out_.append(p)
                 made_.append((nearest_kept(p), 0.0, 0.0))
-                kind_.append("corner made one patch")
+                kind_.append(pk)
             src = [src[i] for i in keep_m] if n_cut else keep_m
             mids, out, made, kind_of = mids_, out_, made_, kind_
             n_cut = n_cut or -1                  # (the mid-faces handed back: some were taken into a corner patch)
@@ -1609,27 +1615,31 @@ def _centre(f) -> np.ndarray:
 def _corner_patches(faces: list, seeds, t_u: float) -> tuple[set, list, dict]:
     """SURF-22 (CORNER_ONE): (the indices of `faces` taken into corner patches, the patches, why others were not
     made {why: count}). Each seed (a notch patch) and the small faces joined to it, edge to edge, become one patch."""
+    taken, patches, why, _kinds = _knot_patches(faces, seeds, t_u)
+    return taken, patches, why
+
+
+def _knot_patches(faces: list, seeds, t_u: float, n_mid: int = 0, slots=()) -> tuple[set, list, dict, list]:
+    """SURF-22 (CORNER_ONE, BAND_ONE): (the indices of `faces` taken, the patches, why others were not made, each
+    patch's kind). Corners: each seed (a notch patch) and the small faces joined to it. Bands (BAND_ONE): each
+    narrow four-sided mid-face (of the first `n_mid`) with the bridges (`slots`) along its long sides. A band's end
+    that runs along a corner patch's side is one new curve, shared by both: the band is then a plain four-sided
+    strip and the corner a plain three-sided patch (a band's three short ends against the corner's nine sides left
+    a bridge's two long sides at 16 and 18 elements: a row of triangles along it)."""
     from collections import Counter
 
     from OCP.BRep import BRep_Tool
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex, BRepBuilderAPI_Sewing
-    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeVertex
     from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-    from OCP.BRepMesh import BRepMesh_IncrementalMesh
-    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeFilling
-    from OCP.GeomAbs import GeomAbs_C0
+    from OCP.GeomAbs import GeomAbs_C2
+    from OCP.GeomAPI import GeomAPI_PointsToBSpline
     from OCP.gp import gp_Pnt
-    from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_WIRE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopLoc import TopLoc_Location
-    from OCP.TopoDS import TopoDS
-
-    from meshpipeline.cad import midsurface as ms
+    from OCP.TColgp import TColgp_Array1OfPnt
 
     refused: Counter = Counter()
     lim, floor = NOTCH_WALLS * t_u, JOIN_MIN * t_u
     seeds = list(seeds)
+    slots = set(slots)
     boxes = []
     for f in faces:
         from OCP.Bnd import Bnd_Box
@@ -1652,6 +1662,9 @@ def _corner_patches(faces: list, seeds, t_u: float) -> tuple[set, list, dict]:
                           if not BRep_Tool.Degenerated_s(e)]
         return samples[i]
 
+    def on(pts, shape) -> bool:
+        return all(float(BRepExtrema_DistShapeShape(vx(p), shape).Value()) <= floor for p in pts)
+
     def touch(i, j) -> bool:
         """Faces i and j share an edge: one of i's edges lies on j's boundary all along (within JOIN_MIN walls)."""
         if not (np.all(boxes[j][0] - floor <= boxes[i][1]) and np.all(boxes[i][0] - floor <= boxes[j][1])):
@@ -1662,8 +1675,12 @@ def _corner_patches(faces: list, seeds, t_u: float) -> tuple[set, list, dict]:
                 return True
         return False
 
+    def same_edge(a, b) -> bool:
+        return on(_edge_samples(a, 5)[0], b) and on(_edge_samples(b, 5)[0], a)
+
+    # 1. the corners' groups and their loops
     taken: set = set()
-    patches = []
+    corners = []                                      # [(group, loop edges)]
     for s in seeds:
         if s in taken or not small[s] or _unit("a corner's small faces"):
             continue
@@ -1676,73 +1693,233 @@ def _corner_patches(faces: list, seeds, t_u: float) -> tuple[set, list, dict]:
                     todo.append(j)
         if len(group) < 3:
             continue                                   # (a notch patch with one or two neighbours: nothing to join)
-        grp = [faces[i] for i in sorted(group)]
-        sew = BRepBuilderAPI_Sewing(floor)
-        for f in grp:
-            sew.Add(f)
-        sew.Perform()
-        fb = ShapeAnalysis_FreeBounds(sew.SewedShape(), floor, False, False)
-        wires = []
-        ex = TopExp_Explorer(fb.GetClosedWires(), TopAbs_WIRE)
-        while ex.More():
-            wires.append(TopoDS.Wire_s(ex.Current()))
-            ex.Next()
-        if len(wires) != 1 or not fb.GetOpenWires().IsNull() and TopExp_Explorer(fb.GetOpenWires(), TopAbs_EDGE).More():
+        es = _loop_of([faces[i] for i in sorted(group)], floor)
+        if es is None:
             refused["a corner's small faces do not close round one loop"] += 1
             continue
-        es = []
-        e_ex = TopExp_Explorer(wires[0], TopAbs_EDGE)
-        while e_ex.More():
-            es.append(TopoDS.Edge_s(e_ex.Current()))
-            e_ex.Next()
         rim = np.vstack([_edge_samples(e, 40)[0] for e in es])
         if float(np.linalg.norm(rim.max(axis=0) - rim.min(axis=0))) > lim:
             refused["a corner's small faces span more than a notch"] += 1
             continue
-        # (points of the faces themselves, off the rim, hold the patch to the corner: a plate on the loop alone
-        # bulged 1.2 walls off it)
-        inner = []
-        for f in grp:
-            BRepMesh_IncrementalMesh(f, 0.08 * t_u, False, 0.3)
-            tri = BRep_Tool.Triangulation_s(f, TopLoc_Location())
-            if tri is not None:
-                inner.extend([tri.Node(k).X(), tri.Node(k).Y(), tri.Node(k).Z()] for k in range(1, tri.NbNodes() + 1))
-        pts = np.array(inner).reshape(-1, 3)
-        if len(pts):
-            d_rim = np.min(np.linalg.norm(pts[:, None, :] - rim[None, :, :], axis=2), axis=1)
-            pts = pts[d_rim > 0.15 * t_u]
-            _, ui = np.unique(np.round(pts / (0.01 * t_u)), axis=0, return_index=True)
-            pts = pts[np.sort(ui)]
-            pts = pts[:: max(1, len(pts) // 40)]
-        try:
-            mk = BRepOffsetAPI_MakeFilling(3, 15, 2, False, 1e-5, 1e-4, 1e-2, 0.1, 8, 9)
-            for p in pts:
-                mk.Add(gp_Pnt(*map(float, p)))
-            for e in es:
-                mk.Add(e, GeomAbs_C0)
-            mk.Build()
-            patch = TopoDS.Face_s(mk.Shape()) if mk.IsDone() else None
-        except Exception as exc:  # noqa: BLE001 - this corner left as its faces
-            logger.debug("two skins: a corner was not made one patch (%s)", exc)
-            patch = None
-        if patch is None or patch.IsNull() or not BRepCheck_Analyzer(patch).IsValid():
-            refused["a corner's one patch could not be made"] += 1
-            continue
-        a_new, a_old = abs(ms._area(patch)), sum(abs(ms._area(f)) for f in grp)
-        BRepMesh_IncrementalMesh(patch, 0.08 * t_u, False, 0.3)
-        tri = BRep_Tool.Triangulation_s(patch, TopLoc_Location())
-        dev = 0.0
-        if tri is not None:
-            for k in range(1, tri.NbNodes() + 1):
-                v = BRepBuilderAPI_MakeVertex(tri.Node(k)).Vertex()
-                dev = max(dev, min(float(BRepExtrema_DistShapeShape(v, f).Value()) for f in grp))
-        if not (CORNER_AREA[0] * a_old <= a_new <= CORNER_AREA[1] * a_old) or dev > CORNER_DEV * t_u:
-            logger.debug("two skins: a corner's one patch strayed (area %.2f for %.2f, %.2f off)", a_new, a_old, dev)
-            refused["a corner's one patch strayed from its faces"] += 1
-            continue
+        corners.append((group, es))
         taken |= group
+    # 2. the bands: a narrow four-sided mid-face and the bridges along its long sides
+    bands = []                                        # [(group, long edges, [end chain, end chain])]
+    if BAND_ONE:
+        for i in range(n_mid):
+            if i in taken or _unit("a band of bridges"):
+                continue
+            es_i = [e for e in _edges_of(faces[i]) if not BRep_Tool.Degenerated_s(e)]
+            if len(es_i) != 4:
+                continue
+            ln = [float(np.linalg.norm(np.diff(_edge_samples(e, 17)[0], axis=0), axis=1).sum()) for e in es_i]
+            order = np.argsort(ln)
+            if ln[order[1]] > lim or ln[order[2]] < STRIP_LONG_WALLS * ln[order[1]]:
+                continue                               # (not narrow, or not long)
+            group = {i} | {j for j in slots if j not in taken and touch(j, i)}
+            if len(group) < 2:
+                continue
+            es = _loop_of([faces[k] for k in sorted(group)], floor)
+            if es is None:
+                refused["a band's faces do not close round one loop"] += 1
+                continue
+            le = [float(np.linalg.norm(np.diff(_edge_samples(e, 17)[0], axis=0), axis=1).sum()) for e in es]
+            longs = [k for k, x in enumerate(le) if x >= 0.5 * max(le)]
+            if len(longs) != 2:
+                refused["a band's loop has no two long sides"] += 1
+                continue
+            a_, b_ = longs
+            ends = [[es[k] for k in range(a_ + 1, b_)], [es[k % len(es)] for k in range(b_ + 1, a_ + len(es))]]
+            if not all(ends):
+                refused["a band's loop has no two ends"] += 1
+                continue
+            bands.append((group, [es[a_], es[b_]], ends))
+            taken |= group
+    # 3. each band end that runs along a corner's side: one new curve for both
+    joint: dict = {}                                  # (band, end) -> (corner, the new edge, the end's edges)
+
+    def merged(chain):
+        """One edge through a chain of edges, in order (each turned to follow on)."""
+        runs = [_edge_samples(e, 13)[0] for e in chain]
+        pts = [runs[0]]
+        if len(runs) > 1 and min(np.linalg.norm(runs[0][0] - runs[1][[0, -1]], axis=1)) < \
+                min(np.linalg.norm(runs[0][-1] - runs[1][[0, -1]], axis=1)):
+            pts[0] = runs[0][::-1]
+        for r in runs[1:]:
+            if np.linalg.norm(pts[-1][-1] - r[-1]) < np.linalg.norm(pts[-1][-1] - r[0]):
+                r = r[::-1]
+            pts.append(r[1:])
+        p_ = np.vstack(pts)
+        arr = TColgp_Array1OfPnt(1, len(p_))
+        for k, q in enumerate(p_):
+            arr.SetValue(k + 1, gp_Pnt(*map(float, q)))
+        return BRepBuilderAPI_MakeEdge(GeomAPI_PointsToBSpline(arr, 3, 8, GeomAbs_C2, 1e-3 * t_u).Curve()).Edge()
+
+    def free_end(chain, group) -> bool:
+        """No face but the band's own lies along this end: the sheet's own rim there."""
+        for e in chain:
+            pts = _edge_samples(e, 5)[0]
+            lo_, hi_ = pts.min(axis=0) - floor, pts.max(axis=0) + floor
+            for k in range(len(faces)):
+                if k in group or not (np.all(boxes[k][0] <= hi_) and np.all(lo_ <= boxes[k][1])):
+                    continue
+                if on(pts, faces[k]):
+                    return False
+        return True
+
+    for bi, (g_, _l, ends) in enumerate(bands):
+        for ei, chain in enumerate(ends):
+            if len(chain) < 2:
+                continue
+            ci = next((ci for ci, (_cg, ces) in enumerate(corners)
+                       if all(any(same_edge(e, c) for c in ces) for e in chain)), None)
+            if ci is None and not free_end(chain, g_):
+                continue                               # (another face along it: the end kept as its edges)
+            try:
+                joint[(bi, ei)] = (-1 if ci is None else ci, merged(chain), chain)
+            except Exception as exc:  # noqa: BLE001 - this end kept as its edges
+                logger.debug("two skins: a band's end was not made one curve (%s)", exc)
+    # 4. the patches: corners first (their sides the new curves), a band then on its own sides
+    patches, kinds_out, done_c = [], [], {}
+    for ci, (group, es) in enumerate(corners):
+        loop = list(es)
+        for (cj, edge, chain) in joint.values():
+            if cj == ci:
+                loop = [e for e in loop if not any(same_edge(e, c) for c in chain)] + [edge]
+        patch, why = _fill_patch(loop, [faces[k] for k in sorted(group)], t_u)
+        if patch is None and len(loop) != len(es):      # (the new curves refused: the corner on its own edges)
+            for key in [k for k, v in joint.items() if v[0] == ci]:
+                del joint[key]
+            patch, why = _fill_patch(list(es), [faces[k] for k in sorted(group)], t_u)
+        if patch is None:
+            for key in [k for k, v in joint.items() if v[0] == ci]:
+                del joint[key]
+            refused[f"a corner's {why}"] += 1
+            taken -= group
+            continue
+        done_c[ci] = patch
         patches.append(patch)
-    return taken, patches, dict(refused)
+        kinds_out.append("corner made one patch")
+    for bi, (group, longs, ends) in enumerate(bands):
+        loop = [longs[0], longs[1]]
+        for ei, chain in enumerate(ends):
+            j_ = joint.get((bi, ei))
+            loop += [j_[1]] if j_ is not None else list(chain)
+        patch, why = _fill_patch(loop, [faces[k] for k in sorted(group)], t_u)
+        if patch is None:
+            if any((bi, ei) in joint for ei in (0, 1)):
+                # (the corner already holds the new curve: this band left as made would open there - so that
+                # corner is made again on its own edges)
+                for ei in (0, 1):
+                    j_ = joint.pop((bi, ei), None)
+                    if j_ is None or j_[0] not in done_c:
+                        continue
+                    ci = j_[0]
+                    old = done_c.pop(ci)
+                    k_ = next(k for k, p in enumerate(patches) if p is old)
+                    redo, _w = _fill_patch(list(corners[ci][1]), [faces[k] for k in sorted(corners[ci][0])], t_u)
+                    if redo is None:
+                        patches.pop(k_)
+                        kinds_out.pop(k_)
+                        taken -= corners[ci][0]
+                    else:
+                        patches[k_] = redo
+                        done_c[ci] = redo
+            refused[f"a band's {why}"] += 1
+            taken -= group
+            continue
+        patches.append(patch)
+        kinds_out.append("band made one face")
+    return taken, patches, dict(refused), kinds_out
+
+
+def _loop_of(grp: list, floor: float) -> list | None:
+    """The edges, in order, of the one closed loop round the faces `grp` sewn at `floor`; None when they do not
+    close round one loop."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
+    from OCP.BRepTools import BRepTools_WireExplorer
+    from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_WIRE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    sew = BRepBuilderAPI_Sewing(floor)
+    for f in grp:
+        sew.Add(f)
+    sew.Perform()
+    fb = ShapeAnalysis_FreeBounds(sew.SewedShape(), floor, False, False)
+    wires = []
+    ex = TopExp_Explorer(fb.GetClosedWires(), TopAbs_WIRE)
+    while ex.More():
+        wires.append(TopoDS.Wire_s(ex.Current()))
+        ex.Next()
+    if len(wires) != 1 or not fb.GetOpenWires().IsNull() and TopExp_Explorer(fb.GetOpenWires(), TopAbs_EDGE).More():
+        return None
+    es = []
+    w_ex = BRepTools_WireExplorer(wires[0])
+    while w_ex.More():
+        es.append(TopoDS.Edge_s(w_ex.Current()))
+        w_ex.Next()
+    return es or None
+
+
+def _fill_patch(es: list, grp: list, t_u: float):
+    """(one filling patch on the loop `es` through points of the faces `grp`, None) or (None, why): kept only when
+    valid, within CORNER_DEV walls of the faces and within CORNER_AREA of their area."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeFilling
+    from OCP.GeomAbs import GeomAbs_C0
+    from OCP.gp import gp_Pnt
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopoDS import TopoDS
+
+    from meshpipeline.cad import midsurface as ms
+
+    rim = np.vstack([_edge_samples(e, 40)[0] for e in es])
+    # (points of the faces themselves, off the rim, hold the patch to them: a plate on the loop alone bulged 1.2
+    # walls off a corner)
+    inner = []
+    for f in grp:
+        BRepMesh_IncrementalMesh(f, 0.08 * t_u, False, 0.3)
+        tri = BRep_Tool.Triangulation_s(f, TopLoc_Location())
+        if tri is not None:
+            inner.extend([tri.Node(k).X(), tri.Node(k).Y(), tri.Node(k).Z()] for k in range(1, tri.NbNodes() + 1))
+    pts = np.array(inner).reshape(-1, 3)
+    if len(pts):
+        d_rim = np.min(np.linalg.norm(pts[:, None, :] - rim[None, :, :], axis=2), axis=1)
+        pts = pts[d_rim > 0.15 * t_u]
+        _, ui = np.unique(np.round(pts / (0.01 * t_u)), axis=0, return_index=True)
+        pts = pts[np.sort(ui)]
+        pts = pts[:: max(1, len(pts) // 40)]
+    try:
+        mk = BRepOffsetAPI_MakeFilling(3, 15, 2, False, 1e-5, 1e-4, 1e-2, 0.1, 8, 9)
+        for p in pts:
+            mk.Add(gp_Pnt(*map(float, p)))
+        for e in es:
+            mk.Add(e, GeomAbs_C0)
+        mk.Build()
+        patch = TopoDS.Face_s(mk.Shape()) if mk.IsDone() else None
+    except Exception as exc:  # noqa: BLE001 - left as its faces
+        logger.debug("two skins: a patch was not made (%s)", exc)
+        patch = None
+    if patch is None or patch.IsNull() or not BRepCheck_Analyzer(patch).IsValid():
+        return None, "one patch could not be made"
+    a_new, a_old = abs(ms._area(patch)), sum(abs(ms._area(f)) for f in grp)
+    BRepMesh_IncrementalMesh(patch, 0.08 * t_u, False, 0.3)
+    tri = BRep_Tool.Triangulation_s(patch, TopLoc_Location())
+    dev = 0.0
+    if tri is not None:
+        for k in range(1, tri.NbNodes() + 1):
+            v = BRepBuilderAPI_MakeVertex(tri.Node(k)).Vertex()
+            dev = max(dev, min(float(BRepExtrema_DistShapeShape(v, f).Value()) for f in grp))
+    if not (CORNER_AREA[0] * a_old <= a_new <= CORNER_AREA[1] * a_old) or dev > CORNER_DEV * t_u:
+        logger.debug("two skins: a patch strayed (area %.2f for %.2f, %.2f off)", a_new, a_old, dev)
+        return None, "one patch strayed from its faces"
+    return patch, None
 
 
 def _loop_shape(pts: np.ndarray) -> tuple[float, bool]:

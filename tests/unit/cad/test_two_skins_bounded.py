@@ -221,3 +221,13 @@ def test_surf20_a_thin_overrun_is_cut_at_the_skins_rims_with_no_offset_of_a_skin
     monkeypatch.setattr(TS, "_slabs", no_slab)                       # (a bend tighter than the slab: no offset)
     got, cut, past = TS._over_both([mid], a, b, 4.0)
     assert cut and past == 0.0 and sum(abs(ms._area(g)) for g in got) == pytest.approx(96.0, rel=1e-3)
+
+
+def test_surf22_a_narrow_face_with_bridges_along_it_is_made_one_four_sided_face():
+    from meshpipeline.cad import midsurface as ms
+
+    strip = _plate(0.0, 30.0, y0=10.0, y1=13.0)                      # 30 x 3, wall 4: a band
+    below, above = _plate(0.0, 30.0, y0=8.0, y1=10.0), _plate(0.0, 30.0, y0=13.0, y1=15.0)   # its bridges
+    taken, patches, why, kinds = TS._knot_patches([strip, below, above], [], 4.0, n_mid=1, slots=[1, 2])
+    assert taken == {0, 1, 2} and kinds == ["band made one face"], why
+    assert len(TS._edges_of(patches[0])) == 4 and abs(ms._area(patches[0])) == pytest.approx(210.0, rel=0.02)
