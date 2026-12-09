@@ -271,7 +271,8 @@ def _mid_shell(m: md.Model, b: Body, work: Path) -> None:
     record = ms.extract_file(BT._write([b.solid], d / "body.brep"), d, mm_per_unit=1.0)
     if not record.get("surface_faces"):
         raise ValueError("no mid-surface was found")
-    mesh, _applied = sa.mesh_run(d, mm_per_unit=1.0, requirements={"sizes": {"global_mm": float(b.size)}})
+    with sa.repeatable():           # (SHMESH-130: one input, one mesh)
+        mesh, _applied = sa.mesh_run(d, mm_per_unit=1.0, requirements={"sizes": {"global_mm": float(b.size)}})
     if not mesh.n_elements:
         raise ValueError("its mid-surface mesh is empty")
     ids = m.add_nodes(mesh.xyz)

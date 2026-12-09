@@ -116,8 +116,9 @@ def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | 
     req: dict = {"sizes": {"global_mm": float(size_mm)}}
     if quads:
         req["kind"] = dict(QUADS)
-    mesh, applied = sa.mesh_run(work, mm_per_unit=1.0, requirements=req,
-                                surface=work / "cells.brep", record=rec)
+    with sa.repeatable():           # (SHMESH-130: one input, one mesh - no choice reads the clock)
+        mesh, applied = sa.mesh_run(work, mm_per_unit=1.0, requirements=req,
+                                    surface=work / "cells.brep", record=rec)
     ids = {m["id"]: k for k, m in enumerate(rec["mids"])}
     cell = np.array([ids.get(m, -1) for m in mesh.mid], dtype=int)
     flat = Flat(xyz=np.asarray(mesh.xyz, float), quads=np.asarray(mesh.quads, int).reshape(-1, 4),

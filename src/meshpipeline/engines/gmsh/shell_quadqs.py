@@ -977,6 +977,16 @@ CRASH_DEPTH = 9
 #: the fork, at 0% CPU until its time ran out: 150 s a try on a plain plate), not working: it is stopped then, as at its
 #: time. gmsh's mesher in it never waits on anything else (None: only its time stops it)
 FORK_IDLE_S: float | None = 15.0
+#: SHMESH-130: REPEATABLE (shell_adapter.repeatable): a forked try is stopped by the CPU seconds it has used, not by the
+#: wall clock - on a busy machine the satellite side wall's first try ran out of its 118 wall seconds, its frame face
+#: was set aside and the count loop aimed the wall coarser (2,679 quads, 1,080 triangles); quiet, it finished (6,846
+#: and 232). The same work uses the same CPU seconds however busy the machine is. Its wall clock stays as a backstop
+#: at CPU_WALL_X times the limit; the stall watch (FORK_IDLE_S) as before
+CPU_CLOCK = [False]
+CPU_WALL_X = 8.0
+#: (a try's CPU seconds there: well over what a try that ends costs - the bottom plate's first try took about 180 CPU
+#: seconds, so at a 180 s limit it ended in one run and was cut in the next two)
+CPU_TRY_S = 600.0
 
 
 def _cpu_ticks(pid: int) -> int | None:
@@ -994,7 +1004,9 @@ def _read_child(pid: int, r_fd: int, left: float, idle: float | None = None) -> 
     used no CPU for FORK_IDLE_S - or `idle` - seconds: stuck); the child is killed on either."""
     idle_s = FORK_IDLE_S if idle is None else idle
     chunks: list[bytes] = []
-    stop = time.monotonic() + left
+    cpu = bool(CPU_CLOCK[0])
+    hz = float(os.sysconf("SC_CLK_TCK")) if cpu else 1.0
+    stop = time.monotonic() + (left * CPU_WALL_X if cpu else left)
     seen = _cpu_ticks(pid)
     moved = time.monotonic()
     while True:
@@ -1004,6 +1016,11 @@ def _read_child(pid: int, r_fd: int, left: float, idle: float | None = None) -> 
             raise TimeoutError
         ready, _w, _x = select.select([r_fd], [], [], min(wait, 1.0))
         if not ready:
+            if cpu and not chunks:
+                used = _cpu_ticks(pid)
+                if used is not None and used / hz > left:
+                    os.kill(pid, signal.SIGKILL)
+                    raise TimeoutError
             if idle_s and not chunks:
                 now_t = _cpu_ticks(pid)
                 if now_t is None or now_t != seen:
@@ -2065,6 +2082,22 @@ IN_MODEL_TRI_FOLD_SHARE = 0.05
 IN_MODEL_TRI_ALGO = 6
 #: (and at the first mesh's own sizes, not the count loop's scale)
 IN_MODEL_TRI_NEUTRAL = True
+#: SHMESH-136b: such a face that is a plain four-sided patch - four curves, the quad mesher's nodes on each, as many on
+#: each side as on the side across from it - is laid as a mapped grid of quads instead (rows from side to side, the
+#: boundary's own nodes): a pocket floor's middle block of the satellite model's side wall went to a free patch of
+#: triangles, coarser than the rows round it, for one element past the limits
+IN_MODEL_TRI_MAPPED = True
+
+
+def _mappable(gmsh, t: int) -> bool:
+    """SHMESH-136b: face t has four curves, already meshed, and each has as many nodes as the one across from it."""
+    loop = [abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, int(t))], oriented=True)]
+    if len(loop) != 4 or len(set(loop)) != 4:
+        return False
+    n = [len(gmsh.model.mesh.getNodes(1, c, includeBoundary=True)[0]) for c in loop]
+    return min(n) >= 2 and n[0] == n[2] and n[1] == n[3]
+
+
 #: (a narrow ring among them - a face between two closed curves, narrower than its size - is one row of quads
 #: instead: its two curves held at one count, node paired with node across; its triangles could only be needles)
 IN_MODEL_ROWS = True
@@ -2195,6 +2228,11 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
     os.dup2(fd, 2)
     gmsh.option.setNumber("General.Terminal", 1)
     gmsh.option.setNumber("General.Verbosity", 4)
+    if CPU_CLOCK[0]:
+        # (SHMESH-130: one thread - gmsh's threaded surface stage is not repeatable, and a threaded try's CPU seconds
+        # grow with the machine's load)
+        gmsh.option.setNumber("General.NumThreads", 1)
+        gmsh.option.setNumber("Mesh.MaxNumThreads2D", 1)
     gmsh.model.mesh.clear()
     in_chain = {int(c) for ch in (chains or []) for c, _s in ch}
     for c, k in sorted(hold.items()):
@@ -2244,6 +2282,20 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
         # (SHMESH-136: a narrow ring - one row of quads across, its curves' nodes paired; else triangles below)
         if _zip_ring(gmsh, int(t), zip_why):
             zipped.append(int(t))
+    mapped: set[int] = set()
+    if hidden and tri and IN_MODEL_TRI_MAPPED:
+        # (SHMESH-136b: a four-sided face whose sides' counts match is a mapped grid, not triangles)
+        for t in sorted(set(tri) & hidden):
+            try:
+                if _mappable(gmsh, int(t)):
+                    gmsh.model.mesh.setTransfiniteSurface(int(t))
+                    gmsh.model.mesh.setRecombine(2, int(t))
+                    mapped.add(int(t))
+            except Exception as exc:  # noqa: BLE001 - that face as triangles, as before
+                print(f"Info    : SHMESH-136b face {int(t)} not mapped ({exc})", flush=True)
+        tri = set(tri) - mapped
+        if mapped:
+            print(f"Info    : SHMESH-136b {len(mapped)} face(s) as mapped quads", flush=True)
     if hidden:
         gmsh.model.setVisibility([(2, int(t)) for t in sorted(hidden)], 1)
         gmsh.option.setNumber("Mesh.MeshOnlyVisible", 0)
@@ -2299,7 +2351,7 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
     if chains and IN_MODEL_VT_SLIDE:
         _vt_slide(gmsh, chains, caps=chain_caps)
     ents, count = _mesh_ents(gmsh, bool(chains))
-    return {"ents": ents, "count": count, "zipped": zipped, "zip_why": zip_why}
+    return {"ents": ents, "count": count, "zipped": zipped, "zip_why": zip_why, "mapped": sorted(mapped)}
 
 
 def _mesh_ents(gmsh, skip_discrete: bool = False) -> tuple[dict, dict[int, int]]:
@@ -2926,6 +2978,9 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
         return out
     t_end = time.monotonic() + (IN_MODEL_COPY_S * IN_MODEL_TRIES if budget_s is None else float(budget_s))
     try_s = min(IN_MODEL_TRY_S, max(IN_MODEL_TRY_MIN, IN_MODEL_TRY_SHARE * (t_end - time.monotonic())))
+    if CPU_CLOCK[0]:
+        # (SHMESH-130: each try its own CPU seconds, the tries their count - nothing here reads the wall clock)
+        t_end, try_s = math.inf, float(CPU_TRY_S)
     fset = [int(t) for t in faces]
     if first_count is None:
         first_count = 0
@@ -3058,6 +3113,8 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                 break
             tries += 1
             n_new = sum(int(res["count"].get(t, 0)) for t in fset)
+            if res.get("mapped"):
+                out["as_mapped_faces"] = len(res["mapped"])
             out["tries"].append([round(factor, 4), n_new, round(time.monotonic() - t0, 1)])
             off = abs(math.log(max(n_new, 1) / max(first_count, 1)))
             ratio = _size_ratio(res, fset, face_size) if (aim and face_size) else 0.0

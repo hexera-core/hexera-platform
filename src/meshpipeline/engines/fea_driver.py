@@ -650,8 +650,15 @@ def shell_run_limits(run) -> tuple[float, float]:
 
 def shell_env() -> dict[str, str]:
     """SHMESH-31g/21e: the environment a shell or surface run's own process gets - this process's, forwarded whole
-    (shell_adapter.run_following adds that run's two stops)."""
-    return dict(os.environ)
+    (shell_adapter.run_following adds that run's two stops). SHMESH-130: with its hash order pinned
+    (engines/determinism.PYTHON_HASH_SEED) while determinism is on - left to Python, each run's process walked its sets
+    of names in another order, and the satellite look-alike's bottom plate came out 75% or 94% bricks run to run."""
+    from meshpipeline.engines import determinism as D
+
+    env = dict(os.environ)
+    if D.MESH_DETERMINISTIC:
+        env["PYTHONHASHSEED"] = str(D.PYTHON_HASH_SEED)
+    return env
 
 
 MIXED_GATE = "fea_mixed"
