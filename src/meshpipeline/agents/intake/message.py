@@ -990,6 +990,8 @@ async def _settle_geometry_hold(inbound: InboundMessage, db, *, locked, messages
             reply = gh.CHECK_FAILED_LINE
             logger.info("intake message: the part check did not finish - said, with Check again - session=%s",
                         inbound.session_id)
+        if note:
+            reply = f"{note} {reply}"
         await session_repo.append_message(db, inbound.session_id, "assistant", reply)
         return MessageOutcome(status=MessageStatus.geometry_hold, reply=reply,
                               transition=GateTransition(revision=revision))
@@ -1009,6 +1011,8 @@ async def _settle_geometry_hold(inbound: InboundMessage, db, *, locked, messages
 
         # in the words the part is being checked under: the ones before this message
         reply = gh.wait_reply(thermal, None if thermal else pm.reading_for(messages[:-1]))
+        if note:
+            reply = f"{note} {reply}"           # a note this turn owes (UNIT-6) is never swallowed by the hold
         await session_repo.append_message(db, inbound.session_id, "assistant", reply)
         logger.info("intake message: still held for the geometry check - session=%s", inbound.session_id)
         return MessageOutcome(status=MessageStatus.geometry_hold, reply=reply,
@@ -1030,6 +1034,8 @@ async def _settle_geometry_hold(inbound: InboundMessage, db, *, locked, messages
         # (THROUGH OR AROUND is never asked here, before the naming: the naming decides it again with these
         # words and the pictures, and the question follows only what is still undecided then - ask_flow_kind)
         if question:
+            if note:
+                question = f"{note} {question}"
             await session_repo.append_message(db, inbound.session_id, "assistant", question)
             logger.info("intake message: the purpose is unclear (%s) - asked once - session=%s",
                         reading.why, inbound.session_id)
@@ -1100,12 +1106,31 @@ async def _settle_unit_change(inbound: InboundMessage, db, *, locked, messages: 
     unit = uc.stated_unit(inbound.content)
     if unit is None:
         return None
-    from meshpipeline.application.unit_change import UnitChangeError, UnitFixed, change_unit
+    from meshpipeline.application.unit_change import FileUnitKept, UnitChangeError, UnitFixed, change_unit
 
     try:
         change = await change_unit(db, locked, owner_id=inbound.owner_id,
                                    organization_id=inbound.organization_id, unit=unit,
-                                   session_repo=session_repo, where="chat")
+                                   session_repo=session_repo, where="chat", message=inbound.content)
+    except FileUnitKept as kept:
+        # UNIT-6: THE FILE STATES ITS UNIT, and the typed one is the unit the person works in - nothing is re-read.
+        # The one sentence with both sizes is said on this very turn: as the geometry hold's note when the part is
+        # being checked (the hold used to swallow the unit reply whole), alone when the message only states the
+        # unit, and before the rest of the turn otherwise.
+        said = kept.reply()
+        await session_repo.set_intake_gate(db, inbound.session_id,
+                                           kept.gate(gate if gate is not None else getattr(locked, "intake_gate", None)))
+        logger.info("intake message: %s typed, the file states %s - kept the file's (%s) - session=%s",
+                    kept.said_unit.value, kept.file_unit.value, kept.args[0], inbound.session_id)
+        hold = await _settle_geometry_hold(inbound, db, locked=locked, messages=messages, revision=revision,
+                                           session_repo=session_repo, logger=logger, note=said)
+        if hold is not None:
+            return hold
+        await session_repo.append_message(db, inbound.session_id, "assistant", said)
+        if uc.only_states_unit(inbound.content):
+            return MessageOutcome(status=MessageStatus.unit_changed, reply=said,
+                                  transition=GateTransition(revision=revision))
+        return None
     except UnitFixed as fixed:
         # THE CONVERTER FIXED THE UNIT: "metres" is true of an ECXML model's source, never of the
         # millimetre geometry it was converted into. Nothing changes, and the user is told why.
@@ -1151,8 +1176,10 @@ async def _settle_unit_change(inbound: InboundMessage, db, *, locked, messages: 
     if not change.reread:
         # nothing was confirmed on the picture yet: the geometry check may be waiting for this
         # very answer, and the naming now reads the part in the unit just named
+        # UNIT-6: the new length is said on this turn too - the hold used to swallow the unit reply whole
         hold = await _settle_geometry_hold(inbound, db, locked=locked, messages=messages,
-                                           revision=revision, session_repo=session_repo, logger=logger)
+                                           revision=revision, session_repo=session_repo, logger=logger,
+                                           note=change.reply().rsplit(" Say go on", 1)[0])
         if hold is not None:
             return hold
     reply = change.reply()

@@ -256,15 +256,20 @@ def domain_from_strategy(body_bbox, L: float, strategy: dict | None = None,
     before, and every body whose largest extent is not streamwise failed that gate: a rotor came
     back with 47.8 lengths downstream where 8 were asked (2026-10-04). It is kept in the signature
     for callers only."""
-    from meshpipeline.engines.far_field import far_field_box, margins_from
+    from meshpipeline.engines.far_field import chosen_ruler, far_field_box, margins_from
     (bmin, bmax) = body_bbox
     s = strategy or {}
     req = request or {}
+    # PLAN-cfd-new2: a body flat across the flow (a rotor) is measured in its largest extent across it; a strategy's
+    # own reference length stands as before
+    ref_m, flat, ruler_words = chosen_ruler(bmin, bmax, req.get("flow_axis"), req)
+    ref_m = s.get("reference_length_m") or ref_m
+    flat = flat and not s.get("reference_length_m")
+    logger.info("far field sized in %s", ruler_words)
     margins = margins_from(s.get("domain_margin"), req.get("requested_extents"),
-                           req.get("request_txt"))
+                           req.get("request_txt"), flat=flat)
     return far_field_box(bmin, bmax, margins, flow_axis=req.get("flow_axis"),
-                         reference_length_m=(s.get("reference_length_m")
-                                             or req.get("reference_length_m")), up_axis=req.get("up_axis"))
+                         reference_length_m=ref_m, up_axis=req.get("up_axis"))
 
 
 def _render_object_refinements(features: list, *, cell_floor: float = 0.0) -> str:
@@ -2191,9 +2196,11 @@ def _configure_external_3d(workspace, *, geometry_file: str, strategy: dict, wal
             _ax, _ = flow_axis_of(_req.get("flow_axis"))
             if _areas:
                 dmin, dmax = list(dmin), list(dmax)
+                from meshpipeline.engines.far_field import chosen_ruler
                 _rec = grow_for_blockage(dmin, dmax, _ax, _areas[_ax], ruler_m=ruler_of(
                     body_bbox[0], body_bbox[1], _req.get("flow_axis"),
-                    strategy.get("reference_length_m") or _req.get("reference_length_m")))
+                    strategy.get("reference_length_m") or chosen_ruler(body_bbox[0], body_bbox[1],
+                                                                       _req.get("flow_axis"), _req)[0]))
                 if _rec is not None:
                     logger.warning("far field: %s", blockage_words(_rec))
     from meshpipeline.engines.declared_boundary import body_walls, farfield_name

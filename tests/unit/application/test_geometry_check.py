@@ -392,6 +392,41 @@ def test_the_naming_rescales_the_facts_and_the_skin_to_the_confirmed_unit(monkey
     assert abs(new_skin["rescaled_by"] - 1000.0) < 1e-9
 
 
+def test_the_naming_re_reads_a_declared_units_facts_in_the_unit_in_force(monkeypatch):
+    """UNIT-5: the scout read the file in the unit it states (inches); by the naming the session holds another
+    unit. The facts are re-read in it whatever the scout's reading was, so the stage size is the size the run
+    meshes - an inch propeller was shown 443 mm under the label "mm" and meshed at 17 mm. A second naming of
+    the same session moves the skin no further."""
+    import base64
+    import json
+    import struct
+
+    from meshpipeline.contracts import object_storage
+
+    sid = "abcdef12-3333"
+    stored = _scouted(sid, unit_assumed=False, scale=0.0254)
+    skin = {"kind": "skin", "patches": [{"name": "skin", "points_b64":
+            base64.b64encode(struct.pack("<9f", *[0.0, 0.0, 0.0, 0.0254, 0.0, 0.0, 0.0, 0.0254, 0.0])).decode()}]}
+    store = _NamingStore({f"sessions/{sid}/geometry_check/scout.json": json.dumps(stored).encode(),
+                          f"sessions/{sid}/geometry_check/skin.json": json.dumps(skin).encode()})
+    monkeypatch.setattr(object_storage, "get_object_store", lambda: store)
+    monkeypatch.setattr(gc, "_name_with_vision", lambda facts, shots, **k: {
+        "part": "pipe elbow", "flow": "internal", "input_kind": "body-surface", "confidence": 0.9,
+        "openings": [{"id": 1, "name": "water_in", "role": "inlet", "confidence": 0.9}], "_size": facts["size_mm"]})
+    mm = {"interpretation_id": "i1", "geometry_source_id": "s1", "unit": "mm", "scale_to_metres": 0.001,
+          "basis": "user_confirmed", "evidence": "test"}
+    k = 0.001 / 0.0254
+    for _ in range(2):
+        store.objects[f"sessions/{sid}/geometry_check/scout.json"] = json.dumps(stored).encode()
+        result = gc.run_geometry_naming(session_id=sid, owner_id="o1", purpose_text="water through the elbow",
+                                        interpretation=mm)
+        assert result["facts"]["scale_to_m"] == 0.001
+        assert result["facts"]["size_mm"][0] == round(_facts()["size_mm"][0] * k, 6)
+        new_skin = json.loads(store.objects[f"sessions/{sid}/geometry_check/skin.json"])
+        pts = struct.unpack("<9f", base64.b64decode(new_skin["patches"][0]["points_b64"]))
+        assert abs(pts[3] - 0.001) < 1e-7 and abs(new_skin["rescaled_by"] - k) < 1e-12
+
+
 def test_a_naming_that_finds_no_scout_in_time_marks_its_request_withdrawn(monkeypatch):
     """The marker stays, marked withdrawn: the chat hands the words on again once the part is
     measured, and never holds again for a scout that is still not there."""

@@ -226,11 +226,16 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     # SETUP-tmp8: the flow axis declared, else the body's length when it has one (said in one line with the size)
     flow_axis, flow_words = flow_axis_said(ff, bmin, bmax, state)
     ax, sign = FF.flow_axis_of(flow_axis)
-    margins = FF.margins_from(None, ff.get("requested_extents"), read_request_txt(ws))
-    ruler = FF.ruler_of(bmin, bmax, flow_axis, ff.get("reference_length_m"))
-    ruler_from = reference_length_words(ff, bmin, bmax, ax)
+    # PLAN-cfd-new2: a body flat across the flow (a rotor) is measured in its largest extent across it, said
+    ref_m, flat, flat_words = FF.chosen_ruler(bmin, bmax, flow_axis, ff)
+    margins = FF.margins_from(None, ff.get("requested_extents"), read_request_txt(ws), flat=flat)
+    ruler = FF.ruler_of(bmin, bmax, flow_axis, ref_m)
+    ruler_from = flat_words if flat else reference_length_words(ff, bmin, bmax, ax)
+    # the layers keep the length their Reynolds number was always read on: a rotor's diameter is no wall length
+    ruler_layers = FF.ruler_of(bmin, bmax, flow_axis, ff.get("reference_length_m"))
+    layers_from = reference_length_words(ff, bmin, bmax, ax)
     dmin, dmax = FF.far_field_box(bmin, bmax, margins, flow_axis=flow_axis,
-                                  reference_length_m=ff.get("reference_length_m"),
+                                  reference_length_m=ref_m,
                                   up_axis=ff.get("up_axis") or (state or {}).get("up_axis"))
     dmin, dmax = list(dmin), list(dmax)
     ground = ground_of(tris, state, ax)
@@ -314,14 +319,14 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
             h, _est, _w, why_short = P.aim_wall(wall_m=h, target=aim, estimate=estimate, h_min=h_min)
     # CFDREQ-new12: a file that will be wrapped first is told, where a layer count is set, that the wrap may cut it
     # LAD-cfd-tmp11: a wall-function first layer is planned no taller than the layer builder holds on the wall cell
-    lay = P.layer_plan(ask, h, ruler, ruler_from, wrapped=bool(wrap_reason),
+    lay = P.layer_plan(ask, h, ruler_layers, layers_from, wrapped=bool(wrap_reason),
                        hold_rel=P.builder_first_rel(bool(wrap_reason)))
     if aim and ask.wall_m is None and int(lay["layers"]) != n_guess:
         def estimate_n(hh: float) -> int:
             return estimate(hh, int(lay["layers"]))
         h, _est, coarse_words = P.fit_budget(wall_m=h_rule, budget=budget, estimate=estimate_n, typed=typed)
         h, _est, _w, why_short = P.aim_wall(wall_m=h, target=aim, estimate=estimate_n, h_min=h_min)
-        lay = P.layer_plan(ask, h, ruler, ruler_from, wrapped=bool(wrap_reason),
+        lay = P.layer_plan(ask, h, ruler_layers, layers_from, wrapped=bool(wrap_reason),
                            hold_rel=P.builder_first_rel(bool(wrap_reason)))
     if aim and ask.wall_m is None and abs(h / h_rule - 1.0) > 1e-4:
         coarse_words = (f"the wall cells were made {max(h, h_rule) / min(h, h_rule):.2g} times "
@@ -346,6 +351,8 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
     plan = {"rule_size": P.RULE_SIZE, "rule_layers": P.RULE_LAYERS, "rule_routes": P.RULE_ROUTES,
             **names, "flow_axis": ax, "flow_sign": sign, "ruler_m": ruler, "margins": margins,
             "flow_words": flow_words, "flow_declared": bool(ff.get("flow_axis")), "rule_flow_line": RULE_FLOW_LINE,
+            # PLAN-cfd-new2: which length the far field is measured in, said when it is a flat body's diameter
+            "ruler_words": ruler_from, "ruler_flat": bool(flat),
             "domain_min": list(dmin), "domain_max": list(dmax), "body_min": bmin, "body_max": bmax,
             "extent_m": facts["extent"], "wall_area_m2": facts["area"], "width_p5_m": width,
             "wall_m": h, "wall_why": why, "min_m": min(h_min, h), "far_m": far, "growth_rate": rate,

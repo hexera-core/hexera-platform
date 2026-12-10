@@ -50,12 +50,73 @@ def extents_in_text(request_txt: str | None) -> dict:
     return out
 
 
+#: PLAN-cfd-new2: A BODY FLAT ACROSS THE FLOW IS MEASURED ACROSS IT. A propeller's far field was sized in its 113 mm
+#: thickness along its axis while it is 1.4 m across: the box's sides stood under one diameter from the blade tips. With
+#: no reference length typed, a body whose extents across the flow are both FLAT_RATIO times its length along it (a
+#: rotor disc, a plate or a dish facing the flow; never a wing) is measured in its largest extent across the flow,
+#: said in the plan; its default margins are the open-rotor practice in diameters (FLAT_MARGINS)
+RULE_FLAT = "PLAN-cfd-new2"
+FLAT_RATIO = 3.0
+#: margins in diameters for a flat body when nothing names them: open-propeller CFD practice puts the inlet 3 to 5
+#: diameters upstream, the outlet 8 to 10 downstream and the outer boundary 2.5 to 5 diameters out (the ITTC's
+#: open-water guidelines and common STAR-CCM+ / OpenFOAM set-ups; Franke et al. 2007 give 5 heights up, 15 down and 5 to
+#: the side for a bluff body) - the upper end of each, which is also the 3% blockage limit's side
+FLAT_MARGINS = {"up": 5.0, "down": 10.0, "side": 5.0, "vert": 5.0}
+
+
+def across_extent(bbox_min, bbox_max, flow_axis: str | None) -> tuple[float, float]:
+    """(the body's length along the flow, its largest extent across it)."""
+    i, _ = flow_axis_of(flow_axis)
+    ext = [float(bbox_max[k]) - float(bbox_min[k]) for k in range(3)]
+    return ext[i], max(ext[k] for k in range(3) if k != i)
+
+
+def is_flat_across(bbox_min, bbox_max, flow_axis: str | None) -> bool:
+    """PLAN-cfd-new2: whether the body is flat across the flow - BOTH its extents across the flow FLAT_RATIO times its
+    length along it (a rotor disc, a plate or a dish facing the flow). A wing is not: its thickness across the flow is
+    under its chord, and a wing is measured in its chord."""
+    i, _ = flow_axis_of(flow_axis)
+    ext = [float(bbox_max[k]) - float(bbox_min[k]) for k in range(3)]
+    across = [ext[k] for k in range(3) if k != i]
+    return min(across) > 0 and min(across) >= FLAT_RATIO * max(ext[i], 0.0)
+
+
+def _typed(ff: Mapping, along_m: float) -> bool:
+    """Whether the request's reference length is the user's own (typed, or not the body's own length along the flow)."""
+    if ff.get("reference_length_typed") is not None:
+        return bool(ff.get("reference_length_typed"))
+    if ff.get("reference_length_proposed") is not None:
+        return not bool(ff.get("reference_length_proposed"))
+    ref = float(ff.get("reference_length_m") or 0.0)
+    return along_m <= 0 or abs(ref - along_m) > 0.02 * along_m
+
+
+def chosen_ruler(bbox_min, bbox_max, flow_axis: str | None, ff: Mapping | None) -> tuple[float | None, bool, str]:
+    """PLAN-cfd-new2: (the reference length the box is sized in - None for the body's length along the flow -, whether
+    the body is flat across the flow, the words saying which length was used). A reference length the user typed always
+    stands; else a body flat across the flow is measured across it; else as before."""
+    ff = ff or {}
+    along, across = across_extent(bbox_min, bbox_max, flow_axis)
+    ref = ff.get("reference_length_m")
+    try:
+        ref = float(ref) if ref else None
+    except (TypeError, ValueError):
+        ref = None
+    if ref and ref > 0 and _typed(ff, along):
+        return ref, False, f"your reference length ({ref * 1000:,.0f} mm)"
+    if is_flat_across(bbox_min, bbox_max, flow_axis):
+        return across, True, (f"the body's largest extent across the flow ({across * 1000:,.0f} mm), not its "
+                              f"{along * 1000:,.0f} mm along it ({RULE_FLAT})")
+    return ref, False, "the body's length along the flow (our default)"
+
+
 def margins_from(strategy_margin: Mapping | None, requested_extents: Mapping | None,
-                 request_txt: str | None = None) -> dict:
+                 request_txt: str | None = None, *, flat: bool = False) -> dict:
     """{up, down, side, vert} in rulers: what the strategy states, else the approved request's
     typed extents, else the margins its text states, else the defaults - key by key, so a request
-    naming only two directions keeps the defaults for the others."""
-    out = dict(DEFAULT_MARGINS)
+    naming only two directions keeps the defaults for the others. `flat`: a body flat across the flow, measured
+    in its diameter, whose defaults are FLAT_MARGINS (PLAN-cfd-new2)."""
+    out = dict(FLAT_MARGINS if flat else DEFAULT_MARGINS)
     for k, v in extents_in_text(request_txt).items():
         key = _REQUEST_KEYS.get(str(k))
         if key and v is not None:

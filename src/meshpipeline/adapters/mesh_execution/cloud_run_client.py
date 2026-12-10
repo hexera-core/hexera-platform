@@ -502,6 +502,25 @@ NEVER_HEARD_MARKER = "never-heard:"
 GONE_MARKER = "gone:"
 
 
+def _vm_ended(engine: str, ended: dict, machine: dict | None) -> dict:
+    """RUN-4: the run's VM said how its mesh container ended when the container wrote no result (gce_vm.report_end):
+    out of memory (`out_of_memory`, so the same case runs one machine up: contracts/native_time.run_off_the_wall),
+    stopped at the machine's wall, or ended with an exit code - a run that RAN and stopped part way (GONE_MARKER),
+    read at once instead of after WAIT_STALL_S of silence, and never told as a run that was not taken."""
+    from meshpipeline.adapters.mesh_execution import gce_vm as G
+    why = str(ended.get("why") or "")
+    code = str(ended.get("exit_code") or "unknown")
+    where = f"a {machine.get('machine')} VM" if machine and machine.get("machine") else "the mesh VM"
+    if why == G.END_OUT_OF_MEMORY:
+        return {**_fail(engine, f"{GONE_MARKER} {where} ran out of memory part way through the mesh"),
+                "out_of_memory": True, "vm_ended": dict(ended)}
+    if why == G.END_DEADLINE:
+        detail = f"{where} stopped the mesher at the machine's wall while it was still working"
+    else:
+        detail = f"the mesher on {where} ended part way through the mesh without a result (exit code {code})"
+    return {**_fail(engine, f"{GONE_MARKER} {detail}"), "vm_ended": dict(ended)}
+
+
 def _timed_out(engine: str, deadline_s: float, operation) -> dict:
     """The run was DISPATCHED - this worker's submission was accepted, or a previous worker's was
     and this one is collecting it - and no result came back by the deadline. That is a run that
@@ -908,6 +927,9 @@ def _exchange(workspace, *, engine: str, timeout: int, operation_key: str,
         # safe reading of that is "not collected", so the objects stay for someone who can.
         if not isinstance(result, dict) or "rc" not in result:
             return _fail(engine, "the result document is not a recognised mesh result")
+        if isinstance(result.get("vm_ended"), dict):
+            # RUN-4: the VM's container ended with no result of its own, and the VM said how: nothing to collect
+            return {**_vm_ended(engine, result["vm_ended"], machine if on_vm else None), "ran_on": ran_on}
 
         # bounded, fail-closed extraction of the returned workspace tar (size/entry/ratio/type
         # limits) - never unbounded extractall, even for our own tar. Streamed to a file beside

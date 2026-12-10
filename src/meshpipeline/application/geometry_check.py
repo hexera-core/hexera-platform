@@ -2771,9 +2771,12 @@ def _name_after_wait(*, session_id: str, owner_id: str, purpose_text: str, inter
         return {"status": status, "named": False}
 
     facts = dict(stored["facts"])
-    # THE UNIT THE USER CONFIRMED, when the scout had to assume one: every millimetre in the facts
-    # is re-read in the confirmed unit before the model or the user sees it.
-    if facts.get("unit_assumed") and interpretation:
+    # THE UNIT IN FORCE, whatever the scout read the part under: every millimetre in the facts is re-read in the
+    # session's unit before the model or the user sees it (UNIT-5). Re-read only when the scout had ASSUMED a unit,
+    # a unit changed between the scout and the naming (a declared inch file, "units are mm" said in the request)
+    # kept the inch sizes on the stage under the label "mm" while the run meshed the file in mm: an inch
+    # propeller was confirmed at 443 mm and meshed at 17 mm. The stage size is always the size that is meshed.
+    if interpretation and facts.get("scale_to_m"):
         interp_ref = GeometryInterpretationRef.from_payload(interpretation)
         k = float(interp_ref.scale_to_metres) / float(facts.get("scale_to_m") or 1.0)
         if abs(k - 1.0) > 1e-9:
@@ -3480,12 +3483,18 @@ _rescaled = rescaled_lengths
 
 
 def _rescale_skin(session_id: str, k: float) -> None:
+    """The stored skin put at `k` times the scout's own reading. `k` is the facts' factor against the scout's
+    stored facts, so the skin is moved by what it still lacks (k over its own `rescaled_by`): a second naming of
+    the same session (a "Check again", a unit said twice) never scales it twice."""
     from meshpipeline.contracts.object_storage import ObjectNotFound, get_object_store
 
     key = check_object_key(session_id, "skin.json")
     try:
         skin = json.loads(get_object_store().get_bytes(object_key=key))
     except ObjectNotFound:
+        return
+    k = float(k) / float(skin.get("rescaled_by") or 1.0)
+    if abs(k - 1.0) <= 1e-9:
         return
     import numpy as np
 

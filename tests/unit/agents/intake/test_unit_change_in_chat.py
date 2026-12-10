@@ -109,7 +109,7 @@ def _locked(**over):
 async def _settle(content, *, monkeypatch, gate=None, change=None, hold=None):
     seen: list = []
 
-    async def _change(db, session, *, owner_id, organization_id, unit, session_repo, where="chat"):
+    async def _change(db, session, *, owner_id, organization_id, unit, session_repo, where="chat", message=""):
         seen.append(unit)
         return change
     monkeypatch.setattr(uch, "change_unit", _change)
@@ -175,12 +175,14 @@ async def test_the_unit_already_held_or_a_mere_mention_goes_on_as_an_ordinary_tu
 @pytest.mark.asyncio
 async def test_before_the_picture_was_confirmed_the_change_lets_the_geometry_check_take_its_turn(monkeypatch):
     """The first answer can carry the unit ("an IEA 15 MW blade - the file is in metres"): the
-    unit is recorded, and the naming is handed the words and the new unit as usual."""
+    unit is recorded, and the naming is handed the words and the new unit as usual. UNIT-6: the new
+    length is said on the hold's reply, never swallowed by it."""
     change = uch.UnitChange(old_unit="mm", new_unit="m", longest_old_m=0.117, longest_new_m=117.0)
     outcome, _, seen = await _settle("an IEA 15 MW wind turbine blade - the file is in metres",
                                      monkeypatch=monkeypatch, change=change, hold="queue")
     assert seen == [LengthUnit.metre]
-    assert outcome.status is msg.MessageStatus.geometry_hold and outcome.reply == gh.HOLD_REPLY
+    assert outcome.status is msg.MessageStatus.geometry_hold and outcome.reply.startswith(gh.HOLD_REPLY)
+    assert outcome.reply.endswith("The file is in metres, so the part is 117 m long, not 117 mm.")
 
 
 @pytest.mark.asyncio

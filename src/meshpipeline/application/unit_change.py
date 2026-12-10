@@ -112,6 +112,59 @@ class UnitFixed(RuntimeError):
         return said + " Say go on when you're ready."
 
 
+#: docs/RULES.md id: a unit typed in the chat never re-reads a file that states its own unit
+TYPED_UNIT_RULE = "UNIT-6"
+
+
+class FileUnitKept(RuntimeError):
+    """UNIT-6: the file states its own unit (well-formed, read by the parser) and the user typed another one without
+    saying the file is wrong. "Units are mm" on an inch file is the unit the person works in, not a correction of
+    the file: read as one, it re-read an inch propeller's numbers as millimetres - confirmed 443 mm on the
+    stage, meshed at 56 mm. Nothing is changed; the reply says both sizes in one sentence."""
+
+    def __init__(self, file_unit: LengthUnit, said_unit: LengthUnit, longest_file_units: float | None = None):
+        super().__init__(f"the file states {file_unit.value}; {said_unit.value} was typed")
+        self.file_unit, self.said_unit, self.longest_file_units = file_unit, said_unit, longest_file_units
+
+    def gate(self, gate: dict | None) -> dict:
+        """The intake gate with the typed unit kept as the user's own unit (UNIT-6), for what is said with sizes."""
+        out = dict(gate or {})
+        out["unit_said"] = {"unit": self.said_unit.value, "file_unit": self.file_unit.value, "rule": TYPED_UNIT_RULE}
+        return out
+
+    def reply(self) -> str:
+        f_words, s_words = UNIT_WORDS[self.file_unit], UNIT_WORDS[self.said_unit]
+        if self.longest_file_units:
+            as_file = length_words(self.longest_file_units * scale_to_metres(self.file_unit))
+            as_said = length_words(self.longest_file_units * scale_to_metres(self.said_unit))
+            said = (f"Your file states its unit as {f_words}, so the part is {as_file} long; read as {s_words} its "
+                    f"numbers would make it {as_said}. I kept the file's {f_words}, so the mesh is built at {as_file}.")
+        else:
+            said = (f"Your file states its unit as {f_words}, so I kept it: the part is meshed at the size shown on the "
+                    f"check, not with its numbers read as {s_words}.")
+        return (said + f" If the file itself is wrong, say \"the file is in {s_words}, not {f_words}\" or change the "
+                "unit beside the size on the check.")
+
+
+def typed_unit_kept(current: dict | None, unit: LengthUnit, message: str, where: str) -> LengthUnit | None:
+    """UNIT-6: the file's own unit, when a unit typed in the chat must not re-read it - the session holds the unit
+    the file states (basis file_declared), the typed one differs, and the message does not plainly say the file's
+    unit is wrong. None when the typed unit may be taken: a file with no trustworthy unit (an STL, a unit-less
+    STEP, a unit the scout guessed or the user set before), the stage's own unit box, or a plain correction."""
+    from meshpipeline.agents.intake.unit_clarification import says_file_unit_wrong
+    from meshpipeline.contracts.geometry_units import ResolutionBasis
+
+    if where != "chat" or not current or str(current.get("basis")) != ResolutionBasis.file_declared.value:
+        return None
+    try:
+        file_unit = LengthUnit(str(current.get("unit")))
+    except ValueError:
+        return None
+    if file_unit is unit or says_file_unit_wrong(message, file_unit):
+        return None
+    return file_unit
+
+
 def _confirmed_scale(record: dict) -> float | None:
     """The scale a stored confirmation's sizes are in: its own `scale_to_m`, else the scale of
     the unit it records. Never the session's current unit - after an earlier change that is not
@@ -157,10 +210,12 @@ def _longest_file_units(session_id: str) -> float | None:
 
 
 async def change_unit(db, session, *, owner_id: str, organization_id: str, unit: LengthUnit,
-                      session_repo, where: str = "chat") -> UnitChange | None:
+                      session_repo, where: str = "chat", message: str = "") -> UnitChange | None:
     """Record `unit` as the user's for this session's file and re-read everything derived under
     the one it replaces. None when no length changes: the session has no file, or already holds
-    that unit (recorded as the user's word when it was only the file's declaration)."""
+    that unit (recorded as the user's word when it was only the file's declaration). Raises
+    FileUnitKept when the unit was typed in the chat (`message`) over a unit the file itself states
+    (UNIT-6): nothing is changed."""
     from meshpipeline.application import geometry_hold as gh
     from meshpipeline.application.geometry_confirmation import (
         replace_declaration,
@@ -184,6 +239,9 @@ async def change_unit(db, session, *, owner_id: str, organization_id: str, unit:
         raise UnitFixed(fixed, fixing.fixed_unit_reason,
                         longest * scale_to_metres(fixed) if longest else None)
     current = await gh.interpretation_payload(db, session, owner_id, organization_id)
+    kept = typed_unit_kept(current, unit, message, where)
+    if kept is not None:
+        raise FileUnitKept(kept, unit, _longest_file_units(str(session.id)))
     old_unit = str(current["unit"]) if current else None
     if old_unit == unit.value and current and str(current.get("basis")) == ResolutionBasis.user_confirmed.value:
         return None
@@ -241,5 +299,6 @@ async def change_unit(db, session, *, owner_id: str, organization_id: str, unit:
     return change
 
 
-__all__ = ["WITHDRAWN_REASON", "UnitChange", "UnitChangeError", "UnitFixed", "change_unit",
+__all__ = ["TYPED_UNIT_RULE", "WITHDRAWN_REASON", "FileUnitKept", "UnitChange", "UnitChangeError", "UnitFixed",
+           "change_unit", "typed_unit_kept",
            "withdraw_live_approval"]
