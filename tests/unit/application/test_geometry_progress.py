@@ -100,7 +100,7 @@ DONE_STEPS = {"reading": {"at": T0 + 2, "end": T0 + 6}, "measuring": {"at": T0 +
 def test_a_drawn_part_waiting_on_the_users_answer_does_not_spin():
     view = _view(_scouted(), progress=_scout_record("pictures", DONE_STEPS, ok=True), now=T0 + 100)
     assert view["state"] == "waiting" and view["live"] is False
-    assert view["current"].startswith("Picture ready")
+    assert view["current"].startswith("Your part is ready")
     assert _states(view)["naming"] == "waiting" and _states(view)["pictures"] == "done"
 
 

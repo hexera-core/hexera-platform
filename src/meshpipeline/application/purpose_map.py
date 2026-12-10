@@ -381,7 +381,19 @@ def read_purpose(text: str) -> PurposeReading:
         return PurposeReading(route=ROUTE_FEA, analysis=analysis_of(said), why="mechanics: " + ", ".join(fea))
     if flow:
         return PurposeReading(route=ROUTE_FLOW, topology=_topology(said), why="flow: " + ", ".join(flow))
+    # RENDER FIRST (Areen, 10 Dec): the user never has to name the simulation. Words that build a structural model -
+    # what is shell and what is solid ("this solid, everything else a shell"), bolts as springs, supports, gravity -
+    # say FEA by themselves
+    model = _hits(_SHELL_WORDS, said) + _hits(_SOLID_WORDS, said) + _hits(_MODEL_WORDS, said)
+    if model:
+        return PurposeReading(route=ROUTE_FEA, analysis=analysis_of(said), why="the model's make-up: " + ", ".join(model))
     return PurposeReading(ask=ASK_DOMAIN, why="no cue")
+
+
+#: RENDER FIRST: words that build a structural model without naming FEA - its connections, supports and loads
+_MODEL_WORDS = _rx(r"\bcbush", r"\brbe[23]\b", r"\bspc\b", r"\bgrav\b", r"\bgravity\b", r"\b\d+(\.\d+)?\s?g\b",
+                   r"\bbolts? as\b", r"\bsprings?\b", r"\bclamp", r"\bfixed (at|on|here|there|support)", r"\bsupports?\b",
+                   r"\bconstrain", r"\bboundary conditions?\b")
 
 
 #: WORDS THAT NAME AN ANALYSIS OUTRIGHT - what a user writes to change the analysis once a stage has settled one

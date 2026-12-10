@@ -28,8 +28,16 @@ router = APIRouter()
 # second copy of the wording. It states only what is true the instant an upload lands: bytes
 # arrived. It does not name a format, claim the file was opened, or suggest an engine, because at
 # this point nothing has parsed the geometry and the engine is the user's choice.
+#
+# RENDER FIRST (Areen, 10 Dec): the part is drawn the moment it lands and nothing is asked - the user types what
+# they want and clicks faces or bodies on the part, in any order. The greeting asks no question: it says what
+# they can do.
 UPLOAD_ACKNOWLEDGEMENT = (
-    "Geometry received. What are you meshing this for?"
+    "Got your part. Say what you need, or click faces or bodies on it and tell me what to do with them."
+)
+#: the greetings sessions opened before render-first still carry (read back as the same step)
+EARLIER_UPLOAD_ACKNOWLEDGEMENTS = (
+    "Geometry received. What are you meshing this for?",
 )
 
 _JOBS_DIR = Path(rtcfg.JOBS_DIR)

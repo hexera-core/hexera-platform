@@ -199,6 +199,8 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
   // AN FEA PART (the user's words said structural) is shown as itself: its size, unit, bodies and
   // clean check - no flow form, no openings, no stickers
   if (d && d.fea) return openFeaStage(sessionId, d, confirm, opts);
+  // RENDER FIRST: nothing said yet - the part alone, ready to be clicked on, the chat open beside it
+  if (d && d.view) return openPartView(sessionId, d, opts);
   const p = d.proposal || {};
   // what the check proposed, kept apart from the form the user edits: Proceed says back what changed
   let served = servedProposal(null, p);
@@ -1256,6 +1258,48 @@ function initScene(sessionId, box, surf, p) {
  * is measured, its thinnest wall and its hot spots (holes, fillets, notches, sharp inside corners)
  * are listed and tagged on the part - shown only, as version 1 refines them all automatically.
  * ====================================================================================== */
+/* RENDER FIRST (Areen, 10 Dec): THE PART THE MOMENT IT LANDS. Before the user has said anything the part is drawn
+   alone - no form, no Proceed, nothing asked - and a click on it picks a face at once, so "this one solid, the rest a
+   shell" can be the very first thing said. "Your model" sits on it as the words are read. Once the words settle what
+   the mesh is for, the watch opens the stage for that (composer.watchGeometryCheck) in this one viewer's place. */
+export async function openPartView(sessionId, d, opts) {
+  opts = opts || {};
+  const p = { ...(d.proposal || {}), openings: [], hot_spots: [] };
+  const id = "gstage-" + sessionId;
+  document.getElementById(id)?.remove();
+  const box = document.createElement("div"); box.className = "viewer gc-stage part-view"; box.id = id;
+  // the scene reads a panel and its form: here they are empty and stay hidden
+  box.innerHTML = `<div class="v-bar gc-panel" hidden><div class="gc-form"></div></div>
+    <div class="v-canvas gc-canvas" id="gs-canvas-${sessionId}">
+      <div class="v-loading" id="gs-load-${sessionId}"><div>Loading the part…</div></div>
+      ${stageToolsHtml(sessionId, savedUp("session", sessionId) || (isUpAxis(p.up_axis) ? p.up_axis : "+z"), { measure: true })}
+      <aside class="ms-card" aria-label="Your model" hidden></aside>
+    </div>`;
+  let scene = null;
+  const taken = takeOver(box, opts.anchorEl);
+  mountModelCard(sessionId, box.querySelector(".ms-card"));
+  const stopAll = () => { if (scene) scene.stop(); taken(); };
+  holdIntake(box, stopAll);
+  const release = () => { if (intakeBox() === box) endIntake(); else stopAll(); };
+  // settled from the start: a plain click on the part is a face pick (face_pick.ready)
+  settleIntake(box);
+  try {
+    await loadVtk();
+    const surf = await getGeometrySkin(sessionId);
+    if (!box.isConnected) return null;
+    scene = initScene(sessionId, box, surf, p);
+    document.getElementById("gs-load-" + sessionId)?.remove();
+  } catch (e) {
+    console.warn("part view unavailable:", e && e.message);
+    release();
+    return null;
+  }
+  return {
+    release, settle: () => settleIntake(box), update: () => {}, awaitsShell: () => false,
+    preset: (v) => scene && scene.preset && scene.preset(v), isNaming: () => false, view: true,
+  };
+}
+
 async function openFeaStage(sessionId, d, confirm, opts) {
   const f = d.fea || {};
   // the scene draws stickers from the proposal's openings: an FEA part has none, but it has the

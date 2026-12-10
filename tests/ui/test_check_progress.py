@@ -98,7 +98,7 @@ def test_waiting_on_the_answer_is_still_and_the_steps_done_unfold(live):
       return {before, opened, after: snap(), anim: getComputedStyle(el().querySelector('.gp-mark'), '::before').animationName};
     """)
     assert out["before"]["state"] == "waiting" and out["before"]["live"] is False and out["anim"] == "none"
-    assert out["before"]["now"].startswith("Picture ready") and out["before"]["time"] == ""
+    assert out["before"]["now"].startswith("Your part is ready") and out["before"]["time"] == ""
     assert out["before"]["toggle"].startswith("5 done") and out["before"]["open"] is False
     assert out["opened"]["open"] is True
     assert out["opened"]["steps"] == ["done:Queued", "done:Read your CAD", "done:Measured the shape",

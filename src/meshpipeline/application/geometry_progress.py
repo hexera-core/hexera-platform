@@ -60,7 +60,8 @@ PREVIEW_NOTE_FEA = ("Your part is shown beside this chat. It is still being meas
 KEPT_NOTE = ("The full check did not finish, so the part is shown from a quick drawing - check its size "
              "and unit and press Proceed.")
 #: CHAT-new4: the line while the part is drawn and the check waits for the user's answer - what to do, no promise
-WAITING_PICTURE = "Picture ready - answer in the chat to go on"
+#: RENDER FIRST (10 Dec): the part is on screen and nothing is asked - the line says it is there to click and talk about
+WAITING_PICTURE = "Your part is ready - click on it or tell me what you need"
 WAITING_THERMAL = "Model ready - answer in the chat and I'll set up the panel"
 
 #: After this long with no worker on the scout, the line says it is waiting to start; after the

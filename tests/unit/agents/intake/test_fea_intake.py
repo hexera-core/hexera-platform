@@ -46,8 +46,13 @@ async def _settle(monkeypatch, messages, *, applies="queue"):
 
 
 @pytest.mark.asyncio
-async def test_unclear_thermal_words_get_the_one_question_and_nothing_is_checked_yet(monkeypatch):
+async def test_unclear_thermal_words_get_the_one_question_only_at_a_go_and_nothing_is_checked_yet(monkeypatch):
+    # RENDER FIRST: unclear words are the intake's to answer - no question - until a go that cannot start without one
     out, queued = await _settle(monkeypatch, [{"role": "user", "content": "thermal"}])
+    assert out.status is msg.MessageStatus.proceed and queued == []
+    out, queued = await _settle(monkeypatch, [{"role": "user", "content": "thermal"},
+                                              {"role": "assistant", "content": "Noted."},
+                                              {"role": "user", "content": "go"}])
     assert out.status is msg.MessageStatus.purpose_question and out.answered
     assert out.reply == pm.THERMAL_QUESTION and queued == []
     assert [c["label"] for c in pm.choices_for(out.reply)] == [lab for lab, _s in pm.THERMAL_CHOICES]
@@ -83,14 +88,17 @@ async def test_cooling_words_on_an_ordinary_file_point_to_the_ecxml_flow(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_after_the_fea_stage_the_analysis_type_is_the_one_question(monkeypatch):
+async def test_after_the_fea_stage_nothing_is_asked_the_analysis_is_static_unless_said(monkeypatch):
+    # RENDER FIRST (Areen, 10 Dec): the analysis question is gone - the plan follows the stage
     said = [{"role": "user", "content": "FEA"}, {"role": "assistant", "content": FEA_DECLARATION},
             {"role": "user", "content": gh.CONTINUE_TEXT}]
     out, _ = await _settle(monkeypatch, said, applies=None)
-    assert out.status is msg.MessageStatus.purpose_question and out.reply == pm.ANALYSIS_QUESTION
-    labels = [c["label"] for c in pm.choices_for(out.reply)]
+    assert out.status is msg.MessageStatus.proceed and out.reply != pm.ANALYSIS_QUESTION
+    from meshpipeline.agents.intake import flow
+    assert flow.analysis_said(said) == "static" and not msg.analysis_question_due(said)
+    # the old question's buttons still read back on an older conversation
+    labels = [c["label"] for c in pm.choices_for(pm.ANALYSIS_QUESTION)]
     assert labels[:3] == ["Static stress", "Vibration (modal)", "Buckling"]
-    assert all("coming soon" in lab for lab in labels[3:])
 
 
 @pytest.mark.asyncio
@@ -110,7 +118,10 @@ async def test_the_analysis_is_not_asked_when_the_words_said_it_or_it_was_asked(
                   {"role": "user", "content": pm.DOMAIN_CHOICES[1][1]},
                   {"role": "assistant", "content": FEA_DECLARATION},
                   {"role": "user", "content": gh.CONTINUE_TEXT}]
-    assert msg.analysis_question_due(via_button)
+    # ...and so take the usual analysis, never a question (RENDER FIRST)
+    assert not msg.analysis_question_due(via_button)
+    from meshpipeline.agents.intake import flow
+    assert flow.analysis_said(via_button) == "static"
 
 
 def test_an_invented_load_support_or_material_is_caught_and_the_users_own_is_not():

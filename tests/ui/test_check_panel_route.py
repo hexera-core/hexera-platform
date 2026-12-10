@@ -81,6 +81,26 @@ def test_a_check_ready_before_the_purpose_is_said_waits_and_then_opens_as_fea(li
     assert_clean(live, "the FEA stage after a late purpose")
 
 
+def test_the_part_is_drawn_before_anything_is_said_with_the_chat_open_and_clicks_live(live):
+    # RENDER FIRST (Areen, 10 Dec): the part is on screen the moment it is measured - no form, no Proceed, nothing
+    # asked, the chat box not held - and a click on it is a face pick; the words then open the stage they asked for
+    sid = "render-first"
+    _watch(live, sid, ["", "", "", "", "fea"])
+    live.wait_for(f"document.querySelector('#gstage-{sid}.part-view canvas')", timeout=90, what="the part to be drawn")
+    out = live.evaluate(f"""(async () => {{
+      const root = document.getElementById('gstage-{sid}');
+      const C = await import('/static/js/shell/composer.js');
+      const F = await import('/static/js/viewer/face_pick.js');
+      return {{held: C.holdState().held, pickReady: F.ready(), panelShown: !!root.querySelector('.v-bar:not([hidden])'),
+               proceed: !!root.querySelector('.gc-proceed, .fea-proceed'), text: root.innerText}};
+    }})()""")
+    assert out["held"] is False and out["pickReady"] is True, out
+    assert out["panelShown"] is False and out["proceed"] is False, out
+    live.wait_for(f"document.querySelector('#gstage-{sid}.fea-stage')", timeout=90, what="the FEA stage once said")
+    assert not live.evaluate(f"!!document.querySelector('#gstage-{sid}.part-view')")
+    assert_clean(live, "the part drawn first, then the FEA stage")
+
+
 def test_an_open_flow_stage_turns_into_the_fea_stage_when_the_user_says_fea(live):
     # the flow stage was open and unconfirmed when the user typed "fea": the watch kept going, so the stage follows
     sid = "route-flow-to-fea"

@@ -176,28 +176,29 @@ async def test_a_wrong_purpose_sentence_is_refused(monkeypatch, wrong):
 async def test_a_typed_analysis_is_said_back_before_the_plan_line(monkeypatch):
     world = await _run(monkeypatch, [("say", "FEA"), ("stage", FEA_DECL), ("say", "a modal one please")])
     assert "vibration (modal) analysis" in world.session.request_txt
-    assert _last(world) == "Okay, a vibration (modal) analysis.\n\n" + ap.PROCEED_ASK
+    # RENDER FIRST: the analysis is typed at the plan (nothing asked it) - the plan changes and says so
+    assert _last(world).endswith("\n\nOkay, a vibration (modal) analysis.\n\n" + ap.PROCEED_ASK)
     assert flow.steps(world.session.messages)[-1] == flow.PLAN
 
 
 @pytest.mark.asyncio
-async def test_an_analysis_button_stays_the_plan_line(monkeypatch):
+async def test_an_analysis_buttons_words_stay_the_plan_line(monkeypatch):
     world = await _run(monkeypatch, [("say", "FEA"), ("stage", FEA_DECL), ("say", "Vibration (modal)")])
-    assert _last(world) == ap.PROCEED_ASK
+    assert _last(world).endswith(ap.PROCEED_ASK) and "Okay" not in _last(world)
 
 
 @pytest.mark.asyncio
 async def test_a_wrong_analysis_sentence_is_refused(monkeypatch):
     _model_says(monkeypatch, "Sure, a buckling analysis.")
     world = await _run(monkeypatch, [("say", "FEA"), ("stage", FEA_DECL), ("say", "a modal one please")])
-    assert _last(world) == "Okay, a vibration (modal) analysis.\n\n" + ap.PROCEED_ASK
+    assert _last(world).endswith("\n\nOkay, a vibration (modal) analysis.\n\n" + ap.PROCEED_ASK)
 
 
 @pytest.mark.asyncio
 async def test_a_good_analysis_sentence_is_said(monkeypatch):
     _model_says(monkeypatch, "Sure, a modal analysis then.")
     world = await _run(monkeypatch, [("say", "FEA"), ("stage", FEA_DECL), ("say", "a modal one please")])
-    assert _last(world) == "Sure, a modal analysis then.\n\n" + ap.PROCEED_ASK
+    assert _last(world).endswith("\n\nSure, a modal analysis then.\n\n" + ap.PROCEED_ASK)
 
 
 # ------------------------------------------------------------------------------------ the pieces ----

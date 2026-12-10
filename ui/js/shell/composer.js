@@ -254,11 +254,12 @@ export async function watchGeometryCheck(sessionId) {
   // THE STAGE OPENS AS SOON AS THE PART IS MEASURED, with the measuring step's own labels under
   // a banner that says what is happening, and takes the model's labels when they arrive. The
   // user is already turning the part while the model thinks - and can proceed without it.
-  let stage = null, stageFailed = false, told = "", stageKind = "";
+  let stage = null, stageFailed = false, told = "", stageKind = "", viewFailed = false;
   // THE STAGE FOLLOWS THE ANALYSIS THE USER CHOSE: a check served for another analysis than the
   // open stage's (the purpose settled, or changed, after it opened) re-opens it as that one, so an
   // FEA part never keeps the flow form, its far field and its stickers (shared dev, 3 Nov)
-  const kindOf = (d) => (d.thermal ? "thermal" : d.fea ? "fea" : "flow");
+  // ("view": RENDER FIRST - nothing said yet, the part alone with the chat open beside it)
+  const kindOf = (d) => (d.thermal ? "thermal" : d.fea ? "fea" : d.route ? "flow" : "view");
   // THE WAY ON when a step gave up: the scout when the part was never measured, the naming when
   // it was. The watch goes on, so the fresh result lands where the old one would have.
   const retryFn = async (step) => { const d = await retryGeometryCheck(sessionId, step); told = ""; return d; };
@@ -356,6 +357,15 @@ export async function watchGeometryCheck(sessionId) {
       if (stage === null) stageFailed = true;
       noteStageOpen(!!stage);
     }
+    // RENDER FIRST (Areen, 10 Dec): THE PART IS DRAWN THE MOMENT IT IS MEASURED, before anything is said - no
+    // question first. The chat stays open and a click on the part picks a face; the words then open the stage for
+    // what they asked (the block above, on the next poll that carries the route)
+    if (!stage && !stageFailed && !viewFailed && d && d.skin && !d.thermal && !d.route && !d.confirmed
+        && (status === "scouted" || status === "ready")) {
+      stageKind = "view";
+      stage = _stage = await deps.geometryCheck(sessionId, { ...d, view: true }, confirmFn, retryFn);
+      if (stage === null) viewFailed = true;
+    }
     if (status === "off" || status === "unsupported" || (status === "failed" && !stage && !d.retry)) {
       if (status === "failed" && d.reason) {
         deps.notice.show("The geometry check could not read this file; the questions will "
@@ -387,7 +397,7 @@ export async function watchGeometryCheck(sessionId) {
       // the naming gave up after the stage opened: the code's labels stand, the user proceeds -
       // or runs the naming again from the stage, so the watch goes on
       safeUpdate(stage, d); _checkState = "ready";
-      noteStageOpen(true);
+      noteStageOpen(stageKind !== "view");
       if (!d.retry) return;
     } else if (status === "scouted") {
       // THE STAGE OPENS ONCE THE PURPOSE IS KNOWN (`route`: what the user said the mesh is for):
@@ -403,7 +413,8 @@ export async function watchGeometryCheck(sessionId) {
       }
       if (stage) safeUpdate(stage, d);       // the banner: waiting on the chat, the unit, or the naming
       else if (stageFailed) deps.geometryCard(d);   // the card's Proceed follows the unit, in place
-    } else if (status === "ready" && d.named !== false && !stage && !stageFailed && !(d.thermal || d.route)) {
+    } else if (status === "ready" && d.named !== false && (!stage || stageKind === "view") && !stageFailed
+               && !(d.thermal || d.route)) {
       // NAMED BEFORE THE PURPOSE WAS SAID: the stage waits for the user's words, as it does on a scouted check. It
       // used to open here anyway - as the flow form, whatever the user then said ("fea" in the chat, 5 Dec: the
       // chat said "an FEA mesh" beside the fluid, far field and flow rows) - and the watch then stopped, so no
