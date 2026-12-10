@@ -279,6 +279,36 @@ def _again(rec: dict, record: dict) -> None:
 #: the solid region, SHLINK-4's ties). The run's files are that one mesh, under the shell's names. A join that cannot
 #: be made leaves the shell as before (its thick regions left out, SHSTAGE-9), and says why.
 KEEP_THICK = True
+
+#: NOTE-spec8: A SHELL OF AN ASSEMBLY KEEPS ITS BODIES WITH NO PLATE AS SOLID, in the same model. The owner's rule
+#: (22 Nov): what can be shelled is shell, what cannot stays solid in the same mesh - never left out when it can be
+#: kept. A body the extraction finds no plate in (a bolt, a thick block, a body its work budget ran out on) is handed
+#: with the shells to the bodies route (engines/body_treatment, NOTE-spec4) as a solid; the stage and the plan say so
+#: beforehand (application/shell_check.summarise "keeps_bodies"). A body the user's model leaves out stays out.
+RULE_KEEP_BODIES = "NOTE-spec8"
+KEEP_SOLID_BODIES = True
+KEPT_BODIES_WHY = ("{names}: no wall of {them} is a plate, so {they} {verb} kept as solid elements in the same mesh as "
+                   "the shells.")
+
+
+def solid_bodies_to_keep(record: dict | None, spec: dict | None = None) -> list[str]:
+    """NOTE-spec8: the bodies of a shell record (cad/midsurface) a shell run keeps solid beside the shells: those with
+    no plate (verdict "solid") in a record of several bodies where at least one is a shell - never a body the spec
+    leaves out or already treats. [] for one body (MIXED-12 keeps its thick regions), or when nothing is a shell."""
+    from meshpipeline.contracts import model_spec as SPEC
+
+    bodies = [b for b in (record or {}).get("bodies") or [] if isinstance(b, dict)]
+    if len(bodies) < 2 or not any(b.get("verdict") in ("shell", "mixed") for b in bodies):
+        return []
+    said = SPEC.treatments(spec)
+    return [str(b.get("body")) for b in bodies if b.get("verdict") == "solid" and str(b.get("body")) not in said]
+
+
+def kept_bodies_why(names: list[str]) -> str:
+    many = len(names) > 1
+    shown = ", ".join(names[:-1]) + " and " + names[-1] if many else names[0]
+    return KEPT_BODIES_WHY.format(names=shown, them="them" if many else "it", they="they" if many else "it",
+                                  verb="are" if many else "is")
 KEPT_WORDS = ("{n} thick region{s} (bosses, lugs, lips or thick flanges) kept as solid elements in the same mesh "
               "({tets:,} 10-node tetrahedra), joined to the shell; the join is MPC set 1 in the Nastran file.")
 KEPT_NOT = "The thick regions could not be kept as solid and joined to the shell ({why}), so they are left out."
@@ -958,6 +988,19 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
         rec.update(extract_s=round(time.time() - started, 1), advice=str(record.get("advice") or ""))
         _again(rec, record)
         kept_record = record
+        keep = solid_bodies_to_keep(record, spec) if KEEP_SOLID_BODIES and record.get("surface_faces") else []
+        if keep:
+            # NOTE-spec8: bodies with no plate are kept solid beside the shells (the bodies route, NOTE-spec4)
+            import copy
+
+            from meshpipeline.engines import body_treatment as BT
+            kept_spec = copy.deepcopy(dict(spec)) if spec else SPEC.empty()
+            for pid in keep:
+                kept_spec.setdefault("bodies", {}).setdefault(pid, {})["treatment"] = "solid"
+            logger.info("shell run: %d bod%s with no plate kept solid beside the shells (%s)", len(keep),
+                        "y" if len(keep) == 1 else "ies", RULE_KEEP_BODIES)
+            return BT.run(ws, step, mm_per_unit=mm_per_unit, source=source, target=target, requirements=requirements,
+                          spec=kept_spec, told_first=[kept_bodies_why(keep)])
         if not record.get("surface_faces"):
             rec["why"] = no_shell_why(record)
         else:

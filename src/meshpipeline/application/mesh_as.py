@@ -4,6 +4,9 @@
 # both kinds at once, a word taken back ("no tets") - its answer checked against the allowed values.
 # Boundaries: reads words, stores nothing. The model is asked through the neutral contract, once, with
 # a time limit; no answer, or an answer outside {shell, solid, none}, is "nothing said" - never a guess.
+# NOTE-spec7: a shell asked with some of the part kept solid is a shell - the table reads the plain forms, the
+# model's prompt says so for the rest (it said "none" for both kinds before, and a satellite asked as a shell with its
+# thick regions solid was meshed all solid with no word, 9 Dec).
 # Collaborates with: application/purpose_map.py (the table), application/geometry_check.py (the FEA
 # naming step asks it once and stores the reading), application/shell_check.py (the stage reads it).
 from __future__ import annotations
@@ -31,7 +34,12 @@ _SYSTEM = (
     "to be meshed as a SHELL (plate or 2D elements on the mid-surface: CQUAD4, S4, SHELL181) or as a "
     "SOLID (3D elements through the volume: tetrahedra, hexahedra, C3D10, CTETRA)? Answer with a JSON "
     "object and nothing else: {\"mesh_as\": \"shell\"} or {\"mesh_as\": \"solid\"} or {\"mesh_as\": "
-    "\"none\"}. Answer \"none\" when the words do not plainly ask for one of the two, or ask for both.")
+    "\"none\"}. A shell asked for with some of the part kept solid (\"shell the panels, keep thick regions "
+    "solid\", \"shells on the plates, the bottom plate as hex\", \"shell where thin, solid where thick\", a mixed "
+    "shell and solid model) is \"shell\": the shell mesh keeps those regions or bodies solid in the same model. "
+    "Answer \"solid\" only when the whole part is to be meshed with solid elements. Answer \"none\" when the words "
+    "say nothing about it or leave it truly open (\"shell or solid, not sure\"). The word shell may name a part (a "
+    "pump shell, an outer shell): that alone asks for nothing.")
 
 
 def needs_model(text: str, table: pm.MeshAsReading) -> bool:

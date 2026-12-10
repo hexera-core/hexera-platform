@@ -124,9 +124,11 @@ def _ties_allowed(spec: Mapping | None, solid_ids: list[str], shell_ids: list[st
 
 
 def run(ws: Path, step: Path | str, *, mm_per_unit: float, source: str = "", target: dict | None = None,
-        requirements: dict | None = None, spec: Mapping | None = None, names: Mapping[str, str] | None = None) -> dict:
+        requirements: dict | None = None, spec: Mapping | None = None, names: Mapping[str, str] | None = None,
+        told_first: list[str] | None = None) -> dict:
     """The shell run of a spec that keeps some bodies solid or leaves some out (module docstring). Writes the shell
-    run's record (engines/shell_run.RECORD) and its files; returns the record. Never raises."""
+    run's record (engines/shell_run.RECORD) and its files; returns the record. Never raises. `told_first`: lines said
+    before the spec's own (NOTE-spec8: why bodies with no plate are kept solid)."""
     from meshpipeline.cad import midsurface as ms
     from meshpipeline.engines import mixed_mesh as mm
     from meshpipeline.engines import shell_progress as PROG
@@ -138,7 +140,7 @@ def run(ws: Path, step: Path | str, *, mm_per_unit: float, source: str = "", tar
     started = time.time()
     PROG.start(ws)
     rec: dict = {"made": False, "mm_per_unit": float(mm_per_unit), "bodies_route": RULE}
-    told: list[str] = []
+    told: list[str] = [str(t) for t in told_first or [] if str(t or "").strip()]
     out = ws / SR.FOLDER
     out.mkdir(parents=True, exist_ok=True)
     try:

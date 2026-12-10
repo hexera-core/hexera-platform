@@ -979,13 +979,32 @@ async def _run_async(req: JobRequest) -> dict:
         # sizes, connections, constraints, loads, analyses - obeyed by the route and carried to the deck. A spec that
         # names how the bodies are meshed settles shell or solid (its words are the user's, and the latest); one that
         # says nothing leaves the run exactly as before (NOTE-9)
-        from meshpipeline.application.model_spec import for_run as _spec_for_run
-        from meshpipeline.contracts import model_spec as _MS
-        _spec = await asyncio.to_thread(_spec_for_run, str(session_id or ""))
+        from meshpipeline.application import model_spec as _SPEC
+        # NOTE-spec10: the words said up to "go", kept at the approval, are read here - waited for with no clock, the
+        # reading said on the run's progress, and a reading that could not be made said in one sentence
+        if str(session_id or ""):
+            async def _say_reading(text: str, op: str) -> None:
+                from meshpipeline.application.execution_fence import execution_ownership as _own
+                with _own(ownership, session_factory=AsyncSessionLocal):
+                    _r = execution_publisher(job_id, "intake")
+                    await _r.anote(text, op_id=op)
+
+            _pending = await asyncio.to_thread(_SPEC.load, str(session_id))
+            if isinstance(_pending.get("for_run"), dict) and _pending.get("key") != _pending["for_run"].get("key"):
+                await _say_reading(_SPEC.READING_WORDS, "model-read")
+            if await asyncio.to_thread(_SPEC.read_for_run, str(session_id)) == "failed":
+                await _say_reading(_SPEC.UNREAD_WORDS, "model-unread")
+        _spec = await asyncio.to_thread(_SPEC.for_run, str(session_id or ""))
         if _spec is not None:
+            # NOTE-spec7: the spec moves shell or solid only where the user's words or clicks back it
+            _edited = await asyncio.to_thread(_SPEC.treatments_edited, str(session_id or ""))
+            _texts = [str(n.get("text") or "") for n in req.user_notes or [] if isinstance(n, dict)]
+            _settled = str(initial_state.get("fea_mesh_as") or "solid")
+            if not initial_state.get("fea_mesh_as_why"):     # (a shell that cannot be made - a triangle file - stays)
+                initial_state["fea_mesh_as"] = _SPEC.run_mesh_as(_spec, _settled, edited=_edited, texts=_texts)
+            if initial_state["fea_mesh_as"] in ("shell", "mixed"):
+                _spec = _SPEC.for_shell_run(_spec)
             initial_state["model_spec"] = _spec
-            if _MS.mesh_as(_spec):
-                initial_state["fea_mesh_as"] = _MS.mesh_as(_spec)
             if _spec.get("shell_elements") and not initial_state.get("fea_shell_elements"):
                 initial_state["fea_shell_elements"] = str(_spec["shell_elements"])
 

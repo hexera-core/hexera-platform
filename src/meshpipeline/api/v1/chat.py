@@ -445,15 +445,15 @@ _APPROVAL_STATUS: dict[ap.ConfirmStatus, int] = {
 
 
 async def _model_read_before_run(session, owner_id: str) -> None:
-    """NOTE-spec2: the user's model read from every word said before the run starts - a word said just before "go"
-    is in it (unchanged words are not read again). Best effort: the run goes with the last reading otherwise."""
+    """NOTE-spec2, NOTE-spec10: the user's model read from every word said before the run starts - a word said just
+    before "go" is in it (unchanged words are not read again). The words are kept for the run here and read at its
+    start, waited for there with no clock and said on its progress (a 90 s wait here once let a big part's run go on
+    without them, unsaid). A flow job's words too (NOTE-spec9)."""
     import asyncio
 
     from meshpipeline.application import model_spec as SPEC
-    try:
-        await asyncio.wait_for(asyncio.to_thread(SPEC.read_now, session, owner_id=owner_id), timeout=90)
-    except Exception as exc:  # noqa: BLE001 - the last reading stands
-        logger.info("model spec: not read again before the run (%s)", type(exc).__name__)
+    got = await asyncio.to_thread(SPEC.mark_for_run, session, owner_id=owner_id)
+    logger.info("model spec: words for the run %s - session=%s", got or "none to read", getattr(session, "id", ""))
 
 
 async def _confirm_pending_approval(session, session_repo, owner_id: str,
