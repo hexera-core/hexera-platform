@@ -3735,6 +3735,12 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
             # SHMESH-52b: a hole-like or picked face keeps its triangles, so a face the shell makes an edge of is sized
             # on that edge
             SP.write(ws, SP.with_shapes(SP.from_reading(read_early), surface))
+    # VER-shmark1..3: a change asked by marks on a finished shell - the marks kept for the shell run, and the finished
+    # run's own shell files fetched beside them (the local route's mesh, the kept plan, the size measured at each mark)
+    from meshpipeline.engines import shell_mark as SM
+    kept_marks = SM.write_marks(ws, (state or {}).get("user_notes") or [])
+    if kept_marks and kept_marks.get("job"):
+        await asyncio.to_thread(SM.fetch_parent, ws, str(kept_marks["job"]))
     # (the shell run's steps and its mesh so far, seen while it works: engines/shell_progress)
     async with PROG.watched(ws, publish, job_id=job_id, budget_s=shell_run_limits(run)[0],
                             machine=SMACH.machine_words()):
@@ -3787,7 +3793,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                     record_remark(ws, notes_line, by="mesh_requirements", whole=True)
                 # VER-mark12 / VER-mark13: each mark's ask in the mark's own row (a shell sizes the whole face, said)
                 from meshpipeline.engines.mark_rework import add_results
-                add_results(ws, MR.mark_rows(shelled.get("requirements")))
+                # VER-shmark4: with the sizes measured at each mark before and after, and how much else changed
+                add_results(ws, SM.rows_with_facts(MR.mark_rows(shelled.get("requirements"),
+                                                                spot_kinds=("finer", "coarser", "size")),
+                                                   shelled.get("mark_change")))
             _cite(job_id, [{"stage": SHELL_GATE, "decided": "shell delivered", "value": shelled.get("elements"),
                             "rule": "SHSTAGE-7", "inputs": {"solid_made": False},
                             "words": "The shell is the delivered mesh: no solid mesh is made beside it."}])
