@@ -141,3 +141,52 @@ def test_the_bundle_still_writes_no_port_naming_stage():
                 f"{mod.__name__} runs {forbidden}, so this route may be able to name a port now - "
                 "if so, teach _gate_patch_contract that those names are the user's and let the "
                 "declaration back in")
+
+
+def test_no_boundary_at_all_is_read_off_the_limits_and_not_a_list_of_engines():
+    """Three states, and only one of them is "builds no boundary".
+
+    An engine with NO limits row has not been asked the question - cfmesh before anyone wrote its
+    farfield cap looked exactly like that - and must not be mistaken for one that answers zero to
+    every role. Derived from the row rather than from a list of engine names so the next engine of
+    this shape is covered the day it is registered, which is the whole point of putting it on the
+    spec.
+    """
+    spec = get_spec("bodyfit")
+    assert spec.takes_no_boundary_declaration(CHT), (
+        "bodyfit caps every role at 0 for the one purpose it serves")
+
+    one_role = dataclasses.replace(
+        spec, boundary_limits=(("", (("inlet", 0), ("outlet", 0), ("wall", 1))),))
+    assert not one_role.takes_no_boundary_declaration(CHT), (
+        "a route that still builds a wall is refusing roles, not refusing to be told any")
+
+    unasked = dataclasses.replace(spec, boundary_limits=())
+    assert not unasked.takes_no_boundary_declaration(CHT), (
+        "an engine with no limits row has not answered the question and must not be read as 0")
+
+
+def test_the_refusal_says_where_the_opening_went_and_offers_no_other_engine():
+    """"Drop it, or use an engine that builds one" has no second half on this route.
+
+    Measured 2026-12-09 by driving the product on the real plate: the geometry check proposed two
+    openings, the customer confirmed them on the drawing, the product chose this route, and the
+    refusal told them to drop the two patches with no account of what became of their openings.
+    They are not lost - snappy writes the whole outer boundary as ONE patch and the mouths are cut
+    out of it when the case is set up, which is where their names get decided. The refusal has to
+    say that, because here there is no "other engine that builds one" to move to.
+    """
+    bad = _about_patches([("mouth_1", "opening"), ("mouth_2", "opening")])
+    assert bad, "two declared openings are still admitted on a route that builds none"
+    said = " ".join(r.message for r in bad)
+
+    assert "use an engine that builds one" not in said, (
+        "every role is capped at 0 here, so this names no engine the customer could move to: "
+        + said)
+    assert "one patch" in said, "say that the outer boundary is delivered as a single patch: " + said
+    assert "kept" in said, "say the openings are kept, not deleted: " + said
+    assert "mouth_1" in said and "mouth_2" in said, said
+
+    #: And the way on stays machine-readable, which is what intake reads rather than the prose.
+    assert {r.fix_hint for r in bad} == {"declare no patches on this route"}, [
+        r.fix_hint for r in bad]

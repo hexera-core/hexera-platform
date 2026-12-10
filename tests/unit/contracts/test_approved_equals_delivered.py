@@ -752,13 +752,14 @@ def _takes_no_boundary_declaration(engine: str, purpose: str) -> bool:
     question got a mesh built for hours and then refused by the blocking `patch_contract` gate.
 
     Read off the spec rather than listed by name here, so a second engine of this shape is covered
-    the day it is registered.
+    the day it is registered. The derivation itself lives on EngineSpec, because the product needs
+    the same answer: a route that builds no boundary at all gets its own refusal sentence, since
+    "drop it, or use an engine that builds one" names no engine when every role is capped at zero.
+    Asking the spec here rather than re-deriving it is what stops the two from drifting apart.
     """
-    from meshpipeline.engines.purposes import topology_of
     from meshpipeline.engines.registry import get_spec
 
-    limits = get_spec(engine).boundary_limits_for(topology_of(purpose or ""))
-    return bool(limits) and all(int(n) == 0 for n in limits.values())
+    return get_spec(engine).takes_no_boundary_declaration(purpose)
 
 
 def test_what_the_user_approves_is_what_every_engine_delivers(world):

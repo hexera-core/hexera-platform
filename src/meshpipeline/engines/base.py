@@ -838,6 +838,19 @@ class EngineSpec:
                 return dict(limits)
         return {}
 
+    def takes_no_boundary_declaration(self, purpose: str) -> bool:
+        """True when this engine builds no boundary of ANY role on this purpose.
+
+        Read off the spec rather than listed by name here, so a second engine of this shape is
+        covered the day it is registered. Today that is bodyfit on conjugate heat transfer and
+        nothing else: cfmesh and snappy keep a farfield, vmtk keeps a wall. An engine in this
+        state is not refusing one role while offering others - it has no boundary vocabulary at
+        all, because it delivers the outer boundary as a single patch and the mouths are cut out
+        of it afterwards.
+        """
+        limits = self.boundary_limits_for(topology_of(purpose or ""))
+        return bool(limits) and all(int(n) == 0 for n in limits.values())
+
     # USER-BOUNDARY CONTRACT PARITY (application-owned invariant): an engine that consumes the
     # user's approved intake_patches MUST prove the delivered mesh preserves them (no merge, rename,
     # drop, or re-role) via a gate that runs the shared engines.contract.check_contract. This field
@@ -965,7 +978,19 @@ class EngineSpec:
             # an impossibility, so it binds here; a limit of 1 or more still defers to the rule.
             if (role == "wall" and most != 0) or len(names) <= most:
                 continue
-            if most == 0:
+            if most == 0 and self.takes_no_boundary_declaration(purpose):
+                # NO SECOND HALF TO OFFER. Every role is capped at zero here, so "or use an
+                # engine that builds one" names no engine and "drop it" reads as deleting the
+                # customer's opening. Say where the opening actually goes instead. Measured
+                # 2026-12-09 driving the real plate: the customer confirmed two openings on a
+                # picture and was then asked to drop them with no account of what became of them.
+                msg = (f"a '{role}' patch was declared ({', '.join(names)}), but {self.name} "
+                       f"declares no boundary of any kind {_where}: it delivers the whole outer "
+                       f"boundary as one patch, and the mouths are cut out of that patch and "
+                       f"named when the case is set up. Declare no patches here - the openings "
+                       f"are kept, their names are decided later.")
+                hint = "declare no patches on this route"
+            elif most == 0:
                 msg = (f"a '{role}' patch was declared ({', '.join(names)}), but {self.name} "
                        f"cannot build a {role} boundary {_where}. Drop it, or use an "
                        f"engine that builds one.")
