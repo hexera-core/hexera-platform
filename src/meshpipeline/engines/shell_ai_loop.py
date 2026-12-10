@@ -168,6 +168,11 @@ class Stalled:
 
 
 def _child(conn, tb, mesh, cad, name, args) -> None:
+    import os
+    try:
+        os.setpgid(0, 0)            # its own process group: a stop takes the tool's own children (gmsh) with it
+    except OSError:
+        pass
     try:
         conn.send(tb.apply(mesh, cad, name, args))
     except BaseException as exc:  # noqa: BLE001 - whatever happens, the parent hears of it
@@ -181,14 +186,15 @@ def _child(conn, tb, mesh, cad, name, args) -> None:
 
 def guarded_apply(tb, mesh, cad, name: str, args: dict, limit_s: float):
     """The tool call, in a forked child when `limit_s` > 0: its result, or Stalled when it gives no answer within
-    `limit_s` (the child is stopped). One stalled tool never stalls the loop. Without fork, a plain call."""
+    `limit_s` (the child and anything it started are stopped). One stalled tool never stalls the loop. Without fork,
+    a plain call. The child is not a daemon: the tools run their own timed children."""
     import multiprocessing as mp
     import os
     if limit_s <= 0 or not hasattr(os, "fork"):
         return tb.apply(mesh, cad, name, args)
     ctx = mp.get_context("fork")
     rx, tx = ctx.Pipe(duplex=False)
-    proc = ctx.Process(target=_child, args=(tx, tb, mesh, cad, name, args), daemon=True)
+    proc = ctx.Process(target=_child, args=(tx, tb, mesh, cad, name, args), daemon=False)
     proc.start()
     tx.close()
     stalled = False
@@ -203,7 +209,11 @@ def guarded_apply(tb, mesh, cad, name: str, args: dict, limit_s: float):
         if not stalled:
             proc.join(timeout=5)
         if proc.is_alive():
-            proc.kill()
+            import signal
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
             proc.join(timeout=5)
         rx.close()
     if isinstance(got, BaseException):

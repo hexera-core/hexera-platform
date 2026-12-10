@@ -233,6 +233,26 @@ def test_a_guarded_tool_call_returns_the_tools_answer():
     assert got.ok and got.mesh.n_elements == CLEAN.n_elements
 
 
+def _nothing() -> None:
+    pass
+
+
+class ChildTools(FakeTools):
+    """A tool that runs part of its work in a child process of its own, as the gmsh fills do."""
+
+    def apply(self, mesh, cad, name, args):
+        import multiprocessing as mp
+        p = mp.get_context("fork").Process(target=_nothing)
+        p.start()
+        p.join()
+        return super().apply(mesh, cad, name, args)
+
+
+def test_a_guarded_tool_may_start_its_own_child_process():
+    got = L.guarded_apply(ChildTools(CLEAN), BAD, None, "remesh_free", {"region": frozenset({1})}, 20.0)
+    assert got.ok and got.mesh.n_elements == CLEAN.n_elements
+
+
 def test_the_menu_offers_resplit_and_cross_features_with_when_to_use():
     from types import SimpleNamespace
 
