@@ -9,7 +9,6 @@
 """MODEL CHECKS."""
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import subprocess
@@ -19,6 +18,7 @@ from pathlib import Path
 import numpy as np
 
 from meshpipeline.engines import model_deck as md
+from meshpipeline.settings.env import optional_env
 
 #: a mode under this frequency (Hz) is a rigid-body mode
 RIGID_HZ = 1.0
@@ -170,9 +170,16 @@ def read_bdf(path: Path | str) -> dict:
 
 # ---------------------------------------------------------------------------------------------------- CalculiX
 
+#: the CalculiX binary and its threads (declared in settings/inventory: CCX_BIN, CCX_THREADS)
+CCX_BIN: str = optional_env("CCX_BIN", "")
+try:
+    CCX_THREADS: int = max(1, int(optional_env("CCX_THREADS", "2") or "2"))
+except ValueError:
+    CCX_THREADS = 2
+
 def ccx_path() -> str | None:
-    """The CalculiX binary: CCX_BIN, else ccx on the PATH."""
-    p = os.environ.get("CCX_BIN")
+    """The CalculiX binary: CCX_BIN (settings/inventory), else ccx on the PATH."""
+    p = CCX_BIN
     if p and Path(p).exists():
         return p
     return shutil.which("ccx")
@@ -184,10 +191,12 @@ def run_ccx(inp: Path | str, *, timeout_s: float = 3600.0) -> dict:
     if exe is None:
         return {"ran": False, "why": "CalculiX (ccx) is not installed here"}
     t0 = time.time()
-    env = dict(os.environ, OMP_NUM_THREADS=os.environ.get("OMP_NUM_THREADS", "2"))
+    # (ccx inherits this process's environment as it is; only its thread count is set, on its own command line)
+    cmd = [exe, "-i", inp.stem]
+    if shutil.which("env"):
+        cmd = ["env", f"OMP_NUM_THREADS={CCX_THREADS}", *cmd]
     try:
-        p = subprocess.run([exe, "-i", inp.stem], cwd=inp.parent, capture_output=True, text=True, timeout=timeout_s,
-                           env=env)
+        p = subprocess.run(cmd, cwd=inp.parent, capture_output=True, text=True, timeout=timeout_s)
     except subprocess.TimeoutExpired:
         return {"ran": False, "why": f"ccx ran past {timeout_s:.0f} s"}
     out = (p.stdout or "") + (p.stderr or "")

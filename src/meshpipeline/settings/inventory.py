@@ -739,6 +739,8 @@ INVENTORY: list[Group] = [
 
     Group("Mesh toolchain", vars=[
         EnvVar("VMTK_BIN", "vmtk", help="vmtk runs as an isolated subprocess: its conda VTK cannot coexist with the app's"),
+        EnvVar("CCX_BIN", "", kind="path", exposure="internal", help="the CalculiX binary the analysis model's own checks run (engines/model_check: modes, gravity reactions, rigid modes); blank = ccx on the PATH, and with none the checks are skipped and said"),
+        EnvVar("CCX_THREADS", "2", kind="int", exposure="internal", help="OpenMP threads of those CalculiX checks (handed to ccx as its own OMP_NUM_THREADS)"),
         EnvVar("BUILDER_AI", "on", exposure="internal", help="on | off: cfMesh, VMTK, gmsh (CFD) and snappy multi-region attempts are built by the builder model, and by the rules plan whenever it gives no mesh (engines/rules_plan.py, AIG-1); off = the rules plan only"),
         EnvVar("FEA_AI", "on", exposure="internal", help="on | off: the FEA builder asks the builder model for its judgement calls (zone priority, small features, the user's budget), which the rules make exact (engines/fea_ai.py); off = the rules' own plan"),
         EnvVar("FEA_MMG", "on", exposure="internal", help="on | off: the FEA quality post-pass (MESH-mmg-1, engines/fea_mmg.py): mmg3d improves the inside of a volume that still holds an element the production limits would note, its surface frozen, kept only when better; off = the gmsh mesh as filled and optimised. Needs mmg3d in the mesh image (skipped, and said, where it is not)"),
