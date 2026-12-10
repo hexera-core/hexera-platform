@@ -44,7 +44,7 @@ RULE = "AIVOL-6"
 LAYER_ASPECT = 5.0
 #: rings of cells kept between the set and any cell that cannot be split (0: the splitter leaves any neighbour
 #: whole, so none is needed)
-BUFFER_RINGS = 0
+BUFFER_RINGS = 1
 #: a neighbour outside the set larger than this many times a set cell would step more than 2:1 after the split
 STEP_OVER = 1.5
 #: the cell set's name in constant/polyMesh/sets
@@ -78,6 +78,9 @@ class LocalResult:
     layers_kept: int = 0
     edge_ring: int = 0
     ring_shape_changed: int = 0
+    green: int = 0
+    closure_added: int = 0
+    green_fill_error: float = 0.0
     ring_centre_shift: float = 0.0
     figures: dict = field(default_factory=dict)
     dropped: dict = field(default_factory=dict)
@@ -331,7 +334,8 @@ _SYSTEM = {
 class Split:
     """A split mesh: points (mm), faces (sizes + flat vertex ids) in OpenFOAM order, owner / neighbour, the patches'
     (start, n), each old cell's first new id (`base`) and how many children it has, the cells left whole whose faces
-    changed (the edge ring)."""
+    changed (the polyhedral edge ring), the cells split into 8 (`red`: the asked set and the few the closure added)
+    and the tetrahedra halved or quartered to match them (`green`: the conforming transition)."""
     points: np.ndarray
     size: np.ndarray
     verts: np.ndarray
@@ -341,6 +345,9 @@ class Split:
     base: np.ndarray
     nchild: np.ndarray
     edge_ring: np.ndarray
+    red: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int64))
+    green: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int64))
+    star: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int64))
 
 
 def _cell_faces(own: np.ndarray, nei: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
@@ -358,8 +365,79 @@ def _area(X: np.ndarray, F: np.ndarray) -> np.ndarray:
     return 0.5 * np.cross(X[F[:, 2]] - X[F[:, 0]], X[F[:, 3]] - X[F[:, 1]])
 
 
-def split_cells(v: VolumeMesh, cells: np.ndarray) -> Split:
-    """Split each cell of `cells` (tetrahedra and plain hexahedra only) into 8, leaving every other cell whole."""
+def _closure(v: VolumeMesh, ref: np.ndarray, tet: np.ndarray, ptr: np.ndarray, cf: np.ndarray
+             ) -> tuple[dict, dict, set]:
+    """The conforming transition round the split set (red-green): every tetrahedron left whole that has a split edge
+    is cut to match - one split edge: halved (green 1:2); the three edges of one face: 4 tets from the apex (green
+    1:4); any other pattern: it joins the split set (in place: `ref` grows) and the check repeats. Returns ({tet:
+    (a, b) its split edge}, {tet: ((a, b, c) the split face, apex)})."""
+    m = v.m
+    V, st, sz = m["verts"], m["start"], m["size"]
+
+    def pts_of(c):
+        return sorted({x for f in cf[ptr[c]: ptr[c + 1]] for x in V[st[f]: st[f] + sz[f]].tolist()})
+
+    def edges_of(c):
+        out = set()
+        for f in cf[ptr[c]: ptr[c + 1]]:
+            pl = V[st[f]: st[f] + sz[f]].tolist()
+            for t in range(len(pl)):
+                a1, a2 = pl[t], pl[(t + 1) % len(pl)]
+                out.add((a1, a2) if a1 < a2 else (a2, a1))
+        return out
+    marked: set = set()
+    for c in np.flatnonzero(ref):
+        marked |= edges_of(c)
+    # point -> tetrahedra, for the cells round a marked edge
+    tid = np.flatnonzero(tet & ~ref)
+    if not len(tid):
+        return {}, {}, set()
+    fc = np.r_[m["owner"], m["neighbour"]]
+    fi = np.r_[np.arange(len(m["owner"])), np.arange(len(m["neighbour"]))]
+    keep = tet[fc] & ~ref[fc]
+    fc, fi = fc[keep], fi[keep]
+    pc = np.repeat(fc, sz[fi])
+    pp = V[(np.repeat(st[fi], sz[fi]) + np.arange(int(sz[fi].sum())) - np.repeat(np.cumsum(sz[fi]) - sz[fi],
+                                                                                 sz[fi]))]
+    pair = np.unique(np.c_[pp, pc], axis=0)
+    order = np.argsort(pair[:, 0], kind="stable")
+    pair = pair[order]
+    pstart = np.searchsorted(pair[:, 0], np.arange(len(m["points"]) + 1))
+
+    def tets_at(p):
+        return pair[pstart[p]: pstart[p + 1], 1]
+    cand = set()
+    for a, b in marked:
+        cand.update(set(tets_at(a).tolist()) & set(tets_at(b).tolist()))
+    g1: dict = {}
+    g3: dict = {}
+    star: set = set()
+    for c in cand:
+        if ref[c]:
+            continue
+        p4 = pts_of(c)
+        E = [(p4[i], p4[j]) for i in range(4) for j in range(i + 1, 4) if (p4[i], p4[j]) in marked]
+        if len(E) == 1:
+            g1[c] = E[0]
+        elif len(E) == 3 and len({x for e in E for x in e}) == 3:
+            F = tuple(sorted({x for e in E for x in e}))
+            g3[c] = (F, next(x for x in p4 if x not in F))
+        else:
+            star.add(c)
+    return g1, g3, star
+
+
+#: a conforming (red-green) transition round the split set; False leaves the neighbours whole with split faces
+#: (polyhedral). Measured 2026-12-10 on two tetrahedral cores: the polyhedral transition raised the worst
+#: non-orthogonality by 18-26 degrees (the small cells' centres sit off the big neighbour's face normal)
+CONFORMING = True
+
+
+def split_cells(v: VolumeMesh, cells: np.ndarray, *, conforming: bool | None = None) -> Split:
+    """Split each cell of `cells` (tetrahedra, prisms, plain hexahedra) into 8; with a conforming transition the
+    tetrahedra round them are halved or quartered to match (and a few join the set), every other cell is left
+    whole (a neighbour that is not a tetrahedron takes the split pieces of a shared face)."""
+    conforming = CONFORMING if conforming is None else conforming
     m = v.m
     P = np.asarray(m["points"], float)
     V, st, sz = m["verts"], m["start"], m["size"]
@@ -372,9 +450,32 @@ def split_cells(v: VolumeMesh, cells: np.ndarray) -> Split:
     prism = prism_cells(v)
     if (ref & ~tet & ~hexa & ~prism).any():
         raise ValueError("only tetrahedra, prisms and plain hexahedra can be split")
-    nchild = np.where(ref, 8, 1).astype(np.int64)
-    base = np.r_[0, np.cumsum(nchild)[:-1]].astype(np.int64)
     ptr, cf = _cell_faces(own, nei, n)
+    g1, g3, star = (_closure(v, ref, tet, ptr, cf) if conforming else ({}, {}, set()))
+    marked: set = set()
+    for c in np.flatnonzero(ref):
+        for f in cf[ptr[c]: ptr[c + 1]]:
+            pl = V[st[f]: st[f] + sz[f]].tolist()
+            for t in range(len(pl)):
+                a1, a2 = pl[t], pl[(t + 1) % len(pl)]
+                marked.add((a1, a2) if a1 < a2 else (a2, a1))
+
+    def n_marked(pl):
+        k = 0
+        for t in range(len(pl)):
+            a1, a2 = pl[t], pl[(t + 1) % len(pl)]
+            k += ((a1, a2) if a1 < a2 else (a2, a1)) in marked
+        return k
+    nchild = np.where(ref, 8, 1).astype(np.int64)
+    for c in g1:
+        nchild[c] = 2
+    for c in g3:
+        nchild[c] = 4
+    for c in star:                                   # one child per piece of its faces (a split triangle: k + 1)
+        nchild[c] = sum(n_marked(V[st[f]: st[f] + 3].tolist()) + 1 for f in cf[ptr[c]: ptr[c + 1]])
+    green = np.zeros(n, bool)
+    green[list(g1) + list(g3) + list(star)] = True
+    base = np.r_[0, np.cumsum(nchild)[:-1]].astype(np.int64)
     np0 = len(P)
     newp: list = []
     mid: dict = {}
@@ -406,6 +507,89 @@ def split_cells(v: VolumeMesh, cells: np.ndarray) -> Split:
     cmap: dict = {}
     inner3: list = []          # (tri, child a, child b, point on a's side, point on b's side)
     inner4: list = []
+    # green cells: a whole face goes to the child holding it ("f", face); a split face's pieces by corner / middle
+    for c, (a, b_) in g1.items():
+        b = int(base[c])
+        mab = mp(a, b_)
+        tags = {("v", a): b, ("v", b_): b + 1}
+        others = [x for x in sorted({x for f in cf[ptr[c]: ptr[c + 1]] for x in poly(f)}) if x not in (a, b_)]
+        for f in cf[ptr[c]: ptr[c + 1]]:
+            pl = poly(f)
+            if a not in pl:
+                tags[("f", int(f))] = b + 1
+            elif b_ not in pl:
+                tags[("f", int(f))] = b
+        inner3.append(([mab, others[0], others[1]], b, b + 1, a, b_))
+        cmap[int(c)] = tags
+    for c, (F, apex) in g3.items():
+        b = int(base[c])
+        a, b_, c_ = F
+        m0, m1, m2 = mp(a, b_), mp(b_, c_), mp(c_, a)
+        tags = {("v", a): b, ("v", b_): b + 1, ("v", c_): b + 2, ("c", frozenset((m0, m1, m2))): b + 3}
+        inner3.append(([apex, m0, m2], b, b + 3, a, m1))
+        inner3.append(([apex, m1, m0], b + 1, b + 3, b_, m2))
+        inner3.append(([apex, m2, m1], b + 2, b + 3, c_, m0))
+        cmap[int(c)] = tags
+    def tri_pieces(pl):
+        """A triangle's pieces by its split edges (the same for both cells on it): 3 -> 4, 1 -> 2, 2 -> a corner
+        triangle and the rest cut along its shorter diagonal, 0 -> itself; each (piece, tag), in pl's own order."""
+        mk = []
+        for t in range(3):
+            a1, a2 = pl[t], pl[(t + 1) % 3]
+            mk.append(((a1, a2) if a1 < a2 else (a2, a1)) in marked)
+        k = sum(mk)
+        if k == 3:
+            a, b_, c_ = pl
+            m0, m1, m2 = mp(a, b_), mp(b_, c_), mp(c_, a)
+            return [([a, m0, m2], ("v", a)), ([b_, m1, m0], ("v", b_)), ([c_, m2, m1], ("v", c_)),
+                    ([m0, m1, m2], ("c", frozenset((m0, m1, m2))))]
+        if k == 1:
+            t = mk.index(True)
+            x, y, z = pl[t], pl[(t + 1) % 3], pl[(t + 2) % 3]
+            mm_ = mp(x, y)
+            return [([x, mm_, z], ("v", x)), ([mm_, y, z], ("v", y))]
+        if k == 2:
+            t = mk.index(False)
+            x, y, z = pl[t], pl[(t + 1) % 3], pl[(t + 2) % 3]           # x-y whole, y-z and z-x split
+            myz, mzx = mp(y, z), mp(z, x)
+            corner = [myz, z, mzx]
+            da = float(np.linalg.norm(X(x) - X(myz)))
+            db = float(np.linalg.norm(X(y) - X(mzx)))
+            if da < db or (da == db and min(x, myz) < min(y, mzx)):
+                rest = [[x, y, myz], [x, myz, mzx]]
+            else:
+                rest = [[x, y, mzx], [y, myz, mzx]]
+            return [(corner, ("v", z))] + [(q, ("p", frozenset(q))) for q in rest]
+        return [(list(pl), ("p", frozenset(pl)))]
+
+    # star cells: a point at the centre, one tet to each piece of each face
+    for c in star:
+        b = int(base[c])
+        fs = cf[ptr[c]: ptr[c + 1]]
+        p4 = sorted({x for f in fs for x in poly(f)})
+        cc = np0 + len(newp)
+        newp.append(P[p4].mean(axis=0))
+        tags = {}
+        k = 0
+        edge_of: dict = {}
+        for f in fs:
+            for pc, _tag in tri_pieces(poly(f)):
+                ch = b + k
+                k += 1
+                tags[("p", frozenset(pc))] = ch
+                for t in range(3):
+                    a1, a2 = pc[t], pc[(t + 1) % 3]
+                    third = pc[(t + 2) % 3]
+                    edge_of.setdefault((a1, a2) if a1 < a2 else (a2, a1), []).append((ch, third))
+        if k != nchild[c]:
+            raise ValueError("a star cell's piece count does not match")
+        for (a1, a2), lst in edge_of.items():
+            if len(lst) != 2:
+                raise ValueError("a star cell's face pieces do not close")
+            (ca, pa), (cb, pb) = lst
+            inner3.append(([cc, a1, a2], ca, cb, pa, pb))
+        cmap[int(c)] = tags
+
     for c in np.flatnonzero(ref):
         fs = cf[ptr[c]: ptr[c + 1]]
         b = int(base[c])
@@ -496,6 +680,22 @@ def split_cells(v: VolumeMesh, cells: np.ndarray) -> Split:
 
     split = ref[own].copy()
     split[:nI] |= ref[nei]
+    gface = green[own].copy()
+    gface[:nI] |= green[nei]
+    for f in np.flatnonzero(gface & ~split):
+        if n_marked(poly(f)):
+            split[f] = True
+
+    def side(c, tag, f, pc):
+        """The child of cell c that holds piece `tag` (points pc) of face f (c itself when it was left whole)."""
+        if c in star:
+            return cmap[c][("p", frozenset(pc))]
+        if ref[c] or green[c]:
+            got = cmap[c].get(tag, cmap[c].get(("f", f)))
+            if got is None:
+                raise ValueError("a split face's piece has no cell")
+            return got
+        return int(base[c])
     patch_of = np.full(nF, -1, np.int64)
     for k, p in enumerate(v.patches):
         patch_of[p["start"]: p["start"] + p["n"]] = k
@@ -505,10 +705,7 @@ def split_cells(v: VolumeMesh, cells: np.ndarray) -> Split:
     for f in np.flatnonzero(split):
         pl = poly(f)
         if len(pl) == 3:
-            a, b_, c_ = pl
-            m0, m1, m2 = mp(a, b_), mp(b_, c_), mp(c_, a)
-            pieces = [([a, m0, m2], ("v", a)), ([b_, m1, m0], ("v", b_)), ([c_, m2, m1], ("v", c_)),
-                      ([m0, m1, m2], ("c", frozenset((m0, m1, m2))))]
+            pieces = tri_pieces(pl)
         else:
             fc = fp(f)
             ms = [mp(pl[t], pl[(t + 1) % 4]) for t in range(4)]
@@ -516,8 +713,8 @@ def split_cells(v: VolumeMesh, cells: np.ndarray) -> Split:
         o = int(own[f])
         q = int(nei[f]) if f < nI else -1
         for pc, tag in pieces:
-            no = cmap[o][tag] if ref[o] else int(base[o])
-            nn = (cmap[q][tag] if ref[q] else int(base[q])) if q >= 0 else -1
+            no = side(o, tag, int(f), pc)
+            nn = side(q, tag, int(f), pc) if q >= 0 else -1
             sub.append((pc, no, nn, int(patch_of[f]), int(f)))
 
     # faces left whole that run along a split edge: the edge's middle point goes into them
@@ -570,6 +767,12 @@ def split_cells(v: VolumeMesh, cells: np.ndarray) -> Split:
     w_nei = np.full(len(whole), -1, np.int64)
     wi = whole < nI
     w_nei[wi] = base[nei[whole[wi]]]
+    def whole_child(c, f):
+        return cmap[c][("p", frozenset(poly(f)))] if c in star else cmap[c][("f", f)]
+    for i in np.flatnonzero(green[own[whole]]):                  # a green cell's whole face: the child holding it
+        w_own[i] = whole_child(int(own[whole[i]]), int(whole[i]))
+    for i in np.flatnonzero(wi & green[nei[np.minimum(whole, max(nI - 1, 0))]]):
+        w_nei[i] = whole_child(int(nei[whole[i]]), int(whole[i]))
     s0 = int(w_new.sum())
     s_own = np.array([s[1] for s in sub], np.int64)
     s_nei = np.array([s[2] for s in sub], np.int64)
@@ -607,9 +810,10 @@ def split_cells(v: VolumeMesh, cells: np.ndarray) -> Split:
         cf_ = np.fromiter(changed, np.int64, len(changed))
         ring[own[cf_]] = True
         ring[nei[cf_[cf_ < nI]]] = True
-    ring &= ~ref
+    ring &= ~ref & ~green
     return Split(points=Xn, size=sz_o, verts=flat, owner=owner[order], neighbour=neighbour[ii], patches=patches,
-                 base=base, nchild=nchild, edge_ring=np.flatnonzero(ring))
+                 base=base, nchild=nchild, edge_ring=np.flatnonzero(ring), red=np.flatnonzero(ref),
+                 green=np.flatnonzero(green), star=np.array(sorted(star), np.int64))
 
 
 # ---------------------------------------------------------------------------------------------- the writer
@@ -706,8 +910,10 @@ def _refine(case: Path, region: dict, out: Path, run, *, unit_mm: float, label: 
     res.checks_before = parse_check(text, code)
     s = split_cells(before, cells)
     write_split(case, out, s, unit_mm)
-    ring, base = s.edge_ring, s.base
+    ring, base, nchild, red, green = s.edge_ring, s.base, s.nchild, s.red, s.green
     res.edge_ring = len(ring)
+    res.green = len(green)
+    res.closure_added = int(len(red) - len(cells))
     del s
     code, text = run(CHECK, out)
     res.checks_after = parse_check(text, code)
@@ -718,7 +924,9 @@ def _refine(case: Path, region: dict, out: Path, run, *, unit_mm: float, label: 
         res.note = "the refined mesh could not be read back"
         return res
     after.kind = "cfd"
-    elsewhere, ring_changed, layers_same, shift = changed_elsewhere(before, after, cells, ring, base, layer)
+    elsewhere, ring_changed, layers_same, shift = changed_elsewhere(before, after, np.r_[red, green], ring, base,
+                                                                    layer)
+    res.green_fill_error = green_fill(before, after, green, base, nchild)
     res.cells_after = after.n_cells
     inside1 = region_cells(after, region)
     res.inside_after = len(inside1)
@@ -727,21 +935,25 @@ def _refine(case: Path, region: dict, out: Path, run, *, unit_mm: float, label: 
     res.outside_changed = elsewhere
     res.ring_shape_changed = ring_changed
     res.ring_centre_shift = round(shift, 5)
-    res.frozen_ok = elsewhere == 0 and ring_changed == 0
+    res.frozen_ok = elsewhere == 0 and ring_changed == 0 and res.green_fill_error < 1e-6
     lay_in = np.zeros(before.n_cells, bool)
     lay_in[inside0] = True
     res.layers_kept = int((lay_in & layer & layers_same).sum())
-    kids = (base[cells][:, None] + np.arange(8)).ravel()
-    res.figures = {"before": cell_figures(before, {"ring": ring, "split": cells}),
-                   "after": cell_figures(after, {"ring": base[ring], "split": kids})}
+    kids = (base[red][:, None] + np.arange(8)).ravel()
+    gk = np.concatenate([base[g] + np.arange(nchild[g]) for g in green]) if len(green) else np.zeros(0, np.int64)
+    res.figures = {"before": cell_figures(before, {"ring": np.r_[ring, green], "split": red}),
+                   "after": cell_figures(after, {"ring": np.r_[base[ring], gk], "split": kids})}
     fb, fa = res.checks_before.get("failed"), res.checks_after.get("failed")
     no_verdict = fb is None or fa is None
     worse = not no_verdict and fa > fb
-    count_ok = after.n_cells == before.n_cells + 7 * len(cells)
+    count_ok = after.n_cells == int(nchild.sum())
     res.ok = res.frozen_ok and not worse and not no_verdict and count_ok
     res.mesh = str(out)
-    res.note = (f"{len(cells)} cells split into 8 each ({before.n_cells} -> {after.n_cells} cells); "
-                f"{res.edge_ring} cells round them kept their shape and took split faces (the transition ring)"
+    res.note = (f"{len(red)} cells split into 8 each"
+                + (f" ({res.closure_added} of them added to close the transition)" if res.closure_added else "")
+                + f", {len(green)} tetrahedra round them halved or quartered to match (the conforming transition)"
+                + f" ({before.n_cells} -> {after.n_cells} cells); "
+                f"{res.edge_ring} other cells round them kept their shape and took split faces"
                 + (f", {ring_changed} of them changed shape" if ring_changed else "")
                 + f"; {elsewhere} cells changed beyond the ring"
                 + f"; checkMesh failed checks {fb} -> {fa}."
@@ -786,6 +998,17 @@ def changed_elsewhere(before: VolumeMesh, after: VolumeMesh, cells: np.ndarray, 
     return int(bad_far.sum()), int(bad_ring.sum()), same, shift
 
 
+def green_fill(before: VolumeMesh, after: VolumeMesh, green: np.ndarray, base: np.ndarray,
+               nchild: np.ndarray) -> float:
+    """The worst share by which a halved / quartered tetrahedron's children miss filling it (0: exactly)."""
+    if not len(green):
+        return 0.0
+    vb = before.cell_geometry[0]
+    va = after.cell_geometry[0]
+    tot = np.array([va[base[g]: base[g] + nchild[g]].sum() for g in green])
+    return float(np.max(np.abs(tot - vb[green]) / np.abs(vb[green])))
+
+
 def cell_figures(v: VolumeMesh, groups: dict) -> dict:
     """The worst non-orthogonality (degrees) and skewness over the whole mesh and over each group of cells - our own
     measure, the same formulas as checkMesh."""
@@ -809,7 +1032,7 @@ def cell_figures(v: VolumeMesh, groups: dict) -> dict:
 CHECK = "checkMesh -constant"
 
 
-__all__ = ["CHECK", "LocalResult", "RULE", "Split", "cell_figures", "cell_shapes", "changed_elsewhere", "frozen_check", "layer_cells", "parse_check",
+__all__ = ["CHECK", "LocalResult", "RULE", "Split", "cell_figures", "cell_shapes", "green_fill", "changed_elsewhere", "frozen_check", "layer_cells", "parse_check",
            "pick_cells", "refine", "region_cells", "prism_cells", "split_cells", "tet_cells", "write_cell_set", "write_split"]
 
 

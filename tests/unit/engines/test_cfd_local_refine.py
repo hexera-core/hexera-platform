@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from meshpipeline.engines import cfd_local_refine as LR
 from meshpipeline.engines.volume_ai_mesh import VolumeMesh
@@ -189,24 +190,38 @@ def _tet_box(n=4, seed=0):
     return v
 
 
-def test_split_tets_1_to_8_with_nothing_outside_moved():
+@pytest.mark.parametrize("conforming", [False, True])
+def test_split_tets_1_to_8_with_nothing_outside_moved(conforming):
     v = _tet_box()
     region = {"box": [[1.5, 1.5, 1.5], [4.5, 4.5, 4.5]]}
     cells, why = LR.pick_cells(v, region, aspect=np.ones(v.n_cells))
     assert len(cells) and why["tets_prisms"] == why["in_region"]
-    s = LR.split_cells(v, cells)
+    s = LR.split_cells(v, cells, conforming=conforming)
     w = _as_mesh(s, v)
-    assert w.n_cells == v.n_cells + 7 * len(cells)
+    assert w.n_cells == int(s.nchild.sum())
     assert _closed_and_upper(w) < 1e-9
     vol0, _ = v.cell_geometry
     vol1, _ = w.cell_geometry
     assert (vol1 > 0).all() and abs(vol1.sum() - vol0.sum()) < 1e-8 * vol0.sum()
-    kids = vol1[s.base[cells][:, None] + np.arange(8)]
-    assert np.allclose(kids.sum(axis=1), vol0[cells])                   # the children fill the parent
-    assert LR.frozen_check(v, w, cells)[2] == 0
+    kids = vol1[s.base[s.red][:, None] + np.arange(8)]
+    assert np.allclose(kids.sum(axis=1), vol0[s.red])                   # the children fill the parent
+    assert set(cells.tolist()) <= set(s.red.tolist())
+    moved = np.r_[s.red, s.green]
+    assert LR.changed_elsewhere(v, w, moved, s.edge_ring, s.base, np.zeros(v.n_cells, bool))[:2] == (0, 0)
+    if conforming:
+        assert len(s.green) and len(s.red) == len(cells) and LR.tet_cells(w).all()
+        # an off-centre box: some neighbours get two split edges that share no face - cut as a star
+        c2, _ = LR.pick_cells(v, {"box": [[0, 0, 0], [2.6, 3.1, 2.2]]}, aspect=np.ones(v.n_cells))
+        s2 = LR.split_cells(v, c2)
+        w3 = _as_mesh(s2, v)
+        assert len(s2.star) and LR.tet_cells(w3).all() and _closed_and_upper(w3) < 1e-9
+        assert LR.green_fill(v, w3, s2.green, s2.base, s2.nchild) < 1e-9                   # no hanging face: every cell a tetrahedron
+        assert LR.green_fill(v, w, s.green, s.base, s.nchild) < 1e-9
+    else:
+        assert not len(s.green) and len(s.red) == len(cells) and not LR.tet_cells(w).all()
     # refining the whole box (wall faces split too) still closes
     allc = np.arange(v.n_cells)
-    w2 = _as_mesh(LR.split_cells(v, allc), v)
+    w2 = _as_mesh(LR.split_cells(v, allc, conforming=conforming), v)
     assert _closed_and_upper(w2) < 1e-9 and w2.n_cells == 8 * v.n_cells
 
 
@@ -286,6 +301,7 @@ def test_changed_elsewhere_counts_a_moved_far_cell_but_not_the_ring():
     s = LR.split_cells(v, cells)
     w = _as_mesh(s, v)
     none = np.zeros(v.n_cells, bool)
+    cells = np.r_[s.red, s.green]
     assert LR.changed_elsewhere(v, w, cells, s.edge_ring, s.base, none)[:2] == (0, 0)
     corner = int(np.argmin(np.linalg.norm(w.points, axis=1)))                # the (0,0,0) corner: far from the box
     w.m["points"] = w.points.copy()
