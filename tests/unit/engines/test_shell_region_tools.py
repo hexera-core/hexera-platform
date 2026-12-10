@@ -103,7 +103,10 @@ def test_hole_rings_round_a_square_hole():
     rim = [int(np.argmin(np.linalg.norm(mesh.xyz - (5.0, 5.0, 0.0), axis=1)))]
     res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
     assert res.ok and res.frozen_ok, res.note
-    assert "2 full rings of 8 quads" in res.note
+    assert "O-grid" in res.note and res.after["trias"] == 0, res.note      # (the structured box first)
+    old = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": rim, "rings": 2, "o_grid": False})
+    assert old.ok and "2 full rings of 8 quads" in old.note, old.note
     few = RT.apply_tool(mesh, None, "set_hole_rings", {"hole": rim, "rings": 6, "ring_width_mm": 3.0})
     assert few.ok and "of the 6 rings asked fitted" in few.note     # (fewer, narrower rings: said)
 
@@ -116,7 +119,8 @@ class _SplitAt3(RT.PlaneSurface):
 def test_rings_squeeze_up_to_a_feature_line_and_go_round_another_hole():
     mesh = _holed_plate(nx=16, ny=12)
     rim = [int(np.argmin(np.linalg.norm(mesh.xyz - (5.0, 5.0, 0.0), axis=1)))]
-    res = RT.apply_tool(mesh, _SplitAt3((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
+    res = RT.apply_tool(mesh, _SplitAt3((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": rim, "rings": 2, "o_grid": False})
     assert res.ok and res.frozen_ok, res.note
     assert "2 full rings" in res.note and "squeezed" in res.note, res.note
     # (a second hole two cells to the right: inside the ring area, kept as a hole, rings squeezed towards it)
@@ -376,3 +380,16 @@ def test_a_result_standing_further_off_the_surface_than_the_old_elements_is_neve
     res = RT.apply_tool(mesh, _Cylinder(R), "_merge", {"region": block})
     assert not res.ok and "old ones stood" in res.note, res.note
     assert res.mesh is mesh
+
+
+def test_hole_rings_build_an_o_grid_box_round_the_hole_when_the_box_is_clean():
+    mesh = _plate(nx=10, ny=10, tri_block=((0, 0), (0, 0)))
+    q = np.asarray([mesh.xyz[c].mean(axis=0) for c in mesh.quads])
+    keep = [i for i in range(len(q)) if not (4 < q[i][0] < 6 and 4 < q[i][1] < 6)]
+    k = len(keep)
+    mesh = ShellMesh(xyz=mesh.xyz, quads=mesh.quads[keep], trias=np.zeros((0, 3), dtype=np.int64),
+                     wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+    rim = [int(i) for i in range(len(mesh.xyz)) if max(abs(mesh.xyz[i][0] - 5), abs(mesh.xyz[i][1] - 5)) == 1]
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
+    assert res.ok and res.frozen_ok and "O-grid" in res.note, res.note
+    assert res.after["trias"] == 0 and res.limits_after["past"] <= res.limits_before["past"], res.note

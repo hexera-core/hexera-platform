@@ -2153,6 +2153,103 @@ def _hole_loop(mesh: ShellMesh, hole) -> list[int] | None:
     return None
 
 
+#: the O-grid box round a hole: this many element layers out from the rim beyond the rings asked, tried in turn
+O_GRID_EXTRA = (1, 2, 3)
+#: the rim takes as many divisions as the box edge while they stay at least this share of the box edge's spacing
+O_GRID_RIM_SHARE = 0.25
+
+
+def _o_grid(mesh, cad, rim: list[int], rings: int, layers: int) -> ToolResult | str:
+    """A hole zone the way an ANSA user builds it: a box of whole element layers round the hole (inside its face, up
+    to feature lines), its outer edge frozen with N nodes; the rim laid again with N (or N / 2, N / 3: the change
+    taken by template rows at the box edge, never at the hole) divisions following the rim's own shape; rows running
+    straight out from the rim to the box edge (an O-grid: the lines from the box's corners are its kite lines). All
+    quads when the counts allow; four elements at every inside node. Why not, when it cannot."""
+    conn = _conn(mesh)
+    X = mesh.xyz
+    ne = _node_elems(conn)
+    seed = frozenset(e for v in rim for e in ne[v])
+    reg = frozenset(grow(mesh, Region(seed), layers - 1).elements)
+    if cad is not None and hasattr(cad, "faces_at"):
+        reg = _one_face(mesh, cad, reg)
+    if not seed <= reg:
+        return "the hole's first layer crosses a feature line"
+    loops = _loops(conn, reg)
+    rs = set(rim)
+    rl = [lp for lp in loops if rs & set(lp)]
+    ol = [lp for lp in loops if not rs & set(lp)]
+    if len(loops) != 2 or len(rl) != 1 or set(rl[0]) != rs:
+        return f"{layers} layers round the hole do not make one clean box ({len(loops)} edge loops)"
+    uv, tris = _flatten(mesh, reg)
+
+    def ccw(lp):
+        U = np.asarray([uv[v] for v in lp])
+        a = 0.5 * float(np.sum(U[:, 0] * np.roll(U[:, 1], -1) - np.roll(U[:, 0], -1) * U[:, 1]))
+        return list(lp) if a > 0 else list(lp)[::-1]
+    outer, rimc = ccw(ol[0]), ccw(rl[0])
+    N = len(outer)
+    Ru = np.asarray([uv[v] for v in rimc] + [uv[rimc[0]]])
+    Rl = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Ru, axis=0), axis=1))])
+    per = float(Rl[-1])
+    if per <= 0:
+        return "the rim laid flat has no length"
+    h_rim = per / len(rimc)
+    cands = [m for m in range(max(4, len(rimc) // 2), N + 1) if (N - m) % 2 == 0 and _row_ok(N, m, 3)]
+    if not cands:
+        return f"no all-quad ring count fits the box's {N} edge nodes"
+    B0 = np.asarray([uv[v] for v in outer])
+    h_box0 = float(np.mean(np.linalg.norm(np.roll(B0, -1, axis=0) - B0, axis=1)))
+    if per / N >= O_GRID_RIM_SHARE * h_box0:
+        M = N          # (the plain O-grid: as many divisions round the rim as on the box edge, rows straight out)
+    else:
+        # (else the rim keeps about its own spacing, a little finer rather than coarser; templates at the box edge)
+        M = min(cands, key=lambda m: (abs(math.log((per / m) / h_rim) + 0.1), -m))
+    # (the rim's new nodes: even along the rim, the first facing the box's first node)
+    O0 = np.asarray(uv[outer[0]])
+    t0 = float(Rl[int(np.argmin(np.linalg.norm(Ru[:-1] - O0, axis=1)))])
+
+    def on_rim(t):
+        t = t % per
+        k = int(np.searchsorted(Rl, t, side="right") - 1)
+        k = min(max(k, 0), len(Ru) - 2)
+        f = (t - Rl[k]) / max(Rl[k + 1] - Rl[k], 1e-300)
+        return Ru[k] + f * (Ru[k + 1] - Ru[k])
+    pts: list = [on_rim(t0 + per * i / M) for i in range(M)]
+    n_rim = len(pts)
+    rim_keys = [("ring", i) for i in range(M)]
+    B = np.asarray([uv[v] for v in outer])
+    d = np.asarray([float(np.min(np.linalg.norm(np.asarray(pts) - b, axis=1))) for b in B])
+    h_box = float(np.mean(np.linalg.norm(np.roll(B, -1, axis=0) - B, axis=1)))
+    nv = max(rings, int(round(float(np.mean(d)) / max(0.5 * (h_box + per / M), 1e-9))))
+    pts += [O0 + (np.asarray(pts[0]) - O0) * j / nv for j in range(1, nv)]
+    seam = [outer[0]] + [("ring", n_rim + i) for i in range(nv - 1)] + [rim_keys[0]]
+    sides = [outer + [outer[0]], seam, (rim_keys + [rim_keys[0]])[::-1], seam[::-1]]
+
+    def at(key):
+        return pts[key[1]] if isinstance(key, tuple) else uv[key]
+    got = _lay_best(sides, at, pts)
+    if isinstance(got, str):
+        return "box rows: " + got
+    quads, trias, info = got
+    P = _lift(mesh, uv, tris, np.asarray(pts).reshape(-1, 2))
+    if cad is not None and len(P):
+        P = cad.project(P)
+    n0 = len(X)
+
+    def idx(key):
+        return n0 + key[1] if isinstance(key, tuple) else int(key)
+    fin, why = _finish(mesh, cad, reg, P, [[idx(k) for k in q] for q in quads], [[idx(k) for k in t] for t in trias],
+                       n_fixed=n_rim)
+    if fin is None:
+        return why
+    out, new_ids, remap, _P = fin
+    return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, set(outer), remap),
+                      note=f"hole zone as an O-grid: a box of {len(reg)} elements ({layers} layers), its {N} edge "
+                           f"nodes kept; the rim laid again with {M} divisions (was {len(rimc)}), {nv} rows out to the "
+                           f"box edge" + (f", the {N} -> {M} change taken by template rows at the box edge"
+                                          if M != N else "") + f": {len(quads)} quads, {len(trias)} triangles")
+
+
 def _set_hole_rings(mesh, cad, args) -> ToolResult:
     rim = _hole_loop(mesh, args["hole"])
     if rim is None:
@@ -2166,6 +2263,27 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
     w = float(args.get("ring_width_mm") or spacing)
     why = ""
     base = _limits(mesh)["past"]
+    # (first the structured hole zone, an O-grid in a box of whole layers; the free refill only when no box works)
+    o_why = []
+    if args.get("o_grid", True) and not args.get("ring_width_mm"):
+        best_o = None
+        for extra in O_GRID_EXTRA:
+            got = _o_grid(mesh, cad, rim, rings, rings + extra)
+            if isinstance(got, str):
+                o_why.append(got)
+                continue
+            if not got.frozen_ok:
+                o_why.append("the box moved an edge node")
+                continue
+            got.mesh = _mend(got.mesh, cad, got.touched)
+            past = _limits(got.mesh)["past"]
+            tri = len(got.mesh.trias) - len(mesh.trias)
+            if past <= base and (best_o is None or (tri, -extra) < best_o[0]):
+                best_o = ((tri, -extra), got)
+            elif past > base:
+                o_why.append(f"the {rings + extra}-layer box left {past - base} more element(s) past Nastran's limits")
+        if best_o is not None:
+            return best_o[1]
     best = None
     for k in range(rings, 0, -1):
         for wk in (w, RING_NARROW * w):
@@ -2183,12 +2301,15 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
                 if pad:
                     got.note += f" (the refill blended {pad:g} element spacings further out to hold the limits)"
                 if past <= base:
+                    got.note += f" (no structured O-grid box: {o_why[0]})" if o_why else ""
                     return got
                 if best is None or past < best[0]:
                     best = (past, got)
+    o_note = f" (no structured O-grid box: {o_why[0]})" if o_why else ""
     if best is not None:
+        best[1].note += o_note
         return best[1]
-    return ToolResult(False, mesh, note=why + "; nothing changed")
+    return ToolResult(False, mesh, note=why + "; nothing changed" + o_note)
 
 
 #: set_hole_rings: how much further out (in rim spacings) the refill round the rings may reach to hold the limits
@@ -2388,6 +2509,9 @@ REGION_TOOLS: dict[str, dict] = {
                  "rings": {"type": "int", "range": "1-4", "about": "full quad rings round the hole"},
                  "ring_width_mm": {"type": "float | None", "default": None, "range": "> 0",
                                    "about": "width of each ring (default: the rim's own spacing)"},
+                 "o_grid": {"type": "bool", "default": True,
+                            "about": "first try the structured hole zone: a box of whole layers, the rim laid again "
+                                     "with the box's divisions, rows straight out (an O-grid); else rings + refill"},
                  "cross_features": {"type": "bool", "default": False,
                                     "about": "let the area run across a feature line (a face edge or fillet line)"}},
         "run": _set_hole_rings},
