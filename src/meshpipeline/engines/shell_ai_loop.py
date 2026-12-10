@@ -475,7 +475,7 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
     aside: list[tuple[str, np.ndarray, float]] = []   # need_tool areas: (kind, centre, radius mm), not revisited
     final: dict[str, str] = {}                # hole key -> set_hole_rings' final refusal there (never asked again)
     tried: dict[str, dict[str, str]] = {}     # place -> the tries (tool, args, box) undone or refused there -> why
-    follow: set[tuple] = set()                # nodes (by position) of the band round the last hole / junction edit
+    follow: set[str] = set()                  # areas (signatures) in the band round the last hole / junction edit
     follow_from = ""                          # ... and the edit that made it, in words
 
     def find(m: ShellMesh, wide: bool = False) -> F.Findings:
@@ -496,10 +496,7 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
         return not any(r.kind == k and float(np.linalg.norm(c - c0)) <= rad for k, c0, rad in aside)
 
     def in_band(r: F.Region, m: ShellMesh) -> bool:
-        if not follow:
-            return False
-        conn = F.conn_of(m)
-        return any(_pos(m, v) in follow for e in r.elements for v in conn[e])
+        return r.signature in follow
 
     def rank(r: F.Region, m: ShellMesh):
         # the band round the hole or junction just fixed first, then by kind (holes, junctions, strips and panels,
@@ -724,12 +721,16 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
                 for _ in range(s.band_layers):
                     band = _ring(mesh, band)
                 conn_m = F.conn_of(mesh)
-                follow = {_pos(mesh, v) for e in band for v in conn_m[e]}
+                band_pos = {_pos(mesh, v) for e in band for v in conn_m[e]}
                 follow_from = (f"hole {dec.args.get('hole')}" if dec.tool == "set_hole_rings" and dec.args.get("hole")
                                else f"the {region.kind} at area {region.label}")
                 f = find(mesh, wide=True)
+                # (the areas in the band NOW are the ones followed up; once each is worked on or set aside, the
+                # usual order resumes - the band does not stay first for the rest of the run)
+                follow = {r.signature for r in f.regions
+                          if any(_pos(mesh, v) in band_pos for e in r.elements for v in conn_m[e])}
                 ev["band"] = {"elements": len(band), "areas_in_band": [r.label for r in f.regions
-                                                                       if in_band(r, mesh)]}
+                                                                       if r.signature in follow]}
         else:
             if checks.ok and verdict is not None:
                 why = ("no second look could be had, so it is not kept" if verdict.source == "failed"
