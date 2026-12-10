@@ -464,7 +464,9 @@ def test_hole_zone_lays_one_o_grid_from_the_rim_out_to_a_loop_of_the_panels_rows
         conn = RT._conn(res.mesh)
         ne = RT._node_elems(conn)
         tch = set(res.touched)
-        loops = sorted(RT._loops(conn, frozenset(tch)), key=len)
+        cz = mesh.xyz[r0:].mean(axis=0)
+        loops = sorted(RT._loops(conn, frozenset(tch)),
+                       key=lambda lp: float(np.mean(np.linalg.norm(res.mesh.xyz[lp] - cz, axis=1))))
         hole, edge = set(loops[0]), loops[-1]
         # (the two rings round the hole: all quads, no knot - any count change lies further out, next to the loop)
         r1 = {e for e in tch if set(conn[e]) & hole}
@@ -640,3 +642,12 @@ def test_two_holes_close_together_are_laid_in_one_zone_each_in_its_own_box():
         r1 = {e for e in range(len(conn)) if set(conn[e]) & hole}
         n1 = {v for e in r1 for v in conn[e]} - hole
         assert all(len(conn[e]) == 4 for e in r1) and all(len(ne[v]) == 4 for v in n1), res.note
+
+
+def test_a_hole_on_a_narrow_floor_takes_its_small_loops_count():
+    # (a hole filling a floor 3 elements wide between two feature lines: its loop (16 nodes, the long sides on the
+    # feature lines) is twice the hole's own count of 8 - the loop sets the rim's count, one O-grid, no template)
+    opts = RT._zone_rims([3, 4, 3, 6], 8, 8, 40)
+    assert opts[0] == ([3, 4, 3, 6], 0.0)
+    # (much further apart, it does not: a far loop never sets a fine rim)
+    assert all(m != [6, 8, 6, 8] for m, _w in RT._zone_rims([6, 8, 6, 8], 8, 8, 40))
