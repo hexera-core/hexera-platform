@@ -71,3 +71,34 @@ def test_a_big_surface_is_thinned_for_the_view(monkeypatch):
     monkeypatch.setattr(VS, "VIEW_MAX_TRIANGLES", 500)
     thin = VS.thinned_for_view(mesh)
     assert thin is not mesh and len(thin["patches"][0][1]) < len(tris)
+
+
+def test_an_exporter_file_label_is_no_part_name():
+    from meshpipeline.cad.fea_assembly import readable_body_name
+    assert [readable_body_name(n) for n in ('Document', 'Document_1', 'Untitled 2', 'Blade A')] == ['', '', '', 'Blade A']
+
+
+def test_the_mesh_check_counts_elements_through_a_root():
+    from meshpipeline.engines import fea_checks as C
+    # two faces meeting along x (y=0): face 1 in the xy plane, face 2 in the xz plane, rows of 1 mm triangles
+    pts, ids, f1, f2 = [], [], [], []
+    for i in range(6):
+        for j, (y, z) in enumerate([(0.0, 0.0), (0.001, 0.0), (0.0, 0.001)]):
+            pts.append([i * 0.001, y, z])
+            ids.append(i * 3 + j + 1)
+    for i in range(5):
+        a, b = i * 3 + 1, (i + 1) * 3 + 1
+        f1 += [[a, b, a + 1], [b, b + 1, a + 1]]
+        f2 += [[a, b, a + 2], [b, b + 2, a + 2]]
+    mesh = SimpleNamespace(node_ids=np.asarray(ids), xyz=np.asarray(pts), faces={1: np.asarray(f1), 2: np.asarray(f2)})
+    h = C.junction_size(mesh, [1], [2])
+    assert 0.001 <= h <= 0.0015                     # the 1 mm row along the shared edge (and its diagonals)
+    assert C.junction_size(mesh, [1], [7]) is None
+    plan = {"base_size_m": 0.05, "zones": [{"id": "J1", "kind": "junction", "faces": ["Face_1", "Face_2"],
+                                            "size_m": 0.001, "thickness_m": 0.0045, "wall_elements": 3}]}
+    got = C.measure(mesh, plan)["junctions"]
+    assert got["places"] == 1 and got["min"] >= 3 and got["short"] == []
+    thin = {**plan, "zones": [{**plan["zones"][0], "thickness_m": 0.002}]}
+    out = C.measure(mesh, thin)
+    assert out["junctions"]["short"][0]["zone"] == "J1"
+    assert "J1" not in out["short"]                 # reported, never a zone the ladder re-meshes
