@@ -1704,8 +1704,8 @@ def _remesh_size(mesh, cad, args) -> ToolResult:
         return res
     # the size asked would leave a worse worst element than the mesh had there: the nearest size that holds it
     w_asked = _new_worst(res)
-    kept_w = hold if mode == "coarser" else hold - SHAPE_SLACK
-    whose = "the worst shape there" if mode == "coarser" else "the mesh's worst shape"
+    kept_w = hold - SHAPE_SLACK
+    whose = "the mesh's worst shape"
     # VER-mark28: the smallest step first - when even it does not hold the shape no larger one will (a size further
     # from the mesh's own only strays further), so the refusal comes after two tries, not after every size
     nearest = at(h0 + (target - h0) * STEP_BACK[-1], words)
@@ -1745,11 +1745,12 @@ def _sj(mesh, rows: np.ndarray) -> np.ndarray:
 
 
 def _hold_at(mesh, rows: np.ndarray, mode: str = "finer") -> float:
-    """The worst shape a change must keep. A coarser ask buys no accuracy, so it keeps the area's own worst shape; a
-    finer one (smaller elements on the same curves) keeps the whole mesh's worst - the mesh's worst never drops."""
+    """The worst shape a change must keep: the whole mesh's worst - it never drops. VER-mark28: a coarser ask keeps it
+    too (it used to keep the area's own worst, so a coarser size on a thin wall - where larger elements are naturally
+    flatter - was refused after minutes of tries although the mesh's worst and its limits held; the user's size wins
+    over our own minimums, and the note says how the area's worst moved). `mode` is kept for the callers."""
     whole = float(_sj(mesh, np.arange(len(mesh.elements))).min())
-    area = float(_sj(mesh, rows).min()) if len(rows) else whole
-    return area if mode == "coarser" else whole + SHAPE_SLACK   # SHAPE_SLACK is taken off again where it is compared
+    return whole + SHAPE_SLACK   # SHAPE_SLACK is taken off again where it is compared
 
 
 def _new_worst(res: ToolResult) -> float:

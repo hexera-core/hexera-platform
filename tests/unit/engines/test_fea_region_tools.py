@@ -310,3 +310,12 @@ def test_a_size_that_cannot_hold_the_shape_is_refused_after_the_nearest_step(loa
     res = RT.apply_tool(mesh, cad, "remesh_size", {"region": reg, "core": core, "size_mm": 3.0})
     assert res.ok and res.status == "partly" and "stopped at" in res.note
     assert abs(asked[1] - h0) == min(abs(t - h0) for t in asked[1:]) and len(asked) == 1 + len(RT.STEP_BACK)
+
+
+def test_a_coarser_ask_keeps_the_meshs_worst_shape_not_the_areas(loaded):
+    """VER-mark28: finer or coarser, the shape a change must keep is the whole mesh's worst (never the area's own,
+    which refused coarser sizes on thin walls although the mesh's worst and its limits held)."""
+    mesh, _cad = loaded
+    rows = np.array(sorted(RT.region_from_ball(mesh, np.array([0.006, 0.006, 0.006]), 0.004).elements))
+    whole = float(RT._sj(mesh, np.arange(len(mesh.elements))).min())
+    assert RT._hold_at(mesh, rows, "coarser") == RT._hold_at(mesh, rows, "finer") == whole + RT.SHAPE_SLACK
