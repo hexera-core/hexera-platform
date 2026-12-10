@@ -1045,6 +1045,11 @@ def kept_plans(state) -> dict | None:
     return got if isinstance(got, dict) else None
 
 
+def marked_notes(state: Mapping | None) -> bool:
+    """Whether the run's notes carry a mark (a spot or a face marked on a delivered mesh, application/change_request)."""
+    return any(isinstance(n, Mapping) and n.get("mark") for n in (state or {}).get("user_notes") or [])
+
+
 def requirement_sizes(record: dict, asked: dict | None, part_sizes: dict | None,
                       diag_m: float, *, measure=None) -> tuple[dict, dict, dict | None]:
     """THE SIZES THE USER'S REQUIREMENTS SET, as the run applies them - the one copy, read by the run (drive) and by the
@@ -3580,7 +3585,11 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # what the AI did with the user's notes, kept for the result's "From your notes" line
     # - only when the rules decided none of the notes' asks (NOTE-13; a strictness is theirs too, NOTE-14): beside the
     # rules' own lines a model's sentence could only say them again, or wrongly (A6, round 12)
-    if (ai.get("decision") or {}).get("notes_remark") and _MR.ai_remark_kept_for(asked, skip=_MR.COUNT_FIELDS):
+    # VER-mark21: nor when the notes carry marks - each mark's row says what was done there, measured; the model's
+    # sentence is never checked ("Applied the request for better quality on the selected faces" beside a quality row
+    # that was not done, c4 replayed on the real plan decision, 10 Dec)
+    if ((ai.get("decision") or {}).get("notes_remark") and _MR.ai_remark_kept_for(asked, skip=_MR.COUNT_FIELDS)
+            and not marked_notes(state)):
         from meshpipeline.contracts.user_notes import record_remark
         record_remark(ws, ai["decision"]["notes_remark"], by="fea_ai")
     # PLAN-fea-27: an element count the user named, as the AI read it from their notes (AI-fea-4); else the team's
