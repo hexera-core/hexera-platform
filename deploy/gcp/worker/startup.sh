@@ -123,6 +123,7 @@ for pair in "deployment-id:DEPLOYMENT_ID" \
             "shell-fixer-model:SHELL_FIXER_MODEL" \
             "shell-fixer-effort:SHELL_FIXER_EFFORT" \
             "fea-local-rework:FEA_LOCAL_REWORK" \
+            "shell-local-rework:SHELL_LOCAL_REWORK" \
             "mesh-progressive-snapshot-enabled:MESH_PROGRESSIVE_SNAPSHOT_ENABLED" \
             "mesh-snappy-ranks:MESH_SNAPPY_RANKS"; do
   value="$(md "${pair%%:*}" || true)"

@@ -666,7 +666,7 @@ API: it logs that the directory is missing and leaves `/ui` and `/static` unmoun
 
 <!-- Regenerate: python -m meshpipeline.settings.inventory --reference -->
 
-Every supported setting (387 entries). `template` settings are the ones `.env.example` carries; `internal` are advanced controls deliberately kept out of it; `external` are supplied by the platform or a library rather than by editing `.env`.
+Every supported setting (388 entries). `template` settings are the ones `.env.example` carries; `internal` are advanced controls deliberately kept out of it; `external` are supplied by the platform or a library rather than by editing `.env`.
 
 | Setting | Exposure | Read by | Secret |
 |---|---|---|---|
@@ -900,6 +900,7 @@ Every supported setting (387 entries). `template` settings are the ones `.env.ex
 | `FEA_REGION_DEBUG` | internal | app |  |
 | `FEA_REGION_OPT` | internal | app |  |
 | `FEA_REGION_TRACE` | internal | app |  |
+| `SHELL_LOCAL_REWORK` | template | app |  |
 | `VERDICT_BY_LIMITS` | template | app |  |
 | `WORKSPACE_ARCHIVE_MAX_BYTES` | template | app |  |
 | `WORKSPACE_ARCHIVE_MAX_DEPTH` | template | app |  |

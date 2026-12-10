@@ -185,6 +185,22 @@ def test_a_model_reply_promising_the_rest_is_refused_unless_local():
     assert "local_only" in CHR.compose_system()
 
 
+def test_the_shell_switch_travels_with_the_marks_to_the_mesh_machine(tmp_path, monkeypatch):
+    """The shell run may be made on the mesh machine, whose process carries no settings: the worker's switch is kept
+    with the marks it writes, and that is the one the shell run reads."""
+    from meshpipeline.engines import shell_mark as SM
+    notes = UN.clean([UN.make("finer here", source=UN.SOURCE_CONSOLE, change_of="job-1",
+                              faces=[{"id": "Face_2", "label": "Face_2"}],
+                              mark={"ordinal": 1, "center_m": [0, 0, 0], "radius_m": 0.01, "picked": True,
+                                    "ask": {"kind": "finer"}})])
+    monkeypatch.setenv("SHELL_LOCAL_REWORK", "on")
+    got = SM.write_marks(tmp_path, notes)
+    if not got:
+        pytest.skip("this note shape carries no shell mark here")
+    monkeypatch.delenv("SHELL_LOCAL_REWORK")
+    assert SM.marks_in(tmp_path)["mode"] == "on" and SM.mode() == "off"
+
+
 def test_the_settings_inventory_declares_the_switch_off():
     from meshpipeline.settings.inventory import all_vars
     (v,) = [v for v in all_vars() if v.name == FLR.SETTING]

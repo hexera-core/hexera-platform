@@ -835,6 +835,8 @@ WORKER_METADATA=(
 # The FEA local change (VER-mark24), only when stated: off by default everywhere. With it on, a change asked at marks on
 # a delivered solid mesh is made there on the worker (engines/fea_local_rework), every other element as it was.
 [ -z "${FEA_LOCAL_REWORK:-}" ] || WORKER_METADATA+=("fea-local-rework=${FEA_LOCAL_REWORK}")
+# The shell local change (VER-shmark3), the same way: the worker hands it to the shell run with the change's marks.
+[ -z "${SHELL_LOCAL_REWORK:-}" ] || WORKER_METADATA+=("shell-local-rework=${SHELL_LOCAL_REWORK}")
 # Whether a running mesh may publish a decimated frame of itself for the viewer. The WORKER holds
 # the decision - it passes the switch to the mesher as a per-execution override, because the mesh
 # job and the big VM carry no env of their own - so turning this off takes effect on the next run
