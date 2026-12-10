@@ -1019,8 +1019,17 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
                 rec["kept_solid_why"] = KEPT_NOT.format(why=kept_cannot_pay(record))      # MIXED-18, said
             before.update(rec)      # as they were, should the kept-solid mesh be delivered
             t1, c1 = time.time(), _cpu_self()
+            # VER-shmark1..4: a change asked by marks on the finished shell - made on that mesh where it can be (the
+            # local route), else meshed again keeping the finished run's plan, with the marks sized from what stood
+            from meshpipeline.engines import shell_mark as SM
+            mark = SM.prepare(ws, out, record, requirements, target)
+            requirements, target = mark["requirements"], mark["target"]
             try:
-                mesh, applied = sa.mesh_run(out, mm_per_unit=mm_per_unit, target=target, requirements=requirements)
+                if mark.get("mesh") is not None:
+                    mesh, applied = mark["mesh"], mark["applied"]
+                else:
+                    mesh, applied = sa.mesh_run(out, mm_per_unit=mm_per_unit, target=target,
+                                                requirements=requirements)
             except ValueError as exc:
                 if past_limit(exc) or not (ms.has_plates(record) or (SLIVERS_AGAIN and ms.has_slivers(record))):
                     raise
@@ -1054,7 +1063,13 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
             # AILOOP-8 / AILOOP-11: the AI fix loop on the finished shell, when SHELL_AI_FIX is on (off: the mesh as
             # made, nothing else done); the quality record is measured again on a tidied mesh
             from meshpipeline.engines import shell_ai_loop as AIL
-            mesh = AIL.after_mesh(mesh, out, requirements, rec, applied=applied if isinstance(applied, dict) else None)
+            if mark.get("mesh") is None:
+                mesh = AIL.after_mesh(mesh, out, requirements, rec,
+                                      applied=applied if isinstance(applied, dict) else None)
+            else:
+                # VER-shmark3: the finished mesh changed only round the marks - no new AI pass over the rest
+                AIL.refresh_quality(applied, mesh, requirements)
+            SM.finish(rec, mark, mesh, applied)
             if spec is not None:
                 # NOTE-spec1: a thickness the user's model gives a body is its wall in every file (after the AI tidy,
                 # so the elements it remade carry the said wall too)

@@ -4533,7 +4533,7 @@ def apply_tool(mesh: ShellMesh, cad, name: str, args: dict) -> ToolResult:
     """Run one region tool. Never raises; never changes `mesh`; a result that moved a frozen node is refused."""
     before = _counts(mesh)
     try:
-        spec = REGION_TOOLS.get(str(name))
+        spec = REGION_TOOLS.get(str(name)) or MARK_TOOLS.get(str(name))
         if spec is None:
             return ToolResult(False, mesh, note=f"no tool named {name!r}; tools: {', '.join(REGION_TOOLS)}",
                               before=before, after=before)
@@ -4598,3 +4598,516 @@ def apply_tool(mesh: ShellMesh, cad, name: str, args: dict) -> ToolResult:
                           "nothing changed (" + res.note + ")", before=before, after=before)
     res.before, res.after = before, _counts(res.mesh)
     return res
+
+
+# ------------------------------------------------------------------------------------------------ mark tools
+# VER-shmark3 (engines/shell_mark): what a mark on a finished shell asks THERE - a new size in a spot or a face part, or
+# a hole's rim count - redone with everything outside the area frozen. Kept off the AI loop's menu (MARK_TOOLS, reached
+# through apply_tool by name, with every guard apply_tool holds every tool to).
+
+#: the most one element row may grow over the next across a mark's transition (the founder's bar: about 1.5)
+MARK_GROWTH = 1.4
+#: a loop's edge is graded in pieces of at most this many segments, each piece from its own spacing
+MARK_PIECE = 10
+#: fewest elements round a hole, whatever was asked (a hole keeps its shape)
+MARK_HOLE_MIN = 8
+#: gmsh's smoothing rounds and quad recombination algorithm for a mark's refill
+MARK_SMOOTH = 10
+MARK_RECOMB = 1
+
+
+def _pieces_uv(loops_uv) -> list[tuple[int, list[int], float]]:
+    """Each loop cut into pieces of at most MARK_PIECE segments: (the loop, the piece's point positions in it, its mean
+    spacing)."""
+    out = []
+    for li, lp in enumerate(loops_uv):
+        U = [np.asarray(uv, dtype=float) for _k, uv in lp]
+        n = len(U)
+        for s in range(0, n, MARK_PIECE):
+            idx = [(s + j) % n for j in range(min(MARK_PIECE, n - s) + 1)]
+            seg = [float(np.linalg.norm(U[idx[j + 1]] - U[idx[j]])) for j in range(len(idx) - 1)]
+            if seg:
+                out.append((li, idx, float(np.mean(seg))))
+    return out
+
+
+def graded_size_expr(target: float, pieces: list[tuple[str, float]], growth: float) -> str:
+    """The size field of a graded refill, as a gmsh MathEval expression: `target` away from the area's edge, each edge
+    piece's own spacing at it (`pieces`: (its distance field's name, e.g. "F3", its spacing)), changing by at most
+    (growth - 1) per unit of distance either way - the size is the target held between what every piece lets it shrink
+    to and grow to: Min(min_i(s_i + k d_i), Max(target, max_i(s_i - k d_i)))."""
+    k = max(float(growth) - 1.0, 1e-3)
+
+    def fold(op: str, terms: list[str]) -> str:
+        e = terms[0]
+        for t in terms[1:]:
+            e = f"{op}({e}, {t})"
+        return e
+
+    grow = fold("Min", [f"({s:.6g} + {k:.6g}*{f})" for f, s in pieces])
+    shrink = fold("Max", [f"{float(target):.6g}"] + [f"({s:.6g} - {k:.6g}*{f})" for f, s in pieces])
+    return f"Min({grow}, {shrink})"
+
+
+def _graded_fill_here(loops_uv, target: float, growth: float, algo: int = 8):
+    """_gmsh_fill_here with a graded size (graded_size_expr) instead of one size: the edge points keep their spacing,
+    the inside takes `target`, the change between them at most `growth` a row. Same return."""
+    import gmsh
+    if not gmsh.isInitialized():
+        gmsh.initialize(["-noenv"], readConfigFiles=False)
+    gmsh.option.setNumber("General.Terminal", 0)
+    prev = gmsh.model.getCurrent() if gmsh.model.list() else None
+    name = f"region_graded_{id(loops_uv)}"
+    gmsh.model.add(name)
+    try:
+        geo = gmsh.model.geo
+        key_of: dict[int, object] = {}
+        cls = []
+        loop_tags: list[list[int]] = []
+        for lp in loops_uv:
+            pts = []
+            for i, (key, (u, v)) in enumerate(lp):
+                a, b = np.asarray(lp[i - 1][1]), np.asarray(lp[(i + 1) % len(lp)][1])
+                h = 0.5 * (float(np.linalg.norm(np.asarray((u, v)) - a)) + float(np.linalg.norm(b - np.asarray((u, v)))))
+                t = geo.addPoint(float(u), float(v), 0.0, h)
+                key_of[t] = key
+                pts.append(t)
+            loop_tags.append(pts)
+            lines = [geo.addLine(pts[i], pts[(i + 1) % len(pts)]) for i in range(len(pts))]
+            cls.append(geo.addCurveLoop(lines))
+            for ln in lines:
+                geo.mesh.setTransfiniteCurve(ln, 2)
+        srf = geo.addPlaneSurface(cls)
+        geo.synchronize()
+        # (each edge piece a distance field of its own, on its own points: the size grades from each piece's spacing)
+        fields = []
+        for li, idx, s in _pieces_uv(loops_uv):
+            fd = gmsh.model.mesh.field.add("Distance")
+            gmsh.model.mesh.field.setNumbers(fd, "PointsList", [loop_tags[li][i] for i in idx])
+            fields.append((f"F{fd}", s))
+        fm = gmsh.model.mesh.field.add("MathEval")
+        gmsh.model.mesh.field.setString(fm, "F", graded_size_expr(target, fields, growth))
+        gmsh.model.mesh.field.setAsBackgroundMesh(fm)
+        smax = max([float(target)] + [s for _f, s in fields])
+        gmsh.option.setNumber("Mesh.Algorithm", int(algo))
+        gmsh.option.setNumber("Mesh.RecombineAll", 1)
+        gmsh.option.setNumber("Mesh.RecombinationAlgorithm", MARK_RECOMB)
+        gmsh.option.setNumber("Mesh.Smoothing", MARK_SMOOTH)
+        gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
+        gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)
+        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 0)
+        gmsh.option.setNumber("Mesh.MeshSizeMax", 2.0 * smax)
+        gmsh.option.setNumber("Mesh.MeshSizeMin", 0.0)
+        gmsh.model.mesh.generate(2)
+        node_key: dict[int, object] = {}
+        for t, key in key_of.items():
+            nt = gmsh.model.mesh.getNodes(0, t)[0]
+            node_key[int(nt[0])] = key
+        nt, xyz, _p = gmsh.model.mesh.getNodes(2, srf, includeBoundary=False)
+        new = []
+        for j, tg in enumerate(np.asarray(nt, dtype=np.int64).tolist()):
+            node_key[tg] = ("new", len(new))
+            new.append(np.asarray(xyz[3 * j:3 * j + 2], dtype=float))
+        Q, T = [], []
+        types, _et, enodes = gmsh.model.mesh.getElements(2, srf)
+        for ty, en in zip(types, enodes, strict=True):
+            k = 4 if int(ty) == 3 else 3
+            for c in np.asarray(en, dtype=np.int64).reshape(-1, k).tolist():
+                if any(v not in node_key for v in c):
+                    return None
+                (Q if k == 4 else T).append([node_key[v] for v in c])
+        return new, Q, T
+    except Exception:  # noqa: BLE001 - the caller says why
+        return None
+    finally:
+        gmsh.model.remove()
+        if prev:
+            gmsh.model.setCurrent(prev)
+
+
+def _graded_child(conn_w, loops_uv, target, growth, algo) -> None:
+    try:
+        conn_w.send(_graded_fill_here(loops_uv, target, growth, algo))
+    except Exception:  # noqa: BLE001 - the parent reads a None
+        conn_w.send(None)
+    finally:
+        conn_w.close()
+
+
+#: the fills a mark tool tries in turn: quads (frontal for quads, then Delaunay recombined), then a blossom-free pass
+MARK_ALGOS = (8, 6, 5)
+
+
+def _graded_fill(loops_uv, target: float, growth: float, algos: tuple[int, ...] = MARK_ALGOS):
+    """_graded_fill_here bounded in time (a child process per algorithm, as _gmsh_fill): each algorithm's fill in
+    turn, the next asked for only when the caller cannot use the one before (a generator)."""
+    import multiprocessing as mp
+    n = sum(len(lp) for lp in loops_uv)
+    limit = min(GMSH_SECONDS + GMSH_SECONDS_PER_POINT * n + 0.02 * n * n / max(len(loops_uv), 1), 300.0)
+    try:
+        ctx = mp.get_context("fork")
+    except ValueError:
+        ctx = None
+    for algo in algos:
+        if ctx is None:
+            got = _graded_fill_here(loops_uv, target, growth, algo)
+        else:
+            rd, wr = ctx.Pipe(duplex=False)
+            p = ctx.Process(target=_graded_child, args=(wr, loops_uv, target, growth, algo), daemon=True)
+            p.start()
+            wr.close()
+            got = None
+            if rd.poll(limit):
+                try:
+                    got = rd.recv()
+                except EOFError:
+                    got = None
+            p.kill() if p.is_alive() else None
+            p.join(1.0)
+            rd.close()
+        if got is not None:
+            yield got
+
+
+def _built(mesh, cad, reg, uv, tris, got, extra_xyz=None):
+    """A flat fill (new points, quads, trias with keys as _fill) lifted and built into a new mesh (_finish)."""
+    new_uv, Qk, Tk = got
+    P_new = _lift(mesh, uv, tris, np.asarray(new_uv).reshape(-1, 2)) if new_uv else np.zeros((0, 3))
+    extra = np.zeros((0, 3)) if extra_xyz is None else np.asarray(extra_xyz, dtype=float).reshape(-1, 3)
+    P = np.vstack([extra, P_new])
+    if cad is not None and len(P):
+        P = cad.project(P)
+    n0 = len(mesh.xyz)
+
+    def idx(key):
+        if isinstance(key, tuple):
+            return n0 + (key[1] if key[0] == "ring" else len(extra) + key[1])
+        return int(key)
+
+    return _finish(mesh, cad, reg, P, [[idx(k) for k in q] for q in Qk], [[idx(k) for k in t] for t in Tk],
+                   n_fixed=len(extra))
+
+
+def _loop_spacing(X: np.ndarray, nodes: list[int]) -> float:
+    P = X[nodes]
+    return float(np.mean(np.linalg.norm(np.roll(P, -1, axis=0) - P, axis=1)))
+
+
+def _remesh_sized(mesh, cad, args) -> ToolResult:
+    """remesh_sized: refill an area at `size_mm` inside, graded from its frozen edge's own spacing at most `growth` a
+    row (finer or coarser than what stood there)."""
+    reg = _ids(args["region"])
+    h = float(args["size_mm"])
+    g = float(args.get("growth") or MARK_GROWTH)
+    if not h > 0:
+        return ToolResult(False, mesh, note="the size must be above zero")
+    loops = _region_boundary(mesh, reg)
+    loops.sort(key=lambda lp: not lp.outer)
+    uv, tris = _flatten(mesh, reg)
+    loops_uv = [[(v, uv[v]) for v in lp.nodes] for lp in loops]
+    why = _flat_bad(loops_uv)
+    if why:
+        return ToolResult(False, mesh, note=why + "; nothing changed")
+    frozen = {v for lp in loops for v in lp.nodes}
+    base_past = _limits(mesh)["past"]
+    best = None
+    why = "gmsh could not fill the area at that size with its edge kept"
+    for got in _graded_fill(loops_uv, h, g):
+        built, why_b = _built(mesh, cad, reg, uv, tris, got)
+        if built is None:
+            why = why_b
+            continue
+        out, new_ids, remap, P = built
+        if not _frozen_ok(mesh, out, frozen, remap):
+            why = "the fill moved a node of the kept mesh"
+            continue
+        out = _mend(out, cad, new_ids)
+        sm = _smooth(out, cad, {"region": new_ids, "iterations": FREE_SMOOTH_ROUNDS})
+        if sm.ok:
+            out = sm.mesh
+        out, new_ids = _split_past(out, new_ids)
+        score = (max(0, _limits(out)["past"] - base_past), _flaws_of(out, new_ids))
+        if best is None or score < best[0]:
+            best = (score, out, new_ids, P)
+    if best is None:
+        return ToolResult(False, mesh, note=why + "; nothing changed")
+    _score, out, new_ids, P = best
+    nq = sum(1 for e in new_ids if e < len(out.quads))
+    return ToolResult(True, out, touched=new_ids, frozen_ok=True, on_cad_gap_mm=_gap(cad, P),
+                      note=f"{len(reg)} elements refilled at about {h:.3g} mm, graded to the edge: {nq} quads and "
+                           f"{len(new_ids) - nq} triangles, the edge's {len(frozen)} nodes kept")
+
+
+def _rim_points(X: np.ndarray, rim: list[int], n: int, cad) -> np.ndarray:
+    """`n` points round a hole's rim, in the rim's own order and starting at its first node: on the circle when the rim
+    is round, else spread evenly along it and put back on the hole's edge."""
+    P = X[rim]
+    c = P.mean(axis=0)
+    _u, _s, vt = np.linalg.svd(P - c)
+    e1, e2 = vt[0], vt[1]
+    xy = np.c_[(P - c) @ e1, (P - c) @ e2]
+    # (a circle fit: centre and radius by least squares)
+    A = np.c_[2 * xy, np.ones(len(xy))]
+    b = (xy ** 2).sum(axis=1)
+    sol = np.linalg.lstsq(A, b, rcond=None)[0]
+    cc = sol[:2]
+    r = math.sqrt(max(float(sol[2] + cc @ cc), 0.0))
+    d = np.linalg.norm(xy - cc, axis=1)
+    ang = np.unwrap(np.arctan2(xy[:, 1] - cc[1], xy[:, 0] - cc[0]))
+    turn = 1.0 if ang[-1] > ang[0] else -1.0
+    if r > 0 and float(np.max(np.abs(d - r))) <= 0.02 * r:
+        t = ang[0] + turn * 2 * math.pi * np.arange(n) / n
+        pts = c + (cc[0] + r * np.cos(t))[:, None] * e1 + (cc[1] + r * np.sin(t))[:, None] * e2
+        return pts
+    # (not round: even steps along the rim, then onto the hole's edge curve)
+    Q = np.vstack([P, P[:1]])
+    s = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))]
+    want = np.arange(n) * s[-1] / n
+    pts = np.c_[[np.interp(want, s, Q[:, j]) for j in range(3)]].T
+    if cad is not None and hasattr(cad, "to_line") and hasattr(cad, "faces_at"):
+        f = int(np.asarray(cad.faces_at(P[:1])).ravel()[0])
+        on = cad.to_line(pts, f, f)
+        if on is not None and float(np.max(np.linalg.norm(on - pts, axis=1))) < 0.5 * s[-1] / n:
+            pts = on
+    return pts
+
+
+def _hole_size(mesh, cad, args) -> ToolResult:
+    """hole_size: a hole's rim laid again with as many elements round as `size_mm` gives (even; at least MARK_HOLE_MIN),
+    the area round it refilled graded out to the frozen mesh, then the hole's quad rings built again round the new rim
+    (set_hole_rings, when it holds); the rest of the mesh frozen."""
+    rim = _hole_loop(mesh, args["hole"])
+    if rim is None:
+        return ToolResult(False, mesh, note="no hole rim (free edge) runs through those nodes")
+    h = float(args["size_mm"])
+    g = float(args.get("growth") or MARK_GROWTH)
+    rings = int(args.get("rings", 2))
+    X = mesh.xyz
+    R = X[rim]
+    per = float(np.sum(np.linalg.norm(np.roll(R, -1, axis=0) - R, axis=1)))
+    n = max(MARK_HOLE_MIN, int(math.ceil(per / h - 1e-9)))
+    n += n % 2
+    if n == len(rim):
+        return ToolResult(False, mesh, note=f"the hole already has {n} elements round; nothing changed")
+    old = per / len(rim)
+    # (room for the rings and a transition at most `growth` a row out to the mesh round it, found in two steps)
+    reach = rings * h + 3.0 * old
+    for _ in range(5):
+        got = _hole_area(mesh, cad, rim, reach, args)
+        if isinstance(got, str):
+            return ToolResult(False, mesh, note=got + "; nothing changed")
+        reg, loops, outer, _inner = got
+        edge = _loop_spacing(X, list(outer.nodes)) if outer is not None else old
+        need = rings * h + abs(edge - h) / (g - 1.0) + 0.5 * edge
+        if reach >= need:
+            break
+        reach = need
+    loops_all = _region_boundary(mesh, reg)
+    loops_all.sort(key=lambda lp: not lp.outer)
+    uv, tris = _flatten(mesh, reg)
+    rim_set = set(rim)
+    new_xyz = _rim_points(X, rim, n, cad)
+    # (the new rim laid flat by the affine map the old rim's own nodes give, plane -> flat)
+    c0 = R.mean(axis=0)
+    _u, _s, vt = np.linalg.svd(R - c0)
+    B = np.c_[(R - c0) @ vt[0], (R - c0) @ vt[1], np.ones(len(R))]
+    U = np.asarray([uv[v] for v in rim])
+    M = np.linalg.lstsq(B, U, rcond=None)[0]
+    new_uv = np.c_[(new_xyz - c0) @ vt[0], (new_xyz - c0) @ vt[1], np.ones(n)] @ M
+    loops_uv = []
+    for lp in loops_all:
+        if set(lp.nodes) & rim_set:
+            # (the rim's loop as the region walks it: the new points in the same turn)
+            k0 = lp.nodes.index(rim[0])
+            same = lp.nodes[(k0 + 1) % len(lp.nodes)] == rim[1 % len(rim)]
+            order = list(range(n)) if same else [0] + list(range(n - 1, 0, -1))
+            rim_at = (len(loops_uv), order)
+            loops_uv.append([(("ring", i), new_uv[i]) for i in order])
+        else:
+            loops_uv.append([(v, uv[v]) for v in lp.nodes])
+    why = _flat_bad(loops_uv)
+    if why:
+        return ToolResult(False, mesh, note=why + "; nothing changed")
+    # (round rings of near-square quads laid out from the new rim, then the band out to the kept mesh filled graded)
+    others = [np.asarray([q for _k, q in lp]) for j, lp in enumerate(loops_uv) if j != rim_at[0]]
+    ring_uv = _ring_offsets(new_uv, edge, g, others, rings)
+    K = len(ring_uv)
+    ring_xyz = [_lift(mesh, uv, tris, r_) for r_ in ring_uv]
+    if cad is not None:
+        ring_xyz = [cad.project(r_) for r_ in ring_xyz]
+    extra = np.vstack([new_xyz, *ring_xyz]) if K else new_xyz
+    band_uv = list(loops_uv)
+    order = rim_at[1]
+    if K:
+        band_uv[rim_at[0]] = [(("ring", K * n + i), ring_uv[-1][i]) for i in order]
+    ring_q = [[("ring", k * n + i), ("ring", k * n + (i + 1) % n), ("ring", (k + 1) * n + (i + 1) % n),
+               ("ring", (k + 1) * n + i)] for k in range(K) for i in range(n)]
+    why = _flat_bad(band_uv)
+    if why:
+        return ToolResult(False, mesh, note=why + "; nothing changed")
+    frozen = {v for lp in loops_all for v in lp.nodes} - rim_set
+    base_past = _limits(mesh)["past"]
+    best = None
+    why = "gmsh could not fill the area round the hole"
+    for got in _graded_fill(band_uv, max(edge, h), g):
+        new_pts, Qk, Tk = got
+        built, why_b = _built(mesh, cad, reg, uv, tris, (new_pts, ring_q + list(Qk), list(Tk)), extra_xyz=extra)
+        if built is None:
+            why = why_b
+            continue
+        out, new_ids, remap, P = built
+        if not _frozen_ok(mesh, out, frozen, remap):
+            why = "the fill moved a node of the kept mesh"
+            continue
+        # (the band alone tidied: the rings and the rim stay as laid)
+        fixed = _nearest_nodes(out, extra)
+        conn = _conn(out)
+        band = [e for e in new_ids if not set(conn[e]) <= fixed]
+        out = _mend(out, cad, band)
+        sm = _smooth(out, cad, {"region": band, "iterations": FREE_SMOOTH_ROUNDS})
+        if sm.ok:
+            out = sm.mesh
+        out, new_ids = _split_past(out, new_ids)
+        score = (max(0, _limits(out)["past"] - base_past), _flaws_of(out, new_ids))
+        if best is None or score < best[0]:
+            best = (score, out, new_ids, P)
+    if best is None:
+        return ToolResult(False, mesh, note=why + "; nothing changed")
+    _score, out, new_ids, P = best
+    nq = sum(1 for e in new_ids if e < len(out.quads))
+    note = (f"the hole laid again with {n} elements round (it had {len(rim)}), {K} round ring"
+            f"{'' if K == 1 else 's'} of quads round it, the area out to the kept mesh graded")
+    return ToolResult(True, out, touched=new_ids, frozen_ok=True, on_cad_gap_mm=_gap(cad, P),
+                      note=note + f": {nq} quads and {len(new_ids) - nq} triangles made")
+
+
+#: the most round rings a mark's hole is given
+MARK_RINGS_MAX = 6
+
+
+def _ring_offsets(rim_uv: np.ndarray, edge: float, growth: float, others: list[np.ndarray], rings: int) -> list:
+    """Rings laid out from a hole's new rim (flat): each offset out along the rim's normals by its own spacing (so the
+    quads come out near square), `rings` of them at least, more (up to MARK_RINGS_MAX) while the spacing is still under
+    the kept mesh's `edge` / growth; a ring that would come within about two of its own spacings of another edge of the
+    area is not laid. The rings' flat points, innermost first."""
+    rim_uv = np.asarray(rim_uv, dtype=float)
+    n = len(rim_uv)
+    c = rim_uv.mean(axis=0)
+    out: list[np.ndarray] = []
+    cur = rim_uv
+    walls = np.vstack(others) if others else np.zeros((0, 2))
+    for k in range(MARK_RINGS_MAX):
+        sp = float(np.mean(np.linalg.norm(np.roll(cur, -1, axis=0) - cur, axis=1)))
+        if k >= rings and sp * growth >= edge:
+            break
+        tang = np.roll(cur, -1, axis=0) - np.roll(cur, 1, axis=0)
+        nrm = np.c_[tang[:, 1], -tang[:, 0]]
+        nrm /= np.maximum(np.linalg.norm(nrm, axis=1)[:, None], 1e-12)
+        flip = np.sign(np.sum(nrm * (cur - c), axis=1))
+        nrm *= np.where(flip == 0, 1.0, flip)[:, None]
+        step = min(sp, edge)
+        nxt = cur + nrm * step
+        if len(walls):
+            d = np.min(np.linalg.norm(nxt[:, None, :] - walls[None, :, :], axis=2), axis=1)
+            if float(d.min()) < 1.5 * max(step, min(edge, step * growth)):
+                break
+        out.append(nxt)
+        cur = nxt
+        if n < 3:
+            break
+    return out
+
+
+def _flaws_of(mesh: ShellMesh, ids) -> int:
+    """Triangles among the new elements, and their inside nodes without four elements round them (knots)."""
+    conn = _conn(mesh)
+    ids = [int(e) for e in ids]
+    trias = sum(1 for e in ids if e >= len(mesh.quads))
+    deg: dict[int, int] = {}
+    for c in conn:
+        for v in c:
+            deg[v] = deg.get(v, 0) + 1
+    edge_n: dict[tuple[int, int], int] = {}
+    for c in conn:
+        for a, b in zip(c, [*c[1:], c[0]], strict=True):
+            k = (min(a, b), max(a, b))
+            edge_n[k] = edge_n.get(k, 0) + 1
+    free = {v for k, n in edge_n.items() if n == 1 for v in k}
+    nodes = {v for e in ids for v in conn[e]} - free
+    return trias + sum(1 for v in nodes if deg.get(v, 0) != 4)
+
+
+def _nearest_nodes(mesh: ShellMesh, P: np.ndarray) -> set[int]:
+    """The mesh's nodes at the points P (the nearest to each)."""
+    from scipy.spatial import cKDTree
+    _d, i = cKDTree(mesh.xyz).query(np.asarray(P, dtype=float).reshape(-1, 3))
+    return {int(v) for v in np.atleast_1d(i)}
+
+
+def _split_past(mesh: ShellMesh, ids) -> tuple[ShellMesh, list[int]]:
+    """Each new quad past Nastran's limits cut into the two triangles (along its better diagonal) when neither is past:
+    a triangle only where the quad cannot hold. (the mesh, the new elements' ids in it)."""
+    from meshpipeline.engines import shell_quality as SQ
+    q0 = len(mesh.quads)
+    ids = sorted(int(e) for e in ids)
+    qs = [e for e in ids if e < q0]
+    if not qs:
+        return mesh, ids
+    Q = np.asarray(mesh.quads).reshape(-1, 4)[qs]
+    past = SQ._quad_past(SQ.quad_measures(mesh.xyz, Q))
+    drop, trias = [], []
+    for e, quad, bad in zip(qs, Q.tolist(), np.asarray(past).tolist(), strict=True):
+        if not bad:
+            continue
+        best = None
+        for t1, t2 in (([quad[0], quad[1], quad[2]], [quad[0], quad[2], quad[3]]),
+                       ([quad[0], quad[1], quad[3]], [quad[1], quad[2], quad[3]])):
+            T = np.asarray([t1, t2])
+            if bool(np.any(SQ._tria_past(SQ.tria_measures(mesh.xyz, T)))):
+                continue
+            m = SQ.tria_measures(mesh.xyz, T)
+            worst = float(np.min(m["min_angle_tria"])) if "min_angle_tria" in m else 0.0
+            if best is None or worst > best[0]:
+                best = (worst, [t1, t2])
+        if best is not None:
+            drop.append(e)
+            trias += best[1]
+    if not drop:
+        return mesh, ids
+    keep_ids = [e for e in ids if e not in set(drop)]
+    before = _elem_keys(mesh)
+    keep_keys = {k for k, e in before.items() if e not in set(keep_ids)}
+    out, _new, _remap = _rebuild(mesh, frozenset(drop), np.zeros((0, 3)), [], trias)
+    after = _elem_keys(out)
+    return out, sorted(e for k, e in after.items() if k not in keep_keys)
+
+
+def _elem_keys(mesh: ShellMesh) -> dict[tuple, int]:
+    """Each element by its corners' coordinates (rounded to a micrometre): element id."""
+    conn = _conn(mesh)
+    return {tuple(sorted(tuple(np.round(mesh.xyz[v], 3)) for v in c)): e for e, c in enumerate(conn)}
+
+
+def changed_elements(before: ShellMesh, after: ShellMesh) -> tuple[list[int], list[int]]:
+    """(elements of `after` not in `before`, elements of `before` not in `after`), each element known by its corners'
+    coordinates - what a change really touched, whatever it says."""
+    kb, ka = _elem_keys(before), _elem_keys(after)
+    return sorted(e for k, e in ka.items() if k not in kb), sorted(e for k, e in kb.items() if k not in ka)
+
+
+MARK_TOOLS: dict[str, dict] = {
+    "remesh_sized": {
+        "description": "Refill an area at a given element size inside, graded out to its frozen edge (at most about "
+                       "1.4 times a row), finer or coarser than what stood there.",
+        "args": {"region": _REGION, "size_mm": {"type": "float", "range": "> 0", "about": "element size inside"},
+                 "growth": {"type": "float", "default": MARK_GROWTH, "about": "most growth a row in the transition"}},
+        "run": _remesh_sized},
+    "hole_size": {
+        "description": "Lay a hole's rim again at a given element size (its count round follows), grade the area round "
+                       "it out to the frozen mesh and build its quad rings again.",
+        "args": {"hole": {"type": "list[int]", "about": "a node on the hole's rim"},
+                 "size_mm": {"type": "float", "range": "> 0", "about": "element size along the rim"},
+                 "rings": {"type": "int", "default": 2, "range": "0-4", "about": "quad rings round the hole"},
+                 "growth": {"type": "float", "default": MARK_GROWTH, "about": "most growth a row in the transition"}},
+        "run": _hole_size},
+}
