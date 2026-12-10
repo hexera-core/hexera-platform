@@ -2381,6 +2381,11 @@ PANEL_FIFTH_DEG = 60.0
 PANEL_BOX_ROOM = 0.35
 #: ... or this share, for a box centred on the hole within a quarter cell (a small hole in a box of two)
 PANEL_BOX_TIGHT = 0.15
+#: ... first tried: a box leaving the washer at least this share of a cell deep at each side's middle (where the
+#: panel and the holes round it leave room)
+PANEL_BOX_DEEP = 0.6
+#: ... and at most this deep (a deeper washer's spokes grow long and thin: the smaller box then)
+PANEL_BOX_DEEP_MAX = 1.3
 
 
 def _flat_area(P: np.ndarray) -> float:
@@ -2618,16 +2623,17 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
             fz = frozen_at(i, j)
             G[i, j] = uv[fz] if fz is not None else phi(i, j)
     # (each hole's box: its extent in grid cells, the box k_u x k_v cells round it with room on every side)
-    boxes = []
+    choices = []
     for lp, P, free in holes:
         F = _grid_locate(G, P)
         if F is None:
             return "a hole lies outside the panel's grid"
         lo, hi = F.min(axis=0), F.max(axis=0)
         ext = hi - lo
-        def fits(ax, k, lo=lo, hi=hi, free=free):
+        def fits(ax, k, deep=False, lo=lo, hi=hi, free=free):
             # (the box of k cells on this axis best centred on the hole: its first line, or None when the hole's
-            # nearest side leaves too little room - PANEL_BOX_ROOM, or PANEL_BOX_TIGHT for a box centred on it)
+            # nearest side leaves too little room - PANEL_BOX_ROOM, or PANEL_BOX_TIGHT for a box centred on it;
+            # deep: PANEL_BOX_DEEP, a washer about a cell deep)
             n_ax = (Nu, Nv)[ax]
             best_ = None
             for k0 in range(int(math.floor(lo[ax])) - k, int(math.ceil(hi[ax])) + 1):
@@ -2635,28 +2641,19 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
                     continue
                 gap = min(lo[ax] - k0, k0 + k - hi[ax])
                 off = abs((lo[ax] + hi[ax]) / 2 - (k0 + k / 2))
-                need = PANEL_BOX_TIGHT if off <= 0.25 else PANEL_BOX_ROOM
-                if gap <= 0 or (free and gap < need):
+                need = PANEL_BOX_DEEP if deep else (PANEL_BOX_TIGHT if off <= 0.25 else PANEL_BOX_ROOM)
+                if gap <= 0 or (free and gap < need) or (deep and gap > PANEL_BOX_DEEP_MAX):
                     continue
                 if best_ is None or off < best_[0]:
                     best_ = (off, k0)
             return None if best_ is None else best_[1]
-        if free:
-            ks = [_box_cells(float(ext[0]), 1.0), _box_cells(float(ext[1]), 1.0)]
-            # (each axis: the fewest cells, from the size wanted, that hold the hole with room on both sides)
-            kx = []
-            for ax in (0, 1):
-                kx.append(next((k for k in range(ks[ax], ks[ax] + 4) if fits(ax, k) is not None), None))
-            if None in kx:
-                return "a hole's box does not fit in the panel's grid"
-            # (the boxes tried, in order: a round hole's square box first, then the fewest cells, then a cell more
-            # one way or both; the first whose washer is laid flat with no cell past Nastran's limits - fewest else)
-            m_ = max(kx)
-            tries = ([[m_, m_], [m_ + 1, m_ + 1]] if max(ext) <= 1.25 * min(ext) else []) + [
-                kx, [kx[0] + 1, kx[1]], [kx[0], kx[1] + 1], [kx[0] + 1, kx[1] + 1]]
+
+        def pick(tries, deep, P=P, fits=fits):
+            # (of the boxes tried, in order, the first whose washer is laid flat with no cell past Nastran's limits -
+            # the fewest else): (score, (k_u, k_v), first lines, rim) or None
             best = None
             for kt in tries:
-                pl = [fits(0, kt[0]), fits(1, kt[1])]
+                pl = [fits(0, kt[0], deep), fits(1, kt[1], deep)]
                 if None in pl:
                     continue
                 ku_, kv_ = kt
@@ -2684,14 +2681,35 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
                         kb = (sc, Rp)
                 if kb is None:
                     continue
-                _trace("panel box", kt, pl, kb[0])
+                _trace("panel box", kt, pl, deep, kb[0])
                 if best is None or kb[0][0] < best[0][0]:
                     best = (kb[0], kt, pl, kb[1])
                 if kb[0][0] == 0:
                     break
-            if best is None:
+            return best
+        if free:
+            ks = [_box_cells(float(ext[0]), 1.0), _box_cells(float(ext[1]), 1.0)]
+            _trace("panel hole", lo.round(2).tolist(), hi.round(2).tolist(), ks, Nu, Nv)
+            rnd = max(ext) <= 1.25 * min(ext)
+            opts = []
+            # (first the washer about a cell deep at each side's middle - the box a cell bigger where the panel
+            # leaves room; a round hole's box square)
+            kd = [next((k for k in range(ks[ax], ks[ax] + 6) if fits(ax, k, True) is not None), None) for ax in (0, 1)]
+            if None not in kd:
+                got = pick(([[max(kd)] * 2] if rnd else []) + [kd], True)
+                if got is not None and got[0][0] == 0:
+                    opts.append(got)
+            # (then the fewest cells that hold the hole with room on both sides: a round hole's square box first,
+            # then a cell more one way or both)
+            kx = [next((k for k in range(ks[ax], ks[ax] + 4) if fits(ax, k) is not None), None) for ax in (0, 1)]
+            if None not in kx:
+                m_ = max(kx)
+                got = pick(([[m_, m_], [m_ + 1, m_ + 1]] if rnd else []) + [
+                    kx, [kx[0] + 1, kx[1]], [kx[0], kx[1] + 1], [kx[0] + 1, kx[1] + 1]], False)
+                if got is not None:
+                    opts.append(got)
+            if not opts:
                 return "a hole's box does not fit in the panel's grid"
-            _sc, kg, place, rim_p = best
         else:
             half = len(lp) // 2
             if len(lp) % 2:
@@ -2702,13 +2720,23 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
             place = [fits(0, kg[0]), fits(1, kg[1])]
             if None in place:
                 return "a hole's box does not fit in the panel's grid"
-            rim_p = None
-        boxes.append((lp, P, free, place[0], place[1], kg[0], kg[1], rim_p))
-    for x in range(len(boxes)):
-        for y in range(x):
-            p, q = boxes[x], boxes[y]
-            if (p[3] < q[3] + q[5] and q[3] < p[3] + p[5]) and (p[4] < q[4] + q[6] and q[4] < p[4] + p[6]):
-                return "two holes of the panel are too close for a box each"
+            opts = [((0, 0.0), kg, place, None)]
+        choices.append((lp, P, free, opts))
+    # (each hole its first box; two boxes that overlap fall back to their smaller ones)
+    sel = [0] * len(choices)
+    while True:
+        boxes = [(lp, P, free, o[sel[h]][2][0], o[sel[h]][2][1], o[sel[h]][1][0], o[sel[h]][1][1], o[sel[h]][3])
+                 for h, (lp, P, free, o) in enumerate(choices)]
+        clash = next(((x, y) for x in range(len(boxes)) for y in range(x)
+                      if boxes[x][3] < boxes[y][3] + boxes[y][5] and boxes[y][3] < boxes[x][3] + boxes[x][5]
+                      and boxes[x][4] < boxes[y][4] + boxes[y][6] and boxes[y][4] < boxes[x][4] + boxes[x][6]), None)
+        if clash is None:
+            break
+        moved = [h for h in clash if sel[h] + 1 < len(choices[h][3])]
+        if not moved:
+            return "two holes of the panel are too close for a box each"
+        for h in moved:
+            sel[h] += 1
     # (the nodes: the panel's edge nodes kept; the grid's own new points; no node inside a box)
     inside = set()
     for _lp, _P, _f, i0, j0, ku, kv, _r in boxes:
