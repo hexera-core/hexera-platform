@@ -18,6 +18,7 @@ import math
 import re
 import time
 from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -7216,6 +7217,12 @@ def _plan_sizes(rows: list[dict], facts: list[dict], mm: float, *, record: dict,
     Returns {"planned", "counted", "sz", "rule_size", "sizing", "places", "narrow", "along_skip"}."""
     # SHMESH-20: a plan far past what a shell mesh is made in within the time allowed stops before gmsh starts, and
     # says so (a ship's 3 m slotted hull, sh0048: about 3 million planned, over an hour of gmsh)
+    kept = (requirements or {}).get("parent_plan")
+    if kept:
+        # VER-shmark2: a change run keeps the finished run's plan (each mid-face's size as it was built) for everything
+        # its notes do not mention; the places it does mention are sized below from there
+        from meshpipeline.engines.shell_mark import keep_rows
+        keep_rows(rows, owners, kept)
     planned = sum(f["area"] * mm * mm / r["size_mm"] ** 2 for f, r in zip(facts, rows, strict=True))
     # SHMESH-23: THE USER'S ELEMENT COUNT scales every size by one factor (their count beats our minimums: said, never
     # refused), aimed on the built-over-planned a first mesh measured
@@ -7390,6 +7397,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     planned, counted, sz = sized_plan["planned"], sized_plan["counted"], sized_plan["sz"]
     rule_size, sizing, places = sized_plan["rule_size"], sized_plan["sizing"], sized_plan["places"]
     narrow, along_skip = sized_plan["narrow"], sized_plan["along_skip"]
+    # VER-shmark1: the spots marked by a click, each sized in its ball (never on its faces)
+    spot_places = [p_ for p_ in (places or {}).get("places") or [] if p_.get("spot") and p_.get("set_mm")]
     for k_l, f_l in enumerate(facts):
         rung = _fate_rung(f_l)
         if rung in LADDER_SIZE:
@@ -7520,8 +7529,10 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 h0 = SR.curved_size(r_mm, 0.0, floor=finest, rule=(
                     rows[k]["size_mm"] if sizing.get("global_mm") is not None else h0), per_turn=SR.HOLE_PER_TURN)
             elif "place" in rows[k]:
-                # SHMESH-52: a place's own size wins round its holes too, at least HOLE_PER_TURN round each
-                h0 = SR.curved_size(r_mm, 0.0, floor=0.0, rule=rows[k]["size_mm"], per_turn=SR.HOLE_PER_TURN)
+                # SHMESH-52: a place's own size wins round its holes too, at least HOLE_PER_TURN round each;
+                # VER-shmark1: a face asked finer never takes a hole on it coarser than it stood
+                hp = SR.curved_size(r_mm, 0.0, floor=0.0, rule=rows[k]["size_mm"], per_turn=SR.HOLE_PER_TURN)
+                h0 = min(h0, hp) if _place_ask(places, rows[k]) == "refine" else hp
             elif per_turn:
                 h0 = min(h0, max(2 * math.pi * r_mm / per_turn, mesh_min))
             return min(h0, rows[k]["size_mm"])
@@ -7599,6 +7610,17 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     w.info.update(washer=False, why="a size you asked is set at this hole")
                     washer_skipped[w.info["why"]] = washer_skipped.get(w.info["why"], 0) + 1
                     washers.remove(w)
+            for w in [w for w in washers if spot_places]:
+                # VER-shmark1: a round hole in a marked spot's ball keeps its ring, with as many elements round as the
+                # spot's size gives (finer), or fewer, never under HOLE_PER_TURN (coarser)
+                hole_c = {abs(int(c)) for c in w.hole}
+                at_spot = _spot_on_curves(gmsh, sorted(hole_c), spot_places, mm)
+                if at_spot is None:
+                    continue
+                if at_spot[1] == "coarsen":
+                    _coarser_ring(w, at_spot[0], mm)
+                else:
+                    _finer_ring(w, dict.fromkeys(hole_c, at_spot[0]), hole_c, mm)
             # SHMESH-45f: square holes take a square ring (mapped below); never gridded nor polar
             squares = [w for w in washers if w.corners] if ST.MAPPED and ST.SQUARES else []
             for w in washers:
@@ -8115,8 +8137,17 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                             per_turn=SR.HOLE_PER_TURN)
                     elif "place" in rows[k]:
                         # SHMESH-52: the size asked in a place wins over our arc sizes there, coarser or finer; a
-                        # hole keeps its shape (HOLE_PER_TURN a turn), as under the user's size for the whole mesh
-                        h0 = SR.curved_size(r * mm, 0.0, floor=0.0, rule=rows[k]["size_mm"], per_turn=SR.HOLE_PER_TURN)
+                        # hole keeps its shape (HOLE_PER_TURN a turn), as under the user's size for the whole mesh.
+                        # VER-shmark1: asked finer, never coarser than our arc size
+                        hp = SR.curved_size(r * mm, 0.0, floor=0.0, rule=rows[k]["size_mm"], per_turn=SR.HOLE_PER_TURN)
+                        h0 = min(h0, hp) if _place_ask(places, rows[k]) == "refine" else hp
+                    at_spot = _spot_on_curves(gmsh, [abs(c)], spot_places, mm)
+                    if at_spot is not None:
+                        # VER-shmark1: an arc in a marked spot's ball takes the spot's size (finer: never coarser
+                        # than it stood; coarser: no coarser than its face, at least HOLE_PER_TURN round)
+                        h_s, ask_s = at_spot
+                        h0 = min(h0, h_s) if ask_s != "coarsen" else max(h0, min(
+                            h_s, rows[k]["size_mm"], 2 * math.pi * r * mm / SR.HOLE_PER_TURN))
                     if h0 < rows[k]["size_mm"]:
                         arcs_by.setdefault(float(f"{h0:.6g}"), []).append(abs(c))
         for h, curves in edge_sized.items():
@@ -8192,6 +8223,17 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                                                                       oriented=False)}))
                 box = rst
             fields.append(box)
+        for sp in spot_places:
+            # VER-shmark1: a spot asked finer (or a size under what stood) - its size in its ball, grown at the plan's
+            # growth out from it (a coarser spot cannot be made by a smaller-of field: the rebuild says so)
+            if sp.get("ask") == "coarsen" or float(sp["set_mm"]) >= float(sp.get("before_mm") or math.inf):
+                continue
+            cx, cy, cz = (float(v) / mm for v in sp["centre_mm"])
+            h_in, r_in = float(sp["set_mm"]) / mm, float(sp["radius_mm"]) / mm
+            fs = gmsh.model.mesh.field.add("MathEval")
+            gmsh.model.mesh.field.setString(fs, "F", f"{h_in:.9g} + {growth - 1.0:.6g}*Max(0, Sqrt((x-{cx:.9g})^2 + "
+                                                     f"(y-{cy:.9g})^2 + (z-{cz:.9g})^2) - {r_in:.9g})")
+            fields.append(fs)
         mn =gmsh.model.mesh.field.add("Min")
         gmsh.model.mesh.field.setNumbers(mn, "FieldsList", fields)
         gmsh.model.mesh.field.setAsBackgroundMesh(mn)
@@ -12520,6 +12562,47 @@ def _finer_ring(w, size_at: dict[int, float], finer_at: set[int], mm: float) -> 
     w.n = n
     w.out_mm = 2 * math.pi * float(w.R) * mm / n
     w.info.update(planned_round=n, asked_finer=True)
+    return True
+
+
+def _place_ask(places: Mapping | None, row: Mapping) -> str:
+    """The ask ("size", "refine", "coarsen") of the place that sized a plan row (SHMESH-52), "" when none did."""
+    j = row.get("place")
+    got = (places or {}).get("places") or []
+    return str(got[j].get("ask") or "") if isinstance(j, int) and 0 <= j < len(got) else ""
+
+
+def _spot_on_curves(gmsh, curves, spots: list[dict], mm: float) -> tuple[float, str] | None:
+    """VER-shmark1: (the size, the ask) of the marked spot whose ball reaches any of these curves (the finest when
+    several), or None."""
+    if not spots or not curves:
+        return None
+    best = None
+    for c in curves:
+        lo, hi = gmsh.model.getParametrizationBounds(1, int(c))
+        if not len(lo) or hi[0] <= lo[0]:
+            continue
+        P = np.asarray(gmsh.model.getValue(1, int(c), list(np.linspace(lo[0], hi[0], 17))),
+                       dtype=float).reshape(-1, 3) * mm
+        for sp in spots:
+            d = float(np.min(np.linalg.norm(P - np.asarray(sp["centre_mm"], dtype=float), axis=1)))
+            if d <= float(sp["radius_mm"]) and (best is None or float(sp["set_mm"]) < best[0]):
+                best = (float(sp["set_mm"]), str(sp.get("ask") or ""))
+    return best
+
+
+def _coarser_ring(w, h: float, mm: float) -> bool:
+    """VER-shmark1 on a shell: a round hole in a spot asked coarser keeps its ring, with fewer elements round (even, at
+    least SR.HOLE_PER_TURN) - True when so."""
+    if w.corners or w.in_box or w.in_grid or w.kept or w.loop is not None or w.r <= 0 or h <= 0:
+        return False
+    n = int(math.ceil(2 * math.pi * float(w.r) * mm / h - 1e-9))
+    n = max(n + n % 2, int(SR.HOLE_PER_TURN))
+    if n >= int(w.n):
+        return False
+    w.n = n
+    w.out_mm = 2 * math.pi * float(w.R) * mm / n
+    w.info.update(planned_round=n, asked_coarser=True)
     return True
 
 
