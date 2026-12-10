@@ -4004,6 +4004,11 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 done = await asyncio.to_thread(FLR.rework, ws, state, plan)
                 if done:
                     return await _deliver_local(ws, record, done, job_id=job_id, run=run)
+                whole = FLR.whole_said(ws)
+                if whole:
+                    # VER-mark27: the area asked is most of the part - the whole part is re-meshed, said so
+                    _cite(job_id, [{"stage": "fea_local", "decided": "whole part re-meshed", "value": None,
+                                    "rule": FLR.RULE_WHOLE, "words": whole}])
             _clear_outputs(ws)
             note_native_pass(ws, n)
             note_native_payload(ws, [p for p in PAYLOAD if (ws / p).exists()])
