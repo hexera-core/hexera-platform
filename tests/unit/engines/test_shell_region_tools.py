@@ -103,7 +103,10 @@ def test_hole_rings_round_a_square_hole():
     rim = [int(np.argmin(np.linalg.norm(mesh.xyz - (5.0, 5.0, 0.0), axis=1)))]
     res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
     assert res.ok and res.frozen_ok, res.note
-    assert "box-in-box" in res.note and res.after["trias"] == 0, res.note      # (the structured box first)
+    assert "hole zone" in res.note and res.after["trias"] == 0, res.note      # (the structured zone first)
+    box = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": rim, "rings": 2, "zone": False})
+    assert box.ok and "box-in-box" in box.note and box.after["trias"] == 0, box.note
     old = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
                         {"hole": rim, "rings": 2, "o_grid": False})
     assert old.ok and "2 full rings of 8 quads" in old.note, old.note
@@ -128,7 +131,8 @@ def test_rings_squeeze_up_to_a_feature_line_and_go_round_another_hole():
     keep = [e for e, q in enumerate(m.quads) if not (9 < m.xyz[q].mean(axis=0)[0] < 10 and 5 < m.xyz[q].mean(axis=0)[1] < 7)]
     two = ShellMesh(xyz=m.xyz, quads=m.quads[keep], trias=np.zeros((0, 3), dtype=np.int64), wall=np.full(len(keep), 2.0),
                     mid=["Mid_1"] * len(keep), part=["Part_1"] * len(keep))
-    r2 = RT.apply_tool(two, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
+    r2 = RT.apply_tool(two, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                       {"hole": rim, "rings": 2, "zone": False})
     assert r2.ok and r2.frozen_ok, r2.note
     assert "other hole" in r2.note, r2.note
     assert len(RT._loops(RT._conn(r2.mesh), frozenset(range(r2.mesh.n_elements)))) == 3     # (outer edge + 2 holes)
@@ -390,9 +394,61 @@ def test_hole_rings_build_an_o_grid_box_round_the_hole_when_the_box_is_clean():
     mesh = ShellMesh(xyz=mesh.xyz, quads=mesh.quads[keep], trias=np.zeros((0, 3), dtype=np.int64),
                      wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
     rim = [int(i) for i in range(len(mesh.xyz)) if max(abs(mesh.xyz[i][0] - 5), abs(mesh.xyz[i][1] - 5)) == 1]
-    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": rim, "rings": 2, "zone": False})
     assert res.ok and res.frozen_ok and "box-in-box" in res.note and "0 triangles in the block" in res.note, res.note
     assert res.after["trias"] == 0 and res.limits_after["past"] <= res.limits_before["past"], res.note
+
+
+def _round_hole_plate(fan_rows=False):
+    """A 12 x 12 plate of 1 mm quads with a round hole (16 rim nodes, r 1.3 mm) at (6, 6): the cells within 1.9 mm
+    of it gone, the gap round the hole filled with triangles (a knotty patch). fan_rows: the plate bent into a fan
+    (rows curving, as on a flange), so no straight box in the flat map follows them."""
+    from matplotlib.path import Path as MP
+    from scipy.spatial import Delaunay
+    mp = _plate(12, 12, tri_block=((0, 0), (0, 0)))
+    X = mp.xyz.copy()
+    cq = np.asarray([X[q].mean(axis=0) for q in mp.quads])
+    keep = [i for i in range(len(mp.quads)) if np.linalg.norm(cq[i][:2] - (6, 6)) > 1.9]
+    used = sorted({v for i in keep for v in mp.quads[i]})
+    ring = np.asarray([(6 + 1.3 * np.cos(a), 6 + 1.3 * np.sin(a), 0.0)
+                       for a in np.linspace(0, 2 * np.pi, 16, endpoint=False)])
+    Q = mp.quads[keep]
+    bnd = [v for v in used if np.linalg.norm(X[v][:2] - (6, 6)) < 2.95]
+    pts = np.vstack([X[bnd][:, :2], ring[:, :2]])
+    polys = [X[q][:, :2] for q in Q]
+    ok = []
+    for t in Delaunay(pts).simplices:
+        cc = pts[t].mean(axis=0)
+        if np.linalg.norm(cc - (6, 6)) < 1.3 or any(
+                MP(p).contains_point(cc) for p in polys if np.linalg.norm(p.mean(axis=0) - cc) < 1.5):
+            continue
+        ok.append(t)
+    nid = dict(enumerate(bnd)) | {len(bnd) + i: len(X) + i for i in range(len(ring))}
+    xyz = np.vstack([X, ring])
+    if fan_rows:
+        # (x -> angle, y -> radius: the rows of constant y become arcs round a far centre)
+        r, a = 30.0 + xyz[:, 1], (xyz[:, 0] - 6.0) / 36.0
+        xyz = np.column_stack([r * np.sin(a), r * np.cos(a), np.zeros(len(xyz))])
+    T = np.asarray([[nid[int(a_)] for a_ in t] for t in ok])
+    k = len(Q) + len(T)
+    return ShellMesh(xyz=xyz, quads=Q, trias=T, wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k), len(X)
+
+
+def test_hole_zone_lays_one_o_grid_from_the_rim_out_to_a_loop_of_the_panels_rows():
+    for fan in (False, True):
+        mesh, r0 = _round_hole_plate(fan_rows=fan)
+        res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                            {"hole": [r0], "rings": 2})
+        assert res.ok and res.frozen_ok and "hole zone" in res.note, res.note
+        assert res.after["trias"] == 0 and "2 ring(s)" in res.note, res.note
+        assert res.limits_after["past"] <= res.limits_before["past"], res.note
+        assert RT._zone_knots(res.mesh, res.touched) == 0, res.note       # (no knot inside the zone)
+        # (every node on the zone's edge, but the four corners, keeps four elements round it: the rows run on)
+        conn = RT._conn(res.mesh)
+        ne = RT._node_elems(conn)
+        edge = max(RT._loops(conn, frozenset(res.touched)), key=len)
+        assert sum(1 for v in edge if len(ne[v]) != 4) == 4, res.note
 
 
 class _SplitAt5(RT.PlaneSurface):
