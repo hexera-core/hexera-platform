@@ -193,12 +193,13 @@ def test_the_shell_switch_travels_with_the_marks_to_the_mesh_machine(tmp_path, m
                               faces=[{"id": "Face_2", "label": "Face_2"}],
                               mark={"ordinal": 1, "center_m": [0, 0, 0], "radius_m": 0.01, "picked": True,
                                     "ask": {"kind": "finer"}})])
-    monkeypatch.setenv("SHELL_LOCAL_REWORK", "on")
+    # (VER-shmark7: on by default since 10 Dec - the switch kept with the marks is the worker's, whatever it is)
+    monkeypatch.setenv("SHELL_LOCAL_REWORK", "off")
     got = SM.write_marks(tmp_path, notes)
     if not got:
         pytest.skip("this note shape carries no shell mark here")
     monkeypatch.delenv("SHELL_LOCAL_REWORK")
-    assert SM.marks_in(tmp_path)["mode"] == "on" and SM.mode() == "off"
+    assert SM.marks_in(tmp_path)["mode"] == "off" and SM.mode() == "on"
 
 
 def test_the_settings_inventory_declares_the_switch_off():

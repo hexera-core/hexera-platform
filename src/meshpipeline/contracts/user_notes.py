@@ -671,11 +671,9 @@ def given_remark(engines: Sequence[str]) -> str:
             seen.append(name)
     if len(seen) > 1:
         where = f"every attempt of this run ({', then '.join(seen)})"
-    elif seen:
-        where = f"every step that built this mesh with {seen[0]}"
-    else:
-        where = "every step that built this mesh"
-    return f"they went to {where}; no step reported a specific change for them."
+        return f"they went to {where}; no step reported a specific change for them."
+    # (c05, 10 Dec: "they went to every step that built this mesh with ...; no step reported ..." - plain words now)
+    return "they were used to build this mesh; no separate change was reported for them."
 
 
 #: RESULT-3: the lead of a remark whose asks all came from the plan the user accepted (the flow conditions' proposal),

@@ -718,7 +718,7 @@ INVENTORY: list[Group] = [
     ]),
 
     Group("Shell mark change", note="A change asked by marks on a finished shell mesh (engines/shell_mark.py, docs/RULES.md VER-shmark1..4). Off: every change meshes the part again, keeping the finished run's plan and sizing each mark from what stood there. On: a change whose every note is a mark asking finer, coarser, a size or better shapes is made on the finished mesh itself, only round the marks, everything else kept as it was.", vars=[
-        EnvVar("SHELL_LOCAL_REWORK", "off", help="off | on: make a mark-only change on the finished shell mesh, only round the marks"),
+        EnvVar("SHELL_LOCAL_REWORK", "on", help="on (default) | off: make a mark-only change on the finished shell mesh, only round the marks (VER-shmark7)"),
     ]),
 
     Group("Verdict", note="Who decides pass, delivered with concerns or fail. Off by default while the measured-limits verdict runs in shadow beside the review-led one; the rules are docs/RULES.md VER-1..4.", vars=[

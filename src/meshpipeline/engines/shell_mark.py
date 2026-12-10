@@ -164,18 +164,19 @@ def local_reasons(change: Mapping | None, *, mode: str, parts: int = 1, parent: 
 def promise_rest_kept(notes, *, mode: str | None = None) -> bool:
     """VER-shmark4: whether "everything else stays as it was" may be promised before a change is sent - only when the
     local route will be used (its switch on, every note of the change a single mark asking a size or better shapes)."""
-    from meshpipeline.settings.env import optional_env
     if mode is None:
-        mode = (optional_env("SHELL_LOCAL_REWORK", "off") or "off").strip().lower()
+        mode = globals()["mode"]()
     marks, other = marks_from_notes(notes)
     return not local_reasons({"marks": marks, "other_notes": other}, mode=mode)
 
 
 def mode() -> str:
-    """SHELL_LOCAL_REWORK (settings/inventory): off | on; anything else is off."""
+    """SHELL_LOCAL_REWORK (settings/inventory): on unless set "off" (VER-shmark7, c05/c11 10 Dec: with it off a spot
+    beside a hole re-meshed the whole plate - 4,661 -> 5,568 elements, the far plate 14.9 -> 13.7 mm - and the hole's
+    ring sizing overrode the size asked at the mark)."""
     from meshpipeline.settings.env import optional_env
-    raw = (optional_env("SHELL_LOCAL_REWORK", "off") or "off").strip().lower()
-    return raw if raw in ("off", "on") else "off"
+    raw = (optional_env("SHELL_LOCAL_REWORK", "on") or "on").strip().lower()
+    return "off" if raw == "off" else "on"
 
 
 # #
@@ -508,7 +509,11 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
         info["where"] = "spot"
     else:
         r_spot = 0.0
-    hole = hole_at(mesh, centre, max(r_mark, 0.5 * (here or 0.0))) if not region else None
+    # VER-shmark7: a spot that lists a face the mid-surface has no face for (a hole's wall, collapsed to its rim) is
+    # about that hole - snapped to it from further out
+    wall = bool(mids) and any(str(f) not in {x for fs in mids.values() for x in fs} for f in m.get("faces") or ())
+    snap = max(r_mark, 0.5 * (here or 0.0)) * (3.0 if wall else 1.0)
+    hole = hole_at(mesh, centre, snap) if not region else None
     measured = here
     if kind == "quality":
         reg = region or _ball(C, centre, r_spot + 1.5 * (here or 0.0))
@@ -537,7 +542,9 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
         if h is None:
             info["note"] = "no size could be read for the mark"
             return mesh, info
-        got = _apply(mesh, cad, "hole_size", {"hole": [int(hole["nodes"][0])], "size_mm": h, "rings": 2,
+        # (the washer laid again at the size asked: one concentric ring by default, then graded into the panel)
+        got = _apply(mesh, cad, "hole_size", {"hole": [int(hole["nodes"][0])], "size_mm": h,
+                                              "rings": int(ask.get("rings") or WASHER_RINGS),
                                               "count_slack": 0.1 if src == "typed" else SHARE_SLACK})
         if got.ok:
             new_ids, gone = RT.changed_elements(mesh, got.mesh)
@@ -704,6 +711,13 @@ def worse_why(before, gone, after, new_ids, laid: str = "free") -> str:
     return ""
 
 
+#: VER-shmark7: the rings of the washer a hole asked a new size is laid with, unless the user says (his picture: one)
+WASHER_RINGS = 1
+#: VER-shmark7: a mark the local change could not make without making the mesh worse there
+KEPT_WORDS = ("this could not be made there without making the elements worse, so the mesh there was kept exactly "
+              "as it was")
+
+
 def local(mesh, cad, change: Mapping, record: Mapping | None = None) -> tuple[Any, dict]:
     """VER-shmark3: every mark of the change made on the finished mesh `mesh` (mm), its mid-surface `cad`. (the new mesh,
     {"route": "local", "marks": [...], "region": the finished mesh's element ids redone}) when every mark was made;
@@ -723,9 +737,12 @@ def local(mesh, cad, change: Mapping, record: Mapping | None = None) -> tuple[An
                 if worse:
                     info = {**info, "ok": False, "note": worse}
             if not info.get("ok"):
-                return None, {"route": "rebuild", "why": "the area round a mark could not be redone on the finished "
-                                                         "mesh, so the whole part was meshed again",
-                              "detail": str(info.get("note") or ""), "marks": done + [info]}
+                # VER-shmark7: a mark that could not be made without making the mesh worse leaves the finished mesh
+                # there as it was, said - never the whole part meshed again (c05/c11: everything else moved)
+                logger.info("shell mark: mark %s kept as it was (%s)", m.get("ordinal"), str(info.get("note"))[:300])
+                done.append({**info, "ok": True, "kept": True, "unchanged": True, "region": [],
+                             "note": KEPT_WORDS})
+                continue
             if cur is not base:
                 # (ids of a later mark are on the mesh after the earlier ones: told as elements of the finished mesh)
                 _n, gone0 = _gone_in(base, cur, new)
@@ -956,7 +973,10 @@ def rows_with_facts(rows: list[dict], fx: Mapping | None) -> list[dict]:
                     v = "changed"
                 r["status"] = "done" if v == "changed" else "not_done" if v == "other_way" else r.get("status", "partly")
             done = done_by.get(m.get("ordinal")) or {}
-            if kind == "quality" and done.get("unchanged"):
+            if done.get("kept"):
+                # (VER-shmark7: not made, the mesh there as it was - said once, in plain words)
+                r.update(status="not_done", said=KEPT_WORDS, why=KEPT_WORDS)
+            elif kind == "quality" and done.get("unchanged"):
                 # (VER-shmark4: "better quality" that changed nothing is never told as done)
                 r.update(status="not_done", said=str(done.get("note") or ""), why=str(done.get("note") or ""))
             elif kind == "quality" and done.get("how") == "evened out":

@@ -2764,6 +2764,17 @@ def finish_report(rows: list[dict], n: int, definitions: str) -> dict:
     """The report every route gives: its rows, each with the elements outside what was asked (`excess`: 0 when
     met - what the result's row and the verdict read), how many were met and missed, and how the figures are
     measured."""
+    # VER-shmark7: a row said word for word by an earlier row is told once (c05, 10 Dec: one mark on a flat face and a
+    # hole's wall read "Finer elements at the place you marked: not fully met - ..." twice, and the count said 2)
+    seen: set[tuple] = set()
+    once = []
+    for r in rows:
+        key = (str(r.get("asked") or ""), str(r.get("delivered") or ""), r.get("met"), bool(r.get("mark")))
+        if key[0] and key in seen:
+            continue
+        seen.add(key)
+        once.append(r)
+    rows[:] = once
     for r in rows:
         _strict_report(r)
         r["excess"] = 0 if r["met"] is not False else max(
