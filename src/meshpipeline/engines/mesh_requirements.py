@@ -1086,6 +1086,22 @@ def picked_where(faces) -> str:
     return f"{head} ({'; '.join(said[:3])}{'; ...' if len(said) > 3 else ''})" if said else head
 
 
+def spot_where(faces) -> str:
+    """A spot marked by a click, as the user saw it: "the place you marked (on the curved face, 876 × 545 mm)"."""
+    from meshpipeline.cad.part_words import face_said
+    said = [w for w in (face_said(str(f.get("label") or "")) for f in faces or ()) if w]
+    return f"the place you marked (on {said[0]})" if len(said) == 1 else "the place you marked"
+
+
+def _is_spot(notes, ordinal: int) -> bool:
+    from meshpipeline.contracts.user_notes import mark_of
+    for n in notes or ():
+        m = mark_of(n) if isinstance(n, Mapping) else None
+        if m and int(m.get("ordinal") or 0) == ordinal:
+            return not m.get("picked")
+    return False
+
+
 def _carrying(notes) -> list[tuple[str, list]]:
     # the note's own words and (NOTE-22) the earlier words its click answers
     from meshpipeline.contracts.user_notes import said
@@ -1192,7 +1208,8 @@ def bind_picks(req: dict, notes, *, cells: bool = False) -> dict:
         return None if says_whole_mesh(quote) else _faces_in(carrying, quote)
 
     def bind(e: dict, faces: list) -> None:
-        where = picked_where(faces)
+        # VER-mark24: a spot marked by a click is "the place you marked", never "the face you picked" (case 6, 10 Dec)
+        where = spot_where(faces) if e.get("mark") and _is_spot(notes, int(e["mark"])) else picked_where(faces)
         # the signatures go with the ids: the run re-checks each face is still the one picked (cad/face_map.same_face)
         e.update(where=where, faces=[str(f.get("id")) for f in faces], labels=[str(f.get("label") or "") for f in faces],
                  sigs=[f.get("sig") for f in faces], rule=RULE_PICKED)
@@ -1407,8 +1424,10 @@ def unsized_words(req: Mapping | None) -> list[str]:
     for m in sorted({int(e.get("mark") or 0): e for e in (req or {}).get(MARK_UNSIZED) or []
                      if isinstance(e, Mapping)}.items()):
         k, e = m
+        # VER-mark23: what the mesh did elsewhere is said as measured (engines/mark_measure.elsewhere), never assumed
+        # here ("no element size was changed ... anywhere else" beside 32 % fewer elements, c4 10 Dec)
         out.append(f"From your marks: at mark {k} you asked for {_UNSIZED_ASKED.get(str(e.get('kind')), 'no size')}, "
-                   "so no element size was changed for it - there or anywhere else.")
+                   "so no element size was set for it.")
     return out
 
 
@@ -2293,9 +2312,20 @@ def requirements_of(sec: Mapping | None) -> dict | None:
     return None if is_empty(req) else dict(req)
 
 
-def not_applied_words(sec: Mapping | None) -> list[str]:
-    """The lines of words() that say what was NOT applied (NOTE-8): they stay with the result."""
-    return [w for w in words(sec) if w.startswith("Not applied")] if sec and sec.get("status") == "used" else []
+def not_applied_words(sec: Mapping | None, *, marks: tuple | list = ()) -> list[str]:
+    """The lines of words() that say what was NOT applied (NOTE-8): they stay with the result. VER-mark24: never a
+    mark's own words (`marks`: told once, in the mark's row of the result) nor a sentence about what to mesh the part
+    as (_MESH_AS: the purpose, applied by the intake - case 6/7, 10 Dec: "CFD mesh of the flow inside this pipe
+    elbow, hex core with wall layers." told "could not be applied" on a hex-core internal-flow mesh)."""
+    if not sec or sec.get("status") != "used":
+        return []
+    told = {_squash(m) for m in marks if str(m or "").strip()}
+
+    def theirs(line: str) -> bool:
+        q = re.match(r'Not applied: "(.*)"', line)
+        quote = q.group(1) if q else ""
+        return bool(quote) and (_squash(quote) in told or bool(_MESH_AS.search(quote)))
+    return [w for w in words(sec) if w.startswith("Not applied") and not theirs(w)]
 
 
 #: the application's own marks in a notes block (contracts/user_notes.render): "[n1] (typed in the notes box)", the
@@ -2910,8 +2940,10 @@ def asks_tally(rep: Mapping | None) -> dict:
     of theirs), "missed": those the built mesh did not meet - measured and not met, or not applied at all}. A shell's
     aim not reached (SHELL-new1: met None) and a limit the user said is flexible are not misses: they are told as what
     they are. {"total": 0, "missed": 0} with nothing typed."""
+    # VER-mark24: a mark's ask is counted once, by the change's own rows (final_result.marks_not_made_words) - never
+    # here too (case 6, 10 Dec: one mark read "1 of the 3 things you asked for was not met")
     rows = [r for r in ((rep or {}).get("rows") or [] if isinstance(rep, Mapping) else [])
-            if isinstance(r, Mapping) and r.get("proposed") is not True]
+            if isinstance(r, Mapping) and r.get("proposed") is not True and not r.get("mark")]
     missed = [r for r in rows if not r.get("aim_not_reached") and (
               r.get("met") is False
               or (r.get("met") is None and r.get("applied") is False and not r.get("already_finer")))]

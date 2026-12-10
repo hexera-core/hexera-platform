@@ -52,6 +52,10 @@ export { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
    small flat marks of a fixed size on screen (scene/marks.js, styled in theme.css), in the page's
    stone ink, the chosen one in the product's crimson. The two theme colours are read when a stage
    opens; the values here are only the fallback. */
+/* VER-hold: Proceed waits while the part is still measured (the preview is nobody's answer), at most HOLD_MS */
+export const HOLD_MS = 60 * 1000;
+export const HOLD_WORDS = "Still measuring your part - a few seconds.";
+export const HOLD_LATE_WORDS = "Still measuring: its openings and the clean check are not known yet. You can proceed, or wait for them.";
 const BACKGROUND_FALLBACK = [0.02, 0.02, 0.02], BODY_FALLBACK = [0.53, 0.52, 0.49];
 const background = () => themeRgb("--viewer-canvas", BACKGROUND_FALLBACK);
 const body = () => themeRgb("--part-body", BODY_FALLBACK);
@@ -227,7 +231,7 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
      what to do about it. */
   let naming = false, stalled = false, unitNeeded = !!d.unit_needed, shown = "";
   // the stage opened on the quick preview of a big file: the full reading is still to land
-  let previewShown = d.preview === "running";
+  let previewShown = d.preview === "running", holdTimer = null;
   const STALL_MS = opts.stallMs || 3 * 60 * 1000;
   let askedAt = null, stallTimer = null;
   function showBanner(text, cls, retryStep) {
@@ -317,6 +321,16 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
 
   function bindProceed() {
     const btn = form.querySelector(".gc-proceed"), hint = form.querySelector(".gc-hint");
+    // VER-hold: WHILE THE PART IS STILL MEASURED, Proceed waits - the preview's "solid body, flow around it, no
+    // openings" is nobody's answer (case 6, 10 Dec: "flow inside this pipe elbow" declared as flow around it). It
+    // opens when the full reading lands, or after HOLD_MS with the line saying what is not known yet.
+    if (previewShown && !holdTimer) {
+      btn.disabled = true; hint.textContent = HOLD_WORDS;
+      holdTimer = setTimeout(() => {
+        if (!previewShown) return;
+        btn.disabled = false; hint.textContent = HOLD_LATE_WORDS;
+      }, opts.holdMs || HOLD_MS);
+    }
     btn.onclick = async () => {
       // an opening placed off any measured face has no size until the user types one; the
       // confirm never receives a mouth of no size
@@ -365,6 +379,10 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
       // flat faces and holes come in - unless the user already set openings of their own, which
       // stand; what they changed on the form stays either way
       previewShown = false;
+      if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+      { const b = form.querySelector(".gc-proceed"), h = form.querySelector(".gc-hint");
+        if (b && b.textContent === "Proceed") b.disabled = false;
+        if (h && (h.textContent === HOLD_WORDS || h.textContent === HOLD_LATE_WORDS)) h.textContent = ""; }
       const p2 = d2.proposal || {};
       if (!(p.openings || []).length) {
         // the poll may meet the full reading already named (ready): it comes in the same way, and

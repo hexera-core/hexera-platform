@@ -2416,6 +2416,12 @@ def built_remark(ws: Path, record: dict | None = None) -> None:
                 or PS.told(plan.get("part_sizes"), _requirements_of(plan))[:1])
         if plan.get("by_choice_failed") == "sizes":
             said = [BY_CHOICE_WORDS["sizes"]]
+        elif any(isinstance(v, dict) and v.get("rule") == "VER-mark16" for v in (plan.get("user_sizes") or {}).values()):
+            # VER-mark24: "finer overall" on a delivered mesh is said once, measured (_measured_changes) - the reading's
+            # own line with its planned size ("Built: about 1.31 mm") beside it gave one change two sizes (c1, 10 Dec)
+            from meshpipeline.contracts.user_notes import drop_remark
+            drop_remark(ws, by="fea_part_sizes")
+            said = []
         elif said and any(v.get("whole") and v.get("set_m") for v in (plan.get("user_sizes") or {}).values()):
             # FEAREQ-new3: after meshing, the size typed for the whole mesh is said with the size measured - the
             # number its row is judged on (fea_requirements.typical_size)
@@ -2457,7 +2463,7 @@ def _measured_marks(ws: Path, plan: dict, rows: list[dict]) -> list[dict]:
     """VER-mark21: a change's mark rows judged on the two meshes (engines/mark_measure). Never raises."""
     try:
         from meshpipeline.engines import mark_measure as MM
-        job = MM.change_job(plan)
+        job = MM.change_job(plan, ws)
         return MM.mark_rows(ws, rows, plan, MM.previous_mesh(ws, job)) if job and rows else rows
     except Exception:  # noqa: BLE001 - the rows as they were; nothing is claimed beyond them
         logger.warning("the marks' rows were not measured against the last mesh", exc_info=True)
@@ -2470,7 +2476,7 @@ def _measured_changes(ws: Path, plan: dict) -> None:
     try:
         from meshpipeline.contracts.user_notes import drop_remark, record_remark
         from meshpipeline.engines import mark_measure as MM
-        job = MM.change_job(plan)
+        job = MM.change_job(plan, ws)
         if not job:
             return
         prev = MM.previous_mesh(ws, job)
@@ -2480,12 +2486,37 @@ def _measured_changes(ws: Path, plan: dict) -> None:
         whole = MM.whole_line(ws, plan, prev)
         if whole:
             record_remark(ws, whole, by="whole_change")
+        else:
+            # VER-mark23: what moved AWAY from the marks, measured - never "nothing changed elsewhere" unmeasured
+            ew = MM.elsewhere(ws, plan, prev, _marked_faces(ws, plan))
+            MM.write_elsewhere(ws, ew)
+            record_remark(ws, ew["said"], by="elsewhere")
+        # VER-mark24: a change's result says each thing once, as measured: the AI steps' own readings (said before
+        # meshing, in their words - "Face_2 ... no feature ID can be assigned", "the static stress raisers", a third
+        # size for the same change) step aside for the measured lines
+        for by in AI_REMARKS:
+            drop_remark(ws, by=by)
     except Exception:  # noqa: BLE001 - the delivered mesh stands; the plan's numbers are never said unmeasured
         logger.warning("the change was not measured against the last mesh", exc_info=True)
         from meshpipeline.contracts.user_notes import drop_remark
         for r in plan.get("finer") or []:
             if isinstance(r, dict) and r.get("change"):
                 drop_remark(ws, by=f"fea_finer:{r['id']}")
+
+
+#: VER-mark24: the remarks the AI steps keep (record_remark's `by`), set aside on a change run once it is measured
+AI_REMARKS = ("fea_ai", "builder")
+
+
+def _marked_faces(ws: Path, plan: dict) -> set[str]:
+    """The faces this change's marks are on (the plan's changed places, its marked rows, the marks kept in the
+    workspace): the rest of the part is "elsewhere"."""
+    from meshpipeline.engines import mark_measure as MM
+    from meshpipeline.engines.mark_rework import read_asks
+    out = {str(f) for r in plan.get("finer") or [] if isinstance(r, dict) and r.get("change") for f in r.get("faces") or []}
+    out |= {str(f) for e in MM._local(plan) if e.get("mark") for f in e.get("faces") or []}
+    out |= {str(f) for a in read_asks(ws) for f in a.get("faces") or []}
+    return out
 
 
 def _quality_mark_rows(ws: Path) -> None:
@@ -3702,8 +3733,10 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # that was not done, c4 replayed on the real plan decision, 10 Dec)
     if ((ai.get("decision") or {}).get("notes_remark") and _MR.ai_remark_kept_for(asked, skip=_MR.COUNT_FIELDS)
             and not marked_notes(state)):
-        from meshpipeline.contracts.user_notes import record_remark
-        record_remark(ws, ai["decision"]["notes_remark"], by="fea_ai")
+        from meshpipeline.contracts.user_notes import record_remark, says_internal_ids
+        # VER-mark24: a reading that names the CAD's ids is not shown ("Face_2 ... no feature ID can be assigned")
+        if not says_internal_ids(ai["decision"]["notes_remark"]):
+            record_remark(ws, ai["decision"]["notes_remark"], by="fea_ai")
     # PLAN-fea-27: an element count the user named, as the AI read it from their notes (AI-fea-4); else the team's
     # saved count (STD-1)
     target = element_target(state, ai, asked)

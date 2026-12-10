@@ -782,7 +782,7 @@ def _mesh_size_line(fr: FinalResult) -> str:
         line += f" {w[0].upper()}{w[1:]}."
     ts = s.get("true_size") if isinstance(s.get("true_size"), Mapping) else None
     if ts and ts.get("words"):
-        # UNIT-7: "Your part: 1,200 x 1,350 x 110 mm; the mesh wall: 1,201 x 1,352 x 128 mm."
+        # UNIT-7: "Your part: 1,200 x 1,350 x 110 mm; the mesh: 1,201 x 1,352 x 128 mm."
         line += "\n" + str(ts["words"])
     wrap = s.get("wrap") if isinstance(s.get("wrap"), Mapping) else None
     # WRAP-told: when the wrapped-surface note carries the wrap's sentence, the size line does not say it twice
@@ -859,6 +859,16 @@ def with_notes_remarks(fr: FinalResult, remarks: list | None) -> FinalResult:
     """What the steps that read the user's notes said they did with them (best effort)."""
     import dataclasses
     return dataclasses.replace(fr, notes_remarks=[str(r) for r in (remarks or []) if str(r).strip()])
+
+
+def marks_not_made_words(rows: list | None) -> str:
+    """VER-mark24: "the mesh passed its checks, but 1 change you asked for was not made." when a change's rows hold
+    any not (fully) done; "" otherwise."""
+    n = sum(1 for r in rows or () if isinstance(r, Mapping) and r.get("status") in ("not_done", "partly"))
+    if not n:
+        return ""
+    return (f"the mesh passed its checks, but {n} change{'' if n == 1 else 's'} you asked for "
+            f"{'was' if n == 1 else 'were'} not made.")
 
 
 def with_mark_results(fr: FinalResult, rows: list | None) -> FinalResult:
@@ -1224,6 +1234,9 @@ def _render_outcome(fr: FinalResult) -> str:
                 n_missed = sum(1 for r in measured.get("missed") or [] if isinstance(r, Mapping))
                 verdict = (f"delivered with {n_missed} limit{'' if n_missed == 1 else 's'} not met" if n_missed
                            else "delivered with limits not met")
+            # VER-mark24: a change's mark not made never stands under a bare "passed" (case 7, 10 Dec: the only ask
+            # not done, "Verdict: passed") - said once, beside it
+            verdict = (marks_not_made_words(fr.mark_results) or verdict) if verdict == "passed" else verdict
             lines.append("Verdict: " + verdict)
         elif fr.reviewer_verdict is ReviewVerdict.passed:
             lines.append("Review: passed")

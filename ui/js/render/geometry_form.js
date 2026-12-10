@@ -3,7 +3,7 @@
 // Boundaries: markup and a reading of it. It fetches nothing, draws no scene, and decides nothing
 // about what is right; the card and the 3D stage both use it so the user answers one form.
 import { readRepairChoice, repairChoiceHtml } from "./repair_choice.js";
-import { esc } from "../core/format.js";
+import { esc, realName } from "../core/format.js";
 
 /* the two prefixes the conversation carries for the intake's sake; people see the words after them */
 export const DRAWING_MARK = "GEOMETRY CHECK (drawing your part):";
@@ -38,7 +38,8 @@ export function displayText(text) {
 export function flowConfirmedCard(r) {
   const head = r.match(/^the file is (.+?), input_kind [a-z-]+; the fluid flows (around|through) it\./);
   let name = "";
-  if (head) { const m = head[1].match(/\(([^()]*)\)$/); if (m) name = m[1].trim(); }
+  // VER-mark24: the file's part name only when it is a real name - never "Confirmed: ID_1"
+  if (head) { const m = head[1].match(/\(([^()]*)\)$/); if (m) name = realName(m[1]); }
   const lines = [];
   const size = r.match(/Part size: (\d+) x (\d+) x (\d+) mm/);
   const unit = (r.match(/The file is in ([a-z]+)/) || [])[1];
@@ -83,7 +84,7 @@ export function feaConfirmedCard(r) {
   const afterLead = r.slice(FEA_LEAD.length);
   const cut = afterLead.indexOf(", input_kind");
   const nameRaw = (cut > 0 ? afterLead.slice(0, cut) : "").trim();
-  const name = nameRaw.startsWith("(") && nameRaw.endsWith(")") ? nameRaw.slice(1, -1).trim() : "";
+  const name = nameRaw.startsWith("(") && nameRaw.endsWith(")") ? realName(nameRaw.slice(1, -1)) : "";
   const as = /Meshed as: shell where thin/.test(r) ? "shell where thin, solid where thick"
     : /Meshed as: a shell/.test(r) ? "shell (mid-surface, plate elements)" : "solid";
   const unit = (r.match(/The file is in ([a-z]+)/) || [])[1];

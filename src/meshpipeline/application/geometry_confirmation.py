@@ -973,6 +973,72 @@ NO_INSIDE_QUESTION = "This part has no openings or inside for fluid. Did you mea
 ONE_MOUTH_QUESTION = ("The space inside this part has only one opening, so the fluid has no way through it. "
                       "Did you mean flow around it?")
 
+#: FLOW-said (docs/RULES.md): A FLOW THE USER STATED IS NEVER SILENTLY REPLACED. The stage opens on a preview of the part
+#: before it is measured, drawn as a body in a flow ("around the part", no openings) because nothing is measured yet;
+#: pressed then, Proceed declared flow around it although the user had typed "the flow inside this pipe elbow" and the
+#: chat had said "with the flow through the part" (dev, 10 Dec, case 6: an outside-flow mesh, nothing said). The
+#: preview's "around" is nobody's answer: while the part is still measured, a stated inside flow holds Proceed with one
+#: plain line; once measured, the check's proposal follows the words (FLOW-1) and a flip the user makes is theirs.
+#: VER-hold: Proceed on the stage's unmeasured preview is held this long from the preview's writing (the stage's
+#: own wait, ui/js/viewer/geometry_stage.HOLD_MS); past it the user was told what is not known yet and goes on
+PREVIEW_HOLD_S = 60.0
+STILL_MEASURING = "Still measuring your part - a few seconds. Proceed again when its openings show."
+
+
+def preview_hold(stored_check: dict | None, now: float) -> str:
+    """VER-hold: the line that holds Proceed while the stored check is still the stage's quick preview - its
+    "solid body, flow around it, no openings" are defaults, nobody's answer (case 6, 10 Dec) - for PREVIEW_HOLD_S
+    from its writing; "" once the full reading landed, the preview was left standing ("kept": nothing more is
+    coming), or the wait is over."""
+    check = stored_check if isinstance(stored_check, dict) else {}
+    facts = check.get("facts") if isinstance(check.get("facts"), dict) else {}
+    if facts.get("preview") is not True or check.get("preview") == "kept":
+        return ""
+    try:
+        written = float(check.get("written_at") or 0.0)
+    except (TypeError, ValueError):
+        written = 0.0
+    return STILL_MEASURING if written and now - written < PREVIEW_HOLD_S else ""
+
+
+FLOW_SAID_RULE = "FLOW-said"
+SAID_INSIDE_STILL_MEASURING = ("You said the fluid flows inside the part, and its open ends are still being found. "
+                               "Wait a moment for them to show, then press Proceed - or pick \"around the part\" "
+                               "again once they show if you meant the flow outside it.")
+SAID_INSIDE_NO_ENDS = ("You said the fluid flows inside the part, but its open ends were not found. Mark the two "
+                       "ends as inlet and outlet on the part, or pick \"around the part\" to mesh the flow outside "
+                       "it instead.")
+
+
+def _user_words(messages) -> str:
+    return " ".join(str((m or {}).get("content") or "") for m in messages or ()
+                    if isinstance(m, dict) and m.get("role") == "user")
+
+
+def said_flow_held(flow: str | None, openings, stored_check: dict | None, messages) -> str:
+    """FLOW-said: the one plain line that holds Proceed when the form would replace a flow the user stated in words,
+    else "". Held: flow "around" while the part is still being measured (the preview's default, not an answer), and
+    flow "through" with fewer than two open ends on a part with a way through it (the ends cannot be guessed)."""
+    from meshpipeline.application.flow_kind import INTERNAL, words_reading
+    said = words_reading(_user_words(messages))
+    if said.tier != "said" or said.kind != INTERNAL:
+        return ""
+    check = stored_check if isinstance(stored_check, dict) else {}
+    facts = check.get("facts") if isinstance(check.get("facts"), dict) else {}
+    # still measured: the preview is up and the full reading has not landed (a reading that failed leaves the
+    # preview "kept": nothing more is coming, so nothing is waited for)
+    measuring = facts.get("preview") is True and check.get("preview") != "kept"
+    if flow == "external":
+        return SAID_INSIDE_STILL_MEASURING if measuring else ""
+    if flow == "internal" and not measuring:
+        def role(o) -> str:
+            return str((o.get("role") if isinstance(o, dict) else getattr(o, "role", "")) or "")
+        ports = [o for o in openings or () if role(o) in ("inlet", "outlet")]
+        inside = facts.get("inside") if isinstance(facts.get("inside"), dict) else {}
+        if len(ports) < 2 and inside.get("has_inside"):
+            return SAID_INSIDE_NO_ENDS
+    return ""
+
 
 #: INS-7: an internal-flow part with no way through whose surface is open or in loose pieces is
 #: told it needs CAD repair, never offered flow around it (a broken surface is no part to flow

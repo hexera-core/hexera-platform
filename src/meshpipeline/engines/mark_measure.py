@@ -96,7 +96,14 @@ def surface(mesh_dir: Path | str | None) -> dict | None:
                     rows += [q[:, [0, 1, 2]], q[:, [0, 2, 3]]]
             if rows:
                 faces[f"Face_{int(ent)}"] = np.concatenate(rows)
-        out = {"xyz": np.asarray(coords, dtype=float).reshape(-1, 3), "faces": faces}
+        # VER-mark23: the element count of the mesh (its volume elements; a shell mesh's surface elements)
+        cells = 0
+        for dim in (3, 2):
+            _t, etags, _n = gmsh.model.mesh.getElements(dim)
+            cells = int(sum(len(t) for t in etags))
+            if cells:
+                break
+        out = {"xyz": np.asarray(coords, dtype=float).reshape(-1, 3), "faces": faces, "cells": cells}
         gmsh.model.remove()
     except Exception as exc:  # noqa: BLE001 - not measured is said as not measured
         logger.warning("mark measure: %s not read (%s)", path, type(exc).__name__)
@@ -105,7 +112,9 @@ def surface(mesh_dir: Path | str | None) -> dict | None:
         if mine:
             gmsh.finalize()
     if out is not None:
-        _CACHE.clear()
+        # two meshes held: the one the change was asked on and this run's (each is measured many times)
+        while len(_CACHE) >= 2:
+            _CACHE.pop(next(iter(_CACHE)))
         _CACHE[key] = out
     return out
 
@@ -198,9 +207,9 @@ def _local(plan: Mapping | None) -> list[dict]:
     return [e for e in req.get("local") or [] if isinstance(e, Mapping)]
 
 
-def change_job(plan: Mapping | None) -> str:
-    """The job a change on this run was asked on (VER-9 `change_of`), from the plan's sizes or its requirements; ""
-    for a run that is no change."""
+def change_job(plan: Mapping | None, ws: Path | str | None = None) -> str:
+    """The job a change on this run was asked on (VER-9 `change_of`), from the plan's sizes or its requirements (or,
+    given the workspace, the marks kept there); "" for a run that is no change."""
     from meshpipeline.engines.mesh_requirements import WHOLE_CHANGE, requirements_of
     for v in ((plan or {}).get("user_sizes") or {}).values():
         if isinstance(v, Mapping) and v.get("change_of"):
@@ -209,7 +218,15 @@ def change_job(plan: Mapping | None) -> str:
         if e.get("change_of"):
             return str(e["change_of"])
     step = (requirements_of((plan or {}).get("requirements")) or {}).get(WHOLE_CHANGE) or {}
-    return str(step.get("change_of") or "")
+    if step.get("change_of"):
+        return str(step["change_of"])
+    # VER-mark23: a mark that set no size (better quality here) - the job its own note was made on
+    if ws is not None:
+        from meshpipeline.engines.mark_rework import read_asks
+        for a in read_asks(ws):
+            if a.get("change_of"):
+                return str(a["change_of"])
+    return ""
 
 
 def finer_lines(ws: Path, plan: Mapping, prev: Path | None) -> list[tuple[str, str]]:
@@ -253,18 +270,101 @@ def mark_rows(ws: Path, rows: list[dict], plan: Mapping, prev: Path | None) -> l
         if m and after is not None:
             m[0]["after"] = float(f"{after:.4g}")
         row["measured"] = m
-        where = "the spot you marked" if spot else "the face you picked" if len(e["faces"]) == 1 else "the faces you picked"
+        where = "The spot you marked" if spot else "The face you picked" if len(e["faces"]) == 1 else "The faces you picked"
         if verdict == "changed" and e.get("what") in ("finer", "coarser"):
-            row.update(status="done", said=f"{where}: about {_g(before)} mm in the last mesh, about {_g(after)} mm now",
+            row.update(status="done", said=f"{where} went from about {_g(before)} mm to about {_g(after)} mm.",
                        rule=RULE)
         elif verdict in ("not_changed", "other_way"):
+            # one sentence for what was measured, one (apart) for the known cause - never the same words twice
             why = held_by(plan, e["faces"], after) if coarser else ""
-            said = (f"{where}: not changed - about {_g(after)} mm now, about {_g(before)} mm in the last mesh"
+            said = (f"{where} kept its size: about {_g(before)} mm before, about {_g(after)} mm now."
                     if verdict == "not_changed" else
-                    f"{where}: it moved the other way - about {_g(after)} mm now, about {_g(before)} mm in the last mesh")
-            row.update(status="not_done", said=said + (f"; {why}" if why else ""), why=said, rule=RULE)
+                    f"{where} went the other way: about {_g(before)} mm before, about {_g(after)} mm now.")
+            row.update(status="not_done", said=said, why=(why[:1].upper() + why[1:] + ".") if why else "", rule=RULE)
         out.append(row)
     return out
+
+
+# ------------------------------------------------------------------------------------------ elsewhere ----
+#: VER-mark23: the share the mesh AWAY from the marks may move (element count, or the size at one of the part's own
+#: refined features) before the result says it moved - a change re-meshes the whole part, and the owner saw 61 % of
+#: the elements go with nothing said (10 Dec, c2)
+ELSEWHERE_SHARE = 0.05
+#: where the measure is kept for the result's rows (application/mark_results)
+ELSEWHERE_FILE = "elsewhere.json"
+#: the part's own refined features, in plain words (plural: "at the holes")
+_FEATURES = {"hole": "the holes", "round": "the round edges", "fillet": "the round edges", "notch": "the notches",
+             "corner": "the inside corners", "wall_spot": "the thin spots", "hot_spot": "the stress spots",
+             "edge": "the sharp edges"}
+
+
+def _n(v: int) -> str:
+    return f"{int(v):,}"
+
+
+def elsewhere(ws: Path | str | None, plan: Mapping | None, prev: Path | str | None,
+              marked_faces: Iterable[str] = ()) -> dict:
+    """VER-mark23: what changed AWAY from the marks, measured on the two meshes: the element count before -> after and
+    the size at the part's own refined features on faces no mark is on (at most three, the most moved first).
+    {"measured": bool, "moved": bool, "elements": [before, after], "features": [{what, before, after}], "said"}.
+    "moved" when the count or any of those sizes moved by ELSEWHERE_SHARE or more. Never raises."""
+    try:
+        s0, s1 = surface(prev), surface(ws)
+    except Exception:  # noqa: BLE001 - not measured is said as not measured
+        s0 = s1 = None
+    b, a = int((s0 or {}).get("cells") or 0), int((s1 or {}).get("cells") or 0)
+    if not b or not a:
+        return {"measured": False, "moved": False, "elements": [b or None, a or None], "features": [],
+                "said": "Elsewhere: not measured - the last mesh could not be read, so I can't say if the rest moved."}
+    mine = {str(f) for f in marked_faces or ()}
+    by_kind: dict[str, set[str]] = {}
+    for z in (plan or {}).get("zones") or []:
+        if not isinstance(z, Mapping) or z.get("user") or str(z.get("kind")) not in _FEATURES:
+            continue
+        faces = {str(f) for f in z.get("faces") or []} - mine
+        if faces:
+            by_kind.setdefault(_FEATURES[str(z["kind"])], set()).update(faces)
+    feats = []
+    for what, faces in by_kind.items():
+        f0, f1 = size_at(prev, sorted(faces)), size_at(ws, sorted(faces))
+        if f0 and f1:
+            feats.append({"what": what, "before": float(f"{f0:.3g}"), "after": float(f"{f1:.3g}")})
+    feats.sort(key=lambda f: -abs(f["after"] / f["before"] - 1.0))
+    feats = feats[:3]
+    count_moved = abs(a / b - 1.0) >= ELSEWHERE_SHARE
+    moved_feats = [f for f in feats if abs(f["after"] / f["before"] - 1.0) >= ELSEWHERE_SHARE]
+    at = "; ".join(f"at {f['what']} about {_g(f['before'])} mm -> {_g(f['after'])} mm" for f in moved_feats)
+    if count_moved:
+        how = "coarser" if a < b else "finer"
+        said = f"Elsewhere: the mesh got {how}, {_n(b)} -> {_n(a)} elements" + (f"; {at}" if at else "") + "."
+    elif moved_feats:
+        said = f"Elsewhere: about the same element count ({_n(b)} -> {_n(a)}), but {at}."
+    else:
+        same = f", and the same size at {', '.join(f['what'] for f in feats)}" if feats else ""
+        said = f"Elsewhere: no change measured - {_n(b)} -> {_n(a)} elements{same}."
+    return {"measured": True, "moved": bool(count_moved or moved_feats), "elements": [b, a], "features": feats,
+            "said": said, "rule": "VER-mark23"}
+
+
+def write_elsewhere(ws: Path | str, measure: Mapping) -> None:
+    """Keep the elsewhere measure in the workspace for the result's rows. Best effort."""
+    import json
+    try:
+        (Path(ws) / ELSEWHERE_FILE).write_text(json.dumps(dict(measure), indent=1))
+    except OSError:
+        logger.warning("mark measure: the elsewhere measure was not kept", exc_info=True)
+
+
+def read_elsewhere(ws: Path | str | None) -> dict:
+    """The kept elsewhere measure ({} when this run measured none)."""
+    import json
+    if not ws:
+        return {}
+    try:
+        d = json.loads((Path(ws) / ELSEWHERE_FILE).read_text())
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) and d.get("said") else {}
 
 
 def whole_line(ws: Path, plan: Mapping, prev: Path | None) -> str:
@@ -278,5 +378,6 @@ def whole_line(ws: Path, plan: Mapping, prev: Path | None) -> str:
         " there;", " on average over its surface;").replace(" there.", ".")
 
 
-__all__ = ["CHANGED_SHARE", "PREV_DIR", "RULE", "change_job", "change_words", "finer_lines", "held_by", "judge",
-           "mark_rows", "previous_mesh", "size_at", "surface", "whole_line", "whole_size"]
+__all__ = ["CHANGED_SHARE", "ELSEWHERE_FILE", "ELSEWHERE_SHARE", "PREV_DIR", "RULE", "change_job", "change_words",
+           "elsewhere", "finer_lines", "held_by", "judge", "mark_rows", "previous_mesh", "read_elsewhere", "size_at",
+           "surface", "whole_line", "whole_size", "write_elsewhere"]

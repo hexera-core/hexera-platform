@@ -120,7 +120,7 @@ def test_c4_better_quality_is_no_size_anywhere():
     assert not any(r.get("field") == "local" for r in req["rows"])
     assert [(e["mark"], e["kind"]) for e in req[MR.MARK_UNSIZED]] == [(1, "quality")]
     (line,) = MR.unsized_words(req)
-    assert "better element shapes" in line and "no element size was changed" in line
+    assert "better element shapes" in line and "no element size was set" in line and "anywhere else" not in line
     # nor may the parts reader size a part from those words
     ps = {"status": "used", "entries": [{"parts": ["Part_1"], "ask": "refine", "quote": "better quality here"},
                                         {"parts": ["Part_2"], "ask": "size", "quote": "3 mm on the bracket"}]}
@@ -170,7 +170,8 @@ def test_a_mark_row_not_changed_is_not_done():
     finally:
         MM.size_at = orig
     assert row["status"] == "not_done" and row["measured"][0]["before"] == 9.33
-    assert row["said"].startswith("the face you picked: not changed") and "the plan set about 37 mm there" in row["said"]
+    assert row["said"] == "The face you picked kept its size: about 9.3 mm before, about 9.3 mm now."
+    assert row["why"] == "The plan set about 37 mm there, but the mesher kept the size it had."
 
 
 def test_a_face_held_by_its_own_hole_says_so_in_plain_words():

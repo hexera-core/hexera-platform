@@ -44,7 +44,7 @@ def test_an_internal_passage_may_be_smaller_than_its_part_but_never_a_unit_facto
 
 def test_the_words_name_both_sizes():
     v = judge([1200.0, 1350.0, 110.0], [1201.0, 1352.0, 128.0])
-    assert v.words() == "Your part: 1,200 x 1,350 x 110 mm; the mesh wall: 1,201 x 1,352 x 128 mm."
+    assert v.words() == "Your part: 1,200 x 1,350 x 110 mm; the mesh: 1,201 x 1,352 x 128 mm."
     assert mm_words([1.234, 0.5, 12]) == "1.23 x 0.5 x 12 mm"
 
 
@@ -126,7 +126,7 @@ def test_the_delivered_wall_off_by_a_unit_factor_is_refused_with_both_sizes(monk
     assert v.wrong
     # never a dead end: the unit that fits is named, with how to run it again
     assert g.reason(v, state) == (
-        "Your part was confirmed at 384 x 443 x 23 mm, but the mesh wall came out 15 x 17 x 0.902 mm, 25.4 times "
+        "Your part was confirmed at 384 x 443 x 23 mm, but the mesh came out 15 x 17 x 0.902 mm, 25.4 times "
         "smaller - a unit mix-up, so I did not deliver it. Read in inches, the file is your part's size: say \"the "
         "file is in inches\" and run it again, and it is built at that size.")
     assert json.loads((tmp_path / g.FILE).read_text())["reason"] == g.reason(v, state)
@@ -144,7 +144,7 @@ def test_the_delivered_wall_at_the_part_size_is_said_beside_the_delivery(monkeyp
     v = g.check({"session_id": "sid", "flow_topology": "external"}, tmp_path, _manifest([384.0, 444.0, 31.0]))
     assert v.status == "match"
     rec = g.said(tmp_path)
-    assert rec["words"] == "Your part: 384 x 443 x 23 mm; the mesh wall: 384 x 444 x 31 mm."
+    assert rec["words"] == "Your part: 384 x 443 x 23 mm; the mesh: 384 x 444 x 31 mm."
 
     @dataclasses.dataclass
     class _Fr:
@@ -153,7 +153,7 @@ def test_the_delivered_wall_at_the_part_size_is_said_beside_the_delivery(monkeyp
         purpose: str = ""
         engine: str = ""
     line = _mesh_size_line(_Fr({"cells": 1000, "true_size": rec}))
-    assert "Your part: 384 x 443 x 23 mm; the mesh wall: 384 x 444 x 31 mm." in line
+    assert "Your part: 384 x 443 x 23 mm; the mesh: 384 x 444 x 31 mm." in line
 
 
 @pytest.mark.parametrize("topology", ["internal", ""])
