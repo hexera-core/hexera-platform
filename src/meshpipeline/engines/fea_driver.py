@@ -34,6 +34,7 @@ from meshpipeline.cad import surface_model as _surface_model
 from meshpipeline.engines import bucket_files as BF
 from meshpipeline.engines import fea_ai as FA
 from meshpipeline.engines import fea_ladder as L
+from meshpipeline.engines import fea_local_rework as FLR
 from meshpipeline.engines import fea_part_sizes as PS
 from meshpipeline.engines import fea_plan as P
 from meshpipeline.engines import fea_times as TIMES
@@ -1119,6 +1120,45 @@ def kept_plans(state) -> dict | None:
     except Exception:  # noqa: BLE001 - none kept is the run planning it itself
         return None
     return got if isinstance(got, dict) else None
+
+
+async def _deliver_local(ws: Path, record: dict, done: Mapping, *, job_id: str, run):
+    """VER-mark24: the run's mesh is the delivered one changed at the marks (engines/fea_local_rework wrote its files):
+    said, the marks' rows and the change lines measured on those files (VER-mark21), delivered."""
+    _cite(job_id, [{"stage": "fea_local", "decided": "changed at the marks", "value": done.get("elements"),
+                    "rule": FLR.RULE, "inputs": {"marks": done.get("rows")},
+                    "words": "The change was made at the marks only; every other element is the delivered mesh's."}])
+    (ws / "fea_passes.json").write_text(json.dumps({"passes": [], "delivered": "local", "local": done.get("rows")},
+                                                   indent=1, default=float))
+    built_remark(ws, record)
+    # each changed mark's row from the tool's measurement on the files written, over the plan's row said before
+    FLR.replace_rows(ws, done)
+    TIMES.write(ws)
+    await run.fence("deliver builder outcome")
+    outcome = run.outcome(produced_deliverable=True, exhausted=False, failure_marker="")
+    return outcome.produced_deliverable, (outcome.terminal_value or BUILD_FAILED), outcome
+
+
+def carried_choices(ws: Path, state: Mapping | None, ai: dict, record: Mapping) -> dict:
+    """AI-fea-10: on a change run (notes with `change_of`), the previous job's AI zone and feature choices kept over this
+    run's answer (fea_ai.carried), read from its delivered plan (mark_measure.previous_plan); `ai` as it was on any
+    other run or when the previous plan cannot be read. Never raises."""
+    from meshpipeline.engines import mark_measure as MM
+    job = MM.change_job_of(state)
+    if not job:
+        return ai
+    try:
+        prev = MM.previous_plan(ws, job)
+        if not prev:
+            logger.info("fea ai: the plan of %s (the mesh the change was asked on) was not read - this run's own "
+                        "choices", job)
+            return ai
+        zone_ids = {str(z.get("id")) for z in P.zones(record) if z.get("id")}
+        feats = {str(k) for k in (((prev.get("ai") or {}).get("decision") or {}).get("features") or {})}
+        return FA.carried(ai, prev.get("ai"), zone_ids=zone_ids, feature_ids=feats)
+    except Exception:  # noqa: BLE001 - nothing carried: this run's own choices
+        logger.info("fea ai: the previous choices of %s were not carried", job, exc_info=True)
+        return ai
 
 
 def marked_notes(state: Mapping | None) -> bool:
@@ -3725,6 +3765,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     ai = await FA.decide(record, FA.with_rules_asks(state or {}, asked), P.zones(record),
                          diag_m=diag_m, limit=element_limit(record)[0], job_id=job_id, run=run,
                          wait_s=ai_wait_s(run), kept=plan_step_ai(state))
+    # AI-fea-10: a change on a delivered mesh keeps the AI's choices that mesh was built with (the holes it refined
+    # stay refined); what the person asked is applied by the rules on top
+    ai = carried_choices(ws, state, ai, record)
     # what the AI did with the user's notes, kept for the result's "From your notes" line
     # - only when the rules decided none of the notes' asks (NOTE-13; a strictness is theirs too, NOTE-14): beside the
     # rules' own lines a model's sentence could only say them again, or wrongly (A6, round 12)
@@ -3991,6 +4034,13 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 _drop_kept(ws)
             write_plan(ws, plan)
             run.note_authoring()
+            if n == 1 and FLR.enabled() and FLR.local_asks(state):
+                # VER-mark24 (FEA_LOCAL_REWORK=on): a change asked at marks is made THERE on the delivered mesh, every
+                # other element as it was; nothing made locally re-meshes the part as before
+                _clear_outputs(ws)
+                done = await asyncio.to_thread(FLR.rework, ws, state, plan)
+                if done:
+                    return await _deliver_local(ws, record, done, job_id=job_id, run=run)
             _clear_outputs(ws)
             note_native_pass(ws, n)
             note_native_payload(ws, [p for p in PAYLOAD if (ws / p).exists()])

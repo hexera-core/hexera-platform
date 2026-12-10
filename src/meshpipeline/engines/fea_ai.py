@@ -583,6 +583,44 @@ def without_refines(ai: Mapping) -> dict:
     return {**ai, "decision": d, "refines_dropped": dropped}
 
 
+def carried(ai: Mapping, previous: Mapping | None, *, zone_ids: set[str] | None = None,
+            feature_ids: set[str] | None = None) -> dict:
+    """AI-fea-10: a CHANGE on a delivered mesh keeps the AI's choices that mesh was built with. The change run's brief
+    carries the new words, so the cache key differs and the model is asked again; it answered for the marked spot alone
+    and left the part's holes at the rules' size (1.12 -> 1.87 mm, 135,709 -> 52,036 planned elements, dev 10 Dec).
+    Here every zone and feature choice of the previous run's `ai` section (`previous`: its fea_plan.json "ai") is kept
+    over this run's answer for the same zone - what the person asked is applied by the rules on top (their sizes win
+    over a zone's, fea_plan.user_sized) - and this run's answer adds only what the previous one did not choose. With
+    no usable answer now, the previous one is the run's. `zone_ids` / `feature_ids`: the ids this part has (a choice
+    for any other is dropped). Never raises; `ai` unchanged when there is nothing to carry."""
+    try:
+        prev = dict((previous or {}).get("decision") or {}) if (previous or {}).get("status") == "used" else {}
+        if not prev:
+            return dict(ai)
+
+        def mine(choices, ids):
+            return {str(k): dict(v) for k, v in (choices or {}).items()
+                    if isinstance(v, Mapping) and (ids is None or str(k) in ids)}
+
+        pz, pf = mine(prev.get("zones"), zone_ids), mine(prev.get("features"), feature_ids)
+        if not pz and not pf and ai.get("status") == "used":
+            return dict(ai)
+        if ai.get("status") != "used":
+            d = {**prev, "zones": pz, "features": pf}
+            d.pop("notes_remark", None)
+            out = section(d, [], status="used", key=str(ai.get("key") or ""),
+                          note="The AI's choices of the mesh this change was asked on were kept.")
+            out["source"] = "previous run"
+            out["carried"] = sorted(pz) + sorted(pf)
+            return out
+        d = dict(ai.get("decision") or {})
+        now_z, now_f = dict(d.get("zones") or {}), dict(d.get("features") or {})
+        kept = sorted(k for k in pz if now_z.get(k) != pz[k]) + sorted(k for k in pf if now_f.get(k) != pf[k])
+        d["zones"], d["features"] = {**now_z, **pz}, {**now_f, **pf}
+        return {**ai, "decision": d, "carried": kept}
+    except Exception:  # noqa: BLE001 - nothing carried: this run's own answer stands
+        logger.info("fea ai: the previous run's choices could not be carried", exc_info=True)
+        return dict(ai)
 
 
 def section(decision: Mapping | None, applied: list[dict], *, status: str, note: str = "",
