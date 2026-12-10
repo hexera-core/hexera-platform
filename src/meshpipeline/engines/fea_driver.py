@@ -1046,7 +1046,7 @@ def kept_plans(state) -> dict | None:
 
 
 def requirement_sizes(record: dict, asked: dict | None, part_sizes: dict | None,
-                      diag_m: float) -> tuple[dict, dict, dict | None]:
+                      diag_m: float, *, measure=None) -> tuple[dict, dict, dict | None]:
     """THE SIZES THE USER'S REQUIREMENTS SET, as the run applies them - the one copy, read by the run (drive) and by the
     plan step's cost (requirements_cost): the sizes part by part and area by area from the parts reading (AI-fea-9,
     PLAN-fea-29/32), a size for the WHOLE mesh on every part the user did not size (PLAN-fea-33), and a part or area
@@ -1076,6 +1076,8 @@ def requirement_sizes(record: dict, asked: dict | None, part_sizes: dict | None,
         if CA.asked(MR.requirements_of(asked)):
             controls = MR.requirements_of(asked)
     if scaled:
+        # VER-mark23: a change on a delivered mesh is sized from what that mesh measured there (`measure`: the run's)
+        scaled = PS.with_measured(scaled, measure)
         scaled = PS.resolve_scales(scaled, P.zones(record), base_m=P.base_size(diag_m), whole=sizes)
         sizes = {**sizes, **{k: v for k, v in scaled.items() if not v.get("kept")}}
         # an area asked finer that keeps the rules' sizes (PLAN-fea-36) holds its zones against its part's size only
@@ -1086,7 +1088,7 @@ def requirement_sizes(record: dict, asked: dict | None, part_sizes: dict | None,
 
 
 def requirement_inputs(record: dict, asked: dict | None, part_sizes: dict | None, surface, diag_m: float, *,
-                       picks: bool = True, state: dict | None = None) -> dict:
+                       picks: bool = True, state: dict | None = None, ws: Path | None = None) -> dict:
     """WHAT THE PLANNER IS GIVEN FROM THE USER'S REQUIREMENTS - the one copy, used by the run (drive, before its first
     planning) and by the plan step's cost (fea_plan_options.requirements_plan, NOTE-26), so the count said in the
     chat and the count the run plans come from the same inputs: the parts reading with the faces picked on the model
@@ -1103,7 +1105,14 @@ def requirement_inputs(record: dict, asked: dict | None, part_sizes: dict | None
         # VER-18: the run's state carries the marks of a second look; the plan step's cost has none
         from meshpipeline.engines.marked_spots import with_marks
         part_sizes = PS.with_picks(part_sizes, with_marks(MR.requirements_of(asked or {}), state), surface)
-    sizes, scaled, controls = requirement_sizes(record, asked, part_sizes, diag_m)
+    measure = None
+    if ws is not None:
+        # VER-mark23: the run measures the delivered mesh a change was asked on; the plan step's cost does not (no ws)
+        from meshpipeline.engines import mark_measure as MM
+
+        def measure(job: str, faces: list[str], spot):
+            return MM.size_at(MM.previous_mesh(Path(ws), job), faces, spot)
+    sizes, scaled, controls = requirement_sizes(record, asked, part_sizes, diag_m, measure=measure)
     finer = PS.finer_outcomes(scaled)
     rec = dict(record)
     if controls is not None:
@@ -3678,7 +3687,8 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
     # NOTE-17: a size typed with faces picked on the model sizes those faces (re-checked on this surface) - here
     # unless the shell's early reading applied them. VER-18: a spot marked for a second look is made finer there,
     # as a picked area (engines/marked_spots), by the same call
-    given = requirement_inputs(record, asked, part_sizes, surface, diag_m, picks=read_early is None, state=state)
+    given = requirement_inputs(record, asked, part_sizes, surface, diag_m, picks=read_early is None, state=state,
+                               ws=ws)
     part_sizes = given["part_sizes"]
     if read_early is None and part_sizes.get("status") != "none":
         _cite(job_id, PS.decisions(part_sizes))
