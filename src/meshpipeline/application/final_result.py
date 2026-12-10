@@ -861,6 +861,16 @@ def with_notes_remarks(fr: FinalResult, remarks: list | None) -> FinalResult:
     return dataclasses.replace(fr, notes_remarks=[str(r) for r in (remarks or []) if str(r).strip()])
 
 
+def marks_not_made_words(rows: list | None) -> str:
+    """VER-mark24: "the mesh passed its checks, but 1 change you asked for was not made." when a change's rows hold
+    any not (fully) done; "" otherwise."""
+    n = sum(1 for r in rows or () if isinstance(r, Mapping) and r.get("status") in ("not_done", "partly"))
+    if not n:
+        return ""
+    return (f"the mesh passed its checks, but {n} change{'' if n == 1 else 's'} you asked for "
+            f"{'was' if n == 1 else 'were'} not made.")
+
+
 def with_mark_results(fr: FinalResult, rows: list | None) -> FinalResult:
     """VER-mark12: what was done at each mark (best effort)."""
     import dataclasses
@@ -1224,6 +1234,9 @@ def _render_outcome(fr: FinalResult) -> str:
                 n_missed = sum(1 for r in measured.get("missed") or [] if isinstance(r, Mapping))
                 verdict = (f"delivered with {n_missed} limit{'' if n_missed == 1 else 's'} not met" if n_missed
                            else "delivered with limits not met")
+            # VER-mark24: a change's mark not made never stands under a bare "passed" (case 7, 10 Dec: the only ask
+            # not done, "Verdict: passed") - said once, beside it
+            verdict = (marks_not_made_words(fr.mark_results) or verdict) if verdict == "passed" else verdict
             lines.append("Verdict: " + verdict)
         elif fr.reviewer_verdict is ReviewVerdict.passed:
             lines.append("Review: passed")

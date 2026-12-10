@@ -985,6 +985,16 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     # A WHOLE THERMAL MODEL is the stored check's to say, never the form's
     from meshpipeline.contracts.intake_formats import THERMAL_CHECK
     _stored_check = await asyncio.to_thread(_read_json, check_object_key(str(session_id), "scout.json")) or {}
+    # VER-hold: THE PREVIEW IS NOBODY'S ANSWER - a Proceed on the stage's quick preview waits a little for the full
+    # reading (re-read), and is held with one plain line while it is still to land (the stage holds it too)
+    from meshpipeline.application.geometry_confirmation import preview_hold
+    for _ in range(5):
+        if not preview_hold(_stored_check, time.time()):
+            break
+        await asyncio.sleep(2.0)
+        _stored_check = await asyncio.to_thread(_read_json, check_object_key(str(session_id), "scout.json")) or {}
+    if (_held := preview_hold(_stored_check, time.time())):
+        raise HTTPException(409, _held)
     # AN FEA PART is the user's words' to say (application/purpose_map), never the form's: the
     # part itself is meshed, so there is no fluid, no opening and no flow to confirm
     from meshpipeline.application import fea_check
@@ -1080,6 +1090,13 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
     elif body.input_kind is None or body.flow is None:
         raise HTTPException(422, "Say what the file is (input_kind) and whether the fluid flows "
                                  "through it or around it (flow).")
+    if not body.check_mode:
+        # FLOW-said: a flow the user stated in words is never replaced by the preview's default, nor declared
+        # through the part with its ends unknown - one plain line, the way on in it
+        from meshpipeline.application.geometry_confirmation import said_flow_held
+        held = said_flow_held(body.flow, body.openings, _stored_check, session.messages)
+        if held:
+            raise HTTPException(409, held)
     if not body.check_mode and body.flow == "internal":
         # THE FLOW KIND BY RULE (INS-3): "through it" on a part with no inside to flow through, and
         # fewer than two openings on it, is asked about here - one plain question, with flowing

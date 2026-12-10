@@ -2472,27 +2472,32 @@ def _place_row(workspace, req: Mapping, row: Mapping, p: Mapping) -> dict | None
     got = CP.measure(workspace, picked=p.get("picked"), patches=p.get("patches"), size_m=limit)
     if got is None or limit is None:
         return None
-    med, p90, nf = got["median_m"], got["p90_m"], got["n_faces"]
-    where = str(e.get("where") or "") or "there"
-    on = f"median of {nf:,} wall faces on {where}; 90% at or under {_mm(p90)}"
+    med = got["median_m"]
     what = str(e.get("what") or "size")
     before = float(p["before_m"]) if asked is None and p.get("before_m") else None
-    if what == "coarser" and asked is None:
-        # CFDREQ-35: "coarser" is met by cells at least as large as planned and larger than without the ask
-        met = med * CP.MET_SLACK >= limit and (before is None or med > CP.MET_SLACK * before)
+    if before is not None and what in ("finer", "coarser"):
+        # VER-mark24: "finer" / "coarser" with no number is met when the cells there MOVED that way, measured, by the
+        # share every change line uses (engines/mark_measure.CHANGED_SHARE) - not by reaching the plan's own target:
+        # 22.6 -> 14.8 mm was "not fully met - not applied" beside a mark row that said done (case 6, 10 Dec)
+        from meshpipeline.engines.mark_measure import CHANGED_SHARE
+        met = (med >= (1.0 + CHANGED_SHARE) * before) if what == "coarser" else (med <= (1.0 - CHANGED_SHARE) * before)
+    elif what == "coarser" and asked is None:
+        # CFDREQ-35: "coarser" is met by cells at least as large as planned
+        met = med * CP.MET_SLACK >= limit
     else:
-        # a size is a maximum; "finer" is also finer than the cells the place had without the ask
-        met = med <= CP.MET_SLACK * limit and (before is None or med * CP.MET_SLACK < before)
-    head = f"asked {_mm(asked)}, built {_mm(med)}" if asked is not None else f"built {_mm(med)} (planned {_mm(limit)})"
-    if before is not None:
-        head = f"asked {what}, built {_mm(med)} (planned {_mm(limit)}; {_mm(before)} without the ask)"
-    built = str(p.get("built") or "")
+        # a size is a maximum
+        met = med <= CP.MET_SLACK * limit
+    # VER-mark24: one measured size, in plain words - no statistics, no mesher settings
+    if asked is not None:
+        head = f"asked {_mm(asked)}, built about {_mm(med)}"
+    elif before is not None:
+        head = f"about {_mm(before)} before, about {_mm(med)} now"
+    else:
+        head = f"built about {_mm(med)}"
     if not met:
-        return {"applied": False, "met": False, "measured": float(f"{med * 1e3:.4g}"),
-                "delivered": f"not applied - {head} ({on}); the mesher was set for {built}" if built else
-                f"not applied - {head} ({on})"}
+        return {"applied": False, "met": False, "measured": float(f"{med * 1e3:.4g}"), "delivered": f"not applied - {head}"}
     return {"applied": True, "met": True if p.get("status") == "applied" else None,
-            "measured": float(f"{med * 1e3:.4g}"), "delivered": f"{head} ({on}): {built}" if built else f"{head} ({on})"}
+            "measured": float(f"{med * 1e3:.4g}"), "delivered": head}
 
 
 # #
@@ -5154,7 +5159,11 @@ def attach(workspace, quality: dict, engine: str) -> dict:
         sec = MR.read(workspace)
         # STD-2: the closing line says where the things asked came from ("From your settings: ..."); an ask the checks
         # set aside is a row of the report already, so it is not counted twice among the other things not applied
-        others = MR.not_applied_words(sec)[len(sec.get("dropped") or []):]     # NOTE-xx: named in the line
+        from meshpipeline.engines.mark_rework import read_asks
+        marks = [str(a.get("words") or "") for a in read_asks(workspace)]
+        kept = set(MR.not_applied_words(sec, marks=marks))
+        # NOTE-xx: named in the line
+        others = [w for w in MR.not_applied_words(sec)[len(sec.get("dropped") or []):] if w in kept]
         said = MR.closing(MS.remark(sec, summary(rep, not_applied=others)), rep)
         if said:
             record_remark(Path(workspace), said, by=CONSUMER, whole=True)
