@@ -2249,11 +2249,89 @@ def _offset_worth(f) -> bool:
     return True
 
 
+#: SHMESH-11l: AN OFFSET FACE RE-MADE AS A B-SPLINE IS NEVER WORSE THAN THE FACE IT REPLACES. It is approximated
+#: within OFFSET_SPLINE_TOL (mm) of its offset surface, its edges kept (ShapeCustom's B-spline conversion: well under
+#: a second a face); OCC's exact NurbsConvert only where that fails and the face has a seam (its cut needs a B-spline).
+#: A re-made face is kept only when it is valid, no edge's tolerance grew past OFFSET_SPLINE_TOL_GROWTH times the
+#: largest before (plus OFFSET_SPLINE_TOL) and its area is within OFFSET_SPLINE_AREA; else the offset goes to gmsh as
+#: it is (as SHMESH-11h's large ones do). On the air spring NurbsConvert took 655 s on one mid-face (Mid_4) and gave
+#: it an edge of tolerance 419 mm, read by gmsh as a free loop 404 mm across: every mesh was ruled invalid (a hole
+#: off its CAD line, SHMESH-168) and none was delivered inside the 15 minutes. False: NurbsConvert as before
+OFFSET_SPLINE_CHECKED = True
+OFFSET_SPLINE_TOL = 1e-3
+OFFSET_SPLINE_TOL_GROWTH = 2.0
+OFFSET_SPLINE_AREA = 0.01
+
+
+def _edge_tol_max(f) -> float:
+    from OCP.BRep import BRep_Tool
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    ex, t = TopExp_Explorer(f, TopAbs_EDGE), 0.0
+    while ex.More():
+        t = max(t, float(BRep_Tool.Tolerance_s(TopoDS.Edge_s(ex.Current()))))
+        ex.Next()
+    return t
+
+
+def _offset_spline(f):
+    """SHMESH-11g/11l: offset face `f` as a B-spline face, or None (kept as it is)."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.Geom import Geom_BSplineSurface
+    from OCP.ShapeCustom import ShapeCustom
+    from OCP.TopoDS import TopoDS
+
+    from meshpipeline.cad import midsurface as ms
+
+    if not OFFSET_SPLINE_CHECKED:
+        got = ms._faces(BRepBuilderAPI_NurbsConvert(f, True).Shape())
+        return got[0] if len(got) == 1 else None
+    tol0, area0 = _edge_tol_max(f), float(ms._area(f))
+
+    def fine(g) -> bool:
+        try:
+            return (isinstance(BRep_Tool.Surface_s(g), Geom_BSplineSurface) and BRepCheck_Analyzer(g).IsValid()
+                    and _edge_tol_max(g) <= OFFSET_SPLINE_TOL_GROWTH * tol0 + OFFSET_SPLINE_TOL
+                    and abs(float(ms._area(g)) - area0) <= OFFSET_SPLINE_AREA * max(area0, 1e-300))
+        except Exception:  # noqa: BLE001 - not measured: not kept
+            return False
+
+    try:
+        got = ms._faces(ShapeCustom.ConvertToBSpline_s(f, False, False, True, OFFSET_SPLINE_TOL))
+        if len(got) == 1 and fine(got[0]):
+            return TopoDS.Face_s(got[0])
+    except Exception as exc:  # noqa: BLE001 - the exact conversion next, where the cut needs it
+        logger.debug("shell: an offset face was not approximated (%s)", type(exc).__name__)
+    if not _has_seam(f):
+        return None
+    got = ms._faces(BRepBuilderAPI_NurbsConvert(f, True).Shape())
+    return got[0] if len(got) == 1 and fine(got[0]) else None
+
+
+def _has_seam(f) -> bool:
+    """A face with a seam edge (an edge it runs twice) or on a closed or periodic surface."""
+    from OCP.BRep import BRep_Tool
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    ex = TopExp_Explorer(f, TopAbs_EDGE)
+    while ex.More():
+        if BRep_Tool.IsClosed_s(TopoDS.Edge_s(ex.Current()), f):
+            return True
+        ex.Next()
+    s = BRep_Tool.Surface_s(f)
+    return bool(s.IsUClosed() or s.IsVClosed() or s.IsUPeriodic() or s.IsVPeriodic())
+
+
 def split_closed(brep: Path, owners: list[str], out: Path) -> list[str]:
     """SHMESH-11: every sewn face closed on itself (a full ring, a torus, a sphere: a seam in it) is cut at its seams
     into open pieces. gmsh cannot mesh some closed faces ("impossible to mesh periodic surface")."""
     from OCP.BRep import BRep_Tool
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_NurbsConvert
     from OCP.Geom import Geom_OffsetSurface
     from OCP.ShapeUpgrade import ShapeUpgrade_ShapeDivideClosed
 
@@ -2265,9 +2343,9 @@ def split_closed(brep: Path, owners: list[str], out: Path) -> list[str]:
         # gone, a mesh of 0 elements), and gmsh reads offset surfaces as "Unknown" anyway
         remade = None
         if OFFSETS_AS_SPLINES and isinstance(BRep_Tool.Surface_s(f), Geom_OffsetSurface) and _offset_worth(f):
-            got = ms._faces(BRepBuilderAPI_NurbsConvert(f, True).Shape())
-            if len(got) == 1:
-                remade = f = got[0]
+            got = _offset_spline(f)
+            if got is not None:
+                remade = f = got
         tool = ShapeUpgrade_ShapeDivideClosed(f)
         tool.SetNbSplitPoints(1)
         tool.Perform()

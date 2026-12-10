@@ -56,6 +56,16 @@ def converts(monkeypatch):
     # (both the package attribute and the module the mesher imports from at call time)
     for mod in {id(BB): BB, id(m_ := importlib.import_module("OCP.BRepBuilderAPI")): m_}.values():
         monkeypatch.setattr(mod, "BRepBuilderAPI_NurbsConvert", counting)
+    # (SHMESH-11l: the approximating conversion, tried first, counted as a conversion too)
+    from OCP.ShapeCustom import ShapeCustom
+
+    real_sc = ShapeCustom.ConvertToBSpline_s
+
+    def counting_sc(*a, **k):
+        seen.append(1)
+        return real_sc(*a, **k)
+
+    monkeypatch.setattr(ShapeCustom, "ConvertToBSpline_s", counting_sc)
     # (the split runs here, not in its forked child (SHMESH-11j): the count is kept in this process)
     from meshpipeline.cad import two_skins as TS
 
