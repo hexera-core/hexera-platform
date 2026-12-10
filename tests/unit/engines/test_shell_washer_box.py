@@ -91,3 +91,31 @@ def test_a_plate_with_one_hole_is_sectioned_by_default_into_three_by_three(tmp_p
     ring_r = rad[sorted(out)]
     assert len(out) == len(rim)
     assert float(ring_r.max() - ring_r.min()) <= 0.02 * float(ring_r.mean())
+
+
+def test_box_corners_stay_on_the_straight_lines_to_the_edges(tmp_path):
+    # three holes in a row (two boxes sharing a side) under a 45 degree smallest-angle line: a box corner's quads are
+    # 45 degrees by design, and relaxed they moved the corner 1 mm into its box (kinked rows). Every node where five
+    # quads meet away from the holes is a box corner: it stands on a column running to the bottom edge and on a row
+    # running to the left edge
+    from tests.unit.engines.test_shell_structured import _plate_with_holes
+
+    from meshpipeline.engines.gmsh import shell_adapter as SA
+
+    holes = [(35.0, 40.0, 14.0), (85.0, 40.0, 14.0), (110.0, 40.0, 14.0)]
+    brep, rec = _plate_with_holes(tmp_path, holes, size=(160.0, 80.0, 2.0))
+    req = _requirements(H)
+    req["limits"] = [{"measure": "min_angle", "shape": "quad", "op": ">=", "target": 45.0, "share": 0.01},
+                     {"measure": "max_angle", "shape": "quad", "op": "<=", "target": 135.0, "share": 0.01}]
+    mesh, _applied = SA.mesh_shell(brep, rec, mm_per_unit=1.0, requirements=req)
+    xyz, Q = np.asarray(mesh.xyz), np.asarray(mesh.quads)
+    assert len(mesh.trias) == 0 and len(Q)
+    valence = np.bincount(Q.ravel(), minlength=len(xyz))
+    cols = np.round(xyz[xyz[:, 1] < 0.01][:, 0], 2)
+    rows = np.round(xyz[xyz[:, 0] < 0.01][:, 1], 2)
+    far = np.min([np.linalg.norm(xyz[:, :2] - np.array(c[:2]), axis=1) - c[2] / 2 for c in holes], axis=0)
+    corners = np.flatnonzero((valence == 5) & (far > 6.0))
+    assert len(corners) >= 8
+    for v in corners.tolist():
+        assert np.min(np.abs(cols - xyz[v, 0])) <= 0.02, xyz[v]
+        assert np.min(np.abs(rows - xyz[v, 1])) <= 0.02, xyz[v]

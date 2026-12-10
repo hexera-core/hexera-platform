@@ -198,6 +198,9 @@ MAP_STRIPS = True
 #: cell mapped) and keeps those cells; the rest of the part goes to the quad mesher as before. A face that cannot be
 #: sectioned stays as before (its reasons in quality.structure). Off: the structured steps stand aside on that route.
 BLOCKS_IN_WHOLE = True
+#: SHMESH-190: a node where three or more of the grid's cut lines meet is never relaxed or mended away (one regular
+#: node shared by the box and the strips); the other nodes along the cut lines move in the face as before
+CROSSINGS_PINNED = True
 STRETCH_MAX = 5.0
 #: SHMESH-101: under the user's aspect target, a mapped strip one element across is stretched along it to
 #: STRIP_AIM_SHARE of that target (not ASPECT_SHARE = 0.9 of it): its quads measured past the target on skewed and
@@ -8695,7 +8698,26 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     node_edge[v] = -1
                     on_line[v] = False
                     vertex_edges.pop(int(v), None)
-        band_made = ((np.vstack(band_quads), np.array(xyz)) if BAND_GUARD and band_quads else None)
+            if CROSSINGS_PINNED:
+                # SHMESH-190: where three or more cut lines meet (a washer box's corner, a strip line crossing another)
+                # the node stays: relaxed, it bent both lines through it (a box corner made at 45 degrees read a
+                # hair under the 45 degree line and moved 1.1 mm into its box - kinked rows at the corner)
+                meet: dict[int, int] = {}
+                for cv in sorted(cut_curves & have):
+                    for _d, pt in gmsh.model.getBoundary([(1, cv)], oriented=False):
+                        meet[abs(int(pt))] = meet.get(abs(int(pt)), 0) + 1
+                for pt, k_m in sorted(meet.items()):
+                    if k_m < 3:
+                        continue
+                    at_p, _c, _p = gmsh.model.mesh.getNodes(0, pt)
+                    for v in index[np.asarray(at_p, dtype=np.int64)].tolist():
+                        if v in on_cad:
+                            continue
+                        movable[v] = False
+                        on_line[v] = False
+                        node_kind[v] = shell_quality.AT_VERTEX
+                        node_edge[v] = -1
+        band_made =((np.vstack(band_quads), np.array(xyz)) if BAND_GUARD and band_quads else None)
         xyz_made = np.array(xyz) if EDGE_GUARD else None  # (SHMESH-51o26: every node where the mesh was made)
         if BAND_PINNED and band_nodes:
             # SHMESH-51k: a band's nodes stay where the band put them (as a ring's do): it was checked there against
