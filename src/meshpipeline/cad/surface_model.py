@@ -935,8 +935,8 @@ def read(shape, *, mm_per_unit: float, said_shell: bool = False, stitch: bool = 
             if tidy is not sewn and isinstance(tidy, Sewn):
                 sewn = tidy
             steps.append(("cleaned", len(sewn.faces)))
-        if said_shell:
-            logger.warning("surface: faces by step - %s", " | ".join(f"{k} {v}" for k, v in steps))
+            if said_shell:
+                logger.warning("surface: faces by step - %s", " | ".join(f"{k} {v}" for k, v in steps))
             sheets = measure(sewn, mm_per_unit=mm_per_unit)
         else:
             cleaned.update(stitch="off")
