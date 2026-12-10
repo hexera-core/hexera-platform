@@ -1125,9 +1125,13 @@ def kept_plans(state) -> dict | None:
 async def _deliver_local(ws: Path, record: dict, done: Mapping, *, job_id: str, run):
     """VER-mark24: the run's mesh is the delivered one changed at the marks (engines/fea_local_rework wrote its files):
     said, the marks' rows and the change lines measured on those files (VER-mark21), delivered."""
-    _cite(job_id, [{"stage": "fea_local", "decided": "changed at the marks", "value": done.get("elements"),
-                    "rule": FLR.RULE, "inputs": {"marks": done.get("rows")},
-                    "words": "The change was made at the marks only; every other element is the delivered mesh's."}])
+    kept = bool(done.get("kept"))
+    _cite(job_id, [{"stage": "fea_local", "decided": "kept as delivered" if kept else "changed at the marks",
+                    "value": done.get("elements"), "rule": FLR.RULE_QUALITY if kept else FLR.RULE,
+                    "inputs": {"marks": done.get("rows")},
+                    "words": ("Nothing better could be made at the marks, so the delivered mesh was kept as it was."
+                              if kept else
+                              "The change was made at the marks only; every other element is the delivered mesh's.")}])
     (ws / "fea_passes.json").write_text(json.dumps({"passes": [], "delivered": "local", "local": done.get("rows")},
                                                    indent=1, default=float))
     built_remark(ws, record)
@@ -4049,7 +4053,7 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 _drop_kept(ws)
             write_plan(ws, plan)
             run.note_authoring()
-            if n == 1 and FLR.enabled() and FLR.local_asks(state):
+            if n == 1 and (FLR.enabled() or FLR.quality_only(FLR.local_asks(state))) and FLR.local_asks(state):
                 # VER-mark24 (FEA_LOCAL_REWORK=on): a change asked at marks is made THERE on the delivered mesh, every
                 # other element as it was; nothing made locally re-meshes the part as before
                 _clear_outputs(ws)

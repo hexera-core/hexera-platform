@@ -48,6 +48,19 @@ def enabled() -> bool:
     return (optional_env("FEA_LOCAL_REWORK", "off") or "off").strip().lower() == "on"
 
 
+#: VER-mark31: the worst element shape (minSICN, 1 is perfect) at or over which an area is already good - a "better
+#: quality here" there is answered "already good here", never "Not done"
+GOOD_SHAPE = 0.5
+RULE_QUALITY = "VER-mark31"
+
+
+def quality_only(asks: list[dict] | None) -> bool:
+    """VER-mark31: every mark of the change asks better quality - made on the delivered mesh whatever FEA_LOCAL_REWORK
+    says: a whole re-mesh for it made the inside again and improved nothing (c04, 10 Dec: 117,146 -> 117,766 elements,
+    the worst at the mark still 0.56, "no change measured")."""
+    return bool(asks) and all(a.get("kind") == "quality" for a in asks)
+
+
 def local_asks(state: Mapping | None) -> list[dict] | None:
     """The marks of this change run, each {ordinal, kind, factor, size_mm, center_m, radius_m, faces, picked, words},
     when every note of the change is a mark asking one of LOCAL_KINDS; None otherwise (not a change, a whole-part note,
@@ -217,12 +230,44 @@ def _made(ws: Path, RT, mesh, cad, asks: list[dict], plan: Mapping | None) -> di
                      **({"replaced": [int(swap[0]), int(swap[1])]} if res.ok and isinstance(swap, list | tuple)
                         and len(swap) == 2 else {}),
                      "frozen_ok": bool(res.frozen_ok), "on_cad_gap_mm": res.on_cad_gap_mm})
+    if not made and quality_only(asks):
+        # VER-mark31: nothing better was found - the delivered mesh is kept exactly as it was (never re-made silently),
+        # and each mark says so: "already good here" when its worst element is a good shape
+        rows = [_kept_row(RT, first, ask, p, row) for ask, p, row in zip(asks, plans, rows, strict=True)]
+        _write(ws, first, cad, plan or {}, rows)
+        logger.info("fea local rework: better quality asked, nothing better found - the delivered mesh is kept (%s)",
+                    RULE_QUALITY)
+        return {"rows": rows, "elements": n0, "elements_before": n0, "kept": True}
     if not made:
         logger.info("fea local rework: no ask could be made locally - the part is re-meshed: %s",
                     "; ".join(r["said"] for r in rows)[:500])
         return None
     _write(ws, mesh, cad, plan or {}, rows)
     return {"rows": rows, "elements": int(len(mesh.elements)), "elements_before": n0}
+
+
+def _kept_row(RT, mesh, ask: Mapping, p: dict | None, row: dict) -> dict:
+    """VER-mark31: a better-quality mark where nothing better was made, the mesh kept as it was: its worst element
+    shape there said in plain words - "already good here" at GOOD_SHAPE or over."""
+    import numpy as np
+    worst = None
+    if p is not None:
+        try:
+            worst = float(np.min(RT._sj(mesh, np.array(sorted(p["core"].elements), np.int64))))
+        except Exception:  # noqa: BLE001 - unmeasured: said without the number
+            worst = None
+    out = {**row, "status": "not_done", "local": True, "rule": RULE_QUALITY, "kept": True,
+           "measured": ([{"what": "worst_shape", "before": round(worst, 4), "after": round(worst, 4)}]
+                        if worst is not None else [])}
+    out.pop("replaced", None)
+    if worst is not None and worst >= GOOD_SHAPE:
+        out.update(status="done", said=f"already good here (worst shape {worst:.2f}, 1 is perfect), so the mesh "
+                                         "was kept exactly as it was")
+    else:
+        shown = f" (worst shape {worst:.2f}, 1 is perfect)" if worst is not None else ""
+        out.update(said=f"no better shape could be made here{shown}, so the mesh was kept exactly as it was",
+                   why=f"no better shape could be made here{shown}")
+    return out
 
 
 def _write(ws: Path, mesh, cad, plan: Mapping, rows: list[dict]) -> None:
@@ -393,6 +438,12 @@ def rows_for_result(done: Mapping) -> list[dict]:
     out = []
     for r in done.get("rows") or []:
         st = str(r.get("status") or "not_done")
+        if r.get("kept"):
+            # VER-mark31: the mesh kept as it was - its own plain line ("already good here ...") as written
+            out.append({"ordinal": r.get("ordinal"), "kind": r.get("kind"), "status": st, "local": True,
+                        "measured": r.get("measured") or [], "rule": RULE_QUALITY, "said": r.get("said") or "",
+                        **({"why": r["why"], "try": TRY_LARGER} if r.get("why") else {})})
+            continue
         row = {"ordinal": r.get("ordinal"), "kind": r.get("kind"), "status": st, "measured": r.get("measured") or [],
                "rule": RULE, "local": True, "said": _made_words(r) if st != "not_done" else ""}
         if st != "done":
@@ -409,6 +460,8 @@ def rows_for_result(done: Mapping) -> list[dict]:
 def summary(done: Mapping) -> str:
     """VER-mark24: the one line for the whole change - "Only the marked area was re-meshed: N elements replaced, the
     rest unchanged." ("" when nothing was replaced)."""
+    if done.get("kept"):
+        return "The mesh was kept exactly as it was: no element was changed."
     n = sum(int((r.get("replaced") or [0])[0] or 0) for r in done.get("rows") or [] if r.get("status") != "not_done")
     return f"Only the marked area was re-meshed: {n:,} elements replaced, the rest unchanged." if n else ""
 
@@ -447,11 +500,12 @@ def will_be_local(*, purpose: str, mesh_as: str = "", input_kind: str = "", asks
     asking one of LOCAL_KINDS alone. The run still re-meshes the whole part when nothing can be made there (said by
     the result, measured)."""
     from meshpipeline.engines.fea_review import FEA_PURPOSE
-    if not enabled() or purpose != FEA_PURPOSE or not all_tied:
+    asks = list(asks or ())
+    only_quality = bool(asks) and all(getattr(a, "kind", None) == "quality" for a in asks)   # VER-mark31
+    if not (enabled() or only_quality) or purpose != FEA_PURPOSE or not all_tied:
         return False
     if str(mesh_as or "").lower() in ("shell", "mixed", "surface") or input_kind not in ("", "solid-body"):
         return False
-    asks = list(asks or ())
     return bool(asks) and all(a is not None and getattr(a, "kind", None) in LOCAL_KINDS and not getattr(a, "also", ())
                               for a in asks)
 
@@ -469,6 +523,6 @@ def replace_rows(ws: Path, done: Mapping) -> None:
         logger.warning("fea local rework: the marks' rows were not replaced", exc_info=True)
 
 
-__all__ = ["LOCAL_KINDS", "RULE", "RULE_WHOLE", "SETTING", "TRY_LARGER", "WHOLE_SHARE", "enabled", "local_asks",
-           "replace_rows", "rework", "rows_for_result", "say_local", "summary", "whole_said", "whole_share",
+__all__ = ["GOOD_SHAPE", "LOCAL_KINDS", "RULE", "RULE_QUALITY", "RULE_WHOLE", "SETTING", "TRY_LARGER", "WHOLE_SHARE",
+           "enabled", "local_asks", "quality_only", "replace_rows", "rework", "rows_for_result", "say_local", "summary", "whole_said", "whole_share",
            "will_be_local"]
