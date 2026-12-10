@@ -75,6 +75,9 @@ EDGES = ((0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3))
 TET_FACES = ((1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2))
 #: an edge is split above this share of the size wanted at its middle, collapsed under the other (Botsch-Kobbelt)
 SPLIT_AT, COLLAPSE_AT = 4.0 / 3.0, 4.0 / 5.0
+#: a MILD finer ask (the elements there under MILD_FINER times the size, e.g. 0.52 mm for 0.4 mm, whose surface edges
+#: the remesher mostly leaves alone) has its surface re-meshed at SURFACE_FINER of the size, so it is reached there too
+SURFACE_FINER, MILD_FINER = 0.85, 1.6
 #: rounds of split / collapse / flip / smooth on the surface patch
 SURFACE_ROUNDS = 10
 #: a size is reached when the measure there is within this share of the size asked
@@ -113,15 +116,24 @@ class ToolResult:
     measured: dict = field(default_factory=dict)
 
 
+def _ensure_gmsh() -> bool:
+    """gmsh started when it is not (without its Ctrl-C handler, so a worker thread may call it); True when started
+    here."""
+    import gmsh
+    if gmsh.isInitialized():
+        return False
+    gmsh.initialize(["-noenv"], readConfigFiles=False, interruptible=False)
+    gmsh.option.setNumber("General.Terminal", 0)
+    return True
+
+
 class Cad:
     """The staged solid read by gmsh (OpenCASCADE), in its own gmsh model: the same face and curve tags as the mesh
     the route made from it."""
 
     def __init__(self, step: str | Path, scale: float = 1.0):
         import gmsh
-        if not gmsh.isInitialized():
-            gmsh.initialize(["-noenv"], readConfigFiles=False)
-            gmsh.option.setNumber("General.Terminal", 0)
+        self._mine = _ensure_gmsh()
         self._g = gmsh
         prev = gmsh.model.getCurrent() if gmsh.model.list() else None
         self.model = f"fea_region_cad_{id(self)}"
@@ -138,6 +150,18 @@ class Cad:
             self._bounds[f] = {abs(int(t)) for _d, t in gmsh.model.getBoundary([(2, f)], oriented=False)}
         if prev:
             gmsh.model.setCurrent(prev)
+
+    def close(self) -> None:
+        """Its gmsh model removed (and gmsh finalized when this Cad started it). Never raises."""
+        try:
+            g = self._g
+            if g.isInitialized() and self.model in g.model.list():
+                g.model.setCurrent(self.model)
+                g.model.remove()
+            if self._mine and g.isInitialized():
+                g.finalize()
+        except Exception:  # noqa: BLE001 - nothing to close
+            pass
 
     def _at(self):
         g = self._g
@@ -1023,7 +1047,16 @@ def _rebuild(mesh, cad, rows: np.ndarray, *, target_m: float | None, mode: str, 
         la_, lb_ = loc[ka[both]], loc[kb[both]]
         kp = {(int(x), int(y)) for x, y in zip(np.minimum(la_, lb_).tolist(), np.maximum(la_, lb_).tolist(),
                                                 strict=True)}
-        pa = _Patch(ix.X[used], loc[patch_T], patch_tag, on_k[used], cad, size, kp)
+        mild = False
+        if mode == "finer" and target_m and core_rows is not None and len(core_rows):
+            cn = np.zeros(len(ix.X), bool)
+            cn[ix.C[core_rows].ravel()] = True
+            h_old = _surface_size(ix.X, ix.T, cn[ix.T].all(axis=1))       # the size the check measures there
+            if h_old is None:
+                h_old = float(np.median(_edge_len(ix.X, ix.C[core_rows])))
+            mild = h_old < MILD_FINER * float(target_m)
+        s_size = (lambda P: SURFACE_FINER * size(P)) if mild else size
+        pa = _Patch(ix.X[used], loc[patch_T], patch_tag, on_k[used], cad, s_size, kp)
         pa.run()
         PP, PT, Ptag = pa.result()
         if not _sheet_ok(PT):
@@ -1348,7 +1381,13 @@ def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, opt
     status, said = "done", ""
     if target_m and a:
         off = abs(a - target_m) / target_m
-        if off > REACHED:
+        beyond = (a < target_m) if mode == "finer" else (mode == "coarser" and a > target_m)
+        if off > REACHED and beyond:
+            # past the size asked, the way it was asked (a surface edge a little longer than the size can only be
+            # halved): the ask is met, and the size said
+            said = f"; {_mm(a)} mm there, finer than the {_mm(target_m)} mm asked" if mode == "finer" else \
+                f"; {_mm(a)} mm there, coarser than the {_mm(target_m)} mm asked"
+        elif off > REACHED:
             moved_right = b is not None and ((a < b) if target_m < b else (a > b))
             status = "partly" if moved_right else "not_done"
             said = (f"; reached {_mm(a)} mm there, not {_mm(target_m)} mm: the region gives the size "
@@ -1386,7 +1425,7 @@ def _remesh_size(mesh, cad, args) -> ToolResult:
         target = h0 * f
         words = f"{'finer' if f < 1 else 'coarser'} ({f:g}x of {_mm(h0)} mm) asked"
     mode = "finer" if target < h0 else "coarser"
-    hold = _hold_at(mesh, rows)
+    hold = _hold_at(mesh, rows, mode)
 
     def at(t: float, said: str) -> ToolResult:
         r = _run(mesh, cad, rows, target_m=t, mode=mode, core_rows=core, surface=True, optimise=True,
@@ -1398,18 +1437,20 @@ def _remesh_size(mesh, cad, args) -> ToolResult:
         return res
     # the size asked would leave a worse worst element than the mesh had there: the nearest size that holds it
     w_asked = _new_worst(res)
+    kept_w = hold if mode == "coarser" else hold - SHAPE_SLACK
+    whose = "the worst shape there" if mode == "coarser" else "the mesh's worst shape"
     for f in STEP_BACK:
         t = h0 + (target - h0) * f
         r = at(t, words)
         if r.ok and _new_worst(r) >= hold - SHAPE_SLACK:
             r.status = "partly"
             r.note += (f"; stopped at {_mm(t)} mm, the {'coarsest' if mode == 'coarser' else 'finest'} size that "
-                       f"keeps the worst shape there at {hold:.3g} or better ({_mm(target)} mm would leave a worst "
-                       f"element of {w_asked:.3g})")
+                       f"keeps {whose} at {kept_w:.3g} or better ({_mm(target)} mm would leave a worst element of "
+                       f"{w_asked:.3g})")
             return r
     return ToolResult(False, mesh, note=f"re-mesh to a size: refused, nothing changed - {words}, but every size "
                                         f"from {_mm(target)} mm back towards {_mm(h0)} mm leaves a worse worst "
-                                        f"element there than the {hold:.3g} it has ({w_asked:.3g} at the size asked)",
+                                        f"element than {whose}, {kept_w:.3g} ({w_asked:.3g} at the size asked)",
                       limits_before=res.limits_before, limits_after=res.limits_before, measured=res.measured)
 
 
@@ -1429,11 +1470,12 @@ def _sj(mesh, rows: np.ndarray) -> np.ndarray:
     return element_measures(_el_X(ix.X, ix.C[rows], ix.M[rows] if ix.M is not None else None))["scaled_jacobian"]
 
 
-def _hold_at(mesh, rows: np.ndarray) -> float:
-    """The worst shape a change must keep: the worse of the area's own worst and the whole mesh's worst - a tool may
-    leave the area no worse than either."""
+def _hold_at(mesh, rows: np.ndarray, mode: str = "finer") -> float:
+    """The worst shape a change must keep. A coarser ask buys no accuracy, so it keeps the area's own worst shape; a
+    finer one (smaller elements on the same curves) keeps the whole mesh's worst - the mesh's worst never drops."""
     whole = float(_sj(mesh, np.arange(len(mesh.elements))).min())
-    return min(float(_sj(mesh, rows).min()) if len(rows) else whole, whole)
+    area = float(_sj(mesh, rows).min()) if len(rows) else whole
+    return area if mode == "coarser" else whole + SHAPE_SLACK   # SHAPE_SLACK is taken off again where it is compared
 
 
 def _new_worst(res: ToolResult) -> float:
@@ -1495,8 +1537,11 @@ def _mend(mesh0, cad, res: ToolResult, hold: float) -> ToolResult:
         ws[1] = l_new["worst_shape"]
         measured["worst_shape"] = ws
         measured["elements"] = [measured.get("elements", [0, 0])[0], len(m.elements) - nk]
-        note = res.note + (f"; {done} bad spot(s) among the new elements refilled (their worst "
-                           f"{was_new:.3g} -> {ws[1]:.3g})" if was_new is not None else "")
+        import re
+        note = res.note
+        if was_new is not None:
+            note = re.sub(r"(worst shape there \S+ -> )\S+", lambda mt: f"{mt.group(1)}{ws[1]:.3g}", note, count=1)
+            note += f"; {done} bad spot(s) among the new elements refilled (their worst was {was_new:.3g})"
         return ToolResult(True, m, status=res.status, touched=list(range(nk, len(m.elements))), frozen_ok=True,
                           on_cad_gap_mm=res.on_cad_gap_mm, note=note, limits_before=lb, limits_after=la,
                           measured=measured)
@@ -1626,9 +1671,7 @@ def write_msh(mesh, cad: Cad | None, path: str | Path, *, keep_model: bool = Fal
     import gmsh
 
     from meshpipeline.engines.gmsh.abaqus_deck import GMSH_TET10_TO_SOLVER
-    if not gmsh.isInitialized():
-        gmsh.initialize(["-noenv"], readConfigFiles=False)
-        gmsh.option.setNumber("General.Terminal", 0)
+    _ensure_gmsh()
     ix = _Ix(mesh)
     gmsh.model.add(f"fea_region_out_{id(mesh)}")
     vols = sorted({int(v) for v in np.asarray(mesh.element_volume).tolist()})

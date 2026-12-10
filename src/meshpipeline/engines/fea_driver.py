@@ -34,6 +34,7 @@ from meshpipeline.cad import surface_model as _surface_model
 from meshpipeline.engines import bucket_files as BF
 from meshpipeline.engines import fea_ai as FA
 from meshpipeline.engines import fea_ladder as L
+from meshpipeline.engines import fea_local_rework as FLR
 from meshpipeline.engines import fea_part_sizes as PS
 from meshpipeline.engines import fea_plan as P
 from meshpipeline.engines import fea_times as TIMES
@@ -1115,6 +1116,23 @@ def kept_plans(state) -> dict | None:
     except Exception:  # noqa: BLE001 - none kept is the run planning it itself
         return None
     return got if isinstance(got, dict) else None
+
+
+async def _deliver_local(ws: Path, record: dict, done: Mapping, *, job_id: str, run):
+    """VER-mark24: the run's mesh is the delivered one changed at the marks (engines/fea_local_rework wrote its files):
+    said, the marks' rows and the change lines measured on those files (VER-mark21), delivered."""
+    _cite(job_id, [{"stage": "fea_local", "decided": "changed at the marks", "value": done.get("elements"),
+                    "rule": FLR.RULE, "inputs": {"marks": done.get("rows")},
+                    "words": "The change was made at the marks only; every other element is the delivered mesh's."}])
+    (ws / "fea_passes.json").write_text(json.dumps({"passes": [], "delivered": "local", "local": done.get("rows")},
+                                                   indent=1, default=float))
+    built_remark(ws, record)
+    # each changed mark's row from the tool's measurement on the files written, over the plan's row said before
+    FLR.replace_rows(ws, done)
+    TIMES.write(ws)
+    await run.fence("deliver builder outcome")
+    outcome = run.outcome(produced_deliverable=True, exhausted=False, failure_marker="")
+    return outcome.produced_deliverable, (outcome.terminal_value or BUILD_FAILED), outcome
 
 
 def carried_choices(ws: Path, state: Mapping | None, ai: dict, record: Mapping) -> dict:
@@ -3979,6 +3997,13 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                 _drop_kept(ws)
             write_plan(ws, plan)
             run.note_authoring()
+            if n == 1 and FLR.enabled() and FLR.local_asks(state):
+                # VER-mark24 (FEA_LOCAL_REWORK=on): a change asked at marks is made THERE on the delivered mesh, every
+                # other element as it was; nothing made locally re-meshes the part as before
+                _clear_outputs(ws)
+                done = await asyncio.to_thread(FLR.rework, ws, state, plan)
+                if done:
+                    return await _deliver_local(ws, record, done, job_id=job_id, run=run)
             _clear_outputs(ws)
             note_native_pass(ws, n)
             note_native_payload(ws, [p for p in PAYLOAD if (ws / p).exists()])

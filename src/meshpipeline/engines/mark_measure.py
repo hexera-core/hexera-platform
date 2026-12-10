@@ -138,8 +138,9 @@ def previous_plan(ws: Path, job_id: str) -> dict | None:
 
 
 def change_job_of(state: Mapping | None) -> str:
-    """The job a change on this run was asked on, from the run's notes (application/change_request `change_of`); ""."""
-    for n in (state or {}).get("user_notes") or []:
+    """The job a change on this run was asked on, from the run's notes (application/change_request `change_of`); "".
+    The latest such note: a change of a change carries the earlier change's notes first (change_payload merges)."""
+    for n in reversed(list((state or {}).get("user_notes") or [])):
         if isinstance(n, Mapping) and n.get("change_of"):
             return str(n["change_of"])
     return ""
