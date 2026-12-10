@@ -58,17 +58,22 @@ FEA_TOOLS: dict[str, dict] = {
         "args": {"radius_mm": _RADIUS}},
     "remesh_size": {
         "description": f"Cut out the elements in the section (or a ball), keep the cut's boundary frozen, refill at "
-                       f"the size given (or the factor of the size there now); surface nodes stay on the CAD. "
-                       f"[{BUILDING}]",
+                       f"the size given (or the factor of the size there now), the area grown so the size grades into "
+                       f"the mesh round it; surface nodes stay on the CAD; every element outside is kept bit for bit; "
+                       f"refused unless no more elements are past a limit (gmsh/fea_region_tools remesh_size). "
+                       f"[{LOCAL}]",
         "use_when": "a hole, fillet, notch, curved face or edge row needs smaller (or larger) elements; a stress "
                     "raiser is no finer than round it",
         "args": {"size_mm": _SIZE, "factor": _FACTOR, "radius_mm": _RADIUS}},
     "improve_quality": {
-        "description": f"Cut out and refill the elements in the section for shape alone, outside frozen. [{BUILDING}]",
+        "description": f"Cut out and refill the elements in the section for shape alone, outside frozen; the area "
+                       f"grows by one or two element layers when the worst element sits against the kept mesh "
+                       f"(gmsh/fea_region_tools improve_quality). [{LOCAL}]",
         "use_when": "poor elements that moving nodes cannot mend (slivers locked between faces)",
         "args": {"radius_mm": _RADIUS}},
     "n_through_wall": {
-        "description": f"Exactly N elements through this wall here, the rest frozen. [{BUILDING}]",
+        "description": f"N elements through this wall here, refined mostly near the section's surface on a deep "
+                       f"wall, the rest frozen (gmsh/fea_region_tools n_through_wall). [{LOCAL}]",
         "use_when": "a thin wall or a root with too few elements through it",
         "args": {"count": {"type": "int", "range": "2-8", "about": "elements through the wall"},
                  "radius_mm": _RADIUS}},
@@ -227,7 +232,7 @@ def reference_sheet(kind: str) -> bytes:
 
 
 def messages(*, kind: str, sec, summary: list[str], picture: bytes, geometry: str, notes: str = "",
-             examples: bool = True) -> list[dict]:
+             examples: bool = True, tried: str = "") -> list[dict]:
     lines = [key_line(geometry=geometry, sig=sec.signature, kind=kind),
              "The whole mesh:", *[f"- {s}" for s in summary],
              f"Section {sec.label} ({', '.join(sec.kinds)}){' ' + sec.where if sec.where else ''}:",
@@ -235,6 +240,11 @@ def messages(*, kind: str, sec, summary: list[str], picture: bytes, geometry: st
              f"- its box: centre [{', '.join(f'{x:.2f}' for x in sec.centre)}] mm, half sizes {sec.half_u_mm:.1f} x "
              f"{sec.half_v_mm:.1f} x {sec.half_w_mm:.1f} mm; local size about {sec.h_mm:.3g} mm.",
              "The user's notes about the mesh: " + (notes.strip() if notes and notes.strip() else "(none)")]
+    if tried and tried.strip():
+        # AIVOL-9: the loop's own round before - the change ordered here, run, and not kept, with the tool's words -
+        # so the next order is a different change (or none), never the same one again
+        lines.append("Already tried here and NOT kept (the mesh is as it was): " + tried.strip()
+                     + " Order a different change that avoids that reason, or none.")
     content: list[dict] = [{"type": "text", "text": "\n".join(lines)}]
     if picture:
         content.append(SD._image(picture))
@@ -252,12 +262,13 @@ def _fallback(why: str) -> Decision:
 
 
 async def decide(*, kind: str, sec, summary: list[str], picture: bytes, geometry: str, usage: Usage,
-                 notes: str = "", call=None, examples: bool = True, job_id: str = "", user_id: str = "") -> Decision:
+                 notes: str = "", call=None, examples: bool = True, job_id: str = "", user_id: str = "",
+                 tried: str = "") -> Decision:
     """AIVOL-4: one section's decision, validated by the shell loop's rules. No usable answer: a `need_tool`
     marked source "fallback" (nothing is ordered without a look)."""
     menu = menu_for(kind)
     msgs = messages(kind=kind, sec=sec, summary=summary, picture=picture, geometry=geometry, notes=notes,
-                    examples=examples)
+                    examples=examples, tried=tried)
     try:
         r = await (call or SD._default_call())(messages=msgs, tools=[schema(menu)], job_id=job_id, user_id=user_id)
     except Exception as exc:  # noqa: BLE001 - the model being down is never fatal

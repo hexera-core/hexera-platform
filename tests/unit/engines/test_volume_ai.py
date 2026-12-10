@@ -97,7 +97,9 @@ def test_every_menu_tool_says_how_it_acts_today():
         menu = VD.menu_for(kind)
         for name in menu:
             assert VD.status_of(menu, name), name
-    assert VD.status_of(VD.FEA_TOOLS, "n_through_wall") == "being built"
+    # the three FEA region tools are built (gmsh/fea_region_tools): truly local today
+    for name in ("remesh_size", "improve_quality", "n_through_wall"):
+        assert VD.status_of(VD.FEA_TOOLS, name) == "truly local today", name
     assert VD.status_of(VD.CFD_TOOLS, "wake_box") == "whole part re-meshed today"
     assert VD.status_of(VD.FEA_TOOLS, "size_here") == "whole part re-meshed today"
     assert VD.status_of(VD.FEA_TOOLS, "better_quality_here") == "truly local today"
@@ -144,3 +146,17 @@ def test_the_decision_is_validated(payload, verdict, tool):
     assert d.verdict == verdict and d.tool == tool
     if verdict == "need_tool" and payload["verdict"] != "need_tool":
         assert d.source == "fallback"
+
+
+def test_a_refused_change_is_told_to_the_next_round():
+    """AIVOL-9: the loop's second round hears what was tried and why it was not kept; the first round hears nothing."""
+    from types import SimpleNamespace
+    sec = SimpleNamespace(signature="s", label="S1", kinds=["quality"], where="", facts=["worst 0.1"],
+                          centre=(0.0, 0.0, 0.0), half_u_mm=1.0, half_v_mm=1.0, half_w_mm=1.0, h_mm=1.0)
+
+    def text(**kw):
+        m = VD.messages(kind="fea", sec=sec, summary=["x"], picture=b"", geometry="g", examples=False, **kw)
+        return m[1]["content"][0]["text"]
+    assert "Already tried" not in text()
+    said = text(tried="remesh_size {\"size_mm\": 1.4}: 4 more elements past the limits")
+    assert "Already tried here and NOT kept" in said and "4 more elements past the limits" in said
