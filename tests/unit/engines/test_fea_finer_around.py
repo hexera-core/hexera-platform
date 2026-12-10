@@ -79,8 +79,12 @@ def test_a_place_the_rules_already_make_finer_than_half_the_mesh_round_it_keeps_
     plan, finer = _plan(record, surface, diag, _global(3.0), _fillets(record))
     assert _zone(plan, "H1") == _zone(rules, "H1")                     # the rules' own 1.05 mm, not refined
     assert not [z for z in plan["zones"] if z["kind"] == "area"]
-    est, est_rules = plan["estimate"]["elements"], rules["estimate"]["elements"]
-    assert abs(est - est_rules) <= 0.05 * est_rules                     # within a few percent of the rules' plan
+    est = plan["estimate"]["elements"]
+    # against "3 mm" alone, the only size that differs is the fillet's: held at its rules' size, not raised to the 3 mm
+    # range's 1.5 mm floor (the rest is the 3 mm typed, the mesher set to 2.4 mm so it builds at 3: FEAREQ-new2)
+    alone, _ = _plan(record, surface, diag, _global(3.0), {"status": "none"})
+    differ = [z["id"] for z in plan["zones"] if _zone(alone, z["id"]) != float(z["size_m"])]
+    assert differ == ["H1"] and _zone(alone, "H1") > _zone(plan, "H1")
     line = ("You asked for finer elements at the fillets: the mesh there is already about 1 mm, finer than half of "
             "your 3 mm, so it keeps that size. Give a size if you want it finer still.")
     assert [(r["changed"], r["there_mm"], r["target_mm"], r["words"]) for r in finer] == [(False, 1.047, 1.5, line)]

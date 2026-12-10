@@ -1,4 +1,4 @@
-# Responsibility: Measure, on a finished solid mesh, whether the FEA plan's rules were met: elements through every planned wall, and elements per quarter-turn round every hot spot - each against the rule's own number.
+# Responsibility: Measure, on a finished solid mesh, whether the FEA plan's rules were met: elements through every planned wall, elements per quarter-turn round every hot spot, and elements through each root and the section it runs into - each against the rule's own number.
 # Boundaries: engine-neutral. It reads the internal mesh (engines/gmsh/abaqus_deck.SolidMesh: nodes, tetrahedra, the triangles of each CAD face) and the plan; it judges nothing else and changes nothing.
 # Collaborates with: engines/gmsh/fea_adapter.py (runs it after meshing, into quality.json), engines/fea_driver.py and engines/fea_ladder.py (a zone that fell short is the ladder's LAD-fea-3), engines/gmsh/gates.py (the through-wall floor).
 """THE PLAN'S RULES, MEASURED ON THE MESH.
@@ -167,7 +167,24 @@ def measure(mesh, plan: Mapping, *, tags_by_name: Mapping[str, list[int]] | None
     worst_wall = min((w["elements"] for w in walls), default=None)
     worst_spot = min((s["per_quarter_turn"] for s in spots), default=None)
     roots = _junctions(mesh, plan, tags_by_name)
+    # PLAN-fea-40: elements through the thicker section a thin member runs into - the median edge on its face
+    necks = []
+    for z in zones:
+        if z["kind"] != "section" or len(z.get("faces") or []) < 2 or not z.get("thickness_m"):
+            continue
+        h = sizes.get(z["faces"][1])
+        if not h:
+            continue
+        need = float(z.get("wall_elements") or P.SECTION_ELEMENTS)
+        n = float(z["thickness_m"]) / h
+        necks.append({"zone": z["id"], "face": z["faces"][1], "wall_mm": round(z["thickness_m"] * 1e3, 4),
+                      "size_mm": round(h * 1e3, 4), "elements": round(n, 2), "needed": need,
+                      "ok": n >= need * TOLERANCE})
     return {
+        # PLAN-fea-40: elements through the section each junction runs into - REPORTED, as the junctions are
+        "sections": {"min": min((j["elements"] for j in necks), default=None),
+                     "needed": P.SECTION_ELEMENTS, "places": len(necks),
+                     "short": [j for j in necks if not j["ok"]][:20]},
         # PLAN-fea-38: elements through the thin side where it runs into a thicker one - REPORTED, never a short zone
         # (a root that came out a little coarser is said, not re-meshed)
         "junctions": {"min": min((j["elements"] for j in roots), default=None),

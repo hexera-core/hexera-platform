@@ -133,7 +133,8 @@ QUARTER = math.pi / 2.0
 #: zone kinds in plain words (PLAN-fea-8's coarsening says which it touched and which it kept)
 KIND_WORDS = {"relief": "raised or sunk details", "round": "rounds", "corner": "capped corners", "wall": "walls", "wall_spot": "thin spots",
               "part": "the parts' own sizes", "hole": "holes", "fillet": "fillets", "notch": "notches",
-              "edge": "edges you asked finer", "junction": "junctions"}
+              "edge": "edges you asked finer", "junction": "junctions", "section": "sections at a root or neck",
+              "blend": "blends at a root or neck"}
 _MM = 1e-3
 
 
@@ -275,6 +276,7 @@ def zones(record: Mapping, *, tighten: Mapping[str, float] | None = None) -> lis
                     "why": (f"a junction: the {_mm(t)} wall of {faces[0]} runs into the "
                             f"{_mm(thick) if thick else 'thicker'} section of {faces[1]}: {STRESS_WALL_ELEMENTS} "
                             "elements through the thinner wall where they meet")})
+    out += section_zones(record, cosmetic_faces)
     # PLAN-fea-17: EVERY PART OF AN ASSEMBLY HAS ITS OWN BASE SIZE - a tenth of the part, as
     # PLAN-fea-14 gives a single part - so a bolt beside a flange is sized as the bolt it is
     for part in record.get("part_bases") or []:
@@ -301,6 +303,58 @@ def zones(record: Mapping, *, tighten: Mapping[str, float] | None = None) -> lis
 #: PLAN-fea-38: how deep a junction's size is held off the edge its faces share, in the thinner member's median walls
 #: (the stress at a root falls off within about a wall)
 JUNCTION_REACH = 1.0
+#: PLAN-fea-40: THE SECTION A THIN MEMBER RUNS INTO carries its load (a blade's neck, a web's boss): elements through
+#: that thicker section's own wall where it meets the thin one - the industry floor for a load-carrying section in
+#: quadratic tetrahedra is 4-6 through it; we hold the upper end, as the root of a member is its stress raiser
+SECTION_ELEMENTS = 6
+#: PLAN-fea-40: how far along the thicker member that size is held off the edge the two share, in its median walls: a
+#: change of section disturbs the stress for about one section depth (Saint-Venant), on its far side as well, so two
+#: depths keep the disturbed stretch and its fade at the section size before it grows at the plan's rate
+SECTION_DEPTHS = 2.0
+#: PLAN-fea-40: A BLEND - the curved face a thin member's own faces run into (a fillet or a flared root at the change of
+#: section, its tightest bend no larger than the section's wall) - gets this many elements per quarter-turn (the
+#: industry's 8-12 round a 90-degree fillet at a section change), held half its radius deep like a hot spot (PLAN-fea-4)
+BLEND_PER_QUARTER = 8
+SECTION_RULE = "PLAN-fea-40"
+
+
+def section_zones(record: Mapping, skip: set[str] | frozenset[str] = frozenset()) -> list[dict]:
+    """PLAN-fea-40: the zones of each junction's THICKER side (PLAN-fea-38 refines the thin side): its section held at
+    SECTION_ELEMENTS through its own wall, SECTION_DEPTHS of its median walls along it from the edge the two share, then
+    growing at the plan's rate - and a BLEND, the curved thick face a thinner member runs into whose tightest bend is
+    no larger than its own wall (a fillet, a flared root, a neck's rounded corners - not a gently curved broad face), at
+    BLEND_PER_QUARTER per quarter-turn of that bend, over the whole face. Faces in `skip` (cosmetic fillets) take none.
+    Millimetres in, metres out."""
+    rows = record.get("faces") or {}
+    out: list[dict] = []
+    blended: set[str] = set()
+    for i, j in enumerate(record.get("junctions") or [], start=1):
+        faces = [str(f) for f in j.get("faces") or []]
+        if len(faces) < 2 or any(f in skip for f in faces) or _f(j.get("wall_mm")) is None:
+            continue
+        thin, thick = faces[0], faces[1]
+        row = rows.get(thick) or {}
+        wall = _face_wall(row)
+        median = _f(j.get("thick_median_mm")) or _f(row.get("thickness_median_mm")) or wall
+        if wall is None or median is None:
+            continue
+        size = wall / SECTION_ELEMENTS
+        out.append({"id": f"S{i}", "kind": "section", "faces": [thin, thick], "size_m": size * _MM,
+                    "reach_m": SECTION_DEPTHS * median * _MM, "rule": SECTION_RULE, "capped": False,
+                    "thickness_m": wall * _MM, "wall_elements": SECTION_ELEMENTS,
+                    "why": (f"the {_mm(wall)} section of {thick} that {thin} runs into carries its load: "
+                            f"{SECTION_ELEMENTS} elements through it, {SECTION_DEPTHS:g} section depths along it")})
+        r = _f(row.get("radius_mm"))
+        if r is None or r > wall or thick in blended:
+            continue
+        blended.add(thick)
+        arc = QUARTER * r / BLEND_PER_QUARTER
+        out.append({"id": f"B{i}", "kind": "blend", "faces": [thick], "size_m": arc * _MM,
+                    "reach_m": HOT_SPOT_REACH * r * _MM, "rule": SECTION_RULE, "capped": False,
+                    "radius_m": r * _MM, "per_quarter": BLEND_PER_QUARTER,
+                    "why": (f"the blend {thick} (radius {_mm(r)}) where {thin} runs into the thicker section: "
+                            f"{BLEND_PER_QUARTER} elements per quarter-turn")})
+    return out
 #: PLAN-fea-12: a round kept only for its shape (PLAN-fea-7) under this share of its part's diagonal is an
 #: edge break, not a shape (cad/fea_measure.MICRO_FRACTION: the CAD details recorded as micro)
 ROUND_MICRO = 1e-3
@@ -453,7 +507,7 @@ def keep_size(z: dict, through: float = KEEP_THROUGH) -> float | None:
     sizes = []
     if z.get("thickness_m"):
         sizes.append(float(z["thickness_m"]) / through)
-    if z["kind"] in ("hole", "fillet", "notch", "round") and z.get("radius_m"):
+    if z["kind"] in ("hole", "fillet", "notch", "round", "blend") and z.get("radius_m"):
         sizes.append(QUARTER * float(z["radius_m"]) / KEEP_PER_QUARTER)
     if z["kind"] == "relief" and z.get("height_m"):
         sizes.append(float(z["height_m"]))          # one element through a relief's height is its shape
@@ -531,7 +585,7 @@ def valid_cap(z: Mapping) -> tuple[float, str] | None:
     (a wall is none: plates built valid at 16 times their wall)."""
     kind = z.get("kind")
     r = _f(z.get("radius_m"))
-    if kind in ("hole", "fillet", "notch", "round") and r:
+    if kind in ("hole", "fillet", "notch", "round", "blend") and r:
         return QUARTER * r / VALID_PER_QUARTER, "curve"
     if kind == "part" and _f(z.get("diag_m")):
         return float(z["diag_m"]) / VALID_DIVISIONS, "part"
@@ -585,7 +639,7 @@ def scale_cap(z: Mapping) -> tuple[float, str] | None:
     t, r = _f(z.get("thickness_m")), _f(z.get("radius_m"))
     if kind in ("wall", "wall_spot", "corner", "hole", "fillet", "notch") and t:
         caps.append((t / WALL_ELEMENTS, "PLAN-fea-3"))
-    if kind in ("hole", "fillet", "notch", "round") and r:
+    if kind in ("hole", "fillet", "notch", "round", "blend") and r:
         caps.append((QUARTER * r / ROUND_PER_QUARTER, "PLAN-fea-7"))
     if kind == "part":
         d = _f(z.get("diag_m")) or float(z["size_m"]) * MIN_DIVISIONS
@@ -1066,6 +1120,14 @@ def words(record: Mapping, plan: Mapping) -> list[str]:
                    f"neck), where the load turns. Each gets {STRESS_WALL_ELEMENTS} elements through the thinner wall "
                    "where they meet (the finest at {:.3g} mm), growing smoothly away.".format(
                        min(z["size_m"] for z in joins) * 1e3))
+    necks = [z for z in zs if z["kind"] == "section" and z["size_m"] < plan["base_size_m"]]
+    blends = [z for z in zs if z["kind"] == "blend" and z["size_m"] < plan["base_size_m"]]
+    if necks:
+        out.append(f"Roots and necks: the thicker section each thin one runs into gets {SECTION_ELEMENTS} elements "
+                   f"through it, held {SECTION_DEPTHS:g} section depths along it"
+                   + (f", and its {len(blends)} blend face(s) {BLEND_PER_QUARTER} per quarter-turn" if blends else "")
+                   + " (the finest at {:.3g} mm), growing smoothly away.".format(
+                       min(z["size_m"] for z in necks + blends) * 1e3))
     rounds = [z for z in zs if z["kind"] == "round" and z["size_m"] < plan["base_size_m"]]
     if rounds:
         out.append(f"{len(rounds)} other round face(s) keep their shape: {ROUND_PER_QUARTER} elements per quarter-turn.")

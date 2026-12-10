@@ -359,23 +359,31 @@ def size_fields(gmsh, plan: dict, surfaces: set[int], face_tags: dict[str, list[
             for key, val in (("InField", dist), ("SizeMin", size), ("SizeMax", base), ("DistMin", reach),
                              ("DistMax", reach + (base - size) / max(g1, 1e-6))):
                 gmsh.model.mesh.field.setNumber(th, key, float(val))
+            # PLAN-fea-41: each ball at its OWN size, and each link between two balls of one thin run a band (two
+            # Frustum fields: its core at the sizes running from one ball's to the other's, then growing at the plan's
+            # rate) - so a thin edge is one steady band whose size follows its thickness, never round patches
+            own = [float(v) for v in g.get("ball_sizes") or [size] * len(g["balls"])]
             balls = []
-            for x, y, z, r in g["balls"]:
+            for (x, y, z, r), h in zip(g["balls"], own, strict=True):
                 ball = gmsh.model.mesh.field.add("Ball")
-                for key, val in (("XCenter", x), ("YCenter", y), ("ZCenter", z), ("Radius", r), ("VIn", size),
-                                 ("VOut", base), ("Thickness", (base - size) / max(g1, 1e-6))):
+                for key, val in (("XCenter", x), ("YCenter", y), ("ZCenter", z), ("Radius", r), ("VIn", h),
+                                 ("VOut", base), ("Thickness", max(base - h, 0.0) / max(g1, 1e-6))):
                     gmsh.model.mesh.field.setNumber(ball, key, float(val))
                 balls.append(ball)
+            bands = []
+            for i, j in g.get("links") or []:
+                bands += _band(gmsh, g["balls"][i], g["balls"][j], own[i], own[j], base, g1)
             near = balls[0]
-            if len(balls) > 1:
+            if len(balls) + len(bands) > 1:
                 near = gmsh.model.mesh.field.add("Min")
-                gmsh.model.mesh.field.setNumbers(near, "FieldsList", balls)
+                gmsh.model.mesh.field.setNumbers(near, "FieldsList", balls + bands)
             both = gmsh.model.mesh.field.add("Max")
             gmsh.model.mesh.field.setNumbers(both, "FieldsList", [th, near])
             ids.append(both)
             bounds.append({"field": both, "dim": 2, "tags": tags, "size": size, "reach": reach,
                            "dist_max": reach + (base - size) / max(g1, 1e-6),
                            "balls": [[float(x), float(y), float(z), float(r)] for x, y, z, r in g["balls"]],
+                           "ball_sizes": own, "links": [list(k) for k in g.get("links") or []],
                            "thickness": (base - size) / max(g1, 1e-6)})
             continue
         if g.get("part"):
@@ -458,6 +466,24 @@ def size_fields(gmsh, plan: dict, surfaces: set[int], face_tags: dict[str, list[
     m = gmsh.model.mesh.field.add("Min")
     gmsh.model.mesh.field.setNumbers(m, "FieldsList", ids)
     return m
+
+
+def _band(gmsh, a, b, h_a: float, h_b: float, base: float, g1: float) -> list[int]:
+    """PLAN-fea-41: the band between two thin spots' balls a = [x, y, z, r] and b: two gmsh Frustum fields along the
+    segment between their centres - the core (radius running from a's to b's, size from h_a to h_b) and round it the
+    growth to the base at the plan's rate (the same law as each ball's own). Off the segment's ends a Frustum gives no
+    size; the balls themselves hold the ends."""
+    out = []
+    ga, gb = max(base - h_a, 0.0) / max(g1, 1e-6), max(base - h_b, 0.0) / max(g1, 1e-6)
+    for ri_a, ro_a, ri_b, ro_b, vo_a, vo_b in ((0.0, a[3], 0.0, b[3], h_a, h_b),
+                                                (a[3], a[3] + ga, b[3], b[3] + gb, base, base)):
+        f = gmsh.model.mesh.field.add("Frustum")
+        for key, val in (("X1", a[0]), ("Y1", a[1]), ("Z1", a[2]), ("X2", b[0]), ("Y2", b[1]), ("Z2", b[2]),
+                         ("InnerR1", ri_a), ("OuterR1", ro_a), ("InnerR2", ri_b), ("OuterR2", ro_b),
+                         ("InnerV1", h_a), ("OuterV1", vo_a), ("InnerV2", h_b), ("OuterV2", vo_b)):
+            gmsh.model.mesh.field.setNumber(f, key, float(val))
+        out.append(f)
+    return out
 
 
 #: VER-mark15: a zone counts as coarser than the base past this share (a rounding never makes one)
@@ -742,11 +768,24 @@ def reach_restricted(gmsh, ids: list[int], bounds: list[dict], base: float, repo
         if b.get("balls"):
             near_lo = np.full(len(dim_tags), np.inf)
             near_hi = np.full(len(dim_tags), np.inf)
-            for x, y, z, r in b["balls"]:
+            # PLAN-fea-41: each ball at its own size (its growth the plan's rate, as the group's)
+            rate = (float(base) - float(b["size"])) / max(float(b["thickness"]), 1e-300)
+            own = [float(v) for v in b.get("ball_sizes") or [b["size"]] * len(b["balls"])]
+            for (x, y, z, r), h in zip(b["balls"], own, strict=True):
                 c = np.asarray([x, y, z, x, y, z], dtype=float)
-                ball = (float(r), float(b["thickness"]), float(b["size"]), float(base))
+                ball = (float(r), max(float(base) - h, 0.0) / max(rate, 1e-300), h, float(base))
                 near_lo = np.minimum(near_lo, _ball_low(_box_gap(box, c), *ball))
                 near_hi = np.minimum(near_hi, _ball_low(_box_far(box, c), *ball))
+            for i, j in b.get("links") or []:
+                # a band is never under its smaller end's size + the rate x the distance past a ball round the whole
+                # band (its middle, half its length plus its larger radius): a lower bound only - the balls alone
+                # bound it from above (the band can only lower the smallest of them)
+                pa, pb = np.asarray(b["balls"][i][:3], dtype=float), np.asarray(b["balls"][j][:3], dtype=float)
+                m = 0.5 * (pa + pb)
+                rad = 0.5 * float(np.linalg.norm(pb - pa)) + max(float(b["balls"][i][3]), float(b["balls"][j][3]))
+                h = min(own[i], own[j])
+                band = (rad, max(float(base) - h, 0.0) / max(rate, 1e-300), h, float(base))
+                near_lo = np.minimum(near_lo, _ball_low(_box_gap(box, np.concatenate([m, m])), *band))
             low, high = np.maximum(low, near_lo), np.maximum(high, near_hi)
         if dim == 2 and not b.get("balls") and b.get("sampling"):
             # ON ITS OWN FACE a Threshold is near its smallest: no point of the face (or of the curves and
