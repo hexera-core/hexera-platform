@@ -151,6 +151,9 @@ HUNG_LADDER: tuple = ()
 #: (lab: HEXERA_MIDMESH_RUN_S sets it; 0 is no limit but the mesher's own)
 RUN_LIMIT_S = float(os.environ.get("HEXERA_MIDMESH_RUN_S", "900"))
 MOVE_RESERVE_S = 100.0
+#: MIDMESH-12 (lab only): HEXERA_MIDMESH_LAB_S > 0 gives the whole run that many seconds instead - the route's stop and
+#: the shell mesher's own limit (MESH_DEADLINE_S) both - so the layout-first mesh can be seen however long it takes
+LAB_S = float(os.environ.get("HEXERA_MIDMESH_LAB_S", "0"))
 
 
 class _Hung(BaseException):
@@ -225,7 +228,12 @@ def run(workspace: Path | str, path: Path | str, *, mm_per_unit: float = 1.0, re
         shell_run.name_parts, sm.read, surface_run.TWO_SKINS = hooked, read, False
         SA._mesh_shell_child, SA.FACE_LADDER = child, HUNG_LADDER
         env_was = {k: os.environ.get(k) for k in (SA.SHELL_END_ENV, SA.SHELL_CAP_ENV)}
-        if RUN_LIMIT_S > 0 and env_was[SA.SHELL_END_ENV] is None:
+        deadline_was = SA.MESH_DEADLINE_S
+        if LAB_S > 0:
+            # MIDMESH-12 (lab): the run's own long limit, for the mesher too
+            SA.MESH_DEADLINE_S = max(float(deadline_was), LAB_S)
+            os.environ[SA.SHELL_END_ENV] = os.environ[SA.SHELL_CAP_ENV] = f"{started + LAB_S - MOVE_RESERVE_S:.0f}"
+        elif RUN_LIMIT_S > 0 and env_was[SA.SHELL_END_ENV] is None:
             # MIDMESH-11: every round's mesh ends before the run's own limit, the move kept time for
             end = f"{started + RUN_LIMIT_S - MOVE_RESERVE_S:.0f}"
             os.environ[SA.SHELL_END_ENV] = end
@@ -255,6 +263,7 @@ def run(workspace: Path | str, path: Path | str, *, mm_per_unit: float = 1.0, re
         finally:
             shell_run.name_parts, sm.read, surface_run.TWO_SKINS = orig_name, orig_read, orig_two
             SA._mesh_shell_child, SA.FACE_LADDER = orig_child, orig_ladder
+            SA.MESH_DEADLINE_S = deadline_was
             for k_, v_ in env_was.items():
                 if v_ is None:
                     os.environ.pop(k_, None)
