@@ -38,7 +38,8 @@ HELD_WALL_S = 180
 
 def _shims(tmp: Path, *, delete_code: str, container_runs_s: int, timeout: int = 100,
            margin: int = G.CONTAINER_MARGIN_S, held_until: int | None = None, released_at: int | None = None,
-           next_run_at: int | None = None, next_image: str = "img") -> tuple[dict, Path]:
+           next_run_at: int | None = None, next_image: str = "img", wall: int | None = None,
+           ended: str = "false 0", upload_code: str = "200", oom_lines: int = 0) -> tuple[dict, Path]:
     """Every command the startup script calls, as a script that records what it was asked. `held_until`: the
     clock until which the VM's job renews its hold (None: no holder); `released_at`, when the job releases it;
     `next_run_at`, when the job's next run is handed to it (clock seconds)."""
@@ -47,7 +48,12 @@ def _shims(tmp: Path, *, delete_code: str, container_runs_s: int, timeout: int =
     log = tmp / "calls.log"
     clock = tmp / "clock"
     clock.write_text("1000")
-    (tmp / "run").write_text(f"r1|gs://b/in1|gs://b/out1|cfmesh|{timeout}|1|false||img")
+    # `wall`: the run value's last field (RUN-4's machine wall); None writes a value from before it
+    tail = "" if wall is None else f"|{wall}"
+    (tmp / "run").write_text(f"r1|gs://b/in1|gs://b/out1|cfmesh|{timeout}|1|false||img{tail}")
+    # how the container ended, as `docker inspect` says it (OOMKilled, exit code), and the kernel's log
+    (tmp / "ended").write_text(ended)
+    (tmp / "dmesg").write_text("")
     if next_run_at is not None:
         (tmp / "next").write_text(f"r2|gs://b/in2|gs://b/out2|cfmesh|{timeout}|1|false||{next_image}")
     hand_over = (f"[ -f {tmp}/next ] && [ \"$(< {clock})\" -ge {next_run_at} ] && mv {tmp}/next {tmp}/run\n"
@@ -64,6 +70,7 @@ def _shims(tmp: Path, *, delete_code: str, container_runs_s: int, timeout: int =
         "curl": f"""#!/bin/bash
 echo "curl $*" >> {log}
 case "$*" in
+  *upload/storage*) echo -n "{upload_code}" ;;
   *-X\\ DELETE*) echo -n "{delete_code}" ;;
   *instance/attributes/mesh-run*) cat {tmp}/run ;;
   *instance/attributes/hold-lease*) echo -n "{lease_url}" ;;
@@ -78,11 +85,18 @@ esac
         "docker": f"""#!/bin/bash
 echo "docker $*" >> {log}
 case "$1" in
-  run) echo $(( $(< {clock}) + {container_runs_s} )) > {tmp}/ends ;;
-  inspect) [ -f {tmp}/ends ] && [ "$(< {clock})" -lt "$(< {tmp}/ends)" ] ;;
+  run) echo $(( $(< {clock}) + {container_runs_s} )) > {tmp}/ends
+       for i in $(seq 1 {oom_lines}); do echo "Out of memory: Killed process 4242 (python)" >> {tmp}/dmesg; done ;;
+  inspect) if [ -f {tmp}/ends ] && [ "$(< {clock})" -lt "$(< {tmp}/ends)" ]; then up=true; else up=false; fi
+           case "$*" in
+             *State.Running*) echo "$up" ;;
+             *OOMKilled*) cat {tmp}/ended ;;
+             *) [ "$up" = true ] ;;
+           esac ;;
   stop|kill) rm -f {tmp}/ends ;;
 esac
 """,
+        "dmesg": f"#!/bin/bash\ncat {tmp}/dmesg\n",
         # time: `date +%s` reads the clock, and `sleep N` moves it on. Files are read with `$(< f)`, not `$(cat f)`:
         # a simulated hour is thousands of these calls, and a `cat` process for each made the startup script's run
         # take 25 s on a quiet Mac and pass its 60 s limit on a loaded one
@@ -148,7 +162,8 @@ def test_the_vm_carries_the_lifetime_backstop_past_its_own_deadline():
                            input_uri="gs://b/in", output_uri="gs://b/out", engine="cfmesh", timeout=1000, disk_gb=200)
     sched = body["scheduling"]
     assert sched["instanceTerminationAction"] == "DELETE"
-    assert int(sched["maxRunDuration"]["seconds"]) == 1000 + G.LIFETIME_MARGIN_S
+    # RUN-4: the VM stops a mesh at the machine's wall, never at the run's timeout - the lifetime is past that
+    assert int(sched["maxRunDuration"]["seconds"]) == G.machine_wall_s(1000) + G.LIFETIME_MARGIN_S
     assert G.CONTAINER_MARGIN_S < G.LIFETIME_MARGIN_S             # the VM ends itself first
 
 
@@ -420,7 +435,8 @@ def test_a_held_vm_is_named_by_its_job_and_machine_and_carries_its_hold():
     assert body["labels"]["job"] == "job-1"
     assert meta["hold-lease"].endswith("/o/vm-holds%2Fjob-1?alt=media")
     assert meta["mesh-run"].split("|")[1:5] == ["gs://b/in", "gs://b/out", "cfmesh", "1000"]
-    assert int(body["scheduling"]["maxRunDuration"]["seconds"]) == G.HOLD_LIFETIME_S
+    assert int(body["scheduling"]["maxRunDuration"]["seconds"]) == max(G.HOLD_LIFETIME_S, G.machine_wall_s(1000)
+                                                                       + G.LIFETIME_MARGIN_S)
 
 
 def test_a_held_vm_is_reused_only_while_up_with_room_for_the_run():
@@ -663,3 +679,58 @@ def test_a_held_vm_too_small_for_the_next_pass_workspace_is_replaced(gce):
     G.trigger_vm(input_uri="gs://b/in", output_uri="gs://b/op-2/out", engine="cfmesh", timeout=1000,
                  operation_key="op-2", decision={"machine": "n2-highmem-16", "workspace_gib": 400}, holder="job-1")
     assert not gce["handed"] and gce["deleted"][0][0] == name and gce["posted"][0]["name"] == name
+
+
+# ---------------------------------------------- the VM stops a mesh only at the machine's wall (RUN-4) ----
+# dev-areen job 4ee9e54f (10 Dec): a true-size propeller's hex core, still working in its second wrap 55 minutes in,
+# was stopped by its VM at the run's timeout (its 27-minute share of the run's clock) + CONTAINER_MARGIN_S, with no
+# result; the worker heard nothing for 20 minutes more and the job ended on "the service failed to take the job".
+
+
+def test_a_mesh_still_working_past_its_runs_timeout_is_not_stopped_by_its_vm(tmp_path):
+    # the run's timeout is 100 s, the machine's wall 20 h: a mesher working for 2 h is left to finish
+    calls = _run_startup(tmp_path, delete_code="200", container_runs_s=7200, timeout=100, wall=72000)
+    assert not any(c.startswith("docker stop") for c in calls)
+    assert any("exit, exit code 0" in c for c in calls if c.startswith("logger"))
+
+
+def test_the_run_value_carries_the_machines_wall_apart_from_the_meshers_timeout():
+    from meshpipeline.contracts.native_time import VM_WALL_S
+    value = G.run_value(input_uri="gs://b/in", output_uri="gs://b/out", engine="bodyfit", timeout=1620, contract="1",
+                        snapshots=False, ranks="", image="img")
+    fields = value.split("|")
+    assert fields[4] == "1620" and fields[9] == str(VM_WALL_S)
+    body = G.instance_body(name="mesh-big-x", zone="z", machine="c2d-standard-32", image="i", account="a",
+                           input_uri="gs://b/in", output_uri="gs://b/out", engine="bodyfit", timeout=1620, disk_gb=200)
+    assert int(body["scheduling"]["maxRunDuration"]["seconds"]) == VM_WALL_S + G.LIFETIME_MARGIN_S
+
+
+def test_a_container_that_ended_without_a_result_has_its_end_said_in_its_place(tmp_path):
+    calls = _run_startup(tmp_path, delete_code="200", container_runs_s=600, ended="false 1", wall=72000)
+    ups = [c for c in calls if "upload/storage" in c]
+    assert len(ups) == 1
+    # the result beside the run's output (artifact_keys.result_key_beside), the key's slashes encoded
+    assert "ifGenerationMatch=0" in ups[0] and "name=out1%2Fresult.json" in ups[0]
+    assert '"why": "exit"' in ups[0] and '"exit_code": "1"' in ups[0]
+
+
+def test_a_container_killed_out_of_memory_is_said_as_out_of_memory(tmp_path):
+    calls = _run_startup(tmp_path, delete_code="200", container_runs_s=600, ended="false 137", oom_lines=1,
+                         wall=72000)
+    ups = [c for c in calls if "upload/storage" in c]
+    assert ups and '"why": "out_of_memory"' in ups[0]
+    (tmp_path / "b").mkdir()
+    calls = _run_startup(tmp_path / "b", delete_code="200", container_runs_s=600, ended="true 137", wall=72000)
+    assert '"why": "out_of_memory"' in next(c for c in calls if "upload/storage" in c)
+
+
+def test_a_result_the_mesher_wrote_is_never_written_over(tmp_path):
+    # the upload is conditional (ifGenerationMatch=0): a result already there answers 412, and nothing is said
+    calls = _run_startup(tmp_path, delete_code="200", container_runs_s=60, ended="false 0", upload_code="412")
+    assert not any("said in its place" in c or "could not be written" in c for c in calls if c.startswith("logger"))
+
+
+def test_a_container_stopped_at_the_machines_wall_says_so(tmp_path):
+    calls = _run_startup(tmp_path, delete_code="200", container_runs_s=10 ** 9, timeout=100, wall=200)
+    assert any(c.startswith("docker stop") for c in calls)
+    assert '"why": "deadline"' in next(c for c in calls if "upload/storage" in c)

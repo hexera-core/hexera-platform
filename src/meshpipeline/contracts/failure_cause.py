@@ -357,6 +357,8 @@ def not_run_kind(error: object) -> str:
         return "uncollected"
     if "never-heard:" in said:
         return "never_heard"
+    if "gone:" in said and "out of memory" in said:
+        return "out_of_memory"
     if "gone:" in said:
         return "gone"
     if any(k in said for k in ("QUOTA", "quota", "ZONE_RESOURCE_POOL_EXHAUSTED", "RESOURCE_AVAILABILITY",
@@ -725,10 +727,22 @@ def _describe(cause: object, facts: Mapping | None = None, *,
                 return ("The mesher ran, but its result could not be brought back from the machine that ran it, "
                         "so there was no mesh to check. That is our failure, not your geometry's.",
                         f"You can run it again with nothing changed: {_RUN_AGAIN}.")
+            if kind == "out_of_memory":
+                # RUN-4: it RAN, and its machine ran out of memory part way - after the step up (RUN-3) found none
+                return ("The mesher was building your mesh when its machine ran out of memory part way through, so "
+                        "no mesh came back. Nothing about your part was found wrong: the mesh needed more memory than "
+                        "the machine had. That is our failure, not your geometry's.",
+                        f"You can run it again ({_RUN_AGAIN}); if it stops the same way, tell us.")
+            if kind == "gone":
+                # RUN-4: it RAN, then its machine stopped part way - never told as a run that was not started
+                return ("The mesher was building your mesh when its machine stopped part way through, so no mesh "
+                        "came back. Nothing about your part was found wrong. That is our failure, not your "
+                        "geometry's.",
+                        f"You can run it again with nothing changed: {_RUN_AGAIN}; if it stops the same way, tell "
+                        "us.")
             why = {"permission": " (it was refused permission)",
                    "capacity": " (no machine of that size was free, or our quota for them was used up)",
                    "never_heard": " (it was started but never began: it did not boot, or could not load the mesher)",
-                   "gone": " (the machine stopped answering part way through)",
                    }.get(kind, "")
             return (f"No mesh was built: {where} could not be started on our side{why}, so the mesher never ran. "
                     "Nothing about your part was found wrong. That is our failure, not your geometry's.",

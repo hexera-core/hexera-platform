@@ -345,6 +345,16 @@ def _no_mesh_cause(state, workspace, cause: str, facts: dict) -> tuple[str, dict
                                         "native_run": True}
         return FailureCause.ENGINE_TIMED_OUT.value, {**facts, "guard": guard}
     if last.get("never_started"):
+        # WHICH outage, as our side said it (never heard from, gone part way, out of memory): the stop says that,
+        # never "the service failed to take the job" for a mesher that worked for an hour (job 4ee9e54f, 10 Dec)
+        said = str(last.get("said") or "")
+        if said and not isinstance(facts.get("not_run"), dict):
+            try:
+                from meshpipeline.contracts import mesh_machine as _mm
+                where = str((_mm.read(workspace) or {}).get("where") or "")
+            except Exception:  # noqa: BLE001 - where it ran is a nicety of the words
+                where = ""
+            facts = {**facts, "not_run": {"error": said, "where": where}}
         return FailureCause.RUN_INFRASTRUCTURE.value, facts
     if last.get("uncollected"):
         return FailureCause.RUN_INFRASTRUCTURE.value, {**facts, "result_uncollected": True}
