@@ -436,6 +436,16 @@ def _loop_plan(gmsh, t: int, curves: list[int], face_mm: float, mm: float, why: 
         Q = np.vstack([_samples(gmsh, c, 32) for c in cl])
         gap_d = float(np.min(np.linalg.norm(P[:, None, :] - Q[None, :, :], axis=2))) if len(Q) * len(P) < 4e6 \
             else math.inf
+        if ROOM_EXACT:
+            # (SHMESH-169: at each curve's nearest point to the rim - 32 samples of a long plate edge read a hole 2 mm
+            # from it as 5 mm away, and its ring left a sliver 0.14 mm wide against the edge)
+            for c in cl:
+                try:
+                    on, _u = gmsh.model.getClosestPoint(1, int(c), P.ravel().tolist())
+                    gap_d = min(gap_d, float(np.linalg.norm(np.asarray(on, dtype=float).reshape(-1, 3) - P,
+                                                            axis=1).min()))
+                except Exception:  # noqa: BLE001 - the samples' reading stands
+                    pass
         length = [sum(float(gmsh.model.occ.getMass(1, c)) for c in x) for x in loops]
         is_outer = sum(float(gmsh.model.occ.getMass(1, c)) for c in cl) >= max(length) - 1e-12
         if is_outer or any(len(gmsh.model.getAdjacencies(1, c)[0]) > 1 for c in cl):
@@ -1387,8 +1397,7 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
                   if c not in w.hole]
         gap = math.inf
         for c in sorted(others):
-            p = _samples(gmsh, c, 64)
-            gap = min(gap, float(np.linalg.norm(p - w.centre, axis=1).min()))
+            gap = min(gap, _gap_to(gmsh, c, w.centre))
         limit = gap - WASHER_ROOM * w.out_mm / mm
         for o in found:
             if o is w or o.face != w.face:
@@ -1459,13 +1468,31 @@ def one_ring(w: Washer, mm: float, why: str) -> bool:
     return True
 
 
+#: SHMESH-169: a ring's room to an edge is read at the edge's nearest point, not its nearest of 64 samples (on a
+#: 300 mm plate edge the samples were 4.7 mm apart: a bolt hole 2 mm from the edge read 2.5 mm of room, and its ring
+#: was drawn across the edge)
+ROOM_EXACT = True
+
+
+def _gap_to(gmsh, c: int, p: np.ndarray) -> float:
+    """The distance from point p to curve c (model units): its nearest sample, then its exact nearest point."""
+    d = float(np.linalg.norm(_samples(gmsh, c, 64) - p, axis=1).min())
+    if ROOM_EXACT:
+        try:
+            on, _u = gmsh.model.getClosestPoint(1, int(c), [float(x) for x in p])
+            d = min(d, float(np.linalg.norm(np.asarray(on, dtype=float) - p)))
+        except Exception:  # noqa: BLE001 - the samples' reading stands
+            pass
+    return d
+
+
 def _room_of(gmsh, t: int, hole: list[int], centre: np.ndarray, r: float, others: list[tuple[np.ndarray, float]],
              mm: float) -> tuple[float, float, str]:
     """SHMESH-51: the room round a hole (mm from its centre): to the nearest other edge of its face, and the share of
     the way to each other hole of the face that is its own (by radius), with the nearest thing in words."""
     gap, near = math.inf, ""
     for c in sorted({abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False)} - set(hole)):
-        d = float(np.linalg.norm(_samples(gmsh, c, 64) - centre, axis=1).min())
+        d = _gap_to(gmsh, c, centre)
         if d < gap:
             on_hole = any(abs(float(np.linalg.norm(oc - centre)) - orr - d) <= 0.05 * max(orr, 1e-12) and
                           float(np.linalg.norm(_samples(gmsh, c, 4) - oc, axis=1).max()) <= 1.05 * orr
