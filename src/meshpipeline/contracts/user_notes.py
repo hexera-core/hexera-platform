@@ -619,6 +619,17 @@ def record_remark(workspace: Any, remark: Any, *, by: str, whole: bool = False) 
         logger.warning("user notes: could not keep %s's remark", by, exc_info=True)
 
 
+#: VER-mark24: what never reaches the user from a model's remark - the CAD's own ids ("Face_2", "ID_1", "Body_3") and
+#: talk of internal ids ("no feature ID can be assigned", c3 10 Dec)
+_INTERNAL = re.compile(r"\b(?:face|body|solid|shell|edge|part|id|zone|mid)_\d+\b|\bfeature id\b|\bzone id\b", re.I)
+
+
+def says_internal_ids(text: Any) -> bool:
+    """Whether a remark names the CAD's own ids or internal ids: such a model sentence is not shown (the rows and the
+    rules' own lines say the same place in plain words)."""
+    return bool(_INTERNAL.search(str(text or "")))
+
+
 def drop_remark(workspace: Any, *, by: str) -> None:
     """Take a step's remark out of the workspace: the step's work was set aside, so its line would tell the user
     of something that was not made. Best effort, as record_remark; nothing kept by that step is no change."""
@@ -686,7 +697,7 @@ def result_lines(remarks: Sequence[Any], *, consumer: str = "delivery") -> list[
 __all__ = ["ATTACHED_TEXT_MAX", "ATTACHMENT_KEYS", "FACE_KEYS", "carried", "for_browser", "shown", "COMMON_CONSUMERS", "CONSUMERS", "ENGINE_CONSUMERS", "GUIDANCE", "NOTES_FILE",
            "QUESTION", "REMARKS_FILE", "REMARK_DESCRIPTION", "ROUTE_CONSUMERS", "RULE_EVERY_ROUTE",
            "RULE_NEVER_FAILS", "RULE_VERBATIM", "SOURCE_CHAT", "SOURCE_CONSOLE", "SOURCE_SETTINGS", "answer",
-           "answers_now", "asked", "capture", "chat_block", "clean", "clicked", "context_block", "drop_remark", "is_skip", "make",
+           "answers_now", "asked", "capture", "chat_block", "clean", "clicked", "context_block", "drop_remark", "is_skip", "make", "says_internal_ids",
            "merge", "own_notes", "MAX_ANSWERS_CHARS", "PLAN_LEAD", "RULE_CHANGE_OF", "RULE_CLICK_ANSWERS", "said",
            "prompt_block", "SYSTEM_LEADS", "system_written",
            "read_remarks", "record_remark", "render", "result_lines", "workspace_block",

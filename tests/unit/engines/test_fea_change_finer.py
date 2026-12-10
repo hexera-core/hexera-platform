@@ -47,12 +47,12 @@ def test_the_size_step_of_the_words(words, step):
     assert CR.size_step(words) == step
 
 
-def test_the_accepted_reply_says_the_size_change_and_nothing_else_changes():
+def test_the_accepted_reply_says_the_size_change_and_that_the_rest_is_measured():
     f = CR.ChangeFacts(kind=CR.KIND_CHANGE, words="make the mesh finer around this hole only, nowhere else",
                        faces=[{"id": "Face_100", "label": "Face 100"}], marks=1, spots=1, last_run_minutes=3,
                        size_change=CR.SIZE_STEP_FINER)
-    assert CR.plain_reply(f) == ("Finer on Face 100 only, about half the size the last mesh had there, and "
-                                 "nothing else changes. Starting a new run; the last one took 3 min.")
+    assert CR.plain_reply(f) == ("Finer on Face 100 only, about half the size the last mesh had there. "
+                                 "The rest should stay as it is; I'll measure it and tell you if it moved. Starting a new run; the last one took 3 min.")
     d = f.as_dict()
     assert d["size_change_there"] == CR.SIZE_STEP_FINER
     from meshpipeline.agents.intake import change_reply

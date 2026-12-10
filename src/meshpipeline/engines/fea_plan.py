@@ -1664,8 +1664,11 @@ def _base_why(plan: Mapping) -> str:
         return "sized to the element count you asked for"
     if plan.get("user_sizes") and user_base(plan["user_sizes"]) is not None:
         whole = [v for v in plan["user_sizes"].values() if isinstance(v, Mapping) and not v.get("faces")]
-        scales = {float(v["scale"]) for v in whole if v.get("scale")}
-        if whole and len(scales) == 1 and all(v.get("scale") for v in whole):
+        # VER-mark16's step of a delivered mesh keeps its share as "rel_scale" (fea_requirements.whole_sizes): "a bit
+        # finer overall" was said "from the sizes you asked for" though no size was asked (c1, 10 Dec)
+        scale_of = lambda v: v.get("scale") or v.get("rel_scale")  # noqa: E731
+        scales = {float(scale_of(v)) for v in whole if scale_of(v)}
+        if whole and len(scales) == 1 and all(scale_of(v) for v in whole):
             # PLAN-fea-36: "finer" / "coarser" with no number asked no size: "from the sizes you asked for" beside a
             # "make the mesh a bit finer overall" named a size nobody gave (owner, 10 Dec)
             k = scales.pop()

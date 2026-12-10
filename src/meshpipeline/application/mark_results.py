@@ -6,7 +6,11 @@
 {"ordinal": n, "where": {"center_m", "radius_m", "faces": [labels]},
  "asked": {"kind", "size_mm", "metric", "words"},
  "status": "done" | "partly" | "not_done", "said": plain words,
- "measured": [{"what", "before", "after", "unit"}], "why_not": plain words when not done}
+ "measured": [{"what", "before", "after", "unit"}], "why_not": plain words when not done,
+ "try": what the user can try when not (fully) done, "elsewhere": {"said", "moved", "measured", "elements"} - what the
+ run measured away from the marks (VER-mark23), only when it measured it}
+
+VER-mark24: each sentence once, as a sentence (capital, full stop); the reason only when the line does not hold it.
 
 Only the marks of THIS change are rows (a change of a change carries the earlier marks' notes too; those were the last
 run's). A change sent with words and no mark ("make the mesh a bit finer overall") is one row of its own, ordinal 0:
@@ -57,8 +61,8 @@ def _words_row(state: Mapping, lines: list[str]) -> list[dict]:
     if said:
         row.update(status="done", said=" ".join(said))
     else:
-        row.update(status="not_done", said="", why_not="no step of this run said it acted on these words")
-    return [row]
+        row.update(status="not_done", said="", why_not="Nothing in this run acted on these words.")
+    return [_tidy(row)]
 
 
 def _asked(m: Mapping, n: Mapping) -> dict:
@@ -89,7 +93,7 @@ def rows(state: Mapping, *, remarks: list[str] | None = None) -> list[dict]:
         marks = _marks(state or {})
         lines = [str(x) for x in (remarks if remarks is not None else (state or {}).get("notes_remarks") or [])]
         if not marks:
-            return _words_row(state or {}, lines)
+            return _with_elsewhere(state or {}, _words_row(state or {}, lines))
         from meshpipeline.engines.mark_rework import read_results
         ws = str((state or {}).get("openfoam_workspace") or "")
         done = read_results(ws) if ws else []
@@ -111,22 +115,103 @@ def rows(state: Mapping, *, remarks: list[str] | None = None) -> list[dict]:
                 st = [str(r.get("status") or "not_done") for r in mine]
                 row["status"] = ("done" if all(s == "done" for s in st) else
                                  "not_done" if all(s == "not_done" for s in st) else "partly")
-                row["said"] = "; ".join(str(r.get("said") or "") for r in mine if r.get("said"))
+                row["said"] = _once([str(r.get("said") or "") for r in mine])
                 row["measured"] = [x for r in mine for x in r.get("measured") or ()]
                 why = [str(r.get("why") or "") for r in mine if r.get("status") == "not_done" and r.get("why")]
                 if why:
-                    row["why_not"] = "; ".join(why)
+                    row["why_not"] = _once(why)
             else:
                 said = _fea_line(lines, labels, row["asked"]["kind"])
                 if said:
-                    row.update(status="done", said=said, measured=[])
+                    row.update(status="done", said=_sentence(said), measured=[])
                 else:
-                    row.update(status="not_done", said="", measured=[],
-                               why_not="no step of this run said it acted at this mark")
-            out.append(row)
-        return out
+                    row.update(status="not_done", said="", measured=[], why_not=NOT_ACTED)
+            out.append(_tidy(row))
+        return _with_elsewhere(state or {}, out)
     except Exception:  # noqa: BLE001 - best effort (NOTE-3)
         return []
+
+
+# ----------------------------------------------------------------------------------------- the words ----
+#: VER-mark24: a "Not done" row's one plain reason when no step said why
+NOT_ACTED = "Nothing in this run acted on this mark."
+#: VER-mark24: what the user can try after a "Not done" or "Partly done", by what the mark asked
+TRY = {"finer": 'You can try typing a size here, for example "2 mm here".',
+       "size": 'You can try a different size here, or mark a smaller spot.',
+       "coarser": 'You can try typing a size here, for example "16 mm on this face".',
+       "quality": 'You can try "finer here": smaller elements there usually have better shapes.',
+       "layers": "You can try saying how many layers or how thin the first one should be, in mm.",
+       "words": "You can try saying it again with a size or a place, or mark the spot on the part."}
+
+
+def _sentence(s: str) -> str:
+    """One sentence as a person writes it: capital first letter, a full stop at the end."""
+    s = " ".join(str(s or "").split()).strip().rstrip(";,")
+    if not s:
+        return ""
+    s = s[:1].upper() + s[1:]
+    return s if s.endswith((".", "!", "?")) else s + "."
+
+
+def _clauses(s: str) -> list[str]:
+    """A line's "; "-separated clauses, never split inside brackets."""
+    out, depth, cur = [], 0, ""
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        depth += (ch == "(") - (ch == ")")
+        if depth <= 0 and s.startswith("; ", i):
+            out.append(cur)
+            cur, i = "", i + 2
+            continue
+        cur += ch
+        i += 1
+    return [*out, cur]
+
+
+def _once(parts: list[str]) -> str:
+    """The parts of several steps' lines, each said once (two steps that say the same place gave the row every
+    sentence twice, c5 10 Dec), as sentences."""
+    seen: list[str] = []
+    for p in parts:
+        for piece in _clauses(str(p or "")):
+            t = _sentence(piece)
+            if t and t.lower() not in (x.lower() for x in seen):
+                seen.append(t)
+    return " ".join(seen)
+
+
+def _tidy(row: dict) -> dict:
+    """VER-mark24: a row says each thing once - the reason only when the line does not already hold it - and a row
+    that is not done says what the user can try."""
+    said = _sentence(row.get("said") or "") if "said" in row else ""
+    why = _sentence(row.get("why_not") or "")
+    if why and said and (why.rstrip(".").lower() in said.lower() or said.rstrip(".").lower() in why.lower()):
+        why = "" if why.rstrip(".").lower() in said.lower() else why
+        if not why:
+            row.pop("why_not", None)
+    if "said" in row:
+        row["said"] = said
+    if why:
+        row["why_not"] = why
+    if row.get("status") in ("not_done", "partly"):
+        kind = str((row.get("asked") or {}).get("kind") or "words")
+        row["try"] = TRY.get(kind, TRY["words"])
+    return row
+
+
+def _with_elsewhere(state: Mapping, out: list[dict]) -> list[dict]:
+    """VER-mark23: every row carries what the run measured AWAY from the marks (engines/mark_measure.elsewhere), when it
+    measured it; nothing is said of elsewhere unmeasured."""
+    if not out:
+        return out
+    from meshpipeline.engines.mark_measure import read_elsewhere
+    ew = read_elsewhere(str(state.get("openfoam_workspace") or ""))
+    if ew:
+        for r in out:
+            r["elsewhere"] = {"said": ew["said"], "moved": bool(ew.get("moved")), "measured": bool(ew.get("measured")),
+                              "elements": ew.get("elements")}
+    return out
 
 
 __all__ = ["RULE", "STATUSES", "rows"]

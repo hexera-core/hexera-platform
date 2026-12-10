@@ -449,7 +449,7 @@ def plan(rows: list[dict], owners: list[str], record: Mapping, places: Mapping |
             p["held"] = bool(out["held"])
         elif not p["why"] and not p.get("edge"):
             # every face it means is sized by an area or an earlier phrase
-            p["why"] = "its faces are sized by another phrase of your notes"
+            p["why"] = "another part of your notes already sets the size there"
     for a, loc in zip(asks, local, strict=True):
         mine = [p for p in found if p["entry"] in a["entries"]]
         a["places"] = [j for j, p in enumerate(found) if p["entry"] in a["entries"] and (p["faces"] or p.get("edge"))]
@@ -561,7 +561,10 @@ def row(local_id, applied: Mapping | None, mesh) -> dict | None:
                     f"{_g(p['before_mm'])} to {_g(p['set_mm'])} mm; elements are about {_g(typical)} mm "
                     f"({n:,} elements)")
         if p.get("area") and p.get("cad_faces") and p["cad_faces"][0] < p["cad_faces"][1]:
-            line += f" (on {p['cad_faces'][0]} of its {p['cad_faces'][1]} CAD faces; the rest are only edges of the shell)"
+            # VER-mark24: plain words, no semicolon inside the brackets (the row splits its sentences there)
+            a, b = p["cad_faces"][0], p["cad_faces"][1]
+            line += (f" (only {a} of its {b} faces {'is' if a == 1 else 'are'} part of the shell surface, the "
+                     f"other{'' if b - a == 1 else 's'} only {'an edge' if b - a == 1 else 'edges'} of it)")
         if p.get("held"):
             line += "; that many elements would take longer than a shell mesh is given, so the nearest size that builds was used"
         if n and p["ask"] == "size" and typical < SMALLER_SHARE * lo and not p.get("edge"):

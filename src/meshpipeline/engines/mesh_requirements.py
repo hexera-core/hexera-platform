@@ -1407,8 +1407,10 @@ def unsized_words(req: Mapping | None) -> list[str]:
     for m in sorted({int(e.get("mark") or 0): e for e in (req or {}).get(MARK_UNSIZED) or []
                      if isinstance(e, Mapping)}.items()):
         k, e = m
+        # VER-mark23: what the mesh did elsewhere is said as measured (engines/mark_measure.elsewhere), never assumed
+        # here ("no element size was changed ... anywhere else" beside 32 % fewer elements, c4 10 Dec)
         out.append(f"From your marks: at mark {k} you asked for {_UNSIZED_ASKED.get(str(e.get('kind')), 'no size')}, "
-                   "so no element size was changed for it - there or anywhere else.")
+                   "so no element size was set for it.")
     return out
 
 

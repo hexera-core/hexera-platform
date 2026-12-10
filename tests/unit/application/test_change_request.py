@@ -201,9 +201,9 @@ async def test_a_change_request_starts_a_new_run_without_asking_the_reviewer():
     assert payload["user_notes"][-1]["text"] == _OWNER_WORDS
     assert [f["id"] for f in payload["user_notes"][-1]["faces"]] == ["Face_1", "Face_2"]
     # the model is down: the code sentence, which says where, the size step ("finer": half what the last mesh had
-    # there, PLAN-fea-36 on a change request), that nothing else changes, the new run and its time
+    # there, PLAN-fea-36 on a change request), that the rest is measured after (VER-mark23), the new run and its time
     assert got["reply"] == ("Finer on the flat face, 100 × 100 mm, the flat face, 10 × 10 mm only, about half "
-                            "the size the last mesh had there, and nothing else changes. Starting a new run; the last "
+                            "the size the last mesh had there. The rest should stay as it is; I'll measure it and tell you if it moved. Starting a new run; the last "
                             "one took 29 min.")
     # VER-9: the note carries the run it was asked on, so "finer" is against that mesh
     assert payload["user_notes"][-1]["change_of"] == str(_PARENT)

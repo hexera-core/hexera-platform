@@ -89,6 +89,9 @@ def write_asks(ws, notes, picked: Mapping | None = None, req: Mapping | None = N
         out.append({**m, "faces": [str(f.get("id")) for f in n.get("faces") or ()],
                     "labels": [str(f.get("label") or "") for f in n.get("faces") or ()],
                     **({"picked": files[k]} if k in files else {}), **({"local_id": ids[k]} if k in ids else {}),
+                    # VER-mark23: the job the mark was made on, so a mark that sets no size (better quality here)
+                    # still has its "elsewhere" measured against that job's mesh
+                    **({"change_of": str(n["change_of"])} if n.get("change_of") else {}),
                     "words": str(n.get("text") or "")})
     (ws / RESULTS).unlink(missing_ok=True)
     if out:

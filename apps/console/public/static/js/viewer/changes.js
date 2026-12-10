@@ -6,7 +6,7 @@
 // dispute.js's; which CAD face is under a click is the server's (endpoints.faceOnMesh).
 
 import { esc } from "../core/format.js";
-import { faceOnMesh, getSurface } from "../api/endpoints.js";
+import { faceOnMesh, getJob, getSurface } from "../api/endpoints.js";
 import { lightOn } from "./face_pick.js";
 import { b64f32, b64u32 } from "./scene/vtk_load.js";
 import { sendChange } from "./dispute.js";
@@ -34,6 +34,37 @@ const ASK_PLACEHOLDER = "What should change?";
 const MORE_PLACEHOLDER = "Anything else? (optional)";
 
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** The spot's size beside the slider, as the row says it: across (twice the radius). */
+export function spotAcross(fmtR, r) { return `${fmtR(r * 2)} across`; }
+
+/** One sentence as a person writes it: capital first letter, full stop at the end ("Not done. the face" - 10 Dec). */
+export function sentence(s) {
+  const t = String(s || "").replace(/\s+/g, " ").trim().replace(/[;,]+$/, "");
+  if (!t) return "";
+  return cap(t) + (/[.!?]$/.test(t) ? "" : ".");
+}
+
+/** A changed place's row in words: the lead, what was measured, the reason only when the line does not already say
+ *  it, what to try when it was not done, and what moved elsewhere - each once (VER-mark24, VER-mark23). */
+export function rowWords(r) {
+  const st = String((r && r.status) || "");
+  const lead = st === "not_done" ? "Not done." : st === "partly" ? "Partly done." : "";
+  const said = sentence(r && r.said);
+  let why = st !== "done" ? sentence(r && r.why_not) : "";
+  if (why && said.toLowerCase().includes(why.replace(/\.$/, "").toLowerCase())) why = "";
+  const main = [lead, said, why, st !== "done" ? sentence(r && r.try) : ""].filter(Boolean).join(" ");
+  return { main, elsewhere: sentence(r && r.elsewhere && r.elsewhere.said), moved: !!(r && r.elsewhere && r.elsewhere.moved) };
+}
+
+/** VER-mark23: the counts of two meshes, said when the server measured nothing elsewhere - measured, never assumed. */
+export function countsWords(before, after) {
+  const b = Math.round(Number(before) || 0), a = Math.round(Number(after) || 0);
+  if (!b || !a) return "";
+  const n = (v) => v.toLocaleString("en-US");
+  if (Math.abs(a / b - 1) < 0.05) return `Elsewhere: about the same element count, ${n(b)} -> ${n(a)}.`;
+  return `Elsewhere: the mesh got ${a < b ? "coarser" : "finer"}, ${n(b)} -> ${n(a)} elements.`;
+}
 const rgbOf = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
 
 /** Where a boundary is, in plain words, from its name - never the name itself. */
@@ -62,7 +93,8 @@ function askOf(it) { return it.note || (it.ask ? ASK_WORDS[it.ask] : ""); }
 /** The user's own message for the chat: one line per mark, then the words for everything. */
 export function saidOf(items, comment) {
   const lines = items.map((it, i) => {
-    const a = askOf(it);
+    // a button's words mid-line read as words, not a title ("Flat face: Coarser here" - 10 Dec)
+    const a = it.note || (it.ask ? ASK_WORDS[it.ask].toLowerCase() : "");
     return `${i + 1}. ${it.label}${a ? ": " + a : ""}`;
   });
   if (comment) lines.push(items.length ? `Anything else: ${comment}` : comment);
@@ -125,7 +157,8 @@ export function bindChanges(ctx) {
   }
   faceBtn.onclick = () => setMode(mode === "face" ? null : "face");
   spotBtn.onclick = () => setMode(mode === "spot" ? null : "spot");
-  sizeEl.oninput = () => { sizeLbl.textContent = ctx.fmtR(ctx.worldR()); };
+  // the spot's size is said as its row says it - across, not the radius ("13 mm" beside "about 26 mm across", 10 Dec)
+  sizeEl.oninput = () => { sizeLbl.textContent = spotAcross(ctx.fmtR, ctx.worldR()); };
 
   function facesOff() {
     faces = false; faceBtn.hidden = true;
@@ -364,7 +397,7 @@ export function bindChanges(ctx) {
   /* the size readout follows the zoom */
   ctx.overlay.each(() => {
     const r = ctx.worldR();
-    if (!lastR || Math.abs(r - lastR) > lastR * 0.02) { lastR = r; sizeLbl.textContent = ctx.fmtR(r); }
+    if (!lastR || Math.abs(r - lastR) > lastR * 0.02) { lastR = r; sizeLbl.textContent = spotAcross(ctx.fmtR, r); }
   });
 
   /* ---------- the mesh a change delivered: what changed, where ---------- */
@@ -421,7 +454,9 @@ function showDone(ctx, { flyTo }) {
     const where = (r && r.where) || {};
     const c = m ? [m.x, m.y, m.z] : Array.isArray(where.center_m) ? where.center_m.map((v) => v * toMesh) : null;
     const rad = m ? m.r : Number(where.radius_m) * toMesh || 0;
-    const label = m ? m.label : (where.faces && where.faces.length ? faceWords(where.faces[0].label) : "The place you marked");
+    // a change sent in words alone is about the whole mesh: never "The place you marked" with no mark (c1, 10 Dec)
+    const label = m ? m.label : where.whole ? "The whole mesh"
+      : (where.faces && where.faces.length ? faceWords(where.faces[0].label || where.faces[0]) : "The place you marked");
     const asked = m ? (m.note || ASK_WORDS[m.ask] || "") : ((r && r.asked && (r.asked.words || ASK_WORDS[r.asked.kind])) || "");
     rows.push({ n: i + 1, c, rad, nrm: m && m.nrm, light: m && m.light, col: (m && m.col) || COLS[i % COLS.length], label, asked, r });
   }
@@ -445,18 +480,34 @@ function showDone(ctx, { flyTo }) {
   rw.render();
   const line = (row) => {
     const r = row.r;
-    if (!r) return `<p class="d-said">${row.asked ? "You asked: " + esc(cap(row.asked)) + "." : "Changed as you asked."}</p>`;
+    if (!r) return `<p class="d-said">${row.asked ? "You asked: " + esc(sentence(row.asked)) : "Changed as you asked."}</p>`
+      + (elseWords ? `<p class="d-said d-else">${esc(elseWords)}</p>` : "");
     const st = String(r.status || "");
-    const lead = st === "not_done" ? "Not done. " : st === "partly" ? "Partly done. " : "";
-    const why = st !== "done" && r.why_not ? ` ${esc(r.why_not)}` : "";
-    return `<p class="d-said ${st === "not_done" ? "d-no" : st === "partly" ? "d-part" : ""}">${esc(lead)}${esc(r.said || "")}${why}</p>`;
+    const w = rowWords(r);
+    const other = w.elsewhere || elseWords;
+    return `<p class="d-said ${st === "not_done" ? "d-no" : st === "partly" ? "d-part" : ""}">${esc(w.main)}</p>`
+      + (other ? `<p class="d-said d-else${w.moved ? " d-part" : ""}">${esc(other)}</p>` : "");
   };
+  // VER-mark23: no measure from the server -> the two meshes' element counts, measured (the job records), when known
+  let elseWords = "";
   sec.innerHTML = `<div class="v-sec-h d-head"><span>Your change</span>${opts.replaces
       ? `<span class="d-ba" role="group" aria-label="Before or after"><button type="button" class="d-b" data-ba="before" aria-pressed="false">Before</button><button type="button" class="d-b on" data-ba="after" aria-pressed="true">After</button></span>` : ""}</div>`
     + rows.map((row) => `<div class="d-row"><span class="v-chip" style="background:${row.col}">${row.n}</span>
         <div class="d-body"><div class="f-title">${esc(row.label)}</div>${line(row)}</div>
         ${row.c ? `<button type="button" class="v-btn v-quiet d-show" data-n="${row.n}">Show</button>` : ""}</div>`).join("");
   sec.hidden = false;
+  if (opts.replaces && !rows.some((row) => row.r && row.r.elsewhere)) {
+    const cells = (d) => d && d.final_result && d.final_result.mesh_size && d.final_result.mesh_size.cells;
+    Promise.all([getJob(opts.replaces, { throwOnError: false }), getJob(job, { throwOnError: false })])
+      .then(([a, b]) => {
+        elseWords = countsWords(cells(a), cells(b));
+        if (!elseWords) return;
+        sec.querySelectorAll(".d-body").forEach((el) => {
+          if (el.querySelector(".d-else")) return;
+          const p = document.createElement("p"); p.className = "d-said d-else"; p.textContent = elseWords; el.appendChild(p);
+        });
+      }).catch(() => {});
+  }
   sec.querySelectorAll(".d-show").forEach((b) => {
     b.onclick = () => { const row = rows[Number(b.dataset.n) - 1]; flyTo(row.c, Math.max(row.rad, 1e-6)); };
   });

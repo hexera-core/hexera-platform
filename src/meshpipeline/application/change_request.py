@@ -441,6 +441,12 @@ def minutes_of(started, ended) -> int | None:
 
 
 # ------------------------------------------------------------------------------------- what is said ----
+#: VER-mark23: what a change promises about the rest of the mesh - the part is meshed again as a whole, so the rest
+#: can move (c2, 10 Dec: 61 % of the elements went while the reply said "Everything else stays as it was"); the result
+#: measures it (engines/mark_measure.elsewhere)
+REST_OF_MESH = ("the rest of the mesh is meant to stay as it is, but the whole part is meshed again, so it can move a little; the result will measure it and say if it did")
+#: ...and the code sentence that says it
+REST_SAID = "The rest should stay as it is; I'll measure it and tell you if it moved."
 @dataclass
 class ChangeFacts:
     """What the system really did with the request - the reply is written from this and checked against it."""
@@ -476,7 +482,7 @@ class ChangeFacts:
         out: dict[str, Any] = {
             "message": {"words": self.words, "faces_picked": [_plain(f) for f in self.faces]},
             "what_happens": {KIND_CHANGE: "a new run of the same part starts now, with their words as a requirement "
-                                          "on the faces they marked and nothing else changed",
+                                          "on the faces they marked; " + REST_OF_MESH,
                              KIND_ASK: "nothing starts: no mark is on the part, so we ask them to mark the spot on "
                                        "the part again",
                              KIND_REVIEW: "a second look at the delivered mesh starts now, at the spots they marked; "
@@ -489,18 +495,18 @@ class ChangeFacts:
         if self.kind == KIND_REVIEW:
             out["second_look"] = {"where": self.where() or "where they marked it",
                                   "finer_there_if_nothing_found": bool(self.faces),
-                                  "everything_else_kept": True}
+                                  "rest_of_mesh": REST_OF_MESH}
         elif self.kind == KIND_CHANGE and self.each_mark:
             # VER-mark1 / VER-mark3: each mark's own ask, on its own place - said mark by mark, never merged
             out["applied"] = [{"mark": m["mark"], "what": m["asked"], "where": m.get("where") or "the spot they marked",
                                "place": "they marked it on the model"} for m in self.each_mark]
-            out["nothing_else_changes"] = True
-            out["how"] = ("each mark's ask is met at that mark only; the rest of the mesh keeps its treatment; the "
-                          "result will say, mark by mark, what was measured there before and after")
+            out["rest_of_mesh"] = REST_OF_MESH
+            out["how"] = ("each mark's ask is aimed at that mark only; the result will say, mark by mark, what was "
+                          "measured there before and after, and what moved elsewhere")
         elif self.kind == KIND_CHANGE and self.faces:
             out["applied"] = [{"what": "what their words ask", "where": self.where(),
                                "place": "they marked it on the model"}]
-            out["nothing_else_changes"] = True
+            out["rest_of_mesh"] = REST_OF_MESH
             if self.size_change:
                 out["size_change_there"] = self.size_change
         elif self.kind == KIND_CHANGE:
@@ -582,13 +588,13 @@ def plain_reply(f: ChangeFacts) -> str:
     if f.each_mark:
         parts = [f"mark {m['mark']}: {m['asked']}" + (f" on {m['where']}" if m.get("where") else "")
                  for m in f.each_mark[:6]]
-        out = ["I'll do this at your marks only - " + "; ".join(parts) + ". Everything else stays as it was."]
+        out = ["I'll do this at your marks only - " + "; ".join(parts) + ". " + REST_SAID]
     elif f.faces and f.size_change:
         step = "coarser" if f.size_change == SIZE_STEP_COARSER else "finer"
         # CHAT-new2: what changes, never filler in front of it
-        out = [f"{step.capitalize()} on {f.where()} only, {f.size_change}, and nothing else changes."]
+        out = [f"{step.capitalize()} on {f.where()} only, {f.size_change}. {REST_SAID}"]
     elif f.faces:
-        out = [f"I'll make that change on {f.where()} only, and nothing else changes."]
+        out = [f"I'll make that change on {f.where()} only. {REST_SAID}"]
     else:
         out = ["I've kept that as a requirement of the new run, and the result will say what came of it."]
     if f.marks_lost:

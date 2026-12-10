@@ -260,7 +260,7 @@ def test_one_click_asks_need_no_typing_and_a_mark_with_no_ask_is_named(live, tmp
     assert ask["comment"] == "" and [f.get("ask") for f in ask["flags"]] == ["coarser", None], ask
     assert ask["flags"][1]["note"] == "keep the layers here", ask
     chat = _chat(live)
-    assert "1. Spot on the outlet: Coarser here" in chat and "2. Spot on the inlet: keep the layers here" in chat, chat
+    assert "1. Spot on the outlet: coarser here" in chat and "2. Spot on the inlet: keep the layers here" in chat, chat
     # ESCAPE from inside the box drops the change being written; CANCEL does the same
     live.evaluate(f"document.getElementById('v-ask-{OLD}').focus()")
     live.evaluate(f"""document.getElementById('v-ask-{OLD}').dispatchEvent(
@@ -288,7 +288,7 @@ def test_picking_a_face_names_it_in_plain_words_and_a_second_click_drops_it(live
     live.wait_for("window.__asks.length === 1", what="the ask sent")
     flag = live.evaluate("window.__asks[0]")["flags"][0]
     assert flag["faces"] == [{"id": "Face_3", "label": "Face 3 · round Ø15 mm"}] and flag["ask"] == "finer", flag
-    assert "1. Round Ø15 mm face: Finer here" in _chat(live)
+    assert "1. Round Ø15 mm face: finer here" in _chat(live)
     assert_clean(live, "picking a face")
 
 
