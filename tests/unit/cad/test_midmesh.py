@@ -83,6 +83,16 @@ def test_the_judgement_calls_take_facts_and_return_one_choice():
     assert mm.corner_move_ok(1.5) and not mm.corner_move_ok(10.0)
     assert mm.too_thick(mm.ThickFacts(thickness_mm=12.0, median_mm=3.0, width_mm=8.0))
     assert not mm.too_thick(mm.ThickFacts(thickness_mm=4.0, median_mm=4.0, width_mm=3.0, alone=False))
+    assert mm.swap_to_partner(mm.SwapFacts(master_meshes=False, partner_meshes=True, partner_alone=True))
+    assert not mm.swap_to_partner(mm.SwapFacts(master_meshes=False, partner_meshes=False, partner_alone=True))
+
+
+def test_a_master_face_that_does_not_mesh_gives_its_place_to_its_partner():
+    master = {0, 2}
+    partners = {0: {1}, 1: {0}, 2: {3}, 3: {2}}
+    notes, counts = [], {}
+    mm._swap_unmeshable([None] * 4, master, partners, lambda fs, ids: {i for i in ids if i != 0}, notes, counts)
+    assert master == {1, 2} and counts["swapped_to_partner"] == 1
     assert not mm.too_thick(mm.ThickFacts(thickness_mm=3.0, median_mm=3.0, width_mm=40.0))
 
 

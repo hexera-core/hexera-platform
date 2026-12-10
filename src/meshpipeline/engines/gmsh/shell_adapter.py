@@ -8090,7 +8090,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                         if feat_off:
                             clean_done["feature_steps"]["off"] = f"the quad route failed with them ({feat_off})"
                 except Exception as exc:
-                    raise _WholeRefused({"why": {f"the quad re-mesh failed ({type(exc).__name__})": 1}}) from exc
+                    raise _WholeRefused({"why": {f"the quad re-mesh failed ({type(exc).__name__}: {str(exc)[:160]})": 1}}) from exc
             elif SQQ.REGION:
                 low_c = (sizing or {}).get("low_mm")
                 high_c = (sizing or {}).get("high_mm")
@@ -8106,7 +8106,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     if not whole_clean:
                         raise
                     # (SHMESH-116: the whole route failing is a refusal - the part is meshed as before)
-                    raise _WholeRefused({"why": {f"the quad re-mesh failed ({type(exc).__name__})": 1}}) from exc
+                    raise _WholeRefused({"why": {f"the quad re-mesh failed ({type(exc).__name__}: {str(exc)[:160]})": 1}}) from exc
             else:
                 clean_done = SQQ.remesh(gmsh, clean_faces, clean_sizes)
             if whole_clean and int(clean_done.get("kept") or 0) < WHOLE_KEEP * len(clean_faces):

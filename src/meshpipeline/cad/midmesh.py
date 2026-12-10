@@ -157,6 +157,21 @@ class ThickFacts:
     alone: bool = True
 
 
+@dataclass(frozen=True)
+class SwapFacts:
+    """MIDMESH-8: a master face the mesher could not mesh alone: whether its partners mesh, and whether they pair with
+    nothing else on the skin."""
+    master_meshes: bool
+    partner_meshes: bool
+    partner_alone: bool
+
+
+def swap_to_partner(f: SwapFacts) -> bool:
+    """MIDMESH-8: True when the wall is meshed from its other side (its nodes then move the other way: the same
+    mid-surface) - the face does not mesh, its partners do, and taking them puts no wall's two sides on the skin."""
+    return (not f.master_meshes) and f.partner_meshes and f.partner_alone
+
+
 def too_thick(f: ThickFacts) -> bool:
     """MIDMESH-7: True when the pair stands alone and is no plate (its wall more than THICK_WIDTH of its width): its
     faces are left out, and the run says so. A narrow pair joined to other walls is a strip of a bigger wall (a bend's
@@ -589,7 +604,32 @@ def _thick_pairs(faces: list, pairs: list[tuple[int, int, float]], mm: float, t_
     return out
 
 
-def plan(shape, *, mm_per_unit: float) -> Plan:
+def _swap_unmeshable(faces: list, master: set[int], partners: dict[int, set[int]], meshes, notes: list[str],
+                     counts: dict) -> None:
+    """MIDMESH-8: master faces the mesher cannot mesh (`meshes(faces, ids)` -> the ids that mesh) give their place on
+    the skin to their partners when swap_to_partner() says so; the run says how many."""
+    bad = set(master) - set(meshes(faces, sorted(master)))
+    if not bad:
+        return
+    cand = sorted({o for k in bad for o in partners.get(k, set())} - master)
+    good = set(meshes(faces, cand)) if cand else set()
+    swapped = []
+    for k in sorted(bad):
+        ps = partners.get(k, set())
+        # a partner that also pairs with another master face would put both sides of that wall on the skin
+        clean = all(partners.get(o, set()) <= (bad | (set(partners) - master)) for o in ps)
+        if swap_to_partner(SwapFacts(master_meshes=False, partner_meshes=bool(ps) and ps <= good,
+                                     partner_alone=clean)):
+            master.discard(k)
+            master |= ps
+            swapped.append(k)
+    counts["unmeshable_master"] = len(bad)
+    counts["swapped_to_partner"] = len(swapped)
+    notes.append(f"{len(bad)} master face(s) could not be meshed alone; {len(swapped)} gave their place to the wall's "
+                 "other side (MIDMESH-8)")
+
+
+def plan(shape, *, mm_per_unit: float, meshes=None) -> Plan:
     """MIDMESH-1/2/7 for a part (a solid or loose skins): pairs, the master side, rims and faces left out."""
     from meshpipeline.cad import two_skins as ts
 
@@ -647,6 +687,8 @@ def plan(shape, *, mm_per_unit: float) -> Plan:
                     continue
                 links.append((i, j, BRIDGE_WEIGHT * min(nb[u][i], nb[u][j])))
     master, counts = choose_sides(len(faces), [(a, b) for a, b, _ in pairs], links, areas)
+    if meshes is not None:
+        _swap_unmeshable(faces, master, partners, lambda fs, ids: meshes(fs, ids, t), notes, counts)
     p_ = Plan(faces=faces, mm=mm, t_med=t, pairs=pairs, partners=partners, master=master, rims=unpaired_narrow,
               left=set(got.left), adjacency=adj, areas=areas, counts=counts, notes=notes)
     _junctions(p_, nb, step)

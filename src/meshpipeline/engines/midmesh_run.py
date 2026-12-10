@@ -149,7 +149,8 @@ def run(workspace: Path | str, path: Path | str, *, mm_per_unit: float = 1.0, re
     rec: dict = {"rule": mm.RULE, "made": False, "part": str(path)}
     try:
         shape = read_cad(Path(path))
-        p = mm.plan(shape, mm_per_unit=mm_per_unit)
+        asked = size_mm or ((requirements or {}).get("sizes") or {}).get("global_mm")
+        p = mm.plan(shape, mm_per_unit=mm_per_unit, meshes=face_mesher(asked, mm_per_unit) if PROBE_S > 0 else None)
         rec["plan"] = p.summary()
         rec["plan_s"] = round(time.time() - started, 1)
         if not p.master:
@@ -236,6 +237,78 @@ def write_midsurface(p, ws: Path) -> dict:
     except Exception as exc:  # noqa: BLE001 - the file is written; the measure is said missing
         out["node_gap_mm"] = f"not read: {type(exc).__name__}"
     return out
+
+
+#: MIDMESH-8: each master face is meshed alone first (the product's 2D algorithm and recombination, the run's size),
+#: in forked children PROBE_PAR at a time, each stopped after PROBE_S: a face that hangs or fails is swapped
+PROBE_S = 30.0
+PROBE_PAR = 8
+
+
+def _probe_one(face, size: float, path: str) -> None:
+    """In a forked child: mesh one face alone; exit 0 when it made elements."""
+    import os
+
+    code = 1
+    try:
+        import gmsh
+        from OCP.BRepTools import BRepTools
+
+        from meshpipeline.engines.gmsh import shell_adapter as SA
+
+        BRepTools.Write_s(face, path)
+        gmsh.initialize(["-noenv"], readConfigFiles=False)
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.occ.importShapes(path)
+        gmsh.model.occ.synchronize()
+        gmsh.option.setNumber("Mesh.MeshSizeMin", 0.5 * size)
+        gmsh.option.setNumber("Mesh.MeshSizeMax", size)
+        gmsh.option.setNumber("Mesh.Algorithm", SA.ALGORITHM)
+        gmsh.option.setNumber("Mesh.RecombineAll", 1)
+        gmsh.option.setNumber("Mesh.RecombinationAlgorithm", SA.RECOMBINATION)
+        gmsh.model.mesh.generate(2)
+        _t, tags, _n = gmsh.model.mesh.getElements(2)
+        code = 0 if sum(len(x) for x in tags) > 0 else 1
+    except Exception:  # noqa: BLE001, S110 - a face that throws does not mesh
+        code = 1
+    os._exit(code)
+
+
+def face_mesher(size_mm: float | None, mm_per_unit: float):
+    """MIDMESH-8: meshes(faces, ids, t_mm) -> the ids whose face meshes alone within PROBE_S at the run's size (the
+    size asked, else two walls) (Linux fork; elsewhere every face is taken to mesh)."""
+    import multiprocessing as mp
+    import tempfile
+
+    def meshes(faces: list, ids: list[int], t_mm: float) -> set[int]:
+        if "fork" not in mp.get_all_start_methods() or not ids:
+            return set(ids)
+        size = float(size_mm or 2.0 * t_mm) / float(mm_per_unit)
+        ctx = mp.get_context("fork")
+        ok: set[int] = set()
+        with tempfile.TemporaryDirectory(prefix="midmesh_probe_") as d:
+            todo = list(ids)
+            running: dict[int, tuple] = {}
+            while todo or running:
+                while todo and len(running) < PROBE_PAR:
+                    k = todo.pop(0)
+                    pr = ctx.Process(target=_probe_one, args=(faces[k], size, f"{d}/f{k}.brep"))
+                    pr.start()
+                    running[k] = (pr, time.monotonic())
+                for k, (pr, t0) in list(running.items()):
+                    if not pr.is_alive():
+                        pr.join()
+                        if pr.exitcode == 0:
+                            ok.add(k)
+                        del running[k]
+                    elif time.monotonic() - t0 > PROBE_S:
+                        pr.kill()
+                        pr.join()
+                        del running[k]
+                time.sleep(0.05)
+        return ok
+
+    return meshes
 
 
 def main(argv: list[str] | None = None) -> int:
