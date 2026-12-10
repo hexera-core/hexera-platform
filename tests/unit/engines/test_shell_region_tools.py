@@ -584,3 +584,59 @@ def test_hole_grid_sets_the_hole_in_a_box_of_rows_run_straight_through_the_loop(
     assert info["rim"] == 2 * (di + dj) and 12 <= info["rim"] <= 24 and info["tidy"]
     # (every cell a quad that does not fold; every loop node keeps its place)
     assert RT._quad_worst(np.asarray([[P[k[1]] if isinstance(k, tuple) else uv[k] for k in q] for q in quads])) < 60
+
+
+def _two_hole_plate():
+    """A 16 x 10 plate of 1 mm quads with two round holes (12 rim nodes, r 1 mm) at (5.5, 5) and (10, 5) - 2.5 mm
+    apart rim to rim - the cells within 1.6 mm of either gone, the gaps filled with triangles (a knotty patch)."""
+    from matplotlib.path import Path as MP
+    from scipy.spatial import Delaunay
+    mp = _plate(16, 10, tri_block=((0, 0), (0, 0)))
+    X = mp.xyz.copy()
+    cs = [np.array([5.5, 5.0]), np.array([10.0, 5.0])]
+    cq = np.asarray([X[q].mean(axis=0)[:2] for q in mp.quads])
+    keep = [i for i in range(len(mp.quads)) if min(np.linalg.norm(cq[i] - c) for c in cs) > 1.6]
+    used = sorted({v for i in keep for v in mp.quads[i]})
+    rings = [np.asarray([(c[0] + np.cos(a), c[1] + np.sin(a), 0.0) for a in np.linspace(0, 2 * np.pi, 12,
+                                                                                           endpoint=False)])
+             for c in cs]
+    Q = mp.quads[keep]
+    bnd = [v for v in used if min(np.linalg.norm(X[v][:2] - c) for c in cs) < 2.8]
+    ring = np.vstack(rings)
+    pts = np.vstack([X[bnd][:, :2], ring[:, :2]])
+    polys = [X[q][:, :2] for q in Q]
+    ok = []
+    for t in Delaunay(pts).simplices:
+        cc = pts[t].mean(axis=0)
+        if min(np.linalg.norm(cc - c) for c in cs) < 1.0 or any(
+                MP(p).contains_point(cc) for p in polys if np.linalg.norm(p.mean(axis=0) - cc) < 1.5):
+            continue
+        # (no triangle spanning a hole: all three corners on one rim)
+        if all(i >= len(bnd) for i in t) and len({(i - len(bnd)) // 12 for i in t}) == 1:
+            continue
+        ok.append(t)
+    nid = dict(enumerate(bnd)) | {len(bnd) + i: len(X) + i for i in range(len(ring))}
+    xyz = np.vstack([X, ring])
+    T = np.asarray([[nid[int(a_)] for a_ in t] for t in ok])
+    k = len(Q) + len(T)
+    return ShellMesh(xyz=xyz, quads=Q, trias=T, wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k), len(X)
+
+
+def test_two_holes_close_together_are_laid_in_one_zone_each_in_its_own_box():
+    mesh, r0 = _two_hole_plate()
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": [r0], "rings": 2})
+    assert res.ok and res.frozen_ok, res.note
+    assert "2 holes close together set in one zone" in res.note, res.note
+    assert res.after["trias"] == 0 and res.limits_after["past"] <= res.limits_before["past"], res.note
+    # (both holes ringed: every node of the first ring round each rim has four quads round it)
+    conn = RT._conn(res.mesh)
+    ne = RT._node_elems(conn)
+    X = res.mesh.xyz
+    rims = [lp for lp in RT._loops(conn, frozenset(range(len(conn))))
+            if min(np.linalg.norm(X[lp].mean(axis=0)[:2] - c) for c in ((5.5, 5.0), (10.0, 5.0))) < 0.2]
+    assert len(rims) == 2
+    for r in rims:
+        hole = set(r)
+        r1 = {e for e in range(len(conn)) if set(conn[e]) & hole}
+        n1 = {v for e in r1 for v in conn[e]} - hole
+        assert all(len(conn[e]) == 4 for e in r1) and all(len(ne[v]) == 4 for v in n1), res.note
