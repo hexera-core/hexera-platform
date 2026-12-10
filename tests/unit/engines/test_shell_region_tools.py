@@ -336,20 +336,18 @@ def test_resplit_one_side_makes_plain_rows_and_relays_the_row_beyond():
     mesh, ids = _block(12, 4, 2, below=2)
     anyr = RT.apply_tool(mesh, flat, "remesh_rows", {"region": ids, "may_resplit_side": "any"})
     assert anyr.ok and anyr.frozen_ok and anyr.after["trias"] == 0, anyr.note     # (its choice: the free top edge)
-    # (the row beyond relaid 12 -> 4 in one row: a 3:1 cell's top quad sits at Nastran's taper limit, so this is
-    # refused unless the caller allows it)
-    no_lim = RT.apply_tool(mesh, flat, "remesh_rows", {"region": ids, "may_resplit_side": [6.0, 0.0, 0.0]})
-    assert not no_lim.ok and "Nastran" in no_lim.note, no_lim.note
-    res = RT.apply_tool(mesh, flat, "remesh_rows", {"region": ids, "may_resplit_side": [6.0, 0.0, 0.0],
-                                                    "allow_more_past": True})
+    # (the row beyond relaid 12 -> 4 in one row would put a 3:1 cell's top quad at Nastran's taper limit: of the side
+    # changes tried, each judged after the mend, one that holds the limits is taken - 12 -> 6, the template row in the
+    # area next to the old side)
+    res = RT.apply_tool(mesh, flat, "remesh_rows", {"region": ids, "may_resplit_side": [6.0, 0.0, 0.0]})
     assert res.ok and res.frozen_ok, res.note
-    assert "resplit 12 -> 4" in res.note and "row beyond" in res.note, res.note
-    assert res.after["trias"] == 0 and len(res.mesh.quads) == 12 + 4 * 2 + 4 * 4   # (row below kept, 3:1 row, rows)
-    # (relay_rows=2: the change spread over the two rows below - fewer cells past the taper limit than in one row)
+    assert "side 0 resplit 12 -> " in res.note and "row beyond" in res.note, res.note
+    assert res.after["trias"] == 0 and res.limits_after["past"] <= res.limits_before["past"], res.note
+    # (relay_rows=2: the change may spread over the two rows below)
     two = RT.apply_tool(mesh, flat, "remesh_rows", {"region": ids, "may_resplit_side": [6.0, 0.0, 0.0],
-                                                    "relay_rows": 2, "allow_more_past": True})
+                                                    "relay_rows": 2})
     assert two.ok and two.frozen_ok and "the 2 rows beyond it" in two.note, two.note
-    assert two.after["trias"] == 0 and two.limits_after["past"] < res.limits_after["past"], two.note
+    assert two.after["trias"] == 0 and two.limits_after["past"] <= two.limits_before["past"], two.note
     odd, ids = _block(5, 4, 2)                       # (an odd edge count and a free bottom edge: 5 -> 4, plain rows)
     r2 = RT.apply_tool(odd, flat, "remesh_rows", {"region": ids, "may_resplit_side": "any"})
     assert r2.ok and r2.frozen_ok and r2.after == {"quads": 8, "trias": 0}, r2.note
@@ -684,6 +682,225 @@ def test_rows_round_a_closed_strip_keep_both_loops():
     assert res.limits_after["past"] <= res.limits_before["past"], res.note
 
 
+def _patch(a, b, nl, nr, f, ni=7, nj=4, seed=0):
+    """A four-sided patch of triangles: a nodes along t = 0, b along t = 1, nl and nr along s = 0 and s = 1, jittered
+    inside points; Delaunay in (s, t), then put in space by f(s, t) -> xyz."""
+    from scipy.spatial import Delaunay
+    rng = np.random.default_rng(seed)
+    st = ([(i / a, 0.0) for i in range(a + 1)] + [(i / b, 1.0) for i in range(b + 1)]
+          + [(0.0, j / nl) for j in range(1, nl)] + [(1.0, j / nr) for j in range(1, nr)]
+          + [((i + 0.5 + 0.2 * rng.uniform(-1, 1)) / ni, (j + 0.5 + 0.2 * rng.uniform(-1, 1)) / nj)
+             for i in range(ni) for j in range(nj)])
+    st = np.asarray(st)
+    tri = Delaunay(st).simplices
+    k = len(tri)
+    xyz = np.asarray([f(s, t) for s, t in st])
+    return ShellMesh(xyz=xyz, quads=np.zeros((0, 4), dtype=np.int64), trias=np.asarray(tri, dtype=np.int64),
+                     wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+
+
+class _Sphere:
+    def __init__(self, R):
+        self.R = R
+
+    def project(self, P):
+        P = np.atleast_2d(np.asarray(P, dtype=float))
+        return P * (self.R / np.linalg.norm(P, axis=1))[:, None]
+
+    def normal(self, p):
+        return p / np.linalg.norm(p)
+
+    def faces_at(self, P):
+        return np.ones(len(np.atleast_2d(P)), dtype=np.int64)
+
+
+class _CylinderN(_Cylinder):
+    def normal(self, p):
+        return np.asarray([p[0], 0.0, p[2]]) / math.hypot(p[0], p[2])
+
+
+class _Hairpin:
+    """A strip bent 180 degrees: the plane y = -r (x >= 0), a half cylinder of radius r round the z axis (x <= 0) and
+    the plane y = r (x >= 0)."""
+
+    def __init__(self, r):
+        self.r = r
+
+    def _parts(self, p):
+        r = self.r
+        a = np.asarray([max(p[0], 0.0), -r, p[2]])
+        b = np.asarray([max(p[0], 0.0), r, p[2]])
+        if p[0] <= 0 and math.hypot(p[0], p[1]) > 1e-12:
+            c = np.asarray([p[0], p[1], 0.0]) * (r / math.hypot(p[0], p[1]))
+            c[2] = p[2]
+        else:
+            c = np.asarray([0.0, math.copysign(r, p[1] if p[1] else 1.0), p[2]])
+        return [(a, np.asarray([0.0, -1.0, 0.0])), (b, np.asarray([0.0, 1.0, 0.0])),
+                (c, np.asarray([c[0], c[1], 0.0]) / r)]
+
+    def project(self, P):
+        P = np.atleast_2d(np.asarray(P, dtype=float))
+        return np.asarray([min(self._parts(p), key=lambda q: np.linalg.norm(q[0] - p))[0] for p in P])
+
+    def normal(self, p):
+        return min(self._parts(p), key=lambda q: np.linalg.norm(q[0] - p))[1]
+
+    def faces_at(self, P):
+        return np.ones(len(np.atleast_2d(P)), dtype=np.int64)
+
+
+def _rows_follow_the_wall(res, cad):
+    """Every new element on the surface and turned one way against the surface's own normal (no fold)."""
+    X, conn = res.mesh.xyz, RT._conn(res.mesh)
+    vs = sorted({v for e in res.touched for v in conn[e]})
+    assert np.abs(cad.project(X[vs]) - X[vs]).max() < 1e-6
+    s = [RT._min_jac(X[conn[e]], cad.normal(X[conn[e]].mean(axis=0))) for e in res.touched]
+    assert min(s) > 0.05 or max(s) < -0.05, (min(s), max(s))
+
+
+def test_rows_on_a_strongly_curved_wall_are_laid_in_space_and_follow_it():
+    # (a cylinder patch bent through 160 degrees, 12 elements along the bottom and 6 along the top)
+    R = 5.0
+    cyl = _CylinderN(R)
+    mesh = _patch(12, 6, 3, 3, lambda s, t: (R * math.sin((s - 0.5) * 2.8), 4.0 * t, R * math.cos((s - 0.5) * 2.8)))
+    res = RT.apply_tool(mesh, cyl, "remesh_rows", {"region": list(range(mesh.n_elements))})
+    assert res.ok and res.frozen_ok, res.note
+    assert "laid in space" in res.note and "template" in res.note and res.after["trias"] == 0, res.note
+    assert res.limits_after["past"] <= res.limits_before["past"], res.note
+    _rows_follow_the_wall(res, cyl)
+    # (a sphere cap, 110 x 90 degrees: double curved, no flat map without stretch)
+    Rs = 6.0
+    sph = _Sphere(Rs)
+
+    def cap(s, t):
+        lo, la = (s - 0.5) * math.radians(110), (t - 0.5) * math.radians(90)
+        return (Rs * math.cos(la) * math.sin(lo), Rs * math.sin(la), Rs * math.cos(la) * math.cos(lo))
+    for a, b in ((8, 8), (10, 8)):
+        mesh = _patch(a, b, 6, 6, cap, ni=8, nj=6)
+        res = RT.apply_tool(mesh, sph, "remesh_rows", {"region": list(range(mesh.n_elements))})
+        assert res.ok and res.frozen_ok, (a, b, res.note)
+        assert res.after["trias"] == 0, (a, b, res.note)
+        _rows_follow_the_wall(res, sph)
+
+
+def test_rows_round_a_180_degree_bend_follow_the_strip():
+    r, Ls, w = 2.0, 6.0, 2.0
+    pin = _Hairpin(r)
+    Lt = 2 * Ls + math.pi * r
+
+    def bend(s, t):
+        u = s * Lt
+        if u <= Ls:
+            x, y = Ls - u, -r
+        elif u <= Ls + math.pi * r:
+            al = -math.pi / 2 - (u - Ls) / r
+            x, y = r * math.cos(al), r * math.sin(al)
+        else:
+            x, y = u - Ls - math.pi * r, r
+        return (x, y, w * t)
+    mesh = _patch(24, 16, 2, 2, bend, ni=20, nj=2)
+    ids = list(range(mesh.n_elements))
+    res = RT.apply_tool(mesh, pin, "remesh_rows", {"region": ids})          # (24 -> 16: template rows round the bend)
+    assert res.ok and res.frozen_ok, res.note
+    assert "laid in space" in res.note and res.after["trias"] == 0, res.note
+    _rows_follow_the_wall(res, pin)
+    plain = RT.apply_tool(mesh, pin, "strip_rows", {"region": ids})        # (a free long side resplit: plain rows)
+    assert plain.ok and plain.frozen_ok and "resplit" in plain.note and plain.after["trias"] == 0, plain.note
+    _rows_follow_the_wall(plain, pin)
+
+
+def test_the_batched_mid_surface_projection_and_the_surface_helpers_agree_with_the_plain_ones():
+    P = np.asarray([[0.3, 0.2, 0.9], [2.0, -1.0, 0.5], [0.1, 0.1, -0.2]])
+    A, B, C = np.zeros((3, 3)), np.tile([1.0, 0.0, 0.0], (3, 1)), np.tile([0.0, 1.0, 0.0], (3, 1))
+    Q = RT._tri_closest(P, A, B, C)
+    assert np.allclose(Q, [[0.3, 0.2, 0.0], [1.0, 0.0, 0.0], [0.1, 0.1, 0.0]])
+    plane = RT.PlaneSurface((0, 0, 0), (0, 0, 1))
+    assert np.allclose(RT._proj(plane, P), plane.project(P))
+    assert RT._fast(plane) is plane and RT._fast(None) is None
+
+
+def test_rows_pick_their_corners_from_the_sharpest_turns_wherever_they_sit_round_the_loop():
+    # (a 12 x 4 plate whose bottom edge is a sawtooth: 23 turns of 53 degrees, met first round the loop; the real
+    # corners turn 63-90 degrees)
+    from scipy.spatial import Delaunay
+    saw = [(0.5 * i, -0.25 * (i % 2)) for i in range(25)]
+    pts = saw + [(12.0, float(j)) for j in range(1, 5)] + [(float(i), 4.0) for i in range(11, -1, -1)] + \
+        [(0.0, float(j)) for j in range(3, 0, -1)] + [(x + 0.5, y + 0.5) for x in range(12) for y in range(4)]
+    xy = np.asarray(pts)
+
+    def below(c):
+        return c[1] < np.interp(c[0], [p[0] for p in saw], [p[1] for p in saw]) - 1e-9
+    tri = [t for t in Delaunay(xy).simplices if not below(xy[t].mean(axis=0))]
+    k = len(tri)
+    mesh = ShellMesh(xyz=np.column_stack([xy, np.zeros(len(xy))]), quads=np.zeros((0, 4), dtype=np.int64),
+                     trias=np.asarray(tri, dtype=np.int64), wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+    reg = frozenset(range(k))
+    lp = RT._region_boundary(mesh, reg)[0]
+    real = sorted(lp.nodes.index(int(np.argmin(np.linalg.norm(xy - c, axis=1))))
+                  for c in ((0, 0), (12, 0), (12, 4), (0, 4)))
+    # (the candidates as a loop may list them: the sawtooth's turns first, the real corners last)
+    cand = sorted(set(lp.corners) - set(real)) + real
+    assert len(cand) > RT.CORNER_CANDIDATES
+    assert RT._four_corners(mesh, reg, RT.Loop(lp.nodes, cand, True)) == real
+
+
+def test_cross_features_leaves_a_face_part_as_it_was_when_its_new_elements_stand_past_the_limits(monkeypatch):
+    mesh = _plate()
+    tri_ids = list(range(len(mesh.quads), mesh.n_elements))      # (triangles across the line at x = 5)
+    cad = _TwoFaces((0, 0, 0), (0, 0, 1))
+    real = RT.REGION_TOOLS["remesh_rows"]["run"]
+
+    def rows(m, c, args):            # (the part on face 2 gets a fan of slivers from one corner: no inside node to mend)
+        reg = RT._ids(args["region"])
+        X, conn = m.xyz, RT._conn(m)
+        if X[conn[min(reg)]].mean(axis=0)[0] < 5.0:
+            return real(m, c, args)
+        lp = RT._region_boundary(m, reg)[0].nodes
+        fan = [[lp[0], lp[i], lp[i + 1]] for i in range(1, len(lp) - 1)]
+        out, new, remap = RT._rebuild(m, frozenset(reg), np.zeros((0, 3)), [], fan)
+        return RT.ToolResult(True, out, touched=new, note="fan")
+    monkeypatch.setitem(RT.REGION_TOOLS, "remesh_rows", dict(RT.REGION_TOOLS["remesh_rows"], run=rows))
+    monkeypatch.setattr(RT, "_junction_rows", lambda m, c, a: RT.ToolResult(False, m, note="no junction"))
+    res = RT.apply_tool(mesh, cad, "remesh_rows", {"region": tri_ids, "cross_features": True})
+    assert res.ok and res.frozen_ok, res.note
+    assert "left as it was: its new elements would stand" in res.note and "fan" in res.note, res.note
+    assert res.limits_after["past"] <= res.limits_before["past"], res.note
+    C = np.asarray([res.mesh.xyz[c].mean(axis=0) for c in RT._conn(res.mesh)])
+    assert all(C[e][0] < 5.0 for e in res.touched)       # (only face 1's part redone)
+
+
+def test_rows_respace_a_very_uneven_side_and_relay_the_row_beyond():
+    # (a 12 x 3 block of triangles over a plain row of quads; the shared side's 12 edges run 0.25 to 2 mm, the top
+    # side even: plain rows would inherit the unevenness)
+    from scipy.spatial import Delaunay
+    xs = np.cumsum([0.0] + [0.25, 0.25, 0.25, 0.25, 2.0, 2.0, 2.0, 2.0, 0.75, 0.75, 0.75, 0.75])
+    xs = xs * 12.0 / xs[-1]
+    pts = ([(x, 0.0) for x in xs] + [(float(i), 3.0) for i in range(13)] + [(0.0, 1.0), (0.0, 2.0), (12.0, 1.0),
+                                                                          (12.0, 2.0)]
+           + [(i + 0.5, j + 0.5) for i in range(12) for j in range(3)])
+    xy = np.asarray(pts)
+    tri = Delaunay(xy).simplices.tolist()
+    xyz = [(x, y, 0.0) for x, y in xy] + [(x, -1.5 * (r + 1), 0.0) for r in range(3) for x in xs]
+    quads = [[len(xy) + 13 * r + i, len(xy) + 13 * r + i + 1, (len(xy) + 13 * (r - 1) if r else 0) + i + 1,
+              (len(xy) + 13 * (r - 1) if r else 0) + i] for r in range(3) for i in range(12)]
+    k = len(quads) + len(tri)
+    mesh = ShellMesh(xyz=np.asarray(xyz), quads=np.asarray(quads, dtype=np.int64), trias=np.asarray(tri, dtype=np.int64),
+                     wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+    ids = list(range(len(quads), k))
+    flat = RT.PlaneSurface((0, 0, 0), (0, 0, 1))
+    plain = RT.apply_tool(mesh, flat, "remesh_rows", {"region": ids, "allow_more_past": True})
+    res = RT.apply_tool(mesh, flat, "remesh_rows", {"region": ids, "may_resplit_side": "any", "relay_rows": 3})
+    assert res.ok and res.frozen_ok, res.note
+    assert "spaced again evenly (12 elements" in res.note and "relaid" in res.note, res.note
+    assert res.after["trias"] == 0 and res.limits_after["past"] <= res.limits_before["past"], res.note
+    # (the new side's edges about even; the rows inside no worse off than rows that kept the uneven side)
+    X = res.mesh.xyz
+    side = sorted((v for v in range(len(X)) if abs(X[v][1]) < 1e-9), key=lambda v: X[v][0])
+    d = np.diff([X[v][0] for v in side])
+    assert d.max() / d.min() < 1.5, d
+    assert res.limits_after["past"] <= plain.limits_after["past"]
+
+
 def test_rows_when_both_pairs_of_sides_differ_cut_the_area_in_two_blocks():
     from scipy.spatial import Delaunay
     W, H, a, b, l, r = 8.0, 6.0, 8, 4, 6, 4            # (bottom 8, top 4, left 6, right 4 elements)
@@ -816,3 +1033,84 @@ def test_a_hole_on_a_narrow_floor_takes_its_small_loops_count():
     assert opts[0] == ([3, 4, 3, 6], 0.0)
     # (much further apart, it does not: a far loop never sets a fine rim)
     assert all(m != [6, 8, 6, 8] for m, _w in RT._zone_rims([6, 8, 6, 8], 8, 8, 40))
+
+
+def _notched_strip():
+    """A 40 x 2 mm strip of triangles, its left end rounded (no turn over 40 degrees) and a 1 mm deep notch in its top
+    side near the right end: every sharp turn of its edge sits at the right end."""
+    from scipy.spatial import Delaunay
+    h = 0.5
+    edge = [(1.0 + h * i, 0.0) for i in range(79)] + [(40.0, h * j) for j in range(4)]
+    edge += [(40.0 - h * i, 2.0) for i in range(8)] + [(36.0, 2.0 - h * j) for j in range(2)]
+    edge += [(36.0 - h * i, 1.0) for i in range(10)] + [(31.0, 1.0 + h * j) for j in range(2)]
+    edge += [(31.0 - h * i, 2.0) for i in range(60)]
+    edge += [(1.0 + math.cos(a), 1.0 + math.sin(a)) for a in np.linspace(math.pi / 2, 1.5 * math.pi, 6)[:-1]]
+
+    def inside(p):
+        c = False
+        for (x1, y1), (x2, y2) in zip(edge, edge[1:] + edge[:1], strict=True):
+            if (y1 > p[1]) != (y2 > p[1]) and p[0] < x1 + (p[1] - y1) * (x2 - x1) / (y2 - y1):
+                c = not c
+        return c
+    rng = np.random.default_rng(5)
+    inner = [(x + 0.04 * rng.uniform(-1, 1), y + 0.04 * rng.uniform(-1, 1))
+             for x in np.arange(1.0, 40.0, h) for y in (0.5, 1.0, 1.5)
+             if inside((x, y)) and min(math.dist((x, y), e) for e in edge) > 0.3]
+    xy = np.asarray(edge + inner)
+    tri = [t for t in Delaunay(xy).simplices if inside(xy[t].mean(axis=0))]
+    k = len(tri)
+    mesh = ShellMesh(xyz=np.column_stack([xy, np.zeros(len(xy))]), quads=np.zeros((0, 4), dtype=np.int64),
+                     trias=np.asarray(tri, dtype=np.int64), wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+    return mesh, xy
+
+
+def test_a_long_thin_strip_takes_its_corners_at_its_two_far_ends_whatever_notch_it_has():
+    mesh, xy = _notched_strip()
+    reg = frozenset(range(mesh.n_elements))
+    lp = RT._region_boundary(mesh, reg)[0]
+    assert len(lp.corners) >= 4
+    assert all(xy[lp.nodes[i]][0] > 30.0 for i in lp.corners)          # (the sharp turns: all at the right end)
+    asp = RT._strip_shape(mesh, reg, lp)[0]
+    assert asp > RT.STRIP_ASPECT, asp
+    ci = RT._strip_corners(mesh, reg, lp)
+    xs = sorted(float(xy[lp.nodes[i]][0]) for i in ci)
+    assert xs[0] < 1.5 and xs[1] < 1.5 and xs[2] > 39.9 and xs[3] > 39.9, xs
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "remesh_rows",
+                        {"region": sorted(reg), "may_resplit_side": "any"})
+    assert res.ok and res.frozen_ok, res.note
+    assert "strip's two far ends" in res.note, res.note
+    assert res.after["trias"] <= 4 and res.limits_after["past"] <= res.limits_before["past"], res.note
+
+
+def test_block_corners_weigh_balance_and_junction_chains_find_a_strips_far_end():
+    # (a junction side that is a strip 40 mm long running off a 2 mm line, its far end rounded, a notch on its long
+    # side: the chain's corners go to the far end, not to the notch)
+    left =[(0.0, -0.5 * i) for i in range(40)] + [(0.5, -20.0), (0.5, -20.5), (0.0, -21.0)]
+    left += [(0.0, -21.0 - 0.5 * i) for i in range(1, 38)]
+    arc = [(1.0 + math.cos(a), -40.0 + math.sin(a)) for a in np.linspace(math.pi, 2 * math.pi, 8)[1:-1]]
+    right = [(2.0, -40.0 + 0.5 * i) for i in range(81)]
+    U = np.asarray(left + arc + right)
+    i, j = RT._chain_corners(U)
+    assert U[i][1] < -38.0 and U[j][1] < -38.0, (U[i], U[j])
+
+
+def test_a_resplit_that_misses_the_limits_by_a_little_spreads_its_change_over_more_rows_beyond(monkeypatch):
+    mesh, ids = _block(12, 4, 2, below=3)
+    reg = frozenset(ids)
+    lp = RT._region_boundary(mesh, reg)[0]
+    sides = RT._sides_of(lp.nodes, [lp.nodes[i] for i in RT._four_corners(mesh, reg, lp)])
+    seen = []
+
+    class _Fake:
+        def __init__(self, taken):
+            self.taken = taken
+
+    def lay(m, c, r, s, k, n, lay_, nsides, taken):          # (one row beyond: one element past; two or more: none)
+        seen.append(taken)
+        return RT.ToolResult(True, _Fake(taken), touched=[0], note=f"taken {taken}")
+    monkeypatch.setattr(RT, "_resplit_lay", lay)
+    monkeypatch.setattr(RT, "_mend", lambda m, c, t: m)
+    monkeypatch.setattr(RT, "_past_of", lambda m, ids: (1 if m.taken == 1 else 0) if isinstance(m, _Fake) else 0)
+    got = RT._rows_resplit(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), reg, sides, 0, relay=1)
+    assert isinstance(got, RT.ToolResult) and got.note == "taken 2", (got, seen)
+    assert seen[-1] == 2 and 1 in seen
