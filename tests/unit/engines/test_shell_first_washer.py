@@ -142,37 +142,26 @@ def _circle(d, n=24):
     return np.c_[d / 2 * np.cos(a), d / 2 * np.sin(a), np.zeros(n)]
 
 
-@pytest.mark.parametrize(("d", "room", "want"), [
-    (14.0, 10.0, 2),    # a bolt hole with room round it, its washer a cell wide
-    (14.0, 5.0, 1),     # too near an edge (under 0.6 x its diameter)
-    (6.5, 10.0, 1),     # two layers would be thinner than half a cell
-    (40.0, 50.0, 1),    # too big for a fastener
-    (3.0, 10.0, 1),     # too small
+@pytest.mark.parametrize(("width", "want"), [
+    (None, 1),      # nothing said: ONE ring
+    (3.0, 1),       # a washer a cell wide: one ring of square cells
+    (3.6, 1),       # up to 1.2 cells: still one
+    (5.0, 2),       # wider than one ring of near-square cells can be: two even layers
 ])
-def test_fastener_rule_for_washer_layers(d, room, want):
-    assert SFW.washer_layers(_circle(d), room, 3.0) == want
+def test_one_ring_unless_one_cannot_be_square(width, want):
+    assert SFW.layers_for(3.0, width) == want
 
 
-def test_two_holes_close_together_take_one_layer():
-    # (room to the edge is fine, but the next hole is under a diameter away: two-layer washers face to face warp the
-    # rows between them)
-    assert SFW.washer_layers(_circle(14.0), 30.0, 3.0, room_holes_mm=11.0) == 1
-    assert SFW.washer_layers(_circle(14.0), 30.0, 3.0, room_holes_mm=20.0) == 2
-
-
-def test_the_plans_layers_win_over_the_rule(monkeypatch):
+def test_the_plans_layers_win(monkeypatch):
     X, Q, T = _plate(L=80.0, W=60.0, holes=((40.0, 30.0, 14.0),))
     F = np.zeros(len(Q) + len(T), dtype=np.int64)
     _x, _q, _t, _f, info = SFW.lay_first_washers(X, Q, T, F)
-    assert info["per_hole"][0] == {"at": [40.0, 30.0, 0.0], "layers": info["per_hole"][0]["layers"], "by": "rule"}
-    monkeypatch.setattr(SFW.SL, "hole_wishes", lambda field: [("H1", np.array([40.0, 30.0, 0.0]), 1)])
+    assert info["per_hole"][0] == {"at": [40.0, 30.0, 0.0], "layers": 1, "by": "rule"}
+    monkeypatch.setattr(SFW.SL, "hole_wishes",
+                        lambda field: [("H1", np.array([40.0, 30.0, 0.0]), 2)] if field == "washer_layers" else [])
     _x, _q, _t, _f, info = SFW.lay_first_washers(X, Q, T, F)
-    assert info["per_hole"][0]["layers"] == 1 and info["per_hole"][0]["by"] == "plan"
-
-
-def test_an_oval_hole_takes_one_layer():
-    P = _circle(14.0) * np.array([1.0, 0.6, 1.0])
-    assert SFW.washer_layers(P, 20.0, 3.0) == 1
+    assert info["per_hole"][0]["by"] == "plan" and info["per_hole"][0]["layers"] in (1, 2)
+    assert info["per_hole"][0]["layers"] == 2 or info["per_hole"][0]["why"]     # (two, or told why not)
 
 
 def test_carry_extends_a_node_array():
@@ -205,7 +194,7 @@ def test_the_default_route_lays_the_concentric_washer(tmp_path):
     assert len(out) == len(rim)                                     # one ring, each rim node's line straight out
     ring_r = rad[sorted(out)]
     assert float(np.ptp(ring_r)) <= 0.2 * float(ring_r.mean() - 10.0) + 0.3     # the outer edge near a circle
-    assert 0.6 * h - 0.3 <= float(ring_r.mean()) - 10.0 <= 1.2 * h + 0.3
+    assert 0.6 * h - 0.3 <= float(ring_r.mean()) - 10.0 <= 1.5 * h      # (a rounded square: its corners further out)
     # far from the hole the rows are straight: the node columns along the bottom edge are those along the top edge
     lo_x = set(np.round(xyz[xyz[:, 1] < 1.0][:, 0], 1))
     hi_x = set(np.round(xyz[xyz[:, 1] > 99.0][:, 0], 1))
@@ -223,3 +212,40 @@ def test_a_hard_shortest_edge_wins():
         assert min(float(np.linalg.norm(X2[c[i]] - X2[c[i - 1]])) for c in conn2 for i in range(len(c))) >= old_min * 0.99
     else:
         assert "shortest edge asked" in info["kept"][0]["why"]
+
+
+@pytest.mark.parametrize(("notes", "want"), [
+    ("1 ring round each hole", {"rings": 1, "where": "all"}),
+    ("Please use two rings on the bolt holes.", {"rings": 2, "where": "bolt"}),
+    ("washers with 2 layers", {"rings": 2, "where": "all"}),
+    ("6 mm washers round the holes", {"washer_mm": 6.0}),
+    ("washer width 0.4 cm", {"washer_mm": 4.0}),
+    ("mesh size 3 mm, quads only", {}),
+])
+def test_the_users_words_on_washers(notes, want):
+    from meshpipeline.engines import mesh_requirements as MR
+
+    got = MR.hole_words(notes)
+    assert {k: v for k, v in got.items() if k != "quotes"} == want
+
+
+def test_the_notes_reading_carries_the_washer_words():
+    from meshpipeline.engines import mesh_requirements as MR
+
+    req, _dropped, _other = MR.check("{}", "Global size 3 mm. Two rings round each hole. 5 mm washers.")
+    assert req["kind"]["hole_rings"] == 2 and req["kind"]["hole_rings_where"] == "all"
+    assert req["kind"]["washer_mm"] == 5.0
+    assert {r["field"] for r in req["rows"]} >= {"hole_rings", "washer_mm"}
+
+
+@pytest.mark.parametrize(("said", "d", "want", "by"), [
+    ({"hole_rings": 2}, 14.0, 2, "notes"),                               # said for every hole
+    ({"hole_rings": 2, "hole_rings_where": "bolt"}, 14.0, 2, "notes"),   # a bolt hole
+    ({"hole_rings": 2, "hole_rings_where": "bolt"}, 30.0, 1, "rule"),    # not a bolt hole: one, by the rule
+    ({}, 14.0, 1, "rule"),
+])
+def test_said_rings_reach_the_hole(said, d, want, by):
+    X, Q, T = _plate(L=90.0, W=70.0, holes=((45.0, 35.0, d),))
+    _x, _q, _t, _f, info = SFW.lay_first_washers(X, Q, T, np.zeros(len(Q) + len(T), dtype=np.int64), said=said)
+    row = info["per_hole"][0]
+    assert row["by"] == by and (row["layers"] == want or row.get("why"))

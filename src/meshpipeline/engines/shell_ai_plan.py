@@ -128,6 +128,8 @@ _ENTRY_PROPS = {
     "id": {"type": "string", "description": "an id from the feature table: H<k>, F<k> or E<k>"},
     "rings": {"type": "integer", "description": "holes: quad rings round the hole (0 = no washer)"},
     "ring_mm": {"type": "number", "description": "holes: the width of all its rings together, rim to outer ring, mm"},
+    "washer_layers": {"type": "integer", "description": "holes: the washer (one concentric ring) in 1 or 2 even layers; "
+                                                         "1 unless the user asks 2 or one ring cannot be near-square"},
     "count": {"type": "integer", "description": "holes: elements round the hole; E edges: segments on the side"},
     "rows": {"type": "integer", "description": "strips (F of a strip, or one of its long edges): rows across"},
     "size_mm": {"type": "number", "description": "faces: element size, mm"},
@@ -218,6 +220,14 @@ def _entry(raw: dict, ix: dict, *, allow_drop: bool) -> tuple[list[Entry], list[
                 why.append(f"{eid} ring_mm {w}: must be over 0 and at most {max(4.0 * dia, 10.0):.0f} mm, left out")
             else:
                 f["ring_mm"] = round(wv, 3)
+        wl = got.get("washer_layers")
+        if wl is not None:
+            # (SHMESH-191: the washer in one ring or two even layers)
+            wli = _int(wl)
+            if wli not in (1, 2):
+                why.append(f"{eid} washer_layers {wl}: must be 1 or 2, left out")
+            else:
+                f["washer_layers"] = wli
         c = got.get("count")
         if c is not None:
             ci = _int(c)

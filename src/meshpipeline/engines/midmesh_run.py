@@ -250,13 +250,8 @@ def default_plan(draft: dict, mode: str = "rows", notes: list | None = None) -> 
                        + ([0.5 * float(h["to_hole_mm"])] if h.get("to_hole_mm") is not None else []) or [math.inf])
             rings = next((k for k in range(RINGS, 0, -1) if k * pitch <= RING_ROOM * room), 0)
             if rings:
-                # (SHMESH-191: its washer's layers by the fastener rule, the plan's to change)
-                lay = SFW.layers_for(float(h["diameter_mm"]),
-                                     min([float(h[k]) for k in ("to_edge_mm", "to_line_mm") if h.get(k) is not None]
-                                         or [math.inf]),
-                                     float(size or pitch),
-                                     float(h["to_hole_mm"]) if h.get("to_hole_mm") is not None else math.inf,
-                                     round_=h.get("shape") == "round")
+                # (SHMESH-191: one ring; two layers only where its width is past one ring of square cells)
+                lay = SFW.layers_for(float(size or pitch), rings * pitch)
                 plan["holes"][h["id"]] = {"rings": rings, "ring_mm": round(rings * pitch, 3), "count": n,
                                           "washer_layers": lay}
             if rings < RINGS and notes is not None:

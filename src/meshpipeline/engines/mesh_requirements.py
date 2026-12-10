@@ -27,7 +27,8 @@ and the rules turn it into the set every route reads (`requirements`):
     {"sizes": {"global_mm", "min_edge_mm", "max_edge_mm", "growth", "thickness_mm", "near_wall_mm"},  # None: not asked
      "kind": {"shell": "quads" | "triangles" | None, "tria_percent_max": None | p, "order": None | "linear" | "quadratic",
               "structure": "free" | "no_washers" | "structured" (only when said),
-              "feature_detail": "strict" | "low" | "medium" | "high" (only when said, SHMESH-149)},
+              "feature_detail": "strict" | "low" | "medium" | "high" (only when said, SHMESH-149),
+              "hole_rings": 1 | 2, "hole_rings_where": "all" | "bolt", "washer_mm": x (only when said, SHMESH-191)},
      "cells": {"target", "ceiling", "floor"},                                              # a cell or element count
      "layers": {"count", "first_mm", "total_mm", "growth", "y_plus"},                      # the boundary layers
      "local": [{"id", "where", "what", "mm", "quote"}],                                    # sizes in one named place
@@ -921,6 +922,48 @@ def kind_in_words(text: str) -> str:
     return "quads" if q else "triangles" if r else ""
 
 
+#: SHMESH-191: THE USER'S WORD ON THE WASHERS ROUND HOLES, in a few fixed phrases read by the rules from their own line:
+#: a ring count ("1 ring round each hole", "two rings on the bolt holes", "washers with 2 layers") and a washer width
+#: ("6 mm washers", "washer width 4 mm"). "bolt"/"fastener"/"screw" holes: the round holes up to BOLT_HOLE_MM across.
+BOLT_HOLE_MM = 25.0
+_RING_NUM = r"(one|two|single|double|1|2)"
+_HOLE_RINGS = [
+    re.compile(_RING_NUM + r"\s+(?:concentric\s+|quad\s+|even\s+)?(?:rings?|layers?)(?:\s+of\s+\w+)?\s+"
+               r"(?:round|around|on|at|for|about)\s+(?:each|every|all|the|all\s+the)?\s*"
+               r"((?:bolt|fastener|screw|rivet|mounting)\s+)?holes?", re.I),
+    re.compile(r"washers?\s+(?:with|of|in)\s+" + _RING_NUM + r"\s+(?:concentric\s+|even\s+)?(?:rings?|layers?)", re.I),
+]
+_WASHER_WIDTH = [
+    re.compile(r"washers?\s+(?:width|wide)?\s*(?:of|=|:|about|around)?\s*(\d+(?:[.,]\d+)?)\s*(mm|cm|in|m)\b", re.I),
+    re.compile(r"(\d+(?:[.,]\d+)?)\s*(mm|cm|in)\s+(?:wide\s+)?washers?", re.I),
+]
+_RING_WORDS = {"one": 1, "single": 1, "1": 1, "two": 2, "double": 2, "2": 2}
+
+
+def hole_words(notes: str) -> dict:
+    """SHMESH-191: {"rings": 1 | 2, "where": "all" | "bolt", "washer_mm": float, "quotes": {field: the user's line}}
+    from the notes' own lines (the latest line written wins); {} when none says it."""
+    out: dict = {}
+    for line in re.split(r"[\n;]|(?<=[.!?])\s+", notes or ""):
+        for rx in _HOLE_RINGS:
+            m = rx.search(line)
+            if m:
+                out["rings"] = _RING_WORDS[m.group(1).lower()]
+                bolt = m.group(2) if rx.groups >= 2 else None
+                out["where"] = "bolt" if bolt else "all"
+                out.setdefault("quotes", {})["rings"] = line.strip()
+                break
+        for rx in _WASHER_WIDTH:
+            m = rx.search(line)
+            if m:
+                v = float(m.group(1).replace(",", ".")) * UNITS_MM.get(m.group(2).lower(), 1.0)
+                if SIZE_RANGE_MM[0] <= v <= SIZE_RANGE_MM[1]:
+                    out["washer_mm"] = v
+                    out.setdefault("quotes", {})["washer_mm"] = line.strip()
+                break
+    return out
+
+
 def _kind_by_words(notes: str) -> tuple[str, str] | None:
     """NOTE-11: (kind, the user's line) for the first line or sentence of the notes that names a shell element kind
     by the fixed phrases, a share of triangles aside; None with none."""
@@ -1716,6 +1759,19 @@ def _check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str]
             out["kind"]["shell"] = want
             covered.append(rescued)
             row("quads_only" if want == "quads" else "triangles_only", rescued, kind_words(want, rescued))
+    hw = hole_words(notes)
+    if hw:
+        # SHMESH-191: the washers round holes - a ring count and a width, from the user's own line (fixed phrases)
+        if "rings" in hw:
+            out["kind"]["hole_rings"] = hw["rings"]
+            out["kind"]["hole_rings_where"] = hw["where"]
+            covered.append(hw["quotes"]["rings"])
+            row("hole_rings", hw["quotes"]["rings"],
+                f"{hw['rings']} ring(s) round {'the bolt holes' if hw['where'] == 'bolt' else 'each hole'}")
+        if "washer_mm" in hw:
+            out["kind"]["washer_mm"] = hw["washer_mm"]
+            covered.append(hw["quotes"]["washer_mm"])
+            row("washer_mm", hw["quotes"]["washer_mm"], f"washers {_g(hw['washer_mm'])} mm wide")
     if out["kind"]["shell"] == "quads" and out["kind"]["tria_percent_max"] is not None:
         # "quads, triangles under 5%": the share is the ask, said once (quads only would read as none at all)
         out["rows"] = [r for r in out["rows"] if r["field"] != "quads_only"]

@@ -22,10 +22,8 @@ FIRST_WASHER = os.environ.get("HEXERA_SHELL_FIRST_WASHER", "1") != "0"
 #: cells more (the tool takes the first that it can lay as one grid)
 SUB_ROOM_CELLS = 3.0
 SUB_TRIES = 2
-#: a fastener hole (SHMESH-191 item 2): round, this many mm across, with room round it - takes two washer layers
-FASTENER_MM = (5.0, 25.0)
-FASTENER_ROOM = 0.6
-HOLE_ROOM = 1.0
+#: "bolt holes" in the user's words: the round holes up to this many mm across
+BOLT_HOLE_MM = 25.0
 #: the washer's width, in cells of the panel (the founder's 0.6 - 1.2)
 WASHER_CELLS = (0.6, 1.2)
 
@@ -83,32 +81,13 @@ def _int_or(v, default: int = 0) -> int:
         return default
 
 
-def _room(X: np.ndarray, nodes: list[int], R: np.ndarray) -> float:
-    if not nodes:
-        return math.inf
-    return float(np.min(np.linalg.norm(X[nodes][:, None, :] - R[None], axis=2)))
-
-
-def layers_for(d: float, room_mm: float, h: float, room_holes_mm: float = math.inf, round_: bool = True) -> int:
-    """SHMESH-191 item 2, by rule until the AI's plan says: two even washer layers on a likely fastener hole (round,
-    FASTENER_MM across, room to the nearest edge or feature line at least FASTENER_ROOM x its diameter and to the
-    nearest other hole at least HOLE_ROOM x - two washers of two layers face to face warp the rows between - each layer
-    at least half a cell wide), else one."""
-    if not (round_ and FASTENER_MM[0] <= d <= FASTENER_MM[1]):
+def layers_for(h: float, width_mm: float | None = None) -> int:
+    """SHMESH-191 (the founder's word, 2026-12-10): ONE ring round each hole unless the user says otherwise; two even
+    layers only where one ring cannot give near-square cells - a washer asked wider than WASHER_CELLS[1] cells (each
+    layer then at least half a cell), else one."""
+    if width_mm is None or not h or width_mm <= WASHER_CELLS[1] * h + 1e-9:
         return 1
-    if room_mm < FASTENER_ROOM * d or room_holes_mm < HOLE_ROOM * d:
-        return 1
-    # (the washer about a quarter of the hole across, kept to WASHER_CELLS of a cell: two layers need it a cell wide)
-    width = min(max(0.25 * d, WASHER_CELLS[0] * h), WASHER_CELLS[1] * h)
-    return 2 if width / 2 >= 0.5 * h - 1e-9 else 1
-
-
-def washer_layers(rim_xyz: np.ndarray, room_mm: float, h: float, room_holes_mm: float = math.inf) -> int:
-    """layers_for on a hole's rim nodes (round: its radius within a tenth of itself all round)."""
-    c = rim_xyz.mean(axis=0)
-    r = np.linalg.norm(rim_xyz - c, axis=1)
-    return layers_for(2.0 * float(r.mean()), room_mm, h, room_holes_mm,
-                      round_=float(r.max() - r.min()) <= 0.1 * float(r.mean()))
+    return 2 if width_mm / 2 >= 0.5 * h - 1e-9 else 1
 
 
 def _grow(conn, ne, reg: set[int], within: set[int]) -> set[int]:
@@ -160,7 +139,8 @@ def _sub_areas(mesh: ShellMesh, conn, ne, face_set: set[int], rim: list[int], ri
     return out, h
 
 
-def _lay(X, Q, T, reg: frozenset[int], rim: list[int], surface, mm: float, layers: int, low_mm: float | None = None):
+def _lay(X, Q, T, reg: frozenset[int], rim: list[int], surface, mm: float, layers: int | dict,
+         low_mm: float | None = None, width_mm: float | None = None):
     """The tool's washer on the area `reg` (its elements, all on one face) round the hole `rim`, on the area and one
     ring of elements round it. Returns (new node rows, new quads, new trias as global / new indices) or the why."""
     conn = _elements(Q, T)
@@ -179,8 +159,18 @@ def _lay(X, Q, T, reg: frozenset[int], rim: list[int], surface, mm: float, layer
                     part=["Part_1"] * k)
     inside = np.asarray([1 if e in reg else 0 for e in order], dtype=np.int64)
     cad = _PanelCad(sub, inside, surface, mm)
-    res = RT.apply_tool(sub, cad, "set_hole_rings", {"hole": [loc[rim[0]]], "washer_layers": int(layers),
-                                                      "panel_only": True})
+    if isinstance(layers, dict):
+        # (a hole's count by a rim node of it, renumbered into the area's own mesh)
+        layers = {**{loc[int(v)]: int(n) for v, n in layers.items() if v != "default" and int(v) in loc},
+                  "default": int(layers.get("default", 1))}
+    else:
+        layers = int(layers)
+    args = {"hole": [loc[rim[0]]], "washer_layers": layers, "panel_only": True}
+    if width_mm:
+        # (the washer as wide as the user said: each layer's share of it)
+        most = max([v for k, v in layers.items() if k != "default"] or [1]) if isinstance(layers, dict) else layers
+        args["ring_width_mm"] = float(width_mm) / max(int(most), 1)
+    res = RT.apply_tool(sub, cad, "set_hole_rings", args)
     if not res.ok:
         return res.note or "the tool refused"
     if not res.frozen_ok:
@@ -221,7 +211,7 @@ def _lay(X, Q, T, reg: frozenset[int], rim: list[int], surface, mm: float, layer
 
 
 def lay_first_washers(xyz: np.ndarray, Q: np.ndarray, T: np.ndarray, face_of: np.ndarray, *, brep=None,
-                      mm: float = 1.0, log=None, layers_rule=washer_layers, low_mm: float | None = None):
+                      mm: float = 1.0, log=None, low_mm: float | None = None, said: dict | None = None):
     """Every face with holes: the face laid as one panel by the tool when it can be, else each hole's own area.
     Returns (xyz, Q, T, face_of, info); a per-node array of the input is carried on with `carry`."""
     X = np.asarray(xyz, dtype=float)
@@ -235,7 +225,10 @@ def lay_first_washers(xyz: np.ndarray, Q: np.ndarray, T: np.ndarray, face_of: np
     if not todo:
         return X, Q, T, F, info
     surface = None
+    said = dict(said or {})
+    w_said = float(said["washer_mm"]) if said.get("washer_mm") else None
     wishes = SL.hole_wishes("washer_layers")
+    widths = SL.hole_wishes("ring_mm")
     ring_wishes = [(hid, at, v) for hid, at, v in SL.hole_wishes("rings") if _int_or(v) >= 2]
     import gmsh
     was = gmsh.isInitialized()
@@ -281,7 +274,6 @@ def lay_first_washers(xyz: np.ndarray, Q: np.ndarray, T: np.ndarray, face_of: np
                     areas: list[frozenset[int]] = []
                     if len(face_set) < RT.PANEL_MAX and _round == 0:
                         areas.append(frozenset(face_set))
-                    face_edge = {v for lp in RT._loops(conn, frozenset(face_set)) for v in lp}
                     whole = ShellMesh(xyz=X, quads=Q, trias=T, wall=np.zeros(len(conn)), mid=["Mid"] * len(conn),
                                       part=["Part_1"] * len(conn))
                     sub, h = _sub_areas(whole, conn, ne, face_set, rim, [lp for lp in rims_now if lp is not None])
@@ -289,9 +281,8 @@ def lay_first_washers(xyz: np.ndarray, Q: np.ndarray, T: np.ndarray, face_of: np
                     laid = None
                     for reg in areas:
                         in_reg = [i for i in left if all(e in reg for v in rims_now[i] for e in ne[v] if e in face_set)]
-                        # (each hole's layers: the plan's wish, else the rule - room to the face's edges and feature
-                        # lines apart from room to its other holes; the tool lays one count per area: a wish of two
-                        # wins, else two only where every hole's rule says two)
+                        # (each hole's layers: the plan's wish - the user's words - else ONE, or two where the
+                        # washer asked is wider than one ring of near-square cells can be)
                         want: dict[int, tuple[int, str, str | None]] = {}
                         for i in in_reg:
                             R_i = X[rims_now[i]]
@@ -301,32 +292,40 @@ def lay_first_washers(xyz: np.ndarray, Q: np.ndarray, T: np.ndarray, face_of: np
                             if wish:
                                 want[i] = (2 if int(wish[0][1]) >= 2 else 1, "plan", wish[0][0])
                                 continue
-                            others = {v for j, lp in enumerate(rims_now) if lp is not None and j != i for v in lp}
-                            edge_v = sorted(face_edge - set(rims_now[i]) - others)
-                            hole_v = sorted(others & face_edge)
-                            room = _room(X, edge_v, R_i)
-                            room_h = _room(X, hole_v, R_i)
-                            want[i] = (layers_rule(R_i, room, h, room_h), "rule", None)
-                        lay = (2 if any(w[0] == 2 and w[1] == "plan" for w in want.values())
-                               else min((w[0] for w in want.values()), default=1))
-                        got = _lay(X, Q, T, reg, rim, surface, mm, lay, low_mm)
-                        if isinstance(got, str):
-                            # (the other count where this one cannot be laid - a washer either way, said)
-                            got2 = _lay(X, Q, T, reg, rim, surface, mm, 3 - lay, low_mm)
-                            if isinstance(got2, str):
-                                why = got
+                            wide = [(hid, v) for hid, at, v in widths if float(np.linalg.norm(at - c_i)) < 0.5 * r_i]
+                            if wide:
+                                want[i] = (layers_for(h, float(wide[0][1])), "plan", wide[0][0])
                                 continue
-                            got, lay = got2, 3 - lay
-                        if lay == 2 and "one washer layer, not the two asked" in got[3]:
-                            lay = 1
-                        laid = (reg, got, in_reg, lay, want)
+                            if said.get("hole_rings") and (said.get("hole_rings_where", "all") == "all" or (
+                                    float(np.ptp(np.linalg.norm(R_i - c_i, axis=1))) <= 0.1 * r_i
+                                    and 2 * r_i <= BOLT_HOLE_MM)):
+                                want[i] = (2 if int(said["hole_rings"]) >= 2 else 1, "notes", None)
+                            elif said.get("washer_mm"):
+                                want[i] = (layers_for(h, float(said["washer_mm"])), "notes", None)
+                            else:
+                                want[i] = (1, "rule", None)
+                        # (each hole its own count: the tool takes them by a rim node of each hole)
+                        per = {int(rims_now[i][0]): w[0] for i, w in want.items()}
+                        got = _lay(X, Q, T, reg, rim, surface, mm, {**per, "default": 1}, low_mm, w_said)
+                        got_n = {i: w[0] for i, w in want.items()}
+                        if isinstance(got, str) and all(w[0] == 1 for w in want.values()):
+                            # (two where one cannot be laid - a washer either way, said)
+                            got2 = _lay(X, Q, T, reg, rim, surface, mm, 2, low_mm, w_said)
+                            if not isinstance(got2, str):
+                                got, got_n = got2, dict.fromkeys(want, 2)
+                        if isinstance(got, str):
+                            why = got
+                            continue
+                        if "one washer layer, not the two asked" in got[3]:
+                            got_n = dict.fromkeys(want, 1)
+                        laid = (reg, got, in_reg, got_n, want)
                         break
                     if laid is None:
                         done.add(i0)
                         info["kept"].append({"face": int(k), "hole_at": [round(float(x), 2) for x in rim_pts[i0].mean(axis=0)],
                                              "why": why or "no four-sided area round it"})
                         continue
-                    reg, (P_new, nq_, nt_, note), in_reg, lay, want = laid
+                    reg, (P_new, nq_, nt_, note), in_reg, got_n, want = laid
                     n_old = len(X)
                     X = np.vstack([X, P_new])
                     nq = len(Q)
@@ -339,20 +338,21 @@ def lay_first_washers(xyz: np.ndarray, Q: np.ndarray, T: np.ndarray, face_of: np
                     for i in in_reg:
                         done.add(i)
                         info["laid"] += 1
+                        lay = got_n.get(i, 1)
                         info["layers"][str(lay)] = info["layers"].get(str(lay), 0) + 1
                         w_i, by, hid = want.get(i, (lay, "rule", None))
                         row = {"at": [round(float(x), 2) for x in rim_pts[i].mean(axis=0)], "layers": lay, "by": by,
                                **({"wanted": w_i} if w_i != lay else {})}
                         if w_i != lay:
                             row["why"] = ("two did not fit here" if w_i == 2 else
-                                          "one could not be laid here (or a hole beside it in the same area takes two)")
+                                          "one could not be laid here: two were")
                         info["per_hole"].append(row)
                         if hid is not None:
                             SL.note("holes", hid, "washer_layers", "met" if w_i == lay else "changed",
                                     row.get("why", ""), value=lay)
                     if log is not None:
                         log.append(f"SHMESH-191 face {k}: {len(in_reg)} hole(s) laid with the concentric washer "
-                                   f"({lay} layer(s)), {len(P_new)} new nodes of {n_old}: {note[:200]}")
+                                   f"(layers {sorted(got_n.values())}), {len(P_new)} new nodes of {n_old}: {note[:200]}")
             except Exception as exc:  # noqa: BLE001 - one face never ends the run: it keeps its cells, told
                 info["kept"].append({"face": int(k), "why": f"the washer step failed here "
                                      f"({type(exc).__name__}: {str(exc)[:160]}); the face keeps its cells"})
