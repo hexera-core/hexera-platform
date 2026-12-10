@@ -1269,6 +1269,57 @@ def _extract_reply(result: dict) -> str:
 
 
 
+#: Said on the turn a route that builds no boundary is first proposed. Not a reminder - a ruling:
+#: it names the instruction it overrides, because the prompt it lands in says the opposite.
+_NO_BOUNDARY_DECLARATION_BLOCK = """
+
+## THIS ROUTE TAKES NO BOUNDARY DECLARATION
+{label} builds no boundary patch of any role. It writes the whole outer boundary as ONE patch,
+and the mouths are cut out of that patch and named when the case is set up, which is where their
+names get decided. Nothing in the bundle can split or rename it.
+
+So IF you settle on {label}, send patches: [] - no inlet, no outlet, no opening, no wall. This
+OVERRIDES the instruction elsewhere in this prompt to carry the ports and the part's outside as
+patches: that describes every other cooled-solid route, not this one. Declaring them here does
+not get them built - it gets the requirements refused, and then a user who confirmed the openings
+on a picture is asked to drop them again.
+
+THE MEASUREMENTS ARE NOT LOST, and must not be. Put what the geometry check measured into
+request_txt in words - each opening's name, its size and where it is - so whoever cuts the ports
+out of the single patch has it. If you settle on any OTHER engine, the patch rules elsewhere in
+this prompt apply unchanged.
+"""
+
+
+def _declare_nothing_block(engine: str, purpose: str) -> str:
+    """The per-turn ruling for a route that builds NO boundary patch of any role, or "".
+
+    TWO BLOCKS OF THIS PROMPT CONTRADICTED EACH OTHER, and a customer paid for it. The cooled-solid
+    block says, of every conjugate case, to carry the ports and the part's outside as patches;
+    bodyfit's own intake_guidance says to declare no boundaries. Both arrive in one composed
+    prompt. Measured 2026-12-09 on the real plate: the model followed the more specific
+    cooled-solid block, declared mouth_1, mouth_2 and an inferred wall, and the patch contract
+    refused exactly those three - so a customer who had just confirmed two openings on a drawing
+    was asked to drop them. That is a question no customer should ever be shown.
+
+    Guidance a model has to reconcile by itself is not a rule. This says which block wins, keyed
+    on what the spec DECLARES rather than on an engine name, so the next route of this shape is
+    covered the day it is registered.
+    """
+    if not engine:
+        return ""
+    from meshpipeline.engines.registry import engine_label, get_spec
+
+    try:
+        spec = get_spec(engine)
+    except Exception:
+        #: an engine the registry does not know is not this turn's problem to report
+        return ""
+    if not spec.takes_no_boundary_declaration(purpose or ""):
+        return ""
+    return _NO_BOUNDARY_DECLARATION_BLOCK.format(label=engine_label(engine) or engine)
+
+
 async def _measured_recommendation(state, state_messages):
     """The measured engine recommendation for this conversation's upload, or None: when the engine
     is already settled (pinned on the session, or confirmed), when no flow is known yet, or when no
@@ -1398,6 +1449,13 @@ async def node_intake(state: PipelineState) -> dict:
     # reads the ranking, and the one engine question proposes its best engine with the evidence.
     _recommendation = await _measured_recommendation(state, state.get("messages", []))
     system += measured_choice.prompt_block(_recommendation, settled=False)
+    # WHICH BLOCK WINS, on the turn the engine is first proposed. The engine is not committed yet
+    # at this point - it is settled part-way through this same turn - so the recommendation is what
+    # there is to go on, which is why the ruling is worded conditionally ("IF you settle on X").
+    # state["engine"] covers every later turn, once it is settled.
+    system += _declare_nothing_block(
+        state.get("engine") or (_recommendation.engine if _recommendation else ""),
+        state.get("purpose") or "")
     state_messages = state.get("messages", [])
     llm_messages = _build_llm_messages(system=system, state_messages=state_messages)
 
