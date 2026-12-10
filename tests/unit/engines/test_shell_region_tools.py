@@ -129,6 +129,25 @@ def test_a_refill_stays_on_one_face_unless_told_and_the_gap_is_measured_between_
 
 
 
+def test_a_four_sided_area_grows_to_the_feature_line_and_rows_fill_it():
+    mesh = _plate()
+    q = len(mesh.quads)
+    flat = RT.PlaneSurface((0, 0, 0), (0, 0, 1))
+    got = RT.four_sided_area(mesh, flat, seed_element=q + 3)          # (a triangle in the middle of the patch)
+    assert not isinstance(got, str), got
+    reg, corners = got
+    assert len(reg.elements) == mesh.n_elements and sorted(got.counts) == [6, 6, 10, 10]
+    assert all(s == "the mesh edge" for s in got.stops)
+    res = RT.apply_tool(mesh, flat, "remesh_rows", {"region": reg, "corners": corners})
+    assert res.ok and res.frozen_ok and res.after == {"quads": 60, "trias": 0}, res.note
+    two = RT.four_sided_area(mesh, _TwoFaces((0, 0, 0), (0, 0, 1)), seed_element=q + 3)
+    C = np.asarray([mesh.xyz[c].mean(axis=0) for c in RT._conn(mesh)])
+    assert all(C[e][0] < 5 for e in two.region.elements) and "a feature line" in two.stops
+    small = RT.four_sided_area(mesh, flat, pick=list(range(mesh.n_elements)), size_mm=3.0)
+    assert max(small.counts) <= 4 and small.left_out > 0
+    assert isinstance(RT.four_sided_area(mesh, flat, seed_element=10 ** 6), str)
+
+
 def test_rows_with_one_pair_of_sides_unequal_put_the_difference_in_one_row():
     mesh = _plate(nx=8, ny=6, tri_block=((0, 0), (0, 0)))
     # (the bottom row of a 4 x 4 block cut finer: its bottom edge gets 4 extra nodes)

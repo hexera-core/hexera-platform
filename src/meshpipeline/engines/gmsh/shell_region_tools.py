@@ -19,7 +19,13 @@ Calls
 - region_from_elements(ids) -> Region
 - region_from_box(mesh, centre_xyz, u_dir, half_u_mm, half_v_mm) -> Region: a rectangle that follows the surface
   (walked element to element from the one nearest the centre; u_dir is laid onto the surface there)
-- grow(mesh, region, layers) -> Region: plus every element sharing a node, `layers` times
+- four_sided_area(mesh, cad, pick=None, seed_element=None, size_mm=None) -> FourSided | str: a rows-ready block
+  grown whole element layers at a time from `seed_element` (default: the pick's middle element) inside that element's
+  mid-surface face; each side stops at a feature line, the mesh edge, the pick's edge or when the block is `size_mm`
+  across that way. Its sides stay straight and its opposite sides keep equal counts (or one pair differs). Unpacks as
+  (region, corners): pass both to remesh_rows ({"region": region, "corners": corners}). Also .counts (elements on
+  each side; side k runs corners[k] -> corners[k+1]), .stops (why each side stopped) and .left_out (picked triangles
+  the block leaves out). A str is the plain reason no block could be laid out. Never raises.
 - region_boundary(mesh, region) -> list[Loop]: each closed boundary loop's node indices in order, its corner positions
   (sharp turns, sharpest first) and whether it is the outer loop; a hole inside the region is an inner loop
 - split_region(mesh, region, p0_xyz, p1_xyz) -> (Region, Region): cut along the surface line through p0 and p1
@@ -481,11 +487,19 @@ def _remesh_rows(mesh, cad, args) -> ToolResult:
         return ToolResult(False, mesh, note=f"the region has {len(loops)} boundary loops; rows need one loop "
                                             "with four corners (no hole inside)")
     lp = loops[0]
-    if len(lp.corners) < 4:
-        return ToolResult(False, mesh, note=f"the region's boundary has {len(lp.corners)} corners; rows need four")
     nodes = lp.nodes
     L = len(nodes)
-    ci = _four_corners(mesh, reg, lp)
+    given = args.get("corners")
+    if given is not None:
+        given = [int(v) for v in given]
+        if len(set(given)) != 4 or any(v not in nodes for v in given):
+            return ToolResult(False, mesh, note="the four corners given are not four different nodes on the region's "
+                                                "edge")
+        ci = sorted(nodes.index(v) for v in given)
+    elif len(lp.corners) < 4:
+        return ToolResult(False, mesh, note=f"the region's boundary has {len(lp.corners)} corners; rows need four")
+    else:
+        ci = _four_corners(mesh, reg, lp)
     sides = [[nodes[(ci[k] + j) % L] for j in range((ci[(k + 1) % 4] - ci[k]) % L + 1)] for k in range(4)]
     m = [len(s) - 1 for s in sides]
     n_u, n_v = args.get("n_u"), args.get("n_v")
@@ -556,6 +570,322 @@ def _four_corners(mesh: ShellMesh, reg: frozenset[int], lp: Loop) -> list[int]:
         return abs(0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1])))
 
     return sorted(max(itertools.combinations(sorted(cand), 4), key=area))
+
+
+# ------------------------------------------------------------------------------------------------ four-sided areas
+#: four_sided_area: a side may bend this much at a node along it (degrees, in the surface) and still be one side
+SIDE_TURN_DEG = 40.0
+#: four_sided_area: each corner turns at least this much (else the area is three-sided there)
+CORNER_MIN_DEG = 25.0
+#: four_sided_area: the most elements an area grows to
+FOUR_SIDED_MAX = 3000
+#: four_sided_area: a layer that leaves a side bent may take up to this many more layers to straighten it
+FOUR_SIDED_LOOKAHEAD = 2
+#: rows: the longer of two unequal opposite sides has at most this many times the shorter's count per row across
+ROW_RATIO_MAX = 3
+
+
+class FourSided(tuple):
+    """four_sided_area's answer. Unpacks as (region, corners); also .counts (elements along each side; side k runs
+    corners[k] -> corners[k+1]), .stops (why each side stopped growing), .left_out (picked triangles outside it)."""
+
+    def __new__(cls, region: Region, corners: list[int], counts: list[int], stops: list[str], left_out: int):
+        t = super().__new__(cls, (region, corners))
+        t.region, t.corners, t.counts, t.stops, t.left_out = region, corners, counts, stops, left_out
+        return t
+
+
+def _cycle(conn: list[list[int]], block, ee_all=None) -> list[int] | None:
+    """The block's boundary as one simple closed loop of nodes (either direction), or None when it has a hole, is
+    pinched at a node or is not one piece."""
+    use: dict[tuple[int, int], int] = {}
+    for e in block:
+        c = conn[e]
+        for k in range(len(c)):
+            a, b = c[k], c[(k + 1) % len(c)]
+            key = (min(a, b), max(a, b))
+            use[key] = use.get(key, 0) + 1
+    adj: dict[int, list[int]] = {}
+    for (a, b), n in use.items():
+        if n == 1:
+            adj.setdefault(a, []).append(b)
+            adj.setdefault(b, []).append(a)
+    if not adj or any(len(x) != 2 for x in adj.values()):
+        return None
+    a0 = min(adj)
+    lp, prev, a = [a0], None, a0
+    while True:
+        nx = adj[a][0] if adj[a][0] != prev else adj[a][1]
+        if nx == a0:
+            break
+        lp.append(nx)
+        prev, a = a, nx
+        if len(lp) > len(adj):
+            return None
+    return lp if len(lp) == len(adj) else None
+
+
+def _turns(mesh: ShellMesh, conn, ne, reg, lp: list[int]) -> list[float]:
+    """Each loop node's turn (degrees) measured in the surface (the mean plane of the region's elements there)."""
+    X = mesh.xyz
+    out = []
+    for k, v in enumerate(lp):
+        a, b = X[lp[k - 1]], X[lp[(k + 1) % len(lp)]]
+        ns = [_normal(X[conn[e]]) for e in ne[v] if e in reg]
+        n = np.mean(ns, axis=0) if ns else np.zeros(3)
+        n = n / max(float(np.linalg.norm(n)), 1e-300)
+        d1, d2 = X[v] - a, b - X[v]
+        d1, d2 = d1 - (d1 @ n) * n, d2 - (d2 @ n) * n
+        c = float(np.dot(d1, d2) / max(np.linalg.norm(d1) * np.linalg.norm(d2), 1e-300))
+        out.append(math.degrees(math.acos(max(-1.0, min(1.0, c)))))
+    return out
+
+
+def _sides_of(lp: list[int], corners: list[int]) -> list[list[int]] | None:
+    """The loop cut at the four corners into four node chains, side k from corners[k] to corners[k+1]; the loop is read
+    in whichever direction puts the corners in order; None when they are not in loop order."""
+    if len(set(corners)) != 4 or any(c not in lp for c in corners):
+        return None
+    for seq in (lp, lp[::-1]):
+        L = len(seq)
+        pos = [seq.index(c) for c in corners]
+        n = [(pos[(k + 1) % 4] - pos[k]) % L for k in range(4)]
+        if sum(n) == L and min(n) > 0:
+            return [[seq[(pos[k] + j) % L] for j in range(n[k] + 1)] for k in range(4)]
+    return None
+
+
+def four_sided_area(mesh: ShellMesh, cad=None, pick=None, seed_element: int | None = None,
+                    size_mm: float | None = None):
+    """A block of whole element layers grown from one element until each side meets a feature line, the mesh edge,
+    the pick's edge or `size_mm`, kept four-sided with straight sides (rows-ready). Returns FourSided (unpacks as
+    (Region, corner node ids)) or a str saying why not. Never raises."""
+    try:
+        return _four_sided(mesh, cad, pick, seed_element, size_mm)
+    except Exception as exc:  # noqa: BLE001 - a bad spot is said, never raised
+        return f"no four-sided area could be laid out here ({type(exc).__name__}: {str(exc)[:120]})"
+
+
+#: four_sided_area: seeds tried when the one asked (or the pick's middle) does not start or grow far
+FOUR_SIDED_SEEDS = 8
+
+
+def _four_sided(mesh: ShellMesh, cad, pick, seed, size):
+    conn = _conn(mesh)
+    if not conn:
+        return "the mesh is empty"
+    X = mesh.xyz
+    q = len(mesh.quads)
+    pick_ids = _ids(pick) if pick is not None else None
+    if seed is not None and not 0 <= int(seed) < len(conn):
+        return f"there is no element {seed}"
+    if seed is None and not pick_ids:
+        return "give a pick (element ids) or a seed element"
+    ee, ne = _edge_elems(conn), _node_elems(conn)
+    face: dict[int, int] = {}
+    use_faces = cad is not None and hasattr(cad, "faces_at")
+
+    def faces(es):
+        todo = [e for e in es if e not in face]
+        if todo:
+            F = (cad.faces_at(np.asarray([X[conn[e]].mean(axis=0) for e in todo])) if use_faces
+                 else np.zeros(len(todo), dtype=np.int64))
+            face.update(zip(todo, (int(f) for f in np.asarray(F).ravel()), strict=True))
+        return [face[e] for e in es]
+
+    # (seeds: the one asked first, then the pick's quads nearest its middle - a seed inside a triangle fan often
+    # cannot start a four-sided block, a quad next to it can)
+    seeds = [int(seed)] if seed is not None else []
+    if pick_ids:
+        ids = sorted(pick_ids)
+        C = np.asarray([X[conn[e]].mean(axis=0) for e in ids])
+        c0 = X[conn[int(seed)]].mean(axis=0) if seed is not None else C.mean(axis=0)
+        order = [ids[i] for i in np.argsort(np.linalg.norm(C - c0, axis=1))]
+        seeds += [e for e in order if e < q and e not in seeds][:FOUR_SIDED_SEEDS - len(seeds)]
+        if seed is None:
+            seeds = [order[0]] + [e for e in seeds if e != order[0]]
+    elif len(conn[int(seed)]) == 3:
+        near = sorted({f for v in conn[int(seed)] for f in ne[v] if f < q},
+                      key=lambda f: float(np.linalg.norm(X[conn[f]].mean(axis=0) - X[conn[int(seed)]].mean(axis=0))))
+        seeds += near[:FOUR_SIDED_SEEDS - 1]
+    tri_pick = {e for e in (pick_ids or ()) if e >= q}
+
+    best, why_first = None, ""
+    for s in seeds:
+        got = _grow_area(mesh, conn, ee, ne, faces, pick_ids, s, size)
+        if isinstance(got, str):
+            why_first = why_first or got
+            continue
+        blk = got[0][-1][0]
+        score = (len(tri_pick & blk), len(blk))
+        if best is None or score > best[0]:
+            best = (score, got)
+        if not tri_pick or score[0] == len(tri_pick):
+            break
+    if best is None:
+        return f"no four-sided block starts here ({why_first})"
+    history, stops = best[1]
+    # (the largest block whose rows lay out without a fold: a bent surface can fold a row; step back then)
+    blk, cs = history[0]
+    for b_, c_ in history[::-1][:6]:
+        if len(history) == 1 or _rows_lay_out(mesh, cad, b_, c_):
+            blk, cs = b_, c_
+            break
+    sd = _sides_of(_cycle(conn, blk), cs)
+    return FourSided(Region(frozenset(blk)), [int(v) for v in cs], [len(x) - 1 for x in sd],
+                     [x or "still growing" for x in stops], len(tri_pick - blk))
+
+
+def _grow_area(mesh: ShellMesh, conn, ee, ne, faces, pick_ids, seed: int, size):
+    """four_sided_area from one seed: (history of rows-ready blocks [(block, corners)], why each side stopped), or
+    why the seed does not start one."""
+    X = mesh.xyz
+    f0 = faces([seed])[0]
+
+    def why_not(es) -> str:
+        if pick_ids is not None and any(e not in pick_ids for e in es):
+            return "the pick's edge"
+        if any(f != f0 for f in faces(sorted(es))):
+            return "a feature line"
+        return ""
+
+    # (the first block: the seed quad, or a triangle with its neighbour across its longest edge)
+    c = conn[seed]
+    if len(c) == 4:
+        block, corners = {seed}, list(c)
+    else:
+        ed = sorted(((c[k], c[(k + 1) % 3]) for k in range(3)),
+                    key=lambda ab: -float(np.linalg.norm(X[ab[0]] - X[ab[1]])))
+        block = None
+        for a, b in ed:
+            oth = [f for f in ee[(min(a, b), max(a, b))] if f != seed and not why_not([f])]
+            if oth:
+                block = {seed, oth[0]}
+                break
+        if block is None:
+            return "the seed triangle has no neighbour on its face to make a four-sided start"
+        lp = _cycle(conn, block)
+        if lp is None or len(lp) not in (4, 5):
+            return "the seed and its neighbour do not make a four-sided start"
+        if len(lp) == 5:
+            t = _turns(mesh, conn, ne, block, lp)
+            lp = [v for k, v in enumerate(lp) if k != int(np.argmin(t))]
+        corners = list(lp)
+
+    def shape(blk, cs) -> tuple[list[list[int]] | None, str]:
+        """(sides, "") when the block is rows-ready, else (None or sides, why)."""
+        lp_ = _cycle(conn, blk)
+        if lp_ is None:
+            return None, "it would wrap round a hole or pinch"
+        sd = _sides_of(lp_, cs)
+        if sd is None:
+            return None, "its corners would fall out of order"
+        t = dict(zip(lp_, _turns(mesh, conn, ne, blk, lp_), strict=True))
+        if any(t[v] < CORNER_MIN_DEG for v in cs):
+            return sd, "a corner would flatten out"
+        if any(t[v] > SIDE_TURN_DEG for s in sd for v in s[1:-1]):
+            return sd, "a side would bend"
+        m = [len(s) - 1 for s in sd]
+        if m[0] != m[2] and m[1] != m[3]:
+            return sd, "both pairs of opposite sides would differ"
+        for a, b, across in ((m[0], m[2], min(m[1], m[3])), (m[1], m[3], min(m[0], m[2]))):
+            if max(a, b) > ROW_RATIO_MAX ** max(1, across) * min(a, b):
+                return sd, "opposite sides would differ too much for rows"
+        return sd, ""
+
+    def layer(blk, cs, k) -> tuple[set[int], list[int]] | str:
+        """The whole element layer beyond side k and the block's new corners, or why the side stops."""
+        sd = _sides_of(_cycle(conn, blk) or [], cs)
+        if sd is None:
+            return "the block lost its shape"
+        S = sd[k]
+        lay: set[int] = set()
+        for a, b in zip(S[:-1], S[1:], strict=True):
+            out = [f for f in ee[(min(a, b), max(a, b))] if f not in blk]
+            if not out:
+                return "the mesh edge"
+            lay |= set(out)
+        lay |= {f for v in S[1:-1] for f in ne[v] if f not in blk}
+        new_c = list(cs)
+        blk_nodes = {v for e in blk for v in conn[e]}
+        for end, nxt, prev, slot in ((S[0], S[1], sd[k - 1][-2], k), (S[-1], S[-2], sd[(k + 1) % 4][1], (k + 1) % 4)):
+            # (round the corner from the element across side k towards the next side, up to the edge that best
+            # carries the next side straight on: that edge's far node is the new corner)
+            d = X[end] - X[prev]
+            g = [f for f in ee[(min(end, nxt), max(end, nxt))] if f not in blk]
+            fan, best, w_best, n_fan, came = [], -2.0, None, 0, nxt
+            while len(g) == 1 and g[0] not in fan:
+                fan.append(g[0])
+                cg = conn[g[0]]
+                i = cg.index(end)
+                x = [y for y in (cg[i - 1], cg[(i + 1) % len(cg)]) if y != came]
+                if len(x) != 1 or x[0] == prev or x[0] in blk_nodes:
+                    break
+                x = x[0]
+                cos = float((X[x] - X[end]) @ d) / max(float(np.linalg.norm(X[x] - X[end]) * np.linalg.norm(d)),
+                                                     1e-300)
+                if cos > best:
+                    best, w_best, n_fan = cos, x, len(fan)
+                came = x
+                g = [f for f in ee[(min(end, x), max(end, x))] if f not in blk and f not in fan]
+            if w_best is None or best < math.cos(math.radians(80.0)):
+                return "a corner"
+            lay |= set(fan[:n_fan])
+            new_c[slot] = w_best
+        w = why_not(lay)
+        if w:
+            return w
+        return lay, new_c
+
+    sd, why = shape(block, corners)
+    if sd is None or why:
+        return f"the seed element does not start a four-sided area ({why})"
+    history = [(frozenset(block), list(corners))]
+    stops = [""] * 4
+    soft = [0] * 4             # (block size when a side stopped for its shape: it is tried again once others grew)
+    while len(block) < FOUR_SIDED_MAX:
+        grew = False
+        for k in range(4):
+            if stops[k] and not (soft[k] and len(block) > soft[k]):
+                continue
+            stops[k], soft[k] = "", 0
+            sd, _w = shape(block, corners)
+            if size is not None:
+                ext = 0.5 * sum(float(np.sum(np.linalg.norm(np.diff(X[sd[j]], axis=0), axis=1)))
+                                for j in ((k + 1) % 4, (k + 3) % 4))
+                if ext >= float(size):
+                    stops[k] = "the size asked"
+                    continue
+            blk, cs, why, hard = set(block), list(corners), "", False
+            for _ in range(1 + FOUR_SIDED_LOOKAHEAD):
+                got = layer(blk, cs, k)
+                if isinstance(got, str):
+                    why, hard = got, True
+                    break
+                blk |= got[0]
+                cs = got[1]
+                sd2, why = shape(blk, cs)
+                if sd2 is None:
+                    hard = True
+                    break
+                if not why:
+                    break
+            if why or len(blk) > FOUR_SIDED_MAX:
+                stops[k] = why or "the most elements an area takes"
+                soft[k] = 0 if hard else len(block)
+                continue
+            block, corners, grew = blk, cs, True
+            history.append((frozenset(block), list(corners)))
+        if not grew:
+            break
+    return history, stops
+
+
+def _rows_lay_out(mesh: ShellMesh, cad, blk: frozenset[int], cs: list[int]) -> bool:
+    try:
+        return bool(_remesh_rows(mesh, cad, {"region": Region(blk), "corners": cs}).ok)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _rows_transition(mesh, cad, reg: frozenset[int], sides: list[list[int]], frozen: set[int]) -> ToolResult:
@@ -1026,6 +1356,9 @@ REGION_TOOLS: dict[str, dict] = {
                          "about": "rows along the first side (default: what the frozen edge has)"},
                  "n_v": {"type": "int | None", "default": None, "range": "1-200",
                          "about": "rows across (default: what the frozen edge has)"},
+                 "corners": {"type": "list[int] | None", "default": None,
+                             "about": "the area's four corner nodes (four_sided_area gives them; default: its four "
+                                      "sharpest turns)"},
                  "cross_features": {"type": "bool", "default": False,
                                     "about": "let the area run across a feature line (a face edge or fillet line)"}},
         "run": _remesh_rows},
