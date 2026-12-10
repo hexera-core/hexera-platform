@@ -268,6 +268,11 @@ def test_template_rows_take_a_count_change_with_quads_only_unless_the_edge_count
     for a, b, nv, trias in ((12, 4, 2, 0), (12, 4, 1, 0), (10, 6, 3, 0), (9, 4, 2, 1), (20, 4, 2, 0)):
         mesh, ids = _block(a, b, nv)
         res = RT.apply_tool(mesh, flat, "remesh_rows", {"region": ids})
+        # (an ok result never leaves more elements past Nastran's limits; a flat one-row 3:1 change cannot hold them)
+        assert res.ok or "Nastran" in res.note, (a, b, nv, res.note)
+        assert not res.ok or res.limits_after["past"] <= res.limits_before["past"], (a, b, nv, res.note)
+        if not res.ok:
+            res = RT.apply_tool(mesh, flat, "remesh_rows", {"region": ids, "allow_more_past": True})
         assert res.ok and res.frozen_ok, (a, b, nv, res.note)
         assert res.after["trias"] == trias, (a, b, nv, res.note)
         assert "template" in res.note, res.note
@@ -290,8 +295,12 @@ def test_strip_rows_lay_a_whole_strip_with_very_different_long_sides_as_plain_ro
     assert res.ok and res.frozen_ok, res.note
     assert res.regions and set(res.regions[0].elements) == set(ids)
     assert res.after["trias"] == 0 and "resplit" in res.note, res.note
+    # (without leave to resplit, 12 -> 3 over two flat rows: the template cells would break Nastran's limits, so the
+    # tool refuses unless the caller allows it)
     fixed = RT.apply_tool(mesh, cad, "strip_rows", {"region": ids, "may_resplit_side": None})
-    assert fixed.ok and fixed.after["trias"] <= 1 and "template" in fixed.note, fixed.note
+    assert not fixed.ok and "Nastran" in fixed.note and fixed.limits_after["past"] > 0, fixed.note
+    let = RT.apply_tool(mesh, cad, "strip_rows", {"region": ids, "may_resplit_side": None, "allow_more_past": True})
+    assert let.ok and let.after["trias"] <= 1 and "template" in let.note, let.note
 
 
 def test_resplit_one_side_makes_plain_rows_and_relays_the_row_beyond():
@@ -299,7 +308,12 @@ def test_resplit_one_side_makes_plain_rows_and_relays_the_row_beyond():
     mesh, ids = _block(12, 4, 2, below=2)
     anyr = RT.apply_tool(mesh, flat, "remesh_rows", {"region": ids, "may_resplit_side": "any"})
     assert anyr.ok and anyr.frozen_ok and anyr.after["trias"] == 0, anyr.note     # (its choice: the free top edge)
-    res = RT.apply_tool(mesh, flat, "remesh_rows", {"region": ids, "may_resplit_side": [6.0, 0.0, 0.0]})
+    # (the row beyond relaid 12 -> 4 in one row: a 3:1 cell's top quad sits at Nastran's taper limit, so this is
+    # refused unless the caller allows it)
+    no_lim = RT.apply_tool(mesh, flat, "remesh_rows", {"region": ids, "may_resplit_side": [6.0, 0.0, 0.0]})
+    assert not no_lim.ok and "Nastran" in no_lim.note, no_lim.note
+    res = RT.apply_tool(mesh, flat, "remesh_rows", {"region": ids, "may_resplit_side": [6.0, 0.0, 0.0],
+                                                    "allow_more_past": True})
     assert res.ok and res.frozen_ok, res.note
     assert "resplit 12 -> 4" in res.note and "row beyond" in res.note, res.note
     assert res.after["trias"] == 0 and len(res.mesh.quads) == 12 + 4 * 2 + 4 * 4   # (row below kept, 3:1 row, rows)
@@ -308,3 +322,18 @@ def test_resplit_one_side_makes_plain_rows_and_relays_the_row_beyond():
     assert r2.ok and r2.frozen_ok and r2.after == {"quads": 8, "trias": 0}, r2.note
     no = RT.apply_tool(odd, flat, "remesh_rows", {"region": ids})
     assert no.ok and no.after["trias"] == 1           # (without leave to resplit, the odd count forces one)
+
+
+def test_a_region_of_two_pieces_is_redone_piece_by_piece_and_a_collapsed_flat_map_never_reaches_gmsh():
+    # (two triangle blocks of one plate that meet at one node only: one flat map would lay them as two points)
+    mesh = _plate(nx=8, ny=4, tri_block=((0, 0), (0, 0)))
+    q = np.asarray([mesh.xyz[c].mean(axis=0) for c in mesh.quads])
+    first = [i for i in range(len(q)) if q[i][0] < 2 and q[i][1] < 2]
+    second = [i for i in range(len(q)) if 2 < q[i][0] < 4 and 2 < q[i][1] < 4]
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "remesh_free", {"region": first + second})
+    assert res.ok and "2 pieces" in res.note, res.note
+    assert res.limits_after["past"] <= res.limits_before["past"]
+    flat = [[(0, (0.0, 0.0)), (1, (1.0, 0.0)), (2, (2.0, 0.0))]]
+    assert "collapsed" in RT._flat_bad(flat)
+    assert "crosses" in RT._flat_bad([[(0, (0.0, 0.0)), (1, (3.0, 1.0)), (2, (3.0, 0.0)), (3, (0.0, 2.0))]])
+    assert RT._flat_bad([[(0, (0.0, 0.0)), (1, (1.0, 0.0)), (2, (1.0, 1.0)), (3, (0.0, 1.0))]]) == ""

@@ -34,7 +34,14 @@ Calls
   in the NEW mesh that the tool made or moved), frozen_ok (every node on the region's boundary is bit-identical before
   and after - checked here, never assumed; a tool whose result fails it returns not ok), on_cad_gap_mm (largest
   distance of a new or moved node to the mid-surface), note (plain words: what was done, or why not), and
-  before/after counts {quads, trias}.
+  before/after counts {quads, trias}. limits_before / limits_after: the elements of the whole mesh past Nastran's own
+  GEOMCHECK limits (the shell route's hard limits, shell_quality.NASTRAN_LIMITS: taper, skew, warp, min/max angle,
+  or not valid), {"past": n, "by_check": {"Q4_TAPER": n, ...}}. A result with more past than before is refused
+  (not ok, mesh unchanged, the counts in the note) unless the args hold allow_more_past=True. Every tool's new
+  nodes get the route's own limit mend (shell_quality.relax_past) first; set_hole_rings widens its refill until the
+  limits hold; template rows try more rows / 2:1 only / moved middle nodes until they hold.
+- Time: every gmsh fill runs in a child process with a time limit scaled to the area; a stall returns not ok with
+  the reason. A region of pieces that share no edge is redone piece by piece.
 - REGION_TOOLS: name -> {"description": plain words, "args": {arg: {"type", "range"/"default", "about"}}} - show it to
   the model as the menu. Region arguments are passed as a Region or a list of element ids. Tools that work on a whole
   strip (strip_rows) also return the elements they took as result.regions[0].
@@ -96,6 +103,10 @@ class ToolResult:
     before: dict = field(default_factory=dict)
     after: dict = field(default_factory=dict)
     regions: list[Region] = field(default_factory=list)   # split_region: the two halves
+    #: elements of the whole mesh past Nastran's own GEOMCHECK limits (the shell route's hard limits) before and
+    #: after: {"past": n, "by_check": {"Q4_TAPER": n, ...}}
+    limits_before: dict = field(default_factory=dict)
+    limits_after: dict = field(default_factory=dict)
 
 
 class MidSurface:
@@ -551,6 +562,61 @@ def _turn_back(out: ShellMesh) -> ShellMesh:
     back = _turned(out, flip)
     del back._flip
     return back
+
+
+def _limits(mesh: ShellMesh) -> dict:
+    """The elements past Nastran's own GEOMCHECK limits (the shell route's hard limits, shell_quality) or not valid:
+    {"past": how many, "by_check": {card: how many}}."""
+    from meshpipeline.engines import shell_quality as SQ
+    q = SQ.quad_measures(mesh.xyz, np.asarray(mesh.quads).reshape(-1, 4)) if len(mesh.quads) else {}
+    t = SQ.tria_measures(mesh.xyz, np.asarray(mesh.trias).reshape(-1, 3)) if len(mesh.trias) else {}
+    past = np.zeros(mesh.n_elements, dtype=bool)
+    by: dict[str, int] = {}
+    for shape, key, op, limit, card in SQ.NASTRAN_LIMITS:
+        d, off = (q, 0) if shape == "quad" else (t, len(mesh.quads))
+        if key in d:
+            p = SQ.solver_past(np.asarray(d[key]), op, limit)
+            by[card] = int(p.sum())
+            past[off:off + len(p)] |= p
+    for d, off in ((q, 0), (t, len(mesh.quads))):
+        if "min_jacobian" in d:
+            p = np.asarray(d["min_jacobian"]) <= 0
+            by["not valid"] = by.get("not valid", 0) + int(p.sum())
+            past[off:off + len(p)] |= p
+    return {"past": int(past.sum()), "by_check": {k: v for k, v in by.items() if v}}
+
+
+#: rounds the product's own limit mend (shell_quality.relax_past) gets on a tool's new nodes
+MEND_ROUNDS = 10
+
+
+def _mend(mesh: ShellMesh, cad, touched) -> ShellMesh:
+    """The new elements' inside nodes moved by the product's limit mend (shell_quality.relax_past: a node moves to
+    its neighbours' middle, on the surface, only when its elements come out with fewer past Nastran's limits); the
+    edge of the redone area stays. The same mesh when nothing moved."""
+    import dataclasses
+
+    from meshpipeline.engines import shell_quality as SQ
+    conn = _conn(mesh)
+    reg = frozenset(int(e) for e in touched)
+    if not reg:
+        return mesh
+    bnd = {v for lp in _loops(conn, reg) for v in lp}
+    inner = sorted({v for e in reg for v in conn[e]} - bnd)
+    if not inner:
+        return mesh
+    movable = np.zeros(len(mesh.xyz), dtype=bool)
+    movable[inner] = True
+    proj = (lambda _nodes, pts: cad.project(pts)) if cad is not None else None
+    X2, n = SQ.relax_past(mesh.xyz, np.asarray(mesh.quads).reshape(-1, 4), np.asarray(mesh.trias).reshape(-1, 3),
+                          movable, rounds=MEND_ROUNDS, project=proj)
+    if not n:
+        return mesh
+    fl = getattr(mesh, "_flip", None)
+    out = dataclasses.replace(mesh, xyz=np.asarray(X2, dtype=float))
+    if fl is not None:
+        out._flip = fl
+    return out
 
 
 def _frozen_ok(mesh: ShellMesh, out: ShellMesh, nodes: set[int], remap: np.ndarray) -> bool:
@@ -1039,14 +1105,14 @@ def _row_ok(f: int, g: int, limit: int) -> bool:
     return (2 * p + n21 <= g) if limit == 2 else (p + n21 <= g)
 
 
-def _row_counts(a: int, b: int, nv: int) -> tuple[list[int], int] | None:
+def _row_counts(a: int, b: int, nv: int, t_min: int = 1, max_limit: int = 3) -> tuple[list[int], int] | None:
     """Element counts on each row line from the finer side (a) to the coarser (b) over nv rows - the change taken in
     the fewest rows next to the finer side (stacked template rows look wavy), 2:1 cells before 3:1 ones - and the
     ratio used; None when nv rows cannot take it."""
     if a == b:
         return [a] * (nv + 1), 1
-    for t in range(1, nv + 1):
-        for limit in (2, 3):
+    for t in range(min(t_min, nv), nv + 1):
+        for limit in (2, 3)[:max_limit - 1]:
             if a > limit ** t * b:
                 continue
             c = [a] + [0] * (t - 1) + [b]
@@ -1054,16 +1120,17 @@ def _row_counts(a: int, b: int, nv: int) -> tuple[list[int], int] | None:
                 x = a * (b / a) ** (j / t)
                 x = c[j + 1] + 2 * int(round((x - c[j + 1]) / 2))
                 c[j] = max(c[j + 1], min(a, x))
-            if t == 2 and a <= 9 * b:
+            if t == 2 and a <= max_limit ** 2 * b:
                 # (two rows: the middle count that keeps each row's cells most alike - a row all 3:1 or all plain
                 # looks straight, a row mixing them waves)
                 geo = a * (b / a) ** 0.5
-                opts = [x for x in range(b, a + 1) if (x - b) % 2 == 0 and _row_ok(a, x, 3) and _row_ok(x, b, 3)]
+                opts = [x for x in range(b + 1, a) if (x - b) % 2 == 0 and _row_ok(a, x, max_limit)
+                        and _row_ok(x, b, max_limit)]
                 if opts:
                     x = min(opts, key=lambda x: (_row_mix(a, x) + _row_mix(x, b), abs(x - geo)))
                     two = _row_ok(a, x, 2) and _row_ok(x, b, 2)
                     return [a, x, b] + [b] * (nv - 2), 2 if two else 3
-            if all(_row_ok(c[j], c[j + 1], limit) for j in range(t)):
+            if all(c[j] != c[j + 1] and _row_ok(c[j], c[j + 1], limit) for j in range(t)):
                 return c + [b] * (nv - t), limit
     return None
 
@@ -1118,11 +1185,16 @@ def _row_cells(F: np.ndarray, G: np.ndarray, limit: int) -> list[tuple[str, int,
     return cells[::-1]
 
 
-def _lay_rows(sides: list[list], at, pts: list) -> tuple[list, list, dict] | str:
+def _lay_rows(sides: list[list], at, pts: list, t_min: int = 1, max_limit: int = 3, mid: float = 0.5,
+              spread: float = 0.0) -> tuple[list, list, dict] | str:
     """Rows in a flat four-sided area. sides: four chains of node keys in loop order (side k ends where k + 1
     starts); at(key) -> (u, v). One pair of opposite sides may differ: the rows next to the finer side take the
     change with all-quad 2:1 / 3:1 templates (one triangle only when the edge count is odd). New points are appended
-    to pts (u, v) and keyed ("ring", i). Returns (quads, trias, info) in keys, or why not."""
+    to pts (u, v) and keyed ("ring", i). Returns (quads, trias, info) in keys, or why not. t_min / max_limit: at
+    least this many transition rows, at most this ratio a row; mid: where a template cell's middle nodes sit between
+    its two lines (0 the finer, 1 the coarser); spread: how far (in fine elements) the outer middle nodes move out
+    towards the cell's ends (a 3:1 cell's top quad, 3 against 1, sits at Nastran's taper limit of 0.5 unless its
+    bottom is widened)."""
     m = [len(s) - 1 for s in sides]
     if m[1] != m[3]:
         if m[0] != m[2]:
@@ -1131,9 +1203,9 @@ def _lay_rows(sides: list[list], at, pts: list) -> tuple[list, list, dict] | str
     if m[0] < m[2]:
         sides, m = sides[2:] + sides[:2], m[2:] + m[:2]
     a, b, nv = m[0], m[2], m[1]
-    got = _row_counts(a, b, nv)
+    got = _row_counts(a, b, nv, t_min, max_limit)
     if got is None:
-        return f"{nv} row(s) across cannot take {a} elements down to {b} (at most 3:1 a row)"
+        return f"{nv} row(s) across cannot take {a} elements down to {b} (at most {max_limit}:1 a row)"
     counts, limit = got
     Bk, Rk, Tk, Lk = sides[0], sides[1], sides[2][::-1], sides[3][::-1]
     B, R, T, L = (np.asarray([at(k) for k in ks], dtype=float) for ks in (Bk, Rk, Tk, Lk))
@@ -1146,7 +1218,7 @@ def _lay_rows(sides: list[list], at, pts: list) -> tuple[list, list, dict] | str
     def r_at(j2, s):          # j2: twice the line number (odd: halfway between two lines)
         j = j2 // 2
         r = (1 - s) * sl[j] + s * sr[j]
-        return r if j2 % 2 == 0 else 0.5 * (r + (1 - s) * sl[j + 1] + s * sr[j + 1])
+        return r if j2 % 2 == 0 else (1 - mid) * r + mid * ((1 - s) * sl[j + 1] + s * sr[j + 1])
 
     def new(s, j2):
         pts.append(phi(s, r_at(j2, s)))
@@ -1188,7 +1260,10 @@ def _lay_rows(sides: list[list], at, pts: list) -> tuple[list, list, dict] | str
             if name == "11":
                 quads.append([lo[i], lo[i + 1], hi[k + 1], hi[k]])
                 continue
-            mids = [new(float(S[j][i + x]), 2 * j + 1) for x in range({"42": 3, "31": 2, "21": 1}[name])]
+            nm = {"42": 3, "31": 2, "21": 1}[name]
+            off = [0.0] if nm == 1 else [-spread] + [0.0] * (nm - 2) + [spread]
+            ax = np.arange(len(S[j]))
+            mids = [new(float(np.interp(i + 1 + x + off[x], ax, S[j])), 2 * j + 1) for x in range(nm)]
             if name == "31":
                 m1, m2 = mids
                 quads += [[lo[i], lo[i + 1], m1, hi[k]], [lo[i + 1], lo[i + 2], m2, m1],
@@ -1204,6 +1279,56 @@ def _lay_rows(sides: list[list], at, pts: list) -> tuple[list, list, dict] | str
                 trias.append([hi[k], m1, hi[k + 1]])
     info = {"along": b, "across": nv, "fine": a, "transition_rows": t, "cells": kinds, "ratio": limit}
     return quads, trias, info
+
+
+#: template-row layouts tried in turn (at least this many transition rows, at most this ratio a row, the middle
+#: nodes' place between the lines) until the flat cells hold Nastran's limits; the first is the plainest
+ROW_LAYOUTS = tuple((t, lim, mid, sp) for t, lim in ((1, 3), (1, 2), (2, 3), (2, 2), (3, 2))
+                    for sp in (0.0, 0.25, 0.4) for mid in (0.5, 0.62, 0.38))
+
+
+def _flat_past(pts_of, quads, trias) -> int:
+    """How many of the flat cells (keys -> (u, v) by pts_of) are past Nastran's limits (or turned over)."""
+    from meshpipeline.engines import shell_quality as SQ
+    keys = sorted({k for c in quads + trias for k in c}, key=repr)
+    ix = {k: i for i, k in enumerate(keys)}
+    X = np.zeros((len(keys), 3))
+    for k, i in ix.items():
+        X[i, :2] = pts_of(k)
+    n = 0
+    if quads:
+        Q = np.asarray([[ix[k] for k in c] for c in quads], dtype=np.int64)
+        n += int(SQ._quad_past(SQ.quad_measures(X, Q)).sum())
+    if trias:
+        T = np.asarray([[ix[k] for k in c] for c in trias], dtype=np.int64)
+        n += int(SQ._tria_past(SQ.tria_measures(X, T)).sum())
+    return n
+
+
+def _lay_best(sides, at, pts: list) -> tuple | str:
+    """_lay_rows over ROW_LAYOUTS: the first layout whose cells (flat, at(key) -> (u, v)) hold Nastran's limits,
+    else the one with the fewest past them. Its new points are appended to pts; returns its result or why none."""
+    n0 = len(pts)
+    best = None
+    why = ""
+    for t_min, lim, mid, sp in ROW_LAYOUTS:
+        del pts[n0:]
+        got = _lay_rows(sides, at, pts, t_min, lim, mid, sp)
+        if isinstance(got, str):
+            why = why or got
+            continue
+        if not got[2]["transition_rows"]:
+            return got
+        n = _flat_past(at, got[0], got[1])
+        if n == 0:
+            return got
+        if best is None or n < best[0]:
+            best = (n, list(pts[n0:]), got)
+    del pts[n0:]
+    if best is None:
+        return why
+    pts.extend(best[1])
+    return best[2]
 
 
 def _rows_note(info: dict) -> str:
@@ -1223,7 +1348,7 @@ def _rows_transition(mesh, cad, reg: frozenset[int], sides: list[list[int]], fro
     row fits."""
     uv, tris = _flatten(mesh, reg)
     pts: list = []
-    got = _lay_rows(sides, lambda k: uv[k], pts)
+    got = _lay_best(sides, lambda k: pts[k[1]] if isinstance(k, tuple) else uv[k], pts)
     if isinstance(got, str):
         res = _rows_transition_gmsh(mesh, cad, reg, sides, frozen)
         res.note += f" (no template rows: {got})"
@@ -1353,13 +1478,13 @@ def _rows_resplit(mesh, cad, reg: frozenset[int], sides: list[list[int]], which)
 
     rs = list(sides)
     rs[k] = new_side
-    got = _lay_rows(rs, at, pts)
+    got = _lay_best(rs, at, pts)
     if isinstance(got, str):
         return got
     quads, trias, info = got
     extra = ""
     if nsides:
-        got2 = _lay_rows([new_side] + nsides[1:], at, pts)
+        got2 = _lay_best([new_side] + nsides[1:], at, pts)
         if isinstance(got2, str):
             return "the row beyond: " + got2
         quads, trias = quads + got2[0], trias + got2[1]
@@ -1387,7 +1512,7 @@ def _rows_resplit(mesh, cad, reg: frozenset[int], sides: list[list[int]], which)
 
 # ------------------------------------------------------------------------------------------------ strips
 #: strip_rows: the most elements a strip's face flood takes
-STRIP_MAX = 4000
+STRIP_MAX = 1500
 #: strip_rows: a closed band whose widest part is more than this many times its narrowest gets no rows round it
 BAND_WIDTH_SPREAD = 2.5
 
@@ -1549,7 +1674,7 @@ def _band_rows(mesh, cad, band: frozenset[int], loops: list[Loop], rows) -> Tool
     def at(key):
         return pts[key[1]] if isinstance(key, tuple) else uv[key]
 
-    got = _lay_rows(sides, at, pts)
+    got = _lay_best(sides, at, pts)
     if isinstance(got, str):
         return ToolResult(False, mesh, regions=[Region(band)], note=f"band rows: {got}; nothing changed")
     quads, trias, info = got
@@ -1770,8 +1895,62 @@ def _lift(mesh: ShellMesh, uv: dict[int, np.ndarray], tris: list[list[int]], Q: 
     return out
 
 
+#: a gmsh fill gets this many seconds, plus GMSH_SECONDS_PER_POINT per edge point, in a child process; on a stall
+#: the child is stopped and the next algorithm tried (8: frontal for quads, then 6: frontal-Delaunay recombined)
+GMSH_SECONDS = 15.0
+GMSH_SECONDS_PER_POINT = 0.1
+GMSH_ALGOS = (8, 6)
+
+
 def _gmsh_fill(loops_uv: list[list[tuple[int, np.ndarray]]], size: float, quads: bool = True
                ) -> tuple[list[np.ndarray], list[list], list[list]] | None:
+    """_gmsh_fill_here bounded in time: run in a child process (fork) with a limit scaled to the area's edge points;
+    a stall stops the child and the next algorithm is tried. None when every try fails or stalls (the caller then
+    returns the mesh unchanged with the reason)."""
+    import multiprocessing as mp
+    n = sum(len(lp) for lp in loops_uv)
+    limit = GMSH_SECONDS + GMSH_SECONDS_PER_POINT * n
+    try:
+        ctx = mp.get_context("fork")
+    except ValueError:
+        return _gmsh_fill_here(loops_uv, size, quads, GMSH_ALGOS[0])
+    global _LAST_FILL_STALLED
+    _LAST_FILL_STALLED = False
+    for algo in GMSH_ALGOS:
+        rd, wr = ctx.Pipe(duplex=False)
+        p = ctx.Process(target=_fill_child, args=(wr, loops_uv, size, quads, algo), daemon=True)
+        p.start()
+        wr.close()
+        got = None
+        if rd.poll(limit):
+            try:
+                got = rd.recv()
+            except EOFError:
+                got = None
+        else:
+            _LAST_FILL_STALLED = True
+        p.kill() if p.is_alive() else None
+        p.join(1.0)
+        rd.close()
+        if got is not None:
+            return got
+    return None
+
+
+_LAST_FILL_STALLED = False
+
+
+def _fill_child(conn_w, loops_uv, size, quads, algo) -> None:
+    try:
+        conn_w.send(_gmsh_fill_here(loops_uv, size, quads, algo))
+    except Exception:  # noqa: BLE001 - the parent reads a None
+        conn_w.send(None)
+    finally:
+        conn_w.close()
+
+
+def _gmsh_fill_here(loops_uv: list[list[tuple[int, np.ndarray]]], size: float, quads: bool = True, algo: int = 8
+                    ) -> tuple[list[np.ndarray], list[list], list[list]] | None:
     """A flat area meshed by gmsh with its boundary points fixed (no node added on a boundary edge). loops_uv: the
     outer loop first, then holes, each [(key, (u, v)), ...]. Returns (new interior points, quads, trias) with each
     corner a key of a boundary point or ("new", i) - or None when gmsh fails."""
@@ -1800,12 +1979,14 @@ def _gmsh_fill(loops_uv: list[list[tuple[int, np.ndarray]]], size: float, quads:
                 geo.mesh.setTransfiniteCurve(ln, 2)
         srf = geo.addPlaneSurface(cls)
         geo.synchronize()
-        gmsh.option.setNumber("Mesh.Algorithm", 8 if quads else 6)
+        gmsh.option.setNumber("Mesh.Algorithm", int(algo) if quads else 6)
         gmsh.option.setNumber("Mesh.RecombineAll", 1 if quads else 0)
         gmsh.option.setNumber("Mesh.RecombinationAlgorithm", 1)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
-        if size:
-            gmsh.option.setNumber("Mesh.MeshSizeMax", float(size))
+        # (gmsh options are global: a size left by an earlier fill (a ring width) must not shrink this one - a long
+        # panel filled at a ring's width is what stalled lg_groove_mid's R3)
+        gmsh.option.setNumber("Mesh.MeshSizeMax", float(size) if size else 1e22)
+        gmsh.option.setNumber("Mesh.MeshSizeMin", 0.0)
         gmsh.model.mesh.generate(2)
         node_key: dict[int, object] = {}
         for t, key in key_of.items():
@@ -1833,12 +2014,43 @@ def _gmsh_fill(loops_uv: list[list[tuple[int, np.ndarray]]], size: float, quads:
             gmsh.model.setCurrent(prev)
 
 
+def _flat_bad(loops_uv) -> str:
+    """Why the flat loops cannot go to gmsh (a loop laid flat with no area, or edges crossing: gmsh can loop on such
+    input for ever), or "" when they can."""
+    L = [np.asarray([uv for _, uv in lp], dtype=float).reshape(-1, 2) for lp in loops_uv]
+    for P in L:
+        if len(P) < 3:
+            return "the area's edge laid flat has fewer than 3 points"
+        a = 0.5 * abs(float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1])))
+        ext = float(np.max(np.ptp(P, axis=0)))
+        if not np.isfinite(a) or a <= 1e-6 * max(ext, 1e-9) ** 2:
+            return "the area laid flat collapsed (no area left); nothing sent to gmsh"
+    A = np.concatenate(L)
+    D = np.concatenate([np.roll(P, -1, axis=0) for P in L]) - A
+    if len(A) <= 2000:
+        # (every pair of edges: proper crossings only, shared ends left out)
+        R = A[None, :, :] - A[:, None, :]
+        den = D[:, None, 0] * D[None, :, 1] - D[:, None, 1] * D[None, :, 0]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = (R[..., 0] * D[None, :, 1] - R[..., 1] * D[None, :, 0]) / den
+            u = (R[..., 0] * D[:, None, 1] - R[..., 1] * D[:, None, 0]) / den
+        eps = 1e-9
+        hit = (np.abs(den) > 1e-15) & (t > eps) & (t < 1 - eps) & (u > eps) & (u < 1 - eps)
+        if bool(np.any(np.triu(hit, 1))):
+            return "the area's edge laid flat crosses itself; nothing sent to gmsh"
+    return ""
+
+
 def _fill(mesh, cad, reg: frozenset[int], loops_uv, uv, tris, size, extra_xyz=None, extra_elems=((), ())):
     """Mesh the flat loops, lift the new points, build the new mesh. Keys: an int is a mesh node; ("ring", i) an
     extra point given in extra_xyz (3D); ("new", i) a point gmsh made."""
+    why = _flat_bad(loops_uv)
+    if why:
+        return None, why
     got = _gmsh_fill(loops_uv, size)
     if got is None:
-        return None, "gmsh could not fill the area with its edge nodes fixed"
+        return None, ("gmsh stalled filling the area (stopped after its time limit, every algorithm tried)"
+                      if _LAST_FILL_STALLED else "gmsh could not fill the area with its edge nodes fixed")
     new_uv, Qk, Tk = got
     P_new = _lift(mesh, uv, tris, np.asarray(new_uv).reshape(-1, 2)) if new_uv else np.zeros((0, 3))
     extra_xyz = np.zeros((0, 3)) if extra_xyz is None else np.asarray(extra_xyz, dtype=float).reshape(-1, 3)
@@ -1950,15 +2162,34 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
     spacing = float(np.mean(np.linalg.norm(np.roll(R, -1, axis=0) - R, axis=1)))
     w = float(args.get("ring_width_mm") or spacing)
     why = ""
+    base = _limits(mesh)["past"]
+    best = None
     for k in range(rings, 0, -1):
         for wk in (w, RING_NARROW * w):
-            got = _rings_try(mesh, cad, rim, k, wk, spacing, args)
-            if isinstance(got, ToolResult):
+            # (the refill round the rings blends into the mesh outside over a wider area until Nastran's limits hold
+            # there: no more elements past them than before)
+            for pad in RING_PADS:
+                got = _rings_try(mesh, cad, rim, k, wk, spacing, args, pad=pad)
+                if not isinstance(got, ToolResult):
+                    why = why or got
+                    break
+                got.mesh = _mend(got.mesh, cad, got.touched)
+                past = _limits(got.mesh)["past"]
                 if k < rings or wk < w:
                     got.note += f" ({k} of the {rings} rings asked fitted, {wk:.2f} mm wide, inside the hole's face)"
-                return got
-            why = why or got
+                if pad:
+                    got.note += f" (the refill blended {pad:g} element spacings further out to hold the limits)"
+                if past <= base:
+                    return got
+                if best is None or past < best[0]:
+                    best = (past, got)
+    if best is not None:
+        return best[1]
     return ToolResult(False, mesh, note=why + "; nothing changed")
+
+
+#: set_hole_rings: how much further out (in rim spacings) the refill round the rings may reach to hold the limits
+RING_PADS = (0.0, 1.5, 3.0, 5.0)
 
 
 #: rings squeezed by a feature line or another hole close by keep at least this share of their width (else fewer)
@@ -1987,7 +2218,8 @@ def _ray_room(U: np.ndarray, D: np.ndarray, segs: np.ndarray) -> np.ndarray:
     return out
 
 
-def _rings_try(mesh, cad, rim: list[int], rings: int, w: float, spacing: float, args) -> ToolResult | str:
+def _rings_try(mesh, cad, rim: list[int], rings: int, w: float, spacing: float, args, pad: float = 0.0
+               ) -> ToolResult | str:
     """set_hole_rings at one count and width: the result, or why not. Where a feature line (the face's edge) or
     another hole comes close, the rings are squeezed to follow it (a washer built up to it); other holes inside the
     area stay holes in the refill."""
@@ -1997,7 +2229,7 @@ def _rings_try(mesh, cad, rim: list[int], rings: int, w: float, spacing: float, 
     C = np.asarray([X[c].mean(axis=0) for c in conn])
     from scipy.spatial import cKDTree
     d_rim = cKDTree(R).query(C)[0]
-    reg = frozenset(int(e) for e in np.nonzero(d_rim <= rings * w + 1.5 * spacing)[0])
+    reg = frozenset(int(e) for e in np.nonzero(d_rim <= rings * w + (1.5 + pad) * spacing)[0])
     reg = grow(mesh, reg, 1).elements
     rim_set = set(rim)
     on_rim = [e for e in reg if set(conn[e]) & rim_set]
@@ -2213,18 +2445,25 @@ SNAP_SHARE = 0.5
 PER_FACE_TOOLS = ("remesh_rows", "remesh_free", "smooth")
 
 
-def _per_face(mesh: ShellMesh, cad, name: str, args: dict, reg: frozenset[int]) -> ToolResult | None:
+def _per_face(mesh: ShellMesh, cad, name: str, args: dict, reg: frozenset[int], by_face: bool = True
+              ) -> ToolResult | None:
     """cross_features=True on a region over several mid-surface faces: the feature line between them is kept as a
     mesh line (its nodes put onto it), and each face's part is redone on its own with that line frozen, so the rows
-    on both sides meet at the same nodes. None when the region lies on one face."""
+    on both sides meet at the same nodes. None when the region lies on one face.
+    by_face=False: the parts are the region's pieces that do not share an edge (one flat map cannot hold two pieces
+    apart: lg_groove_mid's R3, two pieces meeting at a node, laid flat as two points, stalled gmsh); None when the
+    region is one piece."""
     import dataclasses
     conn = _conn(mesh)
     X = mesh.xyz
     ids = sorted(reg)
-    F = np.asarray(cad.faces_at(np.asarray([X[conn[e]].mean(axis=0) for e in ids]))).ravel()
-    face = dict(zip(ids, (int(f) for f in F), strict=True))
-    if len(set(face.values())) < 2:
-        return None
+    if by_face:
+        F = np.asarray(cad.faces_at(np.asarray([X[conn[e]].mean(axis=0) for e in ids]))).ravel()
+        face = dict(zip(ids, (int(f) for f in F), strict=True))
+        if len(set(face.values())) < 2:
+            return None
+    else:
+        face = dict.fromkeys(ids, 0)
     # (the parts: per face, each piece joined edge to edge)
     ee = _edge_elems(conn, reg)
     parts, seen = [], set()
@@ -2244,11 +2483,13 @@ def _per_face(mesh: ShellMesh, cad, name: str, args: dict, reg: frozenset[int]) 
                 todo += [y for y in ee[(min(a, b), max(a, b))] if y not in seen and face[y] == face[e]]
         parts.append(comp)
     parts.sort(key=len, reverse=True)
+    if not by_face and len(parts) < 2:
+        return None
     outer = {v for lp in _region_boundary(mesh, reg) for v in lp.nodes}
     # (the junction: nodes inside the region where two faces' parts meet, put onto the feature line between them)
     moved: dict[int, np.ndarray] = {}
     snapped = 0
-    if name != "smooth" and hasattr(cad, "to_line"):
+    if by_face and name != "smooth" and hasattr(cad, "to_line"):
         ne = _node_elems(conn)
         for v in sorted({v for e in ids for v in conn[e]} - outer):
             fs = sorted({face[e] for e in ne[v] if e in reg})
@@ -2274,6 +2515,7 @@ def _per_face(mesh: ShellMesh, cad, name: str, args: dict, reg: frozenset[int]) 
         cur._flip = flip
     spec = REGION_TOOLS[name]
     notes, done = [], 0
+    what = "face part" if by_face else "piece"
     for i in range(len(parts)):
         part = frozenset(int(e) for e in cur.groups[f"__part{i}__"])
         a = {k: v for k, v in args.items() if k not in ("corners", "cross_features")}
@@ -2287,11 +2529,11 @@ def _per_face(mesh: ShellMesh, cad, name: str, args: dict, reg: frozenset[int]) 
             if fl is not None:
                 cur._flip = fl
             done += 1
-            notes.append(f"face part {i + 1} ({len(part)} el): {res.note}")
+            notes.append(f"{what} {i + 1} ({len(part)} el): {res.note}")
         else:
-            notes.append(f"face part {i + 1} ({len(part)} el) left as it was: {res.note}")
+            notes.append(f"{what} {i + 1} ({len(part)} el) left as it was: {res.note}")
     if not done:
-        return ToolResult(False, mesh, note="no face part could be redone: " + " | ".join(notes))
+        return ToolResult(False, mesh, note=f"no {what} could be redone: " + " | ".join(notes))
     touched = sorted(int(x) for x in cur.groups["__new__"])
     g = {k: v for k, v in cur.groups.items() if not (k.startswith("__part") or k == "__new__")}
     fl = getattr(cur, "_flip", None)
@@ -2300,9 +2542,10 @@ def _per_face(mesh: ShellMesh, cad, name: str, args: dict, reg: frozenset[int]) 
         out._flip = fl
     keys = {out.xyz[i].tobytes() for i in range(len(out.xyz))}
     frozen_ok = all(X[v].tobytes() in keys for v in outer)
-    return ToolResult(True, out, touched=touched, frozen_ok=frozen_ok,
-                      note=f"across {len(parts)} face parts, the feature line between them kept as a mesh line"
-                           + (f" ({snapped} junction nodes put onto it)" if snapped else "") + ": " + " | ".join(notes))
+    head = (f"across {len(parts)} face parts, the feature line between them kept as a mesh line"
+            + (f" ({snapped} junction nodes put onto it)" if snapped else "") if by_face else
+            f"the region is {len(parts)} pieces that share no edge; each redone on its own")
+    return ToolResult(True, out, touched=touched, frozen_ok=frozen_ok, note=head + ": " + " | ".join(notes))
 
 
 def _elem_gap(mesh: ShellMesh, cad, ids) -> float:
@@ -2346,12 +2589,17 @@ def apply_tool(mesh: ShellMesh, cad, name: str, args: dict) -> ToolResult:
         if (args.get("cross_features", False) and name in PER_FACE_TOOLS and cad is not None
                 and hasattr(cad, "faces_at")):
             res = _per_face(work, cad, name, args, _ids(args["region"]))
+        if res is None and name in PER_FACE_TOOLS and "region" in spec["args"]:
+            res = _per_face(work, cad, name, args, _ids(args["region"]), by_face=False)
         if res is None:
             res = spec["run"](work, cad, args)
         res.note += kept_note
         if res.mesh is work:
             res.mesh = mesh
         elif res.ok:
+            if res.touched:
+                # (the product's own limit mend on the new elements' inside nodes, as the shell route delivers)
+                res.mesh = _mend(res.mesh, cad, res.touched)
             res.mesh = _turn_back(res.mesh)
         if res.ok and cad is not None and res.touched:
             res.on_cad_gap_mm = _elem_gap(res.mesh, cad, res.touched)
@@ -2363,6 +2611,16 @@ def apply_tool(mesh: ShellMesh, cad, name: str, args: dict) -> ToolResult:
                                   note=f"the new elements stand {res.on_cad_gap_mm:.2f} mm off the mid-surface between "
                                        f"their nodes (over {GAP_REFUSE:.0%} of their {h:.2f} mm size); refused, "
                                        "nothing changed")
+        lb = _limits(mesh)
+        la = _limits(res.mesh) if res.ok and res.mesh is not mesh else lb
+        res.limits_before, res.limits_after = lb, la
+        if res.ok and la["past"] > lb["past"] and not args.get("allow_more_past", False):
+            worse = {k: v - lb["by_check"].get(k, 0) for k, v in la["by_check"].items()
+                     if v > lb["by_check"].get(k, 0)}
+            return ToolResult(False, mesh, before=before, after=before, limits_before=lb, limits_after=la,
+                              note=f"the result would leave {la['past'] - lb['past']} more element(s) past Nastran's "
+                                   f"own limits ({', '.join(f'{k} +{v}' for k, v in worse.items())}); refused, nothing "
+                                   f"changed (it was: {res.note})")
     except Exception as exc:  # noqa: BLE001 - a tool that fails leaves the mesh as it was
         return ToolResult(False, mesh, note=f"the tool stopped ({type(exc).__name__}: {str(exc)[:120]}); nothing "
                                             "changed", before=before, after=before)
