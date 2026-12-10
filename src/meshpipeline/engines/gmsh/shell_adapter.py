@@ -7172,7 +7172,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 skip={w.annulus for w in rings} | {w.box for w in rings if w.box})
             _SLOT_WHY[0] = dict(slot_why)
         cut_rings: list[dict] = []
-        if (SF.CUT_RINGS and whole_clean and SQQ.IN_MODEL and kind != "triangles"
+        if ((SF.CUT_RINGS or SF.STRIP_HOLES) and whole_clean and SQQ.IN_MODEL and kind != "triangles"
                 and structure not in ("free", "no_washers")):
             # SHMESH-162: a round hole too close to an edge for a whole ring - the washer step refused it - takes a
             # ring cut by that edge (its outer row there the edge itself, the strip beside it meeting it node to node)
@@ -7832,8 +7832,16 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     low_w = (sizing or {}).get("low_mm")
                     slot_ann = {int(x["annulus"]) for x in slot_rings}
                     # (the rims' and narrow ends' first-mesh counts are soft: a strip's own rows win there)
-                    feat_ = _feature_plan(gmsh, clean_faces, fsize_w, ann_ | set(small_) | slot_ann, sizing, mm,
-                                          {c: k for c, k in hold_n.items() if c not in rims_}, pinned=set(cut_counts))
+                    # (SHMESH-179: a strip's pieces beside its holes' boxes are mapped by the cut step: kept out of the plan)
+                    strip_pc = {int(tp): v for x in cut_rings for tp, v in (x.get("pieces") or {}).items()
+                                if int(tp) in set(clean_faces)}
+                    feat_ = _feature_plan(gmsh, clean_faces, fsize_w, ann_ | set(small_) | slot_ann | set(strip_pc),
+                                          sizing, mm, {c: k for c, k in hold_n.items() if c not in rims_},
+                                          pinned=set(cut_counts))
+                    if feat_ is None and strip_pc:
+                        # (SHMESH-179: a strip laid out round its holes is the holes' own layout, as a washer is - the
+                        # mesh without the feature steps keeps it too)
+                        feat_ = SF.Plan()
                     if feat_ is not None and cut_rings:
                         # SHMESH-162: the cut rings kept out and zipped as one row, their curves held at their counts
                         for x in cut_rings:
@@ -7851,6 +7859,35 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                         for c_c, k_c in cut_counts.items():
                             feat_.hold[c_c] = k_c
                             feat_.exact.pop(c_c, None)
+                        if strip_pc:
+                            # SHMESH-179: the strip's pieces beside a box mapped as rows; a curve between kept-out
+                            # faces only is meshed after the quad mesher at its own count (odd too), the rest held
+                            along_pc, lost_pc = SF.strip_piece_counts(gmsh, feat_, strip_pc)
+                            for tp, (sides_p, r_p, _n_p) in strip_pc.items():
+                                feat_.hide.add(tp)
+                                if tp in lost_pc:
+                                    feat_.steps[tp] = "strip beside a hole's box, its edges not a fillet's rows: " \
+                                                      "meshed after"
+                                    continue
+                                feat_.mapped[tp] = (sides_p, int(r_p))
+                                feat_.steps[tp] = "strip beside a hole's box: mapped rows"
+                            for x in cut_rings:
+                                if x.get("kite") and int(x["annulus"]) in {int(t_) for _d, t_ in
+                                                                            gmsh.model.getEntities(2)}:
+                                    pts_ = sorted({abs(int(p_)) for c_ in x["ring"] for _d, p_ in
+                                                   gmsh.model.getBoundary([(1, int(c_))], oriented=False)})
+                                    if len(pts_) == 4:
+                                        feat_.box_rows[int(x["annulus"])] = pts_
+                            kept_out = set(feat_.hide) | set(ann_) | set(cut_ann)
+                            box_c = {int(c_c): int(k_c) for x in cut_rings if x.get("kind") == "strip box"
+                                     for c_c, k_c in x["counts"].items() if int(c_c) in cut_counts}
+                            for c_c, k_c in {**box_c, **along_pc}.items():
+                                if all(int(f_) in kept_out for f_ in gmsh.model.getAdjacencies(1, c_c)[0]):
+                                    feat_.exact[c_c] = k_c
+                                    feat_.hold.pop(c_c, None)
+                                else:
+                                    feat_.hold[c_c] = k_c
+                                    feat_.exact.pop(c_c, None)
                     elif feat_ is not None and cut_counts:
                         # (SHMESH-173: the fanned ligament ends' cuts at their counts)
                         for c_c, k_c in cut_counts.items():
