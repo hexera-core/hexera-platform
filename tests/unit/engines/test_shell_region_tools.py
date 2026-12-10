@@ -457,6 +457,24 @@ def test_junction_rows_lay_the_line_again_and_rows_run_straight_through_it():
     assert not one.ok and one.mesh is mesh and "one mid-surface face" in one.note
 
 
+def test_rows_round_a_closed_strip_keep_both_loops():
+    from scipy.spatial import Delaunay
+    rng = np.random.default_rng(5)
+    ring = lambda r, n, ph=0.0: [(r * np.cos(2 * np.pi * (i + ph) / n), r * np.sin(2 * np.pi * (i + ph) / n))  # noqa: E731
+                                 for i in range(n)]
+    pts = ring(5.0, 24) + ring(7.0, 32) + [(r * np.cos(t), r * np.sin(t)) for r, t in
+                                           zip(rng.uniform(5.5, 6.5, 30), rng.uniform(0, 2 * np.pi, 30), strict=True)]
+    xy = np.asarray(pts)
+    tri = [t for t in Delaunay(xy).simplices if np.hypot(*xy[t].mean(axis=0)) > 5.0]
+    k = len(tri)
+    mesh = ShellMesh(xyz=np.column_stack([xy, np.zeros(len(xy))]), quads=np.zeros((0, 4), dtype=np.int64),
+                     trias=np.asarray(tri, dtype=np.int64), wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "remesh_rows", {"region": list(range(k))})
+    assert res.ok and res.frozen_ok, res.note
+    assert "round the band" in res.note and res.after["trias"] == 0, res.note
+    assert res.limits_after["past"] <= res.limits_before["past"], res.note
+
+
 def test_rows_when_both_pairs_of_sides_differ_cut_the_area_in_two_blocks():
     from scipy.spatial import Delaunay
     W, H, a, b, l, r = 8.0, 6.0, 8, 4, 6, 4            # (bottom 8, top 4, left 6, right 4 elements)
