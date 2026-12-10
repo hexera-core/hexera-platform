@@ -109,6 +109,9 @@ ARG_USE_WHEN: dict[str, str] = {
     "may_resplit_side": "when the side counts do not match and that is what forces the triangles or knots: name the "
                         "side whose count may change (a point on it, or \"long\"); the change goes to the one row "
                         "beyond it",
+    "ring_width_mm": "leave it unset unless a ring width is really needed: unset, the tool first builds the clean "
+                     "box-in-box block (rings from the rim out to a box set in the panel rows)",
+    "o_grid": "keep true (the box-in-box block, the founder's standard for a hole); false only to rebuild plain rings",
     "cross_features": "true for a spot on a junction (the area spans faces across a kept line): the tool redoes it "
                       "face part by face part and keeps the line as a mesh line, so both sides are fixed together",
 }

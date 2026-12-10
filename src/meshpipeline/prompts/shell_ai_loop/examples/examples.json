@@ -1,146 +1,423 @@
-[
- {
-  "n": 1,
-  "file": "ex_01_good_hole_rings.png",
-  "label": "good",
-  "what": "hole with full ring",
-  "why": "full quad rings hug the hole; rows leave the rings cleanly",
-  "source": "synthetic"
- },
- {
-  "n": 2,
-  "file": "ex_02_bad_hole_tris.png",
-  "label": "bad",
-  "what": "hole with triangles",
-  "why": "triangles fan round the rim instead of a quad ring",
-  "source": "synthetic"
- },
- {
-  "n": 3,
-  "file": "ex_03_good_rows_straight.png",
-  "label": "good",
-  "what": "straight rows",
-  "why": "even quads in straight rows, four at every node",
-  "source": "synthetic"
- },
- {
-  "n": 4,
-  "file": "ex_04_bad_rows_wander.png",
-  "label": "bad",
-  "what": "wandering rows",
-  "why": "rows wander and wobble with no reason in a plain flat panel",
-  "source": "synthetic"
- },
- {
-  "n": 5,
-  "file": "ex_05_good_junction_clean.png",
-  "label": "good",
-  "what": "clean junction",
-  "why": "rows run straight across the bend line; the line is a mesh line",
-  "source": "synthetic"
- },
- {
-  "n": 6,
-  "file": "ex_06_bad_junction_knots.png",
-  "label": "bad",
-  "what": "knotted junction",
-  "why": "counts differ across the bend, joined by a strip of triangles and knots",
-  "source": "synthetic"
- },
- {
-  "n": 7,
-  "file": "ex_07_good_size_smooth.png",
-  "label": "good",
-  "what": "smooth size step",
-  "why": "elements grow a little each column, no sudden jump",
-  "source": "synthetic"
- },
- {
-  "n": 8,
-  "file": "ex_08_bad_size_abrupt.png",
-  "label": "bad",
-  "what": "abrupt size step",
-  "why": "fine meets coarse in one step through a fan of triangles",
-  "source": "synthetic"
- },
- {
-  "n": 9,
-  "file": "ex_09_good_tri_forced.png",
-  "label": "good",
-  "what": "forced triangle (acceptable)",
-  "why": "one triangle where the strip narrows from 3 to 2 across: forced by the node count",
-  "source": "synthetic"
- },
- {
-  "n": 10,
-  "file": "ex_10_bad_tri_lazy.png",
-  "label": "bad",
-  "what": "lazy triangles (defect)",
-  "why": "triangles scattered in an open panel where quads fit",
-  "source": "synthetic"
- },
- {
-  "n": 11,
-  "file": "ex_11_good_fillet_rows.png",
-  "label": "good",
-  "what": "fillet strip",
-  "why": "the fillet is a strip of rows; both tangent lines are mesh lines",
-  "source": "synthetic"
- },
- {
-  "n": 12,
-  "file": "ex_12_bad_fillet_smeared.png",
-  "label": "bad",
-  "what": "smeared fillet",
-  "why": "elements cross the fillet's tangent lines and the rows cut across the bend",
-  "source": "synthetic"
- },
- {
-  "n": 13,
-  "file": "ex_13_good_hole_good.png",
-  "label": "good",
-  "what": "hole with full ring",
-  "why": "a full quad ring round the hole, no triangles; the few knots further out are spread out, which is fine",
-  "source": "r1_no164/sl_ribs_mid"
- },
- {
-  "n": 14,
-  "file": "ex_14_bad_hole_bad.png",
-  "label": "bad",
-  "what": "hole with triangles",
-  "why": "triangles round the hole instead of clean quad rings",
-  "source": "r1_no164/sl_frame"
- },
- {
-  "n": 15,
-  "file": "ex_15_bad_hole_bad.png",
-  "label": "bad",
-  "what": "hole with triangles",
-  "why": "triangles round the hole instead of clean quad rings",
-  "source": "proof_runs/sl_flange6"
- },
- {
-  "n": 16,
-  "file": "ex_16_bad_knot_bad.png",
-  "label": "bad",
-  "what": "knotted area",
-  "why": "a bunch of knots and bent rows in one spot",
-  "source": "proof_runs/lv_flank_bs"
- },
- {
-  "n": 17,
-  "file": "ex_17_bad_knot_bad.png",
-  "label": "bad",
-  "what": "knotted area",
-  "why": "a bunch of knots and bent rows in one spot",
-  "source": "r1_no164/s30_fan_strips"
- },
- {
-  "n": 18,
-  "file": "ex_18_good_panel_good.png",
-  "label": "good",
-  "what": "clean panel",
-  "why": "even quads in rows that follow the panel's edges",
-  "source": "r1_no164/sl_prop_mid"
+{
+ "examples": [
+  {
+   "n": 1,
+   "file": "ex_01_good_rows_straight.png",
+   "label": "good",
+   "what": "straight rows",
+   "why": "even quads in straight rows, four at every node",
+   "source": "synthetic",
+   "theme": "core"
+  },
+  {
+   "n": 2,
+   "file": "ex_02_bad_rows_wander.png",
+   "label": "bad",
+   "what": "wandering rows",
+   "why": "rows wander and wobble with no reason in a plain flat panel",
+   "source": "synthetic",
+   "theme": "core"
+  },
+  {
+   "n": 3,
+   "file": "ex_03_good_size_smooth.png",
+   "label": "good",
+   "what": "smooth size step",
+   "why": "elements grow a little each column, no sudden jump",
+   "source": "synthetic",
+   "theme": "core"
+  },
+  {
+   "n": 4,
+   "file": "ex_04_bad_size_abrupt.png",
+   "label": "bad",
+   "what": "abrupt size step",
+   "why": "fine meets coarse in one step through a fan of triangles",
+   "source": "synthetic",
+   "theme": "core"
+  },
+  {
+   "n": 5,
+   "file": "ex_05_good_tri_forced.png",
+   "label": "good",
+   "what": "forced triangle (acceptable)",
+   "why": "one triangle where the strip narrows from 3 to 2 across: forced by the node count",
+   "source": "synthetic",
+   "theme": "core"
+  },
+  {
+   "n": 6,
+   "file": "ex_06_bad_tri_lazy.png",
+   "label": "bad",
+   "what": "lazy triangles (defect)",
+   "why": "triangles scattered in an open panel where quads fit",
+   "source": "synthetic",
+   "theme": "core"
+  },
+  {
+   "n": 7,
+   "file": "ex_07_bad_knot_bad.png",
+   "label": "bad",
+   "what": "knotted area",
+   "why": "a bunch of knots and bent rows in one spot",
+   "source": "proof_runs/lv_flank_bs",
+   "theme": "core"
+  },
+  {
+   "n": 8,
+   "file": "ex_08_bad_knot_bad.png",
+   "label": "bad",
+   "what": "knotted area",
+   "why": "a bunch of knots and bent rows in one spot",
+   "source": "r1_no164/s30_fan_strips",
+   "theme": "core"
+  },
+  {
+   "n": 9,
+   "file": "ex_09_good_panel_good.png",
+   "label": "good",
+   "what": "clean panel",
+   "why": "even quads in rows that follow the panel's edges",
+   "source": "r1_no164/sl_prop_mid",
+   "theme": "core"
+  },
+  {
+   "n": 10,
+   "file": "ex_10_good_curved_panel_good.png",
+   "label": "good",
+   "what": "curved panel",
+   "why": "rows follow the curvature, straight along and round",
+   "source": "synthetic",
+   "theme": "core"
+  },
+  {
+   "n": 11,
+   "file": "ex_11_bad_curved_panel_bad.png",
+   "label": "bad",
+   "what": "curved panel, bad",
+   "why": "rows wander on the curved panel, with scattered triangles",
+   "source": "synthetic",
+   "theme": "core"
+  },
+  {
+   "n": 12,
+   "file": "ex_12_good_overview_good.png",
+   "label": "good",
+   "what": "part: structured",
+   "why": "every face and fillet in rows; quads throughout",
+   "source": "synthetic",
+   "theme": "core"
+  },
+  {
+   "n": 13,
+   "file": "ex_13_bad_overview_bad.png",
+   "label": "bad",
+   "what": "part: paved",
+   "why": "a jumble of skewed quads and triangles with no rows",
+   "source": "synthetic",
+   "theme": "core"
+  },
+  {
+   "n": 14,
+   "file": "ex_14_bad_hole_tris.png",
+   "label": "bad",
+   "what": "hole with triangles",
+   "why": "triangles fan round the rim instead of a quad ring",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 15,
+   "file": "ex_15_bad_hole_knotty.png",
+   "label": "bad",
+   "what": "rings ok, knotty round",
+   "why": "the ring is right but the mesh round it is knotty: not acceptable",
+   "source": "r1_no164/sl_ribs_mid",
+   "theme": "holes"
+  },
+  {
+   "n": 16,
+   "file": "ex_16_bad_hole_knotty.png",
+   "label": "bad",
+   "what": "rings ok, knotty round",
+   "why": "the ring is right but the mesh round it is knotty: not acceptable",
+   "source": "proof_runs/sl_flange6",
+   "theme": "holes"
+  },
+  {
+   "n": 17,
+   "file": "ex_17_bad_hole_bad.png",
+   "label": "bad",
+   "what": "hole with triangles",
+   "why": "triangles round the hole instead of clean quad rings",
+   "source": "r1_no164/sl_frame",
+   "theme": "holes"
+  },
+  {
+   "n": 18,
+   "file": "ex_18_bad_hole_bad.png",
+   "label": "bad",
+   "what": "hole with triangles",
+   "why": "triangles round the hole instead of clean quad rings",
+   "source": "proof_runs/sl_flange6",
+   "theme": "holes"
+  },
+  {
+   "n": 19,
+   "file": "ex_19_good_hole_band_good.png",
+   "label": "good",
+   "what": "rings + rows round",
+   "why": "rings right AND the panel round them in straight rows; only the box's four corner lines turn",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 20,
+   "file": "ex_20_bad_hole_band_bad.png",
+   "label": "bad",
+   "what": "rings ok, knotty round",
+   "why": "the rings are fine but the mesh round them is knotty: not acceptable",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 21,
+   "file": "ex_21_good_holes2_band_good.png",
+   "label": "good",
+   "what": "two holes + rows round",
+   "why": "two holes close together, each with rings, set in straight rows",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 22,
+   "file": "ex_22_bad_holes2_band_bad.png",
+   "label": "bad",
+   "what": "two holes, knotty round",
+   "why": "the rings are fine but the mesh round and between them is knotty: not acceptable",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 23,
+   "file": "ex_23_good_slot_good.png",
+   "label": "good",
+   "what": "slot, full rings",
+   "why": "quad rings follow the slot's straight sides and round ends",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 24,
+   "file": "ex_24_bad_slot_bad.png",
+   "label": "bad",
+   "what": "slot, triangles",
+   "why": "triangles fan round the slot instead of quad rings",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 25,
+   "file": "ex_25_good_hole_edge_good.png",
+   "label": "good",
+   "what": "hole near an edge",
+   "why": "the rings squeeze in the narrow gap to the edge but stay full quad rings",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 26,
+   "file": "ex_26_bad_hole_edge_bad.png",
+   "label": "bad",
+   "what": "hole near edge, tris",
+   "why": "triangles fill the narrow gap to the edge where squeezed rings fit",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 27,
+   "file": "ex_27_good_hole_row_good.png",
+   "label": "good",
+   "what": "row of holes",
+   "why": "each hole has its own rings; the rings meet neighbour to neighbour in straight lines",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 28,
+   "file": "ex_28_bad_hole_row_bad.png",
+   "label": "bad",
+   "what": "row of holes, broken",
+   "why": "two of the holes have triangle fans and the rows between them wander",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 29,
+   "file": "ex_29_good_hole_curved_good.png",
+   "label": "good",
+   "what": "hole on a curve",
+   "why": "full quad rings follow the hole on the curved face",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 30,
+   "file": "ex_30_bad_hole_curved_bad.png",
+   "label": "bad",
+   "what": "hole on a curve, tris",
+   "why": "triangles round the hole on the curved face",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 31,
+   "file": "ex_31_good_bolt_circle_good.png",
+   "label": "good",
+   "what": "bolt circle",
+   "why": "every bolt hole has its rings, and the rings line up round the flange",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 32,
+   "file": "ex_32_bad_bolt_circle_bad.png",
+   "label": "bad",
+   "what": "bolt circle, tris",
+   "why": "every other bolt hole has a fan of triangles",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 33,
+   "file": "ex_33_good_size_hole_good.png",
+   "label": "good",
+   "what": "grading to a hole",
+   "why": "small elements at the rim grow ring by ring",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 34,
+   "file": "ex_34_bad_size_hole_bad.png",
+   "label": "bad",
+   "what": "abrupt step at hole",
+   "why": "fine rings at the rim meet coarse ones in one step of triangles",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 35,
+   "file": "ex_35_good_junction_clean.png",
+   "label": "good",
+   "what": "clean junction",
+   "why": "rows run straight across the bend line; the line is a mesh line",
+   "source": "synthetic",
+   "theme": "joins"
+  },
+  {
+   "n": 36,
+   "file": "ex_36_bad_junction_knots.png",
+   "label": "bad",
+   "what": "knotted junction",
+   "why": "counts differ across the bend, joined by a strip of triangles and knots",
+   "source": "synthetic",
+   "theme": "joins"
+  },
+  {
+   "n": 37,
+   "file": "ex_37_good_fillet_rows.png",
+   "label": "good",
+   "what": "fillet strip",
+   "why": "the fillet is a strip of rows; both tangent lines are mesh lines",
+   "source": "synthetic",
+   "theme": "joins"
+  },
+  {
+   "n": 38,
+   "file": "ex_38_bad_fillet_smeared.png",
+   "label": "bad",
+   "what": "smeared fillet",
+   "why": "elements cross the fillet's tangent lines and the rows cut across the bend",
+   "source": "synthetic",
+   "theme": "joins"
+  },
+  {
+   "n": 39,
+   "file": "ex_39_good_tee_good.png",
+   "label": "good",
+   "what": "T / rib foot",
+   "why": "the rib's rows land node for node on the foot line, which is a mesh line",
+   "source": "synthetic",
+   "theme": "joins"
+  },
+  {
+   "n": 40,
+   "file": "ex_40_bad_tee_bad.png",
+   "label": "bad",
+   "what": "T / rib foot, knots",
+   "why": "the rib has more elements along the foot, joined by triangles and knots",
+   "source": "synthetic",
+   "theme": "joins"
+  },
+  {
+   "n": 41,
+   "file": "ex_41_good_boss_good.png",
+   "label": "good",
+   "what": "boss",
+   "why": "rings from the plate to the boss foot, rows up the wall, rings on the top",
+   "source": "synthetic",
+   "theme": "joins"
+  },
+  {
+   "n": 42,
+   "file": "ex_42_bad_boss_bad.png",
+   "label": "bad",
+   "what": "boss, triangles",
+   "why": "triangles at the boss foot and on the top where rings fit",
+   "source": "synthetic",
+   "theme": "joins"
+  },
+  {
+   "n": 43,
+   "file": "ex_43_good_corner3_good.png",
+   "label": "good",
+   "what": "3-fillet corner",
+   "why": "rows follow each fillet; three quads meet at the corner (forced and fine)",
+   "source": "synthetic",
+   "theme": "joins"
+  },
+  {
+   "n": 44,
+   "file": "ex_44_bad_corner3_bad.png",
+   "label": "bad",
+   "what": "3-fillet corner, bad",
+   "why": "rows cross the fillet lines, triangles scattered near the corner",
+   "source": "synthetic",
+   "theme": "joins"
+  },
+  {
+   "n": 45,
+   "file": "ex_45_good_strip_good.png",
+   "label": "good",
+   "what": "narrow strip",
+   "why": "one straight row of quads along the strip between the two feature lines",
+   "source": "synthetic",
+   "theme": "joins"
+  },
+  {
+   "n": 46,
+   "file": "ex_46_bad_strip_bad.png",
+   "label": "bad",
+   "what": "narrow strip, tris",
+   "why": "different node counts on the two sides, joined by a zig-zag of triangles",
+   "source": "synthetic",
+   "theme": "joins"
+  }
+ ],
+ "sheets": {
+  "core": "sheet_core.png",
+  "holes": "sheet_holes.png",
+  "joins": "sheet_joins.png"
  }
-]
+}
