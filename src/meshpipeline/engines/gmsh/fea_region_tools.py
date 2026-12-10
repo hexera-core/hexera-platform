@@ -1431,6 +1431,19 @@ def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, opt
     lim_note = ""
     got = _rebuild(mesh, cad, rows, target_m=target_m, mode=mode, core_rows=core_rows, surface=surface,
                    optimise=optimise)
+    seam_note = ""
+    if isinstance(got, str) and any(w in got for w in SEAM_RETRY_ON):
+        for k in range(SEAM_RETRY):
+            rows2 = _evened_rows(mesh, rows, k)
+            if len(rows2) > (1.0 + EDGE_OUT_MAX) * len(rows):
+                break                                     # past that it is no longer a change at this spot
+            got2 = _rebuild(mesh, cad, rows2, target_m=target_m, mode=mode, core_rows=core_rows, surface=surface,
+                            optimise=optimise)
+            if not isinstance(got2, str):
+                got, rows = got2, rows2
+                seam_note = (f"; the first fill did not meet the kept mesh face to face, so the area's edge was "
+                             f"evened out{f' and moved out {k} layer(s)' if k else ''} and filled again")
+                break
     if isinstance(got, str):
         return ToolResult(False, mesh, note=f"{what} was not made: {got}; the mesh is as it was")
     new, facts = got
@@ -1526,10 +1539,37 @@ def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, opt
     note = (f"{what}: {asked_words} - {ch['elements'][0]} elements replaced by {ch['elements'][1]}, every other "
             f"element as it was; size there {_mm(b)} -> {_mm(a)} mm; worst shape there "
             f"{(ws0 if ws0 is not None else float('nan')):.3g} -> {(ws1 if ws1 is not None else float('nan')):.3g}"
-            f" (1 is perfect); elements past a limit {lb['past']} -> {la['past']}" + mended + said + lim_note
-            + gap_note)
+            f" (1 is perfect); elements past a limit {lb['past']} -> {la['past']}" + seam_note + mended + said
+            + lim_note + gap_note)
     return ToolResult(status != "not_done", new if status != "not_done" else mesh, status=status,
                       touched=touched if status != "not_done" else [], frozen_ok=True, note=note, **base)
+
+
+#: fill failures where the cavity's own shape is at fault (gmsh split a seam triangle to recover it, or lost it)
+SEAM_RETRY_ON = ("face to face", "lost a node", "moved a node", "the fill failed")
+#: VER-mark28 tries: the area's edge evened out, then also moved out 1 layer
+SEAM_RETRY = 2
+
+
+def _evened_rows(mesh, rows: np.ndarray, layers: int) -> np.ndarray:
+    """VER-mark28: a fill whose new elements do not meet the kept ones face to face (gmsh split a seam triangle while
+    recovering the cavity's surface) is made again on a cavity with an even edge: the area grown by `layers`, then
+    every kept element held in a notch of it (two or more of its faces on the area) taken in too, until none is.
+    Sorted element rows."""
+    reg = Region(frozenset(int(r) for r in np.asarray(rows).tolist()))
+    if layers:
+        reg = grow(mesh, reg, layers)
+    ix = _Ix(mesh)
+    sel = np.zeros(len(ix.C), bool)
+    sel[np.fromiter(reg.elements, np.int64)] = True
+    nb = _neighbours(ix.C, len(ix.X))
+    for _ in range(6):
+        inside = np.where(nb >= 0, sel[np.maximum(nb, 0)], False).sum(axis=1)
+        notch = ~sel & (inside >= 2)
+        if not notch.any():
+            break
+        sel |= notch
+    return np.flatnonzero(sel)
 
 
 #: a refill ending this many elements (or fewer) past a limit more than before is mended locally before it is refused
@@ -1666,9 +1706,16 @@ def _remesh_size(mesh, cad, args) -> ToolResult:
     w_asked = _new_worst(res)
     kept_w = hold if mode == "coarser" else hold - SHAPE_SLACK
     whose = "the worst shape there" if mode == "coarser" else "the mesh's worst shape"
-    for f in STEP_BACK:
+    # VER-mark28: the smallest step first - when even it does not hold the shape no larger one will (a size further
+    # from the mesh's own only strays further), so the refusal comes after two tries, not after every size
+    nearest = at(h0 + (target - h0) * STEP_BACK[-1], words)
+    if not (nearest.ok and _new_worst(nearest) >= hold - SHAPE_SLACK):
+        steps: tuple = ()
+    else:
+        steps = STEP_BACK
+    for f in steps:
         t = h0 + (target - h0) * f
-        r = at(t, words)
+        r = nearest if f == STEP_BACK[-1] else at(t, words)
         if r.ok and _new_worst(r) >= hold - SHAPE_SLACK:
             r.status = "partly"
             r.note += (f"; stopped at {_mm(t)} mm, the {'coarsest' if mode == 'coarser' else 'finest'} size that "
