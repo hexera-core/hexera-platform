@@ -82,7 +82,7 @@ def active() -> bool:
 def begin(plan: dict | None, brep: Path | str, mm: float) -> None:
     """mesh_shell's start: `plan` in force for its run (None: nothing changes). Never raises: a plan that cannot be read
     is no plan (said in the report)."""
-    _NOW.update(plan=None, index=None, notes=[], kf={}, tag_of=None, mm=float(mm), bad=None)
+    _NOW.update(plan=None, index=None, notes=[], kf={}, tag_of=None, mm=float(mm), bad=None, held={})
     if not plan:
         return
     try:
@@ -99,7 +99,7 @@ def plan_now() -> dict | None:
 
 
 def end() -> None:
-    _NOW.update(plan=None, index=None, notes=[], kf={}, tag_of=None)
+    _NOW.update(plan=None, index=None, notes=[], kf={}, tag_of=None, held={})
 
 
 def normalise(plan: dict) -> dict:
@@ -692,13 +692,50 @@ def hold_sides(gmsh, hold: dict[int, int], pinned: set[int] | frozenset = frozen
             continue
         n = max(want, 2 * max(len(s) for s in sides_c))
         n += n % 2
+        why = "made even on each piece: the quad mesher needs an even count on every curve it shares"
+        four = _run_faces(_NOW["index"], run)
+        if four and not all(face_mapped_id(f"F{k}") is True for k in four) and n % 4 == 0 and len(sides_c[0]) == 1:
+            # (SHMESH-180: along a four-sided face the quad mesher halves a count and rounds the half up to odd - a
+            # held 16 came out 18 after the strips beside it were laid at 16 and the rows bent; the count is set to
+            # what it will keep, here, for the whole run, unless every four-sided face on the run is wished mapped)
+            n += 2
+            why = ("set to 2 more than a multiple of 4: along a four-sided face the quad mesher keeps only such "
+                   "counts (wish the run's faces mapped to keep another even count)")
         for s in sides_c:
             L = [float(gmsh.model.occ.getMass(1, c)) for c in s]
             for c, m in zip(s, _spread(n, L, even=True), strict=True):
                 hold[int(c)] = int(m)
+                _NOW.setdefault("held", {})[int(c)] = int(m)
         if n != want:
-            note("sides", eid, "count", "changed",
-                 "made even on each piece: the quad mesher needs an even count on every curve it shares", value=n)
+            note("sides", eid, "count", "changed", why, value=n)
+
+
+def held_curves() -> dict[int, int]:
+    """The curves the plan's side counts were put on (gmsh curve -> its held count), for the strip step: a strip whose
+    side the plan holds takes that count instead of falling back."""
+    return dict(_NOW.get("held") or {}) if active() else {}
+
+
+def face_mapped_id(fid: str) -> bool | None:
+    """The plan's mapped wish on face fid (True / False), or None."""
+    if not active():
+        return None
+    w = _NOW["plan"]["faces"].get(fid)
+    return bool(w["mapped"]) if isinstance(w, dict) and w.get("mapped") is not None else None
+
+
+def _run_faces(idx: dict | None, run: list[list[int]]) -> set[int]:
+    """The four-sided faces a run of sides crosses (face numbers)."""
+    if idx is None:
+        return set()
+    out: set[int] = set()
+    on = {i for s in run for i in s}
+    for i in on:
+        for fk in idx["edges"][i - 1]["faces"]:
+            sides = idx["faces"][fk - 1]["sides"] or []
+            if len(sides) == 4 and any(i in s for s in sides):
+                out.add(int(fk))
+    return out
 
 
 def _run_of(idx: dict | None, e: int) -> list[list[int]]:

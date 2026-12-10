@@ -417,6 +417,17 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
             continue
         n = got_n.pop() if got_n else n
         r = got_r.pop() if got_r else r
+        if SL.active() and SL.held_curves():
+            # SHMESH-181: a side the layout plan holds sets the strip's count there (along, or rows across when no
+            # rows were wished), so the strip keeps its rows with the plan's count instead of falling back to the quad
+            # mesher on "a curve's count is held by another step"
+            ph = SL.held_curves()
+            hn = {sum(ph[abs(int(c))] for c in s) for s in (a, b) if s and all(abs(int(c)) in ph for c in s)}
+            hr = {sum(ph[abs(int(c))] for c in s) for s in (e1, e2) if s and all(abs(int(c)) in ph for c in s)}
+            if len(hn) == 1 and not got_n:
+                n = hn.pop()
+            if len(hr) == 1 and not got_r and t not in P.layout:
+                r = hr.pop()
         # the curves the quad mesher meshes (shared with a face it fills) need an even count each
         def shown(c: int, t: int = t) -> bool:
             return any(int(s) in fset and int(s) != t and int(s) not in want and int(s) not in rings

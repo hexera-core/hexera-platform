@@ -212,3 +212,55 @@ def test_a_wished_washer_with_no_room_goes_back_to_the_mesher_s_own():
     SL.washer_after("H1", w.info, w)
     got = SL.take_notes()
     assert got and got[0]["status"] == "not possible"
+
+
+def _two_panels_brep(tmp_path):
+    """Two 40 x 20 four-sided panels side by side (sewn), as a .brep: a count on one long side runs across both."""
+    gmsh = pytest.importorskip("gmsh")
+    gmsh.initialize(["-noenv"], readConfigFiles=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("panels")
+        occ = gmsh.model.occ
+        a = occ.addRectangle(0, 0, 0, 40, 20)
+        b = occ.addRectangle(0, 20, 0, 40, 20)
+        occ.fragment([(2, a)], [(2, b)])
+        occ.synchronize()
+        path = tmp_path / "panels.brep"
+        gmsh.write(str(path))
+    finally:
+        gmsh.finalize()
+    return path
+
+
+def _long_edge(idx) -> str:
+    return next(e["id"] for e in idx["edges"] if not e["degenerate"] and abs(e["length"] - 40.0) < 1e-6)
+
+
+@pytest.mark.parametrize("mapped, want, got", [(False, 16, 18), (False, 18, 18), (True, 16, 16)])
+def test_a_side_count_is_one_the_quad_mesher_keeps(tmp_path, mapped, want, got):
+    gmsh = pytest.importorskip("gmsh")
+    brep = _two_panels_brep(tmp_path)
+    eid = _long_edge(SL.build_index(brep))
+    plan = {"sides": {eid: want}}
+    if mapped:
+        plan["faces"] = {"F1": {"mapped": True}, "F2": {"mapped": True}}
+    SL.begin(plan, brep, 1.0)
+    gmsh.initialize(["-noenv"], readConfigFiles=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.occ.importShapes(str(brep))
+        gmsh.model.occ.synchronize()
+        hold: dict[int, int] = {}
+        SL.hold_sides(gmsh, hold)
+        long_c = [c for c in hold if abs(gmsh.model.occ.getMass(1, c) - 40.0) < 1e-6]
+    finally:
+        gmsh.finalize()
+    # every long side of the run (the three 40 mm sides) takes the one count
+    assert len(long_c) == 3 and {hold[c] for c in long_c} == {got}
+    assert SL.held_curves() == hold
+    notes = SL.take_notes()
+    if got != want:
+        assert any("2 more than a multiple of 4" in n["why"] and n["value"] == got for n in notes)
+    else:
+        assert not [n for n in notes if n["kind"] == "sides"]
