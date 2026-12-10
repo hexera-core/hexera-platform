@@ -85,6 +85,7 @@ class Region:
     patch: int = -1                  # the patch the region mostly lies on
     kind: str = "box"                # hole | slit | strip | panel | box | junction
     faces: list[str] = field(default_factory=list)   # the CAD faces it lies on (two for a junction)
+    hole: str = ""                   # kind hole / slit: the label of the hole it is round
 
 
 @dataclass
@@ -827,7 +828,8 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
             centre=tuple(float(x) for x in centre), normal=tuple(float(x) for x in n),
             u_dir=tuple(float(x) for x in u), half_u_mm=float(hu), half_v_mm=float(hv),
             measures=meas, facts=facts, holes=near_holes, four_sided=four, sides=sides,
-            signature=signature(X, conn, els), patch=p0, kind=kind, faces=list(r["faces"])))
+            signature=signature(X, conn, els), patch=p0, kind=kind, faces=list(r["faces"]),
+            hole=str(r.get("hole", ""))))
     clusters = raw
 
     # bends as their own list (clustered by shared edges)

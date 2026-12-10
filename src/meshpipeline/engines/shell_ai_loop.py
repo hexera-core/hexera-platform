@@ -39,7 +39,7 @@ import logging
 import math
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -99,22 +99,39 @@ USE_WHEN: dict[str, str] = {
                    "are fine (it lays all-quad 2:1 / 3:1 steps)",
     "strip_rows": "a narrow band between two feature lines (fillet, flange land, band round a hole) with triangles "
                   "or bent rows: the whole band as plain rows along its length, in one go",
+    "junction_rows": "a junction (two faces meeting along a kept line: a bend, a rib foot, a ring round a boss) "
+                     "with triangles or knots along the line or counts that differ across it: both faces redone "
+                     "together, the line one mesh line with one count, rows straight through on both sides",
     "remesh_free": "an area with no four sides and no strip shape, as the last resort",
-    "set_hole_rings": "a hole whose quad rings are broken, missing or hold triangles",
+    "set_hole_rings": "a hole whose rings are broken, missing or hold triangles, or whose rings sit in knotty rows: "
+                      "it lays one structured zone from the rim out to a four-sided loop of the panel's own mesh "
+                      "lines (rings, then rows blending out, only the loop's four corner lines turn), and keeps it "
+                      "only if the area ends with no more knots and triangles than now",
     "split_region": "an area holding two things that each want their own treatment (two holes, a hole and a strip), "
                     "so each half is worked on next",
-    "smooth": "rows that are right in count but wobbly or skewed",
+    "smooth": "the last step, once rows, rings and junctions are right: rows right in count but wobbly or skewed",
 }
+#: when a skilled person sets an argument; "tool.arg" for one tool's own meaning, else "arg" for every tool
 ARG_USE_WHEN: dict[str, str] = {
     "may_resplit_side": "when the side counts do not match and that is what forces the triangles or knots: name the "
-                        "side whose count may change (a point on it, or \"long\"); the change goes to the one row "
+                        "side whose count may change (a point on it, or \"long\"); the change goes to the row(s) "
                         "beyond it",
-    "ring_width_mm": "leave it unset unless a ring width is really needed: unset, the tool first builds the clean "
-                     "box-in-box block (rings from the rim out to a box set in the panel rows)",
-    "o_grid": "keep true (the box-in-box block, the founder's standard for a hole); false only to rebuild plain rings",
-    "cross_features": "true for a spot on a junction (the area spans faces across a kept line): the tool redoes it "
-                      "face part by face part and keeps the line as a mesh line, so both sides are fixed together",
+    "junction_rows.may_resplit_side": "keep true: a far side whose count differs from the line's is re-split and "
+                                      "the rows beyond relaid, so the count change sits outside the junction",
+    "relay_rows": "1 for a small count change; 2-3 when the change is large, so it is spread over more rows and "
+                  "the size steps stay gentle",
+    "ring_width_mm": "leave it unset unless a ring width is really needed: unset, the tool first builds the "
+                     "structured hole zone (rings out to a four-sided loop of the panel's own rows)",
+    "o_grid": "keep true (the structured hole zone, then box-in-box: the founder's standard for a hole); false only "
+              "to rebuild plain rings",
+    "zone": "keep true; false only to skip the hole zone and go straight to box-in-box",
+    "cross_features": "true for a spot on a junction (the area spans faces across a kept line): the tool first "
+                      "redoes both faces together as junction_rows does, else face part by face part, and keeps the "
+                      "line as a mesh line",
 }
+#: a tool's refusal that is final for the place it was asked on (the tool found nothing it could lay there that
+#: beats what stands): that tool is not asked there again
+FINAL_REFUSALS = ("already looks better than any zone", "already cleaner")
 
 
 def menu_of(tools: dict) -> dict:
@@ -125,9 +142,10 @@ def menu_of(tools: dict) -> dict:
         if k in USE_WHEN:
             spec["use_when"] = USE_WHEN[k]
         if isinstance(spec.get("args"), dict):
-            spec["args"] = {a: ({**x, "use_when": ARG_USE_WHEN[a]} if a in ARG_USE_WHEN and isinstance(x, dict)
-                                else x)
-                            for a, x in spec["args"].items() if a not in HIDDEN_ARGS}
+            def _when(a: str, x, tool: str = k):
+                w = ARG_USE_WHEN.get(f"{tool}.{a}", ARG_USE_WHEN.get(a))
+                return {**x, "use_when": w} if w and isinstance(x, dict) else x
+            spec["args"] = {a: _when(a, x) for a, x in spec["args"].items() if a not in HIDDEN_ARGS}
         out[k] = spec
     return out
 
@@ -375,9 +393,21 @@ def _tool_args(dec: D.Decision, toolbox: ToolBox, region_obj, holes: list) -> di
     return args
 
 
+def hole_key(holes: list, label: str) -> str:
+    """A hole's own name that survives edits (labels are renumbered when the finder runs again; the rim never
+    moves): its rim centre, to 0.01 mm. Empty for an unknown label."""
+    h = next((x for x in holes if x.label == label), None)
+    return "" if h is None else "hole@" + ",".join(f"{c:.2f}" for c in h.centre)
+
+
+#: tools that work across a kept line on purpose: a model box is not trimmed to the area's own face for them
+SPAN_TOOLS = ("junction_rows",)
+
+
 def _area(mesh: ShellMesh, f: F.Findings, region: F.Region, dec: D.Decision, toolbox: ToolBox
           ) -> tuple[list[int], str]:
-    """The elements to redo: the flagged area, or the model's box kept on the area's own patch."""
+    """The elements to redo: the flagged area, or the model's box kept on the area's own patch (both faces, for a
+    tool that spans a kept line or one asked to cross features)."""
     if not dec.box:
         return list(region.elements), ""
     try:
@@ -385,7 +415,8 @@ def _area(mesh: ShellMesh, f: F.Findings, region: F.Region, dec: D.Decision, too
         got = _ids(toolbox.region_from_box(mesh, b["centre_xyz"], b["u_dir"], b["half_u_mm"], b["half_v_mm"]))
     except Exception:  # noqa: BLE001
         return list(region.elements), "the box could not be laid on the surface; the flagged area was used"
-    if f.patch is not None and region.patch >= 0:
+    spans = dec.tool in SPAN_TOOLS or bool(dec.args.get("cross_features"))
+    if f.patch is not None and region.patch >= 0 and not spans:
         on = [e for e in got if int(f.patch[e]) == region.patch]
         if len(on) < len(got):
             note = f"the box was trimmed to the area's own face ({len(got) - len(on)} elements across a face edge)"
@@ -412,6 +443,7 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
     t0 = clock()
 
     done: dict[str, str] = {}                 # signature -> why it is not offered again
+    final: dict[str, str] = {}                # hole key -> set_hole_rings' final refusal there (never asked again)
 
     def find(m: ShellMesh) -> F.Findings:
         # areas set aside are ranked too, so they never hide the next ones
@@ -475,6 +507,10 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
                     "pictures": {"close": _write(rdir / "close.png" if rdir else None, pics.close),
                                  "where": _write(rdir / "where.png" if rdir else None, pics.context)}}
         n_attempt += 1
+        finals = [f"set_hole_rings on hole {lab} was refused as final (never ask it there again): "
+                  f"{final[hole_key(f.holes, lab)]}" for lab in region.holes if hole_key(f.holes, lab) in final]
+        if finals:
+            region = replace(region, facts=[*region.facts, *finals])
         dec = await D.decide(region=region, summary_words=F.summary_words(f.summary), holes=f.holes, notes=notes,
                              history=hist, close_png=pics.close, context_png=pics.context, menu=tb.menu,
                              geometry=geometry, usage=usage, job_id=job_id, user_id=user_id, call=call,
@@ -505,6 +541,19 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
             entries.append(_entry(rule=src, decided="region", value="ok", source=_src(dec),
                                   inputs={"region": sig, "facts": region.facts},
                                   words=f"Area {region.label} was left as it is: {dec.reason}"))
+            continue
+        hk = hole_key(f.holes, str(dec.args.get("hole", ""))) if dec.tool == "set_hole_rings" else ""
+        if hk and hk in final:
+            why = (f"not run: set_hole_rings on hole {dec.args.get('hole')} was refused there before as final "
+                   f"({final[hk]})")
+            hist.append({"tool": dec.tool, "args": dec.args, "box": dec.box, "why": why})
+            ev.update(outcome="not run", why=why)
+            if len(hist) >= s.max_attempts:
+                done[sig] = f"{s.max_attempts} attempts undone"
+            events.append(ev)
+            entries.append(_entry(rule=RULE_KEEP, decided="region_edit", value="not run", source=_src(dec),
+                                  inputs={"region": sig, "tool": dec.tool, "args": dec.args},
+                                  words=f"Area {region.label}: {dec.tool} not run - {why}"))
             continue
         area, area_note = _area(mesh, f, region, dec, tb)
         if area_note:
@@ -538,6 +587,9 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
                           "frozen_ok": bool(getattr(res, "frozen_ok", True)),
                           "on_cad_gap_mm": getattr(res, "on_cad_gap_mm", None),
                           "before": getattr(res, "before", {}), "after": getattr(res, "after", {})}
+            note = str(getattr(res, "note", ""))
+            if hk and not getattr(res, "ok", False) and any(x in note for x in FINAL_REFUSALS):
+                final[hk] = note[:200]
         # split_region changes nothing: its halves are worked on next, as areas of their own
         if res is not None and dec.tool == "split_region" and getattr(res, "ok", False):
             halves = [h for h in (getattr(res, "regions", None) or []) if _ids(h)]

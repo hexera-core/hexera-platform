@@ -274,3 +274,55 @@ def test_the_menu_offers_resplit_and_cross_features_with_when_to_use():
         _c, problems = D.validate({"verdict": "fix", "tool": "remesh_rows", "reason": "x", "args": bad}, menu, reg,
                                   set())
         assert problems
+
+
+class HoleTools(FakeTools):
+    """set_hole_rings refuses: the mesh round the hole already beats any zone (a final refusal)."""
+
+    def __init__(self):
+        super().__init__(None)
+        self.menu = {"set_hole_rings": {"description": "rings", "args": {
+            "hole": {"type": "list[int]"}, "rings": {"type": "int", "range": "1-4"}}}}
+
+    def apply(self, mesh, cad, name, args):
+        self.calls.append((name, sorted(args.get("hole") or ())))
+        return Res(False, mesh, note="the mesh standing round the hole already looks better than any zone laid "
+                                     "there; nothing changed")
+
+
+def test_an_already_cleaner_refusal_is_final_for_that_hole():
+    holed = grid(drop={(4, 4)})
+    tools = HoleTools()
+    model = Model({"verdict": "fix", "tool": "set_hole_rings", "args": {"hole": "H1", "rings": 2}, "reason": "rings",
+                   "sure": True})
+    r = _run(tools, model, mesh=holed)
+    assert len(tools.calls) == 1 and r.kept == 0
+    assert r.log["events"][1]["outcome"] == "not run" and "final" in r.log["events"][1]["why"]
+    second = model.seen[1][1]["content"][0]["text"]
+    assert "refused as final" in second
+
+
+def test_the_menu_says_when_to_use_junction_rows_and_relay_rows():
+    from types import SimpleNamespace
+
+    from meshpipeline.engines import shell_ai_decide as D
+    tools = {"junction_rows": {"description": "both faces", "run": None, "own_face": True, "args": {
+        "region": {"type": "Region"}, "may_resplit_side": {"type": "bool", "default": True},
+        "relay_rows": {"type": "int", "default": 1, "range": "1-3"}}},
+        "remesh_rows": {"description": "rows", "run": None, "args": {
+            "region": {"type": "Region"},
+            "may_resplit_side": {"type": "int | [x, y, z] | \"any\" | \"long\" | None", "default": None}}}}
+    menu = L.menu_of(tools)
+    text = D.menu_text(menu)
+    assert "WHEN: a junction" in text and "keep true" in menu["junction_rows"]["args"]["may_resplit_side"]["use_when"]
+    assert "use_when" in menu["junction_rows"]["args"]["relay_rows"]
+    assert "type" not in D.decide_schema(menu)["function"]["parameters"]["properties"]["args"]["properties"][
+        "may_resplit_side"]
+    reg = SimpleNamespace(half_u_mm=10.0, half_v_mm=5.0, centre=[0.0, 0.0, 0.0], four_sided=False)
+    for v, want in ((True, True), ("false", False)):
+        clean, problems = D.validate({"verdict": "fix", "tool": "junction_rows", "reason": "x",
+                                      "args": {"may_resplit_side": v, "relay_rows": 2}}, menu, reg, set())
+        assert not problems and clean["args"] == {"may_resplit_side": want, "relay_rows": 2}
+    _c, problems = D.validate({"verdict": "fix", "tool": "junction_rows", "reason": "x",
+                               "args": {"relay_rows": 5}}, menu, reg, set())
+    assert problems

@@ -6,9 +6,11 @@ The pictures: the whole part from several directions. Areas the finder flagged a
 
 The order to attack, unless the part says otherwise:
 1. model defects first (slits or tears, missing or folded sheets, sliver faces): remeshing cannot fix them; they go back to the mid-surface stage;
-2. then narrow strips between feature lines (a strip is one region along its whole length);
-3. then holes (full quad rings);
-4. then open panels and what is left.
+2. then holes (full quad rings, and clean rows round the rings), because a fixed hole changes its neighbours;
+3. then junctions (two faces meeting along a kept line);
+4. then narrow strips between feature lines (a strip is one region along its whole length) and small panels;
+5. then open areas, and smoothing last.
+The loop keeps this order by kind of area; your order decides which goes first within a kind.
 Areas that are fine as they are (a forced triangle at a sharp tip) can be left out of the order.
 
 Answer by calling the function `plan` exactly once: the problems you see (what, which labels, which kind), the order of the area labels to work on, and a two-sentence summary in plain words.

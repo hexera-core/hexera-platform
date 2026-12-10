@@ -119,16 +119,20 @@ def _arg_line(name: str, spec: dict) -> str:
         bits.append(f"range {spec['range']}")
     if "default" in spec:
         bits.append(f"default {spec['default']}")
-    return f"    - {name} ({', '.join(b for b in bits if b)}): {spec.get('about', '')}"
+    line = f"    - {name} ({', '.join(b for b in bits if b)}): {spec.get('about', '')}"
+    return line + (f" WHEN: {spec['use_when']}" if spec.get("use_when") else "")
 
 
 def menu_text(menu: dict) -> str:
-    """REGION_TOOLS as the prompt shows it. The area is chosen by the box (or the flagged area), and a hole by its
-    label, so neither appears as a raw argument."""
+    """REGION_TOOLS as the prompt shows it, with each tool's and argument's `use_when` line (when a skilled person
+    reaches for it). The area is chosen by the box (or the flagged area), and a hole by its label, so neither
+    appears as a raw argument."""
     lines = []
     for name in sorted(menu):
         spec = menu[name]
         lines.append(f"- {name}: {spec.get('description', '')}")
+        if spec.get("use_when"):
+            lines.append(f"    WHEN: {spec['use_when']}")
         for arg, a in (spec.get("args") or {}).items():
             if arg == "region":
                 lines.append("    - the area: the flagged area, or your box")
@@ -166,8 +170,12 @@ def decide_schema(menu: dict) -> dict:
                 continue
             if arg == "hole":
                 props[arg] = {"type": "string", "description": "the hole's label, e.g. H2"}
-            else:
-                props.setdefault(arg, {**_json_type(a.get("type", "")), "description": str(a.get("about", ""))})
+            elif arg not in props:
+                props[arg] = {**_json_type(a.get("type", "")), "description": str(a.get("about", ""))}
+            elif _json_type(a.get("type", "")) != {k: v for k, v in props[arg].items() if k != "description"}:
+                # (an argument two tools give different types, e.g. may_resplit_side: a side on remesh_rows, true or
+                # false on junction_rows - any type here; each tool's own validation checks it)
+                props[arg] = {"description": props[arg]["description"] + " / " + str(a.get("about", ""))}
     return {"type": "function", "function": {
         "name": "decide",
         "description": "Your decision for this area: leave it (ok) or redo it with one tool.",
@@ -386,7 +394,7 @@ def validate(raw: dict, menu: dict, region, hole_labels: set[str]) -> tuple[dict
             continue
         v = args_in.get(name)
         t = str(a.get("type", ""))
-        if name == "may_resplit_side":
+        if name == "may_resplit_side" and not t.startswith("bool"):
             side, why = _side(v)
             if why:
                 problems.append(why)
@@ -396,6 +404,8 @@ def validate(raw: dict, menu: dict, region, hole_labels: set[str]) -> tuple[dict
         if t.startswith("bool"):
             if v is None:
                 continue
+            if isinstance(v, str) and v.strip().lower() in ("true", "false"):
+                v = v.strip().lower() == "true"
             if not isinstance(v, bool):
                 problems.append(f"{name} must be true or false")
                 continue
