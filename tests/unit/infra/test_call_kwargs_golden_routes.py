@@ -51,6 +51,10 @@ _CHAT_TARGET = {
                                    account="default", circuit_group="intake"),
     "summarizer":      RouteTarget(provider="deepseek", model="deepseek-v4-flash",
                                    account="default", circuit_group="summarizer"),
+    # AILOOP-11: the shell AI fix's own role; it samples as the visual reviewer does
+    "shell_fixer":     RouteTarget(provider="deepinfra",
+                                   model="Qwen/Qwen3-VL-235B-A22B-Thinking",
+                                   account="default", circuit_group="shell_fixer"),
 }
 
 
@@ -100,6 +104,20 @@ def test_planner_route_golden_kwargs():
 def test_visual_reviewer_route_golden_kwargs():
     assert _chat_kwargs_for(VISUAL_REVIEWER_ROUTE) == {
         "model": _CHAT_TARGET["visual_reviewer"].model,
+        "temperature": rcfg.REVIEWER_TEMPERATURE,
+        "max_tokens": rcfg.REVIEWER_MAX_TOKENS,
+        "top_p": rcfg.REVIEWER_TOP_P,
+        "presence_penalty": rcfg.REVIEWER_PRESENCE_PENALTY,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "extra_body": {"top_k": rcfg.REVIEWER_TOP_K},
+    }
+
+
+def test_shell_fixer_route_golden_kwargs():
+    from meshpipeline.engines.shell_ai_settings import SHELL_FIXER_ROUTE
+    assert _chat_kwargs_for(SHELL_FIXER_ROUTE) == {
+        "model": _CHAT_TARGET["shell_fixer"].model,
         "temperature": rcfg.REVIEWER_TEMPERATURE,
         "max_tokens": rcfg.REVIEWER_MAX_TOKENS,
         "top_p": rcfg.REVIEWER_TOP_P,

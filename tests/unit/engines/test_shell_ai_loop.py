@@ -156,8 +156,7 @@ def test_a_second_run_replays_every_decision_and_gives_the_same_mesh(tmp_path):
     inner_model = Model(FIX, "better")
 
     class Inner:
-        async def call_reviewer_with_tools(self, messages, tools, job_id="", user_id="", parallel_tool_calls=None,
-                                           on_reasoning=None):
+        async def call_shell_fixer(self, messages, tools, job_id="", user_id=""):     # (AILOOP-11: its own role)
             return await inner_model(messages=messages, tools=tools)
 
     saved = mi._router

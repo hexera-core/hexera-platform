@@ -666,7 +666,7 @@ API: it logs that the directory is missing and leaves `/ui` and `/static` unmoun
 
 <!-- Regenerate: python -m meshpipeline.settings.inventory --reference -->
 
-Every supported setting (382 entries). `template` settings are the ones `.env.example` carries; `internal` are advanced controls deliberately kept out of it; `external` are supplied by the platform or a library rather than by editing `.env`.
+Every supported setting (383 entries). `template` settings are the ones `.env.example` carries; `internal` are advanced controls deliberately kept out of it; `external` are supplied by the platform or a library rather than by editing `.env`.
 
 | Setting | Exposure | Read by | Secret |
 |---|---|---|---|
@@ -977,6 +977,7 @@ Every supported setting (382 entries). `template` settings are the ones `.env.ex
 | `HEXERA_SHELL_CACHE` | internal | app |  |
 | `HEXERA_SHELL_MEMORY_MB` | internal | app |  |
 | `HEXERA_SHELL_SLIVERS` | internal | app |  |
+| `HEXERA_SHELL_SNAP` | internal | app |  |
 | `HEXERA_SHELL_WORKERS` | internal | app |  |
 | `MODEL_DOMAIN_BUDGETS` | template | app |  |
 | `MODEL_PRICE_OVERRIDES` | template | app |  |

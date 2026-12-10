@@ -1785,7 +1785,6 @@ def _snap(faces: list, t_u: float):
 def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
     """SURF-22 (notes above): (the bridge faces, a record) in own units. The record: `made` [(the mid-face it starts
     from, its length, its widest gap)], `kinds` {kind: count}, `refused` {why: count}."""
-    import os
     from collections import Counter
 
     from OCP.BRep import BRep_Tool
@@ -2062,7 +2061,8 @@ def _bridges(mids: list, t_u: float) -> tuple[list, dict]:
             n_cut = n_cut or -1                  # (the mid-faces handed back: some were taken into a corner patch)
             kinds = Counter(kind_of)
     # 5. near-coincident seams made one (SNAP)
-    if SNAP and os.environ.get(SNAP_ENV, "1").strip().lower() not in ("0", "off") and not _unit("seams made one"):
+    if SNAP and optional_env("HEXERA_SHELL_SNAP", "1").strip().lower() not in ("0", "off") \
+            and not _unit("seams made one"):
         snapped = _snap([*mids, *out], t_u)
         if snapped is not None:
             faces_, n_seams = snapped
