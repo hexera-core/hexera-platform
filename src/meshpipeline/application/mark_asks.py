@@ -219,6 +219,19 @@ def read(words: Any, button: Any = "", size_mm: Any = None) -> MarkAsk | None:
     return first
 
 
+def whole_scale(words: Any) -> float | None:
+    """VER-mark16: the size step a note with no mark asks of the WHOLE mesh ("make the mesh a bit finer overall",
+    "coarser everywhere") - the share of the size the last mesh had (STEP, STEP_BIT or STEP_MUCH, or its inverse);
+    None when the words name a size, layers, a quality measure, both finer and coarser, or neither."""
+    w = _words(words)
+    if not w or _size(w) is not None or _FIRST.search(w) or _LAYER_COUNT.search(w) or _metric(w):
+        return None
+    finer, coarser = bool(_FINER.search(w)), bool(_COARSER.search(w))
+    if finer == coarser:
+        return None
+    return _step(w, finer)
+
+
 def asks_of(ask: MarkAsk | Mapping | None) -> list[dict]:
     """Every ask of one mark, the first and its `also`, as plain dicts."""
     if ask is None:

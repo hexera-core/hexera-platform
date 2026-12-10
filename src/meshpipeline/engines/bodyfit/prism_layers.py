@@ -144,6 +144,9 @@ class LayerStack:
     stepped: bool = False
     #: LAD-cfd-tmp42: lowered columns re-spaced (each its own count and growth, TopProfile); None = as above
     profile: TopProfile | None = None
+    #: VER-mark10 built: per node the share of its first layer asked there (a thinner first layer at a mark, graded
+    #: back to 1 round it: first_scale_at) - the column re-spaced under the same top and count (respaced); None = none
+    first_at: np.ndarray | None = None
 
     @property
     def varied(self) -> bool:
@@ -153,9 +156,17 @@ class LayerStack:
     def heights(self, nodes) -> np.ndarray:
         """(len(nodes), n + 1) the level heights of these nodes' columns (mm)."""
         if self.profile is not None:
-            return self.profile.heights(self.s, nodes)
-        s = self.s[np.asarray(nodes, dtype=np.int64)]
-        return stepped_heights(self.H, s) if self.stepped else scaled_heights(self.H, s, self.table)
+            out = self.profile.heights(self.s, nodes)
+        else:
+            s = self.s[np.asarray(nodes, dtype=np.int64)]
+            out = stepped_heights(self.H, s) if self.stepped else scaled_heights(self.H, s, self.table)
+        if self.first_at is not None:
+            a = self.first_at[np.asarray(nodes, dtype=np.int64)]
+            at = np.flatnonzero(a < 1.0 - 1e-9)
+            if len(at):
+                out = out.copy()
+                out[at] = respaced(out[at], a[at])
+        return out
 
     def counts(self) -> np.ndarray:
         """(nv,) the layers each node's column holds: 0 with no column; stepped, the whole asked layers under its scale
@@ -1112,6 +1123,61 @@ def crossing_triangles(P, F) -> np.ndarray:
 
 #: lower_at: the filler triangles nearest each point gmsh reported (their columns cut by UNTANGLE_CUT)
 LOWER_AT_NEAREST = 12
+
+
+#: VER-mark10 built: the steepest growth a column thinned at a mark is given (its first layer stays thicker rather)
+MARK_GROWTH_MAX = 1.5
+
+
+def respaced(levels: np.ndarray, a: np.ndarray, g_max: float = MARK_GROWTH_MAX) -> np.ndarray:
+    """VER-mark10 built: columns' level heights (m, n + 1) with their first layer `a` times as thick and the same count -
+    the growth refitted to keep the column's top (never steeper than g_max, nor below the column's own growth). Where
+    that growth cannot reach the top, the first layer is still the one asked and the column ends lower (its layers at
+    g_max): the asked first layer wins over the stack's height. A column's levels over its count stay at its top."""
+    L = np.asarray(levels, dtype=float).copy()
+    a = np.clip(np.asarray(a, dtype=float), 1e-6, 1.0)
+    if not len(L) or L.shape[1] < 2:
+        return L
+    dz = np.diff(L, axis=1)
+    k = (dz > 1e-12 * np.maximum(L[:, -1:], 1e-300)).sum(axis=1)
+
+    def total(g: np.ndarray, f: np.ndarray, kk: int) -> np.ndarray:
+        gm = g - 1.0
+        safe = np.where(np.abs(gm) > 1e-12, gm, 1.0)
+        return np.where(np.abs(gm) > 1e-12, f * (g ** kk - 1.0) / safe, f * kk)
+    for kk in (int(x) for x in np.unique(k)):
+        if kk < 2:
+            continue                       # one layer (or none): its top is its first layer - kept
+        rows = np.flatnonzero(k == kk)
+        top, f0 = L[rows, kk], L[rows, 1]
+        g_own = np.maximum(dz[rows, 1] / np.maximum(dz[rows, 0], 1e-300), 1.0)
+        hi = np.maximum(g_max, g_own)
+        f = a[rows] * f0
+        lo_g, hi_g = np.ones(len(rows)), hi.copy()
+        for _ in range(80):
+            mid = 0.5 * (lo_g + hi_g)
+            over = total(mid, f, kk) > top
+            hi_g = np.where(over, mid, hi_g)
+            lo_g = np.where(over, lo_g, mid)
+        g = 0.5 * (lo_g + hi_g)
+        reach = total(hi, f, kk) >= top     # the top is reached under the steepest growth
+        acc = np.zeros(len(rows))
+        p = f.copy()
+        for i in range(1, kk + 1):
+            acc = acc + p
+            p = p * g
+            L[rows, i] = acc
+        L[rows[reach], kk] = top[reach]     # the top exactly where it was
+        L[rows, kk + 1:] = L[rows, kk][:, None]
+    return L
+
+
+def first_scale_at(V: np.ndarray, centre, radius: float, factor: float, band: float) -> np.ndarray:
+    """VER-mark10 built: per wall node the share of the planned first height - `factor` within `radius` of `centre`,
+    back to 1 linearly over `band` beyond it (the first layer graded back, never a step), 1 elsewhere."""
+    d = np.linalg.norm(np.asarray(V, dtype=float) - np.asarray(centre, dtype=float)[None, :], axis=1)
+    t = np.clip((d - float(radius)) / max(float(band), 1e-300), 0.0, 1.0)
+    return float(factor) + (1.0 - float(factor)) * t
 
 
 def lower_at(stack: LayerStack, points, rec: dict | None = None) -> int:
@@ -2137,7 +2203,7 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
           plan_scale=None, closing=None, meets=None, keep_first: bool | None = None,
           first_floor: float = 1.0, stepped: bool = False, keep_count: bool = False,
           room_cap: bool = False, top_profile: dict | None = None, gap_cache=None,
-          asked: int | None = None) -> LayerStack:
+          asked: int | None = None, first_at=None) -> LayerStack:
     """The stack on a closed wall (V, T facing into the fluid; millimetres). `gap_wall` (V, T): the surface the gap rays
     meet, when it is not the wall itself. `floor` (axis, place, +1 or -1 as the fluid is on the floor's + or - side):
     a body on the ground, its wall open where it meets the floor - the nodes on the floor get no layers (the stack
@@ -2272,7 +2338,9 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     profile = (TopProfile(H, node_width(V, T), E, bool((top_profile or {}).get("typed")))
                if use_profile else None)
     stack = LayerStack(V=V, T=T, D=D, s=s, H=H, layered=carries(s), record=rec, meets=kept_meets or None,
-                       table=table, stepped=stepped, profile=profile)
+                       table=table, stepped=stepped, profile=profile,
+                       # VER-mark10 built: a thinner first layer at a mark (every prism checked with it, as any)
+                       first_at=None if first_at is None else np.asarray(first_at, dtype=float))
     # every prism checked as it is built; a failing prism's column is lowered (PRISM_CUT), and on the last pass a
     # triangle with a failing prism is bare
     for it in range(MAX_REPAIRS):

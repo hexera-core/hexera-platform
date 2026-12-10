@@ -537,6 +537,28 @@ def _first_layer(case: Path, m: dict, cc: np.ndarray, sel: np.ndarray, walls: li
     return float(np.median(np.concatenate(hs))) if hs and sum(len(x) for x in hs) else None
 
 
+def _first_layer_at(m: dict, cc: np.ndarray, walls: list[dict], centre, radius: float,
+                    under: float) -> tuple[float | None, float | None]:
+    """(the first cell's height on the layered wall faces inside the mark's ring, on those beyond twice its radius) -
+    medians, metres; a face is layered when its first cell is under `under`."""
+    from meshpipeline.engines import cfd_cell_measures as CM
+    if centre is None or radius <= 0:
+        return None, None
+    Cf, Sf = CM._faces(m)
+    c = np.asarray(centre, float)
+    at, rest = [], []
+    for w in walls:
+        f = np.arange(w["start"], w["start"] + w["n"])
+        n = Sf[f] / np.maximum(np.linalg.norm(Sf[f], axis=1), 1e-300)[:, None]
+        h = 2.0 * np.abs(np.einsum("ij,ij->i", Cf[f] - cc[m["owner"][f]], n))
+        d = np.linalg.norm(Cf[f] - c, axis=1)
+        lay = h < under
+        at.append(h[lay & (d <= radius)])
+        rest.append(h[lay & (d > 2.0 * radius)])
+    a, r = np.concatenate(at) if at else np.zeros(0), np.concatenate(rest) if rest else np.zeros(0)
+    return (float(np.median(a)) if len(a) else None), (float(np.median(r)) if len(r) else None)
+
+
 def _layers(case: Path, sel: np.ndarray, m: dict, cc: np.ndarray, ask: Mapping, plan: Mapping, bashrc: str) -> dict:
     """VER-mark10: the first cells on the marked walls split (refineWallLayer -useSet), at the plan's growth; kept only
     when the mesh passes its checks as before."""
@@ -553,6 +575,21 @@ def _layers(case: Path, sel: np.ndarray, m: dict, cc: np.ndarray, ask: Mapping, 
     else:
         k = 0
     frac = 1.0 / (1.0 + g)
+    built = _layer_built(case, ask, plan)
+    if built is not None and (ask.get("first_mm") or ask.get("first_factor")):
+        # VER-mark10 built: the wall stage rebuilt the layers there with the thinner first layer - measured here on
+        # the delivered mesh against the plan's own first layer there (no split on top of it)
+        # measured the same way at the mark and on the rest of the wall (its layered faces), so the bias of the
+        # measure on a curved wall is the same on both
+        under = LAYERED_BAND * float(built["plan_first_mm"]) * 1e-3
+        at, rest = _first_layer_at(m, cc, walls, ask.get("center_m"), float(ask.get("radius_m") or 0.0), under)
+        before = {"first_layer_m": rest, "where": "the rest of the wall"}
+        after = {"first_layer_m": at, "cells": int(sel.sum())}
+        if at and rest and at < rest / THINNER_MIN:
+            return {"kept": True, "before": before, "after": after, "rebuilt": True}
+        return {"kept": False, "before": before, "tried": after,
+                "why": "the layers were rebuilt there with a thinner first layer, but the delivered mesh's first "
+                       "layer there is not thinner than on the rest of the wall"}
     if ask.get("first_mm") or ask.get("first_factor"):
         h0 = _first_layer(case, m, cc, sel, walls)
         want = float(ask["first_mm"]) * 1e-3 if ask.get("first_mm") else (h0 or 0) * float(ask["first_factor"])
@@ -612,6 +649,34 @@ def _layers(case: Path, sel: np.ndarray, m: dict, cc: np.ndarray, ask: Mapping, 
 # the step
 # #
 
+#: VER-mark10: a first layer is thinner when it is under the one it had by at least this factor
+THINNER_MIN = 1.15
+#: ...measured on the layered faces (at the mark and on the rest of the wall, alike): those whose first cell is under
+#: this many of the plan's first layer (a hex core's wall also holds cut cubes with no layer, 16 mm on a 2.5 mm stack)
+LAYERED_BAND = 2.0
+
+
+def _layer_built(case: Path, ask: Mapping, plan: Mapping) -> dict | None:
+    """The wall stage's record of this mark's layers rebuilt with a thinner first layer (bodyfit_mesh.LAYER_MARKS_FILE,
+    in the workspace - `plan["ws"]` - or the case), when it built some there; None otherwise."""
+    for d in (plan.get("ws"), case, Path(case).parent):
+        if not d:
+            continue
+        try:
+            rows = json.loads((Path(d) / LAYER_MARKS_FILE).read_text())
+        except (OSError, ValueError):
+            continue
+        for r in rows if isinstance(rows, list) else ():
+            if (str(r.get("ordinal")) == str(ask.get("ordinal")) and r.get("nodes") and r.get("plan_first_mm")
+                    and r.get("built_first_mm") and float(r["built_first_mm"]) < float(r["plan_first_mm"])):
+                return r
+    return None
+
+
+#: the wall stage's record of the marks' first layers (engines/bodyfit/bodyfit_mesh.LAYER_MARKS_FILE)
+LAYER_MARKS_FILE = "bodyfit_layer_marks.json"
+
+
 def _plan_layers(ws: Path) -> dict:
     for name in ("bodyfit_spec.json",):
         try:
@@ -630,6 +695,10 @@ def _words_of(r: Mapping) -> str:
         name = metric.replace("_", " ")
         return (f"{name} at the mark: worst {b[metric]['worst']:.3g} -> {a[metric]['worst']:.3g}, "
                 f"95% of cells {b[metric]['p95']:.3g} -> {a[metric]['p95']:.3g}, over {b.get('cells', 0):,} cells")
+    if r.get("kind") == "layers" and r.get("rebuilt") and b.get("first_layer_m") and a.get("first_layer_m"):
+        return (f"the layers at the mark were rebuilt with a thinner first layer: {a['first_layer_m'] * 1e3:.3g} mm "
+                f"there against {b['first_layer_m'] * 1e3:.3g} mm on the rest of the wall, the same number of layers, "
+                "graded back to it")
     if r.get("kind") == "layers" and b.get("first_layer_m") and a.get("first_layer_m"):
         return (f"first layer at the mark {b['first_layer_m'] * 1e3:.3g} -> {a['first_layer_m'] * 1e3:.3g} mm, "
                 f"{r.get('splits', 0)} more layer{'s' if r.get('splits', 0) != 1 else ''} there")
@@ -804,7 +873,8 @@ def _one(ws: Path, case: Path, mk: dict, a: dict, rc: str, plan: dict) -> dict:
             got = _improve(case, sel, m, fig, row["metric"], rc)
             row.update(rule=RULE_QUALITY if a["kind"] == "quality" else RULE_LOOK, **got)
         else:
-            got = _layers(case, sel, m, cc, a, plan, rc)
+            got = _layers(case, sel, m, cc, {**a, "ordinal": mk.get("ordinal"), "center_m": mk.get("center_m"),
+                                             "radius_m": mk.get("radius_m")}, {**plan, "ws": str(ws)}, rc)
             row.update(rule=RULE_LAYERS, **got)
     except Exception as exc:  # noqa: BLE001 - VER-mark11: the cells there stay as built; what was measured is said
         logger.warning("mark rework step failed at mark %s", mk.get("ordinal"), exc_info=True)

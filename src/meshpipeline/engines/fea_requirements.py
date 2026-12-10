@@ -62,6 +62,18 @@ def whole_sizes(sizes: Mapping[str, Mapping] | None, req: Mapping | None, part_i
     out = {k: dict(v) for k, v in (sizes or {}).items()}
     s = (req or {}).get("sizes") or {}
     G, lo, hi = (s.get(k) for k in ("global_mm", "min_edge_mm", "max_edge_mm"))
+    step = (req or {}).get("whole_change") or {}
+    if G is None and lo is None and hi is None and step.get("scale"):
+        # VER-mark16: "finer overall" on a delivered mesh - every size the rules give scaled by the step (the plan is
+        # the last run's own plan: the same rules on the same part), the part's size the base size times it
+        f = float(step["scale"])
+        t = float(f"{float(base_m) * f:.6g}")
+        entry = {"min_m": t, "max_m": t, "set_m": t, "name": WHOLE, "whole": True, "rel_scale": f,
+                 "change_of": str(step.get("change_of") or ""), "rule": "VER-mark16",
+                 "asked": f"{'finer' if f < 1 else 'coarser'} overall: about {f:.2g} times the size the last mesh had"}
+        for k in part_ids:
+            out.setdefault(str(k), dict(entry))
+        return out
     if G is None and lo is None and hi is None:
         return out
     # FEAREQ-new1: the size the mesher may set at most, so no edge comes out over the longest edge typed

@@ -1054,7 +1054,7 @@ def is_empty(req: Mapping | None) -> bool:
             and not any(v is not None for v in (r.get("kind") or {}).values()) and not r.get("limits")
             and not any(v is not None for v in (r.get("cells") or {}).values())
             and not any(v is not None for v in (r.get("layers") or {}).values()) and not r.get("local")
-            and not r.get("controls"))
+            and not r.get("controls") and not r.get(WHOLE_CHANGE))
 
 
 def check(arguments: str, notes: str, route: str = "") -> tuple[dict, list[str], list[str]]:
@@ -1136,6 +1136,36 @@ def picked_for(quote, notes) -> list | None:
     words in a note sent with faces picked are for those faces - whatever place the words name - unless they say
     the whole mesh. The faces, or None."""
     return None if says_whole_mesh(quote) else faces_for(quote, notes)
+
+
+#: VER-mark16: the requirements' key for a step of the whole mesh's size asked on a delivered mesh (whole_change)
+WHOLE_CHANGE = "whole_change"
+#: ...the routes whose planners apply it (engines/fea_requirements.whole_sizes)
+WHOLE_CHANGE_ROUTES = ("fea",)
+
+
+def whole_change(req: dict, not_applied: list[str], notes) -> list[str]:
+    """VER-mark16: a note asked on a delivered mesh ("Request a change") with no mark and no picked faces, whose words
+    step the WHOLE mesh with no number ("make the mesh a bit finer overall"), is a requirement like any other: req
+    gets {WHOLE_CHANGE: {scale, change_of, quote}} - the share of the size the last mesh had, every size of the plan
+    scaled by it on the routes that read it (engines/fea_requirements.whole_sizes) - unless the reading already set a
+    size for the whole mesh. The note's words are taken off `not_applied` (returned). In code, never the model."""
+    from meshpipeline.application.mark_asks import whole_scale
+    from meshpipeline.contracts.user_notes import mark_of, said
+    if not isinstance(req, dict) or (req.get("sizes") or {}).get("global_mm") is not None:
+        return list(not_applied or [])
+    left = list(not_applied or [])
+    for n in notes or ():
+        if not isinstance(n, Mapping) or not n.get("change_of") or n.get("faces") or mark_of(n):
+            continue
+        words = said(n)
+        f = whole_scale(words)
+        if f is None:
+            continue
+        req[WHOLE_CHANGE] = {"scale": float(f), "change_of": str(n["change_of"]), "quote": words[:200]}
+        w = _squash(words)
+        left = [q for q in left if not (_squash(str(q)) and _squash(str(q)) in w)]
+    return left
 
 
 def bind_picks(req: dict, notes, *, cells: bool = False) -> dict:
@@ -3148,6 +3178,10 @@ async def decide(state: Mapping, *, route: str = "", job_id: str = "", run=None,
         # NOTE-17: what was typed with picked faces is for those faces (never the global size)
         from meshpipeline.contracts.user_notes import own_notes
         req = bind_picks(req, own_notes((state or {}).get("user_notes") or []), cells=route == FLOW)
+        # VER-mark16: "finer overall" asked on a delivered mesh with no mark is a step of the whole mesh's size (on
+        # the routes that apply it; elsewhere it stays told as not applied)
+        if route in WHOLE_CHANGE_ROUTES:
+            not_applied = whole_change(req, not_applied, own_notes((state or {}).get("user_notes") or []))
         return section("used", requirements=req, dropped=dropped, not_applied=not_applied, key=key, source=source)
 
     def without(status: str, why: str) -> dict:
