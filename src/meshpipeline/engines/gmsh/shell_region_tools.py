@@ -6409,17 +6409,29 @@ def changed_elements(before: ShellMesh, after: ShellMesh) -> tuple[list[int], li
 
 MARK_TOOLS: dict[str, dict] = {
     "remesh_sized": {
-        "description": "Refill an area at a given element size inside, graded out to its frozen edge (at most about "
-                       "1.4 times a row), finer or coarser than what stood there.",
+        "description": "Redo an area at a given element size inside, finer or coarser than what stood there: a "
+                       "four-sided block laid as a grid with rows of 2:1 cells out to its frozen edge; a graded free "
+                       "refill only when no block fits.",
         "args": {"region": _REGION, "size_mm": {"type": "float", "range": "> 0", "about": "element size inside"},
-                 "growth": {"type": "float", "default": MARK_GROWTH, "about": "most growth a row in the transition"}},
+                 "growth": {"type": "float", "default": MARK_GROWTH, "about": "most growth a row in the transition"},
+                 "centre_mm": {"type": "[x, y, z] | None", "default": None,
+                               "about": "the spot's middle (default: the region's)"},
+                 "core_mm": {"type": "float | None", "default": None,
+                             "about": "how far from the middle the new size must reach"},
+                 "grid": {"type": "bool", "default": True,
+                          "about": "first lay a four-sided block round the spot as a grid with 2:1 rows"}},
         "run": _remesh_sized},
     "hole_size": {
-        "description": "Lay a hole's rim again at a given element size (its count round follows), grade the area round "
-                       "it out to the frozen mesh and build its quad rings again.",
+        "description": "Lay a hole's rim again at a given element size (its count round follows), with quad rings "
+                       "round it and rows out to a loop of the frozen mesh, the count change in 2:1 cells (the hole "
+                       "zone or a ring band); a graded free band only when neither fits.",
         "args": {"hole": {"type": "list[int]", "about": "a node on the hole's rim"},
                  "size_mm": {"type": "float", "range": "> 0", "about": "element size along the rim"},
                  "rings": {"type": "int", "default": 2, "range": "0-4", "about": "quad rings round the hole"},
-                 "growth": {"type": "float", "default": MARK_GROWTH, "about": "most growth a row in the transition"}},
+                 "growth": {"type": "float", "default": MARK_GROWTH, "about": "most growth a row in the transition"},
+                 "zone": {"type": "bool", "default": True,
+                          "about": "first the structured layouts (hole zone, ring band); False: the free band only"},
+                 "count_slack": {"type": "float", "default": MARK_COUNT_SLACK,
+                                 "about": "share the rim's count may come out off the count the size gives"}},
         "run": _hole_size},
 }
