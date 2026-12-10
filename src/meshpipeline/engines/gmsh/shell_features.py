@@ -64,6 +64,7 @@ class Plan:
     steps: dict[int, str] = field(default_factory=dict)     # face -> the step that meshes it, or why not
     rings: bool = False                                     # washer rings zipped as one row of quads
     slot_rows: set[int] = field(default_factory=set)        # slot washers' annuli, zipped as one row of quads
+    box_rows: dict[int, list[int]] = field(default_factory=dict)  # SHMESH-179: kite box annulus -> its corner points
 
     def record(self) -> dict:
         from collections import Counter
@@ -225,6 +226,82 @@ def _spread(total: int, lengths: list[float], even: bool) -> list[int]:
     return [unit * v for v in out]
 
 
+#: SHMESH-178: A STRIP BESIDE A FOUR-SIDED PANEL TAKES THE PANEL'S COUNT ALONG. A fillet's own size is set by its turn
+#: across; along it nothing turns. Counted along at its own size (the first mesh's count on its sides), lg_groove_mid's
+#: groove fillets put 58 segments (2.8 mm) on the long side of a flat panel whose far side the quad mesher gave 30
+#: (5.45 mm): the panel could not keep its rows and was paved in rings spreading out from the holes across it, with
+#: 1.54 times the elements. Now where a strip's long side is one whole side of a four-sided panel the quad mesher
+#: fills, and the panel's far side is a free edge of the part (the quad mesher counts it from its size alone), the strip
+#: takes the count of that far side (made even), so the panel's rows run straight across -
+#: never longer along than STRIP_ALONG_ASPECT rows across. Strips chained to it adopt the count through their shared
+#: curves as before; both long sides on panels that want two counts: as before
+STRIP_ALONG_PANEL = True
+#: SHMESH-180: ... and that count is 2 more than a multiple of 4. The quad mesher halves a count it is given and,
+#: along a four-sided face, rounds the half up to an odd number: a panel side given 32 came out 34 (lg_groove_mid), the
+#: strips beside it were fitted again after the mesher, and a strip laid out round a hole (SHMESH-179) no longer met its
+#: other side node to node. Asked 34, the mesher keeps 34
+PANEL_HALF_ODD = True
+
+
+def _along_panel(gmsh, want: dict, P, fset: set[int], rings: set[int]) -> None:
+    """SHMESH-178 (module notes): each strip in `want` whose long side is a whole side of a four-sided panel (a face
+    P.steps sends to the quad mesher) recounted along to the panel's far side's first count."""
+    done: dict[int, int] = {}
+    for t, (sides, r, _n, le1, le2) in sorted(want.items()):
+        a, _e1, b, _e2 = sides
+        la, lb = _length(gmsh, a), _length(gmsh, b)
+        got: set[int] = set()
+        for s in (a, b):
+            cs = {abs(int(c)) for c in s}
+            for f in sorted({int(f_) for c in cs for f_ in gmsh.model.getAdjacencies(1, c)[0]} - {int(t)}):
+                if f not in fset or f in rings or f in want or \
+                        P.steps.get(f) not in ("flat: quad mesher", "curved panel: quad mesher"):
+                    continue
+                fs = _sides(gmsh, f)
+                if fs is None:
+                    continue
+                at = [i for i, side in enumerate(fs) if {abs(int(c)) for c in side} == cs]
+                if len(at) != 1:
+                    continue
+                far = fs[(at[0] + 2) % 4]
+                if any(len(gmsh.model.getAdjacencies(1, abs(int(c)))[0]) != 1 for c in far):
+                    continue          # (a far side shared with another face - a hat's web between two fillets - is held
+                    #                   by that face's own count: recounted to it, sl_hat's flanges lost 18 quads)
+                k = _first_count(gmsh, far)
+                if k > 0:
+                    k = max(2, k + k % 2)
+                    if PANEL_HALF_ODD and k % 4 == 0:
+                        k += 2
+                    got.add(k)
+        if len(got) != 1:
+            continue
+        k = got.pop()
+        if 0.5 * (la + lb) / k > STRIP_ALONG_ASPECT * 0.5 * (le1 + le2) / max(int(r), 1):
+            continue
+        want[t] = (sides, r, k, le1, le2)
+        done[t] = k
+    # (the strips chained to a recounted one through a shared long curve adopt its count - a fillet in two faces, a
+    # groove's two fillets - whatever their tags, where it keeps them within the aspect limit)
+    moved = bool(done)
+    while moved:
+        moved = False
+        for t, (sides, r, _n, le1, le2) in sorted(want.items()):
+            if t in done:
+                continue
+            mine = {abs(int(c)) for s in (sides[0], sides[2]) for c in s}
+            ks = {k for u, k in done.items() if mine & {abs(int(c)) for s in (want[u][0][0], want[u][0][2])
+                                                         for c in s}}
+            if len(ks) != 1:
+                continue
+            k = ks.pop()
+            la, lb = _length(gmsh, sides[0]), _length(gmsh, sides[2])
+            if 0.5 * (la + lb) / k > STRIP_ALONG_ASPECT * 0.5 * (le1 + le2) / max(int(r), 1):
+                continue
+            want[t] = (sides, r, k, le1, le2)
+            done[t] = k
+            moved = True
+
+
 def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high: float | None,
          rings: set[int] | frozenset = frozenset(), held: dict[int, int] | None = None,
          pinned: set[int] | frozenset = frozenset()) -> Plan:
@@ -311,6 +388,8 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
                 # long thin quads past the aspect limit, and the feature mesh lost to the plain one)
                 h_nb = min(h_nb, STRIP_ALONG_ASPECT * 0.5 * (le1 + le2) / max(int(r), 1))
                 want[t] = (sides, r, min(n, max(2, 2 * int(round(0.5 * (la + lb) / 2.0 / h_nb)))), le1, le2)
+    if STRIP_ALONG_PANEL and want:
+        _along_panel(gmsh, want, P, fset, set(rings))
     # a curve shared by two strips takes one count: the first strip (by tag) sets it, the next adopts it
     count: dict[int, int] = {}
     side_counts: dict[int, tuple[list[int], list[int]]] = {}
@@ -563,6 +642,199 @@ def guard_words(feat_mesh, plain_mesh) -> str | None:
     if t_f > t_p + GUARD_TRIA:
         return f"more triangles ({100 * t_f:.1f}% against {100 * t_p:.1f}%)"
     return None
+
+
+#: SHMESH-176: a triangle is in a knot when at least KNOT_OTHERS other triangles have their centres within KNOT_SIZES
+#: element sizes of its own (what the eye reads as a cluster of triangles, not a lone one)
+KNOT_SIZES = 2.0
+KNOT_OTHERS = 2
+
+
+def look_figures(mesh, size_mm: float | None = None) -> dict:
+    """SHMESH-176: what the eye sees of a finished shell mesh - its triangles, the triangles in knots (KNOT_SIZES,
+    KNOT_OTHERS; the element size `size_mm`, else the median edge), and its irregular inside nodes per 100 elements."""
+    Q = np.asarray(mesh.quads, dtype=np.int64).reshape(-1, 4)
+    T = np.asarray(mesh.trias, dtype=np.int64).reshape(-1, 3)
+    xyz = np.asarray(mesh.xyz, dtype=float)
+    knots = 0
+    if len(T) > KNOT_OTHERS:
+        size = float(size_mm or 0.0)
+        if size <= 0.0:
+            E = Q if len(Q) else T
+            size = float(np.median(np.linalg.norm(xyz[E] - xyz[np.roll(E, -1, axis=1)], axis=2)))
+        from scipy.spatial import cKDTree
+
+        c = xyz[T].mean(axis=1)
+        near = cKDTree(c).query_ball_point(c, KNOT_SIZES * size, return_length=True)
+        knots = int((np.asarray(near) > KNOT_OTHERS).sum())
+    out = {"elements": int(len(Q) + len(T)), "trias": int(len(T)), "knots": knots,
+           "irregular_per100": round(irregular_per100(mesh), 3)}
+    try:
+        out.update(row_figures(mesh))
+        out.update(symmetry_figures(mesh, size_mm))
+    except Exception:  # noqa: BLE001 - a figure not read is left out: the judge reads what it has
+        pass
+    return out
+
+
+#: SHMESH-177: A ROW IS STRAIGHT WHERE THE TWO CORNERS ON ONE SIDE OF IT ADD TO 180 DEGREES. At an inside node with four
+#: quads round it the grid line through it runs from one neighbour to the opposite one; the two quad corners on one
+#: side of that line add to 180 degrees when it runs straight (on a flat face, and on a cylinder's or cone's face laid
+#: out flat). A ring round a hole bends its rows (the hole's turn over the ring's few nodes); a panel whose rows bend
+#: everywhere - ripples spreading out from its holes - bends them at most of its nodes. Read: the share of those nodes
+#: whose rows bend more than ROW_BEND_DEG ("rows_bent_pct"), and their mean bend in degrees ("row_bend_mean")
+ROW_BEND_DEG = 8.0
+
+
+def row_figures(mesh) -> dict:
+    """SHMESH-177: how far the grid lines bend at the inside nodes with four quads round them (module notes)."""
+    Q = np.asarray(mesh.quads, dtype=np.int64).reshape(-1, 4)
+    T = np.asarray(mesh.trias, dtype=np.int64).reshape(-1, 3)
+    xyz = np.asarray(mesh.xyz, dtype=float)
+    n = len(xyz)
+    if not len(Q):
+        return {"rows_bent_pct": 0.0, "row_bend_mean": 0.0}
+    raw = [np.stack([E, np.roll(E, -1, axis=1)], axis=2).reshape(-1, 2) for E in (Q, T) if len(E)]
+    pairs, counts = np.unique(np.sort(np.vstack(raw), axis=1), axis=0, return_counts=True)
+    free = np.zeros(n, dtype=bool)
+    free[pairs[counts == 1].ravel()] = True
+    qv = np.bincount(Q.ravel(), minlength=n)
+    tv = np.bincount(T.ravel(), minlength=n) if len(T) else np.zeros(n, dtype=np.int64)
+    reg = (qv == 4) & (tv == 0) & ~free
+    # each quad corner: its node, its angle, and the two neighbours it lies between
+    P = xyz[Q]
+    a = np.roll(P, 1, axis=1) - P
+    b = np.roll(P, -1, axis=1) - P
+    c = (a * b).sum(2) / np.maximum(np.linalg.norm(a, axis=2) * np.linalg.norm(b, axis=2), 1e-300)
+    ang = np.degrees(np.arccos(np.clip(c, -1.0, 1.0))).ravel()
+    node = Q.ravel()
+    nxt = np.roll(Q, -1, axis=1).ravel()
+    prv = np.roll(Q, 1, axis=1).ravel()
+    keep = reg[node]
+    if not keep.any():
+        return {"rows_bent_pct": 0.0, "row_bend_mean": 0.0}
+    # (the two corners at a node on one edge out of it: their sum is the angle on that side of the line across it)
+    key = np.concatenate([node[keep] * n + nxt[keep], node[keep] * n + prv[keep]])
+    val = np.concatenate([ang[keep], ang[keep]])
+    order = np.argsort(key, kind="stable")
+    key, val = key[order], val[order]
+    first = np.r_[True, key[1:] != key[:-1]]
+    start = np.flatnonzero(first)
+    size = np.diff(np.r_[start, len(key)])
+    two = size == 2
+    side = val[start[two]] + val[start[two] + 1]
+    bend = np.abs(side - 180.0)
+    nodes = key[start[two]] // n
+    worst = np.zeros(n)
+    np.maximum.at(worst, nodes, bend)
+    at = np.unique(nodes)
+    w = worst[at]
+    return {"rows_bent_pct": round(100.0 * float((w > ROW_BEND_DEG).mean()), 2),
+            "row_bend_mean": round(float(w.mean()), 2)}
+
+
+#: SHMESH-177: A SYMMETRIC PART MESHED SYMMETRIC. The part's mirror planes and turns (2 to 8 fold) are read from the
+#: mesh's own feature lines (free edges and the borders between faces), sampled every SYM_STEP element sizes: a map
+#: is the part's when it carries those lines onto themselves (99% within SYM_TOL sizes) and moves them at all. Read:
+#: the share of nodes with no node at their image within SYM_NODE_TOL sizes, mean over the maps ("sym_off_pct"; None
+#: when the part has none)
+SYM_STEP = 0.125
+SYM_TOL = 0.1
+SYM_NODE_TOL = 0.1
+
+
+def symmetry_figures(mesh, size_mm: float | None = None) -> dict:
+    """SHMESH-177: the part's symmetries read from the mesh's feature lines, and how far the mesh keeps them."""
+    from scipy.spatial import cKDTree
+
+    Q = np.asarray(mesh.quads, dtype=np.int64).reshape(-1, 4)
+    T = np.asarray(mesh.trias, dtype=np.int64).reshape(-1, 3)
+    xyz = np.asarray(mesh.xyz, dtype=float)
+    nq = len(Q)
+    if not (nq + len(T)):
+        return {"sym_off_pct": None}
+    mid = list(getattr(mesh, "mid", None) or [])
+    owner = np.asarray([hash(str(m)) for m in mid], dtype=np.int64) if len(mid) == nq + len(T) else \
+        np.zeros(nq + len(T), dtype=np.int64)
+    e_raw, e_own = [], []
+    for E, off in ((Q, 0), (T, nq)):
+        if len(E):
+            k = E.shape[1]
+            e_raw.append(np.stack([E, np.roll(E, -1, axis=1)], axis=2).reshape(-1, 2))
+            e_own.append(np.repeat(owner[off:off + len(E)], k))
+    S = np.sort(np.vstack(e_raw), axis=1)
+    own = np.concatenate(e_own)
+    order = np.lexsort((S[:, 1], S[:, 0]))
+    S, own = S[order], own[order]
+    first = np.r_[True, (S[1:] != S[:-1]).any(axis=1)]
+    gid = np.cumsum(first) - 1
+    cnt = np.bincount(gid)
+    omin = np.full(len(cnt), np.iinfo(np.int64).max)
+    omax = np.full(len(cnt), np.iinfo(np.int64).min)
+    np.minimum.at(omin, gid, own)
+    np.maximum.at(omax, gid, own)
+    line = (cnt == 1) | (omin != omax)
+    L = S[first][line]
+    if not len(L):
+        return {"sym_off_pct": None}
+    used_n = np.unique(np.concatenate([Q.ravel(), T.ravel()]))
+    X = xyz[used_n]
+    size = float(size_mm or 0.0)
+    if size <= 0.0:
+        size = float(np.median(np.linalg.norm(xyz[S[:, 0]] - xyz[S[:, 1]], axis=1)))
+    # the feature lines sampled densely
+    A_, B_ = xyz[L[:, 0]], xyz[L[:, 1]]
+    seg = np.linalg.norm(B_ - A_, axis=1)
+    k = np.maximum(1, np.ceil(seg / (SYM_STEP * size)).astype(int))
+    rep = np.repeat(np.arange(len(L)), k)
+    t = (np.arange(len(rep)) - np.repeat(np.cumsum(k) - k, k)) / np.repeat(k, k)
+    F = A_[rep] + (B_[rep] - A_[rep]) * t[:, None]
+    if len(F) > 60000:
+        F = F[:: int(math.ceil(len(F) / 60000))]
+    tree = cKDTree(F)
+    sub = F[:: max(1, len(F) // 4000)]
+    cen = F.mean(axis=0)
+    C = F - cen
+    _w, V = np.linalg.eigh(C.T @ C)
+    axes = [V[:, i] for i in range(3)]
+    for j in range(3):
+        e = np.zeros(3)
+        e[j] = 1.0
+        if all(abs(float(e @ a)) < 0.999 for a in axes):
+            axes.append(e)
+    tol = SYM_TOL * size
+    images: list = []
+
+    def fits(M, off) -> bool:
+        Y = sub @ M.T + off
+        if float(np.abs(Y - sub).max()) < tol:
+            return False                     # (moves nothing: the plane of a flat part)
+        d, _i = tree.query(Y)
+        if float(np.percentile(d, 99)) >= tol:
+            return False
+        if any(float(np.abs(Y - Z).max()) < tol for Z in images):
+            return False                     # (a map found already)
+        images.append(Y)
+        return True
+
+    maps = []
+    for a in axes:
+        a = a / np.linalg.norm(a)
+        M = np.eye(3) - 2.0 * np.outer(a, a)
+        if fits(M, 2.0 * float(cen @ a) * a):
+            maps.append((M, 2.0 * float(cen @ a) * a))
+        for fold in range(8, 1, -1):
+            th = 2.0 * math.pi / fold
+            K = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
+            R = np.eye(3) + math.sin(th) * K + (1.0 - math.cos(th)) * K @ K
+            if fits(R, cen - R @ cen):
+                maps.append((R, cen - R @ cen))
+                break
+    if not maps:
+        return {"sym_off_pct": None, "sym_maps": 0}
+    nt = cKDTree(X)
+    off = [float((nt.query(X @ M.T + o)[0] > SYM_NODE_TOL * size).mean()) for M, o in maps]
+    return {"sym_off_pct": round(100.0 * float(np.mean(off)), 2), "sym_maps": len(maps)}
 
 
 # ------------------------------------------------------------------ applied in the quad route's child process
@@ -971,6 +1243,23 @@ CUT_CLEAR = 0.4
 CUT_ROUND = 0.05
 #: the edge where the ring's lines end lies no further than this many widths past its nearest point to the hole
 CUT_FAR = 1.0
+#: SHMESH-179: A HOLE IN A NARROW STRIP IS LAID OUT FIRST. A round hole with an edge close on both sides (a hole in a
+#: groove's floor between two fillet lines, under CUT_ROOM ring widths each side) had no ring - the washer step refused
+#: it ("too close to an edge") - and the quad mesher paved round it with triangles. Now the strip is laid out before
+#: any mesh: a square box round the hole, two straight lines across the strip from edge to edge, meshed as one row of
+#: quads from the hole to the box (q rows across the strip - its width over the size - along each line, p along each
+#: edge, the hole 2p + 2q round, its nodes set straight in from the box's); each piece of the strip beside a box (four
+#: sides, a box's line at one end, the far end another box's line or a free edge) is mapped as q rows of quads along
+#: the strip, its count along by the size. Every count is held, so the fillets beside the strip meet it node to node;
+#: a count is odd only where every face beside the strip's edges is kept out of the quad mesher too. Only this kind of
+#: cut ring is made while CUT_RINGS is off.
+STRIP_HOLES = True
+#: ... its box meshed with a kite at each corner (the corner and its two neighbours on the box joined to one hole node:
+#: no 45-degree halves, which Nastran's taper cut into triangles); then at least KITE_LEAST rows across (never under
+#: KITE_FLOOR of the shortest edge), the hole 2p + 2q - 8 round. Off: one row straight in from every box node
+STRIP_KITES = True
+KITE_LEAST = 4
+KITE_FLOOR = 1.0
 
 
 def _round_rim(gmsh, t: int, cl: list[int]):
@@ -1061,6 +1350,11 @@ def imprint_cut_rings(gmsh, tag_of: dict[int, int], size_of: dict[int, float], *
             no(f"its ring failed ({type(exc).__name__}: {str(exc)[:80]})")
         if len(made) + sum(why.values()) == n_before:
             break
+    if STRIP_HOLES:
+        try:
+            _strip_pieces(gmsh, made, tag_of, size_k, no)
+        except Exception as exc:  # noqa: BLE001 - the pieces meshed after the quad mesher as before
+            no(f"its strip pieces failed ({type(exc).__name__}: {str(exc)[:80]})")
     return made, why
 
 
@@ -1145,6 +1439,19 @@ def _cut_one(gmsh, t, cl, rim, loops, j, outer, h, low, high, tag_of, done_c, no
     u1 = u1 / max(float(np.linalg.norm(u1)), 1e-300)
     Eq = u1[0] * e1 + u1[1] * e2                 # (toward the edge)
     Es = np.cross(_n, Eq)
+    if STRIP_HOLES:
+        # (SHMESH-179: square to the nearest edge's own line at its foot, not to the nearest sample of it - the lines
+        # across a strip then run square across it)
+        try:
+            _on, par_ = gmsh.model.getClosestPoint(1, int(owner[0]), allP[k0].tolist())
+            tg = np.asarray(gmsh.model.getDerivative(1, int(owner[0]), list(par_)), dtype=float)[:3]
+            tg = tg - float(tg @ _n) * _n
+            if float(np.linalg.norm(tg)) > 1e-12:
+                Eq_t = np.cross(tg / float(np.linalg.norm(tg)), _n)
+                Eq = Eq_t if float(Eq_t @ d2v) >= 0 else -Eq_t
+                Es = np.cross(_n, Eq)
+        except Exception:  # noqa: BLE001 - the frame from the nearest sample
+            pass
     rows = [(c, inner, P, (P - c0) @ Es, (P - c0) @ Eq) for c, inner, P in rows0]
     d1 = r + g1
     # the other side: an edge across the hole within the same room makes the ring a box
@@ -1165,17 +1472,23 @@ def _cut_one(gmsh, t, cl, rim, loops, j, outer, h, low, high, tag_of, done_c, no
                 no("the hole all but cuts into an edge")
                 return None
             box = True
+    # (SHMESH-179: a hole in a narrow strip - edges near on both sides - takes a square box of straight lines across,
+    # the strip's pieces beside it mapped as rows; with CUT_RINGS off that is the only cut ring made)
+    straight = bool(box and STRIP_HOLES)
+    if not CUT_RINGS and not straight:
+        return None
+    circle = bool(CUT_CIRCLE and not straight)
     A = 0.5 * (d1 + d2) if box else r + w
     feet = {}
     R_c = max(r + w, CUT_CIRCLE_OVER * (max(d1, d2) if box else d1))
-    for sg in (1.0, -1.0) if CUT_CIRCLE else ():
+    for sg in (1.0, -1.0) if circle else ():
         for side, d_ in ((1.0, d1), (-1.0, d2)) if box else ((1.0, d1),):
             f_c = _circle_crossing(rows, R_c, sg, side)
             if f_c is None or f_c[1] or abs(f_c[3]) > d_ + CUT_FAR * w:
                 no("the edge beside it turns away")
                 return None
             feet[(sg, side)] = f_c
-    for sg in (1.0, -1.0) if not CUT_CIRCLE else ():
+    for sg in (1.0, -1.0) if not circle else ():
         f_hi = _crossing(rows, sg * A, 1.0)
         if f_hi is None or f_hi[1] or f_hi[3] > d1 + CUT_FAR * w:
             no("the edge beside it turns away")
@@ -1210,11 +1523,11 @@ def _cut_one(gmsh, t, cl, rim, loops, j, outer, h, low, high, tag_of, done_c, no
         ph = np.linspace(pa, pb, m)[1:-1]
         return np.column_stack([R_c * np.cos(ph), R_c * np.sin(ph)])
 
-    if CUT_CIRCLE and box:
+    if circle and box:
         lines2 = [[arc_(feet[(1.0, -1.0)], feet[(1.0, 1.0)], 0.0)],
                   [arc_(feet[(-1.0, -1.0)], feet[(-1.0, 1.0)], math.pi)]]
         ends = [[feet[(1.0, -1.0)], feet[(1.0, 1.0)]], [feet[(-1.0, -1.0)], feet[(-1.0, 1.0)]]]
-    elif CUT_CIRCLE:
+    elif circle:
         lines2 = [[arc_(feet[(1.0, 1.0)], feet[(-1.0, 1.0)], -0.5 * math.pi)]]
         ends = [[feet[(1.0, 1.0)], feet[(-1.0, 1.0)]]]
     elif box:
@@ -1262,7 +1575,7 @@ def _cut_one(gmsh, t, cl, rim, loops, j, outer, h, low, high, tag_of, done_c, no
     def tools() -> list[tuple[int, int]]:
         out = []
         for a3, segs, b3 in pts3:
-            if box or CUT_CIRCLE:
+            if box or circle:
                 ids = [occ.addPoint(*a3.tolist())] + [occ.addPoint(*p.tolist()) for p in segs[0]] + \
                       [occ.addPoint(*b3.tolist())]
                 out.append(occ.addSpline(ids))
@@ -1313,6 +1626,10 @@ def _cut_one(gmsh, t, cl, rim, loops, j, outer, h, low, high, tag_of, done_c, no
     if not ok:
         no("its ring would not cut its face cleanly")
         return None
+    # (SHMESH-179: an odd count along the strip only where every face beside its edges will be kept out of the quad
+    # mesher with it - a narrow curved four-sided face, a fillet's rows; the quad mesher makes every count it meshes
+    # even)
+    odd_ok = bool(straight and nbrs and all(_will_map(gmsh, s, h) for s in nbrs))
     # the real cut: its face and the faces beside the edges it ends on together (a conformal cut)
     free_before = _free_length(gmsh)
     objs = [(2, int(t))] + [(2, s) for s in nbrs]
@@ -1340,6 +1657,17 @@ def _cut_one(gmsh, t, cl, rim, loops, j, outer, h, low, high, tag_of, done_c, no
     hole = [c for c in bnd if abs(float(np.linalg.norm(_samples(gmsh, c, 2)[1] - c0)) - r) < 0.1 * r]
     out_l = [c for c in bnd if c not in hole]
     edge = [c for c in out_l if c not in ring]
+    if straight:
+        got_s = _strip_box_counts(gmsh, c0, Es, Eq, hole, [c for c in out_l if c in ring], edge, d1 + d2, h, low,
+                                  high, odd_ok)
+        if got_s is None:
+            no("its hole could not take its box's count")
+            return None
+        counts, q_, p_, kite_ = got_s
+        return {"annulus": int(ann), "hole": hole, "ring": [c for c in out_l if c in ring], "edge": edge,
+                "counts": counts, "kind": "strip box", "width": float(w), "r": float(r), "h": float(h),
+                "q": int(q_), "p": int(p_), "odd": odd_ok, "strip_w": float(d1 + d2), "kite": bool(kite_),
+                "turn": 2.0 * math.pi, "free_change": float(free_after - free_before), "pieces": {}}
     # counts: each outer piece by the angle it covers round the hole, the hole the same in all
     span = {}
     for c in out_l:
@@ -1360,6 +1688,170 @@ def _cut_one(gmsh, t, cl, rim, loops, j, outer, h, low, high, tag_of, done_c, no
     return {"annulus": int(ann), "hole": hole, "ring": ring, "edge": edge, "counts": counts,
             "kind": "box" if box else "one side", "width": float(w), "r": float(r), "h": float(h),
             "turn": float(tot), "free_change": float(free_after - free_before)}
+
+
+def _will_map(gmsh, s: int, h: float) -> bool:
+    """A face the feature plan maps as rows (kept out of the quad mesher): curved, narrower than NARROW sizes,
+    four-sided."""
+    try:
+        if gmsh.model.getType(2, int(s)) == "Plane":
+            return False
+        per = sum(float(gmsh.model.occ.getMass(1, abs(int(c))))
+                  for _d, c in gmsh.model.getBoundary([(2, int(s))], oriented=False))
+        if per <= 0 or 2.0 * float(gmsh.model.occ.getMass(2, int(s))) / per >= NARROW * h:
+            return False
+        return _sides(gmsh, int(s)) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _by_side(gmsh, curves: list[int], c0: np.ndarray, axis: np.ndarray) -> list[list[int]]:
+    """The curves in two groups by the side of the hole (along `axis`) their middles lie on."""
+    lo, hi = [], []
+    for c in curves:
+        (lo if float((_samples(gmsh, c, 3)[1] - c0) @ axis) < 0 else hi).append(int(c))
+    return [g for g in (lo, hi) if g]
+
+
+def _strip_box_counts(gmsh, c0, Es, Eq, hole, lines, edge, W, h, low, high, odd_ok):
+    """SHMESH-179: a hole's box in a strip `W` wide: q rows across (each line across the strip), p along (each piece
+    of the strip's edges in the box), the hole 2p + 2q round. ({curve: count}, q, p) or None."""
+    occ = gmsh.model.occ
+    q = max(1, int(round(W / h)))
+    while q > 1 and low is not None and W / q < float(low) * (1 - 1e-9):
+        q -= 1
+    while high is not None and W / q > float(high):
+        q += 1
+    kite = False
+    if STRIP_KITES and q < KITE_LEAST and W / KITE_LEAST >= KITE_FLOOR * float(low or 0.0):
+        q = KITE_LEAST                   # (kite corners want 4 across: a hole of 8 round)
+    p = q if (odd_ok or q % 2 == 0) else q + 1
+    if STRIP_KITES and q >= KITE_LEAST and 2 * (p + q) - 8 >= 8:
+        kite = True
+    g_l = _by_side(gmsh, lines, c0, Es)
+    g_e = _by_side(gmsh, edge, c0, Eq)
+    if len(g_l) != 2 or len(g_e) != 2:
+        return None
+    counts: dict[int, int] = {}
+    for grp, k in ((g_l[0], q), (g_l[1], q), (g_e[0], p), (g_e[1], p)):
+        ks = _spread(k, [float(occ.getMass(1, c)) for c in grp], even=False)
+        if sum(ks) != k:
+            return None
+        counts.update(dict(zip(grp, ks, strict=True)))
+    n = 2 * (p + q) - (8 if kite else 0)
+    ks = _spread(n, [float(occ.getMass(1, c)) for c in hole], even=False)
+    if sum(ks) != n:
+        return None
+    counts.update(dict(zip(hole, ks, strict=True)))
+    return counts, q, p, kite
+
+
+def _strip_pieces(gmsh, made: list[dict], tag_of: dict[int, int], size_k: dict[int, float], no) -> None:
+    """SHMESH-179: the pieces of a strip beside its holes' boxes - four-sided, a box's line across at one end - are
+    laid out as mapped rows: q rows across (the box's), n along by the size, every count held so the faces beside
+    them meet them node to node. Written into the first box's record ("pieces": {face: (sides, rows)}, "counts")."""
+    occ = gmsh.model.occ
+    boxes = [x for x in made if x.get("kind") == "strip box"]
+    if not boxes:
+        return
+    have = {int(c) for _d, c in gmsh.model.getEntities(1)}
+    line_q: dict[int, int] = {}
+    owner_of: dict[int, dict] = {}
+    for x in boxes:
+        for c in x["ring"]:
+            if int(c) in have:
+                line_q[int(c)] = int(x["q"])
+                owner_of[int(c)] = x
+    anns = {int(x["annulus"]) for x in made}
+    pieces = sorted({int(f) for c in line_q for f in gmsh.model.getAdjacencies(1, c)[0]} - anns)
+    taken = {int(c) for x in made for c in x["counts"]}
+    plan_: dict[int, tuple] = {}
+    for tp in pieces:
+        if tp not in tag_of:
+            no("a strip piece beside its box is not meshed with it")
+            continue
+        sides = _sides(gmsh, tp)
+        if sides is None:
+            no("a strip piece beside its box is not four-sided")
+            continue
+        ends = [i for i, s in enumerate(sides) if set(s) & set(line_q)]
+        i = ends[0] if ends else -1
+        if not ends or set(ends) - {i, (i + 2) % 4} or not set(sides[i]) <= set(line_q):
+            no("a strip piece beside its box is not four-sided")
+            continue
+        j = (i + 2) % 4
+        e1, e2, a, b = sides[i], sides[j], sides[(i + 1) % 4], sides[(i + 3) % 4]
+        q = {line_q[c] for c in e1}
+        x0 = owner_of[e1[0]]
+        if len(q) != 1:
+            no("a strip piece's ends want two counts across")
+            continue
+        q = q.pop()
+        odd_ok = all(owner_of[c]["odd"] for c in e1)
+        if set(e2) <= set(line_q):
+            if {line_q[c] for c in e2} != {q}:
+                no("a strip piece's ends want two counts across")
+                continue
+            odd_ok = odd_ok and all(owner_of[c]["odd"] for c in e2)
+        elif set(e2) & taken or any({int(f) for f in gmsh.model.getAdjacencies(1, c)[0]} != {tp} for c in e2):
+            # (its far end shared: another face would hold it at its own count)
+            no("a strip piece's far end is shared")
+            continue
+        la, lb = _length(gmsh, a), _length(gmsh, b)
+        if max(la, lb) > ALIKE * max(min(la, lb), 1e-300) or set(a + b) & taken:
+            no("a strip piece's long sides are unlike")
+            continue
+        h_p = float(size_k.get(tag_of[tp], 0.0)) or float(x0["h"])
+        n = max(1, int(round(0.5 * (la + lb) / h_p)))
+        if not odd_ok:
+            n = max(2, n + n % 2)
+        plan_[tp] = ([list(a), list(e1), list(b), list(e2)], q, n, odd_ok, x0)
+    # (the counts along are the strip's edges' - the feature plan's for the fillets beside it, strip_piece_counts -
+    # so they are not held here: only its far end, a free edge)
+    for tp, (sides, q, n, _odd, x0) in plan_.items():
+        e2 = sides[3]
+        if not set(e2) <= set(line_q):
+            ks = _spread(q, [float(occ.getMass(1, c)) for c in e2], even=False)
+            x0["counts"].update(dict(zip(e2, ks, strict=True)))
+        x0["pieces"][int(tp)] = (sides, int(q), int(n))
+
+
+def strip_piece_counts(gmsh, P, pieces: dict[int, tuple]) -> tuple[dict[int, int], set[int]]:
+    """SHMESH-179: the counts along a strip's pieces (`pieces`: {face: (sides, rows, n)}) from the feature plan `P`:
+    both edges of the strip are long sides of mapped fillets, whose counts the plan set (the boxes' pieces held, the
+    rest spread by length); each piece takes the count of its side on the fillet of the lower tag, and its other side
+    the same, so its rows run straight - the other fillet's side keeps its total. ({curve: count}, the pieces that
+    cannot be mapped: an edge not a mapped fillet's, or the totals would change)."""
+    occ = gmsh.model.occ
+    planned = {**{int(c): int(k) for c, k in P.exact.items()}, **{int(c): int(k) for c, k in P.hold.items()}}
+    out: dict[int, int] = {}
+    failed: set[int] = set()
+    on_face: dict[int, list[tuple[int, list[int]]]] = {}
+    for tp, (sides, _q, _n) in sorted(pieces.items()):
+        a, _e1, b, _e2 = sides
+        fa = {int(f) for c in a for f in gmsh.model.getAdjacencies(1, int(c))[0]} - {int(tp)}
+        fb = {int(f) for c in b for f in gmsh.model.getAdjacencies(1, int(c))[0]} - {int(tp)}
+        if (len(fa) != 1 or len(fb) != 1 or not (fa | fb) <= set(P.mapped)
+                or not all(int(c) in planned for c in a + b)):
+            failed.add(int(tp))
+            continue
+        fa_, fb_ = fa.pop(), fb.pop()
+        ref, other, f_o = (a, b, fb_) if fa_ < fb_ else (b, a, fa_)
+        n = sum(planned[int(c)] for c in ref)
+        ks = _spread(n, [float(occ.getMass(1, c)) for c in other], even=False)
+        if sum(ks) != n:
+            failed.add(int(tp))
+            continue
+        out.update({int(c): planned[int(c)] for c in ref})
+        out.update({int(c): int(k) for c, k in zip(other, ks, strict=True)})
+        on_face.setdefault(f_o, []).append((int(tp), [int(c) for c in other]))
+    for _f, got in on_face.items():
+        if sum(planned[c] for _tp, cs in got for c in cs) != sum(out[c] for _tp, cs in got for c in cs):
+            failed.update(tp for tp, _cs in got)
+    for tp in failed:
+        for c in pieces[tp][0][0] + pieces[tp][0][2]:
+            out.pop(int(c), None)
+    return out, failed
 
 
 # ------------------------------------------------------------------ ligaments (drawn before the first mesh)
@@ -1419,16 +1911,20 @@ def ligament_cut(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.ndarray,
 
 
 def imprint_ligaments(gmsh, tag_of: dict[int, int], size_of: dict[int, float],
-                      skip: set[int] | frozenset = frozenset()) -> tuple[list[int], dict[str, int]]:
+                      skip: set[int] | frozenset = frozenset(), fans_out: list | None = None
+                      ) -> tuple[list[int], dict[str, int]]:
     """SHMESH-167: every ligament of a flat face cut out as its own four-sided face (LIGAMENTS); `tag_of` follows.
-    Returns (the ligament faces, {why a candidate was left: count}). Never raises."""
+    Returns (the ligament faces, {why a candidate was left: count}). Never raises. `fans_out` (SHMESH-173): gets
+    {"mid": a fanned end's cut middle point, "rows": the rows across it} per fanned end (its curve is found again by
+    place: tags change with later cuts)."""
     made: list[int] = []
     why: dict[str, int] = {}
     tried: set[tuple] = set()
+    fans_out = fans_out if fans_out is not None else []
     for _pass in range(64):
         n0 = len(made) + sum(why.values())
         try:
-            _ligament_pass(gmsh, tag_of, size_of, skip, made, why, tried)
+            _ligament_pass(gmsh, tag_of, size_of, skip, made, why, tried, fans_out)
         except Exception as exc:  # noqa: BLE001 - a ligament never costs the mesh
             why[f"failed ({type(exc).__name__})"] = why.get(f"failed ({type(exc).__name__})", 0) + 1
             break
@@ -1437,7 +1933,7 @@ def imprint_ligaments(gmsh, tag_of: dict[int, int], size_of: dict[int, float],
     return made, why
 
 
-def _ligament_pass(gmsh, tag_of, size_of, skip, made, why, tried) -> None:
+def _ligament_pass(gmsh, tag_of, size_of, skip, made, why, tried, fans_out) -> None:
     from meshpipeline.engines.gmsh import shell_structured as ST_
 
     occ = gmsh.model.occ
@@ -1480,30 +1976,50 @@ def _ligament_pass(gmsh, tag_of, size_of, skip, made, why, tried) -> None:
                             continue
                         w = float(np.linalg.norm(got[0] - got[1]))
                         if best is None or w < best[0]:
-                            best = (w, key, got)
+                            best = (w, key, got, ca, cl, cb, cl2)
         if best is None:
             continue
-        _w, key, (p0, q0, q1, p1) = best
+        _w, key, (p0, q0, q1, p1), ca, cl, cb, cl2 = best
         tried.add(key)
+        # SHMESH-173: at each end where the hole's side runs on into a round end, the strip runs on round it (a fan)
+        fans = [None, None]
+        if LIG_FANS and ("straight", *key) not in tried:
+            u_ = (q1 - q0) / max(float(np.linalg.norm(q1 - q0)), 1e-300)
+            for i_, (p_, q_, out_) in enumerate(((p0, q0, -u_), (p1, q1, u_))):
+                try:
+                    fans[i_] = _fan_end(gmsh, p_, q_, out_, ca, cl, cb, cl2, h)
+                except Exception:  # noqa: BLE001 - no fan: the straight cut
+                    fans[i_] = None
 
-        def tools(p0=p0, q0=q0, q1=q1, p1=p1) -> list[tuple[int, int]]:
-            return [(1, occ.addLine(occ.addPoint(*p0.tolist()), occ.addPoint(*q0.tolist()))),
-                    (1, occ.addLine(occ.addPoint(*p1.tolist()), occ.addPoint(*q1.tolist())))]
+        def tools(p0=p0, q0=q0, q1=q1, p1=p1, fans=fans) -> list[tuple[int, int]]:
+            out = []
+            for (p_, q_), f_ in zip(((p0, q0), (p1, q1)), fans, strict=True):
+                if f_ is None:
+                    out.append((1, occ.addLine(occ.addPoint(*p_.tolist()), occ.addPoint(*q_.tolist()))))
+                else:
+                    out.append((1, occ.addCircleArc(occ.addPoint(*f_["a"].tolist()), occ.addPoint(*f_["c"].tolist()),
+                                                    occ.addPoint(*f_["b"].tolist()), center=True)))
+            return out
 
-        # a copy first: the two lines must cut the face in exactly two, one of them four-sided
+        # a copy first: the two cuts must cut the face in exactly two, one of them four-sided
         copy = occ.copy([(2, t)])
         _o, cmap = occ.fragment(copy, tools())
         occ.synchronize()
         cells = [x for d, x in cmap[0] if d == 2]
-        area = float(np.linalg.norm(p0 - q0)) * float(np.linalg.norm(q1 - q0))
+        area = float(np.linalg.norm(p0 - q0)) * float(np.linalg.norm(q1 - q0)) + sum(
+            float(f_["area"]) for f_ in fans if f_ is not None)
         # (four-sided, and the stretch's own area: material between the two lines, not a hole crossed)
-        four = [x for x in cells
-                if len({abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, x)], oriented=False)}) == 4
-                and abs(float(occ.getMass(2, x)) - area) <= 0.05 * area]
+        four = [x for x in cells if _four_sided(gmsh, x) and abs(float(occ.getMass(2, x)) - area) <= 0.05 * area]
         occ.remove([(2, x) for x in cells], recursive=True)
         occ.synchronize()
         ST_._remove_loose(gmsh, {c for got in cmap[1:] for d, c in got if d == 1})
         if len(cells) != 2 or len(four) != 1:
+            if any(f_ is not None for f_ in fans):
+                # (a fan that does not cut cleanly: the straight cut is tried on the next pass)
+                no("its fan would not leave one four-sided strip")
+                tried.discard(key)
+                tried.add(("straight", *key))
+                return
             no("its cut would not leave one four-sided strip")
             continue
         _o, omap = occ.fragment([(2, t)], tools())
@@ -1513,13 +2029,246 @@ def _ligament_pass(gmsh, tag_of, size_of, skip, made, why, tried) -> None:
         for x in new:
             tag_of[x] = kk
             size_of[x] = h                       # (the pieces keep the face's size: the next pass reads it)
-        strip = [x for x in new
-                 if len({abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, x)], oriented=False)}) == 4]
+        strip = [x for x in new if _four_sided(gmsh, x)]
         if len(strip) == 1:
             made.append(int(strip[0]))
+            if any(f_ is not None for f_ in fans):
+                why["fanned ends"] = why.get("fanned ends", 0) + sum(1 for f_ in fans if f_ is not None)
+                # (the rows across: as the straight cut would have had them - the strip's waist, not its fanned end)
+                rows_ = _even(_w / max(h, 1e-12), 2)
+                for f_ in fans:
+                    if f_ is not None:
+                        fans_out.append({"mid": _arc_mid(f_["c"], f_["a"], f_["b"]), "rows": int(rows_), "a": f_["a"],
+                                         "b": f_["b"], "c": f_["c"], "b_hole": bool(f_["b_hole"]), "h": h})
         else:
             no("its strip did not come out four-sided")
         return                                   # (the face's tags changed: its other ligaments wait for the next pass)
+
+
+#: SHMESH-173: A LIGAMENT STRIP RUNS ON ROUND THE ROUND ENDS IT MEETS. Where the hole's straight side runs on into a
+#: round end (a slot's half circle), the strip's end is not drawn straight across at the tangent point: the strip runs
+#: on round the end - and round the neighbour's end too, or on along the straight edge - until its end is about
+#: LIG_FAN_CROSS sizes across, and that end is a circle arc square to both sides (to both round ends, or to the round
+#: end and the edge). Each of the strip's rows then hugs its own hole round the start of the end, and the field meets
+#: the strip's end with square corners. Why: drawn straight across at the tangent point, the end left the field a
+#: narrow tongue between two round ends, and the quad mesher closed it with small triangles at both corners (slotted
+#: plate: 6 triangles at 3 slot ends). A one-row band on round along the hole's side the field faces, from one fan to
+#: the next, was tried and measured worse (the slotted plate 0.89% -> 1.31% triangles, 0 -> 12 in knots): not made
+LIG_FANS = True
+LIG_FAN_CROSS = 1.8
+#: (the fan turns at most this many degrees round a round end, and leaves at least LIG_FAN_LEFT of it to the field;
+#: 75 left the field a long thin wedge at each fan's tip: 7 triangles in knots against none at 45)
+LIG_FAN_MAX_DEG = 45.0
+LIG_FAN_LEFT_DEG = 20.0
+#: (a strip between a hole and a straight edge - the plate's - fans too; off: only a strip between two holes' round
+#: ends. On, a slotted plate's two edge slots and a flange's edge slot came out with more triangles round them)
+LIG_FAN_EDGE = False
+
+
+def fan_counts(gmsh, fans: list[dict]) -> dict[int, int]:
+    """SHMESH-173: the fanned ends' cut curves found again by place ({curve: rows across}); a cut no longer a curve
+    of the model is left out."""
+    out: dict[int, int] = {}
+    if not fans:
+        return out
+    cands = []
+    for _d, c in gmsh.model.getEntities(1):
+        if gmsh.model.getType(1, int(c)) == "Line":
+            continue
+        lo, hi = gmsh.model.getParametrizationBounds(1, int(c))
+        m = np.asarray(gmsh.model.getValue(1, int(c), [0.5 * (float(lo[0]) + float(hi[0]))]), dtype=float)[:3]
+        cands.append((int(c), m, float(gmsh.model.occ.getMass(1, int(c)))))
+    for f in fans:
+        best = min(cands, key=lambda x: float(np.linalg.norm(x[1] - f["mid"])), default=None)
+        if best is not None and float(np.linalg.norm(best[1] - f["mid"])) <= 1e-4 * max(best[2], 1e-9):
+            out[best[0]] = int(f["rows"])
+    return out
+
+
+def _four_sided(gmsh, x: int) -> bool:
+    """A face of four sides: four curves, or (a fanned strip) four clear corners (SHMESH-141's reading)."""
+    cs = {abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, int(x))], oriented=False)}
+    if len(cs) == 4:
+        return True
+    from meshpipeline.engines.gmsh import shell_quadqs as SQQ_
+    try:
+        return SQQ_._strip_sides(gmsh, int(x)) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _curve_at(gmsh, cs: list[int], p: np.ndarray, skip: int, tol: float) -> int | None:
+    """The curve of `cs` (not `skip`) with an end at `p`."""
+    for c in cs:
+        if int(c) == int(skip):
+            continue
+        E = _samples(gmsh, int(c), 2)
+        if min(float(np.linalg.norm(E[0] - p)), float(np.linalg.norm(E[-1] - p))) <= tol:
+            return int(c)
+    return None
+
+
+def _round_end(gmsh, c: int, p: np.ndarray, out: np.ndarray, tol: float):
+    """The curve `c` as a circle arc leaving `p` along `out` (tangent): (centre, radius, the angle it spans) or None."""
+    if gmsh.model.getType(1, int(c)) == "Line":
+        return None
+    P = _samples(gmsh, int(c), 17)
+    if float(np.linalg.norm(P[-1] - p)) < float(np.linalg.norm(P[0] - p)):
+        P = P[::-1]
+    if float(np.linalg.norm(P[0] - p)) > tol:
+        return None
+    try:
+        cen, r = _arc_centre(P)
+    except ValueError:
+        return None
+    if r <= 0 or float(np.abs(np.linalg.norm(P - cen, axis=1) - r).max()) > 0.01 * r:
+        return None
+    rad = (p - cen) / r
+    if abs(float(rad @ out)) > 0.02 or float((P[1] - P[0]) @ out) <= 0:
+        return None                      # (not tangent to the side, or turning back)
+    ends = (P[-1] - cen) / r
+    span = math.degrees(math.atan2(float(np.linalg.norm(np.cross(rad, ends))), float(rad @ ends)))
+    mid = (P[len(P) // 2] - cen) / r
+    if float(mid @ out) < 0:
+        span = 360.0 - span              # (over a half circle)
+    return cen, r, span
+
+
+def _fan_end(gmsh, p: np.ndarray, q: np.ndarray, out: np.ndarray, ca: int, cl: list[int], cb: int, cl2: list[int],
+             h: float) -> dict | None:
+    """SHMESH-173 (module notes): the fan at one end of a ligament - hole side at `p`, the other side at `q`, `out`
+    the way out of the strip - or None (the end stays a straight cut). {"a", "b": the cut's ends, "c": its circle's
+    centre, "area": the fan's own area}."""
+    w = float(np.linalg.norm(p - q))
+    tol = 1e-6 * max(1.0, float(np.abs(p).max()), w)
+    c_a = _curve_at(gmsh, cl, p, ca, tol)
+    if c_a is None:
+        return None                      # (the side runs on straight past the stretch: no round end here)
+    ra = _round_end(gmsh, c_a, p, out, tol)
+    if ra is None:
+        return None
+    A, r_a, span_a = ra
+    e1 = (p - A) / r_a                   # (from the round end's centre towards the strip)
+    nrm = np.cross(e1, out)
+    # the other side: a round end too (two holes' ends), or a straight edge running on
+    side_b = None
+    Eb = _line_ends(gmsh, cb)
+    if Eb is not None and min(float(np.linalg.norm(Eb[0] - q)), float(np.linalg.norm(Eb[1] - q))) > tol:
+        ub = (Eb[1] - Eb[0]) / max(float(np.linalg.norm(Eb[1] - Eb[0])), 1e-300)
+        far = Eb[1] if float((Eb[1] - q) @ out) > 0 else Eb[0]
+        if abs(abs(float(ub @ out)) - 1.0) < 1e-6:
+            side_b = ("line", q, out, float((far - q) @ out))
+    else:
+        c_b = _curve_at(gmsh, cl2, q, cb, tol)
+        if c_b is not None:
+            rb = _round_end(gmsh, c_b, q, out, tol)
+            if rb is not None:
+                side_b = ("circle", *rb)
+            elif gmsh.model.getType(1, c_b) == "Line":
+                Ec = _line_ends(gmsh, c_b)
+                uc = (Ec[1] - Ec[0]) / max(float(np.linalg.norm(Ec[1] - Ec[0])), 1e-300)
+                if abs(abs(float(uc @ out)) - 1.0) < 1e-6:
+                    far = Ec[1] if float((Ec[1] - q) @ out) > 0 else Ec[0]
+                    side_b = ("line", q, out, float((far - q) @ out))
+    if side_b is None or (side_b[0] == "line" and not LIG_FAN_EDGE):
+        return None
+
+    def cut(phi: float):
+        """The cut at `phi` degrees round the end: (a, centre, b, its length, the fan's area) or None."""
+        f = math.radians(phi)
+        a = A + r_a * (math.cos(f) * e1 + math.sin(f) * out)
+        tau = -math.sin(f) * e1 + math.cos(f) * out          # (along the round end at a)
+        if side_b[0] == "line":
+            _k, q_, ub_, room = side_b
+            nb = np.cross(nrm, ub_)
+            den = float(tau @ nb)
+            if abs(den) < 1e-12:
+                return None
+            s = -float((a - q_) @ nb) / den
+            C = a + s * tau
+            rho = abs(s)
+            cands = [C + rho * ub_, C - rho * ub_]
+            b = max(cands, key=lambda x: float((x - q_) @ ub_))
+            along = float((b - q_) @ ub_)
+            if along <= 0 or along >= room - 0.25 * h:
+                return None
+        else:
+            _k, B, r_b, span_b = side_b
+            den = 2.0 * float(tau @ (a - B))
+            if abs(den) < 1e-12:
+                return None
+            s = (r_b ** 2 - float((a - B) @ (a - B))) / den
+            C = a + s * tau
+            rho = abs(s)
+            # (the cut circle meets the other end where the two circles cross: the crossing on the strip's way out)
+            d = float(np.linalg.norm(C - B))
+            if d <= 1e-12 or d > rho + r_b or d < abs(rho - r_b):
+                return None
+            x = (d * d + r_b * r_b - rho * rho) / (2 * d)
+            y = math.sqrt(max(r_b * r_b - x * x, 0.0))
+            ex = (C - B) / d
+            ey = np.cross(nrm, ex)
+            cands = [B + x * ex + y * ey, B + x * ex - y * ey]
+            b = max(cands, key=lambda z: float((z - q) @ out))
+            e1b = (q - B) / r_b
+            ang_b = math.degrees(math.atan2(float((b - B) @ out) / r_b, float((b - B) @ e1b) / r_b))
+            if ang_b <= 0 or ang_b > span_b - LIG_FAN_LEFT_DEG:
+                return None
+        va, vb = a - C, b - C
+        ang = math.atan2(float(np.linalg.norm(np.cross(va, vb))), float(va @ vb))
+        if rho <= 0 or ang >= math.pi - 1e-6:
+            return None
+        L = rho * ang
+        # the fan's area: the polygon p, round end to a, the cut to b, back along the other side to q
+        pts = [p, *[A + r_a * (math.cos(g) * e1 + math.sin(g) * out) for g in np.linspace(0.0, f, 12)[1:]]]
+        k_ = np.cross(va, vb)
+        k_ = k_ / max(float(np.linalg.norm(k_)), 1e-300)
+        for g in np.linspace(0.0, ang, 13)[1:]:
+            pts.append(C + math.cos(g) * va + math.sin(g) * np.cross(k_, va))
+        if side_b[0] == "circle":
+            _k, B, r_b, _sp = side_b
+            e1b = (q - B) / r_b
+            gb = math.atan2(float((b - B) @ out), float((b - B) @ e1b))
+            pts += [B + r_b * (math.cos(g) * e1b + math.sin(g) * out) for g in np.linspace(gb, 0.0, 12)[1:]]
+        else:
+            pts.append(q)
+        X = np.asarray(pts, dtype=float)
+        u2, v2 = out, np.cross(nrm, out)
+        xs, ys = (X - p) @ u2, (X - p) @ v2
+        area = 0.5 * abs(float(np.dot(xs, np.roll(ys, -1)) - np.dot(ys, np.roll(xs, -1))))
+        return a, C, b, L, area
+
+    target = LIG_FAN_CROSS * h
+    hi_deg = min(LIG_FAN_MAX_DEG, span_a - LIG_FAN_LEFT_DEG)
+    if hi_deg <= 5.0:
+        return None
+    lo_deg = 0.5
+    got_lo = cut(lo_deg)
+    if got_lo is None or got_lo[3] >= target:
+        return None                      # (wide already at the tangent point: the straight cut)
+    best = got_lo
+    got_hi = cut(hi_deg)
+    if got_hi is not None and got_hi[3] <= target:
+        best = got_hi
+    else:
+        for _i in range(40):
+            mid = 0.5 * (lo_deg + hi_deg)
+            g = cut(mid)
+            if g is not None and g[3] <= target:
+                lo_deg, best = mid, g
+            else:
+                hi_deg = mid
+    if best is got_lo:
+        return None
+    a, C, b, _L, area = best
+    return {"a": a, "c": C, "b": b, "area": area, "b_hole": side_b[0] == "circle"}
+
+
+def _arc_mid(C: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The middle of the circle arc (under a half circle) round C from a to b."""
+    va, vb = a - C, b - C
+    m = va + vb
+    return C + m / max(float(np.linalg.norm(m)), 1e-300) * float(np.linalg.norm(va))
 
 
 def _free_length(gmsh) -> float:
@@ -1532,4 +2281,5 @@ def _free_length(gmsh) -> float:
 
 
 __all__ = ["Plan", "plan", "rows_across", "mesh_curve", "mesh_strip", "imprint_slots", "imprint_cut_rings",
-           "imprint_ligaments", "ligament_cut", "STRIPS", "RINGS", "SLOTS", "CUT_RINGS", "LIGAMENTS"]
+           "imprint_ligaments", "ligament_cut", "fan_counts", "STRIPS", "RINGS", "SLOTS", "CUT_RINGS", "LIGAMENTS",
+           "LIG_FANS"]

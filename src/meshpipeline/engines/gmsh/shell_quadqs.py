@@ -2101,6 +2101,8 @@ IN_MODEL_TRI_NEUTRAL = True
 #: (a narrow ring among them - a face between two closed curves, narrower than its size - is one row of quads
 #: instead: its two curves held at one count, node paired with node across; its triangles could only be needles)
 IN_MODEL_ROWS = True
+#: SHMESH-179: a ring's kept-out curves (meshed after the quad mesher at their own counts) meshed before it is zipped
+ROWS_EXACT_FIRST = True
 #: SHMESH-149: at most this many faces the quad mesher could not mesh beside kept-out strips are cured by sending
 #: those strips back to it; past that every strip goes back
 STRIPS_RELEASE_MAX = 8
@@ -2633,7 +2635,24 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
                 SF_e.mesh_curve(gmsh, int(c), int(k))
             except Exception as exc:  # noqa: BLE001 - the ring is meshed by Frontal quads after
                 zip_why[f"curve {int(c)}"] = f"ring curve: {type(exc).__name__}"[:80]
+    if exact and ROWS_EXACT_FIRST:
+        # SHMESH-179: a kept-out curve of a ring zipped as one row (a hole's box in a strip: its curves meet kept-out
+        # faces only) is meshed at its own count before the ring is zipped - after it, the ring found it empty
+        from meshpipeline.engines.gmsh import shell_features as SF_r
+        row_c = {abs(int(c)) for t in set(rows) & hidden for _d, c in gmsh.model.getBoundary([(2, int(t))],
+                                                                                          oriented=False)}
+        for c in sorted(set(exact) & row_c):
+            try:
+                SF_r.mesh_curve(gmsh, int(c), int(exact[c]))
+            except Exception as exc:  # noqa: BLE001 - meshed with the rest below
+                zip_why[f"curve {int(c)}"] = f"ring curve: {type(exc).__name__}"[:80]
+                continue
+            exact.pop(c)
+            gmsh.model.setVisibility([(1, int(c))], 1)
     for t in sorted(set(rows) & hidden):
+        if int(t) in _BOX_CORNERS and _kite_ring(gmsh, int(t), _BOX_CORNERS[int(t)], zip_why):
+            zipped.append(int(t))      # (SHMESH-179: a hole's box in a strip, kite corners)
+            continue
         # (SHMESH-136: a narrow ring - one row of quads across, its curves' nodes paired; else triangles below)
         if pins and IN_MODEL_RING_MATCH and any(
                 abs(int(c)) in pins for _d, c in gmsh.model.getBoundary([(2, int(t))], oriented=False)):
@@ -3665,6 +3684,122 @@ def _match_ring(gmsh, t: int, why: dict | None = None) -> bool:
     return True
 
 
+#: SHMESH-179: a hole's box in a strip (its outer loop four straight sides, `corners` its four corner points) meshed as
+#: one row of quads with a kite at each corner - the corner node and its two neighbours on the box joined to one node of
+#: the hole, so no corner is split in two 45-degree halves (Nastran's taper cut those quads into triangles); the hole
+#: takes 8 fewer nodes than the box, each set where the box node it faces lies round the hole's centre
+_BOX_CORNERS: dict[int, list[int]] = {}
+
+
+def _kite_ring(gmsh, t: int, corners: list[int], why: dict | None = None) -> bool:
+    """SHMESH-179: the box ring `t` meshed with kite corners (above); its hole loop meshed afresh. True when made."""
+    why = {} if why is None else why
+    sides = _ring_sides(gmsh, t)
+    if sides is None:
+        return False
+
+    def free(cs: list[int]) -> bool:
+        return all({int(s_) for s_ in gmsh.model.getAdjacencies(1, int(c))[0]} == {int(t)} for c in cs)
+
+    if free(sides[0]) and not free(sides[1]):
+        hole, outer = sides[0], sides[1]
+    elif free(sides[1]) and not free(sides[0]):
+        hole, outer = sides[1], sides[0]
+    else:
+        return False
+    try:
+        from meshpipeline.engines.gmsh import shell_features as SF_k
+        o, O = _loop_nodes(gmsh, outer)
+        c_nodes = [int(gmsh.model.mesh.getNodes(0, int(p_))[0][0]) for p_ in corners]
+        ci = sorted(o.index(v) for v in c_nodes)
+        n_o = len(o)
+        gaps = [(ci[(k + 1) % 4] - ci[k]) % n_o for k in range(4)]
+        if len(ci) != 4 or min(gaps) < 3:
+            why[int(t)] = f"box ring: corners {gaps}"
+            return False
+        samp = {}
+        for c in hole:
+            lo, hi = gmsh.model.getParametrizationBounds(1, int(c))
+            u = np.linspace(float(lo[0]), float(hi[0]), 721)
+            samp[int(c)] = (u, np.asarray(gmsh.model.getValue(1, int(c), u.tolist()), dtype=float).reshape(-1, 3))
+        P = np.vstack([x for _u, x in samp.values()])
+        cen = P.mean(axis=0)
+        _w, _v, vt = np.linalg.svd(P - cen)
+        e1, e2 = vt[0], vt[1]
+
+        def ang(X: np.ndarray) -> np.ndarray:
+            D = np.atleast_2d(X) - cen
+            return np.arctan2(D @ e2, D @ e1)
+
+        # (the outer nodes a hole node faces: each corner, and each side's nodes but the two next to its corners)
+        partner_of: dict[int, int] = {}       # outer index -> index into `faces`
+        faces: list[int] = []
+        for k in range(4):
+            c0, m = ci[k], gaps[k]
+            faces.append(c0)
+            partner_of[c0] = len(faces) - 1
+            partner_of[(c0 + 1) % n_o] = len(faces) - 1
+            for j in range(2, m - 1):
+                faces.append((c0 + j) % n_o)
+                partner_of[(c0 + j) % n_o] = len(faces) - 1
+            partner_of[(c0 + m - 1) % n_o] = (len(faces)) % (sum(g - 2 for g in gaps))
+        phi = ang(O[faces])
+        verts = {}
+        for c in hole:
+            for p_ in gmsh.model.getAdjacencies(1, int(c))[1]:
+                verts[int(p_)] = np.asarray(gmsh.model.getValue(0, int(p_), []), dtype=float)
+        taken: set[int] = set()
+        for _p, x in verts.items():
+            d = np.abs(np.angle(np.exp(1j * (phi - ang(x)[0]))))
+            for i in np.argsort(d):
+                if int(i) not in taken:
+                    taken.add(int(i))
+                    break
+        for c, (u, X) in samp.items():
+            th = np.unwrap(ang(X))
+            lo_, hi_ = float(th.min()), float(th.max())
+            order = np.argsort(th)
+            us = []
+            for i, f in enumerate(phi):
+                if i in taken:
+                    continue
+                for kk in (-2, -1, 0, 1, 2):
+                    g = float(f) + 2.0 * np.pi * kk
+                    if lo_ < g < hi_:
+                        us.append(float(np.interp(g, th[order], u[order])))
+                        break
+            SF_k.mesh_curve_at(gmsh, int(c), us)
+        h, H = _loop_nodes(gmsh, hole)
+        if len(h) != len(faces):
+            why[int(t)] = f"box ring: hole {len(h)} for {len(faces)}"
+            return False
+        # (each face index to its hole node: the nearest round the centre)
+        ah = ang(H)
+        hn = [h[int(np.argmin(np.abs(np.angle(np.exp(1j * (ah - f))))))] for f in phi]
+        if len(set(hn)) != len(hn):
+            why[int(t)] = "box ring: two box nodes face one hole node"
+            return False
+        quads = []
+        for k in range(n_o):
+            a_, b_ = k, (k + 1) % n_o
+            pa, pb = partner_of[a_], partner_of[b_]
+            if pa != pb:
+                quads.append([o[a_], o[b_], hn[pb], hn[pa]])
+        for c0 in ci:
+            quads.append([o[(c0 - 1) % n_o], o[c0], o[(c0 + 1) % n_o], hn[partner_of[c0]]])
+        mid = 0.5 * (O[0] + H[0])
+        uv = gmsh.model.getParametrization(2, int(t), mid.tolist())
+        nrm = np.asarray(gmsh.model.getNormal(int(t), uv), dtype=float)[:3]
+        q0 = quads[0]
+        X4 = np.asarray([gmsh.model.mesh.getNode(v)[0] for v in q0], dtype=float).reshape(-1, 3)
+        flip = float(np.dot(np.cross(X4[1] - X4[0], X4[3] - X4[0]), nrm)) < 0
+        gmsh.model.mesh.addElementsByType(int(t), 3, [], [v for q in quads for v in (q[::-1] if flip else q)])
+    except Exception as exc:  # noqa: BLE001 - the ring as before
+        why[int(t)] = f"box ring: {type(exc).__name__}: {str(exc)[:60]}"
+        return False
+    return True
+
+
 def _zip_ring(gmsh, t: int, why: dict | None = None) -> bool:
     """SHMESH-136: a narrow ring meshed as one row of quads - node i of one loop joined to node i of the other, the
     pairing turned and started where the two lie closest; only when both loops carry the same count."""
@@ -3833,6 +3968,11 @@ STRIP_SMOOTH_ROUNDS = 6
 #: (a strip whose long sides came out at different counts - the quad mesher may lay a held curve at another count -
 #: is laid row by row, a triangle where one row has a node more; off: it goes to the faces meshed after)
 STRIP_UNEVEN_ROWS = True
+#: SHMESH-175: a flat strip's grid lines across run straight between its long sides; a bent end (a fanned ligament's
+#: arc) bends only the rows within this many strip widths of it (a plain blend carried it, fading, all down the strip:
+#: every line across a chevron). Curved strips (fillets) keep the plain blend
+STRIP_END_FADE = True
+STRIP_END_FADE_W = 1.5
 
 
 def _end_tangent(gmsh, seg: tuple, at_end: bool) -> np.ndarray:
@@ -4379,16 +4519,48 @@ def _grid_strip(gmsh, t: int, hold: dict[int, int], why: dict, n_of, free) -> bo
     c0, c1, c2, c3 = PB[0], PB[-1], PT[-1], PT[0]
     grid = np.zeros((n + 1, m + 1), dtype=np.int64)
     grid[:, 0], grid[:, m], grid[0, :], grid[n, :] = bot, top, lft, rgt
-    inner, pos = [], []
-    for i in range(1, n):
-        for j in range(1, m):
-            v = 0.5 * (vL[j] + vR[j])
-            u = (1.0 - v) * uB[i] + v * uT[i]
-            v = (1.0 - u) * vL[j] + u * vR[j]
-            p_ = ((1 - v) * PB[i] + v * PT[i] + (1 - u) * PL[j] + u * PR[j]
-                  - ((1 - u) * (1 - v) * c0 + u * (1 - v) * c1 + u * v * c2 + (1 - u) * v * c3))
-            inner.append((i, j))
-            pos.append(p_)
+
+    def _len(P_: np.ndarray) -> float:
+        return float(np.linalg.norm(np.diff(P_, axis=0), axis=1).sum())
+
+    Lu, Lv = 0.5 * (_len(PB) + _len(PT)), 0.5 * (_len(PL) + _len(PR))
+
+    def fade(x: float, L_: float, W_: float, on: bool) -> float:
+        # (SHMESH-175: the weight an end's bend keeps at x of the length L_ from it; the plain blend's 1 - x when off,
+        # or when the strip is no longer than the fade itself)
+        if not on or L_ <= STRIP_END_FADE_W * W_:
+            return 1.0 - x
+        y_ = min(1.0, x / STRIP_END_FADE_W * L_ / max(W_, 1e-300))
+        return (1.0 - y_) ** 2
+
+    def blend(on: bool) -> tuple[list, list]:
+        inner_, pos_ = [], []
+        for i in range(1, n):
+            for j in range(1, m):
+                v = 0.5 * (vL[j] + vR[j])
+                u = (1.0 - v) * uB[i] + v * uT[i]
+                v = (1.0 - u) * vL[j] + u * vR[j]
+                if Lu >= Lv:
+                    # (lines across from the bottom to the top; the ends' bends - left, right - fade along)
+                    dL = PL[j] - ((1 - v) * c0 + v * c3)
+                    dR = PR[j] - ((1 - v) * c1 + v * c2)
+                    p_ = (1 - v) * PB[i] + v * PT[i] + fade(u, Lu, Lv, on) * dL + fade(1 - u, Lu, Lv, on) * dR
+                else:
+                    dB = PB[i] - ((1 - u) * c0 + u * c1)
+                    dT = PT[i] - ((1 - u) * c3 + u * c2)
+                    p_ = (1 - u) * PL[j] + u * PR[j] + fade(v, Lv, Lu, on) * dB + fade(1 - v, Lv, Lu, on) * dT
+                inner_.append((i, j))
+                pos_.append(p_)
+        return inner_, pos_
+
+    try:
+        flat_ = gmsh.model.getType(2, int(t)) == "Plane"
+    except Exception:  # noqa: BLE001
+        flat_ = False
+    # (SHMESH-175: flat strips only - a ligament's; a fillet's ends meet its corner faces in the plain blend's way, and
+    # faded, a tray's fillet strips flipped its guard to a mesh with triangles in a fillet)
+    fade_on = STRIP_END_FADE and flat_
+    inner, pos = blend(fade_on)
     if pos:
         cl, uv = gmsh.model.getClosestPoint(2, int(t), list(np.asarray(pos).ravel()))
         cl = np.asarray(cl).reshape(-1, 3)
@@ -4424,6 +4596,17 @@ def _grid_strip(gmsh, t: int, hold: dict[int, int], why: dict, n_of, free) -> bo
     flip = np.median(side_.sum(axis=1)) < 0
     if flip:
         side_ = -side_[:, ::-1]
+    if (side_ <= 0).any() and inner and fade_on:
+        # (SHMESH-175: a grid the fade folds - a strip whose ends bend hard, round a tray's corner - is blended plain)
+        _inner, pos = blend(False)
+        cl, uv = gmsh.model.getClosestPoint(2, int(t), list(np.asarray(pos).ravel()))
+        cl = np.asarray(cl).reshape(-1, 3)
+        for (i, j), p_ in zip(inner, cl, strict=True):
+            G[i, j] = p_
+        side_, _uvm = folds(G)
+        flip = np.median(side_.sum(axis=1)) < 0
+        if flip:
+            side_ = -side_[:, ::-1]
     # (a grid that would fold is smoothed - each inner node to the mean of its four, put back onto the face - before
     # it is given up: the blend from sides whose nodes are spaced unlike each other can cross one quad)
     tries = 0
@@ -4570,6 +4753,10 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
         zip_rows |= {t for t in rings_in if _ring_sides(gmsh, t)}
     if features is not None and getattr(features, "slot_rows", None):
         zip_rows |= {int(t) for t in features.slot_rows}
+    _BOX_CORNERS.clear()
+    if features is not None and getattr(features, "box_rows", None):
+        # (SHMESH-179: read in the forked quad mesher's process, which inherits it)
+        _BOX_CORNERS.update({int(t): [int(p_) for p_ in v] for t, v in features.box_rows.items()})
     strip_set: dict = {}
     if IN_MODEL_STRIPS and face_size:
         try:

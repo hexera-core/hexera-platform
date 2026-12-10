@@ -2146,6 +2146,10 @@ def _judge_batch(xyz, cands, conn, face, cost, worst_now, lines_now, near_now, b
     return ok, rise, near_rise, worst_ok, after - before, least
 
 
+#: SHMESH-172: the small-edge merge (SHMESH-29) takes a CAD vertex only into the other end of a CAD edge they share
+SUPPRESS_WHOLE_EDGE = True
+
+
 def _mend_round(xyz, Q, T, qf, tf, node_kind, node_edge, vertex_edges, limits, quads_too, triangles_too, done,
                 edges=(None, None), suppress=None, movable=None, project=None, hard_long=None, short_gate=None):
     """One pass of mend: (quads, their faces, triangles, their faces) as lists, or None when nothing changed. A
@@ -2249,6 +2253,12 @@ def _mend_round(xyz, Q, T, qf, tf, node_kind, node_edge, vertex_edges, limits, q
             # only when the user asked for small edges to be ignored (SHMESH-29): into its neighbour along a CAD edge
             # shorter than the length they gave
             if suppress is None or not along(x, y) or not any(on_edge(y, c) for c in vertex_edges.get(x, ())):
+                return False
+            if SUPPRESS_WHOLE_EDGE and not (int(node_kind[y]) == AT_VERTEX
+                                            and set(vertex_edges.get(x, ())) & set(vertex_edges.get(y, ()))):
+                # SHMESH-172: only a whole CAD edge shorter than the length goes (its two ends become one) - a mesh
+                # edge under it along a longer CAD edge is no small edge: on lv_boss the top of a hole was merged
+                # 2.25 mm up a cylinder's seam, and the hole lost its shape
                 return False
             if float(np.linalg.norm(xyz[x] - xyz[y])) >= suppress:
                 return False

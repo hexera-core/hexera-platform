@@ -1,0 +1,180 @@
+"""SHMESH-182: the region tools keep their contract - new mesh, frozen edge, never a raise."""
+import numpy as np
+
+from meshpipeline.engines.gmsh import shell_region_tools as RT
+from meshpipeline.engines.shell_mesh import ShellMesh
+
+
+def _plate(nx=10, ny=6, tri_block=((3, 7), (2, 5))):
+    """A flat nx-by-ny plate of 1 mm quads; the cells in tri_block (i range, j range) cut into two triangles each."""
+    xyz = np.asarray([(i, j, 0.0) for j in range(ny + 1) for i in range(nx + 1)], dtype=float)
+
+    def n(i, j):
+        return j * (nx + 1) + i
+
+    quads, trias = [], []
+    (i0, i1), (j0, j1) = tri_block
+    for j in range(ny):
+        for i in range(nx):
+            q = [n(i, j), n(i + 1, j), n(i + 1, j + 1), n(i, j + 1)]
+            if i0 <= i < i1 and j0 <= j < j1:
+                trias += [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]
+            else:
+                quads.append(q)
+    k = len(quads) + len(trias)
+    return ShellMesh(xyz=xyz, quads=np.asarray(quads), trias=np.asarray(trias), wall=np.full(k, 2.0),
+                     mid=["Mid_1"] * k, part=["Part_1"] * k, groups={"all": np.arange(k)})
+
+
+def test_rows_fill_a_triangle_patch_with_the_edge_frozen():
+    mesh = _plate()
+    tri_ids = list(range(len(mesh.quads), mesh.n_elements))
+    loops = RT.region_boundary(mesh, tri_ids)
+    assert len(loops) == 1 and len(loops[0].corners) == 4 and len(loops[0].nodes) == 14
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "remesh_rows", {"region": tri_ids})
+    assert res.ok and res.frozen_ok, res.note
+    assert res.before == {"quads": 48, "trias": 24} and res.after == {"quads": 60, "trias": 0}
+    assert res.on_cad_gap_mm == 0.0 and len(res.touched) == 12
+    assert len(mesh.trias) == 24                     # (the input is never changed)
+    assert len(res.mesh.groups["all"]) == 60
+    N = [np.cross(*(res.mesh.xyz[q[1:3]] - res.mesh.xyz[q[0]]))[2] for q in res.mesh.quads]
+    assert min(N) > 0                                # (every quad turned the same way)
+
+
+def test_a_box_pick_follows_the_surface_and_grow_adds_a_layer():
+    mesh = _plate()
+    reg = RT.region_from_box(mesh, (5.0, 3.5, 0.0), (1, 0, 0), 1.9, 0.9)
+    C = np.asarray([mesh.xyz[c].mean(axis=0) for c in RT._conn(mesh)])
+    assert reg.elements and all(abs(C[e][0] - 5) <= 1.9 and abs(C[e][1] - 3.5) <= 0.9 for e in reg.elements)
+    assert len(RT.grow(mesh, reg, 1).elements) > len(reg.elements)
+
+
+def test_rows_refuse_a_region_with_a_hole_and_unequal_sides():
+    mesh = _plate(tri_block=((0, 0), (0, 0)))
+    ring = [e for e in range(mesh.n_elements) if e not in (24, 25)]
+    res = RT.apply_tool(mesh, None, "remesh_rows", {"region": RT.region_from_elements(ring)})
+    assert not res.ok and res.mesh is mesh and "loops" in res.note
+
+
+def test_smooth_moves_only_inside_nodes():
+    mesh = _plate(tri_block=((0, 0), (0, 0)))
+    mesh.xyz[3 * 11 + 5] += (0.4, 0.3, 0.0)
+    reg = RT.region_from_box(mesh, (5.0, 3.0, 0.0), (1, 0, 0), 1.9, 1.9)
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "smooth", {"region": reg, "iterations": 10})
+    assert res.ok and res.frozen_ok
+    assert np.linalg.norm(res.mesh.xyz[3 * 11 + 5] - (5, 3, 0)) < 0.05
+
+
+def test_every_tool_is_listed_and_nothing_raises():
+    mesh = _plate()
+    for name, spec in RT.REGION_TOOLS.items():
+        assert spec["description"] and isinstance(spec["args"], dict)
+        res = RT.apply_tool(mesh, None, name, {"region": [0, 1], "hole": "junk", "p0_xyz": None})
+        assert res.mesh is mesh or res.ok
+    assert not RT.apply_tool(mesh, None, "no_such_tool", {}).ok
+    a, b = RT.split_region(mesh, list(range(mesh.n_elements)), (5, 0, 0), (5, 6, 0))
+    assert a.elements and b.elements and not (a.elements & b.elements)
+
+
+def _holed_plate(nx=12, ny=12, hole=((5, 7), (5, 7))):
+    m = _plate(nx, ny, tri_block=((0, 0), (0, 0)))
+    (i0, i1), (j0, j1) = hole
+    keep = [e for e, q in enumerate(m.quads)
+            if not (i0 <= m.xyz[q].mean(axis=0)[0] - 0.5 < i1 and j0 <= m.xyz[q].mean(axis=0)[1] - 0.5 < j1)]
+    k = len(keep)
+    return ShellMesh(xyz=m.xyz, quads=m.quads[keep], trias=np.zeros((0, 3), dtype=np.int64), wall=np.full(k, 2.0),
+                     mid=["Mid_1"] * k, part=["Part_1"] * k)
+
+
+def test_free_refill_of_an_l_shaped_area_keeps_its_edge():
+    mesh = _plate(tri_block=((2, 7), (1, 5)))
+    tri_ids = list(range(len(mesh.quads), mesh.n_elements))
+    C = np.asarray([mesh.xyz[c].mean(axis=0) for c in RT._conn(mesh)])
+    ell = [e for e in tri_ids if not (C[e][0] > 4.5 and C[e][1] > 3.0)]
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "remesh_free", {"region": ell})
+    assert res.ok and res.frozen_ok, res.note
+    assert res.on_cad_gap_mm < 1e-9 and res.after["trias"] < res.before["trias"]
+    for q in res.mesh.quads:
+        assert np.cross(*(res.mesh.xyz[q[1:3]] - res.mesh.xyz[q[0]]))[2] > 0
+
+
+def test_hole_rings_round_a_square_hole():
+    mesh = _holed_plate()
+    rim = [int(np.argmin(np.linalg.norm(mesh.xyz - (5.0, 5.0, 0.0), axis=1)))]
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
+    assert res.ok and res.frozen_ok, res.note
+    assert "2 full rings of 8 quads" in res.note
+    few = RT.apply_tool(mesh, None, "set_hole_rings", {"hole": rim, "rings": 6, "ring_width_mm": 3.0})
+    assert few.ok and "of the 6 rings asked fitted" in few.note     # (fewer, narrower rings: said)
+
+
+class _TwoFaces(RT.PlaneSurface):
+    """A flat plate whose mid-surface is two faces, split at x = 5 (a feature line)."""
+
+    def faces_at(self, P):
+        return (np.atleast_2d(P)[:, 0] > 5.0).astype(np.int64) + 1
+
+
+def test_a_refill_stays_on_one_face_unless_told_and_the_gap_is_measured_between_nodes():
+    mesh = _plate()
+    tri_ids = list(range(len(mesh.quads), mesh.n_elements))      # (cells x 3..7: across the line at x = 5)
+    cad = _TwoFaces((0, 0, 0), (0, 0, 1))
+    res = RT.apply_tool(mesh, cad, "remesh_free", {"region": tri_ids})
+    assert res.ok and "kept to one mid-surface face" in res.note
+    C = np.asarray([res.mesh.xyz[c].mean(axis=0) for c in RT._conn(res.mesh)])
+    assert all(C[e][0] < 5.0 for e in res.touched) or all(C[e][0] > 5.0 for e in res.touched)
+    both = RT.apply_tool(mesh, cad, "remesh_free", {"region": tri_ids, "cross_features": True})
+    assert both.ok and "kept to one" not in both.note
+    assert res.on_cad_gap_mm < 1e-9
+
+
+
+def test_rows_with_one_pair_of_sides_unequal_put_the_difference_in_one_row():
+    mesh = _plate(nx=8, ny=6, tri_block=((0, 0), (0, 0)))
+    # (the bottom row of a 4 x 4 block cut finer: its bottom edge gets 4 extra nodes)
+    X = list(mesh.xyz)
+    quads = [list(q) for q in mesh.quads]
+    C = np.asarray([mesh.xyz[q].mean(axis=0) for q in mesh.quads])
+    blk = [e for e in range(len(quads)) if 2 < C[e][0] < 6 and 1 < C[e][1] < 5]
+    keep = [q for e, q in enumerate(quads) if e not in blk]
+    below = [e for e in range(len(quads)) if 2 < C[e][0] < 6 and 0 < C[e][1] < 1]
+    newq = []
+    for e in below:
+        a, b, c, d = quads[e]
+        m1 = len(X)
+        X.append((mesh.xyz[a] + mesh.xyz[b]) / 2)
+        m2 = len(X)
+        X.append((mesh.xyz[d] + mesh.xyz[c]) / 2)
+        newq += [[a, m1, m2, d], [m1, b, c, m2]]
+    keep = [q for q in keep if q not in [quads[e] for e in below]] + newq
+    # (the block as triangles fanned from its rows, its bottom edge on the finer nodes)
+    xyz = np.asarray(X, dtype=float)
+    blkq = [quads[e] for e in blk]
+    tris = []
+    for a, b, c, d in blkq:
+        tris += [[a, b, c], [a, c, d]]
+    # (split the triangles touching the fine edge so the block's edge matches the fine nodes)
+    fine = {tuple(sorted((q[0], q[3]))) for q in newq} | {tuple(sorted((q[1], q[2]))) for q in newq}
+    out = []
+    for t in tris:
+        done = False
+        for k in range(3):
+            u, w = t[k], t[(k + 1) % 3]
+            mid = [i for i in range(len(X)) if i >= len(mesh.xyz) and np.allclose(xyz[i], (xyz[u] + xyz[w]) / 2)]
+            if mid:
+                o = t[(k + 2) % 3]
+                out += [[u, mid[0], o], [mid[0], w, o]]
+                done = True
+                break
+        if not done:
+            out.append(t)
+    assert fine
+    k = len(keep) + len(out)
+    m = ShellMesh(xyz=xyz, quads=np.asarray(keep), trias=np.asarray(out), wall=np.full(k, 2.0), mid=["M"] * k,
+                  part=["P"] * k)
+    ids = list(range(len(keep), k))
+    res = RT.apply_tool(m, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "remesh_rows", {"region": ids})
+    assert res.ok and res.frozen_ok, res.note
+    assert "at the 8-element side" in res.note
+    print(res.note)
+    assert res.after["trias"] <= 2
