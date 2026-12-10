@@ -2,6 +2,7 @@
 import re
 
 import numpy as np
+import pytest
 
 from meshpipeline.engines.gmsh import shell_region_tools as RT
 from meshpipeline.engines.shell_mesh import ShellMesh
@@ -793,8 +794,6 @@ def _holes_plate(nx, ny, holes, h=1.0, xs=None, ys=None):
     """An nx-by-ny plate of h mm quads (or of columns at xs, rows at ys) with round holes (cx, cy, r, rim nodes), the
     cells near each cut out and the gap filled with triangles (a knotty start); returns (mesh, first rim node of each
     hole)."""
-    from matplotlib.path import Path as MP
-    from scipy.spatial import Delaunay
     xs = np.arange(nx + 1) * h if xs is None else np.asarray(xs, dtype=float)
     ys = np.arange(ny + 1) * h if ys is None else np.asarray(ys, dtype=float)
     nx, ny = len(xs) - 1, len(ys) - 1
@@ -802,6 +801,15 @@ def _holes_plate(nx, ny, holes, h=1.0, xs=None, ys=None):
     X = np.asarray([(xs[i], ys[j], 0.0) for j in range(ny + 1) for i in range(nx + 1)], dtype=float)
     Q = [[j * (nx + 1) + i, j * (nx + 1) + i + 1, (j + 1) * (nx + 1) + i + 1, (j + 1) * (nx + 1) + i]
          for j in range(ny) for i in range(nx)]
+    assert W > 0 and H > 0
+    return _punched(X, Q, holes, h)
+
+
+def _punched(X, Q, holes, h):
+    """Quads Q on nodes X with round holes (cx, cy, r, rim nodes) cut in: the cells near each dropped, the gap filled
+    with triangles; (mesh, first rim node of each hole)."""
+    from matplotlib.path import Path as MP
+    from scipy.spatial import Delaunay
     cq = np.asarray([X[q].mean(axis=0) for q in Q])
     keep = [Q[i] for i in range(len(Q)) if all(np.linalg.norm(cq[i, :2] - (cx, cy)) >= r + 0.9 * h
                                                for cx, cy, r, _n in holes)]
@@ -822,10 +830,50 @@ def _holes_plate(nx, ny, holes, h=1.0, xs=None, ys=None):
                 MP(p).contains_point(cc) for p in polys if np.linalg.norm(p.mean(axis=0) - cc) < 1.5 * h):
             continue
         T.append([cand[k] for k in t])
-    assert W > 0 and H > 0
     k = len(keep) + len(T)
     return ShellMesh(xyz=xyz, quads=np.asarray(keep), trias=np.asarray(T), wall=np.full(k, 1.0), mid=["M"] * k,
                      part=["P"] * k), firsts
+
+
+def _patches(quads):
+    """Four-sided flat patches (corners counter-clockwise, then n x m quads), shared edges' nodes merged."""
+    X, Q, at = [], [], {}
+    for A, B, C, D, n, m in quads:
+        A, B, C, D = (np.asarray(x, dtype=float) for x in (A, B, C, D))
+        ids = {}
+        for i in range(n + 1):
+            for j in range(m + 1):
+                u, v = i / n, j / m
+                p = (1 - u) * (1 - v) * A + u * (1 - v) * B + u * v * C + (1 - u) * v * D
+                key = (round(p[0], 6), round(p[1], 6))
+                if key not in at:
+                    at[key] = len(X)
+                    X.append((p[0], p[1], 0.0))
+                ids[i, j] = at[key]
+        Q += [[ids[i, j], ids[i + 1, j], ids[i + 1, j + 1], ids[i, j + 1]] for i in range(n) for j in range(m)]
+    return np.asarray(X, dtype=float), Q
+
+
+def _cut_plate(shape):
+    """A flat panel that is not four-sided, of about 3 mm cells, with one 10 mm hole: "L" (an L plate: a concave
+    corner), "tri" (three corners), "bevel" (a plate with one corner cut off: five corners). (mesh, a rim node)."""
+    if shape == "L":
+        X, Q = _patches([((0, 0), (30, 0), (30, 30), (0, 30), 10, 10), ((30, 0), (90, 0), (90, 30), (30, 30), 20, 10),
+                         ((0, 30), (30, 30), (30, 60), (0, 60), 10, 10)])
+        hole = (62, 15, 5, 16)
+    elif shape == "tri":
+        A, B, C = np.array([0, 0.0]), np.array([90, 0.0]), np.array([30, 70.0])
+        G = (A + B + C) / 3
+        X, Q = _patches([(A, (A + B) / 2, G, (A + C) / 2, 12, 12), ((A + B) / 2, B, (B + C) / 2, G, 12, 12),
+                         (G, (B + C) / 2, C, (A + C) / 2, 12, 12)])
+        hole = (62, 12, 5, 16)
+    else:
+        X, Q = _patches([((0, 0), (45, 0), (45, 30), (0, 30), 15, 10), ((45, 0), (90, 0), (90, 30), (45, 30), 15, 10),
+                         ((0, 30), (45, 30), (45, 60), (0, 60), 15, 10),
+                         ((45, 30), (90, 30), (60, 60), (45, 60), 15, 10)])
+        hole = (25, 40, 5, 16)
+    mesh, (r0,) = _punched(X, Q, [hole], 3.0)
+    return mesh, r0
 
 
 def _washer_check(res, n_holes):
@@ -982,6 +1030,26 @@ def test_washer_layers_per_hole_by_rim_node():
     res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
                         {"hole": [r0], "washer_layers": {r0: 3}})
     assert not res.ok and "1 or 2" in res.note
+
+
+@pytest.mark.parametrize("shape,pieces", [("L", 2), ("tri", 3), ("bevel", 1)])
+def test_a_panel_not_four_sided_is_cut_into_four_sided_pieces_each_a_grid(shape, pieces):
+    # (an L plate cut at its concave corner, a three-cornered plate cut in three from its sides' nodes to one middle
+    # point, a five-cornered plate taken as four-sided by the four corners whose opposite sides match: every piece a
+    # straight grid, the hole's with its washer, the panel's edge nodes kept, no triangle)
+    mesh, r0 = _cut_plate(shape)
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "washer_layers": 1, "panel_only": True})
+    assert res.ok and res.frozen_ok and len(res.mesh.trias) == 0, res.note
+    assert res.limits_after["past"] <= res.limits_before["past"], res.note
+    assert (f"cut into {pieces} four-sided pieces" in res.note) if pieces > 1 else ("four-sided," in res.note), res.note
+    assert "a washer of" in res.note, res.note
+    conn = RT._conn(res.mesh)
+    ne = RT._node_elems(conn)
+    free = {v for lp in RT._loops(conn, frozenset(range(len(conn)))) for v in lp}
+    odd = sorted(len(ne[v]) for v in ne if v not in free and len(ne[v]) != 4)
+    # (off the edges only the washer's four meeting nodes (five elements) and a three-way cut's middle point (three))
+    assert odd == ([3] if shape == "tri" else []) + [5, 5, 5, 5], (odd, res.note)
 
 
 def test_panel_only_returns_why_the_panel_grid_was_refused_and_no_zone(monkeypatch):

@@ -3088,6 +3088,367 @@ def _tube_uv(X: np.ndarray, conn, reg: frozenset[int], loops) -> dict | None:
     return {v: np.array([rr[k] * math.cos(th[k]), rr[k] * math.sin(th[k])]) * R for v, k in at.items()}
 
 
+#: a panel that is not four-sided (nor a ring round one hole) is cut into four-sided pieces as a person would: its
+#: corners where its edge turns at least PIECE_CORNER_DEG (over up to four edges each way, so a rounded corner counts),
+#: a cut from each concave corner turning PIECE_CONCAVE_DEG or more inwards, at most PIECES_MAX pieces; a piece with
+#: fewer than four corners takes one more on its longest side (its sharpest bend there, else its middle)
+PIECE_CORNER_DEG = 40.0
+PIECE_CONCAVE_DEG = 40.0
+PIECES_MAX = 6
+#: ... a cut keeps this many cells clear of every hole's rim (cutting through a washer's box is never done)
+PIECE_HOLE_ROOM = 0.75
+#: ... a cut's new nodes live in the flat map under ids from here until the panel is built (then new nodes)
+CUT0 = 1 << 40
+#: ... a cut ending on a corner of the piece costs as much as this many cells more cut
+PIECE_ON_CORNER = 20.0
+#: ... a turn in and back out within this many nodes is a jog of the edge (a bend of its side)
+PIECE_JOG = 4
+#: ... a three-cornered piece's middle point (its three cuts meet there) under ids from here while it is cut up
+CEN0 = 1 << 39
+
+
+def _loop_turn(P: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """A closed counter-clockwise flat loop's turn at each node (degrees, left positive): over one edge each way, and
+    the strongest over one to four edges each way (a rounded corner's whole turn)."""
+    m = len(P)
+    t1 = np.zeros(m)
+    best = np.zeros(m)
+    for w in range(1, max(1, min(4, m // 4)) + 1):
+        a = P - np.roll(P, w, axis=0)
+        b = np.roll(P, -w, axis=0) - P
+        t = np.degrees(np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], np.sum(a * b, axis=1)))
+        if w == 1:
+            t1 = t
+        best = np.where(np.abs(t) > np.abs(best), t, best)
+    return t1, best
+
+
+def _turn_peaks(T: np.ndarray, t1: np.ndarray, ok: np.ndarray, thr: float, sign: int) -> list[int]:
+    # (nodes turning at least thr this way, strongest first, each more than three nodes from a stronger one)
+    m = len(T)
+    order = sorted((k for k in range(m) if ok[k] and sign * T[k] >= thr), key=lambda k: (-sign * T[k], -sign * t1[k]))
+    got: list[int] = []
+    for k in order:
+        if all(min(abs(k - j), m - abs(k - j)) > 3 for j in got):
+            got.append(k)
+    return got
+
+
+def _piece_corners(P: np.ndarray, ok: np.ndarray, three: bool = True) -> list[int] | int | tuple:
+    """A closed counter-clockwise flat loop's four corners (positions, loop order; only where ok), or - an int - the
+    position of the concave corner to cut it at (-1: no room for four corners), or ("three", its three corners) - a
+    three-cornered piece, to be cut in three (unless not three)."""
+    from itertools import combinations
+    m = len(P)
+    t1, T = _loop_turn(P)
+    conc = _turn_peaks(T, t1, ok, PIECE_CONCAVE_DEG, -1)
+    conv = _turn_peaks(T, t1, ok, PIECE_CORNER_DEG, 1)
+    # (a jog - a turn in and a turn back out within PIECE_JOG nodes, a step of a cell or two in the edge - is a bend
+    # of its side, neither a corner nor a place to cut)
+    jog = {x for c in conc for v in conv if min(abs(c - v), m - abs(c - v)) <= PIECE_JOG for x in (c, v)}
+    conc = [c for c in conc if c not in jog]
+    if conc:
+        return conc[0]
+    conv = [v for v in conv if v not in jog][:7]
+    if len(conv) > 4:
+        # (more than four: the four whose opposite sides' counts match best, near square, the others left as bends)
+        def cost(sub):
+            s_ = sorted(sub)
+            n_ = [(s_[(k + 1) % 4] - s_[k]) % m for k in range(4)]
+            return (sum(abs(n_[x] - n_[x + 2]) / max(n_[x], n_[x + 2], 1) for x in (0, 1))
+                    + sum(abs(90.0 - T[k]) / 90.0 for k in sub) + sum(T[k] / 90.0 for k in conv if k not in sub))
+        conv = list(min(combinations(conv, 4), key=cost))
+    if len(conv) == 3 and three:
+        return ("three", sorted(conv))
+    seg = np.linalg.norm(np.roll(P, -1, axis=0) - P, axis=1)
+    if not conv:
+        okk = np.nonzero(ok)[0]
+        if not len(okk):
+            return -1
+        conv = [int(okk[int(np.argmax(T[okk]))])]
+    while len(conv) < 4:
+        cs = sorted(conv)
+        spans = [(a, (b - a - 1) % m + 1) for a, b in zip(cs, cs[1:] + cs[:1], strict=True)]
+        # (on the longest side with a node of the panel's own to take it - a cut's new nodes never)
+        inner = []
+        for a, ne_ in sorted(spans, key=lambda s: -float(sum(seg[(s[0] + t) % m] for t in range(s[1])))):
+            inner = [(a + t) % m for t in range(2, ne_ - 1) if ok[(a + t) % m]]
+            if inner:
+                break
+        if not inner:
+            return -1
+        bend = max(inner, key=lambda k: t1[k])
+        if t1[bend] < 10.0:
+            cum = np.cumsum([seg[(a + t) % m] for t in range(ne_)])
+            bend = min(inner, key=lambda k: abs(float(cum[(k - a) % m - 1]) - 0.5 * float(cum[-1])))
+        conv.append(bend)
+    return sorted(conv)
+
+
+def _crosses(p: np.ndarray, q: np.ndarray, a: np.ndarray, b: np.ndarray) -> bool:
+    def o(u, v, w):
+        return (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
+    return o(p, q, a) * o(p, q, b) < 0 and o(a, b, p) * o(a, b, q) < 0
+
+
+def _seg_dist(c: np.ndarray, p: np.ndarray, q: np.ndarray) -> float:
+    d = q - p
+    t = min(max(float((c - p) @ d) / max(float(d @ d), 1e-300), 0.0), 1.0)
+    return float(np.linalg.norm(c - (p + t * d)))
+
+
+def _piece_cut(P: np.ndarray, k: int, ok: np.ndarray, avoid: list, h: float) -> int | None:
+    """The cut from the concave corner k: straight on along either edge it ends, or halving its turn, to the loop's
+    node (ok) nearest where that line meets the loop - of those, the short cut meeting the loop nearest square that
+    keeps clear of every hole; its position, or None."""
+    from matplotlib.path import Path as MP
+    m = len(P)
+    e_in = P[k] - P[k - 1]
+    e_out = P[k] - P[(k + 1) % m]
+    e_in, e_out = e_in / max(float(np.linalg.norm(e_in)), 1e-300), e_out / max(float(np.linalg.norm(e_out)), 1e-300)
+    bis = e_in + e_out
+    dirs = [(e_in, 0.0), (e_out, 0.0)]
+    if float(np.linalg.norm(bis)) > 1e-6:
+        dirs.append((bis / float(np.linalg.norm(bis)), 0.5))
+    poly = MP(P)
+    _t1, T = _loop_turn(P)
+    best = None
+    for d, pen in dirs:
+        hit = None
+        for e in range(m):
+            if e in (k, (k - 1) % m):
+                continue
+            a, b = P[e], P[(e + 1) % m]
+            M = np.array([d, a - b]).T
+            try:
+                s, r = np.linalg.solve(M, a - P[k])
+            except np.linalg.LinAlgError:
+                continue
+            if s > 1e-9 and -1e-9 <= r <= 1 + 1e-9 and (hit is None or s < hit[0]):
+                hit = (s, e, r)
+        if hit is None:
+            continue
+        _s, e, r = hit
+        for q in (e, (e + 1) % m) if r < 0.5 else ((e + 1) % m, e):
+            if not ok[q] or min(abs(q - k), m - abs(q - k)) < 2:
+                continue
+            Q = P[q]
+            if any(_crosses(P[k], Q, P[x], P[(x + 1) % m]) for x in range(m)
+                   if k not in (x, (x + 1) % m) and q not in (x, (x + 1) % m)):
+                continue
+            if not poly.contains_point(0.5 * (P[k] + Q)):
+                continue
+            if any(_seg_dist(c, P[k], Q) < rad + PIECE_HOLE_ROOM * h for c, rad in avoid):
+                continue
+            tg = P[(q + 1) % m] - P[q - 1]
+            cu = Q - P[k]
+            ang = math.degrees(math.acos(min(1.0, abs(float(tg @ cu)) / max(float(np.linalg.norm(tg) * np.linalg.norm(cu)),
+                                                                           1e-300))))
+            # (a cut ending on a corner of the loop leaves its pieces a corner short: taken only when no other is)
+            score = (float(np.linalg.norm(cu)) / h + abs(90.0 - ang) / 30.0 + pen
+                     + (PIECE_ON_CORNER if T[q] >= PIECE_CORNER_DEG else 0.0))
+            if best is None or score < best[0]:
+                best = (score, q)
+    return None if best is None else best[1]
+
+
+def _three_cut(P: np.ndarray, ok: np.ndarray, cs: list[int], avoid: list, h: float):
+    """A three-cornered piece cut in three as a person would: a line from a node of each side to one middle point,
+    each side's node placed so all three pieces' opposite sides can match (the counts then fixed by the sides'),
+    else at the side's middle. (the three nodes' positions, the middle point, the three cuts' counts) or None when a
+    line would leave the piece or pass by a hole."""
+    from matplotlib.path import Path as MP
+    m = len(P)
+    a, b, c = cs
+    n = [(b - a) % m, (c - b) % m, (a - c) % m]                   # (edges: a to b, b to c, c to a)
+    half = sum(n) // 2
+    x = [half - n[0], half - n[1], half - n[2]]                  # (cuts from the middles of ab, bc, ca)
+    want = [x[2], x[0], x[1]]                                    # (each side's node: this many edges from its start)
+    mids = []
+    for (s0, ns), w in zip(((a, n[0]), (b, n[1]), (c, n[2])), want, strict=True):
+        w = w if 1 <= w <= ns - 1 else ns // 2
+        opts = [t for t in sorted(range(1, ns), key=lambda t: abs(t - w)) if ok[(s0 + t) % m]]
+        if not opts:
+            return None
+        mids.append((s0 + opts[0]) % m)
+    c0 = np.mean([P[k] for k in mids], axis=0)
+    poly = MP(P)
+
+    def clear(centre):
+        if not poly.contains_point(centre):
+            return False
+        for k in mids:
+            if any(_crosses(P[k], centre, P[e], P[(e + 1) % m]) for e in range(m) if k not in (e, (e + 1) % m)):
+                return False
+            if any(_seg_dist(cc, P[k], centre) < rad + PIECE_HOLE_ROOM * h for cc, rad in avoid):
+                return False
+        return True
+    # (the middle point: the side nodes' middle, else - a hole there - the nearest point to it, a little way off,
+    # that leaves the hole whole in one piece; a hole right in the middle: not cut so - a junction drawn far aside
+    # reads worse than the panel left to the zone route)
+    centre = c0 if clear(c0) else None
+    if centre is None:
+        lo, hi = P.min(axis=0), P.max(axis=0)
+        grid = [np.array([x_, y_]) for x_ in np.linspace(lo[0], hi[0], 17)[1:-1] for y_ in np.linspace(lo[1], hi[1], 17)[1:-1]]
+        reach = 0.25 * float(np.mean([np.linalg.norm(P[k] - c0) for k in mids]))
+        centre = next((q for q in sorted(grid, key=lambda q: float(np.linalg.norm(q - c0)))
+                       if float(np.linalg.norm(q - c0)) <= reach and clear(q)), None)
+    if centre is None:
+        return None
+    cnt = [max(1, int(round(float(np.linalg.norm(P[k] - centre)) / h))) for k in mids]
+    if min(x) >= 1:
+        cnt = [x[0], x[1], x[2]]
+    return mids, centre, cnt
+
+
+def _panel_pieces(outer: list[int], uv: dict, holes: list, h: float):
+    """A panel that is not four-sided cut into four-sided pieces (_piece_corners, _piece_cut, again on each piece),
+    each cut's count chosen so each piece's opposite sides match where they can (a count change - one all-quad row
+    in that piece - where they cannot), every node of the panel's edge kept. ([(4 sides of node ids - a cut's new
+    nodes under CUT0 + k -, the holes in it)], [the cuts' new flat points, k in order]) or why not."""
+    from itertools import product
+
+    from matplotlib.path import Path as MP
+    avoid = [(_flat_centroid(P), float(np.max(np.linalg.norm(P - _flat_centroid(P), axis=1)))) for _lp, P, _f in holes]
+    cuts: list[tuple[int, int]] = []
+    prov: list[int] = []
+    uv = dict(uv)
+    centres: list = []
+
+    def expand(toks, counts):
+        ids, Pl, ok = [], [], []
+        for tk in toks:
+            if isinstance(tk, tuple):
+                _c, ci, fwd = tk
+                A, Bp = uv[cuts[ci][0]], uv[cuts[ci][1]]
+                n = counts[ci]
+                ts = list(range(1, n)) if fwd else list(range(n - 1, 0, -1))
+                for t in ts:
+                    ids.append(("c", ci, t))
+                    Pl.append(A + (t / n) * (Bp - A))
+                    ok.append(False)
+            else:
+                ids.append(tk)
+                Pl.append(uv[tk])
+                ok.append(True)
+        return ids, np.asarray(Pl, dtype=float), np.asarray(ok)
+    work = [list(outer)]
+    done = []
+    while work:
+        toks = work.pop()
+        ids, P, ok = expand(toks, prov)
+        r = _piece_corners(P, ok, three=len(done) + len(work) + 3 <= PIECES_MAX)
+        if isinstance(r, tuple):
+            got3 = _three_cut(P, ok, r[1], avoid, h)
+            if got3 is None:
+                r = _piece_corners(P, ok, three=False)
+            else:
+                mids, centre, xs_ = got3
+                kc = CEN0 + len(centres)
+                centres.append(centre)
+                uv[kc] = centre
+                mid_ids = [ids[k] for k in mids]
+                cis = []
+                for k_, mi in enumerate(mid_ids):
+                    cis.append(len(cuts))
+                    cuts.append((mi, kc))
+                    prov.append(xs_[k_])
+                for k_ in range(3):
+                    # (the piece round the corner between two of the side nodes)
+                    ix = toks.index(mid_ids[k_ - 1])
+                    seq = toks[ix:] + toks[:ix]
+                    work.append(seq[:seq.index(mid_ids[k_]) + 1] + [("c", cis[k_], True), kc, ("c", cis[k_ - 1], False)])
+                continue
+        if isinstance(r, list):
+            done.append((toks, [ids[k] for k in r]))
+            continue
+        if r < 0:
+            return "a piece of the panel has no room for four corners"
+        q = _piece_cut(P, r, ok, avoid, h)
+        if q is None:
+            return "a concave corner of the panel has no clear cut (it would pass through a hole)"
+        if len(done) + len(work) + 2 > PIECES_MAX:
+            return f"the panel would take more than {PIECES_MAX} four-sided pieces"
+        ka, kb = ids[r], ids[q]
+        ci = len(cuts)
+        cuts.append((ka, kb))
+        prov.append(max(1, int(round(float(np.linalg.norm(uv[ka] - uv[kb])) / h))))
+        ia = toks.index(ka)
+        seq = toks[ia:] + toks[:ia]
+        jb = seq.index(kb)
+        work.append(seq[:jb + 1] + [("c", ci, False)])
+        work.append(seq[jb:] + [ka, ("c", ci, True)])
+    # (each piece's sides: a fixed count plus its cuts' counts; the counts that match most opposite sides, nearest
+    # each cut's own length over the cell size)
+    eqs = []
+    for toks, cids in done:
+        m = len(toks)
+        pos = [toks.index(c) for c in cids]
+        sides = []
+        for a, b in zip(pos, pos[1:] + pos[:1], strict=True):
+            run = [toks[(a + t) % m] for t in range((b - a) % m + 1)]
+            cs_ = [tk[1] for tk in run if isinstance(tk, tuple)]
+            sides.append((sum(1 for tk in run if not isinstance(tk, tuple)) - 1 - len(cs_), cs_))
+        eqs.append(sides)
+    n_c = len(cuts)
+    span = 4 if n_c <= 3 else (2 if n_c <= 5 else 1)
+    best = None
+    for cnt in product(*[range(max(1, p - span), p + span + 1) for p in prov]):
+        cost = 0.5 * sum(abs(c - p) for c, p in zip(cnt, prov, strict=True))
+        for sides in eqs:
+            ln = [k + sum(cnt[c] for c in cl) for k, cl in sides]
+            if min(ln) < 1:
+                cost = math.inf
+                break
+            for x, y in ((0, 2), (1, 3)):
+                if ln[x] != ln[y]:
+                    cost += 4.0 + abs(ln[x] - ln[y]) + (20.0 if max(ln[x], ln[y]) > 3 * min(ln[x], ln[y]) else 0.0)
+        if best is None or cost < best[0]:
+            best = (cost, list(cnt))
+    if best is None or not math.isfinite(best[0]):
+        return "the panel's pieces' counts do not fit"
+    counts = best[1]
+    pid, cut_pts = {}, []
+    for k, cp in enumerate(centres):
+        pid[CEN0 + k] = CUT0 + len(cut_pts)
+        cut_pts.append(cp)
+    for ci, (a, b) in enumerate(cuts):
+        for t in range(1, counts[ci]):
+            pid[("c", ci, t)] = CUT0 + len(cut_pts)
+            cut_pts.append(uv[a] + (t / counts[ci]) * (uv[b] - uv[a]))
+    pieces = []
+    for toks, cids in done:
+        ids, P, _ok = expand(toks, counts)
+        ids = [pid.get(x, x) for x in ids]
+        m = len(ids)
+        pos = [ids.index(pid.get(c, c)) for c in cids]
+        sides = [[ids[(a + t) % m] for t in range((b - a) % m + 1)] for a, b in zip(pos, pos[1:] + pos[:1], strict=True)]
+        poly = MP(P)
+        pieces.append((sides, [hl for hl, (c, _r) in zip(holes, avoid, strict=True) if poly.contains_point(c)]))
+    if sum(len(x[1]) for x in pieces) != len(holes):
+        return "a hole lies on a cut between the panel's pieces"
+    return pieces, cut_pts
+
+
+def _tfi_grid(b: np.ndarray, t: np.ndarray, l_: np.ndarray, r: np.ndarray) -> np.ndarray:
+    """The grid (len(b), len(l_), 2) of a four-sided flat area by transfinite interpolation from its four sides (b, t
+    running the same way, l_, r from b's ends to t's): rows follow the sides' bends, each side's own spacing kept."""
+    def frac(Q):
+        d = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))])
+        return d / max(float(d[-1]), 1e-300)
+    ub, ut, vl, vr = frac(b), frac(t), frac(l_), frac(r)
+    P00, P10, P01, P11 = b[0], b[-1], t[0], t[-1]
+    G = np.zeros((len(b), len(l_), 2))
+    for i in range(len(b)):
+        for j in range(len(l_)):
+            v0 = 0.5 * (vl[j] + vr[j])
+            u = (1 - v0) * ub[i] + v0 * ut[i]
+            v = (1 - u) * vl[j] + u * vr[j]
+            G[i, j] = ((1 - v) * b[i] + v * t[i] + (1 - u) * l_[j] + u * r[j]
+                       - ((1 - u) * (1 - v) * P00 + u * (1 - v) * P10 + (1 - u) * v * P01 + u * v * P11))
+    return G
+
+
 def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
     """The WHOLE-PANEL grid (the founder's layout): the hole's panel - its face part, out to its feature lines or free
     edges - laid again as one grid whose rows run straight across it; every hole of the panel set in a box of that
@@ -3128,8 +3489,6 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
     if cs is None:
         # (a panel with no four corners running round one hole - a flange, a boss: a ring of radial lines)
         hub = _panel_hub(O, inner, uv)
-        if hub is None:
-            return "the panel is not four-sided (nor a ring round one hole)"
     # (each hole counter-clockwise; one whose rim is all free edges is laid again, any other inner loop keeps its nodes)
     holes = []
     for lp in inner:
@@ -3140,282 +3499,319 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
             lp, P = lp[::-1], P[::-1]
         free = all(len(ee_all[(min(a, b), max(a, b))]) == 1 for a, b in zip(lp, lp[1:] + lp[:1], strict=True))
         holes.append((lp, P, free))
-    wrap = hub is not None
-    tr_tb = tr_lr = False
-    hub_keep = None
-    polar_strip = None
-    if hub is None:
+    cut_pts: list = []
+    if hub is not None:
+        pieces = [(None, holes)]
+    elif cs is not None:
         n_o = len(outer)
-        sides = [[outer[(cs[k] + t) % n_o] for t in range((cs[(k + 1) % 4] - cs[k]) % n_o + 1)] for k in range(4)]
-        allH = np.vstack([P for _lp, P, _f in holes])
-        room = [float(np.min(np.linalg.norm(allH[:, None, :] - np.asarray([uv[v] for v in s])[None], axis=2)))
-                for s in sides]
-        m = [len(s) - 1 for s in sides]
-        f02 = 0 if room[0] > room[2] else 2
-        f13 = 1 if room[1] > room[3] else 3
-        want = set()
-        if m[0] != m[2]:
-            want.add(f02)
-        if m[1] != m[3]:
-            want.add(f13)
-        # (turned so the sides taking a count change, the ones furthest from the holes, are the top and the right)
-        r = next(r_ for r_ in range(4) if want <= {(1 + r_) % 4, (2 + r_) % 4})
-        S = [sides[(j + r) % 4] for j in range(4)]
-        a, c, b, d = (len(s) - 1 for s in S)
-        tr_tb, tr_lr = a != b, c != d
-        B, Rr, T, L = S[0], S[1], S[2][::-1], S[3][::-1]
-        Nu, Nv = a - int(tr_lr), d - int(tr_tb)
-        if Nu < 1 or Nv < 1:
-            return "the panel is too narrow for a grid"
-        UB, UR, UT, UL = (np.asarray([uv[v] for v in s]) for s in (B, Rr, T, L))
-        sb, sr, st, sl = _arc(UB), _arc(UR), _arc(UT), _arc(UL)
-        # (the grid's lines dead straight, each from a kept edge node to the one facing it - taking the edge's own
-        # spacing; a line ending on the side across a count change ends where its node's share of the side falls)
-        cols = [(UB[i], UT[i] if not tr_tb else _along(UT, st, sb[i])) for i in range(Nu + 1)]
-        rows = [(UL[j], UR[j] if not tr_lr else _along(UR, sr, sl[j])) for j in range(Nv + 1)]
+        pieces = [([[outer[(cs[k] + t) % n_o] for t in range((cs[(k + 1) % 4] - cs[k]) % n_o + 1)] for k in range(4)],
+                   holes)]
+    else:
+        # (not four-sided: cut into four-sided pieces as a person would, each laid as its own grid - the hole's with
+        # its washer -, the cuts' nodes shared so the counts match across each cut, the panel's edge nodes kept)
+        h_e = float(np.mean(np.linalg.norm(O - np.roll(O, 1, axis=0), axis=1)))
+        got = _panel_pieces(outer, uv, holes, h_e)
+        if isinstance(got, str):
+            return "the panel is not four-sided (nor a ring round one hole), and " + got
+        pieces, cut_pts = got
+        uv = dict(uv)
+        for k, p_ in enumerate(cut_pts):
+            uv[CUT0 + k] = np.asarray(p_, dtype=float)
+    pts: list = [np.asarray(p_, dtype=float) for p_ in cut_pts]
+    quads_all, trias_all, boxes_all, rims_all, strips_all = [], [], [], [], 0
+    for sides_pc, holes in pieces:
+        wrap = hub is not None
+        tr_tb = tr_lr = False
+        hub_keep = None
+        polar_strip = None
+        if hub is None:
+            sides = sides_pc
+            allH = (np.vstack([P for _lp, P, _f in holes]) if holes
+                    else np.mean([uv[v] for s_ in sides for v in s_], axis=0)[None])
+            room = [float(np.min(np.linalg.norm(allH[:, None, :] - np.asarray([uv[v] for v in s])[None], axis=2)))
+                    for s in sides]
+            m = [len(s) - 1 for s in sides]
+            f02 = 0 if room[0] > room[2] else 2
+            f13 = 1 if room[1] > room[3] else 3
+            want = set()
+            if m[0] != m[2]:
+                want.add(f02)
+            if m[1] != m[3]:
+                want.add(f13)
+            # (turned so the sides taking a count change, the ones furthest from the holes, are the top and the right)
+            r = next(r_ for r_ in range(4) if want <= {(1 + r_) % 4, (2 + r_) % 4})
+            S = [sides[(j + r) % 4] for j in range(4)]
+            a, c, b, d = (len(s) - 1 for s in S)
+            tr_tb, tr_lr = a != b, c != d
+            B, Rr, T, L = S[0], S[1], S[2][::-1], S[3][::-1]
+            Nu, Nv = a - int(tr_lr), d - int(tr_tb)
+            if Nu < 1 or Nv < 1:
+                return "the panel is too narrow for a grid"
+            UB, UR, UT, UL = (np.asarray([uv[v] for v in s]) for s in (B, Rr, T, L))
+            sb, sr, st, sl = _arc(UB), _arc(UR), _arc(UT), _arc(UL)
+            # (the grid's lines dead straight, each from a kept edge node to the one facing it - taking the edge's own
+            # spacing; a line ending on the side across a count change ends where its node's share of the side falls)
+            cols = [(UB[i], UT[i] if not tr_tb else _along(UT, st, sb[i])) for i in range(Nu + 1)]
+            rows = [(UL[j], UR[j] if not tr_lr else _along(UR, sr, sl[j])) for j in range(Nv + 1)]
 
-        def phi(i, j):
-            (p0, p1), (q0, q1) = cols[i], rows[j]
-            try:
-                s_, _t = np.linalg.solve(np.array([p1 - p0, q0 - q1]).T, q0 - p0)
-            except np.linalg.LinAlgError:
-                s_ = sl[j]
-            return p0 + s_ * (p1 - p0)
+            def phi(i, j, cols=cols, rows=rows, sl=sl):
+                (p0, p1), (q0, q1) = cols[i], rows[j]
+                try:
+                    s_, _t = np.linalg.solve(np.array([p1 - p0, q0 - q1]).T, q0 - p0)
+                except np.linalg.LinAlgError:
+                    s_ = sl[j]
+                return p0 + s_ * (p1 - p0)
 
-        def frozen_at(i, j):
-            if j == 0:
-                return B[i]
-            if i == 0:
-                return L[j]
-            if not tr_tb and j == Nv:
-                return T[i]
-            if not tr_lr and i == Nu:
-                return Rr[j]
-            return None
-        G = np.zeros((Nu + 1, Nv + 1, 2))
+            def frozen_at(i, j, B=B, L=L, T=T, Rr=Rr, tr_tb=tr_tb, tr_lr=tr_lr, Nu=Nu, Nv=Nv):
+                if j == 0:
+                    return B[i]
+                if i == 0:
+                    return L[j]
+                if not tr_tb and j == Nv:
+                    return T[i]
+                if not tr_lr and i == Nu:
+                    return Rr[j]
+                return None
+            G = np.zeros((Nu + 1, Nv + 1, 2))
+            for i in range(Nu + 1):
+                for j in range(Nv + 1):
+                    fz = frozen_at(i, j)
+                    G[i, j] = uv[fz] if fz is not None else phi(i, j)
+            if cs is None:
+                # (a piece of a panel cut up: its rows follow its sides' bends - transfinite - between its kept nodes)
+                P11 = UR[Nv] if not tr_lr else (UT[Nu] if not tr_tb else phi(Nu, Nv))
+                gb, gl = UB[:Nu + 1], UL[:Nv + 1]
+                gt = UT[:Nu + 1] if not tr_tb else gl[-1] + _arc(gb)[:, None] * (P11 - gl[-1])
+                gr = UR[:Nv + 1] if not tr_lr else gb[-1] + _arc(gl)[:, None] * (P11 - gb[-1])
+                Gt = _tfi_grid(gb, gt, gl, gr)
+                for i in range(Nu + 1):
+                    for j in range(Nv + 1):
+                        if frozen_at(i, j) is None:
+                            G[i, j] = Gt[i, j]
+        else:
+            got = _polar_grid(O, outer, hub, uv, holes, ee_all)
+            if isinstance(got, str):
+                return got
+            G, Nu, Nv, ring_o, hub_keep, polar_strip = got
+
+            def frozen_at(i, j, ring_o=ring_o, hub_keep=hub_keep, Nu=Nu, Nv=Nv):
+                if j == Nv and ring_o is not None:
+                    return ring_o[i % Nu]
+                if j == 0 and hub_keep is not None:
+                    return hub_keep[i % Nu]
+                return None
+        def fixed_at(i, j, frozen_at=frozen_at, Nu=Nu, Nv=Nv, wrap=wrap):
+            # (a node the washers' collars may not move: the panel's edge nodes, the grid's first and last lines)
+            return frozen_at(i, j) is not None or j in (0, Nv) or (not wrap and i in (0, Nu))
+        w_one = args.get("ring_width_mm")
+        square = float(args.get("_square", WASHER_SQUARE))
+        # (each free hole's washer: one concentric ring whose outer nodes are a box of the grid's nodes; a kept loop's
+        # box: its extent in grid cells, the box k_u x k_v cells round it with room on every side)
+        choices = []
+        for lp, P, free in holes:
+            F = _grid_locate(G, P)
+            if F is None:
+                return "a hole lies outside the panel's grid"
+            lo, hi = F.min(axis=0), F.max(axis=0)
+            ext = hi - lo
+            def fits(ax, k, deep=False, lo=lo, hi=hi, free=free, Nu=Nu, Nv=Nv):
+                # (the box of k cells on this axis best centred on the hole: its first line, or None when the hole's
+                # nearest side leaves too little room - PANEL_BOX_ROOM, or PANEL_BOX_TIGHT for a box centred on it;
+                # deep: PANEL_BOX_DEEP, a washer about a cell deep)
+                n_ax = (Nu, Nv)[ax]
+                best_ = None
+                for k0 in range(int(math.floor(lo[ax])) - k, int(math.ceil(hi[ax])) + 1):
+                    if k0 < 0 or k0 + k > n_ax:
+                        continue
+                    gap = min(lo[ax] - k0, k0 + k - hi[ax])
+                    off = abs((lo[ax] + hi[ax]) / 2 - (k0 + k / 2))
+                    need = PANEL_BOX_DEEP if deep else (PANEL_BOX_TIGHT if off <= 0.25 else PANEL_BOX_ROOM)
+                    if gap <= 0 or (free and gap < need) or (deep and gap > PANEL_BOX_DEEP_MAX):
+                        continue
+                    if best_ is None or off < best_[0]:
+                        best_ = (off, k0)
+                return None if best_ is None else best_[1]
+
+            if free:
+                layers = _layers_asked(args, lp)
+                w_user = w_one * layers if w_one else None
+                opts = _washer_options(G, P, Nu, Nv, fixed_at, wrap, w_user, args.get("rim_count"), layers, square)
+                if args.get("_count_first", True):
+                    # (of the boxes whose flat cells all pass, the count nearest the rule's first)
+                    opts.sort(key=lambda o: (o[0][0] > 0, o[0][1], o[0][0], o[0][2]))
+                _trace("panel washer", [(o[0], o[1], o[2]) for o in opts[:3]])
+                if not opts:
+                    return "no washer box fits round a hole in the panel's grid"
+            else:
+                half = len(lp) // 2
+                if len(lp) % 2:
+                    return "a loop inside the panel kept as it is has an odd count"
+                ku = int(round(half * float(ext[0]) / max(float(ext.sum()), 1e-9)))
+                kg = [min(max(1, ku), half - 1), 0]
+                kg[1] = half - kg[0]
+                place = [fits(0, kg[0]), fits(1, kg[1])]
+                if None in place:
+                    return "a hole's box does not fit in the panel's grid"
+                opts = [((0, 0.0), kg, place, None, None, 0.0, [])]
+            choices.append((lp, P, free, opts))
+        # (each hole its best box; two boxes that overlap or touch - no cell of collar between them - fall back to
+        # their next ones)
+        sel = [0] * len(choices)
+        while True:
+            boxes = [(lp, P, free, o[sel[h]][2][0], o[sel[h]][2][1], o[sel[h]][1][0], o[sel[h]][1][1], o[sel[h]][3],
+                      o[sel[h]][4], o[sel[h]][5], o[sel[h]][6]) for h, (lp, P, free, o) in enumerate(choices)]
+            clash = next(((x, y) for x in range(len(boxes)) for y in range(x)
+                          if boxes[x][3] < boxes[y][3] + boxes[y][5] + 1 and boxes[y][3] < boxes[x][3] + boxes[x][5] + 1
+                          and boxes[x][4] < boxes[y][4] + boxes[y][6] + 1
+                          and boxes[y][4] < boxes[x][4] + boxes[x][6] + 1), None)
+            if clash is None:
+                # (the washers laid together: two whose collars meet and fold or pass worse than each alone try their
+                # next boxes)
+                ins_ = {(i, j) for b in boxes for i in range(b[3] + 1, b[3] + b[5]) for j in range(b[4] + 1, b[4] + b[6])}
+                clash = _washers_lay(G, boxes, ins_, Nu, Nv, fixed_at, wrap,
+                                     -1)[2]
+                if clash is None:
+                    break
+                _trace("washers clash", clash, sel)
+            moved = [h for h in clash if sel[h] + 1 < len(choices[h][3])]
+            if not moved:
+                return "two holes of the panel are too close for a washer each"
+            # (one hole at a time - the one nearer its own first choice - so each stays as near its best as it can)
+            sel[min(moved, key=lambda h: (sel[h], h))] += 1
+        # (the nodes: the panel's edge nodes kept; the grid's own new points; no node inside a box)
+        inside = set()
+        for _lp, _P, _f, i0, j0, ku, kv, *_r in boxes:
+            inside |= {(i, j) for i in range(i0 + 1, i0 + ku) for j in range(j0 + 1, j0 + kv)}
+        K: dict = {}
         for i in range(Nu + 1):
             for j in range(Nv + 1):
+                if (i, j) in inside:
+                    continue
+                if wrap and i == Nu:                   # (a ring panel's last column is its first)
+                    K[i, j] = K[0, j]
+                    continue
                 fz = frozen_at(i, j)
-                G[i, j] = uv[fz] if fz is not None else phi(i, j)
-    else:
-        got = _polar_grid(O, outer, hub, uv, holes, ee_all)
-        if isinstance(got, str):
-            return got
-        G, Nu, Nv, ring_o, hub_keep, polar_strip = got
-
-        def frozen_at(i, j, ring_o=ring_o, hub_keep=hub_keep, Nu=Nu, Nv=Nv):
-            if j == Nv and ring_o is not None:
-                return ring_o[i % Nu]
-            if j == 0 and hub_keep is not None:
-                return hub_keep[i % Nu]
-            return None
-    def fixed_at(i, j, frozen_at=frozen_at):
-        # (a node the washers' collars may not move: the panel's edge nodes, the grid's first and last lines)
-        return frozen_at(i, j) is not None or j in (0, Nv) or (not wrap and i in (0, Nu))
-    w_one = args.get("ring_width_mm")
-    square = float(args.get("_square", WASHER_SQUARE))
-    # (each free hole's washer: one concentric ring whose outer nodes are a box of the grid's nodes; a kept loop's
-    # box: its extent in grid cells, the box k_u x k_v cells round it with room on every side)
-    choices = []
-    for lp, P, free in holes:
-        F = _grid_locate(G, P)
-        if F is None:
-            return "a hole lies outside the panel's grid"
-        lo, hi = F.min(axis=0), F.max(axis=0)
-        ext = hi - lo
-        def fits(ax, k, deep=False, lo=lo, hi=hi, free=free):
-            # (the box of k cells on this axis best centred on the hole: its first line, or None when the hole's
-            # nearest side leaves too little room - PANEL_BOX_ROOM, or PANEL_BOX_TIGHT for a box centred on it;
-            # deep: PANEL_BOX_DEEP, a washer about a cell deep)
-            n_ax = (Nu, Nv)[ax]
-            best_ = None
-            for k0 in range(int(math.floor(lo[ax])) - k, int(math.ceil(hi[ax])) + 1):
-                if k0 < 0 or k0 + k > n_ax:
-                    continue
-                gap = min(lo[ax] - k0, k0 + k - hi[ax])
-                off = abs((lo[ax] + hi[ax]) / 2 - (k0 + k / 2))
-                need = PANEL_BOX_DEEP if deep else (PANEL_BOX_TIGHT if off <= 0.25 else PANEL_BOX_ROOM)
-                if gap <= 0 or (free and gap < need) or (deep and gap > PANEL_BOX_DEEP_MAX):
-                    continue
-                if best_ is None or off < best_[0]:
-                    best_ = (off, k0)
-            return None if best_ is None else best_[1]
-
-        if free:
-            layers = _layers_asked(args, lp)
-            w_user = w_one * layers if w_one else None
-            opts = _washer_options(G, P, Nu, Nv, fixed_at, wrap, w_user, args.get("rim_count"), layers, square)
-            if args.get("_count_first", True):
-                # (of the boxes whose flat cells all pass, the count nearest the rule's first)
-                opts.sort(key=lambda o: (o[0][0] > 0, o[0][1], o[0][0], o[0][2]))
-            _trace("panel washer", [(o[0], o[1], o[2]) for o in opts[:3]])
-            if not opts:
-                return "no washer box fits round a hole in the panel's grid"
-        else:
-            half = len(lp) // 2
-            if len(lp) % 2:
-                return "a loop inside the panel kept as it is has an odd count"
-            ku = int(round(half * float(ext[0]) / max(float(ext.sum()), 1e-9)))
-            kg = [min(max(1, ku), half - 1), 0]
-            kg[1] = half - kg[0]
-            place = [fits(0, kg[0]), fits(1, kg[1])]
-            if None in place:
-                return "a hole's box does not fit in the panel's grid"
-            opts = [((0, 0.0), kg, place, None, None, 0.0, [])]
-        choices.append((lp, P, free, opts))
-    # (each hole its best box; two boxes that overlap or touch - no cell of collar between them - fall back to
-    # their next ones)
-    sel = [0] * len(choices)
-    while True:
-        boxes = [(lp, P, free, o[sel[h]][2][0], o[sel[h]][2][1], o[sel[h]][1][0], o[sel[h]][1][1], o[sel[h]][3],
-                  o[sel[h]][4], o[sel[h]][5], o[sel[h]][6]) for h, (lp, P, free, o) in enumerate(choices)]
-        clash = next(((x, y) for x in range(len(boxes)) for y in range(x)
-                      if boxes[x][3] < boxes[y][3] + boxes[y][5] + 1 and boxes[y][3] < boxes[x][3] + boxes[x][5] + 1
-                      and boxes[x][4] < boxes[y][4] + boxes[y][6] + 1
-                      and boxes[y][4] < boxes[x][4] + boxes[x][6] + 1), None)
-        if clash is None:
-            # (the washers laid together: two whose collars meet and fold or pass worse than each alone try their
-            # next boxes)
-            ins_ = {(i, j) for b in boxes for i in range(b[3] + 1, b[3] + b[5]) for j in range(b[4] + 1, b[4] + b[6])}
-            clash = _washers_lay(G, boxes, ins_, Nu, Nv, fixed_at, wrap,
-                                 -1)[2]
-            if clash is None:
-                break
-            _trace("washers clash", clash, sel)
-        moved = [h for h in clash if sel[h] + 1 < len(choices[h][3])]
-        if not moved:
-            return "two holes of the panel are too close for a washer each"
-        # (one hole at a time - the one nearer its own first choice - so each stays as near its best as it can)
-        sel[min(moved, key=lambda h: (sel[h], h))] += 1
-    # (the nodes: the panel's edge nodes kept; the grid's own new points; no node inside a box)
-    inside = set()
-    for _lp, _P, _f, i0, j0, ku, kv, *_r in boxes:
-        inside |= {(i, j) for i in range(i0 + 1, i0 + ku) for j in range(j0 + 1, j0 + kv)}
-    pts: list = []
-    K: dict = {}
-    for i in range(Nu + 1):
-        for j in range(Nv + 1):
-            if (i, j) in inside:
-                continue
-            if wrap and i == Nu:                   # (a ring panel's last column is its first)
-                K[i, j] = K[0, j]
-                continue
-            fz = frozen_at(i, j)
-            if fz is not None:
-                K[i, j] = int(fz)
+                if fz is not None:
+                    K[i, j] = int(fz)
+                else:
+                    pts.append(G[i, j].copy())
+                    K[i, j] = ("ring", len(pts) - 1)
+        in_box = set()
+        for _lp, _P, _f, i0, j0, ku, kv, *_r in boxes:
+            in_box |= {(i, j) for i in range(i0, i0 + ku) for j in range(j0, j0 + kv)}
+        quads = [[K[i, j], K[i + 1, j], K[i + 1, j + 1], K[i, j + 1]] for i in range(Nu) for j in range(Nv)
+                 if (i, j) not in in_box]
+        # (each washer's outer nodes - its box's nodes - on its circle, the collar round it bent to meet them)
+        targets, moved, _bad = _washers_lay(G, boxes, inside, Nu, Nv, fixed_at, wrap)
+        if targets:
+            for x, p in list(targets.items()) + list(moved.items()):
+                if not isinstance(K[x], tuple):
+                    return "a washer's collar would move a node of the panel's edge"
+                pts[K[x][1]] = np.asarray(p, dtype=float)
+        rims_note = []
+        for lp, P, free, i0, j0, ku, kv, Rp, _Wo, w_, Ms in boxes:
+            loop_ij = _box_loop(i0, j0, ku, kv)
+            bk = [K[x] for x in loop_ij]
+            nb = len(bk)
+            if free:
+                if Rp is None or len(Rp) != nb:
+                    return "a hole's rim could not be laid again to its box"
+                rk = []
+                for p in Rp:
+                    pts.append(np.asarray(p, dtype=float))
+                    rk.append(("ring", len(pts) - 1))
             else:
-                pts.append(G[i, j].copy())
-                K[i, j] = ("ring", len(pts) - 1)
-    in_box = set()
-    for _lp, _P, _f, i0, j0, ku, kv, *_r in boxes:
-        in_box |= {(i, j) for i in range(i0, i0 + ku) for j in range(j0, j0 + kv)}
-    quads = [[K[i, j], K[i + 1, j], K[i + 1, j + 1], K[i, j + 1]] for i in range(Nu) for j in range(Nv)
-             if (i, j) not in in_box]
-    # (each washer's outer nodes - its box's nodes - on its circle, the collar round it bent to meet them)
-    targets, moved, _bad = _washers_lay(G, boxes, inside, Nu, Nv, fixed_at, wrap)
-    if targets:
-        for x, p in list(targets.items()) + list(moved.items()):
-            if not isinstance(K[x], tuple):
-                return "a washer's collar would move a node of the panel's edge"
-            pts[K[x][1]] = np.asarray(p, dtype=float)
-    rims_note = []
-    for lp, P, free, i0, j0, ku, kv, Rp, _Wo, w_, Ms in boxes:
-        loop_ij = _box_loop(i0, j0, ku, kv)
-        bk = [K[x] for x in loop_ij]
-        nb = len(bk)
-        if free:
-            if Rp is None or len(Rp) != nb:
-                return "a hole's rim could not be laid again to its box"
-            rk = []
-            for p in Rp:
-                pts.append(np.asarray(p, dtype=float))
-                rk.append(("ring", len(pts) - 1))
-        else:
-            BP = np.asarray([G[x] for x in loop_ij])
-            o = min(range(nb), key=lambda o_: float(np.sum(np.linalg.norm(np.roll(P, -o_, axis=0) - BP, axis=1))))
-            rk = [lp[(t + o) % nb] for t in range(nb)]
-        # (the washer's even layers, rim out to its box's nodes)
-        rows_k = [rk]
-        for M in (Ms if free else []):
-            rows_k.append([])
-            for p in M:
-                pts.append(np.asarray(p, dtype=float))
-                rows_k[-1].append(("ring", len(pts) - 1))
-        rows_k.append(bk)
-        for a_, b_ in zip(rows_k[:-1], rows_k[1:], strict=True):
-            quads += [[b_[t], b_[(t + 1) % nb], a_[(t + 1) % nb], a_[t]] for t in range(nb)]
-        rims_note.append((len(lp), nb, ku, kv, free, w_, len(Ms or []) + 1))
-    # (no smoothing: outside the boxes the grid stays a pure straight grid between the panel's edge nodes)
+                BP = np.asarray([G[x] for x in loop_ij])
+                o = min(range(nb), key=lambda o_: float(np.sum(np.linalg.norm(np.roll(P, -o_, axis=0) - BP, axis=1))))
+                rk = [lp[(t + o) % nb] for t in range(nb)]
+            # (the washer's even layers, rim out to its box's nodes)
+            rows_k = [rk]
+            for M in (Ms if free else []):
+                rows_k.append([])
+                for p in M:
+                    pts.append(np.asarray(p, dtype=float))
+                    rows_k[-1].append(("ring", len(pts) - 1))
+            rows_k.append(bk)
+            for a_, b_ in zip(rows_k[:-1], rows_k[1:], strict=True):
+                quads += [[b_[t], b_[(t + 1) % nb], a_[(t + 1) % nb], a_[t]] for t in range(nb)]
+            rims_note.append((len(lp), nb, ku, kv, free, w_, len(Ms or []) + 1))
+        # (no smoothing: outside the boxes the grid stays a pure straight grid between the panel's edge nodes)
 
-    def at(key):
-        return pts[key[1]] if isinstance(key, tuple) else uv[key]
-    if _quad_worst(np.asarray([[at(x) for x in q] for q in quads], dtype=float)) >= 180.0:
-        return "the panel's grid folds round a hole"
-    trias: list = []
-    strips = 0
-    if polar_strip is not None:
-        # (a ring panel's count change: the ring of cells between the grid and the far loop, cut open at the seam,
-        # laid as one all-quad row - or, where one row leaves cells past Nastran's limits, spread over the grid's
-        # nearest rows too, up to POLAR_CHANGE_ROWS, never through a washer's box)
-        far, far_l = polar_strip
-        box_rows = {j for b in boxes for j in range(b[4], b[4] + b[6] + 1)}
-        n0_ = len(pts)
-        best_s = None
-        for k in range(1, POLAR_CHANGE_ROWS + 1):
-            if k > Nv:
-                break
-            jr = Nv - (k - 1) if far == "out" else k - 1
-            gone = range(jr, Nv) if far == "out" else range(0, jr)
-            if any(j in box_rows for j in list(gone) + [jr]) and k > 1:
-                break
-            ring_k = [K[i, jr] for i in range(Nu + 1)]
-            if far == "out":
-                seam = [K[0, j] for j in range(jr, Nv + 1)] + [far_l[0]]
-                sides_ = [ring_k, seam, list(reversed(far_l + [far_l[0]])), seam[::-1]]
-            else:
-                seam = [far_l[0]] + [K[0, j] for j in range(0, jr + 1)]
-                sides_ = [far_l + [far_l[0]], seam, ring_k[::-1], seam[::-1]]
+        def at(key):
+            return pts[key[1]] if isinstance(key, tuple) else uv[key]
+        if _quad_worst(np.asarray([[at(x) for x in q] for q in quads], dtype=float)) >= 180.0:
+            return "the panel's grid folds round a hole"
+        trias: list = []
+        strips = 0
+        if polar_strip is not None:
+            # (a ring panel's count change: the ring of cells between the grid and the far loop, cut open at the seam,
+            # laid as one all-quad row - or, where one row leaves cells past Nastran's limits, spread over the grid's
+            # nearest rows too, up to POLAR_CHANGE_ROWS, never through a washer's box)
+            far, far_l = polar_strip
+            box_rows = {j for b in boxes for j in range(b[4], b[4] + b[6] + 1)}
+            n0_ = len(pts)
+            best_s = None
+            for k in range(1, POLAR_CHANGE_ROWS + 1):
+                if k > Nv:
+                    break
+                jr = Nv - (k - 1) if far == "out" else k - 1
+                gone = range(jr, Nv) if far == "out" else range(0, jr)
+                if any(j in box_rows for j in list(gone) + [jr]) and k > 1:
+                    break
+                ring_k = [K[i, jr] for i in range(Nu + 1)]
+                if far == "out":
+                    seam = [K[0, j] for j in range(jr, Nv + 1)] + [far_l[0]]
+                    sides_ = [ring_k, seam, list(reversed(far_l + [far_l[0]])), seam[::-1]]
+                else:
+                    seam = [far_l[0]] + [K[0, j] for j in range(0, jr + 1)]
+                    sides_ = [far_l + [far_l[0]], seam, ring_k[::-1], seam[::-1]]
+                del pts[n0_:]
+                if k == 1:
+                    got = _strip_lay(sides_, at, pts)
+                else:
+                    got = _lay_best(sides_, at, pts, split=False)
+                    got = None if isinstance(got, str) else got
+                if got is None:
+                    continue
+                n_p = _flat_past(at, got[0], got[1])
+                if best_s is None or n_p < best_s[0]:
+                    best_s = (n_p, got, list(pts[n0_:]), set(gone))
+                if n_p == 0:
+                    break
             del pts[n0_:]
-            if k == 1:
-                got = _strip_lay(sides_, at, pts)
-            else:
-                got = _lay_best(sides_, at, pts, split=False)
-                got = None if isinstance(got, str) else got
+            if best_s is None:
+                return "the ring panel's count change does not fit in one row"
+            _n, got, new_pts, gone = best_s
+            pts.extend(new_pts)
+            if gone:
+                drop_ = {(K[i, j], K[i + 1, j], K[i + 1, j + 1], K[i, j + 1]) for i in range(Nu) for j in gone}
+                quads = [q for q in quads if tuple(q) not in drop_]
+            quads += got[0]
+            trias += got[1]
+            strips += 1
+        if tr_lr:
+            ct = c - 1 if tr_tb else c
+            got = _strip_lay([[K[Nu, 0], B[a]], list(Rr[:ct + 1]), [Rr[ct], K[Nu, Nv]], [K[Nu, j] for j in range(Nv, -1, -1)]],
+                             at, pts)
             if got is None:
-                continue
-            n_p = _flat_past(at, got[0], got[1])
-            if best_s is None or n_p < best_s[0]:
-                best_s = (n_p, got, list(pts[n0_:]), set(gone))
-            if n_p == 0:
-                break
-        del pts[n0_:]
-        if best_s is None:
-            return "the ring panel's count change does not fit in one row"
-        _n, got, new_pts, gone = best_s
-        pts.extend(new_pts)
-        if gone:
-            drop_ = {(K[i, j], K[i + 1, j], K[i + 1, j + 1], K[i, j + 1]) for i in range(Nu) for j in gone}
-            quads = [q for q in quads if tuple(q) not in drop_]
-        quads += got[0]
-        trias += got[1]
-        strips += 1
-    if tr_lr:
-        ct = c - 1 if tr_tb else c
-        got = _strip_lay([[K[Nu, 0], B[a]], list(Rr[:ct + 1]), [Rr[ct], K[Nu, Nv]], [K[Nu, j] for j in range(Nv, -1, -1)]],
-                         at, pts)
-        if got is None:
-            return "the count change between two sides of the panel does not fit in one row"
-        quads += got[0]
-        trias += got[1]
-        strips += 1
-    if tr_tb:
-        bot = [K[i, Nv] for i in range(Nu + 1)] + ([Rr[c - 1]] if tr_lr else [])
-        got = _strip_lay([bot, [Rr[c - 1], Rr[c]], T[::-1], [L[d], L[d - 1]]], at, pts)
-        if got is None:
-            return "the count change between two sides of the panel does not fit in one row"
-        quads += got[0]
-        trias += got[1]
-        strips += 1
+                return "the count change between two sides of the panel does not fit in one row"
+            quads += got[0]
+            trias += got[1]
+            strips += 1
+        if tr_tb:
+            bot = [K[i, Nv] for i in range(Nu + 1)] + ([Rr[c - 1]] if tr_lr else [])
+            got = _strip_lay([bot, [Rr[c - 1], Rr[c]], T[::-1], [L[d], L[d - 1]]], at, pts)
+            if got is None:
+                return "the count change between two sides of the panel does not fit in one row"
+            quads += got[0]
+            trias += got[1]
+            strips += 1
+        quads_all += quads
+        trias_all += trias
+        boxes_all += boxes
+        rims_all += rims_note
+        strips_all += strips
+    quads, trias, boxes, rims_note, strips = quads_all, trias_all, boxes_all, rims_all, strips_all
     # (built on the surface, mended, held to Nastran's limits and the gap rule like any zone)
     Pf = _lift(mesh, uv, tris, np.asarray(pts, dtype=float))
     if cad is not None:
@@ -3423,7 +3819,7 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
     n0 = len(X)
 
     def idx(key):
-        return n0 + key[1] if isinstance(key, tuple) else int(key)
+        return n0 + key[1] if isinstance(key, tuple) else (int(key) if int(key) < CUT0 else n0 + int(key) - CUT0)
     Qi = [[idx(x) for x in q] for q in quads]
     Ti = [[idx(x) for x in t] for t in trias]
     sub = np.zeros(mesh.n_elements, dtype=bool)
@@ -3454,8 +3850,11 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
     return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, keep, remap),
                       on_cad_gap_mm=_gap(cad, P2),
                       note=f"the whole panel ({len(reg)} elements, "
-                           + ("four-sided" if not wrap else "a ring round its middle hole") + f", its {len(outer)} "
-                           f"edge nodes kept) laid again as one {Nu} x {Nv} grid, its lines running straight on to "
+                           + (("four-sided" if len(pieces) == 1 else f"not four-sided: cut into {len(pieces)} four-sided pieces, "
+                                 "each laid as its own grid, the counts matched across each cut")
+                                if not wrap else "a ring round its middle hole") + f", its {len(outer)} "
+                           "edge nodes kept) laid again as "
+                           + (f"one {Nu} x {Nv} grid" if len(pieces) == 1 else "grids") + ", its lines running straight on to "
                            "the panel's edges" + (f" (the middle hole's rim laid again with {Nu} divisions, was "
                                                   f"{len(hub)}, each facing an edge node)"
                                                   if wrap and hub_keep is None else "") + "; "
