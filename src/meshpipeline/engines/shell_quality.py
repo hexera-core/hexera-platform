@@ -605,6 +605,11 @@ AIMED_MARGIN = 0.8
 #: holes in boxes became rings in a free face, 5022 quads became 6076. The allowance is the user's own: inside it a
 #: quad stays a quad
 AIM_TO_TARGET = False
+#: SHMESH-164: a quad between a user's target and its outer limit stays a quad - the list is an aim across the mesh
+#: (a few past a target is no bad mesh), and the cut scattered single triangles round holes and bends where the eye
+#: reads them as faults (a stamped hat section: 30 of its 48 triangles came from this cut). Only a quad past an outer
+#: limit (or Nastran's own) is still cut. False brings back the band cut (SHMESH-86/87c).
+AIMED_BAND_KEPT = True
 
 
 def _clean_cut(xyz: np.ndarray, quads: np.ndarray, limits: InForce) -> np.ndarray:
@@ -678,6 +683,8 @@ def split_aimed_quads(xyz: np.ndarray, quads: np.ndarray, n_elements: int, limit
             want |= beyond
             over &= ~beyond
         far = (target - v) if op == ">=" else (v - target)
+        if AIMED_BAND_KEPT and outer is not None:
+            continue                    # (SHMESH-164: in the band a quad stays a quad)
         if AIMED_COVER:
             # SHMESH-87c: with quads preferred, every quad the relaxing left outside a target is cut where its two
             # triangles are inside every target (_cover takes only such quads): the allowance is for what the shape

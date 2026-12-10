@@ -427,6 +427,53 @@ def join_smooth_edges(src: Path | str, out: Path | str) -> dict:
 
 # --- SHMESH-150: faces on one surface made one face ------------------------------------------------------------------
 
+
+def _seamed(face) -> bool:
+    """SHMESH-157: whether an OCP face is closed on itself (an edge runs twice round it: its seam)."""
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+
+    seen: list = []
+    ex = TopExp_Explorer(face, TopAbs_EDGE)
+    while ex.More():
+        e = ex.Current()
+        if any(e.IsSame(x) for x in seen):
+            return True
+        seen.append(e)
+        ex.Next()
+    return False
+
+
+def _ring_edges(sewn, sw, faces: list, u, nmap, new: list) -> list:
+    """SHMESH-157: the edges (of the sewn model) between pieces that the merge made one face closed on itself while no
+    piece was - kept, so those pieces stay apart."""
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS
+    from OCP.TopTools import TopTools_IndexedDataMapOfShapeListOfShape
+
+    hist = u.History()
+    pieces: dict[int, list] = {}
+    for f in faces:
+        f_s = TopoDS.Face_s(sw.ModifiedSubShape(f)) if sw.IsModifiedSubShape(f) else f
+        imgs = [TopoDS.Face_s(x) for x in hist.Modified(f_s)] or ([] if hist.IsRemoved(f_s) else [f_s])
+        for g in imgs:
+            j = nmap.FindIndex(g) - 1
+            if j >= 0:
+                pieces.setdefault(j, []).append(f_s)
+    rings = [ps for j, ps in pieces.items() if len(ps) > 1 and _seamed(new[j]) and not any(_seamed(x) for x in ps)]
+    if not rings:
+        return []
+    anc = TopTools_IndexedDataMapOfShapeListOfShape()
+    TopExp.MapShapesAndAncestors_s(sewn, TopAbs_EDGE, TopAbs_FACE, anc)
+    keep = []
+    for ps in rings:
+        for i in range(1, anc.Extent() + 1):
+            owners_ = list(anc.FindFromIndex(i))
+            if len(owners_) >= 2 and all(any(o.IsSame(p_) for p_ in ps) for o in owners_):
+                keep.append(anc.FindKey(i))
+    return keep
+
 #: on/off: faces lying on the same surface (one plane, one cylinder, one cone, one torus, one sphere, one B-spline)
 #: and meeting along edges only they share are made one face before the shell is meshed (virtual topology for the
 #: CAD's own cuts: a flank cut into several faces and a sliver between them meshes as the one wall it is)
@@ -435,6 +482,11 @@ MERGE = True
 MERGE_AREA_TOL = 1e-4
 #: (the sewing tolerance before the merge, model units: edges this close are one edge)
 MERGE_SEW = 1e-4
+#: SHMESH-157: pieces that would close into a ring (a groove's fillet cut in two halves made one face closed on itself)
+#: stay apart. A ring keeps a seam edge anyway - the mesh stops there as before - and a face closed on itself is one the
+#: mesher cannot mesh after the quad mesher ("Impossible to mesh periodic surface") nor lay as mapped rows (no four
+#: sides): lv_boss lost every fillet strip with its rings merged (triangles 28 to 104 in its fillets)
+MERGE_NO_RINGS = True
 
 
 def merge_same_surface(src: Path | str, owners: list, out: Path | str) -> tuple[list | None, dict]:
@@ -481,11 +533,22 @@ def merge_same_surface(src: Path | str, owners: list, out: Path | str) -> tuple[
     sw.Add(shape)
     sw.Perform()
     sewn = sw.SewedShape()
-    u = ShapeUpgrade_UnifySameDomain(sewn, True, True, False)
-    u.AllowInternalEdges(False)
-    u.Build()
-    res = u.Shape()
-    nmap, new = faces_of(res)
+
+    def unify(keep: list):
+        u_ = ShapeUpgrade_UnifySameDomain(sewn, True, True, False)
+        u_.AllowInternalEdges(False)
+        for e_ in keep:
+            u_.KeepShape(e_)
+        u_.Build()
+        r_ = u_.Shape()
+        return u_, r_, *faces_of(r_)
+
+    u, res, nmap, new = unify([])
+    if MERGE_NO_RINGS and len(new) < len(faces):
+        keep = _ring_edges(sewn, sw, faces, u, nmap, new)
+        if keep:
+            rec["rings_kept"] = len(keep)
+            u, res, nmap, new = unify(keep)
     rec["faces"] = [len(faces), len(new)]
     if len(new) >= len(faces):
         rec["why"] = "no two faces on one surface"
