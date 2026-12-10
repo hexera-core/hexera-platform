@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from meshpipeline.application import mark_results as MRS
 from meshpipeline.contracts import user_notes as UN
@@ -210,3 +211,64 @@ def test_the_result_has_one_row_per_mark_of_this_change(tmp_path):
     assert rows[0]["status"] == "done" and "coarser elements at Face 2" in rows[0]["said"]
     assert rows[1]["status"] == "done" and rows[1]["measured"][0]["after"] == 3
     assert rows[1]["asked"]["metric"] == "skewness"
+
+
+def test_a_spot_is_found_on_a_wall_face_wider_than_the_picked_one():
+    # the internal route's wall: ONE gmsh face over both CAD faces - the picked face covers half of it, and its points
+    # are sparse (2 mm apart on a 1 mm wall mesh): the spot is still found, and only the triangles in its ball are sized
+    P1, T1 = _grid(0)
+    P2, T2 = _grid(10)
+    X = np.vstack([np.zeros((1, 3)), P1, P2])
+    per = {7: np.vstack([T1 + 1, T2 + 1 + len(P1)])}
+    g = np.mgrid[0:10.01:2.0, 0:10.01:2.0].reshape(2, -1).T
+    sparse = np.c_[g, np.zeros(len(g))] / 1000.0
+    mark = {"id": "s", "what": "finer", "factor": 0.5, "pts_m": sparse.tolist(), "spot_m": [0.005, 0.005, 0.0, 0.003]}
+    assert MKS.match([{**mark, "spot_m": None}], per, X, 1.0)[0]["surfaces"] == []     # as a face: not found
+    got = MKS.match([mark], per, X, 1.0)[0]
+    assert got["surfaces"] == [7] and got["kind"] == "finer"
+    assert np.all(np.linalg.norm(got["pts_mm"] - [5, 5, 0], axis=1) <= 3.0 + 1.5)        # the ball (and its cells)
+    s = MKS.Sizer([got], 0.3)
+    assert s(2, 7, 5, 5, 0, 1.0) < 0.6 and s(2, 7, 15, 5, 0, 1.0) == 1.0                  # finer there, not on the rest
+
+
+def test_the_internal_wall_stages_record_gives_the_cells_a_spot_had(tmp_path):
+    (tmp_path / "bodyfit_isurface.json").write_text(json.dumps(
+        {"marks_found": [{"id": "r1", "surfaces": [3], "before_mm": 32.0, "target_mm": 16.0}]}))
+    got = MRW._stage_before(tmp_path, "r1")
+    assert got["before_mm"] == 32.0 and got["target_mm"] == 16.0
+    assert MRW._stage_before(tmp_path, "r2") == {}
+
+
+def test_a_coarser_spot_at_a_rim_is_coarser_and_the_far_wall_stays():
+    # the bent pipe's inlet, 10 Dec: a coarser spot centred on the pipe's rim came back FINER - the wall's triangles
+    # were held to the rim curve's old sizes. The curves in the ball are made coarser with it
+    gmsh = pytest.importorskip("gmsh")
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.occ.addCylinder(0, 0, 0, 400, 0, 0, 230)
+        gmsh.model.occ.synchronize()
+        side = [s for _d, s in gmsh.model.getEntities(2) if gmsh.model.getType(2, s) == "Cylinder"]
+        gmsh.option.setNumber("Mesh.MeshSizeMax", 35)
+        gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", 40)
+        gmsh.model.mesh.generate(2)
+        per, X = MKS.triangles_of(gmsh, side), MKS.nodes(gmsh)
+        cen = X[per[side[0]]].mean(axis=1)
+        spec = {"marks": [{"id": "r1", "what": "coarser", "factor": 2.0, "pts_m": (cen[::3] / 1000.0).tolist(),
+                           "spot_m": [0.0, -0.23, 0.0, 0.158]}]}
+        MKS.ACTIVE[0] = None
+        assert MKS.apply(gmsh, spec, per, 35.0, {}, surfaces=set(side))
+        gmsh.model.mesh.clear()
+        gmsh.model.mesh.generate(2)
+        X2, T2 = MKS.nodes(gmsh), MKS.triangles_of(gmsh, side)[side[0]]
+    finally:
+        MKS.ACTIVE[0] = None
+        gmsh.finalize()
+
+    def zone(P, T, lo, hi):
+        d = np.linalg.norm(P[T].mean(axis=1) - [0, -230, 0], axis=1)
+        e = np.linalg.norm(P[T[:, 0]] - P[T[:, 1]], axis=1)
+        return float(np.median(e[(d >= lo) & (d < hi)]))
+    T1 = per[side[0]]
+    assert zone(X2, T2, 0, 50) > 1.4 * zone(X, T1, 0, 50)                         # coarser at the spot
+    assert zone(X2, T2, 250, 1e9) < 1.1 * zone(X, T1, 250, 1e9)                   # the far wall as it was

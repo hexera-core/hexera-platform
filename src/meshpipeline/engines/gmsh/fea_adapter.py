@@ -336,8 +336,13 @@ def size_fields(gmsh, plan: dict, surfaces: set[int], face_tags: dict[str, list[
     ids = []
     # what each field can be at its lowest, entity by entity (MESH-6, reach_restricted)
     bounds: list[dict] = []
+    coarse: list[dict] = []
     for g in group_zones(plan.get("zones") or []):
         size = float(g["size"])
+        if size > base * (1.0 + COARSE_MARGIN) and not g.get("part") and not g["edge"]:
+            # VER-mark15: faces the user asked coarser than the base (below; a spot asked coarser is its whole face)
+            coarse.append(g)
+            continue
         if size >= base:
             continue
         if g.get("balls"):
@@ -442,14 +447,65 @@ def size_fields(gmsh, plan: dict, surfaces: set[int], face_tags: dict[str, list[
         s_ids, s_bounds = SHORT.fields(gmsh, short, base, g1 + 1.0)
         ids += s_ids
         bounds += s_bounds
+    wide = _coarse_field(gmsh, coarse, base, g1, tags_of, bounds) if coarse else None
     if not ids:
-        return None
+        return wide
     ids = reach_restricted(gmsh, ids, bounds, base, whole=whole) if whole else reach_restricted(gmsh, ids, bounds, base)
+    if wide is not None:
+        ids = [*ids, wide]
     if len(ids) == 1:
         return ids[0]
     m = gmsh.model.mesh.field.add("Min")
     gmsh.model.mesh.field.setNumbers(m, "FieldsList", ids)
     return m
+
+
+#: VER-mark15: a zone counts as coarser than the base past this share (a rounding never makes one)
+COARSE_MARGIN = 1e-6
+#: gmsh's own "no size here" (MAX_LC): what a field gives where it does not size
+NO_SIZE = 1e22
+
+
+def _coarse_field(gmsh, coarse: list[dict], base: float, g1: float, tags_of, bounds: list[dict]) -> int | None:
+    """VER-mark15: FACES ASKED COARSER THAN THE BASE (a change "coarser here", a size typed above it). Every other field
+    gives the base far from what it sizes, so under their Min nothing could ever be coarser than the base. Here the
+    base itself becomes a field - the asked size on those faces, growing back to the base at the plan's rate - and
+    every other field is told to give no size past its own reach (Threshold StopAtDistMax, a part's Constant outside
+    its volumes), so the base field holds there instead. Far from the coarser faces every size is the one it was.
+    Returns the field (None when none of the faces is in the model); the size cap (Mesh.MeshSizeMax) is raised to the
+    coarsest asked."""
+    laws = []
+    top = base
+    for g in coarse:
+        tags = list(dict.fromkeys(t for f in g["faces"] for t in tags_of(f)))
+        if not tags:
+            continue
+        size, reach = float(g["size"]), float(g.get("reach") or 0.0)
+        for part, n in sampled_parts(gmsh, tags, size):
+            dist = gmsh.model.mesh.field.add("Distance")
+            gmsh.model.mesh.field.setNumbers(dist, "SurfacesList", part)
+            gmsh.model.mesh.field.setNumber(dist, "Sampling", n)
+            th = gmsh.model.mesh.field.add("Threshold")
+            for key, val in (("InField", dist), ("SizeMin", size), ("SizeMax", base), ("DistMin", reach),
+                             ("DistMax", reach + (size - base) / max(g1, 1e-6))):
+                gmsh.model.mesh.field.setNumber(th, key, float(val))
+            laws.append(th)
+        top = max(top, size)
+    if not laws:
+        return None
+    for b in bounds:
+        if b.get("constant") is not None:
+            gmsh.model.mesh.field.setNumber(int(b["field"]), "VOut", NO_SIZE)
+    # every Threshold (a thin spot's too: its Max with the balls then gives no size past the Threshold's reach)
+    for f in gmsh.model.mesh.field.list():
+        if gmsh.model.mesh.field.getType(f) == "Threshold" and int(f) not in laws:
+            gmsh.model.mesh.field.setNumber(int(f), "StopAtDistMax", 1)
+    gmsh.option.setNumber("Mesh.MeshSizeMax", float(top))
+    if len(laws) == 1:
+        return laws[0]
+    wide = gmsh.model.mesh.field.add("Max")
+    gmsh.model.mesh.field.setNumbers(wide, "FieldsList", laws)
+    return wide
 
 
 #: MESH-6: an entity's box (and a field's source box) is widened by this share of its own diagonal plus

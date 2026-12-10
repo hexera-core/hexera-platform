@@ -37,6 +37,8 @@ COVER_SHARE = 0.6
 NEAR_SHARE = 0.25
 #: finer / coarser with no factor read
 FINER, COARSER = 0.5, 2.0
+#: VER-mark13: a wall triangle in a spot's ball is on the picked faces within this many of the picked points' spacing
+SPOT_SPACINGS = 3.0
 
 
 def _mm(m: float) -> str:
@@ -125,6 +127,11 @@ def match(marks: list[dict], per: Mapping[int, np.ndarray], X: np.ndarray, h_mm:
             continue
         tree = _tree(pts)
         tol = max(NEAR_SHARE * float(h_mm), 1e-9)
+        if m.get("spot_m"):
+            got = _spot_on_wall(m, rec, pts, tree, per, X, tol, surfaces)
+            if got is not None:
+                out.append(got)
+                continue
         hit = []
         for s, T in per.items():
             if surfaces is not None and s not in surfaces:
@@ -165,6 +172,50 @@ def match(marks: list[dict], per: Mapping[int, np.ndarray], X: np.ndarray, h_mm:
     return out
 
 
+def _spacing(pts: np.ndarray, tree) -> float:
+    """The picked points' typical spacing (median distance to the nearest other point, on a sample)."""
+    if len(pts) < 2 or tree is None:
+        return 0.0
+    q = pts[:: max(1, len(pts) // 2000)]
+    return float(np.median(tree.query(q, k=2)[0][:, 1]))
+
+
+def _spot_on_wall(m: Mapping, rec: dict, pts: np.ndarray, tree, per: Mapping[int, np.ndarray], X: np.ndarray,
+                  tol: float, surfaces: set[int] | None) -> dict | None:
+    """VER-mark13 on the wall as meshed: a spot is the wall's own triangles inside its ball that lie on the picked faces
+    (within a few of the picked points' spacing), whatever gmsh face they are on. The internal route's wall is one gmsh
+    face over many CAD faces, so no gmsh face was "covered" by the picked one and the face test found nothing (the bent
+    pipe's spot, 10 Dec). None when no wall triangle is there (the caller then tries the picked faces as a whole)."""
+    spot = m["spot_m"]
+    c, r = np.asarray(spot[:3], float) * 1000.0, float(spot[3]) * 1000.0
+    reach = max(tol, SPOT_SPACINGS * _spacing(pts, tree))
+    hit, cents, tris = [], [], []
+    for s, T in per.items():
+        if (surfaces is not None and s not in surfaces) or not len(T):
+            continue
+        cen = X[T].mean(axis=1)
+        inb = np.linalg.norm(cen - c, axis=1) <= r
+        if not inb.any():
+            continue
+        on = np.zeros(len(T), bool)
+        on[inb] = _nearest(tree, pts, cen[inb]) <= reach
+        if on.any():
+            hit.append(int(s))
+            cents.append(cen[on])
+            tris.append(T[on])
+    if not hit:
+        return None
+    tt = np.vstack(tris)
+    before = float(np.median(_edges(X, tt)))
+    target = float(m["mm"]) if m.get("mm") else float(
+        m.get("factor") or (FINER if m.get("what") == "finer" else COARSER)) * before
+    return {**rec, "surfaces": hit, "before_mm": before, "target_mm": target,
+            "kind": "finer" if target < before else "coarser",
+            # the spot's own wall triangles, corners and centres: the size is the target on them, grown from them
+            "pts_mm": np.vstack([*cents, X[np.unique(tt)]]), "ball_mm": [*c.tolist(), r],
+            "rim_mm": np.zeros((0, 3)), "spot": True}
+
+
 class Sizer:
     """VER-mark7's size callback on top of the engine's own size `lc` (gmsh.model.mesh.setSizeCallback): see the module.
     `inner` - the engine's own callback (the internal route's size law), applied first."""
@@ -189,6 +240,8 @@ class Sizer:
                 for s in m["surfaces"]:
                     self.coarse[int(s)] = (float(m["target_mm"]), rim, _tree(rim))
 
+        self.all_balls = [b for bs in self.coarse_ball.values() for b in bs]
+
     @property
     def active(self) -> bool:
         return bool(self.fine or self.coarse or self.coarse_ball)
@@ -209,11 +262,13 @@ class Sizer:
             target, rim, tree = self.coarse[int(tag)]
             d = float(_nearest(tree, rim, q)[0])
             lc = max(lc, min(target, lc + self.rate * d))
-        if dim == 2 and int(tag) in self.coarse_ball:
-            for target, c, r in self.coarse_ball[int(tag)]:
-                inside = r - float(np.linalg.norm(q[0] - c))
-                if inside > 0:
-                    lc = max(lc, min(target, lc + self.rate * inside))
+        # a coarser spot: on its wall faces in the ball, and on the curves in the ball - the wall's triangles are held to
+        # the sizes of their curves, so a spot at a rim stayed as fine as its rim (the bent pipe's inlet, 10 Dec)
+        balls = self.coarse_ball.get(int(tag), ()) if dim == 2 else self.all_balls if dim < 2 else ()
+        for target, c, r in balls:
+            inside = r - float(np.linalg.norm(q[0] - c))
+            if inside > 0:
+                lc = max(lc, min(target, lc + self.rate * inside))
         return lc
 
 

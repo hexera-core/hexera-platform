@@ -667,11 +667,22 @@ def _wall_edges(case: Path, m: dict, sel: np.ndarray) -> float | None:
 def _stage_before(ws: Path, local_id: str) -> dict:
     """The wall stage's own record of a picked place (engines/bodyfit/mark_sizing.built): the cells it had on the first
     wall mesh, the target and the cells built - {} on an engine that keeps none."""
-    try:
-        rec = json.loads((ws / "bodyfit_surface.json").read_text())
-    except (OSError, ValueError):
-        return {}
-    return next((dict(r) for r in rec.get("marks") or () if str(r.get("id")) == str(local_id)), {})
+    # the external wall stage keeps it in bodyfit_surface.json ("marks"), the internal one in bodyfit_isurface.json
+    # ("marks_found": the internal rows read no "before" at all and said "not reached" on a spot made 0.63x, 10 Dec)
+    for name in STAGE_RECORDS:
+        try:
+            rec = json.loads((ws / name).read_text())
+        except (OSError, ValueError):
+            continue
+        for key in ("marks", "marks_found"):
+            got = next((dict(r) for r in rec.get(key) or () if str(r.get("id")) == str(local_id)), None)
+            if got:
+                return got
+    return {}
+
+
+#: the wall stages' records of the picked places (external, internal)
+STAGE_RECORDS = ("bodyfit_surface.json", "bodyfit_isurface.json")
 
 
 def _sized(ws: Path, case: Path, mk: Mapping, a: Mapping, m: dict, sel: np.ndarray) -> dict:

@@ -630,6 +630,14 @@ def scaled(zone_list: list[dict], scale: float, beyond: float = 1.0) -> list[dic
     return out
 
 
+def _raises(v: Mapping) -> bool:
+    """VER-mark15: an area whose ask may raise the sizes on it - asked coarser, or a size typed (held inside its range
+    both ways), never one the user let go finer (NOTE-14's flexible shortest edge)."""
+    if v.get("scale") is not None:
+        return float(v["scale"]) > 1.0
+    return not v.get("min_flexible") and v.get("min_m") is not None
+
+
 def _spot_ball(v: Mapping) -> bool:
     """VER-mark13: an area that is a spot marked by a click and asks for smaller elements than were there."""
     spot = v.get("spot_m")
@@ -657,8 +665,20 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
     # zones on those faces keep their sizes (a ball can only make the mesh finer, so a coarser spot stays a face ask)
     spots = {k: v for k, v in areas.items() if _spot_ball(v)}
     area_of = {str(f): k for k, v in areas.items() if k not in spots for f in v["faces"]}
+    # VER-mark15: a face the user asked coarser (or typed a size for) is sized by that ask, not by a zone that runs over
+    # it and other faces too (a wall's through-thickness size over fifty faces held the face asked coarser at the
+    # wall's size: "coarser here" changed nothing). Such a zone keeps its size on its other faces; a zone that would
+    # not build valid coarser (a round's 3 per quarter-turn, PLAN-fea-30) keeps the face.
+    raised = {str(f): k for k, v in areas.items() if k not in spots and not v.get("kept") and _raises(v)
+              for f in v["faces"]}
     out = []
     for z in zone_list:
+        zf0 = [str(f) for f in z.get("faces") or []]
+        if (raised and z.get("kind") not in ("part", "corner", "edge") and valid_cap(z) is None
+                and any(f in raised for f in zf0) and not all(f in raised for f in zf0)):
+            cut = [f for f in zf0 if f in raised and float(z["size_m"]) < float(areas[raised[f]]["min_m"])]
+            if cut:
+                z = {**z, "faces": [f for f in zf0 if f not in cut], "faces_given_up": cut}
         # a zone is the area's only when ALL its faces are the area's: a wall zone running over fifty faces, one of them
         # a fillet asked finer, kept its own size off the fillet (the area's own zone, below, sizes the fillet itself) -
         # held to the fillet's 0.028 mm it put fea0254 at 124 million elements (round 7)
