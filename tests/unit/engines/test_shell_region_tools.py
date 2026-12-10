@@ -827,6 +827,9 @@ def _grid_check(res, n_holes):
     odd = [v for v in ne if v not in free and len(ne[v]) != 4]
     assert len(res.mesh.trias) == 0, res.note
     assert len(odd) == 4 * n_holes and all(len(ne[v]) == 5 for v in odd), res.note
+    # (no smoothing: every node but the rims' stays on the plate's own straight lines x = i, y = j)
+    X = res.mesh.xyz
+    assert all(np.allclose(X[v, :2], np.round(X[v, :2]), atol=1e-6) for v in ne if v not in free), res.note
     return conn, ne, free
 
 
@@ -843,14 +846,15 @@ def test_one_hole_takes_one_washer_in_a_box_of_the_whole_panels_grid():
     assert len(rim) in (12, 16, 20), res.note
     washer = {e for v in rim for e in ne[v]}
     assert len(washer) == len(rim)
-    # (its cells about the panel's size: spokes 0.5 to 1.8 elements long, rim spacing near half an element or more)
+    # (its cells about the panel's size: spokes 0.5 to 2 elements long - the box's straight corners the longest -
+    # rim spacing near half an element or more)
     spokes = [np.linalg.norm(X[a] - X[b]) for e in washer for a, b in zip(conn[e], conn[e][1:] + conn[e][:1])
               if (a in rim) != (b in rim)]
-    assert 0.5 <= min(spokes) and max(spokes) <= 1.8, (min(spokes), max(spokes))
+    assert 0.5 <= min(spokes) and max(spokes) <= 2.0, (min(spokes), max(spokes))
     assert np.mean(np.linalg.norm(X[rim] - np.roll(X[rim], 1, axis=0), axis=1)) >= 0.45
-    # (the rows straight: away from the box the panel's own lines stay where they were, on x = i and y = j)
-    far = [v for v in ne if v not in free and np.linalg.norm(X[v, :2] - (12.5, 7.5)) > 7]
-    assert far and max(min(abs(X[v, 0] - round(X[v, 0])), abs(X[v, 1] - round(X[v, 1]))) for v in far) < 0.15
+    # (the rows dead straight: every node off the rim - the box's own too - stays on the panel's lines x = i, y = j)
+    grid = [v for v in ne if v not in rim]
+    assert max(max(abs(X[v, 0] - round(X[v, 0])), abs(X[v, 1] - round(X[v, 1]))) for v in grid) < 1e-6
 
 
 def test_every_hole_of_the_panel_sits_in_a_box_of_the_same_grid():
