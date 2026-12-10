@@ -319,3 +319,29 @@ def test_a_coarser_ask_keeps_the_meshs_worst_shape_not_the_areas(loaded):
     rows = np.array(sorted(RT.region_from_ball(mesh, np.array([0.006, 0.006, 0.006]), 0.004).elements))
     whole = float(RT._sj(mesh, np.arange(len(mesh.elements))).min())
     assert RT._hold_at(mesh, rows, "coarser") == RT._hold_at(mesh, rows, "finer") == whole + RT.SHAPE_SLACK
+
+
+def test_a_finer_size_is_never_coarser_than_any_old_node_round_it(loaded):
+    """VER-mark28: the finer cap is the finest old node round a point, not their average (which let a small curved
+    face beside a large flat one get coarser elements, and the surface leave the CAD further)."""
+    mesh, _cad = loaded
+    ix = RT._Ix(mesh)
+    rows = np.array(sorted(RT.region_from_ball(mesh, np.array([0.006, 0.006, 0.006]), 0.006).elements))
+    sel = np.zeros(len(ix.C), bool)
+    sel[rows] = True
+    from meshpipeline.engines.fea_grading import node_sizes
+    hs, _e = node_sizes(ix.X, ix.C)
+    nodes = np.unique(ix.C[rows].ravel())
+    size = RT._sizing(ix, sel, 1.0, None, "finer")                     # a target far above every old size
+    assert (size(ix.X[nodes]) <= hs[nodes] * (1 + 1e-9)).all()
+
+
+def test_the_wall_is_measured_where_it_was_marked(loaded, monkeypatch):
+    """VER-mark28: n through a wall measures the wall at the core asked, not across the room round it."""
+    mesh, cad = loaded
+    core = RT.region_from_ball(mesh, np.array([0.006, 0.006, 0.006]), 0.003)
+    reg = RT.with_room(mesh, core, 0.001)
+    seen = []
+    monkeypatch.setattr(RT, "wall_thickness", lambda m, r: seen.append(r) or None)
+    res = RT.apply_tool(mesh, cad, "n_through_wall", {"region": reg, "core": core, "n": 4})
+    assert not res.ok and seen[0] == core and seen[-1] == reg            # the core first; the area only when none

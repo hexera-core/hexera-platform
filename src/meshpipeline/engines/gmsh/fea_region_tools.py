@@ -1089,6 +1089,12 @@ def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray
         w = 1.0 / np.maximum(d, 1e-12)
         return (w * ho[i]).sum(axis=1) / w.sum(axis=1)
 
+    def old_min(P: np.ndarray) -> np.ndarray:
+        # VER-mark28: the finest of the old nodes round a point - the averaged size let a finer ask put coarser
+        # elements than before on a small curved face beside a large flat one (the surface then left the CAD further)
+        i = np.atleast_2d(to.query(P, k=min(6, len(rn)))[1])
+        return ho[i].min(axis=1)
+
     def size(P: np.ndarray) -> np.ndarray:
         P = np.asarray(P, float).reshape(-1, 3)
         if mode == "same" or target is None:
@@ -1099,7 +1105,7 @@ def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray
         else:
             h = np.full(len(P), float(target))
         if mode == "finer":
-            h = np.minimum(h, old(P))           # a finer ask never makes any spot coarser than it was
+            h = np.minimum(h, old_min(P))       # a finer ask never makes any spot coarser than it was
         if tb is not None:
             db, ib = tb.query(P)
             h = np.minimum(h, hb[ib] + g * db)  # graded from the kept elements round it
@@ -1919,7 +1925,9 @@ def _improve_quality(mesh, cad, args) -> ToolResult:
 
 def _n_through_wall(mesh, cad, args) -> ToolResult:
     n = int(args.get("n") or 3)
-    t = wall_thickness(mesh, args["region"])
+    # VER-mark28: measured where it was marked (the core), not across the room round it, which can reach a thicker
+    # wall (a 7.1 mm wall marked read 9 mm, so 11 through it came out coarser than the mesh there)
+    t = (wall_thickness(mesh, args["core"]) if args.get("core") else None) or wall_thickness(mesh, args["region"])
     if not t:
         return ToolResult(False, mesh, note="no wall was found at the region, so no size could be set from it")
     size = t / n
