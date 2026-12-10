@@ -7247,9 +7247,15 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             if places is not None and places.get("applied") and any(p.get("edge") for p in places.get("places") or []):
                 # SHMESH-52b: a hole the user asked a size at is meshed free, that size graded out from its edge (a
                 # ring holds its own count round the hole: a bore asked 1 mm under 8 mm came out 4.56 mm)
-                asked_at = {c for cs in _edge_place_curves(gmsh, places, (requirements or {}).get("places"), mm, float(
-                    np.median([r["wall_mm"] for r in rows])), own_of=edge_own).values() for c in cs}
+                size_at = {c: h for h, cs in _edge_place_curves(
+                    gmsh, places, (requirements or {}).get("places"), mm, float(
+                        np.median([r["wall_mm"] for r in rows])), own_of=edge_own).items() for c in cs}
+                asked_at = set(size_at)
+                finer_at = {abs(int(c)) for p in places.get("places") or []
+                            if p.get("edge") and p.get("ask") == "refine" for c in p.get("curves") or ()}
                 for w in [w for w in washers if asked_at & {abs(int(c)) for c in w.hole}]:
+                    if _finer_ring(w, size_at, finer_at, mm):
+                        continue
                     w.info.update(washer=False, why="a size you asked is set at this hole")
                     washer_skipped[w.info["why"]] = washer_skipped.get(w.info["why"], 0) + 1
                     washers.remove(w)
@@ -12024,6 +12030,28 @@ def _place_sizes(rows: list[dict], owners: list[str], record: dict, requirements
     if not (got or {}).get("applied"):
         rows[:] = kept
     return got
+
+
+def _finer_ring(w, size_at: dict[int, float], finer_at: set[int], mm: float) -> bool:
+    """VER-mark13 on a shell: a round hole asked finer keeps its ring (washer `w`), now with as many elements round as
+    the size asked gives (even, never fewer than planned) - True when so. Meshed free instead (SHMESH-52b), the plate's
+    quad mesher read the hole's small edges and made the WHOLE plate finer (a bolt hole of a flat plate asked finer:
+    every element 0.45 times, 10 Dec); behind its ring the plate sees the ring, as round every other hole. A square,
+    boxed, gridded or shaped hole, or one asked coarser, is meshed free as before (False)."""
+    hole = {abs(int(c)) for c in w.hole}
+    if not (hole & finer_at) or w.corners or w.in_box or w.in_grid or w.kept or w.loop is not None or w.r <= 0:
+        return False
+    h = min(float(size_at[c]) for c in hole if c in size_at)
+    if h <= 0:
+        return False
+    n = int(math.ceil(2 * math.pi * float(w.r) * mm / h - 1e-9))
+    n += n % 2
+    if n <= int(w.n):
+        return False
+    w.n = n
+    w.out_mm = 2 * math.pi * float(w.R) * mm / n
+    w.info.update(planned_round=n, asked_finer=True)
+    return True
 
 
 def _edge_place_curves(gmsh, applied: dict, source: dict | None, mm: float, wall_mm: float,
