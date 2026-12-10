@@ -140,10 +140,17 @@ class Cad:
         gmsh.model.add(self.model)
         gmsh.option.setNumber("Geometry.OCCScaling", float(scale))
         try:
-            gmsh.model.occ.importShapes(str(step))
-        finally:
-            gmsh.option.setNumber("Geometry.OCCScaling", 1.0)
-        gmsh.model.occ.synchronize()
+            try:
+                gmsh.model.occ.importShapes(str(step))
+            finally:
+                gmsh.option.setNumber("Geometry.OCCScaling", 1.0)
+            gmsh.model.occ.synchronize()
+        except Exception:
+            # a CAD gmsh cannot read leaves no model behind (and no gmsh this read started)
+            self.close()
+            if prev and gmsh.isInitialized() and prev in gmsh.model.list():
+                gmsh.model.setCurrent(prev)
+            raise
         self.faces = {int(t) for _d, t in gmsh.model.getEntities(2)}
         self._bounds: dict[int, set[int]] = {}
         for f in self.faces:
@@ -207,16 +214,22 @@ class Cad:
         return both[int(np.argmin(d))]
 
 
+#: the CAD files a finished run is read with, in turn (the staged STEP, then the route's own OpenCASCADE copy)
+CAD_FILES = ("geometry.step", "geometry.brep")
+
+
 def load_run(ws: str | Path, scale: float = 1.0):
-    """(the route's mesh of a finished run as a SolidMesh, its Cad) from the workspace's mesh.msh and geometry.step."""
+    """(the route's mesh of a finished run as a SolidMesh, its Cad) from the workspace's mesh.msh and its CAD. A CAD
+    gmsh cannot read ("Could not fix wire") never ends the change (VER-mark26): the run's .brep is read instead, else
+    the change runs with no CAD (cad None: surface nodes stay on the old surface, said by load_run_note). A CAD whose
+    faces are not the mesh's is not used. Raises only when the mesh itself cannot be read."""
     import gmsh
 
     from meshpipeline.engines.gmsh.abaqus_deck import from_gmsh
     ws = Path(ws)
-    cad = Cad(ws / "geometry.step", scale)
+    started = _ensure_gmsh()
     prev = gmsh.model.getCurrent() if gmsh.model.list() else None
-    name = f"fea_region_mesh_{id(cad)}"
-    gmsh.model.add(name)
+    gmsh.model.add(f"fea_region_mesh_{id(ws)}_{len(gmsh.model.list())}")
     try:
         gmsh.merge(str(ws / "mesh.msh"))
         vols = [int(t) for _d, t in gmsh.model.getEntities(3)]
@@ -225,7 +238,39 @@ def load_run(ws: str | Path, scale: float = 1.0):
         gmsh.model.remove()
         if prev and prev in gmsh.model.list():
             gmsh.model.setCurrent(prev)
+    cad, why = None, []
+    tags = {int(k) for k in getattr(mesh, "faces", {})}
+    for fname in CAD_FILES:
+        path = ws / fname
+        if not path.is_file():
+            continue
+        try:
+            c = Cad(path, scale)
+        except Exception as exc:  # noqa: BLE001 - the next file, else no CAD
+            why.append(f"the {path.suffix[1:].upper()} could not be read ({str(exc)[:100]})")
+            continue
+        if tags and not tags <= c.faces:
+            why.append(f"the {path.suffix[1:].upper()}'s faces are not the mesh's")
+            c.close()
+            continue
+        cad = c
+        break
+    if started:
+        if cad is not None:
+            cad._mine = True                     # its close() ends the gmsh this read started
+        elif gmsh.isInitialized():
+            gmsh.finalize()
+    LOAD_NOTES[id(mesh)] = "; ".join(why)
     return mesh, cad
+
+
+#: id(mesh) -> what load_run said about its CAD ("" when the STEP was read)
+LOAD_NOTES: dict[int, str] = {}
+
+
+def load_run_note(mesh) -> str:
+    """Plain words on the CAD a loaded run was read with: "" when its STEP was, else why not and what was used."""
+    return LOAD_NOTES.get(id(mesh), "")
 
 
 # ------------------------------------------------------------------------------------------------ the mesh as rows
@@ -831,6 +876,53 @@ def _fill_main(src: str, dst: str) -> int:
 
 
 # ------------------------------------------------------------------------------------------------ measures
+#: the route's limit checks -> engines/fea_quality.element_measures fields
+FIELD_OF = {"fea_min_scaled_jacobian": "scaled_jacobian", "fea_max_jacobian_ratio": "jac_ratio",
+            "fea_max_aspect_ratio": "aspect", "fea_min_dihedral_deg": "min_dihedral",
+            "fea_max_dihedral_deg": "max_dihedral"}
+
+
+def _past_rows(mesh, rows: np.ndarray, order: int) -> np.ndarray:
+    """The elements of `rows` past any of the route's limits, or inside out."""
+    from meshpipeline.engines.fea_quality import element_measures, limits_for
+    rows = np.asarray(rows, np.int64)
+    if not len(rows):
+        return rows
+    ix = _Ix(mesh)
+    m = element_measures(_el_X(ix.X, ix.C[rows], ix.M[rows] if ix.M is not None else None))
+    bad = m["min_detj"] <= 0
+    for k, _l, op, v, _s in limits_for(order):
+        a = m[FIELD_OF[k]]
+        bad |= (a < v) if op == ">=" else (a > v)
+    return rows[bad]
+
+
+def _smooth_new(X: np.ndarray, C: np.ndarray, first_inner: int) -> np.ndarray:
+    """VER-mark26: the new elements' own inside points (rows from `first_inner` on) moved, a few rounds, each move
+    raising the worst element round its point (engines/gmsh/fea_mark_quality.smooth); the cut-out's boundary never
+    moves. Kept only when no more of the new elements are past a limit or inside out; X as it was otherwise."""
+    n_inner = len(X) - int(first_inner)
+    if n_inner <= 0 or n_inner > SMOOTH_MAX_NODES or not len(C):
+        return X
+    try:
+        from meshpipeline.engines.gmsh.fea_mark_quality import smooth
+        Y, moved = smooth(X, C, np.arange(int(first_inner), len(X)), sweeps=SMOOTH_SWEEPS)
+        if not moved:
+            return X
+        a, b = _limits(X[C], 1), _limits(Y[C], 1)
+        if b["inverted"] > a["inverted"] or b["past"] > a["past"]:
+            return X
+        return Y
+    except Exception:  # noqa: BLE001 - not smoothed: as gmsh left it
+        return X
+
+
+#: the rounds of quality-driven smoothing of a fill's inside points, and the most points smoothed (a larger fill is
+#: left as gmsh's optimisers made it)
+SMOOTH_SWEEPS = 4
+SMOOTH_MAX_NODES = 20_000
+
+
 def _limits(mesh_or_X, order: int) -> dict:
     """Elements past each of the route's limits (engines/fea_quality.limits_for), and the inverted ones."""
     from meshpipeline.engines.fea_quality import element_measures, limits_for
@@ -841,9 +933,7 @@ def _limits(mesh_or_X, order: int) -> dict:
     by = dict.fromkeys(lim, 0)
     inv = 0
     worst = math.inf
-    field_of = {"fea_min_scaled_jacobian": "scaled_jacobian", "fea_max_jacobian_ratio": "jac_ratio",
-                "fea_max_aspect_ratio": "aspect", "fea_min_dihedral_deg": "min_dihedral",
-                "fea_max_dihedral_deg": "max_dihedral"}
+    field_of = FIELD_OF
     for s in range(0, len(X), 50_000):
         m = element_measures(X[s:s + 50_000])
         inv += int(np.count_nonzero(m["min_detj"] <= 0))
@@ -1101,6 +1191,8 @@ def _rebuild(mesh, cad, rows: np.ndarray, *, target_m: float | None, mode: str, 
     vol = np.einsum("ij,ij->i", np.cross(P1 - P0, P2 - P0), P3 - P0)
     flip = vol < 0
     newC[flip] = newC[flip][:, [0, 2, 1, 3]]
+    if optimise and len(inner):
+        X_all = _smooth_new(X_all, newC, len(X_all) - len(inner))
     # the new tets' boundary is exactly the cavity
     nf = newC[:, TET_FACES].reshape(-1, 3)
     nk = _key3(nf, len(X_all))
@@ -1330,6 +1422,14 @@ def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, opt
         return ToolResult(False, mesh, note=f"{what} was not made: {got}; the mesh is as it was")
     new, facts = got
     ch = _checks(mesh, new, facts, cad, core_rows, target_m)
+    mended = ""
+    excess = ch["limits_after"]["past"] - ch["limits_before"]["past"]
+    if 0 < excess <= MEND_PAST_MAX and ch["frozen_ok"] and ch["conforming"]:
+        fixed = _mend_past(mesh, cad, new, facts, ch, core_rows, target_m)
+        if fixed is not None:
+            new, ch, tries = fixed
+            mended = (f"; {excess} new element(s) past a limit mended by refilling a small ball round each "
+                      f"({tries} tr{'y' if tries == 1 else 'ies'})")
     lb, la = ch["limits_before"], ch["limits_after"]
     measured = {"size_mm": [None if v is None else v * 1e3 for v in ch["size_m"]],
                 "worst_shape": ch["worst_shape"], "jump": ch["jump"], "jump_max": ch["jump_max"],
@@ -1406,9 +1506,57 @@ def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, opt
     note = (f"{what}: {asked_words} - {ch['elements'][0]} elements replaced by {ch['elements'][1]}, every other "
             f"element as it was; size there {_mm(b)} -> {_mm(a)} mm; worst shape there "
             f"{(ws0 if ws0 is not None else float('nan')):.3g} -> {(ws1 if ws1 is not None else float('nan')):.3g}"
-            f" (1 is perfect); elements past a limit {lb['past']} -> {la['past']}" + said + lim_note + gap_note)
+            f" (1 is perfect); elements past a limit {lb['past']} -> {la['past']}" + mended + said + lim_note
+            + gap_note)
     return ToolResult(status != "not_done", new if status != "not_done" else mesh, status=status,
                       touched=touched if status != "not_done" else [], frozen_ok=True, note=note, **base)
+
+
+#: a refill ending this many elements (or fewer) past a limit more than before is mended locally before it is refused
+MEND_PAST_MAX = 3
+#: the sizes (shares of the elements' own size there) the small balls round those elements are refilled at, in turn
+MEND_PAST_SIZES = (0.85, 1.15, 0.7)
+
+
+def _mend_past(mesh0, cad, new, facts: dict, ch: dict, core_rows, target_m):
+    """VER-mark26: the few new elements past a limit mended where they are - a small ball round each (two element
+    layers, new elements only) refilled at a slightly different size, up to len(MEND_PAST_SIZES) tries, each kept only
+    when fewer limits are broken. (the mended mesh, its checks against `mesh0`, tries) when the whole change then breaks
+    no more limits than the mesh did before; None otherwise (the caller refuses as before). Never raises."""
+    try:
+        nk, order = int(facts["n_old_el"]), int(facts["order"])
+        allowed = ch["limits_before"]["past"]
+        m, cur_ch, tries = new, ch, 0
+        for f in MEND_PAST_SIZES:
+            bad = _past_rows(m, np.arange(nk, len(m.elements)), order)
+            if not len(bad):
+                break
+            tries += 1
+            clus: set[int] = set()
+            for b in bad.tolist():
+                clus |= {e for e in grow(m, Region(frozenset([int(b)])), 2).elements if e >= nk}
+            rows = np.array(sorted(clus), np.int64)
+            ix = _Ix(m)
+            h = float(np.median(_edge_len(ix.X, ix.C[rows])))
+            got = _rebuild(m, cad, rows, target_m=h * f, mode="finer" if f < 1 else "coarser", core_rows=rows,
+                           surface=False, optimise=True)
+            if isinstance(got, str) or (~got[1]["kept"][:nk]).any():
+                continue                                       # it would reach a kept element: not this way
+            m2 = got[0]
+            f2 = dict(facts, X=_Ix(m2).X, PT_rows=np.zeros((0, 3), np.int64), Ptag=np.zeros(0, np.int64))
+            ch2 = _checks(mesh0, m2, f2, cad, core_rows, target_m)
+            ch2["gap_m"], ch2["gap_was_m"] = cur_ch["gap_m"], cur_ch["gap_was_m"]   # the surface is as it was
+            a1, a2 = cur_ch["limits_after"], ch2["limits_after"]
+            if (ch2["frozen_ok"] and ch2["conforming"] and a2["inverted"] <= a1["inverted"]
+                    and a2["past"] < a1["past"]):
+                m, cur_ch = m2, ch2
+            if cur_ch["limits_after"]["past"] <= allowed:
+                break
+        if m is new or cur_ch["limits_after"]["past"] > allowed:
+            return None
+        return m, cur_ch, tries
+    except Exception:  # noqa: BLE001 - not mended: refused as before
+        return None
 
 
 # ------------------------------------------------------------------------------------------------ the tools
