@@ -2285,6 +2285,20 @@ def _mesh(workspace) -> int:
                 improving.append({"stage": "quality_pass", "name": "reshaping stretched elements",
                                   "changed": f"{sum(int(r.get('mended') or 0) for r in shaped)} reshaped in place"})
         TIMES.log(ws, "detail", improving=improving)
+        # VER-mark18: "better quality here" - the straight elements inside each such mark reshaped in place
+        mark_q: list = []
+        if meshed:
+            try:
+                from meshpipeline.engines import mark_rework as MRW
+                from meshpipeline.engines.gmsh import fea_mark_quality as FMQ
+                q_marks = FMQ.quality_marks(MRW.read_asks(ws))
+                if q_marks:
+                    mark_q = FMQ.improve(gmsh, q_marks, scale)
+                    for r in mark_q:
+                        print(f"[GMSH-FEA] mark {r.get('ordinal')}: worst element {r.get('worst_before')} -> "
+                              f"{r.get('worst_after')}, {r.get('moved', 0)} point moves ({FMQ.RULE})", file=sys.stderr)
+            except Exception as exc:  # noqa: BLE001 - the mesh stays as it was, said
+                print(f"[GMSH-FEA] the marked elements were not reshaped: {exc}", file=sys.stderr)
         order = int((plan.get("element") or {}).get("order") or 2)
         settled: dict = {"straightened": 0, "set_aside": [], "cusp_places_m": [], "cusp_elements": 0,
                          "micro_used": [], "micro_elements": 0}
@@ -2521,6 +2535,8 @@ def _mesh(workspace) -> int:
             **({"fea_tiny": tiny_out} if tiny_out else {}),
             # MESH-mmg-1: what the MMG post-pass did, volume by volume
             **({"fea_mmg": mmg} if mmg else {}),
+            # VER-mark18: the elements reshaped at each mark asking better quality
+            **({"fea_mark_quality": mark_q} if mark_q else {}),
             "fea_bad_surfaces": traced,
             "fea_bad_faces": face_names_of(traced, face_tags),
             # PLAN-fea-17: the invalid elements' surfaces that are FUSED INTERFACES (a bonded assembly)

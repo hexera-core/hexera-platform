@@ -69,6 +69,8 @@ MAX_RAY_TRIANGLES = 5_000_000
 PAYLOAD = (*P.STAGED_SOLIDS, "cad_face_names.json", P.PLAN_FILE, "gmsh_spec.json", "assembly.brep", "assembly.json",
            # LAD-fea-11: the parts an earlier pass meshed, kept for this one
            "fea_kept_parts.msh", "fea_kept_parts.json",
+           # VER-mark18: the marks of the notes (engines/mark_rework.FILE), for a mark asking better quality
+           "mark_asks.json",
            # PLAN-fea-34 / MESH-mmg-1: the user's requirements read from the notes (engines/mesh_requirements.FILE).
            # The mesh job's adapter reads them to measure each asked-for limit and to aim the MMG pass; without
            # this file in the payload neither happened on the cloud mesher (dev-areen 11 Nov, job a8cc1718:
@@ -759,6 +761,12 @@ async def read_requirements(ws: Path, state, *, job_id: str, run=None, publish=N
     read = await MS.decide(state or {}, route="fea", job_id=job_id, run=run, enabled=FA.FEA_AI, wait_s=ai_wait_s(run))
     sec = requirements_section(read, state)
     MR.write(ws, sec)
+    # VER-mark18: the marks of this run's notes kept for the mesher (a mark asking better quality is worked there)
+    try:
+        from meshpipeline.engines import mark_rework as MRW
+        MRW.write_asks(ws, (state or {}).get("user_notes") or [], None, sec.get("requirements"))
+    except Exception:  # noqa: BLE001 - a mark not kept is answered as not done after the mesh, never the run's end
+        logger.warning("the marks were not kept for the mesher", exc_info=True)
     if MR.strictness_unnamed(sec):
         # NOTE-14: a note on how strict the limits are that names none the user set: one fixed plain line on the
         # result, never a model's sentence (A6: "Treated the flexible note as guidance; all geometry remains present")
@@ -2315,6 +2323,7 @@ def built_remark(ws: Path, record: dict | None = None) -> None:
     words say the built count as well (a plan at the lowest valid sizes that built under the count is not said to
     have missed it)."""
     from meshpipeline.contracts.user_notes import record_remark
+    _quality_mark_rows(ws)
     try:
         plan = json.loads((ws / P.PLAN_FILE).read_text())
         cells = int(json.loads((ws / "quality.json").read_text()).get("cells") or 0)
@@ -2371,6 +2380,18 @@ def built_remark(ws: Path, record: dict | None = None) -> None:
         # size is held inside the spot on a solid; coarser is made on the whole face, and said)
         from meshpipeline.engines.mark_rework import add_results
         add_results(ws, MR.mark_rows(delivered, spot_kinds=("size",)))
+
+
+def _quality_mark_rows(ws: Path) -> None:
+    """VER-mark18: each mark asking better quality, its row from the mesher's record (quality.json). Never raises."""
+    try:
+        q = json.loads((ws / "quality.json").read_text())
+        if q.get("fea_mark_quality"):
+            from meshpipeline.engines.gmsh import fea_mark_quality as FMQ
+            from meshpipeline.engines.mark_rework import add_results
+            add_results(ws, FMQ.rows(q["fea_mark_quality"]))
+    except (OSError, ValueError, TypeError):
+        pass
 
 
 #: PLAN-fea-13: THE FILL RATE BY COMPLEXITY - elements per second of one native gmsh pass, at the
