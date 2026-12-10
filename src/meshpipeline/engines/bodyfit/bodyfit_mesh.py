@@ -2457,6 +2457,50 @@ def wrapped_layer_counts(V: np.ndarray, T: np.ndarray, spec: dict) -> np.ndarray
     return PL.stepped_count(H, sp)[np.asarray(T, np.int64)].max(axis=1)
 
 
+#: VER-mark10 built: the wall stage's record of the marks' first layers (engines/mark_rework reads it)
+LAYER_MARKS_FILE = "bodyfit_layer_marks.json"
+#: ...graded back to the plan's first layer over this many of the mark's radius beyond it
+LAYER_MARK_BAND = 1.0
+
+
+def layer_marks_at(spec: dict, V: np.ndarray) -> np.ndarray | None:
+    """VER-mark10 built: per wall node (mm) the share of its first layer asked at the marks (spec["layer_marks"]:
+    {centre_m, radius_m, factor}) - the smallest where marks overlap, graded back to 1 round each; None with none."""
+    from meshpipeline.engines.bodyfit import prism_layers as PL
+    out = None
+    for m in spec.get("layer_marks") or ():
+        f = float(m.get("factor") or 1.0)
+        r = float(m.get("radius_m") or 0.0) * MM
+        if not (0.0 < f < 1.0) or r <= 0:
+            continue
+        a = PL.first_scale_at(V, np.asarray(m["centre_m"], float) * MM, r, f, LAYER_MARK_BAND * r)
+        out = a if out is None else np.minimum(out, a)
+    return out
+
+
+def record_layer_marks(ws: Path, spec: dict, stack) -> None:
+    """Each layer mark's first layer as planned and as built on its wall nodes (median, mm) - never raises."""
+    try:
+        rows = []
+        for m in spec.get("layer_marks") or ():
+            c = np.asarray(m["centre_m"], float) * MM
+            r = float(m.get("radius_m") or 0.0) * MM
+            nodes = np.flatnonzero((np.linalg.norm(stack.V - c, axis=1) <= r) & (stack.s > 0))
+            row = {"id": m.get("id"), "ordinal": m.get("ordinal"), "factor": m.get("factor"), "nodes": int(len(nodes))}
+            if len(nodes):
+                built = stack.heights(nodes)[:, 1]
+                keep, stack.first_at = stack.first_at, None
+                try:
+                    plan = stack.heights(nodes)[:, 1]
+                finally:
+                    stack.first_at = keep
+                row.update(plan_first_mm=float(np.median(plan)), built_first_mm=float(np.median(built)))
+            rows.append(row)
+        (ws / LAYER_MARKS_FILE).write_text(json.dumps(rows, indent=1, default=float))
+    except Exception as exc:  # noqa: BLE001 - the record only; the stack is as built
+        print(f"[layers] the marks' first layers were not recorded ({type(exc).__name__})", flush=True)
+
+
 def layered_wall(ws: Path, spec: dict, rec: dict):
     """ROUTE P'S SEAM: the prism layer stack grown on the wall surface by our own rules (engines/bodyfit/prism_layers,
     LAD-cfd-19). `.filler_surface()` is the closed triangle surface (layer top + step sides + bare wall, facing into
@@ -2494,7 +2538,7 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
     stack = PL.build(V, T, first=first, growth=growth, n=n, rec=rec, floor=floor_mm(spec), bare_nodes=bare,
                      plan_scale=plan, keep_first=keep is not None, first_floor=keep if keep is not None else 1.0,
                      stepped=stepped, keep_count=keep_count, room_cap=room, top_profile=top_profile_of(spec),
-                     gap_cache=gap_cache, asked=asked)
+                     gap_cache=gap_cache, asked=asked, first_at=layer_marks_at(spec, V))
     got_said = rec.get("layers_said")
     said: dict = got_said if isinstance(got_said, dict) else {}
     if FEWER_LAYERS_ON[0] and not stepped and n >= 2 and float(said.get("covered_share", 1.0)) < FEWER_TRY_BELOW:
@@ -2505,7 +2549,8 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
         plan2 = (PL.local_plan_scale(V, T, first=first, growth=g2, n=n, stepped=True)
                  if spec.get("wrapped") and not room else None)
         stack2 = PL.build(V, T, first=first, growth=g2, n=n, rec=rec2, floor=floor_mm(spec), bare_nodes=bare,
-                          plan_scale=plan2, stepped=True, gap_cache=gap_cache, asked=asked)
+                          plan_scale=plan2, stepped=True, gap_cache=gap_cache, asked=asked,
+                          first_at=layer_marks_at(spec, V))
         take = prefer_fewer(said, rec2.get("layers_said") or {})
         note = fewer_note(said, rec2.get("layers_said") or {}, take)
         if take:
@@ -2516,6 +2561,8 @@ def layered_wall(ws: Path, spec: dict, rec: dict):
                 rec["growth_fit"] = gfit
             stack = stack2
         rec["fewer_layers"] = note
+    if stack.first_at is not None:
+        record_layer_marks(ws, spec, stack)
     if spec.get("wrapped") and n > 0:
         rec["first_cells"] = PL.first_cells(stack, first)
         try:

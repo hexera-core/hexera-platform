@@ -413,6 +413,11 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
             plan[MKS.PLAN_KEY] = marks
         ask.write(ws)
         CR.say_sync(ws, ask.lines())
+    # VER-mark10 built: a thinner first layer asked at a mark - the layers rebuilt there (mark_sizing.layer_marks)
+    from meshpipeline.engines.bodyfit import mark_sizing as MKS_L
+    lay_marks = MKS_L.layer_marks(ws, plan.get("first_m"))
+    if lay_marks:
+        plan["layer_marks"] = lay_marks
     return P.write_spec(ws, plan)
 
 

@@ -90,6 +90,33 @@ def plan_marks(ask, ws, box_m, wall_m: float) -> list[dict]:
     return out
 
 
+def layer_marks(ws, first_m) -> list[dict]:
+    """VER-mark10 built: the marks (engines/mark_rework's asks of this run) that ask a thinner first layer, as the wall
+    stage's layer_marks - {id, ordinal, centre_m, radius_m, factor (of the plan's first layer)}; [] with none (never
+    raises: an ask not planned here is still met or told after the mesher)."""
+    try:
+        from meshpipeline.application.mark_asks import asks_of
+        from meshpipeline.engines import mark_rework as MRW
+        out = []
+        for mk in MRW.read_asks(ws):
+            r = float(mk.get("radius_m") or 0.0)
+            if r <= 0 or not mk.get("center_m"):
+                continue
+            for a in asks_of(mk.get("ask")):
+                if a.get("kind") != "layers":
+                    continue
+                f = (float(a["first_factor"]) if a.get("first_factor") else
+                     float(a["first_mm"]) * 1e-3 / float(first_m) if a.get("first_mm") and first_m else None)
+                if f is not None and 0.0 < f < 1.0:
+                    out.append({"id": str(mk.get("local_id") or f"mark_{mk.get('ordinal')}"),
+                                "ordinal": mk.get("ordinal"), "centre_m": [float(x) for x in mk["center_m"]],
+                                "radius_m": r, "factor": f})
+        return out
+    except Exception:  # noqa: BLE001
+        logger.warning("layer marks not planned", exc_info=True)
+        return []
+
+
 def _tree(pts: np.ndarray):
     try:
         from scipy.spatial import cKDTree

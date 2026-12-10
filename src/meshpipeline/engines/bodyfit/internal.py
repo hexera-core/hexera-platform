@@ -1021,6 +1021,11 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
         record_remark(ws, said_c[:1].upper() + said_c[1:] + ".", by=CLEARANCE_REMARK)
     else:
         drop_remark(ws, by=CLEARANCE_REMARK)
+    # VER-mark10 built: a thinner first layer asked at a mark - the layers rebuilt there (mark_sizing.layer_marks)
+    from meshpipeline.engines.bodyfit import mark_sizing as MKS_L
+    lay_marks = MKS_L.layer_marks(ws, plan.get("first_m"))
+    if lay_marks:
+        plan["layer_marks"] = lay_marks
     return P.write_spec(ws, plan)
 
 

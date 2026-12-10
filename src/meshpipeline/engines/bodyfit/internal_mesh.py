@@ -1516,7 +1516,7 @@ def cap_inside_rings(P: np.ndarray, loops: list[np.ndarray], normal) -> tuple[np
     return xyz[~on], T
 
 
-def _stack_and_caps(X, allT, grp, n_ports, V, T, remap, h1, g, n, rec):
+def _stack_and_caps(X, allT, grp, n_ports, V, T, remap, h1, g, n, rec, first_at=None):
     """Route iP's stack and the triangles that close its filler surface at the openings: (stack, points (the stack's,
     then the caps' own), filler surface + caps, {sorted cap triangle: port}, port per point for the rim's prism sides
     (0: none)). Flat caps meet the stack in their plane (RIM_IN_PLANE); the others close as staged, their rims bare."""
@@ -1547,7 +1547,7 @@ def _stack_and_caps(X, allT, grp, n_ports, V, T, remap, h1, g, n, rec):
             idx0[inner0] = len(V) + np.arange(len(inner0))
             closing = (X[inner0], np.vstack([idx0[allT[grp == i + 1]] for i in bare_ports]))
         stack = PL.build(V, T, first=h1, growth=g, n=n, rec=rec, bare_nodes=bare, closing=closing, keep_first=False,
-                         meets=meets or None)
+                         meets=meets or None, first_at=first_at)
         Pp, F = stack.filler_surface()
         kept = [m["port"] for m in meets if any(np.array_equal(m["nodes"], k["nodes"]) for k in stack.meets or [])]
         if len(kept) != len(meets):
@@ -1724,7 +1724,13 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False, cubes: b
     remap[wn] = np.arange(len(wn))
     V, T = X[wn], remap[Tw]
     g, h1 = float(spec["layer_growth"]), float(spec["first_m"]) * MM
-    stack, Pall0, Fall, cap_keys, capof = _stack_and_caps(X, allT, grp, len(ports), V, T, remap, h1, g, n, rec)
+    # VER-mark10 built: a thinner first layer asked at a mark, built in the stack there (bodyfit_mesh.layer_marks_at)
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    first_at = BM.layer_marks_at(spec, V)
+    stack, Pall0, Fall, cap_keys, capof = _stack_and_caps(X, allT, grp, len(ports), V, T, remap, h1, g, n, rec,
+                                                          first_at=first_at)
+    if stack.first_at is not None:
+        BM.record_layer_marks(ws, spec, stack)
     used = np.unique(Fall)
     # the layers are grown: the fill is the step now, for the live line (engines/mesher_stage)
     from meshpipeline.engines.mesher_stage import note as note_stage
