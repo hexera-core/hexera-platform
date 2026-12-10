@@ -36,7 +36,7 @@ MODES = ("off", "on")
 def enabled() -> bool:
     """FEA_LOCAL_REWORK (settings/inventory, off by default), read when asked: on | off. Anything else is off."""
     from meshpipeline.settings.env import optional_env
-    return (optional_env(SETTING, "off") or "off").strip().lower() == "on"
+    return (optional_env("FEA_LOCAL_REWORK", "off") or "off").strip().lower() == "on"
 
 
 def local_asks(state: Mapping | None) -> list[dict] | None:
