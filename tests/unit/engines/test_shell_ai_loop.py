@@ -90,7 +90,7 @@ FIX = {"verdict": "fix", "tool": "remesh_free", "args": {"size_mm": 2.0}, "reaso
 
 def _run(tools, model, mesh=BAD, **kw):
     s = L.LoopSettings(budget_s=kw.pop("budget_s", 60.0), keep_pictures=False, overview=kw.pop("overview", False),
-                       examples=False)
+                       examples=False, stall_s=kw.pop("stall_s", 0.0), stall_per_element_s=0.0)
     return asyncio.run(L.run(mesh, None, geometry="ab" * 12, settings=s, toolbox=tools, call=model, **kw))
 
 
@@ -213,3 +213,21 @@ def test_the_overview_plan_is_kept_and_handed_to_each_decision():
     decide_text = model.seen[1][1]["content"][0]["text"]
     assert "The plan for the whole part: One tangle." in decide_text
     assert r.kept == 1
+
+
+class SlowTools(FakeTools):
+    def apply(self, mesh, cad, name, args):
+        import time
+        time.sleep(30)
+        return super().apply(mesh, cad, name, args)
+
+
+def test_a_stalled_tool_is_stopped_and_undone():
+    r = _run(SlowTools(CLEAN), Model(FIX, "better"), stall_s=1.0)
+    ev = r.log["events"][0]
+    assert ev["outcome"] == "undone" and "stalled" in ev["why"] and r.kept == 0
+
+
+def test_a_guarded_tool_call_returns_the_tools_answer():
+    got = L.guarded_apply(FakeTools(CLEAN), BAD, None, "remesh_free", {"region": frozenset({1})}, 20.0)
+    assert got.ok and got.mesh.n_elements == CLEAN.n_elements

@@ -71,6 +71,8 @@ class LoopSettings:
     second_look: bool = True         # ask the vision model before|after (off: the measures alone decide)
     overview: bool = True            # AILOOP-9: one look at the whole part first, for the plan and the order
     examples: bool = True            # show the model the reference sheets (labelled good and bad examples)
+    stall_s: float = 60.0            # a tool call still running after this long, plus stall_per_element_s for each
+    stall_per_element_s: float = 0.5  # element of its area, has stalled (a local redo takes about a second); 0: off
     keep_pictures: bool = True       # write the pictures next to the log
 
 
@@ -134,6 +136,55 @@ class RegionToolBox:
 
     def region_from_box(self, mesh, centre_xyz, u_dir, half_u_mm, half_v_mm):
         return self._rt.region_from_box(mesh, centre_xyz, u_dir, half_u_mm, half_v_mm)
+
+
+@dataclass
+class Stalled:
+    seconds: float
+
+
+def _child(conn, tb, mesh, cad, name, args) -> None:
+    try:
+        conn.send(tb.apply(mesh, cad, name, args))
+    except BaseException as exc:  # noqa: BLE001 - whatever happens, the parent hears of it
+        try:
+            conn.send(exc)
+        except Exception:  # noqa: BLE001
+            pass
+    finally:
+        conn.close()
+
+
+def guarded_apply(tb, mesh, cad, name: str, args: dict, limit_s: float):
+    """The tool call, in a forked child when `limit_s` > 0: its result, or Stalled when it gives no answer within
+    `limit_s` (the child is stopped). One stalled tool never stalls the loop. Without fork, a plain call."""
+    import multiprocessing as mp
+    import os
+    if limit_s <= 0 or not hasattr(os, "fork"):
+        return tb.apply(mesh, cad, name, args)
+    ctx = mp.get_context("fork")
+    rx, tx = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=_child, args=(tx, tb, mesh, cad, name, args), daemon=True)
+    proc.start()
+    tx.close()
+    stalled = False
+    try:
+        if not rx.poll(limit_s):
+            stalled = True
+            return Stalled(limit_s)
+        got = rx.recv()
+    except EOFError:
+        got = RuntimeError("the tool's process ended with no answer")
+    finally:
+        if not stalled:
+            proc.join(timeout=5)
+        if proc.is_alive():
+            proc.kill()
+            proc.join(timeout=5)
+        rx.close()
+    if isinstance(got, BaseException):
+        raise got
+    return got
 
 
 def _ids(region) -> list[int]:
@@ -433,7 +484,15 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
             else:
                 ev["four_sided"] = {"none": fs_note}
         try:
-            res = tb.apply(mesh, cad, dec.tool, {**_tool_args(dec, tb, region_obj, f.holes), **extra_args})
+            limit = (s.stall_s + s.stall_per_element_s * len(area)) if s.stall_s > 0 else 0.0
+            res = guarded_apply(tb, mesh, cad, dec.tool, {**_tool_args(dec, tb, region_obj, f.holes), **extra_args},
+                                limit)
+            if isinstance(res, Stalled):
+                ev["stalled"] = {"seconds": round(limit, 1), "elements": area}
+                logger.warning("shell AI loop: %s stalled on area %s (%d elements, over %.0f s)", dec.tool,
+                               region.label, len(area), limit)
+                res = type("R", (), {"ok": False, "note": f"the tool stalled (no answer after {limit:.0f} s on "
+                                                          f"{len(area)} elements) and was stopped"})()
         except Exception as exc:  # noqa: BLE001 - the hands never raise by contract; a broken one is an undo
             res = None
             ev["tool"] = {"ok": False, "note": f"the tool raised {type(exc).__name__}"}
