@@ -2707,8 +2707,6 @@ ZONE_TEMPLATE_KNOT_ROUGH = 1.0
 #: ... a loop with at most this many times the hole's own rim count sets the rim's count itself (no count change; a
 #: hole on a narrow floor between feature lines takes its small loop's count, the rings squeezed, not a template)
 ZONE_SAME_RATIO = 2.0
-#: ... each knot the zone leaves ON its loop (a node there without four elements round it) weighs this much more
-ZONE_LOOP_KNOT = 0.6
 #: ... the rim's spacing never finer than this share of the panel's element size (a loop setting the rim's count)
 ZONE_RIM_FINEST = 0.15
 #: ... the rows outside the rings are also tried smoothed (this many plain Laplace sweeps)
@@ -3236,7 +3234,7 @@ def _o_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
     for _ex, _lk, S, lp, O, cj, counts, extra_g, lkg in sorted(pre, key=lambda t: t[7])[:ZONE_LAID]:
         old = _zone_old_look(conn, ne_all, S, lp, uv, free_nodes)
         for got in _zone_grid(U, c, O, cj, counts, lp, uv, rings, h_out, m0, cap, mt):
-            looks.append((got[0] + extra_g + ZONE_LOOP_KNOT * lkg, got[4]["flaws"] + lkg, old, S, lp, got))
+            looks.append((got[0] + extra_g, got[4]["flaws"] + lkg, old, S, lp, got))
     for extra, lk_on, S, lp, O, cj, counts, _eg, _lg in pre[:ZONE_LAID]:
         M = len(lp)
         # (rim counts tried: the loop's own when near the hole's - one O-grid, no count change - half the loop's -
@@ -3246,7 +3244,7 @@ def _o_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
             if got is not None:
                 old = _zone_old_look(conn, ne_all, S, lp, uv, free_nodes)
                 # (its flaws: the template knots, triangles, those left on the loop, and its four corners)
-                looks.append((got[0] + extra + ZONE_LOOP_KNOT * lk_on, got[4]["flaws"] + lk_on + 4, old, S, lp, got))
+                looks.append((got[0] + extra, got[4]["flaws"] + lk_on + 4, old, S, lp, got))
     if not looks:
         return "every loop round the hole folds a quad when the rings are laid to it"
     looks.sort(key=lambda t: t[0])
@@ -3413,6 +3411,7 @@ def _o_zone_group(mesh, cad, rims: list[list[int]], rings: int, args) -> ToolRes
     K = 2 * ZONE_REACH
     seen: set[int] = set()
     cands = []
+    rough: dict = {}
     for th in th_kept:
         e1 = np.array([math.cos(th), math.sin(th)])
         e2 = np.array([-e1[1], e1[0]])
@@ -3438,6 +3437,16 @@ def _o_zone_group(mesh, cad, rims: list[list[int]], rings: int, args) -> ToolRes
                         if got is not None:
                             O, ci, rev = got
                             cands.append((S, list(lp[::-1]) if rev else list(lp), O, ci))
+                        elif len(rough) < ZONE_ROUGH_MAX:
+                            rough.setdefault(frozenset(lp), (S, lp))
+    if not cands:
+        # (a free-meshed area round the holes: the rough loops round them all, their four sharpest turns as corners,
+        # as for one hole)
+        for S, lp in rough.values():
+            got = _rough_corners(np.asarray([uv[v] for v in lp]))
+            if got is not None:
+                O, ci, rev = got
+                cands.append((S, list(lp[::-1]) if rev else list(lp), O, ci))
     if not cands:
         return ("no four-sided loop of the panel's mesh lines runs round the holes within "
                 f"{ZONE_REACH} elements")
