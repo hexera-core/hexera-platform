@@ -106,3 +106,54 @@ def test_hole_rings_round_a_square_hole():
     assert "2 full rings of 8 quads" in res.note
     bad = RT.apply_tool(mesh, None, "set_hole_rings", {"hole": rim, "rings": 6, "ring_width_mm": 3.0})
     assert not bad.ok and bad.mesh is mesh
+
+
+def test_rows_with_one_pair_of_sides_unequal_put_the_difference_in_one_row():
+    mesh = _plate(nx=8, ny=6, tri_block=((0, 0), (0, 0)))
+    # (the bottom row of a 4 x 4 block cut finer: its bottom edge gets 4 extra nodes)
+    X = list(mesh.xyz)
+    quads = [list(q) for q in mesh.quads]
+    C = np.asarray([mesh.xyz[q].mean(axis=0) for q in mesh.quads])
+    blk = [e for e in range(len(quads)) if 2 < C[e][0] < 6 and 1 < C[e][1] < 5]
+    keep = [q for e, q in enumerate(quads) if e not in blk]
+    below = [e for e in range(len(quads)) if 2 < C[e][0] < 6 and 0 < C[e][1] < 1]
+    newq = []
+    for e in below:
+        a, b, c, d = quads[e]
+        m1 = len(X)
+        X.append((mesh.xyz[a] + mesh.xyz[b]) / 2)
+        m2 = len(X)
+        X.append((mesh.xyz[d] + mesh.xyz[c]) / 2)
+        newq += [[a, m1, m2, d], [m1, b, c, m2]]
+    keep = [q for q in keep if q not in [quads[e] for e in below]] + newq
+    # (the block as triangles fanned from its rows, its bottom edge on the finer nodes)
+    xyz = np.asarray(X, dtype=float)
+    blkq = [quads[e] for e in blk]
+    tris = []
+    for a, b, c, d in blkq:
+        tris += [[a, b, c], [a, c, d]]
+    # (split the triangles touching the fine edge so the block's edge matches the fine nodes)
+    fine = {tuple(sorted((q[0], q[3]))) for q in newq} | {tuple(sorted((q[1], q[2]))) for q in newq}
+    out = []
+    for t in tris:
+        done = False
+        for k in range(3):
+            u, w = t[k], t[(k + 1) % 3]
+            mid = [i for i in range(len(X)) if i >= len(mesh.xyz) and np.allclose(xyz[i], (xyz[u] + xyz[w]) / 2)]
+            if mid:
+                o = t[(k + 2) % 3]
+                out += [[u, mid[0], o], [mid[0], w, o]]
+                done = True
+                break
+        if not done:
+            out.append(t)
+    assert fine
+    k = len(keep) + len(out)
+    m = ShellMesh(xyz=xyz, quads=np.asarray(keep), trias=np.asarray(out), wall=np.full(k, 2.0), mid=["M"] * k,
+                  part=["P"] * k)
+    ids = list(range(len(keep), k))
+    res = RT.apply_tool(m, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "remesh_rows", {"region": ids})
+    assert res.ok and res.frozen_ok, res.note
+    assert "at the 8-element side" in res.note
+    print(res.note)
+    assert res.after["trias"] <= 2

@@ -320,6 +320,10 @@ def region_boundary(mesh: ShellMesh, region) -> list[Loop]:
 
 #: a boundary node turning by at least this much (degrees, in the surface) is a corner
 CORNER_TURN_DEG = 45.0
+#: smoothing rounds tried on a refill that folded before it is refused
+FOLD_SMOOTH_ROUNDS = 10
+#: rows next to the longer side that take a count difference (refilled by gmsh with their edge nodes fixed)
+TRANSITION_ROWS = 2
 
 
 def split_region(mesh: ShellMesh, region, p0_xyz, p1_xyz) -> tuple[Region, Region]:
@@ -436,9 +440,9 @@ def _remesh_rows(mesh, cad, args) -> ToolResult:
     lp = loops[0]
     if len(lp.corners) < 4:
         return ToolResult(False, mesh, note=f"the region's boundary has {len(lp.corners)} corners; rows need four")
-    ci = sorted(lp.corners[:4])
     nodes = lp.nodes
     L = len(nodes)
+    ci = _four_corners(mesh, reg, lp)
     sides = [[nodes[(ci[k] + j) % L] for j in range((ci[(k + 1) % 4] - ci[k]) % L + 1)] for k in range(4)]
     m = [len(s) - 1 for s in sides]
     n_u, n_v = args.get("n_u"), args.get("n_v")
@@ -446,8 +450,7 @@ def _remesh_rows(mesh, cad, args) -> ToolResult:
         return ToolResult(False, mesh, note=f"the frozen boundary has {m[0]}/{m[2]} and {m[1]}/{m[3]} elements on "
                                             "opposite sides; other counts would move boundary nodes")
     if m[0] != m[2] or m[1] != m[3]:
-        return ToolResult(False, mesh, note=f"opposite sides have {m[0]} and {m[2]}, {m[1]} and {m[3]} elements; "
-                                            "rows with transition quads are not built yet")
+        return _rows_transition(mesh, cad, reg, sides, set(nodes))
     X = mesh.xyz
     B, R, T, Lf = (X[sides[0]], X[sides[1]], X[sides[2]][::-1], X[sides[3]][::-1])
 
@@ -493,6 +496,92 @@ def _remesh_rows(mesh, cad, args) -> ToolResult:
     gap = _gap(cad, P)
     return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, set(nodes), remap),
                       on_cad_gap_mm=gap, note=f"{len(reg)} elements replaced by {nu} x {nv} rows of quads")
+
+
+def _four_corners(mesh: ShellMesh, reg: frozenset[int], lp: Loop) -> list[int]:
+    """The loop's four corners for rows: of its sharp turns, the four whose flat-map quadrilateral is largest (a
+    staircase edge's inner steps are passed over); positions in lp.nodes, in loop order."""
+    import itertools
+    cand = lp.corners[:10]
+    if len(cand) <= 4:
+        return sorted(cand)
+    uv, _t = _flatten(mesh, reg)
+    U = np.asarray([uv[v] for v in lp.nodes])
+
+    def area(ix):
+        P = U[list(ix)]
+        return abs(0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1])))
+
+    return sorted(max(itertools.combinations(sorted(cand), 4), key=area))
+
+
+def _rows_transition(mesh, cad, reg: frozenset[int], sides: list[list[int]], frozen: set[int]) -> ToolResult:
+    """Rows when one pair of opposite sides differ: rows laid from the shorter side, every node kept; the one row
+    next to the longer side takes the difference (gmsh's quads with its nodes fixed: the fewest transition elements,
+    all in that one row along the edge)."""
+    m = [len(x) - 1 for x in sides]
+    if m[0] == m[2]:
+        sides, m = sides[1:] + sides[:1], m[1:] + m[:1]
+    if m[1] != m[3]:
+        return ToolResult(False, mesh, note=f"both pairs of opposite sides differ ({m[0]}/{m[2]}, {m[1]}/{m[3]}); "
+                                            "split the area first")
+    if m[0] < m[2]:
+        sides, m = sides[2:] + sides[:2], m[2:] + m[:2]
+    nu, nv = m[2], m[1]
+    if nv < 2:
+        return _remesh_free(mesh, cad, {"region": Region(reg)})
+    uv, tris = _flatten(mesh, reg)
+    Bf, R, T, Lf = (np.asarray([uv[v] for v in sides[0]]), np.asarray([uv[v] for v in sides[1]]),
+                    np.asarray([uv[v] for v in sides[2][::-1]]), np.asarray([uv[v] for v in sides[3][::-1]]))
+
+    def arc(P):
+        d = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+        return d / max(float(d[-1]), 1e-300)
+
+    sbf, st, sl, sr = arc(Bf), arc(T), arc(Lf), arc(R)
+    B = np.asarray([[np.interp(f, sbf, Bf[:, 0]), np.interp(f, sbf, Bf[:, 1])] for f in st])
+    key: dict[tuple[int, int], object] = {}
+    for j in range(1, nv + 1):
+        key[(0, j)], key[(nu, j)] = sides[3][::-1][j], sides[1][j]
+    for i in range(nu + 1):
+        key[(i, nv)] = sides[2][::-1][i]
+    pts = []
+    for j in range(1, nv):
+        for i in range(1, nu):
+            u, v = st[i], sl[j]
+            v = (1 - u) * sl[j] + u * sr[j]
+            p = ((1 - v) * B[i] + v * T[i] + (1 - u) * Lf[j] + u * R[j]
+                 - ((1 - u) * (1 - v) * B[0] + u * (1 - v) * B[-1] + u * v * T[-1] + (1 - u) * v * T[0]))
+            key[(i, j)] = ("ring", len(pts))
+            pts.append(p)
+    PU = np.asarray(pts).reshape(-1, 2)
+
+    def at(k):
+        return uv[k] if not isinstance(k, tuple) else PU[k[1]]
+
+    tr = min(TRANSITION_ROWS, nv - 1)
+    quads = [[key[(i, j)], key[(i + 1, j)], key[(i + 1, j + 1)], key[(i, j + 1)]]
+             for j in range(tr, nv) for i in range(nu)]
+    strip = ([(v, uv[v]) for v in sides[0]] + [(key[(nu, j)], at(key[(nu, j)])) for j in range(1, tr)]
+             + [(key[(i, tr)], at(key[(i, tr)])) for i in range(nu, -1, -1)]
+             + [(key[(0, j)], at(key[(0, j)])) for j in range(tr - 1, 0, -1)])
+    used = {k for q in quads for k in q} | {k for k, _u in strip}
+    keep_pts = sorted(k[1] for k in used if isinstance(k, tuple))
+    if len(keep_pts) != len(PU):
+        ren = {o: n_ for n_, o in enumerate(keep_pts)}
+        PU = PU[keep_pts]
+        quads = [[("ring", ren[k[1]]) if isinstance(k, tuple) else k for k in q] for q in quads]
+        strip = [(("ring", ren[k[1]]) if isinstance(k, tuple) else k, u_) for k, u_ in strip]
+    extra = _lift(mesh, uv, tris, PU) if len(PU) else np.zeros((0, 3))
+    got, why = _fill(mesh, cad, reg, [strip], uv, tris, None, extra_xyz=extra, extra_elems=(quads, ()))
+    if got is None:
+        return ToolResult(False, mesh, note=why + "; nothing changed")
+    out, new_ids, remap, P = got
+    nq = sum(1 for e in new_ids if e < len(out.quads))
+    return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, frozen, remap),
+                      on_cad_gap_mm=_gap(cad, P),
+                      note=f"{len(reg)} elements replaced by rows: {nu} along, {nv} across, {tr} row(s) at the "
+                           f"{m[0]}-element side taking the difference ({nq} quads, {len(new_ids) - nq} triangles)")
 
 
 def _gap(cad, P: np.ndarray) -> float | None:
@@ -716,11 +805,36 @@ def _fill(mesh, cad, reg: frozenset[int], loops_uv, uv, tris, size, extra_xyz=No
     conn = _conn(mesh)
     C = np.asarray([mesh.xyz[conn[e]].mean(axis=0) for e in reg])
     N = np.asarray([_normal(mesh.xyz[conn[e]]) for e in reg])
-    for c in quads + trias:
-        Pc = allX[c]
-        k = int(np.argmin(np.linalg.norm(C - Pc.mean(axis=0), axis=1)))
-        if _min_jac(Pc, N[k]) <= 0.05:
-            return None, "an element would fold on the surface (the area bends too much to lay flat)"
+    elems = quads + trias
+    ref = [N[int(np.argmin(np.linalg.norm(C - allX[c].mean(axis=0), axis=1)))] for c in elems]
+
+    def folded(Y):
+        return [i for i, c in enumerate(elems) if _min_jac(Y[c], ref[i]) <= 0.05]
+
+    bad = folded(allX)
+    if bad:
+        # (a fold left by laying the area flat is smoothed out first: gmsh's own nodes moved to their neighbours'
+        # middle on the surface, a few rounds; the edge and the rings stay)
+        free = set(range(n0 + len(extra_xyz), len(allX)))
+        nb: dict[int, set[int]] = {v: set() for v in free}
+        for c in elems:
+            for k_, v in enumerate(c):
+                if v in nb:
+                    nb[v] |= {c[k_ - 1], c[(k_ + 1) % len(c)]}
+        mv = sorted(free)
+        for _ in range(FOLD_SMOOTH_ROUNDS if mv else 0):
+            Y = allX.copy()
+            for v in mv:
+                Y[v] = np.mean(allX[sorted(nb[v])], axis=0)
+            if cad is not None:
+                Y[mv] = cad.project(Y[mv])
+            allX = Y
+            bad = folded(allX)
+            if not bad:
+                break
+        if bad:
+            return None, f"{len(bad)} element(s) would fold on the surface (the area bends too much to lay flat)"
+        P = allX[n0:]
     out, new_ids, remap = _rebuild(mesh, reg, P, quads, trias)
     return (out, new_ids, remap, P), ""
 
@@ -742,7 +856,8 @@ def _remesh_free(mesh, cad, args) -> ToolResult:
     return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, frozen, remap),
                       on_cad_gap_mm=_gap(cad, P),
                       note=f"{len(reg)} elements refilled: {nq} quads and {len(new_ids) - nq} triangles, the edge's "
-                           f"{len(frozen)} nodes kept")
+                           f"{len(frozen)} nodes kept" + (" (an odd number: one triangle at least)" if len(frozen) % 2
+                                                           else ""))
 
 
 # ------------------------------------------------------------------------------------------------ hole rings
@@ -834,7 +949,7 @@ def _not_built(what: str):
 _REGION = {"type": "Region | list[int]", "about": "the elements to redo (ids of the mesh passed in)"}
 REGION_TOOLS: dict[str, dict] = {
     "remesh_rows": {
-        "description": "Fill a four-sided area with straight rows of quads, its edge nodes kept where they are.",
+        "description": "Fill a four-sided area with straight rows of quads, its edge nodes kept where they are; when two opposite sides differ, the row along the longer one takes the difference.",
         "args": {"region": _REGION,
                  "n_u": {"type": "int | None", "default": None, "range": "1-200",
                          "about": "rows along the first side (default: what the frozen edge has)"},
