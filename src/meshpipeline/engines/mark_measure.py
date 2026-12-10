@@ -167,10 +167,24 @@ def change_words(where: str, direction: str, before: float | None, after: float 
             + (f"; {why}" if why else "") + ".")
 
 
+_FEATURE = {"hole": "a hole", "round": "a round edge", "fillet": "a round edge", "corner": "a sharp inside corner",
+            "edge": "a sharp edge", "wall_spot": "a thin spot", "hot_spot": "a stress spot", "mark_spot": "a marked spot"}
+
+
 def held_by(plan: Mapping | None, faces: Iterable[str], after: float | None) -> str:
     """What is known of why a place kept its size: the size the plan set there (its `finer` row on those faces) and
     that the mesher did not build it - never a guessed cause. "" when the plan set none there."""
     own = sorted(str(f) for f in faces or ())
+    # a feature of the face itself the rules keep finer (a hole, a round, a thin spot on it): it stays as it is
+    # (VER-mark22 takes only the OTHER faces' sizes off a face asked coarser), named in plain words
+    mine = [z for z in (plan or {}).get("zones") or [] if isinstance(z, Mapping) and not z.get("user")
+            and z.get("kind") not in (None, "part", "wall", "area") and set(own) & {str(f) for f in z.get("faces") or []}
+            and after and float(z.get("size_m") or 0.0) * 1000.0 < 0.9 * float(after)]
+    if mine:
+        k = min(mine, key=lambda z: float(z["size_m"]))
+        what = _FEATURE.get(str(k.get("kind")), "a small feature")
+        return (f"{what} on this face keeps its own finer size (about {_g(float(k['size_m']) * 1000.0)} mm), "
+                "so the face cannot be coarser all over")
     row = next((r for r in (plan or {}).get("finer") or [] if isinstance(r, Mapping)
                 and sorted(str(f) for f in r.get("faces") or []) == own and r.get("target_mm")), None)
     if row is None or not after:
