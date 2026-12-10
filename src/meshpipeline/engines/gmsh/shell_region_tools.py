@@ -103,12 +103,21 @@ class MidSurface:
 
     def project(self, P: np.ndarray) -> np.ndarray:
         """Each point's nearest point on the mid-surface (mm)."""
+        return self.nearest(P)[0]
+
+    def faces_at(self, P: np.ndarray) -> np.ndarray:
+        """The mid-surface face (gmsh tag) nearest each point."""
+        return self.nearest(P)[1]
+
+    def nearest(self, P: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Each point's nearest point on the mid-surface and that point's face."""
         gmsh = self._gmsh
         prev = gmsh.model.getCurrent() if gmsh.model.list() else None
         gmsh.model.setCurrent(self.model)
         try:
             P = np.atleast_2d(np.asarray(P, dtype=float))
             out = P.copy()
+            face = np.zeros(len(P), dtype=np.int64)
             for i, p in enumerate(P):
                 best, d_best = None, math.inf
                 lo = [(t, float(np.linalg.norm(np.maximum(0, np.maximum(b[:3] - p, p - b[3:]))))) for t, b in
@@ -119,10 +128,10 @@ class MidSurface:
                     q = np.asarray(gmsh.model.getClosestPoint(2, t, p.tolist())[0], dtype=float)
                     d = float(np.linalg.norm(q - p))
                     if d < d_best:
-                        best, d_best = q, d
+                        best, d_best, face[i] = q, d, t
                 if best is not None:
                     out[i] = best
-            return out
+            return out, face
         finally:
             if prev:
                 gmsh.model.setCurrent(prev)
@@ -140,6 +149,9 @@ class PlaneSurface:
         P = np.atleast_2d(np.asarray(P, dtype=float))
         return P - np.outer((P - self.o) @ self.n, self.n)
 
+    def faces_at(self, P: np.ndarray) -> np.ndarray:
+        return np.zeros(len(np.atleast_2d(P)), dtype=np.int64)
+
 
 # ------------------------------------------------------------------------------------------------ loading
 def load_run(run: str | Path) -> tuple[ShellMesh, MidSurface | None]:
@@ -147,6 +159,8 @@ def load_run(run: str | Path) -> tuple[ShellMesh, MidSurface | None]:
     from meshpipeline.engines import shell_writers as W
     run = Path(run)
     deck = run / "shell.bdf"
+    if not deck.exists() and (run / "mesh.npz").exists():
+        return _load_npz_run(run)
     rb = W.read_bdf(deck)
     head = deck.read_text(encoding="ascii", errors="replace")[:4000]
     scale = 1000.0 if re.search(r"UNITS: lengths and walls in metres", head) else 1.0
@@ -167,6 +181,29 @@ def load_run(run: str | Path) -> tuple[ShellMesh, MidSurface | None]:
         part=[part_of.get(e, "Part_1") for e in order])
     brep = run / "midsurface.brep"
     return mesh, (MidSurface(brep) if brep.exists() else None)
+
+
+def _brep_of(run: Path) -> Path | None:
+    for b in (run / "midsurface.brep", run / "_shell" / "midsurface.brep"):
+        if b.exists():
+            return b
+    return None
+
+
+def _load_npz_run(run: Path) -> tuple[ShellMesh, MidSurface | None]:
+    """A run kept as mesh.npz (xyz, quads, trias, mid per element) with its mid-surface in _shell/ (the fix loop's
+    lab runs): walls unknown (0), one part."""
+    z = np.load(run / "mesh.npz", allow_pickle=False)
+    xyz = np.asarray(z["xyz"], dtype=float)
+    if np.abs(xyz).max() < 20.0:
+        xyz = xyz * 1000.0
+    Q = np.asarray(z["quads"], dtype=np.int64).reshape(-1, 4)
+    T = np.asarray(z["trias"], dtype=np.int64).reshape(-1, 3)
+    k = len(Q) + len(T)
+    mid = [str(x) for x in z["mid"]] if "mid" in z.files else ["Mid"] * k
+    mesh = ShellMesh(xyz=xyz, quads=Q, trias=T, wall=np.zeros(k), mid=mid, part=["Part_1"] * k)
+    b = _brep_of(run)
+    return mesh, (MidSurface(b) if b is not None else None)
 
 
 def save_bdf(mesh: ShellMesh, path: str | Path, units: str = "m") -> dict:
@@ -324,6 +361,12 @@ CORNER_TURN_DEG = 45.0
 FOLD_SMOOTH_ROUNDS = 10
 #: rows next to the longer side that take a count difference (refilled by gmsh with their edge nodes fixed)
 TRANSITION_ROWS = 2
+#: smoothing rounds a free refill gets before it is returned (evens the sizes; never past a fold)
+FREE_SMOOTH_ROUNDS = 5
+#: a ring that does not fit is tried once more this much narrower (then one ring fewer)
+RING_NARROW = 0.6
+#: a result whose elements stand off the mid-surface by more than this share of their size is refused
+GAP_REFUSE = 0.2
 
 
 def split_region(mesh: ShellMesh, region, p0_xyz, p1_xyz) -> tuple[Region, Region]:
@@ -852,6 +895,9 @@ def _remesh_free(mesh, cad, args) -> ToolResult:
         return ToolResult(False, mesh, note=why + "; nothing changed")
     out, new_ids, remap, P = got
     frozen = {v for lp in loops for v in lp.nodes}
+    sm = _smooth(out, cad, {"region": new_ids, "iterations": FREE_SMOOTH_ROUNDS})
+    if sm.ok:
+        out = sm.mesh          # (the same elements and numbering: only inside nodes moved)
     nq = sum(1 for e in new_ids if e < len(out.quads))
     return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, frozen, remap),
                       on_cad_gap_mm=_gap(cad, P),
@@ -883,17 +929,42 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
     R = X[rim]
     spacing = float(np.mean(np.linalg.norm(np.roll(R, -1, axis=0) - R, axis=1)))
     w = float(args.get("ring_width_mm") or spacing)
+    why = ""
+    for k in range(rings, 0, -1):
+        for wk in (w, RING_NARROW * w):
+            got = _rings_try(mesh, cad, rim, k, wk, spacing, args)
+            if isinstance(got, ToolResult):
+                if k < rings or wk < w:
+                    got.note += f" ({k} of the {rings} rings asked fitted, {wk:.2f} mm wide, inside the hole's face)"
+                return got
+            why = why or got
+    return ToolResult(False, mesh, note=why + "; nothing changed")
+
+
+def _rings_try(mesh, cad, rim: list[int], rings: int, w: float, spacing: float, args) -> ToolResult | str:
+    """set_hole_rings at one count and width: the result, or why not."""
+    X = mesh.xyz
+    R = X[rim]
     conn = _conn(mesh)
     C = np.asarray([X[c].mean(axis=0) for c in conn])
     from scipy.spatial import cKDTree
     d_rim = cKDTree(R).query(C)[0]
     reg = frozenset(int(e) for e in np.nonzero(d_rim <= rings * w + 1.5 * spacing)[0])
     reg = grow(mesh, reg, 1).elements
+    if cad is not None and hasattr(cad, "faces_at") and not args.get("cross_features", False):
+        # (the area kept to the hole's own mid-surface face: the face of the elements on its rim)
+        conn_ = _conn(mesh)
+        on_rim = [e for e in reg if set(conn_[e]) & set(rim)]
+        F = np.asarray(cad.faces_at(np.asarray([X[conn_[e]].mean(axis=0) for e in on_rim])))
+        f0 = int(np.bincount(F - F.min()).argmax() + F.min())
+        ids = sorted(reg)
+        Fa = np.asarray(cad.faces_at(np.asarray([X[conn_[e]].mean(axis=0) for e in ids])))
+        reg = frozenset(e for e, f in zip(ids, Fa.tolist(), strict=True) if f == f0)
     loops = region_boundary(mesh, reg)
     holes = [lp for lp in loops if not lp.outer]
     if len(loops) != 2 or not any(set(lp.nodes) == set(rim) for lp in holes):
-        return ToolResult(False, mesh, note=f"the area round the hole meets {len(loops) - 1} other edges or holes; "
-                                            "use fewer or narrower rings")
+        return (f"the area round the hole meets {len(loops) - 1} other edges, feature lines or holes; use fewer "
+                "or narrower rings")
     outer = next(lp for lp in loops if lp.outer)
     uv, tris = _flatten(mesh, reg)
     U = np.asarray([uv[v] for v in rim])
@@ -916,7 +987,7 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
     inside = MPath(O)
     ring_uv = [U + k * w * nrm for k in range(1, rings + 1)]
     if not all(inside.contains_points(Z).all() for Z in ring_uv):
-        return ToolResult(False, mesh, note=f"{rings} rings of {w:.2f} mm do not fit inside the area round the hole")
+        return f"{rings} rings of {w:.2f} mm do not fit inside the area round the hole"
     n = len(rim)
     extra_uv = np.vstack(ring_uv)
     extra_xyz = _lift(mesh, uv, tris, extra_uv)
@@ -930,7 +1001,7 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
     sp = float(args.get("ring_width_mm") or 0) or None
     got, why = _fill(mesh, cad, reg, loops_uv, uv, tris, sp, extra_xyz=extra_xyz, extra_elems=(quads, ()))
     if got is None:
-        return ToolResult(False, mesh, note=why + "; nothing changed")
+        return why
     out, new_ids, remap, P = got
     frozen = set(outer.nodes) | set(rim)
     nq = sum(1 for e in new_ids if e < len(out.quads))
@@ -954,19 +1025,25 @@ REGION_TOOLS: dict[str, dict] = {
                  "n_u": {"type": "int | None", "default": None, "range": "1-200",
                          "about": "rows along the first side (default: what the frozen edge has)"},
                  "n_v": {"type": "int | None", "default": None, "range": "1-200",
-                         "about": "rows across (default: what the frozen edge has)"}},
+                         "about": "rows across (default: what the frozen edge has)"},
+                 "cross_features": {"type": "bool", "default": False,
+                                    "about": "let the area run across a feature line (a face edge or fillet line)"}},
         "run": _remesh_rows},
     "remesh_free": {
         "description": "Refill any area with mostly quads, its edge nodes kept where they are.",
         "args": {"region": _REGION, "size_mm": {"type": "float | None", "default": None, "range": "> 0",
-                                               "about": "element size (default: the edge's own spacing)"}},
+                                               "about": "element size (default: the edge's own spacing)"},
+                 "cross_features": {"type": "bool", "default": False,
+                                    "about": "let the area run across a feature line (a face edge or fillet line)"}},
         "run": _remesh_free},
     "set_hole_rings": {
         "description": "Rebuild the quad rings round one hole (any shape), blending into the mesh outside.",
         "args": {"hole": {"type": "list[int]", "about": "one or more node indices on the hole's rim"},
                  "rings": {"type": "int", "range": "1-4", "about": "full quad rings round the hole"},
                  "ring_width_mm": {"type": "float | None", "default": None, "range": "> 0",
-                                   "about": "width of each ring (default: the rim's own spacing)"}},
+                                   "about": "width of each ring (default: the rim's own spacing)"},
+                 "cross_features": {"type": "bool", "default": False,
+                                    "about": "let the area run across a feature line (a face edge or fillet line)"}},
         "run": _set_hole_rings},
     "split_region": {
         "description": "Cut an area in two along a line across the surface (to make rows on each side).",
@@ -976,9 +1053,61 @@ REGION_TOOLS: dict[str, dict] = {
     "smooth": {
         "description": "Even out the nodes inside an area (edge nodes kept), stopping before any element folds.",
         "args": {"region": _REGION, "iterations": {"type": "int", "default": 5, "range": "1-50",
-                                                   "about": "smoothing rounds"}},
+                                                   "about": "smoothing rounds"},
+                 "cross_features": {"type": "bool", "default": False,
+                                    "about": "let the area run across a feature line (a face edge or fillet line)"}},
         "run": _smooth},
 }
+
+
+def _one_face(mesh: ShellMesh, cad, reg: frozenset[int]) -> frozenset[int]:
+    """The region kept to one mid-surface face: the face most of its elements lie on, and of those elements the
+    connected piece holding most of them."""
+    conn = _conn(mesh)
+    ids = sorted(reg)
+    if not ids:
+        return reg
+    C = np.asarray([mesh.xyz[conn[e]].mean(axis=0) for e in ids])
+    F = np.asarray(cad.faces_at(C))
+    if len(set(F.tolist())) <= 1:
+        return reg
+    vals, cnt = np.unique(F, return_counts=True)
+    on = {e for e, f in zip(ids, F.tolist(), strict=True) if f == int(vals[int(np.argmax(cnt))])}
+    nb = _edge_elems(conn, on)
+    adj: dict[int, set[int]] = {e: set() for e in on}
+    for es in nb.values():
+        for a in es:
+            adj[a] |= set(es) - {a}
+    best: set[int] = set()
+    seen: set[int] = set()
+    for e in on:
+        if e in seen:
+            continue
+        comp, todo = set(), [e]
+        while todo:
+            x = todo.pop()
+            if x in seen:
+                continue
+            seen.add(x)
+            comp.add(x)
+            todo += list(adj[x] - seen)
+        if len(comp) > len(best):
+            best = comp
+    return frozenset(best)
+
+
+def _elem_gap(mesh: ShellMesh, cad, ids) -> float:
+    """SHMESH-182: the largest distance to the mid-surface at the new elements' centres and edge middles (the
+    nodes are on it by construction; what lies between them is the check)."""
+    conn = _conn(mesh)
+    P = []
+    for e in ids:
+        c = conn[int(e)]
+        X = mesh.xyz[c]
+        P.append(X.mean(axis=0))
+        P += [(X[k] + X[(k + 1) % len(c)]) / 2 for k in range(len(c))]
+    P = np.asarray(P, dtype=float)
+    return float(np.max(np.linalg.norm(cad.project(P) - P, axis=1))) if len(P) else 0.0
 
 
 def apply_tool(mesh: ShellMesh, cad, name: str, args: dict) -> ToolResult:
@@ -992,7 +1121,27 @@ def apply_tool(mesh: ShellMesh, cad, name: str, args: dict) -> ToolResult:
         args = dict(args or {})
         if "region" in spec["args"] and not _ids(args.get("region") or []):
             return ToolResult(False, mesh, note="the region is empty", before=before, after=before)
+        kept_note = ""
+        if ("region" in spec["args"] and cad is not None and hasattr(cad, "faces_at")
+                and not args.get("cross_features", False)):
+            reg0 = _ids(args["region"])
+            reg1 = _one_face(mesh, cad, reg0)
+            if reg1 != reg0:
+                kept_note = (f" (kept to one mid-surface face: {len(reg0) - len(reg1)} of the {len(reg0)} picked "
+                             "elements lie across a feature line and were left alone)")
+                args["region"] = Region(reg1)
         res = spec["run"](mesh, cad, args)
+        res.note += kept_note
+        if res.ok and cad is not None and res.touched:
+            res.on_cad_gap_mm = _elem_gap(res.mesh, cad, res.touched)
+            conn_n = _conn(res.mesh)
+            h = float(np.mean([np.linalg.norm(res.mesh.xyz[conn_n[e][k]] - res.mesh.xyz[conn_n[e][k - 1]])
+                               for e in res.touched for k in range(len(conn_n[e]))]))
+            if res.on_cad_gap_mm > GAP_REFUSE * h:
+                return ToolResult(False, mesh, on_cad_gap_mm=res.on_cad_gap_mm, before=before, after=before,
+                                  note=f"the new elements stand {res.on_cad_gap_mm:.2f} mm off the mid-surface between "
+                                       f"their nodes (over {GAP_REFUSE:.0%} of their {h:.2f} mm size); refused, "
+                                       "nothing changed")
     except Exception as exc:  # noqa: BLE001 - a tool that fails leaves the mesh as it was
         return ToolResult(False, mesh, note=f"the tool stopped ({type(exc).__name__}: {str(exc)[:120]}); nothing "
                                             "changed", before=before, after=before)

@@ -104,8 +104,29 @@ def test_hole_rings_round_a_square_hole():
     res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
     assert res.ok and res.frozen_ok, res.note
     assert "2 full rings of 8 quads" in res.note
-    bad = RT.apply_tool(mesh, None, "set_hole_rings", {"hole": rim, "rings": 6, "ring_width_mm": 3.0})
-    assert not bad.ok and bad.mesh is mesh
+    few = RT.apply_tool(mesh, None, "set_hole_rings", {"hole": rim, "rings": 6, "ring_width_mm": 3.0})
+    assert few.ok and "of the 6 rings asked fitted" in few.note     # (fewer, narrower rings: said)
+
+
+class _TwoFaces(RT.PlaneSurface):
+    """A flat plate whose mid-surface is two faces, split at x = 5 (a feature line)."""
+
+    def faces_at(self, P):
+        return (np.atleast_2d(P)[:, 0] > 5.0).astype(np.int64) + 1
+
+
+def test_a_refill_stays_on_one_face_unless_told_and_the_gap_is_measured_between_nodes():
+    mesh = _plate()
+    tri_ids = list(range(len(mesh.quads), mesh.n_elements))      # (cells x 3..7: across the line at x = 5)
+    cad = _TwoFaces((0, 0, 0), (0, 0, 1))
+    res = RT.apply_tool(mesh, cad, "remesh_free", {"region": tri_ids})
+    assert res.ok and "kept to one mid-surface face" in res.note
+    C = np.asarray([res.mesh.xyz[c].mean(axis=0) for c in RT._conn(res.mesh)])
+    assert all(C[e][0] < 5.0 for e in res.touched) or all(C[e][0] > 5.0 for e in res.touched)
+    both = RT.apply_tool(mesh, cad, "remesh_free", {"region": tri_ids, "cross_features": True})
+    assert both.ok and "kept to one" not in both.note
+    assert res.on_cad_gap_mm < 1e-9
+
 
 
 def test_rows_with_one_pair_of_sides_unequal_put_the_difference_in_one_row():
