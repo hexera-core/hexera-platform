@@ -2312,9 +2312,18 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
             adj.setdefault(b, []).append(a)
     if len(loops) == 2 and adj and all(len(w) == 2 for w in adj.values()):
         return _junction_ring(mesh, cad, reg, face, fs, loops, adj, args)
+    holes_in: list[list[int]] = []
     if len(loops) != 1:
-        return ToolResult(False, mesh, note=f"the region has {len(loops)} boundary loops; junction rows need one "
-                                            "(no hole inside), or two with the line closing round between them")
+        # (holes inside: kept as they are - the side they lie on is filled free round them; the outer loop is the
+        # one the line's two ends lie on)
+        ends0 = {v for v, w in adj.items() if len(w) == 1}
+        outer = [x for x in loops if ends0 & set(x.nodes)]
+        if len(outer) != 1 or len(ends0) != 2 or not ends0 <= set(outer[0].nodes):
+            return ToolResult(False, mesh, note=f"the region has {len(loops)} boundary loops; junction rows need one "
+                                                "(holes inside are kept when the line runs from the outer edge to the "
+                                                "outer edge), or two with the line closing round between them")
+        holes_in = [list(x.nodes) for x in loops if x is not outer[0]]
+        loops = outer
     lp = loops[0].nodes
     ends = sorted(v for v, w in adj.items() if len(w) == 1)
     bset = set(lp)
@@ -2378,6 +2387,22 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
         U = np.asarray([uv[v] for v in ch])
         cc = _chain_corners(U)
         parts.append((ch, cc, U))
+    # (which side each hole inside lies on: the face of the elements round it)
+    side_holes: list[list[list[int]]] = [[], []]
+    if holes_in:
+        ne_h = _node_elems(conn)
+        side_face = []
+        for ch, _cc, _U in parts:
+            fc = [face[e] for v in ch[1:-1] for e in ne_h.get(v, ()) if e in face]
+            side_face.append(max(set(fc), key=fc.count) if fc else None)
+        for hl in holes_in:
+            fc = [face[e] for v in hl for e in ne_h.get(v, ()) if e in face]
+            fh = max(set(fc), key=fc.count) if fc else None
+            ks = [k for k in range(2) if side_face[k] == fh]
+            if len(ks) != 1:
+                return ToolResult(False, mesh, note="a hole inside the region lies on the line between the faces (or its "
+                                                    "side is unclear); redo the hole first; nothing changed")
+            side_holes[ks[0]].append(hl)
     n_size = max(1.0, ln / max(h, 1e-9))
     shape = f"the line {ln:.0f} mm long (about {n_size:.0f} elements at the edge's spacing); " + ", ".join(
         f"side {k + 1} " + ("three-sided" if cc is None else
@@ -2466,7 +2491,7 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
         for k, (ch, cc, _U) in enumerate(parts):
             line = J[::-1] if k == 0 else J
             mine = []
-            if cc is not None:
+            if cc is not None and not side_holes[k]:
                 i, j = cc
                 pts: list = []
 
@@ -2534,7 +2559,7 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
                             note += " (it is the mesh's free edge)"
                         mine.append((0, quads_o, trias_o, Pl, note, drop, {("F", k, x): Fp[x] for x in range(len(Fp))},
                                      fz, past_o, _cells_in(g1[2])))
-            if cc is None:
+            if cc is None and not side_holes[k]:
                 c1 = _chain_corner(_U)
                 if c1 is not None:
                     pts4: list = []
@@ -2547,7 +2572,8 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
                                      set(), {}, set(), _flat_past(at4, got[0], got[1]), 3))
             if cc is None or not mine or min(o[8] + 10 * len(o[2]) for o in mine) > 0:
                 loop = list(ch) + line[1:-1]
-                got = _gmsh_fill([[(x, at_j(x)) for x in loop]], None)
+                got = _gmsh_fill([[(x, at_j(x)) for x in loop]] + [[(v, at_j(v)) for v in hl] for hl in side_holes[k]],
+                                 None)
                 if got is not None:
                     new_uv, Qk, Tk = got
 
@@ -2560,7 +2586,9 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
                     Qr, Tr = [[rk(x) for x in q] for q in Qk], [[rk(x) for x in t] for t in Tk]
                     mine.append((1, Qr, Tr, lifted(nuv),
                                  f"side {k + 1}: " + ("three-sided, " if cc is None else "")
-                                 + f"filled free with the line fixed ({len(Qk)} quads, {len(Tk)} triangles)",
+                                 + f"filled free with the line fixed ({len(Qk)} quads, {len(Tk)} triangles"
+                                 + (f"; round {len(side_holes[k])} hole(s) kept as they are" if side_holes[k] else "")
+                                 + ")",
                                  set(), {}, set(), _flat_past(at5, Qr, Tr), 0))
             if not mine:
                 bad = bad or f"side {k + 1} could not be filled"
@@ -2634,7 +2662,7 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
         if "far side resplit" in c[4]:              # (a resplit far side: its inner nodes are gone)
             ch, cc, _U = parts[k]
             gone |= set(ch[cc[0] + 1:cc[1]])
-    frozen = (set(lp) - gone) | fz
+    frozen = (set(lp) - gone) | fz | {v for hl in holes_in for v in hl}
     return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, frozen, remap),
                       on_cad_gap_mm=_gap(cad, P),
                       note=f"{len(reg)} elements over two faces redone together: the line between them laid as one "

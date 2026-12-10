@@ -459,6 +459,17 @@ def test_junction_rows_lay_the_line_again_and_rows_run_straight_through_it():
     assert not one.ok and one.mesh is mesh and "one mid-surface face" in one.note
 
 
+def test_junction_rows_keep_a_hole_inside_and_fill_its_side_round_it():
+    mesh = _ragged(nx=12, ny=8)
+    X, conn = mesh.xyz, RT._conn(mesh)
+    hub = int(np.argmin(np.linalg.norm(X[:, :2] - np.asarray([9.0, 4.0]), axis=1)))
+    keep = [e for e in range(mesh.n_elements) if hub not in conn[e]]       # (a hole round one node on the right)
+    cad = _TwoFacesLine((0, 0, 0), (0, 0, 1))
+    res = RT.apply_tool(mesh, cad, "junction_rows", {"region": keep})
+    assert res.ok and res.frozen_ok, res.note
+    assert "hole(s) kept as they are" in res.note and "laid as one mesh line" in res.note, res.note
+
+
 def test_junction_rows_resplit_a_far_side_to_the_lines_count_and_relay_the_row_beyond():
     from scipy.spatial import Delaunay
     rng = np.random.default_rng(4)
