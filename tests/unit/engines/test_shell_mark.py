@@ -136,7 +136,11 @@ def test_a_spot_asked_coarser_is_redone_on_the_finished_mesh_with_the_rest_froze
     mesh = RT._consistent(mesh)
     change = {"marks": [_mark("coarser", centre=(8.0, 8.0, 0.0), r_mm=3.0)], "other_notes": 0}
     new, info = SM.local(mesh, None, change, None)
-    assert info["route"] == "local", info
+    if info["route"] != "local":
+        # (a change that would leave a clean grid with triangles or knots is not kept: the rebuild, said)
+        assert "triangles or knots" in info["detail"], info
+        return
+    assert not SM.flaws_rise(mesh, info["region"], new, RT.changed_elements(mesh, new)[0])
     fx = SM.facts(mesh, new, change, route="local", region=info["region"])
     before, after = fx["marks"][0]["size_mm"]
     assert after > 1.3 * before

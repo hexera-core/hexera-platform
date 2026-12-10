@@ -585,6 +585,12 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
             continue
         new_ids, gone = RT.changed_elements(mesh, got.mesh)
         g = _grading(got.mesh, new_ids)
+        if flaws_rise(mesh, gone, got.mesh, new_ids):
+            # (more triangles or knots than stood there: the area one row wider and tried again)
+            last = "the change there would leave more triangles or knots than it had"
+            widen *= 1.4
+            reach *= 1.4
+            continue
         if best is None or g < best[0]:
             best = (g, got, gone)
         if g > STEP_MAX and not region and widen < 2.5:
@@ -604,6 +610,13 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
     return mesh, info
 
 
+def flaws_rise(before, gone, after, new_ids) -> bool:
+    """VER-shmark3: whether a change leaves more triangles, or more knots (inside nodes without four elements round
+    them), in the area it changed than that area had."""
+    from meshpipeline.engines.gmsh import shell_region_tools as RT
+    return RT._flaws_of(after, new_ids) > RT._flaws_of(before, gone)
+
+
 def local(mesh, cad, change: Mapping, record: Mapping | None = None) -> tuple[Any, dict]:
     """VER-shmark3: every mark of the change made on the finished mesh `mesh` (mm), its mid-surface `cad`. (the new mesh,
     {"route": "local", "marks": [...], "region": the finished mesh's element ids redone}) when every mark was made;
@@ -616,6 +629,12 @@ def local(mesh, cad, change: Mapping, record: Mapping | None = None) -> tuple[An
         base = mesh
         for m in change.get("marks") or []:
             new, info = _one_mark(cur, cad, m, mids)
+            if info.get("ok") and new is not cur:
+                from meshpipeline.engines.gmsh import shell_region_tools as RT
+                new_ids, gone = RT.changed_elements(cur, new)
+                if flaws_rise(cur, gone, new, new_ids):
+                    info = {**info, "ok": False,
+                            "note": "the change there would leave more triangles or knots than it had"}
             if not info.get("ok"):
                 return None, {"route": "rebuild", "why": "the area round a mark could not be redone on the finished "
                                                          "mesh, so the whole part was meshed again",
