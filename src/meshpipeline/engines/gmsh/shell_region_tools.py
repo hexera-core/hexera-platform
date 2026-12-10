@@ -34,7 +34,14 @@ Calls
   in the NEW mesh that the tool made or moved), frozen_ok (every node on the region's boundary is bit-identical before
   and after - checked here, never assumed; a tool whose result fails it returns not ok), on_cad_gap_mm (largest
   distance of a new or moved node to the mid-surface), note (plain words: what was done, or why not), and
-  before/after counts {quads, trias}.
+  before/after counts {quads, trias}. limits_before / limits_after: the elements of the whole mesh past Nastran's own
+  GEOMCHECK limits (the shell route's hard limits, shell_quality.NASTRAN_LIMITS: taper, skew, warp, min/max angle,
+  or not valid), {"past": n, "by_check": {"Q4_TAPER": n, ...}}. A result with more past than before is refused
+  (not ok, mesh unchanged, the counts in the note) unless the args hold allow_more_past=True. Every tool's new
+  nodes get the route's own limit mend (shell_quality.relax_past) first; set_hole_rings widens its refill until the
+  limits hold; template rows try more rows / 2:1 only / moved middle nodes until they hold.
+- Time: every gmsh fill runs in a child process with a time limit scaled to the area; a stall returns not ok with
+  the reason. A region of pieces that share no edge is redone piece by piece.
 - REGION_TOOLS: name -> {"description": plain words, "args": {arg: {"type", "range"/"default", "about"}}} - show it to
   the model as the menu. Region arguments are passed as a Region or a list of element ids. Tools that work on a whole
   strip (strip_rows) also return the elements they took as result.regions[0].
