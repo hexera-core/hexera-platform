@@ -146,7 +146,7 @@ def test_the_run_box_notes_the_wrap_with_where_on_every_path(tmp_path):
     st = {"cfd_wrap": {"tried": True, "engine": "snappy", "after": ["cfmesh"]}, "openfoam_workspace": str(tmp_path)}
     rung = cw.fact_record(cw.delivered(st))
     note = N.wrap_note(rung)
-    assert "0.4 mm from your CAD at the worst point near face 7" in note
+    assert "0.4 mm from your CAD at the worst point" in note and "face 7" not in note
     # an unwrapped mesh, and a clean file re-meshed from its own triangles, carry no such note
     assert not [r for r in N.quality_facts({"cells": 10, "max_non_ortho": 40.0}) if r["label"] == "Note"]
     assert N.wrap_note({"wrapped": False, "direct": True}) == ""

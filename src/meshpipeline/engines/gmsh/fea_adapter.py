@@ -452,7 +452,7 @@ def size_fields(gmsh, plan: dict, surfaces: set[int], face_tags: dict[str, list[
         return wide
     ids = reach_restricted(gmsh, ids, bounds, base, whole=whole) if whole else reach_restricted(gmsh, ids, bounds, base)
     if wide is not None:
-        ids = [*ids, wide]
+        ids = [*_off_coarse(gmsh, ids, plan.get("zones") or [], base, tags_of), wide]
     if len(ids) == 1:
         return ids[0]
     m = gmsh.model.mesh.field.add("Min")
@@ -506,6 +506,55 @@ def _coarse_field(gmsh, coarse: list[dict], base: float, g1: float, tags_of, bou
     wide = gmsh.model.mesh.field.add("Max")
     gmsh.model.mesh.field.setNumbers(wide, "FieldsList", laws)
     return wide
+
+
+#: VER-mark22: what of a face asked coarser the other sizes are kept off - "surface" (the face itself: its edges keep
+#: the sizes of the faces they also bound), "all" (its edges and corners too), "" (nothing: the Min of every field)
+COARSE_WINS_ON_ITS_FACE = "all"
+
+
+def _off_coarse(gmsh, ids: list[int], zones: list[dict], base: float, tags_of) -> list[int]:
+    """VER-mark22: A FACE ASKED COARSER IS SIZED BY THAT ASK ON ITS OWN SURFACE. Every other field is wrapped in a
+    Restrict over every entity but the coarser faces (IncludeBoundary off, so a listed volume does not bring its
+    faces back), and those faces do not take their sizes from their edges (gmsh's extend-from-boundary, this face
+    only). Measured on the c3 part (10 Dec): the wall sizes of the faces above and below a 31 mm side face (9.5 mm,
+    reaching 19 mm) covered all of it and held it at 9.3 mm whatever was asked. The volume keeps every size.
+    Only the USER'S coarser places (a picked face, a marked spot: zones carrying `user`) - a rules' zone above the base
+    (a hole's wall size) never takes the other sizes off its face."""
+    faces = {int(t) for z in zones if isinstance(z, dict) and z.get("user") and z.get("kind") in ("area", "mark_spot")
+             and float(z.get("size_m") or 0.0) > base * (1.0 + COARSE_MARGIN)
+             for f in z.get("faces") or [] for t in tags_of(f)}
+    if not faces or not ids or not COARSE_WINS_ON_ITS_FACE:
+        return ids
+    curves: set[int] = set()
+    points: set[int] = set()
+    if COARSE_WINS_ON_ITS_FACE == "all":
+        curves = {abs(int(t)) for f in faces
+                  for _d, t in gmsh.model.getBoundary([(2, f)], oriented=False, combined=False)}
+        points = {abs(int(t)) for c in curves
+                  for _d, t in gmsh.model.getBoundary([(1, c)], oriented=False, combined=False)}
+    lists = (("SurfacesList", [t for _d, t in gmsh.model.getEntities(2) if int(t) not in faces]),
+             ("CurvesList", [t for _d, t in gmsh.model.getEntities(1) if int(t) not in curves]),
+             ("PointsList", [t for _d, t in gmsh.model.getEntities(0) if int(t) not in points]),
+             ("VolumesList", [t for _d, t in gmsh.model.getEntities(3)]))
+    for f in sorted(faces):
+        try:
+            gmsh.model.mesh.setSizeFromBoundary(2, int(f), 0)
+        except Exception:  # noqa: BLE001 - an older gmsh: the fields alone
+            break
+    out = []
+    for fid in ids:
+        r = gmsh.model.mesh.field.add("Restrict")
+        gmsh.model.mesh.field.setNumber(r, "InField", int(fid))
+        for key, tags in lists:
+            if tags:
+                gmsh.model.mesh.field.setNumbers(r, key, [int(t) for t in tags])
+        try:
+            gmsh.model.mesh.field.setNumber(r, "IncludeBoundary", 0)
+        except Exception:  # noqa: BLE001 - a gmsh without the option includes no boundary
+            pass
+        out.append(r)
+    return out
 
 
 #: MESH-6: an entity's box (and a field's source box) is widened by this share of its own diagonal plus

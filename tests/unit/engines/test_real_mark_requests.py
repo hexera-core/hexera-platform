@@ -171,3 +171,25 @@ def test_a_mark_row_not_changed_is_not_done():
         MM.size_at = orig
     assert row["status"] == "not_done" and row["measured"][0]["before"] == 9.33
     assert row["said"].startswith("the face you picked: not changed") and "the plan set about 37 mm there" in row["said"]
+
+
+def test_a_face_held_by_its_own_hole_says_so_in_plain_words():
+    """VER-mark22: when a face asked coarser stays, the reason names the feature ON the face that holds it."""
+    plan = {"zones": [{"id": "H3", "kind": "hole", "faces": ["Face_2", "Face_11"], "size_m": 0.0019},
+                      {"id": "W1", "kind": "wall", "faces": ["Face_1"], "size_m": 0.0095}],
+            "finer": [{"id": "Pick_1", "faces": ["Face_2"], "target_mm": 18.7, "change": True, "coarser": True}]}
+    why = MM.held_by(plan, ["Face_2"], 9.3)
+    assert why.startswith("a hole on this face keeps its own finer size (about 1.9 mm)")
+    assert "H3" not in why and "Face" not in why
+    assert MM.held_by({"zones": plan["zones"][1:], "finer": plan["finer"]}, ["Face_2"], 9.3).startswith(
+        "the plan set about 19 mm there")
+
+
+def test_notes_with_a_mark_are_known_so_the_models_own_sentence_is_left_out():
+    """VER-mark21: with real c4's plan decision the model wrote "Applied the request for better quality on the
+    selected flat and round faces" while the measured quality row was not done; a run whose notes carry a mark says
+    what was done there only through the marks' measured rows."""
+    from meshpipeline.engines import fea_driver as FD
+    assert FD.marked_notes({"user_notes": [{"text": "better quality here", "mark": {"ordinal": 1}}]})
+    assert not FD.marked_notes({"user_notes": [{"text": "make the mesh a bit finer overall"}]})
+    assert not FD.marked_notes(None)

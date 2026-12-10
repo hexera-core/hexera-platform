@@ -80,3 +80,58 @@ def test_a_face_asked_coarser_than_the_base_is_coarser_and_the_rest_is_as_it_was
     assert after["far"] > 1.5 * before["far"]                          # coarser at the face asked
     assert after["fine"] == pytest.approx(before["fine"], rel=0.15)     # the fine face as it was
     assert after["middle"] == pytest.approx(before["middle"], rel=0.2)  # and the middle at the base
+
+
+def _side(g, mode: str) -> dict:
+    """VER-mark22: a 30 mm tall side face asked coarser between a top and a bottom face whose wall sizes (5 mm,
+    reaching 10 mm) cover all of it - the c3 part's Face 2 (dev, 10 Dec)."""
+    from meshpipeline.engines.gmsh import fea_adapter as FA
+    g.model.occ.addBox(0, 0, 0, 0.1, 0.1, 0.03)
+    g.model.occ.synchronize()
+    box = {t: g.model.getBoundingBox(2, t) for _d, t in g.model.getEntities(2)}
+    side = next(t for t, b in box.items() if b[3] < 1e-4)                       # x = 0
+    top = next(t for t, b in box.items() if b[2] > 0.03 - 1e-4)
+    bottom = next(t for t, b in box.items() if b[5] < 1e-4)
+    zones = [{"id": "W1", "kind": "wall", "faces": [f"Face_{top}"], "size_m": 0.005, "reach_m": 0.01},
+             {"id": "W2", "kind": "wall", "faces": [f"Face_{bottom}"], "size_m": 0.005, "reach_m": 0.01},
+             {"id": "UP1", "kind": "area", "faces": [f"Face_{side}"], "size_m": 0.04, "reach_m": 0.0,
+              "user": "Pick_1"}]
+    was = FA.COARSE_WINS_ON_ITS_FACE
+    FA.COARSE_WINS_ON_ITS_FACE = mode
+    try:
+        g.option.setNumber("Mesh.MeshSizeMax", 0.02)
+        bg = FA.size_fields(g, {"base_size_m": 0.02, "growth": P.GROWTH, "zones": zones},
+                            {t for _d, t in g.model.getEntities(2)})
+        g.model.mesh.field.setAsBackgroundMesh(bg)
+        g.model.mesh.generate(2)
+    finally:
+        FA.COARSE_WINS_ON_ITS_FACE = was
+    tags, xyz, _ = g.model.mesh.getNodes()
+    xyz = np.asarray(xyz).reshape(-1, 3)
+    idx = np.zeros(int(tags.max()) + 1, dtype=np.int64)
+    idx[tags] = np.arange(len(tags))
+
+    def mean_edge(t):
+        _e, n = g.model.mesh.getElementsByType(2, t)
+        p = xyz[idx[np.asarray(n).reshape(-1, 3)]]
+        return float(np.mean([np.linalg.norm(p[:, a] - p[:, b], axis=1) for a, b in ((0, 1), (1, 2), (2, 0))]))
+    return {"side": mean_edge(side), "top": mean_edge(top)}
+
+
+def test_a_face_asked_coarser_is_not_held_by_the_wall_sizes_of_the_faces_beside_it(g):
+    held = _side(g, "")
+    g.clear()
+    g.model.add("again")
+    freed = _side(g, "all")
+    assert held["side"] < 0.009                                  # before: the walls' 5 mm held it
+    assert freed["side"] > 1.5 * held["side"]                    # now: coarser, as asked
+    assert freed["top"] == pytest.approx(held["top"], rel=0.2)   # the faces beside it keep their size
+
+
+def test_a_rules_zone_above_the_base_takes_nothing_off_its_face(g):
+    """Only the user's coarser places: a rules' wall zone over the base (no `user`) leaves the Min as it was."""
+    from meshpipeline.engines.gmsh import fea_adapter as FA
+    g.model.occ.addBox(0, 0, 0, 0.1, 0.1, 0.03)
+    g.model.occ.synchronize()
+    zones = [{"id": "W7", "kind": "wall", "faces": ["Face_1"], "size_m": 0.05, "reach_m": 0.0}]
+    assert FA._off_coarse(g, [1, 2], zones, 0.02, lambda n: [int(str(n).split("_")[1])]) == [1, 2]

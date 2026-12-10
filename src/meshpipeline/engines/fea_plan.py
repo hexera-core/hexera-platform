@@ -1028,8 +1028,8 @@ def words(record: Mapping, plan: Mapping) -> list[str]:
         lead = (f"Walls: {counted} elements through every wall, as your notes ask." if counted
                 else f"Walls: at least {WALL_ELEMENTS} elements through every wall.")
         out.append(f"{lead} {len(walls)} face(s) sit on "
-                   f"walls thin enough to need it; the thinnest, {thin['thickness_m'] * 1e3:.3g} mm under "
-                   f"{thin['faces'][0]}, gets {thin['size_m'] * 1e3:.3g} mm elements.")
+                   f"walls thin enough to need it; the thinnest, {thin['thickness_m'] * 1e3:.3g} mm thick, gets "
+                   f"{thin['size_m'] * 1e3:.3g} mm elements.")
     spots_thin = [z for z in zs if z["kind"] == "wall_spot" and z["size_m"] < plan["base_size_m"]]
     if spots_thin:
         t = min(spots_thin, key=lambda z: z["thickness_m"])
@@ -1225,9 +1225,10 @@ def crossed_words(zs: list[dict], *, why: str) -> list[str]:
     if walls:
         w = _thinnest(walls, ("wall", "wall_spot")) or walls[0]
         got = float(w["thickness_m"]) / float(w["size_m"])
+        # never a face's own id ("52.4 mm under Face_2", 10 Dec): the wall is said by its thickness
         out.append(f"Because of {why}, {len(walls)} wall(s) get fewer than {WALL_ELEMENTS} elements through them; the "
-                   f"thinnest, {float(w['thickness_m']) * 1e3:.3g} mm under {(w.get('faces') or [w['id']])[0]}, gets about "
-                   f"{got:.2g} across, so bending stress in those walls is less accurate.")
+                   f"thinnest, {float(w['thickness_m']) * 1e3:.3g} mm thick, gets about "
+                   f"{got:.2g} elements across, so bending stress in those walls is less accurate.")
     curves = [z for z in zs if z.get("crossed") == "PLAN-fea-7"]
     if curves:
         c = min(curves, key=lambda z: QUARTER * float(z.get("radius_m") or 0.0) / float(z["size_m"]))
@@ -1252,14 +1253,34 @@ def crossed_words(zs: list[dict], *, why: str) -> list[str]:
         c = min(held, key=lambda z: float(z.get("radius_m") or 0.0))
         out.append(f"{len(held)} small curve(s) were kept finer than asked - at {VALID_PER_QUARTER} elements per "
                    f"quarter-turn - because coarser elements there cannot be built valid (the smallest, radius "
-                   f"{float(c.get('radius_m') or 0.0) * 1e3:.3g} mm on {(c.get('faces') or [c['id']])[0]}, gets "
-                   f"{float(c['size_m']) * 1e3:.3g} mm elements).")
+                   f"{float(c.get('radius_m') or 0.0) * 1e3:.3g} mm, gets {float(c['size_m']) * 1e3:.3g} mm elements).")
     return out
+
+
+def _one_part(plan: Mapping) -> bool:
+    """True when the model is a single part: no assembly, no face named Part_k_Face_j, at most one part sized whole."""
+    if plan.get("assembly"):
+        return False
+    zs = [z for z in plan.get("zones") or [] if isinstance(z, Mapping)]
+    sizes = {k: v for k, v in (plan.get("user_sizes") or {}).items() if isinstance(v, Mapping)}
+    faces = [str(f) for z in zs for f in z.get("faces") or []] + [str(f) for v in sizes.values()
+                                                                   for f in v.get("faces") or []]
+    if any(_part_key(f) for f in faces):
+        return False
+    parts = {str(z["part"]) for z in zs if z.get("part")} | {str(k) for k, v in sizes.items() if not v.get("faces")}
+    return len(parts) <= 1
+
+
+def _part_said(v: Mapping, pid: str, one: bool) -> str:
+    """A part as the user knows it: its own name from the file, else "your part" on a one-part model - never the
+    internal "Part_1" (owner, 10 Dec) - else its id among the others."""
+    return str(v.get("name") or "") or ("your part" if one else str(pid))
 
 
 def user_words(plan: Mapping) -> list[str]:
     """PLAN-fea-29 in plain words: each part the user sized, what it got, and what that leaves short."""
     sizes = plan.get("user_sizes") or {}
+    one = _one_part(plan)
     finer = plan.get("finer")
     if finer is None and sizes:
         from meshpipeline.engines.fea_part_sizes import finer_outcomes
@@ -1280,7 +1301,7 @@ def user_words(plan: Mapping) -> list[str]:
                           if z.get("user") == pid and z.get("kind") in ("part", "area")),
                          0.5 * (float(v["min_m"]) + float(v["max_m"])))
             finer = float(v["scale"]) < 1.0
-            out.append(f"You asked for {'finer' if finer else 'coarser'} elements on {v.get('name') or pid}: its own "
+            out.append(f"You asked for {'finer' if finer else 'coarser'} elements on {_part_said(v, pid, one)}: its own "
                        f"size is {'halved' if finer else 'doubled'}, from {float(v.get('rule_m') or 0) * 1e3:.3g} mm to "
                        f"{got_m * 1e3:.3g} mm; " + ("what was already finer there keeps its size." if finer else
                                                    "walls, rounds and hot spots keep the sizes their accuracy needs."))
@@ -1299,7 +1320,7 @@ def user_words(plan: Mapping) -> list[str]:
         finer_area = next((str(areas[str(z["user"])].get("name") or z["user"]) for z in
                            sorted(inside, key=lambda z: float(z["size_m"])) if built < finest * (1 - 1e-6)), "")
         rng = f"{lo * 1e3:.3g} mm" if abs(hi - lo) < 1e-12 else f"{lo * 1e3:.3g}-{hi * 1e3:.3g} mm"
-        said = [str(sizes[i].get("name") or i) for i in ids[:8]]
+        said = [_part_said(sizes[i], i, one) for i in ids[:8]]
         asked = ""
         # FEAREQ-new3: a size the parts reader read is said in the user's own words, never as the range held round it
         # ("You asked for 1-3 mm elements" for "2 mm elements")
@@ -1344,8 +1365,10 @@ def user_words(plan: Mapping) -> list[str]:
         out.append(line)
     user_zones = [z for z in zs if z.get("user")]
     out.extend(crossed_words(user_zones, why="the sizes you asked for"))
-    out.append("Where a part you sized meets another, the sizes blend over a short distance, so a few elements "
-               "there are finer.")
+    if not one:
+        # said only where there IS another part: on a single part it named parts the model does not have (10 Dec)
+        out.append("Where a part you sized meets another, the sizes blend over a short distance, so a few elements "
+                   "there are finer.")
     return out
 
 
@@ -1578,6 +1601,14 @@ def _base_why(plan: Mapping) -> str:
     if (plan.get("target") or {}) and float(plan.get("scale") or 1.0) != 1.0:
         return "sized to the element count you asked for"
     if plan.get("user_sizes") and user_base(plan["user_sizes"]) is not None:
+        whole = [v for v in plan["user_sizes"].values() if isinstance(v, Mapping) and not v.get("faces")]
+        scales = {float(v["scale"]) for v in whole if v.get("scale")}
+        if whole and len(scales) == 1 and all(v.get("scale") for v in whole):
+            # PLAN-fea-36: "finer" / "coarser" with no number asked no size: "from the sizes you asked for" beside a
+            # "make the mesh a bit finer overall" named a size nobody gave (owner, 10 Dec)
+            k = scales.pop()
+            step = "half" if abs(k - 0.5) < 1e-9 else "twice" if abs(k - 2.0) < 1e-9 else f"{k:.2g} times"
+            return f"{step} the size the rules give, as you asked for {'finer' if k < 1 else 'coarser'} elements"
         return "from the sizes you asked for"
     # WORD-tmp8 (S01-2): "a tenth of the part" read as a tenth of a side (18 mm on a 111 x 90 x 110 mm part): it is a
     # tenth of the part's DIAGONAL, said with the diagonal

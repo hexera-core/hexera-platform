@@ -278,6 +278,13 @@ def _changed_area(v: Mapping, faces: set[str], zones: list, whole: Mapping[str, 
                 for f in sorted(faces)]
     last, last_low = max(per_face), min(per_face)
     target = last * scale
+    measured = float(v.get("last_m") or 0.0)
+    if measured > 0:
+        # VER-mark23: the size the delivered mesh REALLY had there (with_measured), not the rules' plan rebuilt - an AI
+        # refinement or a neighbour's size it had is not in the rules. "Finer" is finer than both (half what it had,
+        # and never over the rules' own half); "coarser" is the asked step of what it had
+        target = min(target, measured * scale) if scale < 1.0 else measured * scale
+        last = last_low = measured
     floored = scale < 1.0 and floor_m > 0 and target < floor_m * (1 - 1e-9)
     if floored:
         # never coarser than it was: a spot already at or under the floor keeps its size
@@ -289,7 +296,32 @@ def _changed_area(v: Mapping, faces: set[str], zones: list, whole: Mapping[str, 
             "there_low_m": float(f"{last_low:.6g}"), "around_m": float(f"{whole_m:.6g}"), "yours": yours,
             "kept": False, "quote": v.get("quote") or "", "rest": bool(v.get("rest")), "faces": sorted(faces),
             "name": v.get("name") or "", **{k: v[k] for k in _MARKED if k in v},
+            **({"last_measured": True} if measured > 0 else {}),
             **({"spot_m": v["spot_m"]} if v.get("spot_m") else {})}
+
+
+#: VER-mark23
+RULE_MEASURED_LAST = "VER-mark23"
+
+
+def with_measured(scaled: Mapping[str, Mapping], measure) -> dict:
+    """VER-mark23: each place asked finer or coarser on a delivered mesh (`change_of`, with faces) given the size that
+    mesh really had there - `measure(job, faces, spot)` in mm (engines/mark_measure.size_at on the job's delivered
+    mesh; the spot's ball for a spot asked finer), kept as `last_m`. A place not measured keeps the rules' rebuilt
+    size (_changed_area). Changes nothing it is given."""
+    out = {}
+    for k, v in (scaled or {}).items():
+        v = dict(v)
+        if measure is not None and v.get("change_of") and v.get("faces") and v.get("scale") is not None:
+            spot = v.get("spot_m") if v.get("spot_m") and float(v["scale"]) < 1.0 else None
+            try:
+                mm = measure(str(v["change_of"]), [str(f) for f in v["faces"]], spot)
+            except Exception:  # noqa: BLE001 - not measured: the rules' size, as before
+                mm = None
+            if mm and float(mm) > 0:
+                v["last_m"] = float(mm) / 1000.0
+        out[k] = v
+    return out
 
 
 def floor_words(row: Mapping) -> str:
@@ -396,4 +428,4 @@ def decisions(ps: Mapping | None) -> list[dict]:
 
 __all__ = ["CONSUMER", "RULE", "SCALES", "decide", "decisions", "edge_asks", "finer_outcomes", "finer_words", "names_edges",
            "part_of_faces", "part_table",
-           "per_part", "resolve_scales", "section", "settled", "sizes_of", "told", "with_picks", "words"]
+           "per_part", "resolve_scales", "section", "settled", "sizes_of", "told", "with_measured", "with_picks", "words"]

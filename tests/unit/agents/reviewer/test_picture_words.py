@@ -32,6 +32,16 @@ def test_a_viewer_tools_picture_reads_as_a_person_says_it(tool, args, words):
     assert caption_for(tool, args) == words
 
 
+def test_the_previews_own_group_names_never_reach_a_caption():
+    """10 Dec (real console): "Free, angled view" and "Without free" - "free" is the FEA preview's one outer-surface
+    group, a word the customer never gave."""
+    assert caption_for("go_to_coordinates", {"patch_name": "free", "preset": "iso"}) == "Outer surface, angled view"
+    assert caption_for("toggle_patch", {"patch_name": "free", "visible": True}) == "Outer surface shown"
+    say = Captioner()
+    say("go_to_coordinates", {"patch_name": "free", "preset": "iso"})
+    assert "free" not in say("zoom", {"factor": 2}).lower()
+
+
 def test_a_tool_that_draws_nothing_has_no_caption_and_no_caption_names_a_tool():
     assert caption_for("submit_findings", {}) == ""
     for tool in ("zoom_to_region", "move_camera", "rotate_camera", "inspect_region", "toggle_patch"):

@@ -306,6 +306,13 @@ def _review_notes(final_result) -> list[str]:
         return []
 
 
+def _mark_results(final_result) -> list[dict]:
+    """VER-mark12: the durable record's row per mark of a change, as the console reads it; [] for an old or malformed
+    record, or a run that is no change."""
+    rows = final_result.get("mark_results") if isinstance(final_result, dict) else None
+    return [dict(r) for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
 def _review_asks(final_result) -> dict | None:
     from meshpipeline.application.final_result import asks_of
     try:
@@ -438,6 +445,7 @@ async def get_job(job_id: uuid.UUID, owner_id: str = Depends(owner_dep),
             review_concerns=_review_concerns(_fr_dict),
             review_asks=_review_asks(_fr_dict),
             review_notes=_review_notes(_fr_dict),
+            mark_results=_mark_results(_fr_dict),
             # a string or nothing: a row from before the column carries none, and a test double must
             # not be able to smuggle an object into the wire contract
             cancel_reason=(job.cancel_reason if isinstance(getattr(job, "cancel_reason", None), str)

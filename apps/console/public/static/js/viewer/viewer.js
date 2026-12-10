@@ -199,7 +199,9 @@ export async function openViewer(job,anchorEl,opts){
   // page) the viewer opens inline after its anchor, as it always did.
   const _wb=document.getElementById('workbench'),_app=document.getElementById('app');
   if(opts.replaces){const was=viewCamera(opts.replaces);if(was)_carried[job]=was;
-    delete _views[opts.replaces];document.getElementById('viewer-'+opts.replaces)?.remove();}
+    delete _views[opts.replaces];document.getElementById('viewer-'+opts.replaces)?.remove();
+    // its "Mesh | Repair" switch and repair result go with it: left behind, the new mesh showed two tab bars (10 Dec)
+    ['rr-tabs-','repair-'].forEach(p=>document.getElementById(p+opts.replaces)?.remove());}
   if(_wb&&_app&&opts.takeover!==false){
     _wb.querySelectorAll('.viewer').forEach(v=>{v.hidden=true;});
     _wb.appendChild(box);

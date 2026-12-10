@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from meshpipeline.contracts import quality_limits as _QL
@@ -269,26 +269,42 @@ def reason_words(reason: str | None) -> str:
     return f"{line[:1].upper()}{line[1:]}".rstrip(".") if line else ""
 
 
-def _face_words(name: Any) -> str:
-    """A CAD face name as a person reads it: "Part_2_Face_14" -> "face 14", "inlet_wall" -> "inlet wall"."""
-    t = re.sub(r"^part_?\d+_", "", str(name or "").strip(), flags=re.I)
-    m = re.match(r"^face_?(\d+)$", t, re.I)
-    return f"face {m.group(1)}" if m else t.replace("_", " ").strip()
+#: a CAD face's OWN name, never said to the user: "Face_12", "Part_2_Face_14", "Region_3" (owner, 10 Dec: "next near
+#: face 12" named a face no screen shows; the face picker says "flat 143 x 112 mm face")
+_FACE_ID = re.compile(r"^(?:part_?\d+_)?(?:face|region)_?\d+$", re.I)
 
 
-def where_words(places: Iterable[Any] | None) -> str:
-    """WHERE ON THE PART, in plain words: " near face 14", " near face 14 and 2 other places" - from places that carry
-    the CAD face nearest them (`face`); '' when none does."""
-    faces = list(dict.fromkeys(w for w in (_face_words(p.get("face")) for p in (places or [])
-                                            if isinstance(p, dict) and p.get("face")) if w))
+def _face_words(place: Mapping[str, Any]) -> str:
+    """A place's CAD face as the face picker names it to the user: the plain words its producer wrote (`where`: "the
+    flat face, 143 × 112 mm", cad/face_map.plain_label), or a named boundary ("inlet_wall" -> "inlet wall"). '' for
+    a bare face id, which no screen shows."""
+    said = " ".join(str(place.get("where") or "").split())
+    if said:
+        return said
+    name = str(place.get("face") or "").strip()
+    return "" if not name or _FACE_ID.match(name) else name.replace("_", " ").strip()
+
+
+def _place_key(place: Mapping[str, Any]) -> str:
+    return str(place.get("face") or place.get("where") or "")
+
+
+def where_words(places: Iterable[Any] | None, *, count: bool = True) -> str:
+    """WHERE ON THE PART, in plain words: " near the flat face, 143 × 112 mm", " near the round face, Ø15 mm and 2
+    other places" - from places that carry their face in words (`where`); a place known only by its face's id is
+    counted, never named: " at 4 spots" (`count`; nothing for one). '' when no place is given."""
+    got = [p for p in (places or []) if isinstance(p, Mapping) and _place_key(p)]
+    n = len({_place_key(p) for p in got})
+    faces = list(dict.fromkeys(w for w in (_face_words(p) for p in got) if w))
     if not faces:
-        return ""
-    rest = len(faces) - 1
-    return f" near {faces[0]}" + (f" and {rest} other place{'s' if rest > 1 else ''}" if rest else "")
+        return f" at {n} spots" if count and n > 1 else ""
+    rest = n - 1
+    return f" near {faces[0]}" + (f" and {rest} other place{'s' if rest > 1 else ''}" if rest > 0 else "")
 
 
 def mended_line(mended: dict | None) -> str:
-    """LAD-fea-19's mend in one line: "Mended 113 elements in place near face 14". '' when nothing was mended."""
+    """LAD-fea-19's mend in one line: "Mended 113 elements in place near the flat face, 40 × 25 mm". '' when nothing
+    was mended."""
     m = mended if isinstance(mended, dict) else {}
     k = int(_num(m.get("elements")) or 0)
     if k <= 0:
@@ -405,6 +421,14 @@ def _num(v) -> float | None:
         return None
 
 
+def wall_across(tw: float) -> str:
+    """The thinnest wall in elements across it, ONE number and one wording on every screen (owner, 10 Dec: the chat
+    said "2 elements thick" beside the panel's "2.6 elements across"): "2.6 elements across", "1 element across" -
+    one decimal, as the result panel shows it (ui/js/viewer/result_panel.js)."""
+    n = round(float(tw), 1)
+    return f"{n:g} element{'' if n == 1 else 's'} across"
+
+
 def count_noun(q: dict | None) -> str:
     """What a mesh's measured count counts, in the user's word, from the executor's record (as quality_line reads
     it): "shell elements" for a shell mesh, "elements" for any other FEA mesh, "cells" for a flow mesh."""
@@ -423,8 +447,6 @@ def quality_line(q: dict | None, past_limits: list[str] | None = None) -> str | 
     misses (good only when there is none). CFD: cells, worst non-orthogonality and skewness;
     `past_limits` the verdict's VER-2 rows the mesh misses - "good" only when it is given and
     empty (VER-26), never from the angle and skewness alone."""
-    from math import floor
-
     q = q if isinstance(q, dict) else {}
     fea: dict = q["fea"] if isinstance(q.get("fea"), dict) else {}
     sicn, no, sk = _num(q.get("min_sicn")), _num(q.get("max_non_ortho")), _num(q.get("max_skewness"))
@@ -446,8 +468,7 @@ def quality_line(q: dict | None, past_limits: list[str] | None = None) -> str | 
             bits.append(f"worst element {worst:.3g} (1 is perfect)")
         tw = _num(fea.get("through_wall_min"))
         if tw is not None:
-            bits.append(f"every wall at least {max(1, floor(tw))} elements thick" if tw >= 2
-                        else f"the thinnest wall {tw:.2g} elements thick")
+            bits.append(f"the thinnest wall {wall_across(tw)}")
         if not bits:
             return None
         # THE VERDICT'S OWN LIMITS (demo dry run, 2 Nov: the line said "Quality looks good ... worst
@@ -486,8 +507,6 @@ def quality_facts(q: dict | None, *, worst_limit: float | None = None) -> list[d
     """THE REVIEW'S NUMBERS, the same kinds on every route (owner, 6 Dec): the count, the worst element against its
     limit, and the thinnest wall in elements (FEA, shells) or the wall layers (CFD) - receipt rows {label, value, why}
     the run box shows as its "Reviewing the mesh" facts. From the executor's own record only; [] when it has none."""
-    from math import floor
-
     q = q if isinstance(q, dict) else {}
     fea: dict = q["fea"] if isinstance(q.get("fea"), dict) else {}
     cells = int(_num(q.get("cells")) or 0)
@@ -508,8 +527,7 @@ def quality_facts(q: dict | None, *, worst_limit: float | None = None) -> list[d
                                                                   if worst_limit else " (1 is perfect)"))
         tw = _num(fea.get("through_wall_min"))
         if tw is not None:
-            row("Thinnest wall", f"Thinnest wall {max(1, floor(tw)) if tw >= 1 else round(tw, 1):g} "
-                                 f"element{'' if 0 < tw < 2 else 's'} thick")
+            row("Thinnest wall", f"Thinnest wall {wall_across(tw)}")
         # the measured notes, each saying where (the run box lists them under "The reviewer noted")
         for t in review_notes(q):
             row("Note", t)
@@ -563,7 +581,7 @@ def wrap_note(w: dict | None) -> str:
     if not w.get("wrapped"):
         return ""
     far = _num(w.get("wall_to_file_max_mm"))
-    where = where_words(w.get("places"))
+    where = where_words(w.get("places"), count=False)
     spots = int(_num(w.get("bare_spots")) or 0)
     said = "Built on a wrapped surface laid over your CAD, not on your exact faces"
     if far:

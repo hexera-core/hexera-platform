@@ -84,6 +84,24 @@ def test_the_base_size_row_gives_its_real_reason():
     assert P._base_why(_plan(base_size_m=0.124)) == "a tenth of the part's diagonal (1,240 mm)"
     assert P._base_why(_plan(target={"asked": 500_000}, scale=0.45)) == "sized to the element count you asked for"
     assert P._base_why(_plan(user_sizes={"Part_1": {"min_m": 0.001, "max_m": 0.003}})) == "from the sizes you asked for"
+    # 10 Dec: "finer overall" with no number asked no size - the base says what it is, never "the sizes you asked for"
+    finer = {"Part_1": {"min_m": 0.00691, "max_m": 0.00691, "scale": 0.5, "rule_m": 0.0138}}
+    assert P._base_why(_plan(user_sizes=finer)) == "half the size the rules give, as you asked for finer elements"
+    coarser = {"Part_1": {"min_m": 0.02, "max_m": 0.02, "scale": 2.0}}
+    assert P._base_why(_plan(user_sizes=coarser)) == "twice the size the rules give, as you asked for coarser elements"
+
+
+def test_a_one_part_model_is_never_called_part_1_nor_told_of_parts_it_does_not_have():
+    """10 Dec (real console, cs_00005044): "You asked for finer elements on Part_1" and "Where a part you sized meets
+    another" on a model of one part."""
+    finer = {"Part_1": {"min_m": 0.00691, "max_m": 0.00691, "scale": 0.5, "rule_m": 0.0138}}
+    words = " ".join(P.user_words(_plan(user_sizes=finer)))
+    assert "You asked for finer elements on your part: its own size is halved" in words
+    assert "Part_1" not in words and "meets another" not in words
+    # an assembly keeps both: each part by its own name (or id among the others) and the blend where parts meet
+    two = {"Part_1": {"min_m": 0.002, "max_m": 0.002, "name": "bracket"}, "Part_2": {"min_m": 0.004, "max_m": 0.004}}
+    words = " ".join(P.user_words({**_plan(), "user_sizes": two}))
+    assert "on bracket" in words and "Part_2" in words and "meets another" in words
 
 
 def test_the_review_never_says_the_brief_passes_over_missed_asks():

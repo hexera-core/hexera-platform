@@ -1077,10 +1077,13 @@ _WHOLE = re.compile(r"\b(?:global(?:ly)?|whole|overall|everywhere|entire|all\s+o
 
 
 def picked_where(faces) -> str:
-    """The place as the user saw it: "the face you picked (Face 12 · round Ø15 mm)"."""
-    labels = [str(f.get("label") or f.get("id") or "") for f in faces or ()]
-    head = "the face you picked" if len(labels) == 1 else f"the {len(labels)} faces you picked"
-    return f"{head} ({'; '.join(labels[:3])}{'; ...' if len(labels) > 3 else ''})"
+    """The place as the user saw it, in the face picker's own words: "the face you picked (the round face, Ø15 mm)";
+    a face known only by its id is not named ("the face you picked")."""
+    from meshpipeline.cad.part_words import face_said
+    faces = list(faces or ())
+    said = [w for w in (face_said(str(f.get("label") or "")) for f in faces) if w]
+    head = "the face you picked" if len(faces) == 1 else f"the {len(faces)} faces you picked"
+    return f"{head} ({'; '.join(said[:3])}{'; ...' if len(said) > 3 else ''})" if said else head
 
 
 def _carrying(notes) -> list[tuple[str, list]]:

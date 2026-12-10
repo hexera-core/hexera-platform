@@ -766,9 +766,11 @@ th,td{border-color:var(--border)}
 .v-up:hover{border-color:var(--border-strong)}
 .v-btn.v-tool{height:30px;background:rgba(5,5,5,.74);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
   font-size:var(--fs-sm)}
+/* a near-solid backing: over a light mesh the faint text on a see-through pill could not be read (10 Dec) */
 .v-hint,.v-count{bottom:12px;padding:5px 10px;border:0;border-radius:var(--r-md);
-  background:rgba(5,5,5,.66);color:var(--text-faint);font:var(--fs-sm)/1.3 var(--sans)}
-.v-hint{left:12px;max-width:calc(100% - 180px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  background:rgba(5,5,5,.86);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);
+  color:var(--text-muted);font:var(--fs-sm)/1.3 var(--sans)}
+.v-hint{left:12px;max-width:calc(100% - 180px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
 .v-count{right:12px;color:var(--text-muted);font-variant-numeric:tabular-nums}
 /* "Colour by": under the toolbar with room to spare, the toolbar's touch-size buttons included */
 .v-heatctl{left:12px;top:66px;padding:6px 10px;border:1px solid var(--border);border-radius:var(--r-md);

@@ -29,13 +29,20 @@ MAX_CHARS = 34
 
 _FACE = re.compile(r"^(?:part_?\d+_)?face_?(\d+)$", re.IGNORECASE)
 _REGION = re.compile(r"^(slice|nearwall)_([xyz])(?:_centre)?$", re.IGNORECASE)
+#: the preview's OWN group names, never the user's: an FEA preview draws the whole outer surface as one group named
+#: "free" (engines/fea_review.ONE_PREVIEW_GROUP) beside the volume's "solid" - "Free, angled view" read as a word the
+#: customer never gave (owner, 10 Dec)
+OWN_GROUPS = {"free": "Outer surface", "solid": "Whole part"}
 
 
 def _name(raw: Any) -> str:
-    """A boundary or region name as a person reads it: 'car_wall' -> 'Car wall', 'Part_1_Face_3' -> 'Face 3'."""
+    """A boundary or region name as a person reads it: 'car_wall' -> 'Car wall', 'Part_1_Face_3' -> 'Face 3', the
+    preview's own 'free' -> 'Outer surface'."""
     s = str(raw or "").strip()
     if not s:
         return ""
+    if s.lower() in OWN_GROUPS:
+        return OWN_GROUPS[s.lower()]
     m = _FACE.match(s)
     if m:
         return f"Face {m.group(1)}"
@@ -124,5 +131,5 @@ def cad_caption(view_id: str) -> str:
     return CAD_VIEWS.get(str(view_id or ""), "CAD vs mesh")
 
 
-__all__ = ["CAD_VIEWS", "Captioner", "MAX_CHARS", "RELATIVE", "OPENING", "OPENING_CAD", "PRESETS", "cad_caption", "caption_for",
-           "opening_caption", "region_words"]
+__all__ = ["CAD_VIEWS", "Captioner", "MAX_CHARS", "OWN_GROUPS", "RELATIVE", "OPENING", "OPENING_CAD", "PRESETS",
+           "cad_caption", "caption_for", "opening_caption", "region_words"]

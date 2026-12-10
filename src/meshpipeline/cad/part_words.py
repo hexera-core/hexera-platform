@@ -768,6 +768,25 @@ def _unit_of(mm: float, quote: str) -> tuple[float, str]:
     return float(mm), "mm"
 
 
+#: a CAD face's own id, which no screen shows the user: "Face_9", "Face 9", "Part_2_Face_3", "Region 4"
+_FACE_ID = re.compile(r"^(?:part[ _]?\d+[ _])?(?:face|region)[ _]?\d+$", re.I)
+
+
+def face_said(label: str) -> str:
+    """A picked face in the words the face picker gives the user: its label ("Face 9 · flat 143 × 112 mm") said
+    plainly, "the flat face, 143 × 112 mm" (cad/face_map.plain_label); a label that is only the face's id ("Face_9")
+    is no name the user knows: ''."""
+    from meshpipeline.cad.face_map import plain_label
+    s = " ".join(str(label or "").split())
+    if not s or _FACE_ID.match(s):
+        return ""
+    said = plain_label(s)
+    if said != s:
+        return said
+    head, sep, _rest = s.partition(" · ")
+    return "" if sep and _FACE_ID.match(head) else s
+
+
 def with_picks(ps: Mapping | None, req: Mapping | None, surface) -> dict:
     """NOTE-17: the reading `ps` with each size typed with faces picked on the model (engines/mesh_requirements
     .bind_picks: a `local` entry with `faces` and their `sigs`) as an area of its own, `Pick_n` (`feature`, its
@@ -811,23 +830,25 @@ def with_picks(ps: Mapping | None, req: Mapping | None, surface) -> dict:
             ok = fm is not None and sig is not None and FM.same_face(fm, f, dict(sig))
             (kept if ok else gone).append(f)
         for f in gone:
-            label = labels[ids.index(f)] if ids.index(f) < len(labels) and labels[ids.index(f)] else f
-            dropped.append(f'"{quote}": the face you picked ({label}) {GONE_WORDS}')
+            label = labels[ids.index(f)] if ids.index(f) < len(labels) and labels[ids.index(f)] else ""
+            said = face_said(label)
+            dropped.append(f'"{quote}": {said or "the face you picked"} {GONE_WORDS}')
         if not kept or fm is None:
             continue
         import numpy as np
         sel = np.isin(fm.label, [fm.names.index(f) for f in kept])
         pts = fm.xyz[np.unique(fm.tris[sel])].astype(float) * 1000.0
         diag = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0))) if len(pts) else 0.0
-        shown = [labels[ids.index(f)] if ids.index(f) < len(labels) and labels[ids.index(f)] else f for f in kept]
-        where = (f"the face you picked ({shown[0]})" if len(kept) == 1 else
-                 f"the {len(kept)} faces you picked ({'; '.join(shown[:3])}{'; ...' if len(shown) > 3 else ''})")
-        if e.get("marked"):
-            # VER-18: a spot marked on the delivered mesh for a second look, not a face picked at the plan step
-            where = f"the spot you marked ({'; '.join(shown[:2])}{'; ...' if len(shown) > 2 else ''})"
-        elif e.get("spot_m"):
-            # VER-mark13: a spot marked by a click on a finished mesh - the spot, on the face it lies on
-            where = f"the spot you marked on {shown[0]}"
+        # each face as the face picker names it to the user ("the flat face, 143 × 112 mm"), never its own id
+        # ("Face 9 · flat 143 × 112 mm" reached the chat, 10 Dec); a face known only by its id is not named
+        shown = [s for s in (face_said(labels[ids.index(f)] if ids.index(f) < len(labels) else "") for f in kept) if s]
+        listed = f" ({'; '.join(shown[:3])}{'; ...' if len(shown) > 3 else ''})" if shown else ""
+        where = ((shown[0] if shown else "the face you picked") if len(kept) == 1 else
+                 f"the {len(kept)} faces you picked{listed}")
+        if e.get("marked") or e.get("spot_m"):
+            # VER-18: a spot marked on the delivered mesh for a second look; VER-mark13: a spot marked by a click on a
+            # finished mesh - the spot, on the face it lies on
+            where = "the spot you marked" + (f" on {' and '.join(shown[:2])}" if shown else "")
         row = {"id": pid, "feature": True, "kind": "picked", "name": where, "in_part": _part_of(kept[0]),
                "faces": len(kept), **({"diag_mm": _g(diag)} if diag > 0 else {})}
         ask = _PICK_ASK.get(str(e.get("what") or "size"), "size")

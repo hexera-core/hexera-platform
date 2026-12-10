@@ -198,9 +198,9 @@ def test_the_report_holds_the_walls_to_the_count_asked():
     assert row["label"] == "Elements through the thinnest wall (2 planned; read to within 10%)" and row["limit"] == 1.8
     assert VL.through_wall_planned({"through_wall_asked": 3}) == (3, 2.7, ", as your notes ask")
     keys = dict(RPT._key_numbers({"surface": {"fea": {"through_wall": {"ok": True, "min": 5.0, "needed": 5}}}}))
-    assert keys["Walls"] == "every wall at least 5 elements thick"
+    assert keys["Walls"] == "thinnest wall 5 elements across"
     keys = dict(RPT._key_numbers({"surface": {"fea": {"through_wall": {"ok": False, "min": 4.2, "needed": 5}}}}))
-    assert keys["Walls"] == "thinnest wall 4.2 elements thick, 5 planned"
+    assert keys["Walls"] == "thinnest wall 4.2 elements across, 5 planned"
     # the plan's control carries the count asked, which the adapter hands the report
     knobs = {"zones": [], "growth": 1.3, "gentle": False}
     req, _d, _na = _read("5 elements through the thickness",
