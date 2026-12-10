@@ -692,27 +692,37 @@ def _remesh_rows(mesh, cad, args) -> ToolResult:
             return ToolResult(False, mesh, note="the four corners given are not four different nodes on the region's "
                                                 "edge")
         ci = sorted(nodes.index(v) for v in given)
-    elif len(lp.corners) == 3:
-        ci = sorted(lp.corners)
-        return _rows_tri(mesh, cad, reg, [[nodes[(ci[k] + j) % L] for j in range((ci[(k + 1) % 3] - ci[k]) % L + 1)]
-                                          for k in range(3)], set(nodes))
-    elif len(lp.corners) < 4:
-        return ToolResult(False, mesh, note=f"the region's boundary has {len(lp.corners)} corners; rows need four "
-                                            "(or three: a Y of three blocks)")
     else:
-        ci = _four_corners(mesh, reg, lp)
-        res = _rows_at(mesh, cad, reg, lp, ci, args, None)
-        if res.ok:
-            return res
-        # (a long thin area whose sharpest turns sit at one end - a strip with a notch, a fillet run along a groove:
-        # the corners at its two far ends instead, two each, as strip_rows takes them)
-        cs = _strip_corners(mesh, reg, lp)
-        if len(cs) == 4 and sorted(cs) != sorted(ci):
-            res2 = _rows_at(mesh, cad, reg, lp, sorted(cs), args, None)
-            if res2.ok:
-                res2.note += f" (corners at the area's two far ends; at its sharpest turns: {res.note[:300]})"
-                return res2
-        return res
+        # (a long thin area - a strip with a notch, a fillet run along a groove - takes its corners at its two far
+        # ends, two each, whatever turns its long sides have; any other area takes the four turns that are sharp and
+        # leave opposite sides of like length. The other way is the fallback when the first will not lay.)
+        asp = _strip_shape(mesh, reg, lp)[0] if L >= 6 else 0.0
+        if asp <= STRIP_ASPECT and len(lp.corners) == 3:
+            ci = sorted(lp.corners)
+            return _rows_tri(mesh, cad, reg, [[nodes[(ci[k] + j) % L] for j in range((ci[(k + 1) % 3] - ci[k]) % L + 1)]
+                                              for k in range(3)], set(nodes))
+        ways = []
+        if asp > STRIP_ASPECT:
+            ways.append(("at the strip's two far ends", _strip_corners(mesh, reg, lp)))
+        if len(lp.corners) >= 4:
+            ways.append(("at its sharpest turns", _four_corners(mesh, reg, lp)))
+        if asp <= STRIP_ASPECT and len(lp.corners) >= 4:
+            ways.append(("at the area's two far ends", _strip_corners(mesh, reg, lp)))
+        ways = [(w, sorted(c)) for w, c in ways if len(set(c)) == 4]
+        if not ways:
+            return ToolResult(False, mesh, note=f"the region's boundary has {len(lp.corners)} corners and is no long "
+                                                f"strip (length {asp:.1f} times its width); rows need four corners "
+                                                "(or three: a Y of three blocks)")
+        first = None
+        for k, (why, ci) in enumerate(ways):
+            if any(ci == c for _w, c in ways[:k]):
+                continue
+            res = _rows_at(mesh, cad, reg, lp, ci, args, None)
+            if res.ok:
+                res.note += f" (corners {why}" + (f"; {ways[0][0]}: {first.note[:300]})" if first else ")")
+                return res
+            first = first or res
+        return first
     return _rows_at(mesh, cad, reg, lp, ci, args, given)
 
 
@@ -818,11 +828,23 @@ def _four_corners(mesh: ShellMesh, reg: frozenset[int], lp: Loop) -> list[int]:
             return math.acos(max(-1.0, min(1.0, c)))
         cand = sorted(cand, key=turn, reverse=True)[:CORNER_CANDIDATES]
 
-    def area(ix):
-        P = U[list(ix)]
-        return abs(0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1])))
+    conn = _conn(mesh)
+    t = _turns(mesh, conn, _node_elems(conn), reg, lp.nodes)
+    X = mesh.xyz
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(X[np.roll(lp.nodes, -1)] - X[lp.nodes], axis=1))])
+    per = float(s[-1])
 
-    return sorted(max(itertools.combinations(sorted(cand), 4), key=area))
+    def score(ix):
+        # (the flat-map quadrilateral's area, times how alike opposite sides are in length and how near a right
+        # angle each corner turns: a staircase's inner steps and four turns bunched at one end both lose)
+        P = U[list(ix)]
+        area = abs(0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1])))
+        ln = [float(s[ix[(k + 1) % 4]] - s[ix[k]]) % per for k in range(4)]
+        bal = (min(ln[0], ln[2]) / max(ln[0], ln[2], 1e-12)) * (min(ln[1], ln[3]) / max(ln[1], ln[3], 1e-12))
+        turn = float(np.mean([0.5 + 0.5 * min(1.0, t[i] / 90.0) for i in ix]))
+        return area * math.sqrt(bal) * turn
+
+    return sorted(max(itertools.combinations(sorted(cand), 4), key=score))
 
 
 # ------------------------------------------------------------------------------------------------ four-sided areas
@@ -1413,7 +1435,19 @@ def _finish_rows(lay: _Lay, reg: frozenset[int], P: np.ndarray, quads: list, tri
     if elems and bad > FOLD_GIVE_UP * len(elems):
         return None, (f"{bad} of {len(elems)} element(s) would fold on the surface (the layout does not suit the "
                       "area: its corners or counts)")
-    return _finish(mesh, lay.cad, reg, P, quads, trias, n_fixed=n_fixed)
+    cad = _OnFaces(lay.cad, lay.faces()) if isinstance(lay.cad, MidSurface) else lay.cad
+    return _finish(mesh, cad, reg, P, quads, trias, n_fixed=n_fixed)
+
+
+class _OnFaces:
+    """The mid-surface's project kept to the faces the region lies on (the fold smoothing's projections: a point
+    near the region never needs the whole part searched, and a point in a narrow groove never lands on its far wall)."""
+
+    def __init__(self, cad, faces):
+        self.cad, self.on = cad, faces
+
+    def project(self, P: np.ndarray) -> np.ndarray:
+        return _proj(self.cad, P, self.on)
 
 
 # ------------------------------------------------------------------------------------------------ rows with transitions
@@ -1647,11 +1681,17 @@ def _flat_past(pts_of, quads, trias) -> int:
     return n
 
 
-def _lay_best(sides, at, pts: list, split: bool = True, t_first: int = 1, quick: bool = False) -> tuple | str:
+def _lay_best(sides, at, pts: list, split: bool = True, t_first: int = 1, quick: bool = False, flat=None
+              ) -> tuple | str:
     """_lay_rows over ROW_LAYOUTS: the first layout whose cells (flat, at(key) -> (u, v)) hold Nastran's limits,
     else the one with the fewest past them. Its new points are appended to pts; returns its result or why none.
     When BOTH pairs of opposite sides differ, the area is cut in two across (_lay_split). t_first: layouts that
     spread the change over at least this many rows are tried first (a count change spread over 2-3 rows)."""
+    if flat is not None and split:
+        # (a strip whose long sides step in at notches: cut across at the steps into blocks, rows on through them)
+        got = _lay_strip(sides, at, flat, pts)
+        if not isinstance(got, str):
+            return got
     m = [len(x) - 1 for x in sides]
     if split and m[0] != m[2] and m[1] != m[3]:
         return _lay_split(sides, at, pts)
@@ -1737,6 +1777,149 @@ def _lay_split(sides, at, pts: list) -> tuple | str:
     return best[2]
 
 
+#: rows in a strip: an inward step of a long side (a notch) turning at least this much is cut across from there
+STRIP_STEP_DEG = 40.0
+
+
+def _pick4(F: np.ndarray, must: list[int], min_turn: float = 25.0) -> list[int] | None:
+    """Four corner positions of a closed loop laid flat (F: its points in order): of its sharpest turns and the
+    positions in must, the four whose quadrilateral is largest times how alike opposite sides are times how near a
+    right angle they turn."""
+    import itertools
+    n = len(F)
+    if n < 4:
+        return None
+    d1 = F - np.roll(F, 1, axis=0)
+    d2 = np.roll(F, -1, axis=0) - F
+    c = np.sum(d1 * d2, axis=1) / np.maximum(np.linalg.norm(d1, axis=1) * np.linalg.norm(d2, axis=1), 1e-300)
+    t = np.degrees(np.arccos(np.clip(c, -1.0, 1.0)))
+    cand = sorted(set(must) | {int(k) for k in np.argsort(-t)[:CORNER_CANDIDATES - len(set(must))] if t[k] >= min_turn})
+    if len(cand) < 4:
+        cand = sorted(set(cand) | {int(k) for k in np.argsort(-t)[:4]})
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(np.vstack([F, F[:1]]), axis=0), axis=1))])
+    per = float(s[-1])
+
+    def score(ix):
+        P = F[list(ix)]
+        area = abs(0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1])))
+        ln = [float(s[ix[(k + 1) % 4]] - s[ix[k]]) % per for k in range(4)]
+        bal = (min(ln[0], ln[2]) / max(ln[0], ln[2], 1e-12)) * (min(ln[1], ln[3]) / max(ln[1], ln[3], 1e-12))
+        return area * math.sqrt(bal) * float(np.mean([0.5 + 0.5 * min(1.0, t[i] / 90.0) for i in ix]))
+
+    return sorted(max(itertools.combinations(cand, 4), key=score))
+
+
+def _lay_strip(sides, at, flat: dict, pts: list) -> tuple | str:
+    """A strip whose long sides step inward at notches: cut straight across from each inward step to the other long
+    side, so the strip becomes a row of four-sided blocks, each laid by _lay_best (rows along, a count change by
+    template rows, a block whose both pairs differ cut again). The cuts are shared, so the rows run on through them and
+    each notch is a step in the row count between two blocks, never a corner of the whole. flat: mesh node -> (u, v)
+    on the region's flat map (where the steps are). sides: four chains in loop order. Returns (quads, trias, info),
+    or why not (no step, or a block that will not lay)."""
+    ln = [sum(float(np.linalg.norm(np.asarray(at(b), dtype=float) - np.asarray(at(a), dtype=float)))
+              for a, b in zip(s[:-1], s[1:], strict=True)) for s in sides]
+    if max(ln[0] + ln[2], ln[1] + ln[3]) <= STRIP_ASPECT * min(ln[0] + ln[2], ln[1] + ln[3]):
+        return "no inward step: the area is no long strip"
+    if ln[1] + ln[3] > ln[0] + ln[2]:
+        sides = sides[1:] + sides[:1]
+    A, E1, B, E0 = sides
+    loop = A + E1[1:] + B[1:] + E0[1:-1]
+    F = np.asarray([flat[k] for k in loop], dtype=float)
+    sgn = 1.0 if float(np.sum(F[:, 0] * np.roll(F[:, 1], -1) - np.roll(F[:, 0], -1) * F[:, 1])) > 0 else -1.0
+
+    def inward(ch, i):
+        p0, p1, p2 = (np.asarray(flat[ch[i + d]], dtype=float) for d in (-1, 0, 1))
+        d1, d2 = p1 - p0, p2 - p1
+        cr = float(d1[0] * d2[1] - d1[1] * d2[0])
+        c = float(d1 @ d2) / max(float(np.linalg.norm(d1) * np.linalg.norm(d2)), 1e-300)
+        return cr * sgn < 0 and math.degrees(math.acos(max(-1.0, min(1.0, c)))) >= STRIP_STEP_DEG
+
+    FA = np.asarray([flat[k] for k in A], dtype=float)
+    FB = np.asarray([flat[k] for k in B], dtype=float)
+    cuts = set()
+    for i in range(1, len(A) - 1):
+        if inward(A, i):
+            j = 1 + int(np.argmin(np.linalg.norm(FB[1:-1] - FA[i], axis=1)))
+            cuts.add((i, j))
+    for j in range(1, len(B) - 1):
+        if inward(B, j):
+            i = 1 + int(np.argmin(np.linalg.norm(FA[1:-1] - FB[j], axis=1)))
+            cuts.add((i, j))
+    # (in order along the strip: A runs one way, B the other; a cut that would cross or touch the last one is dropped)
+    keep: list[tuple[int, int]] = []
+    for i, j in sorted(cuts):
+        if not keep or (i > keep[-1][0] and j < keep[-1][1]):
+            keep.append((i, j))
+    if not keep:
+        return "no inward step on the strip's long sides"
+    if len(keep) > STRIP_BLOCKS_MAX - 1:
+        return f"{len(keep) + 1} blocks; the strip's sides step too often to cut it across at each step"
+    n0 = len(pts)
+    ring_flat: dict = {}
+
+    def h_at(ch, i):
+        P = [np.asarray(at(ch[k]), dtype=float) for k in (max(0, i - 1), i, min(len(ch) - 1, i + 1))]
+        return 0.5 * (float(np.linalg.norm(P[1] - P[0])) + float(np.linalg.norm(P[2] - P[1])))
+
+    # (each cut's count: its length over the spacing there, nudged by one so the block before it has an even edge
+    # count - all quads - where that is the nearer way)
+    cut_keys = []
+    prev = (0, len(B) - 1)                 # (the strip's first end: A[0] and B[-1] meet E0)
+    first_edge = len(E0) - 1
+    for i, j in keep:
+        pa, pb = np.asarray(at(A[i]), dtype=float), np.asarray(at(B[j]), dtype=float)
+        L = float(np.linalg.norm(pb - pa))
+        x = L / max(0.5 * (h_at(A, i) + h_at(B, j)), 1e-9)
+        tot = (i - prev[0]) + (prev[1] - j) + first_edge
+        n = max(1, int(round(x)))
+        if (tot + n) % 2:
+            n = min((m for m in (n - 1, n + 1) if m >= 1), key=lambda m: abs(m - x))
+        fa, fb = np.asarray(flat[A[i]], dtype=float), np.asarray(flat[B[j]], dtype=float)
+        keys = [A[i]]
+        for k in range(1, n):
+            pts.append(pa + (pb - pa) * k / n)
+            keys.append(("ring", len(pts) - 1))
+            ring_flat[len(pts) - 1] = fa + (fb - fa) * k / n
+        keys.append(B[j])
+        cut_keys.append(keys)
+        prev, first_edge = (i, j), n
+
+    def fl(k):
+        return ring_flat[k[1]] if isinstance(k, tuple) and k[0] == "ring" and k[1] in ring_flat else flat[k]
+
+    blocks = []
+    bounds = [(0, len(B) - 1, None)] + [(i, j, c) for (i, j), c in zip(keep, cut_keys, strict=True)] + \
+        [(len(A) - 1, 0, None)]
+    for b in range(len(bounds) - 1):
+        (i0, j0, c0), (i1, j1, c1) = bounds[b], bounds[b + 1]
+        chains = [A[i0:i1 + 1], E1 if c1 is None else c1, B[j1:j0 + 1], E0 if c0 is None else c0[::-1]]
+        lk = chains[0] + chains[1][1:] + chains[2][1:] + chains[3][1:-1]
+        joints = [0, len(chains[0]) - 1, len(chains[0]) + len(chains[1]) - 2,
+                  len(chains[0]) + len(chains[1]) + len(chains[2]) - 3]
+        ci = _pick4(np.asarray([fl(k) for k in lk], dtype=float), joints, STRIP_STEP_DEG)
+        if ci is None:
+            del pts[n0:]
+            return f"block {b + 1} of the cut strip has too few edges"
+        Lk = len(lk)
+        bs = [[lk[(ci[k] + q) % Lk] for q in range((ci[(k + 1) % 4] - ci[k]) % Lk + 1)] for k in range(4)]
+        got = _lay_best(bs, at, pts, quick=True)
+        if isinstance(got, str):
+            del pts[n0:]
+            return f"block {b + 1} of {len(bounds) - 1} of the cut strip: {got}"
+        blocks.append(got)
+    quads = [q for g in blocks for q in g[0]]
+    trias = [t for g in blocks for t in g[1]]
+    cells = {c: sum(g[2]["cells"].get(c, 0) for g in blocks) for c in ("11", "42", "31", "21")}
+    info = {"along": len(A) - 1, "across": max(len(E0), len(E1)) - 1, "fine": 0,
+            "transition_rows": sum(g[2]["transition_rows"] for g in blocks), "cells": cells,
+            "ratio": max(g[2]["ratio"] for g in blocks), "strip": (len(blocks), len(quads), len(trias))}
+    return quads, trias, info
+
+
+#: rows in a strip cut at its steps: at most this many blocks
+STRIP_BLOCKS_MAX = 12
+
+
 def _lay_tri(sides, at, pts: list) -> tuple | str:
     """A three-sided area as three four-sided blocks meeting at a middle point (the Y layout of an all-quad
     triangle). Side k (corner k -> k+1, n_k elements) is cut c_k elements from its start; the block at corner k+1
@@ -1794,6 +1977,12 @@ def _rows_note(info: dict) -> str:
         n = info["tri"]
         return (f"a three-sided area ({n[0]}/{n[1]}/{n[2]} elements) laid as three blocks of rows meeting at a middle "
                 f"point" + (f" with {info['cells']['21']} forced triangle(s)" if info["cells"]["21"] else ", all quads"))
+    if info.get("strip"):
+        nb, nq, nt = info["strip"]
+        return (f"a strip cut across at its {nb - 1} notch step(s) into {nb} blocks of rows ({nq} quads"
+                + (f", {nt} triangle(s))" if nt else ")")
+                + (f", {info['transition_rows']} template row(s) take the count changes" if info["transition_rows"]
+                   else ""))
     if info.get("split"):
         a, b, m = info["split"]
         return (f"both pairs of sides differed ({m[0]}/{m[2]}, {m[1]}/{m[3]}): cut across into two blocks - {a}; "
@@ -1818,10 +2007,19 @@ def _rows_transition(mesh, cad, reg: frozenset[int], sides: list[list[int]], fro
         return n0 + key[1] if isinstance(key, tuple) else int(key)
 
     whys = []
+    # (a strip whose long sides step in at notches: cut across at the steps into blocks, rows on through them)
+    X = mesh.xyz
+    ln = [float(np.sum(np.linalg.norm(np.diff(X[s], axis=0), axis=1))) for s in sides]
+    strip_flat = None
+    if max(ln[0] + ln[2], ln[1] + ln[3]) > STRIP_ASPECT * min(ln[0] + ln[2], ln[1] + ln[3]):
+        strip_flat = _flatten(mesh, reg)[0]
     for mode in LAY_MODES:
         lay = _Lay(mesh, cad, reg, mode)
         pts: list = []
-        got = _lay_best(sides, lambda k, lay=lay, pts=pts: pts[k[1]] if isinstance(k, tuple) else lay.uv[k], pts)
+
+        def at(k, lay=lay, pts=pts):
+            return pts[k[1]] if isinstance(k, tuple) else lay.uv[k]
+        got = _lay_best(sides, at, pts, flat=strip_flat)
         if isinstance(got, str):
             res = _rows_transition_gmsh(mesh, cad, reg, sides, frozen)
             res.note += f" (no template rows: {got})"
@@ -2026,10 +2224,57 @@ def _rows_resplit(mesh, cad, reg: frozenset[int], sides: list[list[int]], which,
         if now <= was:
             return got
         if best is None or now - was < best[0]:
-            best = (now - was, got)
+            best = (now - was, got, k, n)
+    if best is not None and relay < RELAY_ROWS_MAX:
+        # (the nearest miss's count change spread over more rows beyond: a template cell squeezed into one row is
+        # what usually stands past the taper / angle limits)
+        _d, _g, k, n = best
+        for r in range(relay + 1, RELAY_ROWS_MAX + 1):
+            nb = _beyond_rows(conn, ee, ne, reg, sides[k], r)
+            if nb is None or not nb[1]:
+                break
+            lay, nsides, taken = nb
+            if _row_counts(max(n, len(nsides[2]) - 1), min(n, len(nsides[2]) - 1), taken) is None:
+                continue
+            got = _resplit_lay(mesh, cad, reg, sides, k, n, lay, nsides, taken)
+            if not isinstance(got, ToolResult):
+                continue
+            was = past_was + _past_of(mesh, lay)
+            now = _past_of(_mend(got.mesh, cad, got.touched), got.touched)
+            if now - was < best[0]:
+                best = (now - was, got, k, n)
+            if now <= was:
+                break
     if best is not None:
         return best[1]
     return why
+
+
+def _even_keep_steps(P: np.ndarray, n: int) -> np.ndarray:
+    """n even elements along polyline P (shares of its length, 0..1), except that its sharp turns (a notch's steps,
+    STRIP_STEP_DEG or more) stay nodes: each piece between them gets its share of the n, at least one."""
+    s = _arc(P)
+    K = []
+    for i in range(1, len(P) - 1):
+        d1, d2 = P[i] - P[i - 1], P[i + 1] - P[i]
+        c = float(d1 @ d2) / max(float(np.linalg.norm(d1) * np.linalg.norm(d2)), 1e-300)
+        if math.degrees(math.acos(max(-1.0, min(1.0, c)))) >= STRIP_STEP_DEG:
+            K.append(i)
+    if not K or n < len(K) + 1:
+        return np.linspace(0.0, 1.0, n + 1)
+    b = [0] + K + [len(P) - 1]
+    ln = np.asarray([s[b[k + 1]] - s[b[k]] for k in range(len(b) - 1)])
+    want = ln / max(float(ln.sum()), 1e-300) * n
+    c = np.maximum(1, np.floor(want)).astype(int)
+    while c.sum() < n:
+        c[int(np.argmax(want - c))] += 1
+    while c.sum() > n:
+        j = int(np.argmax(np.where(c > 1, c - want, -np.inf)))
+        c[j] -= 1
+    out = [0.0]
+    for k in range(len(b) - 1):
+        out += list(np.linspace(s[b[k]], s[b[k + 1]], c[k] + 1)[1:])
+    return np.asarray(out)
 
 
 def _resplit_lay(mesh, cad, reg, sides, k, n, lay, nsides, taken) -> ToolResult | str:
@@ -2042,7 +2287,7 @@ def _resplit_lay(mesh, cad, reg, sides, k, n, lay, nsides, taken) -> ToolResult 
     if n == len(o) - 1 and _spacing_ratio(X[o]) <= SIDE_UNEVEN:
         fr = 1.0 - _arc(X[o])[::-1]                          # (the opposite side's spacing: columns run straight)
     else:
-        fr = np.linspace(0.0, 1.0, n + 1)
+        fr = _even_keep_steps(X[S], n)
     S3 = X[S]
     Sp = np.asarray([_along(S3, _arc(S3), float(s)) for s in fr[1:-1]]).reshape(-1, 3)
     if cad is not None and len(Sp):
@@ -2054,6 +2299,14 @@ def _resplit_lay(mesh, cad, reg, sides, k, n, lay, nsides, taken) -> ToolResult 
     big = frozenset(reg | set(lay))
     n0, nS = len(X), len(Sp)
     whys, fin, mode = [], None, None
+    # (a strip: its flat map, the resplit side's new nodes put along the old side's there, so notch steps are found)
+    ln = [float(np.sum(np.linalg.norm(np.diff(X[s], axis=0), axis=1))) for s in sides]
+    sflat = None
+    if max(ln[0] + ln[2], ln[1] + ln[3]) > STRIP_ASPECT * min(ln[0] + ln[2], ln[1] + ln[3]):
+        uv0 = _flatten(mesh, reg)[0]
+        Us = np.asarray([uv0[v] for v in S], dtype=float)
+        sflat = dict(uv0)
+        sflat.update({("S", i): _along(Us, _arc(S3), float(s)) for i, s in enumerate(fr[1:-1])})
     for mode in LAY_MODES:
         if mode == "flat":
             maps = [_Lay(mesh, cad, reg, "flat")] + ([_Lay(mesh, cad, frozenset(lay), "flat")] if nsides else [])
@@ -2070,7 +2323,7 @@ def _resplit_lay(mesh, cad, reg, sides, k, n, lay, nsides, taken) -> ToolResult 
                     return Suv[key[1]] if key[0] == "S" else pts[key[1]]
                 return lb.uv[key]
 
-            got = _lay_best(sd, at, pts, t_first=taken if bi else 1)
+            got = _lay_best(sd, at, pts, t_first=taken if bi else 1, flat=None if bi else sflat)
             if isinstance(got, str):
                 return ("the rows beyond: " if bi else "") + got
             P = lb.lift(pts)
@@ -2145,40 +2398,102 @@ def _face_flood(mesh: ShellMesh, cad, seeds: list[int], limit: int = STRIP_MAX) 
     return frozenset(got)
 
 
-def _strip_corners(mesh: ShellMesh, reg: frozenset[int], lp: Loop) -> list[int]:
-    """Four corners of a strip's one loop, two at each end: the ends are round the two edge nodes farthest apart on
-    the flattened strip; at each, the strongest turn on either side within about a strip width (positions in
-    lp.nodes, in loop order)."""
+def _geo_from(mesh: ShellMesh, reg: frozenset[int], seeds) -> dict[int, float]:
+    """Distance (mm) from the seed nodes to every node of the region, walked along its element edges (Dijkstra): the
+    length measured in the surface, however it bends."""
+    import heapq
+    conn = _conn(mesh)
+    X = mesh.xyz
+    adj: dict[int, set[int]] = {}
+    for e in reg:
+        c = conn[e]
+        for k in range(len(c)):
+            a, b = c[k], c[(k + 1) % len(c)]
+            adj.setdefault(a, set()).add(b)
+            adj.setdefault(b, set()).add(a)
+    D = {int(s): 0.0 for s in seeds}
+    todo = [(0.0, int(s)) for s in seeds]
+    heapq.heapify(todo)
+    while todo:
+        d, a = heapq.heappop(todo)
+        if d > D.get(a, math.inf):
+            continue
+        for b in adj.get(a, ()):
+            nd = d + float(np.linalg.norm(X[b] - X[a]))
+            if nd < D.get(b, math.inf):
+                D[b] = nd
+                heapq.heappush(todo, (nd, b))
+    return D
+
+
+def _strip_shape(mesh: ShellMesh, reg: frozenset[int], lp: Loop) -> tuple[float, int, int, float, dict]:
+    """How long and thin the region is, measured in the surface: (length over width, the two end positions in
+    lp.nodes, the width, distances from the first end). The ends are the two edge nodes farthest apart walking
+    inside the region (the ends of its middle line, whatever notches its sides have); width = area / length."""
     conn = _conn(mesh)
     X = mesh.xyz
     nodes = lp.nodes
-    L = len(nodes)
-    uv, _t = _flatten(mesh, reg)
-    U = np.asarray([uv[v] for v in nodes])
-    i0 = int(np.argmax(np.linalg.norm(U - U.mean(axis=0), axis=1)))
-    i0 = int(np.argmax(np.linalg.norm(U - U[i0], axis=1)))
-    j0 = int(np.argmax(np.linalg.norm(U - U[i0], axis=1)))
+    D0 = _geo_from(mesh, reg, [nodes[0]])
+    i0 = max(range(len(nodes)), key=lambda k: D0.get(nodes[k], -1.0))
+    D1 = _geo_from(mesh, reg, [nodes[i0]])
+    j0 = max(range(len(nodes)), key=lambda k: D1.get(nodes[k], -1.0))
+    length = D1.get(nodes[j0], 0.0)
     area = sum(0.5 * float(np.linalg.norm(np.cross(X[c][1] - X[c][0], X[c][-1] - X[c][0])))
                * (2.0 if len(c) == 4 else 1.0) for c in (conn[e] for e in reg))
-    per = sum(float(np.linalg.norm(X[nodes[(k + 1) % L]] - X[nodes[k]])) for k in range(L))
-    width = 2.0 * area / max(per, 1e-9)
+    # (width: the area over the length, or twice the farthest any node sits from the edge when that is more - a
+    # triangle or a blob is wide in the middle, a strip is not)
+    Db = _geo_from(mesh, reg, nodes)
+    width = max(area / max(length, 1e-9), 2.0 * max(Db.values(), default=0.0))
+    return length / max(width, 1e-9), i0, j0, width, D1
+
+
+#: a region whose length (along its middle, in the surface) is over this many times its width is a strip: its four
+#: corners sit two at each far end, whatever notches or steps its long sides have
+STRIP_ASPECT = 4.0
+
+
+def _strip_corners(mesh: ShellMesh, reg: frozenset[int], lp: Loop) -> list[int]:
+    """Four corners of a strip's one loop, two at each end: the ends are the two edge nodes farthest apart walking in
+    the surface; at each, the strongest pair of turns, one either side, within about 1.5 strip widths of it
+    (positions in lp.nodes, in loop order). A pointed end gives its tip as one of the two."""
+    conn = _conn(mesh)
+    nodes = lp.nodes
+    L = len(nodes)
+    if L < 6:
+        return []
+    _asp, i0, j0, width, D1 = _strip_shape(mesh, reg, lp)
     t = _turns(mesh, conn, _node_elems(conn), reg, nodes)
     out = []
-    for c in (i0, j0):
+    Dj = _geo_from(mesh, reg, [nodes[j0]])
+    for c, D in ((i0, D1), (j0, Dj)):
         side = []
         for step in (-1, 1):
             cand, k = [], c
-            for _ in range(L // 2):
+            for _ in range(L // 2 - 1):
                 cand.append(k)
                 k = (k + step) % L
-                if np.linalg.norm(U[k] - U[c]) > 1.5 * width:
+                if D.get(nodes[k], math.inf) > 1.5 * width:
                     break
             side.append(cand)
-        # (one corner on each side of the far point, the strongest pair of turns; a pointed end gives one of them)
+        # (one corner on each side of the far point, the strongest pair of turns; ties go to the pair nearer the end)
         pairs = [(a, b) for a in side[0] for b in side[1] if a != b]
         if not pairs:
             return []
-        out += list(max(pairs, key=lambda ab: t[ab[0]] + t[ab[1]]))
+        a, b = max(pairs, key=lambda ab: (round(t[ab[0]] + t[ab[1]], 1),
+                                          -D.get(nodes[ab[0]], 0.0) - D.get(nodes[ab[1]], 0.0)))
+        if max(t[a], t[b]) < CORNER_TURN_DEG:
+            # (a rounded end, no corner on it: its end side gets as many elements as the strip is across, centred on
+            # the far point - the rows then run round the end's curve)
+            h = float(np.mean([np.linalg.norm(mesh.xyz[nodes[(c + d + 1) % L]] - mesh.xyz[nodes[(c + d) % L]])
+                               for d in range(-3, 3)]))
+            n = max(2, min(len(side[0]) + len(side[1]) - 2, int(round(width / max(h, 1e-9)))))
+            # (the window of about that count, round the far point, whose two ends sit evenly off the strip's middle
+            # line: as far from the other end, as sharply turned)
+            Dfar = Dj if c == i0 else D1
+            wins = [((c + s) % L, (c + s + m) % L, m) for m in (n - 1, n, n + 1) if m >= 2 for s in range(-m, 1)]
+            a, b, _m = min(wins, key=lambda w: (abs(Dfar.get(nodes[w[0]], 0.0) - Dfar.get(nodes[w[1]], 0.0))
+                                                + 0.5 * h * abs(w[2] - n) - 0.01 * h * (t[w[0]] + t[w[1]])))
+        out += [a, b]
     if len(set(out)) != 4:
         return _four_corners(mesh, reg, lp) if len(lp.corners) >= 4 else []
     return sorted(out)
@@ -2464,12 +2779,24 @@ def _chain_corners(U: np.ndarray) -> tuple[int, int] | None:
     cand = sorted((k for k in turn if turn[k] >= JUNCTION_CORNER_DEG), key=lambda k: -turn[k])[:10]
     if len(cand) < 2:
         return None
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(U, axis=0), axis=1))])
+    chord = float(np.linalg.norm(U[-1] - U[0]))
+    if n > 4 and s[-1] > 2.0 * STRIP_ASPECT * chord:
+        # (a strip running off from the line: its far end's sharpest turns are candidates too, whatever their turn)
+        far = 1 + int(np.argmax(np.linalg.norm(U[1:-1] - 0.5 * (U[0] + U[-1]), axis=1)))
+        near = [k for k in turn if np.linalg.norm(U[k] - U[far]) <= 1.5 * chord]
+        cand = sorted(set(cand) | {far} | set(sorted(near, key=lambda k: -turn[k])[:4]))
 
-    def area(ij):
+    def score(ij):
+        # (the quadrilateral's area with the chain's ends, times how alike opposite sides are: the line against the
+        # far side, the two sides off the line against each other)
         P = U[[0, ij[0], ij[1], n - 1]]
-        return abs(0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1])))
+        area = abs(0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1])))
+        a, f, b = float(s[ij[0]]), float(s[ij[1]] - s[ij[0]]), float(s[-1] - s[ij[1]])
+        bal = (min(a, b) / max(a, b, 1e-12)) * (min(f, chord) / max(f, chord, 1e-12))
+        return area * math.sqrt(bal)
 
-    return max(itertools.combinations(sorted(cand), 2), key=area)
+    return max(itertools.combinations(sorted(cand), 2), key=score)
 
 
 def _chain_corner(U: np.ndarray) -> int | None:

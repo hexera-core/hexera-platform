@@ -806,3 +806,84 @@ def test_rows_when_both_pairs_of_sides_differ_cut_the_area_in_two_blocks():
     assert res.ok and res.frozen_ok, res.note
     assert "cut across into two blocks" in res.note, res.note
     assert res.after["trias"] <= 1 and res.limits_after["past"] <= res.limits_before["past"], res.note
+
+
+def _notched_strip():
+    """A 40 x 2 mm strip of triangles, its left end rounded (no turn over 40 degrees) and a 1 mm deep notch in its top
+    side near the right end: every sharp turn of its edge sits at the right end."""
+    from scipy.spatial import Delaunay
+    h = 0.5
+    edge = [(1.0 + h * i, 0.0) for i in range(79)] + [(40.0, h * j) for j in range(4)]
+    edge += [(40.0 - h * i, 2.0) for i in range(8)] + [(36.0, 2.0 - h * j) for j in range(2)]
+    edge += [(36.0 - h * i, 1.0) for i in range(10)] + [(31.0, 1.0 + h * j) for j in range(2)]
+    edge += [(31.0 - h * i, 2.0) for i in range(60)]
+    edge += [(1.0 + math.cos(a), 1.0 + math.sin(a)) for a in np.linspace(math.pi / 2, 1.5 * math.pi, 6)[:-1]]
+
+    def inside(p):
+        c = False
+        for (x1, y1), (x2, y2) in zip(edge, edge[1:] + edge[:1], strict=True):
+            if (y1 > p[1]) != (y2 > p[1]) and p[0] < x1 + (p[1] - y1) * (x2 - x1) / (y2 - y1):
+                c = not c
+        return c
+    rng = np.random.default_rng(5)
+    inner = [(x + 0.04 * rng.uniform(-1, 1), y + 0.04 * rng.uniform(-1, 1))
+             for x in np.arange(1.0, 40.0, h) for y in (0.5, 1.0, 1.5)
+             if inside((x, y)) and min(math.dist((x, y), e) for e in edge) > 0.3]
+    xy = np.asarray(edge + inner)
+    tri = [t for t in Delaunay(xy).simplices if inside(xy[t].mean(axis=0))]
+    k = len(tri)
+    mesh = ShellMesh(xyz=np.column_stack([xy, np.zeros(len(xy))]), quads=np.zeros((0, 4), dtype=np.int64),
+                     trias=np.asarray(tri, dtype=np.int64), wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+    return mesh, xy
+
+
+def test_a_long_thin_strip_takes_its_corners_at_its_two_far_ends_whatever_notch_it_has():
+    mesh, xy = _notched_strip()
+    reg = frozenset(range(mesh.n_elements))
+    lp = RT._region_boundary(mesh, reg)[0]
+    assert len(lp.corners) >= 4
+    assert all(xy[lp.nodes[i]][0] > 30.0 for i in lp.corners)          # (the sharp turns: all at the right end)
+    asp = RT._strip_shape(mesh, reg, lp)[0]
+    assert asp > RT.STRIP_ASPECT, asp
+    ci = RT._strip_corners(mesh, reg, lp)
+    xs = sorted(float(xy[lp.nodes[i]][0]) for i in ci)
+    assert xs[0] < 1.5 and xs[1] < 1.5 and xs[2] > 39.9 and xs[3] > 39.9, xs
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "remesh_rows",
+                        {"region": sorted(reg), "may_resplit_side": "any"})
+    assert res.ok and res.frozen_ok, res.note
+    assert "strip's two far ends" in res.note, res.note
+    assert res.after["trias"] <= 4 and res.limits_after["past"] <= res.limits_before["past"], res.note
+
+
+def test_block_corners_weigh_balance_and_junction_chains_find_a_strips_far_end():
+    # (a junction side that is a strip 40 mm long running off a 2 mm line, its far end rounded, a notch on its long
+    # side: the chain's corners go to the far end, not to the notch)
+    left =[(0.0, -0.5 * i) for i in range(40)] + [(0.5, -20.0), (0.5, -20.5), (0.0, -21.0)]
+    left += [(0.0, -21.0 - 0.5 * i) for i in range(1, 38)]
+    arc = [(1.0 + math.cos(a), -40.0 + math.sin(a)) for a in np.linspace(math.pi, 2 * math.pi, 8)[1:-1]]
+    right = [(2.0, -40.0 + 0.5 * i) for i in range(81)]
+    U = np.asarray(left + arc + right)
+    i, j = RT._chain_corners(U)
+    assert U[i][1] < -38.0 and U[j][1] < -38.0, (U[i], U[j])
+
+
+def test_a_resplit_that_misses_the_limits_by_a_little_spreads_its_change_over_more_rows_beyond(monkeypatch):
+    mesh, ids = _block(12, 4, 2, below=3)
+    reg = frozenset(ids)
+    lp = RT._region_boundary(mesh, reg)[0]
+    sides = RT._sides_of(lp.nodes, [lp.nodes[i] for i in RT._four_corners(mesh, reg, lp)])
+    seen = []
+
+    class _Fake:
+        def __init__(self, taken):
+            self.taken = taken
+
+    def lay(m, c, r, s, k, n, lay_, nsides, taken):          # (one row beyond: one element past; two or more: none)
+        seen.append(taken)
+        return RT.ToolResult(True, _Fake(taken), touched=[0], note=f"taken {taken}")
+    monkeypatch.setattr(RT, "_resplit_lay", lay)
+    monkeypatch.setattr(RT, "_mend", lambda m, c, t: m)
+    monkeypatch.setattr(RT, "_past_of", lambda m, ids: (1 if m.taken == 1 else 0) if isinstance(m, _Fake) else 0)
+    got = RT._rows_resplit(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), reg, sides, 0, relay=1)
+    assert isinstance(got, RT.ToolResult) and got.note == "taken 2", (got, seen)
+    assert seen[-1] == 2 and 1 in seen
