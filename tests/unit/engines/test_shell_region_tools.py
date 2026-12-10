@@ -531,3 +531,54 @@ def test_rows_when_both_pairs_of_sides_differ_cut_the_area_in_two_blocks():
     assert res.ok and res.frozen_ok, res.note
     assert "cut across into two blocks" in res.note, res.note
     assert res.after["trias"] <= 1 and res.limits_after["past"] <= res.limits_before["past"], res.note
+
+
+def test_hole_zone_rim_counts_the_loop_sets_when_near_and_one_tidy_row_when_far():
+    # (a loop near the hole's own count sets the rim's count itself: no count change at all)
+    opts = RT._zone_rims([4, 4, 4, 4], 12, 8, 40)
+    assert opts[0] == ([4, 4, 4, 4], 0.0)
+    # (a loop twice the hole's count: half of it a side, one tidy row of 2:1 cells, weighs little; the hole's own count
+    # (a rougher change) weighs in full)
+    opts = RT._zone_rims([8, 8, 8, 8], 12, 8, 40)
+    assert ([8, 8, 8, 8], 0.0) not in opts
+    half = next(w for m, w in opts if m == [4, 4, 4, 4])
+    rough = next(w for m, w in opts if m == 12)
+    assert half < 0.25 * rough
+    # (each side's share has its side's parity: 7 -> 5 in one 2:1 row, never 7 -> 4 (a triangle))
+    assert next(m for m, _w in RT._zone_rims([7, 5, 7, 5], 8, 8, 40) if isinstance(m, list) and m != [7, 5, 7, 5]) \
+        == [5, 3, 5, 3]
+    # (a pair of opposite sides taken to one count in one 2:1 row: same parity, at least half of each, the 2:1 cells
+    # spread thin on both sides - 9 and 5 meet at 7, not at 5 (two 2:1 cells side by side on a 5-element side))
+    assert RT._strip_count(9, 5) == 7 and RT._strip_count(7, 7) == 7 and RT._strip_count(8, 6) == 6
+    assert RT._strip_count(6, 9) is None and RT._strip_count(12, 5) is None
+
+
+def test_hole_grid_strips_only_the_loop_sides_whose_counts_differ():
+    # (opposite sides alike: no strip, the grid is the loop's own rows)
+    assert RT._strip_plan([4, 6, 4, 6]) == ([0, 0, 0, 0], 4, 6)
+    # (one pair differs, 5 against 7: a strip on one side of it takes the change; the grid loses a node off the ends
+    # of the two sides beside it)
+    e, nb, nc = RT._strip_plan([9, 5, 9, 7])
+    assert sum(e) == 1 and e[0] == e[2] == 0 and nb == 8 and nc in (5, 7)
+    # (a pair of opposite counts of different parity cannot meet in 2:1 cells: no plan)
+    assert RT._strip_plan([4, 5, 4, 6]) is None
+
+
+def test_hole_grid_sets_the_hole_in_a_box_of_rows_run_straight_through_the_loop():
+    # (an 8 x 8 loop of 1 mm rows round a hole of 1.3 mm radius (16 rim nodes): the reference look - the rows run
+    # straight through, the hole sits in a box of them with an O-grid inside; no triangle, no knot but the box's
+    # four corners)
+    sq = ([(i, 0) for i in range(8)] + [(8, j) for j in range(8)] + [(8 - i, 8) for i in range(8)]
+          + [(0, 8 - j) for j in range(8)])
+    O = np.asarray(sq, dtype=float)
+    lp = list(range(100, 132))
+    uv = {v: O[k] for k, v in enumerate(lp)}
+    U = np.asarray([(4 + 1.3 * np.cos(t), 4 + 1.3 * np.sin(t)) for t in np.linspace(0, 2 * np.pi, 16, endpoint=False)])
+    got = RT._zone_grid(U, U.mean(axis=0), O, [0, 8, 16, 24], [8, 8, 8, 8], lp, uv, 2, 1.0, 12, 50, 12)
+    assert got
+    bad, P, quads, trias, info = min(got, key=lambda t: t[0])
+    nb, nc, di, dj, strip = info["grid"]
+    assert (nb, nc, strip) == (8, 8, False) and not trias and info["knots"] == 0
+    assert info["rim"] == 2 * (di + dj) and 12 <= info["rim"] <= 24 and info["tidy"]
+    # (every cell a quad that does not fold; every loop node keeps its place)
+    assert RT._quad_worst(np.asarray([[P[k[1]] if isinstance(k, tuple) else uv[k] for k in q] for q in quads])) < 60
