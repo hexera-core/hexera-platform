@@ -103,7 +103,7 @@ def test_hole_rings_round_a_square_hole():
     rim = [int(np.argmin(np.linalg.norm(mesh.xyz - (5.0, 5.0, 0.0), axis=1)))]
     res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
     assert res.ok and res.frozen_ok, res.note
-    assert "O-grid" in res.note and res.after["trias"] == 0, res.note      # (the structured box first)
+    assert "box-in-box" in res.note and res.after["trias"] == 0, res.note      # (the structured box first)
     old = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
                         {"hole": rim, "rings": 2, "o_grid": False})
     assert old.ok and "2 full rings of 8 quads" in old.note, old.note
@@ -391,5 +391,5 @@ def test_hole_rings_build_an_o_grid_box_round_the_hole_when_the_box_is_clean():
                      wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
     rim = [int(i) for i in range(len(mesh.xyz)) if max(abs(mesh.xyz[i][0] - 5), abs(mesh.xyz[i][1] - 5)) == 1]
     res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
-    assert res.ok and res.frozen_ok and "O-grid" in res.note, res.note
+    assert res.ok and res.frozen_ok and "box-in-box" in res.note and "0 triangles in the block" in res.note, res.note
     assert res.after["trias"] == 0 and res.limits_after["past"] <= res.limits_before["past"], res.note
