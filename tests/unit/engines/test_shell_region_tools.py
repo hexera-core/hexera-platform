@@ -463,9 +463,10 @@ def test_hole_zone_lays_one_o_grid_from_the_rim_out_to_a_loop_of_the_panels_rows
         assert res.ok and res.frozen_ok and "hole zone" in res.note, res.note
         assert res.after["trias"] == 0 and "2 ring(s)" in res.note, res.note
         assert res.limits_after["past"] <= res.limits_before["past"], res.note
-        # (the rim's count comes from the hole - 8.2 mm round, 1 mm elements - not from the loop)
+        # (the rim's count comes from the hole - 8.2 mm round, 1 mm elements - or from the box of the panel's rows it
+        # sits in (6 x 6, as a hand-made mesh would), never from a far loop)
         rim_n = int(re.search(r"rim laid again with (\d+) divisions", res.note).group(1))
-        assert 12 <= rim_n <= 20, res.note
+        assert 12 <= rim_n <= 24, res.note
         conn = RT._conn(res.mesh)
         ne = RT._node_elems(conn)
         tch = set(res.touched)
@@ -696,3 +697,111 @@ def test_rows_when_both_pairs_of_sides_differ_cut_the_area_in_two_blocks():
     assert res.ok and res.frozen_ok, res.note
     assert "cut across into two blocks" in res.note, res.note
     assert res.after["trias"] <= 1 and res.limits_after["past"] <= res.limits_before["past"], res.note
+
+
+def test_hole_zone_rim_counts_the_loop_sets_when_near_and_one_tidy_row_when_far():
+    # (a loop near the hole's own count sets the rim's count itself: no count change at all)
+    opts = RT._zone_rims([4, 4, 4, 4], 12, 8, 40)
+    assert opts[0] == ([4, 4, 4, 4], 0.0)
+    # (a loop twice the hole's count: half of it a side, one tidy row of 2:1 cells, weighs little; the hole's own count
+    # (a rougher change) weighs in full)
+    opts = RT._zone_rims([8, 8, 8, 8], 12, 8, 40)
+    assert ([8, 8, 8, 8], 0.0) not in opts
+    half = next(w for m, w in opts if m == [4, 4, 4, 4])
+    rough = next(w for m, w in opts if m == 12)
+    assert half < 0.25 * rough
+    # (each side's share has its side's parity: 7 -> 5 in one 2:1 row, never 7 -> 4 (a triangle))
+    assert next(m for m, _w in RT._zone_rims([7, 5, 7, 5], 8, 8, 40) if isinstance(m, list) and m != [7, 5, 7, 5]) \
+        == [5, 3, 5, 3]
+    # (a pair of opposite sides taken to one count in one 2:1 row: same parity, at least half of each, the 2:1 cells
+    # spread thin on both sides - 9 and 5 meet at 7, not at 5 (two 2:1 cells side by side on a 5-element side))
+    assert RT._strip_count(9, 5) == 7 and RT._strip_count(7, 7) == 7 and RT._strip_count(8, 6) == 6
+    assert RT._strip_count(6, 9) is None and RT._strip_count(12, 5) is None
+
+
+def test_hole_grid_strips_only_the_loop_sides_whose_counts_differ():
+    # (opposite sides alike: no strip, the grid is the loop's own rows)
+    assert RT._strip_plan([4, 6, 4, 6]) == ([0, 0, 0, 0], 4, 6)
+    # (one pair differs, 5 against 7: a strip on one side of it takes the change; the grid loses a node off the ends
+    # of the two sides beside it)
+    e, nb, nc = RT._strip_plan([9, 5, 9, 7])
+    assert sum(e) == 1 and e[0] == e[2] == 0 and nb == 8 and nc in (5, 7)
+    # (a pair of opposite counts of different parity: one triangle is forced - the strip takes it, on one side only)
+    e, nb, nc = RT._strip_plan([4, 5, 4, 6])
+    assert e[0] == e[2] == 0 and e[1] + e[3] == 1 and nb == 3
+
+
+def test_hole_grid_sets_the_hole_in_a_box_of_rows_run_straight_through_the_loop():
+    # (an 8 x 8 loop of 1 mm rows round a hole of 1.3 mm radius (16 rim nodes): the reference look - the rows run
+    # straight through, the hole sits in a box of them with an O-grid inside; no triangle, no knot but the box's
+    # four corners)
+    sq = ([(i, 0) for i in range(8)] + [(8, j) for j in range(8)] + [(8 - i, 8) for i in range(8)]
+          + [(0, 8 - j) for j in range(8)])
+    O = np.asarray(sq, dtype=float)
+    lp = list(range(100, 132))
+    uv = {v: O[k] for k, v in enumerate(lp)}
+    U = np.asarray([(4 + 1.3 * np.cos(t), 4 + 1.3 * np.sin(t)) for t in np.linspace(0, 2 * np.pi, 16, endpoint=False)])
+    got = RT._zone_grid(U, U.mean(axis=0), O, [0, 8, 16, 24], [8, 8, 8, 8], lp, uv, 2, 1.0, 12, 50, 12)
+    assert got
+    bad, P, quads, trias, info = min(got, key=lambda t: t[0])
+    nb, nc, di, dj, strip = info["grid"]
+    assert (nb, nc, strip) == (8, 8, False) and not trias and info["knots"] == 0
+    assert info["rim"] == 2 * (di + dj) and 12 <= info["rim"] <= 24 and info["tidy"]
+    # (every cell a quad that does not fold; every loop node keeps its place)
+    assert RT._quad_worst(np.asarray([[P[k[1]] if isinstance(k, tuple) else uv[k] for k in q] for q in quads])) < 60
+
+
+def _two_hole_plate():
+    """A 16 x 10 plate of 1 mm quads with two round holes (12 rim nodes, r 1 mm) at (5.5, 5) and (10, 5) - 2.5 mm
+    apart rim to rim - the cells within 1.6 mm of either gone, the gaps filled with triangles (a knotty patch)."""
+    from matplotlib.path import Path as MP
+    from scipy.spatial import Delaunay
+    mp = _plate(16, 10, tri_block=((0, 0), (0, 0)))
+    X = mp.xyz.copy()
+    cs = [np.array([5.5, 5.0]), np.array([10.0, 5.0])]
+    cq = np.asarray([X[q].mean(axis=0)[:2] for q in mp.quads])
+    keep = [i for i in range(len(mp.quads)) if min(np.linalg.norm(cq[i] - c) for c in cs) > 1.6]
+    used = sorted({v for i in keep for v in mp.quads[i]})
+    rings = [np.asarray([(c[0] + np.cos(a), c[1] + np.sin(a), 0.0) for a in np.linspace(0, 2 * np.pi, 12,
+                                                                                           endpoint=False)])
+             for c in cs]
+    Q = mp.quads[keep]
+    bnd = [v for v in used if min(np.linalg.norm(X[v][:2] - c) for c in cs) < 2.8]
+    ring = np.vstack(rings)
+    pts = np.vstack([X[bnd][:, :2], ring[:, :2]])
+    polys = [X[q][:, :2] for q in Q]
+    ok = []
+    for t in Delaunay(pts).simplices:
+        cc = pts[t].mean(axis=0)
+        if min(np.linalg.norm(cc - c) for c in cs) < 1.0 or any(
+                MP(p).contains_point(cc) for p in polys if np.linalg.norm(p.mean(axis=0) - cc) < 1.5):
+            continue
+        # (no triangle spanning a hole: all three corners on one rim)
+        if all(i >= len(bnd) for i in t) and len({(i - len(bnd)) // 12 for i in t}) == 1:
+            continue
+        ok.append(t)
+    nid = dict(enumerate(bnd)) | {len(bnd) + i: len(X) + i for i in range(len(ring))}
+    xyz = np.vstack([X, ring])
+    T = np.asarray([[nid[int(a_)] for a_ in t] for t in ok])
+    k = len(Q) + len(T)
+    return ShellMesh(xyz=xyz, quads=Q, trias=T, wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k), len(X)
+
+
+def test_two_holes_close_together_are_laid_in_one_zone_each_in_its_own_box():
+    mesh, r0 = _two_hole_plate()
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": [r0], "rings": 2})
+    assert res.ok and res.frozen_ok, res.note
+    assert "2 holes close together set in one zone" in res.note, res.note
+    assert res.after["trias"] == 0 and res.limits_after["past"] <= res.limits_before["past"], res.note
+    # (both holes ringed: every node of the first ring round each rim has four quads round it)
+    conn = RT._conn(res.mesh)
+    ne = RT._node_elems(conn)
+    X = res.mesh.xyz
+    rims = [lp for lp in RT._loops(conn, frozenset(range(len(conn))))
+            if min(np.linalg.norm(X[lp].mean(axis=0)[:2] - c) for c in ((5.5, 5.0), (10.0, 5.0))) < 0.2]
+    assert len(rims) == 2
+    for r in rims:
+        hole = set(r)
+        r1 = {e for e in range(len(conn)) if set(conn[e]) & hole}
+        n1 = {v for e in r1 for v in conn[e]} - hole
+        assert all(len(conn[e]) == 4 for e in r1) and all(len(ne[v]) == 4 for v in n1), res.note
