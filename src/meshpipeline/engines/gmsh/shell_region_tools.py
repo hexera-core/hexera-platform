@@ -5650,10 +5650,15 @@ def _spot_grid(mesh, cad, args, h: float, g: float) -> ToolResult | str:
         if s1 - s0 < 0.5 * h / Ls or r1 - r0 < 0.5 * h / Lr:
             continue
         f = np.cumsum(wid) / D
-        for ns in _grid_counts(Ls * (s1 - s0) / h, k[0], k[2], t):
-            for nr in _grid_counts(Lr * (r1 - r0) / h, k[1], k[3], t):
-                # (the grid's cells against the size asked: a count held to one 2:1 row leaves them a little off)
-                off = abs(math.log(Ls * (s1 - s0) / ns / h)) + abs(math.log(Lr * (r1 - r0) / nr / h))
+        way = 1 if h < H else -1
+        for ns in _grid_counts(Ls * (s1 - s0) / h, k[0], k[2], t, way):
+            for nr in _grid_counts(Lr * (r1 - r0) / h, k[1], k[3], t, way):
+                # (the grid's cells against the size asked: a count held to one 2:1 row leaves them a little off -
+                # but always clearly the way asked, never the other: the band takes room from the grid)
+                cs, cr = Ls * (s1 - s0) / ns, Lr * (r1 - r0) / nr
+                if (way > 0 and max(cs, cr) > H / MARK_MIN_CHANGE) or (way < 0 and min(cs, cr) < H * MARK_MIN_CHANGE):
+                    continue
+                off = abs(math.log(cs / h)) + abs(math.log(cr / h))
                 pts: list = []
                 G = {}
                 for j in range(nr + 1):
@@ -5736,18 +5741,21 @@ def _band_options(h: float, H: float, g: float, span: float) -> list[tuple[float
     return [o for o in out if 2 * sum(o[1]) < span - 0.5 * h]
 
 
-def _grid_counts(n_raw: float, a: int, b: int, t: int = 1) -> list[int]:
+def _grid_counts(n_raw: float, a: int, b: int, t: int = 1, way: int = 0) -> list[int]:
     """Counts along a grid side about n_raw long (in elements) that meet the two block sides facing it (a, b elements)
-    in t rows of 2:1 cells, all quads: the same parity as both (a 2:1 cell changes a count by two), within 2^t of each;
-    the nearest two."""
+    in t rows of 2:1 cells, all quads: the same parity as both (a 2:1 cell changes a count by two), within 2^t of each,
+    and never the other way than asked (way 1: finer - at least the sides' counts; -1: coarser - at most); the
+    nearest two."""
     opts = [n for n in range(1, 4 * max(a, b) + 3)
-            if all((n - x) % 2 == 0 and max(n, x) <= 2 ** t * min(n, x) for x in (a, b))]
+            if all((n - x) % 2 == 0 and max(n, x) <= 2 ** t * min(n, x) and (n - x) * way >= 0 for x in (a, b))]
     return sorted(opts, key=lambda n: abs(n - n_raw))[:2]
 
 
 #: a spot's grid reaches at least this many of its own cells from the spot's middle (a coarser grid needs a wider
 #: block: its one 2:1 row takes half the block's count)
 MARK_GRID_CORE = 3.0
+#: a spot's grid cells are at least this many times finer (or coarser) than the kept mesh, as asked
+MARK_MIN_CHANGE = 1.15
 #: a grid's cells off the size asked weigh this much a factor e against its look
 MARK_OFF_COST = 2.0
 #: a size change up to this ratio is taken in ONE transition row (2:1 cells)

@@ -140,7 +140,7 @@ def test_a_spot_asked_coarser_is_redone_on_the_finished_mesh_with_the_rest_froze
         # (a change that would leave a clean grid with triangles or knots is not kept: the rebuild, said)
         assert "triangles or knots" in info["detail"], info
         return
-    assert not SM.flaws_rise(mesh, info["region"], new, RT.changed_elements(mesh, new)[0])
+    assert not SM.flaws_rise(mesh, info["region"], new, RT.changed_elements(mesh, new)[0], info["marks"][0]["laid"])
     fx = SM.facts(mesh, new, change, route="local", region=info["region"])
     before, after = fx["marks"][0]["size_mm"]
     assert after > 1.3 * before
