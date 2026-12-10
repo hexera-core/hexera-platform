@@ -22,6 +22,16 @@ def test_the_units_sentence_says_the_decks_unit_set():
     assert MU.files_unit({}) == MU.COMPLETED_MESH_UNIT.value
 
 
+def test_the_model_download_list_names_its_decks_and_says_no_ansys_file():
+    from meshpipeline.engines import model_route as MR
+    from meshpipeline.engines import shell_delivery as SD
+
+    files = {f for f, _w in SD.MODEL_CONTAINS}
+    assert {name for _k, name in MR.DECKS} <= files                  # every deck the route writes is listed
+    assert not any(f.endswith(".cdb") for f in files)                # no Ansys file is promised
+    assert "millimetres" in SD.MODEL_LATER and "No Ansys file" in SD.MODEL_LATER and "metres." not in SD.MODEL_LATER
+
+
 def _prism(height: float):
     slab = SimpleNamespace(lo=0.0, hi=height, prismatic=True)
     return SimpleNamespace(slabs=[slab], occupied=np.array([[True]]))
