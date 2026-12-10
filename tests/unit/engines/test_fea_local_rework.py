@@ -87,6 +87,36 @@ def test_rework_changes_the_mark_only_and_writes_the_routes_files(parent, tmp_pa
     assert len(m1.elements) > len(m0.elements)
 
 
+def test_an_area_that_is_most_of_the_part_re_meshes_the_whole_part_and_says_so(parent, tmp_path, monkeypatch):
+    """VER-mark27: the area asked, with the room its size needs to blend in, replacing more than half the part is
+    not a local change - None (the run re-meshes the whole part), the plain sentence left for the run to say, and
+    no "as it was" in it."""
+    import shutil
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    shutil.copy(parent / "geometry.step", ws / "geometry.step")
+    monkeypatch.setattr(MM, "previous_mesh", lambda _ws, job: parent if job == "parent1" else None)
+    state = {"user_notes": [_note("finer", factor=0.3, center=(0.02, 0.01, 0.003), radius=0.012)]}
+    assert FLR.rework(ws, state, {}) is None
+    said = FLR.whole_said(ws)
+    assert said and "whole part was re-meshed" in said and "most of it" in said and "as it was" not in said
+    assert not (ws / "mesh.msh").exists()
+    # a later local change clears the sentence
+    state = {"user_notes": [_note("finer", factor=0.7, radius=0.002)]}
+    FLR.rework(ws, state, {})
+    assert FLR.whole_said(ws) is None
+
+
+def test_the_share_counts_the_areas_once(parent):
+    from meshpipeline.engines.gmsh import fea_region_tools as RT
+    mesh, cad = RT.load_run(parent)
+    a = RT.region_from_ball(mesh, np.array([0.006, 0.006, 0.003]), 0.004)
+    one = FLR.whole_share(RT, mesh, [{"region": a}])
+    assert 0 < one < 1 and FLR.whole_share(RT, mesh, [{"region": a}, {"region": a}, None]) == one
+    if cad is not None:
+        cad.close()
+
+
 def test_rework_leaves_the_rebuild_when_nothing_can_be_made(parent, tmp_path, monkeypatch):
     monkeypatch.setattr(MM, "previous_mesh", lambda _ws, job: None)
     assert FLR.rework(tmp_path, {"user_notes": [_note("finer", factor=0.5)]}, {}) is None
