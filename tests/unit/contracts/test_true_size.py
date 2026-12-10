@@ -120,12 +120,21 @@ def _manifest(sides_mm, *, body=True):
 def test_the_delivered_wall_off_by_a_unit_factor_is_refused_with_both_sizes(monkeypatch, tmp_path):
     from meshpipeline.pipeline import true_size_gate as g
     _store(monkeypatch, confirmed={"size_mm": CONFIRMED})
-    state = {"session_id": "sid", "flow_topology": "external"}
+    state = {"session_id": "sid", "flow_topology": "external",
+             "geometry": {"interpretation": {"unit": "mm", "scale_to_metres": 0.001}}}
     v = g.check(state, tmp_path, _manifest([x / 25.4 for x in CONFIRMED]))
     assert v.wrong
-    assert g.reason(v) == ("Your part was confirmed at 384 x 443 x 23 mm, but the mesh wall came out "
-                           "15 x 17 x 0.902 mm, 25.4 times smaller - a unit mix-up, so it was not delivered.")
-    assert json.loads((tmp_path / g.FILE).read_text())["reason"] == g.reason(v)
+    # never a dead end: the unit that fits is named, with how to run it again
+    assert g.reason(v, state) == (
+        "Your part was confirmed at 384 x 443 x 23 mm, but the mesh wall came out 15 x 17 x 0.902 mm, 25.4 times "
+        "smaller - a unit mix-up, so I did not deliver it. Read in inches, the file is your part's size: say \"the "
+        "file is in inches\" and run it again, and it is built at that size.")
+    assert json.loads((tmp_path / g.FILE).read_text())["reason"] == g.reason(v, state)
+    # no unit fits (a factor of 12 from metres): check the unit on the part check, then run it again
+    v12 = g.check(state, tmp_path, _manifest([x * 12 for x in CONFIRMED]))
+    assert g.reason(v12, state).endswith("Check the unit beside the size on the part check, then run it again.")
+    vx = g.check(state, tmp_path, _manifest([x * 5 for x in CONFIRMED]))
+    assert vx.status == "mismatch" and g.reason(vx, state).endswith("then run it again.")
 
 
 def test_the_delivered_wall_at_the_part_size_is_said_beside_the_delivery(monkeypatch, tmp_path):
@@ -172,3 +181,41 @@ def test_a_true_size_refusal_is_told_in_its_own_words_and_moves_to_another_engin
     assert SEAM_CAUSES["true_size"] is FailureCause.TRUE_SIZE
     assert not retry_can_help(FailureCause.TRUE_SIZE)
     assert lad._LADDER_CLASS[FailureCause.TRUE_SIZE] == lad.ENGINE
+
+
+def test_an_external_mesh_with_no_body_box_is_measured_on_its_own_wall_patches(monkeypatch, tmp_path):
+    import numpy as np
+
+    from meshpipeline.engines import cad_fidelity as CF
+    from meshpipeline.pipeline import true_size_gate as g
+    _store(monkeypatch, confirmed={"size_mm": CONFIRMED})
+
+    def _surf(lo, hi):
+        pts = np.array([lo, [hi[0], lo[1], lo[2]], [lo[0], hi[1], hi[2]], hi], dtype=float)
+        return CF.Surface(points=pts, tris=np.array([[0, 1, 2], [1, 3, 2]]))
+    wall = _surf([0, 0, 0], [v / 1000.0 for v in CONFIRMED])
+    far = _surf([-5, -5, -5], [5, 5, 5])
+    monkeypatch.setattr(CF, "mesh_patches", lambda ws: {"propeller": wall, "farfield": far})
+    man = {**_manifest(CONFIRMED, body=False), "patch_types": {"propeller": "wall", "farfield": "farfield"}}
+    v = g.check({"session_id": "sid", "flow_topology": "external"}, tmp_path, man)
+    assert v.status == "match" and max(v.measured_mm) == pytest.approx(442.9)
+    monkeypatch.setattr(CF, "mesh_patches", lambda ws: {"propeller": _surf([0, 0, 0], [0.0151, 0.0174, 0.0009]),
+                                                        "farfield": far})
+    assert g.check({"session_id": "sid", "flow_topology": "external"}, tmp_path, man).status == "unit_factor"
+
+
+def test_a_run_the_check_corrected_before_meshing_never_reaches_the_refusal(monkeypatch, tmp_path):
+    """The after-mesh refusal is a last resort: once the run's file is read in the unit that makes it the confirmed
+    size, the wall it stages - and so the wall the mesh is judged by - is the confirmed size."""
+    from meshpipeline.application import true_size as ts
+    from meshpipeline.pipeline import true_size_gate as g
+    _store(monkeypatch, scout={"facts": {"size_mm": CONFIRMED, "scale_to_m": 0.0254}},
+           confirmed={"size_mm": CONFIRMED, "scale_to_m": 0.0254})
+    geo, said, _ = ts.settle(_materialized(), session_id="sid")
+    staged = ts.run_size_mm("sid", geo.interpretation.scale_to_metres)
+    assert staged == pytest.approx(CONFIRMED)
+    state = {"session_id": "sid", "flow_topology": "external", "geometry": geo.to_state()}
+    v = g.check(state, tmp_path, _manifest(staged))
+    assert v.status == "match" and not v.wrong
+    assert g.said(tmp_path)["words"].endswith(
+        "I read the file in inches so the mesh is built at the size confirmed on the check.")

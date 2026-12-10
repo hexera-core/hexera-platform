@@ -842,11 +842,11 @@ async def node_executor(state: PipelineState) -> dict:
                     executor_success = False
                     failed_gate = "true_size"
                     failure_cause = SEAM_CAUSES["true_size"].value
-                    failure_facts = {"true_size": _tsv.as_dict(), "reason": _tsg.reason(_tsv)}
+                    failure_facts = {"true_size": _tsv.as_dict(), "reason": _tsg.reason(_tsv, state)}
                     contract_failed = True
-                    executor_output += f"\n[TRUE_SIZE] {_tsg.reason(_tsv)}"
+                    executor_output += f"\n[TRUE_SIZE] {_tsg.reason(_tsv, state)}"
                     logger.warning("Executor: true-size check REJECTED mesh (%s) - job_id=%s - %s", _tsv.status,
-                                   job_id, _tsg.reason(_tsv))
+                                   job_id, _tsg.reason(_tsv, state))
                 if _tsv.wrong or _tsv.status == "match":
                     # ONE publication site for the size check, said whichever way it went (unmeasured: not said)
                     await _pub.acheck("The mesh is the size of your part", ok=not _tsv.wrong)

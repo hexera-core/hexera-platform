@@ -612,9 +612,7 @@ def _describe(cause: object, facts: Mapping | None = None, *,
     if c is FailureCause.TRUE_SIZE:
         # UNIT-7: both sizes, in one sentence (the executor's), and what to do
         what = str(f.get("reason") or "The mesh came out a different size from your part.").strip()
-        return (what if what.endswith(".") else what + "."), (
-            "Check the unit on the part check (the size shown there is the size that gets meshed) and run it "
-            f"again ({_RUN_AGAIN}).")
+        return (what if what.endswith(".") else what + "."), f"To run it again, {_RUN_AGAIN}."
     if c is FailureCause.NOT_SOLVABLE:
         return ("A trial solve on the mesh did not converge, so a flow solver would not run on "
                 "it.", f"You can run it again: {_RUN_AGAIN}.")
