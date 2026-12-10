@@ -123,7 +123,10 @@ def plan_core(RT, mesh, core, ask: Mapping) -> dict:
         f = float(ask.get("factor") or (0.5 if ask["kind"] == "finer" else 2.0))
         target = h0 * f
     region = RT.with_room(mesh, core, target)
-    return {"core": core, "region": region, "target_m": target, "h0_m": h0, "share": len(region.elements) / n}
+    # VER-mark30: a size the user typed on the mark is met as typed (the tool's own step under a size is for ours)
+    typed = ask["kind"] == "size" and bool(ask.get("size_mm"))
+    return {"core": core, "region": region, "target_m": target, "h0_m": h0, "share": len(region.elements) / n,
+            "typed": typed}
 
 
 def _one(RT, mesh, cad, ask: Mapping, made: dict | None = None):
@@ -134,7 +137,7 @@ def _one(RT, mesh, cad, ask: Mapping, made: dict | None = None):
     if p["target_m"] is None:
         return RT.apply_tool(mesh, cad, "improve_quality", {"region": p["region"]})
     return RT.apply_tool(mesh, cad, "remesh_size", {"region": p["region"], "core": p["core"],
-                                                    "size_mm": p["target_m"] * 1e3})
+                                                    "size_mm": p["target_m"] * 1e3, "typed": p.get("typed", False)})
 
 
 def whole_share(RT, mesh, plans: list[dict | None]) -> float:

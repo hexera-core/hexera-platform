@@ -431,3 +431,25 @@ def test_a_coarser_ask_keeps_the_size_of_finer_faces_its_room_reaches(loaded):
     hs2[fine] /= 3.0                                      # that face now held finer, as a feature would be
     tp, hp = RT._kept_faces(ix, on_r, core_pts, hs2)
     assert tp is not None and len(hp) and float(hp.max()) <= float(hs2[fine].max()) + 1e-12
+
+
+def test_a_typed_size_is_met_as_typed_not_a_step_under(loaded):
+    """VER-mark30: a size the user typed comes out at that size (within REACHED), not the step under it the tool takes
+    for a size of its own on a mild finer ask (0.85 x: about 20% finer than typed); when the surface cannot reach it,
+    the size reached is said and the change is only partly done."""
+    mesh, cad = loaded
+    core = RT.region_from_ball(mesh, np.array([0.02, 0.003, 0.006]), 0.005)
+    ix = RT._Ix(mesh)
+    cn = np.zeros(len(ix.X), bool)
+    cn[ix.C[sorted(core.elements)].ravel()] = True
+    h_old = RT._surface_size(ix.X, ix.T, cn[ix.T].all(axis=1)) * 1e3
+    size = round(h_old / 1.3, 2)                          # a mild finer ask: the case the step under is for
+    reg = RT.with_room(mesh, core, size * 1e-3)
+    ours = RT.apply_tool(mesh, cad, "remesh_size", {"region": reg, "core": core, "size_mm": size})
+    typed = RT.apply_tool(mesh, cad, "remesh_size", {"region": reg, "core": core, "size_mm": size, "typed": True})
+    assert ours.ok and typed.ok, (ours.note, typed.note)
+    a, a_ours = typed.measured["size_mm"][1], ours.measured["size_mm"][1]
+    assert abs(a / size - 1.0) <= RT.REACHED or (typed.status == "partly" and "typed" in typed.note), typed.note
+    assert a > a_ours                                     # never the step under on purpose
+    assert typed.limits_after["inverted"] == 0
+    _kept_identical(mesh, typed.mesh, typed)

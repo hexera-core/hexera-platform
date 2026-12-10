@@ -76,7 +76,9 @@ TET_FACES = ((1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2))
 #: an edge is split above this share of the size wanted at its middle, collapsed under the other (Botsch-Kobbelt)
 SPLIT_AT, COLLAPSE_AT = 4.0 / 3.0, 4.0 / 5.0
 #: a MILD finer ask (the elements there under MILD_FINER times the size, e.g. 0.52 mm for 0.4 mm, whose surface edges
-#: the remesher mostly leaves alone) has its surface re-meshed at SURFACE_FINER of the size, so it is reached there too
+#: the remesher mostly leaves alone) has its surface re-meshed at SURFACE_FINER of the size, so it is reached there too.
+#: VER-mark30: only for a size we chose; a size the user TYPED is re-meshed at the size typed, and the step under it is
+#: tried only when the surface stays short of it, the nearer of the two kept and the size reached said
 SURFACE_FINER, MILD_FINER = 0.85, 1.6
 #: rounds of split / collapse / flip / smooth on the surface patch
 SURFACE_ROUNDS = 10
@@ -969,6 +971,17 @@ def _surface_size(X: np.ndarray, T: np.ndarray, sel: np.ndarray) -> float | None
     return float(e.mean())
 
 
+def _patch_size(P, T, core_pts: np.ndarray, reach: float) -> float | None:
+    """The mean edge (m) of a re-meshed surface patch's triangles at the core - the run's check's own measure (a
+    triangle whose middle is within half the old core size of a core node)."""
+    from scipy.spatial import cKDTree
+    P, T = np.asarray(P, float), np.asarray(T, np.int64).reshape(-1, 3)
+    if not len(T) or not len(core_pts):
+        return None
+    near = cKDTree(core_pts).query(P[T].mean(axis=1))[0] <= 0.5 * reach
+    return _surface_size(P, T, near)
+
+
 def _jumps(X: np.ndarray, C: np.ndarray) -> dict:
     from meshpipeline.engines.fea_grading import size_jumps
     return size_jumps(X, C) if len(C) else {}
@@ -1252,9 +1265,10 @@ def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray
 
 
 def _rebuild(mesh, cad, rows: np.ndarray, *, target_m: float | None, mode: str, core_rows: np.ndarray | None,
-             surface: bool, optimise: bool) -> tuple[object, dict] | str:
+             surface: bool, optimise: bool, typed: bool = False) -> tuple[object, dict] | str:
     """The region's elements replaced: its part of the surface re-meshed on the CAD (unless `surface` is off), the
-    cavity filled. (the new mesh, facts) or the plain reason it could not be."""
+    cavity filled. (the new mesh, facts) or the plain reason it could not be. `typed`: the size is the user's own,
+    met as typed (no step under it unless the surface would stay short of it)."""
     from meshpipeline.engines.gmsh.abaqus_deck import SolidMesh
     ix = _Ix(mesh)
     n = len(ix.X)
@@ -1301,10 +1315,24 @@ def _rebuild(mesh, cad, rows: np.ndarray, *, target_m: float | None, mode: str, 
             if h_old is None:
                 h_old = float(np.median(_edge_len(ix.X, ix.C[core_rows])))
             mild = h_old < MILD_FINER * float(target_m)
-        s_size = (lambda P: SURFACE_FINER * size(P)) if mild else size
+        s_size = (lambda P: SURFACE_FINER * size(P)) if mild and not typed else size
         pa = _Patch(ix.X[used], loc[patch_T], patch_tag, on_k[used], cad, s_size, kp)
         pa.run()
         PP, PT, Ptag = pa.result()
+        if mild and typed and target_core is not None:
+            # VER-mark30: the typed size first; the step under it only when the surface stays short of the size,
+            # and then whichever lands nearer the size typed (the run's check says the size reached either way)
+            reach = float(np.median(_edge_len(ix.X, ix.C[core_rows])))
+            got = _patch_size(PP, PT, target_core, reach)
+            if got is not None and got > (1.0 + REACHED) * float(target_m):
+                pb = _Patch(ix.X[used], loc[patch_T], patch_tag, on_k[used], cad,
+                            lambda P: SURFACE_FINER * size(P), kp)
+                pb.run()
+                Q = pb.result()
+                q = _patch_size(Q[0], Q[1], target_core, reach)
+                if q is not None and _sheet_ok(Q[1]) and \
+                        abs(np.log(q / float(target_m))) < abs(np.log(got / float(target_m))):
+                    PP, PT, Ptag = Q
         if not _sheet_ok(PT):
             return "the surface there could not be re-meshed as one clean sheet"
     else:
@@ -1570,10 +1598,10 @@ def _mm(v: float | None) -> str:
 
 
 def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, optimise, what: str,
-         asked_words: str, need_better: bool = False) -> ToolResult:
+         asked_words: str, need_better: bool = False, typed: bool = False) -> ToolResult:
     lim_note = ""
     got = _rebuild(mesh, cad, rows, target_m=target_m, mode=mode, core_rows=core_rows, surface=surface,
-                   optimise=optimise)
+                   optimise=optimise, typed=typed)
     seam_note = ""
     if isinstance(got, str) and any(w in got for w in SEAM_RETRY_ON):
         for k in range(SEAM_RETRY):
@@ -1581,7 +1609,7 @@ def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, opt
             if len(rows2) > (1.0 + EDGE_OUT_MAX) * len(rows):
                 break                                     # past that it is no longer a change at this spot
             got2 = _rebuild(mesh, cad, rows2, target_m=target_m, mode=mode, core_rows=core_rows, surface=surface,
-                            optimise=optimise)
+                            optimise=optimise, typed=typed)
             if not isinstance(got2, str):
                 got, rows = got2, rows2
                 seam_note = (f"; the first fill did not meet the kept mesh face to face, so the area's edge was "
@@ -1601,7 +1629,7 @@ def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, opt
                       f"({tries} tr{'y' if tries == 1 else 'ies'})")
         else:
             moved_out = _grow_past(mesh, cad, rows, new, facts, ch, target_m=target_m, mode=mode,
-                                   core_rows=core_rows, surface=surface, optimise=optimise)
+                                   core_rows=core_rows, surface=surface, optimise=optimise, typed=typed)
             if moved_out is not None:
                 new, facts, ch, k = moved_out
                 mended = (f"; {excess} new element(s) past a limit where the area met the kept mesh: the area's edge "
@@ -1658,10 +1686,15 @@ def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, opt
     if target_m and a:
         off = abs(a - target_m) / target_m
         beyond = (a < target_m) if mode == "finer" else (mode == "coarser" and a > target_m)
-        if off > REACHED and beyond:
+        if off > REACHED and beyond and typed:
+            # VER-mark30: a typed size is the size wanted, not a bound: past it is the nearest the surface gave
+            status = "partly"
+            said = (f"; {_mm(a)} mm there, the nearest to the {_mm(target_m)} mm typed that the surface gave (an "
+                    f"edge a little longer than the size can only be halved)")
+        elif off > REACHED and beyond:
             # past the size asked, the way it was asked (a surface edge a little longer than the size can only be
             # halved): the ask is met, and the size said
-            said = f"; {_mm(a)} mm there, finer than the {_mm(target_m)} mm asked" if mode == "finer" else \
+            said =f"; {_mm(a)} mm there, finer than the {_mm(target_m)} mm asked" if mode == "finer" else \
                 f"; {_mm(a)} mm there, coarser than the {_mm(target_m)} mm asked"
         elif off > REACHED:
             moved_right = b is not None and ((a < b) if target_m < b else (a > b))
@@ -1771,7 +1804,8 @@ def _mend_past(mesh0, cad, new, facts: dict, ch: dict, core_rows, target_m):
         return None
 
 
-def _grow_past(mesh, cad, rows, new, facts: dict, ch: dict, *, target_m, mode, core_rows, surface, optimise):
+def _grow_past(mesh, cad, rows, new, facts: dict, ch: dict, *, target_m, mode, core_rows, surface, optimise,
+               typed: bool = False):
     """VER-mark26: new elements past a limit that the small-ball refill could not mend sit where the area meets the
     kept mesh (a sliver under a seam edge): the change made again with the area's edge moved out round them - a ball
     of 2, 4, then 6 times their size, in the mesh as it was - each try kept only when the whole change then breaks no
@@ -1794,7 +1828,7 @@ def _grow_past(mesh, cad, rows, new, facts: dict, ch: dict, *, target_m, mode, c
                 return None                               # past that it is no longer a change at this spot
             rows2 = np.array(sorted(base | add), np.int64)
             got = _rebuild(mesh, cad, rows2, target_m=target_m, mode=mode, core_rows=core_rows, surface=surface,
-                           optimise=optimise)
+                           optimise=optimise, typed=typed)
             if isinstance(got, str):
                 continue
             ch2 = _checks(mesh, got[0], got[1], cad, core_rows, target_m)
@@ -1831,11 +1865,13 @@ def _remesh_size(mesh, cad, args) -> ToolResult:
         # VER-mark27: the area asked is the core; the room to grade to the kept size round it is added here
         rows = _rows(with_room(mesh, Region(frozenset(core.tolist())), target))
     hold = _hold_at(mesh, rows, mode)
+    # VER-mark30: a size the user typed (args "typed") is met as typed, never stepped under on purpose
+    typed = bool(args.get("typed")) and bool(args.get("size_mm"))
 
     def at(t: float, said: str) -> ToolResult:
         def run(rr: np.ndarray) -> ToolResult:
             r = _run(mesh, cad, rr, target_m=t, mode=mode, core_rows=core, surface=True, optimise=True,
-                     what="re-mesh to a size", asked_words=said)
+                     what="re-mesh to a size", asked_words=said, typed=typed)
             return _mend(mesh, cad, r, hold) if r.ok else r
         r = run(rows)
         if r.ok and _new_worst(r) < hold - SHAPE_SLACK:
@@ -2144,7 +2180,9 @@ REGION_TOOLS: dict[str, dict] = {
                     "args": {"region": {"type": "Region"}, "size_mm": {"type": "float", "about": "the size asked"},
                              "factor": {"type": "float", "range": [0.1, 5.0], "default": 0.5,
                                         "about": "the size there times this, when no size is given"},
-                             "core": {"type": "Region", "about": "where the size must be reached (default: all)"}}},
+                             "core": {"type": "Region", "about": "where the size must be reached (default: all)"},
+                             "typed": {"type": "bool", "default": False,
+                                       "about": "size_mm is the user's own typed size: met as typed"}}},
     "improve_quality": {"run": _improve_quality,
                         "description": "Re-mesh one area at the size it has with better shapes (its connections "
                                        "may change); kept only when its worst element is better.",

@@ -117,6 +117,21 @@ def test_the_share_counts_the_areas_once(parent):
         cad.close()
 
 
+def test_only_a_size_the_user_typed_is_passed_on_as_typed(parent, monkeypatch):
+    """VER-mark30: a mark's typed size reaches the tool as typed (met as typed); finer / coarser are our own sizes."""
+    from meshpipeline.engines.gmsh import fea_region_tools as RT
+    mesh, cad = RT.load_run(parent)
+    core = RT.region_from_ball(mesh, np.array([0.006, 0.006, 0.003]), 0.004)
+    seen = []
+    monkeypatch.setattr(RT, "apply_tool", lambda m, c, name, args: seen.append(args.get("typed")))
+    for ask, want in (({"kind": "size", "size_mm": 1.0}, True), ({"kind": "finer", "factor": 0.5}, False),
+                      ({"kind": "coarser", "factor": 2.0}, False)):
+        FLR._one(RT, mesh, cad, ask, FLR.plan_core(RT, mesh, core, ask))
+        assert seen[-1] is want, ask
+    if cad is not None:
+        cad.close()
+
+
 def test_rework_leaves_the_rebuild_when_nothing_can_be_made(parent, tmp_path, monkeypatch):
     monkeypatch.setattr(MM, "previous_mesh", lambda _ws, job: None)
     assert FLR.rework(tmp_path, {"user_notes": [_note("finer", factor=0.5)]}, {}) is None
