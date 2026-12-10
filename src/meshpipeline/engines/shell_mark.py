@@ -69,6 +69,8 @@ STEP_MAX = 1.5
 STEP_SOFT = 1.8
 #: a free-edge loop counts as a hole when it is at most this share of the part's size across
 HOLE_SHARE = 0.25
+#: VER-shmark5: a hole asked only finer / coarser (no size typed) may come out this share off the count asked
+SHARE_SLACK = 0.25
 #: VER-shmark3: the kinds a mark may ask for the local route
 LOCAL_KINDS = ("finer", "coarser", "size", "quality")
 
@@ -542,11 +544,13 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
         if h is None:
             info["note"] = "no size could be read for the mark"
             return mesh, info
-        got = _apply(mesh, cad, "hole_size", {"hole": [int(hole["nodes"][0])], "size_mm": h, "rings": 2})
+        got = _apply(mesh, cad, "hole_size", {"hole": [int(hole["nodes"][0])], "size_mm": h, "rings": 2,
+                                              "count_slack": 0.1 if src == "typed" else SHARE_SLACK})
         if got.ok:
             new_ids, gone = RT.changed_elements(mesh, got.mesh)
             info.update(ok=True, size_mm=round(h, 4), source=src, region=gone, note=got.note,
-                        rim=[int(hole["count"]), None], grading=round(_grading(got.mesh, new_ids), 3))
+                        laid=got.facts.get("laid", "free"), rim=[int(hole["count"]), None],
+                        grading=round(_grading(got.mesh, new_ids), 3))
             return got.mesh, info
         info["note"] = got.note
         return mesh, info
@@ -571,13 +575,15 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
                 loops = RT._region_boundary(mesh, reg) if reg else []
                 outer = next((lp for lp in loops if lp.outer), None)
                 edge = RT._loop_spacing(mesh.xyz, list(outer.nodes)) if outer is not None else float(here or h)
-                need = widen * (r_spot + abs(edge - h) / (GROWTH - 1.0) + 0.5 * edge)
+                # (VER-shmark5: room for a band of rows growing at most GROWTH a row, the spot laid as a grid)
+                need = widen * (max(r_spot, RT.MARK_GRID_CORE * h) + sum(RT._band_widths(h, edge, GROWTH)) + edge)
                 if reach >= need:
                     break
                 reach = need
         if not reg:
             break
-        got = _apply(mesh, cad, "remesh_sized", {"region": reg, "size_mm": h, "growth": GROWTH})
+        got = _apply(mesh, cad, "remesh_sized", {"region": reg, "size_mm": h, "growth": GROWTH,
+                                                 "centre_mm": [float(x) for x in centre], "core_mm": r_spot or None})
         if not got.ok:
             last = got.note
             widen *= 1.4
@@ -585,7 +591,8 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
             continue
         new_ids, gone = RT.changed_elements(mesh, got.mesh)
         g = _grading(got.mesh, new_ids)
-        if flaws_rise(mesh, gone, got.mesh, new_ids):
+        laid = got.facts.get("laid", "free")
+        if flaws_rise(mesh, gone, got.mesh, new_ids, laid):
             # (more triangles or knots than stood there: the area one row wider and tried again)
             last = "the change there would leave more triangles or knots than it had"
             widen *= 1.4
@@ -593,27 +600,37 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
             continue
         if best is None or g < best[0]:
             best = (g, got, gone)
-        if g > STEP_MAX and not region and widen < 2.5:
+        if g > STEP_MAX and not region and widen < 2.5 and laid not in LAID_IN_ROWS:
+            # (a 2:1 row doubles its cells by itself: an area laid in rows is held to its rows' widths instead)
             last = f"the size changed by {g:.2f} a row at the edge"
             widen *= 1.4
             reach *= 1.4
             continue
-        info.update(ok=True, region=gone, note=got.note, grading=round(g, 3), core=len(core))
+        info.update(ok=True, region=gone, note=got.note, grading=round(g, 3), core=len(core), laid=laid)
         return got.mesh, info
     if best is not None and best[0] <= STEP_SOFT:
         # (no room to grade it gentler: the gentlest kept, its step at the edge said)
         g, got, gone = best
-        info.update(ok=True, region=gone, grading=round(g, 3), core=len(core),
+        info.update(ok=True, region=gone, grading=round(g, 3), core=len(core), laid=got.facts.get("laid", "free"),
                     note=got.note + f"; the size changes by up to {g:.2f} a row where it meets the kept mesh")
         return got.mesh, info
     info["note"] = last or "the area round the mark could not be redone"
     return mesh, info
 
 
-def flaws_rise(before, gone, after, new_ids) -> bool:
+#: VER-shmark5: how a mark tool may have laid its area in rows (a hole zone, a grid with 2:1 rows, rows): its knots are
+#: the layout's own (corners, 2:1 cells), so only its triangles are held to what stood there
+LAID_IN_ROWS = ("zone", "rings", "grid", "rows")
+
+
+def flaws_rise(before, gone, after, new_ids, laid: str = "free") -> bool:
     """VER-shmark3: whether a change leaves more triangles, or more knots (inside nodes without four elements round
-    them), in the area it changed than that area had."""
+    them), in the area it changed than that area had. VER-shmark5: an area laid in rows (LAID_IN_ROWS) only may not
+    leave more triangles."""
     from meshpipeline.engines.gmsh import shell_region_tools as RT
+    if laid in LAID_IN_ROWS:
+        q_a, q_b = len(after.quads), len(before.quads)
+        return sum(1 for e in new_ids if e >= q_a) > sum(1 for e in gone if e >= q_b)
     return RT._flaws_of(after, new_ids) > RT._flaws_of(before, gone)
 
 
@@ -632,7 +649,7 @@ def local(mesh, cad, change: Mapping, record: Mapping | None = None) -> tuple[An
             if info.get("ok") and new is not cur:
                 from meshpipeline.engines.gmsh import shell_region_tools as RT
                 new_ids, gone = RT.changed_elements(cur, new)
-                if flaws_rise(cur, gone, new, new_ids):
+                if flaws_rise(cur, gone, new, new_ids, str(info.get("laid") or "free")):
                     info = {**info, "ok": False,
                             "note": "the change there would leave more triangles or knots than it had"}
             if not info.get("ok"):

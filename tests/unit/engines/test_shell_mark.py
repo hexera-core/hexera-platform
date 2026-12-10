@@ -159,3 +159,25 @@ def test_a_rebuild_is_never_said_to_keep_the_rest_and_rows_get_the_measured_size
     assert len(rows) == 1
     assert rows[0]["measured"][0]["what"] == "element size at the mark"
     assert rows[0]["facts"]["rest_kept"] is False
+
+
+def test_a_hole_asked_finer_is_laid_in_rings_and_rows_with_no_more_triangles():
+    # VER-shmark5: the rim at the size asked, rings round it and rows out to a loop of the kept mesh (the count change
+    # in 2:1 rows) - no free fill scattering triangles
+    mesh, _n0 = _round_hole_plate()
+    mesh = RT._consistent(mesh)
+    h = SM.hole_at(mesh, (6.0, 6.0, 0.0), 2.0)
+    got = RT.apply_tool(mesh, None, "hole_size", {"hole": [h["nodes"][0]], "size_mm": h["spacing_mm"] / 2, "rings": 2})
+    assert got.ok, got.note
+    assert got.facts["laid"] in SM.LAID_IN_ROWS, got.note
+    assert abs(SM.hole_at(got.mesh, (6.0, 6.0, 0.0), 2.0)["count"] - 32) <= 4
+    new, gone = RT.changed_elements(mesh, got.mesh)
+    assert not SM.flaws_rise(mesh, gone, got.mesh, new, got.facts["laid"])
+    assert sum(1 for e in new if e >= len(got.mesh.quads)) <= sum(1 for e in gone if e >= len(mesh.quads))
+
+
+def test_ring_band_widths_fill_the_depth_and_grow_by_one_ratio():
+    best = RT._fill_widths(0.5, 4.0, 1.5)[0]
+    step, wid = best
+    assert abs(sum(wid) - 4.0) < 1e-6 and step < 1.6
+    assert all(b / a <= step + 1e-9 for a, b in zip(wid, wid[1:], strict=False))
