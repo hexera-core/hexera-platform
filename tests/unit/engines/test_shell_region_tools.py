@@ -103,7 +103,10 @@ def test_hole_rings_round_a_square_hole():
     rim = [int(np.argmin(np.linalg.norm(mesh.xyz - (5.0, 5.0, 0.0), axis=1)))]
     res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
     assert res.ok and res.frozen_ok, res.note
-    assert "2 full rings of 8 quads" in res.note
+    assert "box-in-box" in res.note and res.after["trias"] == 0, res.note      # (the structured box first)
+    old = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": rim, "rings": 2, "o_grid": False})
+    assert old.ok and "2 full rings of 8 quads" in old.note, old.note
     few = RT.apply_tool(mesh, None, "set_hole_rings", {"hole": rim, "rings": 6, "ring_width_mm": 3.0})
     assert few.ok and "of the 6 rings asked fitted" in few.note     # (fewer, narrower rings: said)
 
@@ -116,7 +119,8 @@ class _SplitAt3(RT.PlaneSurface):
 def test_rings_squeeze_up_to_a_feature_line_and_go_round_another_hole():
     mesh = _holed_plate(nx=16, ny=12)
     rim = [int(np.argmin(np.linalg.norm(mesh.xyz - (5.0, 5.0, 0.0), axis=1)))]
-    res = RT.apply_tool(mesh, _SplitAt3((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
+    res = RT.apply_tool(mesh, _SplitAt3((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": rim, "rings": 2, "o_grid": False})
     assert res.ok and res.frozen_ok, res.note
     assert "2 full rings" in res.note and "squeezed" in res.note, res.note
     # (a second hole two cells to the right: inside the ring area, kept as a hole, rings squeezed towards it)
@@ -337,3 +341,85 @@ def test_a_region_of_two_pieces_is_redone_piece_by_piece_and_a_collapsed_flat_ma
     assert "collapsed" in RT._flat_bad(flat)
     assert "crosses" in RT._flat_bad([[(0, (0.0, 0.0)), (1, (3.0, 1.0)), (2, (3.0, 0.0)), (3, (0.0, 2.0))]])
     assert RT._flat_bad([[(0, (0.0, 0.0)), (1, (1.0, 0.0)), (2, (1.0, 1.0)), (3, (0.0, 1.0))]]) == ""
+
+
+class _Cylinder:
+    """A cylinder of radius R round the y axis: the mid-surface of a bent plate."""
+
+    def __init__(self, R):
+        self.R = R
+
+    def project(self, P):
+        P = np.atleast_2d(np.asarray(P, dtype=float))
+        r = np.hypot(P[:, 0], P[:, 2])
+        out = P.copy()
+        out[:, 0] *= self.R / r
+        out[:, 2] *= self.R / r
+        return out
+
+    def faces_at(self, P):
+        return np.ones(len(np.atleast_2d(P)), dtype=np.int64)
+
+
+def test_a_result_standing_further_off_the_surface_than_the_old_elements_is_never_ok(monkeypatch):
+    R, n = 5.0, 8
+    xyz = np.asarray([(R * np.sin(i / R), j, R * np.cos(i / R)) for j in range(5) for i in range(n + 1)])
+
+    def v(i, j):
+        return j * (n + 1) + i
+    quads = [[v(i, j), v(i + 1, j), v(i + 1, j + 1), v(i, j + 1)] for j in range(4) for i in range(n)]
+    k = len(quads)
+    mesh = ShellMesh(xyz=xyz, quads=np.asarray(quads, dtype=np.int64), trias=np.zeros((0, 3), dtype=np.int64),
+                     wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+    block = [j * n + i for j in (1, 2) for i in (3, 4)]          # (2 x 2 quads, 2 mm across a 5 mm radius)
+
+    def merge(m, cad, args):                                     # (one big quad over the four: its middle sags)
+        out, new, remap = RT._rebuild(m, frozenset(block), np.zeros((0, 3)), [[v(3, 1), v(5, 1), v(5, 3), v(3, 3)]], [])
+        return RT.ToolResult(True, out, touched=new, note="merged")
+    monkeypatch.setitem(RT.REGION_TOOLS, "_merge", {"description": "", "args": {"region": {}}, "run": merge})
+    res = RT.apply_tool(mesh, _Cylinder(R), "_merge", {"region": block})
+    assert not res.ok and "old ones stood" in res.note, res.note
+    assert res.mesh is mesh
+
+
+def test_hole_rings_build_an_o_grid_box_round_the_hole_when_the_box_is_clean():
+    mesh = _plate(nx=10, ny=10, tri_block=((0, 0), (0, 0)))
+    q = np.asarray([mesh.xyz[c].mean(axis=0) for c in mesh.quads])
+    keep = [i for i in range(len(q)) if not (4 < q[i][0] < 6 and 4 < q[i][1] < 6)]
+    k = len(keep)
+    mesh = ShellMesh(xyz=mesh.xyz, quads=mesh.quads[keep], trias=np.zeros((0, 3), dtype=np.int64),
+                     wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+    rim = [int(i) for i in range(len(mesh.xyz)) if max(abs(mesh.xyz[i][0] - 5), abs(mesh.xyz[i][1] - 5)) == 1]
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
+    assert res.ok and res.frozen_ok and "box-in-box" in res.note and "0 triangles in the block" in res.note, res.note
+    assert res.after["trias"] == 0 and res.limits_after["past"] <= res.limits_before["past"], res.note
+
+
+class _SplitAt5(RT.PlaneSurface):
+    def faces_at(self, P):
+        return (np.atleast_2d(P)[:, 0] > 5.0).astype(np.int64) + 1
+
+
+def test_a_hole_where_two_faces_meet_keeps_its_rim_whole():
+    mesh = _holed_plate()
+    rim = [int(np.argmin(np.linalg.norm(mesh.xyz - (5.0, 5.0, 0.0), axis=1)))]
+    res = RT.apply_tool(mesh, _SplitAt5((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
+    assert res.ok and res.frozen_ok, res.note
+    assert "not a whole loop" not in res.note
+
+
+def test_rows_when_both_pairs_of_sides_differ_cut_the_area_in_two_blocks():
+    from scipy.spatial import Delaunay
+    W, H, a, b, l, r = 8.0, 6.0, 8, 4, 6, 4            # (bottom 8, top 4, left 6, right 4 elements)
+    pts = ([(W * i / a, 0.0) for i in range(a + 1)] + [(W * i / b, H) for i in range(1, b)]
+           + [(0.0, H * j / l) for j in range(1, l + 1)] + [(W, H * j / r) for j in range(1, r + 1)])
+    xy = np.unique(np.round(np.asarray(pts), 9), axis=0)
+    tri = Delaunay(xy).simplices
+    k = len(tri)
+    mesh = ShellMesh(xyz=np.column_stack([xy, np.zeros(len(xy))]), quads=np.zeros((0, 4), dtype=np.int64),
+                     trias=np.asarray(tri, dtype=np.int64), wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "remesh_rows",
+                        {"region": list(range(k)), "corners": None})
+    assert res.ok and res.frozen_ok, res.note
+    assert "cut across into two blocks" in res.note, res.note
+    assert res.after["trias"] <= 1 and res.limits_after["past"] <= res.limits_before["past"], res.note
