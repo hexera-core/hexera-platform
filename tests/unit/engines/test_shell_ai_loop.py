@@ -389,3 +389,10 @@ def test_holes_go_first_and_the_band_round_a_fixed_hole_is_next():
     assert len(rest) == 2
     assert any("in the band round hole H1" in x for x in rest[0]["facts"])
     assert not any("band round" in x for x in rest[1]["facts"])
+
+
+def test_the_stall_guard_waits_out_a_tools_own_time_budget():
+    tb = L.RegionToolBox()
+    assert tb.own_seconds("junction_rows", {}) >= 200.0
+    assert tb.own_seconds("remesh_rows", {"cross_features": True}) == tb.own_seconds("junction_rows", {})
+    assert tb.own_seconds("remesh_free", {}) == 0.0

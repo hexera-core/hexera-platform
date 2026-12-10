@@ -185,6 +185,13 @@ class RegionToolBox:
     def apply(self, mesh, cad, name, args):
         return self._rt.apply_tool(mesh, cad, name, args)
 
+    def own_seconds(self, name: str, args: dict) -> float:
+        """The time a tool gives itself on purpose (junction_rows tries line counts for up to its own budget; a
+        tool asked to cross features tries junction_rows first): the stall guard waits that long on top."""
+        if name == "junction_rows" or args.get("cross_features"):
+            return float(getattr(self._rt, "JUNCTION_SECONDS_MAX", 0.0) or 0.0)
+        return 0.0
+
     def region_from_elements(self, ids):
         return self._rt.region_from_elements(ids)
 
@@ -645,7 +652,9 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
                 ev["four_sided"] = {"none": fs_note}
         n_tried += 1
         try:
-            limit = (s.stall_s + s.stall_per_element_s * len(area)) if s.stall_s > 0 else 0.0
+            own = tb.own_seconds(dec.tool, dec.args) if hasattr(tb, "own_seconds") else 0.0
+            # (a tool still inside its own time budget is working, never stalled: that budget is waited on top)
+            limit = (s.stall_s + s.stall_per_element_s * len(area) + own) if s.stall_s > 0 else 0.0
             res = guarded_apply(tb, mesh, cad, dec.tool, {**_tool_args(dec, tb, region_obj, f.holes), **extra_args},
                                 limit)
             if isinstance(res, Stalled):
