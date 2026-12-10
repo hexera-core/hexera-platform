@@ -2900,9 +2900,12 @@ def _judge_figures(mesh: ShellMesh, applied: dict, requirements: dict | None) ->
     what the eye sees of it (SF.look_figures at the user's global size)."""
     invalid, solver = _past(applied)
     rows = (applied.get("requirements") or {}).get("rows") or []
-    outer = sum(int(r.get("beyond") or 0) for r in rows if str(r.get("field", "")).startswith("limit:"))
+    lim = [r for r in rows if str(r.get("field", "")).startswith("limit:") and int(r.get("beyond") or 0)]
+    outer = sum(int(r.get("beyond") or 0) for r in lim)
     size = ((requirements or {}).get("sizes") or {}).get("global_mm")
+    # (SHMESH-181: which outer limits, so a layout plan set aside for them can be told why)
     return {"invalid": int(invalid), "solver_past": int(solver), "outer_past": int(outer),
+            "outer_fields": {str(r["field"])[6:]: int(r["beyond"]) for r in lim},
             **SF.look_figures(mesh, float(size) if size else None)}
 
 
@@ -3029,6 +3032,33 @@ def _judged(first: tuple[ShellMesh, dict], brep, record, *, took: float, require
     return out
 
 
+def _plan_set_aside(judge: dict) -> dict | None:
+    """SHMESH-181: when the judge kept a mesh that keeps fewer of the layout plan's wishes than another candidate did,
+    why - in words, with the plan's mesh's figures - so whoever wrote the plan can change what broke the gate (its
+    entries otherwise only read "the mesher's own steps set another"). None: the kept mesh keeps the most."""
+    cands = [c for c in judge.get("candidates") or [] if c.get("plan_met") is not None]
+    kept = next((c for c in cands if c.get("mesh") == judge.get("kept")), None)
+    if kept is None:
+        return None
+    top = max(cands, key=lambda c: (int(c["plan_met"]), -int(c.get("outer_past") or 0)))
+    if int(top["plan_met"]) <= int(kept["plan_met"]):
+        return None
+    words = []
+    if int(top.get("invalid") or 0) > int(kept.get("invalid") or 0):
+        words.append(f"{int(top['invalid'])} invalid elements")
+    if int(top.get("solver_past") or 0) > int(kept.get("solver_past") or 0):
+        words.append(f"{int(top['solver_past'])} elements past the solver's limits")
+    if int(top.get("outer_past") or 0) > int(kept.get("outer_past") or 0):
+        f = top.get("outer_fields") or {}
+        words.append(f"{int(top['outer_past'])} elements past the user's outer limits"
+                     + (" (" + ", ".join(f"{k}: {v}" for k, v in sorted(f.items())) + ")" if f else ""))
+    why = "; ".join(words) or str(judge.get("why") or "it read worse")
+    return {"kept": judge.get("kept"), "plan_mesh": top.get("mesh"), "plan_met": int(top["plan_met"]),
+            "kept_met": int(kept["plan_met"]),
+            "why": f"the mesh that kept {int(top['plan_met'])} wishes was set aside for one that keeps "
+                   f"{int(kept['plan_met'])}: it had {why}"}
+
+
 def mesh_shell(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log: list | None = None,
                target: dict | None = None, correction: float = 1.0,
                requirements: dict | None = None, plan: dict | None = None) -> tuple[ShellMesh, dict]:
@@ -3044,6 +3074,9 @@ def mesh_shell(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log:
     try:
         mesh, applied = _mesh_shell_entry(brep, record, **kw)
         applied["layout"] = SL.report(mesh, plan, applied.pop("layout_notes", None))
+        aside = _plan_set_aside(((applied.get("quality") or {}).get("judge")) or {})
+        if aside:
+            applied["layout"]["set_aside"] = aside
         return mesh, applied
     finally:
         SL.end()

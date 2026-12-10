@@ -403,7 +403,11 @@ def report_text(applied_layout: dict | None) -> str:
     entries = (applied_layout or {}).get("entries") or []
     if not entries:
         return "(no report)"
-    return "\n".join(f"- {e.get('kind')} {e.get('id')} {e.get('field')}: {e.get('status')}, wanted {e.get('wanted')}"
+    aside = (applied_layout or {}).get("set_aside")
+    head = (f"NOTE - the plan's own mesh was NOT kept: {aside['why']}. Entries below that read \"the mesher's own "
+            "steps set another\" were lost that way, not refused one by one; change what broke that limit (often rings "
+            "or rows too narrow for the shortest edge allowed).\n") if aside else ""
+    return head + "\n".join(f"- {e.get('kind')} {e.get('id')} {e.get('field')}: {e.get('status')}, wanted {e.get('wanted')}"
                      f" got {e.get('got')}" + (f" - {e['why']}" if e.get("why") else "") for e in entries)
 
 
@@ -752,11 +756,24 @@ async def _ask(messages: list[dict], tool: dict, name: str, usage, call: Call | 
     return raw, text, source
 
 
+def limits_text(requirements: dict | None) -> str:
+    """The user's sizes and element limits in words (a plan mesh past an outer limit is set aside by the mesher)."""
+    r = requirements or {}
+    s = r.get("sizes") or {}
+    parts = [f"{k.replace('_', ' ')} {s[k]:g}" for k in ("global_mm", "min_edge_mm", "max_edge_mm")
+             if isinstance(s.get(k), (int, float))]
+    lim = [" ".join(str(x.get("quote") or "").split())[:120] for x in r.get("limits") or [] if isinstance(x, dict)]
+    if not parts and not lim:
+        return "THE USER'S LIMITS: (none given)"
+    return ("THE USER'S LIMITS (a plan mesh with any element past an outer limit is set aside by the mesher and the "
+            "plan is lost): " + "; ".join(parts + [x for x in lim if x]))
+
+
 async def write_plan(*, draft: dict, pictures: list[tuple[str, bytes]], user_words: str, geometry: str, usage,
-                     call: Call | None = None, examples: bool = True, job_id: str = "", user_id: str = ""
-                     ) -> Answer:
+                     call: Call | None = None, examples: bool = True, job_id: str = "", user_id: str = "",
+                     requirements: dict | None = None) -> Answer:
     """AIPLAN-1: the model's plan for the whole part, validated against the draft. No usable answer: plan None."""
-    text = "\n".join([key_line(geometry, "plan"), "THE FEATURE TABLE", table_text(draft),
+    text = "\n".join([key_line(geometry, "plan"), "THE FEATURE TABLE", table_text(draft), limits_text(requirements),
                       "The user's words about the mesh: " + (user_words.strip() if user_words and user_words.strip()
                                                               else "(none)")])
     messages = [{"role": "system", "content": prompt_text("plan")},
@@ -777,11 +794,12 @@ async def write_plan(*, draft: dict, pictures: list[tuple[str, bytes]], user_wor
 async def review(*, draft: dict, plan: dict, report: dict | None, base_measures: dict, measures: dict,
                  pictures: list[tuple[str, bytes]], user_words: str, geometry: str, usage, history: list[str],
                  last: bool = False, call: Call | None = None, examples: bool = True, job_id: str = "",
-                 user_id: str = "") -> Answer:
+                 user_id: str = "", requirements: dict | None = None) -> Answer:
     """AIPLAN-2: the model's look at a plan mesh against the no-plan mesh, and its changes for the next try.
     No usable answer: verdict "" (the plan mesh is then not kept on the model's word)."""
     text = "\n".join([
-        key_line(geometry, "review"), "THE FEATURE TABLE", table_text(draft), "YOUR PLAN AS MESHED", plan_text(plan),
+        key_line(geometry, "review"), "THE FEATURE TABLE", table_text(draft), limits_text(requirements),
+        "YOUR PLAN AS MESHED", plan_text(plan),
         "THE MESHER'S REPORT ON EACH ENTRY", report_text(report),
         "MEASURED: no plan: " + measures_words(base_measures), "MEASURED: with your plan: " + measures_words(measures),
         *(["EARLIER TRIES: " + "; ".join(history)] if history else []),
@@ -861,7 +879,8 @@ async def run(*, mesh_fn: MeshFn, brep: str | Path, record: dict, requirements: 
         log.update(base=m0, draft_counts={k: len(draft.get(k) or []) for k in ("faces", "edges", "holes", "strips")})
         pics = plan_pictures(disp, draft, vs)
         ans = await write_plan(draft=draft, pictures=pics, user_words=user_words, geometry=geometry, usage=usage,
-                               call=call, examples=s.examples, job_id=job_id, user_id=user_id)
+                               call=call, examples=s.examples, job_id=job_id, user_id=user_id,
+                               requirements=requirements)
         log["events"].append({"step": "plan", "source": ans.source, "plan": ans.plan, "reasons": ans.reasons,
                               "dropped": ans.dropped, "groups": ans.groups, "summary": ans.summary})
         if not plan_size(ans.plan):
@@ -897,7 +916,8 @@ async def run(*, mesh_fn: MeshFn, brep: str | Path, record: dict, requirements: 
             rp = result_pictures(base_mesh, mesh, disp, draft, vs, knots_base=k0, knots=kn, tag=label)
             rv = await review(draft=draft, plan=plan, report=t["report"], base_measures=m0, measures=m, pictures=rp,
                               user_words=user_words, geometry=geometry, usage=usage, history=history, last=last,
-                              call=call, examples=s.examples, job_id=job_id, user_id=user_id)
+                              call=call, examples=s.examples, job_id=job_id, user_id=user_id,
+                              requirements=requirements)
             t.update(verdict=rv.verdict, good=rv.good, problems=rv.problems, look=rv.summary, source=rv.source)
             log["events"].append({"step": "review", "label": label, "source": rv.source, "verdict": rv.verdict,
                                   "good": rv.good, "problems": rv.problems, "reason": rv.summary,

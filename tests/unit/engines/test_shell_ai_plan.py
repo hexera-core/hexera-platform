@@ -234,3 +234,22 @@ def test_a_failed_plan_mesh_keeps_the_best_so_far(loop):
         {"id": "F2", "rows": 3, "reason": "x"}]}])
     res = _run(flaky, model)
     assert res.kept == "plan 1" and res.log["stop"] == "plan 2 could not be meshed"
+
+
+def test_report_says_when_the_plans_mesh_was_set_aside():
+    from meshpipeline.engines.gmsh import shell_adapter as SA
+
+    judge = {"kept": "#435's steps", "candidates": [
+        {"mesh": "with the feature steps", "plan_met": 73, "invalid": 0, "solver_past": 0, "outer_past": 2,
+         "outer_fields": {"min_edge_mm": 2}},
+        {"mesh": "#435's steps", "plan_met": 14, "invalid": 0, "solver_past": 0, "outer_past": 0}]}
+    aside = SA._plan_set_aside(judge)
+    assert aside["plan_met"] == 73 and aside["kept_met"] == 14
+    assert "2 elements past the user's outer limits (min_edge_mm: 2)" in aside["why"]
+    text = AP.report_text({"entries": [{"kind": "holes", "id": "H1", "field": "rings", "status": "changed",
+                                        "wanted": 1, "got": 0, "why": "the mesher's own steps set another"}],
+                           "set_aside": aside})
+    assert text.startswith("NOTE - the plan's own mesh was NOT kept")
+    # the kept mesh keeps the most wishes: nothing to say
+    judge["kept"] = "with the feature steps"
+    assert SA._plan_set_aside(judge) is None
