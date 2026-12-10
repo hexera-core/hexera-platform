@@ -195,7 +195,8 @@ export HOME=/mnt/stateful_partition/dockercfg
 REG=$(echo "$IMG" | cut -d/ -f1)
 docker-credential-gcr configure-docker --registries="$REG" >/dev/null 2>&1 || true
 for i in 1 2 3; do docker pull "$IMG" && break; sleep 15; done
-docker run --rm --name mesh \
+CPUS=$(get instance/attributes/mesh-cpus)
+docker run --rm --name mesh ${CPUS:+--cpus="$CPUS"} \
   -e INPUT_URI="$(get instance/attributes/input-uri)" \
   -e OUTPUT_URI="$(get instance/attributes/output-uri)" \
   -e ENGINE="$(get instance/attributes/engine)" \
@@ -447,6 +448,22 @@ def instance_body(*, name: str, zone: str, machine: str, image: str, account: st
     _budget = submitting_cell_budget()
     if _budget is not None:
         meta["return-cell-budget"] = str(_budget)
+    # HOW MANY CPUS THE CONTAINER MAY USE, so the mesher sizes its MPI ranks from the box the
+    # PLAN chose. Without it the container has no cgroup CPU quota at all, `determinism
+    # .job_cpu_quota` finds none, and `snappy_ranks` falls through to MESH_THREADS: measured
+    # 2026-12-10 as 8 ranks on an n2-highmem-32, 24 cores idle through a five-hour mesh.
+    #
+    # THIS DOES NOT MAKE THE MESH A PROPERTY OF THE HOST, which is what a rank count must never
+    # be (these engines report `deterministic: True`). `cores` above is not read from the machine
+    # the container landed on; it is `contracts/mesh_machine.choose()`'s own decision, taken from
+    # the plan, so it is the same number on every run of the same job. That is exactly the test
+    # `snappy_ranks` applies when it prefers a quota to a core count.
+    #
+    # Only when it is KNOWN, the shape the two attributes above use: `cores` is None for a
+    # machine not in the table, and `--cpus=` with an empty value makes docker refuse to
+    # start the mesher at all - a worse failure than the idle cores this fixes.
+    if cores:
+        meta["mesh-cpus"] = str(int(cores))
     body: dict = {
         "name": name,
         "machineType": f"zones/{zone}/machineTypes/{machine}",
