@@ -2220,6 +2220,9 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
     w = float(args.get("ring_width_mm") or spacing)
     why = ""
     base = _limits(mesh)["past"]
+    # (a hole with no full ring yet is judged on triangles, limits, the gap and shape - not on its knots: a ring's
+    # own structured knots never keep it ringless)
+    ringless = not _full_rings(mesh, rim)
     o_why = []
     zone_why = ""
     group_why = ""
@@ -2252,7 +2255,7 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
                 got.note += group_why
                 return got
             zone_why = "the hole zone left more elements past Nastran's limits"
-        if zone_why.startswith(ZONE_ALREADY):
+        if zone_why.startswith(ZONE_ALREADY) and not ringless:
             # (the mesh round the hole is already cleaner than any zone: the rougher routes below would only spoil it)
             return ToolResult(False, mesh, note=zone_why + "; nothing changed")
     # (then box-in-box: a geometric box round the hole, an all-quad O-grid block inside, the band outside filled
@@ -2278,7 +2281,7 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
                 o_why.append(f"the box left {past - base} more element(s) past Nastran's limits")
             elif sum(1 for e in got.touched if e >= len(got.mesh.quads)) >= BOX_BAND_TRIAS:
                 o_why.append("the box's band would be ringed by triangles")
-            elif not _not_worse(mesh, got, rim):
+            elif not _not_worse(mesh, got, rim, ringless):
                 o_why.append("the box and its band would leave the area round the hole knottier than it is")
             elif best_o is None or (tri + knots, pad) < best_o[0]:
                 best_o = ((tri + knots, pad), got)
@@ -2302,7 +2305,7 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
                     got.note += f" ({k} of the {rings} rings asked fitted, {wk:.2f} mm wide, inside the hole's face)"
                 if pad:
                     got.note += f" (the refill blended {pad:g} element spacings further out to hold the limits)"
-                if not _not_worse(mesh, got, rim):
+                if not _not_worse(mesh, got, rim, ringless):
                     why = "the rings and refill would leave the area round the hole knottier than it is"
                     continue
                 if past <= base:
@@ -2322,13 +2325,19 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
 def _area_flaws(mesh: ShellMesh, c: np.ndarray, R: float) -> int:
     """Triangles and knots (nodes off a free edge without four elements round them) among the elements whose middles
     lie within R of c."""
+    return sum(_area_tris_knots(mesh, c, R))
+
+
+def _area_tris_knots(mesh: ShellMesh, c: np.ndarray, R: float) -> tuple[int, int]:
+    """(triangles, knots) among the elements whose middles lie within R of c (as _area_flaws)."""
     conn = _conn(mesh)
     X = mesh.xyz
     C = np.asarray([X[k].mean(axis=0) for k in conn])
     inside = np.nonzero(np.linalg.norm(C - c, axis=1) <= R)[0]
     nodes = {v for e in inside for v in conn[e]}
     ne = _node_elems(conn)
-    n = sum(1 for e in inside if len(conn[e]) == 3)
+    nt = sum(1 for e in inside if len(conn[e]) == 3)
+    n = 0
     for v in nodes:
         if np.linalg.norm(X[v] - c) > R or len(ne[v]) == 4:
             continue
@@ -2340,12 +2349,38 @@ def _area_flaws(mesh: ShellMesh, c: np.ndarray, R: float) -> int:
                 ed[w] = ed.get(w, 0) + 1
         if all(x >= 2 for x in ed.values()):
             n += 1
-    return n
+    return nt, n
 
 
-def _not_worse(mesh: ShellMesh, got: ToolResult, rim: list[int]) -> bool:
+def _full_rings(mesh: ShellMesh, rim: list[int]) -> bool:
+    """The hole already has a full ring: every element touching its rim a quad, and every node of the first row out
+    (off a free edge) with four elements round it."""
+    conn = _conn(mesh)
+    ne = _node_elems(conn)
+    rs = set(rim)
+    es = {e for v in rim for e in ne[v]}
+    if not es or any(len(conn[e]) != 4 for e in es):
+        return False
+    free = {v for (a, b), xs in _edge_elems(conn).items() if len(xs) == 1 for v in (a, b)}
+    row = {v for e in es for v in conn[e]} - rs
+    return all(len(ne[v]) == 4 for v in row if v not in free)
+
+
+def _not_worse(mesh: ShellMesh, got: ToolResult, rim: list[int], ringless: bool = False) -> bool:
     """A hole result is never kept when the area round the hole (out past every new element) ends up with more
-    triangles and knots than it had: never a result that looks worse than what stood there."""
+    triangles and knots than it had: never a result that looks worse than what stood there. A hole with no full
+    ring yet: never more triangles, and its knots may grow only by the structured ones a ring brings (its box's four
+    corners)."""
+    if ringless:
+        c = mesh.xyz[rim].mean(axis=0)
+        conn = _conn(got.mesh)
+        tn = sorted({v for e in got.touched for v in conn[e]})
+        if not tn:
+            return True
+        R = float(np.max(np.linalg.norm(got.mesh.xyz[tn] - c, axis=1))) * 1.05
+        nt_new, kn_new = _area_tris_knots(got.mesh, c, R)
+        nt_old, kn_old = _area_tris_knots(mesh, c, R)
+        return nt_new <= nt_old and kn_new <= kn_old + 4
     c = mesh.xyz[rim].mean(axis=0)
     conn = _conn(got.mesh)
     tn = sorted({v for e in got.touched for v in conn[e]})
@@ -3248,7 +3283,7 @@ def _o_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
     if not looks:
         return "every loop round the hole folds a quad when the rings are laid to it"
     looks.sort(key=lambda t: t[0])
-    return _zone_build(mesh, cad, uv, tris, looks, rings, n)
+    return _zone_build(mesh, cad, uv, tris, looks, rings, n, ringless=not _full_rings(mesh, rim))
 
 
 #: holes closer than this many element sizes (rim to rim) are laid in one zone: a group
@@ -3483,7 +3518,8 @@ def _o_zone_group(mesh, cad, rims: list[list[int]], rings: int, args) -> ToolRes
     if not looks:
         return "no grid round the holes holds their boxes"
     looks.sort(key=lambda t: t[0])
-    return _zone_build(mesh, cad, uv, tris, looks, rings, len(rims[0]))
+    return _zone_build(mesh, cad, uv, tris, looks, rings, len(rims[0]),
+                       ringless=not all(_full_rings(mesh, r_) for r_ in rims))
 
 
 def _cells_look(P: np.ndarray) -> float:
@@ -4014,16 +4050,49 @@ def _zone_beats(new_look: float, new_flaws: float, old: tuple[float, int]) -> bo
     return new_flaws <= of and new_look <= ol + ZONE_LOOK_SLACK * (1 + 0.25 * (of - new_flaws))
 
 
-def _zone_build(mesh, cad, uv, tris, looks, rings: int, n: int) -> ToolResult | str:
+def _worst_corner(mesh: ShellMesh, ids) -> float:
+    """The given elements' worst quad corner off square, in degrees, on the surface (0 for no quads)."""
+    from meshpipeline.engines import shell_quality as SQ
+    q = len(mesh.quads)
+    Q = [_conn(mesh)[e] for e in ids if e < q]
+    if not Q:
+        return 0.0
+    mq = SQ.quad_measures(mesh.xyz, np.asarray(Q, dtype=np.int64))
+    return max(float(np.max(np.asarray(mq["max_angle_quad"]) - 90.0)),
+               float(np.max(90.0 - np.asarray(mq["min_angle_quad"]))))
+
+
+#: a hole with no full ring yet: a zone's worst corner may be this far off square (degrees) even when the elements
+#: standing there were squarer - rings are worth a little shape, and an O-grid's corner cells stand 45-57 off ...
+ZONE_RINGLESS_WORST = 60.0
+#: ... or this much worse than the worst corner of the elements it replaces
+ZONE_RINGLESS_SLACK = 15.0
+
+
+def _zone_ringless_ok(conn, S, got) -> bool:
+    """A zone round a hole with no full ring yet is judged only on: no more triangles than the elements it replaces,
+    its worst corner (checked once built: _ringless_shape_ok), the limits and the gap rule. Its knots are the
+    structured ones a ring brings (loop corners, 2:1 cells), not counted."""
+    return len(got[3]) <= sum(1 for e in S if len(conn[e]) == 3)
+
+
+def _ringless_shape_ok(mesh: ShellMesh, S, out: ShellMesh, new_ids) -> bool:
+    """A built zone round a ringless hole: its worst corner no worse than the replaced elements' by more than
+    ZONE_RINGLESS_SLACK, or within ZONE_RINGLESS_WORST."""
+    return _worst_corner(out, new_ids) <= max(_worst_corner(mesh, S) + ZONE_RINGLESS_SLACK, ZONE_RINGLESS_WORST)
+
+
+def _zone_build(mesh, cad, uv, tris, looks, rings: int, n: int, ringless: bool = False) -> ToolResult | str:
     """The best-looking few zones built on the surface, the product's limit mend run on each: the one with the
     fewest cells past Nastran's limits (never more than the elements it replaces), then the best look - and never
-    one that looks worse than the elements standing there."""
+    one that looks worse than the elements standing there (a hole with no full ring yet: _zone_ringless_ok)."""
     X = mesh.xyz
     best = None
     why = ""
     n_worse = 0
+    conn0 = _conn(mesh) if ringless else None
     for bad, flaws, old, S, lp, got in looks[:3 * ZONE_BUILT]:
-        if not _zone_beats(got[4]["look"], flaws, old):
+        if not (_zone_ringless_ok(conn0, S, got) if ringless else _zone_beats(got[4]["look"], flaws, old)):
             n_worse += 1
             continue
         if best is not None and n_worse + 1 > ZONE_BUILT:
@@ -4056,6 +4125,10 @@ def _zone_build(mesh, cad, uv, tris, looks, rings: int, n: int) -> ToolResult | 
         if past > was:
             _trace("past", len(lp), lp, past, was, info["rim"])
             why = why or "the zone left more cells past Nastran's limits than the elements it replaces"
+            continue
+        if ringless and not _ringless_shape_ok(mesh, S, out, new_ids):
+            _trace("shape", len(lp), lp, _worst_corner(out, new_ids), _worst_corner(mesh, S))
+            why = why or "every zone's worst corner came out much further off square than the elements it replaces"
             continue
         if best is None or (past, bad) < best[0]:
             best = ((past, bad), S, lp, info, out, new_ids, remap, P2, len(trias))

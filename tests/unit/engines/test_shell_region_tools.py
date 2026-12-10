@@ -662,3 +662,42 @@ def test_hole_zone_takes_the_users_own_rim_count():
         assert res.ok and res.frozen_ok and "hole zone" in res.note, res.note
         rim_n = int(re.search(r"rim laid again with (\d+) divisions", res.note).group(1))
         assert want - 4 <= rim_n <= want + 4, res.note
+
+
+def _fan_hole_plate(fan_rows=False):
+    """A 12 x 12 plate of 1 mm quads with a small round hole (8 rim nodes, r 0.35 mm) at the node (6, 6): the 2 x 2
+    cells round it replaced by 8 quads fanning from the rim out to the square's 8 nodes - all quads, but no ring: the
+    square's corners keep five elements. fan_rows: bent into a fan as _round_hole_plate."""
+    mp = _plate(12, 12, tri_block=((0, 0), (0, 0)))
+    X = mp.xyz.copy()
+    cq = np.asarray([X[q].mean(axis=0) for q in mp.quads])
+    keep = [i for i in range(len(mp.quads)) if np.max(np.abs(cq[i][:2] - (6, 6))) > 1.0]
+    sq = [(5, 5), (6, 5), (7, 5), (7, 6), (7, 7), (6, 7), (5, 7), (5, 6)]
+    b = [j * 13 + i for i, j in sq]
+    r0 = len(X)
+    ang = [np.arctan2(j - 6, i - 6) for i, j in sq]
+    ring = np.asarray([(6 + 0.35 * np.cos(a), 6 + 0.35 * np.sin(a), 0.0) for a in ang])
+    Q = [list(mp.quads[i]) for i in keep]
+    Q += [[r0 + k, b[k], b[(k + 1) % 8], r0 + (k + 1) % 8] for k in range(8)]
+    xyz = np.vstack([X, ring])
+    if fan_rows:
+        r, a = 30.0 + xyz[:, 1], (xyz[:, 0] - 6.0) / 36.0
+        xyz = np.column_stack([r * np.sin(a), r * np.cos(a), np.zeros(len(xyz))])
+    k = len(Q)
+    return ShellMesh(xyz=xyz, quads=np.asarray(Q), trias=np.zeros((0, 3), dtype=int), wall=np.full(k, 1.0),
+                     mid=["M"] * k, part=["P"] * k), r0
+
+
+def test_a_small_hole_in_a_fan_with_no_ring_gets_rings():
+    # (all quads round it but no ring - its square's corners keep five elements: the zone's own structured knots
+    # never keep it ringless; it must end with full rings, no triangle, no more cells past the limits)
+    for fan in (False, True):
+        mesh, r0 = _fan_hole_plate(fan_rows=fan)
+        rim = RT._hole_loop(mesh, [r0])
+        assert not RT._full_rings(mesh, rim)
+        res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": [r0], "rings": 2})
+        assert res.ok and res.frozen_ok, res.note
+        assert res.after["trias"] == 0 and res.limits_after["past"] <= res.limits_before["past"], res.note
+        conn = RT._conn(res.mesh)
+        hole = min(RT._loops(conn, frozenset(range(len(conn)))), key=len)
+        assert RT._full_rings(res.mesh, hole), res.note
