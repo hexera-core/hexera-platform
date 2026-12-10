@@ -235,7 +235,7 @@ def test_an_edit_that_adds_rings_or_knots_is_refused():
 
 def test_two_even_concentric_layers_are_one_washer():
     # (the founder's decision: one ring or two EVEN layers is the AI's call per hole; both are right)
-    f = F.find(boxed_washer(R=4.6, radii=[3.8, 3.0]))
+    f = F.find(boxed_washer(R=4.6, radii=[3.5, 2.4]))
     w = f.washers["H1"]
     assert w.rings == 2 and w.even_two and w.layer_ratio <= LK.EVEN_LAYERS
     assert "extra_rings" not in w.flags and "washer" not in w.flags and not f.summary["holes_too_many_rings"]
@@ -264,3 +264,10 @@ def test_the_menu_offers_one_or_two_washer_layers():
     a = L.one_ring_menu(menu, None)["set_hole_rings"]["args"]
     assert a["rings"]["range"] == "1-1" and a["washer_layers"]["range"] == "1-2"
     assert "fastener" in a["washer_layers"]["about"]
+
+
+def test_two_thin_layers_next_to_big_cells_are_out_of_proportion():
+    # (even but each under half the panel's cell: a thin washer jumping to big cells is not the look)
+    w = F.find(boxed_washer(R=4.6, radii=[4.3, 4.0])).washers["H1"]
+    assert w.even_two and w.layer_min < LK.LAYER_MIN and "washer" in w.flags
+    assert any("thin" in s for s in w.words())

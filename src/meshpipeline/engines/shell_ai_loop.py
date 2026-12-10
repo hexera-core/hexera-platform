@@ -676,10 +676,10 @@ def panel_tool(name: str, spec: dict) -> bool:
 
 #: how the model chooses the washer's layers (the founder's decision: the AI's call per hole)
 WASHER_LAYERS_ABOUT = ("the washer's even concentric layers: 2 on a bolt / fastener hole where a load goes through and "
-                       "there is room (washer outer dia about 1.5 x the hole; each layer about 0.13 x dia on 12-20 mm "
-                       "holes, about one cell on bigger ones); 1 where room is short (near an edge, a feature line or "
-                       "another hole), on a hole with no fastener (lightening / access), or where two layers would "
-                       "make cells thinner than about 1:3. Say why in one short reason.")
+                       "there is room (each layer at least about half the size of the panel's cells round it - "
+                       "thin layers next to big cells are a defect); 1 where room is short (near an edge, a feature "
+                       "line or another hole), on a hole with no fastener (lightening / access), or where two layers "
+                       "would make cells thinner than about 1:3. Say why in one short reason.")
 
 
 def one_ring_menu(menu: dict, asked: int | None) -> dict:

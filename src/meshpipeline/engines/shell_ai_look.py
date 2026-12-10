@@ -30,10 +30,13 @@ RINGS_WANTED = 1
 #: ... though two EVEN concentric layers (widths within this ratio) are one washer of two layers, not a stack
 #: (the commercial meshers' bolt-hole washer; allowed until the founder decides one or two)
 EVEN_LAYERS = 1.33
+#: ... and each of the two layers at least this share of the panel's cell size round it (thin layers next to big
+#: cells are out of proportion)
+LAYER_MIN = 0.5
 #: a ring is looked for out to this many layers
 MAX_LAYERS = 6
 #: the washer's cell size over the mean size of the first row outside it: in proportion between these
-WASHER_SIZE_LO = 0.45          # (a commercial mesher's bolt-hole washers read 0.48-0.58 against the panel round them)
+WASHER_SIZE_LO = 0.6
 WASHER_SIZE_HI = 1.3
 #: the washer's mean cell aspect (along the rim over across it, or the other way) at most this
 WASHER_ASPECT = 1.6
@@ -152,6 +155,7 @@ class WasherLook:
     round_spread: float | None = None     # radius spread / mean of the ring's outer nodes (round holes only)
     layer_ratio: float | None = None      # two layers: the wider one's width over the narrower one's
     even_two: bool = False                # two EVEN concentric layers: one washer of two layers (allowed)
+    layer_min: float | None = None        # two even layers: the thinner one's width over the panel's cell size
     transition: list[int] = field(default_factory=list)    # 2:1 cells within BAND_ROWS rows outside the rings
     ring_elements: list[list[int]] = field(default_factory=list)
     box_layer: list[int] = field(default_factory=list)     # the layer from the washer out to its box, if any
@@ -172,6 +176,9 @@ class WasherLook:
             if self.aspect is not None and self.aspect > WASHER_ASPECT:
                 bits.append(f"washer cells {self.aspect:.1f}:1 long-to-short (aim near square, under "
                             f"{WASHER_ASPECT:g})")
+            if self.layer_min is not None and self.layer_min < LAYER_MIN:
+                bits.append(f"its two layers are thin, {self.layer_min:.2f}x the panel's cells round them (each "
+                            f"layer at least {LAYER_MIN:g}x)")
             if self.twisted:
                 bits.append(f"{self.twisted} of {self.spokes} spokes twisted up to {self.worst_spoke_deg:.0f} degrees "
                             "off straight out")
@@ -343,10 +350,13 @@ def washer_looks(X, N, conn, node_el, nq: int, holes, patch: np.ndarray, interio
                     if first_row:
                         w.size_ratio = round(math.sqrt(t * across) / max(float(np.median(size[first_row])), 1e-300),
                                              3)
+                if first_row:
+                    w.layer_min = round(min(d0, d1) / max(float(np.median(size[first_row])), 1e-300), 3)
         if w.rings > want and not w.even_two:
             w.flags.append("extra_rings")
         if ((w.size_ratio is not None and not WASHER_SIZE_LO <= w.size_ratio <= WASHER_SIZE_HI)
-                or (w.aspect is not None and w.aspect > WASHER_ASPECT) or w.twisted):
+                or (w.aspect is not None and w.aspect > WASHER_ASPECT) or w.twisted
+                or (w.layer_min is not None and w.layer_min < LAYER_MIN)):
             w.flags.append("washer")
         if ((w.depth_spread is not None and w.depth_spread > CONC_DEPTH)
                 or (w.round_spread is not None and w.round_spread > CONC_ROUND)):
