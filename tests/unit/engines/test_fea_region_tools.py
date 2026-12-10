@@ -245,3 +245,68 @@ def test_moving_the_area_edge_out_keeps_the_first_result_that_holds_the_shape(lo
     assert RT._edge_out(mesh, rows, first, worst + 0.5, run) is None
     assert 1 <= len(asked) <= RT.MEND_PAST_GROW and asked == sorted(asked) and asked[0] >= len(rows)
     assert max(asked) <= (1 + RT.EDGE_OUT_MAX) * len(rows)     # never past twice the area asked
+
+
+def test_a_fill_that_misses_the_kept_faces_is_made_again_on_an_even_edge(loaded, monkeypatch):
+    """VER-mark28: the evened area holds the area asked, leaves no kept element in a notch (two or more faces on the
+    area), and a first fill that does not meet the kept mesh face to face is made again on it - and said."""
+    mesh, cad = loaded
+    core = RT.region_from_ball(mesh, np.array([0.006, 0.006, 0.006]), 0.004)
+    reg = RT.with_room(mesh, core, 0.001)
+    rows = np.array(sorted(reg.elements))
+    for k in (0, 1):
+        ev = RT._evened_rows(mesh, rows, k)
+        assert set(rows.tolist()) <= set(ev.tolist())
+        ix = RT._Ix(mesh)
+        sel = np.zeros(len(ix.C), bool)
+        sel[ev] = True
+        nb = RT._neighbours(ix.C, len(ix.X))
+        inside = np.where(nb >= 0, sel[np.maximum(nb, 0)], False).sum(axis=1)
+        assert not (~sel & (inside >= 2)).any()
+    real, calls = RT._rebuild, []
+
+    def flaky(m, c, rr, **kw):
+        calls.append(len(rr))
+        if len(calls) == 1:
+            return "the new elements do not meet the kept ones face to face (3 of 900 boundary triangles ...)"
+        return real(m, c, rr, **kw)
+    monkeypatch.setattr(RT, "_rebuild", flaky)
+    res = RT.apply_tool(mesh, cad, "remesh_size", {"region": reg, "core": core, "size_mm": 1.0})
+    assert len(calls) >= 2 and calls[1] >= calls[0]
+    assert res.ok and res.frozen_ok, res.note
+    assert "filled again" in res.note
+    _kept_identical(mesh, res.mesh, res)
+
+
+def test_a_size_that_cannot_hold_the_shape_is_refused_after_the_nearest_step(loaded, monkeypatch):
+    """VER-mark28: when the size asked would leave a worse worst element, the smallest step back is tried first; if
+    even it does not hold the shape the ask is refused there (two tries, not one per step); if it holds, the
+    coarsest step that holds is given."""
+    mesh, cad = loaded
+    core = RT.region_from_ball(mesh, np.array([0.006, 0.006, 0.006]), 0.004)
+    reg = RT.with_room(mesh, core, 0.003)
+    asked = []
+
+    def fake(worst_at):
+        def run(m, c, rr, *, target_m, **kw):
+            asked.append(target_m)
+            return RT.ToolResult(True, m, status="done", note="made", measured={"worst_shape": [0.3, worst_at(target_m)]},
+                                 limits_before={"past": 0, "inverted": 0}, limits_after={"past": 0, "inverted": 0})
+        return run
+    monkeypatch.setattr(RT, "_mend", lambda m, c, r, hold: r)
+    monkeypatch.setattr(RT, "_edge_out", lambda *a, **k: None)
+    monkeypatch.setattr(RT, "_hold_at", lambda *a, **k: 0.2)
+    monkeypatch.setattr(RT, "_run", fake(lambda t: 0.1))                      # nothing holds
+    res = RT.apply_tool(mesh, cad, "remesh_size", {"region": reg, "core": core, "size_mm": 3.0})
+    assert not res.ok and "refused" in res.note and len(asked) == 2
+    asked.clear()
+    h0 = None
+
+    def holds_near(t):                                                         # only sizes near the mesh's own hold
+        return 0.3 if abs(t - h0) < 0.3 * abs(0.003 - h0) else 0.1
+    ix = RT._Ix(mesh)
+    h0 = float(np.median(RT._edge_len(ix.X, ix.C[np.array(sorted(core.elements))])))
+    monkeypatch.setattr(RT, "_run", fake(holds_near))
+    res = RT.apply_tool(mesh, cad, "remesh_size", {"region": reg, "core": core, "size_mm": 3.0})
+    assert res.ok and res.status == "partly" and "stopped at" in res.note
+    assert abs(asked[1] - h0) == min(abs(t - h0) for t in asked[1:]) and len(asked) == 1 + len(RT.STEP_BACK)
