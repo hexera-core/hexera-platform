@@ -15,6 +15,8 @@ from typing import Any
 
 import numpy as np
 
+from meshpipeline.engines.gmsh import shell_layout as SL
+
 #: SHMESH-39: washers round the round holes of flat faces
 WASHERS = True
 #: a hole gets a washer when it is at most WASHER_ACROSS times its face's element size across (a bigger hole is a
@@ -1359,6 +1361,11 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
                         f" ({where})" if isinstance(got_b, str) and got_b.startswith("no room") else "")
             # a hole drawn as many short curves (a faceted circle) carries at least one element on each
             cnt = max(cnt, WASHER_STEP * math.ceil(len(cl) / WASHER_STEP))
+            wish = SL.hole_wish(centre, r) if SL.active() else None
+            if wish is not None:
+                # SHMESH-181: the layout plan's rings, width and count round this hole (room-checked below as any)
+                cnt, rows, ratio = SL.washer_wish(wish[0], wish[1], r * mm, cnt, rows, ratio)
+                radii, kept, info["layout"] = [], False, wish[0]
             xa = first - centre
             xa = xa - float(xa @ n) * n
             xa /= max(float(np.linalg.norm(xa)), 1e-300)
@@ -1444,7 +1451,21 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
                 w.info["one_ring"] = "no room for two rings (narrowed by the holes beside it)"
         w.info["washer"] = True
         keep.append(w)
+    if SL.active():
+        _layout_said(keep, lines, mm)
     return keep, skipped, lines
+
+
+def _layout_said(keep: list[Washer], lines: list[dict], mm: float) -> None:
+    """SHMESH-181: what became of each hole the layout plan names (a washer narrowed, or none made, and why)."""
+    by_id = {w.info.get("layout"): w for w in keep if w.info.get("layout")}
+    for ln in lines:
+        hid = SL.hole_of(np.asarray(ln.get("at_mm") or (0.0, 0.0, 0.0), dtype=float) / mm,
+                         0.5 * float(ln.get("diameter_mm") or 0.0) / mm)
+        if not hid or hid not in (SL._NOW["plan"] or {}).get("holes", {}):
+            continue
+        w = by_id.get(hid)
+        SL.washer_after(hid, w.info if w is not None else ln, w)
 
 
 def one_ring(w: Washer, mm: float, why: str) -> bool:

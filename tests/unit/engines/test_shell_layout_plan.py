@@ -1,0 +1,180 @@
+"""SHMESH-181: the layout plan - ids, wishes, the report measured on a mesh, and plan=None changing nothing."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from meshpipeline.engines.gmsh import shell_layout as SL
+
+
+@pytest.fixture(autouse=True)
+def _clean():
+    SL.end()
+    yield
+    SL.end()
+
+
+def _plate_brep(tmp_path, r=5.0):
+    """A 60 x 40 plate with one round hole of radius r at (20, 20), as a .brep (gmsh's OCC kernel, no mesh)."""
+    gmsh = pytest.importorskip("gmsh")
+    gmsh.initialize(["-noenv"], readConfigFiles=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("plate")
+        occ = gmsh.model.occ
+        rect = occ.addRectangle(0, 0, 0, 60, 40)
+        disk = occ.addDisk(20, 20, 0, r, r)
+        occ.cut([(2, rect)], [(2, disk)])
+        occ.synchronize()
+        path = tmp_path / "plate.brep"
+        gmsh.write(str(path))
+    finally:
+        gmsh.finalize()
+    return path
+
+
+def _ring_mesh(n=16, r=5.0, rows=2, width=4.0, centre=(20.0, 20.0)):
+    """A structured ring of `rows` rows of n quads round the hole (no other elements)."""
+    xyz, Q = [], []
+    radii = [r + width * j / rows for j in range(rows + 1)]
+    for rad in radii:
+        for i in range(n):
+            a = 2 * math.pi * i / n
+            xyz.append((centre[0] + rad * math.cos(a), centre[1] + rad * math.sin(a), 0.0))
+    for j in range(rows):
+        for i in range(n):
+            a, b = j * n + i, j * n + (i + 1) % n
+            Q.append((a, b, b + n, a + n))
+
+    class M:
+        pass
+
+    m = M()
+    m.xyz = np.asarray(xyz, dtype=float)
+    m.quads = np.asarray(Q, dtype=np.int64)
+    m.trias = np.zeros((0, 3), dtype=np.int64)
+    return m
+
+
+def test_no_plan_is_no_plan(tmp_path):
+    SL.begin(None, tmp_path / "none.brep", 1.0)
+    assert not SL.active()
+    assert SL.hole_wish(np.zeros(3), 1.0) is None
+    assert SL.face_mapped(1) is None
+    assert SL.free_faces({1: 0}) == set()
+    assert SL.apply_face_sizes([{"size_mm": 3.0}]) is None
+    assert SL.report(None, None) is None
+
+
+def test_index_ids_are_stable(tmp_path):
+    p = _plate_brep(tmp_path)
+    a, b = SL.build_index(p), SL.build_index(p)
+    assert [f["id"] for f in a["faces"]] == ["F1"]
+    assert [h["id"] for h in a["holes"]] == ["H1"]
+    h = a["holes"][0]
+    assert h["shape"] == "round" and abs(h["r"] - 5.0) < 0.05
+    assert np.allclose(h["centre"][:2], (20.0, 20.0), atol=0.05)
+    assert [e["id"] for e in a["edges"]] == [e["id"] for e in b["edges"]]
+    assert sum(e["free"] for e in a["edges"]) == len(a["edges"])      # one face: every edge free
+    assert a["faces"][0]["sides"] is None                             # a hole: not four-sided
+
+
+def test_report_measures_rings_and_count(tmp_path):
+    p = _plate_brep(tmp_path)
+    plan = {"holes": {"h1": {"rings": 2, "count": 16, "ring_mm": 4.0}}, "holes_typo": {}}
+    SL.begin(plan, p, 1.0)
+    assert SL.active()
+    rep = SL.report(_ring_mesh(), plan)
+    got = {(e["id"], e["field"]): e for e in rep["entries"]}
+    assert got[("H1", "count")]["status"] == "met" and got[("H1", "count")]["got"] == 16
+    assert got[("H1", "rings")]["status"] == "met" and got[("H1", "rings")]["got"] == 2
+    assert got[("H1", "ring_mm")]["status"] == "met"
+    rep3 = SL.report(_ring_mesh(rows=1), {"holes": {"H1": {"rings": 3}}})
+    e = rep3["entries"][0]
+    assert e["status"] == "changed" and e["got"] == 1 and e["why"]
+
+
+def test_unknown_ids_said(tmp_path):
+    p = _plate_brep(tmp_path)
+    plan = {"holes": {"H9": {"rings": 1}}, "sides": {"E99": 8}, "faces": {"F7": {"size_mm": 2.0}},
+            "strips": {"F1": {"rows": 3}}}
+    SL.begin(plan, p, 1.0)
+    rep = SL.report(_ring_mesh(), plan)
+    assert {e["status"] for e in rep["entries"]} == {"unknown id"}
+    assert rep["not_possible"] == 4
+
+
+def test_side_count_measured(tmp_path):
+    p = _plate_brep(tmp_path)
+    SL.begin({"sides": {}}, p, 1.0)
+    idx = SL._NOW["index"]
+    circle = next(e for e in idx["edges"] if e["closed"])          # (gmsh's disk: an ellipse of equal radii)
+    plan = {"sides": {circle["id"]: 16}}
+    SL.begin(plan, p, 1.0)
+    rep = SL.report(_ring_mesh(n=16), plan)
+    assert rep["entries"][0]["status"] == "met" and rep["entries"][0]["got"] == 16
+    rep = SL.report(_ring_mesh(n=12), plan)
+    assert rep["entries"][0]["status"] == "changed" and rep["entries"][0]["got"] == 12
+
+
+def test_washer_wish_rules():
+    SL._NOW.update(plan=SL.normalise({"holes": {"H1": {}}}), notes=[])
+    n, rows, ratio = SL.washer_wish("H1", {"count": 13, "rings": 3}, 5.0, 16, 1, 1.6)
+    assert n == 14 and rows == 3
+    assert abs(ratio - (1.0 + 3 * 0.6 * 5.0 / 1 / 5.0)) < 1e-9        # each row as wide as the mesher's own row
+    assert any(x["field"] == "count" and x["status"] == "changed" for x in SL.take_notes())
+    n, rows, ratio = SL.washer_wish("H1", {"rings": 2, "ring_mm": 2.5}, 5.0, 16, 1, 1.6)
+    assert (n, rows) == (16, 2) and abs(ratio - 1.5) < 1e-9
+    n, rows, ratio = SL.washer_wish("H1", {"rings": 0}, 5.0, 16, 1, 1.6)
+    assert (n, rows, ratio) == (16, 1, 1.6)
+    assert SL.take_notes()[0]["status"] == "not possible"
+
+
+def test_side_spread_even():
+    assert SL._spread(10, [1.0, 1.0], even=True) == [6, 4] or SL._spread(10, [1.0, 1.0], even=True) == [4, 6]
+    assert all(k % 2 == 0 for k in SL._spread(14, [3.0, 1.0, 1.0], even=True))
+    assert sum(SL._spread(14, [3.0, 1.0, 1.0], even=True)) == 14
+
+
+def test_mesh_shell_without_plan_takes_todays_path(monkeypatch):
+    from meshpipeline.engines.gmsh import shell_adapter as SA
+
+    seen = {}
+
+    def entry(brep, record, **kw):
+        seen.update(kw, active=SL.active())
+        return "mesh", {"a": 1}
+
+    monkeypatch.setattr(SA, "_mesh_shell_entry", entry)
+    out = SA.mesh_shell("x.brep", {}, mm_per_unit=1.0, requirements={"r": 1})
+    assert out == ("mesh", {"a": 1})
+    assert seen["active"] is False and "plan" not in seen and seen["requirements"] == {"r": 1}
+
+
+def test_mesh_shell_with_plan_reports(monkeypatch, tmp_path):
+    from meshpipeline.engines.gmsh import shell_adapter as SA
+
+    p = _plate_brep(tmp_path)
+    plan = {"holes": {"H1": {"rings": 2, "count": 16}}}
+
+    def entry(brep, record, **kw):
+        assert SL.active()
+        return _ring_mesh(), {"layout_notes": []}
+
+    monkeypatch.setattr(SA, "_mesh_shell_entry", entry)
+    _mesh, applied = SA.mesh_shell(p, {}, plan=plan)
+    assert applied["layout"]["met"] == 2 and "layout_notes" not in applied
+    assert not SL.active()
+
+
+def test_judge_weighs_plan_after_hard_gates():
+    from meshpipeline.engines.gmsh import shell_adapter as SA
+
+    base = {"invalid": 0, "solver_past": 0, "outer_past": 0, "elements": 1000, "trias": 0, "knots": 0,
+            "irregular_per100": 1.0}
+    a = {**base, "plan_met": 3, "trias": 5}
+    b = {**base, "plan_met": 1}
+    assert SA._judge_better(a, b) == "more of the layout plan kept"
+    assert SA._judge_better({**a, "solver_past": 2}, b) is None

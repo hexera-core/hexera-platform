@@ -30,6 +30,7 @@ from meshpipeline.engines import shell_requirements as SR
 from meshpipeline.engines import shell_structure as SSM
 from meshpipeline.engines.gmsh import shell_features as SF
 from meshpipeline.engines.gmsh import shell_join as SJ
+from meshpipeline.engines.gmsh import shell_layout as SL
 from meshpipeline.engines.gmsh import shell_quadqs as SQQ
 from meshpipeline.engines.gmsh import shell_structured as ST
 from meshpipeline.engines.shell_mesh import ShellMesh, edge_census, orient
@@ -2913,6 +2914,9 @@ def _judge_better(a: dict, b: dict) -> str | None:
         return "fewer elements past the solver's own limits" if a["solver_past"] < b["solver_past"] else None
     if (a["outer_past"] > 0) != (b["outer_past"] > 0):
         return "nothing past your outer limits" if not a["outer_past"] else None
+    if a.get("plan_met") is not None and b.get("plan_met") is not None and a["plan_met"] != b["plan_met"]:
+        # SHMESH-181: with a layout plan in force, the mesh that keeps more of its wishes (after the hard gates)
+        return "more of the layout plan kept" if a["plan_met"] > b["plan_met"] else None
     # SHMESH-177: the same sizes asked of both: one with far more elements than the plain plan has lost its layout
     def off_plan(f: dict) -> bool:
         r = float(f.get("plan_ratio") or 1.0)
@@ -2962,6 +2966,9 @@ def _judged(first: tuple[ShellMesh, dict], brep, record, *, took: float, require
     def add(name: str, got: tuple, how: tuple) -> None:
         got = _mend_finished(got, requirements)
         fig = _judge_figures(got[0], got[1], requirements)
+        if SL.active():
+            # (SHMESH-181: how many of the layout plan's wishes this candidate keeps, measured on it)
+            fig["plan_met"] = int((SL.report(got[0], SL.plan_now(), got[1].get("layout_notes")) or {}).get("met") or 0)
         cands.append((name, got, fig, how))
         rec["candidates"].append({"mesh": name, **fig, "mended": int(
             ((got[1].get("quality") or {}).get("spots_mended") or {}).get("n") or 0)})
@@ -3024,7 +3031,27 @@ def _judged(first: tuple[ShellMesh, dict], brep, record, *, took: float, require
 
 def mesh_shell(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log: list | None = None,
                target: dict | None = None, correction: float = 1.0,
-               requirements: dict | None = None) -> tuple[ShellMesh, dict]:
+               requirements: dict | None = None, plan: dict | None = None) -> tuple[ShellMesh, dict]:
+    """Mesh the sewn mid-surface (_mesh_shell_entry). `plan` (SHMESH-181): the LAYOUT PLAN - rings round holes, rows
+    across strips, counts on sides, size and mapped/free per face, by the ids describe_layout gives - wishes the mesh
+    is laid out by, each one's fate in applied["layout"] (the contract: engines/gmsh/shell_layout.py). None: today's
+    mesh, untouched."""
+    kw = {"mm_per_unit": mm_per_unit, "log": log, "target": target, "correction": correction,
+          "requirements": requirements}
+    if not plan:
+        return _mesh_shell_entry(brep, record, **kw)
+    SL.begin(plan, brep, mm_per_unit)
+    try:
+        mesh, applied = _mesh_shell_entry(brep, record, **kw)
+        applied["layout"] = SL.report(mesh, plan, applied.pop("layout_notes", None))
+        return mesh, applied
+    finally:
+        SL.end()
+
+
+def _mesh_shell_entry(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log: list | None = None,
+                      target: dict | None = None, correction: float = 1.0,
+                      requirements: dict | None = None) -> tuple[ShellMesh, dict]:
     """Mesh the sewn mid-surface: (the shell mesh in millimetres, the plan as applied: one row per face).
     `target`: the user's element count (SHMESH-23, fea_driver.element_target); `correction`: the built-over-planned a
     first mesh measured (mesh_run aims again with it). `requirements`: the mesh requirements read from the user's
@@ -6813,6 +6840,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     _STEP_NEAR.clear()
     _CORNER_MERGED[0] = 0
     _TRI_PLAN.clear()
+    SL.reset_notes()                        # (SHMESH-181: the layout plan's notes are this mesh's own)
     import gmsh
 
     spots_trimmed = 0
@@ -6917,6 +6945,13 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             k = int(near[np.argmin(np.abs(areas[near] - a))])
             free[k] = False
             tag_of[t] = k
+        if SL.active():
+            # SHMESH-181: the layout plan's faces found on this model, and their wished sizes in the plan's rows
+            SL.bind(gmsh, tag_of, facts)
+            least_l = SL.apply_face_sizes(rows)
+            if least_l is not None:
+                gmsh.option.setNumber("Mesh.MeshSizeMin", min(size_floor, 0.5 * least_l) / mm)
+                gmsh.option.setNumber("Mesh.MeshSizeMax", max(r["size_mm"] for r in rows) / mm)
         # SHMESH-12: a sewn face smaller than a square a fifth of the floor across (a cone's apex slivers of 1e-6
         # mm2) is no wall: it is taken out before meshing (gmsh stopped at one, "the 1D mesh seems not to be
         # forming a closed loop"); its edges stay, so its neighbours mesh up to them
@@ -7269,7 +7304,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             grids, _grid_counts = ST.map_faces(
                 gmsh, tag_of, {t: float(rows[k]["size_mm"]) for t, k in tag_of.items()}, mm, arc_mm=arc_mm,
                 skip=set(mapped) | set(thin_strips) | set(strip_steps) | {w.annulus for w in rings} | (
-                    _cells_of_keys(gmsh, tag_of, unmap, mm) if GATHER else set(unmap)),
+                    _cells_of_keys(gmsh, tag_of, unmap, mm) if GATHER else set(unmap)) | SL.free_faces(tag_of),
                 preset={**strip_counts, **block_preset},
                 low_mm=(sizing or {}).get("low_mm"), high_mm=(sizing or {}).get("high_mm"),
                 fine_at=short_edges["fine_at"] if short_edges else None,
@@ -7777,6 +7812,9 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     if k_h:
                         hold_n[c_h] = k_h
                 hold_n.update(cut_counts)       # (SHMESH-162: as planned, whatever the first mesh made)
+                if SL.active():
+                    # SHMESH-181: the layout plan's counts on its sides, held (never a cut ring's own count)
+                    SL.hold_sides(gmsh, hold_n, pinned=set(cut_counts))
                 rims_: set[int] = set()
                 if SQQ.IN_MODEL_HOLD_RIMS:
                     # SHMESH-125: the part's free rims keep the first mesh's counts (evened): a bend's ends carry the
@@ -7903,6 +7941,9 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                         _FEAT_TRIED[0] = True
                         feat_.steps.update({-1 - i: f"slot without a ring: {w_}" for i, (w_, n_) in enumerate(
                             sorted(_SLOT_WHY[0].items())) for _ in range(int(n_))})
+
+                    if SL.active():
+                        SL.feature_notes(feat_, list(clean_faces))    # (SHMESH-181: each strip wish's fate)
 
                     def whole_(features, budget):
                         return SQQ.whole_model(gmsh, clean_faces, hold_n, ann_, budget_s=budget, small=small_,
@@ -9676,6 +9717,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     out["_seam_wanted"] = [([float(x) for x in w.centre], list(w.seam)) if w.seam else [float(x) for x in w.centre]
                            for w in seam_w]
     out["_seam_owners"] = [int(w.owner) for w in seam_w]
+    if SL.active():
+        out["layout_notes"] = SL.take_notes()   # (SHMESH-181: mesh_shell's plan report reads them)
     return mesh, out
 
 
@@ -12170,7 +12213,7 @@ CLEAN_MEASURE = True
 
 def mesh_run(out_dir: Path | str, *, mm_per_unit: float = 1.0, target: dict | None = None,
              requirements: dict | None = None, surface: Path | str | None = None,
-             record: dict | None = None) -> tuple[ShellMesh, dict]:
+             record: dict | None = None, plan: dict | None = None) -> tuple[ShellMesh, dict]:
     """Mesh the mid-surface cad/midsurface wrote into `out_dir`, and write shell_plan.json there. `target`: the
     user's element count (SHMESH-23), met on the built mesh - aimed again once when the first mesh missed it.
     `requirements`: the mesh requirements read from the user's notes (SHMESH-24..26); a global size among them
@@ -12190,7 +12233,7 @@ def mesh_run(out_dir: Path | str, *, mm_per_unit: float = 1.0, target: dict | No
     t_first = time.monotonic()
     try:
         mesh, applied = mesh_shell(brep, record, mm_per_unit=mm_per_unit, target=target,
-                                   requirements=requirements)
+                                   requirements=requirements, plan=plan)
     except (ValueError, EOFError) as exc:
         # SHMESH-11e: the closed faces cut at their seams (SHMESH-11) and the mesh failed - meshed again with the
         # closed faces whole, once, where the failure came fast (the run's clock still holds the second try)
@@ -12200,7 +12243,7 @@ def mesh_run(out_dir: Path | str, *, mm_per_unit: float = 1.0, target: dict | No
         _WHOLE_NOW[0] = True
         try:
             mesh, applied = mesh_shell(brep, record, mm_per_unit=mm_per_unit, target=target,
-                                       requirements=requirements)
+                                       requirements=requirements, plan=plan)
         except (ValueError, EOFError):
             raise ValueError(str(exc) or type(exc).__name__) from exc
         finally:
@@ -12221,7 +12264,7 @@ def mesh_run(out_dir: Path | str, *, mm_per_unit: float = 1.0, target: dict | No
         corr = float(t.get("correction") or 1.0) * mesh.n_elements / max(float(t.get("planned") or 1), 1.0)
         try:
             again, applied2 = mesh_shell(brep, record, mm_per_unit=mm_per_unit, target=target,
-                                         correction=corr, requirements=requirements)
+                                         correction=corr, requirements=requirements, plan=plan)
         except ValueError as exc:
             logger.info("shell mesh: the count was not aimed again (%s)", exc)
         else:
