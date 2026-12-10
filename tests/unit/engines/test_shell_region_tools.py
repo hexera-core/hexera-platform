@@ -457,9 +457,10 @@ def test_hole_zone_lays_one_o_grid_from_the_rim_out_to_a_loop_of_the_panels_rows
         assert res.ok and res.frozen_ok and "hole zone" in res.note, res.note
         assert res.after["trias"] == 0 and "2 ring(s)" in res.note, res.note
         assert res.limits_after["past"] <= res.limits_before["past"], res.note
-        # (the rim's count comes from the hole - 8.2 mm round, 1 mm elements - not from the loop)
+        # (the rim's count comes from the hole - 8.2 mm round, 1 mm elements - or from the box of the panel's rows it
+        # sits in (6 x 6, as a hand-made mesh would), never from a far loop)
         rim_n = int(re.search(r"rim laid again with (\d+) divisions", res.note).group(1))
-        assert 12 <= rim_n <= 20, res.note
+        assert 12 <= rim_n <= 24, res.note
         conn = RT._conn(res.mesh)
         ne = RT._node_elems(conn)
         tch = set(res.touched)
@@ -560,8 +561,9 @@ def test_hole_grid_strips_only_the_loop_sides_whose_counts_differ():
     # of the two sides beside it)
     e, nb, nc = RT._strip_plan([9, 5, 9, 7])
     assert sum(e) == 1 and e[0] == e[2] == 0 and nb == 8 and nc in (5, 7)
-    # (a pair of opposite counts of different parity cannot meet in 2:1 cells: no plan)
-    assert RT._strip_plan([4, 5, 4, 6]) is None
+    # (a pair of opposite counts of different parity: one triangle is forced - the strip takes it, on one side only)
+    e, nb, nc = RT._strip_plan([4, 5, 4, 6])
+    assert e[0] == e[2] == 0 and e[1] + e[3] == 1 and nb == 3
 
 
 def test_hole_grid_sets_the_hole_in_a_box_of_rows_run_straight_through_the_loop():

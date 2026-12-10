@@ -2914,6 +2914,38 @@ def _zone_inside(conn, reg, rim: list[int], lp: list[int]) -> list[int] | None:
     return S if got is not None and set(got) == set(lp) else None
 
 
+#: rough loops (no clean four-sided one round the hole) kept at most this many; their corners turn at least
+#: ZONE_ROUGH_TURN and lie at least an eighth of the loop apart
+ZONE_ROUGH_MAX = 1500
+ZONE_ROUGH_TURN = 25.0
+
+
+def _rough_corners(O: np.ndarray):
+    """A rough loop's four corners (flat points O in turn): (O counter-clockwise, corner indices in turn, whether O
+    was turned round) - the four sharpest left turns at least an eighth of the loop apart - or None."""
+    rev = 0.5 * float(np.sum(O[:, 0] * np.roll(O[:, 1], -1) - np.roll(O[:, 0], -1) * O[:, 1])) < 0
+    if rev:
+        O = O[::-1]
+    M = len(O)
+    if M < ZONE_RIM_MIN:
+        return None
+    # (turns read over a node and its neighbours: a staircase's steps cancel, a real corner stays)
+    tu = _flat_turns(O)
+    sm = tu + 0.5 * (np.roll(tu, 1) + np.roll(tu, -1))
+    gap = max(1, M // 8)
+    ci: list[int] = []
+    for i in np.argsort(-sm):
+        if sm[i] < ZONE_ROUGH_TURN:
+            break
+        if all(min((i - k) % M, (k - i) % M) >= gap for k in ci):
+            ci.append(int(i))
+        if len(ci) == 4:
+            break
+    if len(ci) != 4:
+        return None
+    return O, sorted(ci), rev
+
+
 def _flat_turns(P: np.ndarray) -> np.ndarray:
     """A closed flat polygon's turn at each point (degrees, + to the left)."""
     d1 = P - np.roll(P, 1, axis=0)
@@ -3043,6 +3075,7 @@ def _o_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
     K = 2 * ZONE_REACH
     seen: set[int] = set()
     cands = []
+    rough: dict = {}
 
     def keep(S, lp):
         O = np.asarray([uv[v] for v in lp])
@@ -3053,6 +3086,8 @@ def _o_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
         if (len(ci) != 4 or any(tu[i] > ZONE_CORNER_DEG[1] for i in ci)
                 or any(abs(tu[i]) > ZONE_SIDE_TURN for i in range(len(lp)) if i not in ci)):
             _trace("corners", len(lp), lp)
+            if len(rough) < ZONE_ROUGH_MAX and frozenset(lp) not in rough:
+                rough[frozenset(lp)] = (S, lp)
             return
         M = len(lp)
         for k in range(4):
@@ -3060,6 +3095,8 @@ def _o_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
             ts = [tu[i % M] for i in range(ci[k] + 1, ci[k] + 1 + (ci[(k + 1) % 4] - ci[k] - 1) % M)]
             if ts and (sum(abs(x) for x in ts) - abs(sum(ts)) > ZONE_WIGGLE or abs(sum(ts)) > ZONE_SIDE_BEND):
                 _trace("wiggle", len(lp), lp)
+                if len(rough) < ZONE_ROUGH_MAX and frozenset(lp) not in rough:
+                    rough[frozenset(lp)] = (S, lp)
                 return
         if M < ZONE_RIM_MIN:
             return
@@ -3102,6 +3139,14 @@ def _o_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
             keep(S, lp)
         else:
             _trace("walk not a ring", len(lp), lp)
+    if not cands:
+        # (no clean loop: a free-meshed area round the hole. The rough loops - the edges of whole rings of elements
+        # round it - with their four sharpest turns, well apart, as corners: the grid's strips take their unevenness)
+        for S, lp in rough.values():
+            got = _rough_corners(np.asarray([uv[v] for v in lp]))
+            if got is not None:
+                O, ci, rev = got
+                cands.append((S, list(lp[::-1]) if rev else list(lp), O, ci))
     if not cands:
         return ("no four-sided loop of the panel's mesh lines runs round the hole within "
                 f"{ZONE_REACH} elements (with the hole's elements whole inside it)")
@@ -3158,7 +3203,8 @@ def _o_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
         change = ZONE_CHANGE_COST / 4 * min(w_ for _m, w_ in _zone_rims(counts, mt, m0, cap))
         _trace("cand", M, None, list(counts), lk_on)
         # (as a grid: the loop's count does not matter, nor where the hole sits in it; its corners and knots do)
-        extra_g = 0.02 * len(S) / M + ZONE_KNOT_COST * (lkg + n_nxt) + 0.5 * sq + 0.3 * asp
+        tight_g = max(0.0, rings * per / mt + 2.0 * h_out - room) / max(h_out, 1e-9)
+        extra_g = 0.02 * len(S) / M + ZONE_KNOT_COST * (lkg + n_nxt) + 0.5 * sq + 0.3 * asp + tight_g
         pre.append((0.02 * len(S) / M + ZONE_KNOT_COST * lknots + 0.2 * lop + 0.5 * sq + 0.8 * asp + tight + change,
                     lk_on, S, lp, O, cj, counts, extra_g, lkg))
     # (the loops are ranked on their own first, the best few laid out - as an O-grid out to the loop, and as a grid
@@ -3361,7 +3407,12 @@ ZONE_BOX_RIM_COST = 2.0
 #: ... each strip (a row along a loop side taking its count change) weighs this much; its 2:1 cells crowded past this
 #: share (two side by side: six elements round a node) much more
 ZONE_STRIP_COST = 0.3
+#: ... a box leaves the hole at least this share of (rings + 1) rim spacings of room (the rings squeezed to fit, as by
+#: a feature line or a free edge the box's side lies on)
+ZONE_BOX_ROOM = 0.3
 ZONE_STRIP_CROWD = 0.6
+#: ... and each triangle an odd change forces this much
+ZONE_STRIP_TRIA = 3.0
 
 
 def _strip_plan(a: list[int]) -> tuple[list[int], int, int] | None:
@@ -3371,7 +3422,7 @@ def _strip_plan(a: list[int]) -> tuple[list[int], int, int] | None:
     import itertools
     best = None
     for e in itertools.product((0, 1), repeat=4):
-        ns, crowd, ok = [], 0.0, True
+        ns, crowd, ok, odd = [], 0.0, True, 0
         for p, q, o1, o2 in ((0, 2, 1, 3), (1, 3, 0, 2)):
             off = e[o1] + e[o2]
             fixed = {a[k] - off for k in (p, q) if not e[k]}
@@ -3380,17 +3431,20 @@ def _strip_plan(a: list[int]) -> tuple[list[int], int, int] | None:
                 ok = False
                 break
             opts = sorted(fixed) if fixed else range(2, 2 * min(strips) + 1)
-            opts = [x for x in opts if x >= 2 and all((s_ - x) % 2 == 0 and s_ <= 2 * x and x <= 2 * s_
-                                                         for s_ in strips)]
+            opts = [x for x in opts if x >= 2 and all(s_ <= 2 * x and x <= 2 * s_ for s_ in strips)]
             if not opts:
                 ok = False
                 break
-            x = min(opts, key=lambda x: max([abs(s_ - x) / min(s_, x) for s_ in strips] + [0.0]))
+            # (an odd change on a strip forces one triangle there: a free-meshed loop of odd count has no other way)
+            x = min(opts, key=lambda x: (sum((s_ - x) % 2 for s_ in strips),
+                                         max([abs(s_ - x) / min(s_, x) for s_ in strips] + [0.0])))
             ns.append(x)
+            odd += sum((s_ - x) % 2 for s_ in strips)
             crowd = max([crowd] + [abs(s_ - x) / min(s_, x) for s_ in strips])
         if not ok:
             continue
-        cost = sum(e) * ZONE_STRIP_COST + crowd + (2.0 if crowd > ZONE_STRIP_CROWD else 0.0)
+        cost = (sum(e) * ZONE_STRIP_COST + crowd + (2.0 if crowd > ZONE_STRIP_CROWD else 0.0)
+                + ZONE_STRIP_TRIA * odd)
         if best is None or cost < best[0]:
             best = (cost, list(e), ns[0], ns[1])
     return None if best is None else best[1:]
@@ -3461,6 +3515,7 @@ def _zone_grid(U, c, O, cj, counts, lp, uv, rings: int, h_out: float, m0: int, c
     a = list(counts)
     plan = _strip_plan(a)
     if plan is None:
+        _trace("grid", "no plan", a)
         return []
     e, nb, nc = plan
     strip = any(e)
@@ -3514,11 +3569,12 @@ def _zone_grid(U, c, O, cj, counts, lp, uv, rings: int, h_out: float, m0: int, c
         outer = [lp[x] for x in six[k]]
         got = _strip_lay([inner[k], cl[(k + 1) % 4], outer[::-1], cl[k][::-1]], gat, gp)
         if got is None:
+            _trace("grid", "strip", a)
             return []
         cells_q += got[0]
         cells_t += got[1]
         gi = got[2]
-        if gi["transition_rows"] > 1 or gi["cells"]["31"] or gi["cells"]["21"]:
+        if gi["transition_rows"] > 1 or gi["cells"]["31"]:
             tidy = False
     # (the boxes the hole may sit in: round the hole, room for the rings, about the hole's own count)
     per = float(np.sum(np.linalg.norm(np.roll(U, -1, axis=0) - U, axis=1)))
@@ -3542,13 +3598,14 @@ def _zone_grid(U, c, O, cj, counts, lp, uv, rings: int, h_out: float, m0: int, c
                                      for f in np.linspace(0, 1, 6, endpoint=False)])
                     from scipy.spatial import cKDTree
                     room = float(cKDTree(seg).query(U)[0].min())
-                    if room < 0.5 * (rings + 1) * per / cnt:
+                    if room < ZONE_BOX_ROOM * (rings + 1) * per / cnt:
                         continue
                     off = float(np.linalg.norm(Pb.mean(axis=0) - c)) / max(float(np.sqrt(abs(
                         0.5 * np.sum(Pb[:, 0] * np.roll(Pb[:, 1], -1) - np.roll(Pb[:, 0], -1) * Pb[:, 1])))), 1e-9)
                     boxes.append((abs(math.log(cnt / mt)) + 2.0 * off + 0.5 * abs(math.log(di / dj)),
                                   (i0, j0, i1, j1), keys, Pb))
     boxes.sort(key=lambda t: t[0])
+    _trace("grid", f"boxes {len(boxes)}", a)
     out = []
     for _pre, (i0, j0, i1, j1), keys, Pb in boxes[:ZONE_BOXES]:
         di, dj = i1 - i0, j1 - j0
@@ -3685,6 +3742,9 @@ def _zone_build(mesh, cad, uv, tris, looks, rings: int, n: int) -> ToolResult | 
         nw[new_ids] = True
         past = _limits_of(out, nw)
         if past > was:
+            out = _zone_nudge(out, cad, new_ids)
+            past = _limits_of(out, nw)
+        if past > was:
             _trace("past", len(lp), lp, past, was, info["rim"])
             why = why or "the zone left more cells past Nastran's limits than the elements it replaces"
             continue
@@ -3718,6 +3778,91 @@ def _zone_build(mesh, cad, uv, tris, looks, rings: int, n: int) -> ToolResult | 
                                ", the count change taken next to the loop")
                               + f" ({info['knots']} template knots)" if info["rim"] != M else ", one O-grid")
                            + f"; {len(S)} elements replaced, {nt} triangle(s)")
+
+
+#: a zone with a few cells left past Nastran's limits: each of their inside nodes tried this far (shares of its
+#: edges' length) in eight ways along the surface, the place with the fewest cells past and the squarest kept
+ZONE_NUDGE = (0.1, 0.2, 0.35)
+ZONE_NUDGE_ROUNDS = 4
+
+
+def _zone_nudge(mesh: ShellMesh, cad, touched) -> ShellMesh:
+    """The new elements' cells past Nastran's limits mended by moving their inside nodes a little (a local search on
+    the surface; the edge of the redone area stays): a node moves only when its cells come out with fewer past the
+    limits, or as many and squarer. The same mesh when nothing moved."""
+    import dataclasses
+
+    from meshpipeline.engines import shell_quality as SQ
+    conn = _conn(mesh)
+    reg = sorted(int(e) for e in touched)
+    if not reg:
+        return mesh
+    bnd = {v for lp in _loops(conn, frozenset(reg)) for v in lp}
+    ne = _node_elems(conn)
+    X = np.asarray(mesh.xyz, dtype=float).copy()
+    q = len(mesh.quads)
+
+    def score(es):
+        """(cells past, worst corner off square) of these elements at X."""
+        Q = [conn[e] for e in es if e < q]
+        T = [conn[e] for e in es if e >= q]
+        past, worst = 0, 0.0
+        if Q:
+            mq = SQ.quad_measures(X, np.asarray(Q, dtype=np.int64))
+            past += int(SQ._quad_past(mq).sum())
+            worst = max(float(np.max(np.asarray(mq["max_angle_quad"]) - 90.0)),
+                        float(np.max(90.0 - np.asarray(mq["min_angle_quad"]))))
+        if T:
+            past += int(SQ._tria_past(SQ.tria_measures(X, np.asarray(T, dtype=np.int64))).sum())
+        return past, worst
+
+    def past_cells():
+        out = []
+        Qe = [e for e in reg if e < q]
+        Te = [e for e in reg if e >= q]
+        if Qe:
+            hit = SQ._quad_past(SQ.quad_measures(X, np.asarray([conn[e] for e in Qe], dtype=np.int64)))
+            out += [e for e, h in zip(Qe, hit, strict=True) if h]
+        if Te:
+            hit = SQ._tria_past(SQ.tria_measures(X, np.asarray([conn[e] for e in Te], dtype=np.int64)))
+            out += [e for e, h in zip(Te, hit, strict=True) if h]
+        return out
+    moved = False
+    for _ in range(ZONE_NUDGE_ROUNDS):
+        nodes = sorted({v for e in past_cells() for v in conn[e]} - bnd)
+        if not nodes:
+            break
+        for v in nodes:
+            es = ne[v]
+            nb = {w for e in es for w in conn[e]} - {v}
+            ln = float(np.mean([np.linalg.norm(X[w] - X[v]) for w in nb]))
+            nrm = np.mean([_normal(X[conn[e]]) for e in es], axis=0)
+            nrm = nrm / max(float(np.linalg.norm(nrm)), 1e-300)
+            t1 = np.cross(nrm, [1.0, 0, 0] if abs(nrm[0]) < 0.9 else [0, 1.0, 0])
+            t1 /= np.linalg.norm(t1)
+            t2 = np.cross(nrm, t1)
+            p0 = X[v].copy()
+            best = (score(es), p0)
+            for f in ZONE_NUDGE:
+                for a in np.linspace(0, 2 * math.pi, 8, endpoint=False):
+                    p = p0 + f * ln * (math.cos(a) * t1 + math.sin(a) * t2)
+                    if cad is not None:
+                        p = np.asarray(cad.project(p[None, :]), dtype=float).reshape(3)
+                    X[v] = p
+                    if any(_min_jac(X[conn[e]], nrm) <= 0 for e in es):
+                        continue
+                    sc = score(es)
+                    if sc < best[0]:
+                        best = (sc, p.copy())
+            X[v] = best[1]
+            moved = moved or best[1] is not p0
+    if not moved:
+        return mesh
+    fl = getattr(mesh, "_flip", None)
+    out = dataclasses.replace(mesh, xyz=X)
+    if fl is not None:
+        out._flip = fl
+    return out
 
 
 def _zone_knots(mesh: ShellMesh, touched) -> int:
