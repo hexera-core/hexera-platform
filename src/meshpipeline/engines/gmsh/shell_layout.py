@@ -21,7 +21,8 @@
                "default": {"rings", "ring_mm", "count"} (rings 0: no washer by default, "why" says why)}
       strips: {"id" (its face F..), "long": [E..], "ends": [E..], "width_mm", "length_mm", "turn_deg", "at",
                "default": {"rows"}} - narrow four-sided faces (fillets, bends, groove floors)
-    PLAN (every key and field optional): {"holes": {H: {"rings": int, "ring_mm": float, "count": int}},
+    PLAN (every key and field optional): {"holes": {H: {"rings": int, "ring_mm": float (all rings' width, rim to the
+        outer ring), "count": int (elements round)}},
         "strips": {F or E (a long edge of the strip): {"rows": int}}, "sides": {E: int (segments)},
         "faces": {F: {"size_mm": float, "mapped": bool}}}
     mesh_shell(..., plan=None): plan None is today's mesh, unchanged. A plan's entries are WISHES: counts must close
@@ -918,7 +919,7 @@ def _strip_faces(idx: dict, key: str) -> list[str]:
         return []
     out = []
     for f in idx["faces"]:
-        if f["sides"] and any(i in s for s in _longs(f)):
+        if f["sides"] and any(i in s for s in _longs(f, idx)):
             out.append(f["id"])
     return out
 
@@ -927,9 +928,9 @@ def _len_of(idx: dict, side: list[int]) -> float:
     return sum(idx["edges"][i - 1]["length"] for i in side)
 
 
-def _longs(f: dict) -> list[list[int]]:
+def _longs(f: dict, idx: dict | None = None) -> list[list[int]]:
     s = f["sides"]
-    idx = _NOW["index"]
+    idx = idx if idx is not None else _NOW["index"]
     if idx is None or not s:
         return []
     if _len_of(idx, s[0]) + _len_of(idx, s[2]) >= _len_of(idx, s[1]) + _len_of(idx, s[3]):
@@ -1003,7 +1004,7 @@ def describe_layout(brep: Path | str, record: dict, requirements: dict | None = 
                           "default": {"size_mm": None if size is None else round(size, 3),
                                       "mapped": bool(strip and defaults.get("strips_on"))}})
         if f["sides"] and size:
-            longs, ends = _longs(f), _ends(idx, f)
+            longs, ends = _longs(f, idx), _ends(idx, f)
             L = 0.5 * sum(_len_of(idx, s) for s in longs) * mm
             Wd = 0.5 * sum(_len_of(idx, s) for s in ends) * mm
             if Wd < SF.NARROW * size or strip:
