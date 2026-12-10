@@ -895,7 +895,7 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
                          + (f"{h.rings} full quad ring{'s' if h.rings != 1 else ''}" if h.rings else
                             f"rings {h.state}") + f", {h.trias_near} triangles near it"
                          + ("; " + "; ".join(h.look_words) if h.look_words else
-                            ("; one proportionate ring set in a box" if h.rings == 1 else "")) + ".")
+                            ("; one concentric washer ring, the rows round it settled" if h.rings == 1 else "")) + ".")
         if four:
             eq = sides[0] == sides[2] and sides[1] == sides[3]
             facts.append(f"Its edge is four-sided: sides of {sides[0]}, {sides[1]}, {sides[2]}, {sides[3]} elements"

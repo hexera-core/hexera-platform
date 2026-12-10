@@ -281,12 +281,12 @@ def precheck(tool: str, region: F.Region, f: F.Findings, mesh: ShellMesh, blocke
         # AILOOP-12: a whole panel is relaid only by a tool that lays it as a grid with its holes in boxes
         spec = toolbox_menu.get(tool, {}) if toolbox_menu else {}
         if not panel_tool(tool, spec):
-            return "a whole panel is relaid only as a grid with its holes in boxes, not patched spot by spot"
+            return "a whole panel is relaid only as a grid with a concentric washer round each hole, not patched spot by spot"
         return blocked.get(block_key(tool, region, f, place, fm=fm), "")
     if panel_tool(tool, (toolbox_menu or {}).get(tool, {})):
         return "it relays whole panels; this area is not one"
     if tool == "remesh_free" and getattr(region, "kind", "") == "hole":
-        return "it paves; a hole area wants one ring in a box"
+        return "it paves; a hole area wants one concentric washer ring"
     if tool == "junction_rows":
         fs = fm.names(region.elements)
         if len(fs) != 2:
@@ -650,8 +650,8 @@ KIND_ORDER = {"slit": 0, "panel_rows": 1, "hole": 2, "junction": 3, "strip": 4, 
 #: a tool may also say so itself with "whole_panel": true in its menu entry or a "whole_panel" argument
 PANEL_TOOLS = ("panel_grid", "grid_panel", "panel_rows", "section_panel")
 #: what a panel_rows area asks for while no such tool is on the menu
-PANEL_WANTED = ("relay this whole panel as a grid: section it into rectangles (each hole in its own box with ONE "
-                "washer ring, strips straight out to the panel's edges, four-sided pieces) and fill every piece "
+PANEL_WANTED = ("relay this whole panel as a grid: section it into rectangles (each hole with ONE concentric "
+                "washer ring, section lines from it straight to the panel's edges, four-sided pieces) and fill every piece "
                 "with straight rows of near-square quads")
 PANEL_NO_TOOL = ("No tool on the menu relays a whole panel yet. If this panel should be sectioned into rectangles "
                  "and laid as rows, answer need_tool and say so in `wanted` (one line). Do not ask for rings or "
