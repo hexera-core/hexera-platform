@@ -610,6 +610,9 @@ def _mend(mesh: ShellMesh, cad, touched) -> ShellMesh:
         return mesh
     movable = np.zeros(len(mesh.xyz), dtype=bool)
     movable[inner] = True
+    keep = getattr(mesh, "_keep", None)          # (nodes a tool laid on a CAD line: the mend leaves them there)
+    if keep:
+        movable[sorted(keep)] = False
     proj = (lambda _nodes, pts: cad.project(pts)) if cad is not None else None
     X2, n = SQ.relax_past(mesh.xyz, np.asarray(mesh.quads).reshape(-1, 4), np.asarray(mesh.trias).reshape(-1, 3),
                           movable, rounds=MEND_ROUNDS, project=proj)
@@ -619,6 +622,19 @@ def _mend(mesh: ShellMesh, cad, touched) -> ShellMesh:
     out = dataclasses.replace(mesh, xyz=np.asarray(X2, dtype=float))
     if fl is not None:
         out._flip = fl
+    return out
+
+
+def _keep_at(out: ShellMesh, new_ids, Pk: np.ndarray) -> ShellMesh:
+    """Mark the new elements' nodes standing at Pk (a mesh line laid on a CAD line) for _mend to leave in place."""
+    from scipy.spatial import cKDTree
+    conn = _conn(out)
+    vs = sorted({v for e in new_ids for v in conn[e]})
+    if not vs or not len(Pk):
+        return out
+    d, i = cKDTree(out.xyz[vs]).query(np.asarray(Pk, dtype=float).reshape(-1, 3))
+    scale = float(np.ptp(out.xyz[vs], axis=0).max()) or 1.0
+    out._keep = {vs[int(j)] for dd, j in zip(d, i, strict=True) if dd <= 1e-6 * scale}
     return out
 
 
@@ -2134,6 +2150,137 @@ def _past_of(mesh: ShellMesh, ids) -> int:
     return _limits(sub)["past"]
 
 
+def _junction_ring(mesh, cad, reg: frozenset[int], face: dict, fs: list[int], loops: list, adj: dict,
+                   args) -> ToolResult:
+    """A junction whose line closes on itself (a fillet ring round a tube or boss, the face beyond it round that):
+    the region is a ring between two loops, the line a closed loop between them. The line is laid again as one
+    closed mesh line on the CAD line with one count, and each side is laid as rows round its band (from a seam,
+    the same count all round; a count change to the side's own loop taken by template rows)."""
+    X = mesh.xyz
+    conn = _conn(mesh)
+    cyc, prev = [next(iter(adj))], None
+    while True:
+        nx = [w for w in adj[cyc[-1]] if w != prev]
+        if not nx or nx[0] == cyc[0]:
+            break
+        prev = cyc[-1]
+        cyc.append(nx[0])
+    if len(cyc) != len(adj):
+        return ToolResult(False, mesh, note="the line between the two faces is not one closed loop round the region; "
+                                            "nothing changed")
+    lps = [list(lp.nodes) for lp in loops]
+    lset = [set(x) for x in lps]
+    # (each loop must lie wholly on one side of the line: one face's elements along it)
+    side_of = []
+    for k in range(2):
+        fk = {face[e] for e in reg if lset[k] & set(conn[e])}
+        if len(fk) != 1:
+            return ToolResult(False, mesh, note="the line between the two faces meets the region's edge; a ring "
+                                                "junction needs it to close round between the two loops")
+        side_of.append(fk.pop())
+    if side_of[0] == side_of[1]:
+        return ToolResult(False, mesh, note="both loops lie on one face; the line does not run between them")
+    h = float(np.mean([np.linalg.norm(X[lp[(k + 1) % len(lp)]] - X[lp[k]]) for lp in lps for k in range(len(lp))]))
+    poly, on_line = _line_poly(cad, fs[0], fs[1], X[cyc + [cyc[0]]], h)
+    if np.linalg.norm(poly[-1] - poly[0]) > 1e-9:
+        poly = np.vstack([poly, poly[:1]])
+    s0 = _arc(poly)
+    ln = float(np.sum(np.linalg.norm(np.diff(poly, axis=0), axis=1)))
+    uv, tris = _flatten(mesh, reg)
+    gap_was = _elem_gap(mesh, cad, sorted(reg))
+    past_was = _past_of(mesh, sorted(reg))
+    n_size = max(3.0, ln / max(h, 1e-9))
+    widths = []
+    for lp in lps:
+        d = np.asarray([float(np.min(np.linalg.norm(poly - X[v], axis=1))) for v in lp])
+        widths.append(float(np.mean(d)))
+    nvs = [max(1, int(round(w / max(h, 1e-9)))) for w in widths]
+    m = [len(lp) for lp in lps]
+    cand = sorted({max(3, int(round(n_size)) + d) for d in (-1, 0, 1)} | {m[0], m[1]},
+                  key=lambda n: 2 * abs(n - n_size) + sum(_row_cost([mk, nvs[k], n, nvs[k]]) for k, mk in enumerate(m)))
+    best, tried = None, []
+    for n in cand[:JUNCTION_TRIES]:
+        # (the line's nodes: n even steps round the CAD line, starting next to the first loop's first node)
+        a0 = lps[0][0]
+        f0 = float(s0[int(np.argmin(np.linalg.norm(poly[:-1] - X[a0], axis=1)))])
+        J3 = np.asarray([_along(poly, s0, (f0 + i / n) % 1.0) for i in range(n)])
+        if cad is not None and on_line:
+            J3 = cad.to_line(J3, fs[0], fs[1])
+        Ju = _unlift(mesh, uv, tris, J3)
+        pts: list = [np.asarray(u, dtype=float) for u in Ju]          # (J node i = ("ring", i))
+        J = [("ring", i) for i in range(n)]
+        quads, trias, notes, ok = [], [], [], True
+        for k, lp in enumerate(lps):
+            U = np.asarray([uv[v] for v in lp])
+            area = 0.5 * float(np.sum(U[:, 0] * np.roll(U[:, 1], -1) - np.roll(U[:, 0], -1) * U[:, 1]))
+            lo = lp if area > 0 else lp[::-1]
+            ju = np.asarray(Ju)
+            jarea = 0.5 * float(np.sum(ju[:, 0] * np.roll(ju[:, 1], -1) - np.roll(ju[:, 0], -1) * ju[:, 1]))
+            jo = J if jarea > 0 else J[::-1]
+            j_at = {key: pts[key[1]] for key in J}
+            c0 = lo[0]
+            i0 = int(np.argmin([np.linalg.norm(j_at[key] - uv[c0]) for key in jo]))
+            jo = jo[i0:] + jo[:i0]
+            nv = nvs[k]
+            b0 = len(pts)
+            pts.extend(uv[c0] + (pts[jo[0][1]] - uv[c0]) * t / nv for t in range(1, nv))
+            seam = [c0] + [("ring", b0 + t) for t in range(nv - 1)] + [jo[0]]
+
+            def at(key, pts=pts):
+                return pts[key[1]] if isinstance(key, tuple) else uv[key]
+            got = _lay_best([lo + [c0], seam, (jo + [jo[0]])[::-1], seam[::-1]], at, pts)
+            if isinstance(got, str):
+                ok = False
+                tried.append(f"{n}: side {k + 1}: {got}")
+                break
+            quads += got[0]
+            trias += got[1]
+            notes.append(f"side {k + 1}: {_rows_note(got[2])}")
+        if not ok:
+            continue
+        P2 = np.asarray(pts[n:]).reshape(-1, 2)
+        P = np.vstack([J3.reshape(-1, 3), (_lift(mesh, uv, tris, P2) if len(P2) else np.zeros((0, 3)))])
+        if cad is not None and len(P) > n:
+            P[n:] = cad.project(P[n:])
+        n0 = len(X)
+
+        def idx(key, n0=n0):
+            return n0 + key[1] if isinstance(key, tuple) else int(key)
+        fin, why = _finish(mesh, cad, reg, P, [[idx(x) for x in q] for q in quads],
+                           [[idx(x) for x in t] for t in trias], n_fixed=n)
+        if fin is None:
+            tried.append(f"{n}: {why}")
+            continue
+        _keep_at(fin[0], fin[1], P[:n])
+        past = _past_of(fin[0], fin[1])
+        if past > past_was:
+            mended = _mend(fin[0], cad, fin[1])
+            mended._keep = getattr(fin[0], "_keep", None)
+            past_m = _past_of(mended, fin[1])
+            if past_m < past:
+                fin, past = (mended,) + tuple(fin[1:]), past_m
+        Xo, co = fin[0].xyz, _conn(fin[0])
+        hn = float(np.mean([np.linalg.norm(Xo[co[e][x]] - Xo[co[e][x - 1]]) for e in fin[1]
+                            for x in range(len(co[e]))]))
+        off = _elem_gap(fin[0], cad, fin[1]) > min(GAP_REFUSE * hn, max(GAP_KEEP * gap_was, GAP_SMALL * hn))
+        score = (off, past > past_was, len(trias), past, abs(n - n_size))
+        if best is None or score < best[0]:
+            best = (score, n, fin, notes)
+        if score[:3] == (False, False, 0):
+            break
+    if best is None:
+        return ToolResult(False, mesh, note=f"ring junction: no count round the closed line could be laid (the line "
+                                            f"{ln:.0f} mm round, about {n_size:.0f} elements; loops {m[0]}/{m[1]}; "
+                                            "tried " + "; ".join(tried[:4]) + "); nothing changed")
+    _s, n, fin, notes = best
+    out, new_ids, remap, P = fin
+    return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, set(lps[0]) | set(lps[1]), remap),
+                      on_cad_gap_mm=_gap(cad, P),
+                      note=f"{len(reg)} elements over two faces redone together round a closed line: the line laid as "
+                           f"one closed mesh line of {n} elements on the CAD line (it had {len(cyc)} staircase edges); "
+                           + "; ".join(notes) + " (round the band)")
+
+
 def _junction_rows(mesh, cad, args) -> ToolResult:
     """Both faces of a junction redone together: the feature line between them laid again as ONE mesh line on the
     CAD line (its nodes resampled to one count that suits both sides), then rows on each side from that line out to
@@ -2154,10 +2301,6 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
         return ToolResult(False, mesh, note=f"the region lies on {len(fs)} mid-surface faces; junction rows take two "
                                             "faces and the one line between them (pick a smaller area)")
     loops = _region_boundary(mesh, reg)
-    if len(loops) != 1:
-        return ToolResult(False, mesh, note=f"the region has {len(loops)} boundary loops; junction rows need one "
-                                            "(no hole inside)")
-    lp = loops[0].nodes
     # (the line as the mesh has it: edges between the two faces' elements, one path from the edge to the edge)
     ee = _edge_elems(conn, reg)
     adj: dict[int, list[int]] = {}
@@ -2165,6 +2308,12 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
         if len(es) == 2 and face[es[0]] != face[es[1]]:
             adj.setdefault(a, []).append(b)
             adj.setdefault(b, []).append(a)
+    if len(loops) == 2 and adj and all(len(w) == 2 for w in adj.values()):
+        return _junction_ring(mesh, cad, reg, face, fs, loops, adj, args)
+    if len(loops) != 1:
+        return ToolResult(False, mesh, note=f"the region has {len(loops)} boundary loops; junction rows need one "
+                                            "(no hole inside), or two with the line closing round between them")
+    lp = loops[0].nodes
     ends = sorted(v for v, w in adj.items() if len(w) == 1)
     bset = set(lp)
     if len(ends) != 2 or any(len(w) > 2 for w in adj.values()) or any(v not in bset for v in ends):
@@ -2451,10 +2600,12 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
             if fin is None:
                 tried.append(f"{n}: {why_f}")
                 continue
+            _keep_at(fin[0], fin[1], Jp.reshape(-1, 3))
             past = _past_of(fin[0], fin[1])
             if past > past_was and (best is None or len(trias) < best[0][2]):
                 # (apply_tool mends the new elements' inside nodes before it judges the limits: judge as it will)
                 mended = _mend(fin[0], cad, fin[1])
+                mended._keep = getattr(fin[0], "_keep", None)
                 past_m = _past_of(mended, fin[1])
                 if past_m < past:
                     fin, past = (mended,) + tuple(fin[1:]), past_m

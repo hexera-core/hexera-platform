@@ -1,4 +1,6 @@
 """SHMESH-182: the region tools keep their contract - new mesh, frozen edge, never a raise."""
+import math
+
 import numpy as np
 
 from meshpipeline.engines.gmsh import shell_region_tools as RT
@@ -483,6 +485,47 @@ def test_junction_rows_resplit_a_far_side_to_the_lines_count_and_relay_the_row_b
     assert res.limits_after["past"] <= res.limits_before["past"], res.note
     no = RT.apply_tool(mesh, cad, "junction_rows", {"region": ids, "may_resplit_side": False})
     assert not no.ok or "far side resplit" not in no.note, no.note
+
+
+class _RingFaces(RT.PlaneSurface):
+    """A flat ring whose mid-surface is two faces split by the circle r = 4 (a fillet ring's line round a boss)."""
+
+    def faces_at(self, P):
+        P = np.atleast_2d(P)
+        return (np.hypot(P[:, 0], P[:, 1]) > 4.0).astype(np.int64) + 1
+
+    def to_line(self, P, fa, fb):
+        Q = np.atleast_2d(np.asarray(P, dtype=float)).copy()
+        r = np.maximum(np.hypot(Q[:, 0], Q[:, 1]), 1e-12)
+        Q[:, 0] *= 4.0 / r
+        Q[:, 1] *= 4.0 / r
+        return Q
+
+
+def test_junction_rows_round_a_closed_line_lay_both_bands_with_one_count():
+    from scipy.spatial import Delaunay
+    rng = np.random.default_rng(5)
+    pts = []
+    for r, n in ((2.0, 16), (6.0, 24)):
+        pts += [(r * math.cos(2 * math.pi * i / n), r * math.sin(2 * math.pi * i / n)) for i in range(n)]
+    for r in (2.9, 3.7, 4.4, 5.2):
+        n = int(round(2 * math.pi * r / 0.9))
+        a0 = rng.uniform(0, 1)
+        pts += [(r * math.cos(2 * math.pi * (i + a0) / n), r * math.sin(2 * math.pi * (i + a0) / n)) for i in range(n)]
+    xy = np.asarray(pts)
+    tri = [t for t in Delaunay(xy).simplices if np.hypot(*xy[t].mean(axis=0)) > 2.0]
+    k = len(tri)
+    mesh = ShellMesh(xyz=np.column_stack([xy, np.zeros(len(xy))]), quads=np.zeros((0, 4), dtype=np.int64),
+                     trias=np.asarray(tri, dtype=np.int64), wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+    res = RT.apply_tool(mesh, _RingFaces((0, 0, 0), (0, 0, 1)), "junction_rows", {"region": list(range(k))})
+    assert res.ok and res.frozen_ok, res.note
+    assert "round a closed line" in res.note and res.after["trias"] <= 1, res.note
+    X = res.mesh.xyz
+    on = [v for v in range(len(X)) if abs(math.hypot(X[v][0], X[v][1]) - 4.0) < 1e-6]
+    assert len(on) >= 16, len(on)                       # (the closed line: one count round, every node on it)
+    for c in RT._conn(res.mesh):                        # (no element runs across the line)
+        r = np.hypot(X[c][:, 0], X[c][:, 1])
+        assert r.max() <= 4.0 + 1e-6 or r.min() >= 4.0 - 1e-6
 
 
 def test_a_three_sided_area_is_laid_as_three_blocks_meeting_in_the_middle():
