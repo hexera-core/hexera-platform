@@ -44,16 +44,21 @@ def _check(route: str) -> dict:
     return out
 
 
-def _watch(live, sid: str, routes: list[str]) -> None:
+def _watch(live, sid: str, routes: list[str], direct: bool = False) -> None:
     """The watch over a stood-in check whose route moves through `routes`, one poll each (the last one stays)."""
     live.evaluate("""(async () => {
       const SKIN = __SKIN__, CHECKS = __CHECKS__;
       const json = (v) => Promise.resolve(new Response(JSON.stringify(v), {status: 200, headers: {'Content-Type': 'application/json'}}));
       const real = window.fetch.bind(window);
-      window.__polls = 0;
+      window.__polls = 0; window.__confirmed = null;
       window.fetch = (u, o) => {
         const url = String(u);
         if (url.includes('/geometry/__S__/check/skin')) return json(SKIN);
+        if (url.includes('/geometry/__S__/check/confirm') && window.__stubConfirm) {
+          window.__confirmed = JSON.parse(o.body);
+          return json({ok: true, message: '✓ Confirmed: the part', next: {session_id: '__S__', reply: 'Here is the plan.',
+                       choices: []}});
+        }
         if (url.includes('/geometry/__S__/check')) {
           const c = CHECKS[Math.min(window.__polls, CHECKS.length - 1)]; window.__polls += 1; return json(c); }
         return real(u, o);
@@ -61,9 +66,14 @@ def _watch(live, sid: str, routes: list[str]) -> None:
       const { set } = await import('/static/js/core/state.js');
       set.sessionId('__S__');
       const C = await import('/static/js/shell/composer.js');
-      C.watchGeometryCheck('__S__');
+      C.enableInput();                   // as after an upload
+      if (__DIRECT__) {
+        // the screen's own panel, opened as it is when it needs an answer (the watch opens it going on by itself)
+        const G = await import('/static/js/viewer/geometry_stage.js');
+        G.openGeometryStage('__S__', CHECKS[CHECKS.length - 1], async () => ({}), {});
+      } else C.watchGeometryCheck('__S__');
     })()""".replace("__SKIN__", json.dumps(_skin())).replace("__CHECKS__", json.dumps([_check(r) for r in routes]))
-       .replace("__S__", sid), timeout=60)
+       .replace("__S__", sid).replace("__DIRECT__", "true" if direct else "false"), timeout=60)
 
 
 def test_a_check_ready_before_the_purpose_is_said_waits_and_then_opens_as_fea(live):
@@ -101,6 +111,32 @@ def test_the_part_is_drawn_before_anything_is_said_with_the_chat_open_and_clicks
     assert_clean(live, "the part drawn first, then the FEA stage")
 
 
+def test_the_route_screen_asks_nothing_it_goes_on_with_repair_and_mesh_and_the_chat_stays_open(live):
+    # RENDER FIRST (Areen, 10 Dec): "FEA on this" opens the FEA screen - no "What should we do with your CAD?", no
+    # Proceed to press, no "Finish on the panel": its defaults go on by themselves (repair + mesh) and the chat carries on
+    # with the plan; "mesh as uploaded" / "repair only" typed later change it (agents/intake/approval.repair_goal_for)
+    sid = "route-goes-on"
+    live.evaluate("window.__stubConfirm = true")
+    _watch(live, sid, ["", "", "fea"])
+    live.wait_for("window.__confirmed !== null", timeout=90, what="the FEA screen to go on by itself")
+    live.wait_for(f"document.querySelector('#gstage-{sid}.fea-stage.iv-plain')", timeout=30, what="the screen settled")
+    out = live.evaluate(f"""(async () => {{
+      const root = document.getElementById('gstage-{sid}');
+      const C = await import('/static/js/shell/composer.js');
+      const seen = (el) => !!el && el.offsetParent !== null;
+      return {{held: C.holdState().held, input: document.getElementById('chat-input').disabled,
+               hint: document.getElementById('chat-input').placeholder,
+               repairShown: seen(root.querySelector('.rc-choice')), proceedShown: seen(root.querySelector('.gc-proceed')),
+               goal: window.__confirmed.repair_goal || '', chat: document.getElementById('cc').innerText}};
+    }})()""")
+    assert out["held"] is False and out["input"] is False and out["hint"] != "Finish on the panel →", out
+    assert out["repairShown"] is False and out["proceedShown"] is False, out
+    assert out["goal"] in ("", "meshing"), out             # repair + mesh, the default, never asked
+    assert "Here is the plan." in out["chat"], out
+    live.evaluate("window.__stubConfirm = false")
+    assert_clean(live, "the FEA screen going on by itself")
+
+
 def test_an_open_flow_stage_turns_into_the_fea_stage_when_the_user_says_fea(live):
     # the flow stage was open and unconfirmed when the user typed "fea": the watch kept going, so the stage follows
     sid = "route-flow-to-fea"
@@ -114,7 +150,7 @@ def test_an_open_flow_stage_turns_into_the_fea_stage_when_the_user_says_fea(live
 
 def test_the_flow_panel_is_clean_and_keeps_every_control(live):
     sid = "panel-clean"
-    _watch(live, sid, ["flow"])
+    _watch(live, sid, ["flow"], direct=True)
     live.wait_for(f"window._vdbg && window._vdbg['gstage:{sid}']", timeout=90, what="the geometry stage to open")
     out = live.evaluate(f"""(() => {{
       const root = document.getElementById('gstage-{sid}');

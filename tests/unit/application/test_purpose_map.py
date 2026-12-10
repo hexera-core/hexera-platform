@@ -109,7 +109,9 @@ def test_the_answer_to_the_question_holds_after_the_next_reply():
 
 
 def test_buttons_come_with_exactly_the_application_questions():
-    assert [c["send"] for c in pm.choices_for(pm.THERMAL_QUESTION)] == [s for _l, s in pm.THERMAL_CHOICES]
+    # RENDER FIRST (10 Dec): the one go-time question is a plain sentence - answered in the user's own words
+    assert pm.choices_for(pm.THERMAL_QUESTION) == [] and pm.choices_for(pm.DOMAIN_QUESTION) == []
+    assert pm.choices_for("You said go.\n\n" + pm.DOMAIN_QUESTION) == []
     analysis = pm.choices_for(pm.ANALYSIS_QUESTION)
     assert [c["soon"] for c in analysis] == [False, False, False, True, True, True, True]
     assert pm.choices_for("What fluid is it?") == []

@@ -92,6 +92,16 @@ def test_region_asks_with_picks_set_the_shell_exactly_where_said(words, shell):
     assert pm.read_purpose(words).route == pm.ROUTE_FEA
 
 
+@pytest.mark.parametrize("answer,route", [("stress", pm.ROUTE_FEA), ("FEA", pm.ROUTE_FEA), ("CFD", pm.ROUTE_FLOW),
+                                          ("air flowing around it", pm.ROUTE_FLOW)])
+def test_the_go_question_is_one_plain_sentence_answered_in_the_users_own_words(answer, route):
+    # RENDER FIRST (10 Dec): asked only at a go with no route, as a sentence - no buttons - and any plain answer settles it
+    assert pm.choices_for(pm.DOMAIN_QUESTION) == []
+    said = [{"role": "user", "content": "mesh it"}, {"role": "assistant", "content": pm.DOMAIN_QUESTION},
+            {"role": "user", "content": answer}]
+    assert pm.reading_for(said).route == route
+
+
 @pytest.mark.parametrize("words,route,kind", [("FEA on this", pm.ROUTE_FEA, ""),
                                               ("internal CFD", pm.ROUTE_FLOW, "internal"),
                                               ("external CFD", pm.ROUTE_FLOW, "external")])

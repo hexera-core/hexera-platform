@@ -55,7 +55,7 @@ async def test_unclear_thermal_words_get_the_one_question_only_at_a_go_and_nothi
                                               {"role": "user", "content": "go"}])
     assert out.status is msg.MessageStatus.purpose_question and out.answered
     assert out.reply == pm.THERMAL_QUESTION and queued == []
-    assert [c["label"] for c in pm.choices_for(out.reply)] == [lab for lab, _s in pm.THERMAL_CHOICES]
+    assert pm.choices_for(out.reply) == []     # one plain sentence, no buttons (render first)
 
 
 @pytest.mark.asyncio

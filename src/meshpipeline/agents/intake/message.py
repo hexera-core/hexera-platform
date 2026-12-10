@@ -753,7 +753,7 @@ def analysis_question_due(messages: list) -> bool:
                 or str(m.get("content") or "").strip().endswith("\n\n" + pm.ANALYSIS_QUESTION))
            for m in messages):
         return False
-    buttons = {c["send"] for q in pm.QUESTIONS.values() for c in pm.choices_for(q)}
+    buttons = {send for _l, send in pm.DOMAIN_CHOICES + pm.THERMAL_CHOICES}   # presses from before render first
     said = [str(m.get("content") or "") for m in messages
             if isinstance(m, dict) and m.get("role") == "user"
             and str(m.get("content") or "").strip() not in buttons]
@@ -779,8 +779,9 @@ def typed_purpose_answer(content: str, messages: list) -> bool:
     from meshpipeline.application.geometry_hold import CONTINUE_TEXT
 
     t = str(content or "").strip()
+    # (a press on the old two buttons - no longer drawn, render first - still reads as the press it was)
     if not t or t == CONTINUE_TEXT or flow.asks_something(t) or t in {
-            c["send"] for q in pm.QUESTIONS.values() for c in pm.choices_for(q)}:
+            send for _l, send in pm.DOMAIN_CHOICES + pm.THERMAL_CHOICES}:
         return False
     asked = next((str(m.get("content") or "").strip() for m in reversed(messages[:-1])
                   if isinstance(m, dict) and m.get("role") == "assistant"), "")

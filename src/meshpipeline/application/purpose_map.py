@@ -502,9 +502,11 @@ def choices_for(reply: str) -> list[dict]:
     `send` is what a click sends as the user's message; `soon` greys a "coming soon" choice
     (still clickable: it is meshed as for static stress, with a note)."""
     text = str(reply or "").strip()
-    for kind, question in QUESTIONS.items():
+    for question in QUESTIONS.values():
         if text == question or text.endswith("\n\n" + question):
-            return [{"label": label, "send": send, "soon": False} for label, send in _CHOICES[kind]]
+            # RENDER FIRST (Areen, 10 Dec): the one question at go is a plain sentence in the chat - no buttons; the
+            # user answers in their own words (the words before it were read the same way)
+            return []
     # the analysis question also closes a brief answer to an off-script message (agents/intake/flow):
     # the same step, with the same buttons
     if text == ANALYSIS_QUESTION or text.endswith("\n\n" + ANALYSIS_QUESTION):

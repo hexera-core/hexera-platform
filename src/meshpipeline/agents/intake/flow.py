@@ -283,7 +283,9 @@ def _analysis_buttons() -> set[str]:
 
 def _purpose_buttons() -> set[str]:
     from meshpipeline.application import purpose_map as pm
-    return {c["send"] for q in pm.QUESTIONS.values() for c in pm.choices_for(q)}
+    # (the buttons are no longer drawn - render first, 10 Dec - but a conversation that pressed one still reads it as
+    # the press it was, never as words that name an analysis)
+    return {send for _l, send in pm.DOMAIN_CHOICES + pm.THERMAL_CHOICES}
 
 
 def _step_buttons() -> set[str]:

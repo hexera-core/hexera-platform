@@ -206,7 +206,7 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
   let served = servedProposal(null, p);
   const id = "gstage-" + sessionId;
   document.getElementById(id)?.remove();
-  const box = document.createElement("div"); box.className = "viewer gc-stage"; box.id = id;
+  const box = document.createElement("div"); box.className = "viewer gc-stage" + (d.go ? " auto-go" : ""); box.id = id;
   box.innerHTML = `<div class="v-bar gc-panel">
       <div class="v-row v-titlerow"><b class="v-title">Geometry check</b></div>
       <div class="gc-banner" hidden><span class="gc-spin" aria-hidden="true"></span><span class="gc-banner-text"></span><span class="gc-banner-act"></span></div>
@@ -483,9 +483,12 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
     };
     pick(".gc-kind", (said || {}).input_kind);
     pick(".gc-flow", (said || {}).flow);
+    delete box.dataset.wait;             // the flow the chat asked about is answered: the stage goes on by itself
   }
 
-  return { release, settle: () => settleIntake(box), update, preset, isNaming: () => naming };
+  if (d.go) goOnByItself(box);
+  return { release, settle: () => settleIntake(box), update, preset, isNaming: () => naming,
+    waitForAnswer: () => { box.dataset.wait = "1"; } };
 }
 
 /** A sticker's words: its number and name, with the role when the name does not already say it. */
@@ -1300,6 +1303,30 @@ export async function openPartView(sessionId, d, opts) {
   };
 }
 
+/* RENDER FIRST (Areen, 10 Dec): THE ROUTE'S OWN SCREEN ASKS NOTHING. Opened by the user's words (`d.go`), its panel
+   stays out of sight and its defaults go on by themselves the moment Proceed would take them - repair + mesh, the
+   measured unit, the proposed openings - and the chat changes any of them ("mesh as uploaded", "repair only"). The
+   panel shows only when Proceed stops on what only the user can answer (a doubtful unit, an opening with no size) or
+   the confirm fails; it waits while the chat asks the one thing it needs (`dataset.wait`). */
+function goOnByItself(box) {
+  const after = (btn) => {
+    if (!box.isConnected || box.classList.contains("iv-plain")) return;
+    if (btn.textContent !== "Proceed") { setTimeout(() => after(btn), 400); return; }
+    box.classList.remove("auto-go");     // stopped short: the one answer it needs is on the panel, shown
+  };
+  const tick = () => {
+    if (!box.isConnected || box.classList.contains("iv-plain") || !box.classList.contains("auto-go")) return;
+    const btn = box.querySelector(".gc-proceed");
+    if (!btn || btn.disabled || box.dataset.wait || btn.textContent !== "Proceed") { setTimeout(tick, 600); return; }
+    // a question the reading could not settle on its own (the holes of a perforated plate, or its sides, as the
+    // openings) is the user's: shown, and Proceed is theirs
+    if (box.querySelector(".gc-perf")) { box.classList.remove("auto-go"); return; }
+    btn.click();
+    setTimeout(() => after(btn), 400);
+  };
+  setTimeout(tick, 0);
+}
+
 async function openFeaStage(sessionId, d, confirm, opts) {
   const f = d.fea || {};
   // the scene draws stickers from the proposal's openings: an FEA part has none, but it has the
@@ -1308,7 +1335,8 @@ async function openFeaStage(sessionId, d, confirm, opts) {
   const p = { ...(d.proposal || {}), openings: [], hot_spots: marks() };
   const id = "gstage-" + sessionId;
   document.getElementById(id)?.remove();
-  const box = document.createElement("div"); box.className = "viewer gc-stage fea-stage"; box.id = id;
+  const box = document.createElement("div"); box.className = "viewer gc-stage fea-stage" + (d.go ? " auto-go" : "");
+  box.id = id;
   box.innerHTML = `<div class="v-bar gc-panel fea-panel">${feaPanelHtml(f, p)}</div>
     <div class="v-canvas gc-canvas" id="gs-canvas-${sessionId}">
       <div class="v-loading" id="gs-load-${sessionId}"><div>Loading the part…</div></div>
@@ -1375,6 +1403,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     if (opts.fallback) opts.fallback();
     return null;
   }
+  if (d.go) goOnByItself(box);
   return {
     release, settle: () => settleIntake(box),
     // a unit settled in the chat reaches an untouched box; nothing else moves
