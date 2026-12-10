@@ -74,3 +74,35 @@ def test_every_tool_is_listed_and_nothing_raises():
     assert not RT.apply_tool(mesh, None, "no_such_tool", {}).ok
     a, b = RT.split_region(mesh, list(range(mesh.n_elements)), (5, 0, 0), (5, 6, 0))
     assert a.elements and b.elements and not (a.elements & b.elements)
+
+
+def _holed_plate(nx=12, ny=12, hole=((5, 7), (5, 7))):
+    m = _plate(nx, ny, tri_block=((0, 0), (0, 0)))
+    (i0, i1), (j0, j1) = hole
+    keep = [e for e, q in enumerate(m.quads)
+            if not (i0 <= m.xyz[q].mean(axis=0)[0] - 0.5 < i1 and j0 <= m.xyz[q].mean(axis=0)[1] - 0.5 < j1)]
+    k = len(keep)
+    return ShellMesh(xyz=m.xyz, quads=m.quads[keep], trias=np.zeros((0, 3), dtype=np.int64), wall=np.full(k, 2.0),
+                     mid=["Mid_1"] * k, part=["Part_1"] * k)
+
+
+def test_free_refill_of_an_l_shaped_area_keeps_its_edge():
+    mesh = _plate(tri_block=((2, 7), (1, 5)))
+    tri_ids = list(range(len(mesh.quads), mesh.n_elements))
+    C = np.asarray([mesh.xyz[c].mean(axis=0) for c in RT._conn(mesh)])
+    ell = [e for e in tri_ids if not (C[e][0] > 4.5 and C[e][1] > 3.0)]
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "remesh_free", {"region": ell})
+    assert res.ok and res.frozen_ok, res.note
+    assert res.on_cad_gap_mm < 1e-9 and res.after["trias"] < res.before["trias"]
+    for q in res.mesh.quads:
+        assert np.cross(*(res.mesh.xyz[q[1:3]] - res.mesh.xyz[q[0]]))[2] > 0
+
+
+def test_hole_rings_round_a_square_hole():
+    mesh = _holed_plate()
+    rim = [int(np.argmin(np.linalg.norm(mesh.xyz - (5.0, 5.0, 0.0), axis=1)))]
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
+    assert res.ok and res.frozen_ok, res.note
+    assert "2 full rings of 8 quads" in res.note
+    bad = RT.apply_tool(mesh, None, "set_hole_rings", {"hole": rim, "rings": 6, "ring_width_mm": 3.0})
+    assert not bad.ok and bad.mesh is mesh

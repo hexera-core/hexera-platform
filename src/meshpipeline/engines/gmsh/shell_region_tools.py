@@ -545,6 +545,286 @@ def _split(mesh, cad, args) -> ToolResult:
                       note=f"split into {len(a.elements)} and {len(b.elements)} elements (mesh unchanged)")
 
 
+# ------------------------------------------------------------------------------------------------ free refill
+def _flatten(mesh: ShellMesh, reg: frozenset[int]) -> tuple[dict[int, np.ndarray], list[list[int]]]:
+    """The region laid flat by a least-squares conformal map (angles kept, holes allowed): node -> (u, v) in mm, and
+    the region's triangles (quads cut 0-2) it was made on."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.linalg import lsqr
+    conn = _conn(mesh)
+    X = mesh.xyz
+    tris = []
+    for e in reg:
+        c = conn[e]
+        tris += [[c[0], c[1], c[2]], [c[0], c[2], c[3]]] if len(c) == 4 else [list(c)]
+    nodes = sorted({v for t in tris for v in t})
+    k = {v: i for i, v in enumerate(nodes)}
+    n = len(nodes)
+    rows, cols, vals = [], [], []
+    for r, (a, b, c) in enumerate(tris):
+        P = X[[a, b, c]]
+        e1 = P[1] - P[0]
+        e1 = e1 / max(float(np.linalg.norm(e1)), 1e-300)
+        nn = np.cross(P[1] - P[0], P[2] - P[0])
+        area = 0.5 * float(np.linalg.norm(nn))
+        if area <= 1e-14:
+            continue
+        e2 = np.cross(nn / (2 * area), e1)
+        xy = [(float((p - P[0]) @ e1), float((p - P[0]) @ e2)) for p in P]
+        s_ = 1.0 / math.sqrt(2 * area)
+        for j, v in enumerate((a, b, c)):
+            (x1, y1), (x2, y2) = xy[(j + 1) % 3], xy[(j + 2) % 3]
+            wr, wi = (x2 - x1) * s_, (y2 - y1) * s_
+            # (W U, W = wr + i wi, U = u + i v: real row r, imaginary row r + m)
+            rows += [r, r, len(tris) + r, len(tris) + r]
+            cols += [k[v], n + k[v], k[v], n + k[v]]
+            vals += [wr, -wi, wi, wr]
+    m = 2 * len(tris)
+    A = coo_matrix((vals, (rows, cols)), shape=(m, 2 * n)).tocsc()
+    # (two pins: the two boundary nodes farthest apart, at their true distance)
+    loops = _loops(conn, reg)
+    bd = [v for lp in loops for v in lp]
+    P = X[bd]
+    i0 = int(np.argmax(np.linalg.norm(P - P[0], axis=1)))
+    i1 = int(np.argmax(np.linalg.norm(P - P[i0], axis=1)))
+    p0, p1 = bd[i0], bd[i1]
+    d = float(np.linalg.norm(X[p1] - X[p0]))
+    fixed = {k[p0]: 0.0, n + k[p0]: 0.0, k[p1]: d, n + k[p1]: 0.0}
+    free = [j for j in range(2 * n) if j not in fixed]
+    xf = np.zeros(2 * n)
+    for j, v in fixed.items():
+        xf[j] = v
+    rhs = -A @ xf
+    sol = lsqr(A[:, free], rhs, atol=1e-12, btol=1e-12, iter_lim=20000)[0]
+    xf[free] = sol
+    uv = {v: np.asarray([xf[k[v]], xf[n + k[v]]]) for v in nodes}
+    return uv, tris
+
+
+def _lift(mesh: ShellMesh, uv: dict[int, np.ndarray], tris: list[list[int]], Q: np.ndarray) -> np.ndarray:
+    """Flat points back to 3D through the flattened triangle each lies in (the nearest one, clamped, at an edge)."""
+    from scipy.spatial import cKDTree
+    X = mesh.xyz
+    U = np.asarray([[uv[a], uv[b], uv[c]] for a, b, c in tris])
+    tree = cKDTree(U.mean(axis=1))
+    out = np.zeros((len(Q), 3))
+    for i, q in enumerate(np.atleast_2d(Q)):
+        best, bw, bt = -math.inf, None, None
+        for t in tree.query(q, k=min(12, len(tris)))[1].ravel().tolist():
+            a, b, c = U[t]
+            M = np.array([b - a, c - a]).T
+            try:
+                l1, l2 = np.linalg.solve(M, q - a)
+            except np.linalg.LinAlgError:
+                continue
+            w = np.array([1 - l1 - l2, l1, l2])
+            if float(w.min()) > best:
+                best, bw, bt = float(w.min()), w, t
+        bw = np.clip(bw, 0, None)
+        bw = bw / bw.sum()
+        out[i] = bw @ X[tris[bt]]
+    return out
+
+
+def _gmsh_fill(loops_uv: list[list[tuple[int, np.ndarray]]], size: float, quads: bool = True
+               ) -> tuple[list[np.ndarray], list[list], list[list]] | None:
+    """A flat area meshed by gmsh with its boundary points fixed (no node added on a boundary edge). loops_uv: the
+    outer loop first, then holes, each [(key, (u, v)), ...]. Returns (new interior points, quads, trias) with each
+    corner a key of a boundary point or ("new", i) - or None when gmsh fails."""
+    import gmsh
+    if not gmsh.isInitialized():
+        gmsh.initialize(["-noenv"], readConfigFiles=False)
+    gmsh.option.setNumber("General.Terminal", 0)
+    prev = gmsh.model.getCurrent() if gmsh.model.list() else None
+    name = f"region_fill_{id(loops_uv)}"
+    gmsh.model.add(name)
+    try:
+        geo = gmsh.model.geo
+        key_of: dict[int, object] = {}
+        cls = []
+        for lp in loops_uv:
+            pts = []
+            for i, (key, (u, v)) in enumerate(lp):
+                a, b = np.asarray(lp[i - 1][1]), np.asarray(lp[(i + 1) % len(lp)][1])
+                h = 0.5 * (float(np.linalg.norm(np.asarray((u, v)) - a)) + float(np.linalg.norm(b - np.asarray((u, v)))))
+                t = geo.addPoint(float(u), float(v), 0.0, min(h, size) if size else h)
+                key_of[t] = key
+                pts.append(t)
+            lines = [geo.addLine(pts[i], pts[(i + 1) % len(pts)]) for i in range(len(pts))]
+            cls.append(geo.addCurveLoop(lines))
+            for ln in lines:
+                geo.mesh.setTransfiniteCurve(ln, 2)
+        srf = geo.addPlaneSurface(cls)
+        geo.synchronize()
+        gmsh.option.setNumber("Mesh.Algorithm", 8 if quads else 6)
+        gmsh.option.setNumber("Mesh.RecombineAll", 1 if quads else 0)
+        gmsh.option.setNumber("Mesh.RecombinationAlgorithm", 1)
+        gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 1)
+        if size:
+            gmsh.option.setNumber("Mesh.MeshSizeMax", float(size))
+        gmsh.model.mesh.generate(2)
+        node_key: dict[int, object] = {}
+        for t, key in key_of.items():
+            nt = gmsh.model.mesh.getNodes(0, t)[0]
+            node_key[int(nt[0])] = key
+        nt, xyz, _p = gmsh.model.mesh.getNodes(2, srf, includeBoundary=False)
+        new = []
+        for j, tg in enumerate(np.asarray(nt, dtype=np.int64).tolist()):
+            node_key[tg] = ("new", len(new))
+            new.append(np.asarray(xyz[3 * j:3 * j + 2], dtype=float))
+        Q, T = [], []
+        types, _et, enodes = gmsh.model.mesh.getElements(2, srf)
+        for ty, en in zip(types, enodes, strict=True):
+            k = 4 if int(ty) == 3 else 3
+            for c in np.asarray(en, dtype=np.int64).reshape(-1, k).tolist():
+                if any(v not in node_key for v in c):
+                    return None           # (a node on a boundary edge: gmsh split a fixed edge)
+                (Q if k == 4 else T).append([node_key[v] for v in c])
+        return new, Q, T
+    except Exception:  # noqa: BLE001 - the caller says why
+        return None
+    finally:
+        gmsh.model.remove()
+        if prev:
+            gmsh.model.setCurrent(prev)
+
+
+def _fill(mesh, cad, reg: frozenset[int], loops_uv, uv, tris, size, extra_xyz=None, extra_elems=((), ())):
+    """Mesh the flat loops, lift the new points, build the new mesh. Keys: an int is a mesh node; ("ring", i) an
+    extra point given in extra_xyz (3D); ("new", i) a point gmsh made."""
+    got = _gmsh_fill(loops_uv, size)
+    if got is None:
+        return None, "gmsh could not fill the area with its edge nodes fixed"
+    new_uv, Qk, Tk = got
+    P_new = _lift(mesh, uv, tris, np.asarray(new_uv).reshape(-1, 2)) if new_uv else np.zeros((0, 3))
+    extra_xyz = np.zeros((0, 3)) if extra_xyz is None else np.asarray(extra_xyz, dtype=float).reshape(-1, 3)
+    P = np.vstack([extra_xyz, P_new])
+    if cad is not None and len(P):
+        P = cad.project(P)
+    n0 = len(mesh.xyz)
+
+    def idx(key):
+        if isinstance(key, tuple):
+            return n0 + (key[1] if key[0] == "ring" else len(extra_xyz) + key[1])
+        return int(key)
+
+    quads = [[idx(k) for k in q] for q in list(extra_elems[0]) + Qk]
+    trias = [[idx(k) for k in t] for t in list(extra_elems[1]) + Tk]
+    allX = np.vstack([mesh.xyz, P])
+    quads = _orient(mesh, reg, quads, allX)
+    trias = _orient(mesh, reg, trias, allX)
+    conn = _conn(mesh)
+    C = np.asarray([mesh.xyz[conn[e]].mean(axis=0) for e in reg])
+    N = np.asarray([_normal(mesh.xyz[conn[e]]) for e in reg])
+    for c in quads + trias:
+        Pc = allX[c]
+        k = int(np.argmin(np.linalg.norm(C - Pc.mean(axis=0), axis=1)))
+        if _min_jac(Pc, N[k]) <= 0.05:
+            return None, "an element would fold on the surface (the area bends too much to lay flat)"
+    out, new_ids, remap = _rebuild(mesh, reg, P, quads, trias)
+    return (out, new_ids, remap, P), ""
+
+
+def _remesh_free(mesh, cad, args) -> ToolResult:
+    reg = _ids(args["region"])
+    size = args.get("size_mm")
+    size = float(size) if size else None
+    loops = region_boundary(mesh, reg)
+    uv, tris = _flatten(mesh, reg)
+    loops.sort(key=lambda lp: not lp.outer)
+    loops_uv = [[(v, uv[v]) for v in lp.nodes] for lp in loops]
+    got, why = _fill(mesh, cad, reg, loops_uv, uv, tris, size)
+    if got is None:
+        return ToolResult(False, mesh, note=why + "; nothing changed")
+    out, new_ids, remap, P = got
+    frozen = {v for lp in loops for v in lp.nodes}
+    nq = sum(1 for e in new_ids if e < len(out.quads))
+    return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, frozen, remap),
+                      on_cad_gap_mm=_gap(cad, P),
+                      note=f"{len(reg)} elements refilled: {nq} quads and {len(new_ids) - nq} triangles, the edge's "
+                           f"{len(frozen)} nodes kept")
+
+
+# ------------------------------------------------------------------------------------------------ hole rings
+def _hole_loop(mesh: ShellMesh, hole) -> list[int] | None:
+    """The mesh's free-edge loop through the given rim node(s)."""
+    conn = _conn(mesh)
+    allr = frozenset(range(len(conn)))
+    want = {int(v) for v in hole}
+    for lp in _loops(conn, allr):
+        if want & set(lp):
+            return lp
+    return None
+
+
+def _set_hole_rings(mesh, cad, args) -> ToolResult:
+    rim = _hole_loop(mesh, args["hole"])
+    if rim is None:
+        return ToolResult(False, mesh, note="no hole rim (free edge) runs through those nodes")
+    rings = int(args.get("rings", 2))
+    if not 1 <= rings <= 6:
+        return ToolResult(False, mesh, note="rings must be 1 to 6")
+    X = mesh.xyz
+    R = X[rim]
+    spacing = float(np.mean(np.linalg.norm(np.roll(R, -1, axis=0) - R, axis=1)))
+    w = float(args.get("ring_width_mm") or spacing)
+    conn = _conn(mesh)
+    C = np.asarray([X[c].mean(axis=0) for c in conn])
+    from scipy.spatial import cKDTree
+    d_rim = cKDTree(R).query(C)[0]
+    reg = frozenset(int(e) for e in np.nonzero(d_rim <= rings * w + 1.5 * spacing)[0])
+    reg = grow(mesh, reg, 1).elements
+    loops = region_boundary(mesh, reg)
+    holes = [lp for lp in loops if not lp.outer]
+    if len(loops) != 2 or not any(set(lp.nodes) == set(rim) for lp in holes):
+        return ToolResult(False, mesh, note=f"the area round the hole meets {len(loops) - 1} other edges or holes; "
+                                            "use fewer or narrower rings")
+    outer = next(lp for lp in loops if lp.outer)
+    uv, tris = _flatten(mesh, reg)
+    U = np.asarray([uv[v] for v in rim])
+    # (the rim turned counter-clockwise in the flat map: its right side, (t_v, -t_u), is away from the hole)
+    area = 0.5 * float(np.sum(U[:, 0] * np.roll(U[:, 1], -1) - np.roll(U[:, 0], -1) * U[:, 1]))
+    if area < 0:
+        rim, U = rim[::-1], U[::-1]
+    t_prev = U - np.roll(U, 1, axis=0)
+    t_next = np.roll(U, -1, axis=0) - U
+    nrm = []
+    for a, b in zip(t_prev, t_next, strict=True):
+        na = np.array([a[1], -a[0]]) / max(float(np.linalg.norm(a)), 1e-300)
+        nb = np.array([b[1], -b[0]]) / max(float(np.linalg.norm(b)), 1e-300)
+        m = na + nb
+        m = m / max(float(np.linalg.norm(m)), 1e-300)
+        nrm.append(m / max(float(m @ na), 0.5))
+    nrm = np.asarray(nrm)
+    O = np.asarray([uv[v] for v in outer.nodes])
+    from matplotlib.path import Path as MPath
+    inside = MPath(O)
+    ring_uv = [U + k * w * nrm for k in range(1, rings + 1)]
+    if not all(inside.contains_points(Z).all() for Z in ring_uv):
+        return ToolResult(False, mesh, note=f"{rings} rings of {w:.2f} mm do not fit inside the area round the hole")
+    n = len(rim)
+    extra_uv = np.vstack(ring_uv)
+    extra_xyz = _lift(mesh, uv, tris, extra_uv)
+
+    def key(k, i):
+        return rim[i % n] if k == 0 else ("ring", (k - 1) * n + i % n)
+
+    quads = [[key(k, i), key(k, i + 1), key(k + 1, i + 1), key(k + 1, i)] for k in range(rings) for i in range(n)]
+    last = [(key(rings, i), ring_uv[-1][i]) for i in range(n)]
+    loops_uv = [[(v, uv[v]) for v in outer.nodes], last[::-1]]
+    sp = float(args.get("ring_width_mm") or 0) or None
+    got, why = _fill(mesh, cad, reg, loops_uv, uv, tris, sp, extra_xyz=extra_xyz, extra_elems=(quads, ()))
+    if got is None:
+        return ToolResult(False, mesh, note=why + "; nothing changed")
+    out, new_ids, remap, P = got
+    frozen = set(outer.nodes) | set(rim)
+    nq = sum(1 for e in new_ids if e < len(out.quads))
+    return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, frozen, remap),
+                      on_cad_gap_mm=_gap(cad, P),
+                      note=f"{rings} full rings of {n} quads round the hole ({w:.2f} mm each), the rest of the "
+                           f"{len(reg)}-element area refilled: {nq} quads, {len(new_ids) - nq} triangles in all")
+
+
 def _not_built(what: str):
     def f(mesh, cad, args) -> ToolResult:
         return ToolResult(False, mesh, note=f"{what} is not built yet; nothing changed")
@@ -565,14 +845,14 @@ REGION_TOOLS: dict[str, dict] = {
         "description": "Refill any area with mostly quads, its edge nodes kept where they are.",
         "args": {"region": _REGION, "size_mm": {"type": "float | None", "default": None, "range": "> 0",
                                                "about": "element size (default: the edge's own spacing)"}},
-        "run": _not_built("remesh_free")},
+        "run": _remesh_free},
     "set_hole_rings": {
         "description": "Rebuild the quad rings round one hole (any shape), blending into the mesh outside.",
-        "args": {"hole": {"type": "list[int]", "about": "the hole's rim node indices, in order"},
+        "args": {"hole": {"type": "list[int]", "about": "one or more node indices on the hole's rim"},
                  "rings": {"type": "int", "range": "1-4", "about": "full quad rings round the hole"},
                  "ring_width_mm": {"type": "float | None", "default": None, "range": "> 0",
                                    "about": "width of each ring (default: the rim's own spacing)"}},
-        "run": _not_built("set_hole_rings")},
+        "run": _set_hole_rings},
     "split_region": {
         "description": "Cut an area in two along a line across the surface (to make rows on each side).",
         "args": {"region": _REGION, "p0_xyz": {"type": "[x, y, z] mm", "about": "a point on the cut line"},
