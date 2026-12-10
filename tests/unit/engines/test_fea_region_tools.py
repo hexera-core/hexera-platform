@@ -347,9 +347,63 @@ def test_the_wall_is_measured_where_it_was_marked(loaded, monkeypatch):
     core = RT.region_from_ball(mesh, np.array([0.006, 0.006, 0.006]), 0.003)
     reg = RT.with_room(mesh, core, 0.001)
     seen = []
-    monkeypatch.setattr(RT, "wall_thickness", lambda m, r: seen.append(r) or None)
+    monkeypatch.setattr(RT, "wall_layers", lambda m, r: seen.append(r) or None)
     res = RT.apply_tool(mesh, cad, "n_through_wall", {"region": reg, "core": core, "n": 4})
     assert not res.ok and seen[0] == core and seen[-1] == reg            # the core first; the area only when none
+
+
+def _layer_slab(k: int, h: float = 1.0):
+    """A slab k element layers thick (each layer a unit cube cut into 6 tets, 3 x 3 cubes across): (X, C)."""
+    from itertools import product
+    n = 4
+    idx = {}
+    X = []
+    for i, j, m in product(range(n), range(n), range(k + 1)):
+        idx[i, j, m] = len(X)
+        X.append((i * h, j * h, m * h))
+    C = []
+    cube = ((0, 1, 3, 7), (0, 1, 5, 7), (0, 2, 3, 7), (0, 2, 6, 7), (0, 4, 5, 7), (0, 4, 6, 7))
+    for i, j, m in product(range(n - 1), range(n - 1), range(k)):
+        v = [idx[i + a, j + b, m + c] for c in (0, 1) for b in (0, 1) for a in (0, 1)]
+        C += [[v[q] for q in t] for t in cube]
+    return np.asarray(X, float), np.asarray(C, np.int64)
+
+
+@pytest.mark.parametrize("k", [1, 2, 3])
+def test_layers_through_a_wall_are_counted_as_by_hand(k):
+    """VER-mark29: a line across a slab k element layers thick reads k layers (one layer cut into 6 tets still reads
+    1), the wall's thickness exactly, and counts as across a wall."""
+    X, C = _layer_slab(k)
+    mid = X[C].mean(axis=1)
+    start = int(np.flatnonzero((mid[:, 2] < 1.0) & (np.abs(mid[:, 0] - 1.5) < 0.5)
+                               & (np.abs(mid[:, 1] - 1.5) < 0.5))[0])
+    o = np.array([[1.37, 1.61, 0.0]])
+    th, ly, across = RT.through_layers(X, C, [start], o, np.array([[0.0, 0.0, 1.0]]))
+    assert th[0] == pytest.approx(k) and ly[0] == pytest.approx(k, rel=0.02) and across[0]
+
+
+def test_the_thin_end_of_the_wall_is_what_n_through_reads(loaded):
+    """VER-mark29: the plate's 6 mm wall at the area: thickness at the thin end, layers counted on lines across it."""
+    mesh, _cad = loaded
+    reg = RT.region_from_ball(mesh, np.array([0.006, 0.006, 0.006]), 0.004)
+    w = RT.wall_layers(mesh, reg)
+    assert w and w["wall_m"] == pytest.approx(0.006, rel=0.05)
+    assert 1.0 <= w["lowest"] <= w["layers"] <= w["median"] <= 6.0
+
+
+def test_n_through_says_the_layers_before_and_after_from_one_measure(loaded):
+    """VER-mark29: the tool's result carries the through-wall layers it read before and after on the same lines'
+    measure, so a caller judges the made change on the tool's own figure; an ask already met changes nothing."""
+    mesh, cad = loaded
+    core = RT.region_from_ball(mesh, np.array([0.006, 0.006, 0.003]), 0.004)
+    w = RT.wall_layers(mesh, core)
+    n = int(np.ceil(w["layers"])) + 2
+    res = RT.apply_tool(mesh, cad, "n_through_wall", {"region": RT.grow(mesh, core, 1), "core": core, "n": n})
+    assert res.ok and res.touched and res.frozen_ok, res.note
+    before, after = res.measured["layers"]
+    assert before == pytest.approx(w["layers"]) and after >= n - 0.5, res.note           # set again when short
+    done = RT.apply_tool(mesh, cad, "n_through_wall", {"region": core, "n": max(1, int(w["layers"]))})
+    assert not done.ok and done.status == "done" and done.mesh is mesh
 
 
 def test_a_coarser_ask_keeps_the_size_of_finer_faces_its_room_reaches(loaded):
