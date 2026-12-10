@@ -179,12 +179,19 @@ def test_model_down_gives_the_code_choice():
     assert usage.failed == 1
 
 
-def test_an_unsure_or_invalid_answer_gives_the_code_choice():
+def test_an_unsure_answer_is_kept_and_said():
     async def unsure(**_kw):
-        return _Reply({"verdict": "fix", "tool": "smooth", "reason": "maybe", "sure": False}).r
+        return _Reply({"verdict": "need_tool", "wanted": "rows on both faces", "reason": "maybe", "sure": False}).r
     d, usage = _decide(unsure, _region(four=False))
-    assert d.source == "fallback" and d.tool == "remesh_free"
+    assert d.source == "model" and d.verdict == "need_tool" and d.sure is False
     assert usage.asked == 1 and usage.input_tokens == 100
+
+
+def test_an_invalid_answer_gives_the_code_choice():
+    async def invalid(**_kw):
+        return _Reply({"verdict": "fix", "tool": "no_such_tool", "reason": "x", "sure": True}).r
+    d, _u = _decide(invalid, _region(four=False))
+    assert d.source == "fallback" and d.tool == "remesh_free"
 
 
 def test_a_good_answer_is_used():

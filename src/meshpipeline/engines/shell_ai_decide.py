@@ -7,8 +7,8 @@
 decide(): one call per region. The model sees the close-up (mesh | CAD), the wider view, the finder's facts, the
 tool menu (from REGION_TOOLS), the user's notes and what was already tried here, and answers by calling `decide`:
     verdict ok | fix, tool, args, box (optional rectangle to redo instead of the flagged area), reason, sure
-An answer that is invalid (unknown tool, argument out of range, box that does not fit) or not sure, and a model
-that does not answer, give the code's own choice: remesh_rows for a four-sided area, else remesh_free.
+An answer that is invalid (unknown tool, argument out of range, box that does not fit), and a model that does not
+answer, give the code's own choice (an answer marked not sure is kept, and recorded as such): remesh_rows for a four-sided area, else remesh_free.
 
 judge(): after an edit, the before/after picture and the measured figures; the model calls `judge`:
     verdict better | same | worse, reason
@@ -488,13 +488,11 @@ async def decide(*, region, summary_words: str, holes: list, notes: str, history
         d = fallback(region, "the model's answer was not usable (" + "; ".join(problems) + ")")
         d.problems, d.raw = problems, text
         return d
-    if not clean["sure"]:
-        d = fallback(region, "the model was not sure (" + clean["reason"] + ")")
-        d.raw = text
-        return d
+    # "not sure" is recorded, never swapped for the code's guess: a set-aside costs nothing, and an unsure fix is
+    # still measured and looked at before it is kept
     return Decision(verdict=clean["verdict"], tool=clean["tool"], args=clean["args"], box=clean["box"],
-                    reason=clean["reason"], source=source, sure=True, raw=text, defect=clean["defect"],
-                    wanted=clean["wanted"])
+                    reason=clean["reason"], source=source, sure=bool(clean["sure"]), raw=text,
+                    defect=clean["defect"], wanted=clean["wanted"])
 
 
 async def judge(*, before_after_png: bytes, figures_before: dict, figures_after: dict, notes: str, region_sig: str,
