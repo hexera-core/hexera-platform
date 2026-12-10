@@ -39,8 +39,16 @@ WASHER_ASPECT = 1.6
 SPOKE_DEG = 20.0
 #: ... and the washer is twisted when at least this share of its spokes (and at least two) are
 SPOKE_SHARE = 0.1
-#: the rows outside the rings looked at for the box (stray knots) and for 2:1 transition cells
+#: the rows outside the rings looked at for 2:1 transition cells
 BAND_ROWS = 2
+#: the rows round the washer must settle to a straight grid (no knots) within this many rows ...
+SETTLE_ROWS = 3
+#: ... besides at most this many forced odd nodes (three or five quads) within one cell of the ring
+FORCED_MAX = 6
+#: the washer is concentric: its width (rim to outer node) varies by at most this share of the median ...
+CONC_DEPTH = 0.25
+#: ... and round a round hole its outer nodes lie on a circle (radius spread over mean at most this)
+CONC_ROUND = 0.06
 #: neighbours in that band whose sizes differ by this ratio or more are a 2:1 step
 TRANSITION_JUMP = 1.6
 #: a face part with fewer elements is not judged as a panel
@@ -60,7 +68,9 @@ PANEL_TURN_DEG = 6.0
 FLAG_RGB: dict[str, tuple[float, float, float]] = {
     "extra_rings": (0.63, 0.49, 0.82),     # violet: the rings past the first
     "washer": (0.96, 0.58, 0.25),          # orange: washer cells out of proportion / twisted
-    "unboxed": (0.88, 0.36, 0.33),         # red: cells round a stray knot next to the washer
+    "not_concentric": (0.95, 0.80, 0.25),  # yellow: a washer ring that is not concentric
+    "fanned_box": (0.50, 0.33, 0.20),      # brown: a layer fanned out from the ring to a square box
+    "unsettled": (0.88, 0.36, 0.33),       # red: cells round a knot near the washer (rows not settled)
     "transition": (0.85, 0.40, 0.70),      # magenta: 2:1 cells next to a washer
     "stretched": (0.40, 0.75, 0.72),       # teal: stretched or squeezed panel cells
     "size_jump": (0.72, 0.82, 0.35),       # yellow-green: panel cells beside a much bigger or smaller one
@@ -69,7 +79,9 @@ FLAG_RGB: dict[str, tuple[float, float, float]] = {
 FLAG_WORDS: dict[str, str] = {
     "extra_rings": "violet = rings past the first (a stack of rings)",
     "washer": "orange = washer cells out of proportion or twisted",
-    "unboxed": "red = cells round a knot next to the washer (no box)",
+    "not_concentric": "yellow = washer ring not concentric (uneven width, or outer edge not a circle)",
+    "fanned_box": "brown = a layer fanned out from the ring to a square box (slivers, long diagonals)",
+    "unsettled": "red = cells round a knot near the washer (rows not settled to a straight grid)",
     "transition": "magenta = 2:1 transition cells next to a washer",
     "stretched": "teal = stretched or squeezed cells",
     "size_jump": "yellow-green = cells beside a much bigger or smaller one",
@@ -132,13 +144,15 @@ class WasherLook:
     spokes: int = 0
     twisted: int = 0                      # spokes more than SPOKE_DEG off the rim's outward direction
     worst_spoke_deg: float = 0.0
-    corners: list[int] = field(default_factory=list)       # the box's corner nodes (valence 5) on the outer loop
-    stray: list[int] = field(default_factory=list)         # other knots within BAND_ROWS rows outside the rings
+    corners: list[int] = field(default_factory=list)       # the few forced odd nodes within one cell of the ring
+    stray: list[int] = field(default_factory=list)         # other knots within SETTLE_ROWS rows outside the rings
+    depth_spread: float | None = None     # (max - min) / median of the ring's width round the hole
+    round_spread: float | None = None     # radius spread / mean of the ring's outer nodes (round holes only)
     transition: list[int] = field(default_factory=list)    # 2:1 cells within BAND_ROWS rows outside the rings
     ring_elements: list[list[int]] = field(default_factory=list)
     box_layer: list[int] = field(default_factory=list)     # the layer from the washer out to its box, if any
     band: list[int] = field(default_factory=list)
-    flags: list[str] = field(default_factory=list)         # extra_rings | washer | unboxed | transition
+    flags: list[str] = field(default_factory=list)         # extra_rings|washer|not_concentric|fanned_box|unsettled|transition
     asked: int = RINGS_WANTED
 
     def words(self) -> list[str]:
@@ -158,12 +172,29 @@ class WasherLook:
                 bits.append(f"{self.twisted} of {self.spokes} spokes twisted up to {self.worst_spoke_deg:.0f} degrees "
                             "off straight out")
             out.append("washer out of proportion: " + "; ".join(bits))
-        if "unboxed" in self.flags:
-            out.append(f"no box round the washer: {len(self.stray)} knot nodes within {BAND_ROWS} rows of it "
-                       "besides the box's four corners")
+        if "not_concentric" in self.flags:
+            bits = []
+            if self.depth_spread is not None and self.depth_spread > CONC_DEPTH:
+                bits.append(f"its width varies by {100 * self.depth_spread:.0f}% round the hole (aim under "
+                            f"{100 * CONC_DEPTH:.0f}%)")
+            if self.round_spread is not None and self.round_spread > CONC_ROUND:
+                bits.append(f"its outer edge is not a circle (radius spread {100 * self.round_spread:.0f}%)")
+            out.append("washer not concentric: " + "; ".join(bits))
+        if "fanned_box" in self.flags:
+            out.append("the ring is fanned out to a square box (slivers at the sides, long diagonals at the "
+                       "corners): the washer's outer edge should be a circle, the rows blending to it")
+        if "unsettled" in self.flags:
+            out.append(f"rows round the washer do not settle to a straight grid: {len(self.stray)} knot nodes "
+                       f"within {SETTLE_ROWS} rows of it (besides a few forced right next to the ring)")
         if "transition" in self.flags:
             out.append(f"{len(self.transition)} 2:1 transition cells within {BAND_ROWS} rows of the washer")
         return out
+
+
+def _spread(X, nodes, centre) -> float:
+    """Spread (std over mean) of the nodes' distances from the centre: 0 on a circle."""
+    r = np.linalg.norm(X[sorted(nodes)] - np.asarray(centre, dtype=float), axis=1)
+    return float(r.std() / max(float(r.mean()), 1e-300))
 
 
 def washer_looks(X, N, conn, node_el, nq: int, holes, patch: np.ndarray, interior: np.ndarray,
@@ -181,25 +212,32 @@ def washer_looks(X, N, conn, node_el, nq: int, holes, patch: np.ndarray, interio
             continue
         outer = loops[-1]
         c5 = sorted(v for v in outer if interior[v] and len(node_el[v]) == 5 and all(e < nq for e in node_el[v]))
-        corners = c5 if len(c5) <= 4 else []
-        all_corners |= set(corners)
-        pre[h.label] = (h, layers, loops, corners)
-    for lab, (h, layers, loops, corners) in pre.items():
-        # (the last full layer whose outer loop is a box - exactly four corners where five quads meet - is the
-        # box's own layer, from the washer out to the box, not another ring: ANSA / HyperMesh's washer look)
-        box_layer = len(layers) >= 2 and len(corners) == 4
+        # (the last of two or more full layers whose outer loop has exactly four corners where five quads meet is
+        # a layer fanned out from the ring to a square box - slivers at the sides, long diagonals at the corners)
+        box_layer = (len(layers) >= 2 and len(c5) == 4
+                     and _spread(X, loops[-1], h.centre) > _spread(X, loops[-2], h.centre) + CONC_ROUND)
         rings = layers[:-1] if box_layer else layers
+        # the few odd nodes (three or five quads) forced within one cell of the ring are no knots
+        near = {v for u in loops[len(rings)] for e in node_el[u] for v in conn[e]} - set().union(*loops[:len(rings)])
+        odd = sorted(v for v in near if irregular[v] and interior[v] and len(node_el[v]) in (3, 5)
+                     and all(e < nq for e in node_el[v]))
+        corners = odd if len(odd) <= FORCED_MAX else []
+        all_corners |= set(corners)
+        pre[h.label] = (h, layers, loops, corners, rings, box_layer)
+    for lab, (h, layers, loops, corners, rings, box_layer) in pre.items():
         w = WasherLook(hole=lab, rings=len(rings), corners=corners, asked=want,
                        ring_elements=[list(x) for x in rings], box_layer=list(layers[-1]) if box_layer else [])
-        ring_set = {e for L in layers for e in L}
+        ring_set = {e for L in rings for e in L}
         rim_els = {e for v in h.nodes for e in node_el[v]}
         pats = {int(patch[e]) for e in rim_els}
-        # the band: BAND_ROWS rows of the same face part(s) outside the rings
-        band = set(ring_set)
-        for _ in range(BAND_ROWS):
+        # the bands: BAND_ROWS (2:1 cells) and SETTLE_ROWS (knots) rows of the same face part(s) outside the rings
+        band, settle = set(ring_set), set()
+        for k in range(max(BAND_ROWS, SETTLE_ROWS)):
             band |= {f for e in list(band) for v in conn[e] for f in node_el[v] if int(patch[f]) in pats}
-        band -= ring_set
-        w.band = sorted(band)
+            if k + 1 == BAND_ROWS:
+                settle = set(band)
+        settle, band = band - ring_set, settle - ring_set
+        w.band = sorted(settle)
         first_row = (list(w.box_layer) if box_layer else
                      sorted({e for v in loops[-1] for e in node_el[v]} - ring_set))
         r1 = layers[0]
@@ -247,21 +285,23 @@ def washer_looks(X, N, conn, node_el, nq: int, holes, patch: np.ndarray, interio
             worst = max(worst, deg)
             bad_n += deg > SPOKE_DEG
         w.spokes, w.twisted, w.worst_spoke_deg = len(spoke_of), int(bad_n), round(worst, 1)
+        # concentric: an even width round the hole and, round a round hole, the outer nodes on a circle
+        if len(spoke_of) >= 3:
+            dep = np.array([np.linalg.norm(X[b] - X[a]) for a, b in spoke_of.items()])
+            w.depth_spread = round(float((dep.max() - dep.min()) / max(float(np.median(dep)), 1e-300)), 3)
+            rr = np.linalg.norm(X[rim] - ctr, axis=1)
+            if float(rr.std() / max(rr.mean(), 1e-300)) < 0.05:
+                ro = np.linalg.norm(X[sorted(loops[1])] - ctr, axis=1)
+                w.round_spread = round(float(ro.std() / max(ro.mean(), 1e-300)), 3)
         if w.twisted < max(2, SPOKE_SHARE * max(w.spokes, 1)):
             w.twisted = 0
-        # stray knots and 2:1 cells in the band (nodes inside the face part only: a face edge may turn)
-        inner = set().union(*loops[:-1])
-        band_nodes = {v for e in band for v in conn[e]} | loops[-1]
+        # stray knots in the settle band and 2:1 cells in the band (nodes inside the face part only: a face edge
+        # may turn)
+        inner = set().union(*loops[:len(rings)])
+        band_nodes = {v for e in settle for v in conn[e]} | loops[len(rings)]
         stray = sorted(v for v in band_nodes - inner
                        if irregular[v] and v not in all_corners and all(int(patch[e]) in pats for e in node_el[v]))
         w.stray = stray
-        if box_layer and stray:
-            # (a "box" with knots round it is no box: its layer is a second ring, and its corners are knots)
-            box_layer, w.box_layer = False, []
-            w.rings = len(layers)
-            w.ring_elements = [list(x) for x in layers]
-            w.stray = stray = sorted(set(stray) | set(corners))
-            w.corners = []
         stray3 = {v for v in stray if len(node_el[v]) == 3}
         zone = band                          # (the washer against the rows round it is the size ratio's job)
         trans = set()
@@ -281,8 +321,13 @@ def washer_looks(X, N, conn, node_el, nq: int, holes, patch: np.ndarray, interio
         if ((w.size_ratio is not None and not WASHER_SIZE_LO <= w.size_ratio <= WASHER_SIZE_HI)
                 or (w.aspect is not None and w.aspect > WASHER_ASPECT) or w.twisted):
             w.flags.append("washer")
+        if ((w.depth_spread is not None and w.depth_spread > CONC_DEPTH)
+                or (w.round_spread is not None and w.round_spread > CONC_ROUND)):
+            w.flags.append("not_concentric")
+        if box_layer:
+            w.flags.append("fanned_box")
         if w.stray:
-            w.flags.append("unboxed")
+            w.flags.append("unsettled")
         if w.transition:
             w.flags.append("transition")
         out[lab] = w
@@ -295,9 +340,13 @@ def washer_tints(w: WasherLook, conn, node_el) -> dict[str, list[int]]:
         t["extra_rings"] = sorted(e for L in w.ring_elements[1:] for e in L)
     if "washer" in w.flags and w.ring_elements:
         t["washer"] = list(w.ring_elements[0])
-    if "unboxed" in w.flags:
+    if "not_concentric" in w.flags and w.ring_elements:
+        t["not_concentric"] = list(w.ring_elements[0])
+    if "fanned_box" in w.flags:
+        t["fanned_box"] = list(w.box_layer)
+    if "unsettled" in w.flags:
         bs = set(w.band)                     # (the rings keep their own tints)
-        t["unboxed"] = sorted({e for v in w.stray for e in node_el[v] if e in bs})
+        t["unsettled"] = sorted({e for v in w.stray for e in node_el[v] if e in bs})
     if "transition" in w.flags:
         t["transition"] = list(w.transition)
     return t
@@ -432,7 +481,7 @@ def panel_looks(X, N, conn, node_el, nq: int, patch: np.ndarray, labels, interio
         pl.holes = sorted({rim_of[v] for v in nodes if v in rim_of}, key=lambda s: (s[0], int(s[1:])))
         if inside and len(inside) >= 8 and pl.regular_share < PANEL_REGULAR:
             pl.flags.append("irregular")
-            pl.tints["unboxed"] = sorted({e for v in stray for e in node_el[v]})
+            pl.tints["unsettled"] = sorted({e for v in stray for e in node_el[v]})
         if pl.aspect_p90 is not None and pl.aspect_p90 > PANEL_ASPECT_P90:
             pl.flags.append("stretched")
             pl.tints["stretched"] = sorted(e for e in q if aspect[e] > PANEL_ASPECT_P90)

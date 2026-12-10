@@ -57,7 +57,7 @@ class Hole:
     knots_near: int                  # irregular inside nodes within two layers of the rim
     kind: str = "hole"               # "hole", or "slit": a long thin free-edge loop - a tear where the mesh is not joined
     fill: float = 1.0                # 4 pi area / perimeter^2 of the rim (1 round, 0.79 square, near 0 a slit)
-    look: list[str] = field(default_factory=list)    # AILOOP-12 washer flags: extra_rings | washer | unboxed | transition
+    look: list[str] = field(default_factory=list)    # AILOOP-12 washer flags: see shell_ai_look.WasherLook.flags
     look_words: list[str] = field(default_factory=list)
 
 
@@ -798,7 +798,7 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
     washers = LK.washer_looks(X, N, conn, node_el, nq, holes, patch, interior, irregular, size, asked=asked_rings)
     panels = LK.panel_looks(X, N, conn, node_el, nq, patch, labs, interior, irregular, size, aspect, edges, holes,
                             washers, med, shape)
-    # a washer box's four corners (five quads meet) are where its rows must turn: no knot, not dotted, no badness
+    # the few odd nodes forced right next to a washer (three or five quads) are no knot, not dotted, no badness
     for v in sorted({v for w in washers.values() for v in w.corners}):
         if irregular[v]:
             irregular[v] = False
@@ -977,7 +977,9 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
         # AILOOP-12
         "holes_too_many_rings": [h.label for h in holes if "extra_rings" in h.look],
         "holes_washer_out_of_proportion": [h.label for h in holes if "washer" in h.look],
-        "holes_not_boxed": [h.label for h in holes if "unboxed" in h.look],
+        "holes_not_concentric": [h.label for h in holes if "not_concentric" in h.look],
+        "holes_fanned_box": [h.label for h in holes if "fanned_box" in h.look],
+        "holes_rows_not_settled": [h.label for h in holes if "unsettled" in h.look],
         "holes_transition_rows": [h.label for h in holes if "transition" in h.look],
         "panels": len(panels),
         "panels_not_rows": [f"{pl.face or 'face'}#{pl.patch}" for pl in panels if pl.flagged],
@@ -992,7 +994,8 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
 
 
 #: AILOOP-12: badness added to the elements of each founder's-eye flag (so clearing it measures better)
-LOOK_WEIGHT = {"extra_rings": 0.5, "washer": 0.3, "transition": 0.3, "unboxed": 0.0, "stretched": 0.15,
+LOOK_WEIGHT = {"extra_rings": 0.5, "washer": 0.3, "transition": 0.3, "not_concentric": 0.3, "fanned_box": 0.3,
+               "unsettled": 0.0, "stretched": 0.15,
                "size_jump": 0.15, "bent_rows": 0.1}
 #: AILOOP-12: an area mostly (this share of its elements) on a panel not laid as rows is folded into that panel
 FOLD_SHARE = 0.8
@@ -1065,7 +1068,9 @@ def summary_words(s: dict) -> str:
         parts.append(f"{len(slits)} slits (tears where the mesh is not joined: {', '.join(slits)})")
     for key, words in (("holes_too_many_rings", "with more than one ring (a stack)"),
                        ("holes_washer_out_of_proportion", "with a washer out of proportion"),
-                       ("holes_not_boxed", "whose washer is not set in a box of straight rows"),
+                       ("holes_not_concentric", "whose washer ring is not concentric"),
+                       ("holes_fanned_box", "whose ring is fanned out to a square box"),
+                       ("holes_rows_not_settled", "whose rows do not settle to a straight grid round the washer"),
                        ("holes_transition_rows", "with 2:1 transition rows next to the washer")):
         if s.get(key):
             parts.append(f"{len(s[key])} holes {words} ({', '.join(s[key])})")

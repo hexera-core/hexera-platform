@@ -1,4 +1,4 @@
-"""AILOOP-12: the founder's eye - washers (one ring, in proportion, boxed, no 2:1 rows) and panels laid as rows."""
+"""AILOOP-12: the founder's eye - washers (one concentric ring, in proportion, rows settled, no 2:1 rows) and panels laid as rows."""
 from __future__ import annotations
 
 import math
@@ -39,9 +39,11 @@ def grid(xs, ys, *, drop=(), split=()) -> ShellMesh:
                  [[remap[x] for x in t] for t in trias])
 
 
-def boxed_washer(r: float = 3.0, *, rings: int = 1, split=(), radii=None) -> ShellMesh:
-    """The founder's look: a 24 x 24 mm panel of 2 mm cells, the middle 8 x 8 mm box holding a round hole of radius
-    r with ONE ring from the rim to the box (16 spokes, straight out); `rings` > 1 stacks thin rings inside it."""
+def boxed_washer(r: float = 3.0, *, rings: int = 1, split=(), radii=None, R: float | None = None) -> ShellMesh:
+    """A 24 x 24 mm panel of 2 mm cells, the middle 8 x 8 mm block holding a round hole of radius r with ONE ring
+    from the rim out to the block's 16 nodes (straight spokes); `rings` > 1 stacks thin rings inside it. R=None: the
+    ring is fanned out to the square block (rejected look); R: the block's nodes are put on a circle of radius R and
+    the rows round it relaxed to blend into the grid (the founder's concentric washer)."""
     xs = [2.0 * i for i in range(13)]
     m = grid(xs, xs, drop={(i, j) for i in range(4, 8) for j in range(4, 8)}, split=split)
     X = [tuple(p) for p in m.xyz]
@@ -51,6 +53,19 @@ def boxed_washer(r: float = 3.0, *, rings: int = 1, split=(), radii=None) -> She
                  key=lambda i: math.atan2(X[i][1] - c[1], X[i][0] - c[0]))
     ang = [math.atan2(X[i][1] - c[1], X[i][0] - c[0]) for i in box]
     quads = [list(q) for q in m.quads]
+    if R is not None:
+        P0 = np.asarray(X, dtype=float)
+        for i, a in zip(box, ang, strict=True):
+            P0[i] = (c[0] + R * math.cos(a), c[1] + R * math.sin(a), 0.0)
+        nb: dict[int, set[int]] = {}
+        for q in quads:
+            for k in range(4):
+                nb.setdefault(q[k], set()).update((q[k - 1], q[(k + 1) % 4]))
+        free = [i for i in nb if i not in box and 0 < d[i] < 12.0 - 1e-9 and d[i] <= 9.0]
+        for _ in range(30):
+            for i in free:
+                P0[i] = P0[sorted(nb[i])].mean(axis=0)
+        X = [tuple(p) for p in P0]
     outer = box
     radii = radii or [r + 0.4 * k for k in range(rings - 1, -1, -1)]   # (more than one: thin rings at the rim)
     for rad in radii:
@@ -64,31 +79,41 @@ def boxed_washer(r: float = 3.0, *, rings: int = 1, split=(), radii=None) -> She
     return _mesh(X, quads, np.asarray(m.trias).reshape(-1, 3))
 
 
-def test_one_proportionate_ring_in_a_box_is_clean():
-    f = F.find(boxed_washer())
+def test_one_concentric_washer_blending_to_the_grid_is_clean():
+    # (the founder's target: one concentric ring, its outer edge a circle, the rows bending gently to meet it)
+    f = F.find(boxed_washer(R=4.6))
     assert len(f.holes) == 1
     w = f.washers["H1"]
-    assert w.rings == 1 and len(w.corners) == 4
+    assert w.rings == 1 and len(w.corners) == 4               # (four forced five-quad nodes next to the ring)
     assert w.flags == [] and f.holes[0].look == []
-    assert f.summary["irregular_inside_nodes"] == 0          # (the box's four corners are no knots, not dotted)
+    assert f.summary["irregular_inside_nodes"] == 0          # (the forced nodes are no knots, not dotted)
     assert 0.6 <= w.size_ratio <= 1.3 and w.aspect <= 1.6 and w.twisted == 0
+    assert w.depth_spread <= LK.CONC_DEPTH and w.round_spread <= LK.CONC_ROUND
     assert not f.summary["panels_not_rows"]
     assert not any(r.kind == "panel_rows" for r in f.regions)
 
 
-def test_a_washer_with_a_layer_out_to_its_box_is_one_ring():
-    # (the commercial tools' washer: one ring of near-square cells at the rim, then one layer out to the box's
-    # square - that layer is the box's, not a second ring)
+def test_a_ring_fanned_out_to_a_square_box_is_not_concentric():
+    f = F.find(boxed_washer())
+    w = f.washers["H1"]
+    assert w.rings == 1 and "not_concentric" in w.flags and w.round_spread > LK.CONC_ROUND
+    assert f.summary["holes_not_concentric"] == ["H1"]
+    assert any("not concentric" in s for r in f.regions for s in r.facts)
+
+
+def test_a_layer_fanned_from_the_ring_to_a_square_box_is_flagged():
+    # (one ring of near-square cells at the rim, then a layer fanned out to the box's square: slivers at the
+    # sides, long diagonals at the corners - rejected by the founder)
     f = F.find(boxed_washer(radii=[3.2, 2.2]))
     w = f.washers["H1"]
-    assert w.rings == 1 and w.box_layer and len(w.corners) == 4
-    assert w.flags == [] and f.holes[0].rings == 1
+    assert w.rings == 1 and w.box_layer and "fanned_box" in w.flags
+    assert f.summary["holes_fanned_box"] == ["H1"] and f.holes[0].rings == 1
 
 
 def test_a_stack_of_thin_rings_is_too_many_rings_and_out_of_proportion():
-    f = F.find(boxed_washer(rings=3))
+    f = F.find(boxed_washer(rings=3, R=4.6))
     w = f.washers["H1"]
-    assert w.rings == 2                 # (three layers: two thin rings, then the layer out to the box)
+    assert w.rings == 3 and not w.box_layer
     assert "extra_rings" in w.flags and "washer" in w.flags
     assert f.summary["holes_too_many_rings"] == ["H1"]
     r = next(r for r in f.regions if "H1" in r.holes)
@@ -97,19 +122,19 @@ def test_a_stack_of_thin_rings_is_too_many_rings_and_out_of_proportion():
 
 
 def test_rings_the_user_asked_for_are_not_too_many():
-    f = F.find(boxed_washer(rings=2), asked_rings=2)
+    f = F.find(boxed_washer(rings=2, R=4.6), asked_rings=2)
     assert "extra_rings" not in f.washers["H1"].flags
     assert LK.rings_asked("please put two rings round every hole") == 2
     assert LK.rings_asked("washer layers: 3") == 3
     assert LK.rings_asked("fine mesh near the bolts") is None
 
 
-def test_a_knot_next_to_the_washer_means_no_box():
-    # (two triangles in the first row outside the box: their nodes are knots within two rows of the ring)
-    f = F.find(boxed_washer(split={(8, 5)}))
+def test_a_knot_near_the_washer_means_the_rows_have_not_settled():
+    # (two triangles in the first row outside the washer: their nodes are knots, not forced quad nodes)
+    f = F.find(boxed_washer(split={(8, 5)}, R=4.6))
     w = f.washers["H1"]
-    assert "unboxed" in w.flags and w.stray
-    assert f.summary["holes_not_boxed"] == ["H1"]
+    assert "unsettled" in w.flags and w.stray
+    assert f.summary["holes_rows_not_settled"] == ["H1"]
 
 
 def test_two_to_one_cells_next_to_a_washer_are_a_transition_row():
