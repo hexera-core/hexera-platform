@@ -391,6 +391,34 @@ def review_payload(parent_payload: Mapping, *, job_id: str, user_dispute: Mappin
     return build(**fields)
 
 
+def asks_change(flags: Sequence[Mapping], comment: Any) -> bool:
+    """VER-9 / VER-mark2: whether a request on a delivered mesh is a change (a new run with the ask as a requirement)
+    rather than a second look - its words ask a change, or a mark carries an ask other than "look". The route and the
+    lab's replay of a real request both ask this one function (api/v1/simulation.dispute_job)."""
+    from meshpipeline.application import mark_asks as MA
+
+    asks = MA.for_flags(list(flags or ()), comment)
+    return is_change(comment) or any(a is not None and a.kind != "look" for a in asks)
+
+
+def request_notes(flags: Sequence[Mapping], marks: Sequence[MarkFaces], comment: Any, faces: Sequence[Mapping], *,
+                  of_job_id: str, span_factor: float) -> list[dict]:
+    """VER-9 / VER-mark1 / VER-mark3: the notes a change request adds to the new run - one note per mark (its own ask on
+    its own faces), the shared words a note of their own only when every mark had words or a button of its own (else
+    they ARE those marks' asks); with no mark, the words as one note carrying the faces the marks tie. The route and
+    the lab's replay of a real request both make the notes here (api/v1/simulation._change_request)."""
+    from meshpipeline.application import mark_asks as MA
+
+    words = str(comment or "")
+    if not flags:
+        return [change_note(words, list(faces), of_job_id=of_job_id)]
+    notes = mark_notes(list(flags), list(marks), MA.for_flags(list(flags), words), of_job_id=of_job_id,
+                       span_factor=span_factor)
+    if words.strip() and not MA.uses_shared(list(flags)) and is_change(words):
+        notes.append(change_note(words, [], of_job_id=of_job_id))
+    return notes
+
+
 def marks_of(marks: Sequence[MarkFaces]) -> list[dict]:
     """VER-18: each tied mark's faces ({ordinal, faces: [{id, label, sig}]}), carried in the dispute so the rebuild
     after the second look can make the mesh finer there (engines/marked_spots)."""

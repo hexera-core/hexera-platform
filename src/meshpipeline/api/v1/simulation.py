@@ -872,16 +872,10 @@ async def _change_request(job_id: uuid.UUID, body: DisputeIn, *, owner_id: str, 
             # the same part at the same scale as the run the change was asked on (as a dispute child: never re-read)
             new_job.geometry_source_id = parent.geometry_source_id
             new_job.geometry_interpretation_id = parent.geometry_interpretation_id
-            from meshpipeline.application import mark_asks as MA
-            if flags:
-                # VER-mark1 / VER-mark3: one note per mark, its own ask on its own faces; the shared words are a note of
-                # their own only when every mark had words or a button of its own (else they ARE those marks' asks)
-                notes = CR.mark_notes(flags, _marks, MA.for_flags(flags, comment), of_job_id=str(job_id),
-                                      span_factor=polcfg.VIEWER_FLAG_SPAN_FACTOR)
-                if comment.strip() and not MA.uses_shared(flags) and CR.is_change(comment):
-                    notes.append(CR.change_note(comment, [], of_job_id=str(job_id)))
-            else:
-                notes = [CR.change_note(comment, facts.faces, of_job_id=str(job_id))]
+            # VER-mark1 / VER-mark3: one note per mark, its own ask on its own faces (the lab replays real requests
+            # through this same call)
+            notes = CR.request_notes(flags, _marks, comment, facts.faces, of_job_id=str(job_id),
+                                     span_factor=polcfg.VIEWER_FLAG_SPAN_FACTOR)
             payload = CR.change_payload(parent_payload, job_id=str(new_job.id), notes=notes,
                                         brief=CR.brief_line(comment or "; ".join(
                                             f"mark {m['mark']}: {m['asked']}" for m in facts.each_mark),
@@ -959,8 +953,7 @@ async def dispute_job(job_id: uuid.UUID, body: DisputeIn, owner_id: str = Depend
     from meshpipeline.application import mark_asks as MA
     _asks = MA.for_flags(user_dispute["flags"], body.comment)
     user_dispute["asks"] = [a.as_dict() if a is not None else None for a in _asks]
-    _changes = any(a is not None and a.kind != "look" for a in _asks)
-    if _mode == "rebuild" and (change_request.is_change(body.comment) or _changes):
+    if _mode == "rebuild" and change_request.asks_change(user_dispute["flags"], body.comment):
         # VER-9: words that ask for a change are a requirement of a NEW run - never a review of the old mesh
         out, said_by_them = await _change_request(job_id, body, owner_id=owner_id, plan=plan,
                                                   organization_id=organization_id, operation=_operation)
