@@ -393,3 +393,33 @@ def test_hole_rings_build_an_o_grid_box_round_the_hole_when_the_box_is_clean():
     res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
     assert res.ok and res.frozen_ok and "box-in-box" in res.note and "0 triangles in the block" in res.note, res.note
     assert res.after["trias"] == 0 and res.limits_after["past"] <= res.limits_before["past"], res.note
+
+
+class _SplitAt5(RT.PlaneSurface):
+    def faces_at(self, P):
+        return (np.atleast_2d(P)[:, 0] > 5.0).astype(np.int64) + 1
+
+
+def test_a_hole_where_two_faces_meet_keeps_its_rim_whole():
+    mesh = _holed_plate()
+    rim = [int(np.argmin(np.linalg.norm(mesh.xyz - (5.0, 5.0, 0.0), axis=1)))]
+    res = RT.apply_tool(mesh, _SplitAt5((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
+    assert res.ok and res.frozen_ok, res.note
+    assert "not a whole loop" not in res.note
+
+
+def test_rows_when_both_pairs_of_sides_differ_cut_the_area_in_two_blocks():
+    from scipy.spatial import Delaunay
+    W, H, a, b, l, r = 8.0, 6.0, 8, 4, 6, 4            # (bottom 8, top 4, left 6, right 4 elements)
+    pts = ([(W * i / a, 0.0) for i in range(a + 1)] + [(W * i / b, H) for i in range(1, b)]
+           + [(0.0, H * j / l) for j in range(1, l + 1)] + [(W, H * j / r) for j in range(1, r + 1)])
+    xy = np.unique(np.round(np.asarray(pts), 9), axis=0)
+    tri = Delaunay(xy).simplices
+    k = len(tri)
+    mesh = ShellMesh(xyz=np.column_stack([xy, np.zeros(len(xy))]), quads=np.zeros((0, 4), dtype=np.int64),
+                     trias=np.asarray(tri, dtype=np.int64), wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "remesh_rows",
+                        {"region": list(range(k)), "corners": None})
+    assert res.ok and res.frozen_ok, res.note
+    assert "cut across into two blocks" in res.note, res.note
+    assert res.after["trias"] <= 1 and res.limits_after["past"] <= res.limits_before["past"], res.note

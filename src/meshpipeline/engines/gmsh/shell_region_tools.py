@@ -1308,9 +1308,13 @@ def _flat_past(pts_of, quads, trias) -> int:
     return n
 
 
-def _lay_best(sides, at, pts: list) -> tuple | str:
+def _lay_best(sides, at, pts: list, split: bool = True) -> tuple | str:
     """_lay_rows over ROW_LAYOUTS: the first layout whose cells (flat, at(key) -> (u, v)) hold Nastran's limits,
-    else the one with the fewest past them. Its new points are appended to pts; returns its result or why none."""
+    else the one with the fewest past them. Its new points are appended to pts; returns its result or why none.
+    When BOTH pairs of opposite sides differ, the area is cut in two across (_lay_split)."""
+    m = [len(x) - 1 for x in sides]
+    if split and m[0] != m[2] and m[1] != m[3]:
+        return _lay_split(sides, at, pts)
     n0 = len(pts)
     best = None
     why = ""
@@ -1334,7 +1338,57 @@ def _lay_best(sides, at, pts: list) -> tuple | str:
     return best[2]
 
 
+def _lay_split(sides, at, pts: list) -> tuple | str:
+    """Both pairs of opposite sides differ (say 48 / 4 and 18 / 92): a straight cut across from one side of a pair to
+    the other, k elements in from a side of the other pair, splits the area into two blocks that each differ in one
+    pair only - block A takes the change between that pair (the cut gets the far side's count), block B takes the
+    rest. Both ways round and every k tried; the one with fewest cells past Nastran's limits, then fewest
+    triangles, kept. The cut's nodes are new (appended to pts)."""
+    n0 = len(pts)
+    best = None
+    why = "both pairs of opposite sides differ and no cut across splits them"
+    for r in range(4):
+        S = sides[r:] + sides[:r]
+        m = [len(x) - 1 for x in S]
+        lo = min(m[1], m[3])
+        for k in sorted(range(1, lo), key=lambda k: abs(k - lo / 2)):
+            del pts[n0:]
+            P, Q = S[1][k], S[3][m[3] - k]
+            pu, qu = np.asarray(at(P), dtype=float), np.asarray(at(Q), dtype=float)
+            base = len(pts)
+            pts += [pu + (qu - pu) * i / m[2] for i in range(1, m[2])]
+            cut = [P] + [("ring", base + i) for i in range(m[2] - 1)] + [Q]
+            A = [S[0], S[1][:k + 1], cut, S[3][m[3] - k:]]
+            B = [S[1][k:], S[2], S[3][:m[3] - k + 1], cut[::-1]]
+            ga = _lay_best(A, at, pts, split=False)
+            if isinstance(ga, str):
+                why = "the cut's first block: " + ga
+                continue
+            gb = _lay_best(B, at, pts, split=False)
+            if isinstance(gb, str):
+                why = "the cut's second block: " + gb
+                continue
+            quads, trias = ga[0] + gb[0], ga[1] + gb[1]
+            score = (_flat_past(at, quads, trias), len(trias), abs(k - lo / 2))
+            if best is None or score < best[0]:
+                info = {"along": ga[2]["along"], "across": ga[2]["across"] + gb[2]["across"],
+                        "fine": ga[2]["fine"], "transition_rows": ga[2]["transition_rows"] + gb[2]["transition_rows"],
+                        "cells": {c: ga[2]["cells"][c] + gb[2]["cells"][c] for c in ga[2]["cells"]},
+                        "ratio": max(ga[2]["ratio"], gb[2]["ratio"]),
+                        "split": (_rows_note(ga[2]), _rows_note(gb[2]), m)}
+                best = (score, list(pts[n0:]), (quads, trias, info))
+    del pts[n0:]
+    if best is None:
+        return why
+    pts.extend(best[1])
+    return best[2]
+
+
 def _rows_note(info: dict) -> str:
+    if info.get("split"):
+        a, b, m = info["split"]
+        return (f"both pairs of sides differed ({m[0]}/{m[2]}, {m[1]}/{m[3]}): cut across into two blocks - {a}; "
+                f"then {b}")
     if not info["transition_rows"]:
         return f"{info['along']} x {info['across']} rows of quads"
     c = info["cells"]
@@ -2171,8 +2225,10 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
     o_why = []
     if args.get("o_grid", True) and not args.get("ring_width_mm"):
         best_o = None
-        for pad in RING_PADS:
-            got = _rings_try(mesh, cad, rim, rings, w, spacing, args, pad=pad, box=True)
+        for pad, msh in [(p_, m_) for p_ in RING_PADS + (7.0,) for m_ in BOX_M_SHIFTS]:
+            if best_o is not None and best_o[0][0] == 0:
+                break                                  # (an all-quad zone found: no need to look further)
+            got = _rings_try(mesh, cad, rim, rings, w, spacing, args, pad=pad, box=True, m_shift=msh)
             if isinstance(got, str):
                 o_why.append(got)
                 continue
@@ -2247,7 +2303,7 @@ def _ray_room(U: np.ndarray, D: np.ndarray, segs: np.ndarray) -> np.ndarray:
 
 
 def _rings_try(mesh, cad, rim: list[int], rings: int, w: float, spacing: float, args, pad: float = 0.0,
-               box: bool = False) -> ToolResult | str:
+               box: bool = False, m_shift: int = 0) -> ToolResult | str:
     """set_hole_rings at one count and width: the result, or why not. Where a feature line (the face's edge) or
     another hole comes close, the rings are squeezed to follow it (a washer built up to it); other holes inside the
     area stay holes in the refill."""
@@ -2270,12 +2326,13 @@ def _rings_try(mesh, cad, rim: list[int], rings: int, w: float, spacing: float, 
         return "no element of the area lies on the hole's rim"
     if cad is not None and hasattr(cad, "faces_at") and not args.get("cross_features", False):
         # (the area kept to the hole's own mid-surface face: the face of the elements on its rim)
+        # (the faces the rim's own elements lie on: one for a hole inside a face; several when the hole sits where
+        # faces meet - a boss ring, a counterbore - and then the area keeps them all, so the rim stays whole)
         F = np.asarray(cad.faces_at(np.asarray([C[e] for e in on_rim]))).ravel()
-        vals, cnt = np.unique(F, return_counts=True)
-        f0 = int(vals[int(np.argmax(cnt))])
+        own = {int(f) for f in F.tolist()}
         ids = sorted(reg)
         Fa = np.asarray(cad.faces_at(np.asarray([C[e] for e in ids]))).ravel()
-        reg = frozenset(e for e, f in zip(ids, Fa.tolist(), strict=True) if f == f0)
+        reg = frozenset(e for e, f in zip(ids, Fa.tolist(), strict=True) if int(f) in own) | frozenset(on_rim)
     # (one piece: the elements joined edge to edge to those on the rim)
     ee = _edge_elems(conn, reg)
     seen, todo = set(), [e for e in reg if set(conn[e]) & rim_set]
@@ -2305,7 +2362,7 @@ def _rings_try(mesh, cad, rim: list[int], rings: int, w: float, spacing: float, 
     if area < 0:
         rim, U = rim[::-1], U[::-1]
     if box:
-        return _box_block(mesh, cad, reg, loops, outer, inner, uv, tris, rim, U, rings, w)
+        return _box_block(mesh, cad, reg, loops, outer, inner, uv, tris, rim, U, rings, w, m_shift)
     t_prev = U - np.roll(U, 1, axis=0)
     t_next = np.roll(U, -1, axis=0) - U
     nrm = []
@@ -2366,17 +2423,21 @@ def _rings_try(mesh, cad, rim: list[int], rings: int, w: float, spacing: float, 
 
 
 #: box-in-box: the block's box stands this share of the hole's width (perimeter / pi) out from the hole, at least the
-#: rings asked; it shrinks (BOX_SHRINK a step) to fit inside the area and clear of other holes, down to BOX_LEAST
+#: rings asked; it shrinks (BOX_SHRINK a step, each way on its own) to fit inside the area and clear of other holes
 BOX_OUT = 0.5
 BOX_SHRINK = 0.8
-BOX_LEAST = 0.6
+#: ... squeezed one way (between two feature lines) down to this share of the rings' width
+BOX_SQUEEZE = 0.35
 #: ... and the band between the box and the frozen loop outside keeps at least this share of an element between them
 BOX_BAND_ROOM = 0.6
 #: ... and the rim's new divisions are never shorter than this share of the element size outside
 BOX_RIM_FINE = 0.3
+#: the band's triangles: the box edge count tried at M, M + 4, M - 4 (and the band grown, RING_PADS) - fewest kept
+BOX_M_SHIFTS = (0, 4, -4)
 
 
-def _box_block(mesh, cad, reg, loops, outer, inner, uv, tris, rim, U, rings: int, w: float) -> ToolResult | str:
+def _box_block(mesh, cad, reg, loops, outer, inner, uv, tris, rim, U, rings: int, w: float, m_shift: int = 0
+               ) -> ToolResult | str:
     """Box-in-box round one hole: (a) the BLOCK - a geometric four-sided box on the surface round the hole (its sides
     along the hole's own axes, or the area's for a round hole), new nodes on its edge, the rim laid again with the same
     M divisions (the rim's count rounded up to a multiple of 4), rows running straight from rim to box: all quads, an
@@ -2395,13 +2456,20 @@ def _box_block(mesh, cad, reg, loops, outer, inner, uv, tris, rim, U, rings: int
     if sv[0] < 1.15 * sv[1]:
         # (a round or square hole: the box's sides along the mesh lines round it - the edges' mean direction modulo
         # a quarter turn, each weighed by its length)
+        # (the mesh lines NEAR the hole weigh most: on a curved face, the box turns with the rows round it)
         z = 0j
-        Ed = [uv[bb] - uv[aa] for lp in [outer.nodes] for aa, bb in zip(lp, list(lp[1:]) + [lp[0]], strict=True)]
-        Ed += [Rc[k + 1] - Rc[k] for k in range(n)]
-        for dv in Ed:
-            ln = float(np.linalg.norm(dv))
-            if ln > 0:
-                z += ln * np.exp(4j * math.atan2(float(dv[1]), float(dv[0])))
+        r0 = max(per / (2 * math.pi), 1e-9)
+        cn = _conn(mesh)
+        for e in reg:
+            cc = cn[e]
+            for k in range(len(cc)):
+                if cc[k] not in uv or cc[k - 1] not in uv:
+                    continue
+                dv = uv[cc[k]] - uv[cc[k - 1]]
+                ln = float(np.linalg.norm(dv))
+                dist = float(np.linalg.norm(0.5 * (uv[cc[k]] + uv[cc[k - 1]]) - c))
+                if ln > 0:
+                    z += ln / (1.0 + (dist / (2 * r0)) ** 2) * np.exp(4j * math.atan2(float(dv[1]), float(dv[0])))
         th = float(np.angle(z)) / 4 if abs(z) > 0 else 0.0
         e1 = np.array([math.cos(th), math.sin(th)])
     e1 = e1 / np.linalg.norm(e1)
@@ -2412,32 +2480,38 @@ def _box_block(mesh, cad, reg, loops, outer, inner, uv, tris, rim, U, rings: int
     h_out = float(np.mean([np.linalg.norm(uv[a] - uv[b]) for a, b in
                            zip(outer.nodes, list(outer.nodes[1:]) + [outer.nodes[0]], strict=True)]))
     d = max(rings * w, BOX_OUT * per / math.pi)
-    least = BOX_LEAST * rings * w
-    Bx = None
-    while d >= least:
-        a, b = hx + d, hy + d
-        # (M: the rim's count, made up to the box edge's share of the size outside so the band outside steps
-        # gently; a multiple of 4, the rim never finer than BOX_RIM_FINE of that size)
-        want = min(4 * (a + b) / max(h_out, 1e-9), per / max(BOX_RIM_FINE * h_out, 1e-9))
-        M = max(8, 4 * int(round(max(n, want) / 4)))
-        q = M // 4
-        corners = [c + a * e1 - b * e2, c + a * e1 + b * e2, c - a * e1 + b * e2, c - a * e1 - b * e2]
-        Bx = np.asarray([corners[k] + (corners[(k + 1) % 4] - corners[k]) * i / q for k in range(4) for i in range(q)])
-        # (the box inside the area, an element's room short of its frozen edge, clear of any other hole)
+    least = BOX_SQUEEZE * rings * w
+
+    def fits(a, b):
         grown = [c + (a + BOX_BAND_ROOM * h_out) * sx * e1 + (b + BOX_BAND_ROOM * h_out) * sy * e2
                  for sx, sy in ((1, -1), (1, 1), (-1, 1), (-1, -1))]
-        G = np.asarray([grown[k] + (grown[(k + 1) % 4] - grown[k]) * i / (2 * q) for k in range(4)
-                        for i in range(2 * q)])
+        G = np.asarray([grown[k] + (grown[(k + 1) % 4] - grown[k]) * i / 16 for k in range(4) for i in range(16)])
         ok = bool(Opoly.contains_points(G).all())
         for lp in inner:
             P = np.asarray([uv[v] for v in lp.nodes])
             ok = ok and not MPath(G).contains_points(P).any()
-        if ok:
-            break
-        d *= BOX_SHRINK
-        Bx = None
-    if Bx is None:
+        return ok
+    # (the box as big as fits, each way on its own: by a narrow face it grows long and narrow, its rings squeezed
+    # across between the two feature lines)
+    fs = [BOX_SHRINK ** k for k in range(8)]
+    sizes = sorted({(d * fx, d * fy) for fx in fs for fy in fs if min(d * fx, d * fy) >= least},
+                   key=lambda t: (-(min(t) / max(t) >= 0.75), -(hx + t[0]) * (hy + t[1])))
+    pick = next(((dx, dy) for dx, dy in sizes if fits(hx + dx, hy + dy)), None)
+    if pick is None:
         return "no box of whole rings fits round the hole inside its face"
+    dx, dy = pick
+    a, b = hx + dx, hy + dy
+    # (M: the rim's count, made up to the box edge's share of the size outside so the band outside steps gently; a
+    # multiple of 4, the rim never finer than BOX_RIM_FINE of that size; each side's count by its length)
+    want = min(4 * (a + b) / max(h_out, 1e-9), per / max(BOX_RIM_FINE * h_out, 1e-9))
+    M = max(8, 4 * int(round(max(n, want) / 4)) + int(m_shift))
+    q1 = max(1, int(round(M / 2 * b / (a + b))))
+    q2 = max(1, M // 2 - q1)
+    M = 2 * (q1 + q2)
+    qs = [q1, q2, q1, q2]
+    corners = [c + a * e1 - b * e2, c + a * e1 + b * e2, c - a * e1 + b * e2, c - a * e1 - b * e2]
+    Bx = np.asarray([corners[k] + (corners[(k + 1) % 4] - corners[k]) * i / qs[k] for k in range(4)
+                     for i in range(qs[k])])
     # (the rim's new nodes: M / 4 a side, evenly by length between the rim points facing the box's corners)
     dense = np.vstack([Rc[k] + (Rc[k + 1] - Rc[k]) * f for k in range(n) for f in np.linspace(0, 1, 40,
                                                                                                endpoint=False)])
@@ -2462,7 +2536,7 @@ def _box_block(mesh, cad, reg, loops, outer, inner, uv, tris, rim, U, rings: int
         span = (t1 - t0) % L
         if span <= 0:
             return "the rim does not run round the box's corners in turn"
-        rim_new += [at_len(t0 + span * i / q) for i in range(q)]
+        rim_new += [at_len(t0 + span * i / qs[k]) for i in range(qs[k])]
     rim_new = np.asarray(rim_new)
     h_mean = 0.5 * (per / M + float(np.mean(np.linalg.norm(np.roll(Bx, -1, axis=0) - Bx, axis=1))))
     dist = float(np.mean(np.linalg.norm(Bx - rim_new, axis=1)))
@@ -2486,7 +2560,9 @@ def _box_block(mesh, cad, reg, loops, outer, inner, uv, tris, rim, U, rings: int
     return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, frozen, remap),
                       on_cad_gap_mm=_gap(cad, P),
                       note=f"box-in-box round the hole: a block of {nr} rings x {M} quads (the rim laid again with {M} "
-                           f"divisions, was {n}; the box {2 * (hx + d):.1f} x {2 * (hy + d):.1f} mm), 0 triangles in "
+                           f"divisions, was {n}; the box {2 * a:.1f} x {2 * b:.1f} mm"
+                           + (", squeezed between the lines beside it" if min(dx, dy) < 0.75 * max(dx, dy) else "")
+                           + "), 0 triangles in "
                            f"the block; the band out to the old mesh ({band} elements"
                            + (f", round {len(inner)} other hole(s)" if inner else "") + ") filled free: "
                            + f"{nq - len(quads)} quads, {len(new_ids) - nq} triangles")

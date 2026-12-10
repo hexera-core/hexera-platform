@@ -30,6 +30,52 @@ DEEPINFRA_BASE_URL: str = optional_env("DEEPINFRA_BASE_URL", "https://api.deepin
 OPENAI_API_KEY: str  = optional_env("OPENAI_API_KEY", "").strip()
 OPENAI_BASE_URL: str = optional_env("OPENAI_BASE_URL", "https://api.openai.com/v1")
 
+# Anthropic (Claude, Messages API). Selectable per role by pointing <ROLE>_PROVIDER at anthropic;
+# no shipped route uses it until the ROUTE_MATRIX defaults say so. Read only by
+# adapters/model_inference/anthropic_api.py and protocols/anthropic*.py.
+ANTHROPIC_API_KEY: str  = optional_env("ANTHROPIC_API_KEY", "").strip()
+ANTHROPIC_BASE_URL: str = optional_env("ANTHROPIC_BASE_URL", "https://api.anthropic.com")
+#: Server-side refusal fallback: "default" lets the API re-run a policy-declined request on the
+#: model Anthropic recommends for that refusal category, inside the same call; "off" returns the
+#: refusal as it is. Anything else is a configuration error, not a model name.
+ANTHROPIC_FALLBACKS: str = optional_env("ANTHROPIC_FALLBACKS", "default").strip().lower()
+if ANTHROPIC_FALLBACKS not in ("default", "off"):
+    raise ConfigurationError(
+        f"ANTHROPIC_FALLBACKS must be 'default' or 'off', got {ANTHROPIC_FALLBACKS!r}")
+#: Whether Claude's thinking comes back as readable summaries ("summarized") or empty
+#: ("omitted", the API default). Summaries feed the live reasoning trace, but they also ride in the
+#: conversation the agents keep (thinking blocks must be replayed unchanged), so they are opt-in.
+ANTHROPIC_THINKING_DISPLAY: str = optional_env("ANTHROPIC_THINKING_DISPLAY", "omitted").strip().lower()
+if ANTHROPIC_THINKING_DISPLAY not in ("omitted", "summarized"):
+    raise ConfigurationError(
+        "ANTHROPIC_THINKING_DISPLAY must be 'omitted' or 'summarized', got "
+        f"{ANTHROPIC_THINKING_DISPLAY!r}")
+#: Thinking cannot be turned off on claude-opus-5-5 and it counts against max_tokens, so a role's
+#: own output ceiling (sized for the reply alone) gets this much added on an anthropic call.
+ANTHROPIC_THINKING_HEADROOM_TOKENS: int = int(optional_env("ANTHROPIC_THINKING_HEADROOM_TOKENS", "16000"))
+
+#: How hard Claude thinks, per role (output_config.effort). The API default on claude-opus-5-5 is
+#: `medium`, so each role states its own. Read only when the role is served by anthropic; the
+#: openai route keeps its API default. Roles that ask for no thinking elsewhere (intake and the
+#: summarizer carry `thinking_off`) start at `low`.
+ANTHROPIC_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def _effort(name: str, raw: str) -> str:
+    value = raw.strip().lower()
+    if value not in ANTHROPIC_EFFORTS:
+        raise ConfigurationError(f"{name} must be one of {ANTHROPIC_EFFORTS}, got {value!r}")
+    return value
+
+
+INTAKE_EFFORT: str = _effort("INTAKE_EFFORT", optional_env("INTAKE_EFFORT", "low"))
+BUILDER_EFFORT: str = _effort("BUILDER_EFFORT", optional_env("BUILDER_EFFORT", "high"))
+VISUAL_REVIEWER_EFFORT: str = _effort(
+    "VISUAL_REVIEWER_EFFORT", optional_env("VISUAL_REVIEWER_EFFORT", "medium"))
+SEARCH_SUMMARIZER_EFFORT: str = _effort(
+    "SEARCH_SUMMARIZER_EFFORT", optional_env("SEARCH_SUMMARIZER_EFFORT", "low"))
+PLANNER_EFFORT: str = _effort("PLANNER_EFFORT", optional_env("PLANNER_EFFORT", "high"))
+
 DEEPINFRA_CALL_TIMEOUT: int      = int(optional_env("DEEPINFRA_CALL_TIMEOUT",      "1800"))
 DEEPINFRA_CONNECT_TIMEOUT: float = float(optional_env("DEEPINFRA_CONNECT_TIMEOUT", "15"))
 DEEPINFRA_READ_TIMEOUT: float    = float(optional_env("DEEPINFRA_READ_TIMEOUT",    "60"))
@@ -181,4 +227,5 @@ LLM_PROVIDER_KEY_ENV: dict[str, str] = {
     "deepinfra": "DEEPINFRA_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
 }

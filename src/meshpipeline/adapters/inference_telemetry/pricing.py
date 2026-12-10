@@ -31,6 +31,9 @@ _PRICES: dict[str, tuple[float, float, float]] = {
     "openai:gpt-5.6-sol":                              (4.00,  20.00, 0.40),
     "openai:gpt-5.6-terra":                            (2.00,  12.00, 0.20),
     "openai:gpt-5.6-luna":                             (0.20,   1.20, 0.02),
+    # Anthropic's published Claude Opus 5.5 price (claude-api reference, model-migration "Migrating to
+    # Claude Opus 5.5", read 2026-12-10): $4 / $20 per MTok, cache reads $0.20 (0.05x input).
+    "anthropic:claude-opus-5-5":                       (4.00,  20.00, 0.20),
 }
 
 # (30-minute write, 12-hour write) USD per 1M tokens: what the provider bills for tokens it WRITES to its
@@ -39,8 +42,13 @@ _PRICES: dict[str, tuple[float, float, float]] = {
 # against $10.00 input, i.e. 1.25x and 2.5x. A model that reports cache writes but has no row here is
 # UNPRICED FOR WRITES (see `cache_write_unpriced`): the current page no longer lists gpt-5.6-sol/terra/luna
 # at all, so their write rates are not discoverable and are deliberately NOT inferred from the astra ratio.
+#
+# The two columns are (SHORT-TTL write, LONG-TTL write), whatever the provider calls them: Anthropic's are the
+# 5-minute and 1-hour writes, $5.00 / $8.00 for claude-opus-5-5 (same source as its _PRICES row), and the
+# anthropic protocol reports its 5-minute writes in the short-TTL slot (`cache_write_30m_tokens`).
 _CACHE_WRITE_PRICES: dict[str, tuple[float, float]] = {
     "openai:gpt-6-astra": (12.50, 25.00),
+    "anthropic:claude-opus-5-5": (5.00, 8.00),
 }
 #: Models whose provider reports cache-write tokens but whose write rate is not confirmed. Their writes are
 #: billed at the input rate (the pre-fix behaviour, an under-count) and flagged, never at an invented rate.
