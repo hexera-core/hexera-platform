@@ -2843,7 +2843,10 @@ def _put_ents(gmsh, ents: dict) -> None:
     for key in sorted(ents):
         nt, nx, npar, _ty, _et, _en = ents[key]
         if len(nt):
-            gmsh.model.mesh.addNodes(key[0], key[1], nt.tolist(), nx.tolist(), npar.tolist())
+            # (gmsh read parametric coordinates for only some nodes of an entity - an IGES B-spline face's seam or
+            # pole: addNodes takes all of them or none, so a short list is dropped and gmsh works them out)
+            par = npar.tolist() if len(npar) == key[0] * len(nt) else []
+            gmsh.model.mesh.addNodes(key[0], key[1], nt.tolist(), nx.tolist(), par)
     for key in sorted(ents):
         _nt, _nx, _np, types, etags, enodes = ents[key]
         if types:
