@@ -1308,9 +1308,13 @@ def _flat_past(pts_of, quads, trias) -> int:
     return n
 
 
-def _lay_best(sides, at, pts: list) -> tuple | str:
+def _lay_best(sides, at, pts: list, split: bool = True) -> tuple | str:
     """_lay_rows over ROW_LAYOUTS: the first layout whose cells (flat, at(key) -> (u, v)) hold Nastran's limits,
-    else the one with the fewest past them. Its new points are appended to pts; returns its result or why none."""
+    else the one with the fewest past them. Its new points are appended to pts; returns its result or why none.
+    When BOTH pairs of opposite sides differ, the area is cut in two across (_lay_split)."""
+    m = [len(x) - 1 for x in sides]
+    if split and m[0] != m[2] and m[1] != m[3]:
+        return _lay_split(sides, at, pts)
     n0 = len(pts)
     best = None
     why = ""
@@ -1334,7 +1338,57 @@ def _lay_best(sides, at, pts: list) -> tuple | str:
     return best[2]
 
 
+def _lay_split(sides, at, pts: list) -> tuple | str:
+    """Both pairs of opposite sides differ (say 48 / 4 and 18 / 92): a straight cut across from one side of a pair to
+    the other, k elements in from a side of the other pair, splits the area into two blocks that each differ in one
+    pair only - block A takes the change between that pair (the cut gets the far side's count), block B takes the
+    rest. Both ways round and every k tried; the one with fewest cells past Nastran's limits, then fewest
+    triangles, kept. The cut's nodes are new (appended to pts)."""
+    n0 = len(pts)
+    best = None
+    why = "both pairs of opposite sides differ and no cut across splits them"
+    for r in range(4):
+        S = sides[r:] + sides[:r]
+        m = [len(x) - 1 for x in S]
+        lo = min(m[1], m[3])
+        for k in sorted(range(1, lo), key=lambda k: abs(k - lo / 2)):
+            del pts[n0:]
+            P, Q = S[1][k], S[3][m[3] - k]
+            pu, qu = np.asarray(at(P), dtype=float), np.asarray(at(Q), dtype=float)
+            base = len(pts)
+            pts += [pu + (qu - pu) * i / m[2] for i in range(1, m[2])]
+            cut = [P] + [("ring", base + i) for i in range(m[2] - 1)] + [Q]
+            A = [S[0], S[1][:k + 1], cut, S[3][m[3] - k:]]
+            B = [S[1][k:], S[2], S[3][:m[3] - k + 1], cut[::-1]]
+            ga = _lay_best(A, at, pts, split=False)
+            if isinstance(ga, str):
+                why = "the cut's first block: " + ga
+                continue
+            gb = _lay_best(B, at, pts, split=False)
+            if isinstance(gb, str):
+                why = "the cut's second block: " + gb
+                continue
+            quads, trias = ga[0] + gb[0], ga[1] + gb[1]
+            score = (_flat_past(at, quads, trias), len(trias), abs(k - lo / 2))
+            if best is None or score < best[0]:
+                info = {"along": ga[2]["along"], "across": ga[2]["across"] + gb[2]["across"],
+                        "fine": ga[2]["fine"], "transition_rows": ga[2]["transition_rows"] + gb[2]["transition_rows"],
+                        "cells": {c: ga[2]["cells"][c] + gb[2]["cells"][c] for c in ga[2]["cells"]},
+                        "ratio": max(ga[2]["ratio"], gb[2]["ratio"]),
+                        "split": (_rows_note(ga[2]), _rows_note(gb[2]), m)}
+                best = (score, list(pts[n0:]), (quads, trias, info))
+    del pts[n0:]
+    if best is None:
+        return why
+    pts.extend(best[1])
+    return best[2]
+
+
 def _rows_note(info: dict) -> str:
+    if info.get("split"):
+        a, b, m = info["split"]
+        return (f"both pairs of sides differed ({m[0]}/{m[2]}, {m[1]}/{m[3]}): cut across into two blocks - {a}; "
+                f"then {b}")
     if not info["transition_rows"]:
         return f"{info['along']} x {info['across']} rows of quads"
     c = info["cells"]
