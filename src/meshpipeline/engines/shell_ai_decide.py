@@ -237,6 +237,13 @@ def _vec3(x) -> list[float] | None:
     return None
 
 
+def _placeholder(v) -> bool:
+    """A value a model fills an optional field with when it means "nothing": 0, "", [], [0, 0, 0]."""
+    if v is None or (isinstance(v, (int, float)) and not isinstance(v, bool) and v == 0) or v in ("", [], {}):
+        return True
+    return isinstance(v, (list, tuple)) and all(isinstance(x, (int, float)) and x == 0 for x in v)
+
+
 def validate(raw: dict, menu: dict, region, hole_labels: set[str]) -> tuple[dict, list[str]]:
     """The answer cleaned: {verdict, tool, args, box, reason, sure}, and every problem found (empty: usable)."""
     problems: list[str] = []
@@ -262,6 +269,8 @@ def validate(raw: dict, menu: dict, region, hole_labels: set[str]) -> tuple[dict
             continue
         v = args_in.get(name)
         t = str(a.get("type", ""))
+        if _placeholder(v) and ("None" in t or "default" in a):
+            v = None                          # a zero or empty filled in for an optional field: its default
         if v is None:
             if "None" in t or "default" in a:
                 continue
@@ -295,6 +304,8 @@ def validate(raw: dict, menu: dict, region, hole_labels: set[str]) -> tuple[dict
         args[name] = v
     out["args"] = args
     box = raw.get("box")
+    if isinstance(box, dict) and all(_placeholder(v) for v in box.values()):
+        box = None                            # an all-zero box is no box
     if isinstance(box, dict) and box:
         c, u = _vec3(box.get("centre_xyz")), _vec3(box.get("u_dir"))
         hu, hv = box.get("half_u_mm"), box.get("half_v_mm")
@@ -345,7 +356,8 @@ def decide_messages(*, region, summary_words: str, holes: list, notes: str, hist
              f"Area {region.label}:", *[f"- {f}" for f in region.facts], _box_words(region)]
     near = [h for h in holes if h.label in set(region.holes)]
     for h in near:
-        lines.append(f"Hole {h.label}: {len(h.nodes)} nodes round its rim, {h.across_mm:.1f} mm across, centre "
+        what = "Slit (not a hole: set_hole_rings does not apply)" if getattr(h, "kind", "hole") == "slit" else "Hole"
+        lines.append(f"{what} {h.label}: {len(h.nodes)} nodes round its rim, {h.across_mm:.1f} mm across, centre "
                      + "[" + ", ".join(f"{x:.1f}" for x in h.centre) + "]")
     lines.append("The user's notes about the mesh: " + (notes.strip() if notes and notes.strip() else "(none)"))
     if history:
@@ -387,7 +399,7 @@ async def decide(*, region, summary_words: str, holes: list, notes: str, history
         d = fallback(region, why)
         d.raw = text
         return d
-    clean, problems = validate(raw, menu, region, {h.label for h in holes})
+    clean, problems = validate(raw, menu, region, {h.label for h in holes if getattr(h, "kind", "hole") == "hole"})
     if problems:
         d = fallback(region, "the model's answer was not usable (" + "; ".join(problems) + ")")
         d.problems, d.raw = problems, text

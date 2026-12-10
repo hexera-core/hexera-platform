@@ -54,6 +54,8 @@ class Hole:
     state: str                       # "full" (>= 1 ring), "broken" (ring 1 nearly whole), "none"
     trias_near: int                  # triangles within two layers of the rim
     knots_near: int                  # irregular inside nodes within two layers of the rim
+    kind: str = "hole"               # "hole", or "slit": a long thin free-edge loop - a tear where the mesh is not joined
+    fill: float = 1.0                # 4 pi area / perimeter^2 of the rim (1 round, 0.79 square, near 0 a slit)
 
 
 @dataclass
@@ -332,14 +334,32 @@ def find_holes(mesh: ShellMesh, conn: list[list[int]], node_el: list[list[int]],
             near_el = {e for v in lp for e in node_el[v]}
             near_el |= {f for e in list(near_el) for w in conn[e] for f in node_el[w]}
             near_nodes = {w for e in near_el for w in conn[e]}
+            fill = _fill(P)
             holes.append(Hole(label="", nodes=list(lp), centre=tuple(float(x) for x in P.mean(axis=0)),
                               across_mm=across, rings=rings, state=state,
                               trias_near=sum(1 for e in near_el if e >= nq),
-                              knots_near=int(sum(1 for w in near_nodes if irregular[w]))))
-    holes.sort(key=lambda h: (round(h.centre[0], 3), round(h.centre[1], 3), round(h.centre[2], 3)))
-    for i, h in enumerate(holes):
-        h.label = f"H{i + 1}"
+                              knots_near=int(sum(1 for w in near_nodes if irregular[w])),
+                              kind="slit" if fill < SLIT_FILL else "hole", fill=round(fill, 4)))
+    holes.sort(key=lambda h: (h.kind, round(h.centre[0], 3), round(h.centre[1], 3), round(h.centre[2], 3)))
+    n = {"hole": 0, "slit": 0}
+    for h in holes:
+        n[h.kind] += 1
+        h.label = f"{'H' if h.kind == 'hole' else 'S'}{n[h.kind]}"
     return holes
+
+
+#: a free-edge loop inside the part filling less than this of a circle of its perimeter is a slit (a tear)
+SLIT_FILL = 0.15
+
+
+def _fill(P: np.ndarray) -> float:
+    """4 pi A / L^2 of a closed loop, its area taken in its own best-fit plane."""
+    c = P.mean(axis=0)
+    _u, _s, vt = np.linalg.svd(P - c, full_matrices=False)
+    Q = (P - c) @ vt[:2].T
+    area = 0.5 * abs(float(np.dot(Q[:, 0], np.roll(Q[:, 1], -1)) - np.dot(Q[:, 1], np.roll(Q[:, 0], -1))))
+    per = float(np.linalg.norm(np.diff(np.vstack([P, P[:1]]), axis=0), axis=1).sum())
+    return 4.0 * math.pi * area / max(per * per, 1e-300)
 
 
 # ------------------------------------------------------------------------------------------------ patches
@@ -597,7 +617,7 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
         worst_max = float(figs["quad"]["max_angle_quad"][q_core].max()) if q_core else None
         worst_jump = float(jump[core].max())
         n_past = int(figs["past"][core].sum())
-        near_holes = sorted({rim_of[v] for v in nodes if v in rim_of}, key=lambda s: int(s[1:]))
+        near_holes = sorted({rim_of[v] for v in nodes if v in rim_of}, key=lambda s: (s[0], int(s[1:])))
         bend_here = [bends[v] for v in core_nodes if v in bends]
         four, sides = _region_edge(mesh, els)
         meas = {"elements": len(els), "flagged": len(core), "trias": n_tri, "quads": len(core) - n_tri,
@@ -620,6 +640,10 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
             facts.append(f"Rows bend here by up to {max(bend_here):.0f} degrees.")
         for lab in near_holes:
             h = next(x for x in holes if x.label == lab)
+            if h.kind == "slit":
+                facts.append(f"Touches slit {lab}: a {h.across_mm:.1f} mm tear where the mesh is not joined (free "
+                             "edges inside the part; region tools keep its edges, they cannot close it).")
+                continue
             facts.append(f"Touches hole {lab} ({h.across_mm:.1f} mm across): "
                          + (f"{h.rings} full quad ring{'s' if h.rings != 1 else ''}" if h.rings else
                             f"rings {h.state}") + f", {h.trias_near} triangles near it.")
@@ -688,9 +712,10 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
         "irregular_inside_nodes": int(irregular.sum()),
         "irregular_per_100_inside_nodes": round(100.0 * float(irregular.sum()) / n_int, 2) if n_int else 0.0,
         "knots": knots,
-        "holes": len(holes),
-        "holes_full_rings": sum(1 for h in holes if h.state == "full"),
-        "holes_without_rings": [h.label for h in holes if h.state != "full"],
+        "holes": sum(1 for h in holes if h.kind == "hole"),
+        "holes_full_rings": sum(1 for h in holes if h.kind == "hole" and h.state == "full"),
+        "holes_without_rings": [h.label for h in holes if h.kind == "hole" and h.state != "full"],
+        "slits": [h.label for h in holes if h.kind == "slit"],
         "nastran_past": int(figs["past"].sum()),
         "row_bends": len(bend_list),
         "regions_flagged": len(clusters),
@@ -702,11 +727,14 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
 
 def summary_words(s: dict) -> str:
     """The whole-mesh summary in one plain paragraph."""
-    holes = s.get("holes", 0)
     bad_holes = s.get("holes_without_rings") or []
-    return (f"{s['elements']} elements, {s['trias']} triangles ({s['tria_pct']:.1f}%, aim under 3%), "
-            f"{s['irregular_inside_nodes']} knot nodes in {s['knots']} knots, "
-            f"{holes} holes ({len(bad_holes)} without a full quad ring"
-            + (f": {', '.join(bad_holes)}" if bad_holes else "") + "), "
-            f"{s['nastran_past']} elements past Nastran's limits, {s['row_bends']} places where rows bend, "
-            f"{s['regions_flagged']} areas flagged.")
+    slits = s.get("slits") or []
+    parts = [f"{s['elements']} elements, {s['trias']} triangles ({s['tria_pct']:.1f}%, aim under 3%)",
+             f"{s['irregular_inside_nodes']} knot nodes in {s['knots']} knots",
+             f"{s.get('holes', 0)} holes ({len(bad_holes)} without a full quad ring"
+             + (f": {', '.join(bad_holes)}" if bad_holes else "") + ")"]
+    if slits:
+        parts.append(f"{len(slits)} slits (tears where the mesh is not joined: {', '.join(slits)})")
+    parts += [f"{s['nastran_past']} elements past Nastran's limits", f"{s['row_bends']} places where rows bend",
+              f"{s['regions_flagged']} areas flagged"]
+    return ", ".join(parts) + "."
