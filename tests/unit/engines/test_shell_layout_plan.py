@@ -214,6 +214,41 @@ def test_a_wished_washer_with_no_room_goes_back_to_the_mesher_s_own():
     assert got and got[0]["status"] == "not possible"
 
 
+def _washers_on(brep, size: float, limits: dict | None = None):
+    gmsh = pytest.importorskip("gmsh")
+    from meshpipeline.engines.gmsh import shell_structured as ST
+
+    gmsh.initialize(["-noenv"], readConfigFiles=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("w")
+        gmsh.model.occ.importShapes(str(brep), highestDimOnly=False)
+        gmsh.model.occ.synchronize()
+        tag_of = {int(t): 0 for _d, t in gmsh.model.getEntities(2)}
+        ws, _skipped, lines = ST.plan_washers(gmsh, tag_of, dict.fromkeys(tag_of, size), lambda r_mm, k: size, 1.0,
+                                              across=ST.WASHER_ACROSS_USER)
+    finally:
+        gmsh.finalize()
+    return ws, lines
+
+
+def test_a_hole_past_the_washer_limit_is_ringed_when_the_plan_asks(tmp_path):
+    """SHMESH-184: the washer limit (6 sizes across under the user's size) is the mesher's default; a plan's wish rings
+    a 20 mm hole at a 3 mm size, its rows held inside the user's aspect limit."""
+    brep = _plate_brep(tmp_path, r=10.0)
+    ws, lines = _washers_on(brep, 3.0)
+    # (no plan: no washer, or SHMESH-145's ring along its rim in its place - never a planned washer)
+    assert all(w.info.get("shape") == "loop" for w in ws)
+    assert "larger than the washer limit" in (lines[0].get("why") or lines[0].get("loop_ring_for") or "")
+    SL.begin({"holes": {"H1": {"rings": 2, "ring_mm": 6.0, "count": 20}}}, brep, 1.0, {"aspect": 3.0})
+    ws, lines = _washers_on(brep, 3.0)
+    assert len(ws) == 1 and ws[0].rows == 2 and ws[0].info.get("layout") == "H1"
+    assert "wished" in ws[0].info["over_limit_wished"]
+    w = ws[0]
+    width = (w.R - w.r) / w.rows
+    assert 2 * math.pi * w.R / w.n <= SL.ASPECT_MARGIN * 3.0 * width + 1e-9     # each row inside the aspect limit
+
+
 def _two_panels_brep(tmp_path):
     """Two 40 x 20 four-sided panels side by side (sewn), as a .brep: a count on one long side runs across both."""
     gmsh = pytest.importorskip("gmsh")

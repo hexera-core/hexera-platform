@@ -1289,7 +1289,11 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
             centre, r, n, first = got
             round_of[id(info)] = (t, centre, r)
             limit = across if across is not None else WASHER_ACROSS
-            if 2 * r * mm > limit * size_mm[t]:
+            # SHMESH-184: the washer limit is the mesher's default - a layout plan's wish for this hole rings it
+            # whatever its size (its rows then held inside the user's aspect limit by SL.washer_wish, room-checked
+            # below as any ring)
+            wished = SL.active() and SL.hole_wish(centre, r) is not None
+            if 2 * r * mm > limit * size_mm[t] and not wished:
                 # (SHMESH-145: not the middle of a round plate - a round plate's sectors make the rows round it)
                 ring_o = _circle_of(gmsh, loops[outer]) if flat else None
                 annular = ring_o is not None and float(np.linalg.norm(ring_o[0] - centre)) <= 0.02 * float(ring_o[1])
@@ -1297,9 +1301,16 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
                                             f"larger than the washer limit ({limit:g} element sizes across)"):
                     no(info, f"larger than the washer limit ({limit:g} element sizes across)")
                 continue
+            if 2 * r * mm > limit * size_mm[t]:
+                info["over_limit_wished"] = f"larger than the washer limit ({limit:g} element sizes across): wished"
             # SHMESH-45e: inside the user's shortest and longest edge where a count fits, else as before
             plan = (_count(r * mm, hole_size(r * mm, k), size_mm[t], low_mm, high_mm)
                     or _count(r * mm, hole_size(r * mm, k), size_mm[t]))
+            if plan is None and wished:
+                # (a wished hole no count fits: one row a size wide, an even count a size long round it - the wish
+                # then sets its own rings, width and count)
+                n_w = max(4, int(math.ceil(2 * math.pi * r * mm / size_mm[t])))
+                plan = (n_w + n_w % 2, 1, 1.0 + size_mm[t] / max(r * mm, 1e-12))
             if plan is None:
                 no(info, "no count fits")
                 continue

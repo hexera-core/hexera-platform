@@ -251,7 +251,9 @@ def _draft():
                       {"id": "H2", "face": "F1", "shape": "round", "diameter_mm": 6.0, "to_edge_mm": 40.0,
                        "to_line_mm": 2.5, "to_hole_mm": 30.0, "default": {"rings": 1, "ring_mm": 1.0, "count": 12}},
                       {"id": "H3", "face": "F5", "shape": "round", "diameter_mm": 30.0, "to_edge_mm": 9.0,
-                       "default": {"rings": 0, "why": "larger than the washer limit"}}]}
+                       "default": {"rings": 0, "why": "larger than the washer limit (6 element sizes across)"}},
+                      {"id": "H4", "face": "F1", "shape": "other", "diameter_mm": 9.0, "to_edge_mm": 40.0,
+                       "default": {"rings": 0, "why": "shared with another face"}}]}
 
 
 def test_default_plan_lays_rows_on_strips_and_bands_only():
@@ -267,8 +269,13 @@ def test_default_plan_lays_rows_on_strips_and_bands_only():
 def test_default_plan_rings_fit_the_room_and_are_as_wide_as_the_rim_spacing():
     from meshpipeline.engines import midmesh_run as mr
 
-    holes = mr.default_plan(_draft(), "rings")["holes"]
+    notes: list = []
+    holes = mr.default_plan(_draft(), "rings", notes)["holes"]
     pitch = math.pi * 6.0 / 12
     assert holes["H1"] == {"rings": 2, "ring_mm": round(2 * pitch, 3), "count": 12}
     assert holes["H2"] == {"rings": 1, "ring_mm": round(pitch, 3), "count": 12}    # a line 2.5 mm off: one ring
-    assert "H3" not in holes                                                          # no washer by default: none
+    # past the washer limit: still ringed (SHMESH-184), elements about a size long round it
+    assert holes["H3"] == {"rings": 2, "ring_mm": round(2 * math.pi * 30.0 / 32, 3), "count": 32}
+    assert "H4" not in holes                                       # no washer for its own reason: none, said
+    assert [(n["hole"], n["rings"]) for n in notes] == [("H2", 1), ("H4", 0)]
+    assert notes[1]["why"] == "shared with another face"

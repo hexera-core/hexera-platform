@@ -176,8 +176,9 @@ RINGS = 2
 RING_ROOM = 0.85
 
 
-def default_plan(draft: dict, mode: str = "rows") -> dict:
-    """MIDMESH-13: the default layout plan for a skin from describe_layout's draft (see PLAN_MODE)."""
+def default_plan(draft: dict, mode: str = "rows", notes: list | None = None) -> dict:
+    """MIDMESH-13: the default layout plan for a skin from describe_layout's draft (see PLAN_MODE). `notes` gets
+    each hole given fewer than RINGS rings, and why."""
     plan: dict = {"strips": {}}
     size_of = {f["id"]: (f.get("default") or {}).get("size_mm") for f in draft.get("faces") or []}
     holed = {h.get("face") for h in draft.get("holes") or []}
@@ -204,15 +205,28 @@ def default_plan(draft: dict, mode: str = "rows") -> dict:
         plan["holes"] = {}
         for h in draft.get("holes") or []:
             d = h.get("default") or {}
-            if h.get("shape") not in ("round", "other") or not int(d.get("rings") or 0) or not d.get("count"):
-                continue                       # (no washer by default: the mesher's own reason stands, in the draft)
-            n = int(d["count"]) + int(d["count"]) % 2
+            why = str(d.get("why") or "")
+            size = size_of.get(h.get("face"))
+            if int(d.get("rings") or 0) and d.get("count"):
+                n = int(d["count"])
+            elif why.startswith("larger than the washer limit") and size:
+                # (SHMESH-184: the washer limit is a default the plan overrides - elements about a size long round it)
+                n = max(8, int(math.ceil(math.pi * float(h["diameter_mm"]) / float(size))))
+            else:
+                if notes is not None:
+                    notes.append({"hole": h["id"], "rings": 0, "why": why or "no washer by the mesher's own rules"})
+                continue
+            n += n % 2
             pitch = math.pi * float(h["diameter_mm"]) / n
             room = min([float(h[k]) for k in ("to_edge_mm", "to_line_mm") if h.get(k) is not None]
                        + ([0.5 * float(h["to_hole_mm"])] if h.get("to_hole_mm") is not None else []) or [math.inf])
             rings = next((k for k in range(RINGS, 0, -1) if k * pitch <= RING_ROOM * room), 0)
             if rings:
                 plan["holes"][h["id"]] = {"rings": rings, "ring_mm": round(rings * pitch, 3), "count": n}
+            if rings < RINGS and notes is not None:
+                notes.append({"hole": h["id"], "rings": rings,
+                              "why": f"room for {rings} ring(s) {pitch:.2f} mm wide: {room:.2f} mm to the nearest "
+                                     "edge, feature line or half-way to the next hole"})
     return plan
 
 
@@ -232,7 +246,8 @@ def _plan_hook(orig, mode: str, said: dict):
             record = k.get("record") or json.loads((out / ms.RECORD_FILE).read_text())
             brep = Path(k["surface"]) if k.get("surface") is not None else out / ms.SURFACE_FILE
             draft = SL.describe_layout(brep, record, k.get("requirements"), float(k.get("mm_per_unit") or 1.0))
-            k["plan"] = default_plan(draft, mode)
+            said["holes_short"] = []
+            k["plan"] = default_plan(draft, mode, said["holes_short"])
             said["plan"] = k["plan"]
             said["draft_holes"] = [{x: h.get(x) for x in ("id", "face", "shape", "diameter_mm", "to_edge_mm",
                                                           "to_hole_mm", "to_line_mm", "at", "default")}
