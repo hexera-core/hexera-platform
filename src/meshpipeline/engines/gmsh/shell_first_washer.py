@@ -149,7 +149,7 @@ def _sub_areas(mesh: ShellMesh, conn, ne, face_set: set[int], rim: list[int], ri
     return out, h
 
 
-def _lay(X, Q, T, reg: frozenset[int], rim: list[int], surface, mm: float, layers: int):
+def _lay(X, Q, T, reg: frozenset[int], rim: list[int], surface, mm: float, layers: int, low_mm: float | None = None):
     """The tool's washer on the area `reg` (its elements, all on one face) round the hole `rim`, on the area and one
     ring of elements round it. Returns (new node rows, new quads, new trias as global / new indices) or the why."""
     conn = _elements(Q, T)
@@ -195,11 +195,22 @@ def _lay(X, Q, T, reg: frozenset[int], rim: list[int], surface, mm: float, layer
     got_t = [t for t in got_t if frozenset(t) not in ring_keys]
     if len(got_q) + len(got_t) + len(ring) != len(res.mesh.quads) + len(res.mesh.trias):
         return "the ring round the area did not come back whole"
+    if low_mm:
+        # (the user's shortest edge, said hard, wins: no new edge under it where the area had none)
+        Y_all = np.vstack([X, np.asarray(new_rows, dtype=float).reshape(-1, 3)])
+
+        def shortest(els) -> float:
+            return min((float(np.linalg.norm(Y_all[c[i]] - Y_all[c[i - 1]])) for c in els for i in range(len(c))),
+                       default=math.inf)
+
+        new_min, old_min = shortest(got_q + got_t), shortest([conn[e] for e in reg])
+        if new_min < 0.98 * low_mm and new_min < old_min:
+            return f"an edge of {new_min:.2f} mm, under the shortest edge asked ({low_mm:g} mm)"
     return np.asarray(new_rows, dtype=float).reshape(-1, 3), got_q, got_t, res.note
 
 
 def lay_first_washers(xyz: np.ndarray, Q: np.ndarray, T: np.ndarray, face_of: np.ndarray, *, brep=None,
-                      mm: float = 1.0, log=None, layers_rule=washer_layers):
+                      mm: float = 1.0, log=None, layers_rule=washer_layers, low_mm: float | None = None):
     """Every face with holes: the face laid as one panel by the tool when it can be, else each hole's own area.
     Returns (xyz, Q, T, face_of, info); a per-node array of the input is carried on with `carry`."""
     X = np.asarray(xyz, dtype=float)
@@ -277,10 +288,10 @@ def lay_first_washers(xyz: np.ndarray, Q: np.ndarray, T: np.ndarray, face_of: np
                             want[i] = (layers_rule(R_i, room, h, room_h), "rule", None)
                         lay = (2 if any(w[0] == 2 and w[1] == "plan" for w in want.values())
                                else min((w[0] for w in want.values()), default=1))
-                        got = _lay(X, Q, T, reg, rim, surface, mm, lay)
+                        got = _lay(X, Q, T, reg, rim, surface, mm, lay, low_mm)
                         if isinstance(got, str):
                             # (the other count where this one cannot be laid - a washer either way, said)
-                            got2 = _lay(X, Q, T, reg, rim, surface, mm, 3 - lay)
+                            got2 = _lay(X, Q, T, reg, rim, surface, mm, 3 - lay, low_mm)
                             if isinstance(got2, str):
                                 why = got
                                 continue

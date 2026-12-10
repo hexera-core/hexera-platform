@@ -210,3 +210,16 @@ def test_the_default_route_lays_the_concentric_washer(tmp_path):
     lo_x = set(np.round(xyz[xyz[:, 1] < 1.0][:, 0], 1))
     hi_x = set(np.round(xyz[xyz[:, 1] > 99.0][:, 0], 1))
     assert lo_x == hi_x
+
+
+def test_a_hard_shortest_edge_wins():
+    # (the user's shortest edge, said hard: a washer that would make shorter edges than the face had is not laid)
+    X, Q, T = _plate()
+    conn = SFW._elements(Q, T)
+    old_min = min(float(np.linalg.norm(X[c[i]] - X[c[i - 1]])) for c in conn for i in range(len(c)))
+    X2, Q2, T2, F2, info = SFW.lay_first_washers(X, Q, T, np.zeros(len(conn), dtype=np.int64), low_mm=old_min * 1.01)
+    if info["laid"]:
+        conn2 = SFW._elements(Q2, T2)
+        assert min(float(np.linalg.norm(X2[c[i]] - X2[c[i - 1]])) for c in conn2 for i in range(len(c))) >= old_min * 0.99
+    else:
+        assert "shortest edge asked" in info["kept"][0]["why"]

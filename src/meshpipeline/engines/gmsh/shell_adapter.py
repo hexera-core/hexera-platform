@@ -9668,7 +9668,9 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         # washer, its face (or, on a big face, the hole's own area) laid again as one straight grid; a face the tool
         # cannot lay keeps these cells, and says why
         n_q0 = len(Q)
-        xyz, Q, T, face_of, first_washers = SFW.lay_first_washers(xyz, Q, T, face_of, brep=brep, mm=mm, log=log)
+        xyz, Q, T, face_of, first_washers = SFW.lay_first_washers(
+            xyz, Q, T, face_of, brep=brep, mm=mm, log=log,
+            low_mm=(sizing or {}).get("low_mm") if _edge_hard(requirements)[0] else None)
         if first_washers.get("laid"):
             held_n = SFW.carry(held_n, True, first_washers)
             kind_n = SFW.carry(kind_n, HELD_KINDS.index("ring"), first_washers)
