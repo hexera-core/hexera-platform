@@ -65,6 +65,15 @@ def test_finder_flags_one_element_through_a_wall_and_not_three():
     assert "aim at least 2" in fact
 
 
+def test_the_findings_keep_each_kinds_own_figures():
+    """A change is judged on the measure flagged for its area: the findings carry every spot with its per-kind
+    figures (a thin wall: the elements through it)."""
+    f = VF.find(_plate(1))
+    walls = [sp for sp in f.found if sp.kind == "thin_wall"]
+    assert walls and f.spots["thin_wall"] == sum(len(sp.at) for sp in walls)
+    assert all(float(c) < 2 for sp in walls for c in sp.vals["count"])
+
+
 def test_a_rework_that_changes_the_mesh_elsewhere_is_flagged():
     base = _plate(2)
     same, line = VF.changed_elsewhere(base, base, (2.0, 2.0, 2.0), 2.0)

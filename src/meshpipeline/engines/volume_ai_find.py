@@ -146,6 +146,8 @@ class Findings:
     sections: list[Section]
     summary: list[str]
     spots: dict[str, int]
+    #: every spot found, with its per-kind figures (Spots.vals), so a change can be judged on the measure flagged
+    found: list[Spots] = field(default_factory=list, repr=False)
 
 
 def _g(x: float) -> str:
@@ -1000,7 +1002,8 @@ def find(v: VolumeMesh, *, cad_tris: np.ndarray | None = None, max_sections: int
         if sp is not None:
             spots.append(sp)
     secs = sections(v, spots, max_sections=max_sections)
-    return Findings(kind=v.kind, sections=secs, summary=summary, spots={s.kind: int(len(s.at)) for s in spots})
+    return Findings(kind=v.kind, sections=secs, summary=summary, spots={s.kind: int(len(s.at)) for s in spots},
+                    found=spots)
 
 
 __all__ = ["KINDS", "RULE", "Findings", "Section", "Spots", "cfd_spots", "clusters", "fea_spots", "find", "sections",
