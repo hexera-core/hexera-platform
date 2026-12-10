@@ -74,6 +74,21 @@ def test_the_findings_keep_each_kinds_own_figures():
     assert all(float(c) < 2 for sp in walls for c in sp.vals["count"])
 
 
+def test_the_finder_counts_a_wall_as_the_region_tool_does():
+    """VER-mark29: one through-wall measure - each flagged line's count is the region tool's through_layers on the
+    same line (a one-layer plate reads 1 layer, however many tets the layer is cut into)."""
+    from meshpipeline.engines.gmsh import fea_region_tools as RT
+    v = _plate(1)
+    f = VF.find(v)
+    sp = next(sp for sp in f.found if sp.kind == "thin_wall")
+    C, S = v.face_geometry
+    N = S / np.linalg.norm(S, axis=1)[:, None]
+    fs = np.array([int(x[0]) for x in sp.faces])
+    o = C[fs] - N[fs] * 1e-9
+    _th, ly, _a = RT.through_layers(v.points, v.tets, v.m["owner"][fs], o, -N[fs], length=sp.vals["thick"])
+    assert np.allclose(ly, sp.vals["count"], atol=0.02) and np.allclose(ly, 1.0, atol=0.1)
+
+
 def test_a_rework_that_changes_the_mesh_elsewhere_is_flagged():
     base = _plate(2)
     same, line = VF.changed_elsewhere(base, base, (2.0, 2.0, 2.0), 2.0)

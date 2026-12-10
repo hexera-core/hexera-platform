@@ -224,30 +224,27 @@ def _cell_extents(v: VolumeMesh) -> np.ndarray:
     return np.maximum(hi - lo, 0.0)
 
 
-#: samples along each ray through a wall when its elements are counted
-THROUGH_SAMPLES = 48
 
 
-def _through_count(v: VolumeMesh, o: np.ndarray, d: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The elements a ray really crosses through a wall: from each origin `o` along unit `d` for length `t`, every
-    element met is counted by the share of its own depth along the ray that the ray passes through it (an element
-    crossed from face to face counts 1, one clipped at a corner a fraction), so a wall one element layer thick reads 1
-    however many tetrahedra that layer is cut into. Returns (layers, elements met) per ray."""
-    import pyvista as pv
-    T = v.tets
-    grid = pv.UnstructuredGrid({pv.CellType.TETRA: T}, v.points)
-    k = THROUGH_SAMPLES
-    s = (np.arange(k) + 0.5) / k
-    pts = o[:, None, :] + d[:, None, :] * (t[:, None] * s[None, :])[:, :, None]
-    ids = np.asarray(grid.find_containing_cell(pts.reshape(-1, 3))).reshape(len(o), k)
-    ok = ids >= 0
-    proj = np.einsum("rkcj,rj->rkc", v.points[T[np.maximum(ids, 0)]], d)
-    depth = proj.max(axis=2) - proj.min(axis=2)
-    step = (t / k)[:, None]
-    layers = np.where(ok, step / np.maximum(depth, 1e-300), 0.0).sum(axis=1)
-    srt = np.sort(np.where(ok, ids, -1), axis=1)
-    met = ((np.diff(srt, axis=1) != 0) & (srt[:, 1:] >= 0)).sum(axis=1) + (srt[:, 0] >= 0)
-    return layers, met
+def _wall_pct() -> float:
+    """VER-mark29: the percentile a wall's thin end is read at - the region tool's, so both say the same figure."""
+    from meshpipeline.engines.gmsh.fea_region_tools import WALL_PCT
+    return float(WALL_PCT)
+
+
+def _through_count(v: VolumeMesh, starts: np.ndarray, o: np.ndarray, d: np.ndarray,
+                   t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The elements a ray really crosses through a wall: from each origin `o` (on a wall face of element starts[i])
+    along unit `d` for length `t`, every element met is counted by the share of its own depth along the ray that the
+    ray passes through it (an element crossed from face to face counts 1, one clipped at a corner a fraction), so a
+    wall one element layer thick reads 1 however many tetrahedra that layer is cut into. VER-mark29: one measure with
+    the region tool's n_through_wall and the AI loop's verdict (fea_region_tools.through_layers, walked element to
+    element exactly; it agreed with clipping the line by hand to 0.01 on the blade's flagged spots). Returns (layers,
+    elements met) per ray."""
+    from meshpipeline.engines.gmsh.fea_region_tools import through_layers
+    met: list[int] = []
+    _th, layers, _across = through_layers(v.points, v.tets, starts, o, d, length=t, met=met)
+    return np.where(np.isfinite(layers), layers, 0.0), np.asarray(met, int)
 
 
 def _boundary_edges(v: VolumeMesh, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -331,7 +328,7 @@ def fea_spots(v: VolumeMesh) -> tuple[list[Spots], list[str]]:
         met = np.zeros(len(f0), int)
         thin = np.flatnonzero(ok & (t < 4.0 * need * np.maximum(hf[f0], hf[hf_hit])))
         if len(thin):
-            count[thin], met[thin] = _through_count(v, o[thin], -N[f0[thin]], t[thin])
+            count[thin], met[thin] = _through_count(v, v.m["owner"][f0[thin]], o[thin], -N[f0[thin]], t[thin])
         bad = np.flatnonzero(ok & (count < 0.95 * need))
         if len(bad):
             fb = f0[bad]
@@ -342,7 +339,8 @@ def fea_spots(v: VolumeMesh) -> tuple[list[Spots], list[str]]:
         if fin.any():
             summary.append(f"Elements through the thinner walls (counted on {int(fin.sum())} rays through the wall, "
                            f"each element by the share of its depth the ray crosses): median "
-                           f"{_g(float(np.median(count[fin])))}, lowest {_g(float(count[fin].min()))} (aim at least "
+                           f"{_g(float(np.median(count[fin])))}, at the thin end (the lowest {_g(_wall_pct())}%) "
+                           f"{_g(float(np.percentile(count[fin], _wall_pct())))}, lowest {_g(float(count[fin].min()))} (aim at least "
                            f"{need:g} for {'quadratic' if v.order >= 2 else 'linear'} elements).")
         elif ok.any():
             summary.append(f"Elements through the walls: every wall measured ({int(ok.sum())} rays) is more than "
