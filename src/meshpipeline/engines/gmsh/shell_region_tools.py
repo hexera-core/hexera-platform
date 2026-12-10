@@ -1821,6 +1821,267 @@ def _rows_transition_gmsh(mesh, cad, reg: frozenset[int], sides: list[list[int]]
                            f"{m[0]}-element side taking the difference ({nq} quads, {len(new_ids) - nq} triangles)")
 
 
+# ------------------------------------------------------------------------------------------------ junction rows
+#: junction_rows: a new line node goes onto the CAD line when it lands within this share of the element size of it
+LINE_SNAP_SHARE = 1.0
+#: junction_rows: line counts tried, cheapest first, before the tool gives up
+JUNCTION_TRIES = 8
+#: junction_rows: a part's corner turns at least this much (degrees, laid flat); fewer than two: a three-sided part
+JUNCTION_CORNER_DEG = 25.0
+
+
+def _unlift(mesh: ShellMesh, uv: dict[int, np.ndarray], tris: list[list[int]], P: np.ndarray) -> np.ndarray:
+    """3D points on (or near) a flattened area into its flat map: through the nearest of its triangles (the one the
+    point lies over, else the closest), barycentric weights clamped to it."""
+    from scipy.spatial import cKDTree
+    X = mesh.xyz
+    T = np.asarray(tris, dtype=np.int64).reshape(-1, 3)
+    tree = cKDTree(X[T].mean(axis=1))
+    out = np.zeros((len(np.atleast_2d(P)), 2))
+    for i, p in enumerate(np.atleast_2d(P)):
+        best, bw, bt = math.inf, None, None
+        for t in np.atleast_1d(tree.query(p, k=min(16, len(T)))[1]).tolist():
+            a, b, c = X[T[t]]
+            e1, e2 = b - a, c - a
+            M = np.array([[e1 @ e1, e1 @ e2], [e1 @ e2, e2 @ e2]])
+            try:
+                l1, l2 = np.linalg.solve(M, [float((p - a) @ e1), float((p - a) @ e2)])
+            except np.linalg.LinAlgError:
+                continue
+            w = np.array([1 - l1 - l2, l1, l2])
+            wc = np.clip(w, 0, None)
+            wc = wc / max(float(wc.sum()), 1e-300)
+            d = float(np.linalg.norm(wc @ X[T[t]] - p))
+            if d < best - 1e-12:
+                best, bw, bt = d, wc, t
+        out[i] = bw @ np.asarray([uv[int(v)] for v in T[bt]])
+    return out
+
+
+def _line_poly(cad, fa: int, fb: int, P: np.ndarray, h: float) -> tuple[np.ndarray, bool]:
+    """A staircase of mesh nodes along a feature line (in order) put onto the CAD line between faces fa and fb, kept
+    only where each point moves on along the line: an ordered polyline on the line, and whether the CAD line was
+    found (else the staircase itself, smoothed, on the surface)."""
+    Q = cad.to_line(P, fa, fb) if hasattr(cad, "to_line") else None
+    on_line = Q is not None
+    if Q is None:
+        Q = np.asarray(P, dtype=float)
+        if len(Q) > 2:
+            Q = np.vstack([Q[:1], (Q[:-2] + 2 * Q[1:-1] + Q[2:]) / 4, Q[-1:]])
+        Q = cad.project(Q) if hasattr(cad, "project") else Q
+    Q = np.asarray(Q, dtype=float)
+    keep = [Q[0]]
+    for i in range(1, len(Q) - 1):
+        T = Q[min(len(Q) - 1, i + 2)] - Q[max(0, i - 2)]
+        t = T / max(float(np.linalg.norm(T)), 1e-300)
+        if float((Q[i] - keep[-1]) @ t) > 0.25 * h:
+            keep.append(Q[i])
+    if len(keep) > 1 and float(np.linalg.norm(Q[-1] - keep[-1])) < 0.25 * h:
+        keep[-1] = Q[-1]
+    else:
+        keep.append(Q[-1])
+    return np.asarray(keep), on_line
+
+
+def _chain_corners(U: np.ndarray) -> tuple[int, int] | None:
+    """Two inside corners of a boundary chain laid flat (U: its points, ends included) splitting it into three sides,
+    the pair whose quadrilateral with the chain's ends is largest; None when it turns sharply fewer than two times
+    (a three-sided part)."""
+    import itertools
+    n = len(U)
+    turn = {}
+    for k in range(1, n - 1):
+        d1, d2 = U[k] - U[k - 1], U[k + 1] - U[k]
+        c = float(d1 @ d2) / max(float(np.linalg.norm(d1) * np.linalg.norm(d2)), 1e-300)
+        turn[k] = math.degrees(math.acos(max(-1.0, min(1.0, c))))
+    cand = sorted((k for k in turn if turn[k] >= JUNCTION_CORNER_DEG), key=lambda k: -turn[k])[:10]
+    if len(cand) < 2:
+        return None
+
+    def area(ij):
+        P = U[[0, ij[0], ij[1], n - 1]]
+        return abs(0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1])))
+
+    return max(itertools.combinations(sorted(cand), 2), key=area)
+
+
+def _part_cost(m: list[int]) -> float:
+    """_row_cost, with an area whose two pairs of sides both differ priced as a cut-across (it can still be laid)."""
+    c = _row_cost(m)
+    if c == math.inf and m[0] != m[2] and m[1] != m[3]:
+        c = 50.0 + 10.0 * (abs(m[0] - m[2]) + abs(m[1] - m[3])) + 100.0 * (sum(m) % 2)
+    return c
+
+
+def _junction_rows(mesh, cad, args) -> ToolResult:
+    """Both faces of a junction redone together: the feature line between them laid again as ONE mesh line on the
+    CAD line (its nodes resampled to one count that suits both sides), then rows on each side from that line out to
+    the region's frozen edge, so the rows on both sides meet at the same nodes and run straight through."""
+    reg = _ids(args["region"])
+    if cad is None or not hasattr(cad, "faces_at"):
+        return ToolResult(False, mesh, note="junction rows need the mid-surface (its faces and the line between them)")
+    conn = _conn(mesh)
+    X = mesh.xyz
+    ids = sorted(reg)
+    F = np.asarray(cad.faces_at(np.asarray([X[conn[e]].mean(axis=0) for e in ids]))).ravel()
+    face = {e: int(f) for e, f in zip(ids, F.tolist(), strict=True)}
+    fs = sorted(set(face.values()))
+    if len(fs) < 2:
+        return ToolResult(False, mesh, note="the region lies on one mid-surface face (no line to keep); use "
+                                            "remesh_rows or strip_rows")
+    if len(fs) > 2:
+        return ToolResult(False, mesh, note=f"the region lies on {len(fs)} mid-surface faces; junction rows take two "
+                                            "faces and the one line between them (pick a smaller area)")
+    loops = _region_boundary(mesh, reg)
+    if len(loops) != 1:
+        return ToolResult(False, mesh, note=f"the region has {len(loops)} boundary loops; junction rows need one "
+                                            "(no hole inside)")
+    lp = loops[0].nodes
+    # (the line as the mesh has it: edges between the two faces' elements, one path from the edge to the edge)
+    ee = _edge_elems(conn, reg)
+    adj: dict[int, list[int]] = {}
+    for (a, b), es in ee.items():
+        if len(es) == 2 and face[es[0]] != face[es[1]]:
+            adj.setdefault(a, []).append(b)
+            adj.setdefault(b, []).append(a)
+    ends = sorted(v for v, w in adj.items() if len(w) == 1)
+    bset = set(lp)
+    if len(ends) != 2 or any(len(w) > 2 for w in adj.values()) or any(v not in bset for v in ends):
+        return ToolResult(False, mesh, note=f"the line between the two faces is not one path across the region (it "
+                                            f"meets the region's edge {sum(1 for v in ends if v in bset)} times, "
+                                            f"{len(ends)} ends); pick an area the line crosses once")
+    path, prev = [ends[0]], None
+    while path[-1] != ends[1]:
+        nx = [w for w in adj[path[-1]] if w != prev]
+        if not nx:
+            break
+        prev = path[-1]
+        path.append(nx[0])
+    if path[-1] != ends[1] or len(path) != len(adj):
+        return ToolResult(False, mesh, note="the line between the two faces is not one path across the region")
+    A, B = path[0], path[-1]
+    L = len(lp)
+    ia, ib = lp.index(A), lp.index(B)
+    chains = [[lp[(ia + j) % L] for j in range((ib - ia) % L + 1)],      # A -> B along the edge
+              [lp[(ib + j) % L] for j in range((ia - ib) % L + 1)]]      # B -> A
+    if min(len(c) for c in chains) < 3:
+        return ToolResult(False, mesh, note="the line runs along the region's edge; nothing to join across")
+    h = float(np.mean([np.linalg.norm(X[lp[(k + 1) % L]] - X[lp[k]]) for k in range(L)]))
+    poly, on_line = _line_poly(cad, fs[0], fs[1], X[path], h)
+    ln = float(np.sum(np.linalg.norm(np.diff(poly, axis=0), axis=1)))
+    uv, tris = _flatten(mesh, reg)
+    parts = []
+    for ch in chains:
+        U = np.asarray([uv[v] for v in ch])
+        cc = _chain_corners(U)
+        parts.append((ch, cc, U))
+    n_size = max(1.0, ln / max(h, 1e-9))
+
+    def cost(n):
+        c = 2.0 * abs(n - n_size)
+        for ch, cc, _U in parts:
+            if cc is None:
+                c += 40.0 + 100.0 * ((len(ch) - 1 + n) % 2)
+            else:
+                i, j = cc
+                c += _part_cost([i, j - i, len(ch) - 1 - j, n])
+        return c
+
+    base = {int(round(n_size))} | {cc[1] - cc[0] for _ch, cc, _U in parts if cc is not None}
+    cand = sorted({n for b in base for n in range(b - 2, b + 3) if 1 <= n <= 3 * max(base) + 2},
+                  key=lambda n: (cost(n), abs(n - n_size)))
+    cand = [n for n in cand if cost(n) < math.inf][:JUNCTION_TRIES]
+    if not cand:
+        return ToolResult(False, mesh, note="no count along the line lets rows be laid on both sides")
+    best, why = None, "no count along the line could be laid"
+    for n in cand:
+        # (the line's nodes: where the far side matching this count has its nodes, so the columns run straight)
+        fr = []
+        for k, (_ch, cc, U) in enumerate(parts):
+            if cc is not None and cc[1] - cc[0] == n:
+                s = _arc(U[cc[0]:cc[1] + 1])
+                fr.append(s if k == 0 else 1.0 - s[::-1])
+        frac = np.mean(fr, axis=0) if fr else np.linspace(0.0, 1.0, n + 1)
+        Jp = np.asarray([_along(poly, _arc(poly), float(s)) for s in frac[1:-1]]).reshape(-1, 3)
+        if len(Jp) and on_line:
+            Q = np.asarray(cad.to_line(Jp, fs[0], fs[1]), dtype=float)
+            near = np.linalg.norm(Q - Jp, axis=1) <= LINE_SNAP_SHARE * h
+            Jp = np.where(near[:, None], Q, cad.project(Jp))
+        elif len(Jp):
+            Jp = cad.project(Jp)
+        Juv = _unlift(mesh, uv, tris, Jp) if len(Jp) else np.zeros((0, 2))
+        J = [A] + [("J", i) for i in range(len(Jp))] + [B]
+        pts: list = []
+
+        def at(key, Juv=Juv, pts=pts):
+            if isinstance(key, tuple):
+                return Juv[key[1]] if key[0] == "J" else pts[key[1]]
+            return uv[key]
+
+        quads, trias, notes, past, bad = [], [], [], 0, ""
+        for k, (ch, cc, _U) in enumerate(parts):
+            line = J[::-1] if k == 0 else J
+            if cc is None:
+                loop = list(ch) + line[1:-1]
+                got = _gmsh_fill([[(x, at(x)) for x in loop]], None)
+                if got is None:
+                    bad = f"side {k + 1} (three-sided) could not be filled"
+                    break
+                new_uv, Qk, Tk = got
+                b0 = len(pts)
+                pts.extend(np.asarray(u, dtype=float) for u in new_uv)
+
+                def key(x, b0=b0):
+                    return ("ring", b0 + x[1]) if isinstance(x, tuple) and x[0] == "new" else x
+                quads += [[key(x) for x in q] for q in Qk]
+                trias += [[key(x) for x in t] for t in Tk]
+                notes.append(f"side {k + 1}: three-sided, filled free ({len(Qk)} quads, {len(Tk)} triangles)")
+                continue
+            i, j = cc
+            sides = [ch[:i + 1], ch[i:j + 1], ch[j:], line]
+            got = _lay_best(sides, at, pts)
+            if isinstance(got, str):
+                bad = f"side {k + 1}: {got}"
+                break
+            quads += got[0]
+            trias += got[1]
+            past += _flat_past(at, got[0], got[1])
+            notes.append(f"side {k + 1}: {_rows_note(got[2])}")
+        if bad:
+            why = bad
+            continue
+        score = (past, len(trias))
+        if best is None or score < best[0]:
+            best = (score, n, Jp, list(pts), quads, trias, notes)
+        if score == (0, 0) or (past == 0 and n == cand[0]):
+            break
+    if best is None:
+        return ToolResult(False, mesh, note=f"junction rows: {why}; nothing changed")
+    _s, n, Jp, pts, quads, trias, notes = best
+    P = _lift(mesh, uv, tris, np.asarray(pts).reshape(-1, 2)) if pts else np.zeros((0, 3))
+    if len(P):
+        P = cad.project(P)
+    P = np.vstack([Jp.reshape(-1, 3), P])
+    n0, nJ = len(X), len(Jp)
+
+    def idx(key):
+        if isinstance(key, tuple):
+            return n0 + key[1] if key[0] == "J" else n0 + nJ + key[1]
+        return int(key)
+
+    fin, why = _finish(mesh, cad, reg, P, [[idx(k) for k in q] for q in quads], [[idx(k) for k in t] for t in trias],
+                       n_fixed=nJ)
+    if fin is None:
+        return ToolResult(False, mesh, note=f"junction rows: {why}; nothing changed")
+    out, new_ids, remap, P = fin
+    return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, set(lp), remap),
+                      on_cad_gap_mm=_gap(cad, P),
+                      note=f"{len(reg)} elements over two faces redone together: the line between them laid as one "
+                           f"mesh line of {n} elements " + ("on the CAD line" if on_line else
+                                                            "(no CAD line found: along the old face boundary)")
+                           + f" (it had {len(path) - 1} staircase edges); " + "; ".join(notes))
+
+
 def _gap(cad, P: np.ndarray) -> float | None:
     if cad is None:
         return None
@@ -2610,6 +2871,14 @@ REGION_TOOLS: dict[str, dict] = {
                                       "about": "which side may change its node count (None: none)"}},
         "own_face": True,
         "run": _strip_rows},
+    "junction_rows": {
+        "description": "Redo an area over two mid-surface faces TOGETHER across the kept line between them: the line "
+                       "is laid again as one mesh line on the CAD line, its nodes re-split to one count that suits "
+                       "both sides, and rows are laid on both sides from it out to the area's edge, so they meet at "
+                       "the same nodes and run straight through. A side that is not four-sided is filled free.",
+        "args": {"region": _REGION},
+        "own_face": True,
+        "run": _junction_rows},
     "remesh_free": {
         "description": "Refill any area with mostly quads, its edge nodes kept where they are.",
         "args": {"region": _REGION, "size_mm": {"type": "float | None", "default": None, "range": "> 0",
@@ -2698,11 +2967,18 @@ def _per_face(mesh: ShellMesh, cad, name: str, args: dict, reg: frozenset[int], 
     conn = _conn(mesh)
     X = mesh.xyz
     ids = sorted(reg)
+    jr_why = ""
     if by_face:
         F = np.asarray(cad.faces_at(np.asarray([X[conn[e]].mean(axis=0) for e in ids]))).ravel()
         face = dict(zip(ids, (int(f) for f in F), strict=True))
         if len(set(face.values())) < 2:
             return None
+        if name == "remesh_rows" and len(set(face.values())) == 2:
+            # (two faces: both sides together across one re-laid line first; face part by face part only if not)
+            jr = _junction_rows(mesh, cad, {"region": Region(reg)})
+            if jr.ok and jr.frozen_ok:
+                return jr
+            jr_why = f" (both faces together first: {jr.note})"
     else:
         face = dict.fromkeys(ids, 0)
     # (the parts: per face, each piece joined edge to edge)
@@ -2774,7 +3050,7 @@ def _per_face(mesh: ShellMesh, cad, name: str, args: dict, reg: frozenset[int], 
         else:
             notes.append(f"{what} {i + 1} ({len(part)} el) left as it was: {res.note}")
     if not done:
-        return ToolResult(False, mesh, note=f"no {what} could be redone: " + " | ".join(notes))
+        return ToolResult(False, mesh, note=f"no {what} could be redone: " + " | ".join(notes) + jr_why)
     touched = sorted(int(x) for x in cur.groups["__new__"])
     g = {k: v for k, v in cur.groups.items() if not (k.startswith("__part") or k == "__new__")}
     fl = getattr(cur, "_flip", None)
@@ -2786,7 +3062,7 @@ def _per_face(mesh: ShellMesh, cad, name: str, args: dict, reg: frozenset[int], 
     head = (f"across {len(parts)} face parts, the feature line between them kept as a mesh line"
             + (f" ({snapped} junction nodes put onto it)" if snapped else "") if by_face else
             f"the region is {len(parts)} pieces that share no edge; each redone on its own")
-    return ToolResult(True, out, touched=touched, frozen_ok=frozen_ok, note=head + ": " + " | ".join(notes))
+    return ToolResult(True, out, touched=touched, frozen_ok=frozen_ok, note=head + ": " + " | ".join(notes) + jr_why)
 
 
 def _gap_was(mesh: ShellMesh, cad, out: ShellMesh, touched, h: float) -> float:

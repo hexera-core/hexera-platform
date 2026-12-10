@@ -152,7 +152,7 @@ def test_a_refill_stays_on_one_face_unless_told_and_the_gap_is_measured_between_
     both = RT.apply_tool(mesh, cad, "remesh_free", {"region": tri_ids, "cross_features": True})
     assert both.ok and "kept to one" not in both.note
     rows = RT.apply_tool(mesh, cad, "remesh_rows", {"region": tri_ids, "cross_features": True})
-    assert rows.ok and rows.frozen_ok and "2 face parts" in rows.note, rows.note
+    assert rows.ok and rows.frozen_ok and "two faces redone together" in rows.note, rows.note
     assert rows.after["trias"] == 0, rows.note
     for e in rows.touched:                           # (no new element runs across the feature line at x = 5)
         x = rows.mesh.xyz[RT._conn(rows.mesh)[e]][:, 0]
@@ -406,6 +406,50 @@ def test_a_hole_where_two_faces_meet_keeps_its_rim_whole():
     res = RT.apply_tool(mesh, _SplitAt5((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
     assert res.ok and res.frozen_ok, res.note
     assert "not a whole loop" not in res.note
+
+
+class _TwoFacesLine(_TwoFaces):
+    """_TwoFaces with its feature line: the line x = 5."""
+
+    def to_line(self, P, fa, fb):
+        Q = np.atleast_2d(np.asarray(P, dtype=float)).copy()
+        Q[:, 0] = 5.0
+        return Q
+
+
+def _ragged(nx=10, ny=6):
+    """An nx x ny mm plate of triangles whose inside nodes sit half a cell off the line x = 5 (a ragged staircase
+    between the two faces' elements, as a mesh that did not follow the line has it)."""
+    from scipy.spatial import Delaunay
+    rng = np.random.default_rng(3)
+    pts = ([(float(i), 0.0) for i in range(nx + 1)] + [(float(i), float(ny)) for i in range(nx + 1)]
+           + [(0.0, float(j)) for j in range(1, ny)] + [(float(nx), float(j)) for j in range(1, ny)]
+           + [(i + 0.5, j + 0.15 * rng.standard_normal()) for i in range(nx) for j in range(1, ny)])
+    xy = np.asarray(pts)
+    tri = Delaunay(xy).simplices
+    k = len(tri)
+    return ShellMesh(xyz=np.column_stack([xy, np.zeros(len(xy))]), quads=np.zeros((0, 4), dtype=np.int64),
+                     trias=np.asarray(tri, dtype=np.int64), wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+
+
+def test_junction_rows_lay_the_line_again_and_rows_run_straight_through_it():
+    mesh = _ragged()
+    cad = _TwoFacesLine((0, 0, 0), (0, 0, 1))
+    ids = list(range(mesh.n_elements))
+    res = RT.apply_tool(mesh, cad, "junction_rows", {"region": ids})
+    assert res.ok and res.frozen_ok, res.note
+    assert "line between them laid as one mesh line of 6 elements on the CAD line" in res.note, res.note
+    assert res.after == {"quads": 60, "trias": 0}, res.note
+    X = res.mesh.xyz
+    on = [v for v in range(len(X)) if abs(X[v][0] - 5.0) < 1e-9]
+    assert len(on) == 7, len(on)                        # (the line: its two frozen ends and 5 new nodes on it)
+    for c in RT._conn(res.mesh):                        # (no element runs across the line)
+        assert X[c][:, 0].max() <= 5.0 + 1e-9 or X[c][:, 0].min() >= 5.0 - 1e-9
+    # (remesh_rows with cross_features does the same: both faces together first)
+    rows = RT.apply_tool(mesh, cad, "remesh_rows", {"region": ids, "cross_features": True})
+    assert rows.ok and "two faces redone together" in rows.note, rows.note
+    one = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "junction_rows", {"region": ids})
+    assert not one.ok and one.mesh is mesh and "one mid-surface face" in one.note
 
 
 def test_rows_when_both_pairs_of_sides_differ_cut_the_area_in_two_blocks():
