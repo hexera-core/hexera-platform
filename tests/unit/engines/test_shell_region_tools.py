@@ -945,6 +945,29 @@ def test_panel_only_returns_why_the_panel_grid_was_refused_and_no_zone(monkeypat
     assert np.array_equal(res.mesh.xyz, mesh.xyz) and len(res.mesh.trias) == len(mesh.trias)
 
 
+def test_a_tube_wall_lies_flat_as_the_ring_its_ends_bound_and_keeps_its_cells_square():
+    R, L, na, nz = 10.0, 20.0, 36, 10
+    X = np.asarray([(R * np.cos(2 * np.pi * i / na), R * np.sin(2 * np.pi * i / na), L * j / nz)
+                    for j in range(nz + 1) for i in range(na)], dtype=float)
+    Q = [[j * na + i, j * na + (i + 1) % na, (j + 1) * na + (i + 1) % na, (j + 1) * na + i]
+         for j in range(nz) for i in range(na)]
+    conn = [list(q) for q in Q]
+    reg = frozenset(range(len(conn)))
+    loops = RT._loops(conn, reg)
+    uv = RT._tube_uv(X, conn, reg, loops)
+    assert uv is not None and len(loops) == 2
+    rr = sorted(float(np.mean([np.linalg.norm(uv[v]) for v in lp])) for lp in loops)
+    assert abs(rr[1] / rr[0] - np.exp(L / R)) < 0.05 * np.exp(L / R)
+    # (conformal: every flat cell's corners near square, as on the tube)
+    P = np.asarray([[uv[v] for v in q] for q in conn])
+    assert RT._quad_worst(P) < 6.0                    # (half a 10 degree step: straight chords of the ring)
+    # (a flat plate is no tube)
+    Xp = X.copy()
+    Xp[:, 2] = 0.0
+    Xp[:, :2] = np.asarray([(i, j) for j in range(nz + 1) for i in range(na)], dtype=float)
+    assert RT._tube_uv(Xp, conn, reg, loops) is None
+
+
 def test_every_hole_of_the_panel_gets_its_washer_on_the_same_grid():
     mesh, firsts = _holes_plate(25, 15, [(5.5, 7.5, 1.2, 20), (12.5, 7.0, 0.8, 14), (19.5, 8.5, 2.0, 36)])
     res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": [firsts[1]]})

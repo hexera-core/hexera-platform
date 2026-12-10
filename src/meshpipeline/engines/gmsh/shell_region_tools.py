@@ -2647,6 +2647,8 @@ def _polar_grid(O: np.ndarray, outer: list[int], hub: list[int], uv, holes, ee_a
 #: the washer on the panel's grid: the grid's nodes up to this many cells out from the washer's box bend to meet its
 #: circle (the collar); beyond them the grid stays straight and unsmoothed
 COLLAR_CELLS = 3
+#: a ring panel's count change spread over at most this many rows of its grid when one row is not enough
+POLAR_CHANGE_ROWS = 3
 #: ... this many of the best-proportioned boxes of each hole are laid and looked at
 WASHER_TRIES = 20
 #: ... the washer's width, in the panel's element size, when the user gives none (a hand-made washer's: about one
@@ -2982,6 +2984,55 @@ def _washers_lay(G: np.ndarray, boxes: list, inside: set, Nu: int, Nv: int, fixe
     return targets, moved, min(pairs)[1]
 
 
+#: a panel is a tube's wall when its nodes lie this close (share of the radius) to one cylinder
+TUBE_FIT = 0.03
+
+
+def _tube_uv(X: np.ndarray, conn, reg: frozenset[int], loops) -> dict | None:
+    """A tube's wall (a panel whose two biggest loops both run right round one cylinder its nodes lie on): its flat
+    map as the ring those ends bound - each node at angle theta round the axis and radius exp(z / R) along it, a
+    conformal map, so a round hole stays round - or None when the panel is not a tube."""
+    if len(loops) < 2:
+        return None
+    nodes = sorted({v for e in reg for v in conn[e]})
+    P = X[nodes]
+    nr = []
+    for e in reg:
+        c_ = X[conn[e]]
+        n_ = np.cross(c_[2] - c_[0], c_[-1] - c_[1])
+        ln = float(np.linalg.norm(n_))
+        if ln > 0:
+            nr.append(n_ / ln)
+    if len(nr) < 8:
+        return None
+    N = np.asarray(nr)
+    w_, V_ = np.linalg.eigh(N.T @ N)
+    ax = V_[:, 0]                                  # (the axis: square to every normal)
+    if w_[0] > 0.02 * w_[2]:
+        return None
+    e1 = V_[:, 2]
+    e2 = np.cross(ax, e1)
+    Q = np.column_stack([(P - P.mean(axis=0)) @ e1, (P - P.mean(axis=0)) @ e2])
+    # (the axis's foot: the circle best through the nodes in the plane square to it)
+    A = np.column_stack([2 * Q, np.ones(len(Q))])
+    sol, *_r = np.linalg.lstsq(A, (Q ** 2).sum(axis=1), rcond=None)
+    c2 = sol[:2]
+    rad = np.linalg.norm(Q - c2, axis=1)
+    R = float(rad.mean())
+    if R <= 0 or float(rad.std()) > TUBE_FIT * R:
+        return None
+    th = np.arctan2(Q[:, 1] - c2[1], Q[:, 0] - c2[0])
+    z = (P - P.mean(axis=0)) @ ax
+    at = dict(zip(nodes, range(len(nodes)), strict=True))
+    big = sorted(loops, key=len)[-2:]
+    for lp in big:
+        t_ = np.unwrap(th[[at[v] for v in lp] + [at[lp[0]]]])
+        if abs(abs(t_[-1] - t_[0]) - 2 * math.pi) > 0.1:
+            return None                            # (an end that does not run right round the axis)
+    rr = np.exp((z - z.min()) / R)
+    return {v: np.array([rr[k] * math.cos(th[k]), rr[k] * math.sin(th[k])]) * R for v, k in at.items()}
+
+
 def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
     """The WHOLE-PANEL grid (the founder's layout): the hole's panel - its face part, out to its feature lines or free
     edges - laid again as one grid whose rows run straight across it; every hole of the panel set in a box of that
@@ -3001,6 +3052,10 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
     loops = _loops(conn, reg)
     rim_set = set(rim)
     uv, tris = _flatten(mesh, reg)
+    tube = _tube_uv(X, conn, reg, loops)
+    if tube is not None:
+        # (a tube's wall: laid flat as the ring its two ends bound - a map that keeps its holes round)
+        uv = tube
     Ls = [np.asarray([uv[v] for v in lp]) for lp in loops]
     areas = [_flat_area(P) for P in Ls]
     io = int(np.argmax(np.abs(areas)))
@@ -3246,17 +3301,47 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
     strips = 0
     if polar_strip is not None:
         # (a ring panel's count change: the ring of cells between the grid and the far loop, cut open at the seam,
-        # laid as one all-quad row)
+        # laid as one all-quad row - or, where one row leaves cells past Nastran's limits, spread over the grid's
+        # nearest rows too, up to POLAR_CHANGE_ROWS, never through a washer's box)
         far, far_l = polar_strip
-        jr = Nv if far == "out" else 0
-        ring_k = [K[i, jr] for i in range(Nu + 1)]
-        if far == "out":
-            sides_ = [ring_k, [ring_k[-1], far_l[0]], list(reversed(far_l + [far_l[0]])), [far_l[0], ring_k[0]]]
-        else:
-            sides_ = [far_l + [far_l[0]], [far_l[0], ring_k[-1]], ring_k[::-1], [ring_k[0], far_l[0]]]
-        got = _strip_lay(sides_, at, pts)
-        if got is None:
+        box_rows = {j for b in boxes for j in range(b[4], b[4] + b[6] + 1)}
+        n0_ = len(pts)
+        best_s = None
+        for k in range(1, POLAR_CHANGE_ROWS + 1):
+            if k > Nv:
+                break
+            jr = Nv - (k - 1) if far == "out" else k - 1
+            gone = range(jr, Nv) if far == "out" else range(0, jr)
+            if any(j in box_rows for j in list(gone) + [jr]) and k > 1:
+                break
+            ring_k = [K[i, jr] for i in range(Nu + 1)]
+            if far == "out":
+                seam = [K[0, j] for j in range(jr, Nv + 1)] + [far_l[0]]
+                sides_ = [ring_k, seam, list(reversed(far_l + [far_l[0]])), seam[::-1]]
+            else:
+                seam = [far_l[0]] + [K[0, j] for j in range(0, jr + 1)]
+                sides_ = [far_l + [far_l[0]], seam, ring_k[::-1], seam[::-1]]
+            del pts[n0_:]
+            if k == 1:
+                got = _strip_lay(sides_, at, pts)
+            else:
+                got = _lay_best(sides_, at, pts, split=False)
+                got = None if isinstance(got, str) else got
+            if got is None:
+                continue
+            n_p = _flat_past(at, got[0], got[1])
+            if best_s is None or n_p < best_s[0]:
+                best_s = (n_p, got, list(pts[n0_:]), set(gone))
+            if n_p == 0:
+                break
+        del pts[n0_:]
+        if best_s is None:
             return "the ring panel's count change does not fit in one row"
+        _n, got, new_pts, gone = best_s
+        pts.extend(new_pts)
+        if gone:
+            drop_ = {(K[i, j], K[i + 1, j], K[i + 1, j + 1], K[i, j + 1]) for i in range(Nu) for j in gone}
+            quads = [q for q in quads if tuple(q) not in drop_]
         quads += got[0]
         trias += got[1]
         strips += 1
