@@ -102,17 +102,19 @@ CFD_TOOLS: dict[str, dict] = {
         "use_when": "a few poor cells (non-orthogonal, skewed) where sizes and layers are right",
         "args": {"metric": {"type": "str | None", "about": "non_orthogonality | skewness | aspect_ratio | (empty: worst)"}}},
     "refine_box": {
-        "description": f"Split the cells in the section's box in place, every untouched cell kept exactly "
-                       f"(engines/cfd_local_refine: hexahedra into 8, other core cells cut in three directions; 2:1 "
-                       f"at the box's edge; layer cells and a ring round them never touched; refused if checkMesh "
-                       f"gets worse). Each level halves the cells once. Cannot move the wall or coarsen. [{LOCAL}]",
+        "description": f"Make the cells in the section's box smaller in place, every cell outside kept exactly "
+                       f"(engines/cfd_local_refine.local_refine: hexahedra and prisms off the wall split into 8 with "
+                       f"2:1 at the box's edge; a tetrahedral region is cut out and re-filled finer, its skin kept; "
+                       f"wall-layer cells never touched; undone unless checkMesh, non-orthogonality and skewness "
+                       f"stay within limits). Each level halves the cell size once. Cannot move the wall or "
+                       f"coarsen. [{LOCAL}]",
         "use_when": "a volume region (not the wall itself) needs smaller cells: a gap's middle, a wake, a size jump "
                     "in the core, round a body",
         "args": {"levels": {"type": "int | None", "range": "1-2", "default": 1,
                             "about": "times the cells are halved"}}},
     "refine_near_patch": {
-        "description": f"Split the core cells within a distance of the section's wall patch, the same way as "
-                       f"refine_box (the layer cells and a ring round them are left as they are). [{LOCAL}]",
+        "description": f"Make the core cells within a distance of the section's wall patch smaller, the same way "
+                       f"as refine_box (the layer cells are left as they are). [{LOCAL}]",
         "use_when": "the cells just off a wall, past its layers, are too coarse along a whole patch",
         "args": {"distance_mm": {"type": "float | None", "range": "0.001-100000",
                                  "about": "how far from the patch, mm (default: 3 local cells)"},

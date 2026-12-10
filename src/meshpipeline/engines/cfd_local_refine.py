@@ -1055,9 +1055,9 @@ def _refine(case: Path, region: dict, out: Path, run, *, unit_mm: float, label: 
                    "after": cell_figures(after, {"ring": np.r_[base[ring], gk], "split": kids})}
     fb, fa = res.checks_before.get("failed"), res.checks_after.get("failed")
     no_verdict = fb is None or fa is None
-    worse = not no_verdict and fa > fb
     count_ok = after.n_cells == int(nchild.sum())
-    res.ok = res.frozen_ok and not worse and not no_verdict and count_ok
+    keep, reasons = keep_verdict(res.checks_before, res.checks_after, changed_beyond=elsewhere)
+    res.ok = keep and res.frozen_ok and count_ok
     res.mesh = str(out)
     res.note = (f"{len(red)} cells split into 8 each"
                 + (f" ({res.closure_added} of them added to close the transition)" if res.closure_added else "")
@@ -1067,10 +1067,10 @@ def _refine(case: Path, region: dict, out: Path, run, *, unit_mm: float, label: 
                 + (f", {ring_changed} of them changed shape" if ring_changed else "")
                 + f"; {elsewhere} cells changed beyond the ring"
                 + f"; checkMesh failed checks {fb} -> {fa}."
-                + (" Refused: more failed checks than before." if worse else "")
-                + (" Refused: checkMesh gave no verdict ("
+                + ("" if keep else " Not kept: " + "; ".join(reasons) + ".")
+                + (" (checkMesh: "
                    + "; ".join(x for x in (res.checks_before.get("error"), res.checks_after.get("error")) if x)[:200]
-                   + ")." if no_verdict else "")
+                   + ")" if no_verdict else "")
                 + ("" if res.frozen_ok else " Refused: cells outside the split changed.")
                 + ("" if count_ok else f" Refused: the cell count came out {after.n_cells}."))
     if why.get("added_for_2to1") or why.get("dropped_for_2to1"):
@@ -1189,6 +1189,41 @@ def cell_figures(v: VolumeMesh, groups: dict) -> dict:
     return out
 
 
+#: a region whose cells to make smaller are at least this share tetrahedra is re-filled, not split (the 1:8 tet
+#: split fails the keep rule: see CONFORMING)
+REFILL_TET_SHARE = 0.5
+
+
+def local_refine(case, region: dict, out_case, run, *, levels: int = 1, unit_mm: float = 1000.0) -> LocalResult:
+    """The refine_box / refine_near_patch tool: split hexahedra and prisms off the wall, or re-fill a tetrahedral
+    region (cfd_local_refill), `levels` times halving the size. Never raises."""
+    try:
+        v = from_polymesh(Path(case), unit_mm=unit_mm)
+        if v is None:
+            return LocalResult(ok=False, note="the mesh could not be read")
+        tet = tet_cells(v)
+        sel = region_cells(v, region)
+        layer = layer_cells(v, None)
+        cand = sel[~layer[sel]]
+        share = float(tet[cand].mean()) if len(cand) else 0.0
+        del v
+        if share >= REFILL_TET_SHARE:
+            from meshpipeline.engines import cfd_local_refill as RF
+            return RF.refill(case, region, out_case, run, unit_mm=unit_mm, factor=0.5 ** max(1, int(levels)))
+        res = refine(case, region, out_case, run, unit_mm=unit_mm)
+        for _k in range(1, max(1, int(levels))):
+            if not res.ok:
+                break
+            nxt = refine(res.mesh, region, Path(str(out_case) + f"_l{_k + 1}"), run, unit_mm=unit_mm)
+            if not nxt.ok:
+                break
+            res = nxt
+        return res
+    except Exception as exc:  # noqa: BLE001 - a local tool never ends a run
+        logger.warning("local_refine failed", exc_info=True)
+        return LocalResult(ok=False, note=f"the local refinement stopped: {exc}")
+
+
 #: rounds of smoothing of the split zone's new inner points (0: none). Measured 2026-12-10: 8 rounds made the
 #: worst angle worse (conforming 73.6 -> 77.3), so it is off
 SMOOTH_ITERS = 0
@@ -1197,7 +1232,7 @@ SMOOTH_ITERS = 0
 CHECK = "checkMesh -constant"
 
 
-__all__ = ["CHECK", "LocalResult", "RULE", "Split", "cell_figures", "cell_shapes", "green_fill", "keep_verdict", "smooth_split", "zone_fill", "changed_elsewhere", "frozen_check", "layer_cells", "parse_check",
+__all__ = ["CHECK", "LocalResult", "RULE", "Split", "cell_figures", "cell_shapes", "green_fill", "keep_verdict", "local_refine", "smooth_split", "zone_fill", "changed_elsewhere", "frozen_check", "layer_cells", "parse_check",
            "pick_cells", "refine", "region_cells", "prism_cells", "split_cells", "tet_cells", "write_cell_set", "write_split"]
 
 
