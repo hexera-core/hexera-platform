@@ -3182,6 +3182,9 @@ def _o_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
     m0 = max(ZONE_RIM_MIN, 4 * math.ceil(ZONE_RIM_KEEP * n / 4))
     mt = max(m0, 4 * int(round(per / (ZONE_RIM_SIZE * h_out) / 4)))
     cap = max(mt + 4, int(per / (ZONE_RIM_FINEST * h_out)))
+    if args.get("rim_count"):                     # (the user's own count for this rim, e.g. "finer at this hole")
+        mt = int(args["rim_count"])
+        m0, cap = max(4, mt - 4), mt + 4
     need = rings * per / mt + 0.5 * h_out
     for S, lp, O, ci in cands:
         M = len(lp)

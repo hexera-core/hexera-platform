@@ -651,3 +651,14 @@ def test_a_hole_on_a_narrow_floor_takes_its_small_loops_count():
     assert opts[0] == ([3, 4, 3, 6], 0.0)
     # (much further apart, it does not: a far loop never sets a fine rim)
     assert all(m != [6, 8, 6, 8] for m, _w in RT._zone_rims([6, 8, 6, 8], 8, 8, 40))
+
+
+def test_hole_zone_takes_the_users_own_rim_count():
+    # ("finer at this hole": the user's rim count is kept within one step of 4 either way)
+    mesh, r0 = _round_hole_plate(fan_rows=False)
+    for want in (16, 28):
+        res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                            {"hole": [r0], "rings": 2, "rim_count": want})
+        assert res.ok and res.frozen_ok and "hole zone" in res.note, res.note
+        rim_n = int(re.search(r"rim laid again with (\d+) divisions", res.note).group(1))
+        assert want - 4 <= rim_n <= want + 4, res.note
