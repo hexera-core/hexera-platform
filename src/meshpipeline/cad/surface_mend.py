@@ -1409,10 +1409,11 @@ def _try(sewn, k: int, new, old, band: float, nbr: int, tol_join: float, length_
 
 
 def _close_one(here, p, e, k: int, nbr: int, gap: float, allowed: float, look: float,
-               last: bool = False, said: dict | None = None):
+               last: bool = False, said: dict | None = None, only: str | None = None):
     """SURF-12: one side of one place: face k's edge e, `gap` from face nbr. Extended (and cut where it meets its
     neighbour), trimmed back, or moved, the first that passes: (the new Sewn or None, why not, how, how far it
-    moved). `said`: filled with what the words need beyond that (a hole's faces round it, "round")."""
+    moved). `said`: filled with what the words need beyond that (a hole's faces round it, "round"). `only`: one rung
+    of RUNGS alone is tried (SURF-21: congruent places take the same one)."""
     from meshpipeline.cad import midsurface as ms
     from meshpipeline.cad import surface_clean as sc
     from meshpipeline.cad import surface_model as sm
@@ -1462,14 +1463,14 @@ def _close_one(here, p, e, k: int, nbr: int, gap: float, allowed: float, look: f
         # THE LAST WAYS, once both faces' own continuations, trims and moves have failed (a new face, or both
         # faces changed): 1d and 1c
         # 1d. BOTH CONTINUED: a corner both faces stop short of - each continued alone lands beside the other's edge
-        if not step and na is not None and nb0 is not None and \
+        if only in (None, "both") and not step and na is not None and nb0 is not None and \
                 abs(float(np.dot(na, nb0))) <= math.cos(math.radians(SAME_SIDE_DEG)):
             bgot, _bwhy, width = _with_both(here, p, gap, allowed, fit)
             if bgot is not None and gone(bgot):
                 return bgot, "", "extended both to meet each other and trimmed where they cross", width
         # 1c. FILLED: two faces running on into each other (a fillet and the panel beside it) leave a strip between their
         # free edges, tapering along the edge - a new face spans it (_with_fill); neither face is moved
-        if in_plane and not step and na is not None and nb0 is not None and \
+        if only in (None, "filled") and in_plane and not step and na is not None and nb0 is not None and \
                 abs(float(np.dot(na, nb0))) > math.cos(math.radians(SAME_SIDE_DEG)):
             fgot, fwhy, width, _who = _with_fill(here, p, allowed, look)
             if fgot is not None and not gone(fgot):
@@ -1482,7 +1483,8 @@ def _close_one(here, p, e, k: int, nbr: int, gap: float, allowed: float, look: f
         # a twentieth of a millimetre filled with a face of its own meshes to slivers that do not join (12 Nov: 70 free
         # mesh edges more on a look-alike whose 0.05 mm place the stitching had closed)
         rule = sc.GAP_RULE * here.tol
-        hgot, hwhy, width, round_ = _with_hole(here, p, allowed) if gap > rule else (None, "", gap, [])
+        hgot, hwhy, width, round_ = (_with_hole(here, p, allowed) if gap > rule and only in (None, "hole")
+                                     else (None, "", gap, []))
         before = {tuple(map(tuple, x["pairs"])) for x in bp}
         for _more in range(HOLE_CHAIN):
             # a face between two holes (a sliver both its free edges are on): the first hole filled leaves its
@@ -1510,7 +1512,7 @@ def _close_one(here, p, e, k: int, nbr: int, gap: float, allowed: float, look: f
     # the cheapest change that keeps the part's shape first: the face continued or cut back along its own surface
     # (1, 2); only then its edge moved onto its neighbour (3)
     # 1. EXTENDED along its own surface, and cut where it meets its neighbour
-    if got is None and not step:
+    if got is None and not step and only in (None, "extended"):
         ext = _extended(a, e, EXTEND_PAST * gap, fit)
         if ext is None:
             why = why or "the face could not be continued on its own surface past that edge"
@@ -1553,7 +1555,7 @@ def _close_one(here, p, e, k: int, nbr: int, gap: float, allowed: float, look: f
                         got, why = None, why or "the change would not leave less open"
     # 1b. CONTINUED BY A TANGENT STRIP where the face's own surface does not run on (or its continuation does not
     # reach): an edge stopping short of a face at an angle - a wall's foot short of a sheet - only
-    if got is None and not step and na is not None and nb0 is not None and \
+    if got is None and not step and only in (None, "strip") and na is not None and nb0 is not None and \
             abs(float(np.dot(na, nb0))) <= math.cos(math.radians(SAME_SIDE_DEG)):
         sgot, swhy, width = _with_strip(here, p, e, k, nbr, gap, band, look)
         if sgot is not None and not less_open(sgot):
@@ -1564,7 +1566,7 @@ def _close_one(here, p, e, k: int, nbr: int, gap: float, allowed: float, look: f
     if got is not None:
         return got, "", how, changed
     # 2. TRIMMED back to the neighbour's edge (an overlap: the face runs over its neighbour)
-    if got is None:
+    if got is None and only in (None, "trimmed"):
         eb = [m[0] for m in p["_members"] if m[1] == nbr]
         if eb:
             wall = _wall(max(eb, key=ms._length), b, 10.0 * max(gap, here.tol))
@@ -1584,7 +1586,7 @@ def _close_one(here, p, e, k: int, nbr: int, gap: float, allowed: float, look: f
         return got, "", how, changed
     # 3. MOVED: the two faces sewn alone at the gap (a step, a corner off its neighbour's corner), each edge moved by
     # at most the gap
-    if got is None and not in_plane:
+    if got is None and not in_plane and only in (None, "moved"):
         rows = [r for r in sc._couples(sm.Sewn([a, b], ["a", "b"], [[0, 1]], here.tol, here.diag), 1.5 * gap)[1]
                 if not r["bad"]]
         if rows:
@@ -1702,6 +1704,65 @@ def _open(s, look: float) -> list[dict]:
     return got
 
 
+#: SURF-21: CONGRUENT PLACES, ONE DECISION. Places of the same shape (the three tips of a propeller) take the same
+#: rung: the first of RUNGS that closes every one of them is the only one tried on each. Before, the trim (rung 2)
+#: closed one blade's tip by the luck of a cut along an edge lying on the cutting wall, and the other two blades' tips
+#: were filled - the same place, two different decisions. No rung common to all: each place as before (said).
+CONGRUENT_SAME = True
+RUNGS = ("extended", "strip", "trimmed", "moved", "both", "filled", "hole")
+_LAST_RUNGS = ("both", "filled", "hole")
+
+
+def _sides_of(p) -> list[tuple]:
+    from meshpipeline.cad import midsurface as ms
+
+    sides: dict[int, tuple] = {}
+    for m in sorted(p["_members"], key=lambda m: (-ms._length(m[0]), m[1])):
+        sides.setdefault(m[1], m)
+    return list(sides.values())[:2]
+
+
+def _shape_key(here, p) -> tuple:
+    """What two places must share to be congruent: the gap, their edges' lengths, their faces' areas (sorted)."""
+    from meshpipeline.cad import midsurface as ms
+
+    return (float(p["gap_mm"]), sorted(ms._length(m[0]) for m in p["_members"]),
+            sorted(ms._area(here.faces[m[1]]) for m in p["_members"]))
+
+
+def _congruent(here, p, q) -> bool:
+    a, b = _shape_key(here, p), _shape_key(here, q)
+    tol = here.tol
+    if abs(a[0] - b[0]) > 2.0 * tol or len(a[1]) != len(b[1]):
+        return False
+    if any(abs(x - y) > 10.0 * tol for x, y in zip(a[1], b[1], strict=True)):
+        return False
+    return all(abs(x - y) <= 1e-3 * max(x, y, 1e-300) for x, y in zip(a[2], b[2], strict=True))
+
+
+def _rung_closes(here, p, rung: str, reach: float, look: float) -> bool:
+    """Whether `rung` alone closes place p on `here` (either side, as _mend tries them)."""
+    gap = float(p["gap_mm"])
+    if gap > reach:
+        return False
+    sides = _sides_of(p)
+    if not sides:
+        return False
+    if rung in _LAST_RUNGS:
+        e, k, _g, nbr = sides[0]
+        return _close_one(here, p, e, k, nbr, gap, reach, look, last=True, said={}, only=rung)[0] is not None
+    return any(_close_one(here, p, e, k, nbr, gap, reach, look, only=rung)[0] is not None
+               for e, k, _g, nbr in sides)
+
+
+def _common_rung(here, group: list, reach: float, look: float) -> str | None:
+    """SURF-21: the first rung that closes every place of a congruent group, or None."""
+    for rung in RUNGS:
+        if all(_rung_closes(here, q, rung, reach, look) for q in group):
+            return rung
+    return None
+
+
 def _mend(sewn, mm: float, reach: float, reach_from: str, look: float) -> tuple[Any, dict]:
     """mend()'s rounds (SURF-12), with its searches kept (_open)."""
     from meshpipeline.cad import midsurface as ms
@@ -1709,6 +1770,7 @@ def _mend(sewn, mm: float, reach: float, reach_from: str, look: float) -> tuple[
     done: list[dict] = []
     left: list[dict] = []
     tried: set = set()
+    chosen: dict = {}            # SURF-21: place -> (the rung its congruent group takes, how many in the group)
     here = sewn
 
     def places_of(s) -> list[dict]:
@@ -1737,7 +1799,24 @@ def _mend(sewn, mm: float, reach: float, reach_from: str, look: float) -> tuple[
             sides.setdefault(m[1], m)
         got, how, changed, steps = None, "", gap, []
         said: dict[str, Any] = {}
+        rung = None
+        if CONGRUENT_SAME:
+            key_p = tuple(map(tuple, p["pairs"]))
+            if key_p not in chosen:
+                group = [q for q in places if _congruent(here, p, q)]
+                if len(group) > 1:
+                    common = _common_rung(here, group, reach, look)
+                    for q in group:
+                        chosen[tuple(map(tuple, q["pairs"]))] = (common, len(group))
+            rung, n_same = chosen.get(key_p, (None, 1))
+            if n_same > 1:
+                row["congruent"] = {"places": n_same, "rung": rung or "none common: each its own"}
+        if sides:
+            _e0, k0, _g0, n0 = next(iter(sides.values()))
+            row["faces"] = [here.names[k0], here.names[n0]]
         for e, k, _g, nbr in list(sides.values())[:2]:
+            if rung in _LAST_RUNGS:
+                break
             # the reach is the gap's own limit, whichever face changes: a gap under one element is closed (the face's
             # own width no longer holds it back - 12 Nov: 5 of a stamped training part's 8 places, beside 4 mm fillet
             # strips, were left for being wider than half a strip)
@@ -1746,15 +1825,16 @@ def _mend(sewn, mm: float, reach: float, reach_from: str, look: float) -> tuple[
             if gap > allowed:
                 steps.append(f"{here.names[k]}: the gap is wider than the {allowed * mm:.2g} mm that may be closed")
                 continue
-            got, why, how, changed = _close_one(here, p, e, k, nbr, gap, allowed, look)
+            got, why, how, changed = _close_one(here, p, e, k, nbr, gap, allowed, look, only=rung)
             if got is not None:
                 break
             steps.append(f"{here.names[k]}: {why}")
-        if got is None and sides and gap <= reach:
+        if got is None and sides and gap <= reach and (rung is None or rung in _LAST_RUNGS):
             # neither face's own change closes it: the last ways (a sliver filled, a corner's both faces continued),
             # tried once for the place; their reason, when they were tried, is the one told
             e, k, _g, nbr = next(iter(sides.values()))
-            got, why, how, changed = _close_one(here, p, e, k, nbr, gap, reach, look, last=True, said=said)
+            got, why, how, changed = _close_one(here, p, e, k, nbr, gap, reach, look, last=True, said=said,
+                                                only=rung)
             if got is None and why:
                 steps.insert(0, f"{here.names[k]}: {why}")
         if got is None:
@@ -1782,4 +1862,4 @@ def _mend(sewn, mm: float, reach: float, reach_from: str, look: float) -> tuple[
     return here, record
 
 
-__all__ = ["EXTEND_PAST", "REACH_PART", "mend", "reach_of", "run_element_mm"]
+__all__ = ["CONGRUENT_SAME", "EXTEND_PAST", "REACH_PART", "RUNGS", "mend", "reach_of", "run_element_mm"]
