@@ -227,3 +227,68 @@ def test_a_spot_size_field_at_negative_coordinates_is_read_by_gmsh():
         assert len(gmsh.model.mesh.getNodes()[0]) > 100
     finally:
         gmsh.finalize()
+
+
+# VER-shmark6: told as far as it got, never "done" for no change, rows never skewed or one way only
+
+def test_a_mark_that_got_less_far_than_asked_is_told_partly_with_how_far():
+    fx = {"route": "local", "changed_outside": 0, "elements": [10, 9], "rest_kept": True,
+          "marks": [{"ordinal": 1, "kind": "coarser", "size_mm": [1.0, 1.5]}],
+          "marks_done": [{"ordinal": 1, "kind": "coarser", "size_mm": 2.0, "asked_mm": 2.0, "measured_mm": 1.0}]}
+    row = SM.rows_with_facts([{"ordinal": 1, "kind": "coarser", "status": "done"}], fx)[0]
+    assert row["status"] == "partly"
+    assert "about 1.5 times coarser" in row["said"] and "too small" in row["said"]
+    # (got there: done, nothing added)
+    fx["marks"][0]["size_mm"] = [1.0, 1.9]
+    assert SM.rows_with_facts([{"ordinal": 1, "kind": "coarser", "status": "done"}], fx)[0]["status"] == "done"
+    # (held back by the surface's curve: said so)
+    assert "curves" in SM.short_words("coarser", 1.0, 1.3, 2.0, curve=True)
+    # (a hole's ask read from its rim spacing, not the size measured round the mark)
+    assert SM.short_words("finer", 1.64, 0.78, 0.62, base=1.24) == ""
+
+
+def test_better_quality_that_changed_nothing_is_never_told_done():
+    words = SM.quality_kept_words(3, 1, True)
+    assert words.startswith("Nothing was changed") and "3 triangles" in words and "try" in words
+    fx = {"route": "local", "changed_outside": 0, "elements": [10, 10], "rest_kept": True,
+          "marks": [{"ordinal": 1, "kind": "quality", "size_mm": [1.0, 1.0]}],
+          "marks_done": [{"ordinal": 1, "kind": "quality", "how": "kept", "unchanged": True, "note": words}]}
+    row = SM.rows_with_facts([{"ordinal": 1, "kind": "quality", "status": "done"}], fx)[0]
+    assert row["status"] == "not_done" and row["said"] == words
+    # (only smoothed: partly, said so)
+    fx["marks_done"] = [{"ordinal": 1, "kind": "quality", "how": "evened out", "badness": [21.4, 18.2]}]
+    row = SM.rows_with_facts([{"ordinal": 1, "kind": "quality", "status": "done"}], fx)[0]
+    assert row["status"] == "partly" and row["said"].startswith("Only smoothed") and "21 -> 18" in row["said"]
+
+
+def test_rows_more_skewed_than_the_mesh_allows_are_not_kept():
+    import dataclasses
+    mesh = RT._consistent(_plate(8, 8, tri_block=((0, 0), (0, 0))))
+    ids = list(range(len(mesh.quads)))
+    assert RT.skew_rise(mesh, ids, mesh, ids) == ""
+    X = mesh.xyz.copy()
+    X[:, 0] += 1.2 * X[:, 1]                         # every quad sheared hard: about 50 deg off square
+    sheared = dataclasses.replace(mesh, xyz=X)
+    assert "skewed" in RT.skew_rise(mesh, ids, sheared, ids)
+
+
+def test_a_grid_lies_round_the_mark():
+    sq = [(0, 0), (4, 0), (4, 4), (0, 4)]
+    assert RT._covers(np.array([2.0, 2.0]), sq, 1.0)
+    assert RT._covers(np.array([2.0, 2.0]), sq[::-1], 1.0)
+    assert not RT._covers(np.array([3.6, 2.0]), sq, 1.0)
+    assert not RT._covers(np.array([5.0, 2.0]), sq, 0.0)
+
+
+def test_a_spot_asked_finer_changes_both_ways_and_coarser_grows_its_block():
+    mesh = RT._consistent(_plate(24, 24, tri_block=((0, 0), (0, 0))))
+    change = {"marks": [_mark("finer", centre=(12.0, 12.0, 0.0), r_mm=1.0)], "other_notes": 0}
+    new, info = SM.local(mesh, None, change, None)
+    assert info["route"] == "local", info
+    assert "a 12 x 12 grid" in info["marks"][0]["note"], info["marks"][0]["note"]
+    change = {"marks": [_mark("coarser", centre=(12.0, 12.0, 0.0), r_mm=3.0)], "other_notes": 0}
+    new, info = SM.local(mesh, None, change, None)
+    assert info["route"] == "local", info
+    fx = SM.facts(mesh, new, change, route="local", region=info["region"])
+    before, after = fx["marks"][0]["size_mm"]
+    assert after > 1.6 * before

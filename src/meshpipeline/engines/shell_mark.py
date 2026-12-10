@@ -517,8 +517,11 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
         if got is None:
             # (nothing laid there had fewer triangles and knots: the mesh kept as it was there and said - meshing the
             # whole part again would change everything else and could not promise better shapes at the mark)
-            info.update(ok=True, how="kept", region=[], badness=[round(before, 2), round(before, 2)],
-                        note="the shapes there are already as good as this mesh allows; nothing was changed")
+            ids = sorted(reg_r)
+            n_tri = sum(1 for e in ids if e >= len(mesh.quads))
+            n_knot = max(0, RT._flaws_of(mesh, ids) - n_tri)
+            info.update(ok=True, how="kept", unchanged=True, region=[], badness=[round(before, 2), round(before, 2)],
+                        note=quality_kept_words(n_tri, n_knot, hole is not None))
             return mesh, info
         new_ids, gone = RT.changed_elements(mesh, got.mesh)
         info.update(ok=True, how=how, region=gone, badness=[round(before, 2), round(_badness(got.mesh, new_ids), 2)],
@@ -546,7 +549,7 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
     if h is None:
         info["note"] = "no size could be read for the mark"
         return mesh, info
-    info.update(measured_mm=round(float(measured or 0.0), 4), size_mm=round(h, 4), source=src)
+    info.update(measured_mm=round(float(measured or 0.0), 4), size_mm=round(h, 4), asked_mm=round(h, 4), source=src)
     last = ""
     best = None
     core = region or _ball(C, centre, r_spot)
@@ -564,7 +567,8 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
                 outer = next((lp for lp in loops if lp.outer), None)
                 edge = RT._loop_spacing(mesh.xyz, list(outer.nodes)) if outer is not None else float(here or h)
                 # (VER-shmark5: room for a band of rows growing at most GROWTH a row, the spot laid as a grid)
-                need = widen * (max(r_spot, RT.MARK_GRID_CORE * h) + sum(RT._band_widths(h, edge, GROWTH)) + edge)
+                need = widen * (max(r_spot, RT.grid_core(h, measured) * h) + sum(RT._band_widths(h, edge, GROWTH))
+                                + edge)
                 if reach >= need:
                     break
                 reach = need
@@ -586,9 +590,12 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
         new_ids, gone = RT.changed_elements(mesh, got.mesh)
         g = _grading(got.mesh, new_ids)
         laid = got.facts.get("laid", "free")
-        if flaws_rise(mesh, gone, got.mesh, new_ids, laid):
-            # (more triangles or knots than stood there: the area one row wider and tried again)
-            last = "the change there would leave more triangles or knots than it had"
+        worse = worse_why(mesh, gone, got.mesh, new_ids, laid)
+        if worse:
+            # (more triangles or knots than stood there, or skewed rows: the area one row wider and tried again; the
+            # reason no rows fitted said with it)
+            gw = got.note.split("(no grid: ", 1)[1].rstrip(")") if "(no grid: " in got.note else ""
+            last = worse + (f" (no clean rows fit there: {gw})" if gw else "")
             widen *= 1.4
             reach *= 1.4
             continue
@@ -612,6 +619,21 @@ def _one_mark(mesh, cad, m: Mapping, mids: Mapping[str, list[str]] | None) -> tu
         return got.mesh, info
     info["note"] = last or "the area round the mark could not be redone"
     return mesh, info
+
+
+def quality_kept_words(n_tri: int, n_knot: int, at_hole: bool) -> str:
+    """VER-shmark6: what is said when "better quality here" changed nothing - that nothing changed, why, and what the
+    user can try."""
+    had = []
+    if n_tri:
+        had.append(f"{n_tri} triangle{'s' if n_tri != 1 else ''}")
+    if n_knot:
+        had.append(f"{n_knot} point{'s' if n_knot != 1 else ''} where more or fewer than four elements meet")
+    tried = "rows, " + ("rings round the hole, " if at_hole else "") + "and smoothing"
+    why = (f"none of the ways tried ({tried}) gave fewer than the {' and '.join(had)} there" if had else
+           "the elements there are already all four-sided and regular")
+    return (f"Nothing was changed at the mark: {why}. To change it, try asking for a finer size there, or mark a "
+            "wider area")
 
 
 #: VER-shmark5: "better quality here" - the steps tried in turn (rows first, a hole's zone, smoothing last); the first
@@ -669,6 +691,17 @@ def flaws_rise(before, gone, after, new_ids, laid: str = "free") -> bool:
     return RT._flaws_of(after, new_ids) > RT._flaws_of(before, gone)
 
 
+def worse_why(before, gone, after, new_ids, laid: str = "free") -> str:
+    """VER-shmark3/6: why a change is not kept - more triangles or knots than the area had (flaws_rise), or, laid in
+    rows, cells more skewed than the mesh allows (skew_rise); "" when it may be kept."""
+    from meshpipeline.engines.gmsh import shell_region_tools as RT
+    if flaws_rise(before, gone, after, new_ids, laid):
+        return "the change there would leave more triangles or knots than it had"
+    if laid in LAID_IN_ROWS:
+        return RT.skew_rise(before, gone, after, new_ids)
+    return ""
+
+
 def local(mesh, cad, change: Mapping, record: Mapping | None = None) -> tuple[Any, dict]:
     """VER-shmark3: every mark of the change made on the finished mesh `mesh` (mm), its mid-surface `cad`. (the new mesh,
     {"route": "local", "marks": [...], "region": the finished mesh's element ids redone}) when every mark was made;
@@ -684,9 +717,9 @@ def local(mesh, cad, change: Mapping, record: Mapping | None = None) -> tuple[An
             if info.get("ok") and new is not cur:
                 from meshpipeline.engines.gmsh import shell_region_tools as RT
                 new_ids, gone = RT.changed_elements(cur, new)
-                if flaws_rise(cur, gone, new, new_ids, str(info.get("laid") or "free")):
-                    info = {**info, "ok": False,
-                            "note": "the change there would leave more triangles or knots than it had"}
+                worse = worse_why(cur, gone, new, new_ids, str(info.get("laid") or "free"))
+                if worse:
+                    info = {**info, "ok": False, "note": worse}
             if not info.get("ok"):
                 return None, {"route": "rebuild", "why": "the area round a mark could not be redone on the finished "
                                                          "mesh, so the whole part was meshed again",
@@ -899,6 +932,7 @@ def rows_with_facts(rows: list[dict], fx: Mapping | None) -> list[dict]:
     if not fx:
         return out
     seen = {r.get("ordinal") for r in out}
+    done_by = {d.get("ordinal"): d for d in fx.get("marks_done") or [] if isinstance(d, Mapping)}
     for m in fx.get("marks") or []:
         before, after = (m.get("size_mm") or [None, None])[:2]
         kind = m.get("kind")
@@ -917,7 +951,47 @@ def rows_with_facts(rows: list[dict], fx: Mapping | None) -> list[dict]:
                 if kind == "size":
                     v = "changed"
                 r["status"] = "done" if v == "changed" else "not_done" if v == "other_way" else r.get("status", "partly")
+            done = done_by.get(m.get("ordinal")) or {}
+            if kind == "quality" and done.get("unchanged"):
+                # (VER-shmark4: "better quality" that changed nothing is never told as done)
+                r.update(status="not_done", said=str(done.get("note") or ""), why=str(done.get("note") or ""))
+            elif kind == "quality" and done.get("how") == "evened out":
+                # (only nodes moved: hardly visible, said as it is)
+                b0, b1 = (list(done.get("badness") or []) + [None, None])[:2]
+                said = ("Only smoothed: the elements there were evened out"
+                        + (f" (corners {b0:.0f} -> {b1:.0f} degrees off square on average)" if b0 is not None
+                           and b1 is not None else "")
+                        + ", but no way tried gave fewer triangles there. To change more, try asking for a finer "
+                          "size there, or mark a wider area")
+                r.update(status="partly", said=said)
+            elif kind in ("finer", "coarser") and r.get("status") in ("done", "partly"):
+                short = short_words(kind, before, after, done.get("asked_mm") or done.get("size_mm"),
+                                    bool(done.get("curve_held")), done.get("measured_mm"))
+                if short:
+                    r.update(status="partly", said=short)
     return out
+
+
+#: VER-shmark4: a size change that reaches less than this share of the way asked (in ratio, log scale) is told as
+#: partly done, with how far it got
+SHORT_SHARE = 0.75
+
+
+def short_words(kind: str, before: float | None, after: float | None, asked: float | None, curve: bool = False,
+                base: float | None = None) -> str:
+    """VER-shmark4: when a "finer" / "coarser" mark got clearly less far than asked, the plain words of how far it got
+    and why ("made about 1.5 times coarser (2 asked); the area is too small for more"); "" when it got there. base: the
+    size the ask was read from (a hole's spacing round its rim), else `before`."""
+    if not before or not after or not asked or before <= 0 or after <= 0 or asked <= 0:
+        return ""
+    base = float(base) if base and float(base) > 0 else float(before)
+    want, got = math.log(float(asked) / base), math.log(float(after) / float(before))
+    if abs(want) < 1e-9 or got / want >= SHORT_SHARE:
+        return ""
+    times = math.exp(abs(got))
+    why = ("the surface curves there, and coarser elements would stand off it" if curve and kind == "coarser" else
+           "the area is too small for more")
+    return (f"made about {times:.1f} times {kind} ({math.exp(abs(want)):.1f} times asked); {why}")
 
 
 __all__ = ["BIT_FINER", "COARSER", "FINER", "GROWTH", "MARKS_FILE", "RULE_AT_MARK", "RULE_FACTS", "RULE_KEEP",

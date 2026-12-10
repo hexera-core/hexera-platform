@@ -5618,7 +5618,7 @@ def _spot_grid(mesh, cad, args, h: float, g: float) -> ToolResult | str:
     q0 = len(mesh.quads)
     seed = next((e for e in near[:12] if e < q0), near[0])
     H0 = float(np.mean([np.linalg.norm(X[conn[seed][k]] - X[conn[seed][k - 1]]) for k in range(len(conn[seed]))]))
-    core = max(float(args.get("core_mm") or 0.0), MARK_GRID_CORE * h)
+    core = max(float(args.get("core_mm") or 0.0), grid_core(h, H0) * h)
     D0 = sum(_band_widths(h, H0, g))
     fs = four_sided_area(mesh, cad, pick=Region(frozenset(reg)), seed_element=seed, size_mm=2.0 * (core + D0) + H0)
     if isinstance(fs, str):
@@ -5629,6 +5629,8 @@ def _spot_grid(mesh, cad, args, h: float, g: float) -> ToolResult | str:
     if sides is None:
         return "the block round the spot has no four clean sides"
     uv, tris = _flatten(mesh, blk)
+    c_uv = np.mean([uv[v] for v in conn[seed]], axis=0)
+    off_mark = one_way = False
     Bk, Rk, Tk, Lk = sides[0], sides[1], sides[2][::-1], sides[3][::-1]
     B, R_, T, L = (np.asarray([uv[v] for v in ks], dtype=float) for ks in (Bk, Rk, Tk, Lk))
     sb, sr, st, sl = _arc(B), _arc(R_), _arc(T), _arc(L)
@@ -5644,10 +5646,14 @@ def _spot_grid(mesh, cad, args, h: float, g: float) -> ToolResult | str:
     k = [len(x) - 1 for x in sides]
     H = (Ls + Lr) / max(0.5 * sum(k), 1)
     looks = []
-    for grow, wid, t in _band_options(h, H, g, min(Ls, Lr)):
+    for grow, wid, t, Ds, Dr in _band_depths(_band_options(h, H, g, min(Ls, Lr)), h, H, Ls, Lr):
         D = float(np.sum(wid))
-        s0, s1, r0, r1 = D / Ls, 1 - D / Ls, D / Lr, 1 - D / Lr
+        s0, s1, r0, r1 = Ds / Ls, 1 - Ds / Ls, Dr / Lr, 1 - Dr / Lr
         if s1 - s0 < 0.5 * h / Ls or r1 - r0 < 0.5 * h / Lr:
+            continue
+        if not _covers(c_uv, [phi(s0, r0), phi(s1, r0), phi(s1, r1), phi(s0, r1)], MARK_CENTRE_MARGIN * h):
+            # (VER-shmark6: the grid is round the mark, never beside it)
+            off_mark = True
             continue
         f = np.cumsum(wid) / D
         way = 1 if h < H else -1
@@ -5657,6 +5663,16 @@ def _spot_grid(mesh, cad, args, h: float, g: float) -> ToolResult | str:
                 # but always clearly the way asked, never the other: the band takes room from the grid)
                 cs, cr = Ls * (s1 - s0) / ns, Lr * (r1 - r0) / nr
                 if (way > 0 and max(cs, cr) > H / MARK_MIN_CHANGE) or (way < 0 and min(cs, cr) < H * MARK_MIN_CHANGE):
+                    continue
+                # (VER-shmark6: changed both ways - a way whose count stays as the block's sides' only when the kept
+                # spacing that way is already about the size asked; never a grid squeezed inside a fan of rows)
+                if any(n_ == max(a_, b_) and (span_ / n_ / h) ** way > MARK_ASKED_SLACK
+                       for n_, a_, b_, span_ in ((ns, k[0], k[2], Ls), (nr, k[1], k[3], Lr))):
+                    one_way = True
+                    continue
+                if max(cs, cr) > MARK_GRID_ASPECT * min(cs, cr):
+                    # (VER-shmark6: the grid's cells near square, never strips finer one way than the other)
+                    one_way = True
                     continue
                 off = abs(math.log(cs / h)) + abs(math.log(cr / h))
                 pts: list = []
@@ -5702,6 +5718,10 @@ def _spot_grid(mesh, cad, args, h: float, g: float) -> ToolResult | str:
                     looks.append(((len(trias), al + max(0.0, grow - MARK_STEP) + 0.5 * past + MARK_OFF_COST * off), list(P), quads,
                                   trias, n_fix, (ns, nr, len(wid))))
     if not looks:
+        if one_way:
+            return "the block round the spot has room to change its elements evenly one way only"
+        if off_mark:
+            return "the block of rows there does not lie round the spot"
         return "no grid with rows out to the block's edge lays out without a fold"
     looks.sort(key=lambda t: t[0])
     why = ""
@@ -5711,6 +5731,10 @@ def _spot_grid(mesh, cad, args, h: float, g: float) -> ToolResult | str:
             why = why or got
             continue
         out, new_ids, P2 = got
+        skewed = skew_rise(mesh, sorted(blk), out, new_ids)
+        if skewed:
+            why = why or skewed
+            continue
         res = ToolResult(True, out, touched=new_ids, frozen_ok=True, on_cad_gap_mm=_gap(cad, P2),
                          note=f"a four-sided block of {len(blk)} elements round the spot ({k[0]} x {k[1]} along its "
                               f"sides, its edge kept) laid again: a {ns} x {nr} grid at about {h:.3g} mm inside, {rows} "
@@ -5731,6 +5755,10 @@ def _band_options(h: float, H: float, g: float, span: float) -> list[tuple[float
     if hi / lo <= MARK_ONE_ROW:
         tw = MARK_TEMPLATE_ROW * (h + H)
         out += [(1.0, [tw], 1), (1.0, [tw, H] if h < H else [h, tw], 1)]
+        if h > H:
+            # (coarser: two rows, each may take a 2:1 step - the grid's count free down to a quarter of the kept
+            # side's, so a small block still reaches the size asked)
+            out.append((1.0, _band_widths(h, H, g, 2), 2))
     else:
         t = int(math.ceil(math.log2(hi / lo) - 1e-9))
         base = len(_band_widths(h, H, g))
@@ -5739,6 +5767,87 @@ def _band_options(h: float, H: float, g: float, span: float) -> list[tuple[float
             q = (H / h) ** (1.0 / max(rows - 1, 1))
             out.append((max(q, 1 / q), wid, t))
     return [o for o in out if 2 * sum(o[1]) < span - 0.5 * h]
+
+
+def _band_depths(options, h: float, H: float, Ls: float, Lr: float) -> list:
+    """Each band option (grow, widths, t) with the depth its rows take across the block each way (Ds: the bands on the
+    block's two sides along r, taking room from the s span; Dr the other two) - the depth of the widths both ways, and
+    for a coarser grid also the rows across the block's shorter span laid about the kept spacing deep (their shape as
+    the widths', so the corner lines stay straight): the grid inside gets the room to reach the size asked."""
+    out = []
+    for grow, wid, t in options:
+        D = float(np.sum(wid))
+        out.append((grow, wid, t, D, D))
+        thin = len(wid) * H / D
+        if h > H and thin < MARK_THIN_BAND * 1.0:
+            ds, dr = (thin * D, D) if Ls <= Lr else (D, thin * D)
+            out.append((grow, wid, t, ds, dr))
+    return out
+
+
+#: a coarser grid's rows across the block's shorter span are laid about the kept spacing deep when that is less than
+#: this share of the band's own depth
+MARK_THIN_BAND = 0.85
+#: VER-shmark6: a spot's grid reaches at least this many of its own cells (h) past the mark's middle every way
+MARK_CENTRE_MARGIN = 0.5
+#: VER-shmark6: a way of the grid may keep the block's count only when its cells are within this factor of the size
+#: asked already
+MARK_ASKED_SLACK = 1.25
+#: VER-shmark6: a spot's grid cells are at most this much longer one way than the other
+MARK_GRID_ASPECT = 1.35
+#: VER-shmark6: the skew (90 less Nastran's skew angle, degrees) most of a change's new quads (its 80th percentile) may
+#: reach - clean 2:1 rows stand at 15-30 (their corner cells skew alone); more is a band of skewed cells, unless the
+#: area replaced was as skewed
+MARK_SKEW_P80 = 33.0
+#: ... and its worst new quad may reach the mesh's own worst, or this when the mesh is cleaner (a 2:1 cell's own skew
+#: with room for the surface's bend)
+MARK_SKEW_WORST = 52.0
+
+
+def _covers(p: np.ndarray, poly: list, margin: float) -> bool:
+    """Whether the flat point p lies inside the four-sided polygon (any turning) at least `margin` from each side."""
+    P = [np.asarray(x, dtype=float) for x in poly]
+    turn = 0.0
+    for i in range(4):
+        a, b = P[i], P[(i + 1) % 4]
+        turn += (b[0] - a[0]) * (b[1] + a[1])
+    sgn = -1.0 if turn > 0 else 1.0       # counter-clockwise polygons: the inside is on each side's left
+    for i in range(4):
+        a, b = P[i], P[(i + 1) % 4]
+        e = b - a
+        L = float(np.hypot(*e))
+        if L < 1e-12 or sgn * float(e[0] * (p[1] - a[1]) - e[1] * (p[0] - a[0])) / L < margin:
+            return False
+    return True
+
+
+def _skews(mesh: ShellMesh, ids=None) -> np.ndarray:
+    """The quads' skew off ideal (90 less Nastran's skew angle, degrees; 0 is square) - all, or those among ids."""
+    from meshpipeline.engines import shell_quality as SQ
+    Q = np.asarray(mesh.quads).reshape(-1, 4)
+    if ids is not None:
+        Q = Q[[int(e) for e in ids if int(e) < len(Q)]]
+    if not len(Q):
+        return np.zeros(0)
+    return 90.0 - np.asarray(SQ.quad_measures(mesh.xyz, Q)["skew_deg"], dtype=float)
+
+
+def skew_rise(before: ShellMesh, gone, after: ShellMesh, new_ids) -> str:
+    """VER-shmark6: why a change laid in rows leaves cells more skewed than the mesh allows - its worst new quad more
+    skewed than the mesh's own worst (or MARK_SKEW_WORST in a cleaner mesh), or many of its new quads (the 80th
+    percentile) past MARK_SKEW_P80 and past the area replaced; "" when it does not."""
+    new = _skews(after, new_ids)
+    if not len(new):
+        return ""
+    old_all, old = _skews(before), _skews(before, gone)
+    worst_ok = max(float(old_all.max()) if len(old_all) else 0.0, MARK_SKEW_WORST)
+    p80, p80_old = float(np.percentile(new, 80)), float(np.percentile(old, 80)) if len(old) else 0.0
+    if float(new.max()) > worst_ok + 0.5:
+        return (f"the new elements would be more skewed ({new.max():.0f} deg off square) than any the mesh had "
+                f"({worst_ok:.0f} deg)")
+    if p80 > max(MARK_SKEW_P80, p80_old):
+        return f"many of the new elements would be skewed ({p80:.0f} deg off square, the area had {p80_old:.0f})"
+    return ""
 
 
 def _grid_counts(n_raw: float, a: int, b: int, t: int = 1, way: int = 0) -> list[int]:
@@ -5754,6 +5863,16 @@ def _grid_counts(n_raw: float, a: int, b: int, t: int = 1, way: int = 0) -> list
 #: a spot's grid reaches at least this many of its own cells from the spot's middle (a coarser grid needs a wider
 #: block: its one 2:1 row takes half the block's count)
 MARK_GRID_CORE = 3.0
+#: VER-shmark6: ... a coarser grid this many: its one 2:1 row halves the count at the block's edge, so the block must be
+#: wide for the cells inside to come near the size asked (the block still stops at feature lines and holes)
+MARK_GRID_CORE_COARSER = 6.0
+
+
+def grid_core(h: float, H: float | None) -> float:
+    """How many of its own cells a spot's grid reaches from the mark's middle: wider for a coarser grid."""
+    return MARK_GRID_CORE_COARSER if H and h > H else MARK_GRID_CORE
+
+
 #: a spot's grid cells are at least this many times finer (or coarser) than the kept mesh, as asked
 MARK_MIN_CHANGE = 1.15
 #: a grid's cells off the size asked weigh this much a factor e against its look
