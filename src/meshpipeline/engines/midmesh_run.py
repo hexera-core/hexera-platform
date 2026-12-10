@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import time
 from pathlib import Path
@@ -156,6 +157,97 @@ MOVE_RESERVE_S = 100.0
 LAB_S = float(os.environ.get("HEXERA_MIDMESH_LAB_S", "0"))
 
 
+#: MIDMESH-13: THE SKIN IS MESHED WITH A DEFAULT LAYOUT PLAN (SHMESH-181), the way a person sets up a shell mesh
+#: before meshing it: rows across every narrow strip (fillets, bends, groove walls) and across every band (a four-sided
+#: face, no hole in it, its two long sides at least BAND_RATIO times its two short ones: a groove floor, a flange
+#: ring), rows about the element size wide; with "rings", RINGS rings round every round hole that has room (the mesher
+#: would put a washer there), each ring about as wide as the rim's spacing so its quads are square, one ring where two
+#: do not fit inside RING_ROOM of the room to the nearest edge, feature line or half-way to the next hole. General
+#: rules only: read from describe_layout's draft, never from a face id. The mesher holds every wish inside the user's
+#: limits and says in applied["layout"] what it met, changed or could not do; the judge may still set the plan's whole
+#: mesh aside (said). HEXERA_MIDMESH_PLAN: "off" (no plan: as before), "rows" (default), "rings" (rows and rings).
+PLAN_MODE = os.environ.get("HEXERA_MIDMESH_PLAN", "rows").strip().lower()
+BAND_RATIO = 3.0
+#: a band's two long sides (and its two short ones) within this share of each other
+BAND_EVEN = 0.6
+#: a strip narrower than this share of its face's size is a sliver: left to the mesher
+STRIP_MIN_SHARE = 0.25
+RINGS = 2
+RING_ROOM = 0.85
+
+
+def default_plan(draft: dict, mode: str = "rows") -> dict:
+    """MIDMESH-13: the default layout plan for a skin from describe_layout's draft (see PLAN_MODE)."""
+    plan: dict = {"strips": {}}
+    size_of = {f["id"]: (f.get("default") or {}).get("size_mm") for f in draft.get("faces") or []}
+    holed = {h.get("face") for h in draft.get("holes") or []}
+    strip_ids = {s["id"] for s in draft.get("strips") or []}
+    for s in draft.get("strips") or []:
+        size = size_of.get(s["id"])
+        rows = (s.get("default") or {}).get("rows")
+        if not size or not rows or float(s.get("width_mm") or 0.0) < STRIP_MIN_SHARE * float(size):
+            continue
+        plan["strips"][s["id"]] = {"rows": max(1, int(rows))}
+    for f in draft.get("faces") or []:
+        sides, size = f.get("sides_mm"), size_of.get(f["id"])
+        if (not f.get("four_sided") or f["id"] in strip_ids or f["id"] in holed or not size or not sides
+                or len(sides) != 4):
+            continue
+        a, b = (sides[0], sides[2]), (sides[1], sides[3])
+        longs, shorts = (a, b) if sum(a) >= sum(b) else (b, a)
+        if min(shorts) < STRIP_MIN_SHARE * float(size) or min(longs) < BAND_RATIO * max(shorts):
+            continue
+        if min(longs) < BAND_EVEN * max(longs) or min(shorts) < BAND_EVEN * max(shorts):
+            continue
+        plan["strips"][f["id"]] = {"rows": max(2, int(round(0.5 * sum(shorts) / float(size))))}
+    if mode == "rings":
+        plan["holes"] = {}
+        for h in draft.get("holes") or []:
+            d = h.get("default") or {}
+            if h.get("shape") not in ("round", "other") or not int(d.get("rings") or 0) or not d.get("count"):
+                continue                       # (no washer by default: the mesher's own reason stands, in the draft)
+            n = int(d["count"]) + int(d["count"]) % 2
+            pitch = math.pi * float(h["diameter_mm"]) / n
+            room = min([float(h[k]) for k in ("to_edge_mm", "to_line_mm") if h.get(k) is not None]
+                       + ([0.5 * float(h["to_hole_mm"])] if h.get("to_hole_mm") is not None else []) or [math.inf])
+            rings = next((k for k in range(RINGS, 0, -1) if k * pitch <= RING_ROOM * room), 0)
+            if rings:
+                plan["holes"][h["id"]] = {"rings": rings, "ring_mm": round(rings * pitch, 3), "count": n}
+    return plan
+
+
+def _plan_hook(orig, mode: str, said: dict):
+    """SA.mesh_run with the default layout plan (MIDMESH-13) where its caller gave none; the draft, the plan and the
+    mesher's report of it kept in `said`. A draft that cannot be made is the mesh with no plan (said)."""
+
+    def mesh_run(out_dir, *a, **k):
+        if mode not in ("rows", "rings") or k.get("plan") is not None:
+            return orig(out_dir, *a, **k)
+        from meshpipeline.cad import midsurface as ms
+        from meshpipeline.engines.gmsh import shell_layout as SL
+
+        t0 = time.time()
+        try:
+            out = Path(out_dir)
+            record = k.get("record") or json.loads((out / ms.RECORD_FILE).read_text())
+            brep = Path(k["surface"]) if k.get("surface") is not None else out / ms.SURFACE_FILE
+            draft = SL.describe_layout(brep, record, k.get("requirements"), float(k.get("mm_per_unit") or 1.0))
+            k["plan"] = default_plan(draft, mode)
+            said["plan"] = k["plan"]
+            said["draft_holes"] = [{x: h.get(x) for x in ("id", "face", "shape", "diameter_mm", "to_edge_mm",
+                                                          "to_hole_mm", "to_line_mm", "at", "default")}
+                                   for h in draft.get("holes") or []]
+        except Exception as exc:  # noqa: BLE001 - the mesh with no plan, said
+            logger.warning("midmesh: no layout plan (%s)", exc)
+            said["no_plan"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        said["draft_s"] = round(time.time() - t0, 1)
+        mesh, applied = orig(out_dir, *a, **k)
+        said["report"] = (applied or {}).get("layout")
+        return mesh, applied
+
+    return mesh_run
+
+
 class _Hung(BaseException):
     """MIDMESH-9: gmsh hung on skin face `face` (index into the plan's faces): the skin mesh is stopped (a
     BaseException: the surface route's own Exception catches never swallow it)."""
@@ -194,6 +286,8 @@ def run(workspace: Path | str, path: Path | str, *, mm_per_unit: float = 1.0, re
         got: dict = {}
         orig_name, orig_read, orig_two = shell_run.name_parts, sm.read, surface_run.TWO_SKINS
         orig_child, orig_ladder = SA._mesh_shell_child, SA.FACE_LADDER
+        orig_mesh_run = SA.mesh_run
+        lay: dict = {}
         whole = [False]
 
         def hooked(mesh, ws_):
@@ -227,6 +321,7 @@ def run(workspace: Path | str, path: Path | str, *, mm_per_unit: float = 1.0, re
         hung: list[dict] = []
         shell_run.name_parts, sm.read, surface_run.TWO_SKINS = hooked, read, False
         SA._mesh_shell_child, SA.FACE_LADDER = child, HUNG_LADDER
+        SA.mesh_run = _plan_hook(orig_mesh_run, PLAN_MODE, lay)
         env_was = {k: os.environ.get(k) for k in (SA.SHELL_END_ENV, SA.SHELL_CAP_ENV)}
         deadline_was = SA.MESH_DEADLINE_S
         if LAB_S > 0:
@@ -263,12 +358,15 @@ def run(workspace: Path | str, path: Path | str, *, mm_per_unit: float = 1.0, re
         finally:
             shell_run.name_parts, sm.read, surface_run.TWO_SKINS = orig_name, orig_read, orig_two
             SA._mesh_shell_child, SA.FACE_LADDER = orig_child, orig_ladder
+            SA.mesh_run = orig_mesh_run
             SA.MESH_DEADLINE_S = deadline_was
             for k_, v_ in env_was.items():
                 if v_ is None:
                     os.environ.pop(k_, None)
                 else:
                     os.environ[k_] = v_
+        if lay:
+            rec["layout"] = {"mode": PLAN_MODE, **lay}
         if hung:
             rec["hung"] = hung
             rec["plan"] = p.summary()

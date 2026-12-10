@@ -235,3 +235,40 @@ def test_a_node_on_the_plate_moves_half_the_wall_in_and_reads_the_wall():
     assert abs(moved.xyz[0, 2] - 2.5) < 1e-6
     assert abs(moved.wall[0] - 5.0) < 1e-6
     assert moved.r_err[0] < 1e-6
+
+
+def _draft():
+    face = {"four_sided": False, "sides_mm": None, "default": {"size_mm": 3.0, "mapped": False}}
+    return {"faces": [{**face, "id": "F1"}, {**face, "id": "F2", "four_sided": True, "sides_mm": [60, 4, 60, 4]},
+                      {**face, "id": "F3", "four_sided": True, "sides_mm": [100, 18, 80, 18]},
+                      {**face, "id": "F4", "four_sided": True, "sides_mm": [40, 30, 40, 30]},
+                      {**face, "id": "F5", "four_sided": True, "sides_mm": [100, 12, 100, 12]},
+                      {**face, "id": "F6", "four_sided": True, "sides_mm": [5, 0.01, 5, 0.01]}],
+            "strips": [{"id": "F2", "width_mm": 4.0, "default": {"rows": 2}},
+                       {"id": "F6", "width_mm": 0.01, "default": {"rows": 1}}],
+            "holes": [{"id": "H1", "face": "F1", "shape": "round", "diameter_mm": 6.0, "to_edge_mm": 40.0,
+                       "to_line_mm": 20.0, "to_hole_mm": 30.0, "default": {"rings": 1, "ring_mm": 2.0, "count": 12}},
+                      {"id": "H2", "face": "F1", "shape": "round", "diameter_mm": 6.0, "to_edge_mm": 40.0,
+                       "to_line_mm": 2.5, "to_hole_mm": 30.0, "default": {"rings": 1, "ring_mm": 1.0, "count": 12}},
+                      {"id": "H3", "face": "F5", "shape": "round", "diameter_mm": 30.0, "to_edge_mm": 9.0,
+                       "default": {"rings": 0, "why": "larger than the washer limit"}}]}
+
+
+def test_default_plan_lays_rows_on_strips_and_bands_only():
+    from meshpipeline.engines import midmesh_run as mr
+
+    plan = mr.default_plan(_draft(), "rows")
+    # a strip keeps its rows; a sliver is left to the mesher; a band (long sides 3x the short) gets rows about a size
+    # wide; a squarish face and a face with a hole get none; no rings in "rows"
+    assert plan["strips"] == {"F2": {"rows": 2}, "F3": {"rows": 6}}
+    assert "holes" not in plan
+
+
+def test_default_plan_rings_fit_the_room_and_are_as_wide_as_the_rim_spacing():
+    from meshpipeline.engines import midmesh_run as mr
+
+    holes = mr.default_plan(_draft(), "rings")["holes"]
+    pitch = math.pi * 6.0 / 12
+    assert holes["H1"] == {"rings": 2, "ring_mm": round(2 * pitch, 3), "count": 12}
+    assert holes["H2"] == {"rings": 1, "ring_mm": round(pitch, 3), "count": 12}    # a line 2.5 mm off: one ring
+    assert "H3" not in holes                                                          # no washer by default: none
