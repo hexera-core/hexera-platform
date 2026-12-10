@@ -81,6 +81,7 @@ class LocalResult:
     green: int = 0
     closure_added: int = 0
     green_fill_error: float = 0.0
+    smoothed: int = 0
     ring_centre_shift: float = 0.0
     figures: dict = field(default_factory=dict)
     dropped: dict = field(default_factory=dict)
@@ -257,12 +258,13 @@ def parse_check(text: str, code: int = 0) -> dict:
         tail = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith(("#", "\\", "/*"))]
         k = next((i for i, ln in enumerate(tail) if "FOAM FATAL" in ln), max(len(tail) - 4, 0))
         out["error"] = (f"exit {code}: " if code else "") + " ".join(tail[k: k + 4])[:300]
-    for key, pat in (("non_ortho_max", r"Mesh non-orthogonality Max:\s*([-\d.eE+]+)"),
+    for key, pat in (("severe_non_ortho_faces", r"severely non-orthogonal \(> 70 degrees\) faces:\s*(\d+)"),
+                     ("non_ortho_max", r"Mesh non-orthogonality Max:\s*([-\d.eE+]+)"),
                      ("skewness_max", r"Max skewness =\s*([-\d.eE+]+)"),
                      ("cells", r"cells:\s+(\d+)")):
         mm = re.search(pat, text)
         if mm:
-            out[key] = float(mm.group(1)) if key != "cells" else int(mm.group(1))
+            out[key] = int(mm.group(1)) if key in ("cells", "severe_non_ortho_faces") else float(mm.group(1))
     out["lines"] = [ln.strip() for ln in text.splitlines() if ln.strip().startswith("***")][:8]
     return out
 
@@ -427,10 +429,50 @@ def _closure(v: VolumeMesh, ref: np.ndarray, tet: np.ndarray, ptr: np.ndarray, c
     return g1, g3, star
 
 
-#: a conforming (red-green) transition round the split set; False leaves the neighbours whole with split faces
-#: (polyhedral). Measured 2026-12-10 on two tetrahedral cores: the polyhedral transition raised the worst
-#: non-orthogonality by 18-26 degrees (the small cells' centres sit off the big neighbour's face normal)
-CONFORMING = True
+#: a conforming (red-green-star) transition round the split set; False leaves the neighbours whole with split faces
+#: (polyhedral). Measured 2026-12-10 on two tetrahedral cores (worst non-orthogonality, before -> after): polyhedral
+#: 61.9 -> 69.2 and 75.7 -> 78.3; conforming 61.9 -> 73.6 and 75.7 -> 82.8 (the halved / star tets are worse than
+#: the hanging faces). Inside the split zone alone the 1:8 split itself takes 42.8 -> 60.1 whatever the diagonal.
+#: A snappy hex block split 2x2x2 (polyhedral, the octree's own 2:1 face) goes 0 -> 25.8, as an octree does.
+CONFORMING = False
+
+
+#: how the inner octahedron of a split tetrahedron is cut: "angle" - the diagonal whose 8 children have the smallest
+#: worst non-orthogonality between them; "shortest" - the shortest diagonal (the textbook choice)
+DIAGONAL = "angle"
+_PAIRS = (((0, 1), (2, 3)), ((0, 2), (1, 3)), ((0, 3), (1, 2)))
+
+
+def _best_diagonal(T: np.ndarray) -> int:
+    """Which of the 3 diagonals (index into _PAIRS) to cut a tetrahedron T (4 x 3)'s inner octahedron along."""
+    M = {(i, j): 0.5 * (T[i] + T[j]) for i in range(4) for j in range(i + 1, 4)}
+    if DIAGONAL == "shortest":
+        return min(range(3), key=lambda t: float(np.linalg.norm(M[_PAIRS[t][0]] - M[_PAIRS[t][1]])))
+
+    def mm(i, j):
+        return M[(i, j) if i < j else (j, i)]
+    best, best_k = None, 0
+    for k in range(3):
+        Pd, Qd = M[_PAIRS[k][0]], M[_PAIRS[k][1]]
+        o1, o2 = (_PAIRS[t] for t in range(3) if t != k)
+        cyc = [M[o1[0]], M[o2[0]], M[o1[1]], M[o2[1]]]
+        inner = [np.array([Pd, Qd, cyc[i], cyc[(i + 1) % 4]]) for i in range(4)]
+        cen = [q.mean(axis=0) for q in inner]
+        worst = 0.0
+        faces = [((Pd, Qd, cyc[i]), cen[(i - 1) % 4], cen[i]) for i in range(4)]
+        for i in range(4):
+            tri = [mm(i, j) for j in range(4) if j != i]
+            corner = (T[i] + sum(tri)) / 4.0
+            far = min(range(4), key=lambda t: float(np.linalg.norm(cen[t] - sum(tri) / 3.0)))
+            faces.append((tuple(tri), corner, cen[far]))
+        for (a, b, c), ca, cb in faces:
+            n = np.cross(b - a, c - a)
+            d = cb - ca
+            cosv = abs(float(n @ d)) / (float(np.linalg.norm(n) * np.linalg.norm(d)) + 1e-300)
+            worst = max(worst, float(np.degrees(np.arccos(min(1.0, cosv)))))
+        if best is None or worst < best:
+            best, best_k = worst, k
+    return best_k
 
 
 def split_cells(v: VolumeMesh, cells: np.ndarray, *, conforming: bool | None = None) -> Split:
@@ -603,7 +645,7 @@ def split_cells(v: VolumeMesh, cells: np.ndarray, *, conforming: bool | None = N
             for i in range(4):
                 tags[("v", pts[i])] = b + i
             pairs = (((0, 1), (2, 3)), ((0, 2), (1, 3)), ((0, 3), (1, 2)))
-            k = min(range(3), key=lambda t: float(np.linalg.norm(X(M[pairs[t][0]]) - X(M[pairs[t][1]]))))
+            k = _best_diagonal(np.array([X(q) for q in pts]))
             Pd, Qd = M[pairs[k][0]], M[pairs[k][1]]
             o1, o2 = (pairs[t] for t in range(3) if t != k)
             cyc = [M[o1[0]], M[o2[0]], M[o1[1]], M[o2[1]]]
@@ -816,6 +858,72 @@ def split_cells(v: VolumeMesh, cells: np.ndarray, *, conforming: bool | None = N
                  green=np.flatnonzero(green), star=np.array(sorted(star), np.int64))
 
 
+def smooth_split(s: Split, n_old_points: int, *, iters: int = 8, relax: float = 0.5) -> int:
+    """Move only the new points that every face round them belongs to split cells (never a wall point, never a point
+    of a cell left whole) towards the middle of their neighbours, `iters` rounds. The split zone's outer skin does not
+    move, so the zone's volume is kept; a round that turns any cell inside out is undone. Returns the points moved."""
+    nf = len(s.size)
+    n_int = len(s.neighbour)
+    nc = int(s.base[-1] + s.nchild[-1]) if len(s.base) else 0
+    moved = np.zeros(nc, bool)
+    for c in np.r_[s.red, s.green].astype(np.int64):
+        moved[s.base[c]: s.base[c] + s.nchild[c]] = True
+    face_ok = moved[s.owner].copy()
+    face_ok[:n_int] &= moved[s.neighbour]
+    face_ok[n_int:] = False
+    fid = np.repeat(np.arange(nf), s.size)
+    pinned = np.zeros(len(s.points), bool)
+    pinned[s.verts[~face_ok[fid]]] = True
+    free = ~pinned
+    free[:n_old_points] = False
+    if not free.any():
+        return 0
+    off = np.r_[0, np.cumsum(s.size)]
+    nxt = np.arange(len(s.verts)) + 1
+    nxt[off[1:] - 1] = off[:-1]
+    a, b = s.verts, s.verts[nxt]
+    use = free[a] | free[b]
+    a, b = np.r_[a[use], b[use]], np.r_[b[use], a[use]]
+    keep = free[a]
+    a, b = a[keep], b[keep]
+    cells_near = np.unique(np.r_[s.owner[face_ok[: len(s.owner)] & np.isin(np.arange(nf), fid[free[s.verts]])],
+                                 s.neighbour[np.isin(np.arange(n_int), fid[free[s.verts]])]])
+    X = s.points
+    for _ in range(iters):
+        acc = np.zeros((len(X), 3))
+        cnt = np.zeros(len(X))
+        np.add.at(acc, a, X[b])
+        np.add.at(cnt, a, 1.0)
+        idx = np.flatnonzero(free & (cnt > 0))
+        old = X[idx].copy()
+        X[idx] = (1.0 - relax) * old + relax * acc[idx] / cnt[idx, None]
+        if (_cell_volumes(s, cells_near) <= 0).any():
+            X[idx] = old
+            break
+    return int(free.sum())
+
+
+def _cell_volumes(s: Split, cells: np.ndarray) -> np.ndarray:
+    """Volumes of some cells of a split mesh (divergence theorem over their faces, fan from each face's mean)."""
+    nf = len(s.size)
+    n_int = len(s.neighbour)
+    want = np.zeros(int(s.base[-1] + s.nchild[-1]), bool)
+    want[cells] = True
+    nb = np.full(nf, -1, np.int64)
+    nb[:n_int] = s.neighbour
+    sel = np.flatnonzero(want[s.owner] | (nb >= 0) & want[np.maximum(nb, 0)])
+    off = np.r_[0, np.cumsum(s.size)]
+    vol = np.zeros(len(want))
+    for f in sel:
+        q = s.points[s.verts[off[f]: off[f + 1]]]
+        c = q.mean(axis=0)
+        v6 = float(np.einsum("ij,ij->", c[None, :].repeat(len(q), 0), np.cross(q, np.roll(q, -1, axis=0))))
+        vol[s.owner[f]] += v6 / 6.0
+        if nb[f] >= 0:
+            vol[nb[f]] -= v6 / 6.0
+    return vol[cells]
+
+
 # ---------------------------------------------------------------------------------------------- the writer
 _ARCH = "LSB;label=32;scalar=64"
 
@@ -909,6 +1017,7 @@ def _refine(case: Path, region: dict, out: Path, run, *, unit_mm: float, label: 
     code, text = run(CHECK, out)
     res.checks_before = parse_check(text, code)
     s = split_cells(before, cells)
+    res.smoothed = smooth_split(s, len(before.points), iters=SMOOTH_ITERS) if SMOOTH_ITERS else 0
     write_split(case, out, s, unit_mm)
     ring, base, nchild, red, green = s.edge_ring, s.base, s.nchild, s.red, s.green
     res.edge_ring = len(ring)
@@ -926,7 +1035,7 @@ def _refine(case: Path, region: dict, out: Path, run, *, unit_mm: float, label: 
     after.kind = "cfd"
     elsewhere, ring_changed, layers_same, shift = changed_elsewhere(before, after, np.r_[red, green], ring, base,
                                                                     layer)
-    res.green_fill_error = green_fill(before, after, green, base, nchild)
+    res.green_fill_error = zone_fill(before, after, np.r_[red, green], base, nchild)
     res.cells_after = after.n_cells
     inside1 = region_cells(after, region)
     res.inside_after = len(inside1)
@@ -969,6 +1078,43 @@ def _refine(case: Path, region: dict, out: Path, run, *, unit_mm: float, label: 
     return res
 
 
+#: the keep rule's limits (2026-12-10, the founder's call): no new failed checkMesh check; faces over 70 degrees
+#: non-orthogonality not more; the worst not higher where it was already over 70; skewness under 4; nothing changed
+#: beyond the ring; the flagged measure improved
+SEVERE_NON_ORTHO = 70.0
+MAX_SKEW = 4.0
+
+
+def keep_verdict(before: dict, after: dict, *, changed_beyond: int, measure_before: float | None = None,
+                 measure_after: float | None = None, higher_is_better: bool = True) -> tuple[bool, list[str]]:
+    """Keep or undo one local change, from checkMesh's figures (parse_check) before and after. Returns (keep, the
+    reasons it fails, in plain words)."""
+    why = []
+    fb, fa = before.get("failed"), after.get("failed")
+    if fb is None or fa is None:
+        why.append("checkMesh gave no verdict")
+    elif fa > fb:
+        why.append(f"checkMesh failed checks {fb} -> {fa}")
+    sb, sa = before.get("severe_non_ortho_faces", 0) or 0, after.get("severe_non_ortho_faces", 0) or 0
+    if sa > sb:
+        why.append(f"faces over {SEVERE_NON_ORTHO:g} degrees {sb} -> {sa}")
+    nb, na = before.get("non_ortho_max"), after.get("non_ortho_max")
+    if nb is not None and na is not None and nb > SEVERE_NON_ORTHO and na > nb + 1e-6:
+        why.append(f"worst non-orthogonality {nb:.1f} -> {na:.1f} degrees")
+    if nb is not None and na is not None and nb <= SEVERE_NON_ORTHO < na:
+        why.append(f"worst non-orthogonality {nb:.1f} -> {na:.1f} degrees, past {SEVERE_NON_ORTHO:g}")
+    ka = after.get("skewness_max")
+    if ka is not None and ka >= MAX_SKEW:
+        why.append(f"skewness {ka:.2f} (limit {MAX_SKEW:g})")
+    if changed_beyond:
+        why.append(f"{changed_beyond} cells changed beyond the ring")
+    if measure_before is not None and measure_after is not None:
+        better = measure_after > measure_before if higher_is_better else measure_after < measure_before
+        if not better:
+            why.append(f"the flagged measure did not improve ({measure_before:.3g} -> {measure_after:.3g})")
+    return not why, why
+
+
 #: a cell beyond the ring counts as changed when its volume or centre moves by more than this share (exact copies
 #: differ only by the points file's rounding)
 EXACT_TOL = 1e-9
@@ -1009,6 +1155,18 @@ def green_fill(before: VolumeMesh, after: VolumeMesh, green: np.ndarray, base: n
     return float(np.max(np.abs(tot - vb[green]) / np.abs(vb[green])))
 
 
+def zone_fill(before: VolumeMesh, after: VolumeMesh, cells: np.ndarray, base: np.ndarray,
+              nchild: np.ndarray) -> float:
+    """The share by which the children of all changed cells miss filling them together (0: exactly; smoothing moves
+    points inside the zone, never its skin)."""
+    if not len(cells):
+        return 0.0
+    vb = before.cell_geometry[0]
+    va = after.cell_geometry[0]
+    kids = np.concatenate([np.arange(base[c], base[c] + nchild[c]) for c in cells])
+    return float(abs(va[kids].sum() - vb[cells].sum()) / abs(vb[cells].sum()))
+
+
 def cell_figures(v: VolumeMesh, groups: dict) -> dict:
     """The worst non-orthogonality (degrees) and skewness over the whole mesh and over each group of cells - our own
     measure, the same formulas as checkMesh."""
@@ -1021,6 +1179,8 @@ def cell_figures(v: VolumeMesh, groups: dict) -> dict:
             continue
         a = np.asarray(a)
         out[short + "_max"] = round(float(a.max()), 2)
+        if short == "non_ortho":
+            out["cells_over_70"] = int((a > 70.0).sum())
         for g, idx in groups.items():
             idx = np.asarray(idx, np.int64)
             if len(idx):
@@ -1028,11 +1188,15 @@ def cell_figures(v: VolumeMesh, groups: dict) -> dict:
     return out
 
 
+#: rounds of smoothing of the split zone's new inner points (0: none). Measured 2026-12-10: 8 rounds made the
+#: worst angle worse (conforming 73.6 -> 77.3), so it is off
+SMOOTH_ITERS = 0
+
 #: the check run before and after (the case's own system/ files; points written into constant/polyMesh)
 CHECK = "checkMesh -constant"
 
 
-__all__ = ["CHECK", "LocalResult", "RULE", "Split", "cell_figures", "cell_shapes", "green_fill", "changed_elsewhere", "frozen_check", "layer_cells", "parse_check",
+__all__ = ["CHECK", "LocalResult", "RULE", "Split", "cell_figures", "cell_shapes", "green_fill", "keep_verdict", "smooth_split", "zone_fill", "changed_elsewhere", "frozen_check", "layer_cells", "parse_check",
            "pick_cells", "refine", "region_cells", "prism_cells", "split_cells", "tet_cells", "write_cell_set", "write_split"]
 
 

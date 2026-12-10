@@ -212,7 +212,7 @@ def test_split_tets_1_to_8_with_nothing_outside_moved(conforming):
         assert len(s.green) and len(s.red) == len(cells) and LR.tet_cells(w).all()
         # an off-centre box: some neighbours get two split edges that share no face - cut as a star
         c2, _ = LR.pick_cells(v, {"box": [[0, 0, 0], [2.6, 3.1, 2.2]]}, aspect=np.ones(v.n_cells))
-        s2 = LR.split_cells(v, c2)
+        s2 = LR.split_cells(v, c2, conforming=True)
         w3 = _as_mesh(s2, v)
         assert len(s2.star) and LR.tet_cells(w3).all() and _closed_and_upper(w3) < 1e-9
         assert LR.green_fill(v, w3, s2.green, s2.base, s2.nchild) < 1e-9                   # no hanging face: every cell a tetrahedron
@@ -343,3 +343,19 @@ def test_write_split_and_read_back(tmp_path):
 def test_refine_never_raises(tmp_path):
     r = LR.refine(tmp_path / "missing", {"box": [[0, 0, 0], [1, 1, 1]]}, tmp_path / "out", lambda c, d: (0, ""))
     assert r.ok is False and r.note
+
+
+def test_the_keep_rule():
+    ok = {"failed": 0, "severe_non_ortho_faces": 0, "non_ortho_max": 61.9, "skewness_max": 2.2}
+    assert LR.keep_verdict(ok, dict(ok, non_ortho_max=69.2), changed_beyond=0, measure_before=3, measure_after=5)[0]
+    keep, why = LR.keep_verdict(ok, dict(ok, non_ortho_max=73.6, severe_non_ortho_faces=4), changed_beyond=0)
+    assert not keep and len(why) == 2                                   # more faces over 70, and past 70
+    hot = dict(ok, non_ortho_max=75.7, severe_non_ortho_faces=3)
+    assert not LR.keep_verdict(hot, dict(hot, non_ortho_max=78.3), changed_beyond=0)[0]
+    assert not LR.keep_verdict(ok, dict(ok, skewness_max=4.5), changed_beyond=0)[0]
+    assert not LR.keep_verdict(ok, ok, changed_beyond=2)[0]
+    assert not LR.keep_verdict(ok, ok, changed_beyond=0, measure_before=3, measure_after=3)[0]
+    assert not LR.keep_verdict({"failed": None}, ok, changed_beyond=0)[0]
+    t = "*Number of severely non-orthogonal (> 70 degrees) faces: 12.\n    Mesh non-orthogonality Max: 74.1 average: 9\n"
+    got = LR.parse_check(t + "Mesh OK.\n")
+    assert got["severe_non_ortho_faces"] == 12 and got["failed"] == 0
