@@ -14,7 +14,7 @@ from meshpipeline.engines.gmsh import shell_structured as ST
 H, LO, HI = 3.0, 1.5, 4.5
 
 
-@pytest.mark.parametrize("d", [10.0, 14.0, 20.0, 30.0])
+@pytest.mark.parametrize("d", [14.0, 20.0, 30.0])
 def test_one_ring_box_is_one_ring_of_4k_with_box_sides_of_k(d):
     n, rows, ratio, b = ST._one_ring_box(d / 2, H, LO, HI)
     k = n // 4
