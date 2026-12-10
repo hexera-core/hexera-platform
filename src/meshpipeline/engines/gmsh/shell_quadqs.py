@@ -3833,9 +3833,9 @@ STRIP_SMOOTH_ROUNDS = 6
 #: (a strip whose long sides came out at different counts - the quad mesher may lay a held curve at another count -
 #: is laid row by row, a triangle where one row has a node more; off: it goes to the faces meshed after)
 STRIP_UNEVEN_ROWS = True
-#: SHMESH-175: a strip's grid lines across run straight between its long sides; a bent end (a fanned ligament's arc)
-#: bends only the rows within this many strip widths of it (a plain blend carried it, fading, all down the strip: every
-#: line across a chevron)
+#: SHMESH-175: a flat strip's grid lines across run straight between its long sides; a bent end (a fanned ligament's
+#: arc) bends only the rows within this many strip widths of it (a plain blend carried it, fading, all down the strip:
+#: every line across a chevron). Curved strips (fillets) keep the plain blend
 STRIP_END_FADE = True
 STRIP_END_FADE_W = 1.5
 
@@ -4390,31 +4390,42 @@ def _grid_strip(gmsh, t: int, hold: dict[int, int], why: dict, n_of, free) -> bo
 
     Lu, Lv = 0.5 * (_len(PB) + _len(PT)), 0.5 * (_len(PL) + _len(PR))
 
-    def fade(x: float, L_: float, W_: float) -> float:
-        # (SHMESH-175: the weight an end's bend keeps at x of the length L_ from it; the plain blend's 1 - x when off)
-        if not STRIP_END_FADE:
+    def fade(x: float, L_: float, W_: float, on: bool) -> float:
+        # (SHMESH-175: the weight an end's bend keeps at x of the length L_ from it; the plain blend's 1 - x when off,
+        # or when the strip is no longer than the fade itself)
+        if not on or L_ <= STRIP_END_FADE_W * W_:
             return 1.0 - x
-        D_ = min(L_, STRIP_END_FADE_W * W_)
-        y_ = min(1.0, x * L_ / max(D_, 1e-300))
+        y_ = min(1.0, x / STRIP_END_FADE_W * L_ / max(W_, 1e-300))
         return (1.0 - y_) ** 2
 
-    inner, pos = [], []
-    for i in range(1, n):
-        for j in range(1, m):
-            v = 0.5 * (vL[j] + vR[j])
-            u = (1.0 - v) * uB[i] + v * uT[i]
-            v = (1.0 - u) * vL[j] + u * vR[j]
-            if Lu >= Lv:
-                # (lines across from the bottom to the top; the ends' bends - left, right - fade along)
-                dL = PL[j] - ((1 - v) * c0 + v * c3)
-                dR = PR[j] - ((1 - v) * c1 + v * c2)
-                p_ = (1 - v) * PB[i] + v * PT[i] + fade(u, Lu, Lv) * dL + fade(1 - u, Lu, Lv) * dR
-            else:
-                dB = PB[i] - ((1 - u) * c0 + u * c1)
-                dT = PT[i] - ((1 - u) * c3 + u * c2)
-                p_ = (1 - u) * PL[j] + u * PR[j] + fade(v, Lv, Lu) * dB + fade(1 - v, Lv, Lu) * dT
-            inner.append((i, j))
-            pos.append(p_)
+    def blend(on: bool) -> tuple[list, list]:
+        inner_, pos_ = [], []
+        for i in range(1, n):
+            for j in range(1, m):
+                v = 0.5 * (vL[j] + vR[j])
+                u = (1.0 - v) * uB[i] + v * uT[i]
+                v = (1.0 - u) * vL[j] + u * vR[j]
+                if Lu >= Lv:
+                    # (lines across from the bottom to the top; the ends' bends - left, right - fade along)
+                    dL = PL[j] - ((1 - v) * c0 + v * c3)
+                    dR = PR[j] - ((1 - v) * c1 + v * c2)
+                    p_ = (1 - v) * PB[i] + v * PT[i] + fade(u, Lu, Lv, on) * dL + fade(1 - u, Lu, Lv, on) * dR
+                else:
+                    dB = PB[i] - ((1 - u) * c0 + u * c1)
+                    dT = PT[i] - ((1 - u) * c3 + u * c2)
+                    p_ = (1 - u) * PL[j] + u * PR[j] + fade(v, Lv, Lu, on) * dB + fade(1 - v, Lv, Lu, on) * dT
+                inner_.append((i, j))
+                pos_.append(p_)
+        return inner_, pos_
+
+    try:
+        flat_ = gmsh.model.getType(2, int(t)) == "Plane"
+    except Exception:  # noqa: BLE001
+        flat_ = False
+    # (SHMESH-175: flat strips only - a ligament's; a fillet's ends meet its corner faces in the plain blend's way, and
+    # faded, a tray's fillet strips flipped its guard to a mesh with triangles in a fillet)
+    fade_on = STRIP_END_FADE and flat_
+    inner, pos = blend(fade_on)
     if pos:
         cl, uv = gmsh.model.getClosestPoint(2, int(t), list(np.asarray(pos).ravel()))
         cl = np.asarray(cl).reshape(-1, 3)
@@ -4450,6 +4461,17 @@ def _grid_strip(gmsh, t: int, hold: dict[int, int], why: dict, n_of, free) -> bo
     flip = np.median(side_.sum(axis=1)) < 0
     if flip:
         side_ = -side_[:, ::-1]
+    if (side_ <= 0).any() and inner and fade_on:
+        # (SHMESH-175: a grid the fade folds - a strip whose ends bend hard, round a tray's corner - is blended plain)
+        _inner, pos = blend(False)
+        cl, uv = gmsh.model.getClosestPoint(2, int(t), list(np.asarray(pos).ravel()))
+        cl = np.asarray(cl).reshape(-1, 3)
+        for (i, j), p_ in zip(inner, cl, strict=True):
+            G[i, j] = p_
+        side_, _uvm = folds(G)
+        flip = np.median(side_.sum(axis=1)) < 0
+        if flip:
+            side_ = -side_[:, ::-1]
     # (a grid that would fold is smoothed - each inner node to the mean of its four, put back onto the face - before
     # it is given up: the blend from sides whose nodes are spaced unlike each other can cross one quad)
     tries = 0

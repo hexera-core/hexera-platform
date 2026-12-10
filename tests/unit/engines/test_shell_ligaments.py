@@ -58,11 +58,12 @@ def test_a_slot_beside_the_plates_edge_and_another_slot_gives_two_strips(gm, mon
     assert abs(sum(gm.model.occ.getMass(2, t) for t in tag_of) - (6000.0 - 2 * (40 * 10 + np.pi * 25))) < 1e-6 * 6000
 
 
-def test_a_strip_runs_on_round_the_slot_ends_with_a_square_end(gm):
-    """SHMESH-173: the strips' ends fan round the slots' round ends (and on along the plate's edge), each end a
-    circle arc square to both sides, about LIG_FAN_CROSS sizes across."""
+def test_a_strip_runs_on_round_the_slot_ends_with_a_square_end(gm, monkeypatch):
+    """SHMESH-173: the strips' ends fan round the slots' round ends (and on along the plate's edge, LIG_FAN_EDGE),
+    each end a circle arc square to both sides, about LIG_FAN_CROSS sizes across."""
     from meshpipeline.engines.gmsh import shell_quadqs as SQQ
 
+    monkeypatch.setattr(SF, "LIG_FAN_EDGE", True)
     occ = gm.model.occ
     plate = occ.addRectangle(0, 0, 0, 100, 60)
     tools = _slot(occ, 9, 30, 10, 50) + _slot(occ, 22, 30, 10, 50)        # 4 mm from the edge, 3 mm apart
@@ -94,6 +95,19 @@ def test_a_strip_runs_on_round_the_slot_ends_with_a_square_end(gm):
                     assert cosang < 0.05, (c, o, cosang)
     # nothing lost
     assert abs(sum(gm.model.occ.getMass(2, t) for t in tag_of) - (6000.0 - 2 * (40 * 10 + np.pi * 25))) < 1e-6 * 6000
+
+
+def test_only_a_strip_between_two_round_ends_fans_by_default(gm):
+    """SHMESH-173: the strip between the two slots fans at both ends; the one by the plate's edge keeps straight ends."""
+    occ = gm.model.occ
+    plate = occ.addRectangle(0, 0, 0, 100, 60)
+    occ.cut([(2, plate)], _slot(occ, 9, 30, 10, 50) + _slot(occ, 22, 30, 10, 50))
+    occ.synchronize()
+    tag_of = {int(t): 0 for _d, t in gm.model.getEntities(2)}
+    fans: list = []
+    made, why = SF.imprint_ligaments(gm, tag_of, dict.fromkeys(tag_of, 5.0), fans_out=fans)
+    assert len(made) == 2 and why.get("fanned ends") == 2 and len(fans) == 2, why
+    assert all(f["b_hole"] for f in fans)
 
 
 @pytest.mark.parametrize("fade", [True, False])

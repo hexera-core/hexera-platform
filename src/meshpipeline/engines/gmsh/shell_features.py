@@ -1568,6 +1568,9 @@ LIG_FAN_CROSS = 1.8
 #: 75 left the field a long thin wedge at each fan's tip: 7 triangles in knots against none at 45)
 LIG_FAN_MAX_DEG = 45.0
 LIG_FAN_LEFT_DEG = 20.0
+#: (a strip between a hole and a straight edge - the plate's - fans too; off: only a strip between two holes' round
+#: ends. On, a slotted plate's two edge slots and a flange's edge slot came out with more triangles round them)
+LIG_FAN_EDGE = False
 
 
 def fan_counts(gmsh, fans: list[dict]) -> dict[int, int]:
@@ -1675,7 +1678,7 @@ def _fan_end(gmsh, p: np.ndarray, q: np.ndarray, out: np.ndarray, ca: int, cl: l
                 if abs(abs(float(uc @ out)) - 1.0) < 1e-6:
                     far = Ec[1] if float((Ec[1] - q) @ out) > 0 else Ec[0]
                     side_b = ("line", q, out, float((far - q) @ out))
-    if side_b is None:
+    if side_b is None or (side_b[0] == "line" and not LIG_FAN_EDGE):
         return None
 
     def cut(phi: float):
