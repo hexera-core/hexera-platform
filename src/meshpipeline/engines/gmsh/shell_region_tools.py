@@ -2235,6 +2235,9 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
             if _limits(got.mesh)["past"] <= base or args.get("allow_more_past", False):
                 return got
             zone_why = "the hole zone left more elements past Nastran's limits"
+        if zone_why.startswith(ZONE_ALREADY):
+            # (the mesh round the hole is already cleaner than any zone: the rougher routes below would only spoil it)
+            return ToolResult(False, mesh, note=zone_why + "; nothing changed")
     # (then box-in-box: a geometric box round the hole, an all-quad O-grid block inside, the band outside filled
     # free - the box size and count with the fewest triangles and knots in the band; the free rings + refill only
     # when no box works)
@@ -2254,10 +2257,12 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
             past = _limits(got.mesh)["past"]
             tri = len(got.mesh.trias) - len(mesh.trias)
             knots = _zone_knots(got.mesh, got.touched)
-            if past <= base and (best_o is None or (tri + knots, pad) < best_o[0]):
-                best_o = ((tri + knots, pad), got)
-            elif past > base:
+            if past > base:
                 o_why.append(f"the box left {past - base} more element(s) past Nastran's limits")
+            elif not _not_worse(mesh, got, rim):
+                o_why.append("the box and its band would leave the area round the hole knottier than it is")
+            elif best_o is None or (tri + knots, pad) < best_o[0]:
+                best_o = ((tri + knots, pad), got)
         if best_o is not None:
             if zone_why:
                 best_o[1].note += f" (no structured zone: {zone_why})"
@@ -2278,6 +2283,9 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
                     got.note += f" ({k} of the {rings} rings asked fitted, {wk:.2f} mm wide, inside the hole's face)"
                 if pad:
                     got.note += f" (the refill blended {pad:g} element spacings further out to hold the limits)"
+                if not _not_worse(mesh, got, rim):
+                    why = "the rings and refill would leave the area round the hole knottier than it is"
+                    continue
                 if past <= base:
                     got.note += (f" (no box-in-box: {o_why[0]})" if o_why else "") + (
                         f" (no structured zone: {zone_why})" if zone_why else "")
@@ -2290,6 +2298,42 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
         best[1].note += o_note
         return best[1]
     return ToolResult(False, mesh, note=why + "; nothing changed" + o_note)
+
+
+def _area_flaws(mesh: ShellMesh, c: np.ndarray, R: float) -> int:
+    """Triangles and knots (nodes off a free edge without four elements round them) among the elements whose middles
+    lie within R of c."""
+    conn = _conn(mesh)
+    X = mesh.xyz
+    C = np.asarray([X[k].mean(axis=0) for k in conn])
+    inside = np.nonzero(np.linalg.norm(C - c, axis=1) <= R)[0]
+    nodes = {v for e in inside for v in conn[e]}
+    ne = _node_elems(conn)
+    n = sum(1 for e in inside if len(conn[e]) == 3)
+    for v in nodes:
+        if np.linalg.norm(X[v] - c) > R or len(ne[v]) == 4:
+            continue
+        ed: dict = {}
+        for e in ne[v]:
+            k = conn[e]
+            i = list(k).index(v)
+            for w in (k[i - 1], k[(i + 1) % len(k)]):
+                ed[w] = ed.get(w, 0) + 1
+        if all(x >= 2 for x in ed.values()):
+            n += 1
+    return n
+
+
+def _not_worse(mesh: ShellMesh, got: ToolResult, rim: list[int]) -> bool:
+    """A hole result is never kept when the area round the hole (out past every new element) ends up with more
+    triangles and knots than it had: never a result that looks worse than what stood there."""
+    c = mesh.xyz[rim].mean(axis=0)
+    conn = _conn(got.mesh)
+    tn = sorted({v for e in got.touched for v in conn[e]})
+    if not tn:
+        return True
+    R = float(np.max(np.linalg.norm(got.mesh.xyz[tn] - c, axis=1))) * 1.05
+    return _area_flaws(got.mesh, c, R) <= _area_flaws(mesh, c, R)
 
 
 #: set_hole_rings: how much further out (in rim spacings) the refill round the rings may reach to hold the limits
@@ -2620,17 +2664,33 @@ ZONE_WIGGLE = 40.0
 ZONE_SIDE_BEND = 60.0
 #: ... the loops tried: the best this many (by their flat look) are built on the surface and measured
 ZONE_BUILT = 6
-#: ... the rim is laid again with the loop's count: at least this many divisions, never fewer than ZONE_RIM_KEEP of
-#: the rim's own (a hole keeps its shape), never finer than ZONE_RIM_FINE of the size outside (unless 8)
-ZONE_RIM_FINE = 0.15
+#: ... the loops ranked on their own (knots, shape, room); the best this many laid out
+ZONE_LAID = 12
+#: ... the rim is laid again with its count from the hole: its length over ZONE_RIM_SIZE of the panel's element size,
+#: a multiple of 4, at least ZONE_RIM_MIN, never fewer than ZONE_RIM_KEEP of the rim's own (a hole keeps its shape)
+ZONE_RIM_SIZE = 0.6
 ZONE_RIM_MIN = 8
 ZONE_RIM_KEEP = 0.75
-#: ... each knot left on the loop weighs this much against the loop's look
+#: ... the rings take at most this share of the room between the rim and the loop (with one row more)
+ZONE_RING_ROOM = 0.8
+#: ... each knot (on the loop, just outside it, or a template's inside) weighs this much against a zone's look
 ZONE_KNOT_COST = 0.15
+#: ... a zone with fewer knots and triangles than what stands there may have quads this much worse-shaped (the
+#: _cells_look badness), no more
+ZONE_LOOK_SLACK = 0.4
+#: ... a knot of a transition template (2:1, 3:1 in the rows next to the loop, one tidy row of them) counts this much
+#: of a stray knot
+ZONE_TEMPLATE_KNOT = 0.5
+#: ... the rows outside the rings are also tried smoothed (this many plain Laplace sweeps)
+ZONE_SMOOTH = 12
+#: ... each 4 nodes the loop has more or fewer than the hole's rim count weighs this much against the loop
+ZONE_CHANGE_COST = 0.3
+#: ... rings narrower than the rim's spacing (past a fifth, log of how much) weigh this much
+ZONE_SQUEEZE_COST = 3.0
+#: ... the reason given when the mesh round the hole is already cleaner than any zone (no rougher route is tried)
+ZONE_ALREADY = "the mesh standing round the hole"
 #: ... a loop corner where the rows outside run straight on counts as this many knots
 ZONE_FALSE_CORNER = 4
-#: ... a rim laid finer than this share of the size outside weighs against the loop (log of how much finer)
-ZONE_RIM_LIKE = 0.5
 
 
 def _zone_outer(conn, S, rim_set: set[int]) -> list[int] | None:
@@ -2842,11 +2902,16 @@ def _flat_turns(P: np.ndarray) -> np.ndarray:
     return np.degrees(np.arctan2(d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0], np.sum(d1 * d2, axis=1)))
 
 
-def _rim_cut(U: np.ndarray, c: np.ndarray, aims: list[np.ndarray], counts: list[int], prop: bool = False
-             ) -> np.ndarray | None:
+#: a rim node turning more than this (degrees, laid flat) is a corner of the hole's own shape (a slot's end, a
+#: polygon's corner): the rim laid again keeps a node there
+RIM_SHARP_DEG = 30.0
+
+
+def _rim_cut(U: np.ndarray, c: np.ndarray, aims: list[np.ndarray], counts: list[int]) -> np.ndarray | None:
     """The rim (closed flat polygon U, counter-clockwise) laid again: its corners where the directions from c to the
-    aims (in turn) meet it (prop: the first there, the rest by the counts' shares of the rim's length), side k cut
-    evenly by length into counts[k]; None when those points do not run round in turn."""
+    aims (in turn) meet it (a sharp corner of the hole's own close by taken instead), side k cut evenly by length into
+    counts[k], each other sharp corner of the hole's taking the new node nearest it; None when those points do not
+    run round in turn."""
     Rc = np.vstack([U, U[:1]])
     n = len(U)
     dense = np.vstack([Rc[k] + (Rc[k + 1] - Rc[k]) * f for k in range(n) for f in np.linspace(0, 1, 40,
@@ -2860,9 +2925,12 @@ def _rim_cut(U: np.ndarray, c: np.ndarray, aims: list[np.ndarray], counts: list[
     for a in aims:
         th = math.atan2(float(a[1] - c[1]), float(a[0] - c[0]))
         tc.append(float(dl[int(np.argmin(np.abs(np.angle(np.exp(1j * (ang - th))))))]))
-    if prop:
-        cum = np.concatenate([[0], np.cumsum(counts)])
-        tc = [tc[0] + L * float(cum[k]) / float(cum[-1]) for k in range(len(counts))]
+    sharp = [float(dl[40 * i]) for i in np.nonzero(np.abs(_flat_turns(U)) > RIM_SHARP_DEG)[0]]
+    step = L / max(sum(counts), 1)
+    for k in range(len(tc)):
+        near = [s for s in sharp if abs(math.remainder(s - tc[k], L)) < 0.5 * step]
+        if near:
+            tc[k] = min(near, key=lambda s: abs(math.remainder(s - tc[k], L)))
     spans = [(tc[(k + 1) % len(tc)] - tc[k]) % L for k in range(len(tc))]
     if min(spans) <= 0 or abs(sum(spans) - L) > 1e-6 * L:
         return None
@@ -2873,69 +2941,19 @@ def _rim_cut(U: np.ndarray, c: np.ndarray, aims: list[np.ndarray], counts: list[
         nxt = dense[(k + 1) % len(dense)]
         f = (t - dl[k]) / max(dl[k + 1] - dl[k], 1e-300)
         return dense[k] + f * (nxt - dense[k])
-    return np.asarray([at_len(tc[k] + spans[k] * i / counts[k]) for k in range(len(tc)) for i in range(counts[k])])
-
-
-def _flat_quads_look(G: np.ndarray, h_out: float) -> tuple[float, float] | None:
-    """The look of the O-grid G (rows j, M around, flat points): None when a quad folds or nearly so, else
-    (badness, worst corner off square in degrees). Badness: corners off square, stretch, and size jumps from row to
-    row along each radial line and from the last row to the panel outside (h_out)."""
-    A, B = G[:-1], G[1:]
-    rad = np.linalg.norm(B - A, axis=-1)                                                # (rows, M)
-    if float(rad.min()) <= 0:
+    ts = np.asarray([(tc[k] + spans[k] * i / counts[k]) % L for k in range(len(tc)) for i in range(counts[k])])
+    fixed = {sum(counts[:k]) for k in range(len(tc))}
+    for s in sharp:
+        # (each sharp corner of the hole's own keeps the new node nearest it, if no zone corner took it)
+        d = np.abs(np.asarray([math.remainder(x - s, L) for x in ts]))
+        i = int(np.argmin(d))
+        if i not in fixed and d[i] > 1e-9:
+            ts[i] = s
+            fixed.add(i)
+    gaps = [(ts[(i + 1) % len(ts)] - ts[i]) % L for i in range(len(ts))]
+    if min(gaps) <= 1e-9 * L or abs(sum(gaps) - L) > 1e-6 * L:
         return None
-    jump = np.abs(np.log(rad[1:] / rad[:-1])) if len(rad) > 1 else np.zeros((1, rad.shape[1]))
-    edge = np.abs(np.log(rad[-1] / max(h_out, 1e-9)))
-    Q = np.stack([A, B, np.roll(B, -1, axis=1), np.roll(A, -1, axis=1)], axis=2)       # (rows, M, 4, 2)
-    nxt = np.roll(Q, -1, axis=2) - Q
-    prv = np.roll(Q, 1, axis=2) - Q
-    cr = nxt[..., 0] * prv[..., 1] - nxt[..., 1] * prv[..., 0]
-    dt = np.sum(nxt * prv, axis=-1)
-    ln = np.linalg.norm(nxt, axis=-1)
-    if float(ln.min()) <= 0:
-        return None
-    sn = cr / np.maximum(ln * np.linalg.norm(prv, axis=-1), 1e-300)
-    if float(sn.min()) <= 0.05:
-        return None
-    dev = np.abs(np.degrees(np.arctan2(cr, dt)) - 90.0).max(axis=-1)
-    stretch = np.log(ln.max(axis=-1) / ln.min(axis=-1))
-    return (float(dev.mean() / 90 + 0.5 * dev.max() / 90 + 0.3 * stretch.mean() + 0.1 * stretch.max()
-                  + 0.3 * jump.mean() + 0.1 * jump.max() + 0.2 * edge.mean()), float(dev.max()))
-
-
-def _zone_grid(A: np.ndarray, B: np.ndarray, rings: int, nr: int, smooth: bool) -> np.ndarray:
-    """The O-grid's flat points, rows 0 (the rim, A) to nr (the loop, B): `rings` rings offset square from the rim
-    (squeezed where the loop is close), then rows straight on out to the loop; smooth evens the rows between."""
-    tp, tn = A - np.roll(A, 1, axis=0), np.roll(A, -1, axis=0) - A
-    na = np.stack([tp[:, 1], -tp[:, 0]], axis=1) / np.maximum(np.linalg.norm(tp, axis=1), 1e-300)[:, None]
-    nb = np.stack([tn[:, 1], -tn[:, 0]], axis=1) / np.maximum(np.linalg.norm(tn, axis=1), 1e-300)[:, None]
-    m = na + nb
-    m = m / np.maximum(np.linalg.norm(m, axis=1), 1e-300)[:, None]
-    nrm = m / np.maximum(np.sum(m * na, axis=1), 0.5)[:, None]
-    w0 = float(np.mean(np.linalg.norm(tn, axis=1)))
-    D = np.linalg.norm(B - A, axis=1)
-    G = np.zeros((nr + 1, len(A), 2))
-    G[0], G[nr] = A, B
-    k = min(rings, nr - 1)
-    # (the rows' depths: the first as deep as the rim's spacing, each next one grown by the same ratio, all of them
-    # filling the room - so the rings start square at the rim and the rows grow to the panel's size)
-    Dm = float(np.median(D))
-    lo, hi = 0.3, 4.0
-    for _ in range(60):
-        q = 0.5 * (lo + hi)
-        tot = w0 * (nr if abs(q - 1) < 1e-9 else (q ** nr - 1) / (q - 1))
-        lo, hi = (q, hi) if tot < Dm else (lo, q)
-    sizes = w0 * q ** np.arange(nr)
-    f = np.concatenate([[0.0], np.cumsum(sizes)]) / float(np.sum(sizes))
-    for j in range(1, k + 1):
-        G[j] = A + (f[j] * D)[:, None] * nrm
-    for j in range(k + 1, nr):
-        G[j] = G[k] + (B - G[k]) * (f[j] - f[k]) / (1 - f[k])
-    if smooth and nr - k >= 2:
-        for _ in range(20):
-            G[k + 1:nr] = 0.5 * G[k + 1:nr] + 0.125 * (G[k:nr - 1] + G[k + 2:nr + 1] + np.roll(G[k + 1:nr], 1, axis=1)
-                                                         + np.roll(G[k + 1:nr], -1, axis=1))
-    return G
+    return np.asarray([at_len(t) for t in ts])
 
 
 def _o_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
@@ -3022,7 +3040,7 @@ def _o_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
             ts = [tu[i % M] for i in range(ci[k] + 1, ci[k] + 1 + (ci[(k + 1) % 4] - ci[k] - 1) % M)]
             if ts and (sum(abs(x) for x in ts) - abs(sum(ts)) > ZONE_WIGGLE or abs(sum(ts)) > ZONE_SIDE_BEND):
                 return
-        if M < max(ZONE_RIM_MIN, ZONE_RIM_KEEP * n) or (M > ZONE_RIM_MIN and per / M < ZONE_RIM_FINE * h_out):
+        if M < ZONE_RIM_MIN:
             return
         cands.append((S, list(lp), O, ci))
     for th in th_kept:
@@ -3064,16 +3082,26 @@ def _o_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
                 f"{ZONE_REACH} elements (with the hole's elements whole inside it)")
     # (each laid out flat: the rim cut to the loop's sides, ring and row counts tried; the best look first)
     looks: list[tuple] = []
+    pre: list[tuple] = []
     ne_all = _node_elems(conn)
     ee_all = _edge_elems(conn)
     free_nodes = {v for (a, b), es in ee_all.items() if len(es) == 1 for v in (a, b)}
+    # (the rim's count comes from the hole - its length over the size wanted at the rim, a multiple of 4, never fewer
+    # than the rim had less a quarter - never from the loop's count; the rows next to the loop take the change. The
+    # rings want about the rim's spacing each, and half a panel element more for a row out)
+    m0 = max(ZONE_RIM_MIN, 4 * math.ceil(ZONE_RIM_KEEP * n / 4))
+    mt = max(m0, 4 * int(round(per / (ZONE_RIM_SIZE * h_out) / 4)))
+    need = rings * per / mt + 0.5 * h_out
     for S, lp, O, ci in cands:
         M = len(lp)
         # (knots the zone leaves on its loop: each loop node gets two zone elements, so a node keeps four round it
         # when two lie outside; a corner five)
         Sset = set(S)
         cset = {lp[i] for i in ci}
-        lknots = sum(1 for v in lp if sum(1 for e in ne_all[v] if e not in Sset) + 2 != (5 if v in cset else 4))
+        # (a loop side lying on a free edge leaves no knot there: nothing stands outside it)
+        lknots = sum(1 for v in lp if v not in free_nodes
+                     and sum(1 for e in ne_all[v] if e not in Sset) + 2 != (5 if v in cset else 4))
+        lk_on = lknots
         # (a corner where the rows outside run straight on - not a corner of the panel's own grid - makes a star:
         # weighs much more)
         lknots += ZONE_FALSE_CORNER * sum(1 for v in cset if sum(1 for e in ne_all[v] if e not in Sset) < 3
@@ -3086,64 +3114,238 @@ def _o_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
         O = np.vstack([O[ci[0]:], O[:ci[0]]])
         cj = [(i - ci[0]) % M for i in ci]
         counts = [(cj[(k + 1) % 4] - cj[k]) % M for k in range(4)]
-        # (the rim's corners: where the lines from the hole's middle to the loop's corners meet it, or the first
-        # there and the rest by the loop's counts round the rim)
-        for prop in (False, True):
-            A = _rim_cut(U, c, [O[i] for i in cj], counts, prop=prop)
-            if A is not None:
-                fine = max(0.0, math.log(ZONE_RIM_LIKE * h_out / (per / M)))
-                # (and a loop lopsided round the hole - one side much longer than the one facing it)
-                lop = abs(math.log(counts[0] / counts[2])) + abs(math.log(counts[1] / counts[3]))
-                # (and loop corners far from square: a diamond round the hole makes a star)
-                tu_c = _flat_turns(O)[cj]
-                sq = float(np.sum(np.abs(tu_c - 90.0))) / 90.0
-                extra = 0.02 * len(S) / M + ZONE_KNOT_COST * lknots + 1.0 * fine + 0.2 * lop + 0.5 * sq
-                looks += _zone_looks(A, O, S, lp, counts, rings, per, h_out, extra)
+        # (and a loop lopsided round the hole - one side much longer than the one facing it - or with corners far
+        # from square - a diamond round the hole makes a star)
+        lop = abs(math.log(counts[0] / counts[2])) + abs(math.log(counts[1] / counts[3]))
+        sq = float(np.sum(np.abs(_flat_turns(O)[cj] - 90.0))) / 90.0
+        # (a long thin loop - squeezed against the hole on two sides - and room: the loop's nearest stretch to the
+        # hole against the rings asked and a row more, at the panel's size)
+        asp = abs(math.log((counts[0] + counts[2]) / (counts[1] + counts[3])))
+        room = float(np.quantile(cKDTree(U).query(O)[0], 0.1))
+        tight = max(0.0, need - room) / max(h_out, 1e-9)
+        # (and the count change the rows must take: a loop whose count is near the hole's own needs few templates)
+        change = ZONE_CHANGE_COST * abs(M - mt) / 4
+        pre.append((0.02 * len(S) / M + ZONE_KNOT_COST * lknots + 0.2 * lop + 0.5 * sq + 0.8 * asp + tight + change,
+                    lk_on, S, lp, O, cj, counts))
+    # (the loops are ranked on their own first, the best few laid out)
+    pre.sort(key=lambda t: t[0])
+    for extra, lk_on, S, lp, O, cj, counts in pre[:ZONE_LAID]:
+        M = len(lp)
+        # (rim counts tried: the hole's own, a step finer, and the loop's when that is near - one O-grid with no
+        # count change - the look decides; a rim far finer than the hole wants is never tried)
+        opts = {x for x in (mt, mt + 4) if x <= M} | ({M} if m0 <= M <= mt + 8 else set())
+        for Mr in sorted(opts):
+            got = _zone_layout(U, c, O, cj, counts, lp, uv, rings, Mr, h_out)
+            if got is not None:
+                old = _zone_old_look(conn, ne_all, S, lp, uv, free_nodes)
+                # (its flaws: the template knots, triangles, those left on the loop, and its four corners)
+                looks.append((got[0] + extra, got[4]["flaws"] + lk_on + 4, old, S, lp, got))
     if not looks:
         return "every loop round the hole folds a quad when the rings are laid to it"
     looks.sort(key=lambda t: t[0])
     return _zone_build(mesh, cad, uv, tris, looks, rings, n)
 
 
-def _zone_looks(A, O, S, lp, counts, rings: int, per: float, h_out: float, extra: float) -> list[tuple]:
-    """One loop's O-grids laid flat, row counts round the room's depth in the panel's size (smoothed or not):
-    [(badness, S, lp, grid, rows, counts)] for those that do not fold. Fewer rows than rings asked weighs much (only
-    when nothing else fits); `extra` is the loop's own weight (its knots, how fine its rim, its size)."""
-    M = len(lp)
+def _cells_look(P: np.ndarray) -> float:
+    """Flat quads (k, 4, 2): their corners off square and their stretch (mean and worst), as one badness; inf when
+    one folds or nearly so."""
+    if not len(P):
+        return 0.0
+    nxt = np.roll(P, -1, axis=1) - P
+    prv = np.roll(P, 1, axis=1) - P
+    cr = nxt[..., 0] * prv[..., 1] - nxt[..., 1] * prv[..., 0]
+    ln = np.linalg.norm(nxt, axis=-1)
+    if float(ln.min()) <= 0:
+        return math.inf
+    sn = cr / np.maximum(ln * np.linalg.norm(prv, axis=-1), 1e-300)
+    sn = sn * np.where(sn.sum(axis=-1) >= 0, 1.0, -1.0)[:, None]          # (each quad read its own way round)
+    if float(sn.min()) <= 0.05:
+        return math.inf
+    dev = np.abs(np.degrees(np.arctan2(np.abs(cr), np.sum(nxt * prv, axis=-1))) - 90.0).max(axis=-1)
+    st = np.log(ln.max(axis=-1) / ln.min(axis=-1))
+    return float(dev.mean() / 90 + 0.5 * dev.max() / 90 + 0.3 * st.mean() + 0.1 * st.max())
+
+
+def _rim_split(counts: list[int], Mr: int) -> list[int] | None:
+    """The rim's count Mr shared out over the loop's four sides (by their counts), each share with the side's parity
+    (so the rows next to the loop take the change with all-quad templates) and never more than the side."""
+    M = sum(counts)
     out = []
-    D = float(np.median(np.linalg.norm(O - A, axis=1)))
-    hm = 0.5 * (per / M + h_out)
-    base_nr = rings + max(0, int(round((D - rings * per / M) / max(hm, 1e-9))))
-    for nr in range(max(1, min(rings, base_nr - 2)), base_nr + 3):
-        for sm in (False, True):
-            G = _zone_grid(A, O, rings, nr, sm)
-            lk = _flat_quads_look(G, h_out)
-            if lk is not None:
-                out.append((lk[0] + extra + 2.0 * max(0, rings - nr), S, lp, G, nr, counts))
+    for nk in counts:
+        raw = Mr * nk / M
+        opts = [x for x in range(1, nk + 1) if (nk - x) % 2 == 0]
+        if not opts:
+            return None
+        out.append(min(opts, key=lambda x: (abs(x - raw), x)))
     return out
 
 
+def _zone_layout(U, c, O, cj, counts, lp, uv, rings: int, Mr: int, h_out: float):
+    """The zone laid flat round one loop: the rim cut into Mr (shared over the loop's sides), `rings` rings offset
+    from it about as wide as the rim's spacing (near-square; narrower only where the loop is close), then four
+    blocks from the last ring's sides out to the loop's sides between the corner lines, laid as rows whose rows next
+    to the loop take the count change (2:1 / 3:1 templates). Of the row counts tried, the best look:
+    (badness, pts (flat new points), quads, trias (keys: ("ring", i) a new point, an int a loop node), info) or None.
+    Badness: the rings' squareness first, then the quads' look, knots, triangles, cells past Nastran's limits."""
+    from scipy.spatial import cKDTree
+    M = len(O)
+    m = _rim_split(counts, Mr)
+    if m is None:
+        return None
+    A = _rim_cut(U, c, [O[i] for i in cj], m)
+    if A is None:
+        return None
+    Mr = sum(m)
+    tp, tn = A - np.roll(A, 1, axis=0), np.roll(A, -1, axis=0) - A
+    na = np.stack([tp[:, 1], -tp[:, 0]], axis=1) / np.maximum(np.linalg.norm(tp, axis=1), 1e-300)[:, None]
+    nb = np.stack([tn[:, 1], -tn[:, 0]], axis=1) / np.maximum(np.linalg.norm(tn, axis=1), 1e-300)[:, None]
+    nm = na + nb
+    nm = nm / np.maximum(np.linalg.norm(nm, axis=1), 1e-300)[:, None]
+    nrm = nm / np.maximum(np.sum(nm * na, axis=1), 0.5)[:, None]
+    w0 = float(np.mean(np.linalg.norm(tn, axis=1)))
+    dense = np.vstack([O[k] + (O[(k + 1) % M] - O[k]) * f for k in range(M) for f in np.linspace(0, 1, 8,
+                                                                                              endpoint=False)])
+    room = cKDTree(dense).query(A)[0]
+    # (the rings: as wide as the rim's spacing, squeezed only where the loop leaves less than room for them and one
+    # row more)
+    wi = np.minimum(w0, ZONE_RING_ROOM * room / (rings + 1))
+    wi = np.minimum.reduce([np.roll(wi, s) for s in (-1, 0, 1)])
+    pts = list(A)
+    for j in range(1, rings + 1):
+        pts += list(A + (j * wi)[:, None] * nrm)
+
+    def rk(j, i):
+        return ("ring", j * Mr + i % Mr)
+    ring_q = [[rk(j, i), rk(j + 1, i), rk(j + 1, i + 1), rk(j, i + 1)] for j in range(rings) for i in range(Mr)]
+    Wl = np.asarray(pts[rings * Mr:(rings + 1) * Mr])
+    ic = [int(x) for x in np.concatenate([[0], np.cumsum(m)[:-1]])]
+
+    def at(key):
+        return pts[key[1]] if isinstance(key, tuple) else uv[key]
+    n_fix = len(pts)
+    depth = float(np.median([np.linalg.norm(O[cj[k]] - Wl[ic[k]]) for k in range(4)])) / math.sqrt(2)
+    wl = float(np.mean(wi))
+    # (rings squeezed well under the rim's spacing are thin slivers, not the near-square rings wanted: weighs much)
+    squeeze = ZONE_SQUEEZE_COST * max(0.0, math.log(w0 / max(float(np.min(wi)), 1e-9)) - 0.2)
+    base = max(1, int(round(depth / max(0.5 * (wl + h_out), 1e-9))))
+    best = None
+    for nr2 in sorted({max(1, base - 1), base, base + 1}):
+        del pts[n_fix:]
+        # (the corner lines: from the last ring's corner to the loop's, the rows growing by one ratio from the
+        # rings' width towards the panel's size)
+        q = (h_out / max(wl, 1e-9)) ** (1.0 / max(nr2 - 1, 1)) if nr2 > 1 else 1.0
+        sz = q ** np.arange(nr2)
+        f = np.concatenate([[0.0], np.cumsum(sz)]) / float(np.sum(sz))
+        cl = []
+        for k in range(4):
+            a, b = Wl[ic[k]], O[cj[k]]
+            keys = [rk(rings, ic[k])]
+            for t in f[1:-1]:
+                pts.append(a + (b - a) * t)
+                keys.append(("ring", len(pts) - 1))
+            cl.append(keys + [lp[cj[k]]])
+        quads, trias = list(ring_q), []
+        ok = True
+        for k in range(4):
+            inner = [rk(rings, ic[k] + t) for t in range(m[k] + 1)]
+            outer = [lp[(cj[k] + t) % M] for t in range(counts[k] + 1)]
+            got = _lay_best([inner, cl[(k + 1) % 4], outer[::-1], cl[k][::-1]], at, pts, split=False)
+            if isinstance(got, str):
+                ok = False
+                break
+            quads += got[0]
+            trias += got[1]
+        if not ok:
+            continue
+        # (knots inside the zone: new points without four cells round them)
+        cnt: dict = {}
+        for cc in quads + trias:
+            for x in cc:
+                cnt[x] = cnt.get(x, 0) + 1
+        kn = sum(1 for x, v in cnt.items() if isinstance(x, tuple) and x[1] >= Mr and v != 4)
+        # (laid as built, and with the rows outside the rings smoothed - the corner cells of an O-grid open up)
+        for P in (list(pts), _zone_smooth(pts, quads + trias, n_fix, uv)):
+            def at2(key, P=P):
+                return P[key[1]] if isinstance(key, tuple) else uv[key]
+            rl = _cells_look(np.asarray([[at2(x) for x in qq] for qq in ring_q]))
+            al = _cells_look(np.asarray([[at2(x) for x in qq] for qq in quads]))
+            if not math.isfinite(rl + al):
+                continue
+            past = _flat_past(at2, quads, trias)
+            bad = (2.0 * rl + al + ZONE_KNOT_COST * kn + 1.0 * len(trias) + 1.0 * past + 0.02 * len(quads) / M
+                   + squeeze)
+            if best is None or bad < best[0]:
+                best = (bad, P, quads, trias, {"rim": Mr, "rings": rings, "rows": nr2, "sides": m,
+                                               "knots": kn, "ring_width": wl, "look": al,
+                                               "flaws": ZONE_TEMPLATE_KNOT * kn + len(trias) + past})
+    return best
+
+
+def _zone_smooth(pts: list, cells: list, n_ring: int, uv, sweeps: int = ZONE_SMOOTH) -> list:
+    """The zone's new points past the rings (index n_ring on) moved towards their neighbours' middle (plain Laplace,
+    `sweeps` times); the rim, the rings and the loop (old nodes, flat at uv) stay."""
+    P = np.asarray(pts, dtype=float).copy()
+    nb: dict[int, set] = {}
+    for cc in cells:
+        for i in range(len(cc)):
+            a, b = cc[i], cc[(i + 1) % len(cc)]
+            for x, y in ((a, b), (b, a)):
+                if isinstance(x, tuple) and x[1] >= n_ring:
+                    nb.setdefault(x[1], set()).add(y)
+    for _ in range(sweeps):
+        for i in sorted(nb):
+            P[i] = np.mean([P[y[1]] if isinstance(y, tuple) else uv[y] for y in nb[i]], axis=0)
+    return list(P)
+
+
+def _zone_old_look(conn, ne_all, S, lp, uv, free_nodes) -> tuple[float, int]:
+    """What stands in the zone now: its quads' look and its flaws (knots inside and on the loop, triangles) - the
+    bar a new zone must beat."""
+    Q = [conn[e] for e in S if len(conn[e]) == 4]
+    nt = sum(1 for e in S if len(conn[e]) == 3)
+    al = _cells_look(np.asarray([[uv[v] for v in q] for q in Q])) if Q else 0.0
+    nodes = {v for e in S for v in conn[e]}
+    kn = sum(1 for v in nodes if v not in free_nodes and len(ne_all[v]) != 4)
+    return (al if math.isfinite(al) else 5.0), kn + nt
+
+
+def _zone_beats(new_look: float, new_flaws: float, old: tuple[float, int]) -> bool:
+    """A zone is laid only when it does not look worse than what stands there: no more flaws (knots, triangles; a
+    transition template's knots, laid in one tidy row, count half) and quads not much worse-shaped (never a 'star')."""
+    ol, of = old
+    # (each flaw it takes away buys a little shape: a knotty triangle patch gives way to rings even though its few
+    # quads were square)
+    return new_flaws <= of and new_look <= ol + ZONE_LOOK_SLACK * (1 + 0.25 * (of - new_flaws))
+
+
 def _zone_build(mesh, cad, uv, tris, looks, rings: int, n: int) -> ToolResult | str:
-    """The best-looking few O-grids built on the surface, the product's limit mend run on each: the one with the
-    fewest quads past Nastran's limits (never more than the elements it replaces), then the best look."""
+    """The best-looking few zones built on the surface, the product's limit mend run on each: the one with the
+    fewest cells past Nastran's limits (never more than the elements it replaces), then the best look - and never
+    one that looks worse than the elements standing there."""
     X = mesh.xyz
     best = None
     why = ""
-    for bad, S, lp, G, nr, counts in looks[:ZONE_BUILT]:
-        M = len(lp)
-        Puv = G[:nr].reshape(-1, 2)
-        P = _lift(mesh, uv, tris, Puv)
+    n_worse = 0
+    for bad, flaws, old, S, lp, got in looks[:3 * ZONE_BUILT]:
+        if not _zone_beats(got[4]["look"], flaws, old):
+            n_worse += 1
+            continue
+        if best is not None and n_worse + 1 > ZONE_BUILT:
+            break
+        _b, pts, quads, trias, info = got
+        P = _lift(mesh, uv, tris, np.asarray(pts))
         if cad is not None:
             P = cad.project(P)
         n0 = len(X)
 
-        def idx(j, i, M=M, lp=lp, nr=nr, n0=n0):
-            return lp[i % M] if j == nr else n0 + j * M + i % M
-        quads = [[idx(j, i), idx(j + 1, i), idx(j + 1, i + 1), idx(j, i + 1)] for j in range(nr) for i in range(M)]
+        def idx(key, n0=n0):
+            return n0 + key[1] if isinstance(key, tuple) else int(key)
+        Qi = [[idx(x) for x in qq] for qq in quads]
+        Ti = [[idx(x) for x in tt] for tt in trias]
         sub = np.zeros(mesh.n_elements, dtype=bool)
         sub[sorted(S)] = True
         was = _limits_of(mesh, sub)
-        fin, why_ = _finish(mesh, cad, frozenset(S), P, quads, [], n_fixed=len(P))
+        fin, why_ = _finish(mesh, cad, frozenset(S), P, Qi, Ti, n_fixed=len(P))
         if fin is None:
             why = why or why_
             continue
@@ -3153,22 +3355,24 @@ def _zone_build(mesh, cad, uv, tris, looks, rings: int, n: int) -> ToolResult | 
         nw[new_ids] = True
         past = _limits_of(out, nw)
         if past > was:
+            why = why or "the zone left more cells past Nastran's limits than the elements it replaces"
             continue
         if best is None or (past, bad) < best[0]:
-            best = ((past, bad), S, lp, nr, counts, out, new_ids, remap, P2)
+            best = ((past, bad), S, lp, info, out, new_ids, remap, P2, len(trias))
     if best is None:
-        return why or "every four-sided loop round the hole leaves more quads past Nastran's limits than it replaces"
-    (past, _bad), S, lp, nr, counts, out, new_ids, remap, P = best
+        if n_worse and not why:
+            return ZONE_ALREADY + " already looks better than any zone laid there"
+        return why or "no zone round the hole could be built"
+    (past, _bad), S, lp, info, out, new_ids, remap, P, nt = best
     M = len(lp)
-    k = min(rings, nr)
     return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, set(lp), remap),
                       on_cad_gap_mm=_gap(cad, P),
-                      note=f"hole zone: one O-grid of {nr} rows x {M} quads from the rim out to a four-sided loop of "
-                           f"the panel's own mesh lines ({counts[0]}+{counts[1]}+{counts[2]}+{counts[3]} along its "
-                           f"sides, its nodes kept): {k} ring(s) round the hole"
-                           + (" (squeezed: the loop is close)" if k < rings else "")
-                           + f", {nr - k} row(s) blending out; the rim laid again with {M} divisions (was {n}); "
-                           f"{len(S)} elements replaced, 0 triangles, the four corner lines the only irregular ones")
+                      note=f"hole zone: the rim laid again with {info['rim']} divisions (was {n}), {info['rings']} "
+                           f"ring(s) round it {info['ring_width']:.2f} mm wide, then {info['rows']} row(s) out to a "
+                           f"four-sided loop of the panel's own mesh lines ({M} nodes, kept)"
+                           + (f", the count change taken next to the loop ({info['knots']} template knots)"
+                              if info["rim"] != M else ", one O-grid")
+                           + f"; {len(S)} elements replaced, {nt} triangle(s)")
 
 
 def _zone_knots(mesh: ShellMesh, touched) -> int:
