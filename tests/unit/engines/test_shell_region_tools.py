@@ -108,6 +108,28 @@ def test_hole_rings_round_a_square_hole():
     assert few.ok and "of the 6 rings asked fitted" in few.note     # (fewer, narrower rings: said)
 
 
+class _SplitAt3(RT.PlaneSurface):
+    def faces_at(self, P):
+        return (np.atleast_2d(P)[:, 0] > 3.0).astype(np.int64) + 1
+
+
+def test_rings_squeeze_up_to_a_feature_line_and_go_round_another_hole():
+    mesh = _holed_plate(nx=16, ny=12)
+    rim = [int(np.argmin(np.linalg.norm(mesh.xyz - (5.0, 5.0, 0.0), axis=1)))]
+    res = RT.apply_tool(mesh, _SplitAt3((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
+    assert res.ok and res.frozen_ok, res.note
+    assert "2 full rings" in res.note and "squeezed" in res.note, res.note
+    # (a second hole two cells to the right: inside the ring area, kept as a hole, rings squeezed towards it)
+    m = mesh
+    keep = [e for e, q in enumerate(m.quads) if not (9 < m.xyz[q].mean(axis=0)[0] < 10 and 5 < m.xyz[q].mean(axis=0)[1] < 7)]
+    two = ShellMesh(xyz=m.xyz, quads=m.quads[keep], trias=np.zeros((0, 3), dtype=np.int64), wall=np.full(len(keep), 2.0),
+                    mid=["Mid_1"] * len(keep), part=["Part_1"] * len(keep))
+    r2 = RT.apply_tool(two, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
+    assert r2.ok and r2.frozen_ok, r2.note
+    assert "other hole" in r2.note, r2.note
+    assert len(RT._loops(RT._conn(r2.mesh), frozenset(range(r2.mesh.n_elements)))) == 3     # (outer edge + 2 holes)
+
+
 class _TwoFaces(RT.PlaneSurface):
     """A flat plate whose mid-surface is two faces, split at x = 5 (a feature line)."""
 
@@ -125,6 +147,12 @@ def test_a_refill_stays_on_one_face_unless_told_and_the_gap_is_measured_between_
     assert all(C[e][0] < 5.0 for e in res.touched) or all(C[e][0] > 5.0 for e in res.touched)
     both = RT.apply_tool(mesh, cad, "remesh_free", {"region": tri_ids, "cross_features": True})
     assert both.ok and "kept to one" not in both.note
+    rows = RT.apply_tool(mesh, cad, "remesh_rows", {"region": tri_ids, "cross_features": True})
+    assert rows.ok and rows.frozen_ok and "2 face parts" in rows.note, rows.note
+    assert rows.after["trias"] == 0, rows.note
+    for e in rows.touched:                           # (no new element runs across the feature line at x = 5)
+        x = rows.mesh.xyz[RT._conn(rows.mesh)[e]][:, 0]
+        assert x.max() <= 5.0 + 1e-9 or x.min() >= 5.0 - 1e-9
     assert res.on_cad_gap_mm < 1e-9
 
 
@@ -194,6 +222,89 @@ def test_rows_with_one_pair_of_sides_unequal_put_the_difference_in_one_row():
     ids = list(range(len(keep), k))
     res = RT.apply_tool(m, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "remesh_rows", {"region": ids})
     assert res.ok and res.frozen_ok, res.note
-    assert "at the 8-element side" in res.note
-    print(res.note)
-    assert res.after["trias"] <= 2
+    assert "next to the 8-element side" in res.note and "2:1" in res.note
+    assert res.after["trias"] == 0                   # (an even edge count: all quads, a 2:1 template row)
+
+
+def test_elements_running_either_way_round_are_handled_and_kept_as_they_came():
+    mesh = _plate()
+    q = len(mesh.quads)
+    mesh.trias = mesh.trias[:, [0, 2, 1]].copy()                     # (the patch runs the other way round)
+    mesh.quads[[0, 5]] = mesh.quads[[0, 5]][:, [0, 3, 2, 1]]         # (and two quads far from it)
+    tri_ids = list(range(q, mesh.n_elements))
+    loops = RT.region_boundary(mesh, tri_ids)
+    assert len(loops) == 1 and len(loops[0].corners) == 4
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "remesh_rows", {"region": tri_ids})
+    assert res.ok and res.frozen_ok and res.after == {"quads": 60, "trias": 0}, res.note
+    assert [list(x) for x in res.mesh.quads[[0, 5]]] == [list(x) for x in mesh.quads[[0, 5]]]   # (kept as they came)
+    N = [np.cross(*(res.mesh.xyz[x[1:3]] - res.mesh.xyz[x[0]]))[2] for x in res.mesh.quads[res.touched]]
+    assert min(N) > 0 or max(N) < 0                  # (the new quads all one way)
+
+
+def _block(a, b, nv, W=12.0, H=3.0, below=0):
+    """A W x H rectangle cut into triangles (Delaunay) with a nodes along the bottom, b along the top and nv along
+    each side; `below` rows of plain quads under it (a across). Returns (mesh, the rectangle's element ids)."""
+    from scipy.spatial import Delaunay
+    pts = ([(W * i / a, 0.0) for i in range(a + 1)] + [(W * i / b, H) for i in range(b + 1)]
+           + [(0.0, H * j / nv) for j in range(1, nv)] + [(W, H * j / nv) for j in range(1, nv)])
+    xy = np.asarray(pts)
+    tri = Delaunay(xy).simplices.tolist()
+    xyz = [(x, y, 0.0) for x, y in xy]
+    quads = []
+    for r in range(below):
+        y = -(r + 1) * 1.0
+        base = len(xyz)
+        xyz += [(W * i / a, y, 0.0) for i in range(a + 1)]
+        top = list(range(a + 1)) if r == 0 else list(range(base - a - 1, base))
+        quads += [[base + i, base + i + 1, top[i + 1], top[i]] for i in range(a)]
+    k = len(quads) + len(tri)
+    m = ShellMesh(xyz=np.asarray(xyz, dtype=float), quads=np.asarray(quads, dtype=np.int64).reshape(-1, 4),
+                  trias=np.asarray(tri, dtype=np.int64), wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+    return m, list(range(len(quads), k))
+
+
+def test_template_rows_take_a_count_change_with_quads_only_unless_the_edge_count_is_odd():
+    flat = RT.PlaneSurface((0, 0, 0), (0, 0, 1))
+    for a, b, nv, trias in ((12, 4, 2, 0), (12, 4, 1, 0), (10, 6, 3, 0), (9, 4, 2, 1), (20, 4, 2, 0)):
+        mesh, ids = _block(a, b, nv)
+        res = RT.apply_tool(mesh, flat, "remesh_rows", {"region": ids})
+        assert res.ok and res.frozen_ok, (a, b, nv, res.note)
+        assert res.after["trias"] == trias, (a, b, nv, res.note)
+        assert "template" in res.note, res.note
+        for q in res.mesh.quads:                     # (no fold: every quad turns the same way, convex enough)
+            P = res.mesh.xyz[q]
+            assert RT._min_jac(P, np.array([0, 0, 1.0])) > 0.05 or RT._min_jac(P, np.array([0, 0, -1.0])) > 0.05
+
+
+class _Band(RT.PlaneSurface):
+    """A flat plate whose mid-surface faces are split at y = 0 (a feature line): face 2 above, face 1 below."""
+
+    def faces_at(self, P):
+        return (np.atleast_2d(P)[:, 1] > 0.0).astype(np.int64) + 1
+
+
+def test_strip_rows_lay_a_whole_strip_with_very_different_long_sides_as_plain_rows():
+    mesh, ids = _block(12, 3, 2, W=24.0, H=2.0, below=2)           # (a 24 x 2 strip: 12 nodes on one side, 3 on the other)
+    cad = _Band((0, 0, 0), (0, 0, 1))
+    res = RT.apply_tool(mesh, cad, "strip_rows", {"point_xyz": [12.0, 1.0, 0.0]})
+    assert res.ok and res.frozen_ok, res.note
+    assert res.regions and set(res.regions[0].elements) == set(ids)
+    assert res.after["trias"] == 0 and "resplit" in res.note, res.note
+    fixed = RT.apply_tool(mesh, cad, "strip_rows", {"region": ids, "may_resplit_side": None})
+    assert fixed.ok and fixed.after["trias"] <= 1 and "template" in fixed.note, fixed.note
+
+
+def test_resplit_one_side_makes_plain_rows_and_relays_the_row_beyond():
+    flat = RT.PlaneSurface((0, 0, 0), (0, 0, 1))
+    mesh, ids = _block(12, 4, 2, below=2)
+    anyr = RT.apply_tool(mesh, flat, "remesh_rows", {"region": ids, "may_resplit_side": "any"})
+    assert anyr.ok and anyr.frozen_ok and anyr.after["trias"] == 0, anyr.note     # (its choice: the free top edge)
+    res = RT.apply_tool(mesh, flat, "remesh_rows", {"region": ids, "may_resplit_side": [6.0, 0.0, 0.0]})
+    assert res.ok and res.frozen_ok, res.note
+    assert "resplit 12 -> 4" in res.note and "row beyond" in res.note, res.note
+    assert res.after["trias"] == 0 and len(res.mesh.quads) == 12 + 4 * 2 + 4 * 4   # (row below kept, 3:1 row, rows)
+    odd, ids = _block(5, 4, 2)                       # (an odd edge count and a free bottom edge: 5 -> 4, plain rows)
+    r2 = RT.apply_tool(odd, flat, "remesh_rows", {"region": ids, "may_resplit_side": "any"})
+    assert r2.ok and r2.frozen_ok and r2.after == {"quads": 8, "trias": 0}, r2.note
+    no = RT.apply_tool(odd, flat, "remesh_rows", {"region": ids})
+    assert no.ok and no.after["trias"] == 1           # (without leave to resplit, the odd count forces one)
