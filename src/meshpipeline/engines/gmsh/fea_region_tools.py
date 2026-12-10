@@ -24,7 +24,8 @@ Calls
 - region_from_box(mesh, lo_m, hi_m) -> Region
 - grow(mesh, region, layers=1) -> Region: plus every element sharing a node, `layers` times
 - with_room(mesh, region, size_m) -> Region: grown until the size can grade from the mesh round it at the route's
-  growth (fea_plan.GROWTH per element layer) - the area a size change needs
+  growth (fea_plan.GROWTH per element layer) before it meets the kept elements - the area a size change needs
+  (remesh_size adds it itself when given no core)
 - worst_cluster(mesh, layers=2) -> Region: the worst-shaped element and the elements round it
 - apply_tool(mesh, cad, name, args) -> ToolResult. NEVER raises, never changes `mesh`. Fields:
   ok (the tool made a change and it passed every hard check), status ("done" | "partly" | "not_done"), mesh (the new
@@ -65,10 +66,9 @@ from pathlib import Path
 import numpy as np
 
 RULE = "VER-mark24"
-#: the route's growth per element layer (engines/fea_plan.GROWTH)
+#: the route's growth per element layer (engines/fea_plan.GROWTH); VER-mark27: the new elements are sized with it and
+#: with_room gives the area the room it needs, so the size meets the kept elements' at the seam
 GROWTH = 1.3
-#: the growth the new elements are sized with: gentler than the route's, as a fill only roughly keeps a size asked
-GRADE = 1.2
 #: the 6 edges of a tetrahedron in the solver's midside order
 EDGES = ((0, 1), (1, 2), (2, 0), (0, 3), (1, 3), (2, 3))
 #: a tetrahedron's faces, face k opposite corner k
@@ -365,31 +365,43 @@ def _edge_len(X: np.ndarray, C: np.ndarray) -> np.ndarray:
     return np.stack([np.linalg.norm(X[C[:, a]] - X[C[:, b]], axis=1) for a, b in EDGES], axis=1)
 
 
+def graded_reach(h_a, h_b, growth: float = GROWTH):
+    """VER-mark27: the distance a size needs to grade from h_a to h_b (either way) at `growth` a layer: n whole layers
+    from the smaller to the larger, h_small x (growth^n - 1) / (growth - 1). Element-wise on arrays."""
+    a, b = np.maximum(np.asarray(h_a, float), 1e-12), np.maximum(np.asarray(h_b, float), 1e-12)
+    lo, hi = np.minimum(a, b), np.maximum(a, b)
+    n = np.ceil(np.log(hi / lo) / np.log(growth) - 1e-9)
+    return lo * (growth ** n - 1.0) / (growth - 1.0)
+
+
 def with_room(mesh, region, size_m: float) -> Region:
-    """The region grown, element layer by layer, until its edge is far enough from where the size is asked for the
-    size to grade to the mesh round it at GROWTH per layer: |h_round - h| / (GROWTH - 1) from the region it was given."""
+    """VER-mark27: the region grown until the size asked at it has room to grade, at GROWTH a layer, to the size of
+    the kept elements round it BEFORE it meets them: a kept element of size h_k joins the area when its middle is
+    within graded_reach(size, h_k) (plus half of it) of the area asked - n layers from the size asked to the kept size,
+    h_target x (GROWTH^n - 1) / (GROWTH - 1) beyond the core; the same in reverse for a coarser size. So the new elements
+    at the seam are the size of the kept ones they meet (no small new triangles on long kept edges)."""
     ix = _Ix(mesh)
     core = _rows(region)
     if not len(core):
         return Region(frozenset())
-    cmid = ix.X[ix.C[core]].mean(axis=1)
     sel = np.zeros(len(ix.C), bool)
     sel[core] = True
     from scipy.spatial import cKDTree
-    tree = cKDTree(cmid)
+    tree = cKDTree(ix.X[np.unique(ix.C[core].ravel())])
+    h = float(size_m)
     for _ in range(MAX_GROW):
         on = np.zeros(len(ix.X), bool)
         on[ix.C[sel].ravel()] = True
-        ring = on[ix.C].any(axis=1) & ~sel
-        if not ring.any():
+        ring = np.flatnonzero(on[ix.C].any(axis=1) & ~sel)
+        if not len(ring):
             break
-        h_ring = float(np.median(_edge_len(ix.X, ix.C[ring])))
-        # the distance the size needs to grade to the ring's size, plus half an element
-        need = abs(h_ring - float(size_m)) / (GRADE - 1.0) + 0.5 * max(h_ring, float(size_m))
+        h_k = _edge_len(ix.X, ix.C[ring]).mean(axis=1)            # each kept element's own size
+        need = graded_reach(h, h_k) + 0.5 * h_k
         d = tree.query(ix.X[ix.C[ring]].mean(axis=1))[0]
-        if float(np.percentile(d, 10)) >= need:
+        add = ring[d < need]
+        if not len(add):
             break
-        sel |= ring
+        sel[add] = True
     return Region(frozenset(np.flatnonzero(sel).tolist()))
 
 
@@ -1046,7 +1058,8 @@ def _walk(X: np.ndarray, C: np.ndarray, nb: np.ndarray, t0: int, s: np.ndarray, 
 def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray | None, mode: str) -> Callable:
     """The size wanted at any point of the region: from the kept elements' own size at the region's edge, growing
     by GROWTH per layer, to `target` at the core ("finer": never coarser than either; "coarser": up to the target;
-    "same": the old elements' own size there, smoothed)."""
+    "same": the old elements' own size there, smoothed). VER-mark27: at the growth with_room gives the area room for,
+    so the size reaches the kept elements' own at the seam."""
     from scipy.spatial import cKDTree
 
     from meshpipeline.engines.fea_grading import node_sizes
@@ -1057,7 +1070,7 @@ def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray
     on_r[ix.C[sel].ravel()] = True
     edge_nodes = np.flatnonzero(on_k & on_r)
     hs, _e = node_sizes(ix.X, ix.C)
-    g = GRADE - 1.0
+    g = GROWTH - 1.0
     tb = cKDTree(ix.X[edge_nodes]) if len(edge_nodes) else None
     hb = hs[edge_nodes] if len(edge_nodes) else np.zeros(0)
     tc = cKDTree(core_pts) if core_pts is not None and len(core_pts) else None
@@ -1499,7 +1512,7 @@ def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, opt
             status = "partly" if moved_right else "not_done"
             said = (f"; reached {_mm(a)} mm there, not {_mm(target_m)} mm: the region gives the size "
                     f"{_mm(target_m)} mm too little room to grade from the kept elements round it at "
-                    f"{GRADE}x a layer" if moved_right else
+                    f"{GROWTH}x a layer" if moved_right else
                     f"; the size there is {_mm(a)} mm, the {_mm(target_m)} mm asked was not reached")
     jb, ja = ch["jump"]
     if ja is not None and jb is not None and ja > max(jb, round(GROWTH * 1.15, 3)) + JUMP_SLACK:
@@ -1631,6 +1644,9 @@ def _remesh_size(mesh, cad, args) -> ToolResult:
         target = h0 * f
         words = f"{'finer' if f < 1 else 'coarser'} ({f:g}x of {_mm(h0)} mm) asked"
     mode = "finer" if target < h0 else "coarser"
+    if args.get("core") is None:
+        # VER-mark27: the area asked is the core; the room to grade to the kept size round it is added here
+        rows = _rows(with_room(mesh, Region(frozenset(core.tolist())), target))
     hold = _hold_at(mesh, rows, mode)
 
     def at(t: float, said: str) -> ToolResult:
@@ -1875,7 +1891,8 @@ def _n_through_wall(mesh, cad, args) -> ToolResult:
 REGION_TOOLS: dict[str, dict] = {
     "remesh_size": {"run": _remesh_size,
                     "description": "Re-mesh one area at a size: finer, coarser or a size in mm; the elements outside "
-                                   "it stay exactly as they were. Give the area room to grade (with_room).",
+                                   "it stay exactly as they were. Given no core, the area is the core and the room "
+                                   "to grade to the kept size round it is added (with_room).",
                     "args": {"region": {"type": "Region"}, "size_mm": {"type": "float", "about": "the size asked"},
                              "factor": {"type": "float", "range": [0.1, 5.0], "default": 0.5,
                                         "about": "the size there times this, when no size is given"},

@@ -8,6 +8,9 @@ Before: "make it finer here" re-meshed the whole part - the mark went 8.0 -> 2.1
 mark asking finer, coarser, a size or better quality takes the previous job's delivered mesh and changes it at each
 mark only; every element elsewhere is the delivered one, bit for bit. A note that speaks of the whole part ("finer
 overall"), a mark asking anything else, an assembly, no previous mesh, or no ask made: the run re-meshes as before.
+VER-mark27: so too when the areas asked, with the room their size needs to blend in, would replace more than half the
+part - that is not a local change; the run re-meshes the whole part with the size asked at the mark and says why in
+plain words ("every other element is as it was" is only ever said on the local route).
 """
 from __future__ import annotations
 
@@ -28,6 +31,12 @@ SETTING = "FEA_LOCAL_REWORK"
 LOCAL_KINDS = ("finer", "coarser", "size", "quality")
 #: a mark's area grown by this many element layers for "better quality" (the worst element and the ones round it)
 QUALITY_LAYERS = 1
+#: VER-mark27: an area (with its room to grade) that would replace more than this share of the part's elements is not
+#: a local change: the whole part is re-meshed as before, with the size asked at the mark, and said so
+WHOLE_SHARE = 0.5
+RULE_WHOLE = "VER-mark27"
+#: where rework leaves the plain sentence of why the whole part was re-meshed (read by the driver: whole_said)
+WHOLE_FILE = "fea_local_whole.json"
 _FACE = re.compile(r"^Face_(\d+)$")
 
 
@@ -81,14 +90,15 @@ def _area(RT, mesh, ask: Mapping):
     return core if core.elements else None
 
 
-def _one(RT, mesh, cad, ask: Mapping):
-    """The tool's result for one mark, or None when the mark is on no element."""
+def _plan(RT, mesh, ask: Mapping) -> dict | None:
+    """One mark's change as it would be made: {core, region (with its room to grade), target_m}; None when the mark
+    is on no element."""
     import numpy as np
     core = _area(RT, mesh, ask)
     if core is None:
         return None
     if ask["kind"] == "quality":
-        return RT.apply_tool(mesh, cad, "improve_quality", {"region": RT.grow(mesh, core, QUALITY_LAYERS)})
+        return {"core": core, "region": RT.grow(mesh, core, QUALITY_LAYERS), "target_m": None}
     ix = RT._Ix(mesh)
     h0 = float(np.median(RT._edge_len(ix.X, ix.C[sorted(core.elements)])))
     if ask["kind"] == "size" and ask.get("size_mm"):
@@ -96,16 +106,46 @@ def _one(RT, mesh, cad, ask: Mapping):
     else:
         f = float(ask.get("factor") or (0.5 if ask["kind"] == "finer" else 2.0))
         target = h0 * f
-    reg = RT.with_room(mesh, core, target)
-    return RT.apply_tool(mesh, cad, "remesh_size", {"region": reg, "core": core, "size_mm": target * 1e3})
+    return {"core": core, "region": RT.with_room(mesh, core, target), "target_m": target}
+
+
+def _one(RT, mesh, cad, ask: Mapping, made: dict | None = None):
+    """The tool's result for one mark, or None when the mark is on no element."""
+    p = made if made is not None else _plan(RT, mesh, ask)
+    if p is None:
+        return None
+    if p["target_m"] is None:
+        return RT.apply_tool(mesh, cad, "improve_quality", {"region": p["region"]})
+    return RT.apply_tool(mesh, cad, "remesh_size", {"region": p["region"], "core": p["core"],
+                                                    "size_mm": p["target_m"] * 1e3})
+
+
+def whole_share(RT, mesh, plans: list[dict | None]) -> float:
+    """VER-mark27: the share of the part's elements the marks' areas (with their room to grade) would replace."""
+    n = len(mesh.elements)
+    rows: set[int] = set()
+    for p in plans:
+        if p is not None:
+            rows |= set(p["region"].elements)
+    return len(rows) / n if n else 0.0
+
+
+def whole_said(ws: Path) -> str | None:
+    """The plain sentence rework left when the whole part had to be re-meshed instead (VER-mark27), else None."""
+    try:
+        return str(json.loads((Path(ws) / WHOLE_FILE).read_text())["said"]) or None
+    except Exception:  # noqa: BLE001 - none left
+        return None
 
 
 def rework(ws: Path, state: Mapping | None, plan: Mapping | None = None) -> dict | None:
     """Each mark's ask made on the previous job's delivered mesh, and the result written to the workspace as the route
     writes it (mesh.msh, mesh.inp, mesh.bdf, mesh.cdb, quality.json). {"rows": [...], "elements": n} when at least one
-    ask was made; None when the run must re-mesh as before (said in the log). Never raises."""
+    ask was made; None when the run must re-mesh as before (said in the log; when the areas asked are most of the part,
+    VER-mark27, also in plain words for the run to say: whole_said). Never raises."""
     ws = Path(ws)
     try:
+        (ws / WHOLE_FILE).unlink(missing_ok=True)
         asks = local_asks(state)
         if not asks:
             return None
@@ -139,9 +179,24 @@ def _made(ws: Path, RT, mesh, cad, asks: list[dict], plan: Mapping | None) -> di
     if len(np.unique(np.asarray(mesh.element_volume))) > 1:
         logger.info("fea local rework: an assembly (its joints are the full route's) - the part is re-meshed")
         return None
+    plans = [_plan(RT, mesh, ask) for ask in asks]
+    share = whole_share(RT, mesh, plans)
+    if share > WHOLE_SHARE:
+        # VER-mark27: not local - the area asked (with the room its size needs to grade into the mesh round it) is
+        # most of the part; the run re-meshes the whole part with the size asked at the mark, and says so
+        said = (f"The whole part was re-meshed, because the area asked is most of it: with the room the size needs "
+                f"to blend into the mesh round it, the change would replace {100 * share:.0f}% of the part's "
+                f"{len(mesh.elements):,} elements. The size asked is held at the mark and graded out from there.")
+        logger.info("fea local rework: %s", said)
+        try:
+            (ws / WHOLE_FILE).write_text(json.dumps({"rule": RULE_WHOLE, "share": round(share, 4), "said": said}))
+        except OSError:
+            logger.warning("fea local rework: the whole-part sentence was not written", exc_info=True)
+        return None
     rows, made = [], 0
-    for ask in asks:
-        res = _one(RT, mesh, cad, ask)
+    first = mesh
+    for ask, p in zip(asks, plans, strict=True):
+        res = _one(RT, mesh, cad, ask, p if mesh is first else None)
         if res is None:
             rows.append({"ordinal": ask["ordinal"], "kind": ask["kind"], "status": "not_done", "rule": RULE,
                          "said": "the mark is on no element of the mesh", "measured": []})
@@ -266,4 +321,5 @@ def replace_rows(ws: Path, done: Mapping) -> None:
         logger.warning("fea local rework: the marks' rows were not replaced", exc_info=True)
 
 
-__all__ = ["LOCAL_KINDS", "RULE", "SETTING", "enabled", "local_asks", "replace_rows", "rework", "rows_for_result"]
+__all__ = ["LOCAL_KINDS", "RULE", "RULE_WHOLE", "SETTING", "WHOLE_SHARE", "enabled", "local_asks", "replace_rows",
+           "rework", "rows_for_result", "whole_said", "whole_share"]
