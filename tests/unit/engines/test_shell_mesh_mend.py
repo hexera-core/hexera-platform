@@ -97,6 +97,14 @@ def test_the_ends_of_a_short_cad_edge_stay_unless_the_user_asked_to_ignore_it():
     assert done4["merged"] == 0 and len(T4) == 1
 
 
+def test_a_cad_vertex_stays_beside_a_short_mesh_edge_of_a_longer_cad_edge():
+    # SHMESH-172: node 1 is a CAD vertex, node 2 inside the longer CAD edge 10 - "ignore edges under 0.2 mm" is about
+    # CAD edges, so the vertex never goes (node 2 may still go along its own edge)
+    xyz, Q, T, kind, edge, ends = _strip(kinds=(VERTEX, EDGE))
+    Q2, T2, _qf, _tf, _done = _mend(xyz, Q, T, [0, 0], [0], kind, edge, ends, limits=AIMS, suppress=0.2)
+    assert 1 in set(Q2.ravel().tolist()) | set(T2.ravel().tolist())
+
+
 def test_a_node_on_a_cad_edge_goes_only_along_a_straight_piece_of_it():
     xyz, Q, T, kind, edge, ends = _strip(kinds=(EDGE, EDGE))
     Q2, T2, _qf, _tf, done = _mend(xyz, Q, T, [0, 0], [0], kind, edge, ends, limits=AIMS)
