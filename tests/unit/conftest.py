@@ -7,6 +7,45 @@ import tempfile
 import types
 from pathlib import Path
 
+# THE DEVELOPER'S .env IS NOT PART OF THE UNIT TIER'S CONFIGURATION, and until this block existed
+# it silently was. `settings/env.py` calls `load_dotenv(<repo root>/.env, override=False)` at
+# IMPORT time, so every module-level constant computed from the environment froze whatever that
+# file happened to say. Measured 2026-12-09, same commit and same git worktree, the only
+# difference being whether the file was there: `tests/unit/deploy` went from 1 failure to 168.
+# Eleven more failed elsewhere in the same sweep, and not one of them was a real defect:
+#   * six in platform/test_result_archive_ceiling.py, because .env sets CELL_HARD_LIMIT far above
+#     the code default those tests hardcode, so the archive ceiling came out 50x the figure they
+#     assert - the logic under test was right every time
+#   * one in engines/test_the_merge_is_a_stage_the_chain_can_leave_out.py, because .env sets
+#     CONJUGATE_MERGE_REGIONS to the off value and `determinism.py` freezes it at import, which
+#     inverts the very default the test exists to pin
+#   * four in dev/test_onboarding_contract.py, which assert a fresh clone with no .env at all
+# They all look exactly like a regression, which is the expensive part: a sweep on a configured
+# machine cannot be read, so the signal it carries about real work is lost in it.
+#
+# `settings/test_hardened_runtime_policy.py` already works around this one variable at a time,
+# passing every key EXPLICITLY "including as an empty string" because an omitted one "is supplied
+# by the developer's gitignored .env". That note is correct and its remedy does not scale: it
+# protects the file it is written in and leaves the rest of the tier exposed.
+#
+# A STUB MODULE, NOT AN ENVIRONMENT FLAG. The loader takes no switch, and the set of names it
+# would write is unknowable from here - the point of the file is that it can set ANYTHING - so
+# there is nothing to pin the way MINIO_* is pinned below. Replacing the module the loader
+# imports is the only seam that covers all of them at once, and it has to happen here, before the
+# first meshpipeline import, because the constants freeze at import and cannot be moved after.
+# This does not reach the other tiers: integration, native and ui keep their own conftest.
+#
+# WHY CI NEVER SAW ANY OF THIS: python-dotenv is not declared in pyproject.toml. It is a
+# transitive install, so the product reads .env only on a machine that happens to have it - the
+# venv here does, the system interpreter does not, and CI does not.
+_dotenv_stub = types.ModuleType("dotenv")
+_dotenv_stub.load_dotenv = lambda *a, **k: False
+_dotenv_stub.find_dotenv = lambda *a, **k: ""
+_dotenv_stub.dotenv_values = lambda *a, **k: {}
+_dotenv_stub.set_key = lambda *a, **k: (None, None, None)
+sys.modules["dotenv"] = _dotenv_stub
+
+
 # The API mounts /ui and /static at IMPORT time from STATIC_DIR (api/app.py). Point it at the
 # repo's shipped frontend BEFORE any meshpipeline import so the whole-app HTTP smoke can
 # exercise those routes on the real assembled app. setdefault: an explicit override still wins,
