@@ -160,6 +160,27 @@ def test_the_smoothing_runs_on_a_small_mesh_of_the_mark_and_its_ring(tmp_path):
     assert np.all(s["owner"][: len(nei)] < nei)                    # upper-triangular, as OpenFOAM reads it
 
 
+def test_the_smoothing_betters_a_bent_spot_and_moves_only_its_free_points(tmp_path):
+    _box(tmp_path, n=4)
+    from meshpipeline.engines import cfd_cell_measures as CM
+    m = CM.read(tmp_path)
+    P = np.asarray(m["points"], float).copy()
+    mid = int(np.flatnonzero(np.all(np.isclose(P, [2, 2, 2]), axis=1))[0])
+    P[mid] = [2.6, 2.45, 2.3]                                     # one inner point pulled off: skewed cells round it
+    m = {**m, "points": P}
+    _v, cc = CM.volumes_and_centres(m)
+    sel = np.all((cc > 1.0) & (cc < 3.0), axis=1)
+    held = MRW.held_points(m, sel)
+    before = MRW._stats(CM._measure(m), sel)
+    got = MRW.smooth(m, sel, ~held, "skewness")
+    assert got is not None and np.array_equal(got[held], P[held])  # every held point exactly where it was
+    after = MRW._stats(CM._measure({**m, "points": got}), sel)
+    assert after["skewness"]["worst"] < 0.5 * before["skewness"]["worst"]
+    assert MRW.smooth(m, sel, ~held, "skewness") is not None and np.array_equal(
+        MRW.smooth(m, sel, ~held, "skewness"), got)               # the same mesh gives the same points
+    assert MRW.smooth({**m, "points": got}, sel, np.zeros(len(P), bool), "skewness") is None   # nothing free
+
+
 def test_limits_and_better_are_judged_both_ways():
     st = {"skewness": {"worst": 5.0, "p95": 1.0}, "determinant": {"worst": 0.0001, "p95": 0.5}}
     assert set(MRW._past(st)) == {"skewness", "determinant"}

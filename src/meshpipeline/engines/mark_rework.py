@@ -1,10 +1,10 @@
 # Responsibility: THE ASKS AT A MARK THAT ARE MET ON THE BUILT MESH ITSELF, ON EVERY OPENFOAM ROUTE (docs/RULES.md VER-mark8..VER-mark11): better cell shapes there (a named measure, or "clumped, spread them out"), a look there (fix what is past a limit, else say what was measured), more layers or a thinner first layer on the marked walls - each done on the cells at the mark only, every other point of the mesh left exactly where it was, kept only when the whole mesh still passes its check and the measure there is better; else the mesh as built is kept and that is said with the numbers.
-# Boundaries: runs OpenFOAM's own tools on the case (improveMeshQuality moves points; refineWallLayer splits the wall's first cells) in a scratch copy, and adopts the result only after measuring it (engines/cfd_cell_measures, checkMesh). It reads mark_asks.json (written before meshing by engines/cfd_requirements) and writes mark_results.json; it never changes an engine's plan and never fails a run.
+# Boundaries: moves the free points at a mark itself (smooth: each move kept only when it betters the named measure there) and runs OpenFOAM's refineWallLayer (splits the wall's first cells) in a scratch copy, and adopts the result only after measuring it (engines/cfd_cell_measures, checkMesh). It reads mark_asks.json (written before meshing by engines/cfd_requirements) and writes mark_results.json; it never changes an engine's plan and never fails a run.
 # Collaborates with: engines/cfd_requirements.read_for_attempt (write_asks), the OpenFOAM-family finalize steps and snappy/native._measure (rework, before the mesh is checked), application/final_result (mark_results in the result).
 """THE ASKS MET ON THE BUILT MESH, AT THE MARK (VER-mark8..VER-mark11).
 
 VER-mark8  "Fix the skewness / non-orthogonality / aspect ratio / Jacobian here", "these cells are clumped, spread them
-        out": the points of the cells at the mark are moved (improveMeshQuality, every cell outside the mark held), the
+        out": the points of the cells at the mark are moved (smooth: a move kept only when it betters the measure), the
         boundary points held too (the walls stay on the CAD and every patch stays as it was). Kept only when the
         whole mesh passes the same checks it passed and the measure at the mark is better; reported before and after.
 VER-mark9  A look at the mark ("this looks bad", a bare mark): the cells there measured; a measure past its limit is
@@ -48,8 +48,13 @@ REPORTED = ("non_orthogonality", "skewness", "aspect_ratio", "determinant")
 #: own sizes of the picked triangles, inside RING_REACH x the ring
 BAND_CELLS = 3.0
 RING_REACH = 1.5
-#: improveMeshQuality's passes
-ITERS, LOOPS = 50, 10
+#: the smoothing at a mark (smooth): the worst share of the cells there worked on in each sweep, the steps tried towards
+#: a point's target (whole, half, quarter way), and the sweeps - it stops early at the first sweep that improves nothing
+WORST_SHARE = 0.10
+STEPS = (1.0, 0.5, 0.25)
+SWEEPS = 40
+#: checkMesh did not run (no OpenFOAM, no log): nothing is moved on a mesh that cannot be checked
+NO_CHECK = 99
 #: a split of the first cell at the plan's growth g puts 1 / (1 + g) of it at the wall
 DEFAULT_GROWTH = 1.2
 #: at most this many splits for one ask (a count far over the stack is met as far as this)
@@ -99,6 +104,19 @@ def read_asks(ws) -> list[dict]:
         return [g for g in got if isinstance(g, dict)] if isinstance(got, list) else []
     except (OSError, ValueError):
         return []
+
+
+def add_results(ws, rows: list[dict]) -> None:
+    """VER-mark12: the solid and shell routes' rows for the marks (mesh_requirements.mark_rows) kept beside the flow
+    route's, each mark's row replacing an earlier one of the same mark and kind. Never raises."""
+    if not ws or not rows:
+        return
+    try:
+        new = {(x.get("ordinal"), x.get("kind")) for x in rows}
+        keep = [r for r in read_results(ws) if (r.get("ordinal"), r.get("kind")) not in new]
+        (Path(ws) / RESULTS).write_text(json.dumps([*keep, *rows], indent=1, default=float))
+    except (OSError, TypeError, ValueError):
+        logger.warning("mark rows not kept", exc_info=True)
 
 
 def read_results(ws) -> list[dict]:
@@ -221,7 +239,9 @@ def _checks(case: Path, bashrc: str) -> tuple[bool, int]:
     try:
         out = (case / "log.markcheck").read_text(errors="replace")
     except OSError:
-        return False, 99
+        return False, NO_CHECK
+    if "Checking geometry" not in out:
+        return False, NO_CHECK
     m = re.search(r"Failed\s+(\d+)\s+mesh\s+checks", out)
     return "Mesh OK" in out, int(m.group(1)) if m else 0
 
@@ -338,31 +358,145 @@ def _write_points(case: Path, pts: np.ndarray) -> None:
         f"\n    object points;\n}}\n\n{len(pts)}\n(\n{buf.getvalue()})\n")
 
 
+def _point_cells(m: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Every (point, cell) pair of the mesh once, sorted by point: (cells, each point's first row)."""
+    size = np.asarray(m["size"], np.int64)
+    verts = np.asarray(m["verts"], np.int64)
+    own, nei = np.asarray(m["owner"], np.int64), np.asarray(m["neighbour"], np.int64)
+    fid = np.repeat(np.arange(len(size)), size)
+    inner = fid < len(nei)
+    p = np.concatenate([verts, verts[inner]])
+    c = np.concatenate([own[fid], nei[fid[inner]]])
+    pc = np.unique(p * (int(m["n_cells"]) + 1) + c)
+    pts, cells = pc // (int(m["n_cells"]) + 1), pc % (int(m["n_cells"]) + 1)
+    first = np.searchsorted(pts, np.arange(len(m["points"]) + 1))
+    return cells, first
+
+
+def _badness(fig: Mapping, metric: str) -> np.ndarray:
+    v = np.asarray(fig[metric], float)
+    return -v if LIMITS[metric][0] == "min" else v
+
+
+def _newly_past(fig0: Mapping, fig1: Mapping) -> np.ndarray:
+    """Per cell: a measure past checkMesh's limit after that was within it before, or a volume turned non-positive."""
+    out = np.asarray(fig1["min_volume"], float) <= 0
+    for k, (way, lim) in LIMITS.items():
+        a, b = np.asarray(fig0[k], float), np.asarray(fig1[k], float)
+        out |= (b > lim) & ~(a > lim) if way == "max" else (b < lim) & ~(a < lim)
+    return out
+
+
+def smooth(sm: dict, at: np.ndarray, free: np.ndarray, metric: str) -> np.ndarray | None:
+    """VER-mark8: the points of the mesh `sm` (a small mesh of the mark and its ring) moved to better the measure
+    `metric` of the cells `at`, or None when no move betters it. Only `free` points move (each one's cells all at the
+    mark). Each sweep takes the worst WORST_SHARE of the cells at the mark; their free points, a set whose cells do not
+    overlap at a time, are each tried towards the centre of their cells' centres (STEPS of the way) and a move is kept
+    only when the worst of that point's cells by `metric` is better and none of its cells passes a limit it was within
+    or turns inside out - so the worst at the mark never rises. Deterministic: the same mesh gives the same points."""
+    from meshpipeline.engines import cfd_cell_measures as CM
+    cells_of, first = _point_cells(sm)
+    P = np.array(sm["points"], dtype=float)
+    P0 = P.copy()
+    trial_m = dict(sm)
+
+    def figs(points):
+        trial_m["points"] = points
+        return CM._measure(trial_m)
+
+    fig = figs(P)
+    cand_all = np.flatnonzero(free)
+    if not len(cand_all) or not at.any():
+        return None
+    # the cells a point's move changes: its own, and their neighbours across a face (a face's non-orthogonality is
+    # both its cells' figure)
+    own, nei = np.asarray(sm["owner"], np.int64), np.asarray(sm["neighbour"], np.int64)
+    a2 = np.concatenate([own[: len(nei)], nei])
+    b2_ = np.concatenate([nei, own[: len(nei)]])
+    o = np.argsort(a2, kind="stable")
+    a2, b2_ = a2[o], b2_[o]
+    nb_first = np.searchsorted(a2, np.arange(int(sm["n_cells"]) + 1))
+    aff = {}
+    for p in cand_all:
+        cs = cells_of[first[p]: first[p + 1]]
+        aff[int(p)] = np.unique(np.concatenate([cs, *[b2_[nb_first[c]: nb_first[c + 1]] for c in cs]]))
+    # judged on the cells at the mark only: a ring cell's points never move, so its figure changes only through a
+    # face it shares with a cell at the mark, which that cell's figure carries too
+    aff_at = {p: c[at[c]] for p, c in aff.items()}
+    for _sweep in range(SWEEPS):
+        bad = _badness(fig, metric)
+        thr = np.quantile(bad[at], 1.0 - WORST_SHARE)
+        hot = at & (bad >= thr)
+        local = np.array([bad[aff_at[int(p)]].max() for p in cand_all])
+        touches = np.array([hot[cells_of[first[p]: first[p + 1]]].any() for p in cand_all])
+        order = cand_all[touches][np.argsort(-local[touches], kind="stable")]
+        if not len(order):
+            break
+        kept_any = False
+        todo = list(order)
+        while todo:
+            # a batch of points changing no cell in common: each cell's change is one point's doing
+            taken = np.zeros(int(sm["n_cells"]), bool)
+            batch, rest = [], []
+            for p in todo:
+                cs = aff[int(p)]
+                if taken[cs].any():
+                    rest.append(p)
+                else:
+                    taken[cs] = True
+                    batch.append(p)
+            todo = rest
+            batch = np.asarray(batch, np.int64)
+            _v, cc = CM.volumes_and_centres({**sm, "points": P})
+            target = np.array([cc[cells_of[first[p]: first[p + 1]]].mean(axis=0) for p in batch])
+            before = np.array([bad[aff_at[int(p)]].max() for p in batch])
+            left = np.ones(len(batch), bool)
+            for step in STEPS:
+                if not left.any():
+                    break
+                T = P.copy()
+                T[batch[left]] = P[batch[left]] + step * (target[left] - P[batch[left]])
+                f2 = figs(T)
+                b2, past = _badness(f2, metric), _newly_past(fig, f2)
+                for i in np.flatnonzero(left):
+                    cs = aff[int(batch[i])]
+                    ca = aff_at[int(batch[i])]
+                    if b2[ca].max() < before[i] - 1e-9 * max(abs(before[i]), 1.0) and not past[cs].any():
+                        P[batch[i]] = T[batch[i]]
+                        left[i] = False
+                        kept_any = True
+            fig = figs(P)
+            bad = _badness(fig, metric)
+        if not kept_any:
+            break
+    return None if np.array_equal(P, P0) else P
+
+
 def _improve(case: Path, sel: np.ndarray, m: dict, fig: dict, metric: str, bashrc: str) -> dict:
     """VER-mark8: improveMeshQuality with every cell outside the mark held and no boundary point moved; kept only when
     the topology is untouched, every point outside the mark is where it was, the checks pass as before and the
     named measure at the mark is better."""
     from meshpipeline.engines import cfd_cell_measures as CM
     ok0, failed0 = _checks(case, bashrc)
+    if failed0 >= NO_CHECK:
+        return {"kept": False, "why": "the mesh's own check could not be run, so nothing there was moved"}
     tmp = _scratch(case)
     try:
-        # the smoothing runs on a small mesh of the cells at the mark and one ring round them (the ring held), never
-        # on the whole mesh: a mark on a large external mesh is minutes, not hours
+        # the smoothing runs on a small mesh of the cells at the mark and one ring round them, never on the whole
+        # mesh: a mark on a large external mesh is minutes, not hours. Only a point whose every cell is at the mark
+        # moves, so the ring's cells (and every cell beyond) keep their shape exactly.
         ring = _ring(m, sel)
-        sub = tmp / "sub"
-        pmap, sub_held = _submesh(m, sel | ring, ring[sel | ring], sub)
-        shutil.copytree(Path(case) / "system", sub / "system")
-        _cellset(sub, "markfixHeld", sub_held)
-        rc = _run(sub, f"improveMeshQuality -constrainedCellsSet markfixHeld -nIterations {ITERS} -nLoops {LOOPS} "
-                       "-nSurfaceIterations 0", bashrc, "log.improveMeshQuality")
-        ms = CM.read(sub)
-        if rc != 0 or ms is None or len(ms["points"]) != len(pmap):
-            return {"kept": False, "why": "the cells there could not be improved without changing the mesh around them"}
+        keep = sel | ring
+        pmap, _held_cells = _submesh(m, keep, ring[keep], tmp / "sub")
+        ms = CM.read(tmp / "sub")
         held = held_points(m, sel)
+        if ms is None or len(ms["points"]) != len(pmap):
+            return {"kept": False, "why": "the cells there could not be improved without changing the mesh around them"}
+        moved_sub = smooth(ms, sel[keep], ~held[pmap], metric)
+        if moved_sub is None:
+            return {"kept": False, "why": "the cells there are already as good as moving their points can make them"}
         pts = np.array(m["points"], dtype=float)
-        pts[pmap] = ms["points"]
-        # a point the tool moved that it was told to hold (a wall point, a point of a cell outside the mark) goes back
-        # exactly where it was; only the moves inside the mark are judged
+        pts[pmap] = moved_sub
         pts[held] = np.asarray(m["points"], dtype=float)[held]
         _write_points(tmp, pts)
         m2 = CM.read(tmp)
@@ -376,7 +510,7 @@ def _improve(case: Path, sel: np.ndarray, m: dict, fig: dict, metric: str, bashr
         fig2 = CM.measure_read(m2)
         before, after = _stats(fig, sel), _stats(fig2, sel) if fig2 else {}
         ok1, failed1 = _checks(tmp, bashrc)
-        if failed1 > failed0 or (ok0 and not ok1):
+        if failed1 >= NO_CHECK or failed1 > failed0 or (ok0 and not ok1):
             return {"kept": False, "why": "the improved cells failed a check the mesh passed", "before": before}
         if not _better(before, after, metric):
             return {"kept": False, "why": "moving the points there did not make that measure better", "before": before,
@@ -452,7 +586,7 @@ def _layers(case: Path, sel: np.ndarray, m: dict, cc: np.ndarray, ask: Mapping, 
             grown[len(cur_sel):] = True
             cur_sel, cur_m, cc_cur = grown, m2, cc2
         ok1, failed1 = _checks(tmp, bashrc)
-        if failed1 > failed0 or (ok0 and not ok1):
+        if failed1 >= NO_CHECK or failed1 > failed0 or (ok0 and not ok1):
             return {"kept": False, "why": "the extra layers there failed a check the mesh passed", "before": before}
         # the walls as the split mesh numbers its faces (the split moves every patch's first face)
         walls2 = [b for b in _boundary(tmp) if b["type"] == "wall"]

@@ -432,9 +432,12 @@ class ChangeFacts:
     marks_lost: bool = False
     #: VER-mark1: what each mark asks, in mark order: [{"mark": n, "asked": plain words, "where": face labels}]
     each_mark: list[dict] = field(default_factory=list)
+    #: VER-mark13: spots marked by a click that this route can only change as their whole face (the face's words)
+    whole_face_only: list[str] = field(default_factory=list)
 
     def where(self) -> str:
-        labels = [str(f.get("label") or f.get("id")) for f in self.faces]
+        from meshpipeline.cad.face_map import plain_label
+        labels = [plain_label(str(f.get("label") or f.get("id"))) for f in self.faces]
         if not labels:
             return ""
         if len(labels) <= 3:
@@ -443,7 +446,7 @@ class ChangeFacts:
 
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
-            "message": {"words": self.words, "faces_picked": [str(f.get("label") or f.get("id")) for f in self.faces]},
+            "message": {"words": self.words, "faces_picked": [_plain(f) for f in self.faces]},
             "what_happens": {KIND_CHANGE: "a new run of the same part starts now, with their words as a requirement "
                                           "on the faces they marked and nothing else changed",
                              KIND_ASK: "nothing starts: no mark is on the part, so we ask them to mark the spot on "
@@ -495,6 +498,11 @@ class ChangeFacts:
             out["one_place_words_several_spots"] = {
                 "spots": self.spots, "done": "the change goes on every spot they marked; say so, and that they can "
                                              "remove a mark and send again if they meant one"}
+        if self.whole_face_only:
+            out["whole_face_not_only_the_spot"] = {
+                "faces": self.whole_face_only,
+                "said": "this kind of mesh changes a whole face, not part of one: the whole face their spot is on is "
+                        "changed, not only the spot - say so plainly before the run"}
         if self.flow_cannot_size_a_face:
             out["flow_limit"] = ("this flow mesher cannot size one face on its own; the run will refine what it can "
                                  "there and the result will say what it did")
@@ -502,6 +510,38 @@ class ChangeFacts:
             out["last_run_took_minutes"] = self.last_run_minutes
         out["plain_version_that_is_exactly_right"] = plain_reply(self)
         return out
+
+
+def _plain(f: Mapping) -> str:
+    from meshpipeline.cad.face_map import plain_label
+    return plain_label(str(f.get("label") or f.get("id")))
+
+
+#: VER-mark13: the routes and asks that change a spot marked by a click INSIDE the spot (a ball on its face); any other
+#: changes the whole face the spot lies on, and says so before the run and in the result
+SPOT_ENGINES = frozenset({"bodyfit"})
+
+
+def spot_whole_face(flags: Sequence[Mapping], marks: Sequence, asks: Sequence, *, payload: Mapping) -> list[str]:
+    """VER-mark13: the faces (plain words) of spots marked by a click whose ask this route can only make on the whole
+    face - a shell; a solid asked coarser; a flow mesher other than the body-fitted one. [] when every spot is sized in
+    the spot (or no mark is a spot)."""
+    from meshpipeline.engines.fea_review import FEA_PURPOSE
+    fea = str(payload.get("purpose") or "") == FEA_PURPOSE
+    shell = fea and str(payload.get("mesh_as") or "").lower() in ("shell", "mixed")
+    engine = str(payload.get("mesh_engine") or "")
+    out: list[str] = []
+    for f, m, a in zip(flags, marks, asks, strict=False):
+        kind = getattr(a, "kind", None)
+        if kind not in ("finer", "coarser", "size") or (isinstance(f, Mapping) and f.get("faces")):
+            continue                                     # not a size ask, or faces picked: the face IS the ask
+        if fea and not shell and kind != "coarser":
+            continue
+        if not fea and engine in SPOT_ENGINES:
+            continue
+        for face in getattr(m, "faces", ())[:1]:
+            out.append(_plain(face))
+    return list(dict.fromkeys(out))
 
 
 def plain_reply(f: ChangeFacts) -> str:
@@ -532,6 +572,9 @@ def plain_reply(f: ChangeFacts) -> str:
                    f"{'it' if n == 1 else 'them'} out.")
     if f.one_place and f.spots > 1:
         out.append(f"You marked {f.spots} separate spots, so it goes on all of them.")
+    if f.whole_face_only:
+        out.append(f"This kind of mesh can only change a whole face, so {', '.join(f.whole_face_only[:3])} will be "
+                   "changed as a whole, not only your spot.")
     if f.flow_cannot_size_a_face:
         out.append("This flow mesher can't size one face on its own, so the result will say what it did there.")
     out.append("Starting a new run" + (f"; the last one took {f.last_run_minutes} min." if f.last_run_minutes

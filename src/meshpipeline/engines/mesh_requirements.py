@@ -1194,6 +1194,22 @@ _LAYER_KEYS = {"count": "count", "first_height": "first_mm", "total_thickness": 
                "y_plus": "y_plus"}
 
 
+#: VER-mark13: a mark placed by a click is a SPOT, sized in its ball where the route can; a picked face is the face
+RULE_SPOT = "VER-mark13"
+
+
+def _spot_of(m: Mapping) -> dict:
+    """VER-mark13: a mark placed by a click (no faces picked) is a SPOT - {"spot_m": [x, y, z, radius]} (metres), so a
+    route that can size inside a ball changes the spot only, never the whole face it lies on; {} for picked faces."""
+    c, r = m.get("center_m"), m.get("radius_m")
+    if m.get("picked") or not isinstance(c, (list, tuple)) or len(c) != 3 or not r:
+        return {}
+    try:
+        return {"spot_m": [float(c[0]), float(c[1]), float(c[2]), float(r)]}
+    except (TypeError, ValueError):
+        return {}
+
+
 def _marked(notes) -> list[tuple[str, dict, dict]]:
     from meshpipeline.contracts.user_notes import mark_of, said
     out = []
@@ -1248,15 +1264,18 @@ def scope_marks(req: dict, notes, *, cells: bool = False) -> dict:
                 e["limit"] = dict(hit)
                 req["limits"] = [x for x in lims if x is not hit]
         r["field"] = MARK_LOCAL
+        r["mark"] = e["mark"]
         scoped.append(e)
     for e in req["local"]:
         got = owner(e.get("quote"))
         if got is not None:
             _n, m = got
             e["mark"] = int(m.get("ordinal") or 0)
+            e.update(_spot_of(m))
             f = (m.get("ask") or {}).get("factor")
             if f and e.get("what") in ("finer", "coarser") and e.get("mm") is None:
                 e["factor"] = float(f)
+    _tag_rows(rows, req["local"])
     have = {int(e.get("mark") or 0) for e in req["local"] if e.get("mark")}
     for _text, n, m in marked:
         ask, k = m.get("ask") or {}, int(m.get("ordinal") or 0)
@@ -1267,12 +1286,26 @@ def scope_marks(req: dict, notes, *, cells: bool = False) -> dict:
         mm = float(ask["size_mm"]) if kind == "size" else None
         rid = f"mark_{k}"
         e = {"id": rid, "where": "the spot you marked", "what": kind, "mm": mm, "quote": quote, "mark": k,
-             "rule": RULE_MARK_SCOPE, **({"factor": float(ask["factor"])} if ask.get("factor") and mm is None else {})}
+             "rule": RULE_MARK_SCOPE, **({"factor": float(ask["factor"])} if ask.get("factor") and mm is None else {}),
+             **_spot_of(m)}
         req["local"].append(e)
         rows.append({"id": rid, "field": "local", "quote": quote,
-                     "asked": _local_words(e["where"], kind, mm, "mm", mm or 0.0, cells=cells)})
+                     "asked": _local_words(e["where"], kind, mm, "mm", mm or 0.0, cells=cells), "mark": k,
+                     **({"spot": True} if e.get("spot_m") else {})})
     req["rows"] = rows
     return req
+
+
+def _tag_rows(rows: list, local: list) -> None:
+    """VER-mark12: a requirement row that is a mark's ask carries the mark (`mark`, and `spot` for a spot marked by a
+    click), so the result reports it once - in the mark's own row - and never again in the notes' count."""
+    by_id = {e.get("id"): e for e in local if e.get("mark")}
+    for r in rows:
+        e = by_id.get(r.get("id"))
+        if e is not None:
+            r["mark"] = int(e["mark"])
+            if e.get("spot_m"):
+                r["spot"] = True
 
 
 #: a count of elements through or across something ("3 elements through the thickness", "two rows across the flange")
@@ -2505,7 +2538,10 @@ def finer_global(row: Mapping, asked_mm: float, typical_mm: float, extent_mm: fl
 
 def carried(row: Mapping) -> dict:
     """NOTE-14: what a route's report row carries over from its requirement row: the strictness the user said."""
-    return {"strictness": row["strictness"]} if row.get("strictness") in STRICTNESS else {}
+    return {**({"strictness": row["strictness"]} if row.get("strictness") in STRICTNESS else {}),
+            # VER-mark12: a mark's ask is reported in the mark's own row (mark_rows), not in the notes' count
+            **({"mark": int(row["mark"])} if row.get("mark") else {}),
+            **({"spot": True} if row.get("spot") else {})}
 
 
 def finish_report(rows: list[dict], n: int, definitions: str) -> dict:
@@ -2814,7 +2850,49 @@ def asks_said(rep: Mapping | None) -> str:
     """Every ask of the report, one after another (`ask_said`); "" with none. Said after `summary` in the closing
     message, whole: the user reads each thing asked for with its outcome."""
     return " ".join(ask_said(r) for r in (rep or {}).get("rows") or []
-                    if isinstance(r, Mapping) and r.get("asked") and r.get("proposed") is not True)
+                    if isinstance(r, Mapping) and r.get("asked") and r.get("proposed") is not True
+                    and not r.get("mark"))
+
+
+def mark_rows(rep: Mapping | None, *, spot_kinds: tuple[str, ...] = ()) -> list[dict]:
+    """VER-mark12 / VER-mark13: the report's rows that are a mark's ask, as the mark's row of the result
+    (engines/mark_rework.RESULTS: {ordinal, kind, status, said, measured}). Done only when the numbers show it: met, or a
+    size measured at or under (over, for coarser) the size aimed at; partly when built but short of it, or when a spot
+    marked by a click was sized on the whole face (`spot_kinds`: the asks this route sizes inside the spot's ball - the
+    others are made on the whole face, and said so). [] with none."""
+    out = []
+    for r in (rep or {}).get("rows") or []:
+        if not isinstance(r, Mapping) or not r.get("mark"):
+            continue
+        coarser = bool(r.get("coarser"))
+        kind = "coarser" if coarser else "size"
+        got, target, before = r.get("measured"), r.get("target_mm"), r.get("before_mm")
+        said = str(r.get("delivered") or "")
+        if r.get("applied") is False:
+            status = "not_done"
+        elif r.get("met") is True:
+            status = "done"
+        elif r.get("met") is False:
+            status = "partly"
+        elif got is not None and target:
+            ok = float(got) >= 0.75 * float(target) if coarser else float(got) <= 1.3 * float(target)
+            status = "done" if ok else "partly"
+            if not ok:
+                said += f" - short of the {_g(float(target))} mm aimed at"
+        else:
+            status = "partly"
+            said += (" (not measured on the built mesh)" if got is None else
+                     "; the size the last mesh had there is not known, so the change is not confirmed")
+        if r.get("spot") and status != "not_done" and kind not in spot_kinds and not r.get("at_spot"):
+            status = "partly"
+            said += "; made on the whole face, not only the spot you marked"
+        measured = []
+        if got is not None:
+            measured.append({"what": "element size at the mark", "before": before, "after": float(got), "unit": "mm"})
+        out.append({"ordinal": int(r["mark"]), "kind": kind, "status": status, "said": said.strip(),
+                    "measured": measured, "rule": "VER-mark12",
+                    **({"why": said.strip()} if status == "not_done" else {})})
+    return out
 
 
 def closing(said: str, rep: Mapping | None) -> str:
@@ -2827,7 +2905,8 @@ def summary(rep: Mapping | None, *, kind: str = "mesh", not_applied: int | list 
     """The short line the closing message carries ("From your notes: ..."): how many of the things asked for there
     are, by outcome (counts only; `closing` adds each ask with what was built), and how many things the notes say
     about the mesh that no setting of ours matches (`not_applied`, NOTE-8). "" with nothing to say."""
-    every = [r for r in (rep or {}).get("rows") or [] if isinstance(r, Mapping)]
+    # VER-mark12: a mark's ask is said once, in the mark's own row of the result (mark_rows), never counted here too
+    every = [r for r in (rep or {}).get("rows") or [] if isinstance(r, Mapping) and not r.get("mark")]
     # NOTE-xx: ONLY WHAT SOMEONE TYPED IS "YOU ASKED FOR": a row nobody typed (`proposed`, our own default - a flow
     # condition the plan assumed, say) is listed apart as ours; with nothing typed there is no count line at all
     rows = [r for r in every if r.get("proposed") is not True]

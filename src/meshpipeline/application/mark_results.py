@@ -60,9 +60,14 @@ def rows(state: Mapping, *, remarks: list[str] | None = None) -> list[dict]:
         for n, m in marks:
             k = int(m.get("ordinal") or 0)
             labels = [str(f.get("label") or f.get("id") or "") for f in n.get("faces") or ()]
+            from meshpipeline.cad.face_map import plain_label
+            # VER-mark12: where the change was made, for the screen to ring - the mark's centre and radius, and the
+            # faces it lies on (in plain words, and their ids)
             row: dict[str, Any] = {"ordinal": k,
                                    "where": {"center_m": m.get("center_m"), "radius_m": m.get("radius_m"),
-                                             "faces": labels},
+                                             "faces": [plain_label(x) for x in labels],
+                                             "face_ids": [str(f.get("id") or "") for f in n.get("faces") or ()],
+                                             "spot": not m.get("picked")},
                                    "asked": _asked(m, n)}
             mine = [r for r in done if int(r.get("ordinal") or -1) == k]
             if mine:

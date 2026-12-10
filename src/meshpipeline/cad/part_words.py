@@ -825,6 +825,9 @@ def with_picks(ps: Mapping | None, req: Mapping | None, surface) -> dict:
         if e.get("marked"):
             # VER-18: a spot marked on the delivered mesh for a second look, not a face picked at the plan step
             where = f"the spot you marked ({'; '.join(shown[:2])}{'; ...' if len(shown) > 2 else ''})"
+        elif e.get("spot_m"):
+            # VER-mark13: a spot marked by a click on a finished mesh - the spot, on the face it lies on
+            where = f"the spot you marked on {shown[0]}"
         row = {"id": pid, "feature": True, "kind": "picked", "name": where, "in_part": _part_of(kept[0]),
                "faces": len(kept), **({"diag_mm": _g(diag)} if diag > 0 else {})}
         ask = _PICK_ASK.get(str(e.get("what") or "size"), "size")
@@ -840,6 +843,8 @@ def with_picks(ps: Mapping | None, req: Mapping | None, surface) -> dict:
         dropped.extend(d.replace(pid, where) for d in why_not)
         for g in got:
             g.update(phrase=None, rule="NOTE-17", picked=kept,
+                     # VER-mark13: a spot marked by a click - sized in its ball, not on the whole face
+                     **({"spot_m": [float(x) for x in e["spot_m"]]} if e.get("spot_m") else {}),
                      # VER-9: asked on a delivered mesh - "finer" is against the size that run had here
                      **({"change_of": str(e["change_of"])} if e.get("change_of") else {}),
                      # VER-18: the mark it answers, and what the second look found there

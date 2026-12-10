@@ -732,8 +732,14 @@ async def _finished_parent(db, job_id: uuid.UUID, owner_id: str, organization_id
     return parent
 
 
+def _run_start(parent):
+    """VER-mark14: when the delivered run began as the person saw it - sent (created), not when a worker picked it up -
+    so "the last one took N min" is the time they waited (a run of 13 min 44 s was said as 10 min)."""
+    return getattr(parent, "created_at", None) or getattr(parent, "started_at", None)
+
+
 def _change_facts(flags: list[dict], comment: str, *, session_id: str, payload: dict, started, ended,
-                  review: bool = False):
+                  review: bool = False, engine: str = ""):
     """VER-10: the marks tied to the upload's own faces, and what will be said about it (application/change_request):
     (the facts, the marks). `review`: a second look (VER-11, VER-18), which starts whatever the marks tie. Reads the
     session's face map from the object store - call it off the event loop."""
@@ -765,9 +771,10 @@ def _change_facts(flags: list[dict], comment: str, *, session_id: str, payload: 
     own = any(isinstance(f, dict) and (f.get("note") or f.get("ask") or f.get("size_mm")) for f in flags)
     differ = len({MA.plain(a) for a in asks if a is not None}) > 1
     each = [{"mark": m.ordinal, "asked": MA.plain(a),
-             "where": ", ".join(str(f.get("label") or f.get("id")) for f in m.faces[:3])}
+             "where": ", ".join(CR._plain(f) for f in m.faces[:3])}
             for m, a in zip(marks, asks, strict=False) if a is not None] if (own or differ) else []
-    facts = CR.ChangeFacts(each_mark=each,
+    whole = CR.spot_whole_face(flags, marks, asks, payload={**payload, **({"mesh_engine": engine} if engine else {})})
+    facts = CR.ChangeFacts(each_mark=each, whole_face_only=whole,
         kind=kind, words=" ".join(str(comment or "").split())[:600], faces=faces, marks=len(flags),
         untied=[m.ordinal for m in marks if not m.tied] if faces else [],
         spots=CR.separate_spots(marks), one_place=CR.one_place_words(comment),
@@ -833,8 +840,9 @@ async def _change_request(job_id: uuid.UUID, body: DisputeIn, *, owner_id: str, 
             parent_payload = await _rerun_base(db, parent, _intake, parent_payload, owner_id=owner_id,
                                                organization_id=organization_id)
         facts, _marks = await asyncio.to_thread(_change_facts, flags, comment, session_id=_intake.session_id,
-                                                payload=parent_payload, started=getattr(parent, "started_at", None),
-                                                ended=getattr(parent, "ended_at", None))
+                                                payload=parent_payload, started=_run_start(parent),
+                                                ended=getattr(parent, "ended_at", None),
+                                                engine=CR.delivered_engine(parent))
 
         def _out(new_id, text: str) -> DisputeOut:
             return DisputeOut(job_id=new_id, dispute_of=job_id, flags=len(body.flags), kind=facts.kind, reply=text,
@@ -1004,6 +1012,10 @@ async def finished_face_at(job_id: uuid.UUID, body: dict, owner_id: str = Depend
     got = await asyncio.to_thread(face_pick.face_at, str(intake.session_id), point, normal)
     if got is None:
         raise HTTPException(404, "Faces cannot be picked on this part.")
+    if got.get("label"):
+        # VER-mark14: the words a reply and the screen use for it ("the round face, Ø6.35 mm"), beside the chip's label
+        from meshpipeline.cad.face_map import plain_label
+        got = {**got, "plain": plain_label(str(got["label"]))}
     return got
 
 
@@ -1032,7 +1044,7 @@ async def _second_look(job_id: uuid.UUID, body: DisputeIn, user_dispute: dict, *
             parent_payload = await _rerun_base(db, parent, _intake, parent_payload, owner_id=owner_id,
                                                organization_id=organization_id)
         facts, marks = await asyncio.to_thread(_change_facts, flags, body.comment or "", session_id=_intake.session_id,
-                                               payload=parent_payload, started=getattr(parent, "started_at", None),
+                                               payload=parent_payload, started=_run_start(parent),
                                                ended=getattr(parent, "ended_at", None), review=True)
         said_by_them = CR.said_in_chat(body.comment, marks=len(flags), where=facts.where())
 

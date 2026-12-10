@@ -72,7 +72,11 @@ def plan_marks(ask, ws, box_m, wall_m: float) -> list[dict]:
         mm = float(e["mm"]) if what == "size" and e.get("mm") else None
         factor = float(e.get("factor") or (FINER if what == "finer" else COARSER)) if mm is None else None
         out.append({"id": str(e["id"]), "what": what, "mm": mm, "factor": factor, "file": r["file"],
-                    "pts_m": np.round(pts, 9).tolist()})
+                    "pts_m": np.round(pts, 9).tolist(),
+                    # VER-mark13: a spot marked by a click is sized in its ball on the face, not on the whole face
+                    **({"spot_m": [float(v) for v in e["spot_m"]]} if e.get("spot_m") else {})})
+        if e.get("spot_m"):
+            where = f"the spot you marked ({where})" if "spot" not in where else where
         if mm is not None:
             said = f"cells of {mm:g} mm on {where}, growing back to the wall's {_mm(wall_m)} cells around it"
             ask.done(e["id"], said, built_m=mm * 1e-3, picked=r["file"], rule=RULE)
@@ -142,6 +146,14 @@ def match(marks: list[dict], per: Mapping[int, np.ndarray], X: np.ndarray, h_mm:
             rec["target_mm"] = target
             rec["kind"] = "finer" if target < before else "coarser"
             rec["pts_mm"] = pts
+            spot = m.get("spot_m")
+            if spot:
+                # VER-mark13: only the spot - the face's points inside its ball (its centre when none is), and the
+                # ball for a coarser ask
+                c, r = np.asarray(spot[:3], float) * 1000.0, float(spot[3]) * 1000.0
+                inside = pts[np.linalg.norm(pts - c, axis=1) <= r]
+                rec["pts_mm"] = inside if len(inside) else c[None, :]
+                rec["ball_mm"] = [*c.tolist(), r]
             rim = []
             for s in hit:
                 tt = per[s]
@@ -163,7 +175,15 @@ class Sizer:
         self.fine = [(m["target_mm"], m["pts_mm"], _tree(m["pts_mm"])) for m in matched
                      if m.get("surfaces") and m.get("kind") == "finer"]
         self.coarse: dict[int, tuple[float, np.ndarray, object]] = {}
+        #: VER-mark13: a coarser spot - per surface, (target, ball centre, radius): coarser inside the ball only
+        self.coarse_ball: dict[int, list[tuple[float, np.ndarray, float]]] = {}
         for m in matched:
+            if m.get("surfaces") and m.get("kind") == "coarser" and m.get("ball_mm"):
+                b = m["ball_mm"]
+                for s in m["surfaces"]:
+                    self.coarse_ball.setdefault(int(s), []).append((float(m["target_mm"]), np.asarray(b[:3], float),
+                                                                    float(b[3])))
+                continue
             if m.get("surfaces") and m.get("kind") == "coarser" and len(m.get("rim_mm", ())):
                 rim = np.asarray(m["rim_mm"], float)
                 for s in m["surfaces"]:
@@ -171,10 +191,11 @@ class Sizer:
 
     @property
     def active(self) -> bool:
-        return bool(self.fine or self.coarse)
+        return bool(self.fine or self.coarse or self.coarse_ball)
 
     def largest(self) -> float:
-        return max([t for t, _r, _k in self.coarse.values()], default=0.0)
+        return max([t for t, _r, _k in self.coarse.values()]
+                   + [t for bs in self.coarse_ball.values() for t, _c, _r in bs], default=0.0)
 
     def __call__(self, dim, tag, x, y, z, lc):
         lc = float(lc)
@@ -188,6 +209,11 @@ class Sizer:
             target, rim, tree = self.coarse[int(tag)]
             d = float(_nearest(tree, rim, q)[0])
             lc = max(lc, min(target, lc + self.rate * d))
+        if dim == 2 and int(tag) in self.coarse_ball:
+            for target, c, r in self.coarse_ball[int(tag)]:
+                inside = r - float(np.linalg.norm(q[0] - c))
+                if inside > 0:
+                    lc = max(lc, min(target, lc + self.rate * inside))
         return lc
 
 
