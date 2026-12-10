@@ -104,3 +104,68 @@ def test_written_mesh_reads_back(loaded, tmp_path):
     gmsh.model.remove()
     assert len(back.elements) == len(mesh.elements)
     assert sorted(back.faces) == sorted(mesh.faces)
+
+
+# ---------------------------------------------------------------------------------------------- VER-mark26
+def test_an_unreadable_step_falls_back_never_raises(run_dir, tmp_path):
+    """A STEP gmsh cannot read: the run's .brep is read instead, else no CAD - said in plain words, never a raise."""
+    import shutil
+    ws = tmp_path / "bad"
+    ws.mkdir()
+    shutil.copy(run_dir / "mesh.msh", ws / "mesh.msh")
+    (ws / "geometry.step").write_text("ISO-10303-21;\nnot a solid\n")
+    was_on = gmsh.isInitialized()
+    models = gmsh.model.list() if was_on else []
+    mesh, cad = RT.load_run(ws)
+    assert cad is None and len(mesh.elements) > 100
+    assert "could not be read" in RT.load_run_note(mesh)
+    assert gmsh.isInitialized() == was_on                # no gmsh state left behind
+    assert (gmsh.model.list() if was_on else []) == models
+    # with the run's .brep beside it, that is read
+    good = RT.Cad(run_dir / "geometry.step")
+    try:
+        prev = good._at()
+        gmsh.write(str(ws / "geometry.brep"))
+        good._back(prev)
+    finally:
+        good.close()
+    mesh, cad = RT.load_run(ws)
+    try:
+        assert cad is not None and "STEP could not be read" in RT.load_run_note(mesh)
+        res = RT.apply_tool(mesh, cad, "improve_quality", {})
+        assert isinstance(res, RT.ToolResult)
+    finally:
+        cad.close()
+
+
+def test_smoothing_moves_only_the_inside_points_and_never_worsens():
+    """A fill's inside point pushed off centre: smoothing moves it back, the boundary points stay bit for bit."""
+    import numpy as np
+
+    from meshpipeline.engines.fea_quality import element_measures
+    X = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1], [0.9, 0.85, 0.8]], float) * 1e-3
+    C = np.array([[0, 1, 2, 5], [0, 1, 5, 3], [0, 5, 2, 3], [1, 2, 5, 4], [1, 5, 3, 4], [5, 2, 3, 4]], np.int64)
+    vol = np.einsum("ij,ij->i", np.cross(X[C[:, 1]] - X[C[:, 0]], X[C[:, 2]] - X[C[:, 0]]), X[C[:, 3]] - X[C[:, 0]])
+    C[vol < 0] = C[vol < 0][:, [0, 2, 1, 3]]
+    Y = RT._smooth_new(X, C, 5)
+    assert np.array_equal(Y[:5], X[:5])
+    before = element_measures(X[C])["scaled_jacobian"].min()
+    after = element_measures(Y[C])["scaled_jacobian"].min()
+    assert after >= before
+    assert RT._limits(Y[C], 1)["past"] <= RT._limits(X[C], 1)["past"]
+    assert np.array_equal(RT._smooth_new(X, C, len(X)), X)   # nothing inside: as it was
+
+
+def test_elements_past_a_limit_are_found_one_by_one():
+    from types import SimpleNamespace
+
+    import numpy as np
+    X = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0.3, 0.3, 1], [0.5, 0.5, 0.001]], float)
+    m = SimpleNamespace(node_ids=np.arange(1, 6), xyz=X, elements=np.array([[1, 2, 3, 4], [1, 2, 3, 5]]),
+                        faces={}, element_volume=np.ones(2, int), element_tags=np.arange(2), by_tag=True)
+    bad = RT._past_rows(m, np.arange(2), 1)
+    assert bad.tolist() == [1]                           # the flat one, not the good one
+
+
+def test_mending_never_raises():
+    assert RT._mend_past(None, None, None, {}, {}, None, None) is None

@@ -118,11 +118,17 @@ def rework(ws: Path, state: Mapping | None, plan: Mapping | None = None) -> dict
         with tempfile.TemporaryDirectory(prefix="fea_local_") as tmp:
             shutil.copy(prev / MM.MESH, Path(tmp) / "mesh.msh")
             shutil.copy(ws / "geometry.step", Path(tmp) / "geometry.step")
+            if (ws / "geometry.brep").is_file():          # read when gmsh cannot read the STEP (VER-mark26)
+                shutil.copy(ws / "geometry.brep", Path(tmp) / "geometry.brep")
             mesh, cad = RT.load_run(tmp)
+        why = RT.load_run_note(mesh)
+        if why:
+            logger.info("fea local rework: %s", why)
         try:
             return _made(ws, RT, mesh, cad, asks, plan)
         finally:
-            cad.close()                                   # no gmsh state left in the worker
+            if cad is not None:
+                cad.close()                               # no gmsh state left in the worker
     except Exception:  # noqa: BLE001 - the run re-meshes as before
         logger.warning("fea local rework: not made - the part is re-meshed", exc_info=True)
         return None
