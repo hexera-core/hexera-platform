@@ -4753,6 +4753,9 @@ def _o_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
     m0 = max(ZONE_RIM_MIN, 4 * math.ceil(ZONE_RIM_KEEP * n / 4))
     mt = max(m0, 4 * int(round(per / (ZONE_RIM_SIZE * h_out) / 4)))
     cap = max(mt + 4, int(per / (ZONE_RIM_FINEST * h_out)))
+    if args.get("rim_count"):                     # (the user's own count for this rim, e.g. "finer at this hole")
+        mt = int(args["rim_count"])
+        m0, cap = max(4, mt - 4), mt + 4
     need = rings * per / mt + 0.5 * h_out
     for S, lp, O, ci in cands:
         M = len(lp)
@@ -5403,26 +5406,32 @@ def _zone_grid(U, c, O, cj, counts, lp, uv, rings: int, h_out: float, m0: int, c
         per = float(np.sum(np.linalg.norm(np.roll(Uh, -1, axis=0) - Uh, axis=1)))
         rest_U = [x[0] for k, x in enumerate(holes) if k != hi]
         boxes = []
+        why_b: dict = {}
+        bmax = max(ZONE_BOX_MAX, m0h // 2)         # (a big hole: its box as big as its own count asks)
         for i0 in range(nb):
-            for i1 in range(i0 + 1, min(nb, i0 + ZONE_BOX_MAX) + 1):
+            for i1 in range(i0 + 1, min(nb, i0 + bmax) + 1):
                 for j0 in range(nc):
-                    for j1 in range(j0 + 1, min(nc, j0 + ZONE_BOX_MAX) + 1):
+                    for j1 in range(j0 + 1, min(nc, j0 + bmax) + 1):
                         di, dj = i1 - i0, j1 - j0
                         cnt = 2 * (di + dj)
                         if not m0h <= cnt <= cap or (i0, j0, i1, j1) == (0, 0, nb, nc):
+                            why_b["count"] = why_b.get("count", 0) + 1
                             continue
                         if i0 < e[3] or j0 < e[0] or i1 > nb - e[1] or j1 > nc - e[2]:
+                            why_b["strip"] = why_b.get("strip", 0) + 1
                             continue                # (a grid row at least between the box and a strip's 2:1 cells)
                         keys = ([G[(i, j0)] for i in range(i0, i1)] + [G[(i1, j)] for j in range(j0, j1)]
                                 + [G[(i, j1)] for i in range(i1, i0, -1)] + [G[(i0, j)] for j in range(j1, j0, -1)])
                         Pb = np.asarray([gat(k) for k in keys], dtype=float)
                         pb = MPath(Pb)
                         if not pb.contains_points(Uh).all() or any(pb.contains_points(Uo).any() for Uo in rest_U):
+                            why_b["contain"] = why_b.get("contain", 0) + 1
                             continue
                         seg = np.vstack([Pb[k] + (Pb[(k + 1) % len(Pb)] - Pb[k]) * f for k in range(len(Pb))
                                          for f in np.linspace(0, 1, 6, endpoint=False)])
                         room = float(cKDTree(seg).query(Uh)[0].min())
                         if room < ZONE_BOX_ROOM * (rings + 1) * per / cnt:
+                            why_b["room"] = why_b.get("room", 0) + 1
                             continue
                         off = float(np.linalg.norm(Pb.mean(axis=0) - ch)) / max(float(np.sqrt(abs(
                             0.5 * np.sum(Pb[:, 0] * np.roll(Pb[:, 1], -1) - np.roll(Pb[:, 0], -1) * Pb[:, 1])))),
@@ -5431,7 +5440,7 @@ def _zone_grid(U, c, O, cj, counts, lp, uv, rings: int, h_out: float, m0: int, c
                                       (i0, j0, i1, j1), keys, Pb))
         boxes.sort(key=lambda t: t[0])
         per_box.append(boxes[:ZONE_BOXES if len(holes) == 1 else ZONE_GROUP_BOXES])
-    _trace("grid", f"boxes {[len(b) for b in per_box]}", a)
+    _trace("grid", f"boxes {[len(b) for b in per_box]} {why_b} m0 {m0} cap {cap} grid {nb}x{nc}", a)
     import itertools
     lay_cache: dict = {}
 
