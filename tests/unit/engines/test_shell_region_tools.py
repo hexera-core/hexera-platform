@@ -789,13 +789,17 @@ def test_a_ringless_holes_zone_may_not_bring_more_rough_knots_than_flaws_stood_t
     assert RT._zone_ringless_ok(conn, S, rough, (0.5, 9))
 
 
-def _holes_plate(nx, ny, holes, h=1.0):
-    """An nx-by-ny plate of h mm quads with round holes (cx, cy, r, rim nodes), the cells near each cut out and the
-    gap filled with triangles (a knotty start); returns (mesh, first rim node of each hole)."""
+def _holes_plate(nx, ny, holes, h=1.0, xs=None, ys=None):
+    """An nx-by-ny plate of h mm quads (or of columns at xs, rows at ys) with round holes (cx, cy, r, rim nodes), the
+    cells near each cut out and the gap filled with triangles (a knotty start); returns (mesh, first rim node of each
+    hole)."""
     from matplotlib.path import Path as MP
     from scipy.spatial import Delaunay
-    W, H = nx * h, ny * h
-    X = np.asarray([(i * h, j * h, 0.0) for j in range(ny + 1) for i in range(nx + 1)], dtype=float)
+    xs = np.arange(nx + 1) * h if xs is None else np.asarray(xs, dtype=float)
+    ys = np.arange(ny + 1) * h if ys is None else np.asarray(ys, dtype=float)
+    nx, ny = len(xs) - 1, len(ys) - 1
+    W, H = xs[-1], ys[-1]
+    X = np.asarray([(xs[i], ys[j], 0.0) for j in range(ny + 1) for i in range(nx + 1)], dtype=float)
     Q = [[j * (nx + 1) + i, j * (nx + 1) + i + 1, (j + 1) * (nx + 1) + i + 1, (j + 1) * (nx + 1) + i]
          for j in range(ny) for i in range(nx)]
     cq = np.asarray([X[q].mean(axis=0) for q in Q])
@@ -933,6 +937,51 @@ def test_a_washer_in_two_even_layers_and_one_where_two_would_be_too_thin():
     res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
                         {"hole": [r0], "washer_layers": 2, "ring_width_mm": 0.2})
     assert res.ok and "in 1 even layer(s)" in res.note and "one washer layer, not the two asked" in res.note, res.note
+
+
+def test_close_holes_take_round_washers_where_rounded_squares_fold():
+    # (a 160 x 80 plate of about 3 mm cells, its columns and rows a little wider through the 14 mm holes - 25 mm
+    # apart -, as a block mesher lays them: the rounded squares fold there - the washers' outer edges round instead,
+    # one layer each, nothing refused)
+    def ticks(*runs):
+        return np.unique(np.concatenate([np.linspace(a, b, n + 1) for a, b, n in runs]))
+    xs = ticks((0, 22.67, 7), (22.67, 47.33, 6), (47.33, 72.67, 8), (72.67, 122.33, 12), (122.33, 160, 12))
+    ys = ticks((0, 27.67, 8), (27.67, 52.33, 6), (52.33, 80, 8))
+    mesh, firsts = _holes_plate(0, 0, [(35, 40, 7, 24), (85, 40, 7, 24), (110, 40, 7, 24)], xs=xs, ys=ys, h=3.4)
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [firsts[0]], "washer_layers": 1, "panel_only": True})
+    assert res.ok and res.frozen_ok and "3 hole(s)" in res.note, res.note
+    assert res.note.count("in 1 even layer(s)") == 3 and len(res.mesh.trias) == 0, res.note
+    assert "outer edges round" in res.note, res.note
+
+
+def _shortest_edge(mesh):
+    X = mesh.xyz
+    return min(float(np.linalg.norm(X[c[k]] - X[c[(k + 1) % len(c)]])) for c in RT._conn(mesh) for k in range(len(c)))
+
+
+def test_a_washer_near_the_panels_edge_leaves_no_thin_row():
+    # (a 16 mm hole 6 mm off the edge of a 120 x 100 plate of 3 mm cells: the washer narrowed on the edge's side so
+    # the rows left there keep over half a cell - no sliver row along the edge)
+    mesh, (r0,) = _holes_plate(40, 33, [(60, 14, 8, 24)], h=3.0)
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "washer_layers": 1, "panel_only": True})
+    assert res.ok and res.frozen_ok and len(res.mesh.trias) == 0, res.note
+    assert _shortest_edge(res.mesh) >= 0.5 * 3.0, (_shortest_edge(res.mesh), res.note)
+
+
+def test_washer_layers_per_hole_by_rim_node():
+    mesh, (r0, r1) = _holes_plate(40, 15, [(10, 7.5, 1.625, 20), (30, 7.5, 1.625, 20)])
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "washer_layers": {str(r1): 2, "default": 1}})
+    assert res.ok and res.frozen_ok, res.note
+    assert "in 2 even layer(s)" in res.note and "in 1 even layer(s)" in res.note, res.note
+    X = res.mesh.xyz[:, :2]
+    _rim, mid, _w = _washer_of(res, np.array([30, 7.5]))
+    assert np.linalg.norm(X[mid] - (30, 7.5), axis=1).mean() < 1.625 + 1.0     # (the right hole's middle layer)
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "washer_layers": {r0: 3}})
+    assert not res.ok and "1 or 2" in res.note
 
 
 def test_panel_only_returns_why_the_panel_grid_was_refused_and_no_zone(monkeypatch):

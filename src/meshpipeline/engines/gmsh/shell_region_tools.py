@@ -2207,6 +2207,20 @@ def _hole_loop(mesh: ShellMesh, hole) -> list[int] | None:
     return None
 
 
+def _layers_asked(args, lp=None) -> int:
+    """washer_layers asked: an int (every hole), or a dict {a hole's rim node id - any node of its rim in the mesh
+    passed in, as int or str: 1 or 2, "default": 1 or 2 (else 1)}. With lp (a rim's nodes): that hole's, capped at
+    the try's _layers_cap; without: the most any hole asks."""
+    wl = args.get("washer_layers", 1)
+    if not isinstance(wl, dict):
+        n = int(wl)
+    elif lp is None:
+        n = max([int(wl.get("default", 1))] + [int(v) for v in wl.values()])
+    else:
+        n = next((int(wl[k]) for v in lp for k in (v, str(v)) if k in wl), int(wl.get("default", 1)))
+    return min(n, int(args.get("_layers_cap", 2)))
+
+
 def _set_hole_rings(mesh, cad, args) -> ToolResult:
     rim = _hole_loop(mesh, args["hole"])
     if rim is None:
@@ -2215,25 +2229,32 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
     rings = int(args.get("rings", 1))
     if not 1 <= rings <= 6:
         return ToolResult(False, mesh, note="rings must be 1 to 6")
-    if args.get("washer_layers", 1) not in (1, 2):
-        return ToolResult(False, mesh, note="washer_layers must be 1 or 2")
+    wl = args.get("washer_layers", 1)
+    if any(v not in (1, 2) for v in (wl.values() if isinstance(wl, dict) else [wl])):
+        return ToolResult(False, mesh, note="washer_layers must be 1 or 2 (or a dict of them by rim node id)")
     panel_why = ""
     if (rings == 1 and args.get("o_grid", True) and args.get("zone", True)
             and args.get("panel", True) and cad is not None and hasattr(cad, "faces_at")):
         # (first the whole panel as one grid, every hole of it with one concentric ring - the washer, as wide as the
         # user asks if they do: each hole's count by the rule first, then the box that passes best; two layers if
-        # asked, else - or where they do not fit - one, told)
-        layers = int(args.get("washer_layers", 1))
+        # asked, else - or where they do not fit - one, told; a washer's outer edge a rounded square, else - where
+        # that folds or passes worse, holes close together - round)
+        layers = _layers_asked(args)
         tries = [(layers, True), (layers, False)] + ([(1, True), (1, False)] if layers == 2 else [])
+        tries = [(lay, cf, sq) for lay, cf in tries for sq in (WASHER_SQUARE, 2.0)]
         past0 = _limits(mesh)["past"]
-        for lay, cf in tries:
-            got = _panel_grid(mesh, cad, rim, dict(args, washer_layers=lay, _count_first=cf))
-            _trace("panel try", lay, cf, got if isinstance(got, str) else _limits(got.mesh)["past"])
+        for lay, cf, sq in tries:
+            if sq == 2.0 and WASHER_SQUARE == 2.0:
+                continue
+            got = _panel_grid(mesh, cad, rim, dict(args, _layers_cap=lay, _count_first=cf, _square=sq))
+            _trace("panel try", lay, cf, sq, got if isinstance(got, str) else _limits(got.mesh)["past"])
             if isinstance(got, str):
                 panel_why = got
             elif not got.frozen_ok:
                 panel_why = "the panel's grid moved a node of the panel's edge"
             elif _limits(got.mesh)["past"] <= past0 or args.get("allow_more_past", False):
+                if sq == 2.0:
+                    got.note += " (the washers' outer edges round: a rounded square did not fit here)"
                 if lay < layers:
                     got.note += (" (one washer layer, not the two asked: two did not fit here - "
                                  f"{panel_why or 'their cells would be thinner than 1:3'})")
@@ -2770,6 +2791,11 @@ WASHER_LAYER_THIN = 3.0
 #: the grid's lines - the washer as wide as asked where the section lines leave it, a little wider at the diagonals -
 #: so the grid has less to bend to meet it
 WASHER_SQUARE = 2.6
+#: ... the rows left between a washer and the panel's edge (or another fixed line) a row or two off: each at least
+#: this share of a cell (the washer narrowed on that side to leave them)
+WASHER_ROW_MIN = 0.6
+#: ... a washer whose cells or collar keep an edge shorter than this share of a cell: taken only when no other fits
+WASHER_THIN_EDGE = 0.3
 
 
 def _washer_count(d: float, h: float) -> int:
@@ -2792,7 +2818,7 @@ def _washer_width(d: float, h: float, layers: int = 1) -> float:
 
 
 def _washer_options(G: np.ndarray, P: np.ndarray, Nu: int, Nv: int, fixed, wrap: bool, w_user=None, n_user=None,
-                    layers: int = 1) -> list:
+                    layers: int = 1, square: float = WASHER_SQUARE) -> list:
     """A free hole's washer on the panel's grid G: ONE concentric ring - the rim laid again with n nodes, each with
     its outer node w further out on the same radial line (a round hole's outer nodes on a circle, another shape's on
     its rim's offset) - whose outer nodes ARE the nodes round a ku x kv box of the grid (n = 2 (ku + kv): always
@@ -2864,21 +2890,48 @@ def _washer_options(G: np.ndarray, P: np.ndarray, Nu: int, Nv: int, fixed, wrap:
                     Rp = _dense_at(D, dl, st)
                     if rnd:
                         nrm = Rp - c
-                        if WASHER_SQUARE != 2.0:
+                        if square != 2.0:
                             # (each outer node on its radial line, out to the rounded square |x|^p + |y|^p = R^p in
                             # the grid's own directions)
                             R0 = float(np.mean(np.linalg.norm(nrm, axis=1))) + w
                             q_ = nrm / np.maximum(np.linalg.norm(nrm, axis=1), 1e-300)[:, None]
                             cu_, cv_ = np.abs(q_ @ ax_u), np.abs(q_ @ ax_v)
-                            sq = (cu_ ** WASHER_SQUARE + cv_ ** WASHER_SQUARE) ** (-1.0 / WASHER_SQUARE)
+                            sq = (cu_ ** square + cv_ ** square) ** (-1.0 / square)
                             Wsq = c + q_ * (R0 * sq)[:, None]
                     else:
                         tg = _dense_at(D, dl, st + 0.25 * L / n) - _dense_at(D, dl, st - 0.25 * L / n)
                         nrm = np.column_stack([tg[:, 1], -tg[:, 0]])
                     nrm = nrm / np.maximum(np.linalg.norm(nrm, axis=1), 1e-300)[:, None]
                     Wo = Rp + w * nrm
-                    if rnd and WASHER_SQUARE != 2.0:
+                    if rnd and square != 2.0:
                         Wo = Wsq
+                    # (a washer side facing the panel's edge a row or two off: narrowed there so each row left
+                    # between keeps WASHER_ROW_MIN of a cell - never a thin row along the edge)
+                    for t, (i, j) in enumerate(ring):
+                        if fx[t]:
+                            continue
+                        i = (i % Nu) if wrap else i
+                        for di, dj in ((0, -1) if j == j0 else (0, 0), (0, 1) if j == j0 + kv else (0, 0),
+                                       (-1, 0) if i == i0 and not wrap else (0, 0),
+                                       (1, 0) if i == i0 + ku and not wrap else (0, 0)):
+                            if di == dj == 0:
+                                continue
+                            k_, ii, jj = 0, i, j
+                            while 0 <= ii + di <= Nu and 0 <= jj + dj <= Nv and k_ < 3:
+                                ii, jj, k_ = ii + di, jj + dj, k_ + 1
+                                if fixed(ii, jj):
+                                    break
+                            else:
+                                continue
+                            need = k_ * WASHER_ROW_MIN * h0
+                            Fp = G[ii, jj]
+                            if float(np.linalg.norm(Wo[t] - Fp)) < need:
+                                # (the outer node slid in along its radial line, no closer to the rim than half the
+                                # washer's width)
+                                ts = np.linspace(1.0, 0.5, 26)
+                                cand_ = Rp[t] + ts[:, None] * (Wo[t] - Rp[t])
+                                ok_ = np.nonzero(np.linalg.norm(cand_ - Fp, axis=1) >= need)[0]
+                                Wo[t] = cand_[ok_[0]] if len(ok_) else cand_[-1]
                     Wo[fx] = B[fx]
                     # (how far the box's nodes are from a plain scaling of the washer's outer nodes about the hole's
                     # middle: an even swell of the grid round the hole reads clean, a lop-sided pull does not)
@@ -2933,8 +2986,10 @@ def _washer_options(G: np.ndarray, P: np.ndarray, Nu: int, Nv: int, fixed, wrap:
                 d1, d2 = p1 - p0, p2 - p1
                 turns.append(math.atan2(d1[0] * d2[1] - d1[1] * d2[0], float(d1 @ d2)))
         bend = math.degrees(math.sqrt(float(np.mean(np.square(turns))))) if turns else 0.0
+        Cq = np.asarray([[pos(x) for x in q] for q in cells], dtype=float)
+        thin = int(float(np.linalg.norm(Cq - np.roll(Cq, -1, axis=1), axis=2).min()) < WASHER_THIN_EDGE * h0)
         _trace("washer try", kk, (i0, j0), round(w, 2), past, round(look, 3), round(bend, 2), round(cost, 3))
-        out.append(((past, abs(n - n_rule), look + bend / 10.0 + cost), kk, (i0, j0), Rp, Wo, w, Ms))
+        out.append(((thin + past, abs(n - n_rule), look + bend / 10.0 + cost), kk, (i0, j0), Rp, Wo, w, Ms))
     out.sort(key=lambda x: x[0])
     return out
 
@@ -3157,11 +3212,8 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
     def fixed_at(i, j, frozen_at=frozen_at):
         # (a node the washers' collars may not move: the panel's edge nodes, the grid's first and last lines)
         return frozen_at(i, j) is not None or j in (0, Nv) or (not wrap and i in (0, Nu))
-    layers = int(args.get("washer_layers", 1))
-    if layers not in (1, 2):
-        return "washer_layers must be 1 or 2"
-    w_user = args.get("ring_width_mm")
-    w_user = w_user * layers if w_user else None
+    w_one = args.get("ring_width_mm")
+    square = float(args.get("_square", WASHER_SQUARE))
     # (each free hole's washer: one concentric ring whose outer nodes are a box of the grid's nodes; a kept loop's
     # box: its extent in grid cells, the box k_u x k_v cells round it with room on every side)
     choices = []
@@ -3190,7 +3242,9 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
             return None if best_ is None else best_[1]
 
         if free:
-            opts = _washer_options(G, P, Nu, Nv, fixed_at, wrap, w_user, args.get("rim_count"), layers)
+            layers = _layers_asked(args, lp)
+            w_user = w_one * layers if w_one else None
+            opts = _washer_options(G, P, Nu, Nv, fixed_at, wrap, w_user, args.get("rim_count"), layers, square)
             if args.get("_count_first", True):
                 # (of the boxes whose flat cells all pass, the count nearest the rule's first)
                 opts.sort(key=lambda o: (o[0][0] > 0, o[0][1], o[0][0], o[0][2]))
@@ -3290,7 +3344,7 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
         rows_k.append(bk)
         for a_, b_ in zip(rows_k[:-1], rows_k[1:], strict=True):
             quads += [[b_[t], b_[(t + 1) % nb], a_[(t + 1) % nb], a_[t]] for t in range(nb)]
-        rims_note.append((len(lp), nb, ku, kv, free, w_))
+        rims_note.append((len(lp), nb, ku, kv, free, w_, len(Ms or []) + 1))
     # (no smoothing: outside the boxes the grid stays a pure straight grid between the panel's edge nodes)
 
     def at(key):
@@ -3392,11 +3446,11 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
         return "the panel's grid would stand further off the mid-surface than the gap rule allows"
     keep = set(outer) | set(hub_keep or []) | {v for lp, _P, free, *_r in boxes if not free for v in lp}
     hs = "; ".join(f"{'the hole' if set(lp) == rim_set else 'a hole'}: "
-                   + (f"a washer of {nb} cells, {w_:.2f} mm wide in {layers} even layer(s), its outer nodes on a "
+                   + (f"a washer of {nb} cells, {w_:.2f} mm wide in {nl} even layer(s), its outer nodes on a "
                       f"circle (rim laid again, was "
                       f"{n_} nodes; the grid's lines meet it from a {ku} x {kv} box's nodes)" if fr
                       else f"in a {ku} x {kv} box, its rim kept ({n_} nodes)")
-                   for (lp, *_x), (n_, nb, ku, kv, fr, w_) in zip(boxes, rims_note, strict=True))
+                   for (lp, *_x), (n_, nb, ku, kv, fr, w_, nl) in zip(boxes, rims_note, strict=True))
     return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, keep, remap),
                       on_cad_gap_mm=_gap(cad, P2),
                       note=f"the whole panel ({len(reg)} elements, "
@@ -5922,8 +5976,11 @@ REGION_TOOLS: dict[str, dict] = {
                  "panel_only": {"type": "bool", "default": False,
                                 "about": "only the whole panel's grid with its washers - why not, when it is refused "
                                          "(no fallback to a zone round the hole)"},
-                 "washer_layers": {"type": "int", "default": 1, "range": "1-2",
-                                   "about": "the washer (one ring, rings=1) in this many even concentric layers"},
+                 "washer_layers": {"type": "int | dict", "default": 1, "range": "1-2",
+                                   "about": "the washer (one ring, rings=1) in this many even concentric layers: one "
+                                            "int for every hole the call lays, or per hole a dict {any rim node id "
+                                            "of that hole in the mesh passed in (int or str): 1 or 2, \"default\": "
+                                            "1 or 2 (else 1)}"},
                  "rim_count": {"type": "int | None", "default": None,
                                "about": "nodes round the rim (default: 10 round a bolt hole, pi x diameter / cell "
                                         "size, even and at least 18, round a hole 25 mm or more across)"},
