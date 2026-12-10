@@ -1012,7 +1012,7 @@ def _panel_regular(panels) -> dict[str, float]:
 
 def _panel_regions(raw: list[dict], panels, bad, conn, holes, tints_of) -> list[dict]:
     """AILOOP-12: every panel not laid as rows becomes ONE area, the whole face part with its holes; the hole, box
-    and small-panel areas lying on it are folded in (the panel is relaid as a grid with its holes in boxes, so they
+    and small-panel areas lying on it are folded in (the panel is relaid as a grid, a concentric washer round each hole, so they
     are worked on with it, not one by one). Slits, strips and junctions stay their own; a narrow strip (a fillet, a
     land) is never a panel area - it is a strip area, taken whole already, for strip_rows."""
     out = list(raw)

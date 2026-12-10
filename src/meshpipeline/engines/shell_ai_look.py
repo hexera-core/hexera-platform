@@ -3,11 +3,10 @@
 # Boundaries: pure and deterministic over a ShellMesh (millimetres); changes nothing. Called by shell_ai_find.find with its own connectivity, patches and irregular-node mask.
 # Collaborates with: engines/shell_ai_find (folds the flags into regions, facts and the summary), engines/shell_ai_pictures (the tints), engines/shell_ai_loop (refuses an edit that adds a ring, adds 2:1 cells next to a washer or lowers a panel's regular-node share).
 """AILOOP-12: THE FOUNDER'S EYE.
-
-The standard (he judges by eye, like an ANSA user): ONE ring round a hole (the washer), its cells near-square and
-about the size of the elements round it, set in a box: from the hole a strip runs straight up, down, left and right
-to the panel's edges, so the panel is the hole's cell, four strips and four corner rectangles, every piece filled with
-straight rows. The same for any panel: stretched, squeezed, unevenly sized cells or wandering rows are a defect even
+The standard (he judges by eye, like an ANSA user): ONE concentric ring round a hole (the washer), its cells
+near-square and about the size of the elements round it, its outer edge a circle; no square box - lines run from
+the washer straight to the panel's edges and the rows bend gently to meet it, straight again within about two
+cells. The same for any panel: stretched, squeezed, unevenly sized cells or wandering rows are a defect even
 with no triangle at all.
 
     W = washer_looks(...)     per hole: rings, size ratio, cell aspect, twisted spokes, stray knots and 2:1 cells
@@ -422,8 +421,8 @@ class PanelLook:
                     "stretched": "stretched / squeezed cells", "size_jump": "uneven cell sizes",
                     "bent_rows": "wandering rows"}
             out.append("PANEL NOT LAID AS ROWS: " + ", ".join(what[f] for f in self.flags) + ". It should be "
-                       "sectioned into rectangles (each hole in its own box, strips from the box straight out to the "
-                       "panel's edges, four-sided pieces) and every piece filled with straight rows.")
+                       "sectioned into rectangles (one concentric washer round each hole, lines from it straight to "
+                       "the panel's edges, four-sided pieces) and every piece filled with straight rows.")
         return out
 
 

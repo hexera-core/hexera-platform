@@ -278,7 +278,7 @@ def precheck(tool: str, region: F.Region, f: F.Findings, mesh: ShellMesh, blocke
     """AILOOP-11: why `tool` is not offered on `region` ("" when it is)."""
     fm = fm or FaceMap(mesh, f)
     if getattr(region, "kind", "") == "panel_rows":
-        # AILOOP-12: a whole panel is relaid only by a tool that lays it as a grid with its holes in boxes
+        # AILOOP-12: a whole panel is relaid only by a tool that lays it as a grid with a concentric washer round each hole
         spec = toolbox_menu.get(tool, {}) if toolbox_menu else {}
         if not panel_tool(tool, spec):
             return "a whole panel is relaid only as a grid with a concentric washer round each hole, not patched spot by spot"
@@ -646,7 +646,7 @@ SPAN_TOOLS = ("junction_rows",)
 #: the order areas are worked in, by kind: slits (sent back, no tool), holes, junctions, strips and panels, open
 #: areas (where smoothing ends up) - a fixed hole changes its neighbours, so neighbours wait for it
 KIND_ORDER = {"slit": 0, "panel_rows": 1, "hole": 2, "junction": 3, "strip": 4, "panel": 4, "box": 5}
-#: AILOOP-12: the tools that relay a WHOLE panel as a grid with its holes in boxes (offered on a panel_rows area);
+#: AILOOP-12: the tools that relay a WHOLE panel as a grid with a concentric washer round each hole (offered on a panel_rows area);
 #: a tool may also say so itself with "whole_panel": true in its menu entry or a "whole_panel" argument
 PANEL_TOOLS = ("panel_grid", "grid_panel", "panel_rows", "section_panel")
 #: what a panel_rows area asks for while no such tool is on the menu
@@ -659,7 +659,7 @@ PANEL_NO_TOOL = ("No tool on the menu relays a whole panel yet. If this panel sh
 
 
 def panel_tool(name: str, spec: dict) -> bool:
-    """AILOOP-12: does this tool relay a whole panel (grid, holes in boxes)?"""
+    """AILOOP-12: does this tool relay a whole panel (grid, a concentric washer round each hole)?"""
     args = spec.get("args") if isinstance(spec, dict) else None
     return name in PANEL_TOOLS or bool(isinstance(spec, dict) and spec.get("whole_panel")) or \
         bool(isinstance(args, dict) and "whole_panel" in args)
