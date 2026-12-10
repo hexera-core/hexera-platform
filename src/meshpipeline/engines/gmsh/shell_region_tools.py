@@ -365,6 +365,8 @@ TRANSITION_ROWS = 2
 FREE_SMOOTH_ROUNDS = 5
 #: a ring that does not fit is tried once more this much narrower (then one ring fewer)
 RING_NARROW = 0.6
+#: a result whose elements stand off the mid-surface by more than this share of their size is refused
+GAP_REFUSE = 0.2
 
 
 def split_region(mesh: ShellMesh, region, p0_xyz, p1_xyz) -> tuple[Region, Region]:
@@ -1132,6 +1134,14 @@ def apply_tool(mesh: ShellMesh, cad, name: str, args: dict) -> ToolResult:
         res.note += kept_note
         if res.ok and cad is not None and res.touched:
             res.on_cad_gap_mm = _elem_gap(res.mesh, cad, res.touched)
+            conn_n = _conn(res.mesh)
+            h = float(np.mean([np.linalg.norm(res.mesh.xyz[conn_n[e][k]] - res.mesh.xyz[conn_n[e][k - 1]])
+                               for e in res.touched for k in range(len(conn_n[e]))]))
+            if res.on_cad_gap_mm > GAP_REFUSE * h:
+                return ToolResult(False, mesh, on_cad_gap_mm=res.on_cad_gap_mm, before=before, after=before,
+                                  note=f"the new elements stand {res.on_cad_gap_mm:.2f} mm off the mid-surface between "
+                                       f"their nodes (over {GAP_REFUSE:.0%} of their {h:.2f} mm size); refused, "
+                                       "nothing changed")
     except Exception as exc:  # noqa: BLE001 - a tool that fails leaves the mesh as it was
         return ToolResult(False, mesh, note=f"the tool stopped ({type(exc).__name__}: {str(exc)[:120]}); nothing "
                                             "changed", before=before, after=before)
