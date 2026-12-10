@@ -1316,7 +1316,7 @@ def _flat_past(pts_of, quads, trias) -> int:
     return n
 
 
-def _lay_best(sides, at, pts: list, split: bool = True, t_first: int = 1) -> tuple | str:
+def _lay_best(sides, at, pts: list, split: bool = True, t_first: int = 1, quick: bool = False) -> tuple | str:
     """_lay_rows over ROW_LAYOUTS: the first layout whose cells (flat, at(key) -> (u, v)) hold Nastran's limits,
     else the one with the fewest past them. Its new points are appended to pts; returns its result or why none.
     When BOTH pairs of opposite sides differ, the area is cut in two across (_lay_split). t_first: layouts that
@@ -1328,6 +1328,8 @@ def _lay_best(sides, at, pts: list, split: bool = True, t_first: int = 1) -> tup
     best = None
     why = ""
     order = sorted(ROW_LAYOUTS, key=lambda L: L[0] < t_first) if t_first > 1 else ROW_LAYOUTS
+    if quick:
+        order = order[::QUICK_STEP]          # (a cut-across block: every few layouts only - the cut is tried many ways)
     for t_min, lim, mid, sp in order:
         del pts[n0:]
         got = _lay_rows(sides, at, pts, t_min, lim, mid, sp)
@@ -1349,7 +1351,9 @@ def _lay_best(sides, at, pts: list, split: bool = True, t_first: int = 1) -> tup
 
 
 #: rows cut across: the cut places tried each way round (nearest the middle first)
-SPLIT_CUTS = 6
+SPLIT_CUTS = 4
+#: rows cut across: each block tries every QUICK_STEP-th of the ROW_LAYOUTS
+QUICK_STEP = 3
 
 
 def _lay_split(sides, at, pts: list) -> tuple | str:
@@ -1374,11 +1378,11 @@ def _lay_split(sides, at, pts: list) -> tuple | str:
             cut = [P] + [("ring", base + i) for i in range(m[2] - 1)] + [Q]
             A = [S[0], S[1][:k + 1], cut, S[3][m[3] - k:]]
             B = [S[1][k:], S[2], S[3][:m[3] - k + 1], cut[::-1]]
-            ga = _lay_best(A, at, pts, split=False)
+            ga = _lay_best(A, at, pts, split=False, quick=True)
             if isinstance(ga, str):
                 why = "the cut's first block: " + ga
                 continue
-            gb = _lay_best(B, at, pts, split=False)
+            gb = _lay_best(B, at, pts, split=False, quick=True)
             if isinstance(gb, str):
                 why = "the cut's second block: " + gb
                 continue
@@ -2006,7 +2010,9 @@ def _rows_transition_gmsh(mesh, cad, reg: frozenset[int], sides: list[list[int]]
 #: junction_rows: a new line node goes onto the CAD line when it lands within this share of the element size of it
 LINE_SNAP_SHARE = 1.0
 #: junction_rows: line counts tried, cheapest first, before the tool gives up
-JUNCTION_TRIES = 8
+JUNCTION_TRIES = 6
+#: junction_rows: combinations per line count built in full (the rest are ranked out on their flat layout)
+JUNCTION_BUILDS = 2
 #: junction_rows: how many edge nodes either side of where the old face boundary leaves the region the line's end
 #: may slide to
 JUNCTION_END_SLIDE = 2
@@ -2269,6 +2275,7 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
     if not cand:
         return ToolResult(False, mesh, note=f"no count along the line lets rows be laid on both sides ({shape})")
     best, tried = None, []
+    gap_was = _elem_gap(mesh, cad, sorted(reg))
     lay_maps: dict = {}
     import time
     t0 = time.monotonic()
@@ -2407,7 +2414,9 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
             continue
         import itertools
         n0, nJ = len(X), len(Jp)
-        for combo in itertools.product(*opts):
+        combos = sorted(itertools.product(*opts), key=lambda cb: (sum(c[8] for c in cb), sum(len(c[2]) for c in cb),
+                                                                   sum(c[0] for c in cb), sum(c[9] for c in cb)))
+        for combo in combos[:JUNCTION_BUILDS]:
             quads, trias, P_all, notes, drop, fixed, fz = [], [], [], [], set(reg), {}, set()
             for _rank, _Q, _T, _P, _note, dr, fx, fzo, _past, _c in combo:
                 fixed.update(fx)
@@ -2437,10 +2446,16 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
                 tried.append(f"{n}: {why_f}")
                 continue
             past = _past_of(fin[0], fin[1])
-            score = (past, len(trias), sum(c[0] for c in combo), sum(c[9] for c in combo), len(drop), abs(n - n_size))
+            # (a result standing further off the mid-surface than apply_tool's gap rule allows is ranked last)
+            Xo, co = fin[0].xyz, _conn(fin[0])
+            hn = float(np.mean([np.linalg.norm(Xo[co[e][x]] - Xo[co[e][x - 1]]) for e in fin[1]
+                                for x in range(len(co[e]))]))
+            off = _elem_gap(fin[0], cad, fin[1]) > min(GAP_REFUSE * hn, max(GAP_KEEP * gap_was, GAP_SMALL * hn))
+            score = (off, past, len(trias), sum(c[0] for c in combo), sum(c[9] for c in combo), len(drop),
+                     abs(n - n_size))
             if best is None or score < best[0]:
                 best = (score, n, fin, notes, drop, fz, combo)
-        if best is not None and best[0][:3] == (0, 0, 0):
+        if best is not None and best[0][:4] == (False, 0, 0, 0):
             break
     if best is None:
         return ToolResult(False, mesh, note=f"junction rows: no count along the line could be laid ({shape}; tried "
