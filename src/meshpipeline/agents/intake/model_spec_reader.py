@@ -777,6 +777,7 @@ async def read(words: Sequence[Mapping], facts: Mapping, *, session_id: str = ""
             report["why"] = f"the reader failed ({type(exc).__name__}: {str(exc)[:120]})"
             spec = None
         if spec is not None:
+            spec = with_missed_treatments(spec, words, facts)
             places = _places(facts, spec)
             if places:
                 spec["places"] = places
@@ -789,6 +790,56 @@ async def read(words: Sequence[Mapping], facts: Mapping, *, session_id: str = ""
     if why:
         draft["by_why"] = why
     return draft
+
+
+#: NOTE-spec15: a body's treatment the words name that the model's reading left out
+RULE_MISSED = "NOTE-spec15"
+MISSED_POINT = "{name}: {what}"
+
+
+def with_missed_treatments(spec: dict, words: Sequence[Mapping], facts: Mapping) -> dict:
+    """NOTE-spec15: the model's reading with every body treatment the fixed rules read from the user's own words and
+    the model left unset added as a row of its own, quoting the sentence it came from ("Shells on the panels, a hexa
+    bottom plate": the model set the panels and dropped the plate, which was then proposed a shell). Only bodies the
+    model set nothing for; never over the model's or the user's own setting. Never raises."""
+    try:
+        have = MS.treatments(spec)
+        rows = [dict(r) for r in spec.get("brief") or [] if isinstance(r, Mapping)]
+        texts = [w for w in words if not str(w.get("source") or "").startswith("document")] or list(words)
+        added: list[dict] = []
+        for w in texts:
+            text = str(w.get("text") or "")
+            for ask in asks_of(text):
+                one = rules_read([{"text": ask, "faces": w.get("faces") or []}], facts)
+                for pid, t in MS.treatments(one).items():
+                    if pid in have or any(pid in r["about"]["ids"] for r in added):
+                        continue
+                    name = str((one.get("bodies") or {}).get(pid, {}).get("name") or pid)
+                    quote = ask if ask in text else text
+                    added.append({"id": f"B{len(rows) + len(added) + 1}",
+                                  "about": {"kind": "part", "ids": [pid], "name": name},
+                                  "point": MISSED_POINT.format(name=name, what=MS.TREATMENT_WORDS.get(t, t)),
+                                  "weight": "stated", "quote": quote[:MS.MAX_TEXT], "source": "",
+                                  "status": "applied", "why": "",
+                                  "set": [{"path": f"bodies.{pid}.treatment", "value": t}]})
+        if not added:
+            return spec
+        rows = MS.brief_rows(rows + added)
+        bodies = [str(b.get("id")) for b in facts.get("bodies") or [] if b.get("id")] or None
+        out = dict(spec)
+        out.update({k: v for k, v in MS.fold(rows, bodies=bodies).items() if k in MS.FOLDED})
+        # the rows the model made keep their own reading of everything else (names, places, said, question)
+        out["bodies"] = {**{k: dict(v) for k, v in (spec.get("bodies") or {}).items()},
+                         **{k: {**(spec.get("bodies") or {}).get(k, {}), **v} for k, v in out["bodies"].items()}}
+        out["brief"] = rows
+        out["said"] = [*list(spec.get("said") or []),
+                       *({"text": r["quote"], "applied_as": r["point"], "status": "applied", "why": ""}
+                         for r in rows if r["id"] in {a["id"] for a in added})]
+        logger.info("model spec: %d body treatment(s) the model left out were read from the words", len(added))
+        return out
+    except Exception as exc:  # noqa: BLE001 - the model's reading stands as it was
+        logger.warning("model spec: the missed treatments were not filled (%s)", type(exc).__name__)
+        return spec
 
 
 def read_sync(words: Sequence[Mapping], facts: Mapping, **kw) -> dict:
