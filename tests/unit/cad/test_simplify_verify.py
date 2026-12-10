@@ -1742,3 +1742,43 @@ def test_a_whole_part_boolean_the_clock_stops_is_out_of_time(tmp_path):
     assert V._write_package(plate, feats[:1], every=False, root=tmp_path / "p", tol=1e-4, runner=hung,
                             left=lambda: 5.0) == "out of time"
     assert seen == [(V.DEFEATURE, 5.0)] and not (tmp_path / "p" / "package.brep").exists()
+
+
+def test_a_prepared_original_is_neither_trimmed_nor_measured_again_and_reads_the_same(monkeypatch):
+    # prepare (before any removal) trims the original and casts its wall rays; the check reads those instead of making
+    # them again on its own clock - the same part, the same verdict, one trim child (the simplified part's) fewer
+    plate, simplified, feats = _package()
+    lc = V.load_case(V.tight_bbox_of(plate))
+    prepared = V.prepare(plate, lc)
+    assert V.volume(prepared.trimmed) < V.volume(plate) and prepared.h == V.mesh_size(prepared.diag, prepared.wall)
+    trims: list[str] = []
+
+    class _Counting(_Runner):
+        def __call__(self, spec, budget_s):
+            if spec["kind"] == V.TRIM:
+                trims.append(Path(spec["brep"]).stem)
+            return super().__call__(spec, budget_s)
+    alone = V.verify_package(plate, simplified, feats, budget=0.002, margin=0.5, deadline=time.monotonic() + 120,
+                             max_tets=10 ** 6, runner=_Counting(), jobs=1)
+    assert len(trims) == 2
+    trims.clear()
+
+    def no_rays(*a, **k):
+        raise AssertionError("the wall was measured again")
+    monkeypatch.setattr(V, "wall_thickness", no_rays)
+    reused = V.verify_package(plate, simplified, feats, budget=0.002, margin=0.5, deadline=time.monotonic() + 120,
+                              max_tets=10 ** 6, runner=_Counting(), jobs=1, prepared=prepared)
+    assert len(trims) == 1 and reused.driver["prepared"] and not alone.driver["prepared"]
+    assert reused.driver["h"] == alone.driver["h"] and reused.driver["wall"] == alone.driver["wall"]
+    assert sorted(reused.accepted) == sorted(alone.accepted) == sorted(f.id for f in feats)
+    assert [e.estimate for e in reused.estimates] == pytest.approx([e.estimate for e in alone.estimates], rel=1e-9)
+
+
+def test_too_large_to_check_reads_a_prepared_original_without_measuring_it_again(monkeypatch):
+    plate = _plate_with_holes()
+    lc = V.load_case(V.tight_bbox_of(plate))
+    prepared = V.prepare(plate, lc)
+    monkeypatch.setattr(V, "wall_thickness", lambda *a, **k: pytest.fail("measured again"))
+    assert V.too_large_to_check(plate, lc, 10 ** 6, prepared=prepared) == ""
+    assert "more than this check solves (10)" in V.too_large_to_check(plate, lc, 10, prepared=prepared)
+    assert prepared.original_mesh_tets() == V.mesh_tets(prepared.trimmed, prepared.h)

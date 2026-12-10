@@ -1641,24 +1641,52 @@ def _copy(shape):
     return BRepBuilderAPI_Copy(shape, True, False).Shape()
 
 
-def too_large_to_check(original, lc: AnyLoadCase, max_tets: int, *, trimmed=None) -> str:
-    """Why the check would abstain on the ORIGINAL's size alone, or '' - known before any feature is removed, so a
-    part it can never solve is not first put through the removal (nist_ftc_07: 60 s of removal clock, then the check
-    refused a 1.6M-tet original). The same estimates and words as verify_package's own gates.
+@dataclass
+class Prepared:
+    """The original as the check solves it, measured ONCE before any removal (prepare): the copy trimmed for the load
+    case, its wall and the mesh size that follows. verify_package takes it in place of trimming the original and casting
+    its wall rays again on the check's own clock - the same shape and the same numbers (the 487 corpus parts: the wall
+    a second time 1.0 s median, over 5 s on 24, 19 s at worst; the trim up to 10 s)."""
+    trimmed: Any
+    diag: float
+    wall: float | None
+    h: float
+    _mesh_tets: int | None = field(default=None, repr=False)
+
+    def original_mesh_tets(self) -> int:
+        """mesh_tets of the trimmed original at h, made once."""
+        if self._mesh_tets is None:
+            self._mesh_tets = mesh_tets(self.trimmed, self.h)
+        return self._mesh_tets
+
+
+def prepare(original, lc: AnyLoadCase, *, trimmed=None) -> Prepared:
+    """The original trimmed for `lc` (`trimmed`: already made, trim_in_child - a copy) and measured (Prepared).
 
     On a COPY: an OpenCASCADE Boolean may widen its argument's tolerances, and the part everything after this meshes
     must be the one uploaded (trimming the original itself here moved KFL08's meshes by a few dozen tets and its bound
-    reading from -0.039% to -0.115%, 3 Dec). `trimmed`: the part already trimmed for `lc` (trim_in_child, a copy)."""
+    reading from -0.039% to -0.115%, 3 Dec)."""
     original = _copy(original)
     bb = bbox_of(original)
     diag = math.dist(bb[:3], bb[3:])
     t = trimmed if trimmed is not None else trim(original, lc, diag)
-    h = mesh_size(diag, wall_thickness(t, diag))
-    est = estimated_tets(volume(t), h)
+    wall = wall_thickness(t, diag)
+    return Prepared(t, diag, wall, mesh_size(diag, wall))
+
+
+def too_large_to_check(original, lc: AnyLoadCase, max_tets: int, *, trimmed=None,
+                       prepared: Prepared | None = None) -> str:
+    """Why the check would abstain on the ORIGINAL's size alone, or '' - known before any feature is removed, so a
+    part it can never solve is not first put through the removal (nist_ftc_07: 60 s of removal clock, then the check
+    refused a 1.6M-tet original). The same estimates and words as verify_package's own gates. `prepared`: the
+    original already measured (prepare); else measured here, from `trimmed` when given."""
+    p = prepared if prepared is not None else prepare(original, lc, trimmed=trimmed)
+    h = p.h
+    est = estimated_tets(volume(p.trimmed), h)
     if est > max_tets:
         return (f"the part needs about {est} tets at {h:.3g} (half its thinnest wall), more than this check solves "
                 f"({max_tets})")
-    est_mesh = mesh_tets(t, h)
+    est_mesh = p.original_mesh_tets()
     if est_mesh > MESH_TETS_LIMIT_FACTOR * max_tets:
         return (f"the part needs about {est_mesh} tets at {h:.3g} (half its thinnest wall, finer on its curved "
                 f"faces), more than this check solves ({max_tets})")
@@ -1667,14 +1695,16 @@ def too_large_to_check(original, lc: AnyLoadCase, max_tets: int, *, trimmed=None
 
 def verify_package(original, simplified, features: Sequence[FeatureToVerify], *, budget: float,
                    margin: float, deadline: float, max_tets: int, runner=None,
-                   jobs: int = PIECE_JOBS, load: AnyLoadCase | None = None) -> PackageVerdict:
+                   jobs: int = PIECE_JOBS, load: AnyLoadCase | None = None,
+                   prepared: Prepared | None = None) -> PackageVerdict:
     """Every removed feature's estimate from ONE driver solve of `simplified`, and the verdicts.
 
     `original` and `simplified` are whole, untrimmed shapes; the trim is made here. `runner(spec,
     budget_s) -> dict` runs one job (default: ChildPool - a fresh child interpreter for a whole-part solve, a
     pooled one for a piece). Raises VerifyUnavailable
     only when the default runner cannot run on this host; everything else that goes wrong is a
-    feature, or the whole package, NOT VERIFIED - never accepted."""
+    feature, or the whole package, NOT VERIFIED - never accepted. `prepared`: the original already trimmed for `load`
+    and measured (prepare, made with this `load`), so neither is made again on the check's clock."""
     if runner is None:
         missing = tools_available()
         if missing:
@@ -1682,7 +1712,8 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
         pool = ChildPool()
         try:
             return verify_package(original, simplified, features, budget=budget, margin=margin, deadline=deadline,
-                                  max_tets=max_tets, runner=pool.run, jobs=jobs, load=load)
+                                  max_tets=max_tets, runner=pool.run, jobs=jobs, load=load,
+                                  prepared=prepared)
         finally:
             pool.close()
     features = list(features)
@@ -1693,12 +1724,15 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
     # `simplified` as the delivered STEP and rebuilds, corner-checks and T0-checks on `original` after this - with a
     # marked load the trim is the part itself, and the clusters' removals below run on it
     if isinstance(lc, UserLoadCase):
-        t_orig, t_simp = _copy(original), _copy(simplified)
+        t_orig = prepared.trimmed if prepared is not None else _copy(original)
+        t_simp = _copy(simplified)
     else:
-        # EACH TRIM IS A BOOLEAN OF THE WHOLE PART, made in a child the check's clock stops (trim_in_child)
+        # EACH TRIM IS A BOOLEAN OF THE WHOLE PART, made in a child the check's clock stops (trim_in_child); the
+        # original's only when it was not prepared before the removal
         with tempfile.TemporaryDirectory(prefix="simplify-trim-") as td:
-            trimmed = []
-            for name, shape in (("original", original), ("simplified", simplified)):
+            trimmed = [] if prepared is None else [prepared.trimmed]
+            todo = (("original", original), ("simplified", simplified))
+            for name, shape in todo[len(trimmed):]:
                 t, why, _ = trim_in_child(shape, lc, diag, runner=runner, work=Path(td) / name,
                                           budget_s=min(TRIM_TIMEOUT_S, deadline - time.monotonic() - CHILD_MARGIN_S))
                 if t is None:
@@ -1706,16 +1740,17 @@ def verify_package(original, simplified, features: Sequence[FeatureToVerify], *,
                                     driver={"diag": diag, "load_case": lc.to_dict()})
                 trimmed.append(t)
         t_orig, t_simp = trimmed
-    wall = wall_thickness(t_orig, diag)
+    wall = prepared.wall if prepared is not None else wall_thickness(t_orig, diag)
     h = mesh_size(diag, wall)
-    driver_info: dict = {"h": h, "wall": wall, "diag": diag, "load_case": lc.to_dict()}
+    driver_info: dict = {"h": h, "wall": wall, "diag": diag, "load_case": lc.to_dict(), "prepared": prepared is not None}
     est = estimated_tets(volume(t_simp), h)
     driver_info["estimated_tets"] = est
     if est > max_tets:
         return _abstain(features, f"the part needs about {est} tets at {h:.3g} (half its thinnest "
                         f"wall), more than this check solves ({max_tets})", budget=budget,
                         margin=margin, driver=driver_info)
-    est_mesh, orig_mesh = mesh_tets(t_simp, h), mesh_tets(t_orig, h)
+    est_mesh = mesh_tets(t_simp, h)
+    orig_mesh = prepared.original_mesh_tets() if prepared is not None else mesh_tets(t_orig, h)
     driver_info.update(mesh_tets=est_mesh, original_mesh_tets=orig_mesh)
     # the original as well as the simplified part: every way a removal is kept solves it (the bound, the package
     # check). nist_ctc_04's simplified part is under the limit, its original 844k, and its solves ran out the clock

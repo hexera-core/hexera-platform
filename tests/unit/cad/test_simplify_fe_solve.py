@@ -96,9 +96,10 @@ def test_the_iterative_answer_is_the_direct_one_under_a_bending_load():
     fixed[lo] = True
     fixed[hi, 1] = True
     values[hi, 1] = 4e-3
-    s = F.solve(xyz, conn, fixed, values)
+    # the discretisation itself, solved tight: the shipped RTOL is pinned against this below
+    s = F.solve(xyz, conn, fixed, values, rtol=1e-9)
     u, f, energy = _direct(xyz, conn, fixed, values)
-    assert s.residual <= 10 * F.RTOL and s.iterations < 100
+    assert s.residual <= 10 * 1e-9 and s.iterations < 100
     assert np.abs(s.u - u).max() < 1e-6 * np.abs(u).max()
     assert s.energy == pytest.approx(energy, rel=1e-8)
     # reactions from the unmodified stiffness: the constrained rows read the internal force, the free ones ~0
@@ -130,10 +131,11 @@ def test_solve_meshed_keeps_solve_ccx_s_contract():
     r = F.solve_meshed(m, bcs, reaction_sets=["NLOAD", "NFIX"], want_field=True, budget_s=60)
     assert r["ok"] and r["solver"] == "cg" and r["energy"] > 0
     assert r["u"].shape == (len(xyz), 3) and np.allclose(r["u"][hi, 2], 2e-3)
-    # equilibrium: what the loaded end takes, the clamped end gives back
-    assert np.allclose(np.add(r["reactions"]["NLOAD"], r["reactions"]["NFIX"]), 0.0, atol=1e-6 * abs(r["reactions"]["NLOAD"][2]))
+    # equilibrium: what the loaded end takes, the clamped end gives back - to the residual the solve stops at (RTOL
+    # 1e-7 leaves 1.7e-5 of the force here; the check reads reactions only as non-zero and as a cut mismatch over 10%)
+    assert np.allclose(np.add(r["reactions"]["NLOAD"], r["reactions"]["NFIX"]), 0.0, atol=1e-4 * abs(r["reactions"]["NLOAD"][2]))
     # displacement control: twice the work is the reaction times the displacement
-    assert 2 * r["energy"] == pytest.approx(r["reactions"]["NLOAD"][2] * 2e-3, rel=1e-6)
+    assert 2 * r["energy"] == pytest.approx(r["reactions"]["NLOAD"][2] * 2e-3, rel=1e-5)
     assert "u" not in F.solve_meshed(m, bcs, reaction_sets=["NLOAD"], want_field=False, budget_s=60)
 
 
@@ -238,3 +240,20 @@ def test_a_calculix_solve_with_no_time_left_is_not_started(monkeypatch, tmp_path
     for left in (0.0, -3.0, V.SOLVE_MIN_S / 2):
         out = V.solve_ccx(None, tmp_path, [], reaction_sets=[], want_field=False, budget_s=left)
         assert out == {"ok": False, "why": "the solve ran past its time", "timed_out": True}
+
+
+def test_the_shipped_tolerance_moves_the_energy_far_less_than_the_check_reads():
+    # the check reads relative energy changes near 1e-4 (a 0.1% budget): RTOL stops where the energy is still the
+    # tight solve's to well under that, in fewer iterations (fe_solve.RTOL: 4.6e-9 and 4.7e-9 on two corpus originals)
+    xyz, conn = _box(12, 3, 3)
+    fixed = np.zeros((len(xyz), 3), dtype=bool)
+    values = np.zeros((len(xyz), 3))
+    lo, hi = np.isclose(xyz[:, 0], 0.0), np.isclose(xyz[:, 0], 4.0)
+    fixed[lo] = True
+    fixed[hi, 1] = True
+    values[hi, 1] = 4e-3
+    tight = F.solve(xyz, conn, fixed, values, rtol=1e-9)
+    shipped = F.solve(xyz, conn, fixed, values)
+    assert F.RTOL <= 1e-7 and shipped.residual <= 10 * F.RTOL
+    assert shipped.iterations < tight.iterations
+    assert shipped.energy == pytest.approx(tight.energy, rel=1e-7)

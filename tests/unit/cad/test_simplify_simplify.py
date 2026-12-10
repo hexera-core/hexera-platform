@@ -53,7 +53,7 @@ def _holes_in(path: Path) -> list[float]:
 
 def _verifier(accept, seen=None):
     """A check that accepts the features whose radius is in `accept`, each at a small estimate."""
-    def verify(original, simplified, features, *, budget, margin, deadline, max_tets, load=None):
+    def verify(original, simplified, features, *, budget, margin, deadline, max_tets, load=None, prepared=None):
         if seen is not None:
             seen.append({"features": [f.id for f in features], "budget": budget, "margin": margin, "load": load,
                          "simplified_volume": V.volume(simplified), "original_volume": V.volume(original)})
@@ -564,7 +564,7 @@ def _timed_verifier(seen, *, finished, why="out of time"):
     stopped the others' solves (cad/simplify/verify._run's "out of time")."""
     import time
 
-    def verify(original, simplified, features, *, budget, margin, deadline, max_tets, load=None):
+    def verify(original, simplified, features, *, budget, margin, deadline, max_tets, load=None, prepared=None):
         seen.append(deadline - time.monotonic())
         done = {f.id: round(f.radius, 6) in finished for f in features}
         est = tuple(V.FeatureEstimate(f.id, True, estimate=-1e-5, cut_mismatch=0.0) if done[f.id]
@@ -1482,3 +1482,19 @@ def test_the_end_trim_made_in_a_child_is_the_trim_made_here(tmp_path):
                                                                      "timed_out": True})
     assert hung is None and late and why == V.TRIM_LATE_WHY
     assert not list((tmp_path / "t").glob("*.brep")) and not list((tmp_path / "h").glob("*.brep"))
+
+
+def test_the_check_is_handed_the_original_the_size_gate_prepared(tmp_path):
+    # one trim and one set of wall rays for the gate before the removal and the check after it (verify.prepare)
+    from meshpipeline.cad.repair.brep import _read_shape
+    src = _write_plate(tmp_path / "part.step")
+    handed: list = []
+    verifier = _verifier({4.0, 2.0})
+
+    def _verify(*a, **k):
+        handed.append(k.get("prepared"))
+        return verifier(*a, **k)
+    simplify_step_file(src, tmp_path / "out.step", verifier=_verify)
+    assert len(handed) == 1 and isinstance(handed[0], V.Prepared)
+    p = handed[0]
+    assert p.h == V.mesh_size(p.diag, p.wall) and 0 < V.volume(p.trimmed) < V.volume(_read_shape(src))

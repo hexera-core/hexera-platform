@@ -963,7 +963,9 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
             measurements["refusal"] = "check_trim"
             raise SimplifyRefused(why if late else f"the part could not be trimmed for the test load: {why}",
                                   measurements=measurements)
-    too_large = V.too_large_to_check(shape, lc, int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS), trimmed=trimmed)
+    # THE ORIGINAL MEASURED ONCE (verify.prepare): this gate and the check read the same trimmed copy and wall
+    prepared = V.prepare(shape, lc, trimmed=trimmed)
+    too_large = V.too_large_to_check(shape, lc, int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS), prepared=prepared)
     if too_large:
         measurements["operations"] = _rows(chosen, skipped, {}, None)
         measurements["refusal"] = "too_large"
@@ -1075,7 +1077,7 @@ def simplify_step_file(source: Path, destination: Path, *, feature_ids: Sequence
     try:
         verdict = verify(shape, simplified, to_verify, budget=float(scfg.CAD_SIMPLIFY_BUDGET),
                          margin=float(scfg.CAD_SIMPLIFY_SCREEN_MARGIN), deadline=check_deadline,
-                         max_tets=int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS), load=lc)
+                         max_tets=int(scfg.CAD_SIMPLIFY_MAX_SOLVE_TETS), load=lc, prepared=prepared)
     except V.VerifyUnavailable as exc:
         raise SimplifyUnavailable(f"the simulation check cannot run here: {exc}") from exc
     measurements["verification"] = verdict.to_dict()

@@ -40,8 +40,11 @@ WEIGHT = 1.0 / 24.0
 #: C3D10 midside nodes 5..10 sit on these corner pairs
 EDGES = np.array([[0, 1], [1, 2], [2, 0], [0, 3], [1, 3], [2, 3]])
 #: CG stops when ||b - K u|| <= RTOL ||b||. The check reads relative energy changes near 1e-4, and
-#: the energy error of CG goes as the square of the residual's.
-RTOL = 1e-9
+#: the energy error of CG goes as the square of the residual's. Measured against 1e-9 (8 Dec, two corpus originals of
+#: 182k and 220k tets, the driver's load): 1e-7 moves the energy 4.6e-9 and 4.7e-9 - under this solver's own agreement
+#: with CalculiX (3e-8 to 6e-8) - in 26 and 29 iterations against 58 and 45, the solve 37% and 25% shorter; 1e-6 moved it
+#: 1.2e-6 and 2.4e-7, too near the readings to keep. (1e-9 was the bench solver's, chosen to agree with CalculiX.)
+RTOL = 1e-7
 MAXITER = 2000
 #: elements per batch while assembling: the batch's element matrices take about 30 kB each
 CHUNK = 4096

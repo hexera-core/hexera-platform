@@ -4409,3 +4409,28 @@ where it was 1090 s.
 The bench came back from its stop on a host about 1.2x slower (driver meshing, solving, the removal and main's CFD
 wall estimate alike): a first comparison against the 6 Dec rows lost 6 simplifications that, run old and new side by
 side, both codes lost. A comparison across machines is not one.
+
+## 2026-12-08 - where the check's clock goes, the original measured once, and the solver stopped at 1e-7
+
+**Stage profile (bench, 461 corpus parts that mesh, each stage of the check timed in process).** The whole-part solves
+are most of the check: the original's solve alone is about 74% of the driver's time, and assembly plus the multigrid
+setup is a near-fixed 15-26 s per 200-470k tets. Of the in-process steps, one was redundant: the size gate
+(too_large_to_check) trimmed the original and measured its wall, and the check then did both again inside its clock. The
+second wall measurement took 1.0 s median, over 5 s on 24 parts and 19 s at worst; the second trim took up to 10 s.
+
+**The original measured once (verify.Prepared).** `verify.prepare` trims the original and measures its wall and mesh
+size once, before any removal. The size gate and the check both read it, and the original's mesh count is computed on
+first use and kept. A check handed a prepared original neither trims nor measures it again; one that is not handed one
+behaves as before. The tests count the trims (2 without, 1 with) and make a second wall measurement raise, and the
+reused run gives the same mesh size, wall, accepted set and estimates.
+
+**CG stops at 1e-7 (was 1e-9).** The check reads relative energy changes near 1e-4, and CG's energy error goes as the
+square of its residual. On two corpus originals (182k and 220k tets, the driver's load), 1e-7 moves the energy 4.6e-9 and
+4.7e-9 against 1e-9, under this solver's own agreement with CalculiX (3e-8 to 6e-8). It takes 26 and 29 iterations
+against 58 and 45, and the solve is 37% and 25% shorter. 1e-6 moved the energy 1.2e-6 and 2.4e-7, too near the readings
+to keep. The reactions the check reads (non-zero tests, and the cut mismatch against 10%) are far coarser than either
+tolerance. A unit test holds the shipped tolerance to under 1e-7 relative energy against a tight solve, with fewer
+iterations.
+
+**Bench A/B (114 parts, old and new code run at once on one machine): pending.** The rows are on the bench and could
+not be pulled before this commit; the results go in a later entry.
