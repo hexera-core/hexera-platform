@@ -350,6 +350,7 @@ class Split:
     red: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int64))
     green: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int64))
     star: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int64))
+    n_cells: int | None = None
 
 
 def _cell_faces(own: np.ndarray, nei: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
@@ -864,7 +865,7 @@ def smooth_split(s: Split, n_old_points: int, *, iters: int = 8, relax: float = 
     move, so the zone's volume is kept; a round that turns any cell inside out is undone. Returns the points moved."""
     nf = len(s.size)
     n_int = len(s.neighbour)
-    nc = int(s.base[-1] + s.nchild[-1]) if len(s.base) else 0
+    nc = s.n_cells if s.n_cells is not None else (int(s.base[-1] + s.nchild[-1]) if len(s.base) else 0)
     moved = np.zeros(nc, bool)
     for c in np.r_[s.red, s.green].astype(np.int64):
         moved[s.base[c]: s.base[c] + s.nchild[c]] = True
@@ -954,7 +955,7 @@ def write_split(src_case: Path, out_case: Path, s: Split, unit_mm: float) -> Non
                 q.unlink()
     if (pm / "sets").exists():
         shutil.rmtree(pm / "sets")
-    nc = int(s.base[-1] + s.nchild[-1]) if len(s.base) else 0
+    nc = s.n_cells if s.n_cells is not None else (int(s.base[-1] + s.nchild[-1]) if len(s.base) else 0)
     note = f"nPoints:{len(s.points)}  nCells:{nc}  nFaces:{len(s.size)}  nInternalFaces:{len(s.neighbour)}"
     with (pm / "points").open("wb") as fh:
         fh.write(_head("vectorField", "points"))

@@ -359,3 +359,31 @@ def test_the_keep_rule():
     t = "*Number of severely non-orthogonal (> 70 degrees) faces: 12.\n    Mesh non-orthogonality Max: 74.1 average: 9\n"
     got = LR.parse_check(t + "Mesh OK.\n")
     assert got["severe_non_ortho_faces"] == 12 and got["failed"] == 0
+
+
+def test_refill_a_tet_box_finer_with_nothing_outside_touched():
+    from meshpipeline.engines import cfd_local_refill as RF
+    v = _tet_box(n=8)
+    region = {"box": [[1.1, 1.1, 1.1], [4.9, 4.9, 4.9]]}
+    cut, why = RF.pick_cut(v, region, np.zeros(v.n_cells, bool))
+    assert len(cut) and why["tidy_ok"]
+    got = RF.refill_mesh(v, cut, factor=0.5)
+    assert got is not None
+    s, new = got
+    w = _as_mesh_n(s)
+    assert _closed_and_upper(w) < 1e-9 and LR.tet_cells(w).all()
+    vol0, _ = v.cell_geometry
+    vol1, _ = w.cell_geometry
+    assert (vol1 > 0).all() and abs(vol1.sum() - vol0.sum()) < 1e-9 * vol0.sum()
+    assert len(new) > 3 * len(cut)                                       # finer
+    assert np.median(vol1[new]) < 0.3 * np.median(vol0[cut])
+    kept = np.flatnonzero(s.base >= 0)
+    assert np.allclose(vol1[s.base[kept]], vol0[kept], rtol=1e-12)        # every cell outside exactly as it was
+    assert sum(p["n"] for p in s.patches) == sum(p["n"] for p in v.patches)  # the wall faces kept
+
+
+def _as_mesh_n(s: LR.Split) -> VolumeMesh:
+    m = {"points": s.points, "verts": s.verts, "start": np.r_[0, np.cumsum(s.size)[:-1]], "size": s.size,
+         "owner": s.owner, "neighbour": s.neighbour, "n_cells": s.n_cells}
+    pats = [{"name": p["name"], "start": p["start"], "n": p["n"], "type": "wall"} for p in s.patches]
+    return VolumeMesh(kind="cfd", m=m, patches=pats, source="refill")
