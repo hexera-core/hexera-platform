@@ -43,6 +43,8 @@ logger = logging.getLogger(__name__)
 
 #: SHMESH-181: the plan's own version (describe_layout's output carries it)
 VERSION = 1
+#: the strip step's smallest element, as a share of the wished strips' size, where no detail-at-features level is set
+FMIN_SHARE = 0.5
 #: the plan's kinds and each kind's fields
 FIELDS = {"holes": ("rings", "ring_mm", "count"), "strips": ("rows",), "sides": ("count",),
           "faces": ("size_mm", "mapped")}
@@ -584,6 +586,13 @@ def strip_rows(gmsh, t: int, long_curves: list[int] | None = None) -> tuple[str,
     return None
 
 
+def wished_strips(gmsh, faces: list[int]) -> set[int]:
+    """The surfaces among `faces` the plan wants laid as rows (rows wished across them, or mapped wished)."""
+    if not active() or not (_NOW["plan"]["strips"] or _NOW["plan"]["faces"]):
+        return set()
+    return {int(t) for t in faces if face_mapped(t) is True or strip_rows(gmsh, t) is not None}
+
+
 def hole_of(centre: np.ndarray, r: float) -> str | None:
     """The plan's H id of the hole round `centre` (model units, radius r), or None."""
     idx = _NOW["index"]
@@ -647,6 +656,11 @@ def washer_after(hid: str, info: dict, w_obj) -> None:
         why = str(info.get("why") or "no ring could be made round it")
         note("holes", hid, None, "not possible", f"no washer: {why}")
         return
+    if info.get("layout_back"):
+        note("holes", hid, None, "not possible", str(info["layout_back"]))
+        return
+    if info.get("layout_rows"):
+        note("holes", hid, "rings", "changed", str(info["layout_rows"]), value=int(info.get("planned_rows") or 1))
     if info.get("shrunk_width_mm") is not None:
         note("holes", hid, "ring_mm", "changed", "narrowed: too close to an edge or another hole",
              value=float(info["shrunk_width_mm"]))
@@ -702,7 +716,7 @@ def feature_notes(P, faces: list[int]) -> None:
     if not active():
         return
     if P is None:
-        why = "the strip step is off on this mesh (no detail-at-features level in the sizes)"
+        why = "the strip step did not run on this mesh (its route has none here, or it failed)"
         for key in _NOW["plan"]["strips"]:
             note("strips", key, "rows", "not possible", why)
         for key, w in _NOW["plan"]["faces"].items():
@@ -859,7 +873,18 @@ def _report(mesh, plan: dict, notes: list[dict]) -> dict:
             continue
         want = _int(k if not isinstance(k, dict) else k.get("count"))
         got = _segments(xyz, e, mm, tol)
-        add("sides", key, "count", want, got, got == want)
+        why = "the mesher's own steps set another"
+        n_e = int(key[1:])
+        for fk in e["faces"]:
+            f = ids["faces"].get(f"F{fk}")
+            sides = (f or {}).get("sides") or []
+            for j, s in enumerate(sides):
+                if n_e in s and len(sides) == 4:
+                    opp = sides[(j + 2) % 4]
+                    if sum(_segments(xyz, ids["edges"][f"E{i}"], mm, tol) for i in opp) == got:
+                        why = (f"held to the count on the opposite side of F{fk} (rows across a four-sided face need "
+                               f"the same count on opposite sides)")
+        add("sides", key, "count", want, got, got == want, default_why=why)
     # strips
     for key, w in plan["strips"].items():
         fids = _strip_faces(idx, key)
@@ -1092,13 +1117,13 @@ def _defaults(brep, record: dict, requirements: dict | None, mm: float, idx: dic
             out["fmin"] = float(fd["fraction"]) * float(sizing["global_mm"])
             out["strips_on"] = True
         out["high"] = sizing.get("high_mm")
-        out["holes"] = _washer_defaults(brep, facts, rows, sizing, mm, idx, plan_rules)
+        out["holes"] = _washer_defaults(brep, facts, rows, sizing, mm, idx, plan_rules, record, requirements)
     except Exception as exc:  # noqa: BLE001 - the draft without the defaults it could not work out
         logger.warning("layout draft: defaults not worked out: %s", exc)
     return out
 
 
-def _washer_defaults(brep, facts, rows, sizing, mm, idx, plan_rules) -> dict:
+def _washer_defaults(brep, facts, rows, sizing, mm, idx, plan_rules, record: dict, requirements: dict | None) -> dict:
     import gmsh
 
     from meshpipeline.engines.gmsh import shell_structured as ST
@@ -1123,15 +1148,30 @@ def _washer_defaults(brep, facts, rows, sizing, mm, idx, plan_rules) -> dict:
             free[k] = False
             tag_of[int(t)] = k
 
+        from meshpipeline.engines import shell_requirements as SR
+        from meshpipeline.engines.gmsh import shell_adapter as SA
+
+        finest = sizing.get("floor_mm")
+
         def hole_size(r_mm: float, k: int) -> float:
+            # (the mesh's own hole sizes: shell_adapter._mesh_once_core's hole_size, its sized branches)
             h0, _rule = plan_rules.curve_size(r_mm, wall=rows[k]["wall_mm"])
+            if finest is not None:
+                h0 = SR.curved_size(r_mm, 0.0, floor=finest, rule=(
+                    rows[k]["size_mm"] if sizing.get("global_mm") is not None else h0), per_turn=SR.HOLE_PER_TURN)
+            elif "place" in rows[k]:
+                h0 = SR.curved_size(r_mm, 0.0, floor=0.0, rule=rows[k]["size_mm"], per_turn=SR.HOLE_PER_TURN)
             return min(h0, rows[k]["size_mm"])
 
+        owners = list(record.get("surface_faces") or [])
+        mids_of = {m["id"]: m for m in record.get("mids") or []}
+        names = {k: (owners[k], str(mids_of.get(owners[k], {}).get("body", "")))
+                 for k in set(tag_of.values()) if k < len(owners)}
         g = sizing.get("global_mm")
         ws, _skipped, lines = ST.plan_washers(
-            gmsh, tag_of, {t: float(rows[k]["size_mm"]) for t, k in tag_of.items()}, hole_size, mm,
+            gmsh, tag_of, {t: float(rows[k]["size_mm"]) for t, k in tag_of.items()}, hole_size, mm, names=names,
             across=ST.WASHER_ACROSS_USER if g is not None else ST.WASHER_ACROSS, low_mm=sizing.get("low_mm"),
-            high_mm=sizing.get("high_mm"), curved=True)
+            high_mm=sizing.get("high_mm"), low_soft=not SA._edge_hard(requirements)[0], curved=True)
         for w in ws:
             hid = _hole_in(idx, w.centre, w.r)
             if hid:

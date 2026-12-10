@@ -1364,6 +1364,7 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
             wish = SL.hole_wish(centre, r) if SL.active() else None
             if wish is not None:
                 # SHMESH-181: the layout plan's rings, width and count round this hole (room-checked below as any)
+                info["layout_default"] = (cnt, rows, ratio, radii, kept, plain if (radii or kept) else ())
                 cnt, rows, ratio = SL.washer_wish(wish[0], wish[1], r * mm, cnt, rows, ratio)
                 radii, kept, info["layout"] = [], False, wish[0]
             xa = first - centre
@@ -1381,7 +1382,8 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
     for w in found:
         if not w.radii:
             continue
-        kin = [o for o in found if o.face == w.face and not o.corners and abs(o.r - w.r) <= PATTERN_ALIKE * w.r]
+        kin = [o for o in found if o.face == w.face and not o.corners and abs(o.r - w.r) <= PATTERN_ALIKE * w.r
+               and not o.info.get("layout")]     # (SHMESH-181: a hole the layout plan names holds no other hole back)
         # (a hole held to one ring so its face keeps its grid does not hold its alike holes to one)
         # (SHMESH-51o58: nor one sent back from rings under the shortest edge - each such hole is judged alone)
         if any(not o.radii and not o.kept and not str(o.info.get("one_ring", "")).startswith(
@@ -1411,6 +1413,11 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
                 continue
             d = float(np.linalg.norm(o.centre - w.centre))
             limit = min(limit, d * w.r / (w.r + o.r) - 0.5 * WASHER_ROOM * w.out_mm / mm)
+        lay = w.info.pop("layout_default", None)
+        if lay is not None and limit < w.R:
+            # SHMESH-181: a wished washer short of room - narrowed with its wished rings while they keep their shape,
+            # else the mesher's own washer, room-checked below as any
+            limit = _wish_room(w, lay, limit, gap, found, mm)
         if (w.radii or w.kept) and w.plain:
             # (SHMESH-51: the one-ring plan it falls back to, room-checked as any washer is - kept for one_ring)
             n_p, rows_p, ratio_p = w.plain
@@ -1454,6 +1461,40 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
     if SL.active():
         _layout_said(keep, lines, mm)
     return keep, skipped, lines
+
+
+#: SHMESH-181: a wished ring's rows may be this many times thinner than an element's length round the hole's rim
+WISH_ROW_ASPECT = 3.0
+
+
+def _wish_room(w: Washer, lay: tuple, limit: float, gap: float, found: list[Washer], mm: float) -> float:
+    """SHMESH-181: washer w, laid out by the layout plan, has room out to `limit` only (model units): narrowed there
+    with as many of its wished rings as keep rows no thinner than WISH_ROW_ASPECT under the rim's element length (said
+    in its info), else put back to the mesher's own washer `lay`; the room left for what it now is."""
+    arc = 2 * math.pi * w.r / max(w.n, 1)
+    fit = int(math.floor((limit - w.r) / (arc / WISH_ROW_ASPECT))) if limit > w.r else 0
+    if limit >= WASHER_SHRUNK * w.r and fit >= 1:
+        if fit < w.rows:
+            w.info["layout_rows"] = (f"room for {fit} ring{'s' if fit > 1 else ''} only "
+                                     f"({(limit - w.r) * mm:.3g} mm to the nearest edge or hole's ring)")
+            w.rows = fit
+        w.R, w.shrunk = limit, True
+        w.out_mm = 2 * math.pi * w.R * mm / w.n
+        w.info["shrunk_width_mm"] = float(f"{(w.R - w.r) * mm:.4g}")
+        w.info.update(planned_rows=w.rows, planned_width_mm=w.info["shrunk_width_mm"])
+        return limit
+    n_, rows_, ratio_, radii_, kept_, plain_ = lay
+    w.n, w.rows, w.R, w.radii, w.kept, w.plain = n_, rows_, ratio_ * w.r, list(radii_), kept_, plain_
+    w.out_mm = 2 * math.pi * w.R * mm / w.n
+    w.info.update(planned_round=n_, planned_rows=rows_, planned_width_mm=float(f"{(ratio_ - 1) * w.r * mm:.4g}"),
+                  layout_back=f"no room for the wished ring ({(max(limit, w.r) - w.r) * mm:.3g} mm to the nearest "
+                              f"edge or hole's ring): the mesher's own washer")
+    out = gap - WASHER_ROOM * w.out_mm / mm
+    for o in found:
+        if o is not w and o.face == w.face:
+            out = min(out, float(np.linalg.norm(o.centre - w.centre)) * w.r / (w.r + o.r)
+                      - 0.5 * WASHER_ROOM * w.out_mm / mm)
+    return out
 
 
 def _layout_said(keep: list[Washer], lines: list[dict], mm: float) -> None:

@@ -4604,12 +4604,21 @@ def _feature_plan(gmsh, faces, size_of: dict, aside: set, sizing: dict | None, m
     """SHMESH-149: the feature strips' plan for the whole-part quad route (engines/gmsh/shell_features), or None when
     the shell is not sized by the user (no detail-at-features level) or the steps are off. Never raises."""
     fd = (sizing or {}).get("feature_detail")
-    if not fd or not (SF.STRIPS or SF.RINGS) or not (sizing or {}).get("global_mm") or _FEAT_OFF_NOW[0]:
+    leveled = bool(fd and (sizing or {}).get("global_mm"))
+    # SHMESH-181: the faces the layout plan wants laid as rows - the strip step runs for them alone without a level
+    wished = set() if leveled or not SL.active() else SL.wished_strips(gmsh, list(faces))
+    if not (leveled or wished) or not (SF.STRIPS or SF.RINGS) or _FEAT_OFF_NOW[0]:
         return None             # (off after a failure with them: the part is meshed exactly as before)
     try:
-        fmin = float(fd["fraction"]) * float(sizing["global_mm"]) / mm
+        if leveled:
+            fmin = float(fd["fraction"]) * float(sizing["global_mm"]) / mm
+            faces_ = [t for t in faces if t not in aside]
+        else:
+            fmin = SL.FMIN_SHARE * min(float(size_of.get(t) or math.inf) for t in wished)
+            faces_ = [t for t in faces if t in wished and t not in aside]
+            if not math.isfinite(fmin) or not faces_:
+                return None
         high = (sizing or {}).get("high_mm")
-        faces_ = [t for t in faces if t not in aside]
         high_ = float(high) / mm if high is not None else None
         # (planned in a forked process: the geometry queries it makes cannot touch this model - asked here, a
         # periodic face's evaluation left a darted bend unmeshable by the quad mesher after)
