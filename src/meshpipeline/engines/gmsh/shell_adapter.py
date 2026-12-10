@@ -2804,6 +2804,25 @@ JUDGE_TRI_TIE = 2
 JUDGE_TRI_TIE_SHARE = 0.001
 #: ... irregular inside nodes per 100 elements within JUDGE_IRR_TIE are a tie
 JUDGE_IRR_TIE = 0.05
+#: SHMESH-177: WHAT THE EYE SEES FIRST IS THE LAYOUT, THEN THE TRIANGLES. After the hard gates: a candidate whose
+#: elements are off the plain plan's (the mesh made without the feature steps, else the first) by more than
+#: JUDGE_EL_RATIO either way is refused against one within it - the old tie rule's 1.3. Over: lg_groove_mid's feature
+#: mesh, 1.54 times, its flat panels paved in rings out from the holes; under: #435's steps on la_tray_bs_sk, 0.74
+#: times, one row across each fillet where the plan has three. Then, while the triangle counts differ by at most
+#: JUDGE_TRI_BIG (or JUDGE_TRI_BIG_SHARE of the elements), the one with straighter rows (SF.row_figures: the share of
+#: four-quad nodes whose rows bend, apart by more than JUDGE_ROWS_TIE points and JUDGE_ROWS_RATIO times: sl_ribs_mid's
+#: #435 mesh, 20% against 30%, its panels in rows and its bolt circles cleaner), then the one closer to the part's
+#: symmetry - only where it keeps the symmetry well (at most JUDGE_SYM_GOOD % of nodes off) and the other is off by
+#: JUDGE_SYM_TIE points more (two meshes 50% and 77% off read alike: the share is noise until one is near
+#: symmetric). Past that the triangles, knots and irregular nodes as SHMESH-176 has them. The pick is made over all
+#: candidates at once, in the order made (each against the best so far)
+JUDGE_EL_RATIO = 1.3
+JUDGE_TRI_BIG = 8
+JUDGE_TRI_BIG_SHARE = 0.002
+JUDGE_ROWS_TIE = 8.0
+JUDGE_ROWS_RATIO = 1.4
+JUDGE_SYM_GOOD = 25.0
+JUDGE_SYM_TIE = 10.0
 #: ... a further candidate starts only while the time left in the part's limit covers JUDGE_TIME times what the first
 #: candidate took (the part's outer stop is a safety net, never the judge: every lab part has the room)
 JUDGE_TIME = 1.3
@@ -2894,6 +2913,25 @@ def _judge_better(a: dict, b: dict) -> str | None:
         return "fewer elements past the solver's own limits" if a["solver_past"] < b["solver_past"] else None
     if (a["outer_past"] > 0) != (b["outer_past"] > 0):
         return "nothing past your outer limits" if not a["outer_past"] else None
+    # SHMESH-177: the same sizes asked of both: one with far more elements than the plain plan has lost its layout
+    def off_plan(f: dict) -> bool:
+        r = float(f.get("plan_ratio") or 1.0)
+        return r > JUDGE_EL_RATIO or r * JUDGE_EL_RATIO < 1.0
+
+    if off_plan(a) != off_plan(b):
+        return None if off_plan(a) else (f"the elements the sizes plan (the other has {float(b['plan_ratio']):.2f} "
+                                         f"times the plain mesh's)")
+    # SHMESH-177: straight rows and a symmetric part's symmetry come before a small triangle difference
+    big = max(float(JUDGE_TRI_BIG), JUDGE_TRI_BIG_SHARE * max(a["elements"], b["elements"]))
+    if abs(a["trias"] - b["trias"]) <= big:
+        ra, rb = a.get("rows_bent_pct"), b.get("rows_bent_pct")
+        if (ra is not None and rb is not None and abs(ra - rb) > JUDGE_ROWS_TIE
+                and max(ra, rb) > JUDGE_ROWS_RATIO * min(ra, rb)):
+            return "straighter rows" if ra < rb else None
+        sa, sb = a.get("sym_off_pct"), b.get("sym_off_pct")
+        if (sa is not None and sb is not None and min(sa, sb) <= JUDGE_SYM_GOOD
+                and abs(sa - sb) > JUDGE_SYM_TIE):
+            return "closer to the part's symmetry" if sa < sb else None
     tie = max(float(JUDGE_TRI_TIE), JUDGE_TRI_TIE_SHARE * max(a["elements"], b["elements"]))
     if abs(a["trias"] - b["trias"]) > tie:
         return "fewer triangles" if a["trias"] < b["trias"] else None
@@ -2919,7 +2957,7 @@ def _judged(first: tuple[ShellMesh, dict], brep, record, *, took: float, require
     rec: dict[str, Any] = {"rule": "SHMESH-176", "candidates": [], "not_made": []}
     # (each candidate: its name, the mesh, its figures, and how it is made - requirements, band repair, #435's steps)
     cands: list[tuple[str, tuple, dict, tuple]] = []
-    best = [0]
+    plain_name = "without the feature steps"
 
     def add(name: str, got: tuple, how: tuple) -> None:
         got = _mend_finished(got, requirements)
@@ -2927,10 +2965,19 @@ def _judged(first: tuple[ShellMesh, dict], brep, record, *, took: float, require
         cands.append((name, got, fig, how))
         rec["candidates"].append({"mesh": name, **fig, "mended": int(
             ((got[1].get("quality") or {}).get("spots_mended") or {}).get("n") or 0)})
-        if len(cands) > 1:
-            why = _judge_better(fig, cands[best[0]][2])
-            if why:
-                best[0], rec["why"] = len(cands) - 1, why
+
+    def pick() -> tuple[int, str | None]:
+        # (SHMESH-177: every candidate's elements against the plain plan's; the pick made over all of them in the order
+        # made, so a late candidate is set against the best so far by the same rules)
+        ref = next((c[2]["elements"] for c in cands if c[0] == plain_name), cands[0][2]["elements"])
+        for c, r in zip(cands, rec["candidates"]):
+            c[2]["plan_ratio"] = r["plan_ratio"] = round(float(c[2]["elements"]) / max(float(ref), 1.0), 3)
+        b, why = 0, None
+        for i in range(1, len(cands)):
+            w = _judge_better(cands[i][2], cands[b][2])
+            if w:
+                b, why = i, w
+        return b, why
 
     def another(name: str, how: tuple) -> None:
         global FORCE_CLASSIC
@@ -2956,18 +3003,18 @@ def _judged(first: tuple[ShellMesh, dict], brep, record, *, took: float, require
     add("with the feature steps" if cf.get("features_tried") else "as made", first,
         (requirements, band_on, bool(FORCE_CLASSIC)))
     if cf.get("features_tried"):
-        another("without the feature steps", (SR.plain(requirements), band_on, bool(FORCE_CLASSIC)))
+        another(plain_name, (SR.plain(requirements), band_on, bool(FORCE_CLASSIC)))
     if CLASSIC_CHECK and not FORCE_CLASSIC:
         # (SHMESH-36's mesh made with #435's steps alone, finished too: on lv_opening it has no triangle in a knot
         # where the feature mesh has 11)
         another("#435's steps", (requirements, band_on, True))
-    name_b, got_b, _fig, how_b = cands[best[0]]
+    name_b, got_b, _fig, how_b = cands[pick()[0]]
     offered = int(((got_b[1].get("quality") or {}).get("repaired") or {}).get("band_offered") or 0)
     if band_on and offered:
         another(name_b + ", band repair off", (how_b[0], False, how_b[2]))
-    best = best[0]
+    best, why = pick()
     rec["kept"] = cands[best][0]
-    rec.setdefault("why", "the first candidate reads as well or better" if len(cands) > 1 else "one candidate")
+    rec["why"] = why or ("the first candidate reads as well or better" if len(cands) > 1 else "one candidate")
     if not rec["not_made"]:
         del rec["not_made"]
     out = cands[best][1]

@@ -225,6 +225,74 @@ def _spread(total: int, lengths: list[float], even: bool) -> list[int]:
     return [unit * v for v in out]
 
 
+#: SHMESH-178: A STRIP BESIDE A FOUR-SIDED PANEL TAKES THE PANEL'S COUNT ALONG. A fillet's own size is set by its turn
+#: across; along it nothing turns. Counted along at its own size (the first mesh's count on its sides), lg_groove_mid's
+#: groove fillets put 58 segments (2.8 mm) on the long side of a flat panel whose far side the quad mesher gave 30
+#: (5.45 mm): the panel could not keep its rows and was paved in rings spreading out from the holes across it, with
+#: 1.54 times the elements. Now where a strip's long side is one whole side of a four-sided panel the quad mesher
+#: fills, and the panel's far side is a free edge of the part (the quad mesher counts it from its size alone), the strip
+#: takes the count of that far side (made even), so the panel's rows run straight across -
+#: never longer along than STRIP_ALONG_ASPECT rows across. Strips chained to it adopt the count through their shared
+#: curves as before; both long sides on panels that want two counts: as before
+STRIP_ALONG_PANEL = True
+
+
+def _along_panel(gmsh, want: dict, P, fset: set[int], rings: set[int]) -> None:
+    """SHMESH-178 (module notes): each strip in `want` whose long side is a whole side of a four-sided panel (a face
+    P.steps sends to the quad mesher) recounted along to the panel's far side's first count."""
+    done: dict[int, int] = {}
+    for t, (sides, r, _n, le1, le2) in sorted(want.items()):
+        a, _e1, b, _e2 = sides
+        la, lb = _length(gmsh, a), _length(gmsh, b)
+        got: set[int] = set()
+        for s in (a, b):
+            cs = {abs(int(c)) for c in s}
+            for f in sorted({int(f_) for c in cs for f_ in gmsh.model.getAdjacencies(1, c)[0]} - {int(t)}):
+                if f not in fset or f in rings or f in want or \
+                        P.steps.get(f) not in ("flat: quad mesher", "curved panel: quad mesher"):
+                    continue
+                fs = _sides(gmsh, f)
+                if fs is None:
+                    continue
+                at = [i for i, side in enumerate(fs) if {abs(int(c)) for c in side} == cs]
+                if len(at) != 1:
+                    continue
+                far = fs[(at[0] + 2) % 4]
+                if any(len(gmsh.model.getAdjacencies(1, abs(int(c)))[0]) != 1 for c in far):
+                    continue          # (a far side shared with another face - a hat's web between two fillets - is held
+                    #                   by that face's own count: recounted to it, sl_hat's flanges lost 18 quads)
+                k = _first_count(gmsh, far)
+                if k > 0:
+                    got.add(max(2, k + k % 2))
+        if len(got) != 1:
+            continue
+        k = got.pop()
+        if 0.5 * (la + lb) / k > STRIP_ALONG_ASPECT * 0.5 * (le1 + le2) / max(int(r), 1):
+            continue
+        want[t] = (sides, r, k, le1, le2)
+        done[t] = k
+    # (the strips chained to a recounted one through a shared long curve adopt its count - a fillet in two faces, a
+    # groove's two fillets - whatever their tags, where it keeps them within the aspect limit)
+    moved = bool(done)
+    while moved:
+        moved = False
+        for t, (sides, r, _n, le1, le2) in sorted(want.items()):
+            if t in done:
+                continue
+            mine = {abs(int(c)) for s in (sides[0], sides[2]) for c in s}
+            ks = {k for u, k in done.items() if mine & {abs(int(c)) for s in (want[u][0][0], want[u][0][2])
+                                                         for c in s}}
+            if len(ks) != 1:
+                continue
+            k = ks.pop()
+            la, lb = _length(gmsh, sides[0]), _length(gmsh, sides[2])
+            if 0.5 * (la + lb) / k > STRIP_ALONG_ASPECT * 0.5 * (le1 + le2) / max(int(r), 1):
+                continue
+            want[t] = (sides, r, k, le1, le2)
+            done[t] = k
+            moved = True
+
+
 def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high: float | None,
          rings: set[int] | frozenset = frozenset(), held: dict[int, int] | None = None,
          pinned: set[int] | frozenset = frozenset()) -> Plan:
@@ -311,6 +379,8 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
                 # long thin quads past the aspect limit, and the feature mesh lost to the plain one)
                 h_nb = min(h_nb, STRIP_ALONG_ASPECT * 0.5 * (le1 + le2) / max(int(r), 1))
                 want[t] = (sides, r, min(n, max(2, 2 * int(round(0.5 * (la + lb) / 2.0 / h_nb)))), le1, le2)
+    if STRIP_ALONG_PANEL and want:
+        _along_panel(gmsh, want, P, fset, set(rings))
     # a curve shared by two strips takes one count: the first strip (by tag) sets it, the next adopts it
     count: dict[int, int] = {}
     side_counts: dict[int, tuple[list[int], list[int]]] = {}
@@ -588,8 +658,174 @@ def look_figures(mesh, size_mm: float | None = None) -> dict:
         c = xyz[T].mean(axis=1)
         near = cKDTree(c).query_ball_point(c, KNOT_SIZES * size, return_length=True)
         knots = int((np.asarray(near) > KNOT_OTHERS).sum())
-    return {"elements": int(len(Q) + len(T)), "trias": int(len(T)), "knots": knots,
-            "irregular_per100": round(irregular_per100(mesh), 3)}
+    out = {"elements": int(len(Q) + len(T)), "trias": int(len(T)), "knots": knots,
+           "irregular_per100": round(irregular_per100(mesh), 3)}
+    try:
+        out.update(row_figures(mesh))
+        out.update(symmetry_figures(mesh, size_mm))
+    except Exception:  # noqa: BLE001 - a figure not read is left out: the judge reads what it has
+        pass
+    return out
+
+
+#: SHMESH-177: A ROW IS STRAIGHT WHERE THE TWO CORNERS ON ONE SIDE OF IT ADD TO 180 DEGREES. At an inside node with four
+#: quads round it the grid line through it runs from one neighbour to the opposite one; the two quad corners on one
+#: side of that line add to 180 degrees when it runs straight (on a flat face, and on a cylinder's or cone's face laid
+#: out flat). A ring round a hole bends its rows (the hole's turn over the ring's few nodes); a panel whose rows bend
+#: everywhere - ripples spreading out from its holes - bends them at most of its nodes. Read: the share of those nodes
+#: whose rows bend more than ROW_BEND_DEG ("rows_bent_pct"), and their mean bend in degrees ("row_bend_mean")
+ROW_BEND_DEG = 8.0
+
+
+def row_figures(mesh) -> dict:
+    """SHMESH-177: how far the grid lines bend at the inside nodes with four quads round them (module notes)."""
+    Q = np.asarray(mesh.quads, dtype=np.int64).reshape(-1, 4)
+    T = np.asarray(mesh.trias, dtype=np.int64).reshape(-1, 3)
+    xyz = np.asarray(mesh.xyz, dtype=float)
+    n = len(xyz)
+    if not len(Q):
+        return {"rows_bent_pct": 0.0, "row_bend_mean": 0.0}
+    raw = [np.stack([E, np.roll(E, -1, axis=1)], axis=2).reshape(-1, 2) for E in (Q, T) if len(E)]
+    pairs, counts = np.unique(np.sort(np.vstack(raw), axis=1), axis=0, return_counts=True)
+    free = np.zeros(n, dtype=bool)
+    free[pairs[counts == 1].ravel()] = True
+    qv = np.bincount(Q.ravel(), minlength=n)
+    tv = np.bincount(T.ravel(), minlength=n) if len(T) else np.zeros(n, dtype=np.int64)
+    reg = (qv == 4) & (tv == 0) & ~free
+    # each quad corner: its node, its angle, and the two neighbours it lies between
+    P = xyz[Q]
+    a = np.roll(P, 1, axis=1) - P
+    b = np.roll(P, -1, axis=1) - P
+    c = (a * b).sum(2) / np.maximum(np.linalg.norm(a, axis=2) * np.linalg.norm(b, axis=2), 1e-300)
+    ang = np.degrees(np.arccos(np.clip(c, -1.0, 1.0))).ravel()
+    node = Q.ravel()
+    nxt = np.roll(Q, -1, axis=1).ravel()
+    prv = np.roll(Q, 1, axis=1).ravel()
+    keep = reg[node]
+    if not keep.any():
+        return {"rows_bent_pct": 0.0, "row_bend_mean": 0.0}
+    # (the two corners at a node on one edge out of it: their sum is the angle on that side of the line across it)
+    key = np.concatenate([node[keep] * n + nxt[keep], node[keep] * n + prv[keep]])
+    val = np.concatenate([ang[keep], ang[keep]])
+    order = np.argsort(key, kind="stable")
+    key, val = key[order], val[order]
+    first = np.r_[True, key[1:] != key[:-1]]
+    start = np.flatnonzero(first)
+    size = np.diff(np.r_[start, len(key)])
+    two = size == 2
+    side = val[start[two]] + val[start[two] + 1]
+    bend = np.abs(side - 180.0)
+    nodes = key[start[two]] // n
+    worst = np.zeros(n)
+    np.maximum.at(worst, nodes, bend)
+    at = np.unique(nodes)
+    w = worst[at]
+    return {"rows_bent_pct": round(100.0 * float((w > ROW_BEND_DEG).mean()), 2),
+            "row_bend_mean": round(float(w.mean()), 2)}
+
+
+#: SHMESH-177: A SYMMETRIC PART MESHED SYMMETRIC. The part's mirror planes and turns (2 to 8 fold) are read from the
+#: mesh's own feature lines (free edges and the borders between faces), sampled every SYM_STEP element sizes: a map
+#: is the part's when it carries those lines onto themselves (99% within SYM_TOL sizes) and moves them at all. Read:
+#: the share of nodes with no node at their image within SYM_NODE_TOL sizes, mean over the maps ("sym_off_pct"; None
+#: when the part has none)
+SYM_STEP = 0.125
+SYM_TOL = 0.1
+SYM_NODE_TOL = 0.1
+
+
+def symmetry_figures(mesh, size_mm: float | None = None) -> dict:
+    """SHMESH-177: the part's symmetries read from the mesh's feature lines, and how far the mesh keeps them."""
+    from scipy.spatial import cKDTree
+
+    Q = np.asarray(mesh.quads, dtype=np.int64).reshape(-1, 4)
+    T = np.asarray(mesh.trias, dtype=np.int64).reshape(-1, 3)
+    xyz = np.asarray(mesh.xyz, dtype=float)
+    nq = len(Q)
+    if not (nq + len(T)):
+        return {"sym_off_pct": None}
+    mid = list(getattr(mesh, "mid", None) or [])
+    owner = np.asarray([hash(str(m)) for m in mid], dtype=np.int64) if len(mid) == nq + len(T) else \
+        np.zeros(nq + len(T), dtype=np.int64)
+    e_raw, e_own = [], []
+    for E, off in ((Q, 0), (T, nq)):
+        if len(E):
+            k = E.shape[1]
+            e_raw.append(np.stack([E, np.roll(E, -1, axis=1)], axis=2).reshape(-1, 2))
+            e_own.append(np.repeat(owner[off:off + len(E)], k))
+    S = np.sort(np.vstack(e_raw), axis=1)
+    own = np.concatenate(e_own)
+    order = np.lexsort((S[:, 1], S[:, 0]))
+    S, own = S[order], own[order]
+    first = np.r_[True, (S[1:] != S[:-1]).any(axis=1)]
+    gid = np.cumsum(first) - 1
+    cnt = np.bincount(gid)
+    omin = np.full(len(cnt), np.iinfo(np.int64).max)
+    omax = np.full(len(cnt), np.iinfo(np.int64).min)
+    np.minimum.at(omin, gid, own)
+    np.maximum.at(omax, gid, own)
+    line = (cnt == 1) | (omin != omax)
+    L = S[first][line]
+    if not len(L):
+        return {"sym_off_pct": None}
+    used_n = np.unique(np.concatenate([Q.ravel(), T.ravel()]))
+    X = xyz[used_n]
+    size = float(size_mm or 0.0)
+    if size <= 0.0:
+        size = float(np.median(np.linalg.norm(xyz[S[:, 0]] - xyz[S[:, 1]], axis=1)))
+    # the feature lines sampled densely
+    A_, B_ = xyz[L[:, 0]], xyz[L[:, 1]]
+    seg = np.linalg.norm(B_ - A_, axis=1)
+    k = np.maximum(1, np.ceil(seg / (SYM_STEP * size)).astype(int))
+    rep = np.repeat(np.arange(len(L)), k)
+    t = (np.arange(len(rep)) - np.repeat(np.cumsum(k) - k, k)) / np.repeat(k, k)
+    F = A_[rep] + (B_[rep] - A_[rep]) * t[:, None]
+    if len(F) > 60000:
+        F = F[:: int(math.ceil(len(F) / 60000))]
+    tree = cKDTree(F)
+    sub = F[:: max(1, len(F) // 4000)]
+    cen = F.mean(axis=0)
+    C = F - cen
+    _w, V = np.linalg.eigh(C.T @ C)
+    axes = [V[:, i] for i in range(3)]
+    for j in range(3):
+        e = np.zeros(3)
+        e[j] = 1.0
+        if all(abs(float(e @ a)) < 0.999 for a in axes):
+            axes.append(e)
+    tol = SYM_TOL * size
+    images: list = []
+
+    def fits(M, off) -> bool:
+        Y = sub @ M.T + off
+        if float(np.abs(Y - sub).max()) < tol:
+            return False                     # (moves nothing: the plane of a flat part)
+        d, _i = tree.query(Y)
+        if float(np.percentile(d, 99)) >= tol:
+            return False
+        if any(float(np.abs(Y - Z).max()) < tol for Z in images):
+            return False                     # (a map found already)
+        images.append(Y)
+        return True
+
+    maps = []
+    for a in axes:
+        a = a / np.linalg.norm(a)
+        M = np.eye(3) - 2.0 * np.outer(a, a)
+        if fits(M, 2.0 * float(cen @ a) * a):
+            maps.append((M, 2.0 * float(cen @ a) * a))
+        for fold in range(8, 1, -1):
+            th = 2.0 * math.pi / fold
+            K = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
+            R = np.eye(3) + math.sin(th) * K + (1.0 - math.cos(th)) * K @ K
+            if fits(R, cen - R @ cen):
+                maps.append((R, cen - R @ cen))
+                break
+    if not maps:
+        return {"sym_off_pct": None, "sym_maps": 0}
+    nt = cKDTree(X)
+    off = [float((nt.query(X @ M.T + o)[0] > SYM_NODE_TOL * size).mean()) for M, o in maps]
+    return {"sym_off_pct": round(100.0 * float(np.mean(off)), 2), "sym_maps": len(maps)}
 
 
 # ------------------------------------------------------------------ applied in the quad route's child process
