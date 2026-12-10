@@ -988,6 +988,12 @@ def _report(mesh, plan: dict, notes: list[dict]) -> dict:
             entries.append({"kind": "holes", "id": key, "field": None, "status": "unknown id",
                             "why": "no hole has this id" if h is None else "a hole's wish is {rings, ring_mm, count}"})
             continue
+        am = next((n for n in reversed(notes) if n["kind"] == "holes" and n["id"] == key
+                   and n.get("field") == "amended"), None)
+        if am is not None and isinstance(am.get("value"), dict):
+            # SHMESH-185: the mesher amended this wish to what fits the hole's face better (said): measured against that
+            w = {**w, **am["value"]}
+        n_before = len(entries)
         rim = np.unique(np.concatenate([_on_edge(xyz, ids["edges"][f"E{i}"], mm, tol) for i in h["edges"]]))
         rings, width = _rings(xyz, Q, adj, rim, h["centre"] * mm)
         if w.get("count") is not None:
@@ -1003,6 +1009,9 @@ def _report(mesh, plan: dict, notes: list[dict]) -> dict:
             got_l = None if n_l is None else n_l.get("value")
             add("holes", key, "washer_layers", w["washer_layers"], got_l, got_l == _int(w["washer_layers"]),
                 default_why="the first mesh's washer step did not reach this hole")
+        if am is not None:
+            for e in entries[n_before:]:
+                e["why"] = (e["why"] + "; " if e["why"] else "") + f"amended: {am['why']}"
     # sides
     for key, k in plan["sides"].items():
         e = ids["edges"].get(key)

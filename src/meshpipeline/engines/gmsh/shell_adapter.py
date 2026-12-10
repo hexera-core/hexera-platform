@@ -7524,7 +7524,9 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     _cells_of_keys(gmsh, tag_of, unmap, mm) if GATHER else set(unmap)) | SL.free_faces(tag_of) | (
                     # (SHMESH-190: on the whole route only the sectioned faces' cells are mapped here)
                     set(tag_of) - set(grid_cells) if structure == "washers" else set()),
-                preset={**strip_counts, **block_preset},
+                # (SHMESH-185: a ring filling its face's annulus holds its circle's count for the faces beyond)
+                preset={**strip_counts, **block_preset,
+                        **ST.fill_presets(gmsh, rings, even=bool(whole_clean and SQQ.IN_MODEL))},
                 low_mm=(sizing or {}).get("low_mm"), high_mm=(sizing or {}).get("high_mm"),
                 fine_at=short_edges["fine_at"] if short_edges else None,
                 growth=growth, wish=box_wish, wish_long=box_wish_long)
@@ -7917,6 +7919,16 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             washer_curves = set(washer_curves) | set(fan_k)
             if _LIG_WHY[0]:
                 _LIG_WHY[0]["fan_cuts_held"] = len(fan_k)
+        fill_k = {int(c): int(k) for c, k in ST.fill_presets(gmsh, rings, even=in_model).items()
+                  if int(c) not in cut_counts}
+        if fill_k:
+            # SHMESH-187: a filled annulus's circle (its face's own edge, the faces beyond share it) held like a cut
+            # ring's: the quad mesher's strip step re-counted it where a strip ran along it (a tube's wall between
+            # ribs: 42 for 36), and the rings were refused
+            for c, k in fill_k.items():
+                cut_counts[c] = k
+                gmsh.model.mesh.setTransfiniteCurve(c, k + 1)
+            washer_curves = set(washer_curves) | set(fill_k)
         cut_ann = {int(x["annulus"]) for x in cut_rings}
         band_of: dict[int, ST.Band] = {}
         for bd in bands:

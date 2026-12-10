@@ -76,21 +76,24 @@ def holes_of(conn: list[list[int]], face_of: np.ndarray, only: int | None = None
     return out
 
 
+def _int_or(v, default: int = 0) -> int:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
 def _room(X: np.ndarray, nodes: list[int], R: np.ndarray) -> float:
     if not nodes:
         return math.inf
     return float(np.min(np.linalg.norm(X[nodes][:, None, :] - R[None], axis=2)))
 
 
-def washer_layers(rim_xyz: np.ndarray, room_mm: float, h: float, room_holes_mm: float = math.inf) -> int:
+def layers_for(d: float, room_mm: float, h: float, room_holes_mm: float = math.inf, round_: bool = True) -> int:
     """SHMESH-191 item 2, by rule until the AI's plan says: two even washer layers on a likely fastener hole (round,
     FASTENER_MM across, room to the nearest edge or feature line at least FASTENER_ROOM x its diameter and to the
     nearest other hole at least HOLE_ROOM x - two washers of two layers face to face warp the rows between - each layer
     at least half a cell wide), else one."""
-    c = rim_xyz.mean(axis=0)
-    r = np.linalg.norm(rim_xyz - c, axis=1)
-    d = 2.0 * float(r.mean())
-    round_ = float(r.max() - r.min()) <= 0.1 * float(r.mean())
     if not (round_ and FASTENER_MM[0] <= d <= FASTENER_MM[1]):
         return 1
     if room_mm < FASTENER_ROOM * d or room_holes_mm < HOLE_ROOM * d:
@@ -98,6 +101,14 @@ def washer_layers(rim_xyz: np.ndarray, room_mm: float, h: float, room_holes_mm: 
     # (the washer about a quarter of the hole across, kept to WASHER_CELLS of a cell: two layers need it a cell wide)
     width = min(max(0.25 * d, WASHER_CELLS[0] * h), WASHER_CELLS[1] * h)
     return 2 if width / 2 >= 0.5 * h - 1e-9 else 1
+
+
+def washer_layers(rim_xyz: np.ndarray, room_mm: float, h: float, room_holes_mm: float = math.inf) -> int:
+    """layers_for on a hole's rim nodes (round: its radius within a tenth of itself all round)."""
+    c = rim_xyz.mean(axis=0)
+    r = np.linalg.norm(rim_xyz - c, axis=1)
+    return layers_for(2.0 * float(r.mean()), room_mm, h, room_holes_mm,
+                      round_=float(r.max() - r.min()) <= 0.1 * float(r.mean()))
 
 
 def _grow(conn, ne, reg: set[int], within: set[int]) -> set[int]:
@@ -225,6 +236,7 @@ def lay_first_washers(xyz: np.ndarray, Q: np.ndarray, T: np.ndarray, face_of: np
         return X, Q, T, F, info
     surface = None
     wishes = SL.hole_wishes("washer_layers")
+    ring_wishes = [(hid, at, v) for hid, at, v in SL.hole_wishes("rings") if _int_or(v) >= 2]
     import gmsh
     was = gmsh.isInitialized()
     try:
@@ -239,6 +251,15 @@ def lay_first_washers(xyz: np.ndarray, Q: np.ndarray, T: np.ndarray, face_of: np
             rim_pts = [X[lp].copy() for lp in rims]
             done: set[int] = set()
             why = ""
+            for i, P in enumerate(rim_pts):
+                # (a plan that asks rings - two or more - round a hole is met as planned: no washer over it)
+                c_p = P.mean(axis=0)
+                r_p = float(np.linalg.norm(P - c_p, axis=1).mean())
+                asked = [(hid, v) for hid, at, v in ring_wishes if float(np.linalg.norm(at - c_p)) < 0.5 * r_p]
+                if asked:
+                    done.add(i)
+                    info["kept"].append({"face": int(k), "hole_at": [round(float(x), 2) for x in c_p],
+                                         "why": f"the plan asks {asked[0][1]} rings round {asked[0][0]}: laid as planned"})
             try:
                 for _round in range(len(rims) + 1):
                     conn = _elements(Q, T)

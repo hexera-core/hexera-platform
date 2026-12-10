@@ -272,10 +272,11 @@ def test_default_plan_rings_fit_the_room_and_are_as_wide_as_the_rim_spacing():
     notes: list = []
     holes = mr.default_plan(_draft(), "rings", notes)["holes"]
     pitch = math.pi * 6.0 / 12
-    assert holes["H1"] == {"rings": 2, "ring_mm": round(2 * pitch, 3), "count": 12}
-    assert holes["H2"] == {"rings": 1, "ring_mm": round(pitch, 3), "count": 12}    # a line 2.5 mm off: one ring
+    # SHMESH-191: ONE ring - the concentric washer - its layers by the fastener rule (a 6 mm hole: one)
+    assert holes["H1"] == {"rings": 1, "ring_mm": round(pitch, 3), "count": 12, "washer_layers": 1}
+    assert holes["H2"] == {"rings": 1, "ring_mm": round(pitch, 3), "count": 12, "washer_layers": 1}
     # past the washer limit: still ringed (SHMESH-184), elements about a size long round it
-    assert holes["H3"] == {"rings": 2, "ring_mm": round(2 * math.pi * 30.0 / 32, 3), "count": 32}
+    assert holes["H3"] == {"rings": 1, "ring_mm": round(math.pi * 30.0 / 32, 3), "count": 32, "washer_layers": 1}
     assert "H4" not in holes                                       # no washer for its own reason: none, said
-    assert [(n["hole"], n["rings"]) for n in notes] == [("H2", 1), ("H4", 0)]
-    assert notes[1]["why"] == "shared with another face"
+    assert [(n["hole"], n["rings"]) for n in notes] == [("H4", 0)]
+    assert notes[0]["why"] == "shared with another face"

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -148,6 +149,7 @@ class Washer:
     loop_piece: list = field(default_factory=list)
     loop_corner: list = field(default_factory=list)  # ... its O-grid corners: (ring point of the corner, rim corner point)
     ring_parts: list = field(default_factory=list)   # ... after the imprint: the ring's pieces, in that order
+    fill: bool = False              # SHMESH-185: its rings fill its face's annulus (its ring the face's outer circle)
 
     @property
     def boxed2(self) -> bool:
@@ -302,6 +304,10 @@ LOOP_NARROW = 0.5
 #: (two rows where the face has this many sizes of room round the hole; one row of a size from LOOP_ONE_ROOM)
 LOOP_TWO_ROOM = 3.0
 LOOP_ONE_ROOM = 1.75
+#: SHMESH-186: a layout plan's rings round a hole of any shape where the room is at least this many times their width
+LOOP_WISH_ROOM = 1.15
+#: ... OFF by default: on the real part's slot it changed nothing (its synthetic test passes)
+LOOP_WISH = False
 #: (rim points per element size, at least LOOP_POINTS_MIN in all; a corner's arc in steps of LOOP_ARC_DEG)
 LOOP_PER_SIZE = 8
 LOOP_POINTS_MIN = 96
@@ -367,9 +373,11 @@ def _arc_len(P: np.ndarray) -> np.ndarray:
     return s[:-1] / max(float(s[-1]), 1e-300)
 
 
-def _loop_plan(gmsh, t: int, curves: list[int], face_mm: float, mm: float, why: dict) -> Washer | None:
+def _loop_plan(gmsh, t: int, curves: list[int], face_mm: float, mm: float, why: dict,
+               want: tuple[int, float] | None = None) -> Washer | None:
     """SHMESH-145 (see LOOP_WASHERS): the ring round the hole `curves` of face t (its width and rows by the room the face
-    has round it), as a Washer with its rim's and ring's points; None (and `why["why"]`) when it has no ring."""
+    has round it), as a Washer with its rim's and ring's points; None (and `why["why"]`) when it has no ring.
+    SHMESH-186: `want` (rings, width in model units) - a layout plan's wish - sets them where the room holds it."""
     order = _ordered(gmsh, curves)
     if order is None:
         why["why"] = "its rim is not one loop"
@@ -455,7 +463,13 @@ def _loop_plan(gmsh, t: int, curves: list[int], face_mm: float, mm: float, why: 
         else:
             d_hole = min(d_hole, 0.5 * gap_d)
     room = min(d_edge, d_hole)
-    if room >= LOOP_TWO_ROOM * h:
+    wished = (want is not None and int(want[0]) >= 1 and float(want[1]) >= LOOP_THINNEST * h * int(want[0])
+              and room >= LOOP_WISH_ROOM * float(want[1]))
+    if wished:
+        # SHMESH-186: the plan's rings and width round a hole of any shape where they fit (a 25 mm slot wished two
+        # rings had one row a size wide - the mesher's own for its room - and triangles at its round ends)
+        width = float(want[1])
+    elif room >= LOOP_TWO_ROOM * h:
         width = 2.0 * h
     elif room >= LOOP_ONE_ROOM * h:
         width = h
@@ -475,6 +489,10 @@ def _loop_plan(gmsh, t: int, curves: list[int], face_mm: float, mm: float, why: 
     if grow > 0:
         width = min(width, max((WASHER_RING[1] - 1.0) / grow, h))
     rows = 2 if width >= 1.5 * h - 1e-9 else 1
+    if wished:
+        # (its wished rings, each row no thinner than LOOP_THINNEST of a size)
+        rows = max(1, min(int(want[0]), int(width / (LOOP_THINNEST * h) + 1e-9)))
+        why["wished"] = f"{rows} ring{'s' if rows > 1 else ''} {width * mm:.3g} mm wide, as the layout plan asks"
     if width < LOOP_THINNEST * h:
         why["why"] = "too close to an edge or another hole for a ring"
         return None
@@ -1189,8 +1207,19 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
         if not LOOP_WASHERS:
             return False
         why: dict = {}
+        want = None
+        if LOOP_WISH and SL.active():
+            # SHMESH-186: the layout plan's rings and width for this hole, whatever its shape
+            P_w = np.vstack([_samples(gmsh, c, 8) for c in cl])
+            c_w = P_w.mean(axis=0)
+            hw = SL.hole_wish(c_w, float(np.linalg.norm(P_w - c_w, axis=1).mean()))
+            if hw is not None and hw[1].get("rings") and hw[1].get("ring_mm"):
+                try:
+                    want = (int(hw[1]["rings"]), float(hw[1]["ring_mm"]) / mm)
+                except (TypeError, ValueError):
+                    want = None
         try:
-            lw = _loop_plan(gmsh, t, cl, size_mm[t], mm, why)
+            lw = _loop_plan(gmsh, t, cl, size_mm[t], mm, why, want=want)
         except Exception as exc:  # noqa: BLE001 - this hole as before
             lw, why["why"] = None, f"its ring could not be planned ({type(exc).__name__})"
         if lw is None:
@@ -1199,6 +1228,8 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
         lw.owner, lw.info = k, info
         info.update(planned_round=lw.n, planned_rows=lw.rows, planned_width_mm=why.get("width_mm"), shape="loop",
                     loop_ring_for=before)
+        if why.get("wished"):
+            info["loop_wished"] = why["wished"]
         info.pop("why", None)
         found.append(lw)
         return True
@@ -1427,6 +1458,20 @@ def plan_washers(gmsh, tag_of: dict[int, int], size_mm: dict[int, float], hole_s
             d = float(np.linalg.norm(o.centre - w.centre))
             limit = min(limit, d * w.r / (w.r + o.r) - 0.5 * WASHER_ROOM * w.out_mm / mm)
         lay = w.info.pop("layout_default", None)
+        if FILL_ANNULUS and not w.corners and w.loop is None:
+            # SHMESH-185: a hole in an annulus its ring would all but fill - its rings out to the annulus's circle
+            loops_f = [[abs(int(c)) for c in cl] for cl in _curve_loops(gmsh, w.face)[1] if len(cl)]
+            rest = [cl for cl in loops_f if sorted(cl) != sorted(w.hole)]
+            # (the circle's count from the face's own size: the faces beyond take that count - SHMESH-187: not the
+            # finest of theirs, a small face at a rib's foot had asked 112 round a 36 mm circle and the fill was off)
+            h_fill = size_mm[w.face]
+            if len(loops_f) == 2 and len(rest) == 1 and _fill_annulus(
+                    gmsh, w, rest[0], _flat(gmsh, w.face), h_fill, mm, low_mm, high_mm):
+                w.info["washer"] = True
+                keep.append(w)
+                continue
+            if len(loops_f) != 2 or len(rest) != 1:
+                w.info["fill_no"] = f"its face has {len(loops_f)} edge loops"
         if lay is not None and limit < w.R:
             # SHMESH-181: a wished washer short of room - narrowed with its wished rings while they keep their shape,
             # else the mesher's own washer, room-checked below as any
@@ -1508,6 +1553,86 @@ def _wish_room(w: Washer, lay: tuple, limit: float, gap: float, found: list[Wash
             out = min(out, float(np.linalg.norm(o.centre - w.centre)) * w.r / (w.r + o.r)
                       - 0.5 * WASHER_ROOM * w.out_mm / mm)
     return out
+
+
+#: SHMESH-185: a round hole whose face is an annulus - its one other loop a circle about the same centre - and whose
+#: ring would end less than FILL_GAP of the face's element size inside that circle takes its rings out to that circle
+#: (the face's whole annulus, no ring drawn): the strip left between a drawn ring and the circle was too thin for a row,
+#: and its free mesh joined the ring's count to the circle's with a full circle of triangles (16 on a real part's 20 mm
+#: centre hole, 2.3 mm from its face's edge). The count is the circle's at the face's size (a multiple of WASHER_STEP,
+#: its rim no shorter than the user's shortest edge), so the face beyond meets the rings without a jump; the rows are
+#: as many as keep its quads near square. SHMESH-187: FILL_GAP 0 - any such annulus of at most FILL_ROWS_MAX rows is
+#: filled, whatever ring a layout plan wished (a plan's narrower ring had turned the fill off and left the strip); the
+#: circle's nodes stay where the faces beyond put them and the spokes turn to meet them (FILL_FOLLOW): on the real part
+#: both circles carried the 36 planned but stood 0.96 of an element apart, and the ring was refused at RING_FOLLOW.
+FILL_ANNULUS = os.environ.get("HEXERA_SHELL_FILL_ANNULUS", "0").strip() == "1"
+FILL_GAP = 0.0
+#: ... the circle about the hole's centre within this share of its radius
+FILL_CENTRED = 0.02
+#: ... and at most FILL_ROWS_MAX rows (a wider annulus keeps its drawn ring and the face's free mesh beyond)
+FILL_ROWS_MAX = 6
+
+
+def _fill_annulus(gmsh, w: Washer, outer: list[int], flat: bool, h_mm: float, mm: float,
+                  low_mm: float | None = None, high_mm: float | None = None) -> bool:
+    """SHMESH-185: washer w's rings out to its face's outer circle `outer` (see FILL_ANNULUS) - its R, count and rows
+    set, said in its info; False (w unchanged) where the face is no such annulus or the circle is a row or more
+    beyond the ring."""
+    if not FILL_ANNULUS or w.corners or w.loop is not None or w.kept:
+        return False
+    got = _circle_of(gmsh, outer) if flat else _circle_curved(gmsh, outer)
+    if got is None:
+        w.info["fill_no"] = "its face's other edge is not one circle"
+        return False
+    Co, Ro = np.asarray(got[0], dtype=float), float(got[1])
+    if float(np.linalg.norm(Co - w.centre)) > FILL_CENTRED * Ro or Ro <= w.r * (1 + 1e-3):
+        w.info["fill_no"] = "its face's circle is not about the hole's centre"
+        return False
+    if FILL_GAP > 0 and Ro > w.R + FILL_GAP * h_mm / mm:
+        return False
+    step = WASHER_STEP
+    n = max(WASHER_MIN, step * int(round(2 * math.pi * Ro * mm / (h_mm * step))))
+    while high_mm and 2 * math.pi * Ro * mm / n > float(high_mm) and n + step <= max(WASHER_MAX, n):
+        n += step
+    if low_mm and 2 * math.pi * w.r * mm / n < (1 - 1e-6) * float(low_mm):
+        # (the circle's count - the one the faces beyond take - would put the rim under the user's shortest edge: a
+        # drawn ring as before; a coarser count was raised back by the faces beyond and the ring not built)
+        w.info["fill_no"] = f"{n} round its face's circle would put its rim under the shortest edge"
+        return False
+    rows = max(1, int(round(math.log(Ro / w.r) * n / (2 * math.pi))))
+    if rows > FILL_ROWS_MAX:
+        w.info["fill_no"] = f"its face's annulus is {rows} rows wide"
+        return False
+    w.info["filled_annulus"] = (f"rings out to its face's edge, a circle {(Ro - w.r) * mm:.3g} mm from its rim "
+                                f"({rows} row{'s' if rows > 1 else ''} of {n}; a drawn ring would have left a strip "
+                                f"{(Ro - w.R) * mm:.2g} mm wide)" if Ro > w.R else
+                                f"rings out to its face's edge, a circle {(Ro - w.r) * mm:.3g} mm from its rim "
+                                f"({rows} row{'s' if rows > 1 else ''} of {n})")
+    w.n, w.rows, w.R, w.radii, w.plain, w.shrunk = n, rows, Ro, [], (), False
+    w.out_mm = 2 * math.pi * Ro * mm / n
+    w.fill = True
+    w.info.update(planned_round=n, planned_rows=rows, planned_width_mm=float(f"{(Ro - w.r) * mm:.4g}"))
+    if w.info.get("layout") and SL.active():
+        # (a layout plan's wish for this hole amended to the filled annulus, said - its report measures against it)
+        SL.note("holes", w.info["layout"], "amended", "amended", w.info["filled_annulus"],
+                value={"rings": rows, "count": n, "ring_mm": round((Ro - w.r) * mm, 3)})
+    return True
+
+
+def _fill_curves(gmsh, w: Washer, t: int) -> bool:
+    """SHMESH-185: a filled washer's hole and ring from its face t's two loops as they are now (no imprint); False
+    where t is no longer that annulus."""
+    _l, loops = _curve_loops(gmsh, t)
+    loops = [[abs(int(c)) for c in cl] for cl in loops if len(cl)]
+    if len(loops) != 2:
+        return False
+    on = [_on_hole(gmsh, w, cl) for cl in loops]
+    if on.count(True) != 1:
+        return False
+    hole, ring = (loops[0], loops[1]) if on[0] else (loops[1], loops[0])
+    w.annulus, w.hole_after = t, hole
+    w.ring, w.ring_parts = ring[0], (list(ring) if len(ring) > 1 else [])
+    return True
 
 
 def _layout_said(keep: list[Washer], lines: list[dict], mm: float) -> None:
@@ -1750,6 +1875,16 @@ def imprint(gmsh, washers: list[Washer], tag_of: dict[int, int], cuts: set[int] 
             for w in ws:
                 w.info.update(washer=False, why="its face was replaced before its ring was drawn")
             continue
+        if any(w.fill for w in ws):
+            # SHMESH-185: rings that fill their face's annulus - nothing drawn, the face's own loops are hole and ring
+            for w in [w for w in ws if w.fill]:
+                if len(ws) == 1 and _fill_curves(gmsh, w, t):
+                    kept.append(w)
+                else:
+                    w.info.update(washer=False, why="its face was no longer the annulus round it")
+            ws = [w for w in ws if not w.fill]
+            if not ws:
+                continue
         try:
             use = ws
             two = [w for w in ws if w.radii and w.plain and not w.box_corners]   # (a box was planned round its R)
@@ -1863,6 +1998,25 @@ def set_counts(gmsh, washers: list[Washer], even: bool = False) -> set[int]:
     return fixed
 
 
+def fill_presets(gmsh, washers: list[Washer], even: bool = False) -> dict[int, int]:
+    """SHMESH-185: {curve: count} of the rings that fill their face's annulus - their circle is an edge the faces
+    beyond share, so a grid there takes the ring's count (set_counts sets the same counts later)."""
+    out: dict[int, int] = {}
+    for w in washers:
+        if not w.fill or not w.ring:
+            continue
+        parts = w.ring_parts or [w.ring]
+        lengths = [float(gmsh.model.occ.getMass(1, c)) for c in parts]
+        if even and w.n % 2 == 0:
+            half = _spread(w.n // 2, lengths)
+            counts = [2 * m for m in half] if half is not None else None
+        else:
+            counts = _spread(w.n, lengths)
+        if counts is not None:
+            out.update(zip(parts, counts, strict=True))
+    return out
+
+
 def _piece_of(gmsh, w: Washer, c: int) -> int | None:
     """SHMESH-145: the ring piece facing rim curve c (by its middle point), or None."""
     if w.loop_mids is None or len(w.loop_piece) != len(w.loop_mids):
@@ -1946,6 +2100,9 @@ RING_ALONE_MAX = 60
 #: SHMESH-45d: the ring's nodes slide to their hole nodes' angles when they stand at most this share of an element off
 #: them (more: the ring is refused and gmsh's mesh kept, SHMESH-45)
 RING_FOLLOW = 0.75
+#: SHMESH-187: ... a filled annulus's (SHMESH-185) circle nodes stay put and its spokes turn, up to this share of an
+#: element (more: refused as above). A real part's 20 mm centre hole stood 0.96 off: refused at RING_FOLLOW.
+FILL_FOLLOW = 1.25
 
 
 def ring_mesh(gmsh, w: Washer, index: np.ndarray, xyz: np.ndarray, mm: float) -> tuple[np.ndarray, np.ndarray]:
@@ -1957,7 +2114,7 @@ def ring_mesh(gmsh, w: Washer, index: np.ndarray, xyz: np.ndarray, mm: float) ->
     if w.loop is not None:
         return _loop_ring_mesh(gmsh, w, index, xyz, mm)
     inner = _loop_nodes(gmsh, w.hole_after, index)
-    outer = _loop_nodes(gmsh, [w.ring], index)
+    outer = _loop_nodes(gmsh, w.ring_parts or [w.ring], index)     # (SHMESH-185: a filled annulus's circle in pieces)
     if len(inner) != w.n or len(outer) != w.n:
         raise ValueError(f"a washer's circles carry {len(inner)} and {len(outer)} nodes, not {w.n}")
     c = w.centre * mm
@@ -1972,14 +2129,24 @@ def ring_mesh(gmsh, w: Washer, index: np.ndarray, xyz: np.ndarray, mm: float) ->
     inner, a_in = inner[np.argsort(a_in)], np.sort(a_in)
     outer, a_out = outer[np.argsort(a_out)], np.sort(a_out)
     step = 2 * math.pi / w.n
-    diff = (a_out[None, :] - a_in[0] + math.pi) % (2 * math.pi) - math.pi
-    shift = int(np.argmin(np.abs(diff[0])))
+    if w.fill:
+        # SHMESH-187: a filled annulus's circle is its face's own edge, in pieces ending at the neighbours' corners, so
+        # its nodes are not evenly spaced: the turn that faces them best to the hole's, and they stay where they are
+        # (the faces beyond share them) - each row's spokes turn gradually from the hole's angle to the circle's
+        twist = [float(np.abs((np.roll(a_out, -s) - a_in + math.pi) % (2 * math.pi) - math.pi).max())
+                 for s in range(w.n)]
+        shift = int(np.argmin(twist))
+    else:
+        diff = (a_out[None, :] - a_in[0] + math.pi) % (2 * math.pi) - math.pi
+        shift = int(np.argmin(np.abs(diff[0])))
     outer, a_out = np.roll(outer, -shift), np.roll(a_out, -shift)
     gap = (a_out - a_in + math.pi) % (2 * math.pi) - math.pi
-    if float(np.abs(gap).max()) > RING_FOLLOW * step:
+    if w.fill:
+        w.info["fill_twist"] = float(f"{float(np.abs(gap).max()) / step:.3g}")
+    if float(np.abs(gap).max()) > (FILL_FOLLOW if w.fill else RING_FOLLOW) * step:
         raise ValueError(f"a washer's hole and ring nodes do not face each other ({float(np.abs(gap).max()) / step:.2f} "
                          "of an element apart)")
-    if float(np.abs(gap).max()) > 1e-9 * step:
+    if float(np.abs(gap).max()) > 1e-9 * step and not w.fill:
         # SHMESH-45d: a hole whose nodes are not evenly spaced (its circle in uneven pieces, or pieces not exactly one
         # circle) - each ring node is slid along the ring to its hole node's angle, so every spoke is radial
         Rm = w.R * mm

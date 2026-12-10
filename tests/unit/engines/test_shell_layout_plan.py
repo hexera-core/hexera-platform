@@ -325,3 +325,188 @@ def test_a_ring_wish_is_held_inside_the_users_limits(tmp_path):
     # rows far wider than the rim's elements are long: fewer round
     n, _r, _rat = SL.washer_wish("H3", {"rings": 1, "ring_mm": 20.0, "count": 64}, 5.0, 16, 1, 1.3)
     assert 20.0 <= 0.85 * 6.0 * 2 * math.pi * 5.0 / n + 1e-9 and n < 64
+
+
+def _annulus_brep(tmp_path, r=10.0, ro=12.0):
+    """A 60 x 40 plate with a round hole of radius r at (20, 20) and a circle of radius ro about it drawn on it (the
+    plate cut into an annulus round the hole and the rest), as a .brep."""
+    gmsh = pytest.importorskip("gmsh")
+    gmsh.initialize(["-noenv"], readConfigFiles=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("annulus")
+        occ = gmsh.model.occ
+        rect = occ.addRectangle(0, 0, 0, 60, 40)
+        disk = occ.addDisk(20, 20, 0, r, r)
+        plate, _m = occ.cut([(2, rect)], [(2, disk)])
+        occ.fragment(plate, [(1, occ.addCircle(20, 20, 0, ro))])
+        occ.synchronize()
+        path = tmp_path / "annulus.brep"
+        gmsh.write(str(path))
+    finally:
+        gmsh.finalize()
+    return path
+
+
+def test_a_hole_in_a_narrow_annulus_takes_rings_out_to_its_circle(tmp_path, monkeypatch):
+    """SHMESH-185: a wished ring that would end a strip too thin for a row inside the circle round its hole (on a real
+    part: 2 rings of 22 round a 20 mm hole, 2.3 mm short of its face's round edge, then a full circle of triangles) takes
+    its rows out to that circle, its count the circle's at the face's size; the plan's wish is amended to it, said.
+    A circle a row or more beyond the ring keeps the drawn ring."""
+    from meshpipeline.engines.gmsh import shell_structured as ST
+
+    monkeypatch.setattr(ST, "FILL_ANNULUS", True)      # (off by default: see FILL_ANNULUS)
+    brep = _annulus_brep(tmp_path, ro=17.0)
+    SL.begin({"holes": {"H1": {"rings": 2, "ring_mm": 5.72, "count": 22}}}, brep, 1.0, {"aspect": 4.0})
+    ws, _lines = _washers_on(brep, 3.0)
+    assert len(ws) == 1 and ws[0].fill and abs(ws[0].R - 17.0) < 1e-6
+    w = ws[0]
+    assert w.n % 4 == 0 and abs(2 * math.pi * w.R / w.n - 3.0) <= 0.15 * 3.0      # the circle's count at the size
+    width = (w.R - w.r) / w.rows
+    assert 0.6 <= width / (2 * math.pi * w.r * (w.R / w.r) ** 0.5 / w.n) <= 1.6     # rows near square
+    am = [x for x in SL._NOW["notes"] if x["field"] == "amended"]
+    assert am and am[0]["value"]["count"] == w.n and "rings out to its face's edge" in am[0]["why"]
+    SL.end()
+    # a circle well beyond the ring: the drawn ring, as before
+    far = _annulus_brep(tmp_path, ro=26.0)
+    SL.begin({"holes": {"H1": {"rings": 2, "ring_mm": 5.72, "count": 22}}}, far, 1.0, {"aspect": 4.0})
+    ws, _lines = _washers_on(far, 3.0)
+    assert len(ws) == 1 and not ws[0].fill and ws[0].R < 17.0
+
+
+def test_a_filled_annulus_meshes_with_no_triangles_at_its_circle(tmp_path, monkeypatch):
+    """SHMESH-185 on a whole mesh: a plate with a tube standing round a 20 mm hole (the tube's foot a round feature line
+    8 mm from the rim), rings wished round the hole - the rings go out to the tube's foot, every element round the hole
+    a quad, every wish met (as amended)."""
+    pytest.importorskip("OCP.BRepPrimAPI")
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.BRepTools import BRepTools
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+
+    from meshpipeline.cad import midsurface as ms
+    from meshpipeline.engines.gmsh import shell_adapter as SA
+    from meshpipeline.engines.gmsh import shell_structured as ST
+
+    monkeypatch.setattr(ST, "FILL_ANNULUS", True)
+    T = 2.0
+    shape = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 120.0, 100.0, T).Shape()
+    tube = BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(60, 50, T), gp_Dir(0, 0, 1)), 19.0, 12.0).Shape(),
+                           BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(60, 50, T - 0.01), gp_Dir(0, 0, 1)), 17.0,
+                                                    13.0).Shape()).Shape()
+    shape = BRepAlgoAPI_Fuse(shape, tube).Shape()
+    shape = BRepAlgoAPI_Cut(shape, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(60, 50, -1), gp_Dir(0, 0, 1)), 10.0,
+                                                            T + 2).Shape()).Shape()
+    rec, surf = ms.extract(shape, mm_per_unit=1.0)
+    brep = tmp_path / "midsurface.brep"
+    BRepTools.Write_s(surf, str(brep))
+    req = {"sizes": {"global_mm": 3.0, "min_edge_mm": 1.5, "max_edge_mm": 4.5}}
+    mesh, applied = SA.mesh_shell(brep, rec, mm_per_unit=1.0, requirements=req,
+                                  plan={"holes": {"H1": {"rings": 2, "count": 22, "ring_mm": 5.72}}})
+    xy = np.asarray(mesh.xyz, dtype=float)[:, :2]
+    rad = np.linalg.norm(xy - np.array([60.0, 50.0]), axis=1)
+    near = rad < 21.0
+    assert not any(near[t].any() for t in np.asarray(mesh.trias, dtype=np.int64).reshape(-1, 3))
+    assert applied["layout"]["met"] == 3
+    lines = applied["quality"]["structure"]["hole_list"]
+    assert any(h.get("filled_annulus") and h.get("washer") for h in lines)
+
+
+def test_a_filled_annulus_meets_a_circle_in_uneven_pieces(tmp_path, monkeypatch):
+    """SHMESH-187: the tube round the hole carries two ribs at uneven angles, so the annulus's circle is two arcs whose
+    nodes the faces beyond share and are not evenly spaced - the circle held at the ring's count, its nodes stay put,
+    the spokes turn to meet them (said: fill_twist), every element round the hole a quad."""
+    pytest.importorskip("OCP.BRepPrimAPI")
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.BRepTools import BRepTools
+    from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf
+
+    from meshpipeline.cad import midsurface as ms
+    from meshpipeline.engines.gmsh import shell_adapter as SA
+    from meshpipeline.engines.gmsh import shell_structured as ST
+
+    monkeypatch.setattr(ST, "FILL_ANNULUS", True)
+    T = 2.0
+    shape = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 120.0, 100.0, T).Shape()
+    tube = BRepAlgoAPI_Cut(BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(60, 50, T), gp_Dir(0, 0, 1)), 19.0, 12.0).Shape(),
+                           BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(60, 50, T - 0.01), gp_Dir(0, 0, 1)), 17.0,
+                                                    13.0).Shape()).Shape()
+    shape = BRepAlgoAPI_Fuse(shape, tube).Shape()
+    for deg in (10.0, 150.0):
+        rib = BRepPrimAPI_MakeBox(gp_Pnt(60 + 18.5, 50 - 1.0, T), 14.0, 2.0, 8.0).Shape()
+        turn = gp_Trsf()
+        turn.SetRotation(gp_Ax1(gp_Pnt(60, 50, 0), gp_Dir(0, 0, 1)), math.radians(deg))
+        shape = BRepAlgoAPI_Fuse(shape, BRepBuilderAPI_Transform(rib, turn, True).Shape()).Shape()
+    shape = BRepAlgoAPI_Cut(shape, BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(60, 50, -1), gp_Dir(0, 0, 1)), 10.0,
+                                                            T + 2).Shape()).Shape()
+    rec, surf = ms.extract(shape, mm_per_unit=1.0)
+    brep = tmp_path / "midsurface.brep"
+    BRepTools.Write_s(surf, str(brep))
+    req = {"sizes": {"global_mm": 3.0, "min_edge_mm": 1.5, "max_edge_mm": 4.5}}
+    mesh, applied = SA.mesh_shell(brep, rec, mm_per_unit=1.0, requirements=req,
+                                  plan={"holes": {"H1": {"rings": 2, "count": 22, "ring_mm": 5.72}}})
+    lines = applied["quality"]["structure"]["hole_list"]
+    filled = [h for h in lines if h.get("filled_annulus")]
+    assert filled and filled[0].get("washer") and filled[0].get("fill_twist") is not None, filled
+    xy = np.asarray(mesh.xyz, dtype=float)[:, :2]
+    z = np.asarray(mesh.xyz, dtype=float)[:, 2]
+    near = (np.linalg.norm(xy - np.array([60.0, 50.0]), axis=1) < 17.5) & (z < T)
+    assert not any(near[t].any() for t in np.asarray(mesh.trias, dtype=np.int64).reshape(-1, 3))
+
+
+def _slot_brep(tmp_path, length=25.0, width=12.0, height=24.0):
+    """A 80 x `height` plate with one slot (a rectangle with round ends) at its middle, as a .brep."""
+    gmsh = pytest.importorskip("gmsh")
+    gmsh.initialize(["-noenv"], readConfigFiles=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("slot")
+        occ = gmsh.model.occ
+        rect = occ.addRectangle(0, 0, 0, 80, height)
+        slot = occ.addRectangle(40 - length / 2, height / 2 - width / 2, 0, length, width,
+                                roundedRadius=width / 2 - 1e-3)
+        occ.cut([(2, rect)], [(2, slot)])
+        occ.synchronize()
+        path = tmp_path / "slot.brep"
+        gmsh.write(str(path))
+    finally:
+        gmsh.finalize()
+    return path
+
+
+def test_a_slot_takes_the_rings_the_plan_wishes(tmp_path, monkeypatch):
+    """SHMESH-186: a hole of any shape (a slot's ring follows its rim) takes the layout plan's rings and width where the
+    room holds them (a real 25 mm slot wished two rings had one row a size wide, its own for its room, and triangles
+    at its round ends); with no wish, the mesher's own."""
+    from meshpipeline.engines.gmsh import shell_structured as ST
+
+    monkeypatch.setattr(ST, "LOOP_WISH", True)      # (off by default: see LOOP_WISH)
+    brep = _slot_brep(tmp_path)
+    ws, _lines = _washers_on(brep, 3.0)
+    assert len(ws) == 1 and ws[0].loop is not None
+    own = ws[0].rows
+    SL.begin({"holes": {"H1": {"rings": 2, "ring_mm": 4.5, "count": 32}}}, brep, 1.0, {"aspect": 4.0})
+    ws, _lines = _washers_on(brep, 3.0)
+    assert len(ws) == 1 and ws[0].loop is not None and ws[0].rows == 2
+    assert "as the layout plan asks" in ws[0].info.get("loop_wished", "")
+    assert own == 1          # (6 mm to the plate's sides: one row a size wide of its own)
+
+
+def test_a_big_holes_rings_end_at_the_faces_size(monkeypatch):
+    """MIDMESH-14: a hole past the washer limit that the default plan rings takes the count its outer ring needs (on a
+    real 20 mm hole at 3 mm, 22 round left the outer ring's elements 4.5 mm long and the face met them with a circle
+    of triangles); its rim stays over RIM_LEAST of the size."""
+    from meshpipeline.engines import midmesh_run as MR
+
+    monkeypatch.setattr(MR, "OUTER_COUNT", True)      # (off by default: see OUTER_COUNT)
+
+    draft = {"faces": [{"id": "F1", "default": {"size_mm": 3.0}}],
+             "holes": [{"id": "H1", "face": "F1", "diameter_mm": 20.0, "to_edge_mm": 40.0,
+                        "default": {"rings": 0, "why": "larger than the washer limit (6 element sizes across)"}}]}
+    w = MR.default_plan(draft, "rings")["holes"]["H1"]
+    n, d = w["count"], 20.0
+    outer = 2 * math.pi * (10.0 + w["ring_mm"]) / n
+    assert w["rings"] == 1 and n % 2 == 0 and n > 22         # (SHMESH-191: one ring, the washer)
+    assert outer <= MR.OUTER_MATCH * 3.0 and math.pi * d / n >= MR.RIM_LEAST * 3.0
