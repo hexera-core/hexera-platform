@@ -76,6 +76,69 @@ MATERIAL_WORDS = {"aluminium": "Aluminium", "steel": "Steel", "stainless_steel":
 SOL = {"modal": "SOL 103", "static": "SOL 101", "buckling": "SOL 105", "frequency_response": "SOL 111",
        "random": "SOL 111 + RANDPS", "thermal": "SOL 153"}
 
+# #
+# WHAT THE SOLVER FILE REALLY CARRIES (NOTE-spec11): a piece of the model that lives only in the deck (the bolts, the
+# supports, the loads, the analysis, the materials) is "applied" only when the deck writer writes it into the file the
+# user downloads. Until then its row says plainly that it is not in the file, and no sentence says the file joins the
+# bodies. One set below is the truth for the card, the reader and the result alike.
+# #
+
+RULE_IN_FILE = "NOTE-spec11"
+#: the deck pieces a spec can ask for, as the card names them
+DECK_PIECES = ("bolts", "contact", "supports", "gravity", "forces", "loads", "analysis", "materials")
+#: the pieces the Nastran deck writer writes into the delivered file today
+DECK_WRITTEN: frozenset[str] = frozenset()
+#: why a piece is not in the file yet, in plain words (the card's "Not possible yet" reason)
+NOT_IN_FILE = {
+    "bolts": "not in the solver file yet - it holds the mesh only, so these parts are not joined in it",
+    "contact": "not in the solver file yet - it holds the mesh only, so these parts are not joined in it",
+    "supports": "not in the solver file yet - it holds the mesh only; add the supports before you solve",
+    "gravity": "not in the solver file yet - it holds the mesh only; add the load before you solve",
+    "forces": "not in the solver file yet - it holds the mesh only; add the load before you solve",
+    "loads": "not in the solver file yet - it holds the mesh only; add the load before you solve",
+    "analysis": "not in the solver file yet - it holds the mesh only; add the solution cards before you solve",
+    "materials": "not in the solver file yet - each part names a material number for you to fill in",
+}
+#: what each piece is called in a sentence
+PIECE_WORDS = {"bolts": "the bolts", "contact": "the contact", "supports": "the supports", "gravity": "the gravity load",
+               "forces": "the forces", "loads": "the loads", "analysis": "the analysis", "materials": "the materials"}
+
+
+def in_file(piece: str | None) -> bool:
+    """Whether the delivered solver file carries this deck piece (NOTE-spec11). None (not a deck piece) is True."""
+    return piece is None or piece in DECK_WRITTEN
+
+
+def pieces_of(path: str, value: Any = None) -> list[str]:
+    """The deck pieces one setting asks for ("connections" with a bolt -> bolts; "loads" with gravity -> gravity;
+    "options.modes" -> analysis; "bodies.<id>.material" -> materials). A bonded join is a mesh tie, not a deck piece."""
+    p = _path(path)
+    if not p:
+        return []
+    rows = value if isinstance(value, list) else [value] if isinstance(value, Mapping) else []
+    if p[0] == "connections":
+        kinds = {str(r.get("kind")) for r in rows if isinstance(r, Mapping)} if len(p) == 1 else {"bolt"}
+        return [x for k, x in (("bolt", "bolts"), ("contact", "contact")) if k in kinds]
+    if p[0] == "constraints":
+        return ["supports"] if (rows or len(p) > 1) else []
+    if p[0] == "loads":
+        kinds = {str(r.get("kind")) for r in rows if isinstance(r, Mapping)}
+        return sorted({"gravity" if k == "grav" else "forces" if k == "force" else "loads" for k in kinds}) or (
+            ["loads"] if len(p) > 1 else [])
+    if p[0] == "analysis":
+        return ["analysis"] if value else []
+    if p[0] == "options" and len(p) == 2 and p[1] in ("modes", "freq_max_hz"):
+        return ["analysis"]
+    if p[0] == "bodies" and len(p) == 3 and p[2] == "material" and value not in (None, ""):
+        return ["materials"]
+    return []
+
+
+def not_in_file(pieces: Iterable[str]) -> str:
+    """The plain reason a row is not in the file yet ("" when every piece is written)."""
+    missing = [x for x in pieces if not in_file(x)]
+    return NOT_IN_FILE[missing[0]] if missing else ""
+
 
 def empty() -> dict:
     """A spec nobody has said anything into: every route runs exactly as before (NOTE-9)."""
@@ -725,32 +788,49 @@ def analysis_line(spec: Mapping) -> str:
     return " + ".join(ANALYSIS_WORDS.get(a, a) for a in spec.get("analysis") or []) or ""
 
 
+NOT_IN_FILE_LINE = " - not in the file yet"
+
+
 def deck_lines(spec: Mapping, names: Mapping[str, str] | None = None) -> list[str]:
-    """What the Nastran deck will carry beyond the mesh, one plain line each (the panel's "Written to the deck")."""
+    """What the Nastran file carries beyond the mesh, one plain line each (the panel's "The solver file"); a line the
+    writer does not write yet ends "- not in the file yet" (NOTE-spec11), never listed as written."""
     out: list[str] = []
+
+    def line(text: str, pieces: Iterable[str]) -> None:
+        out.append(text + ("" if not not_in_file(pieces) else NOT_IN_FILE_LINE))
+
     bolts = [c for c in spec.get("connections") or [] if c.get("element") == "CBUSH"]
     if bolts:
-        out.append(f"CBUSH spring at each bolt hole on {len(bolts)} join{'s' if len(bolts) != 1 else ''} "
-                   "(forces and moments read per bolt)")
+        line(f"CBUSH spring at each bolt hole on {len(bolts)} join{'s' if len(bolts) != 1 else ''} "
+             "(forces and moments read per bolt)", ["bolts"])
     for c in spec.get("constraints") or []:
-        out.append(("RBE2 from the bolt holes to one central node, SPC " + str(c.get("dofs")) + " there")
-                   if c.get("via") == "rbe2" else f"SPC {c.get('dofs')} at {_where(c.get('at'), spec, names)}")
+        line(("RBE2 from the bolt holes to one central node, SPC " + str(c.get("dofs")) + " there")
+             if c.get("via") == "rbe2" else f"SPC {c.get('dofs')} at {_where(c.get('at'), spec, names)}", ["supports"])
     for load in spec.get("loads") or []:
         if load.get("kind") == "grav":
             axes = load.get("axes") or []
-            out.append(f"GRAV {float(load.get('g') or 1.0):g} g along {', '.join(a.upper() for a in axes)}"
-                       + (" - one subcase each" if load.get("separate_subcases") and len(axes) > 1 else ""))
+            line(f"GRAV {float(load.get('g') or 1.0):g} g along {', '.join(a.upper() for a in axes)}"
+                 + (" - one subcase each" if load.get("separate_subcases") and len(axes) > 1 else ""), ["gravity"])
     for a in spec.get("analysis") or []:
-        out.append(f"{SOL.get(a, a)} ({ANALYSIS_WORDS.get(a, a).lower()})")
+        line(f"{SOL.get(a, a)} ({ANALYSIS_WORDS.get(a, a).lower()})", ["analysis"])
     for key, v in (spec.get("options") or {}).items():
         if key in OPTION_ACTIONS:
-            out.append(OPTION_ACTIONS[key][1]["deck"](v))
+            line(OPTION_ACTIONS[key][1]["deck"](v), pieces_of(f"options.{key}", v))
     mats = sorted({str(b.get("material")) for b in (spec.get("bodies") or {}).values() if b.get("material")})
     if mats:
-        out.append("MAT1 " + ", ".join(MATERIAL_WORDS.get(m, m) for m in mats))
+        line("MAT1 " + ", ".join(MATERIAL_WORDS.get(m, m) for m in mats), ["materials"])
     return out
 
 
+def _deck_status(pieces: Iterable[str]) -> dict:
+    """NOTE-spec11: a row whose pieces are not all in the solver file is "not possible yet", saying so."""
+    why = not_in_file(pieces)
+    return {"status": "not_possible", "why": why} if why else {}
+
+
+#: a count across one feature: kept and shown, no mesher lane places it yet
+ACROSS_FEATURE_WHY = ("kept in your model's settings; the mesher has no count for one feature yet, so the size there "
+                      "comes from your other sizes")
 HEX_NEXT_BEST = "meshed with 10-node tetrahedra - an all-hex mesh of a milled body is not built yet"
 SHELL_ORDER_NEXT_BEST = "written as first-order shells (CQUAD4 / CTRIA3) - second-order shells are not written yet"
 SOLID_ORDER_NEXT_BEST = "meshed with 10-node tetrahedra - 4-node ones are too stiff to trust"
@@ -809,15 +889,17 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
     an = list(spec.get("analysis") or [])
     for a in an:
         add("model", [], f"{ANALYSIS_WORDS.get(a, a)} analysis ({SOL.get(a, a)})", "analysis", source=src("analysis"),
-            remove={"path": "analysis", "value": [x for x in an if x != a]})
+            **_deck_status(["analysis"]), remove={"path": "analysis", "value": [x for x in an if x != a]})
     for key, v in (spec.get("options") or {}).items():
         if key in OPTION_ACTIONS:
             name, a = OPTION_ACTIONS[key]
             add("model", [], a["row"](v), name, source="clicked" if f"options.{key}" in edits else "said",
+                **(_deck_status(pieces_of(f"options.{key}", v)) if key != "elements_across"
+                   else {"status": "next_best", "why": ACROSS_FEATURE_WHY}),
                 remove={"path": f"options.{key}", "value": None})
     loads = list(spec.get("loads") or [])
     for i, load in enumerate(loads):
-        add("model", [], load_line(load), "loads", source=src("loads"),
+        add("model", [], load_line(load), "loads", source=src("loads"), **_deck_status(pieces_of("loads", [load])),
             remove={"path": "loads", "value": _without(loads, [i])})
     if spec.get("shell_elements"):
         add("model", [], "Quad shells" if spec["shell_elements"] == "quads" else "Triangle shells", "shell_elements",
@@ -833,6 +915,7 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
         how = {"CBUSH": ", each bolt a CBUSH spring", "RBE2": ", each joint an RBE2",
                "MPC": ", tied"}.get(str(element), f", {element}" if element else "")
         add("model", [], f"{word} joins between touching parts: {n}{how}", "connections", source=src("connections"),
+            **_deck_status(pieces_of("connections", [conns[i] for i in idx])),
             remove={"path": "connections", "value": _without(conns, idx)})
     cons = list(spec.get("constraints") or [])
     places = spec.get("places") or {}
@@ -857,7 +940,7 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
         what = (f"Held ({dofs}) at one centre node, RBE2 to the bolts" if c.get("via") == "rbe2" and m
                 else f"Held ({dofs}) at each bolt" if m and m.group(1) == "bolts_of" else constraint_line(c, spec, nm))
         add(kind, [place], what, "constraints", source=src("constraints"), edit=ways, name=pname,
-            remove={"path": "constraints", "value": _without(cons, [i])})
+            **_deck_status(["supports"]), remove={"path": "constraints", "value": _without(cons, [i])})
     # each body: one row per setting, shared settings once
     route = mesh_as(spec)
     shared: dict[tuple, dict] = {}
@@ -887,7 +970,8 @@ def requirements(spec: Mapping, *, parts: Iterable[Mapping] = (), names: Mapping
         eff = t or route
         if b.get("material"):
             body(pid, "material", MATERIAL_WORDS.get(str(b["material"]), str(b["material"]).capitalize()),
-                 b["material"], source=own("material"), edit={"kind": "material"})
+                 b["material"], source=own("material"), edit={"kind": "material"},
+                 **_deck_status(pieces_of(f"bodies.{pid}.material", b["material"])))
         if b.get("thickness_mm") is not None:
             body(pid, "thickness", f"Wall {_mm(b['thickness_mm'])}", b["thickness_mm"], source=own("thickness_mm"),
                  edit={"kind": "thickness"})
@@ -958,7 +1042,7 @@ def _gap(spec: Mapping, sets: list[Mapping]) -> str:
                 return SHELL_ORDER_NEXT_BEST
             if p[2] == "element_order" and v == 1 and t in ("solid", "solid_hex"):
                 return SOLID_ORDER_NEXT_BEST
-    return ""
+    return not_in_file(x for s in sets for x in pieces_of(str(s.get("path") or ""), s.get("value")))
 
 
 def _brief_edit(spec: Mapping, sets: list[Mapping]) -> dict | None:
@@ -1018,7 +1102,7 @@ def _brief_requirements(spec: Mapping, *, parts: Iterable[Mapping], names: Mappi
         sets = list(r.get("set") or [])
         gap = _gap(spec, sets) if status == "applied" else ""
         if gap:
-            status, why = "next_best", gap
+            status, why = ("not_possible" if gap in NOT_IN_FILE.values() else "next_best"), gap
         if status == "applied" and not sets:
             status, why = "not_possible", NO_SETTING_WHY        # said to be done, but nothing does it: never faked
         if status in ("next_best", "not_possible") and not why:
@@ -1102,7 +1186,7 @@ def read(workspace: Any) -> dict | None:
     return clean(got) if isinstance(got, Mapping) else None
 
 
-__all__ = ["ACTIONS", "OPTION_ACTIONS", "read_options", "requirements", "ANALYSES", "FILE", "RULE_EDITS", "RULE_SAID", "RULE_SPEC", "TREATMENTS", "analysis_line", "body_line",
+__all__ = ["ACTIONS", "DECK_PIECES", "DECK_WRITTEN", "NOT_IN_FILE", "OPTION_ACTIONS", "in_file", "not_in_file", "pieces_of", "read_options", "requirements", "ANALYSES", "FILE", "RULE_EDITS", "RULE_SAID", "RULE_SPEC", "TREATMENTS", "analysis_line", "body_line",
            "clean", "connection_line", "constraint_line", "deck_lines", "edits_overtaken", "empty", "face_sizes",
            "get_at", "kept_solid", "left_out", "load_line", "mesh_as", "per_body", "read", "said_anything", "set_at",
            "treatments", "view", "with_edits", "write"]

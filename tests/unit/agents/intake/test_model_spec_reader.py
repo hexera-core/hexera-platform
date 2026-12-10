@@ -64,7 +64,9 @@ def test_the_satellite_spec_read_verbatim():
     assert spec["loads"] == [{"kind": "grav", "g": 1.0, "axes": ["x", "y", "z"], "separate_subcases": True}]
     # every ask told back, none dropped, no question needed
     said = spec["said"]
-    assert len(said) == 6 and [s["status"] for s in said].count("applied") == 5
+    # NOTE-spec11: an ask that sets bolts, supports, loads or the analysis is applied only when the file carries it
+    in_deck = [s for s in said if s["status"] != "applied" and "solver file" in s["why"]]
+    assert len(said) == 6 and len(in_deck) + [s["status"] for s in said].count("applied") == 5
     hexed = next(s for s in said if "hex" in s["text"])
     assert hexed["status"] == "next_best" and "10-node tetrahedra" in hexed["why"]       # told from the start
     assert any("RBE2" in s["applied_as"] and "two ways" in s["applied_as"] for s in said)
@@ -209,7 +211,8 @@ def test_a_new_kind_is_one_registry_entry():
     assert spec["options"] == {"modes": 12, "freq_max_hz": 2000.0}
     assert MS.clean(spec)["options"] == spec["options"]
     assert MS.clean({"options": {"modes": -3, "colour": "red"}})["options"] == {}
-    assert "EIGRL: the first 12 modes" in MS.deck_lines(spec) and "EIGRL: modes up to 2000 Hz" in MS.deck_lines(spec)
+    lines = [line.removesuffix(MS.NOT_IN_FILE_LINE) for line in MS.deck_lines(spec)]
+    assert "EIGRL: the first 12 modes" in lines and "EIGRL: modes up to 2000 Hz" in lines
     assert {r["what"] for r in MS.requirements(spec)} >= {"First 12 modes", "Modes up to 2000 Hz"}
     for name, a in MS.ACTIONS.items():
         assert a["field"] and a["hook"], name

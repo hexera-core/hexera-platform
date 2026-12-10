@@ -18,6 +18,7 @@ words = [{"text": "...", "faces": [{"id": "Part_2_Face_7", "label": "Face 7"}]},
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -310,6 +311,26 @@ def _said(text: str, applied: str, status: str = "applied", why: str = "") -> di
     return {"text": text, "applied_as": applied, "status": status, "why": why}
 
 
+def _deck_view(spec: Mapping) -> dict[str, str]:
+    """The deck-only parts of a draft, each as comparable text (NOTE-spec11: what one ask changed of them)."""
+    opts = spec.get("options") or {}
+    return {"connections": json.dumps(spec.get("connections") or [], sort_keys=True, default=str),
+            "constraints": json.dumps(spec.get("constraints") or [], sort_keys=True, default=str),
+            "loads": json.dumps(spec.get("loads") or [], sort_keys=True, default=str),
+            "analysis": json.dumps(spec.get("analysis") or []),
+            **{f"options.{k}": json.dumps(opts.get(k)) for k in ("modes", "freq_max_hz")},
+            **{f"bodies.{k}.material": json.dumps((b or {}).get("material"))
+               for k, b in (spec.get("bodies") or {}).items()}}
+
+
+def _deck_gap(before: Mapping[str, str], spec: Mapping) -> str:
+    """NOTE-spec11: why what one ask set is not all in the solver file ("" when it is, or it set no deck piece)."""
+    now = _deck_view(spec)
+    pieces = [x for path, v in now.items() if before.get(path, "null") != v
+              for x in MS.pieces_of(path, MS.get_at(spec, path))]
+    return MS.not_in_file(pieces)
+
+
 def _treat(spec: dict, named: set[str], ids: Iterable[str], treatment: str) -> None:
     """A body's treatment; an element order said for what it was before (shells, say) goes with the old treatment. A
     body left out stays out unless these words name it ("use tets" after "the casing should not be meshed")."""
@@ -416,6 +437,7 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
                 continue
             done: list[str] = []
             next_best = ""
+            deck_before = _deck_view(spec)
             low = ask.lower()
             named_now = set(B.named(ask, faces))
             # the bodies this ask is about: an "except" clause splits the general from the exception
@@ -546,6 +568,7 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
                 bolts = [c for c in spec["connections"] if c["kind"] == "bolt"]
                 if _SPRING.search(ask) and bolts:
                     done.append(f"each bolt a CBUSH spring ({len(bolts)} joins)")
+                    next_best = next_best or MS.not_in_file(["bolts"])      # NOTE-spec11: the bolts' own ask
                 elif pairs and not _SPC.search(ask):
                     done.append(f"bolted joins between {_list(sorted({x for p in pairs for x in p}), spec, B)} "
                                 f"({len(pairs)})")
@@ -644,6 +667,8 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
                 if key == "elements_across":
                     from meshpipeline.agents.intake.brief_reader import ACROSS_WHY
                     next_best = next_best or ACROSS_WHY
+            # NOTE-spec11: what this ask set that lives only in the deck is not "applied" until the file carries it
+            next_best = next_best or (_deck_gap(deck_before, spec) if done else "")
             if done and _HEX.search(ask) and any(v == "solid_hex" for v in MS.treatments(spec).values()):
                 # NOTE-spec2: no all-hex mesher yet - the next best is said now, not only after the run
                 spec["said"].append(_said(ask, "; ".join(done), "next_best", HEX_WHY))

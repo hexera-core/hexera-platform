@@ -559,6 +559,11 @@ def placed(rows: list[dict]) -> list[dict]:
             r["status"], r["why"] = "next_best", CLICK_WHY
         if any(str(s.get("path")) == "options.elements_across" for s in r.get("set") or []) and r["status"] == "applied":
             r["status"], r["why"] = "next_best", ACROSS_WHY
+        # NOTE-spec11: a row whose settings live only in the deck is not applied until the file carries them
+        gap = MS.not_in_file(x for s in r.get("set") or [] for x in MS.pieces_of(str(s.get("path") or ""),
+                                                                                    s.get("value")))
+        if gap and r["status"] == "applied":
+            r["status"], r["why"] = "not_possible", gap
     return rows
 
 

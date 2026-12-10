@@ -2,7 +2,8 @@
 # solid (hex) or left out ("shell everything except the bottom plate, keep it solid"). The shell bodies are mid-surfaced
 # and meshed by the shell run's own path; the solid bodies are meshed by the FEA solid path in the same model, with one
 # numbering; a solid body bonded to a shell body is tied to it by the mixed route's join (SHLINK-4); bodies that are
-# bolted or in contact are not tied - the deck's connections join them. Left-out bodies are not meshed. Every file the
+# bolted or in contact are not tied - only joins written into the solver file join them (NOTE-spec11: never said
+# joined when the file does not join them). Left-out bodies are not meshed. Every file the
 # shell run writes is written, under the shell's names, and what was asked against what was made is kept for the result.
 # Boundaries: runs inside the shell run's own process (engines/shell_run.run hands over when the workspace's spec keeps a
 # body solid or leaves one out). Deterministic, no model, no store. One body that cannot be meshed as asked is mended
@@ -36,7 +37,9 @@ ORDER_NEXT_BEST = ("First-order elements were asked for {names}: the solid is me
 SHELL_ORDER_NEXT_BEST = ("Second-order shells were asked for {names}: they are first-order (CQUAD4 / CTRIA3), the only "
                          "shell elements written today.")
 LEFT_OUT_WORDS = "{names} left out of the mesh, as asked."
-NOT_TIED_WORDS = ("{names} not tied to the shells: they are bolted or in contact, so the deck's connections join them.")
+#: NOTE-spec11: a bolted or contact body is not tied, and the file does not join it until its joins are written
+NOT_TIED_WORDS = ("{names} not tied to the shells, as {they} bolted or in contact. Those joins are not in the solver "
+                  "file yet, so the file does not join {them}: add them before you solve.")
 TIED_WORDS = "{names} tied to the shells where they meet ({ties:,} ties)."
 SOLID_FAILED = ("{names} could not be meshed as a solid ({why}); {it} is meshed as a shell with the rest instead.")
 
@@ -281,7 +284,8 @@ def _joined(shell, solid, p: dict, spec, solids: list, ids: list[str], mm_per_un
     tie_to = _ties_allowed(spec, p["solid"], p["shell"])
     loose = [s for s in p["solid"] if s not in tie_to]
     if loose:
-        told.append(NOT_TIED_WORDS.format(names=_names(loose, nm)))
+        told.append(NOT_TIED_WORDS.format(names=_names(loose, nm), they="it is" if len(loose) == 1 else "they are",
+                                          them="it" if len(loose) == 1 else "them"))
     if tie_to:
         from meshpipeline.cad import fea_assembly as FA
         cut = [f for s in tie_to for f in FA._faces(_scaled([solids[ids.index(s)]], mm_per_unit)[0])]
