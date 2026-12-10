@@ -105,6 +105,10 @@ CONDITIONS_CHOICES = (("OK", "OK"), ("Resolve the wall (y⁺ ≈ 1)", "Resolve t
 #: flow-kind authority's own words (FLOW-4), one string in one place. Whatever its buttons send is
 #: read back there as the user's stated words (FLOW-1).
 FLOW_KIND_QUESTION = _fk.QUESTION
+#: the question now and the words it was asked in before (render first, 10 Dec)
+FLOW_KIND_ASKED = (_fk.QUESTION, *_fk.EARLIER_QUESTIONS)
+#: (no longer drawn - render first, 10 Dec: the question is a plain sentence - but a press in an earlier conversation
+#: still reads back as the words it sent)
 FLOW_KIND_CHOICES = (("Through the inside", "The flow goes through the inside"),
                      ("Around the outside", "The flow goes around the outside"))
 
@@ -141,8 +145,7 @@ def step_choices(reply: Any) -> list[dict]:
     t = str(reply or "").strip()
     if is_conditions_question(t):
         return [{"label": label, "send": send, "soon": False} for label, send in CONDITIONS_CHOICES]
-    if _ends_with(t, FLOW_KIND_QUESTION):
-        return [{"label": label, "send": send, "soon": False} for label, send in FLOW_KIND_CHOICES]
+    # (through or around: one plain sentence, no buttons - render first, 10 Dec)
     return []
 
 
@@ -202,7 +205,8 @@ def step_of(text: Any) -> tuple[str, ...]:
             else (ANSWER, FLOW_QUESTION)
     lines = [(q, PURPOSE_CLARIFY) for q in pm.QUESTIONS.values()]
     from meshpipeline.agents.intake.approval import REPAIR_PROCEED_ASK
-    lines += [(FLOW_KIND_QUESTION, FLOW_KIND), (pm.ANALYSIS_QUESTION, ANALYSIS), (plan_line(), PLAN),
+    lines += [(q, FLOW_KIND) for q in FLOW_KIND_ASKED]
+    lines += [(pm.ANALYSIS_QUESTION, ANALYSIS), (plan_line(), PLAN),
               (REPAIR_PROCEED_ASK, PLAN)]
     for line, step in lines:
         if t == line:
@@ -591,6 +595,26 @@ def _flow_words(messages) -> list[str]:
     return [t for t in _users(messages) if t in mine or (t not in skip and not asks_something(t))]
 
 
+def _short_answers_spelled_out(messages) -> list:
+    """RENDER FIRST (10 Dec): the through-or-around question is a plain sentence, so its answer may be as short as
+    "around" or "inside". Right after the question such an answer stands for the full words it means (what the old
+    buttons sent), so a reload reads it as the turn did; anywhere else it says nothing about a flow."""
+    out: list = []
+    asked = False
+    for m in messages or ():
+        if isinstance(m, Mapping) and m.get("role") == "user":
+            text = str(m.get("content") or "")
+            if asked and _fk.words_reading(text).tier != "said":
+                short = _fk.answer_reading(text)
+                if short.tier == "said":
+                    m = {**m, "content": FLOW_KIND_CHOICES[0 if short.kind == _fk.INTERNAL else 1][1]}
+            asked = False
+        elif isinstance(m, Mapping) and m.get("role") == "assistant":
+            asked = any(q in str(m.get("content") or "") for q in FLOW_KIND_ASKED)
+        out.append(m)
+    return out
+
+
 def stated_flow_kind(facts: dict, messages: Iterable[Any]) -> dict | None:
     """A FLOW THE USER STATED BEATS THE STORED VERDICT (FLOW-1): the latest of the user's messages that
     states where the fluid goes - a button of the flow-kind question, or their own words at any time - is
@@ -599,7 +623,7 @@ def stated_flow_kind(facts: dict, messages: Iterable[Any]) -> dict | None:
     record = facts.get("flow_kind") if isinstance(facts, dict) else None
     if not isinstance(record, dict):
         return None
-    for text in reversed(_flow_words(messages)):
+    for text in reversed(_flow_words(_short_answers_spelled_out(messages))):
         if _fk.words_reading(text).tier == "said":
             return _fk.answer(record, facts, text)
     return None
@@ -632,7 +656,7 @@ def flow_kind_question_due(messages: Iterable[Any], record: dict) -> bool:
         return False
     reading = pm.reading_for(msgs)
     return (reading.route == pm.ROUTE_FLOW and not reading.topology and not latest_declaration(msgs)
-            and not any(m.get("role") == "assistant" and _ends_with(m.get("content"), FLOW_KIND_QUESTION)
+            and not any(m.get("role") == "assistant" and any(_ends_with(m.get("content"), q) for q in FLOW_KIND_ASKED)
                         for m in msgs))
 
 
@@ -961,7 +985,7 @@ def route_question(text: Any) -> bool:
 
     t = str(text or "")
     return any(q and q in t for q in ("What are you meshing this for?", pm.DOMAIN_QUESTION, pm.ANALYSIS_QUESTION,
-                                      FLOW_KIND_QUESTION))
+                                      *FLOW_KIND_ASKED))
 
 
 #: the rule an answer to a route question is kept as a note by

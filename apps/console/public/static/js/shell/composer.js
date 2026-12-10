@@ -266,6 +266,13 @@ export async function watchGeometryCheck(sessionId) {
   // own panel (an ECXML file) still holds the box until it is answered
   const routed = (d) => (d.thermal ? d : { ...d, go: true });
   const holds = () => stageKind === "thermal";
+  // a flow screen goes on once the part is named and the chat has nothing waiting on the user (through or around)
+  const pace = (d) => {
+    if (!stage || stageKind !== "flow" || !stage.hold || !d) return;
+    if (d.status !== "ready" || d.named === false) stage.hold("naming");
+    else if (d.ask && d.ask.reply) stage.hold("ask");
+    else stage.goOn();
+  };
   // THE WAY ON when a step gave up: the scout when the part was never measured, the naming when
   // it was. The watch goes on, so the fresh result lands where the old one would have.
   const retryFn = async (step) => { const d = await retryGeometryCheck(sessionId, step); told = ""; return d; };
@@ -361,7 +368,7 @@ export async function watchGeometryCheck(sessionId) {
       stageKind = kindOf(d);
       stage = _stage = await deps.geometryCheck(sessionId, routed(d), confirmFn, retryFn);
       if (stage === null) stageFailed = true;
-      noteStageOpen(!!stage && holds());
+      noteStageOpen(!!stage && holds()); pace(d);
     }
     // RENDER FIRST (Areen, 10 Dec): THE PART IS DRAWN THE MOMENT IT IS MEASURED, before anything is said - no
     // question first. The chat stays open and a click on the part picks a face; the words then open the stage for
@@ -414,7 +421,7 @@ export async function watchGeometryCheck(sessionId) {
         stage = _stage = await deps.geometryCheck(sessionId, routed(d), confirmFn, retryFn);   // null: cannot draw
         if (stage === null) stageFailed = true;                               // the card stands in
         // the part is on the stage (a preview while a big file is still measured): a thermal panel holds the box
-        else noteStageOpen(holds());
+        else { noteStageOpen(holds()); pace(d); }
       }
       if (stage) safeUpdate(stage, d);       // the banner: waiting on the chat, the unit, or the naming
       else if (stageFailed) deps.geometryCard(d);   // the card's Proceed follows the unit, in place
@@ -439,7 +446,7 @@ export async function watchGeometryCheck(sessionId) {
         if (stage) safeUpdate(stage, d);
         else if (!readySeen) {
           stageKind = kindOf(d); stage = _stage = await deps.geometryCheck(sessionId, routed(d), confirmFn, retryFn); }
-        if (stage) noteStageOpen(holds());
+        if (stage) { noteStageOpen(holds()); pace(d); }
         else if (isHeld()) releaseHold();
       }
       // THROUGH OR AROUND, still undecided once the part is named (FLOW-4): the server asked its one question,
@@ -447,9 +454,8 @@ export async function watchGeometryCheck(sessionId) {
       // (asked once: the watch goes on below, and the same question is never said twice)
       if (d.ask && d.ask.reply && d.ask.reply !== askedOnce) {
         askedOnce = d.ask.reply; deps.chat("assistant", d.ask.reply); deps.choices(d.ask.choices || [], sendText);
-        if (stage && stage.waitForAnswer) stage.waitForAnswer();   // the screen goes on once the chat answers it
       }
-      readySeen = true;
+      readySeen = true; pace(d);
       if (!waitingFull && !fullDone) { fullDone = true; shellSig = shellSigOf(d); }
       // THE WATCH GOES ON UNTIL PROCEED. An FEA stage waits on its shell check and its size line (dev, 7 Nov; WORD-
       // tmp2) - and any open stage can still be the wrong analysis: the user may say "fea" (or "CFD") in the chat

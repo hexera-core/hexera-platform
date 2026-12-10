@@ -102,6 +102,21 @@ def test_the_go_question_is_one_plain_sentence_answered_in_the_users_own_words(a
     assert pm.reading_for(said).route == route
 
 
+@pytest.mark.parametrize("answer,kind", [("through it", "internal"), ("around it", "external"),
+                                         ("it flows through the inside", "internal"), ("around", "external"),
+                                         ("Inside.", "internal"), ("outside", "external")])
+def test_through_or_around_is_a_sentence_answered_in_plain_words(answer, kind):
+    # "CFD" alone: the one question is a sentence with no buttons, and the user's own words answer it
+    from meshpipeline.agents.intake import flow
+    from meshpipeline.application import flow_kind as fk
+    assert pm.choices_for(flow.FLOW_KIND_QUESTION) == []
+    got = fk.answer_reading(answer)
+    assert got.tier == "said" and got.kind == kind, got
+    # the short answer reads as one only beside the question: alone, "around" says nothing about a flow
+    if answer in ("around", "outside", "Inside."):
+        assert fk.words_reading(answer).tier != "said"
+
+
 @pytest.mark.parametrize("words,route,kind", [("FEA on this", pm.ROUTE_FEA, ""),
                                               ("internal CFD", pm.ROUTE_FLOW, "internal"),
                                               ("external CFD", pm.ROUTE_FLOW, "external")])
