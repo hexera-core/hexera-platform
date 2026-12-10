@@ -393,3 +393,16 @@ def test_hole_rings_build_an_o_grid_box_round_the_hole_when_the_box_is_clean():
     res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
     assert res.ok and res.frozen_ok and "box-in-box" in res.note and "0 triangles in the block" in res.note, res.note
     assert res.after["trias"] == 0 and res.limits_after["past"] <= res.limits_before["past"], res.note
+
+
+class _SplitAt5(RT.PlaneSurface):
+    def faces_at(self, P):
+        return (np.atleast_2d(P)[:, 0] > 5.0).astype(np.int64) + 1
+
+
+def test_a_hole_where_two_faces_meet_keeps_its_rim_whole():
+    mesh = _holed_plate()
+    rim = [int(np.argmin(np.linalg.norm(mesh.xyz - (5.0, 5.0, 0.0), axis=1)))]
+    res = RT.apply_tool(mesh, _SplitAt5((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
+    assert res.ok and res.frozen_ok, res.note
+    assert "not a whole loop" not in res.note
