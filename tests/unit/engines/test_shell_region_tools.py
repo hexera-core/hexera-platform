@@ -337,3 +337,42 @@ def test_a_region_of_two_pieces_is_redone_piece_by_piece_and_a_collapsed_flat_ma
     assert "collapsed" in RT._flat_bad(flat)
     assert "crosses" in RT._flat_bad([[(0, (0.0, 0.0)), (1, (3.0, 1.0)), (2, (3.0, 0.0)), (3, (0.0, 2.0))]])
     assert RT._flat_bad([[(0, (0.0, 0.0)), (1, (1.0, 0.0)), (2, (1.0, 1.0)), (3, (0.0, 1.0))]]) == ""
+
+
+class _Cylinder:
+    """A cylinder of radius R round the y axis: the mid-surface of a bent plate."""
+
+    def __init__(self, R):
+        self.R = R
+
+    def project(self, P):
+        P = np.atleast_2d(np.asarray(P, dtype=float))
+        r = np.hypot(P[:, 0], P[:, 2])
+        out = P.copy()
+        out[:, 0] *= self.R / r
+        out[:, 2] *= self.R / r
+        return out
+
+    def faces_at(self, P):
+        return np.ones(len(np.atleast_2d(P)), dtype=np.int64)
+
+
+def test_a_result_standing_further_off_the_surface_than_the_old_elements_is_never_ok(monkeypatch):
+    R, n = 5.0, 8
+    xyz = np.asarray([(R * np.sin(i / R), j, R * np.cos(i / R)) for j in range(5) for i in range(n + 1)])
+
+    def v(i, j):
+        return j * (n + 1) + i
+    quads = [[v(i, j), v(i + 1, j), v(i + 1, j + 1), v(i, j + 1)] for j in range(4) for i in range(n)]
+    k = len(quads)
+    mesh = ShellMesh(xyz=xyz, quads=np.asarray(quads, dtype=np.int64), trias=np.zeros((0, 3), dtype=np.int64),
+                     wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+    block = [j * n + i for j in (1, 2) for i in (3, 4)]          # (2 x 2 quads, 2 mm across a 5 mm radius)
+
+    def merge(m, cad, args):                                     # (one big quad over the four: its middle sags)
+        out, new, remap = RT._rebuild(m, frozenset(block), np.zeros((0, 3)), [[v(3, 1), v(5, 1), v(5, 3), v(3, 3)]], [])
+        return RT.ToolResult(True, out, touched=new, note="merged")
+    monkeypatch.setitem(RT.REGION_TOOLS, "_merge", {"description": "", "args": {"region": {}}, "run": merge})
+    res = RT.apply_tool(mesh, _Cylinder(R), "_merge", {"region": block})
+    assert not res.ok and "old ones stood" in res.note, res.note
+    assert res.mesh is mesh

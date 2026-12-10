@@ -425,6 +425,9 @@ FREE_SMOOTH_ROUNDS = 5
 RING_NARROW = 0.6
 #: a result whose elements stand off the mid-surface by more than this share of their size is refused
 GAP_REFUSE = 0.2
+#: ... and never further off than the old elements there stood (times GAP_KEEP), unless within GAP_SMALL of their size
+GAP_KEEP = 1.25
+GAP_SMALL = 0.02
 
 
 def split_region(mesh: ShellMesh, region, p0_xyz, p1_xyz) -> tuple[Region, Region]:
@@ -2548,6 +2551,17 @@ def _per_face(mesh: ShellMesh, cad, name: str, args: dict, reg: frozenset[int], 
     return ToolResult(True, out, touched=touched, frozen_ok=frozen_ok, note=head + ": " + " | ".join(notes))
 
 
+def _gap_was(mesh: ShellMesh, cad, out: ShellMesh, touched, h: float) -> float:
+    """How far off the mid-surface the INPUT mesh's elements stood where the new ones lie (their centres within one
+    element size of a new element's centre): the gap a result is held to."""
+    from scipy.spatial import cKDTree
+    co, ci = _conn(out), _conn(mesh)
+    Cn = np.asarray([out.xyz[co[e]].mean(axis=0) for e in touched])
+    Ci = np.asarray([mesh.xyz[c].mean(axis=0) for c in ci])
+    near = sorted({j for js in cKDTree(Ci).query_ball_point(Cn, r=h) for j in js})
+    return _elem_gap(mesh, cad, near) if near else 0.0
+
+
 def _elem_gap(mesh: ShellMesh, cad, ids) -> float:
     """SHMESH-182: the largest distance to the mid-surface at the new elements' centres and edge middles (the
     nodes are on it by construction; what lies between them is the check)."""
@@ -2606,11 +2620,13 @@ def apply_tool(mesh: ShellMesh, cad, name: str, args: dict) -> ToolResult:
             conn_n = _conn(res.mesh)
             h = float(np.mean([np.linalg.norm(res.mesh.xyz[conn_n[e][k]] - res.mesh.xyz[conn_n[e][k - 1]])
                                for e in res.touched for k in range(len(conn_n[e]))]))
-            if res.on_cad_gap_mm > GAP_REFUSE * h:
+            was = _gap_was(mesh, cad, res.mesh, res.touched, h)
+            allowed = min(GAP_REFUSE * h, max(GAP_KEEP * was, GAP_SMALL * h))
+            if res.on_cad_gap_mm > allowed:
                 return ToolResult(False, mesh, on_cad_gap_mm=res.on_cad_gap_mm, before=before, after=before,
                                   note=f"the new elements stand {res.on_cad_gap_mm:.2f} mm off the mid-surface between "
-                                       f"their nodes (over {GAP_REFUSE:.0%} of their {h:.2f} mm size); refused, "
-                                       "nothing changed")
+                                       f"their nodes, where the old ones stood {was:.2f} mm off (allowed "
+                                       f"{allowed:.2f} mm, their size {h:.2f} mm); refused, nothing changed")
         lb = _limits(mesh)
         la = _limits(res.mesh) if res.ok and res.mesh is not mesh else lb
         res.limits_before, res.limits_after = lb, la
