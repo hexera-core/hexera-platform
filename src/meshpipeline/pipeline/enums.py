@@ -154,4 +154,6 @@ SEAM_SECTIONS: dict[str, str] = {
     # the builder's input-contract pre-flight: the INPUT geometry is unmeshable (e.g. a
     # self-intersecting surface for a fill engine) - a geometry defect, not a mesh one.
     "geometry":      FailureSection.GEOMETRY,
+    # UNIT-7: the delivered wall is not the size of the part confirmed on the check
+    "true_size":     FailureSection.GEOMETRY,
 }

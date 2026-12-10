@@ -826,6 +826,19 @@ async def _run_async(req: JobRequest) -> dict:
             return _prep.refusal
         _materialized = _prep.materialized
         _disposition = _prep.disposition
+        if _materialized is not None:
+            # UNIT-7: the stage size is the size that gets meshed - a run that would stage the part a plain unit factor
+            # away from the size confirmed on the check reads its file in the unit that makes it that size (said;
+            # an inch propeller confirmed at 443 mm was meshed at 17 mm). Never a reason to stop a run here.
+            try:
+                from meshpipeline.application import true_size as _ts
+                _materialized, _ts_said, _ts_v = await asyncio.to_thread(
+                    _ts.settle, _materialized, session_id=str(session_id or ""), request_txt=request_txt or "",
+                    inside=_topology_of(getattr(req, "purpose", "") or "") == "internal")
+                jlog.info("true size before meshing (UNIT-7): %s ratio=%s%s", _ts_v.status, _ts_v.ratio,
+                          f" - {_ts_said}" if _ts_said else "")
+            except Exception:  # noqa: BLE001 - the delivered-mesh check still stands over the mesh
+                jlog.warning("true size before meshing (UNIT-7) not judged", exc_info=True)
 
         from meshpipeline.pipeline.state_factory import (
             engine_provenance,

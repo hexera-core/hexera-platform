@@ -832,6 +832,25 @@ async def node_executor(state: PipelineState) -> dict:
                 # execution closure counts sites, and truth does not need three copies
                 await _pub.acheck("The far-field domain is the size you asked for", ok=False)
 
+            # UNIT-7: THE MESH IS THE SIZE OF THE PART. The delivered wall is held to the size the user confirmed on
+            # the check, on every route; a mesh at another size is never delivered as passed (an inch propeller,
+            # confirmed at 443 mm, passed at 17 mm). Unmeasured is logged, never a refusal.
+            if executor_success and not contract_failed and mesh_manifest:
+                from meshpipeline.pipeline import true_size_gate as _tsg
+                _tsv = await asyncio.to_thread(_tsg.check, state, workspace, mesh_manifest)
+                if _tsv.wrong:
+                    executor_success = False
+                    failed_gate = "true_size"
+                    failure_cause = SEAM_CAUSES["true_size"].value
+                    failure_facts = {"true_size": _tsv.as_dict(), "reason": _tsg.reason(_tsv)}
+                    contract_failed = True
+                    executor_output += f"\n[TRUE_SIZE] {_tsg.reason(_tsv)}"
+                    logger.warning("Executor: true-size check REJECTED mesh (%s) - job_id=%s - %s", _tsv.status,
+                                   job_id, _tsg.reason(_tsv))
+                if _tsv.wrong or _tsv.status == "match":
+                    # ONE publication site for the size check, said whichever way it went (unmeasured: not said)
+                    await _pub.acheck("The mesh is the size of your part", ok=not _tsv.wrong)
+
             # OVER ONE JOB'S CELL LIMIT (LAD-cfd-4) the trial solve is not run here: its matrix
             # for a mesh past the limit outgrows this worker's memory (7.3 M cells took an 8 GiB
             # worker down before the solver was made lean). checkMesh's fatal topology stands in

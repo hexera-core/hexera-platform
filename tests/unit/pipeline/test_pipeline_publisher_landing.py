@@ -15,7 +15,8 @@ SRC = pathlib.Path(executor_mod.__file__).resolve().parents[1]
 EXECUTION = {
     # 7th check: the gate a pre-flight refusal stands in for, reported as failed; 8th: a guard
     # clock stopped the attempt (docs/RULES.md TIME-3)
-    "pipeline/executor.py": {"astage": 1, "anote": 4, "acheck": 8},
+    # UNIT-7 added the true-size check's one site
+    "pipeline/executor.py": {"astage": 1, "anote": 4, "acheck": 9},
     "pipeline/engine_select.py": {"astage": 1, "anote": 1},
     "pipeline/geometry_admission.py": {"astage": 1, "anote": 1},
 }
@@ -62,9 +63,10 @@ def test_each_owned_module_publishes_exactly_its_gated_events(rel):
         f"  expected: {EXECUTION[rel]}\n  found:    {counted}")
 
 
-def test_the_pipeline_execution_closure_is_seventeen_sites():
-    # 16th: the executor reports the gate a pre-flight refusal stood in for; 17th: a guard trip
-    assert sum(sum(v.values()) for v in EXECUTION.values()) == 17
+def test_the_pipeline_execution_closure_is_eighteen_sites():
+    # 16th: the executor reports the gate a pre-flight refusal stood in for; 17th: a guard trip; 18th: the true-size
+    # check (UNIT-7)
+    assert sum(sum(v.values()) for v in EXECUTION.values()) == 18
 
 
 @pytest.mark.parametrize("rel", sorted(EXECUTION))

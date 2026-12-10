@@ -82,12 +82,18 @@ class FailureCause(StrEnum):
     #: marker (which way the review stopped), validated (the executor validated the mesh first),
     #: reruns (how many times the review was already started again on the same mesh).
     REVIEW_INCOMPLETE = "review_incomplete"
+    #: UNIT-7: the delivered mesh is not the size of the part the user confirmed (an inch propeller, confirmed at
+    #: 443 mm, was meshed at 17 mm and passed). Facts: true_size {status, confirmed_mm, measured_mm, ratio,
+    #: factor, rule}, reason (one sentence naming both sizes).
+    TRUE_SIZE = "true_size"
 
 
 #: The causes another builder attempt cannot change. A contract mismatch is authored from the
 #: approval by deterministic code - the next attempt writes the same case - and a refused geometry
 #: is the same file next time. Retrying either only burns another run (job ac1daa3e burned two).
-_NOT_RETRYABLE = frozenset({FailureCause.CONTRACT_MISMATCH, FailureCause.GEOMETRY_REJECTED})
+_NOT_RETRYABLE = frozenset({FailureCause.CONTRACT_MISMATCH, FailureCause.GEOMETRY_REJECTED,
+                            # UNIT-7: the same plan on the same engine builds the same wrong size
+                            FailureCause.TRUE_SIZE})
 
 #: The rejection sources that are not declared gates: the engine seams the executor calls itself.
 #: Declared gates name their own cause (GateSpec.cause); these are named once, here.
@@ -96,6 +102,7 @@ SEAM_CAUSES: dict[str, FailureCause] = {
     "domain_extent": FailureCause.DOMAIN_EXTENT,
     "solvability":   FailureCause.NOT_SOLVABLE,
     "geometry":      FailureCause.GEOMETRY_REJECTED,
+    "true_size":     FailureCause.TRUE_SIZE,
 }
 
 #: Said when the retry policy skipped the remaining attempts, so the user knows the stop was a
@@ -181,6 +188,7 @@ _STOP_CLASS: dict[FailureCause, StopClass] = {
     FailureCause.DOMAIN_EXTENT: StopClass.CHECK_FAILED,
     FailureCause.NOT_SOLVABLE: StopClass.CHECK_FAILED,
     FailureCause.REGION_SPLIT: StopClass.CHECK_FAILED,
+    FailureCause.TRUE_SIZE: StopClass.CHECK_FAILED,
     FailureCause.RUN_INFRASTRUCTURE: StopClass.INFRASTRUCTURE,
     FailureCause.REVIEW_INCOMPLETE: StopClass.INFRASTRUCTURE,
 }
@@ -601,6 +609,12 @@ def _describe(cause: object, facts: Mapping | None = None, *,
                       "example 'standard' instead of 'max'.")
     if c is FailureCause.DOMAIN_EXTENT:
         return _domain(f)
+    if c is FailureCause.TRUE_SIZE:
+        # UNIT-7: both sizes, in one sentence (the executor's), and what to do
+        what = str(f.get("reason") or "The mesh came out a different size from your part.").strip()
+        return (what if what.endswith(".") else what + "."), (
+            "Check the unit on the part check (the size shown there is the size that gets meshed) and run it "
+            f"again ({_RUN_AGAIN}).")
     if c is FailureCause.NOT_SOLVABLE:
         return ("A trial solve on the mesh did not converge, so a flow solver would not run on "
                 "it.", f"You can run it again: {_RUN_AGAIN}.")

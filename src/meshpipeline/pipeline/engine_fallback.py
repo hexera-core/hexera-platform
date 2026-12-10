@@ -225,6 +225,8 @@ _LADDER_CLASS: dict[FailureCause, str] = {
     FailureCause.ENGINE_TIMED_OUT: FIXABLE,
     # the service that runs the mesher failed: every engine runs on it, so no engine changes it
     FailureCause.RUN_INFRASTRUCTURE: NEVER,
+    # UNIT-7: a mesh at the wrong size is the engine's staging - another engine stages the part its own way
+    FailureCause.TRUE_SIZE: ENGINE,
 }
 #: The causes the retry policy calls hopeless that another ENGINE still changes. A refused
 #: geometry is the same file on the next attempt - but a different engine has a different input
@@ -234,7 +236,8 @@ _LADDER_CLASS: dict[FailureCause, str] = {
 #: cell limit (failure_cause.rebuild_over_limit): this engine's next attempt cannot reach the floor,
 #: but another engine sizes its cells another way - the run ends, and the offer stands.
 _ONLY_ANOTHER_ENGINE_CHANGES: frozenset[FailureCause] = frozenset({
-    FailureCause.GEOMETRY_REJECTED, FailureCause.UNDER_RESOLVED, FailureCause.NOT_BUILT})
+    FailureCause.GEOMETRY_REJECTED, FailureCause.UNDER_RESOLVED, FailureCause.NOT_BUILT,
+    FailureCause.TRUE_SIZE})
 
 #: What each failure means, said to the user. Short and plain: the full account of the failure is
 #: the terminal message's (failure_cause.describe); this is the half-sentence that says why the
@@ -255,6 +258,7 @@ _REASON_BY_CAUSE: dict[FailureCause, str] = {
     FailureCause.NOT_BUILT: "it stopped before its mesher started",
     FailureCause.ENGINE_TIMED_OUT: "its run ran out of time",
     FailureCause.RUN_INFRASTRUCTURE: "the mesh run did not complete on our side",
+    FailureCause.TRUE_SIZE: "its mesh came out a different size from your part",
 }
 _REASON_REVIEW = "the mesh did not pass review"
 _REASON_CONCERNS = "its mesh passed every check, and the review left concerns"

@@ -731,6 +731,12 @@ def mesh_size_record(outcome: RunOutcome, workspace) -> dict:
                                                 "sharp_edges_p95_mm", "sharp_edges_max_mm", "bare_spots",
                                                 "bare_area_share", "first_cells", "words", "first_cell_words")
                        if wrap.get(k) is not None}
+    if workspace:
+        # UNIT-7: the part as confirmed and the mesh wall as delivered, said on every delivery (pipeline/true_size_gate)
+        from meshpipeline.pipeline.true_size_gate import said as _true_size
+        ts = _true_size(workspace)
+        if ts.get("words"):
+            out["true_size"] = {k: ts.get(k) for k in ("rule", "status", "confirmed_mm", "measured_mm", "words")}
     told = [str(x) for x in (q.get("told") or []) if str(x).strip()] if isinstance(q.get("told"), list) else []
     if told:
         # PLAN-cfd-11 / LAD-cfd-33 / TIME-28: what the engine says about this mesh (cells against the plan, a step that
@@ -769,6 +775,10 @@ def _mesh_size_line(fr: FinalResult) -> str:
     if isinstance(need, (int, float)) and not isinstance(need, bool) and need > 0 and not s.get("held"):
         w = need_words(need)
         line += f" {w[0].upper()}{w[1:]}."
+    ts = s.get("true_size") if isinstance(s.get("true_size"), Mapping) else None
+    if ts and ts.get("words"):
+        # UNIT-7: "Your part: 1,200 x 1,350 x 110 mm; the mesh wall: 1,201 x 1,352 x 128 mm."
+        line += "\n" + str(ts["words"])
     wrap = s.get("wrap") if isinstance(s.get("wrap"), Mapping) else None
     # WRAP-told: when the wrapped-surface note carries the wrap's sentence, the size line does not say it twice
     noted = any((c or {}).get("kind") == WRAPPED_SURFACE and (c or {}).get("source") == "mesh"
