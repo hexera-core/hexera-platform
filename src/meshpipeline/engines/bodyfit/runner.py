@@ -123,6 +123,37 @@ def read_report(workspace) -> dict:
 
 
 
+def _lift_region_dicts(ws: Path) -> dict:
+    """Copy the region dictionaries the DECOMPOSED split left in `processor0/system/` up to the
+    case root, where every later `-region` command looks for them. See `native.SPLIT_STAGE` for
+    the measurement: without this the review's own interior export exits 1 on a mesh that passed
+    every gate.
+
+    NEVER CLOBBERS. A file already at the root was put there by the build - the port cut writes its
+    own topoSetDict to the same directory - and it wins, which is what the sibling route's `cp -rn`
+    buys. Returns what it did, because a stage that reports nothing cannot be checked later.
+    """
+    src = ws / "processor0" / "system"
+    if not src.is_dir():
+        return {"why": "the split ran on one core, so it wrote the region dictionaries at the root"}
+    lifted: list[str] = []
+    kept: list[str] = []
+    # Everything under it, not only the region directories. MEASURED: a decomposed split of this
+    # chain leaves exactly `fluid/` and `solid/`, each holding fvSchemes and fvSolution and nothing
+    # deeper. The walk is general anyway, because the sibling route's `cp -rn processor0/system/.`
+    # is, and a dictionary this skipped would fail the same way the missing ones did.
+    for f in sorted(p for p in src.rglob("*") if p.is_file()):
+        rel = f.relative_to(src)
+        target = ws / "system" / rel
+        if target.exists():
+            kept.append(str(rel).replace(chr(92), "/"))
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(f, target)
+        lifted.append(str(rel).replace(chr(92), "/"))
+    return {"lifted": lifted, "kept": kept}
+
+
 def _zones_here(ws: Path) -> dict:
     """Per-zone cell counts for the mesh in `ws`, decomposed or not.
 
@@ -384,6 +415,8 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
                         timeout=timeout)
         _secs = round(time.monotonic() - _t0, 1)
         logs[st.name] = text
+        if st.name == N.SPLIT_STAGE and rc == 0:
+            report["region_dicts"] = _lift_region_dicts(ws)
         if st.name == ZONES_STAGE:
             # READ THE FILE, NOT THE LOG, AND READ IT HERE.
             #

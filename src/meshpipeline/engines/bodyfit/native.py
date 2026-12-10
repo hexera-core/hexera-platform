@@ -273,6 +273,23 @@ def stages(plan: Plan, *, solid_zone: str,
 #: it can drop the decomposed copy before the export stages need the disk.
 RECONSTRUCT_STAGE = "reconstructParMesh"
 
+#: The split's own stage name. The runner watches for it because of WHAT THE PARALLEL SPLIT LEAVES
+#: BEHIND: `splitMeshRegions` writes each region's `system/<region>` dictionaries beside the mesh it
+#: split, so run decomposed they land in `processor0/system/<region>` and NOT at the case root. The
+#: merged case then has `constant/fluid/polyMesh` and no `system/fluid/fvSchemes`, and the next
+#: command to open that region dies on the missing file. Measured in the mesh image, both arms on
+#: one geometry: `checkMesh -constant -region fluid` and `foamToVTK -constant -noZero
+#: -noFaceZones -allRegions` (the review's own argv) each exit 1 with
+#: `cannot find file "<case>/system/fluid/fvSchemes"`, leaving VTK/fluid and VTK/solid empty, while
+#: the SAME export on the SAME geometry exits 0 with a serial split. `reconstructParMesh -region`
+#: does not create them: it exits 0 without ever needing them.
+#:
+#: The sibling cfmesh_conjugate route hit this first and fixes it the same way, with a stage of its
+#: own (`conjugate.REGION_DICTS`, "cp -rn processor0/system/. system/"). Here the runner does the
+#: copy in Python, this engine's stages being argv and not shell, and it NEVER CLOBBERS - the root
+#: copy wins, exactly as that `-n` does.
+SPLIT_STAGE = "splitMeshRegions"
+
 
 def _region_of(st: Stage) -> str:
     """The region a `-region <name>` stage names, or "". """
@@ -359,22 +376,39 @@ def _parallelise(chain: list[Stage], ranks: int) -> list[Stage]:
 
     tail = list(chain[snap_at + 1:])
     regions = [r for r in (_region_of(s) for s in tail if s.argv and s.argv[0] == "checkMesh") if r]
-    if not regions or any(s.name.startswith("addLayers") for s in tail):
+    # A TAIL THIS DOES NOT RECOGNISE GETS THE ARRANGEMENT THAT IS KNOWN TO WORK. Only these three
+    # tools have been measured in the decomposed tail, and only their order is reasoned about
+    # below; a stage this has never seen might need the merged mesh, and the old arrangement gives
+    # it one.
+    known = all(st.argv and st.argv[0] in ("topoSet", "splitMeshRegions", "checkMesh")
+                for st in tail)
+    if not regions or not known or any(s.name.startswith("addLayers") for s in tail):
         out.append(Stage(RECONSTRUCT_STAGE, ("reconstructParMesh", "-constant"),
                          log="log.reconstructParMesh"))
         return out + tail
 
     for st in tail:
-        tool = st.argv[0] if st.argv else ""
-        out.append(replace(st, ranks=ranks)
-                   if tool in ("topoSet", "splitMeshRegions", "checkMesh") else st)
-    # ONE MERGE PER DELIVERED REGION, LAST. Each is 32-33 s per million cells on 8 ranks' worth of
-    # pieces and leaves no processor patch behind; `runner` proves each against REQUIRED_POLYMESH
-    # before it drops the decomposed copy, which is the only way back.
+        if st.argv[0] in ("topoSet", "splitMeshRegions"):
+            out.append(replace(st, ranks=ranks))
+    # ONE MERGE PER DELIVERED REGION. Each leaves no processor patch behind, and the runner proves
+    # it against REQUIRED_POLYMESH before dropping the decomposed copy, which is the only way back.
     for r in regions:
         out.append(Stage(f"{RECONSTRUCT_STAGE}.{r}",
                          ("reconstructParMesh", "-constant", "-region", r),
                          log=f"log.reconstructParMesh.{r}"))
+    # AND THE CHECK GOES AFTER THE MERGE, ON ONE CORE, BECAUSE IT HAS TO READ THE FILES THAT ARE
+    # DELIVERED. Running it decomposed before the merge is faster and was my first arrangement, and
+    # it is wrong: it reads `processor*/constant/<r>/polyMesh` and the merge then WRITES
+    # `constant/<r>/polyMesh`, so every `Mesh OK` on record would describe a mesh that a different
+    # tool subsequently rebuilt. Nothing downstream would catch it - the runner's post-merge test is
+    # five FILE NAMES, its serial re-check only fires when the chain left no log, and the two
+    # measurements that do run read the interface patch and the fin band, not cell volumes or face
+    # pyramids anywhere else. A merge that stitched one rank boundary wrongly would be published
+    # `checkmesh_ok`. This costs the tail's cheapest stage its speedup and buys an instrument on
+    # the artifact; the old arrangement paid the same serial check.
+    for st in tail:
+        if st.argv[0] == "checkMesh":
+            out.append(st)
     return out
 
 

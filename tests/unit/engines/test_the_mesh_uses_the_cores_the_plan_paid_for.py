@@ -55,20 +55,40 @@ def test_the_refinement_and_the_snap_get_the_cores():
         assert by_name[name].ranks == 16, f"{name} is still on one core"
 
 
-def test_the_tail_runs_decomposed_too():
-    """RETARGETED, and the old assertion was mine and was wrong. This used to require that the
-    zones stage and the split stay on one core, on the strength of an arm where `checkMesh` exited
-    1 on both regions. Re-run from the real decomposed post-snap state that arm exits 0, Mesh OK on
-    the fluid, with the cell zones identical (1,095,701 / 1,032,003) and - the check that decides
-    it - an interface of exactly 419,897 faces on both sides in both arms. The earlier failure was
-    that harness's own partial per-region reconstruct."""
+def test_the_zones_and_the_split_run_decomposed():
+    """RETARGETED ONCE AND CORRECTED AGAIN, both times because an assertion of mine was wrong.
+
+    It first required that the zones stage and the split stay on one core, citing an arm where
+    `checkMesh` exited 1 on both regions; re-run from the real decomposed state that arm exits 0,
+    Mesh OK on the fluid, cell zones identical (1,095,701 / 1,032,003) and the interface exactly
+    419,897 faces on both sides in both arms - the earlier failure was that harness's own partial
+    per-region reconstruct. It then required `checkMesh` to run decomposed TOO, which is faster and
+    is wrong for the reason the next test is about."""
     chain = _chain(16)
     by_name = {s.name: s for s in chain}
-    wide = ["zones", "splitMeshRegions"] + [s.name for s in chain
-                                            if s.name.startswith("checkMesh.")]
-    assert len(wide) >= 3, f"the chain should have a zones, a split and a checkMesh: {wide}"
-    for name in wide:
+    for name in ("zones", "splitMeshRegions"):
         assert by_name[name].ranks == 16, f"{name} is still on one core"
+
+
+def test_the_mesh_that_is_delivered_is_the_mesh_that_is_checked():
+    """THE ORDER IS THE WHOLE POINT. `checkMesh` run decomposed reads
+    `processor*/constant/<r>/polyMesh` and the merge then WRITES `constant/<r>/polyMesh`, so a
+    `Mesh OK` taken before the merge describes a mesh a different tool subsequently rebuilt.
+    Nothing downstream would catch it: the runner's post-merge test is five FILE NAMES, its serial
+    re-check only fires when the chain left no log, and the two measurements that do run read the
+    interface patch and the fin band - not cell volumes or face pyramids anywhere else. A merge
+    that stitched one rank boundary wrongly would be published `checkmesh_ok`."""
+    chain = _chain(16)
+    names = [s.name for s in chain]
+    merges = [i for i, n in enumerate(names) if n.startswith(N.RECONSTRUCT_STAGE)]
+    checks = [i for i, n in enumerate(names) if n.startswith("checkMesh")]
+    assert merges and checks, names
+    assert min(checks) > max(merges), (
+        f"a check at {min(checks)} runs before the merge at {max(merges)}: {names}")
+    by_name = {s.name: s for s in chain}
+    for i in checks:
+        assert by_name[names[i]].ranks == 0, (
+            f"{names[i]} must read the delivered files, which live on one core")
 
 
 def test_the_mesh_is_decomposed_once_and_put_back_once_per_region():
@@ -79,14 +99,33 @@ def test_the_mesh_is_decomposed_once_and_put_back_once_per_region():
     assert names[0] == "blockMesh" and names[1] == "decomposePar"
     # rebalance IMMEDIATELY before the snap, because the refinement is local to the fine box
     assert names[names.index("snappyHexMesh") - 1] == "redistributePar"
-    # ONE MERGE PER DELIVERED REGION, and they come LAST
+    # ONE MERGE PER DELIVERED REGION, named by the regions the chain actually checks
     merges = [n for n in names if n.startswith(N.RECONSTRUCT_STAGE)]
     checked = [n.split(".", 1)[1] for n in names if n.startswith("checkMesh.")]
     assert merges == [f"{N.RECONSTRUCT_STAGE}.{r}" for r in checked], (merges, checked)
     assert merges, "a decomposed chain has to be put back together"
-    assert names[-len(merges):] == merges, "the merges are the end of the chain"
     assert all(s.ranks == 0 for s in chain if s.name.startswith(N.RECONSTRUCT_STAGE)), (
         "reconstructParMesh beats the parallel alternative, 60 s against 78 s")
+
+
+def test_a_tail_it_has_not_measured_is_merged_before_the_tail():
+    """Only topoSet, splitMeshRegions and checkMesh have been run in a decomposed tail. A stage
+    this has never seen might need the merged mesh, and the old arrangement gives it one."""
+    base = [N.Stage("blockMesh", ("blockMesh",)),
+            N.Stage("snappyHexMesh", ("snappyHexMesh", "-overwrite")),
+            N.Stage("zones", ("topoSet", "-dict", "system/topoSetDict.zones")),
+            N.Stage("splitMeshRegions", ("splitMeshRegions", "-cellZonesOnly", "-overwrite")),
+            N.Stage("checkMesh.fluid", ("checkMesh", "-constant", "-region", "fluid"))]
+    stranger = base[:4] + [N.Stage("transformPoints", ("transformPoints", "-scale", "(1 1 1)"))]
+    stranger = stranger + [base[4]]
+    out = N._parallelise(stranger, 16)
+    names = [s.name for s in out]
+    assert names.count(N.RECONSTRUCT_STAGE) == 1, names
+    assert names.index(N.RECONSTRUCT_STAGE) < names.index("zones"), (
+        "a tail with a stage this has not measured is merged before it")
+    by_name = {s.name: s for s in out}
+    for n in ("zones", "splitMeshRegions", "transformPoints", "checkMesh.fluid"):
+        assert by_name[n].ranks == 0, f"{n} must stay on one core in an unrecognised tail"
 
 
 def test_each_merge_names_its_own_region():
@@ -187,3 +226,87 @@ def test_the_decomposition_balances_cells_not_space():
         except ValueError:
             continue
         raise AssertionError(f"{bad} subdomains is not a decomposition")
+
+
+# ------------------------------------------------- what the parallel split leaves in processor0 --
+#: MEASURED IN THE MESH IMAGE, both arms on one geometry. A SERIAL `splitMeshRegions` writes
+#: `system/<region>/{fvSchemes,fvSolution}` at the case root. Run DECOMPOSED it writes them into
+#: `processor0/system/<region>/` and nowhere else, and `reconstructParMesh -constant -region <r>`
+#: does not create them - it exits 0 without ever needing them. Then, with the decomposed copy
+#: dropped, the region is unopenable:
+#:
+#:     checkMesh -constant -region fluid                                 rc=1
+#:     foamToVTK -constant -noZero -noFaceZones -allRegions              rc=1
+#:         --> FOAM FATAL ERROR: cannot find file "<case>/system/fluid/fvSchemes"
+#:
+#: and that second one is `review_aids.VOLUME_ARGV` verbatim, so a mesh that passed every gate
+#: reaches the reviewer with no interior. The decomposed `checkMesh -parallel` PASSES, each rank
+#: reading its own `processor<N>/system/fluid/`, which is why an arm that stops at checkMesh cannot
+#: see any of this. The sibling cfmesh_conjugate route hit it first (`conjugate.REGION_DICTS`).
+
+
+def test_the_region_dictionaries_are_lifted_out_of_processor0(tmp_path):
+    ws = tmp_path / "case"
+    (ws / "system").mkdir(parents=True)
+    for rank in (0, 1):
+        for region in ("fluid", "solid"):
+            d = ws / f"processor{rank}" / "system" / region
+            d.mkdir(parents=True)
+            (d / "fvSchemes").write_text(f"rank {rank} {region} schemes")
+            (d / "fvSolution").write_text(f"rank {rank} {region} solution")
+
+    out = R._lift_region_dicts(ws)
+
+    for region in ("fluid", "solid"):
+        for name in ("fvSchemes", "fvSolution"):
+            f = ws / "system" / region / name
+            assert f.is_file(), f"system/{region}/{name} was not lifted"
+            # from processor0, which is the rank the sibling route copies from too
+            assert f.read_text().startswith("rank 0 "), f.read_text()
+    assert sorted(out["lifted"]) == ["fluid/fvSchemes", "fluid/fvSolution",
+                                     "solid/fvSchemes", "solid/fvSolution"], out
+
+
+def test_a_dictionary_already_at_the_root_is_never_clobbered(tmp_path):
+    """The build writes its own dictionaries there - the port cut's topoSetDict goes to the same
+    directory - so the root copy wins, which is what the sibling route's `cp -rn` buys."""
+    ws = tmp_path / "case"
+    (ws / "system" / "fluid").mkdir(parents=True)
+    (ws / "system" / "fluid" / "fvSchemes").write_text("THE BUILD WROTE THIS")
+    d = ws / "processor0" / "system" / "fluid"
+    d.mkdir(parents=True)
+    (d / "fvSchemes").write_text("the split wrote this")
+    (d / "fvSolution").write_text("the split wrote this too")
+
+    out = R._lift_region_dicts(ws)
+
+    assert (ws / "system" / "fluid" / "fvSchemes").read_text() == "THE BUILD WROTE THIS"
+    assert (ws / "system" / "fluid" / "fvSolution").is_file(), "the new file still arrives"
+    assert out["kept"] == ["fluid/fvSchemes"], out
+    assert out["lifted"] == ["fluid/fvSolution"], out
+
+
+def test_a_serial_split_needs_no_lift_and_says_so(tmp_path):
+    ws = tmp_path / "case"
+    (ws / "system").mkdir(parents=True)
+    out = R._lift_region_dicts(ws)
+    assert "why" in out and "one core" in out["why"], out
+
+
+def test_the_lift_happens_after_the_split_and_before_anything_opens_a_region():
+    """Order, from the runner's own source: the hook is on the split stage and on rc == 0, so it
+    runs before the merges and before the checks, both of which name a region."""
+    import inspect
+    src = inspect.getsource(R._run_bodyfit_local)
+    assert "_lift_region_dicts" in src, "the runner never lifts them"
+    assert "N.SPLIT_STAGE" in src, "the lift is not tied to the split stage"
+    at = src.index("_lift_region_dicts")
+    assert "rc == 0" in src[max(0, at - 220):at], (
+        "a failed split must not have its leftovers lifted")
+    # and the chain it is emitted into never opens a region before that point
+    chain = _chain(16)
+    names = [s.name for s in chain]
+    split_at = names.index("splitMeshRegions")
+    for i, st in enumerate(chain):
+        if i < split_at and "-region" in st.argv:
+            raise AssertionError(f"{st.name} opens a region before the split: {st.argv}")
