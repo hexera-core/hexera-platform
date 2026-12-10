@@ -273,6 +273,8 @@ def render_cut(v: VolumeMesh, cam: Camera, *, tint: dict[str, np.ndarray] | None
         from matplotlib.collections import LineCollection, PolyCollection
         c, u, w, n = cam.basis()
         half = cam.half_mm * 1.3
+        # a plane exactly on a row of nodes crosses no face: nudge it by a hair
+        c = c + n * 1e-4 * cam.half_mm
         faces, seg = plane_cut(v, c, n, window=(u, w, half))
         fig, ax = SP._figure(px)
         ax.set_xlim(-cam.half_mm, cam.half_mm)

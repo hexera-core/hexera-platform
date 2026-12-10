@@ -67,6 +67,8 @@ MAX_RAYS = 6000
 LINK = 2.5
 #: sections sent on per mesh
 MAX_SECTIONS = 6
+#: findings of different kinds merge into one section only while their joint box is at most this share of the part
+MERGE_SHARE = 0.25
 
 #: kinds, their plain names and their weight in the ranking
 KINDS = {
@@ -198,6 +200,25 @@ def _sample(n: int, k: int) -> np.ndarray:
 
 def _unit(a: np.ndarray) -> np.ndarray:
     return a / np.maximum(np.linalg.norm(a, axis=-1, keepdims=True), 1e-300)
+
+
+def _cell_extents(v: VolumeMesh) -> np.ndarray:
+    """Each cell's box size along x, y, z (mm), from the points of its faces."""
+    P, V, st, sz = v.points, v.m["verts"], v.m["start"], v.m["size"].astype(np.int64)
+    fid = np.repeat(np.arange(len(sz)), sz)
+    lo = np.full((v.n_cells, 3), np.inf)
+    hi = np.full((v.n_cells, 3), -np.inf)
+    for cells in (v.m["owner"][fid], None):
+        if cells is None:
+            m = fid < v.n_internal
+            cells, pts = v.m["neighbour"][fid[m]], P[V[m]]
+        else:
+            pts = P[V]
+        for k in range(3):
+            np.minimum.at(lo[:, k], cells, pts[:, k])
+            np.maximum.at(hi[:, k], cells, pts[:, k])
+    del st
+    return np.maximum(hi - lo, 0.0)
 
 
 def _boundary_edges(v: VolumeMesh, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -448,17 +469,26 @@ def cfd_spots(v: VolumeMesh, cad_tris: np.ndarray | None = None) -> tuple[list[S
         first = float(np.median(hgt[layered])) if layered.any() else float("nan")
         summary.append(f"Boundary layers: {cover * 100:.0f}% of the wall area has a flat first cell (a layer); "
                        + (f"median first cell {_g(first)} mm." if layered.any() else "no layers anywhere."))
-        if cover >= CFD_LAYER_COVER_MIN:
-            idx = np.flatnonzero(~layered)
+        idx = np.flatnonzero(~layered)
+        if len(idx):
+            # where most walls have layers, a wall without them is a hole in the stack; where none have, the whole
+            # wall is one low-weight finding (the run may not have asked for layers: the model reads the request)
+            low = 1.0 if cover >= CFD_LAYER_COVER_MIN else 0.3
             fb = walls[idx]
-            out.append(Spots("no_layers", C[fb], w[fb], A[fb] / np.median(A[walls]) * np.clip(flat[idx], 0.5, 2),
+            out.append(Spots("no_layers", C[fb], w[fb],
+                             low * A[fb] / np.median(A[walls]) * np.clip(flat[idx], 0.5, 2),
                              [np.array([own[f]]) for f in fb], [np.array([f]) for f in fb],
                              {"height": hgt[idx], "flat": flat[idx], "first_layered": np.full(len(idx), first),
                               "cover": np.full(len(idx), cover)}))
 
-    # --- size jumps between neighbouring core cells (layer cells left out: they are flat on purpose)
+    # --- size jumps between neighbouring core cells (layer cells left out: they are flat on purpose), each cell's
+    # size read ACROSS the face between them (its box's extent along the face normal), so a cell stretched 4x along
+    # the flow beside a cube reads 4x, and an octree's 2:1 step reads 2
     ar = fig.get("aspect_ratio") if fig else None
-    hN, hO = hc[nei], hc[own[: len(nei)]]
+    ext = _cell_extents(v)
+    nrm_i = np.abs(N[: len(nei)])
+    hN = np.einsum("ij,ij->i", ext[nei], nrm_i)
+    hO = np.einsum("ij,ij->i", ext[own[: len(nei)]], nrm_i)
     r = np.maximum(hN, hO) / np.maximum(np.minimum(hN, hO), 1e-300)
     core = np.ones(len(nei), bool) if ar is None else (ar[nei] < 5) & (ar[own[: len(nei)]] < 5)
     bad = np.flatnonzero(core & (r > CFD_JUMP))
@@ -527,16 +557,26 @@ def cfd_spots(v: VolumeMesh, cad_tris: np.ndarray | None = None) -> tuple[list[S
         ok = np.isfinite(t) & (hit >= 0)
         fh = walls[np.maximum(hit, 0)]
         ok &= np.einsum("ij,ij->i", N[fh], dirn) > 0.5               # the wall opposite faces back
-        across = t / np.maximum(0.5 * (w[f0] + w[fh]), 1e-300)
+        # cells across: the distinct cells met along the line (the nearest cell centre at steps of a quarter of
+        # the smallest cell there), so thin cells across a gap count as cells
+        across = np.full(len(f0), np.inf)
+        from scipy.spatial import cKDTree
+        tree = cKDTree(cc)
+        for i in np.flatnonzero(ok & (t < 12.0 * w[f0])):
+            step = max(0.25 * float(min(hc[own[f0[i]]], hc[own[fh[i]]], vol[own[f0[i]]] / A[f0[i]])), t[i] / 400)
+            pts = C[f0[i]] + dirn[i] * np.arange(0.5 * step, t[i], step)[:, None]
+            across[i] = len(np.unique(tree.query(pts)[1]))
         idx = np.flatnonzero(ok & (across < CFD_GAP_CELLS))
         if len(idx):
             fb = f0[idx]
             out.append(Spots("gap", C[fb] + dirn[idx] * t[idx, None] / 2, w[fb], (CFD_GAP_CELLS - across[idx]),
                              [np.array([own[f]]) for f in fb], [np.array([f]) for f in fb],
                              {"gap": t[idx], "across": across[idx]}))
-        if ok.any():
-            summary.append(f"Gaps between walls (rays from {int(ok.sum())} wall spots): cells across median "
-                           f"{_g(float(np.median(across[ok])))}, lowest {_g(float(across[ok].min()))} (aim at least "
+        fin = ok & np.isfinite(across)
+        if fin.any():
+            summary.append(f"Gaps between walls (rays from {int(ok.sum())} wall spots; cells counted across the "
+                           f"{int(fin.sum())} gaps under 12 wall cells wide): median "
+                           f"{_g(float(np.median(across[fin])))}, lowest {_g(float(across[fin].min()))} (aim at least "
                            f"{CFD_GAP_CELLS:g}).")
     summary.append("Wake and near-body refinement: not measured here (no measured wake check exists yet).")
     return out, summary
@@ -663,10 +703,14 @@ def sections(v: VolumeMesh, spots: list[Spots], *, max_sections: int = MAX_SECTI
                            "lo": sub.at.min(axis=0) - sub.h.max(), "hi": sub.at.max(axis=0) + sub.h.max()})
     groups.sort(key=lambda g: -g["score"])
     groups = groups[: 4 * max_sections]
+    lo_w, hi_w = v.wall_bbox()
+    #: two findings are one section only while the box round both stays a close-up (a quarter of the part)
+    reach = MERGE_SHARE * float(np.linalg.norm(hi_w - lo_w))
     merged: list[dict] = []
     for g in groups:
         for m in merged:
-            if np.all(g["lo"] <= m["hi"]) and np.all(m["lo"] <= g["hi"]):
+            union = np.linalg.norm(np.maximum(m["hi"], g["hi"]) - np.minimum(m["lo"], g["lo"]))
+            if np.all(g["lo"] <= m["hi"]) and np.all(m["lo"] <= g["hi"]) and union <= reach:
                 m["parts"].extend(g["parts"])
                 m["kinds"].extend(k for k in g["kinds"] if k not in m["kinds"])
                 m["score"] += g["score"]
