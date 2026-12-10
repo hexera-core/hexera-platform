@@ -1,0 +1,268 @@
+# Responsibility: VER-mark21 - every "what changed" number a change on a delivered mesh reports is measured: on the mesh this run delivered, against the mesh the change was asked on.
+# Boundaries: reads two gmsh meshes (this run's mesh.msh, and the previous job's delivered mesh.msh from the object store at its own key) and says what the numbers show; it plans and meshes nothing.
+# Collaborates with: engines/fea_driver.built_remark (restates the change lines and the marks' rows after meshing), engines/mesh_requirements.mark_rows (the rows it measures), artifact_keys.mesh_artifact_key (where the previous mesh is), contracts/object_storage.
+"""A CHANGE IS SAID ONLY AS MEASURED (docs/RULES.md VER-mark21).
+
+A person marks a spot (or picks a face) on a delivered mesh and asks for it finer or coarser. The plan aims at a size
+there; the mesher may or may not build it (a neighbouring face's wall size can hold a face asked coarser where it
+was). Before, the result said the PLAN's numbers ("the last mesh had about 18 mm there; this one has about 37 mm")
+while the face measured 10.5 mm before and after (dev, 10 Dec, c3). Now:
+
+- "before" is measured on the previous job's delivered mesh, "after" on this run's, on the same faces (inside the
+  marked spot's ball for a spot), as the mean edge of the surface triangles there;
+- the change counts only when the size moved by at least CHANGED_SHARE in the direction asked; otherwise the line
+  says the size did not change there, with both numbers and the reason when one is known;
+- when either mesh cannot be measured there, no number is said as a change: the line says what was built and that
+  the change could not be confirmed.
+"""
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+RULE = "VER-mark21"
+#: the share a measured size must move by, in the direction asked, before a line may call it changed: under it the
+#: mesh there is "not changed" (a size step the console can see is a half or a double; 15 % is well inside either and
+#: well above the scatter of one mesher run against the next - the same plan, rebuilt, moved Face 2 by 0 %, c3)
+CHANGED_SHARE = 0.15
+#: where the previous job's delivered mesh is kept in the workspace while the run measures it
+PREV_DIR = "previous_mesh"
+MESH = "mesh.msh"
+
+
+def previous_mesh(ws: Path, job_id: str) -> Path | None:
+    """The directory holding the delivered mesh of the job the change was asked on (`job_id`), fetched once from the
+    object store at the product's own key; None when it cannot be had (never raises)."""
+    if not job_id:
+        return None
+    d = Path(ws) / PREV_DIR / str(job_id)[:64]
+    if (d / MESH).exists() and (d / MESH).stat().st_size > 0:
+        return d
+    try:
+        from meshpipeline.artifact_keys import mesh_artifact_key
+        from meshpipeline.contracts.object_storage import get_object_store
+
+        d.mkdir(parents=True, exist_ok=True)
+        get_object_store().download_file(object_key=mesh_artifact_key(str(job_id)), destination=d / MESH)
+        return d if (d / MESH).stat().st_size > 0 else None
+    except Exception as exc:  # noqa: BLE001 - no previous mesh: nothing is said as changed
+        logger.info("mark measure: the previous mesh of %s was not fetched (%s)", job_id, type(exc).__name__)
+        return None
+
+
+_CACHE: dict[str, dict] = {}
+
+
+def surface(mesh_dir: Path | str | None) -> dict | None:
+    """{"xyz": (P,3) metres, "faces": {Face_k: (T,3) corner node rows}} of a gmsh mesh's surface triangles (a quad is two),
+    one entry per surface entity named as the FEA deck names a single part's faces. None when it cannot be read."""
+    if mesh_dir is None:
+        return None
+    path = Path(mesh_dir) / MESH
+    key = f"{path}:{path.stat().st_mtime_ns if path.exists() else 0}"
+    if key in _CACHE:
+        return _CACHE[key]
+    if not path.exists():
+        return None
+    import gmsh
+    import numpy as np
+
+    mine = not gmsh.isInitialized()
+    if mine:
+        gmsh.initialize(interruptible=False)
+    out = None
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("mark_measure")
+        gmsh.merge(str(path))
+        tags, coords, _ = gmsh.model.mesh.getNodes()
+        tags = np.asarray(tags, dtype=np.int64)
+        index = np.full(int(tags.max()) + 1 if len(tags) else 1, -1, dtype=np.int64)
+        index[tags] = np.arange(len(tags))
+        faces: dict[str, np.ndarray] = {}
+        for _d, ent in gmsh.model.getEntities(2):
+            rows = []
+            types, _e, nodes = gmsh.model.mesh.getElements(2, ent)
+            for et, nd in zip(types, nodes):
+                _n, _dim, _o, nn, _l, nprim = gmsh.model.mesh.getElementProperties(int(et))
+                block = np.asarray(nd, dtype=np.int64).reshape(-1, int(nn))[:, :int(nprim)]
+                if block.shape[1] == 3:
+                    rows.append(index[block])
+                elif block.shape[1] == 4:
+                    q = index[block]
+                    rows += [q[:, [0, 1, 2]], q[:, [0, 2, 3]]]
+            if rows:
+                faces[f"Face_{int(ent)}"] = np.concatenate(rows)
+        out = {"xyz": np.asarray(coords, dtype=float).reshape(-1, 3), "faces": faces}
+        gmsh.model.remove()
+    except Exception as exc:  # noqa: BLE001 - not measured is said as not measured
+        logger.warning("mark measure: %s not read (%s)", path, type(exc).__name__)
+        out = None
+    finally:
+        if mine:
+            gmsh.finalize()
+    if out is not None:
+        _CACHE.clear()
+        _CACHE[key] = out
+    return out
+
+
+def size_at(mesh_dir: Path | str | None, faces: Iterable[str], spot=None) -> float | None:
+    """The mean edge (mm) of the surface triangles on `faces` - only those whose centre is inside the spot's ball
+    (`spot`: [x, y, z, radius] metres) for a spot marked by a click. None when nothing of them is there."""
+    import numpy as np
+
+    s = surface(mesh_dir)
+    if not s:
+        return None
+    tris = [s["faces"][f] for f in faces or () if f in s["faces"]]
+    if not tris:
+        return None
+    p = s["xyz"][np.concatenate(tris)]
+    if spot is not None and len(spot) >= 4:
+        c, r = np.asarray([float(x) for x in spot[:3]]), float(spot[3])
+        p = p[np.linalg.norm(p.mean(axis=1) - c, axis=1) <= r]
+    if not len(p):
+        return None
+    e = np.concatenate([np.linalg.norm(p[:, a] - p[:, b], axis=1) for a, b in ((0, 1), (1, 2), (2, 0))])
+    return float(e.mean()) * 1000.0
+
+
+def whole_size(mesh_dir: Path | str | None) -> float | None:
+    """The mean surface edge (mm) over every face of a mesh; None when it cannot be read."""
+    s = surface(mesh_dir)
+    return size_at(mesh_dir, list(s["faces"])) if s else None
+
+
+def judge(before: float | None, after: float | None, direction: str) -> str:
+    """"changed" (moved by CHANGED_SHARE or more the way asked), "not_changed", "other_way" (moved by that much the
+    other way), or "unknown" (a size not measured). `direction`: "finer" or "coarser"."""
+    if not before or not after:
+        return "unknown"
+    r = float(after) / float(before)
+    if direction == "coarser":
+        return "changed" if r >= 1.0 + CHANGED_SHARE else ("other_way" if r <= 1.0 - CHANGED_SHARE else "not_changed")
+    return "changed" if r <= 1.0 - CHANGED_SHARE else ("other_way" if r >= 1.0 + CHANGED_SHARE else "not_changed")
+
+
+def _g(mm: float) -> str:
+    return f"{float(mm):.2g}" if float(mm) < 10 else f"{float(mm):.0f}"
+
+
+def change_words(where: str, direction: str, before: float | None, after: float | None, *, why: str = "") -> str:
+    """One measured sentence about one place asked finer or coarser (the lead "You asked for ..." included; `where`
+    with its own preposition: "at the face you picked (...)", "over the whole mesh")."""
+    head = f"You asked for {direction} elements {where}"
+    verdict = judge(before, after, direction)
+    if verdict == "changed":
+        return f"{head}: the last mesh had about {_g(before)} mm there; this one has about {_g(after)} mm."
+    if verdict == "unknown":
+        built = f"elements there are about {_g(after)} mm" if after else "it was not measured on the built mesh"
+        return f"{head}: {built}; the size the last mesh had there could not be measured, so the change is not confirmed."
+    moved = "it moved the other way" if verdict == "other_way" else "not changed"
+    return (f"{head}: {moved} - about {_g(after)} mm now, about {_g(before)} mm in the last mesh"
+            + (f"; {why}" if why else "") + ".")
+
+
+def held_by(plan: Mapping | None, faces: Iterable[str], after: float | None) -> str:
+    """What is known of why a place kept its size: the size the plan set there (its `finer` row on those faces) and
+    that the mesher did not build it - never a guessed cause. "" when the plan set none there."""
+    own = sorted(str(f) for f in faces or ())
+    row = next((r for r in (plan or {}).get("finer") or [] if isinstance(r, Mapping)
+                and sorted(str(f) for f in r.get("faces") or []) == own and r.get("target_mm")), None)
+    if row is None or not after:
+        return ""
+    return f"the plan set about {_g(float(row['target_mm']))} mm there, but the mesher kept the size it had"
+
+
+def _local(plan: Mapping | None) -> list[dict]:
+    from meshpipeline.engines.mesh_requirements import requirements_of
+    req = requirements_of((plan or {}).get("requirements")) or {}
+    return [e for e in req.get("local") or [] if isinstance(e, Mapping)]
+
+
+def change_job(plan: Mapping | None) -> str:
+    """The job a change on this run was asked on (VER-9 `change_of`), from the plan's sizes or its requirements; ""
+    for a run that is no change."""
+    from meshpipeline.engines.mesh_requirements import WHOLE_CHANGE, requirements_of
+    for v in ((plan or {}).get("user_sizes") or {}).values():
+        if isinstance(v, Mapping) and v.get("change_of"):
+            return str(v["change_of"])
+    for e in _local(plan):
+        if e.get("change_of"):
+            return str(e["change_of"])
+    step = (requirements_of((plan or {}).get("requirements")) or {}).get(WHOLE_CHANGE) or {}
+    return str(step.get("change_of") or "")
+
+
+def finer_lines(ws: Path, plan: Mapping, prev: Path | None) -> list[tuple[str, str]]:
+    """(remark key, the measured sentence) for each place asked finer or coarser on the delivered mesh
+    (engines/fea_part_sizes.finer_outcomes rows with `change`), replacing the plan's own numbers."""
+    out = []
+    for r in plan.get("finer") or []:
+        if not (isinstance(r, Mapping) and r.get("change") and r.get("faces")):
+            continue
+        coarser = bool(r.get("coarser"))
+        spot = r.get("spot_m") if r.get("spot_m") and not coarser else None
+        before = size_at(prev, r["faces"], spot)
+        after = size_at(ws, r["faces"], spot)
+        direction = "coarser" if coarser else "finer"
+        why = held_by(plan, r["faces"], after) if judge(before, after, direction) == "not_changed" else ""
+        out.append((f"fea_finer:{r['id']}", change_words(f"at {r.get('name') or 'the place you marked'}", direction,
+                                                         before, after, why=why)))
+    return out
+
+
+def mark_rows(ws: Path, rows: list[dict], plan: Mapping, prev: Path | None) -> list[dict]:
+    """The marks' size rows (engines/mesh_requirements.mark_rows) with "before" measured on the previous mesh and the
+    status the two measures give: done only when the size moved the way asked by CHANGED_SHARE or more; not done,
+    said with both numbers, when it did not."""
+    by_mark = {int(e.get("mark") or 0): e for e in _local(plan) if e.get("mark") and e.get("faces")}
+    out = []
+    for row in rows or []:
+        e = by_mark.get(int(row.get("ordinal") or 0))
+        if e is None or row.get("kind") not in ("size", "coarser"):
+            out.append(row)
+            continue
+        coarser = e.get("what") == "coarser"
+        spot = e.get("spot_m") if e.get("spot_m") and not coarser else None
+        before, after = size_at(prev, e["faces"], spot), size_at(ws, e["faces"], spot)
+        direction = "coarser" if coarser else "finer"
+        verdict = judge(before, after, direction)
+        row = dict(row)
+        m = [dict(x) for x in row.get("measured") or []]
+        if m and before is not None:
+            m[0]["before"] = float(f"{before:.4g}")
+        if m and after is not None:
+            m[0]["after"] = float(f"{after:.4g}")
+        row["measured"] = m
+        where = "the spot you marked" if spot else "the face you picked" if len(e["faces"]) == 1 else "the faces you picked"
+        if verdict == "changed" and e.get("what") in ("finer", "coarser"):
+            row.update(status="done", said=f"{where}: about {_g(before)} mm in the last mesh, about {_g(after)} mm now",
+                       rule=RULE)
+        elif verdict in ("not_changed", "other_way"):
+            why = held_by(plan, e["faces"], after) if coarser else ""
+            said = (f"{where}: not changed - about {_g(after)} mm now, about {_g(before)} mm in the last mesh"
+                    if verdict == "not_changed" else
+                    f"{where}: it moved the other way - about {_g(after)} mm now, about {_g(before)} mm in the last mesh")
+            row.update(status="not_done", said=said + (f"; {why}" if why else ""), why=said, rule=RULE)
+        out.append(row)
+    return out
+
+
+def whole_line(ws: Path, plan: Mapping, prev: Path | None) -> str:
+    """The measured sentence for a whole-mesh change ("finer overall", VER-mark16), "" for any other run."""
+    from meshpipeline.engines.mesh_requirements import WHOLE_CHANGE, requirements_of
+    step = (requirements_of(plan.get("requirements")) or {}).get(WHOLE_CHANGE) or {}
+    if not step.get("scale"):
+        return ""
+    direction = "finer" if float(step["scale"]) < 1.0 else "coarser"
+    return change_words("over the whole mesh", direction, whole_size(prev), whole_size(ws)).replace(
+        " there;", " on average over its surface;").replace(" there.", ".")
+
+
+__all__ = ["CHANGED_SHARE", "PREV_DIR", "RULE", "change_job", "change_words", "finer_lines", "held_by", "judge",
+           "mark_rows", "previous_mesh", "size_at", "surface", "whole_line", "whole_size"]

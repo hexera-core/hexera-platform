@@ -709,6 +709,11 @@ async def read_requirements(ws: Path, state, *, job_id: str, run=None, publish=N
         # result, never a model's sentence (A6: "Treated the flexible note as guidance; all geometry remains present")
         from meshpipeline.contracts.user_notes import record_remark
         record_remark(ws, MR.NO_LIMIT_WORDS, by=MR.STRICTNESS_REMARK)
+    for k, w in enumerate(MR.unsized_words((sec or {}).get("requirements") if (sec or {}).get("status") == "used"
+                                           else None)):
+        # VER-mark19: a mark whose own ask is no size kept every size - said, once per mark
+        from meshpipeline.contracts.user_notes import record_remark
+        record_remark(ws, w, by=f"{MR.MARK_UNSIZED}:{k}")
     if read.get("status") == "none" and read.get("standard_not_applied"):
         # STD-5: a saved standard written for other meshes (flow; shell on a solid run, solid on a shell run),
         # applied in nothing here: told, the run as with no standard
@@ -1055,6 +1060,10 @@ def requirement_sizes(record: dict, asked: dict | None, part_sizes: dict | None,
     # PLAN-fea-36: a whole part asked "finer" or "coarser" with no number is sized once the plan's own sizes are known
     scaled = {k: v for k, v in sizes.items() if "scale" in v}
     sizes = {k: v for k, v in sizes.items() if "scale" not in v}
+    if asked.get("status") == "used":
+        # VER-mark20: a whole-mesh change steps every size; the reader's halving of the part alone, from the same
+        # words, is dropped
+        scaled = PS.without_whole_change(scaled, MR.requirements_of(asked))
     if asked.get("status") != "none":
         # PLAN-fea-33: a size the notes ask for the WHOLE mesh, held like the sizes per part (on every part the
         # user did not size themselves)
@@ -1088,6 +1097,8 @@ def requirement_inputs(record: dict, asked: dict | None, part_sizes: dict | None
     from meshpipeline.engines import control_appliers as CA
     from meshpipeline.engines import mesh_requirements as MR
 
+    # VER-mark19: a mark asking better shapes, layers or a look sizes nothing, whatever the parts reader made of its words
+    part_sizes = PS.without_unsized_marks(part_sizes, (state or {}).get("user_notes") or [])
     if picks:
         # VER-18: the run's state carries the marks of a second look; the plan step's cost has none
         from meshpipeline.engines.marked_spots import with_marks
@@ -2279,7 +2290,10 @@ def built_remark(ws: Path, record: dict | None = None) -> None:
     if plan.get("user_sizes") or (plan.get("part_sizes") or {}).get("status") not in (None, "none"):
         # a place asked finer (PLAN-fea-36) has its own line already (fea_finer:<id>, said before meshing)
         own = {str(r.get("words")) for r in plan.get("finer") or []}
-        said = ([w for w in P.user_words(plan) if w not in own][:1]
+        # VER-mark21: a step of the whole mesh (VER-mark16) is said once, as measured (_measured_changes) - never as the
+        # plan's band ("meshed at 13.8 mm, nothing finer than 1.4 mm - finer than you asked only where ...")
+        stepped = ("You asked for finer overall", "You asked for coarser overall")
+        said = ([w for w in P.user_words(plan) if w not in own and not str(w).startswith(stepped)][:1]
                 or PS.told(plan.get("part_sizes"), _requirements_of(plan))[:1])
         if plan.get("by_choice_failed") == "sizes":
             said = [BY_CHOICE_WORDS["sizes"]]
@@ -2316,7 +2330,43 @@ def built_remark(ws: Path, record: dict | None = None) -> None:
         # VER-mark12 / VER-mark13: each mark's ask once, in the mark's own row of the result (a spot asked finer or a
         # size is held inside the spot on a solid; coarser is made on the whole face, and said)
         from meshpipeline.engines.mark_rework import add_results
-        add_results(ws, MR.mark_rows(delivered, spot_kinds=("size",)))
+        add_results(ws, _measured_marks(ws, plan, MR.mark_rows(delivered, spot_kinds=("size",))))
+    _measured_changes(ws, plan)
+
+
+def _measured_marks(ws: Path, plan: dict, rows: list[dict]) -> list[dict]:
+    """VER-mark21: a change's mark rows judged on the two meshes (engines/mark_measure). Never raises."""
+    try:
+        from meshpipeline.engines import mark_measure as MM
+        job = MM.change_job(plan)
+        return MM.mark_rows(ws, rows, plan, MM.previous_mesh(ws, job)) if job and rows else rows
+    except Exception:  # noqa: BLE001 - the rows as they were; nothing is claimed beyond them
+        logger.warning("the marks' rows were not measured against the last mesh", exc_info=True)
+        return rows
+
+
+def _measured_changes(ws: Path, plan: dict) -> None:
+    """VER-mark21: every line that says what a change on a delivered mesh did, said as measured - before on the job it
+    was asked on, after on this mesh - replacing the plan's own numbers (said before meshing). Never raises."""
+    try:
+        from meshpipeline.contracts.user_notes import drop_remark, record_remark
+        from meshpipeline.engines import mark_measure as MM
+        job = MM.change_job(plan)
+        if not job:
+            return
+        prev = MM.previous_mesh(ws, job)
+        for key, words in MM.finer_lines(ws, plan, prev):
+            drop_remark(ws, by=key)
+            record_remark(ws, words, by=key)
+        whole = MM.whole_line(ws, plan, prev)
+        if whole:
+            record_remark(ws, whole, by="whole_change")
+    except Exception:  # noqa: BLE001 - the delivered mesh stands; the plan's numbers are never said unmeasured
+        logger.warning("the change was not measured against the last mesh", exc_info=True)
+        from meshpipeline.contracts.user_notes import drop_remark
+        for r in plan.get("finer") or []:
+            if isinstance(r, dict) and r.get("change"):
+                drop_remark(ws, by=f"fea_finer:{r['id']}")
 
 
 def _quality_mark_rows(ws: Path) -> None:
@@ -3548,7 +3598,8 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                                          wait_s=ai_wait_s(run))
             # NOTE-17: a size typed with faces picked on the model sizes those faces (re-checked on this surface)
             # VER-18: a spot marked for a second look is made finer there, as a picked area
-            read_early = PS.with_picks(read_early, _with_marks(MR.requirements_of(asked), state), surface)
+            read_early = PS.with_picks(PS.without_unsized_marks(read_early, (state or {}).get("user_notes") or []),
+                                       _with_marks(MR.requirements_of(asked), state), surface)
             if read_early.get("status") != "none":
                 _cite(job_id, PS.decisions(read_early))
             # SHMESH-52b: a hole-like or picked face keeps its triangles, so a face the shell makes an edge of is sized

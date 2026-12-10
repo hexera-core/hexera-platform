@@ -33,6 +33,36 @@ async def decide(ws: Path, record: Mapping, surface, state: Mapping, *, job_id: 
                            enabled=FEA_AI if enabled is None else enabled, wait_s=wait_s)
 
 
+def without_unsized_marks(ps: Mapping | None, notes) -> Mapping | None:
+    """VER-mark19: the parts reading with every entry that quotes the words of a mark whose own ask asks no size (better
+    shapes, layers, a look) taken out - the parts reader never sizes a part or an area from them. `ps` itself when
+    there is nothing to take out."""
+    from meshpipeline.engines import mesh_requirements as MR
+
+    texts = MR.unsized_mark_words(notes)
+    if not texts or not isinstance(ps, Mapping) or ps.get("status") != "used":
+        return ps
+    entries = [e for e in ps.get("entries") or [] if not MR.quote_in(e.get("quote"), texts)]
+    if len(entries) == len(ps.get("entries") or []):
+        return ps
+    return {**ps, "entries": entries}
+
+
+def without_whole_change(scaled: Mapping[str, Mapping], req: Mapping | None) -> dict[str, dict]:
+    """VER-mark20: the whole parts asked "finer" or "coarser" by the parts reader, less those it read from the words
+    a whole-mesh change was made of (engines/mesh_requirements.whole_change): those words step EVERY size of the
+    plan by one share (engines/fea_requirements.whole_sizes), so the reader's halving of the part's own size alone
+    would only be that ask again, done worse (dev, 10 Dec: "a bit finer overall" halved the part's 13.8 mm and left
+    its holes and fillets as they were - 113,963 -> 115,815 elements)."""
+    from meshpipeline.engines import mesh_requirements as MR
+
+    step = (req or {}).get(MR.WHOLE_CHANGE) or {}
+    words = MR._squash(str(step.get("quote") or ""))
+    if not step.get("scale") or not words:
+        return {k: dict(v) for k, v in (scaled or {}).items()}
+    return {k: dict(v) for k, v in (scaled or {}).items() if v.get("faces") or not MR.quote_in(v.get("quote"), [words])}
+
+
 def sizes_of(ps: Mapping | None) -> dict[str, dict]:
     """The plan's sizes from a reading: part id -> {"min_m", "max_m"}; an area inside a part (NOTE-6, PLAN-fea-32)
     also carries its faces and its plain name. A whole part asked "finer" or "coarser" with no number carries
