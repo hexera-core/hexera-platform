@@ -457,6 +457,34 @@ def test_junction_rows_lay_the_line_again_and_rows_run_straight_through_it():
     assert not one.ok and one.mesh is mesh and "one mid-surface face" in one.note
 
 
+def test_junction_rows_resplit_a_far_side_to_the_lines_count_and_relay_the_row_beyond():
+    from scipy.spatial import Delaunay
+    rng = np.random.default_rng(4)
+    right = [0.0, 1.5, 3.0, 4.5, 6.0]                    # (the far side on face 2: 4 edges against the line's 6)
+    pts = ([(float(i), 0.0) for i in range(11)] + [(float(i), 6.0) for i in range(11)]
+           + [(0.0, float(j)) for j in range(1, 6)] + [(10.0, y) for y in right[1:-1]]
+           + [(i + 0.5, j + 0.15 * rng.standard_normal()) for i in range(10) for j in range(1, 6)])
+    xy = np.asarray(pts)
+    tri = Delaunay(xy).simplices.tolist()
+    xyz = [(x, y, 0.0) for x, y in xy]
+    at = {(round(x, 6), round(y, 6)): i for i, (x, y) in enumerate(xy)}
+    base = len(xyz)
+    xyz += [(11.5, y, 0.0) for y in right] + [(13.0, y, 0.0) for y in right]     # (two plain rows beyond it)
+    quads = ([[at[(10.0, right[k])], base + k, base + k + 1, at[(10.0, right[k + 1])]] for k in range(4)]
+             + [[base + k, base + 5 + k, base + 6 + k, base + k + 1] for k in range(4)])
+    k = len(quads) + len(tri)
+    mesh = ShellMesh(xyz=np.asarray(xyz), quads=np.asarray(quads, dtype=np.int64), trias=np.asarray(tri, dtype=np.int64),
+                     wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+    cad = _TwoFacesLine((0, 0, 0), (0, 0, 1))
+    ids = list(range(len(quads), k))
+    res = RT.apply_tool(mesh, cad, "junction_rows", {"region": ids, "relay_rows": 2})
+    assert res.ok and res.frozen_ok, res.note
+    assert "far side resplit 4 -> 6" in res.note and "the 2 rows beyond it relaid" in res.note and res.after["trias"] == 0, res.note
+    assert res.limits_after["past"] <= res.limits_before["past"], res.note
+    no = RT.apply_tool(mesh, cad, "junction_rows", {"region": ids, "may_resplit_side": False})
+    assert not no.ok or "far side resplit" not in no.note, no.note
+
+
 def test_rows_round_a_closed_strip_keep_both_loops():
     from scipy.spatial import Delaunay
     rng = np.random.default_rng(5)

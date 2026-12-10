@@ -2012,6 +2012,11 @@ def _part_cost(m: list[int]) -> float:
     return c
 
 
+def _cells_in(info: dict) -> int:
+    """Template cells (count changes) in a rows layout: the fewer inside a junction, the straighter it runs."""
+    return sum(v for k, v in info.get("cells", {}).items() if k != "11")
+
+
 def _past_of(mesh: ShellMesh, ids) -> int:
     """How many of these elements are past Nastran's limits (or not valid): _limits on them alone."""
     import dataclasses
@@ -2123,15 +2128,40 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
                             f"edges {cc[0]}/{cc[1] - cc[0]}/{len(ch) - 1 - cc[1]} round from the line")
         for k, (ch, cc, _U) in enumerate(parts))
 
-    def cost(n):
-        c = 2.0 * abs(n - n_size)
-        for ch, cc, _U in parts:
-            if cc is None:
-                c += 40.0 + 100.0 * ((len(ch) - 1 + n) % 2)
-            else:
-                i, j = cc
-                c += _part_cost([i, j - i, len(ch) - 1 - j, n])
+    # (a far side that does not match the line's count may be resplit to it, the rows beyond it relaid - the count
+    # change then sits outside the junction and the rows run straight through)
+    resplit = args.get("may_resplit_side", True) not in (None, False)
+    relay = max(1, min(RELAY_ROWS_MAX, int(args.get("relay_rows", 1) or 1)))
+    ee_all, ne_all = _edge_elems(conn), _node_elems(conn)
+    beyond = []
+    for ch, cc, _U in parts:
+        nb = None
+        if resplit and cc is not None:
+            nb = _beyond_rows(conn, ee_all, ne_all, reg, ch[cc[0]:cc[1] + 1], relay)
+            if nb is not None and nb[1] is None:
+                nb = ([], None, 0)            # (the far side is the mesh's free edge: it may change freely)
+        beyond.append(nb)
+
+    def part_cost(k, n):
+        ch, cc, _U = parts[k]
+        if cc is None:
+            return 40.0 + 100.0 * ((len(ch) - 1 + n) % 2)
+        i, j = cc
+        c = _part_cost([i, j - i, len(ch) - 1 - j, n])
+        nb = beyond[k]
+        if nb is not None and j - i != n:
+            c2 = _part_cost([i, n, len(ch) - 1 - j, n]) + 3.0 * abs(j - i - n) / max(1, nb[2])
+            if nb[1] is not None:
+                mf = len(nb[1][2]) - 1
+                if _row_counts(max(n, mf), min(n, mf), nb[2]) is None:
+                    c2 = math.inf
+                else:
+                    c2 += 100.0 * ((n + mf) % 2)
+            c = min(c, c2)
         return c
+
+    def cost(n):
+        return 2.0 * abs(n - n_size) + sum(part_cost(k, n) for k in range(len(parts)))
 
     base = {int(round(n_size))} | {cc[1] - cc[0] for _ch, cc, _U in parts if cc is not None}
     cand = sorted({n for b in base for n in range(b - 2, b + 3) if 1 <= n <= 3 * max(base) + 2},
@@ -2140,15 +2170,16 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
     if not cand:
         return ToolResult(False, mesh, note=f"no count along the line lets rows be laid on both sides ({shape})")
     best, tried = None, []
+    lay_maps: dict = {}
     for n in cand:
         # (the line's nodes: where the far side matching this count has its nodes, so the columns run straight)
         fr = []
         for k, (_ch, cc, U) in enumerate(parts):
             if cc is not None and cc[1] - cc[0] == n:
-                s = _arc(U[cc[0]:cc[1] + 1])
-                fr.append(s if k == 0 else 1.0 - s[::-1])
+                s_ = _arc(U[cc[0]:cc[1] + 1])
+                fr.append(s_ if k == 0 else 1.0 - s_[::-1])
         frac = np.mean(fr, axis=0) if fr else np.linspace(0.0, 1.0, n + 1)
-        Jp = np.asarray([_along(poly, _arc(poly), float(s)) for s in frac[1:-1]]).reshape(-1, 3)
+        Jp = np.asarray([_along(poly, _arc(poly), float(x)) for x in frac[1:-1]]).reshape(-1, 3)
         if len(Jp) and on_line:
             Q = np.asarray(cad.to_line(Jp, fs[0], fs[1]), dtype=float)
             near = np.linalg.norm(Q - Jp, axis=1) <= LINE_SNAP_SHARE * h
@@ -2161,25 +2192,86 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
         def at_j(key, Juv=Juv):
             return Juv[key[1]] if isinstance(key, tuple) else uv[key]
 
-        # (each side's options: rows from the line out (four-sided), and gmsh's quads with the line fixed; the
-        # combination that leaves fewest elements past Nastran's limits in the built mesh, then fewest triangles,
-        # is kept - rows first on a tie)
+        def lifted(pts, uvm=uv, trm=tris):
+            P = _lift(mesh, uvm, trm, np.asarray(pts).reshape(-1, 2)) if len(pts) else np.zeros((0, 3))
+            return cad.project(P) if len(P) else P
+
+        # (each side's options: rows from the line out; rows with its far side resplit to the line's count and the
+        # rows beyond relaid; gmsh's quads with the line fixed. Each option: (rank, quads, trias, its new points
+        # in 3D, note, elements beyond it dropped, nodes of its own fixed (key -> 3D), frozen nodes beyond)
         opts, bad = [], ""
         for k, (ch, cc, _U) in enumerate(parts):
             line = J[::-1] if k == 0 else J
             mine = []
             if cc is not None:
+                i, j = cc
                 pts: list = []
 
                 def at(key, pts=pts):
                     return pts[key[1]] if isinstance(key, tuple) and key[0] == "ring" else at_j(key)
-                i, j = cc
                 got = _lay_best([ch[:i + 1], ch[i:j + 1], ch[j:], line], at, pts)
                 if not isinstance(got, str):
-                    mine.append((0, got[0], got[1], pts, f"side {k + 1}: {_rows_note(got[2])}"))
+                    mine.append((0, got[0], got[1], lifted(pts), f"side {k + 1}: {_rows_note(got[2])}",
+                                 set(), {}, set(), _flat_past(at, got[0], got[1]), _cells_in(got[2])))
                 else:
                     bad = f"side {k + 1}: {got}"
-            if cc is None or not mine or mine[0][2] or _flat_past(at, mine[0][1], mine[0][2]):
+                nb = beyond[k]
+                if nb is not None and j - i != n:
+                    lay, nsides, taken = nb
+                    far = ch[i:j + 1]
+                    ffr = frac if k == 0 else 1.0 - frac[::-1]
+                    F3 = X[far]
+                    Fp = np.asarray([_along(F3, _arc(F3), float(x)) for x in ffr[1:-1]]).reshape(-1, 3)
+                    Fp = cad.project(Fp) if len(Fp) else Fp
+                    Fuv = _unlift(mesh, uv, tris, Fp) if len(Fp) else np.zeros((0, 2))
+                    nf = [far[0]] + [("F", k, x) for x in range(len(Fp))] + [far[-1]]
+                    pts2: list = []
+
+                    def at2(key, pts=pts2, Fuv=Fuv):
+                        if isinstance(key, tuple) and key[0] == "F":
+                            return Fuv[key[2]]
+                        return pts[key[1]] if isinstance(key, tuple) and key[0] == "ring" else at_j(key)
+                    g1 = _lay_best([ch[:i + 1], nf, ch[j:], line], at2, pts2)
+                    g2 = None
+                    if not isinstance(g1, str) and nsides is not None:
+                        key_l = frozenset(lay)
+                        if key_l not in lay_maps:
+                            lay_maps[key_l] = _flatten(mesh, key_l)
+                        uv2, tr2 = lay_maps[key_l]
+                        Fuv2 = _unlift(mesh, uv2, tr2, Fp) if len(Fp) else np.zeros((0, 2))
+                        pts3: list = []
+
+                        def at3(key, pts=pts3, Fuv2=Fuv2, uv2=uv2):
+                            if isinstance(key, tuple):
+                                return Fuv2[key[2]] if key[0] == "F" else pts[key[1]]
+                            return uv2[key]
+                        g2 = _lay_best([nf] + nsides[1:], at3, pts3, t_first=taken)
+                    if not isinstance(g1, str) and not isinstance(g2, str):
+                        P1 = lifted(pts2)
+                        quads_o, trias_o = list(g1[0]), list(g1[1])
+                        Pl = P1
+                        note = (f"side {k + 1}: far side resplit {j - i} -> {n}, " + _rows_note(g1[2]))
+                        past_o = _flat_past(at2, g1[0], g1[1])
+                        drop, fz = set(), set()
+                        if g2 is not None:
+                            P2 = lifted(pts3, uv2, tr2)
+                            off = len(P1)
+
+                            def rk3(x, off=off):
+                                return ("ring", off + x[1]) if isinstance(x, tuple) and x[0] == "ring" else x
+                            quads_o += [[rk3(x) for x in q] for q in g2[0]]
+                            trias_o += [[rk3(x) for x in t] for t in g2[1]]
+                            Pl = np.vstack([P1, P2])
+                            drop = set(lay)
+                            fz = {v for sd in nsides[1:] for v in sd}
+                            rows = "the row beyond it" if taken == 1 else f"the {taken} rows beyond it"
+                            note += f" ({rows} relaid, {len(nsides[2]) - 1} -> {n})"
+                            past_o += _flat_past(at3, g2[0], g2[1])
+                        else:
+                            note += " (it is the mesh's free edge)"
+                        mine.append((0, quads_o, trias_o, Pl, note, drop, {("F", k, x): Fp[x] for x in range(len(Fp))},
+                                     fz, past_o, _cells_in(g1[2])))
+            if cc is None or not mine or min(o[8] + 10 * len(o[2]) for o in mine) > 0:
                 loop = list(ch) + line[1:-1]
                 got = _gmsh_fill([[(x, at_j(x)) for x in loop]], None)
                 if got is not None:
@@ -2188,9 +2280,10 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
                     def rk(x):
                         return ("ring", x[1]) if isinstance(x, tuple) and x[0] == "new" else x
                     mine.append((1, [[rk(x) for x in q] for q in Qk], [[rk(x) for x in t] for t in Tk],
-                                 [np.asarray(u, dtype=float) for u in new_uv],
+                                 lifted([np.asarray(u, dtype=float) for u in new_uv]),
                                  f"side {k + 1}: " + ("three-sided, " if cc is None else "")
-                                 + f"filled free with the line fixed ({len(Qk)} quads, {len(Tk)} triangles)"))
+                                 + f"filled free with the line fixed ({len(Qk)} quads, {len(Tk)} triangles)",
+                                 set(), {}, set(), 0, 0))
             if not mine:
                 bad = bad or f"side {k + 1} could not be filled"
                 break
@@ -2199,45 +2292,54 @@ def _junction_rows(mesh, cad, args) -> ToolResult:
             tried.append(f"{n}: {bad}")
             continue
         import itertools
+        n0, nJ = len(X), len(Jp)
         for combo in itertools.product(*opts):
-            quads, trias, pts_all, notes = [], [], [], []
-            for _free, Qo, To, po, note in combo:
-                b0 = len(pts_all)
+            quads, trias, P_all, notes, drop, fixed, fz = [], [], [], [], set(reg), {}, set()
+            for _rank, _Q, _T, _P, _note, dr, fx, fzo, _past, _c in combo:
+                fixed.update(fx)
+                drop |= dr
+                fz |= fzo
+            fkeys = sorted(fixed)
+            fpos = {key: nJ + x for x, key in enumerate(fkeys)}
+            base_r = nJ + len(fkeys)
+            for _rank, Qo, To, Po, note, _dr, _fx, _fz, _past, _c in combo:
+                b0 = base_r + sum(len(p_) for p_ in P_all)
 
-                def rk2(x, b0=b0):
-                    return ("ring", b0 + x[1]) if isinstance(x, tuple) and x[0] == "ring" else x
-                quads += [[rk2(x) for x in q] for q in Qo]
-                trias += [[rk2(x) for x in t] for t in To]
-                pts_all += list(po)
+                def idx(x, b0=b0, n0=n0, fpos=fpos):
+                    if isinstance(x, tuple):
+                        if x[0] == "J":
+                            return n0 + x[1]
+                        if x[0] == "F":
+                            return n0 + fpos[x]
+                        return n0 + b0 + x[1]
+                    return int(x)
+                quads += [[idx(x) for x in q] for q in Qo]
+                trias += [[idx(x) for x in t] for t in To]
+                P_all.append(np.asarray(Po).reshape(-1, 3))
                 notes.append(note)
-            P = _lift(mesh, uv, tris, np.asarray(pts_all).reshape(-1, 2)) if pts_all else np.zeros((0, 3))
-            if len(P):
-                P = cad.project(P)
-            P = np.vstack([Jp.reshape(-1, 3), P])
-            n0, nJ = len(X), len(Jp)
-
-            def idx(key, n0=n0, nJ=nJ):
-                if isinstance(key, tuple):
-                    return n0 + key[1] if key[0] == "J" else n0 + nJ + key[1]
-                return int(key)
-
-            fin, why_f = _finish(mesh, cad, reg, P, [[idx(x) for x in q] for q in quads],
-                                 [[idx(x) for x in t] for t in trias], n_fixed=nJ)
+            P = np.vstack([Jp.reshape(-1, 3), np.asarray([fixed[key] for key in fkeys]).reshape(-1, 3)] + P_all)
+            fin, why_f = _finish(mesh, cad, frozenset(drop), P, quads, trias, n_fixed=base_r)
             if fin is None:
                 tried.append(f"{n}: {why_f}")
                 continue
             past = _past_of(fin[0], fin[1])
-            score = (past, len(trias), sum(c[0] for c in combo), abs(n - n_size))
+            score = (past, len(trias), sum(c[0] for c in combo), sum(c[9] for c in combo), len(drop), abs(n - n_size))
             if best is None or score < best[0]:
-                best = (score, n, fin, notes)
+                best = (score, n, fin, notes, drop, fz, combo)
         if best is not None and best[0][:3] == (0, 0, 0):
             break
     if best is None:
         return ToolResult(False, mesh, note=f"junction rows: no count along the line could be laid ({shape}; tried "
                                             + "; ".join(tried[:5]) + "); nothing changed")
-    _s, n, fin, notes = best
+    _s, n, fin, notes, drop, fz, combo = best
     out, new_ids, remap, P = fin
-    return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, set(lp), remap),
+    gone = set()
+    for k, c in enumerate(combo):
+        if "far side resplit" in c[4]:              # (a resplit far side: its inner nodes are gone)
+            ch, cc, _U = parts[k]
+            gone |= set(ch[cc[0] + 1:cc[1]])
+    frozen = (set(lp) - gone) | fz
+    return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, frozen, remap),
                       on_cad_gap_mm=_gap(cad, P),
                       note=f"{len(reg)} elements over two faces redone together: the line between them laid as one "
                            f"mesh line of {n} elements " + ("on the CAD line" if on_line else
@@ -3045,7 +3147,14 @@ REGION_TOOLS: dict[str, dict] = {
                        "is laid again as one mesh line on the CAD line, its nodes re-split to one count that suits "
                        "both sides, and rows are laid on both sides from it out to the area's edge, so they meet at "
                        "the same nodes and run straight through. A side that is not four-sided is filled free.",
-        "args": {"region": _REGION},
+        "args": {"region": _REGION,
+                 "may_resplit_side": {"type": "bool", "default": True,
+                                      "about": "a far side (opposite the line) whose count differs from the line's "
+                                               "may be resplit to it and the rows beyond relaid, so the change sits "
+                                               "outside the junction"},
+                 "relay_rows": {"type": "int", "default": 1, "range": "1-3",
+                                "about": "how many rows beyond a resplit far side may be relaid (the change spread "
+                                         "over them)"}},
         "own_face": True,
         "run": _junction_rows},
     "remesh_free": {
