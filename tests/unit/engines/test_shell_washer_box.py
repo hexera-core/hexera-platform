@@ -31,9 +31,9 @@ def test_one_ring_box_is_one_ring_of_4k_with_box_sides_of_k(d):
     assert (math.sqrt(2) * b - R) / rows_out <= 0.98 * HI + 1e-9              # corner row
 
 
-def test_a_small_hole_takes_one_row_from_hole_to_box_with_the_smallest_k():
+def test_a_small_hole_takes_one_row_from_hole_to_box_with_the_smallest_k(monkeypatch):
     # a 6.5 mm hole at 3 mm: rim 12 (1.7 mm), box of 3 segments, one row 2 mm deep mid-side and under 4.5 at the corner
-    assert ST.ONE_ROW_HOLES
+    monkeypatch.setattr(ST, "ONE_ROW_HOLES", True)
     n, rows, ratio, b = ST._one_ring_box(3.25, H, LO, HI)
     assert (n, rows, ratio) == (12, 1, 1.0)
     seg = 2 * b / 3
@@ -121,13 +121,15 @@ def test_box_corners_stay_on_the_straight_lines_to_the_edges(tmp_path):
         assert np.min(np.abs(rows - xyz[v, 1])) <= 0.02, xyz[v]
 
 
-def test_a_small_hole_is_one_row_of_quads_out_to_a_straight_box(tmp_path):
+def test_a_small_hole_is_one_row_of_quads_out_to_a_straight_box(tmp_path, monkeypatch):
     # a 6.5 mm hole at 3 mm: the corner cuts split the hole in four, every quad on the rim reaches the box in one row,
     # and the box's sides stay straight (a user whose Jacobian line is 0.55: the box's corner quads read 0.586)
     from tests.unit.engines.test_shell_structured import _plate_with_holes
 
     from meshpipeline.engines.gmsh import shell_adapter as SA
 
+    monkeypatch.setattr(ST, "ONE_ROW_HOLES", True)
+    monkeypatch.setattr(SA, "CUT_LINES_SLIDE", True)
     brep, rec = _plate_with_holes(tmp_path, [(30.0, 25.0, 6.5)], size=(60.0, 50.0, 2.0))
     req = _requirements(H)
     req["limits"] = [{"measure": "jacobian", "shape": "any", "op": ">=", "target": 0.55, "share": 0.01}]
@@ -142,3 +144,36 @@ def test_a_small_hole_is_one_row_of_quads_out_to_a_straight_box(tmp_path):
     outer = np.setdiff1d(np.unique(on_rim), rim)
     cheb = np.abs(d[outer]).max(axis=1)
     assert len(outer) == 12 and float(cheb.max() - cheb.min()) <= 0.02       # all on one square: the box
+
+
+def test_the_rows_from_ring_to_box_are_the_fewest_inside_the_users_edges():
+    # a 20 mm hole's ring at 11.9 mm in a 34.3 mm box: the corner is 12.4 mm past the ring - three rows under a
+    # 4.41 mm longest edge, never more
+    assert ST._one_ring_rows(11.91, 17.15, 24.26, 3.81, e_lo=1.65, e_hi=4.41)[0] == 3
+    # one row's corner 4.9 mm is over the line, two fit: two
+    assert ST._one_ring_rows(5.0, 7.0, 9.9, 3.0, e_lo=0.9, e_hi=4.41)[0] == 2
+    # nothing said: the corner row no longer than ONE_RING_CORNER box segments
+    rows = ST._one_ring_rows(11.91, 17.15, 24.26, 3.81)[0]
+    cap = ST.ONE_RING_CORNER * 3.81
+    assert (24.26 - 11.91) / rows <= cap and (rows == 1 or (24.26 - 11.91) / (rows - 1) > cap)
+
+
+def test_the_free_fill_washer_is_one_ring_of_face_size_quads_paved_to_a_straight_box(tmp_path, monkeypatch):
+    # the founder's other look: one ring of near-square quads about the face size (20 round a 20 mm hole at 3 mm),
+    # the space from the ring to its box paved free in quads, the strips beyond it straight to the edges
+    from tests.unit.engines.test_shell_structured import _plate_with_holes
+
+    from meshpipeline.engines.gmsh import shell_adapter as SA
+
+    monkeypatch.setattr(ST, "ONE_RING_FREE_FILL", True)
+    n, rows, ratio, b = ST._one_ring_box(10.0, H, LO, HI)
+    assert (n, rows) == (20, 1) and ST._FREE_FILL[(n, rows, ratio, b)] * H >= 2 * b - H
+    brep, rec = _plate_with_holes(tmp_path, [(60.0, 50.0, 20.0)], size=(120.0, 100.0, 2.0))
+    mesh, _applied = SA.mesh_shell(brep, rec, mm_per_unit=1.0, requirements=_requirements(H))
+    xyz = np.asarray(mesh.xyz)
+    assert len(mesh.trias) == 0
+    rad = np.linalg.norm(xyz[:, :2] - np.array([60.0, 50.0]), axis=1)
+    assert int((np.abs(rad - 10.0) < 0.05).sum()) == 20
+    lo_x = set(np.round(xyz[xyz[:, 1] < 10.0][:, 0], 1))
+    hi_x = set(np.round(xyz[xyz[:, 1] > 90.0][:, 0], 1))
+    assert lo_x == hi_x

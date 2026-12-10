@@ -198,11 +198,14 @@ MAP_STRIPS = True
 #: cell mapped) and keeps those cells; the rest of the part goes to the quad mesher as before. A face that cannot be
 #: sectioned stays as before (its reasons in quality.structure). Off: the structured steps stand aside on that route.
 BLOCKS_IN_WHOLE = True
-#: SHMESH-190: a node where three or more of the grid's cut lines meet is never relaxed or mended away (one regular
-#: node shared by the box and the strips); the other nodes along the cut lines move in the face as before
+#: SHMESH-190: a one-ring washer box's corner (where its cut lines meet) is never relaxed or mended away (one regular
+#: node shared by the box and the strips); every other node along the cut lines moves in the face as before (pinning
+#: every crossing cost a split-hole plate its O-grids)
 CROSSINGS_PINNED = True
-#: ... and a node along a straight cut line moves only along it (relaxed off it, a washer box's side bowed out)
-CUT_LINES_SLIDE = True
+#: ... and a node along a straight cut line moves only along it (relaxed off it, a one-row washer box's side bowed
+#: out). Off: with it on, three structured-grid tests lost their grids (a chamfer's end, a channel's joints, holes out
+#: of step) - it goes with ONE_ROW_HOLES
+CUT_LINES_SLIDE = False
 STRETCH_MAX = 5.0
 #: SHMESH-101: under the user's aspect target, a mapped strip one element across is stretched along it to
 #: STRIP_AIM_SHARE of that target (not ASPECT_SHARE = 0.9 of it): its quads measured past the target on skewed and
@@ -7952,7 +7955,9 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     # only the curves gmsh asked finer and the washers' stay pinned
                     ring_faces_c = {w.annulus for w in rings} | {w.box for w in rings if w.box} | cut_ann
                     # (SHMESH-190: a face sectioned round its holes keeps its mapped cells - their curves pinned)
-                    held_cells = set(grids) & set(grid_cells) if blocks_whole else set()
+                    # (a cell of it left free - a washer box paved round its ring - is meshed with the face's cells,
+                    # not by the quad mesher: re-meshing it there bent the rows of the cells beside it)
+                    held_cells = set(grid_cells) if blocks_whole else set()
                     clean_cand = sorted(t for t in tag_of if t not in ring_faces_c and t not in held_cells)
                     clean_pinned = set(fine_curves) | set(washer_curves) | {
                         abs(int(c)) for t in held_cells for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False)}
@@ -8012,6 +8017,11 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 # SHMESH-120: the whole part meshed again in the model by the quad mesher; the washers' rings kept
                 # out of it (their curves held at their counts), every other count a step set held too
                 held_c = set(washer_curves) | set(fine_curves) | set(held_counts) | set(coarse_at)
+                if blocks_whole:
+                    # (SHMESH-190: the curves round a sectioned face's kept cells hold their counts - else the quad
+                    # mesher, re-meshing a free cell beside them, changed them and the cells' grids came out unmapped)
+                    held_c |= {abs(int(c)) for t in set(grids) & set(grid_cells) if t in tag_of
+                               for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False)}
                 # SHMESH-139: A SIZE TYPED IN ONE PLACE STANDS ASIDE. The quad mesher sizes a face from its curves'
                 # counts, not from the sizes asked inside it (an area asked 3 mm came out 5.5 mm, a picked hole edge
                 # asked 1 mm 29 mm): a face sized in one place (an area, a picked face) or bordering a picked edge is
@@ -8726,15 +8736,21 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     line_a[at_] = np.asarray(gmsh.model.getValue(0, ends_[0], []), dtype=float) * mm
                     line_b[at_] = np.asarray(gmsh.model.getValue(0, ends_[1], []), dtype=float) * mm
             if CROSSINGS_PINNED:
-                # SHMESH-190: where three or more cut lines meet (a washer box's corner, a strip line crossing another)
-                # the node stays: relaxed, it bent both lines through it (a box corner made at 45 degrees read a
+                # SHMESH-190: a one-ring washer box's corner (three or more cut lines meet there) stays: relaxed, it
+                # bent both lines through it (a box corner made at 45 degrees read a
                 # hair under the 45 degree line and moved 1.1 mm into its box - kinked rows at the corner)
                 meet: dict[int, int] = {}
                 for cv in sorted(cut_curves & have):
                     for _d, pt in gmsh.model.getBoundary([(1, cv)], oriented=False):
                         meet[abs(int(pt))] = meet.get(abs(int(pt)), 0) + 1
+                corners_ = np.array([c_ for w_ in gridded for c_ in (w_.info or {}).get("box_corners", [])],
+                                    dtype=float).reshape(-1, 3)
                 for pt, k_m in sorted(meet.items()):
-                    if k_m < 3:
+                    if k_m < 3 or not len(corners_):
+                        continue
+                    at_xyz = np.asarray(gmsh.model.getValue(0, pt, []), dtype=float)
+                    if float(np.min(np.linalg.norm(corners_ - at_xyz, axis=1))) > 1e-6 * max(1.0, float(
+                            np.abs(corners_).max())):
                         continue
                     at_p, _c, _p = gmsh.model.mesh.getNodes(0, pt)
                     for v in index[np.asarray(at_p, dtype=np.int64)].tolist():

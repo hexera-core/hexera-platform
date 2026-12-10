@@ -2462,7 +2462,7 @@ BOX_FREE = 1.0
 #: from the ring to its box side is mapped one to one and no count changes next to the washer; the box sides take
 #: that count (the strips and the corner cells beyond them follow it out to the face's edges); the ring's quads are
 #: near-square (their width = their spacing at mid-width), the rows from ring to box as near square as the box allows
-#: (one row, a second only where it is clearly better: ONE_RING_ROW_COST). Off: the plan before (two rings first).
+#: (the fewest rows inside the user's edges, _one_ring_rows). Off: the plan before (two rings first).
 ONE_RING_BOX = True
 #: ... the box's side-middle row no thinner than this many box segments
 ONE_RING_GAP = 0.35
@@ -2473,8 +2473,17 @@ ONE_RING_THIN = 0.6
 #: ONE_ROW_CORNER box segments) takes that row as its ring - the hand-made washer in a box of two or three cells.
 #: OFF until the cuts from the box corners split the hole itself (no ring circle): on a plate of 6.5 mm holes the
 #: hole stayed one curve, the quarters came out wrong and the grid was refused (edges of 7.8 mm)
-ONE_ROW_HOLES = True
+#: Off since the founder's correction (2026-12-10): he rejected the ring fanned out to a square box; on a 6.5 mm hole at
+#: 3 mm the box's 8 corner quads read Jacobian 0.586 at best (straight, even sides) - under a 0.6 line
+ONE_ROW_HOLES = False
+#: ... the founder's other look for a hole too big for one row (the commercial tools' washer): ONE ring of near-square
+#: quads about the face size (its count from the face size, not from the box), and the space between the ring and its
+#: box (k x k of the face's own cells) paved free in quads - no cuts from the box corners, no rows from ring to box.
+#: Off: the box's rows mapped from the ring (the fewest rows inside the user's edges)
+ONE_RING_FREE_FILL = False
 ONE_ROW_CORNER = 1.5
+#: ... with no longest edge given, a row from ring to box is no longer at the box's corner than this many box segments
+ONE_RING_CORNER = 2.0
 ONE_RING_ROW_COST = 1.0
 #: ... the ring's spacing at the rim aimed inside this share of the face size (cells about the size round them; a
 #: square box round a round hole holds it under pi/4 of the box's segment), each face size short of it costing this
@@ -2628,22 +2637,21 @@ def _ring_width(r: float, n: int) -> float:
 def _one_ring_rows(R: float, b_in: float, b_out: float, s: float, most: int = ONE_RING_ROWS_MAX,
                    e_lo: float = 0.0, e_hi: float = math.inf) -> tuple[int, float]:
     """SHMESH-190: the rows between an O-grid's ring (radius R) and its box (nearest side b_in, farthest corner
-    b_out; box segments s long) that keep the worst of the side-middle and corner quads nearest square - one row
-    unless more are clearly better (each more row reads as another ring) - with the side-middle row no shorter than
-    e_lo and the corner row no longer than e_hi (the user's edges). (rows, that worst aspect); worst inf when no
-    count fits them (the fewest rows then)."""
-    best: tuple[float, int, float] | None = None
+    b_out; box segments s long): the fewest (each more row reads as another ring) whose side-middle row is no shorter
+    than e_lo and whose corner row no longer than e_hi (the user's edges; ONE_RING_CORNER segments where none is
+    given). (rows, the worst aspect of those rows); worst inf when no count fits them (one row then)."""
+    # (SHMESH-190, the founder's: every row reads as one more ring - the FEWEST rows whose corner row is no longer
+    # than the user's longest edge (ONE_RING_CORNER box segments where none is given) and whose side-middle row is no
+    # shorter than the user's shortest)
+    cap = e_hi if math.isfinite(e_hi) else ONE_RING_CORNER * s
     for k in range(1, max(1, most) + 1):
         g, c = (b_in - R) / k, (b_out - R) / k
         if g <= 0 or g < e_lo * (1 - 1e-9):
             break
-        if c > e_hi * (1 + 1e-9):
+        if c > cap * (1 + 1e-9):
             continue
-        worst = max(s / g, g / s, c / s, s / c)
-        score = worst + ONE_RING_ROW_COST * (k - 1)
-        if best is None or score < best[0] - 1e-9:
-            best = (score, k, worst)
-    return (1, math.inf) if best is None else (best[1], best[2])
+        return k, max(s / g, g / s, c / s, s / c)
+    return 1, math.inf
 
 
 def _one_ring_box(r_mm: float, h_mm: float, low_mm: float | None = None, high_mm: float | None = None
@@ -2660,6 +2668,19 @@ def _one_ring_box(r_mm: float, h_mm: float, low_mm: float | None = None, high_mm
     seg_lo, seg_hi = max(BOX_SEG[0] * h_mm, e_lo), min(BOX_SEG[1] * h_mm, e_hi)
     if seg_lo > seg_hi:
         return None
+    if ONE_RING_FREE_FILL:
+        # (the ring's count the face size round its mid-width, a multiple of 4; the box at least a face size clear of
+        # the ring, its sides in whole face sizes)
+        n = max(WASHER_MIN, 4 * round(2 * math.pi * r_mm / (4 * h_mm)))
+        t = 2 * math.pi * r_mm / n
+        if e_lo <= t <= e_hi and r_mm + 2 * h_mm > 2 * math.pi * r_mm / 4:
+            w = min(max(_ring_width(r_mm, n), e_lo), e_hi)
+            k_box = math.ceil(2 * (r_mm + w + h_mm) / h_mm - 1e-9)
+            s = min(max(h_mm, seg_lo), seg_hi)
+            plan = (n, 1, (r_mm + w) / r_mm, max(k_box * s / 2, r_mm + w + seg_lo))
+            _ONE_PLANS.add(plan)
+            _FREE_FILL[plan] = k_box
+            return plan
     if ONE_ROW_HOLES:
         # (a hole small enough: the ring IS the one row from the hole to its box - the smallest k whose one row keeps
         # every edge inside the limits, the segment nearest the face size; returned with ring ratio 1: no circle)
@@ -2716,6 +2737,8 @@ def _one_ring_box(r_mm: float, h_mm: float, low_mm: float | None = None, high_mm
 
 #: SHMESH-190: the plans _one_ring_box made (a plan from elsewhere keeps the counting before it)
 _ONE_PLANS: set[tuple] = set()
+#: ... and those whose box is paved free (ONE_RING_FREE_FILL): plan -> the box side's count
+_FREE_FILL: dict[tuple, int] = {}
 
 
 def _ring_box_rows(R: float, b_in: float, b_out: float, h: float, e_lo: float, e_hi: float) -> int | None:
@@ -3687,8 +3710,9 @@ def _face_plan(gmsh, t: int, ws: list[Washer], h_mm: float, mm: float, hole_size
                     grow_ = grow_sq
                 if p is not None:
                     side = bx[hi_s] - bx[lo_s]
-                    grow_ = min(grow_, max(0.0, 0.5 * (1.5 * h * p[0] / 4 - side)))
-                    shrink_ = min(shrink_, max(0.0, 0.5 * (side - 0.6 * h * p[0] / 4)))
+                    q_n = _FREE_FILL.get(tuple(p), p[0] / 4)
+                    grow_ = min(grow_, max(0.0, 0.5 * (1.5 * h * q_n - side)))
+                    shrink_ = min(shrink_, max(0.0, 0.5 * (side - 0.6 * h * q_n)))
                 elif (w.boxed2 or (BOX_OWNS_SIDES and w.info.get("bolt") and (two_face or (BOLT_BOX_KITE and joined)))) \
                         and FREE_BAND and high_mm is not None and not w.corners:
                     # (SHMESH-51: a bolt hole's free box grows no further than keeps its band's segments under the
@@ -4463,7 +4487,7 @@ def block_faces(gmsh, washers: list[Washer], tag_of: dict[int, int], size_mm: di
                                        float(q[:, 1].min()) - bx[2], bx[3] - float(q[:, 1].max()))
                 if room < R + (0.3 if p is not None else 0.4) * h:
                     reason = "a ring too near an edge or another ring for its box"
-                elif p is not None and not all(0.6 * h <= x / (p[0] / 4) <= 1.5 * h
+                elif p is not None and not all(0.6 * h <= x / _FREE_FILL.get(tuple(p), p[0] / 4) <= 1.5 * h
                                                for x in (bx[1] - bx[0], bx[3] - bx[2])):
                     reason = "a box drawn on to an edge comes out too long or short for its ring"
                 elif not STOP_AT_BOXES and (any(bx[0] + eps < x < bx[1] - eps for x in lines["u"]) or any(
@@ -4694,7 +4718,8 @@ def block_faces(gmsh, washers: list[Washer], tag_of: dict[int, int], size_mm: di
                         # hole's circle starts, SHMESH-45b), so the ring's quarters are exact and no seam sits in a quarter
                         for cp, dg in zip(cs, _diagonals(u, v), strict=True):
                             q1 = occ.addPoint(*[float(x) for x in w.centre + R * dg])
-                            out.append((1, occ.addLine(occ.addPoint(*cp), q1)))
+                            if tuple(p) not in _FREE_FILL:      # (SHMESH-190: a free-filled box: the ring's cuts only)
+                                out.append((1, occ.addLine(occ.addPoint(*cp), q1)))
                             out.append((1, occ.addLine(q1, occ.addPoint(*[float(x) for x in w.centre + 0.5 * w.r * dg]))))
                 return out
 
@@ -4985,6 +5010,9 @@ def block_faces(gmsh, washers: list[Washer], tag_of: dict[int, int], size_mm: di
                     k_rb = 1 if p[2] <= 1.0 + 1e-9 else _one_ring_rows(
                         R, b_in, b_out, s_box, e_lo=EDGE_MARGIN * float(low_mm or 0.0) / mm,
                         e_hi=0.98 * float(high_mm) / mm if high_mm is not None else math.inf)[0]
+                    # (its corners, for the relaxing after meshing to leave alone: SA.CROSSINGS_PINNED)
+                    w.info["box_corners"] = [[float(x) for x in o + x_ * u + y_ * v]
+                                             for x_ in bx_[:2] for y_ in bx_[2:]]
                     w.info["one_ring_box"] = {"count": int(p[0]), "box_side": int(p[0] // 4), "rows_to_box": k_rb,
                                               "box_mm": [round((bx_[1] - bx_[0]) * mm, 2),
                                                          round((bx_[3] - bx_[2]) * mm, 2)]}
@@ -5020,7 +5048,7 @@ def block_faces(gmsh, washers: list[Washer], tag_of: dict[int, int], size_mm: di
                         ring_c.append(c)
                     elif one_box and _box_side(np.array([uv(q) for q in smp_c[c]]), bx_, side_eps):
                         # (SHMESH-190: a whole side of the washer's box takes its ring quarter's count)
-                        preset[c] = p[0] // 4
+                        preset[c] = _FREE_FILL.get(tuple(p), p[0] // 4)
                     elif p is not None and d.min() >= w.r - tol and d.max() <= R + tol and abs(d[0] - d[-1]) > 0.5 * (R - w.r):
                         preset[c] = p[1]
                     elif p is not None and k_rb is not None and d.min() >= R - tol and d.max() <= b_out + tol and abs(
