@@ -41,9 +41,16 @@ class _Bucket:
 
     def __init__(self, clock, alive):
         self.clock, self.alive, self.gen = clock, alive, 0
+        #: every (key, time) the worker asked "is the result there yet" - which is how a test can
+        #: tell a run that was WAITED for from one that was given up on
+        self.looked: list = []
 
     def blob(self, _key, **_k):
-        return SimpleNamespace(exists=lambda: False, upload_from_string=lambda *a, **k: None, delete=lambda: None)
+        def _exists():
+            self.looked.append((_key, self.clock.t))
+            return False
+        return SimpleNamespace(exists=_exists, upload_from_string=lambda *a, **k: None,
+                               delete=lambda: None)
 
     def get_blob(self, _key):
         if self.alive(self.clock.t):
@@ -72,7 +79,9 @@ def exchange(monkeypatch, tmp_path):
 
     def _vm_state(ref):
         seen["vm_asked"].append(ref.instance_name)
-        return seen["vm_says"]
+        says = seen["vm_says"]
+        # a callable so a test can have the box answer RUNNING and then really go away
+        return says(clock.t) if callable(says) else says
 
     seen["vm_says"] = "gone"
     monkeypatch.setattr(G, "vm_state", _vm_state)
@@ -85,6 +94,7 @@ def exchange(monkeypatch, tmp_path):
         seen["vm_says"] = vm
         from meshpipeline.adapters.mesh_execution import gcs_exchange
         bucket = _Bucket(clock, alive)
+        seen["looked"] = bucket.looked
         monkeypatch.setattr(gcs_exchange, "storage_client", lambda: SimpleNamespace(bucket=lambda n: bucket))
         if on_vm:
             MM.write(ws, MM.choose(process_gib=100.0, workspace_gib=10.0))
@@ -153,7 +163,7 @@ def test_a_quiet_machine_that_is_still_running_is_not_deleted(exchange):
 
     Not stopped by the timeout branch either: the first version of this guard only reached the
     `gone` delete, so a live box fell through and was deleted anyway with a different reason."""
-    out, _waited, seen = exchange(alive=lambda t: t < 1_000_000.0 + 3600, vm="running")
+    out, waited, seen = exchange(alive=lambda t: t < 1_000_000.0 + 3600, vm="running")
     assert seen["deleted"] == [], (
         f"a machine GCE reports as RUNNING was deleted anyway: {seen['deleted']}")
     assert seen["cancelled"] == []
@@ -161,6 +171,8 @@ def test_a_quiet_machine_that_is_still_running_is_not_deleted(exchange):
     # ...and it is reported as what it is: out of time, not a machine that went away
     assert out.get("timed_out") is True, out
     assert "gone:" not in str(out.get("log_tail") or "")
+    # AND IT WAS WAITED FOR, not given up on. See the test below for what that cost.
+    assert waited == pytest.approx(72_000 + 600 + C.VM_START_S, rel=0.02), waited
 
 
 def test_a_machine_nobody_could_ask_about_is_not_deleted_either(exchange):
@@ -202,3 +214,45 @@ def test_each_plumbing_failure_is_told_as_ours_with_its_reason(error, kind, says
     what, nxt = describe("run_infrastructure", {"not_run": {"pass": 1, "where": "gce", "error": error}})
     assert says in what and "our failure" in what
     assert "CAD" not in what + nxt and "geometry check" not in what + nxt and "run it again" in nxt
+
+
+def test_a_live_machines_run_is_waited_out_and_not_started_again(exchange):
+    """THE OTHER HALF OF 468ccbeb, which was missed. The guard above stopped a live box being
+    DELETED; the RUN was still given up on, and the pipeline answers that by meshing the whole
+    part again on a new machine.
+
+    MEASURED, job 64c5ef27 on 2026-12-10, a 69.7M-cell cold plate. It meshed for 2h40m, printed
+    "bodyfit review: the surface carries 962,431 triangles of 12,240,857 delivered faces", and its
+    beacon thread stopped writing at 16:23:44 while the process worked on - the same held
+    interpreter as 468ccbeb's VTK clip. 20 minutes later the worker said "[CLOUD_RUN_TIMEOUT] no
+    result after 1240 min", 1240 being the BUDGET of which 3.2 h had been used, failed attempt 1,
+    and started attempt 2 on a second n2-highmem-32 at 16:57 while the first was alive and an hour
+    into its review. Five attempts were allowed, and the first machine's result could never be
+    collected: it goes to attempt 1's output key, which nothing reads any more.
+
+    So the worker must keep LOOKING. This fails on the version before the fix at 4,790 s - the
+    3,600 s the beacon pulsed plus the 1,200 s stall - against a budget of 74,400 s."""
+    out, waited, seen = exchange(alive=lambda t: t < 1_000_000.0 + 3600, vm="running")
+    budget = 72_000 + 600 + C.VM_START_S
+    assert waited == pytest.approx(budget, rel=0.02), (
+        f"given up after {waited:.0f}s of a {budget}s budget")
+    # and it really was still looking for the result, not just sleeping out the clock
+    after_stall = [t for _k, t in seen["looked"] if t > 1_000_000.0 + 3600 + C.WAIT_STALL_S]
+    assert len(after_stall) > 100, (
+        f"only {len(after_stall)} looks for the result after the stall - a late result would be "
+        f"left in the bucket, which is how 4 hours of meshing was thrown away")
+    assert max(after_stall) == pytest.approx(1_000_000.0 + budget, rel=0.02)
+    assert seen["deleted"] == [], seen["deleted"]
+
+
+def test_a_machine_that_goes_away_during_the_wait_is_still_cleaned_up(exchange):
+    """THE DIRECTION THAT MATTERS AS MUCH. Waiting out the silence must not turn a leak into the
+    default: a box that answers RUNNING and then really goes away is deleted and told as `gone`."""
+    start = 1_000_000.0
+    out, waited, seen = exchange(
+        alive=lambda t: t < start + 3600,
+        # RUNNING while the first silence is judged, absent by the time the wait asks again
+        vm=lambda t: "running" if t < start + 3600 + C.WAIT_STALL_S * 2 else "gone")
+    assert seen["deleted"] == ["it stopped answering"], seen["deleted"]
+    assert _ours(out) == "gone"
+    assert waited < 72_000, f"it waited the whole budget for a machine that had gone: {waited}"

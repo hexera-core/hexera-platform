@@ -742,6 +742,10 @@ def _exchange(workspace, *, engine: str, timeout: int, operation_key: str,
         # (collected here) may have been heard by it, and is waited for as before
         start_s = (NEVER_HEARD_VM_S if on_vm else NEVER_HEARD_JOB_S) if submit else None
         heard: dict = {}
+        #: When the wait began, so a poll RESUMED after a quiet spell gets what is LEFT of the
+        #: deadline rather than a fresh one. Without it a box that goes quiet repeatedly could be
+        #: waited on for ever.
+        waiting_since = time.time()
         result = _poll_gcs_json(bucket, res_key, deadline_s=wait_s,
                                 progress_key=progress_key_beside(out_key), start_s=start_s, heard=heard)
         # THE MESH JOB IS ON ANOTHER EXCHANGE CONTRACT (the platform is mid-update): nothing was
@@ -813,6 +817,51 @@ def _exchange(workspace, *, engine: str, timeout: int, operation_key: str,
                 # `_stop(... "no result within the deadline")` and was deleted anyway - the reason
                 # changed and the outcome did not.
                 heard["quiet_not_gone"] = why
+                # ...AND WAITING IT OUT MEANS GOING BACK TO POLLING, which is the half of this
+                # that was missing. The guard above stopped the live box being DELETED; the run
+                # was still GIVEN UP ON, and the pipeline answered that by starting the whole mesh
+                # again on a new machine while the first one was still meshing.
+                #
+                # MEASURED, job 64c5ef27 on 2026-12-10. A 69.7M-cell plate meshed for 2h40m, got
+                # as far as "bodyfit review: the surface carries 962,431 triangles of 12,240,857
+                # delivered faces", and its beacon thread then stopped writing at 16:23:44 while
+                # the process worked on - the same held interpreter as 468ccbeb, whose VTK clip
+                # could not let the beacon pulse. 20 minutes later this worker declared
+                # "[CLOUD_RUN_TIMEOUT] no result after 1240 min" - 1240 being the BUDGET, of which
+                # 3.2 h had been used - failed the attempt, and dispatched attempt 2 on a second
+                # n2-highmem-32 at 16:57 while the first was alive and an hour into its review.
+                # Five attempts were allowed. The first machine's work could never be collected
+                # again: its result goes to attempt 1's output key and nothing reads that any more.
+                #
+                # So a confirmed-alive machine inside its deadline is waited for: the silence is a
+                # blocked process, exactly as the comment above says, and a thing to wait out. The
+                # deadline is unchanged and still ends the wait - this gives the run the budget it
+                # was always promised, no more.
+                while True:
+                    left = wait_s - (time.time() - waiting_since)
+                    if left <= 0:
+                        break                      # the promised budget really is spent
+                    heard.pop("gone", None)
+                    logger.warning(
+                        "mesh %s: waiting out the silence - %d min of its %d min budget left",
+                        engine, int(left) // 60, int(wait_s) // 60)
+                    result = _poll_gcs_json(
+                        bucket, res_key, deadline_s=left,
+                        progress_key=progress_key_beside(out_key),
+                        # NOT start_s: never-heard-from is about a run that never began, and this
+                        # one has been heard from. Passing it would end the wait all over again.
+                        start_s=None, heard=heard)
+                    if result is not None:
+                        break                      # it finished after all, which is the point
+                    if not heard.get("gone"):
+                        break                      # the deadline ran out inside the poller
+                    alive = _vm_state(operation) if isinstance(operation, _VmRef) else None
+                    if alive not in ("running", None):
+                        # quiet AND now really absent: this is the GONE case after all
+                        _stop(operation, engine=engine, why="it stopped answering")
+                        return _fail(engine,
+                                     f"{GONE_MARKER} {where} stopped answering part way through "
+                                     f"the mesh (no word for {WAIT_STALL_S // 60} minutes)")
             else:
                 _stop(operation, engine=engine, why="it stopped answering")
                 return _fail(engine, f"{GONE_MARKER} {where} stopped answering part way through "
