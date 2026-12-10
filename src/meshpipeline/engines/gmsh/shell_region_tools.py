@@ -2227,9 +2227,9 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
     zone_why = ""
     group_why = ""
     sector_why = ""
-    if not ringless and args.get("o_grid", True) and not args.get("ring_width_mm") and args.get("zone", True):
-        # (a hole already ringed whose rings meet the mesh outside with triangles or knots: the rings stay, the band
-        # past them is laid again with one all-quad count-change row)
+    if args.get("o_grid", True) and not args.get("ring_width_mm") and args.get("zone", True):
+        # (a hole with a full ring or more whose rings meet the mesh outside with triangles or knots: the rings
+        # stay, the band past them is laid again with one all-quad count-change row)
         got = _ring_band(mesh, cad, rim, args)
         if isinstance(got, ToolResult) and got.frozen_ok:
             got.mesh = _mend(got.mesh, cad, got.touched)

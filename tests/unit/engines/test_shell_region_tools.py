@@ -728,21 +728,24 @@ def test_a_hole_crossed_by_face_lines_gets_one_ring_sector_per_face():
             assert P[:, ax].min() >= 6.0 - 1e-6 or P[:, ax].max() <= 6.0 + 1e-6, (e, P)
 
 
-def _ringed_hole_with_a_triangle_circle():
-    """A round hole (r 1 mm, 12 rim nodes) with two full rings of 12 quads, then a circle of 36 triangles taking the
-    count to 24, then two rows of 24 quads out to the plate's round edge (r 3.4 mm)."""
+def _ringed_hole_with_a_triangle_circle(one_ring=False):
+    """A round hole (r 1 mm, 12 rim nodes) with two full rings of 12 quads (one_ring: one), then a circle of 36
+    triangles taking the count to 24, then two rows of 24 quads out to the plate's round edge (r 3.4 mm)."""
     rad = [1.0, 1.35, 1.7, 2.3, 2.85, 3.4]
     cnt = [12, 12, 12, 24, 24, 24]
+    if one_ring:
+        del rad[2], cnt[2]
+    t = len(cnt) - 4                              # (the layer the triangles start from)
     xyz, ids = [], []
     for r, k in zip(rad, cnt, strict=True):
         ids.append(list(range(len(xyz), len(xyz) + k)))
         xyz += [(r * np.cos(a), r * np.sin(a), 0.0) for a in np.linspace(0, 2 * np.pi, k, endpoint=False)]
     Q, T = [], []
-    for j in (0, 1, 3, 4):
+    for j in [j for j in range(len(cnt) - 1) if j != t]:
         a, b = ids[j], ids[j + 1]
         k = len(a)
         Q += [[a[i], b[i], b[(i + 1) % k], a[(i + 1) % k]] for i in range(k)]
-    a, b = ids[2], ids[3]
+    a, b = ids[t], ids[t + 1]
     for i in range(12):
         T += [[a[i], b[2 * i], b[2 * i + 1]], [a[i], b[2 * i + 1], a[(i + 1) % 12]],
               [a[(i + 1) % 12], b[2 * i + 1], b[(2 * i + 2) % 24]]]
@@ -760,3 +763,9 @@ def test_a_ringed_hole_keeps_its_rings_and_its_triangle_circle_becomes_one_2_to_
     # (the rings stand as they were: their nodes unmoved)
     for v in ids[1] + ids[2]:
         assert np.min(np.linalg.norm(res.mesh.xyz - mesh.xyz[v], axis=1)) < 1e-9
+    # (one ring with triangles right past it - the first row out is knotty, so no full ring by the strict test -
+    # still ends all quads)
+    mesh, ids = _ringed_hole_with_a_triangle_circle(one_ring=True)
+    assert not RT._full_rings(mesh, ids[0])
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": ids[0][:1], "rings": 2})
+    assert res.ok and res.frozen_ok and res.after["trias"] == 0, res.note
