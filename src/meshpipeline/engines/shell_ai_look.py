@@ -203,9 +203,9 @@ def washer_looks(X, N, conn, node_el, nq: int, holes, patch: np.ndarray, interio
         first_row = (list(w.box_layer) if box_layer else
                      sorted({e for v in loops[-1] for e in node_el[v]} - ring_set))
         r1 = layers[0]
-        s_ring = float(np.mean(size[r1]))
+        s_ring = float(np.median(size[r1]))
         if first_row:
-            w.size_ratio = round(s_ring / max(float(np.mean(size[first_row])), 1e-300), 3)
+            w.size_ratio = round(s_ring / max(float(np.median(size[first_row])), 1e-300), 3)
         # cell aspect: along the rim (edges on one loop) over across it (spokes)
         L0, L1 = loops[0], loops[1]
         asp = []

@@ -70,6 +70,7 @@ def test_one_proportionate_ring_in_a_box_is_clean():
     w = f.washers["H1"]
     assert w.rings == 1 and len(w.corners) == 4
     assert w.flags == [] and f.holes[0].look == []
+    assert f.summary["irregular_inside_nodes"] == 0          # (the box's four corners are no knots, not dotted)
     assert 0.6 <= w.size_ratio <= 1.3 and w.aspect <= 1.6 and w.twisted == 0
     assert not f.summary["panels_not_rows"]
     assert not any(r.kind == "panel_rows" for r in f.regions)
@@ -161,3 +162,47 @@ def test_flag_tints_change_the_close_up():
     a = P.render_mesh(m, cam, tint=r.elements, flags=r.tints, px=200)
     b = P.render_mesh(m, cam, tint=r.elements, px=200)
     assert a and b and a != b
+
+
+# ------------------------------------------------------------------------------------------------ the loop's order
+def test_panels_go_first_and_get_only_a_panel_tool():
+    from meshpipeline.engines import shell_ai_loop as L
+    assert L.KIND_ORDER["panel_rows"] < L.KIND_ORDER["hole"] < L.KIND_ORDER["box"]
+    xs = [0.0]
+    for i in range(12):
+        xs.append(xs[-1] + (0.5 if i % 2 else 3.0))
+    m = grid(xs, [2.0 * j for j in range(9)])
+    f = F.find(m)
+    r = next(r for r in f.regions if r.kind == "panel_rows")
+    menu = {"remesh_free": {"args": {}}, "smooth": {"args": {}}, "panel_grid": {"args": {}}}
+    assert L.precheck("remesh_free", r, f, m, {}, "p", toolbox_menu=menu)
+    assert L.precheck("smooth", r, f, m, {}, "p", toolbox_menu=menu)
+    assert L.precheck("panel_grid", r, f, m, {}, "p", toolbox_menu=menu) == ""
+    assert L.panel_tool("set_hole_rings", {"args": {"whole_panel": {"type": "bool"}}})
+
+
+def test_remesh_free_is_not_offered_on_a_hole_area():
+    from meshpipeline.engines import shell_ai_loop as L
+    m = boxed_washer(rings=3)
+    f = F.find(m, panel_areas=False)
+    r = next(r for r in f.regions if r.kind == "hole")
+    assert "paves" in L.precheck("remesh_free", r, f, m, {}, "p", toolbox_menu={"remesh_free": {}})
+
+
+def test_the_menu_offers_one_ring_unless_more_were_asked():
+    from meshpipeline.engines import shell_ai_loop as L
+    menu = {"set_hole_rings": {"args": {"rings": {"type": "int", "range": "1-4", "use_when": "x"}}}}
+    assert L.one_ring_menu(menu, None)["set_hole_rings"]["args"]["rings"]["range"] == "1-1"
+    assert L.one_ring_menu(menu, 2)["set_hole_rings"]["args"]["rings"]["range"] == "1-2"
+    assert menu["set_hole_rings"]["args"]["rings"]["range"] == "1-4"          # (the toolbox's own menu untouched)
+
+
+def test_an_edit_that_adds_rings_or_knots_is_refused():
+    from meshpipeline.engines import shell_ai_loop as L
+    one, three = F.find(boxed_washer()), F.find(boxed_washer(rings=3))
+    assert "adds a ring" in L.look_refusal(one, three)
+    assert L.look_refusal(three, one) == ""
+    xs = [2.0 * i for i in range(13)]
+    clean, knotty = F.find(grid(xs, xs)), F.find(grid(xs, xs, split={(3, 3), (8, 8)}))
+    assert "regular nodes" in L.look_refusal(clean, knotty)
+    assert L.look_refusal(knotty, clean) == ""

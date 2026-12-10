@@ -798,6 +798,13 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
     washers = LK.washer_looks(X, N, conn, node_el, nq, holes, patch, interior, irregular, size, asked=asked_rings)
     panels = LK.panel_looks(X, N, conn, node_el, nq, patch, labs, interior, irregular, size, aspect, edges, holes,
                             washers, med, shape)
+    # a washer box's four corners (five quads meet) are where its rows must turn: no knot, not dotted, no badness
+    for v in sorted({v for w in washers.values() for v in w.corners}):
+        if irregular[v]:
+            irregular[v] = False
+            for e in node_el[v]:
+                bad[e] -= KNOT_WEIGHT
+    flag = bad >= FLAG_AT
     tints_of: dict[str, dict[str, list[int]]] = {}
     for h in holes:
         w = washers.get(h.label)

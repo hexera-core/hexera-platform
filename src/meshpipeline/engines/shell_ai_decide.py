@@ -181,7 +181,9 @@ def decide_schema(menu: dict) -> dict:
         "description": "Your decision for this area: leave it (ok) or redo it with one tool.",
         "parameters": {"type": "object", "properties": {
             "verdict": {"type": "string", "enum": list(VERDICTS)},
-            "tool": {"type": "string", "enum": sorted(menu)},
+            # (an empty menu - a whole panel with no panel tool yet: no enum, any fix is not run)
+            "tool": {"type": "string", "enum": sorted(menu)} if menu else
+                    {"type": "string", "description": "no tool is offered here"},
             "args": {"type": "object", "properties": props,
                      "description": "the tool's own arguments (leave out any you want at its default)"},
             "box": {"type": "object", "description": "optional: the rectangle on the surface to redo instead of "

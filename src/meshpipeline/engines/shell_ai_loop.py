@@ -147,8 +147,8 @@ ARG_USE_WHEN: dict[str, str] = {
     "o_grid": "keep true (the grid zone, then box-in-box: the founder's standard for a hole); false only to rebuild "
               "plain rings",
     "zone": "keep true; false only to skip the grid zone and go straight to box-in-box",
-    "set_hole_rings.rings": "1-2 for a small hole in a narrow land, 2-3 on an open panel; the grid's box sets the "
-                            "rest",
+    "set_hole_rings.rings": "1: one washer ring; more only when the user asked for more (a stack of rings is a "
+                            "defect)",
     "cross_features": "true for a spot on a junction (the area spans faces across a kept line): the tool first "
                       "redoes both faces together as junction_rows does, else face part by face part, and keeps the "
                       "line as a mesh line",
@@ -274,9 +274,19 @@ def block_key(tool: str, region: F.Region, f: F.Findings, place: str, hole: str 
 
 
 def precheck(tool: str, region: F.Region, f: F.Findings, mesh: ShellMesh, blocked: dict[str, str], place: str,
-             fm: FaceMap | None = None) -> str:
+             fm: FaceMap | None = None, toolbox_menu: dict | None = None) -> str:
     """AILOOP-11: why `tool` is not offered on `region` ("" when it is)."""
     fm = fm or FaceMap(mesh, f)
+    if getattr(region, "kind", "") == "panel_rows":
+        # AILOOP-12: a whole panel is relaid only by a tool that lays it as a grid with its holes in boxes
+        spec = toolbox_menu.get(tool, {}) if toolbox_menu else {}
+        if not panel_tool(tool, spec):
+            return "a whole panel is relaid only as a grid with its holes in boxes, not patched spot by spot"
+        return blocked.get(block_key(tool, region, f, place, fm=fm), "")
+    if panel_tool(tool, (toolbox_menu or {}).get(tool, {})):
+        return "it relays whole panels; this area is not one"
+    if tool == "remesh_free" and getattr(region, "kind", "") == "hole":
+        return "it paves; a hole area wants one ring in a box"
     if tool == "junction_rows":
         fs = fm.names(region.elements)
         if len(fs) != 2:
@@ -510,6 +520,30 @@ class Checks:
     numbers: dict = field(default_factory=dict)
 
 
+#: AILOOP-12: a panel's regular-node share may not drop by more than this in an edit
+REGULAR_SLACK = 0.005
+
+
+def look_refusal(f_old: F.Findings, f_new: F.Findings) -> str:
+    """AILOOP-12, the founder's eye in the keep step: an edit that adds a ring nobody asked for, adds 2:1 cells next
+    to a washer, or lowers a panel's regular-node share is never kept, however it measures."""
+    so, sn = f_old.summary, f_new.summary
+    rings_old = so.get("ring_counts") or {}
+    extra = {"@" + ",".join(f"{c:.2f}" for c in h.centre) for h in f_new.holes if "extra_rings" in h.look}
+    added = [k for k, n in (sn.get("ring_counts") or {}).items() if n > rings_old.get(k, 0) and k in extra]
+    if added:
+        return f"it adds a ring round {len(added)} hole{'s' if len(added) != 1 else ''} (one washer ring is the standard)"
+    t_old, t_new = so.get("washer_transition_cells", 0), sn.get("washer_transition_cells", 0)
+    if t_new > t_old:
+        return f"it adds 2:1 transition cells next to a washer ({t_old} -> {t_new})"
+    po, pn = so.get("panel_regular") or {}, sn.get("panel_regular") or {}
+    worse = sorted(k for k in po if k in pn and pn[k] < po[k] - REGULAR_SLACK)
+    if worse:
+        k = worse[0]
+        return f"it lowers the share of regular nodes on panel {k} ({100 * po[k]:.0f}% -> {100 * pn[k]:.0f}%)"
+    return ""
+
+
 def check_edit(*, old: ShellMesh, new: ShellMesh, cad, res, f_old: F.Findings, f_new: F.Findings,
                area_old: list[int], settings: LoopSettings, median_size: float,
                validity_old: tuple[int, int]) -> Checks:
@@ -539,6 +573,9 @@ def check_edit(*, old: ShellMesh, new: ShellMesh, cad, res, f_old: F.Findings, f
         return Checks(False, f"{inv_new - inv_old} elements became invalid", nums)
     if past_new > past_old:
         return Checks(False, f"{past_new - past_old} more elements past Nastran's own limits", nums)
+    look = look_refusal(f_old, f_new)
+    if look:
+        return Checks(False, look, nums)
     cr_old, cr_new = _crease(old, area_old), _crease(new, ring_new)
     nums.update(crease_before_deg=round(cr_old, 2), crease_after_deg=round(cr_new, 2))
     if cr_new > max(settings.feature_deg, cr_old + 5.0):
@@ -608,7 +645,38 @@ def hole_key(holes: list, label: str) -> str:
 SPAN_TOOLS = ("junction_rows",)
 #: the order areas are worked in, by kind: slits (sent back, no tool), holes, junctions, strips and panels, open
 #: areas (where smoothing ends up) - a fixed hole changes its neighbours, so neighbours wait for it
-KIND_ORDER = {"slit": 0, "hole": 1, "junction": 2, "strip": 3, "panel": 3, "box": 4}
+KIND_ORDER = {"slit": 0, "panel_rows": 1, "hole": 2, "junction": 3, "strip": 4, "panel": 4, "box": 5}
+#: AILOOP-12: the tools that relay a WHOLE panel as a grid with its holes in boxes (offered on a panel_rows area);
+#: a tool may also say so itself with "whole_panel": true in its menu entry or a "whole_panel" argument
+PANEL_TOOLS = ("panel_grid", "grid_panel", "panel_rows", "section_panel")
+#: what a panel_rows area asks for while no such tool is on the menu
+PANEL_WANTED = ("relay this whole panel as a grid: section it into rectangles (each hole in its own box with ONE "
+                "washer ring, strips straight out to the panel's edges, four-sided pieces) and fill every piece "
+                "with straight rows of near-square quads")
+PANEL_NO_TOOL = ("No tool on the menu relays a whole panel yet. If this panel should be sectioned into rectangles "
+                 "and laid as rows, answer need_tool and say so in `wanted` (one line). Do not ask for rings or "
+                 "spot fixes on it.")
+
+
+def panel_tool(name: str, spec: dict) -> bool:
+    """AILOOP-12: does this tool relay a whole panel (grid, holes in boxes)?"""
+    args = spec.get("args") if isinstance(spec, dict) else None
+    return name in PANEL_TOOLS or bool(isinstance(spec, dict) and spec.get("whole_panel")) or \
+        bool(isinstance(args, dict) and "whole_panel" in args)
+
+
+def one_ring_menu(menu: dict, asked: int | None) -> dict:
+    """AILOOP-12: set_hole_rings is offered for ONE ring (the washer) - more only when the user asked for more."""
+    spec = menu.get("set_hole_rings")
+    if not isinstance(spec, dict) or not isinstance(spec.get("args"), dict) or "rings" not in spec["args"]:
+        return menu
+    top = max(1, int(asked or 1))
+    a = dict(spec["args"]["rings"])
+    a.update(range=f"1-{top}", default=1,
+             about="rings round the hole: 1, the washer" + (f" (the user asked for {top})" if top > 1 else
+                                                           " - a stack of rings is a defect"))
+    a.pop("use_when", None)
+    return {**menu, "set_hole_rings": {**spec, "args": {**spec["args"], "rings": a}}}
 #: edits after which the band round the redone area is looked at next
 BAND_TOOLS = ("set_hole_rings", "junction_rows")
 #: areas the finder ranks on top of the usual ones when it looks for the band round a just-fixed hole or junction
@@ -663,6 +731,7 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
     aside: list[tuple[str, np.ndarray, float]] = []   # need_tool areas: (kind, centre, radius mm), not revisited
     blocked: dict[str, str] = {}              # AILOOP-11: block_key -> the area-own refusal (never offered again)
     tried: dict[str, dict[str, str]] = {}     # place -> the tries (tool, args, box) undone or refused there -> why
+    undone_any: dict[str, str] = {}           # a try (tool, args, box) near a spot (2 mm) undone there -> why
     follow: set[str] = set()                  # areas (signatures) in the band round the last hole / junction edit
     follow_from = ""                          # ... and the edit that made it, in words
     asked_rings = LK.rings_asked(notes)       # AILOOP-12: rings the user asked for (else one: the washer)
@@ -774,15 +843,23 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
         if s.precheck:
             menu_here = {}
             for name, spec in tb.menu.items():
-                why_not = precheck(name, region, f, mesh, blocked, pk, fm)
+                why_not = precheck(name, region, f, mesh, blocked, pk, fm, tb.menu)
                 if why_not:
                     not_here.append(f"{name} ({why_not})")
                 else:
                     menu_here[name] = spec
+        menu_here = one_ring_menu(menu_here, asked_rings)
+        if region.kind == "panel_rows":
+            menu_here = {k: v for k, v in menu_here.items() if panel_tool(k, v)}
         if not_here:
             region = replace(region, facts=[*region.facts, "Not offered here: " + "; ".join(not_here) + "."])
             ev["not_offered"] = not_here
-        if not menu_here:
+        panel_ask = region.kind == "panel_rows" and not menu_here
+        if panel_ask:
+            # (AILOOP-12: no tool relays a whole panel yet - the model is still asked, so the area is recorded as
+            # needing that tool, in its words, rather than patched spot by spot)
+            region = replace(region, facts=[*region.facts, PANEL_NO_TOOL])
+        if not menu_here and not panel_ask:
             # (no tool can work here: the area is set aside with no model call)
             why = "no tool passes its test here: " + "; ".join(not_here)
             set_aside(why[:200])
@@ -797,6 +874,10 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
                              geometry=geometry, usage=usage, job_id=job_id, user_id=user_id, call=call,
                              plan=plan_words, examples=s.examples)
         ev["secs"] = {"decide": round(clock() - t_dec, 1)}
+        if region.kind == "panel_rows" and dec.verdict == "fix" and dec.tool not in menu_here:
+            # (a fix with no panel tool on the menu - the code's fallback - would pave the whole panel: recorded as
+            # the tool it needs instead)
+            dec = replace(dec, verdict="need_tool", wanted=dec.wanted or PANEL_WANTED)
         ev["decision"] = dec.as_dict()
         src = D.RULE_DECIDE
         if dec.verdict in ("model_defect", "need_tool"):
@@ -829,11 +910,15 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
             continue
         bkey = block_key(dec.tool, region, f, pk, str(dec.args.get("hole", "")), fm)
         tkey = json.dumps({"tool": dec.tool, "args": dec.args, "box": dec.box}, sort_keys=True, default=str)
+        # (the same try near the same spot, whatever the area is called now - areas are renamed as edits change
+        # their neighbours: an undone try is never run again there)
+        gkey = tkey + "|" + ",".join(f"{round(c / 2.0) * 2:.0f}" for c in region.centre)
         why = ""
         if bkey in blocked:
             why = f"not run: {dec.tool} was refused here before for the area's own reason ({blocked[bkey]})"
-        elif tkey in tried_here:
-            why = f"not run: the same tool with the same arguments was already undone here ({tried_here[tkey]})"
+        elif tkey in tried_here or gkey in undone_any:
+            why = ("not run: the same tool with the same arguments was already undone here "
+                   f"({tried_here.get(tkey) or undone_any[gkey]})")
         if why:
             # (a repeat of a refused try costs no tool call, and the area is set aside: the model had the reason
             # and no other idea)
@@ -968,7 +1053,7 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
             else:
                 why = checks.why
             hist.append({"tool": dec.tool, "args": dec.args, "box": dec.box, "why": why})
-            tried_here[tkey] = why[:200]
+            tried_here[tkey] = undone_any[gkey] = why[:200]
             if not isinstance(res, Stalled) and area_refusal(dec.tool, why):
                 # AILOOP-11: a refusal that is the area's own: the tool is not offered there again
                 blocked[bkey] = why[:200]

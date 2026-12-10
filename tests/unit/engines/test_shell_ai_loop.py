@@ -91,7 +91,7 @@ FIX = {"verdict": "fix", "tool": "remesh_free", "args": {"size_mm": 2.0}, "reaso
 def _run(tools, model, mesh=BAD, **kw):
     s = L.LoopSettings(budget_s=kw.pop("budget_s", 60.0), keep_pictures=False, overview=kw.pop("overview", False),
                        examples=False, stall_s=kw.pop("stall_s", 0.0), stall_per_element_s=0.0,
-                       panel_areas=kw.pop("panel_areas", True))
+                       panel_areas=kw.pop("panel_areas", False))   # (mechanics on box areas; panels below)
     return asyncio.run(L.run(mesh, None, geometry="ab" * 12, settings=s, toolbox=tools, call=model, **kw))
 
 
@@ -111,9 +111,10 @@ def test_a_worse_patch_is_undone_and_the_next_attempt_is_told_why():
     assert r.kept == 0 and r.mesh is BAD
     # the same try asked again is not run, and the area is set aside (no wasted tool call)
     assert [e["outcome"] for e in r.log["events"]] == ["undone", "not run"] and len(tools.calls) == 1
-    assert "did not measure better" in r.log["events"][0]["why"]
+    why0 = r.log["events"][0]["why"]          # (AILOOP-12: a panel left less regular is refused before the measures)
+    assert "did not measure better" in why0 or "regular nodes" in why0
     second = model.seen[1][1]["content"][0]["text"]
-    assert "Already tried on this area" in second and "did not measure better" in second
+    assert "Already tried on this area" in second and ("did not measure better" in second or "regular nodes" in second)
 
 
 def test_an_edit_that_looks_worse_is_undone():
@@ -140,7 +141,7 @@ def test_the_cost_guard_stops_the_loop_and_keeps_the_best_mesh(monkeypatch):
     from meshpipeline.engines import shell_ai_decide as D
     monkeypatch.setattr(D, "round_estimate_usd", lambda m, r: 1.0)
     s = L.LoopSettings(budget_s=60.0, keep_pictures=False, overview=False, examples=False, stall_s=0.0,
-                       cost_usd=1.5)
+                       cost_usd=1.5, panel_areas=False)
     r = asyncio.run(L.run(BAD, None, geometry="ab" * 12, settings=s, toolbox=FakeTools(CLEAN), call=Model(FIX)))
     assert r.stop.startswith("cost guard") and r.kept == 1 and len(r.mesh.trias) == 0
     assert r.usage.as_dict()["guard_usd"] == 2.0
@@ -327,7 +328,7 @@ class HoleTools(FakeTools):
 def test_an_already_cleaner_refusal_is_final_for_that_hole():
     holed = grid(drop={(4, 4)})
     tools = HoleTools()
-    model = Model({"verdict": "fix", "tool": "set_hole_rings", "args": {"hole": "H1", "rings": 2}, "reason": "rings",
+    model = Model({"verdict": "fix", "tool": "set_hole_rings", "args": {"hole": "H1", "rings": 1}, "reason": "rings",
                    "sure": True})
     r = _run(tools, model, mesh=holed)
     assert len(tools.calls) == 1 and r.kept == 0
@@ -429,7 +430,7 @@ def test_holes_go_first_and_the_band_round_a_fixed_hole_is_next():
     far = {(13, 12), (13, 13), (14, 12), (14, 13), (12, 13), (12, 12)}
     before = grid(16, 16, split={(2, 3), (3, 2), (1, 2), (2, 1)} | far, drop={(2, 2)})
     after = grid(16, 16, split={(7, 3)} | far, drop={(2, 2)})
-    r = _run(Rings(after), HoleThenOk(None), mesh=before, panel_areas=False)   # (hole mechanics, not panels)
+    r = _run(Rings(after), HoleThenOk(None), mesh=before)
     evs = r.log["events"]
     # the hole goes first although the far tangle scores worse
     assert evs[0]["facts"][0].startswith("The area round hole H1") and evs[0]["outcome"] == "kept"
@@ -466,3 +467,13 @@ def test_a_junction_search_is_cut_short_in_the_child_only():
     got = L.guarded_apply(Probe(), None, None, "junction_rows", {}, limit_s=30.0, own_cap_s=20.0)
     assert got == (20.0, 20.0)
     assert RT.JUNCTION_SECONDS_MAX == before and tb.own_seconds("junction_rows", {}) == before
+
+
+def test_a_panel_not_in_rows_goes_first_and_asks_for_the_panel_tool():
+    # (AILOOP-12: no tool relays a whole panel yet - the model's "fix" with a spot tool is not run; the panel is
+    # recorded as needing the panel tool, and nothing is applied to it)
+    r = _run(FakeTools(CLEAN), Model(FIX, "better"), panel_areas=True)
+    ev = r.log["events"][0]
+    assert ev["facts"][0].startswith("A WHOLE PANEL")
+    assert ev["outcome"] == "needs a tool we lack" and "grid" in ev["why"]
+    assert r.log["wanted_tools"] and r.kept == 0
