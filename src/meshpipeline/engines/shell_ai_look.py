@@ -54,7 +54,7 @@ PANEL_JUMP = 1.5
 #: ... at most this share of the neighbour pairs
 PANEL_JUMP_SHARE = 0.05
 #: the mean turn of the row lines through a panel's regular inside nodes (degrees, in the surface) at most this
-PANEL_TURN_DEG = 9.0
+PANEL_TURN_DEG = 6.0
 
 #: the close-up tint each flag gets (RGB 0-1), and its words for the prompt
 FLAG_RGB: dict[str, tuple[float, float, float]] = {
@@ -136,6 +136,7 @@ class WasherLook:
     stray: list[int] = field(default_factory=list)         # other knots within BAND_ROWS rows outside the rings
     transition: list[int] = field(default_factory=list)    # 2:1 cells within BAND_ROWS rows outside the rings
     ring_elements: list[list[int]] = field(default_factory=list)
+    box_layer: list[int] = field(default_factory=list)     # the layer from the washer out to its box, if any
     band: list[int] = field(default_factory=list)
     flags: list[str] = field(default_factory=list)         # extra_rings | washer | unboxed | transition
     asked: int = RINGS_WANTED
@@ -184,8 +185,12 @@ def washer_looks(X, N, conn, node_el, nq: int, holes, patch: np.ndarray, interio
         all_corners |= set(corners)
         pre[h.label] = (h, layers, loops, corners)
     for lab, (h, layers, loops, corners) in pre.items():
-        w = WasherLook(hole=lab, rings=len(layers), corners=corners, asked=want,
-                       ring_elements=[list(x) for x in layers])
+        # (the last full layer whose outer loop is a box - exactly four corners where five quads meet - is the
+        # box's own layer, from the washer out to the box, not another ring: ANSA / HyperMesh's washer look)
+        box_layer = len(layers) >= 2 and len(corners) == 4
+        rings = layers[:-1] if box_layer else layers
+        w = WasherLook(hole=lab, rings=len(rings), corners=corners, asked=want,
+                       ring_elements=[list(x) for x in rings], box_layer=list(layers[-1]) if box_layer else [])
         ring_set = {e for L in layers for e in L}
         rim_els = {e for v in h.nodes for e in node_el[v]}
         pats = {int(patch[e]) for e in rim_els}
@@ -195,7 +200,8 @@ def washer_looks(X, N, conn, node_el, nq: int, holes, patch: np.ndarray, interio
             band |= {f for e in list(band) for v in conn[e] for f in node_el[v] if int(patch[f]) in pats}
         band -= ring_set
         w.band = sorted(band)
-        first_row = sorted({e for v in loops[-1] for e in node_el[v]} - ring_set)
+        first_row = (list(w.box_layer) if box_layer else
+                     sorted({e for v in loops[-1] for e in node_el[v]} - ring_set))
         r1 = layers[0]
         s_ring = float(np.mean(size[r1]))
         if first_row:

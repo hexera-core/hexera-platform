@@ -2,7 +2,34 @@
  "examples": [
   {
    "n": 1,
-   "file": "ex_01_good_rows_straight.png",
+   "file": "ex_01_good_founder_sketch.png",
+   "label": "good",
+   "what": "TARGET: founder sketch",
+   "why": "the panel sectioned round the hole: strips run straight from the hole to the panel's edges, giving the hole's cell, four strips and four corner rectangles",
+   "source": "founder sketch",
+   "theme": "core"
+  },
+  {
+   "n": 2,
+   "file": "ex_02_good_sectioned_panel.png",
+   "label": "good",
+   "what": "panel sectioned, one ring",
+   "why": "the sketch meshed: ONE ring of near-square cells the size of the rows round it, its box, strips straight out to the edges, rows everywhere",
+   "source": "synthetic",
+   "theme": "core"
+  },
+  {
+   "n": 3,
+   "file": "ex_03_bad_paved_panel.png",
+   "label": "bad",
+   "what": "paved panel (no triangle)",
+   "why": "the same panel paved: knots, skewed and uneven cells, wandering rows - a defect with no triangle at all; section it into rectangles",
+   "source": "synthetic",
+   "theme": "core"
+  },
+  {
+   "n": 4,
+   "file": "ex_04_good_rows_straight.png",
    "label": "good",
    "what": "straight rows",
    "why": "even quads in straight rows, four at every node",
@@ -10,8 +37,8 @@
    "theme": "core"
   },
   {
-   "n": 2,
-   "file": "ex_02_bad_rows_wander.png",
+   "n": 5,
+   "file": "ex_05_bad_rows_wander.png",
    "label": "bad",
    "what": "wandering rows",
    "why": "rows wander and wobble with no reason in a plain flat panel",
@@ -19,17 +46,8 @@
    "theme": "core"
   },
   {
-   "n": 3,
-   "file": "ex_03_good_size_smooth.png",
-   "label": "good",
-   "what": "smooth size step",
-   "why": "elements grow a little each column, no sudden jump",
-   "source": "synthetic",
-   "theme": "core"
-  },
-  {
-   "n": 4,
-   "file": "ex_04_bad_size_abrupt.png",
+   "n": 6,
+   "file": "ex_06_bad_size_abrupt.png",
    "label": "bad",
    "what": "abrupt size step",
    "why": "fine meets coarse in one step through a fan of triangles",
@@ -37,8 +55,8 @@
    "theme": "core"
   },
   {
-   "n": 5,
-   "file": "ex_05_good_tri_forced.png",
+   "n": 7,
+   "file": "ex_07_good_tri_forced.png",
    "label": "good",
    "what": "forced triangle (acceptable)",
    "why": "one triangle where the strip narrows from 3 to 2 across: forced by the node count",
@@ -46,8 +64,8 @@
    "theme": "core"
   },
   {
-   "n": 6,
-   "file": "ex_06_bad_tri_lazy.png",
+   "n": 8,
+   "file": "ex_08_bad_tri_lazy.png",
    "label": "bad",
    "what": "lazy triangles (defect)",
    "why": "triangles scattered in an open panel where quads fit",
@@ -55,8 +73,8 @@
    "theme": "core"
   },
   {
-   "n": 7,
-   "file": "ex_07_bad_knot_bad.png",
+   "n": 9,
+   "file": "ex_09_bad_knot_bad.png",
    "label": "bad",
    "what": "knotted area",
    "why": "a bunch of knots and bent rows in one spot",
@@ -64,17 +82,17 @@
    "theme": "core"
   },
   {
-   "n": 8,
-   "file": "ex_08_bad_knot_bad.png",
+   "n": 10,
+   "file": "ex_10_bad_knot_bad.png",
    "label": "bad",
    "what": "knotted area",
    "why": "a bunch of knots and bent rows in one spot",
-   "source": "r1_no164/s30_fan_strips",
+   "source": "r1_no164/lv_opening",
    "theme": "core"
   },
   {
-   "n": 9,
-   "file": "ex_09_good_panel_good.png",
+   "n": 11,
+   "file": "ex_11_good_panel_good.png",
    "label": "good",
    "what": "clean panel",
    "why": "even quads in rows that follow the panel's edges",
@@ -82,8 +100,8 @@
    "theme": "core"
   },
   {
-   "n": 10,
-   "file": "ex_10_good_curved_panel_good.png",
+   "n": 12,
+   "file": "ex_12_good_curved_panel_good.png",
    "label": "good",
    "what": "curved panel",
    "why": "rows follow the curvature, straight along and round",
@@ -91,8 +109,8 @@
    "theme": "core"
   },
   {
-   "n": 11,
-   "file": "ex_11_bad_curved_panel_bad.png",
+   "n": 13,
+   "file": "ex_13_bad_curved_panel_bad.png",
    "label": "bad",
    "what": "curved panel, bad",
    "why": "rows wander on the curved panel, with scattered triangles",
@@ -100,8 +118,8 @@
    "theme": "core"
   },
   {
-   "n": 12,
-   "file": "ex_12_good_overview_good.png",
+   "n": 14,
+   "file": "ex_14_good_overview_good.png",
    "label": "good",
    "what": "part: structured",
    "why": "every face and fillet in rows; quads throughout",
@@ -109,8 +127,8 @@
    "theme": "core"
   },
   {
-   "n": 13,
-   "file": "ex_13_bad_overview_bad.png",
+   "n": 15,
+   "file": "ex_15_bad_overview_bad.png",
    "label": "bad",
    "what": "part: paved",
    "why": "a jumble of skewed quads and triangles with no rows",
@@ -118,8 +136,71 @@
    "theme": "core"
   },
   {
-   "n": 14,
-   "file": "ex_14_bad_hole_tris.png",
+   "n": 16,
+   "file": "ex_16_good_washer_box_layer.png",
+   "label": "good",
+   "what": "one ring + layer to box",
+   "why": "one washer ring at the rim, then one layer out to the box's square: the box, not a second ring; rows straight outside",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 17,
+   "file": "ex_17_bad_thin_ring_stack.png",
+   "label": "bad",
+   "what": "stack of thin rings",
+   "why": "four thin rings round the hole: skewed, out of proportion - never better than one ring",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 18,
+   "file": "ex_18_bad_loop_stacked_rings.png",
+   "label": "bad",
+   "what": "our loop: ring stack",
+   "why": "3 thin rings piled round the hole by our own fix loop: skewed, out of proportion - rejected by eye",
+   "source": "proof_runs/sl_flange6 (loop output)",
+   "theme": "holes"
+  },
+  {
+   "n": 19,
+   "file": "ex_19_bad_transition_at_washer.png",
+   "label": "bad",
+   "what": "transition at washer",
+   "why": "the rows touching the washer's box step 3 cells into 1: a count change belongs out in the strips, never next to the washer",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 20,
+   "file": "ex_20_good_two_holes_boxed.png",
+   "label": "good",
+   "what": "two holes, one ring each",
+   "why": "each hole has one ring in its own box; the rows between and round them run straight across",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 21,
+   "file": "ex_21_good_slot_one_ring.png",
+   "label": "good",
+   "what": "slot, one ring",
+   "why": "one ring follows the slot's sides and ends, in a box; rows straight outside",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 22,
+   "file": "ex_22_good_hole_row_sectioned.png",
+   "label": "good",
+   "what": "row of holes, sectioned",
+   "why": "a line through each hole to the edges: every hole one ring in its own box, rows straight between",
+   "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 23,
+   "file": "ex_23_bad_hole_tris.png",
    "label": "bad",
    "what": "hole with triangles",
    "why": "triangles fan round the rim instead of a quad ring",
@@ -127,26 +208,26 @@
    "theme": "holes"
   },
   {
-   "n": 15,
-   "file": "ex_15_bad_hole_knotty.png",
+   "n": 24,
+   "file": "ex_24_bad_hole_knotty.png",
    "label": "bad",
    "what": "rings ok, knotty round",
-   "why": "the ring is right but the mesh round it is knotty: not acceptable",
+   "why": "knots in the rows round the ring: the washer sits in no box",
    "source": "r1_no164/sl_ribs_mid",
    "theme": "holes"
   },
   {
-   "n": 16,
-   "file": "ex_16_bad_hole_knotty.png",
+   "n": 25,
+   "file": "ex_25_bad_hole_knotty.png",
    "label": "bad",
    "what": "rings ok, knotty round",
-   "why": "the ring is right but the mesh round it is knotty: not acceptable",
+   "why": "knots in the rows round the ring: the washer sits in no box",
    "source": "proof_runs/sl_flange6",
    "theme": "holes"
   },
   {
-   "n": 17,
-   "file": "ex_17_bad_hole_bad.png",
+   "n": 26,
+   "file": "ex_26_bad_hole_bad.png",
    "label": "bad",
    "what": "hole with triangles",
    "why": "triangles round the hole instead of clean quad rings",
@@ -154,8 +235,8 @@
    "theme": "holes"
   },
   {
-   "n": 18,
-   "file": "ex_18_bad_hole_bad.png",
+   "n": 27,
+   "file": "ex_27_bad_hole_bad.png",
    "label": "bad",
    "what": "hole with triangles",
    "why": "triangles round the hole instead of clean quad rings",
@@ -163,53 +244,53 @@
    "theme": "holes"
   },
   {
-   "n": 19,
-   "file": "ex_19_good_hole_band_good.png",
-   "label": "good",
-   "what": "rings + rows round",
-   "why": "rings right AND the panel round them in straight rows; only the box's four corner lines turn",
+   "n": 28,
+   "file": "ex_28_bad_hole_band_stacked.png",
+   "label": "bad",
+   "what": "stack of rings in a box",
+   "why": "three thin rings stacked round the hole: skewed and out of proportion; ONE washer ring is wanted",
    "source": "synthetic",
    "theme": "holes"
   },
   {
-   "n": 20,
-   "file": "ex_20_bad_hole_band_bad.png",
+   "n": 29,
+   "file": "ex_29_bad_hole_band_bad.png",
    "label": "bad",
    "what": "rings ok, knotty round",
-   "why": "the rings are fine but the mesh round them is knotty: not acceptable",
+   "why": "a stack of rings and knotty, paved rows round them: no box, nothing straight",
    "source": "synthetic",
    "theme": "holes"
   },
   {
-   "n": 21,
-   "file": "ex_21_good_holes2_band_good.png",
-   "label": "good",
-   "what": "two holes + rows round",
-   "why": "two holes close together, each with rings, set in straight rows",
+   "n": 30,
+   "file": "ex_30_bad_holes2_band_stacked.png",
+   "label": "bad",
+   "what": "two holes, stacked rings",
+   "why": "each hole has a stack of three thin rings: out of proportion; one washer ring each, in its own box",
    "source": "synthetic",
    "theme": "holes"
   },
   {
-   "n": 22,
-   "file": "ex_22_bad_holes2_band_bad.png",
+   "n": 31,
+   "file": "ex_31_bad_holes2_band_bad.png",
    "label": "bad",
    "what": "two holes, knotty round",
-   "why": "the rings are fine but the mesh round and between them is knotty: not acceptable",
+   "why": "stacked rings and knotty rows round and between the holes: no boxes, no straight rows",
    "source": "synthetic",
    "theme": "holes"
   },
   {
-   "n": 23,
-   "file": "ex_23_good_slot_good.png",
-   "label": "good",
-   "what": "slot, full rings",
-   "why": "quad rings follow the slot's straight sides and round ends",
+   "n": 32,
+   "file": "ex_32_bad_slot_stacked.png",
+   "label": "bad",
+   "what": "slot, stacked rings",
+   "why": "three thin rings round the slot: out of proportion; one ring is wanted",
    "source": "synthetic",
    "theme": "holes"
   },
   {
-   "n": 24,
-   "file": "ex_24_bad_slot_bad.png",
+   "n": 33,
+   "file": "ex_33_bad_slot_bad.png",
    "label": "bad",
    "what": "slot, triangles",
    "why": "triangles fan round the slot instead of quad rings",
@@ -217,17 +298,8 @@
    "theme": "holes"
   },
   {
-   "n": 25,
-   "file": "ex_25_good_hole_edge_good.png",
-   "label": "good",
-   "what": "hole near an edge",
-   "why": "the rings squeeze in the narrow gap to the edge but stay full quad rings",
-   "source": "synthetic",
-   "theme": "holes"
-  },
-  {
-   "n": 26,
-   "file": "ex_26_bad_hole_edge_bad.png",
+   "n": 34,
+   "file": "ex_34_bad_hole_edge_bad.png",
    "label": "bad",
    "what": "hole near edge, tris",
    "why": "triangles fill the narrow gap to the edge where squeezed rings fit",
@@ -235,17 +307,17 @@
    "theme": "holes"
   },
   {
-   "n": 27,
-   "file": "ex_27_good_hole_row_good.png",
-   "label": "good",
-   "what": "row of holes",
-   "why": "each hole has its own rings; the rings meet neighbour to neighbour in straight lines",
+   "n": 35,
+   "file": "ex_35_bad_hole_row_stacked.png",
+   "label": "bad",
+   "what": "row of holes, double rings",
+   "why": "two rings round each hole and the washers jammed together: one ring each, with straight rows between",
    "source": "synthetic",
    "theme": "holes"
   },
   {
-   "n": 28,
-   "file": "ex_28_bad_hole_row_bad.png",
+   "n": 36,
+   "file": "ex_36_bad_hole_row_bad.png",
    "label": "bad",
    "what": "row of holes, broken",
    "why": "two of the holes have triangle fans and the rows between them wander",
@@ -253,17 +325,17 @@
    "theme": "holes"
   },
   {
-   "n": 29,
-   "file": "ex_29_good_hole_curved_good.png",
-   "label": "good",
-   "what": "hole on a curve",
-   "why": "full quad rings follow the hole on the curved face",
+   "n": 37,
+   "file": "ex_37_bad_hole_curved_stacked.png",
+   "label": "bad",
+   "what": "hole on a curve, stacked rings",
+   "why": "three thin rings round the hole: one ring is wanted",
    "source": "synthetic",
    "theme": "holes"
   },
   {
-   "n": 30,
-   "file": "ex_30_bad_hole_curved_bad.png",
+   "n": 38,
+   "file": "ex_38_bad_hole_curved_bad.png",
    "label": "bad",
    "what": "hole on a curve, tris",
    "why": "triangles round the hole on the curved face",
@@ -271,17 +343,17 @@
    "theme": "holes"
   },
   {
-   "n": 31,
-   "file": "ex_31_good_bolt_circle_good.png",
-   "label": "good",
-   "what": "bolt circle",
-   "why": "every bolt hole has its rings, and the rings line up round the flange",
+   "n": 39,
+   "file": "ex_39_bad_bolt_circle_stacked.png",
+   "label": "bad",
+   "what": "bolt circle, stacked rings",
+   "why": "several rings round every bolt hole and fanned cells between: one ring each, in rows",
    "source": "synthetic",
    "theme": "holes"
   },
   {
-   "n": 32,
-   "file": "ex_32_bad_bolt_circle_bad.png",
+   "n": 40,
+   "file": "ex_40_bad_bolt_circle_bad.png",
    "label": "bad",
    "what": "bolt circle, tris",
    "why": "every other bolt hole has a fan of triangles",
@@ -289,17 +361,17 @@
    "theme": "holes"
   },
   {
-   "n": 33,
-   "file": "ex_33_good_size_hole_good.png",
-   "label": "good",
-   "what": "grading to a hole",
-   "why": "small elements at the rim grow ring by ring",
+   "n": 41,
+   "file": "ex_41_bad_size_hole_stacked.png",
+   "label": "bad",
+   "what": "many rings grading out",
+   "why": "ring after ring growing from the rim: a stack of rings, not one washer in a box",
    "source": "synthetic",
    "theme": "holes"
   },
   {
-   "n": 34,
-   "file": "ex_34_bad_size_hole_bad.png",
+   "n": 42,
+   "file": "ex_42_bad_size_hole_bad.png",
    "label": "bad",
    "what": "abrupt step at hole",
    "why": "fine rings at the rim meet coarse ones in one step of triangles",
@@ -307,8 +379,8 @@
    "theme": "holes"
   },
   {
-   "n": 35,
-   "file": "ex_35_good_junction_clean.png",
+   "n": 43,
+   "file": "ex_43_good_junction_clean.png",
    "label": "good",
    "what": "clean junction",
    "why": "rows run straight across the bend line; the line is a mesh line",
@@ -316,8 +388,8 @@
    "theme": "joins"
   },
   {
-   "n": 36,
-   "file": "ex_36_bad_junction_knots.png",
+   "n": 44,
+   "file": "ex_44_bad_junction_knots.png",
    "label": "bad",
    "what": "knotted junction",
    "why": "counts differ across the bend, joined by a strip of triangles and knots",
@@ -325,8 +397,8 @@
    "theme": "joins"
   },
   {
-   "n": 37,
-   "file": "ex_37_good_fillet_rows.png",
+   "n": 45,
+   "file": "ex_45_good_fillet_rows.png",
    "label": "good",
    "what": "fillet strip",
    "why": "the fillet is a strip of rows; both tangent lines are mesh lines",
@@ -334,8 +406,8 @@
    "theme": "joins"
   },
   {
-   "n": 38,
-   "file": "ex_38_bad_fillet_smeared.png",
+   "n": 46,
+   "file": "ex_46_bad_fillet_smeared.png",
    "label": "bad",
    "what": "smeared fillet",
    "why": "elements cross the fillet's tangent lines and the rows cut across the bend",
@@ -343,8 +415,8 @@
    "theme": "joins"
   },
   {
-   "n": 39,
-   "file": "ex_39_good_tee_good.png",
+   "n": 47,
+   "file": "ex_47_good_tee_good.png",
    "label": "good",
    "what": "T / rib foot",
    "why": "the rib's rows land node for node on the foot line, which is a mesh line",
@@ -352,8 +424,8 @@
    "theme": "joins"
   },
   {
-   "n": 40,
-   "file": "ex_40_bad_tee_bad.png",
+   "n": 48,
+   "file": "ex_48_bad_tee_bad.png",
    "label": "bad",
    "what": "T / rib foot, knots",
    "why": "the rib has more elements along the foot, joined by triangles and knots",
@@ -361,17 +433,8 @@
    "theme": "joins"
   },
   {
-   "n": 41,
-   "file": "ex_41_good_boss_good.png",
-   "label": "good",
-   "what": "boss",
-   "why": "rings from the plate to the boss foot, rows up the wall, rings on the top",
-   "source": "synthetic",
-   "theme": "joins"
-  },
-  {
-   "n": 42,
-   "file": "ex_42_bad_boss_bad.png",
+   "n": 49,
+   "file": "ex_49_bad_boss_bad.png",
    "label": "bad",
    "what": "boss, triangles",
    "why": "triangles at the boss foot and on the top where rings fit",
@@ -379,8 +442,8 @@
    "theme": "joins"
   },
   {
-   "n": 43,
-   "file": "ex_43_good_corner3_good.png",
+   "n": 50,
+   "file": "ex_50_good_corner3_good.png",
    "label": "good",
    "what": "3-fillet corner",
    "why": "rows follow each fillet; three quads meet at the corner (forced and fine)",
@@ -388,8 +451,8 @@
    "theme": "joins"
   },
   {
-   "n": 44,
-   "file": "ex_44_bad_corner3_bad.png",
+   "n": 51,
+   "file": "ex_51_bad_corner3_bad.png",
    "label": "bad",
    "what": "3-fillet corner, bad",
    "why": "rows cross the fillet lines, triangles scattered near the corner",
@@ -397,8 +460,8 @@
    "theme": "joins"
   },
   {
-   "n": 45,
-   "file": "ex_45_good_strip_good.png",
+   "n": 52,
+   "file": "ex_52_good_strip_good.png",
    "label": "good",
    "what": "narrow strip",
    "why": "one straight row of quads along the strip between the two feature lines",
@@ -406,8 +469,8 @@
    "theme": "joins"
   },
   {
-   "n": 46,
-   "file": "ex_46_bad_strip_bad.png",
+   "n": 53,
+   "file": "ex_53_bad_strip_bad.png",
    "label": "bad",
    "what": "narrow strip, tris",
    "why": "different node counts on the two sides, joined by a zig-zag of triangles",

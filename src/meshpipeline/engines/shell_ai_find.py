@@ -801,6 +801,8 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
     tints_of: dict[str, dict[str, list[int]]] = {}
     for h in holes:
         w = washers.get(h.label)
+        if w is not None:
+            h.rings = min(h.rings, w.rings) if w.box_layer else h.rings     # (a box's own layer is no ring)
         if w is not None and w.flags:
             h.look, h.look_words = list(w.flags), w.words()
             t = tints_of[h.label] = LK.washer_tints(w, conn, node_el)

@@ -39,7 +39,7 @@ def grid(xs, ys, *, drop=(), split=()) -> ShellMesh:
                  [[remap[x] for x in t] for t in trias])
 
 
-def boxed_washer(r: float = 3.0, *, rings: int = 1, split=()) -> ShellMesh:
+def boxed_washer(r: float = 3.0, *, rings: int = 1, split=(), radii=None) -> ShellMesh:
     """The founder's look: a 24 x 24 mm panel of 2 mm cells, the middle 8 x 8 mm box holding a round hole of radius
     r with ONE ring from the rim to the box (16 spokes, straight out); `rings` > 1 stacks thin rings inside it."""
     xs = [2.0 * i for i in range(13)]
@@ -52,7 +52,7 @@ def boxed_washer(r: float = 3.0, *, rings: int = 1, split=()) -> ShellMesh:
     ang = [math.atan2(X[i][1] - c[1], X[i][0] - c[0]) for i in box]
     quads = [list(q) for q in m.quads]
     outer = box
-    radii = [r + 0.4 * k for k in range(rings - 1, -1, -1)]         # (more than one: thin rings hugging the rim)
+    radii = radii or [r + 0.4 * k for k in range(rings - 1, -1, -1)]   # (more than one: thin rings at the rim)
     for rad in radii:
         inner = []
         for a in ang:
@@ -75,10 +75,19 @@ def test_one_proportionate_ring_in_a_box_is_clean():
     assert not any(r.kind == "panel_rows" for r in f.regions)
 
 
+def test_a_washer_with_a_layer_out_to_its_box_is_one_ring():
+    # (the commercial tools' washer: one ring of near-square cells at the rim, then one layer out to the box's
+    # square - that layer is the box's, not a second ring)
+    f = F.find(boxed_washer(radii=[3.2, 2.2]))
+    w = f.washers["H1"]
+    assert w.rings == 1 and w.box_layer and len(w.corners) == 4
+    assert w.flags == [] and f.holes[0].rings == 1
+
+
 def test_a_stack_of_thin_rings_is_too_many_rings_and_out_of_proportion():
     f = F.find(boxed_washer(rings=3))
     w = f.washers["H1"]
-    assert w.rings == 3
+    assert w.rings == 2                 # (three layers: two thin rings, then the layer out to the box)
     assert "extra_rings" in w.flags and "washer" in w.flags
     assert f.summary["holes_too_many_rings"] == ["H1"]
     r = next(r for r in f.regions if "H1" in r.holes)
