@@ -1424,6 +1424,11 @@ def kept_bare_words(gmsh, kept: list[int]) -> str:
             "so the part's surface is wrapped instead")
 
 
+def _mark_sizes(gmsh, spec: dict, per: dict, h: float, rec: dict) -> list[dict]:
+    from meshpipeline.engines.bodyfit import mark_sizing as MKS
+    return MKS.apply(gmsh, spec, per, h, rec)
+
+
 def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
     import gmsh
 
@@ -1482,6 +1487,8 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         from meshpipeline.engines.bodyfit import plan as P
         rate = float(spec.get("growth_rate") or P.GROWTH_RATE)
         rows, tries, shared_log = edge_rows, 0, []
+        from meshpipeline.engines.bodyfit import mark_sizing as MKS
+        marked = None
         while True:
             e_ids, rec["edges"] = ES.edge_fields(gmsh, rows, h=h, floor=hmin, rate=rate,
                                                  scale=float(spec.get("edge_scale") or 1.0))
@@ -1518,6 +1525,13 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
             n_shared, curves = ES.shared_edge_curves(gmsh, T)
             nxt = ES.retry_rows(rows, curves, tries) if n_shared else None
             if nxt is None:
+                if spec.get(MKS.PLAN_KEY) and marked is None:
+                    # VER-mark7: the picked faces found on this wall, and the wall meshed again with their sizes
+                    marked = _mark_sizes(gmsh, spec, per, h, rec)
+                    if marked:
+                        print("[surface] the marked faces sized as asked: meshing the wall again", flush=True)
+                        ES.clear_fields(gmsh)
+                        continue
                 break
             # rulebook 146: the edge cells never cost a wall (edge_sizing.SHARED_RETRIES)
             shared_log.append({"shared_edges": n_shared, "curves": sorted(curves), "sized_curves_next": len(nxt)})
@@ -1530,6 +1544,8 @@ def surface(ws: Path, spec: dict, cad: dict, rec: dict) -> int:
         ntag, ncoord, _ = gmsh.model.mesh.getNodes()
         X = np.zeros((int(ntag.max()) + 1, 3))
         X[ntag] = ncoord.reshape(-1, 3)
+        if marked:
+            rec["marks"] = MKS.built(marked, per, X)
         e = np.sort(np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
         _u, counts = np.unique(e, axis=0, return_counts=True)
         rec.update(triangles=int(len(T)), open_edges=int((counts == 1).sum()),

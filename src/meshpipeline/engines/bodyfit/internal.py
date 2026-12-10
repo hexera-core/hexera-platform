@@ -992,8 +992,21 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
     if ask is not None:
         from meshpipeline.engines import cfd_requirements as CR
         for e in ask.local:
+            if e.get("faces"):
+                continue                                   # VER-mark7: on the picked faces (mark_sizing, below)
             ask.not_here(e["id"], "this mesher sizes every wall from its own passage; it has no setting for one "
                                   "named place")
+        # VER-mark7: finer, coarser or a size on the faces picked on the model - the wall meshed again there
+        from meshpipeline.engines.bodyfit import mark_sizing as MKS
+        try:
+            box_pts = np.asarray(pts, float).reshape(-1, 3)
+            marks = MKS.plan_marks(ask, ws, [box_pts.min(0).tolist(), box_pts.max(0).tolist()],
+                                   float(s["h_typ_m"]))
+        except Exception:  # noqa: BLE001 - a picked place that cannot be planned is told, never a failed run
+            logger.warning("bodyfit internal: the picked places were not planned", exc_info=True)
+            marks = []
+        if marks:
+            plan[MKS.PLAN_KEY] = marks
         ask.write(ws)
         CR.say_sync(ws, ask.lines())
     from meshpipeline.contracts.user_notes import drop_remark, record_remark

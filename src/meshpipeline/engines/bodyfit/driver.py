@@ -387,6 +387,8 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
         for e in ask.local:
             if wake_ask and e["id"] == wake_ask[0]["id"]:
                 continue
+            if e.get("faces"):
+                continue                                   # VER-mark7: on the picked faces (mark_sizing, below)
             # ENG-tmp2: THE EDGES THE USER NAMES are the part's sharp edges and tight curves - finer there when found
             edge = _edge_ask(e, tris, ax, sign, h, plan)
             if edge is not None:
@@ -397,6 +399,18 @@ def plan_case(ws: Path, state, *, wrap_reason: str = "") -> dict | None:
                 continue
             ask.not_here(e["id"], "this mesher sizes the whole body from its size and its thin parts; it has no "
                                   "setting for one named place")
+        # VER-mark7: finer, coarser or a size on the faces picked on the model - the wall meshed again there
+        import numpy as np
+
+        from meshpipeline.engines.bodyfit import mark_sizing as MKS
+        try:
+            pts = np.asarray(tris, float).reshape(-1, 3)
+            marks = MKS.plan_marks(ask, ws, [pts.min(0).tolist(), pts.max(0).tolist()], float(h))
+        except Exception:  # noqa: BLE001 - a picked place that cannot be planned is told, never a failed run
+            logger.warning("bodyfit: the picked places were not planned", exc_info=True)
+            marks = []
+        if marks:
+            plan[MKS.PLAN_KEY] = marks
         ask.write(ws)
         CR.say_sync(ws, ask.lines())
     return P.write_spec(ws, plan)

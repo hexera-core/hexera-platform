@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -109,6 +110,11 @@ class JobStatus_(BaseModel):
     repair: dict | None = None
 
 
+class DisputePickedFace(BaseModel):
+    id: str = Field(min_length=1, max_length=128)     # the engine's name for the CAD face (Face_k, Part_k_Face_j, Region_k)
+    label: str = Field(default="", max_length=200)    # the chip's plain words
+
+
 class DisputeFlag(BaseModel):
     x: float
     y: float
@@ -119,6 +125,13 @@ class DisputeFlag(BaseModel):
     # the surface's outward normal at the spot (optional): of two faces equally near the mark (an edge), the one
     # facing this way is the one meant (VER-10, cad/face_map.face_at)
     normal: list[float] | None = Field(default=None, min_length=3, max_length=3)
+    # VER-mark5: CAD faces PICKED on the finished mesh (POST /simulation/{id}/faces/at): taken as the faces of this mark,
+    # never re-guessed from the point (the point and span then only ring the spot on screen)
+    faces: list[DisputePickedFace] | None = Field(default=None, max_length=20)
+    # VER-mark1: the screen's one-click ask for this mark; the mark's own words (note) beat it when they say more
+    ask: Literal["finer", "coarser", "size", "quality", "layers", "look"] | None = None
+    # a size typed beside the button, in millimetres
+    size_mm: float | None = Field(default=None, gt=0, le=1e6)
 
 
 class DisputeIn(BaseModel):

@@ -275,15 +275,77 @@ def _change_of(raw: Any) -> dict:
     return {"change_of": job} if job else {}
 
 
+#: VER-mark1: a note made from ONE MARK on a delivered mesh carries the mark: where it is (its centre and radius in the
+#: delivered mesh's metres, its normal), which mark it is, and what it asks (application/mark_asks) - so each mark's
+#: ask stays on its own faces and the run can act on the spot itself (engines/mark_rework)
+RULE_MARK = "VER-mark1"
+_MARK_KINDS = ("finer", "coarser", "size", "quality", "layers", "look")
+
+
+def _num(v: Any) -> float | None:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f and abs(f) != float("inf") else None
+
+
+def _ask(raw: Any) -> dict | None:
+    if not isinstance(raw, Mapping) or str(raw.get("kind") or "") not in _MARK_KINDS:
+        return None
+    out: dict[str, Any] = {"kind": str(raw["kind"])}
+    for k in ("factor", "size_mm", "first_mm", "first_factor"):
+        v = _num(raw.get(k))
+        if v is not None and v > 0:
+            out[k] = v
+    for k in ("layers", "layers_more"):
+        v = _num(raw.get(k))
+        if v is not None and v == int(v) and abs(v) <= 60:
+            out[k] = int(v)
+    for k in ("metric", "words", "source"):
+        if raw.get(k):
+            out[k] = str(raw[k])[:MAX_NOTE_CHARS if k == "words" else 40]
+    also = [a for a in (_ask(x) for x in raw.get("also") or ()) if a is not None][:4]
+    if also:
+        out["also"] = also
+    return out
+
+
+def _mark(raw: Any) -> dict:
+    if not isinstance(raw, Mapping):
+        return {}
+    c = raw.get("center_m")
+    centre = [_num(v) for v in c][:3] if isinstance(c, (list, tuple)) and len(c) >= 3 else None
+    if centre is None or any(v is None for v in centre):
+        return {}
+    out: dict[str, Any] = {"ordinal": int(_num(raw.get("ordinal")) or 0), "center_m": centre,
+                           "radius_m": max(0.0, _num(raw.get("radius_m")) or 0.0)}
+    n = raw.get("normal")
+    if isinstance(n, (list, tuple)) and len(n) >= 3 and all(_num(v) is not None for v in n[:3]):
+        out["normal"] = [float(v) for v in n[:3]]
+    ask = _ask(raw.get("ask"))
+    if ask:
+        out["ask"] = ask
+    if raw.get("picked"):
+        out["picked"] = True
+    return {"mark": out}
+
+
+def mark_of(note: Any) -> dict | None:
+    """VER-mark1: the mark a note was made from ({ordinal, center_m, radius_m, normal?, ask?}), or None."""
+    return (_mark(note.get("mark")).get("mark") if isinstance(note, Mapping) else None) or None
+
+
 def make(text: str, *, source: str, turn: int | None = None, at: str = "",
-         attachments: Iterable[Any] = (), faces: Iterable[Any] = (), answers: str = "", change_of: str = "") -> dict:
+         attachments: Iterable[Any] = (), faces: Iterable[Any] = (), answers: str = "", change_of: str = "",
+         mark: Mapping | None = None) -> dict:
     """One note: the user's words exactly as typed (only cut past MAX_NOTE_CHARS), with the files they attached and
     the faces they picked when it has them (a note of a picture alone has no words). `answers` (NOTE-22): the user's
     earlier words a click sent alone answers ("make it finer in this hole"), kept beside the words, never in them."""
     return {"text": str(text or "")[:MAX_NOTE_CHARS], "source": source,
             "turn": int(turn) if turn is not None else None, "at": at or _now(),
             **carried({"attachments": list(attachments or ()), "faces": list(faces or ())}), **_answers(answers),
-            **_change_of(change_of)}
+            **_change_of(change_of), **_mark(mark)}
 
 
 def said(note: Any) -> str:
@@ -367,12 +429,12 @@ def clean(raw: Any) -> list[dict]:
     """Stored notes as notes: anything that is not one is left out, and the ids are numbered."""
     out = []
     for n in raw or ():
-        if isinstance(n, Mapping) and (str(n.get("text") or "").strip() or carried(n)):
+        if isinstance(n, Mapping) and (str(n.get("text") or "").strip() or carried(n) or _mark(n.get("mark"))):
             out.append({"text": str(n.get("text") or "")[:MAX_NOTE_CHARS],
                         "source": str(n.get("source") or SOURCE_CHAT),
                         "turn": n.get("turn") if isinstance(n.get("turn"), int) else None,
                         "at": str(n.get("at") or ""), **carried(n), **_answers(n.get("answers")),
-                        **_change_of(n.get("change_of"))})
+                        **_change_of(n.get("change_of")), **_mark(n.get("mark"))})
     return [{"id": f"n{i}", **n} for i, n in enumerate(out, start=1)]
 
 
@@ -383,7 +445,9 @@ def merge(existing: Any, new: Any) -> list[dict]:
     for n in [*clean(existing), *clean(new)]:
         key = (n["source"], n["turn"] if n["source"] == SOURCE_CHAT else None, _norm(n["text"]),
                tuple(str(a["id"]) for a in n.get("attachments") or ()),
-               tuple(str(f["id"]) for f in n.get("faces") or ()))
+               tuple(str(f["id"]) for f in n.get("faces") or ()),
+               # VER-mark3: two marks are two notes, even with the same words on the same faces
+               ((n.get("mark") or {}).get("ordinal"), n.get("change_of")) if n.get("mark") else None)
         if key not in seen:
             seen.add(key)
             out.append(n)

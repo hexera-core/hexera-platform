@@ -2367,6 +2367,10 @@ def built_remark(ws: Path, record: dict | None = None) -> None:
                                          asked_summary(delivered, list(MR.not_applied_words(plan.get("requirements"))))),
                                      delivered),
                       by="mesh_requirements", whole=True)
+        # VER-mark12 / VER-mark13: each mark's ask once, in the mark's own row of the result (a spot asked finer or a
+        # size is held inside the spot on a solid; coarser is made on the whole face, and said)
+        from meshpipeline.engines.mark_rework import add_results
+        add_results(ws, MR.mark_rows(delivered, spot_kinds=("size",)))
 
 
 #: PLAN-fea-13: THE FILL RATE BY COMPLEXITY - elements per second of one native gmsh pass, at the
@@ -3329,6 +3333,9 @@ async def _deliver_surface(ws: Path, rec: dict, *, job_id: str, run, target: dic
                               rec.get("requirements"))
             if said:
                 record_remark(ws, said, by="mesh_requirements", whole=True)
+            # VER-mark12 / VER-mark13: each mark's ask in the mark's own row (a shell sizes the whole face, and says so)
+            from meshpipeline.engines.mark_rework import add_results
+            add_results(ws, MR.mark_rows(rec.get("requirements")))
         _cite(job_id, [{"stage": SR.GATE, "decided": "shell delivered", "value": rec.get("elements"),
                         "rule": "SURF-3", "inputs": {"solid_made": False},
                         "words": "The shell on the surface is the delivered mesh: the file holds no solid to mesh."}])
@@ -3642,6 +3649,9 @@ async def drive(workspace, state, *, job_id: str, publish: ExecutionEventPublish
                     # made: beside the shell's asked-against-delivered line it told the user of a solid mesh
                     drop_remark(ws, by="fea_ai")
                     record_remark(ws, notes_line, by="mesh_requirements", whole=True)
+                # VER-mark12 / VER-mark13: each mark's ask in the mark's own row (a shell sizes the whole face, said)
+                from meshpipeline.engines.mark_rework import add_results
+                add_results(ws, MR.mark_rows(shelled.get("requirements")))
             _cite(job_id, [{"stage": SHELL_GATE, "decided": "shell delivered", "value": shelled.get("elements"),
                             "rule": "SHSTAGE-7", "inputs": {"solid_made": False},
                             "words": "The shell is the delivered mesh: no solid mesh is made beside it."}])

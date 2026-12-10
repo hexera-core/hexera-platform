@@ -81,7 +81,9 @@ def measure(mesh, plan: Mapping, *, tags_by_name: Mapping[str, list[int]] | None
     base = float(plan.get("base_size_m") or math.inf)
     # every wall is judged (a wall the base size crosses is the easy case, and still the rule);
     # a hot spot or a corner only where its zone binds (finer than the base)
-    zones = [z for z in plan.get("zones") or [] if z["kind"] in ("wall", "wall_spot") or float(z["size_m"]) < base]
+    # (VER-mark13: a spot the user marked is measured at the spot by the result's own row, not here)
+    zones = [z for z in plan.get("zones") or [] if z["kind"] != "mark_spot"
+             and (z["kind"] in ("wall", "wall_spot") or float(z["size_m"]) < base)]
     names = sorted({f for z in zones for f in z.get("faces") or []})
     if tags_by_name is not None:
         # an assembly: Part_k_Face_j is the mesh surfaces that carry that name

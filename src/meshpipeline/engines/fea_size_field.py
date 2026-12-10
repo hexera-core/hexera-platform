@@ -409,7 +409,7 @@ def group_zones(zones: list[dict]) -> list[dict]:
             parts.append(z)
             continue
         b = int(math.floor(math.log(size) / math.log(GROUP_RATIO)))
-        if z.get("kind") == "wall_spot":
+        if z.get("kind") in ("wall_spot", "mark_spot"):     # (VER-mark13: a marked spot is a ball on its face)
             spots.setdefault((b, str((z.get("faces") or [""])[0])), []).append(z)
             continue
         # ...and of like REACH, in the zone's own sizes (PLAN-fea-31): a group holds its smallest size out to its

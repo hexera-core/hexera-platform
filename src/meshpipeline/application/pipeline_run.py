@@ -567,6 +567,16 @@ def _notes_remarks(final_state) -> list:
         return said
 
 
+def _mark_results(final_state) -> list:
+    """VER-mark12: the result's rows, one per mark of a change sent back (application/mark_results); [] for a run with no
+    marks. Never raises."""
+    try:
+        from meshpipeline.application.mark_results import rows
+        return rows(final_state, remarks=_notes_remarks(final_state))
+    except Exception:  # noqa: BLE001 - best effort (NOTE-3)
+        return []
+
+
 def _remarks_of_notes(final_state) -> list:
     if not final_state.get("user_notes") and not final_state.get("meshing_standard"):
         return []
@@ -1659,6 +1669,8 @@ async def _run_async(req: JobRequest) -> dict:
                 review_left=_review_left,
                 # what the steps that read the user's notes said they did with them
                 notes_remarks=_notes_remarks(final_state),
+                # VER-mark12: what was done at each mark of a change sent back
+                mark_results=_mark_results(final_state),
                 check_said=[str(x) for x in final_state.get("check_said") or [] if str(x).strip()],
                 # SHSTAGE-7b: a shell asked for and a solid delivered - why, said first
                 lead=_asked_not_made(final_state, delivered=final_status == JobStatus.succeeded),

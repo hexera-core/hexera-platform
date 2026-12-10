@@ -260,6 +260,27 @@ def label(fm: FaceMap, k: int) -> str:
     return f"{who} · {what}"[:MAX_LABEL]
 
 
+#: VER-mark14: the plain words for a face in a reply - "the round face, Ø6.35 mm" - never its number ("Face 27")
+_PLAIN_KIND = {"flat": "flat face", "round": "round face", "ball": "ball-shaped face", "tapered": "tapered face",
+               "rounded": "rounded edge", "curved": "curved face"}
+
+
+def plain_label(text: str) -> str:
+    """A face's label (`label`: "Face 27 · round Ø6.35 mm") in the words a reply uses: "the round face, Ø6.35 mm"
+    ("the flat face, 40 × 25 mm", "the rounded edge, R3 mm"); the label as given when it is not one of ours."""
+    s = str(text or "")
+    _who, sep, what = s.partition(" · ")
+    if not sep:
+        return s
+    word, _sp, rest = what.partition(" ")
+    if word == "rounded" and rest.startswith("edge"):
+        rest = rest[4:].strip()
+    kind = _PLAIN_KIND.get(word)
+    if not kind:
+        return s
+    return f"the {kind}, {rest}" if rest else f"the {kind}"
+
+
 def signature(fm: FaceMap, k: int, *, scale: float = 1.0) -> dict:
     """What a run re-checks to know face k is still the face the user picked: its area, centre and normal, in the
     skin's unit (`scale` as in face_at)."""

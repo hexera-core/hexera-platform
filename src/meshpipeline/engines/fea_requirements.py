@@ -283,14 +283,39 @@ def _picked_row(row: Mapping, req: Mapping, entry: Mapping, mesh, *, places: Map
     part = next((p for p in entry.get("parts") or [] if str(p).startswith(PICK)), "")
     where = next((str(r.get("name") or "") for r in places.get("parts") or [] if r.get("id") == part), "")
     where = where or str(local.get("where") or "the face you picked")
-    got = face_size_mm(mesh, entry.get("picked") or [], face_tags=face_tags, mm_per_unit=mm_per_unit)
+    # VER-mark13: a size at a spot marked by a click is held, and measured, inside the spot only
+    spot = local.get("spot_m") or entry.get("spot_m")
+    at_spot = bool(spot) and local.get("what") != "coarser"
+    got = (spot_mm(mesh, entry.get("picked") or [], spot, face_tags=face_tags, mm_per_unit=mm_per_unit) if at_spot
+           else face_size_mm(mesh, entry.get("picked") or [], face_tags=face_tags, mm_per_unit=mm_per_unit))
+    if at_spot:
+        where = "the spot you marked"
     if got is None:
         return {"applied": True, "met": None, "delivered": f"set on {where}; not measured on the built mesh",
-                **({"area": part} if part else {})}
+                **({"area": part} if part else {}), **({"at_spot": True} if at_spot else {})}
     asked = local.get("mm")
     met = None if asked is None else bool(0.5 * float(asked) <= got <= 1.5 * float(asked))
     return {"applied": True, "met": met, "measured": float(f"{got:.4g}"),
-            "delivered": f"elements on {where} are about {MR._g(round(got, 2))} mm", **({"area": part} if part else {})}
+            "delivered": f"elements on {where} are about {MR._g(round(got, 2))} mm", **({"area": part} if part else {}),
+            **({"target_mm": float(asked)} if asked else {}), **({"at_spot": True} if at_spot else {})}
+
+
+def spot_mm(mesh, faces: Iterable[str], spot, *, face_tags: Mapping[str, Iterable[int]] | None = None,
+            mm_per_unit: float = 1000.0) -> float | None:
+    """VER-mark13: the typical element size (mm) on the named faces INSIDE a marked spot (`spot`: [x, y, z, radius] in
+    metres); None when no triangle of them is inside it."""
+    from meshpipeline.engines.fea_checks import spot_size
+    tags: list[int] = []
+    for f in faces:
+        if face_tags and f in face_tags:
+            tags.extend(int(t) for t in face_tags[f])
+        elif str(f).startswith("Face_") and str(f)[5:].isdigit():
+            tags.append(int(str(f)[5:]))
+    if not tags or not spot:
+        return None
+    k = 1000.0 / float(mm_per_unit)                # metres -> the mesh's units
+    got = spot_size(mesh, tags, [float(c) * k for c in spot[:3]], float(spot[3]) * k)
+    return None if got is None else float(got) * float(mm_per_unit)
 
 
 def _finer_row(row: Mapping, req: Mapping, finer: list, mesh, *, face_tags, mm_per_unit: float) -> dict | None:
@@ -308,12 +333,20 @@ def _finer_row(row: Mapping, req: Mapping, finer: list, mesh, *, face_tags, mm_p
         return None
     around = (f"your {float(hit['around_mm']):.3g} mm" if hit.get("yours")
               else f"the part's {float(hit['around_mm']):.3g} mm")
-    built = face_size_mm(mesh, hit.get("faces") or [], face_tags=face_tags, mm_per_unit=mm_per_unit)
+    # VER-mark13: a spot marked by a click and asked finer is sized, and measured, inside the spot only
+    at_spot = bool(hit.get("spot_m")) and not hit.get("coarser")
+    built = (spot_mm(mesh, hit.get("faces") or [], hit["spot_m"], face_tags=face_tags, mm_per_unit=mm_per_unit)
+             if at_spot else face_size_mm(mesh, hit.get("faces") or [], face_tags=face_tags, mm_per_unit=mm_per_unit))
     there = f"; built about {MR._g(round(built, 3))} mm there" if built else ""
+    mark = {"target_mm": float(hit["target_mm"]), "before_mm": float(hit["there_mm"]),
+            **({"coarser": True} if hit.get("coarser") else {}), **({"at_spot": True} if at_spot else {})}
     if hit.get("change"):
         # VER-9: against the delivered mesh the change was asked on
-        said = (f"made about {MR._g(float(hit['target_mm']))} mm there, {'twice' if hit.get('coarser') else 'half'} "
+        said = (f"made about {MR._g(float(hit['target_mm']))} mm {'at the spot you marked' if at_spot else 'there'}, "
+                f"{'twice' if hit.get('coarser') else 'half'} "
                 f"the {MR._g(float(hit['there_mm']))} mm the last mesh had there{there}")
+        return {"applied": True, "met": None, "delivered": said,
+                **({"measured": float(f"{built:.4g}")} if built else {}), "area": hit.get("id"), **mark}
     elif hit.get("changed"):
         said = f"made about {MR._g(float(hit['target_mm']))} mm there, half of {around}{there}"
     else:
@@ -395,7 +428,7 @@ def away_from_refined(mesh, plan: Mapping | None, *, face_tags: Mapping[str, Ite
         if z.get("kind") == "part" or not 0.0 < size < base * (1.0 - 1e-6):
             continue
         grow = (base - size) / g1
-        if z.get("kind") == "wall_spot" and z.get("at_m") is not None:
+        if z.get("kind") in ("wall_spot", "mark_spot") and z.get("at_m") is not None:
             # a wall thin only in places: refined inside its ball (size_fields' Ball), round its centre
             pts, reach = np.asarray([z["at_m"]], dtype=float), float(z.get("radius_m") or 0.0) + grow
         else:
