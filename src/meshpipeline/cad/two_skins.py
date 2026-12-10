@@ -26,6 +26,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from meshpipeline.settings.env import optional_env
+
 logger = logging.getLogger(__name__)
 
 RULE = "SURF-20"
@@ -874,9 +876,7 @@ JOIN_DEADLINE_S = 60.0
 
 
 def _junctions_on() -> bool:
-    import os
-
-    return JUNCTIONS and os.environ.get(JOIN_ENV, "1").strip().lower() not in ("0", "off", "false", "no")
+    return JUNCTIONS and optional_env("HEXERA_SHELL_BRIDGES", "1").strip().lower() not in ("0", "off", "false", "no")
 
 
 def _edge_samples(e, n: int):

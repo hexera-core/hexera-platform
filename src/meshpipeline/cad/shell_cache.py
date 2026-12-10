@@ -33,6 +33,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from meshpipeline.settings.env import optional_env
+
 logger = logging.getLogger(__name__)
 
 CACHE_ENV = "HEXERA_SHELL_CACHE"
@@ -61,7 +63,7 @@ OFF = "off"
 
 def cache_dir() -> Path | None:
     """The cache folder (CACHE_ENV, else ~/.cache/hexera/shell); None when the cache is off."""
-    got = os.environ.get(CACHE_ENV, "").strip()
+    got = optional_env("HEXERA_SHELL_CACHE", "").strip()
     if got.lower() == OFF:
         return None
     return Path(got) if got else Path.home() / ".cache" / "hexera" / "shell"

@@ -26,6 +26,8 @@ from typing import Any
 
 import numpy as np
 
+from meshpipeline.settings.env import optional_env
+
 logger = logging.getLogger(__name__)
 
 #: SHMESH-21k: on (False: every step runs on the whole mesh in this process, as before)
@@ -78,7 +80,7 @@ def workers(n_pieces: int, n_elements: int, worker_mb: float | None = None) -> i
 
     if n_pieces < 2 or n_elements < MIN_ELEMENTS or "fork" not in mp.get_all_start_methods():
         return 1
-    env = os.environ.get(WORKERS_ENV, "").strip()
+    env = optional_env("HEXERA_SHELL_WORKERS", "").strip()
     if env:
         try:
             want = int(env)

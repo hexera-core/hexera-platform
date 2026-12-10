@@ -29,6 +29,8 @@ import tempfile
 from collections.abc import Callable
 from typing import Any
 
+from meshpipeline.settings.env import optional_env
+
 logger = logging.getLogger(__name__)
 
 #: the most children at once. Measured (Dec 2026, 19 parts at 1-32 workers, same answer at every count): the time
@@ -203,7 +205,7 @@ def limits() -> dict:
     cg = _cgroup_memory_mb()
     if cg is not None:
         free = min(free, cg)
-    env = os.environ.get(MEMORY_ENV, "").strip()
+    env = optional_env("HEXERA_SHELL_MEMORY_MB", "").strip()
     stated = None
     if env:
         try:
@@ -231,7 +233,7 @@ def workers(n_items: int, min_items: int = MIN_ITEMS, worker_mb: float = WORKER_
     if n_items < max(2, min_items) or "fork" not in mp.get_all_start_methods() or pool_off():
         return 1
     lim = limits()
-    env = os.environ.get(WORKERS_ENV, "").strip()
+    env = optional_env("HEXERA_SHELL_WORKERS", "").strip()
     if env:
         try:
             want = int(env)
