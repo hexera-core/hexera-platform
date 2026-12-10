@@ -193,6 +193,11 @@ LC_PRECISION = 1e-3
 #: size across (Femap's aspect target: 5); a strip's opposite sides alike within STRIP_ALIKE, its long sides at
 #: least STRIP_LONG times its ends
 MAP_STRIPS = True
+#: SHMESH-190: with nothing said of the pattern (SHMESH-116's whole quasi-structured route) a face with washer holes
+#: is still sectioned round them (ST.block_faces: a box round each hole, its sides drawn out to the face's edges, every
+#: cell mapped) and keeps those cells; the rest of the part goes to the quad mesher as before. A face that cannot be
+#: sectioned stays as before (its reasons in quality.structure). Off: the structured steps stand aside on that route.
+BLOCKS_IN_WHOLE = True
 STRETCH_MAX = 5.0
 #: SHMESH-101: under the user's aspect target, a mapped strip one element across is stretched along it to
 #: STRIP_AIM_SHARE of that target (not ASPECT_SHARE = 0.9 of it): its quads measured past the target on skewed and
@@ -7057,7 +7062,9 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     # SHMESH-43: the user's "free mesh" / "no washers" (NOTE-7's element kind) turns the structured steps off
     structure = _structure(requirements)
     whole_clean = _whole_clean(requirements)     # (SHMESH-116: "free" above is ours, not the user's)
-    holes_counted = 0                            # (SHMESH-119: round holes with no ring, counted to the hole rule)
+    # SHMESH-190: on the whole quasi-structured route a face with washer holes is still sectioned round them (BLOCKS)
+    blocks_whole = bool(BLOCKS_IN_WHOLE and whole_clean and structure == "washers")
+    holes_counted = 0                           # (SHMESH-119: round holes with no ring, counted to the hole rule)
     # THE PLAN'S SIZES AND ITS COUNT (_plan_sizes: the one function the part check's estimate counts with too)
     sized_plan = _plan_sizes(rows, facts, mm, record=record, owners=owners, target=target, correction=correction,
                              requirements=requirements, own_spots=own_spots,
@@ -7297,7 +7304,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     low_mm=(sizing or {}).get("low_mm"), high_mm=(sizing or {}).get("high_mm"), no_polar=no_cut,
                     made_out=polar_faces_made, bands_out=bands, why_where=skipped_where)
                 washers = [w for w in washers if w not in polar_made and w not in polar_o]
-            if ST.BLOCKS and ST.MAPPED and structure not in ("free", "washers"):
+            if ST.BLOCKS and ST.MAPPED and (structure not in ("free", "washers") or blocks_whole):
                 # SHMESH-41: a face whose holes all have washers is cut into a grid of cells, mapped below
                 # (SHMESH-48h: square rings go in too - each takes a free box of the grid, its strips drawn there)
                 gridded, boxed, block_preset, block_holes, block_skipped = ST.block_faces(
@@ -7497,7 +7504,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 rows[k].pop("curve_mm", None)
         # SHMESH-40: every other four-sided face is a mapped grid too (counts shared through the curves they share)
         grids: dict[int, list[int]] = {}
-        if ST.MAPPED and kind != "triangles" and structure not in ("free", "washers"):
+        if ST.MAPPED and kind != "triangles" and (structure not in ("free", "washers") or (blocks_whole and grid_cells)):
             def arc_mm(c: int, t: int) -> float | None:
                 r = _arc_radius(gmsh, c)
                 return None if r is None else hole_size(r * mm, tag_of[t])
@@ -7505,7 +7512,9 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             grids, _grid_counts = ST.map_faces(
                 gmsh, tag_of, {t: float(rows[k]["size_mm"]) for t, k in tag_of.items()}, mm, arc_mm=arc_mm,
                 skip=set(mapped) | set(thin_strips) | set(strip_steps) | {w.annulus for w in rings} | (
-                    _cells_of_keys(gmsh, tag_of, unmap, mm) if GATHER else set(unmap)) | SL.free_faces(tag_of),
+                    _cells_of_keys(gmsh, tag_of, unmap, mm) if GATHER else set(unmap)) | SL.free_faces(tag_of) | (
+                    # (SHMESH-190: on the whole route only the sectioned faces' cells are mapped here)
+                    set(tag_of) - set(grid_cells) if structure == "washers" else set()),
                 preset={**strip_counts, **block_preset},
                 low_mm=(sizing or {}).get("low_mm"), high_mm=(sizing or {}).get("high_mm"),
                 fine_at=short_edges["fine_at"] if short_edges else None,
@@ -7937,8 +7946,11 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                     # SHMESH-116: every face, the narrow strips too, but a washer's ring and box (their curves pinned);
                     # only the curves gmsh asked finer and the washers' stay pinned
                     ring_faces_c = {w.annulus for w in rings} | {w.box for w in rings if w.box} | cut_ann
-                    clean_cand = sorted(t for t in tag_of if t not in ring_faces_c)
-                    clean_pinned = set(fine_curves) | set(washer_curves)
+                    # (SHMESH-190: a face sectioned round its holes keeps its mapped cells - their curves pinned)
+                    held_cells = set(grids) & set(grid_cells) if blocks_whole else set()
+                    clean_cand = sorted(t for t in tag_of if t not in ring_faces_c and t not in held_cells)
+                    clean_pinned = set(fine_curves) | set(washer_curves) | {
+                        abs(int(c)) for t in held_cells for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False)}
                 elif SQQ.REGION:
                     # SHMESH-114: the free faces meshed again together; the curves another step counted stay pinned
                     clean_pinned = set(fixed) | set(fine_curves)
@@ -8380,13 +8392,16 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 for et, conn in zip(types, conns, strict=True):
                     if et != 3:
                         bad.add(t)
+                        logger.debug("SHMESH-40: grid %s has elements of type %s", t, et)
                         continue
                     cq = index[np.asarray(conn, dtype=np.int64)].reshape(-1, 4)
                     if len(cq) and shell_quality._quad_past(shell_quality.quad_measures(xyz, cq)).any():
                         bad.add(t)
+                        logger.debug("SHMESH-40: grid %s has quads past the solver's limits", t)
                     elif len(cq) and high is not None and float(np.linalg.norm(
                             xyz[cq] - xyz[np.roll(cq, -1, axis=1)], axis=2).max()) > high:
                         bad.add(t)      # ... or with an edge over the user's longest edge (a chain's short curve)
+                        logger.debug("SHMESH-40: grid %s has an edge over the longest edge", t)
             # ... and so is every grid beside a free face that came out with an element past them (the grid's counts
             # on their shared curves did not suit that face)
             # (a gridded face's own free cells - a washer's box - are left to the clean-up: their transition is ours)

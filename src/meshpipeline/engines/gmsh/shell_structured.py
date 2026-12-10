@@ -2457,6 +2457,31 @@ BOX_SEG = (0.8, 1.4)
 BOX_GAP = 0.4
 BOX_GROW = 2.2
 BOX_FREE = 1.0
+#: SHMESH-190: THE FOUNDER'S WASHER BOX. An O-grid washer in a gridded face is ONE ring (a stack of thin rings reads
+#: skewed and out of proportion) in a box of k x k of the face's own cells: the ring's count is 4k, so each quarter
+#: from the ring to its box side is mapped one to one and no count changes next to the washer; the box sides take
+#: that count (the strips and the corner cells beyond them follow it out to the face's edges); the ring's quads are
+#: near-square (their width = their spacing at mid-width), the rows from ring to box as near square as the box allows
+#: (one row, a second only where it is clearly better: ONE_RING_ROW_COST). Off: the plan before (two rings first).
+ONE_RING_BOX = True
+#: ... the box's side-middle row no thinner than this many box segments
+ONE_RING_GAP = 0.35
+ONE_RING_ROWS_MAX = 6
+#: ... a ring may be this much thinner than square where the box is tight
+ONE_RING_THIN = 0.6
+#: ... a hole whose box fits ONE row from the hole to the box (inside the user's edges, the corner row no longer than
+#: ONE_ROW_CORNER box segments) takes that row as its ring - the hand-made washer in a box of two or three cells.
+#: OFF until the cuts from the box corners split the hole itself (no ring circle): on a plate of 6.5 mm holes the
+#: hole stayed one curve, the quarters came out wrong and the grid was refused (edges of 7.8 mm)
+ONE_ROW_HOLES = False
+ONE_ROW_CORNER = 1.5
+ONE_RING_ROW_COST = 1.0
+#: ... the ring's spacing at the rim aimed inside this share of the face size (cells about the size round them; a
+#: square box round a round hole holds it under pi/4 of the box's segment), each face size short of it costing this
+ONE_RING_RIM = (0.65, 1.0)
+ONE_RING_SMALL_COST = 4.0
+#: ... the most elements round one O-grid hole (a big hole keeps its ring's quads about the face size)
+ONE_RING_MAX = 160
 SNAP = 0.75
 #: SHMESH-48i: near lines are made one only where one place keeps every ring on them inside its box
 SNAP_LIMITS = True
@@ -2528,6 +2553,10 @@ def _boxed(r_mm: float, hole_mm: float, h_mm: float, low_mm: float | None = None
     shorter than the face size over BOX_GROW. The hole's circle starts on the box's diagonal (SHMESH-45b), so any count
     a multiple of WASHER_STEP splits evenly into quarters. None when nothing fits (the washer then takes a free box)."""
     user = low_mm is not None or high_mm is not None
+    if ONE_RING_BOX:
+        got = _one_ring_box(r_mm, h_mm, low_mm, high_mm)
+        if got is not None:
+            return got
     if rows_fit and low_mm is not None and not strict and EDGE_MARGIN > 1.0:
         # (SHMESH-48z: a plan whose every edge clears the user's shortest edge by EDGE_MARGIN, where one fits)
         planned = _boxed(r_mm, hole_mm, h_mm, EDGE_MARGIN * float(low_mm), high_mm, rows_fit=True, strict=True)
@@ -2571,6 +2600,122 @@ def _boxed(r_mm: float, hole_mm: float, h_mm: float, low_mm: float | None = None
                 if got is not None:
                     return n, rows, R / r_mm, got
     return None if strict else first
+
+
+def _box_side(q: np.ndarray, bx, eps: float) -> bool:
+    """SHMESH-190: whether points q (in the face's frame, along a curve, its ends first and last) run the whole of one
+    side of the box bx = (u0, u1, v0, v1): all on that side's line, from one of its corners to the other."""
+    corners = [(bx[0], bx[2]), (bx[1], bx[2]), (bx[1], bx[3]), (bx[0], bx[3])]
+    for i in range(4):
+        a, b = np.array(corners[i]), np.array(corners[(i + 1) % 4])
+        ab = b - a
+        ln = float(np.linalg.norm(ab))
+        if ln <= eps:
+            continue
+        nrm = np.array([-ab[1], ab[0]]) / ln
+        if np.all(np.abs((q - a) @ nrm) <= eps):
+            ends = {tuple(np.round(x, 9)) for x in (q[0], q[-1])}
+            if all(any(np.linalg.norm(np.array(e) - x) <= eps for e in ends) for x in (a, b)):
+                return True
+    return False
+
+
+def _ring_width(r: float, n: int) -> float:
+    """SHMESH-190: the width of a ring of n quads round a hole of radius r whose quads are square at mid-width."""
+    return (2 * math.pi * r / n) / max(1.0 - math.pi / n, 1e-6)
+
+
+def _one_ring_rows(R: float, b_in: float, b_out: float, s: float, most: int = ONE_RING_ROWS_MAX,
+                   e_lo: float = 0.0, e_hi: float = math.inf) -> tuple[int, float]:
+    """SHMESH-190: the rows between an O-grid's ring (radius R) and its box (nearest side b_in, farthest corner
+    b_out; box segments s long) that keep the worst of the side-middle and corner quads nearest square - one row
+    unless more are clearly better (each more row reads as another ring) - with the side-middle row no shorter than
+    e_lo and the corner row no longer than e_hi (the user's edges). (rows, that worst aspect); worst inf when no
+    count fits them (the fewest rows then)."""
+    best: tuple[float, int, float] | None = None
+    for k in range(1, max(1, most) + 1):
+        g, c = (b_in - R) / k, (b_out - R) / k
+        if g <= 0 or g < e_lo * (1 - 1e-9):
+            break
+        if c > e_hi * (1 + 1e-9):
+            continue
+        worst = max(s / g, g / s, c / s, s / c)
+        score = worst + ONE_RING_ROW_COST * (k - 1)
+        if best is None or score < best[0] - 1e-9:
+            best = (score, k, worst)
+    return (1, math.inf) if best is None else (best[1], best[2])
+
+
+def _one_ring_box(r_mm: float, h_mm: float, low_mm: float | None = None, high_mm: float | None = None
+                  ) -> tuple[int, int, float, float] | None:
+    """SHMESH-190: the founder's washer for a gridded face - (elements round, 1 row, ring over hole radius, box
+    half-side mm): ONE ring of near-square quads round the hole, the hole in a box of k x k of the face's own cells
+    (each box side k segments of about the face size), the ring's count 4k so each quarter from ring to box side is
+    mapped one to one (no count change next to the washer). Searched over k and the box segment (BOX_SEG face sizes,
+    inside the user's shortest and longest edge): the box whose rows from ring to box come out nearest square, then
+    the segment nearest the face size. None when nothing fits (the plan before SHMESH-190 then)."""
+    # (every edge clear of the user's shortest by EDGE_MARGIN: an edge just over it is mended away after meshing)
+    e_lo = EDGE_MARGIN * float(low_mm or 0.0)
+    e_hi = 0.98 * float(high_mm) if high_mm is not None else math.inf
+    seg_lo, seg_hi = max(BOX_SEG[0] * h_mm, e_lo), min(BOX_SEG[1] * h_mm, e_hi)
+    if seg_lo > seg_hi:
+        return None
+    if ONE_ROW_HOLES:
+        # (a hole small enough: the ring IS the one row from the hole to its box - the smallest k whose one row keeps
+        # every edge inside the limits, the segment nearest the face size; returned with ring ratio 1: no circle)
+        segs = sorted((float(x) for x in np.linspace(seg_lo, seg_hi, 13)), key=lambda x: abs(x - h_mm))
+        for k in range(max(2, WASHER_MIN // 4), ONE_RING_MAX // 4 + 1):
+            t = 2 * math.pi * r_mm / (4 * k)
+            if t < e_lo:
+                break
+            if t > e_hi:
+                continue
+            for s in segs:
+                b = k * s / 2
+                g, c = b - r_mm, math.sqrt(2.0) * b - r_mm
+                if g >= max(e_lo, ONE_RING_THIN * t) and c <= min(e_hi, ONE_ROW_CORNER * s):
+                    plan = (4 * k, 1, 1.0, b)
+                    _ONE_PLANS.add(plan)
+                    return plan
+    best: tuple[float, tuple[int, int, float, float]] | None = None
+    for s in np.linspace(seg_lo, seg_hi, 13):
+        s = float(s)
+        for k in range(max(2, WASHER_MIN // 4), ONE_RING_MAX // 4 + 1):
+            n = 4 * k
+            t = 2 * math.pi * r_mm / n
+            if t < e_lo or t > e_hi:
+                continue
+            w_sq = _ring_width(r_mm, n)
+            got_w = None
+            # (the widest ring up to square that leaves the box its row: a small hole's ring may be a little thinner
+            # than square - as a hand-made washer in a box of two by two cells)
+            for w in np.linspace(w_sq, ONE_RING_THIN * w_sq, 6):
+                w = min(max(float(w), e_lo), e_hi)
+                R, b = r_mm + w, k * s / 2
+                if b - R < max(ONE_RING_GAP * s, e_lo):
+                    continue
+                rows, worst = _one_ring_rows(R, b, math.sqrt(2.0) * b, s, e_lo=e_lo, e_hi=e_hi)
+                if math.isfinite(worst):
+                    got_w = (w, R, b, rows, worst)
+                    break
+            if got_w is None:
+                continue
+            w, R, b, rows, worst = got_w
+            worst = max(worst, w_sq / w)
+            # the ring's quads square, the rows out to the box near square, the box segment near the face size
+            score = (worst + ONE_RING_ROW_COST * (rows - 1) + abs(s / h_mm - 1.0)
+                     + ONE_RING_SMALL_COST * max(0.0, ONE_RING_RIM[0] - t / h_mm)
+                     + ONE_RING_SMALL_COST * max(0.0, t / h_mm - ONE_RING_RIM[1]))
+            if best is None or score < best[0] - 1e-9:
+                best = (score, (n, 1, R / r_mm, b))
+    if best is None:
+        return None
+    _ONE_PLANS.add(best[1])
+    return best[1]
+
+
+#: SHMESH-190: the plans _one_ring_box made (a plan from elsewhere keeps the counting before it)
+_ONE_PLANS: set[tuple] = set()
 
 
 def _ring_box_rows(R: float, b_in: float, b_out: float, h: float, e_lo: float, e_hi: float) -> int | None:
@@ -4533,6 +4678,8 @@ def block_faces(gmsh, washers: list[Washer], tag_of: dict[int, int], size_mm: di
                         continue
                     if w.corners:
                         continue            # (a square ring is drawn in its box after the grid)
+                    if p is not None and p[2] <= 1.0 + 1e-9:
+                        continue            # (SHMESH-190: the ring is the one row from the hole to its box)
                     R = p[2] * w.r if p is not None else w.R
                     xa = starts[id(w)] if p is not None else w.xaxis
                     out.append((1, occ.addCircle(*[float(x) for x in w.centre], float(R),
@@ -4670,7 +4817,9 @@ def block_faces(gmsh, washers: list[Washer], tag_of: dict[int, int], size_mm: di
                                             & (d_all.max(axis=1) <= R + 1e-4 * R + slack))
                     on_ring = [c for c in (trial[i_] for i_ in near_r.tolist())
                                if np.all(np.abs(np.linalg.norm(smp[c] - w.centre, axis=1) - R) <= 1e-4 * R)]
-                    if len(on_ring) != (4 if p is not None else 1):
+                    if p is not None and p[2] <= 1.0 + 1e-9:
+                        pass                # (SHMESH-190: no ring circle - the cuts end on the hole itself)
+                    elif len(on_ring) != (4 if p is not None else 1):
                         small = True
                         if not any(x.startswith("a ring") for x in causes):
                             c_ = w.centre * mm
@@ -4717,8 +4866,8 @@ def block_faces(gmsh, washers: list[Washer], tag_of: dict[int, int], size_mm: di
                 # (the rings and the cuts from the box corners to the holes are straight lines and circles inside the
                 # face: drawn again, with the pieces of the box lines)
                 for w, p in zip(ws, plans, strict=True):
-                    if w.corners:
-                        continue
+                    if w.corners or (p is not None and p[2] <= 1.0 + 1e-9):
+                        continue            # (SHMESH-190: no circle where the ring is the row from hole to box)
                     R = p[2] * w.r if p is not None else w.R
                     xa = starts[id(w)] if p is not None else w.xaxis
                     circles.append((1, occ.addCircle(*[float(x) for x in w.centre], float(R),
@@ -4807,9 +4956,23 @@ def block_faces(gmsh, washers: list[Washer], tag_of: dict[int, int], size_mm: di
                 # SHMESH-48w: with the user's edges, the O-grid's rows from ring to box set where some count fits
                 # them (else counted as before, and the delivered rows judged on the mesh)
                 k_rb, b_out = None, 0.0
-                if p is not None and (low_mm is not None or high_mm is not None):
+                # (SHMESH-190: a one-ring washer box - its rows to the box as near square as it allows, its sides
+                # holding the ring's quarter count)
+                one_box = ONE_RING_BOX and p is not None and p[1] == 1 and tuple(p) in _ONE_PLANS
+                bx_ = boxes[j_w]
+                side_eps = 1e-3 * max(bx_[1] - bx_[0], bx_[3] - bx_[2])
+                if one_box:
                     cu_, cv_ = uv(w.centre)
-                    bx_ = boxes[j_w]
+                    b_in = min(cu_ - bx_[0], bx_[1] - cu_, cv_ - bx_[2], bx_[3] - cv_)
+                    b_out = max(math.hypot(x_ - cu_, y_ - cv_) for x_ in bx_[:2] for y_ in bx_[2:])
+                    s_box = 0.5 * ((bx_[1] - bx_[0]) + (bx_[3] - bx_[2])) / max(p[0] // 4, 1)
+                    k_rb = _one_ring_rows(R, b_in, b_out, s_box, e_lo=EDGE_MARGIN * float(low_mm or 0.0) / mm,
+                                          e_hi=0.98 * float(high_mm) / mm if high_mm is not None else math.inf)[0]
+                    w.info["one_ring_box"] = {"count": int(p[0]), "box_side": int(p[0] // 4), "rows_to_box": k_rb,
+                                              "box_mm": [round((bx_[1] - bx_[0]) * mm, 2),
+                                                         round((bx_[3] - bx_[2]) * mm, 2)]}
+                elif p is not None and (low_mm is not None or high_mm is not None):
+                    cu_, cv_ = uv(w.centre)
                     b_in = min(cu_ - bx_[0], bx_[1] - cu_, cv_ - bx_[2], bx_[3] - cv_)
                     b_out = max(math.hypot(x_ - cu_, y_ - cv_) for x_ in bx_[:2] for y_ in bx_[2:])
                     e_hi_ = 0.98 * float(high_mm) / mm if high_mm is not None else math.inf
@@ -4838,6 +5001,9 @@ def block_faces(gmsh, washers: list[Washer], tag_of: dict[int, int], size_mm: di
                         hole_c.append(c)
                     elif np.all(np.abs(d - R) <= tol):
                         ring_c.append(c)
+                    elif one_box and _box_side(np.array([uv(q) for q in smp_c[c]]), bx_, side_eps):
+                        # (SHMESH-190: a whole side of the washer's box takes its ring quarter's count)
+                        preset[c] = p[0] // 4
                     elif p is not None and d.min() >= w.r - tol and d.max() <= R + tol and abs(d[0] - d[-1]) > 0.5 * (R - w.r):
                         preset[c] = p[1]
                     elif p is not None and k_rb is not None and d.min() >= R - tol and d.max() <= b_out + tol and abs(
@@ -4854,6 +5020,8 @@ def block_faces(gmsh, washers: list[Washer], tag_of: dict[int, int], size_mm: di
                         preset[c] = p[0] // 4
                     holes.update(hole_c)
                     w.n, w.rows, w.R = p[0], p[1], R
+                    if one_box:
+                        w.radii = []        # (SHMESH-190: one ring - no inner ring left from a two-ring plan)
                     w.out_mm = 2 * math.pi * R * mm / p[0]
                     ogrid.append(w)
                 else:
