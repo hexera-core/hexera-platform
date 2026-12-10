@@ -1,4 +1,5 @@
 """SHMESH-182: the region tools keep their contract - new mesh, frozen edge, never a raise."""
+import math
 import re
 
 import numpy as np
@@ -175,7 +176,7 @@ def test_a_refill_stays_on_one_face_unless_told_and_the_gap_is_measured_between_
     both = RT.apply_tool(mesh, cad, "remesh_free", {"region": tri_ids, "cross_features": True})
     assert both.ok and "kept to one" not in both.note
     rows = RT.apply_tool(mesh, cad, "remesh_rows", {"region": tri_ids, "cross_features": True})
-    assert rows.ok and rows.frozen_ok and "2 face parts" in rows.note, rows.note
+    assert rows.ok and rows.frozen_ok and "two faces redone together" in rows.note, rows.note
     assert rows.after["trias"] == 0, rows.note
     for e in rows.touched:                           # (no new element runs across the feature line at x = 5)
         x = rows.mesh.xyz[RT._conn(rows.mesh)[e]][:, 0]
@@ -344,6 +345,11 @@ def test_resplit_one_side_makes_plain_rows_and_relays_the_row_beyond():
     assert res.ok and res.frozen_ok, res.note
     assert "resplit 12 -> 4" in res.note and "row beyond" in res.note, res.note
     assert res.after["trias"] == 0 and len(res.mesh.quads) == 12 + 4 * 2 + 4 * 4   # (row below kept, 3:1 row, rows)
+    # (relay_rows=2: the change spread over the two rows below - fewer cells past the taper limit than in one row)
+    two = RT.apply_tool(mesh, flat, "remesh_rows", {"region": ids, "may_resplit_side": [6.0, 0.0, 0.0],
+                                                    "relay_rows": 2, "allow_more_past": True})
+    assert two.ok and two.frozen_ok and "the 2 rows beyond it" in two.note, two.note
+    assert two.after["trias"] == 0 and two.limits_after["past"] < res.limits_after["past"], two.note
     odd, ids = _block(5, 4, 2)                       # (an odd edge count and a free bottom edge: 5 -> 4, plain rows)
     r2 = RT.apply_tool(odd, flat, "remesh_rows", {"region": ids, "may_resplit_side": "any"})
     assert r2.ok and r2.frozen_ok and r2.after == {"quads": 8, "trias": 0}, r2.note
@@ -514,6 +520,165 @@ def test_a_hole_where_two_faces_meet_keeps_its_rim_whole():
     res = RT.apply_tool(mesh, _SplitAt5((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": rim, "rings": 2})
     assert res.ok and res.frozen_ok, res.note
     assert "not a whole loop" not in res.note
+
+
+class _TwoFacesLine(_TwoFaces):
+    """_TwoFaces with its feature line: the line x = 5."""
+
+    def to_line(self, P, fa, fb):
+        Q = np.atleast_2d(np.asarray(P, dtype=float)).copy()
+        Q[:, 0] = 5.0
+        return Q
+
+
+def _ragged(nx=10, ny=6):
+    """An nx x ny mm plate of triangles whose inside nodes sit half a cell off the line x = 5 (a ragged staircase
+    between the two faces' elements, as a mesh that did not follow the line has it)."""
+    from scipy.spatial import Delaunay
+    rng = np.random.default_rng(3)
+    pts = ([(float(i), 0.0) for i in range(nx + 1)] + [(float(i), float(ny)) for i in range(nx + 1)]
+           + [(0.0, float(j)) for j in range(1, ny)] + [(float(nx), float(j)) for j in range(1, ny)]
+           + [(i + 0.5, j + 0.15 * rng.standard_normal()) for i in range(nx) for j in range(1, ny)])
+    xy = np.asarray(pts)
+    tri = Delaunay(xy).simplices
+    k = len(tri)
+    return ShellMesh(xyz=np.column_stack([xy, np.zeros(len(xy))]), quads=np.zeros((0, 4), dtype=np.int64),
+                     trias=np.asarray(tri, dtype=np.int64), wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+
+
+def test_junction_rows_lay_the_line_again_and_rows_run_straight_through_it():
+    mesh = _ragged()
+    cad = _TwoFacesLine((0, 0, 0), (0, 0, 1))
+    ids = list(range(mesh.n_elements))
+    res = RT.apply_tool(mesh, cad, "junction_rows", {"region": ids})
+    assert res.ok and res.frozen_ok, res.note
+    assert "line between them laid as one mesh line of 6 elements on the CAD line" in res.note, res.note
+    assert res.after == {"quads": 60, "trias": 0}, res.note
+    X = res.mesh.xyz
+    on = [v for v in range(len(X)) if abs(X[v][0] - 5.0) < 1e-9]
+    assert len(on) == 7, len(on)                        # (the line: its two frozen ends and 5 new nodes on it)
+    for c in RT._conn(res.mesh):                        # (no element runs across the line)
+        assert X[c][:, 0].max() <= 5.0 + 1e-9 or X[c][:, 0].min() >= 5.0 - 1e-9
+    # (remesh_rows with cross_features does the same: both faces together first)
+    rows = RT.apply_tool(mesh, cad, "remesh_rows", {"region": ids, "cross_features": True})
+    assert rows.ok and "two faces redone together" in rows.note, rows.note
+    one = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "junction_rows", {"region": ids})
+    assert not one.ok and one.mesh is mesh and "one mid-surface face" in one.note
+
+
+def test_junction_rows_keep_a_hole_inside_and_fill_its_side_round_it():
+    mesh = _ragged(nx=12, ny=8)
+    X, conn = mesh.xyz, RT._conn(mesh)
+    hub = int(np.argmin(np.linalg.norm(X[:, :2] - np.asarray([9.0, 4.0]), axis=1)))
+    keep = [e for e in range(mesh.n_elements) if hub not in conn[e]]       # (a hole round one node on the right)
+    cad = _TwoFacesLine((0, 0, 0), (0, 0, 1))
+    res = RT.apply_tool(mesh, cad, "junction_rows", {"region": keep})
+    assert res.ok and res.frozen_ok, res.note
+    assert "hole(s) kept as they are" in res.note and "laid as one mesh line" in res.note, res.note
+
+
+def test_junction_rows_resplit_a_far_side_to_the_lines_count_and_relay_the_row_beyond():
+    from scipy.spatial import Delaunay
+    rng = np.random.default_rng(4)
+    right = [0.0, 1.5, 3.0, 4.5, 6.0]                    # (the far side on face 2: 4 edges against the line's 6)
+    pts = ([(float(i), 0.0) for i in range(11)] + [(float(i), 6.0) for i in range(11)]
+           + [(0.0, float(j)) for j in range(1, 6)] + [(10.0, y) for y in right[1:-1]]
+           + [(i + 0.5, j + 0.15 * rng.standard_normal()) for i in range(10) for j in range(1, 6)])
+    xy = np.asarray(pts)
+    tri = Delaunay(xy).simplices.tolist()
+    xyz = [(x, y, 0.0) for x, y in xy]
+    at = {(round(x, 6), round(y, 6)): i for i, (x, y) in enumerate(xy)}
+    base = len(xyz)
+    xyz += [(11.5, y, 0.0) for y in right] + [(13.0, y, 0.0) for y in right]     # (two plain rows beyond it)
+    quads = ([[at[(10.0, right[k])], base + k, base + k + 1, at[(10.0, right[k + 1])]] for k in range(4)]
+             + [[base + k, base + 5 + k, base + 6 + k, base + k + 1] for k in range(4)])
+    k = len(quads) + len(tri)
+    mesh = ShellMesh(xyz=np.asarray(xyz), quads=np.asarray(quads, dtype=np.int64), trias=np.asarray(tri, dtype=np.int64),
+                     wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+    cad = _TwoFacesLine((0, 0, 0), (0, 0, 1))
+    ids = list(range(len(quads), k))
+    res = RT.apply_tool(mesh, cad, "junction_rows", {"region": ids, "relay_rows": 2})
+    assert res.ok and res.frozen_ok, res.note
+    assert "far side resplit 4 -> 6" in res.note and "the 2 rows beyond it relaid" in res.note and res.after["trias"] == 0, res.note
+    assert res.limits_after["past"] <= res.limits_before["past"], res.note
+    no = RT.apply_tool(mesh, cad, "junction_rows", {"region": ids, "may_resplit_side": False})
+    assert not no.ok or "far side resplit" not in no.note, no.note
+
+
+class _RingFaces(RT.PlaneSurface):
+    """A flat ring whose mid-surface is two faces split by the circle r = 4 (a fillet ring's line round a boss)."""
+
+    def faces_at(self, P):
+        P = np.atleast_2d(P)
+        return (np.hypot(P[:, 0], P[:, 1]) > 4.0).astype(np.int64) + 1
+
+    def to_line(self, P, fa, fb):
+        Q = np.atleast_2d(np.asarray(P, dtype=float)).copy()
+        r = np.maximum(np.hypot(Q[:, 0], Q[:, 1]), 1e-12)
+        Q[:, 0] *= 4.0 / r
+        Q[:, 1] *= 4.0 / r
+        return Q
+
+
+def test_junction_rows_round_a_closed_line_lay_both_bands_with_one_count():
+    from scipy.spatial import Delaunay
+    rng = np.random.default_rng(5)
+    pts = []
+    for r, n in ((2.0, 16), (6.0, 24)):
+        pts += [(r * math.cos(2 * math.pi * i / n), r * math.sin(2 * math.pi * i / n)) for i in range(n)]
+    for r in (2.9, 3.7, 4.4, 5.2):
+        n = int(round(2 * math.pi * r / 0.9))
+        a0 = rng.uniform(0, 1)
+        pts += [(r * math.cos(2 * math.pi * (i + a0) / n), r * math.sin(2 * math.pi * (i + a0) / n)) for i in range(n)]
+    xy = np.asarray(pts)
+    tri = [t for t in Delaunay(xy).simplices if np.hypot(*xy[t].mean(axis=0)) > 2.0]
+    k = len(tri)
+    mesh = ShellMesh(xyz=np.column_stack([xy, np.zeros(len(xy))]), quads=np.zeros((0, 4), dtype=np.int64),
+                     trias=np.asarray(tri, dtype=np.int64), wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+    res = RT.apply_tool(mesh, _RingFaces((0, 0, 0), (0, 0, 1)), "junction_rows", {"region": list(range(k))})
+    assert res.ok and res.frozen_ok, res.note
+    assert "round a closed line" in res.note and res.after["trias"] <= 1, res.note
+    X = res.mesh.xyz
+    on = [v for v in range(len(X)) if abs(math.hypot(X[v][0], X[v][1]) - 4.0) < 1e-6]
+    assert len(on) >= 16, len(on)                       # (the closed line: one count round, every node on it)
+    for c in RT._conn(res.mesh):                        # (no element runs across the line)
+        r = np.hypot(X[c][:, 0], X[c][:, 1])
+        assert r.max() <= 4.0 + 1e-6 or r.min() >= 4.0 - 1e-6
+
+
+def test_a_three_sided_area_is_laid_as_three_blocks_meeting_in_the_middle():
+    from scipy.spatial import Delaunay
+    flat = RT.PlaneSurface((0, 0, 0), (0, 0, 1))
+    for nh, trias in ((6, 0), (7, 1)):
+        pts = ([(float(i), 0.0) for i in range(7)] + [(0.0, float(j)) for j in range(1, 7)]
+               + [(6.0 - 6.0 * i / nh, 6.0 * i / nh) for i in range(1, nh)]
+               + [(x + 0.5, y + 0.5) for x in range(5) for y in range(5) if x + y < 4])
+        xy = np.asarray(pts)
+        tri = Delaunay(xy).simplices
+        k = len(tri)
+        mesh = ShellMesh(xyz=np.column_stack([xy, np.zeros(len(xy))]), quads=np.zeros((0, 4), dtype=np.int64),
+                         trias=np.asarray(tri, dtype=np.int64), wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+        res = RT.apply_tool(mesh, flat, "remesh_rows", {"region": list(range(k))})
+        assert res.ok and res.frozen_ok, (nh, res.note)
+        assert "three blocks" in res.note and res.after["trias"] == trias, (nh, res.note)
+
+
+def test_rows_round_a_closed_strip_keep_both_loops():
+    from scipy.spatial import Delaunay
+    rng = np.random.default_rng(5)
+    ring = lambda r, n, ph=0.0: [(r * np.cos(2 * np.pi * (i + ph) / n), r * np.sin(2 * np.pi * (i + ph) / n))  # noqa: E731
+                                 for i in range(n)]
+    pts = ring(5.0, 24) + ring(7.0, 32) + [(r * np.cos(t), r * np.sin(t)) for r, t in
+                                           zip(rng.uniform(5.5, 6.5, 30), rng.uniform(0, 2 * np.pi, 30), strict=True)]
+    xy = np.asarray(pts)
+    tri = [t for t in Delaunay(xy).simplices if np.hypot(*xy[t].mean(axis=0)) > 5.0]
+    k = len(tri)
+    mesh = ShellMesh(xyz=np.column_stack([xy, np.zeros(len(xy))]), quads=np.zeros((0, 4), dtype=np.int64),
+                     trias=np.asarray(tri, dtype=np.int64), wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k)
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "remesh_rows", {"region": list(range(k))})
+    assert res.ok and res.frozen_ok, res.note
+    assert "round the band" in res.note and res.after["trias"] == 0, res.note
+    assert res.limits_after["past"] <= res.limits_before["past"], res.note
 
 
 def test_rows_when_both_pairs_of_sides_differ_cut_the_area_in_two_blocks():
