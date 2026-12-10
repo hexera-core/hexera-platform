@@ -1634,7 +1634,7 @@ FLOOR_STEPS = 14
 #: the stress raisers last (27 Oct): rounds (sized for their shape only), capped sharp corners (their
 #: stress never settles), walls and the parts' own sizes, then holes, fillets and notches.
 COARSEN_ORDER: tuple[tuple[str, ...], ...] = (("round", "relief"), ("corner",), ("wall", "wall_spot", "part"),
-                                              ("hole", "fillet", "notch", "junction"))
+                                              ("hole", "fillet", "notch", "junction", "section", "blend"))
 
 
 def _group_floors(zone_list: list[dict], floors_done: dict[str, float], group) -> list[float]:

@@ -185,6 +185,31 @@ def _asked_words(q) -> list[str]:
     return report_words(q.get("requirements"))
 
 
+def roots_block(rules: Mapping) -> dict | None:
+    """PLAN-fea-38 / PLAN-fea-40 as built, in plain words: the elements through the thin wall where each root meets the
+    thicker part, and through the section it runs into (the neck) - each the fewest measured against the number
+    planned. None when the part has no root."""
+    j, s = rules.get("junctions") or {}, rules.get("sections") or {}
+    if not j.get("places") and not s.get("places"):
+        return None
+
+    def part(row: Mapping, what: str) -> str:
+        n, need = row.get("min"), row.get("needed")
+        if n is None:
+            return ""
+        short = len(row.get("short") or [])
+        return (f"at least {float(n):.2g} elements through {what} ({need} planned"
+                + (f"; {short} place(s) a little under it)" if short else ")"))
+
+    said = [w for w in (part(j, "the thin wall where it meets the thicker part"), part(s, "the section it runs into"))
+            if w]
+    if not said:
+        return None
+    places = max(int(j.get("places") or 0), int(s.get("places") or 0))
+    return {"places": places, "junction_min": j.get("min"), "section_min": s.get("min"),
+            "words": f"Roots and necks ({places} place(s)): " + "; ".join(said) + "."}
+
+
 def results(workspace) -> dict | None:
     """The block, or None for a workspace that holds no FEA plan."""
     from meshpipeline.contracts.decision_record import limit_met
@@ -256,6 +281,7 @@ def results(workspace) -> dict | None:
                                               f"{s.get('thickness_mm')} mm wall" for s in short[:5])
                           if short else "Not measured on this mesh."))}
 
+    roots = roots_block(rules)
     spot_rows = {s.get("spot"): s for s in (rules.get("hot_spots") or {}).get("short") or []}
     spots = []
     for h in plan.get("hot_spots") or []:
@@ -352,7 +378,9 @@ def results(workspace) -> dict | None:
         "elements": cells,
         "through_wall": through,
         "plan_words": (list(plan.get("words") or []) + ([net["words"]] if net and net.get("words") else [])
-                       + [w for w in [tiny_words(tiny), faces_said] if w] + _asked_words(q)),
+                       + [w for w in [tiny_words(tiny), faces_said, (roots or {}).get("words")] if w]
+                       + _asked_words(q)),
+        **({"roots": roots} if roots else {}),
         "hot_spots": spots,
         "faces": faces,
         "download": {"words": "The full download holds:",
@@ -365,5 +393,6 @@ def results(workspace) -> dict | None:
     }
 
 
-__all__ = ["CONTAINS", "CONTAINS_LINEAR", "JOINT_WORDS", "SAME_NUMBERS", "assembly_block", "results", "safety_net_block",
+__all__ = ["CONTAINS", "CONTAINS_LINEAR", "JOINT_WORDS", "SAME_NUMBERS", "assembly_block", "results", "roots_block",
+           "safety_net_block",
            "viewer_face_names"]

@@ -63,7 +63,8 @@ STAND_FILE = "fea_stand.json"
 _KIND_WORDS = {"round": "rounds kept for their shape", "relief": "raised or sunk lettering and texture",
                "corner": "capped sharp corners (their stress never settles however fine)", "wall": "walls",
                "wall_spot": "thin spots", "part": "the parts' own sizes", "hole": "holes", "fillet": "fillets",
-               "notch": "notches"}
+               "notch": "notches", "junction": "roots and necks", "section": "sections at roots and necks",
+               "blend": "blends at roots and necks"}
 
 
 def standard_elements() -> int:
@@ -88,7 +89,8 @@ def _kinds_words(kinds) -> str:
 def minutes_words(usual: int | None, upper: int | None) -> str:
     """A run's time as the stage and the run say it: what it usually takes and its upper end (Areen, 28 Oct)."""
     def one(m: int) -> str:
-        return f"{max(1, m)} minutes" if m < 90 else f"{m / 60.0:.1f} hours"
+        m = max(1, m)
+        return ("1 minute" if m == 1 else f"{m} minutes") if m < 90 else f"{m / 60.0:.1f} hours"
     if not upper:
         return ""
     if usual and usual < upper:
