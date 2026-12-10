@@ -56,6 +56,8 @@ CORNER_DEG = 30.0
 RINGS_MAX = 8
 #: wished rings at most (a wish past it is held to it, said)
 RINGS_WISH_MAX = 6
+#: the most elements round one hole a limit check raises a wished count to
+COUNT_MAX = 400
 #: a measured size within this share of the wish is met; a ring width within RING_TOL
 SIZE_TOL = 0.15
 RING_TOL = 0.2
@@ -79,10 +81,28 @@ def active() -> bool:
     return bool(_NOW["plan"])
 
 
-def begin(plan: dict | None, brep: Path | str, mm: float) -> None:
+#: a ring row wished is held inside this share of the user's outer aspect limit (smoothing still moves its nodes)
+ASPECT_MARGIN = 0.85
+
+
+def limits_of(requirements: dict | None) -> dict:
+    """The user's limits a wish is checked against: the outer aspect ratio and the shortest edge (None: not given)."""
+    r = requirements or {}
+    asp = None
+    for x in r.get("limits") or []:
+        if isinstance(x, dict) and str(x.get("measure", "")).startswith("aspect") and str(x.get("op")) in ("<=", "<"):
+            v = x.get("outer") if isinstance(x.get("outer"), (int, float)) else x.get("target")
+            if isinstance(v, (int, float)) and v > 1:
+                asp = float(v) if asp is None else min(asp, float(v))
+    low = (r.get("sizes") or {}).get("min_edge_mm")
+    return {"aspect": asp, "min_edge_mm": float(low) if isinstance(low, (int, float)) and low > 0 else None}
+
+
+def begin(plan: dict | None, brep: Path | str, mm: float, limits: dict | None = None) -> None:
     """mesh_shell's start: `plan` in force for its run (None: nothing changes). Never raises: a plan that cannot be read
-    is no plan (said in the report)."""
-    _NOW.update(plan=None, index=None, notes=[], kf={}, tag_of=None, mm=float(mm), bad=None, held={})
+    is no plan (said in the report). `limits` (limits_of): the user's limits each ring wish is held inside."""
+    _NOW.update(plan=None, index=None, notes=[], kf={}, tag_of=None, mm=float(mm), bad=None, held={},
+                limits=dict(limits or {}))
     if not plan:
         return
     try:
@@ -643,6 +663,42 @@ def washer_wish(hid: str, w: dict, r_mm: float, cnt: int, rows: int, ratio: floa
             note("holes", hid, "ring_mm", "not possible", "the width is not a number")
     elif rws != rows:
         rat = 1.0 + rws * row_w / max(r_mm, 1e-12)
+    return _held_in_limits(hid, n, rws, rat, r_mm, w)
+
+
+def _held_in_limits(hid: str, n: int, rws: int, rat: float, r_mm: float, w: dict) -> tuple[int, int, float]:
+    """SHMESH-181: a wished washer held inside the user's limits before it is meshed (a plan mesh with one element past
+    an outer limit is set aside whole by the judge): each row at least the shortest edge wide, and each row's
+    length round the hole over its width (inner and outer rim) inside ASPECT_MARGIN of the aspect limit - more
+    elements round for rows too narrow, fewer for rows too wide, widened when the count alone cannot. Said."""
+    lim = _NOW.get("limits") or {}
+    asp, low = lim.get("aspect"), lim.get("min_edge_mm")
+    if r_mm <= 0 or rws < 1:
+        return n, rws, rat
+    n0, rat0 = n, rat
+    if low and (rat - 1.0) * r_mm / rws < low:
+        rat = 1.0 + rws * low / r_mm
+    if asp:
+        a = ASPECT_MARGIN * float(asp)
+        two_pi = 2.0 * math.pi
+        width = (rat - 1.0) * r_mm / rws
+        if two_pi * rat * r_mm / n > a * width:            # rows too narrow for their length: more round
+            n = int(math.ceil(two_pi * rat * r_mm / (a * width)))
+            n += n % 2
+            if n > COUNT_MAX:
+                n = COUNT_MAX
+                width = two_pi * rat * r_mm / (a * n)
+                rat = 1.0 + rws * width / r_mm
+        elif width > a * two_pi * r_mm / n:                # rows too wide for the inner rim's length: fewer round
+            n = max(4, int(math.floor(a * two_pi * r_mm / width)))
+            n -= n % 2
+    if n != n0:
+        note("holes", hid, "count", "changed", f"changed to {n}: aspect limit (each ring row's length round the hole "
+             f"over its width inside {ASPECT_MARGIN:g} x {float(asp):g})", value=n)
+    if abs(rat - rat0) > 1e-9:
+        note("holes", hid, "ring_mm", "changed", f"changed to {(rat - 1.0) * r_mm:.3g} mm: "
+             + ("shortest edge (each row at least that wide)" if low and (rat0 - 1.0) * r_mm / rws < low
+                else "aspect limit"), value=round((rat - 1.0) * r_mm, 3))
     return n, rws, rat
 
 

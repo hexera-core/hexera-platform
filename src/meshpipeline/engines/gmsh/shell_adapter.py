@@ -3070,7 +3070,7 @@ def mesh_shell(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log:
           "requirements": requirements}
     if not plan:
         return _mesh_shell_entry(brep, record, **kw)
-    SL.begin(plan, brep, mm_per_unit)
+    SL.begin(plan, brep, mm_per_unit, limits=SL.limits_of(requirements))
     try:
         mesh, applied = _mesh_shell_entry(brep, record, **kw)
         applied["layout"] = SL.report(mesh, plan, applied.pop("layout_notes", None))

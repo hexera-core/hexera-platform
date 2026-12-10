@@ -264,3 +264,29 @@ def test_a_side_count_is_one_the_quad_mesher_keeps(tmp_path, mapped, want, got):
         assert any("2 more than a multiple of 4" in n["why"] and n["value"] == got for n in notes)
     else:
         assert not [n for n in notes if n["kind"] == "sides"]
+
+
+def test_limits_of_reads_the_outer_aspect_and_shortest_edge():
+    req = {"sizes": {"min_edge_mm": 2.5}, "limits": [
+        {"measure": "aspect_ratio", "op": "<=", "target": 4.0, "outer": 6.0},
+        {"measure": "warpage", "op": "<=", "target": 15.0, "outer": 30.0}]}
+    assert SL.limits_of(req) == {"aspect": 6.0, "min_edge_mm": 2.5}
+    assert SL.limits_of(None) == {"aspect": None, "min_edge_mm": None}
+
+
+def test_a_ring_wish_is_held_inside_the_users_limits(tmp_path):
+    SL.begin(None, tmp_path / "none.brep", 1.0, limits={"aspect": 6.0, "min_edge_mm": 2.5})
+    # a 1 mm ring round a 10 mm radius hole: under the shortest edge - widened to 2.5 mm
+    n, rws, rat = SL.washer_wish("H1", {"rings": 1, "ring_mm": 1.0, "count": 8}, 10.0, 16, 1, 1.3)
+    assert rws == 1 and abs((rat - 1) * 10.0 - 2.5) < 1e-9
+    # 8 round a 12.5 mm outer rim: rows 9.8 mm long, 2.5 mm wide (3.9 < 5.1) - the count stands
+    assert n == 8
+    # 4 round: rows 19.6 mm long over 2.5 mm (7.9) - raised to keep inside 0.85 x 6
+    n, _r, rat = SL.washer_wish("H2", {"rings": 1, "ring_mm": 2.5, "count": 4}, 10.0, 16, 1, 1.3)
+    assert n % 2 == 0 and 2 * math.pi * rat * 10.0 / n <= 0.85 * 6.0 * 2.5 + 1e-9
+    notes = SL.take_notes()
+    assert any(x["id"] == "H1" and x["field"] == "ring_mm" and "shortest edge" in x["why"] for x in notes)
+    assert any(x["id"] == "H2" and x["field"] == "count" and "aspect limit" in x["why"] for x in notes)
+    # rows far wider than the rim's elements are long: fewer round
+    n, _r, _rat = SL.washer_wish("H3", {"rings": 1, "ring_mm": 20.0, "count": 64}, 5.0, 16, 1, 1.3)
+    assert 20.0 <= 0.85 * 6.0 * 2 * math.pi * 5.0 / n + 1e-9 and n < 64
