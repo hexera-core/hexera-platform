@@ -204,3 +204,26 @@ def test_a_spot_asked_finer_on_a_panel_is_a_grid_with_2_to_1_rows_and_no_triangl
     fx = SM.facts(mesh, new, change, route="local", region=info["region"])
     before, after = fx["marks"][0]["size_mm"]
     assert after < 0.8 * before and fx["changed_outside"] == 0
+
+
+def test_a_spot_size_field_at_negative_coordinates_is_read_by_gmsh():
+    # VER-shmark5 (lab, sh0001 rebuild): "z--511" killed the shell child (gmsh mathex parse error) - no mesh at all
+    import gmsh
+
+    from meshpipeline.engines.gmsh.shell_adapter import spot_size_expr
+    expr = spot_size_expr(0.5, 1.4, (-1.0, -2.0, -511.18), 3.0)
+    assert "--" not in expr
+    gmsh.initialize(["-noenv"])
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("spot")
+        gmsh.model.occ.addRectangle(-10, -10, 0, 20, 20)
+        gmsh.model.occ.synchronize()
+        f = gmsh.model.mesh.field.add("MathEval")
+        gmsh.model.mesh.field.setString(f, "F", spot_size_expr(0.5, 1.4, (-1.0, -2.0, -0.5), 3.0))
+        gmsh.model.mesh.field.setAsBackgroundMesh(f)
+        gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)
+        gmsh.model.mesh.generate(2)
+        assert len(gmsh.model.mesh.getNodes()[0]) > 100
+    finally:
+        gmsh.finalize()

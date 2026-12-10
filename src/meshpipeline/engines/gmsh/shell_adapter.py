@@ -8231,8 +8231,9 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
             cx, cy, cz = (float(v) / mm for v in sp["centre_mm"])
             h_in, r_in = float(sp["set_mm"]) / mm, float(sp["radius_mm"]) / mm
             fs = gmsh.model.mesh.field.add("MathEval")
-            gmsh.model.mesh.field.setString(fs, "F", f"{h_in:.9g} + {growth - 1.0:.6g}*Max(0, Sqrt((x-{cx:.9g})^2 + "
-                                                     f"(y-{cy:.9g})^2 + (z-{cz:.9g})^2) - {r_in:.9g})")
+            # (each centre value in brackets: a negative one would read "x--5", which gmsh's parser refuses - and the
+            # shell child then dies with no mesh)
+            gmsh.model.mesh.field.setString(fs, "F", spot_size_expr(h_in, growth, (cx, cy, cz), r_in))
             fields.append(fs)
         mn =gmsh.model.mesh.field.add("Min")
         gmsh.model.mesh.field.setNumbers(mn, "FieldsList", fields)
@@ -12991,3 +12992,11 @@ def element_turn_deg(radius_mm: float, size_mm: float) -> float:
 
 
 __all__ = ["MESH_RATE", "PRICE_FACTOR", "FACE_HELD_FLOOR_S", "SHELL_CAP_ENV", "CLOCK_FILE", "clock_files", "mesh_price_s", "run_env", "outer_end", "run_following", "run_stopped_words", "past_limit_words", "ALGORITHM", "PER_TURN", "mesh_run", "mesh_shell", "PLAN_INPUTS_VERSION", "plan_inputs", "planned_elements"]
+
+
+def spot_size_expr(h_in: float, growth: float, centre, r_in: float) -> str:
+    """VER-shmark1: a spot's size field as a gmsh MathEval expression - h_in within r_in of the centre, growing by
+    (growth - 1) per unit of distance past it. Every number in brackets (gmsh's parser refuses "x--5")."""
+    cx, cy, cz = (float(v) for v in centre)
+    return (f"({h_in:.9g}) + ({growth - 1.0:.6g})*Max(0, Sqrt((x-({cx:.9g}))^2 + (y-({cy:.9g}))^2 + "
+            f"(z-({cz:.9g}))^2) - ({r_in:.9g}))")
