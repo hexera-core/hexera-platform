@@ -281,6 +281,11 @@ def _run_netgen_local(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
                                            f"rung {r['rung']} {r.get('why') or 'failed'}"
                                            for r in record["rungs"][:-1]))
         q["netgen"] = record["built"]
+        # VER-mark8..11: the marks' asks met on the built mesh HERE, where OpenFOAM is (the finalizing worker has none);
+        # the mesh measured again when a mark changed it
+        from meshpipeline.engines.mark_rework import rework_beside_mesher
+        if rework_beside_mesher(ws, bashrc=bashrc):
+            q.update(_measure(ws, bashrc=bashrc, walls=walls, layers=int(built.get("layers") or 0), timing=timing))
         try:
             t = time.monotonic()
             export_volume_vtk(ws, bashrc=bashrc)

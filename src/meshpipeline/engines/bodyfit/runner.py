@@ -1219,6 +1219,11 @@ def _run_bodyfit_once(workspace, *, timeout: int = 3600, bashrc: str = _DEFAULT_
             # LAD-cfd-912: the box's inlet, outlet, sides and top in place of the one far-field patch
             from meshpipeline.engines.bodyfit.box_patches import split_far_patch
             record["box"] = split_far_patch(ws / "constant" / "polyMesh", spec)
+        # VER-mark8..11: the marks' asks met on the built mesh HERE, where OpenFOAM is (the finalizing worker has none);
+        # the mesh checked again when a mark changed it
+        from meshpipeline.engines.mark_rework import rework_beside_mesher
+        if rework_beside_mesher(ws, bashrc=bashrc):
+            q.update(_check(ws, bashrc=bashrc))
         t = time.monotonic()
         # WALL-tmp4: route P built fewer layers for the machine's memory - counted against what was built, and said
         got = chosen.get("memory_fit") if isinstance(chosen, dict) else None

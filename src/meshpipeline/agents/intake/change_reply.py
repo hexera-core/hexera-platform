@@ -53,7 +53,11 @@ def _block_exceptions() -> str:
             "spots: say it goes on every spot they marked. If flow_limit is there, say in a few words that this "
             "flow mesher can't size one face on its own and the result will say what it did there. If "
             "what_happens says nothing starts, no new run starts: say you couldn't find the part under their marks "
-            "and ask them to mark the spot on the part itself and send it again. "
+            "and ask them to mark the spot on the part itself and send it again - unless cannot_at_a_spot is there "
+            "with nothing_starts: then say in one plain line that this kind of mesh can't make what they asked "
+            "(its what) at one spot, so nothing has started and their mesh stays as it is. If cannot_at_a_spot is "
+            "there without nothing_starts, add one plain line that this kind of mesh can't make that at one spot, "
+            "so the new run won't do it; never promise it. "
             "If second_look is there, they asked for a SECOND LOOK, not a change: say you'll take a second look at "
             "the spot they marked (where), and that then you'll rebuild - with a finer mesh at that spot if nothing "
             "there is past a limit - keeping everything else they asked for; never say what the second look will "
@@ -102,6 +106,7 @@ _MARKS_UNUSED = re.compile(r"\b(?:couldn'?t|could not|can'?t|cannot|didn'?t|did 
                            r"(?:use|read|tie|place|find)\b[^.]{0,30}\bmarks?\b|\bmarks?\b[^.]{0,30}\b(?:weren'?t|were "
                            r"not|aren'?t|are not|isn'?t|is not|wasn'?t|was not|not) (?:used|tied|kept)", re.I)
 _MARK_AGAIN = re.compile(r"\b(?:mark|click|pick|select)\w*\b", re.I)
+_CANNOT = re.compile(r"\b(?:can'?t|cannot|can not|isn'?t able|is not able|not possible|won'?t)\b", re.I)
 _NOTHING_STARTED = re.compile(r"\b(?:nothing (?:has )?start|haven'?t started|didn'?t start|not started|no (?:new )?run)",
                               re.I)
 
@@ -115,6 +120,13 @@ def check(reply: str, facts: Mapping) -> str:
     text = " ".join(str(reply or "").split())
     if _VERDICT.search(text):
         return "a verdict on the old mesh"
+    cannot = facts.get("cannot_at_a_spot") if isinstance(facts.get("cannot_at_a_spot"), Mapping) else {}
+    if cannot and not _CANNOT.search(text):
+        return "what this mesh cannot make at a spot, not said"
+    if cannot.get("nothing_starts"):
+        if _NEW_RUN.search(text) and not _NOTHING_STARTED.search(text):
+            return "says a run starts when none does"
+        return ""
     asking = "nothing starts" in str(facts.get("what_happens") or "")
     if asking:
         if not _MARK_AGAIN.search(text):

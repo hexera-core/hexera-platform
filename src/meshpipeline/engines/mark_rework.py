@@ -829,6 +829,25 @@ def rework(ws, *, bashrc: str | None = None, case=None) -> list[dict]:
     return results
 
 
+#: VER-mark8..11: the rows whose step changed the cells of the built mesh (a layer split, points moved); a layer the wall
+#: stage rebuilt before the fill ("rebuilt") was measured here, not changed here
+def changed_mesh(rows: list[dict]) -> bool:
+    return any(isinstance(r, Mapping) and r.get("kept") and not r.get("rebuilt") for r in rows or ())
+
+
+def rework_beside_mesher(ws, *, bashrc: str) -> bool:
+    """VER-mark8..11 WHERE THE MESHER RAN: the marks' asks met on the built mesh in the mesh runner, which carries
+    OpenFOAM - the worker that finalizes carries none, so a step left to it never runs (a hex core's "make the first
+    layer thinner here" came back unchanged after a full rebuild, 10 Dec). Every OpenFOAM route's runner calls this
+    before its last check; the finalize's call then reads the rows kept here. True when the mesh changed (its check
+    and figures must be taken again). Never raises."""
+    try:
+        return changed_mesh(rework(ws, bashrc=bashrc))
+    except Exception:  # noqa: BLE001 - a mark step never loses a mesh
+        logger.warning("mark rework beside the mesher failed", exc_info=True)
+        return False
+
+
 def _one(ws: Path, case: Path, mk: dict, a: dict, rc: str, plan: dict) -> dict:
     """One mark's ask on the built mesh: the row mark_results.json keeps for it."""
     from meshpipeline.engines import cfd_cell_measures as CM
@@ -892,5 +911,5 @@ def _one(ws: Path, case: Path, mk: dict, a: dict, rc: str, plan: dict) -> dict:
     return row
 
 
-__all__ = ["FILE", "LIMITS", "RESULTS", "RULE_KEEP", "RULE_LAYERS", "RULE_LOOK", "RULE_QUALITY", "read_asks",
-           "read_results", "region", "rework", "write_asks"]
+__all__ = ["FILE", "LIMITS", "RESULTS", "RULE_KEEP", "RULE_LAYERS", "RULE_LOOK", "RULE_QUALITY", "changed_mesh",
+           "read_asks", "read_results", "region", "rework", "rework_beside_mesher", "write_asks"]

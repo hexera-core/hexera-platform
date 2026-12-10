@@ -109,7 +109,7 @@ def test_the_y_plus_row_says_the_stack_as_built():
     lay = P.layer_plan(ask, 0.002, 0.032, "the inlet's hydraulic diameter", cap_rel=IP.TET_FIRST_CAP_REL)
     row = ask.rows["c1"]
     assert lay["treatment"] == "resolved"
-    assert row["layers"] == lay["layers"] and f"{lay['layers']} layers growing" in row["built"]
+    assert row["layers"] == lay["layers"] and f"{lay['layers']} layers, each" in row["built"]
 
 
 def test_the_stack_is_planned_under_the_builders_flat_top_rule():
