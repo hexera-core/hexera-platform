@@ -1430,6 +1430,13 @@ def _run(mesh, cad, rows: np.ndarray, *, target_m, mode, core_rows, surface, opt
             new, ch, tries = fixed
             mended = (f"; {excess} new element(s) past a limit mended by refilling a small ball round each "
                       f"({tries} tr{'y' if tries == 1 else 'ies'})")
+        else:
+            moved_out = _grow_past(mesh, cad, rows, new, facts, ch, target_m=target_m, mode=mode,
+                                   core_rows=core_rows, surface=surface, optimise=optimise)
+            if moved_out is not None:
+                new, facts, ch, k = moved_out
+                mended = (f"; {excess} new element(s) past a limit where the area met the kept mesh: the area's edge "
+                          f"moved out round them ({k} tr{'y' if k == 1 else 'ies'})")
     lb, la = ch["limits_before"], ch["limits_after"]
     measured = {"size_mm": [None if v is None else v * 1e3 for v in ch["size_m"]],
                 "worst_shape": ch["worst_shape"], "jump": ch["jump"], "jump_max": ch["jump_max"],
@@ -1538,18 +1545,27 @@ def _mend_past(mesh0, cad, new, facts: dict, ch: dict, core_rows, target_m):
             rows = np.array(sorted(clus), np.int64)
             ix = _Ix(m)
             h = float(np.median(_edge_len(ix.X, ix.C[rows])))
-            got = _rebuild(m, cad, rows, target_m=h * f, mode="finer" if f < 1 else "coarser", core_rows=rows,
-                           surface=False, optimise=True)
-            if isinstance(got, str) or (~got[1]["kept"][:nk]).any():
-                continue                                       # it would reach a kept element: not this way
-            m2 = got[0]
-            f2 = dict(facts, X=_Ix(m2).X, PT_rows=np.zeros((0, 3), np.int64), Ptag=np.zeros(0, np.int64))
-            ch2 = _checks(mesh0, m2, f2, cad, core_rows, target_m)
-            ch2["gap_m"], ch2["gap_was_m"] = cur_ch["gap_m"], cur_ch["gap_was_m"]   # the surface is as it was
-            a1, a2 = cur_ch["limits_after"], ch2["limits_after"]
-            if (ch2["frozen_ok"] and ch2["conforming"] and a2["inverted"] <= a1["inverted"]
-                    and a2["past"] < a1["past"]):
-                m, cur_ch = m2, ch2
+            best = None
+            # the inside refilled; and when a bad element leans on the part's surface (a sliver under a surface
+            # triangle at the seam with the kept mesh), that surface patch re-meshed too
+            for surface in (False, True):
+                got = _rebuild(m, cad, rows, target_m=h * f, mode="finer" if f < 1 else "coarser", core_rows=rows,
+                               surface=surface, optimise=True)
+                if isinstance(got, str) or (~got[1]["kept"][:nk]).any():
+                    continue                                   # it would reach a kept element: not this way
+                m2, g2 = got
+                f2 = dict(facts, X=_Ix(m2).X, PT_rows=np.zeros((0, 3), np.int64), Ptag=np.zeros(0, np.int64))
+                ch2 = _checks(mesh0, m2, f2, cad, core_rows, target_m)
+                gaps = [cur_ch["gap_m"], _gap(cad, g2["X"], g2["PT_rows"], g2["Ptag"]) if surface else None]
+                gaps = [x for x in gaps if x is not None]
+                ch2["gap_m"] = max(gaps) if gaps else None
+                ch2["gap_was_m"] = cur_ch["gap_was_m"]
+                a1, a2 = cur_ch["limits_after"], ch2["limits_after"]
+                if (ch2["frozen_ok"] and ch2["conforming"] and a2["inverted"] <= a1["inverted"]
+                        and a2["past"] < a1["past"] and (best is None or a2["past"] < best[1]["limits_after"]["past"])):
+                    best = (m2, ch2)
+            if best is not None:
+                m, cur_ch = best
             if cur_ch["limits_after"]["past"] <= allowed:
                 break
         if m is new or cur_ch["limits_after"]["past"] > allowed:
@@ -1557,6 +1573,48 @@ def _mend_past(mesh0, cad, new, facts: dict, ch: dict, core_rows, target_m):
         return m, cur_ch, tries
     except Exception:  # noqa: BLE001 - not mended: refused as before
         return None
+
+
+def _grow_past(mesh, cad, rows, new, facts: dict, ch: dict, *, target_m, mode, core_rows, surface, optimise):
+    """VER-mark26: new elements past a limit that the small-ball refill could not mend sit where the area meets the
+    kept mesh (a sliver under a seam edge): the change made again with the area's edge moved out round them - a ball
+    of 2, 4, then 6 times their size, in the mesh as it was - each try kept only when the whole change then breaks no
+    more limits than the mesh did before. (new mesh, facts, checks, tries) or None. Never raises."""
+    try:
+        order = int(facts["order"])
+        allowed = ch["limits_before"]["past"]
+        base = {int(r) for r in np.asarray(rows).tolist()}
+        add: set[int] = set()
+        for k in range(1, MEND_PAST_GROW + 1):
+            nk = int(facts["n_old_el"])
+            bad = _past_rows(new, np.arange(nk, len(new.elements)), order)
+            if not len(bad):
+                return None
+            ixn = _Ix(new)
+            h = float(np.median(_edge_len(ixn.X, ixn.C[bad])))
+            for c in ixn.X[ixn.C[bad]].mean(axis=1):
+                add |= set(region_from_ball(mesh, c, 2.0 * k * h).elements)
+            if len(add - base) > EDGE_OUT_MAX * len(base):
+                return None                               # past that it is no longer a change at this spot
+            rows2 = np.array(sorted(base | add), np.int64)
+            got = _rebuild(mesh, cad, rows2, target_m=target_m, mode=mode, core_rows=core_rows, surface=surface,
+                           optimise=optimise)
+            if isinstance(got, str):
+                continue
+            ch2 = _checks(mesh, got[0], got[1], cad, core_rows, target_m)
+            a2 = ch2["limits_after"]
+            if (ch2["frozen_ok"] and ch2["conforming"] and a2["inverted"] <= ch["limits_before"]["inverted"]
+                    and a2["past"] <= allowed):
+                return got[0], got[1], ch2, k
+        return None
+    except Exception:  # noqa: BLE001 - not mended: refused as before
+        return None
+
+
+#: the tries of moving the area's edge out round elements past a limit at the seam with the kept mesh
+MEND_PAST_GROW = 3
+#: moving the edge out adds at most this share of the area asked (it stays a change at that spot)
+EDGE_OUT_MAX = 1.0
 
 
 # ------------------------------------------------------------------------------------------------ the tools
@@ -1576,9 +1634,14 @@ def _remesh_size(mesh, cad, args) -> ToolResult:
     hold = _hold_at(mesh, rows, mode)
 
     def at(t: float, said: str) -> ToolResult:
-        r = _run(mesh, cad, rows, target_m=t, mode=mode, core_rows=core, surface=True, optimise=True,
-                 what="re-mesh to a size", asked_words=said)
-        return _mend(mesh, cad, r, hold) if r.ok else r
+        def run(rr: np.ndarray) -> ToolResult:
+            r = _run(mesh, cad, rr, target_m=t, mode=mode, core_rows=core, surface=True, optimise=True,
+                     what="re-mesh to a size", asked_words=said)
+            return _mend(mesh, cad, r, hold) if r.ok else r
+        r = run(rows)
+        if r.ok and _new_worst(r) < hold - SHAPE_SLACK:
+            r = _edge_out(mesh, rows, r, hold, run) or r
+        return r
 
     res = at(target, words)
     if not res.ok or _new_worst(res) >= hold - SHAPE_SLACK:
@@ -1695,6 +1758,37 @@ def _mend(mesh0, cad, res: ToolResult, hold: float) -> ToolResult:
                           measured=measured)
     except Exception:  # noqa: BLE001 - not mended: the result as it was
         return res
+
+
+def _edge_out(mesh, rows: np.ndarray, res: ToolResult, hold: float, run: Callable) -> ToolResult | None:
+    """VER-mark26: the worst new elements are under the shape to keep and the refills inside the area could not mend
+    them - they sit where the area meets the kept mesh (a sliver under a seam edge): the change made again with the
+    area's edge moved out round them, a ball of 2, 4, then 6 times their size in the mesh as it was. The first result
+    that keeps the shape (and passed every hard check in `run`), else None. Never raises."""
+    try:
+        base = {int(r) for r in np.asarray(rows).tolist()}
+        add: set[int] = set()
+        for k in range(1, MEND_PAST_GROW + 1):
+            m = res.mesh
+            nk = len(m.elements) - len(res.touched)
+            new = np.arange(nk, len(m.elements))
+            low = new[_sj(m, new) < hold - SHAPE_SLACK]
+            if not len(low):
+                return None
+            ix = _Ix(m)
+            h = float(np.median(_edge_len(ix.X, ix.C[low])))
+            for c in ix.X[ix.C[low]].mean(axis=1):
+                add |= set(region_from_ball(mesh, c, 2.0 * k * h).elements)
+            if len(add - base) > EDGE_OUT_MAX * len(base):
+                return None                               # past that it is no longer a change at this spot
+            r2 = run(np.array(sorted(base | add), np.int64))
+            if r2.ok and _new_worst(r2) >= hold - SHAPE_SLACK:
+                r2.note += (f"; the area's edge moved out round {len(low)} badly shaped element(s) where it met the "
+                            f"kept mesh")
+                return r2
+        return None
+    except Exception:  # noqa: BLE001 - as it was
+        return None
 
 
 def _limited_by(mesh, cad, rows: np.ndarray) -> str:

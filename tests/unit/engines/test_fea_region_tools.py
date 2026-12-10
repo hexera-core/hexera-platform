@@ -169,3 +169,28 @@ def test_elements_past_a_limit_are_found_one_by_one():
 
 def test_mending_never_raises():
     assert RT._mend_past(None, None, None, {}, {}, None, None) is None
+    assert RT._grow_past(None, None, [], None, {}, {}, target_m=None, mode="same", core_rows=None, surface=False,
+                         optimise=False) is None
+    assert RT._edge_out(None, [], RT.ToolResult(False, None), 0.3, lambda rr: None) is None
+
+
+def test_moving_the_area_edge_out_keeps_the_first_result_that_holds_the_shape(loaded):
+    """The worst new elements under the shape to keep: the change is made again over a larger area, round them only,
+    and that result is taken only when it holds the shape (the run's own hard checks apply to it)."""
+    import numpy as np
+    mesh, cad = loaded
+    rows = np.array(sorted(RT.region_from_ball(mesh, [0.02, 0.01, 0.003], 0.012).elements))
+    first = RT.apply_tool(mesh, cad, "improve_quality", {"region": RT.Region(frozenset(rows.tolist()))})
+    assert first.ok
+    asked = []
+
+    def run(rr):
+        asked.append(len(rr))
+        return first
+    worst = RT._new_worst(first)
+    # already holding: nothing is redone
+    assert RT._edge_out(mesh, rows, first, worst - 0.1, run) is None and not asked
+    # a shape it cannot hold: redone over larger areas each time, then given up (None: the caller keeps its result)
+    assert RT._edge_out(mesh, rows, first, worst + 0.5, run) is None
+    assert 1 <= len(asked) <= RT.MEND_PAST_GROW and asked == sorted(asked) and asked[0] >= len(rows)
+    assert max(asked) <= (1 + RT.EDGE_OUT_MAX) * len(rows)     # never past twice the area asked
