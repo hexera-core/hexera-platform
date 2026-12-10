@@ -330,9 +330,42 @@ def test_an_already_cleaner_refusal_is_final_for_that_hole():
                    "sure": True})
     r = _run(tools, model, mesh=holed)
     assert len(tools.calls) == 1 and r.kept == 0
-    assert r.log["events"][1]["outcome"] == "not run" and "final" in r.log["events"][1]["why"]
-    second = model.seen[1][1]["content"][0]["text"]
-    assert "refused as final" in second
+    # (AILOOP-11: the refusal keeps set_hole_rings off that hole; with no other tool the area is set aside unasked)
+    assert r.log["events"][1]["outcome"] == "no tool offered" and "set_hole_rings" in r.log["events"][1]["why"]
+    assert len(model.seen) == 1
+    assert any(k.startswith("set_hole_rings|hole@") for k in r.log["final_refusals"])
+
+
+def test_the_strip_ratio_is_the_rectangles_long_side_over_its_short_side():
+    assert abs(L.strip_ratio(40.0 * 2.0, 2 * (40.0 + 2.0)) - 20.0) < 1e-9
+    assert L.strip_ratio(100.0, 40.0) == 1.0          # a square: no strip
+    assert L.strip_ratio(100.0, 30.0) == 1.0          # no rectangle fits (rounder than a square)
+
+
+def test_tools_failing_their_cheap_test_are_left_off_the_menu():
+    from types import SimpleNamespace
+    m = grid()
+    n = len(m.quads) + len(m.trias)
+    labels = ["A"] * n
+    f = SimpleNamespace(labels=labels, patch=np.zeros(n, dtype=int), shape={0: (400.0, 80.0)}, holes=[])
+    reg = SimpleNamespace(elements=tuple(range(n)), faces=["A"], patch=0, holes=[], signature="s")
+    blocked: dict = {}
+    assert "exactly two" in L.precheck("junction_rows", reg, f, m, blocked, "s")
+    assert "no face part here is a strip" in L.precheck("strip_rows", reg, f, m, blocked, "s")
+    assert L.FaceMap(m, f).names(range(n)) == ["A"]
+    assert L.precheck("set_hole_rings", reg, f, m, blocked, "s") == "no hole in the area"
+    assert L.precheck("remesh_free", reg, f, m, blocked, "s") == ""
+    # (two faces meeting inside the area: junction_rows passes; a long narrow face: strip_rows passes)
+    f.labels = ["A" if e < n // 2 else "B" for e in range(n)]
+    f.shape = {0: (40.0 * 2.0, 84.0)}
+    assert L.precheck("junction_rows", reg, f, m, blocked, "s") == ""
+    assert L.precheck("strip_rows", reg, f, m, blocked, "s") == ""
+    # (an area-own refusal keeps the tool off there)
+    assert L.area_refusal("junction_rows", "the tool did not act: junction rows: no count along the line could be")
+    assert not L.area_refusal("remesh_rows", "the area did not measure better")
+    blocked[L.block_key("junction_rows", reg, f, "s", fm=L.FaceMap(m, f))] = "no count along the line"
+    assert L.block_key("junction_rows", reg, f, "s", fm=L.FaceMap(m, f)) == "junction_rows|faces:A|B"
+    assert "no count" in L.precheck("junction_rows", reg, f, m, blocked, "s")
 
 
 def test_the_menu_says_when_to_use_junction_rows_and_relay_rows():
@@ -409,6 +442,26 @@ def test_holes_go_first_and_the_band_round_a_fixed_hole_is_next():
 
 def test_the_stall_guard_waits_out_a_tools_own_time_budget():
     tb = L.RegionToolBox()
-    assert tb.own_seconds("junction_rows", {}) >= 200.0
+    assert tb.own_seconds("junction_rows", {}) >= 60.0
     assert tb.own_seconds("remesh_rows", {"cross_features": True}) == tb.own_seconds("junction_rows", {})
     assert tb.own_seconds("remesh_free", {}) == 0.0
+
+
+def test_a_junction_search_is_cut_short_in_the_child_only():
+    from meshpipeline.engines.gmsh import shell_region_tools as RT
+    tb = L.RegionToolBox()
+    before = RT.JUNCTION_SECONDS_MAX
+
+    class Probe:
+        def __init__(self):
+            self._rt = RT
+            self.menu = {}
+
+        cap_own = L.RegionToolBox.cap_own
+
+        def apply(self, mesh, cad, name, args):
+            return (RT.JUNCTION_SECONDS, RT.JUNCTION_SECONDS_MAX)
+
+    got = L.guarded_apply(Probe(), None, None, "junction_rows", {}, limit_s=30.0, own_cap_s=20.0)
+    assert got == (20.0, 20.0)
+    assert RT.JUNCTION_SECONDS_MAX == before and tb.own_seconds("junction_rows", {}) == before

@@ -97,6 +97,8 @@ class Findings:
     badness: np.ndarray              # (elements,) the per-element badness
     irregular: np.ndarray            # (nodes,) bool: irregular inside node
     patch: np.ndarray | None = None  # (elements,) patch id (one CAD face, no feature line inside)
+    labels: list[str] | None = None  # (elements,) the CAD face each element lies on
+    shape: dict | None = None        # patch id -> (area mm2, perimeter mm)
 
 
 # ------------------------------------------------------------------------------------------------ basics
@@ -899,7 +901,8 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
         "badness_total": round(float(bad.sum()), 4),
     }
     return Findings(regions=regions, holes=holes, bends=bend_list, summary=summary, badness=bad,
-                    irregular=irregular, patch=patch)
+                    irregular=irregular, patch=patch, labels=list(labs),
+                    shape=_patch_shape(conn, edges, patch, X, A))
 
 
 def summary_words(s: dict) -> str:

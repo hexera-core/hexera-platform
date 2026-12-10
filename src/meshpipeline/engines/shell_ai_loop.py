@@ -34,6 +34,12 @@ big problems and the order to work on the areas; each local decision is given th
 AILOOP-10 SET ASIDE, SAID. An area the model calls a mid-surface defect is listed for the mid-surface stage and costs
 no tool call; an area that needs a tool we lack is listed with the action wanted.
 
+AILOOP-11 FEASIBLE FIRST. Before a model call, each tool gets a cheap test on the area (junction_rows: exactly two
+faces meeting inside it; strip_rows: the face is over four times as long as wide; set_hole_rings: a hole there not
+refused before); the model's menu lists only the tools that passed, and is told which were left out and why. A
+refusal that is the area's own (too many faces, would fold, no count fits, already cleaner) keeps that tool off the
+area for the rest of the run. A junction_rows call is stopped after junction_cap_s, its own search cut short of that.
+
 AILOOP-7 THE RECORD. One log per run: the summaries before and after, and per attempt the region, its pictures,
 the decision (and whether the model, the record or the code made it), the tool's own words, every check with its
 numbers, the second look, and keep or undo. The decisions are also written as decision-record entries (rule,
@@ -83,6 +89,8 @@ class LoopSettings:
     keep_pictures: bool = True       # write the pictures next to the log
     cost_usd: float = 3.0            # model spend per part (USD) at which the loop stops, keeping the best mesh; 0: off
     band_layers: int = 2             # after a hole / junction edit: element layers round it looked at again next
+    junction_cap_s: float = 120.0    # a junction_rows call (or one asked to cross features) is stopped after this
+    precheck: bool = True            # AILOOP-11: offer only the tools that pass their cheap test on the area
 
 
 # ------------------------------------------------------------------------------------------------ the hands
@@ -113,9 +121,12 @@ USE_WHEN: dict[str, str] = {
                      "together, the line one mesh line with one count, rows straight through on both sides",
     "remesh_free": "an area with no four sides and no strip shape, as the last resort",
     "set_hole_rings": "a hole whose rings are broken, missing or hold triangles, or whose rings sit in knotty rows: "
-                      "it lays one structured zone from the rim out to a four-sided loop of the panel's own mesh "
-                      "lines (rings, then rows blending out, only the loop's four corner lines turn), and keeps it "
-                      "only if the area ends with no more knots and triangles than now",
+                      "it lays a grid zone - the panel's own rows run straight through a four-sided loop of its mesh "
+                      "lines as a grid, the hole sits in a small box of that grid with its rings inside, and any "
+                      "count change is taken in one tidy 2:1 row; holes close together get one zone, each in its own "
+                      "box. The rim's count comes from the loop, half the loop or the hole itself. It refuses a box "
+                      "that would be ringed by triangles and an area that would end with more knots and triangles "
+                      "than now",
     "split_region": "an area holding two things that each want their own treatment (two holes, a hole and a strip), "
                     "so each half is worked on next",
     "smooth": "the last step, once rows, rings and junctions are right: rows right in count but wobbly or skewed",
@@ -129,11 +140,13 @@ ARG_USE_WHEN: dict[str, str] = {
                                       "the rows beyond relaid, so the count change sits outside the junction",
     "relay_rows": "1 for a small count change; 2-3 when the change is large, so it is spread over more rows and "
                   "the size steps stay gentle",
-    "ring_width_mm": "leave it unset unless a ring width is really needed: unset, the tool first builds the "
-                     "structured hole zone (rings out to a four-sided loop of the panel's own rows)",
-    "o_grid": "keep true (the structured hole zone, then box-in-box: the founder's standard for a hole); false only "
-              "to rebuild plain rings",
-    "zone": "keep true; false only to skip the hole zone and go straight to box-in-box",
+    "ring_width_mm": "leave it unset unless a ring width is really needed: unset, the tool first builds the grid "
+                     "zone (the hole boxed in the panel's own rows)",
+    "o_grid": "keep true (the grid zone, then box-in-box: the founder's standard for a hole); false only to rebuild "
+              "plain rings",
+    "zone": "keep true; false only to skip the grid zone and go straight to box-in-box",
+    "set_hole_rings.rings": "1-2 for a small hole in a narrow land, 2-3 on an open panel; the grid's box sets the "
+                            "rest",
     "cross_features": "true for a spot on a junction (the area spans faces across a kept line): the tool first "
                       "redoes both faces together as junction_rows does, else face part by face part, and keeps the "
                       "line as a mesh line",
@@ -141,6 +154,168 @@ ARG_USE_WHEN: dict[str, str] = {
 #: a tool's refusal that is final for the place it was asked on (the tool found nothing it could lay there that
 #: beats what stands): that tool is not asked there again
 FINAL_REFUSALS = ("already looks better than any zone", "already cleaner")
+
+#: AILOOP-11 FEASIBLE FIRST. Before the model is asked about an area, each tool is checked against it with a cheap
+#: test of its own (junction_rows: exactly two faces meeting inside the area; strip_rows: the face there is long and
+#: narrow; set_hole_rings: a hole in the area not refused before), and the menu shown lists only the tools that
+#: passed. A tool refused for a reason that is the area's own (the words below, per tool) is not offered there again
+#: (set_hole_rings: at that hole; junction_rows: on that pair of faces; else that area).
+AREA_REFUSALS: dict[str, tuple[str, ...]] = {
+    "junction_rows": ("mid-surface face", "not one path", "not one closed loop", "runs along the region's edge",
+                      "lies on the line between", "no count along the line", "no count round the closed line",
+                      "would fold", "folds across a feature line"),
+    "strip_rows": ("would fold", "too uneven", "that is no strip", "folds across a feature line", "off the mid-surface"),
+    "set_hole_rings": (*FINAL_REFUSALS, "laid flat crosses itself"),
+    "smooth": ("would fold an element", "no node inside"),
+}
+#: strip_rows is offered where the face is longer than this many times its width
+STRIP_RATIO = 4.0
+#: ... and holds at most this many elements (strip_rows' own limit: a bigger face is no strip, it refuses it)
+STRIP_MAX_ELEMENTS = 600
+
+
+def strip_ratio(area_mm2: float, perimeter_mm: float) -> float:
+    """A face's length over its width, as the rectangle with its area and perimeter (a closed band: its mean
+    circumference over its width); 1 when no rectangle fits (a round or square face)."""
+    s = perimeter_mm / 2.0
+    disc = s * s - 4.0 * area_mm2
+    if area_mm2 <= 0 or disc <= 0:
+        return 1.0
+    w = (s - math.sqrt(disc)) / 2.0
+    return (s - w) / max(w, 1e-300)
+
+
+class FaceMap:
+    """Which face each element lies on, as the tools see it: the mid-surface's own faces when there is one (the tools
+    split areas by them), else the finder's labels; and a mid-surface face's area and perimeter. Memoised: one per
+    mesh."""
+
+    def __init__(self, mesh: ShellMesh, f: F.Findings, cad=None) -> None:
+        self.mesh, self.f = mesh, f
+        self.cad = cad if (cad is not None and hasattr(cad, "faces_at") and getattr(cad, "faces", None)) else None
+        self._face: dict[int, Any] = {}
+        self._shape: dict[Any, tuple[float, float] | None] = {}
+        self._conn: list | None = None
+
+    def conn(self) -> list:
+        if self._conn is None:
+            self._conn = F.conn_of(self.mesh)
+        return self._conn
+
+    def of(self, elements) -> dict[int, Any]:
+        els = [int(e) for e in elements]
+        miss = sorted({e for e in els if e not in self._face})
+        if miss:
+            got = None
+            if self.cad is not None:
+                X = np.asarray(self.mesh.xyz, dtype=float)
+                conn = self.conn()
+                C = np.asarray([X[conn[e]].mean(axis=0) for e in miss])
+                try:
+                    got = [int(x) for x in np.asarray(self.cad.faces_at(C)).tolist()]
+                except Exception:  # noqa: BLE001 - without the mid-surface's faces, the finder's labels
+                    got = None
+            if got is None:
+                labs = self.f.labels
+                got = [labs[e] if labs is not None and e < len(labs) else "all" for e in miss]
+            self._face.update(zip(miss, got, strict=True))
+        return {e: self._face[e] for e in els}
+
+    def names(self, elements) -> list:
+        return sorted({x for x in self.of(elements).values()}, key=str)
+
+    def meet(self, elements) -> bool:
+        """Two faces meet inside the area: an element edge inside it with elements of both faces on it."""
+        fa = self.of(elements)
+        conn = self.conn()
+        inside = set(fa)
+        for es in F._edges([conn[e] if e in inside else [] for e in range(len(conn))]).values():
+            if len({fa[e] for e in es}) > 1:
+                return True
+        return False
+
+    def shape(self, face) -> tuple[float, float] | None:
+        """A mid-surface face's (area mm2, perimeter mm); None without the mid-surface."""
+        if self.cad is None or not isinstance(face, int):
+            return None
+        if face not in self._shape:
+            got = None
+            gmsh = getattr(self.cad, "_gmsh", None)
+            model = getattr(self.cad, "model", None)
+            if gmsh is not None and model:
+                prev = gmsh.model.getCurrent() if gmsh.model.list() else None
+                try:
+                    gmsh.model.setCurrent(model)
+                    area = float(gmsh.model.occ.getMass(2, face))
+                    per = sum(float(gmsh.model.occ.getMass(1, abs(int(c))))
+                              for _d, c in gmsh.model.getBoundary([(2, face)], oriented=False))
+                    got = (area, per)
+                except Exception:  # noqa: BLE001 - an unknown shape is no reason to leave a tool out
+                    got = None
+                finally:
+                    if prev:
+                        gmsh.model.setCurrent(prev)
+            self._shape[face] = got
+        return self._shape[face]
+
+
+def block_key(tool: str, region: F.Region, f: F.Findings, place: str, hole: str = "",
+              fm: FaceMap | None = None) -> str:
+    """Where a tool's area-own refusal holds (AILOOP-11)."""
+    if tool == "set_hole_rings":
+        return f"{tool}|{hole_key(f.holes, hole) or place}"
+    if tool == "junction_rows" and fm is not None:
+        fs = fm.names(region.elements)
+        if len(fs) == 2 and "all" not in fs:
+            return f"{tool}|faces:{fs[0]}|{fs[1]}"
+    return f"{tool}|{place}"
+
+
+def precheck(tool: str, region: F.Region, f: F.Findings, mesh: ShellMesh, blocked: dict[str, str], place: str,
+             fm: FaceMap | None = None) -> str:
+    """AILOOP-11: why `tool` is not offered on `region` ("" when it is)."""
+    fm = fm or FaceMap(mesh, f)
+    if tool == "junction_rows":
+        fs = fm.names(region.elements)
+        if len(fs) != 2:
+            return (f"the area lies on {len(fs)} face{'s' if len(fs) != 1 else ''}; it takes exactly two "
+                    "meeting along one kept line")
+        if not fm.meet(region.elements):
+            return "the area's two faces do not meet inside it"
+    elif tool == "strip_rows":
+        # (the strip may be any face the area or the elements touching it lie on - the model points at one, and a
+        # hole's area stops at its own face: offered when one of them is over STRIP_RATIO times as long as wide)
+        ring = _ring(mesh, region.elements)
+        shapes = [fm.shape(x) for x in fm.names(ring)]
+        if shapes and all(s is not None for s in shapes):
+            if not any(strip_ratio(*s) > STRIP_RATIO for s in shapes):
+                return f"no face here is a strip (over {STRIP_RATIO:g} times as long as wide)"
+        elif f.patch is not None and f.shape is not None and fm.cad is None:
+            # (no mid-surface: the finder's patches - at most STRIP_MAX_ELEMENTS elements and long and narrow)
+            pa = np.asarray(f.patch)
+            sizes = np.bincount(pa[pa >= 0]) if (pa >= 0).any() else np.zeros(0, dtype=int)
+            ps = sorted({int(pa[e]) for e in ring if int(pa[e]) >= 0})
+            fits = [p for p in ps if p < len(sizes) and sizes[p] <= STRIP_MAX_ELEMENTS and p in f.shape
+                    and strip_ratio(*f.shape[p]) > STRIP_RATIO]
+            if ps and not fits:
+                return (f"no face part here is a strip (at most {STRIP_MAX_ELEMENTS} elements and over "
+                        f"{STRIP_RATIO:g} times as long as wide)")
+    elif tool == "set_hole_rings":
+        kinds = {h.label: getattr(h, "kind", "hole") for h in f.holes}
+        holes = [lab for lab in region.holes if kinds.get(lab) == "hole"]
+        if not holes:
+            return "no hole in the area"
+        whys = [blocked.get(block_key(tool, region, f, place, lab)) for lab in holes]
+        if all(whys):
+            return "refused at every hole here before: " + str(whys[0])[:120]
+        return ""
+    return blocked.get(block_key(tool, region, f, place, fm=fm), "")
+
+
+def area_refusal(tool: str, why: str) -> bool:
+    """A refusal that is the area's own (AILOOP-11): the tool is not offered there again."""
+    w = why.lower()
+    return any(p.lower() in w for p in AREA_REFUSALS.get(tool, ()))
 
 
 def menu_of(tools: dict) -> dict:
@@ -192,6 +367,13 @@ class RegionToolBox:
             return float(getattr(self._rt, "JUNCTION_SECONDS_MAX", 0.0) or 0.0)
         return 0.0
 
+    def cap_own(self, seconds: float) -> None:
+        """The tool's own search time cut to `seconds` (called in the forked child only, so the cut ends with it)."""
+        for name in ("JUNCTION_SECONDS", "JUNCTION_SECONDS_MAX"):
+            v = getattr(self._rt, name, None)
+            if isinstance(v, (int, float)):
+                setattr(self._rt, name, min(float(v), float(seconds)))
+
     def region_from_elements(self, ids):
         return self._rt.region_from_elements(ids)
 
@@ -204,13 +386,16 @@ class Stalled:
     seconds: float
 
 
-def _child(conn, tb, mesh, cad, name, args) -> None:
+def _child(conn, tb, mesh, cad, name, args, own_cap_s: float = 0.0) -> None:
     import os
     try:
         os.setpgid(0, 0)            # its own process group: a stop takes the tool's own children (gmsh) with it
     except OSError:
         pass
     try:
+        if own_cap_s > 0 and hasattr(tb, "cap_own"):
+            tb.cap_own(own_cap_s)
+
         conn.send(tb.apply(mesh, cad, name, args))
     except BaseException as exc:  # noqa: BLE001 - whatever happens, the parent hears of it
         try:
@@ -221,17 +406,18 @@ def _child(conn, tb, mesh, cad, name, args) -> None:
         conn.close()
 
 
-def guarded_apply(tb, mesh, cad, name: str, args: dict, limit_s: float):
+def guarded_apply(tb, mesh, cad, name: str, args: dict, limit_s: float, own_cap_s: float = 0.0):
     """The tool call, in a forked child when `limit_s` > 0: its result, or Stalled when it gives no answer within
     `limit_s` (the child and anything it started are stopped). One stalled tool never stalls the loop. Without fork,
-    a plain call. The child is not a daemon: the tools run their own timed children."""
+    a plain call. The child is not a daemon: the tools run their own timed children. `own_cap_s` > 0: the tool's own
+    search time is cut to it in the child, so it answers with its best before the stop."""
     import multiprocessing as mp
     import os
     if limit_s <= 0 or not hasattr(os, "fork"):
         return tb.apply(mesh, cad, name, args)
     ctx = mp.get_context("fork")
     rx, tx = ctx.Pipe(duplex=False)
-    proc = ctx.Process(target=_child, args=(tx, tb, mesh, cad, name, args), daemon=False)
+    proc = ctx.Process(target=_child, args=(tx, tb, mesh, cad, name, args, own_cap_s), daemon=False)
     proc.start()
     tx.close()
     stalled = False
@@ -473,7 +659,7 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
     done: dict[str, str] = {}                 # signature -> why it is not offered again
     places_done: dict[str, str] = {}          # place (a hole's key) -> why it is not offered again
     aside: list[tuple[str, np.ndarray, float]] = []   # need_tool areas: (kind, centre, radius mm), not revisited
-    final: dict[str, str] = {}                # hole key -> set_hole_rings' final refusal there (never asked again)
+    blocked: dict[str, str] = {}              # AILOOP-11: block_key -> the area-own refusal (never offered again)
     tried: dict[str, dict[str, str]] = {}     # place -> the tries (tool, args, box) undone or refused there -> why
     follow: set[str] = set()                  # areas (signatures) in the band round the last hole / junction edit
     follow_from = ""                          # ... and the edit that made it, in words
@@ -535,7 +721,7 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
 
     def _extra() -> dict:
         return {"plan": plan.as_dict(), "send_back": send_back, "wanted_tools": wanted, "tried": n_tried,
-                "final_refusals": dict(final)}
+                "final_refusals": dict(blocked)}
 
     while True:
         if clock() - t0 > s.budget_s:
@@ -578,14 +764,35 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
                     "pictures": {"close": _write(rdir / "close.png" if rdir else None, pics.close),
                                  "where": _write(rdir / "where.png" if rdir else None, pics.context)}}
         n_attempt += 1
-        finals = [f"set_hole_rings on hole {lab} was refused as final (never ask it there again): "
-                  f"{final[hole_key(f.holes, lab)]}" for lab in region.holes if hole_key(f.holes, lab) in final]
-        if finals:
-            region = replace(region, facts=[*region.facts, *finals])
+        # AILOOP-11: the menu here holds only the tools that pass their cheap test on this area
+        menu_here, not_here = dict(tb.menu), []
+        fm = FaceMap(mesh, f, cad)
+        if s.precheck:
+            menu_here = {}
+            for name, spec in tb.menu.items():
+                why_not = precheck(name, region, f, mesh, blocked, pk, fm)
+                if why_not:
+                    not_here.append(f"{name} ({why_not})")
+                else:
+                    menu_here[name] = spec
+        if not_here:
+            region = replace(region, facts=[*region.facts, "Not offered here: " + "; ".join(not_here) + "."])
+            ev["not_offered"] = not_here
+        if not menu_here:
+            # (no tool can work here: the area is set aside with no model call)
+            why = "no tool passes its test here: " + "; ".join(not_here)
+            set_aside(why[:200])
+            ev.update(outcome="no tool offered", why=why)
+            events.append(ev)
+            entries.append(_entry(rule=RULE_ASIDE, decided="region", value="no tool offered", source="rule",
+                                  inputs={"region": sig, "facts": region.facts}, words=f"Area {region.label}: {why}"))
+            continue
+        t_dec = clock()
         dec = await D.decide(region=region, summary_words=F.summary_words(f.summary), holes=f.holes, notes=notes,
-                             history=hist, close_png=pics.close, context_png=pics.context, menu=tb.menu,
+                             history=hist, close_png=pics.close, context_png=pics.context, menu=menu_here,
                              geometry=geometry, usage=usage, job_id=job_id, user_id=user_id, call=call,
                              plan=plan_words, examples=s.examples)
+        ev["secs"] = {"decide": round(clock() - t_dec, 1)}
         ev["decision"] = dec.as_dict()
         src = D.RULE_DECIDE
         if dec.verdict in ("model_defect", "need_tool"):
@@ -616,12 +823,11 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
                                   inputs={"region": sig, "facts": region.facts},
                                   words=f"Area {region.label} was left as it is: {dec.reason}"))
             continue
-        hk = hole_key(f.holes, str(dec.args.get("hole", ""))) if dec.tool == "set_hole_rings" else ""
+        bkey = block_key(dec.tool, region, f, pk, str(dec.args.get("hole", "")), fm)
         tkey = json.dumps({"tool": dec.tool, "args": dec.args, "box": dec.box}, sort_keys=True, default=str)
         why = ""
-        if hk and hk in final:
-            why = (f"not run: set_hole_rings on hole {dec.args.get('hole')} was refused there before as final "
-                   f"({final[hk]})")
+        if bkey in blocked:
+            why = f"not run: {dec.tool} was refused here before for the area's own reason ({blocked[bkey]})"
         elif tkey in tried_here:
             why = f"not run: the same tool with the same arguments was already undone here ({tried_here[tkey]})"
         if why:
@@ -638,6 +844,22 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
         area, area_note = _area(mesh, f, region, dec, tb)
         if area_note:
             ev["area_note"] = area_note
+        if s.precheck and dec.tool == "junction_rows" and dec.box:
+            # (the model's box is checked as the area was: exactly two faces meeting inside it, else no tool call)
+            fs = fm.names(area)
+            if len(fs) != 2 or not fm.meet(area):
+                why = (f"not run: the box lies on {len(fs)} face(s); junction_rows takes exactly two meeting "
+                       "inside it")
+                hist.append({"tool": dec.tool, "args": dec.args, "box": dec.box, "why": why})
+                tried_here[tkey] = why
+                ev.update(outcome="not run", why=why)
+                if len(hist) >= s.max_attempts:
+                    set_aside(f"{s.max_attempts} attempts undone")
+                events.append(ev)
+                entries.append(_entry(rule=RULE_KEEP, decided="region_edit", value="not run", source=_src(dec),
+                                      inputs={"region": sig, "tool": dec.tool, "args": dec.args},
+                                      words=f"Area {region.label}: {dec.tool} not run - {why}"))
+                continue
         region_obj = tb.region_from_elements(area)
         extra_args: dict = {}
         if dec.tool == "remesh_rows" and hasattr(tb, "four_sided") and not dec.args.get("cross_features"):
@@ -650,12 +872,18 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
             else:
                 ev["four_sided"] = {"none": fs_note}
         n_tried += 1
+        t_tool = clock()
         try:
             own = tb.own_seconds(dec.tool, dec.args) if hasattr(tb, "own_seconds") else 0.0
             # (a tool still inside its own time budget is working, never stalled: that budget is waited on top)
             limit = (s.stall_s + s.stall_per_element_s * len(area) + own) if s.stall_s > 0 else 0.0
+            own_cap = 0.0
+            if limit > 0 and s.junction_cap_s > 0 and (dec.tool == "junction_rows" or dec.args.get("cross_features")):
+                # (a junction search is cut to the cap; the tool's own search ends first, so it answers its best)
+                limit = min(limit, s.junction_cap_s)
+                own_cap = max(10.0, s.junction_cap_s - 25.0)
             res = guarded_apply(tb, mesh, cad, dec.tool, {**_tool_args(dec, tb, region_obj, f.holes), **extra_args},
-                                limit)
+                                limit, own_cap)
             if isinstance(res, Stalled):
                 ev["stalled"] = {"seconds": round(limit, 1), "elements": area}
                 logger.warning("shell AI loop: %s stalled on area %s (%d elements, over %.0f s)", dec.tool,
@@ -665,14 +893,12 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
         except Exception as exc:  # noqa: BLE001 - the hands never raise by contract; a broken one is an undo
             res = None
             ev["tool"] = {"ok": False, "note": f"the tool raised {type(exc).__name__}"}
+        ev["secs"]["tool"] = round(clock() - t_tool, 1)
         if res is not None:
             ev["tool"] = {"name": dec.tool, "ok": bool(getattr(res, "ok", False)), "note": str(getattr(res, "note", "")),
                           "frozen_ok": bool(getattr(res, "frozen_ok", True)),
                           "on_cad_gap_mm": getattr(res, "on_cad_gap_mm", None),
                           "before": getattr(res, "before", {}), "after": getattr(res, "after", {})}
-            note = str(getattr(res, "note", ""))
-            if hk and not getattr(res, "ok", False) and any(x in note for x in FINAL_REFUSALS):
-                final[hk] = note[:200]
         # split_region changes nothing: its halves are worked on next, as areas of their own
         if res is not None and dec.tool == "split_region" and getattr(res, "ok", False):
             halves = [h for h in (getattr(res, "regions", None) or []) if _ids(h)]
@@ -739,6 +965,10 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
                 why = checks.why
             hist.append({"tool": dec.tool, "args": dec.args, "box": dec.box, "why": why})
             tried_here[tkey] = why[:200]
+            if not isinstance(res, Stalled) and area_refusal(dec.tool, why):
+                # AILOOP-11: a refusal that is the area's own: the tool is not offered there again
+                blocked[bkey] = why[:200]
+                ev["blocked"] = bkey
             ev.update(outcome="undone", why=why)
             if len(hist) >= s.max_attempts:
                 set_aside(f"{s.max_attempts} attempts undone")
