@@ -1026,12 +1026,17 @@ def _neighbours(C: np.ndarray, n: int) -> np.ndarray:
 
 
 def _walk(X: np.ndarray, C: np.ndarray, nb: np.ndarray, t0: int, s: np.ndarray, d: np.ndarray,
-          max_steps: int = 20_000) -> float | None:
-    """The distance along the ray s + x d (starting inside tet t0's face on the surface) to where it leaves the part."""
-    t, came = t0, -1
+          max_steps: int = 20_000, count: bool = False, stop: float = math.inf):
+    """The distance along the ray s + x d (starting inside tet t0's face on the surface) to where it leaves the part.
+    count=True: (distance, element layers, the outward normal of the face it leaves by, elements met) - each element
+    passed counted by the share of its own depth along the ray that the ray runs inside it (one crossed face to face
+    counts 1, one clipped at a corner a fraction), so a wall one element layer thick reads 1 however many tets that
+    layer is cut into (VER-mark29: the same count as clipping the line against every element by hand). `stop`: the
+    count ends there (a line of known length), the normal then None."""
+    t, came, x0, layers, met = t0, -1, 0.0, 0.0, 0
     for _ in range(max_steps):
         P = X[C[t]]
-        best, k_out = math.inf, -1
+        best, k_out, n_out = math.inf, -1, None
         for k in range(4):
             if nb[t, k] == came and came >= 0:
                 continue
@@ -1044,14 +1049,92 @@ def _walk(X: np.ndarray, C: np.ndarray, nb: np.ndarray, t0: int, s: np.ndarray, 
                 continue
             x = float(np.dot(nrm, f[0] - s)) / den
             if x > 1e-12 and x < best:
-                best, k_out = x, k
+                best, k_out, n_out = x, k, nrm
         if k_out < 0:
             return None
+        if count:
+            proj = P @ d
+            depth = max(float(proj.max() - proj.min()), 1e-300)
+            met += 1
+            if best >= stop:
+                return stop, layers + (stop - x0) / depth, None, met
+            layers += (best - x0) / depth
+            x0 = best
         nxt = int(nb[t, k_out])
         if nxt < 0:
+            if count:
+                return best, layers, n_out / max(float(np.linalg.norm(n_out)), 1e-300), met
             return best
         came, t = t, nxt
     return None
+
+
+#: VER-mark29: the thin end of a wall - the n_through_wall tool, the AI finder's figure and the AI loop's verdict all
+#: read this low percentile of the per-line element layer counts across an area. The median let a wall's thick part
+#: hide its thin end (blade S2: median 1.8 while a tenth of the lines read under 1.54, lowest 1.17, so "3 through"
+#: was sized on a 1.1 mm wall where 0.55-0.86 mm was flagged); the single lowest line is one line's luck.
+WALL_PCT = 10.0
+#: a line counts as across a wall only when it leaves through a face turned against the one it entered by (a wall,
+#: not a corner or along a plate's length): the finder's own test
+WALL_OPPOSED = 0.5
+
+
+def through_layers(X: np.ndarray, C: np.ndarray, starts, o: np.ndarray, d: np.ndarray,
+                   nb: np.ndarray | None = None, length: np.ndarray | None = None, met: list | None = None
+                   ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """VER-mark29, the one through-wall measure (the tool, the AI finder and the AI loop): per line from origin o[i]
+    (on a wall face of tet starts[i]) along the unit inward direction d[i] to where it leaves the part (or for
+    length[i] when given): (the wall's thickness, the element layers crossed - see _walk, across a wall or not). NaN
+    where a line could not be walked. Any length unit (X's). `met`, a list, gets the elements met on each line."""
+    X = np.asarray(X, float)
+    C = np.asarray(C)[:, :4]
+    nb = _neighbours(C, len(X)) if nb is None else nb
+    m = len(o)
+    th, ly, across = np.full(m, np.nan), np.full(m, np.nan), np.zeros(m, bool)
+    for i in range(m):
+        stop = math.inf if length is None else float(length[i])
+        r = _walk(X, C, nb, int(starts[i]), np.asarray(o[i], float), np.asarray(d[i], float), count=True, stop=stop)
+        if met is not None:
+            met.append(0 if r is None else r[3])
+        if r is not None:
+            th[i], ly[i] = r[0], r[1]
+            across[i] = r[2] is None or float(np.dot(r[2], d[i])) > WALL_OPPOSED
+    return th, ly, across
+
+
+def wall_layers(mesh, region) -> dict | None:
+    """VER-mark29: the wall across an area, measured on lines from its surface triangles inward (at most WALL_RAYS),
+    only those across a wall: {"wall_m": thickness at the thin end (WALL_PCT), "layers": element layers at the thin
+    end (WALL_PCT), "lowest": the fewest on one line, "median": the median, "lines": how many}; None when no line
+    crosses a wall there."""
+    ix = _Ix(mesh)
+    rows = _rows(region)
+    on = np.zeros(len(ix.X), bool)
+    on[ix.C[rows].ravel()] = True
+    tsel = on[ix.T].all(axis=1)
+    if not tsel.any():
+        return None
+    fk = _key3(ix.C[:, TET_FACES].reshape(-1, 3), len(ix.X))
+    o = np.argsort(fk)
+    tk = _key3(ix.T, len(ix.X))
+    at = o[np.clip(np.searchsorted(fk[o], tk), 0, len(fk) - 1)]
+    found = fk[at] == tk
+    tet = at // 4
+    A, B, Cc = ix.X[ix.T[:, 0]], ix.X[ix.T[:, 1]], ix.X[ix.T[:, 2]]
+    n = np.cross(B - A, Cc - A)
+    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-300)[:, None]
+    inside = ix.X[ix.C[tet]].mean(axis=1) - (A + B + Cc) / 3.0
+    n *= np.where(np.einsum("ij,ij->i", n, inside) < 0, -1.0, 1.0)[:, None]
+    pick = np.flatnonzero(tsel & found)
+    if len(pick) > WALL_RAYS:
+        pick = pick[np.linspace(0, len(pick) - 1, WALL_RAYS).astype(int)]
+    s = (A[pick] + B[pick] + Cc[pick]) / 3.0
+    th, ly, across = through_layers(ix.X, ix.C, tet[pick], s, n[pick])
+    ok = across & np.isfinite(th) & np.isfinite(ly)
+    if not ok.any():
+        return None
+    return {"wall_m": float(np.percentile(th[ok], WALL_PCT)), "layers": float(np.percentile(ly[ok], WALL_PCT)),
+            "lowest": float(ly[ok].min()), "median": float(np.median(ly[ok])), "lines": int(ok.sum())}
 
 
 # ------------------------------------------------------------------------------------------------ the rebuild
@@ -1981,21 +2064,76 @@ def _n_through_wall(mesh, cad, args) -> ToolResult:
     n = int(args.get("n") or 3)
     # VER-mark28: measured where it was marked (the core), not across the room round it, which can reach a thicker
     # wall (a 7.1 mm wall marked read 9 mm, so 11 through it came out coarser than the mesh there)
-    t = (wall_thickness(mesh, args["core"]) if args.get("core") else None) or wall_thickness(mesh, args["region"])
-    if not t:
+    # VER-mark29: element layers counted on lines across the wall, read at its thin end (WALL_PCT) - the same measure
+    # the AI finder flags on - not the median wall over the median edge
+    area = args.get("core") or args["region"]
+    p = n_through_size(mesh, area, n) or (n_through_size(mesh, args["region"], n) if args.get("core") else None)
+    if not p:
         return ToolResult(False, mesh, note="no wall was found at the region, so no size could be set from it")
-    size = t / n
-    ix = _Ix(mesh)
-    core = _rows(args.get("core") or args["region"])
-    h_now = float(np.median(_edge_len(ix.X, ix.C[core])))
-    if t / h_now >= n - 0.25:
-        return ToolResult(False, mesh, status="done", note=f"about {t / h_now:.1f} elements already span the "
-                          f"{t * 1e3:.3g} mm wall there (size {h_now * 1e3:.3g} mm); {n} asked, nothing changed",
-                          measured={"wall_mm": t * 1e3, "size_mm": [h_now * 1e3, h_now * 1e3]})
-    res = _remesh_size(mesh, cad, {**args, "size_mm": size * 1e3})
-    res.note = f"{n} elements through the {t * 1e3:.3g} mm wall ({size * 1e3:.3g} mm): " + res.note
+    w, h_now, size = p["wall"], p["h_now_m"], p["size_m"]
+    t = w["wall_m"]
+    core = _rows(area)
+    said = (f"the {t * 1e3:.3g} mm thin end of the wall there has {w['layers']:.1f} elements through it (median "
+            f"{w['median']:.1f}, fewest {w['lowest']:.1f}, on {w['lines']} lines across it)")
+    if w["layers"] >= n - 0.25:
+        return ToolResult(False, mesh, status="done", note=f"{said}; {n} asked, nothing changed",
+                          measured={"wall_mm": t * 1e3, "size_mm": [h_now * 1e3, h_now * 1e3],
+                                    "layers": [w["layers"], w["layers"]]})
+    # VER-mark29: a small area's inside fills coarser than the size set (the plate: 1.5 mm set, 2 mm inside, 2.9 of 4
+    # through), so the count is read on the new mesh and, short of the ask, the size is set again smaller by what fell
+    # short (its room grown to match); the try with the most layers that the tool made is the one given back
+    best = best_after = None
+    sizes = []
+    for k in range(N_THROUGH_TRIES):
+        sizes.append(size)
+        res = _remesh_size(mesh, cad, {**args, "size_mm": size * 1e3})
+        after = _wall_after(mesh, core, res) if res.ok and res.touched else None
+        if best is None or (after is not None and (best_after is None or after["layers"] > best_after["layers"])):
+            best, best_after = res, after
+        if after is None or after["layers"] >= n - 0.25 or k == N_THROUGH_TRIES - 1:
+            break
+        size *= max(after["layers"] / n, 0.5)
+        args = {**args, "region": Region(frozenset(set(_rows(args["region"]).tolist())
+                                                   | with_room(mesh, area, size).elements))}
+    res, after = best, best_after
     res.measured["wall_mm"] = t * 1e3
+    res.measured["layers"] = [w["layers"], None if after is None else after["layers"]]
+    res.note = (f"{n} elements through the wall asked: {said}; set "
+                + " then ".join(f"{s * 1e3:.3g}" for s in sizes) + " mm"
+                + (f", now {after['layers']:.1f} through it (fewest {after['lowest']:.1f})" if after else "")
+                + ": " + res.note)
     return res
+
+
+#: VER-mark29: n_through_wall sets its size at most this many times to reach the count asked
+N_THROUGH_TRIES = 2
+
+
+def n_through_size(mesh, area, n: int) -> dict | None:
+    """VER-mark29: the size n_through_wall sets on an area, known before it runs (the AI loop plans its share with
+    it): {"wall": wall_layers(...), "h_now_m": the median edge there, "size_m"}; None when no wall crosses it. The
+    size gives n layers where the thin end has wall["layers"] at the size there (a tet's depth across a wall is not
+    its edge), never coarser than the plain thickness / n."""
+    w = wall_layers(mesh, area)
+    if not w:
+        return None
+    ix = _Ix(mesh)
+    h_now = float(np.median(_edge_len(ix.X, ix.C[_rows(area)])))
+    return {"wall": w, "h_now_m": h_now, "size_m": min(w["wall_m"] / n, h_now * w["layers"] / n)}
+
+
+def _wall_after(mesh0, core_rows: np.ndarray, res: ToolResult) -> dict | None:
+    """VER-mark29: the wall measured again on the new mesh where the core was (its new elements whose middles lie
+    within one old element size of the core's middles)."""
+    from scipy.spatial import cKDTree
+    ix0, ix1 = _Ix(mesh0), _Ix(res.mesh)
+    mid0 = ix0.X[ix0.C[core_rows]].mean(axis=1)
+    h0 = float(np.median(_edge_len(ix0.X, ix0.C[core_rows])))
+    new = np.asarray(res.touched, np.int64)
+    mid1 = ix1.X[ix1.C[new]].mean(axis=1)
+    d = cKDTree(mid0).query(mid1)[0]
+    sel = new[d <= h0]
+    return wall_layers(res.mesh, Region(frozenset(sel.tolist()))) if len(sel) else None
 
 
 REGION_TOOLS: dict[str, dict] = {
@@ -2087,9 +2225,9 @@ def write_msh(mesh, cad: Cad | None, path: str | Path, *, keep_model: bool = Fal
         gmsh.model.remove()
 
 
-__all__ = ["Cad", "REGION_TOOLS", "RULE", "Region", "ToolResult", "apply_tool", "grow", "load_run",
-           "region_from_ball", "region_from_box", "region_from_faces", "wall_thickness", "with_room", "worst_cluster",
-           "write_msh"]
+__all__ = ["WALL_PCT", "Cad", "REGION_TOOLS", "RULE", "Region", "ToolResult", "apply_tool", "grow", "load_run", "n_through_size",
+           "region_from_ball", "region_from_box", "region_from_faces", "through_layers", "wall_layers",
+           "wall_thickness", "with_room", "worst_cluster", "write_msh"]
 
 
 if __name__ == "__main__" and len(sys.argv) == 4 and sys.argv[1] == "fill":
