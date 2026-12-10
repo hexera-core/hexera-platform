@@ -449,6 +449,12 @@ def _round_hole_plate(fan_rows=False):
     return ShellMesh(xyz=xyz, quads=Q, trias=T, wall=np.full(k, 1.0), mid=["M"] * k, part=["P"] * k), len(X)
 
 
+def _rim_n(note: str) -> int:
+    """The hole's new rim count, as the note gives it (a zone's divisions, or a panel washer's cells)."""
+    m = re.search(r"rim laid again with (\d+) divisions", note) or re.search(r"a washer of (\d+) cells", note)
+    return int(m.group(1))
+
+
 def test_hole_zone_lays_one_o_grid_from_the_rim_out_to_a_loop_of_the_panels_rows():
     for fan in (False, True):
         mesh, r0 = _round_hole_plate(fan_rows=fan)
@@ -460,7 +466,7 @@ def test_hole_zone_lays_one_o_grid_from_the_rim_out_to_a_loop_of_the_panels_rows
         assert res.limits_after["past"] <= res.limits_before["past"], res.note
         # (the rim's count comes from the hole - 8.2 mm round, 1 mm elements - or from the box of the panel's rows it
         # sits in (6 x 6, as a hand-made mesh would), never from a far loop)
-        rim_n = int(re.search(r"rim laid again with (\d+) divisions", res.note).group(1))
+        rim_n = _rim_n(res.note)
         assert 12 <= rim_n <= 24, res.note
         conn = RT._conn(res.mesh)
         ne = RT._node_elems(conn)
@@ -662,7 +668,7 @@ def test_hole_zone_takes_the_users_own_rim_count():
         res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
                             {"hole": [r0], "rings": 2, "rim_count": want})
         assert res.ok and res.frozen_ok and "hole zone" in res.note, res.note
-        rim_n = int(re.search(r"rim laid again with (\d+) divisions", res.note).group(1))
+        rim_n = _rim_n(res.note)
         assert want - 4 <= rim_n <= want + 4, res.note
 
 
@@ -818,50 +824,81 @@ def _holes_plate(nx, ny, holes, h=1.0):
                      part=["P"] * k), firsts
 
 
-def _grid_check(res, n_holes):
-    """The panel's grid: all quads; off the panel's edge and the rims, every node has four elements round it but
-    each box's four corners (five)."""
+def _washer_check(res, n_holes):
+    """The panel's grid with a washer round each hole: all quads; off the panel's edge and the rims, every node has
+    four elements round it but the four of each washer's outer ring where the grid's lines meet it at an angle (five
+    - a hand-made washer's few)."""
     conn = RT._conn(res.mesh)
     ne = RT._node_elems(conn)
     free = {v for lp in RT._loops(conn, frozenset(range(len(conn)))) for v in lp}
     odd = [v for v in ne if v not in free and len(ne[v]) != 4]
     assert len(res.mesh.trias) == 0, res.note
     assert len(odd) == 4 * n_holes and all(len(ne[v]) == 5 for v in odd), res.note
-    # (no smoothing: every node but the rims' stays on the plate's own straight lines x = i, y = j)
-    X = res.mesh.xyz
-    assert all(np.allclose(X[v, :2], np.round(X[v, :2]), atol=1e-6) for v in ne if v not in free), res.note
     return conn, ne, free
 
 
-def test_one_hole_takes_one_washer_in_a_box_of_the_whole_panels_grid():
+def _washer_of(res, c, h=1.0):
+    """The washer round the hole whose middle is c: (rim nodes, outer nodes - each on its rim node's radial line -,
+    its elements)."""
+    conn = RT._conn(res.mesh)
+    ne = RT._node_elems(conn)
+    X = res.mesh.xyz[:, :2]
+    rim = min((lp for lp in RT._loops(conn, frozenset(range(len(conn))))),
+              key=lambda lp: float(np.linalg.norm(X[lp] - c, axis=1).mean()))
+    washer = {e for v in rim for e in ne[v]}
+    out = []
+    for v in rim:
+        nb = {u for e in ne[v] for u in conn[e]} - set(rim)
+        # (the outer node on v's radial line: the one of its elements' nodes joined to v by an edge, off the rim)
+        joined = [u for u in nb if any(abs(conn[e].index(u) - conn[e].index(v)) in (1, 3)
+                                       for e in ne[v] if u in conn[e])]
+        assert len(joined) == 1, joined
+        out.append(joined[0])
+    return rim, out, washer
+
+
+def test_one_hole_takes_one_concentric_washer_and_the_rows_bend_to_meet_it():
+    c = np.array([12.5, 7.5])
     mesh, (r0,) = _holes_plate(25, 15, [(12.5, 7.5, 1.6, 30)])
     res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": [r0]})
-    assert res.ok and res.frozen_ok and "whole panel" in res.note and "one ring" in res.note, res.note
+    assert res.ok and res.frozen_ok and "whole panel" in res.note and "washer of" in res.note, res.note
     assert res.limits_after["past"] <= res.limits_before["past"], res.note
-    conn, ne, free = _grid_check(res, 1)
-    # (ONE ring: the elements on the rim are the washer; its rim count from the panel - a 3.2 mm hole in 1 mm cells
-    # sits in a box of 3 to 5 cells a side, 12 to 20 on the rim, not the 30 slivers it had)
-    X = res.mesh.xyz
-    rim = min(RT._loops(conn, frozenset(range(len(conn)))), key=len)
-    assert len(rim) in (12, 16, 20), res.note
-    washer = {e for v in rim for e in ne[v]}
-    assert len(washer) == len(rim)
-    # (its cells about the panel's size: spokes 0.5 to 2 elements long - the box's straight corners the longest -
-    # rim spacing near half an element or more)
-    spokes = [np.linalg.norm(X[a] - X[b]) for e in washer for a, b in zip(conn[e], conn[e][1:] + conn[e][:1])
-              if (a in rim) != (b in rim)]
-    assert 0.5 <= min(spokes) and max(spokes) <= 2.0, (min(spokes), max(spokes))
-    assert np.mean(np.linalg.norm(X[rim] - np.roll(X[rim], 1, axis=0), axis=1)) >= 0.45
-    # (the rows dead straight: every node off the rim - the box's own too - stays on the panel's lines x = i, y = j)
-    grid = [v for v in ne if v not in rim]
-    assert max(max(abs(X[v, 0] - round(X[v, 0])), abs(X[v, 1] - round(X[v, 1]))) for v in grid) < 1e-6
+    _washer_check(res, 1)
+    X = res.mesh.xyz[:, :2]
+    rim, outer, washer = _washer_of(res, c)
+    # (ONE ring, an even count from the rim's length at about the panel's size - not the 30 slivers it had)
+    assert len(rim) % 2 == 0 and 8 <= len(rim) <= 16 and len(washer) == len(rim), res.note
+    # (the washer's outer edge a circle, about an element wide, each outer node on its rim node's radial line)
+    ro = np.linalg.norm(X[outer] - c, axis=1)
+    ri = np.linalg.norm(X[rim] - c, axis=1)
+    assert ro.std() < 0.02 * ro.mean() and 0.6 <= float((ro - ri).mean()) <= 1.2, (ro, ri)
+    da = np.angle(np.exp(1j * (np.arctan2(*(X[outer] - c).T[::-1]) - np.arctan2(*(X[rim] - c).T[::-1]))))
+    assert np.abs(np.degrees(da)).max() < 2.0, da
+    # (no box: the nodes just outside the washer are not on the straight grid; beyond the collar - a few cells out -
+    # every node stays on the plate's own lines x = i, y = j, unsmoothed)
+    near = [v for v in range(len(X)) if v in res.mesh.quads and np.linalg.norm(X[v] - c) < ro.mean() + 1.2
+            and v not in outer and v not in rim]
+    assert any(np.abs(X[v] - np.round(X[v])).max() > 0.05 for v in near)
+    far = [v for v in set(res.mesh.quads.ravel().tolist()) if np.abs(X[v] - c).max() > ro.mean() + 3.6]
+    assert far and max(float(np.abs(X[v] - np.round(X[v])).max()) for v in far) < 1e-6
 
 
-def test_every_hole_of_the_panel_sits_in_a_box_of_the_same_grid():
+def test_the_users_washer_width_wins():
+    c = np.array([12.5, 7.5])
+    mesh, (r0,) = _holes_plate(25, 15, [(12.5, 7.5, 1.6, 30)])
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "ring_width_mm": 0.5})
+    assert res.ok and "whole panel" in res.note and "0.50 mm wide" in res.note, res.note
+    rim, outer, _w = _washer_of(res, c)
+    X = res.mesh.xyz[:, :2]
+    assert abs(float(np.mean(np.linalg.norm(X[outer] - c, axis=1) - np.linalg.norm(X[rim] - c, axis=1))) - 0.5) < 0.05
+
+
+def test_every_hole_of_the_panel_gets_its_washer_on_the_same_grid():
     mesh, firsts = _holes_plate(25, 15, [(5.5, 7.5, 1.2, 20), (12.5, 7.0, 0.8, 14), (19.5, 8.5, 2.0, 36)])
     res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": [firsts[1]]})
-    assert res.ok and res.frozen_ok and "3 hole(s)" in res.note, res.note
-    _grid_check(res, 3)
+    assert res.ok and res.frozen_ok and "3 hole(s)" in res.note and res.note.count("washer of") == 3, res.note
+    _washer_check(res, 3)
 
 
 def test_a_box_takes_the_panels_size_and_four_corners_are_found():

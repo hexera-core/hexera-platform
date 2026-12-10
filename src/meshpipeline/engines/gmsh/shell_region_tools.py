@@ -2216,9 +2216,10 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
     if not 1 <= rings <= 6:
         return ToolResult(False, mesh, note="rings must be 1 to 6")
     panel_why = ""
-    if (rings == 1 and args.get("o_grid", True) and not args.get("ring_width_mm") and args.get("zone", True)
+    if (rings == 1 and args.get("o_grid", True) and args.get("zone", True)
             and args.get("panel", True) and cad is not None and hasattr(cad, "faces_at")):
-        # (first the whole panel as one grid, every hole of it in a box of the grid with one ring)
+        # (first the whole panel as one grid, every hole of it with one concentric ring - the washer, as wide as the
+        # user asks if they do)
         got = _panel_grid(mesh, cad, rim, args)
         if isinstance(got, str):
             panel_why = got
@@ -2630,6 +2631,194 @@ def _polar_grid(O: np.ndarray, outer: list[int], hub: list[int], uv, holes, ee_a
     return G, Nu, Nv, ring_o, hub_keep, strip
 
 
+#: the washer on the panel's grid: the grid's nodes up to this many cells out from the washer's box bend to meet its
+#: circle (the collar); beyond them the grid stays straight and unsmoothed
+COLLAR_CELLS = 2
+#: ... this many of the best-proportioned boxes of each hole are laid and looked at
+WASHER_TRIES = 14
+#: ... the washer's width, in the panel's element size, when the user gives none (a hand-made washer's: about one
+#: element, its cells near square)
+WASHER_AIM = 0.85
+
+
+def _box_loop(i0: int, j0: int, ku: int, kv: int) -> list[tuple[int, int]]:
+    """The grid nodes round a ku x kv box of cells from (i0, j0), counter-clockwise from that corner."""
+    return ([(i, j0) for i in range(i0, i0 + ku)] + [(i0 + ku, j) for j in range(j0, j0 + kv)]
+            + [(i, j0 + kv) for i in range(i0 + ku, i0, -1)] + [(i0, j) for j in range(j0 + kv, j0, -1)])
+
+
+def _flat_centroid(P: np.ndarray) -> np.ndarray:
+    """The area centroid of a closed flat polygon."""
+    x, y = P[:, 0], P[:, 1]
+    x1, y1 = np.roll(x, -1), np.roll(y, -1)
+    cr = x * y1 - x1 * y
+    a = float(cr.sum()) / 2.0
+    if abs(a) < 1e-12:
+        return P.mean(axis=0)
+    return np.array([float(((x + x1) * cr).sum()), float(((y + y1) * cr).sum())]) / (6.0 * a)
+
+
+def _rim_dense(P: np.ndarray, per: int = 24) -> tuple[np.ndarray, np.ndarray]:
+    """A closed flat polygon densely: its points and their lengths along it from P[0] (one more: the whole)."""
+    Rc = np.vstack([P, P[:1]])
+    f = np.linspace(0, 1, per, endpoint=False)
+    D = (Rc[:-1, None, :] + (Rc[1:] - Rc[:-1])[:, None, :] * f[None, :, None]).reshape(-1, 2)
+    dl = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.roll(D, -1, axis=0) - D, axis=1))])
+    return D, dl
+
+
+def _dense_at(D: np.ndarray, dl: np.ndarray, s) -> np.ndarray:
+    """Points at lengths s along a dense closed polygon (_rim_dense)."""
+    s = np.asarray(s, dtype=float) % dl[-1]
+    k = np.clip(np.searchsorted(dl, s, side="right") - 1, 0, len(D) - 1)
+    f = (s - dl[k]) / np.maximum(dl[k + 1] - dl[k], 1e-300)
+    return D[k] + f[:, None] * (D[(k + 1) % len(D)] - D[k])
+
+
+def _collar_relax(G: np.ndarray, targets: dict, removed: set, Nu: int, Nv: int, fixed, wrap: bool,
+                  reach: int = COLLAR_CELLS) -> dict:
+    """The collar round the washers: each grid node within reach cells of a washer's box moved by a displacement
+    that runs smoothly (Laplace, over the grid's own lines) from the box's nodes - set on their washer's outer
+    circle - down to nothing reach + 1 cells out, so the rows bend gently to meet the circle and run on straight
+    beyond. The panel's edge nodes and other fixed nodes stay. targets {(i, j): (u, v)} -> {(i, j): (u, v)}."""
+    def key(i, j):
+        return (i % Nu, j) if wrap else (i, j)
+    band = set()
+    for i, j in targets:
+        for di in range(-reach, reach + 1):
+            for dj in range(-reach, reach + 1):
+                ii, jj = i + di, j + dj
+                if not 0 <= jj <= Nv or (not wrap and not 0 <= ii <= Nu):
+                    continue
+                k = key(ii, jj)
+                if k not in targets and k not in removed and not fixed(*k):
+                    band.add(k)
+    if not band:
+        return {}
+    U = {k: np.asarray(p, dtype=float) - G[k] for k, p in targets.items()}
+    order = sorted(band)
+    nb = {k: [key(k[0] + a, k[1] + b) for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1))] for k in order}
+    u = {k: np.zeros(2) for k in order}
+    zero = np.zeros(2)
+    for _ in range(400):
+        moved = 0.0
+        for k in order:
+            acc = zero.copy()
+            for kk in nb[k]:
+                acc += U[kk] if kk in U else u.get(kk, zero)
+            new = acc / 4.0
+            moved = max(moved, float(np.abs(new - u[k]).max()))
+            u[k] = new
+        if moved < 1e-7:
+            break
+    return {k: G[k] + u[k] for k in order}
+
+
+def _washer_options(G: np.ndarray, P: np.ndarray, Nu: int, Nv: int, fixed, wrap: bool, w_user=None) -> list:
+    """A free hole's washer on the panel's grid G: ONE concentric ring - the rim laid again with n nodes, each with
+    its outer node w further out on the same radial line (a round hole's outer nodes on a circle, another shape's on
+    its rim's offset) - whose outer nodes ARE the nodes round a ku x kv box of the grid (n = 2 (ku + kv): always
+    even), the grid's nodes inside the box dropped and the grid round it bent to meet the circle (_collar_relax).
+    The box whose nodes lie nearest the washer's outer circle - its perimeter about the circle's, its middle on the
+    hole's, so the grid bends least - and whose washer cells are nearest square; w is the user's, else within
+    WASHER_WIDTH of the panel's cell size, as near the box as that allows. Best first:
+    [((cells past Nastran's limits, cost), (ku, kv), (i0, j0), rim nodes, outer nodes, w)]."""
+    c = _flat_centroid(P)
+    cf = _grid_locate(G, c[None, :])
+    F = _grid_locate(G, P)
+    if cf is None or F is None:
+        return []
+    cu, cv = float(cf[0][0]), float(cf[0][1])
+    ext = F.max(axis=0) - F.min(axis=0)
+    D, dl = _rim_dense(P)
+    L = float(dl[-1])
+    if L <= 0:
+        return []
+    rad = np.linalg.norm(D - c, axis=1)
+    rnd = float(rad.min()) > 0 and float(rad.max()) <= 1.25 * float(rad.min())
+    ang = np.arctan2(D[:, 1] - c[1], D[:, 0] - c[0])
+    sharp = [] if rnd else [float(dl[24 * i]) for i in np.nonzero(np.abs(_flat_turns(P)) > RIM_SHARP_DEG)[0]]
+    cands = []
+    for ku in range(2, int(math.ceil(ext[0])) + 6):
+        for kv in range(2, int(math.ceil(ext[1])) + 6):
+            for i0 in sorted({int(math.floor(cu - ku / 2)), int(math.ceil(cu - ku / 2))}):
+                for j0 in sorted({int(math.floor(cv - kv / 2)), int(math.ceil(cv - kv / 2))}):
+                    if j0 < 1 or j0 + kv > Nv - 1 or i0 < (0 if wrap else 1) or i0 + ku > (Nu if wrap else Nu - 1):
+                        continue
+                    ring = _box_loop(i0, j0, ku, kv)
+                    if any(fixed(i % Nu if wrap else i, j) for i, j in ring):
+                        continue
+                    B = np.asarray([G[i, j] for i, j in ring])
+                    n = len(ring)
+                    Lb = float(np.sum(np.linalg.norm(B - np.roll(B, -1, axis=0), axis=1)))
+                    h = Lb / n
+                    w = float(w_user) if w_user else WASHER_AIM * h
+                    # (the rim cut evenly by length, started where its nodes best face the box's)
+                    th = np.arctan2(B[:, 1] - c[1], B[:, 0] - c[0])
+                    S0 = np.linspace(0, L, 16 * n, endpoint=False)
+                    s = (S0[:, None] + np.arange(n)[None, :] * (L / n)) % L
+                    k = np.clip(np.searchsorted(dl, s, side="right") - 1, 0, len(D) - 1)
+                    err = np.angle(np.exp(1j * (ang[k] - th[None, :])))
+                    st = s[int(np.argmin(np.sum(err ** 2, axis=1)))].copy()
+                    for sc in sharp:
+                        dd = np.abs(np.remainder(st - sc + L / 2, L) - L / 2)
+                        t = int(np.argmin(dd))
+                        if dd[t] < 0.5 * L / n:
+                            st[t] = sc
+                    Rp = _dense_at(D, dl, st)
+                    if rnd:
+                        nrm = Rp - c
+                    else:
+                        tg = _dense_at(D, dl, st + 0.25 * L / n) - _dense_at(D, dl, st - 0.25 * L / n)
+                        nrm = np.column_stack([tg[:, 1], -tg[:, 0]])
+                    nrm = nrm / np.maximum(np.linalg.norm(nrm, axis=1), 1e-300)[:, None]
+                    Wo = Rp + w * nrm
+                    # (how far the box's nodes are from a plain scaling of the washer's outer nodes about the hole's
+                    # middle: an even swell of the grid round the hole reads clean, a lop-sided pull does not)
+                    Bc, Wc = B - c, Wo - c
+                    sc_ = max(float(np.sum(Bc * Wc)) / max(float(np.sum(Bc * Bc)), 1e-300), 1e-6)
+                    dev = np.linalg.norm(Wc - sc_ * Bc, axis=1) / h
+                    Lo = float(np.sum(np.linalg.norm(Wo - np.roll(Wo, -1, axis=0), axis=1)))
+                    cost = (float(dev.mean()) + 0.5 * float(dev.max()) + abs(math.log((L + Lo) / (2 * n) / w))
+                            + 0.3 * abs(math.log(sc_))
+                            + abs(math.log(n / max(8.0, L / h))))
+                    cands.append((cost, (ku, kv), (i0, j0), Rp, Wo, w))
+    cands.sort(key=lambda x: x[0])
+    out = []
+    for cost, kk, (i0, j0), Rp, Wo, w in cands[:WASHER_TRIES]:
+        ku, kv = kk
+        ring = [((i % Nu) if wrap else i, j) for i, j in _box_loop(i0, j0, ku, kv)]
+        tg = dict(zip(ring, Wo, strict=True))
+        rem = {((i % Nu) if wrap else i, j) for i in range(i0 + 1, i0 + ku) for j in range(j0 + 1, j0 + kv)}
+        mv = _collar_relax(G, tg, rem, Nu, Nv, fixed, wrap)
+        n = len(ring)
+
+        def pos(x, tg=tg, mv=mv, Rp=Rp):
+            if isinstance(x[0], str):
+                return Rp[x[1]]
+            x = ((x[0] % Nu) if wrap else x[0], x[1])
+            return tg[x] if x in tg else (mv[x] if x in mv else G[x])
+        r_ = COLLAR_CELLS + 1
+        cells = [[(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+                 for i in range(i0 - r_, i0 + ku + r_) for j in range(max(0, j0 - r_), min(Nv, j0 + kv + r_))
+                 if (wrap or 0 <= i < Nu) and not (i0 <= i < i0 + ku and j0 <= j < j0 + kv)]
+        cells += [[ring[t], ring[(t + 1) % n], ("r", (t + 1) % n), ("r", t)] for t in range(n)]
+        past = _flat_past(pos, cells, [])
+        look = _cells_look(np.asarray([[pos(x) for x in q] for q in cells], dtype=float))
+        # (how sharply the grid's lines bend through the collar - the eye's first read: rms turn, in degrees)
+        turns = []
+        for x in mv:
+            for a, b in ((1, 0), (0, 1)):
+                p0, p1, p2 = pos((x[0] - a, x[1] - b)), pos(x), pos((x[0] + a, x[1] + b))
+                d1, d2 = p1 - p0, p2 - p1
+                turns.append(math.atan2(d1[0] * d2[1] - d1[1] * d2[0], float(d1 @ d2)))
+        bend = math.degrees(math.sqrt(float(np.mean(np.square(turns))))) if turns else 0.0
+        _trace("washer try", kk, (i0, j0), round(w, 2), past, round(look, 3), round(bend, 2), round(cost, 3))
+        out.append(((past, look + bend / 10.0 + cost), kk, (i0, j0), Rp, Wo, w))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
 def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
     """The WHOLE-PANEL grid (the founder's layout): the hole's panel - its face part, out to its feature lines or free
     edges - laid again as one grid whose rows run straight across it; every hole of the panel set in a box of that
@@ -2747,7 +2936,12 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
             if j == 0 and hub_keep is not None:
                 return hub_keep[i % Nu]
             return None
-    # (each hole's box: its extent in grid cells, the box k_u x k_v cells round it with room on every side)
+    def fixed_at(i, j, frozen_at=frozen_at):
+        # (a node the washers' collars may not move: the panel's edge nodes, the grid's first and last lines)
+        return frozen_at(i, j) is not None or j in (0, Nv) or (not wrap and i in (0, Nu))
+    w_user = args.get("ring_width_mm")
+    # (each free hole's washer: one concentric ring whose outer nodes are a box of the grid's nodes; a kept loop's
+    # box: its extent in grid cells, the box k_u x k_v cells round it with room on every side)
     choices = []
     for lp, P, free in holes:
         F = _grid_locate(G, P)
@@ -2773,68 +2967,11 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
                     best_ = (off, k0)
             return None if best_ is None else best_[1]
 
-        def pick(tries, deep, P=P, fits=fits):
-            # (of the boxes tried, in order, the first whose washer is laid flat with no cell past Nastran's limits -
-            # the fewest else): (score, (k_u, k_v), first lines, rim) or None
-            best = None
-            for kt in tries:
-                pl = [fits(0, kt[0], deep), fits(1, kt[1], deep)]
-                if None in pl:
-                    continue
-                ku_, kv_ = kt
-                i0_, j0_ = pl
-                ring = ([(i, j0_) for i in range(i0_, i0_ + ku_)] + [(i0_ + ku_, j) for j in range(j0_, j0_ + kv_)]
-                        + [(i, j0_ + kv_) for i in range(i0_ + ku_, i0_, -1)]
-                        + [(i0_, j) for j in range(j0_ + kv_, j0_, -1)])
-                nb_ = len(ring)
-                cells = [[("b", t), ("b", (t + 1) % nb_), ("r", (t + 1) % nb_), ("r", t)] for t in range(nb_)]
-                aims = [G[i0_, j0_], G[i0_ + ku_, j0_], G[i0_ + ku_, j0_ + kv_], G[i0_, j0_ + kv_]]
-                # (the rim laid again two ways: cut evenly side by side between the box's corners, or each node where
-                # the line from the hole's middle to its box node meets the rim (radial spokes, for a hole off the
-                # box's middle) - the one whose washer is better)
-                kb = None
-                for Rp in (_rim_cut(P, P.mean(axis=0), aims, [ku_, kv_, ku_, kv_]),
-                           _rim_cut(P, P.mean(axis=0), [G[x] for x in ring], [1] * nb_)):
-                    if Rp is None:
-                        continue
-                    Rp, n_past = _washer_tune(P, Rp, np.asarray([G[x] for x in ring]))
-
-                    def wat(k_, ring=ring, Rp=Rp):
-                        return G[ring[k_[1]]] if k_[0] == "b" else Rp[k_[1]]
-                    sc = (n_past, _quad_worst(np.asarray([[wat(x) for x in c] for c in cells])))
-                    if kb is None or sc < kb[0]:
-                        kb = (sc, Rp)
-                if kb is None:
-                    continue
-                _trace("panel box", kt, pl, deep, kb[0])
-                if best is None or kb[0][0] < best[0][0]:
-                    best = (kb[0], kt, pl, kb[1])
-                if kb[0][0] == 0:
-                    break
-            return best
         if free:
-            ks = [_box_cells(float(ext[0]), 1.0), _box_cells(float(ext[1]), 1.0)]
-            _trace("panel hole", lo.round(2).tolist(), hi.round(2).tolist(), ks, Nu, Nv)
-            rnd = max(ext) <= 1.25 * min(ext)
-            opts = []
-            # (first the washer about a cell deep at each side's middle - the box a cell bigger where the panel
-            # leaves room; a round hole's box square)
-            kd = [next((k for k in range(ks[ax], ks[ax] + 6) if fits(ax, k, True) is not None), None) for ax in (0, 1)]
-            if None not in kd:
-                got = pick(([[max(kd)] * 2] if rnd else []) + [kd], True)
-                if got is not None and got[0][0] == 0:
-                    opts.append(got)
-            # (then the fewest cells that hold the hole with room on both sides: a round hole's square box first,
-            # then a cell more one way or both)
-            kx = [next((k for k in range(ks[ax], ks[ax] + 4) if fits(ax, k) is not None), None) for ax in (0, 1)]
-            if None not in kx:
-                m_ = max(kx)
-                got = pick(([[m_, m_], [m_ + 1, m_ + 1]] if rnd else []) + [
-                    kx, [kx[0] + 1, kx[1]], [kx[0], kx[1] + 1], [kx[0] + 1, kx[1] + 1]], False)
-                if got is not None:
-                    opts.append(got)
+            opts = _washer_options(G, P, Nu, Nv, fixed_at, wrap, w_user)
+            _trace("panel washer", [(o[0], o[1], o[2]) for o in opts[:3]])
             if not opts:
-                return "a hole's box does not fit in the panel's grid"
+                return "no washer box fits round a hole in the panel's grid"
         else:
             half = len(lp) // 2
             if len(lp) % 2:
@@ -2845,16 +2982,18 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
             place = [fits(0, kg[0]), fits(1, kg[1])]
             if None in place:
                 return "a hole's box does not fit in the panel's grid"
-            opts = [((0, 0.0), kg, place, None)]
+            opts = [((0, 0.0), kg, place, None, None, 0.0)]
         choices.append((lp, P, free, opts))
-    # (each hole its first box; two boxes that overlap fall back to their smaller ones)
+    # (each hole its best box; two boxes that overlap or touch - no cell of collar between them - fall back to
+    # their next ones)
     sel = [0] * len(choices)
     while True:
-        boxes = [(lp, P, free, o[sel[h]][2][0], o[sel[h]][2][1], o[sel[h]][1][0], o[sel[h]][1][1], o[sel[h]][3])
-                 for h, (lp, P, free, o) in enumerate(choices)]
+        boxes = [(lp, P, free, o[sel[h]][2][0], o[sel[h]][2][1], o[sel[h]][1][0], o[sel[h]][1][1], o[sel[h]][3],
+                  o[sel[h]][4], o[sel[h]][5]) for h, (lp, P, free, o) in enumerate(choices)]
         clash = next(((x, y) for x in range(len(boxes)) for y in range(x)
-                      if boxes[x][3] < boxes[y][3] + boxes[y][5] and boxes[y][3] < boxes[x][3] + boxes[x][5]
-                      and boxes[x][4] < boxes[y][4] + boxes[y][6] and boxes[y][4] < boxes[x][4] + boxes[x][6]), None)
+                      if boxes[x][3] < boxes[y][3] + boxes[y][5] + 1 and boxes[y][3] < boxes[x][3] + boxes[x][5] + 1
+                      and boxes[x][4] < boxes[y][4] + boxes[y][6] + 1
+                      and boxes[y][4] < boxes[x][4] + boxes[x][6] + 1), None)
         if clash is None:
             break
         moved = [h for h in clash if sel[h] + 1 < len(choices[h][3])]
@@ -2864,7 +3003,7 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
             sel[h] += 1
     # (the nodes: the panel's edge nodes kept; the grid's own new points; no node inside a box)
     inside = set()
-    for _lp, _P, _f, i0, j0, ku, kv, _r in boxes:
+    for _lp, _P, _f, i0, j0, ku, kv, *_r in boxes:
         inside |= {(i, j) for i in range(i0 + 1, i0 + ku) for j in range(j0 + 1, j0 + kv)}
     pts: list = []
     K: dict = {}
@@ -2882,14 +3021,24 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
                 pts.append(G[i, j].copy())
                 K[i, j] = ("ring", len(pts) - 1)
     in_box = set()
-    for _lp, _P, _f, i0, j0, ku, kv, _r in boxes:
+    for _lp, _P, _f, i0, j0, ku, kv, *_r in boxes:
         in_box |= {(i, j) for i in range(i0, i0 + ku) for j in range(j0, j0 + kv)}
     quads = [[K[i, j], K[i + 1, j], K[i + 1, j + 1], K[i, j + 1]] for i in range(Nu) for j in range(Nv)
              if (i, j) not in in_box]
+    # (each washer's outer nodes - its box's nodes - on its circle, the collar round it bent to meet them)
+    targets = {}
+    for _lp, _P, free, i0, j0, ku, kv, _Rp, Wo, _w in boxes:
+        if free:
+            targets |= {((i % Nu) if wrap else i, j): p for (i, j), p in zip(_box_loop(i0, j0, ku, kv), Wo, strict=True)}
+    if targets:
+        moved = _collar_relax(G, targets, inside, Nu, Nv, fixed_at, wrap)
+        for x, p in list(targets.items()) + list(moved.items()):
+            if not isinstance(K[x], tuple):
+                return "a washer's collar would move a node of the panel's edge"
+            pts[K[x][1]] = np.asarray(p, dtype=float)
     rims_note = []
-    for lp, P, free, i0, j0, ku, kv, Rp in boxes:
-        loop_ij = ([(i, j0) for i in range(i0, i0 + ku)] + [(i0 + ku, j) for j in range(j0, j0 + kv)]
-                   + [(i, j0 + kv) for i in range(i0 + ku, i0, -1)] + [(i0, j) for j in range(j0 + kv, j0, -1)])
+    for lp, P, free, i0, j0, ku, kv, Rp, _Wo, w_ in boxes:
+        loop_ij = _box_loop(i0, j0, ku, kv)
         bk = [K[x] for x in loop_ij]
         nb = len(bk)
         if free:
@@ -2904,7 +3053,7 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
             o = min(range(nb), key=lambda o_: float(np.sum(np.linalg.norm(np.roll(P, -o_, axis=0) - BP, axis=1))))
             rk = [lp[(t + o) % nb] for t in range(nb)]
         quads += [[bk[t], bk[(t + 1) % nb], rk[(t + 1) % nb], rk[t]] for t in range(nb)]
-        rims_note.append((len(lp), nb, ku, kv, free))
+        rims_note.append((len(lp), nb, ku, kv, free, w_))
     # (no smoothing: outside the boxes the grid stays a pure straight grid between the panel's edge nodes)
 
     def at(key):
@@ -2975,9 +3124,11 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
     if cad is not None and not _gap_ok(mesh, cad, out, new_ids):
         return "the panel's grid would stand further off the mid-surface than the gap rule allows"
     keep = set(outer) | set(hub_keep or []) | {v for lp, _P, free, *_r in boxes if not free for v in lp}
-    hs = "; ".join(f"{'the hole' if set(lp) == rim_set else 'a hole'} in a {ku} x {kv} box, its rim "
-                   + (f"laid again with {nb} divisions (was {n_})" if fr else f"kept ({n_} nodes)")
-                   for (lp, *_x), (n_, nb, ku, kv, fr) in zip(boxes, rims_note, strict=True))
+    hs = "; ".join(f"{'the hole' if set(lp) == rim_set else 'a hole'}: "
+                   + (f"a washer of {nb} cells, {w_:.2f} mm wide, its outer nodes on a circle (rim laid again, was "
+                      f"{n_} nodes; the grid's lines meet it from a {ku} x {kv} box's nodes)" if fr
+                      else f"in a {ku} x {kv} box, its rim kept ({n_} nodes)")
+                   for (lp, *_x), (n_, nb, ku, kv, fr, w_) in zip(boxes, rims_note, strict=True))
     return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, keep, remap),
                       on_cad_gap_mm=_gap(cad, P2),
                       note=f"the whole panel ({len(reg)} elements, "
@@ -2986,7 +3137,8 @@ def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
                            "the panel's edges" + (f" (the middle hole's rim laid again with {Nu} divisions, was "
                                                   f"{len(hub)}, each facing an edge node)"
                                                   if wrap and hub_keep is None else "") + "; "
-                           f"{len(boxes)} hole(s) each in a box of it with one ring (the washer) round the rim: {hs}"
+                           f"{len(boxes)} hole(s) each with one ring (the washer) round the rim, the rows bent "
+                           f"gently to meet it within {COLLAR_CELLS} cells: {hs}"
                            + (f"; the edges' count change(s) taken in {strips} all-quad row(s) along the panel's "
                               "far edge(s)" if strips else "")
                            + f"; {len(trias)} triangle(s)")
