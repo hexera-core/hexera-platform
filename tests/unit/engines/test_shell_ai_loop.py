@@ -137,12 +137,28 @@ def test_measures_better_but_looks_the_same_is_undone():
 
 def test_the_cost_guard_stops_the_loop_and_keeps_the_best_mesh(monkeypatch):
     from meshpipeline.engines import shell_ai_decide as D
-    monkeypatch.setattr(D, "_cost", lambda r: 1.0)
+    monkeypatch.setattr(D, "round_estimate_usd", lambda m, r: 1.0)
     s = L.LoopSettings(budget_s=60.0, keep_pictures=False, overview=False, examples=False, stall_s=0.0,
                        cost_usd=1.5)
     r = asyncio.run(L.run(BAD, None, geometry="ab" * 12, settings=s, toolbox=FakeTools(CLEAN), call=Model(FIX)))
     assert r.stop.startswith("cost guard") and r.kept == 1 and len(r.mesh.trias) == 0
-    assert r.usage.as_dict()["cost_usd"] == 2.0
+    assert r.usage.as_dict()["guard_usd"] == 2.0
+
+
+def test_the_guard_estimate_is_the_same_for_a_round_and_its_replay():
+    from meshpipeline.engines import shell_ai_decide as D
+    png = D._image(b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + (800).to_bytes(4, "big") + (600).to_bytes(4, "big")
+                   + b"\x08\x02\x00\x00\x00")
+    msgs = [{"role": "system", "content": "x" * 4000}, {"role": "user", "content": [{"type": "text", "text": "y" * 400},
+                                                                                   png]}]
+    live = ModelRoundResult(tool_calls=(ToolCallRequest("c", "judge", '{"verdict": "better"}'),),
+                            provider=ProviderAttemptInfo(attempts=1, provider="anthropic", model="claude-opus-5-5"),
+                            input_tokens=5000, output_tokens=900)
+    replay = ModelRoundResult(tool_calls=live.tool_calls,
+                              provider=ProviderAttemptInfo(attempts=0, provider="anthropic", model="claude-opus-5-5"))
+    a, b = D.round_estimate_usd(msgs, live), D.round_estimate_usd(msgs, replay)
+    assert a == b and 0.0 < a < 0.1
+    assert abs(D._image_tokens(800, 600) - 640.0) < 1e-6
 
 
 def test_a_refused_tool_is_an_undo_never_fatal():

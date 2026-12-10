@@ -233,12 +233,17 @@ class Usage:
     cached_input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0       # the model spend, from the product's price table (replayed rounds cost nothing)
+    #: the spend the cost guard counts: every answered round (asked or replayed) priced from what is SENT and the
+    #: answer's own words, never from the provider's token counts - so a replay stops at the same point as the run
+    #: it replays (a replayed round carries no usage)
+    guard_usd: float = 0.0
 
-    def add(self, r: Any) -> str:
+    def add(self, r: Any, messages: list | None = None) -> str:
         """Count one round; returns its source: model | record | failed."""
         if r is None or not getattr(r, "ok", False):
             self.failed += 1
             return "failed"
+        self.guard_usd += round_estimate_usd(messages or [], r)
         prov = getattr(r, "provider", None)
         if prov is not None and int(getattr(prov, "attempts", 0) or 0) == 0 and not (r.input_tokens or r.output_tokens):
             self.replayed += 1
@@ -251,7 +256,54 @@ class Usage:
         return "model"
 
     def as_dict(self) -> dict:
-        return {**self.__dict__, "cost_usd": round(self.cost_usd, 4)}
+        return {**self.__dict__, "cost_usd": round(self.cost_usd, 4), "guard_usd": round(self.guard_usd, 4)}
+
+
+#: the guard's estimate: text tokens per character; output tokens allowed per round for the model's thinking (on
+#: top of its answer's own words); a picture is scaled to this long edge, then one token per IMAGE_PX_PER_TOKEN
+TEXT_TOKENS_PER_CHAR = 0.25
+THINK_TOKENS = 600
+IMAGE_LONG_EDGE = 1568
+IMAGE_PX_PER_TOKEN = 750.0
+
+
+def _png_size(url: str) -> tuple[int, int]:
+    try:
+        head = base64.b64decode(url.split(",", 1)[1][:44])
+        return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+    except (ValueError, IndexError):
+        return 0, 0
+
+
+def _image_tokens(w: int, h: int) -> float:
+    if w <= 0 or h <= 0:
+        return 0.0
+    k = min(1.0, IMAGE_LONG_EDGE / max(w, h))
+    return (w * k) * (h * k) / IMAGE_PX_PER_TOKEN
+
+
+def round_estimate_usd(messages: list, r: Any) -> float:
+    """One answered round priced from the request (text and pictures) and the answer's words: the same for a live
+    round and its replay."""
+    tin = 0.0
+    for m in messages:
+        c = m.get("content") if isinstance(m, dict) else None
+        for part in ([{"type": "text", "text": c}] if isinstance(c, str) else (c or [])):
+            if part.get("type") == "text":
+                tin += len(part.get("text") or "") * TEXT_TOKENS_PER_CHAR
+            elif part.get("type") == "image_url":
+                tin += _image_tokens(*_png_size(str((part.get("image_url") or {}).get("url", ""))))
+    said = sum(len(getattr(c, "arguments", "") or "") for c in (getattr(r, "tool_calls", ()) or ()))
+    said += len(getattr(r, "assistant_text", "") or "")
+    tout = said * TEXT_TOKENS_PER_CHAR + THINK_TOKENS
+    try:
+        from meshpipeline.adapters.inference_telemetry.pricing import price_for
+        prov = getattr(r, "provider", None)
+        p_in, p_out, _p_cached = price_for(str(getattr(prov, "provider", "") or ""),
+                                           str(getattr(prov, "model", "") or ""))
+    except Exception:  # noqa: BLE001
+        return 0.0
+    return (tin * p_in + tout * p_out) / 1e6
 
 
 def _cost(r: Any) -> float:
@@ -559,7 +611,7 @@ async def decide(*, region, summary_words: str, holes: list, notes: str, history
     except Exception as exc:  # noqa: BLE001 - the model being down is never fatal
         logger.warning("shell AI loop: the decide call failed: %s", exc)
         r = None
-    source = usage.add(r)
+    source = usage.add(r, messages)
     raw, text = _answer(r, "decide")
     if raw is None:
         why = "the model did not answer" if source == "failed" else "the model's answer could not be read"
@@ -599,7 +651,7 @@ async def judge(*, before_after_png: bytes, figures_before: dict, figures_after:
     except Exception as exc:  # noqa: BLE001
         logger.warning("shell AI loop: the judge call failed: %s", exc)
         r = None
-    source = usage.add(r)
+    source = usage.add(r, messages)
     raw, _text = _answer(r, "judge")
     v = str((raw or {}).get("verdict", "")).strip().lower()
     if v not in ("better", "same", "worse"):
@@ -628,7 +680,7 @@ async def plan(*, views: list[bytes], summary_words: str, regions: list, holes: 
     except Exception as exc:  # noqa: BLE001
         logger.warning("shell AI loop: the overview call failed: %s", exc)
         r = None
-    source = usage.add(r)
+    source = usage.add(r, messages)
     raw, _text = _answer(r, "plan")
     if not isinstance(raw, dict):
         return Plan([], [], "", "failed")

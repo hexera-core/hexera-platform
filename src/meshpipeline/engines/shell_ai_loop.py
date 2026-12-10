@@ -544,8 +544,10 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
         if clock() - t0 > s.budget_s:
             stop = "time budget spent"
             break
-        if s.cost_usd > 0 and usage.cost_usd >= s.cost_usd:
-            stop = f"cost guard: ${usage.cost_usd:.2f} spent of ${s.cost_usd:.2f}"
+        if s.cost_usd > 0 and usage.guard_usd >= s.cost_usd:
+            # (the guard counts every answered round, asked or replayed, priced from what was sent: a replay of
+            # this run stops at the same point)
+            stop = f"cost guard: about ${usage.guard_usd:.2f} of ${s.cost_usd:.2f} (billed ${usage.cost_usd:.2f})"
             break
         if kept >= s.max_edits:
             stop = f"{s.max_edits} edits kept (the guard)"
