@@ -2226,6 +2226,20 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
     o_why = []
     zone_why = ""
     group_why = ""
+    sector_why = ""
+    if args.get("o_grid", True) and not args.get("ring_width_mm") and args.get("zone", True):
+        # (a rim crossed by face lines - a hole on a bead - first: one O-grid sector per face, the rings running on
+        # across the lines)
+        got = _sector_zone(mesh, cad, rim, rings, args)
+        if isinstance(got, str):
+            sector_why = got
+        elif not got.frozen_ok:
+            sector_why = "the sectored zone moved a node of its edge"
+        else:
+            got.mesh = _mend(got.mesh, cad, got.touched)
+            if _limits(got.mesh)["past"] <= base or args.get("allow_more_past", False):
+                return got
+            sector_why = "the sectored zone left more elements past Nastran's limits"
     if args.get("o_grid", True) and not args.get("ring_width_mm") and args.get("zone", True) and args.get("group", True):
         # (holes close together first: one zone round them all, each in its own box of the panel's rows)
         others = _hole_group(mesh, rim)
@@ -2315,7 +2329,9 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
                 if best is None or past < best[0]:
                     best = (past, got)
     o_note = (f" (no box-in-box: {o_why[0]})" if o_why else "") + (
-        f" (no structured zone: {zone_why})" if zone_why else "")
+        f" (no structured zone: {zone_why})" if zone_why else "") + (
+        f" (no sectored zone: {sector_why})" if sector_why and not sector_why.startswith(("no face", "fewer than"))
+        else "")
     if best is not None:
         best[1].note += o_note
         return best[1]
@@ -3286,6 +3302,310 @@ def _o_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
     return _zone_build(mesh, cad, uv, tris, looks, rings, n, ringless=not _full_rings(mesh, rim))
 
 
+#: a hole whose rim is crossed by face lines (a bead hole): the zone is this many element layers round the rim, the
+#: tries in turn
+ZONE_SECTOR_LAYERS = (2, 3, 1)
+
+
+def _face_lines(conn, reg: frozenset[int], face: dict[int, int]) -> dict[int, set[int]]:
+    """The face lines inside an area: node -> its neighbours across edges whose two elements lie on different faces."""
+    out: dict[int, set[int]] = {}
+    for (a, b), es in _edge_elems(conn, reg).items():
+        if len(es) == 2 and face[es[0]] != face[es[1]]:
+            out.setdefault(a, set()).add(b)
+            out.setdefault(b, set()).add(a)
+    return out
+
+
+#: a zone's edge made smoother this many rounds: notches filled, spikes cut
+ZONE_TIDY_ROUNDS = 4
+
+
+def _zone_tidy(conn, reg: frozenset[int], keep: frozenset[int], face: dict[int, int], ee) -> frozenset[int]:
+    """A zone's edge smoothed: an element just outside it sharing two or more edges with it (a notch; on the face
+    of a neighbour inside, within the area `ee` covers) joins it; one inside sharing one edge or none with the rest
+    (a spike) leaves it, unless in `keep`. A notch or spike makes a squeezed cell where the rows meet the edge."""
+    reg = set(reg)
+    for _ in range(ZONE_TIDY_ROUNDS):
+        changed = False
+        shared: dict[int, list[int]] = {}
+        for e in reg:
+            c = conn[e]
+            for k in range(len(c)):
+                a, b = c[k], c[(k + 1) % len(c)]
+                for x in ee.get((min(a, b), max(a, b)), ()):
+                    if x != e:
+                        shared.setdefault(x, []).append(e)
+        for x, by in shared.items():
+            if x not in reg and len(by) >= 2 and any(face.get(x) == face[e] for e in by):
+                reg.add(x)
+                changed = True
+        for e in list(reg):
+            if e not in keep and sum(1 for y in shared.get(e, ()) if y in reg) <= 1:
+                reg.discard(e)
+                changed = True
+        if not changed:
+            break
+    return frozenset(reg)
+
+
+def _poly_at(P: np.ndarray, s: float) -> np.ndarray:
+    """The point at arc length s along a polyline P (clamped to its ends)."""
+    d = np.linalg.norm(np.diff(P, axis=0), axis=1)
+    cum = np.concatenate([[0.0], np.cumsum(d)])
+    s = min(max(s, 0.0), float(cum[-1]))
+    k = min(int(np.searchsorted(cum, s, side="right")) - 1, len(d) - 1)
+    return P[k] + (P[k + 1] - P[k]) * ((s - cum[k]) / max(float(d[k]), 1e-300))
+
+
+def _sector_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
+    """The hole zone round a rim crossed by face lines (a hole on a bead, where its fillets run through it): the zone -
+    a few element layers round the rim, on every face - split into sectors at the face lines, one O-grid sector per
+    face. The crossing rim nodes stay; each sector's rim is laid again by its arc length; the rings run on across
+    the faces with a node on each face line, and each line runs on out as a row line of the zone (its old nodes kept,
+    so the faces' edges stay exact); outside the rings each sector's rows run to the zone's edge (old nodes, kept),
+    one row taking a count change. Why not, when it does not fit."""
+    if cad is None or not hasattr(cad, "faces_at"):
+        return "no faces to read"
+    X = mesh.xyz
+    conn = _conn(mesh)
+    ne = _node_elems(conn)
+    rim_set = set(rim)
+    on_rim = frozenset(e for v in rim for e in ne[v])
+    n = len(rim)
+    why = "no face line crosses the hole's rim"
+    looks: list[tuple] = []
+    free_nodes = None
+    for L in ZONE_SECTOR_LAYERS:
+        reg = frozenset(grow(mesh, on_rim, L).elements)
+        ids = sorted(reg)
+        Fa = np.asarray(cad.faces_at(np.asarray([X[conn[e]].mean(axis=0) for e in ids]))).ravel()
+        face = {e: int(f) for e, f in zip(ids, Fa.tolist(), strict=True)}
+        # (the zone: the elements reached from the rim's own without crossing onto another face - one sector per
+        # face on the rim; a face line passing by without touching the rim bounds the zone, it is not cut)
+        ee = _edge_elems(conn, reg)
+        seen, todo = set(), list(on_rim)
+        while todo:
+            e = todo.pop()
+            if e in seen:
+                continue
+            seen.add(e)
+            c_ = conn[e]
+            for k_ in range(len(c_)):
+                a_, b_ = c_[k_], c_[(k_ + 1) % len(c_)]
+                todo += [x for x in ee[(min(a_, b_), max(a_, b_))] if x not in seen and face[x] == face[e]]
+        reg = _zone_tidy(conn, frozenset(seen), on_rim, face, ee)
+        lps = _loops(conn, reg)
+        others = [lp for lp in lps if set(lp) != rim_set]
+        if len(others) != 1 or len(others) == len(lps):
+            _trace("sector", L, None, "loops", len(lps))
+            why = "the area round the hole meets another hole or the panel's edge"
+            continue
+        fl = _face_lines(conn, reg, face)
+        rl = [v for v in rim if fl.get(v, set()) - rim_set]
+        if len(rl) < 2:
+            why = "fewer than two face lines cross the hole's rim"
+            if L == ZONE_SECTOR_LAYERS[0]:
+                return why
+            continue
+        uv, tris = _flatten(mesh, reg)
+
+        def ccw(lp, uv=uv):
+            P = np.asarray([uv[v] for v in lp])
+            a2 = float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1]))
+            return (list(lp), P) if a2 > 0 else (list(lp)[::-1], P[::-1])
+        rim_l, U = ccw(rim)
+        out_l, O = ccw(others[0])
+        M = len(out_l)
+        oi = {v: k for k, v in enumerate(out_l)}
+        cross = [i for i, v in enumerate(rim_l) if fl.get(v, set()) - rim_set]
+        # (each line followed from the rim out to the zone's edge: it must run on alone - no fork, no end inside)
+        paths, used, ok = [], set(), True
+        for i in cross:
+            v = rim_l[i]
+            nx = sorted(fl[v] - rim_set)
+            if len(nx) != 1:
+                _trace("sector", L, None, "rim node lines", len(nx))
+                ok = False
+                break
+            path, prev, cur = [v], v, nx[0]
+            while ok:
+                path.append(cur)
+                if cur in oi:
+                    break
+                nxt = sorted(fl.get(cur, set()) - {prev})
+                if len(nxt) != 1 or len(path) > 4 * L + 8:
+                    _trace("sector", L, None, "line stops", len(path), len(nxt))
+                    ok = False
+                    break
+                prev, cur = cur, nxt[0]
+            if not ok:
+                break
+            paths.append(path)
+            used |= {frozenset(p) for p in zip(path, path[1:], strict=False)}
+        if not ok:
+            why = "a face line forks or ends inside the zone round the hole"
+            continue
+        if {frozenset((a, b)) for a, bs in fl.items() for b in bs} - used:
+            why = "a face line runs through the zone without crossing the rim"
+            continue
+        _trace("sector_paths", L, None, paths)
+        ends = [oi[p[-1]] for p in paths]
+        nc = len(paths)
+        steps = [(ends[(k + 1) % nc] - ends[k]) % M for k in range(nc)]
+        if len(set(ends)) != nc or sum(steps) != M:
+            why = "the face lines reach the zone's edge out of turn"
+            continue
+        if free_nodes is None:
+            free_nodes = {v for (a, b), es in _edge_elems(conn).items() if len(es) == 1 for v in (a, b)}
+        Pp = [np.asarray([uv[v] for v in p]) for p in paths]
+        plen = [float(np.sum(np.linalg.norm(np.diff(P, axis=0), axis=1))) for P in Pp]
+        segl = np.linalg.norm(np.roll(U, -1, axis=0) - U, axis=1)
+        per = float(np.sum(segl))
+        arcs = []
+        for k in range(nc):
+            i0, i1 = cross[k], cross[(k + 1) % nc]
+            idx = [(i0 + t) % n for t in range((i1 - i0) % n + 1)]
+            arcs.append((idx, float(np.sum(segl[idx[:-1]]))))
+        near = [e for e in reg if not set(conn[e]) & rim_set]
+        h_out = float(np.median([np.linalg.norm(uv[conn[e][k]] - uv[conn[e][k - 1]]) for e in near
+                                 for k in range(len(conn[e]))])) if near else per / n
+        dense = np.vstack([O[k] + (O[(k + 1) % M] - O[k]) * f for k in range(M)
+                           for f in np.linspace(0, 1, 8, endpoint=False)])
+        from scipy.spatial import cKDTree
+        room = float(np.quantile(cKDTree(dense).query(U)[0], 0.1))
+        S = sorted(reg)
+        old = _zone_old_look(conn, ne, S, out_l, uv, free_nodes)
+        m0 = max(nc, 4 * math.ceil(ZONE_RIM_KEEP * n / 4))
+        mt = max(m0, 4 * int(round(per / (ZONE_RIM_SIZE * h_out) / 4)))
+        if args.get("rim_count"):
+            mt = m0 = int(args["rim_count"])
+        # (the rim's counts tried: shared by arc length for the hole's own count (and between), and each sector's
+        # outer edge count - its rows then run straight out with no count change - and half of it, one tidy 2:1 row)
+        tries: list = [[max(1, int(round(Mt * la / per))) for _i, la in arcs] for Mt in sorted({m0, mt, (m0 + mt) // 2})]
+        if not args.get("rim_count"):
+            for f in (1, 2):
+                mk = [max(1, (x + f - 1) // f) for x in steps]
+                if m0 <= sum(mk) <= max(2 * mt, m0) and mk not in tries:
+                    tries.append(mk)
+        for mk in tries:
+            got = _sector_layout(U, uv, rim_l, arcs, paths, Pp, plen, out_l, ends, rings, mk, per, room, h_out)
+            if got is None:
+                continue
+            looks.append((got[0], got[4]["flaws"], old, S, out_l, got))
+        if not looks:
+            why = "every sector of the zone folds a quad when the rings are laid"
+            continue
+        looks.sort(key=lambda t: t[0])
+        got = _zone_build(mesh, cad, uv, tris, looks, rings, n, ringless=not _full_rings(mesh, rim))
+        if isinstance(got, ToolResult):
+            return got
+        why, looks = got, []
+    return why
+
+
+def _sector_layout(U, uv, rim_l, arcs, paths, Pp, plen, out_l, ends, rings: int, m: list[int], per: float,
+                   room: float, h_out: float):
+    """The sectored zone laid flat for the rim counts m (one a sector): (badness, pts, quads, trias, info) as
+    _zone_layout's, or None when a quad folds."""
+    nc = len(paths)
+    M = len(out_l)
+    Mt = sum(m)
+    w = min(per / max(sum(m), 1), ZONE_RING_ROOM * room / (rings + 1), 0.8 * min(plen) / (rings + 1))
+    if w <= 0:
+        return None
+    pts: list = []
+
+    def new(p):
+        pts.append(np.asarray(p, dtype=float))
+        return ("ring", len(pts) - 1)
+    # (the rings' nodes on each face line: at j ring widths along it)
+    on_line = [[paths[k][0]] + [new(_poly_at(Pp[k], j * w)) for j in range(1, rings + 1)] for k in range(nc)]
+    quads: list = []
+    rows: list = []
+    for k in range(nc):
+        idx, la = arcs[k]
+        A = U[idx]
+        mk = m[k]
+        # (the sector's rim: its arc cut by length, the crossing nodes kept)
+        rimk = [rim_l[idx[0]]] + [new(_poly_at(A, la * t / mk)) for t in range(1, mk)] + [rim_l[idx[-1]]]
+        lev = [rimk]
+        ts = [la * t / mk for t in range(mk + 1)]
+        for j in range(1, rings + 1):
+            row = [on_line[k][j]]
+            a0 = _poly_at(A, 0.0)
+            a1 = _poly_at(A, la)
+            for t in range(1, mk):
+                s = ts[t]
+                p = _poly_at(A, s)
+                tg = _poly_at(A, min(la, s + 0.05 * la)) - _poly_at(A, max(0.0, s - 0.05 * la))
+                nrm = np.array([tg[1], -tg[0]]) / max(float(np.linalg.norm(tg)), 1e-300)
+                f = s / la
+                # (offset out from the rim, bent so its ends land on the two face lines' ring nodes)
+                e0 = pts[on_line[k][j][1]] - a0
+                e1 = pts[on_line[(k + 1) % nc][j][1]] - a1
+                row.append(new(p + j * w * nrm + (1 - f) * (e0 - j * w * _out_dir(A, 0.0, la))
+                               + f * (e1 - j * w * _out_dir(A, la, la))))
+            row.append(on_line[(k + 1) % nc][j])
+            lev.append(row)
+        for j in range(rings):
+            for t in range(mk):
+                quads.append([lev[j][t], lev[j + 1][t], lev[j + 1][t + 1], lev[j][t + 1]])
+        rows.append(lev[-1])
+    n_ring = len(pts)
+
+    def at(key):
+        return pts[key[1]] if isinstance(key, tuple) else uv[key]
+    trias: list = []
+    tidy = True
+    far = rings * w + 0.4 * h_out
+    for k in range(nc):
+        k1 = (k + 1) % nc
+
+        def side(q):
+            P = Pp[q]
+            d = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+            return [on_line[q][rings]] + [paths[q][i] for i in range(1, len(paths[q])) if d[i] > far
+                                          or i == len(paths[q]) - 1]
+        outer = [out_l[(ends[k] + t) % M] for t in range((ends[k1] - ends[k]) % M + 1)]
+        got = _lay_best([rows[k], side(k1), outer[::-1], side(k)[::-1]], at, pts)
+        if isinstance(got, str):
+            _trace("sector_lay", Mt, None, k, got, list(pts), list(quads), [rows[k], side(k1), outer[::-1], side(k)])
+            return None
+        quads += got[0]
+        trias += got[1]
+        gi = got[2]
+        if gi["transition_rows"] and (gi["transition_rows"] > 1 or gi["cells"]["31"] or gi["cells"]["21"]):
+            tidy = False
+    best = None
+    for P in (list(pts), _zone_smooth(pts, quads + trias, n_ring, uv)):
+        def at2(key, P=P):
+            return P[key[1]] if isinstance(key, tuple) else uv[key]
+        al = _cells_look(np.asarray([[at2(x) for x in qq] for qq in quads]))
+        if not math.isfinite(al):
+            _trace("sector_lay", Mt, None, -1, "fold", list(P), list(quads) + list(trias), None)
+            continue
+        past = _flat_past(at2, quads, trias)
+        cnt: dict = {}
+        for cc in quads + trias:
+            for x in cc:
+                cnt[x] = cnt.get(x, 0) + 1
+        kn = sum(1 for x, v in cnt.items() if isinstance(x, tuple) and x[1] >= n_ring and v != 4)
+        kw = ZONE_TEMPLATE_KNOT if tidy else ZONE_TEMPLATE_KNOT_ROUGH
+        bad = al + kw * kn + 1.0 * len(trias) + 1.0 * past
+        if best is None or bad < best[0]:
+            best = (bad, P, quads, trias, {"rim": sum(m) + 0, "rings": rings, "rows": 0, "sides": m, "knots": kn,
+                                           "ring_width": w, "look": al, "tidy": tidy, "sectors": nc,
+                                           "flaws": kw * kn + len(trias) + past})
+    return best
+
+
+def _out_dir(A: np.ndarray, s: float, la: float) -> np.ndarray:
+    """The outward normal (rim counter-clockwise: to its right) of the rim arc A at arc length s."""
+    tg = _poly_at(A, min(la, s + 0.05 * la)) - _poly_at(A, max(0.0, s - 0.05 * la))
+    return np.array([tg[1], -tg[0]]) / max(float(np.linalg.norm(tg)), 1e-300)
+
+
 #: holes closer than this many element sizes (rim to rim) are laid in one zone: a group
 ZONE_GROUP_GAP = 3.0
 #: ... at most this many holes in one group
@@ -4126,6 +4446,10 @@ def _zone_build(mesh, cad, uv, tris, looks, rings: int, n: int, ringless: bool =
             _trace("past", len(lp), lp, past, was, info["rim"])
             why = why or "the zone left more cells past Nastran's limits than the elements it replaces"
             continue
+        if cad is not None and not _gap_ok(mesh, cad, out, new_ids):
+            _trace("gap", len(lp), lp)
+            why = why or "every zone would stand further off the mid-surface than the gap rule allows"
+            continue
         if ringless and not _ringless_shape_ok(mesh, S, out, new_ids):
             _trace("shape", len(lp), lp, _worst_corner(out, new_ids), _worst_corner(mesh, S))
             why = why or "every zone's worst corner came out much further off square than the elements it replaces"
@@ -4138,6 +4462,19 @@ def _zone_build(mesh, cad, uv, tris, looks, rings: int, n: int, ringless: bool =
         return why or "no zone round the hole could be built"
     (past, _bad), S, lp, info, out, new_ids, remap, P, nt = best
     M = len(lp)
+    if info.get("sectors"):
+        return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, set(lp), remap),
+                          on_cad_gap_mm=_gap(cad, P),
+                          note=f"hole zone in {info['sectors']} sectors, one per face crossing the rim: the rim laid "
+                               f"again with {info['rim']} divisions (was {n}; " + ", ".join(str(x) for x in info["sides"])
+                               + f" a sector, by arc length), {info['rings']} ring(s) round it {info['ring_width']:.2f} "
+                               f"mm wide running on across the face lines, each line running on out as a row line to "
+                               f"the zone's edge ({M} nodes, kept)"
+                               + (f", the count changes taken in tidy 2:1 rows ({info['knots']} template knots)"
+                                  if info["tidy"] and info["knots"] else
+                                  f", the count changes taken in rows next to the edge ({info['knots']} knots)"
+                                  if info["knots"] else "")
+                               + f"; {len(S)} elements replaced, {nt} triangle(s)")
     if info.get("grid"):
         nb, nc, di, dj, strip = info["grid"]
         return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, set(lp), remap),
@@ -4513,16 +4850,57 @@ def _gap_was(mesh: ShellMesh, cad, out: ShellMesh, touched, h: float) -> float:
     return _elem_gap(mesh, cad, near) if near else 0.0
 
 
-def _elem_gap(mesh: ShellMesh, cad, ids) -> float:
+def _gap_ok(mesh: ShellMesh, cad, out: ShellMesh, ids) -> bool:
+    """The gap rule apply_tool holds a result to, checked on one candidate (so a zone that would be refused for it
+    gives way to the next)."""
+    ids = list(ids)
+    if not ids:
+        return True
+    conn = _conn(out)
+    h = float(np.mean([np.linalg.norm(out.xyz[conn[e][k]] - out.xyz[conn[e][k - 1]]) for e in ids
+                       for k in range(len(conn[e]))]))
+    allowed = min(GAP_REFUSE * h, max(GAP_KEEP * _gap_was(mesh, cad, out, ids, h), GAP_SMALL * h))
+    return _elem_gap(out, cad, ids, skip=_kept_edges(mesh, out, ids)) <= allowed
+
+
+def _kept_edges(mesh: ShellMesh, out: ShellMesh, ids) -> set:
+    """The edges of the given elements of `out` that stood in `mesh` already, both nodes where they were: (a, b)
+    pairs of out's node ids, both ways."""
+    conn_o, conn_m = _conn(out), _conn(mesh)
+    where = {}
+    for e in ids:
+        for v in conn_o[int(e)]:
+            where.setdefault(out.xyz[v].tobytes(), set()).add(v)
+    old = {}
+    for i, k in enumerate(mesh.xyz):
+        vs = where.get(k.tobytes())
+        if vs:
+            for v in vs:
+                old[v] = i
+    if not old:
+        return set()
+    m_edges = {(min(a, b), max(a, b)) for (a, b) in _edge_elems(conn_m)}
+    kept = set()
+    for e in ids:
+        c = conn_o[int(e)]
+        for k in range(len(c)):
+            a, b = c[k], c[(k + 1) % len(c)]
+            if a in old and b in old and (min(old[a], old[b]), max(old[a], old[b])) in m_edges:
+                kept |= {(a, b), (b, a)}
+    return kept
+
+
+def _elem_gap(mesh: ShellMesh, cad, ids, skip=None) -> float:
     """SHMESH-182: the largest distance to the mid-surface at the new elements' centres and edge middles (the
-    nodes are on it by construction; what lies between them is the check)."""
+    nodes are on it by construction; what lies between them is the check). skip: edges (a, b) not measured."""
     conn = _conn(mesh)
     P = []
     for e in ids:
         c = conn[int(e)]
         X = mesh.xyz[c]
         P.append(X.mean(axis=0))
-        P += [(X[k] + X[(k + 1) % len(c)]) / 2 for k in range(len(c))]
+        P += [(X[k] + X[(k + 1) % len(c)]) / 2 for k in range(len(c)) if not skip
+              or (c[k], c[(k + 1) % len(c)]) not in skip]
     P = np.asarray(P, dtype=float)
     return float(np.max(np.linalg.norm(cad.project(P) - P, axis=1))) if len(P) else 0.0
 
@@ -4567,7 +4945,9 @@ def apply_tool(mesh: ShellMesh, cad, name: str, args: dict) -> ToolResult:
                 res.mesh = _mend(res.mesh, cad, res.touched)
             res.mesh = _turn_back(res.mesh)
         if res.ok and cad is not None and res.touched:
-            res.on_cad_gap_mm = _elem_gap(res.mesh, cad, res.touched)
+            # (an edge the result keeps as it stood - both nodes where they were, an edge before too - is not the
+            # tool's: only what it made is held to the gap)
+            res.on_cad_gap_mm = _elem_gap(res.mesh, cad, res.touched, skip=_kept_edges(mesh, res.mesh, res.touched))
             conn_n = _conn(res.mesh)
             h = float(np.mean([np.linalg.norm(res.mesh.xyz[conn_n[e][k]] - res.mesh.xyz[conn_n[e][k - 1]])
                                for e in res.touched for k in range(len(conn_n[e]))]))

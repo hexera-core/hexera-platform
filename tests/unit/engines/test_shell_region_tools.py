@@ -701,3 +701,28 @@ def test_a_small_hole_in_a_fan_with_no_ring_gets_rings():
         conn = RT._conn(res.mesh)
         hole = min(RT._loops(conn, frozenset(range(len(conn)))), key=len)
         assert RT._full_rings(res.mesh, hole), res.note
+
+
+class _FourFaces(RT.PlaneSurface):
+    """A flat plate whose mid-surface is four faces, split at x = 6 and y = 6 (two feature lines crossing)."""
+
+    def faces_at(self, P):
+        P = np.atleast_2d(P)
+        return (P[:, 0] > 6.0).astype(np.int64) + 2 * (P[:, 1] > 6.0).astype(np.int64)
+
+
+def test_a_hole_crossed_by_face_lines_gets_one_ring_sector_per_face():
+    # (the small hole at (6, 6) sits where two face lines cross: the rings run on round it across the lines, a node
+    # on each, and no new element spans a line - each sector stays on its own face)
+    mesh, r0 = _fan_hole_plate()
+    res = RT.apply_tool(mesh, _FourFaces((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": [r0], "rings": 2})
+    assert res.ok and res.frozen_ok and "4 sectors" in res.note, res.note
+    assert res.after["trias"] == 0 and res.limits_after["past"] <= res.limits_before["past"], res.note
+    conn = RT._conn(res.mesh)
+    hole = min(RT._loops(conn, frozenset(range(len(conn)))), key=len)
+    assert RT._full_rings(res.mesh, hole), res.note
+    X = res.mesh.xyz
+    for e in res.touched:
+        P = X[conn[e]]
+        for ax in (0, 1):
+            assert P[:, ax].min() >= 6.0 - 1e-6 or P[:, ax].max() <= 6.0 + 1e-6, (e, P)
