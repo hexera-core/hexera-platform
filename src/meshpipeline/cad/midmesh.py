@@ -65,6 +65,103 @@ BAND_SHARE = 0.25
 BRIDGE_WALLS = 1.75
 #: MIDMESH-5: junction nodes closer than MERGE_SIZE of the element size after the move are one node
 MERGE_SIZE = 0.2
+#: MIDMESH-5: a face whose partners lie in directions turned more than TURN_DEG from each other is a junction fillet
+TURN_DEG = 45.0
+#: MIDMESH-7: a wall pair is too thick for a shell when its wall is more than THICK_WIDTH of its faces' width (a block,
+#: a boss, a lug: the shell would stand for no plate)
+THICK_WIDTH = 1.0
+
+
+# ------------------------------------------------------------------------------------------------ the judgement calls
+# Every choice the route makes is one small function below: measured facts in, one choice out, no geometry inside, so
+# a model can make the same call later (the facts are what it would be shown). The rest of the module only measures
+# and carries out.
+
+@dataclass(frozen=True)
+class SideFacts:
+    """MIDMESH-1: one group of joined walls, its two sides: the shared-edge length kept among each side's faces (a
+    rib's foot opens toward the side its faces meet) and each side's area."""
+    join: tuple[float, float]
+    area: tuple[float, float]
+
+
+def choose_master_side(f: SideFacts) -> int:
+    """MIDMESH-1: which side (0 or 1) is meshed: the side with the longer shared edges; on a tie within JOIN_TIE the
+    bigger side; on a tie of that side 0."""
+    j0, j1 = f.join
+    if j0 > j1 * (1 + JOIN_TIE) or j1 > j0 * (1 + JOIN_TIE):
+        return 0 if j0 > j1 else 1
+    a0, a1 = f.area
+    return 0 if a0 > a1 * (1 + 1e-6) else 1 if a1 > a0 * (1 + 1e-6) else 0
+
+
+@dataclass(frozen=True)
+class EndFacts:
+    """MIDMESH-5: an unpaired narrow face (a fillet, an end face, a bore): the share (0..1) of its shared boundary held
+    by each wall it touches, and whether it touches both sides of one wall."""
+    wall_shares: tuple[float, ...]
+    meets_both_sides: bool
+
+
+def wall_end_kind(f: EndFacts) -> str:
+    """MIDMESH-5, where a wall ends: "rim" (the wall stops there: an edge face, a bore; its edges are free edges) or
+    "junction" (the wall runs on into another wall through it: collapsed onto where their middles cross)."""
+    if f.meets_both_sides:
+        return "rim"
+    return "junction" if sum(1 for s in f.wall_shares if s >= BAND_SHARE) >= 2 else "rim"
+
+
+@dataclass(frozen=True)
+class TurnFacts:
+    """MIDMESH-5: a paired face, read from its middle: the largest angle (deg) between the directions to its partners,
+    and whether one partner lies an even wall away wherever it is read (a true other side)."""
+    partner_turn_deg: float
+    even_partner: bool
+
+
+def face_is_junction_fillet(f: TurnFacts) -> bool:
+    """MIDMESH-5: True when the face reads walls both ways (a fillet at a T: across the rib at one end, down through
+    the plate at the other) and has no even other side: it is the junction's corner, no side of one wall."""
+    return f.partner_turn_deg > TURN_DEG and not f.even_partner
+
+
+def bridge_choice(gaps_walls: list[float]) -> int | None:
+    """MIDMESH-5, a T's foot: given the mean gaps (in walls) from a slave face's junction edge to each candidate edge of
+    its master partner, the candidate to bridge to (the nearest within BRIDGE_WALLS), or None (no bridge)."""
+    best = None
+    for i, g in enumerate(gaps_walls):
+        if g <= BRIDGE_WALLS and (best is None or g < gaps_walls[best]):
+            best = i
+    return best
+
+
+def same_direction(turn_deg: float) -> bool:
+    """MIDMESH-4, an L corner or not: two faces at a node whose normals turn by turn_deg are one direction (a tangent
+    seam: the node moves along their normal) or two (a bend: the node goes where the mid-planes cross)."""
+    return turn_deg < SAME_DEG
+
+
+def corner_move_ok(move_walls: float) -> bool:
+    """MIDMESH-4: a corner node's crossing point move_walls half-walls away is taken; farther (a knife edge, normals
+    nearly opposite) the node moves along the mean normal instead."""
+    return move_walls <= MOVE_CAP
+
+
+@dataclass(frozen=True)
+class ThickFacts:
+    """MIDMESH-7: one wall pair: its wall, the part's median wall, the narrower face's width (2 x area / perimeter, all
+    mm), and whether it stands alone (no face of another pair beside either face)."""
+    thickness_mm: float
+    median_mm: float
+    width_mm: float
+    alone: bool = True
+
+
+def too_thick(f: ThickFacts) -> bool:
+    """MIDMESH-7: True when the pair stands alone and is no plate (its wall more than THICK_WIDTH of its width): its
+    faces are left out, and the run says so. A narrow pair joined to other walls is a strip of a bigger wall (a bend's
+    fillet), never too thick. (cad/two_skins already drops pairs outside its THICK_BAND of the median.)"""
+    return f.alone and f.width_mm > 0 and f.thickness_mm > THICK_WIDTH * f.width_mm
 
 
 # ------------------------------------------------------------------------------------------------ parity union-find
@@ -138,31 +235,28 @@ def choose_sides(n: int, pairs: list[tuple[int, int]], links: list[tuple[int, in
     master: set[int] = set()
     for k in paired:
         r, p = uf.find(k)
-        j0, j1 = side_join.get((r, 0), 0.0), side_join.get((r, 1), 0.0)
-        a0, a1 = side_area.get((r, 0), 0.0), side_area.get((r, 1), 0.0)
-        if j0 > j1 * (1 + JOIN_TIE) or j1 > j0 * (1 + JOIN_TIE):
-            pick = 0 if j0 > j1 else 1
-        else:
-            # the bigger side; on a tie (within a millionth) the side of the group's first face
-            pick = 0 if a0 > a1 * (1 + 1e-6) else 1 if a1 > a0 * (1 + 1e-6) else 0
+        pick = choose_master_side(SideFacts(join=(side_join.get((r, 0), 0.0), side_join.get((r, 1), 0.0)),
+                                            area=(side_area.get((r, 0), 0.0), side_area.get((r, 1), 0.0))))
         if p == pick:
             master.add(k)
     groups = len({uf.find(k)[0] for k in paired})
     return master, {"links_kept": kept, "links_refused": refused, "pairs_refused": refused_pairs, "groups": groups}
 
 
-def least_norm_move(normals: np.ndarray, halves: np.ndarray, *, same_deg: float = SAME_DEG,
-                    cap: float = MOVE_CAP) -> tuple[np.ndarray, str]:
+def _turn_deg(a: np.ndarray, b: np.ndarray) -> float:
+    return math.degrees(math.acos(max(-1.0, min(1.0, float(np.dot(a, b))))))
+
+
+def least_norm_move(normals: np.ndarray, halves: np.ndarray) -> tuple[np.ndarray, str]:
     """MIDMESH-3/4: the move of a node lying on k faces with unit inward normals `normals` (k, 3) and half-walls
-    `halves` (k,): normals within same_deg are one (averaged); one direction moves along it, several by the least-norm
-    move putting the node half a wall in from each (the crossing of the mid-planes). Returns (move, how)."""
+    `halves` (k,): normals of one direction (same_direction) are averaged; one direction moves along it, several by the
+    least-norm move putting the node half a wall in from each (the crossing of the mid-planes). Returns (move, how)."""
     normals = np.asarray(normals, dtype=float).reshape(-1, 3)
     halves = np.asarray(halves, dtype=float).reshape(-1)
     groups: list[list[int]] = []
-    cos_same = math.cos(math.radians(same_deg))
     for i, nv in enumerate(normals):
         for g in groups:
-            if float(np.dot(normals[g[0]], nv)) >= cos_same:
+            if same_direction(_turn_deg(normals[g[0]], nv)):
                 g.append(i)
                 break
         else:
@@ -187,7 +281,7 @@ def least_norm_move(normals: np.ndarray, halves: np.ndarray, *, same_deg: float 
         d = N_.T @ np.linalg.solve(G, h_)
     except np.linalg.LinAlgError:
         d = None
-    if d is None or not np.all(np.isfinite(d)) or float(np.linalg.norm(d)) > cap * float(h_.max()):
+    if d is None or not np.all(np.isfinite(d)) or not corner_move_ok(float(np.linalg.norm(d)) / float(h_.max())):
         v = N_.sum(axis=0)
         ln = float(np.linalg.norm(v))
         if ln <= 1e-12:
@@ -402,13 +496,14 @@ def adjacency(faces: list, step: float, reach: float) -> dict[tuple[int, int], f
     return {k: v * step / 2.0 for k, v in sorted(hits.items()) if v >= 2 * ADJ_MIN_SAMPLES}
 
 
-#: MIDMESH-5: a face whose partners lie in directions turned more than TURN_DEG from each other is a junction fillet
-TURN_DEG = 45.0
+#: MIDMESH-5: a partner is an even other side when its distance, read at the face's sample points, spreads by at most
+#: this share (cad/two_skins' EVEN_SPREAD)
+EVEN_SHARE = 0.15
 
 
 def _turning_faces(faces: list, pairs: list[tuple[int, int, float]]) -> set[int]:
-    """The faces paired with two or more faces that lie in directions turned past TURN_DEG from each other (read from
-    the face's own middle to each partner's surface)."""
+    """The faces face_is_junction_fillet() calls a junction's corner: read from the face's middle, the directions to its
+    partners' surfaces, and whether one partner lies an even wall away at five points across the face."""
     from OCP.BRepAdaptor import BRepAdaptor_Surface
     from OCP.gp import gp_Pnt
 
@@ -419,33 +514,78 @@ def _turning_faces(faces: list, pairs: list[tuple[int, int, float]]) -> set[int]
         by.setdefault(a, []).append(b)
         by.setdefault(b, []).append(a)
     out: set[int] = set()
-    cos_t = math.cos(math.radians(TURN_DEG))
     for k, others in by.items():
         if len(others) < 2:
             continue
         try:
             ad = BRepAdaptor_Surface(faces[k], True)
-            u = 0.5 * (ad.FirstUParameter() + ad.LastUParameter())
-            v = 0.5 * (ad.FirstVParameter() + ad.LastVParameter())
-            x = ad.Value(u, v)
+            u0, u1 = ad.FirstUParameter(), ad.LastUParameter()
+            v0, v1 = ad.FirstVParameter(), ad.LastVParameter()
+            xs = [ad.Value(u0 + (u1 - u0) * a, v0 + (v1 - v0) * b)
+                  for a, b in ((0.5, 0.5), (0.25, 0.5), (0.75, 0.5), (0.5, 0.25), (0.5, 0.75))]
         except Exception:  # noqa: BLE001, S112 - unread: kept as paired
             continue
         dirs = []
+        even = False
         for o in others:
             try:
                 pj = sp._projector(faces[o])
-                pj.Perform(gp_Pnt(x.X(), x.Y(), x.Z()))
-                if pj.NbPoints() < 1:
-                    continue
-                q = pj.NearestPoint()
-                d = np.array([q.X() - x.X(), q.Y() - x.Y(), q.Z() - x.Z()])
-                ln = float(np.linalg.norm(d))
-                if ln > 0:
-                    dirs.append(d / ln)
+                ds = []
+                for i, x in enumerate(xs):
+                    pj.Perform(gp_Pnt(x.X(), x.Y(), x.Z()))
+                    if pj.NbPoints() < 1:
+                        continue
+                    q = pj.NearestPoint()
+                    d = np.array([q.X() - x.X(), q.Y() - x.Y(), q.Z() - x.Z()])
+                    ln = float(np.linalg.norm(d))
+                    ds.append(ln)
+                    if i == 0 and ln > 0:
+                        dirs.append(d / ln)
             except Exception:  # noqa: BLE001, S112 - that partner is not read
                 continue
-        if any(float(np.dot(dirs[i], dirs[j])) < cos_t for i in range(len(dirs)) for j in range(i + 1, len(dirs))):
+            if len(ds) >= 3 and min(ds) > 0 and (max(ds) - min(ds)) <= EVEN_SHARE * float(np.mean(ds)):
+                even = True
+        turn = max((_turn_deg(dirs[i], dirs[j]) for i in range(len(dirs)) for j in range(i + 1, len(dirs))),
+                   default=0.0)
+        if face_is_junction_fillet(TurnFacts(partner_turn_deg=turn, even_partner=even)):
             out.add(k)
+    return out
+
+
+def _width(face, mm: float) -> float:
+    """A face's width in mm: 2 x area / perimeter (a strip's width; a disc's radius)."""
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+
+    g = GProp_GProps()
+    BRepGProp.LinearProperties_s(face, g)
+    per = float(g.Mass())
+    return 2.0 * _area(face) / per * mm if per > 0 else 0.0
+
+
+def _thick_pairs(faces: list, pairs: list[tuple[int, int, float]], mm: float, t_med: float,
+                 adj: dict[tuple[int, int], float]) -> list[tuple[int, int, float]]:
+    """The wall pairs too_thick() calls no plate: each pair's wall, the median, its narrower face's width, and whether
+    it stands alone (neither face shares an edge with a face of another pair: a fillet strip of a bent sheet does)."""
+    paired = {k for q in pairs for k in q[:2]}
+    nbrs: dict[int, set[int]] = {}
+    for i, j in adj:
+        nbrs.setdefault(i, set()).add(j)
+        nbrs.setdefault(j, set()).add(i)
+    widths: dict[int, float] = {}
+    out = []
+    for a, b, t in pairs:
+        alone = not any((nbrs.get(k, set()) - {a, b}) & paired for k in (a, b))
+        if not alone:
+            continue
+        for k in (a, b):
+            if k not in widths:
+                try:
+                    widths[k] = _width(faces[k], mm)
+                except Exception:  # noqa: BLE001 - unread: no width, never too thick
+                    widths[k] = 0.0
+        if too_thick(ThickFacts(thickness_mm=t, median_mm=t_med, width_mm=min(widths[a], widths[b]), alone=alone)):
+            out.append((a, b, t))
     return out
 
 
@@ -472,12 +612,23 @@ def plan(shape, *, mm_per_unit: float) -> Plan:
         return Plan(faces=faces, mm=mm, t_med=t, pairs=[], partners={}, master=set(), rims=set(got.edges),
                     left=set(range(len(faces))), adjacency={}, areas=areas,
                     notes=[f"no wall pairs: {got.why}"])
+    step = SAMPLE_WALLS * t / mm
+    adj = adjacency(faces, step, ADJ_WALLS * t / mm)
+    thick = _thick_pairs(faces, pairs, mm, t, adj)
+    if thick:
+        before = {k for q in pairs for k in q[:2]}
+        pairs = [q for q in pairs if q not in thick]
+        lost = before - {k for q in pairs for k in q[:2]}
+        got.left = sorted(set(got.left) | lost)
+        notes.append(f"{len(thick)} wall pair(s) are thicker than they are wide and joined to no other wall (blocks, "
+                     f"bosses): {len(lost)} face(s) left out of the shell (MIDMESH-7)")
+    if not pairs:
+        return Plan(faces=faces, mm=mm, t_med=t, pairs=[], partners={}, master=set(), rims=set(got.edges),
+                    left=set(range(len(faces))), adjacency={}, areas=areas, notes=notes)
     partners: dict[int, set[int]] = {}
     for a, b, _t in pairs:
         partners.setdefault(a, set()).add(b)
         partners.setdefault(b, set()).add(a)
-    step = SAMPLE_WALLS * t / mm
-    adj = adjacency(faces, step, ADJ_WALLS * t / mm)
     paired = set(partners)
     unpaired_narrow = set(got.edges) | set(got.slivers)
     links: list[tuple[int, int, float]] = []
@@ -596,10 +747,9 @@ def _junctions(p: Plan, nb: dict[int, dict[int, float]], step: float) -> None:
         if total <= 0:
             continue
         touched = set(nb.get(u, {}))
-        if any(p.partners.get(k, set()) & touched for k in touched):
-            continue        # it meets both sides of a wall: that wall's rim (an end face, a bore), not a junction
-        strong = [w for w, ln in share.items() if ln >= BAND_SHARE * total]
-        if len(strong) >= 2:
+        facts = EndFacts(wall_shares=tuple(sorted((ln / total for ln in share.values()), reverse=True)),
+                         meets_both_sides=any(p.partners.get(k, set()) & touched for k in touched))
+        if wall_end_kind(facts) == "junction":
             anchors = set().union(*(master_of(k) for k in nb.get(u, {}) if k in wall))
             if anchors:
                 bands[u] = anchors
@@ -641,7 +791,8 @@ def _junctions(p: Plan, nb: dict[int, dict[int, float]], step: float) -> None:
             if not any((k in bands) or (k in p.master and wall.get(k) != own) for k in labs):
                 continue
             # the partner master's edge across the wall
-            best = None
+            cands: list[tuple[int, object]] = []
+            gaps: list[float] = []
             for h in sorted(p.partners.get(g, set()) & p.master):
                 t_gh = next((t for a, b, t in p.pairs if {a, b} == {g, h}), p.t_med) / p.mm
                 for e2 in _edges_of(p.faces[h]):
@@ -650,10 +801,12 @@ def _junctions(p: Plan, nb: dict[int, dict[int, float]], step: float) -> None:
                     except Exception:  # noqa: BLE001, S112
                         continue
                     dd = min(float(np.linalg.norm(pe - q, axis=1).mean()), float(np.linalg.norm(pe - q[::-1], axis=1).mean()))
-                    if dd <= BRIDGE_WALLS * t_gh and (best is None or dd < best[0]):
-                        best = (dd, h, e2)
-            if best is None:
+                    cands.append((h, e2))
+                    gaps.append(dd / t_gh if t_gh > 0 else math.inf)
+            pick = bridge_choice(gaps)
+            if pick is None:
                 continue
+            best = (gaps[pick], cands[pick][0], cands[pick][1])
             f = bridge_face(e, best[2])
             if f is None:
                 p.notes.append(f"a junction of Face_{g + 1} could not be bridged (MIDMESH-5)")
@@ -858,9 +1011,8 @@ def _junction_point(pr: Probes, x: np.ndarray, anchors: set[int]) -> tuple[np.nd
         return None
     # one row per direction (two pieces of one plate either side of a rib are one plane)
     keep: list[tuple[np.ndarray, float, float]] = []
-    cos_same = math.cos(math.radians(SAME_DEG))
     for r in rows:
-        if not any(float(np.dot(r[0], q[0])) >= cos_same for q in keep):
+        if not any(same_direction(_turn_deg(r[0], q[0])) for q in keep):
             keep.append(r)
     N = np.array([r[0] for r in keep])
     h = np.array([r[1] for r in keep])

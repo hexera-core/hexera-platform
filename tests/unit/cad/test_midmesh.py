@@ -70,6 +70,22 @@ def test_pieces_and_free_edges():
     assert len(mm.free_edges(els)) == 6
 
 
+def test_the_judgement_calls_take_facts_and_return_one_choice():
+    assert mm.choose_master_side(mm.SideFacts(join=(10.0, 30.0), area=(5.0, 1.0))) == 1
+    assert mm.choose_master_side(mm.SideFacts(join=(10.0, 10.2), area=(5.0, 1.0))) == 0
+    assert mm.wall_end_kind(mm.EndFacts(wall_shares=(0.5, 0.5), meets_both_sides=False)) == "junction"
+    assert mm.wall_end_kind(mm.EndFacts(wall_shares=(0.5, 0.5), meets_both_sides=True)) == "rim"
+    assert mm.wall_end_kind(mm.EndFacts(wall_shares=(0.9, 0.1), meets_both_sides=False)) == "rim"
+    assert mm.face_is_junction_fillet(mm.TurnFacts(partner_turn_deg=90.0, even_partner=False))
+    assert not mm.face_is_junction_fillet(mm.TurnFacts(partner_turn_deg=90.0, even_partner=True))
+    assert mm.bridge_choice([3.0, 1.2, 0.9]) == 2 and mm.bridge_choice([2.0]) is None
+    assert mm.same_direction(5.0) and not mm.same_direction(30.0)
+    assert mm.corner_move_ok(1.5) and not mm.corner_move_ok(10.0)
+    assert mm.too_thick(mm.ThickFacts(thickness_mm=12.0, median_mm=3.0, width_mm=8.0))
+    assert not mm.too_thick(mm.ThickFacts(thickness_mm=4.0, median_mm=4.0, width_mm=3.0, alone=False))
+    assert not mm.too_thick(mm.ThickFacts(thickness_mm=3.0, median_mm=3.0, width_mm=40.0))
+
+
 pytest.importorskip("OCP.BRepPrimAPI")
 
 
@@ -92,6 +108,36 @@ def test_angle_plan_takes_one_side_and_no_bands():
 
     p = _plan(sx.l_angle(4.0, 4.0))
     assert len(p.master) == 2 and not p.bands
+
+
+def test_a_rounded_box_keeps_its_walls_paired():
+    # a hollow box with rounded vertical corners: the flat sides also read the inner corners' cylinders, but each has an
+    # even other side, so none is taken for a junction fillet
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    def rounded(x0, y0, z0, x1, y1, z1, r):
+        b = BRepPrimAPI_MakeBox(gp_Pnt(x0, y0, z0), gp_Pnt(x1, y1, z1)).Shape()
+        f = BRepFilletAPI_MakeFillet(b)
+        ex = TopExp_Explorer(b, TopAbs_EDGE)
+        while ex.More():
+            e = TopoDS.Edge_s(ex.Current())
+            pts = mm._edge_samples(e, 2)
+            if abs(pts[0, 0] - pts[1, 0]) < 1e-9 and abs(pts[0, 1] - pts[1, 1]) < 1e-9:
+                f.Add(r, e)
+            ex.Next()
+        return f.Shape()
+
+    outer = rounded(0, 0, 0, 80, 60, 40, 10.0)
+    inner = rounded(3, 3, -1, 77, 57, 41, 7.0)
+    p = _plan(BRepAlgoAPI_Cut(outer, inner).Shape())
+    assert len(p.pairs) >= 8 and abs(p.t_med - 3.0) < 0.1
+    assert len(p.master) >= 8
 
 
 def test_plate_with_hole_keeps_its_hole():
