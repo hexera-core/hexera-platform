@@ -290,7 +290,7 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     solid_zone = str(staged.get("solid_zone") or SOLID_REGION)
     layers = int(staged.get("layers") or 0)
     layer_zones = tuple(str(z) for z in (staged.get("layer_zones") or ()))
-    report: dict = {"plan": staged, "stages": [], "exits": {}, "regions": {}}
+    report: dict = {"plan": staged, "stages": [], "exits": {}, "seconds": {}, "regions": {}}
 
     # the case's own dictionaries, then the surfaces the plan names must actually be there
     from meshpipeline.engines.bodyfit.case_scaffold import write_case_skeleton
@@ -320,7 +320,9 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
             target = ws / "system" / st.dict_name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(st.dict_text)
+        _t0 = time.monotonic()
         rc, text = _run(ws, st.argv, st.log_name(), bashrc=bashrc, timeout=timeout)
+        _secs = round(time.monotonic() - _t0, 1)
         logs[st.name] = text
         if st.name == ZONES_STAGE:
             # READ THE FILE, NOT THE LOG, AND READ IT HERE.
@@ -340,8 +342,14 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
             zf = ws / "constant" / "polyMesh" / "cellZones"
             report["zones"] = (N.cell_zones(zf.read_text(errors="replace")) if zf.exists()
                                else {"why": "the zones stage wrote no constant/polyMesh/cellZones"})
+        # SECONDS ARE PART OF THE RECORD. Corintis require the mesh in under an hour
+        # (2 h absolute), and the body-fitted plate took 17,998 s of VM time across
+        # these 23 stages with no clock on any of them - so the only way to learn
+        # where the five hours went was to watch a second run from the outside and
+        # guess from RSS. One float a stage removes that.
         report["stages"].append({"name": st.name, "argv": list(st.argv), "rc": rc,
-                                 "log": st.log_name()})
+                                 "log": st.log_name(), "seconds": _secs})
+        report["seconds"][st.name] = _secs
         report["exits"][st.name] = rc
         # checkMesh IS REPORTED AND NOT GATED HERE (gates.EXIT_REPORTED_NOT_GATED). It exits
         # non-zero on a mesh with a failed check, and that mesh still exists and is still worth
