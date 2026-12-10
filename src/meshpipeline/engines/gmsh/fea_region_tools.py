@@ -1055,6 +1055,23 @@ def _walk(X: np.ndarray, C: np.ndarray, nb: np.ndarray, t0: int, s: np.ndarray, 
 
 
 # ------------------------------------------------------------------------------------------------ the rebuild
+def _surface_capped(ix: _Ix, hs: np.ndarray) -> np.ndarray:
+    """VER-mark28: a surface node's size is at most its own surface edges' mean - its tets' edges into a coarser
+    inside overstate it, and on a small round (a bolt hole beside a plate) the finer cap then let the new chords sag
+    further off the CAD than the old ones."""
+    if not len(ix.T):
+        return hs
+    E = ix.T[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2)
+    L = np.linalg.norm(ix.X[E[:, 0]] - ix.X[E[:, 1]], axis=1)
+    s, c = np.zeros(len(ix.X)), np.zeros(len(ix.X))
+    np.add.at(s, E.ravel(), np.repeat(L, 2))
+    np.add.at(c, E.ravel(), 1.0)
+    on = c > 0
+    out = np.array(hs, float, copy=True)
+    out[on] = np.minimum(out[on], s[on] / c[on])
+    return out
+
+
 def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray | None, mode: str) -> Callable:
     """The size wanted at any point of the region: from the kept elements' own size at the region's edge, growing
     by GROWTH per layer, to `target` at the core ("finer": never coarser than either; "coarser": up to the target;
@@ -1070,6 +1087,7 @@ def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray
     on_r[ix.C[sel].ravel()] = True
     edge_nodes = np.flatnonzero(on_k & on_r)
     hs, _e = node_sizes(ix.X, ix.C)
+    hs = _surface_capped(ix, hs)
     g = GROWTH - 1.0
     tb = cKDTree(ix.X[edge_nodes]) if len(edge_nodes) else None
     hb = hs[edge_nodes] if len(edge_nodes) else np.zeros(0)

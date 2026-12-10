@@ -271,6 +271,7 @@ def test_a_fill_that_misses_the_kept_faces_is_made_again_on_an_even_edge(loaded,
             return "the new elements do not meet the kept ones face to face (3 of 900 boundary triangles ...)"
         return real(m, c, rr, **kw)
     monkeypatch.setattr(RT, "_rebuild", flaky)
+    monkeypatch.setattr(RT, "_hold_at", lambda *a, **k: -1.0)               # the note of the retried fill itself
     res = RT.apply_tool(mesh, cad, "remesh_size", {"region": reg, "core": core, "size_mm": 1.0})
     assert len(calls) >= 2 and calls[1] >= calls[0]
     assert res.ok and res.frozen_ok, res.note
@@ -333,7 +334,11 @@ def test_a_finer_size_is_never_coarser_than_any_old_node_round_it(loaded):
     hs, _e = node_sizes(ix.X, ix.C)
     nodes = np.unique(ix.C[rows].ravel())
     size = RT._sizing(ix, sel, 1.0, None, "finer")                     # a target far above every old size
-    assert (size(ix.X[nodes]) <= hs[nodes] * (1 + 1e-9)).all()
+    capped = RT._surface_capped(ix, hs)
+    assert (capped <= hs).all()
+    on_surf = np.intersect1d(nodes, np.unique(ix.T.ravel()))
+    assert len(on_surf) and (capped[on_surf] < hs[on_surf]).any()       # surface nodes: their surface edges' size
+    assert (size(ix.X[nodes]) <= capped[nodes] * (1 + 1e-9)).all()
 
 
 def test_the_wall_is_measured_where_it_was_marked(loaded, monkeypatch):
