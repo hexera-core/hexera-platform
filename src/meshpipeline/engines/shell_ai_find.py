@@ -573,7 +573,7 @@ BOX_GROW = 4
 #: are one junction region
 JUNCTION_NODES = 3
 #: a junction region is not grown past this many elements
-JUNCTION_MAX = 900
+JUNCTION_MAX = 400
 
 
 def _layers(conn, node_el, seed, k: int, allowed=None) -> set[int]:
@@ -627,6 +627,25 @@ def _box(core: list[int], members: np.ndarray, flag, X, C, N, A, conn, node_el, 
         ring = _layers(conn, node_el, sel, 1, allowed) - sel
         if not any(flag[e] for e in ring):
             break
+    return _tidy(sel, set(core), allowed, conn)
+
+
+def _tidy(sel: set[int], keep: set[int], allowed: set[int], conn) -> set[int]:
+    """A box's outline made clean, the way a person's box ends on mesh lines: notches filled (an element sharing two
+    or more edges with the box joins it) and spikes cut (an element sharing at most one edge leaves it, unless
+    flagged), a few rounds."""
+    edges_of = {e: {tuple(sorted((c[k], c[(k + 1) % len(c)]))) for k in range(len(c))}
+                for e in allowed for c in [conn[e]]}
+    for _ in range(3):
+        box_edges: dict[tuple, int] = {}
+        for e in sel:
+            for ed in edges_of[e]:
+                box_edges[ed] = box_edges.get(ed, 0) + 1
+        near = {e for e in allowed if e not in sel and sum(1 for ed in edges_of[e] if ed in box_edges) >= 2}
+        spikes = {e for e in sel - keep if sum(1 for ed in edges_of[e] if box_edges.get(ed, 0) > 1) <= 1}
+        if not near and not spikes:
+            break
+        sel = (sel | near) - spikes
     return sel
 
 
@@ -668,44 +687,31 @@ def build_regions(*, flag, bad, conn, node_el, edges, X, C, N, A, patch, labels,
             for piece in _split_big(cl, X, C, N, A, conn, node_el, med):
                 sel = _box(piece, members, flag, X, C, N, A, conn, node_el, med)
                 out.append({"kind": "box", "els": sel, "core": sorted(e for e in sel if left[e])})
-    # junctions: neighbouring regions on different faces, both flagged along the line they share
+    # junctions: two regions on neighbouring faces, both flagged along the line they share, become one (in pairs,
+    # strongest shared line first, each region in one junction at most: a junction is one line between two faces)
     node_sets = [{v for e in r["els"] for v in conn[e]} for r in out]
     flag_nodes = [{v for e in r["core"] for v in conn[e]} for r in out]
-    parent = list(range(len(out)))
-
-    def root(a: int) -> int:
-        while parent[a] != a:
-            parent[a] = parent[parent[a]]
-            a = parent[a]
-        return a
+    pairs = []
     for i in range(len(out)):
         if out[i]["kind"] in ("hole", "slit"):
             continue
         for j in range(i + 1, len(out)):
             if out[j]["kind"] in ("hole", "slit"):
                 continue
-            pi = {int(patch[e]) for e in out[i]["els"]}
-            pj = {int(patch[e]) for e in out[j]["els"]}
-            if pi == pj:
+            if {int(patch[e]) for e in out[i]["els"]} == {int(patch[e]) for e in out[j]["els"]}:
                 continue
-            shared = node_sets[i] & node_sets[j]
-            if len(shared & flag_nodes[i] & flag_nodes[j]) < JUNCTION_NODES:
-                continue
-            ri, rj = root(i), root(j)
-            size = sum(len(out[k]["els"]) for k in range(len(out)) if root(k) in (ri, rj))
-            if ri != rj and size <= JUNCTION_MAX:
-                parent[max(ri, rj)] = min(ri, rj)
-    groups: dict[int, list[int]] = {}
-    for i in range(len(out)):
-        groups.setdefault(root(i), []).append(i)
+            shared = len(node_sets[i] & node_sets[j] & flag_nodes[i] & flag_nodes[j])
+            if shared >= JUNCTION_NODES and len(out[i]["els"]) + len(out[j]["els"]) <= JUNCTION_MAX:
+                pairs.append((-shared, i, j))
+    used: set[int] = set()
     merged = []
-    for _r, ids in sorted(groups.items()):
-        if len(ids) == 1:
-            merged.append(out[ids[0]])
+    for _neg, i, j in sorted(pairs):
+        if i in used or j in used:
             continue
-        els = set().union(*(out[k]["els"] for k in ids))
-        core = sorted(set().union(*(set(out[k]["core"]) for k in ids)))
-        merged.append({"kind": "junction", "els": els, "core": core})
+        used |= {i, j}
+        merged.append({"kind": "junction", "els": out[i]["els"] | out[j]["els"],
+                       "core": sorted(set(out[i]["core"]) | set(out[j]["core"]))})
+    merged += [r for k, r in enumerate(out) if k not in used]
     for r in merged:
         r["els"] = sorted(r["els"])
         r["faces"] = sorted({labels[e] for e in r["els"]})

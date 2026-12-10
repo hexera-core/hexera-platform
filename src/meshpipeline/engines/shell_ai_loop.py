@@ -81,13 +81,44 @@ class ToolBox(Protocol):
     def region_from_box(self, mesh: ShellMesh, centre_xyz, u_dir, half_u_mm: float, half_v_mm: float) -> Any: ...
 
 
+#: tool arguments the code sets and the model is not offered: `corners` (from four_sided_area) and `cross_features`
+#: (off until the tools keep a feature line as a mesh line when they cross it)
+HIDDEN_ARGS = ("corners", "cross_features")
+
+
+def menu_of(tools: dict) -> dict:
+    """The model's menu from REGION_TOOLS: no runner, no code-set argument."""
+    out = {}
+    for k, v in tools.items():
+        spec = {kk: vv for kk, vv in v.items() if kk != "run"}
+        if isinstance(spec.get("args"), dict):
+            spec["args"] = {a: x for a, x in spec["args"].items() if a not in HIDDEN_ARGS}
+        out[k] = spec
+    return out
+
+
 class RegionToolBox:
     """The real hands: engines/gmsh/shell_region_tools."""
 
     def __init__(self) -> None:
         from meshpipeline.engines.gmsh import shell_region_tools as RT
         self._rt = RT
-        self.menu = {k: {kk: vv for kk, vv in v.items() if kk != "run"} for k, v in RT.REGION_TOOLS.items()}
+        self.menu = menu_of(RT.REGION_TOOLS)
+
+    def four_sided(self, mesh, cad, ids):
+        """(region, corners, note) of the clean four-sided area the tools helper finds round `ids`; (None, None,
+        reason) when there is none."""
+        fn = getattr(self._rt, "four_sided_area", None)
+        if fn is None:
+            return None, None, "no four-sided-area helper"
+        try:
+            got = fn(mesh, cad, pick=self._rt.region_from_elements(ids))
+        except Exception as exc:  # noqa: BLE001
+            return None, None, f"the four-sided-area helper raised {type(exc).__name__}"
+        if isinstance(got, str):
+            return None, None, got
+        region, corners = got
+        return region, list(corners), str(getattr(got, "left_out", "") or "")
 
     def apply(self, mesh, cad, name, args):
         return self._rt.apply_tool(mesh, cad, name, args)
@@ -384,8 +415,19 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
         area, area_note = _area(mesh, f, region, dec, tb)
         if area_note:
             ev["area_note"] = area_note
+        region_obj = tb.region_from_elements(area)
+        extra_args: dict = {}
+        if dec.tool == "remesh_rows" and hasattr(tb, "four_sided"):
+            # rows need a clean four-sided area: the tools helper finds it round the chosen one, with its corners
+            fs_region, corners, fs_note = tb.four_sided(mesh, cad, area)
+            if fs_region is not None:
+                region_obj, extra_args = fs_region, {"corners": corners}
+                area = _ids(fs_region)
+                ev["four_sided"] = {"elements": len(area), "note": fs_note}
+            else:
+                ev["four_sided"] = {"none": fs_note}
         try:
-            res = tb.apply(mesh, cad, dec.tool, _tool_args(dec, tb, tb.region_from_elements(area), f.holes))
+            res = tb.apply(mesh, cad, dec.tool, {**_tool_args(dec, tb, region_obj, f.holes), **extra_args})
         except Exception as exc:  # noqa: BLE001 - the hands never raise by contract; a broken one is an undo
             res = None
             ev["tool"] = {"ok": False, "note": f"the tool raised {type(exc).__name__}"}
