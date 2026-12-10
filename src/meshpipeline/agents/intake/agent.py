@@ -1313,7 +1313,11 @@ def _declare_nothing_block(engine: str, purpose: str) -> str:
     try:
         spec = get_spec(engine)
     except Exception:
-        #: an engine the registry does not know is not this turn's problem to report
+        #: An engine the registry does not know is not this turn's problem to report to a user.
+        #: Logged all the same: if an engine is ever renamed this ruling stops firing, and the
+        #: only other symptom is a customer being asked to drop patches again.
+        logger.warning("intake: no spec for engine %r, so the no-boundary ruling was not "
+                       "considered", engine)
         return ""
     if not spec.takes_no_boundary_declaration(purpose or ""):
         return ""
