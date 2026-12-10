@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import bisect
 import contextlib
+import copy
 import functools
 import json
 import logging
@@ -2788,6 +2789,192 @@ def _quality_passes(out: tuple[ShellMesh, dict], requirements: dict | None, *, b
     return mesh2, applied2
 
 
+#: SHMESH-176: THE FINISHED MESHES ARE JUDGED, NOT A PROXY. SHMESH-149's guard chose between the feature mesh and the
+#: plain one before the quality passes had run, by its limit lines and an irregular-node ratio: on lv_boss the feature
+#: mesh (0.9% triangles) was thrown away in 4 of 6 runs for one sliver at a hole's rim and a 2.7% mesh delivered; on
+#: bracket_slots a feature mesh with more triangles, 5 of them in knots, passed it. Now each candidate - the feature
+#: mesh, the plain one (SR.plain), and the better of those again with the band repair off (SHMESH-164b) where the band
+#: offered the repair any quad - is made whole and finished (the quality passes), and the one the eye reads better is
+#: kept (_judge_better): the hard gates first (valid, every hole on its CAD line; fewer past the solver's own limits;
+#: nothing past the user's outer limits unless the other is past one too), then fewer triangles, fewer triangles in
+#: knots, fewer irregular inside nodes, fewer elements past the outer limits. Off: SHMESH-149's guard, as before
+JUDGE_FINISHED = True
+#: ... triangle counts within JUDGE_TRI_TIE, or JUDGE_TRI_TIE_SHARE of the elements (the larger), are a tie
+JUDGE_TRI_TIE = 2
+JUDGE_TRI_TIE_SHARE = 0.001
+#: ... irregular inside nodes per 100 elements within JUDGE_IRR_TIE are a tie
+JUDGE_IRR_TIE = 0.05
+#: ... a further candidate starts only while the time left in the part's limit covers JUDGE_TIME times what the first
+#: candidate took (the part's outer stop is a safety net, never the judge: every lab part has the room)
+JUDGE_TIME = 1.3
+#: (set while mesh_shell judges: the forked runs leave the feature guard to it)
+_JUDGING: list = [False]
+
+
+def _finished(brep, record, *, mm_per_unit, log, target, correction, requirements, allowed) -> tuple[ShellMesh, dict]:
+    """SHMESH-176: one candidate made whole (mesh_shell's forked runs) and finished (SHMESH-100's quality passes)."""
+    out = _mesh_shell_watched(brep, record, mm_per_unit=mm_per_unit, log=log, target=target, correction=correction,
+                              requirements=requirements, allowed=allowed)
+    # SHMESH-100: the time left under the run's limit goes to the figures past their limits
+    return _quality_passes(out, requirements, brep=brep, mm_per_unit=mm_per_unit,
+                           mids={m["id"]: m for m in (record or {}).get("mids") or []})
+
+
+def _mend_finished(got: tuple[ShellMesh, dict], requirements: dict | None) -> tuple[ShellMesh, dict]:
+    """SHMESH-176: a finished mesh's triangles past a limit mended where they lie (shell_repair.mend_spots), the mesh
+    measured again as the quality passes measure it, and the places told."""
+    import dataclasses
+
+    from meshpipeline.engines import shell_repair as REP
+    from meshpipeline.engines.gmsh import shell_quality_passes as QP
+
+    mesh, applied = got
+    if not (REP.MEND_SPOTS and requirements and len(mesh.trias)):
+        return got
+    try:
+        nq = len(mesh.quads)
+        Q, T, qf, tf, src, spots = REP.mend_spots(mesh.xyz, mesh.quads, mesh.trias, list(mesh.mid[:nq]),
+                                                  list(mesh.mid[nq:]), SR.limits_in_force(requirements))
+        if not spots:
+            return got
+        idx = np.asarray(src, dtype=np.int64)
+        def pick(a):
+            return None if a is None else np.asarray(a)[idx]
+
+        back: dict[int, list[int]] = {}
+        for new_i, old_i in enumerate(src):
+            back.setdefault(int(old_i), []).append(new_i)
+        groups = {k: np.asarray(sorted({n_ for o_ in np.asarray(v).tolist() for n_ in back.get(int(o_), [])}),
+                                dtype=np.int64) for k, v in (mesh.groups or {}).items()}
+        mended = dataclasses.replace(mesh, quads=Q, trias=T, wall=pick(mesh.wall), mid=qf + tf,
+                                     part=[mesh.part[i] for i in src], groups=groups, varies=pick(mesh.varies),
+                                     zoffs=pick(mesh.zoffs), notes=list(mesh.notes))
+        state = QP._measure(mended, applied, requirements)
+        was = QP._measure(mesh, applied, requirements)["q"]
+
+        def solver_n(q_: dict) -> int:
+            return int(sum(int(v) for v in (q_.get("nastran_past") or {}).values()))
+
+        if (was.get("valid", True) and not state["q"].get("valid", True)) or solver_n(state["q"]) > solver_n(was):
+            logger.info("shell mesh: the spot mend was refused (it left the mesh worse on validity or the solver)")
+            return got
+        out = copy.deepcopy(applied)
+        q = out.setdefault("quality", {})
+        q.update(state["q"])
+        sizing = out.get("sizing") or {}
+        q["per_face"] = shell_quality.per_face(mended, sizing.get("low_mm"), sizing.get("high_mm"),
+                                               aims=SR.limits_in_force(requirements).aims)
+        if state["rep"] is not None:
+            out["requirements"] = state["rep"]
+        q["spots_mended"] = {"rule": "SHMESH-176", "n": len(spots), "at_mm": spots[:20]}
+        mended.notes.append(f"{len(spots)} element(s) past a limit were mended where they lay (cut again with the "
+                            f"element beside them) at {', '.join(str(s) for s in spots[:5])} mm (SHMESH-176).")
+        return mended, out
+    except Exception as exc:  # noqa: BLE001 - a mend never costs the mesh: the mesh as finished stands
+        logger.info("shell mesh: the spot mend failed (%s)", exc)
+        return got
+
+
+def _judge_figures(mesh: ShellMesh, applied: dict, requirements: dict | None) -> dict:
+    """SHMESH-176: a finished candidate's gates (invalid, past the solver's limits, past the user's outer limits) and
+    what the eye sees of it (SF.look_figures at the user's global size)."""
+    invalid, solver = _past(applied)
+    rows = (applied.get("requirements") or {}).get("rows") or []
+    outer = sum(int(r.get("beyond") or 0) for r in rows if str(r.get("field", "")).startswith("limit:"))
+    size = ((requirements or {}).get("sizes") or {}).get("global_mm")
+    return {"invalid": int(invalid), "solver_past": int(solver), "outer_past": int(outer),
+            **SF.look_figures(mesh, float(size) if size else None)}
+
+
+def _judge_better(a: dict, b: dict) -> str | None:
+    """SHMESH-176: why finished candidate `a` reads better than `b` (their _judge_figures), or None."""
+    if a["invalid"] != b["invalid"]:
+        return "a valid mesh, every hole on its CAD line" if a["invalid"] < b["invalid"] else None
+    if a["solver_past"] != b["solver_past"]:
+        return "fewer elements past the solver's own limits" if a["solver_past"] < b["solver_past"] else None
+    if (a["outer_past"] > 0) != (b["outer_past"] > 0):
+        return "nothing past your outer limits" if not a["outer_past"] else None
+    tie = max(float(JUDGE_TRI_TIE), JUDGE_TRI_TIE_SHARE * max(a["elements"], b["elements"]))
+    if abs(a["trias"] - b["trias"]) > tie:
+        return "fewer triangles" if a["trias"] < b["trias"] else None
+    if a["knots"] != b["knots"]:
+        return "fewer triangles in knots" if a["knots"] < b["knots"] else None
+    if abs(a["irregular_per100"] - b["irregular_per100"]) > JUDGE_IRR_TIE:
+        return "fewer irregular nodes" if a["irregular_per100"] < b["irregular_per100"] else None
+    if a["trias"] != b["trias"]:
+        return "fewer triangles" if a["trias"] < b["trias"] else None
+    if a["outer_past"] != b["outer_past"]:
+        return "fewer elements past your outer limits" if a["outer_past"] < b["outer_past"] else None
+    return None
+
+
+def _judged(first: tuple[ShellMesh, dict], brep, record, *, took: float, requirements: dict, **kw
+            ) -> tuple[ShellMesh, dict]:
+    """SHMESH-176: the finished feature mesh `first` (made in `took` seconds) set against the finished plain one, and
+    the better of them against itself made with the band repair off; the one the eye reads better is kept, and every
+    candidate's figures recorded (quality.judge)."""
+    from meshpipeline.engines import shell_repair as REP
+
+    cf = ((first[1].get("quality") or {}).get("structure") or {}).get("clean_free") or {}
+    rec: dict[str, Any] = {"rule": "SHMESH-176", "candidates": [], "not_made": []}
+    # (each candidate: its name, the mesh, its figures, and how it is made - requirements, band repair, #435's steps)
+    cands: list[tuple[str, tuple, dict, tuple]] = []
+    best = [0]
+
+    def add(name: str, got: tuple, how: tuple) -> None:
+        got = _mend_finished(got, requirements)
+        fig = _judge_figures(got[0], got[1], requirements)
+        cands.append((name, got, fig, how))
+        rec["candidates"].append({"mesh": name, **fig, "mended": int(
+            ((got[1].get("quality") or {}).get("spots_mended") or {}).get("n") or 0)})
+        if len(cands) > 1:
+            why = _judge_better(fig, cands[best[0]][2])
+            if why:
+                best[0], rec["why"] = len(cands) - 1, why
+
+    def another(name: str, how: tuple) -> None:
+        global FORCE_CLASSIC
+        left = float(_CLOCK["t0"]) + float(_CLOCK["allowed"]) - time.monotonic() - TIME_MARGIN_S
+        if left < JUDGE_TIME * took:
+            rec["not_made"].append({"mesh": name, "why": "no time left in the part's limit for a whole mesh more"})
+            return
+        req, band, classic = how
+        band_was, classic_was = REP.REPAIR_BAND, FORCE_CLASSIC
+        _CLOCK.update(t0=time.monotonic(), base=left, allowed=left)
+        REP.REPAIR_BAND = band
+        FORCE_CLASSIC = classic
+        try:
+            got = _finished(brep, record, requirements=req, allowed=left, **kw)
+        except Exception as exc:  # noqa: BLE001 - a candidate not made: the ones made stand
+            rec["not_made"].append({"mesh": name, "why": f"{type(exc).__name__}: {str(exc)[:160]}"})
+            return
+        finally:
+            REP.REPAIR_BAND, FORCE_CLASSIC = band_was, classic_was
+        add(name, got, how)
+
+    band_on = bool(REP.REPAIR_BAND)
+    add("with the feature steps" if cf.get("features_tried") else "as made", first,
+        (requirements, band_on, bool(FORCE_CLASSIC)))
+    if cf.get("features_tried"):
+        another("without the feature steps", (SR.plain(requirements), band_on, bool(FORCE_CLASSIC)))
+    if CLASSIC_CHECK and not FORCE_CLASSIC:
+        # (SHMESH-36's mesh made with #435's steps alone, finished too: on lv_opening it has no triangle in a knot
+        # where the feature mesh has 11)
+        another("#435's steps", (requirements, band_on, True))
+    name_b, got_b, _fig, how_b = cands[best[0]]
+    offered = int(((got_b[1].get("quality") or {}).get("repaired") or {}).get("band_offered") or 0)
+    if band_on and offered:
+        another(name_b + ", band repair off", (how_b[0], False, how_b[2]))
+    best = best[0]
+    rec["kept"] = cands[best][0]
+    rec.setdefault("why", "the first candidate reads as well or better" if len(cands) > 1 else "one candidate")
+    if not rec["not_made"]:
+        del rec["not_made"]
+    out = cands[best][1]
+    out[1].setdefault("quality", {})["judge"] = rec
+    return out
+
+
 def mesh_shell(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log: list | None = None,
                target: dict | None = None, correction: float = 1.0,
                requirements: dict | None = None) -> tuple[ShellMesh, dict]:
@@ -2823,12 +3010,15 @@ def mesh_shell(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log:
     # SHMESH-21b: the whole meshes the forked runs make are kept in hand here; the best is delivered at the stop
     with tempfile.TemporaryDirectory(prefix="shell_best_") as bdir:
         _SO_FAR.update(dir=bdir if BEST_SO_FAR else None, mine=None, file=None, label="the first path", t0=time.time())
+        _JUDGING[0] = bool(JUDGE_FINISHED and FEATURE_GUARD and requirements)
         try:
-            out = _mesh_shell_watched(brep, record, mm_per_unit=mm_per_unit, log=log, target=target,
-                                      correction=correction, requirements=requirements, allowed=allowed)
-            # SHMESH-100: the time left under the run's limit goes to the figures past their limits
-            out = _quality_passes(out, requirements, brep=brep, mm_per_unit=mm_per_unit,
-                                  mids={m["id"]: m for m in (record or {}).get("mids") or []})
+            kw_ = {"mm_per_unit": mm_per_unit, "log": log, "target": target, "correction": correction}
+            t_j = time.monotonic()
+            out = _finished(brep, record, requirements=requirements, allowed=allowed, **kw_)
+            if _JUDGING[0]:
+                # SHMESH-176: the finished candidates judged by what the eye sees
+                out = _judged(out, brep, record, took=time.monotonic() - t_j, requirements=requirements,
+                              **{**kw_, "log": None})
             out[1].setdefault("quality", {})["clock"] = _clock_view()
             if _CLOCK.get("first_s") and int(_CLOCK.get("built") or 0) >= RATE_MIN_ELEMENTS:
                 # (SHMESH-21e: this part's measured rate prices its next mesh in this run)
@@ -2842,6 +3032,7 @@ def mesh_shell(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, log:
             got[1].setdefault("quality", {})["clock"] = _clock_view()
             return got
         finally:
+            _JUDGING[0] = False
             _SO_FAR.update(dir=None, mine=None, file=None, label="the first path")
             _CLOCK.update(t0=None, base=None, allowed=None, outer=None)
 
@@ -3913,7 +4104,8 @@ def _mesh_shell_timed(brep: Path | str, record: dict, *, mm_per_unit: float = 1.
     mesh, applied, past_n = _yield_both(brep, record, mm_per_unit=mm_per_unit, log=log, target=target,
                                         correction=correction, requirements=requirements)
     standing = _standing(applied, past_n)
-    if not (requirements and CLASSIC_CHECK and (standing[0] or standing[2])):
+    if not (requirements and CLASSIC_CHECK and (standing[0] or standing[2])) or _JUDGING[0]:
+        # (SHMESH-176: while mesh_shell judges, #435's mesh is one of its finished candidates instead)
         _record_short_edge(brep, mm_per_unit, mesh, applied)
         return mesh, applied
     this = _candidate("this PR's steps (SHMESH-27..35)", mesh, applied, past_n)
@@ -5169,6 +5361,12 @@ def _guarded_path(brep: Path | str, record: dict, *, mm_per_unit: float = 1.0, l
                 # were meshed again as triangles, the part is meshed as before - the last resort, recorded
                 raise _WholeRefused({"why": {"its delivered mesh was invalid after the triangle repair": 1},
                                      "past": int(_past(got_w[1])[1]), "valid": q_w.get("valid")})
+            if FEATURE_GUARD and _FEAT_TRIED[0] and not _FEAT_OFF_NOW[0] and requirements and _JUDGING[0]:
+                # SHMESH-176: the feature mesh is set against the plain one only once both are finished (mesh_shell's
+                # judge): here it is only marked as made with the feature steps
+                got_w[1].setdefault("quality", {}).setdefault("structure", {}).setdefault("clean_free", {})[
+                    "features_tried"] = True
+                return got_w
             guard_time = _affords(GUARD_TIME * (time.monotonic() - t_w0))
             if FEATURE_GUARD and _FEAT_TRIED[0] and not _FEAT_OFF_NOW[0] and requirements and not guard_time:
                 # (SHMESH-149: no time left for the second mesh in the part's limit - the feature mesh stands, said)
@@ -8258,6 +8456,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         else np.zeros(0, dtype=bool)
     lim = shell_quality.with_protect(lim, held_faces, np.unique(Q[held_q]).tolist() if len(Q) else ())
     repaired = {"moved": 0, "repaired": 0}
+    shell_repair.BAND_OFFERED[0] = 0        # (SHMESH-176: what the band alone offers this mesh's repair)
     merged = 0
     if COLLAPSE_SHORT:
         # SHMESH-12: an edge under the floor, far shorter than its elements' others, is a CAD sliver: one node
@@ -9116,7 +9315,7 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
     quality["varied_wall_elements"] = varied
     quality["offset_elements"] = offset
     quality["split"] = split
-    quality["repaired"] = repaired          # (SHMESH-83)
+    quality["repaired"] = {**repaired, "band_offered": int(shell_repair.BAND_OFFERED[0])}   # (SHMESH-83, 176)
     quality["relaxed_nodes"] = relaxed
     quality["merged_nodes"] = merged
     stepped = {r_: n_ for r_ in FACE_LADDER if (n_ := sum(1 for v_ in rungs.values() if v_ == r_))}

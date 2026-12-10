@@ -565,6 +565,33 @@ def guard_words(feat_mesh, plain_mesh) -> str | None:
     return None
 
 
+#: SHMESH-176: a triangle is in a knot when at least KNOT_OTHERS other triangles have their centres within KNOT_SIZES
+#: element sizes of its own (what the eye reads as a cluster of triangles, not a lone one)
+KNOT_SIZES = 2.0
+KNOT_OTHERS = 2
+
+
+def look_figures(mesh, size_mm: float | None = None) -> dict:
+    """SHMESH-176: what the eye sees of a finished shell mesh - its triangles, the triangles in knots (KNOT_SIZES,
+    KNOT_OTHERS; the element size `size_mm`, else the median edge), and its irregular inside nodes per 100 elements."""
+    Q = np.asarray(mesh.quads, dtype=np.int64).reshape(-1, 4)
+    T = np.asarray(mesh.trias, dtype=np.int64).reshape(-1, 3)
+    xyz = np.asarray(mesh.xyz, dtype=float)
+    knots = 0
+    if len(T) > KNOT_OTHERS:
+        size = float(size_mm or 0.0)
+        if size <= 0.0:
+            E = Q if len(Q) else T
+            size = float(np.median(np.linalg.norm(xyz[E] - xyz[np.roll(E, -1, axis=1)], axis=2)))
+        from scipy.spatial import cKDTree
+
+        c = xyz[T].mean(axis=1)
+        near = cKDTree(c).query_ball_point(c, KNOT_SIZES * size, return_length=True)
+        knots = int((np.asarray(near) > KNOT_OTHERS).sum())
+    return {"elements": int(len(Q) + len(T)), "trias": int(len(T)), "knots": knots,
+            "irregular_per100": round(irregular_per100(mesh), 3)}
+
+
 # ------------------------------------------------------------------ applied in the quad route's child process
 
 def _point_node(gmsh, p: int) -> tuple[int, np.ndarray]:
