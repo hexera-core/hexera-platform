@@ -38,6 +38,11 @@ import numpy as np
 
 from meshpipeline.engines.shell_mesh import ShellMesh
 
+#: SHMESH-21j: the clean-up steps' work, counted as it is done (a pass of the relaxing, a triangle walked, a cap tried,
+#: a mend candidate judged). The shell mesh's beat reads it: a step that stops counting has stalled, one counting far
+#: slower than it did before is crawling - either is stopped and named, and the mesh goes on without it
+TICK = [0]
+
 
 def _cross(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """np.cross for 3-vectors (any leading shape, broadcast), written out: the same multiplications and subtractions
@@ -921,6 +926,7 @@ def relax_past(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray, movable: n
         changed = 0
         todo = cand.tolist()
         while todo:
+            TICK[0] += 1
             taken: list[int] = []
             used: set[int] = set()
             rest: list[int] = []
@@ -1112,6 +1118,7 @@ def flip_past_trias(xyz: np.ndarray, trias: np.ndarray, t_face: list[int], *, ro
     # SHMESH-89c: under the user's lines (the per-line rule on), a swap is held to SHMESH-89's order line by line
     sev = line_groups(limits)["severe"] if FLIP_SEVERE and PER_LINE and limits.aims else None
     for _ in range(rounds):
+        TICK[0] += 1
         if len(T) and limits.aims:
             # SHMESH-25: and a triangle past one of the user's limits in force
             tm = tria_measures(xyz, T, extra=True)
@@ -1383,6 +1390,7 @@ def walk_trias(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray, q_face: li
                     out_n += near_outer(xyz, np.array(rows_, dtype=np.int64), limits).sum(axis=0)
             return out_n
     for start in range(base, base + len(trias)):
+        TICK[0] += 1
         if start not in elems:
             continue
         f0 = face[start]
@@ -1509,6 +1517,7 @@ def pair_trias(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray, t_face: li
         missed_p = line_missed(xyz, quads, trias, limits) if EDGE_REASON else None
         e_cols = edge_cols(limits) if EDGE_REASON else np.zeros(0, dtype=np.int64)
     for r in order:
+        TICK[0] += 1
         i, j = cand_t[r]
         if i in used or j in used:
             continue
@@ -1618,6 +1627,7 @@ def absorb_caps(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray, q_face: l
         # 334-part board a bent bracket's deck was invalid for one duplicated element, made here)
         have = {tuple(sorted(x)) for x in conn}
         for i in caps:
+            TICK[0] += 1
             ki = len(Q) + i
             if ki in dead:
                 continue
@@ -1661,7 +1671,10 @@ def absorb_caps(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray, q_face: l
                     continue
                 if limits.aims and sum(_aim_one(xyz, el, limits) for el in cut) > before_aim:
                     continue
-                if any(len(set(el)) != len(el) or tuple(sorted(el)) in have - {tuple(sorted(c)), tuple(sorted(e))}
+                # (asked of `have` itself: `have - {...}` copied the whole set for every element tried - on a
+                # 116k-element assembly this step ran for many minutes)
+                pair_k = (tuple(sorted(c)), tuple(sorted(e)))
+                if any(len(set(el)) != len(el) or (tuple(sorted(el)) in have and tuple(sorted(el)) not in pair_k)
                        for el in cut):
                     continue        # (SHMESH-51o54: a corner twice, or the corners of an element already there)
                 key = (len(cut), -min(_least_angle(xyz, el) for el in cut))
@@ -1983,6 +1996,7 @@ def mend(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray, q_face: list[int
     done = {"merged": 0, "recut": 0, "moved": 0}
     X = xyz.copy()
     for _round in range(rounds):
+        TICK[0] += 1
         got = _mend_round(X, Q, T, qf, tf, node_kind, node_edge, vertex_edges, limits, quads_too, triangles_too,
                           done, edges, suppress, movable, project, hard_long, short_gate)
         if got is None:
@@ -2439,7 +2453,9 @@ def _mend_round(xyz, Q, T, qf, tf, node_kind, node_edge, vertex_edges, limits, q
         batch = _judge_batch(xyz, cands, conn, face, cost, worst_now, lines_now, near_now, band_now, protect, band,
                              nq_c, nt_c, na_q, na_t, held_new, lines_new_q, lines_new_t, near_new_q, near_new_t,
                              band_new_q, band_new_t, nrm_new_q, nrm_new_t, long_reason)
+    TICK[0] += 1
     for ci, (e, touched, new, _kind, _block, _move) in enumerate(cands if batch is None else ()):
+        TICK[0] += 1
         before = int(cost[list(touched)].sum())
         after, least, ok = 0, 180.0, True
         worst_after = np.zeros(worst_now.shape[1])
@@ -2622,6 +2638,7 @@ def _mend_round(xyz, Q, T, qf, tf, node_kind, node_edge, vertex_edges, limits, q
         return delta
 
     for _gain, _n, _least, _e, ci in sorted(ranked):
+        TICK[0] += 1
         _e2, touched, new, kind, block, move = cands[ci]
         if block & used:
             continue

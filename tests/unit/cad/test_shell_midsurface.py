@@ -983,7 +983,7 @@ def test_an_extraction_past_its_deadline_is_stopped_and_the_part_meshed_solid(mo
     path = sf.write_step(sf.flat_plate(2.0), tmp_path / "p.step")
     rec = ms.extract_file(path, tmp_path / "o", mm_per_unit=1.0, deadline_s=1.0)
     assert seen["entry"] == ms.EXTRACT_ENTRY and seen["deadline"] == 1.0 and seen["path"] == str(path)
-    assert rec["bodies"][0]["verdict"] == "solid" and "ran past 1 s" in rec["bodies"][0]["why"]
+    assert rec["bodies"][0]["verdict"] == "solid" and rec["bodies"][0]["why"] == ms.whole_part_out_of_time(1.0)
     assert (tmp_path / "o" / ms.RECORD_FILE).exists() and (tmp_path / "o" / ms.SURFACE_FILE).exists()
     t0 = _time.time()
     assert real("tests.shell_fixtures:sleep_for", {"seconds": 60.0}, 1.0) == ("timeout", None)

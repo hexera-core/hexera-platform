@@ -28,10 +28,23 @@ RULE = "RUN-4"
 #: Every VM this route starts carries this label, so an operator finds them all.
 LABEL = "mesh-bigjob"
 
-#: How long past the run's own timeout the mesh container may run on the VM before the VM stops it (the
-#: pull, the upload of the input and the hand-back of the result fit in it); under LIFETIME_MARGIN_S, so the
-#: VM ends itself well before Compute Engine's lifetime limit would.
+#: How long past its wall the mesh container may run on the VM before the VM stops it (the pull, the upload of
+#: the input and the hand-back of the result fit in it); under LIFETIME_MARGIN_S, so the VM ends itself well
+#: before Compute Engine's lifetime limit would.
 CONTAINER_MARGIN_S = 1800
+#: THE VM STOPS A MESH ONLY AT THE MACHINE'S WALL (RUN-4, contracts/native_time.VM_WALL_S: a VM has no wall, this
+#: is the backstop for a mesher that never ends), never at the run's own timeout. The run's timeout is the
+#: mesher's to read (TIMEOUT): a mesher with a share of the run's clock (TIME-tmp1) plans to it and hands over on
+#: it, and the hex core runs its routes to their end while they progress (INT-tmp48). The VM used to stop the
+#: container at the run's timeout + CONTAINER_MARGIN_S: a true-size propeller's hex core, still working in its
+#: second wrap 55 minutes in, was killed with no result (dev-areen job 4ee9e54f, 10 Dec: the timing fits a 27-minute
+#: share), and the job ended on "the service failed to take the job".
+RULE_WALL = "RUN-4"
+#: How the container ended, when it wrote no result of its own: said in its place (`vm_ended`), so the worker
+#: reads it at once - not after WAIT_STALL_S of silence - and says it as what it was.
+END_OUT_OF_MEMORY = "out_of_memory"
+END_DEADLINE = "deadline"
+END_EXIT = "exit"
 #: How many times the VM asks to delete itself, and the pause between asks, before it powers off instead.
 SELF_DELETE_TRIES = 3
 
@@ -64,6 +77,7 @@ STARTUP_SCRIPT = r"""#!/bin/bash
 set -u
 MD=http://metadata.google.internal/computeMetadata/v1
 get() { curl -sf -H Metadata-Flavor:Google "$MD/$1"; }
+token() { get instance/service-accounts/default/token | sed -E 's/.*"access_token":"([^"]+)".*/\1/'; }
 say() { echo "[mesh-vm] $*"; logger -t mesh-vm "$*" 2>/dev/null || true; }
 end_vm() {
   trap - EXIT
@@ -88,9 +102,26 @@ mkdir -p /mnt/stateful_partition/work /mnt/stateful_partition/dockercfg
 chmod 1777 /mnt/stateful_partition/work
 export HOME=/mnt/stateful_partition/dockercfg
 PULLED=""
+# the run's own result, when its container wrote none (killed at the wall, out of memory, crashed): said in its
+# place - never over one the mesher wrote (ifGenerationMatch=0: a result already there is kept, HTTP 412)
+report_end() {
+  B=${OUT#gs://}; BUCKET=${B%%/*}; KEY=${B#*/}; RES="${KEY%/*}/result.json"
+  BODY="{\"rc\": -3, \"timed_out\": false, \"vm_ended\": {\"why\": \"$1\", \"exit_code\": \"$2\", \"rule\": \"__RULE__\"}, \"log_tail\": \"[CLOUD_RUN_FAILED] $ENG: the mesh VM's container ended without a result ($1, exit code $2)\"}"
+  CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $(token)" \
+    -H 'Content-Type: application/json' --data-binary "$BODY" \
+    "https://storage.googleapis.com/upload/storage/v1/b/$BUCKET/o?uploadType=media&ifGenerationMatch=0&name=${RES//\//%2F}")
+  case "$CODE" in
+    2*) say "run $ID: its container ended without a result ($1, exit code $2) - said in its place" ;;
+    412) ;;
+    *) say "run $ID: its end ($1, exit code $2) could not be written (HTTP $CODE)" ;;
+  esac
+}
+ooms() { dmesg 2>/dev/null | grep -ci 'out of memory' || true; }
 run_one() {
-  IFS='|' read -r ID IN OUT ENG T CON SNAP RANKS IMG <<< "$1"
+  IFS='|' read -r ID IN OUT ENG T CON SNAP RANKS IMG WALL <<< "$1"
   case "$T" in ''|*[!0-9]*) T=0 ;; esac
+  # the VM's stop is the machine's wall (a run value from before RUN-4's wall field: its timeout, as it was)
+  case "$WALL" in ''|*[!0-9]*) WALL=$T ;; esac
   if [ "$IMG" != "$PULLED" ]; then
     REG=$(echo "$IMG" | cut -d/ -f1)
     docker-credential-gcr configure-docker --registries="$REG" >/dev/null 2>&1 || true
@@ -98,26 +129,42 @@ run_one() {
     PULLED=$IMG
   fi
   find /mnt/stateful_partition/work -mindepth 1 -delete 2>/dev/null || true
-  END=$(( $(date +%s) + T + __MARGIN__ ))
+  END=$(( $(date +%s) + WALL + __MARGIN__ ))
+  OOM0=$(ooms)
+  WHY=""
+  docker rm -f mesh >/dev/null 2>&1 || true
   say "run $ID: meshing"
 # --cpus: every core of the VM, stated as the container's CPU QUOTA. The mesher sizes its parallel
 # work by that quota (engines/determinism.snappy_ranks); without one it fell back to MESH_THREADS (8)
 # and snappyHexMesh ran 8 ranks on a 16-, 32- or 64-core VM. Same machine type, same count.
-docker run -d --rm --name mesh --cpus "$(nproc)" \
+# not --rm: how the container ended (out of memory, its exit code) is read once it has, then it is removed
+docker run -d --name mesh --cpus "$(nproc)" \
     -e INPUT_URI="$IN" -e OUTPUT_URI="$OUT" -e ENGINE="$ENG" -e TIMEOUT="$T" \
     -e HEXERA_MESH_CONTRACT="$CON" -e MESH_PROGRESSIVE_SNAPSHOT_ENABLED="$SNAP" \
     -e MESH_SNAPPY_RANKS="$RANKS" \
     -e TMPDIR=/work -v /mnt/stateful_partition/work:/work \
     "$IMG" python -m meshpipeline.runtime.mesh_runner || say "the mesh container did not start"
-  while docker inspect mesh >/dev/null 2>&1; do
+  while [ "$(docker inspect -f '{{.State.Running}}' mesh 2>/dev/null)" = "true" ]; do
     if [ "$(date +%s)" -ge "$END" ]; then
-      say "past its deadline (the run's timeout + __MARGIN__ s): stopping the mesh"
+      say "past the machine's wall (+ __MARGIN__ s): stopping the mesh"
       docker stop -t 60 mesh || docker kill mesh || true
+      WHY=__DEADLINE__
       break
     fi
     sleep 30
   done
-  say "the mesh container has exited"
+  read -r KILLED CODE <<< "$(docker inspect -f '{{.State.OOMKilled}} {{.State.ExitCode}}' mesh 2>/dev/null)"
+  case "$CODE" in ''|*[!0-9-]*) CODE=unknown ;; esac
+  if [ -z "$WHY" ]; then
+    if [ "$KILLED" = "true" ] || { [ "$CODE" = "137" ] && [ "$(ooms)" -gt "$OOM0" ]; }; then
+      WHY=__OOM__
+    else
+      WHY=__EXIT__
+    fi
+  fi
+  docker rm -f mesh >/dev/null 2>&1 || true
+  say "the mesh container has exited ($WHY, exit code $CODE)"
+  report_end "$WHY" "$CODE"
 }
 LEASE=$(get instance/attributes/hold-lease || true)
 HELD_AT=$(date +%s)
@@ -146,7 +193,8 @@ while true; do
   sleep __POLL__
 done
 """.replace("__TRIES__", str(SELF_DELETE_TRIES)).replace("__MARGIN__", str(CONTAINER_MARGIN_S)).replace(
-    "__POLL__", str(HOLD_POLL_S)).replace("__STALE__", str(HOLD_STALE_S))
+    "__POLL__", str(HOLD_POLL_S)).replace("__STALE__", str(HOLD_STALE_S)).replace("__RULE__", RULE_WALL).replace(
+    "__DEADLINE__", END_DEADLINE).replace("__OOM__", END_OUT_OF_MEMORY).replace("__EXIT__", END_EXIT)
 
 
 @dataclass(frozen=True)
@@ -185,13 +233,21 @@ def job_label(holder: str) -> str:
     return re.sub(r"[^a-z0-9_-]", "-", str(holder).lower())[:63]
 
 
+def machine_wall_s(timeout: int) -> int:
+    """Where the VM stops a mesh (RULE_WALL): the machine's wall (contracts/native_time.VM_WALL_S), or the run's
+    timeout when that is longer - never sooner."""
+    from meshpipeline.contracts.native_time import VM_WALL_S
+    return max(int(timeout), int(VM_WALL_S))
+
+
 def run_value(*, input_uri: str, output_uri: str, engine: str, timeout: int, contract: str, snapshots: bool,
               ranks: str, image: str) -> str:
     """The `mesh-run` metadata value the VM reads a run from (STARTUP_SCRIPT), one request for all of it. Its
-    id is the run's output: the same run handed over twice is run once."""
+    id is the run's output: the same run handed over twice is run once. The last field is where the VM stops the
+    mesh (machine_wall_s), apart from the timeout the mesher reads."""
     rid = run_id(output_uri)
     return "|".join([rid, input_uri, output_uri, engine, str(int(timeout)), contract,
-                     "true" if snapshots else "false", ranks, image])
+                     "true" if snapshots else "false", ranks, image, str(machine_wall_s(timeout))])
 
 
 def _job_container() -> tuple[str, str]:
@@ -265,7 +321,8 @@ def instance_body(*, name: str, zone: str, machine: str, image: str, account: st
     labels = {"purpose": LABEL, "engine": engine.lower()[:60]}
     if holder:
         labels["job"] = job_label(holder)
-    lifetime = int(timeout) + LIFETIME_MARGIN_S
+    # the last backstop past the VM's own stop at the machine's wall (RULE_WALL)
+    lifetime = machine_wall_s(timeout) + LIFETIME_MARGIN_S
     if holder:
         lifetime = max(lifetime, HOLD_LIFETIME_S)
     body: dict = {

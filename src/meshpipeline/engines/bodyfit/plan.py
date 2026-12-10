@@ -745,6 +745,9 @@ def plan_words(plan: Mapping) -> str:
     from meshpipeline.engines.bodyfit import hexcore as HX
     # SETUP-tmp8: the line that says which way the flow was taken and how to change it, beside the size line
     flow = f". {plan['flow_words']}" if plan.get("flow_words") else ""
+    if plan.get("ruler_flat") and plan.get("ruler_words"):
+        # PLAN-cfd-new2: a body flat across the flow is measured across it, and the plan says so
+        flow += f". The far field is measured in {plan['ruler_words']}"
     return (f"{CC.plan_lead(HX.choose(plan)[0])}: wall cells {_mm(plan['wall_m'])} ({plan.get('wall_why')}), growing into the air "
             f"to {_mm(plan['far_m'])}; {plan.get('layer_words')}; about {_cells(plan['estimated_cells'])} cells{flow}")
 

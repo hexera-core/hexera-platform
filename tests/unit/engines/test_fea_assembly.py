@@ -532,6 +532,8 @@ def test_a_part_that_overlaps_itself_is_a_warning_named_and_the_mesh_is_tried():
     assert fea_check.blocker(facts) == ("", "", "")
     view = fea_check.fea_view(facts)
     assert view["can_proceed"] is True and view["single_part_only"] == ""
+    # a crossing two measures confirm is said on the stage (fea_check._suspects) - the repair's inspection names
+    # none here, so nothing says it twice
     said = " ".join(view["warnings"])
     assert "Part Housing (Part_1) may have faces crossing each other at Part_1_Face_" in said
     assert fea_check.TRY_ANYWAY in said and fea_check.TRY_ANYWAY in view["clean_summary"]

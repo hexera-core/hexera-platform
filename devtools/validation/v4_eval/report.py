@@ -205,6 +205,13 @@ class ArmRow:
     #: the fallback measured nothing (no candidate verdict, or cut at its hard phase end): reported, never a reason to
     #: drop the row - the delivered state carries its own full verdict
     fallback_unmeasured: bool | None = None
+    #: lane F: the fallback search's own `infrastructure_failed` - triage only; it no longer makes the file
+    #: `checker_failed` (that is the input or the final output not judged)
+    fallback_infrastructure_failed: bool | None = None
+    #: each panel member's own verdict on the input and the output, `{member: "pass" | "fail/<error_kind>" | ...}`
+    #: (2026-12-05: the score can be re-cut per mesher - "meshes with gmsh_prod" - without rerunning anything)
+    in_panel: dict | None = None
+    out_panel: dict | None = None
     #: CRS v5 step 4 ("every file finishes"): the part's size as the workspace indexed it (no extra kernel pass), the
     #: size-scaled budget factor applied to the file wall, search wall and per-mesher timeout
     #: (`repair_v4.limits.budget_scale`), the file wall that factor produced, and HOW the file ended: `finished`,
@@ -222,6 +229,19 @@ class ArmRow:
     v5_model_usd: dict | None = None
     #: CRS v5 round 2A: seconds per class-loop phase (`seq.SeqCounters.phase_s`)
     phase_s: dict | None = None
+    #: CRS rule 3 (owner 2026-12-02): the delivered state's `verdict.same_part.SamePartResult.row()` (`arms.py`).
+    #: None = the input was shipped, or a row written before it existed (then `row_same_part` re-scores it from the
+    #: row's own numbers, with the history unknown).
+    same_part: dict | None = None
+    #: CRS rule 3: the verifier agent's verdict on the delivered state (PR D2), optional and absent-safe:
+    #: {"verdict": "same_part" | "not_same_part" (also "same" / "not_same"), "same_part": bool (wins over verdict),
+    #:  "confidence": float, "rescued": bool, "vetoed": bool, "cost_usd": float, ...}. `rescued` / `vetoed`, when
+    #: present, are what the rescue and veto lists read; otherwise they are derived from the verdict against the
+    #: metric verdict. Rows that parked it in `triage["v5"]["verifier"]` are read too. The verifier's verdict DECIDES
+    #: a `fail`, a `pass` and an `unreliable` metric verdict alike (owner 2026-12-04). None = no verifier verdict
+    #: (rows written before PR D2, or a verifier that could not run): a `fail` is not the same part, and an
+    #: `unreliable` one is counted PROVISIONALLY and listed under `awaiting_verifier`, so older runs stay comparable.
+    verifier: dict | None = None
     #: keys a row carried that this schema does not declare, kept rather than refusing the row (`_row_from_dict`):
     #: four waves lost every v5 row to one undeclared bookkeeping key each. `report` lists them in `warnings`.
     extra: dict | None = None
@@ -242,12 +262,76 @@ class ArmRow:
         return bool(gaming_why(self))
 
     @property
-    def repaired(self) -> bool:
-        """THE HONEST HEADLINE (owner, 2026-11-29, NO RIGID MOVEMENT LIMIT): the input was BROKEN, the output is clean
-        (valid + every panel member) and it is NOT flagged for gaming. No deviation enters it - there is no fidelity
-        bound - so `out_faithful_ok` is not read; how far the repaired files moved is reported beside the count
-        (`repaired.deviation_mm`), with how many of them would wait for review in the product."""
+    def repaired_v0(self) -> bool:
+        """THE OLD RULE (owner, 2026-11-29): the input was BROKEN, the output is clean (valid + every panel member) and
+        it is NOT flagged for gaming. Kept so every row is scored under both rules and a rule-flip is visible."""
         return (not self.in_clean) and self.clean and not self.gaming_flagged
+
+    @property
+    def same_part_metric(self) -> str:
+        """`pass` / `fail` / `unreliable`: the row's own `verdict.same_part` verdict, else one re-scored from its
+        numbers (`row_same_part`)."""
+        return str(row_same_part(self)["verdict"])
+
+    @property
+    def verifier_row(self) -> dict | None:
+        """The verifier's dict: `verifier`, else the older home `triage["v5"]["verifier"]`."""
+        if self.verifier:
+            return dict(self.verifier)
+        parked = ((self.triage or {}).get("v5") or {}).get("verifier") if isinstance(self.triage, dict) else None
+        return dict(parked) if isinstance(parked, dict) and parked else None
+
+    @property
+    def verifier_same_part(self) -> bool | None:
+        """The verifier agent's verdict, None when no verifier ran on this row."""
+        return verifier_says(self.verifier_row)
+
+    @property
+    def verifier_rescued(self) -> bool:
+        """The verifier said "same part" where the metrics did not pass - a `fail` OR an `unreliable` verdict (owner
+        2026-12-04: the verifier decides an unreliable one). Derived from the verdicts, not the row's own `rescued`
+        flag: rows written before 2026-12-04 flagged only a rescued `fail`."""
+        return self.verifier_same_part is True and self.same_part_metric != "pass"
+
+    @property
+    def verifier_vetoed(self) -> bool:
+        """The verifier said "not the same part" where the metrics did not fail - a `pass` OR an `unreliable`
+        verdict (owner 2026-12-04). Derived from the verdicts, as `verifier_rescued` is."""
+        return self.verifier_same_part is False and self.same_part_metric != "fail"
+
+    @property
+    def same_part_final(self) -> bool:
+        """CRS rule 3: the verifier wins, on a `fail`, a `pass` and an `unreliable` metric verdict alike (owner
+        2026-12-04: its rescue of an unreliable verdict is a rescue, its no a veto - neither is provisional). Only a
+        row with NO verifier verdict (written before PR D2, or the verifier could not run) is decided by the
+        metrics: a `fail` is not the same part, an `unreliable` one counts provisionally and is listed under
+        `awaiting_verifier`."""
+        said = self.verifier_same_part
+        return said if said is not None else self.same_part_metric != "fail"
+
+    @property
+    def delivered_with_change(self) -> bool:
+        """CHANGE AND REPORT (owner 2026-12-04): a broken input whose CLEAN output is not the same part (the metrics
+        failed it and the verifier did not rescue it) is still DELIVERED, with its change reported. Counted on its
+        own beside the headline, never folded into `repaired`."""
+        return (not self.in_clean) and self.clean and not self.same_part_final
+
+    def change_report(self) -> dict[str, Any]:
+        """`repair_v5.change_report.build` on this row's own numbers: what the delivered output changed and the
+        same-part verdict with its reasons (the product writes the same record to the admin run log)."""
+        from meshpipeline.cad.repair_v5 import change_report as CR
+
+        return CR.build(same_part_row=row_same_part(self), verifier_row=self.verifier_row, delivered=True,
+                        clean=self.clean, max_change_mm=self.out_max_dev_mm, volume_ratio=self.out_volume_ratio,
+                        bbox_ratio=self.out_bbox_ratio, bodies_before=self.out_bodies_before,
+                        bodies_after=self.out_bodies_after)
+
+    @property
+    def repaired(self) -> bool:
+        """THE HEADLINE (CRS rules 2-3, owner 2026-12-02): the input was BROKEN, the output is clean (valid + every
+        panel member) AND it is still the same part (`same_part_final`: the verifier, else the metrics).
+        `out_faithful_ok` and the gaming flags are not read; `max_dev_mm` is reported beside the count."""
+        return (not self.in_clean) and self.clean and self.same_part_final
 
     @property
     def counts(self) -> bool:
@@ -474,6 +558,7 @@ def load_wave(root: Path, wave: Any, split_rows: Iterable[Any], *, n_shards: int
     declined = frozenset(r.sha256 for r in split if r.kind_status == DECLINED_STATUS)
     if not split:
         raise ReportRefused("the split is empty")
+    wave_cap = wave.cap_for(len(split))   # a normal wave is priced by its files ($5 x files + 20%)
     if len({r.sha256 for r in split}) != len(split):
         raise ReportRefused("the split lists a file twice")
 
@@ -489,7 +574,7 @@ def load_wave(root: Path, wave: Any, split_rows: Iterable[Any], *, n_shards: int
     _same(shards, "wave_type", wave.wave_type, "the wave type")
     _same(shards, "split", wave.split, "the split")
     _same(shards, "arms", list(wave.arms), "the arms")
-    _same(shards, "wave_cap_usd", wave.cap_usd, "the spending cap")
+    _same(shards, "wave_cap_usd", wave_cap, "the spending cap")
     slot, slot_verified = None, False
     keys = ev.slot_keys(wave.wave_type)
     if keys:
@@ -506,7 +591,7 @@ def load_wave(root: Path, wave: Any, split_rows: Iterable[Any], *, n_shards: int
                                     f"this wave {next(iter(ids))!r}")
             slot_verified = True
 
-    shard_cap = wave.cap_usd / n_shards
+    shard_cap = wave_cap / n_shards
     if wave.has_model_arm:
         for s in shards:
             if s["prov"].get("ledger") != "shard":
@@ -519,16 +604,16 @@ def load_wave(root: Path, wave: Any, split_rows: Iterable[Any], *, n_shards: int
             # the wave type's cap over ITS group's shard count, and is checked against exactly that (lane C13: v4's
             # merged report refused a merged shard while every original AI shard stayed under its cap, max $1.16).
             for g, n_g, i, spent in original:
-                cap_g = wave.cap_usd / n_g
+                cap_g = wave_cap / n_g
                 if spent > cap_g + SPEND_EPS_USD:
                     raise ReportRefused(f"group {g} shard {i}/{n_g}: spent ${spent:.4f}, over its slice ${cap_g:.4f} "
-                                        f"of the ${wave.cap_usd:g} {wave.wave_type} cap: the ledger did not bind")
+                                        f"of the ${wave_cap:g} {wave.wave_type} cap: the ledger did not bind")
         else:
             for s in shards:
                 spent = sum(r.model_usd for r in s["rows"])
                 if spent > shard_cap + SPEND_EPS_USD:
                     raise ReportRefused(f"{s['dir'].name}: spent ${spent:.4f}, over its slice ${shard_cap:.4f} "
-                                        f"of the ${wave.cap_usd:g} {wave.wave_type} cap: the ledger did not bind")
+                                        f"of the ${wave_cap:g} {wave.wave_type} cap: the ledger did not bind")
 
     by_sha = {r.sha256: r for r in split}
     for s in shards:
@@ -596,8 +681,8 @@ def load_wave(root: Path, wave: Any, split_rows: Iterable[Any], *, n_shards: int
                             f"clean={first['input_clean']}); over {MAX_LABEL_DRIFT_FRACTION:.0%} that is a broken "
                             "checker, not stale labels")
     total = sum(r.model_usd for r in rows.values())
-    if total > wave.cap_usd + SPEND_EPS_USD:
-        raise ReportRefused(f"wave spend ${total:.2f} exceeds the ${wave.cap_usd:g} {wave.wave_type} cap")
+    if total > wave_cap + SPEND_EPS_USD:
+        raise ReportRefused(f"wave spend ${total:.2f} exceeds the ${wave_cap:g} {wave.wave_type} cap")
 
     first = shards[0]["prov"]
     return WaveResult(
@@ -698,6 +783,9 @@ def _arm_block(arm: str, rows: list[ArmRow], kinds: Mapping[str, str], n_files: 
     return {
         # THE HEADLINE (owner, 2026-11-29): repaired X of N broken. Files clean on input are not in it.
         "repaired": only(repaired_block(conclusive)),
+        # CRS rule 7: gains, rule-flips, verifier rescues and vetoes, each its own list (gains need a baseline:
+        # `subset_compare.py` and the paired report fill them)
+        "same_part": only(rule_lists(conclusive)),
         "files": n_files, "conclusive": len(conclusive), "inconclusive": inc, "inconclusive_rate": inc_rate,
         "measured": measured,
         "catastrophic_loss": {
@@ -794,9 +882,152 @@ REVIEW_ABOVE_MM = AUTO_ACCEPT_MM
 DEVIATION_BUCKETS_MM = (0.01, 0.1, 1.0, 5.0, 10.0, 100.0, 1000.0)
 
 
+def verifier_says(v: Mapping[str, Any] | None) -> bool | None:
+    """The verifier agent's same-part verdict from its row (`ArmRow.verifier`), None when absent or unreadable."""
+    if not v:
+        return None
+    if isinstance(v.get("same_part"), bool):
+        return bool(v["same_part"])
+    verdict = str(v.get("verdict") or "").lower()
+    if verdict in ("same_part", "same"):
+        return True
+    if verdict in ("not_same_part", "not_same"):
+        return False
+    return None
+
+
+def row_same_part(row: ArmRow) -> dict[str, Any]:
+    """The row's `verdict.same_part` row: as the harness wrote it, else re-scored from the row's own layer-3 numbers
+    and loss row with the op history UNKNOWN (what only the history can say is then `unreliable`)."""
+    if row.same_part:
+        return dict(row.same_part)
+    from meshpipeline.cad.repair_v4.verdict.same_part import same_part
+
+    faithful = SimpleNamespace(volume_ratio=row.out_volume_ratio, bbox_ratio=row.out_bbox_ratio,
+                               bodies_before=row.out_bodies_before, bodies_after=row.out_bodies_after)
+    return same_part(faithful, row.loss, (), history_known=False).row()
+
+
+def rule_lists(rows: Sequence[ArmRow], baseline: Mapping[str, ArmRow] | None = None) -> dict[str, Any]:
+    """CRS rule 7: repair gains, rule-flips, verifier rescues and verifier vetoes, each its own named list, over one
+    side's conclusive rows of broken inputs.
+
+    - `rule_flips`: the SAME output whose status changed only because the rule changed (`repaired_v0` !=
+      `repaired`), with the direction and the metric reasons;
+    - `repair_gains` (only with a `baseline`, sha -> the other side's row): repaired here under the new rule, not
+      repaired on the baseline under the new rule, and not a rule-flip here;
+    - `verifier_rescues` / `verifier_vetoes`: clean outputs whose metric verdict was not `pass` / was `pass` and the
+      verifier said same part / not the same part;
+    - `awaiting_verifier`: clean outputs with an `unreliable` metric verdict and no verifier verdict (counted as
+      repaired provisionally; only rows without a verifier verdict can land here);
+    - `delivered_with_change`: clean outputs that are not the same part (metrics failed, verifier did not rescue):
+      delivered with the change reported (owner 2026-12-04), each with what changed and why."""
+    broken = [r for r in rows if r.counts and not r.in_clean]
+
+    def entry(r: ArmRow, **kw: Any) -> dict[str, Any]:
+        sp = row_same_part(r)
+        reasons = [f"{m['name']}: {x}" for m in sp.get("metrics") or () if m.get("status") != "pass"
+                   for x in m.get("reasons") or ()]
+        return {"name": r.name, "sha256": r.sha256, "metric": sp.get("verdict"), "reasons": reasons[:6],
+                "max_dev_mm": r.out_max_dev_mm, **kw}
+
+    flips = [entry(r, direction="now_repaired" if r.repaired else "no_longer_repaired",
+                   old_rule=r.repaired_v0, new_rule=r.repaired)
+             for r in broken if r.repaired_v0 != r.repaired]
+    flipped = {f["sha256"] for f in flips}
+    gains = None
+    if baseline is not None:
+        gains = [entry(r) for r in broken if r.repaired and r.sha256 not in flipped
+                 and (b := baseline.get(r.sha256)) is not None and b.counts and not b.repaired]
+    clean = [r for r in broken if r.clean]
+    def verifier_facts(r: ArmRow) -> dict[str, Any]:
+        v = r.verifier_row or {}
+        return {k: v.get(k) for k in ("verdict", "confidence", "cost_usd") if v.get(k) is not None}
+
+    rescues = [entry(r, **verifier_facts(r)) for r in clean if r.verifier_rescued]
+    vetoes = [entry(r, **verifier_facts(r)) for r in clean if r.verifier_vetoed]
+    awaiting = [entry(r) for r in clean if r.verifier_same_part is None and r.same_part_metric == "unreliable"]
+
+    def change_facts(r: ArmRow) -> dict[str, Any]:
+        rep = r.change_report()
+        sp = rep["same_part"]
+        return {"changes": [{k: c.get(k) for k in ("kind", "count", "largest_mm", "over_limit", "limit_mm", "ops")}
+                            for c in rep["changes"]],
+                "size": rep["size"], "volume": rep["volume"], "bodies": rep["bodies"],
+                "decided_by": sp["decided_by"], "verifier_verdict": sp["verifier_verdict"],
+                "verifier_reasons": sp["verifier_reasons"][:3], **verifier_facts(r)}
+
+    delivered_change = [entry(r, **change_facts(r)) for r in clean if r.delivered_with_change]
+    return {"repaired_new_rule": sum(r.repaired for r in broken), "repaired_old_rule": sum(r.repaired_v0 for r in broken),
+            "broken": len(broken), "repair_gains": gains, "rule_flips": flips, "verifier_rescues": rescues,
+            "verifier_vetoes": vetoes, "awaiting_verifier": awaiting, "delivered_with_change": delivered_change,
+            "verifier_rows": sum(1 for r in clean if r.verifier_same_part is not None)}
+
+
+def _change_words(e: Mapping[str, Any]) -> str:
+    """One line of what a delivered-with-change output changed: edits by kind with the largest size, then the size,
+    volume and body-count deltas."""
+    bits = []
+    for c in e.get("changes") or ():
+        big = f", largest {c['largest_mm']:.3g} mm" if c.get("largest_mm") is not None else ""
+        over = f", {c['over_limit']} over the limit" if c.get("over_limit") else ""
+        bits.append(f"{c['kind']} x{c['count']}{big}{over}")
+    size = e.get("size") or {}
+    if size.get("delta_mm"):
+        bits.append("bbox delta " + "/".join(f"{d:+.3g}" for d in size["delta_mm"]) + " mm")
+    elif size.get("diag_ratio") is not None:
+        bits.append(f"bbox diagonal x{size['diag_ratio']:.4g}")
+    vol = e.get("volume") or {}
+    if vol.get("change") is not None:
+        bits.append(f"volume {vol['change']:+.1%}")
+    bodies = e.get("bodies") or {}
+    if bodies and bodies.get("before") != bodies.get("after"):
+        bits.append(f"bodies {bodies['before']} -> {bodies['after']}")
+    return "; ".join(bits) or "no change recorded"
+
+
+def rotations_of(split_doc: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """The standing set's rotation swaps (CRS rule 6), from a split file's `rotations` list: each
+    {"out": sha or name, "in": sha or name, "at": when (a date or wave), "why": text}. [] when it has none."""
+    got = (split_doc or {}).get("rotations") or []
+    return [dict(x) for x in got if isinstance(x, Mapping)]
+
+
+def rotations_lines(rotations: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Markdown rows for the standing-set swaps, so every results table names them."""
+    if not rotations:
+        return ["standing-set rotation swaps: none"]
+    out = ["| swapped out | swapped in | at | why |", "|---|---|---|---|"]
+    out += [f"| {str(r.get('out') or '')[:12]} | {str(r.get('in') or '')[:12]} | {r.get('at') or ''} "
+            f"| {r.get('why') or ''} |" for r in rotations]
+    return out
+
+
+def same_part_lines(label: str, lists: Mapping[str, Any]) -> list[str]:
+    """CRS rule 7, in text: each list named, with its count and its files."""
+    out = [f"  {label}: repaired {lists['repaired_new_rule']} under the new rule, {lists['repaired_old_rule']} under "
+           f"the old, of {lists['broken']} broken; verifier verdicts on {lists['verifier_rows']} clean outputs"]
+    for key in ("repair_gains", "rule_flips", "verifier_rescues", "verifier_vetoes", "awaiting_verifier",
+                "delivered_with_change"):
+        got = lists.get(key)
+        if got is None:
+            continue
+        out.append(f"    {key.replace('_', ' ')}: {len(got)}")
+        for e in got:
+            extra = f" {e['direction']}" if e.get("direction") else ""
+            why = f" - {'; '.join(e['reasons'][:2])}" if e.get("reasons") else ""
+            out.append(f"      - {e['name']} ({e['sha256'][:12]}){extra}, metric {e['metric']}{why}")
+            if key == "delivered_with_change":
+                out.append(f"        changed: {_change_words(e)}")
+                if e.get("verifier_reasons"):
+                    out.append(f"        verifier ({e.get('verifier_verdict')}): {'; '.join(e['verifier_reasons'][:2])}")
+    return out
+
+
 def repaired_block(conclusive: Sequence[ArmRow]) -> dict[str, Any]:
-    """Repaired of broken, over one arm's conclusive rows: the headline count, the clean-but-gaming-flagged files
-    beside it (never hidden), the repaired files' deviation distribution and how many would need review."""
+    """Repaired of broken, over one arm's conclusive rows: the headline count under the NEW rule (CRS rules 2-3:
+    clean AND the same part), the old rule's count beside it, the clean-but-not-the-same-part files (never hidden),
+    the repaired files' deviation distribution and how many would need review."""
     broken = [r for r in conclusive if not r.in_clean]
     rep = [r for r in broken if r.repaired]
     devs = sorted(float(r.out_max_dev_mm) for r in rep if r.out_max_dev_mm is not None)
@@ -809,6 +1040,12 @@ def repaired_block(conclusive: Sequence[ArmRow]) -> dict[str, Any]:
     return {
         "headline": f"repaired {len(rep)} of {len(broken)} broken",
         "repaired": len(rep), "broken": len(broken),
+        "repaired_old_rule": sum(1 for r in broken if r.repaired_v0),
+        # CHANGE AND REPORT (owner 2026-12-04): clean, not the same part, DELIVERED with the change reported - its own
+        # line beside the headline, never folded into it (`clean_but_not_same_part` is the same count, older name)
+        "delivered_with_reported_change": sum(1 for r in broken if r.delivered_with_change),
+        "clean_but_not_same_part": sum(1 for r in broken if r.delivered_with_change),
+        # the old rule's flag, still counted (it is no longer in the headline)
         "clean_but_gaming_flagged": sum(1 for r in broken if r.clean and r.gaming_flagged),
         "needs_review": sum(1 for r in rep if r.out_max_dev_mm is None or float(r.out_max_dev_mm) > REVIEW_ABOVE_MM),
         "review_above_mm": REVIEW_ABOVE_MM,
@@ -1051,7 +1288,8 @@ def _timeout_jumps(block: Mapping[str, Any], previous: Mapping[str, Any] | None)
     return out
 
 
-def build_report(result: WaveResult, *, previous: Mapping[str, Any] | None = None) -> dict[str, Any]:
+def build_report(result: WaveResult, *, previous: Mapping[str, Any] | None = None,
+                 rotations: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     if not isinstance(result, WaveResult):
         raise TypeError("build_report takes a WaveResult from load_wave, never raw rows")
     wave = result.wave
@@ -1114,6 +1352,8 @@ def build_report(result: WaveResult, *, previous: Mapping[str, Any] | None = Non
         "primary_artifact": wave.split == ev.HELDOUT and result.slot_verified,
         "heldout_split": wave.split == ev.HELDOUT,
         "files": result.n_files, "files_measured_strata": n_main, "arms": blocks, "paired_set": paired_set,
+        # CRS rule 6: the standing set's rotation swaps, named in every results table
+        "rotations": [dict(r) for r in rotations],
         "declined_stratum": _declined_block(stratum, len(result.declined)),
         "label_drift_stratum": _drift_block(result.drifted, drift_rows, wave.split),
         "gaming_flags": _gaming_block(result.rows, wave.arms),
@@ -1126,7 +1366,7 @@ def build_report(result: WaveResult, *, previous: Mapping[str, Any] | None = Non
                     for a in wave.arms},
         "spend": {"model_usd_total": sum(b["model_usd"]["total"] for b in blocks.values() if b["spend_metered"]),
                   "unmetered_arms": [a for a, b in blocks.items() if not b["spend_metered"]],
-                  "cap_usd": wave.cap_usd},
+                  "cap_usd": wave.cap_or_none(result.n_files)},
         "wall": {"shards": len(shard_wall), "slowest_shard_s": max(shard_wall, default=0.0),
                  "shard_seconds_total": sum(shard_wall)},
         "throttle": dict(result.backoff or {"status": "unrecorded"}),
@@ -1159,16 +1399,24 @@ def render_text(rep: dict[str, Any]) -> str:
         out += ["", "!!! DO NOT READ THE NUMBERS BELOW WITHOUT THESE !!!"] + [f"  - {w}" for w in rep["warnings"]]
     heads = {a: b.get("repaired") for a, b in rep["arms"].items()}
     if any(heads.values()):
-        out += ["", "REPAIRED OF BROKEN (the headline, owner 2026-11-29: broken input -> valid + every mesher passes + "
-                    "not flagged for gaming; no deviation limit). Clean-on-input files are not in it."]
+        out += ["", "REPAIRED OF BROKEN (the headline, CRS rules 2-3, owner 2026-12-02: broken input -> valid + every "
+                    "mesher passes + still the same part (the verifier decides, an unreliable metric verdict included; a row "
+                    "with no verifier verdict counts an unreliable one provisionally and lists it as awaiting the verifier)). "
+                    "Clean-on-input files are not in it. The old rule (not gaming-flagged) is shown beside it."]
         for a, h in heads.items():
             if h:
                 dev = h["deviation_mm"]
-                out.append(f"  - {a}: {h['headline']}; clean but gaming-flagged {h['clean_but_gaming_flagged']}; "
+                out.append(f"  - {a}: {h['headline']} (old rule {h['repaired_old_rule']}); delivered with reported "
+                           f"change (clean, same-part failed, verifier did not rescue) "
+                           f"{h['delivered_with_reported_change']}; "
                            f"would need review (> {h['review_above_mm']:g} mm) {h['needs_review']}; deviation "
                            f"median {dev['median']} max {dev['max']} mm, buckets {dev['buckets']}"
                            + (f", unmeasured {dev['unmeasured']}" if dev["unmeasured"] else ""))
         out.append("")
+        for a, b in rep["arms"].items():
+            if b.get("same_part"):
+                out += same_part_lines(a, b["same_part"])
+    out += ["", "STANDING-SET ROTATION"] + rotations_lines(rep.get("rotations") or [])
     ps = rep["paired_set"]
     out += ["", f"HOW TO READ THE RATES: 'per-arm' columns use each arm's OWN conclusive files, and the dropouts "
                 f"differ by arm (and tend to be the hard files), so per-arm rates are NOT comparable with each "
@@ -1351,7 +1599,8 @@ def main(argv: list[str] | None = None) -> int:
     except (ReportRefused, _collect.CollectRefused, ev.HeldOutInTuning, rp.DisallowedSource, ValueError) as exc:
         print(f"REFUSED {exc}", file=sys.stderr)
         return 1
-    rep = build_report(result, previous=json.loads(Path(args.previous_report).read_text()) if args.previous_report else None)
+    rep = build_report(result, previous=json.loads(Path(args.previous_report).read_text()) if args.previous_report else None,
+                       rotations=rotations_of(json.loads(Path(args.split).read_text())))
     if args.json:
         Path(args.json).write_text(json.dumps(rep, indent=1, sort_keys=True) + "\n")
     print(render_text(rep))

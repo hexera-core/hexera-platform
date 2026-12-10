@@ -70,6 +70,20 @@ EXPORT_ARTIFACTS: tuple[tuple[str, str, str], ...] = (
     ("export_shell_abaqus", "shell_abaqus.inp",
      "Shell mesh: Abaqus deck (.inp), S4R / S3 - not yet tested in the real solver"),
     ("export_shell_ansys", "shell.cdb", "Shell mesh: Ansys MAPDL archive (.cdb), SHELL181 - not yet tested in the real solver"),
+    # NOTE-spec4: the analysis model the user's spec asked for (engines/model_route) - each analysis its own deck, in
+    # mm-t-s, bolts as CBUSH, supports and gravity cases written; offered only when that route wrote them
+    ("export_model_nastran_modal", "model_sol103_modal.bdf",
+     "Analysis model: Nastran SOL 103 modes (.bdf), shells, hex, CBUSH bolts, supports - not yet tested in the real "
+     "solver"),
+    ("export_model_nastran_static", "model_sol101_static.bdf",
+     "Analysis model: Nastran SOL 101, 1 g gravity per axis (.bdf) - not yet tested in the real solver"),
+    ("export_model_calculix_modal", "model_modal.inp", "Analysis model: CalculiX modes (.inp) - solved in CalculiX"),
+    ("export_model_calculix_static", "model_static.inp",
+     "Analysis model: CalculiX gravity cases (.inp) - solved in CalculiX"),
+    ("export_model_abaqus_modal", "model_abaqus_modal.inp",
+     "Analysis model: Abaqus modes (.inp) - not yet tested in the real solver"),
+    ("export_model_abaqus_static", "model_abaqus_static.inp",
+     "Analysis model: Abaqus gravity cases (.inp) - not yet tested in the real solver"),
     # MIXED-5: a part Auto settled as shell + solid also gets its mixed files (engines/mixed_run), Nastran first
     ("export_mixed_nastran", "mixed.bdf",
      "Shell + solid mesh: Nastran bulk data (.bdf), CQUAD4 / CTRIA3 and CTETRA joined by MPC set 1 - not yet tested in "

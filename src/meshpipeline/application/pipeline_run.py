@@ -9,6 +9,7 @@ import logging
 import os
 import uuid
 from collections.abc import MutableMapping
+from pathlib import Path
 from typing import Any
 
 import meshpipeline.agents.builder.settings as bcfg
@@ -539,6 +540,17 @@ def run_pipeline(
 from meshpipeline.application.dispatch_types import register_run_entry  # noqa: E402
 
 
+def _asked_not_made(final_state, *, delivered: bool) -> list:
+    """SHSTAGE-7b: the result's first line when the mesh kind asked for (a shell) is not what was delivered; [] when
+    none. Never raises."""
+    try:
+        from meshpipeline.engines.shell_run import asked_not_made
+        line = asked_not_made(final_state.get("openfoam_workspace") or "", delivered=delivered)
+        return [line] if line else []
+    except Exception:  # noqa: BLE001 - best effort
+        return []
+
+
 def _notes_remarks(final_state) -> list:
     """The 'From your notes' lines the delivered attempt's steps left (contracts/user_notes), then a line for each
     spot marked for a second look that no step spoke of (VER-18, engines/marked_spots); [] for a run with neither.
@@ -553,6 +565,16 @@ def _notes_remarks(final_state) -> list:
         return [*said, *result_lines(final_state, said)]
     except Exception:  # noqa: BLE001 - best effort (NOTE-3)
         return said
+
+
+def _mark_results(final_state) -> list:
+    """VER-mark12: the result's rows, one per mark of a change sent back (application/mark_results); [] for a run with no
+    marks. Never raises."""
+    try:
+        from meshpipeline.application.mark_results import rows
+        return rows(final_state, remarks=_notes_remarks(final_state))
+    except Exception:  # noqa: BLE001 - best effort (NOTE-3)
+        return []
 
 
 def _remarks_of_notes(final_state) -> list:
@@ -814,6 +836,19 @@ async def _run_async(req: JobRequest) -> dict:
             return _prep.refusal
         _materialized = _prep.materialized
         _disposition = _prep.disposition
+        if _materialized is not None:
+            # UNIT-7: the stage size is the size that gets meshed - a run that would stage the part a plain unit factor
+            # away from the size confirmed on the check reads its file in the unit that makes it that size (said;
+            # an inch propeller confirmed at 443 mm was meshed at 17 mm). Never a reason to stop a run here.
+            try:
+                from meshpipeline.application import true_size as _ts
+                _materialized, _ts_said, _ts_v = await asyncio.to_thread(
+                    _ts.settle, _materialized, session_id=str(session_id or ""), request_txt=request_txt or "",
+                    inside=_topology_of(getattr(req, "purpose", "") or "") == "internal")
+                jlog.info("true size before meshing (UNIT-7): %s ratio=%s%s", _ts_v.status, _ts_v.ratio,
+                          f" - {_ts_said}" if _ts_said else "")
+            except Exception:  # noqa: BLE001 - the delivered-mesh check still stands over the mesh
+                jlog.warning("true size before meshing (UNIT-7) not judged", exc_info=True)
 
         from meshpipeline.pipeline.state_factory import (
             engine_provenance,
@@ -963,6 +998,38 @@ async def _run_async(req: JobRequest) -> dict:
         # SURF-4: a surface file's wall thickness, as the stage read it from the user's words at Proceed
         from meshpipeline.application.surface_check import confirmed_thickness
         initial_state["fea_shell_thickness_mm"] = await asyncio.to_thread(confirmed_thickness, str(session_id or ""))
+        # NOTE-spec1: THE MODEL SPEC the user saw and edited on the "Your model" panel - per body shell / solid / hex,
+        # sizes, connections, constraints, loads, analyses - obeyed by the route and carried to the deck. A spec that
+        # names how the bodies are meshed settles shell or solid (its words are the user's, and the latest); one that
+        # says nothing leaves the run exactly as before (NOTE-9)
+        from meshpipeline.application import model_spec as _SPEC
+        # NOTE-spec10: the words said up to "go", kept at the approval, are read here - waited for with no clock, the
+        # reading said on the run's progress, and a reading that could not be made said in one sentence
+        if str(session_id or ""):
+            async def _say_reading(text: str, op: str) -> None:
+                from meshpipeline.application.execution_fence import execution_ownership as _own
+                with _own(ownership, session_factory=AsyncSessionLocal):
+                    _r = execution_publisher(job_id, "intake")
+                    await _r.anote(text, op_id=op)
+
+            _pending = await asyncio.to_thread(_SPEC.load, str(session_id))
+            if isinstance(_pending.get("for_run"), dict) and _pending.get("key") != _pending["for_run"].get("key"):
+                await _say_reading(_SPEC.READING_WORDS, "model-read")
+            if await asyncio.to_thread(_SPEC.read_for_run, str(session_id)) == "failed":
+                await _say_reading(_SPEC.UNREAD_WORDS, "model-unread")
+        _spec = await asyncio.to_thread(_SPEC.for_run, str(session_id or ""))
+        if _spec is not None:
+            # NOTE-spec7: the spec moves shell or solid only where the user's words or clicks back it
+            _edited = await asyncio.to_thread(_SPEC.treatments_edited, str(session_id or ""))
+            _texts = [str(n.get("text") or "") for n in req.user_notes or [] if isinstance(n, dict)]
+            _settled = str(initial_state.get("fea_mesh_as") or "solid")
+            if not initial_state.get("fea_mesh_as_why"):     # (a shell that cannot be made - a triangle file - stays)
+                initial_state["fea_mesh_as"] = _SPEC.run_mesh_as(_spec, _settled, edited=_edited, texts=_texts)
+            if initial_state["fea_mesh_as"] in ("shell", "mixed"):
+                _spec = _SPEC.for_shell_run(_spec)
+            initial_state["model_spec"] = _spec
+            if _spec.get("shell_elements") and not initial_state.get("fea_shell_elements"):
+                initial_state["fea_shell_elements"] = str(_spec["shell_elements"])
 
         initial_state["repair_directives"] = list(req.repair_directives)
         # THE GOAL, EXACTLY AS `repair_directives` TRAVELS. Validated at the request; re-read by
@@ -1393,11 +1460,18 @@ async def _run_async(req: JobRequest) -> dict:
                             materialized as _mat,
                         )
                         _repaired = _mat(final_state)
+                        # THE CUSTOMER'S OWN FORMAT when the upload was not a STEP: the repaired STEP
+                        # is what was meshed; the copy beside it, read back and checked, is handed back
+                        # (pipeline/repair_attempt.py). No copy: the repaired STEP, as the line says.
+                        _copy = str(((final_state.get("repair_attempt") or {}).get("native_copy")
+                                     or {}).get("path") or "")
+                        _copy = _copy if _copy and Path(_copy).is_file() else ""
                         if _repaired is not None:
                             _lineage_handed_back = await deliver_repaired_cad(
                                 AsyncSessionLocal, job_id=job_id,
-                                local_path=_repaired.path,
-                                suffix=_repaired.ref.suffix_hint or ".step",
+                                local_path=_copy or _repaired.path,
+                                suffix=(Path(_copy).suffix.lower() if _copy
+                                        else _repaired.ref.suffix_hint or ".step"),
                                 owner_id=owner_id,
                                 delivery_attempt=int(final_state.get("retry_count", 0) or 0),
                                 execution_generation=_generation,
@@ -1627,7 +1701,11 @@ async def _run_async(req: JobRequest) -> dict:
                 review_left=_review_left,
                 # what the steps that read the user's notes said they did with them
                 notes_remarks=_notes_remarks(final_state),
+                # VER-mark12: what was done at each mark of a change sent back
+                mark_results=_mark_results(final_state),
                 check_said=[str(x) for x in final_state.get("check_said") or [] if str(x).strip()],
+                # SHSTAGE-7b: a shell asked for and a solid delivered - why, said first
+                lead=_asked_not_made(final_state, delivered=final_status == JobStatus.succeeded),
                 pre_composed_message=str(final_state.get("outcome_message") or "").strip()),
             ownership=ownership, lease_repo=lease_repo, job_repo=job_repo, jlog=jlog)
         if _publication.fenced:

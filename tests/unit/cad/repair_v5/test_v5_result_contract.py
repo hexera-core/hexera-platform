@@ -14,7 +14,7 @@ from meshpipeline.cad.repair_v5 import result as R
 
 CONTRACT_FIELDS = {"engine", "choice", "outcome", "problems", "meshers_passing", "meshers_total", "max_change_mm",
                    "allowed_change_mm", "volume_ratio", "size_ratio", "flags", "seconds", "spend_usd",
-                   "needs_review", "auto_accepted"}
+                   "needs_review", "auto_accepted", "summary", "changes", "check", "check_reasons"}
 PROBLEM_FIELDS = {"id", "type", "location", "status", "reason_text", "change_mm"}
 
 

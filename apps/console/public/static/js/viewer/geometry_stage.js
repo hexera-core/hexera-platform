@@ -27,6 +27,7 @@ import { applyFlow, bindAxis, bindUnit, changedAnswers, editsLine, extentAlong, 
 import { bindFeaPanel, bindMeasure, effectiveMeshAs, feaPanelHtml, followAssembly, followClean, followMeasure, followMeshAs, followPlan, settlePlan, interfaceMarks,
   lightSpotRow, shellLegendHtml, shellMarks, showsShell, wallColour } from "../render/fea_form.js";
 import { bindThermalPanel, partDetails, thermalPanelHtml, watts } from "../render/thermal_form.js";
+import { modelWaits, mountModelCard, refreshModel } from "../render/model_panel.js";
 import { circleThrough, clickIndex, firstHit, snapAt } from "./open_ends.js";
 import { attachView, bindStage, hitOn, isClick, pickAt, ready as facePickReady } from "./face_pick.js";
 import { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
@@ -51,6 +52,10 @@ export { b64f32, b64u32, loadVtk } from "./scene/vtk_load.js";
    small flat marks of a fixed size on screen (scene/marks.js, styled in theme.css), in the page's
    stone ink, the chosen one in the product's crimson. The two theme colours are read when a stage
    opens; the values here are only the fallback. */
+/* VER-hold: Proceed waits while the part is still measured (the preview is nobody's answer), at most HOLD_MS */
+export const HOLD_MS = 60 * 1000;
+export const HOLD_WORDS = "Still measuring your part - a few seconds.";
+export const HOLD_LATE_WORDS = "Still measuring: its openings and the clean check are not known yet. You can proceed, or wait for them.";
 const BACKGROUND_FALLBACK = [0.02, 0.02, 0.02], BODY_FALLBACK = [0.53, 0.52, 0.49];
 const background = () => themeRgb("--viewer-canvas", BACKGROUND_FALLBACK);
 const body = () => themeRgb("--part-body", BODY_FALLBACK);
@@ -226,7 +231,7 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
      what to do about it. */
   let naming = false, stalled = false, unitNeeded = !!d.unit_needed, shown = "";
   // the stage opened on the quick preview of a big file: the full reading is still to land
-  let previewShown = d.preview === "running";
+  let previewShown = d.preview === "running", holdTimer = null;
   const STALL_MS = opts.stallMs || 3 * 60 * 1000;
   let askedAt = null, stallTimer = null;
   function showBanner(text, cls, retryStep) {
@@ -316,6 +321,16 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
 
   function bindProceed() {
     const btn = form.querySelector(".gc-proceed"), hint = form.querySelector(".gc-hint");
+    // VER-hold: WHILE THE PART IS STILL MEASURED, Proceed waits - the preview's "solid body, flow around it, no
+    // openings" is nobody's answer (case 6, 10 Dec: "flow inside this pipe elbow" declared as flow around it). It
+    // opens when the full reading lands, or after HOLD_MS with the line saying what is not known yet.
+    if (previewShown && !holdTimer) {
+      btn.disabled = true; hint.textContent = HOLD_WORDS;
+      holdTimer = setTimeout(() => {
+        if (!previewShown) return;
+        btn.disabled = false; hint.textContent = HOLD_LATE_WORDS;
+      }, opts.holdMs || HOLD_MS);
+    }
     btn.onclick = async () => {
       // an opening placed off any measured face has no size until the user types one; the
       // confirm never receives a mouth of no size
@@ -364,6 +379,10 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
       // flat faces and holes come in - unless the user already set openings of their own, which
       // stand; what they changed on the form stays either way
       previewShown = false;
+      if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+      { const b = form.querySelector(".gc-proceed"), h = form.querySelector(".gc-hint");
+        if (b && b.textContent === "Proceed") b.disabled = false;
+        if (h && (h.textContent === HOLD_WORDS || h.textContent === HOLD_LATE_WORDS)) h.textContent = ""; }
       const p2 = d2.proposal || {};
       if (!(p.openings || []).length) {
         // the poll may meet the full reading already named (ready): it comes in the same way, and
@@ -592,7 +611,7 @@ function initScene(sessionId, box, surf, p) {
     return rowsShown;
   }
   const marks = makeMarks(canvas, overlay, {
-    diag, shown: (key) => key.startsWith("o:") || (panel.isConnected && shownRows().has(key.slice(2))) });
+    diag, shown: (key) => key.startsWith("o:") || key.startsWith("m:") || (panel.isConnected && shownRows().has(key.slice(2))) });
   // a fold opened or closed, a list drawn again, the panel gone after Proceed: the marks follow
   const watch = new MutationObserver(() => { rowsShown = null; marks.bump(); });
   watch.observe(panel, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
@@ -1179,11 +1198,51 @@ function initScene(sessionId, box, surf, p) {
     render: () => rw.render(), tools: tb, dir: () => cam.getDirectionOfProjection().slice(),
     material: () => { const pp = skins[0].actor.getProperty(); return { color: pp.getDiffuseColor().slice(), ambient: pp.getAmbient(), specular: pp.getSpecular() }; },
     background: () => ren.getBackground().slice(),
+    here: () => hereActors.length,
   };
+  let hereActors = [];               // the row pointed at: its tint and outline (pointAt, below)
   return {
     stop: () => { detachPick(); watch.disconnect(); marks.stop(); overlay.stop(); canvas.ro.disconnect(); clearDecor(); clearMeasure(); document.removeEventListener("keydown", onKey); delete window._vdbg["gstage:" + sessionId]; },
-    rebind, refresh: refreshExternal, setSpots, setShell, showShell,
+    rebind, refresh: refreshExternal, setSpots, setShell, showShell, pointAt,
   };
+  /** NOTE-spec1: the place a "Your model" row is about, while the row is pointed at (none: gone) - each box it is
+   *  about tinted in the accent with a clear accent outline, and its name in an accent tag. */
+  function pointAt(atMm, name, boxesMm) {
+    marks.remove("m:here");
+    hereActors.forEach((a) => ren.removeActor(a)); hereActors = [];
+    const boxes = (boxesMm || []).filter((b) => Array.isArray(b) && b.length === 2 && b[0].length === 3 && b[1].length === 3);
+    if (boxes.length) {
+      const acc = themeRgb("--accent", [0.886, 0.173, 0.173]);
+      const pad = diag * 0.004;          // just proud of the part, so the outline never sinks into its faces
+      const pts = [], quads = [], lines = [];
+      for (const [lo, hi] of boxes) {
+        const a = lo.map((v) => v / 1000 - pad), b = hi.map((v) => v / 1000 + pad), o = pts.length / 3;
+        for (let k = 0; k < 8; k++) pts.push(k & 1 ? b[0] : a[0], k & 2 ? b[1] : a[1], k & 4 ? b[2] : a[2]);
+        [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]]
+          .forEach((f) => quads.push(4, ...f.map((i) => o + i)));
+        [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]]
+          .forEach((e) => lines.push(2, o + e[0], o + e[1]));
+      }
+      const draw = (cells, isLine) => {
+        const pd = vtk.Common.DataModel.vtkPolyData.newInstance();
+        pd.getPoints().setData(Float32Array.from(pts), 3);
+        (isLine ? pd.getLines() : pd.getPolys()).setData(Uint32Array.from(cells));
+        const mp = vtk.Rendering.Core.vtkMapper.newInstance(); mp.setInputData(pd);
+        const ac = vtk.Rendering.Core.vtkActor.newInstance(); ac.setMapper(mp); ac.setPickable(false);
+        const pr = ac.getProperty(); pr.setColor(...acc); pr.setLighting(false);
+        if (isLine) pr.setLineWidth(2); else pr.setOpacity(0.18);
+        ren.addActor(ac); hereActors.push(ac);
+      };
+      draw(quads, false); draw(lines, true);
+    }
+    if (atMm && atMm.length === 3) {
+      const el = document.createElement("div");
+      el.className = "fea-spot ms-here";
+      el.innerHTML = `<span class="vm-l">${esc(String(name || ""))}</span>`;
+      marks.add({ id: "m:here", el, at: atMm.map((v) => v / 1000) });
+    }
+    rw.render();
+  }
 }
 
 /* ======================================================================================
@@ -1211,10 +1270,13 @@ async function openFeaStage(sessionId, d, confirm, opts) {
       <div class="v-loading" id="gs-load-${sessionId}"><div>Loading the part…</div></div>
       ${stageToolsHtml(sessionId, savedUp("session", sessionId) || (isUpAxis(p.up_axis) ? p.up_axis : "+z"), { measure: true })}
       <div class="iv-shell-note" role="status" hidden></div>
+      <aside class="ms-card" aria-label="Your model" hidden></aside>
     </div>`;
   let scene = null, closed = false;
   // THE INTAKE'S ONE VIEWER: answered, the panel goes and the part stays until the run starts
   const taken = takeOver(box, opts.anchorEl);
+  // NOTE-spec1: "Your model" sits on the part, beside the panel and after it - the words said after Proceed land here
+  mountModelCard(sessionId, box.querySelector(".ms-card"));
   const stopAll = () => { if (scene) scene.stop(); taken(); };
   holdIntake(box, stopAll);
   const release = () => { if (intakeBox() === box) endIntake(); else stopAll(); };
@@ -1246,7 +1308,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
   }
   bindFeaPanel(panel, f, p, {
     confirm: (body, edits) => confirm(body, edits),
-    done: () => { closed = true; settleIntake(box); drawNote(); },
+    done: () => { closed = true; settleIntake(box); drawNote(); refreshModel(sessionId, { read: true }); },
   });
   try {
     await loadVtk();
@@ -1255,6 +1317,13 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     scene = initScene(sessionId, box, surf, p);
     document.getElementById("gs-load-" + sessionId)?.remove();
     loadOverlay();
+    // NOTE-spec1: a "Your model" row pointed at marks its place on the part
+    const onHover = (e) => {
+      if (!box.isConnected) { window.removeEventListener("hexera:model-hover", onHover); return; }
+      const d = (e && e.detail) || {};
+      if (scene && scene.pointAt) scene.pointAt(d.at_mm || null, d.name || "", d.boxes_mm || []);
+    };
+    window.addEventListener("hexera:model-hover", onHover);
   } catch (e) {
     console.warn("FEA stage unavailable, showing the card instead:", e && e.message);
     release();
@@ -1297,6 +1366,8 @@ async function openFeaStage(sessionId, d, confirm, opts) {
         if (scene) scene.setSpots(p.hot_spots);
       }
       if (movedS) { loadOverlay(); meshAsChanged(); } else if (settledAs !== was) meshAsChanged();
+      // NOTE-spec1: the card waits on the parts' measurement (or a newer reading of the words): read once it lands
+      if (modelWaits(sessionId)) refreshModel(sessionId, { read: true });
     },
     isNaming: () => false,
     /** Whether the watch should go on once the check itself is done: a shell asked for, its check still at work (or

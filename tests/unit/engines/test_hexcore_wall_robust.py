@@ -13,6 +13,13 @@ from meshpipeline.cad.alpha_wrap import remesh as RM
 from meshpipeline.engines.bodyfit import wrapped_run as WRP
 
 
+@pytest.fixture(autouse=True)
+def _priced_wrap_size(monkeypatch):
+    """These tests hold the time price of the wrap's size (WALL-tmp3/14), off by default since WRAP-SIZE-1."""
+    from meshpipeline.cad.alpha_wrap import wrap as _WR
+    monkeypatch.setattr(_WR, "PRICED_SIZE", [True])
+
+
 def _box(n: int = 6, size: float = 10.0) -> tuple[np.ndarray, np.ndarray]:
     """A closed outward box of 12 n^2 triangles."""
     from meshpipeline.cad.alpha_wrap.mesh_ops import weld

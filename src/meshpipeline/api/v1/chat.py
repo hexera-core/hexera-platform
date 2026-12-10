@@ -277,6 +277,7 @@ async def chat_message(body: ChatMessageIn, owner_id: str = Depends(owner_dep),
     if outcome.status is msg.MessageStatus.not_found:
         raise HTTPException(404, "Session not found")
     if outcome.status is msg.MessageStatus.approve:
+        await _model_read_before_run(outcome.session, owner_id)
         return await _confirm_pending_approval(outcome.session, session_repo, owner_id,
                                                session_id,
                                                organization_id=organization_id)
@@ -441,6 +442,18 @@ _APPROVAL_STATUS: dict[ap.ConfirmStatus, int] = {
     ap.ConfirmStatus.inconsistent:      500,
     ap.ConfirmStatus.dispatch_failed:   500,
 }
+
+
+async def _model_read_before_run(session, owner_id: str) -> None:
+    """NOTE-spec2, NOTE-spec10: the user's model read from every word said before the run starts - a word said just
+    before "go" is in it (unchanged words are not read again). The words are kept for the run here and read at its
+    start, waited for there with no clock and said on its progress (a 90 s wait here once let a big part's run go on
+    without them, unsaid). A flow job's words too (NOTE-spec9)."""
+    import asyncio
+
+    from meshpipeline.application import model_spec as SPEC
+    got = await asyncio.to_thread(SPEC.mark_for_run, session, owner_id=owner_id)
+    logger.info("model spec: words for the run %s - session=%s", got or "none to read", getattr(session, "id", ""))
 
 
 async def _confirm_pending_approval(session, session_repo, owner_id: str,

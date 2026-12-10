@@ -45,6 +45,29 @@ def test_a_fed_space_is_meshed_and_one_space_is_never_judged() -> None:
     assert I.unfed_spaces({}, rec()) is None
 
 
+def test_the_step_aside_says_where_the_inlets_space_is_and_that_it_is_a_pocket() -> None:
+    # b001_012: the inlet marked on a closed knob opens into a 2 cm3 pocket; the box holding the outlet is 900 cm3
+    fluid = {"spaces": [{"openings": ["inlet"], "volume_m3": 2.0e-6, "point": [0.041, -0.072, 0.105]},
+                        {"openings": ["outlet"], "volume_m3": 9.0e-4, "point": [0.1, -0.05, 0.02]}]}
+    got = I.unfed_spaces(fluid, rec({"inlet": "inlet", "outlet": "outlet"}))
+    assert got is not None
+    assert "The space inlet opens into holds about 2 cm3 near (41, -72, 105) mm" in got["words"]
+    assert "far less than the largest space inside your part (900 cm3)" in got["words"]
+    assert got["words"].endswith(". The standard mesher builds this mesh instead.")
+    assert got["problem"]["inlet_space_at_mm"] == [41.0, -72.0, 105.0]
+    assert got["problem"]["largest_space_cm3"] == 900.0
+    assert "The space inlet opens into" in got["problem"]["words"]
+    # two spaces of a like size: where, but no pocket words
+    even = {"spaces": [{"openings": ["inlet"], "volume_m3": 5.0e-4, "point": [0, 0, 0]},
+                       {"openings": ["outlet"], "volume_m3": 6.0e-4, "point": [1, 0, 0]}]}
+    got = I.unfed_spaces(even, rec({"inlet": "inlet", "outlet": "outlet"}))
+    assert got is not None and "holds about 500 cm3 near (0, 0, 0) mm" in got["words"]
+    assert "far less" not in got["words"] and "largest_space_cm3" not in got["problem"]
+    # the step-aside said when the user named the hex core: the extra sentence stays, the tail is swapped
+    said = I.aside_said(got["words"], {"user_engine": "bodyfit"})
+    assert "holds about 500 cm3" in said
+
+
 def test_a_piece_with_no_opening_does_not_hide_the_split() -> None:
     fluid = {"spaces": [{"openings": ["inlet"]}, {"openings": []}, {"openings": ["outlet_1"]}]}
     got = I.unfed_spaces(fluid, rec({"inlet": "inlet", "outlet_1": "outlet"}))

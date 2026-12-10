@@ -34,6 +34,7 @@ source ai-lever or rule, inputs, one plain sentence), and cited on the job's rec
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -57,6 +58,21 @@ RULE_LOOP = "AILOOP-6"
 RULE_RECORD = "AILOOP-7"
 RULE_PLAN = "AILOOP-9"
 RULE_ASIDE = "AILOOP-10"
+RULE_PRODUCT = "AILOOP-11"
+
+#: AILOOP-11: why the loop stopped early (engines/shell_ai_fix.STOP_WORDS says each in plain words)
+STOP_TIME = "time budget spent"
+STOP_CALLS = "model call limit reached"
+STOP_OUTAGE = "the AI could not answer"
+STOP_ERROR = "stopped by an error"
+
+
+class _OutOfTime(BaseException):
+    """The loop's own time is spent (BaseException: no `except Exception` on the way swallows it)."""
+
+
+class _Outage(BaseException):
+    """A model round could not be answered (down, refused, no router) while settings.stop_on_outage."""
 
 
 @dataclass
@@ -74,6 +90,9 @@ class LoopSettings:
     stall_s: float = 60.0            # a tool call still running after this long, plus stall_per_element_s for each
     stall_per_element_s: float = 0.5  # element of its area, has stalled (a local redo takes about a second); 0: off
     keep_pictures: bool = True       # write the pictures next to the log
+    max_calls: int = 0               # AILOOP-11: model calls at most (answers replayed from the record are free); 0: any
+    stop_on_outage: bool = False     # AILOOP-11: a round the model could not answer stops the loop (the product);
+    #                                  False: the code's own choice stands in for it (the lab)
 
 
 # ------------------------------------------------------------------------------------------------ the hands
@@ -268,6 +287,19 @@ def _validity(mesh: ShellMesh) -> tuple[int, int]:
     return int(m.get("invalid", 0)), int(sum((m.get("nastran_past") or {}).values()))
 
 
+def free_edges(mesh: ShellMesh) -> int:
+    """Edges of one element only: the part's open edges (outer edges and holes' rims) - and any tear."""
+    conn = F.conn_of(mesh)
+    return int(sum(1 for es in F._edges(conn).values() if len(es) == 1))
+
+
+def hard_checks(mesh: ShellMesh) -> tuple[int, int, int]:
+    """AILOOP-11: what the shell route holds every delivered mesh to - (invalid elements, elements past Nastran's own
+    limits, open edges)."""
+    inv, past = _validity(mesh)
+    return inv, past, free_edges(mesh)
+
+
 def _figures(f: F.Findings, mesh: ShellMesh, elements) -> dict:
     els = list(elements)
     nq = len(mesh.quads)
@@ -314,6 +346,12 @@ def check_edit(*, old: ShellMesh, new: ShellMesh, cad, res, f_old: F.Findings, f
         return Checks(False, f"{inv_new - inv_old} elements became invalid", nums)
     if past_new > past_old:
         return Checks(False, f"{past_new - past_old} more elements past Nastran's own limits", nums)
+    # AILOOP-11: the part's open edges (its holes' rims, its outer edges) are the same in number: an edit never
+    # closes a hole or tears the mesh
+    fe_old, fe_new = free_edges(old), free_edges(new)
+    nums.update(free_edges_before=fe_old, free_edges_after=fe_new)
+    if fe_new != fe_old:
+        return Checks(False, f"the open edges changed ({fe_old} -> {fe_new}): a hole closed or the mesh tore", nums)
     cr_old, cr_new = _crease(old, area_old), _crease(new, ring_new)
     nums.update(crease_before_deg=round(cr_old, 2), crease_after_deg=round(cr_new, 2))
     if cr_new > max(settings.feature_deg, cr_old + 5.0):
@@ -399,9 +437,13 @@ def _area(mesh: ShellMesh, f: F.Findings, region: F.Region, dec: D.Decision, too
 async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings: LoopSettings | None = None,
               toolbox: ToolBox | None = None, call: D.Call | None = None, job_id: str = "", user_id: str = "",
               out_dir: str | Path | None = None, cad_display: P.CadDisplay | None = None,
-              clock: Callable[[], float] = time.monotonic, labels_of: Callable[[ShellMesh], list[str]] | None = None
-              ) -> LoopResult:
-    """AILOOP-6: the loop. Never raises for a region; returns the best mesh seen and the record."""
+              clock: Callable[[], float] = time.monotonic, labels_of: Callable[[ShellMesh], list[str]] | None = None,
+              tell: Callable[[str], None] | None = None) -> LoopResult:
+    """AILOOP-6: the loop. Never raises for a region; returns the best mesh seen and the record. AILOOP-11: inside
+    its time (settings.budget_s, every model round and tool call bounded by what is left) and its model calls
+    (settings.max_calls); with settings.stop_on_outage a round the model could not answer stops it; any error stops
+    it - each time with the mesh as it stood after the last kept edit. `tell`: the run's live line, one plain line
+    per area ("Area 4 of 12: rings round a hole")."""
     s = settings or LoopSettings()
     tb = toolbox or RegionToolBox()
     out = Path(out_dir) if out_dir else None
@@ -430,169 +472,231 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
     wanted: list[dict] = []                   # AILOOP-10: actions the model wanted and no tool can do
     plan = D.Plan([], [], "", "off")
     order: dict[str, int] = {}
-    if s.overview and f.regions:
-        views = P.overview_pictures(mesh, f)
-        for k, v in enumerate(views):
-            _write(out / f"overview_{k + 1}.png" if (out and s.keep_pictures) else None, v)
-        plan = await D.plan(views=views, summary_words=F.summary_words(f.summary), regions=f.regions, holes=f.holes,
-                            notes=notes, geometry=geometry, menu=tb.menu, usage=usage, job_id=job_id,
-                            user_id=user_id, call=call)
-        by_label = {r.label: r.signature for r in f.regions}
-        order = {by_label[lab]: i for i, lab in enumerate(plan.order) if lab in by_label}
-        entries.append(_entry(rule=RULE_PLAN, decided="plan", value=plan.order, source=_src_of(plan.source),
-                              inputs={"problems": plan.problems}, words=f"The plan for the part: {plan.summary}"))
-    plan_words = plan.words()
 
     def _extra() -> dict:
         return {"plan": plan.as_dict(), "send_back": send_back, "wanted_tools": wanted}
 
-    while True:
-        if clock() - t0 > s.budget_s:
-            stop = "time budget spent"
-            break
-        if kept >= s.max_edits:
-            stop = f"{s.max_edits} edits kept (the guard)"
-            break
-        if not f.regions:
-            stop = "nothing is flagged"
-            break
-        cands = [r for r in f.regions if r.signature not in done]
-        if not cands:
-            stop = "every flagged area was tried; nothing more could be kept"
-            break
-        # the plan's order first (areas it named, as long as they are still there), then worst first
-        region = min(cands, key=lambda r: (order.get(r.signature, len(order)), -r.score))
-        sig = region.signature
-        hist = history.setdefault(sig, [])
-        median = float(np.median(np.sqrt(np.maximum(F.element_geometry(mesh, F.conn_of(mesh))[2], 1e-300))))
-        pics = P.region_pictures(mesh, region, cad=disp, knots=np.flatnonzero(f.irregular), label=region.label)
-        rdir = out / "regions" / f"{len(events):03d}_{region.label}_{sig[:8]}" if (out and s.keep_pictures) else None
-        ev: dict = {"n": len(events) + 1, "region": region.label, "signature": sig, "score": region.score,
-                    "facts": region.facts, "attempt": len(hist) + 1,
-                    "pictures": {"close": _write(rdir / "close.png" if rdir else None, pics.close),
-                                 "where": _write(rdir / "where.png" if rdir else None, pics.context)}}
-        n_attempt += 1
-        dec = await D.decide(region=region, summary_words=F.summary_words(f.summary), holes=f.holes, notes=notes,
-                             history=hist, close_png=pics.close, context_png=pics.context, menu=tb.menu,
-                             geometry=geometry, usage=usage, job_id=job_id, user_id=user_id, call=call,
-                             plan=plan_words, examples=s.examples)
-        ev["decision"] = dec.as_dict()
-        src = D.RULE_DECIDE
-        if dec.verdict in ("model_defect", "need_tool"):
-            item = {"region": region.label, "signature": sig, "kind": region.kind, "faces": region.faces,
-                    "centre_mm": [round(x, 2) for x in region.centre], "reason": dec.reason, "source": dec.source}
-            if dec.verdict == "model_defect":
-                send_back.append({**item, "defect": dec.defect})
-                done[sig] = "a mid-surface defect, sent back"
-                ev.update(outcome="sent back to the mid-surface stage", why=dec.defect or dec.reason)
-                words = f"Area {region.label} is a mid-surface defect, sent back: {dec.defect or dec.reason}"
-            else:
-                wanted.append({**item, "wanted": dec.wanted})
-                done[sig] = "needs a tool we lack"
-                ev.update(outcome="needs a tool we lack", why=dec.wanted)
-                words = f"Area {region.label} needs a tool we lack: {dec.wanted}"
-            events.append(ev)
-            entries.append(_entry(rule=RULE_ASIDE, decided="region", value=dec.verdict, source=_src(dec),
-                                  inputs={"region": sig, "facts": region.facts}, words=words))
-            continue
-        if dec.verdict == "ok":
-            done[sig] = "judged fine as it is"
-            ev.update(outcome="left as it is", why=dec.reason)
-            events.append(ev)
-            entries.append(_entry(rule=src, decided="region", value="ok", source=_src(dec),
-                                  inputs={"region": sig, "facts": region.facts},
-                                  words=f"Area {region.label} was left as it is: {dec.reason}"))
-            continue
-        area, area_note = _area(mesh, f, region, dec, tb)
-        if area_note:
-            ev["area_note"] = area_note
-        region_obj = tb.region_from_elements(area)
-        extra_args: dict = {}
-        if dec.tool == "remesh_rows" and hasattr(tb, "four_sided") and not dec.args.get("cross_features"):
-            # rows need a clean four-sided area: the tools helper finds it round the chosen one, with its corners
-            fs_region, corners, fs_note = tb.four_sided(mesh, cad, area)
-            if fs_region is not None:
-                region_obj, extra_args = fs_region, {"corners": corners}
-                area = _ids(fs_region)
-                ev["four_sided"] = {"elements": len(area), "note": fs_note}
-            else:
-                ev["four_sided"] = {"none": fs_note}
+    # AILOOP-11: the budgets, and a word on the run's live line
+    def time_left() -> float:
+        return s.budget_s - (clock() - t0)
+
+    def calls_left() -> float:
+        return math.inf if s.max_calls <= 0 else s.max_calls - (usage.asked + usage.failed)
+
+    async def asked(coro):
+        """A model round inside the time left; past it the loop stops (the round is cancelled)."""
+        left = time_left()
+        if left <= 0:
+            coro.close()
+            raise _OutOfTime
+        failed = usage.failed
         try:
-            limit = (s.stall_s + s.stall_per_element_s * len(area)) if s.stall_s > 0 else 0.0
-            res = guarded_apply(tb, mesh, cad, dec.tool, {**_tool_args(dec, tb, region_obj, f.holes), **extra_args},
-                                limit)
-            if isinstance(res, Stalled):
-                ev["stalled"] = {"seconds": round(limit, 1), "elements": area}
-                logger.warning("shell AI loop: %s stalled on area %s (%d elements, over %.0f s)", dec.tool,
-                               region.label, len(area), limit)
-                res = type("R", (), {"ok": False, "note": f"the tool stalled (no answer after {limit:.0f} s on "
-                                                          f"{len(area)} elements) and was stopped"})()
-        except Exception as exc:  # noqa: BLE001 - the hands never raise by contract; a broken one is an undo
-            res = None
-            ev["tool"] = {"ok": False, "note": f"the tool raised {type(exc).__name__}"}
-        if res is not None:
-            ev["tool"] = {"name": dec.tool, "ok": bool(getattr(res, "ok", False)), "note": str(getattr(res, "note", "")),
-                          "frozen_ok": bool(getattr(res, "frozen_ok", True)),
-                          "on_cad_gap_mm": getattr(res, "on_cad_gap_mm", None),
-                          "before": getattr(res, "before", {}), "after": getattr(res, "after", {})}
-        # split_region changes nothing: its halves are worked on next, as areas of their own
-        if res is not None and dec.tool == "split_region" and getattr(res, "ok", False):
-            halves = [h for h in (getattr(res, "regions", None) or []) if _ids(h)]
-            done[sig] = "split in two"
-            ev.update(outcome="split", why=dec.reason, halves=[len(_ids(h)) for h in halves])
+            got = await asyncio.wait_for(coro, timeout=left)
+        except TimeoutError:
+            raise _OutOfTime from None
+        if s.stop_on_outage and usage.failed > failed:
+            raise _Outage
+        return got
+
+    def say(words: str) -> None:
+        if tell is not None:
+            try:
+                tell(words)
+            except Exception:  # noqa: BLE001 - a line not said
+                pass
+
+    seen: list[str] = []                      # the areas looked at, in order (for "Area k of n")
+    say(f"Looking at {len(f.regions)} area{'' if len(f.regions) == 1 else 's'}" if f.regions
+        else "Nothing needs tidying")
+    try:
+        if s.overview and f.regions and calls_left() >= 1:
+            views = P.overview_pictures(mesh, f)
+            for k, v in enumerate(views):
+                _write(out / f"overview_{k + 1}.png" if (out and s.keep_pictures) else None, v)
+            plan = await asked(D.plan(views=views, summary_words=F.summary_words(f.summary), regions=f.regions,
+                                      holes=f.holes, notes=notes, geometry=geometry, menu=tb.menu, usage=usage,
+                                      job_id=job_id, user_id=user_id, call=call))
+            by_label = {r.label: r.signature for r in f.regions}
+            order = {by_label[lab]: i for i, lab in enumerate(plan.order) if lab in by_label}
+            entries.append(_entry(rule=RULE_PLAN, decided="plan", value=plan.order, source=_src_of(plan.source),
+                                  inputs={"problems": plan.problems}, words=f"The plan for the part: {plan.summary}"))
+        plan_words = plan.words()
+
+        while True:
+            if time_left() <= 0:
+                stop = STOP_TIME
+                break
+            if calls_left() < (2 if s.second_look else 1):
+                stop = STOP_CALLS
+                break
+            if kept >= s.max_edits:
+                stop = f"{s.max_edits} edits kept (the guard)"
+                break
+            if not f.regions:
+                stop = "nothing is flagged"
+                break
+            cands = [r for r in f.regions if r.signature not in done]
+            if not cands:
+                stop = "every flagged area was tried; nothing more could be kept"
+                break
+            # the plan's order first (areas it named, as long as they are still there), then worst first
+            region = min(cands, key=lambda r: (order.get(r.signature, len(order)), -r.score))
+            sig = region.signature
+            hist = history.setdefault(sig, [])
+            median = float(np.median(np.sqrt(np.maximum(F.element_geometry(mesh, F.conn_of(mesh))[2], 1e-300))))
+            pics = P.region_pictures(mesh, region, cad=disp, knots=np.flatnonzero(f.irregular), label=region.label)
+            rdir = out / "regions" / f"{len(events):03d}_{region.label}_{sig[:8]}" if (out and s.keep_pictures) else None
+            ev: dict = {"n": len(events) + 1, "region": region.label, "signature": sig, "score": region.score,
+                        "facts": region.facts, "attempt": len(hist) + 1,
+                        "pictures": {"close": _write(rdir / "close.png" if rdir else None, pics.close),
+                                     "where": _write(rdir / "where.png" if rdir else None, pics.context)}}
+            n_attempt += 1
+            dec = await asked(D.decide(region=region, summary_words=F.summary_words(f.summary), holes=f.holes,
+                                       notes=notes, history=hist, close_png=pics.close, context_png=pics.context,
+                                       menu=tb.menu, geometry=geometry, usage=usage, job_id=job_id, user_id=user_id,
+                                       call=call, plan=plan_words, examples=s.examples))
+            ev["decision"] = dec.as_dict()
+            if sig not in seen:
+                seen.append(sig)
+            if dec.verdict == "fix":
+                from meshpipeline.engines.shell_ai_fix import progress_area
+                n_all = len(set(seen) | {r.signature for r in f.regions if r.signature not in done})
+                say(progress_area(seen.index(sig) + 1, n_all, dec.tool, len(hist) + 1, s.max_attempts,
+                                  hist[-1]["why"] if hist else ""))
+            src = D.RULE_DECIDE
+            if dec.verdict in ("model_defect", "need_tool"):
+                item = {"region": region.label, "signature": sig, "kind": region.kind, "faces": region.faces,
+                        "centre_mm": [round(x, 2) for x in region.centre], "reason": dec.reason, "source": dec.source}
+                if dec.verdict == "model_defect":
+                    send_back.append({**item, "defect": dec.defect})
+                    done[sig] = "a mid-surface defect, sent back"
+                    ev.update(outcome="sent back to the mid-surface stage", why=dec.defect or dec.reason)
+                    words = f"Area {region.label} is a mid-surface defect, sent back: {dec.defect or dec.reason}"
+                else:
+                    wanted.append({**item, "wanted": dec.wanted})
+                    done[sig] = "needs a tool we lack"
+                    ev.update(outcome="needs a tool we lack", why=dec.wanted)
+                    words = f"Area {region.label} needs a tool we lack: {dec.wanted}"
+                events.append(ev)
+                entries.append(_entry(rule=RULE_ASIDE, decided="region", value=dec.verdict, source=_src(dec),
+                                      inputs={"region": sig, "facts": region.facts}, words=words))
+                continue
+            if dec.verdict == "ok":
+                done[sig] = "judged fine as it is"
+                ev.update(outcome="left as it is", why=dec.reason)
+                events.append(ev)
+                entries.append(_entry(rule=src, decided="region", value="ok", source=_src(dec),
+                                      inputs={"region": sig, "facts": region.facts},
+                                      words=f"Area {region.label} was left as it is: {dec.reason}"))
+                continue
+            area, area_note = _area(mesh, f, region, dec, tb)
+            if area_note:
+                ev["area_note"] = area_note
+            region_obj = tb.region_from_elements(area)
+            extra_args: dict = {}
+            if dec.tool == "remesh_rows" and hasattr(tb, "four_sided") and not dec.args.get("cross_features"):
+                # rows need a clean four-sided area: the tools helper finds it round the chosen one, with its corners
+                fs_region, corners, fs_note = tb.four_sided(mesh, cad, area)
+                if fs_region is not None:
+                    region_obj, extra_args = fs_region, {"corners": corners}
+                    area = _ids(fs_region)
+                    ev["four_sided"] = {"elements": len(area), "note": fs_note}
+                else:
+                    ev["four_sided"] = {"none": fs_note}
+            try:
+                limit = (s.stall_s + s.stall_per_element_s * len(area)) if s.stall_s > 0 else 0.0
+                if limit > 0:
+                    # AILOOP-11: a tool call never runs past the loop's own time
+                    if time_left() <= 1.0:
+                        raise _OutOfTime
+                    limit = min(limit, time_left())
+                res = guarded_apply(tb, mesh, cad, dec.tool, {**_tool_args(dec, tb, region_obj, f.holes), **extra_args},
+                                    limit)
+                if isinstance(res, Stalled):
+                    ev["stalled"] = {"seconds": round(limit, 1), "elements": area}
+                    logger.warning("shell AI loop: %s stalled on area %s (%d elements, over %.0f s)", dec.tool,
+                                   region.label, len(area), limit)
+                    res = type("R", (), {"ok": False, "note": f"the tool stalled (no answer after {limit:.0f} s on "
+                                                              f"{len(area)} elements) and was stopped"})()
+            except Exception as exc:  # noqa: BLE001 - the hands never raise by contract; a broken one is an undo
+                res = None
+                ev["tool"] = {"ok": False, "note": f"the tool raised {type(exc).__name__}"}
+            if res is not None:
+                ev["tool"] = {"name": dec.tool, "ok": bool(getattr(res, "ok", False)), "note": str(getattr(res, "note", "")),
+                              "frozen_ok": bool(getattr(res, "frozen_ok", True)),
+                              "on_cad_gap_mm": getattr(res, "on_cad_gap_mm", None),
+                              "before": getattr(res, "before", {}), "after": getattr(res, "after", {})}
+            # split_region changes nothing: its halves are worked on next, as areas of their own
+            if res is not None and dec.tool == "split_region" and getattr(res, "ok", False):
+                halves = [h for h in (getattr(res, "regions", None) or []) if _ids(h)]
+                done[sig] = "split in two"
+                ev.update(outcome="split", why=dec.reason, halves=[len(_ids(h)) for h in halves])
+                events.append(ev)
+                entries.append(_entry(rule=src, decided="region", value="split", source=_src(dec),
+                                      inputs={"region": sig}, words=f"Area {region.label} was split in two: {dec.reason}"))
+                f = _with_halves(mesh, f, region, halves)
+                continue
+            new = getattr(res, "mesh", mesh) if res is not None else mesh
+            f_new = find(new) if (res is not None and getattr(res, "ok", False)) else f
+            checks = (check_edit(old=mesh, new=new, cad=cad, res=res, f_old=f, f_new=f_new, area_old=area,
+                                 settings=s, median_size=median, validity_old=validity)
+                      if res is not None else Checks(False, ev["tool"]["note"]))
+            ev["checks"] = {"ok": checks.ok, "why": checks.why, **checks.numbers}
+            verdict = None
+            if checks.ok and s.second_look:
+                touched = sorted(int(e) for e in res.touched)
+                ba = P.before_after(mesh, new, pics.camera, before_tint=area, after_tint=touched, cad=disp,
+                                    knots_before=np.flatnonzero(f.irregular), knots_after=np.flatnonzero(f_new.irregular))
+                ev["pictures"]["before_after"] = _write(rdir / f"a{len(hist) + 1}_before_after.png" if rdir else None, ba)
+                # (AILOOP-11: a second look that could not be had stops the product's loop with this edit undone)
+                verdict = await asked(D.judge(before_after_png=ba, figures_before=checks.numbers.get("area_before", {}),
+                                              figures_after=checks.numbers.get("area_after", {}), notes=notes,
+                                              region_sig=sig, geometry=geometry, menu=tb.menu, usage=usage,
+                                              tool=dec.tool, job_id=job_id, user_id=user_id, call=call,
+                                              examples=s.examples))
+                ev["second_look"] = {"verdict": verdict.verdict, "reason": verdict.reason, "source": verdict.source}
+            # a second look that could not be had (the model is down) leaves the decision to the measures: one
+            # outage never stops the loop, and the record says the look was missing
+            keep = checks.ok and (verdict is None or verdict.verdict in ("better", "same") or verdict.source == "failed")
+            if keep:
+                mesh, f = new, f_new
+                validity = _validity(mesh)
+                kept += 1
+                look = ("" if verdict is None else "; no second look could be had" if verdict.source == "failed"
+                        else f"; looks {verdict.verdict}: {verdict.reason}")
+                ev.update(outcome="kept", why=checks.why + look)
+                if f.summary["badness_total"] < best[0]:
+                    best = (f.summary["badness_total"], mesh)
+                # a kept edit makes a new mesh: areas set aside stay aside (same signature), the rest is offered again
+            else:
+                why = checks.why if not checks.ok else f"it looked {verdict.verdict if verdict else 'worse'}: " \
+                                                       f"{verdict.reason if verdict else ''}"
+                hist.append({"tool": dec.tool, "args": dec.args, "box": dec.box, "why": why})
+                ev.update(outcome="undone", why=why)
+                if len(hist) >= s.max_attempts:
+                    done[sig] = f"{s.max_attempts} attempts undone"
             events.append(ev)
-            entries.append(_entry(rule=src, decided="region", value="split", source=_src(dec),
-                                  inputs={"region": sig}, words=f"Area {region.label} was split in two: {dec.reason}"))
-            f = _with_halves(mesh, f, region, halves)
-            continue
-        new = getattr(res, "mesh", mesh) if res is not None else mesh
-        f_new = find(new) if (res is not None and getattr(res, "ok", False)) else f
-        checks = (check_edit(old=mesh, new=new, cad=cad, res=res, f_old=f, f_new=f_new, area_old=area,
-                             settings=s, median_size=median, validity_old=validity)
-                  if res is not None else Checks(False, ev["tool"]["note"]))
-        ev["checks"] = {"ok": checks.ok, "why": checks.why, **checks.numbers}
-        verdict = None
-        if checks.ok and s.second_look:
-            touched = sorted(int(e) for e in res.touched)
-            ba = P.before_after(mesh, new, pics.camera, before_tint=area, after_tint=touched, cad=disp,
-                                knots_before=np.flatnonzero(f.irregular), knots_after=np.flatnonzero(f_new.irregular))
-            ev["pictures"]["before_after"] = _write(rdir / f"a{len(hist) + 1}_before_after.png" if rdir else None, ba)
-            verdict = await D.judge(before_after_png=ba, figures_before=checks.numbers.get("area_before", {}),
-                                    figures_after=checks.numbers.get("area_after", {}), notes=notes,
-                                    region_sig=sig, geometry=geometry, menu=tb.menu, usage=usage, tool=dec.tool,
-                                    job_id=job_id, user_id=user_id, call=call, examples=s.examples)
-            ev["second_look"] = {"verdict": verdict.verdict, "reason": verdict.reason, "source": verdict.source}
-        # a second look that could not be had (the model is down) leaves the decision to the measures: one
-        # outage never stops the loop, and the record says the look was missing
-        keep = checks.ok and (verdict is None or verdict.verdict in ("better", "same") or verdict.source == "failed")
-        if keep:
-            mesh, f = new, f_new
-            validity = _validity(mesh)
-            kept += 1
-            look = ("" if verdict is None else "; no second look could be had" if verdict.source == "failed"
-                    else f"; looks {verdict.verdict}: {verdict.reason}")
-            ev.update(outcome="kept", why=checks.why + look)
-            if f.summary["badness_total"] < best[0]:
-                best = (f.summary["badness_total"], mesh)
-            # a kept edit makes a new mesh: areas set aside stay aside (same signature), the rest is offered again
-        else:
-            why = checks.why if not checks.ok else f"it looked {verdict.verdict if verdict else 'worse'}: " \
-                                                   f"{verdict.reason if verdict else ''}"
-            hist.append({"tool": dec.tool, "args": dec.args, "box": dec.box, "why": why})
-            ev.update(outcome="undone", why=why)
-            if len(hist) >= s.max_attempts:
-                done[sig] = f"{s.max_attempts} attempts undone"
-        events.append(ev)
-        entries.append(_entry(rule=RULE_KEEP, decided="region_edit", value=ev["outcome"], source=_src(dec),
-                              inputs={"region": sig, "tool": dec.tool, "args": dec.args, "box": dec.box,
-                                      "checks": ev.get("checks"), "second_look": ev.get("second_look")},
-                              words=f"Area {region.label}: {dec.tool} {ev['outcome']} - {ev['why']}"))
-        if out is not None:
-            _save_log(out, _log(first_summary, f, events, entries, usage, kept, "running", s, clock() - t0,
-                                _extra()))
+            entries.append(_entry(rule=RULE_KEEP, decided="region_edit", value=ev["outcome"], source=_src(dec),
+                                  inputs={"region": sig, "tool": dec.tool, "args": dec.args, "box": dec.box,
+                                          "checks": ev.get("checks"), "second_look": ev.get("second_look")},
+                                  words=f"Area {region.label}: {dec.tool} {ev['outcome']} - {ev['why']}"))
+            if out is not None:
+                _save_log(out, _log(first_summary, f, events, entries, usage, kept, "running", s, clock() - t0,
+                                    _extra()))
+
+    except _OutOfTime:
+        stop = STOP_TIME
+    except _Outage:
+        stop = STOP_OUTAGE
+    except Exception as exc:  # noqa: BLE001 - AILOOP-11: the mesh as it stands, never a lost run
+        logger.warning("shell AI loop: stopped by an error (%s: %s)", type(exc).__name__, str(exc)[:300])
+        stop = STOP_ERROR
 
     final = best[1]
-    f_final = f if final is mesh else find(final)
+    try:
+        f_final = f if final is mesh else find(final)
+    except Exception:  # noqa: BLE001 - the record then shows the last findings made
+        f_final = f
     log = _log(first_summary, f_final, events, entries, usage, kept, stop, s, clock() - t0, _extra())
     entries.append(_entry(rule=RULE_LOOP, decided="loop_end", value=stop, source="rule",
                           inputs={"kept": kept, "attempts": n_attempt, "before": first_summary,
@@ -662,45 +766,112 @@ def _cite(job_id: str, entries: list[dict]) -> None:
 
 
 # ------------------------------------------------------------------------------------------------ the hook
-#: AILOOP-8: THE HOOK POINT, OFF. engines/shell_run.run calls after_mesh() on the finished shell, before any file is
-#: written; with this False it returns the mesh untouched and does nothing else. Turning it on needs, before any user
-#: run: the job's owner passed in (the decision cache keeps no ownerless round, so without it a second run is not a
-#: replay), the visual reviewer route's budget agreed, and a lab sweep over several part shapes.
-HOOK_ON = False
-#: the most the hook spends, in seconds; less when the shell run's own end (HEXERA_SHELL_RUN_END) is nearer
-HOOK_BUDGET_S = 600.0
-#: seconds kept back before the shell run's end for writing the files
-HOOK_RESERVE_S = 60.0
+#: AILOOP-8 / AILOOP-11: THE HOOK POINT. engines/shell_run.run calls after_mesh() on the finished shell, before any
+#: file is written. On only with SHELL_AI_FIX=on (engines/shell_ai_settings); off, it returns the mesh untouched and
+#: does nothing else. HOOK_ON: a test's override (None: the setting decides).
+HOOK_ON: bool | None = None
 RULE_HOOK = "AILOOP-8"
+#: what the user reads when the loop could not run at all
+NOT_RUN_WORDS = {
+    "reach": "The mesh was not tidied: the AI could not be reached, so it is as first made.",
+    "time": "The mesh was not tidied: no time was left for it, so it is as first made.",
+    "error": "The mesh was not tidied: something went wrong, so it is as first made.",
+}
+UNDONE_WORDS = "Its changes were not kept: the tidied mesh did not pass every check, so the mesh is as first made."
 
 
-def hook_budget_s(now: float | None = None) -> float:
-    """The time the loop may spend: HOOK_BUDGET_S, cut to the shell run's end less HOOK_RESERVE_S when one is set
-    (time left under the shell limit goes to quality passes, never past the limit)."""
-    from meshpipeline.settings.env import optional_env
-    budget = float(HOOK_BUDGET_S)
+def hook_on() -> bool:
+    if HOOK_ON is not None:
+        return bool(HOOK_ON)
+    from meshpipeline.engines import shell_ai_settings as S
+    return S.enabled()
+
+
+def model_ready() -> str:
+    """"" when a round of the loop's model route can be asked from this process, else why not (for the record)."""
+    from meshpipeline.engines import shell_ai_fix as SAF
+    if SAF.NOT_INSTALLED[0]:
+        return SAF.NOT_INSTALLED[0]
+    from meshpipeline.contracts import model_inference as mi
+    if not mi.router_installed():
+        return "no model router in this process"
+    import meshpipeline.settings.providers as provcfg
+    from meshpipeline.engines import shell_ai_settings as S
+    prov = S.SHELL_FIXER_ROUTE.primary.provider
+    env = provcfg.LLM_PROVIDER_KEY_ENV.get(prov)
+    if env and not getattr(provcfg, env, ""):
+        return f"no key for the {prov} provider"
+    return ""
+
+
+def refresh_quality(applied: dict | None, mesh: ShellMesh, requirements: dict | None) -> None:
+    """AILOOP-11: the run's quality record measured again on the tidied mesh (its figures, validity, per-face rows and
+    the user's asks), so the result never reads the mesh before the tidy. Never raises."""
+    if not isinstance(applied, dict):
+        return
+    from meshpipeline.engines import shell_quality as SQ
+    from meshpipeline.engines import shell_requirements as SR
+    q = applied.setdefault("quality", {})
+    lim = None
     try:
-        end = float(optional_env("HEXERA_SHELL_RUN_END", "") or "nan")
-    except ValueError:
-        end = float("nan")
-    if end == end:
-        budget = min(budget, end - (time.time() if now is None else now) - HOOK_RESERVE_S)
-    return max(0.0, budget)
+        lim = SR.limits_in_force(requirements)
+        q.update(SQ.measure(mesh, aims=bool(lim.aims)))
+        q["ai_tidied"] = True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("shell AI loop: the quality record was not measured again (%s)", type(exc).__name__)
+    try:
+        if "per_face" in q:
+            sizing = applied.get("sizing") or {}
+            q["per_face"] = SQ.per_face(mesh, sizing.get("low_mm"), sizing.get("high_mm"),
+                                        aims=lim.aims if lim is not None else ())
+        q.pop("face_trias", None)          # (by sewn face; the tidied elements carry no sewn face)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("shell AI loop: the per-face rows were not measured again (%s)", type(exc).__name__)
+    try:
+        asked = SR.report(mesh, requirements, applied.get("sizing"), places=applied.get("places"))
+        if asked is not None:
+            applied["requirements"] = asked
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("shell AI loop: the asks were not checked again (%s)", type(exc).__name__)
 
 
 def after_mesh(mesh: ShellMesh, out: Path, requirements: dict | None, rec: dict, *, owner: str = "",
-               job_id: str = "", notes: str = "") -> ShellMesh:
-    """AILOOP-8: the AI fix loop on a finished shell mesh, when HOOK_ON. Never raises; on any failure, or with no
-    time, the mesh comes back as it was. What it did is put in the run record under "ai_loop"."""
-    if not HOOK_ON:
+               job_id: str = "", notes: str = "", applied: dict | None = None) -> ShellMesh:
+    """AILOOP-8 / AILOOP-11: the AI fix loop on a finished shell mesh, when SHELL_AI_FIX is on. Never raises and never
+    costs the run: with no model, no time, or on any failure the mesh comes back as it stood after the last kept edit
+    (as made when none was), and the run record says so under "ai_loop" (its "words": one or two plain lines for the
+    result). The tidied mesh must pass the route's hard checks (hard_checks: no more invalid elements, none more past
+    Nastran's own limits, the same open edges) or it is not delivered. The job and its owner come from the worker's
+    hand-over (engines/shell_ai_fix) when not given, so the decision cache keeps and replays every round."""
+    if not hook_on():
+        return mesh
+    from meshpipeline.engines import shell_ai_fix as SAF
+    from meshpipeline.engines import shell_ai_settings as S
+    from meshpipeline.engines import shell_progress as PROG
+    ws = Path(out).parent
+    trias_before = int(len(mesh.trias))
+    if not SAF.ENTERED[0]:
+        # a shell made inside a run not started for the loop (the mixed route, the bodies): left as made, unsaid
+        rec["ai_loop"] = {"ran": False, "why": "this run was not started for the AI fix"}
         return mesh
     try:
-        import asyncio
-        import hashlib
-        budget = hook_budget_s()
-        if budget <= 0:
-            rec["ai_loop"] = {"ran": False, "why": "no time left under the shell limit"}
+        why = model_ready()
+        if why:
+            logger.warning("shell AI loop: not run (%s)", why)
+            rec["ai_loop"] = {"ran": False, "why": why, "words": [NOT_RUN_WORDS["reach"]]}
             return mesh
+        hand = SAF.read(ws)
+        owner = owner or str(hand.get("owner") or "")
+        job_id = job_id or str(hand.get("job_id") or "")
+        budget = SAF.budget_s(ws)
+        if budget <= 0:
+            rec["ai_loop"] = {"ran": False, "why": "no time left before the run's end",
+                              "words": [NOT_RUN_WORDS["time"]]}
+            return mesh
+        # the run's outer stop follows the loop (its own time, counted apart from the shell mesh's)
+        SAF.keep_run_open(out, budget + SAF.WRITE_S)
+        PROG.step("shell_tidy")
+        import hashlib
         brep = Path(out) / "midsurface.brep"
         cad = None
         h = hashlib.sha256(np.ascontiguousarray(mesh.xyz).tobytes() + np.ascontiguousarray(mesh.quads).tobytes()
@@ -709,13 +880,28 @@ def after_mesh(mesh: ShellMesh, out: Path, requirements: dict | None, rec: dict,
             from meshpipeline.engines.gmsh.shell_region_tools import MidSurface
             cad = MidSurface(brep)
             h.update(brep.read_bytes())
-        res = asyncio.run(run(mesh, cad, geometry=h.hexdigest()[:24], notes=notes,
-                              settings=LoopSettings(budget_s=budget), job_id=job_id, user_id=owner,
-                              out_dir=Path(out) / "ai_loop"))
-        rec["ai_loop"] = {"ran": True, "kept": res.kept, "stop": res.stop, "before": res.log.get("before_words"),
-                          "after": res.log.get("after_words"), "model": res.usage.as_dict()}
-        return res.mesh
+        settings = LoopSettings(budget_s=budget, max_calls=S.max_calls(), stop_on_outage=True)
+        res = asyncio.run(run(mesh, cad, geometry=h.hexdigest()[:24], notes=notes, settings=settings,
+                              job_id=job_id, user_id=owner, out_dir=Path(out) / "ai_loop",
+                              tell=lambda words: PROG.step("shell_tidy", words)))
+        final, undone = res.mesh, ""
+        checks: dict = {}
+        if final is not mesh:
+            before, after = hard_checks(mesh), hard_checks(final)
+            checks = {"before": list(before), "after": list(after)}
+            if after[0] > before[0] or after[1] > before[1] or after[2] != before[2]:
+                logger.warning("shell AI loop: the tidied mesh failed the hard checks %s -> %s; not delivered",
+                               before, after)
+                final, undone = mesh, UNDONE_WORDS
+        if final is not mesh:
+            refresh_quality(applied, final, requirements)
+        words = SAF.result_lines(res.log, trias_before, int(len(final.trias)), undone_all=undone)
+        rec["ai_loop"] = {"ran": True, "kept": res.kept if final is not mesh else 0, "stop": res.stop,
+                          "before": res.log.get("before_words"), "after": res.log.get("after_words"),
+                          "model": res.usage.as_dict(), "seconds": res.log.get("seconds"),
+                          "hard_checks": checks, "words": words}
+        return final
     except Exception as exc:  # noqa: BLE001 - the loop never costs the delivered shell
         logger.warning("shell AI loop: the hook did not run (%s: %s)", type(exc).__name__, str(exc)[:300])
-        rec["ai_loop"] = {"ran": False, "why": f"{type(exc).__name__}"}
+        rec["ai_loop"] = {"ran": False, "why": f"{type(exc).__name__}", "words": [NOT_RUN_WORDS["error"]]}
         return mesh

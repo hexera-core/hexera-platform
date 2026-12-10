@@ -42,7 +42,9 @@ logger = logging.getLogger(__name__)
 #: 2 (21 Oct): a wall is read inside one body, past the model's floor, never across a taper,
 #: and only where a face's rays agree (cad/fea_features.wall_reach); 1 read the first
 #: surface any ray met.
-VERSION = 6
+VERSION = 7
+#: 7 (10 Dec): thin spots are local pieces, every face's rays its own stream, and the junctions are listed
+#: (cad/fea_features.THIN_PIECE, SAME_FACE_SAME_RAYS, junctions: PLAN-fea-37/37).
 #: 6 (6 Dec): a ray leaving through its own face under that face's tessellation error reads no wall
 #: (cad/fea_features.SELF_BAND).
 #: 3 (21 Oct): the record lists the CAD's cusps (cad_cusps, PLAN-fea-10).
@@ -65,6 +67,21 @@ SHAPE_WORDS = {"hole": "hole", "fillet": "fillet", "notch": "notch", "groove": "
 _TYPE_ORDER = {ff.SHARP_CORNER: 0, ff.NOTCH: 1, ff.FILLET: 2, ff.HOLE: 3}
 #: At most this many contacts are listed (the longest); `contact_count` says how many there are.
 MAX_CONTACTS = 200
+#: PLAN-fea-38: at most this many junctions are listed (the longest)
+MAX_JUNCTIONS = 200
+
+
+def listed(shapes) -> list:
+    """An OpenCASCADE list of shapes as a Python list, in its order. Read from Python, every walk through such a
+    list costs a quarter of a millisecond however short it is (pybind's iterator), and the walks over a shape's
+    edge-to-face map - one per edge - were most of the time of several steps; a list of one or two (an edge's
+    faces) is read by its ends instead."""
+    n = shapes.Size()
+    if n == 2:
+        return [shapes.First(), shapes.Last()]
+    if n == 1:
+        return [shapes.First()]
+    return list(shapes) if n else []
 
 
 def _r(v: float) -> float:
@@ -185,7 +202,7 @@ def cad_micro(shape, mm: float, *, diag_mm: float) -> list[dict]:
             continue
         L = length(e)
         if L < limit:
-            faces = sorted({fmap.FindIndex(f) for f in e2f.FindFromIndex(i)} - {0})
+            faces = sorted({fmap.FindIndex(f) for f in listed(e2f.FindFromIndex(i))} - {0})
             out.append({"kind": "edge", "size_mm": _r(L * mm), "faces": [f"Face_{k}" for k in faces],
                         "points_mm": along(e)})
     for k in range(1, fmap.Extent() + 1):
@@ -243,7 +260,7 @@ def cad_cusps(shape, mm: float) -> list[dict]:
         p = BRep_Tool.Pnt_s(v)
         legs = []
         seen: list = []
-        for e_shape in v2e.FindFromIndex(i):
+        for e_shape in listed(v2e.FindFromIndex(i)):
             e = TopoDS.Edge_s(e_shape)
             if BRep_Tool.Degenerated_s(e) or any(e.IsSame(s) for s in seen):
                 continue
@@ -261,7 +278,7 @@ def cad_cusps(shape, mm: float) -> list[dict]:
             first = abs(u - c.FirstParameter()) <= abs(u - c.LastParameter())
             t = np.array([d.X(), d.Y(), d.Z()]) / d.Magnitude() * (1.0 if first else -1.0)
             k = e2f.FindIndex(e)
-            faces = {fmap.FindIndex(f) for f in e2f.FindFromIndex(k)} if k else set()
+            faces = {fmap.FindIndex(f) for f in listed(e2f.FindFromIndex(k))} if k else set()
             legs.append((t, faces))
         for a in range(len(legs)):
             for b in range(a + 1, len(legs)):
@@ -420,11 +437,14 @@ def _brep_tapers(shape, fmap) -> list[tuple[int, int]]:
 
     out: set[tuple[int, int]] = set()
     limit = math.cos(math.radians(180.0 - ff.TAPER_DEG))
+    # one adaptor per face: making one reads the bounds of all the face's edges, so made per edge a plate face with
+    # 2,000 edges was read 2,000 times over (20 s of a milled plate's 42 s reading)
+    adaptors: dict[int, BRepAdaptor_Surface] = {}
     try:
         e2f = TopTools_IndexedDataMapOfShapeListOfShape()
         TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, e2f)
         for i in range(1, e2f.Extent() + 1):
-            faces = list(e2f.FindFromIndex(i))
+            faces = listed(e2f.FindFromIndex(i))
             ks = sorted({fmap.FindIndex(f) - 1 for f in faces})
             if len(ks) != 2 or min(ks) < 0:
                 continue
@@ -437,7 +457,9 @@ def _brep_tapers(shape, fmap) -> list[tuple[int, int]]:
             for k in ks:
                 f = TopoDS.Face_s(fmap.FindKey(k + 1))
                 uv = ShapeAnalysis_Surface(BRep_Tool.Surface_s(f)).ValueOfUV(p, 1e-9)
-                pr = BRepLProp_SLProps(BRepAdaptor_Surface(f), uv.X(), uv.Y(), 1, 1e-9)
+                if k not in adaptors:
+                    adaptors[k] = BRepAdaptor_Surface(f)
+                pr = BRepLProp_SLProps(adaptors[k], uv.X(), uv.Y(), 1, 1e-9)
                 if not pr.IsNormalDefined():
                     break
                 n = pr.Normal()
@@ -462,7 +484,7 @@ def _brep_adjacency(shape, fmap) -> list[tuple[int, int]] | None:
         e2f = TopTools_IndexedDataMapOfShapeListOfShape()
         TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, e2f)
         for i in range(1, e2f.Extent() + 1):
-            ks = sorted({fmap.FindIndex(f) - 1 for f in e2f.FindFromIndex(i)})
+            ks = sorted({fmap.FindIndex(f) - 1 for f in listed(e2f.FindFromIndex(i))})
             ks = [k for k in ks if k >= 0]
             for x in range(len(ks)):
                 for y in range(x + 1, len(ks)):
@@ -663,7 +685,7 @@ def sewn_bodies(shape, surface: ff.Surface, mm: float) -> tuple[np.ndarray, int]
         TopExp.MapShapesAndAncestors_s(sewn, TopAbs_EDGE, TopAbs_FACE, e2f)
         back_to_back = -math.cos(math.radians(ff.CONTACT_DEG))
         for i in range(1, e2f.Extent() + 1):
-            ks = sorted({sewn_faces.FindIndex(f) for f in e2f.FindFromIndex(i)} - {0})
+            ks = sorted({sewn_faces.FindIndex(f) for f in listed(e2f.FindFromIndex(i))} - {0})
             if len(ks) != 2:
                 continue                                  # a free edge, or several parts meeting at one
             if root(ks[0]) == root(ks[1]):
@@ -989,6 +1011,13 @@ def _record(s: ff.Surface, arcs: list[ff.Arc], *, bodies: int, basis: str, kinds
            "notes": notes, "seconds": round(time.time() - started, 2)}
     if bores:
         out["bores"] = bores
+    # PLAN-fea-38: where a thin member runs into a much thicker one (the faces of a relief detail are no member)
+    joins = [j for j in ff.junctions(s, pairs, {k: (face_wall(k), per[k][1]) for k in per})
+             if j["thin"] not in in_relief and j["thick"] not in in_relief]
+    if joins:
+        out["junctions"] = [{"faces": [s.names[j["thin"]], s.names[j["thick"]]], "wall_mm": _r(j["wall"]),
+                             "median_mm": _r(j["median"]), "thick_median_mm": _r(j["thick_median"]),
+                             "length_mm": _r(j["length"])} for j in joins[:MAX_JUNCTIONS]]
     if relief:
         out["relief"] = [{"faces": [s.names[k] for k in sorted(g["labels"])], "parent": s.names[g["parent"]],
                           "height_mm": _r(g["height"]), "raised": bool(g["raised"])} for g in relief]

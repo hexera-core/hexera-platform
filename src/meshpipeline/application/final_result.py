@@ -200,6 +200,10 @@ class FinalResult:
     # and never a check (NOTE-3). Added without a schema bump: it defaults to [] and an older
     # reader ignores the key.
     notes_remarks: list = field(default_factory=list)
+    # VER-mark12: WHAT WAS DONE AT EACH MARK of a change sent back from a finished mesh (application/mark_results): one row
+    # per mark - where, what was asked, done / partly / not done, the plain line, the numbers there before and after.
+    # Added without a schema bump: it defaults to [] and an older reader ignores the key.
+    mark_results: list = field(default_factory=list)
     # THE REPAIR, AS THE CUSTOMER SEES IT (CRS v5 beta, pipeline/repair_result.section): the
     # three-way choice, the engine's result in plain words (problems, counts, largest change vs
     # allowed, meshers passing, volume and size change, flags, time), and whether it needed a
@@ -211,6 +215,10 @@ class FinalResult:
     # called it, what a fitting's flow region leaves out), said once on the result as "Checked before meshing: ...".
     # Added without a schema bump: it defaults to [] and an older reader ignores the key.
     check_said: list = field(default_factory=list)
+    # WHAT WAS ASKED AND NOT MADE, SAID FIRST (SHSTAGE-7b): a shell (or mixed) mesh asked for and a solid mesh delivered
+    # instead - the reason is the message's first line, the report's and the chat's (8 Dec: an 11.6M-element solid came
+    # back for a 4 mm shell with no word of why). Added without a schema bump: it defaults to [].
+    lead: list = field(default_factory=list)
 
     def __post_init__(self) -> None:
         # THE invariant, enforced at construction so no path can violate it.
@@ -274,8 +282,10 @@ class FinalResult:
                          if isinstance(d.get("review_left"), Mapping) else {}),
             review_truncated=int(d.get("review_truncated", 0) or 0),
             notes_remarks=[str(r) for r in (d.get("notes_remarks") or []) if str(r).strip()],
+            mark_results=[dict(r) for r in (d.get("mark_results") or []) if isinstance(r, Mapping)],
             repair=(dict(d["repair"]) if isinstance(d.get("repair"), Mapping) else {}),
-            check_said=[str(r) for r in (d.get("check_said") or []) if str(r).strip()])
+            check_said=[str(r) for r in (d.get("check_said") or []) if str(r).strip()],
+            lead=[str(r) for r in (d.get("lead") or []) if str(r).strip()])
 
 
 # WHAT A CRASH STILL KNOWS.
@@ -726,6 +736,12 @@ def mesh_size_record(outcome: RunOutcome, workspace) -> dict:
                                                 "sharp_edges_p95_mm", "sharp_edges_max_mm", "bare_spots",
                                                 "bare_area_share", "first_cells", "words", "first_cell_words")
                        if wrap.get(k) is not None}
+    if workspace:
+        # UNIT-7: the part as confirmed and the mesh wall as delivered, said on every delivery (pipeline/true_size_gate)
+        from meshpipeline.pipeline.true_size_gate import said as _true_size
+        ts = _true_size(workspace)
+        if ts.get("words"):
+            out["true_size"] = {k: ts.get(k) for k in ("rule", "status", "confirmed_mm", "measured_mm", "words")}
     told = [str(x) for x in (q.get("told") or []) if str(x).strip()] if isinstance(q.get("told"), list) else []
     if told:
         # PLAN-cfd-11 / LAD-cfd-33 / TIME-28: what the engine says about this mesh (cells against the plan, a step that
@@ -764,6 +780,10 @@ def _mesh_size_line(fr: FinalResult) -> str:
     if isinstance(need, (int, float)) and not isinstance(need, bool) and need > 0 and not s.get("held"):
         w = need_words(need)
         line += f" {w[0].upper()}{w[1:]}."
+    ts = s.get("true_size") if isinstance(s.get("true_size"), Mapping) else None
+    if ts and ts.get("words"):
+        # UNIT-7: "Your part: 1,200 x 1,350 x 110 mm; the mesh: 1,201 x 1,352 x 128 mm."
+        line += "\n" + str(ts["words"])
     wrap = s.get("wrap") if isinstance(s.get("wrap"), Mapping) else None
     # WRAP-told: when the wrapped-surface note carries the wrap's sentence, the size line does not say it twice
     noted = any((c or {}).get("kind") == WRAPPED_SURFACE and (c or {}).get("source") == "mesh"
@@ -791,7 +811,7 @@ def _mesh_size_line(fr: FinalResult) -> str:
 
 
 def _engine_line(fr: FinalResult) -> str:
-    """The engine as what it builds ("CAD-fitted mesh (wall layers + cube core)", "Cube mesh (snappyHexMesh)" -
+    """The engine as what it builds ("Hex core (wall layers + cube core)", "Cube mesh (snappyHexMesh)" -
     WORD-tmp5, contracts/display_names.engine_builds), never the key. CFDREQ-908: the hex core's name says cubes; a
     delivery with none (or too few to name, cell_census.CUBES_SHARE_MIN) says what it is instead."""
     from meshpipeline.contracts.display_names import engine_builds
@@ -801,7 +821,8 @@ def _engine_line(fr: FinalResult) -> str:
     if size.get("cell_census_layered") is True and isinstance(cen, Mapping) and cen:
         # LAD-cfd-tmp3: the name only when the mesh has a cube core; otherwise what it is (cell_census.engine_words)
         from meshpipeline.engines import cell_census as CC
-        return f"Engine: {CC.engine_words(name, cen, layered=True)}"
+        vol = size.get("cell_census_volume_pct") if isinstance(size.get("cell_census_volume_pct"), Mapping) else None
+        return f"Engine: {CC.engine_words(name, cen, layered=True, volume=vol)}"
     return f"Engine: {name}"
 
 
@@ -838,6 +859,28 @@ def with_notes_remarks(fr: FinalResult, remarks: list | None) -> FinalResult:
     """What the steps that read the user's notes said they did with them (best effort)."""
     import dataclasses
     return dataclasses.replace(fr, notes_remarks=[str(r) for r in (remarks or []) if str(r).strip()])
+
+
+def marks_not_made_words(rows: list | None) -> str:
+    """VER-mark24: "the mesh passed its checks, but 1 change you asked for was not made." when a change's rows hold
+    any not (fully) done; "" otherwise."""
+    n = sum(1 for r in rows or () if isinstance(r, Mapping) and r.get("status") in ("not_done", "partly"))
+    if not n:
+        return ""
+    return (f"the mesh passed its checks, but {n} change{'' if n == 1 else 's'} you asked for "
+            f"{'was' if n == 1 else 'were'} not made.")
+
+
+def with_mark_results(fr: FinalResult, rows: list | None) -> FinalResult:
+    """VER-mark12: what was done at each mark (best effort)."""
+    import dataclasses
+    return dataclasses.replace(fr, mark_results=[dict(r) for r in (rows or []) if isinstance(r, Mapping)])
+
+
+def with_lead(fr: FinalResult, lines: list | None) -> FinalResult:
+    """SHSTAGE-7b: what was asked and not made (a shell, a solid delivered instead), said first."""
+    import dataclasses
+    return dataclasses.replace(fr, lead=[str(r).strip() for r in (lines or []) if str(r).strip()])
 
 
 def with_check_said(fr: FinalResult, lines: list | None) -> FinalResult:
@@ -886,8 +929,10 @@ def _render_parked(count: int) -> str:
 def render_message(fr: FinalResult) -> str:
     """The closing message: the account of the outcome, then the fallback ladder's line - on a
     success that another engine built, which one and why; on a mesh failure, the one offer. No rule id
-    reaches it (RESULT-2): they stay in the record."""
-    return _plain_rule_ids(_render_message(fr))
+    reaches it (RESULT-2): they stay in the record. SHSTAGE-7b: what was asked and not made comes first."""
+    text = _render_message(fr)
+    lead = [x for x in (fr.lead or []) if str(x).strip()] if fr.status != TerminalStatus.cancelled else []
+    return _plain_rule_ids("\n".join([*lead, text]) if lead else text)
 
 
 def _render_message(fr: FinalResult) -> str:
@@ -1189,6 +1234,9 @@ def _render_outcome(fr: FinalResult) -> str:
                 n_missed = sum(1 for r in measured.get("missed") or [] if isinstance(r, Mapping))
                 verdict = (f"delivered with {n_missed} limit{'' if n_missed == 1 else 's'} not met" if n_missed
                            else "delivered with limits not met")
+            # VER-mark24: a change's mark not made never stands under a bare "passed" (case 7, 10 Dec: the only ask
+            # not done, "Verdict: passed") - said once, beside it
+            verdict = (marks_not_made_words(fr.mark_results) or verdict) if verdict == "passed" else verdict
             lines.append("Verdict: " + verdict)
         elif fr.reviewer_verdict is ReviewVerdict.passed:
             lines.append("Review: passed")
@@ -1903,12 +1951,12 @@ def recorded_review_verdict(outcome: RunOutcome) -> str:
 
 
 #: the rule that keeps a review's FAIL on a run delivered with a check's concern (docs/RULES.md)
-VER_GATE_CONCERN_KEEPS_FAIL = "VER-new1"
+VER_GATE_CONCERN_KEEPS_FAIL = "VER-new4"
 
 
 def recorded_review_rule(outcome: RunOutcome) -> str:
     """The rule the recorded review verdict follows when it is not simply the review's own: VER-6 when the measured
-    PASS replaced the model's call, VER-new1 when a run delivered with a check's concern kept the review's FAIL,
+    PASS replaced the model's call, VER-new4 when a run delivered with a check's concern kept the review's FAIL,
     "" otherwise."""
     raw, recorded = str(outcome.reviewer_verdict or ""), recorded_review_verdict(outcome)
     if recorded != raw:

@@ -84,12 +84,12 @@ def test_the_engine_line_says_when_a_hex_core_mesh_has_no_cubes():
     fr, r = _result("bodyfit", CAR)
     assert fr._engine_line(r) == "Engine: wall-layer prisms and tetrahedra (no cube core in this mesh)"
     fr, r = _result("bodyfit", SAENOTCH)
-    assert fr._engine_line(r) == "Engine: CAD-fitted mesh (wall layers + cube core)"
+    assert fr._engine_line(r) == "Engine: Hex core (wall layers + cube core)"
     fr, r = _result("snappy", WINDSOR_GROUNDED)
     assert fr._engine_line(r) == "Engine: Cube mesh (cut and snapped to the wall)"
     fr, r = _result("bodyfit", None)
     # the delivered line says what the hex core built (WORD-tmp5 build name) when its cube core is there
-    assert fr._engine_line(r) == "Engine: CAD-fitted mesh (wall layers + cube core)"
+    assert fr._engine_line(r) == "Engine: Hex core (wall layers + cube core)"
 
 
 def test_the_cube_core_is_judged_on_the_cells_outside_the_layers():
@@ -168,3 +168,19 @@ def test_the_fillers_line_says_the_cubes_share_of_the_volume_first():
                              "cell_types": {"hexahedra": 345_000, "prisms": 240_000, "tetrahedra": 1_400_000},
                              "volume_pct": {"hexahedra": 76.7, "polyhedra": 23.3}})
     assert words.startswith("Cubes fill 77% of the mesh's volume (17% of its cells)")
+
+
+def test_a_cube_core_is_judged_by_the_volume_it_fills_and_every_line_agrees():
+    """LAD-cfd-tmp3: a wrapped propeller with 11 layers had cubes filling 77% of its volume and 5% of its cells. The
+    engine line said "no cube core" under a cells line saying the cubes filled 77%; by volume both now say the core."""
+    counts = {"prisms": 5_200_000, "hexahedra": 325_000, "polyhedra": 68_000, "tetrahedra": 1_420_000, "pyramids": 0}
+    cen = CC.census(counts)
+    by_volume = {"prisms": 0.0, "hexahedra": 76.9, "polyhedra": 23.1, "tetrahedra": 0.0}
+    assert CC.has_cube_core(cen, by_volume) and not CC.has_cube_core(cen)
+    assert CC.engine_words("hex core", cen, layered=True, volume=by_volume) == "hex core"
+    said = CC.line(cen, layered=True, volume=by_volume)
+    assert said.startswith("Cubes fill 77% of the mesh's volume (5% of its cells).") and "only" not in said
+    # cubes in a thin shell of the volume are no core, whatever their count; no cubes at all never are
+    assert not CC.has_cube_core(cen, {"hexahedra": 20.0, "prisms": 30.0, "tetrahedra": 50.0})
+    assert "no cube core" in CC.engine_words("hex core", cen, layered=True, volume={"hexahedra": 20.0})
+    assert not CC.has_cube_core(CC.census({"prisms": 10, "tetrahedra": 5}), {"hexahedra": 90.0})

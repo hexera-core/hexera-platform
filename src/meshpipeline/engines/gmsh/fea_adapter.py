@@ -336,8 +336,13 @@ def size_fields(gmsh, plan: dict, surfaces: set[int], face_tags: dict[str, list[
     ids = []
     # what each field can be at its lowest, entity by entity (MESH-6, reach_restricted)
     bounds: list[dict] = []
+    coarse: list[dict] = []
     for g in group_zones(plan.get("zones") or []):
         size = float(g["size"])
+        if size > base * (1.0 + COARSE_MARGIN) and not g.get("part") and not g["edge"]:
+            # VER-mark15: faces the user asked coarser than the base (below; a spot asked coarser is its whole face)
+            coarse.append(g)
+            continue
         if size >= base:
             continue
         if g.get("balls"):
@@ -354,23 +359,31 @@ def size_fields(gmsh, plan: dict, surfaces: set[int], face_tags: dict[str, list[
             for key, val in (("InField", dist), ("SizeMin", size), ("SizeMax", base), ("DistMin", reach),
                              ("DistMax", reach + (base - size) / max(g1, 1e-6))):
                 gmsh.model.mesh.field.setNumber(th, key, float(val))
+            # PLAN-fea-41: each ball at its OWN size, and each link between two balls of one thin run a band (two
+            # Frustum fields: its core at the sizes running from one ball's to the other's, then growing at the plan's
+            # rate) - so a thin edge is one steady band whose size follows its thickness, never round patches
+            own = [float(v) for v in g.get("ball_sizes") or [size] * len(g["balls"])]
             balls = []
-            for x, y, z, r in g["balls"]:
+            for (x, y, z, r), h in zip(g["balls"], own, strict=True):
                 ball = gmsh.model.mesh.field.add("Ball")
-                for key, val in (("XCenter", x), ("YCenter", y), ("ZCenter", z), ("Radius", r), ("VIn", size),
-                                 ("VOut", base), ("Thickness", (base - size) / max(g1, 1e-6))):
+                for key, val in (("XCenter", x), ("YCenter", y), ("ZCenter", z), ("Radius", r), ("VIn", h),
+                                 ("VOut", base), ("Thickness", max(base - h, 0.0) / max(g1, 1e-6))):
                     gmsh.model.mesh.field.setNumber(ball, key, float(val))
                 balls.append(ball)
+            bands = []
+            for i, j in g.get("links") or []:
+                bands += _band(gmsh, g["balls"][i], g["balls"][j], own[i], own[j], base, g1)
             near = balls[0]
-            if len(balls) > 1:
+            if len(balls) + len(bands) > 1:
                 near = gmsh.model.mesh.field.add("Min")
-                gmsh.model.mesh.field.setNumbers(near, "FieldsList", balls)
+                gmsh.model.mesh.field.setNumbers(near, "FieldsList", balls + bands)
             both = gmsh.model.mesh.field.add("Max")
             gmsh.model.mesh.field.setNumbers(both, "FieldsList", [th, near])
             ids.append(both)
             bounds.append({"field": both, "dim": 2, "tags": tags, "size": size, "reach": reach,
                            "dist_max": reach + (base - size) / max(g1, 1e-6),
                            "balls": [[float(x), float(y), float(z), float(r)] for x, y, z, r in g["balls"]],
+                           "ball_sizes": own, "links": [list(k) for k in g.get("links") or []],
                            "thickness": (base - size) / max(g1, 1e-6)})
             continue
         if g.get("part"):
@@ -442,14 +455,132 @@ def size_fields(gmsh, plan: dict, surfaces: set[int], face_tags: dict[str, list[
         s_ids, s_bounds = SHORT.fields(gmsh, short, base, g1 + 1.0)
         ids += s_ids
         bounds += s_bounds
+    wide = _coarse_field(gmsh, coarse, base, g1, tags_of, bounds) if coarse else None
     if not ids:
-        return None
+        return wide
     ids = reach_restricted(gmsh, ids, bounds, base, whole=whole) if whole else reach_restricted(gmsh, ids, bounds, base)
+    if wide is not None:
+        ids = [*_off_coarse(gmsh, ids, plan.get("zones") or [], base, tags_of), wide]
     if len(ids) == 1:
         return ids[0]
     m = gmsh.model.mesh.field.add("Min")
     gmsh.model.mesh.field.setNumbers(m, "FieldsList", ids)
     return m
+
+
+def _band(gmsh, a, b, h_a: float, h_b: float, base: float, g1: float) -> list[int]:
+    """PLAN-fea-41: the band between two thin spots' balls a = [x, y, z, r] and b: two gmsh Frustum fields along the
+    segment between their centres - the core (radius running from a's to b's, size from h_a to h_b) and round it the
+    growth to the base at the plan's rate (the same law as each ball's own). Off the segment's ends a Frustum gives no
+    size; the balls themselves hold the ends."""
+    out = []
+    ga, gb = max(base - h_a, 0.0) / max(g1, 1e-6), max(base - h_b, 0.0) / max(g1, 1e-6)
+    for ri_a, ro_a, ri_b, ro_b, vo_a, vo_b in ((0.0, a[3], 0.0, b[3], h_a, h_b),
+                                                (a[3], a[3] + ga, b[3], b[3] + gb, base, base)):
+        f = gmsh.model.mesh.field.add("Frustum")
+        for key, val in (("X1", a[0]), ("Y1", a[1]), ("Z1", a[2]), ("X2", b[0]), ("Y2", b[1]), ("Z2", b[2]),
+                         ("InnerR1", ri_a), ("OuterR1", ro_a), ("InnerR2", ri_b), ("OuterR2", ro_b),
+                         ("InnerV1", h_a), ("OuterV1", vo_a), ("InnerV2", h_b), ("OuterV2", vo_b)):
+            gmsh.model.mesh.field.setNumber(f, key, float(val))
+        out.append(f)
+    return out
+
+
+#: VER-mark15: a zone counts as coarser than the base past this share (a rounding never makes one)
+COARSE_MARGIN = 1e-6
+#: gmsh's own "no size here" (MAX_LC): what a field gives where it does not size
+NO_SIZE = 1e22
+
+
+def _coarse_field(gmsh, coarse: list[dict], base: float, g1: float, tags_of, bounds: list[dict]) -> int | None:
+    """VER-mark15: FACES ASKED COARSER THAN THE BASE (a change "coarser here", a size typed above it). Every other field
+    gives the base far from what it sizes, so under their Min nothing could ever be coarser than the base. Here the
+    base itself becomes a field - the asked size on those faces, growing back to the base at the plan's rate - and
+    every other field is told to give no size past its own reach (Threshold StopAtDistMax, a part's Constant outside
+    its volumes), so the base field holds there instead. Far from the coarser faces every size is the one it was.
+    Returns the field (None when none of the faces is in the model); the size cap (Mesh.MeshSizeMax) is raised to the
+    coarsest asked."""
+    laws = []
+    top = base
+    for g in coarse:
+        tags = list(dict.fromkeys(t for f in g["faces"] for t in tags_of(f)))
+        if not tags:
+            continue
+        size, reach = float(g["size"]), float(g.get("reach") or 0.0)
+        for part, n in sampled_parts(gmsh, tags, size):
+            dist = gmsh.model.mesh.field.add("Distance")
+            gmsh.model.mesh.field.setNumbers(dist, "SurfacesList", part)
+            gmsh.model.mesh.field.setNumber(dist, "Sampling", n)
+            th = gmsh.model.mesh.field.add("Threshold")
+            for key, val in (("InField", dist), ("SizeMin", size), ("SizeMax", base), ("DistMin", reach),
+                             ("DistMax", reach + (size - base) / max(g1, 1e-6))):
+                gmsh.model.mesh.field.setNumber(th, key, float(val))
+            laws.append(th)
+        top = max(top, size)
+    if not laws:
+        return None
+    for b in bounds:
+        if b.get("constant") is not None:
+            gmsh.model.mesh.field.setNumber(int(b["field"]), "VOut", NO_SIZE)
+    # every Threshold (a thin spot's too: its Max with the balls then gives no size past the Threshold's reach)
+    for f in gmsh.model.mesh.field.list():
+        if gmsh.model.mesh.field.getType(f) == "Threshold" and int(f) not in laws:
+            gmsh.model.mesh.field.setNumber(int(f), "StopAtDistMax", 1)
+    gmsh.option.setNumber("Mesh.MeshSizeMax", float(top))
+    if len(laws) == 1:
+        return laws[0]
+    wide = gmsh.model.mesh.field.add("Max")
+    gmsh.model.mesh.field.setNumbers(wide, "FieldsList", laws)
+    return wide
+
+
+#: VER-mark22: what of a face asked coarser the other sizes are kept off - "surface" (the face itself: its edges keep
+#: the sizes of the faces they also bound), "all" (its edges and corners too), "" (nothing: the Min of every field)
+COARSE_WINS_ON_ITS_FACE = "all"
+
+
+def _off_coarse(gmsh, ids: list[int], zones: list[dict], base: float, tags_of) -> list[int]:
+    """VER-mark22: A FACE ASKED COARSER IS SIZED BY THAT ASK ON ITS OWN SURFACE. Every other field is wrapped in a
+    Restrict over every entity but the coarser faces (IncludeBoundary off, so a listed volume does not bring its
+    faces back), and those faces do not take their sizes from their edges (gmsh's extend-from-boundary, this face
+    only). Measured on the c3 part (10 Dec): the wall sizes of the faces above and below a 31 mm side face (9.5 mm,
+    reaching 19 mm) covered all of it and held it at 9.3 mm whatever was asked. The volume keeps every size.
+    Only the USER'S coarser places (a picked face, a marked spot: zones carrying `user`) - a rules' zone above the base
+    (a hole's wall size) never takes the other sizes off its face."""
+    faces = {int(t) for z in zones if isinstance(z, dict) and z.get("user") and z.get("kind") in ("area", "mark_spot")
+             and float(z.get("size_m") or 0.0) > base * (1.0 + COARSE_MARGIN)
+             for f in z.get("faces") or [] for t in tags_of(f)}
+    if not faces or not ids or not COARSE_WINS_ON_ITS_FACE:
+        return ids
+    curves: set[int] = set()
+    points: set[int] = set()
+    if COARSE_WINS_ON_ITS_FACE == "all":
+        curves = {abs(int(t)) for f in faces
+                  for _d, t in gmsh.model.getBoundary([(2, f)], oriented=False, combined=False)}
+        points = {abs(int(t)) for c in curves
+                  for _d, t in gmsh.model.getBoundary([(1, c)], oriented=False, combined=False)}
+    lists = (("SurfacesList", [t for _d, t in gmsh.model.getEntities(2) if int(t) not in faces]),
+             ("CurvesList", [t for _d, t in gmsh.model.getEntities(1) if int(t) not in curves]),
+             ("PointsList", [t for _d, t in gmsh.model.getEntities(0) if int(t) not in points]),
+             ("VolumesList", [t for _d, t in gmsh.model.getEntities(3)]))
+    for f in sorted(faces):
+        try:
+            gmsh.model.mesh.setSizeFromBoundary(2, int(f), 0)
+        except Exception:  # noqa: BLE001 - an older gmsh: the fields alone
+            break
+    out = []
+    for fid in ids:
+        r = gmsh.model.mesh.field.add("Restrict")
+        gmsh.model.mesh.field.setNumber(r, "InField", int(fid))
+        for key, tags in lists:
+            if tags:
+                gmsh.model.mesh.field.setNumbers(r, key, [int(t) for t in tags])
+        try:
+            gmsh.model.mesh.field.setNumber(r, "IncludeBoundary", 0)
+        except Exception:  # noqa: BLE001 - a gmsh without the option includes no boundary
+            pass
+        out.append(r)
+    return out
 
 
 #: MESH-6: an entity's box (and a field's source box) is widened by this share of its own diagonal plus
@@ -637,11 +768,24 @@ def reach_restricted(gmsh, ids: list[int], bounds: list[dict], base: float, repo
         if b.get("balls"):
             near_lo = np.full(len(dim_tags), np.inf)
             near_hi = np.full(len(dim_tags), np.inf)
-            for x, y, z, r in b["balls"]:
+            # PLAN-fea-41: each ball at its own size (its growth the plan's rate, as the group's)
+            rate = (float(base) - float(b["size"])) / max(float(b["thickness"]), 1e-300)
+            own = [float(v) for v in b.get("ball_sizes") or [b["size"]] * len(b["balls"])]
+            for (x, y, z, r), h in zip(b["balls"], own, strict=True):
                 c = np.asarray([x, y, z, x, y, z], dtype=float)
-                ball = (float(r), float(b["thickness"]), float(b["size"]), float(base))
+                ball = (float(r), max(float(base) - h, 0.0) / max(rate, 1e-300), h, float(base))
                 near_lo = np.minimum(near_lo, _ball_low(_box_gap(box, c), *ball))
                 near_hi = np.minimum(near_hi, _ball_low(_box_far(box, c), *ball))
+            for i, j in b.get("links") or []:
+                # a band is never under its smaller end's size + the rate x the distance past a ball round the whole
+                # band (its middle, half its length plus its larger radius): a lower bound only - the balls alone
+                # bound it from above (the band can only lower the smallest of them)
+                pa, pb = np.asarray(b["balls"][i][:3], dtype=float), np.asarray(b["balls"][j][:3], dtype=float)
+                m = 0.5 * (pa + pb)
+                rad = 0.5 * float(np.linalg.norm(pb - pa)) + max(float(b["balls"][i][3]), float(b["balls"][j][3]))
+                h = min(own[i], own[j])
+                band = (rad, max(float(base) - h, 0.0) / max(rate, 1e-300), h, float(base))
+                near_lo = np.minimum(near_lo, _ball_low(_box_gap(box, np.concatenate([m, m])), *band))
             low, high = np.maximum(low, near_lo), np.maximum(high, near_hi)
         if dim == 2 and not b.get("balls") and b.get("sampling"):
             # ON ITS OWN FACE a Threshold is near its smallest: no point of the face (or of the curves and
@@ -1377,6 +1521,10 @@ def scaled_plan(plan: dict, k: float) -> dict:
             z["at_m"] = [float(v) * k for v in z["at_m"]]
         zones.append(z)
     out["zones"] = zones
+    # the cusps where MESH-24 reads them (in the model's units)
+    if plan.get("cusps"):
+        out["cusps"] = [{**c, "at_m": [float(v) * k for v in c["at_m"]]} if c.get("at_m") is not None else dict(c)
+                        for c in plan["cusps"]]
     return out
 
 
@@ -1820,11 +1968,11 @@ def _build(gmsh, ws: Path, plan: dict, geom: Path, asm: dict | None, sidecar: di
             **({"short": short} if short.get("edges") else {})}
 
 
-def _short_record(short: dict, scale: float) -> dict:
-    """quality.json's MESH-24 record (engines/gmsh/fea_short.record)."""
+def _short_record(short: dict, scale: float, face_tags: dict[str, list[int]] | None = None) -> dict:
+    """quality.json's MESH-24 record (engines/gmsh/fea_short.record), its narrow faces named."""
     from meshpipeline.engines.gmsh import fea_short as SHORT
 
-    return SHORT.record(short, scale)
+    return SHORT.record(short, scale, lambda t: ", ".join(face_names_of([t], face_tags)) or f"Face_{t}")
 
 
 def _tiny_failed(exc: FillFailed, whole: set[tuple[int, int]] | None) -> FillFailed:
@@ -2196,7 +2344,49 @@ def _mesh(workspace) -> int:
             if fea_mmg.words(mmg):
                 print(f"[GMSH-FEA] {fea_mmg.words(mmg)}", file=sys.stderr)
             improving.append({"stage": "quality_pass", "name": "the quality pass", "changed": fea_mmg.changed(mmg)})
+        # LAD-fea-20: a STRETCHED element still left (valid, but past the aspect or dihedral limits) that is not at a
+        # needle point or micro detail of the CAD is reshaped where it is - the nodes round it moved (on the surface
+        # only along the CAD face), or the few elements round it made again - never delivered past the limits when
+        # a local mend can do better
+        shaped: list[dict] = []
+        from meshpipeline.settings.env import optional_env
+        if meshed and (optional_env("FEA_SHAPE_MEND", "on") or "on").strip().lower() not in ("off", "0", "false", "no"):
+            try:
+                shaped = MEND.mend_shapes_model(
+                    gmsh, built.get("gmsh_volumes") or vols, cusps_m=[c["at_m"] for c in plan.get("cusps") or []],
+                    micro=plan.get("micro") or [], targets=(mmg_targets or None) if not rung else None, scale=scale,
+                    names_of=lambda pts: _faces_near(gmsh, pts, face_tags),
+                    face_name=lambda t: ", ".join(face_names_of([t], face_tags)) or f"Face_{t}")
+            except Exception as exc:  # noqa: BLE001 - a mend that cannot run leaves the mesh as it was
+                print(f"[GMSH-FEA] the stretched elements were not reshaped ({MEND.SHAPE_RULE}): {exc}", file=sys.stderr)
+            # what the CAD forces (elements on a CAD face far narrower than the elements there) is a micro detail the
+            # plan's own filter let through: set aside and named by PLAN-fea-12 below, like the plan's own
+            for rec in shaped:
+                for p in rec.get("forced") or []:
+                    plan.setdefault("micro", []).append({"kind": "face", "size_mm": p["width_mm"], "faces": [p["face"]],
+                                                         "points_m": p.pop("points_m")})
+            for rec in shaped:
+                said = MEND.shape_words(rec) or rec.get("why") or ""
+                print(f"[GMSH-FEA] volume {rec['volume']}: {rec['elements']} stretched element(s) - {said} "
+                      f"({MEND.SHAPE_RULE})", file=sys.stderr)
+            if any(r.get("mended") for r in shaped):
+                improving.append({"stage": "quality_pass", "name": "reshaping stretched elements",
+                                  "changed": f"{sum(int(r.get('mended') or 0) for r in shaped)} reshaped in place"})
         TIMES.log(ws, "detail", improving=improving)
+        # VER-mark18: "better quality here" - the straight elements inside each such mark reshaped in place
+        mark_q: list = []
+        if meshed:
+            try:
+                from meshpipeline.engines import mark_rework as MRW
+                from meshpipeline.engines.gmsh import fea_mark_quality as FMQ
+                q_marks = FMQ.quality_marks(MRW.read_asks(ws))
+                if q_marks:
+                    mark_q = FMQ.improve(gmsh, q_marks, scale)
+                    for r in mark_q:
+                        print(f"[GMSH-FEA] mark {r.get('ordinal')}: worst element {r.get('worst_before')} -> "
+                              f"{r.get('worst_after')}, {r.get('moved', 0)} point moves ({FMQ.RULE})", file=sys.stderr)
+            except Exception as exc:  # noqa: BLE001 - the mesh stays as it was, said
+                print(f"[GMSH-FEA] the marked elements were not reshaped: {exc}", file=sys.stderr)
         order = int((plan.get("element") or {}).get("order") or 2)
         settled: dict = {"straightened": 0, "set_aside": [], "cusp_places_m": [], "cusp_elements": 0,
                          "micro_used": [], "micro_elements": 0}
@@ -2402,6 +2592,8 @@ def _mesh(workspace) -> int:
             # LAD-fea-19: the flat or inside-out elements mended in place (gmsh's volumes, fTetWild's parts), and where
             **({"fea_mended": [*mended_gmsh, *((ftw or {}).get("mended") or [])]}
                if mended_gmsh or (ftw or {}).get("mended") else {}),
+            # LAD-fea-20: the stretched elements reshaped in place, and where any could not be
+            **({"fea_shape_mended": shaped} if shaped else {}),
             **({"fea_size_jump": size_jump} if size_jump else {}),
             "sicn_low_fraction": round(low / n_elem, 6) if n_elem else 1.0,
             "fatal": fatal, "size_h": base, "quality_bar": "fea", "sicn_floor": note_floor,
@@ -2426,11 +2618,13 @@ def _mesh(workspace) -> int:
                 "fea_micro_curves_one_segment": len(built.get("micro_curves") or [])}
                if scale != 1.0 else {}),
             # MESH-24: the short edges and narrow faces sized at their own size
-            **({"fea_short_edges": _short_record(built["short"], scale)} if built.get("short") else {}),
+            **({"fea_short_edges": _short_record(built["short"], scale, face_tags)} if built.get("short") else {}),
             # MESH-9: the tiny faces meshed as part of a neighbour, and into which named face each went
             **({"fea_tiny": tiny_out} if tiny_out else {}),
             # MESH-mmg-1: what the MMG post-pass did, volume by volume
             **({"fea_mmg": mmg} if mmg else {}),
+            # VER-mark18: the elements reshaped at each mark asking better quality
+            **({"fea_mark_quality": mark_q} if mark_q else {}),
             "fea_bad_surfaces": traced,
             "fea_bad_faces": face_names_of(traced, face_tags),
             # PLAN-fea-17: the invalid elements' surfaces that are FUSED INTERFACES (a bonded assembly)

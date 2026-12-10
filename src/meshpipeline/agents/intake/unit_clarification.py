@@ -302,6 +302,39 @@ def stated_unit(message: str) -> LengthUnit | None:
     return None
 
 
+#: UNIT-6: words that say the FILE's own unit is wrong ("the file says inches but it is mm", "the unit in the file
+#: is wrong", "it was exported with the wrong unit") - not merely what unit the user works in.
+_FILE_WRONG = re.compile(r"\b(?:wrong|incorrect|mis-?labell?ed)\b"
+                         r"|\b(?:says?|states?|declares?|claims?|is\s+marked|is\s+labell?ed)\b[^.?!]*\bbut\b")
+
+
+#: UNIT-6: a sentence whose subject is the FILE itself (its geometry, its numbers, "it") and says what unit it is in:
+#: "the file is in metres", "the model was drawn in inches", "the coordinates are in mm". Not "units are mm", "the
+#: sizes are in mm" or "use mm": those name the unit the person works in.
+_FILE_SUBJECT = (r"(?:file|geometry|model|cad|step|stl|obj|vtp|iges|part|drawing|coordinates?|numbers|it|everything|"
+                 r"this|that|they)")
+_FILE_STATES = re.compile(r"\b" + _FILE_SUBJECT + r"(?:'s|'re|\s+(?:is|are|was|were|uses|used))?\s+(?:"
+                          + _FILLER + r"\s+)*(?:in\s+)?(?:the\s+)?(" + _UNIT_WORD + r")\b(?!\s*(?:per\b|/))")
+
+
+def says_file_unit_wrong(message: str, file_unit: LengthUnit) -> bool:
+    """UNIT-6: whether the message plainly says the file's own unit is not the one it states, so a unit it names
+    re-reads the file: it says what unit the FILE is in ("the file is in metres", "the model was drawn in inches"),
+    rejects the file's unit by name ("mm, not inches", "it isn't inches"), or says the file's unit is wrong or that
+    the file states one unit but is another. "Units are mm" never does: on a file that states its unit, that is the
+    unit the person works in, not a correction of the file."""
+    low = _respelled(str(message or "").lower())
+    if not low.strip():
+        return False
+    rejected = {parse_unit(w) for w in re.findall(r"\b(?:not|no|isn'?t|aren'?t|never|rather than|instead of)\s+"
+                                                  r"(?:in\s+|the\s+)?(" + _UNIT_WORD + r")\b", low)}
+    if file_unit in rejected:
+        return True
+    if any(parse_unit(m.group(1)) is not file_unit for m in _FILE_STATES.finditer(low)):
+        return True
+    return bool(_FILE_WRONG.search(low)) and mentions_unit(low)
+
+
 #: The words a sentence that only says what unit the file is in is made of, besides the unit.
 _UNIT_SENTENCE_WORDS = _REPLY_FILLER | frozenset({
     "file", "geometry", "model", "cad", "step", "part", "drawing", "coordinate", "coordinates",

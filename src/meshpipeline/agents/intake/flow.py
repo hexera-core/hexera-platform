@@ -755,14 +755,16 @@ def fea_submission(messages, *, engine: str, engine_params: dict) -> dict:
     load or material is stated; every face is a named group for the user's solver. The user's own
     specific words are quoted, so they are kept as notes word for word."""
     from meshpipeline.application import purpose_map as pm
-    from meshpipeline.application.shell_check import declared_shell, shell_summary
+    from meshpipeline.application.shell_check import KEPT_SOLID_PLAN, declared_kept_solid, declared_shell, shell_summary
 
     part = fea_part_words(messages)
     analysis = analysis_said(messages) or "static"
     label = pm.ANALYSIS_LABELS.get(analysis, "Static stress")
     soon = analysis not in pm.V1_ANALYSES
     what, where = _part_phrase(part, "the assembly" if part["bodies"] > 1 else "the part")
-    mesh = (f"The mesh is {shell_summary(messages)}." if declared_shell(messages) else
+    # NOTE-spec7: a shell of a solid part says, in one sentence, that what cannot be a shell stays solid and is named
+    kept = f" {KEPT_SOLID_PLAN}" if declared_kept_solid(messages) else ""
+    mesh = (f"The mesh is {shell_summary(messages)}.{kept}" if declared_shell(messages) else
             "The mesh is a solid mesh of second-order 10-node elements (element_order 2) with every face kept as "
             "a named group.")
     analysis_words = (f"{label} analysis (coming soon - meshed as for static stress)" if soon
@@ -946,6 +948,29 @@ def route_question(text: Any) -> bool:
     t = str(text or "")
     return any(q and q in t for q in ("What are you meshing this for?", pm.DOMAIN_QUESTION, pm.ANALYSIS_QUESTION,
                                       FLOW_KIND_QUESTION))
+
+
+#: the rule an answer to a route question is kept as a note by
+ROUTE_ASKS_RULE = "NOTE-29"
+#: NOTE-29: element-kind words a route answer may carry beside the ones the mesh reader knows
+_ORDER_WORDS = re.compile(r"\b(?:quadratic|linear|(?:first|second)[- ]order|\d+[- ]node)\b", re.I)
+
+
+def route_answer_asks_more(text: Any) -> bool:
+    """NOTE-29: whether an answer to a route question ALSO asks something of the mesh, beyond what to mesh the part as:
+    once the route words (FEA, CFD, shell, solid, structural, the analysis) and the word "mesh" are taken out of each
+    sentence, what is left still names the mesh (elements, sizes, edges, layers, finer...) and is not a plain yes or a
+    call for restraint. "FEA shell mesh of this part" asks nothing more; "Fine elements at the trailing edge" does."""
+    from meshpipeline.engines import mesh_requirements as MR
+
+    for clause in re.split(r"[.;!?\n]+", str(text or "")):
+        rest = MR._MESH_AS.sub(" ", clause)
+        rest = " ".join(re.sub(r"\bmesh\w*\b", " ", rest, flags=re.I).split())
+        if not rest:
+            continue
+        if _ORDER_WORDS.search(rest) or (MR._MESH_TERMS.search(rest) and not MR.asks_nothing(rest)):
+            return True
+    return False
 
 
 def with_conditions_sentence(messages, args: dict) -> dict:

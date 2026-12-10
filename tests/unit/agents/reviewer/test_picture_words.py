@@ -20,7 +20,9 @@ from meshpipeline.agents.reviewer.picture_words import (
     ("set_camera_preset", {"preset": "bottom"}, "Mesh, underneath"),
     ("go_to_coordinates", {"patch_name": "car_wall", "preset": "front"}, "Car wall, front"),
     ("go_to_coordinates", {"patch_name": "Airfoil"}, "Airfoil, close-up"),
-    ("toggle_patch", {"patch_name": "Part_1_Face_3", "visible": True}, "Face 3 shown"),
+    ("toggle_patch", {"patch_name": "Part_1_Face_3", "visible": True}, "A face shown"),
+    ("go_to_coordinates", {"patch_name": "Mid_7"}, "Shell surface, close-up"),
+    ("toggle_patch", {"patch_name": "ID_1", "visible": True}, "Your part shown"),
     ("toggle_patch", {"patch_name": "farField", "visible": False}, "Without far field"),
     ("inspect_region", {"region_name": "slice_x_centre"}, "Middle slice, x"),
     ("inspect_region", {"region_name": "nearwall_z"}, "Layers at the wall, z"),
@@ -30,6 +32,16 @@ from meshpipeline.agents.reviewer.picture_words import (
 ])
 def test_a_viewer_tools_picture_reads_as_a_person_says_it(tool, args, words):
     assert caption_for(tool, args) == words
+
+
+def test_the_previews_own_group_names_never_reach_a_caption():
+    """10 Dec (real console): "Free, angled view" and "Without free" - "free" is the FEA preview's one outer-surface
+    group, a word the customer never gave."""
+    assert caption_for("go_to_coordinates", {"patch_name": "free", "preset": "iso"}) == "Outer surface, angled view"
+    assert caption_for("toggle_patch", {"patch_name": "free", "visible": True}) == "Outer surface shown"
+    say = Captioner()
+    say("go_to_coordinates", {"patch_name": "free", "preset": "iso"})
+    assert "free" not in say("zoom", {"factor": 2}).lower()
 
 
 def test_a_tool_that_draws_nothing_has_no_caption_and_no_caption_names_a_tool():

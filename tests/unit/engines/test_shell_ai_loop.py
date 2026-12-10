@@ -156,8 +156,7 @@ def test_a_second_run_replays_every_decision_and_gives_the_same_mesh(tmp_path):
     inner_model = Model(FIX, "better")
 
     class Inner:
-        async def call_reviewer_with_tools(self, messages, tools, job_id="", user_id="", parallel_tool_calls=None,
-                                           on_reasoning=None):
+        async def call_shell_fixer(self, messages, tools, job_id="", user_id=""):     # (AILOOP-11: its own role)
             return await inner_model(messages=messages, tools=tools)
 
     saved = mi._router
@@ -176,20 +175,17 @@ def test_a_second_run_replays_every_decision_and_gives_the_same_mesh(tmp_path):
 
 
 def test_the_hook_is_off_by_default_and_never_costs_the_mesh(tmp_path, monkeypatch):
+    from meshpipeline.engines import shell_ai_fix as SAF
+    monkeypatch.delenv("SHELL_AI_FIX", raising=False)
     rec: dict = {}
-    assert L.HOOK_ON is False
-    assert L.after_mesh(BAD, tmp_path, None, rec) is BAD and rec == {}
+    assert L.HOOK_ON is None and not L.hook_on()
+    assert L.after_mesh(BAD, tmp_path / "out", None, rec) is BAD and rec == {}
     monkeypatch.setattr(L, "HOOK_ON", True)
+    monkeypatch.setattr(SAF, "ENTERED", [True])
+    monkeypatch.setattr(L, "model_ready", lambda: "")
     monkeypatch.setattr(L, "run", None)                  # a broken loop: the mesh still comes back
-    assert L.after_mesh(BAD, tmp_path, None, rec) is BAD and rec["ai_loop"]["ran"] is False
-
-
-def test_the_hook_budget_keeps_time_for_writing(monkeypatch):
-    monkeypatch.setenv("HEXERA_SHELL_RUN_END", "1000")
-    assert L.hook_budget_s(now=900.0) == 40.0
-    assert L.hook_budget_s(now=990.0) == 0.0
-    monkeypatch.delenv("HEXERA_SHELL_RUN_END")
-    assert L.hook_budget_s() == L.HOOK_BUDGET_S
+    assert L.after_mesh(BAD, tmp_path / "out", None, rec) is BAD and rec["ai_loop"]["ran"] is False
+    assert rec["ai_loop"]["words"] == [L.NOT_RUN_WORDS["error"]]
 
 
 def test_a_model_defect_is_sent_back_and_costs_no_tool():

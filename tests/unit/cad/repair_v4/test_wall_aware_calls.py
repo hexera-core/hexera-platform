@@ -121,7 +121,7 @@ def _assemble_with(monkeypatch, *, left: float | None, statuses=("pass", "pass")
 
 def test_an_unclipped_panel_is_cached_at_the_timeout_the_key_promises(monkeypatch) -> None:
     v, cache, seen = _assemble_with(monkeypatch, left=10_000.0)
-    assert seen["timeout_s"] == 300.0
+    assert seen["timeout_s"] == 900.0   # MEMBER_TIMEOUT_S, 3x by owner rule 2026-12-02 (was 300)
     assert cache.single_flight_calls == 1, "a full-budget panel still goes through the cache"
     assert v.inconclusive is False
 

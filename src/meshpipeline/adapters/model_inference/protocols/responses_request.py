@@ -38,7 +38,13 @@ def _content_part(part: dict) -> dict:
     if kind == "text":
         return {"type": "input_text", "text": part["text"]}
     if kind == "image_url":
-        return {"type": "input_image", "image_url": part["image_url"]["url"]}
+        flat = {"type": "input_image", "image_url": part["image_url"]["url"]}
+        # chat's optional `detail` ("low" / "high" / "auto") is a SIBLING of the flat url here, not
+        # nested beside it; dropping it would silently send a close-up render at the provider's default
+        detail = part["image_url"].get("detail")
+        if detail:
+            flat["detail"] = detail
+        return flat
     raise ValueError(f"responses_request: unhandled content part type {kind!r}")
 
 

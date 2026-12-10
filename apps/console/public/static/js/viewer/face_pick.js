@@ -149,6 +149,8 @@ export async function pickAt(hit) {
   const label = String(f.label || f.id).slice(0, 80);
   const key = chips.add(box, { kind: "face", label, title: label, value: { id: f.id, label }, onRemove: (it) => unlight(it.key) });
   light(key, box, f);
+  // NOTE-spec1: the "Your model" card lights the body this face is of
+  try { window.dispatchEvent(new CustomEvent("hexera:face-picked", { detail: { id: f.id } })); } catch { /* no window */ }
   return { picked: f.id };
 }
 
@@ -301,6 +303,18 @@ function lightActor(pd, colour = ACCENT_TOKEN) {
   // picked red, never a dim maroon), with a little lit shading on top so the shape still reads
   const pr = actor.getProperty();
   pr.setAmbient(0.8); pr.setDiffuse(0.25); pr.setSpecular(0); pr.setOpacity(1);  return actor;
+}
+
+/** A server face (`pts` xyz in the view's frame, `tris` vertex ids) lit on another view's skin (vtkPolyData list) in
+ *  `rgb`: the same light the stage draws, for the delivered mesh's face pick (viewer/changes.js). Actors, not added. */
+export function lightOn(skins, pts, tris, rgb) {
+  let parts = null;
+  try { parts = onSkin(skins, pts, tris); } catch (e) { console.warn("face pick: the skin could not be read", e && e.message); }
+  return (parts || [null]).map((part) => {
+    const a = lightActor(surfaceOf(part, { pts, tris }));
+    a.getProperty().setColor(rgb[0], rgb[1], rgb[2]);
+    return a;
+  });
 }
 
 function remove(e) {

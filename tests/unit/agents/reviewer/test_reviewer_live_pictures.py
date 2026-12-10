@@ -188,6 +188,29 @@ def test_a_view_the_viewer_refused_puts_no_picture_on_the_page(monkeypatch, tmp_
                                               "review-render:0:2"]
 
 
+def _png(colour=(255, 255, 255), dot: bool = False) -> str:
+    import io
+
+    from PIL import Image
+    im = Image.new("RGB", (64, 48), colour)
+    if dot:
+        im.putpixel((10, 10), (200, 0, 60))
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def test_a_picture_of_nothing_never_reaches_the_page(monkeypatch, tmp_path):
+    """10 Dec (real console): a view with every group hidden reached the run box as a blank white tile, "Without
+    free". A flat picture is no view: it is not shown and not counted; anything drawn in it is."""
+    blank, drawn = _png(), _png(dot=True)
+    assert visual.is_blank_picture(blank) and visual.is_blank_picture(_png((12, 12, 12)))
+    assert not visual.is_blank_picture(drawn) and not visual.is_blank_picture(_picture(1))
+    _, pub, _ = _review(monkeypatch, tmp_path, [["patch:inlet"], ["patch:wall"]],
+                        look=lambda n, tid: blank if tid == "patch:inlet" else drawn)
+    assert pub.pictures == [("opening-render:0", _OPENING), ("review-render:0:1", drawn)]
+
+
 # the cap
 
 

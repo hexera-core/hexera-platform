@@ -126,13 +126,13 @@ class TestEachCauseHasItsOwnSentence:
 
 class TestWhatARetryCanChange:
     @pytest.mark.parametrize("cause", [FailureCause.CONTRACT_MISMATCH,
-                                       FailureCause.GEOMETRY_REJECTED])
+                                       FailureCause.GEOMETRY_REJECTED, FailureCause.TRUE_SIZE])
     def test_a_deterministic_cause_is_not_retried(self, cause):
         assert retry_can_help(cause) is False
 
     @pytest.mark.parametrize("cause", [c for c in FailureCause
                                        if c not in (FailureCause.CONTRACT_MISMATCH,
-                                                    FailureCause.GEOMETRY_REJECTED)])
+                                                    FailureCause.GEOMETRY_REJECTED, FailureCause.TRUE_SIZE)])
     def test_a_meshing_cause_keeps_its_retries(self, cause):
         assert retry_can_help(cause) is True
 
@@ -148,7 +148,7 @@ class TestWhatARetryCanChange:
         assert "did not try again" in RETRY_SKIPPED_NOTE
 
     def test_every_executor_seam_has_a_cause(self):
-        assert set(SEAM_CAUSES) == {"finalize", "domain_extent", "solvability", "geometry"}
+        assert set(SEAM_CAUSES) == {"finalize", "domain_extent", "solvability", "geometry", "true_size"}
 
 
 class TestAnFeaLadderThatRanOut:

@@ -70,11 +70,15 @@ def checkpoint_key(n: int) -> str:
     return f"slot/checkpoint/{n}"
 
 
-def cap_per_shard(wave_type: str, n_shards: int) -> float:
-    """The slice each shard gets: the table's cap for the wave type over N (the arithmetic for_shard uses)."""
+def cap_per_shard(wave_type: str, n_shards: int, n_files: int | None = None) -> float:
+    """The slice each shard gets: the wave type's cap over N (the arithmetic for_shard uses). A normal wave's cap
+    scales with its files ($5 x files + 20%), so it needs `n_files`."""
     if wave_type not in WAVE_CAPS_USD:
         raise WaveRefused(f"unknown wave type {wave_type!r}; the wave types are {sorted(WAVE_CAPS_USD)}")
-    return WAVE_CAPS_USD[wave_type] / n_shards
+    try:
+        return _ledger().wave_cap_usd(wave_type, n_files) / n_shards
+    except ValueError as exc:
+        raise WaveRefused(str(exc)) from exc
 
 
 def shard_assignments(units: list[str], n_shards: int) -> list[int]:

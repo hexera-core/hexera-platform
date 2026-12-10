@@ -89,10 +89,13 @@ def narrow_gap_points(V2: np.ndarray, F: np.ndarray, gap_mm: float, among: np.nd
 
 
 def project_back(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray, offset: float, *,
-                 reach_offsets: float = REACH_OFFSETS, bridge_mm: float | None = None) -> tuple[np.ndarray, dict]:
+                 reach_offsets: float = REACH_OFFSETS, bridge_mm: float | None = None,
+                 overlaps: bool = False) -> tuple[np.ndarray, dict]:
     """(new points, record): the skin (V, F) pulled onto the file's wetted triangles T_in[wet] (mm), from up to
     reach_offsets offsets away (WRAP-7's inside wrap reaches farther: its rounded corners). `bridge_mm` (WALL-tmp24):
-    seams narrower than it stay bridged by the wrapped surface."""
+    seams narrower than it stay bridged by the wrapped surface. `overlaps` (PUT-1): the put-back is undone round
+    triangles laid over another in its plane too (mend.crossings, the wall gate's own test), not only round true
+    crossings - two sheets put back on one CAD face lie flat on each other, and the gate cannot part them again."""
     from scipy.spatial import cKDTree
 
     from meshpipeline.cad.inside_space import _closest_on_triangles
@@ -167,8 +170,10 @@ def project_back(V: np.ndarray, F: np.ndarray, T_in: np.ndarray, wet: np.ndarray
         V2[back] = V[back]
         moved[back] = False
     crossing_rounds: list[int] = []
+    if overlaps:
+        from meshpipeline.cad.alpha_wrap.mend import crossings as _gate_crossings
     for k in range(CROSS_ROUNDS):
-        c = wall_crossings(V2, F)
+        c = _gate_crossings(V2, F) if overlaps else wall_crossings(V2, F)
         crossing_rounds.append(int(len(c)))
         if not len(c):
             break

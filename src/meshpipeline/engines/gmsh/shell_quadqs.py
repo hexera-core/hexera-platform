@@ -1010,6 +1010,16 @@ CRASH_DEPTH = 9
 #: the fork, at 0% CPU until its time ran out: 150 s a try on a plain plate), not working: it is stopped then, as at its
 #: time. gmsh's mesher in it never waits on anything else (None: only its time stops it)
 FORK_IDLE_S: float | None = 15.0
+#: SHMESH-new2: REPEATABLE (shell_adapter.repeatable): a forked try is stopped by the CPU seconds it has used, not by the
+#: wall clock - on a busy machine the satellite side wall's first try ran out of its 118 wall seconds, its frame face
+#: was set aside and the count loop aimed the wall coarser (2,679 quads, 1,080 triangles); quiet, it finished (6,846
+#: and 232). The same work uses the same CPU seconds however busy the machine is. Its wall clock stays as a backstop
+#: at CPU_WALL_X times the limit; the stall watch (FORK_IDLE_S) as before
+CPU_CLOCK = [False]
+CPU_WALL_X = 8.0
+#: (a try's CPU seconds there: well over what a try that ends costs - the bottom plate's first try took about 180 CPU
+#: seconds, so at a 180 s limit it ended in one run and was cut in the next two)
+CPU_TRY_S = 600.0
 
 
 def _cpu_ticks(pid: int) -> int | None:
@@ -1027,7 +1037,9 @@ def _read_child(pid: int, r_fd: int, left: float, idle: float | None = None) -> 
     used no CPU for FORK_IDLE_S - or `idle` - seconds: stuck); the child is killed on either."""
     idle_s = FORK_IDLE_S if idle is None else idle
     chunks: list[bytes] = []
-    stop = time.monotonic() + left
+    cpu = bool(CPU_CLOCK[0])
+    hz = float(os.sysconf("SC_CLK_TCK")) if cpu else 1.0
+    stop = time.monotonic() + (left * CPU_WALL_X if cpu else left)
     seen = _cpu_ticks(pid)
     moved = time.monotonic()
     while True:
@@ -1037,6 +1049,11 @@ def _read_child(pid: int, r_fd: int, left: float, idle: float | None = None) -> 
             raise TimeoutError
         ready, _w, _x = select.select([r_fd], [], [], min(wait, 1.0))
         if not ready:
+            if cpu and not chunks:
+                used = _cpu_ticks(pid)
+                if used is not None and used / hz > left:
+                    os.kill(pid, signal.SIGKILL)
+                    raise TimeoutError
             if idle_s and not chunks:
                 now_t = _cpu_ticks(pid)
                 if now_t is None or now_t != seen:
@@ -2548,6 +2565,11 @@ def _in_model_child(gmsh, hold: dict[int, int], hidden: set[int], factor: float,
     os.dup2(fd, 2)
     gmsh.option.setNumber("General.Terminal", 1)
     gmsh.option.setNumber("General.Verbosity", 4)
+    if CPU_CLOCK[0]:
+        # (SHMESH-new2: one thread - gmsh's threaded surface stage is not repeatable, and a threaded try's CPU seconds
+        # grow with the machine's load)
+        gmsh.option.setNumber("General.NumThreads", 1)
+        gmsh.option.setNumber("Mesh.MaxNumThreads2D", 1)
     gmsh.model.mesh.clear()
     in_chain = {int(c) for ch in (chains or []) for c, _s in ch}
     rim_lo = _rim_floor(gmsh, [int(c) for c in hold]) if IN_MODEL_RIM_LOOPS else {}
@@ -4681,6 +4703,9 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
         return out
     t_end = time.monotonic() + (IN_MODEL_COPY_S * IN_MODEL_TRIES if budget_s is None else float(budget_s))
     try_s = min(IN_MODEL_TRY_S, max(IN_MODEL_TRY_MIN, IN_MODEL_TRY_SHARE * (t_end - time.monotonic())))
+    if CPU_CLOCK[0]:
+        # (SHMESH-new2: each try its own CPU seconds, the tries their count - nothing here reads the wall clock)
+        t_end, try_s = math.inf, float(CPU_TRY_S)
     fset = [int(t) for t in faces]
     if first_count is None:
         first_count = 0

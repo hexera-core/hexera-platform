@@ -444,6 +444,20 @@ def test_the_line_shows_as_many_digits_as_the_change_needs():
                               "pass (2 s of the time left).")
 
 
+def test_a_worst_value_that_got_worse_is_never_called_improved():
+    """The worst skew went 21.4 -> 26.3 while fewer elements sat past the line: only the count is told as improved."""
+    skew = {"kind": "ours", "id": "skew", "deg": True, "improved": True, "worst_better": False, "name": "worst skew",
+            "before": 21.4, "after": 26.3, "n_before": 40, "n_after": 12}
+    angle = {"kind": "ours", "id": "min_angle_quad", "deg": True, "improved": True, "worst_better": True,
+             "name": "smallest quad corner angle", "before": 30.8, "after": 32.3, "n_before": 5, "n_after": 5}
+    words = QP._words({"kept": 2, "seconds": 9.0, "lines": [skew, angle]})
+    assert "21.4 to 26.3" not in words
+    assert words == ("Improved the elements past the worst skew line from 40 to 12; the smallest quad corner angle "
+                     "from 30.8 to 32.3 degrees in 2 extra passes (9 s of the time left).")
+    skew_same = dict(skew, n_after=40)
+    assert "skew" not in QP._words({"kept": 2, "seconds": 9.0, "lines": [skew_same, angle]})
+
+
 def _two_bad(n: int = 8, h: float = 10.0) -> tuple[ShellMesh, int, int]:
     """An n x n plate with two nodes pushed: `good` (the worse) and `bad` (a smaller push, far from it)."""
     m = _grid(n, h)

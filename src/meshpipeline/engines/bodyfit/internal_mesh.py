@@ -369,7 +369,9 @@ def size_law(ws: Path, spec: dict, lo: list[float] | None = None):
 
     def cb(_dim, _tag, x, y, z, lc):
         return max(min(float(lc), law(x, y, z)), floor[0])
-    return cb
+    # VER-mark7: the faces picked on the model keep their asked sizes whenever the wall is sized again
+    from meshpipeline.engines.bodyfit import mark_sizing as MKS
+    return MKS.over(cb)
 
 
 def _threads() -> int:
@@ -554,9 +556,44 @@ def put_back(W: np.ndarray, WF: np.ndarray, V: np.ndarray, F: np.ndarray, reach:
     from meshpipeline.cad.alpha_wrap.project import project_back
     V = np.asarray(V, float)
     F = np.asarray(F, np.int64)
-    W2, prec = project_back(W, WF, V[F], np.ones(len(F), bool), float(reach), reach_offsets=1.0)
+    # PUT-1: undone round flat overlaps too - the wall gate refuses them as crossings and cannot part them (b001_017,
+    # a fan: the put-back's own test read 0 crossings, the gate's 5,389; the run ended at the wall)
+    W2, prec = project_back(W, WF, V[F], np.ones(len(F), bool), float(reach), reach_offsets=1.0, overlaps=True)
     prec["rule"] = PUT_BACK_RULE
     return W2, prec
+
+
+#: PUT-2: the user's words when the wall is meshed as the remesher laid it, not put back on the CAD
+NOT_PUT_BACK_WORDS = ("the wall's triangles could not all be laid back exactly on your CAD without crossing each other, "
+                      "so the wall was meshed as the remesher drew it: within about {off:.3g} mm of your CAD surface")
+
+
+def _not_put_back(W, WF, WL, law, hmin: float, hmax: float, rr: dict, rec: dict):
+    """PUT-2: (points, triangles, labels, checks) of the remeshed wall gated as the remesher laid it, or None when that
+    does not come clean either. Recorded (rec["put_back_skipped"], with the words told on the delivered mesh)."""
+    from scipy.spatial import cKDTree
+
+    from meshpipeline.cad.alpha_wrap import gate as G
+    from meshpipeline.cad.alpha_wrap.mesh_ops import float32_round
+    t0 = time.monotonic()
+    tol = 0.5 * float((rr.get("hausdorff_mm") or [hmax / 20.0])[0])
+    W3, WF3, _g = G.gate(W, WF, tol=tol, target=np.clip(law.many(W), hmin, hmax))
+    W3 = float32_round(W3)
+    ck3 = G.checks(W3, WF3)
+    ok = bool(ck3["passes"] or G.handed_on(ck3))
+    off = float((rr.get("hausdorff_mm") or [hmax / 20.0])[0])
+    rec["put_back_skipped"] = {"rule": "PUT-2", "passes": ok, "crossing_triangles": ck3.get("crossing_triangles"),
+                               "seconds": round(time.monotonic() - t0, 1),
+                               **({"words": NOT_PUT_BACK_WORDS.format(off=off)} if ok else {})}
+    if not ok:
+        return None
+    rec["gate"]["checks"] = ck3
+    if len(WF3) == len(WF) and np.array_equal(WF3, WF):
+        L3 = np.asarray(WL, np.int64)
+    else:
+        _d, j = cKDTree(np.asarray(W)[WF].mean(axis=1)).query(W3[WF3].mean(axis=1))
+        L3 = np.asarray(WL, np.int64)[j]
+    return W3, WF3, L3, ck3
 
 
 def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
@@ -620,6 +657,7 @@ def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
     rec["remesh_s"] = round(time.monotonic() - t0, 1)
     assert W is not None and WF is not None and WL is not None
     WL = np.asarray(WL, np.int64)
+    W_remeshed = np.asarray(W, float).copy()      # PUT-2: the wall as the remesher laid it, kept for the last try
     W, rec["put_back"] = put_back(W, WF, V, F, PUT_BACK_REACH_CELLS * hmax)
     target = np.clip(law.many(W), hmin, hmax)
     W2, WF2, grec = G.gate(W, WF, tol=0.5 * float((rr.get("hausdorff_mm") or [hmax / 20.0])[0]), target=target)
@@ -649,6 +687,13 @@ def surface_from_wrap(ws: Path, spec: dict, rec: dict) -> int:
                 W2, WF2, L2, ck = W3, WF3, L3, ck3
                 rec["gate"]["checks"] = ck
                 rec["pieces_dropped"] = dropped
+    if not ck["passes"] and not G.handed_on(ck):
+        # PUT-2, ONE BAD SPOT NEVER ENDS THE RUN: the put-back wall would not come clean, nor its spots grafted - the
+        # wall as the remesher laid it (on a smooth surface through the staged points, never more than its own
+        # Hausdorff bound off them) is gated instead, and the user told the wall was not put back on the CAD
+        got = _not_put_back(W_remeshed, WF, WL, law, hmin, hmax, rr, rec)
+        if got is not None:
+            W2, WF2, L2, ck = got
     if G.handed_on(ck):
         # WALL-join1: only flat folds or needles left (WALL-tmp37) - the rim clean below and the fill's fold mend take
         # them where they are; placed in the record
@@ -787,6 +832,18 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
         gmsh.option.setNumber("Mesh.MeshSizeFromCurvature", CURVATURE_POINTS)
         gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
         _gate_generate(gmsh, rec, "wall")
+        marked: list[dict] = []
+        from meshpipeline.engines.bodyfit import mark_sizing as MKS
+        if spec.get(MKS.PLAN_KEY):
+            # VER-mark7: the picked faces found on this wall, and the wall meshed again with their sizes (on top of the
+            # growth law, which stays the size everywhere else)
+            walls = {s for s, r in role.items() if r == spec["wall_name"]}
+            marked = MKS.apply(gmsh, spec, MKS.triangles_of(gmsh, walls), float(spec.get("wall_m") or 0.0) * MM, rec,
+                               surfaces=walls, inner=size_law(ws, spec, floor))
+            if marked:
+                print("[surface] the marked faces sized as asked: meshing the wall again", flush=True)
+                gmsh.model.mesh.clear()
+                _gate_generate(gmsh, rec, "wall")
 
         def count() -> int:
             return int(sum(sum(len(x) for x in gmsh.model.mesh.getElements(2, s)[1]) for s, r in role.items() if r))
@@ -820,6 +877,9 @@ def surface(ws: Path, spec: dict, rec: dict) -> int:
             law = IP.SizeLaw(Ps * MM, Hs * MM, hmax, hold=IP.read_hold(ws / spec["size_file"]) * MM)
             hs = law.many(xyz.reshape(-1, 3))
             rec["face_size_mm"] = [float(hs.min()), float(np.median(hs)), float(hs.max())]
+        if marked:
+            rec["marks"] = MKS.built(marked, MKS.triangles_of(gmsh, {s for m in marked for s in m.get("surfaces") or ()}),
+                                     MKS.nodes(gmsh))
         for n in names:
             tags = [s for s, r in role.items() if r == n]
             gmsh.model.addPhysicalGroup(2, tags, name=n)
@@ -1456,7 +1516,7 @@ def cap_inside_rings(P: np.ndarray, loops: list[np.ndarray], normal) -> tuple[np
     return xyz[~on], T
 
 
-def _stack_and_caps(X, allT, grp, n_ports, V, T, remap, h1, g, n, rec):
+def _stack_and_caps(X, allT, grp, n_ports, V, T, remap, h1, g, n, rec, first_at=None):
     """Route iP's stack and the triangles that close its filler surface at the openings: (stack, points (the stack's,
     then the caps' own), filler surface + caps, {sorted cap triangle: port}, port per point for the rim's prism sides
     (0: none)). Flat caps meet the stack in their plane (RIM_IN_PLANE); the others close as staged, their rims bare."""
@@ -1487,7 +1547,7 @@ def _stack_and_caps(X, allT, grp, n_ports, V, T, remap, h1, g, n, rec):
             idx0[inner0] = len(V) + np.arange(len(inner0))
             closing = (X[inner0], np.vstack([idx0[allT[grp == i + 1]] for i in bare_ports]))
         stack = PL.build(V, T, first=h1, growth=g, n=n, rec=rec, bare_nodes=bare, closing=closing, keep_first=False,
-                         meets=meets or None)
+                         meets=meets or None, first_at=first_at)
         Pp, F = stack.filler_surface()
         kept = [m["port"] for m in meets if any(np.array_equal(m["nodes"], k["nodes"]) for k in stack.meets or [])]
         if len(kept) != len(meets):
@@ -1664,7 +1724,13 @@ def route_p(ws: Path, spec: dict, rec: dict, *, delaunay: bool = False, cubes: b
     remap[wn] = np.arange(len(wn))
     V, T = X[wn], remap[Tw]
     g, h1 = float(spec["layer_growth"]), float(spec["first_m"]) * MM
-    stack, Pall0, Fall, cap_keys, capof = _stack_and_caps(X, allT, grp, len(ports), V, T, remap, h1, g, n, rec)
+    # VER-mark10 built: a thinner first layer asked at a mark, built in the stack there (bodyfit_mesh.layer_marks_at)
+    from meshpipeline.engines.bodyfit import bodyfit_mesh as BM
+    first_at = BM.layer_marks_at(spec, V)
+    stack, Pall0, Fall, cap_keys, capof = _stack_and_caps(X, allT, grp, len(ports), V, T, remap, h1, g, n, rec,
+                                                          first_at=first_at)
+    if stack.first_at is not None:
+        BM.record_layer_marks(ws, spec, stack)
     used = np.unique(Fall)
     # the layers are grown: the fill is the step now, for the live line (engines/mesher_stage)
     from meshpipeline.engines.mesher_stage import note as note_stage

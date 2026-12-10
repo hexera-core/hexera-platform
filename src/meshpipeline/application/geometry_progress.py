@@ -53,10 +53,10 @@ _FEA_DOING = {OPENINGS: "reading the surface", NAMING: "measuring the walls and 
 
 #: What the line says while the part is shown but still being measured, and once its full
 #: reading did not finish and the quick drawing stands.
-PREVIEW_NOTE = ("Your part is shown beside this chat - you can check it and press Proceed now; "
-                "its openings and the clean check follow when they are ready.")
-PREVIEW_NOTE_FEA = ("Your part is shown beside this chat - you can check its size and unit and press "
-                    "Proceed now; the clean check follows when it is ready.")
+PREVIEW_NOTE = ("Your part is shown beside this chat. It is still being measured - its openings and the clean "
+                "check follow in a few seconds, then you can proceed.")
+PREVIEW_NOTE_FEA = ("Your part is shown beside this chat. It is still being measured - its size, unit and "
+                    "clean check follow in a few seconds, then you can proceed.")
 KEPT_NOTE = ("The full check did not finish, so the part is shown from a quick drawing - check its size "
              "and unit and press Proceed.")
 #: CHAT-new4: the line while the part is drawn and the check waits for the user's answer - what to do, no promise

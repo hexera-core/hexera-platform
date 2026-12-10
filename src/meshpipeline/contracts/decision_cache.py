@@ -192,7 +192,9 @@ def _from_record(d: dict) -> ModelRoundResult:
 
 
 def _usable(r: ModelRoundResult) -> bool:
-    return r.ok and bool(r.tool_calls or (r.assistant_text or "").strip())
+    # an answer cut off at its token allowance is never kept: replayed, it would be cut off for ever
+    return (r.ok and bool(r.tool_calls or (r.assistant_text or "").strip())
+            and str(getattr(r, "finish_reason", "") or "") != "length")
 
 
 def _replayable(r: ModelRoundResult) -> bool:
@@ -369,9 +371,11 @@ class CachingModelRouter:
             parallel_tool_calls=parallel_tool_calls, on_reasoning=on_reasoning),
             messages=messages, tools=tools, tool_choice=tool_choice, job_id=job_id, user_id=user_id)
 
-    async def call_intake_model(self, messages, job_id="", user_id="", name="Intake", tools=None):
+    async def call_intake_model(self, messages, job_id="", user_id="", name="Intake", tools=None,
+                                max_tokens=None):
+        extra = {"max_tokens": max_tokens} if max_tokens else {}
         return await self._round("intake", lambda: self._inner.call_intake_model(
-            messages=messages, job_id=job_id, user_id=user_id, name=name, tools=tools),
+            messages=messages, job_id=job_id, user_id=user_id, name=name, tools=tools, **extra),
             messages=messages, tools=tools, tool_choice=name, job_id=job_id, user_id=user_id)
 
     async def call_reviewer_with_tools(self, messages, tools, job_id="", user_id="",
@@ -379,6 +383,15 @@ class CachingModelRouter:
         return await self._round("reviewer", lambda: self._inner.call_reviewer_with_tools(
             messages=messages, tools=tools, job_id=job_id, user_id=user_id,
             parallel_tool_calls=parallel_tool_calls, on_reasoning=on_reasoning),
+            messages=messages, tools=tools, tool_choice="auto", job_id=job_id, user_id=user_id)
+
+    async def call_shell_fixer(self, messages, tools, job_id="", user_id=""):
+        # AILOOP-11: kept and replayed like the reviewer's rounds, so the same file and mesh get the same tidy
+        inner = getattr(self._inner, "call_shell_fixer", None)
+        if inner is None:
+            raise ToolsUnsupported("the wrapped router has no shell_fixer call kind")
+        return await self._round("shell_fixer", lambda: inner(
+            messages=messages, tools=tools, job_id=job_id, user_id=user_id),
             messages=messages, tools=tools, tool_choice="auto", job_id=job_id, user_id=user_id)
 
     async def call_repair_review_model(self, messages, job_id="", name="RepairReview", *,

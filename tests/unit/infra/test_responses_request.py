@@ -86,6 +86,19 @@ def test_a_multimodal_turn_uses_input_text_and_a_FLAT_input_image():
     ]
 
 
+def test_an_image_detail_rides_beside_the_flat_url_and_is_omitted_when_unset():
+    _instr, items = rr.to_input_items([
+        {"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA", "detail": "high"}},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,BBB"}},
+        ]},
+    ])
+    assert items[0]["content"] == [
+        {"type": "input_image", "image_url": "data:image/png;base64,AAA", "detail": "high"},
+        {"type": "input_image", "image_url": "data:image/png;base64,BBB"},
+    ]
+
+
 def test_tool_definitions_are_flattened_from_the_chat_shape():
     out = rr.to_responses_tools([
         {"type": "function", "function": {"name": "get_x", "description": "d",

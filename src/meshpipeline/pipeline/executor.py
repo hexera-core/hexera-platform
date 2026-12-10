@@ -345,6 +345,16 @@ def _no_mesh_cause(state, workspace, cause: str, facts: dict) -> tuple[str, dict
                                         "native_run": True}
         return FailureCause.ENGINE_TIMED_OUT.value, {**facts, "guard": guard}
     if last.get("never_started"):
+        # WHICH outage, as our side said it (never heard from, gone part way, out of memory): the stop says that,
+        # never "the service failed to take the job" for a mesher that worked for an hour (job 4ee9e54f, 10 Dec)
+        said = str(last.get("said") or "")
+        if said and not isinstance(facts.get("not_run"), dict):
+            try:
+                from meshpipeline.contracts import mesh_machine as _mm
+                where = str((_mm.read(workspace) or {}).get("where") or "")
+            except Exception:  # noqa: BLE001 - where it ran is a nicety of the words
+                where = ""
+            facts = {**facts, "not_run": {"error": said, "where": where}}
         return FailureCause.RUN_INFRASTRUCTURE.value, facts
     if last.get("uncollected"):
         return FailureCause.RUN_INFRASTRUCTURE.value, {**facts, "result_uncollected": True}
@@ -831,6 +841,25 @@ async def node_executor(state: PipelineState) -> dict:
                 # ONE publication site for every path through the domain gate - the pipeline
                 # execution closure counts sites, and truth does not need three copies
                 await _pub.acheck("The far-field domain is the size you asked for", ok=False)
+
+            # UNIT-7: THE MESH IS THE SIZE OF THE PART. The delivered wall is held to the size the user confirmed on
+            # the check, on every route; a mesh at another size is never delivered as passed (an inch propeller,
+            # confirmed at 443 mm, passed at 17 mm). Unmeasured is logged, never a refusal.
+            if executor_success and not contract_failed and mesh_manifest:
+                from meshpipeline.pipeline import true_size_gate as _tsg
+                _tsv = await asyncio.to_thread(_tsg.check, state, workspace, mesh_manifest)
+                if _tsv.wrong:
+                    executor_success = False
+                    failed_gate = "true_size"
+                    failure_cause = SEAM_CAUSES["true_size"].value
+                    failure_facts = {"true_size": _tsv.as_dict(), "reason": _tsg.reason(_tsv, state)}
+                    contract_failed = True
+                    executor_output += f"\n[TRUE_SIZE] {_tsg.reason(_tsv, state)}"
+                    logger.warning("Executor: true-size check REJECTED mesh (%s) - job_id=%s - %s", _tsv.status,
+                                   job_id, _tsg.reason(_tsv, state))
+                if _tsv.wrong or _tsv.status == "match":
+                    # ONE publication site for the size check, said whichever way it went (unmeasured: not said)
+                    await _pub.acheck("The mesh is the size of your part", ok=not _tsv.wrong)
 
             # OVER ONE JOB'S CELL LIMIT (LAD-cfd-4) the trial solve is not run here: its matrix
             # for a mesh past the limit outgrows this worker's memory (7.3 M cells took an 8 GiB

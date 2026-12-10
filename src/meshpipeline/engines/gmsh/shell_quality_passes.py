@@ -1724,12 +1724,18 @@ def _words(rec: Mapping) -> str:
             parts.append(f"the elements past Nastran's {x['id']} from {x['n_before']:,} to {x['n_after']:,}")
             continue
         unit = " degrees" if x.get("deg") else ""
-        if x.get("before") is not None and x.get("after") is not None and x["before"] != x["after"]:
+        # "improved" is said only of a number that got better: the worst value when it moved the right way, else the
+        # count past the line when that fell; a worst value that got worse is not told as an improvement
+        worst_better = x.get("worst_better", x.get("before") != x.get("after"))
+        if x.get("before") is not None and x.get("after") is not None and x["before"] != x["after"] and worst_better:
             # (as many digits as show the change: 179.862 to 179.742 is not "180 to 180")
             d = next((k for k in range(3, 8) if f"{x['before']:.{k}g}" != f"{x['after']:.{k}g}"), 8)
             parts.append(f"the {x['name']} from {x['before']:.{d}g} to {x['after']:.{d}g}{unit}")
-        else:
+        elif int(x.get("n_after") or 0) < int(x.get("n_before") or 0):
             parts.append(f"the elements past the {x['name']} line from {x['n_before']:,} to {x['n_after']:,}")
+    if not parts:
+        return (f"Extra quality passes with the time left ran ({n} pass{'es' if n != 1 else ''}); no measure past a "
+                "limit got better.")
     said = "; ".join(parts)
     r = int(rec.get("remeshed") or 0)
     remade = (f", re-making {r} small patch{'es' if r != 1 else ''} of elements round the worst ones (the elements "
@@ -1938,6 +1944,7 @@ def run(mesh: ShellMesh, applied: Mapping, requirements: Mapping | None, *, dead
                              "deg": ln["deg"],
                              "before": a["worst"], "after": b["worst"], "n_before": a["n"], "n_after": b["n"],
                              "still_past": b["past"],
+                             "worst_better": _better(b["worst"], a["worst"], ln["op"]),
                              "improved": bool(rec["kept"]) and (_better(b["worst"], a["worst"], ln["op"])
                                                                 or b["n"] < a["n"])})
     rec["seconds"] = round(clock() - t0, 2)

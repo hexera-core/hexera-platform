@@ -27,6 +27,8 @@ from pathlib import Path
 
 import numpy as np
 
+from meshpipeline.settings.env import optional_env
+
 #: on/off
 JOIN = True
 #: (a point is dropped only where the line turns by less than this many degrees)
@@ -858,9 +860,7 @@ def _merge_into(shape, a_face, s_face, shared: list, pts: list, tol: float, rec_
 
 def sliver_on() -> bool:
     """SHMESH-151 on for this run: SLIVER, and not turned off by SLIVER_ENV."""
-    import os
-
-    return SLIVER and os.environ.get(SLIVER_ENV, "1").strip().lower() not in ("0", "off", "false", "no")
+    return SLIVER and optional_env("HEXERA_SHELL_SLIVERS", "1").strip().lower() not in ("0", "off", "false", "no")
 
 
 def absorb_slivers(src: Path | str, owners: list, out: Path | str, *, size_mm: float | None, walls: dict,

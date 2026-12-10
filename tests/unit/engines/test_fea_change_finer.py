@@ -47,12 +47,12 @@ def test_the_size_step_of_the_words(words, step):
     assert CR.size_step(words) == step
 
 
-def test_the_accepted_reply_says_the_size_change_and_nothing_else_changes():
+def test_the_accepted_reply_says_the_size_change_and_that_the_rest_is_measured():
     f = CR.ChangeFacts(kind=CR.KIND_CHANGE, words="make the mesh finer around this hole only, nowhere else",
                        faces=[{"id": "Face_100", "label": "Face 100"}], marks=1, spots=1, last_run_minutes=3,
                        size_change=CR.SIZE_STEP_FINER)
-    assert CR.plain_reply(f) == ("Finer on Face 100 only, about half the size the last mesh had there, and "
-                                 "nothing else changes. Starting a new run; the last one took 3 min.")
+    assert CR.plain_reply(f) == ("Finer on Face 100 only, about half the size the last mesh had there. "
+                                 "The rest should stay as it is; I'll measure it and tell you if it moved. Starting a new run; the last one took 3 min.")
     d = f.as_dict()
     assert d["size_change_there"] == CR.SIZE_STEP_FINER
     from meshpipeline.agents.intake import change_reply
@@ -169,6 +169,60 @@ def test_coarser_on_a_change_request_is_twice_what_the_last_mesh_had_there(brack
     plan, finer = _plan(record, surface, diag, _global(3.0), _fillets(record, entry))
     assert _zone(plan, "H1") == pytest.approx(2.0 * _zone(last, "H1"), rel=1e-3)
     assert finer[0]["words"].startswith("You asked for coarser elements at the fillets: the last mesh had about")
+
+
+def _measured_plan(record, surface, diag, asked, parts, measured_m: float):
+    from meshpipeline.engines import fea_driver as FD
+    from meshpipeline.engines import fea_part_sizes as PS
+
+    seen = []
+
+    def measure(job, faces, spot):
+        seen.append((job, tuple(faces), spot))
+        return measured_m * 1e3
+    sizes, scaled, _controls = FD.requirement_sizes(record, asked, parts, diag, measure=measure)
+    return FD.choose_plan(record, surface, diag, sizes=sizes or None), PS.finer_outcomes(scaled), seen
+
+
+def test_finer_on_a_change_is_finer_than_what_the_delivered_mesh_really_had(bracket):
+    """VER-mark23, the hazard: the last mesh had the fillets finer than the rules make them (an AI refinement there,
+    0.4 of the rules' size). Half the RULES' size would have made them coarser; measured, they go to half of what they
+    really were, and the row says the measured size."""
+    record, surface, diag = bracket
+    last, _ = _plan(record, surface, diag, _global(3.0), None)
+    was = _zone(last, "H1")
+    really = 0.4 * was
+    plan, finer, seen = _measured_plan(record, surface, diag, _global(3.0), _fillets(record), really)
+    assert seen and seen[0][0] == PARENT and seen[0][2] is None
+    assert _zone(plan, "H1") == pytest.approx(0.5 * really, rel=1e-3) and _zone(plan, "H1") < really
+    (row,) = finer
+    assert row["there_mm"] == pytest.approx(really * 1e3, rel=1e-3) and row["changed"]
+
+
+def test_finer_on_a_change_never_over_the_rules_half(bracket):
+    """Measured coarser than the rules' size there (a size the mesher did not reach): "finer" keeps the rules' half,
+    the finer of the two - never a step back from what the change asked before."""
+    record, surface, diag = bracket
+    last, _ = _plan(record, surface, diag, _global(3.0), None)
+    was = _zone(last, "H1")
+    plan, _finer, _seen = _measured_plan(record, surface, diag, _global(3.0), _fillets(record), 3.0 * was)
+    assert _zone(plan, "H1") == pytest.approx(0.5 * was, rel=1e-3)
+
+
+def test_coarser_on_a_change_is_twice_what_the_delivered_mesh_really_had(bracket):
+    record, surface, diag = bracket
+    last, _ = _plan(record, surface, diag, _global(3.0), None)
+    was = _zone(last, "H1")
+    entry = {"ask": "coarsen", "parts": ["Pick_1"], "quote": "coarser around the fillets", "change_of": PARENT}
+    plan, _finer, _seen = _measured_plan(record, surface, diag, _global(3.0), _fillets(record, entry), 0.6 * was)
+    assert _zone(plan, "H1") == pytest.approx(1.2 * was, rel=1e-3)
+
+
+def test_not_measured_keeps_the_rules_size(bracket):
+    record, surface, diag = bracket
+    last, _ = _plan(record, surface, diag, _global(3.0), None)
+    plan, _finer, _seen = _measured_plan(record, surface, diag, _global(3.0), _fillets(record), 0.0)
+    assert _zone(plan, "H1") == pytest.approx(0.5 * _zone(last, "H1"), rel=1e-3)
 
 
 def _finest_line(plan: dict) -> str:

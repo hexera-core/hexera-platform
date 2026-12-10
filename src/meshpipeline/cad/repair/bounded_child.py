@@ -70,6 +70,7 @@ KERNELS: dict[str, tuple[str, str]] = {
     "investigator.thickness": ("meshpipeline.cad.repair.investigator_tools", "_thickness_kernel"),
     "investigator.render": ("meshpipeline.cad.repair.investigator_tools", "_render_kernel"),
     "mesh_hints.face_table": ("meshpipeline.cad.repair.mesh_hints", "_face_table"),
+    "repair_v4.site_renders": ("meshpipeline.cad.repair_v4.site_renders", "_site_render_kernel"),
     "probe.echo": (_MODULE, "_probe_echo"),
     "probe.wrap": (_MODULE, "_probe_wrap"),
     "probe.slow_shape": (_MODULE, "_probe_slow_shape"),

@@ -28,17 +28,30 @@ PRESETS = {"iso": "angled view", "isometric": "angled view", "front": "front", "
 MAX_CHARS = 34
 
 _FACE = re.compile(r"^(?:part_?\d+_)?face_?(\d+)$", re.IGNORECASE)
+#: a CAD or mesher id: Mid_7, Part_1, Body_2, ID_1, Solid_3, Shell_4
+_ID = re.compile(r"^(mid|midsurface|shell|part|body|id|solid|volume)[_ ]?\d+$", re.IGNORECASE)
 _REGION = re.compile(r"^(slice|nearwall)_([xyz])(?:_centre)?$", re.IGNORECASE)
+#: the preview's OWN group names, never the user's: an FEA preview draws the whole outer surface as one group named
+#: "free" (engines/fea_review.ONE_PREVIEW_GROUP) beside the volume's "solid" - "Free, angled view" read as a word the
+#: customer never gave (owner, 10 Dec)
+OWN_GROUPS = {"free": "Outer surface", "solid": "Whole part"}
 
 
 def _name(raw: Any) -> str:
-    """A boundary or region name as a person reads it: 'car_wall' -> 'Car wall', 'Part_1_Face_3' -> 'Face 3'."""
+    """A boundary or region name as a person reads it: 'car_wall' -> 'Car wall', 'Part_1_Face_3' -> 'Face 3', the
+    preview's own 'free' -> 'Outer surface'."""
     s = str(raw or "").strip()
     if not s:
         return ""
-    m = _FACE.match(s)
-    if m:
-        return f"Face {m.group(1)}"
+    if s.lower() in OWN_GROUPS:
+        return OWN_GROUPS[s.lower()]
+    # VER-mark24: no CAD or internal id on screen ("Mid 7 shown, close-up", c5 10 Dec): a numbered face, a shell's
+    # mid-surface group or a numbered part/body is said by what it is
+    if _FACE.match(s):
+        return "A face"
+    if _ID.match(s):
+        kind = _ID.match(s).group(1).lower()
+        return "Shell surface" if kind in ("mid", "midsurface", "shell") else "Your part"
     s = re.sub(r"[_\-]+", " ", s)
     s = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", s).strip()
     return (s[:1].upper() + s[1:].lower()) if s else ""
@@ -124,5 +137,5 @@ def cad_caption(view_id: str) -> str:
     return CAD_VIEWS.get(str(view_id or ""), "CAD vs mesh")
 
 
-__all__ = ["CAD_VIEWS", "Captioner", "MAX_CHARS", "RELATIVE", "OPENING", "OPENING_CAD", "PRESETS", "cad_caption", "caption_for",
-           "opening_caption", "region_words"]
+__all__ = ["CAD_VIEWS", "Captioner", "MAX_CHARS", "OWN_GROUPS", "RELATIVE", "OPENING", "OPENING_CAD", "PRESETS",
+           "cad_caption", "caption_for", "opening_caption", "region_words"]

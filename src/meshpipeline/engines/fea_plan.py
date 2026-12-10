@@ -133,7 +133,8 @@ QUARTER = math.pi / 2.0
 #: zone kinds in plain words (PLAN-fea-8's coarsening says which it touched and which it kept)
 KIND_WORDS = {"relief": "raised or sunk details", "round": "rounds", "corner": "capped corners", "wall": "walls", "wall_spot": "thin spots",
               "part": "the parts' own sizes", "hole": "holes", "fillet": "fillets", "notch": "notches",
-              "edge": "edges you asked finer"}
+              "edge": "edges you asked finer", "junction": "junctions", "section": "sections at a root or neck",
+              "blend": "blends at a root or neck"}
 _MM = 1e-3
 
 
@@ -259,6 +260,23 @@ def zones(record: Mapping, *, tighten: Mapping[str, float] | None = None) -> lis
                     "why": (f"{'raised' if g.get('raised', True) else 'sunk'} detail {_mm(hgt)} "
                             f"{'high' if g.get('raised', True) else 'deep'} on {g.get('parent')} ({len(faces)} faces): "
                             "one element through its height")})
+    # PLAN-fea-38: A JUNCTION - a thin member running into a much thicker one (a blade into its shank, a web into a
+    # boss) - is where the load turns: held along the edge the two faces share at STRESS_WALL_ELEMENTS through the
+    # thinner wall, a thin wall deep, then growing at the plan's rate, so the root is refined and graded, never the
+    # coarsest place of a part (a blade's 50 mm shank was its coarsest, at 7-10 mm, beside 0.5 mm at the blade)
+    for i, j in enumerate(record.get("junctions") or [], start=1):
+        faces = [str(f) for f in j.get("faces") or []]
+        t, m, thick = _f(j.get("wall_mm")), _f(j.get("median_mm")), _f(j.get("thick_median_mm"))
+        if t is None or len(faces) < 2 or any(f in cosmetic_faces for f in faces):
+            continue
+        size = t / STRESS_WALL_ELEMENTS
+        out.append({"id": f"J{i}", "kind": "junction", "faces": faces[:2], "size_m": size * _MM,
+                    "reach_m": JUNCTION_REACH * (m or t) * _MM, "rule": "PLAN-fea-38", "capped": False,
+                    "thickness_m": t * _MM, "wall_elements": STRESS_WALL_ELEMENTS,
+                    "why": (f"a junction: the {_mm(t)} wall of {faces[0]} runs into the "
+                            f"{_mm(thick) if thick else 'thicker'} section of {faces[1]}: {STRESS_WALL_ELEMENTS} "
+                            "elements through the thinner wall where they meet")})
+    out += section_zones(record, cosmetic_faces)
     # PLAN-fea-17: EVERY PART OF AN ASSEMBLY HAS ITS OWN BASE SIZE - a tenth of the part, as
     # PLAN-fea-14 gives a single part - so a bolt beside a flange is sized as the bolt it is
     for part in record.get("part_bases") or []:
@@ -282,6 +300,61 @@ def zones(record: Mapping, *, tighten: Mapping[str, float] | None = None) -> lis
     return out
 
 
+#: PLAN-fea-38: how deep a junction's size is held off the edge its faces share, in the thinner member's median walls
+#: (the stress at a root falls off within about a wall)
+JUNCTION_REACH = 1.0
+#: PLAN-fea-40: THE SECTION A THIN MEMBER RUNS INTO carries its load (a blade's neck, a web's boss): elements through
+#: that thicker section's own wall where it meets the thin one - the industry floor for a load-carrying section in
+#: quadratic tetrahedra is 4-6 through it; we hold the upper end, as the root of a member is its stress raiser
+SECTION_ELEMENTS = 6
+#: PLAN-fea-40: how far along the thicker member that size is held off the edge the two share, in its median walls: a
+#: change of section disturbs the stress for about one section depth (Saint-Venant), on its far side as well, so two
+#: depths keep the disturbed stretch and its fade at the section size before it grows at the plan's rate
+SECTION_DEPTHS = 2.0
+#: PLAN-fea-40: A BLEND - the curved face a thin member's own faces run into (a fillet or a flared root at the change of
+#: section, its tightest bend no larger than the section's wall) - gets this many elements per quarter-turn (the
+#: industry's 8-12 round a 90-degree fillet at a section change), held half its radius deep like a hot spot (PLAN-fea-4)
+BLEND_PER_QUARTER = 8
+SECTION_RULE = "PLAN-fea-40"
+
+
+def section_zones(record: Mapping, skip: set[str] | frozenset[str] = frozenset()) -> list[dict]:
+    """PLAN-fea-40: the zones of each junction's THICKER side (PLAN-fea-38 refines the thin side): its section held at
+    SECTION_ELEMENTS through its own wall, SECTION_DEPTHS of its median walls along it from the edge the two share, then
+    growing at the plan's rate - and a BLEND, the curved thick face a thinner member runs into whose tightest bend is
+    no larger than its own wall (a fillet, a flared root, a neck's rounded corners - not a gently curved broad face), at
+    BLEND_PER_QUARTER per quarter-turn of that bend, over the whole face. Faces in `skip` (cosmetic fillets) take none.
+    Millimetres in, metres out."""
+    rows = record.get("faces") or {}
+    out: list[dict] = []
+    blended: set[str] = set()
+    for i, j in enumerate(record.get("junctions") or [], start=1):
+        faces = [str(f) for f in j.get("faces") or []]
+        if len(faces) < 2 or any(f in skip for f in faces) or _f(j.get("wall_mm")) is None:
+            continue
+        thin, thick = faces[0], faces[1]
+        row = rows.get(thick) or {}
+        wall = _face_wall(row)
+        median = _f(j.get("thick_median_mm")) or _f(row.get("thickness_median_mm")) or wall
+        if wall is None or median is None:
+            continue
+        size = wall / SECTION_ELEMENTS
+        out.append({"id": f"S{i}", "kind": "section", "faces": [thin, thick], "size_m": size * _MM,
+                    "reach_m": SECTION_DEPTHS * median * _MM, "rule": SECTION_RULE, "capped": False,
+                    "thickness_m": wall * _MM, "wall_elements": SECTION_ELEMENTS,
+                    "why": (f"the {_mm(wall)} section of {thick} that {thin} runs into carries its load: "
+                            f"{SECTION_ELEMENTS} elements through it, {SECTION_DEPTHS:g} section depths along it")})
+        r = _f(row.get("radius_mm"))
+        if r is None or r > wall or thick in blended:
+            continue
+        blended.add(thick)
+        arc = QUARTER * r / BLEND_PER_QUARTER
+        out.append({"id": f"B{i}", "kind": "blend", "faces": [thick], "size_m": arc * _MM,
+                    "reach_m": HOT_SPOT_REACH * r * _MM, "rule": SECTION_RULE, "capped": False,
+                    "radius_m": r * _MM, "per_quarter": BLEND_PER_QUARTER,
+                    "why": (f"the blend {thick} (radius {_mm(r)}) where {thin} runs into the thicker section: "
+                            f"{BLEND_PER_QUARTER} elements per quarter-turn")})
+    return out
 #: PLAN-fea-12: a round kept only for its shape (PLAN-fea-7) under this share of its part's diagonal is an
 #: edge break, not a shape (cad/fea_measure.MICRO_FRACTION: the CAD details recorded as micro)
 ROUND_MICRO = 1e-3
@@ -339,6 +412,14 @@ def round_walls(record: Mapping) -> list[dict]:
 #: PLAN-fea-26): under 100 to 1 the median part meshed at 0.5 ms an element; 100-300, 2.2 ms; over 300, 15-25 ms
 #: (and 3 of 3 failed)
 SLOW_RATIO = 300.0
+
+
+def size_at(faces, zone_list: list[dict], base_m: float) -> float:
+    """PLAN-fea-12: the element size the plan asks for at these CAD faces (metres): the finest zone naming one of
+    them, else the base."""
+    names = {str(f) for f in faces or ()}
+    return min([float(z["size_m"]) for z in zone_list if _f(z.get("size_m")) and names & {str(f) for f in z.get("faces") or []}]
+               + [float(base_m)])
 
 
 def slow_ratio(zone_list: list[dict], base_m: float) -> dict | None:
@@ -426,7 +507,7 @@ def keep_size(z: dict, through: float = KEEP_THROUGH) -> float | None:
     sizes = []
     if z.get("thickness_m"):
         sizes.append(float(z["thickness_m"]) / through)
-    if z["kind"] in ("hole", "fillet", "notch", "round") and z.get("radius_m"):
+    if z["kind"] in ("hole", "fillet", "notch", "round", "blend") and z.get("radius_m"):
         sizes.append(QUARTER * float(z["radius_m"]) / KEEP_PER_QUARTER)
     if z["kind"] == "relief" and z.get("height_m"):
         sizes.append(float(z["height_m"]))          # one element through a relief's height is its shape
@@ -452,6 +533,40 @@ def floored(zone_list: list[dict], floor_m: float, through: float = KEEP_THROUGH
     return out
 
 
+#: A SHELL THAT FELL BACK TO SOLID IS SIZED LIKE THE SHELL: when the user asked for a shell and none could be made
+#: (its mid-surface ran out of time, or could not be made), the solid mesh delivered instead is planned with the shell
+#: route's own floor (engines/shell_plan SHMESH-2: nothing finer than half the plates' wall - its slivers merged,
+#: SHMESH-12): a detail finer than that (a sliver face, a tiny edge, a sub-millimetre round) sets no element size. A
+#: 10-plate milled assembly, 1,546 mm across, fell back and was sized down to 0.098 mm by its 1,946 sliver faces and
+#: rounds: 10.3 M elements and over an hour of volume fill. The record carries the floor under this key.
+SHELL_FALLBACK_KEY = "shell_fallback"
+#: the zone kinds such a floor sets aside (the parts' own base, an area the user picked and the edges they asked finer
+#: are never set aside: what the user asked wins)
+FALLBACK_DETAIL_KINDS = ("wall", "wall_spot", "hole", "fillet", "notch", "corner", "round", "relief")
+
+
+def fallback_floor(zone_list: list[dict], floor_m: float) -> tuple[list[dict], list[dict]]:
+    """The shell's floor on a solid fallback (SHELL_FALLBACK_KEY): (the zones kept, the detail zones finer than
+    `floor_m` set aside - they size nothing)."""
+    kept, aside = [], []
+    for z in zone_list:
+        if z.get("kind") in FALLBACK_DETAIL_KINDS and float(z.get("size_m") or 0.0) < float(floor_m):
+            aside.append(z)
+        else:
+            kept.append(z)
+    return kept, aside
+
+
+def fallback_words(aside: list[dict], floor_m: float) -> str:
+    """The plain sentence for what the shell's floor set aside on a solid fallback ("" for nothing)."""
+    if not aside:
+        return ""
+    kinds = sorted({KIND_WORDS.get(str(z.get("kind")), str(z.get("kind"))) for z in aside})
+    return (f"The shell could not be made, so the part is meshed solid at the shell's own sizes: {len(aside):,} "
+            f"detail{'s' if len(aside) != 1 else ''} finer than {_mm(floor_m / _MM)} ({', '.join(kinds)}; slivers, "
+            "tiny edges and small rounds) set no element size.")
+
+
 def base_size(diag_m: float, scale: float = 1.0, beyond: float = 1.0) -> float:
     """The base size: PLAN-fea-14's tenth of the part, times PLAN-fea-27's factor, never coarser than
     PLAN-fea-28's fifth of the part; past the accuracy minimums (`beyond` > 1, PLAN-fea-30) times that too,
@@ -470,7 +585,7 @@ def valid_cap(z: Mapping) -> tuple[float, str] | None:
     (a wall is none: plates built valid at 16 times their wall)."""
     kind = z.get("kind")
     r = _f(z.get("radius_m"))
-    if kind in ("hole", "fillet", "notch", "round") and r:
+    if kind in ("hole", "fillet", "notch", "round", "blend") and r:
         return QUARTER * r / VALID_PER_QUARTER, "curve"
     if kind == "part" and _f(z.get("diag_m")):
         return float(z["diag_m"]) / VALID_DIVISIONS, "part"
@@ -524,7 +639,7 @@ def scale_cap(z: Mapping) -> tuple[float, str] | None:
     t, r = _f(z.get("thickness_m")), _f(z.get("radius_m"))
     if kind in ("wall", "wall_spot", "corner", "hole", "fillet", "notch") and t:
         caps.append((t / WALL_ELEMENTS, "PLAN-fea-3"))
-    if kind in ("hole", "fillet", "notch", "round") and r:
+    if kind in ("hole", "fillet", "notch", "round", "blend") and r:
         caps.append((QUARTER * r / ROUND_PER_QUARTER, "PLAN-fea-7"))
     if kind == "part":
         d = _f(z.get("diag_m")) or float(z["size_m"]) * MIN_DIVISIONS
@@ -588,6 +703,24 @@ def scaled(zone_list: list[dict], scale: float, beyond: float = 1.0) -> list[dic
     return out
 
 
+def _raises(v: Mapping) -> bool:
+    """VER-mark15: an area whose ask may raise the sizes on it - asked coarser, or a size typed (held inside its range
+    both ways), never one the user let go finer (NOTE-14's flexible shortest edge)."""
+    if v.get("scale") is not None:
+        return float(v["scale"]) > 1.0
+    return not v.get("min_flexible") and v.get("min_m") is not None
+
+
+def _spot_ball(v: Mapping) -> bool:
+    """VER-mark13: an area that is a spot marked by a click and asks for smaller elements than were there."""
+    spot = v.get("spot_m")
+    if not (isinstance(spot, (list, tuple)) and len(spot) == 4 and float(spot[3]) > 0):
+        return False
+    if v.get("scale") is not None:
+        return float(v["scale"]) < 1.0
+    return True
+
+
 def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict]:
     """PLAN-fea-29: THE SIZES THE USER ASKED FOR, part by part (part id -> {"min_m", "max_m"}; a single part is
     Part_1). In such a part every size - its own base (the middle of the range) and every zone in it: walls,
@@ -601,9 +734,24 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
     # NOTE-6 / PLAN-fea-32: AN AREA INSIDE A PART THE USER SIZED (a feature id with its faces) wins over its part on
     # its faces: every zone on them is held inside the area's range, and the area gets a zone of its own
     areas = {k: v for k, v in sizes.items() if v.get("faces")}
-    area_of = {str(f): k for k, v in areas.items() for f in v["faces"]}
+    # VER-mark13: a spot marked by a click and asked finer (or a size) is held inside the spot's ball on its faces - the
+    # zones on those faces keep their sizes (a ball can only make the mesh finer, so a coarser spot stays a face ask)
+    spots = {k: v for k, v in areas.items() if _spot_ball(v)}
+    area_of = {str(f): k for k, v in areas.items() if k not in spots for f in v["faces"]}
+    # VER-mark15: a face the user asked coarser (or typed a size for) is sized by that ask, not by a zone that runs over
+    # it and other faces too (a wall's through-thickness size over fifty faces held the face asked coarser at the
+    # wall's size: "coarser here" changed nothing). Such a zone keeps its size on its other faces; a zone that would
+    # not build valid coarser (a round's 3 per quarter-turn, PLAN-fea-30) keeps the face.
+    raised = {str(f): k for k, v in areas.items() if k not in spots and not v.get("kept") and _raises(v)
+              for f in v["faces"]}
     out = []
     for z in zone_list:
+        zf0 = [str(f) for f in z.get("faces") or []]
+        if (raised and z.get("kind") not in ("part", "corner", "edge") and valid_cap(z) is None
+                and any(f in raised for f in zf0) and not all(f in raised for f in zf0)):
+            cut = [f for f in zf0 if f in raised and float(z["size_m"]) < float(areas[raised[f]]["min_m"])]
+            if cut:
+                z = {**z, "faces": [f for f in zf0 if f not in cut], "faces_given_up": cut}
         # a zone is the area's only when ALL its faces are the area's: a wall zone running over fifty faces, one of them
         # a fillet asked finer, kept its own size off the fillet (the area's own zone, below, sizes the fillet itself) -
         # held to the fillet's 0.028 mm it put fea0254 at 124 million elements (round 7)
@@ -632,6 +780,10 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
             # NOTE-14: under a flexible shortest edge a zone the rules make finer keeps its own size (the user said it
             # may go below it in places); only past the middle of the range is it brought down
             new = min(size, mid)
+        elif want.get("rel_scale"):
+            # VER-mark16: "finer / coarser overall" on a delivered mesh - every zone's size stepped by the same share
+            # (the holes and fillets stay as much finer than the rest as they were)
+            new = size * float(want["rel_scale"])
         elif on and want.get("change_of"):
             # PLAN-fea-36 on a change request (VER-9): the area's target is half (or twice) the size the delivered mesh
             # had there - a zone on it coarser than that is brought to it ("finer"), one finer keeps its size; asked
@@ -669,6 +821,14 @@ def user_sized(zone_list: list[dict], sizes: Mapping[str, Mapping]) -> list[dict
             continue                    # PLAN-fea-36: kept at the rules' sizes - no zone of its own
         lo, hi = float(v["min_m"]), float(v["max_m"])
         mid = 0.5 * (lo + hi)
+        if k in spots:
+            x, y, z, r = (float(c) for c in v["spot_m"])
+            for i, f in enumerate(v["faces"], start=1):
+                out.append({"id": f"UM{str(k).rsplit('_', 1)[-1]}_{i}", "kind": "mark_spot", "faces": [str(f)],
+                            "size_m": _r(mid), "reach_m": _r(AREA_REACH * mid), "radius_m": _r(r),
+                            "at_m": [x, y, z], "user": k, "user_min_m": lo, "user_max_m": hi,
+                            "rule_size_m": _r(mid), "rule": "VER-mark13"})
+            continue
         # a face picked on the model (NOTE-17, Pick_n) never shares its zone id with an area found (Feature_n)
         tag = "UP" if str(k).startswith("Pick_") else "U"
         out.append({"id": f"{tag}{str(k).rsplit('_', 1)[-1]}", "kind": "area", "faces": [str(f) for f in v["faces"]],
@@ -827,12 +987,13 @@ def finish(record: Mapping, zone_list: list[dict], hist: Histogram, *, diag_m: f
     # PLAN-fea-17: an assembly's parts, its staged file and how they are joined (the driver's)
     if record.get("assembly_plan"):
         plan["assembly"] = dict(record["assembly_plan"])
-    # PLAN-fea-12: the micro details far below the finest element this plan asks for
-    finest_mm = min([float(z["size_m"]) for z in zone_list] + [float(base)]) / _MM
+    # PLAN-fea-12: the micro details far below the element this plan asks for AT them - the finest zone that names
+    # one of the detail's faces, else the base. It was the finest element anywhere on the part, so a 0.013 mm strip
+    # under 0.85 mm elements was dropped because a hole elsewhere asked for 0.108 mm (abc_00014702_015, Dec 2026)
     plan["micro"] = [{"kind": m.get("kind"), "size_mm": m.get("size_mm"), "faces": list(m.get("faces") or []),
                       "points_m": [[_r(float(v) * _MM) for v in p] for p in m.get("points_mm") or []]}
                      for m in record.get("micro") or []
-                     if float(m.get("size_mm") or 0.0) < MICRO_KEEP * finest_mm]
+                     if float(m.get("size_mm") or 0.0) < MICRO_KEEP * size_at(m.get("faces") or [], zone_list, base) / _MM]
     rounds = micro_rounds(record)
     if rounds:
         plan["micro_rounds"] = rounds          # PLAN-fea-12 (absent when there is none: the plan is as before)
@@ -921,8 +1082,8 @@ def words(record: Mapping, plan: Mapping) -> list[str]:
         lead = (f"Walls: {counted} elements through every wall, as your notes ask." if counted
                 else f"Walls: at least {WALL_ELEMENTS} elements through every wall.")
         out.append(f"{lead} {len(walls)} face(s) sit on "
-                   f"walls thin enough to need it; the thinnest, {thin['thickness_m'] * 1e3:.3g} mm under "
-                   f"{thin['faces'][0]}, gets {thin['size_m'] * 1e3:.3g} mm elements.")
+                   f"walls thin enough to need it; the thinnest, {thin['thickness_m'] * 1e3:.3g} mm thick, gets "
+                   f"{thin['size_m'] * 1e3:.3g} mm elements.")
     spots_thin = [z for z in zs if z["kind"] == "wall_spot" and z["size_m"] < plan["base_size_m"]]
     if spots_thin:
         t = min(spots_thin, key=lambda z: z["thickness_m"])
@@ -953,6 +1114,20 @@ def words(record: Mapping, plan: Mapping) -> list[str]:
         out.append(f"Sharp inside corners: {len(corners)} capped at a quarter of the wall beside them (the "
                    "finest at {:.3g} mm). Their stress never settles under refinement, so refining further "
                    "would only add elements.".format(min(z["size_m"] for z in corners) * 1e3))
+    joins = [z for z in zs if z["kind"] == "junction" and z["size_m"] < plan["base_size_m"]]
+    if joins:
+        out.append(f"Junctions: {len(joins)} place(s) where a thin section runs into a much thicker one (a root or a "
+                   f"neck), where the load turns. Each gets {STRESS_WALL_ELEMENTS} elements through the thinner wall "
+                   "where they meet (the finest at {:.3g} mm), growing smoothly away.".format(
+                       min(z["size_m"] for z in joins) * 1e3))
+    necks = [z for z in zs if z["kind"] == "section" and z["size_m"] < plan["base_size_m"]]
+    blends = [z for z in zs if z["kind"] == "blend" and z["size_m"] < plan["base_size_m"]]
+    if necks:
+        out.append(f"Roots and necks: the thicker section each thin one runs into gets {SECTION_ELEMENTS} elements "
+                   f"through it, held {SECTION_DEPTHS:g} section depths along it"
+                   + (f", and its {len(blends)} blend face(s) {BLEND_PER_QUARTER} per quarter-turn" if blends else "")
+                   + " (the finest at {:.3g} mm), growing smoothly away.".format(
+                       min(z["size_m"] for z in necks + blends) * 1e3))
     rounds = [z for z in zs if z["kind"] == "round" and z["size_m"] < plan["base_size_m"]]
     if rounds:
         out.append(f"{len(rounds)} other round face(s) keep their shape: {ROUND_PER_QUARTER} elements per quarter-turn.")
@@ -1112,9 +1287,10 @@ def crossed_words(zs: list[dict], *, why: str) -> list[str]:
     if walls:
         w = _thinnest(walls, ("wall", "wall_spot")) or walls[0]
         got = float(w["thickness_m"]) / float(w["size_m"])
+        # never a face's own id ("52.4 mm under Face_2", 10 Dec): the wall is said by its thickness
         out.append(f"Because of {why}, {len(walls)} wall(s) get fewer than {WALL_ELEMENTS} elements through them; the "
-                   f"thinnest, {float(w['thickness_m']) * 1e3:.3g} mm under {(w.get('faces') or [w['id']])[0]}, gets about "
-                   f"{got:.2g} across, so bending stress in those walls is less accurate.")
+                   f"thinnest, {float(w['thickness_m']) * 1e3:.3g} mm thick, gets about "
+                   f"{got:.2g} elements across, so bending stress in those walls is less accurate.")
     curves = [z for z in zs if z.get("crossed") == "PLAN-fea-7"]
     if curves:
         c = min(curves, key=lambda z: QUARTER * float(z.get("radius_m") or 0.0) / float(z["size_m"]))
@@ -1139,14 +1315,34 @@ def crossed_words(zs: list[dict], *, why: str) -> list[str]:
         c = min(held, key=lambda z: float(z.get("radius_m") or 0.0))
         out.append(f"{len(held)} small curve(s) were kept finer than asked - at {VALID_PER_QUARTER} elements per "
                    f"quarter-turn - because coarser elements there cannot be built valid (the smallest, radius "
-                   f"{float(c.get('radius_m') or 0.0) * 1e3:.3g} mm on {(c.get('faces') or [c['id']])[0]}, gets "
-                   f"{float(c['size_m']) * 1e3:.3g} mm elements).")
+                   f"{float(c.get('radius_m') or 0.0) * 1e3:.3g} mm, gets {float(c['size_m']) * 1e3:.3g} mm elements).")
     return out
+
+
+def _one_part(plan: Mapping) -> bool:
+    """True when the model is a single part: no assembly, no face named Part_k_Face_j, at most one part sized whole."""
+    if plan.get("assembly"):
+        return False
+    zs = [z for z in plan.get("zones") or [] if isinstance(z, Mapping)]
+    sizes = {k: v for k, v in (plan.get("user_sizes") or {}).items() if isinstance(v, Mapping)}
+    faces = [str(f) for z in zs for f in z.get("faces") or []] + [str(f) for v in sizes.values()
+                                                                   for f in v.get("faces") or []]
+    if any(_part_key(f) for f in faces):
+        return False
+    parts = {str(z["part"]) for z in zs if z.get("part")} | {str(k) for k, v in sizes.items() if not v.get("faces")}
+    return len(parts) <= 1
+
+
+def _part_said(v: Mapping, pid: str, one: bool) -> str:
+    """A part as the user knows it: its own name from the file, else "your part" on a one-part model - never the
+    internal "Part_1" (owner, 10 Dec) - else its id among the others."""
+    return str(v.get("name") or "") or ("your part" if one else str(pid))
 
 
 def user_words(plan: Mapping) -> list[str]:
     """PLAN-fea-29 in plain words: each part the user sized, what it got, and what that leaves short."""
     sizes = plan.get("user_sizes") or {}
+    one = _one_part(plan)
     finer = plan.get("finer")
     if finer is None and sizes:
         from meshpipeline.engines.fea_part_sizes import finer_outcomes
@@ -1167,7 +1363,7 @@ def user_words(plan: Mapping) -> list[str]:
                           if z.get("user") == pid and z.get("kind") in ("part", "area")),
                          0.5 * (float(v["min_m"]) + float(v["max_m"])))
             finer = float(v["scale"]) < 1.0
-            out.append(f"You asked for {'finer' if finer else 'coarser'} elements on {v.get('name') or pid}: its own "
+            out.append(f"You asked for {'finer' if finer else 'coarser'} elements on {_part_said(v, pid, one)}: its own "
                        f"size is {'halved' if finer else 'doubled'}, from {float(v.get('rule_m') or 0) * 1e3:.3g} mm to "
                        f"{got_m * 1e3:.3g} mm; " + ("what was already finer there keeps its size." if finer else
                                                    "walls, rounds and hot spots keep the sizes their accuracy needs."))
@@ -1186,7 +1382,7 @@ def user_words(plan: Mapping) -> list[str]:
         finer_area = next((str(areas[str(z["user"])].get("name") or z["user"]) for z in
                            sorted(inside, key=lambda z: float(z["size_m"])) if built < finest * (1 - 1e-6)), "")
         rng = f"{lo * 1e3:.3g} mm" if abs(hi - lo) < 1e-12 else f"{lo * 1e3:.3g}-{hi * 1e3:.3g} mm"
-        said = [str(sizes[i].get("name") or i) for i in ids[:8]]
+        said = [_part_said(sizes[i], i, one) for i in ids[:8]]
         asked = ""
         # FEAREQ-new3: a size the parts reader read is said in the user's own words, never as the range held round it
         # ("You asked for 1-3 mm elements" for "2 mm elements")
@@ -1231,8 +1427,10 @@ def user_words(plan: Mapping) -> list[str]:
         out.append(line)
     user_zones = [z for z in zs if z.get("user")]
     out.extend(crossed_words(user_zones, why="the sizes you asked for"))
-    out.append("Where a part you sized meets another, the sizes blend over a short distance, so a few elements "
-               "there are finer.")
+    if not one:
+        # said only where there IS another part: on a single part it named parts the model does not have (10 Dec)
+        out.append("Where a part you sized meets another, the sizes blend over a short distance, so a few elements "
+                   "there are finer.")
     return out
 
 
@@ -1415,6 +1613,13 @@ def assembly_words(asm: Mapping) -> list[str]:
            "assembly. Its faces are named Part_k_Face_j."]
     n = int(asm.get("pairs") or 0)
     mode = asm.get("mode")
+    apart = apart_words(asm)
+    if apart:
+        # PLAN-fea-17: NOTHING TOUCHES - no joint, whatever the connection asked: said first and plainly (a three-blade
+        # file was shown "Several parts - bonded" and its reviewer wrote "shared-node assembly" with 0 joints)
+        out.append(apart)
+        out.extend(str(x) for x in asm.get("notes") or [] if x and "no other part" not in str(x))
+        return out
     if mode == "bonded":
         out.append(f"Bonded (welded or glued): one mesh, and the parts share their nodes where they touch "
                    f"({n} joint(s)); each joint's faces are named Bond_n_Part_k.")
@@ -1436,12 +1641,39 @@ def assembly_words(asm: Mapping) -> list[str]:
     return out
 
 
+def apart_words(asm: Mapping | None) -> str:
+    """PLAN-fea-17: an assembly whose parts touch nowhere (no pair to join), in one plain sentence with the way on;
+    "" when any two parts meet (or for a single part)."""
+    if not asm:
+        return ""
+    parts = list(asm.get("parts") or [])
+    def count(v) -> int:
+        return len(v) if isinstance(v, (list, tuple)) else int(v or 0)
+
+    if len(parts) < 2 or count(asm.get("pairs")) or count(asm.get("interfaces")) or asm.get("joints"):
+        return ""
+    return (f"Not joined: the {len(parts)} parts do not touch each other, so each is a separate piece in the mesh "
+            "(0 joints). To make them one structure, add the part that holds them together in your CAD, or hold "
+            "each piece with its own support in your solver.")
+
+
 def _base_why(plan: Mapping) -> str:
     """NOTE-xx: where the base size came from, as the plan row says it - "a tenth of the part" only when it is (it was
     said beside a base the user's "finer" had halved, 3 Dec)."""
     if (plan.get("target") or {}) and float(plan.get("scale") or 1.0) != 1.0:
         return "sized to the element count you asked for"
     if plan.get("user_sizes") and user_base(plan["user_sizes"]) is not None:
+        whole = [v for v in plan["user_sizes"].values() if isinstance(v, Mapping) and not v.get("faces")]
+        # VER-mark16's step of a delivered mesh keeps its share as "rel_scale" (fea_requirements.whole_sizes): "a bit
+        # finer overall" was said "from the sizes you asked for" though no size was asked (c1, 10 Dec)
+        scale_of = lambda v: v.get("scale") or v.get("rel_scale")  # noqa: E731
+        scales = {float(scale_of(v)) for v in whole if scale_of(v)}
+        if whole and len(scales) == 1 and all(scale_of(v) for v in whole):
+            # PLAN-fea-36: "finer" / "coarser" with no number asked no size: "from the sizes you asked for" beside a
+            # "make the mesh a bit finer overall" named a size nobody gave (owner, 10 Dec)
+            k = scales.pop()
+            step = "half" if abs(k - 0.5) < 1e-9 else "twice" if abs(k - 2.0) < 1e-9 else f"{k:.2g} times"
+            return f"{step} the size the rules give, as you asked for {'finer' if k < 1 else 'coarser'} elements"
         return "from the sizes you asked for"
     # WORD-tmp8 (S01-2): "a tenth of the part" read as a tenth of a side (18 mm on a 111 x 90 x 110 mm part): it is a
     # tenth of the part's DIAGONAL, said with the diagonal

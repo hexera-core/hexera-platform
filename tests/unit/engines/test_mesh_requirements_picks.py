@@ -31,10 +31,10 @@ def test_a_global_size_typed_with_a_pick_is_a_size_on_that_face():
     assert req["sizes"]["global_mm"] is None                       # never the global size
     (loc,) = req["local"]
     assert loc["mm"] == 2.0 and loc["what"] == "size" and loc["faces"] == ["Face_12"] and loc["rule"] == "NOTE-17"
-    assert loc["where"] == "the face you picked (Face 12 · round Ø15 mm)"
+    assert loc["where"] == "the face you picked (the round face, Ø15 mm)"
     (row,) = req["rows"]
     assert row["id"] == loc["id"] and row["field"] == "local"
-    assert row["asked"] == "elements of 2 mm at the face you picked (Face 12 · round Ø15 mm)"
+    assert row["asked"] == "elements of 2 mm at the face you picked (the round face, Ø15 mm)"
 
 
 def test_a_here_place_gets_the_picked_faces_and_the_flow_route_says_cells():
@@ -42,7 +42,7 @@ def test_a_here_place_gets_the_picked_faces_and_the_flow_route_says_cells():
     req = _read(notes, _answer(local=[{"where": "these", "what": "finer", "value": 0, "unit": "none",
                                        "quote": "finer on these please"}]), route=MR.FLOW)
     (loc,) = req["local"]
-    assert loc["faces"] == ["Face_12", "Face_3"] and loc["where"].startswith("the 2 faces you picked (Face 12")
+    assert loc["faces"] == ["Face_12", "Face_3"] and loc["where"].startswith("the 2 faces you picked (the round face")
     assert req["rows"][0]["asked"].startswith("finer cells at the 2 faces you picked")
 
 
@@ -55,7 +55,7 @@ def test_a_named_place_typed_with_a_pick_is_the_pick_and_the_whole_mesh_is_left_
         local=[{"where": "the bore", "what": "size", "value": 3, "unit": "mm", "quote": "3 mm on the bore"}]))
     assert req["sizes"]["global_mm"] == 10.0
     (loc,) = req["local"]
-    assert loc["faces"] == ["Face_12"] and loc["where"] == "the face you picked (Face 12 · round Ø15 mm)"
+    assert loc["faces"] == ["Face_12"] and loc["where"] == "the face you picked (the round face, Ø15 mm)"
     assert MR.picked_for("3 mm on the bore", own_notes(notes)) == [BORE]
     assert MR.picked_for("Global size 10 mm everywhere", own_notes(notes)) is None
 

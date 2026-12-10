@@ -103,9 +103,22 @@ def _viewer_surface():
                 # quads it is - a triangle soup drew every quad with its diagonal, a triangle mesh to an
                 # engineer. A solid's surface is triangles and is served exactly as before.
                 shell = is_shell_workspace(workspace)
+                from meshpipeline.engines.gmsh.viewer_surface import thinned_for_view
+                shown = mesh if shell else thinned_for_view(mesh)
                 resp = (polygon_response(mesh, roles, units, skip_names) if shell
-                        else stl_response(surface_patches_of(mesh), roles, units, skip_names))
-                attach_fea_quality(resp, mesh, workspace, shell=shell)
+                        else stl_response(surface_patches_of(shown), roles, units, skip_names))
+                if shown is mesh:
+                    attach_fea_quality(resp, mesh, workspace, shell=shell)
+                else:
+                    # RUN-7's view cap on a mesh read whole: the heatmap measured on the full surface, carried onto
+                    # the thinned one (every drawn triangle the worst near it), as a bucket mesh's stand-in is
+                    from meshpipeline.engines.fea_view_quality import remap
+                    full = {"patches": [{"name": str(n)} for n, _p in mesh.get("patches") or []]}
+                    attach_fea_quality(full, mesh, workspace, shell=False)
+                    if resp is not None and full.get("quality_fields"):
+                        resp["quality_fields"] = remap(full["quality_fields"], mesh, shown)
+                    if resp is not None:
+                        resp["downsampled"] = dict(shown.get("downsampled") or {})
             except Exception as exc:  # noqa: BLE001 - a valid FEA mesh is delivered without its view
                 import logging
 
@@ -330,6 +343,14 @@ SPEC = EngineSpec(
                 M("shell_abaqus.inp", required=False),
                 M("shell.cdb", required=False),
                 M("shell_run.json", required=False),
+                # NOTE-spec4: the analysis model's decks (engines/model_route); written only on that path
+                M("model_sol103_modal.bdf", required=False),
+                M("model_sol101_static.bdf", required=False),
+                M("model_modal.inp", required=False),
+                M("model_static.inp", required=False),
+                M("model_abaqus_modal.inp", required=False),
+                M("model_abaqus_static.inp", required=False),
+                M("model_spec_outcome.json", required=False),
                 # MIXED-5: a part Auto settled as shell + solid (engines/mixed_run); written only on that path
                 M("mixed.bdf", required=False),
                 M("mixed.inp", required=False),

@@ -389,7 +389,9 @@ def _within(x: np.ndarray, pts: np.ndarray, reach: float, closed: bool) -> np.nd
 
 # ------------------------------------------------------------------------------------------------- decks ----
 def _solid_material(prep: sw.ShellPrepared, part: str) -> int:
-    return prep.parts.index(part) + 1 if part in prep.parts else 1
+    """The solid region's material: its body's (a thick region of a shelled body); a body kept solid beside the shells
+    (NOTE-spec4) is a part of its own, so it gets the next material id."""
+    return prep.parts.index(part) + 1 if part in prep.parts else len(prep.parts) + 1
 
 
 def write_inp(path: Path | str, mm: MixedMesh, *, units: str = "m", source: str = "", solver: str = "calculix",

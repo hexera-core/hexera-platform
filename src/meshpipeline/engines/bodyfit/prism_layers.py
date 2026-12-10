@@ -108,6 +108,17 @@ SLOT_FLOOR = 0.2            # the stack keeps at least this share of a slot too 
 #: it (a 0.3 mm slot in 1 mm cells: 24-34 faces past 70 bare, 0 with a 0.1-of-the-gap stack; 00026497 any-layer cover
 #: 98.9 -> 95.6%; lab 30 Nov). None = never bare: a thin stack is the rule.
 SLOT_BARE: float | None = None
+#: LAD-cfd-tmp84, A SHARP EDGE'S LAYERS END BEFORE THE EDGE: where the two walls of an edge meet at a sharp angle (a
+#: knife edge the stack wraps round, or a narrow groove the two walls' stacks meet in) the side face between the two
+#: walls' layer cells over the edge is skewed by the angle alone - squashed flat it is as skewed, so no lowering
+#: squares it (checkMesh, clean bench 6 Dec: a 67-degree groove 12,757 faces up to 6.25; a knife edge about 55
+#: degrees 427 faces up to 4.95; 90-degree corners stay under 4). Such an edge's nodes get no layers: the stack tapers
+#: down to the edge (STEP_FOOT) and the filler meets the edge, as at a floor contact. Recorded and said with the mesh.
+RULE_SHARP_EDGE = "LAD-cfd-tmp84"
+SHARP_EDGE_BARE = [True]
+SHARP_EDGE_SKEW = 4.0          # the builder's own skewness of a side face over the edge, real and squashed flat
+SHARP_EDGE_FLAT_SLACK = 0.5    # ...squashed flat at least SHARP_EDGE_SKEW less this: the angle does it, not the height
+SHARP_EDGE_PLACES = 5
 SMOOTH_HEIGHT_PASSES = 8  # peaks lowered: no layered node over (1 + SMOOTH_HEIGHT_SLACK) of its neighbours' mean
 SMOOTH_HEIGHT_SLACK = 0.15
 
@@ -133,6 +144,9 @@ class LayerStack:
     stepped: bool = False
     #: LAD-cfd-tmp42: lowered columns re-spaced (each its own count and growth, TopProfile); None = as above
     profile: TopProfile | None = None
+    #: VER-mark10 built: per node the share of its first layer asked there (a thinner first layer at a mark, graded
+    #: back to 1 round it: first_scale_at) - the column re-spaced under the same top and count (respaced); None = none
+    first_at: np.ndarray | None = None
 
     @property
     def varied(self) -> bool:
@@ -142,9 +156,17 @@ class LayerStack:
     def heights(self, nodes) -> np.ndarray:
         """(len(nodes), n + 1) the level heights of these nodes' columns (mm)."""
         if self.profile is not None:
-            return self.profile.heights(self.s, nodes)
-        s = self.s[np.asarray(nodes, dtype=np.int64)]
-        return stepped_heights(self.H, s) if self.stepped else scaled_heights(self.H, s, self.table)
+            out = self.profile.heights(self.s, nodes)
+        else:
+            s = self.s[np.asarray(nodes, dtype=np.int64)]
+            out = stepped_heights(self.H, s) if self.stepped else scaled_heights(self.H, s, self.table)
+        if self.first_at is not None:
+            a = self.first_at[np.asarray(nodes, dtype=np.int64)]
+            at = np.flatnonzero(a < 1.0 - 1e-9)
+            if len(at):
+                out = out.copy()
+                out[at] = respaced(out[at], a[at])
+        return out
 
     def counts(self) -> np.ndarray:
         """(nv,) the layers each node's column holds: 0 with no column; stepped, the whole asked layers under its scale
@@ -1103,6 +1125,61 @@ def crossing_triangles(P, F) -> np.ndarray:
 LOWER_AT_NEAREST = 12
 
 
+#: VER-mark10 built: the steepest growth a column thinned at a mark is given (its first layer stays thicker rather)
+MARK_GROWTH_MAX = 1.5
+
+
+def respaced(levels: np.ndarray, a: np.ndarray, g_max: float = MARK_GROWTH_MAX) -> np.ndarray:
+    """VER-mark10 built: columns' level heights (m, n + 1) with their first layer `a` times as thick and the same count -
+    the growth refitted to keep the column's top (never steeper than g_max, nor below the column's own growth). Where
+    that growth cannot reach the top, the first layer is still the one asked and the column ends lower (its layers at
+    g_max): the asked first layer wins over the stack's height. A column's levels over its count stay at its top."""
+    L = np.asarray(levels, dtype=float).copy()
+    a = np.clip(np.asarray(a, dtype=float), 1e-6, 1.0)
+    if not len(L) or L.shape[1] < 2:
+        return L
+    dz = np.diff(L, axis=1)
+    k = (dz > 1e-12 * np.maximum(L[:, -1:], 1e-300)).sum(axis=1)
+
+    def total(g: np.ndarray, f: np.ndarray, kk: int) -> np.ndarray:
+        gm = g - 1.0
+        safe = np.where(np.abs(gm) > 1e-12, gm, 1.0)
+        return np.where(np.abs(gm) > 1e-12, f * (g ** kk - 1.0) / safe, f * kk)
+    for kk in (int(x) for x in np.unique(k)):
+        if kk < 2:
+            continue                       # one layer (or none): its top is its first layer - kept
+        rows = np.flatnonzero(k == kk)
+        top, f0 = L[rows, kk], L[rows, 1]
+        g_own = np.maximum(dz[rows, 1] / np.maximum(dz[rows, 0], 1e-300), 1.0)
+        hi = np.maximum(g_max, g_own)
+        f = a[rows] * f0
+        lo_g, hi_g = np.ones(len(rows)), hi.copy()
+        for _ in range(80):
+            mid = 0.5 * (lo_g + hi_g)
+            over = total(mid, f, kk) > top
+            hi_g = np.where(over, mid, hi_g)
+            lo_g = np.where(over, lo_g, mid)
+        g = 0.5 * (lo_g + hi_g)
+        reach = total(hi, f, kk) >= top     # the top is reached under the steepest growth
+        acc = np.zeros(len(rows))
+        p = f.copy()
+        for i in range(1, kk + 1):
+            acc = acc + p
+            p = p * g
+            L[rows, i] = acc
+        L[rows[reach], kk] = top[reach]     # the top exactly where it was
+        L[rows, kk + 1:] = L[rows, kk][:, None]
+    return L
+
+
+def first_scale_at(V: np.ndarray, centre, radius: float, factor: float, band: float) -> np.ndarray:
+    """VER-mark10 built: per wall node the share of the planned first height - `factor` within `radius` of `centre`,
+    back to 1 linearly over `band` beyond it (the first layer graded back, never a step), 1 elsewhere."""
+    d = np.linalg.norm(np.asarray(V, dtype=float) - np.asarray(centre, dtype=float)[None, :], axis=1)
+    t = np.clip((d - float(radius)) / max(float(band), 1e-300), 0.0, 1.0)
+    return float(factor) + (1.0 - float(factor)) * t
+
+
 def lower_at(stack: LayerStack, points, rec: dict | None = None) -> int:
     """Where gmsh's HXT stopped on the filler surface ("segment and facet intersect" / "two facets intersect" at a
     point it names) - a crossing the builder's own check did not see: the columns of the layered triangles under the
@@ -1338,6 +1415,15 @@ class _FaceCheck:
         w = np.vstack([np.hstack([T[self.t1[js]], T[self.t2[js]]]), np.hstack([T[self.tl[jl]], T[self.tl[jl]]])])
         return w, int(bs.sum() + bl.sum()), int((la > CELL_ANGLE_MAX).sum())
 
+    def sharp_edges(self) -> np.ndarray:
+        """LAD-cfd-tmp84: the wall edges (k, 2) under a side face skewed past SHARP_EDGE_SKEW by the edge's angle
+        alone (squashed flat it is past SHARP_EDGE_SKEW - SHARP_EDGE_FLAT_SLACK too, so lowering cannot square it)."""
+        if not self.real or not self.real[1].size:
+            return np.zeros((0, 2), dtype=np.int64)
+        ss, fs = self.real[1], self.flat[1]
+        hit = ((ss > SHARP_EDGE_SKEW) & (fs > SHARP_EDGE_SKEW - SHARP_EDGE_FLAT_SLACK)).any(axis=0)
+        return self.e[hit]
+
     def level_bad(self, T: np.ndarray) -> tuple[np.ndarray, int]:
         """(the wall nodes of the triangles with a level face past LEVEL_ANGLE_MAX and past its squashed-flat angle +
         CELL_ANGLE_OVER_FLAT, how many such faces) - the columns `build` lowers by PRISM_CUT; none when
@@ -1348,6 +1434,42 @@ class _FaceCheck:
         bv = (la > LEVEL_ANGLE_MAX) & (la > fla + CELL_ANGLE_OVER_FLAT)
         _k, jv = np.where(bv)
         return np.unique(T[self.tl[jv]].ravel()), int(bv.sum())
+
+
+def _sharp_edge_record(V, se: np.ndarray, nodes: np.ndarray, rec: dict) -> None:
+    """LAD-cfd-tmp84's record and sentence: how many nodes, how long the edges (mm), a few places (largest runs
+    first, by edges joined end to end)."""
+    L = np.linalg.norm(V[se[:, 1]] - V[se[:, 0]], axis=1)
+    # runs of edges sharing nodes (a small union-find over the edges' nodes)
+    ids, inv = np.unique(se.ravel(), return_inverse=True)
+    par = np.arange(len(ids))
+
+    def root(i):
+        while par[i] != i:
+            par[i] = par[par[i]]
+            i = par[i]
+        return i
+    for a, b in inv.reshape(-1, 2):
+        ra, rb = root(a), root(b)
+        if ra != rb:
+            par[max(ra, rb)] = min(ra, rb)
+    run = np.array([root(i) for i in inv.reshape(-1, 2)[:, 0]])
+    runs = []
+    for r in np.unique(run):
+        sel = run == r
+        mid = 0.5 * (V[se[sel, 0]] + V[se[sel, 1]])
+        runs.append((float(L[sel].sum()), [round(float(v), 2) for v in mid.mean(axis=0)]))
+    runs.sort(key=lambda x: (-x[0], x[1]))
+    rec["sharp_edge_rule"] = RULE_SHARP_EDGE
+    rec["sharp_edge_nodes"] = int(nodes.sum())
+    rec["sharp_edge_mm"] = round(float(L.sum()), 3)
+    rec["sharp_edge_runs"] = len(runs)
+    rec["sharp_edge_places_mm"] = [p for _l, p in runs[:SHARP_EDGE_PLACES]]
+    near = runs[0][1]
+    rec["sharp_edge_words"] = (
+        f"Along {float(L.sum()):.3g} mm of sharp edges ({len(runs)} place{'' if len(runs) == 1 else 's'}, the longest "
+        f"near {', '.join(f'{v:g}' for v in near)} mm) the wall layers thin down and end just before the edge: the "
+        "edge is too sharp for layer cells to meet across it cleanly, so ordinary cells fill the edge itself.")
 
 
 def _ratio_limit(s: np.ndarray, E: np.ndarray, ds: np.ndarray | None = None, stepped: bool = False) -> np.ndarray:
@@ -2081,7 +2203,7 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
           plan_scale=None, closing=None, meets=None, keep_first: bool | None = None,
           first_floor: float = 1.0, stepped: bool = False, keep_count: bool = False,
           room_cap: bool = False, top_profile: dict | None = None, gap_cache=None,
-          asked: int | None = None) -> LayerStack:
+          asked: int | None = None, first_at=None) -> LayerStack:
     """The stack on a closed wall (V, T facing into the fluid; millimetres). `gap_wall` (V, T): the surface the gap rays
     meet, when it is not the wall itself. `floor` (axis, place, +1 or -1 as the fluid is on the floor's + or - side):
     a body on the ground, its wall open where it meets the floor - the nodes on the floor get no layers (the stack
@@ -2216,7 +2338,9 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     profile = (TopProfile(H, node_width(V, T), E, bool((top_profile or {}).get("typed")))
                if use_profile else None)
     stack = LayerStack(V=V, T=T, D=D, s=s, H=H, layered=carries(s), record=rec, meets=kept_meets or None,
-                       table=table, stepped=stepped, profile=profile)
+                       table=table, stepped=stepped, profile=profile,
+                       # VER-mark10 built: a thinner first layer at a mark (every prism checked with it, as any)
+                       first_at=None if first_at is None else np.asarray(first_at, dtype=float))
     # every prism checked as it is built; a failing prism's column is lowered (PRISM_CUT), and on the last pass a
     # triangle with a failing prism is bare
     for it in range(MAX_REPAIRS):
@@ -2250,6 +2374,8 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
     # columns of its two cells (down to a collapsed column, whose cells are pyramids and tetrahedra)
     lowered = 0
     faces_now = _FaceCheck()
+    sharp_nodes = np.zeros(len(V), bool)
+    sharp_edges: list[np.ndarray] = []
     for it in range(CELL_ANGLE_PASSES):
         if n == 0 or not stack.layered.any():
             break
@@ -2257,6 +2383,21 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         # skewed wall triangle pair is out of square at any height, and no lowering mends it); measured again only
         # next to the columns the last pass changed (_FaceCheck)
         faces_now.update(stack)
+        if SHARP_EDGE_BARE[0]:
+            # LAD-cfd-tmp84: an edge too sharp for any stack height - its nodes get no layers, the stack tapers to it
+            se = faces_now.sharp_edges()
+            fresh = np.unique(se.ravel()) if len(se) else np.zeros(0, dtype=np.int64)
+            fresh = fresh[stack.s[fresh] > 0]
+            if len(fresh):
+                sharp_nodes[fresh] = True
+                sharp_edges.append(se)
+                stack.s[fresh] = 0.0
+                stack.s = _ratio_limit(stack.s, E, ds, stepped)
+                stack.s[stack.s < ms] = 0.0
+                if stepped:
+                    stack.s = stepped_snap(H, stack.s, E)
+                stack.layered = carries(stack.s)
+                faces_now.update(stack)
         # side faces (angle and skewness) and level faces (skewness): brought to an even height across the face
         w, nbad, level_over = faces_now.bad(T)
         # a level face (between two levels of one column) whose columns fan out (a convex edge) tilts more the higher
@@ -2288,6 +2429,8 @@ def build(V, T, *, first: float, growth: float, n: int, rec: dict | None = None,
         stack.layered = carries(stack.s)
     rec["nodes_lowered_cell_angle"] = int(lowered)
     del faces_now
+    if sharp_nodes.any():
+        _sharp_edge_record(V, np.unique(np.sort(np.vstack(sharp_edges), axis=1), axis=0), sharp_nodes, rec)
     if s_plain is not None:
         _fan_local_undo(stack, s_plain, E, ds, ms, carries, rec)
     _PAIRS_LAST[:] = [None, None]

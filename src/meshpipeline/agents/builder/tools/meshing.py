@@ -119,10 +119,11 @@ def submit_mesh(ctx: BuilderToolContext, args: dict | None = None) -> dict:
     # WHAT THE BUILD DID WITH THE USER'S NOTES, in one plain line for the result (contracts/
     # user_notes). Best effort: kept as written, never checked, never a reason to refuse a mesh.
     if ctx.user_notes and (args or {}).get("notes_remark"):
-        from meshpipeline.contracts.user_notes import record_remark
+        from meshpipeline.contracts.user_notes import record_remark, says_internal_ids
         from meshpipeline.engines.mesh_requirements import ai_remark_kept
-        # NOTE-13: not beside the rules' own rows for the same asks (a cause no row states, said twice)
-        if ai_remark_kept(workspace):
+        # NOTE-13: not beside the rules' own rows for the same asks (a cause no row states, said twice); VER-mark24:
+        # never a sentence naming the CAD's ids
+        if ai_remark_kept(workspace) and not says_internal_ids(args.get("notes_remark")):
             record_remark(workspace, (args or {}).get("notes_remark"), by="builder")
     return {"success": True, _pol.submit_ok_key: True}
 

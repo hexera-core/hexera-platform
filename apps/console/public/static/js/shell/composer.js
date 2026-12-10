@@ -15,6 +15,7 @@ import { ASSEMBLY_UPLOAD_MAX_BYTES, confirmGeometryCheck, getGeometryCheck, retr
 import { acceptAttribute, isOfferable, loadIntakeFormats, refusalCopy, shortSupportedCopy, supportedCopy }
   from "./intake_formats.js";
 import { get as getState, set as setState } from "../core/state.js";
+import { modelAfterWords } from "../render/model_panel.js";
 import * as chips from "./chips.js";
 import { idle, mountAttach, say as sayUnder, sentRows } from "./attach.js";
 
@@ -81,10 +82,10 @@ export function promptForRun(text) {
   setPlaceholder(text);
   return true;
 }
-export function holdForRun() {
+export function holdForRun({ keepPrompt = false } = {}) {
   clearNewRunOffer();
   disableInput();
-  setPlaceholder(RUN_GOING);
+  if (!keepPrompt) setPlaceholder(RUN_GOING);
 }
 
 /** THE FILE A RUN MESHES, named by the server. The label was only ever filled by this page's own
@@ -521,6 +522,8 @@ async function sendText(txt, { again = false, extra = null } = {}) {
     if (!startsRun(d) && !d.reply_later) deps.chat("assistant", d.reply);
     deps.choices(d.choices || [], sendText);
     deps.brief(d.brief);
+    // NOTE-spec1: the words go into "Your model" on the part; its one question, when it has one, is asked here once
+    if (!d.done) modelAfterWords(sessionId).then((ask) => { if (ask && getState.sessionId() === sessionId) deps.chat("assistant", ask); });
     // ONE MORE MESSAGE AFTER THE PLAN (CFDREQ-37): the flow conditions the plan assumed, asked under the card
     if (d.then && d.then.reply) { deps.chat("assistant", d.then.reply); deps.choices(d.then.choices || [], sendText); }
     if (d.reply_later) deps.replyLater(waiting);

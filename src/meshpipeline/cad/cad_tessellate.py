@@ -1998,16 +1998,19 @@ def _tessellate_internal(geom_path, out_dir, *, prepared=None, angular_deflectio
     rim_membranes, open_rims = seal_open_rims(
         [t for ts in staged.values() for t in ts])
     if rim_membranes:
-        logger.error(
-            "tessellate_internal: staged surface has %d open rim ring(s) - a face the "
-            "tessellator skipped left a gap; sealed into the WALL so the carve cannot "
-            "reach the exterior void: %s",
+        # a mend, not a stop: each ring is capped where it is and the run goes on (the record keeps them, sealed
+        # open_rims) - so it is a warning, never the ERROR a run's failure is read from
+        logger.warning(
+            "tessellate_internal: staged surface had %d open rim ring(s) - a face the "
+            "tessellator skipped left a gap; each was capped into the WALL where it is, so the carve "
+            "cannot reach the exterior void: %s",
             sum(1 for r in open_rims if r["sealed"]),
             "; ".join(f"{r['edges']} edges at {tuple(r['centroid'])} m"
                       for r in open_rims))
         write_stl_binary(stls["wall"], staged["wall"] + rim_membranes)
     if any(not r["sealed"] for r in open_rims):
-        logger.error(
+        # the run goes on: the carve's region check (finalize) says it if the gap matters
+        logger.warning(
             "tessellate_internal: %d boundary component(s) could not be sealed - the "
             "internal carve may keep the exterior void (finalize flags it)",
             sum(1 for r in open_rims if not r["sealed"]))

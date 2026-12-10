@@ -1,0 +1,662 @@
+{
+ "derived_from": {
+  "commit": "7c00602ed0cf00d3f36b591d3f908fa43bdd9e70",
+  "doc": "docs/superpowers/specs/2026-11-29-crs-v5-why-unrepaired.md",
+  "wave": "snap-nrm-202611290944"
+ },
+ "description": "CRS v5 lane B: the shaft-in-bore part (7 ABC copies, leftover {low_quality: 5, overlapping_facets: 1}) and 5 repaired regression guards with low_quality body defects",
+ "files": [
+  {
+   "family": "overlapping_facets",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0055_00555512_58adf189df48ba0f834d4e71_step_000.step",
+   "sha256": "f9501251fb30161cdcde0e0ebc51396e1d438af032c6e5f1ea9f7e00c43b36f9",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "overlapping_facets",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.00012514823191292352,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.28382621059951957,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "overlapping_facets",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0055_00554260_58ada6478105ed0f83971f1e_step_000.step",
+   "sha256": "37b6afa4cf69c8168ee2831eabde75ef614ab215a5ced16ee4a0e77913c857a6",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "overlapping_facets",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.00012514823191292352,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.28382621059951957,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "overlapping_facets",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0053_00539073_58a66b7522115e0f6fe163e3_step_000.step",
+   "sha256": "4c1fc7d5579d76e36784adada096c94b265ea1a1403821c4140024987681050d",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "overlapping_facets",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.00012514823191292352,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.28382621059951957,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "overlapping_facets",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0059_00594048_58bee1790505910f8018a531_step_000.step",
+   "sha256": "985de5aaaaab1fe5e152785bfd364f5a98b15863fbe1f842e74a79bb0d38fdfc",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "overlapping_facets",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.00012064932921223381,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.2838262105995196,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "overlapping_facets",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0053_00539088_58a67037ebf14d0f8e1e4852_step_000.step",
+   "sha256": "bbd860fa0f5aa207580575a032f96fb6b6c38158655d084f2b331913e6533e4a",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "overlapping_facets",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.00012064932921223381,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.2838262105995196,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "overlapping_facets",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0057_00577202_58b74d5dd2d73c0f795fd3c7_step_000.step",
+   "sha256": "ce546aef9bd085931851969f72dfb950829bf9b9a4dca48ee750c706aeb1077c",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "overlapping_facets",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.00012514823191292352,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.28382621059951957,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "overlapping_facets",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0059_00595948_58bf7c0dacb579101e76c788_step_000.step",
+   "sha256": "e63710eae3406a2382c3971466d4ac8cd2b660c4b4e1208e486ba23dbb99a575",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "overlapping_facets",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.00012064932921223381,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.2838262105995196,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "body_overlap",
+   "first_failing_layer": "valid",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0057_00574915_30a8ce52329868badc4fd335_step_014.step",
+   "sha256": "7917f3122caed0142b8bc396cf320ed89e8e2301d4c71f63498c990efc161704",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": null,
+    "hard": [
+     "body_overlap",
+     "body_overlap"
+    ],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": null,
+      "min_sicn": 0.011636495818214666,
+      "name": "gmsh_prod",
+      "status": "pass"
+     },
+     {
+      "error_kind": "overlapping_facets",
+      "min_sicn": null,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.0006219128109318359,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.0759756929332785,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": false
+   }
+  },
+  {
+   "family": "hxt_3d_failed",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "00521046/00521046_589e2cfbdd79ff0fc41309a8_step_018.step",
+   "sha256": "84148b671b4f24e919b89c549d14b1553da786794c9852c1b5b11f4c5d174a0a",
+   "source": "abc_pass",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.0311276059577705,
+      "name": "gmsh_default",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.06043212143444493,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.27573218231962227,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [
+     "small_edge"
+    ],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "low_quality",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "00522863/00522863_64293c310e5d6b9a8b377109_step_019.step",
+   "sha256": "532f9baa4a9d9dd1cf54761225cfa35a46c20114e50500743e812bfb6fc32bbc",
+   "source": "abc_pass",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.0003775543533758245,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.0003775544023918323,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.0005592970384617063,
+      "name": "gmsh_alt",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.001411713800416566,
+      "name": "netgen_occ",
+      "status": "fail"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "low_quality",
+   "first_failing_layer": "panel",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "00595759/00595759_3e7304a7ff86e7407d42d324_step_034.step",
+   "sha256": "ddd86130e55e4af24432db3e989844abde0bd52538cc3e0f2801bbd780e2fa10",
+   "source": "abc_pass",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": true,
+    "hard": [],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": null,
+      "min_sicn": 0.016705306340498657,
+      "name": "gmsh_prod",
+      "status": "pass"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.006768530500170218,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.012552714783929268,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.12878354165484582,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": true
+   }
+  },
+  {
+   "family": "brep_invalid",
+   "first_failing_layer": "valid",
+   "group": null,
+   "kind": null,
+   "kind_status": null,
+   "name": "abc/0056_00565245_d96abb3842cf81ccbe5b1c09_step_009.step",
+   "sha256": "bcf201b553234dbb67cdb89445b820f24c8198867b47c35df97c8cd5629dc563",
+   "source": "abc_fail",
+   "verdict_summary": {
+    "clean": false,
+    "counts_for_scoreboard": true,
+    "faithful": null,
+    "hard": [
+     "brep_invalid"
+    ],
+    "out_of_scope": false,
+    "panel": [
+     {
+      "error_kind": "other",
+      "min_sicn": null,
+      "name": "gmsh_prod",
+      "status": "fail"
+     },
+     {
+      "error_kind": "low_quality",
+      "min_sicn": 0.0006956805373490193,
+      "name": "gmsh_default",
+      "status": "fail"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.07725606716689058,
+      "name": "gmsh_alt",
+      "status": "pass"
+     },
+     {
+      "error_kind": null,
+      "min_sicn": 0.22381216624726225,
+      "name": "netgen_occ",
+      "status": "pass"
+     }
+    ],
+    "soft": [],
+    "tier": "full",
+    "valid": false
+   }
+  }
+ ],
+ "split": "dev",
+ "subset": "lane_b_cluster",
+ "subset_of": "blockers_109",
+ "notes": {
+  "f9501251fb30161cdcde0e0ebc51396e1d438af032c6e5f1ea9f7e00c43b36f9": {
+   "bucket": "unrepaired_74",
+   "prior_wall_s": {
+    "v5": 1396.5
+   }
+  },
+  "37b6afa4cf69c8168ee2831eabde75ef614ab215a5ced16ee4a0e77913c857a6": {
+   "bucket": "unrepaired_74",
+   "prior_wall_s": {
+    "v5": 1562.6
+   }
+  },
+  "4c1fc7d5579d76e36784adada096c94b265ea1a1403821c4140024987681050d": {
+   "bucket": "unrepaired_74",
+   "prior_wall_s": {
+    "v5": 1452.8
+   }
+  },
+  "985de5aaaaab1fe5e152785bfd364f5a98b15863fbe1f842e74a79bb0d38fdfc": {
+   "bucket": "unrepaired_74",
+   "prior_wall_s": {
+    "v5": 1720.6
+   }
+  },
+  "bbd860fa0f5aa207580575a032f96fb6b6c38158655d084f2b331913e6533e4a": {
+   "bucket": "unrepaired_74",
+   "prior_wall_s": {
+    "v5": 1512.9
+   }
+  },
+  "ce546aef9bd085931851969f72dfb950829bf9b9a4dca48ee750c706aeb1077c": {
+   "bucket": "unrepaired_74",
+   "prior_wall_s": {
+    "v5": 1500.5
+   }
+  },
+  "e63710eae3406a2382c3971466d4ac8cd2b660c4b4e1208e486ba23dbb99a575": {
+   "bucket": "unrepaired_74",
+   "prior_wall_s": {
+    "v5": 1767.0
+   }
+  },
+  "7917f3122caed0142b8bc396cf320ed89e8e2301d4c71f63498c990efc161704": {
+   "bucket": "unrepaired_74",
+   "prior_wall_s": {
+    "v5": 804.5
+   }
+  },
+  "84148b671b4f24e919b89c549d14b1553da786794c9852c1b5b11f4c5d174a0a": {
+   "bucket": "unrepaired_74",
+   "prior_wall_s": {
+    "v5": 1007.4
+   }
+  },
+  "532f9baa4a9d9dd1cf54761225cfa35a46c20114e50500743e812bfb6fc32bbc": {
+   "bucket": "repaired_35",
+   "prior_wall_s": {
+    "v5": 328.9
+   }
+  },
+  "ddd86130e55e4af24432db3e989844abde0bd52538cc3e0f2801bbd780e2fa10": {
+   "bucket": "repaired_35",
+   "prior_wall_s": {
+    "v5": 9.9
+   }
+  },
+  "bcf201b553234dbb67cdb89445b820f24c8198867b47c35df97c8cd5629dc563": {
+   "bucket": "repaired_35",
+   "prior_wall_s": {
+    "v5": 705.0
+   }
+  }
+ }
+}

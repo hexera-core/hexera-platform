@@ -14,7 +14,7 @@
  * result through `onResult`; it does not open the viewer itself, which is what removed the old
  * stage <-> viewer cycle.
  */
-import { esc, fmtDur, mdBlock } from "../core/format.js";
+import { esc, fmtDur, mdBlock, plainName } from "../core/format.js";
 import * as chips from "../shell/chips.js";
 import { prettyText } from "../core/engineering_text.js";
 import { attemptsLabel, reasoningHeader } from "../core/events.js";
@@ -47,6 +47,8 @@ import { returnUploadButton, seatUploadButton } from "./dropzone.js";
 // the plan card's mesh rows in plain words, and the checks a user can act on
 import { cardChecks, planRows } from "./plan_card.js";
 const Run = createRunProgress();
+/* the progress box's header while a change to a delivered mesh is applied (Stage.changeRun) */
+export const CHANGE_TITLE = "Applying your change";
 
 /* The lightbox is its own DOM region (#lb) but too small to be its own module. */
 export function openLightbox(src) {
@@ -66,12 +68,6 @@ export function setResultHandler(fn) { onResult = fn || (() => {}); }
    run; asking them to confirm and calling the API belong to the application, not the renderer. */
 let onCancel = () => {};
 export function setCancelHandler(fn) { onCancel = fn || (() => {}); }
-
-/* Installed by the entrypoint. A frame of the mesh-so-far exists: the stage says so and hands the
-   pointer on. Reading the bytes and drawing them is the application's (viewer/mesh_partial.js) -
-   this module renders and does not fetch. */
-let onMeshPartial = () => {};
-export function setMeshPartialHandler(fn) { onMeshPartial = fn || (() => {}); }
 
 /* What each lane mark means, in words: the dot's title and its name for a screen reader. The
    marks themselves are drawn by css/theme.css; `Stage.markOf` decides which one a lane earns. */
@@ -176,7 +172,9 @@ export const Stage = {
     // ...and so did the stopped clock and the last event's time
     this.finished=false;this._evt=0;this._t1=0;this._shownMax=0;Run.reset();
     // the repair lane and a repair-only run's shape are the run's own
-    this._rr=null;this._repairOnly=false;},
+    this._rr=null;this._repairOnly=false;
+    // a change to a delivered mesh names its box so (changeRun)
+    this._changeRun=false;},
   // Fill the empty state's format line from the SERVER's capability description. Advisory and
   // best-effort: when capabilities are unavailable the line stays empty and the neutral lead
   // sentence still invites an upload, because the server is the authority on what it accepts.
@@ -237,7 +235,7 @@ export const Stage = {
     // AN FEA PART has no detail level to show: its mesh is the rules-based recommended one
     const fea=b.purpose==='structural';
     let rows=ROWS.filter(([k])=>(b[k]||b[k+'_label'])&&!(fea&&k==='mesh_fidelity')).map(([k,l])=>
-      `<div class="rc-row"><div class="rc-k">${esc(l)}</div><div class="rc-v">${esc(b[k+'_label']||b[k])}</div></div>`).join('');
+      `<div class="rc-row"><div class="rc-k">${esc(l)}</div><div class="rc-v">${esc(k==='label'?plainName(b[k+'_label']||b[k],{strip:true}):(b[k+'_label']||b[k]))}</div></div>`).join('');
     // THE MESH ITSELF, in plain words (live walk 3 Dec: the FEA card said only "element order: 2" and the size and
     // count came after Proceed): the elements, the base and finest sizes and the planned count, from the plan the
     // server sends with the card (`b.mesh_plan`) - each row only when it is there, and redrawn when an ask changes it
@@ -1025,6 +1023,12 @@ export const Stage = {
     this._repairRow();
     ROW_KEYS.forEach(k=>{this.rows[k].el.hidden=true;});
     const t=this.proc.querySelector('.proc-title');if(t&&!this._ended)t.textContent='Repairing your CAD';},
+  /* A CHANGE TO A DELIVERED MESH (Send change on the result): the same one progress box, under a header that says it is
+     the user's change being applied - never a bare "Generating mesh" that reads as starting over. */
+  isChangeRun(){return !!this._changeRun;},
+  changeRun(){this.ensureProc();this._changeRun=true;
+    const t=this.proc.querySelector('.proc-title');if(t&&!this._ended)t.textContent=CHANGE_TITLE;
+    const cb=this.proc.querySelector('#proc-cancel');if(cb)cb.textContent='Cancel change';},
   /* A RUN WAITING FOR YOUR REVIEW (status pending_review): the repair stopped for an approval. The header says so - never
      "Repair failed", never a running title - and the clock holds, because nothing runs while it waits. `on` false is the
      review answered: the same job runs on, under its running title again, and `live` gives Cancel run back to it. */
@@ -1033,7 +1037,7 @@ export const Stage = {
     this.ensureProc();if(!this.proc||this._ended)return;
     this.proc.classList.toggle('r-review',!!on);
     const t=this.proc.querySelector('.proc-title');
-    if(t)t.textContent=on?'Waiting for your review':this._repairOnly?'Repairing your CAD':'Generating mesh';
+    if(t)t.textContent=on?'Waiting for your review':this._repairOnly?'Repairing your CAD':this._changeRun?CHANGE_TITLE:'Generating mesh';
     const s=this.proc.querySelector('#proc-sub');if(s)s.textContent='';
     const cb=this.proc.querySelector('#proc-cancel');if(cb&&(on||live))cb.hidden=!!on;
     this.finished=!!on;
@@ -1247,8 +1251,6 @@ export const Stage = {
      mesher…" for the whole build): each new step the mesher reports (contracts/narration's words) is a line under the
      row, like the design's bullets - a step that ended ticked with its own time, the one running now marked. A count
      moving inside a step stays on the live line under them. */
-  // A FRAME OF THE MESH-SO-FAR was published: a pointer, never geometry - handed on to whoever draws it.
-  meshPartial(phase,key){onMeshPartial(phase,key);},
   // THE RECEIPT a phase published: deterministic rows. The design's is the row's decisions (in view);
   // any other row's is a folded step.
   receipt(agent,ev){if(!ev)return;
@@ -1616,9 +1618,13 @@ export const Stage = {
       if(orb)orb.innerHTML='<circle class="end-ring" cx="12" cy="12" r="10"/>'+(END_GLYPH[end]||END_GLYPH.pass);
       // ONE STATEMENT OF THE ENDING: the title says it; the clock beside it is the run's one total time
       this.proc.querySelector('.proc-title').textContent=this._repairOnly?(data.pass?repairTitle:cancelled?'Run cancelled':'Repair failed')
-        :concerns?'Mesh ready, with concerns':asks?`Mesh ready, but ${missed}`:notes?'Mesh ready, with notes':data.pass?'Mesh ready':cancelled?'Run cancelled':'Run failed';
+        :concerns?'Mesh ready, with concerns':asks?`Mesh ready, but ${missed}`:notes?'Mesh ready, with notes':data.pass?'Mesh ready'
+        // a change to a delivered mesh that did not come through: that mesh is still there, as it was
+        :this._changeRun?(cancelled?'Change cancelled':'Change not made'):cancelled?'Run cancelled':'Run failed';
       this.proc.querySelector('#proc-sub').textContent=cancelled&&data.cancelReason?`reason: ${data.cancelReason}`:'';
       this.proc.dataset.attempts=att;
+      // a cancelled change is said in its one line: nothing ran, so no step rows each saying "Not reached."
+      if(this._changeRun&&cancelled&&this.tl){this.tl.style.display='none';this.proc.classList.add('proc-oneline');}
       const cb=this.proc.querySelector('#proc-cancel');if(cb)cb.hidden=true;}
     this.drawLive();
     if(opened)data={...data,attempts:this._built.size};    // the viewer says the same number

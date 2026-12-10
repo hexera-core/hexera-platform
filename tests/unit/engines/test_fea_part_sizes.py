@@ -129,7 +129,7 @@ def test_a_real_part_sized_by_the_user(tmp_path):
         assert z["user"] == "Part_1"
         assert z["size_m"] >= 0.006 * (1 - 1e-6) or z.get("valid_held")
     assert plan["estimate"]["elements"] != rules["estimate"]["elements"]
-    assert any("You asked for 6-8 mm elements on Part_1" in w for w in plan["words"])
+    assert any("You asked for 6-8 mm elements on your part" in w for w in plan["words"])
     assert any(d["rule"] == "PLAN-fea-29" for d in plan["decisions"])
     # with a count as well, the sizes come first and the words say so
     both = FD.choose_plan(record, surface, diag, sizes=sizes, target={"elements": 100, "mode": "about",

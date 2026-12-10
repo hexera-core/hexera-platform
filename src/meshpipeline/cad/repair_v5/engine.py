@@ -24,10 +24,13 @@ from meshpipeline.cad.repair_v5 import gap_close as GC
 from meshpipeline.cad.repair_v5.result import ProgressMapper, RepairResultV5, from_v5
 
 #: the AI proposer's model rounds per file in the broader repair (as measured: run_arm.py `--max-turns` default)
-MAX_TURNS = 12
+#: raised 3x by owner rule 2026-12-02 (was 12)
+MAX_TURNS = 36
 #: the broader repair's applied-op budget (evalspec.Budget.ops, as measured)
-SEARCH_OPS = 60
-READ_TIMEOUT_S = 300.0
+#: raised 3x by owner rule 2026-12-02 (was 60)
+SEARCH_OPS = 180
+#: raised 3x by owner rule 2026-12-02 (was 300.0)
+READ_TIMEOUT_S = 900.0
 WRITE_TIMEOUT_S = 120.0
 #: seconds of the file wall kept back for the STEP write and the teardown
 WRITE_RESERVE_S = 30.0
@@ -237,12 +240,15 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
     from meshpipeline.cad.repair_v4.verdict.assemble import (
         InconclusiveVerdict,
         adaptive_cheap_members,
+        bound_score,
         set_evidence_order,
     )
+    from meshpipeline.cad.repair_v4.verdict.same_part import same_part
     from meshpipeline.cad.repair_v4.verdict.valid import CheckerUnavailable
     from meshpipeline.cad.repair_v4.workspace import Workspace
     from meshpipeline.cad.repair_v5 import events as EV
     from meshpipeline.cad.repair_v5 import tournament as T
+    from meshpipeline.cad.repair_v5 import verifier as V
     from meshpipeline.cad.repair_v5.agent_entrants import AgentSource
     from meshpipeline.cad.repair_v5.describe_ai import FileDescriber
     from meshpipeline.cad.repair_v5.loop import HEAL_SHARE, deliver_reserve_s, repair_v5
@@ -299,35 +305,52 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
             confirm_staged(pool, ws, staged, full=lambda w: judge.full(pool, w, source), input_verdict=v_in)
             start = staged.ws
         route = _route()
-        ledger = WaveLedger.for_file(cap)
+        # THE FILE'S MODEL BUDGET (owner, 2026-12-02): $2-5 by part complexity, never above the run's cap; the search
+        # spends all of it but the verifier's reserve, so the verifier always has room for its one call
+        budget = V.file_budget_usd(bodies=solids or None, faces=faces or None, defects=V.defect_count(v_in),
+                                   ceiling_usd=cap)
+        search_cap = V.search_cap_usd(budget)
+        ledger = WaveLedger.for_file(budget)
         job_id = f"repair_v5:{digest[:12]}"
         searches: list[dict[str, Any]] = []
 
-        def fallback(best: Any, _verdict: Any, left_s: float) -> Any:
+        def fallback(best: Any, start_verdict: Any, left_s: float) -> Any:
             generators, proposer = S.arm_generators(
-                "search_ai", route=route, ledger=ledger, max_turns=MAX_TURNS, usd_ceiling=cap, file_id=digest,
+                "search_ai", route=route, ledger=ledger, max_turns=MAX_TURNS, usd_ceiling=search_cap, file_id=digest,
                 job_id=job_id)
-            sbudget = S.Budget(wall_s=left_s, ops=SEARCH_OPS, model_calls=MAX_TURNS, model_usd=cap)
+            sbudget = S.Budget(wall_s=left_s, ops=SEARCH_OPS, model_calls=MAX_TURNS, model_usd=search_cap)
+            # lane F: the start's verdict the loop already has, so the search does not mesh it again (later, and
+            # clipped harder: measured, an inconclusive re-judge there lost 5 of 7 files to `checker_failed`)
             result = S.search(pool, best, source, generators, sbudget, workers=_workers(), judge=judge, h_mm=h_mm,
-                              clock=clock)
+                              clock=clock, start_verdict=start_verdict)
             searches.append({"reason": getattr(result, "reason", None), "clean": bool(getattr(result, "clean", False)),
                              "model_unavailable": bool(proposer is not None and proposer.model_unavailable)})
             return result
 
-        agent = (AgentSource(pool=pool, ledger=ledger, file_id=digest, route=route, job_id=job_id, file_cap_usd=cap,
-                             trace=trace) if rcfg.CRS_V5_AGENT else None)
-        describe = FileDescriber(ledger, digest, route, cap)
+        agent = (AgentSource(pool=pool, ledger=ledger, file_id=digest, route=route, job_id=job_id,
+                             file_cap_usd=search_cap, trace=trace) if rcfg.CRS_V5_AGENT else None)
+        describe = FileDescriber(ledger, digest, route, search_cap)
+        reserve = deliver_reserve_s(took_in, scale)
+        wall.set_file_reserve(reserve)   # lane F: a full-limit re-run of a clipped member never takes the delivery's
         outcome = repair_v5(pool, start, source, judge=judge, sites_of=judge.sites, h_mm=h_mm,
                             wall_s=float(rcfg.CRS_V5_SEARCH_WALL_S) * scale,
                             fallback=fallback if rcfg.CRS_V5_FALLBACK else None, clock=clock, trace=trace,
                             sources=(*T.DEFAULT_SOURCES, *((agent,) if agent is not None else ())),
-                            ai_describe=describe, reserve_s=deliver_reserve_s(took_in, scale))
+                            ai_describe=describe, reserve_s=reserve)
         changed = outcome.best.brep_path != ws.brep_path
         EV.enter("deliver", changed=changed, **EV.NO_DEFECT)
-        loss = check_loss(pool, ws.brep_path, outcome.best.brep_path) if changed else None
+        loss = check_loss(pool, ws.brep_path, outcome.best.brep_path, union=True) if changed else None
         stand_in: Any = SimpleNamespace(changed=changed, best=outcome.best, best_verdict=outcome.verdict)
-        delivered = S.deliverable(stand_in, v_in, loss=loss)
+        # lane F: the class loop may keep a state whose last verdict was inconclusive but strictly better on the
+        # members that finished; the gate ranks it by what it measured (`bound_score`), and the delivery re-judges it
+        delivered = S.deliverable(stand_in, v_in, loss=loss, score_fn=bound_score)
         out_v = v_in if delivered is None else judge.full(pool, delivered, source)
+        # CRS rule 3: the metric half of "still the same part" on what is delivered (the verifier decides on top of
+        # it); the destroyed-part signal is one of its metrics and no longer refuses the delivery
+        sp = (same_part(getattr(out_v, "faithful", None), loss, delivered.history,
+                        part_diag_mm=getattr(delivered, "part_diag_mm", None))
+              if delivered is not None else None)
+        judgment = None
         if delivered is not None:
             staging = str(Path(work) / "out.step")
             written = pool.call("write_step_xcaf",
@@ -337,15 +360,27 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
                                 timeout_s=max(1.0, min(WRITE_TIMEOUT_S, deadline_s - clock())))
             if not written.ok:
                 raise V5Unavailable(f"the repaired STEP could not be written ({written.status}: {written.error})")
+            # THE VERIFIER, once, on the final output only (plan 2026-12-02 section 4): it wins over the metrics
+            judgment = _verify(source, delivered, out_v, loss, sp, staging, outcome=outcome, ledger=ledger,
+                               digest=digest, budget=budget, route=route, job_id=job_id,
+                               time_left_s=deadline_s - clock() - WRITE_RESERVE_S)
             shutil.move(staging, dest)
         else:
             shutil.copyfile(source, dest)
         spend = float(ledger.file_spent_usd(digest))
+        # CHANGE AND REPORT (owner, 2026-12-04): what the delivered output changed and whether it is still the same
+        # part, for the admin run log (`v5_change_report`) and the customer's report (`RepairResultV5.changes`)
+        changes = _change_report(delivered, out_v, sp, judgment)
         result = from_v5(choice=choice, input_verdict=v_in, final_verdict=out_v, delivered=delivered is not None,
                          history=outcome.seq.counters.history, matches=outcome.matches.records,
                          seconds=clock() - t0, spend_usd=spend, auto_accept_mm=auto_accept_mm,
                          gap_closed=delivered is not None and GC.closed_any(delivered.history),
-                         gap_opened=delivered is not None and GC.opened_any(delivered.history))
+                         gap_opened=delivered is not None and GC.opened_any(delivered.history),
+                         wall_thickened=delivered is not None and GC.thickened_any(delivered.history), same_part=sp,
+                         summary=judgment.customer_summary if judgment is not None else "",
+                         changes_significant=bool(judgment is not None and judgment.changes_significant),
+                         verifier_decided=bool(judgment is not None and judgment.decided_by == "verifier"),
+                         change_report=changes)
         admin = {**base_trace,
                  "lines": outcome.lines()[:400],
                  "matches": outcome.matches.counts(),
@@ -353,7 +388,13 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
                  "fallback": {"ran": outcome.fallback is not None, "why": outcome.fallback_why,
                               "improved": bool(outcome.fallback_improved), "searches": searches},
                  "loss": loss.row() if loss is not None else None,
-                 "spend_usd": {"file": round(spend, 5), "cap": cap,
+                 "same_part": sp.row() if sp is not None else None,
+                 "verifier": judgment.row() if judgment is not None else None,
+                 "change_report": changes,
+                 "spend_usd": {"file": round(spend, 5), "cap": cap, "budget": budget, "search_cap": search_cap,
+                               "verifier": (round(judgment.verdict.cost_usd, 5)
+                                            if judgment is not None and judgment.verdict is not None
+                                            and not judgment.cached else 0.0),
                                "agent": round(agent.spent_usd, 5) if agent is not None else None,
                                "describe": round(describe.spent_usd, 5)},
                  "output_clean": bool(getattr(out_v, "clean", False))}
@@ -362,6 +403,47 @@ def _run(pool: Any, source: str, dest: str, work: str, *, digest: str, deadline_
         raise V5Unavailable(f"the checker could not run ({type(exc).__name__}: {exc})") from exc
     finally:
         set_evidence_order(None)
+        wall.set_file_reserve(None)
+
+
+def _change_report(delivered: Any, out_v: Any, sp: Any, judgment: Any) -> dict[str, Any] | None:
+    """`change_report.build` on the delivered output, logged as the `v5_change_report` event the run log relays to
+    the admin view (WARNING when a clean output is delivered that is not the same part). None when nothing was
+    delivered. Never raises: a report that cannot be built costs the customer nothing but the report."""
+    from meshpipeline.cad.repair_v5 import change_report as CR
+    from meshpipeline.cad.repair_v5 import events as EV
+
+    if delivered is None:
+        return None
+    try:
+        faithful = getattr(out_v, "faithful", None)
+        report = CR.build(same_part_row=sp.row() if sp is not None else None,
+                          verifier_row=judgment.row() if judgment is not None else None, delivered=True,
+                          clean=bool(getattr(out_v, "clean", False)),
+                          ops=[str(getattr(d, "op", "") or "") for d in getattr(delivered, "history", None) or ()],
+                          max_change_mm=getattr(faithful, "max_dev_mm", None),
+                          volume_ratio=getattr(faithful, "volume_ratio", None),
+                          bbox_ratio=getattr(faithful, "bbox_ratio", None),
+                          bodies_before=getattr(faithful, "bodies_before", None),
+                          bodies_after=getattr(faithful, "bodies_after", None))
+    except Exception as exc:  # noqa: BLE001
+        EV.failure("v5_change_report_failed", exc, severity="WARNING")
+        return None
+    EV.emit("v5_change_report", severity="WARNING" if report["outcome"] == CR.DELIVERED_WITH_CHANGE else "INFO",
+            **report)
+    return report
+
+
+def _verify(source: str, delivered: Any, out_v: Any, loss: Any, sp: Any, step_path: str, *, outcome: Any, ledger: Any,
+            digest: str, budget: float, route: str, job_id: str, time_left_s: float) -> Any:
+    """The verifier's `Judgment` of the delivered output written at `step_path` (`verifier.judge_delivery`, which
+    logs it as the `v5_verifier` event the job's run log relays to the admin view). Never raises."""
+    from meshpipeline.cad.repair_v5 import verifier as V
+
+    return V.judge_delivery(input_path=source, output_path=step_path, delivered=delivered, out_v=out_v, loss=loss,
+                            same_part_result=sp,
+                            matches=outcome.matches.records, history=outcome.seq.counters.history, ledger=ledger,
+                            file_id=digest, budget_usd=budget, route=route, job_id=job_id, time_left_s=time_left_s)
 
 
 __all__ = ["V5Run", "V5Unavailable", "repair_file", "repair_in_process"]

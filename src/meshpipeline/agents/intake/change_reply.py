@@ -32,9 +32,10 @@ _PLAN_BLOCKS = {name: build for name, _purpose, build in PR.PLAN_REPLY_PROMPT_BL
 
 def _block_task() -> str:
     return ("This time the engineer is looking at a FINISHED mesh. They marked spots on it and typed a change, and a "
-            "new run of the same part is starting with that change as a requirement on the faces they marked, and "
-            "nothing else changed. Say, in one or two short sentences: what you understood they want, where (the "
-            "faces, in their natural short form), that nothing else changes, and that a new run is starting; if "
+            "new run of the same part is starting with that change as a requirement on the faces they marked. The "
+            "whole part is meshed again, so the rest of the mesh can move a little: never promise it stays exactly "
+            "as it was. Say, in one or two short sentences: what you understood they want, where (the "
+            "faces, in their natural short form), that the rest should stay as it is and the result will say if it moved (rest_of_mesh), and that a new run is starting; if "
             "last_run_took_minutes is there, add how long the last run took ('the last one took 29 min'). If "
             "size_change_there is there, say it in those few words (for example 'about half the size the last "
             "mesh had there'). Speak of "
@@ -62,16 +63,16 @@ def _block_exceptions() -> str:
 def _block_examples() -> str:
     return ("Examples (the facts differ each time; never copy their numbers):\n"
             "They: 'make the edges around this hole finer, nowhere else' (Face 12 · round Ø15 mm marked; last run "
-            "29 min) -> 'Finer mesh on the edges of that hole only (Face 12), nothing else changes. "
+            "29 min) -> 'Finer mesh on the edges of that hole only (Face 12); the rest should stay as it is, and I'll tell you if it moved. "
             "Starting a new run; the last one took 29 min.'\n"
             "They: '2 mm here' (2 faces marked, one mark off the part) -> '2 mm on Face 4 and Face 9 and "
-            "nothing else changes. One mark wasn't on the part, so I left it out. Starting a new run now.'\n")
+            "the rest should stay as it is. One mark wasn't on the part, so I left it out. Starting a new run now.'\n")
 
 
 #: THE CHANGE REPLY'S PROMPT BLOCKS (name, purpose, build), composed in this order - the only system text it gets
 CHANGE_REPLY_PROMPT_BLOCKS: tuple = (
     ("voice", "the plan step's own voice (plan_reply)", _PLAN_BLOCKS["voice"]),
-    ("task", "a finished mesh, a change asked on marked faces: what, where, nothing else changes, a new run "
+    ("task", "a finished mesh, a change asked on marked faces: what, where, the rest measured after, a new run "
              "starting, the last run's time; never a verdict", _block_task),
     ("exceptions", "marks off the part, one place but several spots, a flow mesher that cannot size a face, nothing "
                    "started", _block_exceptions),

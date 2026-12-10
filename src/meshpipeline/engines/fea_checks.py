@@ -1,4 +1,4 @@
-# Responsibility: Measure, on a finished solid mesh, whether the FEA plan's rules were met: elements through every planned wall, and elements per quarter-turn round every hot spot - each against the rule's own number.
+# Responsibility: Measure, on a finished solid mesh, whether the FEA plan's rules were met: elements through every planned wall, elements per quarter-turn round every hot spot, and elements through each root and the section it runs into - each against the rule's own number.
 # Boundaries: engine-neutral. It reads the internal mesh (engines/gmsh/abaqus_deck.SolidMesh: nodes, tetrahedra, the triangles of each CAD face) and the plan; it judges nothing else and changes nothing.
 # Collaborates with: engines/gmsh/fea_adapter.py (runs it after meshing, into quality.json), engines/fea_driver.py and engines/fea_ladder.py (a zone that fell short is the ladder's LAD-fea-3), engines/gmsh/gates.py (the through-wall floor).
 """THE PLAN'S RULES, MEASURED ON THE MESH.
@@ -68,6 +68,27 @@ def spot_size(mesh, tag: int | list[int] | None, at_m, radius_m: float) -> float
     return float(np.median(np.linalg.norm(xyz[e[:, 1]] - xyz[e[:, 0]], axis=1)))
 
 
+def junction_size(mesh, tags_a: list[int], tags_b: list[int]) -> float | None:
+    """PLAN-fea-38: the element size where two faces meet - the median edge of the triangles of either face that
+    touch a node the two share (the row along their common edge); None when they share no node."""
+    index = {int(n): i for i, n in enumerate(np.asarray(mesh.node_ids).tolist())}
+    xyz = np.asarray(mesh.xyz, dtype=float)
+
+    def tris(tags):
+        blocks = [np.asarray(mesh.faces[t])[:, :3] for t in tags if mesh.faces.get(t) is not None and len(mesh.faces[t])]
+        return np.vectorize(index.get, otypes=[np.int64])(np.concatenate(blocks)) if blocks else None
+
+    a, b = tris(tags_a), tris(tags_b)
+    if a is None or b is None:
+        return None
+    shared = np.intersect1d(np.unique(a), np.unique(b))
+    if not len(shared):
+        return None
+    row = np.concatenate([t[np.isin(t, shared).any(axis=1)] for t in (a, b)])
+    e = np.unique(np.sort(np.vstack([row[:, [0, 1]], row[:, [1, 2]], row[:, [2, 0]]]), axis=1), axis=0)
+    return float(np.median(np.linalg.norm(xyz[e[:, 1]] - xyz[e[:, 0]], axis=1)))
+
+
 def face_tag(name: str) -> int | None:
     try:
         return int(str(name).rsplit("_", 1)[-1])
@@ -81,7 +102,9 @@ def measure(mesh, plan: Mapping, *, tags_by_name: Mapping[str, list[int]] | None
     base = float(plan.get("base_size_m") or math.inf)
     # every wall is judged (a wall the base size crosses is the easy case, and still the rule);
     # a hot spot or a corner only where its zone binds (finer than the base)
-    zones = [z for z in plan.get("zones") or [] if z["kind"] in ("wall", "wall_spot") or float(z["size_m"]) < base]
+    # (VER-mark13: a spot the user marked is measured at the spot by the result's own row, not here)
+    zones = [z for z in plan.get("zones") or [] if z["kind"] != "mark_spot"
+             and (z["kind"] in ("wall", "wall_spot") or float(z["size_m"]) < base)]
     names = sorted({f for z in zones for f in z.get("faces") or []})
     if tags_by_name is not None:
         # an assembly: Part_k_Face_j is the mesh surfaces that carry that name
@@ -143,7 +166,30 @@ def measure(mesh, plan: Mapping, *, tags_by_name: Mapping[str, list[int]] | None
             short.append(z["id"])
     worst_wall = min((w["elements"] for w in walls), default=None)
     worst_spot = min((s["per_quarter_turn"] for s in spots), default=None)
+    roots = _junctions(mesh, plan, tags_by_name)
+    # PLAN-fea-40: elements through the thicker section a thin member runs into - the median edge on its face
+    necks = []
+    for z in zones:
+        if z["kind"] != "section" or len(z.get("faces") or []) < 2 or not z.get("thickness_m"):
+            continue
+        h = sizes.get(z["faces"][1])
+        if not h:
+            continue
+        need = float(z.get("wall_elements") or P.SECTION_ELEMENTS)
+        n = float(z["thickness_m"]) / h
+        necks.append({"zone": z["id"], "face": z["faces"][1], "wall_mm": round(z["thickness_m"] * 1e3, 4),
+                      "size_mm": round(h * 1e3, 4), "elements": round(n, 2), "needed": need,
+                      "ok": n >= need * TOLERANCE})
     return {
+        # PLAN-fea-40: elements through the section each junction runs into - REPORTED, as the junctions are
+        "sections": {"min": min((j["elements"] for j in necks), default=None),
+                     "needed": P.SECTION_ELEMENTS, "places": len(necks),
+                     "short": [j for j in necks if not j["ok"]][:20]},
+        # PLAN-fea-38: elements through the thin side where it runs into a thicker one - REPORTED, never a short zone
+        # (a root that came out a little coarser is said, not re-meshed)
+        "junctions": {"min": min((j["elements"] for j in roots), default=None),
+                      "needed": P.STRESS_WALL_ELEMENTS, "places": len(roots),
+                      "short": [j for j in roots if not j["ok"]][:20]},
         # the walls were measured and checked: False when the plan had no wall to hold to its rule
         # (a part whose walls were not measured) - the gate refuses that, never passes it
         "walls_checked": bool(walls),
@@ -156,9 +202,34 @@ def measure(mesh, plan: Mapping, *, tags_by_name: Mapping[str, list[int]] | None
     }
 
 
+def _junctions(mesh, plan: Mapping, tags_by_name: Mapping[str, list[int]] | None) -> list[dict]:
+    """PLAN-fea-38's places measured: the size along the edge the two faces share, and the elements that gives
+    through the thin side's wall."""
+    out = []
+    for z in plan.get("zones") or []:
+        if z.get("kind") != "junction" or len(z.get("faces") or []) < 2 or not z.get("thickness_m"):
+            continue
+        tags = []
+        for f in z["faces"][:2]:
+            t = list(tags_by_name.get(f) or []) if tags_by_name is not None else [face_tag(f)]
+            tags.append([int(x) for x in t if x is not None])
+        try:
+            h = junction_size(mesh, tags[0], tags[1])
+        except Exception:  # noqa: BLE001 - a place that cannot be read is left out, never a failed check
+            h = None
+        if not h:
+            continue
+        need = float(z.get("wall_elements") or P.STRESS_WALL_ELEMENTS)
+        n = float(z["thickness_m"]) / h
+        out.append({"zone": z["id"], "faces": list(z["faces"][:2]), "wall_mm": round(z["thickness_m"] * 1e3, 4),
+                    "size_mm": round(h * 1e3, 4), "elements": round(n, 2), "needed": need,
+                    "ok": n >= need * TOLERANCE})
+    return out
+
+
 def _wall_need(z: Mapping) -> float:
     """Elements through a wall zone: the rule's 2, or the finer target the AI's refine gave it."""
     return float(z.get("wall_elements") or P.WALL_ELEMENTS)
 
 
-__all__ = ["TOLERANCE", "face_sizes", "face_tag", "measure", "spot_size"]
+__all__ = ["TOLERANCE", "face_sizes", "face_tag", "junction_size", "measure", "spot_size"]

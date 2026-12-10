@@ -102,7 +102,7 @@ def test_the_chat_box_takes_a_pasted_picture_a_dropped_file_and_says_its_limits(
     assert "is-pending" not in out["held"][0]["cls"] and out["held"][0]["thumb"], out
     assert [c["label"] for c in out["withFile"]] == ["", "spec.txt · 3 pages"], out
     assert [c["label"] for c in out["afterRemove"]] == ["spec.txt · 3 pages"], out
-    assert out["kindLine"] == "That kind of file cannot be attached. Pictures, PDF and text files can.", out
+    assert out["kindLine"] == "That kind of file cannot be attached. Pictures, PDF, Word, email and text files can.", out
     assert out["cleared"] == "", "the line stays after the user typed"
     assert out["bigLine"] == "That picture is too large: 10 MB is the most.", out
     assert out["limitLine"] == "Only 5 files per message." and out["count"] == 5, out

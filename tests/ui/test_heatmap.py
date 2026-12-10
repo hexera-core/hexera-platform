@@ -145,7 +145,8 @@ def test_the_heatmap_colours_the_mesh_and_explains_a_face(live, tmp_path):
     }})()""")
     assert probe["out"]["values"]["non_ortho"] == pytest.approx(ROW_SHEAR_NON_ORTHO_DEG, abs=0.1)
     assert probe["out"]["over"] == ["non_ortho"] and probe["out"]["cellFaces"] == 6
-    assert "over the 65.0° limit" in probe["text"] and "6-face hex" in probe["text"]
+    # plain words only: no cell-shape jargon ("6-face hex") and no boundary name or face number
+    assert "over the 65.0° limit" in probe["text"] and "hex" not in probe["text"] and "· face" not in probe["text"]
     assert "likely:" in probe["text"]
     assert probe["inl"]["values"]["non_ortho"] == pytest.approx(0.0, abs=1e-5)
     assert probe["inl"]["over"] == []

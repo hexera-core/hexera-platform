@@ -86,3 +86,25 @@ def test_the_row_says_the_edge_against_the_plate_and_is_met_only_when_clearly_fi
 def test_coarser_is_met_only_when_clearly_coarser_than_before():
     assert _row("coarsen", 2.0, 0.9)["met"] is True     # 2 mm along it, it would have been 0.9 mm
     assert _row("coarsen", 1.0, 0.9)["met"] is False    # about as before
+
+
+def _washer(**kw):
+    from meshpipeline.engines.gmsh import shell_structured as ST
+    base = {"face": 1, "owner": 0, "hole": [44], "centre": np.zeros(3), "normal": np.array([0, 0, 1.0]),
+            "xaxis": np.array([1.0, 0, 0]), "r": 4.76, "R": 8.04, "n": 24, "rows": 2, "out_mm": 2.1}
+    return ST.Washer(**{**base, **kw})
+
+
+def test_a_hole_asked_finer_keeps_its_ring_with_more_elements_round():
+    # the bolt hole of a flat plate, 10 Dec: meshed free, the plate's quad mesher read the hole's 0.6 mm edges and
+    # made the whole plate 0.45 times; with its ring kept, only the ring is finer
+    from meshpipeline.engines.gmsh import shell_adapter as SA
+    w = _washer()
+    assert SA._finer_ring(w, {44: 0.635}, {44}, 1.0)
+    assert w.n == 48 and w.n % 2 == 0 and math.isclose(w.out_mm, 2 * math.pi * 8.04 / 48)
+    assert w.info["planned_round"] == 48
+    # asked coarser, already as fine, or a square / boxed hole: meshed free as before
+    assert not SA._finer_ring(_washer(), {44: 2.5}, set(), 1.0)
+    assert not SA._finer_ring(_washer(), {44: 2.5}, {44}, 1.0)
+    assert not SA._finer_ring(_washer(corners=[1, 2, 3, 4]), {44: 0.635}, {44}, 1.0)
+    assert not SA._finer_ring(_washer(in_box=True), {44: 0.635}, {44}, 1.0)

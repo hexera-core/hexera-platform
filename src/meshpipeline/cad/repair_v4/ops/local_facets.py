@@ -31,6 +31,7 @@ farthest point of the knife edge from the result).
 from __future__ import annotations
 
 import math
+import os
 import time
 from typing import Any
 
@@ -104,7 +105,28 @@ class CutKnife(_LocalOp):
     }
 
 
-OPS: tuple[Any, ...] = (SplitTurn(), CutKnife())
+class SplitMirror(_LocalOp):
+    """THE MIRROR BREAK (`repair_v5.mirror`): one face of each mirror pair cut once across its length, off its middle,
+    so the two faces no longer mesh into mirror images (whose node pairs are always coplanar: the flat tets a Frontal
+    fill makes across a thin stretch between them). A pure split: nothing moves."""
+
+    name = "split_mirror"
+    kernel_fn = "op_split_mirror"
+    params_schema = {
+        "type": "object",
+        "x-targets": {"kind": "face", "min": 1, "max": 320},
+        # where along the face's long direction the cut is, as a share of its parameter span (never the middle)
+        # `at_partner` (optional): the targets after the first `firsts` are the pairs' OTHER faces, cut at this share
+        # instead - both faces cut, at different places, so still not mirrored
+        "properties": {"at": {"type": "number", "minimum": 0.1, "maximum": 0.45},
+                       "at_partner": {"type": "number", "minimum": 0.1, "maximum": 0.45},
+                       "firsts": {"type": "integer", "minimum": 1}},
+        "required": ["at"],
+        "additionalProperties": False,
+    }
+
+
+OPS: tuple[Any, ...] = (SplitTurn(), CutKnife(), SplitMirror())
 
 
 # --- kernel side: split_turn ---------------------------------------------------------------------------------------
@@ -166,13 +188,11 @@ def turn_cuts(face: Any, max_deg: float, closed_deg: float | None = None) -> dic
 def _turn_split(old: Any, payload: dict, max_deg: float, closed_deg: float | None = None
                 ) -> tuple[Any, Any, dict, int] | str:
     """(new shape, history, plan, iso-curves) of splitting the targets at `max_deg`, or why not."""
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Splitter
     from OCP.TopoDS import TopoDS
-    from OCP.TopTools import TopTools_ListOfShape
 
     from meshpipeline.cad.repair.gap_split import iso_edges
     from meshpipeline.cad.repair_v4 import ws_kernel
-    from meshpipeline.cad.repair_v4.ops.split import guard, settle_same_parameter
+    from meshpipeline.cad.repair_v4.ops.split import guard, split_in_bodies
 
     faces = ws_kernel._maps(old)["face"]
     edges: list[Any] = []
@@ -188,25 +208,14 @@ def _turn_split(old: Any, payload: dict, max_deg: float, closed_deg: float | Non
             return f"too_fine: more than {MAX_ISO_EDGES} iso-curves at {max_deg:g} deg"
     if not edges:
         return f"no_change: every target turns under {max_deg:g} deg in each direction ({plan})"
-    arguments, tools = TopTools_ListOfShape(), TopTools_ListOfShape()
-    arguments.Append(old)
-    for edge in edges:
-        tools.Append(edge)
-    splitter = BRepAlgoAPI_Splitter()
-    splitter.SetArguments(arguments)
-    splitter.SetTools(tools)
-    splitter.SetToFillHistory(True)
-    splitter.SetRunParallel(False)  # identical runs must give identical shapes
-    try:
-        splitter.Build()
-    except Exception as exc:  # noqa: BLE001 - a kernel refusal is a decline
-        return f"split_failed: the splitter raised {type(exc).__name__}"
-    if not splitter.IsDone():
-        return "split_failed: the splitter reported errors"
-    new = splitter.Shape()
-    settle_same_parameter(old, new)
+    # CRS v5 r2 contacts: hand the splitter only the bodies that own the targets (`split.split_in_bodies`); the whole
+    # part made touching bodies cut each other (80c009cb7456: 23 solids -> 81 on every split_turn)
+    got = split_in_bodies(old, [faces.FindKey(i) for i in payload["faces"]], edges)
+    if isinstance(got, str):
+        return got
+    new, history = got
     why = guard(old, new)
-    return why if why is not None else (new, splitter.History(), plan, len(edges))
+    return why if why is not None else (new, history, plan, len(edges))
 
 
 #: when the split is refused (BRepCheck), the op retries this many divisors FINER only (the sag bound holds): on
@@ -241,6 +250,130 @@ def _split_turn(payload: dict) -> dict:
     params["measured"] = {"old_to_new": 0.0, "iso_curves": curves, "used_deg": round(max_deg, 3), "plan": plan,
                           **({"refused_first": tried} if tried else {})}
     return _finish(old, new, history, payload, op="split_turn", params=params, start=start)
+
+
+# --- kernel side: split_mirror -------------------------------------------------------------------------------------
+
+
+#: a mirror cut is kept this share of the face's long span away from every vertex (a sliver edge is worse than the fold)
+MIRROR_CLEARANCE = 0.03
+#: the cut positions tried after the asked one, as offsets of the share (all off the middle for `at` <= 0.45)
+MIRROR_TRIES = (0.0, -0.07, 0.05, -0.14)
+
+
+def mirror_cut(face: Any, at: float) -> dict[str, list[float]]:
+    """`{"u": [...]}` or `{"v": [...]}`: ONE cut across `face`'s LONG parameter direction (the longer iso-curve through
+    its middle) at share `at` of that direction's span (or the first of `MIRROR_TRIES` round it that keeps
+    `MIRROR_CLEARANCE` from every vertex); {} when none does or the face has no measurable length."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepTools import BRepTools
+    from OCP.GCPnts import GCPnts_AbscissaPoint
+    from OCP.GeomAdaptor import GeomAdaptor_Curve
+
+    from meshpipeline.cad.repair.gap_split import _vertex_parameters
+
+    surf = BRep_Tool.Surface_s(face)
+    u0, u1, v0, v1 = BRepTools.UVBounds_s(face)
+    try:
+        along_u = GCPnts_AbscissaPoint.Length_s(GeomAdaptor_Curve(surf.VIso(0.5 * (v0 + v1)), u0, u1))
+        along_v = GCPnts_AbscissaPoint.Length_s(GeomAdaptor_Curve(surf.UIso(0.5 * (u0 + u1)), v0, v1))
+    except Exception:  # noqa: BLE001 - a face whose iso-curves cannot be measured is left whole
+        return {}
+    which, (a0, a1) = ("u", (u0, u1)) if along_u >= along_v else ("v", (v0, v1))
+    if not a1 > a0:
+        return {}
+    taken = _vertex_parameters(face, which)
+    for offset in MIRROR_TRIES:
+        share = min(max(float(at) + offset, 0.1), 0.45)
+        cut = a0 + (a1 - a0) * share
+        if all(abs(cut - t) >= MIRROR_CLEARANCE * (a1 - a0) for t in taken):
+            return {which: [cut]}
+    return {}
+
+
+def _unstable_faces(new: Any, scratch: str) -> set[int]:
+    """Indices of `new`'s faces that do not read back where they are (`ws_kernel.reconcile_round_trip`'s test): the
+    BREP writer re-derives some split faces (2.44 mm off on ce546aef9bd0, lane G cloud run 1) and the history record
+    then refuses the whole state."""
+    from meshpipeline.cad.repair.identity import same_after_round_trip
+    from meshpipeline.cad.repair.localize import _centroid_and_box
+    from meshpipeline.cad.repair_v4 import ws_kernel
+
+    ws_kernel.write_brep(new, scratch)
+    try:
+        mine, disk = ws_kernel._maps(new)["face"], ws_kernel._maps(ws_kernel.read_brep(scratch))["face"]
+    finally:
+        os.unlink(scratch)
+    if mine.Extent() != disk.Extent():
+        return set(range(1, mine.Extent() + 1))
+    diag = ws_kernel.diagonal_of(new)
+    return {i for i in range(1, mine.Extent() + 1)
+            if not same_after_round_trip(_centroid_and_box(mine.FindKey(i)), _centroid_and_box(disk.FindKey(i)),
+                                         part_diag_mm=diag)}
+
+
+def _mirror_split(old: Any, faces: Any, targets: list[tuple[int, str, float]]) -> tuple[Any, Any, list] | str:
+    """(new, history, the cut (index, id) targets) of one split_in_bodies of every (index, id, share) target cut by
+    `mirror_cut` at its share, or why not."""
+    from OCP.TopoDS import TopoDS
+
+    from meshpipeline.cad.repair.gap_split import iso_edges
+    from meshpipeline.cad.repair_v4.ops.split import split_in_bodies
+
+    edges: list[Any] = []
+    cut: list[tuple[int, str]] = []
+    for index, sid, share in targets:
+        face = TopoDS.Face_s(faces.FindKey(index))
+        plan = mirror_cut(face, share)
+        if plan:
+            curves = iso_edges(face, plan)
+            if curves:
+                edges.extend(curves)
+                cut.append((index, sid))
+    if not edges:
+        return "no_change: no target could be cut off its middle"
+    got = split_in_bodies(old, [faces.FindKey(i) for i, _ in cut], edges)
+    if isinstance(got, str):
+        return got
+    return got[0], got[1], cut
+
+
+@register_kernel_fn("op_split_mirror")
+def _split_mirror(payload: dict) -> dict:
+    from meshpipeline.cad.repair_v4 import ws_kernel
+    from meshpipeline.cad.repair_v4.ops.split import _finish
+
+    start = time.perf_counter()
+    old = ws_kernel.read_brep(payload["brep_path"])
+    params = dict(payload["params"])
+    faces = ws_kernel._maps(old)["face"]
+    firsts = int(params.get("firsts") or 0)
+    partner_at = params.get("at_partner")
+    targets = [(index, sid, float(partner_at if firsts and n >= firsts and partner_at is not None else params["at"]))
+               for n, (index, sid) in enumerate(zip(payload["faces"], payload["target_ids"], strict=True))]
+    dropped: list[str] = []
+    for _attempt in range(2):
+        got = _mirror_split(old, faces, targets)
+        if isinstance(got, str):
+            return {"declined": got}
+        new, history, cut = got
+        unstable = _unstable_faces(new, payload["out_path"] + ".roundtrip.brep")
+        if not unstable:
+            break
+        # drop the targets whose pieces do not read back, and split again without them
+        new_faces = ws_kernel._maps(new)["face"]
+        bad = [(i, sid) for i, sid in cut
+               if any(new_faces.FindIndex(c) in unstable for c in history.Modified(faces.FindKey(i)))
+               or new_faces.FindIndex(faces.FindKey(i)) in unstable]
+        if not bad:
+            return {"declined": f"index_unstable: {len(unstable)} face(s) of the split do not read back in place"}
+        dropped += [sid for _, sid in bad]
+        targets = [t for t in targets if (t[0], t[1]) not in bad]
+    else:
+        return {"declined": f"index_unstable: faces still do not read back after dropping {dropped}"}
+    params["measured"] = {"old_to_new": 0.0, "cut_faces": [sid for _, sid in cut], "iso_curves": len(cut),
+                          "dropped_unstable": dropped}
+    return _finish(old, new, history, payload, op="split_mirror", params=params, start=start)
 
 
 # --- kernel side: cut_knife ----------------------------------------------------------------------------------------
@@ -502,4 +635,4 @@ def _cut_knife(payload: dict) -> dict:  # noqa: PLR0911 - one decline per measur
                    declare_removed=False)
 
 
-__all__ = ["OPS", "CutKnife", "SplitTurn", "turn_cuts"]
+__all__ = ["OPS", "CutKnife", "SplitMirror", "SplitTurn", "mirror_cut", "turn_cuts"]

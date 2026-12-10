@@ -307,6 +307,13 @@ PRICE_MARGIN = 1.33
 #: ...and a first wrap is always allowed at least this many faces (about its start-up time): a short share never makes
 #: the first size the coarsest allowed through the price's fixed terms alone
 PRICE_FACES_FLOOR = 50_000
+#: WRAP-SIZE-1 (Areen, 6 Dec): THE WRAP IS MADE AT THE SIZE THE PART NEEDS - its own rule (sizes(), from the diagonal),
+#: never coarsened to fit a time price (WALL-tmp3/14) nor a finer gap wrap refused for its predicted time; slower is
+#: fine, a wrap is stopped only on a real stall or crawl (the watch, WATCH-1) or far past its counted faces (WALL-tmp29,
+#: a count). b001_012: priced at 202 s it was allowed 50,000 faces and wrapped at 3.67 mm against the rule's 0.46 mm -
+#: the wall 4 mm off the CAD, its sharp edges 5 mm at p95, refused by the fidelity gate. PRICED_SIZE = [True] restores
+#: the price.
+PRICED_SIZE = [False]
 
 
 def wrap_price(faces: float, soup_triangles: float) -> float:
@@ -385,6 +392,13 @@ def sheet_thickness_words(thickness_mm: float) -> str:
     """WALL-tmp32's sentence."""
     return (f"The surfaces drawn with no thickness were given {float(thickness_mm):.2g} mm so the flow can pass on both "
             "sides; a finer wall size gives a thinner sheet.")
+
+
+def _rule_size(rec: dict, alpha: float, predicted: float) -> dict:
+    """WRAP-SIZE-1: the first size is the part's own rule's; its counted faces are the plan WALL-tmp29 holds it to."""
+    rec.update(faces_predicted=int(predicted), alpha_mm=round(alpha, 6), coarser=1.0, sized_by="part rule",
+               size_rule="WRAP-SIZE-1", faces_allowed=int(max(predicted, PRICE_FACES_FLOOR)))
+    return rec
 
 
 def first_size(soup_stl: Path, workdir: Path, diag_mm: float, area_mm2: float, *, seconds: float,
@@ -477,10 +491,15 @@ def first_size(soup_stl: Path, workdir: Path, diag_mm: float, area_mm2: float, *
         k = int(np.ceil(np.log(by_faces) / np.log(LADDER_STEP) - LADDER_TOL)) if by_faces > 1.0 else 0
         by_faces = float(LADDER_STEP ** max(0, k))
         rec["ladder_step"] = max(0, k)
+        if not PRICED_SIZE[0]:
+            return alpha, _rule_size(rec, alpha, predicted)
         a = min(alpha * by_faces, ALPHA_MAX_SHARE * float(diag_mm))
         rec.update(faces_predicted=int(predicted), alpha_mm=round(a, 6), coarser=round(a / alpha, 3),
                    priced_s=round(wrap_price(predicted / (a / alpha) ** 2, soup_triangles or 0), 1))
         return a, rec
+    if not PRICED_SIZE[0]:
+        rec["probe"]["seconds"] = round(ps, 1)
+        return alpha, _rule_size(rec, alpha, predicted)
     if ps > 0:
         need = PROBE_ALPHAS * (ps / max(float(seconds), 1.0)) ** (1.0 / (2.0 * WRAP_S_EXP))
         if need > 1.0:
@@ -767,7 +786,8 @@ def smallest_gap(soup_stl: Path, workdir: Path, held: Wrapped, *, floor_alpha: f
     leaked = max((float(s["alpha_mm"]) for s in steps[:-1] if s.get("hollow_share") is not None
                   and float(s["hollow_share"]) > HOLLOW_SHARE), default=None)
     # the one finer wrap's bounds first - its time, its faces, the floor: no flood is spent on a size never wrapped
-    by_time = a0 * float(np.sqrt(t_first / GAP_WRAP_MAX_S)) if t_first > 0 else 0.0
+    # WRAP-SIZE-1: no time bound on the finer wrap unless the price is restored (its counts still bound it)
+    by_time = a0 * float(np.sqrt(t_first / GAP_WRAP_MAX_S)) if t_first > 0 and PRICED_SIZE[0] else 0.0
     by_faces = max(a0 * float(np.sqrt(faces0 / SKIN_FACES_MAX)), a0 / float(np.sqrt(GAP_FACES_GROWTH_MAX)))
     bound = max(by_time, by_faces, lowest)
     bound_why = "time" if bound == by_time else ("faces" if bound == by_faces else "floor")
@@ -813,14 +833,15 @@ def smallest_gap(soup_stl: Path, workdir: Path, held: Wrapped, *, floor_alpha: f
             gap["faces_predicted"] = int(faces0 * (a0 / alpha) ** 2)
     best = held
     predicted_s = t_first * (a0 / alpha) ** 2
-    if alpha < a0 * GAP_MIN_GAIN and seconds is not None and predicted_s > float(seconds):
+    if alpha < a0 * GAP_MIN_GAIN and seconds is not None and predicted_s > float(seconds) and PRICED_SIZE[0]:
         # WALL-tmp3: the finer wrap is not started past the stage's plan for it - said as "time" (WALL-tmp13: by the
         # plan only; what is left on the clock is not read here)
         stop = "time"
         gap.update(faces_predicted=int(faces0 * (a0 / alpha) ** 2), predicted_s=round(predicted_s, 1))
         alpha = a0
     if alpha < a0 * GAP_MIN_GAIN:
-        limit = min(max(60.0, GAP_WRAP_LIMIT_X * predicted_s), max(WRAP_MIN_SECONDS, float(timeout)))
+        limit = (min(max(60.0, GAP_WRAP_LIMIT_X * predicted_s), max(WRAP_MIN_SECONDS, float(timeout)))
+                 if PRICED_SIZE[0] else max(WRAP_MIN_SECONDS, float(timeout)))
         out_stl = workdir / "wrap_skin_try.stl"
         # WALL-tmp29: held to its predicted faces
         r = run_alphawrap(soup_stl, out_stl, alpha, offset, timeout=limit, exe=exe,

@@ -30,7 +30,7 @@ NAMED_ENGINES: Final = frozenset({"bodyfit"})
 #: meshes are told apart by what the user sees at the wall: one cuts the cubes there and snaps them on, the other lays
 #: one even layer of cells along the whole wall first.
 MESH_ENGINE_BUILDS: Final[dict[str, str]] = {
-    "bodyfit":            "CAD-fitted mesh (wall layers + cube core)",
+    "bodyfit":            "Hex core (wall layers + cube core)",
     "cfmesh":             "Cube mesh (even layer along the wall)",
     "gmsh":               "Tetrahedral or shell mesh",
     "netgen":             "Tetrahedral mesh with wall layers",

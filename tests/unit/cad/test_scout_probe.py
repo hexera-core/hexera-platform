@@ -242,5 +242,7 @@ def test_the_geometry_check_reads_a_step_once_and_measures_and_draws_it_as_readi
         separate = scout_cad(path, prepared=prepared).as_dict()
         separate_skin = write_view_stl(path, twice / "skin.stl", prepared=prepared)
         assert skin.read_bytes() == separate_skin.read_bytes(), name
+        # INS-55: the check then holds the openings to where fluid can get in, on the same skin's map
+        gc.reach_openings(separate, gc.skin_map(separate_skin, separate))
         for key, value in separate.items():
             assert facts[key] == value, (name, key)

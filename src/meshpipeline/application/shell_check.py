@@ -39,6 +39,17 @@ PLAN_FILE = "shell/plan_inputs.json"
 PLAN_INPUTS = "plan_inputs.json"
 #: Its states.
 MEASURING, READY, UNAVAILABLE = "measuring", "ready", "unavailable"
+#: BACKGROUND MID-SURFACE (the cofounder's call, 8 Dec): the extraction starts as soon as the user picks FEA - not at
+#: upload - or says shell / mid-surface, in the background: nothing new on the stage (view_for shows a check only for
+#: a said shell), the steps that need it just finish sooner - the check, the preview and the run reuse the one result
+#: (cad/shell_cache: the same faces and settings). A part that then goes CFD or solid stops it quietly (cancel_quietly).
+BACKGROUND_ON_FEA = True
+#: the status of a check stopped that way (as if never started: a shell said later starts it again)
+CANCELLED = "cancelled"
+#: a stop asked for: {"run": the check's run token}; the worker reads it while the extraction runs
+CANCEL_FILE = "shell/cancel.json"
+#: how often the worker reads it, seconds
+CANCEL_POLL_S = 2.0
 #: SHSTAGE-2: the shell check's own time limit, seconds. The extraction takes up to about ten minutes on the
 #: biggest parts of the training corpus (sh0020/21: 528 s); past this the stage says the mid-surface could not be
 #: drawn, and the run still makes the shell itself.
@@ -104,10 +115,12 @@ def start(session_id: str, owner_id: str, *, facts: dict | None, interpretation:
         _store_json(key(session_id, STATUS_FILE), {"status": UNAVAILABLE, "reason": "triangles",
                                                    "written_at": time.time()})
         return False
+    import uuid
+
     from meshpipeline.contracts import geometry_check as seam
 
     _store_json(key(session_id, STATUS_FILE), {"status": MEASURING, "started_at": time.time(),
-                                               "written_at": time.time()})
+                                               "written_at": time.time(), "run": uuid.uuid4().hex})
     if not seam.enqueue_shell_check(session_id=session_id, owner_id=owner_id, interpretation=interpretation):
         _store_json(key(session_id, STATUS_FILE), {"status": UNAVAILABLE, "reason": "the shell check is not set up "
                                                    "on this deployment", "written_at": time.time()})
@@ -123,15 +136,18 @@ def run_shell_check(*, session_id: str, owner_id: str = "", interpretation: dict
     from meshpipeline.contracts.object_storage import get_object_store
 
     started = time.time()
+    run_token = str((_status_of(session_id) or {}).get("run") or "")
     try:
         stored = gc.read_check(session_id) or {}
         with tempfile.TemporaryDirectory(prefix="shell_check_") as tmp:
             work = Path(tmp)
             cad, mm_per_unit = _cad_of(stored, interpretation, work)
             out = work / "out"
-            proc = subprocess.run([sys.executable, "-m", "meshpipeline.cad.shell_preview", str(cad), str(out),
-                                   repr(float(mm_per_unit))], capture_output=True, text=True,
-                                  timeout=SHELL_CHECK_LIMIT_S, check=False)
+            proc = _preview(cad, out, mm_per_unit, session_id, run_token)
+            if proc is None:
+                # BACKGROUND MID-SURFACE: stopped quietly (the part went CFD or solid); its status already says so
+                logger.info("shell check stopped (the part is not a shell now) - session=%s", session_id)
+                return {"status": CANCELLED}
             if proc.returncode != 0 or not (out / "shell.json").exists():
                 raise RuntimeError(f"the shell check stopped (exit {proc.returncode}): {proc.stderr[-300:]}")
             record = json.loads((out / "shell.json").read_text())
@@ -140,6 +156,7 @@ def run_shell_check(*, session_id: str, owner_id: str = "", interpretation: dict
             store.upload_file(local_path=out / "shell.json", object_key=key(session_id, RECORD_FILE))
             store.upload_file(local_path=out / "midsurface.brep", object_key=key(session_id, SURFACE_FILE))
             store.upload_file(local_path=out / "overlay.json", object_key=key(session_id, OVERLAY_FILE))
+            _keep_for_run(store, owner_id, out)
             # SHSTAGE-n (card size): the shell plan's inputs, kept for a size typed later; its count with nothing typed in the
             # summary the stage reads
             inputs = _read_json_file(out / PLAN_INPUTS)
@@ -159,6 +176,67 @@ def run_shell_check(*, session_id: str, owner_id: str = "", interpretation: dict
     _store_json(key(session_id, STATUS_FILE), status)
     logger.info("shell check %s - session=%s in %.1fs", status["status"], session_id, time.time() - started)
     return {"status": status["status"]}
+
+
+def _preview(cad: Path, out: Path, mm_per_unit: float, session_id: str, run_token: str):
+    """cad/shell_preview in a child, stopped at SHELL_CHECK_LIMIT_S (subprocess.TimeoutExpired, as before) or - None -
+    when this check is cancelled (cancel_quietly) while it runs."""
+    proc = subprocess.Popen([sys.executable, "-m", "meshpipeline.cad.shell_preview", str(cad), str(out),
+                             repr(float(mm_per_unit))], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    end = time.monotonic() + SHELL_CHECK_LIMIT_S
+    try:
+        while True:
+            try:
+                stdout, stderr = proc.communicate(timeout=CANCEL_POLL_S)
+                return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+            except subprocess.TimeoutExpired:
+                pass
+            if run_token and _cancelled(session_id, run_token):
+                return None
+            if time.monotonic() >= end:
+                raise subprocess.TimeoutExpired(proc.args, SHELL_CHECK_LIMIT_S)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+
+
+def _cancelled(session_id: str, run_token: str) -> bool:
+    try:
+        from meshpipeline.contracts.object_storage import get_object_store
+
+        got = json.loads(get_object_store().get_bytes(object_key=key(session_id, CANCEL_FILE)))
+    except Exception:  # noqa: BLE001 - none asked for (or unreadable): it runs on
+        return False
+    return isinstance(got, dict) and str(got.get("run") or "") == run_token
+
+
+def cancel_quietly(session_id: str) -> bool:
+    """BACKGROUND MID-SURFACE: the part went CFD or solid - a check still measuring is stopped (its worker reads the
+    stop within CANCEL_POLL_S) and its status set CANCELLED, as if never started. Nothing is said. True when one was
+    stopped; never raises."""
+    try:
+        status = _status_of(session_id) or {}
+        if status.get("status") != MEASURING:
+            return False
+        _store_json(key(session_id, CANCEL_FILE), {"run": str(status.get("run") or ""), "written_at": time.time()})
+        _store_json(key(session_id, STATUS_FILE), {"status": CANCELLED, "written_at": time.time()})
+        return True
+    except Exception as exc:  # noqa: BLE001 - not stopped: it ends by itself, unseen
+        logger.info("shell check: not stopped (%s)", type(exc).__name__)
+        return False
+
+
+def _keep_for_run(store, owner_id: str, out: Path) -> None:
+    """BACKGROUND MID-SURFACE: the check's extraction kept as the owner's copy (cad/shell_cache keep_remote), where the
+    run finds it by the part's faces (engines/fea_driver.fetch_kept_shell). Never raises."""
+    from meshpipeline.cad import shell_cache as SC
+
+    try:
+        finger = (out / SC.LOCATOR_FILE).read_text().strip()
+    except OSError:
+        return
+    SC.keep_remote(store, SC.remote_prefix(owner_id, finger), out)
 
 
 def _read_json_file(path: Path) -> dict | None:
@@ -264,6 +342,8 @@ def summarise(record: dict, drawn: dict | None = None) -> dict:
             "left_out": {k: v for k, v in lo.items() if k != "regions"},
             # MIXED-15: the shell run will keep the thick regions as solid in the same mesh (MIXED-12)
             "keeps_thick": _keeps_thick(record),
+            # NOTE-spec8: the bodies with no plate the shell run of an assembly keeps as solid beside the shells
+            "keeps_bodies": _keeps_bodies(record),
             # SHELL-23: the walls that are a shell only because the user asked (short for their thickness): the
             # stage says one line of advice from these rows, in the unit it shows
             "short_walls": [{k: r.get(k) for k in ("body", "sheet", "thickness_mm", "span_mm", "width_mm", "span_walls",
@@ -273,6 +353,51 @@ def summarise(record: dict, drawn: dict | None = None) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ the stage
+
+
+def _keeps_bodies(record: dict) -> list[str]:
+    """NOTE-spec8: the bodies with no plate a shell run of this assembly keeps as solid beside the shells
+    (engines/shell_run.solid_bodies_to_keep), by the names the record gives them."""
+    from meshpipeline.engines import shell_run
+
+    return list(shell_run.solid_bodies_to_keep(record)) if shell_run.KEEP_SOLID_BODIES else []
+
+
+#: NOTE-spec8: what the stage and the plan say of the bodies a shell run keeps solid
+KEPT_BODIES_WORDS = "{names} {verb} kept as solid elements in the same mesh: no wall of {them} is a plate."
+
+
+def _names_of(names: list[str]) -> str:
+    names = [str(n) for n in names]
+    if len(names) <= 3:
+        return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return f"{len(names)} parts ({', '.join(names[:3])} and more)"
+
+
+def kept_bodies_words(names: list[str]) -> str:
+    """NOTE-spec8: one sentence naming the bodies kept solid ("" when none)."""
+    if not names:
+        return ""
+    many = len(names) > 1
+    return KEPT_BODIES_WORDS.format(names=_names_of(names), verb="are" if many else "is", them="them" if many else "it")
+
+
+def _kept_and_left(summary: dict) -> tuple[str, str]:
+    """(the sentence for the bodies the run keeps solid, the sentence for what else a shell has no elements for) -
+    each "" when there is none. The left-out sentence counts only what is really left out (its share recomputed)."""
+    from meshpipeline.cad.shell_words import kept_words, left_out_words
+
+    kept = [str(b) for b in summary.get("keeps_bodies") or []]
+    regions = list(summary.get("solid_regions") or [])
+    rest = [r for r in regions if not (r.get("whole") and str(r.get("body")) in kept)]
+    lo = dict(summary.get("left_out") or {})
+    if kept:
+        shares = [r.get("volume_share") for r in rest]
+        lo.update(whole=[w for w in lo.get("whole") or [] if str(w) not in kept],
+                  thick=sum(1 for r in rest if not r.get("whole")),
+                  volume_share=sum(float(s) for s in shares) if rest and all(s is not None for s in shares) else None)
+    left = (kept_words if summary.get("keeps_thick") else left_out_words)({**lo, "regions": rest}) if rest else ""
+    return kept_bodies_words(kept), left
 
 
 def _keeps_thick(record: dict) -> bool:
@@ -356,7 +481,13 @@ def not_shelled(summary: dict | None) -> list[dict]:
     out: list[dict] = []
     lo = s.get("left_out") or {}
     kept = bool(s.get("keeps_thick"))           # MIXED-15: kept as solid, not left out
-    if lo and s.get("solid_regions"):
+    bodies_kept = {str(b) for b in s.get("keeps_bodies") or []}     # NOTE-spec8: whole bodies kept solid
+    if lo and s.get("solid_regions") and bodies_kept:
+        kept_line, left_line = _kept_and_left(s)
+        words = " ".join(w for w in (kept_line, left_line) if w)
+        out.append({"id": "", "kind": "solid_head", "at_mm": None, "faces": [], "words": words,
+                    "short": kept_line if not left_line else f"{kept_line} {left_line.split('. ')[0]}."})
+    elif lo and s.get("solid_regions"):
         out.append({"id": "", "kind": "solid_head", "at_mm": None, "faces": [],
                     "words": (kept_words if kept else left_out_words)({**lo, "regions": s["solid_regions"]}),
                     "short": (kept_short if kept else left_out_short)({**lo, "regions": s["solid_regions"]})})
@@ -364,6 +495,14 @@ def not_shelled(summary: dict | None) -> list[dict]:
         who = reg.get("body") if many else "The part"
         name = reg.get("body") if many else "Whole part"
         sized = _sized(reg)
+        if reg.get("whole") and str(reg.get("body")) in bodies_kept:
+            detail = _solid_detail(s, reg.get("body"))
+            words = f"{reg.get('body')} is kept as solid elements in the same mesh: no wall of it is a plate" + (
+                f": {detail}." if detail else ".")
+            short = f"{name} · {solid_short(detail) or 'no plate'} · kept as solid"
+            out.append({"id": f"S{k}", "kind": "solid", "words": words, "short": short, "at_mm": reg.get("at_mm"),
+                        "faces": list(reg.get("faces") or []), "kept": True})
+            continue
         if reg.get("whole"):
             words = (f"{reg.get('body')} is not in this shell mesh: no wall of it is a plate." if many
                      else "The whole part is not in this shell mesh: no wall of it is a plate.")
@@ -456,14 +595,16 @@ def shell_view(status: dict | None, facts: dict | None, said: dict | None = None
     if mesh_as == pm.MESH_SHELL and isinstance(summary, dict) and summary.get("left_out") \
             and summary.get("solid_regions"):
         # SHSTAGE-9: what this shell mesh has no elements for is said where the user reads the choice, and settled
-        # with it (the declaration carries it to the request card and the run)
-        from meshpipeline.cad.shell_words import kept_words, left_out_words
-
-        # MIXED-15: a part the run will keep whole says so, and what happens if the join fails
-        left = (kept_words if summary.get("keeps_thick") else left_out_words)(
-            {**summary["left_out"], "regions": summary["solid_regions"]})
+        # with it (the declaration carries it to the request card and the run). MIXED-15: a part the run will keep
+        # whole says so, and what happens if the join fails; NOTE-spec8: so does a body with no plate the run keeps
+        # solid beside the shells
+        kept_line, left = _kept_and_left(summary)
+        left = " ".join(w for w in (kept_line, left) if w)
         why = f"{left} {why}".strip()
         settle_why = f"{SAID_SHELL} {left}"
+    elif mesh_as == pm.MESH_SHELL and state != READY and cad:
+        # NOTE-spec7: settled before the mid-surface is measured - the one sentence that says what is kept solid
+        settle_why = f"{SAID_SHELL} {KEPT_SOLID_PLAN}"
     out: dict = {"question": QUESTION, "state": state, "said": pm.MESH_SHELL, "said_words": SAID_SHELL,
            "mesh_as": mesh_as, "label": SHELL_LABEL if mesh_as == pm.MESH_SHELL else SOLID_LABEL, "reason": why,
            "measuring_words": MEASURING_WORDS if state == MEASURING and mesh_as == pm.MESH_SHELL else ""}
@@ -617,7 +758,7 @@ def start_if_asked(session_id: str, owner_id: str, *, facts: dict | None, messag
 
     if not isinstance((facts or {}).get(MESH_AS_KEY), dict) or not wants_shell(facts, messages):
         return False
-    if _status_of(session_id) is not None:
+    if (_status_of(session_id) or {}).get("status", CANCELLED) != CANCELLED:
         return False
     return start(session_id, owner_id, facts=facts, interpretation=interpretation)
 
@@ -683,6 +824,24 @@ def declaration_words(settled: dict | None) -> str:
         return ""
     why = str(s.get("why") or "").strip()
     return f"{head} {why}".strip()
+
+
+#: NOTE-spec7: the one sentence a shell of a solid part says before it runs, in the plan and the settled declaration
+#: (while the mid-surface is still being measured): what cannot be a shell is kept solid, and the result names it
+KEPT_SOLID_PLAN = ("Walls too thick for a shell, and parts with no plate in them, are kept as solid elements in the "
+                   "same mesh where they can be joined to the shells; the result says which parts are shells and "
+                   "which are solid.")
+
+
+def declared_kept_solid(messages) -> bool:
+    """Whether the latest geometry declaration settled a shell of a SOLID part (SHELL_HEAD; never a surface file, which
+    has no thick region to keep)."""
+    from meshpipeline.application.geometry_confirmation import _is_declaration
+
+    for m in reversed(list(messages or [])):
+        if isinstance(m, dict) and _is_declaration(m):
+            return SHELL_HEAD in str(m.get("content") or "")
+    return False
 
 
 def declared_shell(messages) -> bool:
@@ -809,6 +968,12 @@ def confirmed_choice(session_id: str, notes=None) -> tuple[str, str]:
     texts = [str(n.get("text") or "") for n in notes or [] if isinstance(n, dict)]
     for text in reversed(texts):
         reading = pm.mesh_as_of(text)
+        if not reading.value and reading.unsure:
+            # NOTE-spec7: words the table cannot read alone (both kinds, a word taken back) are read by the model here
+            # too - before, a note naming both was "nothing said" at the run and the part went solid with no word
+            from meshpipeline.application import mesh_as
+
+            reading = mesh_as.read_mesh_as_sync(text, session_id=session_id)
         if reading.value:
             if reading.value != pm.MESH_SHELL:
                 return pm.MESH_SOLID, ""

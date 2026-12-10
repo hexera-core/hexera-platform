@@ -184,7 +184,8 @@ def _openings(proposed: list) -> tuple[list[dict], dict[int, int], dict[int, dic
     for n, op in enumerate(named, start=1):
         op.sticker = n
         op.confidence = 0.85 if (op.on_extremity and op.clear_ahead) else 0.7 if op.clear_ahead else 0.5
-        out.append(op.as_dict())
+        # which of the split's spaces it opens into (INS-55: an opening needs another into the same space)
+        out.append({**op.as_dict(), "space": int(where[id(op)])})
         space_of[n] = where[id(op)]
         source_of[n] = src[id(op)]
     return out, space_of, source_of

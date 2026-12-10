@@ -531,6 +531,11 @@ STATE_FIELDS: dict[str, str] = {
     "fea_mesh_as_why":       "the one plain sentence the result says when a shell the user asked for is meshed as a "
                              "solid (a shell asked in a note after Proceed on a triangle file: shell_check."
                              "TRIANGLES_WHY); '' when there is none",
+    "model_spec":            "NOTE-spec1: the model spec the user saw and edited on the 'Your model' panel (contracts/"
+                             "model_spec): per body shell / solid / hex / left out with thickness, material, order and "
+                             "size, per face sizes, connections, constraints, loads and analyses, every ask told; the "
+                             "route obeys it and the deck writer reads its copy (model_spec.json); None when it says "
+                             "nothing - the run as before",
     "fea_shell_elements":    "a shell's elements as the user clicked them on the stage's shell line (SHSTAGE-8): "
                              "'quads' or 'triangles', the last word on that one field (STD-4); '' when the control "
                              "was left as it started - the notes and settings then decide",

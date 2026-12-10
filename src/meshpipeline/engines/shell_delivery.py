@@ -60,6 +60,26 @@ CONTAINS = (
     ("shell.cdb", "Ansys MAPDL archive: SHELL181, a section per wall thickness"),
     ("shell_run.json", "how the shell was made: the mid-surface, the walls and the sizes"),
 )
+#: NOTE-spec13: what the analysis model's download holds (engines/model_route): its decks, in N, mm, t, MPa. It writes
+#: no Ansys file - said, never a shell.cdb that lacks the bolts, supports and loads.
+MODEL_CONTAINS = (
+    ("shell.bdf", "Nastran deck of the first analysis you asked: shells, solids, bolts, supports and loads"),
+    ("model_sol103_modal.bdf", "Nastran modal deck (SOL 103, EIGRL), with the bolts and supports"),
+    ("model_sol101_static.bdf", "Nastran static deck (SOL 101): one gravity case per direction (GRAV with LOAD)"),
+    ("shell.inp", "CalculiX deck of the first analysis you asked"),
+    ("model_modal.inp", "CalculiX modal deck"),
+    ("model_static.inp", "CalculiX static deck: one gravity step per direction"),
+    ("shell_abaqus.inp", "Abaqus deck of the first analysis you asked"),
+    ("model_abaqus_modal.inp", "Abaqus modal deck"),
+    ("model_abaqus_static.inp", "Abaqus static deck"),
+    ("shell_run.json", "how the model was built: the bodies, the bolts found, the supports and the loads"),
+)
+MODEL_NO_ANSYS = ("No Ansys file is made for this model: the bolts, supports and loads are in the Nastran, CalculiX "
+                  "and Abaqus decks.")
+MODEL_LATER = ("Every deck has the same node and element numbers, with lengths in millimetres (N, mm, t, MPa). "
+               + MODEL_NO_ANSYS)
+
+
 #: MESH-1c: a delivered shell that covers less than this share of the part is never a pass: it reads with a concern
 #: naming how much of the part has no elements. Set under every good run of board-36, the 26 stamped lab parts and the
 #: website set (23 Nov): a surface is measured exactly (good runs 0.993 to 1.007; the two stamped domes whose main
@@ -471,7 +491,7 @@ def design(mesh, applied: Mapping, requirements: Mapping | None, *, tria: str = 
 def results(workspace, q: Mapping, plan: Mapping) -> dict:
     """The result block for a delivered shell, in the shape engines/fea_results.results gives a solid."""
     from meshpipeline.contracts.decision_record import limit_met
-    from meshpipeline.contracts.mesh_units import COMPLETED_MESH_UNIT, export_units_words
+    from meshpipeline.contracts.mesh_units import COMPLETED_MESH_UNIT, export_units_words, files_unit
     from meshpipeline.engines.bucket_files import present
     from meshpipeline.engines.shell_plan import count_words
     from meshpipeline.engines.shell_writers import SHELL_SOLVERS
@@ -625,7 +645,9 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
                       **({"plate_elements": apart["shell"], "solid_elements": apart["solid"]} if apart else {})},
             "summary": summary,
             "level": "Shell",
-            "units": {"mesh": COMPLETED_MESH_UNIT.value, "words": export_units_words()},
+            # NOTE-spec13: the analysis model's decks are in mm (N, mm, t, MPa): said so, never "metres"
+            "units": {"mesh": COMPLETED_MESH_UNIT.value, "files": files_unit(rec),
+                      "words": export_units_words(files=files_unit(rec))},
             "check": {"outcome": outcome, "words": said, "rows": rows,
                       "solvers": ("Limits: your own, from your notes, and Nastran's own GEOMCHECK defaults." if mine
                                   else "Limits: the shell industry targets, and Nastran's own GEOMCHECK defaults.")},
@@ -635,8 +657,11 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
             "hot_spots": [],
             "faces": [],
             "download": {"words": "The full download holds:",
-                         "contains": [{"file": f, "words": w} for f, w in CONTAINS if present(ws, f)],
-                         "later": "Every shell file has the same node and element numbers, and its lengths in metres."},
+                         "contains": [{"file": f, "words": w}
+                                      for f, w in (MODEL_CONTAINS if rec.get("model_route") else CONTAINS)
+                                      if present(ws, f)],
+                         "later": MODEL_LATER if rec.get("model_route") else
+                         "Every shell file has the same node and element numbers, and its lengths in metres."},
             "solvers": solvers}
 
 

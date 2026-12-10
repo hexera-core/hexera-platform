@@ -666,7 +666,7 @@ API: it logs that the directory is missing and leaves `/ui` and `/static` unmoun
 
 <!-- Regenerate: python -m meshpipeline.settings.inventory --reference -->
 
-Every supported setting (355 entries). `template` settings are the ones `.env.example` carries; `internal` are advanced controls deliberately kept out of it; `external` are supplied by the platform or a library rather than by editing `.env`.
+Every supported setting (383 entries). `template` settings are the ones `.env.example` carries; `internal` are advanced controls deliberately kept out of it; `external` are supplied by the platform or a library rather than by editing `.env`.
 
 | Setting | Exposure | Read by | Secret |
 |---|---|---|---|
@@ -681,6 +681,7 @@ Every supported setting (355 entries). `template` settings are the ones `.env.ex
 | `INTAKE_EFFORT` | template | app |  |
 | `PLANNER_EFFORT` | template | app |  |
 | `SEARCH_SUMMARIZER_EFFORT` | template | app |  |
+| `SHELL_FIXER_EFFORT` | template | app |  |
 | `VISUAL_REVIEWER_EFFORT` | template | app |  |
 | `DEEPSEEK_API_KEY` | template | app | yes |
 | `DEEPSEEK_BASE_URL` | template | app |  |
@@ -892,6 +893,9 @@ Every supported setting (355 entries). `template` settings are the ones `.env.ex
 | `MESH_SCRIPT_SCAN_ENABLED` | template | app |  |
 | `RUN_PYTHON_REQUIRE_SANDBOX` | template | app |  |
 | `SOLVABILITY_GATE_ENABLED` | template | app |  |
+| `SHELL_AI_FIX` | template | app |  |
+| `SHELL_AI_FIX_MAX_CALLS` | template | app |  |
+| `SHELL_AI_FIX_MAX_SECONDS` | template | app |  |
 | `VERDICT_BY_LIMITS` | template | app |  |
 | `WORKSPACE_ARCHIVE_MAX_BYTES` | template | app |  |
 | `WORKSPACE_ARCHIVE_MAX_DEPTH` | template | app |  |
@@ -919,8 +923,12 @@ Every supported setting (355 entries). `template` settings are the ones `.env.ex
 | `WEB_SEARCH_MAX_RESULTS` | template | app |  |
 | `WEB_SEARCH_TIMEOUT` | template | app |  |
 | `BUILDER_AI` | internal | app |  |
+| `CCX_BIN` | internal | app |  |
+| `CCX_THREADS` | internal | app |  |
 | `FEA_AI` | internal | app |  |
 | `FEA_MMG` | internal | app |  |
+| `FEA_SHAPE_MEND` | internal | app |  |
+| `FEA_SHORT_ALONG` | internal | app |  |
 | `VMTK_BIN` | template | app |  |
 | `AI_DECISION_CACHE` | internal | app |  |
 | `MESH_CFMESH_THREADS` | internal | app |  |
@@ -932,6 +940,7 @@ Every supported setting (355 entries). `template` settings are the ones `.env.ex
 | `BUILDER_MIN_P` | internal | app |  |
 | `BUILDER_TEMPERATURE` | internal | app |  |
 | `BUILDER_TOP_P` | internal | app |  |
+| `INTAKE_BRIEF_MAX_TOKENS` | internal | app |  |
 | `INTAKE_MAX_TOKENS` | internal | app |  |
 | `INTAKE_MIN_P` | internal | app |  |
 | `INTAKE_TEMPERATURE` | internal | app |  |
@@ -958,11 +967,18 @@ Every supported setting (355 entries). `template` settings are the ones `.env.ex
 | `ALEMBIC_CONFIG` | external | app |  |
 | `CLOUD_RUN_EXECUTION` | external | app |  |
 | `GOOGLE_APPLICATION_CREDENTIALS` | external | app |  |
+| `HEXERA_SHELL_REREAD` | external | app |  |
 | `HEXERA_SHELL_RUN_CAP` | external | app |  |
 | `HEXERA_SHELL_RUN_END` | external | app |  |
 | `MESH_SOURCE_TREE` | external | app |  |
 | `PIPELINE_EXECUTION_ID` | external | app |  |
 | `PROMETHEUS_MULTIPROC_DIR` | external | app |  |
+| `HEXERA_SHELL_BRIDGES` | internal | app |  |
+| `HEXERA_SHELL_CACHE` | internal | app |  |
+| `HEXERA_SHELL_MEMORY_MB` | internal | app |  |
+| `HEXERA_SHELL_SLIVERS` | internal | app |  |
+| `HEXERA_SHELL_SNAP` | internal | app |  |
+| `HEXERA_SHELL_WORKERS` | internal | app |  |
 | `MODEL_DOMAIN_BUDGETS` | template | app |  |
 | `MODEL_PRICE_OVERRIDES` | template | app |  |
 | `INTAKE_ACCOUNT` | template | app |  |
@@ -1025,7 +1041,17 @@ Every supported setting (355 entries). `template` settings are the ones `.env.ex
 | `PLANNER_STANDBY_MODEL` | template | app |  |
 | `PLANNER_STANDBY_PROVIDER` | template | app |  |
 | `PLANNER_TIMEOUT` | template | app |  |
-
-<!-- END GENERATED SETTINGS ROSTER -->
+| `SHELL_FIXER_ACCOUNT` | template | app |  |
+| `SHELL_FIXER_BACKOFF_BASE` | template | app |  |
+| `SHELL_FIXER_BACKOFF_MAX` | template | app |  |
+| `SHELL_FIXER_CONCURRENCY_BUDGET` | template | app |  |
+| `SHELL_FIXER_MAX_ATTEMPTS` | template | app |  |
+| `SHELL_FIXER_MODEL` | template | app |  |
+| `SHELL_FIXER_PROVIDER` | template | app |  |
+| `SHELL_FIXER_QUEUE_DEADLINE` | template | app |  |
+| `SHELL_FIXER_STANDBY_ACCOUNT` | template | app |  |
+| `SHELL_FIXER_STANDBY_MODEL` | template | app |  |
+| `SHELL_FIXER_STANDBY_PROVIDER` | template | app |  |
+| `SHELL_FIXER_TIMEOUT` | template | app |  |
 
 <!-- END GENERATED SETTINGS ROSTER -->
