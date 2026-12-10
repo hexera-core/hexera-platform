@@ -1,0 +1,154 @@
+"""AILOOP-12: the founder's eye - washers (one ring, in proportion, boxed, no 2:1 rows) and panels laid as rows."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from meshpipeline.engines import shell_ai_find as F
+from meshpipeline.engines import shell_ai_look as LK
+from meshpipeline.engines import shell_ai_pictures as P
+from meshpipeline.engines.shell_mesh import ShellMesh
+
+
+def _mesh(xyz, quads, trias=()) -> ShellMesh:
+    quads = np.asarray(quads, dtype=np.int64).reshape(-1, 4)
+    trias = np.asarray(trias, dtype=np.int64).reshape(-1, 3)
+    n = len(quads) + len(trias)
+    return ShellMesh(xyz=np.asarray(xyz, dtype=float), quads=quads, trias=trias, wall=np.ones(n),
+                     mid=["Mid_1"] * n, part=["Part_1"] * n)
+
+
+def grid(xs, ys, *, drop=(), split=()) -> ShellMesh:
+    """A flat grid on the node lines xs, ys (mm); cells in `drop` left out, in `split` made two triangles."""
+    nx = len(xs)
+    xyz = [(x, y, 0.0) for y in ys for x in xs]
+    quads, trias = [], []
+    for j in range(len(ys) - 1):
+        for i in range(nx - 1):
+            q = [j * nx + i, j * nx + i + 1, (j + 1) * nx + i + 1, (j + 1) * nx + i]
+            if (i, j) in drop:
+                continue
+            if (i, j) in split:
+                trias += [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]
+            else:
+                quads.append(q)
+    used = sorted({x for el in quads + trias for x in el})
+    remap = {old: k for k, old in enumerate(used)}
+    return _mesh([xyz[u] for u in used], [[remap[x] for x in q] for q in quads],
+                 [[remap[x] for x in t] for t in trias])
+
+
+def boxed_washer(r: float = 3.0, *, rings: int = 1, split=()) -> ShellMesh:
+    """The founder's look: a 24 x 24 mm panel of 2 mm cells, the middle 8 x 8 mm box holding a round hole of radius
+    r with ONE ring from the rim to the box (16 spokes, straight out); `rings` > 1 stacks thin rings inside it."""
+    xs = [2.0 * i for i in range(13)]
+    m = grid(xs, xs, drop={(i, j) for i in range(4, 8) for j in range(4, 8)}, split=split)
+    X = [tuple(p) for p in m.xyz]
+    c = np.array([12.0, 12.0])
+    d = np.abs(np.asarray(m.xyz)[:, :2] - c).max(axis=1)
+    box = sorted((i for i in range(len(X)) if abs(d[i] - 4.0) < 1e-9),
+                 key=lambda i: math.atan2(X[i][1] - c[1], X[i][0] - c[0]))
+    ang = [math.atan2(X[i][1] - c[1], X[i][0] - c[0]) for i in box]
+    quads = [list(q) for q in m.quads]
+    outer = box
+    radii = [r + 0.4 * k for k in range(rings - 1, -1, -1)]         # (more than one: thin rings hugging the rim)
+    for rad in radii:
+        inner = []
+        for a in ang:
+            X.append((c[0] + rad * math.cos(a), c[1] + rad * math.sin(a), 0.0))
+            inner.append(len(X) - 1)
+        n = len(outer)
+        quads += [[outer[k], outer[(k + 1) % n], inner[(k + 1) % n], inner[k]] for k in range(n)]
+        outer = inner
+    return _mesh(X, quads, np.asarray(m.trias).reshape(-1, 3))
+
+
+def test_one_proportionate_ring_in_a_box_is_clean():
+    f = F.find(boxed_washer())
+    assert len(f.holes) == 1
+    w = f.washers["H1"]
+    assert w.rings == 1 and len(w.corners) == 4
+    assert w.flags == [] and f.holes[0].look == []
+    assert 0.6 <= w.size_ratio <= 1.3 and w.aspect <= 1.6 and w.twisted == 0
+    assert not f.summary["panels_not_rows"]
+    assert not any(r.kind == "panel_rows" for r in f.regions)
+
+
+def test_a_stack_of_thin_rings_is_too_many_rings_and_out_of_proportion():
+    f = F.find(boxed_washer(rings=3))
+    w = f.washers["H1"]
+    assert w.rings == 3
+    assert "extra_rings" in w.flags and "washer" in w.flags
+    assert f.summary["holes_too_many_rings"] == ["H1"]
+    r = next(r for r in f.regions if "H1" in r.holes)
+    assert set(r.tints["extra_rings"]) and any("too many rings" in s for s in r.facts)
+    assert any("Close-up colours" in s for s in r.facts)
+
+
+def test_rings_the_user_asked_for_are_not_too_many():
+    f = F.find(boxed_washer(rings=2), asked_rings=2)
+    assert "extra_rings" not in f.washers["H1"].flags
+    assert LK.rings_asked("please put two rings round every hole") == 2
+    assert LK.rings_asked("washer layers: 3") == 3
+    assert LK.rings_asked("fine mesh near the bolts") is None
+
+
+def test_a_knot_next_to_the_washer_means_no_box():
+    # (two triangles in the first row outside the box: their nodes are knots within two rows of the ring)
+    f = F.find(boxed_washer(split={(8, 5)}))
+    w = f.washers["H1"]
+    assert "unboxed" in w.flags and w.stray
+    assert f.summary["holes_not_boxed"] == ["H1"]
+
+
+def test_two_to_one_cells_next_to_a_washer_are_a_transition_row():
+    base = boxed_washer()
+    X = np.asarray(base.xyz).copy()
+    # squeeze the column just right of the box to half width: its cells meet 3 mm wide ones at a 2:1 step
+    X[np.isclose(X[:, 0], 18.0), 0] = 17.0
+    f = F.find(_mesh(X, base.quads))
+    assert "transition" in f.washers["H1"].flags
+
+
+def test_a_disproportionate_panel_with_no_triangle_is_one_panel_area():
+    xs = [0.0]
+    for i in range(12):
+        xs.append(xs[-1] + (0.5 if i % 2 else 3.0))          # thin and wide columns side by side
+    ys = [2.0 * j for j in range(9)]
+    f = F.find(grid(xs, ys))
+    assert f.summary["trias"] == 0
+    pl = f.panels[0]
+    assert "stretched" in pl.flags and "size_jump" in pl.flags
+    regs = [r for r in f.regions if r.kind == "panel_rows"]
+    assert len(regs) == 1 and len(regs[0].elements) == 12 * 8          # the whole panel, not a small box
+    assert any("PANEL NOT LAID AS ROWS" in s for s in regs[0].facts)
+
+
+def test_a_paved_panel_folds_its_hole_and_spots_into_one_area():
+    xs = [2.0 * i for i in range(15)]
+    split = {(i, j) for i in range(1, 13, 3) for j in range(1, 13, 4)}
+    f = F.find(grid(xs, xs, drop={(7, 7)}, split=split))
+    assert "irregular" in f.panels[0].flags
+    kinds = [r.kind for r in f.regions]
+    assert kinds.count("panel_rows") == 1 and "hole" not in kinds and "box" not in kinds
+    assert "H1" in next(r for r in f.regions if r.kind == "panel_rows").holes
+
+
+def test_wandering_rows_are_flagged_on_an_open_panel():
+    xs = [2.0 * i for i in range(13)]
+    m = grid(xs, xs)
+    X = np.asarray(m.xyz).copy()
+    X[:, 1] += 1.2 * np.sin(X[:, 0] * 1.4) * (X[:, 1] > 0) * (X[:, 1] < 24)
+    f = F.find(_mesh(X, m.quads))
+    assert "bent_rows" in f.panels[0].flags
+
+
+def test_flag_tints_change_the_close_up():
+    f = F.find(boxed_washer(rings=3))
+    r = next(r for r in f.regions if "H1" in r.holes)
+    cam = P.close_camera(r)
+    m = boxed_washer(rings=3)
+    a = P.render_mesh(m, cam, tint=r.elements, flags=r.tints, px=200)
+    b = P.render_mesh(m, cam, tint=r.elements, px=200)
+    assert a and b and a != b

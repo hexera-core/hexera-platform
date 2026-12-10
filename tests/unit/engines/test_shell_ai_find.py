@@ -258,7 +258,8 @@ def test_a_tear_is_a_slit_not_a_hole():
 def test_one_region_per_hole_however_many_flagged_spots_touch_it():
     m = grid(16, 16, split={(6, 7), (9, 8), (7, 9), (8, 6)}, drop={(7, 7), (8, 7), (7, 8), (8, 8)})
     f = F.find(m)
-    holes = [r for r in f.regions if r.kind == "hole"]
+    # (the hole's own area, or the one panel area it is folded into - AILOOP-12)
+    holes = [r for r in f.regions if r.kind in ("hole", "panel_rows")]
     assert len(holes) == 1 and holes[0].holes == ["H1"]
     assert sum(1 for r in f.regions if "H1" in r.holes) == 1
 
@@ -295,4 +296,6 @@ def test_a_hole_area_is_kept_however_low_it_ranks():
     far = {(i, j) for i in range(10, 15) for j in range(10, 15) if (i + j) % 2 == 0}
     mesh = grid(16, 16, split=far | {(12, 2), (2, 12)}, drop={(2, 2)})
     f = F.find(mesh, max_regions=1)
-    assert any(r.kind == "hole" and r.hole == "H1" for r in f.regions)
+    # (its own area, or the panel area it is folded into when the panel is not laid as rows - AILOOP-12)
+    assert any((r.kind == "hole" and r.hole == "H1") or (r.kind == "panel_rows" and "H1" in r.holes)
+               for r in f.regions)

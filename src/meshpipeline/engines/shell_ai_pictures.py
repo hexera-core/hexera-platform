@@ -265,9 +265,10 @@ def _visible(C2: np.ndarray, depth: np.ndarray, cam: Camera, margin: float = 1.2
 
 def render_mesh(mesh: ShellMesh, cam: Camera, *, tint=(), outline: list[np.ndarray] | None = None,
                 knots: np.ndarray | None = None, cad: CadDisplay | None = None, label: str = "",
-                px: int = PANEL_PX, marks: list[tuple] | None = None) -> bytes:
+                px: int = PANEL_PX, marks: list[tuple] | None = None, flags: dict | None = None) -> bytes:
     """The mesh seen by `cam`: every element shaded by how squarely it faces the camera, triangles sand, the
-    elements in `tint` a little darker, the CAD curves dark red, knot nodes dotted, `outline` loops drawn on top."""
+    elements in `tint` a little darker, the CAD curves dark red, knot nodes dotted, `outline` loops drawn on top;
+    `flags` (AILOOP-12 flag -> elements) tints each flag's elements in its own colour (shell_ai_look.FLAG_RGB)."""
     try:
         from matplotlib.collections import LineCollection, PolyCollection
 
@@ -280,7 +281,14 @@ def render_mesh(mesh: ShellMesh, cam: Camera, *, tint=(), outline: list[np.ndarr
         _c, _u, _v, n = cam.basis()
         nq = len(mesh.quads)
         tint_set = {int(e) for e in tint}
-        base = np.asarray([TRIA_RGB if e >= nq else (REGION_TINT if e in tint_set else QUAD_RGB) for e in keep])
+        flag_rgb: dict[int, np.ndarray] = {}
+        if flags:
+            from meshpipeline.engines.shell_ai_look import FLAG_RGB
+            for k in FLAG_RGB:                       # (a fixed order: the later flag wins where two meet)
+                for e in flags.get(k, ()):
+                    flag_rgb[int(e)] = np.asarray(FLAG_RGB[k])
+        base = np.asarray([TRIA_RGB if e >= nq else flag_rgb.get(int(e), REGION_TINT if e in tint_set else QUAD_RGB)
+                           for e in keep])
         cols = _shade(base.reshape(-1, 3), N[keep], n) if len(keep) else np.zeros((0, 3))
         order = sorted(range(len(keep)), key=lambda i: (round(float(depth[keep[i]]), 6), int(keep[i])))
         polys = [_project(X[conn[keep[i]]], cam)[0] for i in order]
@@ -394,7 +402,7 @@ def region_pictures(mesh: ShellMesh, region, *, cad: CadDisplay | None = None,
     cam = close_camera(region)
     outline = region_outline(mesh, region.elements)
     mesh_png = render_mesh(mesh, cam, tint=region.elements, outline=outline, knots=knots, cad=cad,
-                           label=f"{label} mesh" if label else "mesh")
+                           label=f"{label} mesh" if label else "mesh", flags=getattr(region, "tints", None))
     cad_png = render_cad(cad, cam, label=f"{label} CAD" if label else "CAD")
     ctx = context_camera(region, mesh)
     ctx_png = render_mesh(mesh, ctx, tint=region.elements, outline=outline, cad=cad, knots=knots,

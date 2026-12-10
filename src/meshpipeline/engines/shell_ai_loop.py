@@ -60,6 +60,7 @@ import numpy as np
 
 from meshpipeline.engines import shell_ai_decide as D
 from meshpipeline.engines import shell_ai_find as F
+from meshpipeline.engines import shell_ai_look as LK
 from meshpipeline.engines import shell_ai_pictures as P
 from meshpipeline.engines.shell_mesh import ShellMesh
 
@@ -91,6 +92,7 @@ class LoopSettings:
     band_layers: int = 2             # after a hole / junction edit: element layers round it looked at again next
     junction_cap_s: float = 120.0    # a junction_rows call (or one asked to cross features) is stopped after this
     precheck: bool = True            # AILOOP-11: offer only the tools that pass their cheap test on the area
+    panel_areas: bool = True         # AILOOP-12: a panel not laid as rows is one area, whole, worked on first
 
 
 # ------------------------------------------------------------------------------------------------ the hands
@@ -663,13 +665,15 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
     tried: dict[str, dict[str, str]] = {}     # place -> the tries (tool, args, box) undone or refused there -> why
     follow: set[str] = set()                  # areas (signatures) in the band round the last hole / junction edit
     follow_from = ""                          # ... and the edit that made it, in words
+    asked_rings = LK.rings_asked(notes)       # AILOOP-12: rings the user asked for (else one: the washer)
 
     def find(m: ShellMesh, wide: bool = False) -> F.Findings:
         # areas set aside are ranked too, so they never hide the next ones; wide: every area (for the band round a
         # just-fixed hole or junction, which may rank low)
         n = s.max_regions + len(done) + len(places_done) + len(aside)
         return F.find(m, cad=cad, max_regions=n + (WIDE_EXTRA if wide else 0),
-                      labels=labels_of(m) if labels_of else None)
+                      labels=labels_of(m) if labels_of else None, asked_rings=asked_rings,
+                      panel_areas=s.panel_areas)
 
     def place(r: F.Region, fd: F.Findings) -> str:
         # a hole's area is the same place however its elements change round it; any other area is its signature

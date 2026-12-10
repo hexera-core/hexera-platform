@@ -90,7 +90,8 @@ FIX = {"verdict": "fix", "tool": "remesh_free", "args": {"size_mm": 2.0}, "reaso
 
 def _run(tools, model, mesh=BAD, **kw):
     s = L.LoopSettings(budget_s=kw.pop("budget_s", 60.0), keep_pictures=False, overview=kw.pop("overview", False),
-                       examples=False, stall_s=kw.pop("stall_s", 0.0), stall_per_element_s=0.0)
+                       examples=False, stall_s=kw.pop("stall_s", 0.0), stall_per_element_s=0.0,
+                       panel_areas=kw.pop("panel_areas", True))
     return asyncio.run(L.run(mesh, None, geometry="ab" * 12, settings=s, toolbox=tools, call=model, **kw))
 
 
@@ -428,7 +429,7 @@ def test_holes_go_first_and_the_band_round_a_fixed_hole_is_next():
     far = {(13, 12), (13, 13), (14, 12), (14, 13), (12, 13), (12, 12)}
     before = grid(16, 16, split={(2, 3), (3, 2), (1, 2), (2, 1)} | far, drop={(2, 2)})
     after = grid(16, 16, split={(7, 3)} | far, drop={(2, 2)})
-    r = _run(Rings(after), HoleThenOk(None), mesh=before)
+    r = _run(Rings(after), HoleThenOk(None), mesh=before, panel_areas=False)   # (hole mechanics, not panels)
     evs = r.log["events"]
     # the hole goes first although the far tangle scores worse
     assert evs[0]["facts"][0].startswith("The area round hole H1") and evs[0]["outcome"] == "kept"

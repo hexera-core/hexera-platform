@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from meshpipeline.engines import shell_ai_look as LK
 from meshpipeline.engines.shell_mesh import ShellMesh
 
 RULE = "AILOOP-1"
@@ -56,6 +57,8 @@ class Hole:
     knots_near: int                  # irregular inside nodes within two layers of the rim
     kind: str = "hole"               # "hole", or "slit": a long thin free-edge loop - a tear where the mesh is not joined
     fill: float = 1.0                # 4 pi area / perimeter^2 of the rim (1 round, 0.79 square, near 0 a slit)
+    look: list[str] = field(default_factory=list)    # AILOOP-12 washer flags: extra_rings | washer | unboxed | transition
+    look_words: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -83,9 +86,10 @@ class Region:
     sides: list[int] = field(default_factory=list)
     signature: str = ""
     patch: int = -1                  # the patch the region mostly lies on
-    kind: str = "box"                # hole | slit | strip | panel | box | junction
+    kind: str = "box"                # hole | slit | strip | panel | box | junction | panel_rows (a whole face part)
     faces: list[str] = field(default_factory=list)   # the CAD faces it lies on (two for a junction)
     hole: str = ""                   # kind hole / slit: the label of the hole it is round
+    tints: dict = field(default_factory=dict)        # AILOOP-12 flag -> elements tinted in its colour in a close-up
 
 
 @dataclass
@@ -99,6 +103,8 @@ class Findings:
     patch: np.ndarray | None = None  # (elements,) patch id (one CAD face, no feature line inside)
     labels: list[str] | None = None  # (elements,) the CAD face each element lies on
     shape: dict | None = None        # patch id -> (area mm2, perimeter mm)
+    washers: dict = field(default_factory=dict)      # AILOOP-12: hole label -> shell_ai_look.WasherLook
+    panels: list = field(default_factory=list)       # AILOOP-12: every face part judged as a panel (PanelLook)
 
 
 # ------------------------------------------------------------------------------------------------ basics
@@ -370,25 +376,42 @@ def _fill(P: np.ndarray) -> float:
 # ------------------------------------------------------------------------------------------------ patches
 #: two elements sharing an edge are on different patches when their normals turn by more than this (degrees)
 FEATURE_DEG = 30.0
+#: mid names are face names unless one of them holds more than this share of the mesh (then it is a thickness
+#: group, and the mid-surface's faces are used)
+MID_NAME_SHARE = 0.8
+#: element centre (to 1e-5 mm) -> its face, per mid-surface (untouched elements are not looked up again)
+_FACE_CACHE: dict[str, dict[tuple, str]] = {}
 
 
 def face_labels(mesh: ShellMesh, cad, C: np.ndarray) -> list[str]:
     """Which CAD face each element lies on: the mesh's own mid-face names when they tell faces apart, else the
     mid-surface face nearest each element's centre, else one label for all."""
     mids = [str(m) for m in (mesh.mid or [])]
-    if len(mids) == len(C) and len(set(mids)) > 1:
-        return mids
     faces = getattr(cad, "faces", None)
-    if cad is None or not faces or len(faces) < 2:
+    has_faces = cad is not None and bool(faces) and len(faces) >= 2
+    if len(mids) == len(C) and len(set(mids)) > 1:
+        # (mid names that put most of the mesh under one name - a thickness group, not a face - do not tell the
+        # faces apart: with a mid-surface, its faces do)
+        top = max(np.unique(np.asarray(mids), return_counts=True)[1]) if mids else 0
+        if not has_faces or top <= MID_NAME_SHARE * len(mids):
+            return mids
+    if not has_faces:
         return ["all"] * len(C)
     try:
         import gmsh
         prev = gmsh.model.getCurrent() if gmsh.model.list() else None
         gmsh.model.setCurrent(cad.model)
+        cache = _FACE_CACHE.setdefault(str(getattr(cad, "model", id(cad))), {})
+        if len(_FACE_CACHE) > 4:
+            _FACE_CACHE.pop(next(iter(_FACE_CACHE)))
         try:
             boxes = {t: np.asarray(gmsh.model.getBoundingBox(2, t), dtype=float) for t in faces}
             out = []
             for p in C:
+                key = tuple(round(float(x), 5) for x in p)
+                if key in cache:
+                    out.append(cache[key])
+                    continue
                 best, d_best = "all", math.inf
                 lo = sorted(((float(np.linalg.norm(np.maximum(0, np.maximum(b[:3] - p, p - b[3:])))), t)
                              for t, b in boxes.items()))
@@ -399,6 +422,7 @@ def face_labels(mesh: ShellMesh, cad, C: np.ndarray) -> list[str]:
                     d = float(np.linalg.norm(q - p))
                     if d < d_best:
                         best, d_best = f"face{t}", d
+                cache[key] = best
                 out.append(best)
             return out
         finally:
@@ -652,8 +676,8 @@ def _tidy(sel: set[int], keep: set[int], allowed: set[int], conn) -> set[int]:
     return sel
 
 
-def build_regions(*, flag, bad, conn, node_el, edges, X, C, N, A, patch, labels, holes, med: float
-                  ) -> list[dict]:
+def build_regions(*, flag, bad, conn, node_el, edges, X, C, N, A, patch, labels, holes, med: float,
+                  washers: dict | None = None) -> list[dict]:
     """AILOOP-1 region shapes, the way a person boxes off an area: one region per hole (its rim and the layers
     round it), one per slit, a narrow strip or a small panel between feature lines whole, otherwise a box on the
     flagged elements' own face widened until it ends on clean mesh. Two regions on neighbouring faces flagged
@@ -667,6 +691,12 @@ def build_regions(*, flag, bad, conn, node_el, edges, X, C, N, A, patch, labels,
         allowed = {e for e in range(ne) if int(patch[e]) in pats} if h.kind == "hole" else None
         els = _layers(conn, node_el, rim_el, HOLE_LAYERS if h.kind == "hole" else 1, allowed)
         core = sorted(e for e in els if flag[e])
+        w = (washers or {}).get(h.label)
+        if w is not None and w.flags:
+            # (AILOOP-12: a washer that fails the founder's look is an area even with nothing else flagged: its
+            # rings and the rows round them, whole)
+            els = set(els) | {e for L in w.ring_elements for e in L} | set(w.band)
+            core = sorted(set(core) | {e for es in LK.washer_tints(w, conn, node_el).values() for e in es})
         if h.kind == "hole" and h.state == "full" and not core:
             continue
         if h.kind == "slit" or core or h.state != "full":
@@ -723,10 +753,13 @@ def build_regions(*, flag, bad, conn, node_el, edges, X, C, N, A, patch, labels,
     return [r for r in merged if r["core"]]
 
 
-def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: list[str] | None = None
-         ) -> Findings:
+def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: list[str] | None = None,
+         asked_rings: int | None = None, panel_areas: bool = True) -> Findings:
     """AILOOP-1: the regions to look at (worst first), the holes, the row bends and the summary. Regions stay on
-    one patch (one CAD face, no feature line inside); `cad` (the mid-surface) or `labels` name the faces."""
+    one patch (one CAD face, no feature line inside); `cad` (the mid-surface) or `labels` name the faces.
+    AILOOP-12: every washer and every face part is looked at the founder's way too (shell_ai_look); a face part not
+    laid as rows is one area, whole, with its holes (`asked_rings`: the rings the user asked for, else one;
+    `panel_areas` False: panels are judged but not made areas)."""
     X = np.asarray(mesh.xyz, dtype=float)
     conn = conn_of(mesh)
     nq = len(mesh.quads)
@@ -755,14 +788,39 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
     labs = labels if labels is not None and len(labels) == ne else face_labels(mesh, cad, C)
     patch = patches(conn, edges, N, labs)
     med = float(np.median(np.sqrt(np.maximum(A, 1e-300)))) if ne else 1.0
+    # AILOOP-12: the founder's eye - washers and panels (their badness is added after `flag`, so the clusters stay
+    # as they were and an edit that clears these measures better)
+    size = np.sqrt(np.maximum(A, 1e-300))
+    aspect = np.full(ne, np.nan)
+    if nq:
+        aspect[:nq] = figs["quad"]["aspect"]
+    shape = _patch_shape(conn, edges, patch, X, A)
+    washers = LK.washer_looks(X, N, conn, node_el, nq, holes, patch, interior, irregular, size, asked=asked_rings)
+    panels = LK.panel_looks(X, N, conn, node_el, nq, patch, labs, interior, irregular, size, aspect, edges, holes,
+                            washers, med, shape)
+    tints_of: dict[str, dict[str, list[int]]] = {}
+    for h in holes:
+        w = washers.get(h.label)
+        if w is not None and w.flags:
+            h.look, h.look_words = list(w.flags), w.words()
+            t = tints_of[h.label] = LK.washer_tints(w, conn, node_el)
+            for k, es in t.items():
+                bad[es] += LOOK_WEIGHT.get(k, 0.0)
+    for pl in panels:
+        if pl.flagged:
+            for k, es in pl.tints.items():
+                if k in ("stretched", "size_jump", "bent_rows"):
+                    bad[es] += LOOK_WEIGHT.get(k, 0.0)
     raw = build_regions(flag=flag, bad=bad, conn=conn, node_el=node_el, edges=edges, X=X, C=C, N=N, A=A,
-                        patch=patch, labels=labs, holes=holes, med=med)
+                        patch=patch, labels=labs, holes=holes, med=med, washers=washers)
+    if panel_areas:
+        raw = _panel_regions(raw, panels, bad, conn, holes, tints_of)
     raw.sort(key=lambda r: (-round(r["score"], 9), tuple(round(float(x), 3) for x in C[r["els"]].min(axis=0))))
     regions: list[Region] = []
     jump = figs["jump"]
-    # every hole and slit area is kept whatever its score: a hole without rings may hold few flagged elements, and
-    # holes are worked on first (a fixed hole changes its neighbours)
-    picked = raw[:max_regions] + [r for r in raw[max_regions:] if r["kind"] in ("hole", "slit")]
+    # every hole, slit and panel area is kept whatever its score: a hole without rings may hold few flagged
+    # elements, and panels and holes are worked on first (a relaid panel or a fixed hole changes its neighbours)
+    picked = raw[:max_regions] + [r for r in raw[max_regions:] if r["kind"] in ("hole", "slit", "panel_rows")]
     for i, r in enumerate(picked):
         core, els = list(r["core"]), list(r["els"])
         p0 = r["patch"]
@@ -789,9 +847,12 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
                 "strip": "A narrow strip between two feature lines, taken whole along its length",
                 "panel": "A small panel bounded by feature lines all round, taken whole",
                 "box": "A box laid over the flagged elements on one face, widened until it ends on clean mesh",
-                "junction": "A junction"}[kind]
+                "junction": "A junction",
+                "panel_rows": "A WHOLE PANEL (one face part between feature lines, with its holes), taken whole"}[kind]
         facts = [f"{what}: {len(els)} elements, about {2 * hu:.0f} x {2 * hv:.0f} mm around {_fmt(centre)} mm; "
                  f"{len(core)} of them flagged ({n_tri} triangles, {len(core) - n_tri} quads)."]
+        if kind == "panel_rows":
+            facts += r["panel"].words()
         if kind == "strip":
             facts.append(f"The strip is about {r['width_mm']:.1f} mm wide ({r['width_mm'] / med:.1f} elements "
                          f"across) and {r['length_mm']:.0f} mm long.")
@@ -823,7 +884,9 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
                 continue
             facts.append(f"Touches hole {lab} ({h.across_mm:.1f} mm across): "
                          + (f"{h.rings} full quad ring{'s' if h.rings != 1 else ''}" if h.rings else
-                            f"rings {h.state}") + f", {h.trias_near} triangles near it.")
+                            f"rings {h.state}") + f", {h.trias_near} triangles near it"
+                         + ("; " + "; ".join(h.look_words) if h.look_words else
+                            ("; one proportionate ring set in a box" if h.rings == 1 else "")) + ".")
         if four:
             eq = sides[0] == sides[2] and sides[1] == sides[3]
             facts.append(f"Its edge is four-sided: sides of {sides[0]}, {sides[1]}, {sides[2]}, {sides[3]} elements"
@@ -831,13 +894,16 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
                             " (opposite sides differ: plain rows do not fit without moving the edge)."))
         else:
             facts.append("Its edge is not four-sided (or has a hole inside).")
+        rt = _region_tints(r, near_holes, tints_of)
+        if rt:
+            facts.append("Close-up colours: " + "; ".join(LK.FLAG_WORDS[k] for k in LK.FLAG_RGB if k in rt) + ".")
         regions.append(Region(
             label=f"R{i + 1}", elements=tuple(els), core=tuple(core), score=round(float(bad[core].sum()), 6),
             centre=tuple(float(x) for x in centre), normal=tuple(float(x) for x in n),
             u_dir=tuple(float(x) for x in u), half_u_mm=float(hu), half_v_mm=float(hv),
             measures=meas, facts=facts, holes=near_holes, four_sided=four, sides=sides,
             signature=signature(X, conn, els), patch=p0, kind=kind, faces=list(r["faces"]),
-            hole=str(r.get("hole", ""))))
+            hole=str(r.get("hole", "")), tints=rt))
     clusters = raw
 
     # bends as their own list (clustered by shared edges)
@@ -899,10 +965,83 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
         "row_bends": len(bend_list),
         "regions_flagged": len(clusters),
         "badness_total": round(float(bad.sum()), 4),
+        # AILOOP-12
+        "holes_too_many_rings": [h.label for h in holes if "extra_rings" in h.look],
+        "holes_washer_out_of_proportion": [h.label for h in holes if "washer" in h.look],
+        "holes_not_boxed": [h.label for h in holes if "unboxed" in h.look],
+        "holes_transition_rows": [h.label for h in holes if "transition" in h.look],
+        "panels": len(panels),
+        "panels_not_rows": [f"{pl.face or 'face'}#{pl.patch}" for pl in panels if pl.flagged],
+        "ring_counts": {"@" + ",".join(f"{c:.2f}" for c in h.centre): w.rings
+                        for h in holes for w in [washers.get(h.label)] if w is not None},
+        "washer_transition_cells": int(sum(len(w.transition) for w in washers.values())),
+        "panel_regular": _panel_regular(panels),
     }
     return Findings(regions=regions, holes=holes, bends=bend_list, summary=summary, badness=bad,
-                    irregular=irregular, patch=patch, labels=list(labs),
-                    shape=_patch_shape(conn, edges, patch, X, A))
+                    irregular=irregular, patch=patch, labels=list(labs), shape=shape, washers=washers,
+                    panels=panels)
+
+
+#: AILOOP-12: badness added to the elements of each founder's-eye flag (so clearing it measures better)
+LOOK_WEIGHT = {"extra_rings": 0.5, "washer": 0.3, "transition": 0.3, "unboxed": 0.0, "stretched": 0.15,
+               "size_jump": 0.15, "bent_rows": 0.1}
+#: AILOOP-12: an area mostly (this share of its elements) on a panel not laid as rows is folded into that panel
+FOLD_SHARE = 0.8
+
+
+def _panel_regular(panels) -> dict[str, float]:
+    """face label -> the lowest regular-node share of its panels (the loop refuses an edit that lowers it)."""
+    out: dict[str, float] = {}
+    for pl in panels:
+        k = pl.face or f"#{pl.patch}"
+        out[k] = min(out.get(k, 1.0), float(pl.regular_share))
+    return out
+
+
+def _panel_regions(raw: list[dict], panels, bad, conn, holes, tints_of) -> list[dict]:
+    """AILOOP-12: every panel not laid as rows becomes ONE area, the whole face part with its holes; the hole, box
+    and small-panel areas lying on it are folded in (the panel is relaid as a grid with its holes in boxes, so they
+    are worked on with it, not one by one). Slits, strips and junctions stay their own; a narrow strip (a fillet, a
+    land) is never a panel area - it is a strip area, taken whole already, for strip_rows."""
+    out = list(raw)
+    for pl in panels:
+        if not pl.flagged or pl.strip:
+            continue
+        members = set(pl.elements)
+        keep, folded = [], []
+        for r in out:
+            if r["kind"] in ("hole", "box", "panel") and r["els"] and \
+                    sum(1 for e in r["els"] if e in members) >= FOLD_SHARE * len(r["els"]):
+                folded.append(r)
+            else:
+                keep.append(r)
+        core = set()
+        for es in pl.tints.values():
+            core |= set(es)
+        for r in folded:
+            core |= set(r["core"])
+        for lab in pl.holes:
+            for es in tints_of.get(lab, {}).values():
+                core |= {e for e in es if e in members}
+        core = core & members or members
+        keep.append({"kind": "panel_rows", "els": sorted(members), "core": sorted(core), "panel": pl,
+                     "faces": [pl.face] if pl.face else [], "patch": pl.patch,
+                     "score": float(bad[sorted(core)].sum()), "folded": [r.get("hole") or r["kind"] for r in folded]})
+        out = keep
+    return out
+
+
+def _region_tints(r: dict, near_holes: list[str], tints_of: dict) -> dict[str, list[int]]:
+    """AILOOP-12: flag -> elements, for the close-up: a panel's own flags and its holes', a hole area's washer."""
+    t: dict[str, set[int]] = {}
+    if r["kind"] == "panel_rows":
+        for k, es in r["panel"].tints.items():
+            t.setdefault(k, set()).update(es)
+    if r["kind"] in ("panel_rows", "hole"):
+        for lab in near_holes:
+            for k, es in tints_of.get(lab, {}).items():
+                t.setdefault(k, set()).update(es)
+    return {k: sorted(v) for k, v in sorted(t.items())}
 
 
 def summary_words(s: dict) -> str:
@@ -915,6 +1054,15 @@ def summary_words(s: dict) -> str:
              + (f": {', '.join(bad_holes)}" if bad_holes else "") + ")"]
     if slits:
         parts.append(f"{len(slits)} slits (tears where the mesh is not joined: {', '.join(slits)})")
+    for key, words in (("holes_too_many_rings", "with more than one ring (a stack)"),
+                       ("holes_washer_out_of_proportion", "with a washer out of proportion"),
+                       ("holes_not_boxed", "whose washer is not set in a box of straight rows"),
+                       ("holes_transition_rows", "with 2:1 transition rows next to the washer")):
+        if s.get(key):
+            parts.append(f"{len(s[key])} holes {words} ({', '.join(s[key])})")
+    if s.get("panels_not_rows"):
+        parts.append(f"{len(s['panels_not_rows'])} of {s.get('panels', 0)} panels not laid as rows (paved, "
+                     "stretched, uneven or wandering)")
     parts += [f"{s['nastran_past']} elements past Nastran's limits", f"{s['row_bends']} places where rows bend",
               f"{s['regions_flagged']} areas flagged"]
     return ", ".join(parts) + "."
