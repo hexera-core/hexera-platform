@@ -82,7 +82,9 @@ class Region:
     four_sided: bool = False
     sides: list[int] = field(default_factory=list)
     signature: str = ""
-    patch: int = -1                  # the patch the region lies on
+    patch: int = -1                  # the patch the region mostly lies on
+    kind: str = "box"                # hole | slit | strip | panel | box | junction
+    faces: list[str] = field(default_factory=list)   # the CAD faces it lies on (two for a junction)
 
 
 @dataclass
@@ -557,6 +559,161 @@ def _region_edge(mesh: ShellMesh, elements) -> tuple[bool, list[int]]:
     return True, sides
 
 
+#: a hole's region: the elements within this many layers of its rim (room for the rings and the step out)
+HOLE_LAYERS = 3
+#: a patch narrower than this many element sizes (area over half its perimeter) is a strip: one region, whole
+STRIP_ELEMS = 4.0
+#: ... when it has at most this many elements
+STRIP_MAX = 600
+#: a patch with at most this many elements is taken whole (it is bounded by feature lines all round)
+PANEL_MAX = 120
+#: a box is widened, one element size at a time, until it ends on clean mesh, at most this many times
+BOX_GROW = 4
+#: two regions on neighbouring faces that share at least this many nodes, both flagged along the shared line,
+#: are one junction region
+JUNCTION_NODES = 3
+#: a junction region is not grown past this many elements
+JUNCTION_MAX = 900
+
+
+def _layers(conn, node_el, seed, k: int, allowed=None) -> set[int]:
+    got = set(seed)
+    for _ in range(k):
+        got |= {f for e in list(got) for v in conn[e] for f in node_el[v] if allowed is None or f in allowed}
+    return got
+
+
+def _connected(conn, node_el, els: set[int], seed: set[int]) -> set[int]:
+    out, todo = set(seed & els), list(seed & els)
+    while todo:
+        e = todo.pop()
+        for v in conn[e]:
+            for f in node_el[v]:
+                if f in els and f not in out:
+                    out.add(f)
+                    todo.append(f)
+    return out
+
+
+def _patch_shape(conn, edges, patch, X, A) -> dict[int, tuple[float, float]]:
+    """patch -> (area mm2, perimeter mm): the perimeter is every edge with no neighbour on the same patch."""
+    area: dict[int, float] = {}
+    for e, p in enumerate(patch.tolist()):
+        area[p] = area.get(p, 0.0) + float(A[e])
+    per: dict[int, float] = {}
+    for (a, b), es in edges.items():
+        ps = {int(patch[e]) for e in es}
+        if len(es) == 1 or len(ps) > 1:
+            L = float(np.linalg.norm(X[a] - X[b]))
+            for p in ps:
+                per[p] = per.get(p, 0.0) + L
+    return {p: (area[p], per.get(p, 0.0)) for p in area}
+
+
+def _box(core: list[int], members: np.ndarray, flag, X, C, N, A, conn, node_el, med: float) -> set[int]:
+    """The way a person drags a box: a rectangle on the core's own surface frame, over the patch's elements,
+    widened one element size at a time while the ring just outside it still holds flagged elements."""
+    nodes = {v for e in core for v in conn[e]}
+    centre, n, u, hu, hv = frame(X, C, N, A, core, nodes)
+    v_ = np.cross(n, u)
+    D = C[members] - centre
+    du, dv, dn = np.abs(D @ u), np.abs(D @ v_), np.abs(D @ n)
+    allowed = {int(e) for e in members}
+    sel: set[int] = set(core)
+    for k in range(1, BOX_GROW + 1):
+        m = k * med
+        inside = members[(du <= hu + m) & (dv <= hv + m) & (dn <= max(hu, hv) + m)]
+        sel = _connected(conn, node_el, {int(e) for e in inside} | set(core), set(core))
+        ring = _layers(conn, node_el, sel, 1, allowed) - sel
+        if not any(flag[e] for e in ring):
+            break
+    return sel
+
+
+def build_regions(*, flag, bad, conn, node_el, edges, X, C, N, A, patch, labels, holes, med: float
+                  ) -> list[dict]:
+    """AILOOP-1 region shapes, the way a person boxes off an area: one region per hole (its rim and the layers
+    round it), one per slit, a narrow strip or a small panel between feature lines whole, otherwise a box on the
+    flagged elements' own face widened until it ends on clean mesh. Two regions on neighbouring faces flagged
+    along the line between them become one junction region (that line is to stay a mesh line)."""
+    ne = len(conn)
+    taken = np.zeros(ne, dtype=bool)
+    out: list[dict] = []
+    for h in holes:
+        rim_el = {f for v in h.nodes for f in node_el[v]}
+        pats = {int(patch[e]) for e in rim_el}
+        allowed = {e for e in range(ne) if int(patch[e]) in pats} if h.kind == "hole" else None
+        els = _layers(conn, node_el, rim_el, HOLE_LAYERS if h.kind == "hole" else 1, allowed)
+        core = sorted(e for e in els if flag[e])
+        if h.kind == "hole" and h.state == "full" and not core:
+            continue
+        if h.kind == "slit" or core or h.state != "full":
+            out.append({"kind": h.kind, "els": els, "core": core or sorted(rim_el), "hole": h.label})
+            taken[list(els)] = True
+    shape = _patch_shape(conn, edges, patch, X, A)
+    left = flag & ~taken
+    by_patch: dict[int, np.ndarray] = {}
+    for p in sorted({int(x) for x in patch[np.flatnonzero(left)]}):
+        by_patch[p] = np.flatnonzero(patch == p)
+    for p, members in by_patch.items():
+        area, per = shape[p]
+        width = area / max(per / 2.0, 1e-300)
+        core_p = [int(e) for e in members if left[e]]
+        if len(members) <= PANEL_MAX or (width <= STRIP_ELEMS * med and len(members) <= STRIP_MAX):
+            kind = "panel" if len(members) <= PANEL_MAX else "strip"
+            els = {int(e) for e in members} - {e for e in members if taken[e] and not left[e]}
+            out.append({"kind": kind, "els": els, "core": core_p, "width_mm": width, "length_mm": per / 2.0})
+            continue
+        for cl in _clusters(left & (patch == p), conn, node_el):
+            for piece in _split_big(cl, X, C, N, A, conn, node_el, med):
+                sel = _box(piece, members, flag, X, C, N, A, conn, node_el, med)
+                out.append({"kind": "box", "els": sel, "core": sorted(e for e in sel if left[e])})
+    # junctions: neighbouring regions on different faces, both flagged along the line they share
+    node_sets = [{v for e in r["els"] for v in conn[e]} for r in out]
+    flag_nodes = [{v for e in r["core"] for v in conn[e]} for r in out]
+    parent = list(range(len(out)))
+
+    def root(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+    for i in range(len(out)):
+        if out[i]["kind"] in ("hole", "slit"):
+            continue
+        for j in range(i + 1, len(out)):
+            if out[j]["kind"] in ("hole", "slit"):
+                continue
+            pi = {int(patch[e]) for e in out[i]["els"]}
+            pj = {int(patch[e]) for e in out[j]["els"]}
+            if pi == pj:
+                continue
+            shared = node_sets[i] & node_sets[j]
+            if len(shared & flag_nodes[i] & flag_nodes[j]) < JUNCTION_NODES:
+                continue
+            ri, rj = root(i), root(j)
+            size = sum(len(out[k]["els"]) for k in range(len(out)) if root(k) in (ri, rj))
+            if ri != rj and size <= JUNCTION_MAX:
+                parent[max(ri, rj)] = min(ri, rj)
+    groups: dict[int, list[int]] = {}
+    for i in range(len(out)):
+        groups.setdefault(root(i), []).append(i)
+    merged = []
+    for _r, ids in sorted(groups.items()):
+        if len(ids) == 1:
+            merged.append(out[ids[0]])
+            continue
+        els = set().union(*(out[k]["els"] for k in ids))
+        core = sorted(set().union(*(set(out[k]["core"]) for k in ids)))
+        merged.append({"kind": "junction", "els": els, "core": core})
+    for r in merged:
+        r["els"] = sorted(r["els"])
+        r["faces"] = sorted({labels[e] for e in r["els"]})
+        r["patch"] = int(np.bincount(patch[r["els"]]).argmax()) if len(r["els"]) else -1
+        r["score"] = float(bad[r["core"]].sum()) if r["core"] else 0.0
+    return [r for r in merged if r["core"]]
+
+
 def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: list[str] | None = None
          ) -> Findings:
     """AILOOP-1: the regions to look at (worst first), the holes, the row bends and the summary. Regions stay on
@@ -588,24 +745,15 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
     flag = bad >= FLAG_AT
     labs = labels if labels is not None and len(labels) == ne else face_labels(mesh, cad, C)
     patch = patches(conn, edges, N, labs)
-    clusters = []
     med = float(np.median(np.sqrt(np.maximum(A, 1e-300)))) if ne else 1.0
-    for cl in _clusters(flag, conn, node_el, patch):
-        clusters.extend(_split_big(cl, X, C, N, A, conn, node_el, med))
-    scored = []
-    for cl in clusters:
-        score = float(bad[cl].sum())
-        key = tuple(round(float(x), 3) for x in C[cl].min(axis=0))
-        scored.append((-round(score, 9), key, cl))
-    scored.sort()
+    raw = build_regions(flag=flag, bad=bad, conn=conn, node_el=node_el, edges=edges, X=X, C=C, N=N, A=A,
+                        patch=patch, labels=labs, holes=holes, med=med)
+    raw.sort(key=lambda r: (-round(r["score"], 9), tuple(round(float(x), 3) for x in C[r["els"]].min(axis=0))))
     regions: list[Region] = []
     jump = figs["jump"]
-    for i, (_neg, _key, core) in enumerate(scored[:max_regions]):
-        grown = set(core)
-        p0 = int(patch[core[0]])
-        for _ in range(REGION_PAD):
-            grown |= {f for e in list(grown) for v in conn[e] for f in node_el[v] if int(patch[f]) == p0}
-        els = sorted(grown)
+    for i, r in enumerate(raw[:max_regions]):
+        core, els = list(r["core"]), list(r["els"])
+        p0 = r["patch"]
         nodes = {v for e in els for v in conn[e]}
         centre, n, u, hu, hv = frame(X, C, N, A, els, nodes)
         core_nodes = {v for e in core for v in conn[e]}
@@ -615,7 +763,7 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
         q_core = [e for e in core if e < nq]
         worst_min = float(figs["quad"]["min_angle_quad"][q_core].min()) if q_core else None
         worst_max = float(figs["quad"]["max_angle_quad"][q_core].max()) if q_core else None
-        worst_jump = float(jump[core].max())
+        worst_jump = float(jump[core].max()) if core else 0.0
         n_past = int(figs["past"][core].sum())
         near_holes = sorted({rim_of[v] for v in nodes if v in rim_of}, key=lambda s: (s[0], int(s[1:])))
         bend_here = [bends[v] for v in core_nodes if v in bends]
@@ -624,9 +772,22 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
                 "knots": len(knots), "worst_min_angle": worst_min, "worst_max_angle": worst_max,
                 "worst_size_jump": round(worst_jump, 3), "nastran_past": n_past,
                 "bends": len(bend_here), "badness": round(float(bad[core].sum()), 4)}
-        facts = [f"{len(core)} flagged elements ({n_tri} triangles, {len(core) - n_tri} quads) around "
-                 f"{_fmt(centre)} mm, about {2 * hu:.0f} x {2 * hv:.0f} mm; the area a tool would redo has "
-                 f"{len(els)} elements."]
+        kind = r["kind"]
+        what = {"hole": f"The area round hole {r.get('hole')}", "slit": f"The area along slit {r.get('hole')}",
+                "strip": "A narrow strip between two feature lines, taken whole along its length",
+                "panel": "A small panel bounded by feature lines all round, taken whole",
+                "box": "A box laid over the flagged elements on one face, widened until it ends on clean mesh",
+                "junction": "A junction"}[kind]
+        facts = [f"{what}: {len(els)} elements, about {2 * hu:.0f} x {2 * hv:.0f} mm around {_fmt(centre)} mm; "
+                 f"{len(core)} of them flagged ({n_tri} triangles, {len(core) - n_tri} quads)."]
+        if kind == "strip":
+            facts.append(f"The strip is about {r['width_mm']:.1f} mm wide ({r['width_mm'] / med:.1f} elements "
+                         f"across) and {r['length_mm']:.0f} mm long.")
+        if kind == "junction" or len(r["faces"]) > 1:
+            fs = r["faces"]
+            facts.append(f"Spans faces {', '.join(fs[:-1])} and {fs[-1]} across a kept line: the line between "
+                         "them is a feature of the part and must stay a mesh line (a tool that clips to one face "
+                         "redoes only one side).")
         if knots:
             facts.append(f"{len(knots)} knot nodes (inside nodes where "
                          f"{' or '.join(str(x) for x in valences)} elements meet, or a triangle touches).")
@@ -642,7 +803,8 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
             h = next(x for x in holes if x.label == lab)
             if h.kind == "slit":
                 facts.append(f"Touches slit {lab}: a {h.across_mm:.1f} mm tear where the mesh is not joined (free "
-                             "edges inside the part; region tools keep its edges, they cannot close it).")
+                             "edges inside the part). That is a mid-surface defect: region tools keep its edges and "
+                             "cannot close it.")
                 continue
             facts.append(f"Touches hole {lab} ({h.across_mm:.1f} mm across): "
                          + (f"{h.rings} full quad ring{'s' if h.rings != 1 else ''}" if h.rings else
@@ -659,7 +821,8 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
             centre=tuple(float(x) for x in centre), normal=tuple(float(x) for x in n),
             u_dir=tuple(float(x) for x in u), half_u_mm=float(hu), half_v_mm=float(hv),
             measures=meas, facts=facts, holes=near_holes, four_sided=four, sides=sides,
-            signature=signature(X, conn, els), patch=p0))
+            signature=signature(X, conn, els), patch=p0, kind=kind, faces=list(r["faces"])))
+    clusters = raw
 
     # bends as their own list (clustered by shared edges)
     bend_list: list[Bend] = []

@@ -73,6 +73,9 @@ class Model:
     async def __call__(self, *, messages, tools, job_id="", user_id=""):
         self.seen.append(messages)
         name = tools[0]["function"]["name"]
+        if name == "plan":
+            return _reply("plan", {"problems": [{"kind": "panel", "labels": ["R1"], "what": "triangles in a panel"}],
+                                   "order": ["R1", "R9"], "summary": "One tangle."})
         if name == "decide":
             if self.decide is None:
                 raise RuntimeError("down")
@@ -86,7 +89,8 @@ FIX = {"verdict": "fix", "tool": "remesh_free", "args": {"size_mm": 2.0}, "reaso
 
 
 def _run(tools, model, mesh=BAD, **kw):
-    s = L.LoopSettings(budget_s=kw.pop("budget_s", 60.0), keep_pictures=False)
+    s = L.LoopSettings(budget_s=kw.pop("budget_s", 60.0), keep_pictures=False, overview=kw.pop("overview", False),
+                       examples=False)
     return asyncio.run(L.run(mesh, None, geometry="ab" * 12, settings=s, toolbox=tools, call=model, **kw))
 
 
@@ -138,7 +142,7 @@ def test_ok_verdict_leaves_the_area():
 
 def test_the_time_budget_stops_the_loop():
     t = iter([0.0, 100.0, 200.0, 300.0])
-    s = L.LoopSettings(budget_s=50.0, keep_pictures=False)
+    s = L.LoopSettings(budget_s=50.0, keep_pictures=False, overview=False, examples=False)
     r = asyncio.run(L.run(BAD, None, geometry="ab" * 12, settings=s, toolbox=FakeTools(CLEAN),
                           call=Model(FIX), clock=lambda: next(t)))
     assert r.stop == "time budget spent" and r.kept == 0 and not r.log["events"]
@@ -169,3 +173,43 @@ def test_a_second_run_replays_every_decision_and_gives_the_same_mesh(tmp_path):
     assert r2.usage.asked == 0 and r2.usage.replayed == 2
     assert np.array_equal(r1.mesh.xyz, r2.mesh.xyz) and np.array_equal(r1.mesh.quads, r2.mesh.quads)
     assert (tmp_path / "a" / "ai_loop_log.json").exists()
+
+
+def test_the_hook_is_off_by_default_and_never_costs_the_mesh(tmp_path, monkeypatch):
+    rec: dict = {}
+    assert L.HOOK_ON is False
+    assert L.after_mesh(BAD, tmp_path, None, rec) is BAD and rec == {}
+    monkeypatch.setattr(L, "HOOK_ON", True)
+    monkeypatch.setattr(L, "run", None)                  # a broken loop: the mesh still comes back
+    assert L.after_mesh(BAD, tmp_path, None, rec) is BAD and rec["ai_loop"]["ran"] is False
+
+
+def test_the_hook_budget_keeps_time_for_writing(monkeypatch):
+    monkeypatch.setenv("HEXERA_SHELL_RUN_END", "1000")
+    assert L.hook_budget_s(now=900.0) == 40.0
+    assert L.hook_budget_s(now=990.0) == 0.0
+    monkeypatch.delenv("HEXERA_SHELL_RUN_END")
+    assert L.hook_budget_s() == L.HOOK_BUDGET_S
+
+
+def test_a_model_defect_is_sent_back_and_costs_no_tool():
+    tools = FakeTools(CLEAN)
+    r = _run(tools, Model({"verdict": "model_defect", "defect": "a tear along the rib", "reason": "slit", "sure": True}))
+    assert tools.calls == [] and r.kept == 0
+    assert r.log["send_back"][0]["defect"] == "a tear along the rib"
+    assert r.log["events"][0]["outcome"] == "sent back to the mid-surface stage"
+
+
+def test_a_wanted_tool_is_logged():
+    tools = FakeTools(CLEAN)
+    r = _run(tools, Model({"verdict": "need_tool", "wanted": "one row along the strip", "reason": "x", "sure": True}))
+    assert tools.calls == [] and r.log["wanted_tools"][0]["wanted"] == "one row along the strip"
+
+
+def test_the_overview_plan_is_kept_and_handed_to_each_decision():
+    model = Model(FIX, "better")
+    r = _run(FakeTools(CLEAN), model, overview=True)
+    assert r.log["plan"]["order"] == ["R1"] and r.log["plan"]["problems"][0]["labels"] == ["R1"]
+    decide_text = model.seen[1][1]["content"][0]["text"]
+    assert "The plan for the whole part: One tangle." in decide_text
+    assert r.kept == 1

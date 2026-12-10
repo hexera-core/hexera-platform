@@ -57,7 +57,32 @@ def _h(text: str, n: int = 16) -> str:
 
 
 def prompt_text(name: str) -> str:
-    return (_PROMPTS / f"{name}.txt").read_text(encoding="utf-8")
+    """A prompt with THE STANDARD (standard.txt) put in where it says {standard}."""
+    text = (_PROMPTS / f"{name}.txt").read_text(encoding="utf-8")
+    if "{standard}" in text:
+        text = text.replace("{standard}", (_PROMPTS / "standard.txt").read_text(encoding="utf-8").strip())
+    return text
+
+
+#: the reference sheets (labelled good and bad examples, drawn like the pictures judged): prompts/shell_ai_loop/
+#: examples/sheet_*.png, built from our own test shapes and synthetic cases (never customer parts)
+EXAMPLES_DIR = _PROMPTS / "examples"
+
+
+def reference_sheets() -> list[bytes]:
+    try:
+        return [p.read_bytes() for p in sorted(EXAMPLES_DIR.glob("sheet_*.png"))]
+    except OSError:
+        return []
+
+
+def _reference_content(on: bool) -> list[dict]:
+    sheets = reference_sheets() if on else []
+    if not sheets:
+        return []
+    return [{"type": "text", "text": "Reference sheet (labelled examples of good and bad meshes, not of this part; "
+                                     "green label = good, red label = bad, each with its reason):"},
+            *[_image(b) for b in sheets]]
 
 
 # ------------------------------------------------------------------------------------------------ the menu
@@ -120,7 +145,7 @@ def decide_schema(menu: dict) -> dict:
         "name": "decide",
         "description": "Your decision for this area: leave it (ok) or redo it with one tool.",
         "parameters": {"type": "object", "properties": {
-            "verdict": {"type": "string", "enum": ["ok", "fix"]},
+            "verdict": {"type": "string", "enum": list(VERDICTS)},
             "tool": {"type": "string", "enum": sorted(menu)},
             "args": {"type": "object", "properties": props,
                      "description": "the tool's own arguments (leave out any you want at its default)"},
@@ -128,9 +153,30 @@ def decide_schema(menu: dict) -> dict:
                                                      "the flagged area",
                     "properties": {"centre_xyz": _VEC3, "u_dir": _VEC3,
                                    "half_u_mm": {"type": "number"}, "half_v_mm": {"type": "number"}}},
+            "defect": {"type": "string", "description": "model_defect only: what is wrong with the mid-surface and "
+                                                        "where, one line"},
+            "wanted": {"type": "string", "description": "need_tool only: the action you would want, one line"},
             "reason": {"type": "string", "description": "one plain sentence"},
             "sure": {"type": "boolean"}},
             "required": ["verdict", "reason", "sure"]}}}
+
+
+#: the four verdicts of a decision
+VERDICTS = ("fix", "ok", "model_defect", "need_tool")
+
+PLAN_SCHEMA = {"type": "function", "function": {
+    "name": "plan",
+    "description": "Your plan for the whole part: the big problems and the order to work on the areas.",
+    "parameters": {"type": "object", "properties": {
+        "problems": {"type": "array", "items": {"type": "object", "properties": {
+            "kind": {"type": "string", "enum": ["model_defect", "narrow_strip", "hole", "junction", "panel",
+                                                "other"]},
+            "labels": {"type": "array", "items": {"type": "string"}},
+            "what": {"type": "string"}}, "required": ["kind", "labels", "what"]}},
+        "order": {"type": "array", "items": {"type": "string"}, "description": "area labels (R1, R2, ...) in "
+                                                                               "the order to work on them"},
+        "summary": {"type": "string", "description": "two plain sentences"}},
+        "required": ["problems", "order", "summary"]}}}
 
 
 JUDGE_SCHEMA = {"type": "function", "function": {
@@ -173,7 +219,7 @@ class Usage:
 
 @dataclass
 class Decision:
-    verdict: str                     # ok | fix
+    verdict: str                     # fix | ok | model_defect | need_tool
     tool: str
     args: dict
     box: dict | None
@@ -182,11 +228,34 @@ class Decision:
     sure: bool = True
     problems: list[str] = field(default_factory=list)
     raw: str = ""
+    defect: str = ""                 # model_defect: what and where, sent back to the mid-surface stage
+    wanted: str = ""                 # need_tool: the action the model would want
 
     def as_dict(self) -> dict:
         return {"verdict": self.verdict, "tool": self.tool, "args": self.args, "box": self.box,
                 "reason": self.reason, "source": self.source, "sure": self.sure, "problems": self.problems,
-                "raw": self.raw[:2000]}
+                "defect": self.defect, "wanted": self.wanted, "raw": self.raw[:2000]}
+
+
+@dataclass
+class Plan:
+    problems: list[dict]
+    order: list[str]
+    summary: str
+    source: str                      # model | record | failed
+
+    def words(self) -> str:
+        if not (self.problems or self.summary):
+            return ""
+        lines = [f"The plan for the whole part: {self.summary}"]
+        for p in self.problems:
+            lines.append(f"- {p.get('kind')}: {', '.join(p.get('labels') or [])}: {p.get('what')}")
+        if self.order:
+            lines.append("Order: " + ", ".join(self.order))
+        return "\n".join(lines)
+
+    def as_dict(self) -> dict:
+        return {"problems": self.problems, "order": self.order, "summary": self.summary, "source": self.source}
 
 
 @dataclass
@@ -248,12 +317,19 @@ def validate(raw: dict, menu: dict, region, hole_labels: set[str]) -> tuple[dict
     """The answer cleaned: {verdict, tool, args, box, reason, sure}, and every problem found (empty: usable)."""
     problems: list[str] = []
     verdict = str(raw.get("verdict", "")).strip().lower()
-    if verdict not in ("ok", "fix"):
-        problems.append(f"verdict {verdict!r} is not ok or fix")
+    if verdict not in VERDICTS:
+        problems.append(f"verdict {verdict!r} is not one of {', '.join(VERDICTS)}")
     reason = " ".join(str(raw.get("reason", "")).split())[:400]
     sure = raw.get("sure")
     sure = bool(sure) if isinstance(sure, bool) else True
-    out = {"verdict": verdict, "tool": "", "args": {}, "box": None, "reason": reason, "sure": sure}
+    out = {"verdict": verdict, "tool": "", "args": {}, "box": None, "reason": reason, "sure": sure,
+           "defect": "", "wanted": ""}
+    if verdict == "model_defect":
+        out["defect"] = " ".join(str(raw.get("defect") or reason).split())[:300]
+    if verdict == "need_tool":
+        out["wanted"] = " ".join(str(raw.get("wanted") or "").split())[:300]
+        if not out["wanted"]:
+            problems.append("need_tool needs the wanted action")
     if verdict != "fix":
         return out, problems
     tool = str(raw.get("tool", "")).strip()
@@ -325,6 +401,11 @@ def validate(raw: dict, menu: dict, region, hole_labels: set[str]) -> tuple[dict
 
 
 def fallback(region, why: str) -> Decision:
+    if getattr(region, "kind", "") == "slit":
+        return Decision(verdict="model_defect", tool="", args={}, box=None, source="fallback", sure=True,
+                        reason=f"code choice (a slit: no region tool closes a tear): {why}",
+                        defect=f"slit {', '.join(region.holes)} near {[round(x, 1) for x in region.centre]}"
+                               " mm: free edges inside the part, the mesh is not joined there")
     tool = FALLBACK_FOUR_SIDED if region.four_sided else FALLBACK_OTHER
     return Decision(verdict="fix", tool=tool, args={}, box=None, source="fallback", sure=True,
                     reason=f"code choice ({'four-sided area' if region.four_sided else 'area not four-sided'}): {why}")
@@ -349,10 +430,12 @@ def _box_words(region) -> str:
 
 
 def decide_messages(*, region, summary_words: str, holes: list, notes: str, history: list[dict],
-                    close_png: bytes, context_png: bytes, menu: dict, geometry: str) -> list[dict]:
+                    close_png: bytes, context_png: bytes, menu: dict, geometry: str, plan: str = "",
+                    examples: bool = False) -> list[dict]:
     system = prompt_text("decide").replace("{tools}", menu_text(menu))
     lines = [key_line(geometry=geometry, region_sig=region.signature, menu=menu, prompt="decide"),
              f"The whole mesh: {summary_words}",
+             *([plan] if plan else []),
              f"Area {region.label}:", *[f"- {f}" for f in region.facts], _box_words(region)]
     near = [h for h in holes if h.label in set(region.holes)]
     for h in near:
@@ -371,6 +454,7 @@ def decide_messages(*, region, summary_words: str, holes: list, notes: str, hist
         content.append(_image(close_png))
     if context_png:
         content.append(_image(context_png))
+    content.extend(_reference_content(examples))
     return [{"role": "system", "content": system}, {"role": "user", "content": content}]
 
 
@@ -381,11 +465,11 @@ def _default_call() -> Call:
 
 async def decide(*, region, summary_words: str, holes: list, notes: str, history: list[dict], close_png: bytes,
                  context_png: bytes, menu: dict, geometry: str, usage: Usage, job_id: str = "", user_id: str = "",
-                 call: Call | None = None) -> Decision:
+                 call: Call | None = None, plan: str = "", examples: bool = False) -> Decision:
     """AILOOP-3: the model's decision for one region, validated; the code fallback when it is not usable."""
     messages = decide_messages(region=region, summary_words=summary_words, holes=holes, notes=notes,
                                history=history, close_png=close_png, context_png=context_png, menu=menu,
-                               geometry=geometry)
+                               geometry=geometry, plan=plan, examples=examples)
     try:
         r = await (call or _default_call())(messages=messages, tools=[decide_schema(menu)], job_id=job_id,
                                             user_id=user_id)
@@ -409,12 +493,13 @@ async def decide(*, region, summary_words: str, holes: list, notes: str, history
         d.raw = text
         return d
     return Decision(verdict=clean["verdict"], tool=clean["tool"], args=clean["args"], box=clean["box"],
-                    reason=clean["reason"], source=source, sure=True, raw=text)
+                    reason=clean["reason"], source=source, sure=True, raw=text, defect=clean["defect"],
+                    wanted=clean["wanted"])
 
 
 async def judge(*, before_after_png: bytes, figures_before: dict, figures_after: dict, notes: str, region_sig: str,
                 geometry: str, menu: dict, usage: Usage, tool: str, job_id: str = "", user_id: str = "",
-                call: Call | None = None) -> Judgement:
+                call: Call | None = None, examples: bool = False) -> Judgement:
     """AILOOP-4: the second look. No usable answer is "worse" (the edit is undone)."""
     text = "\n".join([
         key_line(geometry=geometry, region_sig=region_sig, menu=menu, prompt="judge"),
@@ -425,6 +510,7 @@ async def judge(*, before_after_png: bytes, figures_before: dict, figures_after:
     content: list[dict] = [{"type": "text", "text": text}]
     if before_after_png:
         content.append(_image(before_after_png))
+    content.extend(_reference_content(examples))
     messages = [{"role": "system", "content": prompt_text("judge")}, {"role": "user", "content": content}]
     try:
         r = await (call or _default_call())(messages=messages, tools=[JUDGE_SCHEMA], job_id=job_id, user_id=user_id)
@@ -437,3 +523,40 @@ async def judge(*, before_after_png: bytes, figures_before: dict, figures_after:
     if v not in ("better", "same", "worse"):
         return Judgement("worse", "no usable second look, so the edit is not kept", "failed")
     return Judgement(v, " ".join(str((raw or {}).get("reason", "")).split())[:400], source)
+
+
+async def plan(*, views: list[bytes], summary_words: str, regions: list, holes: list, notes: str, geometry: str,
+               menu: dict, usage: Usage, job_id: str = "", user_id: str = "", call: Call | None = None) -> Plan:
+    """AILOOP-9: the overview pass. One call: the whole part from several directions with every area, hole and
+    slit labelled, and the finder's summary; the model names the big problems and the order to work on the areas.
+    No usable answer is an empty plan (the areas are then worked on worst first)."""
+    lines = [key_line(geometry=geometry, region_sig="overview", menu=menu, prompt="overview"),
+             f"The whole mesh: {summary_words}", "The labelled areas:"]
+    for r in regions:
+        lines.append(f"- {r.label} ({r.kind}): {r.facts[0] if r.facts else ''}")
+    for h in holes:
+        what = "slit" if getattr(h, "kind", "hole") == "slit" else "hole"
+        lines.append(f"- {h.label} ({what}): {h.across_mm:.1f} mm across, rings {h.state}, {h.trias_near} triangles "
+                     "near it")
+    lines.append("The user's notes about the mesh: " + (notes.strip() if notes and notes.strip() else "(none)"))
+    content: list[dict] = [{"type": "text", "text": "\n".join(lines)}, *[_image(v) for v in views if v]]
+    messages = [{"role": "system", "content": prompt_text("overview")}, {"role": "user", "content": content}]
+    try:
+        r = await (call or _default_call())(messages=messages, tools=[PLAN_SCHEMA], job_id=job_id, user_id=user_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("shell AI loop: the overview call failed: %s", exc)
+        r = None
+    source = usage.add(r)
+    raw, _text = _answer(r, "plan")
+    if not isinstance(raw, dict):
+        return Plan([], [], "", "failed")
+    known = {x.label for x in regions} | {h.label for h in holes}
+    probs = []
+    for p in raw.get("problems") or []:
+        if isinstance(p, dict):
+            probs.append({"kind": str(p.get("kind", "other")),
+                          "labels": [str(x) for x in (p.get("labels") or []) if str(x) in known],
+                          "what": " ".join(str(p.get("what", "")).split())[:300]})
+    order = [str(x) for x in (raw.get("order") or []) if str(x) in {x.label for x in regions}]
+    order = list(dict.fromkeys(order))
+    return Plan(probs, order, " ".join(str(raw.get("summary", "")).split())[:600], source)

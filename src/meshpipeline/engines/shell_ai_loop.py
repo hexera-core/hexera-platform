@@ -49,6 +49,8 @@ logger = logging.getLogger(__name__)
 RULE_KEEP = "AILOOP-5"
 RULE_LOOP = "AILOOP-6"
 RULE_RECORD = "AILOOP-7"
+RULE_PLAN = "AILOOP-9"
+RULE_ASIDE = "AILOOP-10"
 
 
 @dataclass
@@ -61,6 +63,8 @@ class LoopSettings:
     gap_share: float = 0.05          # ... or this share of the median element size, whichever is larger
     feature_deg: float = F.FEATURE_DEG   # a turn between neighbours above this inside the redone area is a crease
     second_look: bool = True         # ask the vision model before|after (off: the measures alone decide)
+    overview: bool = True            # AILOOP-9: one look at the whole part first, for the plan and the order
+    examples: bool = True            # show the model the reference sheets (labelled good and bad examples)
     keep_pictures: bool = True       # write the pictures next to the log
 
 
@@ -300,6 +304,25 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
     kept = 0
     stop = ""
     n_attempt = 0
+    send_back: list[dict] = []                # AILOOP-10: model defects, for the mid-surface stage
+    wanted: list[dict] = []                   # AILOOP-10: actions the model wanted and no tool can do
+    plan = D.Plan([], [], "", "off")
+    order: dict[str, int] = {}
+    if s.overview and f.regions:
+        views = P.overview_pictures(mesh, f)
+        for k, v in enumerate(views):
+            _write(out / f"overview_{k + 1}.png" if (out and s.keep_pictures) else None, v)
+        plan = await D.plan(views=views, summary_words=F.summary_words(f.summary), regions=f.regions, holes=f.holes,
+                            notes=notes, geometry=geometry, menu=tb.menu, usage=usage, job_id=job_id,
+                            user_id=user_id, call=call)
+        by_label = {r.label: r.signature for r in f.regions}
+        order = {by_label[lab]: i for i, lab in enumerate(plan.order) if lab in by_label}
+        entries.append(_entry(rule=RULE_PLAN, decided="plan", value=plan.order, source=_src_of(plan.source),
+                              inputs={"problems": plan.problems}, words=f"The plan for the part: {plan.summary}"))
+    plan_words = plan.words()
+
+    def _extra() -> dict:
+        return {"plan": plan.as_dict(), "send_back": send_back, "wanted_tools": wanted}
 
     while True:
         if clock() - t0 > s.budget_s:
@@ -315,7 +338,8 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
         if not cands:
             stop = "every flagged area was tried; nothing more could be kept"
             break
-        region = cands[0]
+        # the plan's order first (areas it named, as long as they are still there), then worst first
+        region = min(cands, key=lambda r: (order.get(r.signature, len(order)), -r.score))
         sig = region.signature
         hist = history.setdefault(sig, [])
         median = float(np.median(np.sqrt(np.maximum(F.element_geometry(mesh, F.conn_of(mesh))[2], 1e-300))))
@@ -328,9 +352,27 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
         n_attempt += 1
         dec = await D.decide(region=region, summary_words=F.summary_words(f.summary), holes=f.holes, notes=notes,
                              history=hist, close_png=pics.close, context_png=pics.context, menu=tb.menu,
-                             geometry=geometry, usage=usage, job_id=job_id, user_id=user_id, call=call)
+                             geometry=geometry, usage=usage, job_id=job_id, user_id=user_id, call=call,
+                             plan=plan_words, examples=s.examples)
         ev["decision"] = dec.as_dict()
         src = D.RULE_DECIDE
+        if dec.verdict in ("model_defect", "need_tool"):
+            item = {"region": region.label, "signature": sig, "kind": region.kind, "faces": region.faces,
+                    "centre_mm": [round(x, 2) for x in region.centre], "reason": dec.reason, "source": dec.source}
+            if dec.verdict == "model_defect":
+                send_back.append({**item, "defect": dec.defect})
+                done[sig] = "a mid-surface defect, sent back"
+                ev.update(outcome="sent back to the mid-surface stage", why=dec.defect or dec.reason)
+                words = f"Area {region.label} is a mid-surface defect, sent back: {dec.defect or dec.reason}"
+            else:
+                wanted.append({**item, "wanted": dec.wanted})
+                done[sig] = "needs a tool we lack"
+                ev.update(outcome="needs a tool we lack", why=dec.wanted)
+                words = f"Area {region.label} needs a tool we lack: {dec.wanted}"
+            events.append(ev)
+            entries.append(_entry(rule=RULE_ASIDE, decided="region", value=dec.verdict, source=_src(dec),
+                                  inputs={"region": sig, "facts": region.facts}, words=words))
+            continue
         if dec.verdict == "ok":
             done[sig] = "judged fine as it is"
             ev.update(outcome="left as it is", why=dec.reason)
@@ -377,7 +419,7 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
             verdict = await D.judge(before_after_png=ba, figures_before=checks.numbers.get("area_before", {}),
                                     figures_after=checks.numbers.get("area_after", {}), notes=notes,
                                     region_sig=sig, geometry=geometry, menu=tb.menu, usage=usage, tool=dec.tool,
-                                    job_id=job_id, user_id=user_id, call=call)
+                                    job_id=job_id, user_id=user_id, call=call, examples=s.examples)
             ev["second_look"] = {"verdict": verdict.verdict, "reason": verdict.reason, "source": verdict.source}
         # a second look that could not be had (the model is down) leaves the decision to the measures: one
         # outage never stops the loop, and the record says the look was missing
@@ -405,11 +447,12 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
                                       "checks": ev.get("checks"), "second_look": ev.get("second_look")},
                               words=f"Area {region.label}: {dec.tool} {ev['outcome']} - {ev['why']}"))
         if out is not None:
-            _save_log(out, _log(first_summary, f, events, entries, usage, kept, "running", s, clock() - t0))
+            _save_log(out, _log(first_summary, f, events, entries, usage, kept, "running", s, clock() - t0,
+                                _extra()))
 
     final = best[1]
     f_final = f if final is mesh else find(final)
-    log = _log(first_summary, f_final, events, entries, usage, kept, stop, s, clock() - t0)
+    log = _log(first_summary, f_final, events, entries, usage, kept, stop, s, clock() - t0, _extra())
     entries.append(_entry(rule=RULE_LOOP, decided="loop_end", value=stop, source="rule",
                           inputs={"kept": kept, "attempts": n_attempt, "before": first_summary,
                                   "after": f_final.summary},
@@ -423,7 +466,11 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
 
 
 def _src(dec: D.Decision) -> str:
-    return "ai-lever" if dec.source in ("model", "record") else "rule"
+    return _src_of(dec.source)
+
+
+def _src_of(source: str) -> str:
+    return "ai-lever" if source in ("model", "record") else "rule"
 
 
 def _with_halves(mesh: ShellMesh, f: F.Findings, region: F.Region, halves: list) -> F.Findings:
@@ -451,11 +498,11 @@ def _with_halves(mesh: ShellMesh, f: F.Findings, region: F.Region, halves: list)
 
 
 def _log(first: dict, f: F.Findings, events: list, entries: list, usage: D.Usage, kept: int, stop: str,
-         s: LoopSettings, secs: float) -> dict:
+         s: LoopSettings, secs: float, extra: dict) -> dict:
     return {"rule": RULE_RECORD, "before": first, "after": f.summary,
             "before_words": F.summary_words(first), "after_words": F.summary_words(f.summary),
             "kept": kept, "stop": stop, "seconds": round(secs, 1), "settings": dict(s.__dict__),
-            "model": usage.as_dict(), "events": events, "decisions": list(entries)}
+            "model": usage.as_dict(), **extra, "events": events, "decisions": list(entries)}
 
 
 def _save_log(out: Path, log: dict) -> None:
@@ -471,3 +518,63 @@ def _cite(job_id: str, entries: list[dict]) -> None:
     for e in entries:
         DR.cite(job_id, stage=e["stage"], decided=e["decided"], value=e["value"], rule=e["rule"],
                 inputs=e["inputs"], source=e["source"], words=e["words"])
+
+
+# ------------------------------------------------------------------------------------------------ the hook
+#: AILOOP-8: THE HOOK POINT, OFF. engines/shell_run.run calls after_mesh() on the finished shell, before any file is
+#: written; with this False it returns the mesh untouched and does nothing else. Turning it on needs, before any user
+#: run: the job's owner passed in (the decision cache keeps no ownerless round, so without it a second run is not a
+#: replay), the visual reviewer route's budget agreed, and a lab sweep over several part shapes.
+HOOK_ON = False
+#: the most the hook spends, in seconds; less when the shell run's own end (HEXERA_SHELL_RUN_END) is nearer
+HOOK_BUDGET_S = 600.0
+#: seconds kept back before the shell run's end for writing the files
+HOOK_RESERVE_S = 60.0
+RULE_HOOK = "AILOOP-8"
+
+
+def hook_budget_s(now: float | None = None) -> float:
+    """The time the loop may spend: HOOK_BUDGET_S, cut to the shell run's end less HOOK_RESERVE_S when one is set
+    (time left under the shell limit goes to quality passes, never past the limit)."""
+    from meshpipeline.settings.env import optional_env
+    budget = float(HOOK_BUDGET_S)
+    try:
+        end = float(optional_env("HEXERA_SHELL_RUN_END", "") or "nan")
+    except ValueError:
+        end = float("nan")
+    if end == end:
+        budget = min(budget, end - (time.time() if now is None else now) - HOOK_RESERVE_S)
+    return max(0.0, budget)
+
+
+def after_mesh(mesh: ShellMesh, out: Path, requirements: dict | None, rec: dict, *, owner: str = "",
+               job_id: str = "", notes: str = "") -> ShellMesh:
+    """AILOOP-8: the AI fix loop on a finished shell mesh, when HOOK_ON. Never raises; on any failure, or with no
+    time, the mesh comes back as it was. What it did is put in the run record under "ai_loop"."""
+    if not HOOK_ON:
+        return mesh
+    try:
+        import asyncio
+        import hashlib
+        budget = hook_budget_s()
+        if budget <= 0:
+            rec["ai_loop"] = {"ran": False, "why": "no time left under the shell limit"}
+            return mesh
+        brep = Path(out) / "midsurface.brep"
+        cad = None
+        h = hashlib.sha256(np.ascontiguousarray(mesh.xyz).tobytes() + np.ascontiguousarray(mesh.quads).tobytes()
+                           + np.ascontiguousarray(mesh.trias).tobytes())
+        if brep.exists():
+            from meshpipeline.engines.gmsh.shell_region_tools import MidSurface
+            cad = MidSurface(brep)
+            h.update(brep.read_bytes())
+        res = asyncio.run(run(mesh, cad, geometry=h.hexdigest()[:24], notes=notes,
+                              settings=LoopSettings(budget_s=budget), job_id=job_id, user_id=owner,
+                              out_dir=Path(out) / "ai_loop"))
+        rec["ai_loop"] = {"ran": True, "kept": res.kept, "stop": res.stop, "before": res.log.get("before_words"),
+                          "after": res.log.get("after_words"), "model": res.usage.as_dict()}
+        return res.mesh
+    except Exception as exc:  # noqa: BLE001 - the loop never costs the delivered shell
+        logger.warning("shell AI loop: the hook did not run (%s: %s)", type(exc).__name__, str(exc)[:300])
+        rec["ai_loop"] = {"ran": False, "why": f"{type(exc).__name__}"}
+        return mesh

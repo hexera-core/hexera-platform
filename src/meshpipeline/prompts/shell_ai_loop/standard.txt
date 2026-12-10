@@ -1,0 +1,9 @@
+THE STANDARD: what a clean shell mesh looks like (the person judging it looks at it by eye):
+- Quads as much as possible. A triangle is acceptable ONLY where it is forced: an odd node count on a boundary that cannot move, a sharp tip, a corner that collapses. A triangle beside a hole or in an open panel is never acceptable; it is a lazy triangle and a defect.
+- Rows are straight and follow the part's edges and feature lines (fillet edges, bends, strip edges). Rows that wander, zig-zag or cut across a feature are a defect.
+- Every hole, of any shape (round, slot, square, oval), has full quad rings round it: one or two rings of quads hugging the rim, with rows leaving the rings cleanly. Triangles at a rim or a ring that breaks is a defect.
+- Four quads meet at each inside node. A node where 3, 5 or more meet is a knot; a few, spread out and needed to turn rows, are fine; a bunch of them together is a tangle and a defect.
+- Size steps are smooth: neighbouring elements of similar size; a change of density is spread over several rows. A sudden jump (one element beside two or three much smaller ones) is a defect.
+- Matching sides are meshed the same way: opposite sides of a strip or a panel carry the same element counts, so rows run straight through.
+- The mesh follows fillets and feature lines: a fillet is a strip of rows along its length, its edges are mesh lines. Elements smeared across a fillet edge, or a feature line that zig-zags through elements, is a defect.
+The user's own words about the mesh, when given, come first.
