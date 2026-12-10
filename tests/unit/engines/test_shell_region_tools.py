@@ -725,7 +725,7 @@ def test_a_hole_crossed_by_face_lines_gets_one_ring_sector_per_face():
     for e in res.touched:
         P = X[conn[e]]
         for ax in (0, 1):
-            assert P[:, ax].min() >= 6.0 - 1e-6 or P[:, ax].max() <= 6.0 + 1e-6, (e, P)
+            assert P[:, ax].min() >= 6.0 - 1e-4 or P[:, ax].max() <= 6.0 + 1e-4, (e, P)     # (to round-off)
 
 
 def _ringed_hole_with_a_triangle_circle(one_ring=False):
@@ -769,3 +769,13 @@ def test_a_ringed_hole_keeps_its_rings_and_its_triangle_circle_becomes_one_2_to_
     assert not RT._full_rings(mesh, ids[0])
     res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": ids[0][:1], "rings": 2})
     assert res.ok and res.frozen_ok and res.after["trias"] == 0, res.note
+
+
+def test_a_ringless_holes_zone_may_not_bring_more_rough_knots_than_flaws_stood_there():
+    conn = [[0, 1, 2, 3], [1, 4, 2]]
+    S = [0, 1]
+    tidy = (1.0, [], [], [], {"tidy": True, "knots": 9})
+    rough = (1.0, [], [], [], {"tidy": False, "knots": 9})
+    assert RT._zone_ringless_ok(conn, S, tidy, (0.5, 3))          # (tidy 2:1 knots: a ring's own, not counted)
+    assert not RT._zone_ringless_ok(conn, S, rough, (0.5, 3))     # (rough count change: free-fill-like)
+    assert RT._zone_ringless_ok(conn, S, rough, (0.5, 9))

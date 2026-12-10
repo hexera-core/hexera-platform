@@ -4515,10 +4515,14 @@ ZONE_RINGLESS_WORST = 60.0
 ZONE_RINGLESS_SLACK = 15.0
 
 
-def _zone_ringless_ok(conn, S, got) -> bool:
+def _zone_ringless_ok(conn, S, got, old) -> bool:
     """A zone round a hole with no full ring yet is judged only on: no more triangles than the elements it replaces,
     its worst corner (checked once built: _ringless_shape_ok), the limits and the gap rule. Its knots are the
-    structured ones a ring brings (loop corners, 2:1 cells), not counted."""
+    structured ones a ring brings (loop corners, tidy 2:1 cells), not counted - but a rough count change (more than
+    one transition row, 3:1 cells) is free-fill-like: its knots may not outnumber the flaws standing there (old)."""
+    info = got[4]
+    if not info.get("tidy", True) and info.get("knots", 0) > old[1]:
+        return False
     return len(got[3]) <= sum(1 for e in S if len(conn[e]) == 3)
 
 
@@ -4538,7 +4542,7 @@ def _zone_build(mesh, cad, uv, tris, looks, rings: int, n: int, ringless: bool =
     n_worse = 0
     conn0 = _conn(mesh) if ringless else None
     for bad, flaws, old, S, lp, got in looks[:3 * ZONE_BUILT]:
-        if not (_zone_ringless_ok(conn0, S, got) if ringless else _zone_beats(got[4]["look"], flaws, old)):
+        if not (_zone_ringless_ok(conn0, S, got, old) if ringless else _zone_beats(got[4]["look"], flaws, old)):
             n_worse += 1
             continue
         if best is not None and n_worse + 1 > ZONE_BUILT:
