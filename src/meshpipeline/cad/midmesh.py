@@ -813,6 +813,29 @@ def _edge_samples(edge, k: int = 9) -> np.ndarray:
     return np.array([[c.Value(u).X(), c.Value(u).Y(), c.Value(u).Z()] for u in us])
 
 
+def _normal_at(face, x: np.ndarray) -> np.ndarray | None:
+    """A face's unit surface normal at the foot of point x (sign not read), or None."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepLProp import BRepLProp_SLProps
+    from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
+    from OCP.gp import gp_Pnt
+
+    try:
+        pj = GeomAPI_ProjectPointOnSurf(gp_Pnt(*map(float, x)), BRep_Tool.Surface_s(face))
+        if pj.NbPoints() < 1:
+            return None
+        u, v = pj.LowerDistanceParameters()
+        pr = BRepLProp_SLProps(BRepAdaptor_Surface(face, False), u, v, 1, 1e-9)
+        if not pr.IsNormalDefined():
+            return None
+        n = np.array(pr.Normal().Coord())
+        ln = float(np.linalg.norm(n))
+        return n / ln if ln > 0 else None
+    except Exception:  # noqa: BLE001 - no normal there
+        return None
+
+
 def bridge_face(e, e2):
     """MIDMESH-5: the ruled face between two edges across a wall (the wall's section where it runs into a junction),
     its rulings joining like ends; None when it cannot be made or comes out twisted."""
@@ -934,7 +957,17 @@ def _junctions(p: Plan, nb: dict[int, dict[int, float]], step: float) -> None:
             if f is None:
                 p.notes.append(f"a junction of Face_{g + 1} could not be bridged (MIDMESH-5)")
                 continue
-            anchors = {best[1]} | set().union(*(master_of(k) for k in labs))
+            beside = set().union(*(master_of(k) for k in labs)) - {best[1]}
+            mid_e = pe[len(pe) // 2]
+            n_g = _normal_at(p.faces[best[1]], mid_e)
+            ns = [_normal_at(p.faces[m], mid_e) for m in beside]
+            if (not (labs & set(bands)) and n_g is not None and all(v is not None for v in ns)
+                    and all(same_direction(_turn_deg(n_g, v)) or same_direction(_turn_deg(n_g, -v)) for v in ns)):
+                # (MIDMESH-9: a step of one wall across - its sides swap there: the bridge goes onto the partner's
+                # mid-surface, where the wall's middle runs on; the faces beside it read no crossing)
+                anchors = {best[1]}
+            else:
+                anchors = {best[1]} | beside
             # (one step of a wall across is met from both its slave faces: it is bridged once)
             mid = _edge_samples(e).mean(axis=0) * 0.5 + _edge_samples(best[2]).mean(axis=0) * 0.5
             if any(float(np.linalg.norm(mid - m_)) <= reach for m_ in made_at):
@@ -1185,20 +1218,65 @@ def _half(pr: Probes, k: int, x: np.ndarray, uv, n: np.ndarray) -> tuple[np.ndar
     return n, s, r
 
 
+#: MIDMESH-11: the node move in up to MOVE_PROCS forked workers (Linux), MOVE_CHUNK nodes or more each - every node is
+#: read alone, so the result is the same; on the air spring the move took 85 s in one process
+MOVE_PROCS = 8
+MOVE_CHUNK = 1500
+#: ... the workers stopped after MOVE_WAIT_S (then the move is made in one process)
+MOVE_WAIT_S = 300.0
+_MOVE_CTX: list = [None]
+
+
+def _move_part(span: tuple[int, int]):
+    xyz_mm, p, pr = _MOVE_CTX[0]
+    return _move_range(xyz_mm, p, pr, span[0], span[1])
+
+
 def move_nodes(xyz_mm: np.ndarray, p: Plan, pr: Probes | None = None) -> Moved:
     """MIDMESH-3/4: every node of a mesh of the skin moved onto its wall's middle; its wall and R-error. A node on no
     master face (none within ON_WALLS of the wall) stays where it is, counted."""
+    import multiprocessing as mp
+    import os
+
     pr = pr or Probes(p)
+    n = len(xyz_mm)
+    procs = min(MOVE_PROCS, os.cpu_count() or 1, max(1, n // MOVE_CHUNK))
+    parts = None
+    if procs > 1 and "fork" in mp.get_all_start_methods():
+        bounds = np.linspace(0, n, procs * 4 + 1).astype(int)
+        spans = [(int(a), int(b)) for a, b in zip(bounds[:-1], bounds[1:], strict=True) if b > a]
+        _MOVE_CTX[0] = (xyz_mm, p, pr)
+        try:
+            with mp.get_context("fork").Pool(procs) as pool:
+                parts = pool.map_async(_move_part, spans).get(timeout=MOVE_WAIT_S)
+        except Exception:  # noqa: BLE001 - moved here, in one process
+            parts = None
+        finally:
+            _MOVE_CTX[0] = None
+    if parts is None:
+        parts = [_move_range(xyz_mm, p, pr, 0, n)]
+    out = np.concatenate([q[0] for q in parts]) if parts else np.zeros((0, 3))
+    wall = np.concatenate([q[1] for q in parts]) if parts else np.zeros(0)
+    rerr = np.concatenate([q[2] for q in parts]) if parts else np.zeros(0)
+    how = [h for q in parts for h in q[3]]
+    faces_of = [f for q in parts for f in q[4]]
+    counts = {k: how.count(k) for k in ("normal", "corner", "capped", "junction", "none")}
+    return Moved(xyz=out, wall=wall, r_err=rerr, how=how, faces_of=faces_of, counts=counts)
+
+
+def _move_range(xyz_mm: np.ndarray, p: Plan, pr: Probes, lo: int, hi: int):
+    """move_nodes for nodes lo..hi: (xyz, wall, r_err, how, faces_of) of them."""
     mm = p.mm
     on_tol = ON_WALLS * p.t_med / mm
     slack = ON_SLACK * p.t_med / mm
-    n = len(xyz_mm)
-    out = np.array(xyz_mm, dtype=float)
+    n = hi - lo
+    out = np.array(xyz_mm[lo:hi], dtype=float)
     wall = np.full(n, np.nan)
     rerr = np.full(n, np.nan)
     how: list[str] = []
     faces_of: list[list[int]] = []
     masters = sorted(p.master | set(p.bands))
+    xyz_mm = xyz_mm[lo:hi]
     for i in range(n):
         x = xyz_mm[i] / mm
         near = []
@@ -1257,8 +1335,7 @@ def move_nodes(xyz_mm: np.ndarray, p: Plan, pr: Probes | None = None) -> Moved:
                 if math.isfinite(dB):
                     worst = max(worst, abs(dA - dB) / max(dA + dB, 1e-12))
             rerr[i] = worst
-    counts = {k: how.count(k) for k in ("normal", "corner", "capped", "junction", "none")}
-    return Moved(xyz=out, wall=wall, r_err=rerr, how=how, faces_of=faces_of, counts=counts)
+    return out, wall, rerr, how, faces_of
 
 
 def _junction_point(pr: Probes, x: np.ndarray, anchors: set[int]) -> tuple[np.ndarray, float] | None:

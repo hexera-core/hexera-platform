@@ -144,6 +144,13 @@ def _small(q: dict) -> dict:
 #: their neighbours 7-8 times (~290 s) and left a floating strip; on some runs a rung hung past the 15-minute cap
 HUNG_ROUNDS = 3
 HUNG_LADDER: tuple = ()
+#: MIDMESH-11: THE WHOLE RUN FITS THE PRODUCT'S 15 MINUTES. Unless the runner set its own stop (SHMESH-31g), the skin
+#: mesh of every round must end RUN_LIMIT_S after the run started less MOVE_RESERVE_S (the node move, the checks and
+#: the mid-surface after it) - the shell mesher's quality passes and candidates then use only what is left. The air
+#: spring took 961 s: 77 s lost to the hung face, then a skin mesh given its own full 900 s, then an 85 s move
+#: (lab: HEXERA_MIDMESH_RUN_S sets it; 0 is no limit but the mesher's own)
+RUN_LIMIT_S = float(os.environ.get("HEXERA_MIDMESH_RUN_S", "900"))
+MOVE_RESERVE_S = 100.0
 
 
 class _Hung(BaseException):
@@ -217,6 +224,13 @@ def run(workspace: Path | str, path: Path | str, *, mm_per_unit: float = 1.0, re
         hung: list[dict] = []
         shell_run.name_parts, sm.read, surface_run.TWO_SKINS = hooked, read, False
         SA._mesh_shell_child, SA.FACE_LADDER = child, HUNG_LADDER
+        env_was = {k: os.environ.get(k) for k in (SA.SHELL_END_ENV, SA.SHELL_CAP_ENV)}
+        if RUN_LIMIT_S > 0 and env_was[SA.SHELL_END_ENV] is None:
+            # MIDMESH-11: every round's mesh ends before the run's own limit, the move kept time for
+            end = f"{started + RUN_LIMIT_S - MOVE_RESERVE_S:.0f}"
+            os.environ[SA.SHELL_END_ENV] = end
+            if env_was[SA.SHELL_CAP_ENV] is None:
+                os.environ[SA.SHELL_CAP_ENV] = end
         try:
             for _round in range(HUNG_ROUNDS + 1):
                 BRepTools.Write_s(mm.skin(p), str(ws / SKIN))
@@ -241,6 +255,11 @@ def run(workspace: Path | str, path: Path | str, *, mm_per_unit: float = 1.0, re
         finally:
             shell_run.name_parts, sm.read, surface_run.TWO_SKINS = orig_name, orig_read, orig_two
             SA._mesh_shell_child, SA.FACE_LADDER = orig_child, orig_ladder
+            for k_, v_ in env_was.items():
+                if v_ is None:
+                    os.environ.pop(k_, None)
+                else:
+                    os.environ[k_] = v_
         if hung:
             rec["hung"] = hung
             rec["plan"] = p.summary()

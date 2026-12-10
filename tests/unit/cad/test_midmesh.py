@@ -180,6 +180,11 @@ def test_a_face_that_hung_the_mesher_is_meshed_from_the_other_side_and_bridged()
     assert mm.set_aside(p, {k}) == [k]
     assert k not in p.master and other in p.master and len(p.master) == 2
     assert p.bridges == 1 and p.counts["hung_swapped"] == 1
+    # the step's bridge goes onto the partner's mid-surface: its nodes move half the wall, to z = 1.5
+    assert list(p.bands.values()) == [{other}]
+    b = next(iter(p.bands))
+    moved = mm.move_nodes(np.array([[50.0, 20.0, 0.4], [50.0, 20.0, 2.6]]), p)
+    assert moved.how == ["junction", "junction"] and np.allclose(moved.xyz[:, 2], 1.5, atol=1e-6), (b, moved)
     assert mm.set_aside(p, {other}) == []            # its partner hung too: the hung face is not put back
     assert other in p.master
 
