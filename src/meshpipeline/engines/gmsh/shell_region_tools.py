@@ -2240,6 +2240,8 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
                 return got
             else:
                 panel_why = "the panel's grid left more elements past Nastran's limits"
+    if args.get("panel_only", False):
+        return ToolResult(False, mesh, note="the panel's grid was refused: " + (panel_why or "it was not tried"))
     res = _hole_rings_local(mesh, cad, rim, rings, args)
     if panel_why:
         res.note += f" (the small zone only - the whole panel could not be laid as one grid: {panel_why})"
@@ -2749,6 +2751,8 @@ def _collar_relax(G: np.ndarray, targets: dict, removed: set, Nu: int, Nv: int, 
     return {k: G[k] + (U[k] if k in held else u[k]) for k in order}
 
 
+
+
 #: the washer's count by the hole's size (the floors read off a commercial mesher's real deck): pi x its diameter
 #: over the panel's cell size, rounded up to even, never under WASHER_BOLT_COUNT round a bolt hole - under
 #: WASHER_BOLT_MM across - nor WASHER_BIG_MIN round a bigger one
@@ -2760,6 +2764,10 @@ WASHER_BIG_MIN = 18
 WASHER_BOLT_WIDTH = 0.25
 #: ... a washer in two layers only where each layer's cells are no thinner than 1 : this (else one layer, told)
 WASHER_LAYER_THIN = 3.0
+#: ... a round hole's washer: its outer edge a rounded square (superellipse of this exponent; 2: a circle) squared to
+#: the grid's lines - the washer as wide as asked where the section lines leave it, a little wider at the diagonals -
+#: so the grid has less to bend to meet it
+WASHER_SQUARE = 2.6
 
 
 def _washer_count(d: float, h: float) -> int:
@@ -2810,6 +2818,10 @@ def _washer_options(G: np.ndarray, P: np.ndarray, Nu: int, Nv: int, fixed, wrap:
     i_, j_ = min(max(int(cu), 0), Nu - 1), min(max(int(cv), 0), Nv - 1)
     h0 = 0.5 * float(np.linalg.norm(G[i_ + 1, j_] - G[i_, j_]) + np.linalg.norm(G[i_, j_ + 1] - G[i_, j_]))
     d = L / math.pi
+    # (the grid's own directions at the hole, for a round washer's rounded square)
+    ax_u = G[i_ + 1, j_] - G[i_, j_]
+    ax_u = ax_u / max(float(np.linalg.norm(ax_u)), 1e-300)
+    ax_v = np.array([-ax_u[1], ax_u[0]])
     n_rule = max(4, 2 * int(round(float(n_user) / 2))) if n_user else _washer_count(d, h0)
     # (a count up to the washer's outer circle over the panel's cell size where the rule's own folds the grid - a
     # big hole in small cells)
@@ -2850,11 +2862,21 @@ def _washer_options(G: np.ndarray, P: np.ndarray, Nu: int, Nv: int, fixed, wrap:
                     Rp = _dense_at(D, dl, st)
                     if rnd:
                         nrm = Rp - c
+                        if WASHER_SQUARE != 2.0:
+                            # (each outer node on its radial line, out to the rounded square |x|^p + |y|^p = R^p in
+                            # the grid's own directions)
+                            R0 = float(np.mean(np.linalg.norm(nrm, axis=1))) + w
+                            q_ = nrm / np.maximum(np.linalg.norm(nrm, axis=1), 1e-300)[:, None]
+                            cu_, cv_ = np.abs(q_ @ ax_u), np.abs(q_ @ ax_v)
+                            sq = (cu_ ** WASHER_SQUARE + cv_ ** WASHER_SQUARE) ** (-1.0 / WASHER_SQUARE)
+                            Wsq = c + q_ * (R0 * sq)[:, None]
                     else:
                         tg = _dense_at(D, dl, st + 0.25 * L / n) - _dense_at(D, dl, st - 0.25 * L / n)
                         nrm = np.column_stack([tg[:, 1], -tg[:, 0]])
                     nrm = nrm / np.maximum(np.linalg.norm(nrm, axis=1), 1e-300)[:, None]
                     Wo = Rp + w * nrm
+                    if rnd and WASHER_SQUARE != 2.0:
+                        Wo = Wsq
                     Wo[fx] = B[fx]
                     # (how far the box's nodes are from a plain scaling of the washer's outer nodes about the hole's
                     # middle: an even swell of the grid round the hole reads clean, a lop-sided pull does not)
@@ -5812,6 +5834,9 @@ REGION_TOOLS: dict[str, dict] = {
                  "ring_width_mm": {"type": "float | None", "default": None, "range": "> 0",
                                    "about": "width of each ring (default: the rim's own spacing; a washer: a quarter "
                                             "of a bolt hole's diameter, a cell per layer round a bigger hole)"},
+                 "panel_only": {"type": "bool", "default": False,
+                                "about": "only the whole panel's grid with its washers - why not, when it is refused "
+                                         "(no fallback to a zone round the hole)"},
                  "washer_layers": {"type": "int", "default": 1, "range": "1-2",
                                    "about": "the washer (one ring, rings=1) in this many even concentric layers"},
                  "rim_count": {"type": "int | None", "default": None,
