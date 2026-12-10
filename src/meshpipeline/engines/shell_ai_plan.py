@@ -680,20 +680,30 @@ def keep_best(base: dict, tries: list[dict]) -> tuple[dict, str]:
     better (or same with better figures). Of those: better look first, then good by eye, then the figures."""
     m0 = base["measures"]
     ok = []
+    out: list[str] = []
     for i, t in enumerate(tries):
         m = t.get("measures")
+        lab = t.get("label", f"plan {i + 1}")
         if not m:
+            out.append(f"{lab}: not measured")
             continue
-        if m["past"] > m0["past"] or len(m["holes_without_rings"]) > len(m0["holes_without_rings"]):
+        if m["past"] > m0["past"]:
+            out.append(f"{lab}: more elements past Nastran's limits")
+            continue
+        if len(m["holes_without_rings"]) > len(m0["holes_without_rings"]):
+            out.append(f"{lab}: more holes without a full ring "
+                       f"({len(m['holes_without_rings'])} against {len(m0['holes_without_rings'])})")
             continue
         if _soft(m) > 1.1 * _soft(m0) + 2.0:
+            out.append(f"{lab}: more triangles, knots and size jumps")
             continue
         v = t.get("verdict")
         if v == "better" or (v == "same" and _soft(m) < _soft(m0)):
             ok.append((0 if v == "better" else 1, 0 if t.get("good") else 1, _soft(m), i, t))
+        else:
+            out.append(f"{lab}: the model's look said {v or 'nothing'}")
     if not ok:
-        return base, ("no plan mesh was better than the mesh with no plan by both the figures and the look"
-                      if tries else "no plan mesh was made")
+        return base, (("the mesh with no plan is kept: " + "; ".join(out)) if tries else "no plan mesh was made")
     ok.sort(key=lambda x: x[:4])
     best = ok[0][4]
     return best, (f"{best['label']}: the model's look said {best.get('verdict')}"
