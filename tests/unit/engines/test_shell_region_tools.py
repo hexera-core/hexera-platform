@@ -453,9 +453,10 @@ def test_hole_zone_lays_one_o_grid_from_the_rim_out_to_a_loop_of_the_panels_rows
     for fan in (False, True):
         mesh, r0 = _round_hole_plate(fan_rows=fan)
         res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
-                            {"hole": [r0], "rings": 2})
-        assert res.ok and res.frozen_ok and "hole zone" in res.note, res.note
-        assert res.after["trias"] == 0 and "2 ring(s)" in res.note, res.note
+                            {"hole": [r0]})
+        # (the whole plate is the hole's panel: laid as one grid, the hole in a box of it - or, failing that, a zone)
+        assert res.ok and res.frozen_ok and ("whole panel" in res.note or "hole zone" in res.note), res.note
+        assert res.after["trias"] == 0 and ("1 ring(s)" in res.note or "one ring" in res.note), res.note
         assert res.limits_after["past"] <= res.limits_before["past"], res.note
         # (the rim's count comes from the hole - 8.2 mm round, 1 mm elements - or from the box of the panel's rows it
         # sits in (6 x 6, as a hand-made mesh would), never from a far loop)
@@ -468,13 +469,14 @@ def test_hole_zone_lays_one_o_grid_from_the_rim_out_to_a_loop_of_the_panels_rows
         loops = sorted(RT._loops(conn, frozenset(tch)),
                        key=lambda lp: float(np.mean(np.linalg.norm(res.mesh.xyz[lp] - cz, axis=1))))
         hole, edge = set(loops[0]), loops[-1]
-        # (the two rings round the hole: all quads, no knot - any count change lies further out, next to the loop)
+        # (the washer and the row past it: all quads, no knot - no 2:1 cell within two rows of the washer)
         r1 = {e for e in tch if set(conn[e]) & hole}
         n1 = {v for e in r1 for v in conn[e]} - hole
         r2 = {e for e in tch if set(conn[e]) & n1} - r1
         n2 = {v for e in r2 for v in conn[e]} - hole - set(edge)
         assert all(len(conn[e]) == 4 for e in r1 | r2), res.note
-        assert all(len(ne[v]) == 4 for v in n1 | n2 if v not in edge), res.note
+        # (only the box's four corners - an O-grid's own - without four elements round them)
+        assert sum(1 for v in n1 | n2 if v not in edge and len(ne[v]) != 4) <= 4, res.note
         if "one O-grid" in res.note:
             assert RT._zone_knots(res.mesh, res.touched) == 0, res.note
             # (every node on the zone's edge, but the four corners, keeps four elements round it: the rows run on)
@@ -779,3 +781,94 @@ def test_a_ringless_holes_zone_may_not_bring_more_rough_knots_than_flaws_stood_t
     assert RT._zone_ringless_ok(conn, S, tidy, (0.5, 3))          # (tidy 2:1 knots: a ring's own, not counted)
     assert not RT._zone_ringless_ok(conn, S, rough, (0.5, 3))     # (rough count change: free-fill-like)
     assert RT._zone_ringless_ok(conn, S, rough, (0.5, 9))
+
+
+def _holes_plate(nx, ny, holes, h=1.0):
+    """An nx-by-ny plate of h mm quads with round holes (cx, cy, r, rim nodes), the cells near each cut out and the
+    gap filled with triangles (a knotty start); returns (mesh, first rim node of each hole)."""
+    from matplotlib.path import Path as MP
+    from scipy.spatial import Delaunay
+    W, H = nx * h, ny * h
+    X = np.asarray([(i * h, j * h, 0.0) for j in range(ny + 1) for i in range(nx + 1)], dtype=float)
+    Q = [[j * (nx + 1) + i, j * (nx + 1) + i + 1, (j + 1) * (nx + 1) + i + 1, (j + 1) * (nx + 1) + i]
+         for j in range(ny) for i in range(nx)]
+    cq = np.asarray([X[q].mean(axis=0) for q in Q])
+    keep = [Q[i] for i in range(len(Q)) if all(np.linalg.norm(cq[i, :2] - (cx, cy)) >= r + 0.9 * h
+                                               for cx, cy, r, _n in holes)]
+    xyz, firsts = X, []
+    for cx, cy, r, nr in holes:
+        firsts.append(len(xyz))
+        xyz = np.vstack([xyz, [(cx + r * np.cos(a), cy + r * np.sin(a), 0.0)
+                               for a in np.linspace(0, 2 * np.pi, nr, endpoint=False)]])
+    used = sorted({v for q in keep for v in q})
+    cand = [v for v in used if any(np.linalg.norm(X[v, :2] - (cx, cy)) < r + 2.5 * h for cx, cy, r, _n in holes)]
+    cand += list(range(len(X), len(xyz)))
+    pts = xyz[cand][:, :2]
+    polys = [X[q][:, :2] for q in keep]
+    T = []
+    for t in Delaunay(pts).simplices:
+        cc = pts[t].mean(axis=0)
+        if any(np.linalg.norm(cc - (cx, cy)) < r for cx, cy, r, _n in holes) or any(
+                MP(p).contains_point(cc) for p in polys if np.linalg.norm(p.mean(axis=0) - cc) < 1.5 * h):
+            continue
+        T.append([cand[k] for k in t])
+    assert W > 0 and H > 0
+    k = len(keep) + len(T)
+    return ShellMesh(xyz=xyz, quads=np.asarray(keep), trias=np.asarray(T), wall=np.full(k, 1.0), mid=["M"] * k,
+                     part=["P"] * k), firsts
+
+
+def _grid_check(res, n_holes):
+    """The panel's grid: all quads; off the panel's edge and the rims, every node has four elements round it but
+    each box's four corners (five)."""
+    conn = RT._conn(res.mesh)
+    ne = RT._node_elems(conn)
+    free = {v for lp in RT._loops(conn, frozenset(range(len(conn)))) for v in lp}
+    odd = [v for v in ne if v not in free and len(ne[v]) != 4]
+    assert len(res.mesh.trias) == 0, res.note
+    assert len(odd) == 4 * n_holes and all(len(ne[v]) == 5 for v in odd), res.note
+    return conn, ne, free
+
+
+def test_one_hole_takes_one_washer_in_a_box_of_the_whole_panels_grid():
+    mesh, (r0,) = _holes_plate(25, 15, [(12.5, 7.5, 1.6, 30)])
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": [r0]})
+    assert res.ok and res.frozen_ok and "whole panel" in res.note and "one ring" in res.note, res.note
+    assert res.limits_after["past"] <= res.limits_before["past"], res.note
+    conn, ne, free = _grid_check(res, 1)
+    # (ONE ring: the elements on the rim are the washer; its rim count from the panel - a 3.2 mm hole in 1 mm cells
+    # sits in a box of 3 to 5 cells a side, 12 to 20 on the rim, not the 30 slivers it had)
+    X = res.mesh.xyz
+    rim = min(RT._loops(conn, frozenset(range(len(conn)))), key=len)
+    assert len(rim) in (12, 16, 20), res.note
+    washer = {e for v in rim for e in ne[v]}
+    assert len(washer) == len(rim)
+    # (its cells about the panel's size: spokes 0.5 to 1.8 elements long, rim spacing near half an element or more)
+    spokes = [np.linalg.norm(X[a] - X[b]) for e in washer for a, b in zip(conn[e], conn[e][1:] + conn[e][:1])
+              if (a in rim) != (b in rim)]
+    assert 0.5 <= min(spokes) and max(spokes) <= 1.8, (min(spokes), max(spokes))
+    assert np.mean(np.linalg.norm(X[rim] - np.roll(X[rim], 1, axis=0), axis=1)) >= 0.45
+    # (the rows straight: away from the box the panel's own lines stay where they were, on x = i and y = j)
+    far = [v for v in ne if v not in free and np.linalg.norm(X[v, :2] - (12.5, 7.5)) > 7]
+    assert far and max(min(abs(X[v, 0] - round(X[v, 0])), abs(X[v, 1] - round(X[v, 1]))) for v in far) < 0.15
+
+
+def test_every_hole_of_the_panel_sits_in_a_box_of_the_same_grid():
+    mesh, firsts = _holes_plate(25, 15, [(5.5, 7.5, 1.2, 20), (12.5, 7.0, 0.8, 14), (19.5, 8.5, 2.0, 36)])
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings", {"hole": [firsts[1]]})
+    assert res.ok and res.frozen_ok and "3 hole(s)" in res.note, res.note
+    _grid_check(res, 3)
+
+
+def test_a_box_takes_the_panels_size_and_four_corners_are_found():
+    assert RT._box_cells(1.3, 1.0) == 2                 # (a hand-made washer: 8 on the rim, a 2 x 2 box)
+    assert RT._box_cells(5.0, 1.0) in (6, 7)
+    assert RT._box_cells(0.4, 1.0) == 1
+    sq = np.asarray([(x, 0.0) for x in range(10)] + [(10.0, y) for y in range(6)] + [(x, 6.0) for x in range(10, 0, -1)]
+                    + [(0.0, y) for y in range(6, 0, -1)], dtype=float)
+    cs = RT._panel_corners(sq)
+    assert cs is not None and [tuple(sq[k]) for k in cs] == [(0, 0), (10, 0), (10, 6), (0, 6)]
+    ell = np.asarray([(x, 0.0) for x in range(10)] + [(10.0, y) for y in range(3)] + [(x, 3.0) for x in range(10, 4, -1)]
+                     + [(5.0, y) for y in range(3, 6)] + [(x, 6.0) for x in range(5, 0, -1)]
+                     + [(0.0, y) for y in range(6, 0, -1)], dtype=float)
+    assert RT._panel_corners(ell) is None                # (an L: not four-sided)

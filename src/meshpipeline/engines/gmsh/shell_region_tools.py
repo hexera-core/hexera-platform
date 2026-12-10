@@ -2211,9 +2211,31 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
     rim = _hole_loop(mesh, args["hole"])
     if rim is None:
         return ToolResult(False, mesh, note="no hole rim (free edge) runs through those nodes")
-    rings = int(args.get("rings", 2))
+    # (one ring - the washer - unless more are asked for)
+    rings = int(args.get("rings", 1))
     if not 1 <= rings <= 6:
         return ToolResult(False, mesh, note="rings must be 1 to 6")
+    panel_why = ""
+    if (rings == 1 and args.get("o_grid", True) and not args.get("ring_width_mm") and args.get("zone", True)
+            and args.get("panel", True) and cad is not None and hasattr(cad, "faces_at")):
+        # (first the whole panel as one grid, every hole of it in a box of the grid with one ring)
+        got = _panel_grid(mesh, cad, rim, args)
+        if isinstance(got, str):
+            panel_why = got
+        elif not got.frozen_ok:
+            panel_why = "the panel's grid moved a node of the panel's edge"
+        elif _limits(got.mesh)["past"] <= _limits(mesh)["past"] or args.get("allow_more_past", False):
+            return got
+        else:
+            panel_why = "the panel's grid left more elements past Nastran's limits"
+    res = _hole_rings_local(mesh, cad, rim, rings, args)
+    if panel_why:
+        res.note += f" (the small zone only - the whole panel could not be laid as one grid: {panel_why})"
+    return res
+
+
+def _hole_rings_local(mesh, cad, rim: list[int], rings: int, args) -> ToolResult:
+    """The hole's rings laid in a zone round it only (the whole panel's grid did not fit)."""
     X = mesh.xyz
     R = X[rim]
     spacing = float(np.mean(np.linalg.norm(np.roll(R, -1, axis=0) - R, axis=1)))
@@ -2344,6 +2366,361 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
         best[1].note += o_note
         return best[1]
     return ToolResult(False, mesh, note=why + "; nothing changed" + o_note)
+
+
+# ------------------------------------------------------------------------------------------------ whole-panel grid
+#: the whole-panel grid (the reference layout): the hole's panel - its face part out to the feature lines or free
+#: edges round it - of fewer than PANEL_MAX elements is laid again whole as one grid
+PANEL_MAX = 4000
+#: ... a node of the panel's outer loop turning at least this much (degrees, flat; over up to three edges each way, so
+#: a rounded corner counts) is one of its four corners
+PANEL_CORNER_DEG = 50.0
+#: ... a fifth turn this sharp, or a turn inwards this sharp, and the panel is not four-sided
+PANEL_FIFTH_DEG = 60.0
+#: ... the grid's own nodes smoothed this many rounds, each to the middle of its neighbours (edge and rims stay):
+#: enough to open the washers up and bend the lines gently round them, few enough to keep the rows straight
+PANEL_SMOOTH = 12
+#: ... a hole's box leaves at least this share of a cell between the hole and each of its sides
+PANEL_BOX_ROOM = 0.15
+
+
+def _flat_area(P: np.ndarray) -> float:
+    return 0.5 * float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1]))
+
+
+def _panel_corners(O: np.ndarray) -> list[int] | None:
+    """A flat closed loop's (counter-clockwise) four corners for a grid: its sharpest left turns (each measured over
+    one to three edges each way, so a rounded corner counts), at least PANEL_CORNER_DEG and four nodes apart;
+    positions in loop order. None when it has fewer, a fifth of PANEL_FIFTH_DEG or a turn inwards that sharp."""
+    n = len(O)
+    if n < 8:
+        return None
+    turn = np.full(n, -360.0)
+    for w in (1, 2, 3):
+        a = O - np.roll(O, w, axis=0)
+        b = np.roll(O, -w, axis=0) - O
+        t = np.degrees(np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], np.sum(a * b, axis=1)))
+        if w == 1 and float(-t.min()) >= PANEL_FIFTH_DEG:
+            return None
+        turn = np.maximum(turn, t)
+    chosen: list[int] = []
+    for k in np.argsort(-turn, kind="stable").tolist():
+        if turn[k] < PANEL_CORNER_DEG:
+            break
+        if all(min(abs(k - j), n - abs(k - j)) > 3 for j in chosen):
+            chosen.append(k)
+    if len(chosen) < 4 or (len(chosen) > 4 and turn[chosen[4]] >= PANEL_FIFTH_DEG):
+        return None
+    return sorted(chosen[:4])
+
+
+def _grid_locate(G: np.ndarray, Q: np.ndarray) -> np.ndarray | None:
+    """Points Q (flat) as fractional grid indices (i + s, j + t) of the grid G (nu + 1, nv + 1, 2), through the cell
+    (two triangles) each lies in; None when one lies in none."""
+    from scipy.spatial import cKDTree
+    nv = G.shape[1] - 1
+    C = 0.25 * (G[:-1, :-1] + G[1:, :-1] + G[1:, 1:] + G[:-1, 1:]).reshape(-1, 2)
+    tree = cKDTree(C)
+    out = np.zeros((len(Q), 2))
+    for q_i, q in enumerate(Q):
+        found = None
+        for c in np.atleast_1d(tree.query(q, k=min(12, len(C)))[1]).tolist():
+            i, j = divmod(int(c), nv)
+            p00, p10, p11, p01 = G[i, j], G[i + 1, j], G[i + 1, j + 1], G[i, j + 1]
+            for (a, b, cc), conv in (((p00, p10, p11), 0), ((p00, p11, p01), 1)):
+                M = np.array([b - a, cc - a]).T
+                try:
+                    l1, l2 = np.linalg.solve(M, q - a)
+                except np.linalg.LinAlgError:
+                    continue
+                if min(l1, l2, 1 - l1 - l2) >= -1e-9:
+                    found = (i + l1 + l2, j + l2) if conv == 0 else (i + l1, j + l1 + l2)
+                    break
+            if found:
+                break
+        if found is None:
+            return None
+        out[q_i] = found
+    return out
+
+
+def _panel_grid(mesh, cad, rim: list[int], args) -> ToolResult | str:
+    """The WHOLE-PANEL grid (the founder's layout): the hole's panel - its face part, out to its feature lines or free
+    edges - laid again as one grid whose rows run straight across it; every hole of the panel set in a box of that
+    grid (k x k of its cells) with ONE ring, the washer, from the rim (laid again with 4k divisions; 2 (k_u + k_v) for
+    an oblong hole) out to the box's nodes - so each box's sides run on as grid lines to the panel's edges, cutting it
+    into the hole's cell, strips and rectangles. The panel's edge nodes stay; where its opposite sides have different
+    counts the change is taken in one all-quad row along the side furthest from the holes. Why not, when the panel is
+    not four-sided or the grid does not fit."""
+    X = mesh.xyz
+    conn = _conn(mesh)
+    ne = _node_elems(conn)
+    ee_all = _edge_elems(conn)
+    seeds = sorted({e for v in rim for e in ne.get(v, [])})
+    reg = _face_flood(mesh, cad, seeds, limit=PANEL_MAX)
+    if len(reg) >= PANEL_MAX:
+        return f"the panel is larger than {PANEL_MAX} elements"
+    loops = _loops(conn, reg)
+    rim_set = set(rim)
+    uv, tris = _flatten(mesh, reg)
+    Ls = [np.asarray([uv[v] for v in lp]) for lp in loops]
+    areas = [_flat_area(P) for P in Ls]
+    io = int(np.argmax(np.abs(areas)))
+    if areas[io] < 0:                                  # (the outer loop counter-clockwise in the flat map)
+        uv = {v: np.asarray([p[0], -p[1]]) for v, p in uv.items()}
+    outer = loops[io]
+    inner = [lp for i, lp in enumerate(loops) if i != io]
+    if not any(set(lp) == rim_set for lp in inner):
+        return "the hole's rim is not wholly inside one panel (a face line crosses it or it meets the panel's edge)"
+    O = np.asarray([uv[v] for v in outer])
+    if _flat_area(O) < 0:
+        outer, O = outer[::-1], O[::-1]
+    cs = _panel_corners(O)
+    if cs is None:
+        return "the panel is not four-sided"
+    n_o = len(outer)
+    sides = [[outer[(cs[k] + t) % n_o] for t in range((cs[(k + 1) % 4] - cs[k]) % n_o + 1)] for k in range(4)]
+    # (each hole counter-clockwise; one whose rim is all free edges is laid again, any other inner loop keeps its nodes)
+    holes = []
+    for lp in inner:
+        P = np.asarray([uv[v] for v in lp])
+        if _flat_area(P) < 0:
+            lp, P = lp[::-1], P[::-1]
+        free = all(len(ee_all[(min(a, b), max(a, b))]) == 1 for a, b in zip(lp, lp[1:] + lp[:1], strict=True))
+        holes.append((lp, P, free))
+    allH = np.vstack([P for _lp, P, _f in holes])
+    room = [float(np.min(np.linalg.norm(allH[:, None, :] - np.asarray([uv[v] for v in s])[None], axis=2)))
+            for s in sides]
+    m = [len(s) - 1 for s in sides]
+    f02 = 0 if room[0] > room[2] else 2
+    f13 = 1 if room[1] > room[3] else 3
+    want = set()
+    if m[0] != m[2]:
+        want.add(f02)
+    if m[1] != m[3]:
+        want.add(f13)
+    # (turned so the sides taking a count change, the ones furthest from the holes, are the top and the right)
+    r = next(r_ for r_ in range(4) if want <= {(1 + r_) % 4, (2 + r_) % 4})
+    S = [sides[(j + r) % 4] for j in range(4)]
+    a, c, b, d = (len(s) - 1 for s in S)
+    tr_tb, tr_lr = a != b, c != d
+    B, Rr, T, L = S[0], S[1], S[2][::-1], S[3][::-1]
+    Nu, Nv = a - int(tr_lr), d - int(tr_tb)
+    if Nu < 1 or Nv < 1:
+        return "the panel is too narrow for a grid"
+    UB, UR, UT, UL = (np.asarray([uv[v] for v in s]) for s in (B, Rr, T, L))
+    sb, sr, st, sl = _arc(UB), _arc(UR), _arc(UT), _arc(UL)
+    xi = [(sb[i] + st[i]) / 2 if not tr_tb else sb[i] for i in range(Nu + 1)]
+    eta = [(sl[j] + sr[j]) / 2 if not tr_lr else sl[j] for j in range(Nv + 1)]
+
+    def phi(s, t):
+        return ((1 - t) * _along(UB, sb, s) + t * _along(UT, st, s) + (1 - s) * _along(UL, sl, t)
+                + s * _along(UR, sr, t) - ((1 - s) * (1 - t) * UB[0] + s * (1 - t) * UB[-1] + s * t * UT[-1]
+                                           + (1 - s) * t * UT[0]))
+
+    def frozen_at(i, j):
+        if j == 0:
+            return B[i]
+        if i == 0:
+            return L[j]
+        if not tr_tb and j == Nv:
+            return T[i]
+        if not tr_lr and i == Nu:
+            return Rr[j]
+        return None
+    G = np.zeros((Nu + 1, Nv + 1, 2))
+    for i in range(Nu + 1):
+        for j in range(Nv + 1):
+            fz = frozen_at(i, j)
+            G[i, j] = uv[fz] if fz is not None else phi(xi[i], eta[j])
+    # (each hole's box: its extent in grid cells, the box k_u x k_v cells round it with room on every side)
+    boxes = []
+    for lp, P, free in holes:
+        F = _grid_locate(G, P)
+        if F is None:
+            return "a hole lies outside the panel's grid"
+        lo, hi = F.min(axis=0), F.max(axis=0)
+        ext = hi - lo
+        if free:
+            ks = [_box_cells(float(ext[0]), 1.0), _box_cells(float(ext[1]), 1.0)]
+            if max(ext) <= 1.25 * min(ext):            # (a round hole in a square box)
+                ks = [max(ks)] * 2
+        else:
+            half = len(lp) // 2
+            if len(lp) % 2:
+                return "a loop inside the panel kept as it is has an odd count"
+            ku = int(round(half * float(ext[0]) / max(float(ext.sum()), 1e-9)))
+            ks = [min(max(1, ku), half - 1), 0]
+            ks[1] = half - ks[0]
+        place = None
+        for grow in (0, 1, 2) if free else (0,):
+            # (a box a cell bigger when the grid's lines fall too close to the hole for room on every side)
+            kg = [k + grow for k in ks]
+            place = []
+            for ax, n_ax in ((0, Nu), (1, Nv)):
+                k = kg[ax]
+                best = None
+                for k0 in range(int(math.floor(lo[ax])) - k, int(math.ceil(hi[ax])) + 1):
+                    if k0 < 0 or k0 + k > n_ax:
+                        continue
+                    gap = min(lo[ax] - k0, k0 + k - hi[ax])
+                    if gap <= 0 or (gap < PANEL_BOX_ROOM and free):
+                        continue
+                    off = abs((lo[ax] + hi[ax]) / 2 - (k0 + k / 2))
+                    if best is None or off < best[0]:
+                        best = (off, k0)
+                if best is None:
+                    place = None
+                    break
+                place.append(best[1])
+            if place:
+                break
+        if not place:
+            return "a hole's box does not fit in the panel's grid"
+        boxes.append((lp, P, free, place[0], place[1], kg[0], kg[1]))
+    for x in range(len(boxes)):
+        for y in range(x):
+            p, q = boxes[x], boxes[y]
+            if (p[3] < q[3] + q[5] and q[3] < p[3] + p[5]) and (p[4] < q[4] + q[6] and q[4] < p[4] + p[6]):
+                return "two holes of the panel are too close for a box each"
+    # (the nodes: the panel's edge nodes kept; the grid's own new points; no node inside a box)
+    inside = set()
+    for _lp, _P, _f, i0, j0, ku, kv in boxes:
+        inside |= {(i, j) for i in range(i0 + 1, i0 + ku) for j in range(j0 + 1, j0 + kv)}
+    pts: list = []
+    K: dict = {}
+    for i in range(Nu + 1):
+        for j in range(Nv + 1):
+            if (i, j) in inside:
+                continue
+            fz = frozen_at(i, j)
+            if fz is not None:
+                K[i, j] = int(fz)
+            else:
+                pts.append(G[i, j].copy())
+                K[i, j] = ("ring", len(pts) - 1)
+    in_box = set()
+    for _lp, _P, _f, i0, j0, ku, kv in boxes:
+        in_box |= {(i, j) for i in range(i0, i0 + ku) for j in range(j0, j0 + kv)}
+    quads = [[K[i, j], K[i + 1, j], K[i + 1, j + 1], K[i, j + 1]] for i in range(Nu) for j in range(Nv)
+             if (i, j) not in in_box]
+    fixed: set = set()
+    rims_note = []
+    for lp, P, free, i0, j0, ku, kv in boxes:
+        loop_ij = ([(i, j0) for i in range(i0, i0 + ku)] + [(i0 + ku, j) for j in range(j0, j0 + kv)]
+                   + [(i, j0 + kv) for i in range(i0 + ku, i0, -1)] + [(i0, j) for j in range(j0 + kv, j0, -1)])
+        bk = [K[x] for x in loop_ij]
+        nb = len(bk)
+        if free:
+            aims = [G[i0, j0], G[i0 + ku, j0], G[i0 + ku, j0 + kv], G[i0, j0 + kv]]
+            Rp = _rim_cut(P, P.mean(axis=0), aims, [ku, kv, ku, kv])
+            if Rp is None or len(Rp) != nb:
+                return "a hole's rim could not be laid again to its box"
+            rk = []
+            for p in Rp:
+                pts.append(np.asarray(p, dtype=float))
+                rk.append(("ring", len(pts) - 1))
+                fixed.add(rk[-1])
+        else:
+            BP = np.asarray([G[x] for x in loop_ij])
+            o = min(range(nb), key=lambda o_: float(np.sum(np.linalg.norm(np.roll(P, -o_, axis=0) - BP, axis=1))))
+            rk = [lp[(t + o) % nb] for t in range(nb)]
+        quads += [[bk[t], bk[(t + 1) % nb], rk[(t + 1) % nb], rk[t]] for t in range(nb)]
+        rims_note.append((len(lp), nb, ku, kv, free))
+    # (the grid smoothed: each of its own nodes to its neighbours' middle - the washers open up to about the rows'
+    # width, the lines bend gently round the holes; the edge, the rims and the lines along a count-change row stay)
+    for i in range(Nu + 1):
+        for j in range(Nv + 1):
+            if (i, j) in K and ((tr_tb and j == Nv) or (tr_lr and i == Nu)):
+                fixed.add(K[i, j])
+    mv = [x for x in {y for q in quads for y in q} if isinstance(x, tuple) and x not in fixed]
+    if mv:
+        from scipy.sparse import coo_matrix
+        nbr: dict = {}
+        for q in quads:
+            for t in range(4):
+                for y in (q[t - 1], q[(t + 1) % 4]):
+                    nbr.setdefault(q[t], set()).add(y)
+        allk = sorted({y for q in quads for y in q}, key=lambda y: (isinstance(y, tuple), y if isinstance(y, int)
+                                                                     else y[1]))
+        ix = {y: n_ for n_, y in enumerate(allk)}
+        Y = np.asarray([pts[y[1]] if isinstance(y, tuple) else uv[y] for y in allk], dtype=float)
+        rows_, cols_ = [], []
+        for y in mv:
+            for z in nbr[y]:
+                rows_.append(ix[y])
+                cols_.append(ix[z])
+        A = coo_matrix((np.ones(len(rows_)), (rows_, cols_)), shape=(len(allk), len(allk))).tocsr()
+        deg = np.maximum(np.asarray(A.sum(axis=1)).ravel(), 1)
+        mvi = np.asarray([ix[y] for y in mv])
+        for _ in range(PANEL_SMOOTH):
+            Y[mvi] = (A @ Y)[mvi] / deg[mvi, None]
+        for y in mv:
+            pts[y[1]] = Y[ix[y]]
+
+    def at(key):
+        return pts[key[1]] if isinstance(key, tuple) else uv[key]
+    if _quad_worst(np.asarray([[at(x) for x in q] for q in quads], dtype=float)) >= 180.0:
+        return "the panel's grid folds round a hole"
+    trias: list = []
+    strips = 0
+    if tr_lr:
+        ct = c - 1 if tr_tb else c
+        got = _strip_lay([[K[Nu, 0], B[a]], list(Rr[:ct + 1]), [Rr[ct], K[Nu, Nv]], [K[Nu, j] for j in range(Nv, -1, -1)]],
+                         at, pts)
+        if got is None:
+            return "the count change between two sides of the panel does not fit in one row"
+        quads += got[0]
+        trias += got[1]
+        strips += 1
+    if tr_tb:
+        bot = [K[i, Nv] for i in range(Nu + 1)] + ([Rr[c - 1]] if tr_lr else [])
+        got = _strip_lay([bot, [Rr[c - 1], Rr[c]], T[::-1], [L[d], L[d - 1]]], at, pts)
+        if got is None:
+            return "the count change between two sides of the panel does not fit in one row"
+        quads += got[0]
+        trias += got[1]
+        strips += 1
+    # (built on the surface, mended, held to Nastran's limits and the gap rule like any zone)
+    Pf = _lift(mesh, uv, tris, np.asarray(pts, dtype=float))
+    if cad is not None:
+        Pf = cad.project(Pf)
+    n0 = len(X)
+
+    def idx(key):
+        return n0 + key[1] if isinstance(key, tuple) else int(key)
+    Qi = [[idx(x) for x in q] for q in quads]
+    Ti = [[idx(x) for x in t] for t in trias]
+    sub = np.zeros(mesh.n_elements, dtype=bool)
+    sub[sorted(reg)] = True
+    was = _limits_of(mesh, sub)
+    fin, why = _finish(mesh, cad, frozenset(reg), Pf, Qi, Ti, n_fixed=len(Pf))
+    if fin is None:
+        return why
+    out, new_ids, remap, P2 = fin
+    out = _mend(out, cad, new_ids)
+    nw = np.zeros(out.n_elements, dtype=bool)
+    nw[new_ids] = True
+    past = _limits_of(out, nw)
+    if past > was:
+        out = _zone_nudge(out, cad, new_ids)
+        past = _limits_of(out, nw)
+    if past > was:
+        return f"the panel's grid leaves {past} cells past Nastran's limits (the panel had {was})"
+    if cad is not None and not _gap_ok(mesh, cad, out, new_ids):
+        return "the panel's grid would stand further off the mid-surface than the gap rule allows"
+    keep = set(outer) | {v for lp, _P, free, *_r in boxes if not free for v in lp}
+    hs = "; ".join(f"{'the hole' if set(lp) == rim_set else 'a hole'} in a {ku} x {kv} box, its rim "
+                   + (f"laid again with {nb} divisions (was {n_})" if fr else f"kept ({n_} nodes)")
+                   for (lp, *_x), (n_, nb, ku, kv, fr) in zip(boxes, rims_note, strict=True))
+    return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, keep, remap),
+                      on_cad_gap_mm=_gap(cad, P2),
+                      note=f"the whole panel ({len(reg)} elements, four-sided, its {len(outer)} edge nodes kept) laid "
+                           f"again as one {Nu} x {Nv} grid, its lines running straight on to the panel's edges; "
+                           f"{len(boxes)} hole(s) each in a box of it with one ring (the washer) round the rim: {hs}"
+                           + (f"; the edges' count change(s) taken in {strips} all-quad row(s) along the panel's "
+                              "far edge(s)" if strips else "")
+                           + f"; {len(trias)} triangle(s)")
 
 
 def _area_flaws(mesh: ShellMesh, c: np.ndarray, R: float) -> int:
@@ -2751,6 +3128,44 @@ ZONE_LAID = 12
 ZONE_RIM_SIZE = 0.6
 ZONE_RIM_MIN = 8
 ZONE_RIM_KEEP = 0.75
+#: the washer (the one ring round a hole) in proportion: its cells this wide (shares of the panel's element size) ...
+WASHER_WIDTH = (0.6, 1.2)
+#: ... its rim spacing at least this share of the panel's element size (a big hole's rim is finer than its box)
+WASHER_RIM_MIN = 0.6
+#: ... a washer out of proportion costs this much a unit of log-ratio past those bands (zone and sector scores)
+WASHER_PROP_COST = 2.0
+
+
+def _box_cells(d: float, h: float) -> int:
+    """The hole's box, in the panel's own cells: a hole d across in a panel of element size h sits in a k x k box
+    (the rim then gets 4k divisions, its spokes running out to the box's 4k nodes): the k whose washer is nearest
+    square and nearest the panel's size - about one element wide where the box is nearest the rim, never under a
+    sixth of one (the grid smoothed round it opens the washer up to about the rows' width): the rim's spacing near
+    the panel's size weighs most, as a hand-made washer's (a hole 1.3 elements across: 8 on the rim, a 2 x 2 box)."""
+    if h <= 0 or d <= 0:
+        return 1
+    best = None
+    for k in range(max(1, int(d / h)), int(math.ceil(d / h)) + 4):
+        w = (k * h - d) / (2 * h)                   # (the washer's width at a box side's middle, in elements)
+        if w < 0.15:
+            continue
+        rim = math.pi * d / (4 * k * h)             # (its rim spacing, in elements)
+        cost = abs(math.log(rim / 0.8)) + 0.3 * abs(math.log(w / 0.7))
+        if best is None or cost < best[0]:
+            best = (cost, k)
+    return best[1] if best else max(1, int(math.ceil(d / h)) + 1)
+
+
+def _washer_prop(rim_sp: float, width: float, h: float) -> float:
+    """How far a washer (rim spacing, width; flat mm) is out of proportion with the panel's elements (size h): the
+    log-ratios past WASHER_WIDTH and WASHER_RIM_MIN, and past a 1.5 aspect, times WASHER_PROP_COST."""
+    if h <= 0 or rim_sp <= 0 or width <= 0:
+        return WASHER_PROP_COST
+    lo, hi = WASHER_WIDTH
+    out = max(0.0, math.log(lo * h / width), math.log(width / (hi * h)))
+    out += max(0.0, math.log(WASHER_RIM_MIN * h / rim_sp), math.log(rim_sp / (hi * h)))
+    out += max(0.0, abs(math.log(width / rim_sp)) - math.log(1.5))
+    return WASHER_PROP_COST * out
 #: ... the rings take at most this share of the room between the rim and the loop (with one row more)
 ZONE_RING_ROOM = 0.8
 #: ... each knot (on the loop, just outside it, or a template's inside) weighs this much against a zone's look
@@ -3236,9 +3651,9 @@ def _o_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | str:
     # (the rim's count comes from the hole - its length over the size wanted at the rim, a multiple of 4, never fewer
     # than the rim had less a quarter - never from the loop's count; the rows next to the loop take the change. The
     # rings want about the rim's spacing each, and half a panel element more for a row out)
-    m0 = max(ZONE_RIM_MIN, 4 * math.ceil(ZONE_RIM_KEEP * n / 4))
-    mt = max(m0, 4 * int(round(per / (ZONE_RIM_SIZE * h_out) / 4)))
-    cap = max(mt + 4, int(per / (ZONE_RIM_FINEST * h_out)))
+    # (the rim's count from the PANEL: the hole in a k x k box of the panel's own cells, 4k on the rim)
+    mt = 4 * _box_cells(per / math.pi, h_out)
+    m0, cap = max(4, mt - 4), mt + 4
     if args.get("rim_count"):                     # (the user's own count for this rim, e.g. "finer at this hole")
         mt = int(args["rim_count"])
         m0, cap = max(4, mt - 4), mt + 4
@@ -3484,8 +3899,8 @@ def _sector_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | st
         room = float(np.quantile(cKDTree(dense).query(U)[0], 0.1))
         S = sorted(reg)
         old = _zone_old_look(conn, ne, S, out_l, uv, free_nodes)
-        m0 = max(nc, 4 * math.ceil(ZONE_RIM_KEEP * n / 4))
-        mt = max(m0, 4 * int(round(per / (ZONE_RIM_SIZE * h_out) / 4)))
+        mt = max(nc, 4 * _box_cells(per / math.pi, h_out))
+        m0 = max(nc, mt - 4)
         if args.get("rim_count"):
             mt = m0 = int(args["rim_count"])
         # (the rim's counts tried: shared by arc length for the hole's own count (and between), and each sector's
@@ -3494,7 +3909,7 @@ def _sector_zone(mesh, cad, rim: list[int], rings: int, args) -> ToolResult | st
         if not args.get("rim_count"):
             for f in (1, 2):
                 mk = [max(1, (x + f - 1) // f) for x in steps]
-                if m0 <= sum(mk) <= max(2 * mt, m0) and mk not in tries:
+                if m0 <= sum(mk) <= mt + 4 and mk not in tries:
                     tries.append(mk)
         for mk in tries:
             got = _sector_layout(U, uv, rim_l, arcs, paths, Pp, plen, out_l, ends, rings, mk, per, room, h_out)
@@ -3519,7 +3934,10 @@ def _sector_layout(U, uv, rim_l, arcs, paths, Pp, plen, out_l, ends, rings: int,
     nc = len(paths)
     M = len(out_l)
     Mt = sum(m)
-    w = min(per / max(sum(m), 1), ZONE_RING_ROOM * room / (rings + 1), 0.8 * min(plen) / (rings + 1))
+    w_rim = per / max(sum(m), 1)
+    # (the washer about as wide as the panel's elements, near square)
+    w = min(min(max(0.9 * h_out, w_rim), 1.5 * w_rim), ZONE_RING_ROOM * room / (rings + 1),
+            0.8 * min(plen) / (rings + 1))
     if w <= 0:
         return None
     pts: list = []
@@ -3600,7 +4018,7 @@ def _sector_layout(U, uv, rim_l, arcs, paths, Pp, plen, out_l, ends, rings: int,
                 cnt[x] = cnt.get(x, 0) + 1
         kn = sum(1 for x, v in cnt.items() if isinstance(x, tuple) and x[1] >= n_ring and v != 4)
         kw = ZONE_TEMPLATE_KNOT if tidy else ZONE_TEMPLATE_KNOT_ROUGH
-        bad = al + kw * kn + 1.0 * len(trias) + 1.0 * past
+        bad = al + kw * kn + 1.0 * len(trias) + 1.0 * past + _washer_prop(w_rim, w, h_out)
         if best is None or bad < best[0]:
             best = (bad, P, quads, trias, {"rim": sum(m) + 0, "rings": rings, "rows": 0, "sides": m, "knots": kn,
                                            "ring_width": w, "look": al, "tidy": tidy, "sectors": nc,
@@ -3855,11 +4273,11 @@ def _o_zone_group(mesh, cad, rims: list[list[int]], rings: int, args) -> ToolRes
         if 0.5 * float(np.sum(U[:, 0] * np.roll(U[:, 1], -1) - np.roll(U[:, 0], -1) * U[:, 1])) < 0:
             U = U[::-1]
         per = float(np.sum(np.linalg.norm(np.roll(U, -1, axis=0) - U, axis=1)))
-        m0 = max(ZONE_RIM_MIN, 4 * math.ceil(ZONE_RIM_KEEP * len(r) / 4))
+        mt = 4 * _box_cells(per / math.pi, h_out)
         Us.append(U)
         cs.append(U.mean(axis=0))
-        m0s.append(m0)
-        mts.append(max(m0, 4 * int(round(per / (ZONE_RIM_SIZE * h_out) / 4))))
+        m0s.append(max(4, mt - 4))
+        mts.append(mt)
         pers.append(per)
     allU = np.vstack(Us)
     cg = allU.mean(axis=0)
@@ -4053,6 +4471,9 @@ def _zone_layout(U, c, O, cj, counts, lp, uv, rings: int, Mr, h_out: float):
     room = cKDTree(dense).query(A)[0]
     # (the rings: as wide as the rim's spacing, squeezed only where the loop leaves less than room for them and one
     # row more)
+    w_rim = w0
+    # (the washer about as wide as the panel's elements - never a thin ring of slivers - and near square)
+    w0 = min(max(0.9 * h_out, w0), 1.5 * w0) if h_out > 0 else w0
     wi = np.minimum(w0, ZONE_RING_ROOM * room / (rings + 1))
     wi = np.minimum.reduce([np.roll(wi, s) for s in (-1, 0, 1)])
     pts = list(A)
@@ -4126,7 +4547,7 @@ def _zone_layout(U, c, O, cj, counts, lp, uv, rings: int, Mr, h_out: float):
                 continue
             past = _flat_past(at2, quads, trias)
             bad = (2.0 * rl + al + kw * kn + 1.0 * len(trias) + 1.0 * past + 0.02 * len(quads) / M
-                   + squeeze)
+                   + squeeze + _washer_prop(w_rim, wl, h_out))
             if best is None or bad < best[0]:
                 best = (bad, P, quads, trias, {"rim": Mr, "rings": rings, "rows": nr2, "sides": m,
                                                "knots": kn, "ring_width": wl, "look": al, "tidy": tidy,
