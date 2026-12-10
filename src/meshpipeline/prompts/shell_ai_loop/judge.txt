@@ -8,4 +8,6 @@ Look at the whole picture, not only the tinted area: an edit that makes the area
 
 A hole is not right while the band round its ring block has triangles or knots beyond the box's four corner lines. When the rings are now right but that band is still knotty, the edit may be better, but say in the reason that the band round the rings still needs redoing, so the next tool call targets the band.
 
+Only "better" keeps the edit; "same" and "worse" undo it. Say "better" only when a skilled person looking at the two pictures would prefer the right one: fewer triangles or knots where they show, straighter rows, rings with clean rows round them, gentler size steps. An edit that measures better but looks the same is "same".
+
 Answer by calling the function `judge` exactly once: verdict "better", "same" or "worse", and a one-sentence reason in plain words.

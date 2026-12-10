@@ -232,6 +232,7 @@ class Usage:
     input_tokens: int = 0
     cached_input_tokens: int = 0
     output_tokens: int = 0
+    cost_usd: float = 0.0       # the model spend, from the product's price table (replayed rounds cost nothing)
 
     def add(self, r: Any) -> str:
         """Count one round; returns its source: model | record | failed."""
@@ -246,10 +247,26 @@ class Usage:
         self.input_tokens += int(r.input_tokens or 0)
         self.cached_input_tokens += int(r.cached_input_tokens or 0)
         self.output_tokens += int(r.output_tokens or 0)
+        self.cost_usd += _cost(r)
         return "model"
 
     def as_dict(self) -> dict:
-        return dict(self.__dict__)
+        return {**self.__dict__, "cost_usd": round(self.cost_usd, 4)}
+
+
+def _cost(r: Any) -> float:
+    """One round's USD cost by the product's price table; 0 when its model is not priced (logged there)."""
+    try:
+        from meshpipeline.adapters.inference_telemetry.pricing import estimate_cost
+        prov = getattr(r, "provider", None)
+        return float(estimate_cost(str(getattr(prov, "provider", "") or ""), str(getattr(prov, "model", "") or ""),
+                                   input_tokens=int(r.input_tokens or 0), output_tokens=int(r.output_tokens or 0),
+                                   cached_input_tokens=int(r.cached_input_tokens or 0),
+                                   cache_write_tokens=int(getattr(r, "cache_write_tokens", 0) or 0),
+                                   cache_write_30m_tokens=int(getattr(r, "cache_write_30m_tokens", 0) or 0)))
+    except Exception:  # noqa: BLE001 - a missing price never stops the loop
+        logger.warning("shell AI loop: a round could not be priced", exc_info=True)
+        return 0.0
 
 
 @dataclass

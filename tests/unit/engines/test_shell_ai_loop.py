@@ -108,7 +108,8 @@ def test_a_worse_patch_is_undone_and_the_next_attempt_is_told_why():
     tools, model = FakeTools(WORSE), Model(FIX, "better")
     r = _run(tools, model)
     assert r.kept == 0 and r.mesh is BAD
-    assert [e["outcome"] for e in r.log["events"]] == ["undone"] * L.LoopSettings().max_attempts
+    # the same try asked again is not run, and the area is set aside (no wasted tool call)
+    assert [e["outcome"] for e in r.log["events"]] == ["undone", "not run"] and len(tools.calls) == 1
     assert "did not measure better" in r.log["events"][0]["why"]
     second = model.seen[1][1]["content"][0]["text"]
     assert "Already tried on this area" in second and "did not measure better" in second
@@ -120,12 +121,28 @@ def test_an_edit_that_looks_worse_is_undone():
     assert r.log["events"][0]["outcome"] == "undone" and "looked worse" in r.log["events"][0]["why"]
 
 
-def test_model_down_uses_the_code_choice_and_the_measures():
+def test_model_down_uses_the_code_choice_and_keeps_nothing_unseen():
     tools = FakeTools(CLEAN)
     r = _run(tools, Model(None, None))
     assert tools.calls[0][0] == "remesh_rows"            # the flagged area of a grid is four-sided
-    assert r.kept == 1 and r.log["events"][0]["decision"]["source"] == "fallback"
-    assert "no second look" in r.log["events"][0]["why"]
+    assert r.log["events"][0]["decision"]["source"] == "fallback"
+    assert r.kept == 0 and r.mesh is BAD and "no second look" in r.log["events"][0]["why"]
+
+
+def test_measures_better_but_looks_the_same_is_undone():
+    r = _run(FakeTools(CLEAN), Model(FIX, "same"))
+    assert r.kept == 0 and r.mesh is BAD
+    assert "measured better but looked same" in r.log["events"][0]["why"]
+
+
+def test_the_cost_guard_stops_the_loop_and_keeps_the_best_mesh(monkeypatch):
+    from meshpipeline.engines import shell_ai_decide as D
+    monkeypatch.setattr(D, "_cost", lambda r: 1.0)
+    s = L.LoopSettings(budget_s=60.0, keep_pictures=False, overview=False, examples=False, stall_s=0.0,
+                       cost_usd=1.5)
+    r = asyncio.run(L.run(BAD, None, geometry="ab" * 12, settings=s, toolbox=FakeTools(CLEAN), call=Model(FIX)))
+    assert r.stop.startswith("cost guard") and r.kept == 1 and len(r.mesh.trias) == 0
+    assert r.usage.as_dict()["cost_usd"] == 2.0
 
 
 def test_a_refused_tool_is_an_undo_never_fatal():
@@ -326,3 +343,49 @@ def test_the_menu_says_when_to_use_junction_rows_and_relay_rows():
     _c, problems = D.validate({"verdict": "fix", "tool": "junction_rows", "reason": "x",
                                "args": {"relay_rows": 5}}, menu, reg, set())
     assert problems
+
+
+class Rings(FakeTools):
+    """set_hole_rings hands back a pre-made patch round the hole: its triangles gone, one left in the band."""
+
+    def __init__(self, patch):
+        super().__init__(patch)
+        self.menu = {"set_hole_rings": {"description": "rings", "args": {
+            "hole": {"type": "list[int]"}, "rings": {"type": "int", "range": "1-4"}}}}
+
+    def apply(self, mesh, cad, name, args):
+        self.calls.append((name, sorted(args.get("hole") or ())))
+        return Res(True, self.patch, touched=_near(self.patch, 0.0, 16.0, 0.0, 16.0))
+
+
+class HoleThenOk(Model):
+    """Fixes the hole on its first visit, then calls every area ok."""
+
+    holes_seen = 0
+
+    async def __call__(self, *, messages, tools, job_id="", user_id=""):
+        self.seen.append(messages)
+        if tools[0]["function"]["name"] == "decide":
+            if "round hole H1" in messages[1]["content"][0]["text"]:
+                self.holes_seen += 1
+                if self.holes_seen == 1:
+                    return _reply("decide", {"verdict": "fix", "tool": "set_hole_rings",
+                                             "args": {"hole": "H1", "rings": 1}, "reason": "rings", "sure": True})
+            return _reply("decide", {"verdict": "ok", "reason": "fine", "sure": True})
+        return await super().__call__(messages=messages, tools=tools)
+
+
+def test_holes_go_first_and_the_band_round_a_fixed_hole_is_next():
+    far = {(13, 12), (13, 13), (14, 12), (14, 13), (12, 13), (12, 12)}
+    before = grid(16, 16, split={(2, 3), (3, 2), (1, 2), (2, 1)} | far, drop={(2, 2)})
+    after = grid(16, 16, split={(7, 3)} | far, drop={(2, 2)})
+    r = _run(Rings(after), HoleThenOk(None), mesh=before)
+    evs = r.log["events"]
+    # the hole goes first although the far tangle scores worse
+    assert evs[0]["facts"][0].startswith("The area round hole H1") and evs[0]["outcome"] == "kept"
+    assert evs[0]["band"]["areas_in_band"]
+    # then the band round it (the hole itself, then the triangle the edit left beside it), before the far tangle
+    rest = [e for e in evs[1:] if not e["facts"][0].startswith("The area round hole")]
+    assert len(rest) == 2
+    assert any("in the band round hole H1" in x for x in rest[0]["facts"])
+    assert not any("band round" in x for x in rest[1]["facts"])

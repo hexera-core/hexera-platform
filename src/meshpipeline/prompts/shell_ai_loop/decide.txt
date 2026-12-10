@@ -30,6 +30,6 @@ How to choose a tool:
 - cross_features true on remesh_rows, remesh_free or smooth lets the area run across a kept line (remesh_rows then tries junction_rows first). Without it the tool clips the area to one face.
 - Mild unevenness with no triangles and no knots, once everything else round it is right: smooth.
 - The plan for the whole part, when given, says what matters most; follow it.
-- Earlier attempts on this area (if any) were undone or refused for the reasons given. Never repeat the same tool with the same arguments. Read the reason and choose differently (another tool, other arguments, another box), or answer need_tool.
+- Earlier attempts on this area (if any) were undone or refused for the reasons given. Never repeat the same tool with the same arguments: a repeat is not run, and the area is set aside. Read the reason and choose differently (another tool, other arguments, another box), or answer need_tool.
 
 Answer by calling the function `decide` exactly once. Give a one-sentence reason in plain words. Set sure to false if the pictures do not let you tell.
