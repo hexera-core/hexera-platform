@@ -1,0 +1,76 @@
+"""SHMESH-182: the region tools keep their contract - new mesh, frozen edge, never a raise."""
+import numpy as np
+
+from meshpipeline.engines.gmsh import shell_region_tools as RT
+from meshpipeline.engines.shell_mesh import ShellMesh
+
+
+def _plate(nx=10, ny=6, tri_block=((3, 7), (2, 5))):
+    """A flat nx-by-ny plate of 1 mm quads; the cells in tri_block (i range, j range) cut into two triangles each."""
+    xyz = np.asarray([(i, j, 0.0) for j in range(ny + 1) for i in range(nx + 1)], dtype=float)
+
+    def n(i, j):
+        return j * (nx + 1) + i
+
+    quads, trias = [], []
+    (i0, i1), (j0, j1) = tri_block
+    for j in range(ny):
+        for i in range(nx):
+            q = [n(i, j), n(i + 1, j), n(i + 1, j + 1), n(i, j + 1)]
+            if i0 <= i < i1 and j0 <= j < j1:
+                trias += [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]
+            else:
+                quads.append(q)
+    k = len(quads) + len(trias)
+    return ShellMesh(xyz=xyz, quads=np.asarray(quads), trias=np.asarray(trias), wall=np.full(k, 2.0),
+                     mid=["Mid_1"] * k, part=["Part_1"] * k, groups={"all": np.arange(k)})
+
+
+def test_rows_fill_a_triangle_patch_with_the_edge_frozen():
+    mesh = _plate()
+    tri_ids = list(range(len(mesh.quads), mesh.n_elements))
+    loops = RT.region_boundary(mesh, tri_ids)
+    assert len(loops) == 1 and len(loops[0].corners) == 4 and len(loops[0].nodes) == 14
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "remesh_rows", {"region": tri_ids})
+    assert res.ok and res.frozen_ok, res.note
+    assert res.before == {"quads": 48, "trias": 24} and res.after == {"quads": 60, "trias": 0}
+    assert res.on_cad_gap_mm == 0.0 and len(res.touched) == 12
+    assert len(mesh.trias) == 24                     # (the input is never changed)
+    assert len(res.mesh.groups["all"]) == 60
+    N = [np.cross(*(res.mesh.xyz[q[1:3]] - res.mesh.xyz[q[0]]))[2] for q in res.mesh.quads]
+    assert min(N) > 0                                # (every quad turned the same way)
+
+
+def test_a_box_pick_follows_the_surface_and_grow_adds_a_layer():
+    mesh = _plate()
+    reg = RT.region_from_box(mesh, (5.0, 3.5, 0.0), (1, 0, 0), 1.9, 0.9)
+    C = np.asarray([mesh.xyz[c].mean(axis=0) for c in RT._conn(mesh)])
+    assert reg.elements and all(abs(C[e][0] - 5) <= 1.9 and abs(C[e][1] - 3.5) <= 0.9 for e in reg.elements)
+    assert len(RT.grow(mesh, reg, 1).elements) > len(reg.elements)
+
+
+def test_rows_refuse_a_region_with_a_hole_and_unequal_sides():
+    mesh = _plate(tri_block=((0, 0), (0, 0)))
+    ring = [e for e in range(mesh.n_elements) if e not in (24, 25)]
+    res = RT.apply_tool(mesh, None, "remesh_rows", {"region": RT.region_from_elements(ring)})
+    assert not res.ok and res.mesh is mesh and "loops" in res.note
+
+
+def test_smooth_moves_only_inside_nodes():
+    mesh = _plate(tri_block=((0, 0), (0, 0)))
+    mesh.xyz[3 * 11 + 5] += (0.4, 0.3, 0.0)
+    reg = RT.region_from_box(mesh, (5.0, 3.0, 0.0), (1, 0, 0), 1.9, 1.9)
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "smooth", {"region": reg, "iterations": 10})
+    assert res.ok and res.frozen_ok
+    assert np.linalg.norm(res.mesh.xyz[3 * 11 + 5] - (5, 3, 0)) < 0.05
+
+
+def test_every_tool_is_listed_and_nothing_raises():
+    mesh = _plate()
+    for name, spec in RT.REGION_TOOLS.items():
+        assert spec["description"] and isinstance(spec["args"], dict)
+        res = RT.apply_tool(mesh, None, name, {"region": [0, 1], "hole": "junk", "p0_xyz": None})
+        assert res.mesh is mesh or res.ok
+    assert not RT.apply_tool(mesh, None, "no_such_tool", {}).ok
+    a, b = RT.split_region(mesh, list(range(mesh.n_elements)), (5, 0, 0), (5, 6, 0))
+    assert a.elements and b.elements and not (a.elements & b.elements)
