@@ -135,12 +135,12 @@ def test_the_cards_rows_are_grouped_weighed_and_honest():
     kinds = [r["target"]["kind"] for r in rows]
     assert kinds.index("model") < kinds.index("general") < kinds.index("feature") < kinds.index("unplaced")
     assert any(r["source"] == "proposed" for r in rows)                         # our defaults still shown, as proposed
-    # a hex asked by a row: the next best, said
+    # a hex asked by a row: swept by the model route (NOTE-spec4) - applied; a spot that will not sweep is said by the run
     hexed = MS.brief_rows([_row("part", ["Part_1"], "Hex if possible", "want hex", status="applied",
                                 sets=[{"path": "bodies.Part_1.treatment", "value": "solid_hex"}])])
     spec2 = {**MS.fold(hexed, bodies=["Part_1"]), "brief": hexed}
     row = MS.requirements(spec2, parts=parts)[0]
-    assert row["status"] == "next_best" and row["why"] == MS.HEX_NEXT_BEST and row["edit"]["kind"] == "treatment"
+    assert row["status"] == "applied" and row["edit"]["kind"] == "treatment"
 
 
 def test_a_long_document_is_read_in_sections_and_merged():

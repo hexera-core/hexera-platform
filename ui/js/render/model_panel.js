@@ -111,7 +111,7 @@ export function modelCardHtml(v) {
     : v.said_anything ? "What you asked, and what we propose. Change any line." : EMPTY_HEAD;
   const passing = more.filter((r) => r.source !== "proposed"), proposed = more.filter((r) => r.source === "proposed");
   const parts = (v.bodies || []).length ? `<div class="ms-sub2">Each part</div><div class="ms-bodies">${v.bodies.map(bodyHtml).join("")}</div>` : "";
-  const deck = (v.deck || []).length ? `<div class="ms-sub2">Written to the deck</div>
+  const deck = (v.deck || []).length ? `<div class="ms-sub2">The solver file</div>
       <ul class="ms-list ms-deck">${v.deck.map((d) => `<li>${esc(d)}</li>`).join("")}</ul>` : "";
   const n = more.length + (v.bodies || []).length;
   // the last resort (NOTE-spec6): the AI reading did not come through, so fixed word rules read the words - said plainly

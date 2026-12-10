@@ -18,6 +18,7 @@ words = [{"text": "...", "faces": [{"id": "Part_2_Face_7", "label": "Face 7"}]},
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -302,12 +303,30 @@ def _part_of(face_id: str) -> str:
 # the rules' draft
 # #
 
-#: the next best for a hex asked (NOTE-spec2): said on the card from the start
-HEX_WHY = "meshed with 10-node tetrahedra - an all-hex mesh of a milled body is not built yet"
 
 
 def _said(text: str, applied: str, status: str = "applied", why: str = "") -> dict:
     return {"text": text, "applied_as": applied, "status": status, "why": why}
+
+
+def _deck_view(spec: Mapping) -> dict[str, str]:
+    """The deck-only parts of a draft, each as comparable text (NOTE-spec11: what one ask changed of them)."""
+    opts = spec.get("options") or {}
+    return {"connections": json.dumps(spec.get("connections") or [], sort_keys=True, default=str),
+            "constraints": json.dumps(spec.get("constraints") or [], sort_keys=True, default=str),
+            "loads": json.dumps(spec.get("loads") or [], sort_keys=True, default=str),
+            "analysis": json.dumps(spec.get("analysis") or []),
+            **{f"options.{k}": json.dumps(opts.get(k)) for k in ("modes", "freq_max_hz")},
+            **{f"bodies.{k}.material": json.dumps((b or {}).get("material"))
+               for k, b in (spec.get("bodies") or {}).items()}}
+
+
+def _deck_gap(before: Mapping[str, str], spec: Mapping) -> str:
+    """NOTE-spec11: why what one ask set is not all in the solver file ("" when it is, or it set no deck piece)."""
+    now = _deck_view(spec)
+    pieces = [x for path, v in now.items() if before.get(path, "null") != v
+              for x in MS.pieces_of(path, MS.get_at(spec, path))]
+    return MS.not_in_file(pieces, spec)
 
 
 def _treat(spec: dict, named: set[str], ids: Iterable[str], treatment: str) -> None:
@@ -416,6 +435,7 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
                 continue
             done: list[str] = []
             next_best = ""
+            deck_before = _deck_view(spec)
             low = ask.lower()
             named_now = set(B.named(ask, faces))
             # the bodies this ask is about: an "except" clause splits the general from the exception
@@ -427,7 +447,9 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
             exc_ids = B.named(exc, faces) if exc else []
             named_any = bool(B.named(ask, faces))
             wants_hex = bool(_HEX.search(ask))
-            shell_w, solid_w = bool(_SHELL.search(head)), bool(_SOLID.search(head)) or wants_hex
+            # the general clause's own words: "shell everything except the bottom plate, keep it hex" - the hex is
+            # the exception's, the head is shells
+            shell_w, solid_w = bool(_SHELL.search(head)), bool(_SOLID.search(head)) or (wants_hex and not exc)
             if re.search(r"\b(?:bottom|base|top|lid|side|this|that|these|those)\b", low) and not named_any \
                     and (shell_w or solid_w or _LEAVE.search(ask)):
                 question = question or ("Which part do you mean by \"" + _text_of(ask) + "\"? Click it on the model "
@@ -546,6 +568,7 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
                 bolts = [c for c in spec["connections"] if c["kind"] == "bolt"]
                 if _SPRING.search(ask) and bolts:
                     done.append(f"each bolt a CBUSH spring ({len(bolts)} joins)")
+                    next_best = next_best or MS.not_in_file(["bolts"])      # NOTE-spec11: the bolts' own ask
                 elif pairs and not _SPC.search(ask):
                     done.append(f"bolted joins between {_list(sorted({x for p in pairs for x in p}), spec, B)} "
                                 f"({len(pairs)})")
@@ -644,10 +667,10 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
                 if key == "elements_across":
                     from meshpipeline.agents.intake.brief_reader import ACROSS_WHY
                     next_best = next_best or ACROSS_WHY
-            if done and _HEX.search(ask) and any(v == "solid_hex" for v in MS.treatments(spec).values()):
-                # NOTE-spec2: no all-hex mesher yet - the next best is said now, not only after the run
-                spec["said"].append(_said(ask, "; ".join(done), "next_best", HEX_WHY))
-            elif done and next_best:
+            # NOTE-spec11: what this ask set that lives only in the deck is not "applied" until the file carries it
+            next_best = next_best or (_deck_gap(deck_before, spec) if done else "")
+            # (NOTE-spec4: a hex body is swept by the model route; where a spot will not sweep, the run says so)
+            if done and next_best:
                 spec["said"].append(_said(ask, "; ".join(done), "next_best", next_best))
             elif next_best:
                 spec["said"].append(_said(ask, "", "next_best", next_best))
@@ -754,6 +777,7 @@ async def read(words: Sequence[Mapping], facts: Mapping, *, session_id: str = ""
             report["why"] = f"the reader failed ({type(exc).__name__}: {str(exc)[:120]})"
             spec = None
         if spec is not None:
+            spec = with_missed_treatments(spec, words, facts)
             places = _places(facts, spec)
             if places:
                 spec["places"] = places
@@ -766,6 +790,56 @@ async def read(words: Sequence[Mapping], facts: Mapping, *, session_id: str = ""
     if why:
         draft["by_why"] = why
     return draft
+
+
+#: NOTE-spec15: a body's treatment the words name that the model's reading left out
+RULE_MISSED = "NOTE-spec15"
+MISSED_POINT = "{name}: {what}"
+
+
+def with_missed_treatments(spec: dict, words: Sequence[Mapping], facts: Mapping) -> dict:
+    """NOTE-spec15: the model's reading with every body treatment the fixed rules read from the user's own words and
+    the model left unset added as a row of its own, quoting the sentence it came from ("Shells on the panels, a hexa
+    bottom plate": the model set the panels and dropped the plate, which was then proposed a shell). Only bodies the
+    model set nothing for; never over the model's or the user's own setting. Never raises."""
+    try:
+        have = MS.treatments(spec)
+        rows = [dict(r) for r in spec.get("brief") or [] if isinstance(r, Mapping)]
+        texts = [w for w in words if not str(w.get("source") or "").startswith("document")] or list(words)
+        added: list[dict] = []
+        for w in texts:
+            text = str(w.get("text") or "")
+            for ask in asks_of(text):
+                one = rules_read([{"text": ask, "faces": w.get("faces") or []}], facts)
+                for pid, t in MS.treatments(one).items():
+                    if pid in have or any(pid in r["about"]["ids"] for r in added):
+                        continue
+                    name = str((one.get("bodies") or {}).get(pid, {}).get("name") or pid)
+                    quote = ask if ask in text else text
+                    added.append({"id": f"B{len(rows) + len(added) + 1}",
+                                  "about": {"kind": "part", "ids": [pid], "name": name},
+                                  "point": MISSED_POINT.format(name=name, what=MS.TREATMENT_WORDS.get(t, t)),
+                                  "weight": "stated", "quote": quote[:MS.MAX_TEXT], "source": "",
+                                  "status": "applied", "why": "",
+                                  "set": [{"path": f"bodies.{pid}.treatment", "value": t}]})
+        if not added:
+            return spec
+        rows = MS.brief_rows(rows + added)
+        bodies = [str(b.get("id")) for b in facts.get("bodies") or [] if b.get("id")] or None
+        out = dict(spec)
+        out.update({k: v for k, v in MS.fold(rows, bodies=bodies).items() if k in MS.FOLDED})
+        # the rows the model made keep their own reading of everything else (names, places, said, question)
+        out["bodies"] = {**{k: dict(v) for k, v in (spec.get("bodies") or {}).items()},
+                         **{k: {**(spec.get("bodies") or {}).get(k, {}), **v} for k, v in out["bodies"].items()}}
+        out["brief"] = rows
+        out["said"] = [*list(spec.get("said") or []),
+                       *({"text": r["quote"], "applied_as": r["point"], "status": "applied", "why": ""}
+                         for r in rows if r["id"] in {a["id"] for a in added})]
+        logger.info("model spec: %d body treatment(s) the model left out were read from the words", len(added))
+        return out
+    except Exception as exc:  # noqa: BLE001 - the model's reading stands as it was
+        logger.warning("model spec: the missed treatments were not filled (%s)", type(exc).__name__)
+        return spec
 
 
 def read_sync(words: Sequence[Mapping], facts: Mapping, **kw) -> dict:

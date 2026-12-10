@@ -652,8 +652,15 @@ def shell_run_limits(run) -> tuple[float, float]:
 
 def shell_env() -> dict[str, str]:
     """SHMESH-31g/21e: the environment a shell or surface run's own process gets - this process's, forwarded whole
-    (shell_adapter.run_following adds that run's two stops)."""
-    return dict(os.environ)
+    (shell_adapter.run_following adds that run's two stops). SHMESH-new2: with its hash order pinned
+    (engines/determinism.PYTHON_HASH_SEED) while determinism is on - left to Python, each run's process walked its sets
+    of names in another order, and the satellite look-alike's bottom plate came out 75% or 94% bricks run to run."""
+    from meshpipeline.engines import determinism as D
+
+    env = dict(os.environ)
+    if D.MESH_DETERMINISTIC:
+        env["PYTHONHASHSEED"] = str(D.PYTHON_HASH_SEED)
+    return env
 
 
 MIXED_GATE = "fea_mixed"
@@ -693,17 +700,14 @@ def keep_spec(ws: Path, state) -> bool:
 
 def solid_route_told(spec, kind: str) -> list[str]:
     """NOTE-spec2: what a solid run cannot do of the user's model, said as the next best it does (the shell route says
-    its own, engines/body_treatment): a hex asked is 10-node tetrahedra, a body to leave out is meshed with the rest."""
+    its own, engines/body_treatment): a body to leave out is meshed with the rest."""
     from meshpipeline.contracts import model_spec as SPEC
     if kind != "solid" or not spec:
         return []
     t = SPEC.treatments(spec)
     names = {k: str((v or {}).get("name") or k) for k, v in (spec.get("bodies") or {}).items()}
     out = []
-    hexed = [names.get(k, k) for k, v in t.items() if v == "solid_hex"]
-    if hexed:
-        out.append(f"Hex was asked for {', '.join(hexed)}: it is meshed with 10-node tetrahedra instead - an all-hex "
-                   "mesh of a milled body is not built yet.")
+    # (a hex asked goes to the model route, engines/model_route: mesh_as_of)
     gone = [names.get(k, k) for k, v in t.items() if v == "leave_out"]
     if gone:
         out.append(f"{', '.join(gone)} could not be left out of a solid mesh: {'it is' if len(gone) == 1 else 'they are'}"
@@ -740,6 +744,11 @@ def spec_sizes(part_sizes: dict | None, state) -> dict | None:
 def mesh_as_of(state) -> str:
     """SHSTAGE-5: "shell" when the user's words asked for a shell (settled at Proceed), "mixed" from a confirmation
     stored before shell + solid left the stage (MIXED-4), else "solid" (state fea_mesh_as)."""
+    from meshpipeline.engines import model_route as MR
+    if MR.wanted((state or {}).get("model_spec")):
+        # NOTE-spec4: a model with bolts, supports, loads or a hex body is built in the shell run's process
+        # (engines/shell_run.run hands it to engines/model_route), whatever its bodies' treatments
+        return "shell"
     got = str((state or {}).get("fea_mesh_as") or "").strip().lower()
     return got if got in ("shell", "mixed") else "solid"
 

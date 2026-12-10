@@ -1,7 +1,7 @@
 # Responsibility: Verify NOTE-spec4 on the shell route: a model spec that keeps one body solid ("shell everything except
 # the base plate, keep it solid") gives ONE model - the other bodies as shells, the base as 10-node tetrahedra - in every
 # solver file with one numbering; a body bolted to the shells is not tied (the deck's connections join it), a body
-# bonded to them is tied where they meet; a hex asked is said as the next best; a body left out is not meshed; a spec
+# bonded to them is tied where they meet; a hex or a bolt asked goes to the model route; a body left out is not meshed; a spec
 # that keeps every body a shell leaves the shell run as it was (with the thickness the spec gives).
 # Boundaries: small assemblies built here, staged as a run stages them (metres), meshed in this process (about a minute
 # in all); no solver run.
@@ -43,29 +43,45 @@ def _shell_run(ws, spec: dict) -> dict:
     return asyncio.run(FD.shell_pass(ws, state, job_id="j", run=_Run()))
 
 
-def test_one_body_kept_solid_beside_bolted_shells(tmp_path, monkeypatch):
+def test_one_body_kept_solid_beside_shells(tmp_path, monkeypatch):
     monkeypatch.setattr(FD, "_cite", lambda job_id, entries: None)
     ws = _stage(_base_and_wall(0.5), tmp_path / "ws")
-    spec = _spec(Part_1="solid_hex", Part_2="shell", Part_3="shell")
+    spec = _spec(Part_1="solid", Part_2="shell", Part_3="shell")
     spec["bodies"]["Part_1"]["name"] = "Base plate"
-    spec["connections"] = [{"kind": "bolt", "between": ["Part_1", "Part_2"], "at": "holes", "element": "CBUSH"},
-                           {"kind": "bolt", "between": ["Part_1", "Part_3"], "at": "holes", "element": "CBUSH"}]
     rec = _shell_run(ws, spec)
     assert rec["made"] is True, rec.get("why")
     assert rec["bodies_route"] == BT.RULE and rec["treatments"] == {"shell": ["Part_2", "Part_3"],
                                                                      "solid": ["Part_1"], "out": []}
     assert rec["kept_solid"]["bodies"] == ["Part_1"] and rec["kept_solid"]["counts"]["solid_elements"] > 0
-    assert rec["kept_solid"]["counts"]["ties"] == 0                     # bolted: the deck's CBUSHes join it
     bdf = (ws / "shell.bdf").read_text()
     assert "CQUAD4" in bdf and "CTETRA" in bdf and "PSOLID" in bdf
     # every shell element is of the two walls; the base is no shell
     assert {p["id"] for p in rec["parts"]} == {"Part_2", "Part_3"}
-    told = " ".join(rec["spec_told"])
-    assert "Hex was asked for Base plate" in told and "not tied to the shells" in told
-    assert "From your model:" in (ws / "user_notes_remarks.json").read_text()
     # the viewer's mesh: the solid is drawn as the base, by its own id
     solid_face = [f for f in rec["faces"] if f.get("solid")]
     assert solid_face and solid_face[0]["part"] == "Part_1"
+
+
+def test_hex_and_bolts_go_to_the_model_route(tmp_path, monkeypatch):
+    # NOTE-spec4: a hex body or a bolt asked is the analysis model (engines/model_route), not this route
+    monkeypatch.setattr(FD, "_cite", lambda job_id, entries: None)
+    ws = _stage(_base_and_wall(0.0), tmp_path / "ws")
+    spec = _spec(Part_1="solid_hex", Part_2="shell", Part_3="shell")
+    spec["bodies"]["Part_1"]["name"] = "Base plate"
+    spec["connections"] = [{"kind": "bolt", "between": ["Part_1", "Part_2"], "at": "holes", "element": "CBUSH"}]
+    assert FD.mesh_as_of({"model_spec": spec}) == "shell"
+    rec = _shell_run(ws, spec)
+    assert rec["made"] is True and rec["model_route"] is True, rec.get("why")
+    bdf = (ws / "shell.bdf").read_text()
+    assert "SOL 103" in bdf and "CHEXA" in bdf and "CQUAD4" in bdf
+    base = rec["spec_outcome"]["bodies"]["Part_1"]
+    assert base["status"] == "applied" and base["made"] == "swept hexahedra"
+    told = " ".join(rec["spec_told"])
+    assert "Base plate: swept hexahedra" in told and "No bolt joint found" in told   # plain boxes: no holes to bolt
+    assert json.loads((ws / BT.OUTCOME_FILE).read_text())["rows"]["bodies"]["Part_1"]["status"] == "applied"
+    assert "From your model:" in (ws / "user_notes_remarks.json").read_text()
+    assert {f["part"] for f in rec["faces"]} == {"Part_1", "Part_2", "Part_3"}
+    assert not (ws / "_model").exists()                                 # the builder's folder is not kept
 
 
 def test_a_bonded_solid_body_is_tied_to_the_shells(tmp_path, monkeypatch):
@@ -100,9 +116,9 @@ def test_all_shell_keeps_the_shell_run_and_takes_the_thickness(tmp_path, monkeyp
 
 
 def test_the_solid_route_says_what_it_cannot_do():
-    spec = _spec(Part_1="solid_hex", Part_2="leave_out")
+    spec = _spec(Part_1="solid", Part_2="leave_out")
     told = FD.solid_route_told(spec, "solid")
-    assert told[0].startswith("Hex was asked for Part_1") and "meshed with the rest" in told[1]
+    assert len(told) == 1 and "meshed with the rest" in told[0]
     assert FD.solid_route_told(spec, "shell") == [] and FD.solid_route_told(None, "solid") == []
 
 

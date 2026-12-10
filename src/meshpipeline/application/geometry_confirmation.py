@@ -450,6 +450,11 @@ FEA_CONNECTION_WORDS = {
 FEA_APART_WORDS = ("Parts connected: not joined - the parts do not touch each other, so each is a separate piece in "
                    "the mesh. To make them one structure, add the part that holds them together in your CAD, or hold "
                    "each piece with its own support in your solver.")
+#: how an assembly's parts are meshed, by what the stage settled (fea_mesh_as)
+ASSEMBLY_HOW = {"solid": "meshed together as solids",
+                "shell": "meshed together as one shell model (each part's mid-surface; a part with no plate in it "
+                         "kept solid)",
+                "mixed": "meshed together as shells and solids in one model"}
 
 
 def fea_confirmation_message(body) -> str:
@@ -465,8 +470,9 @@ def fea_confirmation_message(body) -> str:
     said_parts = str(getattr(body, "parts_summary", "") or "").strip().rstrip(".")
     connection = str(getattr(body, "fea_connection", "") or "").strip()
     if connection:
-        parts.append(f"An assembly of {said_parts}, meshed together as solids." if said_parts
-                     else "An assembly of several parts, meshed together as solids.")
+        # SHSTAGE-5: said as settled at Proceed - a shell stage's assembly is never "meshed together as solids"
+        how = ASSEMBLY_HOW.get(str(getattr(body, "fea_mesh_as", "") or "").strip().lower(), ASSEMBLY_HOW["solid"])
+        parts.append(f"An assembly of {said_parts}, {how}." if said_parts else f"An assembly of several parts, {how}.")
         if getattr(body, "parts_apart", False):
             # PLAN-fea-17: measured - no part touches another, so whatever was asked nothing is joined
             parts.append(FEA_APART_WORDS)

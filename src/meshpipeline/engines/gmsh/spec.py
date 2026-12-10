@@ -343,6 +343,14 @@ SPEC = EngineSpec(
                 M("shell_abaqus.inp", required=False),
                 M("shell.cdb", required=False),
                 M("shell_run.json", required=False),
+                # NOTE-spec4: the analysis model's decks (engines/model_route); written only on that path
+                M("model_sol103_modal.bdf", required=False),
+                M("model_sol101_static.bdf", required=False),
+                M("model_modal.inp", required=False),
+                M("model_static.inp", required=False),
+                M("model_abaqus_modal.inp", required=False),
+                M("model_abaqus_static.inp", required=False),
+                M("model_spec_outcome.json", required=False),
                 # MIXED-5: a part Auto settled as shell + solid (engines/mixed_run); written only on that path
                 M("mixed.bdf", required=False),
                 M("mixed.inp", required=False),

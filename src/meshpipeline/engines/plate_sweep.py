@@ -1,0 +1,318 @@
+# Responsibility: Mesh a plate-like solid body read as a prism stack (engines/plate_prism.py) two ways from ONE
+# quad mesh of its arrangement: SWEPT into layers of 8-node bricks (CHEXA; a 6-node wedge CPENTA under each
+# triangle the quad mesher left), or PROJECTED as a plate shell (CQUAD4 / CTRIA3 on the plate's mid-plane, each
+# element as thick as its column of material and offset to its middle). The quad mesh is the shell mesher's own
+# (engines/gmsh/shell_adapter.mesh_run: its washers round holes and its rows), run on the arrangement's cells as a
+# mid-surface of its own.
+# Boundaries: runs gmsh in this process through the shell mesher; writes only into the work folder it is given.
+# Collaborates with: engines/plate_prism.py, engines/gmsh/shell_adapter.py, engines/model_deck.py (the model the
+# blocks go into), engines/plate_fallback.py (the tetrahedra where a slab is not a prism).
+"""SWEEP AND PROJECT A PLATE.
+
+Layers: each slab gets round(height / size) layers, at least 1, and every column at least MIN_LAYERS in all (the
+thickest slab of a column that would have fewer is given more). A layer count is per slab, so columns side by side
+share their side faces: the mesh is conformal through every slab and across them.
+
+The plate shell: nodes on the plate's middle level; element thickness = the cell's occupied height (so the shell's
+mass is the swept body's, exactly), ZOFFS = the middle of that material less the middle level, signed along the
+element's own normal (Nastran ZOFFS; the CalculiX / Abaqus *SHELL SECTION OFFSET is the same in thicknesses).
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from meshpipeline.engines import plate_prism as pp
+
+#: at least this many element layers through every column of the sweep
+MIN_LAYERS = 2
+#: the rule the user's count through the thickness keeps (docs/RULES.md)
+RULE_LAYERS = "NOTE-spec14"
+
+
+@dataclass
+class Flat:
+    """The arrangement's quad mesh: nodes (on the level it was meshed at), quads, triangles, each element's cell."""
+    xyz: np.ndarray
+    quads: np.ndarray
+    trias: np.ndarray
+    cell: np.ndarray           # (q + r,) cell index of each element
+    level: float               # the level (from the prism's origin, along its axis) the nodes lie on
+    notes: list[str] = field(default_factory=list)
+    applied: dict = field(default_factory=dict)
+
+
+@dataclass
+class Swept:
+    """A swept solid block, millimetres, its own node numbering (0-based)."""
+    xyz: np.ndarray
+    hexa: np.ndarray           # (h, 8) CHEXA order: the lower face's 4 corners, then the upper face's
+    penta: np.ndarray          # (p, 6)
+    layers: list[int]
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def hex_share(self) -> float:
+        n = len(self.hexa) + len(self.penta)
+        return len(self.hexa) / n if n else 0.0
+
+
+@dataclass
+class PlateShell:
+    xyz: np.ndarray
+    quads: np.ndarray
+    trias: np.ndarray
+    thickness: np.ndarray      # (q + r,)
+    zoffs: np.ndarray          # (q + r,) along each element's own normal
+    level: float
+    notes: list[str] = field(default_factory=list)
+
+
+def _record(pr: pp.Prism, size_mm: float, part: str) -> dict:
+    """The record the shell mesher reads for the cells (cad/midsurface's shell.json, its keys the mesher reads):
+    one mid-face per cell, its wall the cell's occupied height, all of one sheet as wide as the plate."""
+    lo = np.array([np.dot(p, pr.e1) for p in pr.cell_points])
+    span = float(max(np.sqrt(pr.cell_areas.sum()), np.ptp(lo) if len(lo) else 0.0, size_mm))
+    mids, pairs = [], []
+    for k in range(len(pr.cells)):
+        t, _ = pr.column(k)
+        mid, pair = f"Mid_{k + 1}", f"P{k + 1}"
+        mids.append({"id": mid, "pair": pair, "body": part, "faces": [], "thickness_mm": round(t, 6), "shell": True,
+                     "area_mm2": round(float(pr.cell_areas[k]), 4), "kind": "plane", "extended": []})
+        pairs.append({"id": pair, "faces": [], "thickness_mm": round(t, 6), "spread": 0.0, "rays": 0, "even": True,
+                      "why": "", "sheet": "S1", "size_mm": span, "width_mm": round(t, 6), "ratio": span / max(t, 1e-9),
+                      "shell": True, "mids": [mid]})
+    return {"mids": mids, "pairs": pairs, "surface_faces": [m["id"] for m in mids], "source": part,
+            "bodies": [{"body": part, "verdict": "shell", "why": "a plate read as a prism stack"}]}
+
+
+#: the shell mesher's requirements for the arrangement: the size, and quads held strictly (SHMESH-87c), since every
+#: triangle left becomes a wedge in the sweep
+QUADS = {"shell": "quads", "tria_percent_max": 0.0}
+
+
+def mesh_flat(pr: pp.Prism, work: Path | str, *, size_mm: float, level: float | None = None,
+              part: str = "Part_1", quads: bool = True, washers: list | None = None) -> Flat:
+    """The shell mesher's quad mesh of the arrangement's cells, laid on `level` (the first level when None)."""
+    from meshpipeline.engines.gmsh import shell_adapter as sa
+
+    work = Path(work)
+    work.mkdir(parents=True, exist_ok=True)
+    lev = pr.levels[0] if level is None else float(level)
+    key = f"{size_mm:.6g}|{lev:.9g}|{len(pr.cells)}|{float(pr.cell_areas.sum()):.6f}|{quads}|{len(washers or [])}"
+    kept = work / "flat.npz"
+    if kept.exists():
+        try:
+            z = np.load(kept, allow_pickle=False)
+            if str(z["key"]) == key:
+                return Flat(xyz=z["xyz"], quads=z["quads"], trias=z["trias"], cell=z["cell"], level=lev,
+                            notes=[str(x) for x in z["notes"]] + ["the plate's quad mesh made earlier is reused"])
+        except Exception:  # noqa: BLE001 - made again
+            pass
+    pp.write_cells(pr, work / "cells.brep", level=lev)
+    rec = _record(pr, size_mm, part)
+    (work / "cells.json").write_text(json.dumps(rec, indent=1))
+    req: dict = {"sizes": {"global_mm": float(size_mm)}}
+    if quads:
+        req["kind"] = dict(QUADS)
+    with sa.repeatable():           # (SHMESH-new2: one input, one mesh - no choice reads the clock)
+        mesh, applied = sa.mesh_run(work, mm_per_unit=1.0, requirements=req,
+                                    surface=work / "cells.brep", record=rec)
+    ids = {m["id"]: k for k, m in enumerate(rec["mids"])}
+    cell = np.array([ids.get(m, -1) for m in mesh.mid], dtype=int)
+    flat = Flat(xyz=np.asarray(mesh.xyz, float), quads=np.asarray(mesh.quads, int).reshape(-1, 4),
+                trias=np.asarray(mesh.trias, int).reshape(-1, 3), cell=cell, level=lev,
+                notes=list(mesh.notes), applied=applied if isinstance(applied, dict) else {})
+    _cells_by_point(pr, flat)
+    if washers:
+        # the washers' discs, left out of the mesher's plate, filled with rings of quads (engines/plate_cells)
+        from meshpipeline.engines import plate_cells as pc
+
+        pc.fill(pr, flat, list(washers))
+    paired = pair_triangles(flat)
+    if paired:
+        flat.notes.append(f"{paired} pair(s) of triangles side by side in one cell joined into quads (each a brick "
+                          f"in the sweep, not two wedges)")
+    np.savez(kept, key=key, xyz=flat.xyz, quads=flat.quads, trias=flat.trias, cell=flat.cell,
+             notes=np.array(flat.notes, dtype=str))
+    return flat
+
+
+#: two triangles are joined into a quad only when every corner of it turns between these angles (degrees)
+PAIR_ANGLES = (45.0, 135.0)
+
+
+def _angles(p: np.ndarray) -> np.ndarray:
+    """The four corner angles (degrees) of a quad's corners p (4, 3), and NaN when it folds."""
+    n = np.cross(p[2] - p[0], p[3] - p[1])
+    out = []
+    for i in range(4):
+        a, b, c = p[i - 1], p[i], p[(i + 1) % 4]
+        u, v = c - b, a - b
+        if np.dot(np.cross(u, v), n) <= 0:
+            return np.full(4, np.nan)
+        out.append(np.degrees(np.arccos(np.clip(u @ v / (np.linalg.norm(u) * np.linalg.norm(v)), -1, 1))))
+    return np.array(out)
+
+
+def pair_triangles(flat: Flat) -> int:
+    """Join triangles that share an edge inside one cell into quads where the quad's corners all stay inside
+    PAIR_ANGLES, best-shaped pairs first. Returns how many pairs were joined."""
+    nt = len(flat.trias)
+    if nt < 2:
+        return 0
+    nq = len(flat.quads)
+    tcell = flat.cell[nq:]
+    edges: dict[tuple[int, int], list[int]] = {}
+    for t, (a, b, c) in enumerate(flat.trias):
+        for e in ((a, b), (b, c), (c, a)):
+            edges.setdefault((min(e), max(e)), []).append(t)
+    cands = []
+    for (a, b), ts in edges.items():
+        if len(ts) != 2 or tcell[ts[0]] != tcell[ts[1]] or tcell[ts[0]] < 0:
+            continue
+        t1, t2 = ts
+        tri1 = list(flat.trias[t1])
+        k = next(i for i in range(3) if {tri1[i], tri1[(i + 1) % 3]} == {a, b})
+        p, q, r = tri1[k], tri1[(k + 1) % 3], tri1[(k + 2) % 3]
+        s = next(int(x) for x in flat.trias[t2] if x not in (a, b))
+        quad = [p, s, q, r]
+        ang = _angles(flat.xyz[quad])
+        if np.isnan(ang).any() or ang.min() < PAIR_ANGLES[0] or ang.max() > PAIR_ANGLES[1]:
+            continue
+        cands.append((float(np.abs(ang - 90).max()), t1, t2, quad))
+    cands.sort(key=lambda c: c[0])
+    used = np.zeros(nt, bool)
+    new_q, new_c = [], []
+    for _score, t1, t2, quad in cands:
+        if used[t1] or used[t2]:
+            continue
+        used[t1] = used[t2] = True
+        new_q.append(quad)
+        new_c.append(int(tcell[t1]))
+    if not new_q:
+        return 0
+    keep = ~used
+    flat.quads = np.vstack([flat.quads, np.array(new_q, int)])
+    flat.cell = np.concatenate([flat.cell[:nq], np.array(new_c, int), tcell[keep]])
+    flat.trias = flat.trias[keep]
+    return len(new_q)
+
+
+def _cells_by_point(pr: pp.Prism, flat: Flat) -> None:
+    """Any element whose mid-face did not come back as a cell is placed by its middle point."""
+    bad = np.flatnonzero(flat.cell < 0)
+    if not len(bad):
+        return
+    elems = [flat.quads[i] for i in range(len(flat.quads))] + [flat.trias[i] for i in range(len(flat.trias))]
+    shift = -pr.axis * (flat.level - pr.levels[0])
+    tol = 1e-6 * max(pr.height, 1.0)
+    for e in bad:
+        p = flat.xyz[elems[e]].mean(axis=0) + shift
+        for c, f in enumerate(pr.cells):
+            if pp.inside(f, p, tol):
+                flat.cell[e] = c
+                break
+    left = int((flat.cell < 0).sum())
+    if left:
+        flat.notes.append(f"{left} element(s) of the plate's quad mesh lie in no cell: left out of the sweep")
+
+
+def layer_counts(pr: pp.Prism, size_mm: float, flat: Flat | None = None, min_layers: int = MIN_LAYERS) -> list[int]:
+    """Layers per slab: round(height / size), at least 1; every column at least `min_layers` in all (MIN_LAYERS, or
+    the elements through the thickness the user asked, NOTE-spec14 - the user's count wins over ours either way)."""
+    hs = [s.hi - s.lo for s in pr.slabs]
+    n = [max(1, int(round(h / size_mm))) if s.prismatic else 0 for h, s in zip(hs, pr.slabs, strict=True)]
+    cols = {tuple(np.flatnonzero(r)) for r in pr.occupied} if pr.occupied is not None else set()
+    for _ in range(4):
+        changed = False
+        for col in sorted(cols):
+            if col and sum(n[s] for s in col) < min_layers:
+                s = max(col, key=lambda j: hs[j])
+                n[s] += min_layers - sum(n[j] for j in col)
+                changed = True
+        if not changed:
+            break
+    return n
+
+
+def _normals(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray) -> np.ndarray:
+    nq = np.cross(xyz[quads[:, 2]] - xyz[quads[:, 0]], xyz[quads[:, 3]] - xyz[quads[:, 1]]) if len(quads) else \
+        np.zeros((0, 3))
+    nt = np.cross(xyz[trias[:, 1]] - xyz[trias[:, 0]], xyz[trias[:, 2]] - xyz[trias[:, 0]]) if len(trias) else \
+        np.zeros((0, 3))
+    return np.vstack([nq, nt])
+
+
+def sweep(pr: pp.Prism, flat: Flat, size_mm: float, min_layers: int = MIN_LAYERS) -> Swept:
+    """The swept bricks (and wedges) of every prismatic slab of every cell; at least `min_layers` through each column."""
+    n = layer_counts(pr, size_mm, flat, min_layers)
+    grid: list[float] = []
+    start: list[int] = []
+    for s, k in zip(pr.slabs, n, strict=True):
+        if not grid:
+            grid.append(s.lo)
+        if abs(grid[-1] - s.lo) > 1e-9:
+            grid.append(s.lo)
+        start.append(len(grid) - 1)
+        for i in range(1, k + 1):
+            grid.append(s.lo + (s.hi - s.lo) * i / max(k, 1))
+    nq = len(flat.quads)
+    up = _normals(flat.xyz, flat.quads, flat.trias) @ pr.axis
+    node_id: dict[tuple[int, int], int] = {}
+    xyz: list[np.ndarray] = []
+
+    def nid(i: int, j: int) -> int:
+        key = (i, j)
+        got = node_id.get(key)
+        if got is None:
+            got = len(xyz)
+            node_id[key] = got
+            xyz.append(flat.xyz[i] + pr.axis * (grid[j] - flat.level))
+        return got
+
+    hexa, penta = [], []
+    elems = [(flat.quads[i], i) for i in range(nq)] + [(flat.trias[i], nq + i) for i in range(len(flat.trias))]
+    for conn, e in elems:
+        c = int(flat.cell[e])
+        if c < 0:
+            continue
+        conn = list(conn) if up[e] > 0 else list(conn)[::-1]
+        for s, slab in enumerate(pr.slabs):
+            if not (slab.prismatic and pr.occupied[c, s]):
+                continue
+            for layer in range(n[s]):
+                j = start[s] + layer
+                lower = [nid(i, j) for i in conn]
+                upper = [nid(i, j + 1) for i in conn]
+                (hexa if len(conn) == 4 else penta).append(lower + upper)
+    sw = Swept(xyz=np.array(xyz, float).reshape(-1, 3), hexa=np.array(hexa, int).reshape(-1, 8),
+               penta=np.array(penta, int).reshape(-1, 6), layers=n)
+    sw.notes.append(f"swept {len(sw.hexa)} bricks and {len(sw.penta)} wedges in {sum(n)} layer(s) over "
+                    f"{len(pr.slabs)} slab(s) (layers per slab {n})")
+    return sw
+
+
+def plate_shell(pr: pp.Prism, flat: Flat) -> PlateShell:
+    """The projected plate shell on `flat` (meshed on the plate's middle level)."""
+    nq = len(flat.quads)
+    ne = nq + len(flat.trias)
+    nrm = _normals(flat.xyz, flat.quads, flat.trias)
+    sign = np.sign(nrm @ pr.axis)
+    t = np.zeros(ne)
+    z = np.zeros(ne)
+    cols = {c: pr.column(c) for c in {int(c) for c in flat.cell if c >= 0}}
+    for e in range(ne):
+        c = int(flat.cell[e])
+        if c >= 0:
+            t[e], z[e] = cols[c]
+    zoffs = (z - flat.level) * sign
+    zoffs[t <= 0] = 0.0
+    return PlateShell(xyz=flat.xyz.copy(), quads=flat.quads.copy(), trias=flat.trias.copy(), thickness=t,
+                      zoffs=zoffs, level=flat.level)
+
+
+__all__ = ["Flat", "MIN_LAYERS", "PlateShell", "Swept", "layer_counts", "mesh_flat", "plate_shell", "sweep"]
