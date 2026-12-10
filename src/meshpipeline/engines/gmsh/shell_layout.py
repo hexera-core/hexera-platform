@@ -977,6 +977,12 @@ def _report(mesh, plan: dict, notes: list[dict]) -> dict:
             entries.append({"kind": "holes", "id": key, "field": None, "status": "unknown id",
                             "why": "no hole has this id" if h is None else "a hole's wish is {rings, ring_mm, count}"})
             continue
+        am = next((n for n in reversed(notes) if n["kind"] == "holes" and n["id"] == key
+                   and n.get("field") == "amended"), None)
+        if am is not None and isinstance(am.get("value"), dict):
+            # SHMESH-185: the mesher amended this wish to what fits the hole's face better (said): measured against that
+            w = {**w, **am["value"]}
+        n_before = len(entries)
         rim = np.unique(np.concatenate([_on_edge(xyz, ids["edges"][f"E{i}"], mm, tol) for i in h["edges"]]))
         rings, width = _rings(xyz, Q, adj, rim, h["centre"] * mm)
         if w.get("count") is not None:
@@ -986,6 +992,9 @@ def _report(mesh, plan: dict, notes: list[dict]) -> dict:
         if w.get("ring_mm") is not None:
             ok = width is not None and abs(width - float(w["ring_mm"])) <= RING_TOL * float(w["ring_mm"])
             add("holes", key, "ring_mm", w["ring_mm"], None if width is None else round(width, 2), ok)
+        if am is not None:
+            for e in entries[n_before:]:
+                e["why"] = (e["why"] + "; " if e["why"] else "") + f"amended: {am['why']}"
     # sides
     for key, k in plan["sides"].items():
         e = ids["edges"].get(key)

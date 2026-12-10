@@ -176,6 +176,30 @@ RINGS = 2
 RING_ROOM = 0.85
 
 
+#: MIDMESH-14: a big hole's rings (one past the mesher's washer limit) take the count their OUTER circle needs: elements
+#: there at most OUTER_MATCH times the face's size, the rim's no shorter than RIM_LEAST of it. Its count by the rim
+#: alone (a size long there) left the outer ring's elements 1.7 sizes long on a real 20 mm hole, and the face's mesh met
+#: them with a full circle of triangles.
+OUTER_MATCH = 1.15
+RIM_LEAST = 0.6
+#: ... OFF by default: unproven on the real part (its run had more triangles in all)
+OUTER_COUNT = False
+
+
+def _outer_count(d_mm: float, size: float, n: int) -> int:
+    """MIDMESH-14: the even count round a hole of diameter d_mm whose RINGS rings (each as wide as the rim's spacing)
+    end in elements about the face's size long (see OUTER_MATCH), from n up."""
+    r = 0.5 * d_mm
+
+    def outer(k: int) -> float:
+        return 2 * math.pi * (r + RINGS * math.pi * d_mm / k) / k
+
+    n += n % 2
+    while outer(n) > OUTER_MATCH * size and math.pi * d_mm / (n + 2) >= RIM_LEAST * size:
+        n += 2
+    return n
+
+
 def default_plan(draft: dict, mode: str = "rows", notes: list | None = None) -> dict:
     """MIDMESH-13: the default layout plan for a skin from describe_layout's draft (see PLAN_MODE). `notes` gets
     each hole given fewer than RINGS rings, and why."""
@@ -212,6 +236,8 @@ def default_plan(draft: dict, mode: str = "rows", notes: list | None = None) -> 
             elif why.startswith("larger than the washer limit") and size:
                 # (SHMESH-184: the washer limit is a default the plan overrides - elements about a size long round it)
                 n = max(8, int(math.ceil(math.pi * float(h["diameter_mm"]) / float(size))))
+                if OUTER_COUNT:
+                    n = _outer_count(float(h["diameter_mm"]), float(size), n)
             else:
                 if notes is not None:
                     notes.append({"hole": h["id"], "rings": 0, "why": why or "no washer by the mesher's own rules"})
