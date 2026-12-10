@@ -2227,6 +2227,14 @@ def _set_hole_rings(mesh, cad, args) -> ToolResult:
     zone_why = ""
     group_why = ""
     sector_why = ""
+    if not ringless and args.get("o_grid", True) and not args.get("ring_width_mm") and args.get("zone", True):
+        # (a hole already ringed whose rings meet the mesh outside with triangles or knots: the rings stay, the band
+        # past them is laid again with one all-quad count-change row)
+        got = _ring_band(mesh, cad, rim, args)
+        if isinstance(got, ToolResult) and got.frozen_ok:
+            got.mesh = _mend(got.mesh, cad, got.touched)
+            if _limits(got.mesh)["past"] <= base or args.get("allow_more_past", False):
+                return got
     if args.get("o_grid", True) and not args.get("ring_width_mm") and args.get("zone", True):
         # (a rim crossed by face lines - a hole on a bead - first: one O-grid sector per face, the rings running on
         # across the lines)
@@ -3606,6 +3614,124 @@ def _out_dir(A: np.ndarray, s: float, la: float) -> np.ndarray:
     return np.array([tg[1], -tg[0]]) / max(float(np.linalg.norm(tg)), 1e-300)
 
 
+#: a ringed hole whose rings meet the mesh outside with triangles or knots: the band out from its last full ring is
+#: this many element layers thick, the tries in turn
+RING_BAND_LAYERS = (1, 2)
+#: rings walked out at most
+RING_BAND_RINGS = 6
+
+
+def _ring_walk(conn, ne, rim: list[int]) -> tuple[set[int], list[int], int]:
+    """The full rings round a hole, walked out from its rim: (their elements, the last ring's outer loop, how many).
+    A full ring: as many quads as its inner loop has nodes, each on one of its edges, all its loop's nodes inside
+    with four elements round them."""
+    inner, used, k = list(rim), set(), 0
+    while k < RING_BAND_RINGS:
+        es = {e for v in inner for e in ne[v]} - used
+        iset = set(inner)
+        if (len(es) != len(inner) or any(len(conn[e]) != 4 for e in es)
+                or any(sum(1 for v in conn[e] if v in iset) != 2 for e in es)):
+            break
+        lps = [lp for lp in _loops(conn, frozenset(used | es)) if not set(lp) <= set(rim) | iset]
+        if len(lps) != 1 or len(lps[0]) != len(inner):
+            break
+        used |= es
+        inner = lps[0]
+        k += 1
+    return used, inner, k
+
+
+def _ring_band(mesh, cad, rim: list[int], args) -> ToolResult | str:
+    """A hole that has full rings, where they meet the mesh outside with triangles or knots (a count jump done
+    with triangles): the rings stay; the band out from the last ring (one or two layers, on the rings' own faces) is
+    laid again as rows from the ring's loop to the band's outer loop (both kept), the count change taken in one row
+    of all-quad 2:1 cells spread round it. Why not, when it does not fit or is not needed."""
+    conn = _conn(mesh)
+    ne = _node_elems(conn)
+    used, ring, k = _ring_walk(conn, ne, rim)
+    if k == 0:
+        return "the hole has no full ring"
+    X = mesh.xyz
+    own = None
+    if cad is not None and hasattr(cad, "faces_at"):
+        own = {int(f) for f in np.asarray(cad.faces_at(np.asarray([X[conn[e]].mean(axis=0) for e in used]))).ravel()}
+    ee_all = _edge_elems(conn)
+    free_nodes = {v for (a, b), es in ee_all.items() if len(es) == 1 for v in (a, b)}
+    why = "the band round the rings is already all quads with no knot"
+    for L in RING_BAND_LAYERS:
+        band = frozenset(grow(mesh, frozenset({e for v in ring for e in ne[v]} - used), L - 1).elements) - used
+        if own is not None:
+            ids = sorted(band)
+            Fa = np.asarray(cad.faces_at(np.asarray([X[conn[e]].mean(axis=0) for e in ids]))).ravel()
+            band = frozenset(e for e, f in zip(ids, Fa.tolist(), strict=True) if int(f) in own)
+        nodes = {v for e in band for v in conn[e]}
+        nt = sum(1 for e in band if len(conn[e]) == 3)
+        kn = sum(1 for v in nodes if v not in free_nodes and v not in ring and len(ne[v]) != 4)
+        if L == RING_BAND_LAYERS[0] and nt == 0 and kn == 0:
+            return why
+        lps = _loops(conn, band)
+        rs = set(ring)
+        outs = [lp for lp in lps if set(lp) != rs]
+        if len(lps) != 2 or len(outs) != 1:
+            why = "the band round the rings is not one ring of elements (another hole, an edge, a face line)"
+            continue
+        uv, tris = _flatten(mesh, band)
+
+        def ccw(lp, uv=uv):
+            P = np.asarray([uv[v] for v in lp])
+            a2 = float(np.sum(P[:, 0] * np.roll(P[:, 1], -1) - np.roll(P[:, 0], -1) * P[:, 1]))
+            return (list(lp), P) if a2 > 0 else (list(lp)[::-1], P[::-1])
+        inn, Pi = ccw(ring)
+        out, Po = ccw(outs[0])
+        n, M = len(inn), len(out)
+        looks = []
+        old = _zone_old_look(conn, ne, sorted(band), out + inn, uv, free_nodes)
+        for s0 in range(n):
+            # (the band cut open along one straight line from an inner node to the outer node facing it - each tried,
+            # the rows' look decides)
+            j0 = int(np.argmin(np.linalg.norm(Po - Pi[s0], axis=1)))
+            pts: list = []
+            cut = [inn[s0]]
+            for t in range(1, L):
+                pts.append(Pi[s0] + (Po[j0] - Pi[s0]) * t / L)
+                cut.append(("ring", len(pts) - 1))
+            cut.append(out[j0])
+            inner = [inn[(s0 + t) % n] for t in range(n + 1)]
+            outer = [out[(j0 + t) % M] for t in range(M + 1)]
+
+            def at(key, pts=pts, uv=uv):
+                return pts[key[1]] if isinstance(key, tuple) else uv[key]
+            got = _lay_best([inner, cut, outer[::-1], cut[::-1]], at, pts, split=False)
+            if isinstance(got, str):
+                continue
+            quads, trias, gi = got
+            al = _cells_look(np.asarray([[at(x) for x in q] for q in quads])) if quads else math.inf
+            if not math.isfinite(al):
+                continue
+            cnt: dict = {}
+            for cc in quads + trias:
+                for x in cc:
+                    cnt[x] = cnt.get(x, 0) + 1
+            knots = sum(1 for x, v in cnt.items() if isinstance(x, tuple) and v != 4)
+            tidy = not (gi["transition_rows"] > 1 or gi["cells"]["31"])
+            kw = ZONE_TEMPLATE_KNOT if tidy else ZONE_TEMPLATE_KNOT_ROUGH
+            past = _flat_past(at, quads, trias)
+            bad = al + kw * knots + len(trias) + past
+            looks.append((bad, kw * knots + len(trias) + past, old, sorted(band), out + inn,
+                          (bad, list(pts), quads, trias, {"band": L, "rings_kept": k, "inner": n, "outer": M,
+                                                          "knots": knots, "look": al, "tidy": tidy, "rim": n,
+                                                          "flaws": kw * knots + len(trias) + past})))
+        if not looks:
+            why = "the band round the rings folds a quad when laid as rows"
+            continue
+        looks.sort(key=lambda t: t[0])
+        got = _zone_build(mesh, cad, uv, tris, looks[:ZONE_LAID], 0, len(rim))
+        if isinstance(got, ToolResult):
+            return got
+        why = got
+    return why
+
+
 #: holes closer than this many element sizes (rim to rim) are laid in one zone: a group
 ZONE_GROUP_GAP = 3.0
 #: ... at most this many holes in one group
@@ -4462,6 +4588,15 @@ def _zone_build(mesh, cad, uv, tris, looks, rings: int, n: int, ringless: bool =
         return why or "no zone round the hole could be built"
     (past, _bad), S, lp, info, out, new_ids, remap, P, nt = best
     M = len(lp)
+    if info.get("band"):
+        return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, set(lp), remap),
+                          on_cad_gap_mm=_gap(cad, P),
+                          note=f"the hole's {info['rings_kept']} full ring(s) kept; the band past them "
+                               f"({info['band']} element layer(s), {len(S)} elements, {sum(1 for e in S if e >= len(mesh.quads))} "
+                               f"triangle(s)) laid again as rows from the last ring ({info['inner']} nodes) to the band's "
+                               f"edge ({info['outer']} nodes, both kept)"
+                               + (f", the count change in one row of all-quad 2:1 cells ({info['knots']} template knots)"
+                                  if info["knots"] else "") + f"; {nt} triangle(s)")
     if info.get("sectors"):
         return ToolResult(True, out, touched=new_ids, frozen_ok=_frozen_ok(mesh, out, set(lp), remap),
                           on_cad_gap_mm=_gap(cad, P),
