@@ -51,13 +51,12 @@ def test_the_hold_follows_what_the_poll_saw(live):
       c.noteCheckState('over'); c.holdForDrawing(); r.over = snap();
       c.noteCheckState('done'); c.holdForDrawing(); r.done = snap();
       c.noteCheckState('ready'); c.holdForDrawing(); r.ready = snap();
-      c.releaseHold(); r.afterProceed = snap();
+      c.noteStageOpen(true); c.holdForDrawing(); r.thermal = snap();
+      c.noteStageOpen(false); c.releaseHold(); r.afterProceed = snap();
       return r;
     })()""", timeout=60)
-    assert out["drawing"]["disabled"] is True and out["drawing"]["held"] is True
-    assert "Drawing your part" in out["drawing"]["placeholder"]
-    assert out["released"]["disabled"] is False and out["released"]["held"] is False
-    assert out["over"]["disabled"] is False and out["over"]["held"] is False       # the check gave up: no hold
-    assert out["done"]["disabled"] is False and out["done"]["held"] is False       # already confirmed: no hold
-    assert out["ready"]["disabled"] is True and out["ready"]["placeholder"] == "Finish on the panel →"
-    assert out["afterProceed"]["disabled"] is False and out["afterProceed"]["held"] is False
+    # RENDER FIRST (Areen, 10 Dec): the chat stays open while the part is drawn and while the route's screen is up
+    for k in ("drawing", "released", "over", "done", "ready", "afterProceed"):
+        assert out[k]["disabled"] is False and out[k]["held"] is False, (k, out)
+    # only a thermal model's own panel (an ECXML file) still holds the box until it is answered
+    assert out["thermal"]["disabled"] is True and out["thermal"]["placeholder"] == "Finish on the panel →"

@@ -151,6 +151,13 @@ def _upload_greeting() -> str:
     return UPLOAD_ACKNOWLEDGEMENT
 
 
+def is_upload_greeting(text: Any) -> bool:
+    """The upload's greeting - today's, or the question an older session opened with."""
+    from meshpipeline.api.v1.upload import EARLIER_UPLOAD_ACKNOWLEDGEMENTS
+    t = str(text or "").strip()
+    return t == _upload_greeting() or t in EARLIER_UPLOAD_ACKNOWLEDGEMENTS
+
+
 def plan_line(messages: Iterable[Any] = (), payload: Any = None) -> str:
     """The plan step's one line: a "Repair CAD only" plan's never asks for mesh requirements. Which plan it is follows
     the card (intake_brief.repair_goal_of): the submitted plan's `repair_goal` when it carries one - a goal changed in
@@ -177,7 +184,7 @@ def step_of(text: Any) -> tuple[str, ...]:
     t = str(text or "").strip()
     if not t:
         return ()
-    if t == _upload_greeting():
+    if is_upload_greeting(t):
         return (PURPOSE,)
     if t.startswith(DRAWING_MARK):
         return (STAGE,)
@@ -276,7 +283,9 @@ def _analysis_buttons() -> set[str]:
 
 def _purpose_buttons() -> set[str]:
     from meshpipeline.application import purpose_map as pm
-    return {c["send"] for q in pm.QUESTIONS.values() for c in pm.choices_for(q)}
+    # (the buttons are no longer drawn - render first, 10 Dec - but a conversation that pressed one still reads it as
+    # the press it was, never as words that name an analysis)
+    return {send for _l, send in pm.DOMAIN_CHOICES + pm.THERMAL_CHOICES}
 
 
 def _step_buttons() -> set[str]:
@@ -316,11 +325,18 @@ def analysis_said(messages: Iterable[Any]) -> str:
         got = pm.analysis_of(content)
         if got and (not picked or plain_step_answer(content) or pm.named_analysis(content).analysis):
             picked = got
-    if not picked and analysis_defaulted(messages):
+    if not picked and (analysis_defaulted(messages) or _fea_confirmed(messages)):
         # NOTE-xx: a go typed at the open question takes the usual analysis - kept here, so the plan, the submission
-        # and the words all carry the same one (a reply once claimed "static stress" and asked the question again)
+        # and the words all carry the same one (a reply once claimed "static stress" and asked the question again).
+        # RENDER FIRST (Areen, 10 Dec): the analysis is never asked - a part confirmed for FEA with no analysis in the
+        # user's words is static stress, said on the plan, and their own words change it at any time
         picked = DEFAULT_ANALYSIS
     return picked
+
+
+def _fea_confirmed(messages: Iterable[Any]) -> bool:
+    from meshpipeline.application.geometry_confirmation import fea_declared
+    return fea_declared([m for m in messages or () if isinstance(m, Mapping)])
 
 
 #: NOTE-xx: the analysis a go typed at "What will you analyze?" takes - the one the submission falls back to
@@ -694,10 +710,8 @@ def return_line(messages: Iterable[Any], *, approval_live: bool, silent: bool = 
         return "" if analysis_said(msgs) else pm.ANALYSIS_QUESTION
     if cfd_declared(msgs):
         return "" if conditions_answered(msgs) else conditions_question(msgs)
-    if not latest_declaration(msgs):
-        reading = pm.reading_for(msgs)
-        if not reading.settled:
-            return pm.QUESTIONS.get(reading.ask, pm.DOMAIN_QUESTION)
+    # RENDER FIRST (Areen, 10 Dec): no route yet is no question - the part is on screen and the user says what they
+    # want in their own time; the one question waits for a go that cannot start without it (message._settle_geometry_hold)
     return ""
 
 

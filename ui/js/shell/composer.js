@@ -190,12 +190,10 @@ const CHECK_POLL_MS = 3000, CHECK_POLL_MAX = 900;
    counting up: a line whose server is quiet must not look as if work were still going on */
 const CHECK_OFFLINE_AFTER = 5;
 
-/* THE CHAT WAITS WITH THE USER. From the moment the reply says the part is being drawn until the
-   user has pressed Proceed (or the check gave up), the box is closed: a message typed meanwhile
-   would run the intake past the stage. The wait is bounded so a stage that never comes cannot
-   lock the conversation for good. */
+/* THE CHAT STAYS OPEN (render first, Areen 10 Dec; it used to close from "drawing your part" until Proceed). The
+   server keeps a message typed while the part is checked (application/geometry_hold) and the route's screen goes on
+   by itself, so nothing typed can run the intake past it. Only a thermal model's own panel still holds the box. */
 const DRAWING_PREFIX = "GEOMETRY CHECK (drawing your part):";
-const DRAWING_WAIT_MS = 3 * 60 * 1000, STAGE_WAIT_MS = 10 * 60 * 1000;
 let _holdTimer = null, _held = false;
 // what the poll last saw of the check, so a chat reply that arrives late installs the hold that
 // matches: none once the check gave up or was confirmed, the stage's once the stage is open
@@ -224,8 +222,11 @@ function keepHolding() {
 }
 export function holdForDrawing() {
   if (_checkState === "done" || _checkState === "over") return enableInput();
-  if (_stageOpen || _checkState === "ready") return holdInput(stageWait(), _stageOpen ? 0 : STAGE_WAIT_MS);
-  holdInput("Drawing your part… it appears beside this chat", DRAWING_WAIT_MS);
+  if (_stageOpen) return holdInput(stageWait(), 0);
+  // RENDER FIRST (Areen, 10 Dec): the chat stays open the whole time - while the part is drawn and while the route's
+  // screen is up; only a thermal model's own panel (above) holds it
+  if (_held) return releaseHold();
+  return enableInput();
 }
 export function releaseHold() {
   if (!_held) return;
@@ -254,11 +255,17 @@ export async function watchGeometryCheck(sessionId) {
   // THE STAGE OPENS AS SOON AS THE PART IS MEASURED, with the measuring step's own labels under
   // a banner that says what is happening, and takes the model's labels when they arrive. The
   // user is already turning the part while the model thinks - and can proceed without it.
-  let stage = null, stageFailed = false, told = "", stageKind = "";
+  let stage = null, stageFailed = false, told = "", stageKind = "", viewFailed = false;
   // THE STAGE FOLLOWS THE ANALYSIS THE USER CHOSE: a check served for another analysis than the
   // open stage's (the purpose settled, or changed, after it opened) re-opens it as that one, so an
   // FEA part never keeps the flow form, its far field and its stickers (shared dev, 3 Nov)
-  const kindOf = (d) => (d.thermal ? "thermal" : d.fea ? "fea" : "flow");
+  // ("view": RENDER FIRST - nothing said yet, the part alone with the chat open beside it)
+  const kindOf = (d) => (d.thermal ? "thermal" : d.fea ? "fea" : d.route ? "flow" : "view");
+  // RENDER FIRST (Areen, 10 Dec): the route's own screen (FEA, internal or external CFD) asks nothing - it goes on by
+  // itself with its defaults (viewer/geometry_stage goOnByItself) and the chat stays open; only a thermal model's
+  // own panel (an ECXML file) still holds the box until it is answered
+  const routed = (d) => (d.thermal ? d : { ...d, go: true });
+  const holds = () => stageKind === "thermal";
   // THE WAY ON when a step gave up: the scout when the part was never measured, the naming when
   // it was. The watch goes on, so the fresh result lands where the old one would have.
   const retryFn = async (step) => { const d = await retryGeometryCheck(sessionId, step); told = ""; return d; };
@@ -352,9 +359,18 @@ export async function watchGeometryCheck(sessionId) {
     if (stage && d && d.skin && (d.thermal || d.route) && kindOf(d) !== stageKind) {
       try { stage.release(); } catch (e) { console.warn("geometry stage: release failed", e); }
       stageKind = kindOf(d);
-      stage = _stage = await deps.geometryCheck(sessionId, d, confirmFn, retryFn);
+      stage = _stage = await deps.geometryCheck(sessionId, routed(d), confirmFn, retryFn);
       if (stage === null) stageFailed = true;
-      noteStageOpen(!!stage);
+      noteStageOpen(!!stage && holds());
+    }
+    // RENDER FIRST (Areen, 10 Dec): THE PART IS DRAWN THE MOMENT IT IS MEASURED, before anything is said - no
+    // question first. The chat stays open and a click on the part picks a face; the words then open the stage for
+    // what they asked (the block above, on the next poll that carries the route)
+    if (!stage && !stageFailed && !viewFailed && d && d.skin && !d.thermal && !d.route && !d.confirmed
+        && (status === "scouted" || status === "ready")) {
+      stageKind = "view";
+      stage = _stage = await deps.geometryCheck(sessionId, { ...d, view: true }, confirmFn, retryFn);
+      if (stage === null) viewFailed = true;
     }
     if (status === "off" || status === "unsupported" || (status === "failed" && !stage && !d.retry)) {
       if (status === "failed" && d.reason) {
@@ -387,7 +403,7 @@ export async function watchGeometryCheck(sessionId) {
       // the naming gave up after the stage opened: the code's labels stand, the user proceeds -
       // or runs the naming again from the stage, so the watch goes on
       safeUpdate(stage, d); _checkState = "ready";
-      noteStageOpen(true);
+      noteStageOpen(holds());
       if (!d.retry) return;
     } else if (status === "scouted") {
       // THE STAGE OPENS ONCE THE PURPOSE IS KNOWN (`route`: what the user said the mesh is for):
@@ -395,15 +411,15 @@ export async function watchGeometryCheck(sessionId) {
       // file says it all by itself, so it opens at once.
       if (d.skin && !stage && !stageFailed && (d.thermal || d.route)) {
         stageKind = kindOf(d);
-        stage = _stage = await deps.geometryCheck(sessionId, d, confirmFn, retryFn);   // null when the stage cannot draw
+        stage = _stage = await deps.geometryCheck(sessionId, routed(d), confirmFn, retryFn);   // null: cannot draw
         if (stage === null) stageFailed = true;                               // the card stands in
-        // the part is on the stage (a preview while a big file is still measured): the box points
-        // at the panel, whatever the chat said last
-        else noteStageOpen(true);
+        // the part is on the stage (a preview while a big file is still measured): a thermal panel holds the box
+        else noteStageOpen(holds());
       }
       if (stage) safeUpdate(stage, d);       // the banner: waiting on the chat, the unit, or the naming
       else if (stageFailed) deps.geometryCard(d);   // the card's Proceed follows the unit, in place
-    } else if (status === "ready" && d.named !== false && !stage && !stageFailed && !(d.thermal || d.route)) {
+    } else if (status === "ready" && d.named !== false && (!stage || stageKind === "view") && !stageFailed
+               && !(d.thermal || d.route)) {
       // NAMED BEFORE THE PURPOSE WAS SAID: the stage waits for the user's words, as it does on a scouted check. It
       // used to open here anyway - as the flow form, whatever the user then said ("fea" in the chat, 5 Dec: the
       // chat said "an FEA mesh" beside the fluid, far field and flow rows) - and the watch then stopped, so no
@@ -421,15 +437,17 @@ export async function watchGeometryCheck(sessionId) {
       } else if (!readySeen || !waitingFull) {
         _checkState = "ready";
         if (stage) safeUpdate(stage, d);
-        else if (!readySeen) { stageKind = kindOf(d); stage = _stage = await deps.geometryCheck(sessionId, d, confirmFn, retryFn); }
-        if (stage) noteStageOpen(true);
-        else if (isHeld()) holdInput(stageWait(), STAGE_WAIT_MS);
+        else if (!readySeen) {
+          stageKind = kindOf(d); stage = _stage = await deps.geometryCheck(sessionId, routed(d), confirmFn, retryFn); }
+        if (stage) noteStageOpen(holds());
+        else if (isHeld()) releaseHold();
       }
       // THROUGH OR AROUND, still undecided once the part is named (FLOW-4): the server asked its one question,
       // drawn here with its two buttons beside the stage; a press sets the stage's form (sendText)
       // (asked once: the watch goes on below, and the same question is never said twice)
       if (d.ask && d.ask.reply && d.ask.reply !== askedOnce) {
         askedOnce = d.ask.reply; deps.chat("assistant", d.ask.reply); deps.choices(d.ask.choices || [], sendText);
+        if (stage && stage.waitForAnswer) stage.waitForAnswer();   // the screen goes on once the chat answers it
       }
       readySeen = true;
       if (!waitingFull && !fullDone) { fullDone = true; shellSig = shellSigOf(d); }

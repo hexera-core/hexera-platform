@@ -135,7 +135,7 @@ export const Stage = {
   // the server's own format line in small type.
   mount(){returnUploadButton();document.getElementById('stage').innerHTML='<div class="scroll"><div class="chat-col" id="cc"><div id="empty" class="drop"><div class="drop-box">'
       +'<svg class="drop-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>'
-      +'<p id="empty-lead">Drop a CAD or mesh file here</p><p class="empty-sub">Hexera will ask a few questions and build your mesh.</p>'
+      +'<p id="empty-lead">Drop a CAD or mesh file here</p><p class="empty-sub">It shows up right away. Click on it and say what you need.</p>'
       +'<span class="drop-slot"></span><p id="empty-formats"></p></div></div></div></div>';
     seatUploadButton();
     this._followScroll();

@@ -199,12 +199,14 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
   // AN FEA PART (the user's words said structural) is shown as itself: its size, unit, bodies and
   // clean check - no flow form, no openings, no stickers
   if (d && d.fea) return openFeaStage(sessionId, d, confirm, opts);
+  // RENDER FIRST: nothing said yet - the part alone, ready to be clicked on, the chat open beside it
+  if (d && d.view) return openPartView(sessionId, d, opts);
   const p = d.proposal || {};
   // what the check proposed, kept apart from the form the user edits: Proceed says back what changed
   let served = servedProposal(null, p);
   const id = "gstage-" + sessionId;
   document.getElementById(id)?.remove();
-  const box = document.createElement("div"); box.className = "viewer gc-stage"; box.id = id;
+  const box = document.createElement("div"); box.className = "viewer gc-stage" + (d.go ? " auto-go" : ""); box.id = id;
   box.innerHTML = `<div class="v-bar gc-panel">
       <div class="v-row v-titlerow"><b class="v-title">Geometry check</b></div>
       <div class="gc-banner" hidden><span class="gc-spin" aria-hidden="true"></span><span class="gc-banner-text"></span><span class="gc-banner-act"></span></div>
@@ -481,9 +483,12 @@ export async function openGeometryStage(sessionId, d, confirm, opts) {
     };
     pick(".gc-kind", (said || {}).input_kind);
     pick(".gc-flow", (said || {}).flow);
+    delete box.dataset.wait;             // the flow the chat asked about is answered: the stage goes on by itself
   }
 
-  return { release, settle: () => settleIntake(box), update, preset, isNaming: () => naming };
+  if (d.go) goOnByItself(box);
+  return { release, settle: () => settleIntake(box), update, preset, isNaming: () => naming,
+    waitForAnswer: () => { box.dataset.wait = "1"; } };
 }
 
 /** A sticker's words: its number and name, with the role when the name does not already say it. */
@@ -1256,6 +1261,72 @@ function initScene(sessionId, box, surf, p) {
  * is measured, its thinnest wall and its hot spots (holes, fillets, notches, sharp inside corners)
  * are listed and tagged on the part - shown only, as version 1 refines them all automatically.
  * ====================================================================================== */
+/* RENDER FIRST (Areen, 10 Dec): THE PART THE MOMENT IT LANDS. Before the user has said anything the part is drawn
+   alone - no form, no Proceed, nothing asked - and a click on it picks a face at once, so "this one solid, the rest a
+   shell" can be the very first thing said. "Your model" sits on it as the words are read. Once the words settle what
+   the mesh is for, the watch opens the stage for that (composer.watchGeometryCheck) in this one viewer's place. */
+export async function openPartView(sessionId, d, opts) {
+  opts = opts || {};
+  const p = { ...(d.proposal || {}), openings: [], hot_spots: [] };
+  const id = "gstage-" + sessionId;
+  document.getElementById(id)?.remove();
+  const box = document.createElement("div"); box.className = "viewer gc-stage part-view"; box.id = id;
+  // the scene reads a panel and its form: here they are empty and stay hidden
+  box.innerHTML = `<div class="v-bar gc-panel" hidden><div class="gc-form"></div></div>
+    <div class="v-canvas gc-canvas" id="gs-canvas-${sessionId}">
+      <div class="v-loading" id="gs-load-${sessionId}"><div>Loading the part…</div></div>
+      ${stageToolsHtml(sessionId, savedUp("session", sessionId) || (isUpAxis(p.up_axis) ? p.up_axis : "+z"), { measure: true })}
+      <aside class="ms-card" aria-label="Your model" hidden></aside>
+    </div>`;
+  let scene = null;
+  const taken = takeOver(box, opts.anchorEl);
+  mountModelCard(sessionId, box.querySelector(".ms-card"));
+  const stopAll = () => { if (scene) scene.stop(); taken(); };
+  holdIntake(box, stopAll);
+  const release = () => { if (intakeBox() === box) endIntake(); else stopAll(); };
+  // settled from the start: a plain click on the part is a face pick (face_pick.ready)
+  settleIntake(box);
+  try {
+    await loadVtk();
+    const surf = await getGeometrySkin(sessionId);
+    if (!box.isConnected) return null;
+    scene = initScene(sessionId, box, surf, p);
+    document.getElementById("gs-load-" + sessionId)?.remove();
+  } catch (e) {
+    console.warn("part view unavailable:", e && e.message);
+    release();
+    return null;
+  }
+  return {
+    release, settle: () => settleIntake(box), update: () => {}, awaitsShell: () => false,
+    preset: (v) => scene && scene.preset && scene.preset(v), isNaming: () => false, view: true,
+  };
+}
+
+/* RENDER FIRST (Areen, 10 Dec): THE ROUTE'S OWN SCREEN ASKS NOTHING. Opened by the user's words (`d.go`), its panel
+   stays out of sight and its defaults go on by themselves the moment Proceed would take them - repair + mesh, the
+   measured unit, the proposed openings - and the chat changes any of them ("mesh as uploaded", "repair only"). The
+   panel shows only when Proceed stops on what only the user can answer (a doubtful unit, an opening with no size) or
+   the confirm fails; it waits while the chat asks the one thing it needs (`dataset.wait`). */
+function goOnByItself(box) {
+  const after = (btn) => {
+    if (!box.isConnected || box.classList.contains("iv-plain")) return;
+    if (btn.textContent !== "Proceed") { setTimeout(() => after(btn), 400); return; }
+    box.classList.remove("auto-go");     // stopped short: the one answer it needs is on the panel, shown
+  };
+  const tick = () => {
+    if (!box.isConnected || box.classList.contains("iv-plain") || !box.classList.contains("auto-go")) return;
+    const btn = box.querySelector(".gc-proceed");
+    if (!btn || btn.disabled || box.dataset.wait || btn.textContent !== "Proceed") { setTimeout(tick, 600); return; }
+    // a question the reading could not settle on its own (the holes of a perforated plate, or its sides, as the
+    // openings) is the user's: shown, and Proceed is theirs
+    if (box.querySelector(".gc-perf")) { box.classList.remove("auto-go"); return; }
+    btn.click();
+    setTimeout(() => after(btn), 400);
+  };
+  setTimeout(tick, 0);
+}
+
 async function openFeaStage(sessionId, d, confirm, opts) {
   const f = d.fea || {};
   // the scene draws stickers from the proposal's openings: an FEA part has none, but it has the
@@ -1264,7 +1335,8 @@ async function openFeaStage(sessionId, d, confirm, opts) {
   const p = { ...(d.proposal || {}), openings: [], hot_spots: marks() };
   const id = "gstage-" + sessionId;
   document.getElementById(id)?.remove();
-  const box = document.createElement("div"); box.className = "viewer gc-stage fea-stage"; box.id = id;
+  const box = document.createElement("div"); box.className = "viewer gc-stage fea-stage" + (d.go ? " auto-go" : "");
+  box.id = id;
   box.innerHTML = `<div class="v-bar gc-panel fea-panel">${feaPanelHtml(f, p)}</div>
     <div class="v-canvas gc-canvas" id="gs-canvas-${sessionId}">
       <div class="v-loading" id="gs-load-${sessionId}"><div>Loading the part…</div></div>
@@ -1331,6 +1403,7 @@ async function openFeaStage(sessionId, d, confirm, opts) {
     if (opts.fallback) opts.fallback();
     return null;
   }
+  if (d.go) goOnByItself(box);
   return {
     release, settle: () => settleIntake(box),
     // a unit settled in the chat reaches an untouched box; nothing else moves

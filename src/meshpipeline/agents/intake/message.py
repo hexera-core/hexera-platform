@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import enum
+import re
 import time
 import uuid
 from collections.abc import Sequence
@@ -732,7 +733,13 @@ def analysis_question_due(messages: list) -> bool:
     """Whether an FEA part's one required question is due: the user confirmed an FEA part on the
     stage, the question was never asked, and nothing the user said names the analysis already
     ("modal analysis" does; "FEA" does not). The words a purpose-question button sent are about
-    the path, not the analysis, and are not read for it."""
+    the path, not the analysis, and are not read for it.
+
+    RENDER FIRST (Areen, 10 Dec): never due - the analysis is static unless the user's words say another
+    (flow.analysis_said), so the plan follows the confirmation with no question between."""
+    from meshpipeline.agents.intake import flow as _flow
+    if _flow.analysis_said(messages):
+        return False
     from meshpipeline.application import purpose_map as pm
     from meshpipeline.application.geometry_confirmation import fea_declared
 
@@ -746,11 +753,22 @@ def analysis_question_due(messages: list) -> bool:
                 or str(m.get("content") or "").strip().endswith("\n\n" + pm.ANALYSIS_QUESTION))
            for m in messages):
         return False
-    buttons = {c["send"] for q in pm.QUESTIONS.values() for c in pm.choices_for(q)}
+    buttons = {send for _l, send in pm.DOMAIN_CHOICES + pm.THERMAL_CHOICES}   # presses from before render first
     said = [str(m.get("content") or "") for m in messages
             if isinstance(m, dict) and m.get("role") == "user"
             and str(m.get("content") or "").strip() not in buttons]
     return not pm.analysis_of("\n".join(said))
+
+
+#: RENDER FIRST: a go - "go", "mesh it", "start", "proceed" - and nothing else in the message
+_GO_NOW = re.compile(r"^\s*(?:(?:ok(?:ay)?|yes|right|great|cool|fine)[,.!]?\s+)?(?:please\s+)?(?:go|go ahead|go on|proceed|"
+                     r"start|start it|run|run it|mesh|mesh it|mesh this|mesh this part|do it|let'?s go|continue|carry on|"
+                     r"make the mesh|make it)(?:\s+(?:now|please))?\s*[.!]*\s*$", re.I)
+
+
+def go_without_route(content: str) -> bool:
+    """RENDER FIRST: the user asked to start - the one moment the route, still unsaid, is truly missing."""
+    return bool(_GO_NOW.match(str(content or "")))
 
 
 def typed_purpose_answer(content: str, messages: list) -> bool:
@@ -761,12 +779,13 @@ def typed_purpose_answer(content: str, messages: list) -> bool:
     from meshpipeline.application.geometry_hold import CONTINUE_TEXT
 
     t = str(content or "").strip()
+    # (a press on the old two buttons - no longer drawn, render first - still reads as the press it was)
     if not t or t == CONTINUE_TEXT or flow.asks_something(t) or t in {
-            c["send"] for q in pm.QUESTIONS.values() for c in pm.choices_for(q)}:
+            send for _l, send in pm.DOMAIN_CHOICES + pm.THERMAL_CHOICES}:
         return False
     asked = next((str(m.get("content") or "").strip() for m in reversed(messages[:-1])
                   if isinstance(m, dict) and m.get("role") == "assistant"), "")
-    return asked.endswith("What are you meshing this for?") or any(
+    return asked.endswith("What are you meshing this for?") or flow.is_upload_greeting(asked) or any(
         asked == q or asked.endswith("\n\n" + q) for q in pm.QUESTIONS.values())
 
 
@@ -1026,10 +1045,10 @@ async def _settle_geometry_hold(inbound: InboundMessage, db, *, locked, messages
 
         reading = pm.reading_for(messages)
         question = pm.question_for(reading, messages)
-        from meshpipeline.agents.intake import flow
-        if question and flow.asks_something(inbound.content):
-            # A QUESTION BEFORE THE PURPOSE is answered first, briefly, by the intake - which closes its
-            # answer with this same purpose question (agents/intake/flow.return_line)
+        if question and not go_without_route(inbound.content):
+            # RENDER FIRST (Areen, 10 Dec): words that do not say CFD or FEA are never met with a question. The part
+            # stays on screen, the intake answers in its own words (agents/intake/agent), the words are kept for the
+            # model (application/model_spec), and the ONE question waits for a go that cannot start without it
             return None
         # (THROUGH OR AROUND is never asked here, before the naming: the naming decides it again with these
         # words and the pictures, and the question follows only what is still undecided then - ask_flow_kind)

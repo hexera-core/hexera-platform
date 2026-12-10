@@ -85,7 +85,7 @@ _UNIT_MM = {"mm": 1.0, "cm": 10.0, "m": 1000.0, "in": 25.4}
 _MATERIALS = re.compile(r"\b(alumin(?:i)?um|al\s?\d{4}|aa\s?\d{4}|\d{4}[- ]t\d+|steel|stainless(?: steel)?|titanium|"
                         r"ti-?6al-?4v|copper|cfrp|carbon fib(?:re|er)|plastic)\b", re.I)
 #: words that say a body is THIS one picked on the model
-_THIS = re.compile(r"\b(this|these|that|those|picked|selected|clicked)\b(?: (?:one|ones|body|bodies|part|parts|plate|"
+_THIS = re.compile(r"\b(this|these|that|those|here|there|picked|selected|clicked)\b(?: (?:one|ones|body|bodies|part|parts|plate|"
                    r"plates|face|faces))?", re.I)
 _ALL = re.compile(r"\b(everything|all(?: the)?(?: other)? (?:plates|parts|bodies|panels|walls)|the (?:plates|parts|"
                   r"bodies|panels)|whole (?:model|thing|assembly)|every (?:plate|part|body|panel)|plates)\b", re.I)
@@ -343,6 +343,11 @@ def _treat(spec: dict, named: set[str], ids: Iterable[str], treatment: str) -> N
 
 #: NOTE-spec7: what a shell ask's "keep thick regions solid" becomes when no body is named for it
 KEPT_THICK_WORDS = "walls too thick for a shell kept as solid elements in the same mesh"
+#: RENDER FIRST: "only this part a shell" - what the words name is the shell, and nothing else
+_ONLY = re.compile(r"\b(?:only|just|solely)\b", re.I)
+#: RENDER FIRST: why a picked face's own region on a one-piece part is not cut out solid by itself
+PICKED_REGION_WHY = ("the face you picked is on a part that is one piece, so the shell keeps solid the thick regions it "
+                     "finds there rather than the exact spot you picked")
 #: "the rest" in a keep-solid sentence: every body no earlier ask set
 _REST = re.compile(r"\b(?:the rest|everything else|all else|anything else|otherwise|remaining|"
                    r"other (?:parts|bodies|plates))\b", re.I)
@@ -441,7 +446,8 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
             # the bodies this ask is about: an "except" clause splits the general from the exception
             head, exc = ask, ""
             m = _EXCEPT.search(ask)
-            if m:
+            # ("FEA on this, but only make this part a shell": a "but only" starts an ask of its own, no exception)
+            if m and not _ONLY.search(ask[m.end():]):
                 head, exc = ask[:m.start()], ask[m.end():]
             target = B.named(head, faces) or (B.ids if _ALL.search(head) or not B.named(ask, faces) else [])
             exc_ids = B.named(exc, faces) if exc else []
@@ -468,6 +474,14 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
                     _treat(spec, named_now,rest, "solid_hex" if wants_hex else "solid")
                     _treat(spec, named_now,exc_ids, "shell" if _SHELL.search(exc) else "solid")
                     done.append(f"{_list(rest, spec, B)} solid")
+                elif (_ALL.search(head) or _REST.search(head)) and (_SHELL.search(exc) or _SOLID.search(exc)):
+                    # RENDER FIRST: "make everything else but this a shell" - the word closes the sentence, after the
+                    # exception, and is the general's: the rest takes it, the exception the other one
+                    as_shell = bool(_SHELL.search(exc)) and not _SOLID.search(exc)
+                    _treat(spec, named_now, rest, "shell" if as_shell else "solid")
+                    _treat(spec, named_now, exc_ids, "solid" if as_shell else "shell")
+                    done.append(f"{_list(rest, spec, B)} as {'shells' if as_shell else 'solid'}; "
+                                f"{_list(exc_ids, spec, B)} {'kept solid' if as_shell else 'as a shell'}")
             elif _LEAVE.search(ask) and named_any:
                 ids = B.named(ask, faces)
                 _treat(spec, named_now,ids, "leave_out")
@@ -476,6 +490,15 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
                 # NOTE-spec7: a shell with part of it kept solid ("shell every panel, keep thick regions solid",
                 # "shells on the panels, a hexa bottom plate") - before, the solid words made every body solid
                 shell_ids, kept_ids = split
+                picked_in = {_part_of(str(f.get("id") or "")) for f in faces if isinstance(f, Mapping)}
+                if not shell_ids and kept_ids and set(kept_ids) <= picked_in:
+                    # RENDER FIRST: "this solid, everything else a shell" with a face picked on a part that is one
+                    # piece - nothing else is left to shell, and making it all solid would drop the shell asked for.
+                    # The next best: the piece is a shell whose thick regions stay solid, joined (MIXED-12), told
+                    _treat(spec, named_now, kept_ids, "shell")
+                    spec["said"].append(_said(ask, f"{_list(kept_ids, spec, B)} as a shell; {KEPT_THICK_WORDS}",
+                                              "next_best", PICKED_REGION_WHY))
+                    continue
                 _treat(spec, named_now, shell_ids, "shell")
                 hexed = bool(kept_ids) and wants_hex
                 _treat(spec, named_now, kept_ids, "solid_hex" if hexed else "solid")
@@ -484,6 +507,14 @@ def rules_read(words: Sequence[Mapping], facts: Mapping) -> dict:
                                 f"{'solid (hex)' if hexed else 'solid'}")
                 else:
                     done.append(f"{_list(shell_ids, spec, B)} as shells; {KEPT_THICK_WORDS}")
+            elif shell_w and not solid_w and named_any and _ONLY.search(head) \
+                    and (rest := [pid for pid in B.ids if pid not in set(B.named(ask, faces))]):
+                # RENDER FIRST: "only make this part a shell" (+ the picked faces) - the shell is there alone and the
+                # rest stays solid, said, so the run never shells what the user kept out of the shell
+                ids = B.named(ask, faces)
+                _treat(spec, named_now, ids, "shell")
+                _treat(spec, named_now, rest, "solid")
+                done.append(f"{_list(ids, spec, B)} as shells; {_list(rest, spec, B)} solid")
             elif shell_w and not solid_w:
                 ids = target or B.ids
                 _treat(spec, named_now,ids, "shell")
