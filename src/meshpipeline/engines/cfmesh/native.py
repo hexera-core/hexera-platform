@@ -797,6 +797,9 @@ def _run_cartesian_mesh_local(workspace, *, bashrc: str = _DEFAULT_BASHRC,
     # side (foam_exec.check_mesh prefers the file). The volume VTK the reviewer slices is
     # written by foamToVTK - another binary that exists only here - for the same reason.
     if rc == 0 and not timed_out and (ws / "constant" / "polyMesh" / "owner").exists():
+        # VER-mark8..11: the marks' asks met on the built mesh HERE, where OpenFOAM is (the finalizing worker has none)
+        from meshpipeline.engines.mark_rework import rework_beside_mesher
+        rework_beside_mesher(ws, bashrc=bashrc)
         try:
             t1 = time.monotonic()
             q = check_mesh(ws, bashrc=bashrc)

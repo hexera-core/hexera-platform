@@ -1235,13 +1235,11 @@ def wall_words(ask: Ask, fit: Mapping, n: int, g: float, *, engine_words: str = 
     fluid = str(ph.get("fluid") or "the fluid")
     u = ph.get("velocity_ms")
     at = f"{fluid} at {MR._g(float(u))} m/s" if u is not None else fluid
-    re_s = f", Re {MR._g(ask.how['reynolds'])} on {ask.how.get('length_from')}" if ask.how.get("reynolds") else ""
     kind = "wall functions" if fit["treatment"] == "functions" else "a resolved wall"
-    layers = f"{n} layer{'s' if n != 1 else ''}" + (f" growing {MR._g(g)}" if n > 1 else "")
-    yc = float(fit["y_plus"])
-    # y+ is said where a solver reads it, at the first cell's CENTRE, for either wall (CFDREQ-tmp20 keeps this)
-    out = (f"{kind}: first layer {_mm(fit['first_m'])} high, {layers}, so the first cell's centre sits at y+ about "
-           f"{MR._g(round(yc, 1) if yc >= 2 else round(yc, 2))} for {at}{re_s}")
+    layers = f"{n} layer{'s' if n != 1 else ''}" + (f", each {MR._g(g)} times the one under it" if n > 1 else "")
+    # CFDREQ-tmp22: PLAIN WORDS on the plan line - the thickness and what it is sized for ("first cell's centre sits at
+    # y+ about 50" was jargon on screen, 10 Dec); the y+ itself stays in the row's facts (fit["y_plus"])
+    out = f"first layer about {_mm(fit['first_m'])} thick, {layers}, sized for {kind} with {at}"
     if fit.get("why"):
         out += f" ({fit['why']})"
     return out + engine_words

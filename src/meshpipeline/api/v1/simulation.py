@@ -779,13 +779,21 @@ def _change_facts(flags: list[dict], comment: str, *, session_id: str, payload: 
     # marks on no face of the part start nothing: the reply asks for the spot (VER-10)
     kind = CR.KIND_ASK if flags and not faces and not marks_lost else CR.KIND_CHANGE
     flow = str(payload.get("purpose") or "") != FEA_PURPOSE
+    # VER-mark25: a layer or cell-shape ask this kind of mesh cannot make at a spot is said BEFORE the run; when it is
+    # all that was asked, nothing is rebuilt
+    cannot = CR.cannot_here(asks, engine=engine or str(payload.get("mesh_engine") or ""), flow=flow)
+    if kind == CR.KIND_CHANGE and CR.nothing_else_asked(flags, asks, cannot, comment):
+        kind = CR.KIND_CANNOT
+    cannot_marks = {c["mark"] for c in cannot}
     # VER-mark1: the reply goes mark by mark only when the marks ask different things or carry words or a button of
     # their own; one shared ask over every mark keeps the one sentence for all of them
     own = any(isinstance(f, dict) and (f.get("note") or f.get("ask") or f.get("size_mm")) for f in flags)
     differ = len({MA.plain(a) for a in asks if a is not None}) > 1
     each = [{"mark": m.ordinal, "asked": MA.plain(a),
              "where": ", ".join(CR._plain(f) for f in m.faces[:3])}
-            for m, a in zip(marks, asks, strict=False) if a is not None] if (own or differ) else []
+            for m, a in zip(marks, asks, strict=False) if a is not None
+            and not (m.ordinal in cannot_marks and all(s.get("kind") in CR.BUILT_MESH_KINDS for s in MA.asks_of(a)))
+            ] if (own or differ) else []
     whole = CR.spot_whole_face(flags, marks, asks, payload={**payload, **({"mesh_engine": engine} if engine else {})})
     # VER-mark24: the rest may be promised to stay as it is only when the change is made on the delivered mesh there
     from meshpipeline.engines.fea_local_rework import will_be_local
@@ -793,7 +801,7 @@ def _change_facts(flags: list[dict], comment: str, *, session_id: str, payload: 
              and will_be_local(purpose=str(payload.get("purpose") or ""), mesh_as=str(payload.get("mesh_as") or ""),
                                input_kind=str(payload.get("input_kind") or ""), asks=asks,
                                all_tied=all(m.tied for m in marks)))
-    facts = CR.ChangeFacts(each_mark=each, whole_face_only=whole, local_only=local,
+    facts = CR.ChangeFacts(each_mark=each, whole_face_only=whole, local_only=local, cannot=cannot,
         kind=kind, words=" ".join(str(comment or "").split())[:600], faces=faces, marks=len(flags),
         untied=[m.ordinal for m in marks if not m.tied] if faces else [],
         spots=CR.separate_spots(marks), one_place=CR.one_place_words(comment),
@@ -871,7 +879,7 @@ async def _change_request(job_id: uuid.UUID, body: DisputeIn, *, owner_id: str, 
                               last_run_minutes=facts.last_run_minutes)
 
         said_by_them = CR.said_in_chat(comment, marks=len(flags), where=facts.where())
-        if facts.kind == CR.KIND_ASK:
+        if facts.kind in (CR.KIND_ASK, CR.KIND_CANNOT):
             new_job = None
         else:
             _replay = await dispute_operation.claim(db, owner_id=owner_id, key=operation)
