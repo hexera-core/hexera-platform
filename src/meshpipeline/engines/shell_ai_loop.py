@@ -560,7 +560,8 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
             verdict = await D.judge(before_after_png=ba, figures_before=checks.numbers.get("area_before", {}),
                                     figures_after=checks.numbers.get("area_after", {}), notes=notes,
                                     region_sig=sig, geometry=geometry, menu=tb.menu, usage=usage, tool=dec.tool,
-                                    job_id=job_id, user_id=user_id, call=call, examples=s.examples)
+                                    job_id=job_id, user_id=user_id, call=call, examples=s.examples,
+                                    themes=D.themes_for(region) if s.examples else None)
             ev["second_look"] = {"verdict": verdict.verdict, "reason": verdict.reason, "source": verdict.source}
         # a second look that could not be had (the model is down) leaves the decision to the measures: one
         # outage never stops the loop, and the record says the look was missing

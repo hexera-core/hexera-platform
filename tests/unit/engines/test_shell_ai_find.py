@@ -269,3 +269,23 @@ def test_a_narrow_strip_between_feature_lines_is_one_region_along_its_length():
     f = F.find(m, labels=labels)
     assert len(f.regions) == 1 and f.regions[0].kind in ("strip", "panel")
     assert len(f.regions[0].elements) == m.n_elements
+
+
+def test_only_the_example_sheets_for_the_areas_kind_are_sent(tmp_path, monkeypatch):
+    import json as _json
+    from types import SimpleNamespace
+
+    from meshpipeline.engines import shell_ai_decide as D
+    for t in ("core", "holes", "joins"):
+        (tmp_path / f"sheet_{t}.png").write_bytes(t.encode())
+    (tmp_path / "examples.json").write_text(_json.dumps(
+        {"examples": [], "sheets": {t: f"sheet_{t}.png" for t in ("core", "holes", "joins")}}))
+    monkeypatch.setattr(D, "EXAMPLES_DIR", tmp_path)
+    hole = SimpleNamespace(kind="hole", holes=["H1"], faces=["f1"])
+    joint = SimpleNamespace(kind="junction", holes=[], faces=["f1", "f2"])
+    panel = SimpleNamespace(kind="panel", holes=[], faces=["f1"])
+    assert D.themes_for(hole) == ("core", "holes") and D.themes_for(joint) == ("core", "joins")
+    assert D.themes_for(panel) == ("core",)
+    assert D.reference_sheets(D.themes_for(hole)) == [b"core", b"holes"]
+    assert len(D.reference_sheets()) == 3
+    assert D._reference_content(False, ("core",)) == []

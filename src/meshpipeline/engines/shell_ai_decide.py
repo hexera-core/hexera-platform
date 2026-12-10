@@ -69,19 +69,46 @@ def prompt_text(name: str) -> str:
 EXAMPLES_DIR = _PROMPTS / "examples"
 
 
-def reference_sheets() -> list[bytes]:
+#: the example themes, in the order they are shown; "core" (rows, triangles, knots, size steps, whole parts) goes
+#: with every area
+THEMES = ("core", "holes", "joins")
+
+
+def themes_for(region) -> tuple[str, ...]:
+    """The example sheets an area needs: core always; holes when it holds or touches a hole; joins when it is a
+    strip or junction or spans faces. Fewer sheets per call, the same eye for the area's own kind."""
+    kind = getattr(region, "kind", "")
+    holes = [h for h in (getattr(region, "holes", None) or []) if str(h).startswith("H")]
+    out = ["core"]
+    if kind == "hole" or holes:
+        out.append("holes")
+    if kind in ("junction", "strip") or len(getattr(region, "faces", None) or []) > 1:
+        out.append("joins")
+    return tuple(out)
+
+
+def reference_sheets(themes: tuple[str, ...] | None = None) -> list[bytes]:
+    """The sheets for `themes` (all when None) from examples.json; an older set (sheet_*.png only) whole."""
     try:
+        meta = json.loads((EXAMPLES_DIR / "examples.json").read_text(encoding="utf-8"))
+        sheets = meta.get("sheets") if isinstance(meta, dict) else None
+        if sheets:
+            want = [t for t in THEMES if t in sheets and (themes is None or t in themes)]
+            return [(EXAMPLES_DIR / sheets[t]).read_bytes() for t in want]
         return [p.read_bytes() for p in sorted(EXAMPLES_DIR.glob("sheet_*.png"))]
-    except OSError:
+    except (OSError, ValueError):
         return []
 
 
-def _reference_content(on: bool) -> list[dict]:
-    sheets = reference_sheets() if on else []
+def _reference_content(on, themes: tuple[str, ...] | None = None) -> list[dict]:
+    """on: False (none), True (the sheets for `themes`, all when None)."""
+    sheets = reference_sheets(themes) if on else []
     if not sheets:
         return []
-    return [{"type": "text", "text": "Reference sheet (labelled examples of good and bad meshes, not of this part; "
-                                     "green label = good, red label = bad, each with its reason):"},
+    return [{"type": "text", "text": "Reference sheets (labelled examples of good and bad meshes, not of this part; "
+                                     "green label = good, red label = bad, each with its reason)"
+                                     + (f" - the {', '.join(themes)} sheets, for the kind of area here:" if themes
+                                        else ":")},
             *[_image(b) for b in sheets]]
 
 
@@ -483,7 +510,7 @@ def decide_messages(*, region, summary_words: str, holes: list, notes: str, hist
         content.append(_image(close_png))
     if context_png:
         content.append(_image(context_png))
-    content.extend(_reference_content(examples))
+    content.extend(_reference_content(examples, themes_for(region) if examples else None))
     return [{"role": "system", "content": system}, {"role": "user", "content": content}]
 
 
@@ -526,7 +553,8 @@ async def decide(*, region, summary_words: str, holes: list, notes: str, history
 
 async def judge(*, before_after_png: bytes, figures_before: dict, figures_after: dict, notes: str, region_sig: str,
                 geometry: str, menu: dict, usage: Usage, tool: str, job_id: str = "", user_id: str = "",
-                call: Call | None = None, examples: bool = False) -> Judgement:
+                call: Call | None = None, examples: bool = False, themes: tuple[str, ...] | None = None
+                ) -> Judgement:
     """AILOOP-4: the second look. No usable answer is "worse" (the edit is undone)."""
     text = "\n".join([
         key_line(geometry=geometry, region_sig=region_sig, menu=menu, prompt="judge"),
@@ -537,7 +565,7 @@ async def judge(*, before_after_png: bytes, figures_before: dict, figures_after:
     content: list[dict] = [{"type": "text", "text": text}]
     if before_after_png:
         content.append(_image(before_after_png))
-    content.extend(_reference_content(examples))
+    content.extend(_reference_content(examples, themes))
     messages = [{"role": "system", "content": prompt_text("judge")}, {"role": "user", "content": content}]
     try:
         r = await (call or _default_call())(messages=messages, tools=[JUDGE_SCHEMA], job_id=job_id, user_id=user_id)

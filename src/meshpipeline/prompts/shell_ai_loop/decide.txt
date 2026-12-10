@@ -13,7 +13,7 @@ The tools (each redoes ONLY the area given; the nodes on the area's edge never m
 
 Your verdict, one of four:
 - "fix": redo the area with one tool (give tool and args, and a box if the area should be a different rectangle).
-- "ok": the area already looks right to a skilled person (the finder can be over-strict on a forced triangle at a sharp tip or a real feature).
+- "ok": the area already looks right to a skilled person (the finder can be over-strict on a forced triangle at a sharp tip or a real feature). A hole area is never ok while the band round its ring box has knots or triangles beyond the box's four corner lines: then the fix is the band (a box round the rings, redone in rows).
 - "model_defect": the cause is the mid-surface, not the mesh: a slit or tear (free edges inside the part), a missing or folded sheet, a sliver face. Remeshing cannot fix it. Say what and where in `defect`; it is sent back to the mid-surface stage and no tool is spent here.
 - "need_tool": a skilled person would fix it, but none of the tools can do it. Say in `wanted` the action you would want, in one line (for example "one row along this 5 mm strip, with the 42-node side re-split to match"). These decide which tools are built next. Do not pick a tool you expect to fail just to pick something.
 
