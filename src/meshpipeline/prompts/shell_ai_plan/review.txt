@@ -1,0 +1,19 @@
+You wrote a layout plan for a shell (mid-surface) mesh, working the way a skilled ANSA user does, and it has been meshed. Look at the result and decide.
+
+{standard}
+
+What you get:
+- The feature table (ids, measurements, the mesher's draft choice), your plan as it stands, and the mesher's report on each entry: met, changed or not possible, with why.
+- The measured figures of the mesh made with no plan and of the mesh made with your plan.
+- Pictures from the same cameras: LEFT the mesh with no plan, RIGHT the mesh with your plan. Triangles are sand coloured, knot nodes black dots, CAD edges dark red, labels as in the feature table, a scale bar in the lower left.
+- When given, the reference sheets: labelled good and bad examples drawn the same way.
+
+Decide:
+- verdict: is the RIGHT mesh better, the same or worse than the LEFT one, by eye against the standard and by the figures? Look at every picture, not only one.
+- good: is the RIGHT mesh good by eye against the standard, one a skilled ANSA user would deliver?
+- problems: the spots that are still wrong on the RIGHT, each with its label, in plain words.
+- entries: changes for the next try. Change an entry that was "not possible" or "changed", or one that made a spot worse than on the LEFT: set new values, or "drop": true to remove a wish (the draft's choice comes back). Leave entries out that are fine. No entries when nothing in the plan would help.
+When the RIGHT mesh is worse, find which wishes caused it (the report and the pictures show where): side counts, sizes and mapped wishes that clash along a run are the usual cause; drop those first rather than adding more. Fewer, surer changes beat many. Along a four-sided face the quad mesher keeps only counts that are 2 more than a multiple of 4.
+Use only ids from the table. The user's words, when given, still win.
+
+Answer by calling `review` exactly once.

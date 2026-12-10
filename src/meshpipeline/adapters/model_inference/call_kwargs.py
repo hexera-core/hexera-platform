@@ -38,6 +38,13 @@ class SamplingSpec:
     #: names the static prefix of a request so a provider that supports it can route repeat calls to
     #: the same prompt cache (OpenAI's `prompt_cache_key`). "" = not asked for.
     cache_key: str = ""
+    #: how hard a provider that takes an effort level should think ("low" .. "max"). Only the
+    #: anthropic protocol reads it (output_config.effort); "" = the protocol's own choice.
+    effort: str = ""
+    #: max_tokens is a HARD ceiling the caller has reserved spend against (the repair proposer), so
+    #: no protocol may add headroom to it. False = the ceiling sizes the reply, and a protocol whose
+    #: thinking counts against it (anthropic) may add room for that thinking.
+    hard_max_tokens: bool = False
 
 
 def spec_for(role: str) -> SamplingSpec:
@@ -52,31 +59,35 @@ def spec_for(role: str) -> SamplingSpec:
     if role == "builder":
         return SamplingSpec(max_tokens=bcfg.BUILDER_MAX_TOKENS,
                             temperature=bcfg.BUILDER_TEMPERATURE,
-                            top_p=bcfg.BUILDER_TOP_P, min_p=bcfg.BUILDER_MIN_P, stream=True)
+                            top_p=bcfg.BUILDER_TOP_P, min_p=bcfg.BUILDER_MIN_P, stream=True,
+                            effort=provcfg.BUILDER_EFFORT)
     if role == "planner":
         return SamplingSpec(max_tokens=pcfg.PLANNER_MAX_TOKENS,
                             temperature=pcfg.PLANNER_TEMPERATURE,
-                            top_p=pcfg.PLANNER_TOP_P, min_p=pcfg.PLANNER_MIN_P, stream=True)
+                            top_p=pcfg.PLANNER_TOP_P, min_p=pcfg.PLANNER_MIN_P, stream=True,
+                            effort=provcfg.PLANNER_EFFORT)
     if role == "visual_reviewer":
         # temperature 0.7 / top_p 0.8 / top_k 20 are Qwen's OWN recommended parameters for the
         # Thinking variant, not tuning this project arrived at. Changing them needs a source.
         return SamplingSpec(max_tokens=rcfg.REVIEWER_MAX_TOKENS,
                             temperature=rcfg.REVIEWER_TEMPERATURE,
                             top_p=rcfg.REVIEWER_TOP_P, top_k=rcfg.REVIEWER_TOP_K,
-                            presence_penalty=rcfg.REVIEWER_PRESENCE_PENALTY, stream=True)
+                            presence_penalty=rcfg.REVIEWER_PRESENCE_PENALTY, stream=True,
+                            effort=provcfg.VISUAL_REVIEWER_EFFORT)
     if role == "intake":
         # DeepSeek's API ACCEPTS min_p, but whether its backend actually applies it is
         # provider-dependent (DeepInfra definitely does), so sending it is deliberate, not proven.
         return SamplingSpec(max_tokens=icfg.INTAKE_MAX_TOKENS,
                             temperature=icfg.INTAKE_TEMPERATURE,
-                            min_p=icfg.INTAKE_MIN_P, thinking_off=True)
+                            min_p=icfg.INTAKE_MIN_P, thinking_off=True,
+                            effort=provcfg.INTAKE_EFFORT)
     if role == "summarizer":
         # Reading provcfg rather than the role's own settings module is not an oversight:
         # agent_tools.shared.settings defines SUMMARIZER_TEMPERATURE/SUMMARIZER_MAX_TOKENS from
         # the SAME env names, so the two can never diverge and neither is the "real" one.
         return SamplingSpec(max_tokens=provcfg.SEARCH_SUMMARIZER_MAX_TOKENS,
                             temperature=provcfg.SEARCH_SUMMARIZER_TEMPERATURE,
-                            thinking_off=True)
+                            thinking_off=True, effort=provcfg.SEARCH_SUMMARIZER_EFFORT)
     raise KeyError(
         f"no sampling spec for role {role!r}; roles that have one: "
         "['builder', 'intake', 'planner', 'summarizer', 'visual_reviewer']")

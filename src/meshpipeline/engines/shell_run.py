@@ -946,6 +946,9 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
                     again = sa.mesh_run(out, mm_per_unit=mm_per_unit, target=target, requirements=requirements)
                 mesh, applied = again
             rec["mesh_s"] = round(time.time() - t1, 1)
+            # AILOOP-8 HOOK POINT (off: engines/shell_ai_loop.HOOK_ON is False): the AI fix loop on the finished shell
+            from meshpipeline.engines import shell_ai_loop as AIL
+            mesh = AIL.after_mesh(mesh, out, requirements, rec)
             name_parts(mesh, ws)
             from meshpipeline.cad.shell_words import left_out_lines
 

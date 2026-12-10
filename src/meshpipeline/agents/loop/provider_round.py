@@ -146,11 +146,16 @@ class ExecutionProviderRound(ProviderRound):
 
 
 def assistant_turn(result: ModelRoundResult) -> dict:
-    return {
+    turn = {
         "role": "assistant", "content": result.assistant_text,
         "tool_calls": [{"id": c.id, "type": "function",
                         "function": {"name": c.name, "arguments": c.arguments}}
                        for c in result.tool_calls]}
+    # Only a protocol that must have its own reply sent back verbatim sets this (anthropic: signed
+    # thinking blocks); without it the turn is byte-identical to what it always was.
+    if result.provider_replay:
+        turn["provider_replay"] = result.provider_replay
+    return turn
 
 
 __all__ = ["ExecutionProviderRound", "ProviderOutcome", "ProviderRound", "RoundAnswered",

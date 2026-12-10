@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from meshpipeline.engines.gmsh import shell_layout as SL
+
 #: SHMESH-149 switches: fillet / bend strips as mapped rows; washer rings as one zipped row of quads
 STRIPS = True
 RINGS = True
@@ -65,6 +67,7 @@ class Plan:
     rings: bool = False                                     # washer rings zipped as one row of quads
     slot_rows: set[int] = field(default_factory=set)        # slot washers' annuli, zipped as one row of quads
     box_rows: dict[int, list[int]] = field(default_factory=dict)  # SHMESH-179: kite box annulus -> its corner points
+    layout: dict[int, tuple] = field(default_factory=dict)  # SHMESH-181: strip -> (the plan's key, rows wished)
 
     def record(self) -> dict:
         from collections import Counter
@@ -319,14 +322,19 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
             kind = gmsh.model.getType(2, t)
         except Exception:  # noqa: BLE001, S112 - a face gmsh cannot read: left to the quad mesher
             continue
-        if kind == "Plane":
+        # SHMESH-181: the layout plan's mapped / free for this face comes before the rules' own choice
+        force = SL.face_mapped(t) if SL.active() else None
+        if force is False:
+            P.steps[t] = "free (the layout plan): quad mesher"
+            continue
+        if kind == "Plane" and not force:
             P.steps[t] = "flat: quad mesher"
             continue
         size = float(size_of.get(t, 0.0))
         per = sum(float(gmsh.model.occ.getMass(1, abs(int(c))))
                   for _d, c in gmsh.model.getBoundary([(2, t)], oriented=False))
         width = 2.0 * float(gmsh.model.occ.getMass(2, t)) / per if per > 0 else 0.0
-        if size <= 0 or width >= NARROW * size:
+        if size <= 0 or (width >= NARROW * size and not force):
             P.steps[t] = "curved panel: quad mesher"
             continue
         sides = _sides(gmsh, t)
@@ -347,6 +355,11 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
             continue
         w = 0.5 * (le1 + le2)
         r = rows_across(w, _turn_across(gmsh, t, a, b), size=size, fmin=fmin, high=high)
+        wish = SL.strip_rows(gmsh, t, list(a) + list(b)) if SL.active() else None
+        if wish is not None:
+            # SHMESH-181: the layout plan's rows across this strip (its counts close below as any strip's)
+            r = int(wish[1])
+            P.layout[t] = wish
         n = max(2, 2 * int(round(0.5 * (la + lb) / 2.0 / size)))
         # (along: the first mesh's own count on its long sides where it has one - the faces beside them were sized
         # with it, so the quad mesher's rows there need not bend to a new count)
@@ -404,6 +417,17 @@ def plan(gmsh, faces: list[int], size_of: dict[int, float], *, fmin: float, high
             continue
         n = got_n.pop() if got_n else n
         r = got_r.pop() if got_r else r
+        if SL.active() and SL.held_curves():
+            # SHMESH-181: a side the layout plan holds sets the strip's count there (along, or rows across when no
+            # rows were wished), so the strip keeps its rows with the plan's count instead of falling back to the quad
+            # mesher on "a curve's count is held by another step"
+            ph = SL.held_curves()
+            hn = {sum(ph[abs(int(c))] for c in s) for s in (a, b) if s and all(abs(int(c)) in ph for c in s)}
+            hr = {sum(ph[abs(int(c))] for c in s) for s in (e1, e2) if s and all(abs(int(c)) in ph for c in s)}
+            if len(hn) == 1 and not got_n:
+                n = hn.pop()
+            if len(hr) == 1 and not got_r and t not in P.layout:
+                r = hr.pop()
         # the curves the quad mesher meshes (shared with a face it fills) need an even count each
         def shown(c: int, t: int = t) -> bool:
             return any(int(s) in fset and int(s) != t and int(s) not in want and int(s) not in rings
@@ -1686,6 +1710,8 @@ def _cut_one(gmsh, t, cl, rim, loops, j, outer, h, low, high, tag_of, done_c, no
     # mesher with it - a narrow curved four-sided face, a fillet's rows; the quad mesher makes every count it meshes
     # even)
     odd_ok = bool(straight and nbrs and all(_will_map(gmsh, s, h) for s in nbrs))
+    # (SHMESH-181: the layout plan's rows across the strip, read while its face still has its tag)
+    wish_s = SL.strip_rows(gmsh, t) if (straight and SL.active()) else None
     # the real cut: its face and the faces beside the edges it ends on together (a conformal cut)
     free_before = _free_length(gmsh)
     objs = [(2, int(t))] + [(2, s) for s in nbrs]
@@ -1715,7 +1741,12 @@ def _cut_one(gmsh, t, cl, rim, loops, j, outer, h, low, high, tag_of, done_c, no
     edge = [c for c in out_l if c not in ring]
     if straight:
         got_s = _strip_box_counts(gmsh, c0, Es, Eq, hole, [c for c in out_l if c in ring], edge, d1 + d2, h, low,
-                                  high, odd_ok)
+                                  high, odd_ok, rows_wish=wish_s[1] if wish_s else None)
+        if got_s is None and wish_s:
+            SL.note("strips", wish_s[0], "rows", "not possible", "its hole's box could not take that many rows: "
+                    "the mesher's own rows kept")
+            got_s = _strip_box_counts(gmsh, c0, Es, Eq, hole, [c for c in out_l if c in ring], edge, d1 + d2, h,
+                                      low, high, odd_ok)
         if got_s is None:
             no("its hole could not take its box's count")
             return None
@@ -1769,17 +1800,20 @@ def _by_side(gmsh, curves: list[int], c0: np.ndarray, axis: np.ndarray) -> list[
     return [g for g in (lo, hi) if g]
 
 
-def _strip_box_counts(gmsh, c0, Es, Eq, hole, lines, edge, W, h, low, high, odd_ok):
+def _strip_box_counts(gmsh, c0, Es, Eq, hole, lines, edge, W, h, low, high, odd_ok, rows_wish=None):
     """SHMESH-179: a hole's box in a strip `W` wide: q rows across (each line across the strip), p along (each piece
-    of the strip's edges in the box), the hole 2p + 2q round. ({curve: count}, q, p) or None."""
+    of the strip's edges in the box), the hole 2p + 2q round. ({curve: count}, q, p) or None. `rows_wish` (SHMESH-181):
+    the layout plan's rows across the strip (no kite step-up to KITE_LEAST under it)."""
     occ = gmsh.model.occ
     q = max(1, int(round(W / h)))
     while q > 1 and low is not None and W / q < float(low) * (1 - 1e-9):
         q -= 1
     while high is not None and W / q > float(high):
         q += 1
+    if rows_wish is not None:
+        q = max(1, int(rows_wish))
     kite = False
-    if STRIP_KITES and q < KITE_LEAST and W / KITE_LEAST >= KITE_FLOOR * float(low or 0.0):
+    if STRIP_KITES and q < KITE_LEAST and rows_wish is None and W / KITE_LEAST >= KITE_FLOOR * float(low or 0.0):
         q = KITE_LEAST                   # (kite corners want 4 across: a hole of 8 round)
     p = q if (odd_ok or q % 2 == 0) else q + 1
     if STRIP_KITES and q >= KITE_LEAST and 2 * (p + q) - 8 >= 8:

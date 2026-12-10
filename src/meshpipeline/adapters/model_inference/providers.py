@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 
 from meshpipeline.contracts.model_routing import FailureCategory, RouteTarget
 
@@ -19,16 +20,96 @@ def client_for(target: RouteTarget):
     if target.provider == "openai":
         from meshpipeline.adapters.model_inference.openai_api import get_openai_client
         return get_openai_client()
+    if target.provider == "anthropic":
+        from meshpipeline.adapters.model_inference.anthropic_api import get_anthropic_client
+        return get_anthropic_client()
     raise ValueError(
         f"no adapter for provider {target.provider!r} (route target {target.label}). "
-        "Configured providers: deepinfra, deepseek, openai.")
+        "Configured providers: anthropic, deepinfra, deepseek, openai.")
 
 
 #: OpenAI 429 error codes that mean "pay or raise the limit", not "slow down".
 _QUOTA_429_CODES = ("insufficient_quota", "billing_hard_limit_reached")
 
 
+#: Anthropic error codes / types that mean "pay or raise the limit", not "slow down".
+_ANTHROPIC_SPEND_CODES = ("enforced_spend_limit_reached",)
+
+
+def _classify_anthropic(exc: BaseException) -> FailureCategory | None:
+    """The anthropic SDK's typed errors, most specific first. None = not an anthropic error.
+
+    Every status subclass IS an APIStatusError, and every 5xx subclass IS an InternalServerError,
+    so the order below is load-bearing: OverloadedError (529) before InternalServerError, the
+    timeout before the connection error it subclasses, every 4xx subclass before the bare
+    APIStatusError branch that reads what is left."""
+    # Read from sys.modules, not imported: an anthropic exception can only exist if the SDK was
+    # already loaded, and a deployment that never routes to anthropic never pays for the import.
+    anthropic = sys.modules.get("anthropic")
+    if anthropic is None or not isinstance(exc, anthropic.APIError):
+        return None
+
+    status = getattr(exc, "status_code", None)
+    err_type = str(getattr(exc, "type", "") or "")
+    err_code = str(getattr(exc, "error_code", "") or "")
+    text = str(exc)
+
+ # never failover: ours, not theirs
+    if isinstance(exc, (anthropic.AuthenticationError, anthropic.PermissionDeniedError)):
+        return FailureCategory.AUTH
+    if isinstance(exc, anthropic.PaymentRequiredError) or err_type == "billing_error":
+        return FailureCategory.INSUFFICIENT_BALANCE
+    if isinstance(exc, anthropic.RateLimitError):
+        # A 429 that is a workspace/organisation SPEND cap is a balance problem no wait fixes.
+        if err_code in _ANTHROPIC_SPEND_CODES or any(c in text for c in _ANTHROPIC_SPEND_CODES):
+            return FailureCategory.INSUFFICIENT_BALANCE
+        return FailureCategory.RATE_LIMIT
+ # transient: the provider is having a bad moment
+    if isinstance(exc, anthropic.OverloadedError):
+        return FailureCategory.OVERLOAD
+    if isinstance(exc, (anthropic.GatewayTimeoutError, anthropic.RequestTimeoutError)):
+        return FailureCategory.TIMEOUT
+    if isinstance(exc, anthropic.InternalServerError):
+        return FailureCategory.SERVICE_UNAVAILABLE
+    if isinstance(exc, anthropic.APITimeoutError):          # before APIConnectionError: a subclass
+        return FailureCategory.TIMEOUT
+    if isinstance(exc, anthropic.APIConnectionError):
+        return FailureCategory.CONNECTION
+    if isinstance(exc, (anthropic.BadRequestError, anthropic.NotFoundError,
+                        anthropic.ContentTooLargeError, anthropic.UnprocessableEntityError,
+                        anthropic.ConflictError, anthropic.PreconditionFailedError,
+                        anthropic.RequestHeaderFieldsTooLargeError)):
+        # A 404 is a model id that does not exist on this account, a configuration defect; as on
+        # the openai branch it is not failed over (see the NotFoundError note there).
+        if "credit balance" in text.lower():
+            return FailureCategory.INSUFFICIENT_BALANCE
+        return FailureCategory.INVALID_REQUEST
+    if isinstance(exc, anthropic.APIStatusError):
+        # What is left: an error the API sent INSIDE an accepted (HTTP 200) stream - the SDK
+        # raises it as a bare APIStatusError carrying the status of the response that was already
+        # streaming - and status codes the SDK has no subclass for. Branch on the error's own type.
+        if err_type == "overloaded_error" or status == 529:
+            return FailureCategory.OVERLOAD
+        if err_type == "rate_limit_error" or status == 429:
+            return FailureCategory.RATE_LIMIT
+        if err_type in ("invalid_request_error", "not_found_error", "request_too_large") or (
+                isinstance(status, int) and 400 <= status < 500 and status != 408):
+            return FailureCategory.INVALID_REQUEST
+        logger.warning("anthropic stream/status error (%s, type=%s, status=%s): %s",
+                       type(exc).__name__, err_type or "-", status, text[:300])
+        return FailureCategory.SERVICE_UNAVAILABLE
+    # A bare APIError (the SDK's own "stream ended unexpectedly" and friends): provider weather,
+    # exactly as the openai branch reads its bare APIError.
+    logger.warning("anthropic provider broke its own stream (%s): %s", type(exc).__name__,
+                   text[:300])
+    return FailureCategory.SERVICE_UNAVAILABLE
+
+
 def classify(exc: BaseException) -> FailureCategory:
+    anthropic_category = _classify_anthropic(exc)
+    if anthropic_category is not None:
+        return anthropic_category
+
     try:
         import openai
     except ImportError:
