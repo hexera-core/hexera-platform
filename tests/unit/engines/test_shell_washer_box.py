@@ -9,6 +9,7 @@ import math
 import numpy as np
 import pytest
 
+from meshpipeline.engines.gmsh import shell_first_washer as SFW
 from meshpipeline.engines.gmsh import shell_structured as ST
 
 H, LO, HI = 3.0, 1.5, 4.5
@@ -63,7 +64,8 @@ def _requirements(size: float) -> dict:
             "kind": {}, "cells": {}, "layers": {}, "local": [], "physics": {}, "limits": []}
 
 
-def test_a_plate_with_one_hole_is_sectioned_by_default_into_three_by_three(tmp_path):
+def test_a_plate_with_one_hole_is_sectioned_by_default_into_three_by_three(tmp_path, monkeypatch):
+    monkeypatch.setattr(SFW, "FIRST_WASHER", False)   # (the box stage itself, before SHMESH-191)
     # the founder's drawing: a panel, a round hole in the middle, a cross of strips out to the four edges - with
     # nothing said of the pattern (the whole quasi-structured route)
     from tests.unit.engines.test_shell_structured import _plate_with_holes
@@ -93,7 +95,8 @@ def test_a_plate_with_one_hole_is_sectioned_by_default_into_three_by_three(tmp_p
     assert float(ring_r.max() - ring_r.min()) <= 0.02 * float(ring_r.mean())
 
 
-def test_box_corners_stay_on_the_straight_lines_to_the_edges(tmp_path):
+def test_box_corners_stay_on_the_straight_lines_to_the_edges(tmp_path, monkeypatch):
+    monkeypatch.setattr(SFW, "FIRST_WASHER", False)   # (the box stage itself, before SHMESH-191)
     # three holes in a row (two boxes sharing a side) under a 45 degree smallest-angle line: a box corner's quads are
     # 45 degrees by design, and relaxed they moved the corner 1 mm into its box (kinked rows). Every node where five
     # quads meet away from the holes is a box corner: it stands on a column running to the bottom edge and on a row
@@ -122,6 +125,7 @@ def test_box_corners_stay_on_the_straight_lines_to_the_edges(tmp_path):
 
 
 def test_a_small_hole_is_one_row_of_quads_out_to_a_straight_box(tmp_path, monkeypatch):
+    monkeypatch.setattr(SFW, "FIRST_WASHER", False)   # (the box stage itself, before SHMESH-191)
     # a 6.5 mm hole at 3 mm: the corner cuts split the hole in four, every quad on the rim reaches the box in one row,
     # and the box's sides stay straight (a user whose Jacobian line is 0.55: the box's corner quads read 0.586)
     from tests.unit.engines.test_shell_structured import _plate_with_holes
@@ -159,6 +163,7 @@ def test_the_rows_from_ring_to_box_are_the_fewest_inside_the_users_edges():
 
 
 def test_the_free_fill_washer_is_one_ring_of_face_size_quads_paved_to_a_straight_box(tmp_path, monkeypatch):
+    monkeypatch.setattr(SFW, "FIRST_WASHER", False)   # (the box stage itself, before SHMESH-191)
     # the founder's other look: one ring of near-square quads about the face size (20 round a 20 mm hole at 3 mm),
     # the space from the ring to its box paved free in quads, the strips beyond it straight to the edges
     from tests.unit.engines.test_shell_structured import _plate_with_holes

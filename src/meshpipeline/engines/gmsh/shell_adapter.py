@@ -29,6 +29,7 @@ from meshpipeline.engines import shell_progress as PROG
 from meshpipeline.engines import shell_requirements as SR
 from meshpipeline.engines import shell_structure as SSM
 from meshpipeline.engines.gmsh import shell_features as SF
+from meshpipeline.engines.gmsh import shell_first_washer as SFW
 from meshpipeline.engines.gmsh import shell_join as SJ
 from meshpipeline.engines.gmsh import shell_layout as SL
 from meshpipeline.engines.gmsh import shell_quadqs as SQQ
@@ -9661,6 +9662,21 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                 row_s[shape_s + "_band"] = int((sc_s == shell_quality.AIM_BAND).sum())
                 row_s[shape_s + "_beyond"] = int((sc_s >= shell_quality.AIM_OUTER).sum())
             step_lines.append(row_s)
+    first_washers: dict = {}
+    if SFW.FIRST_WASHER and kind != "triangles" and structure != "free" and len(Q):
+        # SHMESH-191: every hole of the first mesh in the founder's washer - the fix-after tool's own concentric
+        # washer, its face (or, on a big face, the hole's own area) laid again as one straight grid; a face the tool
+        # cannot lay keeps these cells, and says why
+        n_q0 = len(Q)
+        xyz, Q, T, face_of, first_washers = SFW.lay_first_washers(xyz, Q, T, face_of, brep=brep, mm=mm, log=log)
+        if first_washers.get("laid"):
+            held_n = SFW.carry(held_n, True, first_washers)
+            kind_n = SFW.carry(kind_n, HELD_KINDS.index("ring"), first_washers)
+            node_why = list(SFW.carry(np.asarray(node_why, dtype=object), "a washer node (SHMESH-191)", first_washers))
+            q_face = [int(f) for f in face_of[:len(Q)]]
+            t_face = [int(f) for f in face_of[len(Q):]]
+        first_washers = {k_: v_ for k_, v_ in first_washers.items() if k_ not in ("remap", "n_in")}
+        first_washers["quads_before"] = n_q0
     mids = {m["id"]: m for m in record["mids"]}
     pairs = {p["id"]: p for p in record["pairs"]}
     mid_of = [owners[k] for k in face_of.tolist()]
@@ -9828,6 +9844,8 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         quality["structure"]["clean_route"] = COUNT_TODAY_WORDS         # (SHMESH-139)
     if zero_kept:
         quality["structure"]["grids_kept_no_triangle"] = zero_kept
+    if first_washers:
+        quality["structure"]["first_washers"] = first_washers     # (SHMESH-191)
     quality["structure"]["transition_cells"] = int(n_trans)   # (SHMESH-51o28: cells made transition cells)
     quality["structure"]["transition_cells_paved"] = int(n_trans_paved)   # (SHMESH-51o42: worse than their paving)
     if tria_told:

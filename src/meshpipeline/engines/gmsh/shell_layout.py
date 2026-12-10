@@ -22,7 +22,8 @@
       strips: {"id" (its face F..), "long": [E..], "ends": [E..], "width_mm", "length_mm", "turn_deg", "at",
                "default": {"rows"}} - narrow four-sided faces (fillets, bends, groove floors)
     PLAN (every key and field optional): {"holes": {H: {"rings": int, "ring_mm": float (all rings' width, rim to the
-        outer ring), "count": int (elements round)}},
+        outer ring), "count": int (elements round), "washer_layers": 1 | 2 (SHMESH-191: the first mesh's concentric
+        washer in one ring or two even layers; by rule where not said - shell_first_washer.washer_layers)}},
         "strips": {F or E (a long edge of the strip): {"rows": int}}, "sides": {E: int (segments)},
         "faces": {F: {"size_mm": float, "mapped": bool}}}
     mesh_shell(..., plan=None): plan None is today's mesh, unchanged. A plan's entries are WISHES: counts must close
@@ -46,7 +47,7 @@ VERSION = 1
 #: the strip step's smallest element, as a share of the wished strips' size, where no detail-at-features level is set
 FMIN_SHARE = 0.5
 #: the plan's kinds and each kind's fields
-FIELDS = {"holes": ("rings", "ring_mm", "count"), "strips": ("rows",), "sides": ("count",),
+FIELDS = {"holes": ("rings", "ring_mm", "count", "washer_layers"), "strips": ("rows",), "sides": ("count",),
           "faces": ("size_mm", "mapped")}
 #: samples along each edge (its polyline: how a gmsh curve or a mesh node is found on it)
 EDGE_SAMPLES = 200
@@ -111,6 +112,16 @@ def begin(plan: dict | None, brep: Path | str, mm: float, limits: dict | None = 
     except Exception as exc:  # noqa: BLE001 - no plan: the mesh as today, said
         logger.warning("layout plan not taken: %s", exc)
         _NOW.update(plan=None, index=None, bad=f"the plan could not be read ({type(exc).__name__}: {exc})"[:200])
+
+
+def hole_wishes(field: str) -> list[tuple[str, np.ndarray, Any]]:
+    """SHMESH-191: the plan's wishes for one hole field, each as (hole id, its centre in mm, the wish); [] with no
+    plan or no such wish."""
+    if not active() or not _NOW["plan"]["holes"] or not _NOW.get("index"):
+        return []
+    at = {h["id"]: np.asarray(h["centre"], dtype=float) * float(_NOW.get("mm") or 1.0) for h in _NOW["index"]["holes"]}
+    return [(k, at[k], w[field]) for k, w in _NOW["plan"]["holes"].items()
+            if k in at and isinstance(w, dict) and w.get(field) is not None]
 
 
 def plan_now() -> dict | None:
@@ -986,6 +997,12 @@ def _report(mesh, plan: dict, notes: list[dict]) -> dict:
         if w.get("ring_mm") is not None:
             ok = width is not None and abs(width - float(w["ring_mm"])) <= RING_TOL * float(w["ring_mm"])
             add("holes", key, "ring_mm", w["ring_mm"], None if width is None else round(width, 2), ok)
+        if w.get("washer_layers") is not None:
+            # (SHMESH-191: the layers the washer step laid, as it said)
+            n_l = said("holes", key, "washer_layers")
+            got_l = None if n_l is None else n_l.get("value")
+            add("holes", key, "washer_layers", w["washer_layers"], got_l, got_l == _int(w["washer_layers"]),
+                default_why="the first mesh's washer step did not reach this hole")
     # sides
     for key, k in plan["sides"].items():
         e = ids["edges"].get(key)

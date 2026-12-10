@@ -16,6 +16,7 @@ from tests.unit.engines.test_mesh_requirements import CRITERIA, criteria_answer
 from meshpipeline.engines import mesh_requirements as MR
 from meshpipeline.engines import shell_structure as SS
 from meshpipeline.engines.gmsh import shell_adapter as SA
+from meshpipeline.engines.gmsh import shell_first_washer as SFW
 from meshpipeline.engines.gmsh import shell_quadqs as SQQ
 from meshpipeline.engines.gmsh import shell_structured as ST
 from meshpipeline.engines.shell_mesh import ShellMesh
@@ -243,6 +244,9 @@ def _grids_unguarded(monkeypatch):
     # (SHMESH-136: the clean layout is the default; these tests hold today's structured route, which stays where
     # the user names a pattern and as the last resort)
     monkeypatch.setattr(SQQ, "CLEAN_FREE", False)
+    # (SHMESH-191: the planner's own washers and grids, before the first-mesh washer step re-lays each holed face;
+    # that step is held in test_shell_first_washer.py)
+    monkeypatch.setattr(SFW, "FIRST_WASHER", False)
 
 
 def _mesh(brep, rec, requirements=None):
