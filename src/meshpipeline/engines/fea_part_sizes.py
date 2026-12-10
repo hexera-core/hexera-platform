@@ -49,7 +49,7 @@ def sizes_of(ps: Mapping | None) -> dict[str, dict]:
     features = set(ps.get("features") or {})
     for e in entries:
         scale = SCALES.get(str(e.get("ask") or ""))
-        if scale is None or _edges_entry(e, features):
+        if scale is None or _edges_entry(e, features) or _placed_entry(e, features):
             continue                    # (NOTE-xx: "finer at the edges" is sized along the edges - edge_asks)
         for p in [*e.get("parts", []), *e.get("rest_parts", [])]:
             if p in features:
@@ -93,6 +93,16 @@ def _edges_entry(e: Mapping, features: set[str]) -> bool:
     parts = [*e.get("parts", []), *e.get("rest_parts", [])]
     # (finer only: "coarser at the edges" has no edge size coarser than the part's own to hold - read as before)
     return (str(e.get("ask") or "") == "refine" and names_edges(str(e.get("quote") or "")) and bool(parts)
+            and not any(p in features for p in parts))
+
+
+def _placed_entry(e: Mapping, features: set[str]) -> bool:
+    """NOTE-30: a "finer" entry whose words name a place by its shape ("the trailing edges", "the blade roots") and that
+    the reader tied to whole parts: the place is found by geometry (engines/fea_place_words), never the whole part
+    made finer (a 3-blade part asked "fine at the roots" was 14 M elements)."""
+    from meshpipeline.engines.fea_place_words import places_in
+    parts = [*e.get("parts", []), *e.get("rest_parts", [])]
+    return (str(e.get("ask") or "") == "refine" and bool(places_in(str(e.get("quote") or ""))) and bool(parts)
             and not any(p in features for p in parts))
 
 

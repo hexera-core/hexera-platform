@@ -233,9 +233,20 @@ AGREE_RATIO = 1.25
 #: and the rest of the face keeps the wall its other readings agree on.
 VARY_SHARE = 0.5
 THIN_LINK = 2.0
+#: PLAN-fea-37, A THIN SPOT IS LOCAL: a group of thin readings is cut into pieces no wider than this many sample
+#: spacings from their centre (halves along the group's own longest direction, so a copy of the face turned any
+#: way is cut the same), each with its own thinnest reading and a ball of THIN_PAD spacings past its last reading.
+#: One ball round a whole group was a 357 mm ball round a blade's 700 mm trailing edge: its 1.1 mm reading set
+#: 0.56 mm elements over most of the blade (14M elements where 1-2M do)
+THIN_PIECE = 0.5
+THIN_PIECE_RULE = "PLAN-fea-37"
+THIN_PAD = 0.5
 #: at most this many thin spots on one face, and on the whole part (the thinnest kept)
-MAX_THIN_SPOTS = 24
+MAX_THIN_SPOTS = 96
 MAX_THIN_SPOTS_PART = 400
+#: PLAN-fea-37: every face's rays are drawn from a stream of its own, seeded by the face's triangle count and
+#: area - two copies of one body read the same walls (three like blades were planned 30% apart in elements)
+SAME_FACE_SAME_RAYS = True
 
 
 def _numpy_hits(s: Surface, origins: np.ndarray, dirs: np.ndarray, reach: float) -> tuple[np.ndarray, np.ndarray]:
@@ -397,6 +408,8 @@ def wall_thickness(s: Surface, *, rays: int = THICKNESS_RAYS, seed: int = 0) -> 
             continue
         area = float(s.areas[idx].sum())
         n = max(MIN_FACE_RAYS, int(round(rays * area / total)))
+        if SAME_FACE_SAME_RAYS:
+            rng = np.random.default_rng([int(seed), int(len(idx)), int(round(area / max(total, 1e-300) * 1e6))])
         pick = idx[rng.choice(len(idx), size=n, p=s.areas[idx] / area)]
         r1, r2 = rng.random(n), rng.random(n)
         root = np.sqrt(r1)
@@ -467,12 +480,75 @@ def thin_spots(points: np.ndarray, readings: np.ndarray, median: float, *, spaci
         groups.setdefault(root(i), []).append(i)
     out = []
     for members in groups.values():
-        p, v = pts[members], vals[members]
-        centre = p.mean(axis=0)
-        radius = float(np.max(np.linalg.norm(p - centre, axis=1))) + spacing
-        out.append({"at": centre, "radius": radius, "thickness": float(v.min())})
+        for piece in _pieces(pts[members], THIN_PIECE * spacing):
+            p, v = pts[members][piece], vals[members][piece]
+            centre = p.mean(axis=0)
+            radius = float(np.max(np.linalg.norm(p - centre, axis=1))) + THIN_PAD * spacing
+            out.append({"at": centre, "radius": radius, "thickness": float(v.min())})
     out.sort(key=lambda r: (r["thickness"], tuple(r["at"])))
     return {"wall": float(rest[at]), "spots": out[:MAX_THIN_SPOTS]}
+
+
+#: PLAN-fea-38: A JUNCTION is where a thin member runs into a much thicker one - a blade into its shank, a web into a
+#: boss, a rib into a block: two faces sharing an edge whose median walls differ by at least this ratio, the edge
+#: smooth or a valley over most of its length (an outside corner is no load path turning). The load turns there, so
+#: the stress peaks there; the plan refines it as it does a fillet
+JUNCTION_RATIO = 2.0
+#: ...an edge counts as an outside corner when more than this share of its length turns convex by SHARP_TURN_DEG
+JUNCTION_CONVEX_SHARE = 0.5
+
+
+def junctions(s: Surface, pairs: EdgePairs, walls: dict[int, tuple[float, float]]) -> list[dict]:
+    """PLAN-fea-38: the junctions of the part - [{"thin": label, "thick": label, "wall": the thin face's wall,
+    "median": its median wall, "thick_median": the thick face's, "length": the shared edge's length}], longest first.
+    `walls`: label -> (wall, median wall) of every face with a wall reading."""
+    la, lb = s.label[pairs.tri_a], s.label[pairs.tri_b]
+    cross = la != lb
+    if not cross.any():
+        return []
+    m = max(len(s.names), 1)
+    lo, hi = np.minimum(la, lb)[cross], np.maximum(la, lb)[cross]
+    key = lo.astype(np.int64) * m + hi
+    seg = np.linalg.norm(s.xyz[pairs.verts[cross, 0]] - s.xyz[pairs.verts[cross, 1]], axis=1)
+    convex = ~pairs.concave[cross] & (pairs.turn_deg[cross] > SHARP_TURN_DEG)
+    out = []
+    for k in np.unique(key):
+        sel = key == k
+        a, b = int(k // m), int(k % m)
+        if a not in walls or b not in walls:
+            continue
+        length = float(seg[sel].sum())
+        if length <= 0 or float(seg[sel][convex[sel]].sum()) > JUNCTION_CONVEX_SHARE * length:
+            continue
+        thin, thick = (a, b) if walls[a][1] <= walls[b][1] else (b, a)
+        if walls[thick][1] < JUNCTION_RATIO * walls[thin][1]:
+            continue
+        out.append({"thin": thin, "thick": thick, "wall": float(walls[thin][0]), "median": float(walls[thin][1]),
+                    "thick_median": float(walls[thick][1]), "length": length})
+    out.sort(key=lambda j: (-j["length"], j["thin"], j["thick"]))
+    return out
+
+
+def _pieces(p: np.ndarray, limit: float) -> list[np.ndarray]:
+    """PLAN-fea-37: the readings `p` cut into pieces whose readings all lie within `limit` of the piece's centre: split
+    round its two farthest readings (the one farthest from the centre, and the one farthest from that), each reading
+    to the nearer, until each piece is within it. Only distances decide, so the cut does not depend on how the part
+    is turned or placed. Indices into `p`."""
+    todo, out = [np.arange(len(p))], []
+    while todo:
+        idx = todo.pop()
+        q = p[idx] - p[idx].mean(axis=0)
+        far = np.linalg.norm(q, axis=1)
+        if len(idx) <= 1 or float(far.max()) <= limit:
+            out.append(idx)
+            continue
+        a = q[int(np.argmax(far))]
+        b = q[int(np.argmax(np.linalg.norm(q - a, axis=1)))]
+        low = np.linalg.norm(q - a, axis=1) <= np.linalg.norm(q - b, axis=1)
+        if low.all() or not low.any():
+            low = np.arange(len(idx)) < len(idx) // 2
+        todo += [idx[~low], idx[low]]
+    return out
 
 
 # ---------------------------------------------------------------------- sharp inside corners ----

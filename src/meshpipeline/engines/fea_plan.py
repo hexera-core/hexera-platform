@@ -133,7 +133,7 @@ QUARTER = math.pi / 2.0
 #: zone kinds in plain words (PLAN-fea-8's coarsening says which it touched and which it kept)
 KIND_WORDS = {"relief": "raised or sunk details", "round": "rounds", "corner": "capped corners", "wall": "walls", "wall_spot": "thin spots",
               "part": "the parts' own sizes", "hole": "holes", "fillet": "fillets", "notch": "notches",
-              "edge": "edges you asked finer"}
+              "edge": "edges you asked finer", "junction": "junctions"}
 _MM = 1e-3
 
 
@@ -259,6 +259,22 @@ def zones(record: Mapping, *, tighten: Mapping[str, float] | None = None) -> lis
                     "why": (f"{'raised' if g.get('raised', True) else 'sunk'} detail {_mm(hgt)} "
                             f"{'high' if g.get('raised', True) else 'deep'} on {g.get('parent')} ({len(faces)} faces): "
                             "one element through its height")})
+    # PLAN-fea-38: A JUNCTION - a thin member running into a much thicker one (a blade into its shank, a web into a
+    # boss) - is where the load turns: held along the edge the two faces share at STRESS_WALL_ELEMENTS through the
+    # thinner wall, a thin wall deep, then growing at the plan's rate, so the root is refined and graded, never the
+    # coarsest place of a part (a blade's 50 mm shank was its coarsest, at 7-10 mm, beside 0.5 mm at the blade)
+    for i, j in enumerate(record.get("junctions") or [], start=1):
+        faces = [str(f) for f in j.get("faces") or []]
+        t, m, thick = _f(j.get("wall_mm")), _f(j.get("median_mm")), _f(j.get("thick_median_mm"))
+        if t is None or len(faces) < 2 or any(f in cosmetic_faces for f in faces):
+            continue
+        size = t / STRESS_WALL_ELEMENTS
+        out.append({"id": f"J{i}", "kind": "junction", "faces": faces[:2], "size_m": size * _MM,
+                    "reach_m": JUNCTION_REACH * (m or t) * _MM, "rule": "PLAN-fea-38", "capped": False,
+                    "thickness_m": t * _MM, "wall_elements": STRESS_WALL_ELEMENTS,
+                    "why": (f"a junction: the {_mm(t)} wall of {faces[0]} runs into the "
+                            f"{_mm(thick) if thick else 'thicker'} section of {faces[1]}: {STRESS_WALL_ELEMENTS} "
+                            "elements through the thinner wall where they meet")})
     # PLAN-fea-17: EVERY PART OF AN ASSEMBLY HAS ITS OWN BASE SIZE - a tenth of the part, as
     # PLAN-fea-14 gives a single part - so a bolt beside a flange is sized as the bolt it is
     for part in record.get("part_bases") or []:
@@ -282,6 +298,9 @@ def zones(record: Mapping, *, tighten: Mapping[str, float] | None = None) -> lis
     return out
 
 
+#: PLAN-fea-38: how deep a junction's size is held off the edge its faces share, in the thinner member's median walls
+#: (the stress at a root falls off within about a wall)
+JUNCTION_REACH = 1.0
 #: PLAN-fea-12: a round kept only for its shape (PLAN-fea-7) under this share of its part's diagonal is an
 #: edge break, not a shape (cad/fea_measure.MICRO_FRACTION: the CAD details recorded as micro)
 ROUND_MICRO = 1e-3
@@ -1041,6 +1060,12 @@ def words(record: Mapping, plan: Mapping) -> list[str]:
         out.append(f"Sharp inside corners: {len(corners)} capped at a quarter of the wall beside them (the "
                    "finest at {:.3g} mm). Their stress never settles under refinement, so refining further "
                    "would only add elements.".format(min(z["size_m"] for z in corners) * 1e3))
+    joins = [z for z in zs if z["kind"] == "junction" and z["size_m"] < plan["base_size_m"]]
+    if joins:
+        out.append(f"Junctions: {len(joins)} place(s) where a thin section runs into a much thicker one (a root or a "
+                   f"neck), where the load turns. Each gets {STRESS_WALL_ELEMENTS} elements through the thinner wall "
+                   "where they meet (the finest at {:.3g} mm), growing smoothly away.".format(
+                       min(z["size_m"] for z in joins) * 1e3))
     rounds = [z for z in zs if z["kind"] == "round" and z["size_m"] < plan["base_size_m"]]
     if rounds:
         out.append(f"{len(rounds)} other round face(s) keep their shape: {ROUND_PER_QUARTER} elements per quarter-turn.")
@@ -1503,6 +1528,13 @@ def assembly_words(asm: Mapping) -> list[str]:
            "assembly. Its faces are named Part_k_Face_j."]
     n = int(asm.get("pairs") or 0)
     mode = asm.get("mode")
+    apart = apart_words(asm)
+    if apart:
+        # PLAN-fea-17: NOTHING TOUCHES - no joint, whatever the connection asked: said first and plainly (a three-blade
+        # file was shown "Several parts - bonded" and its reviewer wrote "shared-node assembly" with 0 joints)
+        out.append(apart)
+        out.extend(str(x) for x in asm.get("notes") or [] if x and "no other part" not in str(x))
+        return out
     if mode == "bonded":
         out.append(f"Bonded (welded or glued): one mesh, and the parts share their nodes where they touch "
                    f"({n} joint(s)); each joint's faces are named Bond_n_Part_k.")
@@ -1522,6 +1554,22 @@ def assembly_words(asm: Mapping) -> list[str]:
                                                               if counts.get("edited") else "."))
     out.extend(str(x) for x in asm.get("notes") or [] if x)
     return out
+
+
+def apart_words(asm: Mapping | None) -> str:
+    """PLAN-fea-17: an assembly whose parts touch nowhere (no pair to join), in one plain sentence with the way on;
+    "" when any two parts meet (or for a single part)."""
+    if not asm:
+        return ""
+    parts = list(asm.get("parts") or [])
+    def count(v) -> int:
+        return len(v) if isinstance(v, (list, tuple)) else int(v or 0)
+
+    if len(parts) < 2 or count(asm.get("pairs")) or count(asm.get("interfaces")) or asm.get("joints"):
+        return ""
+    return (f"Not joined: the {len(parts)} parts do not touch each other, so each is a separate piece in the mesh "
+            "(0 joints). To make them one structure, add the part that holds them together in your CAD, or hold "
+            "each piece with its own support in your solver.")
 
 
 def _base_why(plan: Mapping) -> str:

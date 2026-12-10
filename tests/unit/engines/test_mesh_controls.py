@@ -396,6 +396,29 @@ def test_a_route_answer_is_no_note_and_a_switch_does_not_turn_layers_off():
         "wall layers: on -> off"]
 
 
+def test_a_route_answer_that_also_asks_something_is_kept_whole():
+    """NOTE-29: the ask typed in the same message as the route's answer was dropped with it (a customer's "Fine elements
+    at the leading and trailing edges and the blade roots" never reached the plan); it is kept whole, quoted or not,
+    and a plain route answer still is no note."""
+    from meshpipeline.agents.intake import flow as F
+    from meshpipeline.contracts import user_notes as UN
+    said = ("Structural FEA mesh of this blade for Nastran. Fine elements at the leading and trailing edges and the "
+            "roots.")
+    msgs = [{"role": "assistant", "content": "Geometry received. What are you meshing this for?"},
+            {"role": "user", "content": said},
+            {"role": "assistant", "content": "What will you analyze?"},
+            {"role": "user", "content": "Static stress"}]
+    for quotes in ([], [said]):
+        notes, _un = UN.capture(msgs, quotes, consumer="intake", route_question=F.route_question,
+                                asks_more=F.route_answer_asks_more)
+        assert [n["text"] for n in notes] == [said]
+    for plain in ("FEA shell mesh", "Structural FEA mesh of this part for Nastran", "Static stress", "CFD, external"):
+        assert F.route_answer_asks_more(plain) is False, plain
+    for asks in ("FEA mesh with fine elements at the trailing edge", "solid mesh, quadratic elements please",
+                 "FEA mesh, refine the fillets"):
+        assert F.route_answer_asks_more(asks) is True, asks
+
+
 def test_a_gentler_grading_the_ladder_needed_is_kept_and_said():
     knobs = {"zones": [], "growth": 1.2, "gentle": True}
     status, built = CA.fea_growth(knobs, 1.5)

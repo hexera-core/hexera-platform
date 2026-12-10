@@ -446,6 +446,12 @@ FEA_CONNECTION_WORDS = {
 }
 
 
+#: PLAN-fea-17: the stage measured the parts and none touches another
+FEA_APART_WORDS = ("Parts connected: not joined - the parts do not touch each other, so each is a separate piece in "
+                   "the mesh. To make them one structure, add the part that holds them together in your CAD, or hold "
+                   "each piece with its own support in your solver.")
+
+
 def fea_confirmation_message(body) -> str:
     """The declaration of a part confirmed on the FEA stage: the part, meshed as a solid for
     structural analysis, how many bodies the file has, what the clean check found, its size and
@@ -461,7 +467,11 @@ def fea_confirmation_message(body) -> str:
     if connection:
         parts.append(f"An assembly of {said_parts}, meshed together as solids." if said_parts
                      else "An assembly of several parts, meshed together as solids.")
-        parts.append(FEA_CONNECTION_WORDS.get(connection, FEA_CONNECTION_WORDS["bonded"]))
+        if getattr(body, "parts_apart", False):
+            # PLAN-fea-17: measured - no part touches another, so whatever was asked nothing is joined
+            parts.append(FEA_APART_WORDS)
+        else:
+            parts.append(FEA_CONNECTION_WORDS.get(connection, FEA_CONNECTION_WORDS["bonded"]))
         # where they meet, counted as the stage counts them (application/fea_check.joints_words)
         joints_said = str(getattr(body, "joints_summary", "") or "").strip().rstrip(".")
         if joints_said:

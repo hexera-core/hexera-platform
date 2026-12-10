@@ -239,9 +239,11 @@ export async function openViewer(job,anchorEl,opts){
       // has always been.
       const l=document.getElementById('v-load-'+job);
       if(l)l.innerHTML='<div>The 3D view could not load</div>';
-      document.getElementById('v-status-'+job).textContent='The 3D view could not load ('+e.message+').'
-        +(String(e.message).includes('404')
-          ? ' This run may belong to another account.' : ' The downloads still work.');}};
+      // PLAIN WORDS, never a status code; and with no view there is nothing to mark or pick on
+      document.getElementById('v-status-'+job).textContent=String(e.message).includes('404')
+        ? 'The 3D view could not load. This run may belong to another account.'
+        : 'The 3D view could not load. The downloads have the full mesh.';
+      for(const id of ['v-selbtn-','v-facebtn-','v-brushrow-'])document.getElementById(id+job)?.setAttribute('hidden','');}};
   const io=new IntersectionObserver(es=>{
     if(es.some(x=>x.isIntersecting)){io.disconnect();start();}},{threshold:0.05});
   io.observe(box);

@@ -133,6 +133,10 @@ async def _viewer_data(job_id: uuid.UUID, owner_id: str, db=None, *,
         raise HTTPException(503, "Viewer data is temporarily unavailable") from exc
     try:
         return _json.loads(raw)
+    except MemoryError as exc:
+        # TOO BIG TO READ HERE is not corrupt: said as what it is (a 14 M-element FEA job's view showed "surface 500")
+        logger.error("viewer data for job %s too big to read (%d bytes)", job_id, len(raw or b""))
+        raise HTTPException(503, "The 3D view of this mesh is too big to show; the downloads have the full mesh") from exc
     except Exception as exc:  # noqa: BLE001
         # A row pointing at bytes that are not the payload is an integrity failure, never a 200.
         logger.error("viewer data for job %s is not valid JSON", job_id)
@@ -155,7 +159,8 @@ def _artifact_label(artifact_type, engine: str, logical_key: str = "") -> str:
         if logical_key == _key:
             return _label
     if _t == "mesh":
-        return "Surface preview (.msh)"
+        # the whole mesh in gmsh's own format, volume included - never a "preview" (a 14 M-element FEA job's was 2.8 GB)
+        return "Full mesh, gmsh format (.msh)"
     if _t == "repair_report":
         return "CAD inspection report (.json)"
     if _t == "repaired_cad":

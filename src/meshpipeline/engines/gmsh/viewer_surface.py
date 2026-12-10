@@ -131,7 +131,17 @@ def surface_patches(workspace) -> dict[str, list]:
 
 #: The most triangles the stand-in view of a big mesh draws: past it each face is thinned on its own
 #: (its border kept exactly, so faces still meet), for a view a browser opens and a worker holds.
-VIEW_MAX_TRIANGLES = 1_500_000
+#: RUN-7: 600k (10 Dec; it was 1.5M): the view's payload is about 80 bytes a triangle (positions and the heatmap, base64)
+#: and the API reads it whole - 1.5M triangles made a 120 MB payload a 14 M-element job's view failed on ("surface 500")
+VIEW_MAX_TRIANGLES = 600_000
+
+
+def thinned_for_view(mesh: dict | None, max_triangles: int | None = None) -> dict | None:
+    """RUN-7's view cap for a mesh read whole from the workspace (a big mesh kept in the bucket is thinned when its
+    stand-in is written): `mesh` itself when it is under the cap, else downsample's thinned copy."""
+    if not mesh or not mesh.get("patches"):
+        return mesh
+    return downsample(mesh, VIEW_MAX_TRIANGLES if max_triangles is None else int(max_triangles))
 
 
 def downsample(mesh: dict, max_triangles: int = VIEW_MAX_TRIANGLES) -> dict:

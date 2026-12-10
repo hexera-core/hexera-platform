@@ -376,7 +376,8 @@ def clicked(text: Any, asked: Any, offered: Callable[[str], Iterable[Mapping]] |
 
 def capture(messages: Iterable[Any], quotes: Sequence[Any] = (), *, consumer: str = "intake",
             offered: Callable[[str], Iterable[Mapping]] | None = None,
-            route_question: Callable[[str], bool] | None = None) -> tuple[list[dict], list[str]]:
+            route_question: Callable[[str], bool] | None = None,
+            asks_more: Callable[[str], bool] | None = None) -> tuple[list[dict], list[str]]:
     """The conversation's notes, and the quotes that matched no message of the user's.
 
     Two ways in, both the user's WHOLE message verbatim: the answer to the question (unless it
@@ -386,9 +387,12 @@ def capture(messages: Iterable[Any], quotes: Sequence[Any] = (), *, consumer: st
     8.0 M" was kept as one and read as his cell count over the 3 M he typed after it (14 Nov).
     NOR IS AN ANSWER TO A ROUTE QUESTION (`route_question`: what the mesh is for, the analysis, through or around)
     with no number in it: "FEA shell mesh" was kept as a note and the solid AI remarked on it on a shell run with
-    nothing typed (round 4, L1)."""
+    nothing typed (round 4, L1). BUT AN ANSWER THAT ALSO ASKS SOMETHING OF THE MESH (`asks_more`, NOTE-29) is kept whole:
+    "Structural FEA mesh of this propeller for Nastran. Fine elements at the leading and trailing edges and the blade
+    roots", typed as the answer to "What are you meshing this for?", was dropped and its ask never reached the plan."""
     _reader(consumer)
     turns, turn, asked_before, clicks, with_files = [], 0, "", set(), {}
+    route_asks: dict[int, str] = {}
     for m in _own(messages):
         if m.get("role") == "user":
             turn += 1
@@ -396,13 +400,16 @@ def capture(messages: Iterable[Any], quotes: Sequence[Any] = (), *, consumer: st
             turns.append((turn, text))
             if carried(m):
                 with_files[turn] = m
-            if clicked(text, asked_before, offered) or (
-                    route_question is not None and route_question(asked_before)
-                    and not any(ch.isdigit() for ch in text)):
+            route = route_question is not None and route_question(asked_before)
+            more = route and asks_more is not None and asks_more(text)
+            if more:
+                # NOTE-29: kept whether or not the intake quoted it - the ask rode in on the route's answer
+                route_asks[turn] = text
+            if clicked(text, asked_before, offered) or (route and not any(ch.isdigit() for ch in text) and not more):
                 clicks.add(turn)
         else:
             asked_before = str(m.get("content") or "")
-    picked: dict[int, str] = {}
+    picked: dict[int, str] = dict(route_asks)
     got = answer(messages)
     if got is not None and got[1].strip() and not is_skip(got[1]) and got[0] not in clicks:
         picked[got[0]] = got[1]

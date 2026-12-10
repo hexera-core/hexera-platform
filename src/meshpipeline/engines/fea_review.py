@@ -243,8 +243,11 @@ def assembly_checklist(asm: Mapping | None, plan: Mapping, named_faces: int | No
     joints = list(a.get("joints") or [])
     wanted_joints = plan_asm.get("pairs")
     want_faces = len(plan.get("faces") or [])
+    from meshpipeline.engines.fea_plan import apart_words
     return {
         "mode": a.get("mode"),
+        # PLAN-fea-17: the plan measured no pair of parts touching - nothing is joined
+        "apart": bool(apart_words(plan_asm)),
         "parts": {"present": present, "expected": want_parts, "ok": present == want_parts and want_parts > 0},
         "joints": {"written": len(joints), "expected": wanted_joints,
                    "ok": wanted_joints is None or len(joints) == int(wanted_joints)},
@@ -362,7 +365,15 @@ def facts_text(workspace) -> str:
         lines.append(f"- Set aside from the quality floor: {_n(sa.get('elements'))} elements "
                      f"({_n(sa.get('cusp'))} at a cusp in the CAD, {_n(sa.get('micro'))} at a micro detail).")
     asm = f.get("assembly")
-    if asm:
+    if asm and asm.get("apart"):
+        # PLAN-fea-17: MEASURED, nothing touches - the reviewer is told so in so many words
+        lines.append(f"- ASSEMBLY: {_n(asm['parts']['expected'])} SEPARATE PIECES, NOT JOINED. Measured: no part touches "
+                     "another - 0 joints, no shared nodes, no contact pairs; each piece is held only by the supports "
+                     "the user sets in their solver. Whatever the pictures seem to show, do not describe any part as "
+                     "connected, bonded or attached to another, or the mesh as a shared-node assembly. Every part "
+                     "present: " + ("yes" if asm["parts"]["ok"] else "NO")
+                     + f" ({_n(asm['parts']['present'])} of {_n(asm['parts']['expected'])} parts have elements).")
+    elif asm:
         joined = {"bonded": "shared nodes (one conformal mesh)", "contact": "named contact pairs",
                   "tie": "tied surface pairs"}.get(str(asm.get("mode")), str(asm.get("mode")))
         lines.append(f"- ASSEMBLY ({joined}). Every part present: "

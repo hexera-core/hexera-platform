@@ -152,6 +152,8 @@ class ConfirmIn(BaseModel):
     #: SET BY THE SERVER for an FEA assembly: where its parts meet, in the stage's own words
     #: (application/fea_check.joints_words), so the chat counts the joints the stage counted.
     joints_summary: str = ""
+    #: PLAN-fea-17: the stage measured the parts and none touches another (set by the server, never by the client)
+    parts_apart: bool = False
     #: PLAN-fea-18: the stage's switch for the small-gap joins (on unless the user switched it off);
     #: read into the run from the stored confirmation (application/fea_check.confirmed_gap_joins).
     fea_gap_joins: bool | None = None
@@ -1014,6 +1016,8 @@ async def confirm_check(session_id: uuid.UUID, body: ConfirmIn, owner_id: str = 
             "fea_connection": connection,
             "parts_summary": fea_check.parts_words(asm) if asm else "",
             "joints_summary": fea_check.joints_words(asm.get("interfaces")) if asm else "",
+            # PLAN-fea-17: MEASURED and nothing touches - said on the card, never "bonded"
+            "parts_apart": bool(asm and asm.get("measured") and asm.get("parts") and not asm.get("interfaces")),
             "fea_pairs": pair_changes or None,
             "pairs_summary": fea_check.pairs_summary(pair_changes, asm),
             "fea_gap_joins": gap_on if gaps else None,
