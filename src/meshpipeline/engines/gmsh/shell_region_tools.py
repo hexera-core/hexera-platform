@@ -2211,9 +2211,14 @@ def _rows_resplit(mesh, cad, reg: frozenset[int], sides: list[list[int]], which,
     if not opts:
         return "no side change makes the rows plainer"
     opts.sort(key=lambda o: o[0])
-    why, best = "", None
+    # (a very unevenly spaced side spaced again evenly to its opposite side's count - plain columns - is always
+    # among those tried)
+    tries = opts[:RESPLIT_TRIES]
+    tries += [o for o in opts[RESPLIT_TRIES:] if o[2] == m[(o[1] + 2) % 4]
+              and _spacing_ratio(X[sides[o[1]]]) > SIDE_UNEVEN][:1]
+    why, best, misses = "", None, []
     past_was = _past_of(mesh, sorted(reg))
-    for _c, k, n, lay, nsides, taken in opts[:RESPLIT_TRIES]:
+    for _c, k, n, lay, nsides, taken in tries:
         got = _resplit_lay(mesh, cad, reg, sides, k, n, lay, nsides, taken)
         if not isinstance(got, ToolResult):
             why = why or got
@@ -2223,12 +2228,14 @@ def _rows_resplit(mesh, cad, reg: frozenset[int], sides: list[list[int]], which,
         now = _past_of(_mend(got.mesh, cad, got.touched), got.touched)
         if now <= was:
             return got
+        misses.append((now - was, k, n))
         if best is None or now - was < best[0]:
             best = (now - was, got, k, n)
-    if best is not None and relay < RELAY_ROWS_MAX:
-        # (the nearest miss's count change spread over more rows beyond: a template cell squeezed into one row is
-        # what usually stands past the taper / angle limits)
-        _d, _g, k, n = best
+    # (the two nearest misses' count changes spread over more rows beyond: a template cell squeezed into one row is
+    # what usually stands past the taper / angle limits)
+    for _d, k, n in sorted(misses)[:2] if relay < RELAY_ROWS_MAX else ():
+        if best is not None and best[0] <= 0:
+            break
         for r in range(relay + 1, RELAY_ROWS_MAX + 1):
             nb = _beyond_rows(conn, ee, ne, reg, sides[k], r)
             if nb is None or not nb[1]:
@@ -2707,7 +2714,7 @@ JUNCTION_END_SLIDE = 2
 #: junction_rows: once a result stands, no further line count is tried after this many seconds
 JUNCTION_SECONDS = 90.0
 #: junction_rows: no further line count is tried after this many seconds, result or not
-JUNCTION_SECONDS_MAX = 240.0
+JUNCTION_SECONDS_MAX = 120.0
 #: junction_rows: a part's corner turns at least this much (degrees, laid flat); fewer than two: a three-sided part
 JUNCTION_CORNER_DEG = 25.0
 
