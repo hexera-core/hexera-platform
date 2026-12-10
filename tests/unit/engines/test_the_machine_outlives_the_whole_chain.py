@@ -515,6 +515,19 @@ LATER_STARTUP_SPANS = (LATER_STARTUP_LINES, CONSOLE_LINES, EXIT_CODE_LINES)
 #: ...and the one line the same change REWROTE rather than added: the mesher's output is teed on
 #: its way past, so it exists somewhere other than a serial console nobody is reading. Rewritten
 #: back to the pinned form instead of being cut, because the line itself has to stay.
+#: AND THE CPU BUDGET, added for the same kind of reason and normalised the same way: without it
+#: the container has no cgroup CPU quota, `determinism.job_cpu_quota` finds none, and the mesher's
+#: rank count falls through to MESH_THREADS - 8 ranks on an n2-highmem-32, measured 2026-12-10,
+#: with 24 of the 32 cores idle through a five-hour mesh. It moves no reading THIS module holds:
+#: the key is metadata and the flag is on the container, while maxRunDuration, the disk and the
+#: self-delete are untouched - which is what the whole-body comparison below is here to prove.
+MESH_CPUS_META_KEY = "mesh-cpus"
+MESH_CPUS_STARTUP_LINE = "CPUS=$(get instance/attributes/mesh-cpus)"
+#: ...and the one line it REWROTE rather than added, so it goes back to the pinned form instead
+#: of being cut, the line itself having to stay.
+DOCKER_RUN_NOW = 'docker run --rm --name mesh ${CPUS:+--cpus="$CPUS"} \\'
+DOCKER_RUN_WAS = 'docker run --rm --name mesh \\'
+
 RUN_TAIL_NOW = '  "$IMG" python -m meshpipeline.runtime.mesh_runner 2>&1 | tee "$CONSOLE"'
 RUN_TAIL_WAS = '  "$IMG" python -m meshpipeline.runtime.mesh_runner'
 
@@ -549,6 +562,11 @@ def _without_later_startup_changes(body: dict, *, added: bool = True) -> dict:
             "itself off the 8,000,000-cell default again")
         out["metadata"]["items"] = [i for i in out["metadata"]["items"]
                                     if i["key"] != RETURN_BUDGET_META_KEY]
+        assert MESH_CPUS_META_KEY in keys, (
+            "the VM no longer tells its container how many CPUs the plan bought, so the mesher's "
+            "ranks fall back to MESH_THREADS and most of the box it paid for goes unused")
+        out["metadata"]["items"] = [i for i in out["metadata"]["items"]
+                                    if i["key"] != MESH_CPUS_META_KEY]
     for item in out["metadata"]["items"]:
         if item["key"] != "startup-script":
             continue
@@ -572,6 +590,14 @@ def _without_later_startup_changes(body: dict, *, added: bool = True) -> dict:
                 "the container is no longer handed the layer featureAngle - the metadata key "
                 "would then be written and never read")
             lines = [ln for ln in lines if ln != LAYER_ANGLE_STARTUP_LINE]
+            assert MESH_CPUS_STARTUP_LINE in lines, (
+                "the container is no longer handed the CPU budget - the metadata key would then "
+                "be written and never read")
+            lines = [ln for ln in lines if ln != MESH_CPUS_STARTUP_LINE]
+            assert DOCKER_RUN_NOW in lines, (
+                "the container no longer takes a --cpus, so nothing writes a cgroup quota and the "
+                "rank count cannot be read from the machine the plan bought")
+            lines = [DOCKER_RUN_WAS if ln == DOCKER_RUN_NOW else ln for ln in lines]
             assert RUN_TAIL_NOW in lines, (
                 "the container's output is no longer kept, so a failed run on this route has "
                 "nothing to send and the box takes its only account with it")

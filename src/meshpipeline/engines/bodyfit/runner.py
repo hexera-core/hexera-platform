@@ -123,6 +123,34 @@ def read_report(workspace) -> dict:
 
 
 
+def _zones_here(ws: Path) -> dict:
+    """Per-zone cell counts for the mesh in `ws`, decomposed or not.
+
+    `cell_zones` parses ONE `cellZones` file. Under mpirun there is one per rank holding that
+    rank's partition, so the total is their sum; the single-file path is what a serial chain
+    leaves. Both are read from the FILE and never from a log - the log read is what once made
+    `report["zones"]` empty on every run, so every delivery published a cell count of None and
+    the review's export guard priced the mesh at 0 cells.
+    """
+    from meshpipeline.engines.bodyfit import native as N  # local, as every peer here is
+
+    pzs = [p / "constant" / "polyMesh" / "cellZones" for p in sorted(ws.glob("processor*"))]
+    found = [z for z in pzs if z.exists()]
+    if found:
+        total: dict[str, int] = {}
+        for z in found:
+            for name, n in N.cell_zones(z.read_text(errors="replace")).items():
+                total[name] = total.get(name, 0) + int(n)
+        if total:
+            return total
+        return {"why": f"the zones stage wrote cellZones on {len(found)} rank(s) with no zones in "
+                       "any of them"}
+    zf = ws / "constant" / "polyMesh" / "cellZones"
+    if zf.exists():
+        return N.cell_zones(zf.read_text(errors="replace"))
+    return {"why": "the zones stage wrote no constant/polyMesh/cellZones, on one core or any rank"}
+
+
 def _argv_for(st) -> tuple[str, ...]:
     """The command a stage actually runs: itself, or itself under mpirun.
 
@@ -338,6 +366,11 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     # THE ZONE DICT THE CHAIN NEEDS WHEN CASTELLATION IS OFF, written with the measured point.
     # `native.stages` renders it from `dicts.surface_to_cell_zones`, so nothing is authored here.
     logs: dict[str, str] = {}
+    # THE MERGES STILL OWED, BY NAME. The decomposed copy is the only way back from a
+    # partial merge, so it may not go until EVERY region has been put together. Tracked by
+    # name rather than by position because the loop below walks the chain without an index
+    # and a test pins that shape.
+    _merges_owed = {s.name for s in chain if s.name.startswith(N.RECONSTRUCT_STAGE)}
     for st in chain:
         if st.dict_name:
             # A LAYER PASS'S DICT LIVES UNDER system/<region>/ (native.stages names it
@@ -366,36 +399,45 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
             # It has to be read at this point in the chain rather than with the other verdicts:
             # `splitMeshRegions -overwrite` runs later and takes the root polyMesh with it, so by
             # then there is no file to read.
-            zf = ws / "constant" / "polyMesh" / "cellZones"
-            report["zones"] = (N.cell_zones(zf.read_text(errors="replace")) if zf.exists()
-                               else {"why": "the zones stage wrote no constant/polyMesh/cellZones"})
+            # AND SUM THE RANKS WHEN IT RAN DECOMPOSED. The zones stage runs under mpirun now,
+            # and then each rank writes only ITS OWN partition's zones, so the single-file read
+            # finds nothing at all - which is exactly the empty `report["zones"]` described above.
+            # Verified on the real decomposed state: eight ranks summed give 1,095,701 fluid and
+            # 1,032,003 solid, the same numbers to the cell as the serial arm.
+            report["zones"] = _zones_here(ws)
         # SECONDS ARE PART OF THE RECORD. Corintis require the mesh in under an hour
         # (2 h absolute), and the body-fitted plate took 17,998 s of VM time across
         # these 23 stages with no clock on any of them - so the only way to learn
         # where the five hours went was to watch a second run from the outside and
         # guess from RSS. One float a stage removes that.
-        if st.name == N.RECONSTRUCT_STAGE and rc == 0:
-            # THE DISK, NOT TIDINESS. The plan priced this workspace at 118 GiB and the VM it
-            # picked has 257 GB, so holding the decomposed copy alongside the reconstructed
-            # one through the export stages is most of the disk for no use. Dropped here,
-            # the peak lasts only as long as the reconstruct itself. Done in Python rather
-            # than as an `rm -rf processor*` stage so the path cannot be anything but this
-            # workspace, whatever the shell would have made of the glob.
-            # PROVE IT IS WHOLE BEFORE DROPPING THE ONLY OTHER COPY. reconstructParMesh that
-            # was interrupted exits 0 with some of the polyMesh missing, and the very next
-            # stage is splitMeshRegions, which would build the delivered regions out of a
-            # partial mesh. The decomposed copy is the only way back, so it is checked first
-            # and kept on failure.
-            _pm = ws / "constant" / "polyMesh"
+        if st.name.startswith(N.RECONSTRUCT_STAGE) and rc == 0:
+            # PROVE IT IS WHOLE BEFORE DROPPING THE ONLY OTHER COPY. reconstructParMesh that was
+            # interrupted exits 0 with some of the polyMesh missing, and what reads it next builds
+            # the delivered regions out of whatever it finds. The decomposed copy is the only way
+            # back, so it is checked first and KEPT on failure.
+            #
+            # The chain merges ONE REGION PER STAGE now (`reconstructParMesh.<region>`), so the
+            # file to check is that region's, and the decomposed copy may only go once every one
+            # of them is whole - hence `_merges_left`, not "this stage is the reconstruct".
+            _region = N._region_of(st)
+            _pm = (ws / "constant" / _region / "polyMesh") if _region else (ws / "constant" / "polyMesh")
             _missing = [f for f in N.REQUIRED_POLYMESH if not (_pm / f).exists()]
             if _missing:
+                _where = f"constant/{_region}/polyMesh" if _region else "constant/polyMesh"
                 return {"rc": -3, "timed_out": False,
-                        "log_tail": f"[BODYFIT] {st.name} exited 0 but constant/polyMesh is "
-                                    f"missing {_missing}, so the mesh is not whole. The "
-                                    f"decomposed copy has been kept."}
-            for pdir in sorted(ws.glob("processor*")):
-                if pdir.is_dir():
-                    shutil.rmtree(pdir, ignore_errors=True)
+                        "log_tail": f"[BODYFIT] {st.name} exited 0 but {_where} is missing "
+                                    f"{_missing}, so the mesh is not whole. The decomposed copy "
+                                    f"has been kept."}
+            _merges_owed.discard(st.name)
+            if not _merges_owed:
+                # THE DISK, NOT TIDINESS. The plan priced this workspace at 118 GiB and the VM it
+                # picked has 257 GB, so holding the decomposed copy alongside the merged one is
+                # most of the disk for no use. Done in Python rather than as an `rm -rf
+                # processor*` stage so the path cannot be anything but this workspace, whatever
+                # the shell would have made of the glob.
+                for pdir in sorted(ws.glob("processor*")):
+                    if pdir.is_dir():
+                        shutil.rmtree(pdir, ignore_errors=True)
         report["stages"].append({"name": st.name, "argv": list(st.argv), "rc": rc,
                                  "log": st.log_name(), "seconds": _secs})
         report["seconds"][st.name] = _secs

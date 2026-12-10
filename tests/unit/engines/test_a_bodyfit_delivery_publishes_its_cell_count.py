@@ -94,14 +94,31 @@ def test_the_reader_reads_a_file_and_finds_nothing_in_a_log():
 
 
 def test_the_runner_reads_the_file_and_not_a_log():
-    src = inspect.getsource(R._run_bodyfit_local)
+    """The read now lives in `_zones_here` because the zones stage runs decomposed and the counts
+    have to be summed over the ranks. The property is the same one and is checked where it went:
+    a FILE, never a stage log."""
+    src = inspect.getsource(R._zones_here)
     calls = [n for n in ast.walk(ast.parse(src.lstrip()))
              if isinstance(n, ast.Call) and ast.unparse(n.func).endswith("cell_zones")]
     assert calls, "the runner no longer reads the cell zones at all"
     args = " ".join(ast.unparse(a) for c in calls for a in c.args)
     assert "read_text" in args, f"cell_zones is still fed something other than a file: {args}"
     assert "logs" not in args, f"cell_zones is still fed a stage log: {args}"
-    assert "cellZones" in src, "the file name is not named in the runner"
+    assert "cellZones" in src, "the file name is not named in the reader"
+    assert "_zones_here" in inspect.getsource(R._run_bodyfit_local), (
+        "the runner has to actually call the reader")
+
+
+def test_the_ranks_are_summed_because_each_writes_only_its_own_partition():
+    """Under mpirun every rank writes a `cellZones` holding ITS OWN cells, so a single-file read
+    finds nothing at all - the same empty dict that once made every delivery publish None.
+    Verified against the real decomposed state: eight ranks summed give 1,095,701 and 1,032,003,
+    the serial arm's numbers to the cell."""
+    import re
+    src = inspect.getsource(R._zones_here)
+    assert "processor*" in src, "it has to look in the processor dirs"
+    assert re.search(r"total\[name\]\s*=\s*total\.get\(name,\s*0\)\s*\+", src), (
+        "the per-rank counts have to be ADDED, not overwritten")
 
 
 def test_the_zones_are_read_before_the_split_can_remove_them():
@@ -112,7 +129,7 @@ def test_the_zones_are_read_before_the_split_can_remove_them():
     for node in ast.walk(tree):
         if not isinstance(node, ast.If):
             continue
-        if any(isinstance(c, ast.Call) and ast.unparse(c.func).endswith("cell_zones")
+        if any(isinstance(c, ast.Call) and ast.unparse(c.func).endswith("_zones_here")
                for c in ast.walk(node)):
             guarded.append(ast.unparse(node.test))
     assert guarded, "the read is not guarded by the stage that writes the file"

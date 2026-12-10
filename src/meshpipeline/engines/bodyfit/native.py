@@ -274,29 +274,62 @@ def stages(plan: Plan, *, solid_zone: str,
 RECONSTRUCT_STAGE = "reconstructParMesh"
 
 
+def _region_of(st: Stage) -> str:
+    """The region a `-region <name>` stage names, or "". """
+    a = list(st.argv)
+    for i, tok in enumerate(a[:-1]):
+        if tok == "-region":
+            return str(a[i + 1])
+    return ""
+
+
 def _parallelise(chain: list[Stage], ranks: int) -> list[Stage]:
-    """WHAT IT DOES. Everything from blockMesh up to and including the snap runs under mpirun; the
-    mesh is then reconstructed and EVERYTHING AFTER THE SNAP IS UNCHANGED, on one core, exactly as
-    it was. That line is where it is for two measured reasons, not for caution:
+    """WHAT RUNS WIDE. Everything from blockMesh to the last `checkMesh` runs under mpirun, and the
+    mesh is put back together LAST, once per delivered region.
 
-      - `runner` reads `constant/polyMesh/cellZones` immediately after the zones stage. Under
-        parallel that file lives in `processor*/constant/polyMesh/`, so the read would find
-        nothing - and `runner`'s own comment records what an empty `report["zones"]` already cost:
-        every delivery published a cell count of None, and the review's interior-export guard
-        priced the mesh at 0 cells and exported a second copy of every cell on a refused mesh.
-      - `splitMeshRegions -cellZonesOnly` is what creates the mapped interface patches, and the
-        measured rule for those is that a face and its partner must not be split across ranks.
-        Keeping the split serial makes that true by construction rather than by decomposition.
+    Job e98d484a built the plate on 8 of a 32-core VM's cores for 5.0 h. Corintis require the mesh
+    in under an hour, two hours absolute.
 
-    So the expensive part is parallel and the delicate part is not. Job e98d484a spent at least
-    4.2 h of its 5.0 h at or after the snap and about 45 min on the refinement.
+    MEASURED, on a shrunken copy of this chain from the real plan, in the mesh image, 8 ranks
+    against the same case serially:
+
+        snappyHexMesh                 991 s -> 158 s
+        zones (topoSet)                39 s ->   9 s
+        splitMeshRegions               62 s ->  10 s
+        checkMesh, both regions        51 s ->  10 s  (5 s + 5 s)
+        the merge                      60 s ->  65 s  (two regions, 32 s + 33 s)
+                                     -------    -----
+        everything after the snap     212 s ->  94 s   2.26x
+
+    and the mesh is the SAME MESH: 1,095,701 fluid and 1,032,003 solid cells either way, 852 fluid
+    regions either way, and - the check that actually matters - an interface of exactly 419,897
+    faces on BOTH sides in BOTH arms.
+
+    THE TAIL USED TO BE SERIAL HERE AND THAT WAS MY MISTAKE, not a measured constraint. An earlier
+    arm had `checkMesh` exit 1 on both regions after a parallel zones+split and I read that as the
+    split breaking the mesh. Re-run from the real decomposed state it exits 0, Mesh OK on the
+    fluid; the earlier failure was that harness's own per-region reconstruct leaving a partial
+    polyMesh, which is what `REQUIRED_POLYMESH` in `runner` now refuses.
+
+    So `splitMeshRegions -cellZonesOnly` run decomposed writes the regions into the processor dirs
+    with `fluid_to_solid`/`solid_to_fluid` as `mappedWall` and the rank boundaries as ordinary
+    `processor` patches, and `reconstructParMesh -constant -region <name>` then merges one region
+    at a time, leaving ZERO processor patches and the interface intact.
 
     WHAT IS NOT PARALLELISED AND WHY. `blockMesh` builds the background before there is anything to
     decompose. `surfaceFeatureExtract` reads an STL and writes edges; it never opens the mesh.
     `redistributePar` goes immediately BEFORE the snap because the refinement is local to the
     plan's fine box, so whatever balance the first decomposition had is gone by the last halving -
-    measured at `unbalance:1.94` on a shrunken copy of this chain, which alone caps an 8-rank
-    speedup near 4.1x.
+    measured at `unbalance:1.94`, which alone caps an 8-rank speedup near 4.1x, against 0.010 with
+    it. `reconstructParMesh` stays serial because it beats the parallel alternative: 60 s against
+    `redistributePar -reconstruct`'s 78 s on the same decomposed mesh.
+
+    TWO ARRANGEMENTS, AND WHEN THE OTHER ONE IS TAKEN. A plan that asks for layers puts
+    `addLayers.<region>` stages after the split, and those run snappyHexMesh on ONE SPLIT REGION
+    with a dictionary written for a whole mesh; nothing here has measured them decomposed. The
+    same goes for a chain this cannot find the delivered region names in. In either case the mesh
+    is merged BEFORE the tail and the tail runs on one core exactly as it did, which is slower and
+    is known to work.
 
     `ranks` below 2 returns the chain untouched, so the serial route stays byte-identical.
     """
@@ -323,9 +356,27 @@ def _parallelise(chain: list[Stage], ranks: int) -> list[Stage]:
             out.append(replace(st, ranks=ranks))
         else:
             out.append(st)
-    out.append(Stage(RECONSTRUCT_STAGE, ("reconstructParMesh", "-constant"),
-                     log="log.reconstructParMesh"))
-    return out + list(chain[snap_at + 1:])
+
+    tail = list(chain[snap_at + 1:])
+    regions = [r for r in (_region_of(s) for s in tail if s.argv and s.argv[0] == "checkMesh") if r]
+    if not regions or any(s.name.startswith("addLayers") for s in tail):
+        out.append(Stage(RECONSTRUCT_STAGE, ("reconstructParMesh", "-constant"),
+                         log="log.reconstructParMesh"))
+        return out + tail
+
+    for st in tail:
+        tool = st.argv[0] if st.argv else ""
+        out.append(replace(st, ranks=ranks)
+                   if tool in ("topoSet", "splitMeshRegions", "checkMesh") else st)
+    # ONE MERGE PER DELIVERED REGION, LAST. Each is 32-33 s per million cells on 8 ranks' worth of
+    # pieces and leaves no processor patch behind; `runner` proves each against REQUIRED_POLYMESH
+    # before it drops the decomposed copy, which is the only way back.
+    for r in regions:
+        out.append(Stage(f"{RECONSTRUCT_STAGE}.{r}",
+                         ("reconstructParMesh", "-constant", "-region", r),
+                         log=f"log.reconstructParMesh.{r}"))
+    return out
+
 
 # --------------------------------------------------------------------- reading the verdicts --
 _SNAPPED = re.compile(r"Snapped mesh\s*:\s*cells:(\d+)")

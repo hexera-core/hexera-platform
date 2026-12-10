@@ -55,30 +55,68 @@ def test_the_refinement_and_the_snap_get_the_cores():
         assert by_name[name].ranks == 16, f"{name} is still on one core"
 
 
-def test_the_zones_read_and_the_split_stay_on_one_core():
-    """The two stages whose failure under a decomposed mesh is already measured."""
+def test_the_tail_runs_decomposed_too():
+    """RETARGETED, and the old assertion was mine and was wrong. This used to require that the
+    zones stage and the split stay on one core, on the strength of an arm where `checkMesh` exited
+    1 on both regions. Re-run from the real decomposed post-snap state that arm exits 0, Mesh OK on
+    the fluid, with the cell zones identical (1,095,701 / 1,032,003) and - the check that decides
+    it - an interface of exactly 419,897 faces on both sides in both arms. The earlier failure was
+    that harness's own partial per-region reconstruct."""
     chain = _chain(16)
     by_name = {s.name: s for s in chain}
-    for name in SERIAL_TAIL:
-        assert by_name[name].ranks == 0, (
-            f"{name} must not run decomposed - see this module's docstring")
-    # and nothing at all after the reconstruct is parallel
-    at = [i for i, s in enumerate(chain) if s.name == N.RECONSTRUCT_STAGE]
-    assert len(at) == 1, "exactly one reconstruct"
-    assert all(s.ranks == 0 for s in chain[at[0]:]), (
-        "the mesh is on one core from the reconstruct onward")
+    wide = ["zones", "splitMeshRegions"] + [s.name for s in chain
+                                            if s.name.startswith("checkMesh.")]
+    assert len(wide) >= 3, f"the chain should have a zones, a split and a checkMesh: {wide}"
+    for name in wide:
+        assert by_name[name].ranks == 16, f"{name} is still on one core"
 
 
-def test_the_mesh_is_decomposed_once_and_put_back_once():
+def test_the_mesh_is_decomposed_once_and_put_back_once_per_region():
     chain = _chain(16)
     names = [s.name for s in chain]
-    assert names.count("decomposePar") == 1 and names.count(N.RECONSTRUCT_STAGE) == 1
+    assert names.count("decomposePar") == 1
     # decompose straight after blockMesh: there is nothing to decompose before it
     assert names[0] == "blockMesh" and names[1] == "decomposePar"
     # rebalance IMMEDIATELY before the snap, because the refinement is local to the fine box
     assert names[names.index("snappyHexMesh") - 1] == "redistributePar"
-    # and back together before the zones are read
-    assert names.index(N.RECONSTRUCT_STAGE) < names.index("zones")
+    # ONE MERGE PER DELIVERED REGION, and they come LAST
+    merges = [n for n in names if n.startswith(N.RECONSTRUCT_STAGE)]
+    checked = [n.split(".", 1)[1] for n in names if n.startswith("checkMesh.")]
+    assert merges == [f"{N.RECONSTRUCT_STAGE}.{r}" for r in checked], (merges, checked)
+    assert merges, "a decomposed chain has to be put back together"
+    assert names[-len(merges):] == merges, "the merges are the end of the chain"
+    assert all(s.ranks == 0 for s in chain if s.name.startswith(N.RECONSTRUCT_STAGE)), (
+        "reconstructParMesh beats the parallel alternative, 60 s against 78 s")
+
+
+def test_each_merge_names_its_own_region():
+    """`-region <name>` cannot fall back to anything, which is the point: `-allRegions` reads a
+    regionProperties this chain does not write."""
+    for st in _chain(16):
+        if st.name.startswith(N.RECONSTRUCT_STAGE):
+            assert "-region" in st.argv, st.argv
+            assert st.argv[st.argv.index("-region") + 1] == st.name.split(".", 1)[1]
+            assert "-constant" in st.argv, "the mesh is in constant/, not a time directory"
+
+
+def test_a_plan_with_layers_takes_the_arrangement_that_is_known_to_work():
+    """A layers plan puts `addLayers.<region>` after the split, running snappyHexMesh on ONE SPLIT
+    REGION. Nothing has measured that decomposed, so such a chain is merged BEFORE the tail and the
+    tail stays on one core - slower, and known to work."""
+    layered = [N.Stage("blockMesh", ("blockMesh",)),
+               N.Stage("snappyHexMesh", ("snappyHexMesh", "-overwrite")),
+               N.Stage("zones", ("topoSet", "-dict", "system/topoSetDict.zones")),
+               N.Stage("splitMeshRegions", ("splitMeshRegions", "-cellZonesOnly", "-overwrite")),
+               N.Stage("addLayers.fluid", ("snappyHexMesh", "-overwrite", "-region", "fluid")),
+               N.Stage("checkMesh.fluid", ("checkMesh", "-constant", "-region", "fluid"))]
+    out = N._parallelise(layered, 16)
+    names = [s.name for s in out]
+    assert names.count(N.RECONSTRUCT_STAGE) == 1, names
+    assert names.index(N.RECONSTRUCT_STAGE) < names.index("zones"), (
+        "a layers chain is merged before its tail")
+    by_name = {s.name: s for s in out}
+    for n in ("zones", "splitMeshRegions", "addLayers.fluid", "checkMesh.fluid"):
+        assert by_name[n].ranks == 0, f"{n} must stay on one core in a layers chain"
 
 
 def test_a_parallel_stage_runs_under_mpirun_with_parallel_last():
