@@ -29,6 +29,8 @@ from meshpipeline.engines import plate_prism as pp
 
 #: at least this many element layers through every column of the sweep
 MIN_LAYERS = 2
+#: the rule the user's count through the thickness keeps (docs/RULES.md)
+RULE_LAYERS = "NOTE-spec14"
 
 
 @dataclass
@@ -219,17 +221,18 @@ def _cells_by_point(pr: pp.Prism, flat: Flat) -> None:
         flat.notes.append(f"{left} element(s) of the plate's quad mesh lie in no cell: left out of the sweep")
 
 
-def layer_counts(pr: pp.Prism, size_mm: float, flat: Flat | None = None) -> list[int]:
-    """Layers per slab: round(height / size), at least 1; every column at least MIN_LAYERS in all."""
+def layer_counts(pr: pp.Prism, size_mm: float, flat: Flat | None = None, min_layers: int = MIN_LAYERS) -> list[int]:
+    """Layers per slab: round(height / size), at least 1; every column at least `min_layers` in all (MIN_LAYERS, or
+    the elements through the thickness the user asked, NOTE-spec14 - the user's count wins over ours either way)."""
     hs = [s.hi - s.lo for s in pr.slabs]
     n = [max(1, int(round(h / size_mm))) if s.prismatic else 0 for h, s in zip(hs, pr.slabs, strict=True)]
     cols = {tuple(np.flatnonzero(r)) for r in pr.occupied} if pr.occupied is not None else set()
     for _ in range(4):
         changed = False
         for col in sorted(cols):
-            if col and sum(n[s] for s in col) < MIN_LAYERS:
+            if col and sum(n[s] for s in col) < min_layers:
                 s = max(col, key=lambda j: hs[j])
-                n[s] += MIN_LAYERS - sum(n[j] for j in col)
+                n[s] += min_layers - sum(n[j] for j in col)
                 changed = True
         if not changed:
             break
@@ -244,9 +247,9 @@ def _normals(xyz: np.ndarray, quads: np.ndarray, trias: np.ndarray) -> np.ndarra
     return np.vstack([nq, nt])
 
 
-def sweep(pr: pp.Prism, flat: Flat, size_mm: float) -> Swept:
-    """The swept bricks (and wedges) of every prismatic slab of every cell."""
-    n = layer_counts(pr, size_mm, flat)
+def sweep(pr: pp.Prism, flat: Flat, size_mm: float, min_layers: int = MIN_LAYERS) -> Swept:
+    """The swept bricks (and wedges) of every prismatic slab of every cell; at least `min_layers` through each column."""
+    n = layer_counts(pr, size_mm, flat, min_layers)
     grid: list[float] = []
     start: list[int] = []
     for s, k in zip(pr.slabs, n, strict=True):

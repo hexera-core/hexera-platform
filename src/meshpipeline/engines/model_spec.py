@@ -101,6 +101,7 @@ class ModelSpec:
     loads: list[Load] = field(default_factory=list)
     modes: int | None = None                           # options.modes: SOL 103 / *FREQUENCY mode count
     fmax_hz: float | None = None                       # options.freq_max_hz: the modes up to this frequency
+    wall_elements: int | None = None                   # options.wall_elements: at least this many through a wall
     places: dict = field(default_factory=dict)         # hole groups by id: {part, centre_mm, ring_diameter_mm, ...}
     extra: dict = field(default_factory=dict)          # keys the builder does not read, kept and said
 
@@ -142,6 +143,8 @@ def read_spec(raw: dict | None) -> ModelSpec:
         md_ = _num(_get(opt, "modes"))
         spec.modes = int(md_) if md_ and md_ >= 1 else None
         spec.fmax_hz = _num(_get(opt, "fmax"))
+        we = _num(opt.get("wall_elements"))
+        spec.wall_elements = int(we) if we and 1 <= we <= 50 else None
     pl = _get(raw, "places") or {}
     spec.places = {str(k): dict(v) for k, v in pl.items() if isinstance(v, dict)} if isinstance(pl, dict) else {}
     for name, b in (_get(raw, "bodies") or {}).items():

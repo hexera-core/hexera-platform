@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import time
 from collections.abc import Mapping
@@ -164,6 +165,13 @@ def outcome(spec: Mapping, rec: Mapping) -> tuple[dict, list[str]]:
         for c in cons:
             feature = str(c.get("at") or "").split(":", 1)[-1]
             where = str((places.get(feature) or {}).get("name") or feature)
+            face = re.match(r"^(Part_\d+)_Face_\d+$", feature)
+            if face:
+                # (a face the user picked: named by its body, never by its id)
+                where = f"the face you picked on {labels.get(face.group(1), face.group(1))}"
+                told.append(f"Held at {where}: {c.get('how')}." if c.get("made") else f"Not held at {where}: "
+                            f"{c.get('why')}.")
+                continue
             told.append(f"Held at {where}: {c.get('how')} ({c.get('holes')} holes)." if c.get("made")
                         else f"Not held at {where}: {c.get('why')}.")
     if spec.get("loads"):
@@ -232,7 +240,7 @@ def run(ws: Path | str, step: Path | str, *, mm_per_unit: float, source: str = "
                            "elements": f["elements"], "mids": [f["name"]], "properties": [], "tags": [f["tag"]]}
                           for f in faces],
                    bounds_m=[float(v) for v in (*(x.min(axis=0) / 1000), *(x.max(axis=0) / 1000))],
-                   quality=None, counts=counts, units="mm-t-s (the decks)",
+                   quality=None, counts=counts, units="mm-t-s (the decks)", files_unit="mm",
                    exports={k: {"file": n} for k, n in DECKS if k in (decks or {})},
                    kept_solid={"regions": 0, "bodies": [b for b, r in built["bodies"].items()
                                                          if r.get("mesh") and "shell" not in r["mesh"]],

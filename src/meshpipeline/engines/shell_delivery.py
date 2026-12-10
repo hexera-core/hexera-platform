@@ -471,7 +471,7 @@ def design(mesh, applied: Mapping, requirements: Mapping | None, *, tria: str = 
 def results(workspace, q: Mapping, plan: Mapping) -> dict:
     """The result block for a delivered shell, in the shape engines/fea_results.results gives a solid."""
     from meshpipeline.contracts.decision_record import limit_met
-    from meshpipeline.contracts.mesh_units import COMPLETED_MESH_UNIT, export_units_words
+    from meshpipeline.contracts.mesh_units import COMPLETED_MESH_UNIT, export_units_words, files_unit
     from meshpipeline.engines.bucket_files import present
     from meshpipeline.engines.shell_plan import count_words
     from meshpipeline.engines.shell_writers import SHELL_SOLVERS
@@ -625,7 +625,9 @@ def results(workspace, q: Mapping, plan: Mapping) -> dict:
                       **({"plate_elements": apart["shell"], "solid_elements": apart["solid"]} if apart else {})},
             "summary": summary,
             "level": "Shell",
-            "units": {"mesh": COMPLETED_MESH_UNIT.value, "words": export_units_words()},
+            # NOTE-spec13: the analysis model's decks are in mm (N, mm, t, MPa): said so, never "metres"
+            "units": {"mesh": COMPLETED_MESH_UNIT.value, "files": files_unit(rec),
+                      "words": export_units_words(files=files_unit(rec))},
             "check": {"outcome": outcome, "words": said, "rows": rows,
                       "solvers": ("Limits: your own, from your notes, and Nastran's own GEOMCHECK defaults." if mine
                                   else "Limits: the shell industry targets, and Nastran's own GEOMCHECK defaults.")},

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -60,6 +61,7 @@ class Body:
     xyz: np.ndarray | None = None          # their coordinates
     kind: str = ""                          # shell | solid | none
     material: str = "aluminium"             # a key of model_deck.MATERIALS
+    wall_layers: int | None = None          # NOTE-spec14: the elements through the thickness the user asked
     thickness: float | None = None          # a shell's wall the spec sets (mm), else the plate's own
     label: str = ""                         # the body's plain name
     holes: list = field(default_factory=list)
@@ -125,6 +127,7 @@ def read_bodies(step: Path | str | None, names: list[str] | None, spec: msp.Mode
         b = Body(name=name, solid=s)
         bs = spec.bodies.get(name) or spec.bodies.get(f"Part_{k + 1}") or msp.BodySpec()
         b.order = int(bs.element_order or 1)
+        b.wall_layers = spec.wall_elements
         b.label = bs.name or name
         if bs.material:
             if str(bs.material) in md.MATERIALS:
@@ -224,7 +227,8 @@ def _mesh_body(m: md.Model, b: Body, work: Path) -> None:
         if pr is not None and pr.sweepable:
             _seed(b, pr, bolts=b.edge_bolts)
             flat = ps.mesh_flat(pr, work / b.name, size_mm=b.size, part=b.name, washers=b.washers)
-            sw = ps.sweep(pr, flat, b.size)
+            # NOTE-spec14: at least the elements through the thickness the user asked (ours, MIN_LAYERS, otherwise)
+            sw = ps.sweep(pr, flat, b.size, max(ps.MIN_LAYERS, int(b.wall_layers or 0)))
             ids = m.add_nodes(sw.xyz)
             pid = m.new_pid({"kind": "PSOLID", "body": b.name, "mat": b.material, "label": f"{b.label} solid"})
             if len(sw.hexa):
@@ -582,6 +586,61 @@ def _place_holes(place: dict, holes: list) -> bj.BoltCircle | None:
     return bj.BoltCircle(body=got[0].body, centre=ctr, axis=got[0].axis, radius=r, holes=got, residual=float("nan"))
 
 
+#: a face picked on the part, as the check names it (cad/fea_assembly.face_name)
+FACE_ID = re.compile(r"^(Part_\d+)_Face_(\d+)$")
+
+
+def _face_nodes(b: Body, face) -> np.ndarray:
+    """Body b's mesh nodes on one of its CAD faces (local indices): within a hair of it on a solid; on a shell, within
+    its half wall (the shell's nodes lie on the mid-surface, the face on its skin or its edge)."""
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    from OCP.gp import gp_Pnt
+
+    if b.kind == "shell":
+        wall = b.thickness or (b.prism.slabs[-1].hi - b.prism.slabs[0].lo if b.prism is not None else 1.0)
+        tol = 0.55 * float(wall)
+    else:
+        tol = max(1e-4 * float(b.size), 1e-3)
+    box = Bnd_Box()
+    BRepBndLib.Add_s(face, box)
+    lo, hi = box.CornerMin(), box.CornerMax()
+    lo = np.array([lo.X(), lo.Y(), lo.Z()]) - tol
+    hi = np.array([hi.X(), hi.Y(), hi.Z()]) + tol
+    x = b.xyz
+    cand = np.flatnonzero(np.all((x >= lo) & (x <= hi), axis=1))
+    got = []
+    for i in cand:
+        v = BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, x[i]))).Vertex()
+        d = BRepExtrema_DistShapeShape(v, face)
+        if d.IsDone() and d.Value() <= tol:
+            got.append(int(i))
+    return np.asarray(got, dtype=int)
+
+
+def _face_support(m: md.Model, bodies: dict[str, Body], face_id: str, dofs: str) -> dict:
+    """NOTE-spec12: SPC1 on the nodes of a face the user picked (a solid node holds only its translations)."""
+    from meshpipeline.cad import fea_assembly as FA
+
+    part, j = FACE_ID.match(face_id).groups()
+    b = bodies.get(part)
+    if b is None or b.ids is None:
+        return {"at": face_id, "made": False, "why": f"{part} is left out"}
+    faces = FA._faces(b.solid)
+    if not 1 <= int(j) <= len(faces):
+        return {"at": face_id, "made": False, "why": "that face is not on this body"}
+    nodes = _face_nodes(b, faces[int(j) - 1])
+    if not len(nodes):
+        return {"at": face_id, "made": False, "why": "no mesh nodes on that face"}
+    held = dofs if b.kind == "shell" else ("".join(d for d in dofs if d in "123") or "123")
+    for n in b.ids[nodes]:
+        m.spc[int(n)] = held
+    return {"at": face_id, "made": True, "how": f"SPC on the {len(nodes)} nodes of the face", "holes": 0,
+            "nodes": int(len(nodes)), "dofs": held}
+
+
 def make_constraints(m: md.Model, bodies: dict[str, Body], circles: list[bj.BoltCircle], spec: msp.ModelSpec,
                      centroid: np.ndarray) -> dict:
     cons = list(spec.constraints)
@@ -592,11 +651,14 @@ def make_constraints(m: md.Model, bodies: dict[str, Body], circles: list[bj.Bolt
     out = []
     for c in cons:
         how, feature = msp.target(c.at)
+        if how == "face" and FACE_ID.match(feature):
+            out.append(_face_support(m, bodies, feature, c.dofs))
+            continue
         circle = _circle_for(feature, circles, spec.places, {k: b.holes for k, b in bodies.items()})
         if how == "face" or circle is None:
             out.append({"at": c.at, "made": False,
                         "why": "no bolt circle found for it" if how != "face" else
-                        "a constraint on a named face is not built by this route yet"})
+                        "this place is not a face or a hole group of the model"})
             continue
         b = bodies.get(circle.body)
         if b is None or b.ids is None:
