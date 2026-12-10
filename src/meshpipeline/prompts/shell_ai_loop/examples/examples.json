@@ -2,11 +2,11 @@
  "examples": [
   {
    "n": 1,
-   "file": "ex_01_good_founder_sketch.png",
+   "file": "ex_01_good_founder_target_washer.png",
    "label": "good",
-   "what": "TARGET: founder sketch",
-   "why": "the panel sectioned round the hole: strips run straight from the hole to the panel's edges, giving the hole's cell, four strips and four corner rectangles",
-   "source": "founder sketch",
+   "what": "TARGET: founder's washer",
+   "why": "ONE concentric ring: outer edge a circle, even width about one element, near-square cells, spokes radial; lines from the washer straight to the panel's edges; the rows bend gently to meet the circle and are a straight grid again within about two cells; a few 3/5 nodes right next to the washer are fine",
+   "source": "founder picture",
    "theme": "core"
   },
   {
@@ -14,7 +14,7 @@
    "file": "ex_02_good_sectioned_panel.png",
    "label": "good",
    "what": "concentric washer, sectioned",
-   "why": "the sketch meshed: ONE concentric ring of near-square cells about the rows' size, lines from it straight to the edges, rows bend gently to the circle and run straight beyond",
+   "why": "the founder's washer meshed: ONE concentric ring of near-square cells about the rows' size, lines from it straight to the edges, rows bend gently to the circle and run straight beyond",
    "source": "synthetic",
    "theme": "core"
   },
@@ -137,19 +137,19 @@
   },
   {
    "n": 16,
-   "file": "ex_16_good_founder_target_washer.png",
+   "file": "ex_16_good_washer_12_cells.png",
    "label": "good",
-   "what": "TARGET: founder's washer",
-   "why": "ONE concentric ring: outer edge a circle, even width about one element, near-square cells, spokes radial; lines from the washer straight to the panel's edges; the rows bend gently to meet the circle and are a straight grid again within about two cells; a few 3/5 nodes right next to the washer are fine",
-   "source": "founder picture",
+   "what": "concentric washer, 12 cells",
+   "why": "one even-width ring of 12 near-square cells, outer edge a circle, spokes radial; the grid blends to it within two cells",
+   "source": "synthetic",
    "theme": "holes"
   },
   {
    "n": 17,
-   "file": "ex_17_good_washer_12_cells.png",
-   "label": "good",
-   "what": "concentric washer, 12 cells",
-   "why": "one even-width ring of 12 near-square cells, outer edge a circle, spokes radial; the grid blends to it within two cells",
+   "file": "ex_17_bad_fanned_to_box.png",
+   "label": "bad",
+   "what": "ring fanned to a square box",
+   "why": "the ring is stretched out to a square box: slivers at the box's sides, long diagonals at its corners - the outer edge must be a circle",
    "source": "synthetic",
    "theme": "holes"
   },
@@ -164,16 +164,7 @@
   },
   {
    "n": 19,
-   "file": "ex_19_bad_fanned_to_box.png",
-   "label": "bad",
-   "what": "ring fanned to a square box",
-   "why": "the ring is stretched out to a square box: slivers at the box's sides, long diagonals at its corners - the outer edge must be a circle",
-   "source": "synthetic",
-   "theme": "holes"
-  },
-  {
-   "n": 20,
-   "file": "ex_20_bad_thin_ring_stack.png",
+   "file": "ex_19_bad_thin_ring_stack.png",
    "label": "bad",
    "what": "stack of thin rings",
    "why": "four thin rings round the hole: skewed, out of proportion - never better than one ring",
@@ -181,8 +172,8 @@
    "theme": "holes"
   },
   {
-   "n": 21,
-   "file": "ex_21_bad_transition_at_washer.png",
+   "n": 20,
+   "file": "ex_20_bad_transition_at_washer.png",
    "label": "bad",
    "what": "transition at washer",
    "why": "the rows touching the washer step 3 cells into 1: a count change belongs out in the strips, never next to the washer",
@@ -190,8 +181,8 @@
    "theme": "holes"
   },
   {
-   "n": 22,
-   "file": "ex_22_good_two_holes_concentric.png",
+   "n": 21,
+   "file": "ex_21_good_two_holes_concentric.png",
    "label": "good",
    "what": "two holes, one ring each",
    "why": "each hole one concentric washer; lines from each to the edges, the rows between and round them straight",
@@ -199,8 +190,8 @@
    "theme": "holes"
   },
   {
-   "n": 23,
-   "file": "ex_23_good_slot_one_ring.png",
+   "n": 22,
+   "file": "ex_22_good_slot_one_ring.png",
    "label": "good",
    "what": "slot, one ring",
    "why": "one even-width ring follows the slot's sides and ends, spokes square to them; rows blend to it and run straight",
@@ -208,8 +199,8 @@
    "theme": "holes"
   },
   {
-   "n": 24,
-   "file": "ex_24_good_hole_row_sectioned.png",
+   "n": 23,
+   "file": "ex_23_good_hole_row_sectioned.png",
    "label": "good",
    "what": "row of holes, sectioned",
    "why": "a line through each hole to the edges: every hole one concentric washer, rows straight between",
@@ -217,8 +208,8 @@
    "theme": "holes"
   },
   {
-   "n": 25,
-   "file": "ex_25_good_curve_one_ring.png",
+   "n": 24,
+   "file": "ex_24_good_curve_one_ring.png",
    "label": "good",
    "what": "hole on a curve, one ring",
    "why": "one concentric washer on the curved face; the rows follow the curve straight round and along",
@@ -226,8 +217,8 @@
    "theme": "holes"
   },
   {
-   "n": 26,
-   "file": "ex_26_good_edge_one_ring.png",
+   "n": 25,
+   "file": "ex_25_good_edge_one_ring.png",
    "label": "good",
    "what": "hole near an edge, one ring",
    "why": "a concentric washer near the panel's edge; rows bend to it and straighten on every side",
@@ -235,8 +226,8 @@
    "theme": "holes"
   },
   {
-   "n": 27,
-   "file": "ex_27_good_bolt_one_ring.png",
+   "n": 26,
+   "file": "ex_26_good_bolt_one_ring.png",
    "label": "good",
    "what": "bolt circle, one ring each",
    "why": "each bolt hole one concentric washer; the rows run round the flange and straight across it",
@@ -244,8 +235,8 @@
    "theme": "holes"
   },
   {
-   "n": 28,
-   "file": "ex_28_good_big_hole_few_rows.png",
+   "n": 27,
+   "file": "ex_27_good_big_hole_few_rows.png",
    "label": "good",
    "what": "big hole, one ring",
    "why": "a hole 6 elements across: one even-width ring of near-square cells, its outer edge a circle; rows blend to it",
@@ -253,8 +244,8 @@
    "theme": "holes"
   },
   {
-   "n": 29,
-   "file": "ex_29_bad_big_hole_thin_rows.png",
+   "n": 28,
+   "file": "ex_28_bad_big_hole_thin_rows.png",
    "label": "bad",
    "what": "big hole, many thin rows",
    "why": "six thin rows round the big hole: long, flat cells out of proportion; fewest rows are wanted",
@@ -262,12 +253,21 @@
    "theme": "holes"
   },
   {
-   "n": 30,
-   "file": "ex_30_bad_hole_tris.png",
+   "n": 29,
+   "file": "ex_29_bad_hole_tris.png",
    "label": "bad",
    "what": "hole with triangles",
    "why": "triangles fan round the rim instead of a quad ring",
    "source": "synthetic",
+   "theme": "holes"
+  },
+  {
+   "n": 30,
+   "file": "ex_30_bad_hole_knotty.png",
+   "label": "bad",
+   "what": "knotty rows round the ring",
+   "why": "knots in the rows round the ring: the rows round the washer never settle",
+   "source": "r1_no164/sl_ribs_mid",
    "theme": "holes"
   },
   {
@@ -276,16 +276,16 @@
    "label": "bad",
    "what": "knotty rows round the ring",
    "why": "knots in the rows round the ring: the rows round the washer never settle",
-   "source": "r1_no164/sl_ribs_mid",
+   "source": "proof_runs/sl_flange6",
    "theme": "holes"
   },
   {
    "n": 32,
-   "file": "ex_32_bad_hole_knotty.png",
+   "file": "ex_32_bad_hole_bad.png",
    "label": "bad",
-   "what": "knotty rows round the ring",
-   "why": "knots in the rows round the ring: the rows round the washer never settle",
-   "source": "proof_runs/sl_flange6",
+   "what": "hole with triangles",
+   "why": "triangles round the hole instead of clean quad rings",
+   "source": "r1_no164/sl_frame",
    "theme": "holes"
   },
   {
@@ -294,21 +294,12 @@
    "label": "bad",
    "what": "hole with triangles",
    "why": "triangles round the hole instead of clean quad rings",
-   "source": "r1_no164/sl_frame",
-   "theme": "holes"
-  },
-  {
-   "n": 34,
-   "file": "ex_34_bad_hole_bad.png",
-   "label": "bad",
-   "what": "hole with triangles",
-   "why": "triangles round the hole instead of clean quad rings",
    "source": "proof_runs/sl_flange6",
    "theme": "holes"
   },
   {
-   "n": 35,
-   "file": "ex_35_bad_hole_band_stacked.png",
+   "n": 34,
+   "file": "ex_34_bad_hole_band_stacked.png",
    "label": "bad",
    "what": "stack of thin rings",
    "why": "three thin rings stacked round the hole: skewed and out of proportion; ONE washer ring is wanted",
@@ -316,8 +307,8 @@
    "theme": "holes"
   },
   {
-   "n": 36,
-   "file": "ex_36_bad_hole_band_bad.png",
+   "n": 35,
+   "file": "ex_35_bad_hole_band_bad.png",
    "label": "bad",
    "what": "stacked rings, knotty round",
    "why": "a stack of rings and knotty, paved rows round them: rows never settle, nothing straight",
@@ -325,8 +316,8 @@
    "theme": "holes"
   },
   {
-   "n": 37,
-   "file": "ex_37_bad_holes2_band_stacked.png",
+   "n": 36,
+   "file": "ex_36_bad_holes2_band_stacked.png",
    "label": "bad",
    "what": "two holes, stacked rings",
    "why": "each hole has a stack of three thin rings: out of proportion; one concentric washer each",
@@ -334,8 +325,8 @@
    "theme": "holes"
   },
   {
-   "n": 38,
-   "file": "ex_38_bad_holes2_band_bad.png",
+   "n": 37,
+   "file": "ex_37_bad_holes2_band_bad.png",
    "label": "bad",
    "what": "two holes, knotty round",
    "why": "stacked rings and knotty rows round and between the holes: no boxes, no straight rows",
@@ -343,8 +334,8 @@
    "theme": "holes"
   },
   {
-   "n": 39,
-   "file": "ex_39_bad_slot_stacked.png",
+   "n": 38,
+   "file": "ex_38_bad_slot_stacked.png",
    "label": "bad",
    "what": "slot, stacked rings",
    "why": "three thin rings round the slot: out of proportion; one ring is wanted",
@@ -352,8 +343,8 @@
    "theme": "holes"
   },
   {
-   "n": 40,
-   "file": "ex_40_bad_slot_bad.png",
+   "n": 39,
+   "file": "ex_39_bad_slot_bad.png",
    "label": "bad",
    "what": "slot, triangles",
    "why": "triangles fan round the slot instead of quad rings",
@@ -361,8 +352,8 @@
    "theme": "holes"
   },
   {
-   "n": 41,
-   "file": "ex_41_bad_hole_edge_bad.png",
+   "n": 40,
+   "file": "ex_40_bad_hole_edge_bad.png",
    "label": "bad",
    "what": "hole near edge, tris",
    "why": "triangles fill the narrow gap to the edge where squeezed rings fit",
@@ -370,8 +361,8 @@
    "theme": "holes"
   },
   {
-   "n": 42,
-   "file": "ex_42_bad_hole_row_stacked.png",
+   "n": 41,
+   "file": "ex_41_bad_hole_row_stacked.png",
    "label": "bad",
    "what": "row of holes, double rings",
    "why": "two rings round each hole and the washers jammed together: one ring each, with straight rows between",
@@ -379,8 +370,8 @@
    "theme": "holes"
   },
   {
-   "n": 43,
-   "file": "ex_43_bad_hole_row_bad.png",
+   "n": 42,
+   "file": "ex_42_bad_hole_row_bad.png",
    "label": "bad",
    "what": "row of holes, broken",
    "why": "two of the holes have triangle fans and the rows between them wander",
@@ -388,8 +379,8 @@
    "theme": "holes"
   },
   {
-   "n": 44,
-   "file": "ex_44_bad_hole_curved_stacked.png",
+   "n": 43,
+   "file": "ex_43_bad_hole_curved_stacked.png",
    "label": "bad",
    "what": "hole on a curve, stacked rings",
    "why": "three thin rings round the hole: one ring is wanted",
@@ -397,8 +388,8 @@
    "theme": "holes"
   },
   {
-   "n": 45,
-   "file": "ex_45_bad_hole_curved_bad.png",
+   "n": 44,
+   "file": "ex_44_bad_hole_curved_bad.png",
    "label": "bad",
    "what": "hole on a curve, tris",
    "why": "triangles round the hole on the curved face",
@@ -406,8 +397,8 @@
    "theme": "holes"
   },
   {
-   "n": 46,
-   "file": "ex_46_bad_bolt_circle_stacked.png",
+   "n": 45,
+   "file": "ex_45_bad_bolt_circle_stacked.png",
    "label": "bad",
    "what": "bolt circle, stacked rings",
    "why": "several rings round every bolt hole and fanned cells between: one ring each, in rows",
@@ -415,8 +406,8 @@
    "theme": "holes"
   },
   {
-   "n": 47,
-   "file": "ex_47_bad_bolt_circle_bad.png",
+   "n": 46,
+   "file": "ex_46_bad_bolt_circle_bad.png",
    "label": "bad",
    "what": "bolt circle, tris",
    "why": "every other bolt hole has a fan of triangles",
@@ -424,8 +415,8 @@
    "theme": "holes"
   },
   {
-   "n": 48,
-   "file": "ex_48_bad_size_hole_stacked.png",
+   "n": 47,
+   "file": "ex_47_bad_size_hole_stacked.png",
    "label": "bad",
    "what": "many rings grading out",
    "why": "ring after ring growing from the rim: a stack of rings, not one concentric washer",
@@ -433,8 +424,8 @@
    "theme": "holes"
   },
   {
-   "n": 49,
-   "file": "ex_49_bad_size_hole_bad.png",
+   "n": 48,
+   "file": "ex_48_bad_size_hole_bad.png",
    "label": "bad",
    "what": "abrupt step at hole",
    "why": "fine rings at the rim meet coarse ones in one step of triangles",
@@ -442,8 +433,8 @@
    "theme": "holes"
   },
   {
-   "n": 50,
-   "file": "ex_50_good_junction_clean.png",
+   "n": 49,
+   "file": "ex_49_good_junction_clean.png",
    "label": "good",
    "what": "clean junction",
    "why": "rows run straight across the bend line; the line is a mesh line",
@@ -451,8 +442,8 @@
    "theme": "joins"
   },
   {
-   "n": 51,
-   "file": "ex_51_bad_junction_knots.png",
+   "n": 50,
+   "file": "ex_50_bad_junction_knots.png",
    "label": "bad",
    "what": "knotted junction",
    "why": "counts differ across the bend, joined by a strip of triangles and knots",
@@ -460,8 +451,8 @@
    "theme": "joins"
   },
   {
-   "n": 52,
-   "file": "ex_52_good_fillet_rows.png",
+   "n": 51,
+   "file": "ex_51_good_fillet_rows.png",
    "label": "good",
    "what": "fillet strip",
    "why": "the fillet is a strip of rows; both tangent lines are mesh lines",
@@ -469,8 +460,8 @@
    "theme": "joins"
   },
   {
-   "n": 53,
-   "file": "ex_53_bad_fillet_smeared.png",
+   "n": 52,
+   "file": "ex_52_bad_fillet_smeared.png",
    "label": "bad",
    "what": "smeared fillet",
    "why": "elements cross the fillet's tangent lines and the rows cut across the bend",
@@ -478,8 +469,8 @@
    "theme": "joins"
   },
   {
-   "n": 54,
-   "file": "ex_54_good_tee_good.png",
+   "n": 53,
+   "file": "ex_53_good_tee_good.png",
    "label": "good",
    "what": "T / rib foot",
    "why": "the rib's rows land node for node on the foot line, which is a mesh line",
@@ -487,8 +478,8 @@
    "theme": "joins"
   },
   {
-   "n": 55,
-   "file": "ex_55_bad_tee_bad.png",
+   "n": 54,
+   "file": "ex_54_bad_tee_bad.png",
    "label": "bad",
    "what": "T / rib foot, knots",
    "why": "the rib has more elements along the foot, joined by triangles and knots",
@@ -496,8 +487,8 @@
    "theme": "joins"
   },
   {
-   "n": 56,
-   "file": "ex_56_bad_boss_bad.png",
+   "n": 55,
+   "file": "ex_55_bad_boss_bad.png",
    "label": "bad",
    "what": "boss, triangles",
    "why": "triangles at the boss foot and on the top where rings fit",
@@ -505,8 +496,8 @@
    "theme": "joins"
   },
   {
-   "n": 57,
-   "file": "ex_57_good_corner3_good.png",
+   "n": 56,
+   "file": "ex_56_good_corner3_good.png",
    "label": "good",
    "what": "3-fillet corner",
    "why": "rows follow each fillet; three quads meet at the corner (forced and fine)",
@@ -514,8 +505,8 @@
    "theme": "joins"
   },
   {
-   "n": 58,
-   "file": "ex_58_bad_corner3_bad.png",
+   "n": 57,
+   "file": "ex_57_bad_corner3_bad.png",
    "label": "bad",
    "what": "3-fillet corner, bad",
    "why": "rows cross the fillet lines, triangles scattered near the corner",
@@ -523,8 +514,8 @@
    "theme": "joins"
   },
   {
-   "n": 59,
-   "file": "ex_59_good_strip_good.png",
+   "n": 58,
+   "file": "ex_58_good_strip_good.png",
    "label": "good",
    "what": "narrow strip",
    "why": "one straight row of quads along the strip between the two feature lines",
@@ -532,8 +523,8 @@
    "theme": "joins"
   },
   {
-   "n": 60,
-   "file": "ex_60_bad_strip_bad.png",
+   "n": 59,
+   "file": "ex_59_bad_strip_bad.png",
    "label": "bad",
    "what": "narrow strip, tris",
    "why": "different node counts on the two sides, joined by a zig-zag of triangles",
