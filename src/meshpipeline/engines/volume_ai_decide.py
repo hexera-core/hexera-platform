@@ -97,8 +97,11 @@ CFD_TOOLS: dict[str, dict] = {
                  "first_factor": {"type": "float | None", "range": "0.1-0.95",
                                   "about": "the first layer's height over what it has now"}}},
     "better_quality_here": {
-        "description": f"Move the free points at the mark, each move kept only when it betters the named measure "
-                       f"there (mark_rework._improve / smooth). [{LOCAL}]",
+        "description": f"Move the free inner points of the poor cells in the section and the ring of cells round "
+                       f"them (walls and wall layers held, nothing added or removed), each move kept only when the "
+                       f"worst cell it changes gets better; the whole change undone unless the mesh check, "
+                       f"non-orthogonality and skewness stay within limits and no cell beyond the ring changed "
+                       f"(engines/cfd_local_quality.better_quality_here). Cannot change sizes. [{LOCAL}]",
         "use_when": "a few poor cells (non-orthogonal, skewed) where sizes and layers are right",
         "args": {"metric": {"type": "str | None", "about": "non_orthogonality | skewness | aspect_ratio | (empty: worst)"}}},
     "refine_box": {

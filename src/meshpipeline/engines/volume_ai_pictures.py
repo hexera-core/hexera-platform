@@ -37,10 +37,11 @@ KIND_RGB = {
     "quality": "#b0574f", "thin_wall": "#c49a45", "curvature": "#7b62a3", "raiser": "#a0567a",
     "size_jump": "#4f8a8b", "joint": "#8a8a8a", "no_layers": "#c49a45", "off_cad": "#a0567a",
     "edge_rounded": "#7b62a3", "gap": "#5b7fb0", "changed_elsewhere": "#6d6d6d",
-    "wake": "#6f8f5a", "to_refine": "#c49a45", "refined": "#5b7fb0",
+    "wake": "#6f8f5a", "to_refine": "#c49a45", "refined": "#5b7fb0", "reshaped": "#5b7fb0",
 }
 #: tints that are not findings: a local tool's cells before and after
-TINT_NAMES = {"to_refine": "cells picked to split", "refined": "cells made by the split"}
+TINT_NAMES = {"to_refine": "cells picked to split", "refined": "cells made by the split",
+              "reshaped": "cells reshaped (points moved)"}
 BOX_RGB = "#24476b"
 WALL_LINE = "#1d2430"
 CLOSE_SCALE = 1.5
