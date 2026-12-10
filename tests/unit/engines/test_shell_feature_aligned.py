@@ -145,6 +145,89 @@ def test_a_bend_is_planned_as_a_mapped_strip_and_meshed_as_rows_between_its_side
         gmsh.finalize()
 
 
+def _half_band(gmsh):
+    """A half-cylinder band 5 high: its long sides the second half (pi..2 pi) of two circles of radius 48 - pieces of
+    closed curves whose far end reads back at parameter 0 - and two straight ends. (face, [arc, end, arc, end])."""
+    occ = gmsh.model.occ
+    a = occ.addCircle(0, 0, 0, 48, angle1=math.pi, angle2=2 * math.pi)
+    b = occ.addCircle(0, 0, 5, 48, angle1=math.pi, angle2=2 * math.pi)
+    occ.synchronize()
+    ends = []
+    for i in range(2):
+        p = gmsh.model.getValue(1, a, [math.pi * (1 + i)])
+        q = gmsh.model.getValue(1, b, [math.pi * (1 + i)])
+        ends.append(occ.addLine(occ.addPoint(*p), occ.addPoint(*q)))
+    occ.synchronize()
+    occ.removeAllDuplicates()
+    occ.synchronize()
+    curves = [t for _d, t in gmsh.model.getEntities(1)]
+    arcs = sorted((c for c in curves if gmsh.model.getType(1, c) != "Line"), key=lambda c: gmsh.model.getValue(1, c, [
+        gmsh.model.getParametrizationBounds(1, c)[0][0]])[2])
+    lines = [c for c in curves if gmsh.model.getType(1, c) == "Line"]
+    loop = occ.addCurveLoop([arcs[0], lines[0], arcs[1], lines[1]])
+    f = occ.addSurfaceFilling(loop)
+    occ.synchronize()
+    curves = [abs(c) for _d, c in gmsh.model.getBoundary([(2, f)], oriented=False)]
+    arcs = [c for c in curves if gmsh.model.occ.getMass(1, c) > 20]
+    lines = [c for c in curves if c not in arcs]
+    return f, [[arcs[0]], [lines[0]], [arcs[1]], [lines[1]]]
+
+
+def test_a_face_meshed_in_elements_many_times_its_size_is_found():
+    # SHMESH-183: the in-model route's guard - face 1's quad spans 30 at a size of 3, face 2's 3 at 3
+    from meshpipeline.engines.gmsh import shell_quadqs as SQQ
+
+    nodes = np.array([1, 2, 3, 4, 5, 6, 7, 8], dtype=np.int64)
+    X = np.array([[0, 0, 0], [30, 0, 0], [30, 3, 0], [0, 3, 0], [40, 0, 0], [43, 0, 0], [43, 3, 0], [40, 3, 0]], float)
+    ents = {(2, 1): (nodes[:4], X[:4].ravel(), np.zeros(0), [3], [np.array([1])], [np.array([1, 2, 3, 4])]),
+            (2, 2): (nodes[4:], X[4:].ravel(), np.zeros(0), [3], [np.array([2])], [np.array([5, 6, 7, 8])])}
+    assert SQQ._long_faces({"ents": ents}, [1, 2], {1: 3.0, 2: 3.0}) == [1]
+    assert SQQ._long_faces({"ents": ents}, [1, 2], None) == []
+
+
+@pytest.mark.parametrize("walk", [True, False])
+def test_a_strip_on_closed_curve_pieces_is_laid_as_rows_never_a_fan(walk, monkeypatch):
+    # SHMESH-183: the long sides' nodes read in the order their segments join them; read by projected parameters, the
+    # far end of a half circle came back at 0 and the rows spanned the band (96 mm elements in a 3 mm mesh). The guard
+    # refuses such a grid either way
+    gmsh = pytest.importorskip("gmsh")
+    monkeypatch.setattr(SF, "SIDE_WALK", walk)
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        f, sides = _half_band(gmsh)
+        real = gmsh.model.getParametrization
+
+        def wrapped(dim, tag, coord):
+            # (as on the IGES half circle: a point at the curve's upper bound reads back at its period's start)
+            u = list(real(dim, tag, coord))
+            if dim == 1:
+                lo, hi = gmsh.model.getParametrizationBounds(1, tag)
+                u = [float(lo[0]) - (float(hi[0]) - float(lo[0])) if abs(x - float(hi[0])) < 1e-6 else x for x in u]
+            return u
+
+        monkeypatch.setattr(gmsh.model, "getParametrization", wrapped)
+        for c in (sides[0][0], sides[2][0]):
+            gmsh.model.mesh.setTransfiniteCurve(c, 51)
+        for c in (sides[1][0], sides[3][0]):
+            gmsh.model.mesh.setTransfiniteCurve(c, 3)
+        gmsh.model.mesh.generate(1)
+        got = SF.mesh_strip(gmsh, f, sides, 2)
+        ty, _et, en = gmsh.model.mesh.getElements(2, f)
+        if got is None:
+            tags, xyz, _ = gmsh.model.mesh.getNodes()
+            at = {int(k): i for i, k in enumerate(tags)}
+            X = np.asarray(xyz).reshape(-1, 3)
+            Q = np.asarray([at[int(v)] for v in en[0]]).reshape(-1, 4)
+            longest = float(np.linalg.norm(X[Q] - X[np.roll(Q, 1, axis=1)], axis=2).max())
+            assert len(Q) == 100 and longest < 8.0          # 50 along x 2 across, ~3 mm along (a fan: ~96)
+        else:
+            assert "span" in got and not len(ty)
+        assert (got is None) == walk
+    finally:
+        gmsh.finalize()
+
+
 
 def _plate_with_slot(gmsh, y: float):
     """An 80 x 50 plate with a 6 x 18 slot along x centred at (40, y): its hole two lines and two half-circles."""

@@ -3926,11 +3926,47 @@ def _lost_curves(gmsh, res: dict, faces: list[int]) -> list[int]:
     return out
 
 
-def _trouble(gmsh, res: dict, faces: list[int]) -> int:
+#: SHMESH-183: A FACE MESHED IN ELEMENTS MANY TIMES ITS SIZE IS MESHED AGAIN THERE. After the quad route, a face with an
+#: element edge over IN_MODEL_LONG_X times its own size (a fan across it, a grid read out of order) is meshed again by
+#: Frontal-Delaunay from its curves in the local repair (a mapped strip loses its rows there), never delivered: the
+#: air spring's groove floor came out a fan of 96 mm elements at a 3 mm size. Counted as trouble with an empty face
+IN_MODEL_LONG_X = 6.0
+
+
+def _long_faces(res: dict, faces: list[int], face_size: dict[int, float] | None) -> list[int]:
+    """SHMESH-183: the faces whose longest element edge is over IN_MODEL_LONG_X times their own size."""
+    if not IN_MODEL_LONG_X or not face_size:
+        return []
+    xyz: dict[int, np.ndarray] = {}
+    for (_dim, _t), (nt, nx, _np, _ty, _et, _en) in res["ents"].items():
+        X = np.asarray(nx, dtype=float).reshape(-1, 3)
+        for i, v in enumerate(nt.tolist()):
+            xyz[v] = X[i]
+    out: list[int] = []
+    for t in faces:
+        got = res["ents"].get((2, int(t)))
+        h = float(face_size.get(int(t), 0.0) or 0.0)
+        if got is None or h <= 0:
+            continue
+        worst = 0.0
+        for ty, cc in zip(got[3], got[5], strict=True):
+            k = 4 if ty == 3 else 3 if ty == 2 else 0
+            if not k or not len(cc):
+                continue
+            P = np.asarray([[xyz[v] for v in e] for e in cc.reshape(-1, k).tolist()], dtype=float)
+            worst = max(worst, float(np.linalg.norm(P[:, [*range(1, k), 0]] - P, axis=2).max()))
+        if worst > IN_MODEL_LONG_X * h:
+            out.append(int(t))
+    return out
+
+
+def _trouble(gmsh, res: dict, faces: list[int], face_size: dict[int, float] | None = None) -> int:
     """SHMESH-127: how much local trouble a forked mesh has (lower is better): empty faces first, then folded quads,
     then quads past Nastran's own limits; SHMESH-133: each triangle half a past quad (a past quad is cut into two
-    downstream), so a face made triangles wins only against folds, not against a few past quads."""
-    empty = sum(1 for t in faces if not res["count"].get(t)) + len(_lost_curves(gmsh, res, faces))
+    downstream), so a face made triangles wins only against folds, not against a few past quads. SHMESH-183: a face
+    with elements many times its size counts as an empty one."""
+    empty = (sum(1 for t in faces if not res["count"].get(t)) + len(_lost_curves(gmsh, res, faces))
+             + len(_long_faces(res, faces, face_size)))
     m = _in_model_measure(gmsh, res, [t for t in faces if res["count"].get(t)], set())
     folded = sum(int(v[0]) for v in m["folded"].values())
     past = sum(k for k, _n in _past_by_face(res, faces).values())
@@ -5028,10 +5064,17 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                 break
             cand = [t for t in fset if t not in hidden and t not in local and t not in crash]
             bad = {t: w for t, w in _offending(gmsh, best[1], cand).items() if not _seamed(gmsh, t)}
+            for t in _long_faces(best[1], [t for t in fset if t not in local and t not in crash and t not in bad],
+                                 face_size):
+                # SHMESH-183: meshed again from its curves by Frontal-Delaunay - a strip loses its rows there
+                bad[int(t)] = "long"
+                f_mapped.pop(int(t), None)
+                zip_rows.discard(int(t))
+                out.setdefault("long_faces", []).append(int(t))
             if not bad:
                 break
             t0 = time.monotonic()
-            before = _trouble(gmsh, best[1], fset)
+            before = _trouble(gmsh, best[1], fset, face_size)
             res2 = None
             for _k in range(IN_MODEL_CRASH_MAX):
                 try:
@@ -5056,7 +5099,7 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                         break
             if res2 is None:
                 break
-            after = _trouble(gmsh, res2, fset)
+            after = _trouble(gmsh, res2, fset, face_size)
             step = {"faces": len(bad), "kinds": dict(Counter(bad.values())), "trouble_before": before,
                     "trouble_after": after, "seconds": round(time.monotonic() - t0, 1)}
             repaired.append(step)
@@ -5067,7 +5110,7 @@ def whole_model(gmsh, faces: list[int], hold: dict[int, int], hide: set[int], *,
                 step["tri_faces"] = len(tri_f)
                 try:
                     res3 = run(best_factor[0], set(bad), tri=tri_f, long_=True)
-                    after3 = _trouble(gmsh, res3, fset)
+                    after3 = _trouble(gmsh, res3, fset, face_size)
                     step["as_triangles"] = after3
                     if after3 < before:
                         res2, after = res3, after3

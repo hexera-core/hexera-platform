@@ -881,6 +881,36 @@ def mesh_curve_at(gmsh, c: int, us) -> None:
     gmsh.model.mesh.addElementsByType(int(c), 1, [], conn)
 
 
+#: SHMESH-183: A SIDE'S NODES ARE READ IN THE ORDER ITS SEGMENTS JOIN THEM. A strip's side nodes were ordered by their
+#: parameters found again by projection onto the curve, the curve's direction read from its two ends' parameters. On a
+#: piece of a closed curve (an IGES groove's half circle: parameters 8.93..17.85 of a period of 17.85) the far end read
+#: back as 0, the side ran backwards inside its own ends, and the mapped rows joined each node to the one opposite across
+#: the half circle: a fan of 96 mm elements over the groove floor. Now the curve's own line elements are walked from one
+#: end to the other; the parameters are used only where that walk fails
+SIDE_WALK = True
+#: SHMESH-183: a mapped strip's grid with an edge over this many times the longest segment on its four sides is not
+#: laid (the strip is meshed after by Frontal quads, said): a strip's rows never span it
+STRIP_EDGE_X = 4.0
+
+
+def _walk(gmsh, c: int, n0: int, n1: int) -> list[int] | None:
+    """The node tags along curve c's mesh from node n0 to node n1, by walking its line elements, or None."""
+    nxt: dict[int, list[int]] = {}
+    _ty, _et, en = gmsh.model.mesh.getElements(1, int(c))
+    for e in (np.asarray(en[0], dtype=np.int64).reshape(-1, 2) if en else ()):
+        p, q = int(e[0]), int(e[1])
+        nxt.setdefault(p, []).append(q)
+        nxt.setdefault(q, []).append(p)
+    out, prev = [int(n0)], None
+    while out[-1] != int(n1):
+        step = [q for q in nxt.get(out[-1], []) if q != prev]
+        if len(step) != 1 or len(out) > len(nxt) + 1:
+            return None
+        prev = out[-1]
+        out.append(step[0])
+    return out if len(out) >= 2 else None
+
+
 def _side_nodes(gmsh, curves: list[int], start_xyz: np.ndarray) -> tuple[list[int], np.ndarray] | None:
     """The nodes of a side (a chain of meshed curves) in order from the end nearest `start_xyz`."""
     pieces = []
@@ -894,13 +924,19 @@ def _side_nodes(gmsh, curves: list[int], start_xyz: np.ndarray) -> tuple[list[in
         n0, x0 = _point_node(gmsh, p0)
         n1, x1 = _point_node(gmsh, p1)
         inner = [i for i, tg in enumerate(tags.tolist()) if tg not in (n0, n1)]
-        # (ordered by their place along the curve from its first end: each node's parameter found again)
-        par = (np.asarray(gmsh.model.getParametrization(1, int(c), X[inner].ravel().tolist()), dtype=float)
-               if inner else np.zeros(0))
-        u0 = float(gmsh.model.getParametrization(1, int(c), x0.tolist())[0])
-        u1 = float(gmsh.model.getParametrization(1, int(c), x1.tolist())[0])
-        key = dict(zip(inner, (par - u0) * (1.0 if u1 >= u0 else -1.0), strict=True))
-        order = sorted(inner, key=lambda i: key[i])
+        walked = _walk(gmsh, c, n0, n1) if SIDE_WALK else None
+        if walked is not None and len(walked) == len(inner) + 2 and set(walked[1:-1]) == {int(tags[i]) for i in inner}:
+            # (SHMESH-183: the nodes in the order the curve's own segments join them)
+            at = {int(tg): i for i, tg in enumerate(tags.tolist())}
+            order = [at[v] for v in walked[1:-1]]
+        else:
+            # (ordered by their place along the curve from its first end: each node's parameter found again)
+            par = (np.asarray(gmsh.model.getParametrization(1, int(c), X[inner].ravel().tolist()), dtype=float)
+                   if inner else np.zeros(0))
+            u0 = float(gmsh.model.getParametrization(1, int(c), x0.tolist())[0])
+            u1 = float(gmsh.model.getParametrization(1, int(c), x1.tolist())[0])
+            key = dict(zip(inner, (par - u0) * (1.0 if u1 >= u0 else -1.0), strict=True))
+            order = sorted(inner, key=lambda i: key[i])
         pieces.append(([n0, *[int(tags[i]) for i in order], n1], np.vstack([x0, *[X[i] for i in order], x1])))
     # chain the pieces end to end, from the end nearest start_xyz
     rest = list(pieces)
@@ -919,6 +955,22 @@ def _side_nodes(gmsh, curves: list[int], start_xyz: np.ndarray) -> tuple[list[in
         tags += nxt[0][1:]
         X += list(nxt[1][1:])
     return tags, np.vstack(X)
+
+
+def _strip_too_long(XA, XB, X1, X2, P_in, n: int, r: int) -> str | None:
+    """SHMESH-183: why a strip's grid (sides XA, XB along, X1, X2 across; inner places P_in row by row) is not laid -
+    an element edge over STRIP_EDGE_X times the sides' longest median segment (a side read out of order has a few
+    long jumps, its median none) - or None."""
+    G = np.zeros((n + 1, r + 1, 3))
+    G[:, 0], G[:, r], G[0, :], G[n, :] = XA, XB, X1, X2
+    if n > 1 and r > 1:
+        G[1:n, 1:r] = np.asarray(P_in, dtype=float).reshape(n - 1, r - 1, 3)
+    seg = max(float(np.median(np.linalg.norm(np.diff(S, axis=0), axis=1))) for S in (XA, XB, X1, X2) if len(S) > 1)
+    worst = max(float(np.linalg.norm(np.diff(G, axis=0), axis=2).max()) if n else 0.0,
+                float(np.linalg.norm(np.diff(G, axis=1), axis=2).max()) if r else 0.0)
+    if worst > STRIP_EDGE_X * max(seg, 1e-300):
+        return f"its rows would span it ({worst:.3g} against sides' {seg:.3g})"
+    return None
 
 
 def mesh_strip(gmsh, t: int, sides: list[list[int]], r: int) -> str | None:
@@ -978,6 +1030,10 @@ def mesh_strip(gmsh, t: int, sides: list[list[int]], r: int) -> str | None:
                 P = on
         except Exception:  # noqa: BLE001 - the blend's own points
             pass
+    long_ = _strip_too_long(XA, XB, X1, X2, P if new_tags else np.zeros((0, 3)), n, r)
+    if long_:
+        return long_
+    if new_tags:
         gmsh.model.mesh.addNodes(2, int(t), new_tags, P.ravel().tolist())
     tags_all, X_all, _ = gmsh.model.mesh.getNodes(2, int(t), includeBoundary=True)
     pos = {int(k): np.asarray(X_all, dtype=float).reshape(-1, 3)[i] for i, k in enumerate(tags_all)}
