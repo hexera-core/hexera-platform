@@ -1115,3 +1115,80 @@ def test_a_round_panel_runs_round_its_middle_hole():
     assert RT._panel_corners(O) is None
     assert RT._panel_hub(O, [bolt, hub], uv) is hub         # (the big loop round the middle, not a bolt hole)
     assert RT._panel_hub(O, [bolt], uv) is None             # (no loop round the middle: no ring panel)
+
+
+def _tri_panel(edge, inner, holes, h, kept=()):
+    """A flat panel of triangles: its edge (closed list of (x, y)), points inside it about h apart, round holes (cx, cy,
+    r, rim nodes) cut out and kept loops (cx, cy, r, nodes: a circle of nodes with the panel's triangles round it, none
+    inside) - (mesh, first rim node of each hole, first node of each kept loop)."""
+    from matplotlib.path import Path as MP
+    from scipy.spatial import Delaunay
+    E = np.asarray(edge, dtype=float)
+    lo, hi = E.min(axis=0), E.max(axis=0)
+    rnd = list(holes) + list(kept)
+    P = [tuple(p) for p in E]
+    for x in np.arange(lo[0] + h, hi[0], h):
+        for y in np.arange(lo[1] + h, hi[1], h):
+            if MP(E).contains_point((x, y)) and min(np.linalg.norm(E - (x, y), axis=1)) > 0.6 * h and all(
+                    np.hypot(x - cx, y - cy) > r + 0.6 * h for cx, cy, r, _n in rnd):
+                P.append((x, y))
+    firsts = []
+    for cx, cy, r, nr in rnd:
+        firsts.append(len(P))
+        P += [(cx + r * np.cos(a), cy + r * np.sin(a)) for a in np.linspace(0, 2 * np.pi, nr, endpoint=False)]
+    P = np.asarray(P)
+    T = [t for t in Delaunay(P).simplices if MP(E).contains_point(P[t].mean(axis=0))
+         and all(np.hypot(*(P[t].mean(axis=0) - (cx, cy))) > r for cx, cy, r, _n in rnd)]
+    X = np.column_stack([P, np.zeros(len(P))])
+    k = len(T)
+    return (ShellMesh(xyz=X, quads=np.zeros((0, 4), dtype=int), trias=np.asarray(T), wall=np.full(k, 1.0),
+                      mid=["M"] * k, part=["P"] * k), firsts[:len(holes)], firsts[len(holes):])
+
+
+def test_a_count_change_one_row_cannot_take_is_spread_over_the_grids_nearest_rows():
+    # (a 60 x 30 panel, its bottom edge 30 cells, its top 10: 3 to 1, more than one row of 2:1 cells takes)
+    edge = ([(x, 0.0) for x in np.linspace(0, 60, 31)[:-1]] + [(60.0, y) for y in np.linspace(0, 30, 11)[:-1]]
+            + [(x, 30.0) for x in np.linspace(60, 0, 11)[:-1]] + [(0.0, y) for y in np.linspace(30, 0, 11)[:-1]])
+    mesh, (r0,), _k = _tri_panel(edge, None, [(30.0, 9.0, 3.0, 12)], 2.5)
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "washer_layers": 1, "panel_only": True})
+    assert res.ok and res.frozen_ok and len(res.mesh.trias) == 0, res.note
+    assert "a washer of" in res.note and res.limits_after["past"] == 0, res.note
+    # (no node off the edges with more than five elements: the 2:1 cells spread, never side by side in a ring)
+    conn = RT._conn(res.mesh)
+    ne = RT._node_elems(conn)
+    assert max(len(v) for v in ne.values()) <= 5, res.note
+
+
+def test_a_ring_panel_round_a_bore_is_cut_from_the_bore_out_to_its_corners_like_an_o_grid():
+    # (a 60 mm square panel, a corner bevelled off, round a 30 mm bore (a loop kept as it is), a 5 mm hole between
+    # the bore and the bottom edge: four pieces, each cut from the bore out to the edge, each a grid - the hole's with
+    # its washer -, the bore's nodes kept)
+    edge = ([(x, 0.0) for x in np.linspace(0, 60, 21)[:-1]] + [(60.0, y) for y in np.linspace(0, 45, 16)[:-1]]
+            + [(60.0 - 3.0 * t, 45.0 + 3.0 * t) for t in range(5)]
+            + [(x, 60.0) for x in np.linspace(45, 0, 16)[:-1]] + [(0.0, y) for y in np.linspace(60, 0, 21)[:-1]])
+    mesh, (r0,), (rb,) = _tri_panel(edge, None, [(30.0, 7.0, 2.5, 12)], 3.0, kept=[(30.0, 32.0, 15.0, 80)])
+    bore = sorted(range(rb, rb + 80))
+    res = RT.apply_tool(mesh, RT.PlaneSurface((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "washer_layers": 1, "panel_only": True})
+    # (the bevel's piece takes an odd count change: its one triangle)
+    assert res.ok and res.frozen_ok and len(res.mesh.trias) <= 1, res.note
+    assert "cut into 4 four-sided pieces" in res.note and res.note.count("a washer of") == 1, res.note
+    assert all(np.min(np.linalg.norm(res.mesh.xyz - mesh.xyz[v], axis=1)) < 1e-9 for v in bore)
+
+
+class _TangentFaces(RT.PlaneSurface):
+    """A flat mid-surface of two faces meeting tangent at x = 30 (a smooth face line)."""
+
+    def faces_at(self, P):
+        return (np.atleast_2d(P)[:, 0] > 30.0).astype(np.int64)
+
+
+def test_a_rim_crossed_by_a_smooth_face_line_takes_one_washer_across_both_faces():
+    edge = ([(x, 0.0) for x in np.linspace(0, 60, 21)[:-1]] + [(60.0, y) for y in np.linspace(0, 30, 11)[:-1]]
+            + [(x, 30.0) for x in np.linspace(60, 0, 21)[:-1]] + [(0.0, y) for y in np.linspace(30, 0, 11)[:-1]])
+    mesh, (r0,), _k = _tri_panel(edge, None, [(30.0, 15.0, 3.0, 12)], 3.0)
+    res = RT.apply_tool(mesh, _TangentFaces((0, 0, 0), (0, 0, 1)), "set_hole_rings",
+                        {"hole": [r0], "washer_layers": 1, "panel_only": True})
+    assert res.ok and res.frozen_ok and len(res.mesh.trias) == 0, res.note
+    assert res.note.count("a washer of") == 1, res.note
