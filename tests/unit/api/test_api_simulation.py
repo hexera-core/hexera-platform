@@ -197,6 +197,21 @@ async def test_a_concluded_review_serves_the_durable_verdict(monkeypatch):
     assert body["reviewer_verdict"] == "FAIL" and body["reviewer_reasoning"] == "layers short"
 
 
+async def test_a_change_run_serves_its_row_per_mark_where_the_console_reads_it(monkeypatch):
+    """10 Dec (real console): the row per mark lived only inside `final_result`, the console read `mark_results`, and
+    each changed place said "You asked: Make it finer here." without the result the chat gave."""
+    row = {"ordinal": 1, "status": "done", "said": "elements on the spot you marked are about 2.1 mm",
+           "asked": {"kind": "finer", "words": "make it finer here"},
+           "where": {"spot": True, "faces": ["the flat face, 143 × 112 mm"], "center_m": [0.0, 0.0, 0.03]},
+           "measured": [{"what": "element size at the mark", "before": 4.2, "after": 2.1, "unit": "mm"}]}
+    passed = {**_DELIVERED_UNREVIEWED, "review_execution": "completed", "reviewer_verdict": "passed",
+              "requirement_caveats": [], "mark_results": [row, "not a row"]}
+    body = await _served(monkeypatch, passed, {"verdict": "PASS", "reasoning": "clean"})
+    assert body["mark_results"] == [row]
+    body = await _served(monkeypatch, _DELIVERED_UNREVIEWED, {"verdict": "PASS", "reasoning": "clean"})
+    assert body["mark_results"] == []
+
+
 def test_before_a_record_exists_only_a_real_verdict_is_served():
     from meshpipeline.api.v1.simulation import served_review
     assert served_review(None, {"verdict": "PASS"})["verdict"] == "PASS"

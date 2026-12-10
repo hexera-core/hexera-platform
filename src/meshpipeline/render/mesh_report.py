@@ -121,10 +121,14 @@ def _key_numbers(payload: Mapping) -> list[tuple[str, str]]:
         if tw:
             # the count planned through every wall: the one the notes asked, else our 2 (engines/fea_results)
             need = int(tw.get("needed") or 2)
-            out.append(("Walls", f"every wall at least {need} elements thick" if tw.get("ok")
-                        else f"{len(_l(tw.get('short')))} wall(s) thinner than {need} elements" if tw.get("short")
-                        else f"thinnest wall {_num(tw.get('min'))} elements thick, {need} planned"
-                        if tw.get("min") is not None else "not measured"))
+            # one number and one wording on every screen (contracts/narration.wall_across): "2.6 elements across"
+            from meshpipeline.contracts.narration import wall_across
+            low = tw.get("min")
+            out.append(("Walls", (f"thinnest wall {wall_across(low)}" if low is not None
+                                  else f"every wall at least {need} elements across") if tw.get("ok")
+                        else f"{len(_l(tw.get('short')))} wall(s) under {need} elements across" if tw.get("short")
+                        else f"thinnest wall {wall_across(low)}, {need} planned"
+                        if low is not None else "not measured"))
     else:
         if sq.get("max_non_ortho") is not None:
             out.append(("Worst non-orthogonality", f"{_num(sq.get('max_non_ortho'))}°"))

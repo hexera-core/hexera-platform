@@ -75,7 +75,9 @@ def test_a_size_typed_with_a_picked_bore_sizes_that_bore_and_only_it(tmp_path, m
     rows = json.loads((ws / "quality.json").read_text())["requirements"]["rows"]
     row = next(r for r in rows if r["field"] == "local")
     assert row["applied"] is True and row["met"] is True, row
-    assert row["delivered"].startswith(f"elements on the face you picked ({bore['label']}) are about")
+    # the face as the face picker says it ("the round face, Ø15 mm"), never its id (10 Dec)
+    assert row["delivered"].startswith(f"elements on {PW.face_said(bore['label'])} are about")
+    assert "Face 7" not in row["delivered"]
     assert 0.5 <= row["measured"] <= 1.5
     # far from the bore the mesh is the one the global size alone makes: the plate's two end faces (x = 0, 120 mm)
     from meshpipeline.engines import fea_driver as FD
@@ -111,7 +113,7 @@ def test_a_picked_face_no_longer_on_the_model_is_told_and_nothing_is_guessed(tmp
                       "faces": [moved["id"]], "labels": [moved["label"]], "sigs": [moved["sig"]], "rule": "NOTE-17"}]}
     ps = PW.with_picks({"status": "failed", "note": "down"}, req, surface)
     assert ps["status"] == "used" and ps["entries"] == [] and "Pick_1" not in ps["features"]
-    assert ps["dropped"] == [f'"{LOCAL}": the face you picked ({bore["label"]}) {PW.GONE_WORDS}']
+    assert ps["dropped"] == [f'"{LOCAL}": {PW.face_said(bore["label"])} {PW.GONE_WORDS}']
     # the same face, unmoved, is kept: one area of its own, an entry with the user's own numbers
     req["local"][0]["sigs"] = [bore["sig"]]
     ps = PW.with_picks(None, req, surface)

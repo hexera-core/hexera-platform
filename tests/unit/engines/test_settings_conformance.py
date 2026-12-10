@@ -752,7 +752,7 @@ def test_plan_words_quote_the_ask_never_the_band():
 
     said = FP.user_words({"user_sizes": {"Part_1": {"min_m": 0.001, "max_m": 0.003, "quote": "2 mm elements"}},
                           "zones": []})
-    assert said[0].startswith('You asked for "2 mm elements" on Part_1'), said
+    assert said[0].startswith('You asked for "2 mm elements" on your part'), said
     assert "1-3 mm" not in said[0]
 
 

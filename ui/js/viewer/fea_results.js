@@ -10,17 +10,18 @@ function assemblyHtml(a) {
   const open = opened.length ? `<div class="fe-open" role="alert">
         <b>${opened.length === 1 ? "A bonded pair is open" : `${opened.length} bonded pairs are open`}</b>: the solver will not join these faces.
         <ul>${opened.map((o) => `<li>${esc(o.words)}</li>`).join("")}</ul></div>` : "";
-  return `<div class="fe-asm">${open}<div class="tr-sum">${esc(a.words || "")}</div></div>`;
+  if (!open && !a.words) return "";
+  return `<div class="fe-asm">${open}${a.words ? `<div class="tr-sum">${esc(a.words)}</div>` : ""}</div>`;
 }
 
-/** The FEA lines of the result screen (`f` = the payload's `fea` block). */
+/** The FEA lines of the result screen (`f` = the payload's `fea` block); "" when there is no line to show - an
+ *  empty section drew a blank band under Download (10 Dec). */
 export function feaResultsHtml(job, f) {
   if (!f) return "";
-  return `<div class="v-sec tr fe" id="v-fea-sec-${esc(job)}">
-      ${f.view_note ? `<div class="tr-sum fe-view-note" role="note">${esc(f.view_note)}</div>` : ""}
-      ${assemblyHtml(f.assembly)}
-      ${f.faces_short ? `<div class="tr-sum fe-faces-short">${esc(f.faces_short)}</div>` : ""}
-    </div>`;
+  const body = (f.view_note ? `<div class="tr-sum fe-view-note" role="note">${esc(f.view_note)}</div>` : "")
+    + assemblyHtml(f.assembly)
+    + (f.faces_short ? `<div class="tr-sum fe-faces-short">${esc(f.faces_short)}</div>` : "");
+  return body ? `<div class="v-sec tr fe" id="v-fea-sec-${esc(job)}">${body}</div>` : "";
 }
 
 /** The section has no controls of its own any more; the viewer's hooks still hold one handle. */

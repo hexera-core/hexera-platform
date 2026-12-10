@@ -77,6 +77,11 @@ class JobStatus_(BaseModel):
     # the AI reviewer's notes on a run the measured limits decided, each labelled
     # "Reviewer note: ..." - shown to the customer, deciding nothing (docs/RULES.md VER)
     review_notes: list[str] = []
+    # VER-mark12: A CHANGE RUN'S ANSWER PER MARK ({ordinal, where, asked, status, said, measured, why_not}), read off
+    # the durable record (application/mark_results) - the console rings each mark on the new mesh with its row. The
+    # console read it here while it lived only inside `final_result`, so each row said "You asked: ..." alone (10 Dec).
+    # [] on every run that is no change.
+    mark_results: list[dict] = []
     # WHY THE OWNER CANCELLED, in their words. Set only on a `cancelled` job, and only when they
     # gave one; the closing line itself is the final_message, the same on every surface.
     cancel_reason: str | None = None

@@ -745,6 +745,24 @@ PAGE_PICTURE_PX = 960
 PAGE_PICTURE_QUALITY = 72
 #: a copy still bigger than this is made smaller once more, so it fits the replay log
 PAGE_PICTURE_MAX_B64 = 150_000
+#: A PICTURE OF NOTHING: every pixel within this many grey levels (of 255) of one colour. A view with every group
+#: hidden reached the page as a blank white tile captioned "Without free" (owner, 10 Dec); it shows the reader nothing.
+BLANK_SPREAD = 2
+
+
+def is_blank_picture(image_b64: str) -> bool:
+    """True when a render is one flat colour (nothing drawn in it). Anything that does not decode as an image is not
+    blank - a picture is never dropped on a guess."""
+    import base64
+    import io
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(base64.b64decode(image_b64, validate=True)))
+        im.load()
+        lo, hi = im.convert("L").getextrema()
+        return int(hi) - int(lo) <= BLANK_SPREAD
+    except Exception:  # noqa: BLE001 - not an image we can read: kept
+        return False
 
 
 def compact_picture(image_b64: str) -> str:
@@ -815,7 +833,7 @@ class _LivePictures:
 
     async def _send(self, image_b64: str, op_id: str, caption: str = "") -> None:
         try:
-            if not image_b64:
+            if not image_b64 or is_blank_picture(image_b64):
                 return
             self.looked += 1
             key = hashlib.sha256(image_b64.encode()).digest()

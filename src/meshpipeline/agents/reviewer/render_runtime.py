@@ -347,6 +347,11 @@ class ReviewerRenderRuntime:
                 "Do not draw conclusions about this patch from the viewer; judge it "
                 "from the mesh metrics instead."
             )
+        if not visible and renderable == [patch_name]:
+            # hiding the one group there is leaves an empty frame (an FEA preview's whole surface is its one group
+            # "free": the page showed a blank "Without free" picture, 10 Dec) - no view is taken
+            return (f"'{patch_name}' is the only group in this view: hiding it would leave nothing to see, so no "
+                    "view was taken. Use go_to_coordinates or zoom to look closer instead.")
         ev = await self._exec(RenderCommand(kind=CommandKind.TOGGLE_ENTITY, entity_id=patch_name,
                                       visible=visible))
         action = "shown" if visible else "hidden"

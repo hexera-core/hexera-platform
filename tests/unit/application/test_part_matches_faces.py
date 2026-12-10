@@ -22,7 +22,7 @@ def test_a_row_for_words_sent_with_a_face_shows_the_face():
     notes = [{"text": "2 mm here", "source": "console", "faces": [FACE]}]
     (row,) = PM.with_faces(_got([_row("2 mm here")]), notes)["rows"]
     assert row["parts"] == [] and "lit" not in row
-    assert row["parts_text"] == "the face you picked (Face 12 · round Ø15 mm)" and row["size"] == "2 mm"
+    assert row["parts_text"] == "the face you picked (the round face, Ø15 mm)" and row["size"] == "2 mm"
     assert row["faces"] == [{"id": "Face_12", "label": "Face 12 · round Ø15 mm"}]       # no signature on the card
 
 
@@ -50,4 +50,4 @@ def test_a_row_the_reader_tied_to_a_named_area_shows_the_pick_as_the_run_applies
     row = {**_row("2 mm elements here", parts=("Feature_4",)), "parts_text": "a hole, 22 mm across"}
     (out,) = PM.with_faces(_got([row], inside={"Feature_4": "Part_1"}), notes)["rows"]
     assert out["parts"] == [] and out["picked"] is True and out["faces"][0]["id"] == "Face_12"
-    assert out["parts_text"] == "the face you picked (Face 12 · round Ø15 mm)" and out["size"] == "2 mm"
+    assert out["parts_text"] == "the face you picked (the round face, Ø15 mm)" and out["size"] == "2 mm"

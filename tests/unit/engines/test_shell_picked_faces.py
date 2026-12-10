@@ -77,7 +77,9 @@ def test_a_size_typed_with_a_picked_face_sizes_the_shell_face_made_from_it(tmp_p
     assert rec["made"] is True
     row = next(r for r in rec["requirements"]["rows"] if r["field"] == "local")
     assert row["applied"] is True and row["met"] is True, row
-    assert row["delivered"].startswith(f"the face you picked ({side['label']}): elements are about"), row
+    # the face as the face picker says it, never its id (10 Dec)
+    from meshpipeline.cad.part_words import face_said
+    assert row["delivered"].startswith(f"{face_said(side['label'])}: elements are about"), row
     assert 0.8 * 2 <= row["measured"] <= 1.25 * 2
     (place,) = rec["places"]["places"]
     assert place["faces"] == 1 and place["id"] == "Pick_1" and place["set_mm"] == 2.0
