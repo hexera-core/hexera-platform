@@ -3833,6 +3833,11 @@ STRIP_SMOOTH_ROUNDS = 6
 #: (a strip whose long sides came out at different counts - the quad mesher may lay a held curve at another count -
 #: is laid row by row, a triangle where one row has a node more; off: it goes to the faces meshed after)
 STRIP_UNEVEN_ROWS = True
+#: SHMESH-175: a strip's grid lines across run straight between its long sides; a bent end (a fanned ligament's arc)
+#: bends only the rows within this many strip widths of it (a plain blend carried it, fading, all down the strip: every
+#: line across a chevron)
+STRIP_END_FADE = True
+STRIP_END_FADE_W = 1.5
 
 
 def _end_tangent(gmsh, seg: tuple, at_end: bool) -> np.ndarray:
@@ -4379,14 +4384,35 @@ def _grid_strip(gmsh, t: int, hold: dict[int, int], why: dict, n_of, free) -> bo
     c0, c1, c2, c3 = PB[0], PB[-1], PT[-1], PT[0]
     grid = np.zeros((n + 1, m + 1), dtype=np.int64)
     grid[:, 0], grid[:, m], grid[0, :], grid[n, :] = bot, top, lft, rgt
+
+    def _len(P_: np.ndarray) -> float:
+        return float(np.linalg.norm(np.diff(P_, axis=0), axis=1).sum())
+
+    Lu, Lv = 0.5 * (_len(PB) + _len(PT)), 0.5 * (_len(PL) + _len(PR))
+
+    def fade(x: float, L_: float, W_: float) -> float:
+        # (SHMESH-175: the weight an end's bend keeps at x of the length L_ from it; the plain blend's 1 - x when off)
+        if not STRIP_END_FADE:
+            return 1.0 - x
+        D_ = min(L_, STRIP_END_FADE_W * W_)
+        y_ = min(1.0, x * L_ / max(D_, 1e-300))
+        return (1.0 - y_) ** 2
+
     inner, pos = [], []
     for i in range(1, n):
         for j in range(1, m):
             v = 0.5 * (vL[j] + vR[j])
             u = (1.0 - v) * uB[i] + v * uT[i]
             v = (1.0 - u) * vL[j] + u * vR[j]
-            p_ = ((1 - v) * PB[i] + v * PT[i] + (1 - u) * PL[j] + u * PR[j]
-                  - ((1 - u) * (1 - v) * c0 + u * (1 - v) * c1 + u * v * c2 + (1 - u) * v * c3))
+            if Lu >= Lv:
+                # (lines across from the bottom to the top; the ends' bends - left, right - fade along)
+                dL = PL[j] - ((1 - v) * c0 + v * c3)
+                dR = PR[j] - ((1 - v) * c1 + v * c2)
+                p_ = (1 - v) * PB[i] + v * PT[i] + fade(u, Lu, Lv) * dL + fade(1 - u, Lu, Lv) * dR
+            else:
+                dB = PB[i] - ((1 - u) * c0 + u * c1)
+                dT = PT[i] - ((1 - u) * c3 + u * c2)
+                p_ = (1 - u) * PL[j] + u * PR[j] + fade(v, Lv, Lu) * dB + fade(1 - v, Lv, Lu) * dT
             inner.append((i, j))
             pos.append(p_)
     if pos:

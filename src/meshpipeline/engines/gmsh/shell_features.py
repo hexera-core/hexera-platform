@@ -1419,16 +1419,20 @@ def ligament_cut(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.ndarray,
 
 
 def imprint_ligaments(gmsh, tag_of: dict[int, int], size_of: dict[int, float],
-                      skip: set[int] | frozenset = frozenset()) -> tuple[list[int], dict[str, int]]:
+                      skip: set[int] | frozenset = frozenset(), fans_out: list | None = None
+                      ) -> tuple[list[int], dict[str, int]]:
     """SHMESH-167: every ligament of a flat face cut out as its own four-sided face (LIGAMENTS); `tag_of` follows.
-    Returns (the ligament faces, {why a candidate was left: count}). Never raises."""
+    Returns (the ligament faces, {why a candidate was left: count}). Never raises. `fans_out` (SHMESH-173): gets
+    {"mid": a fanned end's cut middle point, "rows": the rows across it} per fanned end (its curve is found again by
+    place: tags change with later cuts)."""
     made: list[int] = []
     why: dict[str, int] = {}
     tried: set[tuple] = set()
+    fans_out = fans_out if fans_out is not None else []
     for _pass in range(64):
         n0 = len(made) + sum(why.values())
         try:
-            _ligament_pass(gmsh, tag_of, size_of, skip, made, why, tried)
+            _ligament_pass(gmsh, tag_of, size_of, skip, made, why, tried, fans_out)
         except Exception as exc:  # noqa: BLE001 - a ligament never costs the mesh
             why[f"failed ({type(exc).__name__})"] = why.get(f"failed ({type(exc).__name__})", 0) + 1
             break
@@ -1437,7 +1441,7 @@ def imprint_ligaments(gmsh, tag_of: dict[int, int], size_of: dict[int, float],
     return made, why
 
 
-def _ligament_pass(gmsh, tag_of, size_of, skip, made, why, tried) -> None:
+def _ligament_pass(gmsh, tag_of, size_of, skip, made, why, tried, fans_out) -> None:
     from meshpipeline.engines.gmsh import shell_structured as ST_
 
     occ = gmsh.model.occ
@@ -1480,30 +1484,50 @@ def _ligament_pass(gmsh, tag_of, size_of, skip, made, why, tried) -> None:
                             continue
                         w = float(np.linalg.norm(got[0] - got[1]))
                         if best is None or w < best[0]:
-                            best = (w, key, got)
+                            best = (w, key, got, ca, cl, cb, cl2)
         if best is None:
             continue
-        _w, key, (p0, q0, q1, p1) = best
+        _w, key, (p0, q0, q1, p1), ca, cl, cb, cl2 = best
         tried.add(key)
+        # SHMESH-173: at each end where the hole's side runs on into a round end, the strip runs on round it (a fan)
+        fans = [None, None]
+        if LIG_FANS and ("straight", *key) not in tried:
+            u_ = (q1 - q0) / max(float(np.linalg.norm(q1 - q0)), 1e-300)
+            for i_, (p_, q_, out_) in enumerate(((p0, q0, -u_), (p1, q1, u_))):
+                try:
+                    fans[i_] = _fan_end(gmsh, p_, q_, out_, ca, cl, cb, cl2, h)
+                except Exception:  # noqa: BLE001 - no fan: the straight cut
+                    fans[i_] = None
 
-        def tools(p0=p0, q0=q0, q1=q1, p1=p1) -> list[tuple[int, int]]:
-            return [(1, occ.addLine(occ.addPoint(*p0.tolist()), occ.addPoint(*q0.tolist()))),
-                    (1, occ.addLine(occ.addPoint(*p1.tolist()), occ.addPoint(*q1.tolist())))]
+        def tools(p0=p0, q0=q0, q1=q1, p1=p1, fans=fans) -> list[tuple[int, int]]:
+            out = []
+            for (p_, q_), f_ in zip(((p0, q0), (p1, q1)), fans, strict=True):
+                if f_ is None:
+                    out.append((1, occ.addLine(occ.addPoint(*p_.tolist()), occ.addPoint(*q_.tolist()))))
+                else:
+                    out.append((1, occ.addCircleArc(occ.addPoint(*f_["a"].tolist()), occ.addPoint(*f_["c"].tolist()),
+                                                    occ.addPoint(*f_["b"].tolist()), center=True)))
+            return out
 
-        # a copy first: the two lines must cut the face in exactly two, one of them four-sided
+        # a copy first: the two cuts must cut the face in exactly two, one of them four-sided
         copy = occ.copy([(2, t)])
         _o, cmap = occ.fragment(copy, tools())
         occ.synchronize()
         cells = [x for d, x in cmap[0] if d == 2]
-        area = float(np.linalg.norm(p0 - q0)) * float(np.linalg.norm(q1 - q0))
+        area = float(np.linalg.norm(p0 - q0)) * float(np.linalg.norm(q1 - q0)) + sum(
+            float(f_["area"]) for f_ in fans if f_ is not None)
         # (four-sided, and the stretch's own area: material between the two lines, not a hole crossed)
-        four = [x for x in cells
-                if len({abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, x)], oriented=False)}) == 4
-                and abs(float(occ.getMass(2, x)) - area) <= 0.05 * area]
+        four = [x for x in cells if _four_sided(gmsh, x) and abs(float(occ.getMass(2, x)) - area) <= 0.05 * area]
         occ.remove([(2, x) for x in cells], recursive=True)
         occ.synchronize()
         ST_._remove_loose(gmsh, {c for got in cmap[1:] for d, c in got if d == 1})
         if len(cells) != 2 or len(four) != 1:
+            if any(f_ is not None for f_ in fans):
+                # (a fan that does not cut cleanly: the straight cut is tried on the next pass)
+                no("its fan would not leave one four-sided strip")
+                tried.discard(key)
+                tried.add(("straight", *key))
+                return
             no("its cut would not leave one four-sided strip")
             continue
         _o, omap = occ.fragment([(2, t)], tools())
@@ -1513,13 +1537,243 @@ def _ligament_pass(gmsh, tag_of, size_of, skip, made, why, tried) -> None:
         for x in new:
             tag_of[x] = kk
             size_of[x] = h                       # (the pieces keep the face's size: the next pass reads it)
-        strip = [x for x in new
-                 if len({abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, x)], oriented=False)}) == 4]
+        strip = [x for x in new if _four_sided(gmsh, x)]
         if len(strip) == 1:
             made.append(int(strip[0]))
+            if any(f_ is not None for f_ in fans):
+                why["fanned ends"] = why.get("fanned ends", 0) + sum(1 for f_ in fans if f_ is not None)
+                # (the rows across: as the straight cut would have had them - the strip's waist, not its fanned end)
+                rows_ = _even(_w / max(h, 1e-12), 2)
+                for f_ in fans:
+                    if f_ is not None:
+                        fans_out.append({"mid": _arc_mid(f_["c"], f_["a"], f_["b"]), "rows": int(rows_), "a": f_["a"],
+                                         "b": f_["b"], "c": f_["c"], "b_hole": bool(f_["b_hole"]), "h": h})
         else:
             no("its strip did not come out four-sided")
         return                                   # (the face's tags changed: its other ligaments wait for the next pass)
+
+
+#: SHMESH-173: A LIGAMENT STRIP RUNS ON ROUND THE ROUND ENDS IT MEETS. Where the hole's straight side runs on into a
+#: round end (a slot's half circle), the strip's end is not drawn straight across at the tangent point: the strip runs
+#: on round the end - and round the neighbour's end too, or on along the straight edge - until its end is about
+#: LIG_FAN_CROSS sizes across, and that end is a circle arc square to both sides (to both round ends, or to the round
+#: end and the edge). Each of the strip's rows then hugs its own hole round the start of the end, and the field meets
+#: the strip's end with square corners. Why: drawn straight across at the tangent point, the end left the field a
+#: narrow tongue between two round ends, and the quad mesher closed it with small triangles at both corners (slotted
+#: plate: 6 triangles at 3 slot ends). A one-row band on round along the hole's side the field faces, from one fan to
+#: the next, was tried and measured worse (the slotted plate 0.89% -> 1.31% triangles, 0 -> 12 in knots): not made
+LIG_FANS = True
+LIG_FAN_CROSS = 1.8
+#: (the fan turns at most this many degrees round a round end, and leaves at least LIG_FAN_LEFT of it to the field;
+#: 75 left the field a long thin wedge at each fan's tip: 7 triangles in knots against none at 45)
+LIG_FAN_MAX_DEG = 45.0
+LIG_FAN_LEFT_DEG = 20.0
+
+
+def fan_counts(gmsh, fans: list[dict]) -> dict[int, int]:
+    """SHMESH-173: the fanned ends' cut curves found again by place ({curve: rows across}); a cut no longer a curve
+    of the model is left out."""
+    out: dict[int, int] = {}
+    if not fans:
+        return out
+    cands = []
+    for _d, c in gmsh.model.getEntities(1):
+        if gmsh.model.getType(1, int(c)) == "Line":
+            continue
+        lo, hi = gmsh.model.getParametrizationBounds(1, int(c))
+        m = np.asarray(gmsh.model.getValue(1, int(c), [0.5 * (float(lo[0]) + float(hi[0]))]), dtype=float)[:3]
+        cands.append((int(c), m, float(gmsh.model.occ.getMass(1, int(c)))))
+    for f in fans:
+        best = min(cands, key=lambda x: float(np.linalg.norm(x[1] - f["mid"])), default=None)
+        if best is not None and float(np.linalg.norm(best[1] - f["mid"])) <= 1e-4 * max(best[2], 1e-9):
+            out[best[0]] = int(f["rows"])
+    return out
+
+
+def _four_sided(gmsh, x: int) -> bool:
+    """A face of four sides: four curves, or (a fanned strip) four clear corners (SHMESH-141's reading)."""
+    cs = {abs(int(c)) for _d, c in gmsh.model.getBoundary([(2, int(x))], oriented=False)}
+    if len(cs) == 4:
+        return True
+    from meshpipeline.engines.gmsh import shell_quadqs as SQQ_
+    try:
+        return SQQ_._strip_sides(gmsh, int(x)) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _curve_at(gmsh, cs: list[int], p: np.ndarray, skip: int, tol: float) -> int | None:
+    """The curve of `cs` (not `skip`) with an end at `p`."""
+    for c in cs:
+        if int(c) == int(skip):
+            continue
+        E = _samples(gmsh, int(c), 2)
+        if min(float(np.linalg.norm(E[0] - p)), float(np.linalg.norm(E[-1] - p))) <= tol:
+            return int(c)
+    return None
+
+
+def _round_end(gmsh, c: int, p: np.ndarray, out: np.ndarray, tol: float):
+    """The curve `c` as a circle arc leaving `p` along `out` (tangent): (centre, radius, the angle it spans) or None."""
+    if gmsh.model.getType(1, int(c)) == "Line":
+        return None
+    P = _samples(gmsh, int(c), 17)
+    if float(np.linalg.norm(P[-1] - p)) < float(np.linalg.norm(P[0] - p)):
+        P = P[::-1]
+    if float(np.linalg.norm(P[0] - p)) > tol:
+        return None
+    try:
+        cen, r = _arc_centre(P)
+    except ValueError:
+        return None
+    if r <= 0 or float(np.abs(np.linalg.norm(P - cen, axis=1) - r).max()) > 0.01 * r:
+        return None
+    rad = (p - cen) / r
+    if abs(float(rad @ out)) > 0.02 or float((P[1] - P[0]) @ out) <= 0:
+        return None                      # (not tangent to the side, or turning back)
+    ends = (P[-1] - cen) / r
+    span = math.degrees(math.atan2(float(np.linalg.norm(np.cross(rad, ends))), float(rad @ ends)))
+    mid = (P[len(P) // 2] - cen) / r
+    if float(mid @ out) < 0:
+        span = 360.0 - span              # (over a half circle)
+    return cen, r, span
+
+
+def _fan_end(gmsh, p: np.ndarray, q: np.ndarray, out: np.ndarray, ca: int, cl: list[int], cb: int, cl2: list[int],
+             h: float) -> dict | None:
+    """SHMESH-173 (module notes): the fan at one end of a ligament - hole side at `p`, the other side at `q`, `out`
+    the way out of the strip - or None (the end stays a straight cut). {"a", "b": the cut's ends, "c": its circle's
+    centre, "area": the fan's own area}."""
+    w = float(np.linalg.norm(p - q))
+    tol = 1e-6 * max(1.0, float(np.abs(p).max()), w)
+    c_a = _curve_at(gmsh, cl, p, ca, tol)
+    if c_a is None:
+        return None                      # (the side runs on straight past the stretch: no round end here)
+    ra = _round_end(gmsh, c_a, p, out, tol)
+    if ra is None:
+        return None
+    A, r_a, span_a = ra
+    e1 = (p - A) / r_a                   # (from the round end's centre towards the strip)
+    nrm = np.cross(e1, out)
+    # the other side: a round end too (two holes' ends), or a straight edge running on
+    side_b = None
+    Eb = _line_ends(gmsh, cb)
+    if Eb is not None and min(float(np.linalg.norm(Eb[0] - q)), float(np.linalg.norm(Eb[1] - q))) > tol:
+        ub = (Eb[1] - Eb[0]) / max(float(np.linalg.norm(Eb[1] - Eb[0])), 1e-300)
+        far = Eb[1] if float((Eb[1] - q) @ out) > 0 else Eb[0]
+        if abs(abs(float(ub @ out)) - 1.0) < 1e-6:
+            side_b = ("line", q, out, float((far - q) @ out))
+    else:
+        c_b = _curve_at(gmsh, cl2, q, cb, tol)
+        if c_b is not None:
+            rb = _round_end(gmsh, c_b, q, out, tol)
+            if rb is not None:
+                side_b = ("circle", *rb)
+            elif gmsh.model.getType(1, c_b) == "Line":
+                Ec = _line_ends(gmsh, c_b)
+                uc = (Ec[1] - Ec[0]) / max(float(np.linalg.norm(Ec[1] - Ec[0])), 1e-300)
+                if abs(abs(float(uc @ out)) - 1.0) < 1e-6:
+                    far = Ec[1] if float((Ec[1] - q) @ out) > 0 else Ec[0]
+                    side_b = ("line", q, out, float((far - q) @ out))
+    if side_b is None:
+        return None
+
+    def cut(phi: float):
+        """The cut at `phi` degrees round the end: (a, centre, b, its length, the fan's area) or None."""
+        f = math.radians(phi)
+        a = A + r_a * (math.cos(f) * e1 + math.sin(f) * out)
+        tau = -math.sin(f) * e1 + math.cos(f) * out          # (along the round end at a)
+        if side_b[0] == "line":
+            _k, q_, ub_, room = side_b
+            nb = np.cross(nrm, ub_)
+            den = float(tau @ nb)
+            if abs(den) < 1e-12:
+                return None
+            s = -float((a - q_) @ nb) / den
+            C = a + s * tau
+            rho = abs(s)
+            cands = [C + rho * ub_, C - rho * ub_]
+            b = max(cands, key=lambda x: float((x - q_) @ ub_))
+            along = float((b - q_) @ ub_)
+            if along <= 0 or along >= room - 0.25 * h:
+                return None
+        else:
+            _k, B, r_b, span_b = side_b
+            den = 2.0 * float(tau @ (a - B))
+            if abs(den) < 1e-12:
+                return None
+            s = (r_b ** 2 - float((a - B) @ (a - B))) / den
+            C = a + s * tau
+            rho = abs(s)
+            # (the cut circle meets the other end where the two circles cross: the crossing on the strip's way out)
+            d = float(np.linalg.norm(C - B))
+            if d <= 1e-12 or d > rho + r_b or d < abs(rho - r_b):
+                return None
+            x = (d * d + r_b * r_b - rho * rho) / (2 * d)
+            y = math.sqrt(max(r_b * r_b - x * x, 0.0))
+            ex = (C - B) / d
+            ey = np.cross(nrm, ex)
+            cands = [B + x * ex + y * ey, B + x * ex - y * ey]
+            b = max(cands, key=lambda z: float((z - q) @ out))
+            e1b = (q - B) / r_b
+            ang_b = math.degrees(math.atan2(float((b - B) @ out) / r_b, float((b - B) @ e1b) / r_b))
+            if ang_b <= 0 or ang_b > span_b - LIG_FAN_LEFT_DEG:
+                return None
+        va, vb = a - C, b - C
+        ang = math.atan2(float(np.linalg.norm(np.cross(va, vb))), float(va @ vb))
+        if rho <= 0 or ang >= math.pi - 1e-6:
+            return None
+        L = rho * ang
+        # the fan's area: the polygon p, round end to a, the cut to b, back along the other side to q
+        pts = [p, *[A + r_a * (math.cos(g) * e1 + math.sin(g) * out) for g in np.linspace(0.0, f, 12)[1:]]]
+        k_ = np.cross(va, vb)
+        k_ = k_ / max(float(np.linalg.norm(k_)), 1e-300)
+        for g in np.linspace(0.0, ang, 13)[1:]:
+            pts.append(C + math.cos(g) * va + math.sin(g) * np.cross(k_, va))
+        if side_b[0] == "circle":
+            _k, B, r_b, _sp = side_b
+            e1b = (q - B) / r_b
+            gb = math.atan2(float((b - B) @ out), float((b - B) @ e1b))
+            pts += [B + r_b * (math.cos(g) * e1b + math.sin(g) * out) for g in np.linspace(gb, 0.0, 12)[1:]]
+        else:
+            pts.append(q)
+        X = np.asarray(pts, dtype=float)
+        u2, v2 = out, np.cross(nrm, out)
+        xs, ys = (X - p) @ u2, (X - p) @ v2
+        area = 0.5 * abs(float(np.dot(xs, np.roll(ys, -1)) - np.dot(ys, np.roll(xs, -1))))
+        return a, C, b, L, area
+
+    target = LIG_FAN_CROSS * h
+    hi_deg = min(LIG_FAN_MAX_DEG, span_a - LIG_FAN_LEFT_DEG)
+    if hi_deg <= 5.0:
+        return None
+    lo_deg = 0.5
+    got_lo = cut(lo_deg)
+    if got_lo is None or got_lo[3] >= target:
+        return None                      # (wide already at the tangent point: the straight cut)
+    best = got_lo
+    got_hi = cut(hi_deg)
+    if got_hi is not None and got_hi[3] <= target:
+        best = got_hi
+    else:
+        for _i in range(40):
+            mid = 0.5 * (lo_deg + hi_deg)
+            g = cut(mid)
+            if g is not None and g[3] <= target:
+                lo_deg, best = mid, g
+            else:
+                hi_deg = mid
+    if best is got_lo:
+        return None
+    a, C, b, _L, area = best
+    return {"a": a, "c": C, "b": b, "area": area, "b_hole": side_b[0] == "circle"}
+
+
+def _arc_mid(C: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The middle of the circle arc (under a half circle) round C from a to b."""
+    va, vb = a - C, b - C
+    m = va + vb
+    return C + m / max(float(np.linalg.norm(m)), 1e-300) * float(np.linalg.norm(va))
 
 
 def _free_length(gmsh) -> float:
@@ -1532,4 +1786,5 @@ def _free_length(gmsh) -> float:
 
 
 __all__ = ["Plan", "plan", "rows_across", "mesh_curve", "mesh_strip", "imprint_slots", "imprint_cut_rings",
-           "imprint_ligaments", "ligament_cut", "STRIPS", "RINGS", "SLOTS", "CUT_RINGS", "LIGAMENTS"]
+           "imprint_ligaments", "ligament_cut", "fan_counts", "STRIPS", "RINGS", "SLOTS", "CUT_RINGS", "LIGAMENTS",
+           "LIG_FANS"]

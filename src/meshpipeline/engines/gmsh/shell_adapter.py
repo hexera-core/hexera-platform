@@ -6764,13 +6764,14 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
         grid_cells: set[int] = set()        # the cells SHMESH-41 cut faces into
         evened_curves: set[int] = set()     # SHMESH-51o47: the curves SHMESH-51o39/44/46 counted for a free cell
         hole_lines: list[dict] = []         # SHMESH-45c: one line per hole of a flat face, in the record
+        lig_fans: list[dict] = []           # SHMESH-173: the ligaments' fanned ends (their cuts' rows across)
         if (SF.LIGAMENTS and whole_clean and SQQ.IN_MODEL and kind != "triangles"
                 and structure not in ("free", "no_washers") and not _FEAT_OFF_NOW[0]):
             # SHMESH-167: a ligament (a hole's straight side beside a straight edge, closer than two sizes) is cut out
             # as a four-sided strip before any ring is planned: the strip step meshes it as rows, one count on both
             # sides (a ring drawn first left a sliver of field between itself and the edge)
             lig_made, lig_why = SF.imprint_ligaments(
-                gmsh, tag_of, {t: float(rows[k]["size_mm"]) / mm for t, k in tag_of.items()})
+                gmsh, tag_of, {t: float(rows[k]["size_mm"]) / mm for t, k in tag_of.items()}, fans_out=lig_fans)
             _LIG_WHY[0] = {"made": len(lig_made), "why": dict(lig_why)}
         if ST.WASHERS and kind != "triangles" and structure not in ("free", "no_washers"):
             mids_of = {m["id"]: m for m in record["mids"]}
@@ -7407,6 +7408,16 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                         cut_counts[int(c)] = int(k)
                         gmsh.model.mesh.setTransfiniteCurve(int(c), int(k) + 1)
             washer_curves = set(washer_curves) | set(cut_counts)
+        if lig_fans and in_model:
+            # SHMESH-173: a fanned ligament end's cut holds the strip's rows across it (the straight cut's count): the
+            # strip takes it through (as a cut ring's count), the field meets it node to node
+            fan_k = {c: k for c, k in SF.fan_counts(gmsh, lig_fans).items() if c not in cut_counts}
+            for c, k in fan_k.items():
+                cut_counts[int(c)] = int(k)
+                gmsh.model.mesh.setTransfiniteCurve(int(c), int(k) + 1)
+            washer_curves = set(washer_curves) | set(fan_k)
+            if _LIG_WHY[0]:
+                _LIG_WHY[0]["fan_cuts_held"] = len(fan_k)
         cut_ann = {int(x["annulus"]) for x in cut_rings}
         band_of: dict[int, ST.Band] = {}
         for bd in bands:
@@ -7592,6 +7603,11 @@ def _mesh_once_core(brep: Path, record: dict, owners: list[str], mm: float, log:
                                         if int(f_c) not in cut_ann and int(f_c) in set(clean_faces):
                                             feat_.hide.add(int(f_c))
                                             feat_.steps.setdefault(int(f_c), "beside a cut ring: meshed after it")
+                        for c_c, k_c in cut_counts.items():
+                            feat_.hold[c_c] = k_c
+                            feat_.exact.pop(c_c, None)
+                    elif feat_ is not None and cut_counts:
+                        # (SHMESH-173: the fanned ligament ends' cuts at their counts)
                         for c_c, k_c in cut_counts.items():
                             feat_.hold[c_c] = k_c
                             feat_.exact.pop(c_c, None)

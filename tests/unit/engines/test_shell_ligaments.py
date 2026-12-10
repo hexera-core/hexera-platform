@@ -40,7 +40,8 @@ def _slot(occ, x, y, w, L):
     return out
 
 
-def test_a_slot_beside_the_plates_edge_and_another_slot_gives_two_strips(gm):
+def test_a_slot_beside_the_plates_edge_and_another_slot_gives_two_strips(gm, monkeypatch):
+    monkeypatch.setattr(SF, "LIG_FANS", False)
     occ = gm.model.occ
     plate = occ.addRectangle(0, 0, 0, 100, 60)
     tools = _slot(occ, 9, 30, 10, 50) + _slot(occ, 22, 30, 10, 50)        # 4 mm from the edge, 3 mm apart
@@ -55,6 +56,80 @@ def test_a_slot_beside_the_plates_edge_and_another_slot_gives_two_strips(gm):
         assert len({abs(c) for _d, c in gm.model.getBoundary([(2, t)], oriented=False)}) == 4
     # the plate is still one piece with its strips: nothing lost
     assert abs(sum(gm.model.occ.getMass(2, t) for t in tag_of) - (6000.0 - 2 * (40 * 10 + np.pi * 25))) < 1e-6 * 6000
+
+
+def test_a_strip_runs_on_round_the_slot_ends_with_a_square_end(gm):
+    """SHMESH-173: the strips' ends fan round the slots' round ends (and on along the plate's edge), each end a
+    circle arc square to both sides, about LIG_FAN_CROSS sizes across."""
+    from meshpipeline.engines.gmsh import shell_quadqs as SQQ
+
+    occ = gm.model.occ
+    plate = occ.addRectangle(0, 0, 0, 100, 60)
+    tools = _slot(occ, 9, 30, 10, 50) + _slot(occ, 22, 30, 10, 50)        # 4 mm from the edge, 3 mm apart
+    occ.cut([(2, plate)], tools)
+    occ.synchronize()
+    tag_of = {int(t): 0 for _d, t in gm.model.getEntities(2)}
+    made, why = SF.imprint_ligaments(gm, tag_of, dict.fromkeys(tag_of, 5.0))
+    assert len(made) == 2 and why.get("fanned ends") == 4, why
+    for t in made:
+        sides = SQQ._strip_sides(gm, t)
+        assert sides is not None                    # (four clear corners)
+        assert gm.model.occ.getMass(2, t) > 3.0 * 40.0 + 5.0
+        ends = [s for s in sides[0] if len(s) == 1 and gm.model.getType(1, s[0][0]) == "Circle"]
+        assert len(ends) == 2
+        for side in ends:
+            c = side[0][0]
+            L = gm.model.occ.getMass(1, c)
+            assert 0.5 * 5.0 < L <= SF.LIG_FAN_CROSS * 5.0 + 1e-6
+            # square to both sides at both of its ends: the cut's tangent is across the curve it meets
+            for p in gm.model.getBoundary([(1, c)], oriented=False):
+                x = np.asarray(gm.model.getValue(0, abs(p[1]), []))
+                u = gm.model.getParametrization(1, c, x.tolist())
+                tc = np.asarray(gm.model.getDerivative(1, c, list(u)))
+                others = [abs(int(k)) for k in gm.model.getAdjacencies(0, abs(p[1]))[0] if abs(int(k)) != c]
+                for o in others:
+                    uo = gm.model.getParametrization(1, o, x.tolist())
+                    to = np.asarray(gm.model.getDerivative(1, o, list(uo)))
+                    cosang = abs(float(tc @ to)) / (np.linalg.norm(tc) * np.linalg.norm(to))
+                    assert cosang < 0.05, (c, o, cosang)
+    # nothing lost
+    assert abs(sum(gm.model.occ.getMass(2, t) for t in tag_of) - (6000.0 - 2 * (40 * 10 + np.pi * 25))) < 1e-6 * 6000
+
+
+@pytest.mark.parametrize("fade", [True, False])
+def test_a_strips_lines_across_run_straight_past_a_bent_end(gm, monkeypatch, fade):
+    """SHMESH-175: a strip 40 x 4 whose right end is an arc (a fanned ligament's end) - its lines across are straight
+    from 1.5 widths off that end on (the plain blend bent every one of them, fading down the strip)."""
+    from meshpipeline.engines.gmsh import shell_quadqs as SQQ
+
+    monkeypatch.setattr(SQQ, "STRIP_END_FADE", fade)
+    occ = gm.model.occ
+    p = [occ.addPoint(*xy, 0) for xy in ((0, 0), (40, 0), (40, 4), (0, 4))]
+    cen = occ.addPoint(37.9, 2, 0)                  # (the arc bulges 0.8 past x = 40)
+    cl = [occ.addLine(p[0], p[1]), occ.addCircleArc(p[1], cen, p[2]), occ.addLine(p[2], p[3]),
+          occ.addLine(p[3], p[0])]
+    t = occ.addPlaneSurface([occ.addCurveLoop(cl)])
+    occ.remove([(0, cen)])
+    occ.synchronize()
+    for c, k in zip(cl, (10, 2, 10, 2), strict=True):
+        gm.model.mesh.setTransfiniteCurve(c, k + 1)
+    gm.model.mesh.generate(1)
+
+    def n_of(c):
+        return len(gm.model.mesh.getElements(1, abs(int(c)))[1][0])
+
+    why: dict = {}
+    assert SQQ._grid_strip(gm, t, {}, why, n_of, lambda c: False), why
+    tags, X, _ = gm.model.mesh.getNodes(2, t, includeBoundary=False)
+    X = np.asarray(X).reshape(-1, 3)
+    assert len(X) == 9                              # (one row of inner nodes, 9 of them)
+    # every inner node sits on its line across: x a multiple of 4 (the bottom's and top's nodes)
+    off = np.abs(X[:, 0] - 4.0 * np.round(X[:, 0] / 4.0))
+    far = X[:, 0] < 40 - 1.5 * 4 - 1e-9
+    if fade:
+        assert float(off[far].max()) < 1e-6
+    else:
+        assert float(off[far].max()) > 0.2
 
 
 def test_a_round_hole_has_no_ligament(gm):
