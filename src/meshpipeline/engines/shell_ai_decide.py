@@ -313,6 +313,20 @@ def _placeholder(v) -> bool:
     return isinstance(v, (list, tuple)) and all(isinstance(x, (int, float)) and x == 0 for x in v)
 
 
+def _side(v) -> tuple[object, str]:
+    """may_resplit_side cleaned: a side 0-3, a point, "any" or "long" (None: the tool's default)."""
+    if v is None or v == "" or (isinstance(v, str) and v.strip().lower() in ("none", "null")):
+        return None, ""
+    if isinstance(v, str) and v.strip().lower() in ("any", "long"):
+        return v.strip().lower(), ""
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and float(v) == int(v) and 0 <= int(v) <= 3:
+        return int(v), ""
+    p = _vec3(v)
+    if p is not None and not _placeholder(p):
+        return p, ""
+    return None, "may_resplit_side must be a side 0-3, a point [x, y, z], \"any\" or \"long\""
+
+
 def validate(raw: dict, menu: dict, region, hole_labels: set[str]) -> tuple[dict, list[str]]:
     """The answer cleaned: {verdict, tool, args, box, reason, sure}, and every problem found (empty: usable)."""
     problems: list[str] = []
@@ -345,6 +359,21 @@ def validate(raw: dict, menu: dict, region, hole_labels: set[str]) -> tuple[dict
             continue
         v = args_in.get(name)
         t = str(a.get("type", ""))
+        if name == "may_resplit_side":
+            side, why = _side(v)
+            if why:
+                problems.append(why)
+            elif side is not None:
+                args[name] = side
+            continue
+        if t.startswith("bool"):
+            if v is None:
+                continue
+            if not isinstance(v, bool):
+                problems.append(f"{name} must be true or false")
+                continue
+            args[name] = v
+            continue
         if _placeholder(v) and ("None" in t or "default" in a):
             v = None                          # a zero or empty filled in for an optional field: its default
         if v is None:

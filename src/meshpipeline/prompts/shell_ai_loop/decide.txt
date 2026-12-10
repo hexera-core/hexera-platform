@@ -18,12 +18,14 @@ Your verdict, one of four:
 - "need_tool": a skilled person would fix it, but none of the tools can do it. Say in `wanted` the action you would want, in one line (for example "one row along this 5 mm strip, with the 42-node side re-split to match"). These decide which tools are built next. Do not pick a tool you expect to fail just to pick something.
 
 How to choose a tool:
-- remesh_rows needs an area whose edge is four-sided with equal element counts on opposite sides; the facts say whether the area is. If it is not, you may give a box: a rectangle on the surface (centre, u direction, half sizes in mm) that you judge would be four-sided with equal opposite sides, ending on clean mesh - for example along a strip between two CAD edges, or a panel between features. Keep a box on one face; do not cross a hole. You may widen, shrink or move the box from the one given.
+- Each tool and the arguments that make a choice carry a `use_when` line: when a skilled person reaches for it.
+- A narrow band between two feature lines (a fillet, a flange land, a band round a hole) with triangles or bent rows: strip_rows on it, the whole band at once. It may re-split one long side (may_resplit_side, default "long") so the rows come out plain.
+- remesh_rows needs a four-sided area; opposite sides may differ (it lays all-quad 2:1 / 3:1 steps). When the counts themselves force the triangles or knots, set may_resplit_side to the side whose count may change. If the area is not four-sided, you may give a box: a rectangle on the surface (centre, u direction, half sizes in mm) that you judge would be four-sided, ending on clean mesh - for example a panel between features. Do not cross a hole. You may widen, shrink or move the box from the one given.
 - A hole with broken or missing rings: set_hole_rings with the hole's label, 1 or 2 rings.
 - Mild unevenness with no triangles and no knots: smooth.
 - A tangle in an open area that is not four-sided: remesh_free at about the size of the good elements round it.
 - An area too big or with two different features in it: split_region along a line between them (two points on the surface, mm), and each half is worked on next.
-- An area that spans two faces across a kept line: the tools redo one face at a time; choose for the worse side, or say need_tool if both sides must be redone together.
+- An area that spans two faces across a kept line (a junction spot): set cross_features to true on the tool you choose; it redoes the area face part by face part and keeps the line as a mesh line, so both sides are fixed together. Without it the tool clips the area to one face.
 - The plan for the whole part, when given, says what matters most; follow it.
 - Earlier attempts on this area (if any) were undone for the reasons given; do not repeat a choice that failed for the same reason.
 

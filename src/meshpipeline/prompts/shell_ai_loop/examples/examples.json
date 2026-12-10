@@ -125,7 +125,7 @@
   "label": "bad",
   "what": "knotted area",
   "why": "a bunch of knots and bent rows in one spot",
-  "source": "r1_no164/la_cup_sk"
+  "source": "proof_runs/lv_flank_bs"
  },
  {
   "n": 17,
@@ -133,7 +133,7 @@
   "label": "bad",
   "what": "knotted area",
   "why": "a bunch of knots and bent rows in one spot",
-  "source": "r1_no164/s13_curved_beads"
+  "source": "r1_no164/s30_fan_strips"
  },
  {
   "n": 18,

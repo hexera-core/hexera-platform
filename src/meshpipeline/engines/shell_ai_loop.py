@@ -89,18 +89,42 @@ class ToolBox(Protocol):
     def region_from_box(self, mesh: ShellMesh, centre_xyz, u_dir, half_u_mm: float, half_v_mm: float) -> Any: ...
 
 
-#: tool arguments the code sets and the model is not offered: `corners` (from four_sided_area) and `cross_features`
-#: (off until the tools keep a feature line as a mesh line when they cross it)
-HIDDEN_ARGS = ("corners", "cross_features")
+#: tool arguments the code sets and the model is not offered: `corners` (from four_sided_area)
+HIDDEN_ARGS = ("corners",)
+
+#: one line per tool and per choice-making argument: when a skilled person reaches for it (the tools' own words say
+#: what it does; these say when)
+USE_WHEN: dict[str, str] = {
+    "remesh_rows": "a four-sided patch whose rows wander or hold triangles; opposite sides that differ by a few nodes "
+                   "are fine (it lays all-quad 2:1 / 3:1 steps)",
+    "strip_rows": "a narrow band between two feature lines (fillet, flange land, band round a hole) with triangles "
+                  "or bent rows: the whole band as plain rows along its length, in one go",
+    "remesh_free": "an area with no four sides and no strip shape, as the last resort",
+    "set_hole_rings": "a hole whose quad rings are broken, missing or hold triangles",
+    "split_region": "an area holding two things that each want their own treatment (two holes, a hole and a strip), "
+                    "so each half is worked on next",
+    "smooth": "rows that are right in count but wobbly or skewed",
+}
+ARG_USE_WHEN: dict[str, str] = {
+    "may_resplit_side": "when the side counts do not match and that is what forces the triangles or knots: name the "
+                        "side whose count may change (a point on it, or \"long\"); the change goes to the one row "
+                        "beyond it",
+    "cross_features": "true for a spot on a junction (the area spans faces across a kept line): the tool redoes it "
+                      "face part by face part and keeps the line as a mesh line, so both sides are fixed together",
+}
 
 
 def menu_of(tools: dict) -> dict:
-    """The model's menu from REGION_TOOLS: no runner, no code-set argument."""
+    """The model's menu from REGION_TOOLS: no runner, no code-set argument, and a line on when each is used."""
     out = {}
     for k, v in tools.items():
         spec = {kk: vv for kk, vv in v.items() if kk != "run"}
+        if k in USE_WHEN:
+            spec["use_when"] = USE_WHEN[k]
         if isinstance(spec.get("args"), dict):
-            spec["args"] = {a: x for a, x in spec["args"].items() if a not in HIDDEN_ARGS}
+            spec["args"] = {a: ({**x, "use_when": ARG_USE_WHEN[a]} if a in ARG_USE_WHEN and isinstance(x, dict)
+                                else x)
+                            for a, x in spec["args"].items() if a not in HIDDEN_ARGS}
         out[k] = spec
     return out
 
@@ -474,7 +498,7 @@ async def run(mesh: ShellMesh, cad, *, geometry: str, notes: str = "", settings:
             ev["area_note"] = area_note
         region_obj = tb.region_from_elements(area)
         extra_args: dict = {}
-        if dec.tool == "remesh_rows" and hasattr(tb, "four_sided"):
+        if dec.tool == "remesh_rows" and hasattr(tb, "four_sided") and not dec.args.get("cross_features"):
             # rows need a clean four-sided area: the tools helper finds it round the chosen one, with its corners
             fs_region, corners, fs_note = tb.four_sided(mesh, cad, area)
             if fs_region is not None:

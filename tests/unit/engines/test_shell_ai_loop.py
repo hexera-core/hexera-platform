@@ -231,3 +231,26 @@ def test_a_stalled_tool_is_stopped_and_undone():
 def test_a_guarded_tool_call_returns_the_tools_answer():
     got = L.guarded_apply(FakeTools(CLEAN), BAD, None, "remesh_free", {"region": frozenset({1})}, 20.0)
     assert got.ok and got.mesh.n_elements == CLEAN.n_elements
+
+
+def test_the_menu_offers_resplit_and_cross_features_with_when_to_use():
+    from types import SimpleNamespace
+
+    from meshpipeline.engines import shell_ai_decide as D
+    tools = {"remesh_rows": {"description": "rows", "run": None, "args": {
+        "region": {"type": "Region"}, "corners": {"type": "list[int] | None", "default": None},
+        "may_resplit_side": {"type": "int | [x, y, z] | \"any\" | \"long\" | None", "default": None},
+        "cross_features": {"type": "bool", "default": False}}}}
+    menu = L.menu_of(tools)
+    args = menu["remesh_rows"]["args"]
+    assert "corners" not in args and "use_when" in args["cross_features"] and "use_when" in args["may_resplit_side"]
+    assert menu["remesh_rows"]["use_when"]
+    reg = SimpleNamespace(half_u_mm=10.0, half_v_mm=5.0, centre=[0.0, 0.0, 0.0], four_sided=True)
+    for side, want in ((0, 0), (3, 3), ("long", "long"), ([1.0, 2.0, 3.0], [1.0, 2.0, 3.0])):
+        clean, problems = D.validate({"verdict": "fix", "tool": "remesh_rows", "reason": "x",
+                                      "args": {"may_resplit_side": side, "cross_features": True}}, menu, reg, set())
+        assert not problems and clean["args"] == {"may_resplit_side": want, "cross_features": True}
+    for bad in ({"may_resplit_side": 7}, {"may_resplit_side": "left"}, {"cross_features": "yes"}):
+        _c, problems = D.validate({"verdict": "fix", "tool": "remesh_rows", "reason": "x", "args": bad}, menu, reg,
+                                  set())
+        assert problems
