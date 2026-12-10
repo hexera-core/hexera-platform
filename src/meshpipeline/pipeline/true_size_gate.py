@@ -100,7 +100,7 @@ def _unit_that_fits(v: SizeVerdict, state: Mapping | None) -> str:
 def reason(v: SizeVerdict, state: Mapping | None = None) -> str:
     """The stop's words: both sizes, and the way on - the unit that fits (say it and run it again), else check the
     size on the part check and run it again. Never a dead end."""
-    said = (f"Your part was confirmed at {mm_words(v.confirmed_mm)}, but the mesh wall came out "
+    said = (f"Your part was confirmed at {mm_words(v.confirmed_mm)}, but the mesh came out "
             f"{mm_words(v.measured_mm)}")
     if v.status == "unit_factor" and v.factor:
         k = v.factor if v.factor >= 1 else 1.0 / v.factor

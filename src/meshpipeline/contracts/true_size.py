@@ -65,15 +65,26 @@ class SizeVerdict:
     factor: float | None = None
 
     @property
+    def flat_mid_surface(self) -> bool:
+        """The mesh is a flat sheet on the part's mid-surface: its thinnest side is under a hundredth of the part's
+        thinnest side (or a micrometre) while the part has a real thickness."""
+        c, m = sorted(self.confirmed_mm or ()), sorted(self.measured_mm or ())
+        if len(c) != 3 or len(m) != 3 or c[0] <= 0:
+            return False
+        return m[0] < max(0.01 * c[0], 1e-3)
+
+    @property
     def wrong(self) -> bool:
         return self.status in ("unit_factor", "mismatch")
 
-    def words(self, measured_as: str = "the mesh wall") -> str:
-        """'Your part: 1,200 x 1,350 x 110 mm; the mesh wall: 1,201 x 1,352 x 128 mm.'"""
+    def words(self, measured_as: str = "the mesh") -> str:
+        """'Your part: 1,200 x 1,350 x 110 mm; the mesh: 1,201 x 1,352 x 128 mm.' A shell mesh on the part's
+        mid-surface is flat - its thin side measures 0 - so it is not set beside the part ("the mesh wall: 0 x 508 x
+        1,219 mm" read as a broken mesh, c5 10 Dec): the part's own size, with its real thickness, is said alone."""
         parts = []
         if self.confirmed_mm:
             parts.append(f"Your part: {mm_words(self.confirmed_mm)}")
-        if self.measured_mm:
+        if self.measured_mm and not self.flat_mid_surface:
             parts.append(f"{measured_as}: {mm_words(self.measured_mm)}")
         if not parts:
             return ""

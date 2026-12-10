@@ -14,7 +14,7 @@
  * result through `onResult`; it does not open the viewer itself, which is what removed the old
  * stage <-> viewer cycle.
  */
-import { esc, fmtDur, mdBlock } from "../core/format.js";
+import { esc, fmtDur, mdBlock, plainName } from "../core/format.js";
 import * as chips from "../shell/chips.js";
 import { prettyText } from "../core/engineering_text.js";
 import { attemptsLabel, reasoningHeader } from "../core/events.js";
@@ -235,7 +235,7 @@ export const Stage = {
     // AN FEA PART has no detail level to show: its mesh is the rules-based recommended one
     const fea=b.purpose==='structural';
     let rows=ROWS.filter(([k])=>(b[k]||b[k+'_label'])&&!(fea&&k==='mesh_fidelity')).map(([k,l])=>
-      `<div class="rc-row"><div class="rc-k">${esc(l)}</div><div class="rc-v">${esc(b[k+'_label']||b[k])}</div></div>`).join('');
+      `<div class="rc-row"><div class="rc-k">${esc(l)}</div><div class="rc-v">${esc(k==='label'?plainName(b[k+'_label']||b[k],{strip:true}):(b[k+'_label']||b[k]))}</div></div>`).join('');
     // THE MESH ITSELF, in plain words (live walk 3 Dec: the FEA card said only "element order: 2" and the size and
     // count came after Proceed): the elements, the base and finest sizes and the planned count, from the plan the
     // server sends with the card (`b.mesh_plan`) - each row only when it is there, and redrawn when an ask changes it

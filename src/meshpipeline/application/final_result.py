@@ -782,7 +782,7 @@ def _mesh_size_line(fr: FinalResult) -> str:
         line += f" {w[0].upper()}{w[1:]}."
     ts = s.get("true_size") if isinstance(s.get("true_size"), Mapping) else None
     if ts and ts.get("words"):
-        # UNIT-7: "Your part: 1,200 x 1,350 x 110 mm; the mesh wall: 1,201 x 1,352 x 128 mm."
+        # UNIT-7: "Your part: 1,200 x 1,350 x 110 mm; the mesh: 1,201 x 1,352 x 128 mm."
         line += "\n" + str(ts["words"])
     wrap = s.get("wrap") if isinstance(s.get("wrap"), Mapping) else None
     # WRAP-told: when the wrapped-surface note carries the wrap's sentence, the size line does not say it twice

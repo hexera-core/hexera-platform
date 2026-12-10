@@ -8,7 +8,7 @@
 // Boundaries: reads and edits through api/endpoints only; it decides nothing - the server builds the rows from the
 // spec and checks every edit, and the card draws what it answers. Plain words, no tool names.
 import { editModelSpec, getModelSpec, readModelSpec } from "../api/endpoints.js";
-import { esc } from "../core/format.js";
+import { esc, plainName } from "../core/format.js";
 
 const attr = (s) => esc(s).replace(/"/g, "&quot;");
 
@@ -82,15 +82,16 @@ function groupsHtml(rows) {
     if (!g) { g = { key, target: r.target, rows: [] }; groups.push(g); }
     g.rows.push(r);
   }
+  // VER-mark24: an id-only name ("PART_1") is said as "Your part" (one) or "Part 1" (several)
   return groups.map((g) => `<div class="ms-group" data-row="${attr(g.rows[0].id)}">
-      <div class="ms-gname">${esc(g.target.name)}</div>${g.rows.map(rowHtml).join("")}</div>`).join("");
+      <div class="ms-gname">${esc(plainName(g.target.name, { alone: groups.length === 1 }))}</div>${g.rows.map(rowHtml).join("")}</div>`).join("");
 }
 
-function bodyHtml(b) {
+function bodyHtml(b, _i, all) {
   const t = b.treatment || "";
   const label = (k) => attr(`${b.name || b.id}: ${k}`);
   return `<div class="ms-body" data-id="${attr(b.id)}">
-      <div class="ms-name" title="${attr(b.id)}">${esc(b.name || b.id)}</div>
+      <div class="ms-name" title="${attr(b.id)}">${esc(plainName(b.name || b.id, { alone: !all || all.length === 1 }))}</div>
       <div class="ms-ctrls">
         <select class="ms-in gc-sel" data-k="treatment" aria-label="${label("mesh as")}">${options(TREATMENTS, t)}</select>
         ${t === "leave_out" ? "" : `<select class="ms-in gc-sel" data-k="material" aria-label="${label("material")}">${options(MATERIALS, b.material)}</select>`}

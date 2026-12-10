@@ -150,3 +150,12 @@ def test_two_steps_saying_the_same_place_give_each_sentence_once():
     assert got.count("its own size halved") == 1 and got.count("Not applied") == 1
     assert "(only 1 of its 2 faces is part of the shell surface, the other only an edge of it)" in got
     assert got.startswith("The spot you marked: its own size halved") and got.endswith("not only the spot you marked.")
+
+
+def test_a_shell_on_the_mid_surface_is_not_said_as_a_zero_thick_mesh():
+    """c5, 10 Dec: "Your part: 2.54 x 508 x 1,219 mm; the mesh wall: 0 x 508 x 1,219 mm."."""
+    from meshpipeline.contracts.true_size import SizeVerdict
+    flat = SizeVerdict("match", confirmed_mm=(2.54, 508.0, 1219.2), measured_mm=(0.0, 508.0, 1219.2))
+    assert flat.words() == "Your part: 2.54 x 508 x 1,219 mm."
+    solid = SizeVerdict("match", confirmed_mm=(31.0, 112.0, 143.0), measured_mm=(31.0, 112.0, 143.0))
+    assert solid.words() == "Your part: 31 x 112 x 143 mm; the mesh: 31 x 112 x 143 mm."

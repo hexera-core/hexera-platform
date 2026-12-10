@@ -46,3 +46,11 @@ def test_the_spot_size_is_said_across_as_its_row_says_it(live):
 def test_button_words_are_lowercase_mid_line_in_the_chat(live):
     got = _call(live, "saidOf", [{"label": "Flat 143 × 31 mm face", "ask": "coarser"}], "")
     assert got == "1. Flat 143 × 31 mm face: coarser here"
+
+
+def test_no_cad_or_internal_id_is_shown_as_a_name(live):
+    """c5, 10 Dec: "Confirmed: ID_1", "Case ID_1 Static stress FEA", "PART_1" in the Your model panel."""
+    got = live.evaluate("""(async () => { const f = await import('/static/js/core/format.js');
+      return [f.plainName('PART_1'), f.plainName('PART_2', {alone: false}), f.plainName('Bracket'),
+              f.plainName('ID_1 Static stress FEA', {strip: true}), f.realName('ID_1'), f.realName('Bracket v2')]; })()""")
+    assert got == ["Your part", "Part 2", "Bracket", "Static stress FEA", "", "Bracket v2"]
