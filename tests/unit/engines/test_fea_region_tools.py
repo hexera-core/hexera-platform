@@ -350,3 +350,30 @@ def test_the_wall_is_measured_where_it_was_marked(loaded, monkeypatch):
     monkeypatch.setattr(RT, "wall_thickness", lambda m, r: seen.append(r) or None)
     res = RT.apply_tool(mesh, cad, "n_through_wall", {"region": reg, "core": core, "n": 4})
     assert not res.ok and seen[0] == core and seen[-1] == reg            # the core first; the area only when none
+
+
+def test_a_coarser_ask_keeps_the_size_of_finer_faces_its_room_reaches(loaded):
+    """VER-mark28: faces the mesh holds finer than the marked one (a bolt hole beside the plate marked) keep their
+    own size under a coarser ask; plain faces as coarse as the marked one are not held."""
+    from meshpipeline.engines.fea_grading import node_sizes
+    mesh, _cad = loaded
+    ix = RT._Ix(mesh)
+    rows = np.array(sorted(RT.region_from_ball(mesh, np.array([0.006, 0.006, 0.006]), 0.008).elements))
+    core_rows = np.array(sorted(RT.region_from_ball(mesh, np.array([0.006, 0.006, 0.006]), 0.003).elements))
+    on_r = np.zeros(len(ix.X), bool)
+    on_r[ix.C[rows].ravel()] = True
+    core_pts = ix.X[np.unique(ix.C[core_rows].ravel())]
+    hs, _e = node_sizes(ix.X, ix.C)
+    tp, _hp = RT._kept_faces(ix, on_r, core_pts, hs)
+    assert tp is None                                     # the fixture's faces are all alike: none held
+    in_r = on_r[ix.T].all(axis=1)
+    core_set = {tuple(p) for p in np.round(core_pts, 12).tolist()}
+    touched = {int(t) for t, tri in zip(ix.tag[in_r].tolist(), ix.T[in_r].tolist())
+               if any(tuple(np.round(ix.X[n], 12).tolist()) in core_set for n in tri)}
+    other = [t for t in np.unique(ix.tag[in_r]).tolist() if t not in touched]
+    assert other, "the test needs a face in the room that was not marked"
+    hs2 = hs.copy()
+    fine = np.unique(ix.T[in_r & (ix.tag == other[0])].ravel())
+    hs2[fine] /= 3.0                                      # that face now held finer, as a feature would be
+    tp, hp = RT._kept_faces(ix, on_r, core_pts, hs2)
+    assert tp is not None and len(hp) and float(hp.max()) <= float(hs2[fine].max()) + 1e-12

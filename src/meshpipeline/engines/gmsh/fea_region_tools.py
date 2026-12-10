@@ -1072,6 +1072,38 @@ def _surface_capped(ix: _Ix, hs: np.ndarray) -> np.ndarray:
     return out
 
 
+def _kept_faces(ix: _Ix, on_r: np.ndarray, core_pts: np.ndarray | None, hs: np.ndarray):
+    """VER-mark28: a coarser ask coarsens the CAD faces it was marked on and the plain faces round them; a face its
+    room reaches that the mesh holds finer than the marked one (a bolt hole's bore beside the plate marked: a
+    feature the route refined) keeps its own size - (a tree of their surface nodes, their sizes) or
+    (None, None). Without it the room took the target too and a hole beside the mark lost its ring."""
+    from scipy.spatial import cKDTree
+    if core_pts is None or not len(core_pts) or not len(ix.T):
+        return None, None
+    tri_r = on_r[ix.T].all(axis=1)
+    rt = np.flatnonzero(tri_r)
+    if not len(rt):
+        return None, None
+    nodes = np.unique(ix.T[rt].ravel())
+    d, i = cKDTree(core_pts).query(ix.X[nodes])
+    on_core = np.zeros(len(ix.X), bool)
+    on_core[nodes[d <= 1e-12]] = True
+    marked = np.unique(ix.tag[rt[on_core[ix.T[rt]].any(axis=1)]])
+    if not len(marked):
+        return None, None
+    h_marked = float(np.median(hs[np.unique(ix.T[rt[np.isin(ix.tag[rt], marked)]].ravel())]))
+    finer = [t for t in np.unique(ix.tag[rt]).tolist() if t not in set(marked.tolist())
+             and float(np.median(hs[np.unique(ix.T[rt[ix.tag[rt] == t]].ravel())])) < h_marked / GROWTH]
+    keep = rt[np.isin(ix.tag[rt], finer)]
+    if not len(keep):
+        return None, None
+    pn = np.unique(ix.T[keep].ravel())
+    pn = pn[~on_core[pn]]
+    if not len(pn):
+        return None, None
+    return cKDTree(ix.X[pn]), hs[pn]
+
+
 def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray | None, mode: str) -> Callable:
     """The size wanted at any point of the region: from the kept elements' own size at the region's edge, growing
     by GROWTH per layer, to `target` at the core ("finer": never coarser than either; "coarser": up to the target;
@@ -1100,6 +1132,7 @@ def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray
     rn = np.flatnonzero(on_r)
     to = cKDTree(ix.X[rn])
     ho = hs[rn]
+    tp, hp = _kept_faces(ix, on_r, core_pts, hs) if mode == "coarser" else (None, None)
 
     def old(P: np.ndarray) -> np.ndarray:
         d, i = to.query(P, k=min(6, len(rn)))
@@ -1127,6 +1160,9 @@ def _sizing(ix: _Ix, sel: np.ndarray, target: float | None, core_pts: np.ndarray
         if tb is not None:
             db, ib = tb.query(P)
             h = np.minimum(h, hb[ib] + g * db)  # graded from the kept elements round it
+        if tp is not None:
+            dp, ip = tp.query(P)
+            h = np.minimum(h, hp[ip] + g * dp)  # the faces not marked keep their own size, graded from them
         return np.maximum(h, 1e-9)
 
     return size
