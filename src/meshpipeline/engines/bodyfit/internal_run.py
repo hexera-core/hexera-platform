@@ -551,7 +551,13 @@ def cube_share(ws: Path, q: dict, record: dict, entry: dict | None) -> dict:
     from meshpipeline.engines.bodyfit import hexcore_block as HB
     core = record.get("hexcore")
     if not core:
-        return {}
+        # c07 (10 Dec): no cubes planned inside - the census still goes with the result, so the engine line names what
+        # was built ("wall-layer prisms and tetrahedra (no cube core in this mesh)"), never "Hex core (... cube core)"
+        try:
+            cen = CC.census(q)
+        except Exception:  # noqa: BLE001 - no census: the result's line falls back to the plan's words
+            cen = {}
+        return {"cell_census": cen, "cell_census_layered": True} if cen else {}
     out: dict = {"cell_census": CC.census(q), "cell_census_layered": True}
     try:
         from meshpipeline.engines.cfd_cell_measures import kind_volume_shares

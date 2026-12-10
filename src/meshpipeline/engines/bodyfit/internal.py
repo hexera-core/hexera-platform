@@ -357,6 +357,12 @@ def write_solid_boundary(ws: Path, wall_name: str) -> bool:
 RULE_STAGING_CLOCK = "INT-tmp21"
 
 
+#: c07 (10 Dec): said when the user named the hex core on a flow inside a part, where it builds no cube core yet
+NO_CUBES_INSIDE = ("You asked for the hex core. Inside a part it does not build a cube core yet, so this mesh is "
+                   "wall-layer prisms with tetrahedra filling the middle.")
+NO_CUBES_REMARK = "bodyfit_no_cubes_inside"
+
+
 def engine_named(state) -> bool:
     """Whether the engine may NOT be switched on its own (the user named the hex core): nothing else meshes after it.
     False when it cannot be read."""
@@ -1021,6 +1027,12 @@ def plan_case(ws: Path, state, rec: dict, fluid: dict) -> dict | None:
         record_remark(ws, said_c[:1].upper() + said_c[1:] + ".", by=CLEARANCE_REMARK)
     else:
         drop_remark(ws, by=CLEARANCE_REMARK)
+    # c07 (10 Dec): the user named the hex core, and inside a part it builds no cube core yet - said plainly, once
+    from meshpipeline.engines.bodyfit import hexcore as HX_I
+    if engine_named(state) and not HX_I.internal_cubes_on(plan):
+        record_remark(ws, NO_CUBES_INSIDE, by=NO_CUBES_REMARK)
+    else:
+        drop_remark(ws, by=NO_CUBES_REMARK)
     # VER-mark10 built: a thinner first layer asked at a mark - the layers rebuilt there (mark_sizing.layer_marks)
     from meshpipeline.engines.bodyfit import mark_sizing as MKS_L
     lay_marks = MKS_L.layer_marks(ws, plan.get("first_m"))
