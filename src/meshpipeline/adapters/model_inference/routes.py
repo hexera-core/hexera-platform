@@ -17,6 +17,7 @@ def _collect() -> dict[str, ModelRoute]:
     import meshpipeline.agents.builder.settings as bcfg
     import meshpipeline.agents.intake.settings as icfg
     import meshpipeline.agents.reviewer.settings as rcfg
+    import meshpipeline.engines.shell_ai_settings as aicfg
     import meshpipeline.engines.snappy.settings as pcfg
 
     routes = (
@@ -25,6 +26,7 @@ def _collect() -> dict[str, ModelRoute]:
         rcfg.VISUAL_REVIEWER_ROUTE,
         icfg.INTAKE_ROUTE,
         scfg.SUMMARIZER_ROUTE,
+        aicfg.SHELL_FIXER_ROUTE,
     )
     return {r.role: r for r in routes}
 

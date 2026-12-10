@@ -4052,19 +4052,22 @@ def outer_end(started: float, base_s: float, cap_s: float, folder: Path | str) -
 
 
 def run_following(argv: list[str], *, base_s: float, cap_s: float, folder: Path | str,
-                  env: dict | None = None, poll_s: float = 2.0):
+                  env: dict | None = None, poll_s: float = 2.0, after_s: float = 0.0):
     """SHMESH-21e: a shell run in its own process, stopped at outer_end - its usual stop, moved out when the shell
     mesh's limit follows its work, never past the hard cap: the runner's stop never cuts below the mesh's own limit.
     Returns (the finished process's CompletedProcess, the seconds it was allowed); past the stop, the process is
     killed and subprocess.TimeoutExpired raised with `timeout` the seconds it was allowed. `env`: the whole
     environment the run gets (the caller forwards its own), the two stops added (run_env); None: this process's
     environment as it is, no stops told (the shell mesh's own limit only). While it runs, what it notes of its steps
-    and its mesh so far is reported at every look (engines/shell_progress.Relay)."""
+    and its mesh so far is reported at every look (engines/shell_progress.Relay). `after_s` (AILOOP-11): room past
+    the hard cap for work after the mesh that keeps its own clock (the AI fix loop) - the run is not told it, so the
+    shell mesh keeps exactly the stops it had, and only the outer stop moves (as far as that work's clock asks)."""
     import subprocess
 
     from meshpipeline.engines.shell_progress import Relay
 
     started = time.time()
+    outer_cap = max(base_s, cap_s) + max(0.0, float(after_s))
     for p in clock_files(folder):
         try:
             p.unlink()                          # (a clock left by an earlier run says nothing of this one)
@@ -4074,7 +4077,7 @@ def run_following(argv: list[str], *, base_s: float, cap_s: float, folder: Path 
     relay = Relay(folder)
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=full)
     while True:
-        end = outer_end(started, base_s, cap_s, folder)
+        end = outer_end(started, base_s, outer_cap, folder)
         wait = min(poll_s, end - time.time())
         try:
             out, err = proc.communicate(timeout=max(0.01, wait))

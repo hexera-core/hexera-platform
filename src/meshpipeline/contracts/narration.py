@@ -74,6 +74,8 @@ STAGES: dict[str, tuple[str, str]] = {
     "shell_quality": ("check",   "Improving the elements"),
     "shell_local":   ("machine", "Meshing on this machine"),
     "shell_thick":   ("fill",    "Finishing the thick regions as solid elements"),
+    # AILOOP-11: the AI tidy of the finished shell (engines/shell_ai_loop): "Looking at 12 areas", "Area 4 of 12: ..."
+    "shell_tidy":    ("check",   "Tidying the mesh"),
 }
 #: A stage key this table does not know still narrates - as plain meshing, never as its raw label.
 UNKNOWN_STAGE = ("fill", "Meshing your part")

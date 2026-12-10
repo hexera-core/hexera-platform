@@ -26,7 +26,7 @@ def test_no_registered_model_role_owns_the_terminal_response():
 def test_the_registered_roles_are_exactly_the_live_model_callers():
     from meshpipeline.adapters.model_inference.routes import all_routes
     assert sorted(all_routes()) == [
-        "builder", "intake", "planner", "summarizer", "visual_reviewer",
+        "builder", "intake", "planner", "shell_fixer", "summarizer", "visual_reviewer",
     ]
 
 

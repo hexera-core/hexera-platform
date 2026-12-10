@@ -128,7 +128,7 @@ REMOVED: dict[str, str] = {
 }
 
 
-#: THE route matrix. Five roles, twelve settings each: sixty explicit names, declared here and
+#: THE route matrix. Six roles, twelve settings each: seventy-two explicit names, declared here and
 #: nowhere else. settings/routes.py used to build these names with f"{prefix}_{suffix}", which
 #: meant the supported configuration surface existed only as a formula: nothing could list it,
 #: the template could not carry it, and a typo in an operator's .env was indistinguishable from a
@@ -162,6 +162,10 @@ ROUTE_MATRIX: list[tuple[str, str, str, str, str, str, str, str, str, str]] = [
      "60.0",   "2", "2.0",  "15.0",  "24", "10.0"),
     ("planner",    "PLANNER",           "openai",    "gpt-5.6-terra",
      "1800.0", "3", "15.0", "120.0", "16", "30.0"),
+    # AILOOP-11: the shell AI fix loop's eyes (engines/shell_ai_decide), its own role so it can be
+    # pointed at another model without moving the visual reviewer. Shares terra's domain, so 16.
+    ("shell_fixer", "SHELL_FIXER",      "openai",    "gpt-5.6-terra",
+     "300.0",  "2", "5.0",  "60.0",  "16", "30.0"),
 ]
 
 #: suffix -> (kind, help). The per-route default comes from ROUTE_MATRIX; everything else about
@@ -266,7 +270,7 @@ def retired_present(environ) -> list[tuple[str, str]]:
 
 
 INVENTORY: list[Group] = [
-    Group("LLM: OpenAI (every role)", note="A real key is the one thing you must set for a live job: all five shipped routes resolve to the openai provider.", vars=[
+    Group("LLM: OpenAI (every role)", note="A real key is the one thing you must set for a live job: all six shipped routes resolve to the openai provider.", vars=[
         EnvVar("OPENAI_API_KEY", "", required=True, secret=True, help="real key from platform.openai.com"),
         EnvVar("OPENAI_BASE_URL", "https://api.openai.com/v1", help="override only to reach an OpenAI-compatible gateway"),
     ]),
@@ -281,6 +285,7 @@ INVENTORY: list[Group] = [
         EnvVar("VISUAL_REVIEWER_EFFORT", "medium", help="the same for the visual reviewer"),
         EnvVar("SEARCH_SUMMARIZER_EFFORT", "low", help="the same for the search summarizer"),
         EnvVar("PLANNER_EFFORT", "high", help="the same for the planner"),
+        EnvVar("SHELL_FIXER_EFFORT", "medium", help="the same for the shell AI fix loop (SHELL_FIXER_PROVIDER=anthropic, SHELL_FIXER_MODEL=claude-opus-5-5)"),
     ]),
     Group("LLM: DeepSeek (supported, unused by the shipped routes)", note="Selectable, not selected: point a role's *_PROVIDER at deepseek and this key becomes required. Leave it blank if none is.", vars=[
         EnvVar("DEEPSEEK_API_KEY", "", secret=True, help="required only when a route resolves to the deepseek provider"),
@@ -697,6 +702,12 @@ INVENTORY: list[Group] = [
         EnvVar("LAYER_CAVEAT_PATCH_MIN_THICKNESS_PCT", "10", kind="int",
                help="per-wall-patch thickness floor for caveated delivery: one effectively "
                     "bare wall patch keeps the failure a failure"),
+    ]),
+
+    Group("Shell AI fix", note="The AI tidy of a finished shell mesh (engines/shell_ai_loop.py, AILOOP-11): areas with triangles, knots, size jumps or holes without rings are looked at by the shell_fixer model route, redone one at a time and kept only when they measure and look better. Off by default. When on, shell and surface runs are made on the worker (the mesh job holds no model key).", vars=[
+        EnvVar("SHELL_AI_FIX", "off", help="off | on: tidy every finished shell mesh with the AI fix loop before its files are written"),
+        EnvVar("SHELL_AI_FIX_MAX_SECONDS", "600", kind="int", help="the most one run's tidy may take, seconds; counted apart from the shell mesh's own time (the run's stop moves out by it)"),
+        EnvVar("SHELL_AI_FIX_MAX_CALLS", "60", kind="int", help="the most model calls one run's tidy may make (answers replayed from the decision record are free)"),
     ]),
 
     Group("Verdict", note="Who decides pass, delivered with concerns or fail. Off by default while the measured-limits verdict runs in shadow beside the review-led one; the rules are docs/RULES.md VER-1..4.", vars=[

@@ -119,6 +119,9 @@ def words(rec: dict) -> str:
     passes = ((rec.get("quality") or {}).get("quality_passes") or {}).get("words")
     if passes:
         said += f" {passes}"              # SHMESH-100: what the extra quality passes did with the time left
+    tidy = (rec.get("ai_loop") or {}).get("words") or []
+    if tidy:
+        said += " " + " ".join(str(w) for w in tidy)      # AILOOP-11: what the AI tidy did, in one or two lines
     if rec.get("plates_left_out"):
         said += f" {rec['plates_left_out']}"      # SHELL-26
     from meshpipeline.engines.shell_plan import count_words
@@ -1048,9 +1051,10 @@ def run(workspace: Path | str, step: Path | str, *, mm_per_unit: float, source: 
                     again = sa.mesh_run(out, mm_per_unit=mm_per_unit, target=target, requirements=requirements)
                 mesh, applied = again
             rec["mesh_s"] = round(time.time() - t1, 1)
-            # AILOOP-8 HOOK POINT (off: engines/shell_ai_loop.HOOK_ON is False): the AI fix loop on the finished shell
+            # AILOOP-8 / AILOOP-11: the AI fix loop on the finished shell, when SHELL_AI_FIX is on (off: the mesh as
+            # made, nothing else done); the quality record is measured again on a tidied mesh
             from meshpipeline.engines import shell_ai_loop as AIL
-            mesh = AIL.after_mesh(mesh, out, requirements, rec)
+            mesh = AIL.after_mesh(mesh, out, requirements, rec, applied=applied if isinstance(applied, dict) else None)
             if spec is not None:
                 # NOTE-spec1: a thickness the user's model gives a body is its wall in every file (after the AI tidy,
                 # so the elements it remade carry the said wall too)

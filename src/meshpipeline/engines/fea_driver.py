@@ -899,6 +899,10 @@ async def shell_pass(ws: Path, state, *, job_id: str, run=None, target: dict | N
     step = staged_solid(ws)
     limit, cap = shell_run_limits(run)
     kept = await asyncio.to_thread(fetch_kept_shell, ws, state, step)
+    if kind == "shell":
+        # AILOOP-11: the job and its owner, for the AI fix loop's decision record (written only while it is on)
+        from meshpipeline.engines import shell_ai_fix
+        shell_ai_fix.hand_over(ws, job_id=job_id, owner=str((state or {}).get("user_id") or ""))
     try:
         argv = [sys.executable, "-m", mod.__name__, str(ws), str(step), "staged"]
         if kind == "shell" and target and int(target.get("elements") or 0) > 0:

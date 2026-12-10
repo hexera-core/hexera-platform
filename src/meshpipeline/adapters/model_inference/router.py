@@ -208,6 +208,13 @@ async def call_reviewer_with_tools(messages: Conversation, tools: list[ToolDefin
                                job_id, user_id, parallel_tool_calls, on_reasoning=on_reasoning)
 
 
+async def call_shell_fixer(messages: Conversation, tools: list[ToolDefinition],
+                           job_id: str = "", user_id: str = "") -> ModelRoundResult:
+    """AILOOP-11: one round of the shell AI fix loop (pictures in, one tool call out) on its own route."""
+    import meshpipeline.engines.shell_ai_settings as aicfg
+    return await _run_reviewer(aicfg.SHELL_FIXER_ROUTE, "ShellFixer", messages, tools, job_id, user_id)
+
+
 # intake (non-streaming)
 async def _run_chat(route, label, messages: Conversation, job_id: str,
                     user_id: str, tools: list[ToolDefinition] | None = None,

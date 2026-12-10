@@ -101,6 +101,8 @@ def _route_model(step: str) -> str:
         from meshpipeline.agents.intake.settings import INTAKE_ROUTE as route
     elif step == "reviewer":
         from meshpipeline.agents.reviewer.settings import VISUAL_REVIEWER_ROUTE as route
+    elif step == "shell_fixer":
+        from meshpipeline.engines.shell_ai_settings import SHELL_FIXER_ROUTE as route
     else:
         return ""
     return f"{route.primary.provider}:{route.primary.model}"

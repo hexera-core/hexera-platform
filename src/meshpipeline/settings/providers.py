@@ -75,6 +75,7 @@ VISUAL_REVIEWER_EFFORT: str = _effort(
 SEARCH_SUMMARIZER_EFFORT: str = _effort(
     "SEARCH_SUMMARIZER_EFFORT", optional_env("SEARCH_SUMMARIZER_EFFORT", "low"))
 PLANNER_EFFORT: str = _effort("PLANNER_EFFORT", optional_env("PLANNER_EFFORT", "high"))
+SHELL_FIXER_EFFORT: str = _effort("SHELL_FIXER_EFFORT", optional_env("SHELL_FIXER_EFFORT", "medium"))
 
 DEEPINFRA_CALL_TIMEOUT: int      = int(optional_env("DEEPINFRA_CALL_TIMEOUT",      "1800"))
 DEEPINFRA_CONNECT_TIMEOUT: float = float(optional_env("DEEPINFRA_CONNECT_TIMEOUT", "15"))

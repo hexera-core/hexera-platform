@@ -1,6 +1,6 @@
 # Responsibility: AILOOP-3 and AILOOP-4 - ask the vision model what to do with one flagged region (verdict, tool, arguments, box, reason), and, after an edit, whether the area looks better; validate every answer and fall back to a code choice when it is unusable.
 # Owns: the decide/judge prompts' assembly (prompts/shell_ai_loop/*.txt), the function schemas built from the region tool menu, the key line that names geometry, region, tool list and prompt versions, the answer's validation and the code fallback.
-# Boundaries: calls the model ONLY through the product's visual reviewer route (contracts/model_inference.call_reviewer_with_tools), so the installed router's decision cache (contracts/decision_cache) records and replays every round; never raises - a model that is down or answers nonsense gives the fallback.
+# Boundaries: calls the model ONLY through the product's shell_fixer route (contracts/model_inference.call_shell_fixer), so the installed router's decision cache (contracts/decision_cache) records and replays every round; never raises - a model that is down or answers nonsense gives the fallback.
 # Collaborates with: engines/shell_ai_loop (drives it), engines/shell_ai_find (the facts), engines/shell_ai_pictures (the pictures), engines/gmsh/shell_region_tools (REGION_TOOLS, the menu).
 """AILOOP-3 / AILOOP-4: THE MODEL'S CHOICE AND ITS SECOND LOOK.
 
@@ -488,8 +488,10 @@ def decide_messages(*, region, summary_words: str, holes: list, notes: str, hist
 
 
 def _default_call() -> Call:
+    # AILOOP-11: the loop's own route (ROUTE_MATRIX "shell_fixer"), through the installed router and its decision
+    # cache
     from meshpipeline.contracts import model_inference as llm_router
-    return llm_router.call_reviewer_with_tools
+    return llm_router.call_shell_fixer
 
 
 async def decide(*, region, summary_words: str, holes: list, notes: str, history: list[dict], close_png: bytes,

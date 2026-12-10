@@ -385,6 +385,15 @@ class CachingModelRouter:
             parallel_tool_calls=parallel_tool_calls, on_reasoning=on_reasoning),
             messages=messages, tools=tools, tool_choice="auto", job_id=job_id, user_id=user_id)
 
+    async def call_shell_fixer(self, messages, tools, job_id="", user_id=""):
+        # AILOOP-11: kept and replayed like the reviewer's rounds, so the same file and mesh get the same tidy
+        inner = getattr(self._inner, "call_shell_fixer", None)
+        if inner is None:
+            raise ToolsUnsupported("the wrapped router has no shell_fixer call kind")
+        return await self._round("shell_fixer", lambda: inner(
+            messages=messages, tools=tools, job_id=job_id, user_id=user_id),
+            messages=messages, tools=tools, tool_choice="auto", job_id=job_id, user_id=user_id)
+
     async def call_repair_review_model(self, messages, job_id="", name="RepairReview", *,
                                        tools=None, user_id=""):
         if tools is None and not user_id:

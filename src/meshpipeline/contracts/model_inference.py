@@ -276,6 +276,11 @@ def set_model_router(router: ModelRouter) -> None:
     _router = router
 
 
+def router_installed() -> bool:
+    """Whether this process has a model router (a run's own process may have none: it then asks no model)."""
+    return _router is not None
+
+
 def _r() -> ModelRouter:
     if _router is None:
         raise ModelInferenceError(
@@ -362,6 +367,19 @@ async def call_reviewer_with_tools(
 
 async def call_summarizer_model(messages: Conversation, job_id: str = "") -> ModelRoundResult:
     return await _r().call_summarizer_model(messages=messages, job_id=job_id)
+
+
+async def call_shell_fixer(
+    messages: Conversation, tools: list[ToolDefinition], job_id: str = "", user_id: str = "",
+) -> ModelRoundResult:
+    """AILOOP-11: one round of the shell AI fix loop on its own route (ROUTE_MATRIX "shell_fixer"). Optional for a
+    router, as call_repair_v4_propose is: one written before it raises ToolsUnsupported (the loop then stops and
+    the mesh is delivered as it stands)."""
+    call = getattr(_r(), "call_shell_fixer", None)
+    if call is None:
+        raise ToolsUnsupported("the installed router has no shell_fixer call kind")
+    result: ModelRoundResult = await call(messages=messages, tools=tools, job_id=job_id, user_id=user_id)
+    return result
 
 
 async def call_repair_v4_propose(

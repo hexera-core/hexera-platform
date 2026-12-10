@@ -121,8 +121,9 @@ def test_budget_defaults_come_from_the_routes():
 # workers, and a call that misses its queue deadline fails its job as OVERLOAD (no route has a
 # standby), so lost capacity is lost jobs.
 SHIPPED_DOMAINS: list[tuple[str, int, list[str], str]] = [
-    ("openai:default:gpt-5.6-terra", 16, ["builder", "planner", "visual_reviewer"],
-     "builder+planner's 8 on GLM-5.2 plus visual_reviewer's own 8 on Qwen-Thinking"),
+    ("openai:default:gpt-5.6-terra", 16, ["builder", "planner", "shell_fixer", "visual_reviewer"],
+     "builder+planner's 8 on GLM-5.2 plus visual_reviewer's own 8 on Qwen-Thinking (shell_fixer, AILOOP-11, "
+     "shares the pool)"),
     ("openai:default:gpt-5.6-luna", 24, ["intake", "summarizer"],
      "intake's 16 on v4-pro plus the summarizer's 8 on v4-flash"),
 ]
