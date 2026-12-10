@@ -440,8 +440,25 @@ SPEC = EngineSpec(
             M("bodyfit_report.json"),
             M("bodyfit_plan.json"),
         ),
-        must_contain=("*/polyMesh/points", "*/polyMesh/faces",
-                      "*/polyMesh/owner", "*/polyMesh/neighbour"),
+        # WHAT A BODY-FITTED CASE HAS TO HAVE INSIDE IT. The member list is about paths and
+        # cannot see content: `constant` and `system` both existed on job b8f09ae9 and the
+        # bundle still had no mesh in it, 1.99 GB of sidecars and a decimated surface.
+        #
+        # TWO STARS AND NOT ONE, which is the whole point of the pattern. `fnmatch` is not
+        # pathlib: its `*` crosses `/`, so a single-star `*/polyMesh/points` is satisfied by
+        # `constant/polyMesh/points` with `*` standing for `constant` - the ROOT BACKGROUND
+        # BLOCK, which on this chain is blockMesh's coarse unsnapped box and is not a
+        # deliverable mesh at all. Two stars require a region between them, which is where
+        # this engine's cells actually live (`constant/<region>/polyMesh`), and it is the only
+        # place they can live here: this deliverable declares no `processor*` member and the
+        # runner drops the decomposed copy once every region is merged, so a bodyfit bundle is
+        # always a merged one.
+        #
+        # The sibling cfmesh_conjugate route keeps the single star ON PURPOSE and must: it
+        # delivers DECOMPOSED as well, and that path satisfies the rule from
+        # `processor*/constant/<region>/polyMesh`. Same pattern, different deliverable.
+        must_contain=("*/*/polyMesh/points", "*/*/polyMesh/faces",
+                      "*/*/polyMesh/owner", "*/*/polyMesh/neighbour"),
     ),
     downstream=DownstreamTarget(
         solvers=("chtMultiRegionSimpleFoam (steady conjugate heat transfer)",),
