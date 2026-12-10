@@ -339,6 +339,24 @@ def view(session: Any) -> dict:
         return {"status": "none"}
 
 
+#: NOTE-spec16: once Proceed is pressed (the plan approved, the words marked for the run, or the run made) the panel
+#: asks nothing more
+RULE_NO_ASK_AFTER_GO = "NOTE-spec16"
+
+
+def proceeded(session: Any, record: Mapping | None = None) -> bool:
+    """Whether the user already pressed Proceed (or said go): the run exists, its words were marked for it, or the
+    plan's approval was given. Pure; never raises."""
+    try:
+        if getattr(session, "job_id", None) is not None or (record or {}).get("for_run"):
+            return True
+        approval = ((getattr(session, "intake_gate", None) or {}).get("approval") or {})
+        from meshpipeline.agents.intake import approval as ap
+        return str(approval.get("status") or "") in (ap.APPROVED, ap.DISPATCHED)
+    except Exception:  # noqa: BLE001 - unknown: asked as before
+        return False
+
+
 def read_now(session: Any, *, owner_id: str = "", use_model: bool | None = None) -> dict:
     """Read the user's words as they stand into the spec (the model once per change of the words or the facts), drop
     the edits the newer words overtook (NOTE-spec3), keep it, and answer the panel - with `ask`: the one question, the
@@ -358,9 +376,14 @@ def read_now(session: Any, *, owner_id: str = "", use_model: bool | None = None)
         record = load(sid)
         if record.get("key") == key:
             return _view(record, facts, status="ready")
+        went = proceeded(session, record)
         record, ask = _read_into(sid, record, words, facts, key, route=route,
                                  owner_id=owner_id or str(getattr(session, "owner_id", "")), use_model=use_model)
         out = _view(record, facts, status="ready")
+        if ask and went:
+            # NOTE-spec16: nothing asks a question once Proceed was pressed - the run goes on what it has
+            logger.info("model spec: a question after Proceed not asked (%s) - session=%s", RULE_NO_ASK_AFTER_GO, sid)
+            ask = ""
         return {**out, **({"ask": ask} if ask else {})}
     except Exception as exc:  # noqa: BLE001 - nothing read; the panel shows what it had
         logger.warning("model spec: the words were not read (%s: %s) - session=%s", type(exc).__name__,

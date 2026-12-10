@@ -133,6 +133,9 @@ SYSTEM = (
     "pleasantries and filler. Keep numbers and units exactly as written.\n"
     "A named face, hole, edge, bend or weld you cannot find in the FACTS is never \"not_possible\": give the row its "
     "setting if one fits, status \"next_best\", about.ids [], and ask the user to click it in `question`.\n"
+    "Words sent with faces picked are about those faces: they are found - never ask about them. \"Finer\" or "
+    "\"coarser\" with no number is a complete ask (we choose the size): `question` never asks for a size, a count or "
+    "any number.\n"
     "Mesh asks are settings, not \"not_possible\": an element size (overall or \"elsewhere\" -> options.global_size_mm; "
     "for one body -> bodies.<id>.size_mm), \"at least N elements through the thickness/wall\" -> "
     "options.wall_elements, \"N elements across\" a bend, fillet, radius or slot -> options.elements_across, \"N cells "
@@ -530,8 +533,11 @@ async def read(items: Sequence[Mapping], facts: Mapping, *, ask: Ask | None = No
     rows = placed(rows)
     bodies = sorted(_ids_of(facts)[0])
     spec = MS.fold(rows, bodies=bodies)
-    unplaced = [r for r in rows if r["about"]["kind"] in ("part", "feature", "face") and not r["about"]["ids"]]
-    question = next((a["question"] for a in done if a["question"]), "")
+    texts = [str(w.get("text") or "") for w in items]
+    # NOTE-spec16: words sent with a click are placed by the click - nothing about them is asked
+    unplaced = [r for r in rows if r["about"]["kind"] in ("part", "feature", "face") and not r["about"]["ids"]
+                and not _clicked(r, items, texts)]
+    question = question_kept(next((a["question"] for a in done if a["question"]), ""), unplaced, items)
     if not question and unplaced:
         question = f"Which part is “{unplaced[0]['about']['name'] or unplaced[0]['point']}”? Click it on the model."
     spec.update(brief=rows, question=question[:240], by="model",
@@ -541,6 +547,44 @@ async def read(items: Sequence[Mapping], facts: Mapping, *, ask: Ask | None = No
         spec["by_why"] = "; ".join(whys)
     spec["read_counts"] = {**counts, "sections": len(sections), "answered": len(done)}
     return spec
+
+
+#: NOTE-spec16: THE ONE QUESTION ASKS ONLY WHERE A PLACE IS. A place asked finer or coarser with no number is a whole ask
+#: (the run picks the size and says it), so a question never asks for a size, a count or any number; words sent with
+#: a click are placed by it, so a question never asks to click (or size) a face the user picked (dev, 10 Dec: "make
+#: this face finer" with Face 44 picked, then "idk u decide, js make it finer" - asked twice, and again after
+#: Proceed, "Please click Face 44 and specify its target element size")
+RULE_QUESTION = "NOTE-spec16"
+_ASKS_NUMBER = re.compile(r"\b(?:sizes?|mm|millimet\w*|counts?|how (?:fine|coarse|small|big|large|many)|numbers?|"
+                          r"values?|targets?|spacing|resolution|thickness|dimensions?|cells?|elements?|nodes?)\b", re.I)
+_QUOTED_BIT = re.compile(r"[\"“”][^\"“”]*[\"“”]")
+_FACE_WORDS = re.compile(r"(?<![a-z])face[\s_]*(\d+)(?!\d)", re.I)
+
+
+def _clicked(row: Mapping, items: Sequence[Mapping], texts: Sequence[str]) -> bool:
+    """Whether the row's words came in a message sent with faces picked (the click places them)."""
+    where = found(str(row.get("quote") or ""), texts)
+    return where is not None and bool(items[where].get("faces"))
+
+
+def question_kept(question: str, unplaced: Sequence[Mapping], items: Sequence[Mapping]) -> str:
+    """NOTE-spec16: the model's one question when it may be asked, else "": only while a place the words name is not
+    found (and not clicked), never asking for a number, never naming a face the user picked."""
+    q = " ".join(str(question or "").split())
+    if not q or not unplaced:
+        return ""
+    bare = _QUOTED_BIT.sub(" ", q)                       # the user's own words quoted in it are theirs, not an ask
+    if _ASKS_NUMBER.search(bare):
+        return ""
+    picked: set[str] = set()
+    for w in items:
+        for f in w.get("faces") or []:
+            if isinstance(f, Mapping):
+                for s in (str(f.get("id") or ""), str(f.get("label") or "")):
+                    picked.update(m.group(1) for m in _FACE_WORDS.finditer(s))
+    if any(m.group(1) in picked for m in _FACE_WORDS.finditer(bare)):
+        return ""
+    return q
 
 
 #: the next best for a place the facts do not name: the user clicks it (never "not possible")
