@@ -3651,6 +3651,13 @@ def _per_face(mesh: ShellMesh, cad, name: str, args: dict, reg: frozenset[int], 
         a = {k: v for k, v in args.items() if k not in ("corners", "cross_features")}
         a["region"] = Region(part)
         res = spec["run"](cur, cad, a)
+        if res.ok and res.frozen_ok and res.touched and not args.get("allow_more_past"):
+            # (a part whose new elements stand past the limits more than its old ones did - judged after the mend
+            # apply_tool gives them - is left as it was, so one part cannot sink the others)
+            was, now = _past_of(cur, sorted(part)), _past_of(_mend(res.mesh, cad, res.touched), res.touched)
+            if now > was:
+                res = ToolResult(False, cur, note=f"its new elements would stand {now - was} more past Nastran's "
+                                                  f"limits ({res.note})")
         if res.ok and res.frozen_ok:
             g = dict(res.mesh.groups)
             g["__new__"] = np.asarray(sorted({int(x) for x in g["__new__"]} | set(res.touched)), dtype=np.int64)
