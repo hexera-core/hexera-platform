@@ -310,3 +310,29 @@ def test_the_lift_happens_after_the_split_and_before_anything_opens_a_region():
     for i, st in enumerate(chain):
         if i < split_at and "-region" in st.argv:
             raise AssertionError(f"{st.name} opens a region before the split: {st.argv}")
+
+
+def test_the_work_after_the_chain_is_timed_too():
+    """45% OF THE WALL CLOCK HAD NO NUMBER AGAINST IT. Job 64c5ef27, the 69,313,632-cell plate:
+    `report["seconds"]` summed to 7,626 s over the chain's 25 stages while the engine took
+    13,946.9 s. The missing 6,321 s - 1.76 h, more than the snap and the merge together - went to
+    `write_coupled_case`, two `write_index` passes over 20.2M boundary faces, and `review_aids`,
+    none of them timed. It is also the stretch whose silence made the worker abandon the whole
+    mesh 44 minutes before it finished.
+
+    Read off the source, because the behavioural path needs a built 69M-cell mesh."""
+    import inspect
+    src = inspect.getsource(R._run_bodyfit_local)
+    for key, what in (('report["seconds"]["coupled_case"]', "write_coupled_case"),
+                      ('report["seconds"][f"boundary_index.{name}"]', "each write_index pass"),
+                      ('report["seconds"]["review_aids"]', "review_aids")):
+        assert key in src, f"{what} is not timed, so its cost cannot be seen"
+    # and each one brackets the call rather than being written from nowhere
+    for timed, call in (('report["seconds"]["coupled_case"]', "write_coupled_case(ws"),
+                        ('report["seconds"][f"boundary_index.{name}"]', "write_index(polymesh"),
+                        ('report["seconds"]["review_aids"]', "review_aids(ws")):
+        at_call, at_timed = src.index(call), src.index(timed)
+        assert at_call < at_timed, f"{call} is timed before it runs"
+        assert "time.monotonic()" in src[max(0, at_call - 400):at_call], (
+            f"nothing starts a clock before {call}")
+

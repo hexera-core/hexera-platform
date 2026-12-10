@@ -370,6 +370,13 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     solid_zone = str(staged.get("solid_zone") or SOLID_REGION)
     layers = int(staged.get("layers") or 0)
     layer_zones = tuple(str(z) for z in (staged.get("layer_zones") or ()))
+    #: `seconds` TIMES THE WORK AFTER THE CHAIN TOO, which it did not and which hid 45% of the
+    #: wall clock. MEASURED, job 64c5ef27 on 2026-12-10, the 69,313,632-cell plate: the chain's own
+    #: stages summed to 7,626 s and the engine took 13,946.9 s, so 6,321 s - 1.76 h, more than the
+    #: snap and the merge together - was spent in `write_coupled_case`, two `write_index` passes
+    #: over 20.2M boundary faces and `review_aids`, with no number against any of them. Nothing can
+    #: be shortened that cannot be seen, and this is also the stretch whose silence made the worker
+    #: give the whole mesh up (see cloud_run_client's wait-out branch).
     report: dict = {"plan": staged, "stages": [], "exits": {}, "seconds": {}, "regions": {}}
 
     # the case's own dictionaries, then the surfaces the plan names must actually be there
@@ -611,7 +618,9 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
         # solver does - so retyping before the check would fail a correct mesh, and retyping after it
         # delivers a case that is both checked and runnable.
         try:
+            _t = time.monotonic()
             report["coupled"] = write_coupled_case(ws, found, solid_zone=solid_zone)
+            report["seconds"]["coupled_case"] = round(time.monotonic() - _t, 1)
         except Exception as exc:                 # noqa: BLE001 - a built mesh is never lost to this
             logger.warning("bodyfit: the coupled-case files could not be written", exc_info=True)
             report["coupled"] = {"why": f"{type(exc).__name__}: {str(exc)[:200]}"}
@@ -637,7 +646,9 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
         report["boundary_index"] = {}
         for name, polymesh in delivered_regions(ws):
             try:
+                _t = time.monotonic()
                 meta = write_index(polymesh, region=name)
+                report["seconds"][f"boundary_index.{name}"] = round(time.monotonic() - _t, 1)
                 report["boundary_index"][name] = {"ok": True, "faces": int(meta["n_faces"]),
                                                   "points": int(meta["n_points"]),
                                                   "buckets": int(meta["grid"]["n_buckets"])}
@@ -702,9 +713,11 @@ def _run_bodyfit_local(workspace, *, bashrc: str, timeout: int) -> dict:
     # is gated on. Thin the other way it shows one channel's length and answers nothing. The plan
     # is the only thing that knows, so it is passed rather than inferred there.
     _left_over = {0, 1, 2} - {int(plan.across_axis), int(plan.depth_axis)}
+    _t = time.monotonic()
     report["review"] = review_aids(ws, found, bashrc=bashrc, refused=not delivered_ok,
                                    cells=cells, budget_left_s=left,
                                    thin_axis=(_left_over.pop() if len(_left_over) == 1 else None))
+    report["seconds"]["review_aids"] = round(time.monotonic() - _t, 1)
 
     report["mesh_ok"] = delivered_ok
     write_report(ws, report)
