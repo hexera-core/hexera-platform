@@ -1,0 +1,215 @@
+# Responsibility: THE MID-MESH RUN (MIDMESH, lab route, not wired into the product yet): a thin-walled part (a STEP
+# solid, or an IGES file of both skins) meshed as a shell WITHOUT a CAD mid-surface - the master skin (cad/midmesh)
+# meshed by the product's own surface route (engines/surface_run: sewing, clean-up, the shell mesher with its feature
+# layout, the writers), every node moved half a wall in just before the files are written, each node carrying its
+# measured wall (CQUAD4 T1..T4). Writes midmesh.json beside the surface run's records: the plan, the move, the checks
+# and the quality measured on the moved mesh.
+# Boundaries: one part per call, in the caller's process (the shell mesher forks its own children). Writes only into
+# the workspace. Never raises: a failure is said in midmesh.json.
+# Collaborates with: cad/midmesh.py, engines/surface_run.py, engines/shell_run.py (name_parts: the hook point),
+# engines/shell_quality.py, engines/gmsh/shell_features.py (irregular nodes).
+from __future__ import annotations
+
+import json
+import logging
+import time
+from pathlib import Path
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+RECORD = "midmesh.json"
+SKIN = "skin.brep"
+#: the skin mesh and the moved mesh kept for the lab's pictures (nodes, elements)
+MESHES = "midmesh_meshes.npz"
+#: each node's move, coded in MESHES
+HOW = {"normal": 0, "corner": 1, "junction": 2, "none": 3, "capped": 4}
+
+
+def _rebuild(mesh, xyz, elements, kept):
+    """The ShellMesh on merged nodes: elements (node lists, old element indices `kept`) re-sorted quads first, every
+    per-element list and group carried."""
+    from meshpipeline.engines.shell_mesh import ShellMesh
+
+    quads = [(e, k) for e, k in zip(elements, kept, strict=True) if len(e) == 4]
+    trias = [(e, k) for e, k in zip(elements, kept, strict=True) if len(e) == 3]
+    order = [k for _e, k in quads] + [k for _e, k in trias]
+    new_of = -np.ones(mesh.n_elements, dtype=int)
+    new_of[order] = np.arange(len(order))
+
+    def pick(arr):
+        if arr is None:
+            return None
+        return [arr[k] for k in order] if isinstance(arr, list) else np.asarray(arr)[order]
+
+    groups = {}
+    for name, ids in (mesh.groups or {}).items():
+        got = new_of[np.asarray(ids, dtype=int)]
+        groups[name] = got[got >= 0]
+    return ShellMesh(xyz=np.asarray(xyz, dtype=float),
+                     quads=np.array([e for e, _k in quads], dtype=int).reshape(-1, 4),
+                     trias=np.array([e for e, _k in trias], dtype=int).reshape(-1, 3),
+                     wall=pick(mesh.wall), mid=pick(list(mesh.mid)), part=pick(list(mesh.part)), groups=groups,
+                     node_wall=None, varies=pick(mesh.varies), zoffs=pick(mesh.zoffs), notes=list(mesh.notes),
+                     part_names=dict(mesh.part_names))
+
+
+def _merge(mesh, moved, skin_xyz, size_mm: float):
+    """MIDMESH-5: the junction nodes made one where they meet; flat elements left on a junction dropped; the mesh
+    rebuilt in place. Returns (moved, skin_xyz, record) on the merged nodes."""
+    from meshpipeline.cad import midmesh as mm
+
+    conn = mesh.elements()
+    among = np.array([h == "junction" for h in moved.how])
+    if not among.any():
+        return moved, skin_xyz, {}
+    xyz, els, old_to_new, kept = mm.merge_close(mesh.xyz, conn, among, mm.MERGE_SIZE * size_mm)
+    flat = 0
+    keep_e, keep_k = [], []
+    for e, k in zip(els, kept, strict=True):
+        P = xyz[e]
+        a = 0.5 * np.linalg.norm(np.cross(P[2] - P[0], (P[1] - P[0]) if len(e) == 3 else (P[3] - P[1])))
+        if a <= 1e-3 * size_mm ** 2:
+            flat += 1
+            continue
+        keep_e.append(e)
+        keep_k.append(k)
+    new = _rebuild(mesh, xyz, keep_e, keep_k)
+    for name in ("xyz", "quads", "trias", "wall", "mid", "part", "groups", "varies", "zoffs"):
+        setattr(mesh, name, getattr(new, name))
+    first: dict[int, int] = {}
+    for i, j in enumerate(old_to_new.tolist()):
+        if j >= 0 and j not in first:
+            first[j] = i
+    pick = [first[j] for j in range(len(xyz))]
+    m2 = mm.Moved(xyz=xyz, wall=moved.wall[pick], r_err=moved.r_err[pick], how=[moved.how[i] for i in pick],
+                  faces_of=[moved.faces_of[i] for i in pick], counts=moved.counts)
+    return m2, skin_xyz[pick], {"merged_nodes": int(len(old_to_new) - len(xyz)),
+                                "dropped_elements": int(len(conn) - len(keep_e)), "flat_dropped": flat}
+
+
+def apply(mesh, p, *, size_mm: float, ws: Path) -> dict:
+    """MIDMESH-3..6 on the mesh of the skin, in place: nodes moved, nodal walls set; returns the record's part."""
+    from meshpipeline.cad import midmesh as mm
+    from meshpipeline.engines import shell_quality
+    from meshpipeline.engines.gmsh import shell_features as SF
+
+    t0 = time.time()
+    pr = mm.Probes(p)
+    skin_xyz = np.array(mesh.xyz, dtype=float)
+    moved = mm.move_nodes(skin_xyz, p, pr)
+    t_move = time.time() - t0
+    mesh.xyz = moved.xyz
+    moved, skin_xyz, zipped = _merge(mesh, moved, skin_xyz, size_mm)
+    wall = np.array(moved.wall, dtype=float)
+    bad = ~np.isfinite(wall)
+    if bad.any():
+        wall[bad] = float(np.nanmedian(wall)) if np.isfinite(wall).any() else p.t_med
+    mesh.node_wall = wall
+    conn = mesh.elements()
+    mesh.varies = np.ones(len(conn), dtype=bool)
+    mesh.wall = np.array([float(wall[np.asarray(e)].mean()) for e in conn])
+    chk = mm.checks(skin_xyz, moved, conn, p, pr, size_mm=size_mm)
+    q = shell_quality.measure(mesh)
+    try:
+        irr = float(SF.irregular_per100(mesh))
+    except Exception:  # noqa: BLE001 - not read
+        irr = None
+    np.savez_compressed(ws / MESHES, skin=skin_xyz, xyz=mesh.xyz, quads=mesh.quads, trias=mesh.trias, wall=wall,
+                        how=np.array([HOW.get(h, 9) for h in moved.how]))
+    return {"move": {**moved.counts, "seconds": round(t_move, 1)}, "zip": zipped,
+            "checks": chk, "quality_moved": _small(q), "irregular_per100": irr,
+            "elements": int(mesh.n_elements), "quads": int(len(mesh.quads)), "trias": int(len(mesh.trias)),
+            "tria_share": round(len(mesh.trias) / max(mesh.n_elements, 1), 4),
+            "wall_mm": [round(float(np.min(wall)), 3), round(float(np.median(wall)), 3), round(float(np.max(wall)), 3)]}
+
+
+def _small(q: dict) -> dict:
+    keep = {}
+    for k, v in (q or {}).items():
+        if isinstance(v, (int, float, str, bool)) or v is None:
+            keep[k] = v
+        elif isinstance(v, dict) and len(json.dumps(v, default=float)) < 4000:
+            keep[k] = v
+    return keep
+
+
+def run(workspace: Path | str, path: Path | str, *, mm_per_unit: float = 1.0, requirements: dict | None = None,
+        target: dict | None = None, size_mm: float | None = None) -> dict:
+    """The mid-mesh of the part in `path` into `workspace`. Returns midmesh.json's record."""
+    from meshpipeline.cad import midmesh as mm
+    from meshpipeline.cad import surface_model as sm
+    from meshpipeline.cad.scout import read_cad
+    from meshpipeline.engines import shell_run, surface_run
+
+    ws = Path(workspace)
+    ws.mkdir(parents=True, exist_ok=True)
+    started = time.time()
+    rec: dict = {"rule": mm.RULE, "made": False, "part": str(path)}
+    try:
+        shape = read_cad(Path(path))
+        p = mm.plan(shape, mm_per_unit=mm_per_unit)
+        rec["plan"] = p.summary()
+        rec["plan_s"] = round(time.time() - started, 1)
+        if not p.master:
+            rec["why"] = "no thin wall found: " + "; ".join(p.notes)
+            return rec
+        from OCP.BRepTools import BRepTools
+
+        BRepTools.Write_s(mm.skin(p), str(ws / SKIN))
+        size = float(size_mm or ((requirements or {}).get("sizes") or {}).get("global_mm") or 2.0 * p.t_med)
+        got: dict = {}
+        orig_name, orig_read, orig_two = shell_run.name_parts, sm.read, surface_run.TWO_SKINS
+
+        def hooked(mesh, ws_):
+            try:
+                got.update(apply(mesh, p, size_mm=size, ws=ws))
+            except Exception as exc:  # noqa: BLE001 - said; the skin mesh is written as it is
+                logger.exception("midmesh: the move failed")
+                got["error"] = f"{type(exc).__name__}: {str(exc)[:300]}"
+            return orig_name(mesh, ws_)
+
+        def read(*a, **k):
+            if k.get("hole_max_mm") is None:
+                k["hole_max_mm"] = p.t_med        # a punched hole is no narrower than the wall: never filled
+            return orig_read(*a, **k)
+
+        shell_run.name_parts, sm.read, surface_run.TWO_SKINS = hooked, read, False
+        try:
+            srec = surface_run.run(ws, ws / SKIN, mm_per_unit=mm_per_unit, thickness_mm=p.t_med, said_shell=True,
+                                   requirements=requirements, target=target)
+        finally:
+            shell_run.name_parts, sm.read, surface_run.TWO_SKINS = orig_name, orig_read, orig_two
+        rec.update(got)
+        rec["made"] = bool(srec.get("made")) and "error" not in got and "checks" in got
+        rec["why"] = srec.get("why") if not srec.get("made") else got.get("error")
+        rec["surface"] = {k: srec.get(k) for k in ("elements", "quads", "trias", "open_edges", "free_edges", "mesh_s")}
+    except Exception as exc:  # noqa: BLE001 - said in the record
+        logger.exception("midmesh: run failed")
+        rec["why"] = f"{type(exc).__name__}: {str(exc)[:300]}"
+    rec["seconds"] = round(time.time() - started, 1)
+    (ws / RECORD).write_text(json.dumps(rec, indent=1, sort_keys=True, default=float))
+    return rec
+
+
+def main(argv: list[str] | None = None) -> int:
+    """midmesh_run <workspace> <part> [mm_per_unit] [requirements.json]"""
+    import sys
+
+    a = list(sys.argv[1:] if argv is None else argv)
+    req = None
+    if len(a) > 3 and a[3]:
+        from meshpipeline.engines import shell_run
+
+        Path(a[0]).mkdir(parents=True, exist_ok=True)
+        (Path(a[0]) / "mesh_requirements.json").write_text(Path(a[3]).read_text())
+        req = shell_run.requirements_in(a[0])
+    rec = run(a[0], a[1], mm_per_unit=float(a[2]) if len(a) > 2 else 1.0, requirements=req)
+    print(json.dumps({k: rec.get(k) for k in ("made", "why", "seconds", "elements", "tria_share", "checks")},
+                     default=float))
+    return 0 if rec.get("made") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

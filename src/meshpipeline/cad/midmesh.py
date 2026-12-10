@@ -1,0 +1,1086 @@
+# Responsibility: THE MID-MESH (MIDMESH-1..7): a shell mesh of a thin-walled part made WITHOUT a CAD mid-surface. One
+# side of every wall is chosen (the master skin: the part's own CAD faces, already sewn edge to edge), that skin is
+# meshed as a surface, and every node is then moved half the locally measured wall inward, onto the wall's middle.
+# This module is the geometry: the wall pairs (cad/two_skins' rays, which read a solid's faces and an IGES file's loose
+# skins alike), the choice of the master side, the skin itself, the node move with its nodal thickness, and the checks
+# on the moved mesh (every node equidistant from the wall's two faces, one piece, free edges only at true rims, holes
+# kept, nothing outside the metal).
+# Boundaries: geometry only, deterministic, no model call, no store, never meshes (engines/midmesh_run drives the
+# product's surface mesher on the skin). Never raises from move_nodes/checks for one bad node: it is mended where it
+# is (left on the skin, or moved along its face normal) and counted.
+# Collaborates with: cad/two_skins.py (pairs, edges), cad/shell_pairs.py (projectors, foot_on_face),
+# engines/midmesh_run.py, engines/shell_mesh.py (ShellMesh), docs/design/shell/README.md (section 14, MIDMESH).
+"""MID-MESH: MESH ONE SIDE OF EACH WALL, MOVE IT HALF A WALL IN (MIDMESH-1..7).
+
+MIDMESH-1  the master side: faces of one wall pair are on opposite sides (hard); faces that share an edge, or meet
+           through one narrow unpaired face (a fillet at a T), are on the same side (soft, longest shared edge first);
+           a parity union-find keeps every rule it can. Each connected group takes the side with more area.
+MIDMESH-2  the skin: the master faces only. Rims (a plate's edge faces, hole bores) are not meshed: their edges are
+           the skin's free edges and hole loops, so every CAD hole is kept as a loop of the mesh.
+MIDMESH-3  a node on one face moves along that face's inward normal to the point as far from the far side of its wall
+           as from its own face (three fixed-point steps; exact for even and tapered walls); its wall is the sum.
+MIDMESH-4  a node on several faces that turn from each other (a sharp bend or corner) moves to where the faces'
+           mid-planes cross: the least-norm move that puts it half a wall in from every face (the bisector for an L).
+MIDMESH-5  a junction rim (a master face's edge where the wall goes on as another wall: a T's foot) is carried to
+           the other wall's middle and zipped onto its nodes (engines/midmesh_run).
+MIDMESH-6  the checks: R-error (each node's distances to the two faces of its wall equal within 1% of the wall), one
+           piece, free edges only at true rims, holes kept, no element outside the metal.
+MIDMESH-7  thick regions (faces with no partner across an even wall that are wider than a rim) are left out, said.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+RULE = "MIDMESH"
+#: MIDMESH-1: a soft link through one narrow unpaired face counts this share of its shorter shared edge
+BRIDGE_WEIGHT = 0.5
+#: boundary samples every SAMPLE_WALLS of the sheet's wall (each face's edges), at most SAMPLE_MAX per face
+SAMPLE_WALLS = 0.1
+SAMPLE_MAX = 4000
+#: two faces meet when their boundary samples come within ADJ_WALLS of the wall of each other (an IGES skin's faces
+#: are not sewn: their edges lie a stitch apart)
+ADJ_WALLS = 0.12
+#: ... along at least ADJ_MIN_SAMPLES samples (a corner touch is no shared edge)
+ADJ_MIN_SAMPLES = 3
+#: MIDMESH-3: a node lies on a face when within ON_WALLS of the wall of it (and within ON_SLACK walls of its nearest)
+ON_WALLS = 0.1
+ON_SLACK = 0.01
+#: MIDMESH-4: faces at a node whose normals turn less than SAME_DEG are one direction (a tangent fillet seam)
+SAME_DEG = 10.0
+#: ... and no node moves farther than MOVE_CAP of its largest half-wall (a knife edge's normals nearly opposite)
+MOVE_CAP = 3.0
+#: MIDMESH-3: fixed-point steps to the equidistant point
+EQ_STEPS = 3
+#: MIDMESH-6: the R-error limit (share of the wall)
+R_LIMIT = 0.01
+#: MIDMESH-1: the two sides' shared-edge lengths are a tie within this share (then the bigger side is the master)
+JOIN_TIE = 0.05
+#: MIDMESH-5: an unpaired narrow face is a BAND (a fillet or a corner between walls, collapsed onto the junction) when
+#: at least two walls each hold BAND_SHARE of its shared boundary; else it is a RIM of one wall (an edge, a bore)
+BAND_SHARE = 0.25
+#: MIDMESH-5: a slave face's junction edge is bridged to its partner's edge when they lie within BRIDGE_WALLS walls
+BRIDGE_WALLS = 1.75
+#: MIDMESH-5: junction nodes closer than MERGE_SIZE of the element size after the move are one node
+MERGE_SIZE = 0.2
+
+
+# ------------------------------------------------------------------------------------------------ parity union-find
+class Parity:
+    """Union-find with a parity bit: same(a, b) or opposite(a, b) links; a link that contradicts the ones kept is
+    refused (False)."""
+
+    def __init__(self, n: int) -> None:
+        self.parent = list(range(n))
+        self.par = [0] * n          # parity to parent
+
+    def find(self, x: int) -> tuple[int, int]:
+        p = 0
+        path = []
+        while self.parent[x] != x:
+            path.append(x)
+            p ^= self.par[x]
+            x = self.parent[x]
+        root = x
+        # path compression: each node's parity straight to the root
+        acc = p
+        for y in path:
+            nxt = self.par[y]
+            self.parent[y], self.par[y] = root, acc
+            acc ^= nxt
+        return root, p
+
+    def link(self, a: int, b: int, rel: int) -> bool:
+        """rel 0: same side; 1: opposite. True when kept (or already so), False when it contradicts."""
+        ra, pa = self.find(a)
+        rb, pb = self.find(b)
+        if ra == rb:
+            return (pa ^ pb) == rel
+        if ra > rb:
+            ra, rb, pa, pb = rb, ra, pb, pa
+        self.parent[rb] = ra
+        self.par[rb] = pa ^ pb ^ rel
+        return True
+
+
+def choose_sides(n: int, pairs: list[tuple[int, int]], links: list[tuple[int, int, float]],
+                 areas: list[float]) -> tuple[set[int], dict]:
+    """MIDMESH-1: the master faces (indices) of n faces. `pairs`: (a, b) faces across one wall (opposite sides, hard);
+    `links`: (a, b, weight) faces that should be on one side, kept heaviest first while they agree; `areas`: each face's
+    area. Only faces in a pair can be master. Returns (master, counts)."""
+    uf = Parity(n)
+    refused_pairs = 0
+    for a, b in pairs:
+        if not uf.link(a, b, 1):
+            refused_pairs += 1
+    kept = refused = 0
+    for a, b, _w in sorted(links, key=lambda x: (-x[2], min(x[0], x[1]), max(x[0], x[1]))):
+        if uf.link(a, b, 0):
+            kept += 1
+        else:
+            refused += 1
+    paired = sorted({k for p in pairs for k in p})
+    side_area: dict[tuple[int, int], float] = {}
+    for k in paired:
+        r, p = uf.find(k)
+        side_area[(r, p)] = side_area.get((r, p), 0.0) + float(areas[k])
+    # the side whose faces hold the longer shared edges among themselves: a rib's junction opens toward it (its foot meets
+    # that side's faces), so every junction can be bridged on the skin (MIDMESH-5)
+    side_join: dict[tuple[int, int], float] = {}
+    paired_set = set(paired)
+    for a, b, w in links:
+        ra, pa = uf.find(a)
+        rb, pb = uf.find(b)
+        if ra == rb and pa == pb and a in paired_set and b in paired_set:
+            side_join[(ra, pa)] = side_join.get((ra, pa), 0.0) + float(w)
+    master: set[int] = set()
+    for k in paired:
+        r, p = uf.find(k)
+        j0, j1 = side_join.get((r, 0), 0.0), side_join.get((r, 1), 0.0)
+        a0, a1 = side_area.get((r, 0), 0.0), side_area.get((r, 1), 0.0)
+        if j0 > j1 * (1 + JOIN_TIE) or j1 > j0 * (1 + JOIN_TIE):
+            pick = 0 if j0 > j1 else 1
+        else:
+            # the bigger side; on a tie (within a millionth) the side of the group's first face
+            pick = 0 if a0 > a1 * (1 + 1e-6) else 1 if a1 > a0 * (1 + 1e-6) else 0
+        if p == pick:
+            master.add(k)
+    groups = len({uf.find(k)[0] for k in paired})
+    return master, {"links_kept": kept, "links_refused": refused, "pairs_refused": refused_pairs, "groups": groups}
+
+
+def least_norm_move(normals: np.ndarray, halves: np.ndarray, *, same_deg: float = SAME_DEG,
+                    cap: float = MOVE_CAP) -> tuple[np.ndarray, str]:
+    """MIDMESH-3/4: the move of a node lying on k faces with unit inward normals `normals` (k, 3) and half-walls
+    `halves` (k,): normals within same_deg are one (averaged); one direction moves along it, several by the least-norm
+    move putting the node half a wall in from each (the crossing of the mid-planes). Returns (move, how)."""
+    normals = np.asarray(normals, dtype=float).reshape(-1, 3)
+    halves = np.asarray(halves, dtype=float).reshape(-1)
+    groups: list[list[int]] = []
+    cos_same = math.cos(math.radians(same_deg))
+    for i, nv in enumerate(normals):
+        for g in groups:
+            if float(np.dot(normals[g[0]], nv)) >= cos_same:
+                g.append(i)
+                break
+        else:
+            groups.append([i])
+    N = []
+    h = []
+    for g in groups:
+        v = normals[g].sum(axis=0)
+        ln = float(np.linalg.norm(v))
+        if ln <= 1e-12:
+            continue
+        N.append(v / ln)
+        h.append(float(np.mean(halves[g])))
+    if not N:
+        return np.zeros(3), "none"
+    N_ = np.asarray(N)
+    h_ = np.asarray(h)
+    if len(N_) == 1:
+        return N_[0] * h_[0], "normal"
+    G = N_ @ N_.T + 1e-9 * np.eye(len(N_))
+    try:
+        d = N_.T @ np.linalg.solve(G, h_)
+    except np.linalg.LinAlgError:
+        d = None
+    if d is None or not np.all(np.isfinite(d)) or float(np.linalg.norm(d)) > cap * float(h_.max()):
+        v = N_.sum(axis=0)
+        ln = float(np.linalg.norm(v))
+        if ln <= 1e-12:
+            return np.zeros(3), "capped"
+        return v / ln * float(h_.mean()), "capped"
+    return d, "corner"
+
+
+# ------------------------------------------------------------------------------------------------ geometry helpers
+def _faces(shape) -> list:
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    m = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_FACE, m)
+    return [TopoDS.Face_s(m.FindKey(i)) for i in range(1, m.Extent() + 1)]
+
+
+def _area(face) -> float:
+    from OCP.BRepGProp import BRepGProp
+    from OCP.GProp import GProp_GProps
+
+    g = GProp_GProps()
+    BRepGProp.SurfaceProperties_s(face, g)
+    return float(g.Mass())
+
+
+def _box(face, grow: float) -> tuple[np.ndarray, np.ndarray]:
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+
+    b = Bnd_Box()
+    BRepBndLib.Add_s(face, b, False)
+    x0, y0, z0, x1, y1, z1 = b.Get()
+    return np.array([x0, y0, z0]) - grow, np.array([x1, y1, z1]) + grow
+
+
+def boundary_points(face, step: float, cap: int = SAMPLE_MAX) -> np.ndarray:
+    """Points along a face's edges about `step` apart (its own units), at most `cap`."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.GCPnts import GCPnts_AbscissaPoint
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    curves = []
+    ex = TopExp_Explorer(face, TopAbs_EDGE)
+    total = 0.0
+    while ex.More():
+        try:
+            c = BRepAdaptor_Curve(TopoDS.Edge_s(ex.Current()))
+            ln = float(GCPnts_AbscissaPoint.Length_s(c))
+            curves.append((c, ln))
+            total += ln
+        except Exception:  # noqa: BLE001 - an edge without a curve adds no points
+            pass
+        ex.Next()
+    if not curves:
+        return np.zeros((0, 3))
+    step = max(step, total / cap)
+    pts = []
+    for c, ln in curves:
+        k = max(2, int(math.ceil(ln / step)) + 1)
+        a, b = c.FirstParameter(), c.LastParameter()
+        for i in range(k):
+            q = c.Value(a + (b - a) * i / (k - 1))
+            pts.append((q.X(), q.Y(), q.Z()))
+    return np.asarray(pts, dtype=float)
+
+
+class FaceProbe:
+    """One CAD face: exact projection (its surface, the foot on the face itself), its normal, its boundary samples."""
+
+    def __init__(self, face, step: float, grow: float) -> None:
+        from OCP.BRep import BRep_Tool
+        from OCP.BRepAdaptor import BRepAdaptor_Surface
+        from OCP.TopAbs import TopAbs_REVERSED
+        from scipy.spatial import cKDTree
+
+        from meshpipeline.cad import shell_pairs as sp
+
+        self.face = face
+        self.proj = sp._new_projector(face)
+        self.ad = BRepAdaptor_Surface(face, True)
+        self.sign = -1.0 if face.Orientation() == TopAbs_REVERSED else 1.0
+        self.tol = max(float(BRep_Tool.Tolerance_s(face)), 1e-7)
+        self.lo, self.hi = _box(face, grow)
+        self.rim = boundary_points(face, step)
+        self.tree = cKDTree(self.rim) if len(self.rim) else None
+
+    def near(self, x: np.ndarray) -> tuple[float, np.ndarray, tuple | None]:
+        """(distance, nearest point, (u, v) when the foot lies on the face itself) of point x (own units)."""
+        from OCP.gp import gp_Pnt
+
+        from meshpipeline.cad import shell_pairs as sp
+
+        best_d, best_p, uv = math.inf, x, None
+        try:
+            self.proj.Perform(gp_Pnt(float(x[0]), float(x[1]), float(x[2])))
+            if self.proj.NbPoints() > 0:
+                u, v = self.proj.LowerDistanceParameters()
+                if sp.foot_on_face(self.face, u, v, self.tol):
+                    q = self.proj.NearestPoint()
+                    best_d, best_p, uv = float(self.proj.LowerDistance()), np.array([q.X(), q.Y(), q.Z()]), (u, v)
+        except Exception:  # noqa: BLE001 - the boundary reading below stands
+            pass
+        if self.tree is not None:
+            d, i = self.tree.query(x)
+            if float(d) < best_d - 1e-12:
+                return float(d), self.rim[int(i)], None
+        return best_d, best_p, uv
+
+    def surf(self, x: np.ndarray) -> tuple[float, np.ndarray | None, tuple | None]:
+        """(distance, foot, (u, v)) of x to the face's SURFACE, the face's bounds ignored (a corner node reads the wall
+        across as the plane it lies in, not the face's nearest edge). inf when it does not project."""
+        from OCP.gp import gp_Pnt
+
+        try:
+            self.proj.Perform(gp_Pnt(float(x[0]), float(x[1]), float(x[2])))
+            if self.proj.NbPoints() > 0:
+                q = self.proj.NearestPoint()
+                return float(self.proj.LowerDistance()), np.array([q.X(), q.Y(), q.Z()]), self.proj.LowerDistanceParameters()
+        except Exception:  # noqa: BLE001 - not projected
+            pass
+        return math.inf, None, None
+
+    def normal(self, uv: tuple | None, x: np.ndarray) -> np.ndarray | None:
+        """The face's unit normal (as oriented) at (u, v), or at the foot of x when uv is None."""
+        from OCP.BRepLProp import BRepLProp_SLProps
+        from OCP.gp import gp_Pnt
+
+        try:
+            if uv is None:
+                self.proj.Perform(gp_Pnt(float(x[0]), float(x[1]), float(x[2])))
+                if self.proj.NbPoints() < 1:
+                    return None
+                uv = self.proj.LowerDistanceParameters()
+            pr = BRepLProp_SLProps(self.ad, uv[0], uv[1], 1, 1e-9)
+            if not pr.IsNormalDefined():
+                return None
+            n = pr.Normal()
+            v = self.sign * np.array([n.X(), n.Y(), n.Z()])
+            ln = float(np.linalg.norm(v))
+            return v / ln if ln > 0 else None
+        except Exception:  # noqa: BLE001 - no normal there
+            return None
+
+    def boxed(self, x: np.ndarray) -> bool:
+        return bool(np.all(x >= self.lo) and np.all(x <= self.hi))
+
+
+# ------------------------------------------------------------------------------------------------ the plan
+@dataclass
+class Plan:
+    """What MIDMESH-1/2/7 decided for a part (face indices are cad/two_skins' / MapShapes order)."""
+    faces: list
+    mm: float
+    t_med: float
+    pairs: list[tuple[int, int, float]]
+    partners: dict[int, set[int]]
+    master: set[int]
+    rims: set[int]
+    left: set[int]
+    adjacency: dict[tuple[int, int], float]
+    areas: list[float]
+    counts: dict = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+    solid: object | None = None
+    #: MIDMESH-5: the band and bridge faces (index into faces; bridges are appended to faces) and the master faces
+    #: each one joins: its nodes go to where those walls' middles cross
+    bands: dict[int, set[int]] = field(default_factory=dict)
+    bridges: int = 0
+    walls: dict[int, int] = field(default_factory=dict)
+
+    def summary(self) -> dict:
+        n_slave = len({k for p in self.pairs for k in p[:2]} - self.master)
+        return {"rule": RULE, "faces": len(self.faces), "pairs": len(self.pairs), "master_faces": len(self.master),
+                "band_faces": len(self.bands) - self.bridges, "bridges": self.bridges,
+                "slave_faces": n_slave, "rim_faces": len(self.rims), "left_faces": len(self.left),
+                "left_area_mm2": round(sum(self.areas[k] for k in self.left) * self.mm ** 2, 1),
+                "master_area_mm2": round(sum(self.areas[k] for k in self.master) * self.mm ** 2, 1),
+                "thickness_mm": round(self.t_med, 4), **self.counts, "notes": list(self.notes)}
+
+
+def adjacency(faces: list, step: float, reach: float) -> dict[tuple[int, int], float]:
+    """{(i, j) with i < j: shared boundary length (own units)}: faces whose boundary samples lie within `reach` of each
+    other along ADJ_MIN_SAMPLES samples or more. Works for a solid (shared edges) and loose skins (a stitch apart)."""
+    from scipy.spatial import cKDTree
+
+    pts, lab = [], []
+    for k, f in enumerate(faces):
+        p = boundary_points(f, step)
+        pts.append(p)
+        lab.append(np.full(len(p), k))
+    allp = np.concatenate([p for p in pts if len(p)]) if any(len(p) for p in pts) else np.zeros((0, 3))
+    alll = np.concatenate([x for x in lab if len(x)]) if len(allp) else np.zeros(0, dtype=int)
+    if not len(allp):
+        return {}
+    tree = cKDTree(allp)
+    hits: dict[tuple[int, int], int] = {}
+    for k, p in enumerate(pts):
+        if not len(p):
+            continue
+        near = tree.query_ball_point(p, reach)
+        for row in near:
+            others = {int(alll[j]) for j in row} - {k}
+            for o in others:
+                key = (min(k, o), max(k, o))
+                hits[key] = hits.get(key, 0) + 1
+    return {k: v * step / 2.0 for k, v in sorted(hits.items()) if v >= 2 * ADJ_MIN_SAMPLES}
+
+
+#: MIDMESH-5: a face whose partners lie in directions turned more than TURN_DEG from each other is a junction fillet
+TURN_DEG = 45.0
+
+
+def _turning_faces(faces: list, pairs: list[tuple[int, int, float]]) -> set[int]:
+    """The faces paired with two or more faces that lie in directions turned past TURN_DEG from each other (read from
+    the face's own middle to each partner's surface)."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.gp import gp_Pnt
+
+    from meshpipeline.cad import shell_pairs as sp
+
+    by: dict[int, list[int]] = {}
+    for a, b, _t in pairs:
+        by.setdefault(a, []).append(b)
+        by.setdefault(b, []).append(a)
+    out: set[int] = set()
+    cos_t = math.cos(math.radians(TURN_DEG))
+    for k, others in by.items():
+        if len(others) < 2:
+            continue
+        try:
+            ad = BRepAdaptor_Surface(faces[k], True)
+            u = 0.5 * (ad.FirstUParameter() + ad.LastUParameter())
+            v = 0.5 * (ad.FirstVParameter() + ad.LastVParameter())
+            x = ad.Value(u, v)
+        except Exception:  # noqa: BLE001, S112 - unread: kept as paired
+            continue
+        dirs = []
+        for o in others:
+            try:
+                pj = sp._projector(faces[o])
+                pj.Perform(gp_Pnt(x.X(), x.Y(), x.Z()))
+                if pj.NbPoints() < 1:
+                    continue
+                q = pj.NearestPoint()
+                d = np.array([q.X() - x.X(), q.Y() - x.Y(), q.Z() - x.Z()])
+                ln = float(np.linalg.norm(d))
+                if ln > 0:
+                    dirs.append(d / ln)
+            except Exception:  # noqa: BLE001, S112 - that partner is not read
+                continue
+        if any(float(np.dot(dirs[i], dirs[j])) < cos_t for i in range(len(dirs)) for j in range(i + 1, len(dirs))):
+            out.add(k)
+    return out
+
+
+def plan(shape, *, mm_per_unit: float) -> Plan:
+    """MIDMESH-1/2/7 for a part (a solid or loose skins): pairs, the master side, rims and faces left out."""
+    from meshpipeline.cad import two_skins as ts
+
+    mm = float(mm_per_unit)
+    faces = _faces(shape)
+    got = ts.detect(faces, mm_per_unit=mm)
+    t = float(got.thickness_mm or 0.0)
+    areas = [_area(f) for f in faces]
+    pairs = [(p.a, p.b, float(p.thickness_mm)) for p in got.pairs]
+    notes: list[str] = []
+    turned = _turning_faces(faces, pairs)
+    if turned:
+        # MIDMESH-5: a fillet at a junction reads a wall across it both ways (down to the plate's far side near one
+        # end, across the rib near the other): it is no side of one wall but the junction's corner
+        before = {k for q in pairs for k in q[:2]}
+        pairs = [q for q in pairs if q[0] not in turned and q[1] not in turned]
+        got.edges = sorted(set(got.edges) | (before - {k for q in pairs for k in q[:2]}))
+        notes.append(f"{len(turned)} face(s) read a wall both ways (fillets at junctions): junction corners (MIDMESH-5)")
+    if not pairs or t <= 0:
+        return Plan(faces=faces, mm=mm, t_med=t, pairs=[], partners={}, master=set(), rims=set(got.edges),
+                    left=set(range(len(faces))), adjacency={}, areas=areas,
+                    notes=[f"no wall pairs: {got.why}"])
+    partners: dict[int, set[int]] = {}
+    for a, b, _t in pairs:
+        partners.setdefault(a, set()).add(b)
+        partners.setdefault(b, set()).add(a)
+    step = SAMPLE_WALLS * t / mm
+    adj = adjacency(faces, step, ADJ_WALLS * t / mm)
+    paired = set(partners)
+    unpaired_narrow = set(got.edges) | set(got.slivers)
+    links: list[tuple[int, int, float]] = []
+    nb: dict[int, dict[int, float]] = {}
+    for (i, j), ln in adj.items():
+        nb.setdefault(i, {})[j] = ln
+        nb.setdefault(j, {})[i] = ln
+        if i in paired and j in paired and j not in partners.get(i, set()):
+            links.append((i, j, ln))
+    # MIDMESH-1: through one narrow unpaired face (a fillet at a T, a chamfer)
+    for u in sorted(unpaired_narrow):
+        around = sorted(k for k in nb.get(u, {}) if k in paired)
+        for x, i in enumerate(around):
+            for j in around[x + 1:]:
+                if j in partners.get(i, set()) or (min(i, j), max(i, j)) in adj:
+                    continue
+                links.append((i, j, BRIDGE_WEIGHT * min(nb[u][i], nb[u][j])))
+    master, counts = choose_sides(len(faces), [(a, b) for a, b, _ in pairs], links, areas)
+    p_ = Plan(faces=faces, mm=mm, t_med=t, pairs=pairs, partners=partners, master=master, rims=unpaired_narrow,
+              left=set(got.left), adjacency=adj, areas=areas, counts=counts, notes=notes)
+    _junctions(p_, nb, step)
+    p_.solid = shape if _solids(shape) else None
+    if got.left:
+        notes.append(f"{len(got.left)} face(s) are no side of a thin wall (thick regions or faces with no other side): "
+                     "left out of the shell (MIDMESH-7)")
+    if counts.get("pairs_refused"):
+        notes.append(f"{counts['pairs_refused']} wall pair(s) contradicted the others (three faces paired round): "
+                     "read as the sides allow")
+    return p_
+
+
+def _walls(p: Plan) -> dict[int, int]:
+    """Each paired face's wall: the faces joined by pairs (a plate's bottom and the top pieces either side of a rib)."""
+    uf = Parity(len(p.faces))
+    for a, b, _t in p.pairs:
+        uf.link(a, b, 1)
+    return {k: uf.find(k)[0] for k in p.partners}
+
+
+def _edges_of(face) -> list:
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    out = []
+    ex = TopExp_Explorer(face, TopAbs_EDGE)
+    while ex.More():
+        out.append(TopoDS.Edge_s(ex.Current()))
+        ex.Next()
+    return out
+
+
+def _edge_samples(edge, k: int = 9) -> np.ndarray:
+    """k points along an edge in its own (oriented) direction."""
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.TopAbs import TopAbs_REVERSED
+
+    c = BRepAdaptor_Curve(edge)
+    a, b = c.FirstParameter(), c.LastParameter()
+    us = [a + (b - a) * i / (k - 1) for i in range(k)]
+    if edge.Orientation() == TopAbs_REVERSED:
+        us = us[::-1]
+    return np.array([[c.Value(u).X(), c.Value(u).Y(), c.Value(u).Z()] for u in us])
+
+
+def bridge_face(e, e2):
+    """MIDMESH-5: the ruled face between two edges across a wall (the wall's section where it runs into a junction),
+    its rulings joining like ends; None when it cannot be made or comes out twisted."""
+    from OCP.BRepFill import BRepFill
+    from OCP.TopoDS import TopoDS
+
+    pa, pb = _edge_samples(e), _edge_samples(e2)
+    same = float(np.linalg.norm(pa - pb, axis=1).mean())
+    flip = float(np.linalg.norm(pa - pb[::-1], axis=1).mean())
+    expect = float(np.linalg.norm(pa[1:] - pa[:-1], axis=1).sum()) * min(same, flip)
+    best = None
+    for cand in ((e2, e2.Reversed()) if same <= flip else (e2.Reversed(), e2)):
+        try:
+            f = BRepFill.Face_s(e, TopoDS.Edge_s(cand))
+        except Exception:  # noqa: BLE001, S112 - the other way round is tried
+            continue
+        a = _area(f)
+        if a > 0 and (expect <= 0 or a <= 1.6 * expect):
+            return f
+        if best is None:
+            best = f
+    return None
+
+
+def _junctions(p: Plan, nb: dict[int, dict[int, float]], step: float) -> None:
+    """MIDMESH-5: the bands (unpaired narrow faces between walls) and the bridges (a wall's section where its slave face
+    runs into a junction, ruled across to its master partner's edge) that make the skin one surface wherever the walls
+    are one; each with the master faces it joins (its anchors)."""
+    from scipy.spatial import cKDTree
+
+    p.walls = _walls(p)
+    wall = p.walls
+    n0 = len(p.faces)
+    slave = set(p.partners) - p.master
+
+    def master_of(k: int) -> set[int]:
+        if k in p.master:
+            return {k}
+        if k in slave:
+            return {m for m in p.partners.get(k, set()) if m in p.master}
+        return set()
+
+    bands: dict[int, set[int]] = {}
+    for u in sorted(p.rims):
+        share: dict[int, float] = {}
+        total = 0.0
+        for k, ln in nb.get(u, {}).items():
+            total += ln
+            if k in wall:
+                share[wall[k]] = share.get(wall[k], 0.0) + ln
+        if total <= 0:
+            continue
+        touched = set(nb.get(u, {}))
+        if any(p.partners.get(k, set()) & touched for k in touched):
+            continue        # it meets both sides of a wall: that wall's rim (an end face, a bore), not a junction
+        strong = [w for w, ln in share.items() if ln >= BAND_SHARE * total]
+        if len(strong) >= 2:
+            anchors = set().union(*(master_of(k) for k in nb.get(u, {}) if k in wall))
+            if anchors:
+                bands[u] = anchors
+    # bands joined only to slave faces and other bands with no master face are not on the skin
+    keep = {u for u, a in bands.items() if any(k in p.master for k in nb.get(u, {}))}
+    grew = True
+    while grew:
+        grew = False
+        for u in bands:
+            if u not in keep and any(k in keep for k in nb.get(u, {})):
+                keep.add(u)
+                grew = True
+    bands = {u: bands[u] for u in sorted(keep)}
+    # the bridges: a slave face's edge that runs along a skin face of another wall (a master face or a band)
+    skin_pts, skin_lab = [], []
+    for k in sorted(p.master | set(bands)):
+        pts = boundary_points(p.faces[k], step)
+        skin_pts.append(pts)
+        skin_lab.append(np.full(len(pts), k))
+    if not skin_pts:
+        p.bands = bands
+        return
+    allp = np.concatenate(skin_pts)
+    alll = np.concatenate(skin_lab)
+    tree = cKDTree(allp)
+    reach = ADJ_WALLS * p.t_med / p.mm
+    made = 0
+    for g in sorted(slave):
+        own = wall[g]
+        for e in _edges_of(p.faces[g]):
+            try:
+                pe = _edge_samples(e)
+            except Exception:  # noqa: BLE001, S112 - an edge without a curve is no junction
+                continue
+            d, i = tree.query(pe)
+            if float(np.max(d)) > reach:
+                continue
+            labs = {int(alll[j]) for j in i}
+            if not any((k in bands) or (k in p.master and wall.get(k) != own) for k in labs):
+                continue
+            # the partner master's edge across the wall
+            best = None
+            for h in sorted(p.partners.get(g, set()) & p.master):
+                t_gh = next((t for a, b, t in p.pairs if {a, b} == {g, h}), p.t_med) / p.mm
+                for e2 in _edges_of(p.faces[h]):
+                    try:
+                        q = _edge_samples(e2)
+                    except Exception:  # noqa: BLE001, S112
+                        continue
+                    dd = min(float(np.linalg.norm(pe - q, axis=1).mean()), float(np.linalg.norm(pe - q[::-1], axis=1).mean()))
+                    if dd <= BRIDGE_WALLS * t_gh and (best is None or dd < best[0]):
+                        best = (dd, h, e2)
+            if best is None:
+                continue
+            f = bridge_face(e, best[2])
+            if f is None:
+                p.notes.append(f"a junction of Face_{g + 1} could not be bridged (MIDMESH-5)")
+                continue
+            anchors = {best[1]} | set().union(*(master_of(k) for k in labs))
+            p.faces.append(f)
+            p.areas.append(_area(f))
+            bands[len(p.faces) - 1] = anchors
+            made += 1
+    p.bands = bands
+    p.bridges = made
+    if n0 != len(p.faces):
+        p.counts["bridges"] = made
+
+
+def skin(p: Plan):
+    """MIDMESH-2/5: the master faces (the part's own faces and edges), the bands and the bridges as one compound."""
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Compound
+
+    b = BRep_Builder()
+    c = TopoDS_Compound()
+    b.MakeCompound(c)
+    for k in sorted(p.master | set(p.bands)):
+        b.Add(c, p.faces[k])
+    return c
+
+
+# ------------------------------------------------------------------------------------------------ the node move
+@dataclass
+class Moved:
+    xyz: np.ndarray                     # (n, 3) mm, moved
+    wall: np.ndarray                    # (n,) mm, the wall at each node (nan where not read)
+    r_err: np.ndarray                   # (n,) share of the wall (nan where not read)
+    how: list[str]                      # per node: normal / corner / capped / none (on no master face)
+    faces_of: list[list[int]]           # per node: the master faces it lies on
+    counts: dict = field(default_factory=dict)
+
+
+class Probes:
+    """FaceProbe per face, made when first asked."""
+
+    def __init__(self, p: Plan) -> None:
+        self.p = p
+        self.step = SAMPLE_WALLS * p.t_med / p.mm
+        self.grow = 2.0 * p.t_med / p.mm
+        self._got: dict[int, FaceProbe] = {}
+        self.lo = np.array([_box(f, self.grow)[0] for f in p.faces])
+        self.hi = np.array([_box(f, self.grow)[1] for f in p.faces])
+
+    def __getitem__(self, k: int) -> FaceProbe:
+        if k not in self._got:
+            self._got[k] = FaceProbe(self.p.faces[k], self.step, self.grow)
+        return self._got[k]
+
+    def boxed(self, x: np.ndarray, among: list[int] | set[int]) -> list[int]:
+        ks = np.asarray(sorted(among), dtype=int)
+        if not len(ks):
+            return []
+        ok = np.all((x >= self.lo[ks]) & (x <= self.hi[ks]), axis=1)
+        return [int(k) for k in ks[ok]]
+
+    def dist_set(self, x: np.ndarray, among: set[int], *, surface: bool = False) -> tuple[float, np.ndarray | None]:
+        """The nearest of faces `among` to x: (distance, foot). `surface`: faces within SURF_REACH walls of x are read
+        as their surfaces (the wall across a corner is its plane, not the face's nearest edge)."""
+        best, foot = math.inf, None
+        reach = SURF_REACH * self.p.t_med / self.p.mm
+        for k in self.boxed(x, among):
+            d, q, _uv = self[k].near(x)
+            if surface and d <= reach:
+                ds, qs, _uvs = self[k].surf(x)
+                if qs is not None and ds <= d:
+                    d, q = ds, qs
+            if d < best:
+                best, foot = d, q
+        return best, foot
+
+
+#: MIDMESH-3: the faces across a wall within SURF_REACH walls of a node are read as surfaces (unbounded)
+SURF_REACH = 3.0
+
+
+def _half(pr: Probes, k: int, x: np.ndarray, uv, n: np.ndarray) -> tuple[np.ndarray, float, float] | None:
+    """MIDMESH-3: (inward normal, half-wall, R-error) at x on face k: the normal turned toward the wall's far side and
+    the step along it to the point as far from the far side as from x's face (own units; surfaces, not bounded faces)."""
+    far = pr.p.partners.get(k, set())
+    d0, q = pr.dist_set(x, far, surface=True)
+    if q is None or not math.isfinite(d0):
+        return None
+    if float(np.dot(n, q - x)) < 0:
+        n = -n
+    s = 0.5 * d0
+    for _ in range(EQ_STEPS):
+        m = x + n * s
+        dB, _q = pr.dist_set(m, far, surface=True)
+        dA = pr[k].surf(m)[0]
+        if not (math.isfinite(dB) and math.isfinite(dA)):
+            break
+        s = s + 0.5 * (dB - dA)
+    m = x + n * s
+    dB, _q = pr.dist_set(m, far, surface=True)
+    dA = pr[k].surf(m)[0]
+    r = abs(dA - dB) / max(dA + dB, 1e-12) if math.isfinite(dB) and math.isfinite(dA) else math.nan
+    return n, s, r
+
+
+def move_nodes(xyz_mm: np.ndarray, p: Plan, pr: Probes | None = None) -> Moved:
+    """MIDMESH-3/4: every node of a mesh of the skin moved onto its wall's middle; its wall and R-error. A node on no
+    master face (none within ON_WALLS of the wall) stays where it is, counted."""
+    pr = pr or Probes(p)
+    mm = p.mm
+    on_tol = ON_WALLS * p.t_med / mm
+    slack = ON_SLACK * p.t_med / mm
+    n = len(xyz_mm)
+    out = np.array(xyz_mm, dtype=float)
+    wall = np.full(n, np.nan)
+    rerr = np.full(n, np.nan)
+    how: list[str] = []
+    faces_of: list[list[int]] = []
+    masters = sorted(p.master | set(p.bands))
+    for i in range(n):
+        x = xyz_mm[i] / mm
+        near = []
+        for k in pr.boxed(x, masters):
+            d, _q, uv = pr[k].near(x)
+            if d <= on_tol:
+                near.append((d, k, uv))
+        if not near:
+            how.append("none")
+            faces_of.append([])
+            continue
+        dmin = min(d for d, _k, _uv in near)
+        on_all = [(k, uv) for d, k, uv in near if d <= dmin + slack]
+        band = [k for k, _uv in on_all if k in p.bands]
+        if band:
+            # MIDMESH-5: a node of a band or bridge goes to where the walls it joins cross (their mid-surfaces)
+            anchors = set().union(*(p.bands[k] for k in band))
+            got = _junction_point(pr, x, anchors)
+            faces_of.append(sorted(anchors))
+            if got is None:
+                how.append("none")
+                continue
+            out[i] = got[0] * mm
+            wall[i] = got[1] * mm
+            how.append("junction")
+            continue
+        on = [(k, uv) for k, uv in on_all]
+        normals, halves, rs = [], [], []
+        for k, uv in on:
+            nv = pr[k].normal(uv, x)
+            if nv is None:
+                continue
+            got = _half(pr, k, x, uv, nv)
+            if got is None:
+                continue
+            normals.append(got[0])
+            halves.append(got[1])
+            rs.append(got[2])
+        faces_of.append([k for k, _uv in on])
+        if not normals:
+            how.append("none")
+            continue
+        d, kind = least_norm_move(np.asarray(normals), np.asarray(halves))
+        out[i] = (x + d) * mm
+        wall[i] = 2.0 * float(np.mean(halves)) * mm
+        how.append(kind)
+        if kind == "normal":
+            rerr[i] = float(np.nanmax(rs)) if rs else math.nan
+        else:
+            # a corner node: read again at the moved point against each face's own wall
+            m = x + d
+            worst = 0.0
+            for k, _uv in on:
+                dA = pr[k].surf(m)[0]
+                dB, _qb = pr.dist_set(m, p.partners.get(k, set()), surface=True)
+                if math.isfinite(dB):
+                    worst = max(worst, abs(dA - dB) / max(dA + dB, 1e-12))
+            rerr[i] = worst
+    counts = {k: how.count(k) for k in ("normal", "corner", "capped", "junction", "none")}
+    return Moved(xyz=out, wall=wall, r_err=rerr, how=how, faces_of=faces_of, counts=counts)
+
+
+def _junction_point(pr: Probes, x: np.ndarray, anchors: set[int]) -> tuple[np.ndarray, float] | None:
+    """MIDMESH-5: (point, mean wall) where the mid-surfaces of the anchor faces' walls cross nearest x (own units):
+    each anchor's surface read at x's foot (unbounded), its mid-plane half a wall in; the least-norm move onto all of
+    them (one plane per wall direction)."""
+    p = pr.p
+    rows: list[tuple[np.ndarray, float, float]] = []      # (unit normal, offset along it, half-wall)
+    for k in sorted(anchors):
+        _d, foot, uv = pr[k].surf(x)
+        if foot is None:
+            continue
+        nv = pr[k].normal(uv, foot)
+        if nv is None:
+            continue
+        got = _half(pr, k, foot, uv, nv)
+        if got is None:
+            continue
+        n_in, s, _r = got
+        rows.append((n_in, float(np.dot(n_in, foot + n_in * s - x)), s))
+    if not rows:
+        return None
+    # one row per direction (two pieces of one plate either side of a rib are one plane)
+    keep: list[tuple[np.ndarray, float, float]] = []
+    cos_same = math.cos(math.radians(SAME_DEG))
+    for r in rows:
+        if not any(float(np.dot(r[0], q[0])) >= cos_same for q in keep):
+            keep.append(r)
+    N = np.array([r[0] for r in keep])
+    h = np.array([r[1] for r in keep])
+    G = N @ N.T + 1e-9 * np.eye(len(N))
+    try:
+        d = N.T @ np.linalg.solve(G, h)
+    except np.linalg.LinAlgError:
+        return None
+    if not np.all(np.isfinite(d)) or float(np.linalg.norm(d)) > 4.0 * max(r[2] for r in rows) + 2.0 * p.t_med / p.mm:
+        return None
+    return x + d, 2.0 * float(np.mean([r[2] for r in keep]))
+
+
+def merge_close(xyz: np.ndarray, elements: list[np.ndarray], among: np.ndarray, tol: float
+                ) -> tuple[np.ndarray, list[np.ndarray], np.ndarray, list[int]]:
+    """MIDMESH-5: nodes `among` (bool per node) within `tol` of each other made one (the lowest index kept, at their
+    mean); elements left with repeated corners lose them (a quad with three distinct corners is a triangle, fewer is
+    dropped). Returns (xyz, elements, old -> new node index, the kept elements' old indices)."""
+    from scipy.spatial import cKDTree
+
+    n = len(xyz)
+    rep = np.arange(n)
+    idx = np.flatnonzero(among)
+    if len(idx) > 1:
+        tree = cKDTree(xyz[idx])
+        for a, b in sorted(tree.query_pairs(tol)):
+            ia, ib = int(idx[a]), int(idx[b])
+            ra, rb = ia, ib
+            while rep[ra] != ra:
+                ra = int(rep[ra])
+            while rep[rb] != rb:
+                rb = int(rep[rb])
+            if ra != rb:
+                rep[max(ra, rb)] = min(ra, rb)
+        for i in range(n):
+            r = i
+            while rep[r] != r:
+                r = int(rep[r])
+            rep[i] = r
+    pos = np.array(xyz, dtype=float)
+    groups: dict[int, list[int]] = {}
+    for i in range(n):
+        if rep[i] != i:
+            groups.setdefault(int(rep[i]), [int(rep[i])]).append(i)
+    for r, g in groups.items():
+        pos[r] = xyz[g].mean(axis=0)
+    used = sorted({int(rep[v]) for e in elements for v in e})
+    new_of = -np.ones(n, dtype=int)
+    new_of[used] = np.arange(len(used))
+    out, kept = [], []
+    for k, e in enumerate(elements):
+        ids = [int(rep[int(v)]) for v in e]
+        uniq = []
+        for v in ids:
+            if v not in uniq:
+                uniq.append(v)
+        if len(uniq) < 3:
+            continue
+        out.append(np.array([new_of[v] for v in uniq]))
+        kept.append(k)
+    old_to_new = new_of[rep]
+    return pos[used], out, old_to_new, kept
+
+
+# ------------------------------------------------------------------------------------------------ checks
+def pieces(n_nodes: int, elements: list[np.ndarray]) -> int:
+    """How many connected pieces (elements joined through shared nodes)."""
+    parent = list(range(n_nodes))
+
+    def root(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    used = set()
+    for e in elements:
+        e = [int(v) for v in e]
+        used.update(e)
+        for v in e[1:]:
+            ra, rb = root(e[0]), root(v)
+            if ra != rb:
+                parent[max(ra, rb)] = min(ra, rb)
+    return len({root(v) for v in used})
+
+
+def free_edges(elements: list[np.ndarray]) -> list[tuple[int, int]]:
+    count: dict[tuple[int, int], int] = {}
+    for e in elements:
+        k = len(e)
+        for j in range(k):
+            a, b = int(e[j]), int(e[(j + 1) % k])
+            key = (min(a, b), max(a, b))
+            count[key] = count.get(key, 0) + 1
+    return sorted(k for k, c in count.items() if c == 1)
+
+
+def rim_kind(p: Plan, pr: Probes, x_skin: np.ndarray) -> str:
+    """For a free edge's midpoint on the skin (own units): "rim" when the face beyond it is a rim of the same wall
+    (it meets the master face's own far side: a plate edge, a hole bore), "junction" when the wall goes on there (a
+    slave face of another wall, or a fillet into one), "open" when no face is there (a gap of the skin)."""
+    tol = ON_WALLS * p.t_med / p.mm
+    others = (set(range(len(p.faces))) - p.master)
+    best_k, best_d = None, math.inf
+    for k in pr.boxed(x_skin, others):
+        d, _q, _ = pr[k].near(x_skin)
+        if d < best_d:
+            best_k, best_d = k, d
+    if best_k is None or best_d > tol:
+        return "open"
+    if best_k in p.bands:
+        return "junction"
+    near_master = [m for m in pr.boxed(x_skin, p.master) if pr[m].near(x_skin)[0] <= tol]
+    far = set().union(*(p.partners.get(m, set()) for m in near_master)) if near_master else set()
+    if best_k in p.rims or best_k in p.left:
+        beyond = {j for (i, j) in p.adjacency if i == best_k} | {i for (i, j) in p.adjacency if j == best_k}
+        return "rim" if beyond & far else "junction"
+    return "junction"
+
+
+def _solids(shape) -> list:
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    out = []
+    ex = TopExp_Explorer(shape, TopAbs_SOLID)
+    while ex.More():
+        out.append(TopoDS.Solid_s(ex.Current()))
+        ex.Next()
+    return out
+
+
+def _in_solids(solids: list, x: np.ndarray, tol: float) -> bool:
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_IN, TopAbs_ON
+
+    for s in solids:
+        c = BRepClass3d_SolidClassifier(s, gp_Pnt(float(x[0]), float(x[1]), float(x[2])), tol)
+        if c.State() in (TopAbs_IN, TopAbs_ON):
+            return True
+    return False
+
+
+def hole_loops(p: Plan) -> list[np.ndarray]:
+    """The master faces' inner loops whose faces beyond are rims of their own wall (true holes), each as points
+    (own units)."""
+    from OCP.BRepTools import BRepTools
+    from OCP.TopAbs import TopAbs_WIRE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    out = []
+    step = SAMPLE_WALLS * p.t_med / p.mm
+    for k in sorted(p.master):
+        f = p.faces[k]
+        outer = BRepTools.OuterWire_s(f)
+        ex = TopExp_Explorer(f, TopAbs_WIRE)
+        while ex.More():
+            w = TopoDS.Wire_s(ex.Current())
+            if not w.IsSame(outer):
+                pts = boundary_points(w, step)
+                if len(pts):
+                    out.append(pts)
+            ex.Next()
+    return out
+
+
+def checks(skin_xyz_mm: np.ndarray, moved: Moved, elements: list[np.ndarray], p: Plan,
+           pr: Probes | None = None, *, size_mm: float) -> dict:
+    """MIDMESH-6 on the moved mesh: R-error, pieces, free edges by kind, holes kept, elements outside the metal."""
+    pr = pr or Probes(p)
+    mm = p.mm
+    r = moved.r_err[np.isfinite(moved.r_err)]
+    fe = free_edges(elements)
+    kinds: dict[str, int] = {"rim": 0, "junction": 0, "open": 0}
+    seen: dict[int, str] = {}
+    for a, b in fe:
+        ka = seen.setdefault(a, rim_kind(p, pr, skin_xyz_mm[a] / mm))
+        kb = seen.setdefault(b, rim_kind(p, pr, skin_xyz_mm[b] / mm))
+        kinds["rim" if ka == kb == "rim" else "junction" if "junction" in (ka, kb) else "open"] += 1
+    # holes: every CAD hole loop met by free-edge nodes of the skin mesh all round
+    free_nodes = sorted({v for e in fe for v in e})
+    holes = [h for h in hole_loops(p) if rim_kind(p, pr, h[len(h) // 2]) == "rim"]
+    kept = 0
+    if holes and free_nodes:
+        from scipy.spatial import cKDTree
+
+        tree = cKDTree(skin_xyz_mm[free_nodes] / mm)
+        for h in holes:
+            d, _i = tree.query(h)
+            if float(np.max(d)) <= max(size_mm, p.t_med) / mm:
+                kept += 1
+    # outside the metal: an element whose centre lies farther from the faces of its wall than the wall
+    outside = 0
+    solids = _solids(p.solid) if p.solid is not None else []
+    for e in elements:
+        c = moved.xyz[np.asarray(e)].mean(axis=0) / mm
+        if solids:
+            # a solid part: the element's centre must lie in the metal
+            if not _in_solids(solids, c, 1e-3 * p.t_med / mm):
+                outside += 1
+            continue
+        fs = set().union(*(set(moved.faces_of[int(v)]) for v in e)) & p.master
+        if not fs:
+            continue
+        dA, _q = pr.dist_set(c, fs, surface=True)
+        far = set().union(*(p.partners.get(k, set()) for k in fs))
+        dB, _q = pr.dist_set(c, far, surface=True)
+        w = np.nanmean(moved.wall[np.asarray(e)]) / mm if np.any(np.isfinite(moved.wall[np.asarray(e)])) else p.t_med / mm
+        if math.isfinite(dA) and math.isfinite(dB) and dA + dB > 1.25 * w:
+            outside += 1
+    return {"r_error_max": round(float(r.max()), 5) if len(r) else None,
+            "r_error_p99": round(float(np.percentile(r, 99)), 5) if len(r) else None,
+            "r_error_over_1pct": int((r > R_LIMIT).sum()), "nodes_read": int(len(r)), "nodes": int(len(moved.xyz)),
+            "nodes_on_no_face": int(moved.counts.get("none", 0)), "corner_nodes": int(moved.counts.get("corner", 0)),
+            "pieces": pieces(len(moved.xyz), elements), "free_edges": len(fe), "free_edges_by_kind": kinds,
+            "holes": len(holes), "holes_kept": kept, "elements_outside": outside}
+
+
+__all__ = ["Moved", "Parity", "Plan", "Probes", "RULE", "checks", "choose_sides", "least_norm_move", "move_nodes",
+           "plan", "skin"]
