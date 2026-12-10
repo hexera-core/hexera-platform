@@ -758,7 +758,10 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
     raw.sort(key=lambda r: (-round(r["score"], 9), tuple(round(float(x), 3) for x in C[r["els"]].min(axis=0))))
     regions: list[Region] = []
     jump = figs["jump"]
-    for i, r in enumerate(raw[:max_regions]):
+    # every hole and slit area is kept whatever its score: a hole without rings may hold few flagged elements, and
+    # holes are worked on first (a fixed hole changes its neighbours)
+    picked = raw[:max_regions] + [r for r in raw[max_regions:] if r["kind"] in ("hole", "slit")]
+    for i, r in enumerate(picked):
         core, els = list(r["core"]), list(r["els"])
         p0 = r["patch"]
         nodes = {v for e in els for v in conn[e]}
@@ -795,6 +798,9 @@ def find(mesh: ShellMesh, *, cad=None, max_regions: int = MAX_REGIONS, labels: l
             facts.append(f"Spans faces {', '.join(fs[:-1])} and {fs[-1]} across a kept line: the line between "
                          "them is a feature of the part and must stay a mesh line (a tool that clips to one face "
                          "redoes only one side).")
+            if len(fs) > 2:
+                facts.append(f"It lies on {len(fs)} faces: junction_rows takes exactly two faces and the one line "
+                             "between them, so for it give a box over just those two.")
         if knots:
             facts.append(f"{len(knots)} knot nodes (inside nodes where "
                          f"{' or '.join(str(x) for x in valences)} elements meet, or a triangle touches).")

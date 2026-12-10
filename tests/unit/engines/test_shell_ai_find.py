@@ -289,3 +289,10 @@ def test_only_the_example_sheets_for_the_areas_kind_are_sent(tmp_path, monkeypat
     assert D.reference_sheets(D.themes_for(hole)) == [b"core", b"holes"]
     assert len(D.reference_sheets()) == 3
     assert D._reference_content(False, ("core",)) == []
+
+
+def test_a_hole_area_is_kept_however_low_it_ranks():
+    far = {(i, j) for i in range(10, 15) for j in range(10, 15) if (i + j) % 2 == 0}
+    mesh = grid(16, 16, split=far | {(12, 2), (2, 12)}, drop={(2, 2)})
+    f = F.find(mesh, max_regions=1)
+    assert any(r.kind == "hole" and r.hole == "H1" for r in f.regions)
