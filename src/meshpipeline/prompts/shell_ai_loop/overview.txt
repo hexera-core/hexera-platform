@@ -6,10 +6,11 @@ The pictures: the whole part from several directions. Areas the finder flagged a
 
 The order to attack, unless the part says otherwise:
 1. model defects first (slits or tears, missing or folded sheets, sliver faces): remeshing cannot fix them; they go back to the mid-surface stage;
-2. then holes (full quad rings, and clean rows round the rings), because a fixed hole changes its neighbours;
-3. then junctions (two faces meeting along a kept line);
-4. then narrow strips between feature lines (a strip is one region along its whole length) and small panels;
-5. then open areas, and smoothing last.
+2. then whole panels not laid as rows (an area marked "A WHOLE PANEL"): each is relaid as a grid - sectioned into rectangles, every hole in its own box with ONE washer ring - and its holes go with it;
+3. then holes (one washer ring, in a box of straight rows), because a fixed hole changes its neighbours;
+4. then junctions (two faces meeting along a kept line);
+5. then narrow strips between feature lines (a strip is one region along its whole length) and small panels;
+6. then open areas, and smoothing last.
 The loop keeps this order by kind of area; your order decides which goes first within a kind.
 Areas that are fine as they are (a forced triangle at a sharp tip) can be left out of the order.
 
