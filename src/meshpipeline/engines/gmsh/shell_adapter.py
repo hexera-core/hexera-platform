@@ -2027,6 +2027,11 @@ def _rebuild(brep: Path, owners: list[str], out: Path, change) -> list[str]:
     if len(pieces) == 1:
         BRepTools.Write_s(pieces[0][0], str(out))
         return [pieces[0][1]]
+    if REBUILD_SEW and len(pieces) == len(before):
+        # SHMESH-11k: every re-made face stands for one face (re-made as a B-spline, not cut): sewn back, no fuse
+        sewn_back = _sew_back(shape, pieces, out)
+        if sewn_back is not None:
+            return sewn_back
     if LOCAL_REBUILD:
         local = _rebuild_local(shape, before, owners, change, moved, out)
         if local is not None:
@@ -2064,8 +2069,75 @@ def _rebuild(brep: Path, owners: list[str], out: Path, change) -> list[str]:
                 owner_of.setdefault(k, own)
     if len(owner_of) != len(after):
         raise ValueError("a re-made face of the mid-surface could not be traced to its mid-face")
+    if REBUILD_SEW and _free_length(fused) > _free_length(shape) * (1.0 + 1e-6) + 1e-9:
+        # SHMESH-11k: the fuse handed back faces that no longer share the edges they shared (on the air spring: every
+        # one of its 91 faces apart, 1,334 free edges where the sewn surface had 154; each face meshed alone, 79
+        # pieces): its faces are sewn again; a surface still less joined than the sewn one is not used
+        again = _sew_back(shape, [(f, owner_of[k]) for k, f in enumerate(after, start=1)], out)
+        if again is None:
+            raise ValueError("the re-made faces of the mid-surface came back less joined than they were sewn")
+        return again
     BRepTools.Write_s(fused, str(out))
     return [owner_of[k] for k in range(1, len(after) + 1)]
+
+
+#: SHMESH-11k: A REBUILT SURFACE IS NEVER LESS JOINED THAN THE SEWN ONE. Faces re-made one for one (offsets as
+#: B-splines) are sewn back at the surface's sew tolerance instead of the general fuse (2 s, where the fuse took 537 s
+#: on the air spring), and a fuse whose faces came back apart is sewn again; a surface with more free edge than the
+#: sewn one is never handed to the mesher. False: the general fuse alone, as before
+REBUILD_SEW = True
+
+
+def _free_length(shape) -> float:
+    """The length of the edges only one face holds."""
+    from meshpipeline.cad import midsurface as ms
+
+    return float(sum(ms._length(e) for e in ms._free_edge_list(shape)))
+
+
+def _sew_back(shape, pieces: list, out: Path) -> list[str] | None:
+    """SHMESH-11k: `pieces` ((face, owner) standing for the sewn surface `shape`) sewn into one surface at the sew
+    tolerance (cad/validity_brep's, as the surface was sewn), written to `out`: the owners, one per face in the
+    written order; None when a face is lost, merged or untraced, or the result has more free edge than `shape`."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
+    from OCP.BRepTools import BRepTools
+    from OCP.TopoDS import TopoDS
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    from meshpipeline.cad import midsurface as ms
+    from meshpipeline.cad.validity_brep import SEW_TOLERANCE, _bbox
+
+    try:
+        lo, hi = _bbox(shape)
+        if lo is None:
+            return None
+        tol = SEW_TOLERANCE * float(np.linalg.norm(np.asarray(hi) - np.asarray(lo)))
+        sewing = BRepBuilderAPI_Sewing(tol, True, True, True, True)
+        for g, _own in pieces:
+            sewing.Add(g)
+        sewing.Perform()
+        sewn = sewing.SewedShape()
+        if sewn is None or sewn.IsNull():
+            return None
+        index = TopTools_IndexedMapOfShape()
+        for f in ms._faces(sewn):
+            index.Add(f)
+        owner_of: dict[int, str] = {}
+        for g, own in pieces:
+            m = sewing.ModifiedSubShape(g)
+            k = index.FindIndex(TopoDS.Face_s(m)) if m is not None and not m.IsNull() else 0
+            if k <= 0 or k in owner_of:
+                return None
+            owner_of[k] = own
+        if len(owner_of) != index.Extent() or len(pieces) != index.Extent():
+            return None
+        if _free_length(sewn) > _free_length(shape) * (1.0 + 1e-6) + 1e-9:
+            return None
+    except Exception as exc:  # noqa: BLE001 - not sewn back: the caller's fuse (or the surface as sewn)
+        logger.info("shell: the re-made faces were not sewn back (%s)", type(exc).__name__)
+        return None
+    BRepTools.Write_s(sewn, str(out))
+    return [owner_of[k] for k in range(1, index.Extent() + 1)]
 
 
 #: SHMESH-30, ONLY THE RE-MADE FACES AND THEIR NEIGHBOURS ARE FUSED BACK: SHMESH-11 re-makes a few faces (cut at their
