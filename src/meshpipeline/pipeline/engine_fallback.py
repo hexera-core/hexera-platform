@@ -296,14 +296,29 @@ _LAYER_WORDS = re.compile(
 
 
 #: HOW THE CELLS MEET THE WALL, when the brief says. Narrow on purpose - see wall_fit_request.
+#: THE MODAL IS THE REQUIREMENT, so it must not be the thing that hides it. Measured
+#: 2026-12-10 on ten ordinary phrasings: "the wall must follow the CAD" read as NO
+#: requirement, because only "that" and "to" were allowed between the noun and the verb,
+#: and so did "walls following the CAD", because `follow` was anchored to a space after it
+#: and the participle never matched. A CLOSED list of auxiliaries, not a span of any
+#: characters: the docstring below prices a false positive at a worse mesh, and "[^.]{0,24}"
+#: would read "walls are staircased, which does not follow the CAD" as a request for the
+#: opposite of what it says.
+_AUX = (r"(?:(?:that|which)\s+)?"
+        r"(?:(?:must|should|shall|will|would|can|could|needs?\s+to|ha(?:ve|s|d)\s+to|are|is|be|to)\s+)*")
 _BODY_FITTED = re.compile(
     r"\b(?:body[\s-]?fit(?:ted|ting)?|conformal\s+(?:wall|mesh|cell)s?|"
-    r"(?:wall|cell|mesh|face)s?\s+(?:that\s+|to\s+)?(?:follow|conform\s+to|match)\s+"
+    r"(?:wall|cell|mesh|face)s?\s+" + _AUX +
+    r"(?:follow(?:s|ing|ed)?|conform(?:s|ing|ed)?\s+to|match(?:es|ing|ed)?)\s+"
     r"(?:the\s+)?(?:cad|geometry|surface|shape)|surface[\s-]snapped|snapped\s+to\s+the\s+"
     r"(?:cad|geometry|surface))\b", re.I)
 #: Asking NOT to staircase is asking for a body fit, in the words a mesher user reaches for first.
+#: "rather than staircased" and "instead of staircased" are refusals in the words people
+#: actually use, and "not BE staircased" puts one word where the pattern allowed none. The
+#: negation still has to come FIRST, so "staircased rather than body-fitted" is not caught
+#: here, which is right: that sentence asks for the staircase.
 _NO_STAIRCASE = re.compile(
-    r"\b(?:no|not|without|avoid|never)\s+(?:any\s+)?"
+    r"\b(?:no|not|without|avoid|never|rather\s+than|instead\s+of)\s+(?:any\s+)?(?:be\s+)?"
     r"(?:stair[\s-]?cas(?:e|ed|ing)|stair[\s-]?step(?:s|ped|ping)?|voxel(?:ised|ized)?)\b", re.I)
 #: ASKING ABOUT THE WALL FIT IS NOT REQUIRING ONE. Same cut-and-re-ask shape as _LAYER_REPORT: the
 #: question is removed and what is LEFT is asked again, so "is it body-fitted? we need body-fitted

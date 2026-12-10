@@ -293,3 +293,58 @@ def test_the_disclosure_reads_the_declarations_rather_than_naming_a_fit():
         assert _weaker_wall_fit(spec) == ("" if have == best else have), (
             f"{name} declares {have!r} and the rule said {_weaker_wall_fit(spec)!r}")
     assert set(seen.values()) == set(WALL_FITS), seen
+
+
+#: MEASURED 2026-12-10, driving the product as a customer on the real plate. The brief said "with
+#: the channel walls following the CAD rather than staircased" and the reader returned "". So the
+#: ranking never learned the requirement, recommended the staircased route, and then asked the
+#: customer "say so if you need the walls to follow the CAD" - one turn after they had said it.
+#: The explicit refusal in the executor could not help: it is deliberately behind `recd is None`,
+#: because when a measurement DOES arrive the requirement is carried by the ranking alone.
+#:
+#: These are the phrasings that were missed. "the wall must follow the CAD" is the plainest way
+#: anyone states it, and it was missed because only "that" and "to" were allowed between the noun
+#: and the verb.
+REQUIRES_A_BODY_FIT = (
+    "The channel walls have to follow the CAD, not staircase.",
+    "with the channel walls following the CAD rather than staircased",
+    "the walls following the CAD instead of staircased",
+    "I need body-fitted walls.",
+    "walls that follow the geometry please",
+    "cells conform to the surface",
+    "no staircasing on the channel walls",
+    "the wall must follow the CAD",
+    "walls snapped to the CAD",
+    "channel walls should follow the CAD surface, not be staircased",
+)
+
+#: The docstring on wall_fit_request prices a false positive at a WORSE MESH, not a question,
+#: because a requirement read into a brief that has none puts every staircased engine outside its
+#: turf - and on a multi-region case that is the only engine with delivered meshes. So this list
+#: is the real constraint on widening the reader, and it is checked in the same test.
+REQUIRES_NOTHING = (
+    "Is the mesh body-fitted?",
+    "are the walls staircased or body-fitted?",
+    "staircased walls are fine for this one",
+    "a staircase is acceptable",
+    "voxelised is ok",
+    "I want a conjugate heat transfer mesh of the coolant and the metal.",
+    "12 to 15 cells across the channel",
+    "water at about 1 litre a minute",
+)
+
+
+@pytest.mark.parametrize("said", REQUIRES_A_BODY_FIT)
+def test_a_body_fit_stated_in_ordinary_words_is_read_as_required(said):
+    from meshpipeline.pipeline.engine_fallback import wall_fit_request
+    assert wall_fit_request(said) == "body-fitted", (
+        "the ranking never learns this requirement, so it can recommend the opposite: " + said)
+
+
+@pytest.mark.parametrize("said", REQUIRES_NOTHING)
+def test_what_states_no_requirement_still_states_none(said):
+    """The guard on widening the reader. A false yes here costs a worse mesh, not a question."""
+    from meshpipeline.pipeline.engine_fallback import wall_fit_request
+    assert wall_fit_request(said) == "", (
+        "a requirement was read into a brief that has none, which puts every staircased engine "
+        "outside its turf: " + said)
