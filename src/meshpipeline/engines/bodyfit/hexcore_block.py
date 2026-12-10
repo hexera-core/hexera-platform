@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 import shutil
 import subprocess
@@ -571,6 +572,30 @@ def write_boundary(pm: Path, patches: list[dict]) -> None:
     (Path(pm) / "boundary").write_text("\n".join(rows))
 
 
+def merge_coarse(pm: Path, n: int) -> bool:
+    """VER-mark17: the faces the coarser marks' surfaces cut (patches COARSE_PREFIX0..n-1) back into the body's patch,
+    which every later step reads as the wall - possible only where they follow it in the face list (snappyHexMesh
+    adds them in that order). False, and nothing changed, otherwise."""
+    if n <= 0:
+        return True
+    pt = read_boundary(pm)
+    names = [p["name"] for p in pt]
+    if HX.BODY_PATCH not in names:
+        return False
+    i = names.index(HX.BODY_PATCH)
+    tail = pt[i + 1:i + 1 + n]
+    if sorted(p["name"] for p in tail) != sorted(f"{COARSE_PREFIX}{j}" for j in range(n)):
+        return False
+    end = pt[i]["startFace"] + pt[i]["nFaces"]
+    for p in tail:
+        if p["startFace"] != end:
+            return False
+        end += p["nFaces"]
+    pt[i]["nFaces"] = end - pt[i]["startFace"]
+    write_boundary(pm, pt[:i + 1] + pt[i + 1 + n:])
+    return True
+
+
 def drop_empty(pm: Path, names: tuple[str, ...]) -> list[str]:
     """Remove the named patches that carry no face (the join after stitching, the cubes' unused body patch)."""
     patches = read_boundary(pm)
@@ -773,6 +798,44 @@ def block_mesh_dict(spec: dict, core: dict) -> str:
             + f"boundary ( {bnd} );\n")
 
 
+#: VER-mark17: each coarser mark's own wall triangles, a surface cut and graded its step lower than the body's
+COARSE_PREFIX = "hexcore_coarse_"
+RULE_COARSE_CUBES = "VER-mark17"
+#: a coarser ask under this factor of the wall cell moves no cube (a cube size is a power of two of it)
+COARSE_CUBE_MIN = 1.5
+
+
+def coarse_marks(spec: dict, tris_m: np.ndarray) -> list[dict]:
+    """VER-mark17: the marks of this run asking coarser (or a size over the wall cell) on the wall: per mark {id,
+    tri (bool per wall triangle: those in its spot's ball, or on its picked faces), drop (cube levels taken off there:
+    round(log2(factor)), at least 1)}. [] with none."""
+    from scipy.spatial import cKDTree
+    t = np.asarray(tris_m, float).reshape(-1, 3, 3)
+    if not len(t):
+        return []
+    wall = float(spec.get("wall_m") or 0.0)
+    cen = t.mean(axis=1)
+    out: list[dict] = []
+    for m in spec.get("marks") or ():
+        what = str(m.get("what") or "")
+        f = (float(m.get("factor") or 2.0) if what == "coarser" else
+             float(m["mm"]) * 1e-3 / wall if what == "size" and m.get("mm") and wall > 0 else None)
+        if f is None or f < COARSE_CUBE_MIN:
+            continue
+        spot = m.get("spot_m")
+        if spot:
+            on = np.linalg.norm(cen - np.asarray(spot[:3], float), axis=1) <= float(spot[3])
+        else:
+            pts = np.asarray(m.get("pts_m") or [], float).reshape(-1, 3)
+            if not len(pts):
+                continue
+            d, _i = cKDTree(pts).query(cen, k=1)
+            on = d <= max(0.5 * wall, 1e-9)
+        if on.any():
+            out.append({"id": str(m.get("id")), "tri": on, "drop": max(1, int(round(math.log2(f))))})
+    return out
+
+
 def castellate_dict(spec: dict, core: dict) -> str:
     """snappyHexMesh, castellation only: the body's cells at the finest cube, the cube sizes by distance
     (LAD-cfd-23), the wake box at its level."""
@@ -787,6 +850,16 @@ def castellate_dict(spec: dict, core: dict) -> str:
     dist = " ".join(f"({r:.9g} {lv})" for r, lv in core["distance_levels"])
     geo = f'{HX.BODY_PATCH} {{ type triSurfaceMesh; file "{HX.BODY_PATCH}.stl"; }}'
     regions = f"{HX.BODY_PATCH} {{ mode distance; levels ({dist}); }}"
+    surfaces = f"{HX.BODY_PATCH} {{ level ({k} {k}); }}"
+    for i, c in enumerate(core.get("coarse_marks") or ()):
+        # VER-mark17: the body's surface is the rest of the wall; each coarser mark's own triangles are a surface of
+        # their own, cut and graded a step lower - the cubes off the mark as before, those at it coarser (its faces
+        # go back to the body's patch after the castellation, merge_coarse)
+        name, lo_k = f"{COARSE_PREFIX}{i}", max(k - int(c["drop"]), 0)
+        low = " ".join(f"({r:.9g} {max(int(lv) - int(c['drop']), 0)})" for r, lv in core["distance_levels"])
+        geo += f' {name} {{ type triSurfaceMesh; file "{name}.stl"; }}'
+        regions += f" {name} {{ mode distance; levels ({low}); }}"
+        surfaces += f" {name} {{ level ({lo_k} {lo_k}); }}"
     for cls, lv in sorted((core.get("fine_classes") or {}).items()):
         # LAD-cfd-tmp1: the cubes finer than the wall cell round the wall's finer triangles (one surface per size class)
         name = f"{FINE_PREFIX}{int(cls)}"
@@ -800,7 +873,7 @@ def castellate_dict(spec: dict, core: dict) -> str:
     return _HDR.format(cls="dictionary", extra="", obj="snappyHexMeshDict") + f"""castellatedMesh true; snap false; addLayers false;
 geometry {{ {geo} }}
 castellatedMeshControls {{ maxLocalCells 200000000; maxGlobalCells 400000000; minRefinementCells 0; maxLoadUnbalance 0.1;
- nCellsBetweenLevels {int(core['between'])}; features (); refinementSurfaces {{ {HX.BODY_PATCH} {{ level ({k} {k}); }} }}
+ nCellsBetweenLevels {int(core['between'])}; features (); refinementSurfaces {{ {surfaces} }}
  resolveFeatureAngle 30; refinementRegions {{ {regions} }}
  locationInMesh ({inside[0]:.9g} {inside[1]:.9g} {inside[2]:.9g}); allowFreeStandingZoneFaces true; }}
 snapControls {{ nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5; }}
@@ -913,12 +986,18 @@ def _write_case(core_dir: Path, spec: dict, core: dict, tris_m: np.ndarray) -> N
     (core_dir / "system" / "fvSolution").write_text(_HDR.format(cls="dictionary", extra="", obj="fvSolution"))
     (core_dir / "system" / "blockMeshDict").write_text(block_mesh_dict(spec, core))
     (core_dir / "system" / "snappyHexMeshDict").write_text(castellate_dict(spec, core))
-    _write_stl(core_dir / "constant" / "triSurface" / f"{HX.BODY_PATCH}.stl", tris_m, HX.BODY_PATCH)
     cls = core.get("_tri_class")
+    marked = np.zeros(len(tris_m), bool)
+    for i, c in enumerate(core.get("coarse_marks") or ()):
+        # VER-mark17: each coarser mark's triangles a surface of its own; the body's is the rest of the wall
+        _write_stl(core_dir / "constant" / "triSurface" / f"{COARSE_PREFIX}{i}.stl", tris_m[c["tri"]],
+                   f"{COARSE_PREFIX}{i}")
+        marked |= c["tri"]
+    _write_stl(core_dir / "constant" / "triSurface" / f"{HX.BODY_PATCH}.stl", tris_m[~marked], HX.BODY_PATCH)
     for k in sorted(core.get("fine_classes") or {}):
-        # LAD-cfd-tmp1: each size class's own triangles
-        _write_stl(core_dir / "constant" / "triSurface" / f"{FINE_PREFIX}{int(k)}.stl", tris_m[cls == int(k)],
-                   f"{FINE_PREFIX}{int(k)}")
+        # LAD-cfd-tmp1: each size class's own triangles (none a coarser mark holds)
+        _write_stl(core_dir / "constant" / "triSurface" / f"{FINE_PREFIX}{int(k)}.stl",
+                   tris_m[(cls == int(k)) & ~marked], f"{FINE_PREFIX}{int(k)}")
 
 
 #: LAD-cfd-tmp28, THE CUBES ON A FIXED NUMBER OF RANKS: the castellation split over the job's cores gave a cube core that
@@ -1114,7 +1193,20 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, ranks: int = 1,
     else:
         # LAD-cfd-tmp1: the cubes follow the wall's own size - finer round its finer triangles
         core["_tri_class"], core["fine_classes"] = fine_classes(tris, spec, core)
-    rec: dict = {k: v for k, v in core.items() if k not in ("distance_levels", "_tri_class", "fine_classes")}
+    # VER-mark17: the cubes coarser at a mark asking coarser
+    core["coarse_marks"] = coarse_marks(spec, tris)
+    if core["coarse_marks"]:
+        hit = np.any([c["tri"] for c in core["coarse_marks"]], axis=0)
+        if hit.all():
+            core["coarse_marks"] = []         # the whole wall asked coarser: the plan's own sizes say it (not here)
+        else:
+            core["fine_classes"] = {k: v for k, v in (core["fine_classes"] or {}).items()
+                                    if ((core["_tri_class"] == k) & ~hit).any()}
+    rec: dict = {k: v for k, v in core.items()
+                 if k not in ("distance_levels", "_tri_class", "fine_classes", "coarse_marks")}
+    rec["coarse_marks"] = [{"id": c["id"], "triangles": int(c["tri"].sum()), "drop": int(c["drop"]),
+                            "cube_m": float(core["cube_min_m"]) * 2 ** int(c["drop"]), "rule": RULE_COARSE_CUBES}
+                           for c in core["coarse_marks"]]
     rec["wall_edge_median_m"] = float(np.median(edges)) if len(edges) else None
     rec["surface_rule"] = HX.RULE_SURFACE
     rec["finer_levels"] = int(max(core["fine_classes"] or {0: None}))
@@ -1136,9 +1228,18 @@ def build_core(ws: Path, spec: dict, *, foam: Foam, bashrc: str, ranks: int = 1,
     plan = HX.castellate_plan(HX.estimate_cubes(spec, core, float(tri_area.sum()), cls_area), len(tris))
     rec["cast_plan"] = plan
     why_cast = _castellate(cdir, rec, foam=foam, bashrc=bashrc, ranks=ranks)
+    pm = cdir / "constant" / "polyMesh"
+    if core["coarse_marks"] and (why_cast or not merge_coarse(pm, len(core["coarse_marks"]))):
+        # VER-mark17: one bad spot never ends the run - the cubes made again with no coarser mark, and said
+        print(f"[HEXCORE] the cubes could not be made coarser at the mark ({why_cast or 'its faces apart'}); "
+              "made as before there", flush=True)
+        rec["coarse_marks_dropped"] = why_cast or "the mark's faces could not join the wall's"
+        core["coarse_marks"], rec["coarse_marks"] = [], []
+        shutil.rmtree(root, ignore_errors=True)
+        _write_case(cdir, spec, core, tris)
+        why_cast = _castellate(cdir, rec, foam=foam, bashrc=bashrc, ranks=ranks)
     if why_cast:
         return stop(why_cast)
-    pm = cdir / "constant" / "polyMesh"
     for x in _SNAPPY_EXTRA:
         for ext in ("", ".gz"):
             (pm / f"{x}{ext}").unlink(missing_ok=True)
