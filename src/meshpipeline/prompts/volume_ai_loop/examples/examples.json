@@ -20,7 +20,7 @@
     "thin_wall"
    ],
    "spots": {
-    "thin_wall": 48
+    "thin_wall": 32
    },
    "finder_right": true
   },
@@ -38,12 +38,10 @@
    "text": "Hole: 8 elements round (45 degrees each): the stress peak is missed.",
    "finder_kinds": [
     "curvature",
-    "quality",
-    "thin_wall"
+    "quality"
    ],
    "spots": {
     "quality": 96,
-    "thin_wall": 288,
     "curvature": 96
    },
    "finder_right": true
@@ -52,12 +50,8 @@
    "set": "fea",
    "good": true,
    "text": "Inside corner: elements graded finer toward the corner line.",
-   "finder_kinds": [
-    "thin_wall"
-   ],
-   "spots": {
-    "thin_wall": 84
-   },
+   "finder_kinds": [],
+   "spots": {},
    "finder_right": true
   },
   {
@@ -65,11 +59,9 @@
    "good": false,
    "text": "Inside corner meshed no finer than the flats round it.",
    "finder_kinds": [
-    "raiser",
-    "thin_wall"
+    "raiser"
    ],
    "spots": {
-    "thin_wall": 192,
     "raiser": 4
    },
    "finder_right": true
@@ -78,12 +70,8 @@
    "set": "fea",
    "good": true,
    "text": "Sizes grow smoothly (1.12x per element).",
-   "finder_kinds": [
-    "thin_wall"
-   ],
-   "spots": {
-    "thin_wall": 264
-   },
+   "finder_kinds": [],
+   "spots": {},
    "finder_right": true
   },
   {
@@ -91,11 +79,9 @@
    "good": false,
    "text": "Abrupt 8x size jump at one element layer.",
    "finder_kinds": [
-    "size_jump",
-    "thin_wall"
+    "size_jump"
    ],
    "spots": {
-    "thin_wall": 134,
     "size_jump": 27
    },
    "finder_right": true
@@ -124,12 +110,8 @@
    "set": "fea",
    "good": true,
    "text": "Round (cut across it): 8 elements per quarter-turn.",
-   "finder_kinds": [
-    "thin_wall"
-   ],
-   "spots": {
-    "thin_wall": 336
-   },
+   "finder_kinds": [],
+   "spots": {},
    "finder_right": true
   },
   {
@@ -142,7 +124,7 @@
     "thin_wall"
    ],
    "spots": {
-    "thin_wall": 192,
+    "thin_wall": 18,
     "curvature": 24,
     "raiser": 24
    },
@@ -152,12 +134,8 @@
    "set": "cfd",
    "good": true,
    "text": "Wall with a graded stack of thin layers (growth 1.35).",
-   "finder_kinds": [
-    "size_jump"
-   ],
-   "spots": {
-    "size_jump": 24
-   },
+   "finder_kinds": [],
+   "spots": {},
    "finder_right": true
   },
   {
@@ -176,12 +154,8 @@
    "set": "cfd",
    "good": true,
    "text": "Layers continuous along the whole wall.",
-   "finder_kinds": [
-    "size_jump"
-   ],
-   "spots": {
-    "size_jump": 24
-   },
+   "finder_kinds": [],
+   "spots": {},
    "finder_right": true
   },
   {
@@ -189,12 +163,10 @@
    "good": false,
    "text": "Layers missing over part of the wall (the middle stretch).",
    "finder_kinds": [
-    "no_layers",
-    "size_jump"
+    "no_layers"
    ],
    "spots": {
-    "no_layers": 6,
-    "size_jump": 16
+    "no_layers": 6
    },
    "finder_right": true
   },

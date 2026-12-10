@@ -82,6 +82,7 @@ KINDS = {
     "off_cad": ("the wall off the CAD", 2.5),
     "edge_rounded": ("a sharp edge rounded off", 2.5),
     "gap": ("a narrow gap with few cells across", 3.0),
+    "wake": ("the wake coarser than the plan asked", 2.0),
     "changed_elsewhere": ("a rework changed the mesh outside the asked region", 4.0),
 }
 
@@ -221,6 +222,32 @@ def _cell_extents(v: VolumeMesh) -> np.ndarray:
     return np.maximum(hi - lo, 0.0)
 
 
+#: samples along each ray through a wall when its elements are counted
+THROUGH_SAMPLES = 48
+
+
+def _through_count(v: VolumeMesh, o: np.ndarray, d: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The elements a ray really crosses through a wall: from each origin `o` along unit `d` for length `t`, every
+    element met is counted by the share of its own depth along the ray that the ray passes through it (an element
+    crossed from face to face counts 1, one clipped at a corner a fraction), so a wall one element layer thick reads 1
+    however many tetrahedra that layer is cut into. Returns (layers, elements met) per ray."""
+    import pyvista as pv
+    T = v.tets
+    grid = pv.UnstructuredGrid({pv.CellType.TETRA: T}, v.points)
+    k = THROUGH_SAMPLES
+    s = (np.arange(k) + 0.5) / k
+    pts = o[:, None, :] + d[:, None, :] * (t[:, None] * s[None, :])[:, :, None]
+    ids = np.asarray(grid.find_containing_cell(pts.reshape(-1, 3))).reshape(len(o), k)
+    ok = ids >= 0
+    proj = np.einsum("rkcj,rj->rkc", v.points[T[np.maximum(ids, 0)]], d)
+    depth = proj.max(axis=2) - proj.min(axis=2)
+    step = (t / k)[:, None]
+    layers = np.where(ok, step / np.maximum(depth, 1e-300), 0.0).sum(axis=1)
+    srt = np.sort(np.where(ok, ids, -1), axis=1)
+    met = ((np.diff(srt, axis=1) != 0) & (srt[:, 1:] >= 0)).sum(axis=1) + (srt[:, 0] >= 0)
+    return layers, met
+
+
 def _boundary_edges(v: VolumeMesh, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """For triangle faces: the edges shared by exactly two of `faces`: (edge node pairs (e, 2), the two faces (e, 2))."""
     T = v.m["verts"].reshape(-1, 3)[faces] if np.all(v.m["size"][faces] == 3) else None
@@ -297,17 +324,27 @@ def fea_spots(v: VolumeMesh) -> tuple[list[Spots], list[str]]:
         hf_hit = np.where(hit >= 0, walls[np.maximum(hit, 0)], 0)
         opposed = np.einsum("ij,ij->i", N[f0], N[hf_hit]) < -0.5        # a wall, not a corner
         ok &= opposed
-        count = t / np.maximum(0.5 * (hf[f0] + hf[hf_hit]), 1e-300)
+        # elements counted on the ray itself (_through_count), only where the wall is thin enough to matter
+        count = np.full(len(f0), np.inf)
+        met = np.zeros(len(f0), int)
+        thin = np.flatnonzero(ok & (t < 4.0 * need * np.maximum(hf[f0], hf[hf_hit])))
+        if len(thin):
+            count[thin], met[thin] = _through_count(v, o[thin], -N[f0[thin]], t[thin])
         bad = np.flatnonzero(ok & (count < 0.95 * need))
         if len(bad):
             fb = f0[bad]
             out.append(Spots("thin_wall", C[fb] - N[fb] * t[bad, None] / 2, hf[fb], (need - count[bad]) / need * 3,
                              [np.array([v.m["owner"][f]]) for f in fb], [np.array([f]) for f in fb],
-                             {"thick": t[bad], "count": count[bad], "h": hf[fb]}))
-        if ok.any():
-            summary.append(f"Elements through the walls (rays from {int(ok.sum())} wall spots): median "
-                           f"{_g(float(np.median(count[ok])))}, lowest {_g(float(count[ok].min()))} (aim at least "
+                             {"thick": t[bad], "count": count[bad], "met": met[bad].astype(float), "h": hf[fb]}))
+        fin = ok & np.isfinite(count)
+        if fin.any():
+            summary.append(f"Elements through the thinner walls (counted on {int(fin.sum())} rays through the wall, "
+                           f"each element by the share of its depth the ray crosses): median "
+                           f"{_g(float(np.median(count[fin])))}, lowest {_g(float(count[fin].min()))} (aim at least "
                            f"{need:g} for {'quadratic' if v.order >= 2 else 'linear'} elements).")
+        elif ok.any():
+            summary.append(f"Elements through the walls: every wall measured ({int(ok.sum())} rays) is more than "
+                           f"{4 * need:g} elements thick.")
 
     # --- turn per element on curved faces, and the stress raisers
     E2, F2 = _boundary_edges(v, walls)
@@ -318,18 +355,32 @@ def fea_spots(v: VolumeMesh) -> tuple[list[Spots], list[str]]:
         same = cad[F2[:, 0]] == cad[F2[:, 1]]
         L = np.linalg.norm(X[E2[:, 0]] - X[E2[:, 1]], axis=1)
         concave = np.einsum("ij,ij->i", C[F2[:, 1]] - C[F2[:, 0]], n1) > 0
-        # curved faces: the largest turn at each face, within one CAD face
+        # curved faces: the largest turn at each face, within one CAD face. The aim is the plan's own
+        # (engines/fea_plan): a concave round (hole, fillet, notch: a hot spot) HOT_SPOT_PER_QUARTER elements per
+        # quarter-turn; a plain convex round on quadratic elements, whose midside nodes sit on the arc,
+        # ROUND_PER_QUARTER (its shape only); linear elements FEA_TURN_DEG everywhere
+        from meshpipeline.engines.fea_plan import HOT_SPOT_PER_QUARTER, ROUND_PER_QUARTER
         ft = np.zeros(len(C))
         np.maximum.at(ft, F2[same, 0], turn[same])
         np.maximum.at(ft, F2[same, 1], turn[same])
-        bad = walls[ft[walls] > FEA_TURN_DEG]
+        concave_tag: dict[int, float] = {}
+        for tag in np.unique(cad[walls]).tolist():
+            sel = same & (cad[F2[:, 0]] == tag) & (turn > 2.0)
+            concave_tag[int(tag)] = float(np.mean(concave[sel])) if sel.any() else 0.0
+        convex_f = np.array([concave_tag.get(int(c), 0.0) < 0.5 for c in cad[walls]])
+        aim_q = np.where(convex_f & (v.order >= 2), ROUND_PER_QUARTER, HOT_SPOT_PER_QUARTER if v.order >= 2 else
+                         90.0 / FEA_TURN_DEG)
+        limit = 90.0 / (0.95 * aim_q)
+        sel_b = ft[walls] > limit
+        bad = walls[sel_b]
         if len(bad):
             th = np.radians(ft[bad])
             r = hf[bad] / np.maximum(2 * np.sin(th / 2), 1e-9)
             chord = r * (1 - np.cos(th / 2))
-            out.append(Spots("curvature", C[bad], hf[bad], ft[bad] / FEA_TURN_DEG,
+            out.append(Spots("curvature", C[bad], hf[bad], ft[bad] / limit[sel_b],
                              [np.array([v.m["owner"][f]]) for f in bad], [np.array([f]) for f in bad],
-                             {"turn": ft[bad], "per_quarter": 90.0 / ft[bad], "radius": r, "chord": chord}))
+                             {"turn": ft[bad], "per_quarter": 90.0 / ft[bad], "radius": r, "chord": chord,
+                              "aim": aim_q[sel_b].astype(float), "convex": convex_f[sel_b].astype(float)}))
         # stress raisers: concave curved CAD faces (holes, fillets, notches) and concave sharp lines (inside
         # corners), each compared with the faces round it
         rs_at, rs_h, rs_sev, rs_f, rs_vals = [], [], [], [], {"ratio": [], "h_here": [], "h_round": [], "radius": [],
@@ -403,12 +454,31 @@ def fea_spots(v: VolumeMesh) -> tuple[list[Spots], list[str]]:
     if v.cell_part is not None and len(np.unique(v.cell_part)) > 1:
         own, nei = v.m["owner"], v.m["neighbour"]
         jf = np.flatnonzero(v.cell_part[own[: len(nei)]] != v.cell_part[nei])
+        free = walls
+        if not len(jf):
+            # bodies meshed apart that touch (contact pairs, tied faces): wall faces of one body lying on a wall face
+            # of another, facing it
+            import pyvista as pv
+            part_w = v.cell_part[own[walls]]
+            touch = np.zeros(len(walls), bool)
+            parts = np.unique(part_w)
+            if len(parts) <= 12:
+                for p in parts.tolist():
+                    mine = part_w == p
+                    if mine.all():
+                        continue
+                    others = wall_surface(v, walls[~mine])
+                    dd = np.abs(np.asarray(pv.PolyData(C[walls[mine]]).compute_implicit_distance(others)[
+                        "implicit_distance"]))
+                    touch[np.flatnonzero(mine)[dd < 0.05 * hf[walls[mine]]]] = True
+            jf = walls[touch]
+            free = walls[~touch]
         if len(jf):
             jn = np.unique(FT[jf])
-            edge_nodes = np.intersect1d(jn, np.unique(FT[walls]))
+            edge_nodes = np.intersect1d(jn, np.unique(FT[free]))
             if len(edge_nodes):
                 h_j = float(np.median(hn[edge_nodes]))
-                h_all = float(np.median(hn))
+                h_all = float(np.median(hn[corner]))
                 summary.append(f"Bodies meet on {len(jf)} faces; at the joint's outside edge the elements are "
                                f"{_g(h_j)} mm (median over the part {_g(h_all)} mm).")
                 if h_j >= FEA_RAISER_RATIO * h_all:
@@ -492,6 +562,24 @@ def cfd_spots(v: VolumeMesh, cad_tris: np.ndarray | None = None) -> tuple[list[S
     r = np.maximum(hN, hO) / np.maximum(np.minimum(hN, hO), 1e-300)
     core = np.ones(len(nei), bool) if ar is None else (ar[nei] < 5) & (ar[own[: len(nei)]] < 5)
     bad = np.flatnonzero(core & (r > CFD_JUMP))
+    # the near-wall zone handing over to the core all round the body (a layer stack or a fine near-body band meeting
+    # the core cells) is one whole-mesh matter - the near-wall growth or the core size - not a spot to box: it goes
+    # in the summary as one fact, and only jumps elsewhere, or near-wall ones confined to a part of the body, stay spots
+    if len(bad) and len(walls):
+        from scipy.spatial import cKDTree
+        dw = cKDTree(C[walls]).query(C[bad])[0]
+        big = np.maximum(hN, hO)[bad]
+        nearw = dw < 3.0 * big
+        if nearw.sum() >= 0.5 * len(bad):
+            P = C[bad[nearw]]
+            spread = float(np.linalg.norm(P.max(axis=0) - P.min(axis=0))) / max(diag, 1e-300)
+            if spread >= 0.5:
+                summary.append(
+                    f"Where the near-wall cells hand over to the core: neighbouring sizes up to "
+                    f"{_g(float(r[bad[nearw]].max()))}x apart (median {_g(float(np.median(np.minimum(hN, hO)[bad[nearw]])))}"
+                    f" mm beside {_g(float(np.median(big[nearw])))} mm) at {int(nearw.sum())} faces all round the "
+                    "body: one whole-mesh setting (the near-wall growth or the core size), not a local spot.")
+                bad = bad[~nearw]
     if len(bad):
         out.append(Spots("size_jump", C[bad], np.maximum(hN, hO)[bad], (r[bad] - CFD_JUMP) / CFD_JUMP * 4 + 0.5,
                          [np.array([own[f], nei[f]]) for f in bad], [np.zeros(0, np.int64)] * len(bad),
@@ -514,14 +602,40 @@ def cfd_spots(v: VolumeMesh, cad_tris: np.ndarray | None = None) -> tuple[list[S
                              [np.array([f]) for f in fb], {"dist": d[idx], "rel": off[idx]}))
         summary.append(f"Wall to CAD: median {_g(float(np.median(d)))} mm, largest {_g(float(d.max()))} mm "
                        f"({_g(float(off.max()))} of the wall cell there).")
-        # sharp CAD edges, sampled, against the mesh wall
+        # sharp CAD edges, sampled, against the mesh wall - only edges the fluid touches: both CAD faces at the edge
+        # reach the mesh wall (a CAD triangle with a corner within a wall cell of it). An internal flow's CAD is the
+        # solid round the fluid: its outside edges are no wall of the fluid's and are left out
+        from scipy.spatial import cKDTree
+        tree = cKDTree(C[walls])
+        wall = wall_surface(v, walls)
         fe = cad.extract_feature_edges(feature_angle=CFD_EDGE_ANGLE, boundary_edges=False, non_manifold_edges=False,
                                        manifold_edges=False, feature_edges=True)
+        n_dry = 0
+        P0 = P1 = np.zeros((0, 3))
         if fe.n_cells:
-            from scipy.spatial import cKDTree
-            tree = cKDTree(C[walls])
+            TF = cad.faces.reshape(-1, 4)[:, 1:]
+            vd = np.abs(np.asarray(pv.PolyData(cad.points).compute_implicit_distance(wall)["implicit_distance"]))
+            vh = w[walls][tree.query(cad.points)[1]]
+            wet_t = (vd[TF] < np.maximum(vh[TF], 1e-4 * diag)).any(axis=1)
+            # each feature edge's triangles: by its two CAD points
+            ed = np.sort(np.stack([TF[:, [0, 1]], TF[:, [1, 2]], TF[:, [2, 0]]], axis=1).reshape(-1, 2), axis=1)
+            npnt = len(cad.points) + 1
+            key = ed[:, 0].astype(np.int64) * npnt + ed[:, 1]
+            o_ = np.argsort(key, kind="stable")
+            ks, ts = key[o_], np.repeat(np.arange(len(TF)), 3)[o_]
             seg = fe.lines.reshape(-1, 3)[:, 1:]
-            P0, P1 = fe.points[seg[:, 0]], fe.points[seg[:, 1]]
+            pid = cKDTree(cad.points).query(fe.points)[1]
+            sk = np.sort(pid[seg], axis=1)
+            q = sk[:, 0].astype(np.int64) * npnt + sk[:, 1]
+            left = np.searchsorted(ks, q, "left")
+            right = np.searchsorted(ks, q, "right")
+            keep = np.zeros(len(seg), bool)
+            for i in range(len(seg)):
+                tt = ts[left[i]:right[i]]
+                keep[i] = len(tt) > 0 and bool(wet_t[tt].all())
+            n_dry = int((~keep).sum())
+            P0, P1 = fe.points[seg[keep, 0]], fe.points[seg[keep, 1]]
+        if len(P0):
             step = float(np.percentile(w[walls], 10)) / 2
             pts = []
             for a, b in zip(P0, P1, strict=True):
@@ -530,7 +644,6 @@ def cfd_spots(v: VolumeMesh, cad_tris: np.ndarray | None = None) -> tuple[list[S
             pts = np.vstack(pts)
             if len(pts) > 20000:
                 pts = pts[_sample(len(pts), 20000)]
-            wall = wall_surface(v, walls)
             dd = np.abs(np.asarray(pv.PolyData(pts).compute_implicit_distance(wall)["implicit_distance"]))
             near = tree.query(pts)[1]
             hw = w[walls][near]
@@ -543,7 +656,10 @@ def cfd_spots(v: VolumeMesh, cad_tris: np.ndarray | None = None) -> tuple[list[S
                                  {"dist": dd[idx], "rel": rel[idx]}))
             summary.append(f"Sharp CAD edges (over {CFD_EDGE_ANGLE:g} degrees): {len(pts)} points sampled; "
                            f"{len(idx)} lie further than {CFD_EDGE_ROUND:g} of a wall cell from the mesh wall "
-                           f"(largest {_g(float(dd.max()))} mm).")
+                           f"(largest {_g(float(dd.max()))} mm)"
+                           + (f"; {n_dry} sharp CAD edges away from the fluid left out." if n_dry else "."))
+        elif n_dry:
+            summary.append(f"Sharp CAD edges: none the fluid touches ({n_dry} away from the fluid left out).")
     else:
         summary.append("Wall to CAD: not measured (no CAD surface given).")
 
@@ -578,8 +694,79 @@ def cfd_spots(v: VolumeMesh, cad_tris: np.ndarray | None = None) -> tuple[list[S
                            f"{int(fin.sum())} gaps under 12 wall cells wide): median "
                            f"{_g(float(np.median(across[fin])))}, lowest {_g(float(across[fin].min()))} (aim at least "
                            f"{CFD_GAP_CELLS:g}).")
-    summary.append("Wake and near-body refinement: not measured here (no measured wake check exists yet).")
+    sp_w, lines = wake_spots(v, hc, cc, fig.get("aspect_ratio") if fig else None)
+    out.extend(sp_w)
+    summary.extend(lines)
     return out, summary
+
+
+#: a cell in the authored wake box larger than this many times the size the plan asked there is too coarse (a 2:1
+#: octree step lands on the asked size exactly; this leaves room for cell shapes that are not cubes)
+WAKE_OVER = 1.3
+
+
+def wake_plan(v: VolumeMesh) -> dict | None:
+    """The wake the run's plan authored, in mm: {axis, sign, size, lo, hi} from the hex core route's spec
+    (bodyfit_spec.json: wake_m, wake_min / wake_max, flow_axis / flow_sign) in the case folder or above it; None when
+    the run kept none."""
+    import json
+    from pathlib import Path
+    try:
+        p = Path(v.source)
+    except TypeError:
+        return None
+    for d in (p, *list(p.parents)[:3]):
+        f = d / "bodyfit_spec.json"
+        if f.is_file():
+            try:
+                s = json.loads(f.read_text())
+            except (OSError, ValueError):
+                return None
+            if not s.get("wake_m") or s.get("wake_min") is None or s.get("wake_max") is None:
+                return None
+            return {"axis": int(s.get("flow_axis", 0)), "sign": 1 if float(s.get("flow_sign", 1)) >= 0 else -1,
+                    "size": float(s["wake_m"]) * 1000.0, "lo": np.asarray(s["wake_min"], float) * 1000.0,
+                    "hi": np.asarray(s["wake_max"], float) * 1000.0}
+    return None
+
+
+def wake_spots(v: VolumeMesh, hc: np.ndarray, cc: np.ndarray, ar: np.ndarray | None) -> tuple[list[Spots], list[str]]:
+    """Cell size against distance behind the body, compared with the wake the plan authored: core cells in the
+    authored box larger than WAKE_OVER x the asked size are spots of kind "wake"; one line with the size per body
+    length behind the body."""
+    plan = wake_plan(v)
+    if plan is None:
+        return [], ["Wake: the run's files keep no authored wake (no wake box and size), so it is not measured."]
+    ax, sg = plan["axis"], plan["sign"]
+    lo_w, hi_w = v.wall_bbox()
+    back = hi_w[ax] if sg > 0 else lo_w[ax]
+    L = max(float(hi_w[ax] - lo_w[ax]), 1e-9)
+    inbox = np.all((cc >= plan["lo"]) & (cc <= plan["hi"]), axis=1)
+    behind = (cc[:, ax] - back) * sg
+    core = np.ones(len(hc), bool) if ar is None else ar < 5
+    sel = inbox & (behind > 0) & core
+    if not sel.any():
+        return [], [f"Wake: the plan asked {_g(plan['size'])} mm cells in a box behind the body, but no cell centre "
+                    "lies in it."]
+    ratio = hc[sel] / plan["size"]
+    coarse = ratio > WAKE_OVER
+    span = float(plan["hi"][ax] - plan["lo"][ax])
+    bins = []
+    for k in range(int(np.ceil(span / L))):
+        b = sel & (behind >= k * L) & (behind < (k + 1) * L)
+        if b.any():
+            bins.append(f"{k}-{k + 1} body lengths behind: {_g(float(np.median(hc[b])))} mm")
+    lines = [f"Wake: the plan asked {_g(plan['size'])} mm cells in a box {_g(span)} mm long behind the body "
+             f"({_g(span / L)} body lengths); there the cells are median {_g(float(np.median(hc[sel])))} mm, "
+             f"{100 * float(coarse.mean()):.0f}% larger than {WAKE_OVER:g}x asked. " + "; ".join(bins) + "."]
+    out: list[Spots] = []
+    if coarse.any():
+        idx = np.flatnonzero(sel)[coarse]
+        out.append(Spots("wake", cc[idx], hc[idx], np.clip(ratio[coarse] / WAKE_OVER, 0, 4),
+                         [np.array([i]) for i in idx], [np.zeros(0, np.int64)] * len(idx),
+                         {"size": hc[idx], "asked": np.full(len(idx), plan["size"]),
+                          "behind_L": behind[idx] / L}))
+    return out, lines
 
 
 # ---------------------------------------------------------------------------------------------- clustering
@@ -643,11 +830,14 @@ def _facts(kind: str, sp: Spots, v: VolumeMesh) -> list[str]:
     if kind == "thin_wall":
         need = FEA_THROUGH_QUAD if v.order >= 2 else FEA_THROUGH_LIN
         return [f"{name}: wall {_g(med('thick'))} mm thick (thinnest {_g(float(vals['thick'].min()))} mm), elements "
-                f"here {_g(med('h'))} mm, so {_g(med('count'))} elements through (lowest "
-                f"{_g(float(vals['count'].min()))}); aim at least {need:g}. {k} wall spots."]
+                f"here {_g(med('h'))} mm; a line through the wall crosses {_g(med('count'))} element layers (lowest "
+                f"{_g(float(vals['count'].min()))}; {_g(med('met'))} tetrahedra met on the way); aim at least "
+                f"{need:g}. {k} wall spots."]
     if kind == "curvature":
-        return [f"{name}: up to {_g(float(vals['turn'].max()))} degrees of turn per element "
-                f"({_g(float(vals['per_quarter'].min()))} elements per quarter-turn; aim at least 6), radius about "
+        shape = "a convex round (its shape only)" if vals["convex"].mean() > 0.5 else "a concave round (a hot spot)"
+        return [f"{name}: {shape}, up to {_g(float(vals['turn'].max()))} degrees of turn per element "
+                f"({_g(float(vals['per_quarter'].min()))} elements per quarter-turn; the plan's aim here "
+                f"{_g(float(vals['aim'].max()))}), radius about "
                 f"{_g(med('radius'))} mm, the flat facets stand up to {_g(float(vals['chord'].max()))} mm off the "
                 f"round between corner nodes{' (the midside nodes sit on it)' if v.order >= 2 else ''}. {k} faces."]
     if kind == "raiser":
@@ -680,6 +870,10 @@ def _facts(kind: str, sp: Spots, v: VolumeMesh) -> list[str]:
     if kind == "edge_rounded":
         return [f"{name}: {k} points on a sharp CAD edge lie up to {_g(float(vals['dist'].max()))} mm from the mesh "
                 f"wall ({_g(float(vals['rel'].max()))} of a wall cell; aim under {CFD_EDGE_ROUND:g})."]
+    if kind == "wake":
+        return [f"{name}: {k} cells in the wake box behind the body are {_g(med('size'))} mm (largest "
+                f"{_g(float(vals['size'].max()))} mm) where the plan asked {_g(float(vals['asked'][0]))} mm; they sit "
+                f"{_g(float(vals['behind_L'].min()))}-{_g(float(vals['behind_L'].max()))} body lengths behind it."]
     if kind == "changed_elsewhere":
         return [f"{name}: {k} wall spots outside it changed size (after/before {_g(float(vals['ratio'].min()))}-"
                 f"{_g(float(vals['ratio'].max()))}x, median {_g(med('ratio'))}x); a local change must leave them as "
