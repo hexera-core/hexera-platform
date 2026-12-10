@@ -37,8 +37,10 @@ KIND_RGB = {
     "quality": "#b0574f", "thin_wall": "#c49a45", "curvature": "#7b62a3", "raiser": "#a0567a",
     "size_jump": "#4f8a8b", "joint": "#8a8a8a", "no_layers": "#c49a45", "off_cad": "#a0567a",
     "edge_rounded": "#7b62a3", "gap": "#5b7fb0", "changed_elsewhere": "#6d6d6d",
-    "wake": "#6f8f5a",
+    "wake": "#6f8f5a", "to_refine": "#c49a45", "refined": "#5b7fb0",
 }
+#: tints that are not findings: a local tool's cells before and after
+TINT_NAMES = {"to_refine": "cells picked to split", "refined": "cells made by the split"}
 BOX_RGB = "#24476b"
 WALL_LINE = "#1d2430"
 CLOSE_SCALE = 1.5
@@ -137,7 +139,7 @@ def _legend(ax, cam: Camera, kinds: list[str]) -> None:
     for k in kinds:
         if k not in KIND_RGB:
             continue
-        ax.text(cam.half_mm * 0.97, y, KINDS.get(k, (k,))[0], fontsize=9, color="white", ha="right", va="top",
+        ax.text(cam.half_mm * 0.97, y, KINDS.get(k, (TINT_NAMES.get(k, k),))[0], fontsize=9, color="white", ha="right", va="top",
                 bbox={"facecolor": KIND_RGB[k], "edgecolor": "none", "alpha": 0.95, "pad": 2})
         y -= cam.half_mm * 0.085
 

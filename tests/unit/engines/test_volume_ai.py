@@ -98,7 +98,7 @@ def test_every_menu_tool_says_how_it_acts_today():
         for name in menu:
             assert VD.status_of(menu, name), name
     assert VD.status_of(VD.FEA_TOOLS, "n_through_wall") == "being built"
-    assert VD.status_of(VD.CFD_TOOLS, "refine_box") == "not built yet"
+    assert VD.status_of(VD.CFD_TOOLS, "wake_box") == "whole part re-meshed today"
     assert VD.status_of(VD.FEA_TOOLS, "size_here") == "whole part re-meshed today"
     assert VD.status_of(VD.FEA_TOOLS, "better_quality_here") == "truly local today"
     assert "box" not in VD.schema(VD.FEA_TOOLS)["function"]["parameters"]["properties"]
@@ -111,10 +111,10 @@ def test_one_ask_one_tool_a_local_tool_hides_the_whole_remesh():
     cfd = VD.menu_for("cfd")
     for name in cfd:
         assert VD.status_of(cfd, name)
-    if VD._is_local(VD.CFD_TOOLS["refine_box"]):
-        assert "wake_box" not in cfd and cfd["size_on_faces"]["directions"] == ["coarser"]
-    else:
-        assert "size_on_faces" in cfd and "directions" not in cfd["size_on_faces"]
+    # the volume split serves the wake box's ask; the wall's own size stays the wall sizing tool's, both ways
+    assert "refine_box" in cfd and "refine_near_patch" in cfd and "wake_box" not in cfd
+    assert "size_on_faces" in cfd and "directions" not in cfd["size_on_faces"]
+    assert VD.status_of(cfd, "refine_box") == "truly local today"
 
 
 def _answer(payload: dict):

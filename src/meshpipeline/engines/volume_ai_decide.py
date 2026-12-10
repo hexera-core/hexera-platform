@@ -102,10 +102,22 @@ CFD_TOOLS: dict[str, dict] = {
         "use_when": "a few poor cells (non-orthogonal, skewed) where sizes and layers are right",
         "args": {"metric": {"type": "str | None", "about": "non_orthogonality | skewness | aspect_ratio | (empty: worst)"}}},
     "refine_box": {
-        "description": f"A free refinement box anywhere (round the section, in a gap, in a wake not straight "
-                       f"behind, near a body) with a cell size, the rest of the mesh unchanged. [{NOT_BUILT}]",
-        "use_when": "a volume region (not a wall) needs smaller cells",
-        "args": {"size_mm": _SIZE}},
+        "description": f"Split the cells in the section's box in place, every untouched cell kept exactly "
+                       f"(engines/cfd_local_refine: hexahedra into 8, other core cells cut in three directions; 2:1 "
+                       f"at the box's edge; layer cells and a ring round them never touched; refused if checkMesh "
+                       f"gets worse). Each level halves the cells once. Cannot move the wall or coarsen. [{LOCAL}]",
+        "use_when": "a volume region (not the wall itself) needs smaller cells: a gap's middle, a wake, a size jump "
+                    "in the core, round a body",
+        "args": {"levels": {"type": "int | None", "range": "1-2", "default": 1,
+                            "about": "times the cells are halved"}}},
+    "refine_near_patch": {
+        "description": f"Split the core cells within a distance of the section's wall patch, the same way as "
+                       f"refine_box (the layer cells and a ring round them are left as they are). [{LOCAL}]",
+        "use_when": "the cells just off a wall, past its layers, are too coarse along a whole patch",
+        "args": {"distance_mm": {"type": "float | None", "range": "0.001-100000",
+                                 "about": "how far from the patch, mm (default: 3 local cells)"},
+                 "levels": {"type": "int | None", "range": "1-2", "default": 1,
+                            "about": "times the cells are halved"}}},
 }
 
 
@@ -116,8 +128,8 @@ SERVES: dict[str, dict[str, set[str]]] = {
     "fea": {"size_here": {"finer", "coarser"}, "size_on_edges": {"finer"}, "better_quality_here": {"quality"},
             "remesh_size": {"finer", "coarser"}, "improve_quality": {"quality_refill"},
             "n_through_wall": {"through"}},
-    "cfd": {"size_on_faces": {"finer", "coarser"}, "wake_box": {"volume_finer"}, "layers_here": {"layers"},
-            "better_quality_here": {"quality"}, "refine_box": {"volume_finer", "finer"}},
+    "cfd": {"size_on_faces": {"wall_finer", "wall_coarser"}, "wake_box": {"volume_finer"}, "layers_here": {"layers"},
+            "better_quality_here": {"quality"}, "refine_box": {"volume_finer"}, "refine_near_patch": {"volume_finer"}},
 }
 
 
